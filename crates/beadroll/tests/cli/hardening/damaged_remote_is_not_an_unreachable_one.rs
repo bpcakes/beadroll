@@ -9,8 +9,7 @@ fn remote_ref_naming_lost_objects_is_reported_as_damage_naming_the_ref() {
         a.bead(["init", "--prefix", "ex"]);
         a.bead(["sync"]);
         b.bead(["sync"]);
-        let created = a.bead(["create", "work"]).expect("create prints the issue");
-        let key = created["id"].as_str().expect("the issue's id").to_owned();
+        let key = a.create("work");
         a.bead(["sync"]);
         let spec = match lost {
             "commit" => "refs/beads/journal",

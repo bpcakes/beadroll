@@ -74,8 +74,7 @@ fn every_store_path_is_owner_only_under_umask_022() {
     let (a, b) = (machine(&sandbox, "umask-a"), machine(&sandbox, "umask-b"));
     let origin = sandbox.origin().to_str().expect("a UTF-8 path");
     a.bead(["init", "--prefix", "ex", "--remote", origin]);
-    let created = a.bead(["create", "one"]).expect("create prints the issue");
-    let key = created["id"].as_str().expect("the issue's id").to_owned();
+    let key = a.create("one");
     a.bead(["claim", &key]);
     b.bead(["sync"]);
     b.bead(["create", "from b"]);
@@ -138,8 +137,7 @@ fn machines_name_as_first_command_makes_a_private_home() {
 #[test]
 fn two_torn_fragments_in_one_second_are_both_kept() {
     let sandbox = crate::sandbox();
-    let m = crate::rust_only(&sandbox, "torn");
-    m.bead(["init", "--prefix", "ex"]);
+    let m = crate::rust_only(&sandbox, "torn").initialized("ex");
     m.bead(["create", "one"]);
     let folder = m.store().join("events").join(m.replica_id());
     let segment = last_segment(&folder);

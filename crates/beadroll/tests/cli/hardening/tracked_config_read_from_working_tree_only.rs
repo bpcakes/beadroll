@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use beadroll_test_support::{Json, Machine, Sandbox, git, parse_json, path_text, printed_id};
+use beadroll_test_support::{Json, Machine, Sandbox, git, parse_json, path_text};
 
 fn workspace(info: Option<Json>) -> Json {
     let info = info.expect("bead info prints a record");
@@ -29,7 +29,7 @@ fn worktree_on_an_older_branch_uses_the_repositorys_tracker() {
     let a = set_up(&sandbox);
     a.bead(["init", "--tracked"]);
     commit_and_push(a.checkout());
-    let issue = printed_id(a.bead(["create", "fix the release build"]));
+    let issue = a.create("fix the release build");
     a.bead(["sync"]);
     let tracked = workspace(a.bead(["info"]));
     let tree = sandbox.root().join("release-1");
@@ -79,7 +79,7 @@ fn older_branch_checkout_keeps_the_tracked_coordination_remote() {
         path_text(&coordination),
     ]);
     commit_and_push(a.checkout());
-    let issue = printed_id(a.bead(["create", "shared issue"]));
+    let issue = a.create("shared issue");
     a.bead(["sync"]);
     let c = Machine::new(&sandbox, "c");
     git(["checkout", "-q", "release-1"], Some(c.checkout()));

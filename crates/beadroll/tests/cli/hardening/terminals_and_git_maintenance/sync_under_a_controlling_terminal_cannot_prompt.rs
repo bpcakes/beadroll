@@ -9,8 +9,7 @@ use crate::hardening::contains_bytes;
 #[test]
 fn sync_under_a_controlling_terminal_cannot_prompt() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let bindir = sandbox.root().join("fake-bin");
     std::fs::create_dir(&bindir).unwrap();
     let fake = bindir.join("ssh");

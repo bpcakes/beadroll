@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, printed_id};
+use beadroll_test_support::{Json, Machine};
 
 use crate::hardening::{TrackerSetup, tracker_machine};
 
@@ -15,7 +15,7 @@ fn succeeds(machine: &Machine, args: &[&str]) {
 fn new_claim_after_close_and_reopen_claims() {
     let sandbox = crate::sandbox();
     let a = tracker_machine(&sandbox, "again", TrackerSetup::Init);
-    let x = printed_id(a.bead(["create", "X"]));
+    let x = a.create("X");
     a.bead(["sync"]);
     let crashed = a
         .cmd(["claim", &x])
@@ -39,7 +39,7 @@ fn new_claim_after_close_and_reopen_claims() {
 fn new_claiming_close_after_reopen_closes() {
     let sandbox = crate::sandbox();
     let a = tracker_machine(&sandbox, "again-close", TrackerSetup::Init);
-    let x = printed_id(a.bead(["create", "X"]));
+    let x = a.create("X");
     a.bead(["sync"]);
     let crashed = a
         .cmd(["update", &x, "--claim", "--status", "closed"])
@@ -62,7 +62,7 @@ fn new_claiming_close_after_reopen_closes() {
 fn write_made_while_the_attempt_was_pending_also_moves_the_actor_on() {
     let sandbox = crate::sandbox();
     let a = tracker_machine(&sandbox, "pending-write", TrackerSetup::Init);
-    let x = printed_id(a.bead(["create", "X"]));
+    let x = a.create("X");
     a.bead(["sync"]);
     let crashed = a
         .cmd(["claim", &x])

@@ -8,8 +8,7 @@ fn hook_and_alias_git_environment_keeps_workspace_and_claims() {
     let mut a = Machine::new(&sandbox, "a");
     a.extra.extend(scratch_git_config(&sandbox, ""));
     a.bead(["init"]);
-    let created = a.bead(["create", "one"]).expect("the created issue");
-    let issue = created["id"].as_str().expect("an id").to_owned();
+    let issue = a.create("one");
     a.bead(["sync"]);
     let info = a.bead(["info"]).expect("info");
     let workspace = info["workspace"].as_str().expect("a workspace").to_owned();

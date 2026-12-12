@@ -17,8 +17,7 @@ fn assert_refused(run: &Run, what: &str) {
 #[test]
 fn writes_refuse_booleans_and_estimates_beads_cannot_read() {
     let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "integers");
-    m.bead(["init", "--prefix", "ex"]);
+    let m = Machine::new(&sandbox, "integers").initialized("ex");
     let cases = [
         ("prio-true", json!({"priority": true})),
         ("prio-false", json!({"priority": false})),

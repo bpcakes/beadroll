@@ -56,8 +56,7 @@ fn set_up(sandbox: &Sandbox) -> Setup {
         std::fs::write(machine.checkout().join(".beadroll.json"), &config).unwrap();
     }
     a.bead(["init", "--prefix", "ex"]);
-    let created = a.bead(["create", "shared work"]).expect("the new issue");
-    let key = created["id"].as_str().expect("an id").to_owned();
+    let key = a.create("shared work");
     a.bead(["sync"]);
     b.bead(["sync"]);
     Setup { a, b, key }

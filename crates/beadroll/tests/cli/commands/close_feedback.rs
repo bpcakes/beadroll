@@ -3,20 +3,20 @@ mod races;
 
 use beadroll_test_support::{Json, Machine, json_ids};
 
-use super::fixtures::{create, machine};
+use super::fixtures::machine;
 
 #[test]
 fn close_feedback_excludes_unrelated_remote_work_and_claimed_waiters() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let blocker = create(&a, &["Claimed blocker"]);
-    let waiter = create(&a, &["Waiter"]);
+    let blocker = a.create("Claimed blocker");
+    let waiter = a.create("Waiter");
     a.bead(["dep", "add", &waiter, &blocker]);
     a.bead(["claim", &blocker]);
     b.bead(["sync"]);
 
-    let _unrelated = create(&b, &["Unrelated remote task"]);
+    let _unrelated = b.create("Unrelated remote task");
     b.bead(["claim", &waiter]);
 
     let closed = a.bead(["close", &blocker, "-r", "done"]).unwrap();
@@ -32,12 +32,12 @@ fn bulk_close_reports_leaves_unblocked_through_shared_ancestor_on_last_row() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
 
-    let blocker = create(&a, &["Top blocker"]);
-    let g0 = create(&a, &["Chain root", "--type", "epic"]);
-    let g1 = create(&a, &["Chain mid", "--parent", &g0]);
-    let leaf1 = create(&a, &["Leaf one", "--parent", &g1]);
-    let leaf2 = create(&a, &["Leaf two", "--parent", &g1]);
-    let unrelated = create(&a, &["Unrelated close"]);
+    let blocker = a.create("Top blocker");
+    let g0 = a.create_with("Chain root", &["--type", "epic"]);
+    let g1 = a.create_with("Chain mid", &["--parent", &g0]);
+    let leaf1 = a.create_with("Leaf one", &["--parent", &g1]);
+    let leaf2 = a.create_with("Leaf two", &["--parent", &g1]);
+    let unrelated = a.create("Unrelated close");
     a.bead(["dep", "add", &g0, &blocker]);
 
     let bulk = a
@@ -60,10 +60,10 @@ fn close_feedback_is_order_independent_for_blocked_epic_and_child() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "fb");
 
-    let e1 = create(&m, &["Epic one", "-t", "epic"]);
-    let a1 = create(&m, &["Child A1", "--parent", &e1]);
-    let c1 = create(&m, &["Child C1", "--parent", &e1]);
-    let b1 = create(&m, &["Blocker B1"]);
+    let e1 = m.create_with("Epic one", &["-t", "epic"]);
+    let a1 = m.create_with("Child A1", &["--parent", &e1]);
+    let c1 = m.create_with("Child C1", &["--parent", &e1]);
+    let b1 = m.create("Blocker B1");
     m.bead(["dep", "add", &e1, &b1]).unwrap();
     let closed_ab = m.bead(["close", &a1, &b1, "-r", "done"]).unwrap();
     let ab_rows = closed_ab.as_array().unwrap();
@@ -73,10 +73,10 @@ fn close_feedback_is_order_independent_for_blocked_epic_and_child() {
         "closing child before epic blocker must report unblocked sibling: {closed_ab:?}"
     );
 
-    let e2 = create(&m, &["Epic two", "-t", "epic"]);
-    let a2 = create(&m, &["Child A2", "--parent", &e2]);
-    let c2 = create(&m, &["Child C2", "--parent", &e2]);
-    let b2 = create(&m, &["Blocker B2"]);
+    let e2 = m.create_with("Epic two", &["-t", "epic"]);
+    let a2 = m.create_with("Child A2", &["--parent", &e2]);
+    let c2 = m.create_with("Child C2", &["--parent", &e2]);
+    let b2 = m.create("Blocker B2");
     m.bead(["dep", "add", &e2, &b2]).unwrap();
     let closed_ba = m.bead(["close", &b2, &a2, "-r", "done"]).unwrap();
     let ba_rows = closed_ba.as_array().unwrap();
@@ -95,10 +95,10 @@ fn close_feedback_is_order_independent_for_blocked_epic_and_child() {
 fn recursive_close_of_chain_without_surviving_children_reports_no_unblocked() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "rec");
-    let head = create(&m, &["Chain 0"]);
+    let head = m.create("Chain 0");
     let mut prev = head.clone();
     for idx in 1..6 {
-        prev = create(&m, &[&format!("Chain {idx}"), "--parent", &prev]);
+        prev = m.create_with(&format!("Chain {idx}"), &["--parent", &prev]);
     }
     let rec = m
         .bead(["close", &head, "--recursive", "-r", "done"])
@@ -116,9 +116,9 @@ fn closing_blocked_parent_reports_surviving_child_unblocked() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "par");
 
-    let blocker = create(&m, &["Parent blocker"]);
-    let parent = create(&m, &["Blocked parent"]);
-    let surviving = create(&m, &["Surviving child", "--parent", &parent]);
+    let blocker = m.create("Parent blocker");
+    let parent = m.create("Blocked parent");
+    let surviving = m.create_with("Surviving child", &["--parent", &parent]);
     m.bead(["dep", "add", &parent, &blocker]).unwrap();
     let closed_parent = m.bead(["close", &parent, "-r", "done"]).unwrap();
     assert!(
@@ -132,10 +132,10 @@ fn batch_close_reports_inherited_unblocking_on_last_closed_row() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
 
-    let ext = create(&a, &["External open blocker"]);
-    let parent = create(&a, &["Blocked parent"]);
-    let child = create(&a, &["Child inheriting blocker", "--parent", &parent]);
-    let unrelated = create(&a, &["Unrelated sibling"]);
+    let ext = a.create("External open blocker");
+    let parent = a.create("Blocked parent");
+    let child = a.create_with("Child inheriting blocker", &["--parent", &parent]);
+    let unrelated = a.create("Unrelated sibling");
     a.bead(["dep", "add", &parent, &ext]);
 
     let closed = a
@@ -158,12 +158,12 @@ fn batch_close_attributes_feedback_to_closing_items_not_unchanged_siblings() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
 
-    let epic1 = create(&a, &["Epic one", "--type", "epic"]);
-    let b1 = create(&a, &["Blocker one", "--parent", &epic1]);
-    let w1 = create(&a, &["Waiter one"]);
+    let epic1 = a.create_with("Epic one", &["--type", "epic"]);
+    let b1 = a.create_with("Blocker one", &["--parent", &epic1]);
+    let w1 = a.create("Waiter one");
     a.bead(["dep", "add", &w1, &b1]);
 
-    let already = create(&a, &["Already done"]);
+    let already = a.create("Already done");
     a.bead(["close", &already, "-r", "earlier"]);
 
     let single_active = a.bead(["close", &b1, &already, "-r", "batch"]).unwrap();
@@ -181,14 +181,14 @@ fn batch_close_attributes_feedback_to_closing_items_not_unchanged_siblings() {
     assert!(rows[1].get("unblocked").is_none(), "{rows:?}");
     assert!(rows[1].get("epic_progress").is_none(), "{rows:?}");
 
-    let epic_a = create(&a, &["Epic A", "--type", "epic"]);
-    let task_a = create(&a, &["Task A", "--parent", &epic_a]);
-    let wait_a = create(&a, &["Wait A"]);
+    let epic_a = a.create_with("Epic A", &["--type", "epic"]);
+    let task_a = a.create_with("Task A", &["--parent", &epic_a]);
+    let wait_a = a.create("Wait A");
     a.bead(["dep", "add", &wait_a, &task_a]);
 
-    let epic_b = create(&a, &["Epic B", "--type", "epic"]);
-    let task_b = create(&a, &["Task B", "--parent", &epic_b]);
-    let wait_b = create(&a, &["Wait B"]);
+    let epic_b = a.create_with("Epic B", &["--type", "epic"]);
+    let task_b = a.create_with("Task B", &["--parent", &epic_b]);
+    let wait_b = a.create("Wait B");
     a.bead(["dep", "add", &wait_b, &task_b]);
 
     let both = a.bead(["close", &task_a, &task_b, "-r", "pair"]).unwrap();
@@ -205,8 +205,8 @@ fn batch_close_attributes_feedback_to_closing_items_not_unchanged_siblings() {
         "batch epic progress must include both epics: {pair:?}"
     );
 
-    let dup_blocker = create(&a, &["Dup blocker"]);
-    let dup_waiter = create(&a, &["Dup waiter"]);
+    let dup_blocker = a.create("Dup blocker");
+    let dup_waiter = a.create("Dup waiter");
     a.bead(["dep", "add", &dup_waiter, &dup_blocker]);
     let dup = a.bead(["close", &dup_blocker, &dup_blocker]).unwrap();
     let dup_rows = dup.as_array().unwrap();

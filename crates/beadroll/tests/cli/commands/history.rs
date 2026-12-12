@@ -20,10 +20,8 @@ fn rows(machine: &Machine, key: &str) -> Vec<Vec<String>> {
 #[test]
 fn log_names_a_named_actor_and_the_fields_a_set_changed() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let made = a.bead(["create", "Named"]).unwrap();
-    let key = made["id"].as_str().unwrap().to_owned();
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("Named");
     let renamed = a.run(["--actor", "alice", "update", &key, "--title", "Renamed"]);
     assert_eq!(renamed.returncode(), 0, "{}", renamed.stderr);
     let noted = a
@@ -141,9 +139,7 @@ fn histories(machine: &Machine) -> Vec<String> {
 }
 
 fn troubled(sandbox: &Sandbox) -> Machine {
-    let a = Machine::new(sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    a.bead(["sync"]);
+    let a = Machine::new(sandbox, "a").initialized("ex").synced();
     let mut b = Machine::new(sandbox, "b");
     b.extra.insert("BEAD_ROTATE_BYTES".into(), "600".into());
     b.bead(["sync"]);
@@ -162,13 +158,9 @@ fn troubled(sandbox: &Sandbox) -> Machine {
     let export = export.to_str().unwrap();
     a.bead(["import", export]);
     b.bead(["import", export]);
-    let made = a.bead(["create", "claimed"]).unwrap();
-    let x = made["id"].as_str().unwrap().to_owned();
+    let x = a.create("claimed");
     a.bead(["claim", &x]);
-    let y = a.bead(["create", "to claim"]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let y = a.create("to claim");
     for machine in [&a, &b, &a] {
         machine.bead(["sync"]);
     }
@@ -278,8 +270,7 @@ fn log_without_a_tracker_says_there_is_none() {
 #[test]
 fn a_machine_name_without_an_id_is_refused() {
     let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
-    machine.bead(["init", "--prefix", "ex"]);
+    let machine = Machine::new(&sandbox, "a").initialized("ex");
     let aliases = machine.home().join("aliases.json");
     let before = std::fs::read(&aliases).ok();
     let refused = machine.run(["machines", "--name", "laptop", "--json"]);
@@ -322,8 +313,7 @@ fn machines_without_a_tracker_says_there_is_none() {
 #[test]
 fn a_machine_name_with_an_empty_id_is_refused() {
     let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
-    machine.bead(["init", "--prefix", "ex"]);
+    let machine = Machine::new(&sandbox, "a").initialized("ex");
     let aliases = machine.home().join("aliases.json");
     let older = r#"{"": "old"}"#;
     std::fs::write(&aliases, older).unwrap();
@@ -368,14 +358,9 @@ fn export_without_a_tracker_changes_no_file() {
 #[test]
 fn log_says_a_claim_was_a_takeover() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
-    let key = a.bead(["create", "x"]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let b = Machine::new(&sandbox, "b").synced();
+    let key = a.create("x");
     a.bead(["claim", key.as_str()]);
     b.bead(["sync"]);
     b.bead(["takeover", key.as_str(), "-r", "a went quiet"]);
@@ -402,14 +387,9 @@ fn log_says_a_claim_was_a_takeover() {
 #[test]
 fn machines_lists_and_names_only_machines_the_journal_has_seen() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = a.bead(["create", "x"]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("x");
+    let b = Machine::new(&sandbox, "b").synced();
     b.bead(["claim", key.as_str()]);
     a.bead(["sync"]);
     let b_id = b.id();

@@ -3,9 +3,7 @@ use beadroll_test_support::{Machine, code, git, parse_json};
 #[test]
 fn snapshot_omits_query_credentials_and_guards_sync_with_remote_id() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    a.bead(["sync"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex").synced();
 
     let snapshot = a.bead(["snapshot"]).unwrap();
     let remote_id = snapshot["remote_id"].as_str().unwrap().to_owned();

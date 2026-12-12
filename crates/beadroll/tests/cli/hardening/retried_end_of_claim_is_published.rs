@@ -17,8 +17,7 @@ fn set_up() -> SetUp {
         crate::rust_only(&sandbox, "b"),
     );
     a.bead(["init", "--prefix", "gc"]);
-    let created = a.bead(["create", "work"]).expect("the new issue");
-    let key = created["id"].as_str().expect("an id").to_owned();
+    let key = a.create("work");
     a.bead(["sync"]);
     b.bead(["sync"]);
     a.bead(["claim", &key]);

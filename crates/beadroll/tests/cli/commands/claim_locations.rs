@@ -3,8 +3,7 @@ use beadroll_test_support::{Machine, git, json};
 #[test]
 fn claims_and_log_report_claim_location_and_later_activity() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "location-a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "location-a").initialized("ex");
     let created = a.bead(["create", "located work"]).unwrap();
     let key = created["id"].as_str().unwrap();
     let worktree = sandbox.root().join("located-feature");
@@ -65,8 +64,7 @@ fn claims_and_log_report_claim_location_and_later_activity() {
 #[test]
 fn a_bare_repository_without_a_commit_records_no_place() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "bare-a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "bare-a").initialized("ex");
     let bare = sandbox.root().join("unborn.git");
     git(["init", "-q", "--bare", bare.to_str().unwrap()], None);
     let origin = sandbox.origin().to_str().unwrap().to_owned();

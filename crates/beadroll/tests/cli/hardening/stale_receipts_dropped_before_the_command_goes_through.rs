@@ -1,4 +1,4 @@
-use beadroll_test_support::{Invocation, Json, Machine, code, executable, printed_id};
+use beadroll_test_support::{Invocation, Json, Machine, code, executable};
 
 use crate::commands::fixtures::{count, ops};
 use crate::fixtures::crashing_after_push;
@@ -12,8 +12,8 @@ fn crashing_before_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'
 fn crash_before_push_of_a_later_command_keeps_the_accepted_close() {
     let sandbox = crate::sandbox();
     let a = tracker_machine(&sandbox, "crash", TrackerSetup::Init);
-    let x = printed_id(a.bead(["create", "X"]));
-    let y = printed_id(a.bead(["create", "Y"]));
+    let x = a.create("X");
+    let y = a.create("Y");
     a.bead(["sync"]);
     let close = ["update", &x, "--claim", "--status", "closed", "--json"];
     let first = crashing_after_push(&a, &close).run();
@@ -35,8 +35,8 @@ fn crash_before_push_of_a_later_command_keeps_the_accepted_close() {
 fn unresolved_later_command_keeps_the_accepted_release() {
     let sandbox = crate::sandbox();
     let a = tracker_machine(&sandbox, "unresolved", TrackerSetup::Init);
-    let x = printed_id(a.bead(["create", "X"]));
-    let y = printed_id(a.bead(["create", "Y"]));
+    let x = a.create("X");
+    let y = a.create("Y");
     a.bead(["claim", &x]);
     a.bead(["sync"]);
     let released = crashing_after_push(&a, &["release", &x, "--json"]).run();
@@ -76,8 +76,8 @@ fn unresolved_later_command_keeps_the_accepted_release() {
 fn failed_later_command_does_not_make_the_retry_reapply_edits() {
     let sandbox = crate::sandbox();
     let a = tracker_machine(&sandbox, "overwrite", TrackerSetup::Init);
-    let x = printed_id(a.bead(["create", "X"]));
-    let y = printed_id(a.bead(["create", "Y"]));
+    let x = a.create("X");
+    let y = a.create("Y");
     a.bead(["sync"]);
     let b = tracker_machine(&sandbox, "overwrite-b", TrackerSetup::Sync);
     let retitle = ["update", &x, "--claim", "--title", "from-A", "--json"];

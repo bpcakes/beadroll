@@ -5,8 +5,7 @@ use super::replica_id;
 #[test]
 fn identity_and_tracked_config_shapes_are_validated() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "x"]);
     let replica = a.home().join("replica.json");
     let ident = replica_id(&a);

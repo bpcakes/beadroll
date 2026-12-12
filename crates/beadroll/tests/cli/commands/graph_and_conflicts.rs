@@ -1,53 +1,31 @@
 use beadroll_test_support::{Json, Machine, code, json_ids, parse_json};
 
-use super::fixtures::{create, machine as init_machine};
+use super::fixtures::machine as init_machine;
 
 #[test]
 fn ready_and_claim_next_support_leverage_sorting_filters_uncontested_context_and_fields() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
 
-    let epic_busy = create(&a, &["Busy epic", "-t", "epic", "-p", "1"]);
-    let busy_1 = create(&a, &["Taken task", "--parent", &epic_busy, "-p", "1"]);
-    let busy_2 = create(
-        &a,
-        &["Free in busy epic", "--parent", &epic_busy, "-p", "1"],
-    );
+    let epic_busy = a.create_with("Busy epic", &["-t", "epic", "-p", "1"]);
+    let busy_1 = a.create_with("Taken task", &["--parent", &epic_busy, "-p", "1"]);
+    let busy_2 = a.create_with("Free in busy epic", &["--parent", &epic_busy, "-p", "1"]);
     a.cmd(["claim", &busy_1]).thread("peer").json().unwrap();
 
-    let epic_free = create(&a, &["Free epic", "-t", "epic", "-p", "2"]);
-    let blocker = create(
-        &a,
+    let epic_free = a.create_with("Free epic", &["-t", "epic", "-p", "2"]);
+    let blocker = a.create_with(
+        "Low prio blocker",
         &[
-            "Low prio blocker",
-            "--parent",
-            &epic_free,
-            "-t",
-            "bug",
-            "-p",
-            "3",
-            "-l",
-            "backend",
+            "--parent", &epic_free, "-t", "bug", "-p", "3", "-l", "backend",
         ],
     );
-    let urgent = create(
-        &a,
-        &[
-            "Urgent waiter",
-            "--parent",
-            &epic_free,
-            "-t",
-            "task",
-            "-p",
-            "0",
-        ],
+    let urgent = a.create_with(
+        "Urgent waiter",
+        &["--parent", &epic_free, "-t", "task", "-p", "0"],
     );
     a.bead(["dep", "add", &urgent, &blocker]);
 
-    let skipped = create(
-        &a,
-        &["Avoid me", "-t", "bug", "-p", "1", "-l", "wip,backend"],
-    );
+    let skipped = a.create_with("Avoid me", &["-t", "bug", "-p", "1", "-l", "wip,backend"]);
 
     let lev = a
         .bead(["ready", "--sort", "leverage", "--exclude-label", "wip"])
@@ -113,12 +91,12 @@ fn ready_and_claim_next_support_leverage_sorting_filters_uncontested_context_and
 fn ready_uncontested_excludes_directly_claimed_epics_and_plain_ready_ignores_replica() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
-    let held_epic = create(&a, &["Directly claimed epic", "-t", "epic", "-p", "1"]);
-    let held_epic_child = create(
-        &a,
-        &["Child of claimed epic", "--parent", &held_epic, "-p", "1"],
+    let held_epic = a.create_with("Directly claimed epic", &["-t", "epic", "-p", "1"]);
+    let held_epic_child = a.create_with(
+        "Child of claimed epic",
+        &["--parent", &held_epic, "-p", "1"],
     );
-    let free = create(&a, &["Free task", "-p", "2"]);
+    let free = a.create_with("Free task", &["-p", "2"]);
     a.cmd(["claim", &held_epic]).thread("peer").json().unwrap();
     let unc_after_epic = a.bead(["ready", "--uncontested"]).unwrap();
     let ids = json_ids(&unc_after_epic);
@@ -137,11 +115,11 @@ fn ready_uncontested_excludes_directly_claimed_epics_and_plain_ready_ignores_rep
 fn tree_renders_hierarchy_progress_blockers_and_depth_limit() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
-    let epic = create(&a, &["Root epic", "-t", "epic", "-p", "1"]);
-    let done = create(&a, &["Done child", "--parent", &epic]);
-    let open = create(&a, &["Open child", "--parent", &epic]);
-    let grand = create(&a, &["Grandchild", "--parent", &open]);
-    let gate = create(&a, &["External gate"]);
+    let epic = a.create_with("Root epic", &["-t", "epic", "-p", "1"]);
+    let done = a.create_with("Done child", &["--parent", &epic]);
+    let open = a.create_with("Open child", &["--parent", &epic]);
+    let grand = a.create_with("Grandchild", &["--parent", &open]);
+    let gate = a.create("External gate");
     a.bead(["dep", "add", &grand, &gate]);
     a.bead(["close", &done, "-r", "shipped"]);
 
@@ -181,11 +159,11 @@ fn tree_handles_multi_parent_diamonds_depth_caps_and_rootless_parent_cycles() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let root = create(&a, &["Diamond root", "-t", "epic"]);
-    let left = create(&a, &["Left branch", "--parent", &root]);
-    let right = create(&a, &["Right branch", "--parent", &root]);
-    let shared = create(&a, &["Shared node", "--parent", &left]);
-    let leaf = create(&a, &["Shared leaf", "--parent", &shared]);
+    let root = a.create_with("Diamond root", &["-t", "epic"]);
+    let left = a.create_with("Left branch", &["--parent", &root]);
+    let right = a.create_with("Right branch", &["--parent", &root]);
+    let shared = a.create_with("Shared node", &["--parent", &left]);
+    let leaf = a.create_with("Shared leaf", &["--parent", &shared]);
     a.bead(["dep", "add", &shared, &right, "--type", "parent-child"]);
 
     let full = a.bead(["tree", &root]).unwrap();
@@ -215,8 +193,8 @@ fn tree_handles_multi_parent_diamonds_depth_caps_and_rootless_parent_cycles() {
         "depth-capped diamond must not report a cycle: {capped_nodes:?}"
     );
 
-    let cyc_a = create(&a, &["Cycle A"]);
-    let cyc_b = create(&a, &["Cycle B"]);
+    let cyc_a = a.create("Cycle A");
+    let cyc_b = a.create("Cycle B");
     a.bead(["sync"]);
     b.bead(["sync"]);
     a.bead([
@@ -257,11 +235,11 @@ fn tree_handles_multi_parent_diamonds_depth_caps_and_rootless_parent_cycles() {
 fn stats_and_blocked_bottlenecks_report_health_and_subtree_scopes() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
-    let epic = create(&a, &["Main epic", "-t", "epic", "-p", "1"]);
-    let root_blk = create(&a, &["Root blocker", "--parent", &epic, "-p", "2"]);
-    let mid = create(&a, &["Middle step", "--parent", &epic, "-p", "2"]);
-    let leaf = create(&a, &["Leaf step", "--parent", &epic, "-p", "0"]);
-    let outside = create(&a, &["Outside", "-p", "3"]);
+    let epic = a.create_with("Main epic", &["-t", "epic", "-p", "1"]);
+    let root_blk = a.create_with("Root blocker", &["--parent", &epic, "-p", "2"]);
+    let mid = a.create_with("Middle step", &["--parent", &epic, "-p", "2"]);
+    let leaf = a.create_with("Leaf step", &["--parent", &epic, "-p", "0"]);
+    let outside = a.create_with("Outside", &["-p", "3"]);
     a.bead(["dep", "add", &mid, &root_blk]);
     a.bead(["dep", "add", &leaf, &mid]);
 
@@ -288,8 +266,8 @@ fn stats_and_blocked_bottlenecks_report_health_and_subtree_scopes() {
     assert!(blocked_ids.contains(&mid) && blocked_ids.contains(&leaf));
 
     let b = Machine::new(&sandbox, "b");
-    let cyc_1 = create(&a, &["Unrelated loop 1"]);
-    let cyc_2 = create(&a, &["Unrelated loop 2"]);
+    let cyc_1 = a.create("Unrelated loop 1");
+    let cyc_2 = a.create("Unrelated loop 2");
     a.bead(["sync"]);
     b.bead(["sync"]);
     a.bead(["dep", "add", &cyc_1, &cyc_2, "--offline"]);
@@ -308,14 +286,14 @@ fn stats_and_blocked_bottlenecks_report_health_and_subtree_scopes() {
 fn epic_finish_ranks_ready_to_close_epic_ahead_of_unfinished_work() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "ef");
-    let finishable = create(&a, &["Finishable epic", "-t", "epic", "-p", "3"]);
-    let done_child = create(&a, &["Done child", "--parent", &finishable, "-p", "2"]);
+    let finishable = a.create_with("Finishable epic", &["-t", "epic", "-p", "3"]);
+    let done_child = a.create_with("Done child", &["--parent", &finishable, "-p", "2"]);
     a.bead(["close", &done_child, "-r", "done"]).unwrap();
 
-    let busy = create(&a, &["Busy epic", "-t", "epic", "-p", "0"]);
-    let busy_1 = create(&a, &["Busy 1", "--parent", &busy, "-p", "0"]);
-    let _busy_2 = create(&a, &["Busy 2", "--parent", &busy, "-p", "1"]);
-    let empty_epic = create(&a, &["Empty placeholder epic", "-t", "epic", "-p", "0"]);
+    let busy = a.create_with("Busy epic", &["-t", "epic", "-p", "0"]);
+    let busy_1 = a.create_with("Busy 1", &["--parent", &busy, "-p", "0"]);
+    let _busy_2 = a.create_with("Busy 2", &["--parent", &busy, "-p", "1"]);
+    let empty_epic = a.create_with("Empty placeholder epic", &["-t", "epic", "-p", "0"]);
 
     let ranked = a.bead(["ready", "--sort", "epic-finish"]).unwrap();
     let ids = json_ids(&ranked);
@@ -353,8 +331,8 @@ fn epic_finish_ranks_ready_to_close_epic_ahead_of_unfinished_work() {
 fn ready_fields_leverage_populates_under_default_and_recent_sorts() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "lev-fields");
-    let blocker = create(&a, &["Root blocker", "-p", "2"]);
-    let waiter = create(&a, &["Blocked urgent", "-p", "0"]);
+    let blocker = a.create_with("Root blocker", &["-p", "2"]);
+    let waiter = a.create_with("Blocked urgent", &["-p", "0"]);
     a.bead(["dep", "add", &waiter, &blocker]).unwrap();
 
     let default_plain = a.bead(["ready"]).unwrap();
@@ -388,8 +366,8 @@ fn ready_fields_leverage_populates_under_default_and_recent_sorts() {
 fn update_parent_cycle_reports_witness_and_create_cycle_uses_code_true_hint() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "cyc-hint");
-    let parent = create(&a, &["Parent"]);
-    let child = create(&a, &["Child", "--parent", &parent]);
+    let parent = a.create("Parent");
+    let child = a.create_with("Child", &["--parent", &parent]);
 
     let self_parent = a.run(["update", &parent, "--parent", &parent, "--json"]);
     assert_eq!(self_parent.returncode(), 1, "{}", self_parent.stdout);
@@ -449,7 +427,7 @@ fn conflicts_and_resolve_list_and_settle_concurrent_field_and_status_disputes() 
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let key = create(&a, &["Original title"]);
+    let key = a.create("Original title");
     a.bead(["sync"]);
     b.bead(["sync"]);
 
@@ -540,8 +518,8 @@ fn resolve_preserves_tombstone_reason_and_reports_superseded_named_close() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let deleted = create(&a, &["Delete target"]);
-    let raced = create(&a, &["Raced target"]);
+    let deleted = a.create("Delete target");
+    let raced = a.create("Raced target");
     a.bead(["sync"]);
     b.bead(["sync"]);
 
@@ -615,7 +593,7 @@ fn resolve_refuses_in_progress_via_take_and_default_selection() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let wip = create(&a, &["Disputed WIP"]);
+    let wip = a.create("Disputed WIP");
     a.bead(["sync"]);
     b.bead(["sync"]);
 

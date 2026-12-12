@@ -105,7 +105,7 @@ fn sha256_default_with_a_sha1_project_syncs() {
     let (a, b) = machines(&sandbox, &scratch_git_config(&sandbox, sha256));
     git(&["fetch", "-q", "origin"], Some(a.checkout()), &a.extra);
     a.bead(["init", "--prefix", "of"]);
-    let issue = printed_id(a.bead(["create", "one"]));
+    let issue = a.create("one");
     let why = "SHA-256 default, SHA-1 project";
     assert_published(&a, a.checkout(), &b, b.checkout(), &issue, why);
 }
@@ -116,7 +116,7 @@ fn sync_git_made_in_the_wrong_format_is_made_again() {
     let plain = scratch_git_config(&sandbox, "");
     let (a, b) = machines(&sandbox, &plain);
     a.bead(["init", "--prefix", "of"]);
-    let issue = printed_id(a.bead(["create", "one"]));
+    let issue = a.create("one");
     poison(&a, &plain);
     let first = a.run(["sync", "--json"]);
     assert_eq!(

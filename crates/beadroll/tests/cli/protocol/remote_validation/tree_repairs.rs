@@ -50,8 +50,7 @@ fn non_regular_mode_on_canonical_journal_path_is_repaired_even_with_legacy_folde
             listed.starts_with(&format!("100644 blob {blob_sha}\t000001.jsonl")),
             "{label}: {listed}"
         );
-        let fresh = Machine::new(&sandbox, &format!("fresh-{label}"));
-        fresh.bead(["sync"]);
+        let fresh = Machine::new(&sandbox, &format!("fresh-{label}")).synced();
         assert_eq!(
             issue_titles(&fresh),
             BTreeSet::from(["published".to_owned()]),
@@ -106,8 +105,7 @@ fn duplicate_replica_directories_in_remote_tree_are_repaired_on_sync() {
         None,
     );
     assert_eq!(events_listing.lines().collect::<Vec<_>>(), [own.as_str()]);
-    let fresh = Machine::new(&sandbox, "fresh-after-dup");
-    fresh.bead(["sync"]);
+    let fresh = Machine::new(&sandbox, "fresh-after-dup").synced();
     assert_eq!(
         issue_titles(&fresh),
         BTreeSet::from(["published".to_owned(), "second".to_owned()])

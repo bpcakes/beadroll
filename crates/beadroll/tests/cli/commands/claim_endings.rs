@@ -1,14 +1,13 @@
 use std::path::PathBuf;
 
 use beadroll_store::glob_ending;
-use beadroll_test_support::{Machine, code, json, printed_id};
+use beadroll_test_support::{Machine, code, json};
 
 #[test]
 fn tombstone_update_cannot_leave_a_releasable_claim() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "q05-tombstone");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(a.bead(["create", "delete me"]));
+    let a = Machine::new(&sandbox, "q05-tombstone").initialized("ex");
+    let key = a.create("delete me");
     a.bead(["sync"]);
     let result = a.run(["update", &key, "--claim", "--status", "tombstone", "--json"]);
     assert_eq!(result.returncode(), 1, "{}", result.stdout);
@@ -25,8 +24,7 @@ fn tombstone_update_cannot_leave_a_releasable_claim() {
         .flat_map(|replica| glob_ending(&replica.join("claims"), ".json"))
         .collect();
     assert_eq!(claims, Vec::<PathBuf>::new());
-    let peer = Machine::new(&sandbox, "q05-rejected-peer");
-    peer.bead(["sync"]);
+    let peer = Machine::new(&sandbox, "q05-rejected-peer").synced();
     assert_eq!(peer.show(&key)["status"], json!("open"));
     assert!(peer.show(&key).get("claim").is_none());
 }
@@ -34,12 +32,10 @@ fn tombstone_update_cannot_leave_a_releasable_claim() {
 #[test]
 fn offline_close_ends_a_provisional_claim() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "q11-provisional");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(a.bead(["create", "offline work"]));
+    let a = Machine::new(&sandbox, "q11-provisional").initialized("ex");
+    let key = a.create("offline work");
     a.bead(["sync"]);
-    let concurrent = Machine::new(&sandbox, "q11-concurrent");
-    concurrent.bead(["sync"]);
+    let concurrent = Machine::new(&sandbox, "q11-concurrent").synced();
 
     concurrent.bead(["claim", &key, "--offline"]);
     a.bead(["claim", &key, "--offline"]);

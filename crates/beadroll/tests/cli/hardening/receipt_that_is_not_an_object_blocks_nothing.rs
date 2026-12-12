@@ -1,12 +1,11 @@
-use beadroll_test_support::{Machine, printed_id};
+use beadroll_test_support::Machine;
 
 #[test]
 fn list_receipt_does_not_block_claims() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "shape");
-    a.bead(["init", "--prefix", "ex"]);
-    let x = printed_id(a.bead(["create", "X"]));
-    let y = printed_id(a.bead(["create", "Y"]));
+    let a = Machine::new(&sandbox, "shape").initialized("ex");
+    let x = a.create("X");
+    let y = a.create("Y");
     a.bead(["sync"]);
     let pending = a.store().join("pending");
     if !pending.is_dir() {

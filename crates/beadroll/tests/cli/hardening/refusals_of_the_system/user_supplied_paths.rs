@@ -2,7 +2,7 @@ use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{Machine, failure_code, json_member, printed_id, skipped_as_root};
+use beadroll_test_support::{Machine, failure_code, json_member, skipped_as_root};
 use rustix::fs::{Access, access};
 
 fn line_count(text: &str) -> usize {
@@ -36,9 +36,8 @@ fn oserror_on_a_user_supplied_input_path_is_io_and_writes_nothing() {
         return;
     }
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(a.bead(["create", "x"]));
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("x");
     a.bead(["sync"]);
     let root = sandbox.root();
     std::fs::write(root.join("afile"), "x").unwrap();
@@ -93,8 +92,7 @@ fn export_output_path_errors_are_io_and_missing_parents_are_created() {
         return;
     }
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "x"]);
     let root = sandbox.root();
     std::fs::write(root.join("afile"), "x").unwrap();

@@ -78,7 +78,7 @@ fn failed_command_with_closed_stderr_keeps_its_status() {
 fn closed_stdout_on_success_exits_zero_and_store_stays_private() {
     let sandbox = crate::sandbox();
     let machine = machine(&sandbox, "pipe-ok");
-    let key = printed_id(machine.bead(["create", "pipe"]));
+    let key = machine.create("pipe");
     let (read, write) = std::io::pipe().unwrap();
     drop(read);
     let mut command = machine.cmd(["show", &key]).command();
@@ -111,13 +111,13 @@ fn json_keeps_bidi_text() {
 fn prime_matches_ready_and_help_outside_a_repository_is_silent() {
     let sandbox = crate::sandbox();
     let machine = machine(&sandbox, "prime");
-    let open_id = printed_id(machine.bead(["create", "open"]));
+    let open_id = machine.create("open");
     machine.bead(["create", "blocked", "--deps", &format!("blocks:{open_id}")]);
-    let claimed = printed_id(machine.bead(["create", "claimed"]));
+    let claimed = machine.create("claimed");
     machine.bead(["claim", &claimed, "--offline"]);
-    let deferred = printed_id(machine.bead(["create", "deferred"]));
+    let deferred = machine.create("deferred");
     machine.bead(["update", &deferred, "--status", "deferred"]);
-    let closed = printed_id(machine.bead(["create", "closed"]));
+    let closed = machine.create("closed");
     machine.bead(["close", &closed, "--reason", "done"]);
     let epic = printed_id(machine.bead(["create", "epic", "--type", "epic"]));
     machine.bead(["create", "child", "--parent", &epic]);
@@ -205,7 +205,7 @@ fn an_import_holding_nan_is_refused_whole_with_a_strict_json_error() {
 fn closed_downstream_pipe_has_defined_quiet_exit() {
     let sandbox = crate::sandbox();
     let machine = machine(&sandbox, "pipe");
-    let key = printed_id(machine.bead(["create", "pipe target"]));
+    let key = machine.create("pipe target");
     let mut command = machine.cmd(["show", &key]).command();
     let mut child = command
         .stdout(Stdio::piped())
@@ -243,8 +243,7 @@ fn machine_json_preserves_and_escapes_control_data() {
 #[test]
 fn export_with_json_needs_a_file() {
     let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
-    machine.bead(["init", "--prefix", "ex"]);
+    let machine = Machine::new(&sandbox, "a").initialized("ex");
     machine.bead(["create", "x"]);
     let refused = machine.run(["export", "--json"]);
     assert_eq!(code(&refused), "USAGE", "{}", refused.stderr);
@@ -265,8 +264,7 @@ fn export_with_json_needs_a_file() {
 #[test]
 fn show_text_gives_the_external_ref_and_the_estimate() {
     let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
-    machine.bead(["init", "--prefix", "ex"]);
+    let machine = Machine::new(&sandbox, "a").initialized("ex");
     let made = ["create", "x", "--external-ref", "gh-12", "--estimate", "90"];
     let key = machine.bead(made).unwrap()["id"]
         .as_str()
@@ -288,8 +286,7 @@ fn show_text_gives_the_external_ref_and_the_estimate() {
 #[test]
 fn create_silent_prints_the_id_alone_offline_too() {
     let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
-    machine.bead(["init", "--prefix", "ex"]);
+    let machine = Machine::new(&sandbox, "a").initialized("ex");
     let made = machine.run(["create", "x", "--silent", "--offline"]);
     assert_eq!(made.returncode(), 0, "{}", made.stderr);
     assert_eq!(made.stdout.lines().count(), 1, "{:?}", made.stdout);

@@ -2,7 +2,7 @@ use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{Json, Machine, Run, parse_json, printed_id, skipped_as_root};
+use beadroll_test_support::{Json, Machine, Run, parse_json, skipped_as_root};
 
 fn failed_call(run: &Run) -> (Option<String>, String) {
     if run.returncode() == 0 {
@@ -57,9 +57,8 @@ fn unlistable_own_journal_is_io_not_no_tracker() {
         return;
     }
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "store-a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(a.bead(["create", "x"]));
+    let a = Machine::new(&sandbox, "store-a").initialized("ex");
+    let key = a.create("x");
     let journal = own_journal(&a);
     let _mode = Unreadable::new(&journal, 0o000);
     let (code, message) = failed_call(&a.run(["show", &key, "--json"]));
@@ -74,9 +73,8 @@ fn unlistable_claims_do_not_turn_a_claimed_issue_ready() {
         return;
     }
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "store-a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(a.bead(["create", "x"]));
+    let a = Machine::new(&sandbox, "store-a").initialized("ex");
+    let key = a.create("x");
     a.bead(["update", &key, "--claim"]);
     assert_eq!(a.show(&key)["status"].as_str(), Some("in_progress"));
     let _mode = Unreadable::new(&own_journal(&a).join("claims"), 0o000);
@@ -129,7 +127,7 @@ fn store_that_is_not_a_directory_is_io() {
     let sandbox = crate::sandbox();
     let mut a = Machine::new(&sandbox, "store-a");
     a.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(a.bead(["create", "x"]));
+    let key = a.create("x");
     let not_a_dir = sandbox.root().join("home-file");
     std::fs::write(&not_a_dir, "not a directory\n").unwrap();
     a.extra
@@ -146,9 +144,8 @@ fn unenterable_store_is_io_not_no_tracker() {
         return;
     }
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "store-a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(a.bead(["create", "x"]));
+    let a = Machine::new(&sandbox, "store-a").initialized("ex");
+    let key = a.create("x");
     let _mode = Unreadable::new(&a.store(), 0o000);
     for args in [vec!["show", key.as_str()], vec!["info"]] {
         let (code, message) = failed_call(&a.run(args.iter().chain(&["--json"])));

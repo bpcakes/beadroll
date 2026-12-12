@@ -8,12 +8,8 @@ fn resetting_the_ref_to_the_last_valid_commit_converges_without_loss() {
     let [a, b, c] = ["a", "b", "c"].map(|name| Machine::new(&sandbox, name));
     a.bead(["init", "--prefix", "ex"]);
     a.bead(["sync"]);
-    let id = |created: Option<beadroll_test_support::Json>| {
-        let created = created.expect("an issue");
-        created["id"].as_str().expect("an id").to_owned()
-    };
-    let key = id(a.bead(["create", "work"]));
-    let other = id(a.bead(["create", "other"]));
+    let key = a.create("work");
+    let other = a.create("other");
     for machine in [&a, &b, &c] {
         machine.bead(["sync"]);
     }

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use beadroll_test_support::{Json, Machine, printed_id, reported_code};
+use beadroll_test_support::{Json, Machine, reported_code};
 
 use super::fixtures::{rust_machine as machine, set_stamps};
 
@@ -12,10 +12,9 @@ const NEARLY_48_HOURS: i64 = 47 * 3600 * 1000;
 fn work_written_offline_months_ago_still_merges() {
     let sandbox = crate::sandbox();
     let away = machine(&sandbox, "clock-away");
-    let key = printed_id(away.bead(["create", "shared"]));
+    let key = away.create("shared");
     away.bead(["sync"]);
-    let here = crate::rust_only(&sandbox, "clock-here");
-    here.bead(["sync"]);
+    let here = crate::rust_only(&sandbox, "clock-here").synced();
     let old = away
         .cmd([
             "comments",
@@ -84,10 +83,9 @@ fn clock_skew_does_not_override_causality() {
         update.env("BEAD_FAILPOINTS", BEHIND).run()
     };
     let past = machine(&sandbox, "clock-past");
-    let key = printed_id(past.bead(["create", "base"]));
+    let key = past.create("base");
     past.bead(["sync"]);
-    let future = crate::rust_only(&sandbox, "clock-future");
-    future.bead(["sync"]);
+    let future = crate::rust_only(&sandbox, "clock-future").synced();
     past.bead(["update", &key, "--title", "from-a"]);
     past.bead(["sync"]);
     future.bead(["sync"]);
@@ -104,7 +102,7 @@ fn clock_skew_does_not_override_causality() {
         "{stamps:?}"
     );
 
-    let key2 = printed_id(past.bead(["create", "race"]));
+    let key2 = past.create("race");
     past.bead(["sync"]);
     future.bead(["sync"]);
     past.bead(["update", &key2, "--title", "alpha"]);

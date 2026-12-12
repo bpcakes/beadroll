@@ -1,5 +1,5 @@
 use beadroll_store::glob_ending;
-use beadroll_test_support::{Gate, beside, printed_id};
+use beadroll_test_support::{Gate, beside};
 
 use crate::hardening::{TrackerSetup, rust_tracker_machine};
 
@@ -7,8 +7,8 @@ use crate::hardening::{TrackerSetup, rust_tracker_machine};
 fn ordinary_contention_after_a_settled_receipt_retries_the_claim() {
     let sandbox = crate::sandbox();
     let a = rust_tracker_machine(&sandbox, "contend", TrackerSetup::Init);
-    let x = printed_id(a.bead(["create", "X"]));
-    let y = printed_id(a.bead(["create", "Y"]));
+    let x = a.create("X");
+    let y = a.create("Y");
     a.bead(["sync"]);
     let b = rust_tracker_machine(&sandbox, "contend-b", TrackerSetup::Sync);
     let lost = a

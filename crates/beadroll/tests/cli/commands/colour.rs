@@ -1,10 +1,9 @@
 use beadroll_test_support::{Machine, Run, parse_json, uncoloured};
 
 fn set_up(sandbox: &beadroll_test_support::Sandbox) -> (Machine, String) {
-    let a = Machine::new(sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let made = a.bead(["create", "esc\u{1b}[31mRED"]).unwrap();
-    (a, made["id"].as_str().unwrap().to_owned())
+    let a = Machine::new(sandbox, "a").initialized("ex");
+    let key = a.create("esc\u{1b}[31mRED");
+    (a, key)
 }
 
 fn coloured(text: &str) -> bool {

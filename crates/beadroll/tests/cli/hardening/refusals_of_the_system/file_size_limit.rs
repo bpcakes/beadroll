@@ -10,11 +10,8 @@ fn file_size_limit_is_io_and_the_next_write_and_sync_are_clean() {
         return;
     }
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    a.bead(["sync"]);
-    let other = Machine::new(&sandbox, "other");
-    other.bead(["sync"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex").synced();
+    let other = Machine::new(&sandbox, "other").synced();
     let body = sandbox.root().join("big.txt");
     std::fs::write(&body, "z".repeat(300_000)).unwrap();
     let body = body.to_str().expect("a UTF-8 path");

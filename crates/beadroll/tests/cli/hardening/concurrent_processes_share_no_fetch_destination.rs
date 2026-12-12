@@ -102,8 +102,7 @@ fn broken_fetch_ref(machine: &Machine) -> PathBuf {
 #[test]
 fn a_fetch_that_loses_to_another_fetch_tries_again() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "again");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "again").initialized("ex");
     let other = broken_fetch_ref(&a);
     let gate = Gate::new(&sandbox, "fetch-again");
     let failpoints = format!("fetch.retry={}", gate.action());
@@ -122,8 +121,7 @@ fn a_fetch_that_loses_to_another_fetch_tries_again() {
 #[test]
 fn a_fetch_that_keeps_losing_gives_up_after_five_attempts() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "gives-up");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "gives-up").initialized("ex");
     broken_fetch_ref(&a);
     let waited = |nth: u32| {
         let failpoints = format!("fetch.retry@nth({nth})=exit(7)");

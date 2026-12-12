@@ -163,8 +163,7 @@ fn claims_and_disputed_statuses_count_inside_as_everywhere() {
     a.bead(["claim", "ex-t", "--offline"]);
     assert_eq!(ids(&a, &["ex-e"]), ["ex-d1", "ex-s", "ex-c1", "ex-f1"]);
     assert_eq!(ids(&a, &["ex-f"]), ["ex-s", "ex-f1"]);
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     a.bead(["update", "ex-c1", "--status", "deferred", "--offline"]);
     b.bead(["update", "ex-c1", "--status", "open", "--offline"]);
     for machine in [&a, &b, &a] {
@@ -216,8 +215,7 @@ fn a_loop_through_the_root_and_a_chain_deeper_than_the_recursion_limit() {
 fn check_filtered_errors(argvs: &[&[&str]], expected: &str) {
     let (_sandbox, a) = set_up();
     let fresh = crate::sandbox();
-    let empty = Machine::new(&fresh, "empty");
-    empty.bead(["init", "--prefix", "ex"]);
+    let empty = Machine::new(&fresh, "empty").initialized("ex");
     let cases: [(&Machine, &[&str]); 2] = [(&empty, &[]), (&a, &["--label", "absent"])];
     for &argv in argvs {
         for (machine, filters) in cases {

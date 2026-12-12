@@ -160,8 +160,7 @@ fn parallel_rotation_preserves_causal_predecessor_and_all_events() {
         Some(0)
     );
     a.bead(["sync"]);
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     assert_eq!(a.export(), b.export());
 }
 

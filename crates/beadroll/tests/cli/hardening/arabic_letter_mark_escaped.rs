@@ -3,8 +3,7 @@ use beadroll_test_support::Machine;
 #[test]
 fn arabic_letter_mark_is_escaped_like_the_other_bidi_controls() {
     let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "bidi");
-    machine.bead(["init", "--prefix", "ex"]);
+    let machine = Machine::new(&sandbox, "bidi").initialized("ex");
     let (alm, rlm) = ("\u{061c}", "\u{200f}");
     let created = machine.run([
         "create",

@@ -47,8 +47,7 @@ fn outcome(run: &Run) -> (i32, Option<String>) {
 #[test]
 fn foreign_derived_workspace_id_is_refused() {
     let sandbox = crate::sandbox();
-    let victim = Machine::new(&sandbox, "victim");
-    victim.bead(["init", "--prefix", "p"]);
+    let victim = Machine::new(&sandbox, "victim").initialized("p");
     let secret = printed_id(victim.bead(["create", "SECRET acquisition plan", "-p", "1"]));
     victim.bead(["sync"]);
     let info = victim.bead(["info"]).expect("info prints a record");

@@ -1,9 +1,7 @@
 use std::path::Path;
 
 use beadroll_core::text::is_space;
-use beadroll_test_support::{
-    Json, Machine, Sandbox, code, json, json_id, json_ids, json_line, parse_json,
-};
+use beadroll_test_support::{Json, Machine, Sandbox, code, json, json_ids, json_line, parse_json};
 
 struct CompatSetup {
     sandbox: Sandbox,
@@ -14,10 +12,9 @@ struct CompatSetup {
 
 fn set_up() -> CompatSetup {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "compat");
-    a.bead(["init", "--prefix", "ex"]);
-    let x = json_id(&a.bead(["create", "Issue X"]).unwrap());
-    let y = json_id(&a.bead(["create", "Issue Y"]).unwrap());
+    let a = Machine::new(&sandbox, "compat").initialized("ex");
+    let x = a.create("Issue X");
+    let y = a.create("Issue Y");
     CompatSetup { sandbox, a, x, y }
 }
 

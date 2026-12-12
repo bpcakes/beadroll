@@ -5,12 +5,8 @@ use beadroll_test_support::{Machine, parse_json, shell_quoted};
 #[test]
 fn closed_stdin_for_every_dash_reader_is_a_structured_error() {
     let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "closed-stdin");
-    m.bead(["init", "--prefix", "cs"]);
-    let key = m.bead(["create", "seed"]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let m = Machine::new(&sandbox, "closed-stdin").initialized("cs");
+    let key = m.create("seed");
     let before = m.export();
     let cases: [(&str, &[&str]); 4] = [
         ("comments add -f -", &["comments", "add", &key, "-f", "-"]),

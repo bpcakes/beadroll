@@ -3,9 +3,7 @@ use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{
-    Json, Machine, Sandbox, executable, json_member, printed_id, shell_quoted,
-};
+use beadroll_test_support::{Json, Machine, Sandbox, executable, json_member, shell_quoted};
 
 fn mode(path: &Path) -> u32 {
     let meta = std::fs::symlink_metadata(path)
@@ -86,7 +84,7 @@ mod data_file_modes {
             m.bead(["init", "--prefix", "ex", "--tracked", "--remote", remote]);
             let own = m.id();
             m.bead(["machines", "--name", &format!("{own}=laptop")]);
-            let key = printed_id(m.bead(["create", "x"]));
+            let key = m.create("x");
             let crashed = m
                 .cmd(["claim", &key, "--json"])
                 .env("BEAD_TEST_CRASH_BEFORE_PUSH", "1")
@@ -101,7 +99,7 @@ mod data_file_modes {
                 modes(&pending)
             );
             m.bead(["claim", &key]);
-            let other = printed_id(m.bead(["create", "y"]));
+            let other = m.create("y");
             let lost = m
                 .cmd(["claim", &other, "--json"])
                 .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
@@ -162,8 +160,7 @@ mod retighten {
     #[test]
     fn a_write_retightens_a_relaxed_store() {
         let sandbox = crate::sandbox();
-        let m = Machine::new(&sandbox, "relax");
-        m.bead(["init", "--prefix", "ex"]);
+        let m = Machine::new(&sandbox, "relax").initialized("ex");
         std::fs::set_permissions(m.home(), Permissions::from_mode(0o755)).unwrap();
         std::fs::set_permissions(m.store(), Permissions::from_mode(0o755)).unwrap();
         m.bead(["list"]);
@@ -251,7 +248,7 @@ mod side_files_ignored {
         let sandbox = crate::sandbox();
         let m = Machine::new(&sandbox, "side");
         m.bead(["init", "--prefix", "ex", "--remote", origin(&sandbox)]);
-        let key = printed_id(m.bead(["create", "x"]));
+        let key = m.create("x");
         m.bead(["claim", &key]);
         let before = m.export();
         let own = m.store().join("events").join(m.replica_id());
@@ -297,7 +294,7 @@ mod kill_at_rename {
         let sandbox = crate::sandbox();
         let m = crate::rust_only(&sandbox, "killed");
         m.bead(["init", "--prefix", "ex", "--remote", origin(&sandbox)]);
-        let key = printed_id(m.bead(["create", "one"]));
+        let key = m.create("one");
         let target = m.checkout().join("issues.jsonl");
         std::fs::write(&target, "previous export\n").unwrap();
         let killed = m
@@ -376,7 +373,7 @@ mod signing_config_is_inert {
         std::fs::write(&config, settings).unwrap();
         let mut m = Machine::new(&sandbox, "signing");
         m.bead(["init", "--prefix", "ex", "--remote", origin(&sandbox)]);
-        let key = printed_id(m.bead(["create", "one"]));
+        let key = m.create("one");
         m.extra.insert("GIT_CONFIG_GLOBAL".into(), config.into());
         m.extra.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
         let claimed = m.run(["claim", &key, "--json"]);

@@ -3,9 +3,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use beadroll_test_support::{
-    Gate, Machine, Run, Sandbox, beside, code, printed_id, skipped_as_root,
-};
+use beadroll_test_support::{Gate, Machine, Run, Sandbox, beside, code, skipped_as_root};
 
 use crate::fixtures::{crashing_after_push, pending_attempts, published_issue};
 
@@ -27,7 +25,7 @@ fn lose_ack(a: &Machine, argv: &[String]) -> PathBuf {
 }
 
 fn release_with_lost_ack(a: &Machine) -> (Vec<String>, PathBuf) {
-    let key = printed_id(a.bead(["create", "held"]));
+    let key = a.create("held");
     a.bead(["claim", &key]);
     let argv = vec!["release".to_owned(), key];
     let attempt = lose_ack(a, &argv);

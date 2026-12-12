@@ -29,11 +29,8 @@ fn unresolved_dependency_is_exported_under_the_records_own_id() {
     let line = json_line(&rec) + "\n";
     std::fs::write(&path, line).unwrap();
     let path = path.to_str().expect("a UTF-8 path");
-    let m1 = Machine::new(&sandbox, "m1");
-    m1.bead(["init", "--prefix", "ex"]);
-    m1.bead(["sync"]);
-    let m2 = Machine::new(&sandbox, "m2");
-    m2.bead(["sync"]);
+    let m1 = Machine::new(&sandbox, "m1").initialized("ex").synced();
+    let m2 = Machine::new(&sandbox, "m2").synced();
     m1.bead(["import", path]);
     m2.bead(["import", path]);
     for machine in [&m1, &m2, &m1, &m2] {

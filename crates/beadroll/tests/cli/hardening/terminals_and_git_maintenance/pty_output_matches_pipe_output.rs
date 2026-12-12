@@ -213,8 +213,7 @@ fn on_terminals(
 #[test]
 fn pty_output_matches_pipe_output_and_escapes_hostile_text() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let long = "L".repeat(3000);
     let hostile = [
         "esc\x1b[31mRED\x1b]0;t\x07",

@@ -109,7 +109,7 @@ fn transport_refusal_reports_gits_reason_not_no_answer() {
     let mut writer = Machine::new(&sandbox, "writer");
     global(&mut writer, &config);
     writer.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(writer.bead(["create", "one"]));
+    let key = writer.create("one");
     writer.bead(["sync"]);
     let ssh = sandbox.root().join("read-only-ssh.sh");
     executable(&ssh, READ_ONLY_SSH);

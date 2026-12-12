@@ -47,13 +47,11 @@ fn remote_rollback_and_deleted_ref_restore_from_surviving_copy() {
     let expected = a.export();
     sandbox.origin_git(["update-ref", "refs/beads/journal", old_tip]);
     a.bead(["sync"]);
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     assert_eq!(b.export(), expected);
     sandbox.origin_git(["update-ref", "-d", "refs/beads/journal"]);
     a.bead(["sync"]);
-    let c = Machine::new(&sandbox, "c");
-    c.bead(["sync"]);
+    let c = Machine::new(&sandbox, "c").synced();
     assert_eq!(c.export(), expected);
 }
 

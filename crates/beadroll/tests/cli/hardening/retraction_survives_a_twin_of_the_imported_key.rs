@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, Sandbox, converge, json_line, printed_id};
+use beadroll_test_support::{Json, Machine, Sandbox, converge, json_line};
 
 use crate::fixtures::beads_record;
 
@@ -50,10 +50,9 @@ fn machines(sandbox: &Sandbox, kind: &str) -> Machines {
     std::fs::write(&a, line(&record("ex-a", "A", Some("ex-b"), kind))).unwrap();
     std::fs::write(&b, line(&record("ex-b", "B", None, "blocks"))).unwrap();
     let (a, b) = (a.to_str().unwrap(), b.to_str().unwrap());
-    let m1 = Machine::new(sandbox, "m1");
-    m1.bead(["init", "--prefix", "ex"]);
+    let m1 = Machine::new(sandbox, "m1").initialized("ex");
     m1.bead(["import", a]);
-    let q = printed_id(m1.bead(["create", "Q"]));
+    let q = m1.create("Q");
     m1.bead(["sync"]);
     let (m2, m3) = (Machine::new(sandbox, "m2"), Machine::new(sandbox, "m3"));
     m2.bead(["sync"]);

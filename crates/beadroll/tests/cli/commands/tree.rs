@@ -1,23 +1,23 @@
 use beadroll_test_support::{Json, Machine, git, json_ids};
 
-use super::fixtures::{create, machine, parent_edge, progress_of, write_segment};
+use super::fixtures::{machine, parent_edge, progress_of, write_segment};
 
 #[test]
 fn tree_depth_zero_reuses_shared_sole_child_progress_across_roots() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "tree");
-    let shared = create(&m, &["Shared child"]);
+    let shared = m.create("Shared child");
     let mut prev = shared.clone();
     let mut chain = Vec::new();
     for idx in 0..4 {
-        prev = create(&m, &[&format!("Chain {idx}"), "--parent", &prev]);
+        prev = m.create_with(&format!("Chain {idx}"), &["--parent", &prev]);
         chain.push(prev.clone());
     }
     m.bead(["close", &chain[0], "-r", "done"]).unwrap();
 
     let mut roots = Vec::new();
     for idx in 0..4 {
-        let root = create(&m, &[&format!("Root {idx}")]);
+        let root = m.create(&format!("Root {idx}"));
         m.bead(["dep", "add", &shared, &root, "--type", "parent-child"])
             .unwrap();
         roots.push(root);
@@ -38,8 +38,8 @@ fn tree_depth_zero_reuses_shared_sole_child_progress_across_roots() {
 fn tree_depth_zero_scopes_blockers_to_rooted_node() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "tree-root");
-    let blocker = create(&m, &["Direct blocker"]);
-    let isolated = create(&m, &["Isolated root"]);
+    let blocker = m.create("Direct blocker");
+    let isolated = m.create("Isolated root");
     m.bead(["dep", "add", &isolated, &blocker]).unwrap();
 
     let rooted = m.bead(["tree", &isolated, "--depth", "0"]).unwrap();
@@ -60,10 +60,10 @@ fn tree_depth_zero_scopes_blockers_to_rooted_node() {
 fn human_tree_shows_external_epic_blockers_and_omits_direct_children() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "tree-epic");
-    let epic = create(&m, &["Blocked epic", "-t", "epic"]);
-    let done_child = create(&m, &["Done epic child", "--parent", &epic]);
-    let open_child = create(&m, &["Open epic child", "--parent", &epic]);
-    let ext_blocker = create(&m, &["External prerequisite"]);
+    let epic = m.create_with("Blocked epic", &["-t", "epic"]);
+    let done_child = m.create_with("Done epic child", &["--parent", &epic]);
+    let open_child = m.create_with("Open epic child", &["--parent", &epic]);
+    let ext_blocker = m.create("External prerequisite");
     m.bead(["close", &done_child, "-r", "done"]).unwrap();
     m.bead(["dep", "add", &epic, &ext_blocker]).unwrap();
 
@@ -100,11 +100,11 @@ fn human_tree_shows_external_epic_blockers_and_omits_direct_children() {
 fn tree_reexpands_shared_node_when_later_reached_at_shallower_depth() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let root = create(&a, &["Root", "-t", "epic", "-p", "1"]);
-    let branch = create(&a, &["Branch A", "--parent", &root, "-p", "1"]);
-    let shared = create(&a, &["Shared X", "--parent", &branch, "-p", "2"]);
-    let mid = create(&a, &["Mid Y", "--parent", &shared, "-p", "2"]);
-    let deep = create(&a, &["Deep Z", "--parent", &mid, "-p", "2"]);
+    let root = a.create_with("Root", &["-t", "epic", "-p", "1"]);
+    let branch = a.create_with("Branch A", &["--parent", &root, "-p", "1"]);
+    let shared = a.create_with("Shared X", &["--parent", &branch, "-p", "2"]);
+    let mid = a.create_with("Mid Y", &["--parent", &shared, "-p", "2"]);
+    let deep = a.create_with("Deep Z", &["--parent", &mid, "-p", "2"]);
     a.bead(["dep", "add", &shared, &root, "--type", "parent-child"]);
 
     let capped = a.bead(["tree", &root, "--depth", "3"]).unwrap();
@@ -119,17 +119,17 @@ fn tree_reexpands_shared_node_when_later_reached_at_shallower_depth() {
 fn tree_diamond_chain_reports_exact_primary_progress() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "diam");
-    let d0 = create(&m, &["Diamond 0"]);
-    let l0 = create(&m, &["Left 0", "--parent", &d0]);
-    let r0 = create(&m, &["Right 0", "--parent", &d0]);
-    let d1 = create(&m, &["Diamond 1", "--parent", &l0]);
+    let d0 = m.create("Diamond 0");
+    let l0 = m.create_with("Left 0", &["--parent", &d0]);
+    let r0 = m.create_with("Right 0", &["--parent", &d0]);
+    let d1 = m.create_with("Diamond 1", &["--parent", &l0]);
     m.bead(["dep", "add", &d1, &r0, "--type", "parent-child"])
         .unwrap();
     m.bead(["dep", "add", &d1, &d0, "--type", "parent-child"])
         .unwrap();
-    let l1 = create(&m, &["Left 1", "--parent", &d1]);
-    let r1 = create(&m, &["Right 1", "--parent", &d1]);
-    let d2 = create(&m, &["Diamond 2", "--parent", &l1]);
+    let l1 = m.create_with("Left 1", &["--parent", &d1]);
+    let r1 = m.create_with("Right 1", &["--parent", &d1]);
+    let d2 = m.create_with("Diamond 2", &["--parent", &l1]);
     m.bead(["dep", "add", &d2, &r1, "--type", "parent-child"])
         .unwrap();
     m.bead(["close", &r0, &d2, "-r", "done"]).unwrap();
@@ -156,10 +156,10 @@ fn tree_diamond_chain_reports_exact_primary_progress() {
 fn tree_connected_cycles_pick_only_upstream_source_scc_as_root() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "cycles");
-    let cyc_a = create(&m, &["Upstream A", "-p", "2"]);
-    let cyc_b = create(&m, &["Upstream B", "-p", "2"]);
-    let cyc_c = create(&m, &["Downstream C", "-p", "0"]);
-    let cyc_d = create(&m, &["Downstream D", "-p", "0"]);
+    let cyc_a = m.create_with("Upstream A", &["-p", "2"]);
+    let cyc_b = m.create_with("Upstream B", &["-p", "2"]);
+    let cyc_c = m.create_with("Downstream C", &["-p", "0"]);
+    let cyc_d = m.create_with("Downstream D", &["-p", "0"]);
     let uid_of = |key: &str| m.show(key)["uid"].as_str().unwrap().to_owned();
     let (ua, ub, uc, ud) = (
         uid_of(&cyc_a),
@@ -199,13 +199,13 @@ fn tree_connected_cycles_pick_only_upstream_source_scc_as_root() {
 fn tree_independent_parent_cycles_with_leaves_keep_both_roots_and_progress() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "cyc");
-    let a1 = create(&m, &["Cycle 1 A", "-p", "1"]);
-    let a2 = create(&m, &["Cycle 1 B", "-p", "1"]);
-    let leaf1 = create(&m, &["Cycle 1 leaf", "-p", "2"]);
-    let b1 = create(&m, &["Cycle 2 A", "-p", "1"]);
-    let b2 = create(&m, &["Cycle 2 B", "-p", "1"]);
-    let b3 = create(&m, &["Cycle 2 C", "-p", "1"]);
-    let leaf2 = create(&m, &["Cycle 2 leaf", "-p", "2"]);
+    let a1 = m.create_with("Cycle 1 A", &["-p", "1"]);
+    let a2 = m.create_with("Cycle 1 B", &["-p", "1"]);
+    let leaf1 = m.create_with("Cycle 1 leaf", &["-p", "2"]);
+    let b1 = m.create_with("Cycle 2 A", &["-p", "1"]);
+    let b2 = m.create_with("Cycle 2 B", &["-p", "1"]);
+    let b3 = m.create_with("Cycle 2 C", &["-p", "1"]);
+    let leaf2 = m.create_with("Cycle 2 leaf", &["-p", "2"]);
     m.bead(["close", &leaf1, "-r", "done"]).unwrap();
     m.bead(["close", &b2, "-r", "done"]).unwrap();
 
@@ -262,11 +262,11 @@ fn tree_independent_parent_cycles_with_leaves_keep_both_roots_and_progress() {
 fn rooted_and_unscoped_tree_keep_open_descendants_under_closed_parent() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "bridge");
-    let epic = create(&m, &["Root epic", "-t", "epic"]);
-    let closed_parent = create(&m, &["Closed phase", "--parent", &epic]);
-    let open_child = create(&m, &["Open follow-up", "--parent", &closed_parent]);
-    let closed_done_parent = create(&m, &["Finished phase", "--parent", &epic]);
-    let closed_leaf = create(&m, &["Finished leaf", "--parent", &closed_done_parent]);
+    let epic = m.create_with("Root epic", &["-t", "epic"]);
+    let closed_parent = m.create_with("Closed phase", &["--parent", &epic]);
+    let open_child = m.create_with("Open follow-up", &["--parent", &closed_parent]);
+    let closed_done_parent = m.create_with("Finished phase", &["--parent", &epic]);
+    let closed_leaf = m.create_with("Finished leaf", &["--parent", &closed_done_parent]);
     m.bead(["close", &closed_parent, &closed_done_parent, &closed_leaf])
         .unwrap();
 
@@ -291,10 +291,10 @@ fn rooted_and_unscoped_tree_keep_open_descendants_under_closed_parent() {
 fn tree_marks_shared_leaves_and_depth_capped_nodes_shared() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "shared");
-    let root = create(&m, &["Root", "-t", "epic"]);
-    let left = create(&m, &["Left", "--parent", &root, "-p", "1"]);
-    let right = create(&m, &["Right", "--parent", &root, "-p", "2"]);
-    let leaf = create(&m, &["Shared leaf", "--parent", &left]);
+    let root = m.create_with("Root", &["-t", "epic"]);
+    let left = m.create_with("Left", &["--parent", &root, "-p", "1"]);
+    let right = m.create_with("Right", &["--parent", &root, "-p", "2"]);
+    let leaf = m.create_with("Shared leaf", &["--parent", &left]);
     m.bead(["dep", "add", &leaf, &right, "--type", "parent-child"])
         .unwrap();
 
@@ -309,7 +309,7 @@ fn tree_marks_shared_leaves_and_depth_capped_nodes_shared() {
     assert!(leaf_nodes[0].get("shared").is_none(), "{leaf_nodes:?}");
     assert_eq!(leaf_nodes[1]["shared"], Json::Bool(true), "{leaf_nodes:?}");
 
-    let _deep = create(&m, &["Deep under shared", "--parent", &leaf]);
+    let _deep = m.create_with("Deep under shared", &["--parent", &leaf]);
     let capped = m.bead(["tree", &root, "--depth", "2"]).unwrap();
     let capped_nodes: Vec<&Json> = capped["nodes"]
         .as_array()
@@ -330,7 +330,7 @@ fn tree_marks_shared_leaves_and_depth_capped_nodes_shared() {
 fn tree_pairs_claim_owner_with_claim_branch_not_later_comment_branch() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "branch");
-    let task = create(&m, &["Branch attribution task"]);
+    let task = m.create("Branch attribution task");
     git(["checkout", "-b", "feature-a"], Some(m.checkout()));
     m.bead(["claim", &task, "--actor", "alice"]).unwrap();
     git(["checkout", "main"], Some(m.checkout()));
@@ -348,8 +348,8 @@ fn tree_and_context_surface_competing_provisional_claims_separately() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let pred = create(&a, &["Contested predecessor"]);
-    let waiter = create(&a, &["Waiting task"]);
+    let pred = a.create("Contested predecessor");
+    let waiter = a.create("Waiting task");
     a.bead(["dep", "add", &waiter, &pred]).unwrap();
     a.bead(["sync"]).unwrap();
     b.bead(["sync"]).unwrap();

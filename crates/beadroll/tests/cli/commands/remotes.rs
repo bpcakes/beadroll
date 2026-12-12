@@ -79,8 +79,7 @@ fn remote_url_shapes_that_are_already_safe() {
     let stored = meta(&scp);
     assert!(stored.contains(url), "{stored}");
 
-    let named = Machine::new(&sandbox, "named");
-    named.bead(["init", "--prefix", "ex"]);
+    let named = Machine::new(&sandbox, "named").initialized("ex");
     git(
         [
             "remote",

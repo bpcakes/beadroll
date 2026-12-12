@@ -1,6 +1,6 @@
 use crate::fixtures::crashing_after_push;
 use crate::hardening::status_and_owner;
-use beadroll_test_support::{Machine, Run, Sandbox, printed_id};
+use beadroll_test_support::{Machine, Run, Sandbox};
 
 const META: &str = "/meta.json";
 
@@ -35,8 +35,8 @@ fn answered(run: &Run) -> (i32, String) {
 fn accepted_command_is_not_reported_as_io_when_meta_cannot_be_written() {
     let sandbox = crate::sandbox();
     let (a, obs) = set_up(&sandbox);
-    let released = printed_id(a.bead(["create", "released"]));
-    let closed = printed_id(a.bead(["create", "closed"]));
+    let released = a.create("released");
+    let closed = a.create("closed");
     a.bead(["sync"]);
     a.bead(["claim", &released]);
     let cases: [(&str, Vec<&str>, &str); 2] = [
@@ -74,7 +74,7 @@ fn accepted_command_is_not_reported_as_io_when_meta_cannot_be_written() {
 fn recognised_retry_is_not_reported_as_io_when_meta_cannot_be_written() {
     let sandbox = crate::sandbox();
     let (a, _) = set_up(&sandbox);
-    let key = printed_id(a.bead(["create", "x"]));
+    let key = a.create("x");
     a.bead(["sync"]);
     a.bead(["claim", &key]);
     let lost = crashing_after_push(&a, &["release", &key, "--json"]).run();
@@ -97,11 +97,10 @@ fn recognised_retry_is_not_reported_as_io_when_meta_cannot_be_written() {
 fn owner_close_whose_publish_hits_a_full_volume_is_recorded_not_failed() {
     let sandbox = crate::sandbox();
     let (a, _) = set_up(&sandbox);
-    let key = printed_id(a.bead(["create", "x"]));
+    let key = a.create("x");
     a.bead(["sync"]);
     a.bead(["claim", &key]);
-    let b = crate::rust_only(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = crate::rust_only(&sandbox, "b").synced();
     b.bead(["create", "growth on b"]);
     b.bead(["sync"]);
     let foreign = format!("/events/{}/", b.replica_id());

@@ -1,23 +1,17 @@
 use beadroll_core::json::{Format, write};
 use beadroll_test_support::{Json, Machine, git, parse_json, path_text};
 
-use super::fixtures::{create, machine, workspace_dir};
+use super::fixtures::{machine, workspace_dir};
 
 #[test]
 fn stats_recomputes_scope_on_text_cache_fallback() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "stats");
-    let epic = create(&m, &["Root epic", "-t", "epic"]);
-    let _child_missing = create(&m, &["Missing AC", "--parent", &epic]);
-    let _child_with_ac = create(
-        &m,
-        &[
-            "Has AC",
-            "--parent",
-            &epic,
-            "--acceptance",
-            "covered by tests",
-        ],
+    let epic = m.create_with("Root epic", &["-t", "epic"]);
+    let _child_missing = m.create_with("Missing AC", &["--parent", &epic]);
+    let _child_with_ac = m.create_with(
+        "Has AC",
+        &["--parent", &epic, "--acceptance", "covered by tests"],
     );
 
     let first = m.bead(["stats", &epic]).unwrap();
@@ -45,7 +39,7 @@ fn stats_recomputes_scope_on_text_cache_fallback() {
 fn stats_reports_unpublished_error_on_corrupt_meta() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    create(&a, &["Any task"]);
+    a.create("Any task");
     a.bead(["sync"]);
 
     let meta_path = workspace_dir(&a).join("meta.json");
@@ -73,19 +67,13 @@ fn stats_reports_unpublished_error_on_corrupt_meta() {
 fn scoped_stats_hydrates_texts_only_for_open_in_scope_issues() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "stats");
-    let epic = create(&m, &["Scoped epic", "-t", "epic"]);
-    let _scoped_open = create(&m, &["Scoped open without ac", "--parent", &epic]);
-    let _scoped_ac = create(
-        &m,
-        &[
-            "Scoped open with ac",
-            "--parent",
-            &epic,
-            "--acceptance",
-            "tests pass",
-        ],
+    let epic = m.create_with("Scoped epic", &["-t", "epic"]);
+    let _scoped_open = m.create_with("Scoped open without ac", &["--parent", &epic]);
+    let _scoped_ac = m.create_with(
+        "Scoped open with ac",
+        &["--parent", &epic, "--acceptance", "tests pass"],
     );
-    let scoped_closed = create(&m, &["Scoped closed without ac", "--parent", &epic]);
+    let scoped_closed = m.create_with("Scoped closed without ac", &["--parent", &epic]);
     m.bead(["close", &scoped_closed, "-r", "done"]).unwrap();
 
     let scoped = m.bead(["stats", &epic]).unwrap();
@@ -119,10 +107,10 @@ fn stats_cycles_counts_active_waits_for_deadlocks_and_ignores_closed_cycles() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let epic = create(&a, &["Deadlocked epic", "-t", "epic"]);
-    let child = create(&a, &["Deadlocked child"]);
-    let hist_a = create(&a, &["Closed loop A"]);
-    let hist_b = create(&a, &["Closed loop B"]);
+    let epic = a.create_with("Deadlocked epic", &["-t", "epic"]);
+    let child = a.create("Deadlocked child");
+    let hist_a = a.create("Closed loop A");
+    let hist_b = a.create("Closed loop B");
     a.bead(["sync"]);
     b.bead(["sync"]);
 
@@ -163,7 +151,7 @@ fn stats_cycles_counts_active_waits_for_deadlocks_and_ignores_closed_cycles() {
 fn stats_reports_unpublished_error_on_conflicting_coordination_remote() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    create(&a, &["Tracked task"]);
+    a.create("Tracked task");
     let coord = sandbox.root().join("coord.git");
     git(["init", "-q", "--bare", path_text(&coord)], None);
     git(
@@ -205,7 +193,7 @@ fn stats_reports_unpublished_error_on_conflicting_coordination_remote() {
 fn stats_reports_unpublished_error_on_truncated_meta_with_explicit_remote() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    create(&a, &["Published task"]);
+    a.create("Published task");
     a.bead(["sync"]).unwrap();
 
     std::fs::write(workspace_dir(&a).join("meta.json"), "").unwrap();

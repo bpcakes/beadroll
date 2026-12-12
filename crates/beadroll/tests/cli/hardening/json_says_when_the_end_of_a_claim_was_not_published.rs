@@ -1,8 +1,7 @@
 use beadroll_test_support::{Json, Machine, Run, Sandbox, parse_json};
 
 fn setup(sandbox: &Sandbox) -> (Machine, Vec<String>) {
-    let a = Machine::new(sandbox, "a");
-    a.bead(["init", "--prefix", "gj"]);
+    let a = Machine::new(sandbox, "a").initialized("gj");
     let keys: Vec<String> = ["closed", "deleted", "updated", "control", "text"]
         .into_iter()
         .map(|name| {

@@ -93,8 +93,7 @@ fn a_blocker_note_identifies_a_provisional_claimant() {
 fn a_blocker_note_shows_confirmed_and_provisional_claimants_together() {
     let sandbox = crate::sandbox();
     let (a, _) = tracker(&sandbox);
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     a.bead(["claim", "ex-4"]);
     b.bead(["claim", "ex-4", "--offline"]);
     b.bead(["sync"]);

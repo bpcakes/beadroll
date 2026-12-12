@@ -3,15 +3,13 @@ use beadroll_test_support::{Machine, Sandbox, converge, path_text};
 use crate::fixtures::{blocking_record as record, edges};
 
 fn pair(sandbox: &Sandbox) -> (Machine, Machine) {
-    let m1 = Machine::new(sandbox, "m1");
-    m1.bead(["init", "--prefix", "ex"]);
+    let m1 = Machine::new(sandbox, "m1").initialized("ex");
     m1.bead([
         "import",
         path_text(&sandbox.records("a.jsonl", &[record("ex-a", &["ex-b"])])),
     ]);
     m1.bead(["sync"]);
-    let m2 = Machine::new(sandbox, "m2");
-    m2.bead(["sync"]);
+    let m2 = Machine::new(sandbox, "m2").synced();
     assert_eq!(edges(&m2, "ex-a"), []);
     (m1, m2)
 }

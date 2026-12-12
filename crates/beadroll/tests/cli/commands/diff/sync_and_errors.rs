@@ -4,7 +4,7 @@ use beadroll_core::json::write;
 use beadroll_test_support::events::Event;
 use beadroll_test_support::{Json, Machine, code, json, parse_json};
 
-use super::super::fixtures::{create, first_segment, machine, rust_machine};
+use super::super::fixtures::{first_segment, machine, rust_machine};
 use super::{forge_foreign_issue_key, prime_cursor, published_pair};
 use crate::fixtures::COMPACT_ASCII;
 
@@ -25,11 +25,11 @@ fn diff_sync_surfaces_transport_error_for_missing_epic_and_uninitialized_clone()
     let sandbox = crate::sandbox();
     let a = rust_machine(&sandbox, "a");
     let b = crate::rust_only(&sandbox, "b");
-    create(&a, &["Shared"]);
+    a.create("Shared");
     a.bead(["sync"]);
     b.bead(["sync"]);
 
-    let peer_epic = create(&b, &["Peer epic", "-t", "epic"]);
+    let peer_epic = b.create_with("Peer epic", &["-t", "epic"]);
     let peer_uid = b.show(&peer_epic)["uid"].as_str().unwrap().to_owned();
 
     let missing_epic = a
@@ -102,7 +102,7 @@ fn prime_sync_and_diff_sync_report_applied_side_effects_on_remote_refused() {
 
     for cmd in [["prime", "--sync", "--json"], ["diff", "--sync", "--json"]] {
         let replacement = forge_foreign_issue_key(&a, &b, &key);
-        create(&b, &["Offline edit blocked by hook", "--offline"]);
+        b.create_with("Offline edit blocked by hook", &["--offline"]);
         let out = b.run(cmd);
         assert_eq!(out.returncode(), 1, "{cmd:?}: {}", out.stdout);
         assert_eq!(code(&out), "REMOTE_REFUSED", "{cmd:?}: {}", out.stderr);
@@ -115,7 +115,7 @@ fn prime_sync_and_diff_sync_report_applied_side_effects_on_remote_refused() {
 fn diff_and_verbose_log_flag_ignored_additive_format1_updates() {
     let sandbox = crate::sandbox();
     let a = rust_machine(&sandbox, "a");
-    let key = create(&a, &["Original title"]);
+    let key = a.create("Original title");
     let cursor = prime_cursor(&a);
 
     append_after_last(
@@ -170,7 +170,7 @@ fn diff_and_verbose_log_mark_superseded_close_as_ignored() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let key = create(&a, &["Contested task"]);
+    let key = a.create("Contested task");
     a.bead(["claim", &key]);
     b.bead(["sync"]);
 

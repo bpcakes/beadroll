@@ -1,4 +1,4 @@
-use beadroll_test_support::{Machine, git, json, json_line, printed_id};
+use beadroll_test_support::{Machine, git, json, json_line};
 
 #[test]
 fn tracked_remote_that_looks_like_an_option_runs_nothing() {
@@ -11,7 +11,7 @@ fn tracked_remote_that_looks_like_an_option_runs_nothing() {
     let tracked = json!({"workspace": "ws-option-0001", "remote": remote});
     std::fs::write(&config, json_line(&tracked)).unwrap();
     a.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(a.bead(["create", "work"]));
+    let key = a.create("work");
     let claim = a.run(["claim", &key, "--json"]);
     assert!(
         !claim_marker.exists(),
@@ -46,7 +46,7 @@ fn tracked_remote_that_looks_like_an_option_runs_nothing() {
     )
     .unwrap();
     b.bead(["init", "--prefix", "ex"]);
-    let other = printed_id(b.bead(["create", "work"]));
+    let other = b.create("work");
     let honest = b.run(["claim", &other, "--json"]);
     assert_eq!(honest.returncode(), 0, "{}", honest.stderr);
     assert!(

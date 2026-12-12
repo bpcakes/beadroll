@@ -39,8 +39,7 @@ fn git(sandbox: &Sandbox, args: &[&str], cwd: &Path) -> String {
 }
 
 fn close_on_a_feature_branch(sandbox: &Sandbox, a: &Machine) -> (String, PathBuf) {
-    let created = a.bead(["create", "one"]).expect("bead printed a result");
-    let key = created["id"].as_str().expect("an id").to_owned();
+    let key = a.create("one");
     let tree = sandbox.root().join("wt");
     let worktree = tree.to_str().unwrap();
     let add = ["worktree", "add", "-q", worktree, "-b", "feat"];

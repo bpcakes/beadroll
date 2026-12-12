@@ -4,7 +4,7 @@ use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::json::Object;
 use beadroll_test_support::{
-    Json, Machine, code, json, json_line, json_lines, json_member, parse_json, printed_id,
+    Json, Machine, code, json, json_line, json_lines, json_member, parse_json,
 };
 
 use super::fixtures::{STAND_IN, machine, published_issue, record, record_text, strict_json};
@@ -40,7 +40,7 @@ fn non_utf8_input_is_a_structured_error() {
 
     let raw = sandbox.root().join("raw.txt");
     std::fs::write(&raw, b"caf\xff").unwrap();
-    let key = printed_id(machine.bead(["create", "file target"]));
+    let key = machine.create("file target");
     let updated = machine.run([
         "update",
         &key,
@@ -345,12 +345,10 @@ fn incremental_import_resolves_late_dependency_target() {
     let both = json_line(&issue_a) + "\n" + &json_line(&issue_b) + "\n";
     std::fs::write(&all_path, both).unwrap();
 
-    let split = Machine::new(&sandbox, "q06-split");
-    split.bead(["init", "--prefix", "ex"]);
+    let split = Machine::new(&sandbox, "q06-split").initialized("ex");
     split.bead(["import", a_path.to_str().unwrap()]);
     split.bead(["import", b_path.to_str().unwrap()]);
-    let one = Machine::new(&sandbox, "q06-one");
-    one.bead(["init", "--prefix", "ex"]);
+    let one = Machine::new(&sandbox, "q06-one").initialized("ex");
     one.bead(["import", all_path.to_str().unwrap()]);
 
     assert_eq!(
@@ -373,8 +371,7 @@ fn incremental_import_resolves_late_dependency_target() {
 #[test]
 fn reserved_dangling_extra_cannot_crash_export() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "q10-import");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "q10-import").initialized("ex");
     let record = json!({
         "id": "ex-one", "title": "one", "status": "open", "priority": 2,
         "issue_type": "task", "_dangling_dependencies": "user supplied"

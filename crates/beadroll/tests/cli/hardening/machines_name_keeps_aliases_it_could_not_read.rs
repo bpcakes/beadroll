@@ -14,8 +14,7 @@ fn well_formed() -> String {
 }
 
 fn setup(sandbox: &Sandbox) -> (Machine, PathBuf) {
-    let machine = Machine::new(sandbox, "aliases");
-    machine.bead(["init", "--prefix", "ex"]);
+    let machine = Machine::new(sandbox, "aliases").initialized("ex");
     let aliases = machine.home().join("aliases.json");
     (machine, aliases)
 }

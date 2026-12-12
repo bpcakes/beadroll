@@ -38,8 +38,7 @@ fn plant_cycle(machine: &Machine, on: &str) {
 }
 
 fn writes_apply(machine: &Machine) {
-    let made = machine.bead(["create", "y"]).expect("an issue");
-    let key = made["id"].as_str().expect("a key").to_owned();
+    let key = machine.create("y");
     let shown = machine.show(&key);
     assert_eq!(shown["title"], Json::from("y"), "{shown:?}");
     let child = machine
@@ -51,8 +50,7 @@ fn writes_apply(machine: &Machine) {
 #[test]
 fn a_write_beside_a_pending_cycle_builds_on_the_machines_last_record() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     a.bead(["create", "x"]);
     plant_cycle(&a, &tail_of(&a));
     writes_apply(&a);
@@ -61,8 +59,7 @@ fn a_write_beside_a_pending_cycle_builds_on_the_machines_last_record() {
 #[test]
 fn a_write_builds_on_the_last_record_where_the_clock_went_back() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     a.bead(["create", "x"]);
     let before = tail_of(&a);
     let back = a
@@ -96,10 +93,8 @@ fn append_waiting(machine: &Machine, issue: &str) -> String {
 #[test]
 fn a_release_beside_a_waiting_last_event_builds_on_the_frontier_alone() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let made = a.bead(["create", "x"]).expect("an issue");
-    let key = made["id"].as_str().expect("a key").to_owned();
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let key = a.create("x");
     a.bead(["claim", &key]).expect("a claim");
     assert!(a.show(&key)["claim"]["owner"].as_str().is_some(), "claimed");
     let about = tail_of(&a);

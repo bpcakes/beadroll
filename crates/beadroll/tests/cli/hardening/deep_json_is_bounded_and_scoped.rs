@@ -32,8 +32,7 @@ fn record(key: &str, depth: usize, field: &str) -> String {
 }
 
 fn set_up(sandbox: &Sandbox) -> Machine {
-    let m = Machine::new(sandbox, "deep");
-    m.bead(["init", "--prefix", "ex"]);
+    let m = Machine::new(sandbox, "deep").initialized("ex");
     m.bead(["create", "ordinary work"]);
     m
 }

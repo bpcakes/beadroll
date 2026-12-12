@@ -54,9 +54,9 @@ mod receipts_are_per_actor {
     fn other_actor_on_the_same_machine_never_drops_a_receipt() {
         let sandbox = crate::sandbox();
         let a = machine(&sandbox, "actors");
-        let x = printed_id(a.bead(["create", "X"]));
-        let y = printed_id(a.bead(["create", "Y"]));
-        let z = printed_id(a.bead(["create", "Z"]));
+        let x = a.create("X");
+        let y = a.create("Y");
+        let z = a.create("Z");
         a.bead(["claim", &x]);
         a.bead(["sync"]);
         let lost = a
@@ -217,7 +217,7 @@ mod confirmed_twin_keeps_the_retry_recognised {
     fn identical_pending_twin_confirms_and_the_retry_is_recognised() {
         let sandbox = crate::sandbox();
         let a = rust_machine(&sandbox, "twin", TrackerSetup::Init);
-        let x = printed_id(a.bead(["create", "X"]));
+        let x = a.create("X");
         a.bead(["claim", &x]);
         let crashed = a
             .cmd(["release", &x])

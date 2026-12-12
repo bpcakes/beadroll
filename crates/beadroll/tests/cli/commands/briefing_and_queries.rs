@@ -1,6 +1,6 @@
 use beadroll_test_support::{Json, Machine, code, git, json_ids, parse_json};
 
-use super::fixtures::{create, machine as init_machine};
+use super::fixtures::machine as init_machine;
 
 fn git_in(m: &Machine, args: &[&str]) -> String {
     let id = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
@@ -14,10 +14,10 @@ fn prime_reports_branch_match_active_peers_anomalies_epics_top_ready_cursor_comp
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let epic = create(&a, &["Core epic", "-t", "epic", "-p", "1"]);
-    let branch_task = create(&a, &["Work on feature", "--parent", &epic, "-p", "1"]);
-    let peer_task = create(&a, &["Peer work", "--parent", &epic, "-p", "2"]);
-    let ready_task = create(&a, &["Ready work", "--parent", &epic, "-p", "1"]);
+    let epic = a.create_with("Core epic", &["-t", "epic", "-p", "1"]);
+    let branch_task = a.create_with("Work on feature", &["--parent", &epic, "-p", "1"]);
+    let peer_task = a.create_with("Peer work", &["--parent", &epic, "-p", "2"]);
+    let ready_task = a.create_with("Ready work", &["--parent", &epic, "-p", "1"]);
     a.bead(["sync"]);
     b.bead(["sync"]);
 
@@ -26,7 +26,7 @@ fn prime_reports_branch_match_active_peers_anomalies_epics_top_ready_cursor_comp
     a.bead(["release", &branch_task, "-r", "pausing"]);
 
     b.bead(["claim", &peer_task]);
-    let peer_only = create(&b, &["Created on B"]);
+    let peer_only = b.create("Created on B");
     b.bead(["sync"]);
 
     let before_sync = a.bead(["prime"]).unwrap();
@@ -184,34 +184,22 @@ fn assert_declarative_schema_metadata(doc: &Json, claim_cmd: &Json) {
 fn context_bundles_issue_ancestors_predecessors_dependents_siblings_and_git() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
-    let epic = create(
-        &a,
-        &[
-            "Storage overhaul",
-            "-t",
-            "epic",
-            "--design",
-            "Use append-only logs",
-        ],
+    let epic = a.create_with(
+        "Storage overhaul",
+        &["-t", "epic", "--design", "Use append-only logs"],
     );
-    let pred = create(&a, &["Design schema", "--parent", &epic]);
+    let pred = a.create_with("Design schema", &["--parent", &epic]);
     a.bead(["comments", "add", &pred, "decided on v1 layout"]);
     a.bead(["close", &pred, "-r", "schema finalized"]);
 
-    let target = create(&a, &["Implement reader", "--parent", &epic]);
+    let target = a.create_with("Implement reader", &["--parent", &epic]);
     a.bead(["dep", "add", &target, &pred]);
-    let dependent = create(
-        &a,
-        &[
-            "Wire CLI",
-            "--parent",
-            &epic,
-            "--acceptance",
-            "all flags work",
-        ],
+    let dependent = a.create_with(
+        "Wire CLI",
+        &["--parent", &epic, "--acceptance", "all flags work"],
     );
     a.bead(["dep", "add", &dependent, &target]);
-    let sibling = create(&a, &["Write docs", "--parent", &epic]);
+    let sibling = a.create_with("Write docs", &["--parent", &epic]);
     a.cmd(["claim", &sibling]).thread("sib").json().unwrap();
 
     let bundle = a.bead(["context", &target]).unwrap();
@@ -266,9 +254,9 @@ fn diff_returns_causal_delta_since_cursor_and_scopes_by_epic() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let epic = create(&a, &["Tracked epic", "-t", "epic"]);
-    let child = create(&a, &["Child task", "--parent", &epic]);
-    let unrelated = create(&a, &["Unrelated"]);
+    let epic = a.create_with("Tracked epic", &["-t", "epic"]);
+    let child = a.create_with("Child task", &["--parent", &epic]);
+    let unrelated = a.create("Unrelated");
     let synced = a.bead(["sync"]).unwrap();
     let cursor = synced["cursor"].as_str().expect("sync cursor").to_owned();
     assert!(cursor.starts_with("v1:"));
@@ -293,7 +281,7 @@ fn diff_returns_causal_delta_since_cursor_and_scopes_by_epic() {
     let bad = a.run(["diff", "--since", "not-a-cursor", "--json"]);
     assert_eq!(code(&bad), "VALIDATION");
 
-    let peer_only = create(&b, &["Must not sync on bad args"]);
+    let peer_only = b.create("Must not sync on bad args");
     b.bead(["sync"]);
     let bad_sync = a.run(["diff", "--sync", "--since", "not-a-cursor", "--json"]);
     assert_eq!(code(&bad_sync), "VALIDATION");
@@ -306,7 +294,7 @@ fn diff_and_log_reject_ahead_of_local_cursor_until_synced() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let key = create(&a, &["Shared"]);
+    let key = a.create("Shared");
     a.bead(["sync"]);
     b.bead(["sync"]);
 
@@ -349,7 +337,7 @@ fn local_only_prime_and_stats_report_unknown_publication_and_no_remote_sync_note
     let local = Machine::new(&sandbox, "local");
     git_in(&local, &["remote", "remove", "origin"]);
     local.bead(["init", "--prefix", "ex"]);
-    create(&local, &["Local item"]);
+    local.create("Local item");
 
     let prime = local.bead(["prime", "--sync"]).unwrap();
     assert_eq!(prime["unpublished"], Json::Null, "{prime:?}");
@@ -374,11 +362,10 @@ fn local_only_prime_and_stats_report_unknown_publication_and_no_remote_sync_note
 fn list_search_and_log_support_pagination_filters_snippets_and_verbose_summaries() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
-    let epic = create(&a, &["Search epic", "-t", "epic", "-p", "2"]);
-    let i1 = create(
-        &a,
+    let epic = a.create_with("Search epic", &["-t", "epic", "-p", "2"]);
+    let i1 = a.create_with(
+        "Alpha parser",
         &[
-            "Alpha parser",
             "--parent",
             &epic,
             "-t",
@@ -391,10 +378,9 @@ fn list_search_and_log_support_pagination_filters_snippets_and_verbose_summaries
             "Fails when parsing quantum flux tokens",
         ],
     );
-    let i2 = create(
-        &a,
+    let i2 = a.create_with(
+        "Beta handler",
         &[
-            "Beta handler",
             "--parent",
             &epic,
             "-t",

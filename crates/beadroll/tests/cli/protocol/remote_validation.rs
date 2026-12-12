@@ -83,8 +83,7 @@ fn only_segments_numbered_in_ascii_digits_are_merged() {
     let message = "a segment no bead wrote";
     let commit = sandbox.origin_plumbing(&["commit-tree", &tree, "-p", &tip, "-m", message], None);
     sandbox.origin_plumbing(&["update-ref", "refs/beads/journal", &commit, &tip], None);
-    let b = Machine::new(&sandbox, "u06-b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "u06-b").synced();
     let listed = b.bead(["list", "--all", "--limit", "0"]).unwrap();
     let issues = listed["issues"].as_array().expect("a list of issues");
     let titles: BTreeSet<&str> = issues

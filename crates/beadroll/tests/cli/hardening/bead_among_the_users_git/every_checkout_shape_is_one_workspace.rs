@@ -11,8 +11,7 @@ fn checkout_shapes_of_one_repository_share_the_workspace() {
     let mut a = Machine::new(&sandbox, "a");
     a.extra.extend(genv);
     a.bead(["init"]);
-    let created = a.bead(["create", "one"]).expect("the created issue");
-    let issue = created["id"].as_str().expect("an id").to_owned();
+    let issue = a.create("one");
     a.bead(["sync"]);
     let info = a.bead(["info"]).expect("info");
     let workspace = info["workspace"].as_str().expect("a workspace").to_owned();

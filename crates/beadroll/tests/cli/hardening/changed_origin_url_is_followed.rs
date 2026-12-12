@@ -1,5 +1,5 @@
 use crate::hardening::reclone;
-use beadroll_test_support::{Machine, code, git, path_text, printed_id};
+use beadroll_test_support::{Machine, code, git, path_text};
 
 fn track(machine: &Machine) {
     machine.bead(["init", "--prefix", "fz", "--tracked"]);
@@ -16,7 +16,7 @@ fn set_url_is_followed() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
     track(&a);
-    let issue = printed_id(a.bead(["create", "one"]));
+    let issue = a.create("one");
     a.bead(["sync"]);
     let moved = sandbox.root().join("moved.git");
     std::fs::rename(sandbox.origin(), &moved).expect("the repository moves");
@@ -38,7 +38,7 @@ fn moved_repository_does_not_split_the_crew() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
     track(&a);
-    let issue = printed_id(a.bead(["create", "contested"]));
+    let issue = a.create("contested");
     a.bead(["sync"]);
     let new_home = sandbox.root().join("new-home.git");
     git(

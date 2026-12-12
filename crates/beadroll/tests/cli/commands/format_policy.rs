@@ -11,8 +11,7 @@ use super::fixtures::first_segment;
 fn list_and_show_print_legacy_boolean_priorities_as_numbers() {
     for (flag, number) in [(true, "1"), (false, "0")] {
         let sandbox = crate::sandbox();
-        let m = crate::rust_only(&sandbox, "m");
-        m.bead(["init", "--prefix", "ex"]);
+        let m = crate::rust_only(&sandbox, "m").initialized("ex");
         let created = m.bead(["create", "legacy priority"]).unwrap();
         let key = created["id"].as_str().unwrap();
         let path = first_segment(&m);
@@ -62,10 +61,7 @@ fn unapplicable_events_travel_untouched_and_hold_nothing_up() {
     let sandbox = crate::sandbox();
     let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
     a.bead(["init", "--prefix", "ex"]);
-    let x = a.bead(["create", "x"]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let x = a.create("x");
     a.bead(["sync"]);
     b.bead(["sync"]);
     let segment = first_segment(&a);

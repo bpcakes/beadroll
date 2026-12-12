@@ -199,8 +199,7 @@ fn claim_next_with_nothing_ready_claims_nothing_and_says_so() {
     assert_eq!(info["pending_ownership"], Json::Array(Vec::new()));
 
     let empty = crate::sandbox();
-    let e = Machine::new(&empty, "e");
-    e.bead(["init", "--prefix", "ex"]);
+    let e = Machine::new(&empty, "e").initialized("ex");
     assert_eq!(ok(&e, &["claim", "--next"]), "Nothing is ready\n");
     assert_eq!(ok(&e, &["claim", "--next"]), ok(&e, &["ready"]));
     assert_eq!(ok(&e, &["claim", "--next", "--json"]), "[]\n");
@@ -348,8 +347,7 @@ fn a_claim_by_id_prints_one_line_an_issue() {
 #[test]
 fn claim_next_validates_filters_before_contacting_remote() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     a.bead(["create", "ready item"]);
     let missing = sandbox.root().join("missing-remote.git");
     let missing = missing.to_str().expect("utf8 path");
@@ -409,8 +407,7 @@ fn claim_next_validates_filters_before_contacting_remote() {
 #[test]
 fn claim_next_rejects_non_claim_accepted_attempt_and_keeps_receipt() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     let created = a.bead(["create", "target"]).expect("created");
     let uid = created["uid"].as_str().expect("uid").to_owned();
     a.bead(["sync"]);

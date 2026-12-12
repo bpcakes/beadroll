@@ -94,8 +94,7 @@ fn events_under(dir: &Path, found: &mut Vec<Json>) {
 fn applied_claiming_edit_is_not_rebuilt_over_a_later_observed_edit() {
     let sandbox = crate::sandbox();
     let (a, key) = set_up(&sandbox, crate::rust_only);
-    let b = crate::rust_only(&sandbox, "peer");
-    b.bead(["sync"]);
+    let b = crate::rust_only(&sandbox, "peer").synced();
     let workspace = a.store().file_name().unwrap().to_owned();
     let fired = sandbox.root().join("hook-fired");
     install_post_receive(&sandbox, &fired);
