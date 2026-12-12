@@ -155,6 +155,7 @@ mod stalled_and_translated_pushes;
 mod store_is_private_by_its_own_modes;
 mod store_never_lands_in_the_checkout;
 mod superseded_owner_close_says_so;
+mod terminal;
 mod terminals_and_git_maintenance;
 mod tracked_config_cannot_adopt_another_repositorys_store;
 mod tracked_config_is_utf8_whatever_the_locale;

@@ -45,12 +45,13 @@ fn hang_up(sandbox: &Sandbox, machine: &Machine, args: &[&str]) -> (Vec<u8>, Str
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
-    use beadroll_test_support::{drain, exited_within};
+    use crate::hardening::terminal;
 
     let program = sandbox.root().join("hangup.exp");
     std::fs::write(&program, EXPECT).unwrap();
     let got_file = sandbox.root().join("hangup.got");
-    let mut child = Command::new("expect")
+    let mut command = Command::new("expect");
+    command
         .arg(&program)
         .arg(&got_file)
         .arg(machine.executable())
@@ -60,24 +61,13 @@ fn hang_up(sandbox: &Sandbox, machine: &Machine, args: &[&str]) -> (Vec<u8>, Str
         .envs(machine.env(None, "codex"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("expect starts (macOS ships it as /usr/bin/expect)");
-    let output = drain(child.stdout.take().expect("expect's output"));
-    let errors = drain(child.stderr.take().expect("expect's errors"));
-    let Some(status) = exited_within(&mut child, Duration::from_secs(90)) else {
-        let _ = child.kill();
-        let _ = child.wait();
-        panic!("bead did not end after its terminal hung up");
-    };
-    let limit = Duration::from_secs(30);
-    let reported = output.recv_timeout(limit).expect("expect's output ends");
-    let errors = errors.recv_timeout(limit).expect("expect's errors end");
-    let reported = String::from_utf8_lossy(&reported).into_owned();
+        .stderr(Stdio::piped());
+    let output = terminal::capture(command, Duration::from_secs(90), Duration::from_secs(30));
+    let reported = String::from_utf8_lossy(&output.stdout);
     assert!(
-        status.success(),
+        output.status.success(),
         "expect failed: {}",
-        String::from_utf8_lossy(&errors)
+        String::from_utf8_lossy(&output.stderr)
     );
     let words: Vec<&str> = reported.split_whitespace().collect();
     let ended = match words.as_slice() {

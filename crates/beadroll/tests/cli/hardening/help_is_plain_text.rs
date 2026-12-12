@@ -1,19 +1,9 @@
-use std::ffi::OsStr;
-use std::fs::{File, OpenOptions};
-use std::io::Read;
-use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-use beadroll_test_support::{
-    Drained, Machine, Run, Sandbox, drain, exited_within, parse_json, uncoloured,
-};
-use rustix::io::{FdFlags, fcntl_setfd};
-use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use beadroll_test_support::{Machine, Run, Sandbox, drain, head, parse_json, uncoloured};
+
+use super::terminal;
 
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -32,31 +22,8 @@ fn command(machine: &Machine, args: &[&str], (name, value): (&str, &str)) -> Com
     command
 }
 
-fn start(text: &str) -> String {
-    text.chars().take(100).collect()
-}
-
-fn text(reader: Option<Drained>) -> String {
-    let bytes = reader.map(|read| read.recv().expect("a reader"));
-    String::from_utf8(bytes.unwrap_or_default()).expect("bead's output is UTF-8")
-}
-
-fn finished(mut command: Command) -> Run {
-    let mut child = command
-        .spawn()
-        .unwrap_or_else(|error| panic!("cannot start {command:?}: {error}"));
-    drop(command);
-    let stdout = child.stdout.take().map(drain);
-    let stderr = child.stderr.take().map(drain);
-    let Some(status) = exited_within(&mut child, LIMIT) else {
-        let _ = child.kill();
-        panic!("bead ran longer than {LIMIT:?}");
-    };
-    Run {
-        status,
-        stdout: text(stdout),
-        stderr: text(stderr),
-    }
+fn finished(command: Command) -> Run {
+    terminal::utf8(terminal::capture(command, LIMIT, LIMIT))
 }
 
 fn run_through_pipes(mut command: Command) -> Run {
@@ -68,19 +35,8 @@ fn run_through_pipes(mut command: Command) -> Run {
 }
 
 pub(crate) fn run_on_terminal(mut command: Command) -> (i32, String) {
-    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("a pseudo-terminal");
-    fcntl_setfd(&master, FdFlags::CLOEXEC).expect("the master closes on exec");
-    grantpt(&master).expect("grantpt");
-    unlockpt(&master).expect("unlockpt");
-    let name = ptsname(&master, Vec::new()).expect("the terminal's name");
-    let path = Path::new(OsStr::from_bytes(name.as_bytes()));
-    let terminal = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NOCTTY)
-        .open(path)
-        .unwrap_or_else(|error| panic!("cannot open the terminal {}: {error}", path.display()));
-    let written = drained(master);
+    let (master, terminal, _) = terminal::open();
+    let written = drain(master);
     let input = terminal.try_clone().expect("the terminal, again");
     let output = terminal.try_clone().expect("the terminal, again");
     command.stdin(input).stdout(output).stderr(terminal);
@@ -90,16 +46,6 @@ pub(crate) fn run_on_terminal(mut command: Command) -> (i32, String) {
         .expect("the terminal reaches its end once bead has exited");
     let out = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
     (status, out)
-}
-
-fn drained(master: OwnedFd) -> Receiver<Vec<u8>> {
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = File::from(master).read_to_end(&mut bytes);
-        let _ = sender.send(bytes);
-    });
-    receiver
 }
 
 fn set_up(sandbox: &Sandbox) -> Machine {
@@ -117,19 +63,19 @@ fn help_on_a_terminal_is_coloured_unless_no_color_and_never_shows_a_code() {
         assert!(
             !out.contains("\\x1b["),
             "{args:?} shows a code: {:?}",
-            start(&out)
+            head(&out, 100)
         );
         assert!(
             out.contains('\u{1b}'),
             "{args:?} is not coloured: {:?}",
-            start(&out)
+            head(&out, 100)
         );
         assert!(uncoloured(&out).contains("Usage: bead create"), "{out}");
         let mut plain = command(&machine, args, ("TERM", "xterm-256color"));
         plain.env("NO_COLOR", "1");
         let (status, out) = run_on_terminal(plain);
         assert_eq!(status, 0, "{out}");
-        assert!(!out.contains('\u{1b}'), "{args:?}: {:?}", start(&out));
+        assert!(!out.contains('\u{1b}'), "{args:?}: {:?}", head(&out, 100));
         assert!(out.contains("Usage: bead create"), "{out}");
     }
 }
@@ -144,7 +90,7 @@ fn clicolor_zero_and_a_dumb_terminal_turn_colour_off() {
     assert!(
         out.contains('\u{1b}'),
         "not coloured to begin with: {:?}",
-        start(&out)
+        head(&out, 100)
     );
     let mut clicolor = command(&machine, &args, ("TERM", "xterm-256color"));
     clicolor.env("CLICOLOR", "0");
@@ -152,7 +98,7 @@ fn clicolor_zero_and_a_dumb_terminal_turn_colour_off() {
     for (name, plain) in [("CLICOLOR=0", clicolor), ("TERM=dumb", dumb)] {
         let (status, out) = run_on_terminal(plain);
         assert_eq!(status, 0, "{name}: {out}");
-        assert!(!out.contains('\u{1b}'), "{name}: {:?}", start(&out));
+        assert!(!out.contains('\u{1b}'), "{name}: {:?}", head(&out, 100));
         assert!(out.contains("Usage: bead create"), "{name}: {out}");
     }
 }
@@ -168,9 +114,9 @@ fn forced_colour_reaches_neither_help_text_nor_json() {
     assert!(
         !stdout.contains("\\x1b["),
         "help through a pipe shows escaped colour codes: {:?}",
-        start(stdout)
+        head(stdout, 100)
     );
-    assert!(!stdout.contains('\u{1b}'), "{:?}", start(stdout));
+    assert!(!stdout.contains('\u{1b}'), "{:?}", head(stdout, 100));
     assert!(stdout.contains("Usage: bead create"), "{stdout}");
     let as_json = run_through_pipes(command(&machine, &["--json", "help", "create"], forced));
     assert_eq!(as_json.returncode(), 0, "{}", as_json.stderr);
@@ -180,7 +126,7 @@ fn forced_colour_reaches_neither_help_text_nor_json() {
         page.matches('\u{1b}').count(),
         0,
         "--json help carries ANSI codes: {:?}",
-        start(page)
+        head(page, 100)
     );
     assert!(page.contains("Usage: bead create"), "{page}");
 }
