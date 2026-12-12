@@ -1,18 +1,6 @@
-use beadroll_core::json::{Format, Object, write};
-use beadroll_test_support::{Json, Machine, Run, code, json};
+use beadroll_test_support::{Json, Machine, json};
 
-use crate::commands::fixtures::record_fields;
-
-fn assert_refused(run: &Run, what: &str) {
-    assert!(!run.crashed(), "{what} crashed: {}", run.stderr);
-    assert_ne!(
-        run.returncode(),
-        0,
-        "{what} was accepted: {}",
-        run.stdout.trim()
-    );
-    assert_eq!(code(run), "VALIDATION", "{what}");
-}
+use super::{assert_invalid_fields, assert_validation};
 
 #[test]
 fn writes_refuse_booleans_and_estimates_beads_cannot_read() {
@@ -25,28 +13,10 @@ fn writes_refuse_booleans_and_estimates_beads_cannot_read() {
         ("est-neg", json!({"estimated_minutes": (-7)})),
         ("est-big", json!({"estimated_minutes": (2_147_483_648_i64)})),
     ];
-    for (name, fields) in cases {
-        let mut record = Object::new();
-        record.insert("id".into(), Json::from(format!("ex-{name}")));
-        record.insert("title".into(), Json::from(name));
-        for part in [record_fields(), fields] {
-            let Json::Object(part) = part else {
-                panic!("members, not {part:?}");
-            };
-            record.extend(*part);
-        }
-        let path = sandbox.root().join(format!("{name}.jsonl"));
-        let line = write(&Json::from(record), Format::ASCII).unwrap() + "\n";
-        std::fs::write(&path, line).unwrap();
-        let path = path.display().to_string();
-        assert_refused(
-            &m.run(["import", &path, "--json"]),
-            &format!("import of {name}"),
-        );
-    }
+    assert_invalid_fields(&sandbox, &m, cases);
     for value in ["-7", "2147483648"] {
         let estimate = format!("--estimate={value}");
-        assert_refused(
+        assert_validation(
             &m.run(["create", "e", &estimate, "--json"]),
             &format!("create {estimate}"),
         );
@@ -58,9 +28,8 @@ fn writes_refuse_booleans_and_estimates_beads_cannot_read() {
         vec!["update", key.as_str(), "--estimate=-7"],
         vec!["update", key.as_str(), "--claim", "--estimate=-7"],
     ] {
-        let mut all = args.clone();
-        all.push("--json");
-        assert_refused(&m.run(all), &args.join(" "));
+        let all = args.iter().copied().chain(["--json"]);
+        assert_validation(&m.run(all), &args.join(" "));
     }
     let issue = m.show(&key);
     let estimate = issue.get("estimated_minutes").and_then(Json::as_i64);

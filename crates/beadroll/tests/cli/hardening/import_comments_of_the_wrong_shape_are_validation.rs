@@ -1,7 +1,8 @@
-use beadroll_core::json::Object;
-use beadroll_test_support::{Json, Machine, code, json, json_lines, last_line};
+use beadroll_test_support::{Json, Machine, json, path_text};
 
+use super::{assert_rejected_import, assert_validation};
 use crate::commands::fixtures::record;
+use crate::fixtures::comment_texts;
 
 fn shapes() -> [(&'static str, Json); 6] {
     [
@@ -15,9 +16,7 @@ fn shapes() -> [(&'static str, Json); 6] {
 }
 
 fn with_comments(key: &str, title: &str, comments: Json) -> Json {
-    let mut more = Object::new();
-    more.insert("comments".into(), comments);
-    record(key, title, Json::from(more))
+    record(key, title, json!({"comments": comments}))
 }
 
 #[test]
@@ -26,23 +25,11 @@ fn wrong_comment_shapes_fail_the_import_with_validation() {
     let m = Machine::new(&sandbox, "comments").initialized("ex");
     let good = record("ex-good", "good", json!({}));
     for (name, comments) in shapes() {
-        let path = sandbox
-            .root()
-            .join(format!("{}.jsonl", name.replace(' ', "-")));
         let bad = with_comments("ex-bad", name, comments);
-        std::fs::write(&path, json_lines(&[good.clone(), bad])).unwrap();
-        let proc = m.run(["import", path.to_str().unwrap(), "--json"]);
-        assert!(
-            !proc.crashed(),
-            "import with comments as {name} crashed: {}",
-            last_line(&proc.stderr)
-        );
-        assert_eq!(proc.returncode(), 1, "{name}: {}", proc.stdout);
-        assert_eq!(code(&proc), "VALIDATION", "{name}");
+        assert_rejected_import(&sandbox, &m, name, &[good.clone(), bad]);
     }
     let listed = m.bead(["list", "--all", "--limit", "0"]).unwrap();
     assert_eq!(listed["total"].as_i64(), Some(0), "{listed:?}");
-    let ok = sandbox.root().join("ok.jsonl");
     let comment = json!({
         "id": 7,
         "author": "a",
@@ -50,31 +37,25 @@ fn wrong_comment_shapes_fail_the_import_with_validation() {
         "created_at": "2026-01-01T00:00:00Z",
     });
     let kept = with_comments("ex-good", "good", json!([comment]));
-    std::fs::write(&ok, json_lines(&[kept])).unwrap();
-    let imported = m.bead(["import", ok.to_str().unwrap()]).unwrap();
+    let ok = sandbox.records("ok.jsonl", &[kept]);
+    let imported = m.bead(["import", path_text(&ok)]).unwrap();
     assert_eq!(imported["imported"].as_i64(), Some(1), "{imported:?}");
-    let shown = m.show("ex-good");
-    let comments = shown["comments"].as_array().expect("the issue's comments");
-    let texts: Vec<&str> = comments
-        .iter()
-        .map(|comment| comment["text"].as_str().expect("a comment's text"))
-        .collect();
-    assert_eq!(texts, ["kept"]);
+    assert_eq!(comment_texts(&m.show("ex-good")), ["kept"]);
 }
 
 #[test]
 fn init_import_with_wrong_comment_shape_is_validation() {
     let sandbox = crate::sandbox();
-    let path = sandbox.root().join("init.jsonl");
     let bad = with_comments("bx-bad", "t", json!(["x"]));
-    std::fs::write(&path, json_lines(&[bad])).unwrap();
+    let path = sandbox.records("init.jsonl", &[bad]);
     let m = Machine::new(&sandbox, "comments-init");
-    let path = path.to_str().unwrap();
-    let proc = m.run(["init", "--prefix", "bx", "--import", path, "--json"]);
-    assert!(
-        !proc.crashed(),
-        "init --import with comments as a list of strings crashed: {}",
-        last_line(&proc.stderr)
-    );
-    assert_eq!(code(&proc), "VALIDATION");
+    let proc = m.run([
+        "init",
+        "--prefix",
+        "bx",
+        "--import",
+        path_text(&path),
+        "--json",
+    ]);
+    assert_validation(&proc, "init --import with comments as a list of strings");
 }

@@ -1,5 +1,3 @@
-use crate::commands::fixtures::record_fields;
-
 mod non_utf8_identity_and_text {
     use std::ffi::{OsStr, OsString};
     use std::os::unix::ffi::OsStrExt as _;
@@ -74,8 +72,9 @@ mod non_utf8_identity_and_text {
 }
 
 mod import_shape_errors {
-    use beadroll_core::json::{Format, Object, write};
-    use beadroll_test_support::{Json, Machine, code, json};
+    use beadroll_test_support::{Json, Machine, json};
+
+    use crate::hardening::assert_invalid_fields;
 
     fn comment(id: Json, text: Json) -> Json {
         json!({"id": id, "author": "a", "text": text, "created_at": null})
@@ -99,24 +98,7 @@ mod import_shape_errors {
                 json!({"comments": [(comment(json!(1), json!(5)))]}),
             ),
         ];
-        for (name, extra) in cases {
-            let mut record = Object::new();
-            record.insert("id".into(), Json::from(format!("ex-{name}")));
-            record.insert("title".into(), Json::from(name));
-            for part in [super::record_fields(), extra] {
-                let Json::Object(members) = part else {
-                    panic!("{part:?} is not an object")
-                };
-                record.extend(*members);
-            }
-            let source = sandbox.root().join(format!("{name}.jsonl"));
-            let line = write(&Json::from(record), Format::ASCII).expect("a record");
-            std::fs::write(&source, line + "\n").unwrap();
-            let run = machine.run(["import", source.to_str().unwrap(), "--json"]);
-            assert!(!run.crashed(), "{name}: {}", run.stderr);
-            assert_ne!(run.returncode(), 0, "{name}: {}", run.stdout);
-            assert_eq!(code(&run), "VALIDATION", "{name}: {}", run.stderr);
-        }
+        assert_invalid_fields(&sandbox, &machine, cases);
         let info = machine.bead(["info"]).expect("info");
         assert_eq!(info["integrity"], json!([]));
         let listed = machine

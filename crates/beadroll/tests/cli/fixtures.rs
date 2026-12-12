@@ -17,6 +17,14 @@ pub(crate) const COMPACT_ASCII: Format = Format {
     ..Format::COMPACT
 };
 
+pub(crate) fn comment_texts(issue: &Json) -> Vec<&str> {
+    let comments = issue["comments"].as_array().expect("the issue's comments");
+    comments
+        .iter()
+        .map(|comment| comment["text"].as_str().expect("a comment's text"))
+        .collect()
+}
+
 #[track_caller]
 pub(crate) fn titles(machine: &Machine) -> Vec<String> {
     let listed = machine

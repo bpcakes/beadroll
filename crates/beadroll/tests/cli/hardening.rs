@@ -5,7 +5,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use beadroll_test_support::{
-    GIT_IDENTITY, Machine, Sandbox, git, git_command, json_member, path_text, run_within,
+    GIT_IDENTITY, Json, Machine, Run, Sandbox, git, git_command, json_member, path_text, run_within,
 };
 
 fn origin_workspaces<const N: usize>(urls: [&str; N]) -> [[String; 4]; N] {
@@ -42,6 +42,28 @@ fn origin_workspaces<const N: usize>(urls: [&str; N]) -> [[String; 4]; N] {
                 .to_owned()
         })
     })
+}
+
+#[track_caller]
+fn assert_validation(run: &Run, what: &str) {
+    assert!(!run.crashed(), "{what} crashed: {}", run.stderr);
+    crate::fixtures::error_document(run, "VALIDATION");
+}
+
+fn assert_rejected_import(sandbox: &Sandbox, machine: &Machine, name: &str, records: &[Json]) {
+    let path = sandbox.records(&format!("{}.jsonl", name.replace(' ', "-")), records);
+    assert_validation(&machine.run(["import", path_text(&path), "--json"]), name);
+}
+
+fn assert_invalid_fields(
+    sandbox: &Sandbox,
+    machine: &Machine,
+    cases: impl IntoIterator<Item = (&'static str, Json)>,
+) {
+    for (name, fields) in cases {
+        let record = crate::commands::fixtures::record(&format!("ex-{name}"), name, fields);
+        assert_rejected_import(sandbox, machine, name, &[record]);
+    }
 }
 
 fn dangling_pair(sandbox: &Sandbox) -> (Machine, Machine) {

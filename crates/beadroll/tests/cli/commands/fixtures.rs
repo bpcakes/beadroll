@@ -239,7 +239,7 @@ pub(crate) fn import_for_rename(sandbox: &Sandbox, machine: &Machine) -> PathBuf
     path
 }
 
-pub(crate) fn record_fields() -> Json {
+fn record_fields() -> Json {
     json!({
         "status": "open",
         "priority": 2,

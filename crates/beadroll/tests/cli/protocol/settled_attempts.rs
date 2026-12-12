@@ -5,7 +5,7 @@ use beadroll_test_support::{
     Json, Open, PublishedPair, code, executable, shell_quoted, wait_until,
 };
 
-use crate::fixtures::{crashing_after_push, pending_attempts, pending_ids};
+use crate::fixtures::{comment_texts, crashing_after_push, pending_attempts, pending_ids};
 
 const GIVE_UP: &str = "2";
 
@@ -47,14 +47,6 @@ fn stalled_claim_stays_pending(s: &PublishedPair, started: &Path, finished: &Pat
     // the hook holds this push too: left to the default timeout it would outlast the hook
     let commented = s.a.cmd(["comments", "add", &s.key, note]);
     commented.env("BEAD_NET_TIMEOUT", GIVE_UP).json();
-}
-
-fn comments(issue: &Json) -> Vec<&str> {
-    let comments = issue["comments"].as_array().expect("the issue's comments");
-    comments
-        .iter()
-        .map(|comment| comment["text"].as_str().expect("a comment's text"))
-        .collect()
 }
 
 #[test]
@@ -128,7 +120,10 @@ fn delayed_push_after_timeout_and_absent_fetch_must_not_fork() {
         "the attempt is settled one way or the other"
     );
     let last = s.settle();
-    assert_eq!(comments(&last), ["work while the attempt is unsettled"]);
+    assert_eq!(
+        comment_texts(&last),
+        ["work while the attempt is unsettled"]
+    );
     assert_eq!(
         s.a.bead(["info"]).unwrap()["integrity"],
         Json::Array(Vec::new())
