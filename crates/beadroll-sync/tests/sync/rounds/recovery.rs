@@ -1,16 +1,14 @@
-use std::os::unix::fs::PermissionsExt as _;
-
 use beadroll_core::code::Code;
-use beadroll_core::json::Int;
 use beadroll_store::{Actor, Workspace, glob_ending, pending_files};
-use beadroll_sync::{Error, Mode, NetworkMode, unpublished_count};
+use beadroll_sync::{Error, Mode, NetworkMode};
 use beadroll_test_support::skipped_as_root;
 
 use super::set_title_and_claim;
 use crate::support::{
-    ConfirmedClaim, Gate, RestoreMode, actor, alongside, assert_no_transaction, claim_command,
-    command_signature, coordinated, lost_acknowledgement, retry_without_transaction, sandbox,
-    shared_issue, stopped_after_confirmation, text, write_older_receipt,
+    ConfirmedClaim, Gate, RestoreMode, actor, assert_claim_retry, assert_confirmed_only,
+    assert_no_transaction, assert_published, assert_unconfirmed, block_retirement, claim_command,
+    command_signature, coordinated, fail_cleanup, lost_acknowledgement, retry_without_transaction,
+    sandbox, shared_issue, stopped_after_confirmation, text, write_older_receipt,
 };
 
 fn recognize_mixed_write(retry: &Workspace, actor: &Actor, signature: &str) {
@@ -58,31 +56,12 @@ fn a_recovered_mixed_write_clears_unpublished_before_receipt_cleanup_fails() {
     let pending = ws.dir.join("pending");
     let older = write_older_receipt(&ws, &actor);
 
-    let (result, met) = alongside(
+    fail_cleanup(
+        &gate,
         || mixed_set_and_claim(&ws, &actor, &signature, &key),
-        |done| {
-            gate.meet(done, || {
-                std::fs::remove_file(&older).unwrap();
-                std::fs::create_dir(&older).unwrap();
-            })
-        },
+        || block_retirement(&older),
     );
-    assert!(met.is_some(), "backoff gate reached");
-    let error = result.expect_err("failing to retire older receipt returns IO");
-    assert_eq!(error.code(), Code::Io);
-    assert!(
-        !ws.wrote(),
-        "recovered push already published the sequential edit to the remote"
-    );
-    assert_eq!(
-        unpublished_count(&ws).expect("unpublished after lost-ack recovery cleanup failure"),
-        Some(Int::from(0)),
-        "merged remote counts must be saved before older receipt cleanup fails"
-    );
-    assert!(
-        a.bead(["info"]).expect("info").get("unpublished").is_none(),
-        "bead info must see zero unpublished events once lost-ack recovery saved counts"
-    );
+    assert_published(&ws, &a);
     std::fs::remove_dir(&older).unwrap();
     assert_eq!(glob_ending(&pending, ".command").len(), 1);
 
@@ -110,52 +89,23 @@ fn a_recovered_lost_acknowledgement_records_confirmation_when_pending_is_read_on
     let claims = ws.events_dir.join(a.id()).join("claims");
     assert!(!ws.committed(), "fresh workspace starts uncommitted");
 
-    let (result, met) = {
-        let _restore = RestoreMode(pending.clone(), 0o700);
-        alongside(
-            || claim_command(&ws, &actor, &key),
-            |done| {
-                gate.meet(done, || {
-                    assert!(
-                        glob_ending(&claims, ".json").is_empty(),
-                        "uncertain ownership-only push must not have confirmed locally yet"
-                    );
-                    std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(0o500))
-                        .unwrap();
-                })
-            },
-        )
-    };
-    assert!(met.is_some(), "backoff gate reached");
-    let error = result.expect_err("unlinking confirmed pending twin in read-only dir returns IO");
-    assert_eq!(error.code(), Code::Io);
+    fail_cleanup(
+        &gate,
+        || claim_command(&ws, &actor, &key),
+        || {
+            assert_unconfirmed(&claims);
+            RestoreMode::set(&pending, 0o500)
+        },
+    );
     assert!(
         ws.committed(),
-        "lost-acknowledgement recovery must record commitment before unlinking pending twin"
+        "recovery must record commitment before unlinking the pending twin"
     );
-    assert!(!ws.wrote());
-    assert_eq!(
-        unpublished_count(&ws).expect("unpublished after read-only pending failure"),
-        Some(Int::from(0)),
-        "merged remote counts must be saved before unlinking confirmed pending twin"
-    );
-    assert!(
-        a.bead(["info"]).expect("info").get("unpublished").is_none(),
-        "bead info must not report the confirmed claim as unpublished"
-    );
+    assert_published(&ws, &a);
     assert_eq!(pending_files(&ws).unwrap().len(), 1);
     assert_eq!(glob_ending(&pending, ".command").len(), 1);
 
-    let retry = retry_without_transaction(&sandbox, &a);
-    assert_eq!(
-        claim_command(&retry, &actor, &key).expect("retry recognises accepted receipt"),
-        Mode::Online
-    );
-    assert!(retry.committed());
-    assert!(!retry.wrote());
-    assert_no_transaction(&retry);
-    assert!(pending_files(&retry).unwrap().is_empty());
-    assert!(glob_ending(&pending, ".command").is_empty());
+    assert_claim_retry(&sandbox, &a, &actor, &key);
     b.bead(["sync"]);
     assert!(b.show(&key).get("claim").is_some());
 }
@@ -173,34 +123,12 @@ fn a_recovered_mixed_write_clears_unpublished_when_pending_is_read_only() {
     let ws = lost_acknowledgement(&sandbox, &a, &gate);
     let pending = ws.dir.join("pending");
 
-    let (result, met) = {
-        let _restore = RestoreMode(pending.clone(), 0o700);
-        alongside(
-            || mixed_set_and_claim(&ws, &actor, &signature, &key),
-            |done| {
-                gate.meet(done, || {
-                    std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(0o500))
-                        .unwrap();
-                })
-            },
-        )
-    };
-    assert!(met.is_some(), "backoff gate reached");
-    let error = result.expect_err("unlinking confirmed pending twin in read-only dir returns IO");
-    assert_eq!(error.code(), Code::Io);
-    assert!(
-        !ws.wrote(),
-        "recovery must clear ws.wrote() before unlinking the confirmed pending twin"
+    fail_cleanup(
+        &gate,
+        || mixed_set_and_claim(&ws, &actor, &signature, &key),
+        || RestoreMode::set(&pending, 0o500),
     );
-    assert_eq!(
-        unpublished_count(&ws).expect("unpublished after mixed read-only pending failure"),
-        Some(Int::from(0)),
-        "merged remote counts must be saved before pending-twin cleanup fails"
-    );
-    assert!(
-        a.bead(["info"]).expect("info").get("unpublished").is_none(),
-        "bead info must see zero unpublished events once recovery saved remote counts"
-    );
+    assert_published(&ws, &a);
     assert_eq!(pending_files(&ws).unwrap().len(), 1);
 
     let retry = retry_without_transaction(&sandbox, &a);
@@ -244,21 +172,9 @@ fn a_recognised_retry_records_confirmation_when_pending_is_read_only_with_twin_a
     };
     assert_eq!(error.code(), Code::Io);
     assert!(retry.committed());
-    assert!(!retry.wrote());
     assert_no_transaction(&retry);
-    assert_eq!(
-        unpublished_count(&retry).expect("unpublished after read-only retry"),
-        Some(Int::from(0))
-    );
-    assert!(a.bead(["info"]).expect("info").get("unpublished").is_none());
-
-    let clean = retry_without_transaction(&sandbox, &a);
-    assert_eq!(
-        claim_command(&clean, &actor, &key).expect("retry cleans up once pending/ is writable"),
-        Mode::Online
-    );
-    assert!(pending_files(&clean).unwrap().is_empty());
-    assert!(glob_ending(&pending, ".command").is_empty());
+    assert_published(&retry, &a);
+    assert_claim_retry(&sandbox, &a, &actor, &key);
 }
 
 #[test]
@@ -291,18 +207,7 @@ fn an_unreadable_receipt_still_drops_confirmed_pending_twins() {
         pending_files(&retry).unwrap().is_empty(),
         "verified pending .json twin must be removed even when receipt classification fails"
     );
-    let shown = a.show(&key);
-    assert!(shown.get("claim").is_some(), "active claim must be shown");
-    assert!(
-        shown.get("unconfirmed").is_none(),
-        "confirmed claim must not also be reported as unconfirmed: {shown:?}"
-    );
-    let info = a.bead(["info"]).expect("info");
-    assert_eq!(
-        info["pending_ownership"].as_array().map(<[_]>::len),
-        Some(0),
-        "confirmed claim must not appear in pending_ownership: {info:?}"
-    );
+    assert_confirmed_only(&a, &key);
     assert!(
         accepted.exists(),
         "accepted receipt must be preserved for the next retry"
@@ -313,12 +218,5 @@ fn an_unreadable_receipt_still_drops_confirmed_pending_twins() {
     );
 
     std::fs::remove_file(&unreadable).unwrap();
-    let clean = retry_without_transaction(&sandbox, &a);
-    assert_eq!(
-        claim_command(&clean, &actor, &key).expect("retry recognises preserved accepted receipt"),
-        Mode::Online
-    );
-    assert!(clean.committed());
-    assert_no_transaction(&clean);
-    assert!(glob_ending(&pending, ".command").is_empty());
+    assert_claim_retry(&sandbox, &a, &actor, &key);
 }

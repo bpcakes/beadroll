@@ -1,11 +1,11 @@
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use beadroll_core::code::Code;
-use beadroll_core::json::{Format, Object, Value, write};
+use beadroll_core::json::{Format, Int, Object, Value, write};
 use beadroll_core::op::OpName;
-use beadroll_store::{Actor, Workspace, pending_files, read_attempt};
-use beadroll_sync::{Error, Mode, NetworkMode, Tx, coordinated_for_answer};
+use beadroll_store::{Actor, Workspace, glob_ending, pending_files, read_attempt};
+use beadroll_sync::{Error, Mode, NetworkMode, Tx, coordinated_for_answer, unpublished_count};
 use beadroll_test_support::events::titled;
 pub(crate) use beadroll_test_support::store::{actor, settings, workspace};
 pub(crate) use beadroll_test_support::{Gate, Open, RestoreMode, alongside};
@@ -211,4 +211,79 @@ pub(crate) fn assert_no_transaction(ws: &Workspace) {
 pub(crate) fn lost_acknowledgement(sandbox: &Sandbox, machine: &Machine, gate: &Gate) -> Workspace {
     let faults = format!("push.reply=fail-reply;backoff={}", gate.action());
     workspace(machine, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)])
+}
+
+pub(crate) fn assert_claim_retry(sandbox: &Sandbox, machine: &Machine, actor: &Actor, key: &str) {
+    let retry = retry_without_transaction(sandbox, machine);
+    assert!(
+        !retry.committed(),
+        "a new invocation has no recorded effect yet"
+    );
+    assert_eq!(
+        claim_command(&retry, actor, key).expect("retry recognises accepted receipt"),
+        Mode::Online
+    );
+    assert!(
+        retry.committed(),
+        "the accepted receipt belongs to this request"
+    );
+    assert!(!retry.wrote());
+    assert_no_transaction(&retry);
+    assert!(pending_files(&retry).unwrap().is_empty());
+    assert!(glob_ending(&retry.dir.join("pending"), ".command").is_empty());
+}
+
+pub(crate) fn assert_confirmed_only(machine: &Machine, key: &str) {
+    let shown = machine.show(key);
+    assert!(shown.get("claim").is_some(), "active claim must be shown");
+    assert!(
+        shown.get("unconfirmed").is_none(),
+        "confirmed claim must not also be reported as unconfirmed: {shown:?}"
+    );
+    let info = machine.bead(["info"]).expect("info");
+    assert_eq!(
+        info["pending_ownership"].as_array().map(<[_]>::len),
+        Some(0),
+        "confirmed claim must not appear in pending_ownership: {info:?}"
+    );
+}
+
+pub(crate) fn assert_published(ws: &Workspace, machine: &Machine) {
+    assert!(!ws.wrote(), "the recovered push was already published");
+    assert_eq!(
+        unpublished_count(ws).expect("unpublished after recovery"),
+        Some(Int::from(0)),
+        "remote counts must be saved before cleanup fails"
+    );
+    assert!(
+        machine
+            .bead(["info"])
+            .expect("info")
+            .get("unpublished")
+            .is_none(),
+        "bead info must see zero unpublished events"
+    );
+}
+
+pub(crate) fn fail_cleanup<T: Send>(
+    gate: &Gate,
+    command: impl FnOnce() -> Result<Mode, Error>,
+    interrupt: impl FnOnce() -> T + Send,
+) {
+    let (result, met) = alongside(command, |done| gate.meet(done, interrupt));
+    let _guard = met.expect("reached the gate before cleanup");
+    let error = result.expect_err("receipt cleanup failed");
+    assert_eq!(error.code(), Code::Io);
+}
+
+pub(crate) fn block_retirement(older: &Path) {
+    std::fs::remove_file(older).unwrap();
+    std::fs::create_dir(older).unwrap();
+}
+
+pub(crate) fn assert_unconfirmed(claims: &Path) {
+    assert!(
+        glob_ending(claims, ".json").is_empty(),
+        "uncertain ownership-only push must not have confirmed locally yet"
+    );
 }
