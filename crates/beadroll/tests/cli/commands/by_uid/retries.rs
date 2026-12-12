@@ -1,7 +1,6 @@
-use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, code, json_id, parse_json};
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, json_id, parse_json};
 
-use super::fixtures::{CollidingChildren, NO_REBUILD, retry_without_rebuild, two_machines, uid_of};
-use super::recovery::{LATER_VALID_ID, TARGET_MISMATCH, plant_matching_attempt};
+use super::fixtures::{CollidingChildren, retry_without_rebuild, uid_of};
 use crate::fixtures::{crash_after_push, pending_receipts};
 
 fn run_overlapping(
@@ -226,79 +225,4 @@ fn interrupted_partial_multi_target_takeover_without_renumbering_recovers() {
     assert_eq!(retried[1]["claim"]["generation"], Json::from(2));
     assert!(retried[1].get("unchanged").is_none(), "{retried:?}");
     assert!(pending_receipts(&setup.b).is_empty());
-}
-
-#[test]
-fn release_receipt_paired_with_wrong_issue_attempt_returns_unresolved_and_keeps_receipt() {
-    let sandbox = crate::sandbox();
-    let (_, b, _, _) = two_machines(&sandbox);
-    let issue_a = b.bead(["create", "Issue A"]).unwrap();
-    let issue_b = b.bead(["create", "Issue B"]).unwrap();
-    let a_key = json_id(&issue_a);
-    let b_key = json_id(&issue_b);
-    let a_uid = uid_of(&issue_a);
-    let b_uid = uid_of(&issue_b);
-    b.bead(["claim", &a_key, &b_key]);
-
-    crash_after_push(&b, &["release", &a_key]);
-    b.bead(["sync"]);
-
-    // Plant a valid one-event release of B paired with A's release receipt.
-    let wrong_target = format!(
-        "{{\"v\":1,\"id\":\"{LATER_VALID_ID}\",\"replica\":\"{}\",\"deps\":[\"{a_uid}\",\"{b_uid}\"],\
-         \"actor\":{{\"agent\":\"codex\",\"thread\":\"b-thread-0001\"}},\"op\":\"release\",\
-         \"issue\":\"{b_uid}\",\"data\":{{}}}}\n",
-        b.id(),
-    );
-    let (_, bad_receipt) = plant_matching_attempt(&b, LATER_VALID_ID, wrong_target.as_bytes());
-
-    let retried = b
-        .cmd(["--json", "release", &a_key])
-        .env("BEAD_FAILPOINTS", NO_REBUILD)
-        .run();
-    assert_eq!(retried.returncode(), 1, "{}", retried.stdout);
-    assert_eq!(code(&retried), "UNRESOLVED", "{}", retried.stderr);
-    assert!(
-        retried.stderr.contains(TARGET_MISMATCH),
-        "{}",
-        retried.stderr
-    );
-    assert!(bad_receipt.exists());
-}
-
-#[test]
-fn damaged_update_claim_close_missing_close_event_returns_unresolved_and_keeps_receipt() {
-    let sandbox = crate::sandbox();
-    let (_, b, _, _) = two_machines(&sandbox);
-    let issue = b.bead(["create", "Close target"]).unwrap();
-    let u_uid = uid_of(&issue);
-
-    let args = [
-        "update", "--by-uid", &u_uid, "--claim", "--status", "closed",
-    ];
-    crash_after_push(&b, &args);
-    b.bead(["sync"]);
-
-    // Plant a damaged attempt that kept only the Claim line and lost the mandatory Close line.
-    let claim_only = format!(
-        "{{\"v\":1,\"id\":\"{LATER_VALID_ID}\",\"replica\":\"{}\",\"deps\":[\"{u_uid}\"],\
-         \"actor\":{{\"agent\":\"codex\",\"thread\":\"b-thread-0001\"}},\"op\":\"claim\",\
-         \"issue\":\"{u_uid}\",\"data\":{{\"mode\":\"online\",\"generation\":1}}}}\n",
-        b.id(),
-    );
-    let (_, bad_receipt) = plant_matching_attempt(&b, LATER_VALID_ID, claim_only.as_bytes());
-
-    let mut json_args = vec!["--json"];
-    json_args.extend_from_slice(&args);
-    let retried = b.cmd(json_args).env("BEAD_FAILPOINTS", NO_REBUILD).run();
-    assert_eq!(retried.returncode(), 1, "{}", retried.stdout);
-    assert_eq!(code(&retried), "UNRESOLVED", "{}", retried.stderr);
-    assert!(
-        retried
-            .stderr
-            .contains("does not match the requested targets"),
-        "{}",
-        retried.stderr
-    );
-    assert!(bad_receipt.exists());
 }

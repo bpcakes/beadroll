@@ -3,7 +3,7 @@ mod races;
 mod recovery;
 mod retries;
 
-use beadroll_test_support::{Json, Machine, json, json_id, parse_json};
+use beadroll_test_support::{Machine, json, json_id, parse_json};
 
 use super::fixtures::{event_count, machine, record};
 use fixtures::{assert_code, bead_json, child_by_uid, uid_of};
