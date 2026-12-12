@@ -2,15 +2,16 @@ use std::ffi::OsString;
 
 use beadroll_core::event::{Field, status};
 use beadroll_core::id::EventId;
-use beadroll_core::json::{self, Format, Int, Value};
+use beadroll_core::json::{Int, Value};
 use beadroll_core::op::IntegerField;
 use beadroll_core::state::{
     ClaimEnding, EndedClaim, HydratedIssue, Issue, ReleasedOffline, ReopenNote, branch_value,
 };
 use beadroll_core::text::str_of;
-use beadroll_core::view::{Detail, Merged, icon};
+use beadroll_core::view::{DependencyView, Detail, Merged, icon};
 use beadroll_store::merged_into_default;
 
+use super::conflicts::{AlternativeStyle, alternatives};
 use super::{
     Context, DETAIL_FIELDS, Failure, IssueRef, Line, Lookup, ProjectTarget, Reply, Tone,
     issue_not_found, parse_fields, written,
@@ -228,7 +229,7 @@ pub(super) fn lines_of_shown(shown: &ShownItem) -> Vec<Line> {
     let mut lines = summary(&shown.detail);
     lines.extend(handoffs(shown));
     lines.extend(texts(&shown.detail));
-    lines.extend(dependencies(&shown.detail).into_iter().map(Line::from));
+    lines.extend(dependencies(&shown.detail).map(Line::from));
     lines.extend(comments(&shown.detail));
     lines.extend(losses(&shown.detail).into_iter().map(Line::from));
     lines
@@ -400,33 +401,31 @@ fn texts(item: &Detail) -> Vec<Line> {
     lines
 }
 
-fn dependencies(item: &Detail) -> Vec<String> {
-    let mut lines = Vec::new();
-    for dep in &item.dependencies {
-        lines.push(format!(
-            "  depends on ({}): {} [{}] {}",
+fn dependencies(item: &Detail) -> impl Iterator<Item = String> + '_ {
+    let resolved = |label: &str, dep: &DependencyView| {
+        format!(
+            "  {label} ({}): {} [{}] {}",
             dep.dependency_type,
             dep.id,
             str_of(&dep.status),
             str_of(&dep.title)
-        ));
-    }
-    for dep in &item.unresolved_dependencies {
-        lines.push(format!(
+        )
+    };
+    let needs = item
+        .dependencies
+        .iter()
+        .map(move |dep| resolved("depends on", dep));
+    let missing = item.unresolved_dependencies.iter().map(|dep| {
+        format!(
             "  depends on ({}): {} (not an issue yet)",
             dep.dependency_type, dep.id
-        ));
-    }
-    for dep in &item.dependents {
-        lines.push(format!(
-            "  needed by ({}): {} [{}] {}",
-            dep.dependency_type,
-            dep.id,
-            str_of(&dep.status),
-            str_of(&dep.title)
-        ));
-    }
-    lines
+        )
+    });
+    let needed_by = item
+        .dependents
+        .iter()
+        .map(move |dep| resolved("needed by", dep));
+    needs.chain(missing).chain(needed_by)
 }
 
 fn comments(item: &Detail) -> Vec<Line> {
@@ -445,22 +444,10 @@ fn comments(item: &Detail) -> Vec<Line> {
 fn losses(item: &Detail) -> Vec<String> {
     let mut lines = Vec::new();
     for (field, options) in &item.conflicts {
-        let options: Vec<String> = options
-            .iter()
-            .map(|o| {
-                let shown = json::write(&o.value, Format::COMPACT)
-                    .unwrap_or_else(|_| format!("{:?}", o.value));
-                let reason = match &o.close_reason {
-                    Some(reason) => format!(" ({})", str_of(reason)),
-                    None => String::new(),
-                };
-                format!("{shown}{reason} by {}", o.by)
-            })
-            .collect();
+        let shown = alternatives(options, AlternativeStyle::Inline);
         lines.push(format!(
-            "  ⚠ {} was changed on two machines at once: {}",
-            field.name(),
-            options.join(" | ")
+            "  ⚠ {} was changed on two machines at once: {shown}",
+            field.name()
         ));
     }
     for lost in &item.lost_claims {

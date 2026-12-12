@@ -1,5 +1,7 @@
 mod resolve;
 
+use std::fmt::Write as _;
+
 use beadroll_core::event::Field;
 use beadroll_core::json::{self, Fields, Format, Object, Value};
 use beadroll_core::query::Alternative;
@@ -57,10 +59,10 @@ pub(crate) fn conflicts(ctx: &Context<'_>) -> Result<Reply, Failure> {
             Line::toned(Tone::Id, issue.key()).with(Tone::Plain, format!(" · {}", issue.title())),
         );
         for (field, alts) in &found {
-            let shown: Vec<String> = alts.iter().map(format_alt).collect();
+            let shown = alternatives(alts, AlternativeStyle::WithEvent);
             lines.push(Line::toned(
                 Tone::Warning,
-                format!("  ⚠ {}: {}", field.name(), shown.join(" | ")),
+                format!("  ⚠ {}: {shown}", field.name()),
             ));
         }
         rows.push(ConflictedIssue {
@@ -73,11 +75,34 @@ pub(crate) fn conflicts(ctx: &Context<'_>) -> Result<Reply, Failure> {
     Ok(Reply::counted_rows("conflicts", rows, lines, "No conflicts").answered_from(st))
 }
 
-fn format_alt(alt: &Alternative) -> String {
-    let shown = json::write(&alt.value, Format::COMPACT).unwrap_or_else(|_| str_of(&alt.value));
-    let reason = match &alt.close_reason {
-        Some(reason) => format!(" ({})", str_of(reason)),
-        None => String::new(),
-    };
-    format!("{shown}{reason} by {} [{}]", alt.by, alt.event)
+pub(super) enum AlternativeStyle {
+    Inline,
+    WithEvent,
+}
+
+fn compact_value(value: &Value) -> String {
+    json::write(value, Format::COMPACT).unwrap_or_else(|_| str_of(value))
+}
+
+pub(super) fn alternatives(options: &[Alternative], style: AlternativeStyle) -> String {
+    let mut shown = String::new();
+    for (index, alt) in options.iter().enumerate() {
+        if index > 0 {
+            shown.push_str(" | ");
+        }
+        let value = match style {
+            AlternativeStyle::Inline => json::write(&alt.value, Format::COMPACT)
+                .unwrap_or_else(|_| format!("{:?}", alt.value)),
+            AlternativeStyle::WithEvent => compact_value(&alt.value),
+        };
+        shown.push_str(&value);
+        if let Some(reason) = &alt.close_reason {
+            let _ = write!(shown, " ({})", str_of(reason));
+        }
+        let _ = write!(shown, " by {}", alt.by);
+        if let AlternativeStyle::WithEvent = style {
+            let _ = write!(shown, " [{}]", alt.event);
+        }
+    }
+    shown
 }
