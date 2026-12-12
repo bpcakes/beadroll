@@ -1,9 +1,12 @@
 use std::sync::atomic::Ordering;
 
+use beadroll_core::event::Field;
+use beadroll_core::state::State;
 use beadroll_store::Configuration;
 use beadroll_sync::{ExchangeOutcome, NetworkMode};
+use beadroll_test_support::events::uid;
 
-use super::{Published, after_releasing, publish_first};
+use super::{Published, VerifySpec, after_releasing, publish_first};
 use crate::testing::{
     check_release_before_read, conflicting_remotes, probe, tracker, tracker_without_remote,
     without_origin, workspace,
@@ -67,4 +70,18 @@ fn after_releasing_frees_what_was_held_before_running_the_next_step() {
     let seen = after_releasing(held, || freed.load(Ordering::SeqCst));
     assert_eq!(seen, 1);
     assert_eq!(freed.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_field_check_after_publication_only_needs_a_reload_for_changed_issues() {
+    let released = None::<&State>;
+    let changes = [uid(1)];
+    let mut spec = VerifySpec {
+        check_disputed: Some((Field::Status, &[])),
+        ..VerifySpec::default()
+    };
+    assert!(spec.check_held(released).is_some());
+    spec.check_disputed = Some((Field::Status, &changes));
+    assert!(spec.check_held(released).is_none());
+    assert!(spec.check_held(Some(&None::<State>)).is_some());
 }

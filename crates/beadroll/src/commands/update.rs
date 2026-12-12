@@ -16,7 +16,8 @@ use beadroll_sync::{Accepted, NetworkMode};
 use self::edit::edits;
 use super::ownership::{blocked_notes, map_details, retire_on_delivery, still_held_or_retire};
 use super::publish::{
-    SupersededBy, TrackedEmit, VerifiedPublish, VerifySpec, classify_superseded, publish_and_verify,
+    SupersededBy, TrackedEmit, Verification, VerifiedPublish, VerifySpec, publish_and_verify,
+    stale_note, status_conflict_note,
 };
 use super::show::ShownItem;
 use super::{
@@ -157,21 +158,9 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Reply, Fail
         still_held_or_retire(ctx, &st, &after, &mut accepted)?;
     }
     if wrote.coordinated == CoordinatedSync::Synced {
-        verify_coordinated_state(
-            &st,
-            &after,
-            accepted.as_ref(),
-            &mut verified.superseded,
-            &mut verified.disputed,
-        )?;
+        verify_coordinated_state(&st, &after, accepted.as_ref(), &mut verified.checks)?;
     }
-    append_verify_notes(
-        &st,
-        &after,
-        &verified.superseded,
-        &verified.disputed,
-        &mut wrote.notes,
-    );
+    append_verify_notes(&st, &after, &verified.checks, &mut wrote.notes);
     let show_blocked = match (intent, ctx.output) {
         (ClaimIntent::Claiming, super::OutputMode::Human) => BlockedNotes::Show,
         _ => BlockedNotes::Hide,
@@ -183,7 +172,7 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Reply, Fail
             kind,
             show_blocked,
             notes: wrote.notes,
-            superseded: &verified.superseded,
+            superseded: &verified.checks.superseded,
             warning: verified.warning(),
         },
     )?;
@@ -224,25 +213,20 @@ fn verify_coordinated_state(
     st: &State,
     after: &[IssueRef],
     accepted: Option<&Accepted>,
-    superseded: &mut HashMap<EventId, SupersededBy>,
-    disputed: &mut HashSet<(EventId, Field)>,
+    checks: &mut Verification,
 ) -> Result<(), Failure> {
     if let Some(accepted) = accepted {
         for event in accepted.events() {
             if event.op == OpName::Close
                 && let Some(issue) = st.issue(event.issue)
-                && let Some(by) = classify_superseded(issue.hydrated()?, event.id)
             {
-                superseded.insert(event.issue, by);
+                checks.check_event(issue, event.id)?;
             }
         }
     }
     for target in after {
-        if let Ok(issue) = target.resolve(st)
-            && !superseded.contains_key(&issue.uid())
-            && st.disputed(issue, Field::Status)
-        {
-            disputed.insert((issue.uid(), Field::Status));
+        if let Ok(issue) = target.resolve(st) {
+            checks.check_field(st, issue, Field::Status);
         }
     }
     Ok(())
@@ -279,8 +263,7 @@ fn publish_written(
 fn append_verify_notes(
     st: &State,
     after: &[IssueRef],
-    superseded: &HashMap<EventId, SupersededBy>,
-    disputed: &HashSet<(EventId, Field)>,
+    checks: &Verification,
     notes: &mut Vec<String>,
 ) {
     let mut noted = HashSet::new();
@@ -290,17 +273,10 @@ fn append_verify_notes(
             if !noted.insert(uid) {
                 continue;
             }
-            if let Some(&by) = superseded.get(&uid) {
-                notes.push(format!(
-                    "! {}: {} (see `bead show`, under stale)",
-                    issue.key(),
-                    by.message(OpName::Close)
-                ));
-            } else if disputed.contains(&(uid, Field::Status)) {
-                notes.push(format!(
-                    "! {}: status has a concurrent conflict after sync; run `bead conflicts`",
-                    issue.key()
-                ));
+            if let Some(&by) = checks.superseded.get(&uid) {
+                notes.push(stale_note(issue.key(), &by.message(OpName::Close)));
+            } else if checks.disputed.contains(&(uid, Field::Status)) {
+                notes.push(status_conflict_note(issue.key()));
             }
         }
     }

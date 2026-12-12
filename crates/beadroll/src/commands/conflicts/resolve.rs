@@ -11,7 +11,9 @@ use beadroll_core::text::{parse_integer, repr_str, str_of};
 use beadroll_store::Label;
 use beadroll_sync::{NetworkMode, Tx, writing_state};
 
-use super::super::publish::{TrackedEmit, VerifySpec, classify_superseded, publish_and_verify};
+use super::super::publish::{
+    TrackedEmit, VerifySpec, classify_superseded, publish_and_verify, stale_note,
+};
 use super::super::show::ShownItem;
 use super::super::{
     Context, Failure, IssueRef, Line, Lookup, Reply, Tone, holds_nothing, need_tracker,
@@ -87,6 +89,7 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Reply, Fa
     let hydrated = resolved_issue.hydrated()?;
     let superseded = applied.named.and_then(|op| {
         let by = verified
+            .checks
             .superseded
             .get(&applied.uid)
             .copied()
@@ -95,15 +98,15 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Reply, Fa
     });
     let shown_key = resolved_issue.key().to_owned();
     let still_conflicted = superseded.is_none()
-        && (verified.disputed.contains(&(applied.uid, applied.field))
+        && (verified
+            .checks
+            .disputed
+            .contains(&(applied.uid, applied.field))
             || st.disputed(resolved_issue, applied.field));
     let shown = ShownItem::from_hydrated(st.detail(hydrated), hydrated);
     let mut lines = Vec::new();
     if let Some(reason) = &superseded {
-        lines.push(Line::toned(
-            Tone::Warning,
-            format!("! {shown_key}: {reason} (see `bead show`, under stale)"),
-        ));
+        lines.push(Line::toned(Tone::Warning, stale_note(&shown_key, reason)));
     } else if still_conflicted {
         lines.push(Line::toned(
             Tone::Warning,
