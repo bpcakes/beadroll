@@ -13,6 +13,7 @@ use beadroll_test_support::{
 
 use super::{column, length, sorted_codes};
 
+use crate::commands::fixtures::{commit_at, empty_commit};
 use crate::fixtures::worktree;
 
 #[test]
@@ -121,35 +122,32 @@ fn events_record_the_branch_and_a_close_knows_whether_it_is_merged() {
     );
 }
 
+fn closed_in(machine: &Machine, cwd: &Path, title: &str) -> String {
+    let key = machine.create(title);
+    machine.cmd(["close", &key]).cwd(cwd).json();
+    key
+}
+
 #[test]
 fn show_of_several_closed_issues_says_of_each_whether_it_is_merged() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex");
-    let commit = |cwd: &Path, message: &str| {
-        let commit = ["commit", "-q", "--allow-empty", "-m", message];
-        git(GIT_IDENTITY.into_iter().chain(commit), Some(cwd));
-    };
-    let closed_in = |cwd: &Path, title: &str| {
-        let key = json_id(&a.bead(["create", title]).unwrap());
-        a.cmd(["close", &key]).cwd(cwd).json();
-        key
-    };
     let main = a.checkout().to_path_buf();
-    commit(&main, "one");
+    empty_commit(&main, "one");
     let (m1, m2) = (a.create("m1"), a.create("m2"));
     a.bead(["close", &m1, &m2]);
-    commit(&main, "two");
-    let m3 = closed_in(&main, "m3");
+    empty_commit(&main, "two");
+    let m3 = closed_in(&a, &main, "m3");
     git(["push", "-q", "origin", "main"], Some(&main));
     let wt = sandbox.root().join("wt-unmerged");
     worktree(&main, &wt, "feature/y");
-    commit(&wt, "three");
-    let f1 = closed_in(&wt, "f1");
-    commit(&wt, "four");
-    let f2 = closed_in(&wt, "f2");
+    empty_commit(&wt, "three");
+    let f1 = closed_in(&a, &wt, "f1");
+    empty_commit(&wt, "four");
+    let f2 = closed_in(&a, &wt, "f2");
     let elsewhere = sandbox.clone("a-elsewhere", None);
-    commit(&elsewhere, "five");
-    let u = closed_in(&elsewhere, "u");
+    empty_commit(&elsewhere, "five");
+    let u = closed_in(&a, &elsewhere, "u");
     let open = a.create("open");
     let keys = [&m1, &f1, &u, &m2, &open, &f2, &m3, &f1];
     let shown = a
@@ -189,23 +187,6 @@ fn show_of_several_closed_issues_says_of_each_whether_it_is_merged() {
 fn merged_with_the_clock_ahead(main_commits: usize) -> Vec<Json> {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex");
-    let commit_at = |cwd: &Path, message: &str, date: &str| {
-        let made = beadroll_test_support::git_command()
-            .args(GIT_IDENTITY)
-            .args(["commit", "-q", "--allow-empty", "-m", message])
-            .env("GIT_COMMITTER_DATE", date)
-            .env("GIT_AUTHOR_DATE", date)
-            .current_dir(cwd)
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&made.stderr);
-        assert!(made.status.success(), "git commit {message}: {stderr}");
-    };
-    let closed_in = |cwd: &Path, title: &str| {
-        let key = json_id(&a.bead(["create", title]).unwrap());
-        a.cmd(["close", &key]).cwd(cwd).json();
-        key
-    };
     let main = a.checkout().to_path_buf();
     let (ahead, never) = (
         sandbox.root().join("wt-ahead"),
@@ -213,13 +194,13 @@ fn merged_with_the_clock_ahead(main_commits: usize) -> Vec<Json> {
     );
     worktree(&main, &ahead, "ahead");
     worktree(&main, &never, "never");
-    commit_at(&ahead, "ahead", "2090-01-01T00:00:00Z");
-    let x = closed_in(&ahead, "ahead");
+    commit_at(&ahead, "ahead", Some("2090-01-01T00:00:00Z"));
+    let x = closed_in(&a, &ahead, "ahead");
     for day in 1..=8 {
-        commit_at(&ahead, "behind", &format!("2001-01-0{day}T00:00:00Z"));
+        commit_at(&ahead, "behind", Some(&format!("2001-01-0{day}T00:00:00Z")));
     }
-    commit_at(&never, "never merged", "2026-01-01T00:00:00Z");
-    let y = closed_in(&never, "never merged");
+    commit_at(&never, "never merged", Some("2026-01-01T00:00:00Z"));
+    let y = closed_in(&a, &never, "never merged");
     let stream: String = (0..main_commits)
         .map(|n| {
             let from = if n == 0 { "from refs/heads/main^0\n" } else { "" };
@@ -265,11 +246,8 @@ fn a_default_branch_that_is_no_commit_leaves_merged_unknown() {
     let a = Machine::new(&sandbox, "a").initialized("ex");
     let main = a.checkout().to_path_buf();
     let closed = |title: &str| {
-        let commit = ["commit", "-q", "--allow-empty", "-m", title];
-        git(GIT_IDENTITY.into_iter().chain(commit), Some(&main));
-        let key = json_id(&a.bead(["create", title]).unwrap());
-        a.bead(["close", &key]);
-        key
+        empty_commit(&main, title);
+        closed_in(&a, &main, title)
     };
     let keys = [closed("one"), closed("two")];
     git(["checkout", "-q", "-b", "work", "main"], Some(&main));
@@ -277,17 +255,19 @@ fn a_default_branch_that_is_no_commit_leaves_merged_unknown() {
     let tracking = ["update-ref", "refs/remotes/origin/main", tree.trim()];
     git(tracking, Some(&main));
     git(["branch", "-q", "-D", "main"], Some(&main));
-    let shown = a.bead(["show", &keys[0], &keys[1]]).unwrap();
-    let unknown = Json::from("unknown");
-    assert_eq!(shown[0]["merged"], unknown);
-    assert_eq!(shown[1]["merged"], unknown);
-    assert_eq!(shown, Json::Array(vec![a.show(&keys[0]), a.show(&keys[1])]));
+    assert_merge_status(&a, &keys, &["unknown".into(), "unknown".into()]);
+}
+
+fn assert_merge_status(machine: &Machine, keys: &[String], expected: &[Json]) {
+    let alone: Vec<Json> = keys.iter().map(|key| machine.show(key)).collect();
+    let merged: Vec<_> = alone.iter().map(|shown| shown["merged"].clone()).collect();
+    assert_eq!(merged, expected);
+    let together = machine.bead(["show"].into_iter().chain(keys.iter().map(String::as_str)));
+    assert_eq!(together, Some(Json::Array(alone)));
 }
 
 fn closed_elsewhere(a: &Machine, titles: &[(&str, &str)]) -> Vec<String> {
-    let keys: Vec<String> = (titles.iter())
-        .map(|(title, _)| json_id(&a.bead(["create", title]).unwrap()))
-        .collect();
+    let keys: Vec<String> = (titles.iter()).map(|(title, _)| a.create(title)).collect();
     let mut created = BTreeMap::new();
     for path in segments(&a.store()) {
         for row in std::fs::read_to_string(path).unwrap().lines() {
@@ -324,27 +304,26 @@ fn closed_elsewhere(a: &Machine, titles: &[(&str, &str)]) -> Vec<String> {
 fn a_closing_commit_from_another_machine_is_read_only_as_a_commit() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex");
-    let head = git(["rev-parse", "HEAD"], Some(a.checkout()));
+    let head = a.git(&["rev-parse", "HEAD"]);
     let titles = [
         ("nul", "a\0b"),
         ("option", "--output=x"),
-        ("head", head.trim()),
+        ("head", head.as_str()),
     ];
     let keys = closed_elsewhere(&a, &titles);
-    let alone: Vec<Json> = keys.iter().map(|key| a.show(key)).collect();
-    let merged: Vec<&Json> = alone.iter().map(|shown| &shown["merged"]).collect();
-    let unknown = Json::from("unknown");
-    assert_eq!(merged, [&unknown, &unknown, &Json::Bool(true)]);
-    let together = a.bead(["show"].into_iter().chain(keys.iter().map(String::as_str)));
-    assert_eq!(together, Some(Json::Array(alone)));
+    assert_merge_status(
+        &a,
+        &keys,
+        &["unknown".into(), "unknown".into(), Json::Bool(true)],
+    );
 }
 
 #[test]
 fn a_closing_commit_that_is_no_object_name_in_hex_is_unknown() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex");
-    let head = git(["rev-parse", "HEAD"], Some(a.checkout()));
-    let upper = head.trim().to_uppercase();
+    let head = a.git(&["rev-parse", "HEAD"]);
+    let upper = head.to_uppercase();
     let titles = [
         ("expression", "HEAD"),
         ("search", ":/init"),
@@ -352,12 +331,16 @@ fn a_closing_commit_that_is_no_object_name_in_hex_is_unknown() {
         ("abbreviated", &head[..12]),
     ];
     let keys = closed_elsewhere(&a, &titles);
-    let alone: Vec<Json> = keys.iter().map(|key| a.show(key)).collect();
-    let merged: Vec<&Json> = alone.iter().map(|shown| &shown["merged"]).collect();
-    let unknown = Json::from("unknown");
-    assert_eq!(merged, [&unknown, &unknown, &unknown, &Json::Bool(true)]);
-    let together = a.bead(["show"].into_iter().chain(keys.iter().map(String::as_str)));
-    assert_eq!(together, Some(Json::Array(alone)));
+    assert_merge_status(
+        &a,
+        &keys,
+        &[
+            "unknown".into(),
+            "unknown".into(),
+            "unknown".into(),
+            Json::Bool(true),
+        ],
+    );
 }
 
 #[test]

@@ -1,8 +1,8 @@
 mod merged;
 
-use beadroll_test_support::{Json, Machine, Run, git, json_id};
+use beadroll_test_support::{Json, Machine, Run, git, json_ids};
 
-use crate::commands::fixtures::machine;
+use crate::commands::fixtures::{empty_commit, machine};
 
 const HELD: &str = "Held by other threads of codex on this machine: ";
 
@@ -12,14 +12,10 @@ fn on(machine: &Machine, thread: &str, args: &[&str]) -> Option<Json> {
     machine.cmd(args).thread(thread).json()
 }
 
-fn issue(machine: &Machine, title: &str) -> String {
-    json_id(&machine.bead(["create", title]).unwrap())
-}
-
 fn work(machine: &Machine, thread: &str, key: &str, branch: &str) -> String {
     machine.git(&["checkout", "-q", "-b", branch, "main"]);
     on(machine, thread, &["claim", key]);
-    machine.git(&["commit", "-q", "--allow-empty", "-m", branch]);
+    empty_commit(machine.checkout(), branch);
     on(machine, thread, &["comments", "add", key, "progress"]);
     let commit = machine.git(&["rev-parse", "HEAD"]);
     machine.git(&["checkout", "-q", "main"]);
@@ -47,8 +43,7 @@ fn line<'t>(text: &'t str, start: &str) -> Option<&'t str> {
 }
 
 fn ids(document: &Json, list: &str) -> Vec<String> {
-    let rows = document[list].as_array().unwrap();
-    let mut ids: Vec<String> = rows.iter().map(json_id).collect();
+    let mut ids = json_ids(&document[list]);
     ids.sort();
     ids
 }
@@ -57,7 +52,7 @@ fn ids(document: &Json, list: &str) -> Vec<String> {
 fn prime_names_what_other_threads_of_the_agent_hold_on_this_machine() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let key = issue(&a, "held by an earlier session");
+    let key = a.create("held by an earlier session");
     work(&a, "old", &key, "feat/earlier");
     let primed = prime(&a, "new");
     assert!(
@@ -99,7 +94,7 @@ fn prime_names_what_other_threads_of_the_agent_hold_on_this_machine() {
 fn prime_does_not_name_what_another_agent_or_another_machine_holds() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let (mine, theirs, elsewhere) = (issue(&a, "one"), issue(&a, "two"), issue(&a, "three"));
+    let (mine, theirs, elsewhere) = (a.create("one"), a.create("two"), a.create("three"));
     on(&a, "old", &["claim", &mine]);
     let other_agent = a.cmd(["claim", &theirs]).agent("claude").thread("old");
     other_agent.json();
@@ -130,7 +125,7 @@ fn prime_does_not_name_what_another_agent_or_another_machine_holds() {
 fn a_named_reader_has_no_other_threads_and_a_threadless_one_has_its_agents() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let (threaded, threadless) = (issue(&a, "one"), issue(&a, "two"));
+    let (threaded, threadless) = (a.create("one"), a.create("two"));
     on(&a, "old", &["claim", &threaded]);
     on(&a, "", &["claim", &threadless]);
     let named = a
@@ -162,7 +157,7 @@ fn a_named_reader_has_no_other_threads_and_a_threadless_one_has_its_agents() {
 fn an_offline_claim_of_another_thread_is_named_provisional() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let key = issue(&a, "claimed offline");
+    let key = a.create("claimed offline");
     on(&a, "old", &["claim", &key, "--offline"]);
     let primed = prime(&a, "new");
     let held = line(&primed.stdout, HELD).expect("a line for other threads");
@@ -179,7 +174,7 @@ fn each_list_names_five_and_counts_the_rest() {
     let a = machine(&sandbox, "a");
     let mut worked = Vec::new();
     for at in 0..7 {
-        let key = issue(&a, &format!("work {at}"));
+        let key = a.create(&format!("work {at}"));
         let branch = format!("feat/{at}");
         work(&a, "old", &key, &branch);
         merge(&a, &branch);
@@ -241,7 +236,7 @@ fn each_list_names_five_and_counts_the_rest() {
 fn prime_reads_local_state_and_contacts_no_remote() {
     let sandbox = crate::sandbox();
     let a = crate::rust_only(&sandbox, "a").initialized("ex");
-    let (held, merged) = (issue(&a, "held"), issue(&a, "merged"));
+    let (held, merged) = (a.create("held"), a.create("merged"));
     work(&a, "old", &held, "feat/held");
     work(&a, "old", &merged, "feat/merged");
     release(&a, "old", &merged, "feat/merged");
@@ -275,7 +270,7 @@ fn prime_reads_local_state_and_contacts_no_remote() {
 fn prime_outside_a_checkout_says_what_the_store_knows() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let key = issue(&a, "held and merged");
+    let key = a.create("held and merged");
     work(&a, "old", &key, "feat/merged");
     merge(&a, "feat/merged");
     let workspace = a.store().file_name().unwrap().to_owned();
@@ -316,7 +311,7 @@ fn prime_json_lists_both_empty_without_a_tracker() {
 fn a_branch_name_is_printed_escaped() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let key = issue(&a, "on a branch named to mislead");
+    let key = a.create("on a branch named to mislead");
     work(&a, "old", &key, "feat/\u{202e}txt.evil");
     let primed = prime(&a, "new");
     let held = line(&primed.stdout, HELD).expect("a line for other threads");
@@ -345,7 +340,7 @@ fn prime_shows_branch_matches_on_main_when_origin_head_is_another_branch() {
     );
     git(["checkout", "-q", "-B", "main"], Some(a.checkout()));
 
-    let key = issue(&a, "Claimed on non-default main");
+    let key = a.create("Claimed on non-default main");
     a.bead(["claim", &key]);
 
     let on_main = a.bead(["prime"]).unwrap();
@@ -375,7 +370,7 @@ fn prime_shows_branch_matches_on_main_when_origin_head_is_another_branch() {
 fn prime_warm_cache_emits_cursor_without_reading_projection_index() {
     let sandbox = crate::sandbox();
     let a = crate::rust_only(&sandbox, "a").initialized("ex");
-    let key = issue(&a, "Warm cache issue");
+    let key = a.create("Warm cache issue");
     for n in 0..5 {
         a.bead(["comments", "add", &key, &format!("note {n}")]);
     }
@@ -397,7 +392,7 @@ fn prime_branch_overflow_hint_names_runnable_command() {
     let a = machine(&sandbox, "a");
     git(["checkout", "-q", "-b", "feat/many"], Some(a.checkout()));
     for n in 0..6 {
-        let key = issue(&a, &format!("Branch issue {n}"));
+        let key = a.create(&format!("Branch issue {n}"));
         a.bead(["claim", &key]);
     }
     let out = a.run(["prime", "--compact"]);
@@ -419,7 +414,7 @@ fn prime_counts_active_epic_child_dependency_cycles() {
         .as_str()
         .unwrap()
         .to_owned();
-    let child = issue(&a, "Cycle task");
+    let child = a.create("Cycle task");
     a.bead(["sync"]);
     b.bead(["sync"]);
 
@@ -443,7 +438,7 @@ fn prime_counts_active_epic_child_dependency_cycles() {
 fn prime_reports_unpublished_error_and_unknown_last_sync_on_corrupt_meta() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    issue(&a, "Synced item");
+    a.create("Synced item");
     a.bead(["sync"]);
     std::fs::write(a.store().join("meta.json"), "{not valid json").unwrap();
 

@@ -1,11 +1,15 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use beadroll_core::json::{Format, Object, write};
 use beadroll_store::Settings;
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Json, Machine, Sandbox, code, git, json, parse_json, path_text};
+use beadroll_test_support::{
+    GIT_IDENTITY, Json, Machine, Sandbox, code, git, git_command, json, parse_json, path_text,
+    run_within,
+};
 
 pub(crate) fn machine(sandbox: &Sandbox, name: &str) -> Machine {
     Machine::new(sandbox, name).initialized("ex")
@@ -101,6 +105,24 @@ pub(crate) fn clone_mirror(sandbox: &Sandbox, name: &str) -> PathBuf {
     let moved = sandbox.root().join(name);
     mirror(sandbox, &moved);
     moved
+}
+
+pub(crate) fn empty_commit(cwd: &Path, message: &str) {
+    commit_at(cwd, message, None);
+}
+
+pub(crate) fn commit_at(cwd: &Path, message: &str, date: Option<&str>) {
+    let mut command = git_command();
+    command
+        .args(GIT_IDENTITY)
+        .args(["commit", "-q", "--allow-empty", "-m", message])
+        .current_dir(cwd);
+    if let Some(date) = date {
+        command
+            .env("GIT_COMMITTER_DATE", date)
+            .env("GIT_AUTHOR_DATE", date);
+    }
+    run_within(command, Duration::from_secs(30)).assert_ok();
 }
 
 pub(crate) fn set_origin(machine: &Machine, url: &Path) {
