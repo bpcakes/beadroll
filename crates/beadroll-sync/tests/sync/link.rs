@@ -254,9 +254,8 @@ fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths
         escaped.to_str().unwrap(),
         own_dir.to_str().unwrap(),
     ] {
-        let forged = [Event::new(&existing_id, "claim")
+        let forged = [Event::claim(&existing_id, "online", 99)
             .replica(bad_replica)
-            .data(json!({"mode": "online", "generation": 99}))
             .json()];
         let err = publish(&forged).unwrap_err();
         assert_eq!(err.code().as_str(), "IDENTITY", "{bad_replica}: {err}");
@@ -264,21 +263,18 @@ fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths
     let abs_id = own_dir.join("claims").join(&existing_id);
     for forged in [
         vec![
-            Event::new(abs_id.to_str().unwrap(), "claim")
+            Event::claim(abs_id.to_str().unwrap(), "online", 99)
                 .replica(own.as_str())
-                .data(json!({"mode": "online", "generation": 99}))
                 .json(),
         ],
         vec![
-            Event::new("../escape", "claim")
+            Event::claim("../escape", "online", 99)
                 .replica(own.as_str())
-                .data(json!({"mode": "online", "generation": 99}))
                 .json(),
         ],
         vec![
-            Event::new(&id(1), "claim")
+            Event::claim(&id(1), "online", 1)
                 .replica(own.as_str())
-                .data(json!({"mode": "online", "generation": 1}))
                 .json(),
             Event::new(&id(2), "update")
                 .replica("0000ff01")
@@ -286,9 +282,8 @@ fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths
                 .json(),
         ],
         vec![
-            Event::new(&existing_id, "claim")
+            Event::claim(&existing_id, "online", 99)
                 .replica(own.as_str())
-                .data(json!({"mode": "online", "generation": 99}))
                 .json(),
         ],
     ] {

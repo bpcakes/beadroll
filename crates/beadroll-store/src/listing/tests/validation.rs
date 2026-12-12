@@ -29,9 +29,8 @@ fn case_conflicting_claims_directory_is_reported_unless_exact_claims_exists() {
 }
 
 fn claim_bytes() -> Vec<u8> {
-    let claim = Event::new(&id(1), "claim")
+    let claim = Event::claim(&id(1), "offline", 1)
         .replica("0000aa01")
-        .data(json!({"mode": "offline", "generation": 1}))
         .json();
     crate::encode_events([claim]).unwrap()
 }

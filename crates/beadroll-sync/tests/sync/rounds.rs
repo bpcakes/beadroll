@@ -8,11 +8,10 @@ use std::path::Path;
 use std::process::Command;
 
 use beadroll_core::id::EventId;
-use beadroll_core::json::Fields;
 use beadroll_core::op::OpName;
 use beadroll_store::{Endpoint, PublicationState, Workspace, glob_ending, pending_files};
 use beadroll_sync::{Emitter, Error, Mode, ROUNDS, Synced, synchronise};
-use beadroll_test_support::events::titled;
+use beadroll_test_support::events::{claim_data, titled};
 use beadroll_test_support::{Machine, loose_object, unpack_objects};
 
 use crate::support::{
@@ -21,10 +20,7 @@ use crate::support::{
 
 fn set_title_and_claim(emitter: &mut Emitter<'_>, uid: EventId, mode: Mode) -> Result<Mode, Error> {
     emitter.emit(OpName::Set, Some(uid), titled("after"), None)?;
-    let claim = Fields::new()
-        .with("mode", mode.as_str())
-        .with("generation", 1)
-        .into_object();
+    let claim = claim_data(mode.as_str(), 1);
     emitter.emit(OpName::Claim, Some(uid), claim, None)?;
     Ok(mode)
 }

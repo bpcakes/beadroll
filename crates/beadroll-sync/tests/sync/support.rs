@@ -6,7 +6,7 @@ use beadroll_core::json::{Int, Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::{Actor, Workspace, glob_ending, pending_files, read_attempt};
 use beadroll_sync::{Error, Mode, NetworkMode, Tx, coordinated_for_answer, unpublished_count};
-use beadroll_test_support::events::titled;
+use beadroll_test_support::events::{claim_data, titled};
 use beadroll_test_support::store::receipt_signature;
 pub(crate) use beadroll_test_support::store::{actor, command_signature, settings, workspace};
 pub(crate) use beadroll_test_support::{Gate, RestoreMode, alongside};
@@ -39,13 +39,11 @@ pub(crate) fn claim(tx: &mut Tx<'_>, mode: Mode, key: &str) -> Result<Mode, Erro
     let issue = st
         .resolve(key)
         .ok_or_else(|| Error::Validation(format!("Issue not found: {key}")))?;
-    let mut data = Object::new();
-    data.insert("mode".into(), Value::from(mode.as_str()));
     let generation = issue
         .claim_generation()
         .plus_one()
         .expect("a generation counts on");
-    data.insert("generation".into(), Value::Int(generation));
+    let data = claim_data(mode.as_str(), generation);
     tx.emit(OpName::Claim, Some(issue.uid()), data, None)?;
     Ok(mode)
 }

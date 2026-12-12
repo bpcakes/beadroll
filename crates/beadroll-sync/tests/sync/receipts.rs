@@ -5,6 +5,7 @@ use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::{Endpoint, glob_ending, pending_files};
 use beadroll_sync::{Coordinated, Mode, coordinated_until_answered, synchronise};
+use beadroll_test_support::events::claim_data;
 use beadroll_test_support::{Machine, Sandbox, skipped_as_root};
 
 use crate::support::{
@@ -198,9 +199,7 @@ fn a_recovered_until_answered_attempt_validates_events_and_keeps_receipt_until_r
 
     let done = coordinated_until_answered(&ws, &actor, None, &signature, |tx, mode| {
         let issue = tx.state()?.resolve(&key).expect("issue").uid();
-        let mut data = Object::new();
-        data.insert("mode".into(), Value::from(mode.as_str()));
-        data.insert("generation".into(), Value::from(1));
+        let data = claim_data(mode.as_str(), 1);
         tx.emit(OpName::Claim, Some(issue), data, None)
     })
     .expect("lost-ack recovery returns accepted attempt");

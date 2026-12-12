@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use beadroll_core::code::Code;
 use beadroll_store::{Actor, Workspace, encode_events, layout, pending_dir};
 use beadroll_test_support::events::{Event, id, writer_id};
-use beadroll_test_support::{Sandbox, built_bead, json};
+use beadroll_test_support::{Sandbox, built_bead};
 
 use super::{Acceptance, Receipt, RecognizedRetry, Retirement, Settlement, SignatureMatch, settle};
 use crate::testing::{command_request, store};
@@ -31,11 +31,7 @@ fn recognize(ws: &Workspace, actor: &Actor, signature: &str) -> RecognizedRetry 
 }
 
 fn valid_claim_attempt(event_id: &str) -> Vec<u8> {
-    encode_events([Event::new(event_id, "claim")
-        .issue(&id(1))
-        .data(json!({"mode": "online", "generation": 1}))
-        .json()])
-    .unwrap()
+    encode_events([Event::claim(event_id, "online", 1).issue(&id(1)).json()]).unwrap()
 }
 
 #[test]

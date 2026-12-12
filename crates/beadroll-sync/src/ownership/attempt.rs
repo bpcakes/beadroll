@@ -237,11 +237,11 @@ mod tests {
     use std::path::Path;
 
     use beadroll_core::code::Code;
-    use beadroll_core::json::Fields;
     use beadroll_core::op::OpName;
     use beadroll_git::IoError;
     use beadroll_store::Actor;
     use beadroll_store::sweep_pending;
+    use beadroll_test_support::events::claim_data;
     use beadroll_test_support::json;
     use beadroll_test_support::{Sandbox, built_bead};
 
@@ -288,10 +288,7 @@ mod tests {
         let ws = store(&sandbox, "refused");
         let actor = Actor::writable(json!({"agent": "codex"}));
         let mut tx = crate::Tx::new(&ws, &actor).unwrap();
-        let data = Fields::new()
-            .with("mode", "online")
-            .with("generation", 1)
-            .into_object();
+        let data = claim_data("online", 1);
         tx.emit(OpName::Claim, None, data, None).unwrap();
         let attempt = PendingAttempt::prepare(&ws, tx.ownership(), "{}").unwrap();
         let receipt = &attempt.files.receipt;

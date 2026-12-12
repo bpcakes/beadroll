@@ -1,10 +1,9 @@
 use std::sync::{Arc, Mutex};
 
 use beadroll_core::code::Code;
-use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::{Configuration, LockState, Workspace};
-use beadroll_test_support::events::text_field;
+use beadroll_test_support::events::{claim_data, text_field};
 
 use super::super::materialized::Materialized;
 use super::super::{Tx, locked, with_lock_deferred, writing};
@@ -250,9 +249,7 @@ fn failed_persistence_destroys_the_view_after_unlocking() {
             let result = fixture.write(write, |tx, mode| {
                 let issue = tx.state()?.resolve(&fixture.key).expect("the issue");
                 let uid = issue.uid();
-                let mut data = Object::new();
-                data.insert("mode".into(), Value::from(mode.as_str()));
-                data.insert("generation".into(), Value::Int(1.into()));
+                let data = claim_data(mode.as_str(), 1);
                 tx.emit(OpName::Claim, Some(uid), data, None)?;
                 observe(tx, view, &observed);
                 Ok(mode)

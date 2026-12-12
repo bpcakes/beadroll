@@ -1,3 +1,4 @@
+use beadroll_test_support::events::claim_data;
 use beadroll_test_support::{Machine, code, descendants, json_id, parse_json, skipped_as_root};
 
 mod publication;
@@ -98,9 +99,7 @@ fn leave_pending(ws: &Workspace, actor: &Value, issue: &str, publish: PendingSet
         let tip = link.fetch()?;
         link.merge(tip.as_ref())?;
         let mut tx = Tx::new(ws, &beadroll_store::Actor::writable(actor.clone()))?;
-        let mut data = Object::new();
-        data.insert("mode".into(), Value::from("online"));
-        data.insert("generation".into(), Value::from(1));
+        let data = claim_data("online", 1);
         let issue = beadroll_core::id::EventId::parse(issue).unwrap();
         let first = tx.emit(OpName::Claim, Some(issue), data, None)?;
         let folder = ws.dir.join("pending");

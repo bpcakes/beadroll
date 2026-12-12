@@ -3,12 +3,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use beadroll_core::code::Code;
-use beadroll_core::json::{Object, Value};
+use beadroll_core::json::Value;
 use beadroll_core::op::OpName;
 use beadroll_store::{
     Endpoint, LockState, Workspace, append_events, encode_events, pending_files, replica_id,
 };
-use beadroll_test_support::events::writer_id;
+use beadroll_test_support::events::{claim_data, writer_id};
 use beadroll_test_support::{Gate, Sandbox, alongside, built_bead, events, json};
 
 use super::Link;
@@ -178,9 +178,7 @@ fn accepted_receipt_destroys_its_unused_merge_after_unlocking() {
         &signature,
         |tx, mode| -> Result<_, Error> {
             let uid = tx.state()?.issues().next().unwrap().uid();
-            let mut data = Object::new();
-            data.insert("mode".into(), Value::from(mode.as_str()));
-            data.insert("generation".into(), Value::from(1));
+            let data = claim_data(mode.as_str(), 1);
             tx.emit(OpName::Claim, Some(uid), data, None)?;
             Ok(mode)
         },
