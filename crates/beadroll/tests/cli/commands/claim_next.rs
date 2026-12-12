@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, Sandbox, code, git, json, json_ids, parse_json};
+use beadroll_test_support::{Json, Machine, Run, Sandbox, code, git, json, json_ids, parse_json};
 
 use super::fixtures::{linked_record, ok, record};
 
@@ -102,6 +102,14 @@ fn claim_next_with_an_id_takes_from_that_subtree_only() {
     assert_eq!(holder(&a, "ex-out"), None);
 }
 
+#[track_caller]
+pub(crate) fn assert_second_claim(machine: &Machine, taken: &Run) {
+    let answer = parse_json(&taken.assert_ok().stdout).expect("a list");
+    assert_eq!(json_ids(&answer), ["ex-2"]);
+    assert_eq!(holder(machine, "ex-1").as_deref(), Some("b-thread-0001"));
+    assert_eq!(holder(machine, "ex-2").as_deref(), Some("a-thread-0001"));
+}
+
 #[test]
 fn claim_next_passes_over_an_issue_claimed_elsewhere_since_the_last_sync() {
     let sandbox = crate::sandbox();
@@ -110,12 +118,8 @@ fn claim_next_passes_over_an_issue_claimed_elsewhere_since_the_last_sync() {
     b.bead(["claim", "ex-1"]);
     assert_eq!(ready(&a, &[]), ["ex-1", "ex-2", "ex-3"]);
     let taken = a.run(["claim", "--next", "--json"]);
-    assert_eq!(taken.returncode(), 0, "{}", taken.stderr);
+    assert_second_claim(&a, &taken);
     assert_eq!(taken.stderr, "");
-    let taken = parse_json(&taken.stdout).expect("a list");
-    assert_eq!(json_ids(&taken), ["ex-2"]);
-    assert_eq!(holder(&a, "ex-1").as_deref(), Some("b-thread-0001"));
-    assert_eq!(holder(&a, "ex-2").as_deref(), Some("a-thread-0001"));
     b.bead(["sync"]);
     assert_eq!(holder(&b, "ex-2").as_deref(), Some("a-thread-0001"));
     let c = Machine::new(&sandbox, "c").synced();

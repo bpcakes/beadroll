@@ -2,9 +2,9 @@ use beadroll_test_support::{
     Gate, Json, Machine, Run, Sandbox, beside, code, json_ids, parse_json,
 };
 
-use crate::commands::claim_next::{holder, issue, next, published, ready};
-use crate::commands::fixtures::{count, ops};
-use crate::fixtures::{crash_after_push, pending_receipts as receipts};
+use crate::commands::claim_next::{assert_second_claim, holder, issue, next, published, ready};
+use crate::commands::fixtures::{count, ok, ops};
+use crate::fixtures::{crash_after_push, error_message, pending_receipts as receipts};
 
 const BETWEEN_FETCH_AND_PUSH: [&str; 5] = [
     "ownership.before-transaction",
@@ -58,11 +58,7 @@ fn claim_next_that_loses_its_push_to_another_claim_takes_the_issue_after_it() {
     let taken = contended(&sandbox, &a, 1, |_| {
         b.bead(["claim", "ex-1"]);
     });
-    assert_eq!(taken.returncode(), 0, "{}", taken.stderr);
-    let taken = parse_json(&taken.stdout).expect("a list");
-    assert_eq!(json_ids(&taken), ["ex-2"]);
-    assert_eq!(holder(&a, "ex-1").as_deref(), Some("b-thread-0001"));
-    assert_eq!(holder(&a, "ex-2").as_deref(), Some("a-thread-0001"));
+    assert_second_claim(&a, &taken);
     assert_eq!(
         count(&ops(&a, "ex-1"), "claim"),
         1,
@@ -81,8 +77,7 @@ fn claim_next_keeps_its_choice_when_the_remote_moved_for_another_reason() {
     let taken = contended(&sandbox, &a, rounds, |round| {
         b.bead(["create", &format!("unrelated {round}"), "-p", "4"]);
     });
-    assert_eq!(taken.returncode(), 0, "{}", taken.stderr);
-    let taken = parse_json(&taken.stdout).expect("a list");
+    let taken = parse_json(&taken.assert_ok().stdout).expect("a list");
     assert_eq!(json_ids(&taken), ["ex-1"]);
     assert_eq!(holder(&a, "ex-2"), None);
 }
@@ -131,6 +126,25 @@ fn signed_receipt(machine: &Machine) -> String {
     std::fs::read_to_string(&left[0]).expect("a receipt")
 }
 
+#[track_caller]
+fn assert_answered_once(a: &Machine) {
+    assert_eq!(holder(a, "ex-1").as_deref(), Some("a-thread-0001"));
+    assert_eq!(count(&ops(a, "ex-1"), "claim"), 1, "claimed again");
+    assert_eq!(ready(a, &[]), ["ex-2", "ex-3"]);
+    assert!(receipts(a).is_empty(), "the answered receipt was kept");
+}
+
+#[track_caller]
+fn assert_human_retry(a: &Machine) {
+    let again = ok(a, &["claim", "--next"]);
+    let shown = ok(a, &["show", "ex-1"]);
+    assert_eq!(
+        again,
+        format!("Claimed ex-1: Issue ex-1 (confirmed)\n{shown}")
+    );
+    assert_answered_once(a);
+}
+
 #[test]
 fn claim_next_run_again_after_the_remote_accepted_it_answers_with_the_issue_it_took() {
     let sandbox = crate::sandbox();
@@ -140,15 +154,7 @@ fn claim_next_run_again_after_the_remote_accepted_it_answers_with_the_issue_it_t
         signed,
         r#"{"actor": {"agent": "codex", "thread": "a-thread-0001"}, "args": {"command": "claim", "ids": null, "next": true, "offline": false, "remote": null}, "request": null}"#
     );
-    let again = a.run(["claim", "--next"]);
-    assert_eq!(again.returncode(), 0, "{}", again.stderr);
-    let shown = a.run(["show", "ex-1"]).stdout;
-    let line = "Claimed ex-1: Issue ex-1 (confirmed)\n";
-    assert_eq!(again.stdout, format!("{line}{shown}"));
-    assert_eq!(holder(&a, "ex-1").as_deref(), Some("a-thread-0001"));
-    assert_eq!(ready(&a, &[]), ["ex-2", "ex-3"]);
-    assert_eq!(count(&ops(&a, "ex-1"), "claim"), 1, "claimed again");
-    assert!(receipts(&a).is_empty(), "the recognised receipt was kept");
+    assert_human_retry(&a);
 }
 
 const BEFORE_THE_ANSWER: &str = "view.before-load-pending=exit(97)";
@@ -164,13 +170,9 @@ fn stopped_before_the_answer(machine: &Machine, faults: &[&str]) {
 fn retry_answered_once(a: &Machine) {
     assert_eq!(holder(a, "ex-1").as_deref(), Some("a-thread-0001"));
     assert_eq!(receipts(a).len(), 1, "the receipt went before the answer");
-    let again = a.run(["claim", "--next", "--json"]);
-    assert_eq!(again.returncode(), 0, "{}", again.stderr);
-    let again = parse_json(&again.stdout).expect("a list");
-    assert_eq!(json_ids(&again), ["ex-1"]);
-    assert_eq!(count(&ops(a, "ex-1"), "claim"), 1, "claimed again");
+    assert_eq!(next(a, &[]), ["ex-1"]);
     assert_eq!(holder(a, "ex-2"), None);
-    assert!(receipts(a).is_empty(), "the answered receipt was kept");
+    assert_answered_once(a);
 }
 
 #[test]
@@ -204,47 +206,41 @@ fn claim_next_retry_stopped_before_it_answers_leaves_the_receipt_for_the_next() 
     let signed = stopped_after_the_push(&a);
     stopped_before_the_answer(&a, &[]);
     assert_eq!(signed_receipt(&a), signed);
-    let again = a.run(["claim", "--next"]);
-    assert_eq!(again.returncode(), 0, "{}", again.stderr);
-    assert!(
-        again.stdout.starts_with("Claimed ex-1: "),
-        "{}",
-        again.stdout
-    );
-    assert_eq!(count(&ops(&a, "ex-1"), "claim"), 1, "claimed again");
-    assert_eq!(ready(&a, &[]), ["ex-2", "ex-3"]);
-    assert!(receipts(&a).is_empty(), "the answered receipt was kept");
+    assert_human_retry(&a);
+}
+
+fn taken_over(sandbox: &Sandbox) -> (Machine, Machine) {
+    let (a, b) = two_machines(sandbox, 3);
+    stopped_after_the_push(&a);
+    b.bead(["sync"]);
+    b.bead(["takeover", "ex-1", "-r", "a went quiet"]);
+    (a, b)
+}
+
+#[track_caller]
+fn assert_retry_refused(a: &Machine, expected: &str, reason: &str) {
+    let again = a.run(["claim", "--next", "--json"]);
+    let message = error_message(&again, expected);
+    assert!(message.contains(reason), "{message}");
+    assert_eq!(holder(a, "ex-2"), None);
+    assert!(receipts(a).is_empty(), "the recognised receipt was kept");
 }
 
 #[test]
 fn claim_next_run_again_after_its_claim_ended_says_so_and_claims_nothing() {
     let sandbox = crate::sandbox();
-    let (a, b) = two_machines(&sandbox, 3);
-    stopped_after_the_push(&a);
-    b.bead(["sync"]);
-    b.bead(["takeover", "ex-1", "-r", "a went quiet"]);
+    let (a, b) = taken_over(&sandbox);
     b.bead(["release", "ex-1"]);
-    let again = a.run(["claim", "--next", "--json"]);
-    assert_eq!(code(&again), "NOT_OWNER");
-    assert!(again.stderr.contains("has since ended"), "{}", again.stderr);
+    assert_retry_refused(&a, "NOT_OWNER", "has since ended");
     assert_eq!(holder(&a, "ex-1"), None);
-    assert_eq!(holder(&a, "ex-2"), None);
-    assert!(receipts(&a).is_empty(), "the recognised receipt was kept");
     assert_eq!(next(&a, &[]), ["ex-1"]);
 }
 
 #[test]
 fn claim_next_run_again_after_its_issue_changed_hands_says_so_and_claims_nothing() {
     let sandbox = crate::sandbox();
-    let (a, b) = two_machines(&sandbox, 3);
-    stopped_after_the_push(&a);
-    b.bead(["sync"]);
-    b.bead(["takeover", "ex-1", "-r", "a went quiet"]);
-    let again = a.run(["claim", "--next", "--json"]);
-    assert_eq!(code(&again), "ALREADY_CLAIMED");
-    assert!(again.stderr.contains("is now held by"), "{}", again.stderr);
+    let (a, _b) = taken_over(&sandbox);
+    assert_retry_refused(&a, "ALREADY_CLAIMED", "is now held by");
     assert_eq!(holder(&a, "ex-1").as_deref(), Some("b-thread-0001"));
-    assert_eq!(holder(&a, "ex-2"), None);
-    assert!(receipts(&a).is_empty(), "the recognised receipt was kept");
     assert_eq!(next(&a, &[]), ["ex-2"]);
 }
