@@ -1,11 +1,12 @@
-use beadroll_test_support::{Json, Machine, git, json, parse_json};
+use beadroll_test_support::{Machine, git, parse_json};
+
+use crate::fixtures::{last_event, plant_comment_cycle};
 
 #[test]
 fn close_superseded_by_a_takeover_does_not_answer_closed() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let a = Machine::new(&sandbox, "a").initialized("so");
     let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "so"]);
     let key = a.create("x");
     a.bead(["sync"]);
     b.bead(["sync"]);
@@ -47,32 +48,10 @@ fn a_close_replay_ignores_is_superseded_with_nothing_published() {
     let key = a.create("x");
     a.bead(["claim", &key]);
     let shown = a.show(&key);
-    let claim = shown["claim"]["id"].as_str().expect("a claim").to_owned();
-    let segment = a.store().join("events").join(a.id()).join("000001.jsonl");
-    let journal = std::fs::read_to_string(&segment).expect("a's journal");
-    let created = journal.lines().last().expect("a record");
-    let issue = parse_json(created).expect("an event")["issue"]
-        .as_str()
-        .expect("an issue")
-        .to_owned();
-    let (one, two) = (
-        beadroll_test_support::events::id_at(1_790_000_000_001, 1),
-        beadroll_test_support::events::id_at(1_790_000_000_002, 2),
-    );
-    let said = |id: &str, deps: Vec<&str>| -> Json {
-        let deps: Vec<Json> = deps.into_iter().map(Json::from).collect();
-        json!({
-            "v": 1, "id": id, "replica": "0000000f", "deps": deps,
-            "actor": {"agent": "test", "thread": "f"},
-            "op": "comment", "issue": (issue.as_str()), "data": {"text": "waits"}
-        })
-    };
-    let lines = [said(&one, vec![&claim, &two]), said(&two, vec![&one])];
-    let folder = a.store().join("events").join("0000000f");
-    beadroll_store::private_dir(&folder, &beadroll_store::Failpoints::none())
-        .expect("the foreign journal's folder");
-    let text = beadroll_store::encode_events(&lines).expect("journal lines");
-    std::fs::write(folder.join("000001.jsonl"), text).expect("the foreign journal");
+    let claim = shown["claim"]["id"].as_str().expect("a claim");
+    let event = last_event(&a);
+    let issue = event["issue"].as_str().expect("an issue");
+    plant_comment_cycle(&a, issue, claim);
     let closed = (a.cmd(["close", &key, "--json"]))
         .env("BEAD_FAILPOINTS", "clock=offset(-1d)")
         .run();

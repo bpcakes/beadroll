@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use beadroll_core::json::{Format, write};
+use beadroll_test_support::events::{Event, id_at};
 pub(crate) use beadroll_test_support::published_issue;
 use beadroll_test_support::{
     Gate, Invocation, Json, Machine, ProcessGroup, PublishedPair, Run, Sandbox, Spawned, code,
@@ -55,6 +56,42 @@ pub(crate) fn events(path: &Path) -> Vec<Json> {
     text.lines()
         .map(|line| parse_json(line).expect("an event"))
         .collect()
+}
+
+pub(crate) fn last_event(machine: &Machine) -> Json {
+    events(&last_own_segment(machine)).pop().expect("a record")
+}
+
+pub(crate) fn plant_foreign_comments(
+    machine: &Machine,
+    issue: &str,
+    rows: &[(&str, &[&str], &str)],
+) {
+    let foreign = "0000000f";
+    let lines = rows.iter().map(|&(id, deps, text)| {
+        Event::new(id, "comment")
+            .replica(foreign)
+            .actor(json!({"agent": "test", "thread": "f"}))
+            .deps(deps)
+            .issue(issue)
+            .data(json!({"text": text}))
+            .json()
+    });
+    let folder = machine.store().join("events").join(foreign);
+    beadroll_store::private_dir(&folder, &beadroll_store::Failpoints::none())
+        .expect("the foreign journal's folder");
+    let text = beadroll_store::encode_events(lines).expect("journal lines");
+    std::fs::write(folder.join("000001.jsonl"), text).expect("the foreign journal");
+}
+
+pub(crate) fn plant_comment_cycle(machine: &Machine, issue: &str, after: &str) {
+    let one = id_at(1_790_000_000_001, 1);
+    let two = id_at(1_790_000_000_002, 2);
+    plant_foreign_comments(
+        machine,
+        issue,
+        &[(&one, &[after, &two], "one"), (&two, &[&one], "two")],
+    );
 }
 
 pub(crate) fn retitle(row: &mut Json, title: &str) {
