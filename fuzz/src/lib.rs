@@ -5,12 +5,7 @@ use beadroll_core::query::{Edges, ReadyScope};
 use beadroll_core::state::State;
 
 pub fn lines<V: std::borrow::Borrow<Value>>(values: impl IntoIterator<Item = V>) -> String {
-    let mut text = String::new();
-    for value in values {
-        text.push_str(&json::write(value.borrow(), Format::COMPACT).expect("a value is written"));
-        text.push('\n');
-    }
-    text
+    json::write_lines(values).expect("the values are written")
 }
 
 pub fn id(n: u64) -> String {

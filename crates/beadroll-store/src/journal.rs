@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::journal::Journal;
-use beadroll_core::json::{self, Format, Value};
+use beadroll_core::json::{self, Value};
 use beadroll_git::IoError;
 
 pub use attempts::{
@@ -94,13 +94,7 @@ pub fn claim_keys(ws: &Workspace, files: &Arc<[PathBuf]>) -> Arc<[Option<FileKey
 pub fn encode_events(
     events: impl IntoIterator<Item = impl Borrow<Value>>,
 ) -> Result<Vec<u8>, Error> {
-    let mut out = Vec::new();
-    for event in events {
-        let line = json::write(event.borrow(), Format::COMPACT)?;
-        out.extend_from_slice(line.as_bytes());
-        out.push(b'\n');
-    }
-    Ok(out)
+    Ok(json::write_lines(events)?.into_bytes())
 }
 
 pub fn complete_prefix(data: &[u8]) -> Vec<u8> {

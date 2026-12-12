@@ -250,6 +250,11 @@ fn exports_views_and_errors_read_back_as_bead_wrote_them() {
             text.push_str(&json::write(&Value::from(record.clone()), Format::COMPACT).unwrap());
             text.push('\n');
         }
+        assert_eq!(
+            st.hydrated().unwrap().export_jsonl().unwrap(),
+            text,
+            "seed {seed}"
+        );
         let back = read_records(&text, "export.jsonl").unwrap();
         assert_eq!(back.len(), export.len(), "seed {seed}");
         for (read, record) in back.iter().zip(&export) {

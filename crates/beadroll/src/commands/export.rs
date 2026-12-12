@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
-use beadroll_core::json::{self, Fields, Format, Value};
+use beadroll_core::json::{Fields, Value};
 use beadroll_core::text::printed_text;
 use beadroll_store::{FileMode, normalize_path, view, write_atomic};
 
@@ -24,12 +24,7 @@ impl From<ExportResult> for Value {
 pub(crate) fn export(ctx: &Context<'_>, output: Option<&OsStr>) -> Result<Outcome, Failure> {
     let st = view(ctx.ws)?;
     need_tracker(&st)?;
-    let mut text = String::new();
-    for record in st.hydrated()?.export_records() {
-        let line = json::write(&Value::from(record), Format::COMPACT)?;
-        text.push_str(&line);
-        text.push('\n');
-    }
+    let text = st.hydrated()?.export_jsonl()?;
     let Some(output) = output else {
         return Ok(Outcome::Raw {
             text,

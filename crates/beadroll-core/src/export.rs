@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 
 use crate::event::{EXPORT_FIELDS, Field, status};
 use crate::id::EventId;
-use crate::json::{Fields, Int, Object, Value};
+use crate::json::{self, Fields, Int, Object, Value, WriteError};
 use crate::op::IntegerField;
 use crate::state::{Comment, HydratedIssue, HydratedState};
 
@@ -65,6 +65,10 @@ fn exported_legacy_id(comment: &Object, taken: &mut HashSet<u64>) -> Value {
 }
 
 impl HydratedState<'_> {
+    pub fn export_jsonl(self) -> Result<String, WriteError> {
+        json::write_lines(self.export_records().into_iter().map(Value::from))
+    }
+
     pub fn export_records(self) -> Vec<Object> {
         let mut ours: Vec<EventId> = self
             .issues()

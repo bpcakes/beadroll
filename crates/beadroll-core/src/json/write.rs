@@ -1,3 +1,4 @@
+use std::borrow::Borrow;
 use std::fmt::Write as _;
 
 use super::Value;
@@ -61,6 +62,17 @@ const WRITE_DEPTH: usize = 2 * super::MAX_DEPTH;
 
 pub fn write(value: &Value, format: Format) -> Result<String, WriteError> {
     encode(value, format, &|_, _| Ok(()))
+}
+
+pub fn write_lines(
+    values: impl IntoIterator<Item = impl Borrow<Value>>,
+) -> Result<String, WriteError> {
+    let mut out = String::new();
+    for value in values {
+        write_value::<WriteError>(&mut out, value.borrow(), Format::COMPACT, 0, &|_, _| Ok(()))?;
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 pub(crate) fn record_line(value: &Value) -> Option<String> {

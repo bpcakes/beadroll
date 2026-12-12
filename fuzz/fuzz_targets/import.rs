@@ -134,14 +134,11 @@ fuzz_target!(|data: &[u8]| {
         );
     }
 
-    let export = beadroll_fuzz::lines(
-        imported
-            .hydrated()
-            .unwrap()
-            .export_records()
-            .into_iter()
-            .map(Value::from),
-    );
+    let export = imported
+        .hydrated()
+        .unwrap()
+        .export_jsonl()
+        .expect("the export is written");
     let exported = match read_records(&export, "export.jsonl") {
         Ok(exported) => exported,
         Err(error) => panic!("bead's own export is refused: {error}"),
