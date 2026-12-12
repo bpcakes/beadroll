@@ -31,26 +31,6 @@ fn sum_bytes(bytes: &[u8]) -> [u8; 16] {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ContentSum([u8; 16]);
 
-impl ContentSum {
-    pub const ZERO: Self = Self([0; 16]);
-
-    pub fn of(bytes: &[u8]) -> Self {
-        Self(sum_bytes(bytes))
-    }
-
-    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
-        Self(bytes)
-    }
-
-    pub const fn as_bytes(&self) -> &[u8; 16] {
-        &self.0
-    }
-
-    pub const fn into_bytes(self) -> [u8; 16] {
-        self.0
-    }
-}
-
 /// ```compile_fail,E0308
 /// use beadroll_core::{projection::sum, state::State};
 /// fn pass_checksum_as_generation(state: &mut State) {
@@ -60,25 +40,32 @@ impl ContentSum {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TextsGeneration([u8; 16]);
 
-impl TextsGeneration {
-    pub const ZERO: Self = Self([0; 16]);
+macro_rules! checksum_methods {
+    ($name:ident) => {
+        impl $name {
+            pub const ZERO: Self = Self([0; 16]);
 
-    pub fn of(texts: &[u8]) -> Self {
-        Self(sum_bytes(texts))
-    }
+            pub fn of(bytes: &[u8]) -> Self {
+                Self(sum_bytes(bytes))
+            }
 
-    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
-        Self(bytes)
-    }
+            pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+                Self(bytes)
+            }
 
-    pub const fn as_bytes(&self) -> &[u8; 16] {
-        &self.0
-    }
+            pub const fn as_bytes(&self) -> &[u8; 16] {
+                &self.0
+            }
 
-    pub const fn into_bytes(self) -> [u8; 16] {
-        self.0
-    }
+            pub const fn into_bytes(self) -> [u8; 16] {
+                self.0
+            }
+        }
+    };
 }
+
+checksum_methods!(ContentSum);
+checksum_methods!(TextsGeneration);
 
 pub(crate) const TEXT_FIELDS: [Field; 4] = [
     Field::Description,

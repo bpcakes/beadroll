@@ -1,7 +1,5 @@
-use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::fmt;
-use std::ops::Deref;
 use std::sync::Arc;
 
 use crate::id::EventId;
@@ -19,49 +17,7 @@ pub use tags::DepTags;
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TargetText(Box<str>);
 
-impl TargetText {
-    pub fn new(text: &str) -> Option<TargetText> {
-        EventId::parse(text)
-            .is_none()
-            .then(|| TargetText(text.into()))
-    }
-
-    pub(crate) fn from_string(text: String) -> Option<TargetText> {
-        EventId::parse(&text)
-            .is_none()
-            .then(|| TargetText(text.into_boxed_str()))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Deref for TargetText {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl AsRef<str> for TargetText {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Borrow<str> for TargetText {
-    fn borrow(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for TargetText {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
+crate::text::unrecognized_text!(TargetText, EventId::parse);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Target {

@@ -4,7 +4,7 @@ use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use beadroll_core::id::ReplicaId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::actor_label;
-use beadroll_core::text::{printed_text, repr_str, strip};
+use beadroll_core::text::{is_space, parse_ascii_integer, printed_text, repr_str, strip};
 
 use crate::settings::Settings;
 
@@ -14,16 +14,12 @@ pub fn nearest_harness(parent: u32, ps: &Ps<'_>) -> Option<&'static str> {
     let mut pid = parent;
     for _ in 0..12 {
         let (status, stdout) = ps(pid)?;
-        let line = stdout.trim_matches(beadroll_core::text::is_space);
+        let line = strip(&stdout);
         if status != 0 || line.is_empty() {
             return None;
         }
         let (parent, args) = line.split_once(' ').unwrap_or((line, ""));
-        let words: Vec<&str> = args
-            .split(beadroll_core::text::is_space)
-            .filter(|w| !w.is_empty())
-            .collect();
-        let first = words.first().copied()?;
+        let first = args.split(is_space).find(|word| !word.is_empty())?;
         let command = first.rsplit('/').next().unwrap_or_default();
         if command.starts_with("codex") || first.contains("/codex") {
             return Some("codex");
@@ -42,15 +38,8 @@ pub fn nearest_harness(parent: u32, ps: &Ps<'_>) -> Option<&'static str> {
         if command == "agy" {
             return Some("antigravity");
         }
-        let parent = parent.trim_matches(beadroll_core::text::is_space);
-        if parent.is_empty() || !parent.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
         // pid 1 too: in a PID namespace, such as agy's sandbox, pid 1 is the harness itself
-        match parent.parse::<u32>() {
-            Ok(next) if next > 0 => pid = next,
-            _ => return None,
-        }
+        pid = parse_ascii_integer::<u32>(strip(parent)).filter(|&next| next > 0)?;
     }
     None
 }
