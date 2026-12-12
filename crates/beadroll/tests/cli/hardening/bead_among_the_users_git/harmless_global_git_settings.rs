@@ -32,9 +32,7 @@ fn round(text: &str) {
     for machine in [&mut a, &mut b] {
         machine.extra.extend(genv.clone());
     }
-    a.bead(["init"]);
-    let issue = a.create("one");
-    a.bead(["sync"]);
+    let issue = super::publish_one(&a);
     b.bead(["sync"]);
     b.bead(["claim", &issue]);
     let competing = a.run(["claim", &issue, "--json"]);

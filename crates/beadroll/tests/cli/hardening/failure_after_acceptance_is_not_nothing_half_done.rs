@@ -1,4 +1,4 @@
-use crate::fixtures::crashing_after_push;
+use crate::fixtures::crash_after_push;
 use crate::hardening::status_and_owner;
 use beadroll_test_support::{Machine, Run, Sandbox};
 
@@ -77,8 +77,7 @@ fn recognised_retry_is_not_reported_as_io_when_meta_cannot_be_written() {
     let key = a.create("x");
     a.bead(["sync"]);
     a.bead(["claim", &key]);
-    let lost = crashing_after_push(&a, &["release", &key, "--json"]).run();
-    assert_eq!(lost.returncode(), 99, "{}", lost.stderr);
+    crash_after_push(&a, &["release", &key, "--json"]);
     let before = meta(&a);
     let retry = full(&a, META, &["release", &key, "--json"]);
     let kept = meta(&a) == before;

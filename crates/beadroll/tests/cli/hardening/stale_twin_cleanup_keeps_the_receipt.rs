@@ -9,16 +9,7 @@ fn damaged_twin_of_an_accepted_release_keeps_its_receipt() {
     let a = crate::rust_only(&sandbox, "twin").initialized("ex");
     let x = a.create("X");
     a.bead(["claim", &x]);
-    let crashed = a
-        .cmd(["release", &x])
-        .env("BEAD_FAILPOINTS", "ownership.after-confirm=exit(97)")
-        .run();
-    assert_eq!(
-        crashed.returncode(),
-        97,
-        "the release did not stop after its local confirmation: {}",
-        crashed.stderr
-    );
+    crate::fixtures::crash_after_confirm(a.cmd(["release", &x]));
     let pending = a.store().join("pending");
     assert_eq!(glob_ending(&pending, ".command").len(), 1);
     let twin = glob_ending(&pending, ".json");

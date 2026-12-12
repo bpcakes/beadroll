@@ -1,41 +1,16 @@
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use beadroll_test_support::{Json, Machine, ProcessGroup, Sandbox, Spawned, git_command};
-
-fn genv(sandbox: &Sandbox) -> [(OsString, OsString); 2] {
-    let config = sandbox.root().join("global.gitconfig");
-    [
-        ("GIT_CONFIG_GLOBAL".into(), config.into_os_string()),
-        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-    ]
-}
+use super::{git_with_env, scratch_git_config};
+use beadroll_test_support::{Json, Machine, Sandbox};
 
 fn set_up(sandbox: &Sandbox) -> Machine {
-    std::fs::write(sandbox.root().join("global.gitconfig"), "").unwrap();
     let mut a = Machine::new(sandbox, "a");
-    a.extra.extend(genv(sandbox));
-    a.bead(["init", "--prefix", "mg"]);
-    a
+    a.extra.extend(scratch_git_config(sandbox, ""));
+    a.initialized("mg")
 }
 
-fn git(sandbox: &Sandbox, args: &[&str], cwd: &Path) -> String {
-    let mut command = git_command();
-    command
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-        .args(args)
-        .current_dir(cwd)
-        .envs(genv(sandbox));
-    let drained =
-        Spawned::start(command, ProcessGroup::Inherited).communicate(Duration::from_secs(30));
-    assert!(
-        drained.status.success(),
-        "git {}: {}",
-        args.join(" "),
-        drained.stderr
-    );
-    drained.stdout.trim().to_owned()
+fn git(a: &Machine, args: &[&str], cwd: &Path) -> String {
+    git_with_env(args, Some(cwd), &a.extra)
 }
 
 fn close_on_a_feature_branch(sandbox: &Sandbox, a: &Machine) -> (String, PathBuf) {
@@ -43,10 +18,10 @@ fn close_on_a_feature_branch(sandbox: &Sandbox, a: &Machine) -> (String, PathBuf
     let tree = sandbox.root().join("wt");
     let worktree = tree.to_str().unwrap();
     let add = ["worktree", "add", "-q", worktree, "-b", "feat"];
-    git(sandbox, &add, a.checkout());
+    git(a, &add, a.checkout());
     std::fs::write(tree.join("f"), "x").unwrap();
-    git(sandbox, &["add", "f"], &tree);
-    git(sandbox, &["commit", "-q", "-m", "feat"], &tree);
+    git(a, &["add", "f"], &tree);
+    git(a, &["commit", "-q", "-m", "feat"], &tree);
     a.cmd(["close", &key, "-r", "done"]).cwd(&tree).json();
     (key, tree)
 }
@@ -61,8 +36,8 @@ fn commit_on_origin_main_is_merged_although_local_main_is_stale() {
     let a = set_up(&sandbox);
     let (key, tree) = close_on_a_feature_branch(&sandbox, &a);
     assert_eq!(merged(&a, &key), Json::Bool(false));
-    git(&sandbox, &["push", "-q", "origin", "feat:main"], &tree);
-    git(&sandbox, &["fetch", "-q", "origin"], a.checkout());
+    git(&a, &["push", "-q", "origin", "feat:main"], &tree);
+    git(&a, &["fetch", "-q", "origin"], a.checkout());
     let shown = a.show(&key);
     let closed_on = shown.get("closed_on").expect("show's closed_on");
     let closing = closed_on.get("commit").expect("the closing commit");
@@ -73,14 +48,10 @@ fn commit_on_origin_main_is_merged_although_local_main_is_stale() {
         closing,
         "refs/remotes/origin/main",
     ];
-    git(&sandbox, &ancestor, a.checkout());
+    git(&a, &ancestor, a.checkout());
     assert_ne!(
-        git(&sandbox, &["rev-parse", "refs/heads/main"], a.checkout()),
-        git(
-            &sandbox,
-            &["rev-parse", "refs/remotes/origin/main"],
-            a.checkout()
-        )
+        git(&a, &["rev-parse", "refs/heads/main"], a.checkout()),
+        git(&a, &["rev-parse", "refs/remotes/origin/main"], a.checkout())
     );
     let human = a.run(["show", &key]);
     assert_eq!(human.returncode(), 0, "{}", human.stderr);
@@ -103,14 +74,14 @@ fn default_branch_with_a_slash_is_looked_up_whole() {
     let a = set_up(&sandbox);
     let (key, tree) = close_on_a_feature_branch(&sandbox, &a);
     let push = ["push", "-q", "origin", "feat:refs/heads/release/main"];
-    git(&sandbox, &push, &tree);
-    git(&sandbox, &["fetch", "-q", "origin"], a.checkout());
+    git(&a, &push, &tree);
+    git(&a, &["fetch", "-q", "origin"], a.checkout());
     let head = [
         "symbolic-ref",
         "refs/remotes/origin/HEAD",
         "refs/remotes/origin/release/main",
     ];
-    git(&sandbox, &head, a.checkout());
+    git(&a, &head, a.checkout());
     assert_eq!(
         merged(&a, &key),
         Json::Bool(true),

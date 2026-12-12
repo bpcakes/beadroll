@@ -1,6 +1,7 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{Json, Machine, code, git};
+use crate::fixtures::worktree;
+use beadroll_test_support::{Json, Machine, Sandbox, code, git};
 
 const EXPORT: &str = concat!(
     "{\"id\":\"ex-1\",\"title\":\"one\",\"status\":\"open\"}\n",
@@ -10,6 +11,10 @@ const EXPORT: &str = concat!(
     "\"closed_at\":\"2026-01-02T00:00:00Z\"}\n",
 );
 
+fn extended_export() -> String {
+    format!("{EXPORT}{{\"id\":\"ex-4\",\"title\":\"four\"}}\n")
+}
+
 fn beads_file(machine: &Machine, text: &str) -> String {
     let dir = machine.checkout().join(".beads");
     std::fs::create_dir_all(&dir).unwrap();
@@ -18,11 +23,24 @@ fn beads_file(machine: &Machine, text: &str) -> String {
 }
 
 fn commit<'a>(args: &[&'a str]) -> Vec<&'a str> {
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
-    let mut command = identity.to_vec();
+    let mut command = beadroll_test_support::GIT_IDENTITY.to_vec();
     command.push("commit");
     command.extend(args);
     command
+}
+
+fn committed_export(sandbox: &Sandbox) -> (Machine, String) {
+    let machine = Machine::new(sandbox, "a");
+    let file = beads_file(&machine, EXPORT);
+    git(["add", ".beads"], Some(machine.checkout()));
+    machine.git(&["commit", "-q", "-m", "tracker"]);
+    (machine, file)
+}
+
+fn branch_tree(checkout: &Path, branch: &str) -> PathBuf {
+    let tree = checkout.with_file_name(format!("{branch}-tree"));
+    worktree(checkout, &tree, branch);
+    tree
 }
 
 fn published(origin: &Path) -> bool {
@@ -111,16 +129,10 @@ fn every_problem_is_listed_and_the_dry_run_still_answers() {
 #[test]
 fn a_worktree_is_judged_in_its_own_repository_whatever_the_callers_git_dir() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (a, file) = committed_export(&sandbox);
     let checkout = a.checkout();
-    let file = beads_file(&a, EXPORT);
-    let at = Some(checkout);
-    git(["add", ".beads"], at);
-    git(commit(&["-q", "-m", "tracker"]), at);
-    let committed = checkout.with_file_name("committed-tree");
-    let tree = committed.to_str().unwrap();
-    git(["worktree", "add", "-q", "-b", "committed", tree], at);
-    let more = format!("{EXPORT}{{\"id\":\"ex-4\",\"title\":\"four\"}}\n");
+    let committed = branch_tree(checkout, "committed");
+    let more = extended_export();
     std::fs::write(committed.join(".beads/issues.jsonl"), &more).unwrap();
     git(
         commit(&["-q", "-am", "tracker work there"]),
@@ -147,34 +159,18 @@ fn a_worktree_is_judged_in_its_own_repository_whatever_the_callers_git_dir() {
 #[test]
 fn branches_and_worktrees_with_tracker_changes_the_checkout_lacks_are_named() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (a, file) = committed_export(&sandbox);
     let checkout = a.checkout();
-    let file = beads_file(&a, EXPORT);
     let at = Some(checkout);
-    git(["add", ".beads"], at);
-    git(commit(&["-q", "-m", "tracker"]), at);
     git(["branch", "behind", "HEAD~1"], at);
     git(["checkout", "-q", "-b", "ahead"], at);
-    let more = format!("{EXPORT}{{\"id\":\"ex-4\",\"title\":\"four\"}}\n");
+    let more = extended_export();
     beads_file(&a, &more);
     git(commit(&["-q", "-am", "tracker work"]), at);
     git(commit(&["-q", "--allow-empty", "-m", "code work"]), at);
     git(["checkout", "-q", "-"], at);
-    let changed = checkout.with_file_name("changed-tree");
-    let clean = checkout.with_file_name("clean-tree");
-    for (tree, branch) in [(&changed, "changed"), (&clean, "clean")] {
-        git(
-            [
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                branch,
-                tree.to_str().unwrap(),
-            ],
-            at,
-        );
-    }
+    let changed = branch_tree(checkout, "changed");
+    branch_tree(checkout, "clean");
     std::fs::write(changed.join(".beads/issues.jsonl"), &more).unwrap();
     let said = answer(&a, &["init", "--import", &file, "--dry-run"]);
     let refs = said["elsewhere"]["refs"].as_array().unwrap();
@@ -223,24 +219,9 @@ fn branches_and_worktrees_with_tracker_changes_the_checkout_lacks_are_named() {
 #[test]
 fn another_worktrees_index_is_left_as_it_is() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (a, file) = committed_export(&sandbox);
     let checkout = a.checkout();
-    let file = beads_file(&a, EXPORT);
-    let at = Some(checkout);
-    git(["add", ".beads"], at);
-    git(commit(&["-q", "-m", "tracker"]), at);
-    let tree = checkout.with_file_name("other-tree");
-    git(
-        [
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "other",
-            tree.to_str().unwrap(),
-        ],
-        at,
-    );
+    let tree = branch_tree(checkout, "other");
     let copy = tree.join(".beads/issues.jsonl");
     std::fs::write(&copy, std::fs::read(&copy).unwrap()).unwrap();
     let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
@@ -295,8 +276,7 @@ fn a_dry_run_writes_nothing_in_a_store_either() {
         let _ = std::fs::remove_file(store.join(name));
     }
     let before = files(&store);
-    let more = format!("{EXPORT}{{\"id\":\"ex-4\",\"title\":\"four\"}}\n");
-    let file = beads_file(&a, &more);
+    let file = beads_file(&a, &extended_export());
     answer(&a, &["import", &file, "--dry-run"]);
     answer(&a, &["init", "--import", &file, "--dry-run"]);
     assert_eq!(files(&store), before);
@@ -309,8 +289,7 @@ fn import_plans_against_the_tracker_here() {
     let file = beads_file(&a, EXPORT);
     a.bead(["init", "--import", &file]);
     let events = a.bead(["log"]).unwrap().as_array().unwrap().len();
-    let more = format!("{EXPORT}{{\"id\":\"ex-4\",\"title\":\"four\"}}\n");
-    let file = beads_file(&a, &more);
+    let file = beads_file(&a, &extended_export());
     let said = answer(&a, &["import", &file, "--dry-run"]);
     assert_eq!(said["importable"], Json::Bool(true));
     assert_eq!(

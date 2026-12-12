@@ -2,7 +2,7 @@ use std::path::Path;
 
 use beadroll_test_support::{Invocation, Machine, code, git, parse_json, path_text};
 
-use super::{commit, json, refs};
+use super::{json, refs};
 
 #[test]
 fn init_acknowledges_publication_but_repeat_and_join_do_not_claim_a_push() {
@@ -50,7 +50,7 @@ fn init_acknowledges_the_chosen_remote_and_ref() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
     let remote = sandbox.bare("tracker.git");
-    commit(&a, &["remote", "add", "tracker", path_text(&remote)]);
+    a.git(&["remote", "add", "tracker", path_text(&remote)]);
     std::fs::write(
         a.checkout().join(".beadroll.json"),
         r#"{"workspace":"publication-test","ref":"refs/beads/custom"}"#,
@@ -78,7 +78,7 @@ fn init_acknowledges_the_chosen_remote_and_ref() {
 fn a_tracker_without_a_remote_cannot_sync() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
-    commit(&a, &["remote", "remove", "origin"]);
+    a.git(&["remote", "remove", "origin"]);
     let init = a.run(["init", "--prefix", "ex"]);
     assert_eq!(init.returncode(), 0, "{}", init.stderr);
     a.bead(["create", "local only"]);
@@ -96,7 +96,7 @@ fn offline_init_and_init_without_a_remote_do_not_acknowledge_publication() {
         let args = if offline {
             vec!["init", "--offline"]
         } else {
-            commit(&a, &["remote", "remove", "origin"]);
+            a.git(&["remote", "remove", "origin"]);
             vec!["init"]
         };
         let run = a.run(args);
@@ -166,10 +166,10 @@ fn a_remote_pushed_to_by_origins_url_is_not_forgotten_as_origin() {
     let origin = path_text(sandbox.origin());
     let pushed = sandbox.bare("push.git");
     let rewrite = format!("url.{}.pushInsteadOf", path_text(&pushed));
-    commit(&a, &["config", &rewrite, origin]);
+    a.git(&["config", &rewrite, origin]);
     let tracker = sandbox.bare("tracker.git");
-    commit(&a, &["remote", "add", "tracker", path_text(&tracker)]);
-    commit(&a, &["remote", "set-url", "--push", "tracker", origin]);
+    a.git(&["remote", "add", "tracker", path_text(&tracker)]);
+    a.git(&["remote", "set-url", "--push", "tracker", origin]);
     let synced = a.run(["sync", "--remote", "tracker", "--json"]);
     assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
     json(&a, &["create", "after"]);
@@ -190,8 +190,8 @@ fn a_remote_rewritten_away_from_origin_is_not_forgotten_as_origin() {
     let link = sandbox.root().join("link.git");
     std::os::unix::fs::symlink(sandbox.origin(), &link).expect("a link");
     let rule = format!("url.{}.insteadOf", path_text(&coord));
-    commit(&a, &["config", &rule, path_text(&link)]);
-    commit(&a, &["remote", "add", "tracker", path_text(&link)]);
+    a.git(&["config", &rule, path_text(&link)]);
+    a.git(&["remote", "add", "tracker", path_text(&link)]);
     json(&a, &["sync", "--remote", "tracker"]);
     json(&a, &["create", "after"]);
     assert_eq!(

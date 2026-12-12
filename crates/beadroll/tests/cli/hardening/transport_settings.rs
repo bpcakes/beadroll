@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read as _, Write as _};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -261,47 +261,49 @@ fn actions_checkout_token_in_the_repository_config() {
     assert_bead_syncs(&m, &checkout);
 }
 
+fn ssh_machine(sandbox: &Sandbox) -> (Machine, PathBuf) {
+    let mut machine = Machine::new(sandbox, "a");
+    machine.extra.extend(scratch_git_config(sandbox, ""));
+    machine.extra.extend(fake_ssh(sandbox));
+    machine
+        .extra
+        .insert("GIT_SSH_VARIANT".into(), "simple".into());
+    (machine, sandbox.root().join("bin").join("user-ssh"))
+}
+
+fn ssh_origin(sandbox: &Sandbox, machine: &Machine) -> Env {
+    let url = format!("ssh://fakehost{}", utf8(sandbox.origin()));
+    let env = machine.env(None, "codex");
+    git(
+        &["remote", "set-url", "origin", &url],
+        Some(machine.checkout()),
+        &env,
+    );
+    env
+}
+
+fn assert_fetch_and_sync(machine: &Machine, env: &Env) {
+    git(&["fetch", "-q", "origin"], Some(machine.checkout()), env);
+    assert_bead_syncs(machine, machine.checkout());
+}
+
 #[test]
 fn git_ssh_program() {
     let sandbox = crate::sandbox();
-    let genv = scratch_git_config(&sandbox, "");
-    let mut a = Machine::new(&sandbox, "a");
-    a.extra.extend(genv);
-    a.extra.extend(fake_ssh(&sandbox));
-    let user_ssh = sandbox.root().join("bin").join("user-ssh");
+    let (mut a, user_ssh) = ssh_machine(&sandbox);
     a.extra.insert("GIT_SSH".into(), user_ssh.into_os_string());
-    a.extra.insert("GIT_SSH_VARIANT".into(), "simple".into());
-    let url = format!("ssh://fakehost{}", utf8(sandbox.origin()));
-    let env = a.env(None, "codex");
-    git(
-        &["remote", "set-url", "origin", &url],
-        Some(a.checkout()),
-        &env,
-    );
-    git(&["fetch", "-q", "origin"], Some(a.checkout()), &env);
-    assert_bead_syncs(&a, a.checkout());
+    let env = ssh_origin(&sandbox, &a);
+    assert_fetch_and_sync(&a, &env);
 }
 
 #[test]
 fn core_ssh_command_in_the_repository_config() {
     let sandbox = crate::sandbox();
-    let genv = scratch_git_config(&sandbox, "");
-    let mut a = Machine::new(&sandbox, "a");
-    a.extra.extend(genv);
-    a.extra.extend(fake_ssh(&sandbox));
-    a.extra.insert("GIT_SSH_VARIANT".into(), "simple".into());
-    let url = format!("ssh://fakehost{}", utf8(sandbox.origin()));
-    let env = a.env(None, "codex");
-    git(
-        &["remote", "set-url", "origin", &url],
-        Some(a.checkout()),
-        &env,
-    );
-    let user_ssh = sandbox.root().join("bin").join("user-ssh");
+    let (a, user_ssh) = ssh_machine(&sandbox);
+    let env = ssh_origin(&sandbox, &a);
     let set = ["config", "--local", "core.sshCommand", utf8(&user_ssh)];
     git(&set, Some(a.checkout()), &env);
-    git(&["fetch", "-q", "origin"], Some(a.checkout()), &env);
-    assert_bead_syncs(&a, a.checkout());
+    assert_fetch_and_sync(&a, &env);
 }
 
 #[test]

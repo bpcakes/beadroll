@@ -80,9 +80,10 @@ impl Sandbox {
         let seed = sandbox.clone("seed", None);
         std::fs::write(seed.join("README.md"), "example project\n").expect("the seed's README");
         git(["add", "-A"], Some(&seed));
-        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
         git(
-            identity.into_iter().chain(["commit", "-q", "-m", "init"]),
+            crate::GIT_IDENTITY
+                .into_iter()
+                .chain(["commit", "-q", "-m", "init"]),
             Some(&seed),
         );
         git(["push", "-q", "origin", "HEAD:main"], Some(&seed));
@@ -176,6 +177,8 @@ impl Drop for Sandbox {
 
 /// Keeps the global and system git configuration of whoever runs the tests out of fixtures and of
 /// the git a machine's bead starts; a test that needs one sets its own `GIT_CONFIG_GLOBAL` after.
+pub const GIT_IDENTITY: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+
 pub(crate) const NO_GLOBAL_GIT_CONFIG: [(&str, &str); 2] = [
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
     ("GIT_CONFIG_NOSYSTEM", "1"),
@@ -334,13 +337,12 @@ mod tests {
         let sandbox = Sandbox::selecting("/bin/sh", None);
         assert_eq!(sandbox.remote_journal(), None);
         let tree = sandbox.origin_git(["hash-object", "-t", "tree", "-w", "/dev/null"]);
-        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
-        let commit =
-            sandbox.origin_git(
-                identity
-                    .into_iter()
-                    .chain(["commit-tree", tree.trim(), "-m", "j"]),
-            );
+        let commit = sandbox.origin_git(crate::GIT_IDENTITY.into_iter().chain([
+            "commit-tree",
+            tree.trim(),
+            "-m",
+            "j",
+        ]));
         let commit = commit.trim();
         sandbox.origin_git(["update-ref", "refs/beads/journal", commit]);
         assert_eq!(sandbox.remote_journal().as_deref(), Some(commit));
@@ -358,7 +360,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         git(["init", "-q", "-b", "main"], Some(dir.path()));
         let traced = git_command()
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(crate::GIT_IDENTITY)
             .args(["commit", "-q", "--allow-empty", "-m", "m"])
             .current_dir(dir.path())
             .env("GIT_TRACE", "1")
@@ -467,9 +469,8 @@ mod tests {
         remote(&["config", "maintenance.autoDetach", "false"]);
         remote(&["config", "gc.autoDetach", "false"]);
         let work = sandbox.clone("pusher", None);
-        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
         let commit = ["commit", "-q", "--allow-empty", "-m", "pushed"];
-        git(identity.into_iter().chain(commit), Some(&work));
+        git(crate::GIT_IDENTITY.into_iter().chain(commit), Some(&work));
         git(["push", "-q", "origin", "HEAD:main"], Some(&work));
         let pushed = git(["rev-parse", "HEAD"], Some(&work));
         let pushed = pushed.trim();

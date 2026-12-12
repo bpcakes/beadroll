@@ -1,21 +1,7 @@
-use std::fs::Permissions;
-use std::os::unix::fs::PermissionsExt as _;
+use beadroll_test_support::{Machine, RestoreMode, Sandbox, skipped_as_root};
 use std::path::PathBuf;
 
-use beadroll_test_support::{Machine, Run, Sandbox, parse_json, skipped_as_root};
-
-fn failed_call(run: &Run) -> (Option<String>, String) {
-    if run.crashed() {
-        return (Some("CRASH".to_owned()), run.stderr.clone());
-    }
-    if let Ok(document) = parse_json(&run.stderr) {
-        let error = &document["error"];
-        if let (Some(code), Some(message)) = (error["code"].as_str(), error["message"].as_str()) {
-            return (Some(code.to_owned()), message.to_owned());
-        }
-    }
-    (None, run.stderr.clone())
-}
+use crate::fixtures::error_message;
 
 struct Setup {
     a: Machine,
@@ -38,14 +24,12 @@ fn unreadable_identity_is_io_and_does_not_advise_a_new_identity() {
     }
     let sandbox = crate::sandbox();
     let Setup { a, key, replica } = set_up(&sandbox);
-    std::fs::set_permissions(&replica, Permissions::from_mode(0o000)).unwrap();
+    let mode = RestoreMode::set(&replica, 0o000);
     let closed = a.run(["close", &key, "--json"]);
-    std::fs::set_permissions(&replica, Permissions::from_mode(0o600)).unwrap();
-    assert_eq!(closed.returncode(), 1, "{}", closed.stderr);
-    let (code, message) = failed_call(&closed);
-    assert_eq!(
-        (code.as_deref(), message.contains("mint a new")),
-        (Some("IO"), false),
+    drop(mode);
+    let message = error_message(&closed, "IO");
+    assert!(
+        !message.contains("mint a new"),
         "a permission problem is reported as a damaged identity: {}",
         closed.stderr.trim()
     );
@@ -63,10 +47,5 @@ fn guard_undecodable_identity_stays_a_structured_identity_error() {
     let Setup { a, key, replica } = set_up(&sandbox);
     std::fs::write(&replica, b"{\"id\": \"\xff\xfe\"}\n").unwrap();
     let closed = a.run(["close", &key, "--json"]);
-    assert_eq!(
-        failed_call(&closed).0.as_deref(),
-        Some("IDENTITY"),
-        "{}",
-        closed.stderr
-    );
+    error_message(&closed, "IDENTITY");
 }

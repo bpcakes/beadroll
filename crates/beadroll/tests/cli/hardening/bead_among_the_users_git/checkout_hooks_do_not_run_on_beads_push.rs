@@ -18,9 +18,7 @@ fn checkout_and_husky_pre_push_hooks_never_run() {
         executable(&hook, script);
     }
     git(["config", "core.hooksPath", ".husky"], Some(a.checkout()));
-    a.bead(["init"]);
-    let issue = a.create("one");
-    a.bead(["sync"]);
+    let issue = super::publish_one(&a);
     assert!(
         !marker.exists(),
         "a checkout pre-push hook ran on bead sync"

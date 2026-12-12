@@ -85,11 +85,7 @@ mod data_file_modes {
             let own = m.id();
             m.bead(["machines", "--name", &format!("{own}=laptop")]);
             let key = m.create("x");
-            let crashed = m
-                .cmd(["claim", &key, "--json"])
-                .env("BEAD_TEST_CRASH_BEFORE_PUSH", "1")
-                .run();
-            assert_eq!(crashed.returncode(), 98, "{}", crashed.stderr);
+            crate::fixtures::crash_before_push(m.cmd(["claim", &key, "--json"]));
             let pending = entries(&m.store().join("pending"));
             assert_eq!(pending.len(), 2, "umask {umask:o}: {pending:?}");
             assert_eq!(
@@ -100,11 +96,7 @@ mod data_file_modes {
             );
             m.bead(["claim", &key]);
             let other = m.create("y");
-            let lost = m
-                .cmd(["claim", &other, "--json"])
-                .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-                .run();
-            assert_eq!(lost.returncode(), 99, "{}", lost.stderr);
+            crate::fixtures::crash_after_push(&m, &["claim", &other, "--json"]);
             let after_ack = entries(&m.store().join("pending"));
             assert_eq!(after_ack.len(), 2, "umask {umask:o}: {after_ack:?}");
             assert_eq!(

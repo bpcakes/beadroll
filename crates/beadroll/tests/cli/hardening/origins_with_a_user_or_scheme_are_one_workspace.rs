@@ -1,12 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::Path;
-use std::process::{Command, ExitStatus};
+use std::process::Command;
 use std::time::Duration;
 
-use beadroll_test_support::{
-    Machine, ProcessGroup, Spawned, git, json_member, parse_json, shell_quoted,
-};
+use beadroll_test_support::{Machine, git, json_member, parse_json, run_within, shell_quoted};
 
 use crate::fixtures::info_in as info;
 
@@ -51,11 +49,6 @@ fn git_env(root: &Path, more: &[(&str, &str)]) -> Env {
         env.insert(key.into(), value.into());
     }
     env
-}
-
-fn run_within(command: Command, timeout: Duration) -> (ExitStatus, String) {
-    let run = Spawned::start(command, ProcessGroup::Inherited).communicate(timeout);
-    (run.status, run.stderr)
 }
 
 #[test]
@@ -134,8 +127,12 @@ fn scp_origin_with_a_user_syncs_over_ssh() {
         .current_dir(a.checkout())
         .env_clear()
         .envs(&env);
-    let (status, stderr) = run_within(ls_remote, Duration::from_secs(60));
-    assert!(status.success(), "git itself cannot reach {url}: {stderr}");
+    let run = run_within(ls_remote, Duration::from_secs(60));
+    assert!(
+        run.status.success(),
+        "git itself cannot reach {url}: {}",
+        run.stderr
+    );
     let worktree = sandbox.root().join("a-wt");
     let added = worktree.to_str().expect("a UTF-8 path");
     git(["worktree", "add", "-q", added], Some(a.checkout()));

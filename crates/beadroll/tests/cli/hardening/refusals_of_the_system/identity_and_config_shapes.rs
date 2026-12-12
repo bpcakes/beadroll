@@ -1,14 +1,12 @@
 use beadroll_test_support::{Json, Machine, code, failure_code, json, json_line};
 
-use super::replica_id;
-
 #[test]
 fn identity_and_tracked_config_shapes_are_validated() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "x"]);
     let replica = a.home().join("replica.json");
-    let ident = replica_id(&a);
+    let ident = Json::from(a.replica_id());
     let identities = [
         json!({"id": (ident.clone()), "alias": 5}),
         json!({"id": ident, "alias": "m", "extra": [1]}),

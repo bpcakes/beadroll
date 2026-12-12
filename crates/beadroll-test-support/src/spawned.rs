@@ -29,6 +29,10 @@ impl Invocation<'_> {
     }
 }
 
+pub fn run_within(command: Command, timeout: Duration) -> Run {
+    Spawned::start(command, ProcessGroup::Inherited).communicate(timeout)
+}
+
 impl Spawned {
     pub fn start(mut command: Command, group: ProcessGroup) -> Spawned {
         command

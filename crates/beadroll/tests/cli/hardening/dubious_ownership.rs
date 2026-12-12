@@ -1,6 +1,6 @@
 use std::process::{Command, Stdio};
 
-use beadroll_test_support::{Machine, Run, Sandbox, git_command, parse_json};
+use beadroll_test_support::{Machine, Sandbox, git_command};
 
 fn refused_checkout(locale: &str) -> Option<(Sandbox, Machine)> {
     let sandbox = crate::sandbox();
@@ -49,18 +49,6 @@ fn translates(locale: &str) -> bool {
     !stderr.trim().is_empty() && !stderr.contains("not a git repository")
 }
 
-fn error(run: &Run) -> (String, String) {
-    let document = parse_json(&run.stderr).unwrap();
-    let error = document.get("error").expect("an error");
-    let member = |name: &str| {
-        let value = error
-            .get(name)
-            .unwrap_or_else(|| panic!("the error's {name}"));
-        value.as_str().expect("text").to_owned()
-    };
-    (member("code"), member("message"))
-}
-
 #[test]
 fn dubious_ownership_gives_gits_reason_and_fix() {
     let Some((_sandbox, a)) = refused_checkout("C") else {
@@ -68,9 +56,7 @@ fn dubious_ownership_gives_gits_reason_and_fix() {
     };
     for argv in ["info", "sync"] {
         let proc = a.run([argv, "--json"]);
-        assert_eq!(proc.returncode(), 1, "{}", proc.stdout);
-        let (code, message) = error(&proc);
-        assert_eq!(code, "NO_WORKSPACE");
+        let message = crate::fixtures::error_message(&proc, "NO_WORKSPACE");
         assert!(
             message.contains("safe.directory"),
             "{argv}: git's reason and fix are dropped: {message:?}"
@@ -112,9 +98,7 @@ fn reason_survives_a_translated_git() {
         return;
     };
     let proc = a.run(["info", "--json"]);
-    assert_eq!(proc.returncode(), 1, "{}", proc.stdout);
-    let (code, message) = error(&proc);
-    assert_eq!(code, "NO_WORKSPACE");
+    let message = crate::fixtures::error_message(&proc, "NO_WORKSPACE");
     assert!(
         message.contains("safe.directory"),
         "under {locale}, git's reason and fix are dropped: {message:?}"

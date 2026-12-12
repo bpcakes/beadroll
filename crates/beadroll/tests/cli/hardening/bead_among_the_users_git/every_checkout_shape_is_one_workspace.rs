@@ -1,6 +1,4 @@
-use beadroll_test_support::Machine;
-
-use super::{git_env, scratch_git_config, sh};
+use super::{checkout, git_env, scratch_git_config, sh};
 
 #[test]
 fn checkout_shapes_of_one_repository_share_the_workspace() {
@@ -8,14 +6,7 @@ fn checkout_shapes_of_one_repository_share_the_workspace() {
     let root = sandbox.root();
     let genv = scratch_git_config(&sandbox, "");
     let env = git_env(&genv);
-    let mut a = Machine::new(&sandbox, "a");
-    a.extra.extend(genv);
-    a.bead(["init"]);
-    let issue = a.create("one");
-    a.bead(["sync"]);
-    let info = a.bead(["info"]).expect("info");
-    let workspace = info["workspace"].as_str().expect("a workspace").to_owned();
-    std::fs::create_dir(a.checkout().join("src")).unwrap();
+    let (a, issue, workspace) = checkout(&sandbox, genv);
     let path = |name: &str| root.join(name).display().to_string();
     let origin = sandbox.origin().display().to_string();
     let checkout = Some(a.checkout());

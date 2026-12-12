@@ -1,18 +1,11 @@
-use beadroll_test_support::{Machine, parse_json};
+use beadroll_test_support::parse_json;
 
-use super::scratch_git_config;
+use super::{checkout, scratch_git_config};
 
 #[test]
 fn hook_and_alias_git_environment_keeps_workspace_and_claims() {
     let sandbox = crate::sandbox();
-    let mut a = Machine::new(&sandbox, "a");
-    a.extra.extend(scratch_git_config(&sandbox, ""));
-    a.bead(["init"]);
-    let issue = a.create("one");
-    a.bead(["sync"]);
-    let info = a.bead(["info"]).expect("info");
-    let workspace = info["workspace"].as_str().expect("a workspace").to_owned();
-    std::fs::create_dir(a.checkout().join("src")).unwrap();
+    let (a, issue, workspace) = checkout(&sandbox, scratch_git_config(&sandbox, ""));
     let git_dir = a.checkout().join(".git").display().to_string();
     let work_tree = a.checkout().display().to_string();
     let cases: [&[(&str, &str)]; 6] = [

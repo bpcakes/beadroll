@@ -4,9 +4,10 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use beadroll_test_support::{
-    Json, Machine, Run, Sandbox, code, executable, git_command, git_on_path, json, json_line,
-    parse_json, shell_quoted,
+    Json, Machine, Run, Sandbox, code, git_command, json, json_line, parse_json,
 };
+
+use crate::fixtures::{assert_fallback_ran, refuse_kept_reader};
 
 pub(super) const PLANTED_ATTEMPT_ID: &str = "019a5555-5555-7000-8000-000000000002";
 
@@ -205,22 +206,6 @@ pub(super) fn folder_names(dir: &Path) -> BTreeSet<Vec<u8>> {
         .collect()
 }
 
-pub(super) fn refuse_kept_reader(sandbox: &Sandbox, name: &str, log: &Path) -> std::ffi::OsString {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let git = git_on_path();
-    let shims = sandbox.root().join(format!("refusing-reader-{name}"));
-    std::fs::create_dir(&shims).unwrap();
-    let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = cat-file ] && [ \"$2\" = --batch-command ]; then\n\
-         echo 'refused cat-file --batch-command' >> {log}\nexit 1\nfi\n\
-         exec {git} \"$@\"\n",
-        log = shell_quoted(log),
-        git = shell_quoted(git),
-    );
-    executable(shims.join("git"), script);
-    std::env::join_paths(std::iter::once(shims).chain(std::env::split_paths(&path))).unwrap()
-}
-
 pub(super) fn assert_journal_layout(
     machine: &Machine,
     expected_folders: &BTreeSet<Vec<u8>>,
@@ -262,16 +247,6 @@ pub(super) fn assert_clean_sync(
     );
     assert_journal_layout(machine, expected_folders, label);
     assert_eq!(issue_titles(machine), *expected_titles, "{label}");
-}
-
-fn assert_fallback_ran(log: &Path, label: &str) {
-    let reads = std::fs::read_to_string(log).expect("the shim log");
-    assert!(
-        reads
-            .lines()
-            .any(|line| line == "refused cat-file --batch-command"),
-        "{label}: {reads}"
-    );
 }
 
 pub(super) fn seed_sync_repo_objects(

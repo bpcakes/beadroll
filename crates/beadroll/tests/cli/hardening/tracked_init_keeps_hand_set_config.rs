@@ -5,21 +5,6 @@ use beadroll_test_support::{
     Json, Machine, Run, git, json, json_line, parse_json, path_text, segments,
 };
 
-fn commit_config(machine: &Machine) {
-    git(["add", ".beadroll.json"], Some(machine.checkout()));
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
-    git(
-        identity
-            .into_iter()
-            .chain(["commit", "-q", "-m", "tracker"]),
-        Some(machine.checkout()),
-    );
-    git(
-        ["push", "-q", "origin", "HEAD:main"],
-        Some(machine.checkout()),
-    );
-}
-
 fn outcome(run: &Run) -> String {
     if run.returncode() != 0 {
         return run.stderr.trim().chars().take(200).collect();
@@ -123,7 +108,7 @@ fn reinit_does_not_move_the_checkout_to_another_ref() {
     let mut config = read_object(&config_path);
     config.insert("ref".into(), Json::from("refs/beads/team"));
     write_indented(&config_path, config);
-    commit_config(&a);
+    crate::fixtures::commit_tracked_file(&a, "tracker");
     git(["pull", "-q", "origin", "main"], Some(b.checkout()));
     let key = a.create("shared work");
     a.bead(["sync"]);

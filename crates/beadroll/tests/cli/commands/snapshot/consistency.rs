@@ -69,12 +69,7 @@ fn snapshot_derives_pending_ownership_and_issue_unconfirmed_from_one_read() {
 fn snapshot_matches_info_pending_ownership_after_a_crash_after_confirm() {
     let sandbox = crate::sandbox();
     let (a, first) = first_issue(&sandbox);
-    let stopped = a
-        .cmd(["claim", &first, "--json"])
-        .env("BEAD_FAILPOINTS", "ownership.after-confirm=exit(97)")
-        .run();
-    assert_eq!(stopped.returncode(), 97, "{}", stopped.stderr);
-
+    crate::fixtures::crash_after_confirm(a.cmd(["claim", &first, "--json"]));
     let snapshot = snapshot_with_pending(&a);
     let shown = a.show(&first);
     assert_eq!(issues(&snapshot)[0]["unconfirmed"], shown["unconfirmed"]);

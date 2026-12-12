@@ -1,13 +1,6 @@
-use beadroll_test_support::{Json, Machine, code, git, json_ids, parse_json};
+use beadroll_test_support::{Json, Machine, code, json_ids, parse_json};
 
 use super::fixtures::machine as init_machine;
-
-fn git_in(m: &Machine, args: &[&str]) -> String {
-    let id = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
-    git(id.iter().chain(args), Some(m.checkout()))
-        .trim()
-        .to_owned()
-}
 
 #[test]
 fn prime_reports_branch_match_active_peers_anomalies_epics_top_ready_cursor_compact_and_sync() {
@@ -21,7 +14,7 @@ fn prime_reports_branch_match_active_peers_anomalies_epics_top_ready_cursor_comp
     a.bead(["sync"]);
     b.bead(["sync"]);
 
-    git_in(&a, &["checkout", "-q", "-b", "feat/work"]);
+    a.git(&["checkout", "-q", "-b", "feat/work"]);
     a.bead(["claim", &branch_task]);
     a.bead(["release", &branch_task, "-r", "pausing"]);
 
@@ -335,7 +328,7 @@ fn diff_and_log_reject_ahead_of_local_cursor_until_synced() {
 fn local_only_prime_and_stats_report_unknown_publication_and_no_remote_sync_note() {
     let sandbox = crate::sandbox();
     let local = Machine::new(&sandbox, "local");
-    git_in(&local, &["remote", "remove", "origin"]);
+    local.git(&["remote", "remove", "origin"]);
     local.bead(["init", "--prefix", "ex"]);
     local.create("Local item");
 

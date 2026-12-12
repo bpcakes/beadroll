@@ -80,9 +80,8 @@ mod tests {
         );
         crate::executable(&hook, script);
         let seed = sandbox.root().join("seed");
-        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
         crate::git(
-            identity
+            crate::GIT_IDENTITY
                 .into_iter()
                 .chain(["commit", "-q", "--allow-empty", "-m", "held"]),
             Some(&seed),

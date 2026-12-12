@@ -1,32 +1,26 @@
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
-use std::process::Stdio;
+use std::process::Command;
+use std::time::Duration;
 
-use beadroll_test_support::{Machine, Sandbox, git, git_command, path_text};
+use beadroll_test_support::{
+    GIT_IDENTITY, Machine, Sandbox, git, git_command, path_text, run_within,
+};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TrackerSetup {
-    Sync,
-    Init,
+fn dangling_pair(sandbox: &Sandbox) -> (Machine, Machine) {
+    let a = Machine::new(sandbox, "m1").initialized("ex");
+    let source = crate::fixtures::blocking_record("ex-a", &["ex-b"]);
+    a.bead(["import", path_text(&sandbox.records("a.jsonl", &[source]))]);
+    a.bead(["sync"]);
+    let b = Machine::new(sandbox, "m2").synced();
+    assert_eq!(crate::fixtures::edges(&b, "ex-a"), []);
+    (a, b)
 }
 
-impl TrackerSetup {
-    fn open(self, machine: Machine) -> Machine {
-        match self {
-            TrackerSetup::Init => machine.bead(["init", "--prefix", "ex"]),
-            TrackerSetup::Sync => machine.bead(["sync"]),
-        };
-        machine
-    }
-}
-
-pub(crate) fn tracker_machine(sandbox: &Sandbox, name: &str, setup: TrackerSetup) -> Machine {
-    setup.open(Machine::new(sandbox, name))
-}
-
-pub(crate) fn rust_tracker_machine(sandbox: &Sandbox, name: &str, setup: TrackerSetup) -> Machine {
-    setup.open(crate::rust_only(sandbox, name))
+fn import_target(sandbox: &Sandbox, machine: &Machine, deps: &[&str]) {
+    let target = crate::fixtures::blocking_record("ex-b", deps);
+    machine.bead(["import", path_text(&sandbox.records("b.jsonl", &[target]))]);
 }
 
 pub(crate) fn scratch_git_config(sandbox: &Sandbox, text: &str) -> BTreeMap<OsString, OsString> {
@@ -38,29 +32,41 @@ pub(crate) fn scratch_git_config(sandbox: &Sandbox, text: &str) -> BTreeMap<OsSt
     ])
 }
 
-pub(crate) fn git_with_env(
-    args: &[&str],
+fn run_git<S: AsRef<OsStr>>(
+    mut command: Command,
+    args: &[S],
     cwd: Option<&Path>,
     env: &BTreeMap<OsString, OsString>,
 ) -> String {
-    let mut command = git_command();
-    command
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-        .args(args)
-        .envs(env)
-        .stdin(Stdio::null());
+    command.args(GIT_IDENTITY).args(args).envs(env);
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
-    let output = command.output().expect("git starts");
+    let run = run_within(command, Duration::from_secs(30));
     assert!(
-        output.status.success(),
+        run.status.success(),
         "git {}: {}",
-        args.join(" "),
-        String::from_utf8_lossy(&output.stderr)
+        args.iter()
+            .map(|arg| arg.as_ref().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" "),
+        run.stderr
     );
-    let stdout = String::from_utf8(output.stdout).expect("git's output is UTF-8");
-    stdout.trim().to_owned()
+    run.stdout.trim().to_owned()
+}
+
+fn git_with_env(args: &[&str], cwd: Option<&Path>, env: &BTreeMap<OsString, OsString>) -> String {
+    run_git(git_command(), args, cwd, env)
+}
+
+fn git_with_exact_env<S: AsRef<OsStr>>(
+    args: &[S],
+    cwd: Option<&Path>,
+    env: &BTreeMap<OsString, OsString>,
+) -> String {
+    let mut command = Command::new("git");
+    command.env_clear();
+    run_git(command, args, cwd, env)
 }
 
 pub(crate) fn reclone(machine: &Machine, origin: &Path) {

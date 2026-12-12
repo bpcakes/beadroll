@@ -12,9 +12,10 @@ fn seed_repo(sandbox: &Sandbox, name: &str, origin: &Path, config: &Json) -> Pat
     let checkout = sandbox.clone(name, Some(origin));
     std::fs::write(checkout.join(".beadroll.json"), json_line(config) + "\n").unwrap();
     git(["add", "-A"], Some(&checkout));
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
     git(
-        identity.into_iter().chain(["commit", "-q", "-m", "cfg"]),
+        beadroll_test_support::GIT_IDENTITY
+            .into_iter()
+            .chain(["commit", "-q", "-m", "cfg"]),
         Some(&checkout),
     );
     git(["push", "-q", "origin", "HEAD:main"], Some(&checkout));

@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
-use crate::hardening::scratch_git_config;
+use beadroll_test_support::{Machine, Sandbox};
+
+use super::{git_with_exact_env as sh, scratch_git_config};
 
 mod caller_git_environment;
 mod checkout_hooks_do_not_run_on_beads_push;
@@ -21,29 +23,21 @@ fn git_env(genv: &Env) -> Env {
     env
 }
 
-fn sh<S: AsRef<OsStr>>(args: &[S], cwd: Option<&Path>, env: &Env) -> String {
-    let mut command = Command::new("git");
-    command
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-        .args(args)
-        .env_clear()
-        .envs(env)
-        .stdin(Stdio::null());
-    if let Some(dir) = cwd {
-        command.current_dir(dir);
-    }
-    let output = command.output().expect("git starts");
-    let shown: Vec<_> = args.iter().map(|a| a.as_ref().to_string_lossy()).collect();
-    assert!(
-        output.status.success(),
-        "git {}: {}",
-        shown.join(" "),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout)
-        .expect("git's output is UTF-8")
-        .trim()
-        .to_owned()
+fn publish_one(a: &Machine) -> String {
+    a.bead(["init"]);
+    let issue = a.create("one");
+    a.bead(["sync"]);
+    issue
+}
+
+fn checkout(sandbox: &Sandbox, env: Env) -> (Machine, String, String) {
+    let mut a = Machine::new(sandbox, "a");
+    a.extra.extend(env);
+    let issue = publish_one(&a);
+    let info = a.bead(["info"]).expect("info");
+    let workspace = info["workspace"].as_str().expect("a workspace").to_owned();
+    std::fs::create_dir(a.checkout().join("src")).unwrap();
+    (a, issue, workspace)
 }
 
 fn has_ref(git_dir: &Path, reference: &str) -> bool {

@@ -1,23 +1,18 @@
-use beadroll_store::glob_ending;
 use beadroll_test_support::{Gate, beside};
 
-use crate::hardening::{TrackerSetup, rust_tracker_machine};
+use crate::fixtures::pending_receipts;
 
 #[test]
 fn ordinary_contention_after_a_settled_receipt_retries_the_claim() {
     let sandbox = crate::sandbox();
-    let a = rust_tracker_machine(&sandbox, "contend", TrackerSetup::Init);
+    let a = crate::rust_only(&sandbox, "contend").initialized("ex");
     let x = a.create("X");
     let y = a.create("Y");
     a.bead(["sync"]);
-    let b = rust_tracker_machine(&sandbox, "contend-b", TrackerSetup::Sync);
-    let lost = a
-        .cmd(["claim", &x])
-        .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-        .run();
-    assert_eq!(lost.returncode(), 99, "{}", lost.stderr);
+    let b = crate::rust_only(&sandbox, "contend-b").synced();
+    crate::fixtures::crash_after_push(&a, &["claim", &x]);
     assert_eq!(a.run(["sync"]).returncode(), 0);
-    let receipts = glob_ending(&a.store().join("pending"), ".command");
+    let receipts = pending_receipts(&a);
     assert_eq!(receipts.len(), 1, "{receipts:?}");
     let contention = Gate::new(&sandbox, "before-claim-push");
     let failpoints = format!("claim.before-push={}", contention.action());

@@ -133,9 +133,13 @@ fn discovery_reads_the_committed_configuration_only_where_the_tree_has_none() {
     let m = crate::rust_only(&sandbox, "tracked");
     m.bead(["init", "--tracked", "--prefix", "ex"]);
     git(["add", ".beadroll.json"], Some(m.checkout()));
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
     let commit = ["commit", "-q", "-m", "track bead"];
-    git(identity.into_iter().chain(commit), Some(m.checkout()));
+    git(
+        beadroll_test_support::GIT_IDENTITY
+            .into_iter()
+            .chain(commit),
+        Some(m.checkout()),
+    );
     m.bead(["create", "x"]);
     let below = m.checkout().join("sub").join("deeper");
     std::fs::create_dir_all(&below).unwrap();

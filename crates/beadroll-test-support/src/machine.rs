@@ -134,6 +134,15 @@ impl Machine {
         self.cmd(args).json()
     }
 
+    pub fn git(&self, args: &[&str]) -> String {
+        crate::git(
+            crate::GIT_IDENTITY.iter().chain(args),
+            Some(self.checkout()),
+        )
+        .trim()
+        .to_owned()
+    }
+
     pub fn export(&self) -> String {
         let run = self.run(["export"]);
         assert!(run.status.success(), "bead export failed: {}", run.stderr);

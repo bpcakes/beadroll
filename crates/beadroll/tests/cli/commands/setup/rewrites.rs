@@ -1,8 +1,8 @@
 use beadroll_test_support::{Json, Machine, code, parse_json, path_text};
 
 use super::{
-    alias_both_ways, clone_mirror, commit, empty_origin, json, mirrored_tracker,
-    origin_with_push_rewrite, refs, set_origin, titles, tracked_file, workspace,
+    alias_both_ways, clone_mirror, empty_origin, json, mirrored_tracker, origin_with_push_rewrite,
+    refs, set_origin, titles, tracked_file, workspace,
 };
 
 #[test]
@@ -50,7 +50,7 @@ fn a_named_origin_is_the_configured_url_whatever_git_rewrites() {
     let b = Machine::new(&sandbox, "b");
     set_origin(&b, &moved);
     let spelled = format!("url.file://{}.pushInsteadOf", path_text(&moved));
-    commit(&b, &["config", &spelled, path_text(&moved)]);
+    b.git(&["config", &spelled, path_text(&moved)]);
     let synced = b.run(["sync", "--remote", "origin", "--json"]);
     assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
     assert_eq!(titles(&b), ["before the move"]);
@@ -63,8 +63,8 @@ fn a_remote_git_rewrites_is_not_read_as_a_path() {
     let a = Machine::new(&sandbox, "a");
     let tracker = sandbox.bare("tracker.git");
     let rewrite = format!("url.{}/.insteadOf", path_text(sandbox.root()));
-    commit(&a, &["config", &rewrite, "company/"]);
-    commit(&a, &["remote", "add", "tracker", "company/tracker.git"]);
+    a.git(&["config", &rewrite, "company/"]);
+    a.git(&["remote", "add", "tracker", "company/tracker.git"]);
     let init = ["init", "--tracked", "--prefix", "ex", "--remote", "tracker"];
     let run = a.run(init.iter().chain(&["--json"]));
     assert_eq!(run.returncode(), 0, "{}", run.stderr);
@@ -79,8 +79,8 @@ fn a_rewrite_to_a_relative_path_is_read_from_the_top() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
     let tracker = sandbox.bare("tracker.git");
-    commit(&a, &["config", "url.../.insteadOf", "company:"]);
-    commit(&a, &["remote", "add", "tracker", "company:tracker.git"]);
+    a.git(&["config", "url.../.insteadOf", "company:"]);
+    a.git(&["remote", "add", "tracker", "company:tracker.git"]);
     let below = a.checkout().join("src");
     std::fs::create_dir(&below).expect("a subdirectory");
     let init = [
@@ -105,8 +105,8 @@ fn a_rewrite_to_a_relative_path_is_read_from_the_top() {
 
 fn add_push_url(a: &Machine, tracker: &std::path::Path) -> String {
     let own = format!("file://{}", path_text(tracker));
-    commit(a, &["remote", "add", "tracker", path_text(tracker)]);
-    commit(a, &["remote", "set-url", "--push", "tracker", &own]);
+    a.git(&["remote", "add", "tracker", path_text(tracker)]);
+    a.git(&["remote", "set-url", "--push", "tracker", &own]);
     own
 }
 
@@ -119,7 +119,7 @@ fn a_remotes_own_push_url_is_pushed_to_as_git_pushes_to_it() {
     let other = sandbox.bare("other.git");
     let own = add_push_url(&a, &tracker);
     let rewrite = format!("url.file://{}.pushInsteadOf", path_text(&other));
-    commit(&a, &["config", &rewrite, &own]);
+    a.git(&["config", &rewrite, &own]);
     let synced = a.run(["sync", "--remote", "tracker", "--json"]);
     assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
     assert_ne!(
@@ -172,12 +172,12 @@ fn origin_is_pushed_to_as_git_pushes_to_it_whatever_other_remotes_say() {
     let pushed = sandbox.bare("push.git");
     let origin = path_text(sandbox.origin());
     let rewrite = format!("url.{}.pushInsteadOf", path_text(&pushed));
-    commit(&a, &["config", &rewrite, origin]);
+    a.git(&["config", &rewrite, origin]);
     let fetched = format!("url.{}.insteadOf", path_text(&pushed));
-    commit(&a, &["config", &fetched, origin]);
+    a.git(&["config", &fetched, origin]);
     let other = sandbox.bare("other.git");
-    commit(&a, &["remote", "add", "other", path_text(&other)]);
-    commit(&a, &["remote", "set-url", "--push", "other", origin]);
+    a.git(&["remote", "add", "other", path_text(&other)]);
+    a.git(&["remote", "set-url", "--push", "other", origin]);
     json(&a, &["init", "--prefix", "ex"]);
     assert_ne!(
         refs(&pushed),
@@ -251,7 +251,7 @@ fn the_advice_gives_a_remote_with_its_own_push_url_by_its_name() {
     let own = add_push_url(&a, &tracker);
     let other = sandbox.bare("other.git");
     let rewrite = format!("url.file://{}.pushInsteadOf", path_text(&other));
-    commit(&a, &["config", &rewrite, &own]);
+    a.git(&["config", &rewrite, &own]);
     let synced = a.run(["sync", "--remote", "tracker", "--json"]);
     assert_eq!(code(&synced), "NOT_INITIALIZED", "{}", synced.stderr);
     let command = format!("BEAD_WORKSPACE={old} bead sync --remote tracker");
@@ -265,8 +265,8 @@ fn an_inherited_remote_never_takes_an_alias_for_its_name() {
     json(&a, &["init", "--prefix", "ex"]);
     let (first, second) = (sandbox.bare("A.git"), sandbox.bare("B.git"));
     let rewrite = format!("url.{}.insteadOf", path_text(&first));
-    commit(&a, &["config", &rewrite, "alias"]);
-    commit(&a, &["remote", "add", "tracker", "alias"]);
+    a.git(&["config", &rewrite, "alias"]);
+    a.git(&["remote", "add", "tracker", "alias"]);
     let synced = a
         .cmd(["sync", "--remote", "tracker", "--json"])
         .env("GIT_CONFIG_COUNT", "1")
@@ -295,8 +295,8 @@ fn a_rewritten_path_through_a_link_is_left_to_git() {
     let link = sandbox.root().join("link.git");
     std::os::unix::fs::symlink(&local, &link).expect("a link");
     let rule = format!("url.{}.insteadOf", path_text(&shared));
-    commit(&a, &["config", &rule, path_text(&link)]);
-    commit(&a, &["remote", "add", "tracker", path_text(&link)]);
+    a.git(&["config", &rule, path_text(&link)]);
+    a.git(&["remote", "add", "tracker", path_text(&link)]);
     let synced = a.run(["sync", "--remote", "tracker", "--json"]);
     assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
     assert_ne!(
@@ -319,7 +319,7 @@ fn init_tracked_stores_a_rewritten_path_as_written() {
     let link = a.checkout().join("link.git");
     std::os::unix::fs::symlink(&local, &link).expect("a link");
     let rule = format!("url.{}.insteadOf", path_text(&shared));
-    commit(&a, &["config", &rule, path_text(&link)]);
+    a.git(&["config", &rule, path_text(&link)]);
     json(
         &a,
         &[
@@ -355,7 +355,7 @@ fn a_moved_tracker_is_adopted_through_a_rewritten_origin() {
     let b = Machine::new(&sandbox, "b");
     set_origin(&b, &link);
     let rule = format!("url.file://{}.insteadOf", path_text(&moved));
-    commit(&b, &["config", &rule, path_text(&link)]);
+    b.git(&["config", &rule, path_text(&link)]);
     let synced = b.run(["sync", "--json"]);
     assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
     assert_eq!(titles(&b), ["before the move"]);
@@ -369,7 +369,7 @@ fn init_tracked_stores_a_rewritten_path_as_it_reads_back() {
     let shared = sandbox.bare("shared.git");
     let spelled = format!("{}/./tracker.git", path_text(a.checkout()));
     let rule = format!("url.{}.insteadOf", path_text(&shared));
-    commit(&a, &["config", &rule, &spelled]);
+    a.git(&["config", &rule, &spelled]);
     json(
         &a,
         &[
@@ -396,11 +396,11 @@ fn rules_that_fetch_and_push_at_two_repositories_are_refused() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
     let pushed = sandbox.bare("pushed.git");
-    commit(&a, &["remote", "set-url", "origin", "alias:proj"]);
+    a.git(&["remote", "set-url", "origin", "alias:proj"]);
     let fetch_rule = format!("url.{}.insteadOf", path_text(sandbox.origin()));
-    commit(&a, &["config", &fetch_rule, "alias:proj"]);
+    a.git(&["config", &fetch_rule, "alias:proj"]);
     let push_rule = format!("url.{}.pushInsteadOf", path_text(&pushed));
-    commit(&a, &["config", &push_rule, "alias:proj"]);
+    a.git(&["config", &push_rule, "alias:proj"]);
     let synced = a.run(["sync", "--json"]);
     assert_eq!(code(&synced), "CONFIG", "{}", synced.stderr);
     assert!(synced.stderr.contains("pushurl"), "{}", synced.stderr);

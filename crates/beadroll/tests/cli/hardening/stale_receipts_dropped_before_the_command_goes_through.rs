@@ -1,25 +1,18 @@
-use beadroll_test_support::{Invocation, Json, Machine, code, executable};
+use beadroll_test_support::{Json, Machine, code, executable};
 
 use crate::commands::fixtures::{count, ops};
-use crate::fixtures::crashing_after_push;
-use crate::hardening::{TrackerSetup, tracker_machine};
-
-fn crashing_before_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'m> {
-    machine.cmd(args).env("BEAD_TEST_CRASH_BEFORE_PUSH", "1")
-}
+use crate::fixtures::{crash_after_push, crash_before_push};
 
 #[test]
 fn crash_before_push_of_a_later_command_keeps_the_accepted_close() {
     let sandbox = crate::sandbox();
-    let a = tracker_machine(&sandbox, "crash", TrackerSetup::Init);
+    let a = Machine::new(&sandbox, "crash").initialized("ex");
     let x = a.create("X");
     let y = a.create("Y");
     a.bead(["sync"]);
     let close = ["update", &x, "--claim", "--status", "closed", "--json"];
-    let first = crashing_after_push(&a, &close).run();
-    assert_eq!(first.returncode(), 99, "{}", first.stderr);
-    let later = crashing_before_push(&a, &["claim", &y, "--json"]).run();
-    assert_eq!(later.returncode(), 98, "{}", later.stderr);
+    crash_after_push(&a, &close);
+    crash_before_push(a.cmd(["claim", &y, "--json"]));
     let retry = a.run(close);
     assert_eq!(
         retry.returncode(),
@@ -34,13 +27,12 @@ fn crash_before_push_of_a_later_command_keeps_the_accepted_close() {
 #[test]
 fn unresolved_later_command_keeps_the_accepted_release() {
     let sandbox = crate::sandbox();
-    let a = tracker_machine(&sandbox, "unresolved", TrackerSetup::Init);
+    let a = Machine::new(&sandbox, "unresolved").initialized("ex");
     let x = a.create("X");
     let y = a.create("Y");
     a.bead(["claim", &x]);
     a.bead(["sync"]);
-    let released = crashing_after_push(&a, &["release", &x, "--json"]).run();
-    assert_eq!(released.returncode(), 99, "{}", released.stderr);
+    crash_after_push(&a, &["release", &x, "--json"]);
     let gate = sandbox.root().join("gate");
     std::fs::create_dir(&gate).unwrap();
     let hook = sandbox.origin().join("hooks").join("pre-receive");
@@ -75,19 +67,17 @@ fn unresolved_later_command_keeps_the_accepted_release() {
 #[test]
 fn failed_later_command_does_not_make_the_retry_reapply_edits() {
     let sandbox = crate::sandbox();
-    let a = tracker_machine(&sandbox, "overwrite", TrackerSetup::Init);
+    let a = Machine::new(&sandbox, "overwrite").initialized("ex");
     let x = a.create("X");
     let y = a.create("Y");
     a.bead(["sync"]);
-    let b = tracker_machine(&sandbox, "overwrite-b", TrackerSetup::Sync);
+    let b = Machine::new(&sandbox, "overwrite-b").synced();
     let retitle = ["update", &x, "--claim", "--title", "from-A", "--json"];
-    let crashed = crashing_after_push(&a, &retitle).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&a, &retitle);
     b.bead(["sync"]);
     b.bead(["update", &x, "--title", "from-B"]);
     b.bead(["sync"]);
-    let later = crashing_before_push(&a, &["claim", &y, "--json"]).run();
-    assert_eq!(later.returncode(), 98, "{}", later.stderr);
+    crash_before_push(a.cmd(["claim", &y, "--json"]));
     let retry = a.run(retitle);
     assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
     a.bead(["sync"]);
