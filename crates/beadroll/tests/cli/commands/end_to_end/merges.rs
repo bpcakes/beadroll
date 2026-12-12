@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use beadroll_test_support::{Json, Machine, code, git, json, json_id, pool_map};
 
-use super::{TwoMachines, column, settle, two_machines};
+use super::{TwoMachines, column, first_child, offline_child, settle, sync_renames, two_machines};
 
 fn texts(values: &[Json]) -> BTreeSet<String> {
     let text = |value: &Json| {
@@ -136,27 +136,17 @@ fn same_child_number_on_two_machines_is_renumbered_identically() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     let (first, second) = (format!("{x}.1"), format!("{x}.2"));
-    let on_a = ["create", "child made on a", "--parent", &x, "--offline"];
-    assert_eq!(json_id(&a.bead(on_a).unwrap()), first);
-    let on_b = ["create", "child made on b", "--parent", &x, "--offline"];
-    assert_eq!(json_id(&b.bead(on_b).unwrap()), first);
+    assert_eq!(offline_child(&a, "child made on a", &x), first);
+    assert_eq!(offline_child(&b, "child made on b", &x), first);
     a.bead(["sync"]);
-    let report = b.bead(["sync"]).unwrap();
-    let renamed: Vec<(Json, Json)> = report["renamed"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| (r["from"].clone(), r["to"].clone()))
-        .collect();
-    let expected = (Json::from(first.as_str()), Json::from(second.as_str()));
-    assert_eq!(renamed, [expected]);
+    assert_eq!(sync_renames(&b), [(first.clone(), second.clone())]);
     settle(&[&a, &b]);
     for machine in [&a, &b] {
         let made_on_a = machine.show(&first);
         assert_eq!(made_on_a["title"].as_str(), Some("child made on a"));
         let made_on_b = machine.show(&second);
         assert_eq!(made_on_b["title"].as_str(), Some("child made on b"));
-        assert_eq!(machine.show(&second)["parent"].as_str(), Some(x.as_str()));
+        assert_eq!(made_on_b["parent"].as_str(), Some(x.as_str()));
     }
 }
 
@@ -164,11 +154,7 @@ fn same_child_number_on_two_machines_is_renumbered_identically() {
 fn an_online_child_answers_the_key_its_publish_settled() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let first = format!("{x}.1");
-    assert_eq!(
-        json_id(&a.bead(["create", "on a", "--parent", &x]).unwrap()),
-        first
-    );
+    let first = first_child(&a, "on a", &x);
     let made = b.bead(["create", "on b", "--parent", &x]).unwrap();
     let key = json_id(&made);
     assert_ne!(
@@ -183,13 +169,18 @@ fn an_online_child_answers_the_key_its_publish_settled() {
     );
 }
 
+fn dependent(a: &Machine, b: &Machine, key: &str) -> String {
+    let after = a.create("after x");
+    a.bead(["dep", "add", &after, key]);
+    b.bead(["sync"]);
+    after
+}
+
 #[test]
 fn closes_with_different_reasons_are_a_conflict_a_new_close_settles() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let after = a.create("after x");
-    a.bead(["dep", "add", &after, &x]);
-    b.bead(["sync"]);
+    let after = dependent(&a, &b, &x);
     a.bead(["close", &x, "-r", "fixed in abc", "--offline"]);
     b.bead(["close", &x, "-r", "duplicate of another"]);
     settle(&[&a, &b]);
@@ -201,8 +192,7 @@ fn closes_with_different_reasons_are_a_conflict_a_new_close_settles() {
         .collect();
     assert_eq!(reasons.len(), 2, "{shown:?}");
     assert!(reasons.contains(&"fixed in abc") && reasons.contains(&"duplicate of another"));
-    let ready = a.bead(["ready"]).unwrap();
-    let ready: Vec<String> = ready.as_array().unwrap().iter().map(json_id).collect();
+    let ready = a.ready();
     assert!(!ready.contains(&after), "{after} is ready: {ready:?}");
     a.bead(["close", &x, "-r", "fixed in abc; the other is a duplicate"]);
     settle(&[&a, &b]);
@@ -220,9 +210,7 @@ fn closes_with_different_reasons_are_a_conflict_a_new_close_settles() {
 fn deletes_with_different_reasons_are_one_tombstone() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let after = a.create("after x");
-    a.bead(["dep", "add", &after, &x]);
-    b.bead(["sync"]);
+    let after = dependent(&a, &b, &x);
     a.bead(["delete", &x, "-r", "a duplicate", "--offline"]);
     b.bead(["delete", &x, "-r", "obsolete"]);
     settle(&[&a, &b]);
