@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 
+use beadroll_core::json::{Format, write};
 use beadroll_test_support::{Json, Machine, Sandbox, code, git, parse_json, path_text};
 
 use super::fixtures::{clone_mirror, event_count, mirror, set_origin};
-use crate::fixtures::{commit_tracked_file, coordination_refs as refs, titles};
+use crate::fixtures::{commit_tracked_file, coordination_refs as refs, read_json, titles};
 
 mod adoption;
 mod chosen;
@@ -22,10 +23,26 @@ fn workspace(machine: &Machine) -> String {
     info["workspace"].as_str().expect("a workspace").to_owned()
 }
 
+fn init_store(machine: &Machine, args: &[&str]) -> PathBuf {
+    let init = json(machine, args);
+    PathBuf::from(init["path"].as_str().expect("a store path"))
+}
+
 fn tracked_file(machine: &Machine) -> Json {
-    let path = machine.checkout().join(".beadroll.json");
-    let body = std::fs::read_to_string(path).expect("a .beadroll.json");
-    parse_json(&body).expect("valid JSON")
+    read_json(&machine.checkout().join(".beadroll.json"))
+}
+
+fn set_field(path: &Path, field: &str, value: Json) {
+    let Json::Object(mut fields) = read_json(path) else {
+        panic!("{} must hold a JSON object", path.display());
+    };
+    fields.insert(field.into(), value);
+    let body = write(&Json::Object(fields), Format::INDENTED).expect("JSON text");
+    std::fs::write(path, body).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+fn edit_tracked(machine: &Machine, field: &str, value: Json) {
+    set_field(&machine.checkout().join(".beadroll.json"), field, value);
 }
 
 fn subdirectory(machine: &Machine) -> PathBuf {
@@ -311,7 +328,7 @@ fn an_adopted_tracker_does_not_remember_origin_by_its_push_url() {
     json(&b, &["sync"]);
     assert_eq!(workspace(&b), workspace(&a));
     let meta = b.home().join(workspace(&b)).join("meta.json");
-    let meta = parse_json(&std::fs::read_to_string(meta).expect("a meta.json")).expect("JSON");
+    let meta = read_json(&meta);
     assert_eq!(meta.get("remote"), None, "{meta:?}");
 }
 

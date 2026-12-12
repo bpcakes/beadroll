@@ -1,11 +1,10 @@
 use std::path::{Path, PathBuf};
 
-use beadroll_core::json::{Format, write};
 use beadroll_test_support::{Json, Machine, Sandbox, code, executable, git, parse_json, path_text};
 
 use super::{
-    alias_both_ways, clone_mirror, commit_tracked_file, json, origin_with_push_rewrite, refs,
-    set_origin, subdirectory, titles, tracked_file,
+    alias_both_ways, clone_mirror, commit_tracked_file, edit_tracked, init_store, json,
+    origin_with_push_rewrite, refs, set_field, set_origin, subdirectory, titles, tracked_file,
 };
 
 pub(super) const INIT_TRACKER: [&str; 6] =
@@ -17,18 +16,13 @@ pub(super) fn add_rewritten_tracker(machine: &Machine, rule: &str) {
 }
 
 pub(super) fn remember_tracker(machine: &Machine, tracker: &Path) -> PathBuf {
-    let store = PathBuf::from(
-        json(machine, &INIT_TRACKER)["path"]
-            .as_str()
-            .expect("a path"),
-    );
+    let store = init_store(machine, &INIT_TRACKER);
     save_remote(&store, path_text(tracker));
     store
 }
 
 pub(super) fn offline_store(machine: &Machine) -> PathBuf {
-    let init = json(machine, &["init", "--prefix", "ex", "--offline"]);
-    PathBuf::from(init["path"].as_str().expect("a path"))
+    init_store(machine, &["init", "--prefix", "ex", "--offline"])
 }
 
 pub(super) fn track_by_name(machine: &Machine) {
@@ -37,14 +31,7 @@ pub(super) fn track_by_name(machine: &Machine) {
 }
 
 pub(super) fn save_remote(store: &Path, remote: &str) {
-    let path = store.join("meta.json");
-    let body = std::fs::read_to_string(&path).expect("a meta.json");
-    let mut meta = parse_json(&body).expect("valid JSON");
-    if let Json::Object(fields) = &mut meta {
-        fields.insert("remote".into(), Json::Str(remote.to_owned()));
-    }
-    let body = write(&meta, Format::INDENTED).expect("JSON text");
-    std::fs::write(&path, body).expect("the meta.json");
+    set_field(&store.join("meta.json"), "remote", Json::from(remote));
 }
 
 #[test]
@@ -343,12 +330,7 @@ fn a_tracked_remote_pushed_to_otherwise_is_a_change() {
     a.git(&["remote", "add", "tracker", path_text(&tracker)]);
     a.git(&["remote", "set-url", "--push", "tracker", &own]);
     json(&a, &INIT_TRACKER);
-    let mut config = tracked_file(&a);
-    if let Json::Object(fields) = &mut config {
-        fields.insert("remote".into(), Json::Str(own));
-    }
-    let body = write(&config, Format::INDENTED).expect("JSON text");
-    std::fs::write(a.checkout().join(".beadroll.json"), body).expect("the tracked file");
+    edit_tracked(&a, "remote", Json::Str(own));
     assert_eq!(code(&a.run(["sync", "--json"])), "CONFIG");
 }
 
@@ -398,16 +380,7 @@ fn a_tracked_name_spelled_like_the_saved_alias_is_a_change() {
     let (first, second) = (sandbox.bare("A.git"), sandbox.bare("B.git"));
     alias_both_ways(&a, &first, &second);
     json(&a, &INIT_TRACKER);
-    let mut config = tracked_file(&a);
-    if let Json::Object(fields) = &mut config {
-        fields.insert("remote".into(), Json::Str("alias".into()));
-    }
-    let body = beadroll_core::json::write(&config, beadroll_core::json::Format::INDENTED);
-    std::fs::write(
-        a.checkout().join(".beadroll.json"),
-        body.expect("JSON text"),
-    )
-    .unwrap();
+    edit_tracked(&a, "remote", Json::from("alias"));
     assert_eq!(code(&a.run(["sync", "--json"])), "CONFIG");
     assert_eq!(
         refs(&second),
