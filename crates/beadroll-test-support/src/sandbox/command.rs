@@ -115,6 +115,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn both_commands_put_json_before_the_first_separator_and_forward_stdin() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        let machine = crate::Machine::new(&sandbox, "writer");
+        let probe = [
+            "-c",
+            r#"read -r line && printf '"%s|%s"' "$line" "$*""#,
+            "probe",
+        ];
+        for (tail, expected) in [
+            (&["list"][..], "input|list --json"),
+            (&["show", "--", "--", "x"][..], "input|show --json -- -- x"),
+        ] {
+            let args = probe.into_iter().chain(tail.iter().copied());
+            let expected = Some(Json::from(expected));
+            assert_eq!(sandbox.cmd(args.clone()).stdin("input\n").json(), expected);
+            assert_eq!(machine.cmd(args).stdin("input\n").json(), expected);
+        }
+    }
+
+    #[test]
+    fn command_overrides_follow_machine_defaults_and_the_last_sandbox_setting_wins() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        let mut machine = crate::Machine::new(&sandbox, "writer");
+        machine.extra.insert("BEAD_AGENT".into(), "extra".into());
+        let probe = ["-c", r#"printf '%s|%s' "$BEAD_AGENT" "$BEAD_THREAD""#];
+        let run = machine.cmd(probe).agent("agent").thread("thread").run();
+        assert_eq!(run.assert_ok().stdout, "extra|thread");
+        let run = machine.cmd(probe).env("BEAD_AGENT", "override").run();
+        assert_eq!(run.assert_ok().stdout, "override|writer-thread-0001");
+        let run = sandbox
+            .cmd(probe)
+            .env("BEAD_AGENT", "first")
+            .env_remove("BEAD_AGENT")
+            .env("BEAD_THREAD", "temporary")
+            .env_remove("BEAD_THREAD")
+            .env("BEAD_THREAD", "last")
+            .run();
+        assert_eq!(run.assert_ok().stdout, "|last");
+    }
+
+    #[test]
     fn sandbox_cmd_scrubs_environment_isolates_home_and_runs_in_sandbox_root() {
         let sandbox = Sandbox::selecting("/bin/sh", None);
         let inherited = [
