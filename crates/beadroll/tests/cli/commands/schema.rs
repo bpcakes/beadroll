@@ -1,8 +1,30 @@
 mod hints;
 
-use beadroll_test_support::{Json, code, parse_json};
+use std::collections::BTreeSet;
 
-use super::fixtures::machine;
+use beadroll_test_support::{Json, code, json_find, parse_json};
+
+use super::fixtures::{HELP_COMMANDS, machine};
+use crate::fixtures::error_document;
+
+fn fields(target: &Json) -> Vec<&str> {
+    target["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|field| field.as_str().unwrap())
+        .collect()
+}
+
+#[track_caller]
+fn assert_detail_fields(target: &Json) {
+    let expected: Vec<_> = beadroll_core::view::Detail::FIELD_NAMES
+        .iter()
+        .copied()
+        .chain(["claim_history", "reopen_reason"])
+        .collect();
+    assert_eq!(fields(target), expected);
+}
 
 #[test]
 fn schema_runs_without_writable_tmp_and_exports_typed_defaults() {
@@ -20,27 +42,16 @@ fn schema_runs_without_writable_tmp_and_exports_typed_defaults() {
     out.assert_ok();
 
     let doc = parse_json(&out.stdout).unwrap();
-    let args = doc["commands"][0]["args"].as_array().unwrap();
-    let all_flag = args
-        .iter()
-        .find(|a| a["name"].as_str() == Some("all"))
-        .unwrap();
+    let args = &doc["commands"][0]["args"];
+    let all_flag = json_find(args, "name", "all");
     assert_eq!(all_flag["type"].as_str(), Some("boolean"));
     assert_eq!(all_flag["default"], Json::Bool(false));
 
-    let limit_arg = args
-        .iter()
-        .find(|a| a["name"].as_str() == Some("limit"))
-        .unwrap();
+    let limit_arg = json_find(args, "name", "limit");
     assert_eq!(limit_arg["type"].as_str(), Some("integer"));
     assert_eq!(limit_arg["default"].as_i64(), Some(50));
 
-    let io_entry = doc["error_codes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["code"].as_str() == Some("IO"))
-        .unwrap();
+    let io_entry = json_find(&doc["error_codes"], "code", "IO");
     assert!(
         !io_entry["description"]
             .as_str()
@@ -56,12 +67,7 @@ fn schema_unresolved_guides_retryable_hint_and_claims() {
     let out = sandbox.cmd(["schema", "--json"]).run();
     out.assert_ok();
     let schema = parse_json(&out.stdout).unwrap();
-    let unresolved = schema["error_codes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["code"].as_str() == Some("UNRESOLVED"))
-        .expect("UNRESOLVED present in schema");
+    let unresolved = json_find(&schema["error_codes"], "code", "UNRESOLVED");
     assert!(unresolved.get("retryable").is_none(), "{unresolved:?}");
     assert_eq!(
         unresolved["retryability"].as_str(),
@@ -77,30 +83,15 @@ fn schema_unresolved_guides_retryable_hint_and_claims() {
         "schema UNRESOLVED recovery must mention retryable, hint, and bead claims: {unresolved:?}"
     );
 
-    let color_global = schema["global_options"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|g| g["flag"].as_str() == Some("--color"))
-        .expect("--color global present");
+    let color_global = json_find(&schema["global_options"], "flag", "--color");
     assert_eq!(
         color_global["default"].as_str(),
         Some("auto"),
         "{color_global:?}"
     );
 
-    let create_cmd = schema["commands"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["name"].as_str() == Some("create"))
-        .expect("create command present");
-    let estimate = create_cmd["args"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["name"].as_str() == Some("estimate"))
-        .expect("estimate arg present");
+    let create_cmd = json_find(&schema["commands"], "name", "create");
+    let estimate = json_find(&create_cmd["args"], "name", "estimate");
     assert_eq!(estimate["minimum"].as_i64(), Some(0), "{estimate:?}");
     assert_eq!(
         estimate["maximum"].as_i64(),
@@ -108,42 +99,16 @@ fn schema_unresolved_guides_retryable_hint_and_claims() {
         "{estimate:?}"
     );
 
-    let recap_cmd = schema["commands"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["name"].as_str() == Some("recap"))
-        .expect("recap command present");
-    let recap_format = recap_cmd["args"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["name"].as_str() == Some("format"))
-        .expect("recap format arg present");
+    let recap_cmd = json_find(&schema["commands"], "name", "recap");
+    let recap_format = json_find(&recap_cmd["args"], "name", "format");
     assert_eq!(
         recap_format["default"].as_str(),
         Some("events"),
         "{recap_format:?}"
     );
 
-    let show_cmd = schema["commands"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["name"].as_str() == Some("show"))
-        .expect("show command present");
-    let show_fields: Vec<&str> = show_cmd["project_target"]["fields"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Json::as_str)
-        .collect();
-    let expected_show_fields: Vec<&str> = beadroll_core::view::Detail::FIELD_NAMES
-        .iter()
-        .copied()
-        .chain(["claim_history", "reopen_reason"])
-        .collect();
-    assert_eq!(show_fields, expected_show_fields);
+    let show_cmd = json_find(&schema["commands"], "name", "show");
+    assert_detail_fields(&show_cmd["project_target"]);
 }
 
 #[test]
@@ -182,20 +147,11 @@ fn schema_takeover_marks_reason_required_while_missing_reason_returns_validation
     let key = a.create("Takeover target");
 
     let schema = a.bead(["schema", "takeover"]).unwrap();
-    let args = schema["commands"][0]["args"].as_array().unwrap();
-    let reason = args
-        .iter()
-        .find(|arg| arg["name"].as_str() == Some("reason"))
-        .expect("takeover reason arg present");
+    let reason = json_find(&schema["commands"][0]["args"], "name", "reason");
     assert_eq!(reason["required"], Json::Bool(true), "{reason:?}");
 
     let close_schema = a.bead(["schema", "close"]).unwrap();
-    let close_reason = close_schema["commands"][0]["args"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|arg| arg["name"].as_str() == Some("reason"))
-        .expect("close reason arg present");
+    let close_reason = json_find(&close_schema["commands"][0]["args"], "name", "reason");
     assert_eq!(
         close_reason["required"],
         Json::Bool(false),
@@ -206,6 +162,7 @@ fn schema_takeover_marks_reason_required_while_missing_reason_returns_validation
     assert_eq!(missing.returncode(), 1, "{}", missing.stderr);
     assert_eq!(code(&missing), "VALIDATION");
 }
+
 #[test]
 fn fields_projects_list_and_show_json_outputs() {
     let sandbox = crate::sandbox();
@@ -226,6 +183,7 @@ fn fields_projects_list_and_show_json_outputs() {
     let optional = a.bead(["list", "--fields", "id,assignee,branch"]).unwrap();
     assert_eq!(optional["issues"][0]["id"].as_str(), Some(key.as_str()));
 }
+
 fn referenced_bead_commands(text: &str) -> Vec<&str> {
     let mut commands = Vec::new();
     let mut rest = text;
@@ -249,13 +207,13 @@ fn schema_error_recovery_and_prime_only_reference_registered_commands() {
     let a = machine(&sandbox, "schema-cmds");
 
     let schema = a.bead(["schema"]).unwrap();
-    let mut registered: std::collections::BTreeSet<&str> = schema["commands"]
+    let registered: BTreeSet<&str> = schema["commands"]
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(|cmd| cmd["name"].as_str())
+        .map(|cmd| cmd["name"].as_str().unwrap())
         .collect();
-    registered.insert("help");
+    assert_eq!(registered, HELP_COMMANDS.into_iter().collect());
 
     for entry in schema["error_codes"].as_array().unwrap() {
         let code_name = entry["code"].as_str().unwrap();
@@ -341,9 +299,7 @@ fn recursive_close_emits_structured_claimed_by_other_details() {
 
     a.cmd(["claim", &child_one]).thread("other").json();
     let single = a.run(["close", &child_one, "--recursive", "--json"]);
-    assert_eq!(single.returncode(), 1, "{}", single.stdout);
-    assert_eq!(code(&single), "CLAIMED_BY_OTHER");
-    let single_err = parse_json(&single.stderr).unwrap();
+    let single_err = error_document(&single, "CLAIMED_BY_OTHER");
     assert_eq!(single_err["error"]["retryable"], Json::Bool(false));
     assert_eq!(
         single_err["error"]["details"]["issue"].as_str(),
@@ -360,9 +316,7 @@ fn recursive_close_emits_structured_claimed_by_other_details() {
 
     a.cmd(["claim", &child_two]).thread("other").json();
     let multi = a.run(["close", &parent, "--recursive", "--json"]);
-    assert_eq!(multi.returncode(), 1, "{}", multi.stdout);
-    assert_eq!(code(&multi), "CLAIMED_BY_OTHER");
-    let multi_err = parse_json(&multi.stderr).unwrap();
+    let multi_err = error_document(&multi, "CLAIMED_BY_OTHER");
     assert_eq!(multi_err["error"]["retryable"], Json::Bool(false));
     let claimed = multi_err["error"]["details"]["claimed"]
         .as_array()
@@ -382,29 +336,13 @@ fn schema_claim_declares_context_projection_variant() {
     let claim_schema = a.bead(["schema", "claim"]).unwrap();
     let target = &claim_schema["commands"][0]["project_target"];
     assert_eq!(target["kind"].as_str(), Some("root"), "{target:?}");
-    let default_fields: Vec<&str> = target["fields"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Json::as_str)
-        .collect();
-    let expected_default_fields: Vec<&str> = beadroll_core::view::Detail::FIELD_NAMES
-        .iter()
-        .copied()
-        .chain(["claim_history", "reopen_reason"])
-        .collect();
-    assert_eq!(default_fields, expected_default_fields);
+    assert_detail_fields(target);
 
     let variants = target["variants"].as_array().expect("claim variants");
     assert_eq!(variants.len(), 1, "{target:?}");
     assert_eq!(variants[0]["when"].as_str(), Some("context"));
     assert_eq!(variants[0]["kind"].as_str(), Some("root"));
-    let ctx_fields: Vec<&str> = variants[0]["fields"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Json::as_str)
-        .collect();
+    let ctx_fields = fields(&variants[0]);
     assert!(
         ctx_fields.contains(&"issue") && ctx_fields.contains(&"ancestors"),
         "{ctx_fields:?}"

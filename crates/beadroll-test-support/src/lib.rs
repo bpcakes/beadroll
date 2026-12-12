@@ -72,6 +72,16 @@ pub fn json_member<'v>(value: &'v Json, key: &str) -> &'v Json {
         .unwrap_or_else(|| panic!("no {key:?} in {value:?}"))
 }
 
+#[track_caller]
+pub fn json_find<'a>(items: &'a Json, field: &str, wanted: &str) -> &'a Json {
+    items
+        .as_array()
+        .expect("an array")
+        .iter()
+        .find(|item| item.get(field).and_then(Json::as_str) == Some(wanted))
+        .unwrap_or_else(|| panic!("missing {field}={wanted:?} in {items:?}"))
+}
+
 pub fn json_line(value: &Json) -> String {
     beadroll_core::json::write(value, beadroll_core::json::Format::ASCII)
         .unwrap_or_else(|error| panic!("{value:?} cannot be written: {error}"))
