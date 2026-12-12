@@ -17,7 +17,7 @@ pub(crate) use self::renamed::RenameBaseline;
 use self::report::ExchangeFacts;
 pub use self::report::{ExchangeOutcome, SyncAttempt, SyncFailureKind, SyncSideEffects, Synced};
 pub(crate) use self::round::Rebuild;
-use self::round::{AfterError, Outcome, sync_round};
+use self::round::{AfterError, Outcome, Remedies, sync_round};
 
 mod renamed;
 mod report;
@@ -142,7 +142,7 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
     let mut pulled = 0;
     let mut progress = MergeProgress::Untouched;
     let mut failure_kind = SyncFailureKind::BeforeMerge;
-    let mut rebuild = Rebuild::Available;
+    let mut remedies = Remedies::untried();
     let mut rounds = 1..=ROUNDS;
     let fail = |error: Error,
                 progress: MergeProgress,
@@ -166,12 +166,13 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
         match round.outcome {
             Ok(Outcome::Published(published)) => break (attempt, published),
             Ok(Outcome::Contended(state)) => {
+                remedies.after_exchange();
                 facts.keep_for_retry(ws, &mut baseline, attempt, ROUNDS, Some(state));
                 if attempt < ROUNDS {
                     pause(attempt, &ws.settings.failpoints);
                 }
             }
-            Err(error) => match rebuild.after_error(attempt, &error) {
+            Err(error) => match remedies.after_error(&error) {
                 AfterError::Rebuild => {
                     if let Err(rebuild_err) = locked(ws, || link.rebuild()) {
                         facts.record_state_opt(&baseline, round.unwritten);

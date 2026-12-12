@@ -82,6 +82,20 @@ pub(crate) fn damage_tip(sync_git: &Path, tip: &str) {
     std::fs::write(object, b"").unwrap();
 }
 
+fn damaged_copies(store: &Path) -> usize {
+    std::fs::read_dir(store)
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("sync.git.damaged-")
+        })
+        .count()
+}
+
 #[test]
 fn a_rebuild_after_merging_keeps_the_pulled_count() {
     let sandbox = sandbox();
@@ -160,18 +174,7 @@ fn a_second_damaged_round_stops_without_another_rebuild() {
         "{result:?}"
     );
     assert_eq!(ws.settings.failpoints.hits("sync.keys-before"), 0);
-    let copies = std::fs::read_dir(&ws.dir)
-        .unwrap()
-        .filter(|entry| {
-            entry
-                .as_ref()
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with("sync.git.damaged-")
-        })
-        .count();
-    assert_eq!(copies, 1);
+    assert_eq!(damaged_copies(&ws.dir), 1);
     assert_eq!(ws.settings.failpoints.hits("backoff"), 0);
     assert!(ws.wrote());
     a.bead(["sync"]);
@@ -181,7 +184,7 @@ fn a_second_damaged_round_stops_without_another_rebuild() {
 }
 
 #[test]
-fn adoption_is_only_considered_on_the_first_round() {
+fn a_round_spent_rebuilding_leaves_adoption_to_the_next_round() {
     let sandbox = sandbox();
     let a = Machine::new(&sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
@@ -211,15 +214,11 @@ fn adoption_is_only_considered_on_the_first_round() {
         |done| gate.meet(done, || damage_tip(&ws.dir.join("sync.git"), tip.trim())),
     );
     assert!(met.is_some(), "the first fetch reached the gate");
-    assert!(
-        matches!(result, Err(Error::WorkspaceMismatch { .. })),
-        "{result:?}"
-    );
-    assert!(!ws.settings.home().unwrap().join("moved.json").exists());
-    assert_eq!(ws.settings.failpoints.hits("backoff"), 0);
-    let synced = synchronise(&ws, &Endpoint::at(sandbox.origin())).expect("a new command adopts");
+    let synced = result.expect("the round after the rebuild adopts");
+    assert_eq!(damaged_copies(&ws.dir), 1, "the first round rebuilt");
     assert_eq!((synced.attempts, synced.issues), (1, 1));
     assert!(ws.settings.home().unwrap().join("moved.json").exists());
+    assert_eq!(ws.settings.failpoints.hits("backoff"), 0);
 }
 
 fn git_that_always_loses(sandbox: &beadroll_test_support::Sandbox) -> String {
