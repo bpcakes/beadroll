@@ -1,8 +1,7 @@
-use std::path::Path;
 use std::time::Duration;
 
 use beadroll_test_support::{
-    Json, Open, PublishedPair, code, executable, shell_quoted, wait_until,
+    HeldPush, Json, LaterPushes, PublishedPair, REMOTE_SETTLES, code, wait_until,
 };
 
 use crate::fixtures::{comment_texts, crashing_after_push, pending_attempts, pending_ids};
@@ -13,7 +12,7 @@ fn setup() -> PublishedPair {
     PublishedPair::ownership(crate::sandbox())
 }
 
-fn stalled_claim_stays_pending(s: &PublishedPair, started: &Path, finished: &Path) {
+fn stalled_claim_stays_pending(s: &PublishedPair, held: &HeldPush) {
     let result =
         s.a.cmd(["claim", &s.key, "--json"])
             .env("BEAD_NET_TIMEOUT", GIVE_UP)
@@ -24,8 +23,8 @@ fn stalled_claim_stays_pending(s: &PublishedPair, started: &Path, finished: &Pat
         ["REMOTE_UNREACHABLE", "UNRESOLVED"].contains(&answer.as_str()),
         "{answer}"
     );
-    assert!(started.exists(), "timed out before receive hook");
-    assert!(!finished.exists(), "hook did not remain in flight");
+    assert!(held.started.exists(), "timed out before receive hook");
+    assert!(!held.finished.exists(), "hook did not remain in flight");
     assert_eq!(
         pending_ids(&s.a).len(),
         1,
@@ -82,23 +81,12 @@ fn multievent_update_lost_ack_applies_whole_transaction() {
 #[test]
 fn delayed_push_after_timeout_and_absent_fetch_must_not_fork() {
     let s = setup();
-    let root = s.sandbox.root();
-    let started = root.join("hook-started");
-    let release = root.join("hook-release");
-    let finished = root.join("hook-finished");
-    let hook = s.sandbox.origin().join("hooks").join("pre-receive");
-    let script = format!(
-        "#!/bin/sh\ntouch {}\nn=0\nwhile [ ! -f {} ] && [ \"$n\" -lt 400 ]; do sleep 0.05; \
-         n=$((n+1)); done\ntouch {}\nexit 0\n",
-        shell_quoted(&started),
-        shell_quoted(&release),
-        shell_quoted(&finished)
-    );
-    executable(&hook, &script);
+    let held = s
+        .sandbox
+        .hold_pushes(LaterPushes::WaitForRelease, REMOTE_SETTLES);
     let previous_tip = s.remote_tip();
-    let released = Open(release);
-    stalled_claim_stays_pending(&s, &started, &finished);
-    drop(released);
+    stalled_claim_stays_pending(&s, &held);
+    held.release();
     let landed = || s.remote_tip() != previous_tip;
     wait_until("the delayed push to land", Duration::from_secs(30), landed);
     s.sandbox.await_remote_settled();

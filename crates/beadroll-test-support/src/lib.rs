@@ -44,7 +44,7 @@ pub use spawned::{
     Drained, InputMode, ProcessGroup, Spawned, drain, output_with_input, run_within,
 };
 pub use trackers::{PublishedPair, published_issue};
-pub use wait::{HeldPush, REMOTE_SETTLES, exited_within, wait_until, within};
+pub use wait::{HeldPush, LaterPushes, REMOTE_SETTLES, exited_within, wait_until, within};
 
 pub fn parse_json(text: &str) -> Result<Json, String> {
     beadroll_core::json::from_text(text).map_err(|error| error.to_string())

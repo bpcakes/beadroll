@@ -2,18 +2,15 @@ mod observe;
 mod settle;
 
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
 
 use beadroll_core::json::{Format, write};
-use beadroll_test_support::{Json, Machine, Sandbox, executable};
+use beadroll_test_support::{
+    HeldPush, Json, LaterPushes, Machine, REMOTE_SETTLES, Sandbox, executable, within,
+};
 
 use super::call::{Step, exec, tail};
-use super::{
-    A1, A2, B1, C1, Keys, OPS, Op, Pre, STALL_FENCED, STALL_LANDED, Schedule, Variant, fault_env,
-    fault_fired,
-};
+use super::{A1, A2, B1, C1, Keys, OPS, Op, Pre, Schedule, Variant, fault_env, fault_fired};
 use crate::sweep::FaultProgress;
 
 pub(super) const OBS: &str = "obs-thread";
@@ -49,27 +46,12 @@ pub(super) fn shown(value: &Json) -> String {
     write(value, Format::SPACED).unwrap_or_else(|_| format!("{value:?}"))
 }
 
-fn hook(sandbox: &Sandbox, name: &str, script: &str) {
-    let path = sandbox.origin().join("hooks").join(name);
-    executable(&path, script);
-}
-
-fn shell_quoted(path: &Path) -> String {
-    let text = path.to_str().expect("a UTF-8 sandbox path");
-    let safe = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
-    if !text.is_empty() && text.chars().all(safe) {
-        text.to_owned()
-    } else {
-        format!("'{}'", text.replace('\'', r#"'"'"'"#))
-    }
-}
-
 impl Run {
     pub(super) fn new(schedule: Schedule, variant: Variant) -> Run {
         let sandbox = crate::sandbox();
         if variant.gc {
             let script = "#!/bin/sh\ngit gc --prune=now --quiet >/dev/null 2>&1\nexit 0\n";
-            hook(&sandbox, "post-receive", script);
+            executable(sandbox.origin().join("hooks/post-receive"), script);
         }
         let [m1, m2, m3, obs] =
             ["m1", "m2", "m3", "obs"].map(|name| crate::rust_only(&sandbox, name));
@@ -223,28 +205,13 @@ impl Run {
         format!("codex:{thread}@{}", self.replica[machine])
     }
 
-    fn fault_args(&self) -> (&'static str, &'static str) {
-        let fault = self.schedule.fault;
-        if fault.starts_with("timeout") {
-            let template = if fault == "timeout-fenced" {
-                STALL_FENCED
-            } else {
-                STALL_LANDED
-            };
-            let root = shell_quoted(self.sandbox.root());
-            let script = template.replace("{root}", &root);
-            hook(&self.sandbox, "pre-receive", &script);
-        }
-        fault_env(self.schedule.op, fault)
-    }
-
-    fn held(&self) -> FaultProgress {
-        let root = self.sandbox.root();
-        if root.join("hook-started").exists() && !root.join("hook-finished").exists() {
-            FaultProgress::Stalled
-        } else {
-            FaultProgress::Continued
-        }
+    fn stall(&self) -> Option<HeldPush> {
+        let later = match self.schedule.fault {
+            "timeout-fenced" => LaterPushes::Proceed,
+            "timeout-landed" => LaterPushes::WaitForUpdate,
+            _ => return None,
+        };
+        Some(self.sandbox.hold_pushes(later, REMOTE_SETTLES))
     }
 
     fn fired(&self, op: &Step, held: FaultProgress) {
@@ -260,28 +227,25 @@ impl Run {
         }
     }
 
-    fn quiesce(&self) {
-        let hook = self.sandbox.origin().join("hooks").join("pre-receive");
-        if !hook.exists() {
-            return;
+    fn quiesce(&self, held: Option<HeldPush>) -> FaultProgress {
+        let Some(held) = held else {
+            return FaultProgress::Continued;
+        };
+        let progress = if held.stalled() {
+            FaultProgress::Stalled
+        } else {
+            FaultProgress::Continued
+        };
+        held.release();
+        if !within(REMOTE_SETTLES, || {
+            !held.stalled() && !self.sandbox.receive_pack_running()
+        }) {
+            self.violation(
+                "the remote did not settle within 20 s of releasing the stalled push".to_owned(),
+            );
         }
-        let root = self.sandbox.root();
-        std::fs::write(root.join("hook-release"), b"").expect("the stall hook's release");
-        let deadline = Instant::now() + Duration::from_secs(20);
-        if root.join("hook-started").exists() {
-            while !root.join("hook-finished").exists() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
-        while self.sandbox.receive_pack_running() {
-            if Instant::now() >= deadline {
-                let text = "a receive-pack was still running 20 s after the stalled push";
-                self.violation(text.to_owned());
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        std::fs::remove_file(&hook).expect("the stall hook goes");
+        held.uninstall();
+        progress
     }
 
     fn follow(&self, letter: char, op_argv: &[String]) -> (Step, (&'static str, &'static str)) {
@@ -304,11 +268,10 @@ impl Run {
         self.prepare();
         let run: &Run = self;
         let op_argv = (run.op().argv)(&run.keys);
-        let env = run.fault_args();
+        let held = run.stall();
+        let env = fault_env(run.schedule.op, run.schedule.fault);
         let first = run.call(&run.m1, &op_argv, A1, Some(env), "op");
-        let held = run.held();
-        run.quiesce();
-        run.fired(&first, held);
+        run.fired(&first, run.quiesce(held));
         let before = run.observe("op");
         run.judge(&first, &before, ("m1", A1), None);
         let pair = run.schedule.pair;
