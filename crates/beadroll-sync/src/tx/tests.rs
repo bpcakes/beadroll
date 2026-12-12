@@ -312,27 +312,16 @@ fn a_create_the_state_applies_is_a_parent_only_if_replay_made_it() {
     use beadroll_core::id::EventId;
     use beadroll_core::journal::Journal;
 
-    use super::{Made, parent_problem};
+    use super::emitter::checked_parent;
 
     let state = beadroll_core::replay::replay(Journal::new()).expect("an empty state");
     let made = EventId::parse("0190a8a2-5e9a-7000-8000-000000000001").expect("an id");
     let created = HashMap::from([(made, 3)]);
-    let mut data = Object::new();
-    data.insert("parent".into(), Value::from(made.to_string()));
-    let judged = |applied| {
-        let made = Made {
-            state: Some(&state),
-            applied,
-        };
-        parent_problem(made, &created, OpName::Create, &data)
-    };
-    assert!(judged(3).is_ok());
+    let parent = Value::from(made.to_string());
+    let judged = |applied| checked_parent(&parent, Some(&state), applied, &created);
+    assert_eq!(judged(3).unwrap(), made);
     assert!(matches!(judged(4), Err(Error::Validation(_))));
-    let none = Made {
-        state: None,
-        applied: 0,
-    };
-    assert!(parent_problem(none, &created, OpName::Create, &data).is_ok());
+    assert_eq!(checked_parent(&parent, None, 0, &created).unwrap(), made);
 }
 
 #[test]

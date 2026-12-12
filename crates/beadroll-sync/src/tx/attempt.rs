@@ -51,9 +51,7 @@ impl Attempt<'_, '_> {
     }
 
     pub fn lend(&mut self) -> Result<(&State, Emitter<'_>), Error> {
-        let (state, mut emitter) = self.tx.lend()?;
-        emitter.order = JournalOrder::Attempt;
-        Ok((state, emitter))
+        self.tx.lend_to(JournalOrder::Attempt)
     }
 
     pub fn mint(&self) -> Minted {
@@ -67,11 +65,7 @@ impl Attempt<'_, '_> {
         data: Object,
         event_id: Option<Minted>,
     ) -> Result<EventId, Error> {
-        if super::names_parent(op, &data) {
-            self.tx.judge_parent(op, &data)?;
-        }
-        let mut emitter = self.tx.emitter();
-        emitter.order = JournalOrder::Attempt;
-        emitter.emit(op, issue, data, event_id)
+        self.tx
+            .emit_to(JournalOrder::Attempt, op, issue, data, event_id)
     }
 }

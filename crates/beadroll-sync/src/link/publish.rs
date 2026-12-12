@@ -8,7 +8,7 @@ use beadroll_core::id::ReplicaId;
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::json::{self, Fields, Format};
 use beadroll_core::projection::Projection;
-use beadroll_core::published::JournalPath;
+use beadroll_core::published::{JournalPath, MANIFEST};
 use beadroll_git::{
     Ended, KillScope, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, Oid, PushOutcome, blob_tree_id,
     push_outcome,
@@ -113,8 +113,7 @@ impl Link<'_> {
         let mut manifest = json::write(&manifest, Format::SORTED_ASCII)?;
         manifest.push('\n');
         let manifest_sha = self.blob_of(manifest.into_bytes())?;
-        let top =
-            format!("040000 tree {events}\tevents\n100644 blob {manifest_sha}\tmanifest.json\n");
+        let top = format!("040000 tree {events}\tevents\n100644 blob {manifest_sha}\t{MANIFEST}\n");
         let tree = self.make_tree(top)?;
         Ok(BuiltTree {
             tree,
@@ -291,7 +290,7 @@ fn published_tree_size(
 ) -> Option<(usize, usize)> {
     // Top-level entries: "events/" directory + "manifest.json" blob.
     let mut entries = 2usize;
-    let mut path_bytes = (layout::EVENTS.len() + 1) + "manifest.json".len();
+    let mut path_bytes = (layout::EVENTS.len() + 1) + MANIFEST.len();
     for (replica, groups) in folders {
         entries = entries.checked_add(1)?;
         let replica_dir_bytes = layout::EVENTS

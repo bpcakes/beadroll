@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use beadroll_core::id::ReplicaId;
 use beadroll_core::journal::JournalOrder;
-use beadroll_core::published::{JournalEntryPath, JournalPath};
+use beadroll_core::published::{JournalEntryPath, JournalPath, MANIFEST};
 use beadroll_git::{Oid, REGULAR_BLOB, TreeEntry, TreeListing};
 use beadroll_store::layout;
 
@@ -91,7 +91,7 @@ impl KnownObjects {
         let missing_events = !listing.subtrees.contains_key(layout::EVENTS.as_bytes());
         let collides_with_journal_file = listing.subtrees.keys().any(|path| {
             std::str::from_utf8(path)
-                .is_ok_and(|path| path == "manifest.json" || JournalPath::canonical(path).is_some())
+                .is_ok_and(|path| path == MANIFEST || JournalPath::canonical(path).is_some())
         });
         let mut non_canonical =
             listing.non_canonical || missing_events || collides_with_journal_file;
@@ -99,7 +99,7 @@ impl KnownObjects {
             let Ok(path) = std::str::from_utf8(&entry.path) else {
                 continue;
             };
-            if path == "manifest.json" {
+            if path == MANIFEST {
                 let listed = ListedEntry {
                     oid: entry.oid.clone(),
                     mode: entry.mode,
