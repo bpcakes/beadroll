@@ -128,6 +128,22 @@ mod journal_lines {
     }
 
     #[test]
+    fn segments_have_one_newline_per_compact_record_or_report_the_first_error() {
+        let values = [json!({"z": "ü\nx", "a": true}), Value::Null];
+        let expected = "{\"z\":\"ü\\nx\",\"a\":true}\nnull\n".as_bytes();
+        assert_eq!(encode_events(&values).unwrap(), expected);
+        assert!(encode_events(&values[..0]).unwrap().is_empty());
+        let invalid = [
+            Value::Null,
+            Value::Float(f64::INFINITY),
+            Value::Float(f64::NAN),
+        ];
+        let error = encode_events(invalid).unwrap_err();
+        assert_eq!(error.code(), beadroll_core::code::Code::Validation);
+        assert!(error.to_string().contains("inf"), "{error}");
+    }
+
+    #[test]
     fn a_segment_reads_back_the_values_its_lines_were_written_from() {
         for seed in 0..500 {
             let mut rng = Rng::new(seed);
