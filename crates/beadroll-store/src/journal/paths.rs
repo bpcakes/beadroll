@@ -18,10 +18,7 @@ use crate::workspace::Workspace;
 
 pub(crate) use inspect::UnrelatedFiles;
 
-use inspect::{
-    AttemptOutcome, MAX_INSPECT_LINE_BYTES, SETTLE_MARGIN_NS, SegmentOutcome, inspect_attempt,
-    inspect_segment,
-};
+use inspect::{AttemptOutcome, MAX_INSPECT_LINE_BYTES, SETTLE_MARGIN_NS, SegmentOutcome};
 
 pub(super) fn has_segment_name(path: &Path) -> bool {
     path.file_name()
@@ -58,12 +55,10 @@ pub(super) fn replica_segments(ws: &Workspace, folder: &Path) -> Result<Vec<Path
         .borrow_mut()
         .prune_dir(folder, &excluded);
     for path in excluded {
-        let outcome = ws.unrelated_segments.borrow_mut().inspect(
-            folder,
-            path,
-            settled_before,
-            inspect_segment,
-        )?;
+        let outcome = ws
+            .unrelated_segments
+            .borrow_mut()
+            .inspect(folder, path, settled_before)?;
         let shown = path.display();
         match outcome {
             SegmentOutcome::Unrelated => continue,
@@ -103,7 +98,7 @@ pub(crate) fn check_excluded_attempt(
         return Ok(());
     }
     let settled_before = now_ns.saturating_sub(SETTLE_MARGIN_NS);
-    let outcome = unrelated.inspect(claims_dir, path, settled_before, inspect_attempt)?;
+    let outcome = unrelated.inspect(claims_dir, path, settled_before)?;
     let shown = path.display();
     let dir = claims_dir.display();
     let message = match outcome {

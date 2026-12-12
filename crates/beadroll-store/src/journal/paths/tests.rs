@@ -9,11 +9,7 @@ use beadroll_core::replay::replay;
 use beadroll_test_support::events::{Event, id, writer_id};
 use beadroll_test_support::json;
 
-use super::inspect::{
-    AttemptOutcome, FileStamp, SegmentOutcome, inspect_attempt, inspect_attempt_reader,
-    inspect_attempt_with, inspect_segment, inspect_segment_reader, inspect_segment_with,
-    open_nonblocking,
-};
+use super::inspect::{FileStamp, Inspection, open_nonblocking};
 use super::*;
 
 #[test]
@@ -22,22 +18,22 @@ fn bounded_line_reader_skips_oversized_non_json_lines_and_caps_json_objects() {
     let plain = dir.path().join("plain.jsonl");
     std::fs::write(&plain, "x".repeat(2048)).unwrap();
     assert_eq!(
-        inspect_segment(&plain, 64, None, 0).unwrap().0,
+        SegmentOutcome::inspect(&plain, 64, None, 0).unwrap().0,
         SegmentOutcome::Unrelated
     );
     assert_eq!(
-        inspect_attempt(&plain, 64, None, 0).unwrap().0,
+        AttemptOutcome::inspect(&plain, 64, None, 0).unwrap().0,
         AttemptOutcome::Unrelated
     );
 
     let huge_json = dir.path().join("huge.jsonl");
     std::fs::write(&huge_json, format!("{{\"big\":\"{}\"}}\n", "a".repeat(256))).unwrap();
     assert_eq!(
-        inspect_segment(&huge_json, 64, None, 0).unwrap().0,
+        SegmentOutcome::inspect(&huge_json, 64, None, 0).unwrap().0,
         SegmentOutcome::TooLarge
     );
     assert_eq!(
-        inspect_attempt(&huge_json, 64, None, 0).unwrap().0,
+        AttemptOutcome::inspect(&huge_json, 64, None, 0).unwrap().0,
         AttemptOutcome::TooLarge
     );
 }
@@ -77,12 +73,12 @@ fn non_json_whitespace_around_records_is_rejected_as_replay_rejects_it() {
         let path = dir.path().join(format!("{label}.jsonl"));
         std::fs::write(&path, &wrapped).unwrap();
         assert_eq!(
-            inspect_segment(&path, 4096, None, 0).unwrap().0,
+            SegmentOutcome::inspect(&path, 4096, None, 0).unwrap().0,
             SegmentOutcome::Unrelated,
             "{label}"
         );
         assert_eq!(
-            inspect_attempt(&path, 4096, None, 0).unwrap().0,
+            AttemptOutcome::inspect(&path, 4096, None, 0).unwrap().0,
             AttemptOutcome::Unrelated,
             "{label}"
         );
@@ -100,7 +96,9 @@ fn segment_and_attempt_inspection_surface_placeholders_and_foreign_quarantine_co
     let malformed_path = dir.path().join("malformed.jsonl");
     std::fs::write(&malformed_path, &malformed_actor).unwrap();
     assert_eq!(
-        inspect_segment(&malformed_path, 4096, None, 0).unwrap().0,
+        SegmentOutcome::inspect(&malformed_path, 4096, None, 0)
+            .unwrap()
+            .0,
         SegmentOutcome::Events(1)
     );
 
@@ -128,7 +126,7 @@ fn segment_and_attempt_inspection_surface_placeholders_and_foreign_quarantine_co
     let non_uuid = dir.path().join("non-uuid.jsonl");
     std::fs::write(&non_uuid, "{\"id\":\"ex-1\",\"title\":\"note\"}\n").unwrap();
     assert_eq!(
-        inspect_segment(&non_uuid, 4096, None, 0).unwrap().0,
+        SegmentOutcome::inspect(&non_uuid, 4096, None, 0).unwrap().0,
         SegmentOutcome::Unrelated
     );
 
@@ -144,14 +142,18 @@ fn segment_and_attempt_inspection_surface_placeholders_and_foreign_quarantine_co
     let foreign_seg = dir.path().join("foreign.jsonl");
     std::fs::write(&foreign_seg, &conflicting_bytes).unwrap();
     assert_eq!(
-        inspect_segment(&foreign_seg, 4096, None, 0).unwrap().0,
+        SegmentOutcome::inspect(&foreign_seg, 4096, None, 0)
+            .unwrap()
+            .0,
         SegmentOutcome::Events(1)
     );
 
     let foreign_att = dir.path().join("foreign.json");
     std::fs::write(&foreign_att, claim_bytes(4, "0000bb02", 1)).unwrap();
     assert_eq!(
-        inspect_attempt(&foreign_att, 4096, None, 0).unwrap().0,
+        AttemptOutcome::inspect(&foreign_att, 4096, None, 0)
+            .unwrap()
+            .0,
         AttemptOutcome::Candidate
     );
 }
@@ -180,7 +182,7 @@ fn damaged_and_multi_event_misplaced_attempts_fail_closed_without_caching_as_unr
     ] {
         let path = claims_dir.join(label);
         std::fs::write(&path, &bytes).unwrap();
-        let (outcome, stamp) = inspect_attempt(&path, 4096, None, 0).unwrap();
+        let (outcome, stamp) = AttemptOutcome::inspect(&path, 4096, None, 0).unwrap();
         assert_eq!(outcome, AttemptOutcome::Damaged, "{label}");
         assert_eq!(stamp, None, "{label}");
         let mut unrelated = UnrelatedFiles::default();
@@ -205,13 +207,15 @@ fn damaged_and_multi_event_misplaced_attempts_fail_closed_without_caching_as_unr
     )
     .unwrap();
     assert_eq!(
-        inspect_attempt(&malformed, 4096, None, 0).unwrap().0,
+        AttemptOutcome::inspect(&malformed, 4096, None, 0)
+            .unwrap()
+            .0,
         AttemptOutcome::Damaged
     );
 
     let combined = claims_dir.join("combined.json");
     std::fs::write(&combined, [first_bytes, second_bytes].concat()).unwrap();
-    let (outcome, stamp) = inspect_attempt(&combined, 4096, None, 0).unwrap();
+    let (outcome, stamp) = AttemptOutcome::inspect(&combined, 4096, None, 0).unwrap();
     assert_eq!(outcome, AttemptOutcome::Candidate);
     assert_eq!(stamp, None);
     let mut unrelated = UnrelatedFiles::default();
@@ -247,12 +251,12 @@ fn inspection_bounds_reads_to_open_size_and_does_not_cache_growing_or_unsettled_
         .unwrap();
     let mut seg_reader = BufReader::new(reader_file.take(initial_len));
     assert_eq!(
-        inspect_segment_reader(&mut seg_reader, &growing, 4096).unwrap(),
+        SegmentOutcome::read(&mut seg_reader, &growing, 4096).unwrap(),
         SegmentOutcome::Unrelated
     );
     let mut att_reader = BufReader::new(File::open(&growing).unwrap().take(initial_len));
     assert_eq!(
-        inspect_attempt_reader(&mut att_reader, &growing, 4096).unwrap(),
+        AttemptOutcome::read(&mut att_reader, &growing, 4096).unwrap(),
         AttemptOutcome::Unrelated
     );
 
@@ -263,7 +267,7 @@ fn inspection_bounds_reads_to_open_size_and_does_not_cache_growing_or_unsettled_
     let fresh_stamp = FileStamp::of_meta(&std::fs::metadata(&fresh).unwrap()).unwrap();
     let mut opens = 0usize;
     let (outcome, cached) =
-        inspect_segment_with(&fresh, 4096, None, fresh_stamp.written(), |path| {
+        SegmentOutcome::inspect_with(&fresh, 4096, None, fresh_stamp.written(), |path| {
             opens += 1;
             File::open(path)
         })
@@ -272,7 +276,7 @@ fn inspection_bounds_reads_to_open_size_and_does_not_cache_growing_or_unsettled_
     assert_eq!(cached, None, "unsettled file must not be cached");
     assert_eq!(opens, 1);
 
-    let (outcome, _) = inspect_segment_with(
+    let (outcome, _) = SegmentOutcome::inspect_with(
         &fresh,
         4096,
         Some(fresh_stamp),
@@ -300,7 +304,7 @@ fn negative_inspection_cache_reuses_settled_files_and_invalidates_on_change() {
         + 120_000_000_000;
 
     let mut opens = 0usize;
-    let (outcome, stamp) = inspect_segment_with(&notes, 4096, None, settled, |path| {
+    let (outcome, stamp) = SegmentOutcome::inspect_with(&notes, 4096, None, settled, |path| {
         opens += 1;
         File::open(path)
     })
@@ -310,7 +314,7 @@ fn negative_inspection_cache_reuses_settled_files_and_invalidates_on_change() {
     assert_eq!(opens, 1);
 
     let (outcome, cached_stamp) =
-        inspect_segment_with(&notes, 4096, Some(stamp), settled, |path| {
+        SegmentOutcome::inspect_with(&notes, 4096, Some(stamp), settled, |path| {
             opens += 1;
             File::open(path)
         })
@@ -325,7 +329,7 @@ fn negative_inspection_cache_reuses_settled_files_and_invalidates_on_change() {
         .written()
         + 120_000_000_000;
     let (outcome, chmod_stamp) =
-        inspect_segment_with(&notes, 4096, Some(stamp), after_chmod_settled, |path| {
+        SegmentOutcome::inspect_with(&notes, 4096, Some(stamp), after_chmod_settled, |path| {
             opens += 1;
             File::open(path)
         })
@@ -336,7 +340,7 @@ fn negative_inspection_cache_reuses_settled_files_and_invalidates_on_change() {
 
     std::fs::write(&notes, init_bytes(1, "0000aa01", "ex")).unwrap();
     let (outcome, next_stamp) =
-        inspect_segment_with(&notes, 4096, chmod_stamp, after_chmod_settled, |path| {
+        SegmentOutcome::inspect_with(&notes, 4096, chmod_stamp, after_chmod_settled, |path| {
             opens += 1;
             File::open(path)
         })
@@ -347,12 +351,12 @@ fn negative_inspection_cache_reuses_settled_files_and_invalidates_on_change() {
 
     // Deterministic PermissionDenied on open propagates with the file path even as root.
     let deny = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
-    let seg_err = inspect_segment_with(&notes, 4096, None, settled, deny).unwrap_err();
+    let seg_err = SegmentOutcome::inspect_with(&notes, 4096, None, settled, deny).unwrap_err();
     assert!(
         matches!(&seg_err, Error::Io(io_err) if io_err.path.as_ref() == Some(&notes)),
         "{seg_err}"
     );
-    let att_err = inspect_attempt_with(&notes, 4096, None, settled, deny).unwrap_err();
+    let att_err = AttemptOutcome::inspect_with(&notes, 4096, None, settled, deny).unwrap_err();
     assert!(
         matches!(&att_err, Error::Io(io_err) if io_err.path.as_ref() == Some(&notes)),
         "{att_err}"
@@ -457,13 +461,13 @@ fn excluded_file_swapped_for_fifo_before_open_does_not_block() {
 
     let seg = dir.path().join("notes.jsonl");
     std::fs::write(&seg, "not json\n").unwrap();
-    let (outcome, stamp) = inspect_segment_with(&seg, 1024, None, 0, swap_to_fifo).unwrap();
+    let (outcome, stamp) = SegmentOutcome::inspect_with(&seg, 1024, None, 0, swap_to_fifo).unwrap();
     assert_eq!(outcome, SegmentOutcome::Unrelated);
     assert_eq!(stamp, None);
 
     let att = dir.path().join("restored.json");
     std::fs::write(&att, "not json\n").unwrap();
-    let (outcome, stamp) = inspect_attempt_with(&att, 1024, None, 0, swap_to_fifo).unwrap();
+    let (outcome, stamp) = AttemptOutcome::inspect_with(&att, 1024, None, 0, swap_to_fifo).unwrap();
     assert_eq!(outcome, AttemptOutcome::Unrelated);
     assert_eq!(stamp, None);
 
@@ -471,7 +475,7 @@ fn excluded_file_swapped_for_fifo_before_open_does_not_block() {
     std::fs::write(&target, "not json\n").unwrap();
     let link = dir.path().join("linked.jsonl");
     symlink(&target, &link).unwrap();
-    let (outcome, stamp) = inspect_segment_with(&link, 1024, None, 0, |path| {
+    let (outcome, stamp) = SegmentOutcome::inspect_with(&link, 1024, None, 0, |path| {
         std::fs::remove_file(&target).unwrap();
         let status = Command::new("mkfifo").arg(&target).status().unwrap();
         assert!(status.success(), "mkfifo failed for {}", target.display());
