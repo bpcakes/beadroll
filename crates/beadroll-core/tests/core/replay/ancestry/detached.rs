@@ -1,30 +1,15 @@
 use std::collections::BTreeSet;
 
 use beadroll_core::replay::replay;
+use beadroll_test_support::values::Rng;
 use beadroll_test_support::{Json, json};
 
 use super::super::builders::serial::{Fixture, journal};
 use super::super::builders::{id_of, uid};
 
-struct Rng(beadroll_test_support::values::Rng);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0.bits()
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        usize::try_from(self.next() % u64::try_from(n).unwrap()).unwrap()
-    }
-
-    fn chance(&mut self, tenths: u64) -> bool {
-        self.next() % 10 < tenths
-    }
-}
-
 #[test]
 fn mixed_detached_ownership_ancestry_matches_exact_graph() {
-    let mut rng = Rng(beadroll_test_support::values::Rng::new(71029));
+    let mut rng = Rng::new(71029);
     let mut f = Fixture::new();
     let (init, create) = f.base();
     let mut events = vec![init, create.clone()];
@@ -39,7 +24,7 @@ fn mixed_detached_ownership_ancestry_matches_exact_graph() {
             .map_or(1, |(_, h)| *h);
         let mut deps = vec![own];
         for (m, head) in &heads {
-            if *m != machine && rng.chance(1) {
+            if *m != machine && rng.below(10) == 0 {
                 deps.push(*head);
             }
         }
@@ -85,9 +70,7 @@ fn mixed_detached_ownership_ancestry_matches_exact_graph() {
     let expected = state.hydrated().unwrap().export_records();
     for _ in 0..12 {
         let mut order: Vec<char> = "abcdef".chars().collect();
-        for at in (1..order.len()).rev() {
-            order.swap(at, rng.below(at + 1));
-        }
+        rng.shuffle(&mut order);
         let variant: Vec<Json> = order
             .iter()
             .flat_map(|m| {
