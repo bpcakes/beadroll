@@ -5,6 +5,7 @@ use super::shown::replayed;
 use crate::id::EventId;
 use crate::journal::JournalOrder;
 use crate::json::{Object, Value};
+use crate::testing::{creation, dependencies, labels};
 use crate::text::str_of;
 
 fn one_at_a_time(base: &[Record], rest: &[Record]) {
@@ -47,35 +48,16 @@ fn labels_of(projection: &Projection, n: u128) -> Vec<String> {
         .collect()
 }
 
-fn creating(key: &str, labels: &[&str], dangling: &[(&str, &str)]) -> Object {
-    let mut fields = Object::new();
-    fields.insert("title".into(), Value::from(key));
-    let mut data = Object::new();
-    data.insert("key".into(), Value::from(key));
-    data.insert("fields".into(), Value::from(fields));
-    if !labels.is_empty() {
-        let labels = labels.iter().map(|label| Value::from(*label)).collect();
-        data.insert("labels".into(), Value::Array(labels));
+fn creating(key: &str, names: &[&str], dangling: &[(&str, &str)]) -> Object {
+    let mut data = creation(key);
+    if !names.is_empty() {
+        data.extend(labels(names));
     }
     if !dangling.is_empty() {
-        let deps = (dangling.iter())
-            .map(|(to, kind)| {
-                let mut dep = Object::new();
-                dep.insert("depends_on_id".into(), Value::from(*to));
-                dep.insert("type".into(), Value::from(*kind));
-                Value::from(dep)
-            })
-            .collect();
+        let deps = dependencies(dangling.iter().copied());
         data.insert("dangling".into(), Value::Array(deps));
         data.insert("imported".into(), Value::from(true));
     }
-    data
-}
-
-fn labels(labels: &[&str]) -> Object {
-    let mut data = Object::new();
-    let labels = labels.iter().map(|label| Value::from(*label)).collect();
-    data.insert("labels".into(), Value::Array(labels));
     data
 }
 

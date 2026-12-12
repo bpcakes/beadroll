@@ -147,9 +147,7 @@ fn judged(seeds: impl IntoIterator<Item = u64>) -> Judged {
     let mut judged = Judged::default();
     for seed in seeds {
         let mut world = World::chained(20_261_121 + seed);
-        let mut data = Object::new();
-        data.insert("prefix".into(), Value::from("pr"));
-        world.write(0, "init", None, data);
+        world.init();
         for _ in 0..60 {
             world.next_batch();
             let built = std::mem::take(&mut world.built);
