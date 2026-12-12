@@ -29,19 +29,16 @@ fn non_regular_mode_on_canonical_journal_path_is_repaired_even_with_legacy_folde
         ("symlink", "120000"),
         ("gitlink", "160000"),
     ] {
-        let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+        let tip = sandbox.journal_tip();
         let raw_machine = raw_tree_entry(mode, b"000001.jsonl", &blob_sha);
-        let machine_tree = sandbox.origin_plumbing(
-            &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
-            Some(&raw_machine),
-        );
+        let machine_tree = sandbox.literal_tree(&raw_machine);
         let events_rows =
             format!("040000 tree {machine_tree}\t{own}\n040000 tree {legacy_folder}\tlegacy-box\n");
-        let events_tree = sandbox.origin_plumbing(&["mktree"], Some(events_rows.as_bytes()));
+        let events_tree = sandbox.origin_tree(&events_rows);
         let bad_tip = publish_events_tree_on(&sandbox, "refs/beads/journal", &tip, &events_tree);
 
         let synced = a.bead(["sync"]).unwrap();
-        let repaired_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+        let repaired_tip = sandbox.journal_tip();
         assert_ne!(
             repaired_tip, bad_tip,
             "{label}: sync must repair non-100644 journal entry ({synced:?})"
@@ -80,7 +77,7 @@ fn duplicate_replica_directories_in_remote_tree_are_repaired_on_sync() {
     std::fs::write(own_dir.join("000002.jsonl"), &second_line).unwrap();
     a.bead(["sync"]);
 
-    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip = sandbox.journal_tip();
     let blob_one = sandbox.origin_plumbing(
         &["rev-parse", &format!("{tip}:events/{own}/000001.jsonl")],
         None,
@@ -89,27 +86,18 @@ fn duplicate_replica_directories_in_remote_tree_are_repaired_on_sync() {
         &["rev-parse", &format!("{tip}:events/{own}/000002.jsonl")],
         None,
     );
-    let tree_one = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(format!("100644 blob {blob_one}\t000001.jsonl\n").as_bytes()),
-    );
-    let tree_two = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(format!("100644 blob {blob_two}\t000002.jsonl\n").as_bytes()),
-    );
+    let tree_one = sandbox.origin_tree(&format!("100644 blob {blob_one}\t000001.jsonl\n"));
+    let tree_two = sandbox.origin_tree(&format!("100644 blob {blob_two}\t000002.jsonl\n"));
     let raw_events = [
         raw_tree_entry("40000", own.as_bytes(), &tree_one),
         raw_tree_entry("40000", own.as_bytes(), &tree_two),
     ]
     .concat();
-    let dup_events = sandbox.origin_plumbing(
-        &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
-        Some(&raw_events),
-    );
+    let dup_events = sandbox.literal_tree(&raw_events);
     let dup_tip = publish_events_tree_on(&sandbox, "refs/beads/journal", &tip, &dup_events);
 
     a.bead(["sync"]);
-    let repaired_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let repaired_tip = sandbox.journal_tip();
     assert_ne!(
         repaired_tip, dup_tip,
         "sync must repair duplicate replica directories"
@@ -132,15 +120,9 @@ fn duplicate_replica_directories_in_remote_tree_are_repaired_on_sync() {
         raw_tree_entry("100644", b"000001.jsonl", &blob_one),
     ]
     .concat();
-    let unsorted_machine = sandbox.origin_plumbing(
-        &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
-        Some(&raw_unsorted),
-    );
-    let unsorted_events = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(format!("040000 tree {unsorted_machine}\t{own}\n").as_bytes()),
-    );
-    let current_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let unsorted_machine = sandbox.literal_tree(&raw_unsorted);
+    let unsorted_events = sandbox.origin_tree(&format!("040000 tree {unsorted_machine}\t{own}\n"));
+    let current_tip = sandbox.journal_tip();
     let unsorted_tip = publish_events_tree_on(
         &sandbox,
         "refs/beads/journal",
@@ -148,7 +130,7 @@ fn duplicate_replica_directories_in_remote_tree_are_repaired_on_sync() {
         &unsorted_events,
     );
     a.bead(["sync"]);
-    let sorted_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let sorted_tip = sandbox.journal_tip();
     assert_ne!(
         sorted_tip, unsorted_tip,
         "sync must repair unsorted tree entries"
@@ -173,23 +155,20 @@ fn non_canonical_directory_mode_and_manifest_in_remote_tree_are_repaired_on_sync
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
     let own = a.replica_id();
-    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip = sandbox.journal_tip();
     let good_machine =
         sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:events/{own}")], None);
     let (legacy_seg, legacy_att) =
         planted_blobs_for(&sandbox, "legacy-box", "ex-legacy", "legacy-only");
     let legacy_folder = planted_machine_tree(&sandbox, &legacy_seg, &legacy_att);
     for (label, mode) in [("dir-40755", "40755"), ("zero-padded-040000", "040000")] {
-        let current_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+        let current_tip = sandbox.journal_tip();
         let raw_mode_events = [
             raw_tree_entry_literal(mode, own.as_bytes(), &good_machine),
             raw_tree_entry("40000", b"legacy-box", &legacy_folder),
         ]
         .concat();
-        let bad_mode_events = sandbox.origin_plumbing(
-            &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
-            Some(&raw_mode_events),
-        );
+        let bad_mode_events = sandbox.literal_tree(&raw_mode_events);
         let bad_mode_tip = publish_events_tree_on(
             &sandbox,
             "refs/beads/journal",
@@ -197,7 +176,7 @@ fn non_canonical_directory_mode_and_manifest_in_remote_tree_are_repaired_on_sync
             &bad_mode_events,
         );
         a.bead(["sync"]);
-        let fixed_mode_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+        let fixed_mode_tip = sandbox.journal_tip();
         assert_ne!(
             fixed_mode_tip, bad_mode_tip,
             "{label}: sync must repair non-canonical directory mode"
@@ -212,20 +191,17 @@ fn non_canonical_directory_mode_and_manifest_in_remote_tree_are_repaired_on_sync
     // A differently serialized manifest (missing trailing newline) alongside a legacy folder must be repaired.
     let events_rows =
         format!("040000 tree {good_machine}\t{own}\n040000 tree {legacy_folder}\tlegacy-box\n");
-    let events_tree = sandbox.origin_plumbing(&["mktree"], Some(events_rows.as_bytes()));
+    let events_tree = sandbox.origin_tree(&events_rows);
     let manifest_text = sandbox.origin_plumbing(
         &["cat-file", "blob", "refs/beads/journal:manifest.json"],
         None,
     );
-    let uncanonical_manifest = sandbox.origin_plumbing(
-        &["hash-object", "-w", "--stdin"],
-        Some(manifest_text.trim_end().as_bytes()),
-    );
+    let uncanonical_manifest = sandbox.origin_blob(manifest_text.trim_end().as_bytes());
     let top_rows = format!(
         "040000 tree {events_tree}\tevents\n100644 blob {uncanonical_manifest}\tmanifest.json\n"
     );
-    let top_tree = sandbox.origin_plumbing(&["mktree"], Some(top_rows.as_bytes()));
-    let current_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let top_tree = sandbox.origin_tree(&top_rows);
+    let current_tip = sandbox.journal_tip();
     let bad_manifest_tip = sandbox.origin_plumbing(
         &[
             "commit-tree",
@@ -242,7 +218,7 @@ fn non_canonical_directory_mode_and_manifest_in_remote_tree_are_repaired_on_sync
         None,
     );
     a.bead(["sync"]);
-    let fixed_manifest_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let fixed_manifest_tip = sandbox.journal_tip();
     assert_ne!(
         fixed_manifest_tip, bad_manifest_tip,
         "sync must repair non-canonical manifest bytes"
@@ -260,7 +236,7 @@ fn directory_occupying_segment_path_is_repaired_on_sync() {
     let (legacy_seg, legacy_att) =
         planted_blobs_for(&sandbox, "legacy-box", "ex-legacy", "legacy-only");
     let legacy_folder = planted_machine_tree(&sandbox, &legacy_seg, &legacy_att);
-    let empty_tree = sandbox.origin_plumbing(&["mktree"], Some(b""));
+    let empty_tree = sandbox.origin_tree("");
     let first_blob = sandbox.origin_plumbing(
         &[
             "rev-parse",
@@ -268,25 +244,13 @@ fn directory_occupying_segment_path_is_repaired_on_sync() {
         ],
         None,
     );
-    let dir_segment_machine = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(
-            format!(
-                "100644 blob {first_blob}\t000001.jsonl\n040000 tree {empty_tree}\t000002.jsonl\n"
-            )
-            .as_bytes(),
-        ),
-    );
-    let dir_segment_events = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(
-            format!(
-                "040000 tree {dir_segment_machine}\t{own}\n040000 tree {legacy_folder}\tlegacy-box\n"
-            )
-            .as_bytes(),
-        ),
-    );
-    let current_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let dir_segment_machine = sandbox.origin_tree(&format!(
+        "100644 blob {first_blob}\t000001.jsonl\n040000 tree {empty_tree}\t000002.jsonl\n"
+    ));
+    let dir_segment_events = sandbox.origin_tree(&format!(
+        "040000 tree {dir_segment_machine}\t{own}\n040000 tree {legacy_folder}\tlegacy-box\n"
+    ));
+    let current_tip = sandbox.journal_tip();
     let dir_segment_tip = publish_events_tree_on(
         &sandbox,
         "refs/beads/journal",
@@ -294,7 +258,7 @@ fn directory_occupying_segment_path_is_repaired_on_sync() {
         &dir_segment_events,
     );
     a.bead(["sync"]);
-    let fixed_dir_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let fixed_dir_tip = sandbox.journal_tip();
     assert_ne!(
         fixed_dir_tip, dir_segment_tip,
         "sync must repair a directory occupying a segment path"
@@ -329,26 +293,15 @@ fn blob_occupying_reserved_journal_directory_is_repaired_on_sync() {
         ],
         None,
     );
-    let stray_blob =
-        sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(b"not a dir\n"));
-    let blob_claims_machine = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(
-            format!("100644 blob {first_blob}\t000001.jsonl\n100644 blob {stray_blob}\tclaims\n")
-                .as_bytes(),
-        ),
-    );
-    let blob_dir_events = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(
-            format!(
-                "040000 tree {blob_claims_machine}\t{own}\n100644 blob {stray_blob}\t0000bb02\n\
+    let stray_blob = sandbox.origin_blob(b"not a dir\n");
+    let blob_claims_machine = sandbox.origin_tree(&format!(
+        "100644 blob {first_blob}\t000001.jsonl\n100644 blob {stray_blob}\tclaims\n"
+    ));
+    let blob_dir_events = sandbox.origin_tree(&format!(
+        "040000 tree {blob_claims_machine}\t{own}\n100644 blob {stray_blob}\t0000bb02\n\
                  040000 tree {legacy_folder}\tlegacy-box\n"
-            )
-            .as_bytes(),
-        ),
-    );
-    let current_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    ));
+    let current_tip = sandbox.journal_tip();
     let blob_dir_tip = publish_events_tree_on(
         &sandbox,
         "refs/beads/journal",
@@ -356,7 +309,7 @@ fn blob_occupying_reserved_journal_directory_is_repaired_on_sync() {
         &blob_dir_events,
     );
     a.bead(["sync"]);
-    let fixed_blob_dir_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let fixed_blob_dir_tip = sandbox.journal_tip();
     assert_ne!(
         fixed_blob_dir_tip, blob_dir_tip,
         "sync must repair blobs occupying reserved journal directories"
@@ -380,7 +333,7 @@ fn blob_occupying_reserved_journal_directory_is_repaired_on_sync() {
 fn non_peelable_tag_as_journal_blob_reports_remote_damaged_in_both_readers() {
     let sandbox = crate::sandbox();
     let existing = set_up(&sandbox);
-    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip = sandbox.journal_tip();
     let tag_body = format!(
         "object {tip}\ntype commit\ntag commit-tag\ntagger bead <bead@localhost> 0 +0000\n\nnot a blob\n"
     );
@@ -388,14 +341,8 @@ fn non_peelable_tag_as_journal_blob_reports_remote_damaged_in_both_readers() {
         &["hash-object", "-t", "tag", "--literally", "-w", "--stdin"],
         Some(tag_body.as_bytes()),
     );
-    let machine_tree = sandbox.origin_plumbing(
-        &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
-        Some(&raw_tree_entry("100644", b"000001.jsonl", &tag)),
-    );
-    let tag_events = sandbox.origin_plumbing(
-        &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
-        Some(&raw_tree_entry("40000", b"0000ab03", &machine_tree)),
-    );
+    let machine_tree = sandbox.literal_tree(&raw_tree_entry("100644", b"000001.jsonl", &tag));
+    let tag_events = sandbox.literal_tree(&raw_tree_entry("40000", b"0000ab03", &machine_tree));
     let tag_commit = publish_events_tree_on(&sandbox, "refs/beads/journal", &tip, &tag_events);
     let tag_root = sandbox.origin_plumbing(&["rev-parse", &format!("{tag_commit}^{{tree}}")], None);
     seed_sync_repo_objects(
@@ -416,7 +363,7 @@ fn non_peelable_tag_as_journal_blob_reports_remote_damaged_in_both_readers() {
 fn oversized_commit_and_tag_tips_fail_as_git_error_in_both_readers() {
     let sandbox = crate::sandbox();
     let existing = set_up(&sandbox);
-    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip = sandbox.journal_tip();
     let root_tree = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}^{{tree}}")], None);
     let payload = "x".repeat(4 * 1024 * 1024 + 1024);
 

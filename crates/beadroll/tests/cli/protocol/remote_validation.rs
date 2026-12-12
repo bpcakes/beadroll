@@ -12,11 +12,11 @@ use beadroll_test_support::{Json, Machine, Sandbox, code, json, json_line};
 use fixture::set_up;
 
 fn publish_manifest(sandbox: &Sandbox, manifest: &[u8]) -> String {
-    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip = sandbox.journal_tip();
     let events = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:events")], None);
-    let blob = sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(manifest));
+    let blob = sandbox.origin_blob(manifest);
     let entries = format!("040000 tree {events}\tevents\n100644 blob {blob}\tmanifest.json\n");
-    let tree = sandbox.origin_plumbing(&["mktree"], Some(entries.as_bytes()));
+    let tree = sandbox.origin_tree(&entries);
     let message = "a manifest no bead wrote";
     let commit = sandbox.origin_plumbing(&["commit-tree", &tree, "-p", &tip, "-m", message], None);
     sandbox.origin_plumbing(&["update-ref", "refs/beads/journal", &commit, &tip], None);
@@ -49,7 +49,7 @@ fn a_manifest_that_only_equals_format_1_is_refused() {
         let tip = publish_manifest(&sandbox, manifest.as_bytes());
         let synced = a.run(["sync", "--json"]);
         assert_eq!(code(&synced), expected, "format={spelling}");
-        let now = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+        let now = sandbox.journal_tip();
         assert_eq!(now, tip, "format={spelling}");
     }
 }
@@ -58,7 +58,7 @@ fn a_manifest_that_only_equals_format_1_is_refused() {
 fn only_segments_numbered_in_ascii_digits_are_merged() {
     let sandbox = crate::sandbox();
     set_up(&sandbox);
-    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip = sandbox.journal_tip();
     let planted = json!({
         "v": 1,
         "id": "019a5555-5555-7000-8000-000000000001",
@@ -70,16 +70,16 @@ fn only_segments_numbered_in_ascii_digits_are_merged() {
         "data": {"key": "ex-planted", "fields": {"title": "planted"}},
     });
     let line = json_line(&planted) + "\n";
-    let blob = sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(line.as_bytes()));
+    let blob = sandbox.origin_blob(line.as_bytes());
     let name = "٠".repeat(5) + "١.jsonl";
     let entry = format!("100644 blob {blob}\t{name}\n");
-    let folder = sandbox.origin_plumbing(&["mktree"], Some(entry.as_bytes()));
+    let folder = sandbox.origin_tree(&entry);
     let listing = sandbox.origin_plumbing(&["ls-tree", &format!("{tip}:events")], None);
     let entries = format!("{listing}\n040000 tree {folder}\tffffffff\n");
-    let events = sandbox.origin_plumbing(&["mktree"], Some(entries.as_bytes()));
+    let events = sandbox.origin_tree(&entries);
     let manifest = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:manifest.json")], None);
     let entries = format!("040000 tree {events}\tevents\n100644 blob {manifest}\tmanifest.json\n");
-    let tree = sandbox.origin_plumbing(&["mktree"], Some(entries.as_bytes()));
+    let tree = sandbox.origin_tree(&entries);
     let message = "a segment no bead wrote";
     let commit = sandbox.origin_plumbing(&["commit-tree", &tree, "-p", &tip, "-m", message], None);
     sandbox.origin_plumbing(&["update-ref", "refs/beads/journal", &commit, &tip], None);

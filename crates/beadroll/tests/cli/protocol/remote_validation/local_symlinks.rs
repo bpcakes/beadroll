@@ -40,13 +40,13 @@ fn symlinked_claims_directories_are_rejected_before_push_and_during_merge() {
         std::fs::create_dir_all(&b_machine).unwrap();
         symlink(&link_target, b_machine.join("claims")).unwrap();
 
-        let tip_before = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+        let tip_before = sandbox.journal_tip();
         let failed = b.run(["claim", &key, "--json"]);
         assert_eq!(code(&failed), "IO", "{}", failed.stderr);
         let message = error_message(&failed);
         assert!(message.contains("not symbolic links"), "{message}");
         assert_eq!(
-            sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+            sandbox.journal_tip(),
             tip_before,
             "claim must fail before pushing to the remote"
         );
@@ -179,7 +179,7 @@ fn symlinked_claim_file_in_real_claims_dir_is_rejected_before_hash_or_publish() 
         .as_str()
         .expect("an issue key")
         .to_owned();
-    let tip_before = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip_before = sandbox.journal_tip();
 
     let outside = sandbox.root().join("external-claim.json");
     std::fs::write(&outside, b"external secret bytes\n").unwrap();
@@ -201,7 +201,7 @@ fn symlinked_claim_file_in_real_claims_dir_is_rejected_before_hash_or_publish() 
             "{args:?}: {message}"
         );
         assert_eq!(
-            sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+            sandbox.journal_tip(),
             tip_before,
             "{args:?} must not publish external bytes through a symlinked claim file"
         );
@@ -235,7 +235,7 @@ fn symlinked_claim_file_in_real_claims_dir_is_rejected_before_hash_or_publish() 
 fn symlinked_canonical_segment_is_rejected_before_tail_repair_or_publish() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
-    let tip_before = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip_before = sandbox.journal_tip();
     let outside = sandbox.root().join("external.json");
     std::fs::write(&outside, br#"{"external":"secret"}"#).unwrap();
 
@@ -273,10 +273,7 @@ fn symlinked_canonical_segment_is_rejected_before_tail_repair_or_publish() {
         .filter(|entry| entry.file_name().to_string_lossy().contains(".torn-"))
         .collect();
     assert!(torn_files.is_empty(), "{torn_files:?}");
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        tip_before
-    );
+    assert_eq!(sandbox.journal_tip(), tip_before);
 }
 
 #[test]

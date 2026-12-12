@@ -21,7 +21,7 @@ fn plant_dependent_legacy_history(
     dep_id: &str,
     mode: DependentMode,
 ) -> String {
-    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip = sandbox.journal_tip();
     let dependent = json!({
         "v": 1,
         "id": CANONICAL_DEPENDENT_ID,
@@ -33,18 +33,14 @@ fn plant_dependent_legacy_history(
         "data": {"text": "depends on legacy predecessor"},
     });
     let dependent_line = json_line(&dependent) + "\n";
-    let dependent_blob = sandbox.origin_plumbing(
-        &["hash-object", "-w", "--stdin"],
-        Some(dependent_line.as_bytes()),
-    );
+    let dependent_blob = sandbox.origin_blob(dependent_line.as_bytes());
     let blob_mode = match mode {
         DependentMode::Regular => "100644",
         DependentMode::Executable => "100755",
     };
-    let dependent_folder = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(format!("{blob_mode} blob {dependent_blob}\t000001.jsonl\n").as_bytes()),
-    );
+    let dependent_folder = sandbox.origin_tree(&format!(
+        "{blob_mode} blob {dependent_blob}\t000001.jsonl\n"
+    ));
     let existing_events = sandbox.origin_plumbing(&["ls-tree", &format!("{tip}:events")], None);
     let mut rows = Vec::new();
     for line in existing_events.lines() {
@@ -56,7 +52,7 @@ fn plant_dependent_legacy_history(
     rows.push(format!("040000 tree {dependent_folder}\t0000cc03"));
     rows.push(format!("040000 tree {legacy_tree}\t{legacy_folder}"));
     let events_body = rows.join("\n") + "\n";
-    let events_tree = sandbox.origin_plumbing(&["mktree"], Some(events_body.as_bytes()));
+    let events_tree = sandbox.origin_tree(&events_body);
     publish_events_tree_on(sandbox, "refs/beads/journal", &tip, &events_tree)
 }
 
@@ -83,10 +79,7 @@ fn publishing_edit_and_claim_refuse_to_drop_required_legacy_segment() {
     let synced = b.bead(["sync"]).unwrap();
     assert_eq!(synced["waiting_events"].as_i64(), Some(1), "{synced:?}");
     assert!(!b.store().join("events").join("legacy-box").exists());
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        planted_tip
-    );
+    assert_eq!(sandbox.journal_tip(), planted_tip);
 
     let claimed = b.run(["claim", &existing_key, "--json"]);
     assert_eq!(code(&claimed), "REMOTE_DAMAGED", "{}", claimed.stderr);
@@ -96,10 +89,7 @@ fn publishing_edit_and_claim_refuse_to_drop_required_legacy_segment() {
         "{claim_msg}"
     );
     assert!(claim_msg.contains(LEGACY_EVENT_ID), "{claim_msg}");
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        planted_tip
-    );
+    assert_eq!(sandbox.journal_tip(), planted_tip);
     let pending_left = std::fs::read_dir(b.store().join("pending"))
         .map(|entries| entries.count())
         .unwrap_or(0);
@@ -112,10 +102,7 @@ fn publishing_edit_and_claim_refuse_to_drop_required_legacy_segment() {
         created_json["unpublished"].as_i64().is_some_and(|n| n > 0),
         "{created_json:?}"
     );
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        planted_tip
-    );
+    assert_eq!(sandbox.journal_tip(), planted_tip);
     let sync_failed = a.run(["sync", "--json"]);
     assert_eq!(
         code(&sync_failed),
@@ -129,10 +116,7 @@ fn publishing_edit_and_claim_refuse_to_drop_required_legacy_segment() {
         "{sync_msg}"
     );
     assert!(sync_msg.contains(LEGACY_EVENT_ID), "{sync_msg}");
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        planted_tip
-    );
+    assert_eq!(sandbox.journal_tip(), planted_tip);
 }
 
 #[test]
@@ -183,10 +167,7 @@ fn fencing_and_tree_repair_refuse_to_drop_required_legacy_segment() {
     .unwrap();
     let fenced = c.run(["sync", "--json"]);
     assert_eq!(code(&fenced), "REMOTE_DAMAGED", "{}", fenced.stderr);
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        planted_tip
-    );
+    assert_eq!(sandbox.journal_tip(), planted_tip);
 
     let non_canonical_tip = plant_dependent_legacy_history(
         &sandbox,
@@ -222,10 +203,7 @@ fn fencing_and_tree_repair_refuse_to_drop_required_legacy_segment() {
     let d = Machine::new(&sandbox, "repair-d");
     let repaired = d.run(["sync", "--json"]);
     assert_eq!(code(&repaired), "REMOTE_DAMAGED", "{}", repaired.stderr);
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        non_canonical_tip
-    );
+    assert_eq!(sandbox.journal_tip(), non_canonical_tip);
 }
 
 #[test]
@@ -246,10 +224,7 @@ fn publishing_refuses_to_drop_legacy_attempt_required_by_canonical_deps() {
     let b = Machine::new(&sandbox, "attempt-dep-b");
     let synced = b.bead(["sync"]).unwrap();
     assert_eq!(synced["waiting_events"].as_i64(), Some(1), "{synced:?}");
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        planted_tip
-    );
+    assert_eq!(sandbox.journal_tip(), planted_tip);
 
     let created = a.run(["create", "after-legacy-attempt-dep", "--json"]);
     assert_eq!(created.returncode(), 0, "{}", created.stderr);
@@ -268,10 +243,7 @@ fn publishing_refuses_to_drop_legacy_attempt_required_by_canonical_deps() {
         "{message}"
     );
     assert!(message.contains(PLANTED_ATTEMPT_ID), "{message}");
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        planted_tip
-    );
+    assert_eq!(sandbox.journal_tip(), planted_tip);
 }
 
 #[test]
@@ -284,10 +256,7 @@ fn publishing_refuses_to_drop_readable_legacy_predecessors_regardless_of_entry_m
         let mut entries = raw_tree_entry(mode, b"000001.jsonl", &legacy_segment);
         // Keep the blob reachable even when Git treats the journal entry as a submodule.
         entries.extend(raw_tree_entry("100644", b"payload", &legacy_segment));
-        let legacy_tree = sandbox.origin_plumbing(
-            &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
-            Some(&entries),
-        );
+        let legacy_tree = sandbox.literal_tree(&entries);
         let planted_tip = plant_dependent_legacy_history(
             &sandbox,
             "legacy-box",
@@ -306,10 +275,7 @@ fn publishing_refuses_to_drop_readable_legacy_predecessors_regardless_of_entry_m
             "{message}"
         );
         assert!(message.contains(LEGACY_EVENT_ID), "{message}");
-        assert_eq!(
-            sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-            planted_tip
-        );
+        assert_eq!(sandbox.journal_tip(), planted_tip);
     }
 }
 
@@ -317,7 +283,7 @@ fn publishing_refuses_to_drop_readable_legacy_predecessors_regardless_of_entry_m
 fn publishing_refuses_to_drop_legacy_predecessor_of_unrecognized_canonical_attempt() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
-    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip = sandbox.journal_tip();
     let (legacy_segment, legacy_attempt) =
         planted_blobs_for(&sandbox, "legacy-box", "ex-legacy", "legacy-only");
     let legacy_tree = planted_machine_tree(&sandbox, &legacy_segment, &legacy_attempt);
@@ -333,24 +299,16 @@ fn publishing_refuses_to_drop_legacy_predecessor_of_unrecognized_canonical_attem
         "issue": LEGACY_EVENT_ID,
         "data": {"ttl_seconds": 60},
     });
-    let future_blob = sandbox.origin_plumbing(
-        &["hash-object", "-w", "--stdin"],
-        Some((json_line(&future_attempt) + "\n").as_bytes()),
-    );
-    let claims_tree = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(format!("100644 blob {future_blob}\t{future_attempt_id}.json\n").as_bytes()),
-    );
-    let canonical_tree = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(format!("040000 tree {claims_tree}\tclaims\n").as_bytes()),
-    );
+    let future_blob = sandbox.origin_blob((json_line(&future_attempt) + "\n").as_bytes());
+    let claims_tree = sandbox.origin_tree(&format!(
+        "100644 blob {future_blob}\t{future_attempt_id}.json\n"
+    ));
+    let canonical_tree = sandbox.origin_tree(&format!("040000 tree {claims_tree}\tclaims\n"));
     let existing_events = sandbox.origin_plumbing(&["ls-tree", &format!("{tip}:events")], None);
     let mut rows: Vec<String> = existing_events.lines().map(str::to_owned).collect();
     rows.push(format!("040000 tree {canonical_tree}\t0000cc03"));
     rows.push(format!("040000 tree {legacy_tree}\tlegacy-box"));
-    let events_tree =
-        sandbox.origin_plumbing(&["mktree"], Some((rows.join("\n") + "\n").as_bytes()));
+    let events_tree = sandbox.origin_tree(&(rows.join("\n") + "\n"));
     let planted_tip = publish_events_tree_on(&sandbox, "refs/beads/journal", &tip, &events_tree);
 
     let created = a.run(["create", "after-future-attempt-dep", "--json"]);
@@ -363,10 +321,7 @@ fn publishing_refuses_to_drop_legacy_predecessor_of_unrecognized_canonical_attem
         "{message}"
     );
     assert!(message.contains(LEGACY_EVENT_ID), "{message}");
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        planted_tip
-    );
+    assert_eq!(sandbox.journal_tip(), planted_tip);
 }
 
 #[test]
@@ -374,10 +329,8 @@ fn publishing_refuses_to_drop_noncanonical_filename_legacy_predecessors() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
     let (legacy_segment, _) = planted_blobs_for(&sandbox, "legacy-box", "ex-legacy", "legacy-only");
-    let unnumbered_tree = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(format!("100644 blob {legacy_segment}\textra.jsonl\n").as_bytes()),
-    );
+    let unnumbered_tree =
+        sandbox.origin_tree(&format!("100644 blob {legacy_segment}\textra.jsonl\n"));
     let planted_tip = plant_dependent_legacy_history(
         &sandbox,
         "legacy-box",
@@ -396,23 +349,16 @@ fn publishing_refuses_to_drop_noncanonical_filename_legacy_predecessors() {
         "{message}"
     );
     assert!(message.contains(LEGACY_EVENT_ID), "{message}");
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        planted_tip
-    );
+    assert_eq!(sandbox.journal_tip(), planted_tip);
 
     // A noncanonical claim filename inside a canonical replica folder is also protected when
     // canonical history depends on an event it defines.
     let (_, canonical_replica_attempt) =
         planted_blobs_for(&sandbox, "0000dd04", "ex-canonical", "canonical-named");
-    let claims_tree = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(format!("100644 blob {canonical_replica_attempt}\tLEGACY.json\n").as_bytes()),
-    );
-    let replica_tree = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(format!("040000 tree {claims_tree}\tclaims\n").as_bytes()),
-    );
+    let claims_tree = sandbox.origin_tree(&format!(
+        "100644 blob {canonical_replica_attempt}\tLEGACY.json\n"
+    ));
+    let replica_tree = sandbox.origin_tree(&format!("040000 tree {claims_tree}\tclaims\n"));
     let second_tip = plant_dependent_legacy_history(
         &sandbox,
         "0000dd04",
@@ -428,10 +374,7 @@ fn publishing_refuses_to_drop_noncanonical_filename_legacy_predecessors() {
         "{message}"
     );
     assert!(message.contains(PLANTED_ATTEMPT_ID), "{message}");
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        second_tip
-    );
+    assert_eq!(sandbox.journal_tip(), second_tip);
 }
 
 #[test]
@@ -450,18 +393,12 @@ fn exceeding_the_legacy_scan_limit_leaves_no_pending_claim_or_receipt() {
         .set_len(beadroll_git::MAX_TREE_RAW_BYTES as u64 + 1)
         .unwrap();
     let blob = sandbox.origin_plumbing(&["hash-object", "-w", file.to_str().unwrap()], None);
-    let tree = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(format!("100644 blob {blob}\t000001.jsonl\n").as_bytes()),
-    );
+    let tree = sandbox.origin_tree(&format!("100644 blob {blob}\t000001.jsonl\n"));
     let tip = plant_named_machine_folder(&sandbox, b"legacy-box", &tree);
     let claim = a.run(["claim", &key, "--json"]);
     assert_eq!(code(&claim), "GIT_ERROR", "{}", claim.stderr);
     assert!(error_message(&claim).contains("exceeds the legacy scan limit"));
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        tip
-    );
+    assert_eq!(sandbox.journal_tip(), tip);
     assert!(
         std::fs::read_dir(a.store().join("pending"))
             .unwrap()

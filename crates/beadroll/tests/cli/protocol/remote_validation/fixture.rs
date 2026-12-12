@@ -64,8 +64,8 @@ pub(super) fn planted_blobs_for(
 ) -> (String, String) {
     let (segment, attempt) = planted_lines_for(replica, key, title);
     (
-        sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(segment.as_bytes())),
-        sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(attempt.as_bytes())),
+        sandbox.origin_blob(segment.as_bytes()),
+        sandbox.origin_blob(attempt.as_bytes()),
     )
 }
 
@@ -75,10 +75,10 @@ pub(super) fn planted_machine_tree(
     attempt_blob: &str,
 ) -> String {
     let claim_entry = format!("100644 blob {attempt_blob}\t{PLANTED_ATTEMPT_ID}.json\n");
-    let claims = sandbox.origin_plumbing(&["mktree"], Some(claim_entry.as_bytes()));
+    let claims = sandbox.origin_tree(&claim_entry);
     let machine_entries =
         format!("100644 blob {segment_blob}\t000001.jsonl\n040000 tree {claims}\tclaims\n");
-    sandbox.origin_plumbing(&["mktree"], Some(machine_entries.as_bytes()))
+    sandbox.origin_tree(&machine_entries)
 }
 
 pub(super) fn publish_root_tree_on(
@@ -104,7 +104,7 @@ pub(super) fn publish_events_tree_on(
     let manifest = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:manifest.json")], None);
     let root_entries =
         format!("040000 tree {events}\tevents\n100644 blob {manifest}\tmanifest.json\n");
-    let tree = sandbox.origin_plumbing(&["mktree"], Some(root_entries.as_bytes()));
+    let tree = sandbox.origin_tree(&root_entries);
     publish_root_tree_on(sandbox, ref_name, tip, &tree)
 }
 
@@ -153,25 +153,19 @@ pub(super) fn plant_raw_tree_entry_on(
     match placement {
         TreePlacement::UnderEvents => {
             append_ls_tree_entries(sandbox, &format!("{base_tip}:events"), &mut raw);
-            let events = sandbox.origin_plumbing(
-                &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
-                Some(&raw),
-            );
+            let events = sandbox.literal_tree(&raw);
             publish_events_tree_on(sandbox, ref_name, &tip, &events)
         }
         TreePlacement::AtRoot => {
             append_ls_tree_entries(sandbox, &format!("{base_tip}^{{tree}}"), &mut raw);
-            let root = sandbox.origin_plumbing(
-                &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
-                Some(&raw),
-            );
+            let root = sandbox.literal_tree(&raw);
             publish_root_tree_on(sandbox, ref_name, &tip, &root)
         }
     }
 }
 
 pub(super) fn plant_named_machine_folder(sandbox: &Sandbox, name: &[u8], folder: &str) -> String {
-    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip = sandbox.journal_tip();
     let existing = sandbox.origin_plumbing(&["ls-tree", &format!("{tip}:events")], None);
     let mut listing = Vec::new();
     for line in existing.lines() {
