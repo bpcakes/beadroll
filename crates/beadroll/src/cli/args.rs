@@ -7,6 +7,18 @@ use super::parse::Namespace;
 use crate::commands;
 
 pub(super) fn list_args(ns: &Namespace) -> commands::ListArgs {
+    let claim = if ns.flag("mine") {
+        commands::ClaimScope::Mine
+    } else if ns.flag("unclaimed") {
+        commands::ClaimScope::Unclaimed
+    } else {
+        commands::ClaimScope::Any
+    };
+    let conflicted = if ns.flag("conflicted") {
+        commands::ConflictedMode::Only
+    } else {
+        commands::ConflictedMode::Any
+    };
     commands::ListArgs {
         status: ns.texts("status").to_vec(),
         all: ns.flag("all"),
@@ -14,7 +26,159 @@ pub(super) fn list_args(ns: &Namespace) -> commands::ListArgs {
         title_contains: owned(ns, "title_contains"),
         id: ns.texts("id").to_vec(),
         parent: owned(ns, "parent"),
+        subtree: owned(ns, "subtree"),
+        claim,
+        conflicted,
+        offset: ns.int("offset").cloned().unwrap_or_else(|| Int::from(0)),
         filters: filters(ns),
+        lookup: lookup(ns),
+    }
+}
+
+pub(super) fn show_args(ns: &Namespace) -> commands::ShowArgs {
+    let comments = if ns.flag("no_comments") {
+        commands::CommentsView::None
+    } else {
+        commands::CommentsView::All
+    };
+    commands::ShowArgs {
+        ids: ns.texts("ids").to_vec(),
+        lookup: lookup(ns),
+        last_comments: ns.int("last_comments").cloned(),
+        comments,
+        fields: ns.texts("fields").to_vec(),
+    }
+}
+
+pub(super) fn blocked_args(ns: &Namespace) -> commands::BlockedArgs {
+    let view = if ns.flag("bottlenecks") {
+        commands::BlockedView::Bottlenecks
+    } else {
+        commands::BlockedView::Issues
+    };
+    commands::BlockedArgs {
+        root: owned(ns, "root"),
+        view,
+        lookup: lookup(ns),
+    }
+}
+
+pub(super) fn search_args(ns: &Namespace) -> commands::SearchArgs {
+    let scope = if ns.flag("all") {
+        commands::SearchScope::All
+    } else {
+        commands::SearchScope::Open
+    };
+    let snippets = if ns.flag("snippets") {
+        commands::SnippetMode::Show
+    } else {
+        commands::SnippetMode::Hide
+    };
+    commands::SearchArgs {
+        query: owned(ns, "query").unwrap_or_default(),
+        scope,
+        status: ns.texts("status").to_vec(),
+        filters: filters(ns),
+        epic: owned(ns, "epic"),
+        parent: owned(ns, "parent"),
+        snippets,
+        lookup: lookup(ns),
+    }
+}
+
+pub(super) fn log_args(ns: &Namespace) -> commands::LogArgs {
+    let detail = if ns.flag("verbose") {
+        commands::LogDetail::Verbose
+    } else {
+        commands::LogDetail::Compact
+    };
+    commands::LogArgs {
+        key: owned(ns, "key"),
+        limit: ns.int("limit").cloned(),
+        detail,
+        since: owned(ns, "since"),
+        actor: owned(ns, "by"),
+        op: ns.texts("op").to_vec(),
+        lookup: lookup(ns),
+    }
+}
+
+pub(super) fn claim_args(ns: &Namespace) -> commands::ClaimNextArgs {
+    let bundle = if ns.flag("context") {
+        commands::ContextBundle::WithContext
+    } else {
+        commands::ContextBundle::IssueOnly
+    };
+    commands::ClaimNextArgs {
+        ownership: ownership_args(ns),
+        parent: owned(ns, "parent"),
+        filters: filters(ns),
+        bundle,
+    }
+}
+
+pub(super) fn tree_args(ns: &Namespace) -> commands::TreeArgs {
+    let scope = if ns.flag("all") {
+        commands::TreeScope::All
+    } else {
+        commands::TreeScope::Open
+    };
+    commands::TreeArgs {
+        root: owned(ns, "root"),
+        scope,
+        depth: ns.int("depth").cloned(),
+        fields: ns.texts("fields").to_vec(),
+        lookup: lookup(ns),
+    }
+}
+
+pub(super) fn stats_args(ns: &Namespace) -> commands::StatsArgs {
+    commands::StatsArgs {
+        root: owned(ns, "root"),
+        lookup: lookup(ns),
+    }
+}
+
+pub(super) fn resolve_args(ns: &Namespace) -> commands::ResolveArgs {
+    commands::ResolveArgs {
+        id: owned(ns, "id").unwrap_or_default(),
+        field: owned(ns, "field"),
+        take: owned(ns, "take"),
+        value: owned(ns, "value"),
+        reason: owned(ns, "reason"),
+        force: ns.flag("force"),
+        network: network(ns),
+        remote: remote(ns),
+        lookup: lookup(ns),
+    }
+}
+
+pub(super) fn context_args(ns: &Namespace) -> commands::ContextArgs {
+    let git = if ns.flag("no_git") {
+        commands::GitContextMode::Skip
+    } else {
+        commands::GitContextMode::Include
+    };
+    commands::ContextArgs {
+        id: owned(ns, "id").unwrap_or_default(),
+        git,
+        fields: ns.texts("fields").to_vec(),
+        lookup: lookup(ns),
+    }
+}
+
+pub(super) fn diff_args(ns: &Namespace) -> commands::DiffArgs {
+    let sync = if ns.flag("sync") {
+        commands::SyncBefore::Sync
+    } else {
+        commands::SyncBefore::Local
+    };
+    commands::DiffArgs {
+        since: owned(ns, "since"),
+        epic: owned(ns, "epic"),
+        sync,
+        remote: remote(ns),
+        limit: ns.int("limit").cloned(),
         lookup: lookup(ns),
     }
 }
@@ -153,12 +317,21 @@ pub(super) fn content(ns: &Namespace) -> commands::ContentArgs {
 }
 
 pub(super) fn filters(ns: &Namespace) -> commands::FilterArgs {
+    let uncontested = if ns.flag("uncontested") {
+        commands::UncontestedMode::Uncontested
+    } else {
+        commands::UncontestedMode::All
+    };
     commands::FilterArgs {
         issue_type: ns.texts("type").to_vec(),
         label: ns.texts("label").to_vec(),
+        exclude_label: ns.texts("exclude_label").to_vec(),
         priority: owned(ns, "priority"),
+        max_priority: owned(ns, "max_priority"),
         assignee: owned(ns, "assignee"),
         limit: ns.int("limit").cloned().unwrap_or_else(|| Int::from(0)),
+        sort: owned(ns, "sort"),
+        uncontested,
         fields: ns.texts("fields").to_vec(),
     }
 }

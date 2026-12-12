@@ -1,15 +1,48 @@
 use std::collections::BTreeSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
 use beadroll_core::code::Code;
 use beadroll_core::json::{Object, Value};
+use beadroll_core::query::SortOrder;
 use beadroll_core::text::repr_str;
 use beadroll_core::view::{Brief, Detail};
 
 use super::{Failure, split_args, text};
 
 pub(crate) const BRIEF_FIELDS: &[&[&str]] = &[Brief::FIELD_NAMES];
-pub(crate) const DETAIL_FIELDS: &[&[&str]] = &[Detail::FIELD_NAMES];
+pub(crate) const READY_FIELDS: &[&[&str]] = &[Brief::FIELD_NAMES, &["leverage"]];
+pub(crate) const SEARCH_FIELDS: &[&[&str]] = &[Brief::FIELD_NAMES, &["matches"]];
+pub(crate) const DETAIL_FIELDS: &[&[&str]] =
+    &[Detail::FIELD_NAMES, &["claim_history", "reopen_reason"]];
+pub(crate) const TREE_FIELDS: &[&[&str]] = &[&[
+    "id",
+    "uid",
+    "title",
+    "status",
+    "priority",
+    "issue_type",
+    "depth",
+    "parent",
+    "blocked",
+    "blocked_by",
+    "claim_owner",
+    "provisional_owners",
+    "branch",
+    "children_done",
+    "children_total",
+    "cycle",
+    "shared",
+]];
+pub(crate) const CONTEXT_FIELDS: &[&[&str]] = &[&[
+    "issue",
+    "leverage",
+    "ancestors",
+    "predecessors",
+    "dependents",
+    "active_siblings",
+    "git",
+    "unpublished",
+]];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectTarget {
@@ -18,9 +51,30 @@ pub(crate) enum ProjectTarget {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ProjectionVariant {
+    pub(crate) when: &'static str,
+    pub(crate) target: ProjectTarget,
+    pub(crate) fields: &'static [&'static [&'static str]],
+}
+
+impl ProjectionVariant {
+    pub(crate) const fn root(
+        when: &'static str,
+        fields: &'static [&'static [&'static str]],
+    ) -> ProjectionVariant {
+        ProjectionVariant {
+            when,
+            target: ProjectTarget::Root,
+            fields,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProjectionSpec {
     pub(crate) target: ProjectTarget,
     pub(crate) fields: &'static [&'static [&'static str]],
+    pub(crate) variants: &'static [ProjectionVariant],
 }
 
 impl ProjectionSpec {
@@ -28,6 +82,7 @@ impl ProjectionSpec {
         ProjectionSpec {
             target: ProjectTarget::Root,
             fields,
+            variants: &[],
         }
     }
 
@@ -38,7 +93,16 @@ impl ProjectionSpec {
         ProjectionSpec {
             target: ProjectTarget::ArrayKey(key),
             fields,
+            variants: &[],
         }
+    }
+
+    pub(crate) const fn variants(
+        mut self,
+        variants: &'static [ProjectionVariant],
+    ) -> ProjectionSpec {
+        self.variants = variants;
+        self
     }
 }
 
@@ -132,6 +196,23 @@ fn project_object(value: Value, fields: &[String]) -> Value {
         }
     }
     Value::from(out)
+}
+
+pub(crate) fn parse_sort(raw: Option<&OsStr>) -> Result<SortOrder, Failure> {
+    let Some(raw) = raw else {
+        return Ok(SortOrder::Priority);
+    };
+    let name = text(raw)?;
+    SortOrder::named(&name).ok_or_else(|| {
+        Failure::new(
+            Code::Validation,
+            format!(
+                "unknown sort {}: --sort takes {}",
+                repr_str(&name),
+                SortOrder::NAMES.join(", ")
+            ),
+        )
+    })
 }
 
 #[cfg(test)]

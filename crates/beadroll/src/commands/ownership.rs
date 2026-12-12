@@ -10,7 +10,6 @@ use beadroll_core::json::Value;
 use beadroll_core::op::OpName;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::printed_text;
-use beadroll_core::view::Detail;
 use beadroll_store::view_outline;
 use beadroll_sync::{Mode, NetworkMode, coordinated_for_answer, coordinated_until_answered};
 
@@ -18,9 +17,12 @@ pub(crate) use self::helpers::{
     ClaimStep, blocked_notes, claim_note, command_signature, map_details, map_details_of,
     retire_on_delivery, still_held_or_retire, still_holds,
 };
+use super::bundle::{GitContext, build_context, context_uids};
+use super::next::{ClaimNextArgs, ContextBundle};
+use super::show::ShownItem;
 use super::{
-    AnswerPolicy, Context, DETAIL_FIELDS, Failure, Line, Lookup, Outcome, Payload, ProjectTarget,
-    Tone, coordinated_targets, coordinated_view, encodable, issue_line, need_tracker, parse_fields,
+    AnswerPolicy, Context, Failure, Line, Lookup, Outcome, Payload, ProjectTarget, Tone,
+    coordinated_targets, coordinated_view, encodable, issue_line, need_tracker, parse_fields,
 };
 
 pub(crate) struct OwnershipArgs {
@@ -32,41 +34,78 @@ pub(crate) struct OwnershipArgs {
     pub(crate) lookup: Lookup,
 }
 
-pub(crate) fn claim(
-    ctx: &Context<'_>,
-    args: &OwnershipArgs,
-    fields: &[OsString],
-) -> Result<Outcome, Failure> {
-    let projected = parse_fields(fields, DETAIL_FIELDS)?;
-    let targets = args.lookup.parse_all(&args.ids)?;
+pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, Failure> {
+    let projected = parse_fields(&args.filters.fields, args.bundle.fields())?;
+    let own = &args.ownership;
+    if args.bundle == ContextBundle::WithContext && own.ids.len() > 1 {
+        return Err(Failure::new(
+            Code::Usage,
+            "--context takes one issue ID at most",
+        ));
+    }
+    let targets = own.lookup.parse_all(&own.ids)?;
     let step = ClaimStep {
         actor: ctx.actor,
         targets: &targets,
         takeover: None,
     };
-    let signature = command_signature(ctx.actor, &args.asked, None);
+    let signature = command_signature(ctx.actor, &own.asked, None);
     let mut resolved = Vec::new();
+    let mut prior_commits = Vec::new();
     let mut done = coordinated_for_answer(
         ctx.ws,
         ctx.actor,
-        args.network,
-        args.remote.as_deref(),
+        own.network,
+        own.remote.as_deref(),
         &signature,
         |tx, mode| {
             let claimed = step.run_claiming(tx, mode)?;
             resolved = claimed.issues;
+            prior_commits = claimed.prior_commits;
             Ok::<_, Failure>(claimed.mode)
         },
     )?;
     let (events, policy) = (done.accepted_events(), AnswerPolicy::Claim);
-    let (after, st) = coordinated_view(ctx.ws, done.origin, &resolved, events, &targets, policy)?;
+    let (after, st) = coordinated_view(
+        ctx.ws,
+        done.origin,
+        &resolved,
+        events,
+        &targets,
+        policy,
+        |outline, uids| {
+            if args.bundle == ContextBundle::WithContext {
+                uids.first()
+                    .map(|&uid| context_uids(outline, uid))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        },
+    )?;
     if done.mode != Mode::Offline {
         still_held_or_retire(ctx, &st, &after, &mut done.accepted)?;
     }
     let note = claim_note(done.mode);
-    let mut lines = Vec::with_capacity(after.len());
+    if args.bundle == ContextBundle::WithContext
+        && let Some(first) = after.first()
+    {
+        let (value, lines) = render_claim_context(ctx, &st, first, &prior_commits, note)?;
+        let outcome = Outcome::new(value, lines)
+            .projected(projected, ProjectTarget::Root)
+            .answered_from(st);
+        return Ok(outcome.once_delivered(retire_on_delivery(done.accepted)));
+    }
+    let issues = (after.iter())
+        .map(|target| target.resolve(&st))
+        .collect::<Result<Vec<_>, Failure>>()?;
+    let details = st.details_of(issues.iter().copied());
+    let mut lines = Vec::with_capacity(issues.len());
     let mut blocked = Vec::new();
-    let result = map_details(&st, &after, |item| {
+    let mut result = Vec::with_capacity(issues.len());
+    for issue in issues {
+        let hydrated = issue.hydrated()?;
+        let item = details.of(hydrated);
         lines.push(
             format!(
                 "{} ({note})",
@@ -77,8 +116,8 @@ pub(crate) fn claim(
         if ctx.output == super::OutputMode::Human && item.blocked {
             blocked.push(item.id.clone());
         }
-        Value::from(item)
-    })?;
+        result.push(ShownItem::from_hydrated(item, hydrated).into_value());
+    }
     if !blocked.is_empty() {
         let notes = blocked_notes(&st, &blocked).into_iter();
         lines.extend(notes.map(|note| Line::toned(Tone::Warning, note)));
@@ -87,6 +126,30 @@ pub(crate) fn claim(
         .projected(projected, ProjectTarget::Root)
         .answered_from(st);
     Ok(outcome.once_delivered(retire_on_delivery(done.accepted)))
+}
+
+fn render_claim_context(
+    ctx: &Context<'_>,
+    st: &State,
+    target: &super::IssueRef,
+    prior_commits: &[(EventId, Option<String>)],
+    note: &str,
+) -> Result<(Value, Vec<Line>), Failure> {
+    let issue = target.resolve(st)?;
+    let git_context = match prior_commits.iter().find(|(uid, _)| *uid == issue.uid()) {
+        Some((_, commit)) => GitContext::Commit(commit.as_deref()),
+        None => GitContext::FromIssue,
+    };
+    let built = build_context(ctx, st, issue, git_context)?;
+    let mut lines: Vec<Line> = vec![
+        format!(
+            "{} ({note})",
+            issue_line("Claimed", issue.key(), issue.title())
+        )
+        .into(),
+    ];
+    lines.extend(built.lines);
+    Ok((built.value, lines))
 }
 
 pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, Failure> {
@@ -137,6 +200,7 @@ pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcom
         accepted_events,
         &targets,
         policy,
+        |_, _| Vec::new(),
     )?;
     still_held_or_retire(ctx, &st, &after, &mut done.accepted)?;
     let issues = (after.iter())
@@ -148,13 +212,13 @@ pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcom
 }
 
 struct TakenOverItem {
-    detail: Detail,
+    shown: ShownItem,
     unchanged: Option<&'static str>,
 }
 
 impl From<TakenOverItem> for Value {
     fn from(item: TakenOverItem) -> Value {
-        item.detail
+        item.shown
             .into_fields()
             .with_some("unchanged", item.unchanged)
             .into_value()
@@ -169,14 +233,16 @@ fn taken_over(
 ) -> Result<(Vec<Value>, Vec<Line>), Failure> {
     let mut lines: Vec<Line> = Vec::with_capacity(issues.len());
     let mut notes = Vec::new();
-    let result = map_details_of(st, issues, |detail| {
-        let generation = detail
+    let result = map_details_of(st, issues, |shown| {
+        let generation = shown
+            .detail
             .claim
             .as_ref()
             .map(|claim| claim.generation.to_string())
             .unwrap_or_default();
-        let id = detail.id.as_str();
-        let taken = detail
+        let id = shown.detail.id.as_str();
+        let taken = shown
+            .detail
             .claim
             .as_ref()
             .is_some_and(|held| written.contains(&held.id));
@@ -190,7 +256,7 @@ fn taken_over(
             lines.push(format!("Already yours: {id} (generation {generation})").into());
             Some("already yours")
         };
-        Value::from(TakenOverItem { detail, unchanged })
+        Value::from(TakenOverItem { shown, unchanged })
     })?;
     lines.extend(
         notes

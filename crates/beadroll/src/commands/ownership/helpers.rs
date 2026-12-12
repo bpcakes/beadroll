@@ -7,10 +7,11 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Format, Value, write};
 use beadroll_core::op::OpName;
 use beadroll_core::state::{Claim, Issue, State};
-use beadroll_core::view::Detail;
 use beadroll_store::{Actor, Holder, Label, ensure_replica_id};
 use beadroll_sync::{Accepted, Mode, Tx};
 
+use super::super::bundle::issue_commit;
+use super::super::show::ShownItem;
 use super::super::{
     Context, Delivered, Failure, IssueRef, Payload, Retryability, encodable, foreign_claim_details,
     need_tracker,
@@ -45,6 +46,7 @@ pub(crate) struct Claimed {
     pub(crate) mode: Mode,
     pub(crate) claims: Vec<EventId>,
     pub(crate) issues: Vec<EventId>,
+    pub(crate) prior_commits: Vec<(EventId, Option<String>)>,
 }
 
 impl ClaimStep<'_> {
@@ -59,6 +61,7 @@ impl ClaimStep<'_> {
         need_tracker(st)?;
         let mut issues = Vec::with_capacity(self.targets.len());
         let mut claims = Vec::new();
+        let mut prior_commits = Vec::new();
         let mut seen = HashSet::new();
         for target in self.targets {
             let issue = target.resolve(st)?;
@@ -74,7 +77,7 @@ impl ClaimStep<'_> {
                 ));
             }
             if st.disputed(issue, Field::Status) {
-                return Err(status_conflict_failure(issue));
+                return Err(status_conflict_failure(st, issue));
             }
             if held.is_some_and(|held| me.is(&held.owner)) {
                 continue;
@@ -102,6 +105,7 @@ impl ClaimStep<'_> {
                 }
                 data.set_text("reason", reason);
             }
+            let prior_commit = issue_commit(issue);
             let claim = tx.emit(
                 OpName::Claim,
                 Some(&issue.uid().to_string()),
@@ -110,20 +114,28 @@ impl ClaimStep<'_> {
             )?;
             encodable(data.valid)?;
             claims.push(claim);
+            prior_commits.push((issue.uid(), prior_commit));
         }
         Ok(Claimed {
             mode,
             claims,
             issues,
+            prior_commits,
         })
     }
 }
 
-fn status_conflict_failure(issue: &Issue) -> Failure {
+fn status_conflict_failure(st: &State, issue: &Issue) -> Failure {
+    let alternatives: Vec<Value> = st
+        .status_conflicts(issue)
+        .into_iter()
+        .map(Value::from)
+        .collect();
     let details = Fields::new()
         .with("issue", issue.key())
         .with("uid", issue.uid().to_string())
         .with("field", "status")
+        .with_non_empty("alternatives", alternatives)
         .into_value();
     Failure::new(
         Code::StatusConflict,
@@ -135,8 +147,8 @@ fn status_conflict_failure(issue: &Issue) -> Failure {
     .with_details(details)
     .with_retryable(Retryability::NotRetryable)
     .with_hint(
-        "inspect the issue named in `details` with `bead show` and settle its status before \
-         claiming",
+        "inspect the issue named in `details` with `bead show` and settle it with `bead resolve` \
+         before claiming",
     )
 }
 
@@ -242,7 +254,7 @@ fn holds(me: &Label, issue: &Issue) -> Result<(), Failure> {
 pub(crate) fn map_details<T>(
     st: &State,
     targets: &[IssueRef],
-    mut map: impl FnMut(Detail) -> T,
+    mut map: impl FnMut(ShownItem) -> T,
 ) -> Result<Vec<T>, Failure> {
     let issues = (targets.iter())
         .map(|target| target.resolve(st))
@@ -253,12 +265,16 @@ pub(crate) fn map_details<T>(
 pub(crate) fn map_details_of<T>(
     st: &State,
     issues: &[&Issue],
-    mut map: impl FnMut(Detail) -> T,
+    mut map: impl FnMut(ShownItem) -> T,
 ) -> Result<Vec<T>, Failure> {
     let details = st.details_of(issues.iter().copied());
     let mut out = Vec::with_capacity(issues.len());
     for issue in issues {
-        out.push(map(details.of(issue.hydrated()?)));
+        let hydrated = issue.hydrated()?;
+        out.push(map(ShownItem::from_hydrated(
+            details.of(hydrated),
+            hydrated,
+        )));
     }
     Ok(out)
 }

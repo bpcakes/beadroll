@@ -1,15 +1,18 @@
 mod bootstrap;
+mod types;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
+use beadroll_core::published::{JournalKind, JournalPath};
 use beadroll_core::text::newlines;
 use beadroll_store::{
-    FileMode, Memo, Sourced, Unflushed, Workspace, complete_prefix, extend_segment, layout,
-    pending_files, read, repair_tail, replica_id, segment_files, write_atomic,
-    write_atomic_unflushed,
+    FileMode, Memo, Sourced, Unflushed, check_journal_destinations, complete_prefix,
+    extend_segment, pending_files, read, relative, repair_tail, replica_id, segment_files,
+    write_atomic, write_atomic_unflushed,
 };
 
+pub(crate) use self::types::{MergeError, MergeFacts, MergeProgress, Merged};
 use super::Link;
 use crate::error::{Error, OWN_CHAIN};
 use crate::link::write::BlobUse;
@@ -24,37 +27,6 @@ pub(crate) fn drop_probe(ws: &beadroll_store::Workspace) -> Option<crate::tx::Dr
 const OWN_FORK: &str = "this machine's journal differs from the published one: the same machine \
                         identity is being used from two places. Give one of them a new identity.";
 
-fn attempt_shaped(path: &str) -> bool {
-    let parts: Vec<&str> = path.split('/').collect();
-    let [events, machine, claims, file] = parts.as_slice() else {
-        return false;
-    };
-    let Some(id) = file.strip_suffix(".json") else {
-        return false;
-    };
-    *events == layout::EVENTS
-        && !machine.is_empty()
-        && *claims == layout::CLAIMS
-        && !id.is_empty()
-        && id
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
-}
-
-fn segment_shaped(path: &str) -> bool {
-    let parts: Vec<&str> = path.split('/').collect();
-    let [events, machine, file] = parts.as_slice() else {
-        return false;
-    };
-    let Some(number) = file.strip_suffix(".jsonl") else {
-        return false;
-    };
-    *events == layout::EVENTS
-        && !machine.is_empty()
-        && !number.is_empty()
-        && number.bytes().all(|b| b.is_ascii_digit())
-}
-
 fn fork_path(link: &Link<'_>, target: &Path) -> PathBuf {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     target.with_file_name(format!("{name}.fork-{}", link.ws.settings.clock.real_ns()))
@@ -65,47 +37,6 @@ fn stem(path: &Path) -> String {
     match name.rfind('.') {
         Some(at) if at > 0 => name[..at].to_owned(),
         _ => name.into_owned(),
-    }
-}
-
-pub(crate) struct Merged<'d> {
-    pub state: DeferredGuard<'d, Sourced>,
-    pub pulled: i64,
-    pub facts: DeferredOwned<'d, MergeFacts>,
-}
-
-impl Merged<'_> {
-    pub(crate) fn is_current(&self, ws: &Workspace) -> bool {
-        self.state
-            .as_ref()
-            .is_some_and(|sourced| sourced.is_current(ws))
-    }
-}
-
-pub(crate) struct MergeError<'d> {
-    pub error: Error,
-    pub unwritten: Option<Box<DeferredGuard<'d, Sourced>>>,
-}
-
-#[derive(Default)]
-pub(crate) struct MergeFacts {
-    pub remote_counts: HashMap<String, usize>,
-    pub forks: Vec<String>,
-    pub confirmed: Vec<String>,
-    pub confirmed_pending: Vec<PathBuf>,
-    #[cfg(test)]
-    pub(crate) drop_probe: Option<crate::tx::DropProbe>,
-}
-
-impl MergeFacts {
-    pub(crate) fn is_empty(&self) -> bool {
-        let empty = self.remote_counts.is_empty()
-            && self.forks.is_empty()
-            && self.confirmed.is_empty()
-            && self.confirmed_pending.is_empty();
-        #[cfg(test)]
-        let empty = empty && self.drop_probe.is_none();
-        empty
     }
 }
 
@@ -178,16 +109,25 @@ impl Link<'_> {
         let mut merging = Merging::new(self, baseline, pending_cleanup, deferred);
         let (state, pulled) = match merging.run(tip) {
             Ok(done) => done,
-            Err(failed) => {
+            Err(mut failed) => {
+                if merging.wrote || !merging.facts.confirmed.is_empty() {
+                    failed.progress = MergeProgress::Merged;
+                }
                 for path in &merging.facts.confirmed_pending {
                     let _ = beadroll_store::remove(path);
                 }
                 return Err(failed);
             }
         };
+        let progress = if merging.wrote || pulled > 0 || !merging.facts.confirmed.is_empty() {
+            MergeProgress::Merged
+        } else {
+            MergeProgress::Untouched
+        };
         Ok(Merged {
             state,
             pulled,
+            progress,
             facts: merging.facts,
         })
     }
@@ -219,12 +159,15 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         let plain = |error: Error| MergeError {
             error,
             unwritten: None,
+            progress: MergeProgress::Untouched,
         };
         self.link.memo = Some(Memo::load(self.link.ws));
         self.link.known.before_merge();
         let mut pulled: i64 = 0;
         for path in segment_files(self.link.ws).map_err(|e| plain(e.into()))? {
-            repair_tail(self.link.ws, &path).map_err(|e| plain(e.into()))?;
+            if JournalPath::is_canonical_segment(&relative(self.link.ws, &path)) {
+                repair_tail(self.link.ws, &path).map_err(|e| plain(e.into()))?;
+            }
         }
         self.found = if self.baseline.needs_initial_projection() {
             Some(
@@ -237,6 +180,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         };
         let own = replica_id(&self.link.ws.settings).map_err(|e| plain(e.into()))?;
         let pending: HashMap<String, PathBuf> = pending_files(self.link.ws)
+            .map_err(|e| plain(e.into()))?
             .into_iter()
             .map(|path| (stem(&path), path))
             .collect();
@@ -246,7 +190,11 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
                 let unwritten = matches!(error, Error::SyncRepoDamaged(_))
                     .then(|| self.found.take().map(Box::new))
                     .flatten();
-                return Err(MergeError { error, unwritten });
+                return Err(MergeError {
+                    error,
+                    unwritten,
+                    progress: MergeProgress::Untouched,
+                });
             }
         };
         self.link.save_memo();
@@ -277,22 +225,46 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         if let Some(tip) = tip {
             let local = self.link.local_blobs(BlobUse::Comparison)?;
             let listing = self.link.listing(tip)?;
+            check_journal_destinations(
+                self.link.ws,
+                listing
+                    .iter()
+                    .filter_map(|entry| std::str::from_utf8(&entry.path).ok())
+                    .filter_map(JournalPath::canonical),
+            )?;
             if local.is_empty() && pending.is_empty() && self.can_bootstrap(&listing) {
                 pulled += self.bootstrap(tip, &listing)?;
             } else {
-                for (path, sha) in listing {
-                    let Ok(path) = String::from_utf8(path) else {
+                for entry in listing {
+                    let Ok(path) = String::from_utf8(entry.path) else {
                         continue;
                     };
-                    self.link.known.listed_blob(path.clone(), sha.clone());
-                    if attempt_shaped(&path) {
-                        if self.merge_attempt(tip, &path, &sha, &local, pending)? {
-                            pulled += 1;
-                        }
+                    let Some(parsed) = JournalPath::canonical(&path) else {
                         continue;
-                    }
-                    if segment_shaped(&path) {
-                        pulled += self.merge_segment(tip, &path, &sha, &local, own)?;
+                    };
+                    match parsed.kind {
+                        JournalKind::Attempt => {
+                            if self.merge_attempt(
+                                tip,
+                                &path,
+                                parsed.file,
+                                &entry.oid,
+                                &local,
+                                pending,
+                            )? {
+                                pulled += 1;
+                            }
+                        }
+                        JournalKind::Segment => {
+                            pulled += self.merge_segment(
+                                tip,
+                                &path,
+                                parsed.replica,
+                                &entry.oid,
+                                &local,
+                                own,
+                            )?;
+                        }
                     }
                 }
             }
@@ -358,12 +330,13 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         &mut self,
         tip: &str,
         path: &str,
+        file: &str,
         sha: &str,
         local: &BTreeMap<String, String>,
         pending: &HashMap<String, PathBuf>,
     ) -> Result<bool, Error> {
         self.facts.remote_counts.insert(path.to_owned(), 1);
-        let attempt_id = stem(Path::new(path));
+        let attempt_id = file.strip_suffix(".json").unwrap_or(file).to_owned();
         let target = self.link.ws.dir.join(path);
         let ours_pending = pending.get(&attempt_id);
         if local.get(path).map(String::as_str) == Some(sha) && ours_pending.is_none() {
@@ -410,11 +383,11 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         &mut self,
         tip: &str,
         path: &str,
+        replica: &str,
         sha: &str,
         local: &BTreeMap<String, String>,
         own: Option<&str>,
     ) -> Result<i64, Error> {
-        let replica = path.split('/').nth(1).unwrap_or_default();
         let target = self.link.ws.dir.join(path);
         if local.get(path).map(String::as_str) == Some(sha) {
             let lines = self.link.memo().lines(path, &target)?;

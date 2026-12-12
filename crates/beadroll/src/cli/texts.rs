@@ -18,19 +18,24 @@ const COMMANDS: &[Row<'static>] = &[
     row(
         "Find work",
         "ready [ID]",
-        "unblocked open issues nobody holds; ID: only its subtree",
+        "unblocked open issues nobody holds; --sort leverage, ID: subtree",
     ),
     row(
         "",
         "list [-s STATUS] [-a]",
-        "issues (open ones by default); --parent, -l, -t, -p filters",
+        "issues (open ones by default); --parent, --subtree, --mine, -l, -t, -p",
     ),
     row(
         "",
-        "show ID...",
-        "full detail: body, acceptance criteria, deps, comments, claim",
+        "show ID...   context ID",
+        "full detail, or full causal bundle (ancestors, blockers, dependents)",
     ),
-    row("", "search TEXT   blocked   dep tree ID   dep cycles", ""),
+    row(
+        "",
+        "tree [ID]   stats [ID]   search TEXT   blocked [--bottlenecks]",
+        "",
+    ),
+    row("", "dep tree ID   dep cycles   conflicts   resolve ID", ""),
     row(
         "Do work",
         "claim ID...",
@@ -73,12 +78,17 @@ const COMMANDS: &[Row<'static>] = &[
         "exchange journals with the other machines",
     ),
     row("", "claims", "who holds what, on which branch, since when"),
-    row("", "log ID   info   snapshot   machines", ""),
+    row(
+        "",
+        "diff --since CURSOR",
+        "changes since a prior cursor from prime, sync or diff",
+    ),
+    row("", "log ID [-v]   info   snapshot   machines", ""),
     row("", "recap", "new activity across every local tracker"),
     row(
         "Agents",
-        "prime",
-        "the workflow to load at the start of a session",
+        "prime [--sync] [--compact]",
+        "live briefing and workflow to load at the start of a session",
     ),
     row(
         "",
@@ -170,30 +180,28 @@ fn prime_error_abouts() -> [String; 5] {
 const STEPS: &[Row<'static>] = &[
     row(
         "1. Find work",
-        "bead ready [ID] --json",
-        "unblocked issues nobody holds (ID: only its subtree)",
+        "bead ready [ID] --sort leverage --json",
+        "unblocked issues ranked by critical-path impact",
     ),
     row(
         "",
-        "bead show ID --json",
-        "description, acceptance criteria, deps, comments, who holds it",
+        "bead context ID --json",
+        "issue + ancestors, closed blockers, dependents, active siblings",
     ),
     row(
         "",
-        "bead claims",
-        "what others hold, on which branch, since when",
+        "bead tree [ID]   bead stats [ID]   bead claims",
+        "hierarchy, health counts, and who holds what",
     ),
     row(
         "2. Take it",
-        "bead claim --next [ID]",
-        "the first ready issue (ID: only its subtree) as the remote has it now, claimed and \
-         printed in full: no ready or show needed",
+        "bead claim --next [ID] [--sort leverage] [--context]",
+        "claim the first ready issue as the remote has it now and print it in full",
     ),
     row(
         "",
         "bead claim ID",
-        "exclusive once the remote accepts it; ALREADY_CLAIMED: pick another (bead update ID \
-         --status in_progress does the same)",
+        "exclusive once the remote accepts it; ALREADY_CLAIMED: pick another",
     ),
     row(
         "3. Work",
@@ -213,13 +221,17 @@ const STEPS: &[Row<'static>] = &[
     row(
         "4. Finish",
         "bead close ID -r \"what was done\"",
-        "ends your claim and publishes at once",
+        "ends your claim, publishes at once, and reports what it unblocked",
     ),
-    row("", "bead release ID", "hand it back unfinished"),
     row(
         "",
-        "bead sync",
-        "catch up: after --offline, after \"not yet published\", after a long gap",
+        "bead release ID -r \"why\"",
+        "hand it back unfinished with a note",
+    ),
+    row(
+        "",
+        "bead sync   bead diff --since CURSOR",
+        "catch up or inspect only what changed since your last check",
     ),
 ];
 
@@ -234,8 +246,8 @@ const RULES: &[Row<'static>] = &[
     row(
         "",
         "",
-        "A conflict (two writers, same field) is listed under \"conflicts\" in show; a write that \
-         has seen both sides settles it. --offline claims are provisional, never exclusive.",
+        "Inspect concurrent conflicts with bead conflicts and settle them with bead resolve ID. \
+         --offline claims are provisional, never exclusive.",
     ),
     row(
         "",

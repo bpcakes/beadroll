@@ -14,6 +14,13 @@ pub enum ViewError {
     KeySpace(#[from] KeySpace),
 }
 
+#[derive(Debug)]
+pub struct StoreView {
+    pub state: State,
+    pub placed_heads: Vec<EventId>,
+    pub pending_attempts: usize,
+}
+
 pub fn view(ws: &Workspace) -> Result<State, ViewError> {
     let mut state = full_state(ws)?;
     pending_listed(ws, &mut state)?;
@@ -55,6 +62,38 @@ pub fn view_written_selecting<T, E: From<ViewError>>(
     Ok((state, selected))
 }
 
+pub fn projection_selecting<T, E: From<ViewError>>(
+    ws: &Workspace,
+    mut select: impl FnMut(&State) -> Result<(T, Vec<EventId>), E>,
+) -> Result<(StoreView, T), E> {
+    let mut state = outline(ws).map_err(E::from)?;
+    let pending_attempts = pending_listed(ws, &mut state).map_err(E::from)?;
+    let (selected, uids) = select(&state)?;
+    if read_texts(ws, &mut state, uids) {
+        let placed_heads = state.placed_heads().to_vec();
+        return Ok((
+            StoreView {
+                state,
+                placed_heads,
+                pending_attempts,
+            },
+            selected,
+        ));
+    }
+    let mut state = full_state(ws).map_err(E::from)?;
+    let pending_attempts = pending_listed(ws, &mut state).map_err(E::from)?;
+    let placed_heads = state.placed_heads().to_vec();
+    let (selected, _) = select(&state)?;
+    Ok((
+        StoreView {
+            state,
+            placed_heads,
+            pending_attempts,
+        },
+        selected,
+    ))
+}
+
 pub(crate) fn pending_listed(ws: &Workspace, state: &mut State) -> Result<usize, ViewError> {
     ws.settings.failpoints.hit("view.before-load-pending");
     state.clear_unconfirmed();
@@ -76,7 +115,7 @@ mod tests {
     use beadroll_core::json::Fields;
     use beadroll_test_support::events::{Event, id};
 
-    use super::{pending_listed, view_outline, view_selecting};
+    use super::{pending_listed, projection_selecting, view_outline, view_selecting};
     use crate::journal::{append_events, encode_events, pending_dir, pending_paths};
     use crate::projection::texts_path;
     use crate::{Configuration, Settings, Workspace};
@@ -179,5 +218,50 @@ mod tests {
         assert_eq!(calls, 2);
         assert_eq!(selected_uid, uid);
         assert!(st.issue(uid).unwrap().hydrated().is_ok());
+
+        // Populate again, then delete texts cache and check projection_selecting.
+        let _ = view_outline(&ws).unwrap();
+        let _ = std::fs::remove_file(texts_path(&ws));
+        let mut proj_calls = 0usize;
+        let (store_view, key) = projection_selecting::<_, super::ViewError>(&ws, |st| {
+            proj_calls += 1;
+            let issue = st.resolve("ex-1").unwrap();
+            Ok((issue.key().to_owned(), vec![issue.uid()]))
+        })
+        .unwrap();
+        assert_eq!(proj_calls, 2);
+        assert_eq!(key, "ex-1");
+        assert_eq!(store_view.pending_attempts, 0);
+        assert_eq!(store_view.placed_heads, [uid]);
+        assert!(store_view.state.issue(uid).unwrap().hydrated().is_ok());
+    }
+
+    #[test]
+    fn projection_selecting_reads_warm_placed_heads_without_loading_index() {
+        let home = tempfile::tempdir().unwrap();
+        let (ws, uid) = seeded_workspace(home.path());
+        let _ = view_outline(&ws).unwrap();
+
+        let mut reader_settings =
+            Settings::at_home(home.path(), Some("projection.read-index@always=sleep(0)"));
+        reader_settings.build = Some("test-build".to_owned());
+        let reader = Workspace::new(
+            Arc::new(reader_settings),
+            "store",
+            None,
+            None,
+            Configuration::default(),
+        )
+        .unwrap();
+
+        let (store_view, key) = projection_selecting::<_, super::ViewError>(&reader, |st| {
+            let issue = st.resolve("ex-1").unwrap();
+            Ok((issue.key().to_owned(), vec![issue.uid()]))
+        })
+        .unwrap();
+        assert_eq!(key, "ex-1");
+        assert_eq!(store_view.placed_heads, [uid]);
+        assert_eq!(reader.settings.failpoints.hits("projection.read-index"), 0);
+        assert!(store_view.state.issue(uid).unwrap().hydrated().is_ok());
     }
 }

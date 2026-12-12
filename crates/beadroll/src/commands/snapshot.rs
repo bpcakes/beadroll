@@ -9,11 +9,12 @@ use beadroll_core::state::State;
 use beadroll_core::text::{printed_text, str_of};
 use beadroll_store::{
     FileKey, MetadataRead, Sourced, Workspace, layout, load_pending_files, load_pending_files_into,
-    pending_files_strict, projection_hydrated, projection_replayed, projection_sourced, replica_id,
+    pending_files, projection_hydrated, projection_replayed, projection_sourced, replica_id,
 };
 use beadroll_sync::unpublished_count_from;
 
 use super::info::{name_shown, pending_ids, remote_id_value, snapshot_remote_value};
+use super::show::ShownItem;
 use super::{Context, Failure, Outcome, OutputMode, need_tracker};
 
 const CONSISTENT_READS: usize = 4;
@@ -192,7 +193,7 @@ fn consistent_state(ws: &Workspace, output: OutputMode) -> Result<SnapshotState,
         let loaded = load_pending_files(ws)?;
         let read = read_meta(ws)?;
         if sourced.is_current(ws)
-            && pending_files_strict(ws)? == loaded.listed
+            && pending_files(ws)? == loaded.listed
             && FileKey::of(&meta_path) == meta_before
             && FileKey::of(&replica_path) == replica_before
         {
@@ -248,7 +249,8 @@ fn issues(st: &State) -> Result<Vec<Value>, Failure> {
     let details = st.details_of(issues.iter().copied());
     let mut shown = Vec::with_capacity(issues.len());
     for issue in issues {
-        shown.push(Value::from(details.of(issue.hydrated()?).into_object()));
+        let hydrated = issue.hydrated()?;
+        shown.push(ShownItem::from_hydrated(details.of(hydrated), hydrated).into_value());
     }
     Ok(shown)
 }

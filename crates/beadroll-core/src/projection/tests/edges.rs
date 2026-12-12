@@ -62,13 +62,13 @@ pub(super) fn outline(state: &State) -> String {
     let lists = state.blocker_lists();
     for issue in state.issues() {
         out.push_str(&format!("{} {}\n", issue.uid(), issue.key()));
-        for (edge, _) in issue.deps().iter() {
+        for edge in issue.deps().keys() {
             let (to, kind) = (edge.to(), edge.kind());
             out.push_str(&format!("  dep {to} {kind}\n"));
         }
-        for (edge, tags) in issue.dep_tags() {
+        for (edge, tags) in issue.deps().tag_ids() {
             let (to, kind) = (edge.to(), edge.kind());
-            let ids: Vec<String> = tags.iter().map(|(id, _)| id.to_string()).collect();
+            let ids: Vec<String> = tags.iter().map(ToString::to_string).collect();
             out.push_str(&format!("  tags {to} {kind} [{}]\n", ids.join(" ")));
         }
         let uid = issue.uid();
@@ -93,7 +93,7 @@ pub(super) fn outline(state: &State) -> String {
 pub(super) fn metadata(state: &State) -> String {
     let mut out = String::new();
     for issue in state.issues() {
-        for (edge, tags) in issue.dep_tags() {
+        for (edge, tags) in issue.hydrated().unwrap().dep_tags() {
             let (to, kind) = (edge.to(), edge.kind());
             for (id, meta) in tags.iter() {
                 out.push_str(&format!(
@@ -111,8 +111,9 @@ pub(super) fn answers(state: &State) -> String {
     let mut out = outline(state);
     let details = state.details_of(state.issues());
     for issue in state.issues() {
+        let issue = issue.hydrated().unwrap();
         out.push_str(&format!("{}\n", issue.key()));
-        for (edge, meta) in issue.deps().iter() {
+        for (edge, meta) in issue.dep_tags().active() {
             let (to, kind) = (edge.to(), edge.kind());
             out.push_str(&format!("  meta {to} {kind} {}\n", text(&shown(meta))));
         }
@@ -122,10 +123,10 @@ pub(super) fn answers(state: &State) -> String {
                 out.push_str(&format!("  tag {to} {kind} {id} {}\n", text(&shown(meta))));
             }
         }
-        let detail = Value::from(details.of(issue.hydrated().unwrap()));
+        let detail = Value::from(details.of(issue));
         out.push_str(&format!("  details {}\n", text(&detail)));
     }
-    for record in state.export_records() {
+    for record in state.hydrated().unwrap().export_records() {
         out.push_str(&format!("export {}\n", text(&Value::from(record))));
     }
     out
@@ -217,7 +218,7 @@ fn the_stores_bead_built_answer_of_their_edges_what_they_did() {
 
 fn printed(state: &State) -> String {
     let mut out = String::new();
-    for record in state.export_records() {
+    for record in state.hydrated().unwrap().export_records() {
         out.push_str(&format!("export {}\n", text(&Value::from(record))));
     }
     for issue in state.issues() {
@@ -257,7 +258,8 @@ fn export_and_show_print_the_same_with_edges_metadata_read_from_the_texts_as_fro
         let mut state = decode_state(&encoded.state).unwrap();
         assert_eq!(outline(&state), outline(&replayed));
         for issue in state.issues() {
-            let tags = issue.dep_tags().values();
+            assert_eq!(issue.hydrated().unwrap_err().issue, issue.uid());
+            let tags = issue.dep_tags.values();
             assert!(
                 tags.flat_map(|tags| tags.values())
                     .all(|meta| meta.members().is_none())
@@ -266,12 +268,13 @@ fn export_and_show_print_the_same_with_edges_metadata_read_from_the_texts_as_fro
         for issue in replayed.issues().filter(|issue| !issue.deps().is_empty()) {
             let mut one = state.clone();
             super::read_in(&mut one, &file, Some(vec![issue.uid()]));
-            let shown = one.detail(one.issue(issue.uid()).unwrap().hydrated().unwrap());
+            let read = one.issue(issue.uid()).unwrap().hydrated().unwrap();
+            let issue = issue.hydrated().unwrap();
+            let shown = one.detail(read);
             assert_eq!(
                 text(&Value::from(shown)),
-                text(&replayed.detail(issue.hydrated().unwrap()).into())
+                text(&replayed.detail(issue).into())
             );
-            let read = one.issue(issue.uid()).unwrap();
             assert_eq!(read.dep_tags(), issue.dep_tags());
             additions += issue
                 .dep_tags()
@@ -357,7 +360,7 @@ fn texts_whose_edges_differ_from_the_issues_are_never_read_in() {
     let state = decode_state(&encoded.state).unwrap();
     let file = encoded.texts;
     let edged = (state.issues())
-        .find(|issue| issue.dep_tags().values().any(|tags| tags.len() == 1))
+        .find(|issue| issue.deps().tag_ids().any(|(_, ids)| ids.iter().len() == 1))
         .map(Issue::uid)
         .unwrap();
     let [(uid, place)] = state.wanted_texts([edged])[..] else {

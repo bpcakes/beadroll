@@ -1,10 +1,13 @@
 mod args;
+mod bundle;
 mod claims;
 mod comments;
+mod conflicts;
 mod context;
 mod create;
 mod delivered;
 mod dep;
+mod diff;
 mod export;
 mod failure;
 mod fields;
@@ -24,10 +27,12 @@ mod recap;
 mod select;
 mod show;
 mod snapshot;
+mod stats;
 mod statuses;
 mod sync;
 mod targets;
 mod transition;
+mod tree;
 mod update;
 
 use std::ffi::OsStr;
@@ -58,39 +63,50 @@ pub(crate) use args::{
     ContentArgs, Payload, TextValidity, arg_text, arg_texts, encodable, field_args, resolve_arg,
     rpartition, split_args, split_comma_operands,
 };
+pub(crate) use bundle::{ContextArgs, GitContextMode, context};
 pub(crate) use claims::{ThreadActivity, claims};
 pub(crate) use comments::{CommentArgs, comments};
+pub(crate) use conflicts::{ResolveArgs, conflicts, resolve as resolve_conflict};
 pub(crate) use context::{Context, OutputMode};
 pub(crate) use create::{CreateArgs, create};
 pub(crate) use delivered::Delivered;
 pub(crate) use dep::dep;
+pub(crate) use diff::{DiffArgs, SyncBefore, diff};
 pub(crate) use export::export;
 pub(crate) use failure::{
     Failure, Retryability, UnresolvedKind, issue_not_found, issue_not_found_in,
 };
 pub(crate) use fields::{
-    BRIEF_FIELDS, DETAIL_FIELDS, ProjectTarget, ProjectionSpec, parse_fields, project_value,
+    BRIEF_FIELDS, CONTEXT_FIELDS, DETAIL_FIELDS, ProjectTarget, ProjectionSpec, ProjectionVariant,
+    READY_FIELDS, SEARCH_FIELDS, TREE_FIELDS, parse_fields, parse_sort, project_value,
 };
-pub(crate) use history::{log, machines};
+pub(crate) use history::{LogArgs, LogDetail, log, machines};
 pub(crate) use import::import;
 pub(crate) use info::info;
 pub(crate) use init::{InitArgs, init};
 pub(crate) use line::{Line, Tone, counted, say_not_shown, written};
-pub(crate) use list::{FilterArgs, ListArgs, ReadyArgs, list, ready};
-pub(crate) use next::claim_next;
+pub(crate) use list::{
+    ClaimScope, ConflictedMode, FilterArgs, ListArgs, ReadyArgs, UncontestedMode, leverage_tag,
+    list, ready,
+};
+pub(crate) use next::{ClaimNextArgs, ContextBundle, claim_next};
 pub(crate) use ownership::{OwnershipArgs, claim, release, takeover};
-pub(crate) use queries::{blocked, lint, search};
+pub(crate) use queries::{
+    BlockedArgs, BlockedView, SearchArgs, SnippetMode, blocked, lint, search,
+};
 pub(crate) use recap::{Layout, RecapArgs, recap};
-pub(crate) use select::{Filters, first, listed, row, select};
-pub(crate) use show::show;
+pub(crate) use select::{Filters, first, listed, row};
+pub(crate) use show::{CommentsView, ShowArgs, show};
 pub(crate) use snapshot::snapshot;
+pub(crate) use stats::{StatsArgs, stats};
 pub(crate) use statuses::StatusOf;
-pub(crate) use sync::{Expected, sync};
+pub(crate) use sync::{Expected, sync, sync_for_read};
 pub(crate) use targets::{
     AnswerPolicy, IssueRef, Lookup, coordinated_targets, coordinated_view, parse_uid_arg,
-    parse_uid_os,
+    parse_uid_os, recognized_claim_next,
 };
 pub(crate) use transition::{Transition, TransitionArgs, transition};
+pub(crate) use tree::{TreeArgs, TreeScope, tree};
 pub(crate) use update::{UpdateArgs, update};
 
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -112,6 +128,7 @@ pub(crate) struct Outcome {
     pub(crate) held: Option<Box<dyn Held>>,
     pub(crate) notes: Notes,
     pub(crate) delivered: Option<Delivered>,
+    pub(crate) active_workspace: Option<Workspace>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -127,6 +144,8 @@ impl Held for State {}
 
 impl Held for Spent {}
 
+impl Held for beadroll_core::snapshot::Snapshot {}
+
 impl Outcome {
     pub(crate) fn new<L: Into<Line>>(result: impl Into<Value>, lines: Vec<L>) -> Outcome {
         Outcome {
@@ -139,16 +158,20 @@ impl Outcome {
             held: None,
             notes: Notes::WithAnswer,
             delivered: None,
+            active_workspace: None,
         }
     }
 
-    pub(crate) fn projected(
-        mut self,
-        fields: Option<Vec<String>>,
-        target: ProjectTarget,
-    ) -> Outcome {
-        self.projection = fields.map(|fields| FieldProjection { fields, target });
-        self
+    pub(crate) fn in_workspace(self, active_workspace: Option<Workspace>) -> Outcome {
+        Outcome {
+            active_workspace,
+            ..self
+        }
+    }
+
+    pub(crate) fn projected(self, fields: Option<Vec<String>>, target: ProjectTarget) -> Outcome {
+        let projection = fields.map(|fields| FieldProjection { fields, target });
+        Outcome { projection, ..self }
     }
 
     pub(crate) fn once_delivered(self, delivered: Option<Delivered>) -> Outcome {
@@ -173,6 +196,7 @@ impl Outcome {
             held: None,
             notes: Notes::WithAnswer,
             delivered: None,
+            active_workspace: None,
         }
     }
 
@@ -199,9 +223,26 @@ impl Outcome {
         }
     }
 
+    pub(crate) fn settled(self) -> Outcome {
+        Outcome {
+            settled: true,
+            ..self
+        }
+    }
+
     pub(crate) fn answered_from(self, state: State) -> Outcome {
         Outcome {
             held: Some(Box::new(state)),
+            ..self
+        }
+    }
+
+    pub(crate) fn answered_from_snapshot(
+        self,
+        snapshot: beadroll_core::snapshot::Snapshot,
+    ) -> Outcome {
+        Outcome {
+            held: Some(Box::new(snapshot)),
             ..self
         }
     }
@@ -392,8 +433,8 @@ pub(crate) fn remove_edge(
     kind: Option<&str>,
 ) -> Result<(), Failure> {
     let uid = issue.uid();
-    let imported = issue.dep_tags().iter().any(|(edge, tags)| {
-        edge.to() == to && kind.is_none_or(|kind| kind == edge.kind()) && tags.contains_key(&uid)
+    let imported = issue.deps().tag_ids().any(|(edge, tags)| {
+        edge.to() == to && kind.is_none_or(|kind| kind == edge.kind()) && tags.contains(&uid)
     });
     let kind = kind.map_or(Value::Null, Value::from);
     let data = Fields::new()

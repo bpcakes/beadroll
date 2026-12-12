@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
-use super::claim::{Claim, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed};
+use super::claim::{
+    ActiveHolder, Claim, ClaimKind, Ended, EndedClaim, LostClaim, Provisional, ReleasedOffline,
+    ReopenNote, Stale, Unconfirmed, place_branch,
+};
 use super::dangling::DanglingList;
 use super::edges::{DepTags, Deps, Target};
 use super::register::{Registers, StatusEntry};
@@ -30,8 +33,9 @@ pub struct Issue {
     pub(crate) claim: Option<Box<Claim>>,
     pub(crate) claim_generation: Int,
     pub(crate) claim_history: Vec<EndedClaim>,
+    pub(crate) reopen_notes: BTreeMap<EventId, ReopenNote>,
     pub(crate) provisional_claims: Vec<Provisional>,
-    pub(crate) released_offline: Vec<Provisional>,
+    pub(crate) released_offline: Vec<ReleasedOffline>,
     pub(crate) lost_claims: Vec<LostClaim>,
     pub(crate) stale: Vec<Stale>,
     pub(crate) unconfirmed: Vec<Unconfirmed>,
@@ -172,11 +176,10 @@ impl Issue {
     }
 
     pub fn deps(&self) -> Deps<'_> {
-        tally(Work::Edge, self.dep_tags.len());
-        Deps(&self.dep_tags)
+        Deps(self.dependency_tags())
     }
 
-    pub fn dep_tags(&self) -> &DepTags {
+    pub(super) fn dependency_tags(&self) -> &DepTags {
         tally(Work::Edge, self.dep_tags.len());
         &self.dep_tags
     }
@@ -214,6 +217,19 @@ impl Issue {
         &self.claim_history
     }
 
+    pub(crate) fn released_offline(&self) -> &[ReleasedOffline] {
+        &self.released_offline
+    }
+
+    pub(crate) fn reopen_reason(&self) -> Option<&ReopenNote> {
+        let (win_id, _) = self.reg.status()?.last()?;
+        self.reopen_notes.get(win_id)
+    }
+
+    pub(crate) fn reopen_note_for(&self, event: EventId) -> Option<&ReopenNote> {
+        self.reopen_notes.get(&event)
+    }
+
     pub fn last_ended(&self) -> Option<Ended> {
         match &self.texts {
             Texts::There(stored) => stored.ended.clone(),
@@ -223,6 +239,28 @@ impl Issue {
 
     pub fn provisional_claims(&self) -> &[Provisional] {
         &self.provisional_claims
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.claim.is_some() || !self.provisional_claims.is_empty()
+    }
+
+    pub fn active_holders(&self) -> impl Iterator<Item = ActiveHolder<'_>> {
+        let confirmed = self.claim.as_deref().map(|held| ActiveHolder {
+            owner: &held.owner,
+            where_: held.where_.as_deref(),
+            kind: ClaimKind::Confirmed,
+        });
+        let provisional = self.provisional_claims.iter().map(|held| ActiveHolder {
+            owner: &held.owner,
+            where_: held.where_.as_deref(),
+            kind: ClaimKind::Provisional,
+        });
+        confirmed.into_iter().chain(provisional)
+    }
+
+    pub fn where_branch(&self) -> Option<String> {
+        place_branch(self.where_.as_deref())
     }
 
     pub(crate) fn lost_claims(&self) -> &[LostClaim] {
@@ -238,7 +276,14 @@ impl Issue {
         self.texts_changed();
     }
 
-    pub(crate) fn released(&mut self, released: Provisional) {
+    pub(crate) fn note_reopen(&mut self, note: ReopenNote) {
+        if self.reopen_notes.get(&note.event) != Some(&note) {
+            self.reopen_notes.insert(note.event, note);
+            self.texts_changed();
+        }
+    }
+
+    pub(crate) fn released(&mut self, released: ReleasedOffline) {
         self.released_offline.push(released);
         self.texts_changed();
     }
@@ -286,7 +331,7 @@ impl Issue {
         origin.into_object()
     }
 
-    pub(crate) fn where_(&self) -> Option<&Value> {
+    pub fn where_(&self) -> Option<&Value> {
         self.where_.as_deref()
     }
 

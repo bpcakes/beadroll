@@ -46,7 +46,12 @@ impl HydratedIssue<'_> {
         let ended = issue.claim_history.iter().map(|ended| &ended.claim);
         let confirmed = (ended.chain(issue.claim.as_deref())).map(|c| (&c.owner, &c.where_));
         let offline = (issue.provisional_claims.iter())
-            .chain(&issue.released_offline)
+            .chain(
+                issue
+                    .released_offline
+                    .iter()
+                    .map(|released| &released.claim),
+            )
             .map(|c| (&c.owner, &c.where_));
         let claims: Vec<(&Arc<str>, &Option<Arc<Value>>)> = confirmed.chain(offline).collect();
         if claims.iter().any(|(_, place)| there(place)) {

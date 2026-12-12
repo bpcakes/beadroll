@@ -14,7 +14,9 @@ fn an_allocation_failure_reading_an_accepted_attempt_fails_the_view() {
     let mut data = Object::new();
     data.insert("mode".into(), Value::from("online"));
     let claim = [event(5, &[4], "claim", 2, data)];
-    let path = crate::attempt_path(&ws, &claim);
+    let path = crate::validated_attempt_path(&ws, &claim)
+        .unwrap()
+        .into_path();
     write_attempt_file(&ws, &path, &claim).unwrap();
 
     let errno = rustix::io::Errno::NOMEM.raw_os_error();
@@ -148,7 +150,12 @@ fn a_waiting_projection_reads_changed_records_only_during_replay() {
         match kind {
             JournalFile::Segment => append_events(&ws, HERE, &next).unwrap(),
             JournalFile::Attempt => {
-                write_attempt_file(&ws, &crate::attempt_path(&ws, &next), &next).unwrap();
+                write_attempt_file(
+                    &ws,
+                    crate::validated_attempt_path(&ws, &next).unwrap().path(),
+                    &next,
+                )
+                .unwrap();
             }
         }
         let projected = projection(&reader).unwrap();
@@ -181,7 +188,9 @@ fn a_waiting_projection_only_verifies_the_file_of_its_own_tick() {
                 path
             }
             JournalFile::Attempt => {
-                let path = crate::attempt_path(&ws, &waiting);
+                let path = crate::validated_attempt_path(&ws, &waiting)
+                    .unwrap()
+                    .into_path();
                 write_attempt_file(&ws, &path, &waiting).unwrap();
                 path
             }
@@ -213,7 +222,9 @@ fn a_changed_attempt_replays_without_reading_the_saved_index() {
         let ws = store(home.path(), Some("this build"));
         begun(&ws);
         let event = [title(5, &[4], 2, "initial")];
-        let path = crate::attempt_path(&ws, &event);
+        let path = crate::validated_attempt_path(&ws, &event)
+            .unwrap()
+            .into_path();
         write_attempt_file(&ws, &path, &event).unwrap();
         assert!(projection(&ws).unwrap().extendable());
         settle(&ws);
@@ -247,7 +258,9 @@ fn a_waiting_projection_replays_on_an_attempt_checksum_mismatch() {
     let ws = store(home.path(), Some("this build"));
     begun(&ws);
     let waiting = [title(6, &[4, 99], 2, "waiting")];
-    let path = crate::attempt_path(&ws, &waiting);
+    let path = crate::validated_attempt_path(&ws, &waiting)
+        .unwrap()
+        .into_path();
     write_attempt_file(&ws, &path, &waiting).unwrap();
     let tick = std::time::SystemTime::now() + Duration::from_secs(60);
     crate::testing::set_modified(&path, tick);
@@ -309,4 +322,44 @@ fn an_attempt_is_stat_ed_once_a_locked_phase_and_again_once_bead_writes_it() {
         0,
         "forgotten with the lock"
     );
+}
+
+#[test]
+fn a_settled_attempt_keeps_its_sum_when_the_projection_catches_up() {
+    let home = tempfile::tempdir().unwrap();
+    let ws = store(home.path(), Some("this build"));
+    begun(&ws);
+    let attempt = [title(5, &[4], 2, "attempted")];
+    let path = crate::validated_attempt_path(&ws, &attempt)
+        .unwrap()
+        .into_path();
+    write_attempt_file(&ws, &path, &attempt).unwrap();
+    assert!(projection(&ws).unwrap().extendable());
+    let summed = Some(content_sum(&std::fs::read(&path).unwrap()));
+    let kept_sum = || {
+        let made = file::read(&projection_path(&ws)).unwrap().made;
+        let attempts: Vec<&Held> = (made.files.iter())
+            .filter(|held| held.kind == JournalFile::Attempt)
+            .collect();
+        assert_eq!(attempts.len(), 1, "{attempts:?}");
+        attempts[0].sum
+    };
+    assert_eq!(kept_sum(), summed);
+    settle(&ws);
+
+    append_events(&ws, HERE, &[title(6, &[5], 3, "appended")]).unwrap();
+    let reader = failing(
+        home.path(),
+        Some("this build"),
+        Some("journal.read-attempt@always=sleep(0)"),
+    );
+    let replays = || reader.settings.failpoints.hits("journal.read-attempt");
+    assert!(answers(&view(&reader).unwrap()).contains("appended"));
+    assert_eq!(replays(), 0, "caught up without reading the attempt");
+    assert_eq!(kept_sum(), summed);
+
+    unsettle(&ws);
+    assert!(answers(&view(&reader).unwrap()).contains("appended"));
+    assert_eq!(replays(), 0, "of its own tick, read against its sum");
+    assert_eq!(kept_sum(), summed);
 }

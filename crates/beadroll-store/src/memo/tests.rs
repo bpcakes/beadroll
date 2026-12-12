@@ -280,3 +280,81 @@ fn an_identity_is_kept_in_its_parts_bytes_in_order_and_read_back_from_them() {
     assert_eq!(bytes.as_slice(), expected.as_slice());
     assert_eq!(FileKey::from_bytes(bytes), key);
 }
+
+#[test]
+fn a_count_remembered_for_an_identity_is_answered_without_reading_the_file() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("000001.jsonl");
+    std::fs::write(&file, b"one\ntwo\n").unwrap();
+    let key = FileKey::of(&file).unwrap();
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let known = |lines| Remembered {
+        key,
+        lines,
+        blob: Some(sha.to_owned()),
+    };
+    let mut memo = Memo::default();
+    memo.hashed("p", key, sha);
+    assert_eq!(memo.lines("p", &file).unwrap(), 2);
+    assert_eq!(memo.files["p"], known(Some(2)), "its blob is kept");
+    memo.files.insert("p".into(), known(Some(7)));
+    assert_eq!(memo.lines("p", &file).unwrap(), 7, "not counted again");
+}
+
+#[test]
+fn a_file_that_cannot_be_counted_is_an_error_naming_it() {
+    let home = tempfile::tempdir().unwrap();
+    let missing = home.path().join("000001.jsonl");
+    let errno = rustix::io::Errno::NOENT.raw_os_error();
+    let expected = IoError::at(&std::io::Error::from_raw_os_error(errno), &missing);
+    let mut memo = Memo::default();
+    assert_eq!(memo.lines("p", &missing), Err(Error::Io(expected)));
+    assert!(memo.files.is_empty() && !memo.changed);
+}
+
+#[test]
+fn a_count_is_remembered_for_the_bytes_its_identity_covers() {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const LINE: &[u8] = b"a record\n";
+    const READS: usize = 500;
+    const APPENDS: usize = 1 << 15;
+
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("000001.jsonl");
+    std::fs::write(&file, LINE).unwrap();
+    let stop = AtomicBool::new(false);
+    let (growing, grows) = std::sync::mpsc::channel();
+    let uncovered = std::thread::scope(|scope| {
+        let file = &file;
+        let stop = &stop;
+        scope.spawn(move || {
+            let mut journal = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+            journal.write_all(LINE).unwrap();
+            growing.send(()).unwrap();
+            for _ in 1..APPENDS {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                journal.write_all(LINE).unwrap();
+            }
+        });
+        grows.recv().unwrap();
+        let uncovered = (0..READS).find_map(|_| {
+            let mut memo = Memo::default();
+            let counted = memo.lines("p", file).ok();
+            let known = memo.files.get("p");
+            let remembered = known.and_then(|known| known.lines);
+            let covered = known.map(|known| (known.key.len / LINE.len() as u64) as usize);
+            (counted.is_none() || remembered != counted || covered != counted)
+                .then_some((counted, remembered, covered))
+        });
+        stop.store(true, Ordering::Relaxed);
+        uncovered
+    });
+    assert_eq!(
+        uncovered, None,
+        "(lines counted, lines remembered, lines the remembered identity covers)"
+    );
+}

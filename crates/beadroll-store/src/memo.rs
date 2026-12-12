@@ -3,10 +3,10 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use beadroll_core::text::newlines;
-use beadroll_git::is_object_name;
+use beadroll_git::{IoError, is_object_name};
 
 use crate::error::Error;
-use crate::fs::{read, read_keyed, write_cache_whole};
+use crate::fs::{read_keyed, write_cache_whole};
 use crate::layout;
 use crate::workspace::Workspace;
 
@@ -175,17 +175,17 @@ impl Memo {
     }
 
     pub fn lines(&mut self, path: &str, file: &Path) -> Result<usize, Error> {
-        let key = FileKey::of(file);
-        if let Some(key) = &key
+        if let Some(key) = FileKey::of(file)
             && let Some(lines) = self
                 .files
                 .get(path)
-                .filter(|known| known.key == *key)
+                .filter(|known| known.key == key)
                 .and_then(|known| known.lines)
         {
             return Ok(lines);
         }
-        let lines = newlines(&read(file)?);
+        let (data, key) = read_keyed(file).map_err(|e| IoError::at(&e, file))?;
+        let lines = newlines(&data);
         if let Some(key) = key {
             let blob = self.blob(path, &key).map(str::to_owned);
             self.set(path, key, Some(lines), blob);

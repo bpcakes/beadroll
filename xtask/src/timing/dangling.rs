@@ -387,7 +387,7 @@ mod tests {
         let last = state.issues().last().unwrap();
         assert_eq!(last.key(), "ex-6");
         assert_eq!(
-            last.dep_tags().len(),
+            last.deps().tag_ids().len(),
             5,
             "each edge keeps its place, emptied"
         );
@@ -399,7 +399,7 @@ mod tests {
         assert_eq!(counted(&state), (0, 0));
         let first = state.issues().next().unwrap();
         assert_eq!(
-            first.dep_tags().len(),
+            first.deps().tag_ids().len(),
             5,
             "each edge keeps its place, emptied"
         );

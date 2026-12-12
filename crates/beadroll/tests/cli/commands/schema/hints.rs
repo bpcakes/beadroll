@@ -100,7 +100,9 @@ fn status_conflict_hint_stays_conceptual_and_carries_issue_identity_in_details()
     let err = parse_json(&conflict.stderr).unwrap();
     let hint = err["error"]["hint"].as_str().unwrap();
     assert!(
-        hint.contains("`bead show`") && !hint.contains("bad; $(id)"),
+        hint.contains("`bead show`")
+            && hint.contains("`bead resolve`")
+            && !hint.contains("bad; $(id)"),
         "{hint}"
     );
     assert_eq!(

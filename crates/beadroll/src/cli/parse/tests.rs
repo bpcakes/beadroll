@@ -290,6 +290,13 @@ fn by_uid_is_accepted_on_every_issue_command_and_refused_elsewhere() {
         &["show", "--by-uid", uid],
         &["list", "--by-uid", "--id", uid, "--parent", uid],
         &["ready", "--by-uid", uid],
+        &["blocked", "--by-uid", uid],
+        &["search", "--by-uid", "needle", "--epic", uid],
+        &["tree", "--by-uid", uid],
+        &["stats", "--by-uid", uid],
+        &["resolve", "--by-uid", uid],
+        &["context", "--by-uid", uid],
+        &["diff", "--by-uid", "--epic", uid],
         &["dep", "--by-uid", "add", uid, uid],
         &["comments", "--by-uid", "add", "--", uid, "decision"],
         &["log", "--by-uid", uid],
@@ -300,8 +307,20 @@ fn by_uid_is_accepted_on_every_issue_command_and_refused_elsewhere() {
     let comments = parsed(&["comments", "--by-uid", "add", "--", uid, "decision"]);
     assert_eq!(texts(&comments, "words"), ["add", uid, "decision"]);
     for non_issue in [
-        "init", "import", "export", "claims", "blocked", "search", "lint", "sync", "info",
-        "machines", "recap", "help", "prime", "onboard", "schema",
+        "init",
+        "import",
+        "export",
+        "claims",
+        "conflicts",
+        "lint",
+        "sync",
+        "info",
+        "machines",
+        "recap",
+        "help",
+        "prime",
+        "onboard",
+        "schema",
     ] {
         assert!(
             usage(&[non_issue, "--by-uid"]).contains("--by-uid"),
@@ -382,24 +401,85 @@ fn dep_cycles_keeps_double_dash_b_abbreviation_alongside_by_uid() {
 }
 
 #[test]
-fn presentation_flags_are_never_signed_in_receipts() {
+fn claim_next_filter_flags_are_signed_only_when_given() {
     let base = parsed(&["claim", "--next"]).asked();
     assert_eq!(
         base,
         "{\"command\": \"claim\", \"ids\": null, \"next\": true, \"offline\": false, \
          \"remote\": null}"
     );
-    let projected = parsed(&["claim", "--next", "--fields", "id,title"]).asked();
-    assert_eq!(projected, base);
+    let filtered = parsed(&[
+        "claim",
+        "--next",
+        "-t",
+        "bug",
+        "--sort",
+        "leverage",
+        "--uncontested",
+        "--context",
+        "--fields",
+        "id,title",
+    ])
+    .asked();
+    for part in [
+        "\"type\": [\"bug\"]",
+        "\"sort\": \"leverage\"",
+        "\"uncontested\": true",
+    ] {
+        assert!(filtered.contains(part), "missing {part} in {filtered}");
+    }
+    for omitted in ["\"context\"", "\"fields\""] {
+        assert!(
+            !filtered.contains(omitted),
+            "output flag {omitted} must stay unsigned in {filtered}"
+        );
+    }
+    let upper = "01B22732-F396-7409-BC2D-C0BF5975FBB3";
+    let lower = "01b22732-f396-7409-bc2d-c0bf5975fbb3";
+    let with_parent = parsed(&["claim", "--next", "--parent", upper, "--by-uid"]).asked();
+    assert!(with_parent.contains("\"by_uid\": true"), "{with_parent}");
     assert!(
-        !projected.contains("\"fields\""),
-        "output flag must stay unsigned in {projected}"
+        with_parent.contains(&format!("\"parent\": \"{lower}\"")),
+        "{with_parent}"
     );
 }
 
 #[test]
-fn declarative_exclusive_groups_are_enforced() {
-    assert!(usage(&["recap", "--advance", "--no-advance"]).contains("cannot be used with"));
-    assert!(usage(&["ready", "ex-1", "--epic", "ex-2"]).contains("cannot be used with"));
+fn declarative_requires_exclusive_groups_and_min_bounds_are_enforced() {
+    assert!(usage(&["claim", "ex-1", "--sort", "leverage"]).contains("--next"));
+    assert!(usage(&["claim", "ex-1", "--uncontested"]).contains("--next"));
+    assert!(
+        usage(&["show", "ex-1", "--no-comments", "--last-comments", "1"])
+            .contains("cannot be used with")
+    );
+    assert!(
+        usage(&["resolve", "ex-1", "--take", "a", "--value", "b"]).contains("cannot be used with")
+    );
+    assert!(usage(&["list", "--mine", "--unclaimed"]).contains("cannot be used with"));
+
+    let neg_offset = parsed(&["list", "--offset", "-1"])
+        .validate_bounds()
+        .expect_err("negative offset must fail validation");
+    assert_eq!(neg_offset.code, Code::Validation);
+    assert_eq!(neg_offset.message, "--offset cannot be negative");
+
+    let neg_depth = parsed(&["tree", "--depth", "-2"])
+        .validate_bounds()
+        .expect_err("negative depth must fail validation");
+    assert_eq!(neg_depth.code, Code::Validation);
+    assert_eq!(neg_depth.message, "--depth cannot be negative");
+
+    let neg_comments = parsed(&["show", "ex-1", "--last-comments", "-1"])
+        .validate_bounds()
+        .expect_err("negative last-comments must fail validation");
+    assert_eq!(neg_comments.code, Code::Validation);
+    assert_eq!(neg_comments.message, "--last-comments cannot be negative");
+
+    let neg_diff_limit = parsed(&["diff", "--limit", "-1"])
+        .validate_bounds()
+        .expect_err("negative diff limit must fail validation");
+    assert_eq!(neg_diff_limit.code, Code::Validation);
+    assert_eq!(neg_diff_limit.message, "--limit cannot be negative");
+
     assert!(parsed(&["list", "--limit", "-1"]).validate_bounds().is_ok());
 }

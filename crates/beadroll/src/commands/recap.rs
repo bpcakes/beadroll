@@ -383,7 +383,7 @@ fn number(n: u64) -> Value {
     Value::from(i64::try_from(n).unwrap_or(i64::MAX))
 }
 
-fn summary(op: &Op, st: &State) -> String {
+pub(crate) fn summary(op: &Op, st: &State) -> String {
     let why = |what: &str, reason: Option<&str>| match reason.filter(|r| !r.is_empty()) {
         Some(reason) => format!("{what}: {reason}"),
         None => what.to_owned(),

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use beadroll_core::json::{Int, Object, Value};
 use beadroll_core::metadata::{Counts, Metadata};
+use beadroll_core::published::JournalPath;
 use beadroll_store::{
     Endpoint, Memo, MetadataRead, Workspace, claim_files, layout, published_to, relative,
     relative_name, segment_files,
@@ -78,9 +79,9 @@ impl Baseline for Stored<'_> {
 }
 
 fn segment_stream(ws: &Workspace) -> Result<impl Iterator<Item = (PathBuf, String)> + '_, Error> {
-    Ok(segment_files(ws)?.into_iter().map(|path| {
+    Ok(segment_files(ws)?.into_iter().filter_map(|path| {
         let name = relative(ws, &path);
-        (path, name)
+        JournalPath::is_canonical_segment(&name).then_some((path, name))
     }))
 }
 
@@ -105,7 +106,8 @@ pub(crate) fn unpublished_against(
         }
     }
     for path in claim_files(ws)?.iter() {
-        if !baseline.has_claim(&relative_name(ws, path)) {
+        let name = relative_name(ws, path);
+        if JournalPath::is_canonical_attempt(&name) && !baseline.has_claim(&name) {
             count = count
                 .add(&Int::from(1))
                 .ok_or_else(|| baseline.claim_overflow())?;
@@ -130,7 +132,10 @@ pub(crate) fn published_counts(ws: &Workspace, memo: &mut Memo) -> Result<Object
         counts.insert(name, Value::from(lines));
     }
     for path in claim_files(ws)?.iter() {
-        counts.insert(relative(ws, path), Value::from(1));
+        let name = relative(ws, path);
+        if JournalPath::is_canonical_attempt(&name) {
+            counts.insert(name, Value::from(1));
+        }
     }
     Ok(counts)
 }
@@ -155,6 +160,17 @@ pub fn unpublished_count(ws: &Workspace) -> Result<Option<Int>, Error> {
         _ => return Ok(None),
     };
     let meta = ws.metadata(MetadataRead::Lenient)?;
+    unpublished_count_from(ws, &endpoint, &meta)
+}
+
+pub fn unpublished_count_strict(ws: &Workspace) -> Result<Option<Int>, Error> {
+    let Some(endpoint) = ws.endpoint(None)? else {
+        return Ok(None);
+    };
+    if endpoint.url.is_empty() {
+        return Ok(None);
+    }
+    let meta = ws.metadata(MetadataRead::Strict)?;
     unpublished_count_from(ws, &endpoint, &meta)
 }
 
@@ -194,7 +210,9 @@ mod tests {
     use beadroll_store::{Memo, layout};
     use beadroll_test_support::{Sandbox, built_bead};
 
-    use super::{Stored, segment_stream, unpublished_against, unpublished_with_remote};
+    use super::{
+        Stored, published_counts, segment_stream, unpublished_against, unpublished_with_remote,
+    };
     use crate::testing::store;
 
     #[test]
@@ -236,5 +254,49 @@ mod tests {
             unpublished_against(&ws, segment_stream(&ws).unwrap(), &mut memo, &stored).unwrap();
         assert_eq!(from_remote, 3);
         assert_eq!(from_stored, Int::from(3));
+    }
+
+    #[test]
+    fn counts_skip_non_canonical_machine_folders_and_file_names() {
+        let sandbox = Sandbox::new(built_bead());
+        let ws = store(&sandbox, "counts-filtered");
+        let valid = ws.events_dir.join("aaaa0001");
+        std::fs::create_dir_all(valid.join(layout::CLAIMS)).unwrap();
+        std::fs::write(valid.join("000001.jsonl"), "{}\n{}\n").unwrap();
+        std::fs::write(valid.join("notes.jsonl"), "{}\n{}\n{}\n").unwrap();
+        std::fs::write(
+            valid
+                .join(layout::CLAIMS)
+                .join("0190a8a2-5e9a-7000-8000-000000000001.json"),
+            "{}\n",
+        )
+        .unwrap();
+        std::fs::write(valid.join(layout::CLAIMS).join("UPPER.json"), "{}\n").unwrap();
+
+        for bogus in ["arbitrary-name", "0000AB01", "bad\nname"] {
+            let folder = ws.events_dir.join(bogus);
+            std::fs::create_dir_all(folder.join(layout::CLAIMS)).unwrap();
+            std::fs::write(folder.join("000001.jsonl"), "{}\n{}\n{}\n").unwrap();
+            std::fs::write(
+                folder
+                    .join(layout::CLAIMS)
+                    .join("0190a8a2-5e9a-7000-8000-000000000002.json"),
+                "{}\n",
+            )
+            .unwrap();
+        }
+
+        let mut memo = Memo::load(&ws);
+        let empty = HashMap::new();
+        assert_eq!(unpublished_with_remote(&ws, &mut memo, &empty).unwrap(), 3);
+        let counts = published_counts(&ws, &mut memo).unwrap();
+        let keys: Vec<&str> = counts.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "events/aaaa0001/000001.jsonl",
+                "events/aaaa0001/claims/0190a8a2-5e9a-7000-8000-000000000001.json",
+            ]
+        );
     }
 }

@@ -181,7 +181,7 @@ const ARGUMENTS: [Case; 18] = [
         (
             1,
             "",
-            r#"{"error": {"code": "CYCLE", "message": "{key} -> {key} would create a dependency cycle"}}"#,
+            r#"{"error": {"code": "CYCLE", "message": "{key} -> {key} would create a dependency cycle", "details": {"cycle": ["{key}", "{key}"]}, "retryable": false, "hint": "inspect the cycle path in `details.cycle` and adjust dependencies"}}"#,
         ),
     ),
     (&[b"search", b"\xff"], (0, "No matches", ""), (0, "[]", "")),
@@ -248,6 +248,9 @@ pub(super) fn with_error_defaults(stderr: &str) -> String {
     } else {
         "false"
     };
+    if prefix.contains("\"hint\":") {
+        return stderr.to_owned();
+    }
     let hint = json_ascii_bytes(spec.default_hint.as_bytes());
     if prefix.contains("\"retryable\":") {
         format!("{prefix}, \"hint\": {hint}}}}}")

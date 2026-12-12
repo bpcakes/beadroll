@@ -1,6 +1,17 @@
-use super::round::AfterError;
+use super::round::{AfterError, Remedies};
 use super::{ROUNDS, Rebuild, RenameBaseline, SyncReport, longest_pause};
 use crate::Error;
+
+fn damage() -> Error {
+    Error::SyncRepoDamaged("corrupt".to_owned())
+}
+
+fn mismatch() -> Error {
+    Error::WorkspaceMismatch {
+        message: "other".to_owned(),
+        found: beadroll_core::json::Value::from("b"),
+    }
+}
 
 #[test]
 fn pause_bound_doubles_then_stays_capped() {
@@ -23,29 +34,50 @@ fn pause_bound_handles_zero_and_extreme_attempts() {
 
 #[test]
 fn rebuild_allowance_is_spent_once_for_damage() {
-    let damage = Error::SyncRepoDamaged("corrupt".to_owned());
-    let mismatch = Error::WorkspaceMismatch {
-        message: "other".to_owned(),
-        found: beadroll_core::json::Value::from("b"),
-    };
     let mut rebuild = Rebuild::Available;
-    assert!(!rebuild.consume_for_damage(&mismatch));
+    assert!(!rebuild.consume_for_damage(&mismatch()));
     assert_eq!(rebuild, Rebuild::Available);
-    assert!(matches!(
-        rebuild.after_error(1, &mismatch),
-        AfterError::ConsiderAdoption
-    ));
-    assert!(matches!(
-        rebuild.after_error(2, &mismatch),
-        AfterError::Stop
-    ));
-    assert!(matches!(
-        rebuild.after_error(1, &damage),
-        AfterError::Rebuild
-    ));
+    assert!(rebuild.consume_for_damage(&damage()));
     assert_eq!(rebuild, Rebuild::Used);
-    assert!(!rebuild.consume_for_damage(&damage));
-    assert!(matches!(rebuild.after_error(2, &damage), AfterError::Stop));
+    assert!(!rebuild.consume_for_damage(&damage()));
+
+    let mut remedies = Remedies::untried();
+    assert_eq!(remedies.after_error(&damage()), AfterError::Rebuild);
+    assert_ne!(remedies.after_error(&damage()), AfterError::Rebuild);
+}
+
+#[test]
+fn a_round_spent_rebuilding_leaves_adoption_to_the_next_error() {
+    let mut remedies = Remedies::untried();
+    assert_eq!(remedies.after_error(&damage()), AfterError::Rebuild);
+    assert_eq!(
+        remedies.after_error(&mismatch()),
+        AfterError::ConsiderAdoption
+    );
+}
+
+#[test]
+fn an_error_after_a_round_that_exchanged_stops_without_adoption() {
+    let mut remedies = Remedies::untried();
+    remedies.after_exchange();
+    assert_eq!(remedies.after_error(&mismatch()), AfterError::Stop);
+
+    let mut rebuilt_later = Remedies::untried();
+    rebuilt_later.after_exchange();
+    assert_eq!(rebuilt_later.after_error(&damage()), AfterError::Rebuild);
+    assert_eq!(rebuilt_later.after_error(&mismatch()), AfterError::Stop);
+}
+
+#[test]
+fn adoption_is_considered_at_most_once() {
+    let mut remedies = Remedies::untried();
+    assert_eq!(
+        remedies.after_error(&mismatch()),
+        AfterError::ConsiderAdoption
+    );
+    assert_eq!(remedies.after_error(&mismatch()), AfterError::Stop);
+    assert_eq!(remedies.after_error(&damage()), AfterError::Rebuild);
+    assert_eq!(remedies.after_error(&mismatch()), AfterError::Stop);
 }
 
 #[test]

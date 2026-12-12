@@ -27,7 +27,8 @@ pub use attempt::Attempt;
 use attempt::Route;
 use deferred::unlocked_projection;
 pub(crate) use deferred::{
-    Deferrable, Deferred, DeferredGuard, DeferredOwned, Kept, with_lock_deferred, with_lock_keeping,
+    Deferrable, Deferred, DeferredGuard, DeferredOwned, HeldJournal, Kept, with_lock_deferred,
+    with_lock_keeping,
 };
 pub use emitter::Emitter;
 pub(crate) use emitter::{Made, names_parent, parent_problem};
@@ -138,7 +139,18 @@ impl<'a> Tx<'a> {
 
     pub fn state(&mut self) -> Result<&State, Error> {
         self.materialized
-            .ensure(self.ws, &self.replica, self.emitted.iter())?;
+            .ensure(self.ws, &self.replica, self.emitted.iter(), self.deferred)?;
+        self.materialized.state()
+    }
+
+    pub fn hydrate(&mut self, uids: impl IntoIterator<Item = EventId>) -> Result<&State, Error> {
+        self.materialized.hydrate(
+            self.ws,
+            &self.replica,
+            self.emitted.iter(),
+            uids,
+            self.deferred,
+        )?;
         self.materialized.state()
     }
 
@@ -286,5 +298,20 @@ impl Spent {
 
     pub fn is_empty(&self) -> bool {
         matches!(self.materialized, Materialized::ReplayNeeded)
+    }
+
+    pub(crate) fn unmodified_projection(&self) -> Option<&Projection> {
+        match &self.materialized {
+            Materialized::Projected {
+                applied: 0,
+                projection,
+                ..
+            } => Some(projection),
+            _ => None,
+        }
+    }
+
+    pub fn state(&self) -> Option<&State> {
+        self.materialized.state().ok()
     }
 }

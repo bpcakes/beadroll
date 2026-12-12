@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::codec::{Reader, Unreadable, Writer};
 use super::state_codec::{read_claim, read_how, read_tags, write_claim, write_how, write_tags};
 use crate::event::Field;
@@ -5,8 +7,8 @@ use crate::id::EventId;
 use crate::json::Object;
 use crate::query::split;
 use crate::state::{
-    Comment, DepTags, EndedClaim, Issue, LostClaim, Meta, Provisional, Register, Registers, Stale,
-    Stored, TextPlace, Texts, ValueField, is_text,
+    Comment, DepTags, EndedClaim, Issue, LostClaim, Meta, Provisional, Register, Registers,
+    ReleasedOffline, ReopenNote, Stale, Stored, TextPlace, Texts, ValueField, is_text,
 };
 
 static NO_MEMBERS: std::sync::LazyLock<Object> = std::sync::LazyLock::new(Object::new);
@@ -124,7 +126,10 @@ fn write_history(w: &mut Writer, issue: &Issue) {
     }
     w.count(issue.released_offline.len());
     for offline in &issue.released_offline {
-        write_offline(w, offline);
+        write_offline(w, &offline.claim);
+        w.id(offline.ending);
+        w.name(&offline.ended_by);
+        w.optional_text(offline.reason.as_deref());
     }
     w.count(issue.lost_claims.len());
     for lost in &issue.lost_claims {
@@ -139,13 +144,20 @@ fn write_history(w: &mut Writer, issue: &Issue) {
         w.id(stale.event);
         w.optional_target(stale.claim.as_ref());
     }
+    w.count(issue.reopen_notes.len());
+    for note in issue.reopen_notes.values() {
+        w.id(note.event);
+        w.name(&note.by);
+        w.text(&note.reason);
+    }
 }
 
 struct History {
     ended: Vec<EndedClaim>,
-    released: Vec<Provisional>,
+    released: Vec<ReleasedOffline>,
     lost: Vec<LostClaim>,
     stale: Vec<Stale>,
+    reopen_notes: BTreeMap<EventId, ReopenNote>,
 }
 
 fn read_history(r: &mut Reader<'_>) -> Result<History, Unreadable> {
@@ -161,7 +173,12 @@ fn read_history(r: &mut Reader<'_>) -> Result<History, Unreadable> {
     }
     let mut released = Vec::new();
     for _ in 0..r.count()? {
-        released.push(read_offline(r)?);
+        released.push(ReleasedOffline {
+            claim: read_offline(r)?,
+            ending: r.id()?,
+            ended_by: r.name()?,
+            reason: r.optional_text()?,
+        });
     }
     let mut lost = Vec::new();
     for _ in 0..r.count()? {
@@ -180,11 +197,22 @@ fn read_history(r: &mut Reader<'_>) -> Result<History, Unreadable> {
             claim: r.optional_target()?,
         });
     }
+    let mut reopen_notes = BTreeMap::new();
+    for _ in 0..r.count()? {
+        let event = r.id()?;
+        let note = ReopenNote {
+            event,
+            by: r.name()?,
+            reason: r.text()?,
+        };
+        reopen_notes.insert(event, note);
+    }
     Ok(History {
         ended,
         released,
         lost,
         stale,
+        reopen_notes,
     })
 }
 
@@ -281,6 +309,7 @@ pub(crate) fn read_texts(
         }
     }
     issue.claim_history = history.ended;
+    issue.reopen_notes = history.reopen_notes;
     issue.released_offline = history.released;
     issue.lost_claims = history.lost;
     issue.stale = history.stale;

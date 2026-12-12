@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use beadroll_core::json::{Format, Object, write};
 use beadroll_store::Settings;
-use beadroll_test_support::{Json, Machine, Sandbox, json, json_id, parse_json};
+use beadroll_test_support::events::Event;
+use beadroll_test_support::{Json, Machine, Sandbox, git, json, json_id, parse_json};
 
 pub(crate) fn machine(sandbox: &Sandbox, name: &str) -> Machine {
     let machine = Machine::new(sandbox, name);
@@ -24,9 +25,74 @@ pub(crate) fn create(machine: &Machine, args: &[&str]) -> String {
     json_id(&machine.bead(full).expect("create succeeds"))
 }
 
+pub(crate) fn progress_of(node: &Json) -> Option<(i64, i64)> {
+    Some((
+        node.get("children_done")?.as_i64()?,
+        node.get("children_total")?.as_i64()?,
+    ))
+}
+
 pub(crate) fn workspace_dir(machine: &Machine) -> PathBuf {
     let info = machine.bead(["info"]).expect("bead info");
     PathBuf::from(info["path"].as_str().expect("workspace path"))
+}
+
+pub(crate) fn first_event_id(machine: &Machine, replica: &str) -> String {
+    let path = workspace_dir(machine)
+        .join("events")
+        .join(replica)
+        .join("000001.jsonl");
+    let text = std::fs::read_to_string(path).expect("read segment");
+    let first = text.lines().next().expect("first event line");
+    parse_json(first).expect("event JSON")["id"]
+        .as_str()
+        .expect("event id")
+        .to_owned()
+}
+
+pub(crate) fn write_segment(machine: &Machine, replica: &str, events: &[Json]) {
+    let dir = workspace_dir(machine).join("events").join(replica);
+    std::fs::create_dir_all(&dir).expect("create replica dir");
+    let mut body = String::new();
+    for event in events {
+        body.push_str(&as_written(event));
+        body.push('\n');
+    }
+    std::fs::write(dir.join("000001.jsonl"), body).expect("write segment");
+}
+
+pub(crate) fn parent_edge(
+    id: &str,
+    replica: &str,
+    prev: Option<&str>,
+    child: &str,
+    parent: &str,
+) -> Json {
+    let deps: Vec<&str> = match prev {
+        Some(prev) => vec![prev, child, parent],
+        None => vec![child, parent],
+    };
+    Event::new(id, "dep_add")
+        .replica(replica)
+        .deps(&deps)
+        .actor(json!({"agent": "codex"}))
+        .issue(child)
+        .data(json!({"to": parent, "type": "parent-child"}))
+        .json()
+}
+
+pub(crate) fn clone_mirror(sandbox: &Sandbox, name: &str) -> PathBuf {
+    let moved = sandbox.root().join(name);
+    git(
+        [
+            "clone",
+            "--mirror",
+            sandbox.origin().to_str().expect("origin utf8"),
+            moved.to_str().expect("mirror utf8"),
+        ],
+        None,
+    );
+    moved
 }
 
 pub(crate) fn ok(machine: &Machine, args: &[&str]) -> String {

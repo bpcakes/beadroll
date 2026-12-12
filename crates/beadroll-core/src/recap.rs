@@ -1,6 +1,10 @@
+mod cursor;
+
 use crate::id::EventId;
 use crate::journal::SettledJournal;
 use crate::order::causal_order;
+
+pub use cursor::{CursorError, decode_cursor, encode_cursor};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Window<'a> {
@@ -15,6 +19,41 @@ pub struct Unseen {
     pub earlier: u64,
     pub frontier: Vec<EventId>,
     pub placed: Vec<EventId>,
+}
+
+pub fn placed_frontier(journal: SettledJournal<'_>) -> Vec<EventId> {
+    let order = crate::order::Order::of(journal);
+    frontier_indices(journal, &order.ordered)
+}
+
+pub(crate) fn frontier_indices(journal: SettledJournal<'_>, ordered: &[usize]) -> Vec<EventId> {
+    let events = journal.events();
+    let mut built_on = vec![false; events.len()];
+    for &at in ordered {
+        let Some((id, event)) = events.get_index(at) else {
+            continue;
+        };
+        if journal.quarantined().contains_key(id) {
+            continue;
+        }
+        for dep_at in event
+            .deps()
+            .iter()
+            .filter_map(|dep| events.get_index_of(dep))
+        {
+            if let Some(flag) = built_on.get_mut(dep_at) {
+                *flag = true;
+            }
+        }
+    }
+    let mut heads: Vec<EventId> = ordered
+        .iter()
+        .copied()
+        .filter(|&at| !built_on.get(at).copied().unwrap_or(true))
+        .filter_map(|at| events.get_index(at).map(|(id, _)| *id))
+        .collect();
+    heads.sort_unstable();
+    heads
 }
 
 pub fn unseen(journal: SettledJournal<'_>, window: Window<'_>) -> Unseen {

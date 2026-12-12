@@ -84,8 +84,8 @@ fn a_childs_key_is_settled_at_its_create() {
     assert_eq!(keys, ["pr-base.2.1", "pr-base.1.1"]);
     let imported = state.issue(EventId::parse(&id(15)).unwrap()).unwrap();
     assert!(imported.dangling().is_empty(), "{:?}", imported.dangling());
-    let bound: Vec<String> = (imported.deps().iter())
-        .map(|(edge, _)| state.target_key(edge.to()).into_owned())
+    let bound: Vec<String> = (imported.deps().keys())
+        .map(|edge| state.target_key(edge.to()).into_owned())
         .collect();
     assert_eq!(bound, ["pr-base.1.1"]);
 }

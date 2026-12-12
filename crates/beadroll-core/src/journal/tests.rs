@@ -439,6 +439,7 @@ fn settled_problems_and_causal_past_keep_typed_event_ids_and_targets() {
     );
     let events: Vec<Option<EventId>> = settled.invalid().iter().map(|p| p.event).collect();
     assert_eq!(events, [None, Some(eid(2)), Some(eid(1)), Some(eid(4))]);
+    assert!(settled.unplaced_event(eid(4)).is_some());
     let derived = settled.invalid()[2].clone();
     let later = Problem::new(Some(eid(1)), "reader".into(), "problem with the ancestor");
     journal.report(later.clone());
@@ -449,8 +450,10 @@ fn settled_problems_and_causal_past_keep_typed_event_ids_and_targets() {
     ));
 
     let mut past = journal.causal_past_of(eid(3)).unwrap();
+    let settled_past = past.settled_view();
+    assert!(settled_past.unplaced_event(eid(4)).is_none());
     assert_eq!(
-        past.settled_view().invalid(),
+        settled_past.invalid(),
         [report.clone(), derived.clone(), later.clone()]
     );
     past.add_segment(valid_child.as_bytes(), "a", "child copy");

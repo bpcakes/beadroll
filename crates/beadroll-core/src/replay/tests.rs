@@ -82,7 +82,8 @@ fn answers(state: &State, flawed: HistoryKind) -> Vec<(String, String)> {
             format!("{:?}", state.cycles(edges)),
         );
     }
-    let export: Vec<String> = state.export_records().into_iter().map(shown).collect();
+    let records = state.hydrated().unwrap().export_records();
+    let export: Vec<String> = records.into_iter().map(shown).collect();
     say("export".into(), export.join("\n"));
     say("renames".into(), format!("{:?}", state.renames()));
     let mut integrity: Vec<String> = (state.integrity().iter())
@@ -97,6 +98,7 @@ fn answers(state: &State, flawed: HistoryKind) -> Vec<(String, String)> {
     say("orphans".into(), state.orphans().to_string());
     say("comments".into(), state.comment_count().to_string());
     say("by thread".into(), format!("{:?}", state.last_by_thread()));
+    say("by owner".into(), format!("{:?}", state.last_by_owner()));
     say("chain breaks".into(), format!("{:?}", state.chain_breaks()));
     let events: Vec<EventId> = state
         .events()

@@ -108,7 +108,7 @@ pub(super) fn apply_event(
         Op::Release(ending) => claims::release(&c, issue, ending),
         Op::Close(ending) => claims::close(&c, issue, ending, EndingKind::Close),
         Op::Delete(ending) => claims::close(&c, issue, ending, EndingKind::Delete),
-        Op::Reopen { .. } => claims::reopen(&c, issue),
+        Op::Reopen { reason } => claims::reopen(&c, issue, reason.as_deref()),
         Op::Comment { text, author } => {
             st.comment_count += 1;
             comment(&c, issue, st.comment_count, text, author.as_deref())
@@ -362,6 +362,16 @@ fn write_status(
     issue
         .reg
         .with_status_mut(|tags| write_entry(k, tags, stamp, entry, supersede));
+    let notes_before = issue.reopen_notes.len();
+    issue.reopen_notes.retain(|event, _| {
+        issue
+            .reg
+            .status()
+            .is_some_and(|tags| tags.contains_key(event))
+    });
+    if issue.reopen_notes.len() != notes_before {
+        issue.texts_changed();
+    }
     issue.stamps.wrote(Field::ClosedAt, Field::Status);
     issue.stamps.wrote(Field::CloseReason, Field::Status);
 }
