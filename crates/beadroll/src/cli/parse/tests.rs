@@ -296,6 +296,7 @@ fn by_uid_is_accepted_on_every_issue_command_and_refused_elsewhere() {
         &["stats", "--by-uid", uid],
         &["resolve", "--by-uid", uid],
         &["context", "--by-uid", uid],
+        &["diff", "--by-uid", "--epic", uid],
         &["dep", "--by-uid", "add", uid, uid],
         &["comments", "--by-uid", "add", "--", uid, "decision"],
         &["log", "--by-uid", uid],
@@ -473,6 +474,12 @@ fn declarative_requires_exclusive_groups_and_min_bounds_are_enforced() {
         .expect_err("negative last-comments must fail validation");
     assert_eq!(neg_comments.code, Code::Validation);
     assert_eq!(neg_comments.message, "--last-comments cannot be negative");
+
+    let neg_diff_limit = parsed(&["diff", "--limit", "-1"])
+        .validate_bounds()
+        .expect_err("negative diff limit must fail validation");
+    assert_eq!(neg_diff_limit.code, Code::Validation);
+    assert_eq!(neg_diff_limit.message, "--limit cannot be negative");
 
     assert!(parsed(&["list", "--limit", "-1"]).validate_bounds().is_ok());
 }

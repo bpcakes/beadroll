@@ -327,11 +327,10 @@ fn a_count_is_remembered_for_the_bytes_its_identity_covers() {
     let stop = AtomicBool::new(false);
     let (growing, grows) = std::sync::mpsc::channel();
     let uncovered = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let mut journal = std::fs::OpenOptions::new()
-                .append(true)
-                .open(&file)
-                .unwrap();
+        let file = &file;
+        let stop = &stop;
+        scope.spawn(move || {
+            let mut journal = std::fs::OpenOptions::new().append(true).open(file).unwrap();
             journal.write_all(LINE).unwrap();
             growing.send(()).unwrap();
             for _ in 1..APPENDS {
@@ -344,7 +343,7 @@ fn a_count_is_remembered_for_the_bytes_its_identity_covers() {
         grows.recv().unwrap();
         let uncovered = (0..READS).find_map(|_| {
             let mut memo = Memo::default();
-            let counted = memo.lines("p", &file).ok();
+            let counted = memo.lines("p", file).ok();
             let known = memo.files.get("p");
             let remembered = known.and_then(|known| known.lines);
             let covered = known.map(|known| (known.key.len / LINE.len() as u64) as usize);

@@ -131,7 +131,8 @@ impl Link<'_> {
             return Ok(None);
         }
         let said = String::from_utf8_lossy(stderr);
-        let said = strip(&said);
+        let said = self.redact_output(strip(&said));
+        let said = said.as_str();
         let (shown_ref, url) = (&self.ref_name, self.url_text());
         if remote_lacks_objects(said) {
             return Err(Error::RemoteDamaged(format!(

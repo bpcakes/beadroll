@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use super::{Names, apply_one, finish, finish_some};
+use super::{ApplyStep, Names, StepObserver, apply_one, finish, finish_some};
 use crate::id::EventId;
 use crate::journal::Rest;
 use crate::state::{Integrity, KeySpace, Knowledge, State};
@@ -23,15 +23,25 @@ impl Batch {
         superseded: &HashSet<EventId>,
         names: &Names,
     ) -> Result<(), KeySpace> {
-        apply_one(
-            &mut self.state,
-            knowledge,
-            at,
-            event,
-            inert,
-            superseded,
-            names,
+        self.apply_observed(
+            ApplyStep {
+                k: knowledge,
+                at,
+                event,
+                inert,
+                superseded,
+                names,
+            },
+            &mut (),
         )
+    }
+
+    pub(super) fn apply_observed<O: StepObserver>(
+        &mut self,
+        step: ApplyStep<'_>,
+        observer: &mut O,
+    ) -> Result<(), KeySpace> {
+        apply_one(&mut self.state, step, observer)
     }
 
     pub(super) fn integrity(&self) -> &[Integrity] {

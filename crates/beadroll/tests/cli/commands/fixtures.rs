@@ -4,7 +4,7 @@ use std::sync::Arc;
 use beadroll_core::json::{Format, Object, write};
 use beadroll_store::Settings;
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Json, Machine, Sandbox, json, json_id, parse_json};
+use beadroll_test_support::{Json, Machine, Sandbox, git, json, json_id, parse_json};
 
 pub(crate) fn machine(sandbox: &Sandbox, name: &str) -> Machine {
     let machine = Machine::new(sandbox, name);
@@ -25,6 +25,13 @@ pub(crate) fn create(machine: &Machine, args: &[&str]) -> String {
     json_id(&machine.bead(full).expect("create succeeds"))
 }
 
+pub(crate) fn progress_of(node: &Json) -> Option<(i64, i64)> {
+    Some((
+        node.get("children_done")?.as_i64()?,
+        node.get("children_total")?.as_i64()?,
+    ))
+}
+
 pub(crate) fn workspace_dir(machine: &Machine) -> PathBuf {
     let info = machine.bead(["info"]).expect("bead info");
     PathBuf::from(info["path"].as_str().expect("workspace path"))
@@ -41,13 +48,6 @@ pub(crate) fn first_event_id(machine: &Machine, replica: &str) -> String {
         .as_str()
         .expect("event id")
         .to_owned()
-}
-
-pub(crate) fn progress_of(node: &Json) -> Option<(i64, i64)> {
-    Some((
-        node.get("children_done")?.as_i64()?,
-        node.get("children_total")?.as_i64()?,
-    ))
 }
 
 pub(crate) fn write_segment(machine: &Machine, replica: &str, events: &[Json]) {
@@ -79,6 +79,20 @@ pub(crate) fn parent_edge(
         .issue(child)
         .data(json!({"to": parent, "type": "parent-child"}))
         .json()
+}
+
+pub(crate) fn clone_mirror(sandbox: &Sandbox, name: &str) -> PathBuf {
+    let moved = sandbox.root().join(name);
+    git(
+        [
+            "clone",
+            "--mirror",
+            sandbox.origin().to_str().expect("origin utf8"),
+            moved.to_str().expect("mirror utf8"),
+        ],
+        None,
+    );
+    moved
 }
 
 pub(crate) fn ok(machine: &Machine, args: &[&str]) -> String {

@@ -1,3 +1,4 @@
+mod briefing_and_queries;
 mod by_uid;
 mod claim_endings;
 mod claim_locations;
@@ -11,6 +12,7 @@ mod colour;
 mod conflicts;
 mod context;
 mod deep_tree;
+mod diff;
 mod end_to_end;
 pub(crate) mod fixtures;
 mod format_policy;
