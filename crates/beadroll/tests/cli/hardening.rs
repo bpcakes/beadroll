@@ -5,8 +5,44 @@ use std::process::Command;
 use std::time::Duration;
 
 use beadroll_test_support::{
-    GIT_IDENTITY, Machine, Sandbox, git, git_command, path_text, run_within,
+    GIT_IDENTITY, Machine, Sandbox, git, git_command, json_member, path_text, run_within,
 };
+
+fn origin_workspaces<const N: usize>(urls: [&str; N]) -> [[String; 4]; N] {
+    let sandbox = crate::sandbox();
+    let one = Machine::new(&sandbox, "one");
+    let two = Machine::new(&sandbox, "two");
+    let worktree = sandbox.root().join("one-wt");
+    git(
+        ["worktree", "add", "-q", path_text(&worktree)],
+        Some(one.checkout()),
+    );
+    let sub = one.checkout().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+
+    urls.map(|url| {
+        one.set_origin(url);
+        two.set_origin(url);
+        [
+            ("clone", &one, None),
+            ("worktree", &one, Some(worktree.as_path())),
+            ("subdirectory", &one, Some(sub.as_path())),
+            ("second clone", &two, None),
+        ]
+        .map(|(place, machine, cwd)| {
+            let data = crate::fixtures::info_in(machine, cwd);
+            assert_eq!(
+                json_member(&data, "remote").as_str(),
+                Some(url),
+                "{url} in the {place}"
+            );
+            json_member(&data, "workspace")
+                .as_str()
+                .expect("an id")
+                .to_owned()
+        })
+    })
+}
 
 fn dangling_pair(sandbox: &Sandbox) -> (Machine, Machine) {
     let a = Machine::new(sandbox, "m1").initialized("ex");

@@ -164,6 +164,18 @@ impl Machine {
         .to_owned()
     }
 
+    pub fn set_origin(&self, url: impl AsRef<OsStr>) {
+        crate::git(
+            [
+                "remote".as_ref(),
+                "set-url".as_ref(),
+                "origin".as_ref(),
+                url.as_ref(),
+            ],
+            Some(self.checkout()),
+        );
+    }
+
     pub fn export(&self) -> String {
         let run = self.run(["export"]);
         assert!(run.status.success(), "bead export failed: {}", run.stderr);

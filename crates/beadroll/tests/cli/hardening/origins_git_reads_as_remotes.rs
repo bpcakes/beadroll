@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 
-use beadroll_test_support::{Json, Machine, Sandbox, git, git_command, json_member};
+use beadroll_test_support::{Json, Machine, Sandbox, git_command, json_member};
 
 use crate::fixtures::info_in as info;
 
@@ -23,17 +23,6 @@ fn git_env(sandbox: &Sandbox, text: &str) -> BTreeMap<OsString, OsString> {
 
 #[test]
 fn origin_shapes_git_reads_as_remotes_are_one_workspace() {
-    let sandbox = crate::sandbox();
-    let one = Machine::new(&sandbox, "one");
-    let two = Machine::new(&sandbox, "two");
-    let worktree = sandbox.root().join("one-wt");
-    let worktree_text = worktree.to_str().expect("a UTF-8 path");
-    git(
-        ["worktree", "add", "-q", worktree_text],
-        Some(one.checkout()),
-    );
-    let subdirectory = one.checkout().join("sub");
-    std::fs::create_dir(&subdirectory).unwrap();
     let urls = [
         "myhost:org/repo.git",
         "host.example:org/repo.git",
@@ -42,35 +31,11 @@ fn origin_shapes_git_reads_as_remotes_are_one_workspace() {
         "HTTPS://host.example/org/repo.git",
         "codecommit::us-east-1://my-repo",
     ];
-    for url in urls {
-        for machine in [&one, &two] {
-            git(
-                ["remote", "set-url", "origin", url],
-                Some(machine.checkout()),
-            );
-        }
-        let seen = [
-            ("clone", info(&one, None)),
-            ("worktree", info(&one, Some(&worktree))),
-            ("subdirectory", info(&one, Some(&subdirectory))),
-            ("other clone", info(&two, None)),
-        ];
-        let ids: Vec<(&str, &Json)> = seen
-            .iter()
-            .map(|(place, info)| (*place, json_member(info, "workspace")))
-            .collect();
+    for (url, ids) in urls.into_iter().zip(super::origin_workspaces(urls)) {
         assert!(
-            ids.iter().all(|(_, id)| *id == ids[0].1),
-            "origin={url}: git reads {url:?} as a remote, yet each checkout got its own \
-             tracker: {ids:?}"
+            ids.iter().all(|id| id == &ids[0]),
+            "{url:?} yielded different workspaces across checkouts: {ids:?}"
         );
-        for (place, info) in &seen {
-            assert_eq!(
-                json_member(info, "remote"),
-                &Json::from(url),
-                "origin={url}: {place}: the remote became a path under the checkout"
-            );
-        }
     }
 }
 
@@ -83,10 +48,7 @@ fn upper_case_scheme_is_the_same_remote() {
         "https://host.example/org/repo.git",
         "HTTPS://host.example/org/repo.git",
     ] {
-        git(
-            ["remote", "set-url", "origin", url],
-            Some(machine.checkout()),
-        );
+        machine.set_origin(url);
         ids.push(json_member(&info(&machine, None), "workspace").clone());
     }
     assert_eq!(
@@ -120,10 +82,7 @@ fn scp_and_shorthand_origins_sync() {
         let mut a = Machine::new(&sandbox, &format!("{shape}-a"));
         let mut b = Machine::new(&sandbox, &format!("{shape}-b"));
         for machine in [&mut a, &mut b] {
-            git(
-                ["remote", "set-url", "origin", &url],
-                Some(machine.checkout()),
-            );
+            machine.set_origin(&url);
             machine.extra.extend(env.clone());
         }
         let reached = git_command()

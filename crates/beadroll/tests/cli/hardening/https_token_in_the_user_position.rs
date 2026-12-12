@@ -1,6 +1,6 @@
 use std::net::TcpListener;
 
-use beadroll_test_support::{Machine, git, json_member, parse_json};
+use beadroll_test_support::{Machine, json_member, parse_json};
 
 use crate::fixtures::{meta_path, metas, read_json};
 
@@ -70,10 +70,7 @@ fn token_user_part_of_origin_is_not_shown() {
     let sandbox = crate::sandbox();
     let machine = Machine::new(&sandbox, "origin-token");
     let url = format!("http://{TOKEN}:x-oauth-basic@127.0.0.1:{port}/org/repo.git");
-    git(
-        ["remote", "set-url", "origin", &url],
-        Some(machine.checkout()),
-    );
+    machine.set_origin(&url);
     let made = machine.run(["init", "--prefix", "ex", "--json"]);
     assert_eq!(made.returncode(), 0, "{}", made.stderr);
     let info = machine.run(["info", "--json"]);

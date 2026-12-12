@@ -4,7 +4,7 @@ use beadroll_test_support::{
     Gate, Json, Machine, Sandbox, beside, code, executable, git, parse_json, path_text,
 };
 
-use super::{json, mirrored_tracker, set_origin, titles, workspace};
+use super::{json, mirrored_tracker, titles, workspace};
 use crate::fixtures::metas;
 
 fn import_records(sandbox: &Sandbox) -> PathBuf {
@@ -22,7 +22,7 @@ fn init_starts_nothing_when_joining_the_published_tracker_fails() {
     let sandbox = crate::sandbox();
     let (a, moved) = mirrored_tracker(&sandbox);
     let b = crate::rust_only(&sandbox, "b");
-    set_origin(&b, &moved);
+    b.set_origin(&moved);
     let records = import_records(&sandbox);
     let failed = b
         .cmd(["init", "--import", path_text(&records), "--json"])
@@ -43,7 +43,7 @@ fn init_starts_nothing_when_the_adopted_tracker_vanishes() {
     let sandbox = crate::sandbox();
     let (_, moved) = mirrored_tracker(&sandbox);
     let b = crate::rust_only(&sandbox, "b");
-    set_origin(&b, &moved);
+    b.set_origin(&moved);
     let gate = Gate::new(&sandbox, "adopted-fetch");
     let failpoints = format!("fetch.result@nth(2)={}", gate.action());
     let gone = [
@@ -75,7 +75,7 @@ fn init_reports_what_it_left_unpublished_in_the_adopted_tracker() {
     let hook = moved.join("hooks").join("pre-receive");
     executable(&hook, "#!/bin/sh\necho refused >&2\nexit 1\n");
     let b = Machine::new(&sandbox, "b");
-    set_origin(&b, &moved);
+    b.set_origin(&moved);
     let records = import_records(&sandbox);
     let run = b.run(["init", "--import", path_text(&records), "--json"]);
     assert_eq!(run.returncode(), 0, "{}", run.stderr);

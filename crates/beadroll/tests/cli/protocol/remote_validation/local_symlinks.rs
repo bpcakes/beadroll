@@ -225,10 +225,7 @@ fn symlinked_pending_directory_blocks_workspace_adoption() {
         None,
     );
     let b = Machine::new(&sandbox, "adopt-pending-link");
-    git(
-        ["remote", "set-url", "origin", path_text(&moved)],
-        Some(b.checkout()),
-    );
+    b.set_origin(&moved);
     let derived_id = b.bead(["info"]).unwrap()["workspace"]
         .as_str()
         .expect("derived workspace id")

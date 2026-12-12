@@ -120,10 +120,7 @@ fn global_push_instead_of_is_honoured() {
     let mut a = Machine::new(&sandbox, "a");
     let config = format!("[url \"{origin}\"]\n\tpushInsteadOf = {}\n", ro.display());
     a.extra.extend(scratch_git_config(&sandbox, &config));
-    git(
-        ["remote", "set-url", "origin", &ro.display().to_string()],
-        Some(a.checkout()),
-    );
+    a.set_origin(&ro);
     a.bead(["init", "--offline"]);
     a.bead(["create", "x", "--offline"]);
     let started = Instant::now();

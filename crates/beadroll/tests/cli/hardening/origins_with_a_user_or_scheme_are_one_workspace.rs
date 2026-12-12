@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
@@ -53,48 +53,13 @@ fn git_env(root: &Path, more: &[(&str, &str)]) -> Env {
 
 #[test]
 fn shapes_with_a_user_or_scheme_give_one_workspace_everywhere() {
-    let sandbox = crate::sandbox();
-    let one = Machine::new(&sandbox, "one");
-    let two = Machine::new(&sandbox, "two");
-    let worktree = sandbox.root().join("one-wt");
-    let added = worktree.to_str().expect("a UTF-8 path");
-    git(["worktree", "add", "-q", added], Some(one.checkout()));
-    let sub = one.checkout().join("sub");
-    std::fs::create_dir(&sub).unwrap();
-    let mut ids = BTreeSet::new();
-    let mut calls = 0;
-    for url in [
+    let ids = super::origin_workspaces([
         "git@host.example:org/repo.git",
         "ssh://git@host.example/org/repo.git",
         "https://host.example/org/repo.git",
         "git://host.example/org/repo.git",
-    ] {
-        for machine in [&one, &two] {
-            git(
-                ["remote", "set-url", "origin", url],
-                Some(machine.checkout()),
-            );
-        }
-        let places = [
-            ("clone", &one, None),
-            ("worktree", &one, Some(worktree.as_path())),
-            ("subdirectory", &one, Some(sub.as_path())),
-            ("second clone", &two, None),
-        ];
-        for (place, machine, cwd) in places {
-            let data = info(machine, cwd);
-            calls += 1;
-            let workspace = json_member(&data, "workspace").as_str().expect("an id");
-            ids.insert(workspace.to_owned());
-            assert_eq!(
-                json_member(&data, "remote").as_str(),
-                Some(url),
-                "{url} in the {place}"
-            );
-        }
-    }
-    assert_eq!(calls, 16);
-    assert_eq!(ids, BTreeSet::from(["987c37c1f56322a0".to_owned()]));
+    ]);
+    assert_eq!(ids, [["987c37c1f56322a0"; 4]; 4]);
 }
 
 #[test]
@@ -115,10 +80,7 @@ fn scp_origin_with_a_user_syncs_over_ssh() {
     let mut a = Machine::new(&sandbox, "a");
     let mut b = Machine::new(&sandbox, "b");
     for machine in [&mut a, &mut b] {
-        git(
-            ["remote", "set-url", "origin", url],
-            Some(machine.checkout()),
-        );
+        machine.set_origin(url);
         machine.extra.extend(git_only.iter().cloned());
     }
     let mut ls_remote = Command::new("git");

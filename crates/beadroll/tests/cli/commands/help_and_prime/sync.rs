@@ -1,7 +1,7 @@
 use beadroll_test_support::{Json, Machine, code, parse_json};
 
 use super::super::fixtures::{
-    assert_sync_errors, fallback_after_move, published_mirror, rust_machine, set_origin,
+    assert_sync_errors, fallback_after_move, published_mirror, rust_machine,
 };
 
 fn assert_adopted(body: &Json) {
@@ -14,7 +14,7 @@ fn prime_sync_reads_adopted_workspace_after_remote_move() {
     let sandbox = crate::sandbox();
     let (moved, _) = published_mirror(&sandbox, "moved-prime.git", "Published before move");
     let c = Machine::new(&sandbox, "c");
-    set_origin(&c, &moved);
+    c.set_origin(&moved);
 
     let primed = c.bead(["prime", "--sync"]).unwrap();
     assert_adopted(&primed);
@@ -39,7 +39,7 @@ fn prime_sync_keeps_adopted_workspace_when_retry_exchange_fails() {
     let sandbox = crate::sandbox();
     let (moved, _) = published_mirror(&sandbox, "moved-prime-retry.git", "Published before move");
     let c = crate::rust_only(&sandbox, "c").synced();
-    set_origin(&c, &moved);
+    c.set_origin(&moved);
 
     let prime_body = fallback_after_move(&c, "prime");
     assert_adopted(&prime_body);

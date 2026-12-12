@@ -75,10 +75,7 @@ fn origin_with_at_sign_in_its_path_syncs() {
     let tracker = sandbox.bare("a:b@c-tracker.git");
     let machine = Machine::new(&sandbox, "path");
     let url = format!("file://{}", tracker.to_str().expect("a UTF-8 path"));
-    git(
-        ["remote", "set-url", "origin", url.as_str()],
-        Some(machine.checkout()),
-    );
+    machine.set_origin(url.as_str());
     git(["ls-remote", "origin"], Some(machine.checkout()));
     assert_eq!(machine.run(["init", "--prefix", "ex"]).returncode(), 0);
     machine.bead(["create", "through a path with an at sign"]);
