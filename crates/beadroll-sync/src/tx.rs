@@ -31,7 +31,7 @@ pub(crate) use deferred::{
     with_lock_keeping,
 };
 pub use emitter::Emitter;
-pub(crate) use emitter::{Made, names_parent, parent_problem};
+use emitter::named_parent;
 use heads::Heads;
 use materialized::Materialized;
 pub use minted::Minted;
@@ -154,20 +154,6 @@ impl<'a> Tx<'a> {
         self.materialized.state()
     }
 
-    fn judge_parent(&mut self, op: OpName, data: &Object) -> Result<(), Error> {
-        if self.materialized.state().is_err() {
-            self.state()?;
-        }
-        parent_problem(self.made(), &self.created, op, data)
-    }
-
-    fn made(&self) -> Made<'_> {
-        Made {
-            state: self.materialized.state().ok(),
-            applied: self.materialized.applied(),
-        }
-    }
-
     /// ```compile_fail
     /// fn elsewhere(tx: &mut beadroll_sync::Tx<'_>) {
     ///     tx.replica = beadroll_core::id::ReplicaId::from_u32(0xbb02);
@@ -197,13 +183,26 @@ impl<'a> Tx<'a> {
         data: Object,
         event_id: Option<Minted>,
     ) -> Result<EventId, Error> {
-        if names_parent(op, &data) {
-            self.judge_parent(op, &data)?;
-        }
-        self.emitter().emit(op, issue, data, event_id)
+        self.emit_to(JournalOrder::Sequenced, op, issue, data, event_id)
     }
 
-    fn emitter(&mut self) -> Emitter<'_> {
+    fn emit_to(
+        &mut self,
+        order: JournalOrder,
+        op: OpName,
+        issue: Option<EventId>,
+        data: Object,
+        event_id: Option<Minted>,
+    ) -> Result<EventId, Error> {
+        if matches!(self.materialized, Materialized::ReplayNeeded)
+            && named_parent(op, &data).is_some()
+        {
+            self.state()?;
+        }
+        self.emitter(order).emit(op, issue, data, event_id)
+    }
+
+    fn emitter(&mut self, order: JournalOrder) -> Emitter<'_> {
         Emitter {
             ws: self.ws,
             actor: &self.actor,
@@ -217,54 +216,20 @@ impl<'a> Tx<'a> {
             predecessor_waits: self.predecessor_waits,
             place: &self.place,
             ownership: &mut self.ownership,
-            order: JournalOrder::Sequenced,
+            order,
             writable: self.writable,
-            known: None,
+            materialized: &self.materialized,
         }
     }
 
     pub fn lend(&mut self) -> Result<(&State, Emitter<'_>), Error> {
+        self.lend_to(JournalOrder::Sequenced)
+    }
+
+    fn lend_to(&mut self, order: JournalOrder) -> Result<(&State, Emitter<'_>), Error> {
         self.state()?;
-        let Tx {
-            ws,
-            actor,
-            replica,
-            materialized,
-            heads,
-            emitted,
-            created,
-            waits,
-            predecessor,
-            predecessor_waits,
-            broken,
-            place,
-            ownership,
-            writable,
-            ..
-        } = self;
-        let state = materialized.state()?;
-        let applied = materialized.applied();
-        let emitter = Emitter {
-            ws,
-            actor,
-            replica: *replica,
-            heads,
-            emitted,
-            created,
-            waits,
-            predecessor,
-            predecessor_waits: *predecessor_waits,
-            broken: *broken,
-            place,
-            ownership,
-            order: JournalOrder::Sequenced,
-            writable: *writable,
-            known: Some(Made {
-                state: Some(state),
-                applied,
-            }),
-        };
-        Ok((state, emitter))
+        let emitter = self.emitter(order);
+        Ok((emitter.materialized.state()?, emitter))
     }
 
     pub fn into_state(mut self) -> Result<State, Error> {

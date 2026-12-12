@@ -1,5 +1,6 @@
 use std::ffi::OsStr;
 
+use beadroll_core::published::MANIFEST;
 use beadroll_core::text::{shell_quote, strip};
 use beadroll_git::{
     MAX_PEEL_OBJECT_BYTES, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES,
@@ -25,7 +26,7 @@ impl Link<'_> {
     }
 
     pub(super) fn manifest(&mut self, tip: &Oid) -> Result<Option<Vec<u8>>, Error> {
-        let name = format!("{tip}:manifest.json");
+        let name = format!("{tip}:{MANIFEST}");
         if let Ok(object) = self.helpers.objects.get(&name)
             && object.kind == ObjectKind::Blob
         {

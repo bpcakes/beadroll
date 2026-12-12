@@ -5,6 +5,34 @@ use crate::journal::{Journal, JournalOrder};
 use crate::json::{self, Value};
 use crate::text::{repr, str_of};
 
+pub const MANIFEST: &str = "manifest.json";
+
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum ManifestError {
+    #[error("unreadable manifest")]
+    Unreadable,
+    #[error("manifest belongs to workspace {}", str_of(.0))]
+    WorkspaceMismatch(Value),
+    #[error("unsupported format {0}")]
+    Format(String),
+}
+
+pub fn validate_manifest(bytes: &[u8], expected: &str) -> Result<(), ManifestError> {
+    let parsed = json::parse(bytes).map_err(|_| ManifestError::Unreadable)?;
+    let Value::Object(mut members) = parsed.value else {
+        return Err(ManifestError::Unreadable);
+    };
+    let found = members.swap_remove("workspace").unwrap_or(Value::Null);
+    if found.as_str() != Some(expected) {
+        return Err(ManifestError::WorkspaceMismatch(found));
+    }
+    let format = members.get("format").unwrap_or(&Value::Null);
+    if format.as_i64() != Some(FORMAT) {
+        return Err(ManifestError::Format(repr(format)));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum TreeError {
     #[error("the published journal has no manifest; refusing to adopt it")]
@@ -158,7 +186,7 @@ impl Tree {
         let mut manifest = None;
         let mut files = Vec::new();
         for (path, bytes) in entries {
-            if path == "manifest.json" {
+            if path == MANIFEST {
                 manifest = Some(bytes);
             } else if let Some(entry) = JournalPath::canonical(&path) {
                 let replica = entry.replica;
@@ -172,23 +200,14 @@ impl Tree {
             }
         }
         let manifest = manifest.ok_or(TreeError::NoManifest)?;
-        let parsed = json::parse(&manifest)
-            .map_err(|_| TreeError::UnreadableManifest)?
-            .value;
-        let Value::Object(members) = &parsed else {
-            return Err(TreeError::UnreadableManifest);
-        };
-        let found = members.get("workspace").cloned().unwrap_or(Value::Null);
-        if found != Value::from(expected) {
-            return Err(TreeError::WorkspaceMismatch {
+        validate_manifest(&manifest, expected).map_err(|error| match error {
+            ManifestError::Unreadable => TreeError::UnreadableManifest,
+            ManifestError::WorkspaceMismatch(found) => TreeError::WorkspaceMismatch {
                 found: str_of(&found),
                 expected: expected.to_owned(),
-            });
-        }
-        let format = members.get("format").cloned().unwrap_or(Value::Null);
-        if !matches!(&format, Value::Int(n) if n.as_i64() == Some(FORMAT)) {
-            return Err(TreeError::Format(repr(&format)));
-        }
+            },
+            ManifestError::Format(format) => TreeError::Format(format),
+        })?;
         files.sort_by(|a, b| (a.kind, &a.replica, &a.path).cmp(&(b.kind, &b.replica, &b.path)));
         Ok(Tree {
             workspace: expected.to_owned(),
@@ -276,6 +295,30 @@ mod tests {
         }
         let missing = format!("{{\"workspace\": \"{WORKSPACE}\"}}");
         assert_eq!(refusal(entries(&missing)).code(), Code::FormatUnsupported);
+    }
+
+    #[test]
+    fn manifest_preserves_the_workspace_value_and_checks_it_before_the_format() {
+        for found in [
+            Value::from(false),
+            Value::from(1),
+            Value::Null,
+            Value::from("other"),
+        ] {
+            let shown = json::write(&found, json::Format::COMPACT).unwrap();
+            let text = format!(r#"{{"workspace":{shown},"format":2}}"#);
+            assert_eq!(
+                validate_manifest(text.as_bytes(), WORKSPACE),
+                Err(ManifestError::WorkspaceMismatch(found.clone()))
+            );
+            assert_eq!(
+                refusal(entries(&text)),
+                TreeError::WorkspaceMismatch {
+                    found: str_of(&found),
+                    expected: WORKSPACE.to_owned(),
+                }
+            );
+        }
     }
 
     #[test]

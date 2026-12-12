@@ -11,6 +11,7 @@ use beadroll_core::time::MAX_MILLIS;
 use beadroll_store::{Workspace, encode_events};
 
 use super::heads::Heads;
+use super::materialized::Materialized;
 use super::{Minted, OWNERSHIP, OwnershipAttempt};
 use crate::AttemptEvent;
 use crate::error::Error;
@@ -31,38 +32,28 @@ pub struct Emitter<'t> {
     pub(super) ownership: &'t mut OwnershipAttempt,
     pub(super) order: JournalOrder,
     pub(super) writable: bool,
-    pub(super) known: Option<Made<'t>>,
+    pub(super) materialized: &'t Materialized,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Made<'s> {
-    pub(super) state: Option<&'s State>,
-    pub(super) applied: usize,
-}
-
-pub(crate) fn names_parent(op: OpName, data: &Object) -> bool {
-    op == OpName::Create && data.contains_key("parent")
-}
-
-pub(crate) fn parent_problem(
-    made: Made<'_>,
-    created: &HashMap<EventId, usize>,
-    op: OpName,
-    data: &Object,
-) -> Result<(), Error> {
-    if op != OpName::Create {
-        return Ok(());
+pub(super) fn named_parent(op: OpName, data: &Object) -> Option<&Value> {
+    if op == OpName::Create {
+        data.get("parent")
+    } else {
+        None
     }
-    let Some(parent) = data.get("parent") else {
-        return Ok(());
-    };
-    let issue = (parent.as_str()).and_then(EventId::parse);
-    let held = issue.is_some_and(|issue| {
-        (made.state).is_some_and(|st| st.issue(issue).is_some())
-            || created.get(&issue).is_some_and(|at| *at >= made.applied)
-    });
-    if held {
-        return Ok(());
+}
+
+pub(super) fn checked_parent(
+    parent: &Value,
+    state: Option<&State>,
+    applied: usize,
+    created: &HashMap<EventId, usize>,
+) -> Result<EventId, Error> {
+    if let Some(issue) = parent.as_str().and_then(EventId::parse)
+        && (state.is_some_and(|st| st.issue(issue).is_some())
+            || created.get(&issue).is_some_and(|at| *at >= applied))
+    {
+        return Ok(issue);
     }
     let named = parent.as_str().unwrap_or("a value that is no id");
     Err(Error::Validation(format!(
@@ -82,23 +73,21 @@ impl Emitter<'_> {
         data: Object,
         event_id: Option<Minted>,
     ) -> Result<EventId, Error> {
-        if let Some(known) = self.known
-            && names_parent(op, &data)
-        {
-            parent_problem(known, self.created, op, &data)?;
-        }
+        let parent = named_parent(op, &data)
+            .map(|parent| {
+                checked_parent(
+                    parent,
+                    self.materialized.state().ok(),
+                    self.materialized.applied(),
+                    self.created,
+                )
+            })
+            .transpose()?;
         let order = if OWNERSHIP.contains(&op) {
             JournalOrder::Attempt
         } else {
             self.order
         };
-        let parent = (names_parent(op, &data))
-            .then(|| {
-                data.get("parent")
-                    .and_then(Value::as_str)
-                    .and_then(EventId::parse)
-            })
-            .flatten();
         if !self.heads.admits(order) {
             return Err(Error::Validation(
                 "a record of the journal must come before this command's ownership attempt: \

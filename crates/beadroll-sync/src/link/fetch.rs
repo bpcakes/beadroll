@@ -2,8 +2,8 @@ use std::ffi::{OsStr, OsString};
 use std::time::Duration;
 
 use beadroll_core::event::FORMAT;
-use beadroll_core::json::{self, Value};
-use beadroll_core::text::{repr, str_of, strip};
+use beadroll_core::published::{ManifestError, validate_manifest};
+use beadroll_core::text::{str_of, strip};
 use beadroll_git::{
     IoError, ObjectFormat, Oid, Output, StoredFormat, local_damage, lost_to_other_fetch,
     remote_lacks_objects, stored_format,
@@ -158,37 +158,28 @@ impl Link<'_> {
                 "{shown_ref} on {url} has no manifest; refusing to adopt it"
             )));
         };
-        let unreadable =
-            || Error::ManifestMissing(format!("{shown_ref} on {url} has an unreadable manifest"));
-        let Ok(parsed) = json::parse(&manifest) else {
-            return Err(unreadable());
-        };
-        let Value::Object(parsed) = parsed.value else {
-            return Err(unreadable());
-        };
-        let found = parsed.get("workspace").cloned().unwrap_or(Value::Null);
-        if found != Value::from(self.ws.id.as_str()) {
-            let shown = str_of(&found);
-            return Err(Error::WorkspaceMismatch {
-                message: format!(
-                    "{shown_ref} on {url} belongs to workspace {shown}, not {}; if that is this \
-                     repository's tracker (renamed, or its URL spelled differently here), set \
-                     BEAD_WORKSPACE={shown} or commit a .beadroll.json holding {{\"workspace\": \
-                     \"{shown}\"}}",
-                    self.ws.id
-                ),
-                found,
-            });
-        }
-        let version = parsed.get("format").cloned().unwrap_or(Value::Null);
-        if !matches!(&version, Value::Int(n) if n.as_i64() == Some(FORMAT)) {
-            return Err(Error::FormatUnsupported(format!(
-                "{shown_ref} on {url} is in format {}; this version of bead reads format {FORMAT} \
-                 only and will not rewrite it",
-                repr(&version)
-            )));
-        }
-        Ok(())
+        validate_manifest(&manifest, &self.ws.id).map_err(|error| match error {
+            ManifestError::Unreadable => Error::ManifestMissing(format!(
+                "{shown_ref} on {url} has an unreadable manifest"
+            )),
+            ManifestError::WorkspaceMismatch(found) => {
+                let shown = str_of(&found);
+                Error::WorkspaceMismatch {
+                    message: format!(
+                        "{shown_ref} on {url} belongs to workspace {shown}, not {}; if that is this \
+                         repository's tracker (renamed, or its URL spelled differently here), set \
+                         BEAD_WORKSPACE={shown} or commit a .beadroll.json holding {{\"workspace\": \
+                         \"{shown}\"}}",
+                        self.ws.id
+                    ),
+                    found,
+                }
+            }
+            ManifestError::Format(version) => Error::FormatUnsupported(format!(
+                "{shown_ref} on {url} is in format {version}; this version of bead reads format {FORMAT} \
+                 only and will not rewrite it"
+            )),
+        })
     }
 }
 
