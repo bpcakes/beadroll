@@ -1,6 +1,7 @@
-use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, json, json_line, parse_json};
+use beadroll_test_support::{Json, Machine, Sandbox, json, json_line, parse_json};
 
-use super::fixtures::{clone_mirror, set_origin};
+use super::fixtures::races::during_sibling_sync;
+use super::fixtures::{clone_mirror, rust_machine, set_origin};
 
 fn set_up(sandbox: &Sandbox) -> (Machine, Machine) {
     let a = Machine::new(sandbox, "a").initialized("ex");
@@ -327,40 +328,19 @@ fn sync_after_remote_move_adopts_workspace_and_finalizes_against_it() {
 #[test]
 fn create_parent_silent_returns_post_collision_key_after_sibling_sync_and_unexchanged_push() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
+    let a = rust_machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
     let parent = a.create("Shared parent");
     b.bead(["sync"]);
 
     let b_child = b.create_with("Child from B", &["--parent", &parent]);
     assert_eq!(b_child, format!("{parent}.1"));
 
-    let gate = Gate::new(&sandbox, "create-parent-sibling-merge");
-    let failpoint = format!(
-        "fetch.fetched@nth(1)={};publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
-        gate.action()
+    let created = during_sibling_sync(
+        &sandbox,
+        &a,
+        &["create", "Child from A", "--parent", &parent, "--silent"],
     );
-    let (created, met) = beside(
-        || {
-            a.cmd(["create", "Child from A", "--parent", &parent, "--silent"])
-                .failpoints(&failpoint)
-                .run()
-        },
-        |finished| {
-            gate.meet(finished, || {
-                let pulled = a
-                    .cmd(["sync", "--json"])
-                    .failpoints(
-                        "publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
-                    )
-                    .run();
-                assert_eq!(pulled.returncode(), 1, "{}", pulled.stdout);
-            })
-        },
-    );
-    assert!(met.is_some(), "create never reached fetch.fetched gate");
-    created.assert_ok();
     let returned_key = created.stdout.lines().next().unwrap_or_default().trim();
     assert_eq!(
         returned_key,

@@ -1,9 +1,9 @@
-use beadroll_test_support::events::Event;
-use beadroll_test_support::{
-    Gate, Json, Machine, Run, Sandbox, beside, json, json_ids, parse_json,
-};
+use beadroll_test_support::{Json, Machine, json_ids, parse_json};
 
-use super::super::fixtures::{first_event_id, machine, rust_machine, write_segment};
+use super::super::fixtures::races::{
+    NO_PUBLISH, during_sibling_sync, publish_key_collision, publish_losing_close, renumbered_key,
+};
+use super::super::fixtures::{machine, rust_machine};
 
 #[test]
 fn close_omits_candidate_when_only_superseded_cause_lost_its_dependency() {
@@ -56,7 +56,7 @@ fn close_marks_superseded_on_push_warning_and_omits_unblocked() {
 
     let push_failed = a
         .cmd(["close", &taken, "-r", "local stale close", "--json"])
-        .failpoints("publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip")
+        .failpoints(NO_PUBLISH)
         .run();
     push_failed.assert_ok();
     let rows = parse_json(&push_failed.stdout).unwrap();
@@ -141,33 +141,11 @@ fn unclaimed_close_refreshes_post_sync_key_after_collision() {
     a.bead(["dep", "add", &waiter, &blocker]);
     b.bead(["sync"]);
 
-    let blocker_uid = a.show(&blocker)["uid"].as_str().unwrap().to_owned();
-    let a_machine = a.bead(["info"]).unwrap()["machine"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let init_id = first_event_id(&b, &a_machine);
-    let earlier_uid = "01900000-0000-7000-8000-000000000088";
-    let earlier_create = Event::new(earlier_uid, "create")
-        .replica("c1c2c3d4")
-        .deps(&[&init_id])
-        .actor(json!({"agent": "codex"}))
-        .issue(earlier_uid)
-        .data(json!({
-            "key": (blocker.as_str()),
-            "fields": {"title": "Earlier owner", "issue_type": "task", "priority": 2, "status": "open"}
-        }))
-        .json();
-    write_segment(&b, "c1c2c3d4", &[earlier_create]);
-    b.bead(["sync"]);
+    let blocker_uid = publish_key_collision(&a, &b, &blocker);
 
     let human_close = a.run(["close", &blocker, "-r", "done"]);
     human_close.assert_ok();
-    let post_key = a.bead(["show", &blocker_uid, "--by-uid"]).unwrap()[0]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_ne!(post_key, blocker, "collision must renumber blocker");
+    let post_key = renumbered_key(&a, &blocker_uid, &blocker);
     assert!(
         human_close.stdout.contains(&format!("Closed {post_key}:")),
         "unclaimed close must report post-sync key {post_key}, not {blocker}: {}",
@@ -187,18 +165,7 @@ fn same_owner_winning_close_keeps_unblocked_feedback_against_peer_race() {
     a.bead(["claim", &claimed_blocker, "--actor", "same-owner"]);
     b.bead(["sync"]);
 
-    let shown = a.show(&claimed_blocker);
-    let uid = shown["uid"].as_str().unwrap().to_owned();
-    let claim_id = shown["claim"]["id"].as_str().unwrap().to_owned();
-    let losing_close = Event::new("01ff0000-0000-7000-8000-000000000019", "close")
-        .replica("d1d2d3d4")
-        .deps(&[&claim_id])
-        .actor(json!({"name": "same-owner"}))
-        .issue(&uid)
-        .data(json!({"claim": (claim_id.as_str()), "reason": "peer later"}))
-        .json();
-    write_segment(&b, "d1d2d3d4", &[losing_close]);
-    b.bead(["sync"]);
+    publish_losing_close(&a, &b, &claimed_blocker, "same-owner");
 
     let closed = a
         .bead([
@@ -329,24 +296,6 @@ fn mixed_close_preserves_feedback_for_surviving_issue_when_sibling_status_is_dis
     assert!(rows[1].get("epic_progress").is_none(), "{rows:?}");
 }
 
-fn close_during_sync(sandbox: &Sandbox, a: &Machine, args: &[&str]) -> Run {
-    const NO_PUSH: &str = "publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip";
-    let gate = Gate::new(sandbox, "close-sibling-merge");
-    let failpoint = format!("fetch.fetched@nth(1)={};{NO_PUSH}", gate.action());
-    let (closed, met) = beside(
-        || a.cmd(args).failpoints(&failpoint).run(),
-        |finished| {
-            gate.meet(finished, || {
-                let pulled = a.cmd(["sync", "--json"]).failpoints(NO_PUSH).run();
-                assert_eq!(pulled.returncode(), 1, "{}", pulled.stdout);
-            })
-        },
-    );
-    assert!(met.is_some(), "close never reached fetch.fetched gate");
-    closed.assert_ok();
-    closed
-}
-
 #[test]
 fn close_detects_superseded_after_sibling_worktree_merge_and_unexchanged_push() {
     let sandbox = crate::sandbox();
@@ -357,7 +306,7 @@ fn close_detects_superseded_after_sibling_worktree_merge_and_unexchanged_push() 
     b.bead(["sync"]).unwrap();
     b.bead(["takeover", &key, "-r", "peer took over"]).unwrap();
 
-    let closed = close_during_sync(
+    let closed = during_sibling_sync(
         &sandbox,
         &a,
         &["close", &key, "-r", "local close", "--json"],
@@ -382,7 +331,7 @@ fn unclaimed_close_reports_status_conflict_after_sibling_sync_and_unexchanged_pu
     b.bead(["sync"]).unwrap();
     b.bead(["update", &key, "--status", "blocked"]).unwrap();
 
-    let closed = close_during_sync(&sandbox, &a, &["close", &key, "-r", "local close"]);
+    let closed = during_sibling_sync(&sandbox, &a, &["close", &key, "-r", "local close"]);
     assert!(
         closed.stdout.contains("status has a concurrent conflict"),
         "unclaimed close must report sibling-merged status conflict even on unexchanged push: {}",

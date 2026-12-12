@@ -1,3 +1,5 @@
+pub(crate) mod races;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,19 +44,6 @@ pub(crate) fn first_segment(machine: &Machine) -> PathBuf {
         .into_iter()
         .next()
         .expect("a segment in the store")
-}
-
-pub(crate) fn first_event_id(machine: &Machine, replica: &str) -> String {
-    let path = workspace_dir(machine)
-        .join("events")
-        .join(replica)
-        .join("000001.jsonl");
-    let text = std::fs::read_to_string(path).expect("read segment");
-    let first = text.lines().next().expect("first event line");
-    parse_json(first).expect("event JSON")["id"]
-        .as_str()
-        .expect("event id")
-        .to_owned()
 }
 
 pub(crate) fn write_segment(machine: &Machine, replica: &str, events: &[Json]) {

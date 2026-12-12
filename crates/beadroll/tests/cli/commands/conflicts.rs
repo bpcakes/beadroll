@@ -1,14 +1,11 @@
 use beadroll_test_support::events::Event;
 use beadroll_test_support::{Gate, Json, Machine, Run, Sandbox, beside, code, json, parse_json};
 
-use super::fixtures::{first_event_id, machine, rust_machine, write_segment};
-
-const NO_PUBLISH: &str = "publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip";
-
-fn fetch_without_publishing(a: &Machine) {
-    let sync = a.cmd(["sync", "--json"]).failpoints(NO_PUBLISH).run();
-    assert_eq!(sync.returncode(), 1, "{}", sync.stdout);
-}
+use super::fixtures::races::{
+    NO_PUBLISH, during_sibling_sync, fetch_without_publishing, publish_key_collision,
+    publish_losing_close, renumbered_key,
+};
+use super::fixtures::{machine, rust_machine, write_segment};
 
 fn disputed_status(sandbox: &Sandbox, title: &str, reason: &str) -> (Machine, String) {
     let a = rust_machine(sandbox, "a");
@@ -26,12 +23,17 @@ fn disputed_status(sandbox: &Sandbox, title: &str, reason: &str) -> (Machine, St
     (a, key)
 }
 
-fn resolve_closed(a: &Machine, key: &str, faults: &str) -> Run {
-    a.cmd([
+fn resolve_closed(key: &str) -> [&str; 7] {
+    [
         "resolve", key, "--field", "status", "--value", "closed", "--json",
-    ])
-    .failpoints(faults)
-    .run()
+    ]
+}
+
+fn assert_superseded_with_warning(resolved: &Run) {
+    resolved.assert_ok();
+    let body = parse_json(&resolved.stdout).unwrap();
+    assert!(body["superseded"].as_str().is_some(), "{body:?}");
+    assert!(body["publish_warning"].as_str().is_some(), "{body:?}");
 }
 
 #[test]
@@ -39,17 +41,8 @@ fn resolve_reports_superseded_even_when_push_fails_after_merge() {
     let sandbox = crate::sandbox();
     let (a, key) = disputed_status(&sandbox, "Disputed task", "peer took over");
 
-    let resolved = resolve_closed(&a, &key, NO_PUBLISH);
-    resolved.assert_ok();
-    let body = parse_json(&resolved.stdout).unwrap();
-    assert!(
-        body["superseded"].as_str().is_some(),
-        "fetched peer takeover must mark resolve superseded even on push warning: {body:?}"
-    );
-    assert!(
-        body["publish_warning"].as_str().is_some(),
-        "push failure warning must still be reported alongside superseded: {body:?}"
-    );
+    let resolved = a.cmd(resolve_closed(&key)).failpoints(NO_PUBLISH).run();
+    assert_superseded_with_warning(&resolved);
 }
 
 #[test]
@@ -298,18 +291,7 @@ fn resolve_same_owner_winning_close_is_not_marked_superseded() {
     b.bead(["sync"]);
     a.bead(["sync"]);
 
-    let shown = a.show(&key);
-    let uid = shown["uid"].as_str().unwrap().to_owned();
-    let claim_id = shown["claim"]["id"].as_str().unwrap().to_owned();
-    let losing_close = Event::new("01ff0000-0000-7000-8000-000000000009", "close")
-        .replica("b1b2c3d4")
-        .deps(&[&claim_id])
-        .actor(json!({"name": "shared-owner"}))
-        .issue(&uid)
-        .data(json!({"claim": (claim_id.as_str()), "reason": "peer later"}))
-        .json();
-    write_segment(&b, "b1b2c3d4", &[losing_close]);
-    b.bead(["sync"]);
+    publish_losing_close(&a, &b, &key, "shared-owner");
 
     let resolved = a
         .bead([
@@ -341,33 +323,11 @@ fn resolve_human_output_uses_post_sync_key_after_collision() {
     b.bead(["sync"]);
     a.bead(["sync"]);
 
-    let a_machine = a.bead(["info"]).unwrap()["machine"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let init_id = first_event_id(&b, &a_machine);
-    let key_uid = a.show(&key)["uid"].as_str().unwrap().to_owned();
-    let earlier_uid = "01900000-0000-7000-8000-000000000099";
-    let earlier_create = Event::new(earlier_uid, "create")
-        .replica("c1c2c3d4")
-        .deps(&[&init_id])
-        .actor(json!({"agent": "codex"}))
-        .issue(earlier_uid)
-        .data(json!({
-            "key": (key.as_str()),
-            "fields": {"title": "Earlier owner of key", "issue_type": "task", "priority": 2, "status": "open"}
-        }))
-        .json();
-    write_segment(&b, "c1c2c3d4", &[earlier_create]);
-    b.bead(["sync"]);
+    let key_uid = publish_key_collision(&a, &b, &key);
 
     let human = a.run(["resolve", &key, "--value", "Settled title"]);
     human.assert_ok();
-    let post_key = a.bead(["show", &key_uid, "--by-uid"]).unwrap()[0]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_ne!(post_key, key, "key collision must rename resolved issue");
+    let post_key = renumbered_key(&a, &key_uid, &key);
     assert!(
         human.stdout.contains(&format!("✓ Resolved {post_key} ")),
         "human resolve output must use post-sync key {post_key}, not {key}: {}",
@@ -380,27 +340,8 @@ fn resolve_detects_superseded_after_sibling_worktree_merge_and_unexchanged_push(
     let sandbox = crate::sandbox();
     let (a, key) = disputed_status(&sandbox, "Shared tracker race", "peer owns it");
 
-    let gate = Gate::new(&sandbox, "resolve-sibling-merge");
-    let failpoint = format!("fetch.fetched@nth(1)={};{NO_PUBLISH}", gate.action());
-    let (resolved, met) = beside(
-        || resolve_closed(&a, &key, &failpoint),
-        |finished| {
-            gate.meet(finished, || {
-                fetch_without_publishing(&a);
-            })
-        },
-    );
-    assert!(met.is_some(), "resolve never reached fetch.fetched gate");
-    resolved.assert_ok();
-    let body = parse_json(&resolved.stdout).unwrap();
-    assert!(
-        body["superseded"].as_str().is_some(),
-        "sibling worktree merge of takeover must mark resolve superseded even on unexchanged push failure: {body:?}"
-    );
-    assert!(
-        body["publish_warning"].as_str().is_some(),
-        "push failure warning must still accompany superseded: {body:?}"
-    );
+    let resolved = during_sibling_sync(&sandbox, &a, &resolve_closed(&key));
+    assert_superseded_with_warning(&resolved);
 }
 
 #[test]
