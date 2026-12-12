@@ -21,7 +21,8 @@ pub(crate) use self::machines::{machines, machines_seen};
 
 use super::diff::{EventSummaries, check_cursor_known};
 use super::{
-    Context, Failure, Line, Lookup, Reply, Tone, need_tracker, say_not_shown, split_args, text,
+    Context, Failure, Line, Lookup, Reply, Tone, machine_name, need_tracker, say_not_shown,
+    split_args, text,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -411,8 +412,7 @@ fn logged_summary(
 ) -> Logged {
     let at = event_time(event.id.millis());
     let replica = event.machine.as_str();
-    let machine =
-        (aliases.get(replica).filter(|alias| !alias.is_empty())).map_or(replica, String::as_str);
+    let machine = machine_name(aliases, replica);
     let issue = match event.issue.as_ref() {
         Some(to) => Value::from(st.target_key(to).into_owned()),
         None => Value::Null,

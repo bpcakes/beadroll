@@ -36,6 +36,7 @@ mod transition;
 mod tree;
 mod update;
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt as _;
@@ -66,7 +67,7 @@ pub(crate) use args::{
     rpartition, split_args, split_comma_operands,
 };
 pub(crate) use bundle::{ContextArgs, GitContextMode, context};
-pub(crate) use claims::{ThreadActivity, claims};
+pub(crate) use claims::{ActivityView, ClaimActivity, claims};
 pub(crate) use comments::{CommentArgs, comments};
 pub(crate) use conflicts::{ResolveArgs, conflicts, resolve as resolve_conflict};
 pub(crate) use context::{Context, OutputMode};
@@ -184,6 +185,13 @@ pub(crate) fn read_utf8(path: &OsStr, what: &OsStr) -> Result<String, Failure> {
             [what.as_bytes(), b" is not valid UTF-8"].concat(),
         )
     })
+}
+
+pub(crate) fn machine_name<'a>(aliases: &'a BTreeMap<String, String>, id: &'a str) -> &'a str {
+    aliases
+        .get(id)
+        .filter(|alias| !alias.is_empty())
+        .map_or(id, String::as_str)
 }
 
 pub(crate) fn foreign_claim_details(issue: &Issue, held: &beadroll_core::state::Claim) -> Fields {

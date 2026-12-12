@@ -1,41 +1,46 @@
 use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Value};
-use beadroll_core::state::{State, ThreadKey};
+use beadroll_core::state::{Claim, State, ThreadKey};
 use beadroll_core::text::str_of;
 use beadroll_core::time::event_time;
 use beadroll_store::{MetadataRead, machine_aliases, view_outline};
 
-use super::{Context, Failure, Line, Reply, Tone, need_tracker};
+use super::{Context, Failure, Line, Reply, Tone, machine_name, need_tracker};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ThreadActivity {
+pub(crate) struct ClaimActivity {
     last: EventId,
 }
 
-impl ThreadActivity {
-    pub(crate) fn of(
+impl ClaimActivity {
+    pub(crate) fn for_thread(
         st: &State,
         machine: &str,
         agent: Option<&str>,
         thread: Option<&str>,
         fallback: EventId,
-    ) -> ThreadActivity {
+    ) -> ClaimActivity {
         let key = ThreadKey {
             machine: machine.to_owned(),
             agent: agent.map(str::to_owned),
             thread: thread.map(str::to_owned),
         };
         let last = st.last_by_thread().get(&key).copied().unwrap_or(fallback);
-        ThreadActivity { last }
+        ClaimActivity { last }
+    }
+
+    pub(crate) fn for_owner(st: &State, held: &Claim) -> Self {
+        let last = st
+            .last_by_owner()
+            .get(&*held.owner)
+            .copied()
+            .unwrap_or(held.id);
+        Self { last }
     }
 
     pub(crate) fn millis(self) -> u64 {
         self.last.millis()
-    }
-
-    pub(crate) fn time(self) -> String {
-        event_time(self.last.millis())
     }
 
     pub(crate) fn idle_minutes(self, now: f64) -> f64 {
@@ -44,8 +49,24 @@ impl ThreadActivity {
             .max(0.0)
     }
 
-    pub(crate) fn idle_int(self, now: f64) -> Option<Int> {
-        Int::from_f64(self.idle_minutes(now))
+    pub(crate) fn view(self, now: f64) -> ActivityView {
+        ActivityView {
+            time: event_time(self.millis()),
+            idle_minutes: Int::from_f64(self.idle_minutes(now)),
+        }
+    }
+}
+
+pub(crate) struct ActivityView {
+    time: String,
+    pub(crate) idle_minutes: Option<Int>,
+}
+
+impl ActivityView {
+    pub(crate) fn append_to(self, fields: Fields) -> Fields {
+        fields
+            .with("last_activity", self.time)
+            .with("idle_minutes", self.idle_minutes)
     }
 }
 
@@ -59,8 +80,7 @@ struct ConfirmedClaim {
     generation: Int,
     since: String,
     branch: Value,
-    last_activity: String,
-    idle_minutes: Option<Int>,
+    activity: ActivityView,
 }
 
 struct PendingClaim {
@@ -79,20 +99,20 @@ enum ClaimEntry {
 impl From<ClaimEntry> for Value {
     fn from(entry: ClaimEntry) -> Value {
         match entry {
-            ClaimEntry::Confirmed(row) => Fields::new()
-                .with("id", row.id)
-                .with("title", row.title)
-                .with("owner", row.owner)
-                .with("machine", row.machine)
-                .with("agent", row.agent)
-                .with("thread", row.thread)
-                .with("generation", row.generation)
-                .with("since", row.since)
-                .with("branch", row.branch)
-                .with("state", "confirmed")
-                .with("last_activity", row.last_activity)
-                .with("idle_minutes", row.idle_minutes)
-                .into_value(),
+            ClaimEntry::Confirmed(row) => {
+                let fields = Fields::new()
+                    .with("id", row.id)
+                    .with("title", row.title)
+                    .with("owner", row.owner)
+                    .with("machine", row.machine)
+                    .with("agent", row.agent)
+                    .with("thread", row.thread)
+                    .with("generation", row.generation)
+                    .with("since", row.since)
+                    .with("branch", row.branch)
+                    .with("state", "confirmed");
+                row.activity.append_to(fields).into_value()
+            }
             ClaimEntry::Pending(row) => Fields::new()
                 .with("id", row.id)
                 .with("title", row.title)
@@ -134,16 +154,14 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Reply, Failure> {
             .cloned()
             .unwrap_or(Value::Null);
         if let Some(held) = issue.claim() {
-            let activity = ThreadActivity::of(
+            let activity = ClaimActivity::for_thread(
                 &st,
                 &held.machine,
                 held.agent.as_deref(),
                 held.thread.as_deref(),
                 held.id,
             );
-            let machine = (aliases.get(&*held.machine))
-                .filter(|alias| !alias.is_empty())
-                .map_or(&*held.machine, String::as_str);
+            let machine = machine_name(&aliases, &held.machine);
             let branch = held
                 .where_
                 .as_ref()
@@ -161,8 +179,7 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Reply, Failure> {
                 generation: held.generation.clone(),
                 since: held.since(),
                 branch,
-                last_activity: activity.time(),
-                idle_minutes: activity.idle_int(now),
+                activity: activity.view(now),
             }));
         }
         for attempt in issue.provisional_claims() {
@@ -226,7 +243,7 @@ fn line(row: &ClaimEntry) -> Line {
                 format!(
                     "  gen {}  last activity {}",
                     row.generation,
-                    head(&row.last_activity)
+                    head(&row.activity.time)
                 ),
             );
             if row.branch.truthy() {
@@ -255,7 +272,7 @@ mod tests {
     use beadroll_test_support::events::{Event, id_at, journal};
     use beadroll_test_support::json;
 
-    use super::{ThreadActivity, claims};
+    use super::{ClaimActivity, claims};
     use crate::commands::{Context, OutputMode};
     use crate::testing::{actor, tracker, workspace};
 
@@ -283,14 +300,22 @@ mod tests {
         let fallback = EventId::parse(&create_id).unwrap();
         let expected_last = EventId::parse(&later_id).unwrap();
 
-        let recorded = ThreadActivity::of(&st, "0000aa01", Some("codex"), Some("t-1"), fallback);
+        let recorded =
+            ClaimActivity::for_thread(&st, "0000aa01", Some("codex"), Some("t-1"), fallback);
         assert_eq!(recorded.millis(), expected_last.millis());
         assert_eq!(recorded.idle_minutes(1_790_000_000.0), 0.0);
-        assert_eq!(recorded.idle_int(1_790_000_000.0), Some(Int::from(0)));
+        assert_eq!(
+            recorded.view(1_790_000_000.0).idle_minutes,
+            Some(Int::from(0))
+        );
         assert_eq!(recorded.idle_minutes(1_790_000_330.0), 2.0);
-        assert_eq!(recorded.idle_int(1_790_000_330.0), Some(Int::from(2)));
+        assert_eq!(
+            recorded.view(1_790_000_330.0).idle_minutes,
+            Some(Int::from(2))
+        );
 
-        let unseen = ThreadActivity::of(&st, "0000aa01", Some("codex"), Some("other"), fallback);
+        let unseen =
+            ClaimActivity::for_thread(&st, "0000aa01", Some("codex"), Some("other"), fallback);
         assert_eq!(unseen.millis(), fallback.millis());
     }
 
