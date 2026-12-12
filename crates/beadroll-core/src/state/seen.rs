@@ -8,27 +8,36 @@ use crate::journal::Event;
 use crate::order::position;
 use crate::state::actor_of;
 
+macro_rules! index_methods {
+    () => {
+        pub(crate) fn from_index(n: usize) -> Self {
+            Self(position(n))
+        }
+
+        pub(crate) const fn index(self) -> usize {
+            self.0 as usize
+        }
+    };
+    (stored, $read:vis) => {
+        index_methods!();
+
+        $read const fn from_raw(n: u32) -> Self {
+            Self(n)
+        }
+
+        const fn as_u32(self) -> u32 {
+            self.0
+        }
+    };
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct ChainId(u32);
 
 impl ChainId {
     pub(super) const ZERO: Self = Self(0);
 
-    pub(crate) fn from_index(n: usize) -> Self {
-        Self(position(n))
-    }
-
-    pub(super) const fn from_raw(n: u32) -> Self {
-        Self(n)
-    }
-
-    pub(super) const fn as_u32(self) -> u32 {
-        self.0
-    }
-
-    pub(crate) const fn index(self) -> usize {
-        self.0 as usize
-    }
+    index_methods!(stored, pub(super));
 
     fn offset_from(self, base: ChainId) -> Option<usize> {
         self.0.checked_sub(base.0).map(|n| n as usize)
@@ -45,21 +54,7 @@ pub(crate) struct ChainPos(u32);
 impl ChainPos {
     pub(super) const ZERO: Self = Self(0);
 
-    pub(crate) fn from_index(n: usize) -> Self {
-        Self(position(n))
-    }
-
-    pub(crate) const fn from_raw(n: u32) -> Self {
-        Self(n)
-    }
-
-    pub(super) const fn as_u32(self) -> u32 {
-        self.0
-    }
-
-    pub(crate) const fn index(self) -> usize {
-        self.0 as usize
-    }
+    index_methods!(stored, pub(crate));
 }
 
 impl fmt::Display for ChainPos {
@@ -74,21 +69,7 @@ struct SetId(u32);
 impl SetId {
     const UNOBSERVED: Self = Self(u32::MAX);
 
-    fn from_index(n: usize) -> Self {
-        Self(position(n))
-    }
-
-    const fn from_raw(n: u32) -> Self {
-        Self(n)
-    }
-
-    const fn as_u32(self) -> u32 {
-        self.0
-    }
-
-    const fn index(self) -> usize {
-        self.0 as usize
-    }
+    index_methods!(stored, pub(self));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -97,13 +78,7 @@ pub(crate) struct EventIndex(u32);
 impl EventIndex {
     pub(crate) const ZERO: Self = Self(0);
 
-    pub(crate) fn from_index(n: usize) -> Self {
-        Self(position(n))
-    }
-
-    pub(crate) const fn index(self) -> usize {
-        self.0 as usize
-    }
+    index_methods!();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
