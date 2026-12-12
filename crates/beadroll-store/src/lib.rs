@@ -59,6 +59,6 @@ pub use view::{
     view_written_selecting,
 };
 pub use workspace::{
-    Endpoint, LockState, MetadataRead, PublicationState, REMOTE_REF, RemoteSource, Workspace,
-    WorkspaceLock, published_to, relative, relative_name, remembered,
+    Endpoint, LockState, MetadataRead, NonEmptyUrl, PublicationState, REMOTE_REF, RemoteSource,
+    Workspace, WorkspaceLock, published_to, relative, relative_name, remembered,
 };

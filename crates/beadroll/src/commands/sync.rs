@@ -53,7 +53,7 @@ pub(crate) fn sync_for_read<'a>(
     remote: Option<&OsStr>,
 ) -> Result<ReadSync<'a>, Failure> {
     let endpoint = ws.endpoint(remote)?;
-    let Some(endpoint) = endpoint.filter(|ep| !ep.url.is_empty()) else {
+    let Some(endpoint) = endpoint else {
         return Ok(ReadSync {
             ws: ActiveWorkspace::Original(ws),
             note:
@@ -241,7 +241,7 @@ pub(crate) fn sync(
     expected: &Expected<'_>,
 ) -> Result<Outcome, Failure> {
     let remote = ctx.ws.endpoint(remote.map(OsString::as_os_str))?;
-    let Some(remote) = remote.filter(|remote| !remote.url.is_empty()) else {
+    let Some(remote) = remote else {
         if expected.remote.is_some() {
             return Err(Failure::new(
                 Code::ExpectationMismatch,

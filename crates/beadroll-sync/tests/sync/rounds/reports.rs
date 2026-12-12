@@ -51,7 +51,7 @@ fn a_retry_reports_only_its_final_confirmations_and_all_incoming_events() {
     let first_pending = pending_twin(&ws.dir, first);
 
     let (result, met) = alongside(
-        || synchronise(&ws, &Endpoint::at(sandbox.origin())),
+        || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
         |done| {
             let published = publishing.meet(done, || {
                 assert!(
@@ -163,7 +163,7 @@ fn a_rebuilt_round_reports_the_rename_its_first_merge_made() {
     );
     let ws = workspace(&m2, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
     let (result, met) = alongside(
-        || synchronise(&ws, &Endpoint::at(sandbox.origin())),
+        || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
         |done| {
             retry.meet(done, || {
                 (ws.dir.join(&import).exists(), ws.dir.join(&last).exists())
@@ -212,7 +212,7 @@ fn a_retried_round_reports_against_the_keys_the_sync_began_with() {
     );
     let ws = workspace(&m2, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
     let (result, met) = alongside(
-        || synchronise(&ws, &Endpoint::at(sandbox.origin())),
+        || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
         |done| {
             let published = publishing.meet(done, || m3.bead(["sync"]));
             let retried = backoff.meet(done, || m2.bead(["sync"]));
@@ -298,7 +298,7 @@ fn a_merge_that_fails_before_writing_keeps_the_keys_the_sync_began_with() {
     );
     let ws = workspace(&m2, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
     let (result, met) = alongside(
-        || synchronise(&ws, &Endpoint::at(sandbox.origin())),
+        || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
         |done| retry.meet(done, || m2.bead(["sync"])),
     );
     assert!(met.is_some(), "the rebuilt round fetched");
@@ -375,7 +375,7 @@ fn a_key_restored_between_rounds_without_a_rename_is_reported() {
     );
     let ws = workspace(&b, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
     let (result, met) = alongside(
-        || synchronise(&ws, &Endpoint::at(sandbox.origin())),
+        || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
         |done| retry.meet(done, || b.bead(["sync"])),
     );
     assert!(met.is_some(), "the rebuilt round fetched");

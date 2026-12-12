@@ -85,7 +85,7 @@ fn a_recognised_retry_retires_newer_unaccepted_receipts() {
     );
     let error = claim_command(&ws, &actor, &key).expect_err("stopped after confirmation");
     assert_eq!(error.code(), Code::Io);
-    synchronise(&ws, &Endpoint::at(sandbox.origin())).expect("sync confirms");
+    synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync confirms");
     assert!(pending_files(&ws).unwrap().is_empty());
     let receipts = glob_ending(&ws.dir.join("pending"), ".command");
     assert_eq!(receipts.len(), 1);
@@ -171,7 +171,7 @@ fn a_recognised_retry_records_commitment_even_when_retiring_newer_receipts_fails
             .code(),
         Code::Io
     );
-    synchronise(&ws, &Endpoint::at(sandbox.origin())).expect("sync confirms");
+    synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync confirms");
     let pending = ws.dir.join("pending");
     let receipts = glob_ending(&pending, ".command");
     assert_eq!(receipts.len(), 1);

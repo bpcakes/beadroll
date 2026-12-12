@@ -30,7 +30,7 @@ struct Round {
 }
 
 fn round(ws: &Workspace, origin: &Path) -> Round {
-    let mut link = Link::new(ws, &Endpoint::at(origin)).expect("a link");
+    let mut link = Link::new(ws, &Endpoint::at(origin).unwrap()).expect("a link");
     let tip = link.fetch().expect("a fetch");
     let outcome = locked(ws, || -> Result<PushOutcome, Error> {
         link.merge(tip.as_deref())?;
@@ -308,7 +308,7 @@ fn a_remembered_blob_sync_git_lost_is_hashed_again() {
     comment(&ws, &a, &key, "unpublished");
     let first = own_segment(&ws, 1);
     memo_time(&ws, Duration::from_secs(60), TimeDirection::Later);
-    let mut link = Link::new(&ws, &Endpoint::at(origin)).expect("a link");
+    let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap()).expect("a link");
     let tip = link.fetch().expect("a fetch");
     locked(&ws, || link.merge(tip.as_deref())).expect("a merge");
     assert_eq!(link.hashed, [first.as_str()]);

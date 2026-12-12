@@ -1,8 +1,6 @@
-use std::ffi::OsString;
-
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::Rename;
-use beadroll_store::{Sourced, Workspace};
+use beadroll_store::{NonEmptyUrl, Sourced, Workspace};
 
 use super::RenameBaseline;
 use crate::error::Error;
@@ -15,7 +13,7 @@ pub struct Synced {
     pub pushed: i64,
     pub attempts: u32,
     pub tip: Option<String>,
-    pub remote: OsString,
+    pub remote: NonEmptyUrl,
     pub ref_name: String,
     pub sync_repo_rebuilt: Option<String>,
     pub repacked: bool,

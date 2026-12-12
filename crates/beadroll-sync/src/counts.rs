@@ -155,9 +155,8 @@ pub(crate) fn remote_published_counts(counts: &HashMap<String, usize>) -> Object
 }
 
 pub fn unpublished_count(ws: &Workspace) -> Result<Option<Int>, Error> {
-    let endpoint = match ws.endpoint(None) {
-        Ok(Some(endpoint)) if !endpoint.url.is_empty() => endpoint,
-        _ => return Ok(None),
+    let Ok(Some(endpoint)) = ws.endpoint(None) else {
+        return Ok(None);
     };
     let meta = ws.metadata(MetadataRead::Lenient)?;
     unpublished_count_from(ws, &endpoint, &meta)
@@ -167,9 +166,6 @@ pub fn unpublished_count_strict(ws: &Workspace) -> Result<Option<Int>, Error> {
     let Some(endpoint) = ws.endpoint(None)? else {
         return Ok(None);
     };
-    if endpoint.url.is_empty() {
-        return Ok(None);
-    }
     let meta = ws.metadata(MetadataRead::Strict)?;
     unpublished_count_from(ws, &endpoint, &meta)
 }

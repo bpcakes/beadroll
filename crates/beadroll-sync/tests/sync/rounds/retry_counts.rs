@@ -70,7 +70,8 @@ fn a_recognised_retry_preserves_intervening_offline_writes_as_unpublished() {
         Some(1)
     );
 
-    let synced = synchronise(&retry, &Endpoint::at(sandbox.origin())).expect("sync publishes");
+    let synced =
+        synchronise(&retry, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync publishes");
     assert_eq!(synced.pushed, 1);
     assert_eq!(
         unpublished_count(&retry).expect("unpublished count after sync"),
@@ -134,7 +135,8 @@ fn a_recovered_lost_acknowledgement_preserves_intervening_offline_writes_as_unpu
         Some(1)
     );
 
-    let synced = synchronise(&ws, &Endpoint::at(sandbox.origin())).expect("sync publishes");
+    let synced =
+        synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync publishes");
     assert_eq!(synced.pushed, 1);
     assert_eq!(
         unpublished_count(&ws).expect("unpublished count after sync"),
@@ -167,7 +169,7 @@ fn a_recognised_retry_against_an_empty_remote_persists_empty_published_counts() 
             .code(),
         Code::Io
     );
-    synchronise(&failed, &Endpoint::at(sandbox.origin())).expect("sync on origin");
+    synchronise(&failed, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync on origin");
     assert_eq!(
         unpublished_count(&failed).expect("unpublished on origin"),
         Some(Int::from(0))
@@ -215,7 +217,8 @@ fn a_recognised_retry_against_an_empty_remote_persists_empty_published_counts() 
         Json::Object(Default::default()),
         "empty remote retry must replace published counts with an empty object: {meta:?}"
     );
-    let Value::Str(expected_to) = published_to(&retry, &Endpoint::at(&empty_remote)) else {
+    let Value::Str(expected_to) = published_to(&retry, &Endpoint::at(&empty_remote).unwrap())
+    else {
         panic!("expected string published_to");
     };
     assert_eq!(

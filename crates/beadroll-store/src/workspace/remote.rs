@@ -19,19 +19,46 @@ pub enum RemoteSource {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NonEmptyUrl(OsString);
+
+impl NonEmptyUrl {
+    pub fn new(url: impl Into<OsString>) -> Result<Self, Error> {
+        let url = url.into();
+        if url.is_empty() {
+            return Err(Error::Validation(
+                "a remote URL must not be empty".to_owned(),
+            ));
+        }
+        Ok(Self(url))
+    }
+
+    pub fn into_os_string(self) -> OsString {
+        self.0
+    }
+}
+
+impl std::ops::Deref for NonEmptyUrl {
+    type Target = OsStr;
+
+    fn deref(&self) -> &OsStr {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint {
-    pub url: OsString,
+    pub url: NonEmptyUrl,
     pub own_push_url: bool,
     pub name: Option<OsString>,
 }
 
 impl Endpoint {
-    pub fn at(url: impl Into<OsString>) -> Endpoint {
-        Endpoint {
-            url: url.into(),
+    pub fn at(url: impl Into<OsString>) -> Result<Endpoint, Error> {
+        Ok(Endpoint {
+            url: NonEmptyUrl::new(url)?,
             own_push_url: false,
             name: None,
-        }
+        })
     }
 
     pub fn chosen(&self) -> &OsStr {
@@ -94,7 +121,7 @@ impl Workspace {
             && let Some(Configured { url, push }) = configured_remote(&self.settings.git, value)?
         {
             return Ok(Endpoint {
-                url: without_password(&url).0,
+                url: NonEmptyUrl::new(without_password(&url).0)?,
                 own_push_url: push,
                 name: Some(value.to_owned()),
             });
@@ -117,28 +144,28 @@ impl Workspace {
 
     fn endpoint_at(&self, value: &OsStr, typed: RemoteSource) -> Result<Endpoint, Error> {
         let git = &self.settings.git;
-        let mut value = without_password(value).0;
-        if is_local_path(&value) {
-            if rewritten(git, &value)? {
-                return Ok(Endpoint::at(value));
+        let mut endpoint = Endpoint::at(without_password(value).0)?;
+        if is_local_path(&endpoint.url) {
+            if rewritten(git, &endpoint.url)? {
+                return Ok(endpoint);
             }
-            if !value.as_bytes().starts_with(b"/") {
+            if !endpoint.url.as_bytes().starts_with(b"/") {
                 let base = if typed == RemoteSource::Typed {
                     Some(self.settings.cwd.as_os_str().as_bytes().to_vec())
                 } else {
                     (self.settings.toplevel()?).map(|top| top.into_os_string().into_vec())
                 };
                 if let Some(base) = base {
-                    value = joined(base, &value);
+                    endpoint.url = NonEmptyUrl::new(joined(base, &endpoint.url))?;
                 }
             }
-            let real = realpath(&value, &self.settings.cwd).into_os_string();
-            if real != value && rewritten(git, &value)? {
-                return Ok(Endpoint::at(value));
+            let real = realpath(&endpoint.url, &self.settings.cwd).into_os_string();
+            if real != *endpoint.url && rewritten(git, &endpoint.url)? {
+                return Ok(endpoint);
             }
-            value = real;
+            endpoint.url = NonEmptyUrl::new(real)?;
         }
-        Ok(Endpoint::at(value))
+        Ok(endpoint)
     }
 
     pub fn endpoint(&self, override_: Option<&OsStr>) -> Result<Option<Endpoint>, Error> {
@@ -198,9 +225,9 @@ impl Workspace {
     }
 
     pub(crate) fn origin_endpoint(&self) -> Option<Endpoint> {
-        let origin = self.origin.clone()?;
+        let origin = self.origin.as_ref()?;
         Some(Endpoint {
-            url: without_password(&origin).0,
+            url: NonEmptyUrl::new(without_password(origin).0).ok()?,
             own_push_url: self.origin_push,
             name: Some(OsString::from("origin")),
         })
@@ -393,13 +420,20 @@ mod tests {
     }
 
     #[test]
+    fn endpoints_reject_empty_urls_and_keep_non_utf8_paths() {
+        assert!(matches!(Endpoint::at(""), Err(Error::Validation(_))));
+        let path = OsStr::from_bytes(b"repo/\xff");
+        assert_eq!(Endpoint::at(path).unwrap().chosen(), path);
+    }
+
+    #[test]
     fn a_remote_is_remembered_and_compared_as_it_was_chosen() {
         let named = Endpoint {
-            url: OsString::from("git@host:o/r.git"),
+            url: NonEmptyUrl::new("git@host:o/r.git").unwrap(),
             own_push_url: true,
             name: Some(OsString::from("tracker")),
         };
         assert_eq!(named.chosen(), "tracker");
-        assert_eq!(Endpoint::at("/srv/r.git").chosen(), "/srv/r.git");
+        assert_eq!(Endpoint::at("/srv/r.git").unwrap().chosen(), "/srv/r.git");
     }
 }

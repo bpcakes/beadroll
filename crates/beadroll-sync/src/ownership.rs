@@ -68,8 +68,7 @@ fn settle_pending(
     )? {
         PushOutcome::Ok => {
             ws.set_wrote(PublicationState::Published);
-            let endpoint = link.endpoint();
-            let _ = published(ws, link, &endpoint);
+            let _ = published(ws, link);
             pending.drop_files()?;
             Ok(Settled::Clear)
         }
@@ -173,7 +172,7 @@ fn coordinate<E: From<Error>>(
             match pending.publish(ws, &mut link, tip.as_deref(), projection, deferred)? {
                 AttemptOutcome::Confirmed(confirmed) => {
                     let answer = confirmed.finish(stale, receipts)?;
-                    published(ws, &mut link, &remote)?;
+                    published(ws, &mut link)?;
                     Ok(RoundOutcome::Done(answer))
                 }
                 AttemptOutcome::Refused => Err(refused_attempt(&link).into()),
@@ -320,9 +319,9 @@ impl<E> From<Error> for Round<E> {
     }
 }
 
-fn published(ws: &Workspace, link: &mut Link<'_>, remote: &Endpoint) -> Result<(), Error> {
+fn published(ws: &Workspace, link: &mut Link<'_>) -> Result<(), Error> {
     let counts = link.published_counts()?;
-    ws.note_sync(remote, &[("published", Value::from(counts))]);
+    ws.note_sync(link.endpoint(), &[("published", Value::from(counts))]);
     ws.set_wrote(PublicationState::Published);
     Ok(())
 }
@@ -403,7 +402,7 @@ fn connection(
     network_mode: NetworkMode,
     remote: Option<&OsStr>,
 ) -> Result<Connection, Error> {
-    let remote = ws.endpoint(remote)?.filter(|remote| !remote.url.is_empty());
+    let remote = ws.endpoint(remote)?;
     Ok(match remote {
         Some(remote) if network_mode == NetworkMode::Online => Connection::Remote(remote),
         Some(_) => Connection::Local(Mode::Offline),

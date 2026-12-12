@@ -88,7 +88,7 @@ fn fence_wins_against_a_real_push_still_running_after_timeout() {
     let short = workspace(&s.a, s.sandbox.origin(), &[("BEAD_NET_TIMEOUT", "2")]);
     let actor = actor(&s.a);
     let outcome = locked(&ws, || -> Result<PushOutcome, Error> {
-        let mut link = Link::new(&ws, &Endpoint::at(origin))?;
+        let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap())?;
         let tip = link.fetch()?;
         link.merge(tip.as_deref())?;
         let mut tx = Tx::new(&ws, &actor)?;
@@ -96,7 +96,7 @@ fn fence_wins_against_a_real_push_still_running_after_timeout() {
         let id = text(&tx.ownership()[0]["id"]);
         let pending = ws.dir.join("pending").join(format!("{id}.json"));
         write_attempt_file(&ws, &pending, tx.ownership())?;
-        Link::new(&short, &Endpoint::at(origin))?.publish(
+        Link::new(&short, &Endpoint::at(origin).unwrap())?.publish(
             tip.as_deref(),
             "claim",
             tx.ownership(),
@@ -110,7 +110,7 @@ fn fence_wins_against_a_real_push_still_running_after_timeout() {
     assert_eq!(pending_ids(&ws).len(), 1);
     assert!(s.a.show(&s.key).get("claim").is_none());
     s.a.bead(["comments", "add", &s.key, "independent local work"]);
-    let synced = synchronise(&ws, &Endpoint::at(origin)).unwrap();
+    let synced = synchronise(&ws, &Endpoint::at(origin).unwrap()).unwrap();
     let fenced = synced.tip.unwrap();
     assert_eq!(pending_ids(&ws), Vec::<String>::new());
     std::fs::write(&gate, b"").unwrap();

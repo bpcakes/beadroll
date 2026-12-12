@@ -119,7 +119,7 @@ fn a_rebuild_after_merging_keeps_the_pulled_count() {
     let ws = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
     ws.set_wrote(PublicationState::Unpublished);
     let (result, met) = alongside(
-        || synchronise(&ws, &Endpoint::at(sandbox.origin())),
+        || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
         |done| gate.meet(done, || damage_tip(&ws.dir.join("sync.git"), tip.trim())),
     );
     assert!(met.is_some(), "publication reached the gate");
@@ -158,7 +158,7 @@ fn a_second_damaged_round_stops_without_another_rebuild() {
     let ws = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
     ws.set_wrote(PublicationState::Unpublished);
     let (result, met) = alongside(
-        || synchronise(&ws, &Endpoint::at(sandbox.origin())),
+        || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
         |done| {
             let first = fetched.meet(done, || damage_tip(&ws.dir.join("sync.git"), tip.trim()));
             let second = publishing.meet(done, || damage_tip(&ws.dir.join("sync.git"), tip.trim()));
@@ -210,7 +210,7 @@ fn a_round_spent_rebuilding_leaves_adoption_to_the_next_round() {
     .unwrap();
     ws.derived = Some(ws.id.clone());
     let (result, met) = alongside(
-        || synchronise(&ws, &Endpoint::at(sandbox.origin())),
+        || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
         |done| gate.meet(done, || damage_tip(&ws.dir.join("sync.git"), tip.trim())),
     );
     assert!(met.is_some(), "the first fetch reached the gate");
@@ -265,7 +265,7 @@ fn the_last_round_is_not_followed_by_a_wait() {
 
     let ws = workspace(&a, sandbox.origin(), &vars);
     ws.set_wrote(PublicationState::Unpublished);
-    let lost = synchronise(&ws, &Endpoint::at(sandbox.origin())).unwrap_err();
+    let lost = synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap_err();
     assert!(matches!(lost, Error::SyncConflict(_)), "{lost}");
     assert_eq!(ws.settings.failpoints.hits("backoff"), between);
 

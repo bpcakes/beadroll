@@ -239,7 +239,7 @@ fn publish_merged(
             .iter()
             .any(|path| JournalPath::is_canonical_segment(&relative(ws, path)))
     {
-        return Err(nothing_published(ws, &link.endpoint()));
+        return Err(nothing_published(ws, link.endpoint()));
     }
     let pushed = link.unpublished_after(merged)?;
     let remaining = SweptPending::from_swept(ws, sweep_pending(lock)?);

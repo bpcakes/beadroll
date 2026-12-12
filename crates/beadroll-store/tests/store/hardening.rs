@@ -24,7 +24,7 @@ mod first_sync_remote_is_frozen {
         )
         .unwrap();
         assert_eq!(
-            ws.endpoint(None).unwrap().map(|ep| ep.url),
+            ws.endpoint(None).unwrap().map(|ep| ep.url.into_os_string()),
             Some(OsString::from("git@example.invalid:org/repo.git")),
             "the remembered spelling of origin outranks origin itself"
         );

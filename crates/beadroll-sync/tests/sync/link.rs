@@ -29,14 +29,14 @@ fn the_gits_a_link_keeps_end_with_it() {
     a.bead(["create", "x"]);
     a.bead(["sync"]);
     let ws = workspace(&a, sandbox.origin(), &[]);
-    let origin = Endpoint::at(sandbox.origin());
+    let origin = Endpoint::at(sandbox.origin()).unwrap();
     synchronise(&ws, &origin).expect("a first sync");
     let before = open_descriptors();
     for _ in 0..3 {
         synchronise(&ws, &origin).expect("a sync");
     }
     let nowhere = sandbox.root().join("nowhere.git");
-    let error = synchronise(&ws, &Endpoint::at(&nowhere)).expect_err("no remote there");
+    let error = synchronise(&ws, &Endpoint::at(&nowhere).unwrap()).expect_err("no remote there");
     assert_eq!(error.code().as_str(), "REMOTE_UNREACHABLE", "{error}");
     assert_helpers_gone(before);
 }
@@ -47,7 +47,7 @@ fn fetched_heads_are_kept_temporary_refs_removed_and_failed_bookkeeping_fails_no
     let a = Machine::new(&sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
     let ws = workspace(&a, sandbox.origin(), &[]);
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).expect("a link");
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("a link");
     for n in 0..2 {
         a.bead(["create", &format!("issue {n}")]);
         let tip = link.fetch().expect("a fetch").expect("a head");
@@ -85,7 +85,9 @@ fn rebuilding_a_live_link_ends_its_helpers_and_it_can_publish_again() {
     a.bead(["init", "--prefix", "ex"]);
     a.bead(["create", "x"]);
     let ws = workspace(&a, sandbox.origin(), &[]);
-    check_helper_lifetimes(&ws, &Endpoint::at(sandbox.origin()), |link| link.rebuild());
+    check_helper_lifetimes(&ws, &Endpoint::at(sandbox.origin()).unwrap(), |link| {
+        link.rebuild()
+    });
 }
 
 #[test]
@@ -113,7 +115,7 @@ exec @git@ "$@"
         sandbox.origin(),
         &[("PATH", &path), ("BEAD_REPACK_LOOSE", "1")],
     );
-    check_helper_lifetimes(&ws, &Endpoint::at(sandbox.origin()), |link| {
+    check_helper_lifetimes(&ws, &Endpoint::at(sandbox.origin()).unwrap(), |link| {
         assert!(link.maintain()?, "maintenance reached repack");
         let children = std::fs::read_to_string(&log).expect("observed repack entry");
         assert_eq!(
@@ -213,7 +215,8 @@ exec @git@ "$@"
     );
 
     let healthy = workspace(&a, sandbox.origin(), &[]);
-    let synced = synchronise(&healthy, &Endpoint::at(sandbox.origin())).expect("sync recovers");
+    let synced =
+        synchronise(&healthy, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync recovers");
     assert_eq!(synced.tip.as_deref(), Some(published_tip));
     let kept = git(
         [
@@ -257,7 +260,7 @@ fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths
         .to_str()
         .unwrap()
         .to_owned();
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let escaped = sandbox.root().join("escaped");
     for bad_replica in [
         "legacy-box",
@@ -372,7 +375,7 @@ fn corrupted_local_commit_pointing_to_unsafe_tree_reports_sync_repo_damaged() {
     let a = Machine::new(&sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
     let ws = workspace(&a, sandbox.origin(), &[]);
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let tip = locked(&ws, || link.fetch()).unwrap().expect("fetched tip");
 
     let sync_git = ws.dir.join("sync.git");
@@ -432,7 +435,7 @@ fn annotated_tag_remote_tip_merges_and_distinguishes_local_tag_damage_from_non_c
     );
 
     let ws = workspace(&b, origin, &[]);
-    let mut link = Link::new(&ws, &Endpoint::at(origin)).unwrap();
+    let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap()).unwrap();
     let tip = locked(&ws, || link.fetch()).unwrap().expect("fetched tag");
     assert_eq!(tip, tag);
     locked(&ws, || link.merge(Some(&tip))).unwrap();
@@ -464,7 +467,7 @@ fn annotated_tag_remote_tip_merges_and_distinguishes_local_tag_damage_from_non_c
     let loose = |sha: &str| sync_git.join("objects").join(&sha[..2]).join(&sha[2..]);
     std::fs::remove_file(loose(&tag)).unwrap();
     std::fs::copy(loose(&alt_tag), loose(&tag)).unwrap();
-    let mut link = Link::new(&ws, &Endpoint::at(origin)).unwrap();
+    let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap()).unwrap();
     let err = locked(&ws, || link.merge(Some(&tip))).unwrap_err();
     assert_eq!(err.code().as_str(), "SYNC_REPO_DAMAGED", "{err}");
     assert!(
@@ -481,7 +484,7 @@ fn annotated_tag_remote_tip_merges_and_distinguishes_local_tag_damage_from_non_c
         None,
     );
     let ws_c = workspace(&c, origin, &[]);
-    let mut link_c = Link::new(&ws_c, &Endpoint::at(origin)).unwrap();
+    let mut link_c = Link::new(&ws_c, &Endpoint::at(origin).unwrap()).unwrap();
     let tree_tip = locked(&ws_c, || link_c.fetch())
         .unwrap()
         .expect("fetched tree");

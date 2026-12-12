@@ -112,7 +112,7 @@ fn remote_value(endpoint: &Result<Option<Endpoint>, StoreError>) -> Value {
 
 pub(super) fn snapshot_remote_value(endpoint: &Result<Option<Endpoint>, StoreError>) -> Value {
     match endpoint {
-        Ok(Some(remote)) if !remote.url.is_empty() => match safe_display_remote(&remote.url) {
+        Ok(Some(remote)) => match safe_display_remote(&remote.url) {
             Some(safe) => match std::str::from_utf8(&safe.bytes) {
                 Ok(text) => Value::from(text),
                 Err(_) => Value::from(format!("unknown (non-utf8: {})", repr_bytes(&safe.bytes))),
@@ -129,7 +129,7 @@ pub(super) fn remote_id_value(
     endpoint: &Result<Option<Endpoint>, StoreError>,
 ) -> Result<Value, StoreError> {
     match endpoint {
-        Ok(Some(remote)) if !remote.url.is_empty() => Ok(Value::from(ws.remote_id(remote)?)),
+        Ok(Some(remote)) => Ok(Value::from(ws.remote_id(remote)?)),
         Ok(_) | Err(_) => Ok(Value::Null),
     }
 }

@@ -30,12 +30,12 @@ fn a_sync_that_brings_nothing_reads_the_state_once() {
     a.bead(["create", "x"]);
     a.bead(["create", "y", "--offline"]);
     let ws = workspace(&a, sandbox.origin(), &[COUNTED]);
-    let synced = synchronise(&ws, &Endpoint::at(sandbox.origin())).expect("a sync");
+    let synced = synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("a sync");
     assert_eq!(reads(&ws), 1);
     assert_eq!((synced.pulled, synced.pushed, synced.issues), (0, 1, 2));
     assert!(synced.renamed.is_empty(), "{:?}", synced.renamed);
     assert_eq!(keys_kept(&ws), 0);
-    let again = synchronise(&ws, &Endpoint::at(sandbox.origin())).expect("a sync");
+    let again = synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("a sync");
     assert_eq!(reads(&ws), 2);
     assert_eq!((again.pulled, again.pushed, again.issues), (0, 0, 2));
 }
@@ -63,14 +63,14 @@ fn a_sync_that_brings_a_rename_reads_the_state_before_and_after_its_merge() {
     m1.bead(["import", path]);
     m2.bead(["import", path, "--offline"]);
     let ws = workspace(&m2, sandbox.origin(), &[COUNTED]);
-    let synced = synchronise(&ws, &Endpoint::at(sandbox.origin())).expect("a sync");
+    let synced = synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("a sync");
     assert_eq!(reads(&ws), 2);
     assert_eq!((synced.pulled, synced.issues), (1, 2));
     assert_eq!(synced.renamed.len(), 1, "{:?}", synced.renamed);
     let renamed = &synced.renamed[0];
     assert_eq!(renamed.from, "ex-a");
     assert_eq!(keys_kept(&ws), 1);
-    let again = synchronise(&ws, &Endpoint::at(sandbox.origin())).expect("a sync");
+    let again = synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("a sync");
     assert!(again.renamed.is_empty(), "{:?}", again.renamed);
     assert_eq!(reads(&ws), 3);
     assert_eq!(keys_kept(&ws), 1);

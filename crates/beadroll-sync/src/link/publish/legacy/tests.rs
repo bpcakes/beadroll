@@ -93,7 +93,7 @@ fn dag_aliased_legacy_blobs_are_scanned_once_and_resolve_matching_writer() {
     let b = Machine::new(&sandbox, "b");
     b.bead(["sync"]);
     let ws = machine_workspace(&sandbox, &b, "");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let tight_limit = matching_bytes.len() + 64;
     let err = with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         let fetched = link.fetch()?;
@@ -186,7 +186,7 @@ fn distinct_legacy_blobs_exceeding_scan_limit_fail_closed_as_git_error() {
     let b = Machine::new(&sandbox, "b");
     b.bead(["sync"]);
     let ws = machine_workspace(&sandbox, &b, "");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let limit = len_a + len_b;
     let err = with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         let fetched = link.fetch()?;
@@ -296,7 +296,7 @@ fn matching_records_share_the_listed_legacy_path() {
     let oid = sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(records.as_bytes()));
     plant_many_legacy_folders(&sandbox, &id(1), &[("legacy-box", &oid)]);
     let ws = machine_workspace(&sandbox, &a, "");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let tip = link.fetch().unwrap().unwrap();
     let files = link.legacy_entries_at(&tip).unwrap();
     let digester = Journal::new().legacy_digester();
@@ -427,7 +427,7 @@ fn identical_legacy_attempt_duplicate_in_canonical_claims_allows_publish_while_c
         &conflict_blob,
     );
     let ws = machine_workspace(&sandbox, &a, "");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let err = with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         let fetched = link.fetch()?;
         let merged = link.merge_from(fetched.as_deref(), deferred)?;

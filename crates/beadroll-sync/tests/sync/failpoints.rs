@@ -45,7 +45,7 @@ fn a_lost_reply_drops_acceptance_whatever_the_exit_status() {
         );
         let before = tip();
         let outcome = locked(&ws, || -> Result<PushOutcome, Error> {
-            let mut link = Link::new(&ws, &Endpoint::at(origin))?;
+            let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap())?;
             let fetched = link.fetch()?;
             link.merge(fetched.as_deref())?;
             link.publish(fetched.as_deref(), "fence", &[], PublishMode::Fence)

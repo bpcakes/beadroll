@@ -43,10 +43,8 @@ pub(crate) enum PushUrl {
 #[derive(Debug)]
 pub struct Link<'a> {
     ws: &'a Workspace,
-    pub(crate) url: OsString,
-    own_push_url: bool,
+    endpoint: Endpoint,
     remote_name: String,
-    name: Option<OsString>,
     pub ref_name: String,
     pub git_dir: PathBuf,
     pub env: Env,
@@ -235,10 +233,8 @@ impl<'a> Link<'a> {
         one_repository(ws, &env, remote)?;
         Ok(Link {
             ws,
-            url: remote.url.clone(),
-            own_push_url: remote.own_push_url,
+            endpoint: remote.clone(),
             remote_name: format!("bead-{}", hex_token(12)),
-            name: remote.name.clone(),
             ref_name,
             git_dir,
             helpers: Helpers::new(&env),
@@ -258,13 +254,13 @@ impl<'a> Link<'a> {
     }
 
     pub(crate) fn url_text(&self) -> String {
-        beadroll_git::display_remote_text(&self.url)
+        beadroll_git::display_remote_text(&self.endpoint.url)
     }
 
     pub(crate) fn redact_output(&self, text: &str) -> String {
-        let raw = self.url.to_string_lossy();
+        let raw = self.endpoint.url.to_string_lossy();
         let safe = self.url_text();
-        let replaced = if !raw.is_empty() && raw.as_ref() != safe.as_str() {
+        let replaced = if raw.as_ref() != safe.as_str() {
             text.replace(raw.as_ref(), &safe)
         } else {
             text.to_owned()
@@ -276,8 +272,8 @@ impl<'a> Link<'a> {
         defining_remote(
             &self.env,
             &self.remote_name,
-            &self.url,
-            if self.own_push_url {
+            &self.endpoint.url,
+            if self.endpoint.own_push_url {
                 PushUrl::Explicit
             } else {
                 PushUrl::Rewrite
@@ -285,12 +281,8 @@ impl<'a> Link<'a> {
         )
     }
 
-    pub(crate) fn endpoint(&self) -> Endpoint {
-        Endpoint {
-            url: self.url.clone(),
-            own_push_url: self.own_push_url,
-            name: self.name.clone(),
-        }
+    pub(crate) fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
     }
 
     fn git(&self, args: &[&OsStr], input: Option<Vec<u8>>) -> Result<String, Error> {
