@@ -1,18 +1,10 @@
 use super::*;
-use crate::workspace::args;
 
 #[test]
 fn options_are_stress_and_real_and_nothing_else() {
-    assert_eq!(parse(args(&[])).ok(), Some(Options::default()));
-    let both = Options {
-        stress: true,
-        real: true,
-    };
-    assert_eq!(parse(args(&["--real", "--stress"])).ok(), Some(both));
-    assert!(matches!(
-        parse(args(&["--full"])),
-        Err(Failure::Usage(message)) if message == "unknown option --full"
-    ));
+    workspace::assert_suite_flags("--real", "--full", |args| {
+        parse(args).map(|options| [options.stress, options.real])
+    });
 }
 
 #[test]

@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::workspace::args;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LlvmTools {
@@ -11,16 +10,9 @@ pub(crate) enum LlvmTools {
 
 #[test]
 fn options_are_stress_and_sweep_and_nothing_else() {
-    assert_eq!(parse(args(&[])).ok(), Some(Options::default()));
-    let both = Options {
-        stress: true,
-        sweep: true,
-    };
-    assert_eq!(parse(args(&["--sweep", "--stress"])).ok(), Some(both));
-    assert!(matches!(
-        parse(args(&["--real"])),
-        Err(Failure::Usage(message)) if message == "unknown option --real"
-    ));
+    workspace::assert_suite_flags("--sweep", "--real", |args| {
+        parse(args).map(|options| [options.stress, options.sweep])
+    });
 }
 
 fn setup() -> Setup {
@@ -48,6 +40,11 @@ fn shown(step: &Step) -> (String, String) {
     (args.join(" "), env.join(" "))
 }
 
+const ALL_SUITES: Options = Options {
+    stress: true,
+    sweep: true,
+};
+
 #[test]
 fn the_fast_suite_is_always_run_and_the_slow_ones_when_asked() {
     let names = |options| -> Vec<&'static str> {
@@ -59,24 +56,16 @@ fn the_fast_suite_is_always_run_and_the_slow_ones_when_asked() {
     let reports = ["report html", "report lcov", "report json"];
     let fast: Vec<&str> = ["clean", "tests"].into_iter().chain(reports).collect();
     assert_eq!(names(Options::default()), fast);
-    let slow = Options {
-        stress: true,
-        sweep: true,
-    };
     let all: Vec<&str> = ["clean", "tests", "stress", "sweep"]
         .into_iter()
         .chain(reports)
         .collect();
-    assert_eq!(names(slow), all);
+    assert_eq!(names(ALL_SUITES), all);
 }
 
 #[test]
 fn each_suite_is_the_one_check_and_the_nightly_run_and_profiles_merge() {
-    let slow = Options {
-        stress: true,
-        sweep: true,
-    };
-    let steps = steps(&setup(), Path::new("/out"), slow);
+    let steps = steps(&setup(), Path::new("/out"), ALL_SUITES);
     let step = |name: &str| {
         steps
             .iter()

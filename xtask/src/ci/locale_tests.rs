@@ -1,6 +1,4 @@
-use regex_lite::Regex;
-
-use super::{job, read, step_with, workflow};
+use super::{captures, job, read, step_with, workflow};
 
 const IGNORED: &str =
     r#"#[ignore = "needs locales and git's translations: nextest's locales profile runs it"]"#;
@@ -33,10 +31,7 @@ fn ignored_in(path: &str, text: &str) -> Vec<String> {
 }
 
 fn named(filter: &str) -> Vec<String> {
-    let exact = Regex::new(r"test\(=([^)\s]+)\)").expect("a valid pattern");
-    (exact.captures_iter(filter))
-        .map(|found| found[1].to_owned())
-        .collect()
+    captures(filter, r"test\(=([^)\s]+)\)")
 }
 
 fn locales_profile(settings: &str) -> &str {

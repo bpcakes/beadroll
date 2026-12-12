@@ -110,6 +110,27 @@ pub(crate) fn args(words: &[&str]) -> Vec<OsString> {
 }
 
 #[cfg(test)]
+#[track_caller]
+pub(crate) fn assert_suite_flags(
+    extra: &str,
+    rejected: &str,
+    parse: impl Fn(Vec<OsString>) -> Result<[bool; 2], Failure>,
+) {
+    for (flags, enabled) in [
+        (&[][..], [false, false]),
+        (&["--stress"], [true, false]),
+        (&[extra], [false, true]),
+        (&[extra, "--stress"], [true, true]),
+    ] {
+        assert_eq!(parse(args(flags)).unwrap(), enabled, "{flags:?}");
+    }
+    assert!(matches!(
+        parse(args(&[rejected])),
+        Err(Failure::Usage(message)) if message == format!("unknown option {rejected}")
+    ));
+}
+
+#[cfg(test)]
 pub(crate) fn fake_tool(dir: &Path, name: &str, body: &str) -> OsString {
     use std::os::unix::fs::PermissionsExt as _;
 
