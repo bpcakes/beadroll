@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use beadroll_core::json::{Format, Object, write};
 use beadroll_store::Settings;
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Json, Machine, Sandbox, git, json, json_id, parse_json};
+use beadroll_test_support::{Json, Machine, Sandbox, git, json, json_id, parse_json, path_text};
 
 pub(crate) fn machine(sandbox: &Sandbox, name: &str) -> Machine {
     Machine::new(sandbox, name).initialized("ex")
@@ -20,6 +20,12 @@ pub(crate) fn create(machine: &Machine, args: &[&str]) -> String {
     full.push("create");
     full.extend_from_slice(args);
     json_id(&machine.bead(full).expect("create succeeds"))
+}
+
+pub(crate) fn event_count(machine: &Machine) -> i64 {
+    machine.bead(["info"]).expect("bead info")["events"]
+        .as_i64()
+        .expect("an event count")
 }
 
 pub(crate) fn progress_of(node: &Json) -> Option<(i64, i64)> {
@@ -85,17 +91,22 @@ pub(crate) fn parent_edge(
         .json()
 }
 
-pub(crate) fn clone_mirror(sandbox: &Sandbox, name: &str) -> PathBuf {
-    let moved = sandbox.root().join(name);
+pub(crate) fn mirror(sandbox: &Sandbox, path: &Path) {
     git(
         [
             "clone",
+            "-q",
             "--mirror",
-            sandbox.origin().to_str().expect("origin utf8"),
-            moved.to_str().expect("mirror utf8"),
+            path_text(sandbox.origin()),
+            path_text(path),
         ],
         None,
     );
+}
+
+pub(crate) fn clone_mirror(sandbox: &Sandbox, name: &str) -> PathBuf {
+    let moved = sandbox.root().join(name);
+    mirror(sandbox, &moved);
     moved
 }
 

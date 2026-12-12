@@ -2,13 +2,13 @@ use std::collections::BTreeSet;
 
 use beadroll_test_support::{Json, Machine, code, json_id};
 
+use super::super::fixtures::event_count;
 use super::{TwoMachines, settle, two_machines};
 
 #[test]
 fn readiness_follows_the_rule_br_uses() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let create = |args: &[&str]| json_id(&a.bead(args).unwrap());
     let gate = create(&["create", "prerequisite"]);
     let epic = create(&["create", "epic", "-t", "epic"]);
@@ -70,10 +70,9 @@ fn a_parent_change_cannot_form_a_loop() {
 #[test]
 fn a_new_issue_cannot_close_a_loop_through_its_parent() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let x = json_id(&a.bead(["create", "x"]).expect("x"));
-    let y = json_id(&a.bead(["create", "y"]).expect("y"));
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let x = a.create("x");
+    let y = a.create("y");
     a.bead(["dep", "add", &y, &x]);
     let as_dependency = format!("parent-child:{x},blocks:{y}");
     let blocking = format!("blocks:{y}");
@@ -94,10 +93,9 @@ fn a_new_issue_cannot_close_a_loop_through_its_parent() {
 #[test]
 fn dep_answers_with_the_action_word_it_was_given() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let x = json_id(&a.bead(["create", "x"]).unwrap());
-    let y = json_id(&a.bead(["create", "y"]).unwrap());
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let x = a.create("x");
+    let y = a.create("y");
     for (word, removing) in [
         ("add", false),
         ("remove", true),
@@ -122,10 +120,9 @@ fn dep_answers_with_the_action_word_it_was_given() {
 #[test]
 fn an_empty_dependency_type_is_no_type_given() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let x = json_id(&a.bead(["create", "x"]).unwrap());
-    let y = json_id(&a.bead(["create", "y"]).unwrap());
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let x = a.create("x");
+    let y = a.create("y");
     let depends = |a: &Machine| -> Vec<String> {
         let listed = a.bead(["dep", "list", &x]).expect("a list");
         let rows = listed["dependencies"].as_array().unwrap_or_default();
@@ -151,12 +148,10 @@ fn an_empty_dependency_type_is_no_type_given() {
 #[test]
 fn removing_a_dependency_that_is_not_there_is_refused() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let x = json_id(&a.bead(["create", "x"]).unwrap());
-    let y = json_id(&a.bead(["create", "y"]).unwrap());
-    let events = |a: &Machine| a.bead(["info"]).unwrap()["events"].clone();
-    let before = events(&a);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let x = a.create("x");
+    let y = a.create("y");
+    let before = event_count(&a);
     let none = a.run(["dep", "remove", &x, &y, "--json"]);
     assert_eq!(code(&none), "VALIDATION", "{}", none.stderr);
     assert!(
@@ -181,7 +176,7 @@ fn removing_a_dependency_that_is_not_there_is_refused() {
         "a second removal: {}",
         removed.stderr
     );
-    assert_eq!(events(&a).as_i64(), before.as_i64().map(|n| n + 2));
+    assert_eq!(event_count(&a), before + 2);
 }
 
 #[test]
@@ -212,10 +207,8 @@ fn blocked_lists_an_issue_whose_ending_is_disputed() {
 #[test]
 fn a_loop_through_an_inherited_prerequisite_is_refused() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let made = |title: &str| json_id(&a.bead(["create", title]).unwrap());
-    let (x, y) = (made("x"), made("y"));
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (x, y) = (a.create("x"), a.create("y"));
     a.bead(["dep", "add", &x, &y]);
     let refused = [
         a.run(["update", &y, "--parent", &x, "--json"]),
@@ -224,7 +217,7 @@ fn a_loop_through_an_inherited_prerequisite_is_refused() {
     for run in &refused {
         assert_eq!(code(run), "CYCLE", "{}", run.stderr);
     }
-    let parent = made("parent");
+    let parent = a.create("parent");
     let child = json_id(&a.bead(["create", "child", "--parent", &parent]).unwrap());
     let grandchild = json_id(
         &a.bead(["create", "grandchild", "--parent", &child])
@@ -234,7 +227,7 @@ fn a_loop_through_an_inherited_prerequisite_is_refused() {
         let run = a.run(["dep", "add", &parent, target, "--json"]);
         assert_eq!(code(&run), "CYCLE", "{target}: {}", run.stderr);
     }
-    let other = made("other");
+    let other = a.create("other");
     let moved = a.run(["update", &other, "--parent", &parent, "--json"]);
     assert_eq!(moved.returncode(), 0, "{}", moved.stderr);
     let blocked = a.bead(["blocked"]).unwrap();
@@ -253,10 +246,13 @@ fn a_loop_through_an_inherited_prerequisite_is_refused() {
 #[test]
 fn dep_tree_json_gives_each_row_as_data() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let made = |title: &str| json_id(&a.bead(["create", title]).unwrap());
-    let (top, left, right, shared) = (made("top"), made("left"), made("right"), made("shared"));
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (top, left, right, shared) = (
+        a.create("top"),
+        a.create("left"),
+        a.create("right"),
+        a.create("shared"),
+    );
     for (from, to) in [
         (&top, &left),
         (&top, &right),
@@ -297,8 +293,7 @@ fn dep_tree_json_gives_each_row_as_data() {
 #[test]
 fn a_loop_is_judged_on_the_graph_as_it_will_be() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let made = |title: &str, parent: Option<&str>| {
         let mut args = vec!["create", title];
         if let Some(parent) = parent {
@@ -353,10 +348,8 @@ fn a_loop_is_judged_on_the_graph_as_it_will_be() {
 #[test]
 fn a_new_issue_under_two_parents_that_close_a_loop_is_refused() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let made = |title: &str| json_id(&a.bead(["create", title]).unwrap());
-    let (p1, p2, x) = (made("p1"), made("p2"), made("x"));
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (p1, p2, x) = (a.create("p1"), a.create("p2"), a.create("x"));
     a.bead(["dep", "add", &p2, &x]);
     a.bead(["dep", "add", &x, &p1]);
     let deps = format!("parent-child:{p2}");
@@ -365,7 +358,7 @@ fn a_new_issue_under_two_parents_that_close_a_loop_is_refused() {
     let both = format!("parent-child:{p1},parent-child:{p2}");
     let named = a.run(["create", "n3", "--deps", &both, "--json"]);
     assert_eq!(code(&named), "CYCLE", "{}", named.stderr);
-    let (q1, q2) = (made("q1"), made("q2"));
+    let (q1, q2) = (a.create("q1"), a.create("q2"));
     let fine = format!("parent-child:{q2}");
     let ok = a.run(["create", "m", "--parent", &q1, "--deps", &fine, "--json"]);
     assert_eq!(
@@ -379,14 +372,12 @@ fn a_new_issue_under_two_parents_that_close_a_loop_is_refused() {
 #[test]
 fn only_dep_cycles_takes_blocking_only() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let x = json_id(&a.bead(["create", "x"]).unwrap());
-    let y = json_id(&a.bead(["create", "y"]).unwrap());
-    let z = json_id(&a.bead(["create", "z"]).unwrap());
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let x = a.create("x");
+    let y = a.create("y");
+    let z = a.create("z");
     a.bead(["dep", "add", &x, &y]);
-    let events = || a.bead(["info"]).unwrap()["events"].clone();
-    let before = events();
+    let before = event_count(&a);
     let forms: [&[&str]; 7] = [
         &["dep", &x],
         &["dep", "list", &x],
@@ -411,7 +402,7 @@ fn only_dep_cycles_takes_blocking_only() {
             human.stderr
         );
     }
-    assert_eq!(events(), before, "a refused form wrote");
+    assert_eq!(event_count(&a), before, "a refused form wrote");
     let listed = a.bead(["dep", "list", &x]).expect("a list");
     assert_eq!(listed["dependencies"].as_array().map(<[_]>::len), Some(1));
     let cycles = a

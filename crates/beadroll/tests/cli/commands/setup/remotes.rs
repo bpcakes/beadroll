@@ -4,7 +4,8 @@ use beadroll_core::json::{Format, write};
 use beadroll_test_support::{Json, Machine, Sandbox, code, executable, git, parse_json, path_text};
 
 use super::{
-    alias_both_ways, commit, commit_tracked_file, json, mirror, set_origin, titles, tracked_file,
+    alias_both_ways, clone_mirror, commit, commit_tracked_file, json, origin_with_push_rewrite,
+    refs, set_origin, titles, tracked_file,
 };
 
 pub(super) fn save_remote(store: &Path, remote: &str) {
@@ -29,8 +30,7 @@ fn init_tracked_given_origins_url_stores_its_name() {
     );
     assert_eq!(tracked_file(&a)["remote"].as_str(), Some("origin"));
     json(&a, &["create", "before the move"]);
-    let moved = sandbox.root().join("moved.git");
-    mirror(&sandbox, &moved);
+    let moved = clone_mirror(&sandbox, "moved.git");
     set_origin(&a, &moved);
     json(&a, &["create", "after the move"]);
     let synced = json(&a, &["sync"]);
@@ -167,14 +167,8 @@ fn a_tracked_origin_resolves_to_where_git_pushes() {
     let synced = json(&a, &["sync"]);
     let resolved = pushed.canonicalize().expect("the push remote");
     assert_eq!(synced["remote"].as_str(), Some(path_text(&resolved)));
-    let fetched = [
-        "--git-dir",
-        path_text(sandbox.origin()),
-        "for-each-ref",
-        "refs/beads",
-    ];
     assert_eq!(
-        git(fetched, None),
+        refs(sandbox.origin()),
         "",
         "bead published to origin's fetch URL"
     );
@@ -246,13 +240,7 @@ fn a_checkout_whose_name_ends_in_a_space_reaches_its_remote() {
     assert_eq!(init.returncode(), 0, "{}", init.stderr);
     let synced = a.cmd(["sync", "--json"]).cwd(&spaced).run();
     assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
-    let refs = [
-        "--git-dir",
-        path_text(sandbox.origin()),
-        "for-each-ref",
-        "refs/beads",
-    ];
-    assert_ne!(git(refs, None), "", "nothing reached the remote");
+    assert_ne!(refs(sandbox.origin()), "", "nothing reached the remote");
 }
 
 #[test]
@@ -276,12 +264,6 @@ fn a_remote_url_that_names_another_remote_is_still_a_path() {
     ];
     let run = a.run(init);
     assert_eq!(run.returncode(), 0, "{}", run.stderr);
-    let refs = |remote: &Path| {
-        git(
-            ["--git-dir", path_text(remote), "for-each-ref", "refs/beads"],
-            None,
-        )
-    };
     assert_ne!(
         refs(&inside),
         "",
@@ -305,14 +287,8 @@ fn a_typed_relative_path_is_read_from_where_it_was_typed() {
     let sync = ["sync", "--remote", "../tracker.git", "--json"];
     let synced = a.cmd(sync).cwd(&below).run();
     assert_ne!(synced.returncode(), 0, "{}", synced.stdout);
-    let refs = [
-        "--git-dir",
-        path_text(&beside),
-        "for-each-ref",
-        "refs/beads",
-    ];
     assert_eq!(
-        git(refs, None),
+        refs(&beside),
         "",
         "bead reached the path from the top of the checkout"
     );
@@ -329,14 +305,8 @@ fn a_remote_name_an_older_bead_saved_is_that_remote() {
     save_remote(&store, "tracker");
     let synced = a.run(["sync", "--json"]);
     assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
-    let refs = [
-        "--git-dir",
-        path_text(&tracker),
-        "for-each-ref",
-        "refs/beads",
-    ];
     assert_ne!(
-        git(refs, None),
+        refs(&tracker),
         "",
         "the saved name was not taken for its remote"
     );
@@ -376,12 +346,6 @@ fn init_given_a_remotes_name_that_is_also_origins_path_reaches_the_remote() {
     let named = sandbox.bare("named.git");
     commit(&a, &["remote", "add", "tracker", path_text(&named)]);
     json(&a, &["init", "--prefix", "ex", "--remote", "tracker"]);
-    let refs = |remote: &Path| {
-        git(
-            ["--git-dir", path_text(remote), "for-each-ref", "refs/beads"],
-            None,
-        )
-    };
     assert_ne!(refs(&named), "", "nothing reached the remote named");
     assert_eq!(refs(&inside), "", "init took the name for origin's path");
 }
@@ -396,12 +360,6 @@ fn a_url_that_names_another_remote_stays_a_url() {
     let synced = a.run(["sync", "--remote", "tracker", "--json"]);
     assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
     json(&a, &["create", "after"]);
-    let refs = |remote: &Path| {
-        git(
-            ["--git-dir", path_text(remote), "for-each-ref", "refs/beads"],
-            None,
-        )
-    };
     assert_ne!(
         refs(&first),
         "",
@@ -435,14 +393,8 @@ fn a_tracked_name_spelled_like_the_saved_alias_is_a_change() {
     )
     .unwrap();
     assert_eq!(code(&a.run(["sync", "--json"])), "CONFIG");
-    let refs = [
-        "--git-dir",
-        path_text(&second),
-        "for-each-ref",
-        "refs/beads",
-    ];
     assert_eq!(
-        git(refs, None),
+        refs(&second),
         "",
         "the store moved to the remote of the alias's name"
     );
@@ -463,24 +415,14 @@ fn a_tracked_name_that_pushes_elsewhere_is_a_change() {
     let tracked = a.checkout().join(".beadroll.json");
     std::fs::write(tracked, "{\"remote\": \"tracker\"}\n").expect("a tracked file");
     assert_eq!(code(&a.run(["sync", "--json"])), "CONFIG");
-    let refs = [
-        "--git-dir",
-        path_text(&second),
-        "for-each-ref",
-        "refs/beads",
-    ];
-    assert_eq!(git(refs, None), "", "a write went where the name pushes");
+    assert_eq!(refs(&second), "", "a write went where the name pushes");
 }
 
 #[test]
 fn init_publishes_only_where_it_chose_to() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
-    let own = format!("file://{}", path_text(sandbox.origin()));
-    commit(&a, &["remote", "set-url", "--push", "origin", &own]);
-    let pushed = sandbox.bare("push.git");
-    let rewrite = format!("url.{}.pushInsteadOf", path_text(&pushed));
-    commit(&a, &["config", &rewrite, &own]);
+    let (own, pushed) = origin_with_push_rewrite(&sandbox, &a);
     let hook = sandbox.origin().join("hooks").join("pre-receive");
     executable(&hook, "#!/bin/sh\necho refused >&2\nexit 1\n");
     let run = a.run(["init", "--prefix", "ex", "--remote", &own, "--json"]);
@@ -488,14 +430,8 @@ fn init_publishes_only_where_it_chose_to() {
     let result = parse_json(&run.stdout).expect("a result");
     let behind = result["unpublished"].as_i64();
     assert!(behind.is_some_and(|n| n > 0), "{result:?}");
-    let refs = [
-        "--git-dir",
-        path_text(&pushed),
-        "for-each-ref",
-        "refs/beads",
-    ];
     assert_eq!(
-        git(refs, None),
+        refs(&pushed),
         "",
         "a publish after init's went where the rule sends the URL"
     );
@@ -517,124 +453,4 @@ fn a_tracked_name_reaching_another_place_than_the_saved_url_is_a_change() {
     let tracked = a.checkout().join(".beadroll.json");
     std::fs::write(tracked, "{\"remote\": \"tracker\"}\n").expect("a tracked file");
     assert_eq!(code(&a.run(["sync", "--json"])), "CONFIG");
-}
-
-#[test]
-fn a_remote_pushed_to_by_origins_url_is_not_forgotten_as_origin() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    json(&a, &["init", "--prefix", "ex"]);
-    let origin = path_text(sandbox.origin());
-    let pushed = sandbox.bare("push.git");
-    let rewrite = format!("url.{}.pushInsteadOf", path_text(&pushed));
-    commit(&a, &["config", &rewrite, origin]);
-    let tracker = sandbox.bare("tracker.git");
-    commit(&a, &["remote", "add", "tracker", path_text(&tracker)]);
-    commit(&a, &["remote", "set-url", "--push", "tracker", origin]);
-    let synced = a.run(["sync", "--remote", "tracker", "--json"]);
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
-    json(&a, &["create", "after"]);
-    let refs = [
-        "--git-dir",
-        path_text(&pushed),
-        "for-each-ref",
-        "refs/beads",
-    ];
-    assert_eq!(
-        git(refs, None),
-        "",
-        "a later command reached origin's URL as origin"
-    );
-}
-
-#[test]
-fn a_remote_rewritten_away_from_origin_is_not_forgotten_as_origin() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    json(&a, &["init", "--prefix", "ex"]);
-    let tip = || {
-        git(
-            [
-                "--git-dir",
-                path_text(sandbox.origin()),
-                "rev-parse",
-                "refs/beads/journal",
-            ],
-            None,
-        )
-    };
-    let before = tip();
-    let coord = sandbox.bare("coord.git");
-    let link = sandbox.root().join("link.git");
-    std::os::unix::fs::symlink(sandbox.origin(), &link).expect("a link");
-    let rule = format!("url.{}.insteadOf", path_text(&coord));
-    commit(&a, &["config", &rule, path_text(&link)]);
-    commit(&a, &["remote", "add", "tracker", path_text(&link)]);
-    json(&a, &["sync", "--remote", "tracker"]);
-    json(&a, &["create", "after"]);
-    assert_eq!(tip(), before, "a write after the sync went to origin");
-}
-
-#[test]
-fn the_unpublished_count_is_of_the_remote_chosen_now() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let coord = sandbox.root().join("coord.git");
-    git(["init", "-q", "--bare", path_text(&coord)], None);
-    git(
-        ["remote", "add", "coord", path_text(&coord)],
-        Some(a.checkout()),
-    );
-    let unpublished = |remote: Option<&str>| {
-        let mut cmd = a.cmd(["info", "--json"]);
-        if let Some(remote) = remote {
-            cmd = cmd.env("BEAD_REMOTE", remote);
-        }
-        let run = cmd.run();
-        assert_eq!(run.returncode(), 0, "{}", run.stderr);
-        parse_json(&run.stdout).unwrap()["unpublished"]
-            .as_i64()
-            .unwrap_or(0)
-    };
-    a.bead(["sync", "--remote", "coord"]);
-    a.bead(["create", "only on coord"]);
-    assert_eq!(unpublished(None), 0);
-    assert!(unpublished(Some("origin")) >= 1, "origin lacks the create");
-    let synced = a.bead(["sync", "--remote", "origin"]).unwrap();
-    assert_eq!(synced["pushed"].as_i64(), Some(1), "{synced:?}");
-    assert_eq!(unpublished(None), 0);
-}
-
-#[test]
-fn clones_spelling_one_origin_apart_count_one_publication() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let second = sandbox.root().join("second");
-    let slashed = format!("{}/", path_text(sandbox.origin()));
-    git(["clone", "-q", &slashed, path_text(&second)], None);
-    let unpublished = |dir: &Path| {
-        let run = a.cmd(["info", "--json"]).cwd(dir).run();
-        assert_eq!(run.returncode(), 0, "{}", run.stderr);
-        parse_json(&run.stdout).unwrap()["unpublished"]
-            .as_i64()
-            .unwrap_or(0)
-    };
-    let made = a
-        .cmd(["create", "from the second clone", "--json"])
-        .cwd(&second)
-        .run();
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
-    assert_eq!(
-        unpublished(a.checkout()),
-        0,
-        "the first clone counts the second's publish"
-    );
-    a.bead(["create", "from the first"]);
-    assert_eq!(
-        unpublished(&second),
-        0,
-        "the second clone counts the first's publish"
-    );
 }

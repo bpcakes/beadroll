@@ -4,7 +4,7 @@ mod retries;
 
 use beadroll_test_support::{Json, Machine, code, json, json_id, json_lines, parse_json};
 
-use super::fixtures::{machine, record};
+use super::fixtures::{event_count, machine, record};
 
 #[track_caller]
 fn retry_without_rebuild(machine: &Machine, args: &[&str]) -> Json {
@@ -21,12 +21,6 @@ fn uid_of(value: &Json) -> String {
         .as_str()
         .expect("issue JSON has a string uid")
         .to_owned()
-}
-
-fn event_count(m: &Machine) -> i64 {
-    m.bead(["info"]).unwrap()["events"]
-        .as_i64()
-        .expect("event count")
 }
 
 fn bead_json(m: &Machine, args: &[&str]) -> Json {
