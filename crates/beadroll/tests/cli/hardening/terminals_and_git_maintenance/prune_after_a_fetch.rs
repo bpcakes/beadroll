@@ -1,8 +1,10 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
-use std::process::Stdio;
 
-use beadroll_test_support::{Gate, Json, Machine, Run, Sandbox, beside, code, parse_json};
+use beadroll_test_support::{
+    Gate, Json, Machine, Run, Sandbox, beside, code, loose_object, parse_json, plumbing_in,
+    unpack_objects,
+};
 
 mod mismatched_trees;
 
@@ -24,26 +26,7 @@ enum Harm {
 }
 
 fn plumbing(git_dir: &Path, args: &[&str], input: Option<&str>) -> String {
-    let mut child = beadroll_test_support::git_command()
-        .args(beadroll_test_support::GIT_IDENTITY)
-        .arg("--git-dir")
-        .arg(git_dir)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("git starts");
-    let mut stdin = child.stdin.take().expect("git's input");
-    if let Some(input) = input {
-        std::io::Write::write_all(&mut stdin, input.as_bytes()).expect("git reads");
-    }
-    drop(stdin);
-    let output = child.wait_with_output().expect("git ends");
-    assert!(output.status.success(), "{args:?}");
-    String::from_utf8(output.stdout)
-        .expect("git's output is UTF-8")
-        .trim()
-        .to_owned()
+    plumbing_in(git_dir, args, input.map(str::as_bytes))
 }
 
 fn folders(git_dir: &Path, revision: &str) -> Vec<String> {
@@ -52,37 +35,9 @@ fn folders(git_dir: &Path, revision: &str) -> Vec<String> {
     listed.lines().map(str::to_owned).collect()
 }
 
-fn harm(git_dir: &Path, aside: &Path, object: &str, harm: Harm) {
-    std::fs::create_dir(aside).expect("a directory for the packs set aside");
-    let packs = git_dir.join("objects").join("pack");
-    let mut moved = Vec::new();
-    for entry in std::fs::read_dir(&packs).expect("sync.git's packs") {
-        let path = entry.expect("a pack's entry").path();
-        let target = aside.join(path.file_name().expect("a file name"));
-        std::fs::rename(&path, &target).expect("a pack set aside");
-        if target.extension().is_some_and(|e| e == "pack") {
-            moved.push(target);
-        }
-    }
-    for pack in moved {
-        let input = std::fs::File::open(&pack).expect("a pack set aside");
-        let unpacked = beadroll_test_support::git_command()
-            .arg("--git-dir")
-            .arg(git_dir)
-            .args(["unpack-objects", "-q"])
-            .stdin(Stdio::from(input))
-            .output()
-            .expect("git starts");
-        assert!(
-            unpacked.status.success(),
-            "{}",
-            String::from_utf8_lossy(&unpacked.stderr)
-        );
-    }
-    let loose = git_dir
-        .join("objects")
-        .join(&object[..2])
-        .join(&object[2..]);
+fn harm(git_dir: &Path, object: &str, harm: Harm) {
+    unpack_objects(git_dir);
+    let loose = loose_object(git_dir, object);
     match harm {
         Harm::Remove => std::fs::remove_file(&loose).expect("the object, loose"),
         Harm::Malformed | Harm::OtherTree { .. } | Harm::OnlyManifest => {
@@ -114,7 +69,7 @@ fn harm(git_dir: &Path, aside: &Path, object: &str, harm: Harm) {
                     plumbing(git_dir, &write, Some(entry))
                 }
             };
-            let made = git_dir.join("objects").join(&made[..2]).join(&made[2..]);
+            let made = loose_object(git_dir, &made);
             std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o644))
                 .expect("the object, loose");
             std::fs::copy(made, &loose).expect("the object replaced");
@@ -138,7 +93,7 @@ fn harm(git_dir: &Path, aside: &Path, object: &str, harm: Harm) {
 
 fn sync_held(sandbox: &Sandbox, a: &Machine, harmed: impl FnOnce()) -> Run {
     let fetched = Gate::new(sandbox, "fetched");
-    let failpoints = format!("fetch.fetched={}", fetched.action());
+    let failpoints = fetched.at("fetch.fetched");
     let (run, met) = beside(
         || {
             let sync = a.cmd(["sync", "--json"]);
@@ -148,6 +103,10 @@ fn sync_held(sandbox: &Sandbox, a: &Machine, harmed: impl FnOnce()) -> Run {
     );
     assert!(met.is_some(), "the sync never fetched: {}", run.stderr);
     run
+}
+
+fn published(sandbox: &Sandbox) -> Machine {
+    crate::fixtures::published_issue(sandbox, crate::rust_only, "a", "ex", "x").0
 }
 
 fn sync_harming(sandbox: &Sandbox, revision: &str, how: Harm) -> (Run, Machine) {
@@ -160,10 +119,7 @@ fn sync_harming_with(
     how: Harm,
     before_fetch: impl FnOnce(&Path, &mut Machine),
 ) -> (Run, Machine) {
-    let mut a = crate::rust_only(sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    a.bead(["create", "x"]);
-    a.bead(["sync"]);
+    let mut a = published(sandbox);
     let b = Machine::new(sandbox, "b").synced();
     b.bead(["create", "from b"]);
     b.bead(["sync"]);
@@ -180,7 +136,7 @@ fn sync_harming_with(
     );
     before_fetch(origin, &mut a);
     let run = sync_held(sandbox, &a, || {
-        harm(&sync_git, &sandbox.root().join("aside"), &object, how);
+        harm(&sync_git, &object, how);
     });
     (run, a)
 }
@@ -194,90 +150,75 @@ fn assert_rebuilt_and_synced(run: &Run, a: &Machine) {
         rebuilt.unwrap_or_default().starts_with(&aside),
         "{result:?}"
     );
-    let listed = a.bead(["list"]).expect("a list");
-    let mut titles: Vec<&str> = listed["issues"]
-        .as_array()
-        .expect("a list of issues")
-        .iter()
-        .map(|issue| issue["title"].as_str().expect("a title"))
-        .collect();
-    titles.sort_unstable();
-    assert_eq!(titles, ["from b", "x"]);
-    let again = parse_json(&a.run(["sync", "--json"]).stdout).expect("a sync's record");
+    assert_eq!(crate::fixtures::titles(a), ["from b", "x"]);
+    let again = a.bead(["sync"]).expect("a sync's record");
     assert!(again.get("sync_repo_rebuilt").is_none(), "{again:?}");
+}
+
+#[track_caller]
+fn check_rebuild(revision: &str, how: Harm) {
+    let sandbox = crate::sandbox();
+    let (run, a) = sync_harming(&sandbox, revision, how);
+    assert_rebuilt_and_synced(&run, &a);
 }
 
 #[test]
 fn a_fetched_tree_pruned_before_the_manifest_is_read_is_local_damage() {
-    let sandbox = crate::sandbox();
-    let (run, a) = sync_harming(&sandbox, TREE, Harm::Remove);
-    assert_rebuilt_and_synced(&run, &a);
+    check_rebuild(TREE, Harm::Remove);
 }
 
 #[test]
 fn a_fetched_commit_pruned_before_it_is_read_is_local_damage() {
-    let sandbox = crate::sandbox();
-    let (run, a) = sync_harming(&sandbox, TIP, Harm::Remove);
-    assert_rebuilt_and_synced(&run, &a);
+    check_rebuild(TIP, Harm::Remove);
 }
 
 #[test]
 fn a_manifest_blob_the_fetched_tree_lists_but_sync_git_lacks_is_local_damage() {
-    let sandbox = crate::sandbox();
-    let (run, a) = sync_harming(&sandbox, MANIFEST, Harm::Remove);
-    assert_rebuilt_and_synced(&run, &a);
+    check_rebuild(MANIFEST, Harm::Remove);
 }
 
 #[test]
 fn a_manifest_blob_git_cannot_read_is_local_damage() {
     for how in [Harm::Empty, Harm::Flip, Harm::Cut] {
-        let sandbox = crate::sandbox();
-        let (run, a) = sync_harming(&sandbox, MANIFEST, how);
-        assert_rebuilt_and_synced(&run, &a);
+        check_rebuild(MANIFEST, how);
     }
 }
 
 #[test]
 fn a_fetched_subtree_pruned_before_the_merge_lists_it_is_local_damage() {
-    let sandbox = crate::sandbox();
-    let (run, a) = sync_harming(&sandbox, B_FOLDER, Harm::Remove);
-    assert_rebuilt_and_synced(&run, &a);
+    check_rebuild(B_FOLDER, Harm::Remove);
 }
 
 #[test]
 fn a_fetched_segment_pruned_before_the_merge_reads_it_is_local_damage() {
-    let sandbox = crate::sandbox();
-    let (run, a) = sync_harming(&sandbox, B_SEGMENT, Harm::Remove);
-    assert_rebuilt_and_synced(&run, &a);
+    check_rebuild(B_SEGMENT, Harm::Remove);
 }
 
 #[test]
 fn a_fetched_segment_git_cannot_read_is_local_damage() {
     for how in [Harm::Cut, Harm::Flip] {
-        let sandbox = crate::sandbox();
-        let (run, a) = sync_harming(&sandbox, B_SEGMENT, how);
-        assert_rebuilt_and_synced(&run, &a);
+        check_rebuild(B_SEGMENT, how);
     }
 }
 
 #[test]
 fn a_fetched_tree_git_cannot_walk_is_local_damage() {
     for revision in [B_FOLDER, TREE] {
-        let sandbox = crate::sandbox();
-        let (run, a) = sync_harming(&sandbox, revision, Harm::Malformed);
-        assert_rebuilt_and_synced(&run, &a);
+        check_rebuild(revision, Harm::Malformed);
     }
 }
 
-fn sync_replaced_tip(sandbox: &Sandbox, listing: impl Fn(&Path) -> String) -> (Run, Machine) {
-    let a = crate::rust_only(sandbox, "a").initialized("ex");
-    a.bead(["create", "x"]);
-    a.bead(["sync"]);
-    let origin = sandbox.origin();
-    let tree = plumbing(origin, &["mktree"], Some(&listing(origin)));
+fn replace_tip(origin: &Path, listing: &str) {
+    let tree = plumbing(origin, &["mktree"], Some(listing));
     let tip = plumbing(origin, &["rev-parse", TIP], None);
     let commit = plumbing(origin, &["commit-tree", &tree, "-p", &tip, "-m", "x"], None);
     plumbing(origin, &["update-ref", TIP, &commit, &tip], None);
+}
+
+fn sync_replaced_tip(sandbox: &Sandbox, listing: impl Fn(&Path) -> String) -> (Run, Machine) {
+    let a = published(sandbox);
+    let origin = sandbox.origin();
+    replace_tip(origin, &listing(origin));
     (a.run(["sync", "--json"]), a)
 }
 
@@ -326,29 +267,15 @@ fn a_whole_tree_without_a_manifest_blob_is_still_manifest_missing() {
 #[test]
 fn a_tree_corrupt_beside_a_missing_manifest_is_local_damage_first() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a").initialized("ex");
-    a.bead(["create", "x"]);
-    a.bead(["sync"]);
+    let a = published(&sandbox);
     let origin = sandbox.origin();
     let events = format!("{TIP}:events");
     let a_folder = format!("{events}/{}", folders(origin, TIP)[0]);
     let a_folder = plumbing(origin, &["rev-parse", &a_folder], None);
-    let tree = plumbing(
-        origin,
-        &["mktree"],
-        Some(&without_a_manifest(origin, NoManifest::Absent)),
-    );
-    let tip = plumbing(origin, &["rev-parse", TIP], None);
-    let commit = plumbing(origin, &["commit-tree", &tree, "-p", &tip, "-m", "x"], None);
-    plumbing(origin, &["update-ref", TIP, &commit, &tip], None);
+    replace_tip(origin, &without_a_manifest(origin, NoManifest::Absent));
     let sync_git = a.store().join("sync.git");
     let run = sync_held(&sandbox, &a, || {
-        harm(
-            &sync_git,
-            &sandbox.root().join("aside"),
-            &a_folder,
-            Harm::Flip,
-        );
+        harm(&sync_git, &a_folder, Harm::Flip);
     });
     assert_eq!(code(&run), "MANIFEST_MISSING", "{}", run.stderr);
     let info = a.bead(["info"]).expect("an info record");
