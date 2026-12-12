@@ -7,7 +7,7 @@ mod copied;
 mod edges;
 mod fields;
 mod finished;
-pub(crate) mod fixture;
+mod fixture;
 mod flawed;
 mod followed;
 mod forged;

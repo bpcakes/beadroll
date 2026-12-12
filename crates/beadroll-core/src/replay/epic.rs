@@ -172,29 +172,41 @@ mod tests {
     use crate::journal::{Journal, JournalOrder};
     use crate::json::{Fields, Object, Value};
     use crate::snapshot::Snapshot;
+    use crate::testing::{dependency, event_header, title};
+    use beadroll_test_support::events::id;
 
     fn eid(n: u64) -> EventId {
-        EventId::parse(&beadroll_test_support::events::id(n)).unwrap()
+        EventId::parse(&id(n)).unwrap()
     }
 
     fn raw_event(n: u64, deps: &[u64], op: &str, issue: Option<u64>, data: Object) -> Value {
-        let deps: Vec<Value> = deps
-            .iter()
-            .map(|d| Value::from(beadroll_test_support::events::id(*d)))
-            .collect();
-        Fields::new()
-            .with("v", 1)
-            .with("id", beadroll_test_support::events::id(n))
-            .with("replica", "aa000001")
-            .with("deps", deps)
+        event_header(&id(n), "aa000001", deps.iter().copied().map(id))
             .with("actor", Fields::new().with("agent", "test"))
             .with("op", op)
-            .with(
-                "issue",
-                issue.map(|i| Value::from(beadroll_test_support::events::id(i))),
-            )
+            .with("issue", issue.map(id))
             .with("data", Value::from(data))
             .into_value()
+    }
+
+    fn init() -> Value {
+        raw_event(
+            1,
+            &[],
+            "init",
+            None,
+            Fields::new().with("prefix", "ex").into_object(),
+        )
+    }
+
+    fn create(n: u64, data: Fields) -> Value {
+        raw_event(n, &[n - 1], "create", Some(n), data.into_object())
+    }
+
+    fn imported(key: &str, name: &str) -> Fields {
+        Fields::new()
+            .with("key", key)
+            .with("imported", true)
+            .with("fields", title(name))
     }
 
     fn journal_of(events: Vec<Value>) -> Journal {
@@ -212,7 +224,7 @@ mod tests {
             op,
             Some(issue),
             Fields::new()
-                .with("to", beadroll_test_support::events::id(to))
+                .with("to", id(to))
                 .with("type", kind)
                 .into_object(),
         )
@@ -230,73 +242,35 @@ mod tests {
 
     #[test]
     fn epic_events_matches_exact_dangling_keys_ignores_orphan_deps_and_tracks_incoming_deps() {
-        let init = raw_event(
-            1,
-            &[],
-            "init",
-            None,
-            Fields::new().with("prefix", "ex").into_object(),
-        );
-        let epic = raw_event(
+        let init = init();
+        let epic = create(
             2,
-            &[1],
-            "create",
-            Some(2),
             Fields::new()
                 .with("key", "ex-1")
-                .with(
-                    "fields",
-                    Fields::new()
-                        .with("title", "Epic")
-                        .with("issue_type", "epic"),
-                )
-                .into_object(),
+                .with("fields", title("Epic").with("issue_type", "epic")),
         );
-        let child = raw_event(
+        let child = create(
             3,
-            &[2],
-            "create",
-            Some(3),
             Fields::new()
                 .with("key", "ex-1.1")
-                .with("parent", beadroll_test_support::events::id(2))
-                .with("fields", Fields::new().with("title", "Child"))
-                .into_object(),
+                .with("parent", id(2))
+                .with("fields", Fields::new().with("title", "Child")),
         );
         let attach_child = dep_event(4, 3, "dep_add", 3, 2, "parent-child");
         // Imported issue whose dangling parent-child key "1" must NOT bind to "ex-1".
-        let imported = raw_event(
+        let external = create(
             5,
-            &[4],
-            "create",
-            Some(5),
-            Fields::new()
-                .with("key", "imp-1")
-                .with("imported", true)
-                .with("fields", Fields::new().with("title", "Imported"))
-                .with(
-                    "dangling",
-                    vec![
-                        Fields::new()
-                            .with("depends_on_id", "1")
-                            .with("type", "parent-child")
-                            .into_value(),
-                    ],
-                )
-                .into_object(),
+            imported("imp-1", "Imported")
+                .with("dangling", vec![dependency("1", Some("parent-child"))]),
         );
         let imported_comment = comment_event(6, 5, 5, "on imported");
         // Orphan dep_add before its source issue (8) exists must be ignored like replay.
         let orphan_attach = dep_event(7, 6, "dep_add", 8, 2, "parent-child");
-        let outside = raw_event(
+        let outside = create(
             8,
-            &[7],
-            "create",
-            Some(8),
             Fields::new()
                 .with("key", "ex-2")
-                .with("fields", Fields::new().with("title", "Outside"))
-                .into_object(),
+                .with("fields", Fields::new().with("title", "Outside")),
         );
         let outside_comment = comment_event(9, 8, 8, "outside note");
         // Incoming blocking dependency from outside -> child touches the epic subtree.
@@ -308,7 +282,7 @@ mod tests {
             epic,
             child,
             attach_child,
-            imported,
+            external,
             imported_comment,
             orphan_attach,
             outside,
@@ -324,60 +298,17 @@ mod tests {
 
     #[test]
     fn epic_events_includes_create_that_binds_awaiting_dependency_of_epic_member() {
-        let init = raw_event(
-            1,
-            &[],
-            "init",
-            None,
-            Fields::new().with("prefix", "ex").into_object(),
-        );
-        let epic = raw_event(
+        let init = init();
+        let epic = create(
             2,
-            &[1],
-            "create",
-            Some(2),
             Fields::new()
                 .with("key", "ex-a")
                 .with("imported", true)
-                .with(
-                    "fields",
-                    Fields::new()
-                        .with("title", "Epic A")
-                        .with("issue_type", "epic"),
-                )
-                .with(
-                    "dangling",
-                    vec![
-                        Fields::new()
-                            .with("depends_on_id", "ex-b")
-                            .with("type", "blocks")
-                            .into_value(),
-                    ],
-                )
-                .into_object(),
+                .with("fields", title("Epic A").with("issue_type", "epic"))
+                .with("dangling", vec![dependency("ex-b", Some("blocks"))]),
         );
-        let blocker = raw_event(
-            3,
-            &[2],
-            "create",
-            Some(3),
-            Fields::new()
-                .with("key", "ex-b")
-                .with("imported", true)
-                .with("fields", Fields::new().with("title", "Blocker B"))
-                .into_object(),
-        );
-        let unrelated = raw_event(
-            4,
-            &[3],
-            "create",
-            Some(4),
-            Fields::new()
-                .with("key", "ex-c")
-                .with("imported", true)
-                .with("fields", Fields::new().with("title", "Unrelated C"))
-                .into_object(),
-        );
+        let blocker = create(3, imported("ex-b", "Blocker B"));
+        let unrelated = create(4, imported("ex-c", "Unrelated C"));
         let snapshot =
             Snapshot::from_journal(journal_of(vec![init, epic, blocker, unrelated])).unwrap();
         let got = snapshot.epic_events(eid(2), &[eid(3), eid(4)]).unwrap();

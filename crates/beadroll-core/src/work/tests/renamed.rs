@@ -1,9 +1,9 @@
 use super::super::Work;
-use super::{MACHINE, grows_linearly, id, key};
+use super::{MACHINE, grows_linearly, key};
 use crate::journal::{Journal, JournalOrder};
 use crate::json::{Object, Value};
-use crate::projection::tests::fixture;
 use crate::replay::replay;
+use crate::testing::{dependency, imported, ordered_event};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Dependencies {
@@ -20,33 +20,22 @@ fn event(
     key: Option<&str>,
     awaited: Option<String>,
 ) -> Value {
-    let mut data = Object::new();
-    match key {
-        None => data.insert("prefix".into(), Value::from("ex")),
+    let (op, data) = match key {
         Some(key) => {
-            let mut fields = Object::new();
-            fields.insert("title".into(), Value::from(key));
-            data.insert("key".into(), Value::from(key));
-            data.insert("fields".into(), Value::from(fields));
-            data.insert("imported".into(), Value::from(true))
+            let links = awaited
+                .into_iter()
+                .map(|name| Value::from(dependency(&name, Some("blocks"))))
+                .collect();
+            ("create", imported(key, &[], links))
         }
+        None => (
+            "init",
+            crate::json::Fields::new()
+                .with("prefix", "ex")
+                .into_object(),
+        ),
     };
-    if let Some(awaited) = awaited {
-        let mut dep = Object::new();
-        dep.insert("depends_on_id".into(), Value::from(awaited));
-        dep.insert("type".into(), Value::from("blocks"));
-        data.insert("dangling".into(), Value::Array(vec![Value::from(dep)]));
-    }
-    let mut event = Object::new();
-    event.insert("v".into(), Value::from(1));
-    event.insert("id".into(), Value::from(id(n)));
-    event.insert("replica".into(), Value::from(machine));
-    let deps = after.map(|after| Value::from(id(after)));
-    event.insert("deps".into(), Value::Array(deps.into_iter().collect()));
-    event.insert("op".into(), Value::from(key.map_or("init", |_| "create")));
-    event.insert("issue".into(), Value::from(id(n)));
-    event.insert("data".into(), Value::from(data));
-    Value::from(event)
+    ordered_event(n, machine, after.as_slice(), op, n, data)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,11 +111,6 @@ fn renaming_every_copy_of_keys_two_machines_minted_reads_a_bounded_number_of_key
     }
 }
 
-fn doing(n: u64, machine: &str, deps: &[u64], op: &str, issue: u64, data: Object) -> Value {
-    let deps: Vec<u128> = deps.iter().map(|dep| u128::from(*dep)).collect();
-    fixture::event(n.into(), machine, &deps, op, issue.into(), data)
-}
-
 fn taken_back_one_at_a_time(issues: usize) -> Journal {
     let mut journal = Journal::new();
     journal.add(
@@ -166,7 +150,7 @@ fn taken_back_one_at_a_time(issues: usize) -> Journal {
     n += 1;
     let (waits, mut first) = (n, n);
     journal.add(
-        doing(n, MACHINE, &[n - 1], "create", n, data),
+        ordered_event(n, MACHINE, &[n - 1], "create", n, data),
         MACHINE,
         "",
         JournalOrder::Sequenced,
@@ -175,7 +159,7 @@ fn taken_back_one_at_a_time(issues: usize) -> Journal {
         let mut data = Object::new();
         data.insert("key".into(), Value::from("ex-1.1"));
         data.insert("imported".into(), Value::from(true));
-        doing(n, OTHER, deps, "create", n, data)
+        ordered_event(n, OTHER, deps, "create", n, data)
     };
     n += 1;
     let mut second = n;
@@ -186,7 +170,7 @@ fn taken_back_one_at_a_time(issues: usize) -> Journal {
         data.insert("key".into(), Value::from(format!("ex-1.{number}")));
         data.insert("type".into(), Value::Null);
         journal.add(
-            doing(n, MACHINE, &[first], "dep_remove", waits, data),
+            ordered_event(n, MACHINE, &[first], "dep_remove", waits, data),
             MACHINE,
             "",
             JournalOrder::Sequenced,

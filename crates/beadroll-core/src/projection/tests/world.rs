@@ -5,7 +5,7 @@ use super::{Causes, HistoryKind, Rng};
 use crate::event::event_problem;
 use crate::id::EventId;
 use crate::journal::{Journal, JournalOrder, canonical};
-use crate::json::{Object, Value};
+use crate::json::{Fields, Object, Value};
 use crate::projection::Record;
 
 pub(super) const MACHINES: [&str; 3] = ["0000aa01", "0000bb02", "0000cc03"];
@@ -130,10 +130,6 @@ impl World {
             Some(id) => id,
             None => self.mint(),
         };
-        let mut event = Object::new();
-        event.insert("v".into(), Value::from(1));
-        event.insert("id".into(), Value::from(id.as_str()));
-        event.insert("replica".into(), Value::from(self.folders[m]));
         let order = match op {
             "claim" | "release" => JournalOrder::Attempt,
             _ => JournalOrder::Sequenced,
@@ -144,7 +140,7 @@ impl World {
                 .unwrap()
                 .causes_for(MACHINES[0])
         });
-        let deps = match &causes {
+        let deps: Vec<Value> = match &causes {
             Some(causes) => (causes.ids.iter())
                 .chain(
                     causes
@@ -156,23 +152,21 @@ impl World {
                 .collect(),
             None => self.heads(m).into_iter().map(Value::from).collect(),
         };
-        event.insert("deps".into(), Value::Array(deps));
-        let mut actor = Object::new();
-        actor.insert("agent".into(), Value::from("claude"));
         let thread = match thread {
             Some(thread) => thread.to_owned(),
             None => format!("t{}", self.rng.below(2)),
         };
-        actor.insert("thread".into(), Value::from(thread));
-        event.insert("actor".into(), Value::from(actor));
-        event.insert("op".into(), Value::from(op));
-        event.insert(
-            "issue".into(),
-            Value::from(issue.unwrap_or_else(|| id.clone())),
-        );
-        event.insert("data".into(), Value::from(data));
+        let event = crate::testing::event_header(&id, self.folders[m], deps)
+            .with(
+                "actor",
+                Fields::new().with("agent", "claude").with("thread", thread),
+            )
+            .with("op", op)
+            .with("issue", issue.as_deref().unwrap_or(&id))
+            .with("data", data)
+            .into_value();
         self.events.push(Written {
-            value: Value::from(event),
+            value: event,
             machine: m,
             order,
         });

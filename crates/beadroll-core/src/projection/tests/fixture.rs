@@ -6,30 +6,11 @@ use crate::json::{Fields, Object, Value};
 pub(super) const HERE: &str = "0000aa01";
 pub(super) const THERE: &str = "0000bb02";
 
+pub(super) use crate::testing::ordered_event as event;
 pub(super) use beadroll_test_support::events::ordered_id as id;
 
 pub(super) fn event_id(n: u128) -> EventId {
     EventId::parse(&id(n)).unwrap()
-}
-
-pub(crate) fn event(
-    n: u128,
-    replica: &str,
-    deps: &[u128],
-    op: &str,
-    issue: u128,
-    data: Object,
-) -> Value {
-    let mut event = Object::new();
-    event.insert("v".into(), Value::from(1));
-    event.insert("id".into(), Value::from(id(n)));
-    event.insert("replica".into(), Value::from(replica));
-    let deps = deps.iter().map(|dep| Value::from(id(*dep))).collect();
-    event.insert("deps".into(), Value::Array(deps));
-    event.insert("op".into(), Value::from(op));
-    event.insert("issue".into(), Value::from(id(issue)));
-    event.insert("data".into(), Value::from(data));
-    Value::from(event)
 }
 
 pub(super) fn fields(title: &str) -> Object {

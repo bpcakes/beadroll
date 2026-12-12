@@ -141,7 +141,7 @@ mod tests {
     use super::*;
     use crate::journal::JournalOrder;
     use crate::json::{Object, Value};
-    use crate::projection::tests::fixture::event;
+    use crate::testing::ordered_event as event;
 
     #[test]
     fn the_journal_and_its_replayed_state_share_event_causes() {

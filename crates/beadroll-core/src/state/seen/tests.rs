@@ -2,30 +2,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::id::EventId;
 use crate::journal::{Journal, JournalOrder};
-use crate::json::{Object, Value};
+use crate::json::Value;
 use crate::order::{causal_order, effective_deps};
 use crate::projection::tests::Rng;
 use crate::replay::replay;
+use crate::testing::comment;
 
 const REPLICAS: [&str; 4] = ["0000aa", "0000bb", "0000cc", "0000dd"];
 
 fn id(n: usize, millis: u64) -> String {
     beadroll_test_support::events::id_at(millis, n as u64)
-}
-
-fn event(id: &str, replica: &str, deps: &[String], text: &str) -> Value {
-    let mut data = Object::new();
-    data.insert("text".into(), Value::from(text));
-    let mut event = Object::new();
-    event.insert("v".into(), Value::from(1));
-    event.insert("id".into(), Value::from(id));
-    event.insert("replica".into(), Value::from(replica));
-    let deps = deps.iter().map(|d| Value::from(d.as_str())).collect();
-    event.insert("deps".into(), Value::Array(deps));
-    event.insert("op".into(), Value::from("comment"));
-    event.insert("issue".into(), Value::from(id));
-    event.insert("data".into(), Value::from(data));
-    Value::from(event)
 }
 
 fn history(rng: &mut Rng, count: usize) -> (Journal, Vec<EventId>) {
@@ -54,14 +40,14 @@ fn history(rng: &mut Rng, count: usize) -> (Journal, Vec<EventId>) {
             deps.push(nobody);
         }
         let name = id(n, 1_700_000_000_000 + rng.below(50_000) as u64);
-        let value = event(&name, REPLICAS[replica], &deps, "x");
+        let value = comment(&name, REPLICAS[replica], &deps, "x");
         if attempt {
             attempts.push((replica, value));
         } else {
             segments[replica].push(value);
         }
         if rng.chance(2) {
-            attempts.push((replica, event(&name, REPLICAS[replica], &deps, "y")));
+            attempts.push((replica, comment(&name, REPLICAS[replica], &deps, "y")));
         }
         ids.push(name);
         last[replica] = Some(n);
@@ -183,7 +169,7 @@ fn a_valid_history_needs_a_chain_per_machine_that_writes_attempts() {
     for n in 0..600 {
         let replica = REPLICAS[n % REPLICAS.len()];
         let name = id(n, 1_700_000_000_000 + n as u64);
-        let value = event(&name, replica, &heads, "x");
+        let value = comment(&name, replica, &heads, "x");
         journal.add(
             value,
             replica,
