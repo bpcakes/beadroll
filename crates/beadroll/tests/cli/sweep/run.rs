@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use beadroll_core::json::{Format, write};
 use beadroll_test_support::{Json, Machine, Sandbox, executable};
 
-use super::call::{Step, answer, exec, tail};
+use super::call::{Step, exec, tail};
 use super::{
     A1, A2, B1, C1, Keys, OPS, Op, Pre, STALL_FENCED, STALL_LANDED, Schedule, Variant, fault_env,
     fault_fired,
@@ -107,21 +107,20 @@ impl Run {
             invocation = invocation.env(key, value);
         }
         let ran = exec(invocation);
-        let (out, code) = answer(&ran);
-        let crashed = ran.crashed(code.as_deref());
+        let out = ran.document();
         let step = Step {
             step: label.to_owned(),
             machine: machine.name().to_owned(),
             thread: thread.to_owned(),
             argv,
             rc: ran.rc,
-            code,
+            code: ran.code,
             ms: ran.ms,
             out,
             raw: ran.stdout,
             err: tail(&ran.stderr, 400).to_owned(),
         };
-        if crashed {
+        if ran.crashed {
             let said = tail(&ran.stderr, 300);
             self.violation(format!("{}: {} {said}", step.step, step.rc));
         }
