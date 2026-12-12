@@ -10,7 +10,7 @@ use beadroll_store::view_selecting;
 use beadroll_sync::writing_spent;
 
 use super::{
-    Context, Failure, Line, Lookup, Outcome, arg_text, encodable, holds_nothing, need_tracker,
+    Context, Failure, Line, Lookup, Reply, arg_text, encodable, holds_nothing, need_tracker,
     read_utf8, written,
 };
 use crate::commands::args::TextValidity;
@@ -26,7 +26,7 @@ pub(crate) struct CommentArgs {
     pub(crate) lookup: Lookup,
 }
 
-pub(crate) fn comments(ctx: &Context<'_>, args: &CommentArgs) -> Result<Outcome, Failure> {
+pub(crate) fn comments(ctx: &Context<'_>, args: &CommentArgs) -> Result<Reply, Failure> {
     let (action, words) = match args.words.split_first() {
         Some((first, rest)) if matches!(first.as_bytes(), b"add" | b"list") => {
             (first.as_bytes(), rest)
@@ -78,7 +78,7 @@ pub(crate) fn comments(ctx: &Context<'_>, args: &CommentArgs) -> Result<Outcome,
     if lines.is_empty() {
         lines.push("No comments".into());
     }
-    Ok(Outcome::new(Value::Array(result), lines).answered_from(st))
+    Ok(Reply::new(Value::Array(result), lines).answered_from(st))
 }
 
 struct CommentAdded {
@@ -102,7 +102,7 @@ fn add(
     args: &CommentArgs,
     key: &OsString,
     rest: &[OsString],
-) -> Result<Outcome, Failure> {
+) -> Result<Reply, Failure> {
     let given = [
         args.message.as_ref().is_some_and(|m| !m.is_empty()),
         args.file.as_ref().is_some_and(|f| !f.is_empty()),
@@ -159,5 +159,5 @@ fn add(
         issue_id: issue_key,
         text,
     };
-    Ok(Outcome::new(result, vec![line]).wrote_in(spent))
+    Ok(Reply::new(result, vec![line]).wrote_in(spent))
 }

@@ -10,7 +10,7 @@ use beadroll_core::view::icon;
 use beadroll_store::view_outline;
 
 use super::{
-    Context, Failure, Line, Lookup, Outcome, OutputMode, ProjectTarget, TREE_FIELDS, Tone,
+    Context, Failure, Line, Lookup, OutputMode, ProjectTarget, Reply, TREE_FIELDS, Tone,
     need_tracker, parse_fields,
 };
 
@@ -83,7 +83,7 @@ enum Guide {
     Vertical,
 }
 
-pub(crate) fn tree(ctx: &Context<'_>, args: &TreeArgs) -> Result<Outcome, Failure> {
+pub(crate) fn tree(ctx: &Context<'_>, args: &TreeArgs) -> Result<Reply, Failure> {
     let projected = parse_fields(&args.fields, TREE_FIELDS)?;
     let max_depth = args
         .depth
@@ -110,7 +110,7 @@ pub(crate) fn tree(ctx: &Context<'_>, args: &TreeArgs) -> Result<Outcome, Failur
         .with("roots", root_ids)
         .with("nodes", Value::Array(nodes))
         .into_value();
-    Ok(Outcome::new(result, lines)
+    Ok(Reply::new(result, lines)
         .projected(projected, ProjectTarget::ArrayKey("nodes"))
         .answered_from(st))
 }

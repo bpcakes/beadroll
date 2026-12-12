@@ -6,12 +6,14 @@ use beadroll_core::json::{Fields, Value};
 
 use super::layout::lay_out;
 use super::parse::{GLOBAL, default_json};
-use super::spec::{Action, ArgRole, ArgSpec, ArgValue, COMMANDS, CommandSpec, Nargs, Scope, find};
+use super::spec::{
+    Action, ArgRole, ArgSpec, ArgValue, COMMANDS, CommandId, CommandSpec, Nargs, find,
+};
 use crate::commands::{
-    Failure, Line, Outcome, ProjectTarget, ProjectionSpec, ProjectionVariant, Tone, VERSION,
+    Failure, Line, ProjectTarget, ProjectionSpec, ProjectionVariant, Reply, Tone, VERSION,
 };
 
-pub(crate) fn run(command_name: Option<&OsStr>) -> Result<Outcome, Failure> {
+pub(crate) fn run(command_name: Option<&OsStr>) -> Result<Reply, Failure> {
     let commands: Vec<&CommandSpec> = match command_name.filter(|n| !n.is_empty()) {
         Some(name) => {
             let Some(spec) = name.to_str().and_then(find) else {
@@ -50,7 +52,7 @@ pub(crate) fn run(command_name: Option<&OsStr>) -> Result<Outcome, Failure> {
         .with("commands", command_values)
         .with("error_codes", error_values)
         .into_value();
-    Ok(Outcome::new(result, lines))
+    Ok(Reply::new(result, lines))
 }
 
 fn render_human(commands: &[&CommandSpec]) -> Vec<Line> {
@@ -65,24 +67,25 @@ fn render_human(commands: &[&CommandSpec]) -> Vec<Line> {
     )];
     for spec in commands {
         lines.push(
-            Line::toned(Tone::Id, format!("  {:<12}", spec.name)).with(Tone::Plain, spec.help),
+            Line::toned(Tone::Id, format!("  {:<12}", spec.id.as_str()))
+                .with(Tone::Plain, spec.help),
         );
     }
     lines
 }
 
 fn command_schema(spec: &CommandSpec) -> Value {
-    let scope = match spec.scope {
-        Scope::Workspace => "workspace",
-        Scope::Free => "free",
-        Scope::Home => "home",
+    let scope = match spec.id {
+        CommandId::Workspace(_) => "workspace",
+        CommandId::Free(_) | CommandId::Schema => "free",
+        CommandId::Recap => "home",
     };
     let args: Vec<Value> = spec.args.iter().map(arg_schema).collect();
     let epilog = spec
         .epilog
         .map(|blocks| lay_out(blocks, None).trim_end().to_owned());
     Fields::new()
-        .with("name", spec.name)
+        .with("name", spec.id.as_str())
         .with("help", spec.help)
         .with("scope", scope)
         .with_some(
@@ -222,10 +225,7 @@ mod tests {
     use super::run;
 
     fn schema_doc(command: Option<&str>) -> Value {
-        run(command.map(OsStr::new))
-            .expect("schema builds")
-            .result
-            .expect("schema result")
+        run(command.map(OsStr::new)).expect("schema builds").result
     }
 
     fn find_by<'a>(items: &'a Value, key: &str, wanted: &str) -> &'a Value {

@@ -14,7 +14,7 @@ use beadroll_store::view_outline;
 use beadroll_sync::writing_spent;
 
 use super::{
-    Context, Failure, IssueRef, Line, Lookup, Outcome, Retryability, TextValidity, Tone, arg_text,
+    Context, Failure, IssueRef, Line, Lookup, Reply, Retryability, TextValidity, Tone, arg_text,
     edge_data, encodable, need_tracker, remove_edge, row,
 };
 
@@ -125,7 +125,7 @@ pub(crate) fn dep(
     kind: Option<&OsStr>,
     edges: Edges,
     lookup: Lookup,
-) -> Result<Outcome, Failure> {
+) -> Result<Reply, Failure> {
     let (action, words) = match words.split_first() {
         Some((first, rest)) if let Some(action) = Action::named(first) => (action, rest),
         _ => (Action::List, words),
@@ -176,7 +176,7 @@ pub(crate) fn dep(
         if lines.is_empty() {
             lines.push("No cycles".to_owned());
         }
-        return Ok(Outcome::new(CyclesResult { cycles }, lines).answered_from(st));
+        return Ok(Reply::new(CyclesResult { cycles }, lines).answered_from(st));
     }
     let Some(target) = target else {
         return Err(Failure::new(
@@ -191,7 +191,7 @@ pub(crate) fn dep(
             tree: built.lines.iter().map(Line::text).collect(),
             nodes: built.nodes,
         };
-        return Ok(Outcome::new(result, built.lines).answered_from(st));
+        return Ok(Reply::new(result, built.lines).answered_from(st));
     }
     let summary = st.dependency_summary(issue);
     let mut lines: Vec<String> = Vec::new();
@@ -210,7 +210,7 @@ pub(crate) fn dep(
     if lines.is_empty() {
         lines.push("No dependencies".to_owned());
     }
-    Ok(Outcome::new(summary, lines).answered_from(st))
+    Ok(Reply::new(summary, lines).answered_from(st))
 }
 
 fn tree(st: &State, issue: &Issue) -> DepTree {
@@ -291,7 +291,7 @@ fn change(
     words: &[OsString],
     kind: Option<&OsStr>,
     lookup: Lookup,
-) -> Result<Outcome, Failure> {
+) -> Result<Reply, Failure> {
     let [issue_key, target_key] = words else {
         return Err(Failure::new(
             Code::Validation,
@@ -372,7 +372,7 @@ fn change(
         depends_on_id: shown,
         action: action.word(),
     };
-    Ok(Outcome::new(result, vec![line]).wrote_in(spent))
+    Ok(Reply::new(result, vec![line]).wrote_in(spent))
 }
 
 enum DepTarget<'s> {

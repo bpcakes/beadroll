@@ -9,7 +9,7 @@ use beadroll_core::state::{Issue, State};
 use beadroll_store::{MetadataRead, view_selecting};
 use beadroll_sync::unpublished_count_strict;
 
-use super::{Context, Failure, Line, Lookup, Outcome, Tone, need_tracker};
+use super::{Context, Failure, Line, Lookup, Reply, Tone, need_tracker};
 
 pub(crate) struct StatsArgs {
     pub(crate) root: Option<OsString>,
@@ -35,7 +35,7 @@ struct PublicationInfo {
     last_sync: Value,
 }
 
-pub(crate) fn stats(ctx: &Context<'_>, args: &StatsArgs) -> Result<Outcome, Failure> {
+pub(crate) fn stats(ctx: &Context<'_>, args: &StatsArgs) -> Result<Reply, Failure> {
     let root_ref = args.lookup.parse_optional(args.root.as_deref())?;
     let (st, (scope_key, allowed)) = view_selecting(ctx.ws, |outline| {
         need_tracker(outline)?;
@@ -104,7 +104,7 @@ pub(crate) fn stats(ctx: &Context<'_>, args: &StatsArgs) -> Result<Outcome, Fail
         pub_info,
         st.integrity().len(),
     );
-    Ok(Outcome::new(result, lines).answered_from(st).settled())
+    Ok(Reply::new(result, lines).answered_from(st).settled())
 }
 
 fn tally_stats(

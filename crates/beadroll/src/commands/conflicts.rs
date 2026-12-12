@@ -8,7 +8,7 @@ use beadroll_core::state::Issue;
 use beadroll_core::text::str_of;
 use beadroll_store::view_selecting;
 
-use super::{Context, Failure, Line, Outcome, Tone, need_tracker};
+use super::{Context, Failure, Line, Reply, Tone, need_tracker};
 
 pub(crate) use resolve::{ResolveArgs, resolve};
 
@@ -35,7 +35,7 @@ impl From<ConflictedIssue> for Value {
     }
 }
 
-pub(crate) fn conflicts(ctx: &Context<'_>) -> Result<Outcome, Failure> {
+pub(crate) fn conflicts(ctx: &Context<'_>) -> Result<Reply, Failure> {
     let (st, disputed_uids) = view_selecting(ctx.ws, |st| {
         need_tracker(st)?;
         let uids: Vec<EventId> = st
@@ -51,7 +51,7 @@ pub(crate) fn conflicts(ctx: &Context<'_>) -> Result<Outcome, Failure> {
             .with("conflicts", Value::Array(Vec::new()))
             .with("count", 0_i64)
             .into_value();
-        return Ok(Outcome::new(result, vec!["No conflicts"]).answered_from(st));
+        return Ok(Reply::new(result, vec!["No conflicts"]).answered_from(st));
     }
     let mut rows = Vec::with_capacity(disputed_uids.len());
     let mut lines = Vec::new();
@@ -89,7 +89,7 @@ pub(crate) fn conflicts(ctx: &Context<'_>) -> Result<Outcome, Failure> {
         .with("conflicts", rows)
         .with("count", count)
         .into_value();
-    Ok(Outcome::new(result, lines).answered_from(st))
+    Ok(Reply::new(result, lines).answered_from(st))
 }
 
 fn format_alt(alt: &Alternative) -> String {

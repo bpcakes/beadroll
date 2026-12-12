@@ -16,7 +16,7 @@ use crate::commands::Failure;
 
 #[test]
 fn every_command_has_help() {
-    let names: BTreeSet<&str> = COMMANDS.iter().map(|command| command.name).collect();
+    let names: BTreeSet<&str> = COMMANDS.iter().map(|command| command.id.as_str()).collect();
     assert_eq!(names.len(), COMMANDS.len(), "two commands share a name");
     assert!(names.len() > 20, "{names:?}");
     let overview = lay_out(texts::OVERVIEW, None);
@@ -27,7 +27,7 @@ fn every_command_has_help() {
         assert!(find(name).is_some(), "help {name} finds no command");
         assert!(words.contains(name), "overview omits command {name:?}");
         let spec = match parse(&[OsString::from(name), OsString::from("--help")]) {
-            Parsed::Help(Page::Command(spec), _) if spec.name == name => spec,
+            Parsed::Help(Page::Command(spec), _) if spec.id.as_str() == name => spec,
             other => panic!("{name} --help: {other:?}"),
         };
         let text = page(spec, Some(80), Color::Plain);
@@ -44,7 +44,7 @@ fn overview_covers_every_command_in_spec() {
         .collect();
     let missing: Vec<&str> = COMMANDS
         .iter()
-        .map(|spec| spec.name)
+        .map(|spec| spec.id.as_str())
         .filter(|name| !tokens.contains(name))
         .collect();
     assert_eq!(missing, Vec::<&str>::new(), "OVERVIEW omits commands");
@@ -54,20 +54,25 @@ fn overview_covers_every_command_in_spec() {
 fn command_specs_have_valid_constraints_roles_and_projection_targets() {
     for spec in &COMMANDS {
         let dests: BTreeSet<&str> = spec.args.iter().map(|arg| arg.dest).collect();
-        assert_eq!(dests.len(), spec.args.len(), "{} duplicate dest", spec.name);
+        assert_eq!(
+            dests.len(),
+            spec.args.len(),
+            "{} duplicate dest",
+            spec.id.as_str()
+        );
         let has_fields = spec.args.iter().any(|arg| arg.dest == "fields");
         assert_eq!(
             spec.project_target.is_some(),
             has_fields,
             "{} project_target must match --fields support",
-            spec.name
+            spec.id.as_str()
         );
         if let Some(target) = spec.project_target {
             for variant in target.variants {
                 assert!(
                     dests.contains(variant.when),
                     "{} project_target variant references missing arg {}",
-                    spec.name,
+                    spec.id.as_str(),
                     variant.when
                 );
             }
@@ -78,7 +83,7 @@ fn command_specs_have_valid_constraints_roles_and_projection_targets() {
                 assert!(
                     dests.contains(required),
                     "{}.{} requires missing arg {}",
-                    spec.name,
+                    spec.id.as_str(),
                     arg.dest,
                     required
                 );
@@ -91,7 +96,7 @@ fn command_specs_have_valid_constraints_roles_and_projection_targets() {
                     arg.role,
                     ArgRole::Presentation,
                     "{}.{} must be Presentation so receipts never sign output flags",
-                    spec.name,
+                    spec.id.as_str(),
                     arg.dest
                 );
             }
@@ -100,13 +105,13 @@ fn command_specs_have_valid_constraints_roles_and_projection_targets() {
             assert!(
                 !dests.contains(group),
                 "{} exclusive_group '{}' conflicts with an arg dest of the same name",
-                spec.name,
+                spec.id.as_str(),
                 group
             );
             assert!(
                 count >= 2,
                 "{} exclusive_group '{}' has only {count} member(s)",
-                spec.name,
+                spec.id.as_str(),
                 group
             );
         }

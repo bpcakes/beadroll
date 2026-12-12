@@ -14,7 +14,7 @@ use beadroll_store::{ViewError, Workspace, load_journal};
 use beadroll_sync::{Tx, writing_spent};
 
 pub(crate) use self::dry_run::{DryRunSource, answer_dry_run};
-use super::{Context, Failure, Outcome, counted, need_tracker, read_utf8};
+use super::{Context, Failure, Reply, counted, need_tracker, read_utf8};
 use crate::commands::ImportMode;
 
 struct ImportResult {
@@ -31,11 +31,7 @@ impl From<ImportResult> for Value {
     }
 }
 
-pub(crate) fn import(
-    ctx: &Context<'_>,
-    path: &OsStr,
-    mode: ImportMode,
-) -> Result<Outcome, Failure> {
+pub(crate) fn import(ctx: &Context<'_>, path: &OsStr, mode: ImportMode) -> Result<Reply, Failure> {
     if mode == ImportMode::DryRun {
         let state = read_only(ctx.ws)?;
         need_tracker(&state)?;
@@ -59,7 +55,7 @@ pub(crate) fn import(
         imported: imported.issues,
         taken_back: (imported.taken_back > 0).then_some(imported.taken_back),
     };
-    Ok(Outcome::new(result, vec![line]).wrote_in(spent))
+    Ok(Reply::new(result, vec![line]).wrote_in(spent))
 }
 
 pub(crate) struct Imported {

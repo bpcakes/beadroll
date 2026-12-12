@@ -64,7 +64,7 @@ pub(crate) fn overview(
 pub(crate) fn page(spec: &CommandSpec, width: Option<usize>, color: Color) -> String {
     let mut root = command(width);
     root.build();
-    let rendered = match root.find_subcommand_mut(spec.name) {
+    let rendered = match root.find_subcommand_mut(spec.id.as_str()) {
         Some(sub) => sub.render_help(),
         None => root.render_help(),
     };

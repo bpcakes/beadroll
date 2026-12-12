@@ -249,6 +249,12 @@ impl From<ClaimView> for Value {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct ClosedOn {
+    pub place: Value,
+    pub merged: Option<Merged>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Detail {
     pub id: String,
     pub uid: EventId,
@@ -262,8 +268,7 @@ pub struct Detail {
     pub blocked: bool,
     pub origin: Object,
     pub where_: Option<Value>,
-    pub closed_on: Option<Value>,
-    pub merged: Option<Merged>,
+    pub closed_on: Option<ClosedOn>,
     pub claim: Option<ClaimView>,
     pub provisional_claims: Vec<Provisional>,
     pub lost_claims: Vec<LostClaim>,
@@ -344,9 +349,9 @@ impl Detail {
             .set("blocked", self.blocked)
             .set("origin", self.origin)
             .set_some("where", self.where_);
-        if let Some(place) = self.closed_on {
-            out.set("closed_on", place);
-            out.set_some("merged", self.merged);
+        if let Some(closed) = self.closed_on {
+            out.set("closed_on", closed.place);
+            out.set_some("merged", closed.merged);
         }
         out.set_some("claim", self.claim)
             .set_non_empty("provisional_claims", self.provisional_claims)

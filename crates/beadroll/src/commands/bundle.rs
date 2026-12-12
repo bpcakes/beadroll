@@ -11,7 +11,7 @@ use beadroll_store::{current_branch, recent_commits, view_selecting};
 
 use super::show::{ShownItem, lines_of_shown};
 use super::{
-    CONTEXT_FIELDS, Context, Failure, Line, Lookup, Outcome, ProjectTarget, Tone, need_tracker,
+    CONTEXT_FIELDS, Context, Failure, Line, Lookup, ProjectTarget, Reply, Tone, need_tracker,
     parse_fields,
 };
 
@@ -50,7 +50,7 @@ pub(crate) struct BuiltContext {
     pub(crate) lines: Vec<Line>,
 }
 
-pub(crate) fn context(ctx: &Context<'_>, args: &ContextArgs) -> Result<Outcome, Failure> {
+pub(crate) fn context(ctx: &Context<'_>, args: &ContextArgs) -> Result<Reply, Failure> {
     let projected = parse_fields(&args.fields, CONTEXT_FIELDS)?;
     let target = args.lookup.parse(&args.id)?;
     let (st, uid) = view_selecting(ctx.ws, |outline| {
@@ -66,7 +66,7 @@ pub(crate) fn context(ctx: &Context<'_>, args: &ContextArgs) -> Result<Outcome, 
         GitContextMode::Skip => GitContext::Skip,
     };
     let built = build_context(ctx, &st, issue, git)?;
-    Ok(Outcome::new(built.value, built.lines)
+    Ok(Reply::new(built.value, built.lines)
         .projected(projected, ProjectTarget::Root)
         .answered_from(st))
 }

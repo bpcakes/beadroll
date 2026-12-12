@@ -12,8 +12,8 @@ use super::list::{FilterArgs, ReadyScope, ready_in, validate_ready_filters};
 use super::ownership::{ClaimStep, claim_note, command_signature, still_holds};
 use super::show::{ShownItem, lines_of_shown};
 use super::{
-    CONTEXT_FIELDS, Context, DETAIL_FIELDS, Delivered, Failure, IssueRef, Line, Outcome,
-    OwnershipArgs, ProjectTarget, Retryability, issue_line, listed, need_tracker, parse_fields,
+    CONTEXT_FIELDS, Context, DETAIL_FIELDS, Delivered, Failure, IssueRef, Line, OwnershipArgs,
+    ProjectTarget, Reply, Retryability, issue_line, listed, need_tracker, parse_fields,
     recognized_claim_next,
 };
 
@@ -78,7 +78,7 @@ enum Choice {
     },
 }
 
-pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, Failure> {
+pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Reply, Failure> {
     let projected = parse_fields(&args.filters.fields, args.bundle.fields())?;
     let scope = args.ready_scope()?;
     let own = &args.ownership;
@@ -111,7 +111,7 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outc
         } => {
             let st = view_outline(ctx.ws)?;
             let listed = listed(&st, &[], nothing);
-            return Ok(Outcome::new(listed.issues, listed.lines).answered_from(st));
+            return Ok(Reply::new(listed.issues, listed.lines).answered_from(st));
         }
         Coordinated::Built {
             answer: Choice::Issue { uid, prior_commit },
@@ -155,7 +155,7 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outc
     let retire = done
         .into_accepted()
         .map(|accepted| Delivered::new(move || Ok(accepted.retire()?)));
-    let outcome = Outcome::new(value, lines)
+    let outcome = Reply::new(value, lines)
         .projected(projected, ProjectTarget::Root)
         .answered_from(st);
     Ok(outcome.once_delivered(retire))

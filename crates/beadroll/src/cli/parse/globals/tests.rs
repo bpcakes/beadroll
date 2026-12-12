@@ -71,7 +71,7 @@ fn repeated_global_flags_follow_last_wins_and_stop_at_double_dash() {
         "never",
         "--json",
     ]);
-    assert_eq!(ns.spec.name, "list");
+    assert_eq!(ns.spec.id.as_str(), "list");
     assert_eq!(globals.output, OutputMode::Json);
     assert_eq!(globals.actor, Some(OsString::from("second")));
     assert_eq!(globals.color, When::Never);
@@ -79,7 +79,7 @@ fn repeated_global_flags_follow_last_wins_and_stop_at_double_dash() {
     let (ns, globals) = parsed(&[
         "--actor", "first", "--actor", "second", "list", "--color", "never", "--color", "always",
     ]);
-    assert_eq!(ns.spec.name, "list");
+    assert_eq!(ns.spec.id.as_str(), "list");
     assert_eq!(globals.actor, Some(OsString::from("second")));
     assert_eq!(globals.color, When::Always);
 
@@ -133,7 +133,7 @@ fn top_level_version_and_help_preserve_globals() {
                 output: OutputMode::Json,
                 ..
             }
-        ) if spec.name == "create"
+        ) if spec.id.as_str() == "create"
     ));
 }
 
@@ -281,7 +281,7 @@ fn abbreviated_global_flags_are_refused_everywhere() {
     assert_eq!(text(&ns, "description"), Some("--col=always".into()));
 
     let (ns, globals) = parsed(&["--actor=--act", "info"]);
-    assert_eq!(ns.spec.name, "info");
+    assert_eq!(ns.spec.id.as_str(), "info");
     assert_eq!(globals.actor, Some(OsString::from("--act")));
 }
 

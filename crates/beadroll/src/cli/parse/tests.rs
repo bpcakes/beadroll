@@ -63,7 +63,7 @@ fn an_unambiguous_prefix_names_its_option() {
         "--acceptance-c",
         "a",
     ]);
-    assert_eq!(ns.spec.name, "create");
+    assert_eq!(ns.spec.id.as_str(), "create");
     assert_eq!(text(&ns, "description"), Some(String::new()));
     assert_eq!(text(&ns, "title"), Some("t".into()));
     assert_eq!(text(&ns, "title_pos"), Some("x".into()));
@@ -199,7 +199,7 @@ fn errors_name_what_is_missing_or_unknown_and_suggest() {
 #[test]
 fn help_is_answered_for_the_command_it_follows() {
     let page = |list: &[&str]| match parse(&args(list)) {
-        Parsed::Help(Page::Command(spec), _) => spec.name.to_owned(),
+        Parsed::Help(Page::Command(spec), _) => spec.id.as_str().to_owned(),
         Parsed::Help(Page::Top, _) => "bead".to_owned(),
         other => panic!("{list:?}: {other:?}"),
     };

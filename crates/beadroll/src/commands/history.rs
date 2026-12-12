@@ -22,7 +22,7 @@ pub(crate) use self::machines::{machines, machines_seen};
 use super::diff::{check_cursor_known, ignored_event_summary};
 use super::recap::summary as event_summary;
 use super::{
-    Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, say_not_shown, split_args, text,
+    Context, Failure, Line, Lookup, Reply, Tone, need_tracker, say_not_shown, split_args, text,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -99,7 +99,7 @@ struct LogFilters {
     ops: Vec<String>,
 }
 
-pub(crate) fn log(ctx: &Context<'_>, args: &LogArgs) -> Result<Outcome, Failure> {
+pub(crate) fn log(ctx: &Context<'_>, args: &LogArgs) -> Result<Reply, Failure> {
     let ops = parse_log_ops(&args.op)?;
     let filters = LogFilters {
         target: parse_log_target(args)?,
@@ -124,12 +124,12 @@ fn log_compact(
     args: &LogArgs,
     filters: &LogFilters,
     aliases: &BTreeMap<String, String>,
-) -> Result<Outcome, Failure> {
+) -> Result<Reply, Failure> {
     let history = history(ctx.ws)?;
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
     let (result, lines) = build_log_output(&history, &st, aliases, args, filters, None)?;
-    Ok(Outcome::new(Value::Array(result), lines).answered_from(st))
+    Ok(Reply::new(Value::Array(result), lines).answered_from(st))
 }
 
 fn log_from_snapshot(
@@ -137,7 +137,7 @@ fn log_from_snapshot(
     args: &LogArgs,
     filters: &LogFilters,
     aliases: &BTreeMap<String, String>,
-) -> Result<Outcome, Failure> {
+) -> Result<Reply, Failure> {
     let snapshot = Snapshot::from_journal(load_journal(ctx.ws)?).map_err(ViewError::KeySpace)?;
     let (result, lines) = {
         let st = snapshot.state();
@@ -158,7 +158,7 @@ fn log_from_snapshot(
             .collect();
         build_log_output(&entries, &st, aliases, args, filters, Some(settled))?
     };
-    Ok(Outcome::new(Value::Array(result), lines).answered_from_snapshot(snapshot))
+    Ok(Reply::new(Value::Array(result), lines).answered_from_snapshot(snapshot))
 }
 
 fn build_log_output(

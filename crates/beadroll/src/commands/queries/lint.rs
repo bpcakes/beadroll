@@ -4,7 +4,7 @@ use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::Issue;
 use beadroll_store::view_selecting;
 
-use super::super::{Context, Failure, Outcome, need_tracker};
+use super::super::{Context, Failure, Reply, need_tracker};
 
 struct LintFinding {
     id: String,
@@ -36,7 +36,7 @@ impl From<LintResult> for Value {
     }
 }
 
-pub(crate) fn lint(ctx: &Context<'_>) -> Result<Outcome, Failure> {
+pub(crate) fn lint(ctx: &Context<'_>) -> Result<Reply, Failure> {
     let (st, candidate_uids) = view_selecting(ctx.ws, |st| {
         need_tracker(st)?;
         let uids: Vec<EventId> = st
@@ -76,5 +76,5 @@ pub(crate) fn lint(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     if lines.is_empty() {
         lines.push("Clean".to_owned());
     }
-    Ok(Outcome::new(LintResult { findings }, lines).answered_from(st))
+    Ok(Reply::new(LintResult { findings }, lines).answered_from(st))
 }

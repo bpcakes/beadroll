@@ -9,7 +9,7 @@ use beadroll_git::{Redaction, redact_urls_in_text, safe_display_remote};
 use beadroll_store::{Endpoint, Workspace};
 use beadroll_sync::{SyncFailureKind, SyncSideEffects, Synced, synchronise_into};
 
-use super::{Context, Failure, Outcome};
+use super::{Context, Failure, Reply};
 
 pub(crate) enum ActiveWorkspace<'a> {
     Original(&'a Workspace),
@@ -239,7 +239,7 @@ pub(crate) fn sync(
     ctx: &Context<'_>,
     remote: Option<&OsString>,
     expected: &Expected<'_>,
-) -> Result<Outcome, Failure> {
+) -> Result<Reply, Failure> {
     let remote = ctx.ws.endpoint(remote.map(OsString::as_os_str))?;
     let Some(remote) = remote else {
         if expected.remote.is_some() {
@@ -271,7 +271,7 @@ pub(crate) fn sync(
         &synced.forked_journals,
         synced.integrity,
     ));
-    Ok(Outcome::new(synced, lines).in_workspace(attempt.adopted))
+    Ok(Reply::new(synced, lines).in_workspace(attempt.adopted))
 }
 
 fn expect_remote(
@@ -381,7 +381,7 @@ mod tests {
         assert_eq!(
             outcome.active_workspace.as_ref().map(|ws| ws.id.as_str()),
             Some(real_id.as_str()),
-            "sync must hand adopted workspace to Outcome for note_unpublished"
+            "sync must hand adopted workspace to Reply for note_unpublished"
         );
     }
 }
