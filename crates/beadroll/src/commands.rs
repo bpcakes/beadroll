@@ -1,3 +1,4 @@
+mod activity;
 mod args;
 mod bundle;
 mod claims;

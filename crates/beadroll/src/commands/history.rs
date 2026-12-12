@@ -1,6 +1,6 @@
 mod machines;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 
 use beadroll_core::code::Code;
@@ -10,16 +10,15 @@ use beadroll_core::journal::{Event, SettledJournal};
 use beadroll_core::json::{Fields, Int, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::order::causal_order;
-use beadroll_core::recap::{Window, decode_cursor, unseen};
-use beadroll_core::snapshot::Snapshot;
-use beadroll_core::state::{State, Target};
+use beadroll_core::recap::{Window, unseen};
+use beadroll_core::state::{Issue, State, Target};
 use beadroll_core::text::{repr_str, str_of};
 use beadroll_core::time::{event_time, parse_timestamp_nanos};
-use beadroll_store::{ViewError, history, load_journal, machine_aliases, view_outline};
+use beadroll_store::{history, machine_aliases, view_outline};
 
 pub(crate) use self::machines::{machines, machines_seen};
 
-use super::diff::{EventSummaries, check_cursor_known};
+use super::activity::{EventSummaries, check_cursor_known, load_snapshot, parse_cursor};
 use super::{
     Context, Failure, Line, Lookup, Reply, Tone, machine_name, need_tracker, say_not_shown,
     split_args, text,
@@ -138,7 +137,7 @@ fn log_from_snapshot(
     filters: &LogFilters,
     aliases: &BTreeMap<String, String>,
 ) -> Result<Reply, Failure> {
-    let snapshot = Snapshot::from_journal(load_journal(ctx.ws)?).map_err(ViewError::KeySpace)?;
+    let snapshot = load_snapshot(ctx.ws)?;
     let (result, lines) = {
         let st = snapshot.state();
         need_tracker(&st)?;
@@ -187,8 +186,8 @@ fn build_log_output(
         .filter(|e| actor_matches(e, aliases, filters.actor.as_deref()))
         .collect();
     let earlier = trim_log_rows(&mut rows, args.limit.as_ref());
-    let extras = collect_verbose_extras(st, args.detail, settled, &rows);
-    let (result, mut lines) = render_log_rows(&rows, st, aliases, args.detail, &extras);
+    let verbose = settled.filter(|_| args.detail == LogDetail::Verbose && !rows.is_empty());
+    let (result, mut lines) = render_log_rows(&rows, st, aliases, verbose);
     let shown = rows.len();
     let (one, many) = if shown == 0 {
         ("event", "events")
@@ -205,9 +204,7 @@ fn parse_log_since(raw: Option<&OsStr>) -> Result<LogSince, Failure> {
     };
     let value = text(raw)?;
     if value.starts_with("v1:") {
-        let frontier =
-            decode_cursor(&value).map_err(|e| Failure::new(Code::Validation, e.to_string()))?;
-        return Ok(LogSince::Cursor(frontier));
+        return parse_cursor(&value).map(LogSince::Cursor);
     }
     let nanos = parse_timestamp_nanos(&value).ok_or_else(|| {
         Failure::new(
@@ -250,28 +247,6 @@ fn parse_log_target(args: &LogArgs) -> Result<Option<super::IssueRef>, Failure> 
     }
 }
 
-fn collect_verbose_extras(
-    st: &State,
-    detail: LogDetail,
-    settled: Option<SettledJournal<'_>>,
-    rows: &[&HistoryEntry],
-) -> HashMap<EventId, (String, Value)> {
-    let Some(settled) = settled else {
-        return HashMap::new();
-    };
-    if detail != LogDetail::Verbose || rows.is_empty() {
-        return HashMap::new();
-    }
-    let summaries = EventSummaries::new(st);
-    rows.iter()
-        .filter_map(|row| {
-            let event = settled.event(row.id)?;
-            let summary = summaries.describe(event);
-            Some((row.id, (summary.text, summary.commit)))
-        })
-        .collect()
-}
-
 fn trim_log_rows(rows: &mut Vec<&HistoryEntry>, limit: Option<&Int>) -> usize {
     let limit = limit.map_or(0, Int::as_i128);
     if limit == 0 {
@@ -292,23 +267,24 @@ fn render_log_rows(
     rows: &[&HistoryEntry],
     st: &State,
     aliases: &BTreeMap<String, String>,
-    detail: LogDetail,
-    extras: &HashMap<EventId, (String, Value)>,
+    verbose: Option<SettledJournal<'_>>,
 ) -> (Vec<Value>, Vec<Line>) {
+    let verbose = verbose.map(|journal| (journal, EventSummaries::new(st)));
     let mut result = Vec::with_capacity(rows.len());
     let mut lines = Vec::with_capacity(rows.len());
     for event in rows {
         let mut logged = logged_summary(event, st, aliases, None);
-        if detail == LogDetail::Verbose
-            && let Some((summary, commit)) = extras.get(&event.id)
+        if let Some((journal, summaries)) = &verbose
+            && let Some(source) = journal.event(event.id)
         {
-            logged.entry.summary = Some(summary.clone());
-            logged.entry.commit = Some(commit.clone());
-            if commit.truthy() {
-                let short: String = str_of(commit).chars().take(12).collect();
+            let summary = summaries.describe(source);
+            if summary.commit.truthy() {
+                let short: String = str_of(&summary.commit).chars().take(12).collect();
                 logged.line.push(Tone::Dim, format!("  {short}"));
             }
-            logged.line.push(Tone::Plain, format!("  {summary}"));
+            logged.line.push(Tone::Plain, format!("  {}", summary.text));
+            logged.entry.summary = Some(summary.text);
+            logged.entry.commit = Some(summary.commit);
         }
         lines.push(logged.line);
         result.push(Value::from(logged.entry));
@@ -395,13 +371,15 @@ fn canonical_actor_label(event: &HistoryEntry, replica: &str) -> String {
     label
 }
 
-pub(crate) fn logged(
+pub(super) fn logged<'s>(
     event: &Event,
-    st: &State,
+    st: &'s State,
     aliases: &BTreeMap<String, String>,
-    title: Option<&str>,
-) -> Logged {
-    logged_summary(&HistoryEntry::from(event), st, aliases, title)
+) -> (Logged, Option<&'s Issue>, Option<&'s str>) {
+    let issue = event.issue().and_then(|target| st.target(target));
+    let title = issue.map(Issue::title).filter(|title| !title.is_empty());
+    let row = logged_summary(&HistoryEntry::from(event), st, aliases, title);
+    (row, issue, title)
 }
 
 fn logged_summary(
