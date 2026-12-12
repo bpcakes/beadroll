@@ -25,11 +25,15 @@ pub(crate) fn settings_in(sandbox: &Sandbox, extra: &[(&str, &str)]) -> Arc<Sett
 }
 
 pub(crate) fn store(sandbox: &Sandbox, name: &str) -> Workspace {
+    workspace(&settings_in(sandbox, &[]), name, None)
+}
+
+pub(crate) fn workspace(settings: &Arc<Settings>, name: &str, origin: Option<&str>) -> Workspace {
     Workspace::new(
-        settings_in(sandbox, &[]),
+        Arc::clone(settings),
         name,
         None,
-        None,
+        origin.map(OsString::from),
         Configuration::default(),
     )
     .expect("the scratch workspace")
