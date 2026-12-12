@@ -1,28 +1,26 @@
+use std::path::Path;
 use std::time::Duration;
 
-use crate::fixtures::crash_after_push;
-use beadroll_test_support::{Invocation, Json, Machine, ProcessGroup, Sandbox, code, parse_json};
-use std::path::Path;
+use beadroll_test_support::{
+    Invocation, Json, Machine, ProcessGroup, Sandbox, code, json_member, parse_json,
+};
 
-use super::{git_wrapper, setup, two};
-use crate::protocol::journal_sync::HookPosition;
+use super::{HookPosition, git_wrapper, setup, two};
+use crate::fixtures::{assert_claim_recovered, crash_after_push};
 
-fn claim(issue: &Json) -> Json {
-    let claim = issue.get("claim").cloned();
-    claim.unwrap_or_else(|| panic!("no claim in {issue:?}"))
+fn pair(sandbox: &Sandbox) -> (Machine, Machine, String) {
+    let (a, key) = setup(sandbox);
+    let b = two(sandbox, &a);
+    (a, b, key)
 }
 
-fn ops(rows: &Json) -> Vec<&str> {
-    let rows = rows
-        .as_array()
-        .unwrap_or_else(|| panic!("not a list: {rows:?}"));
-    rows.iter()
-        .map(|row| {
-            row["op"]
-                .as_str()
-                .unwrap_or_else(|| panic!("no op in {row:?}"))
-        })
-        .collect()
+fn claim(issue: &Json) -> Json {
+    json_member(issue, "claim").clone()
+}
+
+fn retry_claim(a: &Machine, key: &str) -> Json {
+    assert!(a.show(key).get("claim").is_none());
+    claim(&a.bead(["claim", key]).unwrap()[0])
 }
 
 fn claim_paused_after_push<'a>(
@@ -38,33 +36,24 @@ fn claim_paused_after_push<'a>(
 #[test]
 fn claim_lost_ack_after_real_push_kill_is_recovered() {
     let sandbox = crate::sandbox();
-    let (a, key) = setup(&sandbox);
-    let b = two(&sandbox, &a);
+    let (a, b, key) = pair(&sandbox);
     let marker = sandbox.root().join("pushed");
     let mut worker = claim_paused_after_push(&sandbox, &a, &key, &marker).spawn(ProcessGroup::Own);
     worker.wait_for(&marker, Duration::from_secs(15));
     worker.kill().expect("the claim's process group");
     let _ = worker.communicate(Duration::from_secs(5));
-    assert!(a.show(&key).get("claim").is_none());
-    let recovered = claim(&a.bead(["claim", &key]).unwrap()[0]);
-    assert_eq!(recovered["generation"].as_i64(), Some(1));
-    let log = a.bead(["log", &key]).unwrap();
-    let claims = ops(&log).into_iter().filter(|op| *op == "claim").count();
-    assert_eq!(claims, 1);
-    b.bead(["sync"]);
-    assert_eq!(claim(&b.show(&key)), recovered);
+    let recovered = retry_claim(&a, &key);
+    assert_claim_recovered(&a, &b, &key, &recovered);
 }
 
 #[test]
 fn bug_local_write_after_lost_ack_must_not_fork_accepted_claim() {
     let sandbox = crate::sandbox();
-    let (a, key) = setup(&sandbox);
-    let b = two(&sandbox, &a);
+    let (a, b, key) = pair(&sandbox);
     crash_after_push(&a, &["claim", &key, "--json"]);
     assert!(a.show(&key).get("claim").is_none());
     let text = "local work after lost acknowledgement";
-    let local = a.run(["comments", "add", &key, text, "--json"]);
-    assert_eq!(local.returncode(), 0, "{}", local.stderr);
+    a.bead(["comments", "add", &key, text]);
     b.bead(["sync"]);
     let accepted = claim(&b.show(&key));
     let recovered = a.run(["sync", "--json"]);
@@ -81,8 +70,7 @@ fn bug_local_write_after_lost_ack_must_not_fork_accepted_claim() {
 #[test]
 fn claim_timeout_after_real_applied_push_is_recovered() {
     let sandbox = crate::sandbox();
-    let (a, key) = setup(&sandbox);
-    let b = two(&sandbox, &a);
+    let (a, b, key) = pair(&sandbox);
     let marker = sandbox.root().join("pushed");
     let claiming = claim_paused_after_push(&sandbox, &a, &key, &marker);
     let result = claiming.env("BEAD_NET_TIMEOUT", "2").run();
@@ -95,11 +83,7 @@ fn claim_timeout_after_real_applied_push_is_recovered() {
             ["REMOTE_UNREACHABLE", "UNRESOLVED"].contains(&code.as_str()),
             "{code}"
         );
-        assert!(a.show(&key).get("claim").is_none());
-        claim(&a.bead(["claim", &key]).unwrap()[0])
+        retry_claim(&a, &key)
     };
-    assert_eq!(recovered["generation"].as_i64(), Some(1));
-    assert_eq!(claim(&a.show(&key)), recovered);
-    b.bead(["sync"]);
-    assert_eq!(claim(&b.show(&key)), recovered);
+    assert_claim_recovered(&a, &b, &key, &recovered);
 }
