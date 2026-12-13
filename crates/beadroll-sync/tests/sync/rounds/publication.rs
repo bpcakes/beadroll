@@ -9,7 +9,7 @@ use beadroll_test_support::{Machine, Sandbox, skipped_as_root};
 use super::{damage_tip, set_title_and_claim};
 use crate::support::{
     Gate, RestoreMode, actor, alongside, claim_command, coordinated, sandbox, shared_issue,
-    sync_at, text, workspace,
+    sync_at, text, tracker, workspace,
 };
 
 fn set_title_and_claim_if_needed(tx: &mut Tx<'_>, mode: Mode, key: &str) -> Result<Mode, Error> {
@@ -202,8 +202,7 @@ fn an_ownership_fence_proceeds_when_post_fence_count_bookkeeping_fails() {
     if skipped_as_root("chmod 0000 on events/ does not block listing as root") {
         return;
     }
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = tracker();
     let other = a.create("interrupted");
     let actor = actor(&a);
     leave_pending_claim(&sandbox, &a, &actor, &other);

@@ -25,9 +25,7 @@ pub(crate) fn rust_only(sandbox: &Sandbox, name: &str) -> Machine {
 }
 
 pub(crate) fn fresh_machine(name: &str) -> (Sandbox, Machine) {
-    let sandbox = sandbox();
-    let machine = Machine::new(&sandbox, name);
-    (sandbox, machine)
+    sandbox().with_machine(name)
 }
 
 pub(crate) fn fresh_rust_machine(name: &str) -> (Sandbox, Machine) {
@@ -37,8 +35,7 @@ pub(crate) fn fresh_rust_machine(name: &str) -> (Sandbox, Machine) {
 }
 
 pub(crate) fn tracker(name: &str) -> (Sandbox, Machine) {
-    let (sandbox, machine) = fresh_machine(name);
-    (sandbox, machine.initialized("ex"))
+    sandbox().with_tracker(name, "ex")
 }
 
 pub(crate) fn rust_only_tracker(name: &str) -> (Sandbox, Machine) {

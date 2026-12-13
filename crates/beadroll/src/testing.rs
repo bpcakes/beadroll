@@ -20,9 +20,8 @@ pub(crate) fn texts(lines: &[Line]) -> Vec<String> {
 }
 
 fn local_machine() -> (Sandbox, Machine) {
-    let sandbox = Sandbox::new(built_bead());
-    let machine = Machine::new(&sandbox, "a").with_bead(built_bead());
-    (sandbox, machine)
+    let (sandbox, machine) = Sandbox::new(built_bead()).with_machine("a");
+    (sandbox, machine.with_bead(built_bead()))
 }
 
 pub(crate) fn tracker() -> (Sandbox, Machine) {

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::sync::Arc;
 
-use beadroll_store::{Actor, Configuration, Settings, Workspace};
+use beadroll_store::{Actor, Configuration, Endpoint, Settings, Workspace};
 use beadroll_test_support::store::command_signature;
 use beadroll_test_support::{Machine, Sandbox, json};
 
@@ -52,4 +52,9 @@ pub(crate) fn machine_workspace(sandbox: &Sandbox, machine: &Machine, faults: &s
         sandbox.origin(),
         &[("BEAD_FAILPOINTS", faults)],
     )
+}
+
+#[track_caller]
+pub(crate) fn origin_link<'a>(sandbox: &Sandbox, ws: &'a Workspace) -> crate::Link<'a> {
+    crate::Link::new(ws, &Endpoint::at(sandbox.origin()).expect("an origin")).expect("a link")
 }

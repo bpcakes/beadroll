@@ -15,7 +15,8 @@ use beadroll_test_support::events::{claim_data, titled};
 use beadroll_test_support::{Machine, loose_object, unpack_objects};
 
 use crate::support::{
-    Gate, actor, alongside, claim_command, sandbox, settings, shared_issue, sync_at, workspace,
+    Gate, actor, alongside, claim_command, sandbox, settings, shared_issue, sync_at, tracker,
+    workspace,
 };
 
 fn set_title_and_claim(emitter: &mut Emitter<'_>, uid: EventId, mode: Mode) -> Result<Mode, Error> {
@@ -132,8 +133,7 @@ fn a_rebuild_after_merging_keeps_the_pulled_count() {
 
 #[test]
 fn a_second_damaged_round_stops_without_another_rebuild() {
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = tracker();
     a.bead(["create", "local edit", "--offline"]);
     let tip = sandbox.journal_tip();
     let fetched = Gate::new(&sandbox, "fetched");
@@ -157,14 +157,12 @@ fn a_second_damaged_round_stops_without_another_rebuild() {
     assert_eq!(ws.settings.failpoints.hits("backoff"), 0);
     assert!(ws.wrote());
     a.bead(["sync"]);
-    let b = Machine::new(&sandbox, "b").synced();
-    assert_eq!(a.export(), b.export());
+    sandbox.peer_with_same_export("b", &a);
 }
 
 #[test]
 fn a_round_spent_rebuilding_leaves_adoption_to_the_next_round() {
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = tracker();
     a.bead(["create", "published issue"]);
     let tip = sandbox.journal_tip();
     let gate = Gate::new(&sandbox, "before-mismatch");
@@ -188,8 +186,7 @@ fn a_round_spent_rebuilding_leaves_adoption_to_the_next_round() {
 
 #[test]
 fn the_last_round_is_not_followed_by_a_wait() {
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = tracker();
     let key = a.create("contended");
     a.bead(["create", "something to push", "--offline"]);
     let counter = sandbox.root().join("competing-pushes.log");
@@ -248,8 +245,7 @@ fn a_damaged_claim_publish_rebuilds_without_a_spurious_fence_commit() {
 
 #[test]
 fn a_second_damaged_claim_leaves_no_orphan_pending_attempt() {
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = tracker();
     let key = a.create("claimable");
     let before_tip = sandbox.journal_tip();
     let fetched = Gate::new(&sandbox, "claim-fetched");

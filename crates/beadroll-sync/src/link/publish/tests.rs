@@ -5,7 +5,7 @@ use beadroll_core::id::ReplicaId;
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::projection::project;
 use beadroll_git::{Oid, PushOutcome};
-use beadroll_store::{AttemptPayload, Endpoint, Sourced, Workspace, encode_events};
+use beadroll_store::{AttemptPayload, Sourced, Workspace, encode_events};
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::{
     Machine, Sandbox, built_bead, json, json_line, plumbing_in, replace_loose_object,
@@ -16,8 +16,7 @@ use super::{
     Folders, PublishMode, check_publish_tree_budget, clean_replay_ids, published_tree_size,
 };
 use crate::Error;
-use crate::link::Link;
-use crate::testing::machine_workspace;
+use crate::testing::{machine_workspace, origin_link};
 use crate::tx::with_lock_deferred;
 
 pub(super) fn canonical_machine(sandbox: &Sandbox) -> Machine {
@@ -92,7 +91,7 @@ pub(super) fn publish_events_tree(
 }
 
 fn failed_fence(sandbox: &Sandbox, ws: &Workspace) -> (Error, usize) {
-    let mut link = Link::new(ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
+    let mut link = origin_link(sandbox, ws);
     let mut deferred_journals = 0usize;
     let err = with_lock_deferred(ws, |_, deferred| -> Result<PushOutcome, Error> {
         let fetched = link.fetch()?;
@@ -169,7 +168,7 @@ fn publish_with_clean_state_skips_load_journal_when_remote_has_independent_legac
     plant_legacy_commit(&sandbox, None);
 
     let ws = machine_workspace(&sandbox, &a, "journal.after-enumerate@always=sleep(0)");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
+    let mut link = origin_link(&sandbox, &ws);
     with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         let fetched = link.fetch()?;
         let merged = link.merge_from(fetched.as_ref(), deferred)?;
@@ -321,7 +320,7 @@ fn check_legacy_variant(writer: &str, legacy_text: &str, expected: ExpectedPubli
     let events_tree = sandbox.origin_tree(&events_rows);
     let planted_tip = publish_events_tree(&sandbox, &tip, &events_tree, "legacy");
     let ws = synced_peer(&sandbox);
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
+    let mut link = origin_link(&sandbox, &ws);
     let outcome = with_lock_deferred(&ws, |_, deferred| -> Result<PushOutcome, Error> {
         let fetched = link.fetch()?;
         let merged = link.merge_from(fetched.as_ref(), deferred)?;

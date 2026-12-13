@@ -30,9 +30,8 @@ fn rebuilt_tree(ws: &Workspace, origin: &Path) -> String {
 
 #[test]
 fn unchanged_claims_reuse_the_merged_tree_and_changed_claims_are_rebuilt() {
-    let sandbox = sandbox();
+    let (sandbox, Setup { a, ws, key, b }) = claimed();
     let origin = sandbox.origin();
-    let Setup { a, ws, key, b } = claimed(&sandbox);
     let path = format!("events/{}/claims", own_machine(&ws));
     let quiet = round(&ws, origin);
     assert_eq!(quiet.reused_trees, [path.as_str()]);
@@ -58,9 +57,8 @@ fn unchanged_claims_reuse_the_merged_tree_and_changed_claims_are_rebuilt() {
 
 #[test]
 fn a_pending_attempt_changes_the_tree_even_when_all_accepted_files_are_unchanged() {
-    let sandbox = sandbox();
+    let (sandbox, Setup { ws, .. }) = claimed();
     let origin = sandbox.origin();
-    let Setup { ws, .. } = claimed(&sandbox);
     let before = round(&ws, origin);
     let accepted = claim_files(&ws).unwrap();
     let mut pending = beadroll_store::read_attempt(&accepted[0], None);
@@ -99,9 +97,8 @@ fn a_pending_attempt_changes_the_tree_even_when_all_accepted_files_are_unchanged
 
 #[test]
 fn a_new_merge_forgets_subtrees_no_longer_reachable_from_its_tip() {
-    let sandbox = sandbox();
+    let (sandbox, Setup { a, ws, key, .. }) = set_up();
     let origin = sandbox.origin();
-    let Setup { a, ws, key, .. } = set_up(&sandbox);
     let mut link = open_link(&ws, origin);
     let earlier = link.fetch().unwrap();
     claim_command(&ws, &actor(&a), &key).unwrap();
@@ -139,9 +136,8 @@ fn a_new_merge_forgets_subtrees_no_longer_reachable_from_its_tip() {
 
 #[test]
 fn a_missing_reused_tree_is_rebuilt_from_local_files() {
-    let sandbox = sandbox();
+    let (sandbox, Setup { ws, .. }) = claimed();
     let origin = sandbox.origin();
-    let Setup { ws, .. } = claimed(&sandbox);
     let quiet = round(&ws, origin);
     let mut link = open_link(&ws, origin);
     merge_then(&ws, &mut link, |link, tip| {
@@ -162,9 +158,8 @@ fn a_missing_reused_tree_is_rebuilt_from_local_files() {
 
 #[test]
 fn a_rebuild_forgets_created_blobs_and_merged_subtrees() {
-    let sandbox = sandbox();
+    let (sandbox, Setup { a, ws, key, .. }) = claimed();
     let origin = sandbox.origin();
-    let Setup { a, ws, key, .. } = claimed(&sandbox);
     comment(&ws, &a, &key, "only in the old cache");
     let mut link = open_link(&ws, origin);
     let tip = link.fetch().unwrap();

@@ -9,7 +9,7 @@ use beadroll_sync::{
 use beadroll_test_support::events::{Event, creation, ordered_id, titled, writer_id};
 use beadroll_test_support::{Machine, Sandbox, json};
 
-use crate::support::{LocalIssue, actor, comments, local_issue, sandbox, workspace};
+use crate::support::{LocalIssue, actor, comments, local_issue, sandbox, tracker, workspace};
 
 #[test]
 fn preparing_a_write_keeps_sequential_and_conditional_events_together() {
@@ -155,8 +155,7 @@ fn a_written_state_survives_draining_and_publication_preserves_commitment() {
 
 #[test]
 fn a_refused_create_leaves_its_parent_out_of_the_next_events_causes() {
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = tracker();
     let parent = a.create("p");
     let other = a.create("q");
     let ws = workspace(&a, sandbox.origin(), &[]);
@@ -322,8 +321,7 @@ fn check_parent(
 
 #[test]
 fn a_create_built_on_a_waiting_cause_is_no_parent_however_the_transaction_is_read() {
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = tracker();
     let ws = workspace(&a, sandbox.origin(), &[]);
     let waiting = beadroll_test_support::events::id_at(1_790_000_000_001, 1);
     let missing = beadroll_test_support::events::id_at(1_790_000_000_002, 2);

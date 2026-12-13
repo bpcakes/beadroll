@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use beadroll_core::id::EventId;
 use beadroll_core::journal::{Journal, LegacyRecordKind};
-use beadroll_store::{Endpoint, Sourced};
+use beadroll_store::Sourced;
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::{Machine, Sandbox, built_bead, json, json_line};
 
@@ -12,7 +12,7 @@ use super::super::tests::{
 };
 use crate::Error;
 use crate::link::Link;
-use crate::testing::machine_workspace;
+use crate::testing::{machine_workspace, origin_link};
 use crate::tx::with_lock_deferred;
 
 fn plant_many_legacy_folders(
@@ -84,7 +84,7 @@ fn dag_aliased_legacy_blobs_are_scanned_once_and_resolve_matching_writer() {
     };
     let (matching_tip, tight_limit) = plant(1, "legacy-0199");
     let ws = synced_peer(&sandbox);
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
+    let mut link = origin_link(&sandbox, &ws);
     let err = check_predecessors(&mut link, Some(tight_limit)).unwrap_err();
     assert_eq!(err.code().as_str(), "REMOTE_DAMAGED", "{err}");
     let message = err.to_string();
@@ -128,7 +128,7 @@ fn distinct_legacy_blobs_exceeding_scan_limit_fail_closed_as_git_error() {
     );
 
     let ws = synced_peer(&sandbox);
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
+    let mut link = origin_link(&sandbox, &ws);
     let err = check_predecessors(&mut link, Some(len_a + len_b)).unwrap_err();
     assert_eq!(err.code().as_str(), "GIT_ERROR", "{err}");
     assert!(
@@ -219,7 +219,7 @@ fn matching_records_share_the_listed_legacy_path() {
     let oid = sandbox.origin_blob(records.as_bytes());
     plant_many_legacy_folders(&sandbox, &id(1), &[("legacy-box", &oid)]);
     let ws = machine_workspace(&sandbox, &a, "");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
+    let mut link = origin_link(&sandbox, &ws);
     let tip = link.fetch().unwrap().unwrap();
     let files = link.legacy_entries_at(&tip).unwrap();
     let digester = Journal::new().legacy_digester();
@@ -316,7 +316,7 @@ fn identical_legacy_attempt_duplicate_in_canonical_claims_allows_publish_while_c
         &conflict_blob,
     );
     let ws = machine_workspace(&sandbox, &a, "");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
+    let mut link = origin_link(&sandbox, &ws);
     let err = check_predecessors(&mut link, None).unwrap_err();
     assert_eq!(err.code().as_str(), "REMOTE_DAMAGED", "{err}");
     let message = err.to_string();

@@ -1,13 +1,12 @@
 use beadroll_store::Endpoint;
 use beadroll_sync::{Error, Link, PublishMode, PushOutcome, locked};
-use beadroll_test_support::Machine;
 
-use crate::support::{sandbox, workspace};
+use crate::support::{tracker, workspace};
 
 #[test]
 fn a_lost_reply_drops_acceptance_whatever_the_exit_status() {
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex").synced();
+    let (sandbox, a) = tracker();
+    let a = a.synced();
     let path = sandbox
         .nonzero_after_push()
         .into_string()

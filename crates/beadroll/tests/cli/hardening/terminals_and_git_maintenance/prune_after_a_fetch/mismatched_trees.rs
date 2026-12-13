@@ -9,9 +9,7 @@ fn assert_tree_read(log: &Path, tree: &str) {
 
 fn assert_recovered(sandbox: &Sandbox, run: &Run, machine: &Machine) -> Machine {
     assert_rebuilt_and_synced(run, machine);
-    let fresh = Machine::new(sandbox, "c").synced();
-    assert_eq!(machine.export(), fresh.export());
-    fresh
+    sandbox.peer_with_same_export("c", machine)
 }
 
 #[test]

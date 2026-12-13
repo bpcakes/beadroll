@@ -149,6 +149,23 @@ impl Sandbox {
         path
     }
 
+    pub fn with_machine(self, name: &str) -> (Self, Machine) {
+        let machine = Machine::new(&self, name);
+        (self, machine)
+    }
+
+    pub fn with_tracker(self, name: &str, prefix: &str) -> (Self, Machine) {
+        let (sandbox, machine) = self.with_machine(name);
+        (sandbox, machine.initialized(prefix))
+    }
+
+    #[track_caller]
+    pub fn peer_with_same_export(&self, name: &str, source: &Machine) -> Machine {
+        let peer = Machine::new(self, name).synced();
+        assert_eq!(source.export(), peer.export());
+        peer
+    }
+
     pub fn machines<const N: usize>(&self, names: [&str; N]) -> [Machine; N] {
         names.map(|name| Machine::new(self, name))
     }

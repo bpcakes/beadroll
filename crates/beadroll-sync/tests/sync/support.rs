@@ -19,6 +19,10 @@ pub(crate) fn sandbox() -> Sandbox {
     Sandbox::new(built_bead())
 }
 
+pub(crate) fn tracker() -> (Sandbox, Machine) {
+    sandbox().with_tracker("a", "ex")
+}
+
 #[track_caller]
 pub(crate) fn open_link<'a>(ws: &'a Workspace, origin: &Path) -> Link<'a> {
     Link::new(ws, &Endpoint::at(origin).expect("a remote")).expect("a link")
