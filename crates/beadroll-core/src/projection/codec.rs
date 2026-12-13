@@ -174,9 +174,10 @@ impl<'a, I> Reader<'a, I> {
         &mut self,
         mut read: impl FnMut(&mut Self) -> Result<T, Unreadable>,
     ) -> Result<Vec<T>, Unreadable> {
-        // The count is bounded by the bytes left, but each decoded item may be much larger.
-        let mut items = Vec::new();
-        for _ in 0..self.count()? {
+        // Reserve short lists exactly. A damaged count can be as large as the bytes left.
+        let count = self.count()?;
+        let mut items = Vec::with_capacity(count.min(8));
+        for _ in 0..count {
             items.push(read(self)?);
         }
         Ok(items)
@@ -353,5 +354,33 @@ impl<I> Reader<'_, I> {
 
     pub(crate) fn optional_value(&mut self) -> Result<Option<Value>, Unreadable> {
         self.optional(Self::value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_id_lists_fit_exactly_and_longer_ones_still_check_every_id() {
+        for count in [0_u8, 1, 2, 8, 9, 100] {
+            let mut bytes = vec![count];
+            for id in 0..u128::from(count) {
+                bytes.extend_from_slice(&id.to_be_bytes());
+            }
+            let mut reader = Reader::new(&bytes);
+            let ids = reader.ids().unwrap();
+            if count <= 8 {
+                assert_eq!(ids.capacity(), usize::from(count));
+            }
+            assert!(
+                ids.into_iter()
+                    .map(EventId::as_u128)
+                    .eq(0..u128::from(count))
+            );
+            reader.done().unwrap();
+            bytes.pop();
+            assert!(Reader::new(&bytes).ids().is_err());
+        }
     }
 }

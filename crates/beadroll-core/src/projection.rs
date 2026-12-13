@@ -273,8 +273,10 @@ fn names(state: &State) -> impl Iterator<Item = EventId> + '_ {
             _ => None,
         };
         let texts = (texts.into_iter()).flat_map(|stored| stored.tags.iter());
-        std::iter::once(issue.uid)
-            .chain(issue.reg.iter().flat_map(crate::state::Register::ids))
+        let writers = issue
+            .reg
+            .iter()
+            .flat_map(crate::state::Register::ids)
             .chain(texts.flat_map(|(_, ids)| ids.iter().copied()))
             .chain(
                 issue
@@ -296,7 +298,9 @@ fn names(state: &State) -> impl Iterator<Item = EventId> + '_ {
                     .flat_map(|removals| removals.iter().copied()),
             )
             .chain(issue.claim.as_ref().map(|claim| claim.id))
-            .chain(issue.provisional_claims.iter().map(|offline| offline.id))
+            .chain(issue.provisional_claims.iter().map(|offline| offline.id));
+        // A create can be the writer of every field, label and imported edge.
+        std::iter::once(issue.uid).chain(writers.filter(move |id| *id != issue.uid))
     })
 }
 
