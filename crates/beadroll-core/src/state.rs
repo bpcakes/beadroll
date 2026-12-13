@@ -40,7 +40,7 @@ pub use dangling::{Dangling, DanglingIter, DanglingList};
 pub use edges::{DepTags, Deps, Edge, Meta, TagIds, Target, TargetText};
 pub use hydrated::HydratedIssue;
 pub use issue::{Comment, Issue};
-pub(crate) use issue::{Origin, Stamps};
+pub(crate) use issue::{LabelTags, Origin, Stamps};
 pub(crate) use issues::Issues;
 pub use register::{Register, RegisterIds, Registers, StatusEntry, ValueField};
 pub(crate) use runs::Runs;

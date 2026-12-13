@@ -426,39 +426,28 @@ fn apply_one<O: StepObserver>(
 
 fn finish(st: &mut State) {
     st.settle_awaiting();
-    st.issues.relabel_all();
     st.index_children();
 }
 
 fn finish_some(st: &mut State, doing: &[Box<Rest>]) {
     st.settle_awaiting();
-    let mut relabelled = Vec::new();
-    let mut reindex = false;
-    for what in doing {
-        match &what.op {
-            Op::Create(_) | Op::LabelAdd(_) | Op::LabelRemove(_) | Op::LabelSet(_) => {
-                relabelled.extend(what.issue.as_ref().and_then(Target::id));
-                reindex |= matches!(what.op, Op::Create(_));
-            }
-            Op::DepAdd { .. } | Op::DepRemove { .. } => reindex = true,
-            Op::Init { .. }
-            | Op::Set(_)
-            | Op::Claim(_)
-            | Op::Release(_)
-            | Op::Close(_)
-            | Op::Reopen { .. }
-            | Op::Delete(_)
-            | Op::Comment { .. }
-            | Op::Quarantined
-            | Op::Invalid
-            | Op::Unknown(_) => {}
-        }
-    }
-    relabelled.sort_unstable();
-    relabelled.dedup();
-    for uid in relabelled {
-        st.issues.relabel(&uid);
-    }
+    let reindex = doing.iter().any(|what| match &what.op {
+        Op::Create(_) | Op::DepAdd { .. } | Op::DepRemove { .. } => true,
+        Op::LabelAdd(_)
+        | Op::LabelRemove(_)
+        | Op::LabelSet(_)
+        | Op::Init { .. }
+        | Op::Set(_)
+        | Op::Claim(_)
+        | Op::Release(_)
+        | Op::Close(_)
+        | Op::Reopen { .. }
+        | Op::Delete(_)
+        | Op::Comment { .. }
+        | Op::Quarantined
+        | Op::Invalid
+        | Op::Unknown(_) => false,
+    });
     if reindex {
         st.index_children();
     }

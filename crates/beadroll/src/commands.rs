@@ -100,7 +100,7 @@ pub(crate) use queries::{
     BlockedArgs, BlockedView, SearchArgs, SnippetMode, blocked, lint, search,
 };
 pub(crate) use recap::{Layout, RecapArgs, recap};
-pub(crate) use select::{Filters, first, listed, row};
+pub(crate) use select::{Filters, first, row};
 pub(crate) use show::{CommentsView, ShowArgs, show};
 pub(crate) use snapshot::snapshot;
 pub(crate) use stats::{StatsArgs, stats};

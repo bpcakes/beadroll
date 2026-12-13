@@ -1,0 +1,50 @@
+use beadroll_core::json::Value;
+
+use super::*;
+use crate::testing::{actor, tracker, workspace};
+
+#[test]
+fn listings_build_only_the_requested_output_even_with_leverage() {
+    let (sandbox, machine) = tracker();
+    machine.create("Find me");
+    let ws = workspace(&machine, sandbox.origin(), &[]);
+    let who = actor(&machine);
+    let list_args = ListArgs {
+        status: Vec::new(),
+        all: false,
+        deferred: false,
+        title_contains: None,
+        id: Vec::new(),
+        parent: None,
+        subtree: None,
+        claim: ClaimScope::Any,
+        conflicted: ConflictedMode::Any,
+        offset: Int::from(0),
+        filters: FilterArgs::default(),
+        lookup: Lookup::Key,
+    };
+    let ready_args = ReadyArgs {
+        root: None,
+        epic: None,
+        parent: None,
+        filters: FilterArgs {
+            sort: Some("leverage".into()),
+            ..FilterArgs::default()
+        },
+        lookup: Lookup::Key,
+    };
+    let human = Context::new(&ws, &who, OutputMode::Human);
+    for reply in [list(&human, &list_args), ready(&human, &ready_args)] {
+        let reply = reply.unwrap();
+        assert_eq!(reply.result, Value::Null);
+        assert_eq!(reply.lines.len(), 1);
+        assert!(reply.lines[0].text().contains("Find me"));
+    }
+    let json = Context::new(&ws, &who, OutputMode::Json);
+    let listed = list(&json, &list_args).unwrap();
+    assert!(listed.lines.is_empty());
+    assert_eq!(listed.result["total"].as_i64(), Some(1));
+    let ready = ready(&json, &ready_args).unwrap();
+    assert!(ready.lines.is_empty());
+    assert!(ready.result[0].get("leverage").is_some());
+}

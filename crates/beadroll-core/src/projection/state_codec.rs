@@ -10,9 +10,9 @@ use crate::id::EventId;
 use crate::json::Value;
 use crate::replay::Batch;
 use crate::state::{
-    Awaiting, ContentSum, DepTags, Edge, IdMap, IdSet, Integrity, Issue, Knowledge, Meta, Origin,
-    Register, Registers, Rename, Stamps, State, StatusEntry, Stored, TextPlace, Texts, ThreadKey,
-    ValueField, VecMap, is_text,
+    Awaiting, ContentSum, DepTags, Edge, IdMap, IdSet, Integrity, Issue, Knowledge, LabelTags,
+    Meta, Origin, Register, Registers, Rename, Stamps, State, StatusEntry, Stored, TextPlace,
+    Texts, ThreadKey, ValueField, VecMap, is_text,
 };
 
 use dangling::{read_dangling, write_dangling};
@@ -228,8 +228,9 @@ pub(super) fn write_issue(w: &mut Writer, issue: &Issue, place: TextPlace, knowl
         w.count(register.field().index());
         write_register(w, register);
     }
-    w.count(issue.label_tags.len());
-    for (label, tags) in &issue.label_tags {
+    let labels = issue.labels.tags();
+    w.count(labels.len());
+    for (label, tags) in labels {
         w.text(label);
         w.ids(tags.iter());
     }
@@ -334,9 +335,8 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
         key,
         stamps,
         reg,
-        label_tags: VecMap::from_distinct(label_tags),
+        labels: LabelTags::new(VecMap::from_distinct(label_tags)),
         dep_tags,
-        labels: std::collections::BTreeSet::new(),
         comments: Vec::new(),
         extra: None,
         dangling,
@@ -380,8 +380,8 @@ fn read_edges(r: &mut Reader<'_>) -> Result<DepTags, Unreadable> {
             to: r.target()?,
             kind: r.name()?,
         };
-        let tags = r.ids()?.into_iter().map(|id| (id, Meta::default()));
-        let tags = IdMap::from_ascending(tags.collect()).ok_or(Unreadable("an edge's tags"))?;
+        let tags = r.list(|r| Ok((r.id()?, Meta::default())))?;
+        let tags = IdMap::from_ascending(tags).ok_or(Unreadable("an edge's tags"))?;
         edges.push((edge, tags));
     }
     Ok(DepTags::from_entries(edges))
