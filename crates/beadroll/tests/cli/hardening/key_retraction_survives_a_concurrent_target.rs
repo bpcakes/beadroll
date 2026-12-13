@@ -18,7 +18,7 @@ fn dep_remove_of_a_dangling_key_survives_a_concurrent_target_import() {
     );
     let ready = m1.ready();
     assert!(ready.contains("ex-a"), "ex-a is not in {ready:?}");
-    let cycles = m1.bead(["dep", "cycles"]).expect("the cycles");
+    let cycles = m1.expect_json(["dep", "cycles"]);
     let count = cycles
         .get("count")
         .unwrap_or_else(|| panic!("no count in {cycles:?}"));

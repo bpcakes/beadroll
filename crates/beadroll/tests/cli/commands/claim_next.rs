@@ -31,12 +31,12 @@ pub(crate) fn ranked_issues(count: i64) -> Vec<Json> {
 
 pub(crate) fn ready(machine: &Machine, scope: &[&str]) -> Vec<String> {
     let args = ["ready"].iter().chain(scope);
-    json_ids(&machine.bead(args).expect("ready prints a list"))
+    json_ids(&machine.expect_json(args))
 }
 
 pub(crate) fn next(machine: &Machine, scope: &[&str]) -> Vec<String> {
     let args = ["claim", "--next"].iter().chain(scope);
-    json_ids(&machine.bead(args).expect("claim --next prints a list"))
+    json_ids(&machine.expect_json(args))
 }
 
 pub(crate) fn holder(machine: &Machine, key: &str) -> Option<String> {
@@ -51,7 +51,7 @@ fn nothing_claimed(machine: &Machine, keys: &[&str]) -> bool {
         let provisional = shown.get("provisional_claims").and_then(Json::as_array);
         shown.get("claim").is_none() && provisional.is_none_or(<[Json]>::is_empty)
     });
-    let info = machine.bead(["info"]).expect("info prints a document");
+    let info = machine.info();
     free && info["pending_ownership"] == Json::Array(Vec::new())
 }
 
@@ -209,7 +209,7 @@ fn claim_next_with_nothing_ready_claims_nothing_and_says_so() {
     assert_eq!(ok(&a, &["claim", "--next", "--json"]), "[]\n");
     assert_eq!(holder(&a, "ex-1").as_deref(), Some("b-thread-0001"));
     assert_eq!(sandbox.remote_journal(), published);
-    let info = a.bead(["info"]).expect("info prints a document");
+    let info = a.info();
     assert_eq!(info["pending_ownership"], Json::Array(Vec::new()));
 
     let empty = crate::sandbox();
@@ -314,7 +314,7 @@ fn claim_next_refuses_several_ids_and_offline() {
         (missing.returncode(), code(&missing).as_str()),
         (2, "USAGE")
     );
-    let named = a.bead(["claim", "ex-1", "--offline"]).expect("a list");
+    let named = a.expect_json(["claim", "ex-1", "--offline"]);
     let provisional = named[0]["provisional_claims"].as_array();
     assert_eq!(provisional.map(<[Json]>::len), Some(1));
 }
@@ -414,7 +414,7 @@ fn claim_next_validates_filters_before_contacting_remote() {
 #[test]
 fn claim_next_rejects_non_claim_accepted_attempt_and_keeps_receipt() {
     let (_sandbox, a) = crate::rust_only_tracker("a");
-    let created = a.bead(["create", "target"]).expect("created");
+    let created = a.expect_json(["create", "target"]);
     let uid = created["uid"].as_str().expect("uid").to_owned();
     a.bead(["sync"]);
 

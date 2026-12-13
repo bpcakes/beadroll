@@ -97,7 +97,7 @@ pub(crate) fn status_disputed(issue: &Json) -> bool {
 
 pub(crate) fn details(machine: &Machine, keys: &[String]) -> Json {
     let args = std::iter::once("show").chain(keys.iter().map(String::as_str));
-    machine.bead(args).expect("bead show prints a list")
+    machine.expect_json(args)
 }
 
 pub(crate) fn each<'m, R, F>(machines: &'m [Machine], f: F) -> Vec<R>

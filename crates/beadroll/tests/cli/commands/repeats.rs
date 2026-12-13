@@ -8,7 +8,7 @@ fn set_up(sandbox: &Sandbox) -> (Machine, String) {
 }
 
 fn ops(machine: &Machine, key: &str) -> Vec<String> {
-    let log = machine.bead(["log", key]).unwrap();
+    let log = machine.expect_json(["log", key]);
     let rows = log.as_array().unwrap();
     rows.iter()
         .map(|row| row["op"].as_str().unwrap().to_owned())
@@ -66,7 +66,7 @@ fn an_update_that_asks_for_nothing_writes_nothing_and_says_so() {
                 .to_owned(),
         ]
     );
-    let json = a.bead(["update", &key]).unwrap();
+    let json = a.expect_json(["update", &key]);
     assert_eq!(
         json[0]["unchanged"].as_str(),
         Some("nothing to update was given")
@@ -75,7 +75,7 @@ fn an_update_that_asks_for_nothing_writes_nothing_and_says_so() {
     let renamed = ok(&a, &["update", &key, "--title", "Renamed"]);
     assert_eq!(renamed.trim(), format!("Updated {key}: Renamed"));
     assert!(
-        a.bead(["update", &key, "--title", "Renamed"]).unwrap()[0]
+        a.expect_json(["update", &key, "--title", "Renamed"])[0]
             .get("unchanged")
             .is_none()
     );
@@ -105,11 +105,9 @@ fn a_repeated_close_still_settles_a_disputed_status() {
 fn repeated_update_close_on_claimed_issue_emits_once_without_false_superseded() {
     let sandbox = crate::sandbox();
     let (a, key) = set_up(&sandbox);
-    a.bead(["claim", &key]).unwrap();
+    a.expect_json(["claim", &key]);
 
-    let updated = a
-        .bead(["update", &key, &key, "--status", "closed"])
-        .unwrap();
+    let updated = a.expect_json(["update", &key, &key, "--status", "closed"]);
     let rows = updated.as_array().unwrap();
     assert_eq!(rows.len(), 2, "{updated:?}");
     for row in rows {

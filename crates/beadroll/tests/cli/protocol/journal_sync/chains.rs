@@ -14,9 +14,7 @@ fn writes_apply(machine: &Machine) {
     let key = machine.create("y");
     let shown = machine.show(&key);
     assert_eq!(shown["title"], Json::from("y"), "{shown:?}");
-    let child = machine
-        .bead(["create", "z", "--parent", &key])
-        .expect("a child");
+    let child = machine.expect_json(["create", "z", "--parent", &key]);
     assert_eq!(child["id"], Json::from(format!("{key}.1")), "{child:?}");
 }
 
@@ -67,7 +65,7 @@ fn append_waiting(machine: &Machine, issue: &str) -> String {
 fn a_release_beside_a_waiting_last_event_builds_on_the_frontier_alone() {
     let (_sandbox, a) = crate::rust_only_tracker("a");
     let key = a.create("x");
-    a.bead(["claim", &key]).expect("a claim");
+    a.expect_json(["claim", &key]);
     assert!(a.show(&key)["claim"]["owner"].as_str().is_some(), "claimed");
     let about = tail_of(&a);
     let waiting = append_waiting(&a, &about);
@@ -80,7 +78,7 @@ fn a_release_beside_a_waiting_last_event_builds_on_the_frontier_alone() {
             (&head, &[&waiting], "another"),
         ],
     );
-    a.bead(["release", &key]).expect("a release");
+    a.expect_json(["release", &key]);
     let shown = a.show(&key);
     assert!(shown["claim"]["owner"].as_str().is_none(), "{shown:?}");
 }

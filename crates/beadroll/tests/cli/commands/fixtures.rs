@@ -62,17 +62,13 @@ pub(crate) fn rust_machine(sandbox: &Sandbox, name: &str) -> Machine {
 
 pub(crate) fn claim_then_comment_on_main(machine: &Machine, key: &str, branch: &str) {
     machine.git(&["checkout", "-b", branch]);
-    machine.bead(["claim", key, "--actor", "alice"]).unwrap();
+    machine.expect_json(["claim", key, "--actor", "alice"]);
     machine.git(&["checkout", "main"]);
-    machine
-        .bead(["comments", "add", key, "review note", "--actor", "bob"])
-        .unwrap();
+    machine.expect_json(["comments", "add", key, "review note", "--actor", "bob"]);
 }
 
 pub(crate) fn event_count(machine: &Machine) -> i64 {
-    machine.bead(["info"]).expect("bead info")["events"]
-        .as_i64()
-        .expect("an event count")
+    machine.info()["events"].as_i64().expect("an event count")
 }
 
 pub(crate) fn progress_of(node: &Json) -> Option<(i64, i64)> {
@@ -83,7 +79,7 @@ pub(crate) fn progress_of(node: &Json) -> Option<(i64, i64)> {
 }
 
 pub(crate) fn workspace_dir(machine: &Machine) -> PathBuf {
-    let info = machine.bead(["info"]).expect("bead info");
+    let info = machine.info();
     PathBuf::from(info["path"].as_str().expect("workspace path"))
 }
 
@@ -135,7 +131,7 @@ pub(crate) fn write_segment(store: &Path, replica: &str, events: &[Json]) {
 }
 
 pub(crate) fn newer_event(machine: &Machine, op: &str, issue: Option<&str>, data: Json) -> Json {
-    let info = machine.bead(["info"]).unwrap();
+    let info = machine.info();
     let id = uuid7(&Clock::system()).to_string();
     Event::new(&id, op)
         .replica("feedface")
@@ -290,7 +286,7 @@ pub(crate) fn ok(machine: &Machine, args: &[&str]) -> String {
 }
 
 pub(crate) fn ops(machine: &Machine, key: &str) -> Vec<String> {
-    let log = machine.bead(["log", key, "--limit", "0"]).expect("a log");
+    let log = machine.expect_json(["log", key, "--limit", "0"]);
     let events = log.as_array().expect("bead log prints a list");
     events
         .iter()
@@ -404,7 +400,7 @@ pub(crate) fn published_issue(sandbox: &Sandbox) -> (Machine, String) {
 }
 
 pub(crate) fn set_stamps(machine: &Machine, key: &str) -> Vec<i64> {
-    let log = machine.bead(["log", key, "--limit", "0"]).expect("a log");
+    let log = machine.expect_json(["log", key, "--limit", "0"]);
     let rows = log.as_array().expect("bead log prints a list");
     let sets = rows.iter().filter(|row| row["op"].as_str() == Some("set"));
     sets.map(|row| {

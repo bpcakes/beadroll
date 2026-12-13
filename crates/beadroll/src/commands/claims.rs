@@ -357,7 +357,7 @@ mod tests {
     #[test]
     fn claims_clamps_idle_minutes_to_zero_under_clock_skew() {
         let (sandbox, machine) = tracker();
-        let created = machine.bead(["create", "Skewed claim"]).unwrap();
+        let created = machine.expect_json(["create", "Skewed claim"]);
         let key = created
             .get("id")
             .and_then(Value::as_str)

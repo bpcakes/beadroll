@@ -18,7 +18,7 @@ fn prime_reports_branch_match_active_peers_anomalies_epics_top_ready_cursor_comp
     let peer_only = b.create("Created on B");
     b.bead(["sync"]);
 
-    let before_sync = a.bead(["prime"]).unwrap();
+    let before_sync = a.expect_json(["prime"]);
     assert_eq!(before_sync["current_branch"].as_str(), Some("feat/work"));
     assert_eq!(
         json_ids(&before_sync["branch_matches"]),
@@ -33,7 +33,7 @@ fn prime_reports_branch_match_active_peers_anomalies_epics_top_ready_cursor_comp
     assert!(!before_sync["top_ready"].as_array().unwrap().is_empty());
     assert!(before_sync["active_peers"].as_array().unwrap().is_empty());
 
-    let after_sync = a.bead(["prime", "--sync"]).unwrap();
+    let after_sync = a.expect_json(["prime", "--sync"]);
     assert!(after_sync["sync_note"].as_str().is_some());
     assert_eq!(json_ids(&after_sync["active_peers"]), [peer_task.as_str()]);
     assert!(a.show(&peer_only)["id"].as_str() == Some(peer_only.as_str()));
@@ -177,9 +177,9 @@ fn context_bundles_issue_ancestors_predecessors_dependents_siblings_and_git() {
     );
     a.bead(["dep", "add", &dependent, &target]);
     let sibling = a.create_with("Write docs", &["--parent", &epic]);
-    a.cmd(["claim", &sibling]).thread("sib").json().unwrap();
+    a.cmd(["claim", &sibling]).thread("sib").expect_json();
 
-    let bundle = a.bead(["context", &target]).unwrap();
+    let bundle = a.expect_json(["context", &target]);
     assert_eq!(bundle["issue"]["id"].as_str(), Some(target.as_str()));
     assert_eq!(bundle["ancestors"][0]["id"].as_str(), Some(epic.as_str()));
     assert_eq!(
@@ -212,15 +212,13 @@ fn context_bundles_issue_ancestors_predecessors_dependents_siblings_and_git() {
     );
     assert!(bundle["git"]["current_branch"].as_str().is_some());
 
-    let no_git = a
-        .bead([
-            "context",
-            &target,
-            "--no-git",
-            "--fields",
-            "issue,ancestors",
-        ])
-        .unwrap();
+    let no_git = a.expect_json([
+        "context",
+        &target,
+        "--no-git",
+        "--fields",
+        "issue,ancestors",
+    ]);
     assert!(no_git.get("git").is_none());
     assert!(no_git.get("issue").is_some() && no_git.get("ancestors").is_some());
     assert!(no_git.get("dependents").is_none());
@@ -232,7 +230,7 @@ fn diff_returns_causal_delta_since_cursor_and_scopes_by_epic() {
     let epic = a.create_with("Tracked epic", &["-t", "epic"]);
     let child = a.create_with("Child task", &["--parent", &epic]);
     let unrelated = a.create("Unrelated");
-    let synced = a.bead(["sync"]).unwrap();
+    let synced = a.expect_json(["sync"]);
     let cursor = synced["cursor"].as_str().expect("sync cursor").to_owned();
     assert!(cursor.starts_with("v1:"));
     b.bead(["sync"]);
@@ -241,16 +239,14 @@ fn diff_returns_causal_delta_since_cursor_and_scopes_by_epic() {
     b.bead(["comments", "add", &unrelated, "progress elsewhere"]);
     b.bead(["sync"]);
 
-    let delta = a
-        .bead(["diff", "--since", &cursor, "--epic", &epic, "--sync"])
-        .unwrap();
+    let delta = a.expect_json(["diff", "--since", &cursor, "--epic", &epic, "--sync"]);
     assert_eq!(delta["count"].as_i64(), Some(1));
     assert_eq!(
         delta["issues_touched"][0]["id"].as_str(),
         Some(child.as_str())
     );
     let next_cursor = delta["cursor"].as_str().unwrap().to_owned();
-    let empty = a.bead(["diff", "--since", &next_cursor]).unwrap();
+    let empty = a.expect_json(["diff", "--since", &next_cursor]);
     assert_eq!(empty["count"].as_i64(), Some(0));
 
     let bad = a.run(["diff", "--since", "not-a-cursor", "--json"]);
@@ -272,7 +268,7 @@ fn diff_and_log_reject_ahead_of_local_cursor_until_synced() {
     b.bead(["sync"]);
 
     b.bead(["comments", "add", &key, "seen on b only"]);
-    let cursor_b = b.bead(["prime"]).unwrap()["cursor"]
+    let cursor_b = b.expect_json(["prime"])["cursor"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -298,9 +294,9 @@ fn diff_and_log_reject_ahead_of_local_cursor_until_synced() {
     log_before.assert_error_code("VALIDATION");
 
     b.bead(["sync"]);
-    let after_sync = a.bead(["diff", "--sync", "--since", &cursor_b]).unwrap();
+    let after_sync = a.expect_json(["diff", "--sync", "--since", &cursor_b]);
     assert_eq!(after_sync["count"].as_i64(), Some(0), "{after_sync:?}");
-    let log_after = a.bead(["log", "--since", &cursor_b]).unwrap();
+    let log_after = a.expect_json(["log", "--since", &cursor_b]);
     assert!(log_after.as_array().unwrap().is_empty(), "{log_after:?}");
 }
 
@@ -311,7 +307,7 @@ fn local_only_prime_and_stats_report_unknown_publication_and_no_remote_sync_note
     local.bead(["init", "--prefix", "ex"]);
     local.create("Local item");
 
-    let prime = local.bead(["prime", "--sync"]).unwrap();
+    let prime = local.expect_json(["prime", "--sync"]);
     assert_eq!(prime["unpublished"], Json::Null, "{prime:?}");
     let note = "Sync skipped (NO_REMOTE): no coordination remote configured; showing local state";
     assert_eq!(
@@ -319,9 +315,9 @@ fn local_only_prime_and_stats_report_unknown_publication_and_no_remote_sync_note
         Json::from(format!("{note}.")),
         "{prime:?}"
     );
-    let stats = local.bead(["stats"]).unwrap();
+    let stats = local.expect_json(["stats"]);
     assert_eq!(stats["unpublished"], Json::Null, "{stats:?}");
-    let diff = local.bead(["diff", "--sync"]).unwrap();
+    let diff = local.expect_json(["diff", "--sync"]);
     assert_eq!(diff["sync_note"].as_str(), Some(note), "{diff:?}");
 }
 
@@ -358,25 +354,23 @@ fn list_search_and_log_support_pagination_filters_snippets_and_verbose_summaries
         ],
     );
     a.bead(["claim", &i1]);
-    let cursor = a.bead(["prime"]).unwrap()["cursor"]
+    let cursor = a.expect_json(["prime"])["cursor"]
         .as_str()
         .unwrap()
         .to_owned();
     a.bead(["comments", "add", &i1, "verified quantum fix"]);
 
-    let page = a
-        .bead([
-            "list",
-            "--subtree",
-            &epic,
-            "--limit",
-            "1",
-            "--offset",
-            "2",
-            "--fields",
-            "id,title",
-        ])
-        .unwrap();
+    let page = a.expect_json([
+        "list",
+        "--subtree",
+        &epic,
+        "--limit",
+        "1",
+        "--offset",
+        "2",
+        "--fields",
+        "id,title",
+    ]);
     assert_eq!(page["total"].as_i64(), Some(3));
     assert_eq!(page["limit"].as_i64(), Some(1));
     assert_eq!(page["offset"].as_i64(), Some(2));
@@ -398,9 +392,7 @@ fn list_search_and_log_support_pagination_filters_snippets_and_verbose_summaries
     let unclaimed = a.list(&["--unclaimed", "--subtree", &epic]);
     assert_eq!(json_ids(&unclaimed["issues"]), [epic.as_str(), i2.as_str()]);
 
-    let hits = a
-        .bead(["search", "quantum", "-t", "bug", "--epic", &epic])
-        .unwrap();
+    let hits = a.expect_json(["search", "quantum", "-t", "bug", "--epic", &epic]);
     assert_eq!(json_ids(&hits), [i1.as_str()]);
     let matches = hits[0]["matches"].as_array().unwrap();
     assert!(!matches.is_empty(), "{hits:?}");
@@ -411,11 +403,9 @@ fn list_search_and_log_support_pagination_filters_snippets_and_verbose_summaries
         human_snippets.stdout
     );
 
-    let vlog = a
-        .bead([
-            "log", &i1, "-v", "--since", &cursor, "--op", "comment", "--by", "codex",
-        ])
-        .unwrap();
+    let vlog = a.expect_json([
+        "log", &i1, "-v", "--since", &cursor, "--op", "comment", "--by", "codex",
+    ]);
     let entries = vlog.as_array().unwrap();
     assert_eq!(entries.len(), 1, "{entries:?}");
     assert!(entries[0]["summary"].as_str().is_some());

@@ -62,7 +62,7 @@ fn claim_next_that_loses_its_push_to_another_claim_takes_the_issue_after_it() {
         1,
         "a's lost claim was kept"
     );
-    let info = a.bead(["info"]).expect("info prints a document");
+    let info = a.info();
     assert_eq!(info["pending_ownership"], Json::Array(Vec::new()));
     assert_eq!(info["integrity"], Json::Array(Vec::new()));
 }
@@ -106,7 +106,7 @@ fn claim_next_stops_once_it_has_lost_as_many_issues_as_it_goes_for() {
         assert_eq!(holder(&a, &key).as_deref(), Some("b-thread-0001"), "{key}");
     }
     assert_eq!(holder(&a, "ex-6"), None);
-    let info = a.bead(["info"]).expect("info prints a document");
+    let info = a.info();
     assert_eq!(info["pending_ownership"], Json::Array(Vec::new()));
     assert_eq!(ready(&a, &[]), ["ex-6"]);
     assert_eq!(next(&a, &[]), ["ex-6"]);
@@ -186,7 +186,7 @@ fn claim_next_recovered_after_a_lost_push_reply_and_stopped_before_it_answers_is
     let sandbox = crate::sandbox();
     let (a, _b) = two_machines(&sandbox, 3);
     stopped_before_the_answer(&a, &["push.reply=fail-reply", "backoff@always=skip"]);
-    let info = a.bead(["info"]).expect("info prints a document");
+    let info = a.info();
     let recovered = "the lost reply was not recovered in that run";
     assert_eq!(
         info["pending_ownership"],

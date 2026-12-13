@@ -15,14 +15,14 @@ fn lost_acknowledgement() -> (Sandbox, TwoMachines) {
 #[test]
 fn lost_acknowledgement_is_recovered_on_retry() {
     let (_sandbox, TwoMachines { a, b, x, .. }) = lost_acknowledgement();
-    let again = a.bead(["claim", &x]).unwrap();
+    let again = a.expect_json(["claim", &x]);
     assert_claim_recovered(&a, &b, &x, &again[0]["claim"]);
 }
 
 #[test]
 fn local_work_after_a_lost_acknowledgement_does_not_fork_the_journal() {
     let (_sandbox, TwoMachines { a, b, x, .. }) = lost_acknowledgement();
-    let claims = a.bead(["claims"]).unwrap();
+    let claims = a.expect_json(["claims"]);
     assert_eq!(
         claims["claims"][0]["state"].as_str(),
         Some("unconfirmed claim")
@@ -30,7 +30,7 @@ fn local_work_after_a_lost_acknowledgement_does_not_fork_the_journal() {
     a.bead(["comments", "add", &x, "work continues before anyone syncs"]);
     b.bead(["sync"]);
     let accepted = b.show(&x)["claim"].clone();
-    assert_eq!(a.bead(["sync"]).unwrap()["pulled"].as_i64(), Some(0));
+    assert_eq!(a.expect_json(["sync"])["pulled"].as_i64(), Some(0));
     assert_eq!(a.show(&x)["claim"], accepted);
     settle(&[&a, &b]);
     let comments = column(&b.show(&x)["comments"], "text");
@@ -53,9 +53,9 @@ fn a_claim_stopped_before_its_push_leaves_no_false_owner() {
     let (_sandbox, TwoMachines { a, b, x, .. }) = two_machines();
     crate::fixtures::crash_before_push(a.cmd(["claim", &x]));
     assert!(a.show(&x).get("claim").is_none());
-    let claimed = b.bead(["claim", &x]).unwrap();
+    let claimed = b.expect_json(["claim", &x]);
     assert!(owner(&claimed[0]).contains("b-thread"), "{claimed:?}");
-    assert_eq!(a.bead(["sync"]).unwrap()["integrity"].as_i64(), Some(0));
+    assert_eq!(a.expect_json(["sync"])["integrity"].as_i64(), Some(0));
     settle(&[&a, &b]);
     let issue = a.show(&x);
     assert!(owner(&issue).contains("b-thread"), "{issue:?}");
@@ -70,7 +70,7 @@ fn pending_attempts(machine: &Machine) -> Vec<Json> {
 #[test]
 fn a_sync_that_fetched_before_a_lost_acknowledgement_confirms_it_in_its_first_round() {
     let (sandbox, a) = crate::rust_only_tracker("a");
-    let x = a.bead(["create", "Issue X"]).unwrap()["id"].clone();
+    let x = a.expect_json(["create", "Issue X"])["id"].clone();
     let x = x.as_str().unwrap();
     a.bead(["sync"]);
     let b = Machine::new(&sandbox, "b").synced();

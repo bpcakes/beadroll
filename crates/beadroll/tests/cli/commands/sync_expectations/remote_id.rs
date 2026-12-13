@@ -5,7 +5,7 @@ use super::{guarded_push, mismatch, synced_tracker};
 #[test]
 fn snapshot_omits_query_credentials_and_guards_sync_with_remote_id() {
     let (_sandbox, a) = synced_tracker();
-    let snapshot = a.bead(["snapshot"]).unwrap();
+    let snapshot = a.expect_json(["snapshot"]);
     let remote_id = snapshot["remote_id"].as_str().unwrap().to_owned();
     let ref_name = snapshot["ref"].as_str().unwrap().to_owned();
     assert!(remote_id.starts_with("sha256:"), "{remote_id}");
@@ -79,20 +79,17 @@ fn relative_remote_id_binds_to_the_checkout_destination() {
         .cmd(["snapshot"])
         .cwd(&repo_a)
         .env("BEAD_WORKSPACE", "shared-rel")
-        .json()
-        .unwrap();
+        .expect_json();
     let info_sub = machine
         .cmd(["info"])
         .cwd(&sub_a)
         .env("BEAD_WORKSPACE", "shared-rel")
-        .json()
-        .unwrap();
+        .expect_json();
     let snap_b = machine
         .cmd(["snapshot"])
         .cwd(&repo_b)
         .env("BEAD_WORKSPACE", "shared-rel")
-        .json()
-        .unwrap();
+        .expect_json();
 
     assert_eq!(snap_a["remote"], snap_b["remote"]);
     assert_eq!(snap_a["remote_id"], info_sub["remote_id"]);
@@ -113,8 +110,7 @@ fn relative_remote_id_binds_to_the_checkout_destination() {
         .cmd(["sync", "--expect-remote", &id_a])
         .cwd(&sub_a)
         .env("BEAD_WORKSPACE", "shared-rel")
-        .json()
-        .unwrap();
+        .expect_json();
     assert_eq!(right_checkout["pushed"].as_i64(), Some(1));
     let refs_a = git(["for-each-ref", "refs/beads"], Some(&upstream_a));
     assert!(refs_a.contains("refs/beads/journal"), "{refs_a}");

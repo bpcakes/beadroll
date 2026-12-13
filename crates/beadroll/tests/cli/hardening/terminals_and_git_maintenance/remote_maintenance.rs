@@ -12,7 +12,7 @@ fn setup(sandbox: &Sandbox) -> ([Machine; 3], Vec<String>) {
     a.bead(["sync"]);
     let keys = (0..5)
         .map(|i| {
-            let created = a.bead(["create", &format!("t{i}")]).expect("an issue");
+            let created = a.expect_json(["create", &format!("t{i}")]);
             created["id"].as_str().expect("an id").to_owned()
         })
         .collect();

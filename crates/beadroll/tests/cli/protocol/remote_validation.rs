@@ -73,7 +73,7 @@ fn only_segments_numbered_in_ascii_digits_are_merged() {
 fn a_torn_tail_holding_nan_is_cut_and_kept_aside() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
-    let info = a.bead(["info"]).unwrap();
+    let info = a.info();
     let own = info["machine"].as_str().expect("the machine's id");
     let folder = a.store().join("events").join(own);
     let mut segments = entries(&folder, |name| name.ends_with(b".jsonl"));
@@ -93,6 +93,6 @@ fn a_torn_tail_holding_nan_is_cut_and_kept_aside() {
         .map(|path| std::fs::read(path).unwrap())
         .collect();
     assert_eq!(kept, [fragment.to_vec()]);
-    let integrity = a.bead(["info"]).unwrap()["integrity"].clone();
+    let integrity = a.info()["integrity"].clone();
     assert_eq!(integrity, Json::Array(Vec::new()));
 }

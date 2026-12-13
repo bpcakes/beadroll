@@ -21,7 +21,7 @@ fn key_retraction_that_sorts_first_holds() {
     converge(&[&m1, &m2]);
     assert_eq!(edges(&m1, "ex-a"), []);
     assert_eq!(edges(&m2, "ex-a"), []);
-    let cycles = m2.bead(["dep", "cycles"]).expect("dep cycles");
+    let cycles = m2.expect_json(["dep", "cycles"]);
     assert_eq!(cycles["count"].as_i64(), Some(0), "{cycles:?}");
 }
 

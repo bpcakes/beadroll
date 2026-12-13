@@ -30,7 +30,7 @@ fn checkout(sandbox: &Sandbox, env: Env) -> (Machine, String, String) {
     let mut a = Machine::new(sandbox, "a");
     a.extra.extend(env);
     let issue = publish_one(&a);
-    let info = a.bead(["info"]).expect("info");
+    let info = a.info();
     let workspace = info["workspace"].as_str().expect("a workspace").to_owned();
     std::fs::create_dir(a.checkout().join("src")).unwrap();
     (a, issue, workspace)

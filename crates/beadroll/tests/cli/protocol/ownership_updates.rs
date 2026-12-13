@@ -11,7 +11,7 @@ fn claimed_issue(sandbox: &Sandbox) -> (Machine, Machine, String) {
 
 #[track_caller]
 fn assert_no_claims(machine: &Machine) {
-    let listed = machine.bead(["claims"]).expect("the claims");
+    let listed = machine.expect_json(["claims"]);
     assert_eq!(listed["claims"], Json::Array(Vec::new()));
 }
 
@@ -20,7 +20,7 @@ fn forced_close_through_update_publishes_like_forced_close() {
     let sandbox = crate::sandbox();
     let (a, b, key) = claimed_issue(&sandbox);
     let close = ["update", &key, "--status", "closed", "--force"];
-    let updated = b.bead(close).expect("the updated issue");
+    let updated = b.expect_json(close);
     let result = &updated[0];
     assert_eq!(result["status"].as_str(), Some("closed"));
     assert!(result.get("claim").is_none(), "{result:?}");

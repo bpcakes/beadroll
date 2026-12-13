@@ -3,7 +3,7 @@ use beadroll_test_support::{git, json};
 #[test]
 fn claims_and_log_report_claim_location_and_later_activity() {
     let (sandbox, a) = crate::tracker("location-a");
-    let created = a.bead(["create", "located work"]).unwrap();
+    let created = a.expect_json(["create", "located work"]);
     let key = created["id"].as_str().unwrap();
     let worktree = sandbox.root().join("located-feature");
     let path = worktree.to_str().unwrap();
@@ -29,8 +29,8 @@ fn claims_and_log_report_claim_location_and_later_activity() {
     let commit = git(["rev-parse", "HEAD"], Some(worktree.as_path()));
     let commit = commit.trim();
 
-    let claimed = a.cmd(["claim", key]).cwd(&worktree).json().unwrap()[0]["claim"].clone();
-    let first = a.bead(["claims"]).unwrap()["claims"][0].clone();
+    let claimed = a.cmd(["claim", key]).cwd(&worktree).expect_json()[0]["claim"].clone();
+    let first = a.expect_json(["claims"])["claims"][0].clone();
     assert_eq!(
         claimed["where"],
         json!({"branch": "feature/location", "commit": commit})
@@ -39,8 +39,8 @@ fn claims_and_log_report_claim_location_and_later_activity() {
     a.cmd(["comments", "add", key, "activity after claim"])
         .cwd(&worktree)
         .json();
-    let second = a.bead(["claims"]).unwrap()["claims"][0].clone();
-    let rows = a.bead(["log", key]).unwrap();
+    let second = a.expect_json(["claims"])["claims"][0].clone();
+    let rows = a.expect_json(["log", key]);
     let later = second["last_activity"].as_str().unwrap();
     let earlier = first["last_activity"].as_str().unwrap();
     assert!(later > earlier, "{later} is not after {earlier}");

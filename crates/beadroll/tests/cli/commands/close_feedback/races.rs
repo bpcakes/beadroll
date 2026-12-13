@@ -7,9 +7,9 @@ use super::super::fixtures::races::{
 use super::{assert_no_feedback, close_pair, close_without_unblocking, waiting_on};
 
 fn peer_takes_over(local: &Machine, peer: &Machine, key: &str) {
-    local.bead(["claim", key]).unwrap();
-    peer.bead(["sync"]).unwrap();
-    peer.bead(["takeover", key, "-r", "peer owns it"]).unwrap();
+    local.expect_json(["claim", key]);
+    peer.expect_json(["sync"]);
+    peer.expect_json(["takeover", key, "-r", "peer owns it"]);
 }
 
 #[test]
@@ -19,7 +19,7 @@ fn close_omits_candidate_when_only_superseded_cause_lost_its_dependency() {
     let taken = a.create("Superseded close B");
     let waiter = waiting_on(&a, "Waiter X", &taken);
     peer_takes_over(&a, &b, &taken);
-    b.bead(["dep", "remove", &waiter, &taken]).unwrap();
+    b.expect_json(["dep", "remove", &waiter, &taken]);
 
     let rows = close_pair(&a, &keep, &taken, "done");
     assert!(
@@ -42,7 +42,7 @@ fn close_marks_superseded_on_push_warning_and_omits_unblocked() {
     let taken = a.create("Taken issue");
     waiting_on(&a, "Waiter on taken", &taken);
     peer_takes_over(&a, &b, &taken);
-    b.bead(["close", &taken, "-r", "peer closed it"]).unwrap();
+    b.expect_json(["close", &taken, "-r", "peer closed it"]);
 
     let push_failed = a
         .cmd(["close", &taken, "-r", "local stale close", "--json"])
@@ -68,10 +68,10 @@ fn close_omits_unblocked_when_peer_removed_dependency() {
     let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let solo = a.create("Solo blocker");
     let solo_waiter = waiting_on(&a, "Solo waiter", &solo);
-    b.bead(["sync"]).unwrap();
-    b.bead(["dep", "remove", &solo_waiter, &solo]).unwrap();
+    b.expect_json(["sync"]);
+    b.expect_json(["dep", "remove", &solo_waiter, &solo]);
 
-    let closed = a.bead(["close", &solo, "-r", "done"]).unwrap();
+    let closed = a.expect_json(["close", &solo, "-r", "done"]);
     assert!(
         closed[0].get("unblocked").is_none(),
         "candidate whose dependency was already removed by peer must not appear in unblocked: {closed:?}"
@@ -81,9 +81,8 @@ fn close_omits_unblocked_when_peer_removed_dependency() {
 fn disputed_child(local: &Machine, peer: &Machine, title: &str) -> String {
     let epic = local.create_with(&format!("{title} epic"), &["--type", "epic"]);
     let child = local.create_with(&format!("{title} child"), &["--parent", &epic]);
-    peer.bead(["sync"]).unwrap();
-    peer.bead(["update", &child, "--status", "blocked"])
-        .unwrap();
+    peer.expect_json(["sync"]);
+    peer.expect_json(["update", &child, "--status", "blocked"]);
     child
 }
 
@@ -147,16 +146,14 @@ fn same_owner_winning_close_keeps_unblocked_feedback_against_peer_race() {
 
     publish_losing_close(&a, &b, &claimed_blocker, "same-owner");
 
-    let closed = a
-        .bead([
-            "close",
-            &claimed_blocker,
-            "-r",
-            "mine",
-            "--actor",
-            "same-owner",
-        ])
-        .unwrap();
+    let closed = a.expect_json([
+        "close",
+        &claimed_blocker,
+        "-r",
+        "mine",
+        "--actor",
+        "same-owner",
+    ]);
     assert!(
         closed[0].get("superseded").is_none(),
         "winning same-owner close must not be marked superseded: {closed:?}"
@@ -207,7 +204,7 @@ fn mixed_close_preserves_feedback_for_surviving_issue_when_sibling_is_superseded
         let taken = a.create_with("Superseded child", &["--parent", &epic]);
         waiting_on(a, "Waiter on superseded", &taken);
         peer_takes_over(a, b, &taken);
-        b.bead(["close", &taken, "-r", "peer finished it"]).unwrap();
+        b.expect_json(["close", &taken, "-r", "peer finished it"]);
         taken
     });
     assert!(sibling["superseded"].as_str().is_some(), "{sibling:?}");
@@ -248,8 +245,8 @@ fn unclaimed_close_reports_status_conflict_after_sibling_sync_and_unexchanged_pu
     let (sandbox, a) = crate::rust_only_tracker("a");
     let b = Machine::new(&sandbox, "b");
     let key = a.create("Unclaimed conflict race");
-    b.bead(["sync"]).unwrap();
-    b.bead(["update", &key, "--status", "blocked"]).unwrap();
+    b.expect_json(["sync"]);
+    b.expect_json(["update", &key, "--status", "blocked"]);
 
     let closed = during_sibling_sync(&sandbox, &a, &["close", &key, "-r", "local close"]);
     assert!(

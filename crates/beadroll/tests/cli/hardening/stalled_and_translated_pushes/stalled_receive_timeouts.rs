@@ -43,7 +43,7 @@ fn stalled_receive_with_a_stderr_flood_is_given_up_before_the_stall_ends() {
     sandbox.await_remote_settled();
     let settled = a.run(["sync", "--json"]);
     settled.assert_ok();
-    let info = a.bead(["info"]).expect("bead info prints a record");
+    let info = a.info();
     assert_eq!(
         json_member(&info, "pending_ownership"),
         &Json::Array(Vec::new())
@@ -77,7 +77,7 @@ fn claim_whose_ack_is_held_by_a_slow_post_receive_is_recovered() {
         Some(1),
         "{claim:?}"
     );
-    let info = a.bead(["info"]).expect("bead info prints a record");
+    let info = a.info();
     assert_eq!(
         json_member(&info, "pending_ownership"),
         &Json::Array(Vec::new())

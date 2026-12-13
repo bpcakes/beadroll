@@ -102,7 +102,7 @@ fn again(t: &mut Transcript, a: &Machine) {
 pub(crate) fn plant_lost_claim(machine: &Machine, key: &str) {
     let shown = machine.show(key);
     let held = shown["claim"]["id"].as_str().expect("a claim").to_owned();
-    let log = machine.bead(["log", key]).expect("its log");
+    let log = machine.expect_json(["log", key]);
     let created = json_find(&log, "op", "create")["event"]
         .as_str()
         .expect("its create")
@@ -155,9 +155,7 @@ fn a_retried_takeover_answers_with_the_issue_whole() {
         .env("BEAD_FAILPOINTS", "ownership.after-publish-ok=exit(99)")
         .run();
     first.assert_exit(99);
-    let answer = b
-        .bead(["takeover", "ow-2", "-r", "a looked dead"])
-        .expect("an answer");
+    let answer = b.expect_json(["takeover", "ow-2", "-r", "a looked dead"]);
     let item = &answer[0];
     assert_eq!(
         item["description"].as_str(),
@@ -169,7 +167,7 @@ fn a_retried_takeover_answers_with_the_issue_whole() {
 }
 
 fn claim_summaries(machine: &Machine, key: &str) -> Vec<String> {
-    let recap = machine.bead(["recap", "--all"]).expect("a recap");
+    let recap = machine.expect_json(["recap", "--all"]);
     let workspaces = recap["workspaces"].as_array().expect("its trackers");
     (workspaces.iter())
         .flat_map(|workspace| workspace["events"].as_array().expect("its events"))

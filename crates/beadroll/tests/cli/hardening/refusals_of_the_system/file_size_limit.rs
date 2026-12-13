@@ -48,7 +48,7 @@ fn file_size_limit_is_io_and_the_next_write_and_sync_are_clean() {
     );
     let resynced = a.run(["sync", "--json"]);
     resynced.assert_ok();
-    let info = a.bead(["info"]).expect("bead info prints a record");
+    let info = a.info();
     assert_eq!(json_member(&info, "integrity"), &Json::Array(Vec::new()));
     let listed = a.list(&[]);
     let issues = json_member(&listed, "issues").as_array().expect("a list");

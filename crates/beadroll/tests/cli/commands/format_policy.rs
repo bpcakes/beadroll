@@ -11,7 +11,7 @@ use super::fixtures::first_segment;
 fn list_and_show_print_legacy_boolean_priorities_as_numbers() {
     for (flag, number) in [(true, "1"), (false, "0")] {
         let (_sandbox, m) = crate::rust_only_tracker("m");
-        let created = m.bead(["create", "legacy priority"]).unwrap();
+        let created = m.expect_json(["create", "legacy priority"]);
         let key = created["id"].as_str().unwrap();
         let path = first_segment(&m);
         let original = std::fs::read_to_string(&path).unwrap();
@@ -49,7 +49,7 @@ fn list_and_show_print_legacy_boolean_priorities_as_numbers() {
             "{}",
             shown.stdout
         );
-        let detail = m.bead(["show", key]).unwrap();
+        let detail = m.expect_json(["show", key]);
         assert_eq!(detail[0]["priority"], Value::Bool(flag));
         assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 2);
     }
@@ -86,7 +86,7 @@ fn unapplicable_events_travel_untouched_and_hold_nothing_up() {
     a.bead(["sync"]);
     b.bead(["sync"]);
     for m in [&a, &b] {
-        let info = m.bead(["info"]).unwrap();
+        let info = m.info();
         let mut problems: Vec<String> = info["integrity"]
             .as_array()
             .unwrap()

@@ -94,7 +94,7 @@ fn every_tracker_shows_from_anywhere_without_git_or_the_network() {
                 "fetch.result=exit(91);publish.before=exit(92)",
             )
     };
-    let answer = anywhere().json().unwrap();
+    let answer = anywhere().expect_json();
     let trackers = workspaces(&answer);
     let ids: Vec<&str> = trackers
         .iter()
@@ -105,7 +105,7 @@ fn every_tracker_shows_from_anywhere_without_git_or_the_network() {
     let keys: BTreeSet<&str> = each(&answer, "issue").into_iter().collect();
     assert_eq!(keys, BTreeSet::from([one.as_str(), two.as_str()]));
     assert_eq!(std::fs::read_dir(a.home()).unwrap().count(), listed + 2);
-    assert!(events(&anywhere().json().unwrap()).is_empty());
+    assert!(events(&anywhere().expect_json()).is_empty());
     assert!(events(&recap(&b)).is_empty());
     let told = a.run(["recap", "--all", "--color", "never"]);
     told.assert_ok();
@@ -139,7 +139,7 @@ fn a_recap_of_everything_marks_where_a_tracker_first_seen_after_it_starts() {
     let (_other, b) = after_recap(&a, crate::rust_only);
     let at = || saved_cursor(&a)["at"].as_i64().unwrap();
     let marked = at();
-    let all = a.cmd(["recap", "--all", "--advance"]).json().unwrap();
+    let all = a.cmd(["recap", "--all", "--advance"]).expect_json();
     assert_eq!(each(&all, "title"), ["Seen"]);
     let again = at();
     assert!(again > marked, "{marked} {again}");
@@ -154,7 +154,7 @@ fn a_home_without_trackers_says_so_and_succeeds() {
     let told = a.run(["recap"]);
     told.assert_ok();
     assert!(told.stdout.contains("No local trackers"), "{}", told.stdout);
-    let answer = a.bead(["recap"]).expect("bead recap prints a record");
+    let answer = a.expect_json(["recap"]);
     assert_eq!(answer["workspaces"], Json::Array(Vec::new()), "{answer:?}");
 }
 
@@ -164,7 +164,7 @@ fn a_tracker_that_cannot_be_read_is_reported_and_the_others_still_show() {
     let (_other, b) = two_trackers(&a, Machine::new);
     a.create("In the damaged store");
     b.create("In the healthy store");
-    let info = b.bead(["info"]).unwrap();
+    let info = b.info();
     let id = info["workspace"].as_str().unwrap();
     let named = |answer: &Json| json_find(&answer["workspaces"], "workspace", id)["name"].clone();
     let name = named(&recap(&a));
@@ -205,7 +205,7 @@ fn an_entry_of_the_home_bead_cannot_inspect_is_reported_and_the_others_still_sho
     a.create("Shown all the same");
     let entry = a.home().join("loop");
     std::os::unix::fs::symlink("loop", &entry).unwrap();
-    let answer = a.bead(["recap"]).unwrap();
+    let answer = a.expect_json(["recap"]);
     assert_eq!(each(&answer, "title"), ["Shown all the same"]);
     let error = &json_find(&answer["workspaces"], "workspace", "loop")["error"];
     assert_eq!(error["code"].as_str(), Some("IO"), "{answer:?}");

@@ -41,7 +41,7 @@ fn foreign_derived_workspace_id_is_refused() {
     let victim = Machine::new(&sandbox, "victim").initialized("p");
     let secret = printed_id(victim.bead(["create", "SECRET acquisition plan", "-p", "1"]));
     victim.bead(["sync"]);
-    let info = victim.bead(["info"]).expect("info prints a record");
+    let info = victim.info();
     let pid = json_member(&info, "workspace")
         .as_str()
         .expect("an id")
@@ -79,10 +79,7 @@ fn foreign_derived_workspace_id_is_refused() {
     );
     let origin = sandbox.origin().canonicalize().unwrap();
     assert_eq!(
-        json_member(
-            &victim.bead(["info"]).expect("info prints a record"),
-            "remote"
-        ),
+        json_member(&victim.info(), "remote"),
         &Json::from(path_text(&origin)),
         "the victim's own store was redirected to the config's remote"
     );
@@ -115,9 +112,9 @@ fn foreign_derived_workspace_id_is_refused() {
     let b = Machine::new(&sandbox, "b");
     let joined = b.cmd(["sync", "--json"]).cwd(&elsewhere).run();
     joined.assert_ok();
-    let listed = b.cmd(["list"]).cwd(&elsewhere).json().expect("a list");
+    let listed = b.cmd(["list"]).cwd(&elsewhere).expect_json();
     assert_eq!(json_member(&listed, "total"), &json!(1));
-    let info = b.cmd(["info"]).cwd(&elsewhere).json().expect("a record");
+    let info = b.cmd(["info"]).cwd(&elsewhere).expect_json();
     assert_eq!(
         json_member(&info, "workspace_source"),
         &json!("tracked .beadroll.json")

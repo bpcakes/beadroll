@@ -24,7 +24,7 @@ pub(crate) fn each<'a>(answer: &'a Json, member: &str) -> Vec<&'a str> {
 }
 
 pub(crate) fn recap(machine: &Machine) -> Json {
-    machine.bead(["recap", "--advance"]).unwrap()
+    machine.expect_json(["recap", "--advance"])
 }
 
 fn cursor_path(machine: &Machine) -> std::path::PathBuf {
@@ -53,9 +53,9 @@ fn place_newer_event(machine: &Machine, op: &str, issue: Option<&str>, data: Jso
 #[test]
 fn recap_names_the_dependency_key_that_replay_removed() {
     let (sandbox, a) = crate::rust_only_tracker("a");
-    let live = a.bead(["create", "Live dependency"]).unwrap();
+    let live = a.expect_json(["create", "Live dependency"]);
     let live_key = live["id"].as_str().unwrap();
-    let unrelated = a.bead(["create", "Unrelated issue"]).unwrap();
+    let unrelated = a.expect_json(["create", "Unrelated issue"]);
     let dangling_key = unrelated["uid"].as_str().unwrap();
     let source = blocking_record("ex-source", &[live_key, dangling_key]);
     a.bead([
@@ -77,7 +77,7 @@ fn recap_names_the_dependency_key_that_replay_removed() {
     let after = a.show("ex-source");
     assert!(after.get("unresolved_dependencies").is_none());
     assert_eq!(after["dependencies"][0]["id"].as_str(), Some(live_key));
-    let answer = a.bead(["recap", "--all"]).unwrap();
+    let answer = a.expect_json(["recap", "--all"]);
     let rows = events(&answer);
     let removal = rows
         .iter()
@@ -124,7 +124,7 @@ fn the_first_recap_shows_the_last_day_and_counts_what_came_before() {
     assert_eq!(each(&later, "title"), ["Tomorrow's"]);
     assert_eq!(later["workspaces"][0]["since"], Json::Null);
     assert!(events(&recap(&a)).is_empty());
-    let every = a.bead(["recap", "--all"]).unwrap();
+    let every = a.expect_json(["recap", "--all"]);
     let titles = [
         "A day and an hour ago",
         "Twenty-three hours ago",
@@ -149,13 +149,13 @@ fn each_event_is_its_log_row_with_title_summary_machine_and_commit() {
     let machine = a.id();
     a.bead(["machines", "--name", &format!("{machine}=laptop")]);
     let commit = git(["rev-parse", "HEAD"], Some(a.checkout()));
-    let preview = a.bead(["recap"]).unwrap();
+    let preview = a.expect_json(["recap"]);
     assert_eq!(preview["advance"], Json::Bool(false));
     assert!(!cursor_path(&a).exists());
     assert!(!a.home().join(".recap.lock").exists());
     let ops = ["create", "set", "comment", "claim", "close"];
     assert_eq!(each(&preview, "op"), ops);
-    let log = a.bead(["log", "--limit", "0"]).unwrap();
+    let log = a.expect_json(["log", "--limit", "0"]);
     let rows = events(&preview);
     assert_eq!(rows.len(), log.as_array().unwrap().len());
     for (row, logged) in rows.iter().zip(log.as_array().unwrap()) {
@@ -235,9 +235,9 @@ fn the_three_layouts_show_the_same_activity() {
         full.contains(&format!("commit={}", commit.trim())),
         "{full}"
     );
-    let plain = a.bead(["recap", "--all"]).unwrap();
+    let plain = a.expect_json(["recap", "--all"]);
     for layout in ["events", "issues", "full"] {
-        let json = a.bead(["recap", "--all", "--format", layout]).unwrap();
+        let json = a.expect_json(["recap", "--all", "--format", layout]);
         assert_eq!(json, plain, "--format {layout}");
     }
     let wrong = a.run(["recap", "--format", "table", "--json"]);
@@ -250,12 +250,11 @@ fn an_issue_row_names_who_wrote_its_last_event_and_when() {
     let created = a
         .cmd(["create", "Reviewed"])
         .env("BEAD_FAILPOINTS", "clock@always=offset(-2h)")
-        .json()
-        .unwrap();
+        .expect_json();
     let key = created["id"].as_str().unwrap();
     a.cmd(["comments", "add", key, "Looks right", "--actor", "Alex"])
         .json();
-    let answer = a.bead(["recap"]).unwrap();
+    let answer = a.expect_json(["recap"]);
     let rows = events(&answer);
     assert_eq!(each(&answer, "op"), ["create", "comment"]);
     let at = |row: &Json| row["at"].as_str().unwrap()[..19].to_owned();
@@ -311,8 +310,8 @@ fn an_event_from_a_machine_whose_clock_is_behind_shows_when_it_arrives() {
     assert!(row["at"].as_str().unwrap() < previous.as_str());
     assert_eq!(row["thread"].as_str(), Some("b-thread-0001"));
     assert!(events(&recap(&a)).is_empty());
-    let all = a.bead(["recap", "--all"]).unwrap();
-    let log = a.bead(["log", "--limit", "0"]).unwrap();
+    let all = a.expect_json(["recap", "--all"]);
+    let log = a.expect_json(["log", "--limit", "0"]);
     let logged: Vec<&Json> = (log.as_array().unwrap().iter())
         .map(|row| &row["event"])
         .collect();
@@ -422,7 +421,7 @@ fn a_reopen_says_why() {
     let key = a.create("x");
     a.bead(["delete", key.as_str(), "-r", "a duplicate"]);
     a.bead(["reopen", key.as_str(), "-r", "not a duplicate"]);
-    let recap = a.bead(["recap", "--all"]).unwrap();
+    let recap = a.expect_json(["recap", "--all"]);
     let summaries: Vec<String> = workspaces(&recap)
         .iter()
         .flat_map(|tracker| tracker["events"].as_array().unwrap().iter())

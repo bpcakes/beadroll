@@ -69,8 +69,5 @@ fn retry_exhaustion_retains_local_edits_and_no_partial_claim() {
         assert!(issue.get("claim").is_none(), "{command}: {issue:?}");
     }
     a.bead(["sync"]);
-    assert_eq!(
-        a.bead(["info"]).unwrap()["waiting_events"].as_i64(),
-        Some(0)
-    );
+    assert_eq!(a.info()["waiting_events"].as_i64(), Some(0));
 }

@@ -113,7 +113,7 @@ fn schema_resolve_marks_take_and_value_exclusive_and_cli_rejects_both() {
     let (_sandbox, a) = crate::tracker("a");
     let key = a.create("Any issue");
 
-    let schema = a.bead(["schema", "resolve"]).unwrap();
+    let schema = a.expect_json(["schema", "resolve"]);
     let options = schema["commands"][0]["args"].as_array().unwrap();
     for flag in ["--take", "--value"] {
         let entry = options
@@ -140,11 +140,11 @@ fn schema_takeover_marks_reason_required_while_missing_reason_returns_validation
     let (_sandbox, a) = crate::tracker("a");
     let key = a.create("Takeover target");
 
-    let schema = a.bead(["schema", "takeover"]).unwrap();
+    let schema = a.expect_json(["schema", "takeover"]);
     let reason = json_find(&schema["commands"][0]["args"], "name", "reason");
     assert_eq!(reason["required"], Json::Bool(true), "{reason:?}");
 
-    let close_schema = a.bead(["schema", "close"]).unwrap();
+    let close_schema = a.expect_json(["schema", "close"]);
     let close_reason = json_find(&close_schema["commands"][0]["args"], "name", "reason");
     assert_eq!(
         close_reason["required"],
@@ -167,7 +167,7 @@ fn fields_projects_list_and_show_json_outputs() {
     let keys: Vec<&str> = row.keys().map(String::as_str).collect();
     assert_eq!(keys, ["id", "title"]);
 
-    let shown = a.bead(["show", &key, "--fields", "title,status"]).unwrap();
+    let shown = a.expect_json(["show", &key, "--fields", "title,status"]);
     let item = shown[0].as_object().unwrap();
     let shown_keys: Vec<&str> = item.keys().map(String::as_str).collect();
     assert_eq!(shown_keys, ["title", "status"]);
@@ -197,7 +197,7 @@ fn referenced_bead_commands(text: &str) -> Vec<&str> {
 fn schema_error_recovery_and_prime_only_reference_registered_commands() {
     let (_sandbox, a) = crate::tracker("schema-cmds");
 
-    let schema = a.bead(["schema"]).unwrap();
+    let schema = a.expect_json(["schema"]);
     let registered: BTreeSet<&str> = schema["commands"]
         .as_array()
         .unwrap()
@@ -315,7 +315,7 @@ fn recursive_close_emits_structured_claimed_by_other_details() {
 #[test]
 fn schema_claim_declares_context_projection_variant() {
     let (_sandbox, a) = crate::tracker("schema-claim");
-    let claim_schema = a.bead(["schema", "claim"]).unwrap();
+    let claim_schema = a.expect_json(["schema", "claim"]);
     let target = &claim_schema["commands"][0]["project_target"];
     assert_eq!(target["kind"].as_str(), Some("root"), "{target:?}");
     assert_detail_fields(target);
@@ -330,7 +330,7 @@ fn schema_claim_declares_context_projection_variant() {
         "{ctx_fields:?}"
     );
 
-    let show_schema = a.bead(["schema", "show"]).unwrap();
+    let show_schema = a.expect_json(["schema", "show"]);
     assert!(
         show_schema["commands"][0]["project_target"]
             .get("variants")

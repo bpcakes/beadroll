@@ -22,7 +22,7 @@ fn forked(event: &mut Json) {
 fn create_on_a_broken_own_chain_is_a_structured_error_and_writes_nothing() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a").initialized("cb");
-    let created = a.bead(["create", "before the break"]).expect("a result");
+    let created = a.expect_json(["create", "before the break"]);
     let key = created["id"].as_str().expect("an id");
     let segment = first_own_segment(&a);
     let text = std::fs::read_to_string(&segment).unwrap();

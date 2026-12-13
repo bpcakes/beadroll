@@ -50,9 +50,7 @@ fn local_child_key_does_not_capture_an_imported_dependency() {
         "create --parent minted ex-p.2, the key an imported dependency waits for"
     );
     assert_eq!(titles(&a, "ex-r"), Vec::<String>::new());
-    let imported = a
-        .bead(["import", utf8(&second)])
-        .expect("the import's result");
+    let imported = a.expect_json(["import", utf8(&second)]);
     let count = imported.get("imported");
     let count = count.unwrap_or_else(|| panic!("no imported count in {imported:?}"));
     assert_eq!(

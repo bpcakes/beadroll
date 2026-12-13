@@ -11,15 +11,13 @@ fn disputed_status(sandbox: &Sandbox, title: &str, reason: &str) -> (Machine, St
     let a = rust_machine(sandbox, "a");
     let b = Machine::new(sandbox, "b");
     let key = a.create(title);
-    a.bead(["claim", &key]).unwrap();
-    b.bead(["sync"]).unwrap();
+    a.expect_json(["claim", &key]);
+    b.expect_json(["sync"]);
 
-    b.bead(["update", &key, "--status", "blocked", "--force"])
-        .unwrap();
-    a.bead(["update", &key, "--status", "deferred", "--offline"])
-        .unwrap();
+    b.expect_json(["update", &key, "--status", "blocked", "--force"]);
+    a.expect_json(["update", &key, "--status", "deferred", "--offline"]);
     fetch_without_publishing(&a);
-    b.bead(["takeover", &key, "-r", reason]).unwrap();
+    b.expect_json(["takeover", &key, "-r", reason]);
     (a, key)
 }
 
@@ -121,17 +119,15 @@ fn resolve_take_preserves_reopen_reason() {
     b.bead(["update", &key, "--status", "deferred", "--offline"]);
     crate::fixtures::exchange(&a, &b);
 
-    let conflicts = a.bead(["conflicts"]).unwrap();
+    let conflicts = a.expect_json(["conflicts"]);
     let reopen_entry = json_find(&conflicts["conflicts"], "id", &key);
     let reopen_alt = json_find(&reopen_entry["fields"]["status"], "value", "open");
-    let taken = a
-        .bead([
-            "resolve",
-            &key,
-            "--take",
-            reopen_alt["event"].as_str().unwrap(),
-        ])
-        .unwrap();
+    let taken = a.expect_json([
+        "resolve",
+        &key,
+        "--take",
+        reopen_alt["event"].as_str().unwrap(),
+    ]);
     assert_eq!(
         taken["reopen_reason"]["reason"].as_str(),
         Some("failed staging"),
@@ -184,7 +180,7 @@ fn custom_status_can_be_adopted_but_not_authored() {
         let explicit = a.run(["resolve", &key, "--value", status, "--json"]);
         explicit.assert_error_code("VALIDATION");
     }
-    let taken = a.bead(["resolve", &key, "--take", custom_event]).unwrap();
+    let taken = a.expect_json(["resolve", &key, "--take", custom_event]);
     assert_eq!(taken["status"].as_str(), Some("reviewing"), "{taken:?}");
 }
 
@@ -199,9 +195,7 @@ fn resolve_take_normalizes_legacy_boolean_priority() {
         json!({"priority": true}),
         ["-p", "3"],
     );
-    let resolved = a
-        .bead(["resolve", &key, "--field", "priority", "--take", bool_event])
-        .unwrap();
+    let resolved = a.expect_json(["resolve", &key, "--field", "priority", "--take", bool_event]);
     assert_eq!(
         resolved["priority"].as_i64(),
         Some(1),
@@ -262,16 +256,14 @@ fn resolve_same_owner_winning_close_is_not_marked_superseded() {
 
     publish_losing_close(&a, &b, &key, "shared-owner");
 
-    let resolved = a
-        .bead([
-            "resolve",
-            &key,
-            "--value",
-            "closed",
-            "--actor",
-            "shared-owner",
-        ])
-        .unwrap();
+    let resolved = a.expect_json([
+        "resolve",
+        &key,
+        "--value",
+        "closed",
+        "--actor",
+        "shared-owner",
+    ]);
     assert_eq!(resolved["status"].as_str(), Some("closed"), "{resolved:?}");
     assert!(
         resolved.get("superseded").is_none(),
@@ -313,10 +305,9 @@ fn assert_retry_conflict(title: &str, options: &[&str]) {
     let (sandbox, a) = crate::rust_only_tracker("a");
     let b = Machine::new(&sandbox, "b");
     let key = a.create(title);
-    b.bead(["sync"]).unwrap();
+    b.expect_json(["sync"]);
 
-    b.bead(["update", &key, "--status", "blocked", "--offline"])
-        .unwrap();
+    b.expect_json(["update", &key, "--status", "blocked", "--offline"]);
 
     let mut args = vec!["update", key.as_str()];
     args.extend_from_slice(options);
@@ -326,7 +317,7 @@ fn assert_retry_conflict(title: &str, options: &[&str]) {
         .run();
     crashed.assert_exit(99);
 
-    b.bead(["sync"]).unwrap();
+    b.expect_json(["sync"]);
 
     let retried = a.run(&args);
     retried.assert_ok();

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use beadroll_test_support::{Invocation, Machine, git, path_text};
 
-use super::{json, new_store, refs, sync_rewritten_link};
+use super::{new_store, refs, sync_rewritten_link};
 use crate::commands::fixtures::add_coord;
 
 #[test]
@@ -163,8 +163,8 @@ fn a_remote_pushed_to_by_origins_url_is_not_forgotten_as_origin() {
     let tracker = sandbox.bare("tracker.git");
     a.git(&["remote", "add", "tracker", path_text(&tracker)]);
     a.git(&["remote", "set-url", "--push", "tracker", origin]);
-    json(&a, &["sync", "--remote", "tracker"]);
-    json(&a, &["create", "after"]);
+    a.expect_json(["sync", "--remote", "tracker"]);
+    a.expect_json(["create", "after"]);
     assert_eq!(
         refs(&pushed),
         "",
@@ -179,7 +179,7 @@ fn a_remote_rewritten_away_from_origin_is_not_forgotten_as_origin() {
     let before = sandbox.journal_tip();
     let coord = sandbox.bare("coord.git");
     sync_rewritten_link(&sandbox, &a, sandbox.origin(), &coord);
-    json(&a, &["create", "after"]);
+    a.expect_json(["create", "after"]);
     assert_eq!(
         sandbox.journal_tip(),
         before,
@@ -207,7 +207,7 @@ fn the_unpublished_count_is_of_the_remote_chosen_now() {
     a.bead(["create", "only on coord"]);
     assert_eq!(unpublished(None), 0);
     assert!(unpublished(Some("origin")) >= 1, "origin lacks the create");
-    let synced = a.bead(["sync", "--remote", "origin"]).unwrap();
+    let synced = a.expect_json(["sync", "--remote", "origin"]);
     assert_eq!(synced["pushed"].as_i64(), Some(1), "{synced:?}");
     assert_eq!(unpublished(None), 0);
 }

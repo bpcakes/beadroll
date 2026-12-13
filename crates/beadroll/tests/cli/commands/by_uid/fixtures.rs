@@ -50,7 +50,7 @@ pub(super) fn two_machines(sandbox: &Sandbox) -> (Machine, Machine, String, Stri
     let a = crate::rust_only(sandbox, "a");
     let b = crate::rust_only(sandbox, "b");
     a.bead(["init", "--prefix", "ex"]);
-    let parent = a.bead(["create", "Parent", "-t", "epic"]).unwrap();
+    let parent = a.expect_json(["create", "Parent", "-t", "epic"]);
     let parent_key = json_id(&parent);
     let parent_uid = uid_of(&parent);
     (a, b.synced(), parent_key, parent_uid)
@@ -58,9 +58,7 @@ pub(super) fn two_machines(sandbox: &Sandbox) -> (Machine, Machine, String, Stri
 
 pub(super) fn child_by_uid(machine: &Machine, title: &str, parent: &str, options: &[&str]) -> Json {
     let args = ["create", title, "--by-uid", "--parent", parent];
-    machine
-        .bead(args.iter().chain(options))
-        .expect("a new child")
+    machine.expect_json(args.iter().chain(options))
 }
 
 pub(super) struct CollidingChildren {
@@ -80,7 +78,7 @@ impl CollidingChildren {
     }
 
     pub(super) fn assert_untouched(&self, uid: &str, key: &str, title: &str) {
-        let shown = self.b.bead(["show", "--by-uid", uid]).unwrap();
+        let shown = self.b.expect_json(["show", "--by-uid", uid]);
         let issue = &shown[0];
         assert_eq!(issue["id"].as_str(), Some(key));
         assert_eq!(issue["title"].as_str(), Some(title));

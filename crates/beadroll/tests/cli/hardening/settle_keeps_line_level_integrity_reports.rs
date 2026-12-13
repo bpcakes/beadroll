@@ -3,7 +3,7 @@ use beadroll_test_support::{Json, Machine};
 use crate::fixtures::first_own_segment;
 
 fn problems(machine: &Machine) -> Vec<Json> {
-    let info = machine.bead(["info"]).expect("bead info prints a record");
+    let info = machine.info();
     let integrity = info.get("integrity").expect("info's integrity");
     let rows = integrity.as_array().expect("a list");
     rows.iter()

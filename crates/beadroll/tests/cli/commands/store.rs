@@ -84,7 +84,7 @@ fn non_event_json_makes_the_whole_attempt_inert() {
     let shown = reader.show(&key);
     assert!(shown.get("claim").is_none(), "{shown:?}");
     assert_eq!(shown["title"].as_str(), Some("attempt"));
-    assert!(reader.bead(["info"]).unwrap()["integrity"].truthy());
+    assert!(reader.info()["integrity"].truthy());
 }
 
 /// Copies a confirmed attempt with one extra newline and returns the pending path and bytes.

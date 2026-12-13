@@ -20,8 +20,8 @@ fn init_import_takes_the_prefix_its_records_share() {
     ];
     let (_kept, a, run) = start("a", &shared, &[]);
     run.assert_ok();
-    assert_eq!(a.bead(["info"]).unwrap()["prefix"], json!("bd"));
-    let made = a.bead(["create", "after"]).unwrap();
+    assert_eq!(a.info()["prefix"], json!("bd"));
+    let made = a.expect_json(["create", "after"]);
     assert!(made["id"].as_str().unwrap().starts_with("bd-"), "{made:?}");
     let mixed = [
         record("bd-1", "one", json!({})),
@@ -32,7 +32,7 @@ fn init_import_takes_the_prefix_its_records_share() {
     assert!(refused.stderr.contains("--prefix"), "{}", refused.stderr);
     let (_kept, c, run) = start("c", &shared, &["--prefix", "own"]);
     run.assert_ok();
-    assert_eq!(c.bead(["info"]).unwrap()["prefix"], json!("own"));
+    assert_eq!(c.info()["prefix"], json!("own"));
     let shapes = [
         (
             "d",
@@ -57,11 +57,7 @@ fn init_import_takes_the_prefix_its_records_share() {
         let records: Vec<Json> = ids.iter().map(|id| record(id, id, json!({}))).collect();
         let (_kept, machine, run) = start(name, &records, &[]);
         assert_eq!(run.returncode(), 0, "{name}: {}", run.stderr);
-        assert_eq!(
-            machine.bead(["info"]).unwrap()["prefix"],
-            json!(prefix),
-            "{name}"
-        );
+        assert_eq!(machine.info()["prefix"], json!(prefix), "{name}");
     }
 }
 
@@ -145,11 +141,7 @@ fn init_import_takes_the_prefix_beads_keyed_the_records_under() {
         match expected {
             Ok(prefix) => {
                 assert_eq!(run.returncode(), 0, "{dir}: {}", run.stderr);
-                assert_eq!(
-                    machine.bead(["info"]).unwrap()["prefix"],
-                    json!(prefix),
-                    "{dir}"
-                );
+                assert_eq!(machine.info()["prefix"], json!(prefix), "{dir}");
             }
             Err((failure, says)) => {
                 assert_eq!(code(&run), failure, "{dir}: {}", run.stderr);
@@ -219,9 +211,7 @@ fn an_init_dry_run_reads_the_prefix_as_the_init_would() {
         ],
     );
     let machine = beadroll_test_support::Machine::new(&sandbox, "plan");
-    let planned = machine
-        .bead(["init", "--import", mixed.to_str().unwrap(), "--dry-run"])
-        .unwrap();
+    let planned = machine.expect_json(["init", "--import", mixed.to_str().unwrap(), "--dry-run"]);
     assert_eq!(planned["importable"], json!(false), "{planned:?}");
     assert!(
         planned["problems"][0]
@@ -238,6 +228,6 @@ fn an_init_dry_run_reads_the_prefix_as_the_init_would() {
         "--prefix",
         "pp",
     ];
-    let planned = machine.bead(given).unwrap();
+    let planned = machine.expect_json(given);
     assert_eq!(planned["importable"], json!(true), "{planned:?}");
 }

@@ -12,9 +12,9 @@ fn rejected(machine: &Machine, args: &[&str], syntax: &str) -> String {
 #[test]
 fn comments_require_add_for_text_and_writing_options() {
     let (_sandbox, machine) = crate::rust_only_tracker("comments");
-    let issue = machine.bead(["create", "Notes"]).unwrap();
+    let issue = machine.expect_json(["create", "Notes"]);
     let key = issue["id"].as_str().unwrap();
-    let before = machine.bead(["log", "--limit", "0"]).unwrap();
+    let before = machine.expect_json(["log", "--limit", "0"]);
 
     for form in [vec!["comments", key], vec!["comments", "list", key]] {
         for extra in [
@@ -38,11 +38,10 @@ fn comments_require_add_for_text_and_writing_options() {
     ] {
         rejected(&machine, &args, "bead comments add ISSUE TEXT");
     }
-    assert_eq!(machine.bead(["log", "--limit", "0"]).unwrap(), before);
+    assert_eq!(machine.expect_json(["log", "--limit", "0"]), before);
     assert!(
         machine
-            .bead(["comments", key])
-            .unwrap()
+            .expect_json(["comments", key])
             .as_array()
             .unwrap()
             .is_empty()
@@ -54,7 +53,7 @@ fn dependency_reads_reject_surplus_issues_and_writing_options() {
     let (_sandbox, machine) = crate::rust_only_tracker("dependencies");
     let (a, b) = (machine.create("A"), machine.create("B"));
     let (a, b) = (a.as_str(), b.as_str());
-    let before = machine.bead(["log", "--limit", "0"]).unwrap();
+    let before = machine.expect_json(["log", "--limit", "0"]);
 
     for form in [vec!["dep", a], vec!["dep", "list", a]] {
         for extra in [vec![b], vec![""], vec!["--type", "blocks"]] {
@@ -68,9 +67,9 @@ fn dependency_reads_reject_surplus_issues_and_writing_options() {
         let args: Vec<_> = form.into_iter().chain(["--type", "blocks"]).collect();
         rejected(&machine, &args, "bead dep add ISSUE DEPENDS_ON");
     }
-    assert_eq!(machine.bead(["log", "--limit", "0"]).unwrap(), before);
+    assert_eq!(machine.expect_json(["log", "--limit", "0"]), before);
     assert!(
-        machine.bead(["dep", a]).unwrap()["dependencies"]
+        machine.expect_json(["dep", a])["dependencies"]
             .as_array()
             .unwrap()
             .is_empty()
@@ -80,7 +79,7 @@ fn dependency_reads_reject_surplus_issues_and_writing_options() {
 #[test]
 fn comment_reads_and_explicit_add_keep_their_meaning() {
     let (_sandbox, machine) = crate::tracker("comments");
-    let issue = machine.bead(["create", "Notes"]).unwrap();
+    let issue = machine.expect_json(["create", "Notes"]);
     let key = issue["id"].as_str().unwrap();
     for args in [vec!["comments", key], vec!["comments", "list", key]] {
         let run = machine.run(args);
@@ -98,7 +97,7 @@ fn comment_reads_and_explicit_add_keep_their_meaning() {
         "writer",
     ]);
     for args in [vec!["comments", key], vec!["comments", "list", key]] {
-        let comments = machine.bead(args).unwrap();
+        let comments = machine.expect_json(args);
         let comments = comments.as_array().unwrap();
         assert_eq!(comments.len(), 2);
         assert_eq!(comments[0]["text"].as_str(), Some("a note"));
@@ -114,24 +113,24 @@ fn dependency_reads_and_explicit_changes_keep_their_meaning() {
     let (a, b) = (a.as_str(), b.as_str());
     machine.bead(["dep", "add", a, b, "--type", "blocks"]);
     for args in [vec!["dep", a], vec!["dep", "list", a]] {
-        let listed = machine.bead(args).unwrap();
+        let listed = machine.expect_json(args);
         let deps = listed["dependencies"].as_array().unwrap();
         assert_eq!(deps.len(), 1);
         assert_eq!(deps[0]["id"].as_str(), Some(b));
         assert_eq!(deps[0]["dependency_type"].as_str(), Some("blocks"));
     }
-    let tree = machine.bead(["dep", "tree", a]).unwrap();
+    let tree = machine.expect_json(["dep", "tree", a]);
     let tree = tree["tree"].as_array().unwrap();
     assert_eq!(tree.len(), 2);
     assert!(tree[0].as_str().unwrap().contains(a));
     assert!(tree[1].as_str().unwrap().contains(b));
     assert_eq!(
-        machine.bead(["dep", "cycles"]).unwrap()["count"].as_i64(),
+        machine.expect_json(["dep", "cycles"])["count"].as_i64(),
         Some(0)
     );
     machine.bead(["dep", "remove", a, b, "--type", "blocks"]);
     assert!(
-        machine.bead(["dep", a]).unwrap()["dependencies"]
+        machine.expect_json(["dep", a])["dependencies"]
             .as_array()
             .unwrap()
             .is_empty()
@@ -160,9 +159,7 @@ fn a_comment_given_two_ways_is_refused() {
         let refused = machine.run(args.iter().copied().chain(["--json"]));
         assert_eq!(code(&refused), "USAGE", "{args:?}: {}", refused.stderr);
     }
-    let shown = machine
-        .bead(["comments", key.as_str()])
-        .expect("the comments");
+    let shown = machine.expect_json(["comments", key.as_str()]);
     assert_eq!(
         shown,
         beadroll_test_support::Json::Array(Vec::new()),
@@ -191,7 +188,7 @@ fn empty_titles_tombstone_creates_and_empty_labels_change_nothing() {
             created.stderr
         );
     }
-    let shown = machine.bead(["show", key.as_str()]).unwrap();
+    let shown = machine.expect_json(["show", key.as_str()]);
     assert_eq!(shown[0]["title"].as_str(), Some("kept"), "{shown:?}");
     let tombstone = machine.run(["create", "gone", "-s", "tombstone", "--json"]);
     tombstone.assert_error_code("VALIDATION");
@@ -214,7 +211,7 @@ fn empty_titles_tombstone_creates_and_empty_labels_change_nothing() {
 #[test]
 fn removing_a_label_the_issue_does_not_have_writes_nothing() {
     let (_sandbox, machine) = crate::tracker("a");
-    let key = machine.bead(["create", "x", "-l", "kept"]).unwrap()["id"]
+    let key = machine.expect_json(["create", "x", "-l", "kept"])["id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -227,7 +224,7 @@ fn removing_a_label_the_issue_does_not_have_writes_nothing() {
         "a removal of nothing was written"
     );
     machine.bead(["update", key.as_str(), "--remove-label", "kept"]);
-    let shown = machine.bead(["show", key.as_str()]).unwrap();
+    let shown = machine.expect_json(["show", key.as_str()]);
     assert!(
         shown[0].get("labels").is_none_or(|l| l == &json!([])),
         "{shown:?}"
@@ -359,7 +356,7 @@ fn an_option_given_as_nothing_is_refused() {
 #[test]
 fn an_unknown_status_to_set_is_refused_with_those_the_command_takes() {
     let (_sandbox, machine) = crate::tracker("a");
-    let created = machine.bead(["create", "x"]).unwrap();
+    let created = machine.expect_json(["create", "x"]);
     let key = created["id"].as_str().unwrap();
     let before = event_count(&machine);
     let settable = "--status takes open, blocked, deferred or closed";

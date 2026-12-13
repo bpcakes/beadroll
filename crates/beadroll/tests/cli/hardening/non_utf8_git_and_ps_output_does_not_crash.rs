@@ -121,7 +121,7 @@ fn every_command_with_an_origin_url_that_is_not_utf8() {
         assert_did_not_crash(&proc, &format!("bead {}", args[0]));
         assert_eq!(proc.returncode(), 0, "bead {}: {}", args[0], proc.stderr);
     }
-    let info = m.bead(["info"]).unwrap();
+    let info = m.info();
     assert_eq!(
         (info["workspace_source"].as_str(), info["name"].as_str()),
         (Some("origin url"), Some("caf\u{fffd}")),
@@ -132,7 +132,7 @@ fn every_command_with_an_origin_url_that_is_not_utf8() {
 #[test]
 fn show_closed_issue_when_origin_head_names_a_latin1_branch() {
     let (_sandbox, m) = crate::tracker("latin1-head");
-    let created = m.bead(["create", "x"]).unwrap();
+    let created = m.expect_json(["create", "x"]);
     let key = created["id"].as_str().expect("the new issue's id");
     m.bead(["close", key]);
     let head: &[&[u8]] = &[

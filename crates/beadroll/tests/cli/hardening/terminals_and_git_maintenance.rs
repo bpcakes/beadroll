@@ -17,9 +17,7 @@ mod sync_under_a_controlling_terminal_cannot_prompt;
 type Claims = Vec<(String, String, String)>;
 
 fn claims_of(machine: &Machine) -> Claims {
-    let listed = machine
-        .bead(["claims"])
-        .expect("bead claims prints a record");
+    let listed = machine.expect_json(["claims"]);
     let rows = listed["claims"].as_array().expect("a list of claims");
     let text = |value: &beadroll_test_support::Json| value.as_str().expect("a string").to_owned();
     let mut claims: Claims = rows
@@ -47,7 +45,7 @@ fn converge_and_compare(machines: &[&Machine], remote: &Path) -> BTreeMap<String
         assert_eq!(seen, &claims[first], "claims on {name} differ from {first}");
     }
     for machine in machines {
-        let info = machine.bead(["info"]).expect("info");
+        let info = machine.info();
         assert_eq!(info["integrity"], json!([]), "{}", machine.name());
         assert_eq!(
             info["waiting_events"].as_i64(),

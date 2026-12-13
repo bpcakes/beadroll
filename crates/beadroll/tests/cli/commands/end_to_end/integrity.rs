@@ -26,7 +26,7 @@ fn every_event_carries_machine_agent_and_thread() {
         .thread("0f0f0f0f-claude-session")
         .json();
     settle(&[&a, &b]);
-    let rows = a.bead(["log", &x]).unwrap();
+    let rows = a.expect_json(["log", &x]);
     let actors: Vec<(Json, Json)> = column(&rows, "agent")
         .into_iter()
         .zip(column(&rows, "thread"))
@@ -41,7 +41,7 @@ fn every_event_carries_machine_agent_and_thread() {
     let machines: BTreeSet<&str> = machines.iter().map(|m| m.as_str().unwrap()).collect();
     assert_eq!(machines.len(), 2, "{machines:?}");
     assert_eq!(a.show(&x)["origin"]["agent"].as_str(), Some("codex"));
-    assert_eq!(length(&a.bead(["machines"]).unwrap()), 2);
+    assert_eq!(length(&a.expect_json(["machines"])), 2);
     let event = rows[0]["event"].as_str().unwrap();
     assert_eq!(uuid_version(event), Some(7), "{event}");
 }
@@ -56,7 +56,7 @@ fn a_damaged_line_is_reported_not_fatal() {
     rows.insert(1, "this is not json");
     std::fs::write(&segment, rows.join("\n") + "\n").unwrap();
     assert_eq!(a.show(&key)["title"].as_str(), Some("survivor"));
-    assert_eq!(length(&a.bead(["info"]).unwrap()["integrity"]), 1);
+    assert_eq!(length(&a.info()["integrity"]), 1);
     a.bead(["create", "still writable"]);
     assert_eq!(a.list(&[])["total"].as_i64(), Some(2));
 }
@@ -75,7 +75,7 @@ fn one_corrupt_event_does_not_stop_the_tracker() {
     forged.insert("replica".into(), Json::from("ffffffff"));
     forged.insert("data".into(), Json::from(data));
     plant_ascii_journal(&a, "ffffffff", &[Json::from(forged)]);
-    let info = a.bead(["info"]).unwrap();
+    let info = a.info();
     assert_eq!(length(&info["integrity"]), 1, "{info:?}");
     assert_eq!(info["waiting_events"].as_i64(), Some(0));
     assert_eq!(a.show(&y)["title"].as_str(), Some("Issue Y"));

@@ -62,7 +62,7 @@ fn export_survives_a_lone_surrogate_in_a_journal() {
     );
     let exported: Vec<&str> = titles.iter().filter_map(|(_, t)| t.as_str()).collect();
     assert_eq!(exported, ["ordinary work"], "{titles:?}");
-    let info = m.bead(["info"]).expect("bead info prints a record");
+    let info = m.info();
     let integrity = info.get("integrity").expect("info's integrity");
     let rows: Vec<(String, String)> = integrity
         .as_array()

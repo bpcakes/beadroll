@@ -34,7 +34,7 @@ fn crash_after_confirmation_before_cleanup_is_idempotent() {
         pending_files(&ws).unwrap(),
         Vec::<std::path::PathBuf>::new()
     );
-    let log = a.bead(["log", &key, "--limit", "0"]).unwrap();
+    let log = a.expect_json(["log", &key, "--limit", "0"]);
     let releases = log
         .as_array()
         .unwrap()

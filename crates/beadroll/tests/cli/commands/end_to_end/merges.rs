@@ -150,7 +150,7 @@ fn same_child_number_on_two_machines_is_renumbered_identically() {
 fn an_online_child_answers_the_key_its_publish_settled() {
     let (_sandbox, TwoMachines { a, b, x, .. }) = two_machines();
     let first = first_child(&a, "on a", &x);
-    let made = b.bead(["create", "on b", "--parent", &x]).unwrap();
+    let made = b.expect_json(["create", "on b", "--parent", &x]);
     let key = json_id(&made);
     assert_ne!(
         key, first,

@@ -62,7 +62,7 @@ pub(super) fn settled(wave: usize, machine: &Machine, ready: &BTreeSet<String>) 
     let name = machine.name();
     let offered = machine.ready();
     assert_eq!(&offered, ready, "wave {wave}: {name} ready mismatch");
-    let info = machine.bead(["info"]).expect("an info report");
+    let info = machine.info();
     let quiet = !info["integrity"].truthy() && !info["waiting_events"].truthy();
     assert!(quiet, "wave {wave}: {name} {info:?}");
     let marker = json_file(&machine.store().join("unconfirmed.json"));

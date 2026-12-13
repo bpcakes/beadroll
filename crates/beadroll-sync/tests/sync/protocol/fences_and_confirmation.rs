@@ -58,10 +58,7 @@ fn fence_wins_against_a_real_push_still_running_after_timeout() {
     assert!(s.b.show(&s.key).get("claim").is_none());
     assert_eq!(s.a.export(), s.b.export());
     assert_eq!(comments(&s.a.show(&s.key)), ["independent local work"]);
-    assert_eq!(
-        s.a.bead(["info"]).unwrap()["integrity"],
-        Json::Array(Vec::new())
-    );
+    assert_eq!(s.a.info()["integrity"], Json::Array(Vec::new()));
 }
 
 #[test]

@@ -62,9 +62,9 @@ fn tracked_workspace_id_and_a_separate_coordination_remote() {
     std::fs::copy(a.checkout().join(config), elsewhere.join(config)).unwrap();
     let b = Machine::new(&sandbox, "b");
     b.cmd(["sync"]).cwd(&elsewhere).json();
-    let listed = b.cmd(["list"]).cwd(&elsewhere).json().unwrap();
+    let listed = b.cmd(["list"]).cwd(&elsewhere).expect_json();
     assert_eq!(listed["total"].as_i64(), Some(1));
-    let info = b.cmd(["info"]).cwd(&elsewhere).json().unwrap();
+    let info = b.cmd(["info"]).cwd(&elsewhere).expect_json();
     assert_eq!(
         info["workspace_source"].as_str(),
         Some("tracked .beadroll.json")

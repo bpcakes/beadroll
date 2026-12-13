@@ -33,7 +33,7 @@ fn import_refuses_a_self_dependency_whole() {
             "{kind}: a failed import wrote records"
         );
     }
-    let cycles = machine.bead(["dep", "cycles"]).expect("a report of cycles");
+    let cycles = machine.expect_json(["dep", "cycles"]);
     assert_eq!(
         cycles.get("count"),
         Some(&Json::from(0)),

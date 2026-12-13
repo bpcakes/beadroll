@@ -9,7 +9,7 @@ fn ready_and_claim_next_support_leverage_sorting_filters_uncontested_context_and
     let epic_busy = a.create_with("Busy epic", &["-t", "epic", "-p", "1"]);
     let busy_1 = a.create_with("Taken task", &["--parent", &epic_busy, "-p", "1"]);
     let busy_2 = a.create_with("Free in busy epic", &["--parent", &epic_busy, "-p", "1"]);
-    a.cmd(["claim", &busy_1]).thread("peer").json().unwrap();
+    a.cmd(["claim", &busy_1]).thread("peer").expect_json();
 
     let epic_free = a.create_with("Free epic", &["-t", "epic", "-p", "2"]);
     let blocker = a.create_with(
@@ -26,25 +26,21 @@ fn ready_and_claim_next_support_leverage_sorting_filters_uncontested_context_and
 
     let skipped = a.create_with("Avoid me", &["-t", "bug", "-p", "1", "-l", "wip,backend"]);
 
-    let lev = a
-        .bead(["ready", "--sort", "leverage", "--exclude-label", "wip"])
-        .unwrap();
+    let lev = a.expect_json(["ready", "--sort", "leverage", "--exclude-label", "wip"]);
     let ids = json_ids(&lev);
     assert_eq!(ids[0], blocker, "P3 blocking P0 ranks first: {ids:?}");
     assert!(!ids.contains(&skipped), "{ids:?}");
     assert_eq!(lev[0]["leverage"]["effective_priority"].as_i64(), Some(0));
     assert_eq!(lev[0]["leverage"]["unblocks_now"].as_i64(), Some(1));
 
-    let uncontested = a
-        .bead([
-            "ready",
-            "--uncontested",
-            "--exclude-label",
-            "wip",
-            "--fields",
-            "id,priority",
-        ])
-        .unwrap();
+    let uncontested = a.expect_json([
+        "ready",
+        "--uncontested",
+        "--exclude-label",
+        "wip",
+        "--fields",
+        "id,priority",
+    ]);
     let unc_ids = json_ids(&uncontested);
     assert!(!unc_ids.contains(&busy_2), "{unc_ids:?}");
     assert!(unc_ids.contains(&blocker), "{unc_ids:?}");
@@ -59,28 +55,26 @@ fn ready_and_claim_next_support_leverage_sorting_filters_uncontested_context_and
     let refused = a.run(["claim", &busy_2, "--sort", "leverage", "--json"]);
     refused.assert_error_code("USAGE");
 
-    let claimed = a
-        .bead([
-            "claim",
-            "--next",
-            "-t",
-            "bug",
-            "-l",
-            "backend",
-            "--exclude-label",
-            "wip",
-            "--sort",
-            "leverage",
-            "--uncontested",
-            "--context",
-        ])
-        .unwrap();
+    let claimed = a.expect_json([
+        "claim",
+        "--next",
+        "-t",
+        "bug",
+        "-l",
+        "backend",
+        "--exclude-label",
+        "wip",
+        "--sort",
+        "leverage",
+        "--uncontested",
+        "--context",
+    ]);
     assert_eq!(claimed["issue"]["id"].as_str(), Some(blocker.as_str()));
     assert!(claimed.get("ancestors").is_some(), "{claimed:?}");
     assert!(claimed.get("dependents").is_some(), "{claimed:?}");
     assert_eq!(claimed["leverage"]["effective_priority"].as_i64(), Some(0));
 
-    let max_prio = a.bead(["ready", "--max-priority", "1"]).unwrap();
+    let max_prio = a.expect_json(["ready", "--max-priority", "1"]);
     for item in max_prio.as_array().unwrap() {
         assert!(item["priority"].as_i64().unwrap() <= 1, "{item:?}");
     }
@@ -95,8 +89,8 @@ fn ready_uncontested_excludes_directly_claimed_epics_and_plain_ready_ignores_rep
         &["--parent", &held_epic, "-p", "1"],
     );
     let free = a.create_with("Free task", &["-p", "2"]);
-    a.cmd(["claim", &held_epic]).thread("peer").json().unwrap();
-    let unc_after_epic = a.bead(["ready", "--uncontested"]).unwrap();
+    a.cmd(["claim", &held_epic]).thread("peer").expect_json();
+    let unc_after_epic = a.expect_json(["ready", "--uncontested"]);
     let ids = json_ids(&unc_after_epic);
     assert!(!ids.contains(&held_epic_child), "{ids:?}");
     assert!(ids.contains(&free), "{ids:?}");
@@ -104,7 +98,7 @@ fn ready_uncontested_excludes_directly_claimed_epics_and_plain_ready_ignores_rep
     let replica_path = a.home().join("replica.json");
     let saved_replica = std::fs::read(&replica_path).unwrap();
     std::fs::write(&replica_path, b"not valid json").unwrap();
-    let plain_ready = a.bead(["ready"]).unwrap();
+    let plain_ready = a.expect_json(["ready"]);
     assert!(!plain_ready.as_array().unwrap().is_empty());
     std::fs::write(&replica_path, saved_replica).unwrap();
 }
@@ -128,13 +122,11 @@ fn tree_renders_hierarchy_progress_blockers_and_depth_limit() {
     assert!(human.stdout.contains(&gate), "{}", human.stdout);
     assert!(!human.stdout.contains(&done), "{}", human.stdout);
 
-    let all = a.bead(["tree", &epic, "-a"]).unwrap();
+    let all = a.expect_json(["tree", &epic, "-a"]);
     let all_nodes = all["nodes"].as_array().unwrap();
     assert_eq!(all_nodes.len(), 4);
 
-    let shallow = a
-        .bead(["tree", &epic, "--depth", "1", "--fields", "id,depth"])
-        .unwrap();
+    let shallow = a.expect_json(["tree", &epic, "--depth", "1", "--fields", "id,depth"]);
     let nodes = shallow["nodes"].as_array().unwrap();
     assert_eq!(nodes.len(), 2, "{nodes:?}");
     assert_eq!(nodes[0]["depth"].as_i64(), Some(0));
@@ -142,10 +134,10 @@ fn tree_renders_hierarchy_progress_blockers_and_depth_limit() {
     assert!(nodes[0].as_object().unwrap().keys().len() == 2);
 
     let epic_uid = a.show(&epic)["uid"].as_str().unwrap().to_owned();
-    let by_uid = a.bead(["tree", &epic_uid, "--by-uid"]).unwrap();
+    let by_uid = a.expect_json(["tree", &epic_uid, "--by-uid"]);
     assert_eq!(by_uid["roots"][0].as_str(), Some(epic.as_str()));
 
-    let roots_only = a.bead(["tree", &epic, "--depth", "0"]).unwrap();
+    let roots_only = a.expect_json(["tree", &epic, "--depth", "0"]);
     let root_nodes = roots_only["nodes"].as_array().unwrap();
     assert_eq!(root_nodes.len(), 1, "{root_nodes:?}");
     assert_eq!(root_nodes[0]["id"].as_str(), Some(epic.as_str()));
@@ -161,7 +153,7 @@ fn tree_handles_multi_parent_diamonds_depth_caps_and_rootless_parent_cycles() {
     let leaf = a.create_with("Shared leaf", &["--parent", &shared]);
     a.bead(["dep", "add", &shared, &right, "--type", "parent-child"]);
 
-    let full = a.bead(["tree", &root]).unwrap();
+    let full = a.expect_json(["tree", &root]);
     let full_nodes = full["nodes"].as_array().unwrap();
     assert_eq!(
         full_nodes
@@ -179,7 +171,7 @@ fn tree_handles_multi_parent_diamonds_depth_caps_and_rootless_parent_cycles() {
         "second occurrence should be marked shared: {full_nodes:?}"
     );
 
-    let capped = a.bead(["tree", &root, "--depth", "2"]).unwrap();
+    let capped = a.expect_json(["tree", &root, "--depth", "2"]);
     let capped_nodes = capped["nodes"].as_array().unwrap();
     assert!(
         capped_nodes
@@ -212,7 +204,7 @@ fn tree_handles_multi_parent_diamonds_depth_caps_and_rootless_parent_cycles() {
     ]);
     crate::fixtures::exchange(&a, &b);
 
-    let with_cycle = a.bead(["tree"]).unwrap();
+    let with_cycle = a.expect_json(["tree"]);
     let cycle_nodes = with_cycle["nodes"].as_array().unwrap();
     assert!(
         cycle_nodes
@@ -235,25 +227,25 @@ fn stats_and_blocked_bottlenecks_report_health_and_subtree_scopes() {
     a.bead(["dep", "add", &mid, &root_blk]);
     a.bead(["dep", "add", &leaf, &mid]);
 
-    let global = a.bead(["stats"]).unwrap();
+    let global = a.expect_json(["stats"]);
     assert_eq!(global["total"].as_i64(), Some(5));
     assert_eq!(global["ready"].as_i64(), Some(2));
     assert_eq!(global["blocked"].as_i64(), Some(3));
     assert_eq!(global["missing_acceptance_criteria"].as_i64(), Some(4));
 
-    let scoped = a.bead(["stats", &epic]).unwrap();
+    let scoped = a.expect_json(["stats", &epic]);
     assert_eq!(scoped["scope"].as_str(), Some(epic.as_str()));
     assert_eq!(scoped["total"].as_i64(), Some(4));
     assert!(!format!("{scoped:?}").contains(&outside));
 
-    let bottlenecks = a.bead(["blocked", "--bottlenecks"]).unwrap();
+    let bottlenecks = a.expect_json(["blocked", "--bottlenecks"]);
     let rows = bottlenecks.as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["id"].as_str(), Some(root_blk.as_str()));
     assert_eq!(rows[0]["effective_priority"].as_i64(), Some(0));
     assert_eq!(rows[0]["blocks_count"].as_i64(), Some(3));
 
-    let scoped_blocked = a.bead(["blocked", &epic]).unwrap();
+    let scoped_blocked = a.expect_json(["blocked", &epic]);
     let blocked_ids = json_ids(&scoped_blocked);
     assert!(blocked_ids.contains(&mid) && blocked_ids.contains(&leaf));
 
@@ -265,11 +257,8 @@ fn stats_and_blocked_bottlenecks_report_health_and_subtree_scopes() {
     a.bead(["dep", "add", &cyc_1, &cyc_2, "--offline"]);
     b.bead(["dep", "add", &cyc_2, &cyc_1, "--offline"]);
     crate::fixtures::exchange(&a, &b);
-    assert_eq!(a.bead(["stats"]).unwrap()["cycles"].as_i64(), Some(1));
-    assert_eq!(
-        a.bead(["stats", &epic]).unwrap()["cycles"].as_i64(),
-        Some(0)
-    );
+    assert_eq!(a.expect_json(["stats"])["cycles"].as_i64(), Some(1));
+    assert_eq!(a.expect_json(["stats", &epic])["cycles"].as_i64(), Some(0));
 }
 
 #[test]
@@ -277,14 +266,14 @@ fn epic_finish_ranks_ready_to_close_epic_ahead_of_unfinished_work() {
     let (_sandbox, a) = crate::tracker("ef");
     let finishable = a.create_with("Finishable epic", &["-t", "epic", "-p", "3"]);
     let done_child = a.create_with("Done child", &["--parent", &finishable, "-p", "2"]);
-    a.bead(["close", &done_child, "-r", "done"]).unwrap();
+    a.expect_json(["close", &done_child, "-r", "done"]);
 
     let busy = a.create_with("Busy epic", &["-t", "epic", "-p", "0"]);
     let busy_1 = a.create_with("Busy 1", &["--parent", &busy, "-p", "0"]);
     let _busy_2 = a.create_with("Busy 2", &["--parent", &busy, "-p", "1"]);
     let empty_epic = a.create_with("Empty placeholder epic", &["-t", "epic", "-p", "0"]);
 
-    let ranked = a.bead(["ready", "--sort", "epic-finish"]).unwrap();
+    let ranked = a.expect_json(["ready", "--sort", "epic-finish"]);
     let ids = json_ids(&ranked);
     assert_eq!(ids[0], finishable, "{ranked:?}");
     assert_eq!(
@@ -303,16 +292,14 @@ fn epic_finish_ranks_ready_to_close_epic_ahead_of_unfinished_work() {
     human.assert_ok();
     assert!(human.stdout.contains("ready to close"), "{}", human.stdout);
 
-    let ctx = a.bead(["context", &finishable]).unwrap();
+    let ctx = a.expect_json(["context", &finishable]);
     assert_eq!(
         ctx["leverage"]["epic_remaining"].as_i64(),
         Some(0),
         "{ctx:?}"
     );
 
-    let claimed = a
-        .bead(["claim", "--next", "--sort", "epic-finish"])
-        .unwrap();
+    let claimed = a.expect_json(["claim", "--next", "--sort", "epic-finish"]);
     assert_eq!(claimed[0]["id"].as_str(), Some(finishable.as_str()));
 }
 
@@ -321,9 +308,9 @@ fn ready_fields_leverage_populates_under_default_and_recent_sorts() {
     let (_sandbox, a) = crate::tracker("lev-fields");
     let blocker = a.create_with("Root blocker", &["-p", "2"]);
     let waiter = a.create_with("Blocked urgent", &["-p", "0"]);
-    a.bead(["dep", "add", &waiter, &blocker]).unwrap();
+    a.expect_json(["dep", "add", &waiter, &blocker]);
 
-    let default_plain = a.bead(["ready"]).unwrap();
+    let default_plain = a.expect_json(["ready"]);
     assert!(
         default_plain[0].get("leverage").is_none(),
         "default ready without --fields leverage stays compact: {default_plain:?}"
@@ -334,7 +321,7 @@ fn ready_fields_leverage_populates_under_default_and_recent_sorts() {
         vec!["ready", "--fields", "leverage"],
         vec!["ready", "--sort", "recent", "--fields", "id,leverage"],
     ] {
-        let rows = a.bead(args).unwrap();
+        let rows = a.expect_json(args);
         let arr = rows.as_array().unwrap();
         assert_eq!(arr.len(), 1, "{rows:?}");
         assert_eq!(
@@ -426,7 +413,7 @@ fn conflicts_and_resolve_list_and_settle_concurrent_field_and_status_disputes() 
     ]);
     crate::fixtures::exchange(&a, &b);
 
-    let listed = a.bead(["conflicts"]).unwrap();
+    let listed = a.expect_json(["conflicts"]);
     assert_eq!(listed["count"].as_i64(), Some(1));
     let fields = listed["conflicts"][0]["fields"].as_object().unwrap();
     assert!(fields.contains_key("title") && fields.contains_key("status"));
@@ -465,14 +452,10 @@ fn conflicts_and_resolve_list_and_settle_concurrent_field_and_status_disputes() 
         .expect("distinct event ids")
         + 1;
     let prefix = &event_id[..unique_len];
-    let resolved_title = a
-        .bead(["resolve", &key, "--field", "title", "--take", prefix])
-        .unwrap();
+    let resolved_title = a.expect_json(["resolve", &key, "--field", "title", "--take", prefix]);
     assert_eq!(resolved_title["title"].as_str(), Some("Title from A"));
 
-    let resolved_status = a
-        .bead(["resolve", &key, "--value", "closed", "-r", "settled"])
-        .unwrap();
+    let resolved_status = a.expect_json(["resolve", &key, "--value", "closed", "-r", "settled"]);
     assert_eq!(resolved_status["status"].as_str(), Some("closed"));
     assert_eq!(resolved_status["close_reason"].as_str(), Some("settled"));
 
@@ -481,7 +464,7 @@ fn conflicts_and_resolve_list_and_settle_concurrent_field_and_status_disputes() 
     ]);
     already_settled.assert_error_code("VALIDATION");
 
-    let after = a.bead(["conflicts"]).unwrap();
+    let after = a.expect_json(["conflicts"]);
     assert_eq!(after["count"].as_i64(), Some(0));
     let _ = Json::Null;
 }
@@ -504,20 +487,18 @@ fn resolve_preserves_tombstone_reason_and_reports_superseded_named_close() {
     b.bead(["update", &deleted, "--status", "deferred", "--offline"]);
     crate::fixtures::exchange(&a, &b);
 
-    let listed = a.bead(["conflicts"]).unwrap();
+    let listed = a.expect_json(["conflicts"]);
     let tomb = json_find(
         &listed["conflicts"][0]["fields"]["status"],
         "value",
         "tombstone",
     );
-    let resolved = a
-        .bead([
-            "resolve",
-            &deleted,
-            "--take",
-            tomb["event"].as_str().unwrap(),
-        ])
-        .unwrap();
+    let resolved = a.expect_json([
+        "resolve",
+        &deleted,
+        "--take",
+        tomb["event"].as_str().unwrap(),
+    ]);
     assert_eq!(resolved["status"].as_str(), Some("tombstone"));
     assert_eq!(
         resolved["close_reason"].as_str(),
@@ -566,7 +547,7 @@ fn resolve_refuses_in_progress_via_take_and_default_selection() {
     b.bead(["sync"]);
     a.bead(["sync"]);
 
-    let conflicts = a.bead(["conflicts"]).unwrap();
+    let conflicts = a.expect_json(["conflicts"]);
     let in_prog = json_find(
         &conflicts["conflicts"][0]["fields"]["status"],
         "value",

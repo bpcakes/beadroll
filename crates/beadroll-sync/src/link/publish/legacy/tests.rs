@@ -288,7 +288,7 @@ fn identical_legacy_attempt_duplicate_in_canonical_claims_allows_publish_while_c
         "LEGACY_COPY.json",
         claim_blob,
     );
-    let created = a.bead(["create", "after-identical-legacy-copy"]).unwrap();
+    let created = a.expect_json(["create", "after-identical-legacy-copy"]);
     assert!(
         created.get("unpublished").is_none(),
         "identical legacy attempt copy must not block publication: {created:?}"

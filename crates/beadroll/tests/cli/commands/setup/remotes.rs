@@ -4,7 +4,7 @@ use beadroll_test_support::{Json, Machine, executable, git, path_text};
 
 use super::{
     alias_both_ways, clone_mirror, commit_tracked_file, copy_branches, edit_tracked, init_store,
-    json, new_store, origin_with_push_rewrite, refs, set_field, subdirectory, titles, tracked_file,
+    new_store, origin_with_push_rewrite, refs, set_field, subdirectory, titles, tracked_file,
     tracked_init, two_remotes,
 };
 
@@ -36,19 +36,19 @@ pub(super) fn save_remote(store: &Path, remote: &str) {
 fn init_tracked_given_origins_url_stores_its_name() {
     let (sandbox, a) = crate::fresh_machine("a");
     let origin = path_text(sandbox.origin());
-    json(&a, &tracked_init(origin));
+    a.expect_json(tracked_init(origin));
     assert_eq!(tracked_file(&a)["remote"].as_str(), Some("origin"));
-    json(&a, &["create", "before the move"]);
+    a.expect_json(["create", "before the move"]);
     let moved = clone_mirror(&sandbox, "moved.git");
     a.set_origin(&moved);
-    json(&a, &["create", "after the move"]);
-    let synced = json(&a, &["sync"]);
+    a.expect_json(["create", "after the move"]);
+    let synced = a.expect_json(["sync"]);
     let resolved = moved.canonicalize().expect("the moved remote");
     assert_eq!(synced["remote"].as_str(), Some(path_text(&resolved)));
     let b = Machine::new(&sandbox, "b");
     b.set_origin(&moved);
     a.git(&["push", "-q", "origin", "HEAD:main"]);
-    json(&b, &["sync"]);
+    b.expect_json(["sync"]);
     assert_eq!(titles(&b), ["after the move", "before the move"]);
 }
 
@@ -80,9 +80,9 @@ fn holds_the_tracker(path: &Path) -> bool {
 #[test]
 fn a_tracked_origin_publishes_the_tracker_where_a_move_left_it_behind() {
     let (sandbox, a) = crate::fresh_machine("a");
-    json(&a, &tracked_init("origin"));
+    a.expect_json(tracked_init("origin"));
     let id = tracked_file(&a)["workspace"].clone();
-    json(&a, &["create", "before the move"]);
+    a.expect_json(["create", "before the move"]);
     commit_tracked_file(&a, "tracker");
     let moved = sandbox.bare("moved.git");
     copy_branches(&sandbox, &moved);
@@ -91,7 +91,7 @@ fn a_tracked_origin_publishes_the_tracker_where_a_move_left_it_behind() {
         "the copy took the tracker's ref"
     );
     a.set_origin(&moved);
-    json(&a, &["sync"]);
+    a.expect_json(["sync"]);
     assert!(
         holds_the_tracker(&moved),
         "the tracker was not published at the new URL"
@@ -99,7 +99,7 @@ fn a_tracked_origin_publishes_the_tracker_where_a_move_left_it_behind() {
     assert_eq!(tracked_file(&a)["workspace"], id);
     let b = Machine::new(&sandbox, "b");
     b.set_origin(&moved);
-    json(&b, &["sync"]);
+    b.expect_json(["sync"]);
     assert_eq!(titles(&b), ["before the move"]);
 }
 
@@ -109,9 +109,9 @@ fn bead_remote_names_a_remote_of_the_checkout() {
     let mirror = sandbox.bare("mirror.git");
     a.git(&["remote", "add", "mirror", path_text(&mirror)]);
     a.extra.insert("BEAD_REMOTE".into(), "mirror".into());
-    json(&a, &["init", "--prefix", "ex"]);
-    json(&a, &["create", "through the mirror"]);
-    let synced = json(&a, &["sync"]);
+    a.expect_json(["init", "--prefix", "ex"]);
+    a.expect_json(["create", "through the mirror"]);
+    let synced = a.expect_json(["sync"]);
     let resolved = mirror.canonicalize().expect("the mirror");
     assert_eq!(synced["remote"].as_str(), Some(path_text(&resolved)));
     assert!(
@@ -129,10 +129,10 @@ fn init_tracked_rewrites_a_remote_stored_as_a_url_to_origin() {
     let (sandbox, a) = crate::fresh_machine("a");
     let other = sandbox.bare("other.git");
     let url = path_text(&other);
-    json(&a, &tracked_init(url));
+    a.expect_json(tracked_init(url));
     assert_eq!(tracked_file(&a)["remote"].as_str(), Some(url));
     let id = tracked_file(&a)["workspace"].clone();
-    json(&a, &["init", "--tracked", "--remote", "origin"]);
+    a.expect_json(["init", "--tracked", "--remote", "origin"]);
     assert_eq!(tracked_file(&a)["remote"].as_str(), Some("origin"));
     assert_eq!(tracked_file(&a)["workspace"], id);
 }
@@ -151,10 +151,10 @@ fn a_tracked_origin_resolves_to_where_git_pushes() {
         "--remote",
         path_text(&pushed),
     ];
-    json(&a, &init);
+    a.expect_json(init);
     assert_eq!(tracked_file(&a)["remote"].as_str(), Some("origin"));
-    json(&a, &["create", "coordinated"]);
-    let synced = json(&a, &["sync"]);
+    a.expect_json(["create", "coordinated"]);
+    let synced = a.expect_json(["sync"]);
     let resolved = pushed.canonicalize().expect("the push remote");
     assert_eq!(synced["remote"].as_str(), Some(path_text(&resolved)));
     assert_eq!(
@@ -167,15 +167,15 @@ fn a_tracked_origin_resolves_to_where_git_pushes() {
 #[test]
 fn init_joining_keeps_a_named_remote_as_it_was_chosen() {
     let (sandbox, a) = crate::fresh_machine("a");
-    json(&a, &tracked_init("origin"));
+    a.expect_json(tracked_init("origin"));
     assert_eq!(tracked_file(&a)["remote"].as_str(), Some("origin"));
     commit_tracked_file(&a, "tracker");
-    let key = json(&a, &["create", "shared"])["id"]
+    let key = a.expect_json(["create", "shared"])["id"]
         .as_str()
         .expect("an id")
         .to_owned();
     let b = Machine::new(&sandbox, "b");
-    let joined = json(&b, &["init", "--remote", "origin"]);
+    let joined = b.expect_json(["init", "--remote", "origin"]);
     assert_eq!(joined["joined"], Json::Bool(true), "{joined:?}");
     let synced = b.run(["sync", "--json"]);
     synced.assert_ok();
@@ -228,7 +228,7 @@ fn a_remote_url_that_names_another_remote_is_still_a_path() {
     let (sandbox, a) = crate::fresh_machine("a");
     let inside = bare_in_checkout(&a, "origin");
     a.git(&["remote", "add", "tracker", "origin"]);
-    json(&a, &tracked_init("tracker"));
+    a.expect_json(tracked_init("tracker"));
     assert_ne!(
         refs(&inside),
         "",
@@ -278,7 +278,7 @@ fn a_tracked_remote_pushed_to_otherwise_is_a_change() {
     let (sandbox, a) = crate::fresh_machine("a");
     let tracker = sandbox.bare("tracker.git");
     let own = add_push_url(&a, &tracker);
-    json(&a, &tracked_init("tracker"));
+    a.expect_json(tracked_init("tracker"));
     edit_tracked(&a, "remote", Json::Str(own));
     a.run(["sync", "--json"]).assert_error_code("CONFIG");
 }
@@ -290,7 +290,7 @@ fn init_given_a_remotes_name_that_is_also_origins_path_reaches_the_remote() {
     a.set_origin(&inside);
     let named = sandbox.bare("named.git");
     a.git(&["remote", "add", "tracker", path_text(&named)]);
-    json(&a, &["init", "--prefix", "ex", "--remote", "tracker"]);
+    a.expect_json(["init", "--prefix", "ex", "--remote", "tracker"]);
     assert_ne!(refs(&named), "", "nothing reached the remote named");
     assert_eq!(refs(&inside), "", "init took the name for origin's path");
 }
@@ -301,8 +301,8 @@ fn a_url_that_names_another_remote_stays_a_url() {
     let (a, _) = new_store(&sandbox);
     let (first, second) = two_remotes(&sandbox);
     alias_both_ways(&a, &first, &second);
-    json(&a, &["sync", "--remote", "tracker"]);
-    json(&a, &["create", "after"]);
+    a.expect_json(["sync", "--remote", "tracker"]);
+    a.expect_json(["create", "after"]);
     assert_ne!(
         refs(&first),
         "",
@@ -320,7 +320,7 @@ fn a_tracked_name_spelled_like_the_saved_alias_is_a_change() {
     let (sandbox, a) = crate::fresh_machine("a");
     let (first, second) = two_remotes(&sandbox);
     alias_both_ways(&a, &first, &second);
-    json(&a, &tracked_init("tracker"));
+    a.expect_json(tracked_init("tracker"));
     edit_tracked(&a, "remote", Json::from("alias"));
     a.run(["sync", "--json"]).assert_error_code("CONFIG");
     assert_eq!(
@@ -335,7 +335,7 @@ fn a_tracked_name_that_pushes_elsewhere_is_a_change() {
     let sandbox = crate::sandbox();
     let (a, _) = new_store(&sandbox);
     let (first, second) = two_remotes(&sandbox);
-    json(&a, &["sync", "--remote", path_text(&first)]);
+    a.expect_json(["sync", "--remote", path_text(&first)]);
     let fetched = format!("url.{}.insteadOf", path_text(&first));
     let pushed = format!("url.{}.pushInsteadOf", path_text(&second));
     a.git(&["config", &fetched, "alias"]);

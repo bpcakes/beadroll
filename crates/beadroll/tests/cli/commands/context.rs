@@ -19,11 +19,10 @@ fn context_reports_progress_for_nested_closed_epic_ancestors() {
     let e2 = m.create_with("Closed epic 2", &["-t", "epic", "--parent", &e1]);
     let open_leaf = m.create_with("Open leaf", &["--parent", &e2]);
     let done_leaf = m.create_with("Done leaf", &["--parent", &e2]);
-    m.bead(["close", &done_leaf, "-r", "done"]).unwrap();
-    m.bead(["close", &e0, &e1, &e2, "-r", "closed early"])
-        .unwrap();
+    m.expect_json(["close", &done_leaf, "-r", "done"]);
+    m.expect_json(["close", &e0, &e1, &e2, "-r", "closed early"]);
 
-    let ctx = m.bead(["context", &open_leaf]).unwrap();
+    let ctx = m.expect_json(["context", &open_leaf]);
     let progress_for = |id: &str| {
         let row = json_find(&ctx["ancestors"], "id", id);
         (
@@ -40,7 +39,7 @@ fn inherited_prerequisite(a: &Machine) -> (String, String, String) {
     let gate = a.create("External prerequisite");
     let epic = a.create_with("Gated epic", &["-t", "epic"]);
     let child = a.create_with("Child", &["--parent", &epic]);
-    a.bead(["dep", "add", &epic, &gate]).unwrap();
+    a.expect_json(["dep", "add", &epic, &gate]);
     (gate, epic, child)
 }
 
@@ -48,7 +47,7 @@ fn inherited_prerequisite(a: &Machine) -> (String, String, String) {
 fn context_includes_inherited_parent_blockers() {
     let (_sandbox, a) = crate::tracker("a");
     let (gate, _, child) = inherited_prerequisite(&a);
-    let bundle = a.bead(["context", &child]).unwrap();
+    let bundle = a.expect_json(["context", &child]);
     assert_eq!(bundle["issue"]["blocked"], Json::Bool(true));
     assert_eq!(json_ids(&bundle["predecessors"]), [gate.as_str()]);
 }
@@ -59,7 +58,7 @@ fn context_recent_commits_ignores_log_show_signature() {
     let issue = a.create("Signature check");
 
     git(["config", "log.showSignature", "true"], Some(a.checkout()));
-    let ctx = a.bead(["context", &issue]).unwrap();
+    let ctx = a.expect_json(["context", &issue]);
     let commits = ctx["git"]["recent_commits"].as_array().unwrap();
     assert!(!commits.is_empty(), "{ctx:?}");
     assert!(
@@ -79,7 +78,7 @@ fn context_marks_closed_epic_ancestor_not_ready_to_close() {
     a.bead(["close", &task]);
     a.bead(["close", &epic]);
 
-    let ctx = a.bead(["context", &task]).unwrap();
+    let ctx = a.expect_json(["context", &task]);
     let ancestor = &ctx["ancestors"][0];
     assert_eq!(ancestor["id"].as_str(), Some(epic.as_str()));
     assert_eq!(
@@ -94,7 +93,7 @@ fn context_on_detached_head_exposes_recent_commits() {
     let (_sandbox, a) = crate::tracker("a");
     git(["checkout", "--detach", "HEAD"], Some(a.checkout()));
     let detached = a.create("Recorded on detached HEAD");
-    let detached_ctx = a.bead(["context", &detached]).unwrap();
+    let detached_ctx = a.expect_json(["context", &detached]);
     let commits = detached_ctx["git"]["recent_commits"].as_array().unwrap();
     assert!(
         !commits.is_empty(),
@@ -108,9 +107,7 @@ fn fields_projection_excludes_unrequested_unpublished_metadata() {
     let next_task = m.create_with("Published ready task", &["-p", "0"]);
     crash_after_push(&m, &["claim", "--next", "--json"]);
     let peer_offline = m.create_with("Peer offline task", &["--offline", "--actor", "peer"]);
-    let next_ctx = m
-        .bead(["claim", "--next", "--context", "--fields", "issue"])
-        .unwrap();
+    let next_ctx = m.expect_json(["claim", "--next", "--context", "--fields", "issue"]);
     assert_eq!(
         keys_of(&next_ctx),
         ["issue"],
@@ -122,7 +119,7 @@ fn fields_projection_excludes_unrequested_unpublished_metadata() {
         "retry should recognize the accepted claim: {next_ctx:?}"
     );
     assert!(
-        m.bead(["context", &peer_offline]).unwrap()["unpublished"]
+        m.expect_json(["context", &peer_offline])["unpublished"]
             .as_i64()
             .unwrap_or(0)
             >= 1,
@@ -130,34 +127,30 @@ fn fields_projection_excludes_unrequested_unpublished_metadata() {
     );
 
     let target = m.create_with("Primary task", &["--offline"]);
-    let full_ctx = m.bead(["context", &target]).unwrap();
+    let full_ctx = m.expect_json(["context", &target]);
     assert!(
         full_ctx["unpublished"].as_i64().unwrap_or(0) >= 1,
         "test setup must have unpublished local events: {full_ctx:?}"
     );
-    let proj_ctx = m.bead(["context", &target, "--fields", "issue"]).unwrap();
+    let proj_ctx = m.expect_json(["context", &target, "--fields", "issue"]);
     assert_eq!(
         keys_of(&proj_ctx),
         ["issue"],
         "unpublished must not leak into projected context: {proj_ctx:?}"
     );
-    let opt_in_ctx = m
-        .bead(["context", &target, "--fields", "issue,unpublished"])
-        .unwrap();
+    let opt_in_ctx = m.expect_json(["context", &target, "--fields", "issue,unpublished"]);
     assert!(
         opt_in_ctx["unpublished"].as_i64().unwrap_or(0) >= 1,
         "explicitly requested unpublished must remain available: {opt_in_ctx:?}"
     );
-    let claim_ctx = m
-        .bead([
-            "claim",
-            &target,
-            "--offline",
-            "--context",
-            "--fields",
-            "issue",
-        ])
-        .unwrap();
+    let claim_ctx = m.expect_json([
+        "claim",
+        &target,
+        "--offline",
+        "--context",
+        "--fields",
+        "issue",
+    ]);
     assert_eq!(
         keys_of(&claim_ctx),
         ["issue"],
@@ -176,15 +169,14 @@ fn assert_handoff(context: &Json, key: &str, reason: &str, note: &str) {
 fn context_retains_closed_inherited_prerequisite() {
     let (_sandbox, a) = crate::tracker("inh");
     let (gate, epic, child) = inherited_prerequisite(&a);
-    a.bead(["comments", "add", &gate, "migration applied"])
-        .unwrap();
-    a.bead(["close", &gate, "-r", "schema ready"]).unwrap();
+    a.expect_json(["comments", "add", &gate, "migration applied"]);
+    a.expect_json(["close", &gate, "-r", "schema ready"]);
 
-    let ctx = a.bead(["context", &child]).unwrap();
+    let ctx = a.expect_json(["context", &child]);
     assert_eq!(ctx["issue"]["blocked"], Json::Bool(false), "{ctx:?}");
     assert_handoff(&ctx, &gate, "schema ready", "migration applied");
 
-    let claimed = a.bead(["claim", "--next", &epic, "--context"]).unwrap();
+    let claimed = a.expect_json(["claim", "--next", &epic, "--context"]);
     assert_eq!(claimed["issue"]["id"].as_str(), Some(child.as_str()));
     assert_handoff(&claimed, &gate, "schema ready", "migration applied");
 }
@@ -195,10 +187,9 @@ fn context_active_siblings_include_provisional_claims() {
     let epic = a.create_with("Shared epic", &["-t", "epic"]);
     let sib = a.create_with("Provisional sibling", &["--parent", &epic]);
     let target = a.create_with("Target sibling", &["--parent", &epic]);
-    a.bead(["claim", &sib, "--offline", "--actor", "peer"])
-        .unwrap();
+    a.expect_json(["claim", &sib, "--offline", "--actor", "peer"]);
 
-    let ctx = a.bead(["context", &target]).unwrap();
+    let ctx = a.expect_json(["context", &target]);
     let siblings = ctx["active_siblings"].as_array().unwrap();
     assert_eq!(siblings.len(), 1, "{ctx:?}");
     assert_eq!(siblings[0]["id"].as_str(), Some(sib.as_str()));
@@ -215,10 +206,10 @@ fn context_predecessors_pair_claim_owner_with_claim_branch() {
     let (_sandbox, a) = crate::tracker("pred-br");
     let pred = a.create("Predecessor");
     let waiter = a.create("Waiter");
-    a.bead(["dep", "add", &waiter, &pred]).unwrap();
+    a.expect_json(["dep", "add", &waiter, &pred]);
     claim_then_comment_on_main(&a, &pred, "feature-pred");
 
-    let ctx = a.bead(["context", &waiter]).unwrap();
+    let ctx = a.expect_json(["context", &waiter]);
     let row = &ctx["predecessors"][0];
     assert_eq!(row["claim_owner"].as_str(), Some("alice"), "{ctx:?}");
     assert_eq!(row["branch"].as_str(), Some("feature-pred"), "{ctx:?}");
@@ -240,7 +231,7 @@ fn claim_context_preserves_prior_work_commit_history() {
     git(["checkout", "main"], Some(a.checkout()));
     commit("claimant.txt", "claimant\n", "claimant-head-marker");
 
-    let before = a.bead(["context", &named]).unwrap();
+    let before = a.expect_json(["context", &named]);
     let has_marker = |doc: &Json, needle: &str| {
         doc["git"]["recent_commits"].as_array().is_some_and(|rows| {
             rows.iter()
@@ -253,11 +244,11 @@ fn claim_context_preserves_prior_work_commit_history() {
     };
     check_history(&before);
 
-    let claimed_named = a.bead(["claim", &named, "--context"]).unwrap();
+    let claimed_named = a.expect_json(["claim", &named, "--context"]);
     assert_eq!(claimed_named["issue"]["id"].as_str(), Some(named.as_str()));
     check_history(&claimed_named);
 
-    let claimed_next = a.bead(["claim", "--next", "--context"]).unwrap();
+    let claimed_next = a.expect_json(["claim", "--next", "--context"]);
     assert_eq!(
         claimed_next["issue"]["id"].as_str(),
         Some(next_task.as_str())
@@ -270,14 +261,13 @@ fn context_on_ready_epic_retains_closed_child_handoff_in_predecessors() {
     let (_sandbox, a) = crate::tracker("ep-ctx");
     let epic = a.create_with("Ready epic", &["-t", "epic"]);
     let child = a.create_with("Completed child", &["--parent", &epic]);
-    a.bead(["comments", "add", &child, "implemented endpoint"])
-        .unwrap();
-    a.bead(["close", &child, "-r", "merged PR"]).unwrap();
+    a.expect_json(["comments", "add", &child, "implemented endpoint"]);
+    a.expect_json(["close", &child, "-r", "merged PR"]);
 
-    let ctx = a.bead(["context", &epic]).unwrap();
+    let ctx = a.expect_json(["context", &epic]);
     assert_eq!(ctx["issue"]["blocked"], Json::Bool(false), "{ctx:?}");
     assert_handoff(&ctx, &child, "merged PR", "implemented endpoint");
 
-    let claimed = a.bead(["claim", &epic, "--context"]).unwrap();
+    let claimed = a.expect_json(["claim", &epic, "--context"]);
     assert_handoff(&claimed, &child, "merged PR", "implemented endpoint");
 }

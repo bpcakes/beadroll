@@ -4,7 +4,7 @@ mod thread_ownership {
     fn distinct_threads_with_shared_first_eight_characters_are_not_same_owner() {
         let (_sandbox, a) = crate::fresh_machine("ownership");
         a.bead(["init", "--prefix", "au"]);
-        let created = a.bead(["create", "thread ownership"]).expect("the issue");
+        let created = a.expect_json(["create", "thread ownership"]);
         let issue = created["id"].as_str().expect("the issue's id").to_owned();
         let claim = a.cmd(["claim", &issue]);
         claim.thread("01a0c450-0001-7000-8000-000000000001").json();
@@ -35,9 +35,7 @@ mod merged_cycles {
         a.bead(["update", &x, "--parent", &y]);
         b.bead(["update", &y, "--parent", &x]);
         converge(&[&a, &b]);
-        let cycles = a
-            .bead(["dep", "cycles"])
-            .expect("bead dep cycles prints a record");
+        let cycles = a.expect_json(["dep", "cycles"]);
         assert_eq!(cycles["count"], json!(1));
         assert_eq!(
             a.ready(),

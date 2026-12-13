@@ -56,11 +56,8 @@ fn sync_rebuilds_a_damaged_sync_repo_once_and_info_lists_the_copy() {
         .collect();
     titles.sort_unstable();
     assert_eq!(titles, ["from b", "x"]);
-    assert_eq!(
-        a.bead(["info"]).unwrap()["integrity"],
-        Json::Array(Vec::new())
-    );
-    let info = a.bead(["info"]).unwrap();
+    assert_eq!(a.info()["integrity"], Json::Array(Vec::new()));
+    let info = a.info();
     let copies = info["damaged_sync_repos"].as_array().unwrap();
     assert_eq!(copies.len(), 1);
     assert!(
@@ -93,7 +90,7 @@ fn a_claim_rebuilds_a_damaged_sync_repo_and_goes_through_it() {
         owner.contains("codex:"),
         "the claim went through the rebuilt sync.git: {shown:?}"
     );
-    let info = a.bead(["info"]).unwrap();
+    let info = a.info();
     assert_eq!(
         info["damaged_sync_repos"].as_array().map(<[Json]>::len),
         Some(1)

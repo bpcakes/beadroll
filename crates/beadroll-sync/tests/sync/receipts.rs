@@ -146,7 +146,7 @@ fn a_confirmed_claim_drops_its_pending_twin_before_retiring_older_receipts() {
 #[test]
 fn a_recovered_until_answered_attempt_validates_events_and_keeps_receipt_until_retired() {
     let (sandbox, a) = tracker();
-    let created = a.bead(["create", "claimable"]).expect("an issue");
+    let created = a.expect_json(["create", "claimable"]);
     let key = text(&created["id"]);
     let uid = text(&created["uid"]);
     let actor = actor(&a);

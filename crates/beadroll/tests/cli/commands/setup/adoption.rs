@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use beadroll_test_support::{Gate, Json, Machine, Sandbox, executable, git, path_text};
 
-use super::{json, mirrored_tracker, titles, workspace};
+use super::{mirrored_tracker, titles, workspace};
 use crate::fixtures::metas;
 
 fn import_records(sandbox: &Sandbox) -> PathBuf {
@@ -30,7 +30,7 @@ fn init_starts_nothing_when_joining_the_published_tracker_fails() {
         )
         .run();
     failed.assert_error_code("REMOTE_UNREACHABLE");
-    json(&b, &["sync"]);
+    b.expect_json(["sync"]);
     assert_eq!(titles(&b), ["before the move"]);
     assert_eq!(workspace(&b), workspace(&a));
     assert_eq!(metas(&b).len(), 1, "{:?}", metas(&b));

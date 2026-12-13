@@ -216,15 +216,13 @@ fn claim_next_retry_with_context_or_fields_recognizes_accepted_claim() {
 
     crash_after_push(&a, &["claim", "--next", "--json"]);
 
-    let retried = a
-        .bead(["claim", "--next", "--context", "--fields", "issue"])
-        .unwrap();
+    let retried = a.expect_json(["claim", "--next", "--context", "--fields", "issue"]);
     assert_eq!(
         retried["issue"]["id"].as_str(),
         Some(first.as_str()),
         "retry with output flags must recognize the accepted claim: {retried:?}"
     );
-    let claims = a.bead(["claims"]).unwrap();
+    let claims = a.expect_json(["claims"]);
     let held = claims["claims"].as_array().unwrap();
     assert_eq!(
         held.len(),

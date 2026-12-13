@@ -36,7 +36,7 @@ fn wrong_comment_shapes_fail_the_import_with_validation() {
     });
     let kept = with_comments("ex-good", "good", json!([comment]));
     let ok = sandbox.records("ok.jsonl", &[kept]);
-    let imported = m.bead(["import", path_text(&ok)]).unwrap();
+    let imported = m.expect_json(["import", path_text(&ok)]);
     assert_eq!(imported["imported"].as_i64(), Some(1), "{imported:?}");
     assert_eq!(comment_texts(&m.show("ex-good")), ["kept"]);
 }

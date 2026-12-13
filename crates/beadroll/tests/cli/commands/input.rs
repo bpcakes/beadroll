@@ -53,7 +53,7 @@ fn import_keeps_a_cycle_its_records_form_and_dep_cycles_reports_it() {
     let looped = sandbox.records("looped.jsonl", &mutual_dependencies());
     let imported = machine.run(["import", looped.to_str().unwrap(), "--json"]);
     imported.assert_ok();
-    let cycles = machine.bead(["dep", "cycles"]).expect("the cycles");
+    let cycles = machine.expect_json(["dep", "cycles"]);
     assert_eq!(cycles["count"].as_i64(), Some(1), "{cycles:?}");
     let by_hand = machine.run(["dep", "add", "ex-b", "ex-a", "--json"]);
     by_hand.assert_error_code("CYCLE");
@@ -70,7 +70,7 @@ fn import_probes_dependencies_before_writing() {
     let typed = sandbox.records("typed.jsonl", &records);
     let imported = machine.run(["import", typed.to_str().unwrap(), "--json"]);
     assert_validation(&imported);
-    assert_eq!(machine.bead(["info"]).unwrap()["integrity"], json!([]));
+    assert_eq!(machine.info()["integrity"], json!([]));
     crate::fixtures::assert_no_issues(&machine);
 
     let records = [record("ex-c", "C", json!({"dependencies": ["ex-b"]}))];
@@ -151,7 +151,7 @@ fn dangling_dependency_can_be_retracted_before_its_target_exists() {
         let ready = machine.ready();
         assert!(ready.contains("ex-a"), "{step}: {ready:?}");
         assert!(!ready.contains("ex-b"), "{step}: {ready:?}");
-        let cycles = machine.bead(["dep", "cycles"]).unwrap();
+        let cycles = machine.expect_json(["dep", "cycles"]);
         assert_eq!(cycles["count"].as_i64(), Some(0), "{step}: {cycles:?}");
     };
     check(&retracted, "dep remove");
@@ -172,7 +172,7 @@ fn invalid_import_fails_instead_of_counting_an_inert_event() {
     assert_ne!(imported.returncode(), 0, "{}", imported.stdout);
     let error = strict_json(&imported.stderr)["error"].clone();
     assert_eq!(error["code"].as_str(), Some("VALIDATION"), "{error:?}");
-    assert_eq!(machine.bead(["info"]).unwrap()["integrity"], json!([]));
+    assert_eq!(machine.info()["integrity"], json!([]));
 }
 
 #[test]
@@ -428,7 +428,7 @@ fn a_reimport_that_takes_back_a_dependency_says_so() {
     );
     let without = sandbox.records("without.jsonl", &[record("ex-7", "seven", json!({}))]);
     machine.bead(["import", with.to_str().unwrap()]);
-    let again = machine.bead(["import", without.to_str().unwrap()]).unwrap();
+    let again = machine.expect_json(["import", without.to_str().unwrap()]);
     assert_eq!(again["imported"], json!(0), "{again:?}");
     assert_eq!(again["taken_back"], json!(1), "{again:?}");
     let human = machine.run(["import", without.to_str().unwrap()]);

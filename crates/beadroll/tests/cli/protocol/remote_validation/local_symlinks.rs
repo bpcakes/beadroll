@@ -226,7 +226,7 @@ fn symlinked_pending_directory_blocks_workspace_adoption() {
     );
     let b = Machine::new(&sandbox, "adopt-pending-link");
     b.set_origin(&moved);
-    let derived_id = b.bead(["info"]).unwrap()["workspace"]
+    let derived_id = b.info()["workspace"]
         .as_str()
         .expect("derived workspace id")
         .to_owned();

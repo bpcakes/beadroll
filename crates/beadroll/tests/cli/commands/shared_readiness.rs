@@ -41,7 +41,7 @@ fn imported_tree(sandbox: &Sandbox) -> (Machine, Vec<String>) {
 }
 
 fn blocked(machine: &Machine) -> Vec<(String, Vec<String>)> {
-    let listed = machine.bead(["blocked"]).unwrap();
+    let listed = machine.expect_json(["blocked"]);
     (listed.as_array().unwrap().iter())
         .map(|item| {
             let blockers = (item["blocked_by"].as_array().unwrap().iter())
@@ -127,7 +127,7 @@ fn ready_blocked_and_prime_judge_every_issue_at_once_as_show_judges_each() {
             "ex-s",
         ],
     );
-    let scoped = a.bead(["ready", "ex-root"]).unwrap();
+    let scoped = a.expect_json(["ready", "ex-root"]);
     let scoped: Vec<&str> = (scoped.as_array().unwrap().iter())
         .map(|issue| issue["id"].as_str().unwrap())
         .collect();
@@ -147,9 +147,7 @@ fn several_issues_shown_in_full_are_judged_at_once_as_each_is_judged_alone() {
     let (a, keys) = imported_tree(&sandbox);
     let mut keys: Vec<_> = keys.iter().map(String::as_str).collect();
     keys.push("ex-c3");
-    let shown = a
-        .bead(["show"].into_iter().chain(keys.iter().copied()))
-        .unwrap();
+    let shown = a.expect_json(["show"].into_iter().chain(keys.iter().copied()));
     assert_eq!(compact_json(&shown), alone(&a, &keys));
     let held: BTreeSet<String> = (shown.as_array().unwrap().iter())
         .filter(|detail| detail["blocked"].as_bool().unwrap())
@@ -162,21 +160,19 @@ fn several_issues_shown_in_full_are_judged_at_once_as_each_is_judged_alone() {
         ])
     );
     let several = ["ex-c1", "ex-s", "ex-z", "ex-free"];
-    let updated = a
-        .bead(
-            ["update"]
-                .into_iter()
-                .chain(several)
-                .chain(["--priority", "1"]),
-        )
-        .unwrap();
+    let updated = a.expect_json(
+        ["update"]
+            .into_iter()
+            .chain(several)
+            .chain(["--priority", "1"]),
+    );
     assert_eq!(compact_json(&updated), alone(&a, &several));
     let blocked: Vec<bool> = (updated.as_array().unwrap().iter())
         .map(|detail| detail["blocked"].as_bool().unwrap())
         .collect();
     assert_eq!(blocked, [true, true, true, false]);
     a.bead(["close", "ex-gate", "--reason", "done"]);
-    let claimed = a.bead(["claim", "ex-c2", "ex-gate2", "ex-c2"]).unwrap();
+    let claimed = a.expect_json(["claim", "ex-c2", "ex-gate2", "ex-c2"]);
     assert_eq!(
         compact_json(&claimed),
         alone(&a, &["ex-c2", "ex-gate2", "ex-c2"])

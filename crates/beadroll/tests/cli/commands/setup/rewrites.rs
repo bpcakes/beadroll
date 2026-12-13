@@ -4,18 +4,18 @@ use beadroll_test_support::{Json, Machine, Sandbox, path_text};
 
 use super::remotes::{add_push_url, add_rewritten_tracker};
 use super::{
-    alias_both_ways, assert_move_advice, clone_mirror, empty_origin, json, mirrored_tracker,
-    new_store, origin_with_push_rewrite, refs, subdirectory, sync_rewritten_link, titles,
-    tracked_file, tracked_init, two_remotes, workspace,
+    alias_both_ways, assert_move_advice, clone_mirror, empty_origin, mirrored_tracker, new_store,
+    origin_with_push_rewrite, refs, subdirectory, sync_rewritten_link, titles, tracked_file,
+    tracked_init, two_remotes, workspace,
 };
 
 #[test]
 fn sync_checks_the_git_config_count_before_discovering_the_workspace() {
     let (sandbox, a) = crate::fresh_rust_machine("a");
-    json(&a, &["init", "--prefix", "ex"]);
+    a.expect_json(["init", "--prefix", "ex"]);
     let before = sandbox.remote_journal().expect("init published");
     let other = clone_mirror(&sandbox, "mirror.git");
-    json(&a, &["create", "--offline", "waiting to publish"]);
+    a.expect_json(["create", "--offline", "waiting to publish"]);
 
     let refused = a
         .cmd(["sync", "--json"])
@@ -42,12 +42,12 @@ fn sync_checks_the_git_config_count_before_discovering_the_workspace() {
     assert_eq!(sandbox.remote_journal(), Some(before));
     let reader = crate::rust_only(&sandbox, "reader");
     reader.set_origin(&other);
-    json(&reader, &["sync"]);
+    reader.expect_json(["sync"]);
     assert_eq!(titles(&reader), ["waiting to publish"]);
 }
 
 fn assert_adoption(original: &Machine, reader: &Machine, args: &[&str]) {
-    json(reader, args);
+    reader.expect_json(args);
     assert_eq!(titles(reader), ["before the move"]);
     assert_eq!(workspace(reader), workspace(original));
 }
@@ -72,7 +72,7 @@ fn a_remote_git_rewrites_is_not_read_as_a_path() {
     a.git(&["remote", "add", "tracker", "company/tracker.git"]);
     let run = a.run(tracked_init("tracker").into_iter().chain(["--json"]));
     let result = run.assert_json();
-    json(&a, &["create", "published"]);
+    a.expect_json(["create", "published"]);
     assert_ne!(refs(&tracker), "", "nothing reached the rewritten remote");
     assert_eq!(result.get("unpublished"), None, "{result:?}");
 }
@@ -106,7 +106,7 @@ fn a_remotes_own_push_url_is_pushed_to_as_git_pushes_to_it() {
     let own = add_push_url(&a, &tracker);
     let rewrite = format!("url.file://{}.pushInsteadOf", path_text(&other));
     a.git(&["config", &rewrite, &own]);
-    json(&a, &["sync", "--remote", "tracker"]);
+    a.expect_json(["sync", "--remote", "tracker"]);
     assert_ne!(
         refs(&tracker),
         "",
@@ -117,7 +117,7 @@ fn a_remotes_own_push_url_is_pushed_to_as_git_pushes_to_it() {
         "",
         "bead pushed where the rule sends other URLs"
     );
-    json(&a, &["create", "after"]);
+    a.expect_json(["create", "after"]);
     let resynced = a.run(["sync", "--json"]);
     resynced.assert_ok();
     assert_eq!(
@@ -162,7 +162,7 @@ fn origin_is_pushed_to_as_git_pushes_to_it_whatever_other_remotes_say() {
     let other = sandbox.bare("other.git");
     a.git(&["remote", "add", "other", path_text(&other)]);
     a.git(&["remote", "set-url", "--push", "other", origin]);
-    json(&a, &["init", "--prefix", "ex"]);
+    a.expect_json(["init", "--prefix", "ex"]);
     assert_ne!(
         refs(&pushed),
         "",
@@ -181,11 +181,11 @@ fn init_asks_a_url_that_names_another_remote_as_the_url_it_is() {
     let (first, second) = two_remotes(&sandbox);
     let a = Machine::new(&sandbox, "a");
     alias_both_ways(&a, &first, &second);
-    json(&a, &["init", "--prefix", "ex", "--remote", "tracker"]);
-    json(&a, &["create", "shared"]);
+    a.expect_json(["init", "--prefix", "ex", "--remote", "tracker"]);
+    a.expect_json(["create", "shared"]);
     let b = Machine::new(&sandbox, "b");
     alias_both_ways(&b, &first, &second);
-    let joined = json(&b, &["init", "--remote", "tracker"]);
+    let joined = b.expect_json(["init", "--remote", "tracker"]);
     assert_eq!(joined["joined"], Json::Bool(true), "{joined:?}");
     assert_eq!(titles(&b), ["shared"]);
 }
@@ -215,7 +215,7 @@ fn the_advice_gives_a_remote_chosen_by_name_by_its_name() {
 fn init_given_origins_own_push_url_reaches_it_as_origin() {
     let (sandbox, a) = crate::fresh_machine("a");
     let (own, pushed) = origin_with_push_rewrite(&sandbox, &a);
-    json(&a, &tracked_init(&own));
+    a.expect_json(tracked_init(&own));
     assert_eq!(tracked_file(&a)["remote"].as_str(), Some("origin"));
     assert_ne!(
         refs(sandbox.origin()),
@@ -261,7 +261,7 @@ fn assert_reached(shared: &Path) {
 fn check_tracked_rewrite(machine: &Machine, shared: &Path, source: &str, spelling: &str) {
     let rule = format!("url.{}.insteadOf", path_text(shared));
     machine.git(&["config", &rule, source]);
-    json(machine, &tracked_init(spelling));
+    machine.expect_json(tracked_init(spelling));
     assert_eq!(tracked_file(machine)["remote"].as_str(), Some(spelling));
     machine.run(["sync", "--json"]).assert_ok();
     assert_reached(shared);

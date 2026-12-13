@@ -91,7 +91,7 @@ fn malformed_attempt_is_inert_as_a_whole() {
         shown.get("claim").is_none(),
         "a valid prefix of a malformed attempt became confirmed"
     );
-    assert!(a.bead(["info"]).unwrap()["integrity"].truthy());
+    assert!(a.info()["integrity"].truthy());
 }
 
 #[test]

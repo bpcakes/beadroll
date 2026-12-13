@@ -28,7 +28,7 @@ fn first_sync_and_claim_work_under_a_translated_git() {
         a.extra.insert(name.into(), value.into());
     }
     a.bead(["init", "--prefix", "lo", "--offline"]);
-    let created = a.bead(["create", "x", "--offline"]).expect("the new issue");
+    let created = a.expect_json(["create", "x", "--offline"]);
     let key = created["id"].as_str().expect("the issue's id").to_owned();
     let first = a.run(["sync", "--json"]);
     assert_eq!(

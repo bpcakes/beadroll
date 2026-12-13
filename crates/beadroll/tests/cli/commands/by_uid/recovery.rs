@@ -62,7 +62,7 @@ impl ShiftedPair {
     }
 
     fn assert_sibling_untouched(&self) {
-        let shown = self.b.bead(["show", "--by-uid", &self.x_uid]).unwrap();
+        let shown = self.b.expect_json(["show", "--by-uid", &self.x_uid]);
         assert_eq!(shown[0]["id"].as_str(), Some(self.first.as_str()));
         assert!(shown[0].get("claim").is_none(), "{shown:?}");
     }
@@ -131,7 +131,7 @@ fn assert_unresolved(machine: &Machine, args: &[&str], receipt: &Path, expected:
 
 fn claimed_pair(sandbox: &Sandbox, titles: [&str; 2]) -> (Machine, [String; 2], [String; 2]) {
     let (_, b, _, _) = two_machines(sandbox);
-    let issues = titles.map(|title| b.bead(["create", title]).unwrap());
+    let issues = titles.map(|title| b.expect_json(["create", title]));
     let keys = issues.each_ref().map(json_id);
     b.bead(["claim", &keys[0], &keys[1]]);
     (b, keys, issues.each_ref().map(uid_of))
@@ -168,8 +168,8 @@ fn interrupted_partial_claim_with_shortened_key_survives_exact_key_import() {
     let sandbox = crate::sandbox();
     let (a, b, _, _) = two_machines(&sandbox);
 
-    let issue_x = b.bead(["create", "Owned X"]).unwrap();
-    let issue_y = b.bead(["create", "Claimed Y"]).unwrap();
+    let issue_x = b.expect_json(["create", "Owned X"]);
+    let issue_y = b.expect_json(["create", "Claimed Y"]);
     let x_key = json_id(&issue_x);
     let y_key = json_id(&issue_y);
     let x_uid = uid_of(&issue_x);
@@ -264,7 +264,7 @@ fn release_receipt_paired_with_wrong_issue_attempt_returns_unresolved_and_keeps_
 fn damaged_update_claim_close_missing_close_event_returns_unresolved_and_keeps_receipt() {
     let sandbox = crate::sandbox();
     let (_, b, _, _) = two_machines(&sandbox);
-    let issue = b.bead(["create", "Close target"]).unwrap();
+    let issue = b.expect_json(["create", "Close target"]);
     let u_uid = uid_of(&issue);
 
     let args = [

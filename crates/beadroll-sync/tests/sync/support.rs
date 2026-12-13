@@ -273,7 +273,7 @@ pub(crate) fn assert_confirmed_only(machine: &Machine, key: &str) {
         shown.get("unconfirmed").is_none(),
         "confirmed claim must not also be reported as unconfirmed: {shown:?}"
     );
-    let info = machine.bead(["info"]).expect("info");
+    let info = machine.info();
     assert_eq!(
         info["pending_ownership"].as_array().map(<[_]>::len),
         Some(0),
@@ -289,11 +289,7 @@ pub(crate) fn assert_published(ws: &Workspace, machine: &Machine) {
         "remote counts must be saved before cleanup fails"
     );
     assert!(
-        machine
-            .bead(["info"])
-            .expect("info")
-            .get("unpublished")
-            .is_none(),
+        machine.info().get("unpublished").is_none(),
         "bead info must see zero unpublished events"
     );
 }

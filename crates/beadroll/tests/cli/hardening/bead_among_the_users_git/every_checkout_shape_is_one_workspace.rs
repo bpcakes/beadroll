@@ -65,14 +65,14 @@ fn checkout_shapes_of_one_repository_share_the_workspace() {
         superproject.join("lib"),
     ];
     for place in places {
-        let here = a.cmd(["info"]).cwd(&place).json().expect("info");
+        let here = a.cmd(["info"]).cwd(&place).expect_json();
         assert_eq!(
             here["workspace"].as_str(),
             Some(workspace.as_str()),
             "{}",
             place.display()
         );
-        let shown = a.cmd(["show", &issue]).cwd(&place).json().expect("show");
+        let shown = a.cmd(["show", &issue]).cwd(&place).expect_json();
         assert_eq!(
             shown[0]["title"].as_str(),
             Some("one"),

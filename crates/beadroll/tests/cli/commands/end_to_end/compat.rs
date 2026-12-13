@@ -50,13 +50,11 @@ fn import_export_round_trips_beads_records() {
     }
     let source = sandbox.records("issues.jsonl", &input);
     let source = source.to_str().unwrap();
-    let init = a
-        .bead(["init", "--prefix", "ex", "--import", source])
-        .unwrap();
+    let init = a.expect_json(["init", "--prefix", "ex", "--import", source]);
     assert_eq!(init["imported"].as_i64(), Some(3));
     let exported = rows(&a.export());
     assert_eq!(exported, records);
-    let again = a.bead(["import", source]).unwrap();
+    let again = a.expect_json(["import", source]);
     assert_eq!(again["imported"].as_i64(), Some(0));
     a.bead(["comments", "add", "ex-aaa.1", "second"]);
     let comments = rows(&a.export())[1]["comments"].clone();

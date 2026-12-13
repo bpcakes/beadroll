@@ -65,7 +65,7 @@ fn kill_during_local_confirmation_does_not_leave_partial_atomic_update() {
     );
     PublishedPair::assert_atomic_update(&partial);
     assert_eq!(
-        s.a.bead(["info"]).unwrap()["integrity"],
+        s.a.info()["integrity"],
         Json::Array(Vec::new()),
         "a half-written attempt file must never be read as events"
     );

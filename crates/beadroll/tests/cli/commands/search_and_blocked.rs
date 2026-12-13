@@ -6,9 +6,7 @@ fn search_snippets_preserve_match_after_expanding_unicode_case_fold() {
     let description = format!("{}target_phrase_here", "İ".repeat(100));
     let uni_issue = m.create_with("Unicode case fold", &["-d", &description]);
 
-    let hits = m
-        .bead(["search", "target_phrase_here", "--snippets"])
-        .unwrap();
+    let hits = m.expect_json(["search", "target_phrase_here", "--snippets"]);
     let arr = hits.as_array().unwrap();
     assert_eq!(arr.len(), 1, "{hits:?}");
     assert_eq!(arr[0]["id"].as_str(), Some(uni_issue.as_str()));
@@ -24,7 +22,7 @@ fn search_matches_greek_final_sigma_with_snippets() {
     let (_sandbox, m) = crate::tracker("greek");
     let greek = m.create("ΟΣ");
 
-    let greek_hits = m.bead(["search", "ΟΣ", "--snippets"]).unwrap();
+    let greek_hits = m.expect_json(["search", "ΟΣ", "--snippets"]);
     let arr = greek_hits.as_array().unwrap();
     assert_eq!(arr.len(), 1, "{greek_hits:?}");
     assert_eq!(arr[0]["id"].as_str(), Some(greek.as_str()));
@@ -36,10 +34,10 @@ fn search_keeps_field_order_and_original_comment_indices_when_capping_snippets()
     let (_sandbox, m) = crate::tracker("search");
     let key = m.create_with("Scope title", &["-d", "scope description"]);
     for text in ["preface", "scope first", "scope last"] {
-        m.bead(["comments", "add", &key, text]).unwrap();
+        m.expect_json(["comments", "add", &key, text]);
     }
 
-    let hits = m.bead(["search", "scope"]).unwrap();
+    let hits = m.expect_json(["search", "scope"]);
     assert_eq!(
         hits[0]["matches"],
         json!([
@@ -48,7 +46,7 @@ fn search_keeps_field_order_and_original_comment_indices_when_capping_snippets()
             {"field": "comment[1]", "snippet": "scope first"}
         ])
     );
-    let last = m.bead(["search", "last"]).unwrap();
+    let last = m.expect_json(["search", "last"]);
     assert_eq!(
         last[0]["matches"],
         json!([{"field":"comment[2]", "snippet":"scope last"}])
@@ -71,7 +69,7 @@ fn search_limit_reports_omitted_matches_and_keeps_json_snippets() {
         human.stdout
     );
 
-    let limited = m.bead(["search", "common_term", "--limit", "1"]).unwrap();
+    let limited = m.expect_json(["search", "common_term", "--limit", "1"]);
     let limited_arr = limited.as_array().unwrap();
     assert_eq!(limited_arr.len(), 1, "{limited:?}");
     assert_eq!(limited_arr[0]["id"].as_str(), Some(c1.as_str()));
@@ -87,12 +85,12 @@ fn blocked_scopes_results_to_subtree() {
     let blk = m.create("Subtree blocker");
     let sub_root = m.create("Scoped root");
     let sub_child = m.create_with("Scoped child", &["--parent", &sub_root]);
-    m.bead(["dep", "add", &sub_root, &blk]).unwrap();
+    m.expect_json(["dep", "add", &sub_root, &blk]);
     let other_blk = m.create("Other blocker");
     let other_task = m.create("Other blocked");
-    m.bead(["dep", "add", &other_task, &other_blk]).unwrap();
+    m.expect_json(["dep", "add", &other_task, &other_blk]);
 
-    let blocked = m.bead(["blocked", &sub_root]).unwrap();
+    let blocked = m.expect_json(["blocked", &sub_root]);
     let blocked_ids = json_ids(&blocked);
     assert_eq!(blocked_ids.len(), 2, "{blocked:?}");
     assert!(blocked_ids.contains(&sub_root) && blocked_ids.contains(&sub_child));
@@ -107,10 +105,10 @@ fn search_epic_includes_root_and_descendants() {
     let leaf = m.create("OAuth solo leaf");
     let _outside = m.create("OAuth outside");
 
-    let epic_hits = json_ids(&m.bead(["search", "OAuth", "--epic", &epic]).unwrap());
+    let epic_hits = json_ids(&m.expect_json(["search", "OAuth", "--epic", &epic]));
     assert_eq!(epic_hits, [epic.as_str(), child.as_str()]);
 
-    let leaf_hits = json_ids(&m.bead(["search", "OAuth", "--epic", &leaf]).unwrap());
+    let leaf_hits = json_ids(&m.expect_json(["search", "OAuth", "--epic", &leaf]));
     assert_eq!(leaf_hits, [leaf.as_str()]);
 }
 
@@ -123,14 +121,13 @@ fn list_filters_and_pagination_cover_ownership_conflicts_subtree_and_offset() {
     let mine = a.create_with("Held by me", &["--parent", &epic, "-p", "1"]);
     let peer = a.create_with("Held by peer", &["--parent", &epic, "-p", "2"]);
     let free = a.create_with("Free outside", &["-p", "3"]);
-    a.bead(["sync"]).unwrap();
-    b.bead(["sync"]).unwrap();
+    a.expect_json(["sync"]);
+    b.expect_json(["sync"]);
 
-    a.bead(["claim", &mine, "--actor", "me"]).unwrap();
-    a.bead(["claim", &peer, "--actor", "other"]).unwrap();
-    a.bead(["update", &free, "-t", "bug", "--offline"]).unwrap();
-    b.bead(["update", &free, "-t", "feature", "--offline"])
-        .unwrap();
+    a.expect_json(["claim", &mine, "--actor", "me"]);
+    a.expect_json(["claim", &peer, "--actor", "other"]);
+    a.expect_json(["update", &free, "-t", "bug", "--offline"]);
+    b.expect_json(["update", &free, "-t", "feature", "--offline"]);
     crate::fixtures::exchange(&a, &b);
 
     let check = |options: &[&str], expected: &[&str]| {

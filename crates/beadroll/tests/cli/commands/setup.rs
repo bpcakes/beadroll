@@ -14,12 +14,8 @@ mod remotes;
 mod rewrites;
 mod warnings;
 
-fn json(machine: &Machine, args: &[&str]) -> Json {
-    machine.bead(args).expect("bead printed a document")
-}
-
 fn workspace(machine: &Machine) -> String {
-    let info = json(machine, &["info"]);
+    let info = machine.info();
     info["workspace"].as_str().expect("a workspace").to_owned()
 }
 
@@ -28,7 +24,7 @@ fn tracked_init(remote: &str) -> [&str; 6] {
 }
 
 fn init_store(machine: &Machine, args: &[&str]) -> PathBuf {
-    let init = json(machine, args);
+    let init = machine.expect_json(args);
     PathBuf::from(init["path"].as_str().expect("a store path"))
 }
 
@@ -63,22 +59,22 @@ fn subdirectory(machine: &Machine) -> PathBuf {
 
 fn untracked_pair(sandbox: &Sandbox) -> (Machine, Machine) {
     let [a, b] = sandbox.machines(["a", "b"]);
-    json(&a, &["init", "--prefix", "ex"]);
-    json(&a, &["create", "shared"]);
+    a.expect_json(["init", "--prefix", "ex"]);
+    a.expect_json(["create", "shared"]);
     (a, b)
 }
 
 fn tracked_writer(sandbox: &Sandbox, title: &str) -> (Machine, Json) {
     let a = Machine::new(sandbox, "a");
-    json(&a, &["init", "--tracked", "--prefix", "ex"]);
+    a.expect_json(["init", "--tracked", "--prefix", "ex"]);
     let id = tracked_file(&a)["workspace"].clone();
-    json(&a, &["create", title]);
+    a.expect_json(["create", title]);
     (a, id)
 }
 
 fn before_move(sandbox: &Sandbox) -> Machine {
     let (a, _) = new_store(sandbox);
-    json(&a, &["create", "before the move"]);
+    a.expect_json(["create", "before the move"]);
     a
 }
 
@@ -140,7 +136,7 @@ fn sync_rewritten_link(sandbox: &Sandbox, machine: &Machine, local: &Path, targe
     let rule = format!("url.{}.insteadOf", path_text(target));
     machine.git(&["config", &rule, path_text(&link)]);
     machine.git(&["remote", "add", "tracker", path_text(&link)]);
-    json(machine, &["sync", "--remote", "tracker"]);
+    machine.expect_json(["sync", "--remote", "tracker"]);
 }
 
 fn alias_both_ways(machine: &Machine, first: &Path, second: &Path) {
@@ -155,11 +151,11 @@ fn init_on_another_machine_joins_the_published_tracker() {
     let sandbox = crate::sandbox();
     let (a, b) = untracked_pair(&sandbox);
     let before = event_count(&a);
-    let joined = json(&b, &["init", "--prefix", "other"]);
+    let joined = b.expect_json(["init", "--prefix", "other"]);
     assert_eq!(joined["joined"], Json::Bool(true), "{joined:?}");
     assert_eq!(joined["prefix"].as_str(), Some("ex"));
     assert_eq!(titles(&b), ["shared"]);
-    json(&a, &["sync"]);
+    a.expect_json(["sync"]);
     assert_eq!(event_count(&a), before, "a second init event was written");
     assert_eq!(workspace(&b), workspace(&a));
 }
@@ -170,11 +166,11 @@ fn init_on_a_clone_without_the_tracked_file_adopts_the_published_tracker() {
     let (a, id) = tracked_writer(&sandbox, "from a");
     let b = Machine::new(&sandbox, "b");
     assert!(!b.checkout().join(".beadroll.json").exists());
-    let joined = json(&b, &["init"]);
+    let joined = b.expect_json(["init"]);
     assert_eq!(joined["joined"], Json::Bool(true), "{joined:?}");
     assert_eq!(joined["workspace"], id);
-    json(&b, &["create", "from b"]);
-    json(&a, &["sync"]);
+    b.expect_json(["create", "from b"]);
+    a.expect_json(["sync"]);
     assert_eq!(titles(&a), ["from a", "from b"]);
 }
 
@@ -184,7 +180,7 @@ fn init_after_a_move_adopts_the_tracker_published_under_the_old_id() {
     let (a, moved) = mirrored_tracker(&sandbox);
     let b = Machine::new(&sandbox, "b");
     b.set_origin(&moved);
-    let joined = json(&b, &["init"]);
+    let joined = b.expect_json(["init"]);
     assert_eq!(joined["joined"], Json::Bool(true), "{joined:?}");
     assert_eq!(joined["workspace"].as_str(), Some(workspace(&a).as_str()));
     assert_eq!(titles(&b), ["before the move"]);
@@ -211,7 +207,7 @@ fn init_tracked_keeps_the_tracked_id_the_remote_publishes() {
     let sandbox = crate::sandbox();
     let (_a, id) = tracked_writer(&sandbox, "shared");
     let b = Machine::new(&sandbox, "b");
-    let joined = json(&b, &["init", "--tracked"]);
+    let joined = b.expect_json(["init", "--tracked"]);
     assert_eq!(joined["joined"], Json::Bool(true), "{joined:?}");
     assert_eq!(tracked_file(&b)["workspace"], id);
     assert_eq!(titles(&b), ["shared"]);
@@ -221,7 +217,7 @@ fn init_tracked_keeps_the_tracked_id_the_remote_publishes() {
 fn init_refuses_a_published_tracker_it_cannot_adopt() {
     let sandbox = crate::sandbox();
     let [a, b] = sandbox.machines(["a", "b"]);
-    json(&a, &["init", "--prefix", "ex"]);
+    a.expect_json(["init", "--prefix", "ex"]);
     let other = "{\"workspace\": \"01a12a00-0000-7000-8000-000000000000\"}\n";
     std::fs::write(b.checkout().join(".beadroll.json"), other).expect("a tracked file");
     let refused = b.run(["init", "--json"]);
@@ -246,7 +242,7 @@ fn a_move_without_the_tracker_says_how_to_bring_it_along() {
     let synced = a.run(["sync", "--json"]);
     assert_move_advice(&synced, &old, "origin");
     sync_as_advised(&a, &old, "origin");
-    json(&a, &["sync"]);
+    a.expect_json(["sync"]);
     assert_eq!(titles(&a), ["before the move"]);
     assert_eq!(workspace(&a), old);
 }
@@ -309,9 +305,9 @@ fn init_tracked_names_the_tracker_an_earlier_init_adopted() {
     let sandbox = crate::sandbox();
     let (a, _) = tracked_writer(&sandbox, "shared");
     let b = Machine::new(&sandbox, "b");
-    let joined = json(&b, &["init"]);
+    let joined = b.expect_json(["init"]);
     assert_eq!(joined["joined"], Json::Bool(true), "{joined:?}");
-    json(&b, &["init", "--tracked"]);
+    b.expect_json(["init", "--tracked"]);
     assert_eq!(tracked_file(&b)["workspace"], tracked_file(&a)["workspace"]);
     assert_eq!(workspace(&b), workspace(&a));
     assert_eq!(titles(&b), ["shared"]);
@@ -345,7 +341,7 @@ fn an_adopted_tracker_does_not_remember_origin_by_its_push_url() {
     b.set_origin(&moved);
     let own = format!("file://{}", path_text(&moved));
     b.git(&["remote", "set-url", "--push", "origin", &own]);
-    json(&b, &["sync"]);
+    b.expect_json(["sync"]);
     assert_eq!(workspace(&b), workspace(&a));
     let meta = b.home().join(workspace(&b)).join("meta.json");
     let meta = read_json(&meta);
@@ -399,7 +395,7 @@ fn a_local_origin_moved_away_keeps_its_tracker() {
         );
         assert_eq!(titles(&a), ["before", "while away"]);
         std::fs::rename(&away, &there).unwrap();
-        let synced = json(&a, &["sync"]);
+        let synced = a.expect_json(["sync"]);
         assert_eq!(
             synced["pushed"].as_i64(),
             Some(1),
@@ -412,12 +408,12 @@ fn a_local_origin_moved_away_keeps_its_tracker() {
 fn info_and_recap_name_a_moved_tracker_alike() {
     let sandbox = crate::sandbox();
     let (a, _) = new_store(&sandbox);
-    let before = json(&a, &["info"])["name"].clone();
+    let before = a.info()["name"].clone();
     let moved = clone_mirror(&sandbox, "renamed.git");
     a.set_origin(&moved);
-    json(&a, &["sync"]);
-    let info = json(&a, &["info"]);
-    let recap = json(&a, &["recap"]);
+    a.expect_json(["sync"]);
+    let info = a.info();
+    let recap = a.expect_json(["recap"]);
     let recapped = (recap["workspaces"].as_array().unwrap().iter())
         .find(|tracker| tracker["workspace"] == info["workspace"])
         .unwrap_or_else(|| panic!("no tracker {:?} in {recap:?}", info["workspace"]));
@@ -433,7 +429,7 @@ fn info_and_recap_name_a_moved_tracker_alike() {
 fn a_file_url_clone_finds_the_tracker_its_path_has() {
     let sandbox = crate::sandbox();
     let (a, _) = new_store(&sandbox);
-    json(&a, &["create", "made from the path's clone"]);
+    a.expect_json(["create", "made from the path's clone"]);
     let link = sandbox.root().join("linked");
     std::os::unix::fs::symlink(sandbox.origin().parent().unwrap(), &link).unwrap();
     let named = link.join(sandbox.origin().file_name().unwrap());

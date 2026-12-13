@@ -1,7 +1,5 @@
 use beadroll_test_support::{Json, Machine, json_id};
 
-use super::json;
-
 const NOT_APPLIED: &str =
     "--prefix 'other' is not applied: this tracker's prefix is 'ex', given when it was started";
 
@@ -15,7 +13,7 @@ fn said(machine: &Machine, args: &[&str]) -> Vec<String> {
 }
 
 fn marked(machine: &Machine, args: &[&str]) -> Option<Json> {
-    let answer = json(machine, args);
+    let answer = machine.expect_json(args);
     assert_eq!(answer["prefix"], Json::from("ex"), "{args:?}: {answer:?}");
     answer.get("prefix_not_applied").cloned()
 }
@@ -23,7 +21,7 @@ fn marked(machine: &Machine, args: &[&str]) -> Option<Json> {
 #[test]
 fn a_prefix_given_to_a_tracker_that_has_one_is_said_not_to_apply() {
     let (sandbox, a) = crate::fresh_machine("a");
-    json(&a, &["init", "--prefix", "ex"]);
+    a.expect_json(["init", "--prefix", "ex"]);
     let (other, same, none) = (
         &["init", "--prefix", "other"][..],
         &["init", "--prefix", "ex"][..],
@@ -36,7 +34,7 @@ fn a_prefix_given_to_a_tracker_that_has_one_is_said_not_to_apply() {
     for machine in [&a, &b, &c] {
         assert_eq!(said(machine, other), [NOT_APPLIED]);
         assert_eq!(marked(machine, other), Some(Json::from("other")));
-        let made = json_id(&json(machine, &["create", "keyed"]));
+        let made = json_id(&machine.expect_json(["create", "keyed"]));
         assert!(made.starts_with("ex-"), "{made}");
         for args in [same, none] {
             assert_eq!(said(machine, args), [""; 0], "{args:?}");
@@ -52,7 +50,7 @@ fn a_prefix_given_to_a_tracker_that_has_one_is_said_not_to_apply() {
 #[test]
 fn a_dry_run_says_a_prefix_would_not_apply_to_the_tracker_here() {
     let (sandbox, a) = crate::fresh_machine("a");
-    json(&a, &["init", "--prefix", "ex"]);
+    a.expect_json(["init", "--prefix", "ex"]);
     let export = sandbox.root().join("issues.jsonl");
     std::fs::write(
         &export,
@@ -67,7 +65,7 @@ fn a_dry_run_says_a_prefix_would_not_apply_to_the_tracker_here() {
             .collect();
         let run = a.run(&args);
         run.assert_ok();
-        (run.stdout, json(&a, &args))
+        (run.stdout, a.expect_json(&args))
     };
     let (lines, answer) = planned(&["--prefix", "other"]);
     assert!(

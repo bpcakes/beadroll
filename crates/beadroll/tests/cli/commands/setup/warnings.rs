@@ -1,14 +1,14 @@
 use beadroll_test_support::{Json, Machine, git};
 
-use super::{commit_tracked_file, edit_tracked, json};
+use super::{commit_tracked_file, edit_tracked};
 
 fn commit_tracker(machine: &Machine) {
-    json(machine, &["init", "--tracked", "--prefix", "ex"]);
+    machine.expect_json(["init", "--tracked", "--prefix", "ex"]);
     commit_tracked_file(machine, "tracker");
 }
 
 fn warning(machine: &Machine) -> Option<String> {
-    json(machine, &["info"])["tracked_config_warning"]
+    machine.info()["tracked_config_warning"]
         .as_str()
         .map(str::to_owned)
 }
@@ -35,7 +35,7 @@ fn assert_changed(machine: &Machine) {
 fn info_and_prime_warn_about_a_tracked_file_the_others_do_not_see() {
     let (_sandbox, a) = crate::fresh_machine("a");
     a.git(&["config", "status.showUntrackedFiles", "no"]);
-    json(&a, &["init", "--tracked", "--prefix", "ex"]);
+    a.expect_json(["init", "--tracked", "--prefix", "ex"]);
     let said = warning(&a).expect("a warning");
     assert!(
         said.starts_with(".beadroll.json is not committed"),
@@ -96,7 +96,7 @@ fn line_endings_git_converts_are_no_change() {
 #[test]
 fn a_committed_file_missing_here_is_still_checked_against_the_default_branch() {
     let (_sandbox, a) = crate::fresh_machine("a");
-    json(&a, &["init", "--tracked", "--prefix", "ex"]);
+    a.expect_json(["init", "--tracked", "--prefix", "ex"]);
     a.git(&["add", ".beadroll.json"]);
     a.git(&["commit", "-q", "-m", "tracker"]);
     std::fs::remove_file(a.checkout().join(".beadroll.json")).expect("the tracked file");

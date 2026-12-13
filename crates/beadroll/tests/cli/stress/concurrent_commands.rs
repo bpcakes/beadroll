@@ -307,7 +307,7 @@ impl Fleet {
 
     fn check(&mut self, wave: usize) {
         for machine in self.machines.iter().chain(&self.machines) {
-            let r = machine.bead(["sync"]).expect("a sync report");
+            let r = machine.expect_json(["sync"]);
             let settled = r["waiting_events"].as_i64() == Some(0)
                 && !r["forked_journals"].truthy()
                 && r["integrity"].as_i64() == Some(0);
