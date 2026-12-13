@@ -3,7 +3,8 @@ mod sync_and_errors;
 use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, code, parse_json};
 
 use super::fixtures::{
-    assert_sync_errors, fallback_after_move, first_segment, moved_reader, published_mirror,
+    UNREACHABLE_FETCH, assert_sync_errors, fallback_after_move, first_segment, moved_reader,
+    published_mirror,
 };
 use crate::fixtures::{Replacement, published_issue, replace_foreign_key};
 
@@ -249,6 +250,23 @@ fn diff_epic_includes_incoming_dependency_changes_touching_subtree() {
     );
 }
 
+#[track_caller]
+fn assert_retryable_diff(machine: &Machine, options: &[&str]) {
+    let args = ["diff", "--sync"]
+        .into_iter()
+        .chain(options.iter().copied())
+        .chain(["--json"]);
+    let out = machine.cmd(args).failpoints(UNREACHABLE_FETCH).run();
+    assert_eq!(out.returncode(), 1, "{out:?}");
+    let err = parse_json(&out.stderr).unwrap();
+    assert_eq!(
+        err["error"]["code"].as_str(),
+        Some("REMOTE_UNREACHABLE"),
+        "{err:?}"
+    );
+    assert_eq!(err["error"]["retryable"].as_bool(), Some(true), "{err:?}");
+}
+
 #[test]
 fn diff_sync_since_ahead_cursor_reports_transport_error_instead_of_validation() {
     let (sandbox, a) = crate::rust_only_tracker("a");
@@ -260,12 +278,5 @@ fn diff_sync_since_ahead_cursor_reports_transport_error_instead_of_validation() 
     b.bead(["comments", "add", &key, "peer event"]);
     let cursor_b = prime_cursor(&b);
 
-    let out = a
-        .cmd(["diff", "--sync", "--since", &cursor_b, "--json"])
-        .failpoints("fetch.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip")
-        .run();
-    assert_eq!(out.returncode(), 1, "{}", out.stdout);
-    assert_eq!(code(&out), "REMOTE_UNREACHABLE", "{}", out.stderr);
-    let err = parse_json(&out.stderr).unwrap();
-    assert_eq!(err["error"]["retryable"].as_bool(), Some(true), "{err:?}");
+    assert_retryable_diff(&a, &["--since", &cursor_b]);
 }

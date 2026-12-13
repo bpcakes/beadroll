@@ -5,11 +5,8 @@ use beadroll_test_support::{Json, Machine, code, executable, git, path_text};
 use super::{
     alias_both_ways, clone_mirror, commit_tracked_file, copy_branches, edit_tracked, init_store,
     json, new_store, origin_with_push_rewrite, refs, set_field, subdirectory, titles, tracked_file,
-    two_remotes,
+    tracked_init, two_remotes,
 };
-
-pub(super) const INIT_TRACKER: [&str; 6] =
-    ["init", "--tracked", "--prefix", "ex", "--remote", "tracker"];
 
 pub(super) fn add_rewritten_tracker(machine: &Machine, rule: &str) {
     machine.git(&["config", rule, "company:"]);
@@ -17,7 +14,7 @@ pub(super) fn add_rewritten_tracker(machine: &Machine, rule: &str) {
 }
 
 pub(super) fn remember_tracker(machine: &Machine, tracker: &Path) -> PathBuf {
-    let store = init_store(machine, &INIT_TRACKER);
+    let store = init_store(machine, &tracked_init("tracker"));
     save_remote(&store, path_text(tracker));
     store
 }
@@ -39,10 +36,7 @@ pub(super) fn save_remote(store: &Path, remote: &str) {
 fn init_tracked_given_origins_url_stores_its_name() {
     let (sandbox, a) = crate::fresh_machine("a");
     let origin = path_text(sandbox.origin());
-    json(
-        &a,
-        &["init", "--tracked", "--prefix", "ex", "--remote", origin],
-    );
+    json(&a, &tracked_init(origin));
     assert_eq!(tracked_file(&a)["remote"].as_str(), Some("origin"));
     json(&a, &["create", "before the move"]);
     let moved = clone_mirror(&sandbox, "moved.git");
@@ -86,10 +80,7 @@ fn holds_the_tracker(path: &Path) -> bool {
 #[test]
 fn a_tracked_origin_publishes_the_tracker_where_a_move_left_it_behind() {
     let (sandbox, a) = crate::fresh_machine("a");
-    json(
-        &a,
-        &["init", "--tracked", "--prefix", "ex", "--remote", "origin"],
-    );
+    json(&a, &tracked_init("origin"));
     let id = tracked_file(&a)["workspace"].clone();
     json(&a, &["create", "before the move"]);
     commit_tracked_file(&a, "tracker");
@@ -138,10 +129,7 @@ fn init_tracked_rewrites_a_remote_stored_as_a_url_to_origin() {
     let (sandbox, a) = crate::fresh_machine("a");
     let other = sandbox.bare("other.git");
     let url = path_text(&other);
-    json(
-        &a,
-        &["init", "--tracked", "--prefix", "ex", "--remote", url],
-    );
+    json(&a, &tracked_init(url));
     assert_eq!(tracked_file(&a)["remote"].as_str(), Some(url));
     let id = tracked_file(&a)["workspace"].clone();
     json(&a, &["init", "--tracked", "--remote", "origin"]);
@@ -179,10 +167,7 @@ fn a_tracked_origin_resolves_to_where_git_pushes() {
 #[test]
 fn init_joining_keeps_a_named_remote_as_it_was_chosen() {
     let (sandbox, a) = crate::fresh_machine("a");
-    json(
-        &a,
-        &["init", "--tracked", "--prefix", "ex", "--remote", "origin"],
-    );
+    json(&a, &tracked_init("origin"));
     assert_eq!(tracked_file(&a)["remote"].as_str(), Some("origin"));
     commit_tracked_file(&a, "tracker");
     let key = json(&a, &["create", "shared"])["id"]
@@ -243,7 +228,7 @@ fn a_remote_url_that_names_another_remote_is_still_a_path() {
     let (sandbox, a) = crate::fresh_machine("a");
     let inside = bare_in_checkout(&a, "origin");
     a.git(&["remote", "add", "tracker", "origin"]);
-    json(&a, &INIT_TRACKER);
+    json(&a, &tracked_init("tracker"));
     assert_ne!(
         refs(&inside),
         "",
@@ -293,7 +278,7 @@ fn a_tracked_remote_pushed_to_otherwise_is_a_change() {
     let (sandbox, a) = crate::fresh_machine("a");
     let tracker = sandbox.bare("tracker.git");
     let own = add_push_url(&a, &tracker);
-    json(&a, &INIT_TRACKER);
+    json(&a, &tracked_init("tracker"));
     edit_tracked(&a, "remote", Json::Str(own));
     assert_eq!(code(&a.run(["sync", "--json"])), "CONFIG");
 }
@@ -335,7 +320,7 @@ fn a_tracked_name_spelled_like_the_saved_alias_is_a_change() {
     let (sandbox, a) = crate::fresh_machine("a");
     let (first, second) = two_remotes(&sandbox);
     alias_both_ways(&a, &first, &second);
-    json(&a, &INIT_TRACKER);
+    json(&a, &tracked_init("tracker"));
     edit_tracked(&a, "remote", Json::from("alias"));
     assert_eq!(code(&a.run(["sync", "--json"])), "CONFIG");
     assert_eq!(

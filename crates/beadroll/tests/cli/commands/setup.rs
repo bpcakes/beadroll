@@ -23,6 +23,10 @@ fn workspace(machine: &Machine) -> String {
     info["workspace"].as_str().expect("a workspace").to_owned()
 }
 
+fn tracked_init(remote: &str) -> [&str; 6] {
+    ["init", "--tracked", "--prefix", "ex", "--remote", remote]
+}
+
 fn init_store(machine: &Machine, args: &[&str]) -> PathBuf {
     let init = json(machine, args);
     PathBuf::from(init["path"].as_str().expect("a store path"))

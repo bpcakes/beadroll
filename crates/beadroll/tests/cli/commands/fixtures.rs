@@ -220,6 +220,9 @@ pub(crate) fn fallback_after_move(machine: &Machine, command: &str) -> Json {
     body
 }
 
+pub(crate) const UNREACHABLE_FETCH: &str =
+    "fetch.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip";
+
 pub(crate) fn assert_sync_errors(command: &str) {
     let (_sandbox, a) = crate::rust_only_tracker("a");
     a.create("Local issue");
@@ -229,7 +232,7 @@ pub(crate) fn assert_sync_errors(command: &str) {
             .run()
     };
 
-    let unreachable = run("fetch.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip");
+    let unreachable = run(UNREACHABLE_FETCH);
     let body = unreachable.assert_json();
     let note = body["sync_note"].as_str().unwrap();
     assert!(

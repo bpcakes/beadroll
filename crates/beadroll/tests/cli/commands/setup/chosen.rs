@@ -7,7 +7,7 @@ use super::remotes::{
 };
 use super::{
     init_store, json, new_store, origin_with_push_rewrite, read_json, refs, subdirectory,
-    tracked_file,
+    tracked_file, tracked_init,
 };
 
 fn meta(store: &Path) -> Json {
@@ -71,8 +71,7 @@ fn origins_path_spelled_as_a_url_is_a_url_of_its_own() {
     let elsewhere = sandbox.bare("elsewhere.git");
     let rule = format!("url.file://{}.insteadOf", path_text(&elsewhere));
     a.git(&["config", &rule, &spelled]);
-    let init = ["init", "--tracked", "--prefix", "ex", "--remote", &spelled];
-    json(&a, &init);
+    json(&a, &tracked_init(&spelled));
     assert_eq!(tracked_file(&a)["remote"].as_str(), Some(spelled.as_str()));
     assert!(
         holds_tracker(&elsewhere),

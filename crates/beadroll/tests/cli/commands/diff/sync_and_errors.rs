@@ -4,8 +4,8 @@ use beadroll_core::json::write;
 use beadroll_test_support::events::Event;
 use beadroll_test_support::{Json, Machine, code, json, parse_json};
 
-use super::super::fixtures::first_segment;
-use super::{forge_foreign_issue_key, prime_cursor, published_pair};
+use super::super::fixtures::{UNREACHABLE_FETCH, first_segment};
+use super::{assert_retryable_diff, forge_foreign_issue_key, prime_cursor, published_pair};
 use crate::fixtures::COMPACT_ASCII;
 
 fn append_after_last(path: &std::path::Path, event: Event) {
@@ -31,33 +31,10 @@ fn diff_sync_surfaces_transport_error_for_missing_epic_and_uninitialized_clone()
     let peer_epic = b.create_with("Peer epic", &["-t", "epic"]);
     let peer_uid = b.show(&peer_epic)["uid"].as_str().unwrap().to_owned();
 
-    let missing_epic = a
-        .cmd(["diff", "--sync", "--epic", &peer_uid, "--by-uid", "--json"])
-        .failpoints("fetch.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip")
-        .run();
-    assert_eq!(missing_epic.returncode(), 1, "{}", missing_epic.stdout);
-    assert_eq!(
-        code(&missing_epic),
-        "REMOTE_UNREACHABLE",
-        "{}",
-        missing_epic.stderr
-    );
-    let err = parse_json(&missing_epic.stderr).unwrap();
-    assert_eq!(err["error"]["retryable"].as_bool(), Some(true), "{err:?}");
+    assert_retryable_diff(&a, &["--epic", &peer_uid, "--by-uid"]);
 
     let fresh = crate::rust_only(&sandbox, "fresh");
-    let uninit = fresh
-        .cmd(["diff", "--sync", "--json"])
-        .failpoints("fetch.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip")
-        .run();
-    assert_eq!(uninit.returncode(), 1, "{}", uninit.stdout);
-    assert_eq!(code(&uninit), "REMOTE_UNREACHABLE", "{}", uninit.stderr);
-    let uninit_err = parse_json(&uninit.stderr).unwrap();
-    assert_eq!(
-        uninit_err["error"]["retryable"].as_bool(),
-        Some(true),
-        "{uninit_err:?}"
-    );
+    assert_retryable_diff(&fresh, &[]);
 }
 
 #[test]
@@ -155,7 +132,7 @@ fn diff_and_verbose_log_flag_ignored_additive_format1_updates() {
     let after_cursor = diffed["cursor"].as_str().unwrap().to_owned();
     let fallback_human = a
         .cmd(["diff", "--sync", "--since", &after_cursor])
-        .failpoints("fetch.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip")
+        .failpoints(UNREACHABLE_FETCH)
         .run();
     fallback_human.assert_ok();
     assert_eq!(
