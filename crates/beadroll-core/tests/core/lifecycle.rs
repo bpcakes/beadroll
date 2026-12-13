@@ -7,7 +7,7 @@ use beadroll_core::state::Texts;
 use beadroll_test_support::events::{Event, id, journal, uid};
 use beadroll_test_support::json;
 
-use crate::fixtures::{chained, init, load_texts, sequenced, text_bytes};
+use crate::fixtures::{chained, init, load_texts, sequenced};
 
 fn history() -> Vec<Value> {
     vec![
@@ -124,7 +124,11 @@ fn attempt_admission_agrees_for_file_bytes_and_in_memory_records() {
             assert_eq!(prepared.wanted_texts(), expected, "{name}");
             for &(issue, place) in expected {
                 prepared
-                    .read_texts(issue, place, text_bytes(&saved.encoded().texts, place))
+                    .read_texts(
+                        issue,
+                        place,
+                        place.bytes_in(&saved.encoded().texts).unwrap(),
+                    )
                     .unwrap();
             }
             assert_eq!(
@@ -289,7 +293,7 @@ fn an_unreadable_batch_requests_no_texts_for_its_valid_prefix() {
     let mut complete = read.clone().prepare_appended(batch.clone());
     assert_eq!(complete.wanted_texts(), expected);
     let (issue, place) = expected[0];
-    let texts = text_bytes(&saved.encoded().texts, place);
+    let texts = place.bytes_in(&saved.encoded().texts).unwrap();
     complete.read_texts(issue, place, texts).unwrap();
     assert!(matches!(complete.apply().unwrap(), Extended::Applied(_)));
 
@@ -335,7 +339,7 @@ fn preparation_loads_only_its_batch_and_a_written_extension_reloads_as_replay() 
     );
     assert!(extension.read_texts(issue, place, b"corrupt").is_err());
     extension
-        .read_texts(issue, place, text_bytes(&file, place))
+        .read_texts(issue, place, place.bytes_in(&file).unwrap())
         .unwrap();
     let Extended::Applied(mut next) = extension.apply().unwrap() else {
         panic!("loaded extension")
@@ -411,7 +415,7 @@ fn rewriting_requires_all_texts_and_preserves_unloaded_locations_on_refusal() {
     let mut read = decoded(encoded.clone(), generation);
     let (issue, place) = read.state().all_wanted_texts()[0];
     read.state_mut()
-        .read_texts(issue, place, text_bytes(&encoded.texts, place))
+        .read_texts(issue, place, place.bytes_in(&encoded.texts).unwrap())
         .unwrap();
     let before = read.state().all_wanted_texts();
     assert_eq!(read.prepare_rewrite(0).unwrap_err().issue, uid(2));

@@ -130,3 +130,21 @@ fn content_sums_and_texts_generations_preserve_bytes_and_ended_claims_render_end
         );
     }
 }
+
+#[test]
+fn a_text_place_requires_the_whole_range_in_the_file() {
+    use super::{ContentSum, TextPlace};
+
+    let mut place = TextPlace {
+        at: 1,
+        len: 2,
+        sum: ContentSum::of(b"bc"),
+    };
+    assert_eq!(place.bytes_in(b"abc"), Some(&b"bc"[..]));
+    assert_eq!(place.bytes_in(b"ab"), None);
+    place.at = u64::MAX;
+    assert_eq!(place.bytes_in(b"abc"), None);
+    place.at = 3;
+    place.len = 0;
+    assert_eq!(place.bytes_in(b"abc"), Some(&b""[..]));
+}

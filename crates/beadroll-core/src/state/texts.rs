@@ -85,6 +85,13 @@ pub struct TextPlace {
     pub sum: ContentSum,
 }
 
+impl TextPlace {
+    pub fn bytes_in(self, file: &[u8]) -> Option<&[u8]> {
+        let start = usize::try_from(self.at).ok()?;
+        file.get(start..)?.get(..self.len as usize)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stored {
     pub place: TextPlace,

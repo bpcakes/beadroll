@@ -129,8 +129,8 @@ fn taken(
         .filter_map(EventId::parse);
     let state = projection.state_mut();
     for (uid, place) in state.wanted_texts(about) {
-        let at = usize::try_from(place.at).unwrap_or(usize::MAX);
-        let bytes = (texts.get(at..at.saturating_add(place.len as usize)))
+        let bytes = place
+            .bytes_in(texts)
             .ok_or_else(|| Failure::Failed("the texts are not where they were placed".into()))?;
         (state.read_texts(uid, place, bytes))
             .map_err(|error| Failure::Failed(format!("the texts do not read back: {error}")))?;

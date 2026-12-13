@@ -205,22 +205,26 @@ impl<'de> Deserialize<'de> for Member {
 }
 
 macro_rules! other_kinds {
-    ($other:expr) => {
-        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+    (scalars => $other:expr) => {
+        other_kinds!(numbers_and_booleans => $other);
+
+        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
             Ok($other)
         }
 
-        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
             Ok($other)
         }
-
-        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
-            Ok($other)
-        }
-
-        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
-            Ok($other)
-        }
+    };
+    (numbers_and_booleans => $other:expr) => {
+        other_kinds!($other; visit_bool(bool), visit_i64(i64), visit_u64(u64), visit_f64(f64));
+    };
+    ($other:expr; $($method:ident($kind:ty)),+) => {
+        $(
+            fn $method<E: serde::de::Error>(self, _: $kind) -> Result<Self::Value, E> {
+                Ok($other)
+            }
+        )+
     };
 }
 
@@ -259,7 +263,7 @@ impl<'de> Deserialize<'de> for TextMember {
                 Ok(TextMember(Text::Other))
             }
 
-            other_kinds!(TextMember(Text::Other));
+            other_kinds!(numbers_and_booleans => TextMember(Text::Other));
         }
 
         deserializer.deserialize_any(TextVisitor)
@@ -296,15 +300,7 @@ impl<'de> Deserialize<'de> for DepsMember {
                 Ok(DepsMember(Vec::new(), false))
             }
 
-            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<DepsMember, E> {
-                Ok(DepsMember(Vec::new(), false))
-            }
-
-            fn visit_unit<E: serde::de::Error>(self) -> Result<DepsMember, E> {
-                Ok(DepsMember(Vec::new(), false))
-            }
-
-            other_kinds!(DepsMember(Vec::new(), false));
+            other_kinds!(scalars => DepsMember(Vec::new(), false));
         }
 
         deserializer.deserialize_any(DepsVisitor)
@@ -369,15 +365,7 @@ impl<'de> Deserialize<'de> for Envelope {
                 Ok(Envelope::default())
             }
 
-            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Envelope, E> {
-                Ok(Envelope::default())
-            }
-
-            fn visit_unit<E: serde::de::Error>(self) -> Result<Envelope, E> {
-                Ok(Envelope::default())
-            }
-
-            other_kinds!(Envelope::default());
+            other_kinds!(scalars => Envelope::default());
         }
 
         deserializer.deserialize_any(EnvelopeVisitor)
@@ -441,6 +429,10 @@ mod tests {
         assert!(read.deps.is_empty() && !read.deps_valid);
         assert_eq!(read.data, Data::Other);
         assert_eq!(read.issue, Text::Other);
+        for scalar in [r#""x""#, "null", "true", "-1", "1", "1.5"] {
+            let deps = both_ways(&format!(r#"{{"deps": {scalar}}}"#));
+            assert!(deps.deps.is_empty() && !deps.deps_valid, "{scalar}");
+        }
         assert_eq!(read.v, Some(Value::from("1")));
         let read = both_ways(r#"{"deps": [true, 1.5, null, "x"], "issue": null, "data": null}"#);
         assert!(!read.deps_valid);

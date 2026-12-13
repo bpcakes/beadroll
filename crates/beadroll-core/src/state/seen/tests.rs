@@ -207,7 +207,7 @@ fn extend_with_texts(
 ) -> crate::projection::Projection {
     let mut ext = projection.prepare_extension(vec![record]);
     for (uid, place) in ext.wanted_texts().to_vec() {
-        let slice = &texts[place.at as usize..][..place.len as usize];
+        let slice = place.bytes_in(texts).unwrap();
         ext.read_texts(uid, place, slice).unwrap();
     }
     let crate::projection::Extended::Applied(applied) = ext.apply().unwrap() else {

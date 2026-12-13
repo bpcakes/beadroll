@@ -222,7 +222,7 @@ fn texts_ending_another_claim_than_the_issues_are_never_read_in() {
     let [(_, place)] = state.wanted_texts([uid])[..] else {
         panic!("its texts are there");
     };
-    let bytes = super::text_at(&encoded.texts, place);
+    let bytes = place.bytes_in(&encoded.texts).unwrap();
     let by = state.issue(uid).unwrap().last_ended().unwrap().by;
     for ended in [
         Some(Ended {

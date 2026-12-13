@@ -157,8 +157,7 @@ fn read_back_with_more(edges: usize) -> (Projection, Vec<Record>) {
     let state = projection.state_mut();
     let uid = crate::id::EventId::parse(&id(hub)).unwrap();
     for (uid, place) in state.wanted_texts([uid]) {
-        let at = usize::try_from(place.at).unwrap();
-        let bytes = &texts[at..][..place.len as usize];
+        let bytes = place.bytes_in(&texts).unwrap();
         state.read_texts(uid, place, bytes).unwrap();
     }
     (projection, records)

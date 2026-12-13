@@ -113,18 +113,15 @@ fn awaiting(state: &State) -> Option<Vec<AwaitedAt>> {
 
 type TextFile = Vec<u8>;
 
-fn text_at(file: &[u8], place: crate::state::TextPlace) -> &[u8] {
-    let at = usize::try_from(place.at).unwrap();
-    &file[at..][..place.len as usize]
-}
-
 fn read_in(state: &mut State, file: &[u8], uids: Option<Vec<EventId>>) {
     let wanted = match uids {
         Some(uids) => state.wanted_texts(uids),
         None => state.all_wanted_texts(),
     };
     for (uid, place) in wanted {
-        state.read_texts(uid, place, text_at(file, place)).unwrap();
+        state
+            .read_texts(uid, place, place.bytes_in(file).unwrap())
+            .unwrap();
     }
 }
 

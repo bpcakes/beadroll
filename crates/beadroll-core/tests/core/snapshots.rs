@@ -10,7 +10,7 @@ use beadroll_core::state::KnowledgeScope;
 use beadroll_test_support::events::{Event, id, journal, uid as eid};
 use beadroll_test_support::json;
 
-use crate::fixtures::{chained, init, load_texts, sequenced, text_bytes};
+use crate::fixtures::{chained, init, load_texts, sequenced};
 
 fn records() -> Vec<Value> {
     vec![
@@ -84,7 +84,7 @@ fn complete_export_requires_every_issues_texts_and_failed_loading_grants_nothing
     assert!(summary.read_texts(uid, place, b"damaged").is_err());
     assert!(summary.hydrated().is_err());
     summary
-        .read_texts(uid, place, text_bytes(&encoded.texts, place))
+        .read_texts(uid, place, place.bytes_in(&encoded.texts).unwrap())
         .unwrap();
     assert_eq!(summary.hydrated().unwrap_err().issue, eid(2));
     assert_eq!(

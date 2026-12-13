@@ -362,7 +362,7 @@ fn text_decoder_refuses_duplicate_or_bookkeeping_fields_without_mutating_registe
     let [(_, place)] = decoded.state().all_wanted_texts()[..] else {
         panic!("one issue with texts");
     };
-    let valid_texts = super::text_at(&encoded.texts, place);
+    let valid_texts = place.bytes_in(&encoded.texts).unwrap();
     assert_eq!(&valid_texts[..3], &[3, Field::Title.index() as u8, 0]);
     let reject =
         |mut state: crate::state::State, place: TextPlace, bytes: &[u8], reason: &'static str| {
