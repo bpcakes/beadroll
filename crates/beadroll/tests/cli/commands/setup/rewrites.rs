@@ -3,8 +3,8 @@ use beadroll_test_support::{Json, Machine, Sandbox, code, parse_json, path_text}
 use super::remotes::{INIT_TRACKER, add_push_url, add_rewritten_tracker};
 use super::{
     alias_both_ways, assert_move_advice, clone_mirror, empty_origin, json, mirrored_tracker,
-    new_store, origin_with_push_rewrite, refs, set_origin, subdirectory, sync_rewritten_link,
-    titles, tracked_file, two_remotes, workspace,
+    new_store, origin_with_push_rewrite, refs, subdirectory, sync_rewritten_link, titles,
+    tracked_file, two_remotes, workspace,
 };
 
 #[test]
@@ -40,7 +40,7 @@ fn sync_checks_the_git_config_count_before_discovering_the_workspace() {
     assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
     assert_eq!(sandbox.remote_journal(), Some(before));
     let reader = crate::rust_only(&sandbox, "reader");
-    set_origin(&reader, &other);
+    reader.set_origin(&other);
     json(&reader, &["sync"]);
     assert_eq!(titles(&reader), ["waiting to publish"]);
 }
@@ -56,7 +56,7 @@ fn a_named_origin_is_the_configured_url_whatever_git_rewrites() {
     let sandbox = crate::sandbox();
     let (a, moved) = mirrored_tracker(&sandbox);
     let b = Machine::new(&sandbox, "b");
-    set_origin(&b, &moved);
+    b.set_origin(&moved);
     let spelled = format!("url.file://{}.pushInsteadOf", path_text(&moved));
     b.git(&["config", &spelled, path_text(&moved)]);
     assert_adoption(&a, &b, &["sync", "--remote", "origin"]);
@@ -195,7 +195,7 @@ fn init_asks_a_url_that_names_another_remote_as_the_url_it_is() {
 fn moved_store(sandbox: &Sandbox) -> (Machine, String) {
     let (a, _) = new_store(sandbox);
     let old = workspace(&a);
-    set_origin(&a, &empty_origin(sandbox));
+    a.set_origin(empty_origin(sandbox));
     (a, old)
 }
 
@@ -330,7 +330,7 @@ fn a_moved_tracker_is_adopted_through_a_rewritten_origin() {
     let link = sandbox.root().join("moved-link.git");
     std::os::unix::fs::symlink(&moved, &link).expect("a link");
     let b = Machine::new(&sandbox, "b");
-    set_origin(&b, &link);
+    b.set_origin(&link);
     let rule = format!("url.file://{}.insteadOf", path_text(&moved));
     b.git(&["config", &rule, path_text(&link)]);
     assert_adoption(&a, &b, &["sync"]);
@@ -370,7 +370,7 @@ fn rules_that_fetch_and_push_at_two_repositories_are_refused() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
     let pushed = sandbox.bare("pushed.git");
-    a.git(&["remote", "set-url", "origin", "alias:proj"]);
+    a.set_origin("alias:proj");
     let fetch_rule = format!("url.{}.insteadOf", path_text(sandbox.origin()));
     a.git(&["config", &fetch_rule, "alias:proj"]);
     let push_rule = format!("url.{}.pushInsteadOf", path_text(&pushed));

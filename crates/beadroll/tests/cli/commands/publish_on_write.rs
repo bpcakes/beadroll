@@ -1,7 +1,7 @@
 use beadroll_test_support::{Json, Machine, Sandbox, json, json_line, parse_json};
 
 use super::fixtures::races::during_sibling_sync;
-use super::fixtures::{clone_mirror, rust_machine, set_origin};
+use super::fixtures::{clone_mirror, rust_machine};
 
 fn set_up(sandbox: &Sandbox) -> (Machine, Machine) {
     let a = Machine::new(sandbox, "a").initialized("ex");
@@ -304,7 +304,7 @@ fn sync_after_remote_move_adopts_workspace_and_finalizes_against_it() {
 
     let moved = clone_mirror(&sandbox, "moved-sync.git");
     let local_id = b.create_with("offline before move", &["--offline"]);
-    set_origin(&b, &moved);
+    b.set_origin(&moved);
     let synced_run = b.cmd(["sync", "--json"]).run();
     synced_run.assert_ok();
     let synced = parse_json(&synced_run.stdout).unwrap();
@@ -317,7 +317,7 @@ fn sync_after_remote_move_adopts_workspace_and_finalizes_against_it() {
         b.bead(["info"]).unwrap().get("unpublished").is_none(),
         "adopted workspace must have zero unpublished events"
     );
-    set_origin(&a, &moved);
+    a.set_origin(&moved);
     a.bead(["sync"]);
     assert_eq!(
         a.show(&local_id)["title"].as_str(),

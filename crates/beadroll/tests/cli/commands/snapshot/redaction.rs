@@ -24,10 +24,7 @@ fn snapshot_strips_origin_queries_from_name_and_prefix_but_keeps_local_names() {
     let sandbox = crate::sandbox();
     let snapshot_for = |name: &str, url: &str, init: &[&str], secrets: &[&str]| {
         let machine = Machine::new(&sandbox, name);
-        git(
-            ["remote", "set-url", "origin", url],
-            Some(machine.checkout()),
-        );
+        machine.set_origin(url);
         machine.bead(init);
         checked_snapshot(&machine.run(["snapshot", "--json"]), secrets)
     };
@@ -101,7 +98,7 @@ fn snapshot_keeps_scp_remote_with_at_sign_in_repository_path() {
         ("scp-abs-scope", "host.example:/team/@scope/project.git"),
     ] {
         let m = Machine::new(&sandbox, name);
-        git(["remote", "set-url", "origin", scp], Some(m.checkout()));
+        m.set_origin(scp);
         m.bead(["init", "--offline"]);
 
         let snapshot = m.bead(["snapshot"]).unwrap();

@@ -146,13 +146,6 @@ pub(crate) fn add_coord(sandbox: &Sandbox, machine: &Machine) {
     machine.git(&["remote", "add", "coord", path_text(&coord)]);
 }
 
-pub(crate) fn set_origin(machine: &Machine, url: &Path) {
-    git(
-        ["remote", "set-url", "origin", path_text(url)],
-        Some(machine.checkout()),
-    );
-}
-
 pub(crate) fn published_mirror(sandbox: &Sandbox, name: &str, title: &str) -> (PathBuf, String) {
     let (_writer, issue) =
         crate::fixtures::published_issue(sandbox, Machine::new, "a", "ex", title);

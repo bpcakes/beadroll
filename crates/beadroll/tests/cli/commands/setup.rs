@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use beadroll_core::json::{Format, write};
 use beadroll_test_support::{Json, Machine, Run, Sandbox, code, git, parse_json, path_text};
 
-use super::fixtures::{clone_mirror, event_count, mirror, set_origin};
+use super::fixtures::{clone_mirror, event_count, mirror};
 use crate::fixtures::{commit_tracked_file, coordination_refs as refs, read_json, titles};
 
 mod adoption;
@@ -179,7 +179,7 @@ fn init_after_a_move_adopts_the_tracker_published_under_the_old_id() {
     let sandbox = crate::sandbox();
     let (a, moved) = mirrored_tracker(&sandbox);
     let b = Machine::new(&sandbox, "b");
-    set_origin(&b, &moved);
+    b.set_origin(&moved);
     let joined = json(&b, &["init"]);
     assert_eq!(joined["joined"], Json::Bool(true), "{joined:?}");
     assert_eq!(joined["workspace"].as_str(), Some(workspace(&a).as_str()));
@@ -237,7 +237,7 @@ fn a_move_without_the_tracker_says_how_to_bring_it_along() {
     let old = workspace(&a);
     let moved = empty_origin(&sandbox);
     copy_branches(&sandbox, &moved);
-    set_origin(&a, &moved);
+    a.set_origin(&moved);
     let synced = a.run(["sync", "--json"]);
     assert_move_advice(&synced, &old, "origin");
     sync_as_advised(&a, &old, "origin");
@@ -289,7 +289,7 @@ fn the_advice_to_bring_a_tracker_along_names_the_remote_asked() {
     let a = before_move(&sandbox);
     let old = workspace(&a);
     let moved = empty_origin(&sandbox);
-    set_origin(&a, &moved);
+    a.set_origin(&moved);
     let tracker = sandbox.bare("tracker.git");
     let synced = a.run(["sync", "--remote", path_text(&tracker), "--json"]);
     assert_move_advice(&synced, &old, path_text(&tracker));
@@ -340,7 +340,7 @@ fn an_adopted_tracker_does_not_remember_origin_by_its_push_url() {
     let sandbox = crate::sandbox();
     let (a, moved) = mirrored_tracker(&sandbox);
     let b = Machine::new(&sandbox, "b");
-    set_origin(&b, &moved);
+    b.set_origin(&moved);
     let own = format!("file://{}", path_text(&moved));
     b.git(&["remote", "set-url", "--push", "origin", &own]);
     json(&b, &["sync"]);
@@ -380,12 +380,9 @@ fn a_local_origin_moved_away_keeps_its_tracker() {
                 .components()
                 .count();
             let from_top = format!("{}local.git", "../".repeat(depth));
-            git(
-                ["remote", "set-url", "origin", &from_top],
-                Some(a.checkout()),
-            );
+            a.set_origin(&from_top);
         } else {
-            set_origin(&a, &there);
+            a.set_origin(&there);
         }
         a.bead(["init", "--prefix", "ex"]);
         a.bead(["create", "before"]);
@@ -417,7 +414,7 @@ fn info_and_recap_name_a_moved_tracker_alike() {
     let (a, _) = new_store(&sandbox);
     let before = json(&a, &["info"])["name"].clone();
     let moved = clone_mirror(&sandbox, "renamed.git");
-    set_origin(&a, &moved);
+    a.set_origin(&moved);
     json(&a, &["sync"]);
     let info = json(&a, &["info"]);
     let recap = json(&a, &["recap"]);

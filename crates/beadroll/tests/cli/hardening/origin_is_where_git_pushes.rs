@@ -26,10 +26,7 @@ fn mirror_machine(sandbox: &Sandbox, name: &str) -> (Machine, PathBuf) {
         );
     }
     let m = Machine::new(sandbox, name);
-    git(
-        ["remote", "set-url", "origin", path_text(&mirror)],
-        Some(m.checkout()),
-    );
+    m.set_origin(&mirror);
     git(
         ["remote", "set-url", "--push", "origin", origin],
         Some(m.checkout()),
@@ -63,9 +60,7 @@ fn pushurl_receives_the_tracker() {
 #[test]
 fn mirror_fetching_machine_joins_the_crews_tracker() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("pu");
-    let issue = a.create("one");
-    a.bead(["sync"]);
+    let (a, issue) = crate::fixtures::published_issue(&sandbox, Machine::new, "a", "pu", "one");
     let (m, _) = mirror_machine(&sandbox, "m");
     let sync = m.run(["sync", "--json"]);
     assert_eq!(sync.returncode(), 0, "{}", sync.stderr);
@@ -79,9 +74,8 @@ fn mirror_fetching_machine_joins_the_crews_tracker() {
 #[test]
 fn second_url_does_not_move_the_tracker() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("pu");
-    let issue = a.create("one");
-    a.bead(["sync"]);
+    let (_writer, issue) =
+        crate::fixtures::published_issue(&sandbox, Machine::new, "a", "pu", "one");
     let origin = path_text(sandbox.origin());
     let backup = sandbox.root().join("backup.git");
     git(["clone", "-q", "--bare", origin, path_text(&backup)], None);

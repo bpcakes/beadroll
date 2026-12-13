@@ -52,7 +52,7 @@ fn origin_spelled_otherwise_is_origin_unless_a_rule_rewrites_it() {
     let https = "https://example.invalid/org/repo.git";
     let remembered = |machine: &Machine| {
         let ssh = "git@example.invalid:org/repo.git";
-        machine.git(&["remote", "set-url", "origin", ssh]);
+        machine.set_origin(ssh);
         let args = ["init", "--prefix", "ex", "--offline", "--remote", https];
         meta(&init_store(machine, &args))["remote"].clone()
     };
@@ -132,7 +132,7 @@ fn origin_is_reached_as_configured_where_a_rule_rewrites_it() {
     let tracker = sandbox.bare("tracker.git");
     let rule = format!("url.{}/.insteadOf", path_text(sandbox.root()));
     a.git(&["config", &rule, "company/"]);
-    a.git(&["remote", "set-url", "origin", "company/tracker.git"]);
+    a.set_origin("company/tracker.git");
     json(&a, &["init", "--prefix", "ex", "--remote", "origin"]);
     let tip = || {
         let ask = [
@@ -157,7 +157,7 @@ fn origins_relative_path_made_absolute_is_a_url_of_its_own() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
     let coord = sandbox.bare("coord.git");
-    a.git(&["remote", "set-url", "origin", "../coord.git"]);
+    a.set_origin("../coord.git");
     json(&a, &["init", "--prefix", "ex"]);
     let elsewhere = sandbox.bare("elsewhere.git");
     let rule = format!("url.{}.insteadOf", path_text(&elsewhere));

@@ -4,8 +4,8 @@ use beadroll_test_support::{Json, Machine, code, executable, git, parse_json, pa
 
 use super::{
     alias_both_ways, clone_mirror, commit_tracked_file, copy_branches, edit_tracked, init_store,
-    json, new_store, origin_with_push_rewrite, refs, set_field, set_origin, subdirectory, titles,
-    tracked_file, two_remotes,
+    json, new_store, origin_with_push_rewrite, refs, set_field, subdirectory, titles, tracked_file,
+    two_remotes,
 };
 
 pub(super) const INIT_TRACKER: [&str; 6] =
@@ -47,13 +47,13 @@ fn init_tracked_given_origins_url_stores_its_name() {
     assert_eq!(tracked_file(&a)["remote"].as_str(), Some("origin"));
     json(&a, &["create", "before the move"]);
     let moved = clone_mirror(&sandbox, "moved.git");
-    set_origin(&a, &moved);
+    a.set_origin(&moved);
     json(&a, &["create", "after the move"]);
     let synced = json(&a, &["sync"]);
     let resolved = moved.canonicalize().expect("the moved remote");
     assert_eq!(synced["remote"].as_str(), Some(path_text(&resolved)));
     let b = Machine::new(&sandbox, "b");
-    set_origin(&b, &moved);
+    b.set_origin(&moved);
     a.git(&["push", "-q", "origin", "HEAD:main"]);
     json(&b, &["sync"]);
     assert_eq!(titles(&b), ["after the move", "before the move"]);
@@ -101,7 +101,7 @@ fn a_tracked_origin_publishes_the_tracker_where_a_move_left_it_behind() {
         !holds_the_tracker(&moved),
         "the copy took the tracker's ref"
     );
-    set_origin(&a, &moved);
+    a.set_origin(&moved);
     json(&a, &["sync"]);
     assert!(
         holds_the_tracker(&moved),
@@ -109,7 +109,7 @@ fn a_tracked_origin_publishes_the_tracker_where_a_move_left_it_behind() {
     );
     assert_eq!(tracked_file(&a)["workspace"], id);
     let b = Machine::new(&sandbox, "b");
-    set_origin(&b, &moved);
+    b.set_origin(&moved);
     json(&b, &["sync"]);
     assert_eq!(titles(&b), ["before the move"]);
 }
@@ -314,7 +314,7 @@ fn init_given_a_remotes_name_that_is_also_origins_path_reaches_the_remote() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
     let inside = bare_in_checkout(&a, "tracker");
-    set_origin(&a, &inside);
+    a.set_origin(&inside);
     let named = sandbox.bare("named.git");
     a.git(&["remote", "add", "tracker", path_text(&named)]);
     json(&a, &["init", "--prefix", "ex", "--remote", "tracker"]);

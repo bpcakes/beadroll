@@ -15,10 +15,7 @@ fn set_url_is_followed() {
     a.bead(["sync"]);
     let moved = sandbox.root().join("moved.git");
     std::fs::rename(sandbox.origin(), &moved).expect("the repository moves");
-    git(
-        ["remote", "set-url", "origin", path_text(&moved)],
-        Some(a.checkout()),
-    );
+    a.set_origin(&moved);
     git(["fetch", "-q", "origin"], Some(a.checkout()));
     let sync = a.run(["sync", "--json"]);
     assert_eq!(sync.returncode(), 0, "{}", sync.stderr);
@@ -46,10 +43,7 @@ fn moved_repository_does_not_split_the_crew() {
         ],
         None,
     );
-    git(
-        ["remote", "set-url", "origin", path_text(&new_home)],
-        Some(a.checkout()),
-    );
+    a.set_origin(&new_home);
     let b = Machine::new(&sandbox, "b");
     reclone(&b, &new_home);
     b.bead(["sync"]);

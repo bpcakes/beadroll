@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::fixtures::published_issue;
 use crate::hardening::reclone;
-use beadroll_test_support::{Machine, Sandbox, code, git, parse_json, path_text};
+use beadroll_test_support::{Machine, Sandbox, code, parse_json, path_text};
 
 fn set_up(sandbox: &Sandbox) -> (Machine, String) {
     published_issue(sandbox, Machine::new, "a", "rn", "one")
@@ -19,10 +19,7 @@ fn machine_that_updates_origin_keeps_its_tracker() {
     let sandbox = crate::sandbox();
     let (a, issue) = set_up(&sandbox);
     let renamed = move_repository(&sandbox);
-    git(
-        ["remote", "set-url", "origin", path_text(&renamed)],
-        Some(a.checkout()),
-    );
+    a.set_origin(&renamed);
     let sync = a.run(["sync", "--json"]);
     assert_eq!(sync.returncode(), 0, "{}", sync.stderr);
     assert_eq!(a.show(&issue)["title"].as_str(), Some("one"));
