@@ -65,6 +65,24 @@ fn labels_are_built_on_first_read_and_invalidated_on_change() {
 }
 
 #[test]
+fn reading_one_brief_field_skips_the_other_fields() {
+    let (history, _) = labelled(SMALL);
+    let projection = history.projection();
+    let state = projection.state();
+    let issue = state.resolve(&key(1)).unwrap();
+    let (id, work) = counted(|| state.brief_field(issue, "id"));
+    assert_eq!(id.unwrap().as_str(), Some(issue.key()));
+    assert_eq!(work.of(Work::Relabel), 0);
+    assert_eq!(state.brief_field(issue, "description"), None);
+    let (names, work) = counted(|| state.brief_field(issue, "labels"));
+    assert_eq!(work.of(Work::Relabel), 3);
+    assert_eq!(
+        names,
+        state.brief(issue).into_object().swap_remove("labels")
+    );
+}
+
+#[test]
 fn closes_applied_one_at_a_time_derive_no_labels_and_no_index() {
     grows_linearly(
         "closing every issue one event at a time",

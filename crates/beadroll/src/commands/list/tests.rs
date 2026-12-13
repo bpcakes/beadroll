@@ -4,6 +4,35 @@ use super::*;
 use crate::testing::{actor, tracker, workspace};
 
 #[test]
+fn a_projected_ready_reply_keeps_only_present_fields_in_request_order() {
+    let (sandbox, machine) = tracker();
+    machine.create("One");
+    machine.create("Two");
+    let ws = workspace(&machine, sandbox.origin(), &[]);
+    let who = actor(&machine);
+    let ctx = Context::new(&ws, &who, OutputMode::Json);
+    let args = ReadyArgs {
+        root: None,
+        epic: None,
+        parent: None,
+        filters: FilterArgs {
+            fields: vec!["title,assignee,id,title".into()],
+            sort: Some("leverage".into()),
+            ..FilterArgs::default()
+        },
+        lookup: Lookup::Key,
+    };
+    let reply = ready(&ctx, &args).unwrap();
+    assert!(reply.projection.is_none());
+    let rows = reply.result.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let names = row.as_object().unwrap().keys().collect::<Vec<_>>();
+        assert_eq!(names, ["title", "id"]);
+    }
+}
+
+#[test]
 fn listings_build_only_the_requested_output_even_with_leverage() {
     let (sandbox, machine) = tracker();
     machine.create("Find me");

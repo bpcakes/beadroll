@@ -30,6 +30,18 @@ fn field(issue: &Issue, name: Field) -> Value {
     issue.field(name).cloned().unwrap_or(Value::Null)
 }
 
+fn assignee(issue: &Issue) -> Option<Value> {
+    issue.get(Field::Assignee).filter(|a| a.truthy()).cloned()
+}
+
+fn labels(issue: &Issue) -> Vec<String> {
+    issue.labels().iter().cloned().collect()
+}
+
+fn branch(issue: &Issue) -> Option<Value> {
+    issue.where_().and_then(branch_value).cloned()
+}
+
 fn disputed(st: &State, issue: &Issue) -> Vec<String> {
     let mut names: Vec<String> = (st.disputed_fields(issue).into_iter())
         .map(|field| field.name().to_owned())
@@ -47,12 +59,26 @@ impl State {
             status: field(issue, Field::Status),
             priority: field(issue, Field::Priority),
             issue_type: field(issue, Field::IssueType),
-            assignee: issue.get(Field::Assignee).filter(|a| a.truthy()).cloned(),
-            labels: issue.labels().iter().cloned().collect(),
-            branch: issue.where_().and_then(branch_value).cloned(),
+            assignee: assignee(issue),
+            labels: labels(issue),
+            branch: branch(issue),
             conflicted: disputed(self, issue),
             created_at: field(issue, Field::CreatedAt),
             updated_at: field(issue, Field::UpdatedAt),
+        }
+    }
+
+    pub fn brief_field(&self, issue: &Issue, name: &str) -> Option<Value> {
+        let non_empty = |items: Vec<String>| (!items.is_empty()).then(|| Value::from(items));
+        match name {
+            "id" => Some(Value::from(issue.key())),
+            "uid" => Some(Value::from(issue.uid().to_string())),
+            "assignee" => assignee(issue),
+            "labels" => non_empty(labels(issue)),
+            "branch" => branch(issue),
+            "conflicted" => non_empty(disputed(self, issue)),
+            _ if Brief::FIELD_NAMES.contains(&name) => Some(field(issue, Field::from_name(name)?)),
+            _ => None,
         }
     }
 
