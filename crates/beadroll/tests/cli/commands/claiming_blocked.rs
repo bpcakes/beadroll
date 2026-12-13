@@ -1,6 +1,6 @@
-use beadroll_test_support::{Json, Machine, Sandbox, json};
+use beadroll_test_support::{Json, Machine, Sandbox, compact_json, json};
 
-use super::fixtures::{as_written, lines, linked_record as issue};
+use super::fixtures::{lines, linked_record as issue};
 
 fn tracker(sandbox: &Sandbox) -> (Machine, String) {
     let a = Machine::new(sandbox, "a");
@@ -218,7 +218,7 @@ fn the_json_of_a_blocked_claim_is_the_detail_show_gives() {
     let (a, _) = tracker(&sandbox);
     let claimed = a.bead(["claim", "ex-2", "ex-4"]).expect("the claims");
     let shown = Json::Array(vec![a.show("ex-2"), a.show("ex-4")]);
-    assert_eq!(as_written(&claimed), as_written(&shown));
+    assert_eq!(compact_json(&claimed), compact_json(&shown));
     assert_eq!(claimed[0]["blocked"], json!(true));
     assert_eq!(claimed[1]["blocked"], json!(false));
     for args in [
@@ -227,7 +227,7 @@ fn the_json_of_a_blocked_claim_is_the_detail_show_gives() {
     ] {
         let updated = a.bead(args).expect("the update");
         let shown = Json::Array(vec![a.show("ex-3")]);
-        assert_eq!(as_written(&updated), as_written(&shown), "{args:?}");
+        assert_eq!(compact_json(&updated), compact_json(&shown), "{args:?}");
         assert_eq!(updated[0]["blocked"], json!(true), "{args:?}");
     }
 }

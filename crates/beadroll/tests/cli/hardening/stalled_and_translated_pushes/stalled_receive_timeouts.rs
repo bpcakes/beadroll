@@ -1,9 +1,9 @@
 use std::path::Path;
 use std::time::Instant;
 
-use beadroll_core::json::{Format, write};
 use beadroll_test_support::{
-    Json, Machine, REMOTE_SETTLES, Sandbox, code, executable, json_member, shell_quoted, wait_until,
+    Json, Machine, REMOTE_SETTLES, Sandbox, code, executable, json_line, json_member, shell_quoted,
+    wait_until,
 };
 
 fn set_up(sandbox: &Sandbox) -> (Machine, String) {
@@ -51,7 +51,7 @@ fn stalled_receive_with_a_stderr_flood_is_given_up_before_the_stall_ends() {
         &Json::Array(Vec::new())
     );
     let b = Machine::new(&sandbox, "b").synced();
-    let shown = write(&b.show(&key), Format::ASCII).unwrap();
+    let shown = json_line(&b.show(&key));
     assert!(shown.contains("stalled"), "{shown}");
 }
 

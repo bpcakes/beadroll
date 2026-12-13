@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
-use beadroll_test_support::{Json, Machine, Sandbox, json, json_id};
+use beadroll_test_support::{Json, Machine, Sandbox, compact_json, json, json_id};
 
-use super::fixtures::{CREATED, alone, as_written, linked_record, set};
+use super::fixtures::{CREATED, alone, linked_record, set};
 
 fn record(key: &str, kind: &str, status: &str, parents: &[&str], blocked_by: &[&str]) -> Json {
     let mut fields = json!({"status": status, "issue_type": kind});
@@ -150,7 +150,7 @@ fn several_issues_shown_in_full_are_judged_at_once_as_each_is_judged_alone() {
     let shown = a
         .bead(["show"].into_iter().chain(keys.iter().copied()))
         .unwrap();
-    assert_eq!(as_written(&shown), alone(&a, &keys));
+    assert_eq!(compact_json(&shown), alone(&a, &keys));
     let held: BTreeSet<String> = (shown.as_array().unwrap().iter())
         .filter(|detail| detail["blocked"].as_bool().unwrap())
         .map(|detail| detail["id"].as_str().unwrap().to_owned())
@@ -170,7 +170,7 @@ fn several_issues_shown_in_full_are_judged_at_once_as_each_is_judged_alone() {
                 .chain(["--priority", "1"]),
         )
         .unwrap();
-    assert_eq!(as_written(&updated), alone(&a, &several));
+    assert_eq!(compact_json(&updated), alone(&a, &several));
     let blocked: Vec<bool> = (updated.as_array().unwrap().iter())
         .map(|detail| detail["blocked"].as_bool().unwrap())
         .collect();
@@ -178,7 +178,7 @@ fn several_issues_shown_in_full_are_judged_at_once_as_each_is_judged_alone() {
     a.bead(["close", "ex-gate", "--reason", "done"]);
     let claimed = a.bead(["claim", "ex-c2", "ex-gate2", "ex-c2"]).unwrap();
     assert_eq!(
-        as_written(&claimed),
+        compact_json(&claimed),
         alone(&a, &["ex-c2", "ex-gate2", "ex-c2"])
     );
     let blocked: Vec<bool> = (claimed.as_array().unwrap().iter())

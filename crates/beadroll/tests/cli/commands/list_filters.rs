@@ -1,4 +1,4 @@
-use beadroll_test_support::{Machine, json, json_ids, json_lines, parse_json, printed_id};
+use beadroll_test_support::{Machine, json, json_ids, parse_json, printed_id};
 
 use super::fixtures::{record, validation_errors};
 
@@ -159,9 +159,8 @@ fn a_status_of_another_tool_filters_while_an_issue_has_it() {
         refused(&a, &["list", "-s", "pinned"]),
         format!("unknown status 'pinned': --status takes {TAKEN}, or all for every status")
     );
-    let source = sandbox.root().join("pinned.jsonl");
     let pinned = record("ex-pin", "Pinned", json!({"status": "pinned"}));
-    std::fs::write(&source, json_lines(&[pinned])).expect("the Beads export");
+    let source = sandbox.records("pinned.jsonl", &[pinned]);
     a.bead(["import", source.to_str().expect("a UTF-8 path")]);
     assert_eq!(listed(&a, &["-s", "pinned"]), ["ex-pin"]);
     assert_eq!(listed(&a, &["-s", "pinned,closed"]), ["ex-pin"]);

@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use beadroll_core::json::{Format, Object, write};
+use beadroll_core::json::Object;
 use beadroll_store::{Clock, Settings, uuid7};
 use beadroll_test_support::events::Event;
 use beadroll_test_support::{
-    GIT_IDENTITY, Json, Machine, Run, Sandbox, code, git, git_command, json, parse_json, path_text,
-    run_within,
+    GIT_IDENTITY, Json, Machine, Run, Sandbox, code, compact_json, git, git_command, json,
+    json_line, parse_json, path_text, run_within,
 };
 
 pub(crate) const HELP_COMMANDS: [&str; 36] = [
@@ -332,7 +332,7 @@ pub(crate) fn strict_json(text: &str) -> Json {
 
 pub(crate) fn record_text(head: Json, tail: Json) -> String {
     let members = record_members(head, tail);
-    write(&Json::from(members), Format::ASCII).expect("a record")
+    json_line(&Json::from(members))
 }
 
 pub(crate) const STAND_IN: char = '\u{E000}';
@@ -356,11 +356,7 @@ pub(crate) fn machine_settings(machine: &Machine) -> Arc<Settings> {
     beadroll_test_support::store::settings(machine, &[])
 }
 
-pub(crate) fn as_written(value: &Json) -> String {
-    write(value, Format::COMPACT).unwrap()
-}
-
 pub(crate) fn alone(machine: &Machine, keys: &[&str]) -> String {
     let shown: Vec<Json> = keys.iter().map(|key| machine.show(key)).collect();
-    as_written(&Json::Array(shown))
+    compact_json(&Json::Array(shown))
 }

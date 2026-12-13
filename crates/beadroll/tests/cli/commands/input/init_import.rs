@@ -6,8 +6,7 @@ use super::record;
 fn init_import_takes_the_prefix_its_records_share() {
     let start = |name: &str, records: &[Json], given: &[&str]| {
         let sandbox = crate::sandbox();
-        let file = sandbox.root().join(format!("{name}.jsonl"));
-        std::fs::write(&file, json_lines(records)).unwrap();
+        let file = sandbox.records(&format!("{name}.jsonl"), records);
         let machine = beadroll_test_support::Machine::new(&sandbox, name);
         let mut args = vec!["init"];
         args.extend_from_slice(given);
@@ -212,15 +211,13 @@ fn a_refused_init_import_writes_nothing() {
 #[test]
 fn an_init_dry_run_reads_the_prefix_as_the_init_would() {
     let sandbox = crate::sandbox();
-    let mixed = sandbox.root().join("mixed.jsonl");
-    std::fs::write(
-        &mixed,
-        json_lines(&[
+    let mixed = sandbox.records(
+        "mixed.jsonl",
+        &[
             record("ap-1", "a", json!({})),
             record("zz-1", "b", json!({})),
-        ]),
-    )
-    .unwrap();
+        ],
+    );
     let machine = beadroll_test_support::Machine::new(&sandbox, "plan");
     let planned = machine
         .bead(["init", "--import", mixed.to_str().unwrap(), "--dry-run"])

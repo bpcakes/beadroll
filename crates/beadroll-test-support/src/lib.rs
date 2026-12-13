@@ -84,9 +84,17 @@ pub fn json_find<'a>(items: &'a Json, field: &str, wanted: &str) -> &'a Json {
         .unwrap_or_else(|| panic!("missing {field}={wanted:?} in {items:?}"))
 }
 
-pub fn json_line(value: &Json) -> String {
-    beadroll_core::json::write(value, beadroll_core::json::Format::ASCII)
+fn written(value: &Json, format: beadroll_core::json::Format) -> String {
+    beadroll_core::json::write(value, format)
         .unwrap_or_else(|error| panic!("{value:?} cannot be written: {error}"))
+}
+
+pub fn json_line(value: &Json) -> String {
+    written(value, beadroll_core::json::Format::ASCII)
+}
+
+pub fn compact_json(value: &Json) -> String {
+    written(value, beadroll_core::json::Format::COMPACT)
 }
 
 pub fn path_text(path: &Path) -> &str {

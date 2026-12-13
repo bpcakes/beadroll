@@ -5,6 +5,14 @@ pub(crate) fn id(n: u64) -> EventId {
     EventId::parse(&beadroll_test_support::events::id_at(0x0190_0000_0000, n)).unwrap()
 }
 
+pub(crate) fn journal_id(n: u64) -> String {
+    format!("0190{:04x}-0000-7000-8000-{n:012x}", n % 0x1_0000)
+}
+
+pub(crate) fn journal_event_id(n: u64) -> EventId {
+    EventId::parse(&journal_id(n)).unwrap()
+}
+
 pub(crate) fn event_header(
     id: &str,
     replica: &str,
