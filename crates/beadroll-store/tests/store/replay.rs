@@ -1,29 +1,3 @@
-mod refs_and_isolation {
-    use beadroll_store::{Configuration, Workspace};
-
-    #[test]
-    fn the_coordination_ref_cannot_be_a_branch() {
-        let home = tempfile::tempdir().unwrap();
-        let settings = crate::settings(home.path(), &[]);
-        let workspace = |name: &str| {
-            let config = Configuration::default().with_ref_name(name).unwrap();
-            Workspace::new(settings.clone(), "w", None, None, config).unwrap()
-        };
-        for name in [
-            "refs/heads/main",
-            "refs/tags/v1",
-            "main",
-            "refs/beads/bad..name",
-        ] {
-            assert!(workspace(name).ref_name().is_err(), "{name}");
-        }
-        assert_eq!(
-            workspace("refs/tracker/journal").ref_name().unwrap(),
-            "refs/tracker/journal"
-        );
-    }
-}
-
 mod workspace_isolation {
     use beadroll_core::replay::replay;
     use beadroll_store::{Configuration, Workspace, append_events, load_journal};

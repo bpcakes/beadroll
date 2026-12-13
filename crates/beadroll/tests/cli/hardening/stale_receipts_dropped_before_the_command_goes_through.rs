@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, executable};
+use beadroll_test_support::{Json, Machine, shell_quoted};
 
 use crate::commands::fixtures::{count, ops};
 use crate::fixtures::{crash_after_push, crash_before_push};
@@ -33,12 +33,11 @@ fn unresolved_later_command_keeps_the_accepted_release() {
     crash_after_push(&a, &["release", &x, "--json"]);
     let gate = sandbox.root().join("gate");
     std::fs::create_dir(&gate).unwrap();
-    let hook = sandbox.origin().join("hooks").join("pre-receive");
     let script = format!(
-        "#!/bin/sh\nwhile [ -d '{}' ]; do sleep 0.05; done\nexit 1\n",
-        gate.display()
+        "while [ -d {} ]; do sleep 0.05; done\nexit 1\n",
+        shell_quoted(&gate)
     );
-    executable(&hook, script);
+    let hook = sandbox.timed_hook("pre-receive", &script);
     let later = a
         .cmd(["claim", &y, "--json"])
         .env("BEAD_NET_TIMEOUT", crate::GIVE_UP_ON_A_HELD_PUSH)

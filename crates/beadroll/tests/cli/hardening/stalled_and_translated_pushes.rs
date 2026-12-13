@@ -1,13 +1,9 @@
-use crate::hardening::contains_bytes;
-use std::collections::BTreeMap;
-use std::ffi::OsString;
+use crate::hardening::{Env, contains_bytes};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 mod push_side_translation;
 mod stalled_receive_timeouts;
-
-type Env = BTreeMap<OsString, OsString>;
 
 type Setting = Vec<(&'static str, &'static str)>;
 

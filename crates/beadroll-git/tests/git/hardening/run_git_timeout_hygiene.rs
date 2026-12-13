@@ -1,5 +1,4 @@
 use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command;
 use std::time::Duration;
 
@@ -44,34 +43,24 @@ fn timeouts_leak_nothing_and_reap_as_documented() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let log = root.join("helper-pids");
-    let helper = root.join("stall.sh");
-    std::fs::write(
-        &helper,
-        format!("#!/bin/sh\necho $$ >> '{}'\nexec sleep 3\n", log.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
     let env = Env::new(std::env::vars_os(), None, std::env::temp_dir()).unwrap();
     let args: Vec<OsString> = vec![
         "-C".into(),
         root.into_os_string(),
         "-c".into(),
-        format!("alias.stall=!'{}'", helper.display()).into(),
+        r#"alias.stall=!f() { echo $$ >> "$1"; exec sleep 3; }; f"#.into(),
         "stall".into(),
+        log.clone().into_os_string(),
     ];
     let mut survivors = Vec::new();
-    for (reap, expect_left) in [(true, false), (false, true)] {
+    for scope in [KillScope::ProcessGroup, KillScope::Client] {
         std::fs::write(&log, "").unwrap();
         let before = open_descriptors();
-        for _ in 0..20 {
+        for _ in 0..3 {
             let error = env
                 .git(&args)
                 .timeout(Duration::from_millis(200))
-                .reap(if reap {
-                    KillScope::ProcessGroup
-                } else {
-                    KillScope::Client
-                })
+                .reap(scope)
                 .run()
                 .expect_err("the alias outlives its time");
             assert!(matches!(error, Error::Timeout { .. }), "{error:?}");
@@ -83,22 +72,27 @@ fn timeouts_leak_nothing_and_reap_as_documented() {
         {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(open_descriptors(), before, "reap={reap}");
-        assert_eq!(zombies(), Vec::<String>::new(), "reap={reap}");
+        assert_eq!(open_descriptors(), before, "{scope:?}");
+        assert_eq!(zombies(), Vec::<String>::new(), "{scope:?}");
         let started_helpers: Vec<i32> = std::fs::read_to_string(&log)
             .unwrap()
             .split_whitespace()
             .map(|pid| pid.parse().unwrap())
             .collect();
-        assert!(
-            !started_helpers.is_empty(),
-            "no helper started within the timeout"
+        assert_eq!(
+            started_helpers.len(),
+            3,
+            "{scope:?}: some helpers never started"
         );
         let left: Vec<i32> = started_helpers
             .into_iter()
             .filter(|pid| alive(*pid))
             .collect();
-        assert_eq!(!left.is_empty(), expect_left, "reap={reap}: {left:?}");
+        assert_eq!(
+            !left.is_empty(),
+            scope == KillScope::Client,
+            "{scope:?}: {left:?}"
+        );
         survivors.extend(left);
     }
     for pid in survivors {

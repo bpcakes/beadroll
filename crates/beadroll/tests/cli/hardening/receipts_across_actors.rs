@@ -1,4 +1,4 @@
-use beadroll_test_support::{Machine, Sandbox, executable, json_member, shell_quoted};
+use beadroll_test_support::{Machine, json_member, shell_quoted};
 
 use crate::commands::fixtures::{count, ops};
 use crate::fixtures::{pending_receipts, remote_kinds};
@@ -64,18 +64,11 @@ mod receipts_are_per_actor {
 }
 
 mod in_flight_attempt_across_actors {
-
     use std::path::Path;
 
-    use beadroll_test_support::{REMOTE_SETTLES, wait_until};
+    use beadroll_test_support::{Gate, REMOTE_SETTLES, Sandbox, beside, wait_until};
 
     use super::*;
-    use beadroll_test_support::{Gate, beside};
-
-    fn hook(sandbox: &Sandbox, script: &str) {
-        let hook = sandbox.origin().join("hooks").join("pre-receive");
-        executable(&hook, format!("#!/bin/sh\n{script}"));
-    }
 
     fn settled(sandbox: &Sandbox, done: &Path) {
         wait_until("the stalled push's hook to finish", REMOTE_SETTLES, || {
@@ -100,8 +93,8 @@ mod in_flight_attempt_across_actors {
             shell_quoted(&started),
             shell_quoted(&done),
         );
-        hook(
-            &sandbox,
+        sandbox.timed_hook(
+            "pre-receive",
             &format!(
                 "if mkdir {s} 2>/dev/null; then\n  while [ -d {g} ]; do sleep 0.05; done\n  \
                  touch {d}; exit 0\nfi\nexit 0\n"

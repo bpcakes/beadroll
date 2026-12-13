@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
-use crate::{Open, Sandbox, executable, shell_quoted};
+use crate::{Open, Sandbox, shell_quoted};
 
 pub const REMOTE_SETTLES: Duration = Duration::from_secs(20);
 
@@ -90,8 +90,6 @@ impl Sandbox {
         let started = signals.join("started");
         let finished = signals.join("finished");
         let release = signals.join("release");
-        let directory = self.origin().join("hooks");
-        let hook = directory.join("pre-receive");
         let mut hooks = Vec::new();
         let first = format!("mkdir {} 2>/dev/null", shell_quoted(signals.join("first")));
         let (enter, follow) = match later {
@@ -99,19 +97,16 @@ impl Sandbox {
             LaterPushes::WaitForRelease => (String::from("true"), String::new()),
             LaterPushes::WaitForUpdate => {
                 let updated = shell_quoted(signals.join("updated"));
-                let after = directory.join("reference-transaction");
                 // A timed-out client may disconnect before post-receive runs.
-                executable(
-                    &after,
-                    format!("#!/bin/sh\nif [ \"$1\" = committed ]; then : > {updated}; fi\n"),
-                );
-                hooks.push(after);
+                hooks.push(self.timed_hook(
+                    "reference-transaction",
+                    &format!("if [ \"$1\" = committed ]; then : > {updated}; fi\n"),
+                ));
                 (first, format!("wait_for {updated}"))
             }
         };
         let script = format!(
-            r#"#!/bin/sh
-wait_for() {{
+            r#"wait_for() {{
   n=0
   while [ ! -f "$1" ] && [ "$n" -lt {} ]; do sleep 0.05; n=$((n+1)); done
 }}
@@ -129,8 +124,7 @@ exit 0
             shell_quoted(&release),
             shell_quoted(&finished)
         );
-        executable(&hook, script);
-        hooks.push(hook);
+        hooks.push(self.timed_hook("pre-receive", &script));
         HeldPush {
             hooks,
             started,
@@ -202,6 +196,9 @@ mod tests {
         assert!(!sandbox.receive_pack_running());
         let held = sandbox.hold_pushes(LaterPushes::WaitForUpdate, REMOTE_SETTLES);
         let updated = held.started.with_file_name("updated");
+        for signal in ["first", "started", "release", "finished", "updated"] {
+            assert!(!held.started.with_file_name(signal).exists(), "{signal}");
+        }
         let seed = sandbox.root().join("seed");
         crate::git(
             crate::GIT_IDENTITY

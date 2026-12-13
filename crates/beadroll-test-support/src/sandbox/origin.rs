@@ -1,7 +1,9 @@
 use std::ffi::OsStr;
+use std::path::Path;
 use std::process::Stdio;
 
-use super::{Sandbox, git, git_command, plumbing, printed};
+use super::{Machine, Sandbox, git, git_command, plumbing, printed};
+use crate::path_text;
 
 impl Sandbox {
     pub fn origin_git<I, S>(&self, args: I) -> String
@@ -30,6 +32,14 @@ impl Sandbox {
 
     pub fn origin_bytes(&self, args: &[&str]) -> Vec<u8> {
         plumbing(&self.origin, args, None, "t", "t@example.invalid")
+    }
+
+    /// Returns the published bytes corresponding to a local store file.
+    pub fn published_bytes(&self, machine: &Machine, file: &Path) -> Vec<u8> {
+        let path = file
+            .strip_prefix(machine.store())
+            .expect("a file in the store");
+        self.origin_bytes(&["show", &format!("refs/beads/journal:{}", path_text(path))])
     }
 
     pub fn journal_tip(&self) -> String {

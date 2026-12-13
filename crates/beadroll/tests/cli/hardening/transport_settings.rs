@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read as _, Write as _};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -7,12 +5,11 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::hardening::{git_with_env as git, scratch_git_config};
+use crate::hardening::{Env, git_with_env as git, scratch_git_config, write_git_config};
 use beadroll_test_support::{
     InputMode, Json, Machine, Sandbox, executable, output_with_input, path_text as utf8,
+    shell_quoted,
 };
-
-type Env = BTreeMap<OsString, OsString>;
 
 struct Server {
     address: SocketAddr,
@@ -213,6 +210,19 @@ fn assert_bead_syncs(machine: &Machine, checkout: &Path) {
     claim.assert_ok();
 }
 
+fn include_for(sandbox: &Sandbox, root: &Path, file: &Path) -> Env {
+    // Git matches the directory as a glob even after reading the literal config value.
+    let mut pattern = String::new();
+    for ch in utf8(root).chars() {
+        if matches!(ch, '\\' | '?' | '*' | '[') {
+            pattern.push('\\');
+        }
+        pattern.push(ch);
+    }
+    let key = format!("includeIf.gitdir:{pattern}/.path");
+    scratch_git_config(sandbox, &[(&key, utf8(file))])
+}
+
 #[test]
 fn actions_checkout_token_in_the_repository_config() {
     let sandbox = crate::sandbox();
@@ -220,13 +230,11 @@ fn actions_checkout_token_in_the_repository_config() {
     let server = Server::start(sandbox.root(), token);
     let base = server.base();
     let guard = sandbox.root().join("guard.gitconfig");
-    let header = format!("[http \"{base}/\"]\n\textraheader = X-Guard: 1\n");
-    std::fs::write(&guard, header).unwrap();
-    let (root, guard) = (utf8(sandbox.root()), utf8(&guard));
-    let genv = scratch_git_config(
-        &sandbox,
-        &format!("[includeIf \"gitdir:{root}/\"]\n\tpath = {guard}\n"),
+    write_git_config(
+        &guard,
+        &[(&format!("http.{base}/.extraheader"), "X-Guard: 1")],
     );
+    let genv = include_for(&sandbox, sandbox.root(), &guard);
     let mut env = genv.clone();
     env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
     let checkout = sandbox.root().join("ci");
@@ -250,7 +258,7 @@ fn actions_checkout_token_in_the_repository_config() {
 
 fn ssh_machine(sandbox: &Sandbox) -> (Machine, PathBuf) {
     let mut machine = Machine::new(sandbox, "a");
-    machine.extra.extend(scratch_git_config(sandbox, ""));
+    machine.extra.extend(scratch_git_config(sandbox, &[]));
     machine.extra.extend(fake_ssh(sandbox));
     machine
         .extra
@@ -288,7 +296,12 @@ fn core_ssh_command_in_the_repository_config() {
     let sandbox = crate::sandbox();
     let (a, user_ssh) = ssh_machine(&sandbox);
     let env = ssh_origin(&sandbox, &a);
-    let set = ["config", "--local", "core.sshCommand", utf8(&user_ssh)];
+    let set = [
+        "config",
+        "--local",
+        "core.sshCommand",
+        &shell_quoted(&user_ssh),
+    ];
     git(&set, Some(a.checkout()), &env);
     assert_fetch_and_sync(&a, &env);
 }
@@ -297,17 +310,13 @@ fn core_ssh_command_in_the_repository_config() {
 fn include_if_scoped_url_rewrite() {
     let sandbox = crate::sandbox();
     let ssh = fake_ssh(&sandbox);
-    let work = sandbox.root().join("work");
+    let work = sandbox.root().join(r"work [a]*?\folder");
     std::fs::create_dir(&work).unwrap();
     let include = sandbox.root().join("work.gitconfig");
     let origin = utf8(sandbox.origin());
-    let rewrite = format!("[url \"{origin}\"]\n\tinsteadOf = git@github.com:corp/proj.git\n");
-    std::fs::write(&include, rewrite).unwrap();
-    let (scope, include) = (utf8(&work), utf8(&include));
-    let genv = scratch_git_config(
-        &sandbox,
-        &format!("[includeIf \"gitdir:{scope}/\"]\n\tpath = {include}\n"),
-    );
+    let key = format!("url.{origin}.insteadOf");
+    write_git_config(&include, &[(&key, "git@github.com:corp/proj.git")]);
+    let genv = include_for(&sandbox, &work, &include);
     let checkout = work.join("proj");
     let mut env = genv.clone();
     env.extend(ssh.clone());

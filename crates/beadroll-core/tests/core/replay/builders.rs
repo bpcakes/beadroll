@@ -101,6 +101,19 @@ pub(crate) mod serial {
         }
     }
 
+    /// Returns a comment whose only dependency is the issue's creation.
+    pub(crate) fn first_comment(id: &str, replica: &str, create: &Json, text: &str) -> Json {
+        let issue = id_of(create);
+        built(
+            id,
+            "comment",
+            replica,
+            &[issue],
+            Some(issue),
+            json!({"text": text}),
+        )
+    }
+
     pub(crate) fn with(event: &Json, path: &[&str], value: Json) -> Json {
         let mut event = event.clone();
         let mut at = &mut event;

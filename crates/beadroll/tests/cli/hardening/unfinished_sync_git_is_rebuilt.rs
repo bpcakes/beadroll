@@ -9,19 +9,13 @@ struct Setup {
 }
 
 fn set_up(sandbox: &Sandbox) -> Setup {
-    let config = sandbox.root().join("global.gitconfig");
-    std::fs::write(&config, "").expect("the scratch config");
+    let config = super::scratch_git_config(sandbox, &[]);
     let [mut a, mut b] = sandbox.machines(["a", "b"]);
     for m in [&mut a, &mut b] {
-        m.extra
-            .insert("GIT_CONFIG_GLOBAL".into(), config.as_os_str().to_owned());
-        m.extra.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+        m.extra.extend(config.clone());
     }
     a.bead(["init", "--prefix", "wd"]);
-    let created = a
-        .bead(["create", "one"])
-        .expect("bead create prints the issue");
-    let issue = created["id"].as_str().expect("an id").to_owned();
+    let issue = a.create("one");
     a.bead(["sync"]);
     Setup { a, b, issue }
 }

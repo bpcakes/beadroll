@@ -297,24 +297,21 @@ fn http_secrets_git_sends_are_the_ones_bead_drops() {
 fn ssh_logins_bead_keeps_are_what_git_hands_ssh() {
     let (_dir, root) = scratch();
     let log = root.join("ssh.log");
-    let script = root.join("ssh-log");
+    let script = "./ssh-log";
+    let path = root.join(script);
     std::fs::write(
-        &script,
+        &path,
         "#!/bin/sh\nfor a in \"$@\"; do printf \"%s\\n\" \"$a\" >> \"$SSH_LOG\"; done\nexit 1\n",
     )
     .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let script = format!("'{}'", script.display());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     let log_path = log.display().to_string();
     let handed = |url: &str| -> Vec<String> {
         std::fs::write(&log, "").unwrap();
         ls_remote(
             &root,
             url,
-            &[
-                ("GIT_SSH_COMMAND", script.as_str()),
-                ("SSH_LOG", log_path.as_str()),
-            ],
+            &[("GIT_SSH_COMMAND", script), ("SSH_LOG", log_path.as_str())],
         );
         std::fs::read_to_string(&log)
             .unwrap()

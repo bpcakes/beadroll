@@ -14,13 +14,13 @@ fn sync_under_a_controlling_terminal_cannot_prompt() {
     let fake = bindir.join("ssh");
     let marker = sandbox.root().join("fake-ssh-ran");
     let program = format!(
-        "#!/bin/sh\necho ran >> '{}'\nexec 3<>/dev/tty || {{ echo 'fake-ssh: no terminal' >&2; \
+        "#!/bin/sh\necho ran >> {}\nexec 3<>/dev/tty || {{ echo 'fake-ssh: no terminal' >&2; \
          exit 255; }}\nprintf 'Passphrase: ' >&3\nread x <&3\nexit 255\n",
-        marker.display()
+        shell_quoted(&marker)
     );
     executable(&fake, program);
     let mut env = a.env(None, "codex");
-    env.insert("GIT_SSH_COMMAND".into(), fake.into_os_string());
+    env.insert("GIT_SSH_COMMAND".into(), shell_quoted(&fake).into());
     env.insert("BEAD_NET_TIMEOUT".into(), "30".into());
     let mut path = bindir.into_os_string();
     path.push(":");

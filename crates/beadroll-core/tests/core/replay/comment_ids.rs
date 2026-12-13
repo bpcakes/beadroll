@@ -6,13 +6,7 @@ use super::builders::{id_of, serial};
 fn new_comment_integer_survives_collision_with_later_legacy_import() {
     let mut f = serial::Fixture::new();
     let (init, create) = f.base();
-    let comment = f.event(
-        "comment",
-        "a",
-        &[id_of(&create)],
-        Some(id_of(&create)),
-        json!({"text": "existing"}),
-    );
+    let comment = serial::first_comment(&f.next_id(), "a", &create, "existing");
     let events = vec![init, create, comment.clone()];
     let before = serial::replayed(&events)
         .hydrated()
@@ -45,13 +39,8 @@ const COLLIDING: [&str; 2] = [
 fn colliding_derived_ids_are_told_apart_by_event_id_whatever_arrives_first() {
     let mut f = serial::Fixture::new();
     let (init, create) = f.base();
-    let on = Some(id_of(&create));
-    let comment = |id: &str, replica: &str, text: &str| {
-        let data = json!({"text": text});
-        serial::built(id, "comment", replica, &[id_of(&create)], on, data)
-    };
-    let first = comment(COLLIDING[0], "b", "sorts first");
-    let second = comment(COLLIDING[1], "c", "sorts second");
+    let first = serial::first_comment(COLLIDING[0], "b", &create, "sorts first");
+    let second = serial::first_comment(COLLIDING[1], "c", &create, "sorts second");
     let alone = |event: &Json, text: &str| {
         let state = serial::replayed(&[init.clone(), create.clone(), event.clone()]);
         serial::exported_comment(&state, "ex-one", text).as_i64()

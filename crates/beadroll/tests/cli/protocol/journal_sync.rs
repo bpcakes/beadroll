@@ -39,10 +39,6 @@ fn two_with(sandbox: &Sandbox, a: &Machine, make: Make) -> Machine {
     make(sandbox, "b").synced()
 }
 
-fn remote_blob(sandbox: &Sandbox, path: &str) -> String {
-    sandbox.origin_git(["show", format!("refs/beads/journal:{path}").as_str()])
-}
-
 fn git_wrapper(sandbox: &Sandbox, action: &str, marker: &Path, after: HookPosition) -> OsString {
     let (git, marker) = (shell_quoted(git_on_path()), shell_quoted(marker));
     let held = if after == HookPosition::After {

@@ -1,5 +1,5 @@
 use beadroll_test_support::events::claim_data;
-use beadroll_test_support::{Machine, code, descendants, json_id, parse_json, skipped_as_root};
+use beadroll_test_support::{Machine, code, descendants, parse_json, skipped_as_root};
 
 mod publication;
 
@@ -16,9 +16,10 @@ use beadroll_sync::{Link, PublishMode, PushOutcome, Tx, locked};
 
 use super::json;
 use crate::commands::fixtures::machine_settings;
+use crate::fixtures::{crash_after_push, crash_before_push, pending_attempts, pending_receipts};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PendingSetup {
+enum PendingSetup {
     Local,
     Published,
 }
@@ -31,63 +32,50 @@ struct SettledState {
 }
 
 fn settled(machine: &Machine, key: &str) -> SettledState {
-    let pending = machine.store().join("pending");
-    let names: Vec<String> = std::fs::read_dir(&pending)
-        .map(|entries| {
-            entries
-                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    let count = |suffix: &str| names.iter().filter(|n| n.ends_with(suffix)).count();
-    let shown = json(machine, &["show", key]);
     SettledState {
-        pending_json: count(".json"),
-        pending_command: count(".command"),
-        claimed: shown[0].get("claim").is_some(),
+        pending_json: pending_attempts(machine).len(),
+        pending_command: pending_receipts(machine).len(),
+        claimed: machine.show(key).get("claim").is_some(),
     }
 }
 
+#[track_caller]
+fn assert_settlement(machine: &Machine, key: &str, setup: PendingSetup) {
+    let before = SettledState {
+        pending_json: 1,
+        pending_command: 1,
+        claimed: false,
+    };
+    assert_eq!(settled(machine, key), before, "{setup:?}, before sync");
+    json(machine, &["sync"]);
+    let expected = match setup {
+        PendingSetup::Published => SettledState {
+            pending_json: 0,
+            pending_command: 1,
+            claimed: true,
+        },
+        PendingSetup::Local => SettledState {
+            pending_json: 0,
+            pending_command: 0,
+            claimed: false,
+        },
+    };
+    assert_eq!(settled(machine, key), expected, "{setup:?}, after sync");
+}
+
 #[test]
-fn pending_attempts_a_stopped_claim_left_are_settled_by_sync() {
-    let cases = [
-        (
-            "BEAD_TEST_CRASH_AFTER_PUSH",
-            99,
-            SettledState {
-                pending_json: 0,
-                pending_command: 1,
-                claimed: true,
-            },
-        ),
-        (
-            "BEAD_TEST_CRASH_BEFORE_PUSH",
-            98,
-            SettledState {
-                pending_json: 0,
-                pending_command: 0,
-                claimed: false,
-            },
-        ),
-    ];
-    for (hook, status, expected) in cases {
-        let (_sandbox, m) = crate::fresh_machine("m");
-        json(&m, &["init", "--prefix", "ex"]);
-        let x = json_id(&json(&m, &["create", "x"]));
-        json(&m, &["sync"]);
-        let stopped = m.cmd(["claim", &x]).env(hook, "1").run();
-        assert_eq!(stopped.returncode(), status, "{hook}: {}", stopped.stderr);
-        assert_eq!(
-            settled(&m, &x),
-            SettledState {
-                pending_json: 1,
-                pending_command: 1,
-                claimed: false,
-            },
-            "{hook}: before settling"
-        );
-        json(&m, &["sync"]);
-        assert_eq!(settled(&m, &x), expected, "{hook}, settled");
+fn this_build_settles_the_selected_writers_stopped_claims() {
+    for setup in [PendingSetup::Published, PendingSetup::Local] {
+        let (_sandbox, m) = crate::tracker("m");
+        let key = m.create("x");
+        m.bead(["sync"]);
+        let claim = ["claim", &key];
+        match setup {
+            PendingSetup::Published => crash_after_push(&m, &claim),
+            PendingSetup::Local => crash_before_push(m.cmd(claim)),
+        }
+        let reader = m.with_bead(beadroll_test_support::built_bead());
+        assert_settlement(&reader, &key, setup);
     }
 }
 
@@ -132,55 +120,19 @@ fn leave_pending(ws: &Workspace, actor: &Value, issue: &str, publish: PendingSet
 }
 
 #[test]
-fn pending_attempts_left_in_process_are_settled_by_sync() {
-    for (publish, expected) in [
-        (
-            true,
-            SettledState {
-                pending_json: 0,
-                pending_command: 1,
-                claimed: true,
-            },
-        ),
-        (
-            false,
-            SettledState {
-                pending_json: 0,
-                pending_command: 0,
-                claimed: false,
-            },
-        ),
-    ] {
-        let (_sandbox, r) = crate::fresh_rust_machine("r");
-        json(&r, &["init", "--prefix", "ex"]);
-        let x = json_id(&json(&r, &["create", "x"]));
-        json(&r, &["sync"]);
+fn the_selected_reader_settles_claims_left_in_process_by_this_build() {
+    for setup in [PendingSetup::Published, PendingSetup::Local] {
+        let (sandbox, r) = crate::rust_only_tracker("r");
+        let x = r.create("x");
+        r.bead(["sync"]);
         let settings = machine_settings(&r);
         let ws = find_workspace(&settings).unwrap();
         let st = replay(load_journal(&ws).unwrap()).unwrap();
         let uid = st.resolve(&x).unwrap().uid().to_string();
         let actor = beadroll_test_support::json!({"agent": "codex", "thread": "r-thread-0001"});
-        leave_pending(
-            &ws,
-            &actor,
-            &uid,
-            if publish {
-                PendingSetup::Published
-            } else {
-                PendingSetup::Local
-            },
-        );
-        assert_eq!(
-            settled(&r, &x),
-            SettledState {
-                pending_json: 1,
-                pending_command: 1,
-                claimed: false,
-            },
-            "before settling"
-        );
-        json(&r, &["sync"]);
-        assert_eq!(settled(&r, &x), expected, "published={publish}, settled");
+        leave_pending(&ws, &actor, &uid, setup);
+        let reader = r.with_bead(sandbox.bead());
+        assert_settlement(&reader, &x, setup);
     }
 }
 

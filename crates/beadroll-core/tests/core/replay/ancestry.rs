@@ -140,13 +140,7 @@ fn invalid_placeholder_cannot_bridge_a_broken_machine_chain() {
 fn identical_misplaced_duplicate_does_not_reorder_own_journal() {
     let mut f = serial::Fixture::new();
     let (init, create) = f.base();
-    let first = f.event(
-        "comment",
-        "z",
-        &[id_of(&create)],
-        Some(id_of(&create)),
-        json!({"text": "first"}),
-    );
+    let first = serial::first_comment(&f.next_id(), "z", &create, "first");
     let second = f.event(
         "comment",
         "z",

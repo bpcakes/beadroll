@@ -7,24 +7,26 @@ mod ref_validation {
             .prefix("bead-ref-validation-")
             .tempdir()
             .unwrap();
-        let settings = crate::settings(home.path(), &[("BEAD_WORKSPACE", "ref-audit")]);
-        let workspace = |name: &str| {
-            let config = Configuration::default().with_ref_name(name).unwrap();
-            Workspace::new(settings.clone(), "ref-audit", None, None, config).unwrap()
-        };
-        for name in [
-            "main",
-            "refs/heads/main",
-            "refs/tags/v1",
-            "refs/remotes/origin/main",
-            "refs/beads/../foo",
-            "refs/beads/bad..name",
-        ] {
-            let error = workspace(name).ref_name().unwrap_err();
-            assert_eq!(error.code().as_str(), "CONFIG", "{name}");
-        }
-        for name in ["refs/beads/journal", "refs/beads/δ", "refs/tracker/journal"] {
-            assert_eq!(workspace(name).ref_name().unwrap(), name);
+        for vars in [&[][..], &[("BEAD_WORKSPACE", "ref-audit")]] {
+            let settings = crate::settings(home.path(), vars);
+            let workspace = |name: &str| {
+                let config = Configuration::default().with_ref_name(name).unwrap();
+                Workspace::new(settings.clone(), "ref-audit", None, None, config).unwrap()
+            };
+            for name in [
+                "main",
+                "refs/heads/main",
+                "refs/tags/v1",
+                "refs/remotes/origin/main",
+                "refs/beads/../foo",
+                "refs/beads/bad..name",
+            ] {
+                let error = workspace(name).ref_name().unwrap_err();
+                assert_eq!(error.code().as_str(), "CONFIG", "{name}");
+            }
+            for name in ["refs/beads/journal", "refs/beads/δ", "refs/tracker/journal"] {
+                assert_eq!(workspace(name).ref_name().unwrap(), name);
+            }
         }
     }
 }

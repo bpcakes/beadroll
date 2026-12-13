@@ -2,8 +2,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use beadroll_test_support::{
-    Json, Machine, REMOTE_SETTLES, Sandbox, executable, json_line, json_member, shell_quoted,
-    wait_until,
+    Json, Machine, REMOTE_SETTLES, Sandbox, json_line, json_member, shell_quoted, wait_until,
 };
 
 fn set_up(sandbox: &Sandbox) -> (Machine, String) {
@@ -21,13 +20,12 @@ fn stalled_receive_with_a_stderr_flood_is_given_up_before_the_stall_ends() {
     let sandbox = crate::sandbox();
     let (a, key) = set_up(&sandbox);
     let done = sandbox.root().join("hook-done");
-    let hook = sandbox.origin().join("hooks").join("pre-receive");
     let script = format!(
-        "#!/bin/sh\ncat >/dev/null\nhead -c 204800 /dev/zero | tr '\\0' x >&2\nsleep 8\ntouch \
+        "cat >/dev/null\nhead -c 204800 /dev/zero | tr '\\0' x >&2\nsleep 8\ntouch \
          {}\nexit 0\n",
         shell_quoted(&done)
     );
-    executable(&hook, &script);
+    let hook = sandbox.timed_hook("pre-receive", &script);
     a.bead(["comments", "add", &key, "stalled", "--offline"]);
     let started = Instant::now();
     let stalled = a
@@ -61,13 +59,12 @@ fn claim_whose_ack_is_held_by_a_slow_post_receive_is_recovered() {
     let (a, key) = set_up(&sandbox);
     let gate = sandbox.root().join("slow-once");
     let done = sandbox.root().join("slow-done");
-    let hook = sandbox.origin().join("hooks").join("post-receive");
     let script = format!(
-        "#!/bin/sh\ncat >/dev/null\nif mkdir {} 2>/dev/null; then sleep 4; touch {}; fi\nexit 0\n",
+        "cat >/dev/null\nif mkdir {} 2>/dev/null; then sleep 4; touch {}; fi\nexit 0\n",
         shell_quoted(&gate),
         shell_quoted(&done)
     );
-    executable(&hook, &script);
+    sandbox.timed_hook("post-receive", &script);
     let claimed = a
         .cmd(["claim", &key, "--json"])
         .env("BEAD_NET_TIMEOUT", "1.5")

@@ -1,25 +1,7 @@
-use std::collections::BTreeMap;
-use std::ffi::OsString;
+use beadroll_test_support::{Json, Machine, git_command, json_member, path_text, shell_quoted};
 
-use beadroll_test_support::{Json, Machine, Sandbox, git_command, json_member};
-
+use super::{config_env, scratch_git_config, write_git_config};
 use crate::fixtures::info_in as info;
-
-fn git_env(sandbox: &Sandbox, text: &str) -> BTreeMap<OsString, OsString> {
-    let entries = std::fs::read_dir(sandbox.root()).unwrap();
-    let taken = entries
-        .filter(|entry| {
-            let name = entry.as_ref().unwrap().file_name();
-            name.as_encoded_bytes().starts_with(b"gitconfig-")
-        })
-        .count();
-    let path = sandbox.root().join(format!("gitconfig-{taken}"));
-    std::fs::write(&path, text).unwrap();
-    BTreeMap::from([
-        ("GIT_CONFIG_GLOBAL".into(), path.into_os_string()),
-        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-    ])
-}
 
 #[test]
 fn origin_shapes_git_reads_as_remotes_are_one_workspace() {
@@ -60,19 +42,18 @@ fn upper_case_scheme_is_the_same_remote() {
 fn scp_and_shorthand_origins_sync() {
     let sandbox = crate::sandbox();
     let ssh = sandbox.fake_ssh();
-    let mut alias = git_env(&sandbox, "");
-    alias.insert("GIT_SSH_COMMAND".into(), ssh.into_os_string());
+    let mut alias = scratch_git_config(&sandbox, &[]);
+    alias.insert("GIT_SSH_COMMAND".into(), shell_quoted(&ssh).into());
     alias.insert(
         "FAKE_SSH_ROOT".into(),
         sandbox.root().as_os_str().to_owned(),
     );
-    let rewrite = format!(
-        "[url \"{}/\"]\n\tinsteadOf = gh:\n",
-        sandbox.root().display()
-    );
+    let rewrite = sandbox.root().join("rewrite.gitconfig");
+    let key = format!("url.{}/.insteadOf", path_text(sandbox.root()));
+    write_git_config(&rewrite, &[(&key, "gh:")]);
     let shapes = [
         ("ssh-alias", "myhost:{name}.git", alias),
-        ("insteadof", "gh:{name}.git", git_env(&sandbox, &rewrite)),
+        ("insteadof", "gh:{name}.git", config_env(&rewrite)),
     ];
     for (shape, template, env) in shapes {
         let name = format!("tracker-{shape}");

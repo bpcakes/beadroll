@@ -1,47 +1,12 @@
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::path::Path;
 
 use beadroll_core::json::write;
-use beadroll_store::glob_ending;
 use beadroll_test_support::{
     Json, Machine, failure_code, git, json, json_record, parse_json, printed_id,
 };
 
 use crate::commands::fixtures::{count, ops};
-use crate::fixtures::{COMPACT_ASCII, crash_after_push, journal_events};
-
-fn remote_blob(remote: &Path, revision_path: &str) -> Vec<u8> {
-    let output = beadroll_test_support::git_command()
-        .arg("--git-dir")
-        .arg(remote)
-        .args(["show", revision_path])
-        .stdin(Stdio::null())
-        .output()
-        .expect("git starts");
-    assert!(
-        output.status.success(),
-        "git show {revision_path} failed ({}): {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output.stdout
-}
-
-fn replicas(machine: &Machine) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(machine.store().join("events")) else {
-        return Vec::new();
-    };
-    entries
-        .map(|entry| entry.expect("a directory entry").path())
-        .collect()
-}
-
-fn attempts(machine: &Machine) -> Vec<PathBuf> {
-    let replicas = replicas(machine).into_iter();
-    replicas
-        .flat_map(|replica| glob_ending(&replica.join("claims"), ".json"))
-        .collect()
-}
+use crate::fixtures::{COMPACT_ASCII, confirmed_attempts, crash_after_push, journal_events};
 
 fn read_text(path: &Path) -> String {
     std::fs::read_to_string(path)
@@ -67,16 +32,11 @@ fn damaged_immutable_attempt_cannot_replace_remote_transaction() {
     ]);
     b.bead(["sync"]);
 
-    let attempt = attempts(&b)
+    let attempt = confirmed_attempts(&b)
         .into_iter()
         .find(|path| read_text(path).lines().count() == 3)
         .expect("an attempt of three lines");
-    let store = b.store();
-    let rel = attempt
-        .strip_prefix(&store)
-        .expect("an attempt in b's store");
-    let rel = rel.to_str().expect("a UTF-8 path");
-    let accepted = remote_blob(sandbox.origin(), &format!("refs/beads/journal:{rel}"));
+    let accepted = sandbox.published_bytes(&b, &attempt);
     let text = read_text(&attempt);
     std::fs::write(
         &attempt,
@@ -89,10 +49,7 @@ fn damaged_immutable_attempt_cannot_replace_remote_transaction() {
     let shown = c.show(&key);
     assert_eq!(shown["title"], Json::from("accepted"), "{shown:?}");
     assert_eq!(shown.get("labels"), Some(&json!(["kept"])), "{shown:?}");
-    assert_eq!(
-        remote_blob(sandbox.origin(), &format!("refs/beads/journal:{rel}")),
-        accepted
-    );
+    assert_eq!(sandbox.published_bytes(&b, &attempt), accepted);
 }
 
 #[test]

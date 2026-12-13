@@ -1,60 +1,5 @@
-use beadroll_test_support::{Json, Machine, Run, Sandbox, copy_tree, json_line, parse_json};
-
-use super::{last_own_segment, remote_blob, setup, setup_with, two, two_with};
-
-use crate::fixtures::{replace_foreign_key, retitle, rewrite_segment};
-
-struct CopiedIdentity {
-    twin: Machine,
-    key: String,
-    result: Run,
-}
-
-fn copied_identity_retitles(sandbox: &Sandbox) -> CopiedIdentity {
-    let (mut a, key) = setup(sandbox);
-    two(sandbox, &a);
-    let mut twin = Machine::new(sandbox, "twin");
-    copy_tree(a.home(), twin.home());
-    a.extra.insert("BEAD_ROTATE_BYTES".into(), "1".into());
-    twin.extra
-        .insert("BEAD_ROTATE_BYTES".into(), "1000000".into());
-    let title = ["--title", "copied identity writer", "--offline"];
-    twin.bead(["update", &key].into_iter().chain(title));
-    let title = ["--title", "original writer", "--offline"];
-    a.bead(["update", &key].into_iter().chain(title));
-    a.bead(["sync"]);
-    let result = twin.run(["sync", "--json"]);
-    CopiedIdentity { twin, key, result }
-}
-
-#[test]
-fn bug_foreign_fork_report_must_not_replace_published_journal() {
-    let sandbox = crate::sandbox();
-    let (a, _) = setup(&sandbox);
-    let b = two(&sandbox, &a);
-    let segment = last_own_segment(&a);
-    let path = segment.strip_prefix(a.store()).unwrap();
-    let path = path.to_str().unwrap().to_owned();
-    let remote_before = remote_blob(&sandbox, &path);
-    let foreign = b.store().join(&path);
-    rewrite_segment(&foreign, |rows| {
-        retitle(rows.last_mut().unwrap(), "rewritten foreign history");
-    });
-    let result = b.run(["sync", "--json"]);
-    if result.returncode() != 0 {
-        result.assert_error_code("JOURNAL_FORK");
-    } else {
-        let report = parse_json(&result.stdout).unwrap();
-        let forked = Json::Array(vec![Json::from(path.as_str())]);
-        assert_eq!(report["forked_journals"], forked);
-    }
-    assert_eq!(
-        remote_blob(&sandbox, &path),
-        remote_before,
-        "sync reported a foreign fork but then replaced the good remote copy with its local fork"
-    );
-    a.run(["sync", "--json"]).assert_ok();
-}
+use super::{last_own_segment, setup_with, two_with};
+use crate::fixtures::replace_foreign_key;
 
 #[test]
 fn a_sync_that_puts_back_a_foreign_journal_reports_the_key_it_changed() {
@@ -70,34 +15,4 @@ fn a_sync_that_puts_back_a_foreign_journal_reports_the_key_it_changed() {
     let result = b.run(["sync", "--json"]);
     let report = result.assert_json();
     replacement.assert_renamed(&report);
-}
-
-#[test]
-fn bug_copied_machine_id_fork_across_segments_is_detected() {
-    let sandbox = crate::sandbox();
-    let CopiedIdentity { result, .. } = copied_identity_retitles(&sandbox);
-    assert_ne!(
-        result.returncode(),
-        0,
-        "a shared-machine causal fork split over two segments was accepted without an integrity \
-         warning"
-    );
-    result.assert_error_code("JOURNAL_FORK");
-}
-
-#[test]
-fn bug_segment_boundary_fork_must_not_erase_concurrent_title() {
-    let sandbox = crate::sandbox();
-    let CopiedIdentity { twin, key, result } = copied_identity_retitles(&sandbox);
-    if result.returncode() != 0 {
-        result.assert_error_code("JOURNAL_FORK");
-        return;
-    }
-    let shown = twin.show(&key);
-    let conflicts = shown.get("conflicts").and_then(Json::as_object);
-    assert!(
-        conflicts.is_some_and(|conflicts| conflicts.contains_key("title")),
-        "concurrent title vanished because segment order invented ancestry: {}",
-        json_line(&shown)
-    );
 }

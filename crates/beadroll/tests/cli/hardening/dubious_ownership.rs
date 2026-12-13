@@ -2,13 +2,10 @@ use std::process::{Command, Stdio};
 
 use beadroll_test_support::{Machine, Sandbox, git_command};
 
-fn refused_checkout(locale: &str) -> Option<(Sandbox, Machine)> {
+fn refused_checkout(locale: &str) -> Option<(Sandbox, Machine, String)> {
     let (sandbox, mut a) = crate::fresh_machine("a");
-    let scratch = sandbox.root().join("global.gitconfig");
-    std::fs::write(&scratch, "").unwrap();
+    a.extra.extend(super::scratch_git_config(&sandbox, &[]));
     let extra = [
-        ("GIT_CONFIG_GLOBAL", scratch.into_os_string()),
-        ("GIT_CONFIG_NOSYSTEM", "1".into()),
         ("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1".into()),
         ("LANG", locale.into()),
         ("LC_ALL", locale.into()),
@@ -33,7 +30,12 @@ fn refused_checkout(locale: &str) -> Option<(Sandbox, Machine)> {
         );
         return None;
     }
-    Some((sandbox, a))
+    let fix = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("git config --global --add safe.directory "))
+        .unwrap_or_else(|| panic!("git gave no fix: {stderr}"));
+    Some((sandbox, a, fix.to_owned()))
 }
 
 fn translates(locale: &str) -> bool {
@@ -50,7 +52,7 @@ fn translates(locale: &str) -> bool {
 
 #[test]
 fn dubious_ownership_gives_gits_reason_and_fix() {
-    let Some((_sandbox, a)) = refused_checkout("C") else {
+    let Some((_sandbox, a, _)) = refused_checkout("C") else {
         return;
     };
     for argv in ["info", "sync"] {
@@ -69,15 +71,11 @@ fn dubious_ownership_gives_gits_reason_and_fix() {
 
 #[test]
 fn human_error_shows_the_fix_command_readably() {
-    let Some((_sandbox, a)) = refused_checkout("C") else {
+    let Some((_sandbox, a, fix)) = refused_checkout("C") else {
         return;
     };
     let proc = a.run(["info"]);
     proc.assert_exit(1);
-    let fix = format!(
-        "git config --global --add safe.directory {}",
-        a.checkout().display()
-    );
     assert!(
         proc.stderr.contains(&fix),
         "the fix git gives is missing or mangled: {:?}",
@@ -93,7 +91,7 @@ fn reason_survives_a_translated_git() {
         .find(|name| translates(name));
     let locale =
         found.expect("this git has no German or French messages, or no de_DE.UTF-8 or fr_FR.UTF-8");
-    let Some((_sandbox, a)) = refused_checkout(locale) else {
+    let Some((_sandbox, a, _)) = refused_checkout(locale) else {
         return;
     };
     let proc = a.run(["info", "--json"]);

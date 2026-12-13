@@ -43,13 +43,7 @@ impl MaximumCount {
     }
 
     fn assert_published(&self, path: &Path, bytes: &[u8]) {
-        let relative = path
-            .strip_prefix(self.machine.store())
-            .unwrap()
-            .to_str()
-            .unwrap();
-        let object = format!("refs/beads/journal:{relative}");
-        assert_eq!(self.sandbox.origin_git(["show", &object]).as_bytes(), bytes);
+        assert_eq!(self.sandbox.published_bytes(&self.machine, path), bytes);
     }
 
     fn events(&self) -> Vec<(PathBuf, Vec<u8>)> {

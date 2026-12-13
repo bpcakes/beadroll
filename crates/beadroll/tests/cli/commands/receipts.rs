@@ -134,6 +134,7 @@ fn ascii_locale_cannot_turn_a_committed_create_into_failure() {
     assert!(printed.contains("café"), "{printed:?}");
 }
 
+/// An immediate retry has no intervening actor or sync to invalidate its receipt.
 #[test]
 fn receipt_identity_includes_resolved_file_content() {
     let (sandbox, machine) = crate::tracker("receipt-file");
