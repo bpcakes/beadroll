@@ -3,7 +3,9 @@ use std::collections::HashSet;
 use beadroll_git::{Env, Oid};
 
 use crate::error::Error;
-use crate::place::{WALKED_PER_COMMIT, default_refs, lines};
+use crate::place::{
+    WALKED_PER_COMMIT, bounded_history, default_refs, history_contains, lines, revision_input,
+};
 use crate::settings::Settings;
 
 const UNKNOWN_PASSED_OVER: &str = "--ignore-missing";
@@ -19,9 +21,7 @@ pub struct DefaultBranch {
 
 impl DefaultBranch {
     pub fn find(settings: &Settings) -> Result<Option<DefaultBranch>, Error> {
-        let mut vars = settings.git.vars().clone();
-        vars.insert("GIT_NO_LAZY_FETCH".into(), "1".into());
-        let git = settings.git.with_vars(vars)?;
+        let git = settings.git_without_lazy_fetch()?;
         let refs = default_refs(&git)?;
         let Some(first) = refs.first() else {
             return Ok(None);
@@ -80,13 +80,7 @@ impl DefaultBranch {
         let Some(tips) = self.tips()? else {
             return Ok(Vec::new());
         };
-        let mut input: Vec<u8> = (tips.iter())
-            .flat_map(|tip| format!("^{tip}\n").into_bytes())
-            .collect();
-        for commit in asked {
-            input.extend_from_slice(commit.as_str().as_bytes());
-            input.push(b'\n');
-        }
+        let input = revision_input(tips.iter().map(|tip| tip.as_str().as_bytes()), asked);
         let outside = ["rev-list", UNKNOWN_PASSED_OVER, NOTHING_FETCHED, "--stdin"];
         let outside = self.git.git(outside).input(input).run()?;
         if !outside.success() {
@@ -99,7 +93,7 @@ impl DefaultBranch {
         let known = if inside.is_empty() {
             HashSet::new()
         } else {
-            let names: String = inside.iter().map(|name| format!("{name}\n")).collect();
+            let names = revision_input([], inside);
             let known = [
                 "rev-list",
                 "--no-walk",
@@ -135,10 +129,7 @@ impl DefaultBranch {
             return Ok(HashSet::new());
         }
         let bound = WALKED_PER_COMMIT * listed.len();
-        let mut walk = vec!["rev-list".to_owned(), format!("--max-count={bound}")];
-        walk.extend(tips.iter().map(ToString::to_string));
-        walk.push("--".to_owned());
-        let history = self.git.git(&walk).run()?;
+        let history = bounded_history(&self.git, tips, bound)?;
         if !history.success() {
             return Ok(HashSet::new());
         }
@@ -184,17 +175,9 @@ impl DefaultBranch {
         let listed: Vec<&[u8]> = lines(&walked.stdout).collect();
         let last = listed.last().copied();
         let listed: HashSet<&[u8]> = listed.into_iter().collect();
-        let whole = !listed.is_empty() && listed.len() < bound;
-        let mut answers: Vec<Option<bool>> = (contained.iter())
-            .map(|commit| {
-                if listed.contains(commit.as_str().as_bytes()) {
-                    Some(true)
-                } else if whole {
-                    Some(false)
-                } else {
-                    None
-                }
-            })
+        let mut answers: Vec<_> = contained
+            .iter()
+            .map(|commit| history_contains(&listed, bound, commit))
             .collect();
         let open: Vec<&Oid> = (answers.iter().zip(contained))
             .filter(|(answer, _)| answer.is_none())
@@ -203,13 +186,7 @@ impl DefaultBranch {
         let Some(last) = last.filter(|_| !open.is_empty()) else {
             return Ok(answers);
         };
-        let mut input = b"^".to_vec();
-        input.extend_from_slice(last);
-        input.push(b'\n');
-        for commit in &open {
-            input.extend_from_slice(commit.as_str().as_bytes());
-            input.push(b'\n');
-        }
+        let input = revision_input([last], open);
         let below = ["rev-list", "--ancestry-path", NOTHING_FETCHED, "--stdin"];
         let below = self.git.git(below).input(input).run()?;
         if !below.success() {

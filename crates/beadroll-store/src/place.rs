@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use beadroll_core::configuration::WhereCapture;
 use beadroll_core::json::{Fields, Value};
-use beadroll_git::{Ended, Env, Fact, HeadAnswers, ObjectFormat, Oid, head_and_branch};
+use beadroll_git::{Ended, Env, Fact, HeadAnswers, ObjectFormat, Oid, Output, head_and_branch};
 
 use crate::error::Error;
 use crate::settings::Settings;
@@ -123,6 +123,46 @@ pub(crate) fn default_refs(git: &Env) -> Result<Vec<String>, Error> {
 
 pub(crate) const WALKED_PER_COMMIT: usize = 1_000;
 
+pub(crate) fn revision_input<'a>(
+    excluded: impl IntoIterator<Item = &'a [u8]>,
+    included: impl IntoIterator<Item = &'a Oid>,
+) -> Vec<u8> {
+    let mut input = Vec::new();
+    for tip in excluded {
+        input.push(b'^');
+        input.extend_from_slice(tip);
+        input.push(b'\n');
+    }
+    for commit in included {
+        input.extend_from_slice(commit.as_str().as_bytes());
+        input.push(b'\n');
+    }
+    input
+}
+
+pub(crate) fn bounded_history(
+    git: &Env,
+    starts: &[impl ToString],
+    bound: usize,
+) -> Result<Output, Error> {
+    let mut walk = vec!["rev-list".to_owned(), format!("--max-count={bound}")];
+    walk.extend(starts.iter().map(ToString::to_string));
+    walk.push("--".to_owned());
+    Ok(git.git(walk).run()?)
+}
+
+pub(crate) fn history_contains(
+    listed: &HashSet<&[u8]>,
+    bound: usize,
+    commit: &Oid,
+) -> Option<bool> {
+    if listed.contains(commit.as_str().as_bytes()) {
+        Some(true)
+    } else {
+        (!listed.is_empty() && listed.len() < bound).then_some(false)
+    }
+}
+
 fn screened<'c>(
     git: &Env,
     refs: &[String],
@@ -139,13 +179,7 @@ fn screened<'c>(
     if !peeled.success() || commits.len() != named.len() {
         return Ok(named);
     }
-    let mut input: Vec<u8> = (refs.iter())
-        .flat_map(|target| format!("^{target}\n").into_bytes())
-        .collect();
-    for commit in commits.iter().flatten() {
-        input.extend_from_slice(commit.as_str().as_bytes());
-        input.push(b'\n');
-    }
+    let input = revision_input(refs.iter().map(String::as_bytes), commits.iter().flatten());
     let listed = git.git(["rev-list", "--stdin"]).input(input).run()?;
     if !listed.success() {
         return Ok(named);
@@ -169,24 +203,15 @@ fn screened<'c>(
         return Ok(Vec::new());
     }
     let bound = WALKED_PER_COMMIT * unsure.len();
-    let walk = [
-        vec!["rev-list".into(), format!("--max-count={bound}")],
-        refs.to_vec(),
-        vec!["--".into()],
-    ]
-    .concat();
-    let history = git.git(&walk).run()?;
+    let history = bounded_history(git, refs, bound)?;
     if !history.success() {
         return Ok(unsure.into_iter().map(|(name, _)| name).collect());
     }
     let walked: HashSet<&[u8]> = lines(&history.stdout).collect();
-    let whole = !walked.is_empty() && walked.len() < bound;
     let mut alone = Vec::new();
     for (name, commit) in unsure {
-        if walked.contains(commit.as_str().as_bytes()) {
-            answers.insert(name, Some(true));
-        } else if whole {
-            answers.insert(name, Some(false));
+        if let Some(answer) = history_contains(&walked, bound, &commit) {
+            answers.insert(name, Some(answer));
         } else {
             alone.push(name);
         }
@@ -234,9 +259,7 @@ pub fn recent_commits(settings: &Settings, commit: &Oid, limit: usize) -> Vec<St
     if limit == 0 {
         return Vec::new();
     }
-    let mut vars = settings.git.vars().clone();
-    vars.insert("GIT_NO_LAZY_FETCH".into(), "1".into());
-    let Ok(git) = settings.git.with_vars(vars) else {
+    let Ok(git) = settings.git_without_lazy_fetch() else {
         return Vec::new();
     };
     let count = limit.to_string();
@@ -263,4 +286,21 @@ pub fn recent_commits(settings: &Settings, commit: &Oid, limit: usize) -> Vec<St
         .filter(|line| !line.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_nonempty_walk_below_its_bound_rules_a_commit_out() {
+        let commit = Oid::parse(&"a".repeat(40)).unwrap();
+        let mut listed = HashSet::new();
+        assert_eq!(history_contains(&listed, 2, &commit), None);
+        listed.insert(b"other".as_slice());
+        assert_eq!(history_contains(&listed, 1, &commit), None);
+        assert_eq!(history_contains(&listed, 2, &commit), Some(false));
+        listed.insert(commit.as_str().as_bytes());
+        assert_eq!(history_contains(&listed, 2, &commit), Some(true));
+    }
 }
