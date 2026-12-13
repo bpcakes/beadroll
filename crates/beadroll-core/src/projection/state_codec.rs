@@ -380,8 +380,8 @@ fn read_edges(r: &mut Reader<'_>) -> Result<DepTags, Unreadable> {
             to: r.target()?,
             kind: r.name()?,
         };
-        let tags = r.ids()?.into_iter().map(|id| (id, Meta::default()));
-        let tags = IdMap::from_ascending(tags.collect()).ok_or(Unreadable("an edge's tags"))?;
+        let tags = r.list(|r| Ok((r.id()?, Meta::default())))?;
+        let tags = IdMap::from_ascending(tags).ok_or(Unreadable("an edge's tags"))?;
         edges.push((edge, tags));
     }
     Ok(DepTags::from_entries(edges))

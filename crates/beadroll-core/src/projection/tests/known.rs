@@ -50,6 +50,17 @@ fn concurrent_sets(field: &str) -> Vec<Record> {
     records
 }
 
+#[test]
+fn the_create_is_named_once_alongside_later_field_writers() {
+    let projection = project(journal(&concurrent_sets("design"))).unwrap();
+    let decoded = Projection::decode(projection.encode(0).0).unwrap();
+    for state in [projection.state(), decoded.state()] {
+        let mut named: Vec<_> = super::super::names(state).collect();
+        named.sort_unstable();
+        assert_eq!(named, [2, 3, 4, 5].map(event_id));
+    }
+}
+
 fn assert_conflict(state: &State, expected: &State, field: Field) {
     let first = |state: &State| state.conflicts(state.issues().next().unwrap().hydrated().unwrap());
     let conflicts = first(state);
