@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{Read as _, Seek as _, SeekFrom};
+use std::io::Read as _;
 use std::path::Path;
 
 use beadroll_core::projection::{ContentSum, ENCODING, Encoded, Projection, TextsGeneration, sum};
@@ -61,8 +61,7 @@ pub(super) struct Stored {
     pub(super) size: u64,
     pub(super) state: Vec<u8>,
     file: File,
-    index_at: u64,
-    index_len: usize,
+    index_len: u64,
     index_sum: ContentSum,
 }
 
@@ -74,18 +73,19 @@ impl Stored {
     fn encoded(mut self, points: &crate::failpoint::Failpoints) -> Option<Encoded> {
         drop(self.made);
         points.hit("projection.read-index");
-        self.file.seek(SeekFrom::Start(self.index_at)).ok()?;
-        let mut index = vec![0; self.index_len];
-        self.file.read_exact(&mut index).ok()?;
-        if sum(&index) != self.index_sum {
-            return None;
-        }
+        let index = read_part(&mut self.file, self.index_len, self.index_sum)?;
         Some(Encoded {
             state: self.state,
             index,
             texts: Vec::new(),
         })
     }
+}
+
+fn read_part(file: &mut File, len: u64, expected: ContentSum) -> Option<Vec<u8>> {
+    let mut bytes = vec![0; usize::try_from(len).ok()?];
+    file.read_exact(&mut bytes).ok()?;
+    (sum(&bytes) == expected).then_some(bytes)
 }
 
 pub(super) fn read(path: &Path) -> Option<Stored> {
@@ -113,13 +113,8 @@ pub(super) fn read(path: &Path) -> Option<Stored> {
     if index_at.checked_add(index_len)? != size {
         return None;
     }
-    let mut parts = vec![0; usize::try_from(index_at).ok()? - HEADER];
-    file.read_exact(&mut parts).ok()?;
-    let state = parts.split_off(usize::try_from(made_len).ok()?);
-    if sum(&parts) != made_sum || sum(&state) != state_sum {
-        return None;
-    }
-    let (flag, sources) = parts.split_last()?;
+    let metadata = read_part(&mut file, made_len, made_sum)?;
+    let (flag, sources) = metadata.split_last()?;
     let catch_up = match flag {
         0 => CatchUp::Verify,
         1 => CatchUp::Extend,
@@ -130,10 +125,9 @@ pub(super) fn read(path: &Path) -> Option<Stored> {
         catch_up,
         written,
         size,
-        state,
+        state: read_part(&mut file, state_len, state_sum)?,
         file,
-        index_at,
-        index_len: usize::try_from(index_len).ok()?,
+        index_len,
         index_sum,
     })
 }
