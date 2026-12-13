@@ -33,7 +33,7 @@ impl Pair<'_> {
     fn foreign_merges_takeovers_and_releases(&self) {
         let (a, b, key) = (self.a, self.b, self.key);
         let claimed = b.run(["claim", key]);
-        assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
+        claimed.assert_ok();
         self.nothing_waits("b claimed");
         a.bead(["sync"]);
         assert_eq!(counts(a, self.sandbox, "a merged b"), Some("0".into()));
@@ -41,10 +41,10 @@ impl Pair<'_> {
         assert_eq!(counts(a, self.sandbox, "a wrote"), Some("1".into()));
 
         let taken = a.run(["takeover", key, "-r", "mine"]);
-        assert_eq!(taken.returncode(), 0, "{}", taken.stderr);
+        taken.assert_ok();
         counts(a, self.sandbox, "a took over");
         let released = a.run(["release", key, "--offline"]);
-        assert_eq!(released.returncode(), 0, "{}", released.stderr);
+        released.assert_ok();
         let waiting = counts(a, self.sandbox, "a released offline").expect("a count");
         assert!(waiting.parse::<i64>().unwrap() > 0, "the release waits");
         a.bead(["sync"]);
@@ -95,7 +95,7 @@ impl Pair<'_> {
                 .cmd(["comments", "add", self.key, text])
                 .env("BEAD_ROTATE_BYTES", "1")
                 .run();
-            assert_eq!(written.returncode(), 0, "{}", written.stderr);
+            written.assert_ok();
             let count = counts(self.a, self.sandbox, "a rotated");
             assert_eq!(count.as_deref(), Some("0"));
         }

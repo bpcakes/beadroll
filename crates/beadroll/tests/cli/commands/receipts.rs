@@ -19,7 +19,7 @@ fn failed_command_does_not_forget_an_accepted_retry() {
     assert_ne!(missed.returncode(), 0, "{}", missed.stdout);
     assert_eq!(receipts(&owner), 1);
     let retry = owner.run(close);
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    retry.assert_ok();
     assert_eq!(count(&ops(&owner, &key), "close"), 1);
 
     let parent = machine(&sandbox, "parent");
@@ -32,7 +32,7 @@ fn failed_command_does_not_forget_an_accepted_retry() {
     let missed = parent.run(["claim", "missing-id", "--json"]);
     assert_ne!(missed.returncode(), 0, "{}", missed.stdout);
     let retry = parent.run(move_child);
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    retry.assert_ok();
     assert_eq!(
         parent.show(&child).get("parent").and_then(|p| p.as_str()),
         Some(second.as_str())
@@ -63,7 +63,7 @@ fn locale_retry_keeps_the_accepted_description() {
         .env("LC_ALL", "en_US.ISO8859-1")
         .env("LANG", "en_US.ISO8859-1")
         .run();
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    retry.assert_ok();
     assert_eq!(
         latin.show(&key).get("description").and_then(|d| d.as_str()),
         Some("café body\n")
@@ -83,7 +83,7 @@ fn locale_retry_keeps_the_accepted_description() {
     ];
     crash_after_push(&sea, &describe);
     let retry = sea.cmd(describe).env("LC_ALL", "C").env("LANG", "C").run();
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    retry.assert_ok();
     assert!(!retry.crashed(), "{}", retry.stderr);
     assert_eq!(
         sea.show(&key).get("description").and_then(|d| d.as_str()),
@@ -117,11 +117,11 @@ fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
     assert_ne!(other.returncode(), 0, "{}", other.stdout);
     assert_eq!(receipts(&m), 1);
     let synced = m.run(["sync", "--json"]);
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    synced.assert_ok();
     assert_eq!(receipts(&m), 1);
     std::fs::write(&body, "second body").unwrap();
     let retry = m.run(describe);
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    retry.assert_ok();
     assert_eq!(m.show(&key)["description"].as_str(), Some("second body"));
 
     let piped = machine(&sandbox, "receipt-stdin");
@@ -140,7 +140,7 @@ fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
         .run();
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
     let retry = piped.cmd(from_stdin).stdin("stdin two").run();
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    retry.assert_ok();
     assert_eq!(piped.show(&key)["description"].as_str(), Some("stdin two"));
 
     let flagged = machine(&sandbox, "receipt-json");
@@ -150,7 +150,7 @@ fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
         crashing_after_push(&flagged, &["update", &key, "--claim", "--title", "once"]).run();
     let retry = flagged.run(["update", &key, "--claim", "--title", "once", "--json"]);
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    retry.assert_ok();
     assert_eq!(count(&ops(&flagged, &key), "set"), 1);
 }
 
@@ -163,7 +163,7 @@ fn ascii_locale_cannot_turn_a_committed_create_into_failure() {
         .env("LC_ALL", "C")
         .env("LANG", "C")
         .run();
-    assert_eq!(result.returncode(), 0, "{}", result.stderr);
+    result.assert_ok();
     assert!(!result.crashed(), "{}", result.stderr);
     let listed = machine.bead(["list", "--all", "--limit", "0"]).unwrap();
     let issues = listed["issues"].as_array().expect("issues");
@@ -174,7 +174,7 @@ fn ascii_locale_cannot_turn_a_committed_create_into_failure() {
         .env("LC_ALL", "C")
         .env("LANG", "C")
         .run();
-    assert_eq!(accented.returncode(), 0, "{}", accented.stderr);
+    accented.assert_ok();
     let printed = machine
         .cmd(["list"])
         .env("LC_ALL", "C")
@@ -204,7 +204,7 @@ fn receipt_identity_includes_resolved_file_content() {
     assert_eq!(first.returncode(), 99, "{}", first.stderr);
     std::fs::write(&body, "second body").unwrap();
     let retry = machine.run(update);
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    retry.assert_ok();
     assert_eq!(
         machine.show(&key)["description"].as_str(),
         Some("second body")
@@ -241,7 +241,7 @@ fn an_unreadable_receipt_is_kept_and_reported() {
     );
     assert!(receipt.exists(), "the unreadable receipt was deleted");
     let retry = owner.run(claim);
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    retry.assert_ok();
     assert_eq!(
         count(&ops(&owner, &key), "claim"),
         1,

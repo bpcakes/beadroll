@@ -30,7 +30,7 @@ fn file_size_limit_is_io_and_the_next_write_and_sync_are_clean() {
         created.stderr
     );
     let after = a.run(["create", "after", "--json"]);
-    assert_eq!(after.returncode(), 0, "{}", after.stderr);
+    after.assert_ok();
     other.bead(["create", "growth", "--description-file", body]);
     other.bead(["sync"]);
     let synced = limited(&a, "-f 200", &["sync"]);
@@ -47,7 +47,7 @@ fn file_size_limit_is_io_and_the_next_write_and_sync_are_clean() {
         synced.stderr
     );
     let resynced = a.run(["sync", "--json"]);
-    assert_eq!(resynced.returncode(), 0, "{}", resynced.stderr);
+    resynced.assert_ok();
     let info = a.bead(["info"]).expect("bead info prints a record");
     assert_eq!(json_member(&info, "integrity"), &Json::Array(Vec::new()));
     let listed = a.bead(["list"]).expect("bead list prints a record");

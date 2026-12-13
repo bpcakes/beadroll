@@ -83,7 +83,7 @@ fn update_to_open_ends_your_claim_as_reopen_does() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, y } = both_claimed(&sandbox);
     let updated = a.run(["update", &x, "--status", "open", "--json"]);
-    assert_eq!(updated.returncode(), 0, "{}", updated.stderr);
+    updated.assert_ok();
     a.bead(["reopen", &y]);
     assert!(
         a.bead(["info"]).unwrap().get("unpublished").is_none(),
@@ -112,7 +112,7 @@ fn releasing_a_provisional_claim_keeps_its_reason() {
         "--offline",
         "--json",
     ]);
-    assert_eq!(released.returncode(), 0, "{}", released.stderr);
+    released.assert_ok();
     let recap = a.bead(["recap"]).expect("a recap");
     let events = recap["workspaces"][0]["events"]
         .as_array()
@@ -181,7 +181,7 @@ fn a_claim_already_held_counts_nothing_it_fetched_as_unpublished() {
     b.bead(["claim", &y]);
     b.bead(["comments", "add", &y, "b's own"]);
     let again = a.run(["claim", &x]);
-    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    again.assert_ok();
     assert_eq!(again.stdout.lines().count(), 1, "{}", again.stdout);
     assert!(again.stdout.starts_with("Claimed "), "{}", again.stdout);
     assert_eq!(unpublished(&a), 0, "what it fetched counts as a's");
@@ -200,7 +200,7 @@ fn a_claim_through_another_remote_credits_nothing_it_fetched_to_the_usual_one() 
     b.bead(["comments", "add", &y, "only on the mirror", "--offline"]);
     b.bead(["sync", "--remote", "mirror"]);
     let again = a.run(["claim", &x, "--remote", "mirror"]);
-    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    again.assert_ok();
     assert!(a.show(&y).get("comments").is_some(), "no fetch");
     assert_eq!(unpublished(&a), 1, "counted as on origin");
 }
@@ -320,7 +320,7 @@ fn takeover_fences_the_previous_owner() {
         assert_eq!(taken[0]["claim"]["generation"].as_i64(), Some(2));
     }
     let closed = a.run(["close", &x, "--reason", "finished", "--json"]);
-    assert_eq!(closed.returncode(), 0, "{}", closed.stderr);
+    closed.assert_ok();
     assert_eq!(code(&a.run(["release", &x, "--json"])), "NOT_OWNER");
     settle(&[&a, &b]);
     for machine in [&a, &b] {

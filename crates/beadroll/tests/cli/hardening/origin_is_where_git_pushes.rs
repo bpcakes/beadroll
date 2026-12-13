@@ -46,7 +46,7 @@ fn pushurl_receives_the_tracker() {
     m.bead(["init", "--prefix", "pu"]);
     m.bead(["create", "one"]);
     let sync = m.run(["sync", "--json"]);
-    assert_eq!(sync.returncode(), 0, "{}", sync.stderr);
+    sync.assert_ok();
     assert!(
         has_journal(sandbox.origin()),
         "the tracker was not published where `git push origin` goes (the pushurl)"
@@ -63,7 +63,7 @@ fn mirror_fetching_machine_joins_the_crews_tracker() {
     let (a, issue) = crate::fixtures::published_issue(&sandbox, Machine::new, "a", "pu", "one");
     let (m, _) = mirror_machine(&sandbox, "m");
     let sync = m.run(["sync", "--json"]);
-    assert_eq!(sync.returncode(), 0, "{}", sync.stderr);
+    sync.assert_ok();
     assert_eq!(m.show(&issue)["title"].as_str(), Some("one"));
     let added = m.create("two");
     m.bead(["sync"]);
@@ -89,7 +89,7 @@ fn second_url_does_not_move_the_tracker() {
     let info = c.bead(["info"]).expect("bead info prints a record");
     assert_eq!(info["remote"].as_str(), Some(origin));
     let sync = c.run(["sync", "--json"]);
-    assert_eq!(sync.returncode(), 0, "{}", sync.stderr);
+    sync.assert_ok();
     assert_eq!(c.show(&issue)["title"].as_str(), Some("one"));
     assert!(!has_journal(&backup));
 }

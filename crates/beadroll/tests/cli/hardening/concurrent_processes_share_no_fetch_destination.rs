@@ -80,7 +80,7 @@ fn a_fetch_that_loses_to_another_fetch_tries_again() {
     );
     let met = met.unwrap_or_else(|| panic!("no second attempt: {}", synced.stderr));
     met.expect("the other fetch's ref went");
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    synced.assert_ok();
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
-use beadroll_test_support::{Json, Machine, PublishedPair, git, parse_json};
+use beadroll_test_support::{Json, Machine, PublishedPair, git};
 
 use crate::fixtures::synced_pair;
 
@@ -39,8 +39,7 @@ fn sync_rebuilds_a_damaged_sync_repo_once_and_info_lists_the_copy() {
     b.bead(["sync"]);
     let sync_git = damage(&a);
     let synced = a.run(["sync", "--json"]);
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
-    let result = parse_json(&synced.stdout).unwrap();
+    let result = synced.assert_json();
     let rebuilt = result.get("sync_repo_rebuilt").and_then(Json::as_str);
     let aside = format!("{}.damaged-", sync_git.to_str().unwrap());
     assert!(
@@ -72,7 +71,7 @@ fn sync_rebuilds_a_damaged_sync_repo_once_and_info_lists_the_copy() {
         "the damaged repository is kept for a look"
     );
     assert_eq!(a.run(["sync", "--json"]).returncode(), 0);
-    let again = parse_json(&a.run(["sync", "--json"]).stdout).unwrap();
+    let again = a.run(["sync", "--json"]).assert_json();
     assert!(again.get("sync_repo_rebuilt").is_none(), "{again:?}");
 }
 
@@ -86,7 +85,7 @@ fn a_claim_rebuilds_a_damaged_sync_repo_and_goes_through_it() {
     } = synced_pair();
     damage(&a);
     let claimed = a.run(["claim", &key, "--json"]);
-    assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
+    claimed.assert_ok();
     b.bead(["sync"]);
     let shown = b.show(&key);
     let owner = shown["claim"]["owner"].as_str().unwrap_or_default();

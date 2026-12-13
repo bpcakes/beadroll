@@ -91,7 +91,7 @@ fn machines_name_as_first_command_makes_a_private_home() {
     m.bead(["init", "--prefix", "ex"]);
     let own = m.id();
     let named = m.run(["machines", "--name", &format!("{own}=laptop"), "--json"]);
-    assert_eq!(named.returncode(), 0, "{}", named.stderr);
+    named.assert_ok();
     assert!(m.home().join("aliases.json").exists());
     assert_eq!(loose(m.home()), Vec::<String>::new());
 }
@@ -112,7 +112,7 @@ fn two_torn_fragments_in_one_second_are_both_kept() {
             .cmd(["sync", "--json"])
             .env("BEAD_FAILPOINTS", format!("clock@always=at({at})"))
             .run();
-        assert_eq!(repaired.returncode(), 0, "{}", repaired.stderr);
+        repaired.assert_ok();
     }
     let torn = format!("{}.torn-", segment.file_name().unwrap().to_str().unwrap());
     let mut fragments: Vec<(String, Vec<u8>)> = side_files(&segment, ".torn-")

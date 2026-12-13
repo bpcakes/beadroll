@@ -29,7 +29,7 @@ fn slow_push_holds_lock_then_local_writer_completes_without_loss() {
     sync.kill().expect("the sync's process group");
     let _ = sync.communicate(FIVE_SECONDS);
     let written = writer.communicate(FIVE_SECONDS);
-    assert_eq!(written.returncode(), 0, "{}", written.stderr);
+    written.assert_ok();
     a.bead(["sync"]);
     assert_eq!(a.bead(["list"]).unwrap()["total"].as_i64(), Some(3));
     assert_eq!(
@@ -55,7 +55,7 @@ fn killed_slow_fetch_does_not_block_local_writer() {
     let result = writing
         .spawn(ProcessGroup::Inherited)
         .communicate(FIVE_SECONDS);
-    assert_eq!(result.returncode(), 0, "{}", result.stderr);
+    result.assert_ok();
     worker.kill().expect("the sync's process group");
     let _ = worker.communicate(FIVE_SECONDS);
     a.bead(["sync"]);

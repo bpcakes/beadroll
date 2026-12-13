@@ -177,8 +177,7 @@ pub(crate) fn fallback_after_move(machine: &Machine, command: &str) -> Json {
         .cmd([command, "--sync", "--json"])
         .failpoints("fetch.result@nth(2)=error(REMOTE_UNREACHABLE);backoff@always=skip")
         .run();
-    fallback.assert_ok();
-    let body = parse_json(&fallback.stdout).unwrap();
+    let body = fallback.assert_json();
     assert!(
         body["sync_note"]
             .as_str()
@@ -199,8 +198,7 @@ pub(crate) fn assert_sync_errors(command: &str) {
     };
 
     let unreachable = run("fetch.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip");
-    unreachable.assert_ok();
-    let body = parse_json(&unreachable.stdout).unwrap();
+    let body = unreachable.assert_json();
     let note = body["sync_note"].as_str().unwrap();
     assert!(
         note.contains("REMOTE_UNREACHABLE") && note.contains("fetch.result"),
@@ -226,7 +224,7 @@ pub(crate) fn validation_errors(machine: &Machine, args: &[&str]) -> (Run, Run) 
 
 pub(crate) fn ok(machine: &Machine, args: &[&str]) -> String {
     let run = machine.run(args);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     run.stdout
 }
 
@@ -314,6 +312,19 @@ pub(crate) fn add_links<T: AsRef<str>>(
 
 pub(crate) fn named_record(key: &str, title: &str, more: Json) -> Object {
     record_members(json!({"id": key, "title": title}), more)
+}
+
+#[track_caller]
+pub(crate) fn redacted_json(run: &Run, secrets: &[&str]) -> Json {
+    let document = run.assert_json();
+    for &secret in secrets {
+        assert!(
+            !run.stdout.contains(secret),
+            "output leaked {secret:?}: {}",
+            run.stdout
+        );
+    }
+    document
 }
 
 pub(crate) fn strict_json(text: &str) -> Json {

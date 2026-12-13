@@ -29,13 +29,13 @@ fn tilde_bead_home_means_the_users_home() {
         .env("BEAD_HOME", "~/beads")
         .env("HOME", &fake)
         .run();
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
+    made.assert_ok();
     let created = m
         .cmd(["create", "from top", "--json"])
         .env("BEAD_HOME", "~/beads")
         .env("HOME", &fake)
         .run();
-    assert_eq!(created.returncode(), 0, "{}", created.stderr);
+    created.assert_ok();
     let listed = m
         .cmd(["list", "--json"])
         .cwd(m.checkout().join("src"))

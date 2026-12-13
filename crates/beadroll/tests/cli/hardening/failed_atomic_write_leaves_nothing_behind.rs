@@ -65,7 +65,7 @@ fn export_that_cannot_be_written_whole_leaves_nothing() {
         "the failed export left a copy"
     );
     let again = m.run(["export", "-o", "big.jsonl"]);
-    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    again.assert_ok();
     assert_eq!(
         leftovers(m.checkout()),
         Vec::<String>::new(),
@@ -89,7 +89,7 @@ fn failed_store_write_leaves_no_temporary_file() {
         "the failed write left its file"
     );
     let synced = m.run(["sync", "--json"]);
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    synced.assert_ok();
     assert_eq!(
         leftovers(&m.store()),
         Vec::<String>::new(),

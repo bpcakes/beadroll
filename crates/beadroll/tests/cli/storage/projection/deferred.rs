@@ -204,7 +204,7 @@ fn writes_while_a_read_writes_the_projection_back_are_taken_in_by_the_next_read(
         },
     );
     let during = met.unwrap_or_else(|| panic!("the read wrote nothing back: {}", read.stderr));
-    assert_eq!(read.returncode(), 0, "{}", read.stderr);
+    read.assert_ok();
     assert!(read.stdout.contains("ex-1"), "{}", read.stdout);
     assert_eq!(during, stored, "the writes left the stored projection");
     let written = std::fs::read(projection(&a)).unwrap();

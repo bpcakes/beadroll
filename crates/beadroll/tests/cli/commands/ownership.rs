@@ -54,7 +54,7 @@ fn work(t: &mut Transcript, sandbox: &beadroll_test_support::Sandbox, a: &Machin
     t.record(b, &["sync"]);
     t.record(b, &["takeover", "ow-2", "-r", "a looked dead", "--json"]);
     let named = b.run(["machines", "--name", &format!("{}=own-b", b.id()), "--json"]);
-    assert_eq!(named.returncode(), 0, "{}", named.stderr);
+    named.assert_ok();
     t.record(a, &["close", "ow-2", "-r", "done"]);
     t.record(b, &["claim", "ow-3"]);
     t.record(b, &["close", "ow-3", "-r", "finished", "--json"]);
@@ -289,7 +289,7 @@ fn a_takeover_recognised_after_a_rejected_round_answers_for_the_attempt_it_recog
         },
     );
     assert!(stopped, "a round was not stopped: {}", answered.stderr);
-    assert_eq!(answered.returncode(), 0, "{}", answered.stderr);
+    answered.assert_ok();
     assert_eq!(
         answered.stdout.lines().collect::<Vec<_>>(),
         [

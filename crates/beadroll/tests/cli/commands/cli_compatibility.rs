@@ -53,8 +53,7 @@ fn global_json_actor_positions() {
         "--color=never",
         "--json",
     ]);
-    assert_eq!(repeated.returncode(), 0, "{}", repeated.stderr);
-    let info = parse_json(&repeated.stdout).unwrap();
+    let info = repeated.assert_json();
     assert_eq!(info["actor"]["name"].as_str(), Some("second"));
 
     let missing_actor = a.run(["info", "--actor", "--json"]);
@@ -62,8 +61,7 @@ fn global_json_actor_positions() {
     assert_eq!(code(&missing_actor), "USAGE");
 
     let sub_help_json = a.run(["create", "--help", "--json"]);
-    assert_eq!(sub_help_json.returncode(), 0, "{}", sub_help_json.stderr);
-    let help_via_flag = parse_json(&sub_help_json.stdout).unwrap();
+    let help_via_flag = sub_help_json.assert_json();
     let help_via_cmd = a.bead(["help", "create"]).unwrap();
     assert_eq!(help_via_flag, help_via_cmd);
 }
@@ -85,8 +83,7 @@ fn option_values_resembling_global_flags_are_not_stolen() {
         "--offline",
         "--json",
     ]);
-    assert_eq!(offline_actor.returncode(), 0, "{}", offline_actor.stderr);
-    let made = parse_json(&offline_actor.stdout).unwrap();
+    let made = offline_actor.assert_json();
     assert_eq!(made["description"].as_str(), Some("--actor=bob"));
     assert_eq!(made["created_by"].as_str(), Some("alice"));
     assert_eq!(made["unpublished"].as_i64(), Some(1));
@@ -99,13 +96,12 @@ fn option_values_resembling_global_flags_are_not_stolen() {
         "--offline",
         "--json",
     ]);
-    assert_eq!(offline_color.returncode(), 0, "{}", offline_color.stderr);
-    let made_b = parse_json(&offline_color.stdout).unwrap();
+    let made_b = offline_color.assert_json();
     assert_eq!(made_b["description"].as_str(), Some("--color=always"));
     assert_eq!(made_b["unpublished"].as_i64(), Some(2));
 
     let offline_json = a.run(["create", "Task C", "-d", "--json", "--offline"]);
-    assert_eq!(offline_json.returncode(), 0, "{}", offline_json.stderr);
+    offline_json.assert_ok();
     assert!(
         offline_json.stdout.contains("Created "),
         "expected human output, got: {}",
@@ -136,8 +132,7 @@ fn option_values_resembling_global_flags_are_not_stolen() {
         "--offline",
         "--json",
     ]);
-    assert_eq!(abbrev_value.returncode(), 0, "{}", abbrev_value.stderr);
-    let made_d = parse_json(&abbrev_value.stdout).unwrap();
+    let made_d = abbrev_value.assert_json();
     assert_eq!(made_d["description"].as_str(), Some("--act=bob"));
     assert_eq!(made_d["created_by"].as_str(), Some("alice"));
 }
@@ -190,8 +185,7 @@ fn description_stdin_multi_id_and_filters() {
         .cmd(["update", &x, &y, "--description-file", "-", "--json"])
         .stdin("multiline\nbody\n")
         .run();
-    assert_eq!(p.returncode(), 0, "{}", p.stderr);
-    let updated = parse_json(&p.stdout).unwrap();
+    let updated = p.assert_json();
     let descriptions: Vec<Option<&str>> = updated
         .as_array()
         .unwrap()
@@ -397,7 +391,7 @@ fn imported_comment_zero_id_roundtrips() {
     std::fs::write(&src, json_line(&rec) + "\n").unwrap();
     a.bead(["import", src.to_str().unwrap()]);
     let p = a.run(["export"]);
-    assert_eq!(p.returncode(), 0, "{}", p.stderr);
+    p.assert_ok();
     assert_eq!(record(&p.stdout, "ex-z")["comments"][0]["id"], json!(0));
 }
 

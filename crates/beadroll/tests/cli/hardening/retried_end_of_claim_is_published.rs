@@ -55,7 +55,7 @@ fn crash_then_retry(command: &str, rest: &[&str]) -> (String, Option<String>) {
         "the crashed run published after all"
     );
     let retry = s.a.run(&argv);
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    retry.assert_ok();
     s.b.bead(["sync"]);
     status_and_owner(&s.b, &s.key)
 }

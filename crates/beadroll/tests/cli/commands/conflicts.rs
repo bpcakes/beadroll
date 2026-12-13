@@ -1,5 +1,5 @@
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Gate, Json, Machine, Run, Sandbox, beside, code, json, parse_json};
+use beadroll_test_support::{Gate, Json, Machine, Run, Sandbox, beside, code, json};
 
 use super::fixtures::races::{
     NO_PUBLISH, during_sibling_sync, fetch_without_publishing, publish_key_collision,
@@ -30,8 +30,7 @@ fn resolve_closed(key: &str) -> [&str; 7] {
 }
 
 fn assert_superseded_with_warning(resolved: &Run) {
-    resolved.assert_ok();
-    let body = parse_json(&resolved.stdout).unwrap();
+    let body = resolved.assert_json();
     assert!(body["superseded"].as_str().is_some(), "{body:?}");
     assert!(body["publish_warning"].as_str().is_some(), "{body:?}");
 }
@@ -110,8 +109,7 @@ fn resolve_publishes_before_checking_still_conflicted() {
         "task",
         "--json",
     ]);
-    raced.assert_ok();
-    let body = parse_json(&raced.stdout).unwrap();
+    let body = raced.assert_json();
     assert_eq!(body["still_conflicted"], Json::Bool(true), "{body:?}");
 }
 

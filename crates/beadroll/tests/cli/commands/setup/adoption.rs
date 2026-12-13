@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use beadroll_test_support::{
-    Gate, Json, Machine, Sandbox, beside, code, executable, git, parse_json, path_text,
+    Gate, Json, Machine, Sandbox, beside, code, executable, git, path_text,
 };
 
 use super::{json, mirrored_tracker, titles, workspace};
@@ -78,8 +78,7 @@ fn init_reports_what_it_left_unpublished_in_the_adopted_tracker() {
     b.set_origin(&moved);
     let records = import_records(&sandbox);
     let run = b.run(["init", "--import", path_text(&records), "--json"]);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
-    let result = parse_json(&run.stdout).expect("a result");
+    let result = run.assert_json();
     assert_eq!(result["joined"], Json::Bool(true), "{result:?}");
     let behind = result["unpublished"].as_i64();
     assert!(behind.is_some_and(|n| n > 0), "{result:?}");

@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, Sandbox, json, json_id, parse_json};
+use beadroll_test_support::{Json, Machine, Sandbox, json, json_id};
 
 use super::fixtures::{
     CollidingChildren, assert_code, bead_json, child_by_uid, retry_without_rebuild, two_machines,
@@ -119,8 +119,7 @@ fn crashed_by_uid_claim_recognizes_case_folded_retry_and_never_matches_key_claim
         ])
         .env("BEAD_THREAD", "other-thread")
         .run();
-    assert_eq!(other.returncode(), 0, "{}", other.stderr);
-    let taken: Json = parse_json(&other.stdout).unwrap();
+    let taken: Json = other.assert_json();
     assert_eq!(taken[0]["uid"].as_str(), Some(a_uid.as_str()));
     assert_eq!(taken[0]["claim"]["generation"], Json::from(2));
     assert!(a.show(&a_uid).get("claim").is_none());

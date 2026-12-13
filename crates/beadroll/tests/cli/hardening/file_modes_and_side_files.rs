@@ -180,7 +180,7 @@ mod retighten {
         std::fs::set_permissions(m.home(), Permissions::from_mode(0o775)).unwrap();
         assert_eq!(format!("{:#o}", mode(m.home())), "0o775");
         let made = m.run(["init", "--prefix", "ex", "--json"]);
-        assert_eq!(made.returncode(), 0, "{}", made.stderr);
+        made.assert_ok();
         assert_eq!(format!("{:#o}", mode(m.home())), "0o700");
     }
 }
@@ -317,7 +317,7 @@ mod kill_at_rename {
         );
         assert_eq!(named(&m.store().join("pending"), "", "").len(), 2);
         let retried = m.run(["claim", &key, "--json"]);
-        assert_eq!(retried.returncode(), 0, "{}", retried.stderr);
+        retried.assert_ok();
         let info = m.bead(["info"]).expect("bead info prints a record");
         let none = Json::Array(Vec::new());
         assert_eq!(
@@ -369,10 +369,10 @@ mod signing_config_is_inert {
         m.extra.insert("GIT_CONFIG_GLOBAL".into(), config.into());
         m.extra.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
         let claimed = m.run(["claim", &key, "--json"]);
-        assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
+        claimed.assert_ok();
         m.bead(["create", "two"]);
         let synced = m.run(["sync", "--json"]);
-        assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+        synced.assert_ok();
         assert!(!log.exists());
         let shown = m.show(&key);
         let info = m.bead(["info"]).expect("bead info prints a record");

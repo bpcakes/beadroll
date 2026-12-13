@@ -56,7 +56,7 @@ fn ready_with_only_held_work_says_how_many_issues_are_held() {
     let rows_of = ["ex-1", "ex-2", "ex-3"].map(|key| issue(key, json!({}), &[], &[]));
     let a = tracker(&sandbox, &rows_of);
     let other = a.cmd(["claim", "ex-1"]).thread("another-thread").run();
-    assert_eq!(other.returncode(), 0, "{}", other.stderr);
+    other.assert_ok();
     a.bead(["claim", "ex-2"]);
     assert_eq!(a.ready().len(), 1);
     a.bead(["claim", "ex-3", "--offline"]);
@@ -78,7 +78,7 @@ fn an_issue_both_blocked_and_held_is_counted_as_blocked_and_as_held() {
         ],
     );
     let other = a.cmd(["claim", "ex-1"]).thread("another-thread").run();
-    assert_eq!(other.returncode(), 0, "{}", other.stderr);
+    other.assert_ok();
     assert_eq!(
         ready(&a, &[]),
         "Nothing is ready: 2 blocked (bead blocked), 1 held (bead claims)"
@@ -179,7 +179,7 @@ fn the_counts_are_of_the_scope_and_under_the_filters_given() {
         ],
     );
     let other = a.cmd(["claim", "ex-a2"]).thread("another-thread").run();
-    assert_eq!(other.returncode(), 0, "{}", other.stderr);
+    other.assert_ok();
     let everywhere = ok(&a, &["ready"]);
     assert_eq!(everywhere.lines().count(), 2, "{everywhere}");
     assert!(!everywhere.contains("Nothing is ready"), "{everywhere}");

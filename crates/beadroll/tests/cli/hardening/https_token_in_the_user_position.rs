@@ -72,9 +72,9 @@ fn token_user_part_of_origin_is_not_shown() {
     let url = format!("http://{TOKEN}:x-oauth-basic@127.0.0.1:{port}/org/repo.git");
     machine.set_origin(&url);
     let made = machine.run(["init", "--prefix", "ex", "--json"]);
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
+    made.assert_ok();
     let info = machine.run(["info", "--json"]);
-    assert_eq!(info.returncode(), 0, "{}", info.stderr);
+    info.assert_ok();
     let synced = machine
         .cmd(["sync", "--json"])
         .env("GIT_TERMINAL_PROMPT", "0")

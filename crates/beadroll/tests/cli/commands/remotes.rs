@@ -1,6 +1,6 @@
 use std::os::unix::fs::PermissionsExt as _;
 
-use beadroll_test_support::{Machine, git, parse_json};
+use beadroll_test_support::{Machine, git};
 
 use crate::fixtures::{meta_path, metas};
 
@@ -49,7 +49,7 @@ fn remote_url_shapes_that_are_already_safe() {
     let encoded = Machine::new(&sandbox, "encoded");
     let url = "https://alice:s%65cret@example.invalid/private.git";
     let made = encoded.run(offline_init(url).iter().chain(&["--json"]));
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
+    made.assert_ok();
     let stored = meta(&encoded);
     assert!(!stored.contains("s%65cret"), "{stored}");
     assert!(
@@ -60,7 +60,7 @@ fn remote_url_shapes_that_are_already_safe() {
     let ssh = Machine::new(&sandbox, "ssh");
     let url = "ssh://alice:supersecret@example.invalid/private.git";
     let made = ssh.run(offline_init(url));
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
+    made.assert_ok();
     let stored = meta(&ssh);
     assert!(!stored.contains("supersecret"), "{stored}");
     assert!(
@@ -94,10 +94,9 @@ fn remote_url_shapes_that_are_already_safe() {
     )
     .unwrap();
     let info = named.run(["info", "--json"]);
-    assert_eq!(info.returncode(), 0, "{}", info.stderr);
-    assert!(!info.stdout.contains("supersecret"), "{}", info.stdout);
+    let reported = super::fixtures::redacted_json(&info, &["supersecret"]);
     assert_eq!(
-        parse_json(&info.stdout).unwrap()["remote"].as_str(),
+        reported["remote"].as_str(),
         Some("https://example.invalid/private.git")
     );
 }
@@ -109,9 +108,9 @@ fn remote_credentials_are_not_disclosed_or_world_readable() {
     let remote = format!("https://alice:{secret}@example.invalid/private.git");
     let machine = Machine::new(&sandbox, "secret");
     let initialized = machine.run(offline_init(&remote).iter().chain(&["--json"]));
-    assert_eq!(initialized.returncode(), 0, "{}", initialized.stderr);
+    initialized.assert_ok();
     let info = machine.run(["info", "--json"]);
-    assert_eq!(info.returncode(), 0, "{}", info.stderr);
+    info.assert_ok();
     assert!(!info.stdout.contains(secret), "{}", info.stdout);
     let meta = machine.store().join("meta.json");
     let text = std::fs::read_to_string(&meta).unwrap();

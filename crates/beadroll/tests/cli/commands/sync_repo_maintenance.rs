@@ -71,8 +71,7 @@ fn a_repack_git_refuses_fails_neither_the_sync_nor_its_answer() {
         .env("BEAD_REPACK_PACKS", "1")
         .run();
     mode(0o755).expect("the pack directory back");
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
-    let result = parse_json(&synced.stdout).unwrap();
+    let result = synced.assert_json();
     assert_eq!(result["pushed"].as_i64(), Some(1), "{result:?}");
     assert!(
         !result.get("repacked").is_some_and(Json::truthy),
@@ -152,7 +151,7 @@ fn repacks_under_the_lock_when_loose_objects_pile_up() {
         None,
     );
     assert_eq!(fsck.trim(), "");
-    let again = parse_json(&a.run(["sync", "--json"]).stdout).unwrap();
+    let again = a.run(["sync", "--json"]).assert_json();
     assert!(again.get("repacked").is_none(), "{again:?}");
     a.bead(["claim", &key]);
     b.bead(["sync"]);

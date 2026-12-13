@@ -1,5 +1,5 @@
 use beadroll_store::glob_ending;
-use beadroll_test_support::{Gate, Json, Machine, beside, parse_json, segments};
+use beadroll_test_support::{Gate, Json, Machine, beside, segments};
 
 use super::{TwoMachines, column, owner, settle, two_machines};
 
@@ -99,8 +99,7 @@ fn a_sync_that_fetched_before_a_lost_acknowledgement_confirms_it_in_its_first_ro
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
     assert_ne!(stale, claimed);
     assert_eq!(attempts.len(), 1, "{attempts:?}");
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
-    let report = parse_json(&synced.stdout).expect("the sync's report");
+    let report = synced.assert_json();
     assert_eq!(report["attempts"].as_i64(), Some(1), "{report:?}");
     assert_eq!(report["confirmed"], Json::Array(attempts), "{report:?}");
     assert_eq!(report["tip"].as_str(), Some(claimed.as_str()), "{report:?}");

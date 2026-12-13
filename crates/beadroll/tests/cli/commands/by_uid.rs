@@ -29,7 +29,7 @@ fn colliding_key_and_uid_stay_disjoint_for_comments_and_show() {
     let (m, a_key, a_uid, _) = setup_collision(&sandbox);
 
     let human_show_b = m.run(["show", "--", &a_uid]);
-    assert_eq!(human_show_b.returncode(), 0, "{}", human_show_b.stderr);
+    human_show_b.assert_ok();
     assert!(
         human_show_b.stdout.contains("Issue B"),
         "{}",
@@ -37,7 +37,7 @@ fn colliding_key_and_uid_stay_disjoint_for_comments_and_show() {
     );
 
     let human_add = m.run(["comments", "--by-uid", "add", "--", &a_uid, "decision"]);
-    assert_eq!(human_add.returncode(), 0, "{}", human_add.stderr);
+    human_add.assert_ok();
     assert!(
         human_add.stdout.contains(&a_key),
         "expected comment on {a_key}: {}",

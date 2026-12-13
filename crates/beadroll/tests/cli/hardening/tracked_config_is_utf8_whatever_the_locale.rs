@@ -78,7 +78,7 @@ fn latin1_claim_excludes_a_utf8_claim() {
     let Setup { a, b, key } = set_up(&sandbox);
     let claim = b.cmd(["claim", &key, "--json"]).thread("b-agent");
     let first = under(claim, &latin1).run();
-    assert_eq!(first.returncode(), 0, "{}", first.stderr);
+    first.assert_ok();
     let second = a.cmd(["claim", &key, "--json"]).thread("a-agent").run();
     let refs = crate::fixtures::coordination_refs(sandbox.origin());
     let refs: Vec<_> = refs.lines().collect();

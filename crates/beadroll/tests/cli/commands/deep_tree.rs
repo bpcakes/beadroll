@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use beadroll_store::{Settings, Workspace, append_events};
 use beadroll_test_support::events::writer_id;
-use beadroll_test_support::{Json, json, parse_json};
+use beadroll_test_support::{Json, json};
 
 #[derive(Default)]
 struct Chain {
@@ -95,7 +95,6 @@ fn deep_valid_dependency_tree_does_not_overflow() {
         .env("BEAD_AGENT", "test")
         .env("BEAD_THREAD", "tree-thread")
         .run();
-    assert_eq!(result.returncode(), 0, "{}", result.stderr);
-    let tree = parse_json(&result.stdout).unwrap();
+    let tree = result.assert_json();
     assert_eq!(tree["tree"].as_array().unwrap().len(), 1100);
 }

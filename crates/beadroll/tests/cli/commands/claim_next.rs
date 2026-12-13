@@ -94,7 +94,7 @@ fn claim_next_with_an_id_takes_from_that_subtree_only() {
         assert_eq!(next(&a, &["ex-e"]), [expected]);
     }
     let none = a.run(["claim", "--next", "ex-e"]);
-    assert_eq!(none.returncode(), 0, "{}", none.stderr);
+    none.assert_ok();
     assert_eq!(none.stdout, ok(&a, &["ready", "ex-e"]));
     assert_eq!(next(&a, &["ex-e"]), [] as [&str; 0]);
     assert_eq!(ready(&a, &[]), ["ex-out"]);
@@ -117,7 +117,7 @@ fn check_second_on_peer(peer: &Machine) {
 
 #[track_caller]
 pub(crate) fn assert_second_claim(machine: &Machine, taken: &Run) {
-    let answer = parse_json(&taken.assert_ok().stdout).expect("a list");
+    let answer = taken.assert_json();
     assert_eq!(json_ids(&answer), ["ex-2"]);
     assert_eq!(holder(machine, "ex-1").as_deref(), Some("b-thread-0001"));
     assert_eq!(holder(machine, "ex-2").as_deref(), Some("a-thread-0001"));
@@ -183,12 +183,11 @@ fn claim_next_prints_the_claim_line_and_the_issue_as_show_does() {
 fn claim_next_json_is_the_array_claim_answers_with() {
     let sandbox = crate::sandbox();
     let a = tracker(&sandbox, &ranked_issues(3));
-    let taken = a.run(["claim", "--next", "--json"]);
-    assert_eq!(taken.returncode(), 0, "{}", taken.stderr);
+    let answer = a.run(["claim", "--next", "--json"]);
+    let taken = answer.assert_json();
     let named = a.run(["claim", "ex-1", "--json"]);
-    assert_eq!(named.returncode(), 0, "{}", named.stderr);
-    assert_eq!(taken.stdout, named.stdout);
-    let taken = parse_json(&taken.stdout).expect("a list");
+    named.assert_ok();
+    assert_eq!(answer.stdout, named.stdout);
     assert_eq!(json_ids(&taken), ["ex-1"]);
     assert_eq!(taken[0]["status"].as_str(), Some("in_progress"));
     assert_eq!(taken[0]["claim"]["mode"].as_str(), Some("online"));
@@ -202,7 +201,7 @@ fn claim_next_with_nothing_ready_claims_nothing_and_says_so() {
     b.bead(["claim", "ex-1"]);
     let published = sandbox.remote_journal();
     let none = a.run(["claim", "--next"]);
-    assert_eq!(none.returncode(), 0, "{}", none.stderr);
+    none.assert_ok();
     assert_eq!(none.stderr, "");
     assert_eq!(none.stdout, "Nothing is ready: 1 held (bead claims)\n");
     assert_eq!(none.stdout, ok(&a, &["ready"]));
@@ -236,7 +235,7 @@ fn claim_next_with_nothing_ready_says_why_as_ready_does_for_the_same_scope() {
     b.bead(["claim", "ex-e.3"]);
     assert_eq!(ready(&a, &["ex-e"]), ["ex-e.3"]);
     let none = a.run(["claim", "--next", "ex-e"]);
-    assert_eq!(none.returncode(), 0, "{}", none.stderr);
+    none.assert_ok();
     let why = "Nothing is ready: 2 blocked (bead blocked), 1 held (bead claims)\n";
     assert_eq!(none.stdout, why);
     assert_eq!(none.stdout, ok(&a, &["ready", "ex-e"]));

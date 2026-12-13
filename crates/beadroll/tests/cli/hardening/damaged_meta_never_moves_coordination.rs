@@ -99,7 +99,7 @@ fn malformed_meta_does_not_move_coordination_to_origin() {
     );
     let claimed =
         s.b.run(["claim", &s.other, "--remote", path_text(&s.coord), "--json"]);
-    assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
+    claimed.assert_ok();
     s.a.bead(["sync"]);
     assert_eq!(owner(&s.a.show(&s.other)), owner(&s.b.show(&s.other)));
     assert_eq!(
@@ -132,7 +132,7 @@ fn owner_close_with_damaged_meta_stays_off_origin() {
         !origin_refs(&s.sandbox).contains("refs/beads/journal"),
         "the owner's close published the tracker to the code origin"
     );
-    assert_eq!(closed.returncode(), 0, "{}", closed.stderr);
+    closed.assert_ok();
     assert!(
         closed.stdout.contains("not yet published"),
         "{}",
@@ -143,8 +143,7 @@ fn owner_close_with_damaged_meta_stays_off_origin() {
         &Json::from("closed")
     );
     let info = s.b.run(["info", "--json"]);
-    assert_eq!(info.returncode(), 0, "{}", info.stderr);
-    let reported = parse_json(&info.stdout).unwrap();
+    let reported = info.assert_json();
     let remote = json_member(&reported, "remote").as_str().expect("a remote");
     assert!(remote.contains("meta.json"), "{remote}");
 }

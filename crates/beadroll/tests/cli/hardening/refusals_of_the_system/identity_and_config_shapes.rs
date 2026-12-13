@@ -55,7 +55,7 @@ fn identity_and_tracked_config_shapes_are_validated() {
     let future = json!({"workspace": "w", "future": {"x": 1}});
     std::fs::write(&config, json_line(&future)).unwrap();
     let proc = a.run(["info", "--json"]);
-    assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
+    proc.assert_ok();
 }
 
 #[test]

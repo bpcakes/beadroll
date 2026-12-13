@@ -34,7 +34,7 @@ fn merge(machine: &Machine, branch: &str) {
 
 fn prime(machine: &Machine, thread: &str) -> Run {
     let primed = machine.cmd(["prime"]).thread(thread).run();
-    assert_eq!(primed.returncode(), 0, "{}", primed.stderr);
+    primed.assert_ok();
     primed
 }
 
@@ -146,7 +146,7 @@ fn a_named_reader_has_no_other_threads_and_a_threadless_one_has_its_agents() {
         .thread("new")
         .env("BEAD_ACTOR", "ada")
         .run();
-    assert_eq!(named.returncode(), 0, "{}", named.stderr);
+    named.assert_ok();
     assert!(named.stdout.contains("0 held by you."), "{}", named.stdout);
     assert_eq!(line(&named.stdout, HELD), None, "{}", named.stdout);
     let bare = prime(&a, "");
@@ -263,7 +263,7 @@ fn prime_reads_local_state_and_contacts_no_remote() {
         )
         .env("GIT_TRACE", &trace)
         .run();
-    assert_eq!(primed.returncode(), 0, "{}", primed.stderr);
+    primed.assert_ok();
     assert!(line(&primed.stdout, HELD).is_some_and(|said| said.contains(&held)));
     assert!(line(&primed.stdout, MERGED).is_some_and(|said| said.contains(&merged)));
     let trace = std::fs::read_to_string(trace).unwrap();
@@ -291,7 +291,7 @@ fn prime_outside_a_checkout_says_what_the_store_knows() {
         .cwd(sandbox.root())
         .env("BEAD_WORKSPACE", &workspace)
         .run();
-    assert_eq!(outside.returncode(), 0, "{}", outside.stderr);
+    outside.assert_ok();
     assert!(
         outside.stdout.contains("Tracker 'ex': "),
         "{}",
@@ -394,8 +394,7 @@ fn prime_warm_cache_emits_cursor_without_reading_projection_index() {
         .cmd(["prime", "--compact", "--json"])
         .failpoints("projection.read-index=exit(97)")
         .run();
-    warm.assert_ok();
-    let body = beadroll_test_support::parse_json(&warm.stdout).unwrap();
+    let body = warm.assert_json();
     assert_eq!(body["cursor"].as_str(), Some(expected_cursor.as_str()));
 }
 

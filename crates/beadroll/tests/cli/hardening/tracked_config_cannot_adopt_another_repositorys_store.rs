@@ -114,7 +114,7 @@ fn foreign_derived_workspace_id_is_refused() {
     .unwrap();
     let b = Machine::new(&sandbox, "b");
     let joined = b.cmd(["sync", "--json"]).cwd(&elsewhere).run();
-    assert_eq!(joined.returncode(), 0, "{}", joined.stderr);
+    joined.assert_ok();
     let listed = b.cmd(["list"]).cwd(&elsewhere).json().expect("a list");
     assert_eq!(json_member(&listed, "total"), &json!(1));
     let info = b.cmd(["info"]).cwd(&elsewhere).json().expect("a record");

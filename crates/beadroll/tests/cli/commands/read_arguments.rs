@@ -203,7 +203,7 @@ fn empty_titles_tombstone_creates_and_empty_labels_change_nothing() {
     assert_eq!(code(&tombstone), "VALIDATION", "{}", tombstone.stderr);
     for label in ["", ","] {
         let unchanged = machine.run(["update", key.as_str(), "--add-label", label]);
-        assert_eq!(unchanged.returncode(), 0, "{}", unchanged.stderr);
+        unchanged.assert_ok();
         assert!(
             unchanged.stdout.contains("Unchanged"),
             "{label:?}: {}",
@@ -227,7 +227,7 @@ fn removing_a_label_the_issue_does_not_have_writes_nothing() {
         .to_owned();
     let before = event_count(&machine);
     let updated = machine.run(["update", key.as_str(), "--remove-label", "nosuch"]);
-    assert_eq!(updated.returncode(), 0, "{}", updated.stderr);
+    updated.assert_ok();
     assert_eq!(
         event_count(&machine),
         before,

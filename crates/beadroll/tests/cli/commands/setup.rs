@@ -114,7 +114,7 @@ fn assert_move_advice(synced: &Run, old: &str, remote: &str) {
 fn sync_as_advised(machine: &Machine, old: &str, remote: &str) {
     let advised = ["sync", "--remote", remote, "--json"];
     let published = machine.cmd(advised).env("BEAD_WORKSPACE", old).run();
-    assert_eq!(published.returncode(), 0, "{}", published.stderr);
+    published.assert_ok();
 }
 
 fn two_remotes(sandbox: &Sandbox) -> (PathBuf, PathBuf) {
@@ -276,8 +276,7 @@ fn init_tracked_in_a_subdirectory_joins_the_tracker_its_path_leads_to() {
         "--json",
     ];
     let run = b.cmd(init).cwd(&below).run();
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
-    let result = parse_json(&run.stdout).expect("a result");
+    let result = run.assert_json();
     assert_eq!(result["joined"], Json::Bool(true), "{result:?}");
     assert_eq!(titles(&b), ["shared"]);
     assert_eq!(event_count(&b), event_count(&a));
@@ -330,7 +329,7 @@ fn init_tracked_in_a_subdirectory_reads_a_missing_path_from_there() {
         "../tracker.git",
     ];
     let run = a.cmd(init.iter().chain(&["--json"])).cwd(&below).run();
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     assert_eq!(tracked_file(&a)["remote"].as_str(), Some("tracker.git"));
     assert_eq!(refs(&beside), "", "init published beside the checkout");
 }
@@ -358,10 +357,10 @@ fn init_tracked_writes_the_workspace_bead_workspace_named() {
         .cmd(["init", "--tracked", "--prefix", "ex", "--json"])
         .env("BEAD_WORKSPACE", "chosen-ws")
         .run();
-    assert_eq!(started.returncode(), 0, "{}", started.stderr);
+    started.assert_ok();
     assert_eq!(tracked_file(&a)["workspace"].as_str(), Some("chosen-ws"));
     let made = a.run(["create", "found again", "--json"]);
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
+    made.assert_ok();
     assert_eq!(workspace(&a), "chosen-ws");
 }
 
@@ -441,13 +440,12 @@ fn a_file_url_clone_finds_the_tracker_its_path_has() {
     let url = format!("file://{}", path_text(&named));
     git(["clone", "-q", &url, path_text(&clone)], None);
     let info = a.cmd(["info", "--json"]).cwd(&clone).run();
-    assert_eq!(info.returncode(), 0, "{}", info.stderr);
     assert_eq!(
-        parse_json(&info.stdout).unwrap()["workspace"].as_str(),
+        info.assert_json()["workspace"].as_str(),
         Some(workspace(&a).as_str())
     );
     let listed = a.cmd(["list", "--json"]).cwd(&clone).run();
-    assert_eq!(listed.returncode(), 0, "{}", listed.stderr);
+    listed.assert_ok();
     assert!(
         listed.stdout.contains("made from the path's clone"),
         "{}",

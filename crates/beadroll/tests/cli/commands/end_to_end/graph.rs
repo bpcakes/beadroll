@@ -217,7 +217,7 @@ fn a_loop_through_an_inherited_prerequisite_is_refused() {
     }
     let other = a.create("other");
     let moved = a.run(["update", &other, "--parent", &parent, "--json"]);
-    assert_eq!(moved.returncode(), 0, "{}", moved.stderr);
+    moved.assert_ok();
     let blocked = a.bead(["blocked"]).unwrap();
     for row in blocked.as_array().unwrap() {
         let id = json_id(row);

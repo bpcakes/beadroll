@@ -224,7 +224,7 @@ fn case_conflicting_local_folder_stops_merge_before_publication() {
         let marker = coexisting_upper.join("keep.txt");
         std::fs::write(&marker, "legacy").unwrap();
         let synced = a.run(["sync", "--json"]);
-        assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+        synced.assert_ok();
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), "legacy");
         std::fs::remove_dir_all(&coexisting_upper).unwrap();
     }
@@ -314,7 +314,7 @@ fn misplaced_attempt_filename_is_surfaced_and_recoverable() {
         .cmd(["claim", &key, "--offline", "--json"])
         .env("BEAD_FAILPOINTS", "clock@always=at(1850000000000000000)")
         .run();
-    assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
+    claimed.assert_ok();
     let claims_dir = a.store().join("events").join(a.replica_id()).join("claims");
     let canonical = std::fs::read_dir(&claims_dir)
         .unwrap()

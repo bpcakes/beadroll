@@ -10,7 +10,7 @@ use beadroll_test_support::{Json, Machine, Sandbox, json, parse_json, segments};
 
 fn rows(machine: &Machine, key: &str) -> Vec<Vec<String>> {
     let run = machine.run(["log", key]);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     run.stdout
         .lines()
         .map(|line| line.split_whitespace().map(str::to_owned).collect())
@@ -23,12 +23,12 @@ fn log_names_a_named_actor_and_the_fields_a_set_changed() {
     let a = Machine::new(&sandbox, "a").initialized("ex");
     let key = a.create("Named");
     let renamed = a.run(["--actor", "alice", "update", &key, "--title", "Renamed"]);
-    assert_eq!(renamed.returncode(), 0, "{}", renamed.stderr);
+    renamed.assert_ok();
     let noted = a
         .cmd(["update", &key, "--notes", "n", "-p", "1"])
         .env("BEAD_ACTOR", "bob")
         .run();
-    assert_eq!(noted.returncode(), 0, "{}", noted.stderr);
+    noted.assert_ok();
 
     let rows = rows(&a, &key);
     assert_eq!(rows.len(), 3, "{rows:?}");
@@ -404,5 +404,5 @@ fn machines_lists_and_names_only_machines_the_journal_has_seen() {
         .map(|row| row["alias"].clone());
     assert_eq!(alias, Some(json!("bee")), "{named:?}");
     let taken = a.run(["machines", "--name", &format!("{b_id}="), "--json"]);
-    assert_eq!(taken.returncode(), 0, "{}", taken.stderr);
+    taken.assert_ok();
 }

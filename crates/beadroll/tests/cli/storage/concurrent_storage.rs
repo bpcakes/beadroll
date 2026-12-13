@@ -151,7 +151,7 @@ fn machine_identity_first_use_is_atomic_across_workspaces() {
     gate.open();
     let second_out = second_done.unwrap_or_else(|| second.communicate(Duration::from_secs(10)));
     let first_out = first.communicate(Duration::from_secs(10));
-    assert_eq!(first_out.returncode(), 0, "{}", first_out.stderr);
+    first_out.assert_ok();
     assert_eq!(
         second_out.returncode(),
         0,

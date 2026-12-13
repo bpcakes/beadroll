@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{Machine, RestoreMode, Run, files_ending, parse_json, printed_id};
+use beadroll_test_support::{Machine, RestoreMode, Run, files_ending, json_id};
 
 fn under(m: &Machine, spec: &str, argv: &[&str]) -> Run {
     let argv = [argv, &["--json"]].concat();
@@ -96,10 +96,9 @@ fn caches_and_the_journal_memo_never_flush_their_directory() {
     let spec = "dir-flush:/projection@always=exit(97);dir-flush:/history@always=exit(97);\
                 dir-flush:journal-memo@always=exit(97)";
     let run = under(&m, spec, &["init", "--prefix", "ex"]);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     let created = under(&m, spec, &["create", "cached"]);
-    assert_eq!(created.returncode(), 0, "{}", created.stderr);
-    let key = printed_id(parse_json(&created.stdout).ok());
+    let key = json_id(&created.assert_json());
     for argv in [
         vec!["comments", "add", &key, "a comment"],
         vec!["claim", &key],
@@ -139,12 +138,12 @@ fn a_sync_flushes_each_directory_it_brought_files_into_once() {
 
     let b = crate::rust_only(&sandbox, "b");
     let downloaded = under(&b, second, &["sync"]);
-    assert_eq!(downloaded.returncode(), 0, "{}", downloaded.stderr);
+    downloaded.assert_ok();
     let claims = b.store().join("events").join(&id).join("claims");
     assert_eq!(ending(&claims, ".json").len(), 3);
     claim_three();
     let merged = under(&b, second, &["sync"]);
-    assert_eq!(merged.returncode(), 0, "{}", merged.stderr);
+    merged.assert_ok();
     assert_eq!(ending(&claims, ".json").len(), 6);
     claim_three();
     let run = under(&b, first, &["sync"]);
@@ -197,7 +196,7 @@ fn an_export_flushes_the_directories_it_made_and_writes_where_it_cannot_read() {
         run.stderr
     );
     let run = m.cmd([&argv[..], &["--json"]].concat()).run();
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     assert!(target.is_file());
 
     let drop_box = sandbox.root().join("drop-box");
@@ -206,6 +205,6 @@ fn an_export_flushes_the_directories_it_made_and_writes_where_it_cannot_read() {
     let dropped = drop_box.join("issues.jsonl");
     let run = m.cmd(["export", "-o", dropped.to_str().unwrap()]).run();
     drop(mode);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     assert!(dropped.is_file());
 }

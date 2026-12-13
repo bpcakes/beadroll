@@ -52,8 +52,7 @@ fn close_marks_superseded_on_push_warning_and_omits_unblocked() {
         .cmd(["close", &taken, "-r", "local stale close", "--json"])
         .failpoints(NO_PUBLISH)
         .run();
-    push_failed.assert_ok();
-    let rows = parse_json(&push_failed.stdout).unwrap();
+    let rows = push_failed.assert_json();
     assert!(
         rows[0]["superseded"].as_str().is_some(),
         "fetched peer takeover/close must mark local close superseded on push warning: {rows:?}"
@@ -112,8 +111,7 @@ fn disputed_unclaimed_close_warns_and_omits_epic_feedback() {
 
     let child = disputed_child(&a, &b, "Unclaimed");
     let disputed_close = a.run(["close", &child, "-r", "done", "--json"]);
-    disputed_close.assert_ok();
-    let rows = parse_json(&disputed_close.stdout).unwrap();
+    let rows = disputed_close.assert_json();
     assert_disputed(&rows[0]);
 
     let child2 = disputed_child(&a, &b, "Human conflict");

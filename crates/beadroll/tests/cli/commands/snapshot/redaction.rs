@@ -1,22 +1,12 @@
-use beadroll_test_support::{Json, Machine, Run, Sandbox, code, git, json, parse_json};
+use beadroll_test_support::{Json, Machine, Sandbox, code, git, json};
+
+use crate::commands::fixtures::redacted_json;
 
 fn local_repo(sandbox: &Sandbox, name: &str) -> std::path::PathBuf {
     let dir = sandbox.root().join(name);
     std::fs::create_dir(&dir).unwrap();
     git(["init", "-q"], Some(&dir));
     dir
-}
-
-fn checked_snapshot(run: &Run, secrets: &[&str]) -> Json {
-    run.assert_ok();
-    for &secret in secrets {
-        assert!(
-            !run.stdout.contains(secret),
-            "snapshot leaked {secret:?}: {}",
-            run.stdout
-        );
-    }
-    parse_json(&run.stdout).unwrap()
 }
 
 #[test]
@@ -26,7 +16,7 @@ fn snapshot_strips_origin_queries_from_name_and_prefix_but_keeps_local_names() {
         let machine = Machine::new(&sandbox, name);
         machine.set_origin(url);
         machine.bead(init);
-        checked_snapshot(&machine.run(["snapshot", "--json"]), secrets)
+        redacted_json(&machine.run(["snapshot", "--json"]), secrets)
     };
     let slash_query = snapshot_for(
         "slash-query",
@@ -129,7 +119,7 @@ fn snapshot_omits_malformed_credential_bearing_remote_but_keeps_remote_id() {
         ),
     ] {
         let run = a.cmd(["snapshot", "--json"]).env("BEAD_REMOTE", raw).run();
-        let snapshot = checked_snapshot(&run, &[secret]);
+        let snapshot = redacted_json(&run, &[secret]);
         assert_eq!(snapshot["remote"], Json::Null, "{raw}: {snapshot:?}");
         let remote_id = snapshot["remote_id"].as_str().unwrap_or_default();
         assert!(
@@ -159,21 +149,14 @@ fn snapshot_redacts_conflicting_remote_config_errors() {
     .unwrap();
 
     let run = a.run(["snapshot", "--json"]);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
-    for secret in ["REMEMBEREDSECRET", "TRACKEDSECRET"] {
-        assert!(
-            !run.stdout.contains(secret),
-            "snapshot leaked {secret:?}: {}",
-            run.stdout
-        );
-    }
-    let snapshot = parse_json(&run.stdout).unwrap();
+    let secrets = ["REMEMBEREDSECRET", "TRACKEDSECRET"];
+    let snapshot = redacted_json(&run, &secrets);
     assert_eq!(snapshot["remote"], json!("unknown (CONFIG)"));
     assert_eq!(snapshot["remote_id"], Json::Null);
 
     let sync_err = a.run(["sync", "--json"]);
     assert_eq!(code(&sync_err), "CONFIG", "{}", sync_err.stderr);
-    for secret in ["REMEMBEREDSECRET", "TRACKEDSECRET"] {
+    for secret in secrets {
         assert!(
             !sync_err.stderr.contains(secret),
             "sync CONFIG leaked {secret:?}: {}",

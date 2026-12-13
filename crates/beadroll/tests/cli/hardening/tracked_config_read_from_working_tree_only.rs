@@ -1,5 +1,5 @@
 use crate::fixtures::commit_tracked_file;
-use beadroll_test_support::{Json, Machine, Sandbox, git, parse_json, path_text};
+use beadroll_test_support::{Json, Machine, Sandbox, git, path_text};
 
 fn workspace(info: Option<Json>) -> Json {
     let info = info.expect("bead info prints a record");
@@ -35,9 +35,9 @@ fn worktree_on_an_older_branch_uses_the_repositorys_tracker() {
         "a worktree of the same repository resolves to another workspace"
     );
     let show = a.cmd(["show", &issue, "--json"]).cwd(&tree).run();
-    assert_eq!(show.returncode(), 0, "{}", show.stderr);
+    show.assert_ok();
     let claim = a.cmd(["claim", &issue, "--json"]).cwd(&tree).run();
-    assert_eq!(claim.returncode(), 0, "{}", claim.stderr);
+    claim.assert_ok();
     let bare = sandbox.root().join("bare.git");
     git(
         [
@@ -75,11 +75,10 @@ fn older_branch_checkout_keeps_the_tracked_coordination_remote() {
     let c = Machine::new(&sandbox, "c");
     git(["checkout", "-q", "release-1"], Some(c.checkout()));
     let sync = c.run(["sync", "--json"]);
-    assert_eq!(sync.returncode(), 0, "{}", sync.stderr);
+    let result = sync.assert_json();
     let resolved = coordination
         .canonicalize()
         .expect("the coordination remote");
-    let result = parse_json(&sync.stdout).expect("sync --json prints JSON");
     assert_eq!(result["remote"].as_str(), Some(path_text(&resolved)));
     assert_eq!(c.show(&issue)["title"].as_str(), Some("shared issue"));
     let refs = crate::fixtures::coordination_refs(sandbox.origin());
@@ -98,10 +97,9 @@ fn a_checkout_whose_name_ends_in_a_space_reads_its_tracked_config() {
         .cmd(["init", "--prefix", "ex", "--offline", "--json"])
         .cwd(&dir)
         .run();
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
+    made.assert_ok();
     let shown = m.cmd(["info", "--json"]).cwd(&dir).run();
-    assert_eq!(shown.returncode(), 0, "{}", shown.stderr);
-    let info = parse_json(&shown.stdout).unwrap();
+    let info = shown.assert_json();
     assert_eq!(
         info["workspace_source"].as_str(),
         Some("tracked .beadroll.json"),

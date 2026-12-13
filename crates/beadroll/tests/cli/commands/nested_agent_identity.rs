@@ -95,9 +95,8 @@ fn cursor_session_is_detected_from_environment() {
             ("CURSOR_CONVERSATION_ID", "agent-1234"),
         ],
     );
-    assert_eq!(p.returncode(), 0, "{}", p.stderr);
     assert_eq!(
-        parse_json(&p.stdout).unwrap()["actor"],
+        p.assert_json()["actor"],
         json!({"agent": "cursor", "thread": "agent-1234"})
     );
 }
@@ -114,9 +113,8 @@ fn agy_at_pid_1_of_its_sandbox_is_the_nearest_harness() {
          *) printf '%s\\n' '1 /bin/bash -c bead' ;;\nesac\n",
     );
     let p = nested_info(&sandbox, &root, &path_with(&fake));
-    assert_eq!(p.returncode(), 0, "{}", p.stderr);
     assert_eq!(
-        parse_json(&p.stdout).unwrap()["actor"],
+        p.assert_json()["actor"],
         json!({"agent": "antigravity", "thread": "antigravity"})
     );
 }
@@ -145,9 +143,8 @@ fn antigravity_session_is_detected_from_environment() {
     ];
     for sessions in [&parent, &subagent] {
         let p = info_with_sessions(&sandbox, &root, &path, sessions);
-        assert_eq!(p.returncode(), 0, "{}", p.stderr);
         assert_eq!(
-            parse_json(&p.stdout).unwrap()["actor"],
+            p.assert_json()["actor"],
             json!({"agent": "antigravity", "thread": "parent-1234"})
         );
     }

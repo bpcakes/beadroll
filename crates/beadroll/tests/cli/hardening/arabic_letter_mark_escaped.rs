@@ -11,7 +11,7 @@ fn arabic_letter_mark_is_escaped_like_the_other_bidi_controls() {
         "-d",
         &format!("desc{alm}d"),
     ]);
-    assert_eq!(created.returncode(), 0, "{}", created.stderr);
+    created.assert_ok();
     let words: Vec<&str> = created.stdout.split_whitespace().collect();
     let key = words.get(2).expect("a third word").trim_end_matches(':');
     let outputs = [

@@ -152,7 +152,7 @@ fn retry_after_accepted_claiming_parent_move_keeps_parent() {
     crash_after_push(&a, &move_child);
     assert_eq!(a.show(&child)["parent"], Json::from(first.as_str()));
     let retry = a.run(move_child);
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    retry.assert_ok();
     let second = Json::from(second);
     assert_eq!(a.show(&child).get("parent"), Some(&second));
     peer.bead(["sync"]);
@@ -168,7 +168,7 @@ fn retry_after_accepted_claiming_close_emits_one_close() {
     let close = ["update", &key, "--claim", "--status", "closed", "--json"];
     crash_after_push(&a, &close);
     let retry = a.run(close);
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    retry.assert_ok();
     let closes = count(&ops(&a, &key), "close");
     assert_eq!(closes, 1, "the recovered command appended a second close");
 }

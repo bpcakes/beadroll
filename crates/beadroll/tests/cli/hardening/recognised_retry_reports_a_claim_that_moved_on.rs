@@ -56,7 +56,7 @@ fn takeover_retry_after_the_claim_ended_does_not_crash() {
     crash_after_push(a, &["takeover", x, "--reason", "idle"]);
     b.bead(["sync"]);
     let closed = b.run(["close", x, "--force"]);
-    assert_eq!(closed.returncode(), 0, "{}", closed.stderr);
+    closed.assert_ok();
     let retry = a.run(["takeover", x, "--reason", "idle", "--json"]);
     assert!(!retry.crashed(), "{}", retry.stderr);
     assert_ne!(retry.returncode(), 0, "{}", retry.stdout);

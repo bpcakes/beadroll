@@ -20,7 +20,7 @@ fn cursor(machine: &Machine) -> (Vec<Json>, Json) {
 }
 
 fn second_recap(second: &Run) -> Json {
-    let saw = parse_json(&second.assert_ok().stdout).unwrap();
+    let saw = second.assert_json();
     assert_eq!(each(&saw, "op"), ["create", "comment"]);
     saw
 }
@@ -136,11 +136,7 @@ fn two_recaps_at_once_lose_neither_ones_mark() {
             })
         },
     );
-    assert_eq!(first.returncode(), 0, "{}", first.stderr);
-    assert_eq!(
-        each(&parse_json(&first.stdout).unwrap(), "title"),
-        ["First answer"]
-    );
+    assert_eq!(each(&first.assert_json(), "title"), ["First answer"]);
     let second = second.expect("the first recap reached its save");
     second_recap(&second);
     let (frontier, at) = cursor(&a);
@@ -186,8 +182,7 @@ fn recaps_that_overlap_one_after_another_keep_one_frontier() {
             })
         },
     );
-    assert_eq!(first.returncode(), 0, "{}", first.stderr);
-    assert_eq!(each(&parse_json(&first.stdout).unwrap(), "op"), ["create"]);
+    assert_eq!(each(&first.assert_json(), "op"), ["create"]);
     let (second, met) = second.expect("the first recap reached its save");
     assert!(met.is_some(), "the second recap reached its save");
     let saw = second_recap(&second);

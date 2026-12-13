@@ -38,8 +38,8 @@ fn list_and_show_print_legacy_boolean_priorities_as_numbers() {
         std::fs::write(&path, legacy).unwrap();
         let listed = m.run(["list", "--color", "never"]);
         let shown = m.run(["show", key, "--color", "never"]);
-        assert_eq!(listed.returncode(), 0, "{}", listed.stderr);
-        assert_eq!(shown.returncode(), 0, "{}", shown.stderr);
+        listed.assert_ok();
+        shown.assert_ok();
         assert!(
             listed.stdout.contains(&format!("[P{number}]")),
             "{}",

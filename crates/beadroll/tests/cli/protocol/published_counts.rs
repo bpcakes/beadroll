@@ -36,12 +36,12 @@ fn writes_after_the_sync_round_remain_unpublished() {
                     } else {
                         command.run()
                     };
-                    assert_eq!(written.returncode(), 0, "{}", written.stderr);
+                    written.assert_ok();
                 })
             },
         );
         assert!(met.is_some(), "{scenario}: the unlocked window was reached");
-        assert_eq!(published.returncode(), 0, "{}", published.stderr);
+        published.assert_ok();
 
         b.bead(["sync"]);
         let remote = b.show(key);

@@ -68,7 +68,7 @@ fn a_dry_run_says_a_prefix_would_not_apply_to_the_tracker_here() {
             .chain(prefix.iter().copied())
             .collect();
         let run = a.run(&args);
-        assert_eq!(run.returncode(), 0, "{}", run.stderr);
+        run.assert_ok();
         (run.stdout, json(&a, &args))
     };
     let (lines, answer) = planned(&["--prefix", "other"]);

@@ -99,7 +99,7 @@ fn caller_object_directory_never_reaches_sync_git() {
         .cmd(["sync", "--json"])
         .env("GIT_OBJECT_DIRECTORY", &objects)
         .run();
-    assert_eq!(first.returncode(), 0, "{}", first.stderr);
+    first.assert_ok();
     assert_eq!(
         files_under(&objects),
         Vec::<String>::new(),
@@ -115,7 +115,7 @@ fn caller_object_directory_never_reaches_sync_git() {
         .cmd(["sync", "--json"])
         .env("GIT_OBJECT_DIRECTORY", &objects)
         .run();
-    assert_eq!(later.returncode(), 0, "{}", later.stderr);
+    later.assert_ok();
     assert_eq!(
         files_under(&objects),
         Vec::<String>::new(),

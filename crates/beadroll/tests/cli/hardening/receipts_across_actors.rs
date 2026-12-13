@@ -46,11 +46,11 @@ mod receipts_are_per_actor {
         crate::fixtures::crash_after_push(&a, &["release", &x, "--json"]);
         crate::fixtures::crash_before_push(a.cmd(["claim", &z, "--json"]).thread("other"));
         let landed = a.cmd(["claim", &y, "--json"]).thread("other").run();
-        assert_eq!(landed.returncode(), 0, "{}", landed.stderr);
+        landed.assert_ok();
         let receipts = pending_receipts(&a);
         assert_eq!(receipts.len(), 1, "{:?}", pending(&a));
         let retry = a.run(["release", &x, "--json"]);
-        assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+        retry.assert_ok();
         assert_eq!(a.show(&x)["status"].as_str(), Some("open"));
         let shown = a.show(&x);
         assert!(shown.get("claim").is_none(), "{shown:?}");
@@ -206,7 +206,7 @@ mod confirmed_twin_keeps_the_retry_recognised {
             std::fs::read(&confirmed).unwrap()
         );
         let retry = a.run(["release", &x, "--json"]);
-        assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+        retry.assert_ok();
         assert_eq!(pending(&a), Vec::<String>::new());
         assert_eq!(a.show(&x)["status"].as_str(), Some("open"));
         assert_eq!(releases(&a, &x), 1);

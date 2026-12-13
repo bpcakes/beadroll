@@ -13,7 +13,7 @@ fn succeeds(machine: &Machine, args: &[&str]) {
 
 fn assert_claimed(a: &Machine, x: &str) {
     let claimed = a.run(["claim", x]);
-    assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
+    claimed.assert_ok();
     assert!(
         claim(&a.show(x)).is_some(),
         "'{}' but nobody holds {x}",
@@ -41,7 +41,7 @@ fn new_claiming_close_after_reopen_closes() {
     succeeds(&a, &["sync"]);
     succeeds(&a, &["reopen", &x]);
     let again = a.run(["update", &x, "--claim", "--status", "closed"]);
-    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    again.assert_ok();
     assert_eq!(
         a.show(&x).get("status"),
         Some(&Json::from("closed")),

@@ -4,9 +4,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::process::Command;
 
-use beadroll_test_support::{
-    InputMode, Machine, Run, Sandbox, last_line, output_with_input, parse_json,
-};
+use beadroll_test_support::{InputMode, Machine, Run, Sandbox, last_line, output_with_input};
 
 fn is_space(byte: &u8) -> bool {
     b" \t\n\r\x0b\x0c".contains(byte)
@@ -97,8 +95,7 @@ fn create_on_a_branch_whose_name_is_not_utf8() {
     assert_eq!(git_bytes(abbrev, m.checkout(), None, None), b"caf\xe9");
     let proc = m.run(["create", "on a latin-1 branch", "--json"]);
     assert_did_not_crash(&proc, "create on branch caf\\xe9");
-    assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
-    let created = parse_json(&proc.stdout).unwrap();
+    let created = proc.assert_json();
     let shown = m.show(created["id"].as_str().expect("the new issue's id"));
     let issue = shown.as_object().expect("an issue");
     assert!(!issue.contains_key("branch"), "{shown:?}");
@@ -149,7 +146,7 @@ fn show_closed_issue_when_origin_head_names_a_latin1_branch() {
     git_bytes(head, m.checkout(), None, None);
     let proc = m.run(["show", key, "--json"]);
     assert_did_not_crash(&proc, "show of a closed issue");
-    assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
+    proc.assert_ok();
 }
 
 fn plant_foreign_folder(sandbox: &Sandbox) {
@@ -218,14 +215,14 @@ fn sync_with_a_foreign_folder_named_in_latin1_and_quotepath_false() {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .run();
     assert_did_not_crash(&proc, "sync with core.quotePath=false");
-    assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
+    proc.assert_ok();
     let control = m
         .cmd(["sync", "--json"])
         .env("GIT_CONFIG_GLOBAL", &empty)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .run();
     assert_did_not_crash(&control, "sync with the default quotePath");
-    assert_eq!(control.returncode(), 0, "{}", control.stderr);
+    control.assert_ok();
 }
 
 #[test]

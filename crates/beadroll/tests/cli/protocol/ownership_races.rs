@@ -87,7 +87,7 @@ fn claim_racing_release_matches_accepted_outcome() {
         (&b, &["claim", &key, "--json"]),
     ]);
     let (released, claim) = (&raced[0], &raced[1]);
-    assert_eq!(released.returncode(), 0, "{}", released.stderr);
+    released.assert_ok();
     let issue = settle(&[&a, &b], &key);
     if claim.returncode() != 0 {
         assert_eq!(code(claim), "ALREADY_CLAIMED");
@@ -133,7 +133,7 @@ fn takeover_racing_release_ends_at_new_owner() {
         (&b, &["takeover", &key, "--reason", "synthetic", "--json"]),
     ]);
     let (released, taken) = (&raced[0], &raced[1]);
-    assert_eq!(taken.returncode(), 0, "{}", taken.stderr);
+    taken.assert_ok();
     if released.returncode() != 0 {
         assert_eq!(code(released), "NOT_OWNER");
     }
@@ -229,7 +229,7 @@ fn clock_moves_back_but_later_observed_edit_settles_register() {
     let behind = ("BEAD_FAILPOINTS", "clock@always=offset(-1d)");
     let update = a.cmd(["update", &key, "--priority", "4", "--json"]);
     let p = update.env(behind.0, behind.1).run();
-    assert_eq!(p.returncode(), 0, "{}", p.stderr);
+    p.assert_ok();
     let issue = a.show(&key);
     assert_eq!(issue["priority"].as_i64(), Some(4), "{issue:?}");
     assert!(issue.get("conflicts").is_none(), "{issue:?}");

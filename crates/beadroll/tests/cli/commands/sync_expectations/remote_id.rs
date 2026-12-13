@@ -1,4 +1,4 @@
-use beadroll_test_support::{Machine, git, parse_json};
+use beadroll_test_support::{Machine, git};
 
 use super::mismatch;
 
@@ -28,13 +28,7 @@ fn snapshot_omits_query_credentials_and_guards_sync_with_remote_id() {
         .cmd(["snapshot", "--json"])
         .env("BEAD_REMOTE", query_url)
         .run();
-    assert_eq!(with_query.returncode(), 0, "{}", with_query.stderr);
-    assert!(
-        !with_query.stdout.contains("SAMPLE"),
-        "snapshot leaked query token: {}",
-        with_query.stdout
-    );
-    let parsed = parse_json(&with_query.stdout).unwrap();
+    let parsed = crate::commands::fixtures::redacted_json(&with_query, &["SAMPLE"]);
     assert_eq!(
         parsed["remote"].as_str(),
         Some("https://example.invalid/repo.git")
@@ -46,13 +40,7 @@ fn snapshot_omits_query_credentials_and_guards_sync_with_remote_id() {
         .cmd(["info", "--json"])
         .env("BEAD_REMOTE", query_url)
         .run();
-    assert_eq!(
-        info_with_query.returncode(),
-        0,
-        "{}",
-        info_with_query.stderr
-    );
-    let info_parsed = parse_json(&info_with_query.stdout).unwrap();
+    let info_parsed = info_with_query.assert_json();
     assert_eq!(info_parsed["remote_id"], parsed["remote_id"]);
 
     let check = |url, expected: &str| {
