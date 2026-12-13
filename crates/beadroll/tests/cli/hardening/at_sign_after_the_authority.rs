@@ -54,8 +54,7 @@ fn at_sign_in_path_query_or_port_url_is_not_user_info() {
 
 #[test]
 fn password_is_dropped_but_host_and_path_are_kept() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "both");
+    let (_sandbox, machine) = crate::fresh_machine("both");
     let InitCheck { said, stored, used } = init(&machine, "https://u:p4ss@h.example/r@x");
     for value in [stored, Some(used)] {
         let text = value.as_ref().and_then(Json::as_str);

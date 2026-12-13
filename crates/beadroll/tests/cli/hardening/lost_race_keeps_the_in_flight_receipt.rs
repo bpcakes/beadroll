@@ -4,8 +4,7 @@ use crate::fixtures::pending_receipts;
 
 #[test]
 fn ordinary_contention_after_a_settled_receipt_retries_the_claim() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "contend").initialized("ex");
+    let (sandbox, a) = crate::rust_only_tracker("contend");
     let x = a.create("X");
     let y = a.create("Y");
     a.bead(["sync"]);

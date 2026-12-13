@@ -87,8 +87,7 @@ fn older_branch_checkout_keeps_the_tracked_coordination_remote() {
 
 #[test]
 fn a_checkout_whose_name_ends_in_a_space_reads_its_tracked_config() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "spaced");
+    let (sandbox, m) = crate::fresh_machine("spaced");
     let dir = sandbox.root().join("repo ");
     std::fs::create_dir(&dir).unwrap();
     git(["init", "-q"], Some(&dir));

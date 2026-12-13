@@ -154,8 +154,7 @@ fn crashed_by_uid_claim_receipt_does_not_match_key_claim_of_same_string() {
 
 #[test]
 fn crashed_unscoped_claim_next_recognizes_retry_regardless_of_by_uid() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::rust_only_tracker("a");
     let first = a.bead(["create", "First ready", "-p", "1"]).unwrap();
     let second = a.bead(["create", "Second ready", "-p", "2"]).unwrap();
     let first_uid = uid_of(&first);

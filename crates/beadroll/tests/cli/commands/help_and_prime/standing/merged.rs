@@ -1,6 +1,6 @@
 use super::{
-    HELD, MERGED, empty_commit, held_elsewhere, ids, line, machine, merge, new_session, on, prime,
-    release, work,
+    HELD, MERGED, empty_commit, held_elsewhere, ids, line, merge, new_session, on, prime, release,
+    work,
 };
 use beadroll_test_support::Machine;
 
@@ -26,8 +26,7 @@ fn merge_as_second_parent(machine: &Machine, message: &str) {
 
 #[test]
 fn prime_names_work_a_merge_commit_brought_into_the_default_branch() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let key = a.create("merged and left open");
     let commit = work(&a, "old", &key, "chore/merged");
     release(&a, "old", &key, "chore/merged");
@@ -56,8 +55,7 @@ fn prime_names_work_a_merge_commit_brought_into_the_default_branch() {
 
 #[test]
 fn an_issue_held_by_another_thread_and_merged_is_named_once() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let key = a.create("held and merged");
     work(&a, "old", &key, "fix/merged");
     merge(&a, "fix/merged");
@@ -78,8 +76,7 @@ fn an_issue_held_by_another_thread_and_merged_is_named_once() {
 
 #[test]
 fn work_noted_once_from_the_branch_that_was_merged_is_named() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     a.git(&["checkout", "-q", "-b", "worktree/first", "main"]);
     let key = a.create("worked in a worktree, sent out from another branch");
     on(&a, "old", &["claim", &key]);
@@ -106,8 +103,7 @@ fn work_noted_once_from_the_branch_that_was_merged_is_named() {
 
 #[test]
 fn work_claimed_where_its_branch_began_and_released_after_a_commit_is_named() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let key = a.create("claimed, committed to, released");
     a.git(&["checkout", "-q", "-b", "fix/quiet", "main"]);
     on(&a, "old", &["claim", &key]);
@@ -121,8 +117,7 @@ fn work_claimed_where_its_branch_began_and_released_after_a_commit_is_named() {
 
 #[test]
 fn work_claimed_offline_and_released_after_a_commit_is_named() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let key = a.create("claimed offline, committed to, released");
     a.git(&["checkout", "-q", "-b", "fix/offline", "main"]);
     on(&a, "old", &["claim", &key, "--offline"]);
@@ -135,8 +130,7 @@ fn work_claimed_offline_and_released_after_a_commit_is_named() {
 
 #[test]
 fn a_branch_just_created_off_the_default_branch_is_never_called_merged() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let (claimed, noted, following, other) = (
         a.create("claimed"),
         a.create("claimed and commented on"),
@@ -171,8 +165,7 @@ fn a_branch_just_created_off_the_default_branch_is_never_called_merged() {
 
 #[test]
 fn an_issue_only_touched_from_a_branch_by_someone_who_never_held_it_is_not_called_merged() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let (worked, noted, triaged, held) = (
         a.create("worked on the branch"),
         a.create("commented on from the branch"),
@@ -201,8 +194,7 @@ fn an_issue_only_touched_from_a_branch_by_someone_who_never_held_it_is_not_calle
 
 #[test]
 fn an_issue_claimed_on_a_branch_stacked_on_a_merged_one_is_named_until_its_branch_moves() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let (base, stacked) = (a.create("base"), a.create("stacked"));
     work(&a, "new", &base, "base");
     a.git(&["checkout", "-q", "-b", "stacked", "base"]);
@@ -223,8 +215,7 @@ fn an_issue_claimed_on_a_branch_stacked_on_a_merged_one_is_named_until_its_branc
 
 #[test]
 fn an_issue_claimed_at_a_default_branch_tip_a_merge_made_a_second_parent_is_named() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let key = a.create("claimed on a branch just created");
     empty_commit(a.checkout(), "on main");
     a.git(&["checkout", "-q", "-b", "fresh", "main"]);
@@ -238,8 +229,7 @@ fn an_issue_claimed_at_a_default_branch_tip_a_merge_made_a_second_parent_is_name
 
 #[test]
 fn an_issue_last_worked_on_the_default_branch_is_not_called_merged() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let (on_main, on_twin) = (a.create("on main"), a.create("on twin"));
     on(&a, "new", &["claim", &on_main]);
     a.git(&["checkout", "-q", "-b", "twin"]);
@@ -261,8 +251,7 @@ fn an_issue_last_worked_on_the_default_branch_is_not_called_merged() {
 
 #[test]
 fn work_fast_forwarded_or_squashed_is_left_unsaid() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let (forwarded, squashed) = (a.create("forwarded"), a.create("squashed"));
     work(&a, "new", &squashed, "squashed");
     a.git(&["merge", "-q", "--squash", "squashed"]);

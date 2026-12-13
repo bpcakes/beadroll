@@ -90,8 +90,7 @@ fn colliding_key_and_uid_stay_disjoint_for_list_dep_and_close() {
 
 #[test]
 fn query_issue_json_exposes_canonical_uid_while_other_contracts_stay_unchanged() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "json-uid-read");
+    let (_sandbox, m) = crate::tracker("json-uid-read");
 
     let parent = m.bead(["create", "Epic", "-t", "epic"]).unwrap();
     let parent_uid = uid_of(&parent);
@@ -145,8 +144,7 @@ fn query_issue_json_exposes_canonical_uid_while_other_contracts_stay_unchanged()
 
 #[test]
 fn mutation_issue_json_exposes_canonical_uid() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "json-uid-write");
+    let (_sandbox, m) = crate::tracker("json-uid-write");
     let created = m.bead(["create", "Work"]).unwrap();
     let uid = uid_of(&created);
 
@@ -165,8 +163,7 @@ fn mutation_issue_json_exposes_canonical_uid() {
 
 #[test]
 fn uppercase_and_mixed_case_uids_work_across_every_issue_slot() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "casing");
+    let (_sandbox, m) = crate::tracker("casing");
 
     let epic_a = m.bead(["create", "Epic A", "-t", "epic"]).unwrap();
     let epic_b = m.bead(["create", "Epic B", "-t", "epic"]).unwrap();
@@ -268,8 +265,7 @@ fn uppercase_and_mixed_case_uids_work_across_every_issue_slot() {
 
 #[test]
 fn malformed_uids_fail_validation_before_first_write() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "validation");
+    let (_sandbox, m) = crate::tracker("validation");
     let created = m.bead(["create", "Target"]).unwrap();
     let key = json_id(&created);
     let uid = uid_of(&created);
@@ -326,8 +322,7 @@ fn malformed_uids_fail_validation_before_first_write() {
 
 #[test]
 fn unknown_uids_non_create_event_ids_and_dangling_keys_return_issue_not_found() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "not-found");
+    let (sandbox, m) = crate::tracker("not-found");
     let created = m.bead(["create", "Target"]).unwrap();
     let key = json_id(&created);
     let uid = uid_of(&created);
@@ -390,8 +385,7 @@ fn unknown_uids_non_create_event_ids_and_dangling_keys_return_issue_not_found() 
 
 #[test]
 fn tombstoned_issues_keep_their_uid_and_follow_deletion_rules() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "tombstone");
+    let (_sandbox, m) = crate::tracker("tombstone");
     let created = m.bead(["create", "Going away"]).unwrap();
     let uid = uid_of(&created);
 
@@ -422,8 +416,7 @@ fn tombstoned_issues_keep_their_uid_and_follow_deletion_rules() {
 
 #[test]
 fn list_by_uid_id_filter_deduplicates_and_preserves_canonical_order() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "list-uid-order");
+    let (_sandbox, m) = crate::tracker("list-uid-order");
     let first = m.bead(["create", "First", "-p", "2"]).unwrap();
     let second = m.bead(["create", "Second", "-p", "1"]).unwrap();
     let third = m.bead(["create", "Third", "-p", "3"]).unwrap();

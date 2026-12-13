@@ -3,9 +3,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use beadroll_test_support::{Machine, Run, code, parse_json, printed_id};
+use beadroll_test_support::{Run, code, parse_json, printed_id};
 
-use super::fixtures::{machine, strict_json};
+use super::fixtures::strict_json;
 use crate::fixtures::meta_path;
 
 fn mode(path: &Path) -> u32 {
@@ -21,8 +21,7 @@ fn communicate(mut command: Command) -> Run {
 
 #[test]
 fn checkout_files_stay_readable_in_a_shared_tree() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "shared-tree");
+    let (sandbox, machine) = crate::fresh_machine("shared-tree");
     let made = machine.run(["init", "--prefix", "ex", "--tracked", "--json"]);
     made.assert_ok();
     let config = machine.checkout().join(".beadroll.json");
@@ -39,8 +38,7 @@ fn checkout_files_stay_readable_in_a_shared_tree() {
 
 #[test]
 fn human_output_escapes_tab_and_line_separators() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "separators");
+    let (_sandbox, machine) = crate::tracker("separators");
     let created = machine.run(["create", "col\tFORGED\u{2028}line\u{202e}title"]);
     created.assert_ok();
     for raw in ['\t', '\u{2028}', '\u{202e}'] {
@@ -61,8 +59,7 @@ fn human_output_escapes_tab_and_line_separators() {
 
 #[test]
 fn failed_command_with_closed_stderr_keeps_its_status() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "closed-stderr");
+    let (_sandbox, machine) = crate::tracker("closed-stderr");
     let (read, write) = std::io::pipe().unwrap();
     drop(read);
     let mut command = machine.cmd(["create"]).command();
@@ -73,8 +70,7 @@ fn failed_command_with_closed_stderr_keeps_its_status() {
 
 #[test]
 fn closed_stdout_on_success_exits_zero_and_store_stays_private() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "pipe-ok");
+    let (_sandbox, machine) = crate::tracker("pipe-ok");
     let key = machine.create("pipe");
     let (read, write) = std::io::pipe().unwrap();
     drop(read);
@@ -95,8 +91,7 @@ fn closed_stdout_on_success_exits_zero_and_store_stays_private() {
 
 #[test]
 fn json_keeps_bidi_text() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "bidi");
+    let (_sandbox, machine) = crate::tracker("bidi");
     let title = "bidi-\u{202e}JSON";
     let created = machine.run(["create", title, "--json"]);
     let result = created.assert_json();
@@ -105,8 +100,7 @@ fn json_keeps_bidi_text() {
 
 #[test]
 fn prime_matches_ready_and_help_outside_a_repository_is_silent() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "prime");
+    let (sandbox, machine) = crate::tracker("prime");
     let open_id = machine.create("open");
     machine.bead(["create", "blocked", "--deps", &format!("blocks:{open_id}")]);
     let claimed = machine.create("claimed");
@@ -146,8 +140,7 @@ fn prime_matches_ready_and_help_outside_a_repository_is_silent() {
 
 #[test]
 fn human_output_escapes_terminal_controls() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "terminal");
+    let (_sandbox, machine) = crate::tracker("terminal");
     let title = "safe\x1b]52;c;SGVsbG8=\x07\nFORGED: success";
     let created = machine.run(["create", title]);
     created.assert_ok();
@@ -162,8 +155,7 @@ fn human_output_escapes_terminal_controls() {
 
 #[test]
 fn silent_create_still_honors_json_mode() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "silent");
+    let (_sandbox, machine) = crate::tracker("silent");
     let created = machine.run(["create", "machine result", "--silent", "--json"]);
     created.assert_ok();
     let result = parse_json(&created.stdout).unwrap_or_else(|error| {
@@ -178,8 +170,7 @@ fn silent_create_still_honors_json_mode() {
 
 #[test]
 fn an_import_holding_nan_is_refused_whole_with_a_strict_json_error() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "nan-json");
+    let (sandbox, machine) = crate::tracker("nan-json");
     let source = sandbox.root().join("nonfinite.jsonl");
     let nonfinite = concat!(
         r#"{"id":"ex-nan","title":"bad number","status":"open","priority":2,"#,
@@ -199,8 +190,7 @@ fn an_import_holding_nan_is_refused_whole_with_a_strict_json_error() {
 
 #[test]
 fn closed_downstream_pipe_has_defined_quiet_exit() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "pipe");
+    let (_sandbox, machine) = crate::tracker("pipe");
     let key = machine.create("pipe target");
     let mut command = machine.cmd(["show", &key]).command();
     let mut child = command
@@ -227,8 +217,7 @@ fn closed_downstream_pipe_has_defined_quiet_exit() {
 
 #[test]
 fn machine_json_preserves_and_escapes_control_data() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "json-control");
+    let (_sandbox, machine) = crate::tracker("json-control");
     let title = "safe\x1b]52;c;SGVsbG8=\x07\nline";
     let result = machine.run(["create", title, "--json"]);
     result.assert_ok();
@@ -238,8 +227,7 @@ fn machine_json_preserves_and_escapes_control_data() {
 
 #[test]
 fn export_with_json_needs_a_file() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, machine) = crate::tracker("a");
     machine.bead(["create", "x"]);
     let refused = machine.run(["export", "--json"]);
     assert_eq!(code(&refused), "USAGE", "{}", refused.stderr);
@@ -259,8 +247,7 @@ fn export_with_json_needs_a_file() {
 
 #[test]
 fn show_text_gives_the_external_ref_and_the_estimate() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, machine) = crate::tracker("a");
     let made = ["create", "x", "--external-ref", "gh-12", "--estimate", "90"];
     let key = machine.bead(made).unwrap()["id"]
         .as_str()
@@ -281,8 +268,7 @@ fn show_text_gives_the_external_ref_and_the_estimate() {
 
 #[test]
 fn create_silent_prints_the_id_alone_offline_too() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, machine) = crate::tracker("a");
     let made = machine.run(["create", "x", "--silent", "--offline"]);
     made.assert_ok();
     assert_eq!(made.stdout.lines().count(), 1, "{:?}", made.stdout);

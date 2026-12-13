@@ -109,8 +109,7 @@ const LOOP_TWO: &str = r#"{"id":"ex-f","title":"Loop two","status":"open","prior
 
 #[test]
 fn help_pages() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "gold-help");
+    let (sandbox, a) = crate::fresh_machine("gold-help");
     let mut t = Transcript::new("help", &sandbox);
     let wide = [("COLUMNS", "80")];
     t.record_with(&a, &[], &wide);
@@ -277,8 +276,7 @@ fn build_tracker(t: &mut Transcript, sandbox: &Sandbox, a: &Machine) -> String {
 
 #[test]
 fn info_keys() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "gold-info");
+    let (sandbox, a) = crate::fresh_machine("gold-info");
     a.bead(["init", "--prefix", "ex"]);
     let mut t = Transcript::new("info", &sandbox);
     let info = a.bead(["info"]).expect("info");

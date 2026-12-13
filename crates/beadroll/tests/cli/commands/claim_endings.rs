@@ -5,8 +5,7 @@ use beadroll_test_support::{Machine, code, json};
 
 #[test]
 fn tombstone_update_cannot_leave_a_releasable_claim() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "q05-tombstone").initialized("ex");
+    let (sandbox, a) = crate::tracker("q05-tombstone");
     let key = a.create("delete me");
     a.bead(["sync"]);
     let result = a.run(["update", &key, "--claim", "--status", "tombstone", "--json"]);
@@ -31,8 +30,7 @@ fn tombstone_update_cannot_leave_a_releasable_claim() {
 
 #[test]
 fn offline_close_ends_a_provisional_claim() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "q11-provisional").initialized("ex");
+    let (sandbox, a) = crate::tracker("q11-provisional");
     let key = a.create("offline work");
     a.bead(["sync"]);
     let concurrent = Machine::new(&sandbox, "q11-concurrent").synced();

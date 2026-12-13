@@ -1,9 +1,8 @@
-use beadroll_test_support::{Json, Machine, code, failure_code, json, json_line};
+use beadroll_test_support::{Json, code, failure_code, json, json_line};
 
 #[test]
 fn identity_and_tracked_config_shapes_are_validated() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     a.bead(["create", "x"]);
     let replica = a.home().join("replica.json");
     let ident = Json::from(a.replica_id());
@@ -60,8 +59,7 @@ fn identity_and_tracked_config_shapes_are_validated() {
 
 #[test]
 fn an_unreadable_numeric_setting_refuses_even_version() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
+    let (_sandbox, machine) = crate::fresh_machine("a");
     for flag in ["--version", "-V"] {
         let refused = machine
             .cmd([flag, "--json"])
@@ -80,8 +78,7 @@ fn an_unreadable_numeric_setting_refuses_even_version() {
 
 #[test]
 fn an_unreadable_tracked_file_is_io_not_bad_json() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
+    let (_sandbox, machine) = crate::fresh_machine("a");
     let tracked = machine.checkout().join(".beadroll.json");
     std::fs::create_dir(&tracked).expect("a directory where the file goes");
     let refused = machine.run(["info", "--json"]);

@@ -1,11 +1,8 @@
 use beadroll_test_support::{Json, Machine, code, json_ids, parse_json};
 
-use super::fixtures::machine as init_machine;
-
 #[test]
 fn ready_and_claim_next_support_leverage_sorting_filters_uncontested_context_and_fields() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
 
     let epic_busy = a.create_with("Busy epic", &["-t", "epic", "-p", "1"]);
     let busy_1 = a.create_with("Taken task", &["--parent", &epic_busy, "-p", "1"]);
@@ -89,8 +86,7 @@ fn ready_and_claim_next_support_leverage_sorting_filters_uncontested_context_and
 
 #[test]
 fn ready_uncontested_excludes_directly_claimed_epics_and_plain_ready_ignores_replica() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let held_epic = a.create_with("Directly claimed epic", &["-t", "epic", "-p", "1"]);
     let held_epic_child = a.create_with(
         "Child of claimed epic",
@@ -113,8 +109,7 @@ fn ready_uncontested_excludes_directly_claimed_epics_and_plain_ready_ignores_rep
 
 #[test]
 fn tree_renders_hierarchy_progress_blockers_and_depth_limit() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let epic = a.create_with("Root epic", &["-t", "epic", "-p", "1"]);
     let done = a.create_with("Done child", &["--parent", &epic]);
     let open = a.create_with("Open child", &["--parent", &epic]);
@@ -156,9 +151,7 @@ fn tree_renders_hierarchy_progress_blockers_and_depth_limit() {
 
 #[test]
 fn tree_handles_multi_parent_diamonds_depth_caps_and_rootless_parent_cycles() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let root = a.create_with("Diamond root", &["-t", "epic"]);
     let left = a.create_with("Left branch", &["--parent", &root]);
     let right = a.create_with("Right branch", &["--parent", &root]);
@@ -231,8 +224,7 @@ fn tree_handles_multi_parent_diamonds_depth_caps_and_rootless_parent_cycles() {
 
 #[test]
 fn stats_and_blocked_bottlenecks_report_health_and_subtree_scopes() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
+    let (sandbox, a) = crate::tracker("a");
     let epic = a.create_with("Main epic", &["-t", "epic", "-p", "1"]);
     let root_blk = a.create_with("Root blocker", &["--parent", &epic, "-p", "2"]);
     let mid = a.create_with("Middle step", &["--parent", &epic, "-p", "2"]);
@@ -280,8 +272,7 @@ fn stats_and_blocked_bottlenecks_report_health_and_subtree_scopes() {
 
 #[test]
 fn epic_finish_ranks_ready_to_close_epic_ahead_of_unfinished_work() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "ef");
+    let (_sandbox, a) = crate::tracker("ef");
     let finishable = a.create_with("Finishable epic", &["-t", "epic", "-p", "3"]);
     let done_child = a.create_with("Done child", &["--parent", &finishable, "-p", "2"]);
     a.bead(["close", &done_child, "-r", "done"]).unwrap();
@@ -325,8 +316,7 @@ fn epic_finish_ranks_ready_to_close_epic_ahead_of_unfinished_work() {
 
 #[test]
 fn ready_fields_leverage_populates_under_default_and_recent_sorts() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "lev-fields");
+    let (_sandbox, a) = crate::tracker("lev-fields");
     let blocker = a.create_with("Root blocker", &["-p", "2"]);
     let waiter = a.create_with("Blocked urgent", &["-p", "0"]);
     a.bead(["dep", "add", &waiter, &blocker]).unwrap();
@@ -360,8 +350,7 @@ fn ready_fields_leverage_populates_under_default_and_recent_sorts() {
 
 #[test]
 fn update_parent_cycle_reports_witness_and_create_cycle_uses_code_true_hint() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "cyc-hint");
+    let (_sandbox, a) = crate::tracker("cyc-hint");
     let parent = a.create("Parent");
     let child = a.create_with("Child", &["--parent", &parent]);
 
@@ -420,9 +409,7 @@ fn update_parent_cycle_reports_witness_and_create_cycle_uses_code_true_hint() {
 
 #[test]
 fn conflicts_and_resolve_list_and_settle_concurrent_field_and_status_disputes() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let key = a.create("Original title");
     a.bead(["sync"]);
     b.bead(["sync"]);
@@ -509,9 +496,7 @@ fn conflicts_and_resolve_list_and_settle_concurrent_field_and_status_disputes() 
 
 #[test]
 fn resolve_preserves_tombstone_reason_and_reports_superseded_named_close() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let deleted = a.create("Delete target");
     let raced = a.create("Raced target");
     a.bead(["sync"]);
@@ -581,9 +566,7 @@ fn resolve_preserves_tombstone_reason_and_reports_superseded_named_close() {
 
 #[test]
 fn resolve_refuses_in_progress_via_take_and_default_selection() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let wip = a.create("Disputed WIP");
     a.bead(["sync"]);
     b.bead(["sync"]);

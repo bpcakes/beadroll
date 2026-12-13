@@ -1,6 +1,6 @@
 use beadroll_test_support::{Json, Machine, Sandbox, json};
 
-use super::fixtures::{linked_record as issue, machine, ok};
+use super::fixtures::{linked_record as issue, ok};
 
 const PLAIN: &str = "Nothing is ready";
 
@@ -141,8 +141,7 @@ fn an_issue_kept_back_by_its_status_alone_is_counted_apart() {
 
 #[test]
 fn ready_with_no_open_work_says_only_that_nothing_is_ready() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (sandbox, a) = crate::tracker("a");
     assert_eq!(ok(&a, &["ready"]).trim_end(), PLAIN);
     assert_json_is_the_empty_array(&a, &[]);
     let done = json!({"status": "closed", "closed_at": "2026-01-02T00:00:00Z"});
@@ -238,8 +237,7 @@ fn a_limit_that_leaves_every_ready_issue_out_is_not_answered_with_why_nothing_is
 
 #[test]
 fn uncontested_explains_contested_epic_exclusion_for_ready_and_claim_next() {
-    let sandbox = crate::sandbox();
-    let b = machine(&sandbox, "b");
+    let (sandbox, b) = crate::tracker("b");
     let epic = b.create_with("Contested epic", &["--type", "epic"]);
     let peer_task = b.create_with("Peer task", &["--parent", &epic]);
     let sib_task = b.create_with("Sibling task", &["--parent", &epic]);

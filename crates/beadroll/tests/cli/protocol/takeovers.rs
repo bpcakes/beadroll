@@ -1,11 +1,8 @@
 use beadroll_test_support::Machine;
 
-use crate::commands::fixtures::machine;
-
 #[test]
 fn takeover_fences_an_owners_concurrent_offline_delete() {
-    let sandbox = crate::sandbox();
-    let owner = machine(&sandbox, "owner");
+    let (sandbox, owner) = crate::tracker("owner");
     let key = owner.create("terminal race");
     owner.bead(["sync"]);
     let successor = Machine::new(&sandbox, "successor").synced();

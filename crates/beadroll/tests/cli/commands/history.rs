@@ -19,8 +19,7 @@ fn rows(machine: &Machine, key: &str) -> Vec<Vec<String>> {
 
 #[test]
 fn log_names_a_named_actor_and_the_fields_a_set_changed() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     let key = a.create("Named");
     let renamed = a.run(["--actor", "alice", "update", &key, "--title", "Renamed"]);
     renamed.assert_ok();
@@ -235,8 +234,7 @@ fn info_machines_and_log_count_what_the_journals_files_hold() {
 
 #[test]
 fn log_without_a_tracker_says_there_is_none() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
+    let (_sandbox, machine) = crate::fresh_machine("a");
     for args in [&["log"][..], &["log", "ex-1"]] {
         let run = machine.run(args.iter().copied().chain(["--json"]));
         assert_eq!(
@@ -250,8 +248,7 @@ fn log_without_a_tracker_says_there_is_none() {
 
 #[test]
 fn a_machine_name_without_an_id_is_refused() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, machine) = crate::tracker("a");
     let aliases = machine.home().join("aliases.json");
     let before = std::fs::read(&aliases).ok();
     let refused = machine.run(["machines", "--name", "laptop", "--json"]);
@@ -270,8 +267,7 @@ fn a_machine_name_without_an_id_is_refused() {
 
 #[test]
 fn machines_without_a_tracker_says_there_is_none() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
+    let (_sandbox, machine) = crate::fresh_machine("a");
     for args in [
         &["machines"][..],
         &["machines", "--name", "deadbeef=laptop"],
@@ -293,8 +289,7 @@ fn machines_without_a_tracker_says_there_is_none() {
 
 #[test]
 fn a_machine_name_with_an_empty_id_is_refused() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, machine) = crate::tracker("a");
     let aliases = machine.home().join("aliases.json");
     let older = r#"{"": "old"}"#;
     std::fs::write(&aliases, older).unwrap();
@@ -314,8 +309,7 @@ fn a_machine_name_with_an_empty_id_is_refused() {
 
 #[test]
 fn export_without_a_tracker_changes_no_file() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
+    let (_sandbox, machine) = crate::fresh_machine("a");
     let output = machine.checkout().join("issues.jsonl");
     std::fs::write(&output, "{\"id\":\"keep-me\"}\n").unwrap();
     let target = output.to_str().unwrap();
@@ -338,8 +332,7 @@ fn export_without_a_tracker_changes_no_file() {
 
 #[test]
 fn log_says_a_claim_was_a_takeover() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::tracker("a");
     let b = Machine::new(&sandbox, "b").synced();
     let key = a.create("x");
     a.bead(["claim", key.as_str()]);
@@ -367,8 +360,7 @@ fn log_says_a_claim_was_a_takeover() {
 
 #[test]
 fn machines_lists_and_names_only_machines_the_journal_has_seen() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::tracker("a");
     let key = a.create("x");
     let b = Machine::new(&sandbox, "b").synced();
     b.bead(["claim", key.as_str()]);

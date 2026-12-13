@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
-use beadroll_test_support::{Machine, json_id};
+use beadroll_test_support::json_id;
 
 use super::inputs::{Case, answer, ask, said, with_error_defaults};
 use super::json;
@@ -42,8 +42,7 @@ const PATHS: [Case; 3] = [
 
 #[test]
 fn paths_are_normalized_consistently_for_reads_and_writes() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "paths");
+    let (_sandbox, m) = crate::fresh_machine("paths");
     json(&m, &["init", "--prefix", "ex"]);
     let key = json_id(&json(&m, &["create", "seed"]));
     let dir = m.checkout();
@@ -85,8 +84,7 @@ fn paths_are_normalized_consistently_for_reads_and_writes() {
 
 #[test]
 fn init_succeeds_when_tmpdir_does_not_exist() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "tmp");
+    let (sandbox, m) = crate::fresh_machine("tmp");
     let missing = sandbox.root().join("no-such-tmp");
     let init = m
         .cmd(["init", "--prefix", "ex", "--json"])
@@ -97,8 +95,7 @@ fn init_succeeds_when_tmpdir_does_not_exist() {
 
 #[test]
 fn init_import_names_a_file_whose_name_is_not_utf8() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "odd-init");
+    let (sandbox, m) = crate::fresh_machine("odd-init");
     let odd = sandbox.root().join(OsStr::from_bytes(b"odd\xff.jsonl"));
     if std::fs::write(&odd, "{\"title\": \"no id\"}\n").is_err() {
         return;

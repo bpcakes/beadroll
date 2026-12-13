@@ -261,8 +261,7 @@ fn ending_a_claim_gives_back_the_assignee_from_before_it() {
 
 #[test]
 fn an_accepted_claim_whose_recording_fails_says_it_stands() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::rust_only_tracker("a");
     let key = a.create("x");
     let failed = a
         .cmd(["claim", &key, "--json"])

@@ -1,6 +1,6 @@
 use beadroll_test_support::{Json, git, json_ids};
 
-use super::fixtures::{claim_then_comment_on_main, machine};
+use super::fixtures::claim_then_comment_on_main;
 use crate::fixtures::crash_after_push;
 
 fn keys_of(doc: &Json) -> Vec<&str> {
@@ -13,8 +13,7 @@ fn keys_of(doc: &Json) -> Vec<&str> {
 
 #[test]
 fn context_reports_progress_for_nested_closed_epic_ancestors() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "ctx");
+    let (_sandbox, m) = crate::tracker("ctx");
     let e0 = m.create_with("Closed epic 0", &["-t", "epic"]);
     let e1 = m.create_with("Closed epic 1", &["-t", "epic", "--parent", &e0]);
     let e2 = m.create_with("Closed epic 2", &["-t", "epic", "--parent", &e1]);
@@ -43,8 +42,7 @@ fn context_reports_progress_for_nested_closed_epic_ancestors() {
 
 #[test]
 fn context_includes_inherited_parent_blockers() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let gate = a.create("External prerequisite");
     let epic = a.create_with("Blocked epic", &["-t", "epic"]);
     let child = a.create_with("Blocked child", &["--parent", &epic]);
@@ -57,8 +55,7 @@ fn context_includes_inherited_parent_blockers() {
 
 #[test]
 fn context_recent_commits_ignores_log_show_signature() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let issue = a.create("Signature check");
 
     git(["config", "log.showSignature", "true"], Some(a.checkout()));
@@ -76,8 +73,7 @@ fn context_recent_commits_ignores_log_show_signature() {
 
 #[test]
 fn context_marks_closed_epic_ancestor_not_ready_to_close() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let epic = a.create_with("Done epic", &["--type", "epic"]);
     let task = a.create_with("Done task", &["--parent", &epic]);
     a.bead(["close", &task]);
@@ -95,8 +91,7 @@ fn context_marks_closed_epic_ancestor_not_ready_to_close() {
 
 #[test]
 fn context_on_detached_head_exposes_recent_commits() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     git(["checkout", "--detach", "HEAD"], Some(a.checkout()));
     let detached = a.create("Recorded on detached HEAD");
     let detached_ctx = a.bead(["context", &detached]).unwrap();
@@ -109,8 +104,7 @@ fn context_on_detached_head_exposes_recent_commits() {
 
 #[test]
 fn fields_projection_excludes_unrequested_unpublished_metadata() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "proj");
+    let (_sandbox, m) = crate::tracker("proj");
     let next_task = m.create_with("Published ready task", &["-p", "0"]);
     crash_after_push(&m, &["claim", "--next", "--json"]);
     let peer_offline = m.create_with("Peer offline task", &["--offline", "--actor", "peer"]);
@@ -180,8 +174,7 @@ fn assert_handoff(context: &Json, key: &str, reason: &str, note: &str) {
 
 #[test]
 fn context_retains_closed_inherited_prerequisite() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "inh");
+    let (_sandbox, a) = crate::tracker("inh");
     let gate = a.create("Inherited gate");
     let epic = a.create_with("Gated epic", &["-t", "epic"]);
     let child = a.create_with("Unlocked child", &["--parent", &epic]);
@@ -201,8 +194,7 @@ fn context_retains_closed_inherited_prerequisite() {
 
 #[test]
 fn context_active_siblings_include_provisional_claims() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "prov");
+    let (_sandbox, a) = crate::tracker("prov");
     let epic = a.create_with("Shared epic", &["-t", "epic"]);
     let sib = a.create_with("Provisional sibling", &["--parent", &epic]);
     let target = a.create_with("Target sibling", &["--parent", &epic]);
@@ -223,8 +215,7 @@ fn context_active_siblings_include_provisional_claims() {
 
 #[test]
 fn context_predecessors_pair_claim_owner_with_claim_branch() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "pred-br");
+    let (_sandbox, a) = crate::tracker("pred-br");
     let pred = a.create("Predecessor");
     let waiter = a.create("Waiter");
     a.bead(["dep", "add", &waiter, &pred]).unwrap();
@@ -238,8 +229,7 @@ fn context_predecessors_pair_claim_owner_with_claim_branch() {
 
 #[test]
 fn claim_context_preserves_prior_work_commit_history() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "git-ctx");
+    let (_sandbox, a) = crate::tracker("git-ctx");
     git(["checkout", "-b", "work-branch"], Some(a.checkout()));
     std::fs::write(a.checkout().join("prior.txt"), "prior\n").unwrap();
     git(["add", "prior.txt"], Some(a.checkout()));
@@ -313,8 +303,7 @@ fn claim_context_preserves_prior_work_commit_history() {
 
 #[test]
 fn context_on_ready_epic_retains_closed_child_handoff_in_predecessors() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "ep-ctx");
+    let (_sandbox, a) = crate::tracker("ep-ctx");
     let epic = a.create_with("Ready epic", &["-t", "epic"]);
     let child = a.create_with("Completed child", &["--parent", &epic]);
     a.bead(["comments", "add", &child, "implemented endpoint"])

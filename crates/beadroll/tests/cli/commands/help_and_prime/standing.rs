@@ -2,7 +2,7 @@ mod merged;
 
 use beadroll_test_support::{Json, Machine, Run, git, json_ids};
 
-use crate::commands::fixtures::{empty_commit, machine};
+use crate::commands::fixtures::empty_commit;
 
 const HELD: &str = "Held by other threads of codex on this machine: ";
 
@@ -68,8 +68,7 @@ fn ids(document: &Json, list: &str) -> Vec<String> {
 
 #[test]
 fn prime_names_what_other_threads_of_the_agent_hold_on_this_machine() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let key = a.create("held by an earlier session");
     work(&a, "old", &key, "feat/earlier");
     let primed = prime(&a, "new");
@@ -105,8 +104,7 @@ fn prime_names_what_other_threads_of_the_agent_hold_on_this_machine() {
 
 #[test]
 fn prime_does_not_name_what_another_agent_or_another_machine_holds() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (sandbox, a) = crate::tracker("a");
     let (mine, theirs, elsewhere) = (a.create("one"), a.create("two"), a.create("three"));
     on(&a, "old", &["claim", &mine]);
     let other_agent = a.cmd(["claim", &theirs]).agent("claude").thread("old");
@@ -136,8 +134,7 @@ fn prime_does_not_name_what_another_agent_or_another_machine_holds() {
 
 #[test]
 fn a_named_reader_has_no_other_threads_and_a_threadless_one_has_its_agents() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let (threaded, threadless) = (a.create("one"), a.create("two"));
     on(&a, "old", &["claim", &threaded]);
     on(&a, "", &["claim", &threadless]);
@@ -168,8 +165,7 @@ fn a_named_reader_has_no_other_threads_and_a_threadless_one_has_its_agents() {
 
 #[test]
 fn an_offline_claim_of_another_thread_is_named_provisional() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let key = a.create("claimed offline");
     on(&a, "old", &["claim", &key, "--offline"]);
     let primed = prime(&a, "new");
@@ -183,8 +179,7 @@ fn an_offline_claim_of_another_thread_is_named_provisional() {
 
 #[test]
 fn each_list_names_five_and_counts_the_rest() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let mut worked = Vec::new();
     for at in 0..7 {
         let key = a.create(&format!("work {at}"));
@@ -247,8 +242,7 @@ fn each_list_names_five_and_counts_the_rest() {
 
 #[test]
 fn prime_reads_local_state_and_contacts_no_remote() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::rust_only_tracker("a");
     let (held, merged) = (a.create("held"), a.create("merged"));
     work(&a, "old", &held, "feat/held");
     work(&a, "old", &merged, "feat/merged");
@@ -281,8 +275,7 @@ fn prime_reads_local_state_and_contacts_no_remote() {
 
 #[test]
 fn prime_outside_a_checkout_says_what_the_store_knows() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (sandbox, a) = crate::tracker("a");
     let key = a.create("held and merged");
     work(&a, "old", &key, "feat/merged");
     merge(&a, "feat/merged");
@@ -307,8 +300,7 @@ fn prime_outside_a_checkout_says_what_the_store_knows() {
 
 #[test]
 fn prime_json_lists_both_empty_without_a_tracker() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let outside = a.cmd(["prime"]).cwd(sandbox.root()).json();
     for document in [a.bead(["prime"]), outside] {
         let document = document.unwrap();
@@ -322,8 +314,7 @@ fn prime_json_lists_both_empty_without_a_tracker() {
 
 #[test]
 fn a_branch_name_is_printed_escaped() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let key = a.create("on a branch named to mislead");
     work(&a, "old", &key, "feat/\u{202e}txt.evil");
     let primed = prime(&a, "new");
@@ -334,8 +325,7 @@ fn a_branch_name_is_printed_escaped() {
 
 #[test]
 fn prime_shows_branch_matches_on_main_when_origin_head_is_another_branch() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let head = git(["rev-parse", "HEAD"], Some(a.checkout()));
     let head = head.trim();
     git(["branch", "develop", head], Some(a.checkout()));
@@ -381,8 +371,7 @@ fn prime_shows_branch_matches_on_main_when_origin_head_is_another_branch() {
 
 #[test]
 fn prime_warm_cache_emits_cursor_without_reading_projection_index() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::rust_only_tracker("a");
     let key = a.create("Warm cache issue");
     for n in 0..5 {
         a.bead(["comments", "add", &key, &format!("note {n}")]);
@@ -400,8 +389,7 @@ fn prime_warm_cache_emits_cursor_without_reading_projection_index() {
 
 #[test]
 fn prime_branch_overflow_hint_names_runnable_command() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     git(["checkout", "-q", "-b", "feat/many"], Some(a.checkout()));
     for n in 0..6 {
         let key = a.create(&format!("Branch issue {n}"));
@@ -419,9 +407,7 @@ fn prime_branch_overflow_hint_names_runnable_command() {
 
 #[test]
 fn prime_counts_active_epic_child_dependency_cycles() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let epic = a.bead(["create", "Cycle epic", "-t", "epic"]).unwrap()["id"]
         .as_str()
         .unwrap()
@@ -446,8 +432,7 @@ fn prime_counts_active_epic_child_dependency_cycles() {
 
 #[test]
 fn prime_reports_unpublished_error_and_unknown_last_sync_on_corrupt_meta() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     a.create("Synced item");
     a.bead(["sync"]);
     std::fs::write(a.store().join("meta.json"), "{not valid json").unwrap();

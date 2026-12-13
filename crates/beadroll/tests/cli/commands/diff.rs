@@ -3,8 +3,7 @@ mod sync_and_errors;
 use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, code, parse_json};
 
 use super::fixtures::{
-    assert_sync_errors, fallback_after_move, first_segment, machine, moved_reader,
-    published_mirror, rust_machine,
+    assert_sync_errors, fallback_after_move, first_segment, moved_reader, published_mirror,
 };
 use crate::fixtures::{Replacement, published_issue, replace_foreign_key};
 
@@ -99,8 +98,7 @@ fn operations(delta: &Json) -> Vec<(&str, &str)> {
 
 #[test]
 fn diff_epic_includes_parent_removal_when_child_leaves_epic() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let [epic_a, epic_b, child, sub, grandchild] = epic_branches(&a);
     let delta = epic_delta(&a, &epic_a, || {
         a.bead(["update", &child, "--parent", &epic_b]).unwrap();
@@ -124,8 +122,7 @@ fn diff_epic_includes_parent_removal_when_child_leaves_epic() {
 
 #[test]
 fn diff_epic_keeps_pre_move_activity_and_excludes_post_move_activity() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let [epic_a, epic_b, child, sub, grandchild] = epic_branches(&a);
     let delta = epic_delta(&a, &epic_a, || {
         a.bead(["comments", "add", &child, "comment while under epic A"]);
@@ -231,8 +228,7 @@ fn diff_sync_preserves_fork_and_rename_on_uncertain_push_and_contended_retry() {
 
 #[test]
 fn diff_epic_includes_incoming_dependency_changes_touching_subtree() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let epic = a.create_with("Epic", &["-t", "epic"]);
     let child = a.create_with("Child", &["--parent", &epic]);
     let outside = a.create("Outside");
@@ -254,8 +250,7 @@ fn diff_epic_includes_incoming_dependency_changes_touching_subtree() {
 
 #[test]
 fn diff_sync_since_ahead_cursor_reports_transport_error_instead_of_validation() {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
+    let (sandbox, a) = crate::rust_only_tracker("a");
     let b = crate::rust_only(&sandbox, "b");
     let key = a.create("Shared");
     a.bead(["sync"]);

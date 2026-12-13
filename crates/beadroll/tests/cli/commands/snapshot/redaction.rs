@@ -100,8 +100,7 @@ fn snapshot_keeps_scp_remote_with_at_sign_in_repository_path() {
 
 #[test]
 fn snapshot_omits_malformed_credential_bearing_remote_but_keeps_remote_id() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     a.bead(["init", "--prefix", "ex", "--offline"]);
 
     for (raw, secret) in [
@@ -131,8 +130,7 @@ fn snapshot_omits_malformed_credential_bearing_remote_but_keeps_remote_id() {
 
 #[test]
 fn snapshot_redacts_conflicting_remote_config_errors() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     a.bead([
         "init",
         "--prefix",

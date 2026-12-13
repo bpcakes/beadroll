@@ -4,8 +4,6 @@ use std::process::Command;
 use beadroll_store::glob_ending;
 use beadroll_test_support::{Machine, Run, Sandbox, code, git, parse_json, skipped_as_root};
 
-use super::fixtures::machine;
-
 fn attempts(machine: &Machine) -> Vec<PathBuf> {
     let Ok(replicas) = std::fs::read_dir(machine.store().join("events")) else {
         return Vec::new();
@@ -69,8 +67,7 @@ fn assert_strict_json(info: &Run) {
 
 #[test]
 fn non_event_json_makes_the_whole_attempt_inert() {
-    let sandbox = crate::sandbox();
-    let writer = machine(&sandbox, "inert-writer");
+    let (sandbox, writer) = crate::tracker("inert-writer");
     let key = writer.create("attempt");
     writer.bead(["sync"]);
     let reader = Machine::new(&sandbox, "inert-reader").synced();
@@ -100,8 +97,7 @@ fn non_event_json_makes_the_whole_attempt_inert() {
 
 #[test]
 fn stale_pending_twin_does_not_fork_a_matching_attempt() {
-    let sandbox = crate::sandbox();
-    let writer = machine(&sandbox, "twin-writer");
+    let (sandbox, writer) = crate::tracker("twin-writer");
     let key = writer.create("twin");
     writer.bead(["sync"]);
     let reader = Machine::new(&sandbox, "twin-reader").synced();
@@ -123,8 +119,7 @@ fn stale_pending_twin_does_not_fork_a_matching_attempt() {
 
 #[test]
 fn a_pending_attempt_that_differs_from_the_remote_one_is_an_attempt_fork() {
-    let sandbox = crate::sandbox();
-    let writer = machine(&sandbox, "fork-writer");
+    let (sandbox, writer) = crate::tracker("fork-writer");
     let key = writer.create("forked");
     writer.bead(["sync"]);
     let reader = Machine::new(&sandbox, "fork-reader").synced();
@@ -157,8 +152,7 @@ fn a_pending_attempt_that_differs_from_the_remote_one_is_an_attempt_fork() {
 
 #[test]
 fn unreadable_pending_file_is_not_fenced_forever() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "junk-pending");
+    let (sandbox, machine) = crate::tracker("junk-pending");
     machine.bead(["create", "quiet"]);
     machine.bead(["sync"]);
     let pending = machine.store().join("pending");
@@ -180,8 +174,7 @@ fn unreadable_pending_file_is_not_fenced_forever() {
 
 #[test]
 fn local_state_files_are_strict_json() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "strict-state");
+    let (_sandbox, machine) = crate::tracker("strict-state");
     let meta = machine.store().join("meta.json");
     std::fs::write(meta, "{\"last_sync\": NaN, \"name\": \"ex\"}\n").unwrap();
     let info = machine.run(["info", "--json"]);
@@ -211,8 +204,7 @@ fn read_only_store_write_is_a_structured_error() {
     if skipped_as_root("root writes a read-only store") {
         return;
     }
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "read-only");
+    let (_sandbox, machine) = crate::tracker("read-only");
     let key = machine.create("kept");
     let store = machine.store();
     chmod("a-w", &store);
@@ -227,8 +219,7 @@ fn read_only_store_write_is_a_structured_error() {
 
 #[test]
 fn invalid_config_types_return_structured_config_errors() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "bad-config");
+    let (_sandbox, machine) = crate::fresh_machine("bad-config");
     let config = machine.checkout().join(".beadroll.json");
     let cases = [
         "[]\n",

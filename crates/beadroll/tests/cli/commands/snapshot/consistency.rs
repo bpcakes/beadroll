@@ -119,8 +119,7 @@ fn snapshot_retries_when_a_pending_claim_is_rejected_during_its_read() {
 
 #[test]
 fn snapshot_retries_when_journal_segments_change_during_its_read() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::rust_only_tracker("a");
     a.bead(["create", "Initial A"]);
     a.bead(["sync"]);
     let b = crate::rust_only(&sandbox, "b").synced();
@@ -150,8 +149,7 @@ fn snapshot_retries_when_journal_segments_change_during_its_read() {
 
 #[test]
 fn snapshot_propagates_lock_error_after_retries_are_exhausted() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::rust_only_tracker("a");
     a.bead(["create", "First"]);
 
     let lock = a.store().join("lock");
@@ -207,8 +205,7 @@ fn snapshot_propagates_lock_error_after_retries_are_exhausted() {
 
 #[test]
 fn snapshot_retries_when_sync_updates_meta_and_issues_during_its_read() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::rust_only_tracker("a");
     a.bead(["create", "Initial"]);
     a.bead(["sync"]);
     let b = crate::rust_only(&sandbox, "b").synced();
@@ -234,8 +231,7 @@ fn snapshot_retries_when_sync_updates_meta_and_issues_during_its_read() {
 }
 
 fn check_pending_error(expected: &str, damage: impl FnOnce(std::path::PathBuf)) {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     a.bead(["create", "First"]);
     damage(a.store().join("pending"));
 
@@ -265,8 +261,7 @@ fn snapshot_reports_unreadable_pending_directory_as_io_error() {
 
 #[test]
 fn snapshot_counts_unpublished_events_from_the_same_state_as_issues() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_rust_machine("a");
     a.bead(["init", "--prefix", "ex", "--offline"]);
 
     // Warm the projection cache so projection.read-index fires.

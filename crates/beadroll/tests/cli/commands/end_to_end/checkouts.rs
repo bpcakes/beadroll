@@ -16,8 +16,7 @@ use crate::fixtures::{journal_events, plant_ascii_journal, worktree};
 
 #[test]
 fn worktrees_and_clones_share_one_tracker_and_checkouts_stay_clean() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let primary = a.checkout().to_path_buf();
     let (wt1, wt2) = (sandbox.root().join("wt1"), sandbox.root().join("wt2"));
     worktree(&primary, &wt1, "feat-1");
@@ -41,8 +40,7 @@ fn worktrees_and_clones_share_one_tracker_and_checkouts_stay_clean() {
 
 #[test]
 fn parallel_writers_lose_nothing_and_claim_is_exclusive() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let wt = sandbox.root().join("wt");
     worktree(a.checkout(), &wt, "feat");
     a.bead(["init", "--prefix", "ex"]);
@@ -72,8 +70,7 @@ fn parallel_writers_lose_nothing_and_claim_is_exclusive() {
 
 #[test]
 fn reads_work_when_the_store_is_read_only() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     let key = a.create("readable");
     let status = Command::new("chmod")
         .args(["-R", "a-w"])
@@ -89,8 +86,7 @@ fn reads_work_when_the_store_is_read_only() {
 
 #[test]
 fn events_record_the_branch_and_a_close_knows_whether_it_is_merged() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::tracker("a");
     let x = a.create("feature work");
     let wt = sandbox.root().join("wt-feature");
     worktree(a.checkout(), &wt, "feature/x");
@@ -128,8 +124,7 @@ fn closed_in(machine: &Machine, cwd: &Path, title: &str) -> String {
 
 #[test]
 fn show_of_several_closed_issues_says_of_each_whether_it_is_merged() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::tracker("a");
     let main = a.checkout().to_path_buf();
     empty_commit(&main, "one");
     let (m1, m2) = (a.create("m1"), a.create("m2"));
@@ -183,8 +178,7 @@ fn show_of_several_closed_issues_says_of_each_whether_it_is_merged() {
 }
 
 fn merged_with_the_clock_ahead(main_commits: usize) -> Vec<Json> {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::tracker("a");
     let main = a.checkout().to_path_buf();
     let (ahead, never) = (
         sandbox.root().join("wt-ahead"),
@@ -240,8 +234,7 @@ fn a_commit_made_with_the_clock_ahead_is_merged_however_long_main_is() {
 
 #[test]
 fn a_default_branch_that_is_no_commit_leaves_merged_unknown() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     let main = a.checkout().to_path_buf();
     let closed = |title: &str| {
         empty_commit(&main, title);
@@ -295,8 +288,7 @@ fn closed_elsewhere(a: &Machine, titles: &[(&str, &str)]) -> Vec<String> {
 
 #[test]
 fn a_closing_commit_from_another_machine_is_read_only_as_a_commit() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     let head = a.git(&["rev-parse", "HEAD"]);
     let titles = [
         ("nul", "a\0b"),
@@ -313,8 +305,7 @@ fn a_closing_commit_from_another_machine_is_read_only_as_a_commit() {
 
 #[test]
 fn a_closing_commit_that_is_no_object_name_in_hex_is_unknown() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     let head = a.git(&["rev-parse", "HEAD"]);
     let upper = head.to_uppercase();
     let titles = [
@@ -338,8 +329,7 @@ fn a_closing_commit_that_is_no_object_name_in_hex_is_unknown() {
 
 #[test]
 fn where_is_absent_outside_a_checkout_and_when_switched_off() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::tracker("a");
     let store = a.store();
     let store = store.file_name().unwrap().to_str().unwrap();
     let proc = a

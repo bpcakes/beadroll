@@ -71,8 +71,7 @@ fn pending_attempts_a_stopped_claim_left_are_settled_by_sync() {
         ),
     ];
     for (hook, status, expected) in cases {
-        let sandbox = crate::sandbox();
-        let m = Machine::new(&sandbox, "m");
+        let (_sandbox, m) = crate::fresh_machine("m");
         json(&m, &["init", "--prefix", "ex"]);
         let x = json_id(&json(&m, &["create", "x"]));
         json(&m, &["sync"]);
@@ -152,8 +151,7 @@ fn pending_attempts_left_in_process_are_settled_by_sync() {
             },
         ),
     ] {
-        let sandbox = crate::sandbox();
-        let r = crate::rust_only(&sandbox, "r");
+        let (_sandbox, r) = crate::fresh_rust_machine("r");
         json(&r, &["init", "--prefix", "ex"]);
         let x = json_id(&json(&r, &["create", "x"]));
         json(&r, &["sync"]);
@@ -191,8 +189,7 @@ fn an_unremovable_invalid_pending_file_is_an_io_error() {
     if skipped_as_root("root removes a file from a read-only directory") {
         return;
     }
-    let sandbox = crate::sandbox();
-    let r = Machine::new(&sandbox, "r");
+    let (_sandbox, r) = crate::fresh_machine("r");
     json(&r, &["init", "--prefix", "ex"]);
     json(&r, &["sync"]);
     let pending = r.store().join("pending");
@@ -274,8 +271,7 @@ impl PublishedThree {
 
 #[test]
 fn unpublished_counts_handle_metadata_json_shapes() {
-    let sandbox = crate::sandbox();
-    let r = Machine::new(&sandbox, "r");
+    let (_sandbox, r) = crate::fresh_machine("r");
     let files = published_three(&r);
     for (count, unpublished) in COUNTS {
         files.write_count(count);
@@ -298,8 +294,7 @@ fn unpublished_counts_handle_metadata_json_shapes() {
 
 #[test]
 fn a_published_count_that_is_not_a_number_is_an_io_error() {
-    let sandbox = crate::sandbox();
-    let r = crate::rust_only(&sandbox, "r");
+    let (_sandbox, r) = crate::fresh_rust_machine("r");
     let files = published_three(&r);
     for count in [
         "\"x\"",
@@ -323,8 +318,7 @@ fn a_published_count_that_is_not_a_number_is_an_io_error() {
 #[test]
 fn unpublished_count_arithmetic_overflow_is_an_unchanged_store_error() {
     for boundary in ["subtraction", "aggregate", "attempt"] {
-        let sandbox = crate::sandbox();
-        let r = crate::rust_only(&sandbox, "r");
+        let (_sandbox, r) = crate::fresh_rust_machine("r");
         let PublishedThree {
             meta,
             original,

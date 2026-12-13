@@ -1,6 +1,6 @@
 use beadroll_test_support::{Json, code, parse_json, printed_id};
 
-use super::fixtures::{count, machine, ops, rust_machine, workspace_dir};
+use super::fixtures::{count, machine, ops, workspace_dir};
 use crate::fixtures::{crash_after_push, crashing_after_push, pending_receipts};
 
 fn receipts(machine: &beadroll_test_support::Machine) -> usize {
@@ -9,8 +9,7 @@ fn receipts(machine: &beadroll_test_support::Machine) -> usize {
 
 #[test]
 fn failed_command_does_not_forget_an_accepted_retry() {
-    let sandbox = crate::sandbox();
-    let owner = machine(&sandbox, "owner");
+    let (sandbox, owner) = crate::tracker("owner");
     let key = owner.create("close once");
     owner.bead(["sync"]);
     let close = ["update", &key, "--claim", "--status", "closed", "--json"];
@@ -94,8 +93,7 @@ fn locale_retry_keeps_the_accepted_description() {
 
 #[test]
 fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "receipt-ok");
+    let (sandbox, m) = crate::tracker("receipt-ok");
     let key = m.create("receipt");
     m.bead(["sync"]);
     let body = sandbox.root().join("body.txt");
@@ -156,8 +154,7 @@ fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
 
 #[test]
 fn ascii_locale_cannot_turn_a_committed_create_into_failure() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "ascii");
+    let (_sandbox, machine) = crate::tracker("ascii");
     let result = machine
         .cmd(["create", "committed but failed"])
         .env("LC_ALL", "C")
@@ -185,8 +182,7 @@ fn ascii_locale_cannot_turn_a_committed_create_into_failure() {
 
 #[test]
 fn receipt_identity_includes_resolved_file_content() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "receipt-file");
+    let (sandbox, machine) = crate::tracker("receipt-file");
     let key = machine.create("receipt target");
     machine.bead(["sync"]);
     let body = sandbox.root().join("description.txt");
@@ -217,8 +213,7 @@ fn an_unreadable_receipt_is_kept_and_reported() {
     if beadroll_test_support::skipped_as_root("a mode-000 file is readable to root") {
         return;
     }
-    let sandbox = crate::sandbox();
-    let owner = crate::rust_only(&sandbox, "unreadable").initialized("ex");
+    let (_sandbox, owner) = crate::rust_only_tracker("unreadable");
     let key = owner.create("claimed once");
     let other = owner.create("claimed after");
     owner.bead(["sync"]);
@@ -251,8 +246,7 @@ fn an_unreadable_receipt_is_kept_and_reported() {
 
 #[test]
 fn corrupt_accepted_attempt_is_unresolved_and_not_retryable() {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
+    let (_sandbox, a) = crate::rust_only_tracker("a");
 
     let key = a.create("Attempt target");
     a.bead(["sync"]);
@@ -297,8 +291,7 @@ fn corrupt_accepted_attempt_is_unresolved_and_not_retryable() {
 
 #[test]
 fn claim_next_retry_with_context_or_fields_recognizes_accepted_claim() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let first = a.create_with("First ready", &["-p", "0"]);
     let _second = a.create_with("Second ready", &["-p", "1"]);
     a.bead(["sync"]);

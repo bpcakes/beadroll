@@ -67,8 +67,7 @@ fn token_user_part_of_origin_is_not_shown() {
         let probe = TcpListener::bind("127.0.0.1:0").unwrap();
         probe.local_addr().unwrap().port()
     };
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "origin-token");
+    let (_sandbox, machine) = crate::fresh_machine("origin-token");
     let url = format!("http://{TOKEN}:x-oauth-basic@127.0.0.1:{port}/org/repo.git");
     machine.set_origin(&url);
     let made = machine.run(["init", "--prefix", "ex", "--json"]);

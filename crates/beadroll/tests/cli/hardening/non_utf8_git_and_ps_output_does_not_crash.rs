@@ -4,7 +4,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::process::Command;
 
-use beadroll_test_support::{InputMode, Machine, Run, Sandbox, last_line, output_with_input};
+use beadroll_test_support::{InputMode, Run, Sandbox, last_line, output_with_input};
 
 fn is_space(byte: &u8) -> bool {
     b" \t\n\r\x0b\x0c".contains(byte)
@@ -85,8 +85,7 @@ fn assert_did_not_crash(proc: &Run, what: &str) {
 
 #[test]
 fn create_on_a_branch_whose_name_is_not_utf8() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "latin1-branch").initialized("ex");
+    let (_sandbox, m) = crate::tracker("latin1-branch");
     let sha = git_bytes(&[b"rev-parse", b"HEAD"], m.checkout(), None, None);
     add_packed_ref(m.checkout(), b"refs/heads/caf\xe9", &sha);
     let head: &[&[u8]] = &[b"symbolic-ref", b"HEAD", b"refs/heads/caf\xe9"];
@@ -103,8 +102,7 @@ fn create_on_a_branch_whose_name_is_not_utf8() {
 
 #[test]
 fn every_command_with_an_origin_url_that_is_not_utf8() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "latin1-origin");
+    let (_sandbox, m) = crate::fresh_machine("latin1-origin");
     let url: &[&[u8]] = &[
         b"config",
         b"remote.origin.url",
@@ -133,8 +131,7 @@ fn every_command_with_an_origin_url_that_is_not_utf8() {
 
 #[test]
 fn show_closed_issue_when_origin_head_names_a_latin1_branch() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "latin1-head").initialized("ex");
+    let (_sandbox, m) = crate::tracker("latin1-head");
     let created = m.bead(["create", "x"]).unwrap();
     let key = created["id"].as_str().expect("the new issue's id");
     m.bead(["close", key]);
@@ -200,8 +197,7 @@ fn plant_foreign_folder(sandbox: &Sandbox) {
 
 #[test]
 fn sync_with_a_foreign_folder_named_in_latin1_and_quotepath_false() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "foreign-folder").initialized("ex");
+    let (sandbox, m) = crate::tracker("foreign-folder");
     m.bead(["create", "x"]);
     m.bead(["sync"]);
     plant_foreign_folder(&sandbox);
@@ -227,8 +223,7 @@ fn sync_with_a_foreign_folder_named_in_latin1_and_quotepath_false() {
 
 #[test]
 fn nested_harness_whose_parent_argv_is_not_utf8() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "parent-argv").initialized("ex");
+    let (_sandbox, m) = crate::tracker("parent-argv");
     let mut env = m.env(None, "codex");
     for name in ["BEAD_AGENT", "BEAD_THREAD"] {
         assert!(env.remove(OsStr::new(name)).is_some(), "{name} is set");

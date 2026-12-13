@@ -22,8 +22,7 @@ fn titles(machine: &Machine, key: &str) -> Vec<String> {
 
 #[test]
 fn local_child_key_does_not_capture_an_imported_dependency() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::tracker("a");
     let first = sandbox.root().join("first.jsonl");
     let second = sandbox.root().join("second.jsonl");
     let lines = [

@@ -92,8 +92,7 @@ fn tracker(machine: &Machine) -> Vec<String> {
 
 #[test]
 fn bead_answers_alike_with_and_without_its_projection() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "kept-a");
+    let (_sandbox, a) = crate::fresh_rust_machine("kept-a");
     let keys = tracker(&a);
     let kept = answers(&a, &keys, ReadPath::Projection);
     assert!(projection(&a).is_file(), "a read keeps a projection");
@@ -118,8 +117,7 @@ fn bead_answers_alike_with_and_without_its_projection() {
 
 #[test]
 fn machines_that_sync_answer_alike_with_and_without_their_projections() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "kept-a");
+    let (sandbox, a) = crate::fresh_rust_machine("kept-a");
     let mut keys = tracker(&a);
     a.bead(["sync"]);
     let b = crate::rust_only(&sandbox, "kept-b").synced();
@@ -144,8 +142,7 @@ fn machines_that_sync_answer_alike_with_and_without_their_projections() {
 
 #[test]
 fn ownership_histories_print_alike_with_and_without_the_projection() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "kept-a");
+    let (sandbox, a) = crate::fresh_rust_machine("kept-a");
     let b = crate::rust_only(&sandbox, "kept-b");
     let keys = tracker(&a);
     let (first, second, third) = (&keys[0], &keys[1], &keys[2]);
@@ -242,8 +239,7 @@ fn a_bead_killed_as_it_starts_its_text_file_leaves_a_copy_the_next_write_back_re
 
 #[test]
 fn a_merge_appends_what_another_machines_segment_lacks() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "kept-a");
+    let (sandbox, a) = crate::fresh_rust_machine("kept-a");
     let keys = tracker(&a);
     a.bead(["sync"]);
     let b = crate::rust_only(&sandbox, "kept-b").synced();
@@ -261,8 +257,7 @@ fn a_merge_appends_what_another_machines_segment_lacks() {
 
 #[test]
 fn bead_answers_alike_with_its_texts_cut_damaged_or_gone() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "kept-a");
+    let (_sandbox, a) = crate::fresh_rust_machine("kept-a");
     let keys = tracker(&a);
     a.bead([
         "update",
@@ -307,8 +302,7 @@ fn a_bead_killed_as_it_adds_texts_leaves_the_last_projection() {
 
 #[test]
 fn a_long_description_is_written_to_the_text_file_once() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "texts-once").initialized("ex");
+    let (sandbox, a) = crate::rust_only_tracker("texts-once");
     let first = sandbox.root().join("first.txt");
     std::fs::write(&first, "d".repeat(100_000)).unwrap();
     let path = first.to_str().unwrap();

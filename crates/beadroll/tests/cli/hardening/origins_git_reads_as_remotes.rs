@@ -41,8 +41,7 @@ fn origin_shapes_git_reads_as_remotes_are_one_workspace() {
 
 #[test]
 fn upper_case_scheme_is_the_same_remote() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "case");
+    let (_sandbox, machine) = crate::fresh_machine("case");
     let mut ids = Vec::new();
     for url in [
         "https://host.example/org/repo.git",

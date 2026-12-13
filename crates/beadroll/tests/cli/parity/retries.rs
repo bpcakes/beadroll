@@ -104,8 +104,7 @@ fn an_outstanding_request_is_settled_and_recognised() {
 
 #[test]
 fn changed_content_is_a_new_request() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     crash_after_push(&sandbox, &a, &RETRIED, INPUT);
     assert_eq!(receipts(&a).len(), 1);
     retry_update(&a, "changed\n");
@@ -130,8 +129,7 @@ fn a_retry_answers_for_a_claim_that_moved_on() {
 
 #[test]
 fn a_request_confirmed_before_a_stop_is_recognised() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_rust_machine("a");
     tracker(&sandbox, &a);
     let stop = ("BEAD_FAILPOINTS", "ownership.after-confirm=exit(97)");
     let stopped = call(&a, &RETRIED, INPUT, &[stop]);

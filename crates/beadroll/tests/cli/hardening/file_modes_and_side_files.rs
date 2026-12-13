@@ -151,8 +151,7 @@ mod retighten {
 
     #[test]
     fn a_write_retightens_a_relaxed_store() {
-        let sandbox = crate::sandbox();
-        let m = Machine::new(&sandbox, "relax").initialized("ex");
+        let (_sandbox, m) = crate::tracker("relax");
         std::fs::set_permissions(m.home(), Permissions::from_mode(0o755)).unwrap();
         std::fs::set_permissions(m.store(), Permissions::from_mode(0o755)).unwrap();
         m.bead(["list"]);
@@ -174,8 +173,7 @@ mod retighten {
 
     #[test]
     fn existing_group_directory_becomes_owner_only() {
-        let sandbox = crate::sandbox();
-        let m = Machine::new(&sandbox, "group");
+        let (_sandbox, m) = crate::fresh_machine("group");
         std::fs::create_dir(m.home()).unwrap();
         std::fs::set_permissions(m.home(), Permissions::from_mode(0o775)).unwrap();
         assert_eq!(format!("{:#o}", mode(m.home())), "0o775");
@@ -194,8 +192,7 @@ mod git_dir_in_hook {
 
     #[test]
     fn sync_repo_lands_in_the_store_with_git_dir_set() {
-        let sandbox = crate::sandbox();
-        let publisher = Machine::new(&sandbox, "publisher");
+        let (sandbox, publisher) = crate::fresh_machine("publisher");
         publisher.bead(["init", "--prefix", "ex", "--remote", origin(&sandbox)]);
         publisher.bead(["create", "x"]);
         publisher.bead(["sync"]);
@@ -237,8 +234,7 @@ mod side_files_ignored {
 
     #[test]
     fn leftover_side_files_are_never_read_as_journal() {
-        let sandbox = crate::sandbox();
-        let m = Machine::new(&sandbox, "side");
+        let (sandbox, m) = crate::fresh_machine("side");
         m.bead(["init", "--prefix", "ex", "--remote", origin(&sandbox)]);
         let key = m.create("x");
         m.bead(["claim", &key]);
@@ -283,8 +279,7 @@ mod kill_at_rename {
 
     #[test]
     fn kill_at_rename_keeps_targets_whole() {
-        let sandbox = crate::sandbox();
-        let m = crate::rust_only(&sandbox, "killed");
+        let (sandbox, m) = crate::fresh_rust_machine("killed");
         m.bead(["init", "--prefix", "ex", "--remote", origin(&sandbox)]);
         let key = m.create("one");
         let target = m.checkout().join("issues.jsonl");

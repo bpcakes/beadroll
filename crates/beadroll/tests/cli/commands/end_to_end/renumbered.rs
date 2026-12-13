@@ -262,8 +262,7 @@ fn a_sync_reports_a_key_held_again() {
 
 #[test]
 fn a_childs_create_names_its_parent_among_its_causes() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::rust_only_tracker("a");
     let parent = a.create("P");
     let q_key = a.create("Q");
     offline_child(&a, "C", &parent);

@@ -190,8 +190,7 @@ const EXPECTED_RECEIPTS: [Option<&str>; 12] = [
 ];
 
 fn run_cases(spelling: fn(&Case) -> &'static [&'static str]) -> Vec<Option<String>> {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "m");
+    let (sandbox, m) = crate::fresh_machine("m");
     tracker(&sandbox, &m);
     let mut written = Vec::new();
     for case in &CASES {

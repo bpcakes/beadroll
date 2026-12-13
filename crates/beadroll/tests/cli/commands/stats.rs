@@ -1,13 +1,12 @@
 use beadroll_core::json::{Format, write};
-use beadroll_test_support::{Json, Machine};
+use beadroll_test_support::Json;
 
-use super::fixtures::{add_coord, machine, workspace_dir};
+use super::fixtures::{add_coord, workspace_dir};
 use crate::fixtures::read_json;
 
 #[test]
 fn stats_recomputes_scope_on_text_cache_fallback() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "stats");
+    let (_sandbox, m) = crate::tracker("stats");
     let epic = m.create_with("Root epic", &["-t", "epic"]);
     let _child_missing = m.create_with("Missing AC", &["--parent", &epic]);
     let _child_with_ac = m.create_with(
@@ -38,8 +37,7 @@ fn stats_recomputes_scope_on_text_cache_fallback() {
 
 #[test]
 fn stats_reports_unpublished_error_on_corrupt_meta() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     a.create("Any task");
     a.bead(["sync"]);
 
@@ -65,8 +63,7 @@ fn stats_reports_unpublished_error_on_corrupt_meta() {
 
 #[test]
 fn scoped_stats_hydrates_texts_only_for_open_in_scope_issues() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "stats");
+    let (_sandbox, m) = crate::tracker("stats");
     let epic = m.create_with("Scoped epic", &["-t", "epic"]);
     let _scoped_open = m.create_with("Scoped open without ac", &["--parent", &epic]);
     let _scoped_ac = m.create_with(
@@ -104,9 +101,7 @@ fn scoped_stats_hydrates_texts_only_for_open_in_scope_issues() {
 
 #[test]
 fn stats_cycles_counts_active_waits_for_deadlocks_and_ignores_closed_cycles() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let epic = a.create_with("Deadlocked epic", &["-t", "epic"]);
     let child = a.create("Deadlocked child");
     let hist_a = a.create("Closed loop A");
@@ -147,8 +142,7 @@ fn stats_cycles_counts_active_waits_for_deadlocks_and_ignores_closed_cycles() {
 
 #[test]
 fn stats_reports_unpublished_error_on_conflicting_coordination_remote() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (sandbox, a) = crate::tracker("a");
     a.create("Tracked task");
     add_coord(&sandbox, &a);
     a.bead(["sync", "--remote", "coord"]).unwrap();
@@ -184,8 +178,7 @@ fn stats_reports_unpublished_error_on_conflicting_coordination_remote() {
 
 #[test]
 fn stats_reports_unpublished_error_on_truncated_meta_with_explicit_remote() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     a.create("Published task");
     a.bead(["sync"]).unwrap();
 

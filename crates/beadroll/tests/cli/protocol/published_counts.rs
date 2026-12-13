@@ -3,8 +3,7 @@ use beadroll_test_support::{Gate, beside, parse_json};
 #[test]
 fn writes_after_the_sync_round_remain_unpublished() {
     for scenario in ["append", "rotate", "claim", "automatic", "unchanged"] {
-        let sandbox = crate::sandbox();
-        let a = crate::rust_only(&sandbox, "a");
+        let (sandbox, a) = crate::fresh_rust_machine("a");
         let b = crate::rust_only(&sandbox, "b");
         a.bead(["init", "--prefix", "ex"]);
         let created = a.bead(["create", "issue"]).unwrap();

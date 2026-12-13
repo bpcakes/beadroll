@@ -282,8 +282,7 @@ pub(super) fn ask(machine: &Machine, dir: Option<&Path>, key: &str, case: &Case)
 
 #[test]
 fn arguments_that_are_not_utf8_keep_established_diagnostics() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "bytes");
+    let (_sandbox, m) = crate::fresh_machine("bytes");
     let uninitialised: Case = (
         &[b"create", b"t\xff"],
         (
@@ -309,8 +308,7 @@ fn arguments_that_are_not_utf8_keep_established_diagnostics() {
 
 #[test]
 fn a_filter_value_that_is_not_utf8_matches_nothing_beside_those_that_are() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "filters");
+    let (_sandbox, m) = crate::fresh_machine("filters");
     json(&m, &["init", "--prefix", "ex"]);
     let open = json_id(&json(&m, &["create", "open"]));
     let listed = |status: &[u8]| {
@@ -325,8 +323,7 @@ fn a_filter_value_that_is_not_utf8_matches_nothing_beside_those_that_are() {
 
 #[test]
 fn a_transition_that_writes_nothing_takes_a_reason_that_is_not_utf8() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "bytes");
+    let (_sandbox, m) = crate::fresh_machine("bytes");
     json(&m, &["init", "--prefix", "ex"]);
     let closed = json_id(&json(&m, &["create", "closed"]));
     let open = json_id(&json(&m, &["create", "open"]));
@@ -361,8 +358,7 @@ const ALIASES: &str = r#"{
 #[test]
 fn aliases_are_utf8_and_existing_members_survive_a_rename() {
     let seeded = r#"{"zz": "kept", "n": {"x": [1, 2.50, "\u00e9"]}, "dup": 1, "dup": "last"}"#;
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "names");
+    let (_sandbox, m) = crate::fresh_machine("names");
     json(&m, &["init", "--prefix", "ex"]);
     let file = m.home().join("aliases.json");
     std::fs::write(&file, seeded).unwrap();

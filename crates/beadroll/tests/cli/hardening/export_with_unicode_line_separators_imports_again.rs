@@ -9,8 +9,7 @@ fn titles() -> [&'static str; 3] {
 
 #[test]
 fn own_export_with_unicode_line_separators_imports_again() {
-    let sandbox = crate::sandbox();
-    let src = Machine::new(&sandbox, "src").initialized("ex");
+    let (sandbox, src) = crate::tracker("src");
     let mut keys = Vec::new();
     for title in titles() {
         let description = format!("d:{title}");

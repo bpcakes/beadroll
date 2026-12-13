@@ -3,7 +3,6 @@ use beadroll_test_support::{Json, Machine, json_ids, parse_json};
 use super::super::fixtures::races::{
     NO_PUBLISH, during_sibling_sync, publish_key_collision, publish_losing_close, renumbered_key,
 };
-use super::super::fixtures::{machine, rust_machine};
 
 use super::{assert_no_feedback, close_pair, close_without_unblocking, waiting_on};
 
@@ -15,9 +14,7 @@ fn peer_takes_over(local: &Machine, peer: &Machine, key: &str) {
 
 #[test]
 fn close_omits_candidate_when_only_superseded_cause_lost_its_dependency() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let keep = a.create("Surviving close A");
     let taken = a.create("Superseded close B");
     let waiter = waiting_on(&a, "Waiter X", &taken);
@@ -40,8 +37,7 @@ fn close_omits_candidate_when_only_superseded_cause_lost_its_dependency() {
 
 #[test]
 fn close_marks_superseded_on_push_warning_and_omits_unblocked() {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
+    let (sandbox, a) = crate::rust_only_tracker("a");
     let b = Machine::new(&sandbox, "b");
     let taken = a.create("Taken issue");
     waiting_on(&a, "Waiter on taken", &taken);
@@ -69,9 +65,7 @@ fn close_marks_superseded_on_push_warning_and_omits_unblocked() {
 
 #[test]
 fn close_omits_unblocked_when_peer_removed_dependency() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let solo = a.create("Solo blocker");
     let solo_waiter = waiting_on(&a, "Solo waiter", &solo);
     b.bead(["sync"]).unwrap();
@@ -105,9 +99,7 @@ fn assert_disputed(row: &Json) {
 
 #[test]
 fn disputed_unclaimed_close_warns_and_omits_epic_feedback() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
 
     let child = disputed_child(&a, &b, "Unclaimed");
     let disputed_close = a.run(["close", &child, "-r", "done", "--json"]);
@@ -126,9 +118,7 @@ fn disputed_unclaimed_close_warns_and_omits_epic_feedback() {
 
 #[test]
 fn unclaimed_close_refreshes_post_sync_key_after_collision() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
 
     let blocker = a.create("Unclaimed key collision");
     waiting_on(&a, "Waiter for unclaimed", &blocker);
@@ -148,9 +138,7 @@ fn unclaimed_close_refreshes_post_sync_key_after_collision() {
 
 #[test]
 fn same_owner_winning_close_keeps_unblocked_feedback_against_peer_race() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
 
     let claimed_blocker = a.create("Claimed race blocker");
     let claimed_waiter = waiting_on(&a, "Waiter for claimed", &claimed_blocker);
@@ -181,9 +169,7 @@ fn same_owner_winning_close_keeps_unblocked_feedback_against_peer_race() {
 
 #[test]
 fn unclaimed_online_close_publishes_before_reporting_unblocked() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let blocker = a.create("Unclaimed blocker");
     let waiter = waiting_on(&a, "Waiting task", &blocker);
     b.bead(["sync"]);
@@ -198,9 +184,7 @@ fn unclaimed_online_close_publishes_before_reporting_unblocked() {
 }
 
 fn mixed_close(prepare_sibling: impl FnOnce(&Machine, &Machine) -> String) -> Json {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let epic = a.create_with("Surviving epic", &["--type", "epic"]);
     let child = a.create_with("Surviving child", &["--parent", &epic]);
     let waiter = waiting_on(&a, "Waiter on surviving", &child);
@@ -238,8 +222,7 @@ fn mixed_close_preserves_feedback_for_surviving_issue_when_sibling_status_is_dis
 
 #[test]
 fn close_detects_superseded_after_sibling_worktree_merge_and_unexchanged_push() {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
+    let (sandbox, a) = crate::rust_only_tracker("a");
     let b = Machine::new(&sandbox, "b");
     let key = a.create("Shared close race");
     peer_takes_over(&a, &b, &key);
@@ -262,8 +245,7 @@ fn close_detects_superseded_after_sibling_worktree_merge_and_unexchanged_push() 
 
 #[test]
 fn unclaimed_close_reports_status_conflict_after_sibling_sync_and_unexchanged_push() {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
+    let (sandbox, a) = crate::rust_only_tracker("a");
     let b = Machine::new(&sandbox, "b");
     let key = a.create("Unclaimed conflict race");
     b.bead(["sync"]).unwrap();

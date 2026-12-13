@@ -7,8 +7,7 @@ use crate::commands::fixtures::add_coord;
 
 #[test]
 fn init_acknowledges_publication_but_repeat_and_join_do_not_claim_a_push() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let run = a.run(["init"]);
     run.assert_ok();
     let expected = format!(
@@ -48,8 +47,7 @@ fn init_acknowledges_publication_but_repeat_and_join_do_not_claim_a_push() {
 
 #[test]
 fn init_acknowledges_the_chosen_remote_and_ref() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let remote = sandbox.bare("tracker.git");
     a.git(&["remote", "add", "tracker", path_text(&remote)]);
     std::fs::write(
@@ -77,8 +75,7 @@ fn init_acknowledges_the_chosen_remote_and_ref() {
 
 #[test]
 fn a_tracker_without_a_remote_cannot_sync() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     a.git(&["remote", "remove", "origin"]);
     let init = a.run(["init", "--prefix", "ex"]);
     init.assert_ok();
@@ -92,8 +89,7 @@ fn a_tracker_without_a_remote_cannot_sync() {
 #[test]
 fn offline_init_and_init_without_a_remote_do_not_acknowledge_publication() {
     for offline in [true, false] {
-        let sandbox = crate::sandbox();
-        let a = Machine::new(&sandbox, "a");
+        let (sandbox, a) = crate::fresh_machine("a");
         let args = if offline {
             vec!["init", "--offline"]
         } else {
@@ -122,8 +118,7 @@ fn offline_init_and_init_without_a_remote_do_not_acknowledge_publication() {
 
 #[test]
 fn failed_init_publication_keeps_the_warning_without_an_acknowledgment() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_rust_machine("a");
     let run = a
         .cmd(["init"])
         .env("BEAD_FAILPOINTS", "publish.result=error(REMOTE_REFUSED)")
@@ -148,8 +143,7 @@ fn failed_init_publication_keeps_the_warning_without_an_acknowledgment() {
 
 #[test]
 fn init_json_remains_a_single_document_without_human_acknowledgments() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     let run = a.run(["init", "--json"]);
     let result = run.assert_json();
     assert!(run.stderr.is_empty(), "{}", run.stderr);
@@ -200,8 +194,7 @@ fn unpublished_count(info: Invocation<'_>) -> i64 {
 
 #[test]
 fn the_unpublished_count_is_of_the_remote_chosen_now() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::tracker("a");
     add_coord(&sandbox, &a);
     let unpublished = |remote: Option<&str>| {
         let mut cmd = a.cmd(["info", "--json"]);
@@ -221,8 +214,7 @@ fn the_unpublished_count_is_of_the_remote_chosen_now() {
 
 #[test]
 fn clones_spelling_one_origin_apart_count_one_publication() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::tracker("a");
     let second = sandbox.root().join("second");
     let slashed = format!("{}/", path_text(sandbox.origin()));
     git(["clone", "-q", &slashed, path_text(&second)], None);

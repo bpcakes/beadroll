@@ -42,8 +42,7 @@ fn add(machine: &Machine, journal: Journal) {
 #[test]
 fn several_issues_and_one_named_twice_are_answered_as_each_event_left_them() {
     for journal in JOURNALS {
-        let sandbox = crate::sandbox();
-        let a = Machine::new(&sandbox, "a").initialized("ex");
+        let (_sandbox, a) = crate::tracker("a");
         let [one, two, three, four] = ["one", "two", "three", "four"].map(|t| a.create(t));
         let epic = a.create("epic");
         ok(&a, &["update", &epic, "--type", "epic"]);
@@ -125,8 +124,7 @@ fn several_issues_and_one_named_twice_are_answered_as_each_event_left_them() {
 #[test]
 fn a_transition_reads_the_state_once_more_and_again_only_before_an_issue_named_again() {
     for journal in JOURNALS {
-        let sandbox = crate::sandbox();
-        let a = crate::rust_only(&sandbox, "a").initialized("ex");
+        let (_sandbox, a) = crate::rust_only_tracker("a");
         let keys: Vec<String> = (0..6).map(|n| a.create(&format!("t{n}"))).collect();
         add(&a, journal);
         let stop = |nth: usize| format!("journal.after-enumerate@nth({nth})=exit(97)");
@@ -184,8 +182,7 @@ fn close_again(machine: &Machine, claimed: &str, open: &str, last: &str) {
 
 #[test]
 fn an_issue_named_again_after_an_event_that_waits_is_decided_as_it_was() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     let [claimed, open, closed, deleted] =
         ["claimed", "open", "closed", "deleted"].map(|t| a.create(t));
     ok(&a, &["claim", &claimed, "--offline"]);
@@ -234,8 +231,7 @@ fn an_issue_named_again_after_an_event_that_waits_is_decided_as_it_was() {
 
 #[test]
 fn an_issue_named_again_is_as_its_event_left_it_though_events_off_the_frontier_wait() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     let [claimed, open] = ["claimed", "open"].map(|t| a.create(t));
     ok(&a, &["claim", &claimed, "--offline"]);
     let [first, second] = [(); 2].map(|()| uuid7(&Clock::system()).to_string());
@@ -257,8 +253,7 @@ fn an_issue_named_again_is_as_its_event_left_it_though_events_off_the_frontier_w
 
 #[test]
 fn an_issue_named_again_is_as_the_events_before_left_it_though_they_did_not_see_everything() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     let alpha = a.create("alpha");
     let uid = a.bead(["info"]).unwrap()["frontier"][0]
         .as_str()

@@ -45,8 +45,7 @@ fn credential_urls_are_not_stored() {
 
 #[test]
 fn remote_url_shapes_that_are_already_safe() {
-    let sandbox = crate::sandbox();
-    let encoded = Machine::new(&sandbox, "encoded");
+    let (sandbox, encoded) = crate::fresh_machine("encoded");
     let url = "https://alice:s%65cret@example.invalid/private.git";
     let made = encoded.run(offline_init(url).iter().chain(&["--json"]));
     made.assert_ok();

@@ -33,8 +33,7 @@ fn assert_changed(machine: &Machine) {
 
 #[test]
 fn info_and_prime_warn_about_a_tracked_file_the_others_do_not_see() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     a.git(&["config", "status.showUntrackedFiles", "no"]);
     json(&a, &["init", "--tracked", "--prefix", "ex"]);
     let said = warning(&a).expect("a warning");
@@ -59,8 +58,7 @@ fn info_and_prime_warn_about_a_tracked_file_the_others_do_not_see() {
 
 #[test]
 fn a_checkout_without_origin_head_says_it_cannot_tell() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     a.git(&["remote", "set-head", "origin", "-d"]);
     commit_tracker(&a);
     let said = warning(&a).expect("a warning");
@@ -74,8 +72,7 @@ fn a_checkout_without_origin_head_says_it_cannot_tell() {
 
 #[test]
 fn a_change_git_status_does_not_show_is_still_warned_about() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     commit_tracker(&a);
     assert_eq!(warning(&a), None);
     a.git(&["update-index", "--skip-worktree", ".beadroll.json"]);
@@ -84,8 +81,7 @@ fn a_change_git_status_does_not_show_is_still_warned_about() {
 
 #[test]
 fn line_endings_git_converts_are_no_change() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     commit_tracker(&a);
     a.git(&["config", "core.autocrlf", "true"]);
     let path = a.checkout().join(".beadroll.json");
@@ -99,8 +95,7 @@ fn line_endings_git_converts_are_no_change() {
 
 #[test]
 fn a_committed_file_missing_here_is_still_checked_against_the_default_branch() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     json(&a, &["init", "--tracked", "--prefix", "ex"]);
     a.git(&["add", ".beadroll.json"]);
     a.git(&["commit", "-q", "-m", "tracker"]);

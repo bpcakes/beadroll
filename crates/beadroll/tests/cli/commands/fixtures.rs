@@ -188,8 +188,7 @@ pub(crate) fn fallback_after_move(machine: &Machine, command: &str) -> Json {
 }
 
 pub(crate) fn assert_sync_errors(command: &str) {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
+    let (_sandbox, a) = crate::rust_only_tracker("a");
     a.create("Local issue");
     let run = |failpoints: &str| {
         a.cmd([command, "--sync", "--json"])

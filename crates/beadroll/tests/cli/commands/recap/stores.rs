@@ -62,8 +62,7 @@ fn earlier(machine: &Machine, args: &[&str]) {
 
 #[test]
 fn every_tracker_shows_from_anywhere_without_git_or_the_network() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_rust_machine("a");
     let (_other, b) = two_trackers(&a, crate::rust_only);
     let one = a.create("First repository");
     let two = b.create("Second repository");
@@ -107,8 +106,7 @@ fn every_tracker_shows_from_anywhere_without_git_or_the_network() {
 
 #[test]
 fn a_tracker_first_seen_after_a_recap_shows_what_came_since() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     let (_other, b) = after_recap(&a, crate::rust_only);
     earlier(&b, &["init", "--prefix", "two"]);
     earlier(&b, &["create", "Older than the last recap"]);
@@ -126,8 +124,7 @@ fn a_tracker_first_seen_after_a_recap_shows_what_came_since() {
 
 #[test]
 fn a_recap_of_everything_marks_where_a_tracker_first_seen_after_it_starts() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_rust_machine("a");
     let (_other, b) = after_recap(&a, crate::rust_only);
     let at = || {
         let text = std::fs::read_to_string(a.home().join(".recap.json")).unwrap();
@@ -156,8 +153,7 @@ fn a_recap_of_everything_marks_where_a_tracker_first_seen_after_it_starts() {
 
 #[test]
 fn a_home_without_trackers_says_so_and_succeeds() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     let told = a.run(["recap"]);
     told.assert_ok();
     assert!(told.stdout.contains("No local trackers"), "{}", told.stdout);
@@ -167,8 +163,7 @@ fn a_home_without_trackers_says_so_and_succeeds() {
 
 #[test]
 fn a_tracker_that_cannot_be_read_is_reported_and_the_others_still_show() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_rust_machine("a");
     let (_other, b) = two_trackers(&a, Machine::new);
     a.create("In the damaged store");
     b.create("In the healthy store");
@@ -236,8 +231,7 @@ fn a_store_whose_journal_bead_cannot_inspect_is_reported_and_shows_once_it_can()
     if skipped_as_root("root ignores directory modes") {
         return;
     }
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     let (_other, b) = two_trackers(&a, Machine::new);
     a.create("Readable");
     b.create("Behind a directory bead cannot search");
@@ -264,8 +258,7 @@ fn a_store_whose_journal_bead_cannot_inspect_is_reported_and_shows_once_it_can()
 }
 
 fn owed_after_repair<F: FnOnce()>(title: &str, message: &str, block: impl FnOnce(PathBuf) -> F) {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     let (_other, b) = after_recap(&a, Machine::new);
     b.bead(["init", "--prefix", "two"]);
     b.create(title);
@@ -298,8 +291,7 @@ fn a_store_whose_journal_path_is_unusable_when_first_found_is_owed_its_window() 
 }
 
 fn owed_until_its_events_can_show(held: usize) {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     let (_other, mut b) = after_recap(&a, crate::rust_only);
     b.extra.insert("BEAD_ROTATE_BYTES".into(), "1".into());
     earlier(&b, &["init", "--prefix", "two", "--offline"]);
@@ -334,8 +326,7 @@ fn a_tracker_with_only_its_init_in_causal_order_stays_owed_its_window() {
 
 #[test]
 fn a_recap_that_only_owes_a_window_leaves_the_time_a_later_tracker_starts_at() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     let (_other, b) = after_recap(&a, Machine::new);
     let elsewhere = crate::sandbox();
     let c = Machine::new(&elsewhere, "c").initialized("three");
@@ -351,8 +342,7 @@ fn a_recap_that_only_owes_a_window_leaves_the_time_a_later_tracker_starts_at() {
 
 #[test]
 fn the_cursor_files_cannot_be_taken_for_a_store() {
-    let sandbox = crate::sandbox();
-    let mut a = Machine::new(&sandbox, "a");
+    let (_sandbox, mut a) = crate::fresh_machine("a");
     for workspace in ["recap.json", "recap.lock"] {
         a.extra.insert("BEAD_WORKSPACE".into(), workspace.into());
         a.bead(["init", "--prefix", "ex", "--offline"]);
@@ -368,8 +358,7 @@ fn the_cursor_files_cannot_be_taken_for_a_store() {
 
 #[test]
 fn a_cursor_that_is_not_one_is_reported_and_never_replaced() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::rust_only_tracker("a");
     a.create("Unseen");
     let path = a.home().join(".recap.json");
     for bytes in [
@@ -402,8 +391,7 @@ fn a_cursor_that_is_not_one_is_reported_and_never_replaced() {
 
 #[test]
 fn the_cursor_keeps_a_frontier_however_long_the_history() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::rust_only_tracker("a");
     let key = a.create("Busy");
     for n in 0..30 {
         a.bead([

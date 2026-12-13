@@ -80,8 +80,7 @@ fn a_machine_runs_in_its_checkout_with_its_own_identity_and_nothing_inherited() 
 
 #[test]
 fn a_rust_only_machine_runs_the_binary_cargo_built_whatever_bead_under_test_says() {
-    let sandbox = crate::sandbox();
-    let machine = crate::rust_only(&sandbox, "rust");
+    let (_sandbox, machine) = crate::fresh_rust_machine("rust");
     assert_eq!(
         machine.executable(),
         PathBuf::from(env!("CARGO_BIN_EXE_bead"))
@@ -108,8 +107,7 @@ fn bead_under_test_names_every_machines_bead_unless_a_machine_has_its_own() {
 
 #[test]
 fn failpoints_accepts_rust_only_machines_and_refuses_sandbox_selected_ones() {
-    let sandbox = crate::sandbox();
-    let rust = crate::rust_only(&sandbox, "rust");
+    let (sandbox, rust) = crate::fresh_rust_machine("rust");
     let ok = rust.cmd(["--help"]).failpoints("backoff@always=skip").run();
     ok.assert_ok();
 

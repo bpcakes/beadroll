@@ -73,8 +73,7 @@ fn pending_attempts(machine: &Machine) -> Vec<Json> {
 
 #[test]
 fn a_sync_that_fetched_before_a_lost_acknowledgement_confirms_it_in_its_first_round() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::rust_only_tracker("a");
     let x = a.bead(["create", "Issue X"]).unwrap()["id"].clone();
     let x = x.as_str().unwrap();
     a.bead(["sync"]);
@@ -112,8 +111,7 @@ fn a_sync_that_fetched_before_a_lost_acknowledgement_confirms_it_in_its_first_ro
 
 #[test]
 fn an_interrupted_append_is_repaired_before_the_next_write() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     a.bead(["create", "complete record"]);
     let segment = segments(&a.store()).remove(0);
     let torn = br#"{"v": 1, "id": "01a0c450-0000-7000-8000-00000000"#;

@@ -17,8 +17,7 @@ fn published(remote: &Path) -> BTreeMap<String, String> {
 
 #[test]
 fn full_segments_are_never_rewritten() {
-    let sandbox = crate::sandbox();
-    let mut a = Machine::new(&sandbox, "a");
+    let (sandbox, mut a) = crate::fresh_machine("a");
     a.extra = BTreeMap::from([("BEAD_ROTATE_BYTES".into(), "1500".into())]);
     a.bead(["init", "--prefix", "ex"]);
     let body = "x".repeat(300);
@@ -43,8 +42,7 @@ fn full_segments_are_never_rewritten() {
 
 #[test]
 fn tracked_workspace_id_and_a_separate_coordination_remote() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let coordination = sandbox.bare("coordination.git");
     let coordination = coordination.to_str().unwrap();
     let init = [

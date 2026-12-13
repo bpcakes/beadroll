@@ -8,8 +8,7 @@ fn track(machine: &Machine) {
 
 #[test]
 fn set_url_is_followed() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     track(&a);
     let issue = a.create("one");
     a.bead(["sync"]);
@@ -27,8 +26,7 @@ fn set_url_is_followed() {
 
 #[test]
 fn moved_repository_does_not_split_the_crew() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     track(&a);
     let issue = a.create("contested");
     a.bead(["sync"]);

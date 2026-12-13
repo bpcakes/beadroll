@@ -21,8 +21,7 @@ fn with_comments(key: &str, title: &str, comments: Json) -> Json {
 
 #[test]
 fn wrong_comment_shapes_fail_the_import_with_validation() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "comments").initialized("ex");
+    let (sandbox, m) = crate::tracker("comments");
     let good = record("ex-good", "good", json!({}));
     for (name, comments) in shapes() {
         let bad = with_comments("ex-bad", name, comments);

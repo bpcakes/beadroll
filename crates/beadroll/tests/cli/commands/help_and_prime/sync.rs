@@ -1,6 +1,6 @@
 use beadroll_test_support::{Json, Machine, code, parse_json};
 
-use super::super::fixtures::{assert_sync_errors, fallback_after_move, moved_reader, rust_machine};
+use super::super::fixtures::{assert_sync_errors, fallback_after_move, moved_reader};
 
 fn assert_adopted(body: &Json) {
     assert_eq!(body["prefix"].as_str(), Some("ex"), "{body:?}");
@@ -18,8 +18,7 @@ fn prime_sync_reads_adopted_workspace_after_remote_move() {
 
 #[test]
 fn prime_sync_propagates_config_errors_while_local_prime_succeeds() {
-    let sandbox = crate::sandbox();
-    let broken = Machine::new(&sandbox, "broken-cfg");
+    let (_sandbox, broken) = crate::fresh_machine("broken-cfg");
     std::fs::write(broken.checkout().join(".beadroll.json"), "{not valid json").unwrap();
 
     let prime_sync = broken.run(["prime", "--sync", "--json"]);
@@ -48,8 +47,7 @@ fn prime_sync_preserves_fallback_details_and_propagates_fatal_errors() {
 
 #[test]
 fn prime_sync_and_diff_sync_redact_remote_query_and_userinfo_credentials() {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
+    let (_sandbox, a) = crate::rust_only_tracker("a");
     a.create("Local issue");
     let secret_remote = "https://demo:USERSECRET@127.0.0.1:1/org/repo.git?access_token=QUERYSECRET";
 
@@ -79,8 +77,7 @@ fn prime_sync_and_diff_sync_redact_remote_query_and_userinfo_credentials() {
 
 #[test]
 fn prime_sync_and_diff_sync_distinguish_uncertain_push_from_skipped_sync() {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
+    let (sandbox, a) = crate::rust_only_tracker("a");
     let b = crate::rust_only(&sandbox, "b");
     a.bead(["sync"]);
     b.bead(["sync"]);
@@ -104,8 +101,7 @@ fn prime_sync_and_diff_sync_distinguish_uncertain_push_from_skipped_sync() {
 
 #[test]
 fn prime_sync_and_diff_sync_redact_split_rewrite_config_errors() {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
+    let (_sandbox, a) = crate::rust_only_tracker("a");
     a.create("Local issue");
     let coord = "https://coord.invalid/org/repo.git";
 

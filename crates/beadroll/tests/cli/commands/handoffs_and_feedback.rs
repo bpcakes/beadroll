@@ -1,11 +1,8 @@
 use beadroll_test_support::{Json, Machine, code, parse_json};
 
-use super::fixtures::machine as init_machine;
-
 #[test]
 fn show_surfaces_claim_history_and_reopen_reason_and_filters_comments() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let key = a.create("Handoff target");
     a.bead(["claim", &key]);
     a.bead(["release", &key, "-r", "blocked on schema check"]);
@@ -90,8 +87,7 @@ fn show_surfaces_claim_history_and_reopen_reason_and_filters_comments() {
 
 #[test]
 fn show_preserves_delete_reason_in_claim_history() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let doomed = a.create("Deleted handoff");
     a.bead(["claim", &doomed]);
     a.bead(["delete", &doomed, "-r", "superseded by redesign"]);
@@ -107,8 +103,7 @@ fn show_preserves_delete_reason_in_claim_history() {
 
 #[test]
 fn close_reports_newly_unblocked_issues_and_completed_ancestor_epics() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let epic = a.create_with("Ship auth", &["-t", "epic", "-p", "1"]);
     let first = a.create_with("Token parser", &["--parent", &epic]);
     let second = a.create_with("Middleware", &["--parent", &epic]);
@@ -146,9 +141,7 @@ fn close_reports_newly_unblocked_issues_and_completed_ancestor_epics() {
 
 #[test]
 fn superseded_close_omits_unblocked_and_epic_progress_feedback() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let blocker = a.create("Held blocker");
     let waiter = a.create("Waiting task");
     a.bead(["dep", "add", &waiter, &blocker]);
@@ -173,8 +166,7 @@ fn superseded_close_omits_unblocked_and_epic_progress_feedback() {
 
 #[test]
 fn errors_include_structured_details_retryable_and_hint() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
+    let (sandbox, a) = crate::tracker("a");
     let b = Machine::new(&sandbox, "b").synced();
 
     let held = a.create("Held task");
@@ -267,9 +259,7 @@ fn errors_include_structured_details_retryable_and_hint() {
 
 #[test]
 fn renamed_key_error_names_the_new_key_and_status_conflict_lists_alternatives() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let parent = a.create("Epic");
     let disputed = a.create("Disputed");
     a.bead(["sync"]);
@@ -321,8 +311,7 @@ fn error_json(stderr: &str) -> Json {
 
 #[test]
 fn parent_child_cycle_error_reports_full_planned_witness() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let pa = a.create("Parent A");
     let pb = a.create_with("Parent B", &["--parent", &pa]);
     let pc = a.create_with("Parent C", &["--parent", &pb]);
@@ -345,8 +334,7 @@ fn parent_child_cycle_error_reports_full_planned_witness() {
 
 #[test]
 fn snapshot_includes_claim_history_and_reopen_reason_like_show() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let key = a.create("Snapshot handoff parity");
     a.bead(["claim", &key]).unwrap();
     a.bead(["release", &key, "-r", "paused for spec"]).unwrap();
@@ -369,8 +357,7 @@ fn snapshot_includes_claim_history_and_reopen_reason_like_show() {
 
 #[test]
 fn offline_release_surfaces_handoff_reason_in_show_and_context() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let key = a.create("Offline handoff");
     a.bead(["claim", &key, "--offline"]).unwrap();
     a.bead(["release", &key, "--offline", "-r", "waiting for review"])
@@ -410,8 +397,7 @@ fn offline_release_surfaces_handoff_reason_in_show_and_context() {
 
 #[test]
 fn truncated_claim_history_hint_names_runnable_show_command() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let key = a.create("Many claims");
     for step in 1..=6 {
         a.bead(["claim", &key]).unwrap();

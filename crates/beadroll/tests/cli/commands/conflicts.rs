@@ -52,9 +52,7 @@ fn dispute_type(a: &Machine, b: &Machine, key: &str) {
 
 #[test]
 fn resolve_offline_succeeds_and_rejects_blank_issue_type() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let key = a.create("Base title");
     let key2 = a.create("Type target");
     a.bead(["sync"]);
@@ -90,9 +88,7 @@ fn resolve_offline_succeeds_and_rejects_blank_issue_type() {
 
 #[test]
 fn resolve_publishes_before_checking_still_conflicted() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let key = a.create("Type race");
     a.bead(["sync"]);
     b.bead(["sync"]);
@@ -115,9 +111,7 @@ fn resolve_publishes_before_checking_still_conflicted() {
 
 #[test]
 fn resolve_take_preserves_reopen_reason() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let key = a.create("Reopen conflict");
     a.bead(["close", &key, "-r", "done once"]);
     a.bead(["sync"]);
@@ -227,8 +221,7 @@ fn resolve_take_normalizes_legacy_boolean_priority() {
 
 #[test]
 fn resolve_human_output_reports_observed_value_after_concurrent_local_update() {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
+    let (sandbox, a) = crate::rust_only_tracker("a");
     let b = crate::rust_only(&sandbox, "b");
     let key = a.create("Disputed title");
     b.bead(["sync"]);
@@ -264,9 +257,7 @@ fn resolve_human_output_reports_observed_value_after_concurrent_local_update() {
 
 #[test]
 fn resolve_same_owner_winning_close_is_not_marked_superseded() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let key = a.create("Same owner race");
     a.bead(["claim", &key, "--actor", "shared-owner"]);
     b.bead(["sync"]);
@@ -310,9 +301,7 @@ fn resolve_same_owner_winning_close_is_not_marked_superseded() {
 
 #[test]
 fn resolve_human_output_uses_post_sync_key_after_collision() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let key = a.create("Will collide on key");
     b.bead(["sync"]);
     a.bead(["update", &key, "--title", "Title A", "--offline"]);
@@ -341,8 +330,7 @@ fn resolve_detects_superseded_after_sibling_worktree_merge_and_unexchanged_push(
 }
 
 fn assert_retry_conflict(title: &str, options: &[&str]) {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
+    let (sandbox, a) = crate::rust_only_tracker("a");
     let b = Machine::new(&sandbox, "b");
     let key = a.create(title);
     b.bead(["sync"]).unwrap();

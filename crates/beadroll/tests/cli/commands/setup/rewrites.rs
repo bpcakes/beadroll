@@ -9,8 +9,7 @@ use super::{
 
 #[test]
 fn sync_checks_the_git_config_count_before_discovering_the_workspace() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_rust_machine("a");
     json(&a, &["init", "--prefix", "ex"]);
     let before = sandbox.remote_journal().expect("init published");
     let other = clone_mirror(&sandbox, "mirror.git");
@@ -64,8 +63,7 @@ fn a_named_origin_is_the_configured_url_whatever_git_rewrites() {
 
 #[test]
 fn a_remote_git_rewrites_is_not_read_as_a_path() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let tracker = sandbox.bare("tracker.git");
     let rewrite = format!("url.{}/.insteadOf", path_text(sandbox.root()));
     a.git(&["config", &rewrite, "company/"]);
@@ -79,8 +77,7 @@ fn a_remote_git_rewrites_is_not_read_as_a_path() {
 
 #[test]
 fn a_rewrite_to_a_relative_path_is_read_from_the_top() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let tracker = sandbox.bare("tracker.git");
     add_rewritten_tracker(&a, "url.../.insteadOf");
     let below = subdirectory(&a);
@@ -152,8 +149,7 @@ fn the_remote_defined_for_a_push_inherits_no_urls() {
 
 #[test]
 fn origin_is_pushed_to_as_git_pushes_to_it_whatever_other_remotes_say() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let pushed = sandbox.bare("push.git");
     let origin = path_text(sandbox.origin());
     let rewrite = format!("url.{}.pushInsteadOf", path_text(&pushed));
@@ -214,8 +210,7 @@ fn the_advice_gives_a_remote_chosen_by_name_by_its_name() {
 
 #[test]
 fn init_given_origins_own_push_url_reaches_it_as_origin() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let (own, pushed) = origin_with_push_rewrite(&sandbox, &a);
     json(
         &a,
@@ -289,8 +284,7 @@ fn a_rewritten_path_through_a_link_is_left_to_git() {
 
 #[test]
 fn init_tracked_stores_a_rewritten_path_as_written() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let (local, shared) = (sandbox.bare("local.git"), sandbox.bare("shared.git"));
     let link = a.checkout().join("link.git");
     std::os::unix::fs::symlink(&local, &link).expect("a link");
@@ -337,8 +331,7 @@ fn a_moved_tracker_is_adopted_through_a_rewritten_origin() {
 
 #[test]
 fn init_tracked_stores_a_rewritten_path_as_it_reads_back() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let shared = sandbox.bare("shared.git");
     let spelled = format!("{}/./tracker.git", path_text(a.checkout()));
     let rule = format!("url.{}.insteadOf", path_text(&shared));
@@ -366,8 +359,7 @@ fn init_tracked_stores_a_rewritten_path_as_it_reads_back() {
 
 #[test]
 fn rules_that_fetch_and_push_at_two_repositories_are_refused() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let pushed = sandbox.bare("pushed.git");
     a.set_origin("alias:proj");
     let fetch_rule = format!("url.{}.insteadOf", path_text(sandbox.origin()));
