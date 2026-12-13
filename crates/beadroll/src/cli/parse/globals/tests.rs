@@ -2,7 +2,7 @@ use std::ffi::OsString;
 
 use super::Globals;
 use crate::cli::paint::When;
-use crate::cli::parse::tests::{text, with_globals as parsed};
+use crate::cli::parse::tests::{text, usage_with_globals, with_globals as parsed};
 use crate::cli::parse::{Page, Parsed, parse};
 use crate::commands::OutputMode;
 use crate::testing::args;
@@ -23,25 +23,13 @@ fn global_flags_do_not_steal_option_values() {
     assert_eq!(text(&ns, "description"), Some("--actor=bob".into()));
     assert!(ns.flag("offline"));
 
-    let (ns, globals) = parsed(&["create", "Task", "-d", "--color=always", "--offline"]);
-    assert_eq!(globals.color, When::Auto);
-    assert_eq!(text(&ns, "description"), Some("--color=always".into()));
-    assert!(ns.flag("offline"));
-
-    let (ns, globals) = parsed(&["create", "Task", "-d", "--json", "--offline"]);
-    assert_eq!(globals.output, OutputMode::Human);
-    assert_eq!(text(&ns, "description"), Some("--json".into()));
-    assert!(ns.flag("offline"));
-
-    let (ns, globals) = parsed(&["create", "Task", "-d", "--help", "--offline"]);
-    assert_eq!(globals.output, OutputMode::Human);
-    assert_eq!(text(&ns, "description"), Some("--help".into()));
-    assert!(ns.flag("offline"));
-
-    let (ns, globals) = parsed(&["create", "Task", "-d", "--version", "--offline"]);
-    assert_eq!(globals.output, OutputMode::Human);
-    assert_eq!(text(&ns, "description"), Some("--version".into()));
-    assert!(ns.flag("offline"));
+    for value in ["--color=always", "--json", "--help", "--version"] {
+        let (ns, globals) = parsed(&["create", "Task", "-d", value, "--offline"]);
+        assert_eq!(globals.output, OutputMode::Human, "{value}");
+        assert_eq!(globals.color, When::Auto, "{value}");
+        assert_eq!(text(&ns, "description").as_deref(), Some(value));
+        assert!(ns.flag("offline"), "{value}");
+    }
 }
 
 #[test]
@@ -75,31 +63,17 @@ fn repeated_global_flags_follow_last_wins_and_stop_at_double_dash() {
 
 #[test]
 fn top_level_version_and_help_preserve_globals() {
-    assert!(matches!(
-        parse(&args(&["--version"])),
-        Parsed::Version(Globals {
-            output: OutputMode::Human,
-            ..
-        })
-    ));
-    assert!(matches!(
-        parse(&args(&["--json", "-V"])),
-        Parsed::Version(Globals {
-            output: OutputMode::Json,
-            ..
-        })
-    ));
-    assert!(matches!(
-        parse(&args(&["--version", "--json"])),
-        Parsed::Version(Globals {
-            output: OutputMode::Json,
-            ..
-        })
-    ));
-    assert!(matches!(
-        parse(&args(&["--version", "list"])),
-        Parsed::Usage(_, _)
-    ));
+    for (argv, expected) in [
+        (&["--version"][..], OutputMode::Human),
+        (&["--json", "-V"], OutputMode::Json),
+        (&["--version", "--json"], OutputMode::Json),
+    ] {
+        let Parsed::Version(globals) = parse(&args(argv)) else {
+            panic!("expected version for {argv:?}");
+        };
+        assert_eq!(globals.output, expected, "{argv:?}");
+    }
+    usage_with_globals(&["--version", "list"]);
     assert!(matches!(
         parse(&args(&["--json"])),
         Parsed::Help(
@@ -124,63 +98,39 @@ fn top_level_version_and_help_preserve_globals() {
 
 #[test]
 fn usage_errors_preserve_json_and_color_without_reading_option_values() {
-    assert!(matches!(
-        parse(&args(&["info", "--actor", "--json"])),
-        Parsed::Usage(
-            _,
-            Globals {
-                output: OutputMode::Json,
-                ..
-            }
-        )
-    ));
-    assert!(matches!(
-        parse(&args(&["update", "-d", "--json"])),
-        Parsed::Usage(
-            _,
-            Globals {
-                output: OutputMode::Human,
-                ..
-            }
-        )
-    ));
-    assert!(matches!(
-        parse(&args(&["--color=always", "--unknown"])),
-        Parsed::Usage(
-            _,
-            Globals {
-                color: When::Always,
-                ..
-            }
-        )
-    ));
-    assert!(matches!(
-        parse(&args(&["--color=sometimes", "list", "--json"])),
-        Parsed::Usage(
-            _,
-            Globals {
-                output: OutputMode::Json,
-                color: When::Auto,
-                ..
-            }
-        )
-    ));
+    for (argv, output, color) in [
+        (
+            &["info", "--actor", "--json"][..],
+            OutputMode::Json,
+            When::Auto,
+        ),
+        (&["update", "-d", "--json"], OutputMode::Human, When::Auto),
+        (
+            &["--color=always", "--unknown"],
+            OutputMode::Human,
+            When::Always,
+        ),
+        (
+            &["--color=sometimes", "list", "--json"],
+            OutputMode::Json,
+            When::Auto,
+        ),
+    ] {
+        let (_, globals) = usage_with_globals(argv);
+        assert_eq!(globals.output, output, "{argv:?}");
+        assert_eq!(globals.color, color, "{argv:?}");
+    }
 }
 
 #[test]
 fn abbreviated_global_flags_are_refused_everywhere() {
-    let refused = |argv: &[&str], expected_output: OutputMode, expected_text: &str| match parse(
-        &args(argv),
-    ) {
-        Parsed::Usage(usage, globals) => {
-            assert_eq!(globals.output, expected_output, "{argv:?}");
-            let message = String::from_utf8_lossy(&usage.message);
-            assert!(
-                message.contains(expected_text),
-                "{argv:?}: expected {expected_text:?} in {message:?}"
-            );
-        }
-        other => panic!("{argv:?}: {other:?}"),
+    let refused = |argv: &[&str], expected_output: OutputMode, expected_text: &str| {
+        let (message, globals) = usage_with_globals(argv);
+        assert_eq!(globals.output, expected_output, "{argv:?}");
+        assert!(
+            message.contains(expected_text),
+            "{argv:?}: expected {expected_text:?} in {message:?}"
+        );
     };
 
     for (argv, expected) in [
@@ -272,45 +222,17 @@ fn abbreviated_global_flags_are_refused_everywhere() {
 
 #[test]
 fn missing_fields_value_preserves_trailing_json_flag() {
-    for argv in [
-        &["list", "--fields", "--json"][..],
-        &["claim", "--next", "--fields", "--json"][..],
-        &["show", "ex-1", "--fields", "--json"][..],
+    for (argv, output) in [
+        (&["list", "--fields", "--json"][..], OutputMode::Json),
+        (&["claim", "--next", "--fields", "--json"], OutputMode::Json),
+        (&["show", "ex-1", "--fields", "--json"], OutputMode::Json),
+        (&["list", "--fields", "--", "--json"], OutputMode::Human),
+        (
+            &["create", "--title", "--", "--unknown", "--json"],
+            OutputMode::Json,
+        ),
     ] {
-        assert!(
-            matches!(
-                parse(&args(argv)),
-                Parsed::Usage(
-                    _,
-                    Globals {
-                        output: OutputMode::Json,
-                        ..
-                    }
-                )
-            ),
-            "{argv:?}"
-        );
+        let (_, globals) = usage_with_globals(argv);
+        assert_eq!(globals.output, output, "{argv:?}");
     }
-
-    assert!(matches!(
-        parse(&args(&["list", "--fields", "--", "--json"])),
-        Parsed::Usage(
-            _,
-            Globals {
-                output: OutputMode::Human,
-                ..
-            }
-        )
-    ));
-
-    assert!(matches!(
-        parse(&args(&["create", "--title", "--", "--unknown", "--json"])),
-        Parsed::Usage(
-            _,
-            Globals {
-                output: OutputMode::Json,
-                ..
-            }
-        )
-    ));
 }

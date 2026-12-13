@@ -18,8 +18,16 @@ fn parsed(list: &[&str]) -> Namespace {
 }
 
 fn usage(list: &[&str]) -> String {
+    usage_with_globals(list).0
+}
+
+/// Returns the usage message and globals from the same rejected command line.
+pub(super) fn usage_with_globals(list: &[&str]) -> (String, Globals) {
     match parse(&args(list)) {
-        Parsed::Usage(usage, _) => String::from_utf8_lossy(&usage.message).into_owned(),
+        Parsed::Usage(usage, globals) => (
+            String::from_utf8_lossy(&usage.message).into_owned(),
+            globals,
+        ),
         other => panic!("{list:?}: {other:?}"),
     }
 }
@@ -333,29 +341,25 @@ fn declarative_requires_exclusive_groups_and_min_bounds_are_enforced() {
     );
     assert!(usage(&["list", "--mine", "--unclaimed"]).contains("cannot be used with"));
 
-    let neg_offset = parsed(&["list", "--offset", "-1"])
-        .validate_bounds()
-        .expect_err("negative offset must fail validation");
-    assert_eq!(neg_offset.code, Code::Validation);
-    assert_eq!(neg_offset.message, "--offset cannot be negative");
-
-    let neg_depth = parsed(&["tree", "--depth", "-2"])
-        .validate_bounds()
-        .expect_err("negative depth must fail validation");
-    assert_eq!(neg_depth.code, Code::Validation);
-    assert_eq!(neg_depth.message, "--depth cannot be negative");
-
-    let neg_comments = parsed(&["show", "ex-1", "--last-comments", "-1"])
-        .validate_bounds()
-        .expect_err("negative last-comments must fail validation");
-    assert_eq!(neg_comments.code, Code::Validation);
-    assert_eq!(neg_comments.message, "--last-comments cannot be negative");
-
-    let neg_diff_limit = parsed(&["diff", "--limit", "-1"])
-        .validate_bounds()
-        .expect_err("negative diff limit must fail validation");
-    assert_eq!(neg_diff_limit.code, Code::Validation);
-    assert_eq!(neg_diff_limit.message, "--limit cannot be negative");
+    for (argv, option) in [
+        (&["list", "--offset", "-1"][..], "--offset"),
+        (&["tree", "--depth", "-2"], "--depth"),
+        (
+            &["show", "ex-1", "--last-comments", "-1"],
+            "--last-comments",
+        ),
+        (&["diff", "--limit", "-1"], "--limit"),
+    ] {
+        let error = parsed(argv)
+            .validate_bounds()
+            .expect_err("the negative value must fail validation");
+        assert_eq!(error.code, Code::Validation, "{argv:?}");
+        assert_eq!(
+            error.message,
+            format!("{option} cannot be negative"),
+            "{argv:?}"
+        );
+    }
 
     assert!(parsed(&["list", "--limit", "-1"]).validate_bounds().is_ok());
 }
