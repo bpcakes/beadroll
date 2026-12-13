@@ -60,7 +60,7 @@ impl Objects {
     ) -> Result<Object, WalkError<ReadError>> {
         let object = self
             .ask("contents", name.as_str(), |process, header| {
-                if header.size.is_none_or(|size| size > max_bytes as u64) {
+                if header.exceeds(max_bytes) {
                     return Ok(None);
                 }
                 contents(process, header).map(Some)
