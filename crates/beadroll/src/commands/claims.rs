@@ -369,11 +369,8 @@ mod tests {
         let who = actor(&machine);
         let ctx = Context::new(&ws, &who, OutputMode::Json);
         let outcome = claims(&ctx, 0.0).expect("claims succeeds");
-        let listed = outcome
-            .result
-            .get("claims")
-            .and_then(Value::as_array)
-            .unwrap();
+        let result = outcome.result();
+        let listed = result.get("claims").and_then(Value::as_array).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].get("idle_minutes"), Some(&Value::from(0)));
     }

@@ -27,7 +27,6 @@ use args::{
     update_args,
 };
 use beadroll_core::code::Code;
-use beadroll_core::json::{self, Format};
 use beadroll_core::query::Edges;
 use beadroll_store::{Actor, Clock, Settings, detect_actor, find_workspace, nearest_harness};
 use beadroll_sync::{NetworkMode, publish_soon_at};
@@ -236,15 +235,7 @@ fn actor(settings: &Settings, name: Option<&OsStr>, id: CommandId) -> Result<Act
 
 fn rendered(mut reply: Reply, output: OutputMode, colors: Colors) -> Result<Printed, Failure> {
     let text = match output {
-        OutputMode::Json => {
-            let value = match reply.projection {
-                Some(projection) => {
-                    commands::project_value(reply.result, &projection.fields, projection.target)
-                }
-                None => reply.result,
-            };
-            json::write(&value, Format::SPACED)?
-        }
+        OutputMode::Json => reply.json.encode()?,
         OutputMode::Human => {
             if reply.notes == commands::Notes::OnStderr && reply.lines.len() > 1 {
                 let said = reply.lines.split_off(1);

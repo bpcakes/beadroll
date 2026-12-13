@@ -4,6 +4,32 @@ use super::*;
 use crate::testing::{actor, tracker, workspace};
 
 #[test]
+fn unpublished_counts_follow_list_metadata_and_leave_ready_as_an_array() {
+    let (sandbox, machine) = tracker();
+    machine.create("Find me");
+    let ws = workspace(&machine, sandbox.origin(), &[]);
+    let who = actor(&machine);
+    let ctx = Context::new(&ws, &who, OutputMode::Json);
+    let state = ctx.tracker_outline().unwrap();
+    let issues: Vec<_> = state.issues().collect();
+    let names = ["title".to_owned()];
+    let render = |page| {
+        render::json(&state, &issues, Some(&names), None, page)
+            .unwrap()
+            .with_unpublished(Some(Int::from(3)))
+            .json
+            .encode()
+            .unwrap()
+    };
+    let page = Fields::new().with("total", 1_i64).into_object();
+    assert_eq!(
+        render(Some(page)),
+        r#"{"issues": [{"title": "Find me"}], "total": 1, "unpublished": 3}"#
+    );
+    assert_eq!(render(None), r#"[{"title": "Find me"}]"#);
+}
+
+#[test]
 fn a_projected_ready_reply_keeps_only_present_fields_in_request_order() {
     let (sandbox, machine) = tracker();
     machine.create("One");
@@ -22,9 +48,8 @@ fn a_projected_ready_reply_keeps_only_present_fields_in_request_order() {
         },
         lookup: Lookup::Key,
     };
-    let reply = ready(&ctx, &args).unwrap();
-    assert!(reply.projection.is_none());
-    let rows = reply.result.as_array().unwrap();
+    let result = ready(&ctx, &args).unwrap().result();
+    let rows = result.as_array().unwrap();
     assert_eq!(rows.len(), 2);
     for row in rows {
         let names = row.as_object().unwrap().keys().collect::<Vec<_>>();
@@ -65,15 +90,15 @@ fn listings_build_only_the_requested_output_even_with_leverage() {
     let human = Context::new(&ws, &who, OutputMode::Human);
     for reply in [list(&human, &list_args), ready(&human, &ready_args)] {
         let reply = reply.unwrap();
-        assert_eq!(reply.result, Value::Null);
         assert_eq!(reply.lines.len(), 1);
         assert!(reply.lines[0].text().contains("Find me"));
+        assert_eq!(reply.result(), Value::Null);
     }
     let json = Context::new(&ws, &who, OutputMode::Json);
     let listed = list(&json, &list_args).unwrap();
     assert!(listed.lines.is_empty());
-    assert_eq!(listed.result["total"].as_i64(), Some(1));
+    assert_eq!(listed.result()["total"].as_i64(), Some(1));
     let ready = ready(&json, &ready_args).unwrap();
     assert!(ready.lines.is_empty());
-    assert!(ready.result[0].get("leverage").is_some());
+    assert!(ready.result()[0].get("leverage").is_some());
 }

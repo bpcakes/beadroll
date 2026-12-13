@@ -8,7 +8,16 @@ use beadroll_test_support::events::uid;
 pub(crate) use beadroll_test_support::store::{actor, settings, without_origin, workspace};
 use beadroll_test_support::{Gate, Machine, Sandbox, alongside, built_bead, git};
 
-use crate::commands::{Held, Line};
+use crate::commands::{Held, Line, Reply};
+
+impl Reply {
+    pub(crate) fn result(self) -> beadroll_core::json::Value {
+        let text = self.json.encode().expect("reply encodes");
+        beadroll_core::json::parse(text.as_bytes())
+            .expect("valid JSON reply")
+            .value
+    }
+}
 
 pub(crate) fn texts(lines: &[Line]) -> Vec<String> {
     lines.iter().map(Line::text).collect()
