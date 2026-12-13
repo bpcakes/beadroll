@@ -80,20 +80,52 @@ fn import_target(sandbox: &Sandbox, machine: &Machine, deps: &[&str]) {
     machine.bead(["import", path_text(&sandbox.records("b.jsonl", &[target]))]);
 }
 
-pub(crate) fn scratch_git_config(sandbox: &Sandbox, text: &str) -> BTreeMap<OsString, OsString> {
-    let path = sandbox.root().join("global.gitconfig");
-    std::fs::write(&path, text).expect("the scratch config");
-    BTreeMap::from([
-        ("GIT_CONFIG_GLOBAL".into(), path.into_os_string()),
+type Env = BTreeMap<OsString, OsString>;
+
+fn config_env(path: &Path) -> Env {
+    Env::from([
+        ("GIT_CONFIG_GLOBAL".into(), path.into()),
         ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
     ])
+}
+
+fn write_git_config(path: &Path, settings: &[(&str, &str)]) {
+    std::fs::write(path, "").expect("the scratch config");
+    for &(name, value) in settings {
+        git(
+            ["config", "--file", path_text(path), "--add", name, value],
+            None,
+        );
+    }
+}
+
+fn scratch_git_config(sandbox: &Sandbox, settings: &[(&str, &str)]) -> Env {
+    let path = sandbox.root().join("global.gitconfig");
+    write_git_config(&path, settings);
+    config_env(&path)
+}
+
+#[test]
+fn scratch_git_settings_keep_literal_paths_and_repeated_values() {
+    let sandbox = crate::sandbox();
+    let name = r#"it's a "quoted" path #1; with \slashes"#;
+    let path = sandbox.root().join(name);
+    let settings = [
+        ("core.hooksPath", path_text(&path)),
+        ("test.many", name),
+        ("test.many", "two"),
+    ];
+    let env = scratch_git_config(&sandbox, &settings);
+    let read = |key| git_with_env(&["config", "--global", "--get-all", key], None, &env);
+    assert_eq!(read("core.hooksPath"), path_text(&path));
+    assert_eq!(read("test.many"), format!("{name}\ntwo"));
 }
 
 fn run_git<S: AsRef<OsStr>>(
     mut command: Command,
     args: &[S],
     cwd: Option<&Path>,
-    env: &BTreeMap<OsString, OsString>,
+    env: &Env,
 ) -> String {
     command.args(GIT_IDENTITY).args(args).envs(env);
     if let Some(dir) = cwd {
@@ -112,15 +144,11 @@ fn run_git<S: AsRef<OsStr>>(
     run.stdout.trim().to_owned()
 }
 
-fn git_with_env(args: &[&str], cwd: Option<&Path>, env: &BTreeMap<OsString, OsString>) -> String {
+fn git_with_env(args: &[&str], cwd: Option<&Path>, env: &Env) -> String {
     run_git(git_command(), args, cwd, env)
 }
 
-fn git_with_exact_env<S: AsRef<OsStr>>(
-    args: &[S],
-    cwd: Option<&Path>,
-    env: &BTreeMap<OsString, OsString>,
-) -> String {
+fn git_with_exact_env<S: AsRef<OsStr>>(args: &[S], cwd: Option<&Path>, env: &Env) -> String {
     let mut command = Command::new("git");
     command.env_clear();
     run_git(command, args, cwd, env)

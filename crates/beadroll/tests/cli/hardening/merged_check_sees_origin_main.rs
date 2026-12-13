@@ -5,7 +5,7 @@ use beadroll_test_support::{Json, Machine, Sandbox};
 
 fn set_up(sandbox: &Sandbox) -> Machine {
     let mut a = Machine::new(sandbox, "a");
-    a.extra.extend(scratch_git_config(sandbox, ""));
+    a.extra.extend(scratch_git_config(sandbox, &[]));
     a.initialized("mg")
 }
 

@@ -39,7 +39,7 @@ pub use sandbox::{
     GIT_IDENTITY, Sandbox, UNDER_TEST, built_bead, git, git_command, loose_object, plumbing_in,
     raw_tree_entry_literal, replace_loose_object, unpack_objects,
 };
-pub use shell::{git_on_path, shell_quoted, ulimit_block};
+pub use shell::{git_on_path, shell_quoted, timed_script, ulimit_block};
 pub use spawned::{
     Drained, InputMode, ProcessGroup, Spawned, drain, output_with_input, run_within,
 };

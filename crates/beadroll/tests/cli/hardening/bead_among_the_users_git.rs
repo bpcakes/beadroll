@@ -1,19 +1,15 @@
-use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::path::Path;
 use std::process::Stdio;
 
 use beadroll_test_support::{Machine, Sandbox};
 
-use super::{git_with_exact_env as sh, scratch_git_config};
+use super::{Env, git_with_exact_env as sh, scratch_git_config};
 
 mod caller_git_environment;
 mod checkout_hooks_do_not_run_on_beads_push;
 mod every_checkout_shape_is_one_workspace;
 mod harmless_global_git_settings;
 mod transport_and_url_settings;
-
-type Env = BTreeMap<OsString, OsString>;
 
 fn git_env(genv: &Env) -> Env {
     let mut env: Env = std::env::vars_os()

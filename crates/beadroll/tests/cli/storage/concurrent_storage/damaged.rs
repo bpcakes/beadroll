@@ -127,8 +127,15 @@ fn repair_foreign_fragment_before_publish_retains_authoritative_events() {
 fn rewritten_foreign_file_preserves_local_backup_and_published_bytes() {
     let s = pair(Machine::new);
     let file = ForeignFile::segment(&s);
+    let published = || s.sandbox.published_bytes(&s.b, &file.path);
+    assert_eq!(published(), file.original);
     let damaged = damage_title(&file.path, "damaged local foreign title");
     file.assert_fork_repaired(&s.b, damaged.as_bytes());
+    assert_eq!(
+        published(),
+        file.original,
+        "sync replaced the good remote copy"
+    );
     let synced = s.a.bead(["sync"]).expect("bead sync prints a record");
     assert_eq!(json_member(&synced, "integrity"), &json!(0));
     assert_eq!(s.a.export(), s.b.export());
@@ -195,7 +202,8 @@ fn copied_identity_divergence_across_rotation_refuses_remote_change() {
     a.bead(["sync"]);
     let tip = sandbox.remote_journal();
     let attempted = twin.run(["sync", "--json"]);
-    attempted.assert_error_code("JOURNAL_FORK");
+    attempted.assert_exit(1).assert_error_code("JOURNAL_FORK");
+    assert_eq!(twin.show(&key)["title"], json!("twin branch"));
     assert_eq!(sandbox.remote_journal(), tip);
     assert_eq!(
         json_member(&a.show(&key), "title"),

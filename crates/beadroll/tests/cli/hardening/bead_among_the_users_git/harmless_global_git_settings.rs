@@ -2,31 +2,40 @@ use beadroll_test_support::code;
 
 use super::scratch_git_config;
 
-const SIGNING_AND_PUSH: [&str; 5] = [
-    "[commit]\n\tgpgSign = true\n[gpg]\n\tformat = ssh\n[user]\n\tsigningKey = /nonexistent\n",
-    "[push]\n\tgpgSign = if-asked\n",
-    "[push]\n\tdefault = nothing\n",
-    "[transfer]\n\tfsckObjects = true\n[receive]\n\tfsckObjects = true\n",
-    "[fetch]\n\tprune = true\n\tpruneTags = true\n",
+type Settings = &'static [(&'static str, &'static str)];
+
+const SIGNING_AND_PUSH: [Settings; 5] = [
+    &[
+        ("commit.gpgSign", "true"),
+        ("gpg.format", "ssh"),
+        ("user.signingKey", "/nonexistent"),
+    ],
+    &[("push.gpgSign", "if-asked")],
+    &[("push.default", "nothing")],
+    &[
+        ("transfer.fsckObjects", "true"),
+        ("receive.fsckObjects", "true"),
+    ],
+    &[("fetch.prune", "true"), ("fetch.pruneTags", "true")],
 ];
 
-const PROTOCOL_AND_REPOSITORY: [&str; 4] = [
-    "[protocol]\n\tversion = 0\n",
-    "[protocol]\n\tversion = 1\n",
-    "[safe]\n\tbareRepository = explicit\n",
-    "[core]\n\tfsmonitor = true\n",
+const PROTOCOL_AND_REPOSITORY: [Settings; 4] = [
+    &[("protocol.version", "0")],
+    &[("protocol.version", "1")],
+    &[("safe.bareRepository", "explicit")],
+    &[("core.fsmonitor", "true")],
 ];
 
-const FORMAT_AND_HOUSEKEEPING: [&str; 4] = [
-    "[init]\n\tdefaultRefFormat = reftable\n",
-    "[gc]\n\tauto = 1\n\tautoDetach = false\n",
-    "[core]\n\tautocrlf = true\n\tsafecrlf = true\n",
-    "[color]\n\tui = always\n",
+const FORMAT_AND_HOUSEKEEPING: [Settings; 4] = [
+    &[("init.defaultRefFormat", "reftable")],
+    &[("gc.auto", "1"), ("gc.autoDetach", "false")],
+    &[("core.autocrlf", "true"), ("core.safecrlf", "true")],
+    &[("color.ui", "always")],
 ];
 
-fn round(text: &str) {
+fn round(settings: Settings) {
     let sandbox = crate::sandbox();
-    let genv = scratch_git_config(&sandbox, text);
+    let genv = scratch_git_config(&sandbox, settings);
     let [mut a, mut b] = sandbox.machines(["a", "b"]);
     for machine in [&mut a, &mut b] {
         machine.extra.extend(genv.clone());
@@ -35,33 +44,37 @@ fn round(text: &str) {
     b.bead(["sync"]);
     b.bead(["claim", &issue]);
     let competing = a.run(["claim", &issue, "--json"]);
-    assert_eq!(code(&competing), "ALREADY_CLAIMED", "{text}");
+    assert_eq!(code(&competing), "ALREADY_CLAIMED", "{settings:?}");
     b.bead(["close", &issue, "-r", "done"]);
     a.bead(["sync"]);
     b.bead(["sync"]);
-    assert_eq!(a.export(), b.export(), "{text}");
-    assert_eq!(a.bead(["show", &issue]), b.bead(["show", &issue]), "{text}");
+    assert_eq!(a.export(), b.export(), "{settings:?}");
+    assert_eq!(
+        a.bead(["show", &issue]),
+        b.bead(["show", &issue]),
+        "{settings:?}"
+    );
     let shown = a.bead(["show", &issue]).expect("show prints a list");
-    assert_eq!(shown[0]["status"].as_str(), Some("closed"), "{text}");
+    assert_eq!(shown[0]["status"].as_str(), Some("closed"), "{settings:?}");
 }
 
 #[test]
 fn signing_push_and_fetch_settings_are_harmless() {
-    for text in SIGNING_AND_PUSH {
-        round(text);
+    for settings in SIGNING_AND_PUSH {
+        round(settings);
     }
 }
 
 #[test]
 fn protocol_and_repository_settings_are_harmless() {
-    for text in PROTOCOL_AND_REPOSITORY {
-        round(text);
+    for settings in PROTOCOL_AND_REPOSITORY {
+        round(settings);
     }
 }
 
 #[test]
 fn format_and_housekeeping_settings_are_harmless() {
-    for text in FORMAT_AND_HOUSEKEEPING {
-        round(text);
+    for settings in FORMAT_AND_HOUSEKEEPING {
+        round(settings);
     }
 }

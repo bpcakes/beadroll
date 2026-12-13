@@ -61,8 +61,6 @@ struct Tokens {
 
 impl Tokens {
     fn new(sandbox: &Sandbox) -> Tokens {
-        let empty = sandbox.root().join("empty.gitconfig");
-        std::fs::write(&empty, "").unwrap();
         let remote = sandbox.bare("tokens-remote.git");
         let client = sandbox.bare("tokens-client.git");
         let mut base: Env = std::env::vars_os()
@@ -73,9 +71,8 @@ impl Tokens {
                     .any(|prefix| key.starts_with(prefix.as_bytes()))
             })
             .collect();
-        base.insert("GIT_CONFIG_GLOBAL".into(), empty.into());
+        base.extend(crate::hardening::scratch_git_config(sandbox, &[]));
         for (key, value) in [
-            ("GIT_CONFIG_NOSYSTEM", "1"),
             ("GIT_AUTHOR_NAME", "t"),
             ("GIT_AUTHOR_EMAIL", "t@example.invalid"),
             ("GIT_COMMITTER_NAME", "t"),

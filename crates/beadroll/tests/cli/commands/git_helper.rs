@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use beadroll_test_support::{executable, git, within};
+use beadroll_test_support::{git, shell_quoted, timed_script, within};
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
 use super::fixtures::machine;
@@ -26,14 +26,14 @@ fn timeout_reaps_the_git_helper() {
     let log = sandbox.root().join("helper-pids");
     std::fs::write(&log, "").unwrap();
     for name in ["git-upload-pack", "git-receive-pack"] {
-        let script = fake.join(name);
-        let text = format!(
-            "#!/bin/sh\necho $$ >> {}\nsleep 30\nexec {} \"$@\"\n",
-            log.display(),
-            exec_path.join(name).display()
+        let body = format!(
+            "echo $$ >> {}\nsleep 30\nexec {} \"$@\"\n",
+            shell_quoted(&log),
+            shell_quoted(exec_path.join(name))
         );
-        executable(&script, text);
+        timed_script(&fake.join(name), &body);
     }
+    assert!(std::fs::read(&log).unwrap().is_empty());
     let machine = machine(&sandbox, "helper-timeout");
     machine.bead(["create", "one"]);
     let proc = machine
@@ -48,7 +48,7 @@ fn timeout_reaps_the_git_helper() {
         .split_whitespace()
         .map(|line| line.parse().unwrap())
         .collect();
-    assert!(!pids.is_empty(), "no git helper started");
+    assert!(!pids.is_empty(), "no git helper started: {proc:?}");
     within(Duration::from_secs(10), || {
         !pids.iter().any(|pid| alive(*pid))
     });

@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use beadroll_store::glob_ending;
-use beadroll_test_support::{Machine, Sandbox, executable, git_command};
+use beadroll_test_support::{Machine, Sandbox, executable, git_command, path_text, shell_quoted};
 
-use super::{git_with_exact_env, scratch_git_config};
+use super::{config_env, git_with_exact_env, write_git_config};
 
 struct Hooks {
     sandbox: Sandbox,
@@ -18,7 +18,8 @@ impl Hooks {
         let log = sandbox.root().join("hook.log");
         let config = sandbox.root().join("global.gitconfig");
         let mut a = Machine::new(&sandbox, "a");
-        a.extra.extend(scratch_git_config(&sandbox, ""));
+        write_git_config(&config, &[]);
+        a.extra.extend(config_env(&config));
         Hooks {
             sandbox,
             log,
@@ -29,8 +30,8 @@ impl Hooks {
 
     fn hook(&self, path: &Path, body: &str) -> PathBuf {
         std::fs::create_dir_all(path.parent().expect("the hook's folder")).unwrap();
-        let log = self.log.to_str().expect("a UTF-8 path");
-        let script = format!("#!/bin/sh\necho \"$0 ran in $PWD\" >> '{log}'\n{body}\n");
+        let log = shell_quoted(&self.log);
+        let script = format!("#!/bin/sh\necho \"$0 ran in $PWD\" >> {log}\n{body}\n");
         executable(path, script);
         path.to_path_buf()
     }
@@ -43,8 +44,8 @@ impl Hooks {
         }
     }
 
-    fn configure(&self, text: &str) {
-        std::fs::write(&self.config, text).unwrap();
+    fn configure(&self, settings: &[(&str, &str)]) {
+        write_git_config(&self.config, settings);
     }
 
     fn assert_claim_and_sync_work(&self, issue: &str) {
@@ -84,11 +85,10 @@ fn template_hook_is_not_copied_into_sync_git() {
     let template = h.sandbox.root().join("template");
     let blocked = "echo 'scanner: push blocked' >&2\nexit 1";
     h.hook(&template.join("hooks").join("pre-push"), blocked);
-    let template = template.to_str().expect("a UTF-8 path");
-    h.configure(&format!("[init]\n\ttemplateDir = {template}\n"));
+    h.configure(&[("init.templateDir", path_text(&template))]);
     let issue = h.tracker();
     h.a.run(["sync", "--json"]).assert_ok();
-    h.configure("");
+    h.configure(&[]);
     let copied = h.a.store().join("sync.git").join("hooks").join("pre-push");
     assert!(
         !copied.exists(),
@@ -106,8 +106,7 @@ fn global_hook_written_for_code_pushes_does_not_block_claims() {
     h.hook(&hooks.join("pre-push"), body);
     let issue = h.tracker();
     h.a.bead(["sync"]);
-    let hooks = hooks.to_str().expect("a UTF-8 path");
-    h.configure(&format!("[core]\n\thooksPath = {hooks}\n"));
+    h.configure(&[("core.hooksPath", path_text(&hooks))]);
     let env = h.a.env(None, "codex");
     let commit = ["commit", "-q", "--allow-empty", "-m", "work"];
     git_with_exact_env(&commit, Some(h.a.checkout()), &env);
@@ -136,10 +135,13 @@ fn config_based_global_hook_does_not_block_claims() {
     let h = Hooks::set_up();
     let refusing = "echo 'policy: refused' >&2\nexit 1";
     let script = h.hook(&h.sandbox.root().join("policy-hook"), refusing);
-    let script = script.to_str().expect("a UTF-8 path");
-    let text = format!("[hook \"policy\"]\n\tevent = pre-push\n\tcommand = {script}\n");
+    let command = shell_quoted(&script);
+    let settings = [
+        ("hook.policy.event", "pre-push"),
+        ("hook.policy.command", &command),
+    ];
     let probe_config = h.sandbox.root().join("probe.gitconfig");
-    std::fs::write(&probe_config, &text).unwrap();
+    write_git_config(&probe_config, &settings);
     let listed = git_command()
         .arg("--git-dir")
         .arg(h.sandbox.origin())
@@ -154,6 +156,6 @@ fn config_based_global_hook_does_not_block_claims() {
     }
     let issue = h.tracker();
     h.a.bead(["sync"]);
-    h.configure(&text);
+    h.configure(&settings);
     h.assert_claim_and_sync_work(&issue);
 }

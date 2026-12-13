@@ -2,7 +2,7 @@ mod normal;
 
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{Machine, Sandbox};
+use beadroll_test_support::{Machine, Run, Sandbox};
 
 use normal::Normaliser;
 
@@ -35,7 +35,10 @@ impl Transcript {
         for (key, value) in vars {
             command = command.env(*key, *value);
         }
-        let run = command.run();
+        self.record_result(args, &command.run());
+    }
+
+    fn record_result(&mut self, args: &[&str], run: &Run) {
         let mut entry = format!("$ bead {}\n", args.join(" "));
         entry.push_str(&run.stdout);
         if !run.stderr.is_empty() {
@@ -45,6 +48,23 @@ impl Transcript {
         entry.push_str(&format!("exit {}\n\n", run.returncode()));
         let entry = self.normal.apply(&entry);
         self.text.push_str(&entry);
+    }
+
+    fn help_page(&mut self, machine: &Machine, width: &str, args: &[&str], aliases: &[&[&str]]) {
+        let help = |argv: &[&str]| machine.cmd(argv).env("COLUMNS", width).run();
+        let page = help(args);
+        page.assert_ok();
+        if let Some(name) = args.first() {
+            let usage = format!("Usage: bead {name}");
+            assert!(page.stdout.contains(&usage), "{args:?}: {}", page.stdout);
+        }
+        for alias in aliases {
+            let other = help(alias);
+            other.assert_ok();
+            assert_eq!(other.stdout, page.stdout, "{alias:?} and {args:?}");
+            assert_eq!(other.stderr, page.stderr, "{alias:?} and {args:?}");
+        }
+        self.record_result(args, &page);
     }
 
     pub(crate) fn note(&mut self, line: &str) {
@@ -112,23 +132,16 @@ fn help_pages() {
     let (sandbox, a) = crate::fresh_machine("gold-help");
     let mut t = Transcript::new("help", &sandbox);
     let wide = [("COLUMNS", "80")];
-    t.record_with(&a, &[], &wide);
-    t.record_with(&a, &[], &[("COLUMNS", "40")]);
+    t.help_page(&a, "80", &[], &[&["help"], &["-h", "x"]]);
+    t.help_page(&a, "40", &[], &[&["-h", "x"]]);
     t.record_with(&a, &[], &[("COLUMNS", "")]);
     t.record_with(&a, &["prime"], &wide);
     t.record_with(&a, &["prime"], &[("COLUMNS", "")]);
-    t.record_with(&a, &["help"], &wide);
-    t.record_with(&a, &["-h", "x"], &wide);
     for name in crate::commands::fixtures::HELP_COMMANDS {
-        t.record_with(&a, &[name, "--help"], &wide);
-        t.record_with(&a, &["help", name], &wide);
+        t.help_page(&a, "80", &[name, "--help"], &[&["help", name]]);
     }
-    for args in [
-        &["create", "--help"][..],
-        &["ready", "--help"],
-        &["-h", "x"],
-    ] {
-        t.record_with(&a, args, &[("COLUMNS", "40")]);
+    for name in ["create", "ready"] {
+        t.help_page(&a, "40", &[name, "--help"], &[]);
     }
     t.record_with(&a, &["help", "nonsense"], &wide);
     t.record_with(&a, &["--json", "help", "nonsense"], &wide);

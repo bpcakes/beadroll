@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
@@ -8,7 +7,7 @@ use beadroll_test_support::{git, json_member, run_within, shell_quoted};
 
 use crate::fixtures::info_in as info;
 
-type Env = BTreeMap<OsString, OsString>;
+use super::Env;
 
 fn git_env(root: &Path, more: &[(&str, &str)]) -> Env {
     let home = root.join("git-home");
@@ -36,9 +35,8 @@ fn git_env(root: &Path, more: &[(&str, &str)]) -> Env {
         .collect();
     env.insert("HOME".into(), home.clone().into());
     env.insert("XDG_CONFIG_HOME".into(), home.into());
-    env.insert("GIT_CONFIG_GLOBAL".into(), config.into());
+    env.extend(super::config_env(&config));
     for (key, value) in [
-        ("GIT_CONFIG_NOSYSTEM", "1"),
         ("GIT_TERMINAL_PROMPT", "0"),
         ("NO_PROXY", "*"),
         ("no_proxy", "*"),

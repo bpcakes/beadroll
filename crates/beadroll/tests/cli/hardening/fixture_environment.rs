@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use beadroll_test_support::{Machine, Sandbox, executable, git_command, path_text};
+use beadroll_test_support::{Machine, Sandbox, executable, git_command, path_text, shell_quoted};
+
+use super::write_git_config;
 
 #[test]
 fn fixture_git_writes_ignore_inherited_repository_and_object_routing() {
@@ -40,19 +42,21 @@ impl Planted {
         let hooks = home.join("hooks");
         std::fs::create_dir_all(&hooks).unwrap();
         let ran = home.join("ran");
-        let noting = |name: &str| format!("#!/bin/sh\necho {name} >> '{}'\n", path_text(&ran));
+        let noting = |name: &str| format!("#!/bin/sh\necho {name} >> {}\n", shell_quoted(&ran));
         for hook in HOOKS {
             executable(hooks.join(hook), noting(hook));
         }
         let gpg = home.join("gpg");
         executable(&gpg, noting("gpg") + "exit 1\n");
         let config = home.join(".gitconfig");
-        let text = format!(
-            "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = {}\n[core]\n\thooksPath = {}\n",
-            path_text(&gpg),
-            path_text(&hooks),
+        write_git_config(
+            &config,
+            &[
+                ("commit.gpgsign", "true"),
+                ("gpg.program", path_text(&gpg)),
+                ("core.hooksPath", path_text(&hooks)),
+            ],
         );
-        std::fs::write(&config, text).unwrap();
         Planted { home, config, ran }
     }
 

@@ -5,24 +5,32 @@ use std::process::{Command, Stdio};
 
 use crate::{Sandbox, executable};
 
+/// Installs a shell script ready to run within a deadline.
+#[track_caller]
+pub fn timed_script(path: &Path, body: &str) {
+    let script =
+        format!("#!/bin/sh\nif [ \"$1\" = --check ]; then exec /bin/sh -n \"$0\"; fi\n{body}");
+    executable(path, script);
+    // On macOS starting a new executable for the first time can take the
+    // entire deadline. Check its syntax through the script itself.
+    let check = Command::new(path)
+        .arg("--check")
+        .output()
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert!(
+        check.status.success(),
+        "invalid script {}: {}",
+        path.display(),
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
+
 impl Sandbox {
     /// Returns the installed hook, ready for a push with a deadline.
+    #[track_caller]
     pub fn timed_hook(&self, name: &str, body: &str) -> PathBuf {
         let hook = self.origin().join("hooks").join(name);
-        let script =
-            format!("#!/bin/sh\nif [ \"$1\" = --check ]; then exec /bin/sh -n \"$0\"; fi\n{body}");
-        executable(&hook, script);
-        // On macOS starting a new executable for the first time can take the
-        // entire push deadline. Check its syntax through the hook itself.
-        let check = Command::new(&hook)
-            .arg("--check")
-            .output()
-            .unwrap_or_else(|e| panic!("{}: {e}", hook.display()));
-        assert!(
-            check.status.success(),
-            "invalid {name} hook: {}",
-            String::from_utf8_lossy(&check.stderr)
-        );
+        timed_script(&hook, body);
         hook
     }
 
@@ -112,7 +120,7 @@ mod tests {
     use super::{Sandbox, shell_quoted};
 
     #[test]
-    #[should_panic(expected = "invalid pre-receive hook")]
+    #[should_panic(expected = "invalid script")]
     fn a_malformed_hook_fails_during_setup_before_the_push() {
         let sandbox = Sandbox::selecting(std::env::current_exe().unwrap(), None);
         sandbox.timed_hook("pre-receive", "if true; then\n");

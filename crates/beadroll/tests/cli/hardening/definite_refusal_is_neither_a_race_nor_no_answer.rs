@@ -1,8 +1,8 @@
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Instant;
 
-use beadroll_test_support::{Json, Machine, Run, Sandbox, executable, parse_json, printed_id};
+use beadroll_test_support::{Json, Machine, Run, executable, parse_json, printed_id, shell_quoted};
 
 const READ_ONLY_SSH: &str = concat!(
     "#!/bin/sh\n",
@@ -34,33 +34,18 @@ fn text<'e>(error: &'e Json, name: &str) -> &'e str {
     value.unwrap_or_else(|| panic!("no {name} in {error:?}"))
 }
 
-fn set_up(sandbox: &Sandbox) -> PathBuf {
-    let config = sandbox.root().join("empty.gitconfig");
-    std::fs::write(&config, "").unwrap();
-    config
-}
-
-fn global(machine: &mut Machine, config: &Path) {
-    let config = config.as_os_str().to_owned();
-    machine.extra.insert("GIT_CONFIG_GLOBAL".into(), config);
-    machine
-        .extra
-        .insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-}
-
 #[test]
 fn policy_refusal_is_reported_at_once_with_the_remotes_reason() {
     let sandbox = crate::sandbox();
-    let config = set_up(&sandbox);
     let mut a = Machine::new(&sandbox, "policy");
-    global(&mut a, &config);
+    a.extra.extend(super::scratch_git_config(&sandbox, &[]));
     a.bead(["init", "--prefix", "po"]);
     let key = printed_id(a.bead(["create", "x", "--offline"]));
     let hook = sandbox.origin().join("hooks").join("pre-receive");
     let refusals = sandbox.root().join("refusals");
     let script = format!(
-        "#!/bin/sh\necho refused >> '{}'\necho 'refs/beads/* may not be pushed here' >&2\nexit 1\n",
-        refusals.display()
+        "#!/bin/sh\necho refused >> {}\necho 'refs/beads/* may not be pushed here' >&2\nexit 1\n",
+        shell_quoted(&refusals)
     );
     executable(&hook, script);
     let argvs: [&[&str]; 2] = [&["sync"], &["claim", &key]];
@@ -105,21 +90,21 @@ fn policy_refusal_is_reported_at_once_with_the_remotes_reason() {
 #[test]
 fn transport_refusal_reports_gits_reason_not_no_answer() {
     let sandbox = crate::sandbox();
-    let config = set_up(&sandbox);
     let mut writer = Machine::new(&sandbox, "writer");
-    global(&mut writer, &config);
+    let config = super::scratch_git_config(&sandbox, &[]);
+    writer.extra.extend(config.clone());
     writer.bead(["init", "--prefix", "ex"]);
     let key = writer.create("one");
     writer.bead(["sync"]);
     let ssh = sandbox.root().join("read-only-ssh.sh");
     executable(&ssh, READ_ONLY_SSH);
     let mut reader = Machine::new(&sandbox, "reader");
-    global(&mut reader, &config);
+    reader.extra.extend(config);
     let mut remote = OsString::from("ssh://fakehost");
     remote.push(sandbox.origin());
     reader
         .extra
-        .insert("GIT_SSH_COMMAND".into(), ssh.into_os_string());
+        .insert("GIT_SSH_COMMAND".into(), shell_quoted(&ssh).into());
     reader.extra.insert("BEAD_REMOTE".into(), remote);
     let pushes = sandbox.root().join("pushes");
     reader

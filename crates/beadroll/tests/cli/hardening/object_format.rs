@@ -1,11 +1,7 @@
-use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::path::Path;
 
-use crate::hardening::{git_with_env as git, scratch_git_config};
+use crate::hardening::{Env, git_with_env as git, scratch_git_config};
 use beadroll_test_support::{Machine, Sandbox, path_text, printed_id};
-
-type Env = BTreeMap<OsString, OsString>;
 
 fn machines(sandbox: &Sandbox, genv: &Env) -> (Machine, Machine) {
     let [mut a, mut b] = sandbox.machines(["a", "b"]);
@@ -56,7 +52,7 @@ fn poison(machine: &Machine, plain: &Env) {
 #[test]
 fn sha256_project_syncs() {
     let sandbox = crate::sandbox();
-    let plain = scratch_git_config(&sandbox, "");
+    let plain = scratch_git_config(&sandbox, &[]);
     let origin = sandbox.root().join("origin256.git");
     let init = [
         "init",
@@ -101,7 +97,7 @@ fn sha256_project_syncs() {
 #[test]
 fn sha256_default_with_a_sha1_project_syncs() {
     let sandbox = crate::sandbox();
-    let sha256 = "[init]\n\tdefaultObjectFormat = sha256\n";
+    let sha256 = &[("init.defaultObjectFormat", "sha256")];
     let (a, b) = machines(&sandbox, &scratch_git_config(&sandbox, sha256));
     git(&["fetch", "-q", "origin"], Some(a.checkout()), &a.extra);
     a.bead(["init", "--prefix", "of"]);
@@ -113,7 +109,7 @@ fn sha256_default_with_a_sha1_project_syncs() {
 #[test]
 fn sync_git_made_in_the_wrong_format_is_made_again() {
     let sandbox = crate::sandbox();
-    let plain = scratch_git_config(&sandbox, "");
+    let plain = scratch_git_config(&sandbox, &[]);
     let (a, b) = machines(&sandbox, &plain);
     a.bead(["init", "--prefix", "of"]);
     let issue = a.create("one");

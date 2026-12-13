@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use beadroll_test_support::{Machine, executable};
+use beadroll_test_support::{Machine, executable, shell_quoted};
 use rustix::process::{Pid, Signal, kill_process};
 
 const SSH_SCRIPT: &str = r#"#!/bin/sh
@@ -40,14 +40,11 @@ fn finished_push_is_not_reported_unanswered_when_a_helper_keeps_stderr() {
     let _helpers = Helpers(pids.clone());
     let ssh = sandbox.root().join("ssh.sh");
     executable(&ssh, SSH_SCRIPT);
-    let config = sandbox.root().join("empty.gitconfig");
-    std::fs::write(&config, "").unwrap();
     let mut a = Machine::new(&sandbox, "publisher");
     let remote = format!("ssh://fakehost{}", sandbox.origin().display());
-    let extra: [(&str, OsString); 7] = [
-        ("GIT_CONFIG_GLOBAL", config.into_os_string()),
-        ("GIT_CONFIG_NOSYSTEM", "1".into()),
-        ("GIT_SSH_COMMAND", ssh.into_os_string()),
+    a.extra.extend(super::scratch_git_config(&sandbox, &[]));
+    let extra: [(&str, OsString); 5] = [
+        ("GIT_SSH_COMMAND", shell_quoted(&ssh).into()),
         ("HELPER_PIDS", pids.into_os_string()),
         ("HELPER_BG_SECONDS", "0".into()),
         ("BEAD_NET_TIMEOUT", HELD_PAST.into()),

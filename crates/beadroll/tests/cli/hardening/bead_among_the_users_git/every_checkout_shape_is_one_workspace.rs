@@ -4,7 +4,7 @@ use super::{checkout, git_env, scratch_git_config, sh};
 fn checkout_shapes_of_one_repository_share_the_workspace() {
     let sandbox = crate::sandbox();
     let root = sandbox.root();
-    let genv = scratch_git_config(&sandbox, "");
+    let genv = scratch_git_config(&sandbox, &[]);
     let env = git_env(&genv);
     let (a, issue, workspace) = checkout(&sandbox, genv);
     let path = |name: &str| root.join(name).display().to_string();

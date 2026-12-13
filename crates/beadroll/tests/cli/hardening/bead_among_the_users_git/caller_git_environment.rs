@@ -5,7 +5,7 @@ use super::{checkout, scratch_git_config};
 #[test]
 fn hook_and_alias_git_environment_keeps_workspace_and_claims() {
     let sandbox = crate::sandbox();
-    let (a, issue, workspace) = checkout(&sandbox, scratch_git_config(&sandbox, ""));
+    let (a, issue, workspace) = checkout(&sandbox, scratch_git_config(&sandbox, &[]));
     let git_dir = a.checkout().join(".git").display().to_string();
     let work_tree = a.checkout().display().to_string();
     let cases: [&[(&str, &str)]; 6] = [

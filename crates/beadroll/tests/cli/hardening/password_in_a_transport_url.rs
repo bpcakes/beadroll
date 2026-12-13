@@ -1,6 +1,5 @@
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use beadroll_test_support::{Json, Machine, Sandbox};
@@ -65,15 +64,14 @@ fn helper() -> String {
 
 struct Fixture {
     sandbox: Sandbox,
-    gitconfig: PathBuf,
+    gitconfig: super::Env,
     count: usize,
 }
 
 impl Fixture {
     fn new() -> Fixture {
         let sandbox = crate::sandbox();
-        let gitconfig = sandbox.root().join("empty-gitconfig");
-        std::fs::write(&gitconfig, "").unwrap();
+        let gitconfig = super::scratch_git_config(&sandbox, &[]);
         Fixture {
             sandbox,
             gitconfig,
@@ -84,12 +82,7 @@ impl Fixture {
     fn initialised(&mut self, url: &str, more: &[&str]) -> (Machine, String) {
         self.count += 1;
         let mut machine = Machine::new(&self.sandbox, &format!("m{}", self.count));
-        machine
-            .extra
-            .insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-        machine
-            .extra
-            .insert("GIT_CONFIG_GLOBAL".into(), self.gitconfig.clone().into());
+        machine.extra.extend(self.gitconfig.clone());
         machine.extra.insert("GIT_ASKPASS".into(), "".into());
         let args = ["init", "--prefix", "ex", "--remote", url];
         let made = machine.run(args.iter().chain(more));

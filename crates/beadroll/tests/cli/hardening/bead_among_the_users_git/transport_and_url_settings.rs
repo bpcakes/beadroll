@@ -2,7 +2,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use beadroll_test_support::{Machine, executable, git, shell_quoted};
+use beadroll_test_support::{Machine, executable, git, path_text, shell_quoted};
 
 use super::{Env, git_env, has_ref, scratch_git_config, sh};
 
@@ -44,10 +44,7 @@ fn git_ssh_command_in_the_environment_is_honoured() {
         executable(&file, script);
     }
     let refusing = bin.join("refusing-ssh");
-    let genv = scratch_git_config(
-        &sandbox,
-        &format!("[core]\n\tsshCommand = {}\n", refusing.display()),
-    );
+    let genv = scratch_git_config(&sandbox, &[("core.sshCommand", &shell_quoted(&refusing))]);
     let mut a = Machine::new(&sandbox, "a");
     let url = format!("ssh://fakehost{}", sandbox.origin().display());
     sh(
@@ -62,7 +59,7 @@ fn git_ssh_command_in_the_environment_is_honoured() {
     a.extra.insert("PATH".into(), path);
     a.extra.insert(
         "GIT_SSH_COMMAND".into(),
-        bin.join("user-ssh-wrapper").into_os_string(),
+        shell_quoted(bin.join("user-ssh-wrapper")).into(),
     );
     let user_fetch = Command::new("git")
         .args(["fetch", "-q", "origin"])
@@ -118,8 +115,9 @@ fn global_push_instead_of_is_honoured() {
     let hook = ro.join("hooks").join("pre-receive");
     executable(&hook, "#!/bin/sh\necho 'read-only mirror' >&2\nexit 1\n");
     let mut a = Machine::new(&sandbox, "a");
-    let config = format!("[url \"{origin}\"]\n\tpushInsteadOf = {}\n", ro.display());
-    a.extra.extend(scratch_git_config(&sandbox, &config));
+    let key = format!("url.{origin}.pushInsteadOf");
+    a.extra
+        .extend(scratch_git_config(&sandbox, &[(&key, path_text(&ro))]));
     a.set_origin(&ro);
     a.bead(["init", "--offline"]);
     a.bead(["create", "x", "--offline"]);
@@ -156,7 +154,7 @@ fn workspace(machine: &Machine, dir: &Path) -> String {
 #[test]
 fn relative_origin_resolves_like_git() {
     let sandbox = crate::sandbox();
-    let genv = scratch_git_config(&sandbox, "");
+    let genv = scratch_git_config(&sandbox, &[]);
     let env = git_env(&genv);
     let mut a = Machine::new(&sandbox, "a");
     a.extra.extend(genv);

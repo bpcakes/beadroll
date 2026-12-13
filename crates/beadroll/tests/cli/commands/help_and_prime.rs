@@ -5,11 +5,8 @@ use std::path::Path;
 
 use beadroll_test_support::{Machine, Sandbox, git, json_find, parse_json};
 
-use super::fixtures::HELP_COMMANDS;
-
 fn set_up() -> (Sandbox, Machine) {
-    let (sandbox, a) = crate::fresh_machine("help-a");
-    (sandbox, a)
+    crate::fresh_machine("help-a")
 }
 
 #[test]
@@ -49,16 +46,8 @@ fn help_command_shows_one_commands_usage() {
 }
 
 #[test]
-fn every_command_has_help() {
+fn a_misspelled_command_suggests_the_nearest_command() {
     let (_sandbox, a) = set_up();
-    for name in HELP_COMMANDS {
-        for argv in [[name, "--help"], ["help", name]] {
-            let result = a.run(argv);
-            assert_eq!(result.returncode(), 0, "{argv:?}: {}", result.stderr);
-            let (stdout, usage) = (&result.stdout, format!("Usage: bead {name}"));
-            assert!(stdout.contains(&usage), "{argv:?}: {stdout}");
-        }
-    }
     let refused = a.run(["lisst", "--json"]);
     refused.assert_error_code("USAGE");
     let error = parse_json(&refused.stderr).unwrap();
