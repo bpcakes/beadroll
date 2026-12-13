@@ -8,7 +8,7 @@ use beadroll_store::{
 };
 use beadroll_test_support::events::{Event, id};
 
-use super::workspace;
+use super::{io_failure, refuses_symlink, workspace};
 
 #[test]
 fn checked_attempt_write_rejects_post_check_symlink_swap_and_wrong_workspace() {
@@ -37,11 +37,7 @@ fn checked_attempt_write_rejects_post_check_symlink_swap_and_wrong_workspace() {
     std::fs::create_dir_all(&machine_dir).unwrap();
     symlink(&outside_claims, machine_dir.join("claims")).unwrap();
 
-    let err = checked
-        .write(&ws, std::slice::from_ref(&event))
-        .unwrap_err();
-    assert_eq!(err.code().as_str(), "IO", "{err}");
-    assert!(err.to_string().contains("not symbolic links"), "{err}");
+    refuses_symlink(checked.write(&ws, std::slice::from_ref(&event)));
     assert_eq!(std::fs::read_dir(&outside_claims).unwrap().count(), 0);
 
     let (pending, _) = payload.pending(&ws);
@@ -50,9 +46,7 @@ fn checked_attempt_write_rejects_post_check_symlink_swap_and_wrong_workspace() {
     std::fs::create_dir(&outside_pending).unwrap();
     symlink(&outside_pending, pending_dir(&ws)).unwrap();
 
-    let err = checked_pending.write(&ws, &[event]).unwrap_err();
-    assert_eq!(err.code().as_str(), "IO", "{err}");
-    assert!(err.to_string().contains("not symbolic links"), "{err}");
+    refuses_symlink(checked_pending.write(&ws, &[event]));
     assert_eq!(std::fs::read_dir(&outside_pending).unwrap().count(), 0);
 }
 
@@ -131,8 +125,7 @@ fn load_pending_stays_read_only_and_sweep_removes_receipt_before_junk_attempt() 
     let lock = ws.lock().unwrap();
     assert!(load_pending(&ws).unwrap().is_empty());
     assert!(junk.exists() && receipt.is_dir());
-    let error = sweep_pending(&lock).unwrap_err();
-    assert_eq!(error.code(), beadroll_core::code::Code::Io);
+    io_failure(sweep_pending(&lock));
     assert!(
         junk.exists(),
         "junk attempt must remain if removing its receipt failed"

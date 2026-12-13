@@ -1,6 +1,7 @@
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
+use beadroll_core::code::Code;
 use beadroll_core::id::ReplicaId;
 
 use beadroll_store::{
@@ -10,7 +11,7 @@ use beadroll_store::{
 use beadroll_test_support::events::{Event, id, writer_id};
 use beadroll_test_support::{Json, json};
 
-use super::workspace;
+use super::{io_failure, refuses_symlink, workspace};
 
 const REPLICA: &str = "0000aa01";
 
@@ -51,72 +52,71 @@ fn create_event(title: Option<&str>) -> Json {
         .json()
 }
 
+#[track_caller]
+fn append_to(ws: &Workspace, path: &Path, mut bytes: Vec<u8>, next: Json) {
+    let replica = writer_id(REPLICA);
+    assert_eq!(active_segment(ws, replica).unwrap(), path);
+    append_events(ws, replica, [&next]).unwrap();
+    bytes.extend(encode_events([next]).unwrap());
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}
+
+#[track_caller]
+fn refused_rotation(home: &Path, last: i128, expected: &[&str]) -> (PathBuf, Vec<u8>) {
+    let ws = rotating(home, "1");
+    let (replica, folder) = replica_folder(&ws);
+    let (path, bytes) = initial_segment(&folder, &format!("{last}.jsonl"));
+    let said = io_failure(append_events(&ws, replica, [create_event(None)]));
+    for part in expected {
+        assert!(said.contains(part), "{said}");
+    }
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    (path, bytes)
+}
+
 #[test]
 fn rotation_accepts_the_last_number_and_refuses_exhaustion_without_writing() {
-    for last in [i128::MAX - 1, i128::MAX] {
-        let root = tempfile::tempdir().unwrap();
-        let ws = rotating(root.path(), "1");
-        let (replica, folder) = replica_folder(&ws);
-        let (path, bytes) = initial_segment(&folder, &format!("{last}.jsonl"));
-        let next = create_event(None);
-        if last == i128::MAX {
-            let error = append_events(&ws, replica, [&next]).unwrap_err();
-            assert_eq!(error.code().as_str(), "IO");
-            assert!(
-                error
-                    .to_string()
-                    .contains("is not a numbered journal segment")
-            );
-            assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
-        } else {
-            let target = folder.join(format!("{}.jsonl", i128::MAX));
-            assert_eq!(active_segment(&ws, replica).unwrap(), target);
-            append_events(&ws, replica, [&next]).unwrap();
-            assert_eq!(
-                std::fs::read(target).unwrap(),
-                encode_events(&[next]).unwrap()
-            );
-            assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
-        }
-        assert_eq!(std::fs::read(path).unwrap(), bytes);
-    }
+    let root = tempfile::tempdir().unwrap();
+    let ws = rotating(root.path(), "1");
+    let (_, folder) = replica_folder(&ws);
+    let (path, bytes) = initial_segment(&folder, &format!("{}.jsonl", i128::MAX - 1));
+    let target = folder.join(format!("{}.jsonl", i128::MAX));
+    append_to(&ws, &target, Vec::new(), create_event(None));
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+
+    let full = tempfile::tempdir().unwrap();
+    refused_rotation(
+        full.path(),
+        i128::MAX,
+        &["is not a numbered journal segment"],
+    );
 }
 
 #[test]
 fn a_rotation_whose_name_would_sort_before_the_last_is_refused_without_writing() {
     let root = tempfile::tempdir().unwrap();
-    let ws = rotating(root.path(), "1");
-    let (replica, folder) = replica_folder(&ws);
-    let (path, bytes) = initial_segment(&folder, "999999.jsonl");
-    let next = create_event(None);
-    let error = append_events(&ws, replica, [&next]).unwrap_err();
-    assert_eq!(error.code().as_str(), "IO");
-    let said = error.to_string();
-    assert!(said.contains("1000000.jsonl would sort before"), "{said}");
-    assert!(said.contains("BEAD_ROTATE_BYTES"), "{said}");
-    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
-    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    let (path, bytes) = refused_rotation(
+        root.path(),
+        999_999,
+        &["1000000.jsonl would sort before", "BEAD_ROTATE_BYTES"],
+    );
     let roomy = rotating(root.path(), "1000000");
-    assert_eq!(active_segment(&roomy, replica).unwrap(), path);
-    append_events(&roomy, replica, [&next]).unwrap();
-    let mut both = bytes;
-    both.extend(encode_events(&[next]).unwrap());
-    assert_eq!(std::fs::read(&path).unwrap(), both);
+    append_to(&roomy, &path, bytes, create_event(None));
 }
 
 #[test]
 fn a_bare_jsonl_file_is_never_appended_to() {
     let root = tempfile::tempdir().unwrap();
     let ws = workspace(root.path(), "rotation", &[]);
-    let (replica, folder) = replica_folder(&ws);
+    let (_, folder) = replica_folder(&ws);
     std::fs::write(folder.join(".jsonl"), b"").unwrap();
-    let first = folder.join("000001.jsonl");
-    assert_eq!(active_segment(&ws, replica).unwrap(), first);
-    let init = initial_event();
-    append_events(&ws, replica, [&init]).unwrap();
-    assert_eq!(
-        std::fs::read(&first).unwrap(),
-        encode_events(&[init]).unwrap()
+    append_to(
+        &ws,
+        &folder.join("000001.jsonl"),
+        Vec::new(),
+        initial_event(),
     );
     assert_eq!(std::fs::read(folder.join(".jsonl")).unwrap(), b"");
 }
@@ -125,7 +125,7 @@ fn a_bare_jsonl_file_is_never_appended_to() {
 fn an_unnumbered_jsonl_file_after_segments_is_never_appended_to() {
     let root = tempfile::tempdir().unwrap();
     let ws = workspace(root.path(), "rotation", &[]);
-    let (replica, folder) = replica_folder(&ws);
+    let (_, folder) = replica_folder(&ws);
     let (first, initial) = initial_segment(&folder, "000001.jsonl");
     let notes = folder.join("notes.jsonl");
     std::fs::write(&notes, b"stray\n").unwrap();
@@ -134,12 +134,7 @@ fn an_unnumbered_jsonl_file_after_segments_is_never_appended_to() {
     std::fs::write(&legacy, b"legacy\n").unwrap();
 
     assert_eq!(segment_files(&ws).unwrap(), std::slice::from_ref(&first));
-    assert_eq!(active_segment(&ws, replica).unwrap(), first);
-    let created = create_event(Some("after"));
-    append_events(&ws, replica, [&created]).unwrap();
-    let mut expected = initial;
-    expected.extend(encode_events(&[created]).unwrap());
-    assert_eq!(std::fs::read(&first).unwrap(), expected);
+    append_to(&ws, &first, initial, create_event(Some("after")));
     assert_eq!(std::fs::read(&notes).unwrap(), b"stray\n");
     assert_eq!(std::fs::read(&legacy).unwrap(), b"legacy\n");
 }
@@ -150,31 +145,26 @@ fn append_rejects_non_canonical_or_case_conflicting_replica_destinations() {
     let ws = workspace(root.path(), "rotation", &[]);
     let init = initial_event();
     for bad in ["a", "0000AA01", "..", "arbitrary-name"] {
-        assert!(beadroll_core::id::ReplicaId::parse(bad).is_none());
+        assert!(ReplicaId::parse(bad).is_none());
         let invalid = Event::new(&id(1), "init").replica(bad).json();
         assert_eq!(
-            validated_attempt_path(&ws, &[invalid])
-                .unwrap_err()
-                .code()
-                .as_str(),
-            "IDENTITY"
+            validated_attempt_path(&ws, &[invalid]).unwrap_err().code(),
+            Code::Identity
         );
         assert!(!ws.events_dir.join(bad).exists());
     }
     let uppercase = ws.events_dir.join("0000AA01");
     std::fs::create_dir_all(&uppercase).unwrap();
-    let error = append_events(&ws, writer_id(REPLICA), [&init]).unwrap_err();
-    assert_eq!(error.code().as_str(), "IO");
-    assert!(error.to_string().contains("0000AA01"), "{error}");
+    let error = io_failure(append_events(&ws, writer_id(REPLICA), [&init]));
+    assert!(error.contains("0000AA01"), "{error}");
     assert!(!uppercase.join("000001.jsonl").exists());
 
     std::fs::remove_dir_all(&uppercase).unwrap();
     let folder = ws.events_dir.join(REPLICA);
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("000001.JSONL"), b"stray\n").unwrap();
-    let error = append_events(&ws, writer_id(REPLICA), [&init]).unwrap_err();
-    assert_eq!(error.code().as_str(), "IO");
-    assert!(error.to_string().contains("000001.JSONL"), "{error}");
+    let error = io_failure(append_events(&ws, writer_id(REPLICA), [&init]));
+    assert!(error.contains("000001.JSONL"), "{error}");
 }
 
 #[test]
@@ -191,13 +181,11 @@ fn misplaced_events_in_excluded_jsonl_files_fail_closed_with_safe_guidance() {
     for name in ["notes.jsonl", "000002.JSONL", "000001a.jsonl"] {
         let excluded = folder.join(name);
         std::fs::write(&excluded, &mixed).unwrap();
-        for error in [
-            segment_files(&ws).unwrap_err(),
-            active_segment(&ws, replica).unwrap_err(),
-            append_events(&ws, replica, [&created]).unwrap_err(),
+        for text in [
+            io_failure(segment_files(&ws)),
+            io_failure(active_segment(&ws, replica)),
+            io_failure(append_events(&ws, replica, [&created])),
         ] {
-            assert_eq!(error.code().as_str(), "IO");
-            let text = error.to_string();
             assert!(text.contains(name), "{text}");
             assert!(text.contains("1 journal event"), "{text}");
             assert!(text.contains("published tip"), "{text}");
@@ -219,9 +207,8 @@ fn unreadable_excluded_jsonl_file_surfaces_io_error() {
     let (_, folder) = replica_folder(&ws);
     let blocked = folder.join("notes.jsonl");
     symlink(&blocked, &blocked).unwrap();
-    let error = segment_files(&ws).unwrap_err();
-    assert_eq!(error.code().as_str(), "IO");
-    assert!(error.to_string().contains("notes.jsonl"), "{error}");
+    let error = io_failure(segment_files(&ws));
+    assert!(error.contains("notes.jsonl"), "{error}");
 }
 
 #[test]
@@ -229,17 +216,19 @@ fn write_attempt_file_rejects_noncanonical_paths_under_events_while_allowing_pen
     let root = tempfile::tempdir().unwrap();
     let ws = workspace(root.path(), "rotation", &[]);
     let claim = [Event::new(&id(1), "claim").replica(REPLICA).json()];
-    for (rel, expected_code) in [
-        ("a/claims/0190-ab.json", "IDENTITY"),
-        ("0000AA01/claims/0190-ab.json", "IDENTITY"),
-        ("0000aa01/other/0190-ab.json", "VALIDATION"),
-        ("0000aa01/claims/UPPER.json", "VALIDATION"),
-        ("0000aa01/claims/sub/0190-ab.json", "VALIDATION"),
-    ] {
-        let bad = ws.events_dir.join(rel);
+    let rejected = |bad: PathBuf, expected: Code| {
         let error = write_attempt_file(&ws, &bad, &claim).unwrap_err();
-        assert_eq!(error.code().as_str(), expected_code, "{rel}: {error}");
-        assert!(!bad.exists(), "{rel} must not be created");
+        assert_eq!(error.code(), expected, "{}: {error}", bad.display());
+        assert!(!bad.exists(), "{} must not be created", bad.display());
+    };
+    for (rel, expected_code) in [
+        ("a/claims/0190-ab.json", Code::Identity),
+        ("0000AA01/claims/0190-ab.json", Code::Identity),
+        ("0000aa01/other/0190-ab.json", Code::Validation),
+        ("0000aa01/claims/UPPER.json", Code::Validation),
+        ("0000aa01/claims/sub/0190-ab.json", Code::Validation),
+    ] {
+        rejected(ws.events_dir.join(rel), expected_code);
     }
     let escaped_dir = root.path().join("outside");
     for bad in [
@@ -252,14 +241,7 @@ fn write_attempt_file_rejects_noncanonical_paths_under_events_while_allowing_pen
         pending_dir(&ws).join("sub").join(format!("{}.json", id(1))),
         pending_dir(&ws).join("UPPER.json"),
     ] {
-        let error = write_attempt_file(&ws, &bad, &claim).unwrap_err();
-        assert_eq!(
-            error.code().as_str(),
-            "VALIDATION",
-            "{}: {error}",
-            bad.display()
-        );
-        assert!(!bad.exists(), "{} must not be created", bad.display());
+        rejected(bad, Code::Validation);
     }
     let pending = pending_dir(&ws).join(format!("{}.json", id(1)));
     write_attempt_file(&ws, &pending, &claim).unwrap();
@@ -279,21 +261,21 @@ fn validated_attempt_path_checks_raw_fields_before_joining() {
         .replica(&other_dir.to_string_lossy())
         .json()];
     let err = validated_attempt_path(&ws, &abs_replica).unwrap_err();
-    assert_eq!(err.code().as_str(), "IDENTITY", "{err}");
+    assert_eq!(err.code(), Code::Identity, "{err}");
 
     let forged_id = other_dir.join("claims").join(id(1));
     let abs_id = [Event::new(&forged_id.to_string_lossy(), "claim")
         .replica("0000bb02")
         .json()];
     let err = validated_attempt_path(&ws, &abs_id).unwrap_err();
-    assert_eq!(err.code().as_str(), "VALIDATION", "{err}");
+    assert_eq!(err.code(), Code::Validation, "{err}");
 
     let mixed = [
         Event::new(&id(1), "claim").replica(REPLICA).json(),
         Event::new(&id(2), "update").replica("0000bb02").json(),
     ];
     let err = validated_attempt_path(&ws, &mixed).unwrap_err();
-    assert_eq!(err.code().as_str(), "VALIDATION", "{err}");
+    assert_eq!(err.code(), Code::Validation, "{err}");
 
     let ok = [Event::new(&id(1), "claim").replica(REPLICA).json()];
     assert_eq!(
@@ -316,40 +298,29 @@ fn check_attempt_target_and_writes_reject_symlinked_journal_directories() {
     let confirmed = claims_dir.join(format!("{claim_id}.json"));
 
     symlink(outside.path(), &claims_dir).unwrap();
-    let err = check_attempt_target(&ws, &confirmed).unwrap_err();
-    assert_eq!(err.code().as_str(), "IO", "{err}");
-    assert!(err.to_string().contains("not symbolic links"), "{err}");
-    let err = write_attempt_file(&ws, &confirmed, &claim).unwrap_err();
-    assert_eq!(err.code().as_str(), "IO", "{err}");
+    refuses_symlink(check_attempt_target(&ws, &confirmed));
+    io_failure(write_attempt_file(&ws, &confirmed, &claim));
     assert!(!outside.path().join(format!("{claim_id}.json")).exists());
     std::fs::remove_file(&claims_dir).unwrap();
 
     symlink(outside.path().join("dangling"), &claims_dir).unwrap();
-    let err = check_attempt_target(&ws, &confirmed).unwrap_err();
-    assert_eq!(err.code().as_str(), "IO", "{err}");
-    assert!(err.to_string().contains("not symbolic links"), "{err}");
+    refuses_symlink(check_attempt_target(&ws, &confirmed));
     std::fs::remove_file(&claims_dir).unwrap();
 
     std::fs::create_dir(&claims_dir).unwrap();
     std::fs::create_dir(&confirmed).unwrap();
-    let err = check_attempt_target(&ws, &confirmed).unwrap_err();
-    assert_eq!(err.code().as_str(), "IO", "{err}");
+    io_failure(check_attempt_target(&ws, &confirmed));
     std::fs::remove_dir(&confirmed).unwrap();
     symlink(outside.path().join("leaf.json"), &confirmed).unwrap();
-    let err = check_attempt_target(&ws, &confirmed).unwrap_err();
-    assert_eq!(err.code().as_str(), "IO", "{err}");
+    io_failure(check_attempt_target(&ws, &confirmed));
     std::fs::remove_file(&confirmed).unwrap();
 
     std::fs::remove_dir(&claims_dir).unwrap();
     std::fs::remove_dir(&machine_dir).unwrap();
     symlink(outside.path(), &machine_dir).unwrap();
-    for error in [
-        check_attempt_target(&ws, &confirmed).unwrap_err(),
-        active_segment(&ws, replica).unwrap_err(),
-        append_events(&ws, replica, &claim).unwrap_err(),
-    ] {
-        assert_eq!(error.code().as_str(), "IO", "{error}");
-    }
+    io_failure(check_attempt_target(&ws, &confirmed));
+    io_failure(active_segment(&ws, replica));
+    io_failure(append_events(&ws, replica, &claim));
     assert!(!outside.path().join("000001.jsonl").exists());
     std::fs::remove_file(&machine_dir).unwrap();
 
@@ -358,30 +329,15 @@ fn check_attempt_target_and_writes_reject_symlinked_journal_directories() {
     std::fs::write(&outside_seg, br#"{"external":1}"#).unwrap();
     let seg_link = machine_dir.join("000001.jsonl");
     symlink(&outside_seg, &seg_link).unwrap();
-    assert_eq!(
-        repair_tail(&ws, &seg_link).unwrap_err().code().as_str(),
-        "IO"
-    );
+    io_failure(repair_tail(&ws, &seg_link));
     assert!(
         std::fs::symlink_metadata(&seg_link)
             .unwrap()
             .file_type()
             .is_symlink()
     );
-    assert_eq!(
-        extend_segment(&seg_link, b"more\n")
-            .unwrap_err()
-            .code()
-            .as_str(),
-        "IO"
-    );
-    assert_eq!(
-        append_events(&ws, replica, &claim)
-            .unwrap_err()
-            .code()
-            .as_str(),
-        "IO"
-    );
+    io_failure(extend_segment(&seg_link, b"more\n"));
+    io_failure(append_events(&ws, replica, &claim));
     assert_eq!(std::fs::read(&outside_seg).unwrap(), br#"{"external":1}"#);
     std::fs::remove_file(&seg_link).unwrap();
     std::fs::remove_dir(&machine_dir).unwrap();
@@ -389,7 +345,5 @@ fn check_attempt_target_and_writes_reject_symlinked_journal_directories() {
     let pending = pending_dir(&ws);
     symlink(outside.path(), &pending).unwrap();
     let pending_file = pending.join(format!("{claim_id}.json"));
-    let err = check_attempt_target(&ws, &pending_file).unwrap_err();
-    assert_eq!(err.code().as_str(), "IO", "{err}");
-    assert!(err.to_string().contains("not symbolic links"), "{err}");
+    refuses_symlink(check_attempt_target(&ws, &pending_file));
 }

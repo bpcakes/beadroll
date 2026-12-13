@@ -299,7 +299,7 @@ fn root_conversation(metadata: &OsStr) -> Option<OsString> {
 mod tests {
     use super::*;
 
-    fn table(rows: &'static [(u32, &'static str)]) -> impl Fn(u32) -> Option<(i32, String)> {
+    fn table(rows: &[(u32, &str)]) -> impl Fn(u32) -> Option<(i32, String)> {
         move |pid| {
             rows.iter()
                 .find(|(at, _)| *at == pid)
@@ -317,20 +317,23 @@ mod tests {
             (30, "1 codex"),
         ]);
         assert_eq!(nearest_harness(10, &ps), Some("claude"));
-        let ps = table(&[(10, "20 /opt/bin/codex --worker")]);
-        assert_eq!(nearest_harness(10, &ps), Some("codex"));
-        let ps = table(&[(10, "20 /opt/bin/cursor-agent --worker")]);
-        assert_eq!(nearest_harness(10, &ps), Some("cursor"));
-        let ps = table(&[(10, "20 /opt/cursor-agent/versions/2026.11/node index.js")]);
-        assert_eq!(nearest_harness(10, &ps), Some("cursor"));
-        let ps = table(&[(10, "20 /Applications/Cursor.app/Contents/MacOS/Cursor")]);
-        assert_eq!(nearest_harness(10, &ps), Some("cursor"));
-        let ps = table(&[(10, "20 node /opt/cursor/cli.js")]);
-        assert_eq!(nearest_harness(10, &ps), Some("cursor"));
-        let ps = table(&[(10, "20 /opt/bin/agy -p prompt")]);
-        assert_eq!(nearest_harness(10, &ps), Some("antigravity"));
-        let ps = table(&[(10, "1 /bin/sh")]);
-        assert_eq!(nearest_harness(10, &ps), None);
+        for (row, expected) in [
+            ("20 /opt/bin/codex --worker", Some("codex")),
+            ("20 /opt/bin/cursor-agent --worker", Some("cursor")),
+            (
+                "20 /opt/cursor-agent/versions/2026.11/node index.js",
+                Some("cursor"),
+            ),
+            (
+                "20 /Applications/Cursor.app/Contents/MacOS/Cursor",
+                Some("cursor"),
+            ),
+            ("20 node /opt/cursor/cli.js", Some("cursor")),
+            ("20 /opt/bin/agy -p prompt", Some("antigravity")),
+            ("1 /bin/sh", None),
+        ] {
+            assert_eq!(nearest_harness(10, &table(&[(10, row)])), expected, "{row}");
+        }
         assert_eq!(nearest_harness(10, &|_| None), None);
     }
 
@@ -358,9 +361,9 @@ mod tests {
 
     #[test]
     fn a_row_without_a_command_ends_the_walk() {
-        let ps = table(&[(10, "42"), (42, "1 claude")]);
-        assert_eq!(nearest_harness(10, &ps), None);
-        let ps = table(&[(10, "42 \t "), (42, "1 claude")]);
-        assert_eq!(nearest_harness(10, &ps), None);
+        for row in ["42", "42 \t "] {
+            let rows = [(10, row), (42, "1 claude")];
+            assert_eq!(nearest_harness(10, &table(&rows)), None, "{row:?}");
+        }
     }
 }
