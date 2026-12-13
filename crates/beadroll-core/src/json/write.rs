@@ -141,11 +141,7 @@ fn write_value<E: From<WriteError>>(
                 return Ok(());
             }
             out.push('{');
-            let mut entries: Vec<(&String, &Value)> = members.iter().collect();
-            if format.sorted {
-                entries.sort_by(|a, b| a.0.cmp(b.0));
-            }
-            for (index, (key, item)) in entries.into_iter().enumerate() {
+            let mut member = |index, key: &str, item: &Value| {
                 separate(out, format.style, index, level + 1);
                 write_str(out, key, format);
                 out.push_str(if format.style == Style::Compact {
@@ -153,7 +149,18 @@ fn write_value<E: From<WriteError>>(
                 } else {
                     ": "
                 });
-                write_value(out, item, format, level + 1, check)?;
+                write_value(out, item, format, level + 1, check)
+            };
+            if format.sorted {
+                let mut entries: Vec<_> = members.iter().collect();
+                entries.sort_by(|a, b| a.0.cmp(b.0));
+                for (index, (key, item)) in entries.into_iter().enumerate() {
+                    member(index, key, item)?;
+                }
+            } else {
+                for (index, (key, item)) in members.iter().enumerate() {
+                    member(index, key, item)?;
+                }
             }
             close(out, format.style, level, '}');
         }
@@ -184,31 +191,57 @@ fn close(out: &mut String, style: Style, level: usize, bracket: char) {
     out.push(bracket);
 }
 
-pub(crate) fn write_str(out: &mut String, text: &str, format: Format) {
-    write_chars(out, text.chars(), format);
+fn needs_escape(c: char, format: Format) -> bool {
+    matches!(c, '\0'..='\u{1f}' | '"' | '\\') || (format.ascii && c > '~')
+}
+
+pub(crate) fn write_str(out: &mut String, mut text: &str, format: Format) {
+    out.push('"');
+    while let Some(at) = text
+        .bytes()
+        .position(|b| needs_escape(char::from(b), format))
+    {
+        // A match is ASCII or the first byte of a non-ASCII character in ASCII output.
+        let (plain, rest) = text.split_at(at);
+        out.push_str(plain);
+        let mut chars = rest.chars();
+        if let Some(c) = chars.next() {
+            escape(out, c);
+        }
+        text = chars.as_str();
+    }
+    out.push_str(text);
+    out.push('"');
 }
 
 pub(crate) fn write_chars(out: &mut String, chars: impl Iterator<Item = char>, format: Format) {
     out.push('"');
     for c in chars {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            c if c < ' ' || (format.ascii && c > '~') => {
-                let mut units = [0u16; 2];
-                for unit in c.encode_utf16(&mut units) {
-                    let _ = write!(out, "\\u{unit:04x}");
-                }
-            }
-            c => out.push(c),
+        if needs_escape(c, format) {
+            escape(out, c);
+        } else {
+            out.push(c);
         }
     }
     out.push('"');
+}
+
+fn escape(out: &mut String, c: char) {
+    match c {
+        '"' => out.push_str("\\\""),
+        '\\' => out.push_str("\\\\"),
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        '\u{8}' => out.push_str("\\b"),
+        '\u{c}' => out.push_str("\\f"),
+        _ => {
+            let mut units = [0u16; 2];
+            for unit in c.encode_utf16(&mut units) {
+                let _ = write!(out, "\\u{unit:04x}");
+            }
+        }
+    }
 }
 
 pub fn float_repr(value: f64) -> Result<String, WriteError> {
@@ -355,6 +388,33 @@ mod tests {
             float_repr(f64::NEG_INFINITY),
             Err(WriteError::NotFinite("-inf"))
         );
+    }
+
+    #[test]
+    fn copied_string_runs_escape_exactly_like_individual_characters() {
+        let controls: String = (0_u8..=127).map(char::from).collect();
+        for text in [
+            "",
+            "plain",
+            "é漢😀",
+            "\n\r\t\"\\",
+            "\0é\\漢\n😀\"",
+            "é😀\u{7f}\u{2028}\u{2029}",
+            &controls,
+        ] {
+            for format in [
+                Format::COMPACT,
+                Format::SPACED,
+                Format::CANONICAL,
+                Format::ASCII,
+            ] {
+                let mut expected = String::from("prefix");
+                write_chars(&mut expected, text.chars(), format);
+                let mut actual = String::from("prefix");
+                write_str(&mut actual, text, format);
+                assert_eq!(actual, expected);
+            }
+        }
     }
 
     #[test]
