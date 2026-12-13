@@ -1,10 +1,12 @@
+use std::path::Path;
+
 use beadroll_test_support::{Json, Machine, Sandbox, code, path_text};
 
-use super::remotes::{INIT_TRACKER, add_push_url, add_rewritten_tracker};
+use super::remotes::{add_push_url, add_rewritten_tracker};
 use super::{
     alias_both_ways, assert_move_advice, clone_mirror, empty_origin, json, mirrored_tracker,
     new_store, origin_with_push_rewrite, refs, subdirectory, sync_rewritten_link, titles,
-    tracked_file, two_remotes, workspace,
+    tracked_file, tracked_init, two_remotes, workspace,
 };
 
 #[test]
@@ -68,7 +70,7 @@ fn a_remote_git_rewrites_is_not_read_as_a_path() {
     let rewrite = format!("url.{}/.insteadOf", path_text(sandbox.root()));
     a.git(&["config", &rewrite, "company/"]);
     a.git(&["remote", "add", "tracker", "company/tracker.git"]);
-    let run = a.run(INIT_TRACKER.into_iter().chain(["--json"]));
+    let run = a.run(tracked_init("tracker").into_iter().chain(["--json"]));
     let result = run.assert_json();
     json(&a, &["create", "published"]);
     assert_ne!(refs(&tracker), "", "nothing reached the rewritten remote");
@@ -82,7 +84,7 @@ fn a_rewrite_to_a_relative_path_is_read_from_the_top() {
     add_rewritten_tracker(&a, "url.../.insteadOf");
     let below = subdirectory(&a);
     let run = a
-        .cmd(INIT_TRACKER.into_iter().chain(["--json"]))
+        .cmd(tracked_init("tracker").into_iter().chain(["--json"]))
         .cwd(&below)
         .run();
     run.assert_ok();
@@ -212,10 +214,7 @@ fn the_advice_gives_a_remote_chosen_by_name_by_its_name() {
 fn init_given_origins_own_push_url_reaches_it_as_origin() {
     let (sandbox, a) = crate::fresh_machine("a");
     let (own, pushed) = origin_with_push_rewrite(&sandbox, &a);
-    json(
-        &a,
-        &["init", "--tracked", "--prefix", "ex", "--remote", &own],
-    );
+    json(&a, &tracked_init(&own));
     assert_eq!(tracked_file(&a)["remote"].as_str(), Some("origin"));
     assert_ne!(
         refs(sandbox.origin()),
@@ -264,17 +263,32 @@ fn an_inherited_remote_never_takes_an_alias_for_its_name() {
     );
 }
 
+#[track_caller]
+fn assert_reached(shared: &Path) {
+    assert_ne!(
+        refs(shared),
+        "",
+        "nothing reached where the rule sends the path"
+    );
+}
+
+#[track_caller]
+fn check_tracked_rewrite(machine: &Machine, shared: &Path, source: &str, spelling: &str) {
+    let rule = format!("url.{}.insteadOf", path_text(shared));
+    machine.git(&["config", &rule, source]);
+    json(machine, &tracked_init(spelling));
+    assert_eq!(tracked_file(machine)["remote"].as_str(), Some(spelling));
+    machine.run(["sync", "--json"]).assert_ok();
+    assert_reached(shared);
+}
+
 #[test]
 fn a_rewritten_path_through_a_link_is_left_to_git() {
     let sandbox = crate::sandbox();
     let (a, _) = new_store(&sandbox);
     let (local, shared) = (sandbox.bare("local.git"), sandbox.bare("shared.git"));
     sync_rewritten_link(&sandbox, &a, &local, &shared);
-    assert_ne!(
-        refs(&shared),
-        "",
-        "nothing reached where the rule sends the path"
-    );
+    assert_reached(&shared);
     assert_eq!(
         refs(&local),
         "",
@@ -288,27 +302,7 @@ fn init_tracked_stores_a_rewritten_path_as_written() {
     let (local, shared) = (sandbox.bare("local.git"), sandbox.bare("shared.git"));
     let link = a.checkout().join("link.git");
     std::os::unix::fs::symlink(&local, &link).expect("a link");
-    let rule = format!("url.{}.insteadOf", path_text(&shared));
-    a.git(&["config", &rule, path_text(&link)]);
-    json(
-        &a,
-        &[
-            "init",
-            "--tracked",
-            "--prefix",
-            "ex",
-            "--remote",
-            "link.git",
-        ],
-    );
-    assert_eq!(tracked_file(&a)["remote"].as_str(), Some("link.git"));
-    let synced = a.run(["sync", "--json"]);
-    synced.assert_ok();
-    assert_ne!(
-        refs(&shared),
-        "",
-        "nothing reached where the rule sends the path"
-    );
+    check_tracked_rewrite(&a, &shared, path_text(&link), "link.git");
     assert_eq!(
         refs(&local),
         "",
@@ -334,27 +328,7 @@ fn init_tracked_stores_a_rewritten_path_as_it_reads_back() {
     let (sandbox, a) = crate::fresh_machine("a");
     let shared = sandbox.bare("shared.git");
     let spelled = format!("{}/./tracker.git", path_text(a.checkout()));
-    let rule = format!("url.{}.insteadOf", path_text(&shared));
-    a.git(&["config", &rule, &spelled]);
-    json(
-        &a,
-        &[
-            "init",
-            "--tracked",
-            "--prefix",
-            "ex",
-            "--remote",
-            "./tracker.git",
-        ],
-    );
-    assert_eq!(tracked_file(&a)["remote"].as_str(), Some("./tracker.git"));
-    let synced = a.run(["sync", "--json"]);
-    synced.assert_ok();
-    assert_ne!(
-        refs(&shared),
-        "",
-        "nothing reached where the rule sends the path"
-    );
+    check_tracked_rewrite(&a, &shared, &spelled, "./tracker.git");
 }
 
 #[test]
