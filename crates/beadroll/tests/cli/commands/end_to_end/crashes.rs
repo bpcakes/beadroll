@@ -1,29 +1,27 @@
 use beadroll_store::glob_ending;
-use beadroll_test_support::{Gate, Json, Machine, beside, segments};
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, segments};
 
 use super::{TwoMachines, column, owner, settle, two_machines};
 
 use crate::fixtures::{assert_claim_recovered, crash_after_push, crashing_after_push};
 
-fn lost_acknowledgement(sandbox: &beadroll_test_support::Sandbox) -> TwoMachines {
-    let pair = two_machines(sandbox);
+fn lost_acknowledgement() -> (Sandbox, TwoMachines) {
+    let (sandbox, pair) = two_machines();
     crash_after_push(&pair.a, &["claim", &pair.x]);
     assert!(pair.a.show(&pair.x).get("claim").is_none());
-    pair
+    (sandbox, pair)
 }
 
 #[test]
 fn lost_acknowledgement_is_recovered_on_retry() {
-    let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, .. } = lost_acknowledgement(&sandbox);
+    let (_sandbox, TwoMachines { a, b, x, .. }) = lost_acknowledgement();
     let again = a.bead(["claim", &x]).unwrap();
     assert_claim_recovered(&a, &b, &x, &again[0]["claim"]);
 }
 
 #[test]
 fn local_work_after_a_lost_acknowledgement_does_not_fork_the_journal() {
-    let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, .. } = lost_acknowledgement(&sandbox);
+    let (_sandbox, TwoMachines { a, b, x, .. }) = lost_acknowledgement();
     let claims = a.bead(["claims"]).unwrap();
     assert_eq!(
         claims["claims"][0]["state"].as_str(),
@@ -41,8 +39,7 @@ fn local_work_after_a_lost_acknowledgement_does_not_fork_the_journal() {
 
 #[test]
 fn an_update_answers_with_the_unconfirmed_claim_as_show_does() {
-    let sandbox = crate::sandbox();
-    let TwoMachines { a, x, .. } = two_machines(&sandbox);
+    let (_sandbox, TwoMachines { a, x, .. }) = two_machines();
     crash_after_push(&a, &["claim", &x]);
     let updated = a.bead(["update", &x, "--title", "Retitled", "--offline"]);
     let updated = updated.unwrap()[0].clone();
@@ -53,8 +50,7 @@ fn an_update_answers_with_the_unconfirmed_claim_as_show_does() {
 
 #[test]
 fn a_claim_stopped_before_its_push_leaves_no_false_owner() {
-    let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
+    let (_sandbox, TwoMachines { a, b, x, .. }) = two_machines();
     crate::fixtures::crash_before_push(a.cmd(["claim", &x]));
     assert!(a.show(&x).get("claim").is_none());
     let claimed = b.bead(["claim", &x]).unwrap();

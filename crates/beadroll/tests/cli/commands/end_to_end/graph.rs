@@ -33,8 +33,7 @@ fn readiness_follows_the_rule_br_uses() {
 
 #[test]
 fn cycle_formed_by_a_merge_is_reported_and_never_ready() {
-    let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, y } = two_machines(&sandbox);
+    let (_sandbox, TwoMachines { a, b, x, y }) = two_machines();
     a.bead(["dep", "add", &x, &y]);
     assert_eq!(code(&a.run(["dep", "add", &y, &x, "--json"])), "CYCLE");
     b.bead(["dep", "add", &y, &x]);
@@ -48,8 +47,7 @@ fn cycle_formed_by_a_merge_is_reported_and_never_ready() {
 
 #[test]
 fn a_parent_change_cannot_form_a_loop() {
-    let sandbox = crate::sandbox();
-    let TwoMachines { a, x, y, .. } = two_machines(&sandbox);
+    let (_sandbox, TwoMachines { a, x, y, .. }) = two_machines();
     let own = a.run(["update", &x, "--parent", &x, "--json"]);
     assert_eq!(code(&own), "CYCLE");
     a.bead(["update", &y, "--parent", &x]);
@@ -59,17 +57,16 @@ fn a_parent_change_cannot_form_a_loop() {
     assert_eq!(cycles["count"].as_i64(), Some(0));
 }
 
-fn two_issues(sandbox: &Sandbox) -> (Machine, String, String) {
-    let a = Machine::new(sandbox, "a").initialized("ex");
+fn two_issues() -> (Sandbox, Machine, String, String) {
+    let (sandbox, a) = crate::tracker("a");
     let x = a.create("x");
     let y = a.create("y");
-    (a, x, y)
+    (sandbox, a, x, y)
 }
 
 #[test]
 fn a_new_issue_cannot_close_a_loop_through_its_parent() {
-    let sandbox = crate::sandbox();
-    let (a, x, y) = two_issues(&sandbox);
+    let (_sandbox, a, x, y) = two_issues();
     a.bead(["dep", "add", &y, &x]);
     let as_dependency = format!("parent-child:{x},blocks:{y}");
     let blocking = format!("blocks:{y}");
@@ -89,8 +86,7 @@ fn a_new_issue_cannot_close_a_loop_through_its_parent() {
 
 #[test]
 fn dep_answers_with_the_action_word_it_was_given() {
-    let sandbox = crate::sandbox();
-    let (a, x, y) = two_issues(&sandbox);
+    let (_sandbox, a, x, y) = two_issues();
     for (word, removing) in [
         ("add", false),
         ("remove", true),
@@ -114,8 +110,7 @@ fn dep_answers_with_the_action_word_it_was_given() {
 
 #[test]
 fn an_empty_dependency_type_is_no_type_given() {
-    let sandbox = crate::sandbox();
-    let (a, x, y) = two_issues(&sandbox);
+    let (_sandbox, a, x, y) = two_issues();
     let depends = |a: &Machine| -> Vec<String> {
         let listed = a.bead(["dep", "list", &x]).expect("a list");
         let rows = listed["dependencies"].as_array().unwrap_or_default();
@@ -140,8 +135,7 @@ fn an_empty_dependency_type_is_no_type_given() {
 
 #[test]
 fn removing_a_dependency_that_is_not_there_is_refused() {
-    let sandbox = crate::sandbox();
-    let (a, x, y) = two_issues(&sandbox);
+    let (_sandbox, a, x, y) = two_issues();
     let before = event_count(&a);
     let none = a.run(["dep", "remove", &x, &y, "--json"]);
     assert_eq!(code(&none), "VALIDATION", "{}", none.stderr);
@@ -172,8 +166,7 @@ fn removing_a_dependency_that_is_not_there_is_refused() {
 
 #[test]
 fn blocked_lists_an_issue_whose_ending_is_disputed() {
-    let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, y: gate } = super::two_machines(&sandbox);
+    let (_sandbox, TwoMachines { a, b, x, y: gate }) = two_machines();
     a.bead(["dep", "add", &x, &gate]);
     super::settle(&[&a, &b]);
     a.bead(["close", &x, "--reason", "done here", "--offline"]);
@@ -197,8 +190,7 @@ fn blocked_lists_an_issue_whose_ending_is_disputed() {
 
 #[test]
 fn a_loop_through_an_inherited_prerequisite_is_refused() {
-    let sandbox = crate::sandbox();
-    let (a, x, y) = two_issues(&sandbox);
+    let (_sandbox, a, x, y) = two_issues();
     a.bead(["dep", "add", &x, &y]);
     let refused = [
         a.run(["update", &y, "--parent", &x, "--json"]),
@@ -355,8 +347,7 @@ fn a_new_issue_under_two_parents_that_close_a_loop_is_refused() {
 
 #[test]
 fn only_dep_cycles_takes_blocking_only() {
-    let sandbox = crate::sandbox();
-    let (a, x, y) = two_issues(&sandbox);
+    let (_sandbox, a, x, y) = two_issues();
     let z = a.create("z");
     a.bead(["dep", "add", &x, &y]);
     let before = event_count(&a);

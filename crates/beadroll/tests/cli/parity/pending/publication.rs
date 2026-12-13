@@ -11,10 +11,11 @@ struct MaximumCount {
     files: PublishedThree,
     key: String,
     edited: String,
+    sandbox: Sandbox,
 }
 
-fn maximum_count(sandbox: &Sandbox) -> MaximumCount {
-    let machine = crate::rust_only(sandbox, "r");
+fn maximum_count() -> MaximumCount {
+    let (sandbox, machine) = crate::fresh_rust_machine("r");
     let files = published_three(&machine);
     let key = json_id(&json(&machine, &["list"])["issues"][0]);
     let edited = files.write_count(&format!("\"{}\"", 3 - i128::MAX));
@@ -30,36 +31,40 @@ fn maximum_count(sandbox: &Sandbox) -> MaximumCount {
         files,
         key,
         edited,
+        sandbox,
     }
 }
 
-fn extra_import(sandbox: &Sandbox) -> PathBuf {
-    let path = sandbox.root().join("extra.jsonl");
-    std::fs::write(&path, "{\"id\":\"ex-imported\",\"title\":\"imported\"}\n").unwrap();
-    path
-}
-
-fn assert_published(sandbox: &Sandbox, machine: &Machine, path: &Path, bytes: &[u8]) {
-    let relative = path
-        .strip_prefix(machine.store())
-        .unwrap()
-        .to_str()
-        .unwrap();
-    let object = format!("refs/beads/journal:{relative}");
-    assert_eq!(sandbox.origin_git(["show", &object]).as_bytes(), bytes);
-}
-
 impl MaximumCount {
+    fn extra_import(&self) -> PathBuf {
+        let path = self.sandbox.root().join("extra.jsonl");
+        std::fs::write(&path, "{\"id\":\"ex-imported\",\"title\":\"imported\"}\n").unwrap();
+        path
+    }
+
+    fn assert_published(&self, path: &Path, bytes: &[u8]) {
+        let relative = path
+            .strip_prefix(self.machine.store())
+            .unwrap()
+            .to_str()
+            .unwrap();
+        let object = format!("refs/beads/journal:{relative}");
+        assert_eq!(self.sandbox.origin_git(["show", &object]).as_bytes(), bytes);
+    }
+
+    fn events(&self) -> Vec<(PathBuf, Vec<u8>)> {
+        durable_inputs(&self.machine.store().join("events"))
+    }
+
     fn assert_unchanged(&self, after: &[(PathBuf, Vec<u8>)]) {
-        let machine = &self.machine;
         let saved = read_json(&self.files.meta);
         assert_eq!(
             saved["published"],
             parse_json(&self.edited).unwrap()["published"]
         );
-        let refused = machine.run(["list", "--json"]);
+        let refused = self.machine.run(["list", "--json"]);
         assert_eq!(code(&refused), "IO");
-        assert_eq!(durable_inputs(&machine.store().join("events")), after);
+        assert_eq!(self.events(), after);
     }
 }
 
@@ -85,17 +90,12 @@ fn assert_one_comment(machine: &Machine, key: &str) {
 #[test]
 fn a_committed_write_keeps_its_result_when_the_unpublished_count_overflows() {
     for shape in [Comment, Update, SilentCreate, HumanComment, Init] {
-        let sandbox = crate::sandbox();
-        let MaximumCount {
-            machine: r,
-            files,
-            key,
-            ..
-        } = maximum_count(&sandbox);
-        let path = r.store().join(&files.segment);
+        let counts = maximum_count();
+        let r = &counts.machine;
+        let path = r.store().join(&counts.files.segment);
         let before = std::fs::read_to_string(&path).unwrap();
-        let import = extra_import(&sandbox);
-        let mut args = write_args(shape, &key, &import);
+        let import = counts.extra_import();
+        let mut args = write_args(shape, &counts.key, &import);
         args.push("--offline");
         if shape != HumanComment {
             args.push("--json");
@@ -110,7 +110,7 @@ fn a_committed_write_keeps_its_result_when_the_unpublished_count_overflows() {
                     .starts_with("Warning: write recorded locally;")
             );
         } else {
-            check_recorded_write(shape, &written, &key);
+            check_recorded_write(shape, &written, &counts.key);
         }
         assert!(written.stderr.contains("repair it, or run"));
         let after = std::fs::read_to_string(&path).unwrap();
@@ -123,9 +123,9 @@ fn a_committed_write_keeps_its_result_when_the_unpublished_count_overflows() {
         let refused = r.run(["list", "--json"]);
         assert_eq!(code(&refused), "IO");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
-        files.restore();
+        counts.files.restore();
         if matches!(shape, Comment | HumanComment) {
-            assert_one_comment(&r, &key);
+            assert_one_comment(r, &counts.key);
         }
     }
 }
@@ -177,30 +177,27 @@ enum Recovery {
 #[test]
 fn a_published_write_keeps_its_result_when_saving_counts_fails() {
     for shape in [Comment, Init, Claim] {
-        let sandbox = crate::sandbox();
-        let counts = maximum_count(&sandbox);
-        let r = &counts.machine;
-        let key = &counts.key;
-        let before = durable_inputs(&r.store().join("events"));
-        let import = extra_import(&sandbox);
-        let mut args = write_args(shape, key, &import);
+        let counts = maximum_count();
+        let before = counts.events();
+        let import = counts.extra_import();
+        let mut args = write_args(shape, &counts.key, &import);
         let fault = if shape == Init {
             "atomic-write:meta.json@nth(2)=errno(ENOSPC)"
         } else {
             "atomic-write:meta.json=errno(ENOSPC)"
         };
         args.push("--json");
-        let written = r.cmd(args).env("BEAD_FAILPOINTS", fault).run();
-        check_recorded_write(shape, &written, key);
-        let after = durable_inputs(&r.store().join("events"));
+        let written = counts.machine.cmd(args).env("BEAD_FAILPOINTS", fault).run();
+        check_recorded_write(shape, &written, &counts.key);
+        let after = counts.events();
         assert_ne!(after, before, "{shape:?}");
         for (path, bytes) in &after {
-            assert_published(&sandbox, r, path, bytes);
+            counts.assert_published(path, bytes);
         }
         counts.assert_unchanged(&after);
         counts.files.restore();
         if shape == Comment {
-            assert_one_comment(r, key);
+            assert_one_comment(&counts.machine, &counts.key);
         }
     }
 }
@@ -216,14 +213,12 @@ fn an_earlier_invocations_accepted_receipt_keeps_its_result() {
 }
 
 fn recovered_claim_keeps_result(restart: Recovery) {
-    let sandbox = crate::sandbox();
-    let counts = maximum_count(&sandbox);
-    let r = &counts.machine;
-    let key = &counts.key;
-    let before = durable_inputs(&r.store().join("events"));
-    let args = ["claim", key.as_str(), "--json"];
+    let counts = maximum_count();
+    let before = counts.events();
+    let args = ["claim", counts.key.as_str(), "--json"];
     let fault = if restart == Recovery::Restart {
-        let stopped = r
+        let stopped = counts
+            .machine
             .cmd(args)
             .env("BEAD_FAILPOINTS", "ownership.after-publish-ok=exit(97)")
             .run();
@@ -232,11 +227,11 @@ fn recovered_claim_keeps_result(restart: Recovery) {
     } else {
         "push.reply=fail-reply;ownership.after-publish-ok=exit(95);atomic-write:meta.json=errno(ENOSPC);backoff@always=skip"
     };
-    let recovered = r.cmd(args).env("BEAD_FAILPOINTS", fault).run();
-    let result = check_recorded_write(Claim, &recovered, key);
+    let recovered = counts.machine.cmd(args).env("BEAD_FAILPOINTS", fault).run();
+    let result = check_recorded_write(Claim, &recovered, &counts.key);
     assert_eq!(result[0]["claim"]["generation"].as_i64(), Some(1));
     assert_eq!(result[0]["claim"]["mode"].as_str(), Some("online"));
-    let after = durable_inputs(&r.store().join("events"));
+    let after = counts.events();
     let added: Vec<_> = after
         .iter()
         .filter(|entry| !before.contains(entry))
@@ -246,6 +241,6 @@ fn recovered_claim_keeps_result(restart: Recovery) {
     let text = std::str::from_utf8(bytes).unwrap();
     assert_eq!(text.lines().count(), 1);
     assert_eq!(parse_json(text).unwrap()["op"].as_str(), Some("claim"));
-    assert_published(&sandbox, r, path, bytes);
+    counts.assert_published(path, bytes);
     counts.assert_unchanged(&after);
 }
