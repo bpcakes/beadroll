@@ -14,7 +14,7 @@ use beadroll_core::text::str_of;
 use beadroll_sync::{Accepted, NetworkMode};
 
 use self::edit::edits;
-use super::ownership::{blocked_notes, map_details, retire_on_delivery, still_held_or_retire};
+use super::ownership::{blocked_notes, map_details, still_held_or_retire};
 use super::publish::{
     SupersededBy, TrackedEmit, Verification, VerifiedPublish, VerifySpec, publish_and_verify,
     stale_note, status_conflict_note,
@@ -178,7 +178,7 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Reply, Fail
     )?;
     outcome
         .answered_from(st)
-        .once_delivered(retire_on_delivery(accepted))
+        .retire_on_delivery(accepted)
         .after_its_publish(ctx.ws, verified.warning())
 }
 

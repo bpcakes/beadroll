@@ -1,6 +1,6 @@
 use beadroll_core::id::EventId;
 use beadroll_core::state::State;
-use beadroll_store::{Actor, Workspace, view_issues};
+use beadroll_store::{Actor, Workspace, view_issues, view_outline};
 
 use super::{Failure, need_tracker};
 
@@ -19,6 +19,12 @@ pub(crate) struct Context<'a> {
 impl<'a> Context<'a> {
     pub(crate) fn new(ws: &'a Workspace, actor: &'a Actor, output: OutputMode) -> Self {
         Self { ws, actor, output }
+    }
+
+    pub(super) fn tracker_outline(&self) -> Result<State, Failure> {
+        let st = view_outline(self.ws)?;
+        need_tracker(&st)?;
+        Ok(st)
     }
 
     pub(super) fn select_issues(

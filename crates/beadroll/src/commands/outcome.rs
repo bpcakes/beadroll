@@ -1,7 +1,7 @@
 use beadroll_core::json::{Fields, Int, Value};
 use beadroll_core::state::State;
 use beadroll_store::Workspace;
-use beadroll_sync::{Spent, unpublished_count};
+use beadroll_sync::{Accepted, Spent, unpublished_count};
 
 use super::{Delivered, Failure, Line, ProjectTarget, Tone};
 
@@ -95,9 +95,18 @@ impl Reply {
         }
     }
 
+    pub(super) fn projected_from(self, state: State, fields: Option<Vec<String>>) -> Self {
+        self.projected(fields, ProjectTarget::Root)
+            .answered_from(state)
+    }
+
     pub(crate) fn projected(self, fields: Option<Vec<String>>, target: ProjectTarget) -> Reply {
         let projection = fields.map(|fields| FieldProjection { fields, target });
         Reply { projection, ..self }
+    }
+
+    pub(super) fn retire_on_delivery(self, accepted: Option<Accepted>) -> Self {
+        self.once_delivered(accepted.map(|accepted| Delivered::new(move || Ok(accepted.retire()?))))
     }
 
     pub(crate) fn once_delivered(self, delivered: Option<Delivered>) -> Reply {

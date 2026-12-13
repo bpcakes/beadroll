@@ -9,13 +9,11 @@ use beadroll_sync::{Coordinated, NetworkMode, Tx, coordinated_until_answered};
 
 use super::bundle::{GitContext, build_context, context_uids, issue_commit};
 use super::list::{FilterArgs, ReadyScope, ready_in, validate_ready_filters};
-use super::ownership::{
-    ClaimStep, claim_note, claimed_line, command_signature, retire_on_delivery, still_holds,
-};
+use super::ownership::{ClaimStep, claim_note, claimed_line, command_signature, still_holds};
 use super::show::ShownItem;
 use super::{
-    CONTEXT_FIELDS, Context, DETAIL_FIELDS, Failure, IssueRef, Line, OwnershipArgs, ProjectTarget,
-    Reply, Retryability, listed, need_tracker, parse_fields, recognized_claim_next,
+    CONTEXT_FIELDS, Context, DETAIL_FIELDS, Failure, IssueRef, Line, OwnershipArgs, Reply,
+    Retryability, listed, need_tracker, parse_fields, recognized_claim_next,
 };
 
 const NEXT_ATTEMPTS: usize = 5;
@@ -153,11 +151,8 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Repl
         return Err(gone);
     }
     let (value, lines) = render_claimed(ctx, &st, issue, note, args.bundle, git_context)?;
-    let retire = retire_on_delivery(done.into_accepted());
-    let outcome = Reply::new(value, lines)
-        .projected(projected, ProjectTarget::Root)
-        .answered_from(st);
-    Ok(outcome.once_delivered(retire))
+    let outcome = Reply::new(value, lines).projected_from(st, projected);
+    Ok(outcome.retire_on_delivery(done.into_accepted()))
 }
 
 pub(super) fn render_claimed(

@@ -125,12 +125,24 @@ impl From<ReadyPreview> for Value {
 pub(super) struct TrackerLine<'a> {
     pub(super) prefix: &'a str,
     pub(super) ready: usize,
-    pub(super) held_keys: &'a [&'a str],
-    pub(super) prov_keys: &'a [&'a str],
+    pub(super) held: &'a [Brief],
+    pub(super) provisional: &'a [Brief],
     pub(super) waiting: usize,
     pub(super) unpublished: Option<&'a Int>,
     pub(super) unpublished_error: Option<&'a str>,
     pub(super) synced: SyncStatus<'a>,
+}
+
+fn append_keys(line: &mut String, issues: &[Brief]) {
+    if let Some((first, rest)) = issues.split_first() {
+        line.push_str(" (");
+        line.push_str(&first.id);
+        for issue in rest {
+            line.push_str(", ");
+            line.push_str(&issue.id);
+        }
+        line.push(')');
+    }
 }
 
 pub(super) fn tracker_line(info: &TrackerLine<'_>) -> String {
@@ -138,17 +150,15 @@ pub(super) fn tracker_line(info: &TrackerLine<'_>) -> String {
         "Tracker {}: {} ready, {} held by you",
         info.prefix,
         info.ready,
-        info.held_keys.len()
+        info.held.len()
     );
-    if !info.held_keys.is_empty() {
-        line.push_str(&format!(" ({})", info.held_keys.join(", ")));
-    }
-    if !info.prov_keys.is_empty() {
+    append_keys(&mut line, info.held);
+    if !info.provisional.is_empty() {
         line.push_str(&format!(
-            ", {} claimed provisionally by you, offline and not exclusive ({})",
-            info.prov_keys.len(),
-            info.prov_keys.join(", ")
+            ", {} claimed provisionally by you, offline and not exclusive",
+            info.provisional.len()
         ));
+        append_keys(&mut line, info.provisional);
     }
     if info.waiting > 0 {
         line.push_str(&format!(

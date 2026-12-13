@@ -10,7 +10,6 @@ use beadroll_core::op::OpName;
 use beadroll_core::query::{Edges, GraphChange, OtherParents, blocking};
 use beadroll_core::state::{Issue, State, Target};
 use beadroll_core::view::Brief;
-use beadroll_store::view_outline;
 use beadroll_sync::writing_spent;
 
 use super::{
@@ -147,8 +146,7 @@ pub(crate) fn dep(
         .flatten()
         .map(|key| lookup.parse(key))
         .transpose()?;
-    let st = view_outline(ctx.ws)?;
-    need_tracker(&st)?;
+    let st = ctx.tracker_outline()?;
     if action == Action::Cycles {
         let cycles = st.cycles(edges);
         let lines: Vec<String> = cycles

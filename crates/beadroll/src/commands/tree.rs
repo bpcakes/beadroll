@@ -7,12 +7,11 @@ pub(crate) use beadroll_core::query::TreeScope;
 use beadroll_core::query::{NodeMarker, TreeEntry, TreePosition};
 use beadroll_core::state::State;
 use beadroll_core::view::icon;
-use beadroll_store::view_outline;
 
 use super::claims::IssueOwners;
 use super::{
     Context, Failure, Line, Lookup, OutputMode, ProjectTarget, Reply, TREE_FIELDS, Tone,
-    issue_summary, need_tracker, parse_fields,
+    issue_summary, parse_fields,
 };
 
 pub(crate) struct TreeArgs {
@@ -59,8 +58,7 @@ pub(crate) fn tree(ctx: &Context<'_>, args: &TreeArgs) -> Result<Reply, Failure>
     let projected = parse_fields(&args.fields, TREE_FIELDS)?;
     let max_depth = args.depth.as_ref().map(super::args::usize_or_max);
     let root_ref = args.lookup.parse_optional(args.root.as_deref())?;
-    let st = view_outline(ctx.ws)?;
-    need_tracker(&st)?;
+    let st = ctx.tracker_outline()?;
     let root_uid = match root_ref {
         Some(target) => Some(target.resolve(&st)?.uid()),
         None => None,

@@ -4,9 +4,9 @@ use beadroll_core::json::{Fields, Int, Value};
 use beadroll_core::state::{Claim, Issue, State, ThreadKey};
 use beadroll_core::text::str_of;
 use beadroll_core::time::event_time;
-use beadroll_store::{MetadataRead, machine_aliases, view_outline};
+use beadroll_store::{MetadataRead, machine_aliases};
 
-use super::{Context, Failure, Line, Reply, Tone, machine_name, need_tracker};
+use super::{Context, Failure, Line, Reply, Tone, machine_name};
 
 pub(super) struct IssueOwners<'a> {
     pub(super) confirmed: Option<&'a str>,
@@ -178,8 +178,7 @@ impl From<ClaimsResult> for Value {
 }
 
 pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Reply, Failure> {
-    let st = view_outline(ctx.ws)?;
-    need_tracker(&st)?;
+    let st = ctx.tracker_outline()?;
     let aliases = machine_aliases(&ctx.ws.settings);
     let mut rows: Vec<Value> = Vec::new();
     let mut lines: Vec<Line> = Vec::new();
@@ -240,25 +239,22 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Reply, Failure> {
             }));
         }
     }
-    let synced = ctx
-        .ws
-        .metadata(MetadataRead::Lenient)?
-        .value("last_sync")
-        .cloned();
+    let last_sync = ctx.ws.metadata(MetadataRead::Lenient)?.last_sync();
     if lines.is_empty() {
         lines.push("Nothing is claimed".into());
     }
-    let shown = synced
-        .as_ref()
-        .filter(|v| v.truthy())
-        .map_or_else(|| "never".to_owned(), str_of);
+    let shown = if last_sync.truthy() {
+        str_of(&last_sync)
+    } else {
+        "never".to_owned()
+    };
     lines.push(Line::toned(
         Tone::Dim,
         format!("(as of this machine's last sync: {shown})"),
     ));
     let result = ClaimsResult {
         claims: rows,
-        last_sync: synced.unwrap_or(Value::Null),
+        last_sync,
     };
     Ok(Reply::new(result, lines).answered_from(st))
 }

@@ -210,7 +210,7 @@ fn collect<'a>(ctx: &Context<'_>, projection: &'a Projection) -> Result<Info<'a>
         waiting_events: st.pending().len(),
         integrity: st.integrity(),
         renamed_keys: st.renames(),
-        last_sync: meta.value("last_sync").cloned().unwrap_or(Value::Null),
+        last_sync: meta.last_sync(),
         damaged_sync_repos,
     })
 }

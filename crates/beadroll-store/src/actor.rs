@@ -3,7 +3,7 @@ use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 
 use beadroll_core::id::ReplicaId;
 use beadroll_core::json::{Fields, Value};
-use beadroll_core::state::actor_label;
+use beadroll_core::state::{Claim, Provisional, actor_label};
 use beadroll_core::text::{is_space, parse_ascii_integer, printed_text, repr_str, strip};
 
 use crate::settings::Settings;
@@ -173,6 +173,28 @@ pub struct Holder<'a> {
     pub machine: &'a str,
     pub agent: Option<&'a str>,
     pub thread: Option<&'a str>,
+}
+
+impl<'a> From<&'a Claim> for Holder<'a> {
+    fn from(claim: &'a Claim) -> Self {
+        Self {
+            owner: &claim.owner,
+            machine: &claim.machine,
+            agent: claim.agent.as_deref(),
+            thread: claim.thread.as_deref(),
+        }
+    }
+}
+
+impl<'a> From<&'a Provisional> for Holder<'a> {
+    fn from(offline: &'a Provisional) -> Self {
+        Self {
+            owner: &offline.owner,
+            machine: &offline.machine,
+            agent: offline.agent.as_deref(),
+            thread: offline.thread.as_deref(),
+        }
+    }
 }
 
 impl OtherThreads {

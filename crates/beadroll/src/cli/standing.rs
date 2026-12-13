@@ -6,7 +6,7 @@ use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::json::{Int, Value};
 use beadroll_core::query::{Edges, EpicProgress, SortOrder};
 use beadroll_core::recap::encode_cursor;
-use beadroll_core::state::{Claim, HydratedIssue, Issue, Provisional, State, Tip};
+use beadroll_core::state::{Claim, HydratedIssue, Issue, State, Tip};
 use beadroll_core::text::{repr, str_of};
 use beadroll_core::view::Brief;
 use beadroll_git::redact_urls_in_text;
@@ -173,22 +173,22 @@ fn tracker_summary(
     ready: usize,
     waiting: usize,
 ) -> TrackerSummary {
-    let held_issues: Vec<&Issue> = st
-        .issues()
-        .filter(|i| i.claim().is_some_and(|c| me.is(&c.owner)))
-        .collect();
-    let held_keys: Vec<&str> = held_issues.iter().map(|i| i.key()).collect();
-    let held_by_me: Vec<Brief> = held_issues.iter().map(|i| st.brief(i)).collect();
-    let prov_issues: Vec<&Issue> = (st.issues())
-        .filter(|i| (i.provisional_claims().iter()).any(|p| me.is(&p.owner)))
-        .collect();
-    let prov_keys: Vec<&str> = prov_issues.iter().map(|i| i.key()).collect();
-    let provisional_by_me: Vec<Brief> = prov_issues.iter().map(|i| st.brief(i)).collect();
+    let mut held_by_me = Vec::new();
+    let mut provisional_by_me = Vec::new();
+    for issue in st.issues() {
+        if issue.claim().is_some_and(|held| me.is(&held.owner)) {
+            held_by_me.push(st.brief(issue));
+        }
+        if issue
+            .provisional_claims()
+            .iter()
+            .any(|held| me.is(&held.owner))
+        {
+            provisional_by_me.push(st.brief(issue));
+        }
+    }
     let (last_sync, meta_unreadable) = match ws.metadata(MetadataRead::Strict) {
-        Ok(meta) => (
-            meta.value("last_sync").cloned().unwrap_or(Value::Null),
-            false,
-        ),
+        Ok(meta) => (meta.last_sync(), false),
         Err(_) => (Value::Null, true),
     };
     let synced_at = last_sync.truthy().then(|| str_of(&last_sync));
@@ -205,8 +205,8 @@ fn tracker_summary(
     let line = tracker_line(&TrackerLine {
         prefix: &prefix,
         ready,
-        held_keys: &held_keys,
-        prov_keys: &prov_keys,
+        held: &held_by_me,
+        provisional: &provisional_by_me,
         waiting,
         unpublished: unpublished.as_ref(),
         unpublished_error: unpublished_error.as_deref(),
@@ -271,7 +271,7 @@ fn peer_claims(
         if me.is(&held.owner) {
             continue;
         }
-        if others.is_some_and(|o| o.thread_of(&holder_of(held)).is_some()) {
+        if others.is_some_and(|o| o.thread_of(&Holder::from(held)).is_some()) {
             continue;
         }
         peers.push(PeerClaim {
@@ -315,24 +315,6 @@ pub(super) struct Elsewhere<'s> {
     activity: ClaimActivity,
 }
 
-fn holder_of(claim: &Claim) -> Holder<'_> {
-    Holder {
-        owner: &claim.owner,
-        machine: &claim.machine,
-        agent: claim.agent.as_deref(),
-        thread: claim.thread.as_deref(),
-    }
-}
-
-fn offline_holder(offline: &Provisional) -> Holder<'_> {
-    Holder {
-        owner: &offline.owner,
-        machine: &offline.machine,
-        agent: offline.agent.as_deref(),
-        thread: offline.thread.as_deref(),
-    }
-}
-
 fn held_elsewhere<'s>(st: &'s State, others: &OtherThreads) -> Vec<Elsewhere<'s>> {
     let mut found = Vec::new();
     for issue in st.issues().filter(|issue| !st.is_done(issue)) {
@@ -353,11 +335,11 @@ fn held_elsewhere<'s>(st: &'s State, others: &OtherThreads) -> Vec<Elsewhere<'s>
             })
         };
         let other = match issue.claim() {
-            Some(claim) => elsewhere(holder_of(claim), claim.id, "confirmed"),
+            Some(claim) => elsewhere(claim.into(), claim.id, "confirmed"),
             None => issue
                 .provisional_claims()
                 .iter()
-                .find_map(|claim| elsewhere(offline_holder(claim), claim.id, "provisional")),
+                .find_map(|claim| elsewhere(claim.into(), claim.id, "provisional")),
         };
         if let Some(other) = other {
             found.push(other);
@@ -414,7 +396,7 @@ fn merged_issue(issue: &Issue) -> MergedIssue {
 fn candidates(st: &State, me: &Label, others: Option<&OtherThreads>) -> Vec<EventId> {
     let ours = |claim: &Claim| {
         me.is(&claim.owner)
-            || others.is_some_and(|others| others.thread_of(&holder_of(claim)).is_some())
+            || others.is_some_and(|others| others.thread_of(&Holder::from(claim)).is_some())
     };
     let mut found: Vec<&Issue> = (st.issues())
         .filter(|issue| !st.is_done(issue))

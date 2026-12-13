@@ -247,7 +247,7 @@ fn tracker(
     layout: Layout,
 ) -> Part {
     let meta = ws.metadata(MetadataRead::Lenient).unwrap_or_default();
-    let synced = meta.value("last_sync").cloned().unwrap_or(Value::Null);
+    let synced = meta.last_sync();
     let named = meta.value("name").filter(|name| name.truthy()).cloned();
     let read = load_journal(ws)
         .map_err(Failure::from)

@@ -16,15 +16,15 @@ use beadroll_sync::{
 
 pub(crate) use self::helpers::{
     ClaimStep, blocked_notes, claim_note, command_signature, map_details, map_details_of,
-    retire_on_delivery, still_held_or_retire, still_holds,
+    still_held_or_retire, still_holds,
 };
 use self::helpers::{Claimed, write_each_issue};
 use super::bundle::{GitContext, context_uids};
 use super::next::{ClaimNextArgs, ContextBundle, render_claimed};
 use super::show::ShownItem;
 use super::{
-    AnswerPolicy, AnswerTargets, Context, Failure, IssueRef, Line, Lookup, Payload, ProjectTarget,
-    Reply, Tone, encodable, issue_line, parse_fields,
+    AnswerPolicy, AnswerTargets, Context, Failure, IssueRef, Line, Lookup, Payload, Reply, Tone,
+    encodable, issue_line, parse_fields,
 };
 
 pub(crate) struct OwnershipArgs {
@@ -108,10 +108,8 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Reply, Fa
             None => GitContext::FromIssue,
         };
         let (value, lines) = render_claimed(ctx, &st, issue, note, args.bundle, git_context)?;
-        let outcome = Reply::new(value, lines)
-            .projected(projected, ProjectTarget::Root)
-            .answered_from(st);
-        return Ok(outcome.once_delivered(retire_on_delivery(accepted)));
+        let outcome = Reply::new(value, lines).projected_from(st, projected);
+        return Ok(outcome.retire_on_delivery(accepted));
     }
     let mut lines = Vec::with_capacity(after.len());
     let mut blocked = Vec::new();
@@ -127,10 +125,8 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Reply, Fa
         let notes = blocked_notes(&st, &blocked).into_iter();
         lines.extend(notes.map(|note| Line::toned(Tone::Warning, note)));
     }
-    let outcome = Reply::new(Value::Array(result), lines)
-        .projected(projected, ProjectTarget::Root)
-        .answered_from(st);
-    Ok(outcome.once_delivered(retire_on_delivery(accepted)))
+    let outcome = Reply::new(Value::Array(result), lines).projected_from(st, projected);
+    Ok(outcome.retire_on_delivery(accepted))
 }
 
 pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply, Failure> {
@@ -169,7 +165,7 @@ pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply,
     let issues = IssueRef::resolve_all(&after, &st)?;
     let (result, lines) = taken_over(&st, &issues, &written, &printed_text(reason.as_bytes()))?;
     let outcome = Reply::new(Value::Array(result), lines).answered_from(st);
-    Ok(outcome.once_delivered(retire_on_delivery(accepted)))
+    Ok(outcome.retire_on_delivery(accepted))
 }
 
 struct TakenOverItem {
@@ -276,5 +272,5 @@ pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply, 
         result.push(Value::from(item));
     }
     let outcome = Reply::new(Value::Array(result), lines).answered_from(st);
-    Ok(outcome.once_delivered(retire_on_delivery(accepted)))
+    Ok(outcome.retire_on_delivery(accepted))
 }
