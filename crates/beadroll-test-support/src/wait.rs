@@ -39,46 +39,125 @@ pub fn exited_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
     })
 }
 
+pub enum LaterPushes {
+    Proceed,
+    WaitForUpdate,
+    WaitForRelease,
+}
+
 pub struct HeldPush {
+    hooks: Vec<PathBuf>,
     pub started: PathBuf,
     pub finished: PathBuf,
     release: Open,
 }
 
 impl HeldPush {
+    pub fn stalled(&self) -> bool {
+        self.started.exists() && !self.finished.exists()
+    }
+
+    pub fn uninstall(self) {
+        for hook in self.hooks {
+            std::fs::remove_file(hook).expect("remove the push hook");
+        }
+    }
+
     pub fn release(&self) {
         std::fs::write(&self.release.0, b"").expect("release the first push");
     }
 }
 
+// An unrelated process may have non-UTF-8 arguments. On macOS a regular
+// expression over the process table can then fail before it finds our push.
+fn matching_processes(listing: &[u8], root: &str) -> Vec<String> {
+    String::from_utf8_lossy(listing)
+        .lines()
+        .filter(|row| row.contains(root))
+        .map(str::to_owned)
+        .collect()
+}
+
 impl Sandbox {
     pub fn hold_first_push(&self) -> HeldPush {
-        let started = self.root().join("first-hook");
-        let finished = self.root().join("hook-finished");
-        let release = self.root().join("release-first-hook");
-        let hook = self.origin().join("hooks").join("pre-receive");
+        self.hold_pushes(LaterPushes::Proceed, Duration::from_secs(60))
+    }
+
+    pub fn hold_pushes(&self, later: LaterPushes, limit: Duration) -> HeldPush {
+        let signals = tempfile::tempdir_in(self.root())
+            .expect("push signals")
+            .keep();
+        let started = signals.join("started");
+        let finished = signals.join("finished");
+        let release = signals.join("release");
+        let directory = self.origin().join("hooks");
+        let hook = directory.join("pre-receive");
+        let mut hooks = Vec::new();
+        let first = format!("mkdir {} 2>/dev/null", shell_quoted(signals.join("first")));
+        let (enter, follow) = match later {
+            LaterPushes::Proceed => (first, String::new()),
+            LaterPushes::WaitForRelease => (String::from("true"), String::new()),
+            LaterPushes::WaitForUpdate => {
+                let updated = shell_quoted(signals.join("updated"));
+                let after = directory.join("reference-transaction");
+                // A timed-out client may disconnect before post-receive runs.
+                executable(
+                    &after,
+                    format!("#!/bin/sh\nif [ \"$1\" = committed ]; then : > {updated}; fi\n"),
+                );
+                hooks.push(after);
+                (first, format!("wait_for {updated}"))
+            }
+        };
         let script = format!(
-            "#!/bin/sh\nif mkdir {} 2>/dev/null; then\n n=0\n while [ ! -f {} ] && [ \"$n\" -lt 1200 ]; \
-             do sleep .05; n=$((n+1)); done\n touch {}\nfi\nexit 0\n",
+            r#"#!/bin/sh
+wait_for() {{
+  n=0
+  while [ ! -f "$1" ] && [ "$n" -lt {} ]; do sleep 0.05; n=$((n+1)); done
+}}
+if {enter}; then
+  : > {}
+  wait_for {}
+  : > {}
+  exit 0
+fi
+{follow}
+exit 0
+"#,
+            limit.as_millis().div_ceil(50),
             shell_quoted(&started),
             shell_quoted(&release),
             shell_quoted(&finished)
         );
         executable(&hook, script);
+        hooks.push(hook);
         HeldPush {
+            hooks,
             started,
             finished,
             release: Open(release),
         }
     }
 
-    pub fn receive_pack_running(&self) -> bool {
-        let pattern = format!("receive-pack.*{}", self.origin().display());
-        let found = Command::new("pgrep")
-            .args(["-f", &pattern])
+    pub fn running_processes(&self) -> Vec<String> {
+        let listing = Command::new("ps")
+            .args(["-eww", "-o", "pid=,stat=,args="])
             .output()
-            .expect("pgrep runs");
-        !String::from_utf8_lossy(&found.stdout).trim().is_empty()
+            .expect("ps runs");
+        assert!(
+            listing.status.success(),
+            "ps failed with {}",
+            listing.status
+        );
+        matching_processes(&listing.stdout, &self.root().to_string_lossy())
+    }
+
+    pub fn receive_pack_running(&self) -> bool {
+        let origin = self.origin().to_string_lossy();
+        self.running_processes().iter().any(|row| {
+            row.split_once("receive-pack")
+                .is_some_and(|(_, args)| args.contains(origin.as_ref()))
+        })
     }
 
     pub fn await_remote_settled(&self) {
@@ -108,11 +187,21 @@ mod tests {
     }
 
     #[test]
+    fn non_utf8_arguments_do_not_hide_a_receiver_in_the_process_list() {
+        let listing = b"1 S other \xff\n2 S git-receive-pack /tmp/a[1]/origin.git\n3 S git-receive-pack /tmp/a1/origin.git\n";
+        assert_eq!(
+            matching_processes(listing, "/tmp/a[1]"),
+            ["2 S git-receive-pack /tmp/a[1]/origin.git"]
+        );
+    }
+
+    #[test]
     fn a_push_held_at_the_remote_is_running_until_its_hook_returns() {
         let this = std::env::current_exe().expect("the running test's own executable");
         let sandbox = Sandbox::selecting(this, None);
         assert!(!sandbox.receive_pack_running());
-        let held = sandbox.hold_first_push();
+        let held = sandbox.hold_pushes(LaterPushes::WaitForUpdate, REMOTE_SETTLES);
+        let updated = held.started.with_file_name("updated");
         let seed = sandbox.root().join("seed");
         crate::git(
             crate::GIT_IDENTITY
@@ -128,10 +217,18 @@ mod tests {
         wait_until("the push to reach the hook", REMOTE_SETTLES, || {
             held.started.exists()
         });
+        assert!(held.stalled());
+        assert!(!updated.exists());
         assert!(sandbox.receive_pack_running());
         held.release();
         sandbox.await_remote_settled();
         assert!(push.wait().expect("git push ends").success());
+        assert!(sandbox.running_processes().is_empty());
         assert!(held.finished.exists());
+        assert!(updated.exists());
+        held.uninstall();
+        for name in ["pre-receive", "reference-transaction"] {
+            assert!(!sandbox.origin().join("hooks").join(name).exists());
+        }
     }
 }

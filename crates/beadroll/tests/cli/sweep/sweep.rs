@@ -110,13 +110,17 @@ pub(super) fn verdict(
     run: &(dyn Fn(Schedule) -> Report + Sync),
 ) -> Result<(), String> {
     let cores = std::thread::available_parallelism().map_or(4, usize::from);
-    let reports = pool_map(cores.min(chosen.len()).max(1), chosen, |&schedule| {
-        run(schedule)
-    });
-    let failures: Vec<String> = reports
+    // A timed push must reach its hook within a second. Running it beside a
+    // full pool of other Git processes can exhaust that budget at startup.
+    let (timed, others): (Vec<_>, Vec<_>) = chosen
         .iter()
+        .copied()
+        .partition(|schedule| schedule.later_pushes().is_some());
+    let failures: Vec<String> = [(timed, cores.min(4)), (others, cores)]
+        .into_iter()
+        .flat_map(|(jobs, workers)| pool_map(workers.min(jobs.len()), &jobs, |&job| run(job)))
         .filter(|report| !report.violations.is_empty())
-        .map(|report| describe(report, variant))
+        .map(|report| describe(&report, variant))
         .collect();
     if failures.is_empty() {
         return Ok(());

@@ -47,7 +47,7 @@ fn check_timeout(first: FirstPush, expected: &[&str]) {
                         remote_kinds(&sandbox).len() > before
                     })
                 }
-                FirstPush::Fenced => held.started.exists() && !held.finished.exists(),
+                FirstPush::Fenced => held.stalled(),
             })
         },
     );

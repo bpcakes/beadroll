@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, Run, json_id, reported_code};
+use beadroll_test_support::{Json, Machine, Run, json_id};
 
 mod oracle;
 
@@ -7,7 +7,8 @@ use std::time::Instant;
 
 use self::oracle::{check_claims, expected_ready, exported_keys, settled};
 use super::{
-    Rng, details, each, joined, machines, missing, realized, reply, run_json, sorted, viewed, words,
+    MACHINES, Rng, details, each, expected_error, joined, missing, random_update, realized, reply,
+    run_json, seed_machines, sorted, viewed, words,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,18 +46,6 @@ const ACTIONS: [(Action, usize); 12] = [
     (Action::Release, 5),
     (Action::Takeover, 4),
     (Action::Sync, 6),
-];
-
-const ALLOWED: [&str; 9] = [
-    "ALREADY_CLAIMED",
-    "NOT_OWNER",
-    "CLAIMED_BY_OTHER",
-    "VALIDATION",
-    "STATUS_CONFLICT",
-    "CYCLE",
-    "ISSUE_NOT_FOUND",
-    "SYNC_CONFLICT",
-    "REMOTE_UNREACHABLE",
 ];
 
 struct Keys {
@@ -142,7 +131,7 @@ fn work(
     claims: &mut BTreeMap<String, Json>,
 ) -> Done {
     let mut rng = Rng::new(seed + wave as u64 * 101 + mi as u64 * 907);
-    let partitioned = mi == wave % 6 || mi == (wave + 2) % 6;
+    let partitioned = mi == wave % MACHINES || mi == (wave + 2) % MACHINES;
     let mut done = Done::default();
     for step in 0..per_wave {
         let args = command(
@@ -169,10 +158,11 @@ fn work(
         if exit == 0 {
             done.record(&row, &run, claims);
         } else {
-            let code = reported_code(&run)
-                .unwrap_or_else(|| panic!("unstructured error {row:?}: {}", run.stderr));
-            assert!(ALLOWED.contains(&code.as_str()), "{row:?}: {}", run.stderr);
-            row.error = Some(code);
+            row.error = Some(expected_error(
+                &run,
+                &row,
+                &["SYNC_CONFLICT", "REMOTE_UNREACHABLE"],
+            ));
         }
         done.rows.push(row);
     }
@@ -192,21 +182,7 @@ fn command(
         Action::Show => words(["show", rng.choice(&keys.all)]),
         Action::List => words(["list", "--all", "--limit", "0"]),
         Action::Ready => words(["ready"]),
-        Action::Edit => {
-            let priority = rng.below(5).to_string();
-            let edit = *rng.choice(&["--add-label", "--remove-label"]);
-            let label = format!("tag{}", rng.below(4));
-            words([
-                "update",
-                key,
-                "--notes",
-                &tag,
-                "--priority",
-                &priority,
-                edit,
-                &label,
-            ])
-        }
+        Action::Edit => random_update(rng, key, &tag, &["tag0", "tag1", "tag2", "tag3"]),
         Action::Comment => words(["comments", "add", key, &format!("synthetic {tag}")]),
         Action::Create => words(["create", &format!("new {tag}")]),
         Action::Dep => {
@@ -270,15 +246,8 @@ struct Fleet {
 fn run_concurrent_stress(waves: usize, per_wave: usize, seed: u64) -> Fleet {
     let started = Instant::now();
     let sandbox = crate::sandbox();
-    let machines = machines(&sandbox, "wave");
-    let first = &machines[0];
-    first.bead(["init", "--prefix", "wave"]);
-    let create = |title: String| json_id(&first.bead(["create", &title]).expect("an issue"));
-    let editable: Vec<String> = (0..24).map(|n| create(format!("editable {n}"))).collect();
-    let owned: Vec<String> = (0..12).map(|n| create(format!("ownership {n}"))).collect();
-    for machine in &machines {
-        machine.bead(["sync"]);
-    }
+    let (machines, [editable, owned]) =
+        seed_machines(&sandbox, "wave", [("editable", 24), ("ownership", 12)]);
     let all = editable.iter().chain(&owned).cloned().collect();
     let mut fleet = Fleet {
         machines,
@@ -288,7 +257,7 @@ fn run_concurrent_stress(waves: usize, per_wave: usize, seed: u64) -> Fleet {
             all,
         },
         histories: Vec::new(),
-        claims: (0..6).map(|_| BTreeMap::new()).collect(),
+        claims: (0..MACHINES).map(|_| BTreeMap::new()).collect(),
         generations: BTreeMap::new(),
         operations: 0,
         counts: BTreeMap::new(),
@@ -300,7 +269,7 @@ fn run_concurrent_stress(waves: usize, per_wave: usize, seed: u64) -> Fleet {
         fleet.check(wave);
     }
     eprintln!(
-        "passed: {} operations on 6 machines in {waves} waves of {per_wave}, seed {seed}, \
+        "passed: {} operations on {MACHINES} machines in {waves} waves of {per_wave}, seed {seed}, \
          {:.1} s; counts {:?}; domain errors {:?}",
         fleet.operations,
         started.elapsed().as_secs_f64(),

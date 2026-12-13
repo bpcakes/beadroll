@@ -3,11 +3,11 @@ use std::time::Instant;
 
 use beadroll_core::id::EventId;
 use beadroll_sync::NetworkMode;
-use beadroll_test_support::{Json, Machine, Run, json_id, reported_code};
+use beadroll_test_support::{Json, Machine, Run, json_id};
 
 use super::{
-    Rng, details, each, machines, missing, realized, replayed, reply, run_json, sorted,
-    status_disputed, words,
+    MACHINES, Rng, details, each, expected_error, missing, random_update, realized, replayed,
+    reply, run_json, seed_machines, sorted, status_disputed, words,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -39,16 +39,6 @@ const ACTIONS: [(Action, usize); 12] = [
     (Action::Release, 4),
     (Action::Takeover, 3),
     (Action::Sync, 9),
-];
-
-const ALLOWED: [&str; 7] = [
-    "ISSUE_NOT_FOUND",
-    "VALIDATION",
-    "STATUS_CONFLICT",
-    "ALREADY_CLAIMED",
-    "NOT_OWNER",
-    "CLAIMED_BY_OTHER",
-    "CYCLE",
 ];
 
 #[derive(Default)]
@@ -123,14 +113,7 @@ struct Soak {
 fn audit_model_run(operations: usize, seed: u64) -> Soak {
     let started = Instant::now();
     let sandbox = crate::sandbox();
-    let machines = machines(&sandbox, "soak");
-    let root = &machines[0];
-    root.bead(["init", "--prefix", "soak"]);
-    let create = |title: String| json_id(&root.bead(["create", &title]).expect("an issue"));
-    let keys = (0..24).map(|n| create(format!("seed issue {n}"))).collect();
-    for machine in &machines {
-        machine.bead(["sync"]);
-    }
+    let (machines, [keys]) = seed_machines(&sandbox, "soak", [("seed issue", 24)]);
     let mut soak = Soak {
         machines,
         keys,
@@ -149,7 +132,7 @@ fn audit_model_run(operations: usize, seed: u64) -> Soak {
         }
     }
     eprintln!(
-        "passed: {operations} operations on 6 machines, seed {seed}, {:.1} s; counts {:?}; \
+        "passed: {operations} operations on {MACHINES} machines, seed {seed}, {:.1} s; counts {:?}; \
          errors {:?}; {} accepted online claims",
         started.elapsed().as_secs_f64(),
         soak.counts,
@@ -162,10 +145,10 @@ fn audit_model_run(operations: usize, seed: u64) -> Soak {
 impl Soak {
     fn step(&mut self, rng: &mut Rng, step: usize) {
         if step % 160 == 1 {
-            let chosen = rng.below(6);
+            let chosen = rng.below(MACHINES);
             self.partitions.insert(chosen, step + rng.range(40, 100));
         }
-        let mi = rng.below(6);
+        let mi = rng.below(MACHINES);
         let offline = self.partitions.get(&mi).is_some_and(|&end| end >= step);
         let args = self.command(
             rng,
@@ -189,9 +172,7 @@ impl Soak {
         if row.exit == 0 {
             self.record(&row, &run);
         } else {
-            let code = reported_code(&run)
-                .unwrap_or_else(|| panic!("{row:?}: unstructured error: {}", run.stderr));
-            assert!(ALLOWED.contains(&code.as_str()), "{row:?}: {}", run.stderr);
+            let code = expected_error(&run, &row, &[]);
             *self.errors.entry(code).or_default() += 1;
         }
     }
@@ -203,22 +184,12 @@ impl Soak {
             Action::Show => words(["show", key]),
             Action::List => words(["list", "--all", "--limit", "0"]),
             Action::Ready => words(["ready"]),
-            Action::Update => {
-                let notes = format!("step {step} machine {mi}");
-                let priority = rng.below(5).to_string();
-                let edit = *rng.choice(&["--add-label", "--remove-label"]);
-                let label = *rng.choice(&["alpha", "beta", "gamma"]);
-                words([
-                    "update",
-                    key,
-                    "--notes",
-                    &notes,
-                    "--priority",
-                    &priority,
-                    edit,
-                    label,
-                ])
-            }
+            Action::Update => random_update(
+                rng,
+                key,
+                &format!("step {step} machine {mi}"),
+                &["alpha", "beta", "gamma"],
+            ),
             Action::Create => words(["create", &format!("generated {step}")]),
             Action::Close if self.model.holder.contains_key(key) => words(["show", key]),
             Action::Close => words(["close", key, "--offline"]),

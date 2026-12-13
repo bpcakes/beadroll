@@ -4,6 +4,9 @@ mod run;
 
 use std::collections::BTreeMap;
 
+use beadroll_test_support::LaterPushes;
+
+use crate::fixtures::words;
 use call::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,42 +41,38 @@ struct Op {
     argv: fn(&Keys) -> Vec<String>,
 }
 
-fn words(words: &[&str]) -> Vec<String> {
-    words.iter().map(|word| (*word).to_owned()).collect()
-}
-
 const OPS: [Op; 9] = [
     Op {
         name: "claim",
         pre: Pre::Free,
-        argv: |k| words(&["claim", k.of('X')]),
+        argv: |k| words(["claim", k.of('X')]),
     },
     Op {
         name: "release",
         pre: Pre::A1Holds,
-        argv: |k| words(&["release", k.of('X')]),
+        argv: |k| words(["release", k.of('X')]),
     },
     Op {
         name: "takeover",
         pre: Pre::B1Holds,
-        argv: |k| words(&["takeover", k.of('X'), "--reason", "sweep"]),
+        argv: |k| words(["takeover", k.of('X'), "--reason", "sweep"]),
     },
     Op {
         name: "close",
         pre: Pre::A1Holds,
-        argv: |k| words(&["close", k.of('X'), "--reason", "done"]),
+        argv: |k| words(["close", k.of('X'), "--reason", "done"]),
     },
     Op {
         name: "delete",
         pre: Pre::A1Holds,
-        argv: |k| words(&["delete", k.of('X'), "--reason", "gone"]),
+        argv: |k| words(["delete", k.of('X'), "--reason", "gone"]),
     },
     Op {
         name: "update-edits",
         pre: Pre::Free,
         argv: |k| {
             let x = k.of('X');
-            words(&[
+            words([
                 "update",
                 x,
                 "--claim",
@@ -87,17 +86,17 @@ const OPS: [Op; 9] = [
     Op {
         name: "update-parent",
         pre: Pre::Free,
-        argv: |k| words(&["update", k.of('X'), "--claim", "--parent", k.of('P')]),
+        argv: |k| words(["update", k.of('X'), "--claim", "--parent", k.of('P')]),
     },
     Op {
         name: "update-closed",
         pre: Pre::Free,
-        argv: |k| words(&["update", k.of('X'), "--claim", "--status", "closed"]),
+        argv: |k| words(["update", k.of('X'), "--claim", "--status", "closed"]),
     },
     Op {
         name: "sync",
         pre: Pre::Sync,
-        argv: |_| words(&["sync"]),
+        argv: |_| words(["sync"]),
     },
 ];
 
@@ -132,11 +131,21 @@ fn applicable(op: &str, fault: &str) -> bool {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Schedule {
     op: &'static str,
     fault: &'static str,
     pair: &'static str,
+}
+
+impl Schedule {
+    fn later_pushes(self) -> Option<LaterPushes> {
+        match self.fault {
+            "timeout-fenced" => Some(LaterPushes::Proceed),
+            "timeout-landed" => Some(LaterPushes::WaitForUpdate),
+            _ => None,
+        }
+    }
 }
 
 fn schedules() -> Vec<Schedule> {
@@ -216,30 +225,6 @@ fn fault_fired(fault: &str, rc: Rc, stalled: FaultProgress) -> bool {
         _ => stalled == FaultProgress::Stalled,
     }
 }
-
-const STALL_FENCED: &str = "#!/bin/sh
-# The first push stalls until the test releases it, then lets receive-pack try its update; every
-# later push (the fence) goes straight through, so the fence lands first and the stalled one loses.
-if mkdir {root}/hook-first 2>/dev/null; then
-  touch {root}/hook-started
-  n=0; while [ ! -f {root}/hook-release ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done
-  touch {root}/hook-finished
-fi
-exit 0
-";
-
-const STALL_LANDED: &str = "#!/bin/sh
-# The first push stalls until the test releases it and then lands; every later push (the fence)
-# waits behind it, so the first one wins and the fence's ref update fails.
-if mkdir {root}/hook-first 2>/dev/null; then
-  touch {root}/hook-started
-  n=0; while [ ! -f {root}/hook-release ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done
-  touch {root}/hook-finished; exit 0
-fi
-n=0; while [ ! -f {root}/hook-finished ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done
-sleep 0.3
-exit 0
-";
 
 const NET_TIMEOUT: &str = "1.0";
 

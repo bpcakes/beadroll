@@ -17,6 +17,10 @@ pub(crate) const COMPACT_ASCII: Format = Format {
     ..Format::COMPACT
 };
 
+pub(crate) fn words<const N: usize>(parts: [&str; N]) -> Vec<String> {
+    Vec::from(parts.map(str::to_owned))
+}
+
 pub(crate) fn comment_texts(issue: &Json) -> Vec<&str> {
     let comments = issue["comments"].as_array().expect("the issue's comments");
     comments

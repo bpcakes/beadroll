@@ -37,7 +37,6 @@ pub(super) struct Step {
     pub(super) code: Option<String>,
     pub(super) ms: u128,
     pub(super) out: Option<Json>,
-    pub(super) raw: String,
     pub(super) err: String,
 }
 
