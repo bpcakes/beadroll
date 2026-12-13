@@ -5,9 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use beadroll_core::json::{Format, write};
-use beadroll_test_support::{
-    HeldPush, Json, LaterPushes, Machine, REMOTE_SETTLES, Sandbox, executable, within,
-};
+use beadroll_test_support::{HeldPush, Json, Machine, REMOTE_SETTLES, Sandbox, executable, within};
 
 use super::call::{Step, exec, tail};
 use super::{A1, A2, B1, C1, Keys, OPS, Op, Pre, Schedule, Variant, fault_env, fault_fired};
@@ -211,12 +209,9 @@ impl Run {
     }
 
     fn stall(&self) -> Option<HeldPush> {
-        let later = match self.schedule.fault {
-            "timeout-fenced" => LaterPushes::Proceed,
-            "timeout-landed" => LaterPushes::WaitForUpdate,
-            _ => return None,
-        };
-        Some(self.sandbox.hold_pushes(later, REMOTE_SETTLES))
+        self.schedule
+            .later_pushes()
+            .map(|later| self.sandbox.hold_pushes(later, REMOTE_SETTLES))
     }
 
     fn fired(&self, op: &Step, held: FaultProgress) {

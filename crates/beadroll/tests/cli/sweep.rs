@@ -4,6 +4,8 @@ mod run;
 
 use std::collections::BTreeMap;
 
+use beadroll_test_support::LaterPushes;
+
 use crate::fixtures::words;
 use call::Rc;
 
@@ -129,11 +131,21 @@ fn applicable(op: &str, fault: &str) -> bool {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Schedule {
     op: &'static str,
     fault: &'static str,
     pair: &'static str,
+}
+
+impl Schedule {
+    fn later_pushes(self) -> Option<LaterPushes> {
+        match self.fault {
+            "timeout-fenced" => Some(LaterPushes::Proceed),
+            "timeout-landed" => Some(LaterPushes::WaitForUpdate),
+            _ => None,
+        }
+    }
 }
 
 fn schedules() -> Vec<Schedule> {
