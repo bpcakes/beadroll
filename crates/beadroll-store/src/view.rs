@@ -121,11 +121,12 @@ pub(crate) fn pending_listed(ws: &Workspace, state: &mut State) -> Result<usize,
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::path::Path;
 
     use beadroll_core::id::EventId;
     use beadroll_core::json::Fields;
-    use beadroll_test_support::events::{Event, id, writer_id};
+    use beadroll_core::state::State;
+    use beadroll_test_support::events::{Event, id, titled, uid, writer_id};
 
     use super::{
         pending_listed, projection_selecting, view_after_write, view_issues, view_outline,
@@ -133,20 +134,17 @@ mod tests {
     };
     use crate::journal::{append_events, encode_events, pending_dir, pending_paths};
     use crate::projection::texts_path;
-    use crate::{Configuration, Settings, Workspace};
+    use crate::{Settings, Workspace};
 
-    fn seeded_workspace(home: &std::path::Path) -> (Workspace, EventId) {
-        let mut settings = Settings::at_home(home, None);
+    fn workspace(home: &Path, failpoints: Option<&str>) -> Workspace {
+        let mut settings = Settings::at_home(home, failpoints);
         settings.build = Some("test-build".to_owned());
-        let ws = Workspace::new(
-            Arc::new(settings),
-            "store",
-            None,
-            None,
-            Configuration::default(),
-        )
-        .unwrap();
-        let issue_id = EventId::parse(&id(2)).unwrap();
+        crate::testing::workspace(settings, "store")
+    }
+
+    fn seeded_workspace() -> (tempfile::TempDir, Workspace, EventId) {
+        let home = tempfile::tempdir().unwrap();
+        let ws = workspace(home.path(), None);
         let init = Event::new(&id(1), "init")
             .replica("aa000001")
             .without("issue")
@@ -171,13 +169,37 @@ mod tests {
             )
             .json();
         append_events(&ws, writer_id("aa000001"), [init, create]).unwrap();
-        (ws, issue_id)
+        (home, ws, uid(2))
+    }
+
+    #[track_caller]
+    fn assert_hydrated(state: &State, uid: EventId) {
+        state
+            .issue(uid)
+            .expect("selected issue")
+            .hydrated()
+            .expect("loaded texts");
+    }
+
+    #[track_caller]
+    fn assert_projection(ws: &Workspace, uid: EventId, expected_calls: usize) {
+        let mut calls = 0;
+        let (view, key) = projection_selecting::<_, super::ViewError>(ws, |st| {
+            calls += 1;
+            let issue = st.resolve("ex-1").unwrap();
+            Ok((issue.key().to_owned(), vec![issue.uid()]))
+        })
+        .unwrap();
+        assert_eq!(calls, expected_calls);
+        assert_eq!(key, "ex-1");
+        assert_eq!(view.pending_attempts, 0);
+        assert_eq!(view.placed_heads, [uid]);
+        assert_hydrated(&view.state, uid);
     }
 
     #[test]
     fn pending_listed_is_idempotent_and_counts_attempt_files_once() {
-        let home = tempfile::tempdir().unwrap();
-        let (ws, uid) = seeded_workspace(home.path());
+        let (_home, ws, uid) = seeded_workspace();
         std::fs::create_dir_all(pending_dir(&ws)).unwrap();
         let attempt = [
             Event::claim(&id(3), "online", 1)
@@ -189,11 +211,7 @@ mod tests {
                 .replica("aa000001")
                 .deps(&[&id(3)])
                 .issue(&id(2))
-                .data(
-                    Fields::new()
-                        .with("fields", Fields::new().with("title", "Next"))
-                        .into_value(),
-                )
+                .data(titled("Next").into())
                 .json(),
         ];
         let (path, _) = pending_paths(&ws, &attempt).unwrap();
@@ -208,14 +226,13 @@ mod tests {
         assert_eq!(st.issue(uid).unwrap().unconfirmed().len(), 2);
 
         let st = view_after_write(&ws, Some(st), &[uid]).unwrap();
-        assert!(st.issue(uid).unwrap().hydrated().is_ok());
+        assert_hydrated(&st, uid);
         assert_eq!(st.issue(uid).unwrap().unconfirmed().len(), 2);
     }
 
     #[test]
     fn selecting_views_re_run_selector_on_text_cache_fallback() {
-        let home = tempfile::tempdir().unwrap();
-        let (ws, uid) = seeded_workspace(home.path());
+        let (_home, ws, uid) = seeded_workspace();
         let clear_texts = || {
             let outline = view_outline(&ws).unwrap();
             std::fs::remove_file(texts_path(&ws)).unwrap();
@@ -232,7 +249,7 @@ mod tests {
         .unwrap();
         assert_eq!(calls, 2);
         assert_eq!(selected_uid, uid);
-        assert!(st.issue(uid).unwrap().hydrated().is_ok());
+        assert_hydrated(&st, uid);
 
         clear_texts();
         let mut selections = 0;
@@ -242,7 +259,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(uids, [uid, uid]);
-        assert!(st.issue(uid).unwrap().hydrated().is_ok());
+        assert_hydrated(&st, uid);
 
         let written = clear_texts();
         let mut written_calls = 0;
@@ -253,57 +270,27 @@ mod tests {
             })
             .unwrap();
         assert_eq!(count, 2);
-        assert!(st.issue(uid).unwrap().hydrated().is_ok());
+        assert_hydrated(&st, uid);
 
         let written = clear_texts();
         let st = view_after_write(&ws, Some(written), &[uid]).unwrap();
-        assert!(st.issue(uid).unwrap().hydrated().is_ok());
+        assert_hydrated(&st, uid);
 
         clear_texts();
         let st = view_after_write(&ws, None, &[uid, uid]).unwrap();
-        assert!(st.issue(uid).unwrap().hydrated().is_ok());
+        assert_hydrated(&st, uid);
 
         clear_texts();
-        let mut proj_calls = 0usize;
-        let (store_view, key) = projection_selecting::<_, super::ViewError>(&ws, |st| {
-            proj_calls += 1;
-            let issue = st.resolve("ex-1").unwrap();
-            Ok((issue.key().to_owned(), vec![issue.uid()]))
-        })
-        .unwrap();
-        assert_eq!(proj_calls, 2);
-        assert_eq!(key, "ex-1");
-        assert_eq!(store_view.pending_attempts, 0);
-        assert_eq!(store_view.placed_heads, [uid]);
-        assert!(store_view.state.issue(uid).unwrap().hydrated().is_ok());
+        assert_projection(&ws, uid, 2);
     }
 
     #[test]
     fn projection_selecting_reads_warm_placed_heads_without_loading_index() {
-        let home = tempfile::tempdir().unwrap();
-        let (ws, uid) = seeded_workspace(home.path());
+        let (home, ws, uid) = seeded_workspace();
         let _ = view_outline(&ws).unwrap();
 
-        let mut reader_settings =
-            Settings::at_home(home.path(), Some("projection.read-index@always=sleep(0)"));
-        reader_settings.build = Some("test-build".to_owned());
-        let reader = Workspace::new(
-            Arc::new(reader_settings),
-            "store",
-            None,
-            None,
-            Configuration::default(),
-        )
-        .unwrap();
-
-        let (store_view, key) = projection_selecting::<_, super::ViewError>(&reader, |st| {
-            let issue = st.resolve("ex-1").unwrap();
-            Ok((issue.key().to_owned(), vec![issue.uid()]))
-        })
-        .unwrap();
-        assert_eq!(key, "ex-1");
-        assert_eq!(store_view.placed_heads, [uid]);
+        let reader = workspace(home.path(), Some("projection.read-index@always=sleep(0)"));
+        assert_projection(&reader, uid, 1);
         assert_eq!(reader.settings.failpoints.hits("projection.read-index"), 0);
-        assert!(store_view.state.issue(uid).unwrap().hydrated().is_ok());
     }
 }

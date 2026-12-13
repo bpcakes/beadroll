@@ -3,8 +3,8 @@ use std::path::Path;
 
 use beadroll_git::IoError;
 use beadroll_store::{
-    AttemptPayload, AttemptTarget, Error, Workspace, encode_events, load_pending, pending_dir,
-    pending_paths, sweep_pending,
+    AttemptPayload, AttemptTarget, Error, Workspace, encode_events, load_pending,
+    load_pending_files, load_pending_files_into, pending_dir, pending_paths, sweep_pending,
 };
 use beadroll_test_support::events::{Event, id};
 
@@ -97,22 +97,29 @@ fn a_locked_read_skips_an_unreadable_pending_attempt_and_a_sweep_reports_it() {
     let home = tempfile::tempdir().unwrap();
     let ws = pending_workspace(home.path());
     let pending = pending_dir(&ws);
-    let unreadable = pending.join(format!("{}.json", id(1)));
+    let unreadable = pending.join(format!("{}.json", id(2)));
     let receipt = unreadable.with_extension("command");
     std::fs::create_dir(&unreadable).unwrap();
     std::fs::write(&receipt, b"{}").unwrap();
     let read_error = std::fs::read(&unreadable).unwrap_err();
 
-    let valid = [Event::new(&id(2), "claim").json()];
-    let (path, _) = pending_paths(&ws, &valid).unwrap();
-    std::fs::write(path, encode_events(&valid).unwrap()).unwrap();
+    // Sorted reads encounter a valid attempt on either side of the unreadable one.
+    let valid = [1, 3].map(|n| vec![Event::new(&id(n), "claim").json()]);
+    for events in &valid {
+        let (path, _) = pending_paths(&ws, events).unwrap();
+        std::fs::write(path, encode_events(events).unwrap()).unwrap();
+    }
 
     let lock = ws.lock().unwrap();
-    assert_eq!(load_pending(&ws).unwrap(), [valid]);
+    assert_eq!(load_pending(&ws).unwrap(), valid);
+    let expected = Error::Io(IoError::at(&read_error, &unreadable));
+    let mut attempts = Vec::new();
     assert_eq!(
-        sweep_pending(&lock).unwrap_err(),
-        Error::Io(IoError::at(&read_error, &unreadable))
+        load_pending_files_into(&ws, &mut attempts).unwrap_err(),
+        expected
     );
+    assert_eq!(attempts, &valid[..1]);
+    assert_eq!(sweep_pending(&lock).unwrap_err(), expected);
     assert!(unreadable.is_dir());
     assert_eq!(std::fs::read(receipt).unwrap(), b"{}");
 }
@@ -127,6 +134,9 @@ fn load_pending_stays_read_only_and_sweep_removes_receipt_before_junk_attempt() 
     std::fs::create_dir(&receipt).unwrap();
     let lock = ws.lock().unwrap();
     assert!(load_pending(&ws).unwrap().is_empty());
+    let snapshot = load_pending_files(&ws).unwrap();
+    assert_eq!(snapshot.listed, std::slice::from_ref(&junk));
+    assert!(snapshot.attempts.is_empty());
     assert!(junk.exists() && receipt.is_dir());
     io_failure(sweep_pending(&lock));
     assert!(
