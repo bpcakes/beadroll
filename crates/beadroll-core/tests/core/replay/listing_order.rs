@@ -28,6 +28,32 @@ fn keys(items: &[&Issue]) -> Vec<String> {
 }
 
 #[test]
+fn small_and_large_listings_keep_the_same_order_at_every_length() {
+    let mut fixture = Fixture::new();
+    for n in 0..64 {
+        let uid = fixture.create(&format!("au-{}", 64 - n));
+        let last = fixture.last();
+        fixture.event(
+            "set",
+            Some(&uid),
+            "seed",
+            &[&last],
+            fields(Field::Priority, json!(n % 5)),
+        );
+    }
+    let state = fixture.state();
+    let mut all: Vec<_> = state.issues().collect();
+    all.reverse();
+    for n in 0..=all.len() {
+        let mut actual = all[..n].to_vec();
+        let mut expected = actual.clone();
+        reference(&mut expected);
+        sort_for_listing(&mut actual);
+        assert_eq!(keys(&actual), keys(&expected), "length {n}");
+    }
+}
+
+#[test]
 fn issues_are_listed_by_priority_then_creation_in_whatever_order_they_come() {
     let mut f = Fixture::new();
     for (n, priority) in [2, 0, 1, 2, 0, 3, 1, 2, 0, 1, 2, 4].into_iter().enumerate() {

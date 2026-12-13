@@ -14,7 +14,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::event::{BLOCKS, DONE, Field, PARENT_CHILD, status};
 use crate::id::EventId;
-use crate::json::{self, Fields, Format, Object, Value};
+use crate::json::{self, Fields, Format, Int, Object, Value};
 use crate::state::{HydratedIssue, Issue, Register, State, Texts};
 use crate::time::event_time;
 
@@ -350,20 +350,23 @@ impl State {
 }
 
 pub fn sort_for_listing(items: &mut [&Issue]) {
-    items.sort_by(|a, b| listing_order(a, b));
+    if items.len() <= 4 {
+        items.sort_by(|a, b| listing_order(a, b));
+    } else {
+        items.sort_by_cached_key(|issue| listing_key(issue));
+    }
 }
 
 fn listing_order(a: &Issue, b: &Issue) -> std::cmp::Ordering {
-    a.priority()
-        .cmp(&b.priority())
-        .then_with(|| created(a).cmp(created(b)))
-        .then_with(|| a.key().cmp(b.key()))
+    listing_key(a).cmp(&listing_key(b))
 }
 
-fn created(issue: &Issue) -> &str {
-    (issue.get(Field::CreatedAt))
+fn listing_key(issue: &Issue) -> (Int, &str, &str) {
+    let created = issue
+        .get(Field::CreatedAt)
         .and_then(Value::as_str)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    (issue.priority().number(), created, issue.key())
 }
 
 pub(crate) fn split(register: &Register) -> bool {
