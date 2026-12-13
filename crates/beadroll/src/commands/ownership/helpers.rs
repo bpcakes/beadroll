@@ -84,7 +84,7 @@ impl ClaimStep<'_> {
             if st.disputed(issue, Field::Status) {
                 return Err(status_conflict_failure(st, issue));
             }
-            if held.is_some_and(|held| me.is(&held.owner)) {
+            if me.claim_id_on(issue).is_some() {
                 return Ok(());
             }
             if let Some(held) = held

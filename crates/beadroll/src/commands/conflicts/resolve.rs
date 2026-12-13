@@ -16,7 +16,7 @@ use super::super::publish::{
 };
 use super::super::show::ShownItem;
 use super::super::{
-    Context, Failure, IssueRef, Line, Lookup, Reply, Tone, holds_nothing, need_tracker,
+    Context, Failure, IssueRef, Line, Lookup, Reply, Tone, Transition, holds_nothing, need_tracker,
     parse_priority, refuse_foreign_claim, text,
 };
 
@@ -211,7 +211,7 @@ fn choose_resolution(
         None => picked.close_reason.as_ref().map(str_of),
     };
     if field == Field::Status {
-        validate_adopted_status(picked.value.as_str().unwrap_or_default())?;
+        validate_status(picked.value.as_str().unwrap_or_default(), status_shaped)?;
     }
     let value = match field.kind() {
         FieldType::Int => IntegerField::read(&picked.value)
@@ -250,21 +250,8 @@ fn pick_alternative<'a>(
         .ok_or_else(|| Failure::new(Code::Validation, "no conflicting values"))
 }
 
-fn validate_authored_status(raw: &str) -> Result<(), Failure> {
-    if !STATUSES.contains(&raw) || raw == status::IN_PROGRESS {
-        return Err(Failure::new(
-            Code::Validation,
-            format!(
-                "cannot settle status to {}: choose open, blocked, deferred, closed or tombstone",
-                repr_str(raw)
-            ),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_adopted_status(raw: &str) -> Result<(), Failure> {
-    if raw == status::IN_PROGRESS || !status_shaped(raw) {
+fn validate_status(raw: &str, allowed: impl FnOnce(&str) -> bool) -> Result<(), Failure> {
+    if raw == status::IN_PROGRESS || !allowed(raw) {
         return Err(Failure::new(
             Code::Validation,
             format!(
@@ -290,7 +277,7 @@ fn parse_value(field: Field, raw: &str) -> Result<Value, Failure> {
         return Ok(Value::from(parse_priority(raw)?));
     }
     if field == Field::Status {
-        validate_authored_status(raw)?;
+        validate_status(raw, |status| STATUSES.contains(&status))?;
         return Ok(Value::from(raw));
     }
     match field.kind() {
@@ -333,56 +320,36 @@ fn apply_resolution(
     let disputed = st.disputed_fields(issue);
     let field = pick_disputed_field(&key, &disputed, req.chosen_field)?;
     let (value, reason) = choose_resolution(st, issue, field, req)?;
-    if field == Field::Status {
+    let transition = if field == Field::Status {
         if req.force == ForceMode::RefuseForeign {
             refuse_foreign_claim(issue, &me)?;
         }
-        let target = value.as_str().unwrap_or_default();
-        let mut named = None;
-        let emitted = match target {
-            status::CLOSED | status::TOMBSTONE => {
-                let op = if target == status::TOMBSTONE {
-                    OpName::Delete
-                } else {
-                    OpName::Close
-                };
-                let claim_id = issue.claim().filter(|c| me.is(&c.owner)).map(|c| c.id);
-                if claim_id.is_some() {
-                    named = Some(op);
-                }
-                let data = Fields::new()
-                    .with_some("claim", claim_id.map(|id| id.to_string()))
-                    .with_some("reason", reason.as_deref().filter(|r| !r.is_empty()))
-                    .into_object();
-                tx.emit(op, Some(uid), data, None)?
-            }
-            status::OPEN => {
-                let data = Fields::new()
-                    .with_some("reason", reason.as_deref().filter(|r| !r.is_empty()))
-                    .into_object();
-                tx.emit(OpName::Reopen, Some(uid), data, None)?
-            }
-            other => {
-                let changed = Fields::new().with("status", other).into_object();
-                let data = Fields::new().with("fields", changed).into_object();
-                tx.emit(OpName::Set, Some(uid), data, None)?
-            }
-        };
-        return Ok(AppliedResolution {
-            uid,
-            emitted,
-            field,
-            named,
-        });
-    }
-    let changed = Fields::new().with(field.name(), value).into_object();
-    let data = Fields::new().with("fields", changed).into_object();
-    let emitted = tx.emit(OpName::Set, Some(uid), data, None)?;
+        value.as_str().and_then(Transition::for_status)
+    } else {
+        None
+    };
+    let (op, data, named) = match transition {
+        Some(transition) => {
+            let op = transition.op();
+            let claim = transition.claim_id(issue, &me);
+            let data = Fields::new()
+                .with_some("claim", claim.map(|id| id.to_string()))
+                .with_some("reason", reason.as_deref().filter(|r| !r.is_empty()))
+                .into_object();
+            (op, data, claim.map(|_| op))
+        }
+        None => {
+            let changed = Fields::new().with(field.name(), value).into_object();
+            let data = Fields::new().with("fields", changed).into_object();
+            (OpName::Set, data, None)
+        }
+    };
+    let emitted = tx.emit(op, Some(uid), data, None)?;
     Ok(AppliedResolution {
         uid,
         emitted,
         field,
-        named: None,
+        named,
     })
 }
 

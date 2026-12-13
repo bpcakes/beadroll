@@ -176,14 +176,10 @@ fn tracker_summary(
     let mut held_by_me = Vec::new();
     let mut provisional_by_me = Vec::new();
     for issue in st.issues() {
-        if issue.claim().is_some_and(|held| me.is(&held.owner)) {
+        if me.claim_id_on(issue).is_some() {
             held_by_me.push(st.brief(issue));
         }
-        if issue
-            .provisional_claims()
-            .iter()
-            .any(|held| me.is(&held.owner))
-        {
+        if me.holds_provisionally(issue) {
             provisional_by_me.push(st.brief(issue));
         }
     }

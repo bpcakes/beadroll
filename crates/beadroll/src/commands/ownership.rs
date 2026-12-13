@@ -237,23 +237,18 @@ pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply, 
             let (st, mut tx) = tx.lend()?;
             write_each_issue(st, &targets, |issue| {
                 let uid = issue.uid();
-                let held = issue.claim();
-                let mut data = Payload::new();
-                if let Some(reason) = args.reason.as_deref().filter(|r| !r.is_empty()) {
-                    data.set_text("reason", reason);
-                }
-                if let Some(held) = held.filter(|held| me.is(&held.owner)) {
-                    data.set("claim", held.id.to_string());
-                } else if !issue.provisional_claims().iter().any(|p| me.is(&p.owner)) {
+                let claim = me.claim_id_on(issue);
+                if claim.is_none() && !me.holds_provisionally(issue) {
                     let mut message = format!("{} is not claimed by ", issue.key()).into_bytes();
                     message.extend_from_slice(me.as_bytes());
-                    if let Some(held) = held {
+                    if let Some(held) = issue.claim() {
                         message.extend_from_slice(
                             format!("; it is held by {}", held.owner).as_bytes(),
                         );
                     }
                     return Err(Failure::bytes(Code::NotOwner, message));
                 }
+                let data = Payload::ending(args.reason.as_deref(), claim);
                 tx.emit(OpName::Release, Some(uid), data.values, None)?;
                 encodable(data.valid)
             })

@@ -1,9 +1,9 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 
-use beadroll_core::id::ReplicaId;
+use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::json::{Fields, Value};
-use beadroll_core::state::{Claim, Provisional, actor_label};
+use beadroll_core::state::{Claim, Issue, Provisional, actor_label};
 use beadroll_core::text::{is_space, parse_ascii_integer, printed_text, repr_str, strip};
 
 use crate::settings::Settings;
@@ -231,6 +231,20 @@ pub struct Label(Vec<u8>);
 impl Label {
     pub fn is(&self, owner: &str) -> bool {
         self.0 == owner.as_bytes()
+    }
+
+    pub fn claim_id_on(&self, issue: &Issue) -> Option<EventId> {
+        issue
+            .claim()
+            .filter(|held| self.is(&held.owner))
+            .map(|held| held.id)
+    }
+
+    pub fn holds_provisionally(&self, issue: &Issue) -> bool {
+        issue
+            .provisional_claims()
+            .iter()
+            .any(|held| self.is(&held.owner))
     }
 
     pub fn shown(&self) -> String {
