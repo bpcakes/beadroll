@@ -353,68 +353,66 @@ pub struct PendingLoaded {
 }
 
 pub fn load_pending(ws: &Workspace) -> Result<Vec<Vec<Value>>, Error> {
-    let dir = pending_dir(ws);
-    reject_symlink_dir(&dir)?;
-    let listed = glob_ending(&dir, ".json");
-    let mut attempts = Vec::new();
-    ws.settings.failpoints.hit("pending.after-list");
-    for path in &listed {
-        let Ok(data) = std::fs::read(path) else {
-            continue;
-        };
-        let events = journal::read_attempt(&data, &path.display().to_string(), None);
-        if !events.is_empty() {
-            attempts.push(events);
-        }
-    }
-    Ok(attempts)
+    Ok(PendingRead::View(ws).load()?.attempts)
 }
 
 pub fn load_pending_files(ws: &Workspace) -> Result<PendingLoaded, Error> {
-    let mut attempts = Vec::new();
-    let listed = load_pending_files_into(ws, &mut attempts)?;
-    Ok(PendingLoaded { listed, attempts })
+    PendingRead::Snapshot(ws).load()
 }
 
 pub fn load_pending_files_into(
     ws: &Workspace,
     attempts: &mut Vec<Vec<Value>>,
 ) -> Result<Vec<PathBuf>, Error> {
-    let listed = pending_files(ws)?;
-    ws.settings.failpoints.hit("pending.after-list");
-    for path in &listed {
-        let data = match std::fs::read(path) {
-            Ok(data) => data,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(IoError::at(&error, path).into()),
-        };
-        let events = journal::read_attempt(&data, &path.display().to_string(), None);
-        if !events.is_empty() {
-            attempts.push(events);
-        }
-    }
-    Ok(listed)
+    PendingRead::Snapshot(ws).load_into(attempts)
 }
 
 pub fn sweep_pending(lock: &WorkspaceLock<'_>) -> Result<Vec<Vec<Value>>, Error> {
-    let ws = lock.workspace();
-    let mut out = Vec::new();
-    let listed = pending_files(ws)?;
-    ws.settings.failpoints.hit("pending.after-list");
-    for path in listed {
-        let data = match std::fs::read(&path) {
-            Ok(data) => data,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(IoError::at(&error, &path).into()),
-        };
-        let events = journal::read_attempt(&data, &path.display().to_string(), None);
-        if !events.is_empty() {
-            out.push(events);
-        } else {
-            drop_unlanded(&path)?;
-        }
+    Ok(PendingRead::Sweep(lock).load()?.attempts)
+}
+
+enum PendingRead<'a> {
+    View(&'a Workspace),
+    Snapshot(&'a Workspace),
+    Sweep(&'a WorkspaceLock<'a>),
+}
+
+impl PendingRead<'_> {
+    fn load(self) -> Result<PendingLoaded, Error> {
+        let mut attempts = Vec::new();
+        let listed = self.load_into(&mut attempts)?;
+        Ok(PendingLoaded { listed, attempts })
     }
-    Ok(out)
+
+    fn load_into(self, attempts: &mut Vec<Vec<Value>>) -> Result<Vec<PathBuf>, Error> {
+        let ws = match self {
+            Self::View(ws) | Self::Snapshot(ws) => ws,
+            Self::Sweep(lock) => lock.workspace(),
+        };
+        let listed = if matches!(self, Self::View(_)) {
+            let dir = pending_dir(ws);
+            reject_symlink_dir(&dir)?;
+            glob_ending(&dir, ".json")
+        } else {
+            pending_files(ws)?
+        };
+        ws.settings.failpoints.hit("pending.after-list");
+        for path in &listed {
+            let data = match std::fs::read(path) {
+                Ok(data) => data,
+                Err(_) if matches!(self, Self::View(_)) => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(IoError::at(&error, path).into()),
+            };
+            let events = attempt_events(path, Some(&data), None);
+            if !events.is_empty() {
+                attempts.push(events);
+            } else if matches!(self, Self::Sweep(_)) {
+                drop_unlanded(path)?;
+            }
+        }
+        Ok(listed)
+    }
 }
 
 pub fn drop_unlanded(pending: &Path) -> Result<(), Error> {
