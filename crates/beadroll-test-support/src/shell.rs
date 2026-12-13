@@ -1,9 +1,25 @@
 use std::ffi::{OsStr, OsString};
+use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
-use crate::{Sandbox, executable};
+use crate::{Sandbox, executable, within};
+
+fn check_new_script<T>(limit: Duration, mut run: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    // A concurrent fork can retain the script's writable descriptor until exec.
+    let busy =
+        |r: &io::Result<T>| matches!(r, Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy);
+    let mut result = run();
+    if busy(&result) {
+        within(limit, || {
+            result = run();
+            !busy(&result)
+        });
+    }
+    result
+}
 
 /// Installs a shell script ready to run within a deadline.
 #[track_caller]
@@ -13,10 +29,10 @@ pub fn timed_script(path: &Path, body: &str) {
     executable(path, script);
     // On macOS starting a new executable for the first time can take the
     // entire deadline. Check its syntax through the script itself.
-    let check = Command::new(path)
-        .arg("--check")
-        .output()
-        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let check = check_new_script(Duration::from_secs(2), || {
+        Command::new(path).arg("--check").output()
+    })
+    .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     assert!(
         check.status.success(),
         "invalid script {}: {}",
@@ -115,9 +131,32 @@ pub fn ulimit_block(dir: &Path) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
     use std::path::Path;
+    use std::time::Duration;
 
-    use super::{Sandbox, shell_quoted};
+    use super::{Sandbox, check_new_script, shell_quoted};
+
+    #[test]
+    fn only_a_busy_executable_delays_the_hook_check() {
+        let mut results = [Err(ErrorKind::ExecutableFileBusy.into()), Ok(())].into_iter();
+        check_new_script(Duration::from_secs(1), || results.next().unwrap()).unwrap();
+        assert_eq!(results.len(), 0);
+
+        let mut denied = [Err(ErrorKind::PermissionDenied.into()), Ok(())].into_iter();
+        let error =
+            check_new_script(Duration::from_secs(1), || denied.next().unwrap()).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+        assert_eq!(denied.len(), 1);
+    }
+
+    #[test]
+    fn an_executable_that_stays_busy_preserves_the_launch_error() {
+        let error =
+            check_new_script::<()>(Duration::ZERO, || Err(ErrorKind::ExecutableFileBusy.into()))
+                .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ExecutableFileBusy);
+    }
 
     #[test]
     #[should_panic(expected = "invalid script")]
