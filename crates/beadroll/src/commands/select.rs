@@ -264,23 +264,6 @@ pub(crate) fn first<T>(items: Vec<T>, limit: &Int) -> (Vec<T>, usize) {
     (items.into_iter().take(keep).collect(), len - keep)
 }
 
-pub(crate) struct Listed {
-    pub(crate) issues: Vec<Value>,
-    pub(crate) lines: Vec<Line>,
-}
-
-pub(crate) fn listed(st: &State, issues: &[&Issue], empty: &str) -> Listed {
-    let briefs: Vec<Value> = issues.iter().map(|i| Value::from(st.brief(i))).collect();
-    let mut lines: Vec<Line> = issues.iter().map(|i| row(st, i)).collect();
-    if lines.is_empty() {
-        lines.push(empty.into());
-    }
-    Listed {
-        issues: briefs,
-        lines,
-    }
-}
-
 pub(crate) fn nothing_ready<'a>(
     st: &State,
     held: &Readiness<'_>,

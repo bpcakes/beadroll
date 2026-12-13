@@ -13,7 +13,7 @@ use super::ownership::{ClaimStep, claim_note, claimed_line, command_signature, s
 use super::show::ShownItem;
 use super::{
     CONTEXT_FIELDS, Context, DETAIL_FIELDS, Failure, IssueRef, OwnershipArgs, Reply, Retryability,
-    listed, need_tracker, parse_fields, recognized_claim_next,
+    need_tracker, parse_fields, recognized_claim_next,
 };
 
 const NEXT_ATTEMPTS: usize = 5;
@@ -121,8 +121,9 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Repl
             ..
         } => {
             let st = view_outline(ctx.ws)?;
-            let listed = listed(&st, &[], nothing);
-            return Ok(Reply::new(listed.issues, listed.lines).answered_from(st));
+            return Ok(
+                Reply::new(Value::Array(Vec::new()), vec![nothing.as_str()]).answered_from(st)
+            );
         }
         Coordinated::Built {
             answer: Choice::Issue { uid, prior_commit },

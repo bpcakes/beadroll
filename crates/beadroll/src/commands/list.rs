@@ -1,21 +1,25 @@
+mod render;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 
 use beadroll_core::code::Code;
 use beadroll_core::event::status;
 use beadroll_core::id::EventId;
-use beadroll_core::json::{Fields, Int, Value};
+use beadroll_core::json::{Fields, Int};
 use beadroll_core::query::{IssueLeverage, Readiness, SortOrder, Subtree};
 use beadroll_core::state::{Issue, State};
 use beadroll_store::{Label, replica_id};
+
+pub(crate) use render::leverage_tag;
 
 use super::args::{TextValidity, parse_priority_arg};
 use super::select::{ClaimFilter, IdFilter, matching, nothing_ready, slice_window};
 use super::statuses::filterable;
 use super::{
     BRIEF_FIELDS, Context, Failure, Filters, IssueRef, Line, Lookup, OutputMode, ProjectTarget,
-    READY_FIELDS, Reply, Tone, first, holds_nothing, listed, parse_fields, parse_sort,
-    parse_uid_arg, row, say_not_shown, split_args, split_comma_operands,
+    READY_FIELDS, Reply, first, holds_nothing, parse_fields, parse_sort, parse_uid_arg, split_args,
+    split_comma_operands,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -228,26 +232,6 @@ pub(crate) fn build_filters(
     })
 }
 
-struct ListResult {
-    issues: Vec<Value>,
-    total: usize,
-    limit: Int,
-    offset: i64,
-    has_more: bool,
-}
-
-impl From<ListResult> for Value {
-    fn from(result: ListResult) -> Value {
-        Fields::new()
-            .with("issues", Value::Array(result.issues))
-            .with("total", result.total as i64)
-            .with("limit", result.limit)
-            .with("offset", result.offset)
-            .with("has_more", result.has_more)
-            .into_value()
-    }
-}
-
 pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Reply, Failure> {
     let sort = parse_sort(args.filters.sort.as_deref())?;
     let projected = parse_fields(&args.filters.fields, BRIEF_FIELDS)?;
@@ -289,19 +273,22 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Reply, Failure>
     let total = items.len();
     let limit = &args.filters.limit;
     let (shown, left_out, offset) = slice_window(items, &args.offset, limit);
-    let mut listed = listed(&st, &shown, "No issues");
-    say_not_shown(&mut listed.lines, shown.len(), left_out, "issue", "issues");
-    let has_more = (offset as usize).saturating_add(shown.len()) < total;
-    let result = Value::from(ListResult {
-        issues: listed.issues,
-        total,
-        limit: limit.clone(),
-        offset,
-        has_more,
-    });
-    Ok(Reply::new(result, listed.lines)
-        .projected(projected, ProjectTarget::ArrayKey("issues"))
-        .answered_from(st))
+    let reply = match ctx.output {
+        OutputMode::Human => render::human(&st, &shown, left_out, "No issues", None),
+        OutputMode::Json => {
+            let has_more = (offset as usize).saturating_add(shown.len()) < total;
+            let result = Fields::new()
+                .with("issues", render::json(&st, &shown, None))
+                .with("total", total as i64)
+                .with("limit", limit.clone())
+                .with("offset", offset)
+                .with("has_more", has_more)
+                .into_value();
+            Reply::new(result, Vec::<Line>::new())
+                .projected(projected, ProjectTarget::ArrayKey("issues"))
+        }
+    };
+    Ok(reply.answered_from(st))
 }
 
 pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Reply, Failure> {
@@ -321,93 +308,28 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Reply, Failur
     } = ready_in(&st, &scope, &args.filters, me.as_ref())?;
     let had_items = !items.is_empty();
     let (items, left_out) = first(items, &args.filters.limit);
-    let need_leverage = projected
-        .as_ref()
-        .is_some_and(|fields| fields.iter().any(|field| field == "leverage"));
-    let extra_metrics = (metrics.is_none() && need_leverage && !items.is_empty())
-        .then(|| st.leverage_with(&otherwise.held).metrics_for(&items));
-    let nothing = if had_items {
-        String::new()
-    } else {
-        otherwise.line(ctx.output)?
-    };
-    let display = match (&metrics, &extra_metrics) {
-        (Some(sorted), _) => LeverageDisplay::Full(sorted),
-        (None, Some(requested)) => LeverageDisplay::JsonOnly(requested),
-        (None, None) => LeverageDisplay::None,
-    };
-    let (issues, mut lines) = format_ready(&st, &items, display, &nothing);
-    say_not_shown(&mut lines, items.len(), left_out, "issue", "issues");
-    Ok(Reply::new(Value::Array(issues), lines).projected_from(st, projected))
-}
-
-enum LeverageDisplay<'a> {
-    None,
-    Full(&'a HashMap<EventId, IssueLeverage>),
-    JsonOnly(&'a HashMap<EventId, IssueLeverage>),
-}
-
-fn format_ready(
-    st: &State,
-    items: &[&Issue],
-    display: LeverageDisplay<'_>,
-    empty: &str,
-) -> (Vec<Value>, Vec<Line>) {
-    let metrics = match display {
-        LeverageDisplay::None => {
-            let listed = listed(st, items, empty);
-            return (listed.issues, listed.lines);
+    let reply = match ctx.output {
+        OutputMode::Human => {
+            let nothing = if had_items {
+                String::new()
+            } else {
+                otherwise.line(ctx.output)?
+            };
+            render::human(&st, &items, left_out, &nothing, metrics.as_ref())
         }
-        LeverageDisplay::Full(metrics) | LeverageDisplay::JsonOnly(metrics) => metrics,
+        OutputMode::Json => {
+            let metrics = metrics.or_else(|| {
+                let requested = projected
+                    .as_ref()
+                    .is_some_and(|fields| fields.iter().any(|field| field == "leverage"));
+                (requested && !items.is_empty())
+                    .then(|| st.leverage_with(&otherwise.held).metrics_for(&items))
+            });
+            let result = render::json(&st, &items, metrics.as_ref());
+            Reply::new(result, Vec::<Line>::new()).projected(projected, ProjectTarget::Root)
+        }
     };
-    let mut values = Vec::with_capacity(items.len());
-    let mut lines = Vec::with_capacity(items.len());
-    for issue in items {
-        let info = metrics.get(&issue.uid()).cloned().unwrap_or(IssueLeverage {
-            effective_priority: issue.priority(),
-            unblocks_now: 0,
-            unblocks_transitive: 0,
-            downstream_depth: 0,
-            epic_remaining: None,
-        });
-        let mut line = row(st, issue);
-        if matches!(display, LeverageDisplay::Full(_))
-            && let Some(tag) = leverage_tag(issue, &info)
-        {
-            line.push(Tone::Dim, format!("  [{tag}]"));
-        }
-        lines.push(line);
-        values.push(
-            st.brief(issue)
-                .into_fields()
-                .with("leverage", Value::from(&info))
-                .into_value(),
-        );
-    }
-    if lines.is_empty() {
-        lines.push(empty.into());
-    }
-    (values, lines)
-}
-
-pub(crate) fn leverage_tag(issue: &Issue, info: &IssueLeverage) -> Option<String> {
-    let mut parts = Vec::new();
-    if info.effective_priority < issue.priority() {
-        parts.push(format!("eff P{}", info.effective_priority));
-    }
-    if info.unblocks_now > 0 {
-        parts.push(format!("unblocks {}", info.unblocks_now));
-    } else if info.unblocks_transitive > 0 {
-        parts.push(format!("downstream {}", info.unblocks_transitive));
-    }
-    if let Some(remaining) = info.epic_remaining {
-        if remaining == 0 {
-            parts.push("ready to close".to_owned());
-        } else {
-            parts.push(format!("{remaining} left in epic"));
-        }
-    }
-    (!parts.is_empty()).then(|| parts.join(" · "))
+    Ok(reply.answered_from(st))
 }
 
 pub(crate) fn validate_ready_filters(args: &FilterArgs) -> Result<(), Failure> {
@@ -505,3 +427,6 @@ fn sort_items(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
