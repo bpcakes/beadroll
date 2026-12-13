@@ -198,15 +198,9 @@ fn hierarchy_tree_progress_matches_diamond_chains_side_leaves_and_cross_edges() 
         ],
         1,
     );
-    b.parent(&l0, &d0);
-    b.parent(&r0, &d0);
-    b.parent(&d1, &l0);
-    b.parent(&d1, &r0);
+    b.diamond(&d0, &l0, &r0, &d1);
     b.parent(&d1, &d0);
-    b.parent(&l1, &d1);
-    b.parent(&r1, &d1);
-    b.parent(&d2, &l1);
-    b.parent(&d2, &r1);
+    b.diamond(&d1, &l1, &r1, &d2);
     b.close(&r0);
     b.close(&d2);
     check_progress(
@@ -236,10 +230,7 @@ fn hierarchy_tree_progress_matches_diamond_chains_side_leaves_and_cross_edges() 
     b2.parent(&u2, &u1);
     b2.parent(&s2, &u2);
     b2.parent(&d_top, &u2);
-    b2.parent(&dl, &d_top);
-    b2.parent(&dr, &d_top);
-    b2.parent(&d_bot, &dl);
-    b2.parent(&d_bot, &dr);
+    b2.diamond(&d_top, &dl, &dr, &d_bot);
     b2.close(&s0);
     b2.close(&s2);
     b2.close(&dl);
