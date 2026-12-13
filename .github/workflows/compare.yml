@@ -1,0 +1,39 @@
+name: Compare issue trackers
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6 # v1
+        with:
+          cache: false
+          rustflags: ""
+      - name: Build bead
+        run: cargo build --locked --release --package beadroll
+      - name: Fetch and verify pinned tools
+        working-directory: ${{ runner.temp }}
+        run: python3 "$GITHUB_WORKSPACE/infra/compare.py" --fetch
+      - name: Compare the two smaller trackers
+        working-directory: ${{ runner.temp }}
+        env:
+          BEAD_UNDER_TEST: ${{ github.workspace }}/target/release/bead
+        run: python3 "$GITHUB_WORKSPACE/infra/compare.py" --sizes 250 2500 --history 0 --runs 3
+      - name: Upload timing summary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tracker-comparison
+          path: ${{ runner.temp }}/bead-compare/summary.md
+          if-no-files-found: error
+          retention-days: 7
