@@ -4,7 +4,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use beadroll_core::code::Code;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::Rename;
-use beadroll_core::text::repr_bytes;
+use beadroll_core::text::{is_lower_hex, repr_bytes};
 use beadroll_git::{Redaction, redact_urls_in_text, safe_display_remote};
 use beadroll_store::{Endpoint, Workspace};
 use beadroll_sync::{SyncFailureKind, SyncSideEffects, synchronise_into};
@@ -242,9 +242,9 @@ fn expect_remote(
 }
 
 fn is_remote_id(bytes: &[u8]) -> bool {
-    bytes.strip_prefix(b"sha256:").is_some_and(|hex| {
-        hex.len() == 64 && hex.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    })
+    bytes
+        .strip_prefix(b"sha256:")
+        .is_some_and(|hex| hex.len() == 64 && is_lower_hex(hex))
 }
 
 fn expect_ref(actual: &str, expected: Option<&OsStr>) -> Result<(), Failure> {

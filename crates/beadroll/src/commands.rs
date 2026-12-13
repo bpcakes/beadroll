@@ -148,6 +148,11 @@ pub(crate) fn resolve<'s>(st: &'s State, key: &str) -> Result<&'s Issue, Failure
     st.resolve(key).ok_or_else(|| issue_not_found_in(st, key))
 }
 
+fn resolve_uid(st: &State, uid: EventId) -> Result<&Issue, Failure> {
+    st.issue(uid)
+        .ok_or_else(|| issue_not_found(uid.to_string().as_bytes()))
+}
+
 pub(crate) fn parse_priority(value: &str) -> Result<i64, Failure> {
     let digits = value.strip_prefix(['P', 'p']).unwrap_or(value);
     match digits.as_bytes() {

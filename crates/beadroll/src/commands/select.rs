@@ -12,7 +12,7 @@ use beadroll_store::Label;
 
 use super::args::parse_priority_arg;
 use super::statuses::EVERY_STATUS;
-use super::{Failure, IssueRef, Line, Tone, holds_nothing, issue_not_found};
+use super::{Failure, IssueRef, Line, Tone, holds_nothing, resolve_uid};
 
 #[derive(Default)]
 pub(crate) enum IdFilter {
@@ -168,9 +168,7 @@ pub(super) fn matching<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s I
             let mut seen = HashSet::with_capacity(uids.len());
             let mut found = Vec::with_capacity(uids.len());
             for &uid in uids {
-                let issue = st
-                    .issue(uid)
-                    .ok_or_else(|| issue_not_found(uid.to_string().as_bytes()))?;
+                let issue = resolve_uid(st, uid)?;
                 if seen.insert(uid) {
                     found.push(issue);
                 }
