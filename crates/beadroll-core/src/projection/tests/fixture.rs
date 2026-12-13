@@ -1,17 +1,12 @@
 use super::super::Record;
-use crate::id::EventId;
 use crate::journal::{Journal, JournalOrder};
 use crate::json::{Fields, Object, Value};
 
 pub(super) const HERE: &str = "0000aa01";
 pub(super) const THERE: &str = "0000bb02";
 
-pub(super) use crate::testing::ordered_event as event;
+pub(super) use crate::testing::{ordered_event as event, ordered_event_id as event_id};
 pub(super) use beadroll_test_support::events::ordered_id as id;
-
-pub(super) fn event_id(n: u128) -> EventId {
-    EventId::parse(&id(n)).unwrap()
-}
 
 pub(super) fn fields(title: &str) -> Object {
     Fields::new()
