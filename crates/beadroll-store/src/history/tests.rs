@@ -5,7 +5,9 @@ use beadroll_core::json::Value;
 use beadroll_test_support::events::{Event, titled, writer_id};
 
 use super::*;
-use crate::{FileMode, Settings, append_events, encode_events, load_journal, write_atomic};
+use crate::{
+    FileMode, Settings, append_events, encode_events, load_journal, segment_files, write_atomic,
+};
 
 const MACHINE: &str = "0000aa01";
 

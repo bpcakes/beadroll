@@ -21,15 +21,18 @@ fn checked_attempt_write_rejects_post_check_symlink_swap_and_wrong_workspace() {
     let payload = AttemptPayload::parse(std::slice::from_ref(&event)).unwrap();
     let confirmed = payload.confirmed(&ws);
     assert_eq!(payload.replica().as_str(), replica);
-    assert!(matches!(
-        confirmed.check(&other_ws),
-        Err(Error::Validation(_))
+    let wrong_workspace = Error::Validation(format!(
+        "{} does not belong to workspace {}",
+        confirmed.path().display(),
+        other_ws.dir.display()
     ));
+    assert_eq!(confirmed.check(&other_ws).unwrap_err(), wrong_workspace);
     let checked = confirmed.check(&ws).unwrap();
-    assert!(matches!(
+    assert_eq!(checked.path(), confirmed.path());
+    assert_eq!(
         checked.write(&other_ws, std::slice::from_ref(&event)),
-        Err(Error::Validation(_))
-    ));
+        Err(wrong_workspace)
+    );
 
     let outside_claims = root.path().join("outside-claims");
     std::fs::create_dir(&outside_claims).unwrap();

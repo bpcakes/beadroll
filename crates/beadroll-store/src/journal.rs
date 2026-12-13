@@ -67,6 +67,12 @@ pub fn segment_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
     Ok(out)
 }
 
+pub(crate) fn segments_for_read(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
+    let files = segment_files(ws)?;
+    ws.settings.failpoints.hit("journal.after-enumerate");
+    Ok(files)
+}
+
 pub fn claim_files(ws: &Workspace) -> Result<Arc<[PathBuf]>, Error> {
     ws.claims.borrow_mut().list(
         &ws.events_dir,
@@ -121,8 +127,7 @@ enum AttemptReads {
 }
 
 pub fn load_journal(ws: &Workspace) -> Result<Journal, Error> {
-    let segments = segment_files(ws)?;
-    ws.settings.failpoints.hit("journal.after-enumerate");
+    let segments = segments_for_read(ws)?;
     let mut journal = Journal::new();
     load_listed_into(
         ws,
@@ -138,8 +143,7 @@ pub fn load_journal_strict_into(
     ws: &Workspace,
     journal: &mut Journal,
 ) -> Result<BTreeSet<EventId>, Error> {
-    let segments = segment_files(ws)?;
-    ws.settings.failpoints.hit("journal.after-enumerate");
+    let segments = segments_for_read(ws)?;
     let meta = load_listed_into(
         ws,
         &segments,

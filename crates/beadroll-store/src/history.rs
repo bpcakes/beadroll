@@ -8,15 +8,14 @@ use beadroll_core::projection::ContentSum;
 use crate::{
     Error, FileKey, Workspace,
     fs::{abandoned, content_sum, read_keyed, write_cache_parts},
-    journal::{ContentSums, Loaded, claim_files_afresh, load_listed, segment_files},
+    journal::{ContentSums, Loaded, claim_files_afresh, load_listed, segments_for_read},
     layout,
 };
 
 const MAGIC: &[u8] = b"bead history 3\n";
 
 pub fn history(ws: &Workspace) -> Result<Vec<HistoryEntry>, Error> {
-    let segments = segment_files(ws)?;
-    ws.settings.failpoints.hit("journal.after-enumerate");
+    let segments = segments_for_read(ws)?;
     let path = ws.dir.join(layout::HISTORY);
     if let Some(rows) = cached(ws, &path, &segments) {
         return Ok(rows);
