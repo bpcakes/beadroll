@@ -258,6 +258,23 @@ fn an_identity_of_the_projections_own_tick_is_read_against_its_sum() {
 }
 
 #[test]
+fn the_index_is_read_and_verified_only_when_requested() {
+    let (_home, ws) = populated_store();
+    assert!(replays(&ws));
+    let path = projection_path(&ws);
+    let stored = file::read(&path).unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&path, &bytes).unwrap();
+
+    let reread = file::read(&path).unwrap();
+    assert_eq!(reread.state, stored.state);
+    assert!(stored.decode(&ws.settings.failpoints).is_none());
+    assert!(reread.decode(&ws.settings.failpoints).is_none());
+    assert!(replays(&ws));
+}
+
+#[test]
 fn a_damaged_projection_is_never_trusted() {
     let (_home, ws) = populated_store();
     assert!(replays(&ws));
