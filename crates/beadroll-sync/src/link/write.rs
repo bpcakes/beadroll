@@ -1,10 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use beadroll_core::published::JournalPath;
-use beadroll_git::{Oid, WriteError};
+use beadroll_git::{Hasher, Oid, WriteError};
 use beadroll_store::{FileKey, Memo, REMOTE_REF, claim_files, claim_keys, relative, segment_files};
 
 use super::Link;
@@ -100,13 +99,8 @@ impl Link<'_> {
                 })
                 .collect(),
             Err(WriteError::BrokenSession) => {
-                let mut input = Vec::new();
-                for path in paths {
-                    input.extend_from_slice(path.as_os_str().as_bytes());
-                    input.push(b'\n');
-                }
                 let args = ["hash-object", "-w", "--no-filters", "--stdin-paths"].map(OsStr::new);
-                let printed = self.git(&args, Some(input))?;
+                let printed = self.git(&args, Some(Hasher::path_lines(paths)))?;
                 parse_hashes(&printed, paths.len())
             }
         }

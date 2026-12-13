@@ -7,14 +7,16 @@ pub fn exists(path: &OsStr, cwd: &Path) -> bool {
     !path.is_empty() && std::fs::metadata(cwd.join(path)).is_ok()
 }
 
+fn push_parts(stack: &mut Vec<Option<Vec<u8>>>, path: &[u8]) -> usize {
+    let before = stack.len();
+    stack.extend(path.rsplit(|b| *b == b'/').map(|part| Some(part.to_vec())));
+    stack.len() - before
+}
+
 pub fn realpath(path: &OsStr, cwd: &Path) -> PathBuf {
     let filename = path.as_bytes();
-    let mut rest: Vec<Option<Vec<u8>>> = filename
-        .split(|b| *b == b'/')
-        .rev()
-        .map(|part| Some(part.to_vec()))
-        .collect();
-    let mut part_count = rest.len();
+    let mut rest = Vec::new();
+    let mut part_count = push_parts(&mut rest, filename);
     let mut resolved: Vec<u8> = if filename.starts_with(b"/") {
         b"/".to_vec()
     } else {
@@ -69,13 +71,7 @@ pub fn realpath(path: &OsStr, cwd: &Path) -> PathBuf {
         seen.insert(newpath.clone(), None);
         rest.push(Some(newpath));
         rest.push(None);
-        let parts: Vec<Option<Vec<u8>>> = target
-            .split(|b| *b == b'/')
-            .rev()
-            .map(|part| Some(part.to_vec()))
-            .collect();
-        part_count += parts.len();
-        rest.extend(parts);
+        part_count += push_parts(&mut rest, &target);
     }
     PathBuf::from(OsString::from_vec(resolved))
 }
@@ -83,6 +79,17 @@ pub fn realpath(path: &OsStr, cwd: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_relative_links_preserve_the_remaining_path_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::os::unix::fs::symlink("dir//../target", root.join("link")).unwrap();
+        std::os::unix::fs::symlink("./link/", root.join("alias")).unwrap();
+        let tail = OsStr::from_bytes(b"\xff");
+        let path = OsStr::from_bytes(b"alias/../link/./\xff");
+        assert_eq!(realpath(path, root), root.join("target").join(tail));
+    }
 
     #[test]
     fn missing_parts_are_kept_and_links_resolved() {
