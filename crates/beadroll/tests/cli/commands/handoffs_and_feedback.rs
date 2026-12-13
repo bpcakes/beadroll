@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, code, parse_json};
+use beadroll_test_support::{Json, Machine, code, json_find, parse_json};
 
 #[test]
 fn show_surfaces_claim_history_and_reopen_reason_and_filters_comments() {
@@ -345,12 +345,7 @@ fn snapshot_includes_claim_history_and_reopen_reason_like_show() {
 
     let shown = a.show(&key);
     let snap = a.bead(["snapshot"]).unwrap();
-    let snap_issue = snap["issues"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["id"].as_str() == Some(key.as_str()))
-        .expect("issue in snapshot");
+    let snap_issue = json_find(&snap["issues"], "id", &key);
     assert_eq!(snap_issue["claim_history"], shown["claim_history"]);
     assert_eq!(snap_issue["reopen_reason"], shown["reopen_reason"]);
 }

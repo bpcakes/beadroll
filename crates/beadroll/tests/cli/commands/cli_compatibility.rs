@@ -1,6 +1,6 @@
 use beadroll_core::text::is_space;
 use beadroll_test_support::{
-    Json, Machine, Sandbox, code, json, json_ids, json_line, json_record, parse_json,
+    Json, Machine, Sandbox, code, json, json_find, json_ids, json_line, json_record, parse_json,
 };
 
 use crate::fixtures::journal_events;
@@ -114,12 +114,8 @@ fn option_values_resembling_global_flags_are_not_stolen() {
         offline_json.stdout
     );
     let listed = a.bead(["list", "--all"]).unwrap();
-    let task_c_id = listed["issues"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["title"].as_str() == Some("Task C"))
-        .and_then(|row| row["id"].as_str())
+    let task_c_id = json_find(&listed["issues"], "title", "Task C")["id"]
+        .as_str()
         .expect("Task C created");
     assert_eq!(a.show(task_c_id)["description"].as_str(), Some("--json"));
 

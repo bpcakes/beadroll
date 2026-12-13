@@ -1,7 +1,9 @@
 mod consistency;
 mod redaction;
 
-use beadroll_test_support::{Json, Machine, code, json, json_id, json_record, printed_id};
+use beadroll_test_support::{
+    Json, Machine, code, json, json_find, json_id, json_record, printed_id,
+};
 
 use crate::fixtures::crash_after_push;
 
@@ -125,14 +127,9 @@ fn an_issue_keeps_its_uid_when_a_sync_renames_its_key() {
     };
     for machine in [&a, &b] {
         let snapshot = machine.bead(["snapshot"]).unwrap();
-        let after = issues(&snapshot);
-        let key_of = |uid: &str| {
-            (after.iter())
-                .find(|issue| issue["uid"] == Json::from(uid))
-                .map(|issue| issue["id"].clone())
-        };
-        assert_eq!(key_of(&renamed), Some(renames[0]["to"].clone()));
-        assert_eq!(key_of(kept), Some(json!("ex-a")));
+        let key_of = |uid: &str| &json_find(&snapshot["issues"], "uid", uid)["id"];
+        assert_eq!(key_of(&renamed), &renames[0]["to"]);
+        assert_eq!(key_of(kept), &json!("ex-a"));
     }
 }
 

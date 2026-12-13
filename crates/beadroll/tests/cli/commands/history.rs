@@ -6,7 +6,7 @@ use std::path::Path;
 use beadroll_core::id::EventId;
 use beadroll_core::json::Object;
 use beadroll_core::time::event_time;
-use beadroll_test_support::{Json, Machine, Sandbox, json, parse_json, segments};
+use beadroll_test_support::{Json, Machine, Sandbox, json, json_find, parse_json, segments};
 
 fn rows(machine: &Machine, key: &str) -> Vec<Vec<String>> {
     let run = machine.run(["log", key]);
@@ -391,10 +391,8 @@ fn machines_lists_and_names_only_machines_the_journal_has_seen() {
     let named = a
         .bead(["machines", "--name", &format!("{}=bee", &b_id[..4])])
         .unwrap();
-    let alias = (named.as_array().unwrap().iter())
-        .find(|row| row["machine"].as_str() == Some(b_id.as_str()))
-        .map(|row| row["alias"].clone());
-    assert_eq!(alias, Some(json!("bee")), "{named:?}");
+    let machine = json_find(&named, "machine", &b_id);
+    assert_eq!(machine["alias"], json!("bee"), "{named:?}");
     let taken = a.run(["machines", "--name", &format!("{b_id}="), "--json"]);
     taken.assert_ok();
 }

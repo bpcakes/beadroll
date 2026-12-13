@@ -1,4 +1,6 @@
-use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, code, json, printed_id};
+use beadroll_test_support::{
+    Gate, Json, Machine, Sandbox, beside, code, json, json_find, printed_id,
+};
 
 use super::{issues, snapshot_with_pending};
 use crate::fixtures::{crash_after_push, pause_at, reject_claim, resume_json};
@@ -44,20 +46,11 @@ fn snapshot_derives_pending_ownership_and_issue_unconfirmed_from_one_read() {
         crash_after_push(&a, &["claim", &first]);
         second = printed_id(a.bead(["create", "Second", "--offline"]));
     });
-    let shown = issues(&snapshot);
-    let has_second = shown
-        .iter()
-        .any(|issue| issue["id"] == Json::from(second.as_str()));
-    assert!(
-        has_second,
-        "expected retried snapshot to include {second}: {shown:?}"
-    );
+    let shown = &snapshot["issues"];
+    json_find(shown, "id", &second);
     let pending = snapshot["pending_ownership"].as_array().unwrap();
     assert_eq!(pending.len(), 1, "{snapshot:?}");
-    let first_issue = shown
-        .iter()
-        .find(|issue| issue["id"] == Json::from(first.as_str()))
-        .unwrap();
+    let first_issue = json_find(shown, "id", &first);
     let unconfirmed = first_issue["unconfirmed"].as_array().unwrap();
     assert_eq!(unconfirmed.len(), 1, "{first_issue:?}");
 }

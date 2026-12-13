@@ -2,7 +2,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 use beadroll_test_support::events::{Event, id_at};
-use beadroll_test_support::{Gate, Machine, Sandbox, beside, git, json};
+use beadroll_test_support::{Gate, Machine, Sandbox, beside, git, json, json_find};
 
 use super::fixtures::write_segment;
 use crate::fixtures::{crashing_after_push, pending_receipts as receipts};
@@ -103,9 +103,8 @@ pub(crate) fn plant_lost_claim(machine: &Machine, key: &str) {
     let shown = machine.show(key);
     let held = shown["claim"]["id"].as_str().expect("a claim").to_owned();
     let log = machine.bead(["log", key]).expect("its log");
-    let created = (log.as_array().expect("a log").iter())
-        .find(|entry| entry["op"].as_str() == Some("create"))
-        .and_then(|entry| entry["event"].as_str())
+    let created = json_find(&log, "op", "create")["event"]
+        .as_str()
         .expect("its create")
         .to_owned();
     let millis = u64::from_str_radix(&held.replace('-', "")[..12], 16).expect("a time");

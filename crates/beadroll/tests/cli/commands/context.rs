@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, git, json_ids};
+use beadroll_test_support::{Json, git, json_find, json_ids};
 
 use super::fixtures::claim_then_comment_on_main;
 use crate::fixtures::crash_after_push;
@@ -24,12 +24,8 @@ fn context_reports_progress_for_nested_closed_epic_ancestors() {
         .unwrap();
 
     let ctx = m.bead(["context", &open_leaf]).unwrap();
-    let ancestors = ctx["ancestors"].as_array().unwrap();
     let progress_for = |id: &str| {
-        let row = ancestors
-            .iter()
-            .find(|a| a["id"].as_str() == Some(id))
-            .unwrap_or_else(|| panic!("missing ancestor {id} in {ancestors:?}"));
+        let row = json_find(&ctx["ancestors"], "id", id);
         (
             row["progress"]["done"].as_i64().unwrap(),
             row["progress"]["total"].as_i64().unwrap(),

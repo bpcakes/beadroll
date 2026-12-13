@@ -1,6 +1,6 @@
 mod merged;
 
-use beadroll_test_support::{Json, Machine, Run, git, json_ids};
+use beadroll_test_support::{Json, Machine, Run, git, json_find, json_ids};
 
 use crate::commands::fixtures::empty_commit;
 
@@ -122,11 +122,7 @@ fn prime_does_not_name_what_another_agent_or_another_machine_holds() {
     let document = new_session(&a);
     assert_eq!(ids(&document, "held_by_other_threads"), [mine.as_str()]);
     let claims = a.bead(["claims"]).unwrap();
-    let rows = claims["claims"].as_array().unwrap();
-    let held = rows
-        .iter()
-        .find(|row| row["id"].as_str() == Some(&mine))
-        .unwrap();
+    let held = json_find(&claims["claims"], "id", &mine);
     assert_eq!(held["last_activity"], held["since"], "{held:?}");
     let row = &document["held_by_other_threads"][0];
     assert_eq!(row["last_activity"], held["since"], "{row:?}");
