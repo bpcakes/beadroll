@@ -104,7 +104,7 @@ pub(crate) use show::{CommentsView, ShowArgs, show};
 pub(crate) use snapshot::snapshot;
 pub(crate) use stats::{StatsArgs, stats};
 pub(crate) use statuses::StatusOf;
-pub(crate) use sync::{Expected, sync, sync_for_read};
+pub(crate) use sync::{Expected, ReadSync, sync, sync_for_read};
 pub(crate) use targets::{
     AnswerPolicy, AnswerTargets, IssueRef, Lookup, parse_uid_arg, parse_uid_os,
     recognized_claim_next,

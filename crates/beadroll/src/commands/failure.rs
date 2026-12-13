@@ -85,6 +85,10 @@ impl Failure {
         self
     }
 
+    pub(super) fn take_details(&mut self) -> Option<Value> {
+        self.meta.as_mut().and_then(|meta| meta.details.take())
+    }
+
     pub(crate) fn details(&self) -> Option<&Value> {
         self.meta.as_deref().and_then(|m| m.details.as_ref())
     }
