@@ -24,6 +24,16 @@ impl From<BrokenSession> for WriteError {
 git_client!(Hasher, "hash-object", "-w", "--no-filters", "--stdin-paths");
 
 impl Hasher {
+    /// Returns the input for paths that passed the preflight in [Self::hash].
+    pub fn path_lines(paths: &[&Path]) -> Vec<u8> {
+        let mut input = Vec::new();
+        for path in paths {
+            input.extend_from_slice(path.as_os_str().as_bytes());
+            input.push(b'\n');
+        }
+        input
+    }
+
     pub fn hash(&mut self, paths: &[&Path]) -> Result<Vec<Oid>, WriteError> {
         for path in paths {
             let bytes = path.as_os_str().as_bytes();
@@ -42,12 +52,7 @@ impl Hasher {
             .request(|process| {
                 let mut names = Vec::with_capacity(paths.len());
                 for chunk in paths.chunks(PATHS_AT_A_TIME) {
-                    let mut request = Vec::new();
-                    for path in chunk {
-                        request.extend_from_slice(path.as_os_str().as_bytes());
-                        request.push(b'\n');
-                    }
-                    process.send(&request)?;
+                    process.send(&Self::path_lines(chunk))?;
                     for _ in chunk {
                         names.push(read_object_name(process)?);
                     }
@@ -184,6 +189,16 @@ mod tests {
         );
         crate::testing::assert_reaped(pid);
         refs.apply(&["delete refs/beads/x".to_owned()]).unwrap();
+    }
+
+    #[test]
+    fn hash_input_keeps_raw_names_in_request_order() {
+        let name = std::ffi::OsStr::from_bytes(b"subdir/\xff ");
+        let paths = [Path::new(name), Path::new("a b"), Path::new(name)];
+        assert_eq!(
+            Hasher::path_lines(&paths),
+            b"subdir/\xff \na b\nsubdir/\xff \n"
+        );
     }
 
     #[test]
