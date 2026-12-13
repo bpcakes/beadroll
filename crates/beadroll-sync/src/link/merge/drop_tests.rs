@@ -3,16 +3,17 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use beadroll_core::code::Code;
-use beadroll_core::json::{Format, Object, Value, write};
+use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::{
-    Actor, Endpoint, LockState, Workspace, append_events, pending_files, replica_id,
+    Endpoint, LockState, Workspace, append_events, encode_events, pending_files, replica_id,
 };
 use beadroll_test_support::events::writer_id;
 use beadroll_test_support::{Gate, Sandbox, alongside, built_bead, events, json};
 
 use super::Link;
 use super::tests::fixture;
+use crate::testing::command_request;
 use crate::tx::{DropProbe, with_lock_deferred, with_lock_keeping};
 use crate::{Error, Mode, NetworkMode, coordinated_for_answer, synchronise};
 
@@ -92,56 +93,47 @@ fn dropping_a_locked_merge_defers_its_destruction_until_unlocked() {
     assert_eq!(states, [LockState::Unlocked]);
 }
 
+fn create(seq: u64, replica: &str, key: &str) -> Value {
+    events::Event::new(&events::id(seq), "create")
+        .replica(replica)
+        .data(json!({"key": key, "fields": {}}))
+        .json()
+}
+
 #[test]
 fn replacing_a_kept_merge_defers_the_prior_view_until_unlocked() {
     let (sandbox, ws) = fixture("");
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
-    let second_issue = events::Event::new(&events::id(11), "create")
-        .replica("bbbb0002")
-        .data(json!({"key": "ex-second", "fields": {}}))
-        .json();
-    let ((result, kept), states) = observe(&ws, || {
-        with_lock_keeping(&ws, |_, deferred, out| -> Result<(), Error> {
-            let tip = link.fetch()?;
-            let first = link.merge_from(tip.as_ref(), deferred)?;
-            assert_eq!(first.state.as_ref().unwrap().state().issues().count(), 1);
-            append_events(&ws, writer_id("bbbb0002"), [second_issue.clone()])?;
-            let second = link.merge_from(tip.as_ref(), deferred)?;
-            assert_eq!(second.state.as_ref().unwrap().state().issues().count(), 2);
-            out.keep(first.state);
-            out.keep(second.state);
-            Ok(())
-        })
-    });
-    result.unwrap();
-    let kept = kept.expect("the second merge stays alive");
-    assert_eq!(kept.state().issues().count(), 2);
-    assert_eq!(states, [LockState::Unlocked]);
-    drop(kept);
-
-    let third_issue = events::Event::new(&events::id(12), "create")
-        .replica("bbbb0003")
-        .data(json!({"key": "ex-third", "fields": {}}))
-        .json();
-    let (result, states) = observe(&ws, || -> Result<(), Error> {
+    let mut replace = |before: usize, seq: u64, replica: &str, key: &str| {
+        let issue = create(seq, replica, key);
         let (result, kept) = with_lock_keeping(&ws, |_, deferred, out| -> Result<(), Error> {
             let tip = link.fetch()?;
             let first = link.merge_from(tip.as_ref(), deferred)?;
-            assert_eq!(first.state.as_ref().unwrap().state().issues().count(), 2);
-            append_events(&ws, writer_id("bbbb0003"), [third_issue.clone()])?;
+            assert_eq!(
+                first.state.as_ref().unwrap().state().issues().count(),
+                before
+            );
+            append_events(&ws, writer_id(replica), [issue])?;
             let second = link.merge_from(tip.as_ref(), deferred)?;
-            assert_eq!(second.state.as_ref().unwrap().state().issues().count(), 3);
+            assert_eq!(
+                second.state.as_ref().unwrap().state().issues().count(),
+                before + 1
+            );
             out.keep(first.state);
             out.keep(second.state);
             Ok(())
         });
-        result?;
-        let kept = kept.expect("the second merge");
-        assert_eq!(kept.state().issues().count(), 3);
-        drop(kept);
-        Ok(())
-    });
-    result.unwrap();
+        result.unwrap();
+        let kept = kept.expect("the second merge stays alive");
+        assert_eq!(kept.state().issues().count(), before + 1);
+        kept
+    };
+
+    let (kept, states) = observe(&ws, || replace(1, 11, "bbbb0002", "ex-second"));
+    assert_eq!(states, [LockState::Unlocked]);
+    drop(kept);
+
+    let ((), states) = observe(&ws, || drop(replace(2, 12, "bbbb0003", "ex-third")));
     assert_eq!(states, [LockState::Unlocked, LockState::Unlocked]);
 }
 
@@ -174,20 +166,10 @@ fn failed_sync_destroys_its_unused_merge_after_unlocking() {
     assert_eq!(states, [LockState::Unlocked]);
 }
 
-fn claim_request(thread: &str) -> (Actor, String) {
-    let actor = Actor::writable(json!({"agent": "codex", "thread": thread}));
-    let signature = write(
-        &json!({"actor": (actor.value.clone()), "args": {"command": "claim"}, "request": null}),
-        Format::SORTED_ASCII,
-    )
-    .unwrap();
-    (actor, signature)
-}
-
 #[test]
 fn accepted_receipt_destroys_its_unused_merge_after_unlocking() {
     let (_sandbox, ws) = fixture("ownership.after-confirm=error(IO)");
-    let (actor, signature) = claim_request("merge-drop");
+    let (actor, signature) = command_request("merge-drop", "claim");
     let result = coordinated_for_answer(
         &ws,
         &actor,
@@ -229,14 +211,8 @@ fn accepted_receipt_destroys_its_unused_merge_after_unlocking() {
 fn failed_reporting_merge_destroys_its_starting_projection_after_unlocking() {
     let (sandbox, ws) = fixture("");
     let own = replica_id(&ws.settings).unwrap().expect("own replica");
-    let forked = events::Event::new(&events::id(8), "create")
-        .replica(own.as_str())
-        .data(json!({"key": "ex-forked", "fields": {}}))
-        .json();
-    let line = format!(
-        "{}\n",
-        write(&forked, Format::COMPACT).expect("compact event")
-    );
+    let forked = create(8, own.as_str(), "ex-forked");
+    let line = encode_events([forked]).unwrap();
     std::fs::write(ws.events_dir.join(own.as_str()).join("000001.jsonl"), line).unwrap();
     let (result, states) = observe(&ws, || {
         synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap())
@@ -249,10 +225,7 @@ fn failed_reporting_merge_destroys_its_starting_projection_after_unlocking() {
 fn merge_with_own_chain_break_destroys_its_projection_after_unlocking() {
     let (sandbox, ws) = fixture("");
     let own = replica_id(&ws.settings).unwrap().expect("own replica");
-    let broken = events::Event::new(&events::id(9), "create")
-        .replica(own.as_str())
-        .data(json!({"key": "ex-broken", "fields": {}}))
-        .json();
+    let broken = create(9, own.as_str(), "ex-broken");
     append_events(&ws, own, [broken]).unwrap();
     let (result, states) = observe_merge(&sandbox, &ws);
     assert!(matches!(result, Err(Error::JournalFork(_))), "{result:?}");
@@ -264,7 +237,7 @@ fn observed_start(
     gate: &Gate,
     change: impl FnOnce() + Send,
 ) -> Result<Mode, Error> {
-    let (actor, signature) = claim_request("stale-drop");
+    let (actor, signature) = command_request("stale-drop", "claim");
     let ((result, states), met) = alongside(
         || {
             observe(ws, || {
@@ -290,16 +263,10 @@ fn coordinated_stale_merge_and_failed_tx_start_destroy_merged_views_after_unlock
     let gate_sandbox = Sandbox::new(built_bead());
     let gate = Gate::new(&gate_sandbox, "stale-window");
     let (sandbox, ws) = fixture(&gate.at("ownership.before-transaction"));
-    let extra = events::Event::new(&events::id(10), "create")
-        .replica("bbbb0002")
-        .data(json!({"key": "ex-window", "fields": {}}))
-        .json();
+    let extra = create(10, "bbbb0002", "ex-window");
     let foreign_dir = ws.events_dir.join("bbbb0002");
     let foreign_seg = foreign_dir.join("000001.jsonl");
-    let line = format!(
-        "{}\n",
-        write(&extra, Format::COMPACT).expect("compact event")
-    );
+    let line = encode_events([extra]).unwrap();
     let result = observed_start(&ws, &gate, || {
         std::fs::create_dir_all(&foreign_dir).unwrap();
         std::fs::write(&foreign_seg, &line).unwrap();

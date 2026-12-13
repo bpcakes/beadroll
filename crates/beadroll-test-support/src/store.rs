@@ -1,10 +1,23 @@
+mod window;
+
 use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::Arc;
 
+use beadroll_core::json::{Format, write};
 use beadroll_store::{Actor, Configuration, Settings, Workspace};
 
-use crate::{Machine, PublishedPair, json};
+use crate::{Json, Machine, PublishedPair, json};
+pub use window::{Arrival, MergeWindow};
+
+pub fn receipt_signature(actor: &Actor, args: Json, request: Json) -> String {
+    let receipt = json!({"actor": (actor.value.clone()), "args": args, "request": request});
+    write(&receipt, Format::SORTED_ASCII).expect("a receipt")
+}
+
+pub fn command_signature(actor: &Actor, command: &str) -> String {
+    receipt_signature(actor, json!({"command": command}), Json::Null)
+}
 
 pub fn settings(machine: &Machine, vars: &[(&str, &str)]) -> Arc<Settings> {
     let mut env = machine.env(None, "codex");

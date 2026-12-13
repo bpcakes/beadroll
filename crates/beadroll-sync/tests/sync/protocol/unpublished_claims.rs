@@ -4,7 +4,8 @@ use beadroll_sync::synchronise;
 use beadroll_test_support::{Json, PublishedPair};
 
 use crate::support::{
-    Gate, actor, alongside, claim_command, claiming_update, comments, pending_ids, sandbox,
+    Gate, actor, alongside, claim_command, claiming_update, comments, lost_acknowledgement,
+    pending_ids, sandbox,
 };
 
 const UNREACHABLE: &str = "publish.result@always=error(REMOTE_UNREACHABLE)";
@@ -28,6 +29,14 @@ fn interrupted_claim(s: &PublishedPair, update: Option<(&str, &str)>) {
     );
 }
 
+fn work_after_interrupted_claim() -> PublishedPair {
+    let s = setup();
+    interrupted_claim(&s, None);
+    let note = "local work after failed claim";
+    s.a.bead(["comments", "add", &s.key, note, "--offline"]);
+    s
+}
+
 fn failed_sync(s: &PublishedPair) {
     let ws = s.ws(UNREACHABLE);
     let error = synchronise(&ws, &Endpoint::at(s.sandbox.origin()).unwrap()).unwrap_err();
@@ -36,10 +45,7 @@ fn failed_sync(s: &PublishedPair) {
 
 #[test]
 fn refused_void_publish_must_not_activate_unaccepted_claim() {
-    let s = setup();
-    interrupted_claim(&s, None);
-    let note = "local work after failed claim";
-    s.a.bead(["comments", "add", &s.key, note, "--offline"]);
+    let s = work_after_interrupted_claim();
     let gate = Gate::new(&s.sandbox, "publish");
     let ws = s.ws(&format!(
         "publish.before={};backoff@always=skip",
@@ -65,10 +71,7 @@ fn refused_void_publish_must_not_activate_unaccepted_claim() {
 
 #[test]
 fn failed_void_publish_retry_must_not_activate_unaccepted_claim() {
-    let s = setup();
-    interrupted_claim(&s, None);
-    let note = "local work after failed claim";
-    s.a.bead(["comments", "add", &s.key, note, "--offline"]);
+    let s = work_after_interrupted_claim();
     failed_sync(&s);
     let accepted = s.b.bead(["claim", &s.key]).unwrap()[0]["claim"].clone();
     let last = s.settle();
@@ -80,10 +83,7 @@ fn failed_void_publish_retry_must_not_activate_unaccepted_claim() {
 
 #[test]
 fn failed_void_push_must_leave_original_claim_unconfirmed() {
-    let s = setup();
-    interrupted_claim(&s, None);
-    let note = "local work after failed claim";
-    s.a.bead(["comments", "add", &s.key, note, "--offline"]);
+    let s = work_after_interrupted_claim();
     failed_sync(&s);
     assert!(
         s.a.show(&s.key).get("claim").is_none(),
@@ -127,7 +127,7 @@ fn quiet_reconcile_of_unaccepted_claim_preserves_independent_work() {
 fn nonzero_applied_push_with_interleaved_writer_must_not_fork() {
     let s = setup();
     let gate = Gate::new(&s.sandbox, "backoff");
-    let ws = s.ws(&format!("push.reply=fail-reply;backoff={}", gate.action()));
+    let ws = lost_acknowledgement(&s.sandbox, &s.a, &gate);
     let actor = actor(&s.a);
     let (result, written) = alongside(
         || claim_command(&ws, &actor, &s.key),

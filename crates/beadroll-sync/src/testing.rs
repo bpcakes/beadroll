@@ -2,8 +2,15 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::sync::Arc;
 
-use beadroll_store::{Configuration, Settings, Workspace};
-use beadroll_test_support::{Machine, Sandbox};
+use beadroll_store::{Actor, Configuration, Settings, Workspace};
+use beadroll_test_support::store::command_signature;
+use beadroll_test_support::{Machine, Sandbox, json};
+
+pub(crate) fn command_request(thread: &str, command: &str) -> (Actor, String) {
+    let actor = Actor::writable(json!({"agent": "codex", "thread": thread}));
+    let signature = command_signature(&actor, command);
+    (actor, signature)
+}
 
 pub(crate) fn settings_in(sandbox: &Sandbox, extra: &[(&str, &str)]) -> Arc<Settings> {
     let home = sandbox.root().join("home");
@@ -25,11 +32,15 @@ pub(crate) fn settings_in(sandbox: &Sandbox, extra: &[(&str, &str)]) -> Arc<Sett
 }
 
 pub(crate) fn store(sandbox: &Sandbox, name: &str) -> Workspace {
+    workspace(&settings_in(sandbox, &[]), name, None)
+}
+
+pub(crate) fn workspace(settings: &Arc<Settings>, name: &str, origin: Option<&str>) -> Workspace {
     Workspace::new(
-        settings_in(sandbox, &[]),
+        Arc::clone(settings),
         name,
         None,
-        None,
+        origin.map(OsString::from),
         Configuration::default(),
     )
     .expect("the scratch workspace")

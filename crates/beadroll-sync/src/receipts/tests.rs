@@ -1,60 +1,56 @@
+use std::path::PathBuf;
+
 use beadroll_core::code::Code;
-use beadroll_core::json::{Format, write};
-use beadroll_store::{Actor, layout};
+use beadroll_store::{Actor, Workspace, encode_events, layout, pending_dir};
 use beadroll_test_support::events::{Event, id, writer_id};
 use beadroll_test_support::{Sandbox, built_bead, json};
 
-use super::{Acceptance, Receipt, Retirement, Settlement, SignatureMatch, settle};
-use crate::testing::store;
+use super::{Acceptance, Receipt, RecognizedRetry, Retirement, Settlement, SignatureMatch, settle};
+use crate::testing::{command_request, store};
 
-fn compact_lines(events: &[beadroll_core::json::Value]) -> Vec<u8> {
-    let mut out = String::new();
-    for event in events {
-        out.push_str(&write(event, Format::COMPACT).unwrap());
-        out.push('\n');
-    }
-    out.into_bytes()
+const REPLICA: &str = "aaaa0001";
+
+fn record_receipt(ws: &Workspace, id: &str, signature: &str) -> (PathBuf, PathBuf) {
+    let claims = ws.events_dir.join(REPLICA).join(layout::CLAIMS);
+    let pending = pending_dir(ws);
+    std::fs::create_dir_all(&claims).unwrap();
+    std::fs::create_dir_all(&pending).unwrap();
+    let receipt = pending.join(format!("{id}.command"));
+    std::fs::write(&receipt, signature).unwrap();
+    (claims.join(format!("{id}.json")), receipt)
+}
+
+#[track_caller]
+fn recognize(ws: &Workspace, actor: &Actor, signature: &str) -> RecognizedRetry {
+    let Settlement::Accepted(retry) =
+        settle(ws, writer_id(REPLICA), actor, signature, &[]).expect("settle")
+    else {
+        panic!("expected Settlement::Accepted");
+    };
+    retry
 }
 
 fn valid_claim_attempt(event_id: &str) -> Vec<u8> {
-    compact_lines(&[Event::new(event_id, "claim")
+    encode_events([Event::new(event_id, "claim")
         .issue(&id(1))
         .data(json!({"mode": "online", "generation": 1}))
         .json()])
+    .unwrap()
 }
 
 #[test]
 fn a_recognised_retry_keeps_its_accepted_receipt_when_retiring_newer_receipts_fails() {
     let sandbox = Sandbox::new(built_bead());
     let ws = store(&sandbox, "receipt-order");
-    let replica = writer_id("aaaa0001");
-    let actor = Actor::writable(json!({"agent": "codex", "thread": "retry-order"}));
-    let signature = write(
-        &json!({"actor": (actor.value.clone()), "args": {"command": "claim"}, "request": null}),
-        Format::SORTED_ASCII,
-    )
-    .unwrap();
+    let (actor, signature) = command_request("retry-order", "claim");
     let accepted_id = "0190a8a2-5e9a-7000-8000-000000000001";
     let newer_id = "ffffffff-ffff-7fff-8fff-ffffffffffff";
-    let claims = ws.events_dir.join(replica.as_str()).join(layout::CLAIMS);
-    let pending = ws.dir.join("pending");
-    std::fs::create_dir_all(&claims).unwrap();
-    std::fs::create_dir_all(&pending).unwrap();
-    std::fs::write(
-        claims.join(format!("{accepted_id}.json")),
-        valid_claim_attempt(accepted_id),
-    )
-    .unwrap();
-    let accepted = pending.join(format!("{accepted_id}.command"));
-    let newer = pending.join(format!("{newer_id}.command"));
-    std::fs::write(&accepted, signature.as_bytes()).unwrap();
+    let (attempt, accepted) = record_receipt(&ws, accepted_id, &signature);
+    std::fs::write(attempt, valid_claim_attempt(accepted_id)).unwrap();
+    let newer = pending_dir(&ws).join(format!("{newer_id}.command"));
     std::fs::write(&newer, signature.as_bytes()).unwrap();
 
-    let Settlement::Accepted(recognized) =
-        settle(&ws, replica, &actor, &signature, &[]).expect("settle recognises accepted receipt")
-    else {
-        panic!("expected Settlement::Accepted");
-    };
+    let recognized = recognize(&ws, &actor, &signature);
     assert!(
         accepted.exists(),
         "settle must keep the matching accepted receipt on disk until cleanup finishes"
@@ -72,11 +68,7 @@ fn a_recognised_retry_keeps_its_accepted_receipt_when_retiring_newer_receipts_fa
     );
 
     std::fs::remove_dir(&newer).unwrap();
-    let Settlement::Accepted(recognized_again) =
-        settle(&ws, replica, &actor, &signature, &[]).expect("retry still recognises receipt")
-    else {
-        panic!("expected Settlement::Accepted on retry");
-    };
+    let recognized_again = recognize(&ws, &actor, &signature);
     let kept = recognized_again.finish().expect("cleanup succeeds");
     assert!(accepted.exists());
     kept.retire().expect("accepted receipt retires");
@@ -87,30 +79,14 @@ fn a_recognised_retry_keeps_its_accepted_receipt_when_retiring_newer_receipts_fa
 fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed() {
     let sandbox = Sandbox::new(built_bead());
     let ws = store(&sandbox, "receipt-attempt-errors");
-    let replica = writer_id("aaaa0001");
-    let actor = Actor::writable(json!({"agent": "codex", "thread": "retry-errors"}));
-    let signature = write(
-        &json!({"actor": (actor.value.clone()), "args": {"command": "release"}, "request": null}),
-        Format::SORTED_ASCII,
-    )
-    .unwrap();
+    let (actor, signature) = command_request("retry-errors", "release");
     let accepted_id = "0190a8a2-5e9a-7000-8000-000000000002";
     let other_id = "0190a8a2-5e9a-7000-8000-000000000099";
-    let claims = ws.events_dir.join(replica.as_str()).join(layout::CLAIMS);
-    let pending = ws.dir.join("pending");
-    std::fs::create_dir_all(&claims).unwrap();
-    std::fs::create_dir_all(&pending).unwrap();
-    let attempt = claims.join(format!("{accepted_id}.json"));
-    let receipt = pending.join(format!("{accepted_id}.command"));
-    std::fs::write(&receipt, signature.as_bytes()).unwrap();
+    let (attempt, receipt) = record_receipt(&ws, accepted_id, &signature);
 
     // Directory at the attempt path forces an OS read error with its path.
     std::fs::create_dir(&attempt).unwrap();
-    let Settlement::Accepted(recognized) =
-        settle(&ws, replica, &actor, &signature, &[]).expect("settle")
-    else {
-        panic!("expected Settlement::Accepted");
-    };
+    let recognized = recognize(&ws, &actor, &signature);
     let io_err = recognized
         .finish()
         .expect_err("unreadable attempt fails with IO");
@@ -125,14 +101,15 @@ fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed(
     // Batch from another attempt under this filename, or with any target-bearing event
     // missing a valid issue UID, must fail with Unresolved before retiring the receipt.
     let mismatched_id = valid_claim_attempt(other_id);
-    let missing_second_issue = compact_lines(&[
-        Event::new(accepted_id, "release").issue(&id(1)).json(),
-        Event::new(other_id, "release").without("issue").json(),
-    ]);
-    let bad_second_issue = compact_lines(&[
-        Event::new(accepted_id, "release").issue(&id(1)).json(),
-        Event::new(other_id, "release").issue("not-a-uuid").json(),
-    ]);
+    let with_second = |second| {
+        encode_events([
+            Event::new(accepted_id, "release").issue(&id(1)).json(),
+            second,
+        ])
+        .unwrap()
+    };
+    let missing_second_issue = with_second(Event::new(other_id, "release").without("issue").json());
+    let bad_second_issue = with_second(Event::new(other_id, "release").issue("not-a-uuid").json());
     for bad in [
         &b""[..],
         &b"{}\n"[..],
@@ -142,11 +119,7 @@ fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed(
         &bad_second_issue[..],
     ] {
         std::fs::write(&attempt, bad).unwrap();
-        let Settlement::Accepted(recognized) =
-            settle(&ws, replica, &actor, &signature, &[]).expect("settle")
-        else {
-            panic!("expected Settlement::Accepted");
-        };
+        let recognized = recognize(&ws, &actor, &signature);
         let err = recognized
             .finish()
             .expect_err("invalid attempt fails with Unresolved");
@@ -160,11 +133,7 @@ fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed(
 
     // Restoring a valid attempt keeps the receipt under KeepRecognized until retired.
     std::fs::write(&attempt, valid_claim_attempt(accepted_id)).unwrap();
-    let Settlement::Accepted(recognized) =
-        settle(&ws, replica, &actor, &signature, &[]).expect("settle")
-    else {
-        panic!("expected Settlement::Accepted");
-    };
+    let recognized = recognize(&ws, &actor, &signature);
     let kept = recognized.finish().expect("valid attempt");
     assert_eq!(kept.events().len(), 1);
     assert_eq!(kept.events()[0].issue.to_string(), id(1));
@@ -180,13 +149,8 @@ fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed(
 fn receipt_read_handles_missing_files_and_retirement_does_not_reread_disk() {
     let sandbox = Sandbox::new(built_bead());
     let ws = store(&sandbox, "receipt-single-read");
-    let actor = Actor::writable(json!({"agent": "codex", "thread": "single-read"}));
-    let signature = write(
-        &json!({"actor": (actor.value.clone()), "args": {"command": "claim"}, "request": null}),
-        Format::SORTED_ASCII,
-    )
-    .unwrap();
-    let pending = ws.dir.join("pending");
+    let (actor, signature) = command_request("single-read", "claim");
+    let pending = pending_dir(&ws);
     std::fs::create_dir_all(&pending).unwrap();
     let receipt = pending.join("0190a8a2-5e9a-7000-8000-000000000003.command");
 

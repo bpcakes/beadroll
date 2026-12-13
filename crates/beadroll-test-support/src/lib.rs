@@ -26,8 +26,8 @@ mod wait;
 
 pub use beadroll_core::json::Value as Json;
 pub use files::{
-    RestoreMode, backdate, copy_tree, descendants, files_ending, segments, segments_in,
-    temporary_names,
+    RestoreMode, append_bytes, backdate, copy_tree, descendants, files_ending, segments,
+    segments_in, temporary_names,
 };
 pub use gate::{Gate, Open, alongside, beside};
 pub use invocation::{Invocation, SandboxInvocation};
