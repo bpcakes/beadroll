@@ -1,18 +1,20 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::journal::Event;
 use beadroll_core::json::{Fields, Int, Value};
-use beadroll_core::recap::{Window, decode_cursor, encode_cursor};
+use beadroll_core::recap::{Window, encode_cursor};
 use beadroll_core::snapshot::Snapshot;
-use beadroll_core::state::{Issue, State};
-use beadroll_store::{ViewError, load_journal, machine_aliases};
+use beadroll_core::state::State;
+use beadroll_store::{ViewError, machine_aliases};
 use beadroll_sync::SyncSideEffects;
 
+use super::activity::{
+    EventSummaries, EventSummary, check_cursor_known, load_snapshot, parse_cursor,
+};
 use super::history::logged;
-use super::recap::summary as event_summary;
 use super::sync::{ReadSync, attach_sync_side_effects, side_effect_fields, sync_for_read};
 use super::{Context, Failure, Line, Lookup, Reply, Tone, need_tracker, text};
 
@@ -36,10 +38,7 @@ pub(crate) struct DiffArgs {
 
 pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Reply, Failure> {
     let since_str = args.since.as_deref().map(text).transpose()?;
-    let frontier = since_str
-        .as_deref()
-        .map(|raw| decode_cursor(raw).map_err(|e| Failure::new(Code::Validation, e.to_string())))
-        .transpose()?;
+    let frontier = since_str.as_deref().map(parse_cursor).transpose()?;
     let epic_ref = args.lookup.parse_optional(args.epic.as_deref())?;
     let limit = args.limit.as_ref().map(super::args::usize_or_max);
     let mut sync = (args.sync == SyncBefore::Sync)
@@ -47,7 +46,7 @@ pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Reply, Failure>
         .transpose()?;
     let adopted = sync.as_mut().and_then(|info| info.adopted.take());
     let active = adopted.as_ref().unwrap_or(ctx.ws);
-    let snapshot = Snapshot::from_journal(load_journal(active)?).map_err(ViewError::KeySpace)?;
+    let snapshot = load_snapshot(active)?;
     let (result, lines) = build_diff_response(
         &snapshot,
         &ctx.ws.settings,
@@ -199,43 +198,6 @@ fn prepend_diff_headers(
     }
 }
 
-pub(crate) fn check_cursor_known(frontier: &[EventId], placed: &[EventId]) -> Result<(), Failure> {
-    let unknown: Vec<EventId> = frontier
-        .iter()
-        .copied()
-        .filter(|id| placed.binary_search(id).is_err())
-        .collect();
-    if unknown.is_empty() {
-        return Ok(());
-    }
-    let sample: Vec<String> = unknown.iter().take(3).map(EventId::to_string).collect();
-    let suffix = if unknown.len() > sample.len() {
-        format!(", +{} more", unknown.len() - sample.len())
-    } else {
-        String::new()
-    };
-    Err(Failure::new(
-        Code::Validation,
-        format!(
-            "cursor names {} event(s) not present in this local tracker ({}{suffix})",
-            unknown.len(),
-            sample.join(", "),
-        ),
-    )
-    .with_hint("run `bead sync` (or pass `--sync` to `bead diff`) before using this cursor")
-    .with_details(
-        Fields::new()
-            .with(
-                "unknown_events",
-                unknown
-                    .into_iter()
-                    .map(|id| id.to_string())
-                    .collect::<Vec<_>>(),
-            )
-            .into_value(),
-    ))
-}
-
 fn lookup_failure(err: Failure, sync: Option<&ReadSync>) -> Failure {
     let Some(info) = sync else {
         return err;
@@ -307,66 +269,6 @@ fn apply_diff_limit<T>(items: &mut Vec<T>, mode: DiffWindow, limit: Option<usize
 
 type TouchedMap = BTreeMap<String, (String, String, Vec<String>)>;
 
-pub(super) struct EventSummaries<'a> {
-    state: &'a State,
-    integrity: HashMap<EventId, &'a str>,
-}
-
-pub(super) struct EventSummary {
-    pub(super) text: String,
-    pub(super) commit: Value,
-    ignored: bool,
-}
-
-impl<'a> EventSummaries<'a> {
-    pub(super) fn new(state: &'a State) -> Self {
-        let integrity = state
-            .integrity()
-            .iter()
-            .filter_map(|entry| Some((entry.event?, entry.problem.as_str())))
-            .collect();
-        Self { state, integrity }
-    }
-
-    pub(super) fn describe(&self, event: &Event) -> EventSummary {
-        let reason = self.ignored_reason(event);
-        let commit = event
-            .place()
-            .and_then(|p| p.get("commit"))
-            .cloned()
-            .unwrap_or(Value::Null);
-        EventSummary {
-            ignored: reason.is_some(),
-            text: reason.unwrap_or_else(|| event_summary(event.op(), self.state)),
-            commit,
-        }
-    }
-
-    fn ignored_reason(&self, event: &Event) -> Option<String> {
-        if let Some(problem) = self.integrity.get(&event.id()).copied() {
-            return Some(format!("ignored ({problem})"));
-        }
-        let hydrated = event
-            .issue()
-            .and_then(|target| self.state.target(target))
-            .and_then(|issue| issue.hydrated().ok())?;
-        if hydrated.is_stale(event.id()) {
-            return Some(format!(
-                "ignored (stale {}: claim was superseded)",
-                event.op().name()
-            ));
-        }
-        if let Some(lost) = hydrated
-            .lost_claims()
-            .iter()
-            .find(|lost| lost.event == event.id())
-        {
-            return Some(format!("ignored (claim lost to {})", lost.held_by));
-        }
-        None
-    }
-}
-
 fn build_diff_output(
     events: &[&Event],
     st: &State,
@@ -377,9 +279,7 @@ fn build_diff_output(
     let mut touched: TouchedMap = BTreeMap::new();
     let mut lines = Vec::new();
     for event in events {
-        let issue = event.issue().and_then(|target| st.target(target));
-        let title = issue.map(Issue::title).filter(|t| !t.is_empty());
-        let logged = logged(event, st, aliases, title);
+        let (logged, issue, title) = logged(event, st, aliases);
         let EventSummary {
             text: summary,
             commit,

@@ -3,7 +3,7 @@ use std::ffi::{OsStr, OsString};
 use beadroll_core::code::Code;
 use beadroll_core::event::{Field, FieldType, STATUSES, status, status_shaped};
 use beadroll_core::id::EventId;
-use beadroll_core::json::{self, Fields, Format, Value};
+use beadroll_core::json::{Fields, Value};
 use beadroll_core::op::{IntegerField, OpName};
 use beadroll_core::query::Alternative;
 use beadroll_core::state::{Issue, State};
@@ -130,7 +130,7 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Reply, Fa
         ));
     } else {
         let observed = hydrated.get(applied.field).unwrap_or(&Value::Null);
-        let shown_val = json::write(observed, Format::COMPACT).unwrap_or_else(|_| str_of(observed));
+        let shown_val = super::compact_value(observed);
         lines.push(Line::from(format!(
             "✓ Resolved {shown_key} ({} = {shown_val})",
             applied.field.name()

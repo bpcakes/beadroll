@@ -3,13 +3,11 @@ mod layout;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use beadroll_core::event::BLOCKS;
 use beadroll_core::id::EventId;
 use beadroll_core::journal::Event;
-use beadroll_core::json::{self, Fields, Format, Value};
-use beadroll_core::op::{DepRemoval, Op};
+use beadroll_core::json::{Fields, Value};
 use beadroll_core::recap::{Window, joined, unseen};
-use beadroll_core::state::{Integrity, Issue, State};
+use beadroll_core::state::{Integrity, State};
 use beadroll_core::text::str_of;
 use beadroll_core::time::event_time;
 use beadroll_store::{
@@ -18,6 +16,7 @@ use beadroll_store::{
 };
 
 use self::layout::{activity, time};
+use super::activity::{event_commit, summary};
 use super::history::{LogEntry, logged};
 use super::{Delivered, Failure, Line, Reply, Tone, counted, tracker_name};
 
@@ -265,14 +264,7 @@ fn tracker(
     let shown = unseen(journal, window);
     let mut rows = Vec::with_capacity(shown.events.len());
     for event in shown.events.iter().filter_map(|id| journal.event(*id)) {
-        let title = (event.issue().and_then(|to| st.target(to)))
-            .map(Issue::title)
-            .filter(|title| !title.is_empty());
-        let logged = logged(event, &st, aliases, title);
-        let commit = (event.place().filter(|place| place.truthy()))
-            .and_then(|place| place.get("commit"))
-            .cloned()
-            .unwrap_or(Value::Null);
+        let (logged, _, title) = logged(event, &st, aliases);
         rows.push(RecapRow {
             event,
             entry: RecapEvent {
@@ -280,7 +272,7 @@ fn tracker(
                 machine_id: event.replica().to_owned(),
                 title: title.map(str::to_owned),
                 summary: summary(event.op(), &st),
-                commit,
+                commit: event_commit(event),
             },
             line: logged.line,
         });
@@ -381,56 +373,4 @@ fn problem(row: &Integrity) -> String {
 
 fn number(n: u64) -> Value {
     Value::from(i64::try_from(n).unwrap_or(i64::MAX))
-}
-
-pub(crate) fn summary(op: &Op, st: &State) -> String {
-    let why = |what: &str, reason: Option<&str>| match reason.filter(|r| !r.is_empty()) {
-        Some(reason) => format!("{what}: {reason}"),
-        None => what.to_owned(),
-    };
-    match op {
-        Op::Create(create) if create.imported => "create (imported)".to_owned(),
-        Op::Set(fields) => {
-            let fields: Vec<String> = (fields.iter())
-                .map(|(field, value)| {
-                    let value =
-                        json::write(value, Format::SPACED).unwrap_or_else(|_| str_of(value));
-                    format!("{}={value}", field.name())
-                })
-                .collect();
-            format!("set {}", fields.join(", "))
-        }
-        Op::Comment { text, .. } => format!("comment: {text}"),
-        Op::Claim(claim) => {
-            let what = if claim.provisional() {
-                "claim (provisional)"
-            } else if claim.takeover_of().is_some() {
-                "takeover"
-            } else {
-                "claim"
-            };
-            why(what, claim.reason.as_deref())
-        }
-        Op::Release(ending) | Op::Close(ending) | Op::Delete(ending) => {
-            why(op.name(), ending.reason.as_deref())
-        }
-        Op::Reopen { reason } => why(op.name(), reason.as_deref()),
-        Op::DepAdd { to, kind, .. } => {
-            let kind = kind.as_deref().filter(|k| !k.is_empty()).unwrap_or(BLOCKS);
-            format!("dep_add {kind} {}", st.target_key(to))
-        }
-        Op::DepRemove { target, kind } => {
-            let shown = match target {
-                DepRemoval::Key(key) => key.as_str().into(),
-                DepRemoval::To(to) => st.target_key(to),
-                DepRemoval::MissingTarget => "?".into(),
-            };
-            let kind = kind.as_deref().unwrap_or("every type");
-            format!("dep_remove {kind} {shown}")
-        }
-        Op::LabelAdd(labels) | Op::LabelRemove(labels) | Op::LabelSet(labels) => {
-            format!("{} {}", op.name(), labels.join(", "))
-        }
-        _ => op.name().to_owned(),
-    }
 }
