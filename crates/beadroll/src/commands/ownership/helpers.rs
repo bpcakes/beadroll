@@ -13,7 +13,7 @@ use beadroll_sync::{Accepted, Mode, Tx};
 use super::super::bundle::issue_commit;
 use super::super::show::ShownItem;
 use super::super::{
-    Context, Delivered, Failure, IssueRef, Payload, Retryability, encodable, foreign_claim_details,
+    Context, Failure, IssueRef, Payload, Retryability, encodable, foreign_claim_details,
     need_tracker,
 };
 
@@ -158,16 +158,9 @@ fn already_claimed_failure(
     issue: &Issue,
     held: &Claim,
 ) -> Failure {
-    let same_agent = actor.other_threads(replica).is_some_and(|others| {
-        others
-            .thread_of(&Holder {
-                owner: &held.owner,
-                machine: &held.machine,
-                agent: held.agent.as_deref(),
-                thread: held.thread.as_deref(),
-            })
-            .is_some()
-    });
+    let same_agent = actor
+        .other_threads(replica)
+        .is_some_and(|others| others.thread_of(&Holder::from(held)).is_some());
     let details = foreign_claim_details(issue, held)
         .with("same_agent_other_thread", same_agent)
         .into_value();
@@ -318,8 +311,4 @@ pub(crate) fn blocked_notes(st: &State, blocked_ids: &[String]) -> Vec<String> {
         notes.push(format!("{key} is blocked by {}{more}", shown.join(", ")));
     }
     notes
-}
-
-pub(crate) fn retire_on_delivery(accepted: Option<Accepted>) -> Option<Delivered> {
-    accepted.map(|accepted| Delivered::new(move || Ok(accepted.retire()?)))
 }

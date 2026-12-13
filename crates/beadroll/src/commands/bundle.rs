@@ -13,8 +13,8 @@ use beadroll_store::{current_branch, recent_commits, view_selecting};
 use super::claims::IssueOwners;
 use super::show::ShownItem;
 use super::{
-    CONTEXT_FIELDS, Context, Failure, Line, Lookup, ProjectTarget, Reply, Tone, issue_identity,
-    issue_summary, need_tracker, parse_fields,
+    CONTEXT_FIELDS, Context, Failure, Line, Lookup, Reply, Tone, issue_identity, issue_summary,
+    need_tracker, parse_fields,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,9 +68,7 @@ pub(crate) fn context(ctx: &Context<'_>, args: &ContextArgs) -> Result<Reply, Fa
         GitContextMode::Skip => GitContext::Skip,
     };
     let built = build_context(ctx, &st, issue, git)?;
-    Ok(Reply::new(built.value, built.lines)
-        .projected(projected, ProjectTarget::Root)
-        .answered_from(st))
+    Ok(Reply::new(built.value, built.lines).projected_from(st, projected))
 }
 
 pub(crate) fn context_uids(st: &State, uid: EventId) -> Vec<EventId> {

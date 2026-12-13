@@ -12,14 +12,13 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::Value;
 use beadroll_core::state::Issue;
 use beadroll_core::view::Brief;
-use beadroll_store::view_outline;
 
 use super::list::{FilterArgs, build_filters};
 use super::select::{Filters, matching};
 use super::statuses::filterable;
 use super::{
-    Context, Failure, Line, Lookup, OutputMode, ProjectTarget, Reply, SEARCH_FIELDS, SearchScope,
-    Tone, first, need_tracker, parse_fields, row, say_not_shown,
+    Context, Failure, Line, Lookup, OutputMode, Reply, SEARCH_FIELDS, SearchScope, Tone, first,
+    parse_fields, row, say_not_shown,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -87,8 +86,7 @@ impl From<BottleneckItem> for Value {
 
 pub(crate) fn blocked(ctx: &Context<'_>, args: &BlockedArgs) -> Result<Reply, Failure> {
     let root = args.lookup.parse_optional(args.root.as_deref())?;
-    let st = view_outline(ctx.ws)?;
-    need_tracker(&st)?;
+    let st = ctx.tracker_outline()?;
     let scope: Option<BTreeSet<EventId>> = match root {
         Some(target) => {
             let uid = target.resolve(&st)?.uid();
@@ -268,7 +266,5 @@ pub(crate) fn search(ctx: &Context<'_>, args: &SearchArgs) -> Result<Reply, Fail
         lines.push("No matches".into());
     }
     say_not_shown(&mut lines, items.len(), left_out, "match", "matches");
-    Ok(Reply::new(Value::Array(items), lines)
-        .projected(projected, ProjectTarget::Root)
-        .answered_from(st))
+    Ok(Reply::new(Value::Array(items), lines).projected_from(st, projected))
 }

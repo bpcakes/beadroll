@@ -59,10 +59,7 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Reply, Failure> {
     result.insert("remote_id".into(), remote_id);
     result.insert("ref".into(), Value::from(ws.ref_name()?));
     result.insert("machine".into(), Value::from(machine));
-    result.insert(
-        "last_sync".into(),
-        meta.value("last_sync").cloned().unwrap_or(Value::Null),
-    );
+    result.insert("last_sync".into(), meta.last_sync());
     result.insert("events".into(), Value::from(events));
     result.insert("frontier".into(), Value::Array(frontier));
     result.insert("pending_ownership".into(), pending_ids(&pending));

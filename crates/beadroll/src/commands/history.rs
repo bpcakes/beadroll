@@ -14,7 +14,7 @@ use beadroll_core::recap::{Window, unseen};
 use beadroll_core::state::{Issue, State, Target};
 use beadroll_core::text::{repr_str, str_of};
 use beadroll_core::time::{event_time, parse_timestamp_nanos};
-use beadroll_store::{history, machine_aliases, view_outline};
+use beadroll_store::{history, machine_aliases};
 
 pub(crate) use self::machines::{machines, machines_seen};
 
@@ -125,8 +125,7 @@ fn log_compact(
     aliases: &BTreeMap<String, String>,
 ) -> Result<Reply, Failure> {
     let history = history(ctx.ws)?;
-    let st = view_outline(ctx.ws)?;
-    need_tracker(&st)?;
+    let st = ctx.tracker_outline()?;
     let (result, lines) = build_log_output(&history, &st, aliases, args, filters, None)?;
     Ok(Reply::new(Value::Array(result), lines).answered_from(st))
 }

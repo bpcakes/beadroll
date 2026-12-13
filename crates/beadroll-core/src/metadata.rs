@@ -76,6 +76,10 @@ impl Metadata {
         }
     }
 
+    pub fn last_sync(&self) -> Value {
+        self.value("last_sync").cloned().unwrap_or(Value::Null)
+    }
+
     pub fn published(&self) -> Option<&Counts> {
         match self.members.get("published") {
             Some(Member::Published(counts)) => Some(counts),

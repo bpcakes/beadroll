@@ -7,15 +7,15 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Value};
 use beadroll_core::query::{IssueLeverage, Readiness, SortOrder, Subtree};
 use beadroll_core::state::{Issue, State};
-use beadroll_store::{Label, replica_id, view_outline};
+use beadroll_store::{Label, replica_id};
 
 use super::args::{TextValidity, parse_priority_arg};
 use super::select::{ClaimFilter, IdFilter, matching, nothing_ready, slice_window};
 use super::statuses::filterable;
 use super::{
     BRIEF_FIELDS, Context, Failure, Filters, IssueRef, Line, Lookup, OutputMode, ProjectTarget,
-    READY_FIELDS, Reply, Tone, first, holds_nothing, listed, need_tracker, parse_fields,
-    parse_sort, parse_uid_arg, row, say_not_shown, split_args, split_comma_operands,
+    READY_FIELDS, Reply, Tone, first, holds_nothing, listed, parse_fields, parse_sort,
+    parse_uid_arg, row, say_not_shown, split_args, split_comma_operands,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -274,8 +274,7 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Reply, Failure>
             args.lookup,
         )?
     };
-    let st = view_outline(ctx.ws)?;
-    need_tracker(&st)?;
+    let st = ctx.tracker_outline()?;
     filterable(&st, &filters.status)?;
     let beneath = match &subtree {
         Some(root) => Some(st.subtree(root.resolve(&st)?.uid(), Subtree::IncludingRoot)),
@@ -314,8 +313,7 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Reply, Failur
     } else {
         None
     };
-    let st = view_outline(ctx.ws)?;
-    need_tracker(&st)?;
+    let st = ctx.tracker_outline()?;
     let Ready {
         items,
         otherwise,
@@ -340,9 +338,7 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Reply, Failur
     };
     let (issues, mut lines) = format_ready(&st, &items, display, &nothing);
     say_not_shown(&mut lines, items.len(), left_out, "issue", "issues");
-    Ok(Reply::new(Value::Array(issues), lines)
-        .projected(projected, ProjectTarget::Root)
-        .answered_from(st))
+    Ok(Reply::new(Value::Array(issues), lines).projected_from(st, projected))
 }
 
 enum LeverageDisplay<'a> {

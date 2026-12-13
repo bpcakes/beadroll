@@ -14,8 +14,8 @@ use beadroll_store::merged_into_default;
 use super::conflicts::{AlternativeStyle, alternatives};
 use super::line::write_text;
 use super::{
-    Context, DETAIL_FIELDS, Failure, IssueRef, Line, Lookup, ProjectTarget, Reply, Tone,
-    issue_not_found, parse_fields,
+    Context, DETAIL_FIELDS, Failure, IssueRef, Line, Lookup, Reply, Tone, issue_not_found,
+    parse_fields,
 };
 
 const HISTORY_SHOWN: usize = 5;
@@ -194,9 +194,7 @@ pub(crate) fn show(ctx: &Context<'_>, args: &ShowArgs) -> Result<Reply, Failure>
         let shown = ShownItem::from_hydrated(detail, hydrated);
         result.push(shown.render(&mut lines));
     }
-    Ok(Reply::new(Value::Array(result), lines)
-        .projected(projected, ProjectTarget::Root)
-        .answered_from(st))
+    Ok(Reply::new(Value::Array(result), lines).projected_from(st, projected))
 }
 
 fn trim_comments(detail: &mut Detail, mode: CommentsView, last: Option<usize>) {

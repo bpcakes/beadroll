@@ -64,8 +64,7 @@ pub(crate) fn stats(ctx: &Context<'_>, args: &StatsArgs) -> Result<Reply, Failur
         .ws
         .metadata(MetadataRead::Lenient)
         .ok()
-        .and_then(|meta| meta.value("last_sync").cloned())
-        .unwrap_or(Value::Null);
+        .map_or(Value::Null, |meta| meta.last_sync());
     let pub_info = PublicationInfo {
         unpublished,
         error,
