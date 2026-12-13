@@ -99,7 +99,7 @@ fn success(stdout: Vec<u8>) -> Output {
 }
 
 fn combined_rev_parse(answer: Result<Output, Error>) -> Option<Vec<Vec<u8>>> {
-    let lines = answer_lines(answer)?;
+    let lines = answer_lines(&answer.ok()?)?;
     let [top, common, format] = lines.as_slice() else {
         return None;
     };
@@ -111,8 +111,7 @@ fn combined_rev_parse(answer: Result<Output, Error>) -> Option<Vec<Vec<u8>>> {
     (absolute && known).then_some(lines)
 }
 
-fn answer_lines(answer: Result<Output, Error>) -> Option<Vec<Vec<u8>>> {
-    let output = answer.ok()?;
+fn answer_lines(output: &Output) -> Option<Vec<Vec<u8>>> {
     if !output.success() {
         return None;
     }
@@ -128,16 +127,30 @@ pub struct HeadAnswers {
 
 const HEAD_ARGS: [&str; 4] = ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"];
 
-pub fn head_and_branch(env: &Env) -> Result<HeadAnswers, Error> {
-    if let Some([head, branch]) = answer_lines(env.git(HEAD_ARGS).run()).as_deref()
+fn combined_head(output: Output) -> Option<HeadAnswers> {
+    // On an unborn branch rev-parse echoes the first HEAD and stops before --abbrev-ref.
+    if output.ended == Ended::Exit(128) && output.stdout == b"HEAD\n" {
+        return Some(HeadAnswers {
+            head: output,
+            branch: None,
+        });
+    }
+    if let Some([head, branch]) = answer_lines(&output).as_deref()
         && crate::Oid::is_hex(head)
         && !branch.is_empty()
     {
         let printed = |line: &[u8]| success([line, b"\n"].concat());
-        return Ok(HeadAnswers {
+        return Some(HeadAnswers {
             head: printed(head),
             branch: Some(printed(branch)),
         });
+    }
+    None
+}
+
+pub fn head_and_branch(env: &Env) -> Result<HeadAnswers, Error> {
+    if let Some(answers) = env.git(HEAD_ARGS).run().ok().and_then(combined_head) {
+        return Ok(answers);
     }
     let head = env.git(["rev-parse", "HEAD"]).run()?;
     let branch = if head.success() {
@@ -229,8 +242,8 @@ mod tests {
             });
             let expected = HeadAnswers { head, branch };
             assert_eq!(head_and_branch(&env).unwrap(), expected, "{name}");
-            let combined = answer_lines(env.git(HEAD_ARGS).run()).is_some_and(|l| l.len() == 2);
-            let certain = matches!(name, "committed" | "detached" | "sha256");
+            let combined = combined_head(env.git(HEAD_ARGS).run().unwrap()).is_some();
+            let certain = matches!(name, "committed" | "detached" | "sha256" | "unborn");
             assert_eq!(combined, certain, "{name}");
         }
         let moved = root.path().join("committed");
@@ -248,6 +261,23 @@ mod tests {
         );
         let committed = env.git(["rev-parse", "HEAD"]).run().unwrap();
         assert_eq!(head_and_branch(&env).unwrap().head, committed);
+    }
+
+    #[test]
+    fn a_signal_or_partial_branch_answer_still_needs_separate_queries() {
+        for (ended, stdout) in [
+            (Ended::Signal(9), "HEAD\n"),
+            (Ended::Exit(128), ""),
+            (Ended::Exit(128), "HEAD\n--abbrev-ref\n"),
+            (
+                Ended::Exit(128),
+                "0123456789012345678901234567890123456789\n",
+            ),
+        ] {
+            let mut output = success(stdout.as_bytes().to_vec());
+            output.ended = ended;
+            assert!(combined_head(output).is_none());
+        }
     }
 
     #[test]
