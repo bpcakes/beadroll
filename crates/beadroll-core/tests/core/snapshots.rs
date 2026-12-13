@@ -231,6 +231,14 @@ fn tree_snapshot_binds_activity_export_and_issue_resolution_to_one_read() {
     assert_eq!(window.frontier(), [eid(4)]);
 }
 
+fn missing_cause(text: &str) -> Value {
+    chained(5, "comment")
+        .replica("b")
+        .issue(&id(1))
+        .data(json!({"text": text}))
+        .json()
+}
+
 #[test]
 fn pending_ancestry_recognizes_only_named_causes_until_the_event_is_placed() {
     let mut events = records();
@@ -260,14 +268,7 @@ fn pending_ancestry_recognizes_only_named_causes_until_the_event_is_placed() {
         "a pending event has no clock for its transitive ancestry"
     );
 
-    events.push(
-        Event::new(&id(5), "comment")
-            .replica("b")
-            .deps(&[&id(4)])
-            .issue(&id(1))
-            .data(json!({"text": "the missing cause"}))
-            .json(),
-    );
+    events.push(missing_cause("the missing cause"));
     let placed = Snapshot::from_journal(journal(&events)).unwrap();
     assert!(placed.state().pending().is_empty());
     assert!(placed.knowledge().saw(eid(6), eid(3)));
@@ -296,13 +297,7 @@ fn bound_recap_keeps_pending_and_quarantined_events_in_its_own_read() {
         [eid(6)]
     );
     assert_eq!(recap.frontier(), [eid(4)]);
-    let cause = Event::new(&id(5), "comment")
-        .replica("b")
-        .deps(&[&id(4)])
-        .issue(&id(1))
-        .data(json!({"text": "cause"}))
-        .json();
-    events.push(cause);
+    events.push(missing_cause("cause"));
     let later = Snapshot::from_journal(journal(&events)).unwrap();
     let next = later.recap(Window::After(recap.frontier()));
     assert_eq!(next.event_ids(), [eid(5), eid(6)]);
@@ -313,14 +308,7 @@ fn bound_recap_keeps_pending_and_quarantined_events_in_its_own_read() {
         1,
         "the earlier result stays unchanged"
     );
-    events.push(
-        Event::new(&id(5), "comment")
-            .replica("b")
-            .deps(&[&id(4)])
-            .issue(&id(1))
-            .data(json!({"text": "conflicting cause"}))
-            .json(),
-    );
+    events.push(missing_cause("conflicting cause"));
     let conflicted = Snapshot::from_journal(journal(&events)).unwrap();
     assert!(conflicted.event(eid(5)).unwrap().quarantined());
     assert!(!later.event(eid(5)).unwrap().quarantined());

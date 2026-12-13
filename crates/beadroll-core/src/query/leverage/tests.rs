@@ -4,13 +4,20 @@ mod reachability;
 use std::collections::BTreeSet;
 
 use super::graph::build_relay_graph;
-use super::{Leverage, SortOrder};
+use super::{IssueLeverage, Leverage, SortOrder};
 use crate::id::EventId;
 use crate::journal::Journal;
 use crate::op::IntegerField;
 use crate::query::fixture::Builder;
 use crate::replay::replay;
 use crate::state::State;
+
+fn metrics<const N: usize>(builder: &Builder, keys: [&str; N]) -> [IssueLeverage; N] {
+    let state = builder.build();
+    let readiness = state.readiness();
+    let leverage = state.leverage_with(&readiness);
+    keys.map(|key| leverage.of(state.resolve(key).unwrap()))
+}
 
 #[test]
 fn effective_priority_inherits_highest_priority_downstream_waiter() {
@@ -49,16 +56,11 @@ fn diamond_counts_sole_unblocks_and_deduplicates_transitive_reach() {
     b.blocks(&right, &a);
     b.blocks(&d, &left);
     b.blocks(&d, &right);
-    let st = b.build();
-    let r = st.readiness();
-    let lev = st.leverage_with(&r);
-
-    let la = lev.of(st.resolve("ex-a").unwrap());
+    let [la, lb] = metrics(&b, ["ex-a", "ex-b"]);
     assert_eq!(la.unblocks_now, 2);
     assert_eq!(la.unblocks_transitive, 3);
     assert_eq!(la.downstream_depth, 2);
 
-    let lb = lev.of(st.resolve("ex-b").unwrap());
     assert_eq!(lb.unblocks_now, 0);
     assert_eq!(lb.unblocks_transitive, 1);
     assert_eq!(lb.downstream_depth, 1);
@@ -73,10 +75,7 @@ fn blocking_cycle_condenses_into_scc_without_infinite_recursion() {
     b.blocks(&a, &c);
     b.blocks(&c, &a);
     b.blocks(&leaf, &c);
-    let st = b.build();
-    let r = st.readiness();
-    let lev = st.leverage_with(&r);
-    let la = lev.of(st.resolve("ex-a").unwrap());
+    let [la] = metrics(&b, ["ex-a"]);
     assert_eq!(la.effective_priority, IntegerField::from(0));
     assert_eq!(la.unblocks_transitive, 2);
 }
@@ -159,21 +158,10 @@ fn epic_remaining_picks_nearest_ancestor_across_nested_epics_diamonds_and_closed
     b.parent(&other, &outer);
     b.close(&closed_mid);
 
-    let st = b.build();
-    let r = st.readiness();
-    let lev = st.leverage_with(&r);
-    assert_eq!(
-        lev.of(st.resolve("ex-leaf").unwrap()).epic_remaining,
-        Some(1)
-    );
-    assert_eq!(
-        lev.of(st.resolve("ex-inner").unwrap()).epic_remaining,
-        Some(3)
-    );
-    assert_eq!(
-        lev.of(st.resolve("ex-other").unwrap()).epic_remaining,
-        Some(3)
-    );
+    let [leaf, inner, other] = metrics(&b, ["ex-leaf", "ex-inner", "ex-other"]);
+    assert_eq!(leaf.epic_remaining, Some(1));
+    assert_eq!(inner.epic_remaining, Some(3));
+    assert_eq!(other.epic_remaining, Some(3));
 }
 
 #[test]

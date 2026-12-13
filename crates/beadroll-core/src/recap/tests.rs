@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::{Window, joined, unseen};
+use super::{Unseen, Window, joined, unseen};
 use crate::id::EventId;
 use crate::journal::{Journal, JournalOrder};
 use crate::json::Value;
@@ -45,16 +45,8 @@ fn check_frontiers(journal: &Journal, placed: &BTreeSet<EventId>, frontier: &[Ev
 fn a_growing_store_shows_every_event_once_and_in_causal_order() {
     let mut quarantined = 0;
     for seed in 0..SEEDS {
-        for flawed in [false, true] {
-            let records = history(
-                20_261_017 + seed,
-                BATCHES,
-                if flawed {
-                    HistoryKind::Flawed
-                } else {
-                    HistoryKind::Valid
-                },
-            );
+        for kind in [HistoryKind::Valid, HistoryKind::Flawed] {
+            let records = history(20_261_017 + seed, BATCHES, kind);
             let mut rng = Rng::new(seed);
             let order = interleaved(&records, &mut rng);
             let mut cuts: Vec<usize> = (0..STEPS).map(|_| rng.below(order.len() + 1)).collect();
@@ -63,7 +55,7 @@ fn a_growing_store_shows_every_event_once_and_in_causal_order() {
             let (mut frontier, mut before) = (Vec::new(), BTreeSet::new());
             let mut quarantined_before = BTreeSet::new();
             for (step, cut) in cuts.into_iter().enumerate() {
-                let at = format!("seed {seed}, flawed {flawed}, step {step}");
+                let at = format!("seed {seed}, {kind:?}, step {step}");
                 let journal = taken_in(&records, &order[..cut]);
                 let (ordered, _) = causal_order(journal.settled().unwrap());
                 let now: BTreeSet<EventId> = (ordered.iter().copied())
@@ -112,17 +104,9 @@ fn a_growing_store_shows_every_event_once_and_in_causal_order() {
 fn two_reads_that_saw_different_events_mark_what_both_placed_once_joined() {
     let (mut exact, mut turned) = (0, 0);
     for seed in 0..SEEDS {
-        for flawed in [false, true] {
-            let at = format!("seed {seed}, flawed {flawed}");
-            let records = history(
-                20_261_018 + seed,
-                BATCHES,
-                if flawed {
-                    HistoryKind::Flawed
-                } else {
-                    HistoryKind::Valid
-                },
-            );
+        for kind in [HistoryKind::Valid, HistoryKind::Flawed] {
+            let at = format!("seed {seed}, {kind:?}");
+            let records = history(20_261_018 + seed, BATCHES, kind);
             let mut rng = Rng::new(seed);
             let (one, two) = (
                 interleaved(&records, &mut rng),
@@ -176,37 +160,33 @@ fn event(n: u64, millis: u64, replica: &str, deps: &[EventId], text: &str) -> (E
     )
 }
 
-fn journal(records: &[(&Value, bool)]) -> Journal {
+fn journal(records: &[&Value], attempts: &[&Value]) -> Journal {
     let mut journal = Journal::new();
-    for (value, attempt) in records {
-        let replica = value.get("replica").and_then(Value::as_str).unwrap();
-        let origin = if *attempt { "claims" } else { "000001.jsonl" };
-        journal.add(
-            (*value).clone(),
-            replica,
-            origin,
-            if !attempt {
-                JournalOrder::Sequenced
-            } else {
-                JournalOrder::Attempt
-            },
-        );
+    for (events, origin, order) in [
+        (records, "000001.jsonl", JournalOrder::Sequenced),
+        (attempts, "claims", JournalOrder::Attempt),
+    ] {
+        for &value in events {
+            let replica = value.get("replica").and_then(Value::as_str).unwrap();
+            journal.add(value.clone(), replica, origin, order);
+        }
     }
     journal.settle();
     journal
+}
+
+fn first_read(records: &[&Value]) -> Unseen {
+    unseen(journal(records, &[]).settled().unwrap(), Window::All)
 }
 
 #[test]
 fn a_linear_history_keeps_its_last_event_and_shows_what_comes_after() {
     let (a, ea) = event(1, T, "0000aa", &[], "a");
     let (b, eb) = event(2, T + 1, "0000aa", &[a], "b");
-    let first = unseen(
-        journal(&[(&ea, false), (&eb, false)]).settled().unwrap(),
-        Window::All,
-    );
+    let first = first_read(&[&ea, &eb]);
     assert_eq!((first.events, &first.frontier), (vec![a, b], &vec![b]));
     let (c, ec) = event(3, T + 2, "0000aa", &[b], "c");
-    let three = journal(&[(&ea, false), (&eb, false), (&ec, false)]);
+    let three = journal(&[&ea, &eb, &ec], &[]);
     let later = unseen(three.settled().unwrap(), Window::After(&first.frontier));
     assert_eq!((later.events, later.frontier), (vec![c], vec![c]));
     assert!(
@@ -221,19 +201,13 @@ fn a_frontier_keeps_what_another_read_saw_and_this_one_did_not() {
     let (a, ea) = event(1, T, "0000aa", &[], "a");
     let (b, eb) = event(2, T + 1, "0000aa", &[a], "b");
     let (x, ex) = event(3, T + 2, "0000bb", &[a], "on another machine");
-    let one = unseen(
-        journal(&[(&ea, false), (&eb, false)]).settled().unwrap(),
-        Window::All,
-    );
-    let other = unseen(
-        journal(&[(&ea, false), (&ex, false)]).settled().unwrap(),
-        Window::All,
-    );
+    let one = first_read(&[&ea, &eb]);
+    let other = first_read(&[&ea, &ex]);
     assert_eq!(one.placed, [a, b]);
     let kept = joined(&one.frontier, &one.placed, &other.frontier);
     assert_eq!(kept, [b, x]);
     let (c, ec) = event(4, T + 3, "0000aa", &[b, x], "c");
-    let all = journal(&[(&ea, false), (&eb, false), (&ex, false), (&ec, false)]);
+    let all = journal(&[&ea, &eb, &ex, &ec], &[]);
     let later = unseen(all.settled().unwrap(), Window::After(&kept));
     assert_eq!(later.events, [c]);
     assert_eq!(joined(&later.frontier, &later.placed, &kept), [c]);
@@ -243,12 +217,9 @@ fn a_frontier_keeps_what_another_read_saw_and_this_one_did_not() {
 fn an_event_that_arrives_late_shows_whatever_its_clock_said() {
     let (a, ea) = event(1, T, "0000aa", &[], "a");
     let (b, eb) = event(2, T + 10, "0000aa", &[a], "b");
-    let first = unseen(
-        journal(&[(&ea, false), (&eb, false)]).settled().unwrap(),
-        Window::All,
-    );
+    let first = first_read(&[&ea, &eb]);
     let (x, ex) = event(3, T - 604_800_000, "0000bb", &[a], "late");
-    let all = journal(&[(&ea, false), (&eb, false), (&ex, false)]);
+    let all = journal(&[&ea, &eb, &ex], &[]);
     let later = unseen(all.settled().unwrap(), Window::After(&first.frontier));
     assert_eq!((later.events, later.frontier), (vec![x], vec![x, b]));
 }
@@ -257,8 +228,8 @@ fn missing_cause() -> ([EventId; 3], Journal, Journal) {
     let (a, ea) = event(1, T, "0000aa", &[], "a");
     let (b, eb) = event(2, T + 1, "0000bb", &[a], "cause");
     let (c, ec) = event(3, T + 2, "0000bb", &[a, b], "effect");
-    let partial = journal(&[(&ea, false), (&ec, false)]);
-    let complete = journal(&[(&ea, false), (&eb, false), (&ec, false)]);
+    let partial = journal(&[&ea, &ec], &[]);
+    let complete = journal(&[&ea, &eb, &ec], &[]);
     ([a, b, c], partial, complete)
 }
 
@@ -277,11 +248,11 @@ fn a_cause_a_quarantined_id_names_is_shown_when_it_arrives_late() {
     let (x, ex) = event(2, T + 1, "0000bb", &[a], "the late cause");
     let (q, eq) = event(3, T + 2, "0000aa", &[a, x], "one content");
     let (_, other) = event(3, T + 2, "0000aa", &[a, x], "another");
-    let first = journal(&[(&ea, false), (&eq, false), (&other, true)]);
+    let first = journal(&[&ea, &eq], &[&other]);
     assert!(first.quarantined().contains_key(&q));
     let shown = unseen(first.settled().unwrap(), Window::All);
     assert_eq!((shown.events, &shown.frontier), (vec![a, q], &vec![a, q]));
-    let all = journal(&[(&ea, false), (&ex, false), (&eq, false), (&other, true)]);
+    let all = journal(&[&ea, &ex, &eq], &[&other]);
     let later = unseen(all.settled().unwrap(), Window::After(&shown.frontier));
     assert_eq!(later.events, [x], "x was never shown");
 }
@@ -294,7 +265,7 @@ fn a_first_window_shows_what_is_recent_and_counts_the_rest() {
     }
     let (a, ea) = event(2, T - 2_000_000, "0000aa", &[init], "old");
     let (b, eb) = event(3, T, "0000aa", &[a], "recent");
-    let all = journal(&[(&ei, false), (&ea, false), (&eb, false)]);
+    let all = journal(&[&ei, &ea, &eb], &[]);
     let window = unseen(all.settled().unwrap(), Window::Since(T - 1_000_000));
     assert_eq!((window.events, window.earlier), (vec![b], 1));
     assert_eq!(window.frontier, [b]);

@@ -14,24 +14,20 @@ fn line(number: u64, data: Json) -> String {
     .unwrap()
 }
 
-fn read(lines: &[Vec<u8>]) -> (Vec<Json>, Vec<String>) {
-    let data: Vec<u8> = lines
-        .iter()
-        .flat_map(|line| line.iter().copied().chain(*b"\n"))
-        .collect();
+fn assert_rejected_line(mut first: Vec<u8>, second: String, case: &str) {
+    first.push(b'\n');
+    first.extend_from_slice(second.as_bytes());
+    first.push(b'\n');
     let mut problems = Vec::new();
-    let events = read_segment(&data, "a/000001.jsonl", Some(&mut problems));
-    (
-        events,
-        problems
-            .into_iter()
-            .map(|problem| problem.problem)
-            .collect(),
-    )
-}
-
-fn ids(events: &[Json]) -> Vec<&str> {
-    events.iter().map(id_of).collect()
+    let events = read_segment(&first, "a/000001.jsonl", Some(&mut problems));
+    let second = event(2, "init", "a", &[], None, json!({}));
+    let ids: Vec<_> = events.iter().map(id_of).collect();
+    assert_eq!(ids, [id_of(&second)], "{case}");
+    let errors: Vec<_> = problems
+        .into_iter()
+        .map(|problem| problem.problem)
+        .collect();
+    assert_eq!(errors, ["line is not valid JSON"], "{case}");
 }
 
 #[test]
@@ -56,12 +52,7 @@ fn numbers_beyond_a_float_are_not_json_numbers() {
         ])
     );
     let first = line(1, json!({})).replace("\"data\":{}", "\"data\":{\"x\":1e400}");
-    let (events, problems) = read(&[first.into_bytes(), line(2, json!({})).into_bytes()]);
-    assert_eq!(
-        ids(&events),
-        [id_of(&event(2, "init", "a", &[], None, json!({})))]
-    );
-    assert_eq!(problems, ["line is not valid JSON"]);
+    assert_rejected_line(first.into_bytes(), line(2, json!({})), "overflow");
 }
 
 #[test]
@@ -102,12 +93,7 @@ fn nesting_deeper_than_the_ceiling_is_unreadable() {
     let (deep, fine) = (nested(MAX_DEPTH - 1), nested(MAX_DEPTH - 2));
     let first = line(1, json!({})).replace("\"data\":{}", &format!("\"data\":{{\"x\":{deep}}}"));
     let second = line(2, json!({})).replace("\"data\":{}", &format!("\"data\":{{\"x\":{fine}}}"));
-    let (events, problems) = read(&[first.into_bytes(), second.into_bytes()]);
-    assert_eq!(
-        ids(&events),
-        [id_of(&event(2, "init", "a", &[], None, json!({})))]
-    );
-    assert_eq!(problems, ["line is not valid JSON"]);
+    assert_rejected_line(first.into_bytes(), second, "recursion limit");
 }
 
 #[test]
@@ -143,18 +129,13 @@ fn journal_lines_are_utf8_whatever_their_first_bytes() {
         ("utf-32", utf32),
         ("latin-1", latin1),
     ];
-    let second = event(2, "init", "a", &[], None, json!({}));
     for (name, bytes) in cases {
-        let (events, problems) = read(&[bytes, line(2, json!({})).into_bytes()]);
-        assert_eq!(ids(&events), [id_of(&second)], "{name}");
-        assert_eq!(problems, ["line is not valid JSON"], "{name}");
+        assert_rejected_line(bytes, line(2, json!({})), name);
     }
     let raw = text.replace("\"test\"", "\"t\u{f8ff}\"").into_bytes();
     let at = raw.windows(3).position(|w| w == b"\xef\xa3\xbf").unwrap();
     let raw = [&raw[..at], b"\xed\xa0\x80", &raw[at + 3..]].concat();
     for bad in [text.replace("\"test\"", "\"t\\ud800\"").into_bytes(), raw] {
-        let (events, problems) = read(&[bad, line(2, json!({})).into_bytes()]);
-        assert_eq!(ids(&events), [id_of(&second)]);
-        assert_eq!(problems, ["line is not valid JSON"]);
+        assert_rejected_line(bad, line(2, json!({})), "unpaired surrogate");
     }
 }

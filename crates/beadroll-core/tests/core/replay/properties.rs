@@ -37,13 +37,7 @@ fn six_machine_3000_event_replay_all_720_enumerations() {
     }
     for item in items.iter().take(5) {
         let last = f.last();
-        f.event(
-            "claim",
-            Some(item),
-            "seed",
-            &[&last],
-            json!({"mode": "online", "generation": 1}),
-        );
+        f.first_claim(item, "seed", &last);
     }
     let replicas = ["seed", "m1", "m2", "m3", "m4", "m5"];
     let mut heads = vec![f.last(); replicas.len()];
@@ -136,13 +130,7 @@ fn missing_causes_hold_claim_and_close_of_pending_create() {
         &[MISSING],
         json!({"text": "waiting"}),
     );
-    let claim = f.event(
-        "claim",
-        Some(&uid),
-        "a",
-        &[&predecessor],
-        json!({"mode": "online", "generation": 1}),
-    );
+    let claim = f.first_claim(&uid, "a", &predecessor);
     let create = f.event(
         "create",
         None,
@@ -312,13 +300,7 @@ fn tombstoned_blocker_unblocks_unless_status_disputed() {
 fn handwritten_offline_takeover_does_not_fence_confirmed_owner() {
     let mut f = Fixture::new();
     let uid = f.issue.clone();
-    let claim = f.event(
-        "claim",
-        Some(&uid),
-        "a",
-        &[&uid],
-        json!({"mode": "online", "generation": 1}),
-    );
+    let claim = f.first_claim(&uid, "a", &uid);
     f.event(
         "claim",
         Some(&uid),
@@ -326,13 +308,7 @@ fn handwritten_offline_takeover_does_not_fence_confirmed_owner() {
         &[&claim],
         json!({"mode": "offline", "takeover": (claim.as_str())}),
     );
-    f.event(
-        "close",
-        Some(&uid),
-        "a",
-        &[&claim],
-        json!({"claim": (claim.as_str())}),
-    );
+    f.close_with_claim(&uid, "a", &claim);
     let st = f.state();
     let issue = issue(&st, &uid);
     assert!(issue.claim().is_none());
@@ -344,20 +320,8 @@ fn handwritten_offline_takeover_does_not_fence_confirmed_owner() {
 fn causal_write_wins_despite_backwards_clock() {
     let mut f = Fixture::new();
     let uid = f.issue.clone();
-    let a = f.event(
-        "set",
-        Some(&uid),
-        "a",
-        &[&uid],
-        json!({"fields": {"priority": 1}}),
-    );
-    let b = f.event(
-        "set",
-        Some(&uid),
-        "b",
-        &[&a],
-        json!({"fields": {"priority": 4}}),
-    );
+    let a = f.set_priority(&uid, "a", &uid, 1);
+    let b = f.set_priority(&uid, "b", &a, 4);
     f.edit(&b, |event| {
         drop(event.insert("id".into(), json!("01000000-0000-7000-8000-000000000001")))
     });

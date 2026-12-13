@@ -93,29 +93,25 @@ fn listing_the_blockers_of_every_held_issue_reads_each_edge_a_bounded_number_of_
 
 #[test]
 fn the_details_of_every_issue_judge_readiness_reading_each_edge_a_bounded_number_of_times() {
+    let read_details = |state: State| {
+        let details = state.details_of(state.issues());
+        for issue in state.issues() {
+            drop(details.of(issue.hydrated().unwrap()));
+        }
+    };
     for shape in Shape::ALL {
         grows_linearly(
             &format!("the detail of every issue of {shape:?}, made together"),
             &[Work::Edge],
             |issues| state(shape, issues),
-            |state| {
-                let details = state.details_of(state.issues());
-                for issue in state.issues() {
-                    drop(details.of(issue.hydrated().unwrap()));
-                }
-            },
+            read_details,
         );
     }
     grows_linearly(
         "the detail of every issue of the sparse graph, made together",
         &[Work::Edge],
         sparse,
-        |state| {
-            let details = state.details_of(state.issues());
-            for issue in state.issues() {
-                drop(details.of(issue.hydrated().unwrap()));
-            }
-        },
+        read_details,
     );
 }
 

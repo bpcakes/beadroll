@@ -53,6 +53,42 @@ impl Fixture {
         eid
     }
 
+    pub(crate) fn set_priority(
+        &mut self,
+        uid: &str,
+        replica: &str,
+        after: &str,
+        priority: i64,
+    ) -> String {
+        self.event(
+            "set",
+            Some(uid),
+            replica,
+            &[after],
+            fields(Field::Priority, Json::from(priority)),
+        )
+    }
+
+    pub(crate) fn first_claim(&mut self, uid: &str, replica: &str, after: &str) -> String {
+        self.event(
+            "claim",
+            Some(uid),
+            replica,
+            &[after],
+            json!({"mode": "online", "generation": 1}),
+        )
+    }
+
+    pub(crate) fn close_with_claim(&mut self, uid: &str, replica: &str, claim: &str) {
+        self.event(
+            "close",
+            Some(uid),
+            replica,
+            &[claim],
+            json!({"claim": claim}),
+        );
+    }
+
     pub(crate) fn seed(&mut self, op: &str, issue: Option<&str>, data: Json) -> String {
         self.event(op, issue, "seed", &[&self.last()], data)
     }

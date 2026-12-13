@@ -13,13 +13,7 @@ use super::properties::fixture::{Fixture, MISSING, issue, snapshot};
 fn quarantined_takeover_cannot_supersede_a_valid_close() {
     let mut f = Fixture::new();
     let uid = f.issue.clone();
-    let claim = f.event(
-        "claim",
-        Some(&uid),
-        "a",
-        &[&uid],
-        json!({"mode": "online", "generation": 1}),
-    );
+    let claim = f.first_claim(&uid, "a", &uid);
     let takeover = f.event(
         "claim",
         Some(&uid),
@@ -27,13 +21,7 @@ fn quarantined_takeover_cannot_supersede_a_valid_close() {
         &[&claim],
         json!({"mode": "online", "takeover": (claim.as_str()), "generation": 2}),
     );
-    f.event(
-        "close",
-        Some(&uid),
-        "a",
-        &[&claim],
-        json!({"claim": (claim.as_str())}),
-    );
+    f.close_with_claim(&uid, "a", &claim);
     let original = f
         .events
         .iter()

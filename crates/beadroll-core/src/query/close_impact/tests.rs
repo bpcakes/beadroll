@@ -1,3 +1,4 @@
+use super::{BeforeClose, CloseImpact};
 use crate::id::EventId;
 use crate::query::fixture::Builder;
 use crate::state::State;
@@ -6,6 +7,22 @@ fn keys(st: &State, uids: &[EventId]) -> Vec<String> {
     uids.iter()
         .filter_map(|uid| st.issue(*uid).map(|i| i.key().to_owned()))
         .collect()
+}
+
+fn impact_after(
+    builder: &Builder,
+    before: &BeforeClose,
+    closed: &[EventId],
+) -> (State, CloseImpact) {
+    let state = builder.build();
+    let impact = state.close_impact(&state.readiness(), before, closed);
+    (state, impact)
+}
+
+fn assert_epic_ready(impact: &CloseImpact) {
+    assert_eq!(impact.epic_progress.len(), 1);
+    assert_eq!(impact.epic_progress[0].id, "ci-epic");
+    assert!(impact.epic_progress[0].ready_to_close());
 }
 
 #[test]
@@ -27,16 +44,12 @@ fn close_impact_tracks_direct_inherited_and_epic_unblocks() {
     assert!(before.has_candidates());
 
     b.close(&blocker);
-    let after_st = b.build();
-    let after_r = after_st.readiness();
-    let impact = after_st.close_impact(&after_r, &before, &[blk_uid]);
+    let (after_st, impact) = impact_after(&b, &before, &[blk_uid]);
     assert_eq!(
         keys(&after_st, &impact.unblocked),
         ["ci-epic", "ci-sub", "ci-wait"]
     );
-    assert_eq!(impact.epic_progress.len(), 1);
-    assert_eq!(impact.epic_progress[0].id, "ci-epic");
-    assert!(impact.epic_progress[0].ready_to_close());
+    assert_epic_ready(&impact);
 }
 
 #[test]
@@ -58,9 +71,7 @@ fn close_impact_handles_blocked_parent_and_partial_supersession() {
     let before = before_st.before_close(&[par_uid, ch_uid, ob_uid]);
 
     b.close(&parent);
-    let after_st = b.build();
-    let after_r = after_st.readiness();
-    let impact = after_st.close_impact(&after_r, &before, &[par_uid, ob_uid]);
+    let (after_st, impact) = impact_after(&b, &before, &[par_uid, ob_uid]);
     assert_eq!(keys(&after_st, &impact.unblocked), ["ci-ch", "ci-gr"]);
 }
 
@@ -79,9 +90,7 @@ fn closing_unblocked_epic_does_not_credit_unrelated_remote_unblock() {
 
     b.close(&epic);
     b.close(&remote_blk);
-    let after_st = b.build();
-    let after_r = after_st.readiness();
-    let impact = after_st.close_impact(&after_r, &before, &[epic_uid]);
+    let (_, impact) = impact_after(&b, &before, &[epic_uid]);
     assert!(impact.unblocked.is_empty());
 }
 
@@ -98,9 +107,7 @@ fn close_impact_drops_candidate_when_blocking_dep_removed_concurrently() {
 
     b.unblocks(&waiter, &blocker);
     b.close(&blocker);
-    let after_st = b.build();
-    let after_r = after_st.readiness();
-    let impact = after_st.close_impact(&after_r, &before, &[blk_uid]);
+    let (_, impact) = impact_after(&b, &before, &[blk_uid]);
     assert!(impact.unblocked.is_empty());
 }
 
@@ -121,9 +128,7 @@ fn closing_tombstone_does_not_credit_peer_unblock() {
 
     b.close(&peer_blk);
     b.close(&deleted);
-    let after_st = b.build();
-    let after_r = after_st.readiness();
-    let impact = after_st.close_impact(&after_r, &before, &[del_uid]);
+    let (_, impact) = impact_after(&b, &before, &[del_uid]);
     assert!(impact.unblocked.is_empty());
     assert!(impact.epic_progress.is_empty());
 }
@@ -142,12 +147,8 @@ fn before_close_retains_closing_set_for_peer_added_epic() {
 
     b.parent(&standalone, &epic);
     b.close(&standalone);
-    let after_st = b.build();
-    let after_r = after_st.readiness();
-    let impact = after_st.close_impact(&after_r, &before, &[solo_uid]);
-    assert_eq!(impact.epic_progress.len(), 1);
-    assert_eq!(impact.epic_progress[0].id, "ci-epic");
-    assert!(impact.epic_progress[0].ready_to_close());
+    let (_, impact) = impact_after(&b, &before, &[solo_uid]);
+    assert_epic_ready(&impact);
 }
 
 #[test]
@@ -180,9 +181,7 @@ fn before_close_on_deep_nested_epic_chain_propagates_blockers_via_readiness() {
     for uid in &chain {
         b.close(uid);
     }
-    let after_st = b.build();
-    let after_r = after_st.readiness();
-    let impact = after_st.close_impact(&after_r, &before_blocked, &chain_uids);
+    let (after_st, impact) = impact_after(&b, &before_blocked, &chain_uids);
     assert_eq!(keys(&after_st, &impact.unblocked), ["ci-leaf"]);
 }
 
@@ -205,9 +204,7 @@ fn before_close_deduplicates_repeated_closing_targets() {
     assert_eq!(before.epic_seeds[&blk_uid].len(), 1);
 
     b.close(&blocker);
-    let after_st = b.build();
-    let after_r = after_st.readiness();
-    let impact = after_st.close_impact(&after_r, &before, &repeated);
+    let (_, impact) = impact_after(&b, &before, &repeated);
     assert_eq!(impact.unblocked.len(), 21);
     assert_eq!(impact.epic_progress.len(), 1);
 }

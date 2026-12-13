@@ -50,6 +50,16 @@ impl Projection {
             .map_or_else(Vec::new, |batch| batch.about(self))
     }
 
+    fn extend_from(mut self, file: &[u8], batch: impl Into<Appended>) -> Option<Self> {
+        let batch = batch.into();
+        let about = self.about(&batch);
+        read_in(self.state_mut(), file, Some(about));
+        match self.extend(batch).unwrap() {
+            Extended::Applied(extended) => Some(*extended),
+            Extended::Replay => None,
+        }
+    }
+
     pub(crate) fn extend(self, records: impl Into<Appended>) -> Result<Extended, KeySpace> {
         match records.into().into_readable() {
             Some(batch) => self.extend_readable(batch),

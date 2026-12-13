@@ -33,10 +33,8 @@ fn claim_view_matches_claim_json_without_previous_assignee() {
     assert_eq!(shown["where"].get("branch"), Some(&Value::from("main")));
 }
 
-#[test]
-fn brief_and_detail_serialize_canonical_lowercase_uid_alongside_id() {
-    let uid = EventId::parse("01950000-0001-7000-8000-0000000000ab").unwrap();
-    let brief = Brief {
+fn brief(uid: EventId) -> Brief {
+    Brief {
         id: "ex-1".to_owned(),
         uid,
         title: Value::from("Title"),
@@ -50,16 +48,10 @@ fn brief_and_detail_serialize_canonical_lowercase_uid_alongside_id() {
         created_at: Value::from("2026-01-01T00:00:00Z"),
         updated_at: Value::from("2026-01-01T00:00:00Z"),
     }
-    .into_object();
-    let brief_keys: Vec<&str> = brief.keys().map(String::as_str).collect();
-    assert_eq!(&brief_keys[..2], ["id", "uid"]);
-    assert_eq!(brief.get("id"), Some(&Value::from("ex-1")));
-    assert_eq!(
-        brief.get("uid"),
-        Some(&Value::from("01950000-0001-7000-8000-0000000000ab"))
-    );
+}
 
-    let detail = Detail {
+fn detail(uid: EventId) -> Detail {
+    Detail {
         id: "ex-1".to_owned(),
         uid,
         fields: vec![(Field::Title, Value::from("Title"))],
@@ -80,32 +72,28 @@ fn brief_and_detail_serialize_canonical_lowercase_uid_alongside_id() {
         unconfirmed: Vec::new(),
         conflicts: Vec::new(),
     }
-    .into_object();
-    let detail_keys: Vec<&str> = detail.keys().map(String::as_str).collect();
-    assert_eq!(&detail_keys[..2], ["id", "uid"]);
-    assert_eq!(detail.get("id"), Some(&Value::from("ex-1")));
-    assert_eq!(
-        detail.get("uid"),
-        Some(&Value::from("01950000-0001-7000-8000-0000000000ab"))
-    );
+}
+
+#[test]
+fn brief_and_detail_serialize_canonical_lowercase_uid_alongside_id() {
+    let id = "01950000-0001-7000-8000-0000000000ab";
+    let uid = EventId::parse(id).unwrap();
+    for shown in [brief(uid).into_object(), detail(uid).into_object()] {
+        assert!(shown.keys().take(2).map(String::as_str).eq(["id", "uid"]));
+        assert_eq!(shown.get("id"), Some(&Value::from("ex-1")));
+        assert_eq!(shown.get("uid"), Some(&Value::from(id)));
+    }
 }
 
 #[test]
 fn field_names_match_every_key_emitted_by_brief_and_detail() {
     let uid = EventId::from_u128(0x0195_0000_0001_7000_8000_0000_0000_0001);
     let brief = Brief {
-        id: "ex-1".to_owned(),
-        uid,
-        title: Value::from("Title"),
-        status: Value::from("open"),
-        priority: Value::from(2),
-        issue_type: Value::from("task"),
         assignee: Some(Value::from("alice")),
         labels: vec!["bug".to_owned()],
         branch: Some(Value::from("main")),
         conflicted: vec!["status".to_owned()],
-        created_at: Value::from("2026-01-01T00:00:00Z"),
-        updated_at: Value::from("2026-01-01T00:00:00Z"),
+        ..brief(uid)
     }
     .into_object();
     let brief_keys: Vec<&str> = brief.keys().map(String::as_str).collect();
@@ -116,20 +104,14 @@ fn field_names_match_every_key_emitted_by_brief_and_detail() {
         .map(|field| (field, Value::from("v")))
         .collect();
     let detail = Detail {
-        id: "ex-1".to_owned(),
-        uid,
         fields: all_fields,
         labels: vec!["bug".to_owned()],
         parents: vec!["ex-p1".to_owned(), "ex-p2".to_owned()],
-        dependencies: Vec::new(),
         unresolved_dependencies: vec![UnresolvedDependency {
             id: "ex-missing".to_owned(),
             dependency_type: "blocks".to_owned(),
         }],
-        dependents: Vec::new(),
-        comments: Vec::new(),
         blocked: true,
-        origin: Object::new(),
         where_: Some(Value::from("here")),
         closed_on: Some(ClosedOn {
             place: Value::from("abc123"),
@@ -180,6 +162,7 @@ fn field_names_match_every_key_emitted_by_brief_and_detail() {
                 event: uid,
             }],
         )],
+        ..detail(uid)
     }
     .into_object();
     let detail_keys: Vec<&str> = detail.keys().map(String::as_str).collect();

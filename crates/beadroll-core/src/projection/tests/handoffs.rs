@@ -1,9 +1,8 @@
-use super::super::{Extended, project};
+use super::super::project;
 use super::fixture::{HERE, at, base, event_id, journal};
 use super::shown::replayed;
-use super::{TextFile, WriteBack, read_back, read_in, same, whole};
+use super::{TextFile, WriteBack, read_back, same, whole};
 use crate::json::{Object, Value};
-use crate::projection::Appended;
 
 #[test]
 fn superseded_reopen_notes_are_pruned_across_replay_and_extend() {
@@ -27,12 +26,9 @@ fn superseded_reopen_notes_are_pruned_across_replay_and_extend() {
         let reopen_rec = at(reopen_seq, HERE, &[close_seq], "reopen", 2, reopen_data);
         let batch_records = vec![close_rec, reopen_rec];
         records.extend(batch_records.clone());
-        let batch = Appended::from(batch_records);
-        let about = projection.about(&batch);
-        read_in(projection.state_mut(), &file, Some(about));
-        let Extended::Applied(extended) = projection.extend(batch).unwrap() else {
-            panic!("cycle {cycle} must extend incrementally");
-        };
+        let extended = projection
+            .extend_from(&file, batch_records)
+            .unwrap_or_else(|| panic!("cycle {cycle} must extend incrementally"));
         projection = read_back(&extended, &mut file, WriteBack::Encoded);
         let hydrated_proj = whole(&projection, &file);
         let full = replayed(&records);
@@ -59,12 +55,9 @@ fn superseded_reopen_notes_are_pruned_across_replay_and_extend() {
     set_data.insert("fields".into(), Value::from(status_fields));
     let block_rec = at(last_seq + 1, HERE, &[last_seq], "set", 2, set_data);
     records.push(block_rec.clone());
-    let batch = Appended::from(vec![block_rec]);
-    let about = projection.about(&batch);
-    read_in(projection.state_mut(), &file, Some(about));
-    let Extended::Applied(extended) = projection.extend(batch).unwrap() else {
-        panic!("set status must extend incrementally");
-    };
+    let extended = projection
+        .extend_from(&file, vec![block_rec])
+        .expect("set status must extend incrementally");
     let projection = read_back(&extended, &mut file, WriteBack::Encoded);
     let hydrated_proj = whole(&projection, &file);
     let full = replayed(&records);

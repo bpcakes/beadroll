@@ -2,9 +2,7 @@ use super::super::{World, str_of};
 use crate::json::{Object, Value};
 
 pub(super) fn act(world: &mut World, m: usize) {
-    let (issues, _) = world.issues(m);
-    let roll = world.rng.below(100);
-    let issue = world.rng.pick(&issues).cloned();
+    let (roll, issue, _) = world.draw_action(m);
     let Some(issue) = issue.filter(|_| roll >= 10) else {
         let mut fields = Object::new();
         fields.insert("title".into(), Value::from(format!("t{roll}")));

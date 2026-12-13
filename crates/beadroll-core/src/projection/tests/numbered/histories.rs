@@ -34,9 +34,7 @@ fn imported(world: &World, m: usize, issue: &str) -> Vec<String> {
 }
 
 fn act(world: &mut World, m: usize) {
-    let (issues, _) = world.issues(m);
-    let roll = world.rng.below(100);
-    let issue = world.rng.pick(&issues).cloned();
+    let (roll, issue, _) = world.draw_action(m);
     let Some(issue) = issue.filter(|_| roll >= 55) else {
         let made = numbered(world);
         let mut named = Vec::new();
