@@ -3,8 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use beadroll_test_support::{
-    Gate, Invocation, Json, Machine, Run, Sandbox, beside, git, git_on_path, parse_json,
-    shell_quoted,
+    Gate, Invocation, Json, Machine, Run, Sandbox, git, git_on_path, parse_json, shell_quoted,
 };
 
 #[test]
@@ -321,13 +320,9 @@ fn the_branch_an_event_records_is_read_when_its_transaction_starts() {
     a.bead(["init", "--prefix", "ex"]);
     let moved_during = |args: &[&str], branch: &str| -> Json {
         let gate = Gate::new(&sandbox, &format!("gate-{branch}"));
-        let point = format!("journal.after-enumerate={}", gate.action());
-        let switch = ["checkout", "-q", "-b", branch];
-        let (run, met) = beside(
-            || a.cmd(args).env("BEAD_FAILPOINTS", &point).run(),
-            |finished| gate.meet(finished, || git(switch, Some(a.checkout()))),
-        );
-        assert!(met.is_some(), "{args:?} passed no gate: {}", run.stderr);
+        let (run, _) = gate.run_at("journal.after-enumerate", a.cmd(args), || {
+            git(["checkout", "-q", "-b", branch], Some(a.checkout()))
+        });
         assert_eq!(run.returncode(), 0, "{args:?}: {}", run.stderr);
         parse_json(&run.stdout).unwrap()
     };

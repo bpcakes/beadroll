@@ -2,8 +2,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use beadroll_test_support::{
-    Gate, Json, Machine, Run, Sandbox, beside, code, loose_object, parse_json, plumbing_in,
-    unpack_objects,
+    Gate, Json, Machine, Run, Sandbox, code, loose_object, parse_json, plumbing_in, unpack_objects,
 };
 
 mod mismatched_trees;
@@ -93,15 +92,7 @@ fn harm(git_dir: &Path, object: &str, harm: Harm) {
 
 fn sync_held(sandbox: &Sandbox, a: &Machine, harmed: impl FnOnce()) -> Run {
     let fetched = Gate::new(sandbox, "fetched");
-    let failpoints = fetched.at("fetch.fetched");
-    let (run, met) = beside(
-        || {
-            let sync = a.cmd(["sync", "--json"]);
-            sync.env("BEAD_FAILPOINTS", &failpoints).run()
-        },
-        |finished| fetched.meet(finished, harmed),
-    );
-    assert!(met.is_some(), "the sync never fetched: {}", run.stderr);
+    let (run, ()) = fetched.run_at("fetch.fetched", a.cmd(["sync", "--json"]), harmed);
     run
 }
 

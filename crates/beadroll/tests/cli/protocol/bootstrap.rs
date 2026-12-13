@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{Gate, Machine, Sandbox, beside, code, git};
+use beadroll_test_support::{Gate, Machine, Sandbox, code, git};
 
 fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     stored_files(root)
@@ -164,28 +164,15 @@ fn bootstrap_discards_prepared_siblings_after_a_flush_error_and_retries() {
         order[7].display(),
         gate.action(),
     );
-    let (run, reached) = beside(
-        || {
-            b.cmd(["sync", "--json"])
-                .env("BEAD_FAILPOINTS", &fault)
-                .run()
-        },
-        |finished| {
-            gate.meet(finished, || {
-                let events = b.store().join("events");
-                assert!(
-                    order.iter().all(|path| !events.join(path).exists()),
-                    "nothing installs before every worker joins"
-                );
-                assert_eq!(prepared_bytes(&events, &order[7]), expected[&order[7]]);
-            })
-        },
-    );
-    assert!(
-        reached.is_some(),
-        "the later preparation must finish its flush: {}",
-        run.stderr
-    );
+    let sync = b.cmd(["sync", "--json"]).failpoints(&fault);
+    let (run, ()) = gate.run_paused(sync, || {
+        let events = b.store().join("events");
+        assert!(
+            order.iter().all(|path| !events.join(path).exists()),
+            "nothing installs before every worker joins"
+        );
+        assert_eq!(prepared_bytes(&events, &order[7]), expected[&order[7]]);
+    });
     assert_eq!(run.returncode(), 1, "{}", run.stderr);
     assert_eq!(code(&run), "IO", "{}", run.stderr);
     let events = b.store().join("events");

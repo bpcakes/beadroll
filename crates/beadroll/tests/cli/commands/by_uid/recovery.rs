@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, code, json, json_id};
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, code, json, json_id};
 
 use super::fixtures::{
     CollidingChildren, NO_REBUILD, child_by_uid, json_args, retry_without_rebuild, two_machines,
@@ -353,23 +353,14 @@ fn corrupt_mismatched_or_unreadable_attempt_on_release_retry_keeps_receipt_and_f
     // settle_before_build) must fail with IO naming the path and keep the receipt.
     let gate = Gate::new(&sandbox, "unreadable-attempt");
     let failpoints = format!("{NO_REBUILD};{}", gate.at("projection.read@nth(1)"));
-    let (unreadable, met) = beside(
-        || {
-            setup
-                .b
-                .cmd(["release", &setup.first, "--json"])
-                .env("BEAD_FAILPOINTS", &failpoints)
-                .run()
-        },
-        |finished| {
-            gate.meet(finished, || {
-                std::fs::remove_file(&attempt).expect("remove attempt file");
-                std::fs::create_dir(&attempt).expect("directory at attempt path");
-            })
-            .is_some()
-        },
-    );
-    assert!(met, "projection.read gate must fire: {}", unreadable.stderr);
+    let release = setup
+        .b
+        .cmd(["release", &setup.first, "--json"])
+        .failpoints(&failpoints);
+    let (unreadable, ()) = gate.run_paused(release, || {
+        std::fs::remove_file(&attempt).expect("remove attempt file");
+        std::fs::create_dir(&attempt).expect("directory at attempt path");
+    });
     assert_eq!(unreadable.returncode(), 1, "{}", unreadable.stdout);
     assert_eq!(code(&unreadable), "IO", "{}", unreadable.stderr);
     assert!(

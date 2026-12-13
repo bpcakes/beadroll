@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use beadroll_test_support::{Gate, Machine, Run, Sandbox, beside, code, skipped_as_root};
+use beadroll_test_support::{Gate, Machine, Run, Sandbox, code, skipped_as_root};
 
 use crate::fixtures::{crash_after_push, pending_attempts, published_issue};
 
@@ -86,22 +86,17 @@ fn reader_racing_a_sync_keeps_the_receipt_the_sync_kept() {
     let (argv, attempt) = release_with_lost_ack(&a);
     let receipt = attempt.with_extension("command");
     let listed = Gate::new(&sandbox, "pending-listed");
-    let failpoints = format!("pending.after-list={}", listed.action());
-    let (shown, paused) = beside(
-        || {
-            let show = a.cmd(["show", &argv[1], "--json"]).thread("reader");
-            show.env("BEAD_FAILPOINTS", &failpoints).run()
-        },
-        |finished| {
-            listed.meet(finished, || {
-                let synced = a.run(["sync", "--json"]);
-                let left = (attempt.exists(), receipt.exists());
-                (synced.returncode(), synced.stderr, left.0, left.1)
-            })
-        },
-    );
+    let show = a.cmd(["show", &argv[1], "--json"]).thread("reader");
+    let (shown, paused) = listed.run_at("pending.after-list", show, || {
+        let synced = a.run(["sync", "--json"]);
+        (
+            synced.returncode(),
+            synced.stderr,
+            attempt.exists(),
+            receipt.exists(),
+        )
+    });
     assert_eq!(shown.returncode(), 0, "{}{}", shown.stdout, shown.stderr);
-    let paused = paused.expect("the reader never reached pending/");
     assert_eq!(
         paused,
         (0, String::new(), false, true),

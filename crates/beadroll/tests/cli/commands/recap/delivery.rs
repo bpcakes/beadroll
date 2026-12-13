@@ -3,7 +3,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use beadroll_test_support::{
-    Gate, Json, Machine, Run, beside, code, exited_within, parse_json, wait_until,
+    Gate, Invocation, Json, Machine, Run, beside, code, exited_within, parse_json, wait_until,
 };
 
 use super::{each, events, recap};
@@ -25,14 +25,10 @@ fn second_recap(second: &Run) -> Json {
     saw
 }
 
-fn held(machine: &Machine, gate: &Gate) -> Run {
+fn held<'m>(machine: &'m Machine, gate: &Gate) -> Invocation<'m> {
     machine
         .cmd(["recap", "--advance", "--json"])
-        .env(
-            "BEAD_FAILPOINTS",
-            format!("recap.before-save={}", gate.action()),
-        )
-        .run()
+        .failpoints(&gate.at("recap.before-save"))
 }
 
 #[test]
@@ -123,17 +119,11 @@ fn two_recaps_at_once_lose_neither_ones_mark() {
     let (sandbox, a) = crate::rust_only_tracker("a");
     let key = a.create("First answer");
     let gate = Gate::new(&sandbox, "recap-save");
-    let (first, second) = beside(
-        || held(&a, &gate),
-        |finished| {
-            gate.meet(finished, || {
-                a.bead(["comments", "add", &key, "While the first was saving"]);
-                a.cmd(["recap", "--advance", "--json"]).run()
-            })
-        },
-    );
+    let (first, second) = gate.run_paused(held(&a, &gate), || {
+        a.bead(["comments", "add", &key, "While the first was saving"]);
+        a.cmd(["recap", "--advance", "--json"]).run()
+    });
     assert_eq!(each(&first.assert_json(), "title"), ["First answer"]);
-    let second = second.expect("the first recap reached its save");
     second_recap(&second);
     let (frontier, at) = cursor(&a);
     assert_eq!(frontier.len(), 2, "{frontier:?}");
@@ -157,29 +147,23 @@ fn recaps_that_overlap_one_after_another_keep_one_frontier() {
         Gate::new(&sandbox, "second-save"),
     );
     let (first, second) = beside(
-        || held(&a, &one),
+        || held(&a, &one).run(),
         |first_done| {
             one.meet(first_done, || {
                 a.bead(["comments", "add", &key, "While the first was saving"]);
-                beside(
-                    || held(&a, &two),
-                    |second_done| {
-                        two.meet(second_done, || {
-                            one.open();
-                            wait_until(
-                                "the first recap to finish",
-                                Duration::from_secs(20),
-                                first_done,
-                            );
-                        })
-                    },
-                )
+                two.run_paused(held(&a, &two), || {
+                    one.open();
+                    wait_until(
+                        "the first recap to finish",
+                        Duration::from_secs(20),
+                        first_done,
+                    );
+                })
             })
         },
     );
     assert_eq!(each(&first.assert_json(), "op"), ["create"]);
-    let (second, met) = second.expect("the first recap reached its save");
-    assert!(met.is_some(), "the second recap reached its save");
+    let (second, ()) = second.expect("the first recap reached its save");
     let saw = second_recap(&second);
     let (frontier, _) = cursor(&a);
     assert_eq!(frontier.len(), 1, "{frontier:?}");

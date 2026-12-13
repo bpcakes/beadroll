@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::{Run, Sandbox};
+use crate::{Invocation, Run, Sandbox};
 
 const PATIENCE: Duration = Duration::from_secs(120);
 
@@ -29,6 +29,31 @@ impl Gate {
 
     pub fn ready(&self) -> PathBuf {
         self.with(".ready")
+    }
+
+    /// Returns the command's output and the value observed while it waited at the point.
+    #[track_caller]
+    pub fn run_at<T>(
+        &self,
+        point: &str,
+        command: Invocation<'_>,
+        step: impl FnOnce() -> T,
+    ) -> (Run, T) {
+        self.run_paused(command.failpoints(&self.at(point)), step)
+    }
+
+    /// Like run_at for a command whose failpoints already include this gate.
+    #[track_caller]
+    pub fn run_paused<T>(&self, command: Invocation<'_>, step: impl FnOnce() -> T) -> (Run, T) {
+        let (run, met) = beside(|| command.run(), |finished| self.meet(finished, step));
+        let Some(value) = met else {
+            panic!(
+                "command missed gate {}: {}",
+                self.path.display(),
+                run.stderr
+            );
+        };
+        (run, value)
     }
 
     pub fn meet<T>(&self, finished: &dyn Fn() -> bool, step: impl FnOnce() -> T) -> Option<T> {
