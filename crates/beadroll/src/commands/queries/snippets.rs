@@ -1,6 +1,8 @@
+use std::borrow::Cow;
+
 use beadroll_core::event::Field;
 use beadroll_core::json::{Fields, Value};
-use beadroll_core::state::Issue;
+use beadroll_core::state::{Comment, Issue};
 use beadroll_core::text::str_of;
 
 use crate::commands::Failure;
@@ -41,66 +43,61 @@ fn text_matches(text: &str, needle_lower: &str) -> bool {
     }
 }
 
-pub(super) fn has_match(issue: &Issue, needle: &str) -> Result<bool, Failure> {
-    let hydrated = issue.hydrated()?;
-    if text_matches(issue.key(), needle) || text_matches(issue.title(), needle) {
-        return Ok(true);
-    }
-    for field in SEARCH_FIELDS {
-        let text = hydrated
-            .get(field)
-            .filter(|v| v.truthy())
-            .map(str_of)
-            .unwrap_or_default();
-        if !text.is_empty() && text_matches(&text, needle) {
-            return Ok(true);
-        }
-    }
-    for comment in hydrated.comments() {
-        let text = comment.get("text").map(|t| str_of(&t)).unwrap_or_default();
-        if !text.is_empty() && text_matches(&text, needle) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+enum Source {
+    Field(&'static str),
+    Comment(usize),
 }
 
-fn push_snippet(matches: &mut Vec<MatchSnippet>, field: String, text: &str, needle: &str) {
-    if matches.len() < MAX_SNIPPETS
-        && let Some(snippet) = snippet_around(text, needle)
-    {
-        matches.push(MatchSnippet { field, snippet });
+fn searchable_text(value: &Value) -> Cow<'_, str> {
+    match value.as_str() {
+        Some(text) => Cow::Borrowed(text),
+        None => Cow::Owned(str_of(value)),
     }
+}
+
+// The hit check can stop at the first match. Only the results on the requested page
+// need snippets, in the same order and with the original comment indices.
+fn searchable(issue: &Issue) -> Result<impl Iterator<Item = (Source, Cow<'_, str>)>, Failure> {
+    let hydrated = issue.hydrated()?;
+    let identity = [
+        (Source::Field("id"), Cow::Borrowed(issue.key())),
+        (Source::Field("title"), Cow::Borrowed(issue.title())),
+    ];
+    let fields = SEARCH_FIELDS.into_iter().filter_map(move |field| {
+        let value = hydrated.get(field).filter(|v| v.truthy())?;
+        Some((Source::Field(field.name()), searchable_text(value)))
+    });
+    let comments = hydrated
+        .comments()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, comment)| {
+            let text = match comment {
+                Comment::Native { text, .. } => Cow::Borrowed(text.as_str()),
+                Comment::Imported(fields) => searchable_text(fields.get("text")?),
+            };
+            Some((Source::Comment(index), text))
+        });
+    let body = fields.chain(comments).filter(|(_, text)| !text.is_empty());
+    Ok(identity.into_iter().chain(body))
+}
+
+pub(super) fn has_match(issue: &Issue, needle: &str) -> Result<bool, Failure> {
+    Ok(searchable(issue)?.any(|(_, text)| text_matches(&text, needle)))
 }
 
 pub(super) fn collect_matches(issue: &Issue, needle: &str) -> Result<Vec<MatchSnippet>, Failure> {
-    let hydrated = issue.hydrated()?;
-    let mut matches = Vec::new();
-    push_snippet(&mut matches, "id".to_owned(), issue.key(), needle);
-    push_snippet(&mut matches, "title".to_owned(), issue.title(), needle);
-    for field in SEARCH_FIELDS {
-        if matches.len() >= MAX_SNIPPETS {
-            break;
-        }
-        let text = hydrated
-            .get(field)
-            .filter(|v| v.truthy())
-            .map(str_of)
-            .unwrap_or_default();
-        if !text.is_empty() {
-            push_snippet(&mut matches, field.name().to_owned(), &text, needle);
-        }
-    }
-    for (index, comment) in hydrated.comments().iter().enumerate() {
-        if matches.len() >= MAX_SNIPPETS {
-            break;
-        }
-        let text = comment.get("text").map(|t| str_of(&t)).unwrap_or_default();
-        if !text.is_empty() {
-            push_snippet(&mut matches, format!("comment[{index}]"), &text, needle);
-        }
-    }
-    Ok(matches)
+    Ok(searchable(issue)?
+        .filter_map(|(source, text)| {
+            let snippet = snippet_around(&text, needle)?;
+            let field = match source {
+                Source::Field(name) => name.to_owned(),
+                Source::Comment(index) => format!("comment[{index}]"),
+            };
+            Some(MatchSnippet { field, snippet })
+        })
+        .take(MAX_SNIPPETS)
+        .collect())
 }
 
 fn match_range_in_source(text: &str, needle_lower: &str) -> Option<(usize, usize, usize)> {
@@ -163,7 +160,7 @@ fn collapse_snippet(text: &str, start: usize, end: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_SNIPPETS, SNIPPET_RADIUS, push_snippet, snippet_around, text_matches};
+    use super::{SNIPPET_RADIUS, snippet_around, text_matches};
 
     #[test]
     fn expanding_unicode_case_fold_preserves_matched_phrase_in_snippet() {
@@ -186,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn snippet_truncates_with_ellipses_collapses_whitespace_and_respects_cap() {
+    fn snippet_truncates_with_ellipses_and_collapses_whitespace() {
         let lead = "a".repeat(SNIPPET_RADIUS + 20);
         let tail = "z".repeat(SNIPPET_RADIUS + 20);
         let body = format!("{lead}  found\n\there  {tail}");
@@ -199,16 +196,5 @@ mod tests {
             snippet_around("  hello\nworld  ", "").as_deref(),
             Some("hello world")
         );
-
-        let mut matches = Vec::new();
-        for idx in 0..(MAX_SNIPPETS + 2) {
-            push_snippet(
-                &mut matches,
-                format!("field_{idx}"),
-                "needle match",
-                "needle",
-            );
-        }
-        assert_eq!(matches.len(), MAX_SNIPPETS);
     }
 }
