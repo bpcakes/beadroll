@@ -1,13 +1,13 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use beadroll_test_support::{Machine, code};
+use beadroll_test_support::{Machine, code, plumbing_in};
 
 use super::fixture::{
     PublishedJournal, TreePlacement, assert_journal_layout, assert_no_damaged_repos,
-    assert_sync_error_in_both_readers, both_readers, plant_raw_tree_entry_on, plant_segment_tag,
-    planted_blobs, planted_segment_and_folder, publish_events_tree_on, publish_root_tree_on,
-    raw_tree_entry, raw_tree_entry_literal, seed_sync_repo_objects, set_up, sync_with_reader,
+    assert_sync_error_in_both_readers, both_readers, plant_raw_tree_entry_on, plant_replica_entry,
+    plant_segment_tag, planted_blobs, planted_segment_and_folder, publish_events_tree_on,
+    publish_root_tree_on, raw_tree_entry_literal, set_up, sync_with_reader,
 };
 use crate::fixtures::error_message;
 
@@ -154,16 +154,10 @@ fn empty_tree_entry_name_is_refused_in_both_readers() {
     );
     let sync_git = existing.store().join("sync.git");
     copy_loose_objects(sandbox.origin(), &sync_git);
-    let updated = beadroll_test_support::git_command()
-        .arg("--git-dir")
-        .arg(&sync_git)
-        .args(["update-ref", "refs/beads/remote", &damaged_tip])
-        .output()
-        .expect("git update-ref");
-    assert!(
-        updated.status.success(),
-        "{}",
-        String::from_utf8_lossy(&updated.stderr)
+    plumbing_in(
+        &sync_git,
+        &["update-ref", "refs/beads/remote", &damaged_tip],
+        None,
     );
 
     both_readers(&sandbox, "empty", |suffix, shim_path| {
@@ -303,20 +297,7 @@ fn directory_entry_pointing_to_blob_reports_remote_damaged_in_both_readers() {
     let existing = set_up(&sandbox);
     let tip = sandbox.journal_tip();
     let blob = sandbox.origin_blob(b"not a tree\n");
-    let raw_events = raw_tree_entry("40000", b"0000ab01", &blob);
-    let bad_events = sandbox.literal_tree(&raw_events);
-    let commit = publish_events_tree_on(&sandbox, "refs/beads/journal", &tip, &bad_events);
-    let root_tree = sandbox.origin_plumbing(&["rev-parse", &format!("{commit}^{{tree}}")], None);
-
-    // Pre-seed sync.git with the malformed commit and its loose objects so `git fetch`
-    // sees the tip locally and delivers it to the tree walker rather than failing on
-    // origin's upload-pack.
-    seed_sync_repo_objects(
-        &sandbox,
-        &existing,
-        &[&blob, &bad_events, &root_tree, &commit],
-        &commit,
-    );
+    plant_replica_entry(&sandbox, &existing, &tip, b"0000ab01", &blob, &[]);
     assert_sync_error_in_both_readers(
         &sandbox,
         &existing,
@@ -333,17 +314,7 @@ fn peelable_wrong_kind_objects_report_remote_damaged_in_both_readers() {
     let tip = sandbox.journal_tip();
 
     // 1. Directory entry pointing to a commit object (peelable by `git cat-file tree`).
-    let raw_events = raw_tree_entry("40000", b"0000ab01", &tip);
-    let commit_as_dir_events = sandbox.literal_tree(&raw_events);
-    let dir_commit =
-        publish_events_tree_on(&sandbox, "refs/beads/journal", &tip, &commit_as_dir_events);
-    let dir_root = sandbox.origin_plumbing(&["rev-parse", &format!("{dir_commit}^{{tree}}")], None);
-    seed_sync_repo_objects(
-        &sandbox,
-        &existing,
-        &[&commit_as_dir_events, &dir_root, &dir_commit],
-        &dir_commit,
-    );
+    let dir_commit = plant_replica_entry(&sandbox, &existing, &tip, b"0000ab01", &tip, &[]);
     assert_sync_error_in_both_readers(
         &sandbox,
         &existing,

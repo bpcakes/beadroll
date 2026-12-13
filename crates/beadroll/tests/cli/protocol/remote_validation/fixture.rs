@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 pub(super) use beadroll_test_support::raw_tree_entry_literal;
 use beadroll_test_support::{
-    Json, Machine, Run, Sandbox, git_command, json, json_line, json_record, parse_json,
+    Json, Machine, Run, Sandbox, json, json_line, json_record, loose_object, parse_json,
+    plumbing_in,
 };
 
 pub(super) use crate::fixtures::tree::{
@@ -234,30 +235,41 @@ impl PublishedJournal {
     }
 }
 
-pub(super) fn seed_sync_repo_objects(
+pub(super) fn plant_replica_entry(
     sandbox: &Sandbox,
     machine: &Machine,
-    oids: &[&str],
-    commit: &str,
-) {
+    tip: &str,
+    replica: &[u8],
+    object: &str,
+    dependencies: &[&str],
+) -> String {
+    let events = sandbox.literal_tree(&raw_tree_entry("40000", replica, object));
+    let commit = publish_events_tree_on(sandbox, "refs/beads/journal", tip, &events);
+    let root = sandbox.origin_plumbing(&["rev-parse", &format!("{commit}^{{tree}}")], None);
+
+    // Give the reader the malformed objects locally so upload-pack cannot refuse them first.
     let sync_git = machine.store().join("sync.git");
-    for oid in oids {
-        let (dir, file) = oid.split_at(2);
-        let src = sandbox.origin().join("objects").join(dir).join(file);
-        let dst_dir = sync_git.join("objects").join(dir);
-        std::fs::create_dir_all(&dst_dir).unwrap();
-        let dst = dst_dir.join(file);
+    for oid in dependencies
+        .iter()
+        .copied()
+        .chain([object, &events, &root, &commit])
+    {
+        if oid == tip {
+            continue;
+        }
+        let src = loose_object(sandbox.origin(), oid);
+        let dst = loose_object(&sync_git, oid);
+        std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
         if !dst.exists() {
             std::fs::copy(&src, &dst).unwrap();
         }
     }
-    let update = git_command()
-        .args(["--git-dir"])
-        .arg(&sync_git)
-        .args(["update-ref", "refs/beads/fetched", commit])
-        .status()
-        .unwrap();
-    assert!(update.success(), "pre-seeding sync.git ref failed");
+    plumbing_in(
+        &sync_git,
+        &["update-ref", "refs/beads/fetched", &commit],
+        None,
+    );
+    commit
 }
 
 pub(super) fn both_readers(sandbox: &Sandbox, label: &str, check: impl Fn(&str, Option<&OsStr>)) {
@@ -314,11 +326,8 @@ pub(super) fn plant_segment_tag(
         Some(tag_body.as_bytes()),
     );
     let folder = sandbox.literal_tree(&raw_tree_entry("100644", b"000001.jsonl", &tag));
-    let events = sandbox.literal_tree(&raw_tree_entry("40000", replica, &folder));
-    let commit = publish_events_tree_on(sandbox, "refs/beads/journal", tip, &events);
-    let root = sandbox.origin_plumbing(&["rev-parse", &format!("{commit}^{{tree}}")], None);
-    let mut objects: Vec<&str> = target_blob.into_iter().collect();
-    objects.extend([tag.as_str(), &folder, &events, &root, &commit]);
-    seed_sync_repo_objects(sandbox, machine, &objects, &commit);
+    let mut dependencies: Vec<&str> = target_blob.into_iter().collect();
+    dependencies.push(&tag);
+    plant_replica_entry(sandbox, machine, tip, replica, &folder, &dependencies);
     tag
 }
