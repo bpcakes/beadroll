@@ -45,7 +45,7 @@ impl Brief {
     }
 
     pub fn into_fields(self) -> Fields {
-        Fields::new()
+        Fields::from_object(Object::with_capacity(Self::FIELD_NAMES.len()))
             .with("id", self.id)
             .with("uid", self.uid.to_string())
             .with("title", self.title)
