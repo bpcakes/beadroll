@@ -68,6 +68,16 @@ impl HeldPush {
     }
 }
 
+// An unrelated process may have non-UTF-8 arguments. On macOS a regular
+// expression over the process table can then fail before it finds our push.
+fn matching_processes(listing: &[u8], root: &str) -> Vec<String> {
+    String::from_utf8_lossy(listing)
+        .lines()
+        .filter(|row| row.contains(root))
+        .map(str::to_owned)
+        .collect()
+}
+
 impl Sandbox {
     pub fn hold_first_push(&self) -> HeldPush {
         self.hold_pushes(LaterPushes::Proceed, Duration::from_secs(60))
@@ -93,7 +103,7 @@ impl Sandbox {
                 // A timed-out client may disconnect before post-receive runs.
                 executable(
                     &after,
-                    format!("#!/bin/sh\nif [ \"$1\" = committed ]; then touch {updated}; fi\n"),
+                    format!("#!/bin/sh\nif [ \"$1\" = committed ]; then : > {updated}; fi\n"),
                 );
                 hooks.push(after);
                 (first, format!("wait_for {updated}"))
@@ -106,9 +116,9 @@ wait_for() {{
   while [ ! -f "$1" ] && [ "$n" -lt {} ]; do sleep 0.05; n=$((n+1)); done
 }}
 if {enter}; then
-  touch {}
+  : > {}
   wait_for {}
-  touch {}
+  : > {}
   exit 0
 fi
 {follow}
@@ -129,13 +139,25 @@ exit 0
         }
     }
 
-    pub fn receive_pack_running(&self) -> bool {
-        let pattern = format!("receive-pack.*{}", self.origin().display());
-        let found = Command::new("pgrep")
-            .args(["-f", &pattern])
+    pub fn running_processes(&self) -> Vec<String> {
+        let listing = Command::new("ps")
+            .args(["-eww", "-o", "pid=,stat=,args="])
             .output()
-            .expect("pgrep runs");
-        !String::from_utf8_lossy(&found.stdout).trim().is_empty()
+            .expect("ps runs");
+        assert!(
+            listing.status.success(),
+            "ps failed with {}",
+            listing.status
+        );
+        matching_processes(&listing.stdout, &self.root().to_string_lossy())
+    }
+
+    pub fn receive_pack_running(&self) -> bool {
+        let origin = self.origin().to_string_lossy();
+        self.running_processes().iter().any(|row| {
+            row.split_once("receive-pack")
+                .is_some_and(|(_, args)| args.contains(origin.as_ref()))
+        })
     }
 
     pub fn await_remote_settled(&self) {
@@ -162,6 +184,15 @@ mod tests {
     #[should_panic(expected = "waited 50ms for the impossible, in vain")]
     fn a_condition_that_never_holds_fails_the_test_naming_it() {
         wait_until("the impossible", Duration::from_millis(50), || false);
+    }
+
+    #[test]
+    fn non_utf8_arguments_do_not_hide_a_receiver_in_the_process_list() {
+        let listing = b"1 S other \xff\n2 S git-receive-pack /tmp/a[1]/origin.git\n3 S git-receive-pack /tmp/a1/origin.git\n";
+        assert_eq!(
+            matching_processes(listing, "/tmp/a[1]"),
+            ["2 S git-receive-pack /tmp/a[1]/origin.git"]
+        );
     }
 
     #[test]
@@ -192,6 +223,7 @@ mod tests {
         held.release();
         sandbox.await_remote_settled();
         assert!(push.wait().expect("git push ends").success());
+        assert!(sandbox.running_processes().is_empty());
         assert!(held.finished.exists());
         assert!(updated.exists());
         held.uninstall();

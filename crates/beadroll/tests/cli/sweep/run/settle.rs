@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::process::Command;
 
 use beadroll_test_support::Json;
 
@@ -80,16 +79,7 @@ impl Run {
     }
 
     fn stray_processes(&self) {
-        let listing = Command::new("ps")
-            .args(["-eo", "pid=,stat=,args="])
-            .output()
-            .expect("ps runs");
-        let listing = String::from_utf8_lossy(&listing.stdout);
-        let root = self.sandbox.root().to_string_lossy();
-        let left: Vec<&str> = listing
-            .lines()
-            .filter(|row| row.contains(root.as_ref()) && !row.contains("ps -eo"))
-            .collect();
+        let left = self.sandbox.running_processes();
         if !left.is_empty() {
             self.violation(format!("processes left behind: {left:?}"));
         }
