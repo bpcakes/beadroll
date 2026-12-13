@@ -19,7 +19,6 @@ pub(crate) use self::helpers::{
     still_held_or_retire, still_holds,
 };
 use self::helpers::{Claimed, write_each_issue};
-use super::bundle::{GitContext, context_uids};
 use super::next::{ClaimNextArgs, ContextBundle, render_claimed};
 use super::show::ShownItem;
 use super::{
@@ -47,15 +46,7 @@ impl ClaimStep<'_> {
             ctx.ws,
             self.targets,
             AnswerPolicy::Claim,
-            |outline, uids| {
-                if bundle == ContextBundle::WithContext {
-                    uids.first()
-                        .map(|&uid| context_uids(outline, uid))
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                }
-            },
+            bundle,
         )
     }
 }
@@ -103,12 +94,12 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Reply, Fa
         && let Some(first) = after.first()
     {
         let issue = first.resolve(&st)?;
-        let git_context = match prior_commits.iter().find(|(uid, _)| *uid == issue.uid()) {
-            Some((_, commit)) => GitContext::Commit(commit.as_deref()),
-            None => GitContext::FromIssue,
-        };
-        let (value, lines) = render_claimed(ctx, &st, issue, note, args.bundle, git_context)?;
-        let outcome = Reply::new(value, lines).projected_from(st, projected);
+        let prior = prior_commits
+            .iter()
+            .find(|(uid, _)| *uid == issue.uid())
+            .map(|(_, commit)| commit);
+        let outcome = render_claimed(ctx, &st, issue, note, args.bundle, prior)?
+            .projected_from(st, projected);
         return Ok(outcome.retire_on_delivery(accepted));
     }
     let mut lines = Vec::with_capacity(after.len());

@@ -273,32 +273,22 @@ fn claim_context_preserves_prior_work_commit_history() {
                 .any(|line| line.as_str().is_some_and(|s| s.contains(needle)))
         })
     };
-    assert!(has_marker(&before, "prior-work-marker"), "{before:?}");
-    assert!(!has_marker(&before, "claimant-head-marker"), "{before:?}");
+    let check_history = |doc: &Json| {
+        assert!(has_marker(doc, "prior-work-marker"), "{doc:?}");
+        assert!(!has_marker(doc, "claimant-head-marker"), "{doc:?}");
+    };
+    check_history(&before);
 
     let claimed_named = a.bead(["claim", &named, "--context"]).unwrap();
-    assert!(
-        has_marker(&claimed_named, "prior-work-marker"),
-        "{claimed_named:?}"
-    );
-    assert!(
-        !has_marker(&claimed_named, "claimant-head-marker"),
-        "{claimed_named:?}"
-    );
+    assert_eq!(claimed_named["issue"]["id"].as_str(), Some(named.as_str()));
+    check_history(&claimed_named);
 
     let claimed_next = a.bead(["claim", "--next", "--context"]).unwrap();
     assert_eq!(
         claimed_next["issue"]["id"].as_str(),
         Some(next_task.as_str())
     );
-    assert!(
-        has_marker(&claimed_next, "prior-work-marker"),
-        "{claimed_next:?}"
-    );
-    assert!(
-        !has_marker(&claimed_next, "claimant-head-marker"),
-        "{claimed_next:?}"
-    );
+    check_history(&claimed_next);
 }
 
 #[test]

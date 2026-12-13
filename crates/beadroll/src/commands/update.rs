@@ -21,8 +21,8 @@ use super::publish::{
 };
 use super::show::ShownItem;
 use super::{
-    AnswerPolicy, AnswerTargets, ContentArgs, Context, Failure, IssueRef, Line, Lookup, Payload,
-    Reply, StatusOf, Tone, field_args, holds_nothing, issue_line, split_args,
+    AnswerPolicy, AnswerTargets, ContentArgs, Context, ContextBundle, Failure, IssueRef, Line,
+    Lookup, Payload, Reply, StatusOf, Tone, field_args, holds_nothing, issue_line, split_args,
 };
 use write::{ClaimIntent, CoordinatedSync, WrittenTargets, write_update};
 
@@ -200,7 +200,7 @@ fn load_after_state(
                 ctx.ws,
                 targets,
                 AnswerPolicy::Update(required),
-                |_, _| Vec::new(),
+                ContextBundle::IssueOnly,
             )?;
             Ok((after, st, Some(accepted)))
         }

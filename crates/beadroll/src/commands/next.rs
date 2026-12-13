@@ -3,8 +3,8 @@ use std::ffi::OsString;
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::Value;
-use beadroll_core::state::Issue;
-use beadroll_store::{view_outline, view_selecting};
+use beadroll_core::state::{Issue, State};
+use beadroll_store::{view_issues, view_outline};
 use beadroll_sync::{Coordinated, NetworkMode, Tx, coordinated_until_answered};
 
 use super::bundle::{GitContext, build_context, context_uids, issue_commit};
@@ -12,8 +12,8 @@ use super::list::{FilterArgs, ReadyScope, ready_in, validate_ready_filters};
 use super::ownership::{ClaimStep, claim_note, claimed_line, command_signature, still_holds};
 use super::show::ShownItem;
 use super::{
-    CONTEXT_FIELDS, Context, DETAIL_FIELDS, Failure, IssueRef, Line, OwnershipArgs, Reply,
-    Retryability, listed, need_tracker, parse_fields, recognized_claim_next,
+    CONTEXT_FIELDS, Context, DETAIL_FIELDS, Failure, IssueRef, OwnershipArgs, Reply, Retryability,
+    listed, need_tracker, parse_fields, recognized_claim_next,
 };
 
 const NEXT_ATTEMPTS: usize = 5;
@@ -30,6 +30,18 @@ impl ContextBundle {
         match self {
             ContextBundle::WithContext => CONTEXT_FIELDS,
             ContextBundle::IssueOnly => DETAIL_FIELDS,
+        }
+    }
+
+    pub(super) fn hydration_uids(self, st: &State, targets: Vec<EventId>) -> Vec<EventId> {
+        if self == Self::WithContext
+            && let Some((&first, rest)) = targets.split_first()
+        {
+            let mut needed = context_uids(st, first);
+            needed.extend_from_slice(rest);
+            needed
+        } else {
+            targets
         }
     }
 }
@@ -126,17 +138,8 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Repl
         }
         Coordinated::Recognized(accepted) => (recognized_claim_next(accepted.events())?, None),
     };
-    let git_context = match prior_commit {
-        Some(commit) => GitContext::Commit(commit.as_deref()),
-        None => GitContext::FromIssue,
-    };
-    let (st, ()) = view_selecting(ctx.ws, |outline| {
-        let needed = if args.bundle == ContextBundle::WithContext {
-            context_uids(outline, uid)
-        } else {
-            vec![uid]
-        };
-        Ok::<_, Failure>(((), needed))
+    let (st, _) = view_issues(ctx.ws, |outline| {
+        Ok::<_, Failure>(args.bundle.hydration_uids(outline, vec![uid]))
     })?;
     let issue = st.issue(uid).ok_or_else(|| {
         Failure::new(
@@ -150,21 +153,26 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Repl
         }
         return Err(gone);
     }
-    let (value, lines) = render_claimed(ctx, &st, issue, note, args.bundle, git_context)?;
-    let outcome = Reply::new(value, lines).projected_from(st, projected);
+    let outcome = render_claimed(ctx, &st, issue, note, args.bundle, prior_commit)?
+        .projected_from(st, projected);
     Ok(outcome.retire_on_delivery(done.into_accepted()))
 }
 
 pub(super) fn render_claimed(
     ctx: &Context<'_>,
-    st: &beadroll_core::state::State,
+    st: &State,
     issue: &Issue,
     note: &str,
     bundle: ContextBundle,
-    git_context: GitContext<'_>,
-) -> Result<(Value, Vec<Line>), Failure> {
+    prior_commit: Option<&Option<String>>,
+) -> Result<Reply, Failure> {
     let mut lines = vec![claimed_line(issue.key(), issue.title(), note)];
     let value = if bundle == ContextBundle::WithContext {
+        // A known absence of a prior commit differs from a retry with no prior view.
+        let git_context = match prior_commit {
+            Some(commit) => GitContext::Commit(commit.as_deref()),
+            None => GitContext::FromIssue,
+        };
         let built = build_context(ctx, st, issue, git_context)?;
         lines.extend(built.lines);
         built.value
@@ -173,7 +181,7 @@ pub(super) fn render_claimed(
         let shown = ShownItem::from_hydrated(st.detail(hydrated), hydrated);
         Value::Array(vec![shown.render(&mut lines)])
     };
-    Ok((value, lines))
+    Ok(Reply::new(value, lines))
 }
 
 fn choose(
