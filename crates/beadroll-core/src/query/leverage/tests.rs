@@ -9,6 +9,7 @@ use crate::id::EventId;
 use crate::journal::Journal;
 use crate::op::IntegerField;
 use crate::query::fixture::Builder;
+use crate::query::{EpicProgress, Readiness};
 use crate::replay::replay;
 use crate::state::State;
 
@@ -218,8 +219,7 @@ fn cycle_witness_and_scoped_cycles_reflect_planned_and_restricted_graphs() {
 fn inherited_blockers_nested_epics_external_epic_blockers_and_recent_sort() {
     let mut b = Builder::new("ex");
     let [gate, gate2] = b.tasks(["ex-gate", "ex-gate2"], 3);
-    let top_epic = b.create("ex-top", "epic", 2);
-    let sub_epic = b.create("ex-sub", "epic", 2);
+    let [top_epic, sub_epic] = b.epics(["ex-top", "ex-sub"], 2);
     let child_a = b.create("ex-ca", "task", 0);
     let child_b = b.create("ex-cb", "task", 1);
     b.parent(&sub_epic, &top_epic);
@@ -332,8 +332,7 @@ fn closed_epic_is_not_ready_to_close_and_scoped_progress_and_ancestors_deduplica
     b.close(&done_child);
     b.close(&closed_epic);
 
-    let root_epic = b.create("ex-re", "epic", 1);
-    let sub_epic = b.create("ex-se", "epic", 1);
+    let [root_epic, sub_epic] = b.epics(["ex-re", "ex-se"], 1);
     let [leaf_a, leaf_b] = b.tasks(["ex-la", "ex-lb"], 2);
     b.parent(&sub_epic, &root_epic);
     b.parent(&leaf_a, &sub_epic);
@@ -377,6 +376,17 @@ fn closed_epic_is_not_ready_to_close_and_scoped_progress_and_ancestors_deduplica
         .collect();
     ancestors.sort_unstable();
     assert_eq!(ancestors, ["ex-re", "ex-se"]);
+}
+
+fn check_progress(st: &State, readiness: &Readiness<'_>, epic: &EpicProgress) {
+    let direct = st.epic_progress_for(&[epic.uid], readiness);
+    assert_eq!(direct.as_slice(), std::slice::from_ref(epic), "{}", epic.id);
+    assert_eq!(
+        direct[0].ready_to_close(),
+        epic.ready_to_close(),
+        "{}",
+        epic.id
+    );
 }
 
 fn check_transitive_counts(st: &State, leverage: &Leverage<'_>) {

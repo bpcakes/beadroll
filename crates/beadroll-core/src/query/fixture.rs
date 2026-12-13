@@ -51,6 +51,17 @@ impl Builder {
         keys.map(|key| self.create(key, "task", priority))
     }
 
+    pub(super) fn epics<const N: usize>(&mut self, keys: [&str; N], priority: i64) -> [String; N] {
+        keys.map(|key| self.create(key, "epic", priority))
+    }
+
+    pub(super) fn diamond(&mut self, top: &str, left: &str, right: &str, bottom: &str) {
+        self.parent(left, top);
+        self.parent(right, top);
+        self.parent(bottom, left);
+        self.parent(bottom, right);
+    }
+
     pub(super) fn diamond_ladder(
         &mut self,
         prefix: &str,

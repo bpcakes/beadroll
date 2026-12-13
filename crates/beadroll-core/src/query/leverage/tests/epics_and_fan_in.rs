@@ -1,16 +1,4 @@
 use super::*;
-use crate::query::{EpicProgress, Readiness};
-
-fn check_progress(st: &State, readiness: &Readiness<'_>, epic: &EpicProgress) {
-    let direct = st.epic_progress_for(&[epic.uid], readiness);
-    assert_eq!(direct.as_slice(), std::slice::from_ref(epic), "{}", epic.id);
-    assert_eq!(
-        direct[0].ready_to_close(),
-        epic.ready_to_close(),
-        "{}",
-        epic.id
-    );
-}
 
 #[test]
 fn striped_reach_handles_source_only_fan_in_roots_accurately() {
@@ -51,9 +39,7 @@ fn striped_reach_handles_source_only_fan_in_roots_accurately() {
 #[test]
 fn cyclic_open_epics_share_scc_progress_and_batched_closed_epics_match_direct() {
     let mut b = Builder::new("ex");
-    let e0 = b.create("ex-ce0", "epic", 1);
-    let e1 = b.create("ex-ce1", "epic", 1);
-    let e2 = b.create("ex-ce2", "epic", 1);
+    let [e0, e1, e2] = b.epics(["ex-ce0", "ex-ce1", "ex-ce2"], 1);
     let [leaf_done, leaf_open] = b.tasks(["ex-ld", "ex-lo"], 2);
     b.parent(&e1, &e0);
     b.parent(&e2, &e1);
@@ -62,9 +48,7 @@ fn cyclic_open_epics_share_scc_progress_and_batched_closed_epics_match_direct() 
     b.parent(&leaf_open, &e2);
     b.close(&leaf_done);
 
-    let c0 = b.create("ex-cl0", "epic", 1);
-    let c1 = b.create("ex-cl1", "epic", 1);
-    let c2 = b.create("ex-cl2", "epic", 1);
+    let [c0, c1, c2] = b.epics(["ex-cl0", "ex-cl1", "ex-cl2"], 1);
     let [open_leaf, done_leaf] = b.tasks(["ex-col", "ex-cdl"], 2);
     b.parent(&c1, &c0);
     b.parent(&c2, &c1);

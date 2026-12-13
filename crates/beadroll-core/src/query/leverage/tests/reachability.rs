@@ -97,12 +97,7 @@ fn condensed_reach_deduplicates_chain_into_fork_and_epic_spine_reuses_diamond() 
     let epics = st.epic_progress(&readiness, None);
     assert_eq!(epics.len(), epic_keys.len());
     for epic in &epics {
-        let direct = st
-            .epic_progress_for(&[epic.uid], &readiness)
-            .into_iter()
-            .next()
-            .unwrap();
-        assert_eq!(epic, &direct, "spine tally mismatch for {}", epic.id);
+        check_progress(&st, &readiness, epic);
     }
 
     let mut items: Vec<_> = st.issues().filter(|i| !st.is_done(i)).collect();
@@ -170,10 +165,7 @@ fn epics_sharing_sole_child_chain_match_direct_epic_progress() {
 
     let d_hub = b.create("ex-dhub", "task", 1);
     let [d_left, d_right, d_leaf] = b.tasks(["ex-dl", "ex-dr", "ex-dleaf"], 2);
-    b.parent(&d_left, &d_hub);
-    b.parent(&d_right, &d_hub);
-    b.parent(&d_leaf, &d_left);
-    b.parent(&d_leaf, &d_right);
+    b.diamond(&d_hub, &d_left, &d_right, &d_leaf);
     b.close(&d_leaf);
     for idx in 0..4 {
         let epic = b.create(&format!("ex-de-{idx:02}"), "epic", 2);
@@ -185,28 +177,6 @@ fn epics_sharing_sole_child_chain_match_direct_epic_progress() {
     let lev = st.leverage_with(&readiness);
     assert_eq!(lev.epics().len(), 12);
     for epic in lev.epics() {
-        let direct = st
-            .epic_progress_for(&[epic.uid], &readiness)
-            .into_iter()
-            .next()
-            .expect("open epic progress exists");
-        assert_eq!(
-            (
-                epic.done,
-                epic.total,
-                epic.ready,
-                epic.held,
-                epic.ready_to_close(),
-            ),
-            (
-                direct.done,
-                direct.total,
-                direct.ready,
-                direct.held,
-                direct.ready_to_close(),
-            ),
-            "batched epic progress mismatch for {}",
-            epic.id
-        );
+        check_progress(&st, &readiness, epic);
     }
 }
