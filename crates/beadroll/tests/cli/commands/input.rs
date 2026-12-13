@@ -21,13 +21,7 @@ fn non_utf8_input_is_a_structured_error() {
     assert!(!created.crashed(), "{}", created.stderr);
     assert_eq!(code(&created), "VALIDATION", "{}", created.stderr);
     let listed = machine.run(["list", "--all", "--limit", "0", "--json"]);
-    let titles: Vec<_> = listed.assert_json()["issues"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|issue| issue["title"].clone())
-        .collect();
-    assert_eq!(titles, Vec::<Json>::new());
+    assert_eq!(listed.assert_json()["issues"], json!([]));
     assert!(
         !listed.stdout.contains("bad") && !listed.stdout.contains("\\ud"),
         "{}",
@@ -77,18 +71,15 @@ fn import_probes_dependencies_before_writing() {
     assert!(!imported.crashed(), "{}", imported.stderr);
     assert_eq!(code(&imported), "VALIDATION", "{}", imported.stderr);
     assert_eq!(machine.bead(["info"]).unwrap()["integrity"], json!([]));
-    let none = machine
-        .bead(["list", "--all", "--limit", "0"])
-        .expect("a list");
-    assert_eq!(none["total"], json!(0), "{none:?}");
+    crate::fixtures::assert_no_issues(&machine);
 
     let records = [record("ex-c", "C", json!({"dependencies": ["ex-b"]}))];
     let bare = sandbox.records("bare.jsonl", &records);
     let imported = machine.run(["import", bare.to_str().unwrap(), "--json"]);
     assert_ne!(imported.returncode(), 0, "{}", imported.stdout);
     assert!(!imported.crashed(), "{}", imported.stderr);
-    let listed = machine.bead(["list", "--all", "--id", "ex-c", "--limit", "0"]);
-    assert_eq!(listed.unwrap()["total"].as_i64(), Some(0));
+    let listed = machine.list(&["--all", "--id", "ex-c", "--limit", "0"]);
+    assert_eq!(listed["total"].as_i64(), Some(0));
 }
 
 fn blocked_by(key: &str, blocker: &str) -> Json {
@@ -233,7 +224,7 @@ fn a_record_without_a_creation_time_is_not_imported() {
             "hint": hint
         })
     );
-    let listed = machine.bead(["list"]).unwrap();
+    let listed = machine.list(&[]);
     let issues = listed["issues"].as_array().expect("issues");
     let titles: Vec<Option<&str>> = issues.iter().map(|i| i["title"].as_str()).collect();
     assert_eq!(titles, [Some("listed first")]);
@@ -272,7 +263,7 @@ fn an_escaped_lone_surrogate_fails_the_import_wherever_it_is() {
         let expected = format!("{}:2 is not valid JSONL: ", source.display());
         assert!(message.starts_with(&expected), "{name}: {message}");
     }
-    assert_eq!(machine.bead(["list"]).unwrap()["issues"], json!([]));
+    assert_eq!(machine.list(&[])["issues"], json!([]));
 }
 
 fn issue(id: &str, title: &str) -> Object {
@@ -405,10 +396,7 @@ fn import_refuses_a_blank_title_and_a_dependency_of_another_record() {
             imported.stderr
         );
     }
-    let listed = machine
-        .bead(["list", "--all", "--limit", "0"])
-        .expect("a list");
-    assert_eq!(listed["total"], json!(0), "{listed:?}");
+    crate::fixtures::assert_no_issues(&machine);
 }
 
 #[test]

@@ -70,9 +70,7 @@ fn dep_remove_of_an_imported_dependency_survives_the_merge() {
     let none = Json::Array(Vec::new());
     assert_eq!(m2.show("ex-a").get("dependencies"), Some(&none));
     converge(&[&m1, &m2, &m3]);
-    let listed = m2
-        .bead(["list", "--all", "--limit", "0"])
-        .expect("a listing");
+    let listed = m2.list_all();
     let issues = listed["issues"].as_array().expect("the listing's issues");
     assert_eq!(issues.len(), 4);
     assert_eq!(

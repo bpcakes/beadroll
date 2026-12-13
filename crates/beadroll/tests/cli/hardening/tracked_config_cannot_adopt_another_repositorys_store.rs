@@ -86,7 +86,7 @@ fn foreign_derived_workspace_id_is_refused() {
         &Json::from(path_text(&origin)),
         "the victim's own store was redirected to the config's remote"
     );
-    let listed = victim.bead(["list"]).expect("list prints a record");
+    let listed = victim.list(&[]);
     let issues = json_member(&listed, "issues").as_array().expect("a list");
     let ids: Vec<&Json> = issues
         .iter()

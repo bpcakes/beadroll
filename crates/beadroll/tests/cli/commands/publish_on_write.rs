@@ -10,7 +10,7 @@ fn set_up(sandbox: &Sandbox) -> (Machine, Machine) {
 }
 
 fn listed(machine: &Machine, field: &str) -> Vec<String> {
-    let list = machine.bead(["list"]).unwrap();
+    let list = machine.list(&[]);
     let issues = list["issues"].as_array().unwrap();
     issues
         .iter()
@@ -55,17 +55,17 @@ fn offline_keeps_it_local_and_says_so_until_the_next_publish() {
         Some("2 events not yet published: bead sync")
     );
     assert_eq!(a.bead(["info"]).unwrap()["unpublished"].as_i64(), Some(2));
-    assert_eq!(a.bead(["list"]).unwrap()["unpublished"].as_i64(), Some(2));
+    assert_eq!(a.list(&[])["unpublished"].as_i64(), Some(2));
     let ready = a.bead(["ready"]).unwrap();
     let ready = ready.as_array().expect("ready prints a list");
     assert_eq!(ready.len(), 2);
     assert!(ready.iter().all(|issue| issue.get("unpublished").is_none()));
     b.bead(["sync"]);
-    assert_eq!(b.bead(["list"]).unwrap()["issues"], Json::Array(Vec::new()));
+    assert_eq!(b.list(&[])["issues"], Json::Array(Vec::new()));
     a.bead(["create", "published, and the two before it with it"]);
     assert!(a.bead(["info"]).unwrap().get("unpublished").is_none());
     b.bead(["sync"]);
-    let list = b.bead(["list"]).unwrap();
+    let list = b.list(&[]);
     assert_eq!(list["issues"].as_array().unwrap().len(), 3);
 }
 

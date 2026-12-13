@@ -393,9 +393,9 @@ fn list_search_and_log_support_pagination_filters_snippets_and_verbose_summaries
     assert_eq!(page_issues[0]["id"].as_str(), Some(i2.as_str()));
     assert_eq!(page_issues[0]["title"].as_str(), Some("Beta handler"));
 
-    let mine = a.bead(["list", "--mine"]).unwrap();
+    let mine = a.list(&["--mine"]);
     assert_eq!(json_ids(&mine["issues"]), [i1.as_str()]);
-    let unclaimed = a.bead(["list", "--unclaimed", "--subtree", &epic]).unwrap();
+    let unclaimed = a.list(&["--unclaimed", "--subtree", &epic]);
     assert_eq!(json_ids(&unclaimed["issues"]), [epic.as_str(), i2.as_str()]);
 
     let hits = a

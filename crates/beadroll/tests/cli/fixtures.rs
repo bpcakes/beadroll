@@ -30,15 +30,15 @@ pub(crate) fn comment_texts(issue: &Json) -> Vec<&str> {
 }
 
 #[track_caller]
+pub(crate) fn assert_no_issues(machine: &Machine) {
+    let listed = machine.list_all();
+    assert_eq!(listed["total"], Json::from(0), "{listed:?}");
+}
+
+#[track_caller]
 pub(crate) fn titles(machine: &Machine) -> Vec<String> {
-    let listed = machine
-        .bead(["list", "--all", "--limit", "0"])
-        .expect("a list of issues");
+    let listed = machine.list_all();
     let issues = listed["issues"].as_array().expect("the listed issues");
-    assert_eq!(
-        listed["total"].as_i64(),
-        Some(i64::try_from(issues.len()).unwrap())
-    );
     let mut titles: Vec<String> = issues
         .iter()
         .map(|issue| issue["title"].as_str().expect("a title").to_owned())

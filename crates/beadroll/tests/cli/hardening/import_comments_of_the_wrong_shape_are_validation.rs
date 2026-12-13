@@ -27,8 +27,7 @@ fn wrong_comment_shapes_fail_the_import_with_validation() {
         let bad = with_comments("ex-bad", name, comments);
         assert_rejected_import(&sandbox, &m, name, &[good.clone(), bad]);
     }
-    let listed = m.bead(["list", "--all", "--limit", "0"]).unwrap();
-    assert_eq!(listed["total"].as_i64(), Some(0), "{listed:?}");
+    crate::fixtures::assert_no_issues(&m);
     let comment = json!({
         "id": 7,
         "author": "a",

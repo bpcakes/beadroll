@@ -58,7 +58,7 @@ fn a_damaged_line_is_reported_not_fatal() {
     assert_eq!(a.show(&key)["title"].as_str(), Some("survivor"));
     assert_eq!(length(&a.bead(["info"]).unwrap()["integrity"]), 1);
     a.bead(["create", "still writable"]);
-    assert_eq!(a.bead(["list"]).unwrap()["total"].as_i64(), Some(2));
+    assert_eq!(a.list(&[])["total"].as_i64(), Some(2));
 }
 
 #[test]
@@ -100,5 +100,5 @@ fn a_copied_machine_identity_is_detected() {
     a.bead(["sync"]);
     assert_eq!(code(&twin.run(["sync", "--json"])), "JOURNAL_FORK");
     b.bead(["sync"]);
-    assert_eq!(b.bead(["list"]).unwrap()["total"].as_i64(), Some(3));
+    assert_eq!(b.list(&[])["total"].as_i64(), Some(3));
 }

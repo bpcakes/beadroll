@@ -5,7 +5,7 @@ use crate::commands::fixtures::machine_settings;
 use beadroll_core::json::{Format, write};
 use beadroll_core::replay::replay;
 use beadroll_store::{find_workspace, load_journal};
-use beadroll_test_support::{Json, Machine, git, json_id, json_ids};
+use beadroll_test_support::{Json, Machine, git, json_id};
 
 mod actors;
 mod inputs;
@@ -19,11 +19,8 @@ fn json(machine: &Machine, args: &[&str]) -> Json {
 }
 
 fn everything(machine: &Machine) -> String {
-    let listed = json(machine, &["list", "--all", "--limit", "0"]);
-    let mut args = vec!["show".to_owned()];
-    args.extend(json_ids(&listed["issues"]));
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    write(&json(machine, &args), Format::SORTED_ASCII).expect("bead's JSON writes back")
+    let shown = machine.show_listed().unwrap_or(Json::Null);
+    write(&shown, Format::SORTED_ASCII).expect("bead's JSON writes back")
 }
 
 fn integrity(machine: &Machine) -> usize {

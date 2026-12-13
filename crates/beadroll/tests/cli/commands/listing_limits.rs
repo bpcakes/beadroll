@@ -50,7 +50,7 @@ fn a_list_cut_short_by_its_limit_says_how_many_it_left_out() {
     }
     let none = lines(&a, &["list", "--limit", "-52"]);
     assert_eq!(none, [not_shown(52, "issue")]);
-    let listed = a.bead(["list"]).expect("a list");
+    let listed = a.list(&[]);
     assert_eq!(
         listed["issues"].as_array().map(|items| items.len()),
         Some(50)

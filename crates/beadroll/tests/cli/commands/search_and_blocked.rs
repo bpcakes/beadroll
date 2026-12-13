@@ -133,57 +133,31 @@ fn list_filters_and_pagination_cover_ownership_conflicts_subtree_and_offset() {
         .unwrap();
     crate::fixtures::exchange(&a, &b);
 
-    let mine_res = a.bead(["list", "--mine", "--actor", "me"]).unwrap();
-    assert_eq!(
-        json_ids(&mine_res["issues"]),
-        [mine.as_str()],
-        "{mine_res:?}"
-    );
+    let check = |options: &[&str], expected: &[&str]| {
+        let listed = a.list(options);
+        assert_eq!(
+            json_ids(&listed["issues"]),
+            expected,
+            "{options:?} {listed:?}"
+        );
+        listed
+    };
+    check(&["--mine", "--actor", "me"], &[&mine]);
+    check(&["--unclaimed"], &[&epic, &free]);
+    check(&["--conflicted"], &[&free]);
+    check(&["--subtree", &epic], &[&epic, &mine, &peer]);
+    check(&["--subtree", &free], &[&free]);
 
-    let unclaimed_res = a.bead(["list", "--unclaimed"]).unwrap();
-    let unclaimed_ids = json_ids(&unclaimed_res["issues"]);
-    assert_eq!(
-        unclaimed_ids,
-        [epic.as_str(), free.as_str()],
-        "{unclaimed_res:?}"
-    );
-
-    let conflicted_res = a.bead(["list", "--conflicted"]).unwrap();
-    assert_eq!(
-        json_ids(&conflicted_res["issues"]),
-        [free.as_str()],
-        "{conflicted_res:?}"
-    );
-
-    let subtree_res = a.bead(["list", "--subtree", &epic]).unwrap();
-    assert_eq!(
-        json_ids(&subtree_res["issues"]),
-        [epic.as_str(), mine.as_str(), peer.as_str()],
-        "{subtree_res:?}"
-    );
-    let leaf_subtree = a.bead(["list", "--subtree", &free]).unwrap();
-    assert_eq!(
-        json_ids(&leaf_subtree["issues"]),
-        [free.as_str()],
-        "{leaf_subtree:?}"
-    );
-
-    let page1 = a.bead(["list", "--offset", "1", "--limit", "2"]).unwrap();
-    assert_eq!(
-        json_ids(&page1["issues"]),
-        [mine.as_str(), peer.as_str()],
-        "{page1:?}"
-    );
-    assert_eq!(page1["total"].as_i64(), Some(4));
-    assert_eq!(page1["offset"].as_i64(), Some(1));
-    assert_eq!(page1["has_more"], Json::Bool(true));
-
-    let page2 = a.bead(["list", "--offset", "2", "--limit", "2"]).unwrap();
-    assert_eq!(
-        json_ids(&page2["issues"]),
-        [peer.as_str(), free.as_str()],
-        "{page2:?}"
-    );
-    assert_eq!(page2["offset"].as_i64(), Some(2));
-    assert_eq!(page2["has_more"], Json::Bool(false));
+    for (offset, expected, more) in [
+        (1, [mine.as_str(), peer.as_str()], true),
+        (2, [peer.as_str(), free.as_str()], false),
+    ] {
+        let page = check(
+            &["--offset", &offset.to_string(), "--limit", "2"],
+            &expected,
+        );
+        assert_eq!(page["total"].as_i64(), Some(4), "{page:?}");
+        assert_eq!(page["offset"].as_i64(), Some(offset), "{page:?}");
+        assert_eq!(page["has_more"], Json::Bool(more), "{page:?}");
+    }
 }

@@ -99,10 +99,7 @@ mod import_shape_errors {
         assert_invalid_fields(&sandbox, &machine, cases);
         let info = machine.bead(["info"]).expect("info");
         assert_eq!(info["integrity"], json!([]));
-        let listed = machine
-            .bead(["list", "--all", "--limit", "0"])
-            .expect("a list");
-        assert_eq!(listed["total"].as_i64(), Some(0), "{listed:?}");
+        crate::fixtures::assert_no_issues(&machine);
     }
 }
 

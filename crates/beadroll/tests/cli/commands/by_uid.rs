@@ -69,12 +69,12 @@ fn colliding_key_and_uid_stay_disjoint_for_list_dep_and_close() {
     let sandbox = crate::sandbox();
     let (m, a_key, a_uid, b_uid) = setup_collision(&sandbox);
 
-    let listed_by_uid = m.bead(["list", "--by-uid", "--id", &a_uid]).unwrap();
+    let listed_by_uid = m.list(&["--by-uid", "--id", &a_uid]);
     let uid_items = listed_by_uid["issues"].as_array().unwrap();
     assert_eq!(uid_items.len(), 1);
     assert_eq!(uid_items[0]["uid"].as_str(), Some(a_uid.as_str()));
 
-    let listed_by_key = m.bead(["list", "--id", &a_uid]).unwrap();
+    let listed_by_key = m.list(&["--id", &a_uid]);
     let key_items = listed_by_key["issues"].as_array().unwrap();
     assert_eq!(key_items.len(), 1);
     assert_eq!(key_items[0]["uid"].as_str(), Some(b_uid.as_str()));
@@ -104,7 +104,7 @@ fn query_issue_json_exposes_canonical_uid_while_other_contracts_stay_unchanged()
     let child = child_by_uid(&m, "Child", &parent_uid, &[]);
     let child_uid = uid_of(&child);
 
-    let listed = m.bead(["list", "--all"]).unwrap();
+    let listed = m.list(&["--all"]);
     for item in listed["issues"].as_array().unwrap() {
         let uid = uid_of(item);
         assert_eq!(uid, uid.to_ascii_lowercase());
@@ -187,9 +187,7 @@ fn uppercase_and_mixed_case_uids_work_across_every_issue_slot() {
     assert_eq!(child["title"].as_str(), Some("ex-not-a-uid-title"));
     assert_eq!(child["parent"].as_str(), epic_a["id"].as_str());
 
-    let listed_parent = m
-        .bead(["list", "--by-uid", "--parent", &epic_a_upper])
-        .unwrap();
+    let listed_parent = m.list(&["--by-uid", "--parent", &epic_a_upper]);
     assert_eq!(listed_parent["issues"].as_array().unwrap().len(), 1);
     assert_eq!(
         listed_parent["issues"][0]["uid"].as_str(),
@@ -197,7 +195,7 @@ fn uppercase_and_mixed_case_uids_work_across_every_issue_slot() {
     );
 
     let both = format!("{epic_a_upper}, {child_upper}");
-    let listed_ids = m.bead(["list", "--by-uid", "--id", &both]).unwrap();
+    let listed_ids = m.list(&["--by-uid", "--id", &both]);
     assert_eq!(listed_ids["total"].as_i64(), Some(2));
 
     let ready_blocked = m.bead(["ready", "--by-uid", &epic_a_upper]).unwrap();
@@ -395,10 +393,10 @@ fn tombstoned_issues_keep_their_uid_and_follow_deletion_rules() {
     assert_eq!(shown[0]["status"].as_str(), Some("tombstone"));
     assert_eq!(shown[0]["uid"].as_str(), Some(uid.as_str()));
 
-    let open_only = m.bead(["list", "--by-uid", "--id", &uid]).unwrap();
+    let open_only = m.list(&["--by-uid", "--id", &uid]);
     assert_eq!(open_only["total"].as_i64(), Some(0));
 
-    let with_all = m.bead(["list", "--by-uid", "--all", "--id", &uid]).unwrap();
+    let with_all = m.list(&["--by-uid", "--all", "--id", &uid]);
     assert_eq!(with_all["total"].as_i64(), Some(1));
     assert_eq!(with_all["issues"][0]["uid"].as_str(), Some(uid.as_str()));
 
@@ -424,9 +422,7 @@ fn list_by_uid_id_filter_deduplicates_and_preserves_canonical_order() {
     let u2 = uid_of(&second);
     let u3 = uid_of(&third);
 
-    let ordered = m
-        .bead(["list", "--by-uid", "--id", &format!("{u1},{u2},{u3}")])
-        .unwrap();
+    let ordered = m.list(&["--by-uid", "--id", &format!("{u1},{u2},{u3}")]);
     let ids: Vec<&str> = ordered["issues"]
         .as_array()
         .unwrap()

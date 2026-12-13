@@ -60,7 +60,7 @@ fn two_machines_converge_and_flag_what_both_changed() {
         assert_eq!(closed["status"].as_str(), Some("closed"));
         let comments = column(&closed["comments"], "text");
         assert_eq!(comments, [Json::from("late note from a")]);
-        let listed = machine.bead(["list"]).unwrap();
+        let listed = machine.list(&[]);
         assert_eq!(listed["issues"][0]["conflicted"], json!(["priority"]));
     }
     a.bead(["update", &x, "--priority", "1"]);
@@ -242,6 +242,6 @@ fn concurrent_sync_from_three_machines_all_succeed() {
     let codes = pool_map(3, &[&a, &b, &c], |m| m.run(["sync", "--json"]).returncode());
     assert_eq!(codes, [0, 0, 0]);
     settle(&[&a, &b, &c]);
-    let listed = a.bead(["list", "--limit", "0"]).unwrap();
+    let listed = a.list(&["--limit", "0"]);
     assert_eq!(listed["total"].as_i64(), Some(11));
 }

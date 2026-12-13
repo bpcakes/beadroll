@@ -164,7 +164,7 @@ fn fields_projects_list_and_show_json_outputs() {
     let (_sandbox, a) = crate::tracker("fields");
     let key = a.create("Projected item");
 
-    let listed = a.bead(["list", "--fields", "id,title"]).unwrap();
+    let listed = a.list(&["--fields", "id,title"]);
     assert_eq!(listed["total"].as_i64(), Some(1), "{listed:?}");
     let row = listed["issues"][0].as_object().unwrap();
     let keys: Vec<&str> = row.keys().map(String::as_str).collect();
@@ -175,7 +175,7 @@ fn fields_projects_list_and_show_json_outputs() {
     let shown_keys: Vec<&str> = item.keys().map(String::as_str).collect();
     assert_eq!(shown_keys, ["title", "status"]);
 
-    let optional = a.bead(["list", "--fields", "id,assignee,branch"]).unwrap();
+    let optional = a.list(&["--fields", "id,assignee,branch"]);
     assert_eq!(optional["issues"][0]["id"].as_str(), Some(key.as_str()));
 }
 

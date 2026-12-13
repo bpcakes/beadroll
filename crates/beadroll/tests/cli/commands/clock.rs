@@ -61,14 +61,7 @@ fn future_clock_create_is_a_structured_error() {
     assert!(!created.crashed(), "{}", created.stderr);
     assert_ne!(created.returncode(), 0, "{}", created.stdout);
     assert!(reported_code(&created).is_some(), "{}", created.stderr);
-    let listed = machine.bead(["list", "--all", "--limit", "0"]);
-    let listed = listed.expect("bead list prints a record");
-    let issues = listed["issues"].as_array().expect("a list of issues");
-    let titles: Vec<&str> = issues
-        .iter()
-        .map(|issue| issue["title"].as_str().expect("a title"))
-        .collect();
-    assert!(!titles.contains(&"future"), "{titles:?}");
+    crate::fixtures::assert_no_issues(&machine);
 }
 
 #[test]

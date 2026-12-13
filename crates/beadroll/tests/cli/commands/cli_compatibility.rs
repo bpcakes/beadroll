@@ -113,7 +113,7 @@ fn option_values_resembling_global_flags_are_not_stolen() {
         "expected offline creation, got: {}",
         offline_json.stdout
     );
-    let listed = a.bead(["list", "--all"]).unwrap();
+    let listed = a.list(&["--all"]);
     let task_c_id = json_find(&listed["issues"], "title", "Task C")["id"]
         .as_str()
         .expect("Task C created");
@@ -202,7 +202,7 @@ fn description_stdin_multi_id_and_filters() {
         "--type",
         "bug",
     ]);
-    assert_eq!(a.bead(["list", "--limit", "0"]).unwrap()["total"], json!(2));
+    assert_eq!(a.list(&["--limit", "0"])["total"], json!(2));
     let filtered = a
         .bead([
             "list",
@@ -284,7 +284,7 @@ fn global_options_respect_end_of_options() {
         "literal --json title was consumed: {}",
         p.stderr
     );
-    let listed = a.bead(["list"]).unwrap();
+    let listed = a.list(&[]);
     let titles: Vec<Option<&str>> = listed["issues"]
         .as_array()
         .unwrap()

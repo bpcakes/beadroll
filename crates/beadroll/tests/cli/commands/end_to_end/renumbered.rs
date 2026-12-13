@@ -13,7 +13,7 @@ fn three_machines() -> (Sandbox, TwoMachines, Machine) {
 }
 
 fn keys(machine: &Machine) -> std::collections::BTreeMap<String, String> {
-    let listed = machine.bead(["list", "--all", "--limit", "0"]).unwrap();
+    let listed = machine.list_all();
     (listed["issues"].as_array().unwrap().iter())
         .map(|issue| (issue["title"].as_str().unwrap().to_owned(), json_id(issue)))
         .collect()
