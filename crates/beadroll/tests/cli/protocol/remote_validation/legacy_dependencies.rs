@@ -1,4 +1,4 @@
-use beadroll_test_support::{Machine, Run, Sandbox, code, json, json_line};
+use beadroll_test_support::{Machine, Run, Sandbox, code, json, json_record};
 
 use super::fixture::{
     PLANTED_ATTEMPT_ID, assert_no_pending, first_issue, legacy_blobs, legacy_tree,
@@ -34,7 +34,7 @@ fn plant_dependent_legacy_history(
         "issue": LEGACY_EVENT_ID,
         "data": {"text": "depends on legacy predecessor"},
     });
-    let dependent_line = json_line(&dependent) + "\n";
+    let dependent_line = json_record(&dependent);
     let dependent_blob = sandbox.origin_blob(dependent_line.as_bytes());
     let blob_mode = match mode {
         DependentMode::Regular => "100644",
@@ -153,7 +153,7 @@ fn fencing_and_tree_repair_refuse_to_drop_required_legacy_segment() {
     });
     std::fs::write(
         pending_dir.join(format!("{stale_id}.json")),
-        json_line(&stale) + "\n",
+        json_record(&stale),
     )
     .unwrap();
     let fenced = c.run(["sync", "--json"]);
@@ -273,7 +273,7 @@ fn publishing_refuses_to_drop_legacy_predecessor_of_unrecognized_canonical_attem
         "issue": LEGACY_EVENT_ID,
         "data": {"ttl_seconds": 60},
     });
-    let future_blob = sandbox.origin_blob((json_line(&future_attempt) + "\n").as_bytes());
+    let future_blob = sandbox.origin_blob(json_record(&future_attempt).as_bytes());
     let claims_tree = sandbox.origin_tree(&format!(
         "100644 blob {future_blob}\t{future_attempt_id}.json\n"
     ));

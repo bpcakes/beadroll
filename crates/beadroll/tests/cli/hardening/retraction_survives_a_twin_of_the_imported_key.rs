@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, Sandbox, converge, json_line};
+use beadroll_test_support::{Json, Machine, Sandbox, converge, json_record};
 
 use crate::fixtures::beads_record;
 
@@ -8,10 +8,6 @@ fn record(key: &str, title: &str, depends_on: Option<&str>, kind: &str) -> Json 
         .map(|target| (target, kind))
         .collect();
     beads_record(key, title, &deps)
-}
-
-fn line(record: &Json) -> String {
-    json_line(record) + "\n"
 }
 
 fn listed(issue: &Json) -> &[Json] {
@@ -47,8 +43,8 @@ fn machines(sandbox: &Sandbox, kind: &str) -> Machines {
         sandbox.root().join("a.jsonl"),
         sandbox.root().join("b.jsonl"),
     );
-    std::fs::write(&a, line(&record("ex-a", "A", Some("ex-b"), kind))).unwrap();
-    std::fs::write(&b, line(&record("ex-b", "B", None, "blocks"))).unwrap();
+    std::fs::write(&a, json_record(&record("ex-a", "A", Some("ex-b"), kind))).unwrap();
+    std::fs::write(&b, json_record(&record("ex-b", "B", None, "blocks"))).unwrap();
     let (a, b) = (a.to_str().unwrap(), b.to_str().unwrap());
     let m1 = Machine::new(sandbox, "m1").initialized("ex");
     m1.bead(["import", a]);

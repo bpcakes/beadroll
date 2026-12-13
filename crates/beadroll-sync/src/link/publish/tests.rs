@@ -8,7 +8,7 @@ use beadroll_git::{Oid, PushOutcome};
 use beadroll_store::{AttemptPayload, Sourced, Workspace, encode_events};
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::{
-    Machine, Sandbox, built_bead, json, json_line, plumbing_in, replace_loose_object,
+    Json, Machine, Sandbox, built_bead, json, json_record, plumbing_in, replace_loose_object,
     unpack_objects,
 };
 
@@ -37,8 +37,14 @@ pub(super) fn synced_peer(sandbox: &Sandbox) -> Workspace {
     machine_workspace(sandbox, &peer, "")
 }
 
-pub(super) fn event_blob(sandbox: &Sandbox, event: &beadroll_test_support::Json) -> String {
-    sandbox.origin_blob(format!("{}\n", json_line(event)).as_bytes())
+/// Returns the blob ID and the exact byte count charged to the scan budget.
+pub(super) fn event_blob_with_size(sandbox: &Sandbox, event: &Json) -> (String, usize) {
+    let record = json_record(event);
+    (sandbox.origin_blob(record.as_bytes()), record.len())
+}
+
+pub(super) fn event_blob(sandbox: &Sandbox, event: &Json) -> String {
+    event_blob_with_size(sandbox, event).0
 }
 
 pub(super) fn segment_tree(sandbox: &Sandbox, blob: &str) -> String {

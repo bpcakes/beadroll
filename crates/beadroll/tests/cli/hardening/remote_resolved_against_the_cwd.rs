@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use beadroll_test_support::{Json, Machine, code, git, json, json_line, parse_json, printed_id};
+use beadroll_test_support::{Json, Machine, code, git, json, json_record, parse_json, printed_id};
 
 fn nested_repository(path: &Path) {
     git(
@@ -33,7 +33,7 @@ fn beads_refs(path: &Path) -> String {
 
 fn named_config() -> String {
     let config = json!({"workspace": "named-ws", "remote": "upstream"});
-    json_line(&config) + "\n"
+    json_record(&config)
 }
 
 fn remote(info: &str) -> String {

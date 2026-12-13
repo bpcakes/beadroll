@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use beadroll_test_support::{Json, Machine, json, json_line, parse_json};
+use beadroll_test_support::{Json, Machine, json, json_record, parse_json};
 
 #[test]
 fn unresolved_dependency_is_exported_under_the_records_own_id() {
@@ -26,7 +26,7 @@ fn unresolved_dependency_is_exported_under_the_records_own_id() {
         "dependencies": [dep],
     });
     let path = sandbox.root().join("ext.jsonl");
-    let line = json_line(&rec) + "\n";
+    let line = json_record(&rec);
     std::fs::write(&path, line).unwrap();
     let path = path.to_str().expect("a UTF-8 path");
     let m1 = Machine::new(&sandbox, "m1").initialized("ex").synced();

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 pub(super) use beadroll_test_support::raw_tree_entry_literal;
 use beadroll_test_support::{
-    Json, Machine, Run, Sandbox, git_command, json, json_line, parse_json,
+    Json, Machine, Run, Sandbox, git_command, json, json_line, json_record, parse_json,
 };
 
 pub(super) use crate::fixtures::tree::{
@@ -80,7 +80,7 @@ pub(super) fn planted_lines_for(replica: &str, key: &str, title: &str) -> (Strin
         "issue": "019a5555-5555-7000-8000-000000000001",
         "data": {"mode": "online"},
     });
-    (json_line(&created) + "\n", json_line(&claimed) + "\n")
+    (json_record(&created), json_record(&claimed))
 }
 
 pub(super) fn planted_blobs_for(

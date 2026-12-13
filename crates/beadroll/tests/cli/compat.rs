@@ -5,7 +5,7 @@ mod compat_custom_statuses {
 
     use beadroll_core::json::Object;
     use beadroll_test_support::{
-        Json, Machine, code, json, json_ids, json_line, json_lines, parse_json,
+        Json, Machine, code, json, json_ids, json_line, json_lines, json_record, parse_json,
     };
 
     fn record(id: &str, title: &str, status: &str, fields: &Object) -> Json {
@@ -89,7 +89,7 @@ mod compat_custom_statuses {
         );
         a.bead(["close", "ex-odd"]);
         assert_eq!(a.show("ex-odd")["status"], json!("closed"));
-        std::fs::write(&source, json_line(&records[3]) + "\n").expect("the malformed export");
+        std::fs::write(&source, json_record(&records[3])).expect("the malformed export");
         let malformed = a.run(["import", source_arg, "--json"]);
         assert_eq!(
             (malformed.returncode(), code(&malformed).as_str()),

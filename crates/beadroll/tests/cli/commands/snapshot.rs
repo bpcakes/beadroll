@@ -1,7 +1,7 @@
 mod consistency;
 mod redaction;
 
-use beadroll_test_support::{Json, Machine, code, json, json_id, json_line, printed_id};
+use beadroll_test_support::{Json, Machine, code, json, json_id, json_record, printed_id};
 
 use crate::fixtures::crash_after_push;
 
@@ -195,8 +195,7 @@ fn snapshot_reports_quarantined_events_under_integrity_as_info_does() {
         "data": {}
     });
     let mut contents = std::fs::read_to_string(&segment).unwrap();
-    contents.push_str(&json_line(&unknown));
-    contents.push('\n');
+    contents.push_str(&json_record(&unknown));
     std::fs::write(&segment, contents).unwrap();
 
     let snapshot = a.bead(["snapshot"]).unwrap();

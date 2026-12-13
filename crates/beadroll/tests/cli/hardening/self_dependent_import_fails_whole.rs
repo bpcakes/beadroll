@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, code, json_line};
+use beadroll_test_support::{Json, code, json_line, json_record};
 
 use crate::fixtures::beads_record;
 
@@ -15,7 +15,7 @@ fn import_refuses_a_self_dependency_whole() {
     {
         let path = sandbox.root().join(format!("self-{kind}.jsonl"));
         let (ok, own) = (format!("ex-ok{n}"), format!("ex-a{n}"));
-        let text = json_line(&record(&ok, &[])) + "\n" + &json_line(&record(&own, &[(&own, kind)]));
+        let text = json_record(&record(&ok, &[])) + &json_line(&record(&own, &[(&own, kind)]));
         std::fs::write(&path, text + "\n").unwrap();
         let path = path.to_str().expect("a UTF-8 path");
         let proc = machine.run(["import", path, "--json"]);

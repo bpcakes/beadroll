@@ -1,4 +1,4 @@
-use beadroll_test_support::{Machine, Sandbox, json, json_line};
+use beadroll_test_support::{Machine, Sandbox, json, json_record};
 
 use super::fixtures::{lines, machine, record};
 
@@ -15,11 +15,11 @@ fn with_open_issues(sandbox: &Sandbox, count: usize) -> Machine {
     let a = machine(sandbox, "a");
     let records: String = (1..=count)
         .map(|n| {
-            json_line(&record(
+            json_record(&record(
                 &format!("ex-{n}"),
                 &format!("issue {n}"),
                 json!({}),
-            )) + "\n"
+            ))
         })
         .collect();
     let src = sandbox.root().join("issues.jsonl");
