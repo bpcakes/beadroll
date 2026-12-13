@@ -36,7 +36,7 @@ use heads::Heads;
 use materialized::Materialized;
 pub use minted::Minted;
 
-pub(crate) use writes::{SweptPending, confirm_ownership};
+pub(crate) use writes::{SweptPending, WriteResult, confirm_ownership};
 pub use writes::{locked, writing, writing_spent, writing_state};
 
 pub(crate) const OWNERSHIP: [OpName; 2] = [OpName::Claim, OpName::Release];

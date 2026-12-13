@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use beadroll_core::id::ReplicaId;
 use beadroll_core::json::{Int, Object, Value};
 use beadroll_core::projection::Projection;
+use beadroll_core::state::State;
 use beadroll_git::{Oid, PushOutcome};
 use beadroll_store::{
     Actor, Endpoint, MetadataRead, PublicationState, Sourced, Workspace, WorkspaceLock,
@@ -15,7 +16,10 @@ use crate::error::Error;
 use crate::link::{Link, Merged};
 use crate::receipts::{Receipts, RecognizedRetry, RetireAfterSuccess, Settlement, settle};
 use crate::synchronise::{ROUNDS, Rebuild, conflict_detail, pause, refused, refused_attempt};
-use crate::tx::{Deferred, Spent, SweptPending, Tx, locked, with_lock_deferred, writing};
+use crate::tx::{
+    Deferred, Spent, SweptPending, Tx, WriteResult, locked, with_lock_deferred, writing,
+    writing_state,
+};
 use crate::{NetworkMode, PublishMode};
 
 mod attempt;
@@ -87,8 +91,20 @@ pub fn coordinated_for_answer<T, E: From<Error>>(
     signature: &str,
     build: impl FnMut(&mut Tx<'_>, Mode) -> Result<T, E>,
 ) -> Result<Coordinated<T>, E> {
-    let receipts = Receipts::KeepRecognized;
-    coordinate(ws, actor, network_mode, remote, signature, receipts, build)
+    let policy = (Receipts::KeepRecognized, WriteResult::DiscardState);
+    coordinate(ws, actor, network_mode, remote, signature, policy, build).map(|(done, _)| done)
+}
+
+pub fn coordinated_for_answer_with_state<T, E: From<Error>>(
+    ws: &Workspace,
+    actor: &Actor,
+    network_mode: NetworkMode,
+    remote: Option<&OsStr>,
+    signature: &str,
+    build: impl FnMut(&mut Tx<'_>, Mode) -> Result<T, E>,
+) -> Result<(Coordinated<T>, Option<State>), E> {
+    let policy = (Receipts::KeepRecognized, WriteResult::KeepState);
+    coordinate(ws, actor, network_mode, remote, signature, policy, build)
 }
 
 pub fn coordinated_until_answered<T, E: From<Error>>(
@@ -98,25 +114,50 @@ pub fn coordinated_until_answered<T, E: From<Error>>(
     signature: &str,
     build: impl FnMut(&mut Tx<'_>, Mode) -> Result<T, E>,
 ) -> Result<Coordinated<T>, E> {
-    let (online, receipts) = (NetworkMode::Online, Receipts::UntilAnswered);
-    coordinate(ws, actor, online, remote, signature, receipts, build)
+    let policy = (Receipts::UntilAnswered, WriteResult::DiscardState);
+    let online = NetworkMode::Online;
+    coordinate(ws, actor, online, remote, signature, policy, build).map(|(done, _)| done)
+}
+
+pub fn coordinated_until_answered_with_state<T, E: From<Error>>(
+    ws: &Workspace,
+    actor: &Actor,
+    remote: Option<&OsStr>,
+    signature: &str,
+    build: impl FnMut(&mut Tx<'_>, Mode) -> Result<T, E>,
+) -> Result<(Coordinated<T>, Option<State>), E> {
+    let policy = (Receipts::UntilAnswered, WriteResult::KeepState);
+    let online = NetworkMode::Online;
+    coordinate(ws, actor, online, remote, signature, policy, build)
+}
+
+fn local_answer<T, E: From<Error>>(
+    ws: &Workspace,
+    actor: &Actor,
+    mode: Mode,
+    local: WriteResult,
+    body: impl FnOnce(&mut Tx<'_>) -> Result<T, E>,
+) -> Result<(Coordinated<T>, Option<State>), E> {
+    let (answer, written) = match local {
+        WriteResult::KeepState => writing_state(ws, actor, body)?,
+        WriteResult::DiscardState => (writing(ws, actor, body)?, None),
+    };
+    Ok((Coordinated::Built { mode, answer }, written))
 }
 
 fn coordinate<T, E: From<Error>>(
     ws: &Workspace,
     actor: &Actor,
     network_mode: NetworkMode,
-    remote: Option<&OsStr>,
+    named: Option<&OsStr>,
     signature: &str,
-    receipts: Receipts,
+    (receipts, local): (Receipts, WriteResult),
     mut build: impl FnMut(&mut Tx<'_>, Mode) -> Result<T, E>,
-) -> Result<Coordinated<T>, E> {
-    let named = remote;
+) -> Result<(Coordinated<T>, Option<State>), E> {
     let remote = match connection(ws, network_mode, named).map_err(E::from)? {
         Connection::Remote(remote) => remote,
         Connection::Local(mode) => {
-            return writing(ws, actor, |tx| build(tx, mode))
-                .map(|answer| Coordinated::Built { mode, answer });
+            return local_answer(ws, actor, mode, local, |tx| build(tx, mode));
         }
     };
     let mut link = Link::new(ws, &remote).map_err(E::from)?;
@@ -195,7 +236,7 @@ fn coordinate<T, E: From<Error>>(
         match round {
             Ok(outcome) => {
                 if let Some(answer) = outcome.finish(ws)? {
-                    return Ok(answer);
+                    return Ok((answer, None));
                 }
             }
             Err(Round::Sync(error)) if rebuild.consume_for_damage(&error) => {

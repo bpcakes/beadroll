@@ -12,7 +12,10 @@ pub use beadroll_git::PushOutcome;
 pub use counts::{unpublished_count, unpublished_count_from, unpublished_count_strict};
 pub use error::Error;
 pub use link::{Link, PublishMode};
-pub use ownership::{Coordinated, Mode, coordinated_for_answer, coordinated_until_answered};
+pub use ownership::{
+    Coordinated, Mode, coordinated_for_answer, coordinated_for_answer_with_state,
+    coordinated_until_answered, coordinated_until_answered_with_state,
+};
 pub use receipts::{Accepted, AttemptEvent};
 pub use synchronise::{
     ExchangeOutcome, NetworkMode, ROUNDS, SyncAttempt, SyncFailureKind, SyncSideEffects, Synced,
