@@ -351,22 +351,26 @@ impl State {
 
 pub fn sort_for_listing(items: &mut [&Issue]) {
     if items.len() <= 4 {
-        items.sort_by(|a, b| listing_order(a, b));
+        items.sort_by(|a, b| {
+            a.priority()
+                .cmp(&b.priority())
+                .then_with(|| creation_and_key(a).cmp(&creation_and_key(b)))
+        });
     } else {
         items.sort_by_cached_key(|issue| listing_key(issue));
     }
 }
 
-fn listing_order(a: &Issue, b: &Issue) -> std::cmp::Ordering {
-    listing_key(a).cmp(&listing_key(b))
+fn listing_key(issue: &Issue) -> (Int, (&str, &str)) {
+    (issue.priority().number(), creation_and_key(issue))
 }
 
-fn listing_key(issue: &Issue) -> (Int, &str, &str) {
+fn creation_and_key(issue: &Issue) -> (&str, &str) {
     let created = issue
         .get(Field::CreatedAt)
         .and_then(Value::as_str)
         .unwrap_or_default();
-    (issue.priority().number(), created, issue.key())
+    (created, issue.key())
 }
 
 pub(crate) fn split(register: &Register) -> bool {

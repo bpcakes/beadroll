@@ -1,4 +1,5 @@
 mod epics_and_fan_in;
+mod ordering;
 mod reachability;
 
 use std::collections::BTreeSet;
