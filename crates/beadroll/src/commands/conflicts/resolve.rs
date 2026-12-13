@@ -8,11 +8,11 @@ use beadroll_core::op::{IntegerField, OpName};
 use beadroll_core::query::Alternative;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::{parse_integer, repr_str, str_of};
-use beadroll_store::{Label, view_selecting, view_written_selecting};
+use beadroll_store::Label;
 use beadroll_sync::{NetworkMode, Tx, writing_state};
 
 use super::super::publish::{
-    DisputedCheck, TrackedEmit, VerifySpec, classify_superseded, publish_and_verify,
+    TrackedEmit, VerifySpec, classify_superseded, publish_and_verify, stale_note,
 };
 use super::super::show::ShownItem;
 use super::super::{
@@ -69,40 +69,27 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Reply, Fa
     };
     let (applied, written) =
         writing_state(ctx.ws, ctx.actor, |tx| apply_resolution(tx, ctx, &req))?;
+    let tracked = applied.named.map(|_| TrackedEmit {
+        issue: applied.uid,
+        emitted: applied.emitted,
+    });
+    let issues = [applied.uid];
     let spec = VerifySpec {
-        tracked: applied
-            .named
-            .map(|_| TrackedEmit {
-                issue: applied.uid,
-                emitted: applied.emitted,
-            })
-            .into_iter()
-            .collect(),
-        check_disputed: vec![DisputedCheck {
-            issue: applied.uid,
-            field: applied.field,
-        }],
-        hydrate: vec![applied.uid],
+        tracked: tracked.as_slice(),
+        check_disputed: Some((applied.field, &issues)),
+        hydrate: &issues,
     };
-    let verified =
+    let mut verified =
         publish_and_verify(ctx.ws, args.network, args.remote.as_deref(), written, &spec)?;
-    let warning = verified.warning().map(str::to_owned);
-    let st = match (verified.reloaded, verified.held.flatten()) {
-        (Some(st), _) => st,
-        (None, Some(written)) => {
-            view_written_selecting(ctx.ws, written, |_| {
-                Ok::<_, Failure>(((), vec![applied.uid]))
-            })?
-            .0
-        }
-        (None, None) => view_selecting(ctx.ws, |_| Ok::<_, Failure>(((), vec![applied.uid])))?.0,
-    };
+    let st = verified.state_for(ctx.ws, &issues)?;
+    let warning = verified.warning();
     let resolved_issue = st
         .issue(applied.uid)
         .ok_or_else(|| Failure::new(Code::IssueNotFound, format!("{} not found", applied.uid)))?;
     let hydrated = resolved_issue.hydrated()?;
     let superseded = applied.named.and_then(|op| {
         let by = verified
+            .checks
             .superseded
             .get(&applied.uid)
             .copied()
@@ -111,15 +98,15 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Reply, Fa
     });
     let shown_key = resolved_issue.key().to_owned();
     let still_conflicted = superseded.is_none()
-        && (verified.disputed.contains(&(applied.uid, applied.field))
+        && (verified
+            .checks
+            .disputed
+            .contains(&(applied.uid, applied.field))
             || st.disputed(resolved_issue, applied.field));
     let shown = ShownItem::from_hydrated(st.detail(hydrated), hydrated);
     let mut lines = Vec::new();
     if let Some(reason) = &superseded {
-        lines.push(Line::toned(
-            Tone::Warning,
-            format!("! {shown_key}: {reason} (see `bead show`, under stale)"),
-        ));
+        lines.push(Line::toned(Tone::Warning, stale_note(&shown_key, reason)));
     } else if still_conflicted {
         lines.push(Line::toned(
             Tone::Warning,
@@ -136,8 +123,8 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Reply, Fa
             applied.field.name()
         )));
     }
-    if let Some(warning) = &warning {
-        lines.push(Line::toned(Tone::Warning, warning.clone()));
+    if let Some(warning) = warning {
+        lines.push(Line::toned(Tone::Warning, warning));
     }
     let value = shown
         .into_fields()
@@ -146,11 +133,11 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Reply, Fa
             "still_conflicted",
             still_conflicted.then_some(Value::Bool(true)),
         )
-        .with_some("publish_warning", warning.as_deref())
+        .with_some("publish_warning", warning)
         .into_value();
     Reply::new(value, lines)
         .answered_from(st)
-        .after_its_publish(ctx.ws, warning.as_deref())
+        .after_its_publish(ctx.ws, warning)
 }
 
 fn parse_field_name(raw: &OsStr) -> Result<Field, Failure> {

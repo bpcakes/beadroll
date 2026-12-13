@@ -11,13 +11,13 @@ use beadroll_core::json::Value;
 use beadroll_core::op::OpName;
 use beadroll_core::state::State;
 use beadroll_core::text::str_of;
-use beadroll_store::{view_selecting, view_written_selecting};
 use beadroll_sync::{Accepted, NetworkMode};
 
 use self::edit::edits;
 use super::ownership::{blocked_notes, map_details, retire_on_delivery, still_held_or_retire};
 use super::publish::{
-    DisputedCheck, SupersededBy, TrackedEmit, VerifySpec, classify_superseded, publish_and_verify,
+    SupersededBy, TrackedEmit, Verification, VerifiedPublish, VerifySpec, publish_and_verify,
+    stale_note, status_conflict_note,
 };
 use super::show::ShownItem;
 use super::{
@@ -158,21 +158,9 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Reply, Fail
         still_held_or_retire(ctx, &st, &after, &mut accepted)?;
     }
     if wrote.coordinated == CoordinatedSync::Synced {
-        verify_coordinated_state(
-            &st,
-            &after,
-            accepted.as_ref(),
-            &mut verified.superseded,
-            &mut verified.disputed,
-        )?;
+        verify_coordinated_state(&st, &after, accepted.as_ref(), &mut verified.checks)?;
     }
-    append_verify_notes(
-        &st,
-        &after,
-        &verified.superseded,
-        &verified.disputed,
-        &mut wrote.notes,
-    );
+    append_verify_notes(&st, &after, &verified.checks, &mut wrote.notes);
     let show_blocked = match (intent, ctx.output) {
         (ClaimIntent::Claiming, super::OutputMode::Human) => BlockedNotes::Show,
         _ => BlockedNotes::Hide,
@@ -184,14 +172,14 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Reply, Fail
             kind,
             show_blocked,
             notes: wrote.notes,
-            superseded: &verified.superseded,
-            warning: verified.warning.as_deref(),
+            superseded: &verified.checks.superseded,
+            warning: verified.warning(),
         },
     )?;
     outcome
         .answered_from(st)
         .once_delivered(retire_on_delivery(accepted))
-        .after_its_publish(ctx.ws, verified.warning.as_deref())
+        .after_its_publish(ctx.ws, verified.warning())
 }
 
 fn load_after_state(
@@ -204,18 +192,7 @@ fn load_after_state(
     match written_targets {
         WrittenTargets::Built(resolved) => {
             let after = IssueRef::from_uids(&resolved);
-            let st = match (verified.reloaded.take(), verified.written.take()) {
-                (Some(st), _) => st,
-                (None, Some(written)) => {
-                    view_written_selecting(ctx.ws, written, |_| {
-                        Ok::<_, Failure>(((), resolved.clone()))
-                    })?
-                    .0
-                }
-                (None, None) => {
-                    view_selecting(ctx.ws, |_| Ok::<_, Failure>(((), resolved.clone())))?.0
-                }
-            };
+            let st = verified.state_for(ctx.ws, &resolved)?;
             Ok((after, st, None))
         }
         WrittenTargets::Recognized(accepted) => {
@@ -230,37 +207,26 @@ fn load_after_state(
     }
 }
 
-struct VerifiedUpdate {
-    reloaded: Option<State>,
-    written: Option<State>,
-    warning: Option<String>,
-    superseded: HashMap<EventId, SupersededBy>,
-    disputed: HashSet<(EventId, Field)>,
-}
+type VerifiedUpdate = VerifiedPublish<Option<State>>;
 
 fn verify_coordinated_state(
     st: &State,
     after: &[IssueRef],
     accepted: Option<&Accepted>,
-    superseded: &mut HashMap<EventId, SupersededBy>,
-    disputed: &mut HashSet<(EventId, Field)>,
+    checks: &mut Verification,
 ) -> Result<(), Failure> {
     if let Some(accepted) = accepted {
         for event in accepted.events() {
             if event.op == OpName::Close
                 && let Some(issue) = st.issue(event.issue)
-                && let Some(by) = classify_superseded(issue.hydrated()?, event.id)
             {
-                superseded.insert(event.issue, by);
+                checks.check_event(issue, event.id)?;
             }
         }
     }
     for target in after {
-        if let Ok(issue) = target.resolve(st)
-            && !superseded.contains_key(&issue.uid())
-            && st.disputed(issue, Field::Status)
-        {
-            disputed.insert((issue.uid(), Field::Status));
+        if let Ok(issue) = target.resolve(st) {
+            checks.check_field(st, issue, Field::Status);
         }
     }
     Ok(())
@@ -275,52 +241,29 @@ fn publish_written(
     let should_publish = !wrote.ended.is_empty()
         || (intent == ClaimIntent::Plain && !wrote.status_changed.is_empty());
     if !should_publish {
-        return Ok(VerifiedUpdate {
-            reloaded: None,
-            written: wrote.written.take(),
-            warning: None,
-            superseded: HashMap::new(),
-            disputed: HashSet::new(),
-        });
+        return Ok(VerifiedUpdate::skipped(wrote.written.take()));
     }
-    let hydrate = match &wrote.targets {
-        WrittenTargets::Built(resolved) => resolved.clone(),
-        WrittenTargets::Recognized(_) => Vec::new(),
-    };
     let spec = VerifySpec {
-        tracked: wrote.tracked.clone(),
-        check_disputed: wrote
-            .status_changed
-            .iter()
-            .map(|&issue| DisputedCheck {
-                issue,
-                field: Field::Status,
-            })
-            .collect(),
-        hydrate,
+        tracked: &wrote.tracked,
+        check_disputed: Some((Field::Status, &wrote.status_changed)),
+        hydrate: match &wrote.targets {
+            WrittenTargets::Built(resolved) => resolved,
+            WrittenTargets::Recognized(_) => &[],
+        },
     };
-    let verified = publish_and_verify(
+    publish_and_verify(
         ctx.ws,
         args.network,
         args.remote.as_deref(),
         wrote.written.take(),
         &spec,
-    )?;
-    let warning = verified.warning().map(str::to_owned);
-    Ok(VerifiedUpdate {
-        reloaded: verified.reloaded,
-        written: verified.held.flatten(),
-        warning,
-        superseded: verified.superseded,
-        disputed: verified.disputed,
-    })
+    )
 }
 
 fn append_verify_notes(
     st: &State,
     after: &[IssueRef],
-    superseded: &HashMap<EventId, SupersededBy>,
-    disputed: &HashSet<(EventId, Field)>,
+    checks: &Verification,
     notes: &mut Vec<String>,
 ) {
     let mut noted = HashSet::new();
@@ -330,17 +273,10 @@ fn append_verify_notes(
             if !noted.insert(uid) {
                 continue;
             }
-            if let Some(&by) = superseded.get(&uid) {
-                notes.push(format!(
-                    "! {}: {} (see `bead show`, under stale)",
-                    issue.key(),
-                    by.message(OpName::Close)
-                ));
-            } else if disputed.contains(&(uid, Field::Status)) {
-                notes.push(format!(
-                    "! {}: status has a concurrent conflict after sync; run `bead conflicts`",
-                    issue.key()
-                ));
+            if let Some(&by) = checks.superseded.get(&uid) {
+                notes.push(stale_note(issue.key(), &by.message(OpName::Close)));
+            } else if checks.disputed.contains(&(uid, Field::Status)) {
+                notes.push(status_conflict_note(issue.key()));
             }
         }
     }

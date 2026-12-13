@@ -4,8 +4,8 @@ use std::ffi::OsStr;
 use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
 use beadroll_core::op::OpName;
-use beadroll_core::state::{ClaimEnding, HydratedIssue, State, Target};
-use beadroll_store::{Workspace, view_selecting};
+use beadroll_core::state::{ClaimEnding, HydratedIssue, Issue, MissingTexts, State, Target};
+use beadroll_store::{Workspace, view_after_write};
 use beadroll_sync::{
     ExchangeOutcome, NetworkMode, destination, publish_exchange_at, publish_exchange_to,
 };
@@ -52,6 +52,14 @@ impl SupersededBy {
     }
 }
 
+pub(crate) fn stale_note(key: &str, reason: &str) -> String {
+    format!("! {key}: {reason} (see `bead show`, under stale)")
+}
+
+pub(crate) fn status_conflict_note(key: &str) -> String {
+    format!("! {key}: status has a concurrent conflict after sync; run `bead conflicts`")
+}
+
 pub(crate) fn classify_superseded(
     hydrated: HydratedIssue<'_>,
     emitted: EventId,
@@ -89,17 +97,39 @@ pub(crate) struct TrackedEmit {
     pub(crate) emitted: EventId,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct DisputedCheck {
-    pub(crate) issue: EventId,
-    pub(crate) field: Field,
+#[derive(Default)]
+pub(crate) struct VerifySpec<'a> {
+    pub(crate) tracked: &'a [TrackedEmit],
+    pub(crate) check_disputed: Option<(Field, &'a [EventId])>,
+    pub(crate) hydrate: &'a [EventId],
 }
 
-#[derive(Default)]
-pub(crate) struct VerifySpec {
-    pub(crate) tracked: Vec<TrackedEmit>,
-    pub(crate) check_disputed: Vec<DisputedCheck>,
-    pub(crate) hydrate: Vec<EventId>,
+impl VerifySpec<'_> {
+    fn check_held(&self, held: Option<&impl HeldState>) -> Option<Verification> {
+        if held.is_none() && self.has_work() {
+            return None;
+        }
+        let mut checks = Verification::default();
+        let local = held.and_then(HeldState::local_state);
+        for entry in self.tracked {
+            let st = local?;
+            if let Some(issue) = st.issue(entry.issue)
+                && checks.check_event(issue, entry.emitted).is_err()
+                && !st.is_done(issue)
+            {
+                return None;
+            }
+        }
+        Some(checks)
+    }
+
+    fn has_work(&self) -> bool {
+        !self.tracked.is_empty()
+            || !self.hydrate.is_empty()
+            || self
+                .check_disputed
+                .is_some_and(|(_, issues)| !issues.is_empty())
+    }
 }
 
 pub(crate) enum Published<T> {
@@ -107,15 +137,57 @@ pub(crate) enum Published<T> {
     Exchanged { outcome: ExchangeOutcome },
 }
 
-pub(crate) struct VerifiedPublish<T> {
-    pub(crate) held: Option<T>,
-    pub(crate) outcome: ExchangeOutcome,
-    pub(crate) reloaded: Option<State>,
+#[derive(Default)]
+pub(crate) struct Verification {
     pub(crate) superseded: HashMap<EventId, SupersededBy>,
     pub(crate) disputed: HashSet<(EventId, Field)>,
 }
 
+impl Verification {
+    pub(crate) fn check_event(
+        &mut self,
+        issue: &Issue,
+        emitted: EventId,
+    ) -> Result<(), MissingTexts> {
+        if let Some(by) = classify_superseded(issue.hydrated()?, emitted) {
+            self.superseded.insert(issue.uid(), by);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_field(&mut self, st: &State, issue: &Issue, field: Field) {
+        if !self.superseded.contains_key(&issue.uid()) && st.disputed(issue, field) {
+            self.disputed.insert((issue.uid(), field));
+        }
+    }
+}
+
+pub(crate) struct VerifiedPublish<T> {
+    pub(crate) held: Option<T>,
+    pub(crate) outcome: ExchangeOutcome,
+    pub(crate) reloaded: Option<State>,
+    pub(crate) checks: Verification,
+}
+
+impl VerifiedPublish<Option<State>> {
+    pub(crate) fn state_for(&mut self, ws: &Workspace, uids: &[EventId]) -> Result<State, Failure> {
+        match self.reloaded.take() {
+            Some(state) => Ok(state),
+            None => Ok(view_after_write(ws, self.held.take().flatten(), uids)?),
+        }
+    }
+}
+
 impl<T> VerifiedPublish<T> {
+    pub(crate) fn skipped(held: T) -> Self {
+        Self {
+            held: Some(held),
+            outcome: ExchangeOutcome::Skipped,
+            reloaded: None,
+            checks: Verification::default(),
+        }
+    }
+
     pub(crate) fn warning(&self) -> Option<&str> {
         self.outcome.warning()
     }
@@ -177,7 +249,7 @@ pub(crate) fn publish_and_verify<T: HeldState>(
     network: NetworkMode,
     remote: Option<&OsStr>,
     held: T,
-    spec: &VerifySpec,
+    spec: &VerifySpec<'_>,
 ) -> Result<VerifiedPublish<T>, Failure> {
     let (held, outcome) = match publish_first(ws, network, remote, held) {
         Published::Unsent { held, warning } => {
@@ -189,46 +261,15 @@ pub(crate) fn publish_and_verify<T: HeldState>(
         }
         Published::Exchanged { outcome } => (None, outcome),
     };
-    if !outcome.merged_remote() {
-        let mut superseded = HashMap::new();
-        let has_work =
-            !spec.tracked.is_empty() || !spec.check_disputed.is_empty() || !spec.hydrate.is_empty();
-        let mut need_local_check = held.is_none() && has_work;
-        if !need_local_check && !spec.tracked.is_empty() {
-            match held.as_ref().and_then(HeldState::local_state) {
-                Some(local) => {
-                    for entry in &spec.tracked {
-                        let Some(issue) = local.issue(entry.issue) else {
-                            continue;
-                        };
-                        match issue.hydrated() {
-                            Ok(hydrated) => {
-                                if let Some(by) = classify_superseded(hydrated, entry.emitted) {
-                                    superseded.insert(entry.issue, by);
-                                }
-                            }
-                            Err(_) if !local.is_done(issue) => {
-                                need_local_check = true;
-                            }
-                            Err(_) => {}
-                        }
-                    }
-                }
-                None => {
-                    need_local_check = true;
-                }
-            }
-        }
-        if !need_local_check {
-            return Ok(VerifiedPublish {
-                held,
-                outcome,
-                reloaded: None,
-                superseded,
-                disputed: HashSet::new(),
-            });
-        }
-        return reload_and_verify(ws, held, outcome, spec);
+    if !outcome.merged_remote()
+        && let Some(checks) = spec.check_held(held.as_ref())
+    {
+        return Ok(VerifiedPublish {
+            held,
+            outcome,
+            reloaded: None,
+            checks,
+        });
     }
     reload_and_verify(ws, held, outcome, spec)
 }
@@ -237,7 +278,7 @@ fn reload_and_verify<T>(
     ws: &Workspace,
     held: Option<T>,
     outcome: ExchangeOutcome,
-    spec: &VerifySpec,
+    spec: &VerifySpec<'_>,
 ) -> Result<VerifiedPublish<T>, Failure> {
     let mut need: Vec<EventId> = Vec::with_capacity(spec.tracked.len() + spec.hydrate.len());
     let mut seen = HashSet::new();
@@ -251,32 +292,25 @@ fn reload_and_verify<T>(
             need.push(uid);
         }
     }
-    let (st, ()) = after_releasing(held, || {
-        view_selecting(ws, |_| Ok::<_, Failure>(((), need.clone())))
-    })?;
-    let mut superseded = HashMap::new();
-    for entry in &spec.tracked {
-        if let Some(issue) = st.issue(entry.issue)
-            && let Some(by) = classify_superseded(issue.hydrated()?, entry.emitted)
-        {
-            superseded.insert(entry.issue, by);
+    let st = after_releasing(held, || view_after_write(ws, None, &need))?;
+    let mut checks = Verification::default();
+    for entry in spec.tracked {
+        if let Some(issue) = st.issue(entry.issue) {
+            checks.check_event(issue, entry.emitted)?;
         }
     }
-    let mut disputed = HashSet::new();
-    for check in &spec.check_disputed {
-        if !superseded.contains_key(&check.issue)
-            && let Some(issue) = st.issue(check.issue)
-            && st.disputed(issue, check.field)
-        {
-            disputed.insert((check.issue, check.field));
+    if let Some((field, changed)) = spec.check_disputed {
+        for &uid in changed {
+            if let Some(issue) = st.issue(uid) {
+                checks.check_field(&st, issue, field);
+            }
         }
     }
     Ok(VerifiedPublish {
         held: None,
         outcome,
         reloaded: Some(st),
-        superseded,
-        disputed,
+        checks,
     })
 }
 

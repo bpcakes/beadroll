@@ -22,7 +22,9 @@ use self::feedback::{
 use self::render::{
     RowState, TransitionItem, TransitionWords, answer, items_of, known, left_as_they_are,
 };
-use super::publish::{DisputedCheck, TrackedEmit, VerifySpec, publish_and_verify};
+use super::publish::{
+    TrackedEmit, Verification, VerifySpec, publish_and_verify, stale_note, status_conflict_note,
+};
 use super::{
     Context, Failure, IssueRef, Line, Lookup, Payload, Reply, Retryability, encodable, ended_by,
     foreign_claim_details, need_tracker, refuse_foreign_claim,
@@ -116,16 +118,9 @@ pub(crate) fn transition(
     let mut notes = Vec::new();
     let (spent, warning) = if should_publish {
         let spec = VerifySpec {
-            tracked: written.tracked.clone(),
-            check_disputed: written
-                .changed
-                .iter()
-                .map(|&issue| DisputedCheck {
-                    issue,
-                    field: Field::Status,
-                })
-                .collect(),
-            hydrate: Vec::new(),
+            tracked: &written.tracked,
+            check_disputed: Some((Field::Status, &written.changed)),
+            ..VerifySpec::default()
         };
         let verified =
             publish_and_verify(ctx.ws, args.network, args.remote.as_deref(), spent, &spec)?;
@@ -134,16 +129,9 @@ pub(crate) fn transition(
             written.items = items_of(st, &written.plan.issues)?;
             refresh_rows(st, &mut written, words.status);
         }
-        collect_verify_notes(
-            op,
-            words,
-            &mut written,
-            &verified.superseded,
-            &verified.disputed,
-            &mut notes,
-        );
+        collect_verify_notes(op, words, &mut written, &verified.checks, &mut notes);
         if op == Transition::Close && warning.is_none() {
-            let excluded = feedback::excluded_from(&verified.superseded, &verified.disputed);
+            let excluded = feedback::excluded_from(&verified.checks);
             if let Some(st) = &verified.reloaded {
                 apply_close_feedback(st, &mut written, &excluded);
             } else {
@@ -205,8 +193,7 @@ fn collect_verify_notes(
     op: Transition,
     words: TransitionWords,
     written: &mut WrittenTransition,
-    superseded: &HashMap<EventId, super::publish::SupersededBy>,
-    disputed: &HashSet<(EventId, Field)>,
+    checks: &Verification,
     notes: &mut Vec<String>,
 ) {
     for ((item, uid), &row) in written
@@ -215,37 +202,25 @@ fn collect_verify_notes(
         .zip(&written.plan.issues)
         .zip(&written.rows)
     {
-        if let Some(&by) = superseded.get(uid) {
+        if let Some(&by) = checks.superseded.get(uid) {
             let text = by.message(op.op());
-            notes.push(format!(
-                "! {}: {text} (see `bead show`, under stale)",
-                item.brief.id
-            ));
+            notes.push(stale_note(&item.brief.id, &text));
             item.superseded = Some(text);
         } else if row == RowState::ChangedDuringSync {
             let current_status = str_of(&item.brief.status);
-            let note = if current_status != words.status {
-                format!(
-                    "! {}: was already {} locally, changed during sync (now {}); no {} was written",
-                    item.brief.id,
-                    words.past,
-                    current_status,
-                    op.op().as_str()
-                )
+            let now = if current_status == words.status {
+                String::new()
             } else {
-                format!(
-                    "! {}: was already {} locally, changed during sync; no {} was written",
-                    item.brief.id,
-                    words.past,
-                    op.op().as_str()
-                )
+                format!(" (now {current_status})")
             };
-            notes.push(note);
-        } else if row == RowState::Changed && disputed.contains(&(*uid, Field::Status)) {
             notes.push(format!(
-                "! {}: status has a concurrent conflict after sync; run `bead conflicts`",
-                item.brief.id
+                "! {}: was already {} locally, changed during sync{now}; no {} was written",
+                item.brief.id,
+                words.past,
+                op.op().as_str()
             ));
+        } else if row == RowState::Changed && checks.disputed.contains(&(*uid, Field::Status)) {
+            notes.push(status_conflict_note(&item.brief.id));
         }
     }
 }

@@ -56,8 +56,8 @@ pub use projection::{
 pub use recap::{Found, Mark, RecapCursor, Unusable, home_stores};
 pub use settings::{Clock, ROTATE_BYTES, Settings, normalize_path};
 pub use view::{
-    StoreView, ViewError, projection_selecting, view, view_issues, view_outline, view_selecting,
-    view_written_selecting,
+    StoreView, ViewError, projection_selecting, view, view_after_write, view_issues, view_outline,
+    view_selecting, view_written_selecting,
 };
 pub use workspace::{
     Endpoint, LockState, MetadataRead, NonEmptyUrl, PublicationState, REMOTE_REF, RemoteSource,

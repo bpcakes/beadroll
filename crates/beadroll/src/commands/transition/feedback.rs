@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
@@ -10,17 +10,14 @@ use beadroll_store::view_outline;
 
 use super::WrittenTransition;
 use super::render::RowState;
-use crate::commands::publish::SupersededBy;
+use crate::commands::publish::Verification;
 use crate::commands::{Context, Failure, Line};
 
 const UNBLOCKED_NAMED: usize = 5;
 
-pub(super) fn excluded_from(
-    superseded: &HashMap<EventId, SupersededBy>,
-    disputed: &HashSet<(EventId, Field)>,
-) -> HashSet<EventId> {
-    let mut excluded: HashSet<EventId> = superseded.keys().copied().collect();
-    for &(uid, field) in disputed {
+pub(super) fn excluded_from(checks: &Verification) -> HashSet<EventId> {
+    let mut excluded: HashSet<EventId> = checks.superseded.keys().copied().collect();
+    for &(uid, field) in &checks.disputed {
         if field == Field::Status {
             excluded.insert(uid);
         }

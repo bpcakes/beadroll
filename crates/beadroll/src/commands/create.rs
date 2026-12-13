@@ -119,7 +119,7 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Reply, Fail
         return Ok(answer(args, written.shown, None).wrote_in(spent));
     }
     let spec = VerifySpec {
-        hydrate: vec![written.uid],
+        hydrate: &[written.uid],
         ..VerifySpec::default()
     };
     let verified = publish_and_verify(ctx.ws, args.network, None, spent, &spec)?;
