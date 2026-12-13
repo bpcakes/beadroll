@@ -42,7 +42,7 @@ fn only_output_to_a_terminal_marks_activity_seen_unless_advance_asks() {
     a.create("One");
     let cursor = cursor_path(&a);
     assert!(a.run(["recap"]).stdout.contains("One"));
-    assert_eq!(each(&a.bead(["recap"]).unwrap(), "title"), ["One"]);
+    assert_eq!(each(&a.expect_json(["recap"]), "title"), ["One"]);
     for args in [&["recap", "--no-advance"][..], &["recap", "--json"]] {
         let (status, shown) = run_on_terminal(a.cmd(args).command());
         assert_eq!(status, 0, "{shown}");
@@ -52,10 +52,10 @@ fn only_output_to_a_terminal_marks_activity_seen_unless_advance_asks() {
     let (status, shown) = run_on_terminal(a.cmd(["recap"]).command());
     assert_eq!(status, 0, "{shown}");
     assert!(shown.contains("One"), "{shown}");
-    assert!(events(&a.bead(["recap"]).unwrap()).is_empty());
+    assert!(events(&a.expect_json(["recap"])).is_empty());
     a.create("Two");
     assert!(a.run(["recap", "--advance"]).stdout.contains("Two"));
-    assert!(events(&a.bead(["recap"]).unwrap()).is_empty());
+    assert!(events(&a.expect_json(["recap"])).is_empty());
     let both = a.run(["recap", "--advance", "--no-advance", "--json"]);
     assert_eq!((both.returncode(), code(&both)), (2, "USAGE".to_owned()));
 }

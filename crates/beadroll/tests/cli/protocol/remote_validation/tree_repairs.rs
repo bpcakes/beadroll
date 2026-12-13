@@ -16,7 +16,7 @@ fn repair_events(sandbox: &Sandbox, machine: &Machine, events: &str, label: &str
         &sandbox.journal_tip(),
         events,
     );
-    let synced = machine.bead(["sync"]).unwrap();
+    let synced = machine.expect_json(["sync"]);
     assert_ne!(
         sandbox.journal_tip(),
         bad_tip,

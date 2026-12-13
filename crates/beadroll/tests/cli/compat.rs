@@ -102,7 +102,7 @@ mod compat_custom_statuses {
         let created = created.expect("bead create prints a record");
         let held = created["id"].as_str().expect("an id").to_owned();
         assert!(!a.ready().contains(&held), "{held}");
-        let blocked = a.bead(["blocked"]).expect("bead blocked prints a list");
+        let blocked = a.expect_json(["blocked"]);
         assert_eq!(json_ids(&blocked), [held], "{blocked:?}");
     }
 }

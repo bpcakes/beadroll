@@ -27,8 +27,8 @@ fn remote_mismatch(machine: &Machine, remote: impl AsRef<OsStr>, expected: &str)
 fn offline_snapshot(machine: &Machine, origin: impl AsRef<OsStr>) -> Json {
     machine.set_origin(origin);
     machine.bead(["init", "--prefix", "ex", "--offline"]);
-    let info = machine.bead(["info"]).unwrap();
-    let snapshot = machine.bead(["snapshot"]).unwrap();
+    let info = machine.info();
+    let snapshot = machine.expect_json(["snapshot"]);
     assert_eq!(info["remote"], snapshot["remote"]);
     assert_eq!(info["remote_id"], snapshot["remote_id"]);
     snapshot
@@ -41,9 +41,8 @@ fn synced_tracker() -> (Sandbox, Machine) {
 
 #[track_caller]
 fn guarded_push(machine: &Machine, remote: &str, reference: &str) -> Json {
-    let synced = machine
-        .bead(["sync", "--expect-remote", remote, "--expect-ref", reference])
-        .unwrap();
+    let synced =
+        machine.expect_json(["sync", "--expect-remote", remote, "--expect-ref", reference]);
     assert_eq!(synced["ref"].as_str(), Some(reference), "{synced:?}");
     assert_eq!(synced["pushed"].as_i64(), Some(1), "{synced:?}");
     synced
@@ -52,7 +51,7 @@ fn guarded_push(machine: &Machine, remote: &str, reference: &str) -> Json {
 #[test]
 fn sync_exchanges_only_through_the_remote_and_ref_it_expects() {
     let (sandbox, a) = synced_tracker();
-    let info = a.bead(["info"]).unwrap();
+    let info = a.info();
     let remote = info["remote"].as_str().unwrap().to_owned();
     let ref_name = info["ref"].as_str().unwrap().to_owned();
     a.bead(["create", "made offline", "--offline"]);
@@ -143,7 +142,7 @@ fn remote_expectation_refuses_lossy_question_mark_for_non_utf8_path() {
 #[test]
 fn removing_an_expected_remote_is_an_expectation_mismatch() {
     let (_sandbox, a) = crate::tracker("a");
-    let remote = a.bead(["snapshot"]).unwrap()["remote"]
+    let remote = a.expect_json(["snapshot"])["remote"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -201,7 +200,7 @@ fn guarded_sync_succeeds_through_non_utf8_remote_id() {
     let bare = sandbox.bare(OsStr::from_bytes(b"remote-\xff.git"));
     let snapshot = offline_snapshot(&a, bare);
     let remote_id = snapshot["remote_id"].as_str().unwrap();
-    let synced = a.bead(["sync", "--expect-remote", remote_id]).unwrap();
+    let synced = a.expect_json(["sync", "--expect-remote", remote_id]);
     assert_eq!(synced["pushed"].as_i64(), Some(1));
 }
 

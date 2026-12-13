@@ -53,7 +53,7 @@ fn finished_push_is_not_reported_unanswered_when_a_helper_keeps_stderr() {
     a.extra
         .extend(extra.into_iter().map(|(key, value)| (key.into(), value)));
     a.bead(["init", "--prefix", "ex"]);
-    let created = a.bead(["create", "one"]).expect("bead printed a result");
+    let created = a.expect_json(["create", "one"]);
     let key = created["id"].as_str().expect("an id");
     a.bead(["sync"]);
     a.bead(["comments", "add", key, "publish me", "--offline"]);

@@ -13,7 +13,7 @@ fn set_up_with(sandbox: &Sandbox, make: fn(&Sandbox, &str) -> Machine) -> (Machi
 
 fn settle(machines: &[&Machine], key: &str) -> Json {
     for machine in machines.iter().chain(machines) {
-        let report = machine.bead(["sync"]).expect("a sync report");
+        let report = machine.expect_json(["sync"]);
         assert_eq!(
             report["forked_journals"],
             Json::Array(Vec::new()),
@@ -79,7 +79,7 @@ fn synced_pair(sandbox: &Sandbox) -> (Machine, Machine, String) {
 fn claim_racing_release_matches_accepted_outcome() {
     let sandbox = crate::sandbox();
     let (a, b, key) = synced_pair(&sandbox);
-    let claimed = a.bead(["claim", &key]).expect("the claimed issue");
+    let claimed = a.expect_json(["claim", &key]);
     let first = json_member(&claimed[0], "claim");
     let generation = first["generation"].as_i64().expect("a generation");
     let raced = race(&[
@@ -155,7 +155,7 @@ fn forced_close_tombstone_and_reopen_generation() {
     let issue = a.show(&key);
     assert!(issue.get("claim").is_none(), "{issue:?}");
     a.bead(["reopen", &key]);
-    let claimed = a.bead(["claim", &key]).expect("the claimed issue");
+    let claimed = a.expect_json(["claim", &key]);
     assert_eq!(claimed[0]["claim"]["generation"].as_i64(), Some(2));
     a.bead(["release", &key]);
     a.bead(["delete", &key]);
@@ -173,7 +173,7 @@ fn provisional_release_and_same_thread_online_upgrade() {
     assert_eq!(issue["status"].as_str(), Some("open"));
     assert!(issue.get("provisional_claims").is_none(), "{issue:?}");
     a.bead(["claim", &key, "--offline"]);
-    let claimed = a.bead(["claim", &key]).expect("the claimed issue");
+    let claimed = a.expect_json(["claim", &key]);
     let issue = &claimed[0];
     assert_eq!(issue["claim"]["generation"].as_i64(), Some(1));
     assert!(issue.get("provisional_claims").is_none(), "{issue:?}");

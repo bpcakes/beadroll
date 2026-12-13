@@ -29,17 +29,14 @@ fn publish_offline_edit(
         unpublished_count(ws).expect("unpublished before sync"),
         Some(Int::from(1))
     );
-    assert_eq!(
-        a.bead(["info"]).expect("info")["unpublished"].as_i64(),
-        Some(1)
-    );
+    assert_eq!(a.info()["unpublished"].as_i64(), Some(1));
     let synced = sync_at(ws, sandbox.origin()).expect("sync publishes");
     assert_eq!(synced.pushed, 1);
     assert_eq!(
         unpublished_count(ws).expect("unpublished count after sync"),
         Some(Int::from(0))
     );
-    assert!(a.bead(["info"]).expect("info").get("unpublished").is_none());
+    assert!(a.info().get("unpublished").is_none());
     b.bead(["sync"]);
     assert_eq!(text(&b.show(key)["title"]), title);
 }
@@ -188,10 +185,7 @@ fn a_recognised_retry_saves_merged_counts_even_when_retiring_newer_receipts_fail
     for pending_json in pending_files(&failed).unwrap() {
         std::fs::remove_file(pending_json).unwrap();
     }
-    assert_eq!(
-        a.bead(["info"]).expect("info before retry")["unpublished"].as_i64(),
-        Some(1)
-    );
+    assert_eq!(a.info()["unpublished"].as_i64(), Some(1));
     let pending = failed.dir.join("pending");
     let accepted = glob_ending(&pending, ".command")[0].clone();
     let accepted_bytes = std::fs::read(&accepted).expect("accepted receipt bytes");
@@ -212,10 +206,7 @@ fn a_recognised_retry_saves_merged_counts_even_when_retiring_newer_receipts_fail
         "merged remote counts must be saved before receipt cleanup fails"
     );
     assert!(
-        a.bead(["info"])
-            .expect("info after retry")
-            .get("unpublished")
-            .is_none(),
+        a.info().get("unpublished").is_none(),
         "bead info must no longer report the already-published claim as unpublished"
     );
 }

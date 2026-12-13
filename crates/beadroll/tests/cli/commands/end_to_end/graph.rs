@@ -40,7 +40,7 @@ fn cycle_formed_by_a_merge_is_reported_and_never_ready() {
     b.bead(["dep", "add", &y, &x]);
     settle(&[&a, &b]);
     for machine in [&a, &b] {
-        let cycles = machine.bead(["dep", "cycles"]).unwrap();
+        let cycles = machine.expect_json(["dep", "cycles"]);
         assert_eq!(cycles["count"].as_i64(), Some(1));
         assert_eq!(machine.bead(["ready"]), Some(Json::Array(Vec::new())));
     }
@@ -54,7 +54,7 @@ fn a_parent_change_cannot_form_a_loop() {
     a.bead(["update", &y, "--parent", &x]);
     let around = a.run(["update", &x, "--parent", &y, "--json"]);
     around.assert_error_code("CYCLE");
-    let cycles = a.bead(["dep", "cycles"]).unwrap();
+    let cycles = a.expect_json(["dep", "cycles"]);
     assert_eq!(cycles["count"].as_i64(), Some(0));
 }
 
@@ -80,7 +80,7 @@ fn a_new_issue_cannot_close_a_loop_through_its_parent() {
     for args in ways {
         let looped = a.run(args);
         assert_eq!(code(&looped), "CYCLE", "{args:?}: {}", looped.stdout);
-        let cycles = a.bead(["dep", "cycles"]).expect("the cycles");
+        let cycles = a.expect_json(["dep", "cycles"]);
         assert_eq!(cycles["count"].as_i64(), Some(0), "{args:?}: {cycles:?}");
     }
 }
@@ -94,14 +94,14 @@ fn dep_answers_with_the_action_word_it_was_given() {
         ("add", false),
         ("rm", true),
     ] {
-        let answer = a.bead(["dep", word, &x, &y]).expect("an answer");
+        let answer = a.expect_json(["dep", word, &x, &y]);
         assert_eq!(answer["action"], Json::from(word), "{answer:?}");
         assert_eq!(
             answer["depends_on_id"],
             Json::from(y.as_str()),
             "{answer:?}"
         );
-        let listed = a.bead(["dep", "list", &x]).expect("a list");
+        let listed = a.expect_json(["dep", "list", &x]);
         let depends = listed["dependencies"]
             .as_array()
             .map_or(0, |rows| rows.len());
@@ -113,7 +113,7 @@ fn dep_answers_with_the_action_word_it_was_given() {
 fn an_empty_dependency_type_is_no_type_given() {
     let (_sandbox, a, x, y) = two_issues();
     let depends = |a: &Machine| -> Vec<String> {
-        let listed = a.bead(["dep", "list", &x]).expect("a list");
+        let listed = a.expect_json(["dep", "list", &x]);
         let rows = listed["dependencies"].as_array().unwrap_or_default();
         (rows.iter())
             .map(|row| {
@@ -148,7 +148,7 @@ fn removing_a_dependency_that_is_not_there_is_refused() {
     a.bead(["dep", "add", &x, &y]);
     let wrong = a.run(["dep", "remove", &x, &y, "--type", "related", "--json"]);
     wrong.assert_error_code("VALIDATION");
-    let listed = a.bead(["dep", "list", &x]).expect("a list");
+    let listed = a.expect_json(["dep", "list", &x]);
     assert_eq!(
         listed["dependencies"].as_array().map(<[_]>::len),
         Some(1),
@@ -179,9 +179,7 @@ fn blocked_lists_an_issue_whose_ending_is_disputed() {
         let status = shown["status"].as_str().unwrap_or_default();
         assert!(["closed", "tombstone"].contains(&status), "{shown:?}");
         assert_eq!(shown["blocked"], Json::Bool(true), "{shown:?}");
-        let blocked = machine
-            .bead(["blocked"])
-            .expect("bead blocked prints a list");
+        let blocked = machine.expect_json(["blocked"]);
         let listed: Vec<&str> = (blocked.as_array().expect("a list").iter())
             .filter_map(|row| row["id"].as_str())
             .collect();
@@ -210,7 +208,7 @@ fn a_loop_through_an_inherited_prerequisite_is_refused() {
     let other = a.create("other");
     let moved = a.run(["update", &other, "--parent", &parent, "--json"]);
     moved.assert_ok();
-    let blocked = a.bead(["blocked"]).unwrap();
+    let blocked = a.expect_json(["blocked"]);
     for row in blocked.as_array().unwrap() {
         let id = json_id(row);
         assert!(
@@ -240,7 +238,7 @@ fn dep_tree_json_gives_each_row_as_data() {
     ] {
         a.bead(["dep", "add", from, to]);
     }
-    let tree = a.bead(["dep", "tree", &top]).unwrap();
+    let tree = a.expect_json(["dep", "tree", &top]);
     let nodes = tree["nodes"].as_array().unwrap();
     assert_eq!(nodes.len(), tree["tree"].as_array().unwrap().len());
     let rows: Vec<(String, i64, bool)> = (nodes.iter())
@@ -277,7 +275,7 @@ fn a_loop_is_judged_on_the_graph_as_it_will_be() {
         if let Some(parent) = parent {
             args.extend(["--parent", parent]);
         }
-        json_id(&a.bead(args).unwrap())
+        json_id(&a.expect_json(args))
     };
     let c = made("c", None);
     let d = made("d", Some(&c));
@@ -312,7 +310,7 @@ fn a_loop_is_judged_on_the_graph_as_it_will_be() {
         "k leaves p1 for p2: {}",
         moved.stderr
     );
-    let blocked = a.bead(["blocked"]).unwrap();
+    let blocked = a.expect_json(["blocked"]);
     for row in blocked.as_array().unwrap() {
         let id = json_id(row);
         let held = row["blocked_by"].as_array().unwrap();
@@ -377,10 +375,8 @@ fn only_dep_cycles_takes_blocking_only() {
         );
     }
     assert_eq!(event_count(&a), before, "a refused form wrote");
-    let listed = a.bead(["dep", "list", &x]).expect("a list");
+    let listed = a.expect_json(["dep", "list", &x]);
     assert_eq!(listed["dependencies"].as_array().map(<[_]>::len), Some(1));
-    let cycles = a
-        .bead(["dep", "cycles", "--blocking-only"])
-        .expect("cycles");
+    let cycles = a.expect_json(["dep", "cycles", "--blocking-only"]);
     assert_eq!(cycles["count"], Json::from(0), "{cycles:?}");
 }

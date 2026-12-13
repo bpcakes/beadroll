@@ -72,7 +72,7 @@ fn show_update_claim_and_takeover_answer_with_each_issue_as_show_gives_it_alone(
     let keys = [
         "ex-zeta", "ex-alpha", "ex-zeta", "ex-src", "ex-done", "ex-wait",
     ];
-    let shown = a.bead(["show"].into_iter().chain(keys)).unwrap();
+    let shown = a.expect_json(["show"].into_iter().chain(keys));
     assert_eq!(compact_json(&shown), alone(&a, &keys));
     assert_eq!(
         dependents(&shown[0]),
@@ -90,22 +90,20 @@ fn show_update_claim_and_takeover_answer_with_each_issue_as_show_gives_it_alone(
     );
     assert!(dependents(&shown[3]).is_empty());
 
-    let updated = a
-        .bead([
-            "update",
-            "ex-alpha",
-            "ex-zeta",
-            "ex-alpha",
-            "--priority",
-            "1",
-        ])
-        .unwrap();
+    let updated = a.expect_json([
+        "update",
+        "ex-alpha",
+        "ex-zeta",
+        "ex-alpha",
+        "--priority",
+        "1",
+    ]);
     assert_eq!(
         compact_json(&updated),
         alone(&a, &["ex-alpha", "ex-zeta", "ex-alpha"])
     );
 
-    let claimed = a.bead(["claim", "ex-zeta", "ex-src", "ex-zeta"]).unwrap();
+    let claimed = a.expect_json(["claim", "ex-zeta", "ex-src", "ex-zeta"]);
     assert_eq!(
         compact_json(&claimed),
         alone(&a, &["ex-zeta", "ex-src", "ex-zeta"])
@@ -120,8 +118,7 @@ fn show_update_claim_and_takeover_answer_with_each_issue_as_show_gives_it_alone(
             "the work moved",
         ])
         .thread("successor")
-        .json()
-        .unwrap();
+        .expect_json();
     assert_eq!(compact_json(&taken), alone(&a, &["ex-src", "ex-zeta"]));
     for item in taken.as_array().unwrap() {
         let owner = item["claim"]["owner"].as_str().unwrap();

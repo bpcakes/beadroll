@@ -33,7 +33,7 @@ fn assert_recovered(machine: &Machine, title: &str) {
 fn torn_tail_reader_ignores_only_unterminated_fragment() {
     let sandbox = crate::sandbox();
     let a = torn_tail(&sandbox);
-    assert_eq!(a.bead(["info"]).unwrap()["events"].as_i64(), Some(2));
+    assert_eq!(a.info()["events"].as_i64(), Some(2));
 }
 
 #[test]
@@ -126,10 +126,7 @@ fn parallel_rotation_preserves_causal_predecessor_and_all_events() {
             "{previous:?} not in {deps:?}"
         );
     }
-    assert_eq!(
-        a.bead(["info"]).unwrap()["waiting_events"].as_i64(),
-        Some(0)
-    );
+    assert_eq!(a.info()["waiting_events"].as_i64(), Some(0));
     a.bead(["sync"]);
     sandbox.peer_with_same_export("b", &a);
 }
@@ -146,12 +143,9 @@ fn deleted_local_segment_is_restored_from_remote() {
     let expected = a.export();
     let paths = segments(&a.store());
     std::fs::remove_file(&paths[1]).unwrap();
-    let waiting = a.bead(["info"]).unwrap()["waiting_events"].as_i64();
+    let waiting = a.info()["waiting_events"].as_i64();
     assert!(waiting.is_some_and(|waiting| waiting > 0), "{waiting:?}");
     a.bead(["sync"]);
     assert_eq!(a.export(), expected);
-    assert_eq!(
-        a.bead(["info"]).unwrap()["waiting_events"].as_i64(),
-        Some(0)
-    );
+    assert_eq!(a.info()["waiting_events"].as_i64(), Some(0));
 }

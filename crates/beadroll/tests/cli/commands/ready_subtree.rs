@@ -89,17 +89,14 @@ fn set_up() -> (Sandbox, Machine) {
 }
 
 fn ids(machine: &Machine, args: &[&str]) -> Vec<String> {
-    json_ids(&machine.bead(["ready"].iter().chain(args)).unwrap())
+    json_ids(&machine.expect_json(["ready"].iter().chain(args)))
 }
 
 #[test]
 fn the_subtree_at_any_depth_judged_on_the_whole_tracker() {
     let (_sandbox, a) = set_up();
     let before = a.export();
-    let (everywhere, scoped) = (
-        a.bead(["ready"]).unwrap(),
-        a.bead(["ready", "ex-e"]).unwrap(),
-    );
+    let (everywhere, scoped) = (a.expect_json(["ready"]), a.expect_json(["ready", "ex-e"]));
     let everywhere_ids: BTreeSet<String> = json_ids(&everywhere).into_iter().collect();
     let mut wanted = set(&SUBTREE);
     wanted.extend(set(&["ex-x", "ex-g", "ex-e.99"]));
@@ -113,8 +110,8 @@ fn the_subtree_at_any_depth_judged_on_the_whole_tracker() {
         .cloned()
         .collect();
     assert_eq!(scoped, Json::Array(inside));
-    assert_eq!(a.bead(["ready", "--epic", "ex-e"]).unwrap(), scoped);
-    assert_eq!(a.bead(["ready", "e"]).unwrap(), scoped);
+    assert_eq!(a.expect_json(["ready", "--epic", "ex-e"]), scoped);
+    assert_eq!(a.expect_json(["ready", "e"]), scoped);
     let roots: [(&str, &[&str]); 6] = [
         ("ex-n", &["ex-t", "ex-s"]),
         ("ex-f", &["ex-s", "ex-f1"]),

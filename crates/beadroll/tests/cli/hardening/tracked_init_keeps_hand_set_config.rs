@@ -111,7 +111,7 @@ fn reinit_does_not_move_the_checkout_to_another_ref() {
         "both machines hold a confirmed claim on the same issue: {}",
         outcomes.join(" | ")
     );
-    let info = a.bead(["info"]).expect("info prints a record");
+    let info = a.info();
     assert_eq!(
         info.get("ref").expect("info reports the ref"),
         &json!("refs/beads/team")

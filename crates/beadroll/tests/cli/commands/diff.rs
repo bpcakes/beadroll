@@ -33,7 +33,7 @@ fn diff_sync_reads_adopted_workspace_after_remote_move() {
     let sandbox = crate::sandbox();
     let (b, item) = moved_reader(&sandbox, "moved-read.git", || Machine::new(&sandbox, "b"));
 
-    let diffed = b.bead(["diff", "--sync"]).unwrap();
+    let diffed = b.expect_json(["diff", "--sync"]);
     assert!(diffed["count"].as_i64().unwrap_or(0) >= 1, "{diffed:?}");
     assert_touched(&diffed, &item);
 }
@@ -83,12 +83,10 @@ fn branch_delta(machine: &Machine, change: impl FnOnce([&str; 4])) -> (Json, Str
 }
 
 fn epic_delta(machine: &Machine, epic: &str, change: impl FnOnce()) -> Json {
-    let baseline = machine.bead(["diff", "--epic", epic]).unwrap();
+    let baseline = machine.expect_json(["diff", "--epic", epic]);
     let cursor = baseline["cursor"].as_str().unwrap();
     change();
-    machine
-        .bead(["diff", "--epic", epic, "--since", cursor])
-        .unwrap()
+    machine.expect_json(["diff", "--epic", epic, "--since", cursor])
 }
 
 fn operations(delta: &Json) -> Vec<(&str, &str)> {
@@ -104,9 +102,8 @@ fn operations(delta: &Json) -> Vec<(&str, &str)> {
 fn diff_epic_includes_parent_removal_when_child_leaves_epic() {
     let (_sandbox, a) = crate::tracker("a");
     let (delta, child, grandchild) = branch_delta(&a, |[epic_b, child, sub, grandchild]| {
-        a.bead(["update", child, "--parent", epic_b]).unwrap();
-        a.bead(["dep", "remove", grandchild, sub, "--type", "parent-child"])
-            .unwrap();
+        a.expect_json(["update", child, "--parent", epic_b]);
+        a.expect_json(["dep", "remove", grandchild, sub, "--type", "parent-child"]);
     });
     let removed_issues = operations(&delta);
     assert!(
@@ -128,11 +125,11 @@ fn diff_epic_keeps_pre_move_activity_and_excludes_post_move_activity() {
     let (_sandbox, a) = crate::tracker("a");
     let (delta, ..) = branch_delta(&a, |[epic_b, child, sub, grandchild]| {
         a.bead(["comments", "add", child, "comment while under epic A"]);
-        a.bead(["update", child, "--parent", epic_b]).unwrap();
+        a.expect_json(["update", child, "--parent", epic_b]);
         a.bead(["comments", "add", child, "comment after moving to epic B"]);
 
         a.bead(["comments", "add", grandchild, "grandchild under epic A"]);
-        a.bead(["update", sub, "--parent", epic_b]).unwrap();
+        a.expect_json(["update", sub, "--parent", epic_b]);
         a.bead(["comments", "add", grandchild, "grandchild under epic B"]);
     });
     let includes = |text: &str| {
@@ -156,7 +153,7 @@ fn published_pair(sandbox: &Sandbox) -> (Machine, Machine, String) {
 }
 
 fn prime_cursor(machine: &Machine) -> String {
-    machine.bead(["prime"]).unwrap()["cursor"]
+    machine.expect_json(["prime"])["cursor"]
         .as_str()
         .unwrap()
         .to_owned()
@@ -184,7 +181,7 @@ fn diff_sync_reports_forked_foreign_journal_replacement_and_key_rename() {
 
     let replacement = forge_foreign_issue_key(&a, &b, &key);
     let cursor = prime_cursor(&b);
-    let diffed = b.bead(["diff", "--sync", "--since", &cursor]).unwrap();
+    let diffed = b.expect_json(["diff", "--sync", "--since", &cursor]);
     assert_eq!(diffed["count"].as_i64(), Some(0), "{diffed:?}");
     replacement_note(&diffed, &replacement);
 }
@@ -230,8 +227,8 @@ fn diff_epic_includes_incoming_dependency_changes_touching_subtree() {
     let outside = a.create("Outside");
 
     let delta = epic_delta(&a, &epic, || {
-        a.bead(["dep", "add", &outside, &child]).unwrap();
-        a.bead(["dep", "remove", &outside, &child]).unwrap();
+        a.expect_json(["dep", "add", &outside, &child]);
+        a.expect_json(["dep", "remove", &outside, &child]);
     });
     let ops = operations(&delta);
     assert_eq!(

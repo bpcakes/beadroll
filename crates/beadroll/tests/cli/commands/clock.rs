@@ -41,7 +41,7 @@ fn work_written_offline_months_ago_still_merges() {
         let made = shown["created_at"].as_str().expect("the issue's time");
         assert!(written < made, "{written} is not before {made}");
         assert_eq!(shown["title"].as_str(), Some("kept working"));
-        let info = machine.bead(["info"]).expect("bead info prints a record");
+        let info = machine.info();
         assert_eq!(
             info["integrity"],
             Json::Array(Vec::new()),

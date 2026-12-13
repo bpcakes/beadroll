@@ -10,7 +10,7 @@ use fixtures::{assert_code, bead_json, child_by_uid, uid_of};
 
 fn setup_collision(sandbox: &beadroll_test_support::Sandbox) -> (Machine, String, String, String) {
     let m = machine(sandbox, "collision");
-    let created = m.bead(["create", "Issue A"]).unwrap();
+    let created = m.expect_json(["create", "Issue A"]);
     let a_key = json_id(&created);
     let a_uid = uid_of(&created);
 
@@ -44,7 +44,7 @@ fn colliding_key_and_uid_stay_disjoint_for_comments_and_show() {
         human_add.stdout
     );
 
-    let a_comments = m.bead(["comments", "--by-uid", &a_uid]).unwrap();
+    let a_comments = m.expect_json(["comments", "--by-uid", &a_uid]);
     let a_comments = a_comments.as_array().unwrap();
     assert_eq!(a_comments.len(), 1, "{a_comments:?}");
     assert_eq!(a_comments[0]["text"].as_str(), Some("decision"));
@@ -80,7 +80,7 @@ fn colliding_key_and_uid_stay_disjoint_for_list_dep_and_close() {
     assert_eq!(key_items[0]["uid"].as_str(), Some(b_uid.as_str()));
 
     m.bead(["dep", "--by-uid", "add", &a_uid, &b_uid]);
-    let deps = m.bead(["dep", "--by-uid", "list", &a_uid]).unwrap();
+    let deps = m.expect_json(["dep", "--by-uid", "list", &a_uid]);
     assert_eq!(deps["dependencies"][0]["id"].as_str(), Some(a_uid.as_str()));
 
     m.bead(["close", "--by-uid", &a_uid, "-r", "done"]);
@@ -92,12 +92,12 @@ fn colliding_key_and_uid_stay_disjoint_for_list_dep_and_close() {
 fn query_issue_json_exposes_canonical_uid_while_other_contracts_stay_unchanged() {
     let (_sandbox, m) = crate::tracker("json-uid-read");
 
-    let parent = m.bead(["create", "Epic", "-t", "epic"]).unwrap();
+    let parent = m.expect_json(["create", "Epic", "-t", "epic"]);
     let parent_uid = uid_of(&parent);
     assert_eq!(parent_uid, parent_uid.to_ascii_lowercase());
     assert_eq!(parent_uid.len(), 36);
 
-    let silent = m.bead(["create", "Silent", "--silent"]).unwrap();
+    let silent = m.expect_json(["create", "Silent", "--silent"]);
     assert!(silent.get("id").is_some());
     assert!(silent.get("uid").is_none(), "{silent:?}");
 
@@ -111,7 +111,7 @@ fn query_issue_json_exposes_canonical_uid_while_other_contracts_stay_unchanged()
         assert_eq!(uid.len(), 36);
     }
 
-    let ready = m.bead(["ready"]).unwrap();
+    let ready = m.expect_json(["ready"]);
     assert!(
         ready
             .as_array()
@@ -120,20 +120,20 @@ fn query_issue_json_exposes_canonical_uid_while_other_contracts_stay_unchanged()
             .any(|item| item["uid"].as_str() == Some(child_uid.as_str()))
     );
 
-    let blocked = m.bead(["blocked"]).unwrap();
+    let blocked = m.expect_json(["blocked"]);
     assert_eq!(blocked[0]["uid"].as_str(), Some(parent_uid.as_str()));
 
-    let searched = m.bead(["search", "Child"]).unwrap();
+    let searched = m.expect_json(["search", "Child"]);
     assert_eq!(searched[0]["uid"].as_str(), Some(child_uid.as_str()));
 
-    let tree = m.bead(["dep", "--by-uid", "tree", &child_uid]).unwrap();
+    let tree = m.expect_json(["dep", "--by-uid", "tree", &child_uid]);
     assert_eq!(tree["nodes"][0]["uid"].as_str(), Some(child_uid.as_str()));
 
     m.bead(["comments", "--by-uid", "add", &parent_uid, "note"]);
-    let comments = m.bead(["comments", "--by-uid", &parent_uid]).unwrap();
+    let comments = m.expect_json(["comments", "--by-uid", &parent_uid]);
     assert!(comments[0].get("uid").is_none(), "{comments:?}");
 
-    let logged = m.bead(["log", "--by-uid", &parent_uid]).unwrap();
+    let logged = m.expect_json(["log", "--by-uid", &parent_uid]);
     assert!(logged[0].get("uid").is_none(), "{logged:?}");
 
     for line in m.export().lines() {
@@ -145,7 +145,7 @@ fn query_issue_json_exposes_canonical_uid_while_other_contracts_stay_unchanged()
 #[test]
 fn mutation_issue_json_exposes_canonical_uid() {
     let (_sandbox, m) = crate::tracker("json-uid-write");
-    let created = m.bead(["create", "Work"]).unwrap();
+    let created = m.expect_json(["create", "Work"]);
     let uid = uid_of(&created);
 
     for args in [
@@ -156,7 +156,7 @@ fn mutation_issue_json_exposes_canonical_uid() {
         &["reopen", "--by-uid", &uid],
         &["delete", "--by-uid", &uid, "-r", "drop"],
     ] {
-        let out = m.bead(args).unwrap();
+        let out = m.expect_json(args);
         assert_eq!(out[0]["uid"].as_str(), Some(uid.as_str()), "{args:?}");
     }
 }
@@ -165,10 +165,10 @@ fn mutation_issue_json_exposes_canonical_uid() {
 fn uppercase_and_mixed_case_uids_work_across_every_issue_slot() {
     let (_sandbox, m) = crate::tracker("casing");
 
-    let epic_a = m.bead(["create", "Epic A", "-t", "epic"]).unwrap();
-    let epic_b = m.bead(["create", "Epic B", "-t", "epic"]).unwrap();
-    let blocker = m.bead(["create", "Blocker"]).unwrap();
-    let note_issue = m.bead(["create", "Related"]).unwrap();
+    let epic_a = m.expect_json(["create", "Epic A", "-t", "epic"]);
+    let epic_b = m.expect_json(["create", "Epic B", "-t", "epic"]);
+    let blocker = m.expect_json(["create", "Blocker"]);
+    let note_issue = m.expect_json(["create", "Related"]);
 
     let epic_a_upper = uid_of(&epic_a).to_ascii_uppercase();
     let epic_b_upper = uid_of(&epic_b).to_ascii_uppercase();
@@ -198,7 +198,7 @@ fn uppercase_and_mixed_case_uids_work_across_every_issue_slot() {
     let listed_ids = m.list(&["--by-uid", "--id", &both]);
     assert_eq!(listed_ids["total"].as_i64(), Some(2));
 
-    let ready_blocked = m.bead(["ready", "--by-uid", &epic_a_upper]).unwrap();
+    let ready_blocked = m.expect_json(["ready", "--by-uid", &epic_a_upper]);
     assert!(ready_blocked.as_array().unwrap().is_empty());
 
     m.bead([
@@ -216,31 +216,27 @@ fn uppercase_and_mixed_case_uids_work_across_every_issue_slot() {
         &["ready", "--by-uid", "--epic", &epic_a_upper],
         &["ready", "--by-uid", "--parent", &epic_a_upper],
     ] {
-        let ready = m.bead(args).unwrap();
+        let ready = m.expect_json(args);
         let ready = ready.as_array().unwrap();
         assert_eq!(ready.len(), 1, "{args:?}: {ready:?}");
         assert_eq!(ready[0]["uid"].as_str(), Some(child_uid.as_str()));
     }
 
-    let claimed = m
-        .bead(["claim", "--next", "--by-uid", &epic_a_upper])
-        .unwrap();
+    let claimed = m.expect_json(["claim", "--next", "--by-uid", &epic_a_upper]);
     assert_eq!(claimed[0]["uid"].as_str(), Some(child_uid.as_str()));
 
-    let updated = m
-        .bead([
-            "update",
-            "--by-uid",
-            &child_upper,
-            "--parent",
-            &epic_b_upper,
-            "--title",
-            "Moved",
-        ])
-        .unwrap();
+    let updated = m.expect_json([
+        "update",
+        "--by-uid",
+        &child_upper,
+        "--parent",
+        &epic_b_upper,
+        "--title",
+        "Moved",
+    ]);
     assert_eq!(updated[0]["parent"].as_str(), epic_b["id"].as_str());
 
-    let log_rows = m.bead(["log", "--by-uid", &child_upper]).unwrap();
+    let log_rows = m.expect_json(["log", "--by-uid", &child_upper]);
     assert!(!log_rows.as_array().unwrap().is_empty());
 
     m.bead([
@@ -252,11 +248,11 @@ fn uppercase_and_mixed_case_uids_work_across_every_issue_slot() {
         "done",
     ]);
     assert_eq!(
-        m.bead(["show", "--by-uid", &child_upper]).unwrap()[0]["status"].as_str(),
+        m.expect_json(["show", "--by-uid", &child_upper])[0]["status"].as_str(),
         Some("closed")
     );
     assert_eq!(
-        m.bead(["show", "--by-uid", &epic_b_upper]).unwrap()[0]["status"].as_str(),
+        m.expect_json(["show", "--by-uid", &epic_b_upper])[0]["status"].as_str(),
         Some("closed")
     );
 }
@@ -264,7 +260,7 @@ fn uppercase_and_mixed_case_uids_work_across_every_issue_slot() {
 #[test]
 fn malformed_uids_fail_validation_before_first_write() {
     let (_sandbox, m) = crate::tracker("validation");
-    let created = m.bead(["create", "Target"]).unwrap();
+    let created = m.expect_json(["create", "Target"]);
     let key = json_id(&created);
     let uid = uid_of(&created);
 
@@ -321,11 +317,11 @@ fn malformed_uids_fail_validation_before_first_write() {
 #[test]
 fn unknown_uids_non_create_event_ids_and_dangling_keys_return_issue_not_found() {
     let (sandbox, m) = crate::tracker("not-found");
-    let created = m.bead(["create", "Target"]).unwrap();
+    let created = m.expect_json(["create", "Target"]);
     let key = json_id(&created);
     let uid = uid_of(&created);
 
-    let comment = m.bead(["comments", "add", &key, "a note"]).unwrap();
+    let comment = m.expect_json(["comments", "add", &key, "a note"]);
     let comment_event_id = comment["id"].as_str().expect("comment event id").to_owned();
     let missing_uid = "01900000-0000-7000-8000-000000000099";
 
@@ -384,12 +380,12 @@ fn unknown_uids_non_create_event_ids_and_dangling_keys_return_issue_not_found() 
 #[test]
 fn tombstoned_issues_keep_their_uid_and_follow_deletion_rules() {
     let (_sandbox, m) = crate::tracker("tombstone");
-    let created = m.bead(["create", "Going away"]).unwrap();
+    let created = m.expect_json(["create", "Going away"]);
     let uid = uid_of(&created);
 
     m.bead(["delete", "--by-uid", &uid, "-r", "obsolete"]);
 
-    let shown = m.bead(["show", "--by-uid", &uid]).unwrap();
+    let shown = m.expect_json(["show", "--by-uid", &uid]);
     assert_eq!(shown[0]["status"].as_str(), Some("tombstone"));
     assert_eq!(shown[0]["uid"].as_str(), Some(uid.as_str()));
 
@@ -402,22 +398,22 @@ fn tombstoned_issues_keep_their_uid_and_follow_deletion_rules() {
 
     assert_code(&m, &["claim", "--by-uid", &uid], "VALIDATION");
 
-    let again = m.bead(["delete", "--by-uid", &uid]).unwrap();
+    let again = m.expect_json(["delete", "--by-uid", &uid]);
     assert_eq!(again[0]["unchanged"].as_str(), Some("already deleted"));
 
-    let logged = m.bead(["log", "--by-uid", &uid]).unwrap();
+    let logged = m.expect_json(["log", "--by-uid", &uid]);
     assert!(logged.as_array().unwrap().len() >= 2);
 
-    let reopened = m.bead(["reopen", "--by-uid", &uid]).unwrap();
+    let reopened = m.expect_json(["reopen", "--by-uid", &uid]);
     assert_eq!(reopened[0]["status"].as_str(), Some("open"));
 }
 
 #[test]
 fn list_by_uid_id_filter_deduplicates_and_preserves_canonical_order() {
     let (_sandbox, m) = crate::tracker("list-uid-order");
-    let first = m.bead(["create", "First", "-p", "2"]).unwrap();
-    let second = m.bead(["create", "Second", "-p", "1"]).unwrap();
-    let third = m.bead(["create", "Third", "-p", "3"]).unwrap();
+    let first = m.expect_json(["create", "First", "-p", "2"]);
+    let second = m.expect_json(["create", "Second", "-p", "1"]);
+    let third = m.expect_json(["create", "Third", "-p", "3"]);
     let u1 = uid_of(&first);
     let u2 = uid_of(&second);
     let u3 = uid_of(&third);
@@ -431,16 +427,14 @@ fn list_by_uid_id_filter_deduplicates_and_preserves_canonical_order() {
         .collect();
     assert_eq!(ids, [u2.as_str(), u1.as_str(), u3.as_str()]);
 
-    let with_dups = m
-        .bead([
-            "list",
-            "--by-uid",
-            "--id",
-            &format!("{u3},{u1},{u3},{u2},{u1}"),
-        ])
-        .unwrap();
+    let with_dups = m.expect_json([
+        "list",
+        "--by-uid",
+        "--id",
+        &format!("{u3},{u1},{u3},{u2},{u1}"),
+    ]);
     assert_eq!(with_dups, ordered);
 
-    let cycles = m.bead(["dep", "cycles", "--b"]).unwrap();
+    let cycles = m.expect_json(["dep", "cycles", "--b"]);
     assert!(cycles["cycles"].as_array().unwrap().is_empty());
 }

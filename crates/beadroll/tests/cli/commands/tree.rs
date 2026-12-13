@@ -33,7 +33,7 @@ fn tree_with_cycles(machine: &Machine, replica: &str, edges: &[(&str, &str)]) ->
         previous = Some(id);
     }
     write_segment(&workspace_dir(machine), replica, &events);
-    machine.bead(["tree", "--all"]).unwrap()
+    machine.expect_json(["tree", "--all"])
 }
 
 fn assert_cycle_roots(tree: &Json, cycles: &[&[&str]]) {
@@ -72,17 +72,16 @@ fn tree_depth_zero_reuses_shared_sole_child_progress_across_roots() {
         prev = m.create_with(&format!("Chain {idx}"), &["--parent", &prev]);
         chain.push(prev.clone());
     }
-    m.bead(["close", &chain[0], "-r", "done"]).unwrap();
+    m.expect_json(["close", &chain[0], "-r", "done"]);
 
     let mut roots = Vec::new();
     for idx in 0..4 {
         let root = m.create(&format!("Root {idx}"));
-        m.bead(["dep", "add", &shared, &root, "--type", "parent-child"])
-            .unwrap();
+        m.expect_json(["dep", "add", &shared, &root, "--type", "parent-child"]);
         roots.push(root);
     }
 
-    let shallow = m.bead(["tree", "--all", "--depth", "0"]).unwrap();
+    let shallow = m.expect_json(["tree", "--all", "--depth", "0"]);
     for root in &roots {
         assert_primary_progress(&shallow, root, (1, 5));
     }
@@ -93,9 +92,9 @@ fn tree_depth_zero_scopes_blockers_to_rooted_node() {
     let (_sandbox, m) = crate::tracker("tree-root");
     let blocker = m.create("Direct blocker");
     let isolated = m.create("Isolated root");
-    m.bead(["dep", "add", &isolated, &blocker]).unwrap();
+    m.expect_json(["dep", "add", &isolated, &blocker]);
 
-    let rooted = m.bead(["tree", &isolated, "--depth", "0"]).unwrap();
+    let rooted = m.expect_json(["tree", &isolated, "--depth", "0"]);
     let rooted_nodes = rooted["nodes"].as_array().unwrap();
     assert_eq!(rooted_nodes.len(), 1, "{rooted:?}");
     assert_eq!(rooted_nodes[0]["id"].as_str(), Some(isolated.as_str()));
@@ -116,8 +115,8 @@ fn human_tree_shows_external_epic_blockers_and_omits_direct_children() {
     let done_child = m.create_with("Done epic child", &["--parent", &epic]);
     let open_child = m.create_with("Open epic child", &["--parent", &epic]);
     let ext_blocker = m.create("External prerequisite");
-    m.bead(["close", &done_child, "-r", "done"]).unwrap();
-    m.bead(["dep", "add", &epic, &ext_blocker]).unwrap();
+    m.expect_json(["close", &done_child, "-r", "done"]);
+    m.expect_json(["dep", "add", &epic, &ext_blocker]);
 
     for args in [
         &["tree", &epic, "--all"][..],
@@ -151,7 +150,7 @@ fn tree_reexpands_shared_node_when_later_reached_at_shallower_depth() {
     let deep = a.create_with("Deep Z", &["--parent", &mid, "-p", "2"]);
     a.bead(["dep", "add", &shared, &root, "--type", "parent-child"]);
 
-    let capped = a.bead(["tree", &root, "--depth", "3"]).unwrap();
+    let capped = a.expect_json(["tree", &root, "--depth", "3"]);
     let ids = json_ids(&capped["nodes"]);
     assert!(
         ids.contains(&deep),
@@ -167,17 +166,15 @@ fn tree_diamond_chain_reports_exact_primary_progress() {
         let left = m.create_with(&format!("Left {level}"), &["--parent", root]);
         let right = m.create_with(&format!("Right {level}"), &["--parent", root]);
         let leaf = m.create_with(&format!("Diamond {}", level + 1), &["--parent", &left]);
-        m.bead(["dep", "add", &leaf, &right, "--type", "parent-child"])
-            .unwrap();
+        m.expect_json(["dep", "add", &leaf, &right, "--type", "parent-child"]);
         (left, right, leaf)
     };
     let (l0, r0, d1) = diamond(&d0, 0);
-    m.bead(["dep", "add", &d1, &d0, "--type", "parent-child"])
-        .unwrap();
+    m.expect_json(["dep", "add", &d1, &d0, "--type", "parent-child"]);
     let (l1, r1, d2) = diamond(&d1, 1);
-    m.bead(["close", &r0, &d2, "-r", "done"]).unwrap();
+    m.expect_json(["close", &r0, &d2, "-r", "done"]);
 
-    let tree = m.bead(["tree", &d0, "--all"]).unwrap();
+    let tree = m.expect_json(["tree", &d0, "--all"]);
     for (key, expected) in [
         (&d0, (2, 6)),
         (&l0, (1, 4)),
@@ -221,8 +218,8 @@ fn tree_independent_parent_cycles_with_leaves_keep_both_roots_and_progress() {
     let b2 = m.create_with("Cycle 2 B", &["-p", "1"]);
     let b3 = m.create_with("Cycle 2 C", &["-p", "1"]);
     let leaf2 = m.create_with("Cycle 2 leaf", &["-p", "2"]);
-    m.bead(["close", &leaf1, "-r", "done"]).unwrap();
-    m.bead(["close", &b2, "-r", "done"]).unwrap();
+    m.expect_json(["close", &leaf1, "-r", "done"]);
+    m.expect_json(["close", &b2, "-r", "done"]);
 
     let tree = tree_with_cycles(
         &m,
@@ -257,10 +254,9 @@ fn rooted_and_unscoped_tree_keep_open_descendants_under_closed_parent() {
     let open_child = m.create_with("Open follow-up", &["--parent", &closed_parent]);
     let closed_done_parent = m.create_with("Finished phase", &["--parent", &epic]);
     let closed_leaf = m.create_with("Finished leaf", &["--parent", &closed_done_parent]);
-    m.bead(["close", &closed_parent, &closed_done_parent, &closed_leaf])
-        .unwrap();
+    m.expect_json(["close", &closed_parent, &closed_done_parent, &closed_leaf]);
 
-    for tree in [m.bead(["tree", &epic]).unwrap(), m.bead(["tree"]).unwrap()] {
+    for tree in [m.expect_json(["tree", &epic]), m.expect_json(["tree"])] {
         let ids = json_ids(&tree["nodes"]);
         assert_eq!(
             ids,
@@ -280,8 +276,7 @@ fn tree_marks_shared_leaves_and_depth_capped_nodes_shared() {
     let left = m.create_with("Left", &["--parent", &root, "-p", "1"]);
     let right = m.create_with("Right", &["--parent", &root, "-p", "2"]);
     let leaf = m.create_with("Shared leaf", &["--parent", &left]);
-    m.bead(["dep", "add", &leaf, &right, "--type", "parent-child"])
-        .unwrap();
+    m.expect_json(["dep", "add", &leaf, &right, "--type", "parent-child"]);
 
     let assert_shared = |tree: Json| {
         let nodes: Vec<&Json> = tree["nodes"]
@@ -294,10 +289,10 @@ fn tree_marks_shared_leaves_and_depth_capped_nodes_shared() {
         assert!(nodes[0].get("shared").is_none(), "{nodes:?}");
         assert_eq!(nodes[1]["shared"], Json::Bool(true), "{nodes:?}");
     };
-    assert_shared(m.bead(["tree", &root]).unwrap());
+    assert_shared(m.expect_json(["tree", &root]));
 
     m.create_with("Deep under shared", &["--parent", &leaf]);
-    assert_shared(m.bead(["tree", &root, "--depth", "2"]).unwrap());
+    assert_shared(m.expect_json(["tree", &root, "--depth", "2"]));
 }
 
 #[test]
@@ -306,7 +301,7 @@ fn tree_pairs_claim_owner_with_claim_branch_not_later_comment_branch() {
     let task = m.create("Branch attribution task");
     claim_then_comment_on_main(&m, &task, "feature-a");
 
-    let tree = m.bead(["tree"]).unwrap();
+    let tree = m.expect_json(["tree"]);
     let node = &tree["nodes"][0];
     assert_eq!(node["claim_owner"].as_str(), Some("alice"), "{tree:?}");
     assert_eq!(node["branch"].as_str(), Some("feature-a"), "{tree:?}");
@@ -317,19 +312,17 @@ fn tree_and_context_surface_competing_provisional_claims_separately() {
     let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let pred = a.create("Contested predecessor");
     let waiter = a.create("Waiting task");
-    a.bead(["dep", "add", &waiter, &pred]).unwrap();
-    a.bead(["sync"]).unwrap();
-    b.bead(["sync"]).unwrap();
+    a.expect_json(["dep", "add", &waiter, &pred]);
+    a.expect_json(["sync"]);
+    b.expect_json(["sync"]);
 
-    a.bead(["claim", &pred, "--offline", "--actor", "alice"])
-        .unwrap();
-    b.bead(["claim", &pred, "--offline", "--actor", "bob"])
-        .unwrap();
+    a.expect_json(["claim", &pred, "--offline", "--actor", "alice"]);
+    b.expect_json(["claim", &pred, "--offline", "--actor", "bob"]);
     crate::fixtures::exchange(&a, &b);
 
-    let tree = a.bead(["tree"]).unwrap();
+    let tree = a.expect_json(["tree"]);
     let pred_node = json_find(&tree["nodes"], "id", &pred);
-    let context = a.bead(["context", &waiter]).unwrap();
+    let context = a.expect_json(["context", &waiter]);
     for row in [pred_node, &context["predecessors"][0]] {
         assert_eq!(row["id"].as_str(), Some(pred.as_str()), "{row:?}");
         assert!(row.get("claim_owner").is_none(), "{row:?}");

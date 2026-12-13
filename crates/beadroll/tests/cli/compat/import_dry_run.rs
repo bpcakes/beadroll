@@ -82,7 +82,7 @@ fn init_says_what_it_would_import_and_writes_nothing() {
         "{}",
         human.stdout
     );
-    let done = a.bead(["init", "--import", &file]).unwrap();
+    let done = a.expect_json(["init", "--import", &file]);
     assert_eq!(done["imported"].as_i64(), Some(3));
     assert!(published(sandbox.origin()));
 }
@@ -281,7 +281,7 @@ fn import_plans_against_the_tracker_here() {
     let (_sandbox, a) = crate::fresh_machine("a");
     let file = beads_file(&a, EXPORT);
     a.bead(["init", "--import", &file]);
-    let events = a.bead(["log"]).unwrap().as_array().unwrap().len();
+    let events = a.expect_json(["log"]).as_array().unwrap().len();
     let file = beads_file(&a, &extended_export());
     let said = answer(&a, &["import", &file, "--dry-run"]);
     assert_eq!(said["importable"], Json::Bool(true));
@@ -289,7 +289,7 @@ fn import_plans_against_the_tracker_here() {
         (said["new"].as_i64(), said["known"].as_i64()),
         (Some(1), Some(3))
     );
-    assert_eq!(a.bead(["log"]).unwrap().as_array().unwrap().len(), events);
+    assert_eq!(a.expect_json(["log"]).as_array().unwrap().len(), events);
 }
 
 #[test]

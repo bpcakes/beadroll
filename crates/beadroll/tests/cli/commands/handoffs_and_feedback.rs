@@ -21,12 +21,10 @@ fn show_surfaces_claim_history_and_reopen_reason_and_filters_comments() {
     a.bead(["claim", &key]);
     a.cmd(["takeover", &key, "-r", "continuing after crash"])
         .thread("next")
-        .json()
-        .expect("takeover");
+        .expect_json();
     a.cmd(["close", &key, "-r", "initial fix"])
         .thread("next")
-        .json()
-        .expect("close");
+        .expect_json();
     a.bead(["reopen", &key, "-r", "regression on empty input"]);
     a.bead(["comments", "add", &key, "first note"]);
     a.bead(["comments", "add", &key, "second note"]);
@@ -61,23 +59,21 @@ fn show_surfaces_claim_history_and_reopen_reason_and_filters_comments() {
         Some("regression on empty input")
     );
 
-    let last = a.bead(["show", &key, "--last-comments", "1"]).unwrap();
+    let last = a.expect_json(["show", &key, "--last-comments", "1"]);
     let comments = last[0]["comments"].as_array().unwrap();
     assert_eq!(comments.len(), 1);
     assert_eq!(comments[0]["text"].as_str(), Some("third note"));
 
-    let zero_comments = a.bead(["show", &key, "--last-comments", "0"]).unwrap();
+    let zero_comments = a.expect_json(["show", &key, "--last-comments", "0"]);
     assert!(zero_comments[0]["comments"].as_array().unwrap().is_empty());
 
     let neg_comments = a.run(["show", &key, "--last-comments", "-1", "--json"]);
     neg_comments.assert_error_code("VALIDATION");
 
-    let no_comments = a.bead(["show", &key, "--no-comments"]).unwrap();
+    let no_comments = a.expect_json(["show", &key, "--no-comments"]);
     assert!(no_comments[0]["comments"].as_array().unwrap().is_empty());
 
-    let projected = a
-        .bead(["show", &key, "--fields", "id,status,reopen_reason"])
-        .unwrap();
+    let projected = a.expect_json(["show", &key, "--fields", "id,status,reopen_reason"]);
     let keys: Vec<&str> = projected[0]
         .as_object()
         .unwrap()
@@ -124,7 +120,7 @@ fn close_reports_newly_unblocked_issues_and_completed_ancestor_epics() {
         closed_first.stdout
     );
 
-    let closed_second = a.bead(["close", &second, "-r", "wired"]).unwrap();
+    let closed_second = a.expect_json(["close", &second, "-r", "wired"]);
     let item = &closed_second[0];
     let epics = item["epic_progress"].as_array().expect("epic_progress");
     assert_eq!(epics.len(), 1);
@@ -186,7 +182,7 @@ fn errors_include_structured_details_retryable_and_hint() {
     let b = Machine::new(&sandbox, "b").synced();
 
     let held = a.create("Held task");
-    a.cmd(["claim", &held]).thread("first").json().unwrap();
+    a.cmd(["claim", &held]).thread("first").expect_json();
 
     let same_agent = a.cmd(["claim", &held, "--json"]).thread("second").run();
     let err = already_claimed(&same_agent, "bead takeover");
@@ -297,15 +293,14 @@ fn parent_child_cycle_error_reports_full_planned_witness() {
 fn snapshot_includes_claim_history_and_reopen_reason_like_show() {
     let (_sandbox, a) = crate::tracker("a");
     let key = a.create("Snapshot handoff parity");
-    a.bead(["claim", &key]).unwrap();
-    a.bead(["release", &key, "-r", "paused for spec"]).unwrap();
-    a.bead(["claim", &key]).unwrap();
-    a.bead(["close", &key, "-r", "first pass"]).unwrap();
-    a.bead(["reopen", &key, "-r", "failed verification"])
-        .unwrap();
+    a.expect_json(["claim", &key]);
+    a.expect_json(["release", &key, "-r", "paused for spec"]);
+    a.expect_json(["claim", &key]);
+    a.expect_json(["close", &key, "-r", "first pass"]);
+    a.expect_json(["reopen", &key, "-r", "failed verification"]);
 
     let shown = a.show(&key);
-    let snap = a.bead(["snapshot"]).unwrap();
+    let snap = a.expect_json(["snapshot"]);
     let snap_issue = json_find(&snap["issues"], "id", &key);
     assert_eq!(snap_issue["claim_history"], shown["claim_history"]);
     assert_eq!(snap_issue["reopen_reason"], shown["reopen_reason"]);
@@ -315,10 +310,9 @@ fn snapshot_includes_claim_history_and_reopen_reason_like_show() {
 fn offline_release_surfaces_handoff_reason_in_show_and_context() {
     let (_sandbox, a) = crate::tracker("a");
     let key = a.create("Offline handoff");
-    a.bead(["claim", &key, "--offline"]).unwrap();
-    a.bead(["release", &key, "--offline", "-r", "waiting for review"])
-        .unwrap();
-    a.bead(["sync"]).unwrap();
+    a.expect_json(["claim", &key, "--offline"]);
+    a.expect_json(["release", &key, "--offline", "-r", "waiting for review"]);
+    a.expect_json(["sync"]);
 
     let shown = a.show(&key);
     let expected = [("release", "waiting for review")];
@@ -333,7 +327,7 @@ fn offline_release_surfaces_handoff_reason_in_show_and_context() {
         human_show.stdout
     );
 
-    let ctx_json = a.bead(["context", &key]).unwrap();
+    let ctx_json = a.expect_json(["context", &key]);
     assert_claim_history(&ctx_json["issue"], &expected);
     let human_ctx = a.run(["context", &key]);
     human_ctx.assert_ok();
@@ -349,9 +343,8 @@ fn truncated_claim_history_hint_names_runnable_show_command() {
     let (_sandbox, a) = crate::tracker("a");
     let key = a.create("Many claims");
     for step in 1..=6 {
-        a.bead(["claim", &key]).unwrap();
-        a.bead(["release", &key, "-r", &format!("handoff {step}")])
-            .unwrap();
+        a.expect_json(["claim", &key]);
+        a.expect_json(["release", &key, "-r", &format!("handoff {step}")]);
     }
 
     let human = a.run(["show", &key]);

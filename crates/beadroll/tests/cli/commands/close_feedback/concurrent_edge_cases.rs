@@ -6,9 +6,9 @@ fn batch_close_reports_peer_reopened_issue_as_skipped_not_already_closed() {
     let reopened_pair = || {
         let x = a.create("Reopened by peer");
         let y = a.create("Open sibling");
-        a.bead(["close", &x, "-r", "done"]).unwrap();
-        b.bead(["sync"]).unwrap();
-        b.bead(["reopen", &x, "-r", "needs rework"]).unwrap();
+        a.expect_json(["close", &x, "-r", "done"]);
+        b.expect_json(["sync"]);
+        b.expect_json(["reopen", &x, "-r", "needs rework"]);
         (x, y)
     };
 
@@ -56,12 +56,11 @@ fn closing_tombstone_does_not_claim_peer_unblocked_dependent() {
         let peer_blocker = a.create("Peer blocker");
         let waiter = a.create("Waiting task");
         for blocker in [&deleted, &peer_blocker] {
-            a.bead(["dep", "add", &waiter, blocker]).unwrap();
+            a.expect_json(["dep", "add", &waiter, blocker]);
         }
-        a.bead(["delete", &deleted, "-r", "obsolete"]).unwrap();
-        b.bead(["sync"]).unwrap();
-        b.bead(["close", &peer_blocker, "-r", "peer fixed it"])
-            .unwrap();
+        a.expect_json(["delete", &deleted, "-r", "obsolete"]);
+        b.expect_json(["sync"]);
+        b.expect_json(["close", &peer_blocker, "-r", "peer fixed it"]);
         deleted
     };
 
@@ -75,9 +74,7 @@ fn closing_tombstone_does_not_claim_peer_unblocked_dependent() {
     );
 
     let deleted2 = peer_unblocked();
-    let closed_json = a
-        .bead(["close", &deleted2, "-r", "close tombstone"])
-        .unwrap();
+    let closed_json = a.expect_json(["close", &deleted2, "-r", "close tombstone"]);
     assert!(
         closed_json[0]
             .get("unblocked")
@@ -93,8 +90,8 @@ fn closing_standalone_issue_reports_peer_added_parent_epic() {
     let linked_by_peer = || {
         let epic = a.create_with("Peer-linked epic", &["-t", "epic"]);
         let solo = a.create("Standalone child");
-        b.bead(["sync"]).unwrap();
-        b.bead(["update", &solo, "--parent", &epic]).unwrap();
+        b.expect_json(["sync"]);
+        b.expect_json(["update", &solo, "--parent", &epic]);
         (epic, solo)
     };
 
@@ -110,7 +107,7 @@ fn closing_standalone_issue_reports_peer_added_parent_epic() {
     );
 
     let (epic2, solo2) = linked_by_peer();
-    let closed_json = a.bead(["close", &solo2, "-r", "finished"]).unwrap();
+    let closed_json = a.expect_json(["close", &solo2, "-r", "finished"]);
     assert!(
         json_ids(&closed_json[0]["epic_progress"]).contains(&epic2),
         "JSON close feedback must include peer-added parent epic: {closed_json:?}"
@@ -121,18 +118,17 @@ fn closing_standalone_issue_reports_peer_added_parent_epic() {
 fn stale_concurrent_close_by_same_actor_does_not_blame_takeover() {
     let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let key = a.create("Shared-actor claimed issue");
-    a.bead(["claim", &key, "--actor", "shared-owner"]).unwrap();
-    b.bead(["sync"]).unwrap();
+    a.expect_json(["claim", &key, "--actor", "shared-owner"]);
+    b.expect_json(["sync"]);
 
-    b.bead([
+    b.expect_json([
         "close",
         &key,
         "-r",
         "first close",
         "--actor",
         "shared-owner",
-    ])
-    .unwrap();
+    ]);
 
     let stale_close = a.run([
         "close",
@@ -164,15 +160,15 @@ fn batch_close_of_children_under_closed_epics_omits_closed_epic_feedback() {
     for idx in 0..4 {
         let epic = a.create_with(&format!("Closed epic {idx}"), &["-t", "epic"]);
         let child = a.create_with(&format!("Open child {idx}"), &["--parent", &epic]);
-        a.bead(["close", &epic, "-r", "closed early"]).unwrap();
+        a.expect_json(["close", &epic, "-r", "closed early"]);
         children.push(child);
     }
-    b.bead(["sync"]).unwrap();
+    b.expect_json(["sync"]);
     let _peer_note = b.create("Remote peer change");
 
     let mut args = vec!["close"];
     args.extend(children.iter().map(String::as_str));
-    let closed = a.bead(args).unwrap();
+    let closed = a.expect_json(args);
     let rows = closed.as_array().unwrap();
     assert_eq!(rows.len(), children.len(), "{rows:?}");
     assert!(

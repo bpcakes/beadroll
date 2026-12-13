@@ -55,7 +55,7 @@ fn concatenated_export_does_not_double_issues_or_unblock_them() {
     assert_eq!(code(&proc), "VALIDATION", "{}", proc.stdout.trim());
     assert_eq!(sorted_ids(&m), Vec::<String>::new());
     let path = sandbox.records("once.jsonl", &one);
-    let imported = m.bead(["import", path.to_str().unwrap()]).unwrap();
+    let imported = m.expect_json(["import", path.to_str().unwrap()]);
     assert_eq!(imported["imported"].as_i64(), Some(2), "{imported:?}");
     assert!(!m.ready().contains("ex-y"));
     assert_eq!(sorted_ids(&m), ["ex-x", "ex-y"]);

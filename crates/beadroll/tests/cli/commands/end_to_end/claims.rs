@@ -11,7 +11,7 @@ struct ClaimRow {
 }
 
 fn claim_rows(machine: &Machine) -> Vec<ClaimRow> {
-    let listed = machine.bead(["claims"]).unwrap();
+    let listed = machine.expect_json(["claims"]);
     let claims = listed["claims"].as_array().unwrap();
     let row = |c: &Json| ClaimRow {
         id: c["id"].clone(),
@@ -24,7 +24,7 @@ fn claim_rows(machine: &Machine) -> Vec<ClaimRow> {
 #[test]
 fn online_claim_is_exclusive_across_machines() {
     let (_sandbox, TwoMachines { a, b, x, y }) = two_machines();
-    let first = a.bead(["claim", &x]).unwrap()[0]["claim"].clone();
+    let first = a.expect_json(["claim", &x])[0]["claim"].clone();
     assert_eq!(first["generation"].as_i64(), Some(1));
     let refused = b.run(["claim", &x, "--json"]);
     refused.assert_error_code("ALREADY_CLAIMED");
@@ -60,13 +60,13 @@ fn claim_lasts_until_its_owner_releases_or_closes_it() {
         .assert_error_code("NOT_OWNER");
     a.bead(["release", &x, "--reason", "parking it"]);
     assert_eq!(a.show(&x)["status"].as_str(), Some("open"));
-    let claimed = b.bead(["claim", &x]).unwrap();
+    let claimed = b.expect_json(["claim", &x]);
     assert_eq!(claimed[0]["claim"]["generation"].as_i64(), Some(2));
     b.bead(["close", &x, "--reason", "done"]);
     settle(&[&a, &b]);
     for machine in [&a, &b] {
         assert_eq!(machine.show(&x)["status"].as_str(), Some("closed"));
-        let claims = machine.bead(["claims"]).unwrap();
+        let claims = machine.expect_json(["claims"]);
         assert_eq!(claims["claims"], Json::Array(Vec::new()));
     }
 }
@@ -85,7 +85,7 @@ fn update_to_open_ends_your_claim_as_reopen_does() {
     updated.assert_ok();
     a.bead(["reopen", &y]);
     assert!(
-        a.bead(["info"]).unwrap().get("unpublished").is_none(),
+        a.info().get("unpublished").is_none(),
         "not published at once"
     );
     b.bead(["sync"]);
@@ -111,7 +111,7 @@ fn releasing_a_provisional_claim_keeps_its_reason() {
         "--json",
     ]);
     released.assert_ok();
-    let recap = a.bead(["recap"]).expect("a recap");
+    let recap = a.expect_json(["recap"]);
     let events = recap["workspaces"][0]["events"]
         .as_array()
         .expect("its events");
@@ -126,12 +126,12 @@ fn releasing_a_provisional_claim_keeps_its_reason() {
 fn an_issue_named_twice_is_claimed_and_released_once() {
     let (_sandbox, TwoMachines { a, x, y, .. }) = two_machines();
     let order = [x.as_str(), y.as_str(), x.as_str()];
-    let claimed = a.bead(["claim", &x, &y, &x]).expect("the claims");
+    let claimed = a.expect_json(["claim", &x, &y, &x]);
     assert_eq!(json_ids(&claimed), order);
     for row in claimed.as_array().unwrap() {
         assert_eq!(row["claim"]["generation"].as_i64(), Some(1), "{row:?}");
     }
-    let released = a.bead(["release", &x, &y, &x]).expect("the releases");
+    let released = a.expect_json(["release", &x, &y, &x]);
     assert_eq!(json_ids(&released), order);
     for key in [&x, &y] {
         let events = ops(&a, key);
@@ -142,7 +142,7 @@ fn an_issue_named_twice_is_claimed_and_released_once() {
 }
 
 fn unpublished(machine: &Machine) -> i64 {
-    let info = machine.bead(["info"]).expect("bead info prints a record");
+    let info = machine.info();
     info.get("unpublished")
         .map_or(0, |count| count.as_i64().expect("an unpublished count"))
 }
@@ -276,7 +276,7 @@ fn a_takeover_is_refused_offline() {
     let (_sandbox, TwoMachines { a, b, x, .. }) = two_machines();
     a.bead(["claim", &x]);
     settle(&[&a, &b]);
-    let events = |machine: &Machine| machine.bead(["log", &x, "--limit", "0"]).unwrap();
+    let events = |machine: &Machine| machine.expect_json(["log", &x, "--limit", "0"]);
     let before = events(&b);
     let offline = [
         "takeover",
@@ -305,7 +305,7 @@ fn takeover_fences_the_previous_owner() {
     a.bead(["close", &y, "--reason", "finished", "--offline"]);
     for key in [&x, &y] {
         let takeover = ["takeover", key, "--reason", "owner crashed; continuing"];
-        let taken = b.cmd(takeover).thread("b-developer").json().unwrap();
+        let taken = b.cmd(takeover).thread("b-developer").expect_json();
         assert_eq!(taken[0]["claim"]["generation"].as_i64(), Some(2));
     }
     let closed = a.run(["close", &x, "--reason", "finished", "--json"]);
@@ -369,7 +369,7 @@ fn a_refused_claim_leaves_no_trace_anywhere() {
     };
     settle(&[&a, &b]);
     for machine in [&a, &b] {
-        let log = machine.bead(["log", &x]).unwrap();
+        let log = machine.expect_json(["log", &x]);
         let claims: Vec<&Json> = log
             .as_array()
             .unwrap()
@@ -382,7 +382,7 @@ fn a_refused_claim_leaves_no_trace_anywhere() {
         assert!(thread.contains(&wanted), "{thread}");
         assert_eq!(machine.show(&x)["claim"], winner.show(&x)["claim"]);
         assert!(machine.show(&x).get("lost_claims").is_none());
-        let info = machine.bead(["info"]).unwrap();
+        let info = machine.info();
         assert_eq!(info["integrity"], Json::Array(Vec::new()));
     }
 }
@@ -412,6 +412,6 @@ fn claim_needs_the_remote_unless_offline_is_asked_for() {
     let refused = a.run(["claim", &x, "--remote", gone, "--json"]);
     refused.assert_error_code("REMOTE_UNREACHABLE");
     assert!(a.show(&x).get("claim").is_none());
-    let claimed = a.bead(["claim", &x, "--offline"]).unwrap();
+    let claimed = a.expect_json(["claim", &x, "--offline"]);
     assert_eq!(length(&claimed[0]["provisional_claims"]), 1);
 }

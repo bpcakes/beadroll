@@ -37,9 +37,9 @@ fn writes_reach_the_other_machine_without_the_writer_syncing() {
         .map(|c| c["text"].as_str().unwrap())
         .collect();
     assert_eq!(comments, ["note"]);
-    let blocked = b.bead(["blocked"]).unwrap();
+    let blocked = b.expect_json(["blocked"]);
     assert_eq!(blocked[0]["id"].as_str(), Some(y.as_str()));
-    assert!(a.bead(["info"]).unwrap().get("unpublished").is_none());
+    assert!(a.info().get("unpublished").is_none());
 }
 
 #[test]
@@ -54,16 +54,16 @@ fn offline_keeps_it_local_and_says_so_until_the_next_publish() {
         human.stdout.trim().lines().last(),
         Some("2 events not yet published: bead sync")
     );
-    assert_eq!(a.bead(["info"]).unwrap()["unpublished"].as_i64(), Some(2));
+    assert_eq!(a.info()["unpublished"].as_i64(), Some(2));
     assert_eq!(a.list(&[])["unpublished"].as_i64(), Some(2));
-    let ready = a.bead(["ready"]).unwrap();
+    let ready = a.expect_json(["ready"]);
     let ready = ready.as_array().expect("ready prints a list");
     assert_eq!(ready.len(), 2);
     assert!(ready.iter().all(|issue| issue.get("unpublished").is_none()));
     b.bead(["sync"]);
     assert_eq!(b.list(&[])["issues"], Json::Array(Vec::new()));
     a.bead(["create", "published, and the two before it with it"]);
-    assert!(a.bead(["info"]).unwrap().get("unpublished").is_none());
+    assert!(a.info().get("unpublished").is_none());
     b.bead(["sync"]);
     let list = b.list(&[]);
     assert_eq!(list["issues"].as_array().unwrap().len(), 3);
@@ -80,7 +80,7 @@ fn an_unreachable_remote_never_fails_a_write() {
     let text = a.run(["create", "still away"]).stdout;
     assert!(text.contains("not yet published"), "{text}");
     std::fs::rename(&aside, sandbox.origin()).unwrap();
-    let synced = a.bead(["sync"]).unwrap();
+    let synced = a.expect_json(["sync"]);
     assert_eq!(synced["pushed"].as_i64(), Some(2));
     b.bead(["sync"]);
     let mut titles = listed(&b, "title");
@@ -187,17 +187,15 @@ fn init_with_an_import_publishes_the_tracker_at_once() {
                         "updated_at": "2026-01-01T00:00:00Z"});
     std::fs::write(&source, json_record(&record)).unwrap();
     let one = Machine::new(&fresh, "one");
-    let made = one
-        .bead([
-            "init",
-            "--prefix",
-            "im",
-            "--import",
-            source.to_str().unwrap(),
-        ])
-        .unwrap();
+    let made = one.expect_json([
+        "init",
+        "--prefix",
+        "im",
+        "--import",
+        source.to_str().unwrap(),
+    ]);
     assert_eq!(made["imported"].as_i64(), Some(1));
-    assert!(one.bead(["info"]).unwrap().get("unpublished").is_none());
+    assert!(one.info().get("unpublished").is_none());
     let two = Machine::new(&fresh, "two").synced();
     assert_eq!(listed(&two, "id"), ["im-1"]);
     let offline = Machine::new(&fresh, "three");
@@ -296,7 +294,7 @@ fn sync_after_remote_move_adopts_workspace_and_finalizes_against_it() {
         "sync must finalize unpublished count on adopted workspace: {synced:?}"
     );
     assert!(
-        b.bead(["info"]).unwrap().get("unpublished").is_none(),
+        b.info().get("unpublished").is_none(),
         "adopted workspace must have zero unpublished events"
     );
     a.set_origin(&moved);

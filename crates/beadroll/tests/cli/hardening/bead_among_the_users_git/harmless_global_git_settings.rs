@@ -54,7 +54,7 @@ fn round(settings: Settings) {
         b.bead(["show", &issue]),
         "{settings:?}"
     );
-    let shown = a.bead(["show", &issue]).expect("show prints a list");
+    let shown = a.expect_json(["show", &issue]);
     assert_eq!(shown[0]["status"].as_str(), Some("closed"), "{settings:?}");
 }
 

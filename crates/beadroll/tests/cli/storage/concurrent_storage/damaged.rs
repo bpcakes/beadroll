@@ -29,7 +29,7 @@ impl ForeignFile {
 
     #[track_caller]
     fn assert_fork_repaired(&self, machine: &Machine, damaged: &[u8]) {
-        let result = machine.bead(["sync"]).expect("bead sync prints a record");
+        let result = machine.expect_json(["sync"]);
         let relative = self
             .path
             .strip_prefix(machine.store())
@@ -65,7 +65,7 @@ fn invalid_own_remote_record_must_not_disable_sync() {
     let (a, key) = set_up(&sandbox, Machine::new);
     a.bead(["sync"]);
     crate::fixtures::append_bytes(&last_own_segment(&a), b"null\n");
-    let info = a.bead(["info"]).expect("bead info prints a record");
+    let info = a.info();
     let integrity = json_member(&info, "integrity");
     let rows = integrity.as_array().map(<[Json]>::len);
     assert_eq!(rows, Some(1), "{}", json_line(integrity));
@@ -73,7 +73,7 @@ fn invalid_own_remote_record_must_not_disable_sync() {
         json_member(&a.show(&key), "title"),
         &json!("storage survivor")
     );
-    let synced = a.bead(["sync"]).expect("bead sync prints a record");
+    let synced = a.expect_json(["sync"]);
     assert_eq!(json_member(&synced, "integrity"), &json!(1));
     let again = a.run(["sync", "--json"]);
     assert_eq!(
@@ -102,7 +102,7 @@ fn repair_preserves_a_complete_record_that_only_lacks_newline() {
     assert_eq!(json_member(&listed, "total"), &json!(2));
     let torn = side_files(&segment, ".torn-");
     assert!(torn.is_empty(), "{torn:?}");
-    let info = a.bead(["info"]).expect("bead info prints a record");
+    let info = a.info();
     assert_eq!(json_member(&info, "integrity"), &json!([]));
 }
 
@@ -112,14 +112,14 @@ fn repair_foreign_fragment_before_publish_retains_authoritative_events() {
     let file = ForeignFile::segment(&s);
     crate::fixtures::append_bytes(&file.path, br#"{"v":1,"id":"unfinished"#);
     let before = s.a.export();
-    let result = s.b.bead(["sync"]).expect("bead sync prints a record");
+    let result = s.b.expect_json(["sync"]);
     assert_eq!(json_member(&result, "integrity"), &json!(0));
     assert_eq!(s.a.export(), before);
     assert_eq!(s.b.export(), before);
     assert_eq!(bytes(&file.path), file.original);
     let torn = side_files(&file.path, ".torn-");
     assert_eq!(torn.len(), 1, "{torn:?}");
-    let synced = s.a.bead(["sync"]).expect("bead sync prints a record");
+    let synced = s.a.expect_json(["sync"]);
     assert_eq!(json_member(&synced, "integrity"), &json!(0));
 }
 
@@ -136,7 +136,7 @@ fn rewritten_foreign_file_preserves_local_backup_and_published_bytes() {
         file.original,
         "sync replaced the good remote copy"
     );
-    let synced = s.a.bead(["sync"]).expect("bead sync prints a record");
+    let synced = s.a.expect_json(["sync"]);
     assert_eq!(json_member(&synced, "integrity"), &json!(0));
     assert_eq!(s.a.export(), s.b.export());
 }

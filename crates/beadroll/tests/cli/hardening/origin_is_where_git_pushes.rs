@@ -86,7 +86,7 @@ fn second_url_does_not_move_the_tracker() {
     );
     let fetches_from = git(["remote", "get-url", "origin"], Some(c.checkout()));
     assert_eq!(fetches_from.trim(), origin);
-    let info = c.bead(["info"]).expect("bead info prints a record");
+    let info = c.info();
     assert_eq!(info["remote"].as_str(), Some(origin));
     let sync = c.run(["sync", "--json"]);
     sync.assert_ok();

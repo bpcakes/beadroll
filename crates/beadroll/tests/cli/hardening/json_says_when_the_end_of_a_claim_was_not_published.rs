@@ -5,7 +5,7 @@ fn setup(sandbox: &Sandbox) -> (Machine, Vec<String>) {
     let keys: Vec<String> = ["closed", "deleted", "updated", "control", "text"]
         .into_iter()
         .map(|name| {
-            let created = a.bead(["create", name]).expect("the new issue");
+            let created = a.expect_json(["create", name]);
             created["id"].as_str().expect("an id").to_owned()
         })
         .collect();

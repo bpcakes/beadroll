@@ -103,7 +103,7 @@ fn publishing_edit_and_claim_refuse_to_drop_required_legacy_segment() {
     let required = required_segment(&sandbox, &a);
 
     let b = Machine::new(&sandbox, "upgraded-b");
-    let synced = b.bead(["sync"]).unwrap();
+    let synced = b.expect_json(["sync"]);
     assert_eq!(synced["waiting_events"].as_i64(), Some(1), "{synced:?}");
     assert!(!b.store().join("events").join("legacy-box").exists());
     assert_eq!(sandbox.journal_tip(), required.tip);
@@ -211,7 +211,7 @@ fn publishing_refuses_to_drop_legacy_attempt_required_by_canonical_deps() {
     );
 
     let b = Machine::new(&sandbox, "attempt-dep-b");
-    let synced = b.bead(["sync"]).unwrap();
+    let synced = b.expect_json(["sync"]);
     assert_eq!(synced["waiting_events"].as_i64(), Some(1), "{synced:?}");
     assert_eq!(sandbox.journal_tip(), planted_tip);
 
@@ -356,5 +356,5 @@ fn exceeding_the_legacy_scan_limit_leaves_no_pending_claim_or_receipt() {
     );
 
     publish_events_tree_on(&sandbox, "refs/beads/journal", &tip, &original_events);
-    a.bead(["claim", &key]).unwrap();
+    a.expect_json(["claim", &key]);
 }

@@ -53,7 +53,7 @@ fn refused_void_publish_must_not_activate_unaccepted_claim() {
         || sync_at(&ws, s.sandbox.origin()),
         |done| {
             gate.meet(done, || {
-                s.b.bead(["claim", &s.key]).unwrap()[0]["claim"].clone()
+                s.b.expect_json(["claim", &s.key])[0]["claim"].clone()
             })
         },
     );
@@ -71,7 +71,7 @@ fn refused_void_publish_must_not_activate_unaccepted_claim() {
 fn failed_void_publish_retry_must_not_activate_unaccepted_claim() {
     let s = work_after_interrupted_claim();
     failed_sync(&s);
-    let accepted = s.b.bead(["claim", &s.key]).unwrap()[0]["claim"].clone();
+    let accepted = s.b.expect_json(["claim", &s.key])[0]["claim"].clone();
     let last = s.settle();
     assert_eq!(
         last["claim"], accepted,
@@ -115,10 +115,7 @@ fn quiet_reconcile_of_unaccepted_claim_preserves_independent_work() {
     let last = s.settle();
     assert!(last.get("claim").is_none());
     assert_eq!(comments(&last), ["independent work"]);
-    assert_eq!(
-        s.a.bead(["info"]).unwrap()["integrity"],
-        Json::Array(Vec::new())
-    );
+    assert_eq!(s.a.info()["integrity"], Json::Array(Vec::new()));
 }
 
 #[test]
@@ -143,7 +140,7 @@ fn nonzero_applied_push_with_interleaved_writer_must_not_fork() {
         "the two machines' trackers differ"
     );
     for machine in [&s.a, &s.b] {
-        let info = machine.bead(["info"]).expect("info");
+        let info = machine.info();
         assert_eq!(
             info["integrity"].as_array().map(|rows| rows.len()),
             Some(0),

@@ -121,7 +121,7 @@ fn prime_does_not_name_what_another_agent_or_another_machine_holds() {
     );
     let document = new_session(&a);
     assert_eq!(ids(&document, "held_by_other_threads"), [mine.as_str()]);
-    let claims = a.bead(["claims"]).unwrap();
+    let claims = a.expect_json(["claims"]);
     let held = json_find(&claims["claims"], "id", &mine);
     assert_eq!(held["last_activity"], held["since"], "{held:?}");
     let row = &document["held_by_other_threads"][0];
@@ -342,7 +342,7 @@ fn prime_shows_branch_matches_on_main_when_origin_head_is_another_branch() {
     let key = a.create("Claimed on non-default main");
     a.bead(["claim", &key]);
 
-    let on_main = a.bead(["prime"]).unwrap();
+    let on_main = a.expect_json(["prime"]);
     assert_eq!(on_main["current_branch"].as_str(), Some("main"));
     let matched: Vec<&str> = on_main["branch_matches"]
         .as_array()
@@ -357,7 +357,7 @@ fn prime_shows_branch_matches_on_main_when_origin_head_is_another_branch() {
     );
 
     git(["checkout", "-q", "develop"], Some(a.checkout()));
-    let on_develop = a.bead(["prime"]).unwrap();
+    let on_develop = a.expect_json(["prime"]);
     assert_eq!(on_develop["current_branch"].as_str(), Some("develop"));
     assert!(
         on_develop["branch_matches"].as_array().unwrap().is_empty(),
@@ -372,7 +372,7 @@ fn prime_warm_cache_emits_cursor_without_reading_projection_index() {
     for n in 0..5 {
         a.bead(["comments", "add", &key, &format!("note {n}")]);
     }
-    let first = a.bead(["prime"]).unwrap();
+    let first = a.expect_json(["prime"]);
     let expected_cursor = first["cursor"].as_str().unwrap().to_owned();
 
     let warm = a
@@ -404,7 +404,7 @@ fn prime_branch_overflow_hint_names_runnable_command() {
 #[test]
 fn prime_counts_active_epic_child_dependency_cycles() {
     let (_sandbox, a, b) = crate::tracker_with_new_peer();
-    let epic = a.bead(["create", "Cycle epic", "-t", "epic"]).unwrap()["id"]
+    let epic = a.expect_json(["create", "Cycle epic", "-t", "epic"])["id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -416,9 +416,9 @@ fn prime_counts_active_epic_child_dependency_cycles() {
     b.bead(["dep", "add", &child, &epic, "--offline"]);
     crate::fixtures::exchange(&a, &b);
 
-    let stats = a.bead(["stats"]).unwrap();
+    let stats = a.expect_json(["stats"]);
     assert_eq!(stats["cycles"].as_i64(), Some(1), "{stats:?}");
-    let primed = a.bead(["prime"]).unwrap();
+    let primed = a.expect_json(["prime"]);
     assert_eq!(
         primed["anomalies"]["cycles"].as_i64(),
         Some(1),
@@ -433,7 +433,7 @@ fn prime_reports_unpublished_error_and_unknown_last_sync_on_corrupt_meta() {
     a.bead(["sync"]);
     std::fs::write(a.store().join("meta.json"), "{not valid json").unwrap();
 
-    let primed = a.bead(["prime"]).unwrap();
+    let primed = a.expect_json(["prime"]);
     unpublished_error(&primed);
     assert_eq!(primed["last_sync"], Json::Null, "{primed:?}");
     let human = a.run(["prime", "--compact"]);

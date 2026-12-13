@@ -117,8 +117,7 @@ fn overlapping_key_release_after_renumbering_answers_from_accepted_attempt() {
     setup.assert_recovered(&released, &setup.child_a_uid, &setup.first, "From A");
     let still_claimed = setup
         .b
-        .bead(["show", "--by-uid", &setup.child_b_uid])
-        .unwrap();
+        .expect_json(["show", "--by-uid", &setup.child_b_uid]);
     assert_eq!(still_claimed[0]["id"].as_str(), Some(setup.second.as_str()));
     assert!(
         still_claimed[0].get("claim").is_some(),
@@ -144,7 +143,7 @@ fn interrupted_partial_multi_target_takeover_without_renumbering_recovers() {
     let sandbox = crate::sandbox();
     let setup = CollidingChildren::new(&sandbox, &[]);
 
-    let keep = setup.b.bead(["create", "Already held"]).unwrap();
+    let keep = setup.b.expect_json(["create", "Already held"]);
     let keep_key = json_id(&keep);
     let keep_uid = uid_of(&keep);
     setup.b.bead(["claim", &keep_key]);

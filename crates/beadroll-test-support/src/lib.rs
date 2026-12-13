@@ -15,6 +15,7 @@ mod machine;
 mod output;
 mod pool;
 pub mod readiness;
+mod run;
 mod sandbox;
 mod shell;
 mod spawned;
@@ -32,9 +33,10 @@ pub use files::{
 pub use gate::{Gate, Open, alongside, beside};
 pub use invocation::{Invocation, SandboxInvocation};
 pub use isolation::assert_git_isolation;
-pub use machine::{Machine, Run, UNPROFILED, code, converge, failure_code, reported_code};
+pub use machine::{Machine, UNPROFILED, converge};
 pub use output::{head, tail, uncoloured};
 pub use pool::pool_map;
+pub use run::{Run, code, failure_code, reported_code};
 pub use sandbox::{
     GIT_IDENTITY, Sandbox, UNDER_TEST, built_bead, git, git_command, loose_object, plumbing_in,
     raw_tree_entry_literal, replace_loose_object, unpack_objects,

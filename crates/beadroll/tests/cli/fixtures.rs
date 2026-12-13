@@ -249,7 +249,7 @@ pub(crate) fn replace_foreign_key(
 
 pub(crate) fn exchange(a: &Machine, b: &Machine) {
     for machine in [a, b, a] {
-        machine.bead(["sync"]).unwrap();
+        machine.expect_json(["sync"]);
     }
 }
 
@@ -383,7 +383,7 @@ pub(crate) fn reject_claim(
     winner: &Machine,
     key: &str,
 ) -> Json {
-    let claimed = winner.bead(["claim", key]).expect("the claimed issue");
+    let claimed = winner.expect_json(["claim", key]);
     publish.open();
     let rejected = claimer.communicate(Duration::from_secs(15));
     rejected.assert_exit(1).assert_error_code("ALREADY_CLAIMED");

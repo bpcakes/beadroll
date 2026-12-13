@@ -28,9 +28,9 @@ fn worktrees_and_clones_share_one_tracker_and_checkouts_stay_clean() {
         let title = format!("from checkout {index}");
         a.cmd(["create", &title]).cwd(cwd).json();
     }
-    let listed = a.cmd(["list"]).cwd(&wt2).json().unwrap();
+    let listed = a.cmd(["list"]).cwd(&wt2).expect_json();
     assert_eq!(listed["total"].as_i64(), Some(4));
-    let listed = a.cmd(["list"]).cwd(&clone2).json().unwrap();
+    let listed = a.cmd(["list"]).cwd(&clone2).expect_json();
     assert_eq!(listed["total"].as_i64(), Some(4));
     for cwd in checkouts {
         assert_eq!(git(["status", "--porcelain"], Some(cwd)), "");
@@ -80,7 +80,7 @@ fn reads_work_when_the_store_is_read_only() {
     assert!(status.success(), "chmod -R a-w {}", a.home().display());
     assert_eq!(a.show(&key)["title"].as_str(), Some("readable"));
     assert_eq!(a.list(&[])["total"].as_i64(), Some(1));
-    assert_eq!(length(&a.bead(["ready"]).unwrap()), 1);
+    assert_eq!(length(&a.expect_json(["ready"])), 1);
     assert_ne!(a.run(["create", "nope"]).returncode(), 0);
 }
 
@@ -105,15 +105,12 @@ fn events_record_the_branch_and_a_close_knows_whether_it_is_merged() {
     );
     assert_eq!(shown["comments"][0]["branch"].as_str(), Some("feature/x"));
     assert_eq!(shown["merged"], Json::Bool(false));
-    let branches = column(&a.bead(["log", &x]).unwrap(), "branch");
+    let branches = column(&a.expect_json(["log", &x]), "branch");
     assert_eq!(branches.last(), Some(&Json::from("feature/x")));
     let merge = ["merge", "-q", "feature/x"];
     git(GIT_IDENTITY.into_iter().chain(merge), Some(a.checkout()));
     assert_eq!(a.show(&x)["merged"], Json::Bool(true));
-    assert_eq!(
-        a.bead(["claims"]).unwrap()["claims"],
-        Json::Array(Vec::new())
-    );
+    assert_eq!(a.expect_json(["claims"])["claims"], Json::Array(Vec::new()));
 }
 
 fn closed_in(machine: &Machine, cwd: &Path, title: &str) -> String {
@@ -143,9 +140,7 @@ fn show_of_several_closed_issues_says_of_each_whether_it_is_merged() {
     let u = closed_in(&a, &elsewhere, "u");
     let open = a.create("open");
     let keys = [&m1, &f1, &u, &m2, &open, &f2, &m3, &f1];
-    let shown = a
-        .bead(["show"].into_iter().chain(keys.map(String::as_str)))
-        .unwrap();
+    let shown = a.expect_json(["show"].into_iter().chain(keys.map(String::as_str)));
     let merged: Vec<Option<Json>> = (0..keys.len())
         .map(|at| shown[at].get("merged").cloned())
         .collect();
@@ -215,7 +210,7 @@ fn merged_with_the_clock_ahead(main_commits: usize) -> Vec<Json> {
     assert!(import.wait().unwrap().success(), "git fast-import");
     let merge = ["merge", "-q", "--no-ff", "-m", "merge", "ahead"];
     git(GIT_IDENTITY.into_iter().chain(merge), Some(&main));
-    let shown = a.bead(["show", &x, &y]).unwrap();
+    let shown = a.expect_json(["show", &x, &y]);
     assert_eq!(shown, Json::Array(vec![a.show(&x), a.show(&y)]));
     (0..2).map(|at| shown[at]["merged"].clone()).collect()
 }

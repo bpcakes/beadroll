@@ -35,7 +35,7 @@ fn log_names_a_named_actor_and_the_fields_a_set_changed() {
     assert_eq!(rows[1][2..5], ["alice", "set", "title"]);
     assert_eq!(rows[2][2..5], ["bob", "set", "notes,priority"]);
 
-    let log = a.bead(["log", &key]).unwrap();
+    let log = a.expect_json(["log", &key]);
     let column = |name: &str| -> Vec<Json> {
         log.as_array()
             .unwrap()
@@ -174,7 +174,7 @@ fn info_machines_and_log_count_what_the_journals_files_hold() {
     let a = troubled(&sandbox);
     let store = a.store();
     let held = files(&store);
-    let info = a.bead(["info"]).unwrap();
+    let info = a.info();
     assert_eq!(info["events"].as_i64(), Some(held.causes.len() as i64));
     let by_machine: Object = (held.journals.iter())
         .map(|(machine, ids)| (machine.clone(), Json::from(ids.len() as i64)))
@@ -199,11 +199,11 @@ fn info_machines_and_log_count_what_the_journals_files_hold() {
     assert_eq!(info["renamed_keys"].as_array().map(<[Json]>::len), Some(1));
     let waiting = info["waiting_events"].as_i64().unwrap();
     assert!(waiting > 0, "{info:?}");
-    let log = a.bead(["log", "--limit", "0"]).unwrap();
+    let log = a.expect_json(["log", "--limit", "0"]);
     let rows = log.as_array().unwrap().len() as i64;
     assert_eq!(rows + 1 + waiting, info["events"].as_i64().unwrap());
 
-    let machines = a.bead(["machines"]).unwrap();
+    let machines = a.expect_json(["machines"]);
     let listed: Vec<(String, i64, String)> = (machines.as_array().unwrap().iter())
         .map(|row| {
             let text = |key: &str| row[key].as_str().unwrap().to_owned();
@@ -303,7 +303,7 @@ fn a_machine_name_with_an_empty_id_is_refused() {
         );
         assert_eq!(std::fs::read_to_string(&aliases).unwrap(), older, "{given}");
     }
-    let listed = machine.bead(["machines"]).unwrap();
+    let listed = machine.expect_json(["machines"]);
     assert_eq!(listed[0]["machine"], json!(machine.id()), "{listed:?}");
 }
 
@@ -344,7 +344,7 @@ fn log_says_a_claim_was_a_takeover() {
         .collect();
     assert!(ops.contains(&"takeover".to_owned()), "{ops:?}");
     assert_eq!(ops.iter().filter(|op| *op == "claim").count(), 1, "{ops:?}");
-    let logged = b.bead(["log", key.as_str()]).unwrap();
+    let logged = b.expect_json(["log", key.as_str()]);
     let claims: Vec<&Json> = (logged.as_array().unwrap().iter())
         .filter(|row| row["op"] == json!("claim"))
         .collect();
@@ -366,7 +366,7 @@ fn machines_lists_and_names_only_machines_the_journal_has_seen() {
     b.bead(["claim", key.as_str()]);
     a.bead(["sync"]);
     let b_id = b.id();
-    let listed = a.bead(["machines"]).unwrap();
+    let listed = a.expect_json(["machines"]);
     let ids: Vec<&str> = (listed.as_array().unwrap().iter())
         .map(|row| row["machine"].as_str().unwrap())
         .collect();
@@ -374,7 +374,7 @@ fn machines_lists_and_names_only_machines_the_journal_has_seen() {
         ids.contains(&b_id.as_str()),
         "the claiming machine is missing: {listed:?}"
     );
-    let info = a.bead(["info"]).unwrap();
+    let info = a.info();
     let counted: i64 = (info["events_by_machine"].as_object().unwrap().values())
         .map(|n| n.as_i64().unwrap())
         .sum();
@@ -388,9 +388,7 @@ fn machines_lists_and_names_only_machines_the_journal_has_seen() {
             refused.stderr
         );
     }
-    let named = a
-        .bead(["machines", "--name", &format!("{}=bee", &b_id[..4])])
-        .unwrap();
+    let named = a.expect_json(["machines", "--name", &format!("{}=bee", &b_id[..4])]);
     let machine = json_find(&named, "machine", &b_id);
     assert_eq!(machine["alias"], json!("bee"), "{named:?}");
     let taken = a.run(["machines", "--name", &format!("{b_id}="), "--json"]);

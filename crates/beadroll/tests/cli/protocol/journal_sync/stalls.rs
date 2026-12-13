@@ -32,10 +32,7 @@ fn slow_push_holds_lock_then_local_writer_completes_without_loss() {
     written.assert_ok();
     a.bead(["sync"]);
     assert_eq!(a.list(&[])["total"].as_i64(), Some(3));
-    assert_eq!(
-        a.bead(["info"]).unwrap()["waiting_events"].as_i64(),
-        Some(0)
-    );
+    assert_eq!(a.info()["waiting_events"].as_i64(), Some(0));
 }
 
 #[test]

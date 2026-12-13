@@ -22,7 +22,7 @@ fn ready(machine: &Machine, args: &[&str]) -> String {
 }
 
 fn rows(machine: &Machine, command: &str, member: Option<&str>) -> usize {
-    let listed = machine.bead([command]).expect("a list");
+    let listed = machine.expect_json([command]);
     let listed = member.map_or(&listed, |member| &listed[member]);
     listed.as_array().expect("a list").len()
 }
@@ -245,7 +245,7 @@ fn uncontested_explains_contested_epic_exclusion_for_ready_and_claim_next() {
     b.bead(["claim", &peer_task]);
 
     let c = Machine::new(&sandbox, "c").synced();
-    let uncontested_json = c.bead(["ready", &epic, "--uncontested"]).unwrap();
+    let uncontested_json = c.expect_json(["ready", &epic, "--uncontested"]);
     assert!(
         uncontested_json.as_array().unwrap().is_empty(),
         "epic, sibling, and grandchild must all be excluded under --uncontested: {uncontested_json:?}"

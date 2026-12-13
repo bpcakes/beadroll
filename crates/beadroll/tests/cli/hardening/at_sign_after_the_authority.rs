@@ -78,7 +78,7 @@ fn origin_with_at_sign_in_its_path_syncs() {
     git(["ls-remote", "origin"], Some(machine.checkout()));
     machine.run(["init", "--prefix", "ex"]).assert_ok();
     machine.bead(["create", "through a path with an at sign"]);
-    let info = machine.bead(["info"]).expect("info prints a record");
+    let info = machine.info();
     assert_eq!(info.get("remote"), Some(&Json::from(url.as_str())));
     let synced = machine.run(["sync", "--json"]);
     synced.assert_ok();

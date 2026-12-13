@@ -105,10 +105,7 @@ fn an_ownership_fence_saves_published_counts_when_the_following_build_is_a_noop(
         unpublished_count(&ws).expect("unpublished before fence"),
         Some(Int::from(1))
     );
-    assert_eq!(
-        a.bead(["info"]).expect("info")["unpublished"].as_i64(),
-        Some(1)
-    );
+    assert_eq!(a.info()["unpublished"].as_i64(), Some(1));
 
     leave_pending_claim(&sandbox, &a, &actor, &other);
 
@@ -140,7 +137,7 @@ fn an_ownership_fence_saves_published_counts_when_the_following_build_is_a_noop(
         Some(Int::from(0))
     );
     assert!(
-        a.bead(["info"]).expect("info").get("unpublished").is_none(),
+        a.info().get("unpublished").is_none(),
         "bead info must omit `unpublished` once the fence saved published counts"
     );
     b.bead(["sync"]);
@@ -158,10 +155,7 @@ fn an_ownership_fence_saves_published_counts_even_when_pending_cleanup_fails() {
     let actor = actor(&a);
     let offline_key = a.create_with("offline edit", &["--offline"]);
     leave_pending_claim(&sandbox, &a, &actor, &other);
-    assert_eq!(
-        a.bead(["info"]).expect("info")["unpublished"].as_i64(),
-        Some(1)
-    );
+    assert_eq!(a.info()["unpublished"].as_i64(), Some(1));
 
     let before_tip = sandbox.journal_tip();
     let ws = workspace(&a, sandbox.origin(), &[]);
@@ -185,7 +179,7 @@ fn an_ownership_fence_saves_published_counts_even_when_pending_cleanup_fails() {
         "accepted fence counts must be saved even when pending cleanup fails"
     );
     assert!(
-        a.bead(["info"]).expect("info").get("unpublished").is_none(),
+        a.info().get("unpublished").is_none(),
         "fresh bead info must see zero unpublished events after accepted fence"
     );
     b.bead(["sync"]);

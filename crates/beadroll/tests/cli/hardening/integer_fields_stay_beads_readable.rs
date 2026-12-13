@@ -20,7 +20,7 @@ fn writes_refuse_booleans_and_estimates_beads_cannot_read() {
             &format!("create {estimate}"),
         );
     }
-    let created = m.bead(["create", "ok", "--estimate=0"]).unwrap();
+    let created = m.expect_json(["create", "ok", "--estimate=0"]);
     let key = created["id"].as_str().unwrap().to_owned();
     m.bead(["sync"]);
     for args in [

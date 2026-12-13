@@ -52,7 +52,7 @@ fn line_too_deep_for_json_is_one_integrity_problem() {
         let what = format!("bead {command} with a deep segment line");
         assert_works(&m.run([command, "--json"]), &what);
     }
-    let info = m.bead(["info"]).expect("bead info prints a record");
+    let info = m.info();
     let integrity = info.get("integrity").and_then(Json::as_array);
     let integrity = integrity.expect("info's integrity rows");
     let at_the_line = |row: &Json| {

@@ -23,30 +23,26 @@ fn coordinated_claim_and_update_by_uid_survive_remote_key_renumbering() {
     // B has not synced yet, so child_b still has key `<parent>.1` locally.
     // Claiming by UID fetches A's `<parent>.1`, renumbers child_b to `<parent>.2`,
     // and still claims child_b rather than A's issue.
-    let claimed = b
-        .bead(["claim", "--by-uid", &child_b_uid.to_ascii_uppercase()])
-        .unwrap();
+    let claimed = b.expect_json(["claim", "--by-uid", &child_b_uid.to_ascii_uppercase()]);
     assert_eq!(claimed[0]["uid"].as_str(), Some(child_b_uid.as_str()));
     assert_eq!(claimed[0]["id"].as_str(), Some(second.as_str()));
     assert_eq!(claimed[0]["title"].as_str(), Some("From B"));
 
-    let shown_a = b.bead(["show", "--by-uid", &child_a_uid]).unwrap();
+    let shown_a = b.expect_json(["show", "--by-uid", &child_a_uid]);
     assert_eq!(shown_a[0]["id"].as_str(), Some(first.as_str()));
     assert!(shown_a[0].get("claim").is_none(), "{shown_a:?}");
 
-    let updated = b
-        .bead([
-            "update",
-            "--by-uid",
-            &child_b_uid,
-            "--notes",
-            "still mine after rename",
-        ])
-        .unwrap();
+    let updated = b.expect_json([
+        "update",
+        "--by-uid",
+        &child_b_uid,
+        "--notes",
+        "still mine after rename",
+    ]);
     assert_eq!(updated[0]["uid"].as_str(), Some(child_b_uid.as_str()));
     assert_eq!(updated[0]["id"].as_str(), Some(second.as_str()));
 
-    let released = b.bead(["release", "--by-uid", &child_b_uid]).unwrap();
+    let released = b.expect_json(["release", "--by-uid", &child_b_uid]);
     assert_eq!(released[0]["uid"].as_str(), Some(child_b_uid.as_str()));
     assert_eq!(released[0]["id"].as_str(), Some(second.as_str()));
 }
@@ -73,14 +69,12 @@ fn claim_next_by_uid_stays_scoped_to_renamed_parent_subtree() {
 
     a.bead(["sync"]);
 
-    let claimed = b
-        .bead([
-            "claim",
-            "--next",
-            "--by-uid",
-            &sub_b_uid.to_ascii_uppercase(),
-        ])
-        .unwrap();
+    let claimed = b.expect_json([
+        "claim",
+        "--next",
+        "--by-uid",
+        &sub_b_uid.to_ascii_uppercase(),
+    ]);
     assert_eq!(claimed[0]["uid"].as_str(), Some(task_b_uid.as_str()));
     assert_eq!(claimed[0]["title"].as_str(), Some("Task under B"));
     assert_ne!(claimed[0]["uid"].as_str(), Some(task_a_uid.as_str()));
@@ -88,7 +82,7 @@ fn claim_next_by_uid_stays_scoped_to_renamed_parent_subtree() {
 
 fn key_matching_another_uid(sandbox: &Sandbox) -> (Machine, String) {
     let a = crate::rust_only(sandbox, "a").initialized("ex");
-    let created = a.bead(["create", "Issue A"]).unwrap();
+    let created = a.expect_json(["create", "Issue A"]);
     let uid = uid_of(&created);
     let export = sandbox.records("b.jsonl", &[record(&uid, "Issue B", json!({}))]);
     a.bead(["import", export.to_str().expect("UTF-8 path")]);
@@ -148,15 +142,15 @@ fn crashed_by_uid_claim_receipt_does_not_match_key_claim_of_same_string() {
     assert!(claimed_b[0].get("claim").is_some());
 
     // And A is still claimed from the accepted first attempt.
-    let shown_a = a.bead(["show", "--by-uid", &a_uid]).unwrap();
+    let shown_a = a.expect_json(["show", "--by-uid", &a_uid]);
     assert!(shown_a[0].get("claim").is_some(), "{shown_a:?}");
 }
 
 #[test]
 fn crashed_unscoped_claim_next_recognizes_retry_regardless_of_by_uid() {
     let (_sandbox, a) = crate::rust_only_tracker("a");
-    let first = a.bead(["create", "First ready", "-p", "1"]).unwrap();
-    let second = a.bead(["create", "Second ready", "-p", "2"]).unwrap();
+    let first = a.expect_json(["create", "First ready", "-p", "1"]);
+    let second = a.expect_json(["create", "Second ready", "-p", "2"]);
     let first_uid = uid_of(&first);
     let second_uid = uid_of(&second);
 
@@ -168,7 +162,7 @@ fn crashed_unscoped_claim_next_recognizes_retry_regardless_of_by_uid() {
     assert_eq!(retried[0]["uid"].as_str(), Some(first_uid.as_str()));
     assert!(pending_receipts(&a).is_empty());
 
-    let second_after = a.bead(["show", "--by-uid", &second_uid]).unwrap();
+    let second_after = a.expect_json(["show", "--by-uid", &second_uid]);
     assert!(
         second_after[0].get("claim").is_none(),
         "second ready issue must remain unclaimed: {second_after:?}"

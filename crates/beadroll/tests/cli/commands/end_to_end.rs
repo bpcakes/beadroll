@@ -53,7 +53,7 @@ fn first_child(machine: &Machine, title: &str, parent: &str) -> String {
 }
 
 fn sync_renames(machine: &Machine) -> Vec<(String, String)> {
-    let report = machine.bead(["sync"]).expect("a sync report");
+    let report = machine.expect_json(["sync"]);
     report["renamed"]
         .as_array()
         .expect("renames")

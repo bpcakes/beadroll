@@ -72,7 +72,7 @@ impl Counted {
 fn a_command_starts_the_consolidated_gits_and_no_others() {
     let (sandbox, m) = crate::fresh_rust_machine("counted");
     m.bead(["init", "--prefix", "ex"]);
-    let created = m.bead(["create", "x"]).unwrap();
+    let created = m.expect_json(["create", "x"]);
     let key = created["id"].as_str().unwrap().to_owned();
     m.bead(["sync"]);
     let counted = Counted::new(&sandbox);
@@ -327,7 +327,7 @@ fn the_branch_an_event_records_is_read_when_its_transaction_starts() {
         parse_json(&run.stdout).unwrap()
     };
     let branches = |key: &str| -> Vec<Json> {
-        let log = a.bead(["log", key]).unwrap();
+        let log = a.expect_json(["log", key]);
         let rows = log.as_array().expect("log lists events");
         rows.iter().map(|row| row["branch"].clone()).collect()
     };

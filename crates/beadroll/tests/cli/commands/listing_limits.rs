@@ -66,7 +66,7 @@ fn ready_and_log_cut_short_by_their_limit_say_how_many_they_left_out() {
     let ready = lines(&a, &["ready", "--limit", "1"]);
     assert_eq!(ready.len(), 2, "{ready:#?}");
     assert_eq!(ready.last(), Some(&not_shown(2, "issue")));
-    let ready = a.bead(["ready", "--limit", "1"]).expect("ready");
+    let ready = a.expect_json(["ready", "--limit", "1"]);
     assert_eq!(ready.as_array().map(|items| items.len()), Some(1));
     let all = lines(&a, &["ready"]);
     assert!(
@@ -74,13 +74,13 @@ fn ready_and_log_cut_short_by_their_limit_say_how_many_they_left_out() {
         "{all:#?}"
     );
 
-    let events = a.bead(["log", "--limit", "0"]).expect("a log");
+    let events = a.expect_json(["log", "--limit", "0"]);
     let events = events.as_array().map_or(0, |items| items.len());
     assert!(events > 2, "{events} events");
     let log = lines(&a, &["log", "--limit", "2"]);
     assert_eq!(log.len(), 3, "{log:#?}");
     assert_eq!(log.last(), Some(&not_shown(events - 2, "earlier event")));
-    let log = a.bead(["log", "--limit", "2"]).expect("a log");
+    let log = a.expect_json(["log", "--limit", "2"]);
     assert_eq!(log.as_array().map(|items| items.len()), Some(2));
     let log = lines(&a, &["log", "--limit", "-1"]);
     assert_eq!(

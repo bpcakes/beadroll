@@ -99,7 +99,7 @@ fn comments_prints_a_comment_of_several_lines_behind_a_gutter() {
         lines[5].starts_with('[') && lines[5].ends_with(": of one line"),
         "{listed}"
     );
-    let json = a.bead(["comments", &key]).expect("the comments");
+    let json = a.expect_json(["comments", &key]);
     assert_eq!(
         json[0]["text"].as_str(),
         Some("first\n\n- a list\n- of two")

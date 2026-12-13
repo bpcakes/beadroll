@@ -55,7 +55,7 @@ fn oserror_on_a_user_supplied_input_path_is_io_and_writes_nothing() {
         root.join("n".repeat(300)),
         root.join("afile").join("x"),
     ];
-    let info = a.bead(["info"]).expect("bead info prints a record");
+    let info = a.info();
     let before = json_member(&info, "events").clone();
     for path in &paths {
         let name = path.file_name().expect("a name").to_string_lossy();
@@ -73,7 +73,7 @@ fn oserror_on_a_user_supplied_input_path_is_io_and_writes_nothing() {
             assert_io(&proc, &format!("{label} {}", argv[0]));
         }
     }
-    let info = a.bead(["info"]).expect("bead info prints a record");
+    let info = a.info();
     assert_eq!(json_member(&info, "events"), &before);
     let shown = a.show(&key);
     assert!(shown.get("claim").is_none(), "{shown:?}");

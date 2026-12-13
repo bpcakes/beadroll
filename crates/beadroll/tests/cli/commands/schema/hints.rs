@@ -32,12 +32,11 @@ fn ownership_hints_stay_conceptual_and_carry_issue_identity_in_details() {
             ),
         ],
     );
-    a.bead(["import", path_text(&export)]).unwrap();
+    a.expect_json(["import", path_text(&export)]);
 
     a.cmd(["claim", "--", SHELL_KEY, "-leading"])
         .thread("thr-one")
-        .json()
-        .unwrap();
+        .expect_json();
 
     let foreign = a
         .cmd(["close", "--json", "--", SHELL_KEY])
@@ -69,16 +68,15 @@ fn status_conflict_hint_stays_conceptual_and_carries_issue_identity_in_details()
         "sc-hostile.jsonl",
         &[record(SHELL_KEY, "Disputed", json!({}))],
     );
-    a.bead(["import", path_text(&export)]).unwrap();
+    a.expect_json(["import", path_text(&export)]);
 
     let b = Machine::new(&sandbox, "sc-b");
-    b.bead(["sync"]).unwrap();
+    b.expect_json(["sync"]);
     for (peer, status) in [(&a, "blocked"), (&b, "deferred")] {
-        peer.bead(["update", "--offline", "--status", status, "--", SHELL_KEY])
-            .unwrap();
+        peer.expect_json(["update", "--offline", "--status", status, "--", SHELL_KEY]);
     }
-    a.bead(["sync"]).unwrap();
-    b.bead(["sync"]).unwrap();
+    a.expect_json(["sync"]);
+    b.expect_json(["sync"]);
 
     let conflict = b.run(["claim", "--json", "--", SHELL_KEY]);
     let err = error_document(&conflict, "STATUS_CONFLICT");
@@ -88,7 +86,7 @@ fn status_conflict_hint_stays_conceptual_and_carries_issue_identity_in_details()
 #[test]
 fn error_hints_qualify_workspace_mismatch_unresolved_remote_and_unreachable_recovery() {
     let (sandbox, a) = crate::tracker("hint-contracts");
-    let schema = a.bead(["schema"]).unwrap();
+    let schema = a.expect_json(["schema"]);
     let find_err = |wanted: &str| json_find(&schema["error_codes"], "code", wanted);
 
     let mismatch = find_err("WORKSPACE_MISMATCH")["recovery"].as_str().unwrap();

@@ -111,9 +111,9 @@ fn prime_matches_ready_and_help_outside_a_repository_is_silent() {
     machine.bead(["close", &closed, "--reason", "done"]);
     let epic = printed_id(machine.bead(["create", "epic", "--type", "epic"]));
     machine.bead(["create", "child", "--parent", &epic]);
-    let primed = machine.bead(["prime"]).unwrap();
+    let primed = machine.expect_json(["prime"]);
     let primed = primed["prime"].as_str().unwrap();
-    let ready = machine.bead(["ready"]).unwrap();
+    let ready = machine.expect_json(["ready"]);
     let ready = ready.as_array().unwrap().len();
     assert!(primed.contains(&format!("{ready} ready")), "{primed}");
 
@@ -249,10 +249,7 @@ fn export_with_json_needs_a_file() {
 fn show_text_gives_the_external_ref_and_the_estimate() {
     let (_sandbox, machine) = crate::tracker("a");
     let made = ["create", "x", "--external-ref", "gh-12", "--estimate", "90"];
-    let key = machine.bead(made).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let key = machine.expect_json(made)["id"].as_str().unwrap().to_owned();
     let shown = machine.run(["show", key.as_str()]);
     assert!(
         shown.stdout.contains("external_ref: gh-12"),

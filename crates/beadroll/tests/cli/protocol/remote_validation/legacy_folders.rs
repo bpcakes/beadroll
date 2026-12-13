@@ -94,7 +94,7 @@ fn previously_imported_non_replica_folders_are_not_replayed_published_or_counted
     std::fs::write(&newline_segment, &newline_segment_bytes).unwrap();
     std::fs::write(&stray_notes, "stray\n").unwrap();
 
-    let info = a.bead(["info"]).unwrap();
+    let info = a.info();
     assert!(info.get("unpublished").is_none(), "{info:?}");
     assert_eq!(info["issues"].as_i64(), Some(1), "{info:?}");
     assert_eq!(info["waiting_events"].as_i64(), Some(0), "{info:?}");
@@ -109,7 +109,7 @@ fn previously_imported_non_replica_folders_are_not_replayed_published_or_counted
     assert_eq!(issue_titles(&a), BTreeSet::from(["published".to_owned()]));
 
     let tip_before = sandbox.journal_tip();
-    let sync_a = a.bead(["sync"]).unwrap();
+    let sync_a = a.expect_json(["sync"]);
     assert_eq!(sync_a["pushed"].as_i64(), Some(0), "{sync_a:?}");
     assert_eq!(sandbox.journal_tip(), tip_before);
     b.bead(["sync"]);
@@ -134,7 +134,7 @@ fn previously_imported_non_replica_folders_are_not_replayed_published_or_counted
     a.bead(["create", "after"]);
     assert_eq!(std::fs::read_to_string(&stray_notes).unwrap(), "stray\n");
     a.bead(["sync"]);
-    let synced_b = b.bead(["sync"]).unwrap();
+    let synced_b = b.expect_json(["sync"]);
     assert_eq!(synced_b["waiting_events"].as_i64(), Some(0), "{synced_b:?}");
     let published_folders: BTreeSet<String> = sandbox
         .origin_plumbing(
@@ -274,7 +274,7 @@ fn misplaced_events_in_unnumbered_segment_are_surfaced_and_recoverable() {
 
     std::fs::write(own_dir.join("000002.jsonl"), &trapped_line).unwrap();
     std::fs::remove_file(&notes).unwrap();
-    let info = a.bead(["info"]).unwrap();
+    let info = a.info();
     assert_eq!(info["unpublished"].as_i64(), Some(1), "{info:?}");
     assert_eq!(info["integrity"], Json::Array(Vec::new()), "{info:?}");
     assert_eq!(

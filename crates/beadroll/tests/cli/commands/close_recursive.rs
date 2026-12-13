@@ -16,7 +16,7 @@ fn tree_on(a: Machine) -> (Machine, [String; 4]) {
 }
 
 fn closes(machine: &Machine) -> Vec<String> {
-    let log = machine.bead(["log"]).unwrap();
+    let log = machine.expect_json(["log"]);
     let rows = log.as_array().unwrap();
     rows.iter()
         .filter(|row| row["op"].as_str() == Some("close"))
@@ -96,7 +96,7 @@ fn issues_beneath_already_closed_or_deleted_are_left_as_they_are() {
         [g.as_str(), child_a.as_str(), child_b.as_str(), e.as_str()]
     );
 
-    let again = a.bead(["close", "--recursive", &e]).unwrap();
+    let again = a.expect_json(["close", "--recursive", &e]);
     assert_eq!(json_ids(&again), [e.as_str()]);
     assert_eq!(again[0]["unchanged"].as_str(), Some("already closed"));
     let said = ok(&a, &["close", "--recursive", &e]);
@@ -116,7 +116,7 @@ fn another_owners_claim_beneath_refuses_all_and_names_each_until_forced() {
     let (a, [e, child_a, child_b, g]) = tree(&sandbox);
     ok(&a, &["claim", &child_b, "--actor", "other"]);
     ok(&a, &["claim", &g, "--actor", "other"]);
-    let events = a.bead(["log"]).unwrap().as_array().unwrap().len();
+    let events = a.expect_json(["log"]).as_array().unwrap().len();
     let refused = a.run(["close", "--recursive", &e, "--json"]);
     refused.assert_exit(1).assert_error_code("CLAIMED_BY_OTHER");
     for key in [&g, &child_b] {
@@ -128,12 +128,12 @@ fn another_owners_claim_beneath_refuses_all_and_names_each_until_forced() {
             refused.stderr
         );
     }
-    assert_eq!(a.bead(["log"]).unwrap().as_array().unwrap().len(), events);
+    assert_eq!(a.expect_json(["log"]).as_array().unwrap().len(), events);
     for key in [&e, &child_a] {
         assert_eq!(status(&a, key), "open", "{key}");
     }
 
-    let forced = a.bead(["close", "--recursive", &e, "--force"]).unwrap();
+    let forced = a.expect_json(["close", "--recursive", &e, "--force"]);
     assert_eq!(
         json_ids(&forced),
         [g.as_str(), child_a.as_str(), child_b.as_str(), e.as_str()]
@@ -163,7 +163,7 @@ fn another_owners_claim_on_a_deleted_issue_beneath_refuses_too() {
         refused.stderr
     );
     assert_eq!(status(&a, &child_a), "open");
-    let forced = a.bead(["close", "--recursive", &e, "--force"]).unwrap();
+    let forced = a.expect_json(["close", "--recursive", &e, "--force"]);
     assert!(!json_ids(&forced).contains(&g), "{forced:?}");
     assert_eq!(status(&a, &child_a), "closed");
     assert_eq!(status(&a, &g), "tombstone");
@@ -174,7 +174,7 @@ fn this_actors_claim_beneath_ends_with_the_close() {
     let sandbox = crate::sandbox();
     let (a, [e, child_a, _, _]) = tree(&sandbox);
     ok(&a, &["claim", &child_a]);
-    let closed = a.bead(["close", "--recursive", &e]).unwrap();
+    let closed = a.expect_json(["close", "--recursive", &e]);
     assert!(
         closed
             .as_array()
@@ -224,9 +224,7 @@ fn overlapping_roots_close_each_issue_once_and_a_second_parent_outside_stays_ope
         &a,
         &["dep", "add", &shared, &outsider, "--type", "parent-child"],
     );
-    let closed = a
-        .bead(["close", "--recursive", &e, &child_a, &shared])
-        .unwrap();
+    let closed = a.expect_json(["close", "--recursive", &e, &child_a, &shared]);
     assert_eq!(
         json_ids(&closed),
         [
@@ -266,9 +264,9 @@ fn a_parent_loop_merged_from_two_machines_ends() {
         &["dep", "add", &k, &m, "--type", "parent-child", "--offline"],
     );
     crate::fixtures::exchange(&a, &b);
-    let cycles = a.bead(["dep", "cycles"]).unwrap();
+    let cycles = a.expect_json(["dep", "cycles"]);
     assert_eq!(cycles["count"].as_i64(), Some(1), "{cycles:?}");
-    let closed = a.bead(["close", "--recursive", &k]).unwrap();
+    let closed = a.expect_json(["close", "--recursive", &k]);
     assert_eq!(json_ids(&closed), [z.as_str(), m.as_str(), k.as_str()]);
     assert_eq!(closes(&a), [z.as_str(), m.as_str(), k.as_str()]);
 }

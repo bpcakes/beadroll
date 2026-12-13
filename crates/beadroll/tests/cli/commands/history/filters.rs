@@ -5,7 +5,7 @@ fn log_by_excludes_null_actor_fields() {
     let (_sandbox, a) = crate::tracker("a");
     a.create("Actor filter check");
 
-    let by_none = a.bead(["log", "--by", "none"]).unwrap();
+    let by_none = a.expect_json(["log", "--by", "none"]);
     assert!(
         by_none.as_array().unwrap().is_empty(),
         "null actor fields must not match 'none': {by_none:?}"
@@ -17,27 +17,25 @@ fn log_cursor_delta_returns_empty_then_verbose_summary_and_commit() {
     let (_sandbox, a) = crate::tracker("a");
     let issue = a.create("Cursor delta target");
 
-    let cursor = a.bead(["prime"]).unwrap()["cursor"]
+    let cursor = a.expect_json(["prime"])["cursor"]
         .as_str()
         .unwrap()
         .to_owned();
     assert!(
-        a.bead(["log", "--since", &cursor])
-            .unwrap()
+        a.expect_json(["log", "--since", &cursor])
             .as_array()
             .unwrap()
             .is_empty()
     );
     assert!(
-        a.bead(["log", "-v", "--since", &cursor])
-            .unwrap()
+        a.expect_json(["log", "-v", "--since", &cursor])
             .as_array()
             .unwrap()
             .is_empty()
     );
 
     a.bead(["comments", "add", &issue, "delta check"]);
-    let rows = a.bead(["log", "-v", "--since", &cursor]).unwrap();
+    let rows = a.expect_json(["log", "-v", "--since", &cursor]);
     let entries = rows.as_array().unwrap();
     assert_eq!(entries.len(), 1, "{entries:?}");
     assert!(
@@ -60,14 +58,12 @@ fn log_by_matches_actor_components_exactly_case_insensitively() {
     for name in ["ann", "joann"] {
         a.cmd(["comments", "add", &issue, &format!("from {name}")])
             .env("BEAD_ACTOR", name)
-            .json()
-            .unwrap();
+            .expect_json();
     }
     for thread in ["thr-1", "thr-10"] {
         a.cmd(["comments", "add", &issue, &format!("from {thread}")])
             .thread(thread)
-            .json()
-            .unwrap();
+            .expect_json();
     }
 
     for (filter, field, expected) in [
@@ -77,9 +73,7 @@ fn log_by_matches_actor_components_exactly_case_insensitively() {
         ("thr-1", "thread", "thr-1"),
         ("codex:thr-1", "thread", "thr-1"),
     ] {
-        let rows = a
-            .bead(["log", "-v", "--by", filter, "--op", "comment"])
-            .unwrap();
+        let rows = a.expect_json(["log", "-v", "--by", filter, "--op", "comment"]);
         let entries = rows.as_array().unwrap();
         assert_eq!(entries.len(), 1, "--by {filter}: {entries:?}");
         assert_eq!(entries[0][field].as_str(), Some(expected), "--by {filter}");
@@ -92,18 +86,18 @@ fn log_parses_timestamp_cutoffs_and_matches_canonical_actor_labels() {
     let key = a.create("Log target");
     a.bead(["comments", "add", &key, "noted"]);
 
-    let actor = a.bead(["prime"]).unwrap()["actor"]
+    let actor = a.expect_json(["prime"])["actor"]
         .as_str()
         .unwrap()
         .to_owned();
-    let by_canonical = a.bead(["log", &key, "--by", &actor]).unwrap();
+    let by_canonical = a.expect_json(["log", &key, "--by", &actor]);
     let rows = by_canonical.as_array().unwrap();
     assert!(!rows.is_empty(), "canonical actor {actor} should match");
 
     let last = rows.last().unwrap();
     let at = last["at"].as_str().unwrap();
     let whole_second = format!("{}Z", &at[..19]);
-    let at_whole = a.bead(["log", &key, "--since", &whole_second]).unwrap();
+    let at_whole = a.expect_json(["log", &key, "--since", &whole_second]);
     assert!(
         at_whole
             .as_array()

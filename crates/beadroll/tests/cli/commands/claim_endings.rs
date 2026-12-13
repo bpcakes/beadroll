@@ -42,7 +42,7 @@ fn offline_close_ends_a_provisional_claim() {
     assert_eq!(provisional.len(), 1, "{provisional:?}");
     let owner = provisional[0]["owner"].as_str().unwrap();
     assert!(owner.contains("q11-concurrent-thread"), "{owner}");
-    let claims = a.bead(["claims"]).unwrap()["claims"].clone();
+    let claims = a.expect_json(["claims"])["claims"].clone();
     let claims = claims.as_array().unwrap();
     assert_eq!(claims.len(), 1, "{claims:?}");
     let owner = claims[0]["owner"].as_str().unwrap();

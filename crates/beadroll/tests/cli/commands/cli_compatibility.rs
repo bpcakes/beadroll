@@ -62,7 +62,7 @@ fn global_json_actor_positions() {
 
     let sub_help_json = a.run(["create", "--help", "--json"]);
     let help_via_flag = sub_help_json.assert_json();
-    let help_via_cmd = a.bead(["help", "create"]).unwrap();
+    let help_via_cmd = a.expect_json(["help", "create"]);
     assert_eq!(help_via_flag, help_via_cmd);
 }
 
@@ -201,25 +201,23 @@ fn description_stdin_multi_id_and_filters() {
         "bug",
     ]);
     assert_eq!(a.list(&["--limit", "0"])["total"], json!(2));
-    let filtered = a
-        .bead([
-            "list",
-            "--label",
-            "red",
-            "--label",
-            "green",
-            "--priority",
-            "0",
-            "--assignee",
-            "reviewer",
-            "--type",
-            "bug",
-            "--title-contains",
-            "x",
-        ])
-        .unwrap();
+    let filtered = a.expect_json([
+        "list",
+        "--label",
+        "red",
+        "--label",
+        "green",
+        "--priority",
+        "0",
+        "--assignee",
+        "reviewer",
+        "--type",
+        "bug",
+        "--title-contains",
+        "x",
+    ]);
     assert_eq!(json_ids(&filtered["issues"]), std::slice::from_ref(&x));
-    assert_eq!(json_ids(&a.bead(["show", &x, &y]).unwrap()), [x, y]);
+    assert_eq!(json_ids(&a.expect_json(["show", &x, &y])), [x, y]);
 }
 
 #[test]

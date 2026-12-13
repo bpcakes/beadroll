@@ -18,7 +18,7 @@ fn set_url_is_followed() {
     git(["fetch", "-q", "origin"], Some(a.checkout()));
     let sync = a.run(["sync", "--json"]);
     sync.assert_ok();
-    let info = a.bead(["info"]).expect("bead info prints a record");
+    let info = a.info();
     assert_eq!(info["remote"].as_str(), Some(path_text(&moved)));
     let claim = a.run(["claim", &issue, "--json"]);
     claim.assert_ok();

@@ -151,7 +151,13 @@ impl<C: Context> BeadCommand<C> {
         command
     }
 
+    #[track_caller]
     pub fn run(self) -> Run {
+        self.execute()
+    }
+
+    #[track_caller]
+    fn execute(&self) -> Run {
         let mut command = self.command();
         let output = output_with_input(&mut command, self.stdin.as_deref(), InputMode::BestEffort)
             .unwrap_or_else(|error| panic!("cannot run {:?}: {error}", command.get_program()));
@@ -167,52 +173,82 @@ impl<C: Context> BeadCommand<C> {
         self.args.insert(insert_at, "--json".into());
     }
 
-    pub fn json(mut self) -> Option<Json> {
-        let args = self.args.clone();
-        self.insert_json_flag();
-        let run = self.run();
-        parse_json_output(&args, &run)
-    }
-}
-
-fn parse_json_output(args: &[OsString], run: &Run) -> Option<Json> {
-    let shown = || {
-        args.iter()
+    fn label(&self) -> String {
+        let args = self
+            .args
+            .iter()
             .map(|arg| arg.to_string_lossy())
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    assert!(
-        run.status.success(),
-        "bead {} failed: {}",
-        shown(),
-        run.stderr
-    );
-    if run.stdout.trim().is_empty() {
-        return None;
-    }
-    Some(run.json_document(|| format!("bead {}", shown())))
-}
-
-impl Run {
-    /// Return the single document printed by a successful command.
-    #[track_caller]
-    pub fn assert_json(&self) -> Json {
-        self.assert_ok().json_document(|| "bead".to_owned())
+            .collect::<Vec<_>>();
+        format!("bead {}", args.join(" "))
     }
 
     #[track_caller]
-    fn json_document(&self, command: impl FnOnce() -> String) -> Json {
-        match crate::parse_json(&self.stdout) {
-            Ok(document) => document,
-            Err(error) => panic!("{} printed no JSON ({error}): {}", command(), self.stdout),
+    fn run_json(&mut self) -> Run {
+        self.insert_json_flag();
+        let run = self.execute();
+        run.check_success(|| self.label());
+        run
+    }
+
+    /// Returns the printed JSON, allowing a successful command to print nothing.
+    #[track_caller]
+    pub fn json(mut self) -> Option<Json> {
+        let run = self.run_json();
+        if run.stdout.trim().is_empty() {
+            return None;
         }
+        Some(run.json_document(|| self.label()))
+    }
+
+    /// Returns the document printed by a successful command.
+    #[track_caller]
+    pub fn expect_json(mut self) -> Json {
+        self.run_json().json_document(|| self.label())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "bead -c true --json printed no JSON")]
+    fn required_output_rejects_a_successful_silent_command() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        let machine = Machine::new(&sandbox, "quiet");
+        machine.expect_json(["-c", "true"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "exited with")]
+    fn silent_failure_is_an_error_even_for_optional_output() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        sandbox.cmd(["-c", "exit 3"]).json();
+    }
+
+    #[test]
+    #[should_panic(expected = "exited with")]
+    fn required_output_checks_success_even_with_a_valid_document() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        sandbox.cmd(["-c", "echo 42; exit 1"]).expect_json();
+    }
+
+    #[test]
+    #[should_panic(expected = "printed no JSON")]
+    fn optional_output_rejects_a_malformed_document() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        sandbox.cmd(["-c", "echo broken"]).json();
+    }
+
+    #[test]
+    fn a_json_null_is_a_document_and_whitespace_is_silence() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        let machine = Machine::new(&sandbox, "speaker");
+        let null = ["-c", "echo null"];
+        assert_eq!(machine.bead(null), Some(Json::Null));
+        assert_eq!(machine.expect_json(null), Json::Null);
+        assert_eq!(machine.bead(["-c", "echo '  '"]), None);
+    }
 
     #[test]
     #[should_panic(expected = "bead exited with")]
@@ -244,7 +280,16 @@ mod tests {
             (&["show", "--", "--", "x"][..], "input|show --json -- -- x"),
         ] {
             let args = probe.into_iter().chain(tail.iter().copied());
-            let expected = Some(Json::from(expected));
+            let expected = Json::from(expected);
+            assert_eq!(
+                sandbox.cmd(args.clone()).stdin("input\n").expect_json(),
+                expected
+            );
+            assert_eq!(
+                machine.cmd(args.clone()).stdin("input\n").expect_json(),
+                expected
+            );
+            let expected = Some(expected);
             assert_eq!(sandbox.cmd(args.clone()).stdin("input\n").json(), expected);
             assert_eq!(machine.cmd(args).stdin("input\n").json(), expected);
         }

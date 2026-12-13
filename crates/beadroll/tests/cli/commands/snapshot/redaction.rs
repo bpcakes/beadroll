@@ -53,8 +53,8 @@ fn snapshot_strips_origin_queries_from_name_and_prefix_but_keeps_local_names() {
         let local_dir = local_repo(&sandbox, dir_name);
         let local = Machine::new(&sandbox, &format!("local-{dir_name}"));
         local.cmd(["init", "--offline"]).cwd(&local_dir).json();
-        let snapshot = local.cmd(["snapshot"]).cwd(&local_dir).json().unwrap();
-        let info = local.cmd(["info"]).cwd(&local_dir).json().unwrap();
+        let snapshot = local.cmd(["snapshot"]).cwd(&local_dir).expect_json();
+        let info = local.cmd(["info"]).cwd(&local_dir).expect_json();
         assert_eq!(snapshot["name"], json!(dir_name), "{dir_name}");
         assert_eq!(info["name"], json!(dir_name), "{dir_name}");
         assert_eq!(snapshot["prefix"], info["prefix"], "{dir_name}");
@@ -68,14 +68,13 @@ fn snapshot_keeps_safe_local_tracker_readable_from_another_checkout() {
     let other_dir = local_repo(&sandbox, "other-checkout");
 
     let m = Machine::new(&sandbox, "local-cross");
-    let init = m.cmd(["init", "--offline"]).cwd(&local_dir).json().unwrap();
+    let init = m.cmd(["init", "--offline"]).cwd(&local_dir).expect_json();
     let local_ws = init["workspace"].as_str().unwrap().to_owned();
     let from_other = m
         .cmd(["snapshot"])
         .cwd(&other_dir)
         .env("BEAD_WORKSPACE", &local_ws)
-        .json()
-        .unwrap();
+        .expect_json();
     assert_eq!(from_other["name"], json!("docs.git#7"));
     assert_eq!(from_other["prefix"], json!("docs-git-7"));
 }
@@ -91,7 +90,7 @@ fn snapshot_keeps_scp_remote_with_at_sign_in_repository_path() {
         m.set_origin(scp);
         m.bead(["init", "--offline"]);
 
-        let snapshot = m.bead(["snapshot"]).unwrap();
+        let snapshot = m.expect_json(["snapshot"]);
         assert_eq!(snapshot["remote"], json!(scp), "{scp}");
         assert_eq!(snapshot["name"], json!("project"), "{scp}");
         assert_eq!(snapshot["prefix"], json!("project"), "{scp}");

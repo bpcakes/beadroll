@@ -192,13 +192,13 @@ fn snapshot_retries_when_sync_updates_meta_and_issues_during_its_read() {
     b.bead(["sync", "--remote", &second_text]);
 
     // Warm the projection cache so projection.read-index fires.
-    let before = a.bead(["snapshot"]).unwrap();
+    let before = a.expect_json(["snapshot"]);
     assert_ne!(before["remote"].as_str(), Some(second_text.as_str()));
 
     let snapshot = snapshot_during(&sandbox, &a, "projection.read-index", || {
         a.bead(["sync", "--remote", &second_text]);
     });
-    let expected_remote = a.bead(["info"]).unwrap()["remote"].clone();
+    let expected_remote = a.info()["remote"].clone();
     assert_eq!(snapshot["remote"], expected_remote);
     let titles = titles(&snapshot);
     assert!(
@@ -241,7 +241,7 @@ fn snapshot_counts_unpublished_events_from_the_same_state_as_issues() {
     a.bead(["init", "--prefix", "ex", "--offline"]);
 
     // Warm the projection cache so projection.read-index fires.
-    let before = a.bead(["snapshot"]).unwrap();
+    let before = a.expect_json(["snapshot"]);
     assert_eq!(before["events"], json!(1));
     assert_eq!(before["unpublished"], json!(1));
     assert!(issues(&before).is_empty());

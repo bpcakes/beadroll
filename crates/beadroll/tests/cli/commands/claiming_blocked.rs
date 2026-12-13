@@ -200,7 +200,7 @@ fn a_claim_names_at_most_five_blockers_and_counts_the_rest() {
              ex-c5 (open) and 2 more (bead blocked)",
         ]
     );
-    let blocked = a.bead(["blocked"]).expect("a list");
+    let blocked = a.expect_json(["blocked"]);
     assert_eq!(
         blocked[0]["blocked_by"].as_array().map(<[Json]>::len),
         Some(7)
@@ -216,7 +216,7 @@ fn a_claim_names_at_most_five_blockers_and_counts_the_rest() {
 fn the_json_of_a_blocked_claim_is_the_detail_show_gives() {
     let sandbox = crate::sandbox();
     let (a, _) = tracker(&sandbox);
-    let claimed = a.bead(["claim", "ex-2", "ex-4"]).expect("the claims");
+    let claimed = a.expect_json(["claim", "ex-2", "ex-4"]);
     let shown = Json::Array(vec![a.show("ex-2"), a.show("ex-4")]);
     assert_eq!(compact_json(&claimed), compact_json(&shown));
     assert_eq!(claimed[0]["blocked"], json!(true));
@@ -225,7 +225,7 @@ fn the_json_of_a_blocked_claim_is_the_detail_show_gives() {
         &["update", "ex-3", "--claim"][..],
         &["update", "ex-3", "--status", "in_progress"],
     ] {
-        let updated = a.bead(args).expect("the update");
+        let updated = a.expect_json(args);
         let shown = Json::Array(vec![a.show("ex-3")]);
         assert_eq!(compact_json(&updated), compact_json(&shown), "{args:?}");
         assert_eq!(updated[0]["blocked"], json!(true), "{args:?}");

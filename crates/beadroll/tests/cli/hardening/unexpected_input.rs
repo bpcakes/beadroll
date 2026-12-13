@@ -65,7 +65,7 @@ mod non_utf8_identity_and_text {
             );
         }
         assert_eq!(machine.export(), before);
-        let info = machine.bead(["info"]).expect("info");
+        let info = machine.info();
         assert_eq!(info["pending_ownership"], json!([]));
     }
 }
@@ -97,7 +97,7 @@ mod import_shape_errors {
             ),
         ];
         assert_invalid_fields(&sandbox, &machine, cases);
-        let info = machine.bead(["info"]).expect("info");
+        let info = machine.info();
         assert_eq!(info["integrity"], json!([]));
         crate::fixtures::assert_no_issues(&machine);
     }

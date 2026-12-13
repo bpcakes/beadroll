@@ -354,7 +354,7 @@ fn annotated_tag_remote_tip_merges_and_distinguishes_local_tag_damage_from_non_c
     assert_eq!(tip.as_str(), tag);
     locked(&ws, || link.merge(Some(&tip))).unwrap();
     assert_eq!(
-        text(&b.bead(["show", &key]).unwrap()[0]["title"]),
+        text(&b.expect_json(["show", &key])[0]["title"]),
         "tagged issue"
     );
 

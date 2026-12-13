@@ -32,7 +32,7 @@ fn add(machine: &Machine, journal: Journal) {
         ),
     };
     plant_ascii_journal(machine, "feedface", &[record]);
-    let info = machine.bead(["info"]).unwrap();
+    let info = machine.info();
     let problems: Vec<&str> = (info["integrity"].as_array().unwrap().iter())
         .map(|entry| entry["problem"].as_str().unwrap())
         .collect();
@@ -187,11 +187,7 @@ fn an_issue_named_again_after_an_event_that_waits_is_decided_as_it_was() {
     let id = uuid7(&Clock::system()).to_string();
     let missing = uuid7(&Clock::system()).to_string();
     plant_ascii_journal(&a, "feedface", &[waiting_event(&id, &missing)]);
-    let waiting = || {
-        a.bead(["info"]).unwrap()["waiting_events"]
-            .as_i64()
-            .unwrap()
-    };
+    let waiting = || a.info()["waiting_events"].as_i64().unwrap();
     assert_eq!(waiting(), 1);
     close_again(&a, &claimed, &open, "Closed");
     assert_eq!(waiting(), 4);
@@ -232,7 +228,7 @@ fn an_issue_named_again_is_as_its_event_left_it_though_events_off_the_frontier_w
     let [claimed, open] = ["claimed", "open"].map(|t| a.create(t));
     ok(&a, &["claim", &claimed, "--offline"]);
     let [first, second] = [(); 2].map(|()| uuid7(&Clock::system()).to_string());
-    let frontier = a.bead(["info"]).unwrap()["frontier"].clone();
+    let frontier = a.info()["frontier"].clone();
     plant_ascii_journal(
         &a,
         "feedface",
@@ -241,7 +237,7 @@ fn an_issue_named_again_is_as_its_event_left_it_though_events_off_the_frontier_w
             waiting_event(&second, &first),
         ],
     );
-    let info = a.bead(["info"]).unwrap();
+    let info = a.info();
     assert_eq!(info["waiting_events"].as_i64(), Some(2));
     assert_eq!(info["frontier"], frontier);
     close_again(&a, &claimed, &open, "Already closed");
@@ -252,10 +248,7 @@ fn an_issue_named_again_is_as_its_event_left_it_though_events_off_the_frontier_w
 fn an_issue_named_again_is_as_the_events_before_left_it_though_they_did_not_see_everything() {
     let (_sandbox, a) = crate::tracker("a");
     let alpha = a.create("alpha");
-    let uid = a.bead(["info"]).unwrap()["frontier"][0]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let uid = a.info()["frontier"][0].as_str().unwrap().to_owned();
     a.create("beta");
     let [change, first, second] = [(); 3].map(|()| uuid7(&Clock::system()).to_string());
     let event = |id: &str, deps: &[&str], issue: &str, data: Json| {
@@ -282,7 +275,7 @@ fn an_issue_named_again_is_as_the_events_before_left_it_though_they_did_not_see_
             event(&second, &[&first], &second, title()),
         ],
     );
-    let info = a.bead(["info"]).unwrap();
+    let info = a.info();
     assert_eq!(info["waiting_events"].as_i64(), Some(2));
     assert_eq!(info["frontier"].as_array().map(<[Json]>::len), Some(1));
     let own = || {

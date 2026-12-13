@@ -240,7 +240,7 @@ impl Soak {
 
     fn full_check(&mut self, step: usize) {
         for machine in self.machines.iter().chain(&self.machines) {
-            let result = machine.bead(["sync"]).expect("a sync report");
+            let result = machine.expect_json(["sync"]);
             assert!(!result["forked_journals"].truthy(), "{step}: {result:?}");
             assert!(!result["waiting_events"].truthy(), "{step}: {result:?}");
         }
@@ -270,7 +270,7 @@ impl Soak {
 
     fn seen_by(&self, step: usize, machine: &Machine) -> Seen {
         let export = machine.export();
-        let info = machine.bead(["info"]).expect("an info report");
+        let info = machine.info();
         let quiet = !info["waiting_events"].truthy() && !info["integrity"].truthy();
         assert!(quiet, "{step}: {} {info:?}", machine.name());
         let details = details(machine, &self.keys);

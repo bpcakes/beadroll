@@ -237,7 +237,7 @@ fn build_tracker(t: &mut Transcript, sandbox: &Sandbox, a: &Machine) -> String {
         std::fs::write(&path, records).expect("the export");
         t.record(a, &["import", &path.display().to_string()]);
     }
-    let info = a.bead(["info"]).expect("info");
+    let info = a.info();
     let replica = info["machine"].as_str().expect("a machine id");
     t.record(a, &["machines", "--name", &format!("{replica}=gold-a")]);
     t.record(
@@ -292,7 +292,7 @@ fn info_keys() {
     let (sandbox, a) = crate::fresh_machine("gold-info");
     a.bead(["init", "--prefix", "ex"]);
     let mut t = Transcript::new("info", &sandbox);
-    let info = a.bead(["info"]).expect("info");
+    let info = a.info();
     let keys: Vec<&str> = info
         .as_object()
         .expect("info is an object")

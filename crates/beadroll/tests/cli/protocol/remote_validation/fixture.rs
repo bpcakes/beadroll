@@ -290,7 +290,7 @@ pub(super) fn sync_with_reader(machine: &Machine, shim: Option<&OsStr>) -> Run {
 }
 
 pub(super) fn assert_no_damaged_repos(machine: &Machine, label: &str) {
-    let info = machine.bead(["info"]).expect("info");
+    let info = machine.info();
     let damaged = info.get("damaged_sync_repos").and_then(Json::as_array);
     assert_eq!(damaged.map_or(0, <[Json]>::len), 0, "{label}: {info:?}");
 }

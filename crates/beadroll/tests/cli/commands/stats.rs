@@ -16,7 +16,7 @@ fn epic_with_open_tasks(machine: &Machine) -> String {
 
 #[track_caller]
 fn assert_scoped_stats(machine: &Machine, key: &str, total: i64, missing: i64) {
-    let stats = machine.bead(["stats", key]).unwrap();
+    let stats = machine.expect_json(["stats", key]);
     assert_eq!(stats["scope"].as_str(), Some(key), "{stats:?}");
     assert_eq!(stats["total"].as_i64(), Some(total), "{stats:?}");
     assert_eq!(
@@ -53,7 +53,7 @@ fn stats_reports_unpublished_error_on_corrupt_meta() {
     let broken = write(&meta, Format::INDENTED).unwrap();
     std::fs::write(&meta_path, broken).unwrap();
 
-    let stats = a.bead(["stats"]).unwrap();
+    let stats = a.expect_json(["stats"]);
     unpublished_error(&stats);
 }
 
@@ -62,7 +62,7 @@ fn scoped_stats_hydrates_texts_only_for_open_in_scope_issues() {
     let (_sandbox, m) = crate::tracker("stats");
     let epic = epic_with_open_tasks(&m);
     let scoped_closed = m.create_with("Scoped closed without ac", &["--parent", &epic]);
-    m.bead(["close", &scoped_closed, "-r", "done"]).unwrap();
+    m.expect_json(["close", &scoped_closed, "-r", "done"]);
 
     assert_scoped_stats(&m, &epic, 4, 1);
 
@@ -101,11 +101,10 @@ fn stats_cycles_counts_active_waits_for_deadlocks_and_ignores_closed_cycles() {
     b.bead(["dep", "add", &hist_b, &hist_a, "--offline"]);
     crate::fixtures::exchange(&a, &b);
 
-    assert_eq!(a.bead(["stats"]).unwrap()["cycles"].as_i64(), Some(2));
+    assert_eq!(a.expect_json(["stats"])["cycles"].as_i64(), Some(2));
 
-    a.bead(["close", &hist_a, &hist_b, "-r", "resolved"])
-        .unwrap();
-    assert_eq!(a.bead(["stats"]).unwrap()["cycles"].as_i64(), Some(1));
+    a.expect_json(["close", &hist_a, &hist_b, "-r", "resolved"]);
+    assert_eq!(a.expect_json(["stats"])["cycles"].as_i64(), Some(1));
     let human = a.cmd(["stats"]).run();
     human.assert_ok();
     assert!(
@@ -114,8 +113,8 @@ fn stats_cycles_counts_active_waits_for_deadlocks_and_ignores_closed_cycles() {
         human.stdout
     );
 
-    a.bead(["close", &child, "-r", "unwedged"]).unwrap();
-    assert_eq!(a.bead(["stats"]).unwrap()["cycles"].as_i64(), Some(0));
+    a.expect_json(["close", &child, "-r", "unwedged"]);
+    assert_eq!(a.expect_json(["stats"])["cycles"].as_i64(), Some(0));
 }
 
 #[test]
@@ -123,14 +122,14 @@ fn stats_reports_unpublished_error_on_conflicting_coordination_remote() {
     let (sandbox, a) = crate::tracker("a");
     a.create("Tracked task");
     add_coord(&sandbox, &a);
-    a.bead(["sync", "--remote", "coord"]).unwrap();
+    a.expect_json(["sync", "--remote", "coord"]);
     std::fs::write(
         a.checkout().join(".beadroll.json"),
         "{\"remote\": \"origin\"}\n",
     )
     .unwrap();
 
-    let stats = a.bead(["stats"]).unwrap();
+    let stats = a.expect_json(["stats"]);
     let err = unpublished_error(&stats);
     assert!(err.contains("coordinates through"), "{err:?}");
 
@@ -155,14 +154,10 @@ fn stats_reports_unpublished_error_on_conflicting_coordination_remote() {
 fn stats_reports_unpublished_error_on_truncated_meta_with_explicit_remote() {
     let (_sandbox, a) = crate::tracker("a");
     a.create("Published task");
-    a.bead(["sync"]).unwrap();
+    a.expect_json(["sync"]);
 
     std::fs::write(workspace_dir(&a).join("meta.json"), "").unwrap();
 
-    let stats = a
-        .cmd(["stats"])
-        .env("BEAD_REMOTE", "origin")
-        .json()
-        .unwrap();
+    let stats = a.cmd(["stats"]).env("BEAD_REMOTE", "origin").expect_json();
     unpublished_error(&stats);
 }

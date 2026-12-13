@@ -46,12 +46,12 @@ pub(crate) fn publish_key_collision(local: &Machine, peer: &Machine, key: &str) 
         }))
         .json();
     write_segment(&workspace_dir(peer), "c1c2c3d4", &[create]);
-    peer.bead(["sync"]).unwrap();
+    peer.expect_json(["sync"]);
     uid
 }
 
 pub(crate) fn renumbered_key(machine: &Machine, uid: &str, old: &str) -> String {
-    let key = machine.bead(["show", uid, "--by-uid"]).unwrap()[0]["id"]
+    let key = machine.expect_json(["show", uid, "--by-uid"])[0]["id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -71,5 +71,5 @@ pub(crate) fn publish_losing_close(local: &Machine, peer: &Machine, key: &str, o
         .data(json!({"claim": claim_id, "reason": "peer later"}))
         .json();
     write_segment(&workspace_dir(peer), "d1d2d3d4", &[close]);
-    peer.bead(["sync"]).unwrap();
+    peer.expect_json(["sync"]);
 }

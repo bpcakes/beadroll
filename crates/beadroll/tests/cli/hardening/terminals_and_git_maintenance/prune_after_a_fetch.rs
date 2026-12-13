@@ -142,7 +142,7 @@ fn assert_rebuilt_and_synced(run: &Run, a: &Machine) {
         "{result:?}"
     );
     assert_eq!(crate::fixtures::titles(a), ["from b", "x"]);
-    let again = a.bead(["sync"]).expect("a sync's record");
+    let again = a.expect_json(["sync"]);
     assert!(again.get("sync_repo_rebuilt").is_none(), "{again:?}");
 }
 
@@ -214,7 +214,7 @@ fn sync_replaced_tip(sandbox: &Sandbox, listing: impl Fn(&Path) -> String) -> (R
 }
 
 fn assert_kept(a: &Machine) {
-    let info = a.bead(["info"]).expect("an info record");
+    let info = a.info();
     let damaged = info.get("damaged_sync_repos").and_then(Json::as_array);
     assert_eq!(damaged.map_or(0, <[Json]>::len), 0, "{info:?}");
 }
@@ -269,7 +269,7 @@ fn a_tree_corrupt_beside_a_missing_manifest_is_local_damage_first() {
         harm(&sync_git, &a_folder, Harm::Flip);
     });
     run.assert_error_code("MANIFEST_MISSING");
-    let info = a.bead(["info"]).expect("an info record");
+    let info = a.info();
     let damaged = info.get("damaged_sync_repos").and_then(Json::as_array);
     assert_eq!(damaged.map_or(0, <[Json]>::len), 1, "{info:?}");
 }

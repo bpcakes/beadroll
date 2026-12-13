@@ -87,7 +87,7 @@ fn seeded(sandbox: &Sandbox) -> Machine {
         a.bead(["release", &key]);
     }
     assert!(files(&a.store().join("events")).len() > 16);
-    let machines = a.bead(["machines"]).unwrap();
+    let machines = a.expect_json(["machines"]);
     let id = machines.as_array().unwrap()[0]["machine"].as_str().unwrap();
     a.bead(["machines", "--name", &format!("{id}={id}")]);
     a

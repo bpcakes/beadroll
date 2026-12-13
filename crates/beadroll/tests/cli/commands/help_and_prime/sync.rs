@@ -12,7 +12,7 @@ fn prime_sync_reads_adopted_workspace_after_remote_move() {
     let sandbox = crate::sandbox();
     let (c, _) = moved_reader(&sandbox, "moved-prime.git", || Machine::new(&sandbox, "c"));
 
-    let primed = c.bead(["prime", "--sync"]).unwrap();
+    let primed = c.expect_json(["prime", "--sync"]);
     assert_adopted(&primed);
 }
 

@@ -5,13 +5,13 @@ use beadroll_test_support::{Json, Machine, json_ids};
 
 fn waiting_on(machine: &Machine, title: &str, blocker: &str) -> String {
     let waiter = machine.create(title);
-    machine.bead(["dep", "add", &waiter, blocker]).unwrap();
+    machine.expect_json(["dep", "add", &waiter, blocker]);
     waiter
 }
 
 #[track_caller]
 fn close_without_unblocking(machine: &Machine, blocker: &str) {
-    let closed = machine.bead(["close", blocker, "-r", "done"]).unwrap();
+    let closed = machine.expect_json(["close", blocker, "-r", "done"]);
     if let Some(list) = closed[0].get("unblocked") {
         assert_eq!(list, &Json::Array(Vec::new()), "{closed:?}");
     }
@@ -19,9 +19,7 @@ fn close_without_unblocking(machine: &Machine, blocker: &str) {
 
 #[track_caller]
 fn close_pair(machine: &Machine, first: &str, second: &str, reason: &str) -> [Json; 2] {
-    let closed = machine
-        .bead(["close", first, second, "-r", reason])
-        .unwrap();
+    let closed = machine.expect_json(["close", first, second, "-r", reason]);
     let Json::Array(rows) = closed else {
         panic!("expected close results, got {closed:?}");
     };
@@ -85,7 +83,7 @@ fn close_feedback_is_order_independent_for_blocked_epic_and_child() {
         let child = m.create_with(&format!("Child A{n}"), &["--parent", &epic]);
         let sibling = m.create_with(&format!("Child C{n}"), &["--parent", &epic]);
         let blocker = m.create(&format!("Blocker B{n}"));
-        m.bead(["dep", "add", &epic, &blocker]).unwrap();
+        m.expect_json(["dep", "add", &epic, &blocker]);
         (child, blocker, sibling)
     };
 
@@ -112,9 +110,7 @@ fn recursive_close_of_chain_without_surviving_children_reports_no_unblocked() {
     for idx in 1..6 {
         prev = m.create_with(&format!("Chain {idx}"), &["--parent", &prev]);
     }
-    let rec = m
-        .bead(["close", &head, "--recursive", "-r", "done"])
-        .unwrap();
+    let rec = m.expect_json(["close", &head, "--recursive", "-r", "done"]);
     let rec_rows = rec.as_array().unwrap();
     assert_eq!(rec_rows.len(), 6, "{rec:?}");
     assert!(
@@ -130,8 +126,8 @@ fn closing_blocked_parent_reports_surviving_child_unblocked() {
     let blocker = m.create("Parent blocker");
     let parent = m.create("Blocked parent");
     let surviving = m.create_with("Surviving child", &["--parent", &parent]);
-    m.bead(["dep", "add", &parent, &blocker]).unwrap();
-    let closed_parent = m.bead(["close", &parent, "-r", "done"]).unwrap();
+    m.expect_json(["dep", "add", &parent, &blocker]);
+    let closed_parent = m.expect_json(["close", &parent, "-r", "done"]);
     assert!(
         json_ids(&closed_parent[0]["unblocked"]).contains(&surviving),
         "closing a blocked parent must still report its surviving child as unblocked: {closed_parent:?}"
@@ -198,7 +194,7 @@ fn batch_close_attributes_feedback_to_closing_items_not_unchanged_siblings() {
 
     let dup_blocker = a.create("Dup blocker");
     let dup_waiter = waiting_on(&a, "Dup waiter", &dup_blocker);
-    let dup = a.bead(["close", &dup_blocker, &dup_blocker]).unwrap();
+    let dup = a.expect_json(["close", &dup_blocker, &dup_blocker]);
     let dup_rows = dup.as_array().unwrap();
     assert_eq!(
         dup_rows[0]["unblocked"][0]["id"].as_str(),

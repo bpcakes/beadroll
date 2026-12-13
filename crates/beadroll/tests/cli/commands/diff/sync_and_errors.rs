@@ -96,7 +96,7 @@ fn assert_ignored(events: &Json, prefix: &str) {
 }
 
 fn ignored_delta(machine: &Machine, cursor: &str, prefix: &str) -> Json {
-    let diffed = machine.bead(["diff", "--since", cursor]).unwrap();
+    let diffed = machine.expect_json(["diff", "--since", cursor]);
     assert_eq!(diffed["count"].as_i64(), Some(1), "{diffed:?}");
     assert_ignored(&diffed["events"], prefix);
     assert!(
@@ -144,7 +144,7 @@ fn diff_and_verbose_log_flag_ignored_additive_format1_updates() {
         fallback_human.stdout
     );
 
-    let logged = a.bead(["log", "-v", "--since", &cursor]).unwrap();
+    let logged = a.expect_json(["log", "-v", "--since", &cursor]);
     assert_ignored(&logged, prefix);
 }
 
@@ -163,6 +163,6 @@ fn diff_and_verbose_log_mark_superseded_close_as_ignored() {
 
     let prefix = "ignored (stale close";
     ignored_delta(&b, &cursor, prefix);
-    let logged = b.bead(["log", "-v", "--since", &cursor]).unwrap();
+    let logged = b.expect_json(["log", "-v", "--since", &cursor]);
     assert_ignored(&logged, prefix);
 }

@@ -1,12 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
-use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{ExitStatus, Output};
 
 use crate::invocation::{Invocation, Session};
 use crate::sandbox::NO_GLOBAL_GIT_CONFIG;
-use crate::{Json, Sandbox, parse_json};
+use crate::{Json, Run, Sandbox, parse_json};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExecutableOrigin {
@@ -139,6 +137,7 @@ impl Machine {
         Invocation::new(session, args)
     }
 
+    #[track_caller]
     pub fn run<I, S>(&self, args: I) -> Run
     where
         I: IntoIterator<Item = S>,
@@ -147,12 +146,30 @@ impl Machine {
         self.cmd(args).run()
     }
 
+    /// Returns the JSON output, or None if the command succeeded silently.
+    #[track_caller]
     pub fn bead<I, S>(&self, args: I) -> Option<Json>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
         self.cmd(args).json()
+    }
+
+    /// Returns the document printed by a successful command.
+    #[track_caller]
+    pub fn expect_json<I, S>(&self, args: I) -> Json
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.cmd(args).expect_json()
+    }
+
+    /// Returns this machine's current tracker information.
+    #[track_caller]
+    pub fn info(&self) -> Json {
+        self.expect_json(["info"])
     }
 
     pub fn git(&self, args: &[&str]) -> String {
@@ -176,9 +193,10 @@ impl Machine {
         );
     }
 
+    #[track_caller]
     pub fn export(&self) -> String {
         let run = self.run(["export"]);
-        assert!(run.status.success(), "bead export failed: {}", run.stderr);
+        run.check_success(|| "bead export".to_owned());
         run.stdout
     }
 
@@ -193,8 +211,7 @@ impl Machine {
 
     #[track_caller]
     pub fn list(&self, options: &[&str]) -> Json {
-        self.bead(std::iter::once("list").chain(options.iter().copied()))
-            .expect("a list of issues")
+        self.expect_json(std::iter::once("list").chain(options.iter().copied()))
     }
 
     #[track_caller]
@@ -215,13 +232,15 @@ impl Machine {
         self.bead(std::iter::once("show".to_owned()).chain(ids))
     }
 
+    #[track_caller]
     pub fn show(&self, key: &str) -> Json {
-        let shown = self.bead(["show", key]).expect("bead show prints a list");
+        let shown = self.expect_json(["show", key]);
         shown[0].clone()
     }
 
+    #[track_caller]
     pub fn id(&self) -> String {
-        let info = self.bead(["info"]).expect("bead info prints a document");
+        let info = self.info();
         info["machine"].as_str().expect("a machine id").to_owned()
     }
 
@@ -231,8 +250,9 @@ impl Machine {
         parsed["id"].as_str().expect("a replica id").to_owned()
     }
 
+    #[track_caller]
     pub fn ready(&self) -> BTreeSet<String> {
-        let ready = self.bead(["ready"]).expect("bead ready prints a list");
+        let ready = self.expect_json(["ready"]);
         let issues = ready.as_array().expect("bead ready prints a list");
         issues
             .iter()
@@ -277,94 +297,12 @@ fn same_path(left: &Path, right: &Path) -> bool {
         )
 }
 
-fn text(bytes: Vec<u8>, stream: &str) -> String {
-    String::from_utf8(bytes).unwrap_or_else(|error| panic!("bead's {stream} is not UTF-8: {error}"))
-}
-
-#[derive(Debug)]
-#[must_use = "check the command's outcome (for example with assert_ok() or returncode())"]
-pub struct Run {
-    pub status: ExitStatus,
-    pub stdout: String,
-    pub stderr: String,
-}
-
-impl Run {
-    #[track_caller]
-    pub fn utf8(output: Output) -> Self {
-        Self {
-            status: output.status,
-            stdout: text(output.stdout, "standard output"),
-            stderr: text(output.stderr, "standard error"),
-        }
-    }
-
-    pub fn lossy(output: Output) -> Self {
-        Self {
-            status: output.status,
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        }
-    }
-
-    #[track_caller]
-    pub fn assert_ok(&self) -> &Self {
-        assert!(
-            self.status.success(),
-            "bead exited with {}: stderr={:?} stdout={:?}",
-            self.status,
-            self.stderr,
-            self.stdout
-        );
-        self
-    }
-
-    /// Returns this run after checking its exit code or the negative signal number.
-    #[track_caller]
-    pub fn assert_exit(&self, expected: i32) -> &Self {
-        assert_eq!(self.returncode(), expected, "exit status for {self:?}");
-        self
-    }
-
-    /// Checks the JSON error on stderr independently of the process exit status.
-    #[track_caller]
-    pub fn assert_error_code(&self, expected: &str) {
-        let actual = reported_code(self);
-        assert_eq!(actual.as_deref(), Some(expected), "error code for {self:?}");
-    }
-
-    pub fn returncode(&self) -> i32 {
-        match (self.status.code(), self.status.signal()) {
-            (Some(code), _) => code,
-            (None, Some(signal)) => -signal,
-            (None, None) => panic!("{:?} has neither an exit code nor a signal", self.status),
-        }
-    }
-
-    pub fn crashed(&self) -> bool {
-        self.stderr.contains("panicked at") || matches!(self.returncode(), 101 | -6 | -11)
-    }
-}
-
 pub fn converge(machines: &[&Machine]) {
     for machine in machines.iter().chain(machines) {
         machine.bead(["sync"]);
     }
     let exports: BTreeSet<String> = machines.iter().map(|machine| machine.export()).collect();
     assert!(exports.len() <= 1, "the machines did not converge");
-}
-
-pub fn code(run: &Run) -> String {
-    reported_code(run).unwrap_or_else(|| panic!("bead reported no error code: {}", run.stderr))
-}
-
-pub fn reported_code(run: &Run) -> Option<String> {
-    let document = crate::parse_json(&run.stderr).ok()?;
-    document["error"]["code"].as_str().map(str::to_owned)
-}
-
-pub fn failure_code(run: &Run) -> Option<String> {
-    reported_code(run).or_else(|| run.crashed().then(|| "CRASH".to_owned()))
 }
 
 #[cfg(test)]
@@ -467,24 +405,5 @@ mod tests {
             .and_then(|(_, val)| val)
             .and_then(OsStr::to_str);
         assert_eq!(value, Some("backoff@always=skip"));
-    }
-
-    #[test]
-    fn command_assertions_check_success_exit_status_and_error_code_independently() {
-        let ok = Run {
-            status: ExitStatus::from_raw(0),
-            stdout: "hello".to_owned(),
-            stderr: String::new(),
-        };
-        assert_eq!(ok.assert_ok().stdout, "hello");
-        let failed = Run {
-            status: ExitStatus::from_raw(2 << 8),
-            stdout: String::new(),
-            stderr: r#"{"error":{"code":"USAGE"}}"#.to_owned(),
-        };
-        failed.assert_exit(2).assert_error_code("USAGE");
-        assert!(std::panic::catch_unwind(|| failed.assert_ok()).is_err());
-        assert!(std::panic::catch_unwind(|| failed.assert_exit(1)).is_err());
-        assert!(std::panic::catch_unwind(|| failed.assert_error_code("IO")).is_err());
     }
 }

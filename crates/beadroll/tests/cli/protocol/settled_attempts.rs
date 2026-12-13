@@ -73,10 +73,7 @@ fn multievent_update_lost_ack_applies_whole_transaction() {
     assert_eq!(last["title"].as_str(), Some("accepted title"));
     assert_eq!(last["labels"], Json::from(vec![Json::from("accepted")]));
     assert_eq!(last["claim"]["thread"].as_str(), Some("a-thread-0001"));
-    assert_eq!(
-        s.a.bead(["info"]).unwrap()["integrity"],
-        Json::Array(Vec::new())
-    );
+    assert_eq!(s.a.info()["integrity"], Json::Array(Vec::new()));
 }
 
 #[test]
@@ -113,15 +110,12 @@ fn delayed_push_after_timeout_and_absent_fetch_must_not_fork() {
         comment_texts(&last),
         ["work while the attempt is unsettled"]
     );
-    assert_eq!(
-        s.a.bead(["info"]).unwrap()["integrity"],
-        Json::Array(Vec::new())
-    );
+    assert_eq!(s.a.info()["integrity"], Json::Array(Vec::new()));
     if last.get("claim").is_some() {
         assert_eq!(last["claim"]["thread"].as_str(), Some("a-thread-0001"));
     } else {
         for machine in [&s.a, &s.b] {
-            let claims = machine.bead(["claims"]).unwrap();
+            let claims = machine.expect_json(["claims"]);
             assert_eq!(claims["claims"], Json::Array(Vec::new()));
         }
     }
@@ -137,6 +131,6 @@ fn successful_push_with_nonzero_exit_must_preserve_accepted_claim() {
     let accepted = shown.get("claim").expect("b sees the claim").clone();
     result.assert_ok();
     s.a.bead(["comments", "add", &s.key, "work after retry"]);
-    assert_eq!(s.a.bead(["sync"]).unwrap()["integrity"].as_i64(), Some(0));
+    assert_eq!(s.a.expect_json(["sync"])["integrity"].as_i64(), Some(0));
     assert_eq!(s.a.show(&s.key)["claim"], accepted);
 }

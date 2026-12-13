@@ -91,10 +91,10 @@ fn prime_and_onboard_work_with_and_without_a_tracker() {
     onboard.assert_ok();
     assert!(!onboard.stdout.trim().is_empty(), "onboard printed nothing");
     a.bead(["init", "--prefix", "ex"]);
-    let created = a.bead(["create", "primed"]).unwrap();
+    let created = a.expect_json(["create", "primed"]);
     let key = created["id"].as_str().unwrap();
     a.bead(["claim", key, "--offline"]);
-    let primed = a.bead(["prime"]).unwrap();
+    let primed = a.expect_json(["prime"]);
     let prime = primed["prime"].as_str().unwrap();
     let actor = primed["actor"].as_str().unwrap();
     for wanted in ["bead claim ID", "ALREADY_CLAIMED", "Tracker 'ex'", actor] {
@@ -161,7 +161,7 @@ fn prime_counts_batch_pending_attempt_once() {
     let (_sandbox, m) = crate::rust_only_tracker("batch");
     let p1 = m.create("Pending one");
     let p2 = m.create("Pending two");
-    m.bead(["sync"]).unwrap();
+    m.expect_json(["sync"]);
 
     let stopped = m
         .cmd(["claim", &p1, &p2, "--json"])
@@ -169,7 +169,7 @@ fn prime_counts_batch_pending_attempt_once() {
         .run();
     stopped.assert_exit(98);
 
-    let prime = m.bead(["prime"]).unwrap();
+    let prime = m.expect_json(["prime"]);
     assert_eq!(
         prime["anomalies"]["waiting_attempts"].as_i64(),
         Some(1),
@@ -192,7 +192,7 @@ fn prime_active_peers_tracks_last_activity_per_owner() {
     let i1 = a.create("Alice task");
     let i2 = a.create("Bob task");
 
-    let alice_claim = a.bead(["claim", &i1, "--actor", "alice"]).unwrap();
+    let alice_claim = a.expect_json(["claim", &i1, "--actor", "alice"]);
     let alice_since = alice_claim[0]["claim"]["since"]
         .as_str()
         .unwrap()
@@ -216,7 +216,7 @@ fn prime_active_peers_tracks_last_activity_per_owner() {
         .run();
     bob_comment.assert_ok();
 
-    let prime = a.bead(["prime", "--actor", "observer"]).unwrap();
+    let prime = a.expect_json(["prime", "--actor", "observer"]);
     let peers = &prime["active_peers"];
     let alice = json_find(peers, "owner", "alice");
     let bob = json_find(peers, "owner", "bob");

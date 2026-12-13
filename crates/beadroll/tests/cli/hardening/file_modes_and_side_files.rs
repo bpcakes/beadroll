@@ -252,8 +252,8 @@ mod side_files_ignored {
         for name in [".x.json.1.tmp", "x.json.fork-1"] {
             std::fs::write(own.join("claims").join(name), "{\n").unwrap();
         }
-        let synced = m.bead(["sync"]).expect("a sync report");
-        let info = m.bead(["info"]).expect("bead info prints a record");
+        let synced = m.expect_json(["sync"]);
+        let info = m.info();
         assert_eq!(
             (
                 json_member(&synced, "integrity"),
@@ -313,7 +313,7 @@ mod kill_at_rename {
         assert_eq!(named(&m.store().join("pending"), "", "").len(), 2);
         let retried = m.run(["claim", &key, "--json"]);
         retried.assert_ok();
-        let info = m.bead(["info"]).expect("bead info prints a record");
+        let info = m.info();
         let none = Json::Array(Vec::new());
         assert_eq!(
             (
@@ -370,7 +370,7 @@ mod signing_config_is_inert {
         synced.assert_ok();
         assert!(!log.exists());
         let shown = m.show(&key);
-        let info = m.bead(["info"]).expect("bead info prints a record");
+        let info = m.info();
         let machine = json_member(&info, "machine")
             .as_str()
             .expect("the machine's id");

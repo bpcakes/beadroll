@@ -12,8 +12,8 @@ fn issues(snapshot: &Json) -> &[Json] {
 }
 
 fn snapshot_with_pending(machine: &Machine) -> Json {
-    let snapshot = machine.bead(["snapshot"]).unwrap();
-    let info = machine.bead(["info"]).unwrap();
+    let snapshot = machine.expect_json(["snapshot"]);
+    let info = machine.info();
     assert_eq!(snapshot["pending_ownership"], info["pending_ownership"]);
     assert_eq!(
         snapshot["pending_ownership"].as_array().map(<[Json]>::len),
@@ -41,8 +41,8 @@ fn snapshot_says_what_info_says_and_details_every_issue_as_show_does() {
     let gone = a.create("Gone");
     a.bead(["delete", &gone, "--reason", "not needed"]);
 
-    let snapshot = a.bead(["snapshot"]).unwrap();
-    let info = a.bead(["info"]).unwrap();
+    let snapshot = a.expect_json(["snapshot"]);
+    let info = a.info();
     for member in [
         "workspace",
         "path",
@@ -103,7 +103,7 @@ fn an_issue_keeps_its_uid_when_a_sync_renames_its_key() {
     let export = super::fixtures::import_for_rename(&sandbox, &a);
     b.bead(["import", export.to_str().unwrap(), "--offline"]);
     let uid_of = |machine: &Machine| {
-        let snapshot = machine.bead(["snapshot"]).unwrap();
+        let snapshot = machine.expect_json(["snapshot"]);
         let issues = issues(&snapshot);
         assert_eq!(issues.len(), 1, "{issues:?}");
         assert_eq!(issues[0]["id"], json!("ex-a"));
@@ -115,7 +115,7 @@ fn an_issue_keeps_its_uid_when_a_sync_renames_its_key() {
         machine.bead(["sync"]);
     }
 
-    let renames = a.bead(["info"]).unwrap()["renamed_keys"].clone();
+    let renames = a.info()["renamed_keys"].clone();
     let renames = renames.as_array().unwrap();
     assert_eq!(renames.len(), 1, "{renames:?}");
     let renamed = renames[0]["uid"].as_str().unwrap().to_owned();
@@ -126,7 +126,7 @@ fn an_issue_keeps_its_uid_when_a_sync_renames_its_key() {
         &ours
     };
     for machine in [&a, &b] {
-        let snapshot = machine.bead(["snapshot"]).unwrap();
+        let snapshot = machine.expect_json(["snapshot"]);
         let key_of = |uid: &str| &json_find(&snapshot["issues"], "uid", uid)["id"];
         assert_eq!(key_of(&renamed), &renames[0]["to"]);
         assert_eq!(key_of(kept), &json!("ex-a"));
@@ -152,9 +152,9 @@ fn snapshot_reads_the_journal_when_its_text_file_is_gone() {
     let (_sandbox, a) = crate::tracker("a");
     let first = a.create_with("First", &["--description", "a body"]);
     a.bead(["comments", "add", &first, "a note"]);
-    let before = a.bead(["snapshot"]).unwrap();
+    let before = a.expect_json(["snapshot"]);
     let texts = remove_text_cache(&a);
-    let after = a.bead(["snapshot"]).unwrap();
+    let after = a.expect_json(["snapshot"]);
     assert_eq!(after, before);
     assert_eq!(issues(&after)[0]["description"], json!("a body"));
     assert!(texts.exists(), "snapshot rebuilt {}", texts.display());
@@ -165,10 +165,7 @@ fn snapshot_lists_the_attempts_awaiting_the_remote_as_info_does() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex").synced();
     let first = a.create("First");
-    assert_eq!(
-        a.bead(["snapshot"]).unwrap()["pending_ownership"],
-        json!([])
-    );
+    assert_eq!(a.expect_json(["snapshot"])["pending_ownership"], json!([]));
     crash_after_push(&a, &["claim", &first]);
     snapshot_with_pending(&a);
 }
@@ -177,7 +174,7 @@ fn snapshot_lists_the_attempts_awaiting_the_remote_as_info_does() {
 fn snapshot_reports_quarantined_events_under_integrity_as_info_does() {
     let (_sandbox, a) = crate::tracker("a");
     let first = a.create("First");
-    let before = a.bead(["snapshot"]).unwrap();
+    let before = a.expect_json(["snapshot"]);
     let replica = before["machine"].as_str().unwrap().to_owned();
     let head = before["frontier"][0].as_str().unwrap().to_owned();
     let uid = issues(&before)[0]["uid"].as_str().unwrap().to_owned();
@@ -196,8 +193,8 @@ fn snapshot_reports_quarantined_events_under_integrity_as_info_does() {
     contents.push_str(&json_record(&unknown));
     std::fs::write(&segment, contents).unwrap();
 
-    let snapshot = a.bead(["snapshot"]).unwrap();
-    let info = a.bead(["info"]).unwrap();
+    let snapshot = a.expect_json(["snapshot"]);
+    let info = a.info();
     assert_eq!(snapshot["integrity"], info["integrity"]);
     assert_eq!(
         snapshot["integrity"].as_array().map(<[Json]>::len),
@@ -212,7 +209,7 @@ fn snapshot_reports_quarantined_events_under_integrity_as_info_does() {
 fn human_snapshot_reports_summary_without_reading_text_cache() {
     let (_sandbox, a) = crate::tracker("a");
     a.bead(["create", "First", "--description", "a body"]);
-    a.bead(["snapshot"]).unwrap();
+    a.expect_json(["snapshot"]);
 
     let texts = remove_text_cache(&a);
 
@@ -231,7 +228,7 @@ fn snapshot_fails_with_path_when_meta_json_is_corrupt() {
     let (sandbox, a) = crate::tracker("a");
     a.bead(["create", "Synced"]);
     a.bead(["sync"]);
-    let healthy = a.bead(["snapshot"]).unwrap();
+    let healthy = a.expect_json(["snapshot"]);
     assert!(healthy.get("unpublished").is_none(), "{healthy:?}");
 
     let meta = a.store().join("meta.json");

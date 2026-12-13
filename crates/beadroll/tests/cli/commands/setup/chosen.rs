@@ -6,8 +6,8 @@ use super::remotes::{
     add_rewritten_tracker, offline_store, remember_tracker, save_remote, track_by_name,
 };
 use super::{
-    init_store, json, new_store, origin_with_push_rewrite, read_json, refs, subdirectory,
-    tracked_file, tracked_init,
+    init_store, new_store, origin_with_push_rewrite, read_json, refs, subdirectory, tracked_file,
+    tracked_init,
 };
 
 fn meta(store: &Path) -> Json {
@@ -24,10 +24,10 @@ fn a_remote_chosen_by_its_name_follows_its_url() {
     let (a, store) = new_store(&sandbox);
     let (first, second) = (sandbox.bare("first.git"), sandbox.bare("second.git"));
     a.git(&["remote", "add", "tracker", path_text(&first)]);
-    json(&a, &["sync", "--remote", "tracker"]);
+    a.expect_json(["sync", "--remote", "tracker"]);
     assert_eq!(meta(&store)["remote"].as_str(), Some("tracker"));
     a.git(&["remote", "set-url", "tracker", path_text(&second)]);
-    json(&a, &["create", "after the move"]);
+    a.expect_json(["create", "after the move"]);
     assert!(holds_tracker(&second), "a write did not follow the name");
 }
 
@@ -36,9 +36,9 @@ fn origins_own_url_given_is_reached_as_origin() {
     let sandbox = crate::sandbox();
     let (a, store) = new_store(&sandbox);
     let (own, pushed) = origin_with_push_rewrite(&sandbox, &a);
-    json(&a, &["create", "--offline", "waiting"]);
-    json(&a, &["sync", "--remote", &own]);
-    json(&a, &["create", "after"]);
+    a.expect_json(["create", "--offline", "waiting"]);
+    a.expect_json(["sync", "--remote", &own]);
+    a.expect_json(["create", "after"]);
     assert!(
         !holds_tracker(&pushed),
         "a publish went where the rule sends the URL"
@@ -71,7 +71,7 @@ fn origins_path_spelled_as_a_url_is_a_url_of_its_own() {
     let elsewhere = sandbox.bare("elsewhere.git");
     let rule = format!("url.file://{}.insteadOf", path_text(&elsewhere));
     a.git(&["config", &rule, &spelled]);
-    json(&a, &tracked_init(&spelled));
+    a.expect_json(tracked_init(&spelled));
     assert_eq!(tracked_file(&a)["remote"].as_str(), Some(spelled.as_str()));
     assert!(
         holds_tracker(&elsewhere),
@@ -95,7 +95,7 @@ fn a_tracked_path_one_dot_git_apart_is_a_change() {
         "--remote",
         path_text(&dotted),
     ];
-    json(&a, &init);
+    a.expect_json(init);
     let tracked = a.checkout().join(".beadroll.json");
     let body = std::fs::read_to_string(&tracked).expect("a .beadroll.json");
     std::fs::write(
@@ -128,7 +128,7 @@ fn origin_is_reached_as_configured_where_a_rule_rewrites_it() {
     let rule = format!("url.{}/.insteadOf", path_text(sandbox.root()));
     a.git(&["config", &rule, "company/"]);
     a.set_origin("company/tracker.git");
-    json(&a, &["init", "--prefix", "ex", "--remote", "origin"]);
+    a.expect_json(["init", "--prefix", "ex", "--remote", "origin"]);
     let tip = || {
         let ask = [
             "--git-dir",
@@ -139,7 +139,7 @@ fn origin_is_reached_as_configured_where_a_rule_rewrites_it() {
         git(ask, None)
     };
     let before = tip();
-    json(&a, &["create", "after"]);
+    a.expect_json(["create", "after"]);
     assert_ne!(
         tip(),
         before,
@@ -152,11 +152,11 @@ fn origins_relative_path_made_absolute_is_a_url_of_its_own() {
     let (sandbox, a) = crate::fresh_machine("a");
     let coord = sandbox.bare("coord.git");
     a.set_origin("../coord.git");
-    json(&a, &["init", "--prefix", "ex"]);
+    a.expect_json(["init", "--prefix", "ex"]);
     let elsewhere = sandbox.bare("elsewhere.git");
     let rule = format!("url.{}.insteadOf", path_text(&elsewhere));
     a.git(&["config", &rule, path_text(&coord)]);
-    json(&a, &["sync", "--remote", path_text(&coord)]);
+    a.expect_json(["sync", "--remote", path_text(&coord)]);
     assert!(
         holds_tracker(&elsewhere),
         "the sync took the URL for origin"
@@ -172,6 +172,6 @@ fn a_saved_url_for_a_name_with_a_password_is_still_that_remote() {
     a.git(&["remote", "add", "tracker", configured]);
     track_by_name(&a);
     save_remote(&store, url);
-    let info = json(&a, &["info"]);
+    let info = a.info();
     assert_eq!(info["remote"].as_str(), Some(url), "{info:?}");
 }

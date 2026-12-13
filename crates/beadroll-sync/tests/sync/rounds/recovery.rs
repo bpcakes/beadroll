@@ -134,10 +134,7 @@ fn a_recognised_retry_records_confirmation_when_pending_is_read_only_with_twin_a
         key,
         ws: failed,
     } = stopped_after_confirmation(&sandbox);
-    assert_eq!(
-        a.bead(["info"]).expect("info before retry")["unpublished"].as_i64(),
-        Some(1)
-    );
+    assert_eq!(a.info()["unpublished"].as_i64(), Some(1));
     let pending = failed.dir.join("pending");
     write_older_receipt(&failed, &actor);
     std::fs::write(

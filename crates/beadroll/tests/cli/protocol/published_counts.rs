@@ -6,7 +6,7 @@ fn writes_after_the_sync_round_remain_unpublished() {
         let (sandbox, a) = crate::fresh_rust_machine("a");
         let b = crate::rust_only(&sandbox, "b");
         a.bead(["init", "--prefix", "ex"]);
-        let created = a.bead(["create", "issue"]).unwrap();
+        let created = a.expect_json(["create", "issue"]);
         let key = created["id"].as_str().unwrap();
         if scenario != "unchanged" {
             a.bead(["comments", "add", key, "queued", "--offline"]);
@@ -46,12 +46,12 @@ fn writes_after_the_sync_round_remain_unpublished() {
         let answer = parse_json(&published.stdout).unwrap();
         assert_eq!(answer["unpublished"].as_i64(), Some(1), "{scenario}");
         assert_eq!(
-            a.bead(["info"]).unwrap()["unpublished"].as_i64(),
+            a.info()["unpublished"].as_i64(),
             Some(1),
             "{scenario}: a fresh process reads the saved counts"
         );
         a.bead(["sync"]);
-        assert!(a.bead(["info"]).unwrap().get("unpublished").is_none());
+        assert!(a.info().get("unpublished").is_none());
         b.bead(["sync"]);
         let remote = b.show(key);
         if scenario == "claim" {

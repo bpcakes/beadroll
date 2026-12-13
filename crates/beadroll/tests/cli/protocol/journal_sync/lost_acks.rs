@@ -20,7 +20,7 @@ fn claim(issue: &Json) -> Json {
 
 fn retry_claim(a: &Machine, key: &str) -> Json {
     assert!(a.show(key).get("claim").is_none());
-    claim(&a.bead(["claim", key]).unwrap()[0])
+    claim(&a.expect_json(["claim", key])[0])
 }
 
 fn claim_paused_after_push<'a>(
