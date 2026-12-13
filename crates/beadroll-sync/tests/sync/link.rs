@@ -3,14 +3,14 @@ use std::path::Path;
 use beadroll_store::{REMOTE_REF, Workspace, replica_id};
 use beadroll_sync::{Error, Link, PublishMode, PushOutcome, locked};
 use beadroll_test_support::{
-    Machine, git_on_path, plumbing_in, raw_tree_entry_literal, replace_loose_object, shell_quoted,
+    git_on_path, plumbing_in, raw_tree_entry_literal, replace_loose_object, shell_quoted,
     unpack_objects,
 };
 use rustix::io::Errno;
 use rustix::process::{WaitOptions, wait};
 
 use crate::support::{
-    actor, claim_command, open_link, sandbox, shared_issue, sync_at, text, workspace,
+    actor, claim_command, open_link, sandbox, shared_issue, sync_at, text, tracker, workspace,
 };
 
 fn open_descriptors() -> usize {
@@ -39,8 +39,7 @@ fn a_home_with_a_newline_publishes_paths_the_batch_writer_rejects() {
 
 #[test]
 fn the_gits_a_link_keeps_end_with_it() {
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = tracker();
     a.bead(["create", "x"]);
     a.bead(["sync"]);
     let ws = workspace(&a, sandbox.origin(), &[]);
@@ -67,8 +66,7 @@ fn assert_fetch_refs_removed(link: &Link<'_>) {
 
 #[test]
 fn fetched_heads_are_kept_temporary_refs_removed_and_failed_bookkeeping_fails_no_fetch() {
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = tracker();
     let ws = workspace(&a, sandbox.origin(), &[]);
     let mut link = open_link(&ws, sandbox.origin());
     for n in 0..2 {
@@ -92,8 +90,7 @@ fn fetched_heads_are_kept_temporary_refs_removed_and_failed_bookkeeping_fails_no
 
 #[test]
 fn rebuilding_a_live_link_ends_its_helpers_and_it_can_publish_again() {
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = tracker();
     a.bead(["create", "x"]);
     let ws = workspace(&a, sandbox.origin(), &[]);
     check_helper_lifetimes(&ws, sandbox.origin(), |link| link.rebuild());
@@ -101,8 +98,7 @@ fn rebuilding_a_live_link_ends_its_helpers_and_it_can_publish_again() {
 
 #[test]
 fn maintaining_a_live_link_ends_its_helpers_and_it_can_publish_again() {
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = tracker();
     a.bead(["create", "x"]);
     let log = sandbox.root().join("repack-children");
     let script = r#"#!/bin/sh
@@ -221,8 +217,7 @@ fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths
     use beadroll_test_support::events::{Event, id};
     use beadroll_test_support::json;
 
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = tracker();
     let key = a.create("existing");
     a.bead(["claim", &key]);
     let tip_before = sandbox.journal_tip();
@@ -305,8 +300,7 @@ fn assert_damaged_object(err: Error) {
 
 #[test]
 fn corrupted_local_commit_pointing_to_unsafe_tree_reports_sync_repo_damaged() {
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = tracker();
     let ws = workspace(&a, sandbox.origin(), &[]);
     let mut link = open_link(&ws, sandbox.origin());
     let tip = locked(&ws, || link.fetch()).unwrap().expect("fetched tip");

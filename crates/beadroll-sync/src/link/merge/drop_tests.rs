@@ -11,9 +11,8 @@ use beadroll_store::{
 use beadroll_test_support::events::{claim_data, writer_id};
 use beadroll_test_support::{Gate, Sandbox, alongside, built_bead, events, json};
 
-use super::Link;
 use super::tests::fixture;
-use crate::testing::command_request;
+use crate::testing::{command_request, origin_link};
 use crate::tx::{DropProbe, with_lock_deferred, with_lock_keeping};
 use crate::{Error, Mode, NetworkMode, coordinated_for_answer, synchronise};
 
@@ -74,7 +73,7 @@ fn merge_drop_probe_detects_destruction_while_locked() {
 }
 
 fn observe_merge(sandbox: &Sandbox, ws: &Workspace) -> (Result<(), Error>, Vec<LockState>) {
-    let mut link = Link::new(ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
+    let mut link = origin_link(sandbox, ws);
     observe(ws, || {
         with_lock_deferred(ws, |_, deferred| -> Result<(), Error> {
             let tip = link.fetch()?;
@@ -103,7 +102,7 @@ fn create(seq: u64, replica: &str, key: &str) -> Value {
 #[test]
 fn replacing_a_kept_merge_defers_the_prior_view_until_unlocked() {
     let (sandbox, ws) = fixture("");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
+    let mut link = origin_link(&sandbox, &ws);
     let mut replace = |before: usize, seq: u64, replica: &str, key: &str| {
         let issue = create(seq, replica, key);
         let (result, kept) = with_lock_keeping(&ws, |_, deferred, out| -> Result<(), Error> {
@@ -140,7 +139,7 @@ fn replacing_a_kept_merge_defers_the_prior_view_until_unlocked() {
 #[test]
 fn dropping_a_locked_merge_defers_its_facts_until_unlocked() {
     let (sandbox, ws) = fixture("");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
+    let mut link = origin_link(&sandbox, &ws);
     let observed = Arc::new(Mutex::new(Vec::new()));
     with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         let tip = link.fetch()?;

@@ -2,18 +2,17 @@ use std::path::Path;
 
 use beadroll_core::published::JournalPath;
 use beadroll_git::Oid;
-use beadroll_store::{Endpoint, LockState, Workspace};
+use beadroll_store::{LockState, Workspace};
 use beadroll_test_support::{Machine, Sandbox, built_bead};
 
-use super::{Link, stem};
+use super::stem;
 use crate::synchronise::RenameBaseline;
-use crate::testing::machine_workspace;
+use crate::testing::{machine_workspace, origin_link};
 use crate::tx::{with_lock_deferred, with_lock_keeping};
 use crate::{Error, locked};
 
 pub(super) fn fixture(faults: &str) -> (Sandbox, Workspace) {
-    let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = Sandbox::new(built_bead()).with_tracker("a", "ex");
     a.bead(["create", "first"]);
     let ws = machine_workspace(&sandbox, &a, faults);
     (sandbox, ws)
@@ -22,7 +21,7 @@ pub(super) fn fixture(faults: &str) -> (Sandbox, Workspace) {
 #[test]
 fn completed_merges_keep_their_state_and_counts_across_failed_rounds() {
     let (sandbox, ws) = fixture("");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
+    let mut link = origin_link(&sandbox, &ws);
     let mut baseline = RenameBaseline::Pending;
     let (first, first_state) = with_lock_keeping(&ws, |_, deferred, out| -> Result<_, Error> {
         let tip = link.fetch()?;
@@ -76,7 +75,7 @@ fn completed_merges_keep_their_state_and_counts_across_failed_rounds() {
 fn public_merge_keeps_its_view_until_the_link_is_dropped() {
     let (sandbox, ws) = fixture("");
     for expected in [LockState::Locked, LockState::Unlocked] {
-        let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
+        let mut link = origin_link(&sandbox, &ws);
         let observed = locked(&ws, || -> Result<_, Error> {
             let tip = link.fetch()?;
             link.merge(tip.as_ref())?;

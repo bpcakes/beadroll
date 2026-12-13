@@ -7,7 +7,7 @@ use beadroll_test_support::store::{Arrival, MergeWindow};
 
 use crate::support::{
     Gate, LocalIssue, actor, alongside, claim_command, imported_record, local_issue, sandbox,
-    sync_at, workspace,
+    sync_at, tracker, workspace,
 };
 
 const COUNTED: (&str, &str) = (
@@ -25,8 +25,7 @@ fn keys_kept(ws: &Workspace) -> u64 {
 
 #[test]
 fn a_sync_that_brings_nothing_reads_the_state_once() {
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = tracker();
     a.bead(["create", "x"]);
     a.bead(["create", "y", "--offline"]);
     let ws = workspace(&a, sandbox.origin(), &[COUNTED]);

@@ -3,7 +3,7 @@ use beadroll_test_support::{Machine, Sandbox};
 
 use crate::count::{HOUR, away_from, counts};
 use crate::memo::MemoChange;
-use crate::support::{sandbox, workspace};
+use crate::support::{tracker, workspace};
 
 struct Pair<'a> {
     sandbox: &'a Sandbox,
@@ -125,8 +125,7 @@ impl Pair<'_> {
 
 #[test]
 fn the_count_is_the_slow_count_after_foreign_merges_takeovers_and_lost_acknowledgements() {
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = tracker();
     let key = a.create("x");
     let b = Machine::new(&sandbox, "b").synced();
     let pair = Pair {

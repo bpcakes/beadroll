@@ -57,13 +57,11 @@ fn a_failed_walk_is_damage_unless_a_signal_ended_it() {
 
 #[test]
 fn mismatched_root_bounded_rejects_oversized_root_tree_before_reading() {
-    use beadroll_store::Endpoint;
-    use beadroll_test_support::{Machine, Sandbox, built_bead};
+    use beadroll_test_support::{Sandbox, built_bead};
 
-    use crate::testing::machine_workspace;
+    use crate::testing::{machine_workspace, origin_link};
 
-    let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = Sandbox::new(built_bead()).with_tracker("a", "ex");
     a.bead(["create", "canonical"]);
     a.bead(["sync"]);
 
@@ -90,7 +88,7 @@ fn mismatched_root_bounded_rejects_oversized_root_tree_before_reading() {
     );
 
     let ws = machine_workspace(&sandbox, &a, "");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
+    let mut link = origin_link(&sandbox, &ws);
     let fetch_err = link.fetch().unwrap_err();
     assert_eq!(fetch_err.code().as_str(), "MANIFEST_MISSING", "{fetch_err}");
 

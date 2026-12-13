@@ -6,13 +6,13 @@ use beadroll_core::op::OpName;
 use beadroll_store::{glob_ending, pending_files};
 use beadroll_sync::{Coordinated, Mode, coordinated_until_answered};
 use beadroll_test_support::events::claim_data;
-use beadroll_test_support::{Machine, Sandbox, skipped_as_root};
+use beadroll_test_support::{Sandbox, skipped_as_root};
 
 use crate::support::{
     Gate, LocalIssue, RestoreMode, actor, assert_claim_retry, assert_confirmed_only,
     assert_no_transaction, block_retirement, claim_command, command_signature, coordinated,
     fail_cleanup, local_issue, retry_without_transaction, sandbox, stopped_after_confirmation,
-    sync_at, text, workspace, write_older_receipt,
+    sync_at, text, tracker, workspace, write_older_receipt,
 };
 
 #[test]
@@ -105,8 +105,7 @@ fn a_recognised_retry_records_commitment_even_when_retiring_newer_receipts_fails
 
 #[test]
 fn a_confirmed_claim_drops_its_pending_twin_before_retiring_older_receipts() {
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = tracker();
     let key = a.create("claimable");
     let actor = actor(&a);
     let gate = Gate::new(&sandbox, "confirmed-stale-retire");
@@ -146,8 +145,7 @@ fn a_confirmed_claim_drops_its_pending_twin_before_retiring_older_receipts() {
 
 #[test]
 fn a_recovered_until_answered_attempt_validates_events_and_keeps_receipt_until_retired() {
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = tracker();
     let created = a.bead(["create", "claimable"]).expect("an issue");
     let key = text(&created["id"]);
     let uid = text(&created["uid"]);

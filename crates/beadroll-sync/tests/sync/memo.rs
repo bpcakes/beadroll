@@ -14,7 +14,7 @@ use beadroll_store::{Workspace, claim_files, memo_path, relative, replica_id, se
 use beadroll_sync::{Error, Link, PublishMode, PushOutcome, locked, writing};
 use beadroll_test_support::{Machine, Sandbox, git, loose_object};
 
-use crate::support::{actor, claim_command, open_link, sandbox, workspace};
+use crate::support::{actor, claim_command, open_link, tracker, workspace};
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -136,20 +136,20 @@ struct Setup {
     b: Machine,
 }
 
-fn set_up(sandbox: &Sandbox) -> Setup {
-    let a = Machine::new(sandbox, "a").initialized("ex");
+fn set_up() -> (Sandbox, Setup) {
+    let (sandbox, a) = tracker();
     let key = a.create("x");
-    let b = Machine::new(sandbox, "b").synced();
+    let b = Machine::new(&sandbox, "b").synced();
     b.bead(["create", "from b"]);
     let ws = workspace(&a, sandbox.origin(), &[]);
     round(&ws, sandbox.origin());
-    Setup { a, ws, key, b }
+    (sandbox, Setup { a, ws, key, b })
 }
 
-fn claimed(sandbox: &Sandbox) -> Setup {
-    let setup = set_up(sandbox);
+fn claimed() -> (Sandbox, Setup) {
+    let (sandbox, setup) = set_up();
     claim_command(&setup.ws, &actor(&setup.a), &setup.key).expect("a claim");
-    setup
+    (sandbox, setup)
 }
 
 fn own_segment(ws: &Workspace, n: u32) -> String {
@@ -159,9 +159,8 @@ fn own_segment(ws: &Workspace, n: u32) -> String {
 
 #[test]
 fn a_publish_hashes_only_what_changed_across_a_rotation_a_repaired_tail_and_a_claim() {
-    let sandbox = sandbox();
+    let (sandbox, Setup { a, ws, key, b }) = set_up();
     let origin = sandbox.origin();
-    let Setup { a, ws, key, b } = set_up(&sandbox);
     let rotating = workspace(&a, origin, &[("BEAD_ROTATE_BYTES", "1")]);
     let (first, second) = (own_segment(&ws, 1), own_segment(&ws, 2));
     assert_eq!(settled_round(&ws, origin).hashed, Vec::<String>::new());
@@ -214,9 +213,8 @@ fn a_publish_hashes_only_what_changed_across_a_rotation_a_repaired_tail_and_a_cl
 
 #[test]
 fn a_memo_that_is_missing_stale_or_unreadable_is_not_trusted() {
-    let sandbox = sandbox();
+    let (sandbox, Setup { ws, .. }) = set_up();
     let origin = sandbox.origin();
-    let Setup { ws, .. } = set_up(&sandbox);
     let quiet = settled_round(&ws, origin);
     assert_eq!(quiet.hashed, Vec::<String>::new());
     let all = journal_files(&ws);
@@ -276,9 +274,8 @@ fn a_memo_that_is_missing_stale_or_unreadable_is_not_trusted() {
 
 #[test]
 fn an_attempt_the_merge_replaces_is_known_by_its_new_identity() {
-    let sandbox = sandbox();
+    let (sandbox, Setup { ws, .. }) = claimed();
     let origin = sandbox.origin();
-    let Setup { ws, .. } = claimed(&sandbox);
     let attempt = relative(&ws, &claim_files(&ws).expect("the attempt files")[0]);
     let quiet = settled_round(&ws, origin);
     assert_eq!(quiet.hashed, [attempt.as_str()]);
@@ -301,9 +298,8 @@ fn check_repair(ws: &Workspace, origin: &Path, path: &str, quiet: &Round) {
 
 #[test]
 fn a_memo_written_before_a_file_says_nothing_of_it() {
-    let sandbox = sandbox();
+    let (sandbox, Setup { ws, .. }) = set_up();
     let origin = sandbox.origin();
-    let Setup { ws, .. } = set_up(&sandbox);
     let all = journal_files(&ws);
     let quiet = settled_round(&ws, origin);
     assert_eq!(quiet.hashed, Vec::<String>::new(), "every file settled");
@@ -336,9 +332,8 @@ fn blob_id(ws: &Workspace, path: &str) -> String {
 
 #[test]
 fn a_remembered_blob_sync_git_lost_is_hashed_again() {
-    let sandbox = sandbox();
+    let (sandbox, Setup { a, ws, key, .. }) = set_up();
     let origin = sandbox.origin();
-    let Setup { a, ws, key, .. } = set_up(&sandbox);
     comment(&ws, &a, &key, "unpublished");
     let first = own_segment(&ws, 1);
     MemoChange::Newer(MINUTE).apply(&ws);
@@ -374,9 +369,8 @@ fn a_remembered_blob_sync_git_lost_is_hashed_again() {
 
 #[test]
 fn a_published_blob_sync_git_lost_is_made_again() {
-    let sandbox = sandbox();
+    let (sandbox, Setup { ws, .. }) = set_up();
     let origin = sandbox.origin();
-    let Setup { ws, .. } = set_up(&sandbox);
     let quiet = round(&ws, origin);
     let first = own_segment(&ws, 1);
     let blob = blob_id(&ws, &first);
