@@ -40,7 +40,9 @@ pub use sandbox::{
     raw_tree_entry_literal, replace_loose_object, unpack_objects,
 };
 pub use shell::{git_on_path, shell_quoted, ulimit_block};
-pub use spawned::{Drained, ProcessGroup, Spawned, drain, run_within};
+pub use spawned::{
+    Drained, InputMode, ProcessGroup, Spawned, drain, output_with_input, run_within,
+};
 pub use trackers::{PublishedPair, published_issue};
 pub use wait::{HeldPush, REMOTE_SETTLES, exited_within, wait_until, within};
 

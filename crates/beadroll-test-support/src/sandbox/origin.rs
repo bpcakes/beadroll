@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::process::Stdio;
 
-use super::{Sandbox, git, git_command, plumbing};
+use super::{Sandbox, git, git_command, plumbing, printed};
 
 impl Sandbox {
     pub fn origin_git<I, S>(&self, args: I) -> String
@@ -19,7 +19,17 @@ impl Sandbox {
     }
 
     pub fn origin_plumbing(&self, args: &[&str], input: Option<&[u8]>) -> String {
-        plumbing(&self.origin, args, input, "t", "t@example.invalid")
+        printed(plumbing(
+            &self.origin,
+            args,
+            input,
+            "t",
+            "t@example.invalid",
+        ))
+    }
+
+    pub fn origin_bytes(&self, args: &[&str]) -> Vec<u8> {
+        plumbing(&self.origin, args, None, "t", "t@example.invalid")
     }
 
     pub fn journal_tip(&self) -> String {

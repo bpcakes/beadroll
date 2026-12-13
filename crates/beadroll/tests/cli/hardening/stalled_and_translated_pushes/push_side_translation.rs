@@ -1,10 +1,12 @@
-use std::io::Write as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 
 use beadroll_git::{Ended, PushOutcome, push_outcome};
-use beadroll_test_support::{Machine, Sandbox, executable, json_member, parse_json, shell_quoted};
+use beadroll_test_support::{
+    InputMode, Machine, Sandbox, executable, json_member, output_with_input, parse_json,
+    shell_quoted,
+};
 
 use super::{Env, Setting, WINNER_IDENTITY, applied, git_is_translated, locales};
 use crate::hardening::contains_bytes;
@@ -38,20 +40,8 @@ fn git_in(env: &Env, git_dir: &Path, args: &[&str], data: Option<&[u8]>) -> Outp
         .env_clear()
         .envs(env)
         .env("GIT_DIR", git_dir)
-        .current_dir(git_dir)
-        .stdin(if data.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().unwrap();
-    if let Some(data) = data {
-        let mut input = child.stdin.take().expect("git's standard input");
-        input.write_all(data).unwrap();
-    }
-    child.wait_with_output().unwrap()
+        .current_dir(git_dir);
+    output_with_input(&mut command, data, InputMode::Required).unwrap()
 }
 
 fn printed(output: &Output) -> String {

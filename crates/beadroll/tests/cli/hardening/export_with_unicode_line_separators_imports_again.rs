@@ -1,6 +1,8 @@
 use beadroll_core::json::{Format, write};
 use beadroll_test_support::{Json, Machine, json, json_line, last_line, parse_json, printed_id};
 
+use crate::fixtures::comment_texts;
+
 fn titles() -> [&'static str; 3] {
     ["line\u{2028}sep", "para\u{2029}sep", "nel\u{0085}x"]
 }
@@ -41,12 +43,7 @@ fn own_export_with_unicode_line_separators_imports_again() {
         assert_eq!(issue["title"].as_str(), Some(*title));
         let description = format!("d:{title}");
         assert_eq!(issue["description"].as_str(), Some(description.as_str()));
-        let comments = issue["comments"].as_array().expect("the issue's comments");
-        let texts: Vec<&str> = comments
-            .iter()
-            .map(|comment| comment["text"].as_str().expect("a comment's text"))
-            .collect();
-        assert_eq!(texts, [format!("c:{title}")]);
+        assert_eq!(comment_texts(&issue), [format!("c:{title}")]);
     }
 }
 

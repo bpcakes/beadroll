@@ -1,7 +1,7 @@
 use std::process::Command;
 use std::time::Duration;
 
-use beadroll_test_support::{Machine, Run, UNPROFILED, run_within};
+use beadroll_test_support::{Machine, Run, Sandbox, UNPROFILED, run_within, skipped_as_root};
 use rustix::fs::{Access, access};
 
 mod descriptor_exhaustion;
@@ -9,6 +9,16 @@ mod file_size_limit;
 mod identity_and_config_shapes;
 mod store_damage;
 mod user_supplied_paths;
+
+fn permission_case() -> Option<(Sandbox, Machine, String)> {
+    if skipped_as_root("chmod 0 does not deny access, so EACCES cannot be produced") {
+        return None;
+    }
+    let sandbox = crate::sandbox();
+    let machine = Machine::new(&sandbox, "a").initialized("ex");
+    let key = machine.create("x");
+    Some((sandbox, machine, key))
+}
 
 pub(super) fn limited(machine: &Machine, limit: &str, argv: &[&str]) -> Run {
     let mut command = Command::new("/bin/sh");

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use beadroll_test_support::{Machine, RestoreMode, failure_code, skipped_as_root};
+use beadroll_test_support::{RestoreMode, failure_code};
 
 type Repair = Box<dyn FnOnce()>;
 
@@ -24,9 +24,7 @@ fn chmod(path: &Path, mode: u32) -> Repair {
 
 fn pending_file(store: &Path) -> Repair {
     let pending = store.join("pending");
-    if let Err(error) = std::fs::create_dir(&pending) {
-        assert!(pending.is_dir(), "{error}");
-    }
+    std::fs::create_dir_all(&pending).unwrap();
     std::fs::remove_dir(&pending).unwrap();
     std::fs::write(&pending, "x").unwrap();
     Box::new(move || std::fs::remove_file(&pending).unwrap())
@@ -34,20 +32,15 @@ fn pending_file(store: &Path) -> Repair {
 
 #[test]
 fn store_damage_is_answered_with_a_structured_code() {
-    if skipped_as_root("chmod 0 does not deny access, so EACCES cannot be produced") {
+    let Some((_sandbox, a, key)) = super::permission_case() else {
         return;
-    }
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    let key = a.create("x");
+    };
     a.bead(["sync"]);
     let store = a.store();
     let journal = store.join("events").join(a.replica_id());
     let seg = journal.join("000001.jsonl");
     let claims = journal.join("claims");
-    if let Err(error) = std::fs::create_dir(&claims) {
-        assert!(claims.is_dir(), "{error}");
-    }
+    std::fs::create_dir_all(&claims).unwrap();
     let damage = |name: &str| -> Repair {
         match name {
             "lock dir" => as_dir(&store.join("lock")),

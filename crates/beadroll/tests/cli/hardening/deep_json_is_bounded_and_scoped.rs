@@ -1,20 +1,14 @@
 use std::collections::BTreeSet;
 
-use beadroll_core::json::{Format, Object, write};
 use beadroll_test_support::{
-    Json, Machine, Run, Sandbox, code, json_ids, json_line, last_line, parse_json, path_text, tail,
+    Json, Machine, Run, Sandbox, code, json, json_ids, json_line, last_line, parse_json, path_text,
+    tail,
 };
 
-use crate::commands::fixtures::record_fields;
+use crate::commands::fixtures::record_text;
 
 fn head(key: &str, title: &str) -> String {
-    let mut members = Object::new();
-    members.insert("id".into(), Json::from(key));
-    members.insert("title".into(), Json::from(title));
-    if let Json::Object(common) = record_fields() {
-        members.extend(*common);
-    }
-    let mut written = write(&Json::from(members), Format::ASCII).expect("a record");
+    let mut written = record_text(json!({"id": key, "title": title}), json!({}));
     written.pop();
     written
 }

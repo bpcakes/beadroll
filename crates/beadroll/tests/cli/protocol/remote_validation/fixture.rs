@@ -1,13 +1,14 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt as _;
-use std::path::Path;
 
 pub(super) use beadroll_test_support::raw_tree_entry_literal;
 use beadroll_test_support::{
     Json, Machine, Run, Sandbox, git_command, json, json_line, parse_json,
 };
 
+pub(super) use crate::fixtures::tree::{
+    folder_names, plant_named_machine_folder, publish_events_tree_on, publish_root_tree_on,
+};
 use crate::fixtures::{assert_fallback_ran, error_message, refuse_kept_reader};
 
 pub(super) const PLANTED_ATTEMPT_ID: &str = "019a5555-5555-7000-8000-000000000002";
@@ -115,51 +116,8 @@ pub(super) fn planted_machine_tree(
     sandbox.origin_tree(&machine_entries)
 }
 
-pub(super) fn publish_root_tree_on(
-    sandbox: &Sandbox,
-    ref_name: &str,
-    tip: &str,
-    tree: &str,
-) -> String {
-    let commit = sandbox.origin_plumbing(
-        &["commit-tree", tree, "-p", tip, "-m", "planted remote tree"],
-        None,
-    );
-    sandbox.origin_plumbing(&["update-ref", ref_name, &commit, tip], None);
-    commit
-}
-
-pub(super) fn publish_events_tree_on(
-    sandbox: &Sandbox,
-    ref_name: &str,
-    tip: &str,
-    events: &str,
-) -> String {
-    let manifest = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:manifest.json")], None);
-    let root_entries =
-        format!("040000 tree {events}\tevents\n100644 blob {manifest}\tmanifest.json\n");
-    let tree = sandbox.origin_tree(&root_entries);
-    publish_root_tree_on(sandbox, ref_name, tip, &tree)
-}
-
 pub(super) fn raw_tree_entry(mode: &str, name: &[u8], oid: &str) -> Vec<u8> {
     raw_tree_entry_literal(mode.trim_start_matches('0'), name, oid)
-}
-
-fn append_ls_tree_entries(sandbox: &Sandbox, rev: &str, raw: &mut Vec<u8>) {
-    let existing = sandbox.origin_plumbing(&["ls-tree", rev], None);
-    for line in existing.lines() {
-        let (meta, entry_name) = line.split_once('\t').expect("an ls-tree row");
-        let mut fields = meta.split_whitespace();
-        let entry_mode = fields.next().expect("a mode");
-        let _kind = fields.next().expect("a kind");
-        let entry_oid = fields.next().expect("an oid");
-        raw.extend_from_slice(&raw_tree_entry(
-            entry_mode,
-            entry_name.as_bytes(),
-            entry_oid,
-        ));
-    }
 }
 
 pub(super) fn plant_raw_tree_entry_on(
@@ -175,51 +133,24 @@ pub(super) fn plant_raw_tree_entry_on(
     let mut raw = raw_tree_entry(mode, name, oid);
     match placement {
         TreePlacement::UnderEvents => {
-            append_ls_tree_entries(sandbox, &format!("{base_tip}:events"), &mut raw);
+            raw.extend(sandbox.origin_bytes(&["cat-file", "tree", &format!("{base_tip}:events")]));
             let events = sandbox.literal_tree(&raw);
             publish_events_tree_on(sandbox, ref_name, &tip, &events)
         }
         TreePlacement::AtRoot => {
-            append_ls_tree_entries(sandbox, &format!("{base_tip}^{{tree}}"), &mut raw);
+            raw.extend(sandbox.origin_bytes(&[
+                "cat-file",
+                "tree",
+                &format!("{base_tip}^{{tree}}"),
+            ]));
             let root = sandbox.literal_tree(&raw);
             publish_root_tree_on(sandbox, ref_name, &tip, &root)
         }
     }
 }
 
-pub(super) fn plant_named_machine_folder(sandbox: &Sandbox, name: &[u8], folder: &str) -> String {
-    let tip = sandbox.journal_tip();
-    let existing = sandbox.origin_plumbing(&["ls-tree", &format!("{tip}:events")], None);
-    let mut listing = Vec::new();
-    for line in existing.lines() {
-        listing.extend_from_slice(line.as_bytes());
-        listing.push(0);
-    }
-    listing.extend_from_slice(format!("040000 tree {folder}\t").as_bytes());
-    listing.extend_from_slice(name);
-    listing.push(0);
-    let events = sandbox.origin_plumbing(&["mktree", "-z"], Some(&listing));
-    publish_events_tree_on(sandbox, "refs/beads/journal", &tip, &events)
-}
-
 pub(super) fn issue_titles(machine: &Machine) -> BTreeSet<String> {
     crate::fixtures::titles(machine).into_iter().collect()
-}
-
-pub(super) fn folder_names(dir: &Path) -> BTreeSet<Vec<u8>> {
-    if !dir.exists() {
-        return BTreeSet::new();
-    }
-    std::fs::read_dir(dir)
-        .expect("the events folder")
-        .map(|entry| {
-            entry
-                .expect("a directory entry")
-                .file_name()
-                .as_bytes()
-                .to_vec()
-        })
-        .collect()
 }
 
 pub(super) fn assert_journal_layout(
