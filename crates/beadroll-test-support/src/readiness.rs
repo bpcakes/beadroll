@@ -59,6 +59,17 @@ fn lattice(n: usize, first: usize, blocker: Option<usize>) -> Vec<(String, &'sta
     linked
 }
 
+pub fn sparse_links(n: usize) -> Vec<(String, &'static str)> {
+    let mut linked = Vec::new();
+    if n > 1 {
+        linked.push((key(n / 2), "blocks"));
+    }
+    if n > 1 && n.is_multiple_of(3) {
+        linked.push((key(n - 1), "related"));
+    }
+    linked
+}
+
 pub fn key(n: usize) -> String {
     format!("ex-{n}")
 }

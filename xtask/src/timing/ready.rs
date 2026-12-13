@@ -47,24 +47,22 @@ fn listed(state: &State) -> usize {
 }
 
 pub(crate) fn measure(issues: usize, label: Option<&str>) -> Result<String, Failure> {
-    let mut figures = String::new();
+    let mut report = graph::report(label, "issues", issues, || {
+        format!("readiness of {issues} issues judged five ways")
+    });
     for shape in Shape::ALL {
         let state = state(shape, issues)?;
         let name = shape.name();
-        figures.push_str(&format!("\"{name}_listed\": {}, ", listed(&state)));
+        report.push_str(&format!("\"{name}_listed\": {}, ", listed(&state)));
         for (question, ask) in questions(&state) {
             let (seconds, answer) = fastest(ask);
             let counted = if question == "ready" { "ready" } else { "held" };
-            figures.push_str(&format!(
+            report.push_str(&format!(
                 "\"{name}_{question}_seconds\": {seconds:.4}, \"{name}_{question}_{counted}\": {answer}, "
             ));
         }
     }
-    let label = label.map_or_else(
-        || format!("readiness of {issues} issues judged five ways"),
-        str::to_owned,
-    );
-    Ok(graph::report(&label, "issues", issues, &figures))
+    Ok(report)
 }
 
 #[cfg(test)]

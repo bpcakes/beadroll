@@ -1,4 +1,4 @@
-use beadroll_test_support::readiness::Shape;
+use beadroll_test_support::readiness::{Shape, sparse_links};
 
 use crate::query::ReadyScope;
 use crate::state::State;
@@ -7,9 +7,13 @@ use super::super::Work;
 use super::{History, grows_linearly, key};
 
 fn state(shape: Shape, issues: usize) -> State {
+    linked_state(issues, |n| shape.linked(n))
+}
+
+fn linked_state(issues: usize, links: impl Fn(usize) -> Vec<(String, &'static str)>) -> State {
     let mut history = History::new();
     for n in 1..=issues {
-        history.create(&key(n), &shape.linked(n), &[]);
+        history.create(&key(n), &links(n), &[]);
     }
     history.state()
 }
@@ -37,18 +41,7 @@ fn judging_readiness_reads_each_edge_a_bounded_number_of_times() {
 }
 
 fn sparse(issues: usize) -> State {
-    let mut history = History::new();
-    for n in 1..=issues {
-        let mut linked = Vec::new();
-        if n > 1 {
-            linked.push((key(n / 2), "blocks"));
-        }
-        if n > 1 && n % 3 == 0 {
-            linked.push((key(n - 1), "related"));
-        }
-        history.create(&key(n), &linked, &[]);
-    }
-    history.state()
+    linked_state(issues, sparse_links)
 }
 
 #[test]
