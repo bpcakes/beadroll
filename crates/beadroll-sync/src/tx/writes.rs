@@ -126,10 +126,10 @@ mod tests {
     use beadroll_test_support::{Sandbox, built_bead, json};
 
     use super::{SweptPending, writing, writing_state};
-    use crate::Error;
     use crate::testing::{machine_workspace, store};
     use crate::tx::Tx;
     use crate::tx::tests::{append_waiting_event, machine_with_issue};
+    use crate::{Error, NetworkMode, coordinated_for_answer};
 
     #[test]
     fn a_write_keeping_its_state_is_not_recorded_when_that_state_cannot_be_read() {
@@ -175,6 +175,19 @@ mod tests {
             "the journal itself took the same write"
         );
         assert!(ws.wrote() && ws.committed());
+
+        let after = journal();
+        coordinated_for_answer(
+            &ws,
+            &actor,
+            NetworkMode::Offline,
+            None,
+            "discard state",
+            |tx, _| comment_then_symlink_a_segment(tx),
+        )
+        .expect("a coordinated write keeping no state");
+        std::fs::remove_file(&symlinked).unwrap();
+        assert!(bytes(&journal()) > bytes(&after));
     }
 
     #[test]
