@@ -192,7 +192,7 @@ fn init_tracked_never_pins_a_url_derived_tracker() {
     let sandbox = crate::sandbox();
     let (a, b) = untracked_pair(&sandbox);
     for machine in [&b, &b, &a] {
-        let refused = machine.run(["init", "--tracked", "--json"]);
+        let refused = machine.run_json(["init", "--tracked"]);
         refused.assert_error_code("CONFIG");
         assert!(refused.stderr.contains("URL-derived"), "{}", refused.stderr);
         assert!(!machine.checkout().join(".beadroll.json").exists());
@@ -220,15 +220,14 @@ fn init_refuses_a_published_tracker_it_cannot_adopt() {
     a.expect_json(["init", "--prefix", "ex"]);
     let other = "{\"workspace\": \"01a12a00-0000-7000-8000-000000000000\"}\n";
     std::fs::write(b.checkout().join(".beadroll.json"), other).expect("a tracked file");
-    let refused = b.run(["init", "--json"]);
+    let refused = b.run_json(["init"]);
     refused.assert_error_code("WORKSPACE_MISMATCH");
     assert!(
         refused.stderr.contains("BEAD_WORKSPACE="),
         "{}",
         refused.stderr
     );
-    b.run(["list", "--json"])
-        .assert_error_code("NOT_INITIALIZED");
+    b.run_json(["list"]).assert_error_code("NOT_INITIALIZED");
 }
 
 #[test]
@@ -239,7 +238,7 @@ fn a_move_without_the_tracker_says_how_to_bring_it_along() {
     let moved = empty_origin(&sandbox);
     copy_branches(&sandbox, &moved);
     a.set_origin(&moved);
-    let synced = a.run(["sync", "--json"]);
+    let synced = a.run_json(["sync"]);
     assert_move_advice(&synced, &old, "origin");
     sync_as_advised(&a, &old, "origin");
     a.expect_json(["sync"]);
@@ -250,7 +249,7 @@ fn a_move_without_the_tracker_says_how_to_bring_it_along() {
 #[test]
 fn not_initialized_points_to_sync_first() {
     let (_sandbox, a) = crate::fresh_machine("a");
-    let listed = a.run(["list", "--json"]);
+    let listed = a.run_json(["list"]);
     listed.assert_error_code("NOT_INITIALIZED");
     let error = parse_json(&listed.stderr).expect("a JSON error");
     let message = error["error"]["message"].as_str().expect("a message");
@@ -290,7 +289,7 @@ fn the_advice_to_bring_a_tracker_along_names_the_remote_asked() {
     let moved = empty_origin(&sandbox);
     a.set_origin(&moved);
     let tracker = sandbox.bare("tracker.git");
-    let synced = a.run(["sync", "--remote", path_text(&tracker), "--json"]);
+    let synced = a.run_json(["sync", "--remote", path_text(&tracker)]);
     assert_move_advice(&synced, &old, path_text(&tracker));
     sync_as_advised(&a, &old, path_text(&tracker));
     assert_ne!(
@@ -327,7 +326,7 @@ fn init_tracked_in_a_subdirectory_reads_a_missing_path_from_there() {
         "--remote",
         "../tracker.git",
     ];
-    let run = a.cmd(init.iter().chain(&["--json"])).cwd(&below).run();
+    let run = a.cmd(init).cwd(&below).run_json();
     run.assert_ok();
     assert_eq!(tracked_file(&a)["remote"].as_str(), Some("tracker.git"));
     assert_eq!(refs(&beside), "", "init published beside the checkout");
@@ -352,12 +351,12 @@ fn an_adopted_tracker_does_not_remember_origin_by_its_push_url() {
 fn init_tracked_writes_the_workspace_bead_workspace_named() {
     let (_sandbox, a) = crate::fresh_machine("a");
     let started = a
-        .cmd(["init", "--tracked", "--prefix", "ex", "--json"])
+        .cmd(["init", "--tracked", "--prefix", "ex"])
         .env("BEAD_WORKSPACE", "chosen-ws")
-        .run();
+        .run_json();
     started.assert_ok();
     assert_eq!(tracked_file(&a)["workspace"].as_str(), Some("chosen-ws"));
-    let made = a.run(["create", "found again", "--json"]);
+    let made = a.run_json(["create", "found again"]);
     made.assert_ok();
     assert_eq!(workspace(&a), "chosen-ws");
 }
@@ -386,7 +385,7 @@ fn a_local_origin_moved_away_keeps_its_tracker() {
         let away = sandbox.root().join("away.git");
         std::fs::rename(&there, &away).unwrap();
         assert_eq!(workspace(&a), id, "relative: {relative}");
-        let made = a.run(["create", "while away", "--json"]);
+        let made = a.run_json(["create", "while away"]);
         assert_eq!(
             made.returncode(),
             0,
@@ -436,12 +435,12 @@ fn a_file_url_clone_finds_the_tracker_its_path_has() {
     let clone = sandbox.root().join("by-url");
     let url = format!("file://{}", path_text(&named));
     git(["clone", "-q", &url, path_text(&clone)], None);
-    let info = a.cmd(["info", "--json"]).cwd(&clone).run();
+    let info = a.cmd(["info"]).cwd(&clone).run_json();
     assert_eq!(
         info.assert_json()["workspace"].as_str(),
         Some(workspace(&a).as_str())
     );
-    let listed = a.cmd(["list", "--json"]).cwd(&clone).run();
+    let listed = a.cmd(["list"]).cwd(&clone).run_json();
     listed.assert_ok();
     assert!(
         listed.stdout.contains("made from the path's clone"),

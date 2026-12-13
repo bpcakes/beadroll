@@ -63,7 +63,7 @@ fn damage_title(path: &Path, title: &str) -> String {
 fn invalid_own_remote_record_must_not_disable_sync() {
     let sandbox = crate::sandbox();
     let (a, key) = set_up(&sandbox, Machine::new);
-    a.bead(["sync"]);
+    a.sync();
     crate::fixtures::append_bytes(&last_own_segment(&a), b"null\n");
     let info = a.info();
     let integrity = json_member(&info, "integrity");
@@ -75,7 +75,7 @@ fn invalid_own_remote_record_must_not_disable_sync() {
     );
     let synced = a.expect_json(["sync"]);
     assert_eq!(json_member(&synced, "integrity"), &json!(1));
-    let again = a.run(["sync", "--json"]);
+    let again = a.run_json(["sync"]);
     assert_eq!(
         again.returncode(),
         0,
@@ -97,7 +97,7 @@ fn repair_preserves_a_complete_record_that_only_lacks_newline() {
     std::fs::write(&segment, stripped).expect("the segment without its newline");
     assert_eq!(a.export(), expected);
     a.bead(["create", "after missing separator"]);
-    a.bead(["sync"]);
+    a.sync();
     let listed = a.list(&[]);
     assert_eq!(json_member(&listed, "total"), &json!(2));
     let torn = side_files(&segment, ".torn-");
@@ -148,10 +148,7 @@ fn a_file_forked_twice_keeps_both_copies_whatever_the_event_clock() {
     let pinned = "clock@always=at(1800000000000000000)";
     for n in 1..=2 {
         damage_title(&file.path, &format!("changed here {n}"));
-        let synced =
-            s.b.cmd(["sync", "--json"])
-                .env("BEAD_FAILPOINTS", pinned)
-                .run();
+        let synced = s.b.cmd(["sync"]).env("BEAD_FAILPOINTS", pinned).run_json();
         assert_eq!(synced.returncode(), 0, "{n}: {}", synced.stderr);
         assert_eq!(
             bytes(&file.path),
@@ -167,7 +164,7 @@ fn a_file_forked_twice_keeps_both_copies_whatever_the_event_clock() {
 fn rewritten_confirmed_attempt_is_replaced_by_the_remote_copy_and_kept_beside_it() {
     let s = pair(Machine::new);
     s.a.bead(["claim", &s.key]);
-    s.b.bead(["sync"]);
+    s.b.sync();
     let claims = s.a.store().join("events").join(s.a.id()).join("claims");
     let accepted = beadroll_test_support::files_ending(&claims, ".json")
         .expect("a's attempts")
@@ -199,9 +196,9 @@ fn copied_identity_divergence_across_rotation_refuses_remote_change() {
         .insert("BEAD_ROTATE_BYTES".into(), "9999999".into());
     twin.bead(["update", &key, "--title", "twin branch", "--offline"]);
     a.bead(["update", &key, "--title", "original branch", "--offline"]);
-    a.bead(["sync"]);
+    a.sync();
     let tip = sandbox.remote_journal();
-    let attempted = twin.run(["sync", "--json"]);
+    let attempted = twin.run_json(["sync"]);
     attempted.assert_exit(1).assert_error_code("JOURNAL_FORK");
     assert_eq!(twin.show(&key)["title"], json!("twin branch"));
     assert_eq!(sandbox.remote_journal(), tip);

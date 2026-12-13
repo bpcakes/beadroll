@@ -286,7 +286,7 @@ mod tests {
         let (sandbox, a) = tracker();
         a.bead(["create", "published"]);
         let b = Machine::new(&sandbox, "b");
-        b.bead(["sync"]);
+        b.sync();
         let real_ws = workspace(&b, sandbox.origin(), &[]);
         let real_id = real_ws.id.clone();
 

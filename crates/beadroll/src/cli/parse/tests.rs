@@ -2,12 +2,13 @@ mod receipts;
 
 use std::os::unix::ffi::OsStringExt as _;
 
+use beadroll_test_support::os_args;
+
 use super::*;
 use crate::cli::spec::COMMANDS;
-use crate::testing::args;
 
 pub(super) fn with_globals(list: &[&str]) -> (Namespace, Globals) {
-    match parse(&args(list)) {
+    match parse(&os_args(list)) {
         Parsed::Command(namespace, globals) => (namespace, globals),
         other => panic!("{list:?}: {other:?}"),
     }
@@ -23,7 +24,7 @@ fn usage(list: &[&str]) -> String {
 
 /// Returns the usage message and globals from the same rejected command line.
 pub(super) fn usage_with_globals(list: &[&str]) -> (String, Globals) {
-    match parse(&args(list)) {
+    match parse(&os_args(list)) {
         Parsed::Usage(usage, globals) => (
             String::from_utf8_lossy(&usage.message).into_owned(),
             globals,
@@ -209,7 +210,7 @@ fn errors_name_what_is_missing_or_unknown_and_suggest() {
 
 #[test]
 fn help_is_answered_for_the_command_it_follows() {
-    let page = |list: &[&str]| match parse(&args(list)) {
+    let page = |list: &[&str]| match parse(&os_args(list)) {
         Parsed::Help(Page::Command(spec), _) => spec.id.as_str().to_owned(),
         Parsed::Help(Page::Top, _) => "bead".to_owned(),
         other => panic!("{list:?}: {other:?}"),

@@ -1,4 +1,4 @@
-use beadroll_test_support::{alongside, code, git_command};
+use beadroll_test_support::{alongside, code, git_command, sync_in_order};
 use std::process::Stdio;
 
 use super::converge_and_compare;
@@ -7,8 +7,7 @@ use super::converge_and_compare;
 fn prune_now_on_the_private_sync_repo_during_syncs_is_transient() {
     let sandbox = crate::sandbox();
     let (a, b) = sandbox.initialized_pair("ex");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     let sync_git = a.store().join("sync.git");
     assert!(sync_git.is_dir(), "{}", sync_git.display());
     let mut codes = Vec::new();
@@ -16,7 +15,7 @@ fn prune_now_on_the_private_sync_repo_during_syncs_is_transient() {
         || {
             for i in 0..30 {
                 a.bead(["create", &format!("t{i}")]);
-                let run = a.run(["sync", "--json"]);
+                let run = a.run_json(["sync"]);
                 if run.returncode() != 0 {
                     codes.push(code(&run));
                 }

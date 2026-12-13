@@ -12,7 +12,6 @@ fn a_sync_that_puts_back_a_foreign_journal_reports_the_key_it_changed() {
         a.show(&key)["title"],
         "b reads the rewritten key"
     );
-    let result = b.run(["sync", "--json"]);
-    let report = result.assert_json();
+    let report = b.expect_json(["sync"]);
     replacement.assert_renamed(&report);
 }

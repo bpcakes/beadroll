@@ -1,4 +1,4 @@
-use beadroll_test_support::{Machine, git};
+use beadroll_test_support::{Machine, git, sync_in_order};
 
 use crate::fixtures::{last_event, plant_comment_cycle};
 
@@ -8,12 +8,11 @@ fn close_superseded_by_a_takeover_does_not_answer_closed() {
     let a = Machine::new(&sandbox, "a").initialized("so");
     let b = Machine::new(&sandbox, "b");
     let key = a.create("x");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     a.bead(["claim", &key]);
-    b.bead(["sync"]);
+    b.sync();
     b.bead(["takeover", &key, "--reason", "a looked dead"]);
-    let closed = a.run(["close", &key, "--reason", "done", "--json"]);
+    let closed = a.run_json(["close", &key, "--reason", "done"]);
     let shown = a.show(&key);
     let stale: Vec<String> = shown.get("stale").map_or_else(Vec::new, |stale| {
         let entries = stale.as_array().expect("stale is a list");

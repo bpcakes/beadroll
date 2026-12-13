@@ -25,12 +25,12 @@ fn full_segments_are_never_rewritten() {
         let title = format!("issue {n}");
         a.bead(["create", &title, "-d", &body]);
     }
-    a.bead(["sync"]);
+    a.sync();
     let before = published(sandbox.origin());
     let segments: Vec<&String> = before.keys().filter(|p| p.starts_with("events/")).collect();
     assert!(segments.len() > 3, "{segments:?}");
     a.bead(["create", "one more"]);
-    a.bead(["sync"]);
+    a.sync();
     let after = published(sandbox.origin());
     for path in &segments[..segments.len() - 1] {
         assert_eq!(before[*path], after[*path], "{path}");
@@ -55,7 +55,7 @@ fn tracked_workspace_id_and_a_separate_coordination_remote() {
     ];
     a.bead(init);
     a.bead(["create", "shared"]);
-    a.bead(["sync"]);
+    a.sync();
     let another = sandbox.bare("another-origin.git");
     let elsewhere = sandbox.clone("elsewhere", Some(&another));
     let config = ".beadroll.json";
@@ -83,6 +83,6 @@ fn tracked_workspace_id_and_a_separate_coordination_remote() {
     };
     assert_eq!(count("--all"), count("refs/beads/journal"));
     let c = Machine::new(&sandbox, "c").initialized("zz");
-    let refused = c.run(["sync", "--remote", coordination, "--json"]);
+    let refused = c.run_json(["sync", "--remote", coordination]);
     refused.assert_error_code("WORKSPACE_MISMATCH");
 }

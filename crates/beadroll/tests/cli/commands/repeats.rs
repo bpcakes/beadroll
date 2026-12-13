@@ -1,5 +1,5 @@
 use super::fixtures::ok;
-use beadroll_test_support::{Json, Machine, Sandbox, parse_json};
+use beadroll_test_support::{Json, Machine, Sandbox, parse_json, sync_in_order};
 
 fn set_up(sandbox: &Sandbox) -> (Machine, String) {
     let a = Machine::new(sandbox, "a").initialized("ex");
@@ -33,7 +33,7 @@ fn a_repeated_close_delete_or_reopen_writes_nothing_and_keeps_the_reason() {
         ]
     );
     assert_eq!(a.show(&key)["close_reason"].as_str(), Some("first reason"));
-    let json = a.run(["close", &key, "--json"]);
+    let json = a.run_json(["close", &key]);
     let json = parse_json(&json.stdout).expect("one JSON document");
     assert_eq!(json[0]["unchanged"].as_str(), Some("already closed"));
     assert_eq!(ops(&a, &key), ["create", "close"]);
@@ -88,8 +88,7 @@ fn a_repeated_close_still_settles_a_disputed_status() {
     let b = Machine::new(&sandbox, "b").synced();
     ok(&b, &["update", &key, "--status", "deferred", "--offline"]);
     ok(&a, &["close", &key, "-r", "by a"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    sync_in_order(&[&b, &a]);
     let disputed = |machine: &Machine| -> Json { machine.show(&key)["conflicts"].clone() };
     assert!(disputed(&a).get("status").is_some(), "{:?}", disputed(&a));
     assert_eq!(a.show(&key)["status"].as_str(), Some("closed"));

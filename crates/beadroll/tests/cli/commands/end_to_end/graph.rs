@@ -27,7 +27,7 @@ fn readiness_follows_the_rule_br_uses() {
         BTreeSet::from([feature, subtask.clone()]).is_subset(&ready),
         "{ready:?}"
     );
-    let cycle = a.run(["dep", "add", &subtask, &epic, "--json"]);
+    let cycle = a.run_json(["dep", "add", &subtask, &epic]);
     cycle.assert_error_code("CYCLE");
 }
 
@@ -35,7 +35,7 @@ fn readiness_follows_the_rule_br_uses() {
 fn cycle_formed_by_a_merge_is_reported_and_never_ready() {
     let (_sandbox, TwoMachines { a, b, x, y }) = two_machines();
     a.bead(["dep", "add", &x, &y]);
-    a.run(["dep", "add", &y, &x, "--json"])
+    a.run_json(["dep", "add", &y, &x])
         .assert_error_code("CYCLE");
     b.bead(["dep", "add", &y, &x]);
     settle(&[&a, &b]);
@@ -49,10 +49,10 @@ fn cycle_formed_by_a_merge_is_reported_and_never_ready() {
 #[test]
 fn a_parent_change_cannot_form_a_loop() {
     let (_sandbox, TwoMachines { a, x, y, .. }) = two_machines();
-    let own = a.run(["update", &x, "--parent", &x, "--json"]);
+    let own = a.run_json(["update", &x, "--parent", &x]);
     own.assert_error_code("CYCLE");
     a.bead(["update", &y, "--parent", &x]);
-    let around = a.run(["update", &x, "--parent", &y, "--json"]);
+    let around = a.run_json(["update", &x, "--parent", &y]);
     around.assert_error_code("CYCLE");
     let cycles = a.expect_json(["dep", "cycles"]);
     assert_eq!(cycles["count"].as_i64(), Some(0));
@@ -138,7 +138,7 @@ fn an_empty_dependency_type_is_no_type_given() {
 fn removing_a_dependency_that_is_not_there_is_refused() {
     let (_sandbox, a, x, y) = two_issues();
     let before = event_count(&a);
-    let none = a.run(["dep", "remove", &x, &y, "--json"]);
+    let none = a.run_json(["dep", "remove", &x, &y]);
     none.assert_error_code("VALIDATION");
     assert!(
         none.stderr.contains("does not depend on"),
@@ -146,7 +146,7 @@ fn removing_a_dependency_that_is_not_there_is_refused() {
         none.stderr
     );
     a.bead(["dep", "add", &x, &y]);
-    let wrong = a.run(["dep", "remove", &x, &y, "--type", "related", "--json"]);
+    let wrong = a.run_json(["dep", "remove", &x, &y, "--type", "related"]);
     wrong.assert_error_code("VALIDATION");
     let listed = a.expect_json(["dep", "list", &x]);
     assert_eq!(
@@ -155,7 +155,7 @@ fn removing_a_dependency_that_is_not_there_is_refused() {
         "the edge was lost"
     );
     a.bead(["dep", "remove", &x, &y]);
-    let removed = a.run(["dep", "remove", &x, &y, "--json"]);
+    let removed = a.run_json(["dep", "remove", &x, &y]);
     assert_eq!(
         code(&removed),
         "VALIDATION",
@@ -192,8 +192,8 @@ fn a_loop_through_an_inherited_prerequisite_is_refused() {
     let (_sandbox, a, x, y) = two_issues();
     a.bead(["dep", "add", &x, &y]);
     let refused = [
-        a.run(["update", &y, "--parent", &x, "--json"]),
-        a.run(["dep", "add", &y, &x, "--type", "parent-child", "--json"]),
+        a.run_json(["update", &y, "--parent", &x]),
+        a.run_json(["dep", "add", &y, &x, "--type", "parent-child"]),
     ];
     for run in &refused {
         run.assert_error_code("CYCLE");
@@ -202,11 +202,11 @@ fn a_loop_through_an_inherited_prerequisite_is_refused() {
     let child = a.create_with("child", &["--parent", &parent]);
     let grandchild = a.create_with("grandchild", &["--parent", &child]);
     for target in [&child, &grandchild] {
-        let run = a.run(["dep", "add", &parent, target, "--json"]);
+        let run = a.run_json(["dep", "add", &parent, target]);
         assert_eq!(code(&run), "CYCLE", "{target}: {}", run.stderr);
     }
     let other = a.create("other");
-    let moved = a.run(["update", &other, "--parent", &parent, "--json"]);
+    let moved = a.run_json(["update", &other, "--parent", &parent]);
     moved.assert_ok();
     let blocked = a.expect_json(["blocked"]);
     for row in blocked.as_array().unwrap() {
@@ -281,7 +281,7 @@ fn a_loop_is_judged_on_the_graph_as_it_will_be() {
     let d = made("d", Some(&c));
     let p = made("p", None);
     a.bead(["dep", "add", &p, &d]);
-    let moved = a.run(["update", &c, "--parent", &p, "--json"]);
+    let moved = a.run_json(["update", &c, "--parent", &p]);
     assert_eq!(
         code(&moved),
         "CYCLE",
@@ -292,7 +292,7 @@ fn a_loop_is_judged_on_the_graph_as_it_will_be() {
     let h = made("h", Some(&g));
     let i = made("i", None);
     a.bead(["dep", "add", &g, &i]);
-    let looped = a.run(["dep", "add", &i, &h, "--json"]);
+    let looped = a.run_json(["dep", "add", &i, &h]);
     assert_eq!(
         code(&looped),
         "CYCLE",
@@ -303,7 +303,7 @@ fn a_loop_is_judged_on_the_graph_as_it_will_be() {
     let k = made("k", Some(&p1));
     let p2 = made("p2", None);
     a.bead(["dep", "add", &p2, &p1]);
-    let moved = a.run(["update", &k, "--parent", &p2, "--json"]);
+    let moved = a.run_json(["update", &k, "--parent", &p2]);
     assert_eq!(
         moved.returncode(),
         0,
@@ -328,14 +328,14 @@ fn a_new_issue_under_two_parents_that_close_a_loop_is_refused() {
     a.bead(["dep", "add", &p2, &x]);
     a.bead(["dep", "add", &x, &p1]);
     let deps = format!("parent-child:{p2}");
-    let under = a.run(["create", "n", "--parent", &p1, "--deps", &deps, "--json"]);
+    let under = a.run_json(["create", "n", "--parent", &p1, "--deps", &deps]);
     under.assert_error_code("CYCLE");
     let both = format!("parent-child:{p1},parent-child:{p2}");
-    let named = a.run(["create", "n3", "--deps", &both, "--json"]);
+    let named = a.run_json(["create", "n3", "--deps", &both]);
     named.assert_error_code("CYCLE");
     let (q1, q2) = (a.create("q1"), a.create("q2"));
     let fine = format!("parent-child:{q2}");
-    let ok = a.run(["create", "m", "--parent", &q1, "--deps", &fine, "--json"]);
+    let ok = a.run_json(["create", "m", "--parent", &q1, "--deps", &fine]);
     assert_eq!(
         ok.returncode(),
         0,
@@ -361,7 +361,7 @@ fn only_dep_cycles_takes_blocking_only() {
     ];
     for form in forms {
         let args = || form.iter().copied().chain(["--blocking-only"]);
-        let refused = a.run(args().chain(["--json"]));
+        let refused = a.run_json(args());
         assert_eq!(code(&refused), "VALIDATION", "{form:?}: {}", refused.stderr);
         assert!(refused.stdout.is_empty(), "{form:?}: {}", refused.stdout);
         let human = a.run(args());

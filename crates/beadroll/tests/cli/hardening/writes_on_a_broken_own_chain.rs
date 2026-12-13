@@ -32,7 +32,7 @@ fn create_on_a_broken_own_chain_is_a_structured_error_and_writes_nothing() {
     lines.push(write(&bad, COMPACT_ASCII).unwrap());
     std::fs::write(&segment, lines.join("\n") + "\n").unwrap();
     let before = std::fs::read_to_string(&segment).unwrap();
-    let proc = a.run(["create", "after the break", "--json"]);
+    let proc = a.run_json(["create", "after the break"]);
     assert!(
         !proc.crashed(),
         "create on a broken own chain crashed:\n{}",
@@ -44,7 +44,7 @@ fn create_on_a_broken_own_chain_is_a_structured_error_and_writes_nothing() {
         before,
         "an inert event was appended"
     );
-    let title = a.run(["update", key, "--title", "renamed", "--json"]);
+    let title = a.run_json(["update", key, "--title", "renamed"]);
     title.assert_error_code("JOURNAL_FORK");
     assert_eq!(
         std::fs::read_to_string(&segment).unwrap(),

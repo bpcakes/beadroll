@@ -1,4 +1,3 @@
-use std::ffi::OsString;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -10,10 +9,6 @@ pub(crate) use beadroll_test_support::store::{actor, settings, without_origin, w
 use beadroll_test_support::{Gate, Machine, Sandbox, alongside, built_bead, git};
 
 use crate::commands::{Held, Line};
-
-pub(crate) fn args(words: &[&str]) -> Vec<OsString> {
-    words.iter().map(OsString::from).collect()
-}
 
 pub(crate) fn texts(lines: &[Line]) -> Vec<String> {
     lines.iter().map(Line::text).collect()

@@ -80,7 +80,7 @@ mod compat_custom_statuses {
         assert!(shown.stdout.contains("by unknown"), "{}", shown.stdout);
         a.bead(["update", "ex-odd", "--title", "still custom"]);
         assert_eq!(a.show("ex-odd")["status"], json!("invalid"));
-        let refused = a.run(["update", "ex-open", "--status", "invalid", "--json"]);
+        let refused = a.run_json(["update", "ex-open", "--status", "invalid"]);
         assert_eq!(
             (refused.returncode(), code(&refused).as_str()),
             (1, "VALIDATION")
@@ -88,7 +88,7 @@ mod compat_custom_statuses {
         a.bead(["close", "ex-odd"]);
         assert_eq!(a.show("ex-odd")["status"], json!("closed"));
         std::fs::write(&source, json_record(&records[3])).expect("the malformed export");
-        let malformed = a.run(["import", source_arg, "--json"]);
+        let malformed = a.run_json(["import", source_arg]);
         assert_eq!(
             (malformed.returncode(), code(&malformed).as_str()),
             (1, "VALIDATION")

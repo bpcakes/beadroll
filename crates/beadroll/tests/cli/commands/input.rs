@@ -20,11 +20,9 @@ fn assert_validation(run: &Run) {
 fn non_utf8_input_is_a_structured_error() {
     let (sandbox, machine) = crate::tracker("non-utf8");
     let title = OsStr::from_bytes(b"bad\xfftitle");
-    let created = machine
-        .cmd([OsStr::new("create"), title, OsStr::new("--json")])
-        .run();
+    let created = machine.run_json([OsStr::new("create"), title]);
     assert_validation(&created);
-    let listed = machine.run(["list", "--all", "--limit", "0", "--json"]);
+    let listed = machine.run_json(["list", "--all", "--limit", "0"]);
     assert_eq!(listed.assert_json()["issues"], json!([]));
     assert!(
         !listed.stdout.contains("bad") && !listed.stdout.contains("\\ud"),
@@ -35,13 +33,7 @@ fn non_utf8_input_is_a_structured_error() {
     let raw = sandbox.root().join("raw.txt");
     std::fs::write(&raw, b"caf\xff").unwrap();
     let key = machine.create("file target");
-    let updated = machine.run([
-        "update",
-        &key,
-        "--description-file",
-        raw.to_str().unwrap(),
-        "--json",
-    ]);
+    let updated = machine.run_json(["update", &key, "--description-file", raw.to_str().unwrap()]);
     assert_validation(&updated);
     let shown = machine.show(&key);
     assert!(shown.get("description").is_none(), "{shown:?}");
@@ -51,11 +43,11 @@ fn non_utf8_input_is_a_structured_error() {
 fn import_keeps_a_cycle_its_records_form_and_dep_cycles_reports_it() {
     let (sandbox, machine) = crate::tracker("cycled");
     let looped = sandbox.records("looped.jsonl", &mutual_dependencies());
-    let imported = machine.run(["import", looped.to_str().unwrap(), "--json"]);
+    let imported = machine.run_json(["import", looped.to_str().unwrap()]);
     imported.assert_ok();
     let cycles = machine.expect_json(["dep", "cycles"]);
     assert_eq!(cycles["count"].as_i64(), Some(1), "{cycles:?}");
-    let by_hand = machine.run(["dep", "add", "ex-b", "ex-a", "--json"]);
+    let by_hand = machine.run_json(["dep", "add", "ex-b", "ex-a"]);
     by_hand.assert_error_code("CYCLE");
 }
 
@@ -68,14 +60,14 @@ fn import_probes_dependencies_before_writing() {
         record("ex-b", "B", json!({})),
     ];
     let typed = sandbox.records("typed.jsonl", &records);
-    let imported = machine.run(["import", typed.to_str().unwrap(), "--json"]);
+    let imported = machine.run_json(["import", typed.to_str().unwrap()]);
     assert_validation(&imported);
     assert_eq!(machine.info()["integrity"], json!([]));
     crate::fixtures::assert_no_issues(&machine);
 
     let records = [record("ex-c", "C", json!({"dependencies": ["ex-b"]}))];
     let bare = sandbox.records("bare.jsonl", &records);
-    let imported = machine.run(["import", bare.to_str().unwrap(), "--json"]);
+    let imported = machine.run_json(["import", bare.to_str().unwrap()]);
     assert_ne!(imported.returncode(), 0, "{}", imported.stdout);
     assert!(!imported.crashed(), "{}", imported.stderr);
     let listed = machine.list(&["--all", "--id", "ex-c", "--limit", "0"]);
@@ -139,7 +131,7 @@ fn dangling_dependency_can_be_retracted_before_its_target_exists() {
 
     let retracted = machine(&sandbox, "retracted");
     retracted.bead(["import", a.to_str().unwrap()]);
-    let removed = retracted.run(["dep", "remove", "ex-a", "ex-b", "--json"]);
+    let removed = retracted.run_json(["dep", "remove", "ex-a", "ex-b"]);
     assert_eq!(removed.returncode(), 0, "dep remove: {}", removed.stderr);
     retracted.bead(["import", b.to_str().unwrap()]);
     let check = |machine: &Machine, step: &str| {
@@ -168,7 +160,7 @@ fn invalid_import_fails_instead_of_counting_an_inert_event() {
     let (sandbox, machine) = crate::tracker("invalid-import");
     let invalid = record("ex-invalid", "discarded", json!({"status": "NOT A STATUS"}));
     let source = sandbox.records("invalid.jsonl", &[invalid]);
-    let imported = machine.run(["import", &source.display().to_string(), "--json"]);
+    let imported = machine.run_json(["import", &source.display().to_string()]);
     assert_ne!(imported.returncode(), 0, "{}", imported.stdout);
     let error = strict_json(&imported.stderr)["error"].clone();
     assert_eq!(error["code"].as_str(), Some("VALIDATION"), "{error:?}");
@@ -184,7 +176,7 @@ fn nullable_import_values_do_not_crash_render_or_export() {
         json!({"comments": [{"id": 1, "author": null, "text": "hello", "created_at": null}]}),
     );
     let comments = sandbox.records("nullable-comment.jsonl", &[commented]);
-    let imported = machine.run(["import", &comments.display().to_string(), "--json"]);
+    let imported = machine.run_json(["import", &comments.display().to_string()]);
     imported.assert_ok();
     for args in [["show", "ex-null"], ["comments", "ex-null"]] {
         let result = machine.run(args);
@@ -200,7 +192,7 @@ fn nullable_import_values_do_not_crash_render_or_export() {
         ]}),
     );
     let dependencies = sandbox.records("nullable-dependencies.jsonl", &[depending]);
-    let imported = machine.run(["import", &dependencies.display().to_string(), "--json"]);
+    let imported = machine.run_json(["import", &dependencies.display().to_string()]);
     imported.assert_ok();
     let exported = machine.run(["export"]);
     exported.assert_ok();
@@ -212,7 +204,7 @@ fn a_record_without_a_creation_time_is_not_imported() {
     machine.bead(["create", "listed first"]);
     let untimed = record("ex-untimed", "no time", json!({"created_at": null}));
     let source = sandbox.records("no-creation-time.jsonl", &[untimed]);
-    let imported = machine.run(["import", &source.display().to_string(), "--json"]);
+    let imported = machine.run_json(["import", &source.display().to_string()]);
     imported.assert_exit(1);
     let hint = beadroll_core::code::Code::Validation.spec().default_hint;
     assert_eq!(
@@ -255,7 +247,7 @@ fn an_escaped_lone_surrogate_fails_the_import_wherever_it_is() {
     for (name, bad) in cases {
         let source = sandbox.root().join(format!("{name}.jsonl"));
         std::fs::write(&source, format!("{good}\n{bad}\n")).unwrap();
-        let imported = machine.run(["import", &source.display().to_string(), "--json"]);
+        let imported = machine.run_json(["import", &source.display().to_string()]);
         assert_eq!(imported.returncode(), 1, "{name}: {}", imported.stdout);
         let error = strict_json(&imported.stderr)["error"].clone();
         assert_eq!(error["code"], json!("VALIDATION"), "{name}: {error:?}");
@@ -388,7 +380,7 @@ fn import_refuses_a_blank_title_and_a_dependency_of_another_record() {
     ];
     for (name, records, said) in cases {
         let file = sandbox.records(&format!("{name}.jsonl"), &records);
-        let imported = machine.run(["import", file.to_str().unwrap(), "--json"]);
+        let imported = machine.run_json(["import", file.to_str().unwrap()]);
         assert_eq!(code(&imported), "VALIDATION", "{name}: {}", imported.stderr);
         assert!(
             imported.stderr.contains(said),
@@ -413,7 +405,7 @@ fn memories_and_records_without_a_prefix_are_refused() {
     for (name, record, said) in cases {
         let file = sandbox.records(&format!("{name}.jsonl"), &[record]);
         let machine = beadroll_test_support::Machine::new(&sandbox, name);
-        let run = machine.run(["init", "--import", file.to_str().unwrap(), "--json"]);
+        let run = machine.run_json(["init", "--import", file.to_str().unwrap()]);
         assert_eq!(code(&run), "VALIDATION", "{name}: {}", run.stderr);
         assert!(run.stderr.contains(said), "{name}: {}", run.stderr);
     }

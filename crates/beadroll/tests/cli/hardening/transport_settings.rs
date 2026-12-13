@@ -199,14 +199,14 @@ fn assert_bead_syncs(machine: &Machine, checkout: &Path) {
     let created = created.expect("the new issue");
     let issue = created.get("id").and_then(Json::as_str);
     let issue = issue.expect("the issue's id");
-    let sync = machine.cmd(["sync", "--json"]).cwd(checkout).run();
+    let sync = machine.cmd(["sync"]).cwd(checkout).run_json();
     assert_eq!(
         sync.returncode(),
         0,
         "git reaches the remote from this checkout, bead does not: {}",
         sync.stderr
     );
-    let claim = machine.cmd(["claim", issue, "--json"]).cwd(checkout).run();
+    let claim = machine.cmd(["claim", issue]).cwd(checkout).run_json();
     claim.assert_ok();
 }
 

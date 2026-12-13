@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, shell_quoted};
+use beadroll_test_support::{Json, Machine, shell_quoted, sync_in_order};
 
 use crate::commands::fixtures::{count, ops};
 use crate::fixtures::{crash_after_push, crash_before_push};
@@ -8,7 +8,7 @@ fn crash_before_push_of_a_later_command_keeps_the_accepted_close() {
     let (_sandbox, a) = crate::tracker("crash");
     let x = a.create("X");
     let y = a.create("Y");
-    a.bead(["sync"]);
+    a.sync();
     let close = ["update", &x, "--claim", "--status", "closed", "--json"];
     crash_after_push(&a, &close);
     crash_before_push(a.cmd(["claim", &y, "--json"]));
@@ -29,7 +29,7 @@ fn unresolved_later_command_keeps_the_accepted_release() {
     let x = a.create("X");
     let y = a.create("Y");
     a.bead(["claim", &x]);
-    a.bead(["sync"]);
+    a.sync();
     crash_after_push(&a, &["release", &x, "--json"]);
     let gate = sandbox.root().join("gate");
     std::fs::create_dir(&gate).unwrap();
@@ -39,14 +39,14 @@ fn unresolved_later_command_keeps_the_accepted_release() {
     );
     let hook = sandbox.timed_hook("pre-receive", &script);
     let later = a
-        .cmd(["claim", &y, "--json"])
+        .cmd(["claim", &y])
         .env("BEAD_NET_TIMEOUT", crate::GIVE_UP_ON_A_HELD_PUSH)
-        .run();
+        .run_json();
     std::fs::remove_dir(&gate).unwrap();
     sandbox.await_remote_settled();
     std::fs::remove_file(&hook).unwrap();
     later.assert_exit(1).assert_error_code("UNRESOLVED");
-    let retry = a.run(["release", &x, "--json"]);
+    let retry = a.run_json(["release", &x]);
     assert_eq!(
         retry.returncode(),
         0,
@@ -65,18 +65,17 @@ fn failed_later_command_does_not_make_the_retry_reapply_edits() {
     let (sandbox, a) = crate::tracker("overwrite");
     let x = a.create("X");
     let y = a.create("Y");
-    a.bead(["sync"]);
+    a.sync();
     let b = Machine::new(&sandbox, "overwrite-b").synced();
     let retitle = ["update", &x, "--claim", "--title", "from-A", "--json"];
     crash_after_push(&a, &retitle);
-    b.bead(["sync"]);
+    b.sync();
     b.bead(["update", &x, "--title", "from-B"]);
-    b.bead(["sync"]);
+    b.sync();
     crash_before_push(a.cmd(["claim", &y, "--json"]));
     let retry = a.run(retitle);
     retry.assert_ok();
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     assert_eq!(
         b.show(&x).get("title"),
         Some(&Json::from("from-B")),

@@ -30,7 +30,7 @@ fn first_sync_and_claim_work_under_a_translated_git() {
     a.bead(["init", "--prefix", "lo", "--offline"]);
     let created = a.expect_json(["create", "x", "--offline"]);
     let key = created["id"].as_str().expect("the issue's id").to_owned();
-    let first = a.run(["sync", "--json"]);
+    let first = a.run_json(["sync"]);
     assert_eq!(
         first.returncode(),
         0,
@@ -41,7 +41,7 @@ fn first_sync_and_claim_work_under_a_translated_git() {
     let pushed = synced.get("pushed").and_then(Json::as_i64);
     let pushed = pushed.unwrap_or_else(|| panic!("no pushed count in {}", first.stdout));
     assert!(pushed > 0, "{}", first.stdout);
-    let claim = a.run(["claim", &key, "--json"]);
+    let claim = a.run_json(["claim", &key]);
     assert_eq!(
         claim.returncode(),
         0,

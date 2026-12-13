@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, Sandbox, converge, json_record};
+use beadroll_test_support::{Json, Machine, Sandbox, converge, json_record, sync_in_order};
 
 use crate::fixtures::beads_record;
 
@@ -49,10 +49,9 @@ fn machines(sandbox: &Sandbox, kind: &str) -> Machines {
     let m1 = Machine::new(sandbox, "m1").initialized("ex");
     m1.bead(["import", a]);
     let q = m1.create("Q");
-    m1.bead(["sync"]);
+    m1.sync();
     let [m2, m3] = sandbox.machines(["m2", "m3"]);
-    m2.bead(["sync"]);
-    m3.bead(["sync"]);
+    sync_in_order(&[&m2, &m3]);
     m3.bead(["import", b]);
     m2.bead(["import", b]);
     assert_eq!(

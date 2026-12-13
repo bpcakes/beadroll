@@ -26,10 +26,10 @@ fn credential_urls_are_not_stored() {
     ];
     for (name, url) in cases {
         let machine = Machine::new(&sandbox, name);
-        let made = machine.run(offline_init(url).iter().chain(&["--tracked", "--json"]));
+        let made = machine.run_json(offline_init(url).iter().chain(&["--tracked"]));
         assert_eq!(made.returncode(), 0, "{name}: {}", made.stderr);
         let config = std::fs::read_to_string(machine.checkout().join(".beadroll.json")).unwrap();
-        let info = machine.run(["info", "--json"]);
+        let info = machine.run_json(["info"]);
         assert_eq!(info.returncode(), 0, "{name}: {}", info.stderr);
         let metas: Vec<String> = metas(&machine)
             .iter()
@@ -47,7 +47,7 @@ fn credential_urls_are_not_stored() {
 fn remote_url_shapes_that_are_already_safe() {
     let (sandbox, encoded) = crate::fresh_machine("encoded");
     let url = "https://alice:s%65cret@example.invalid/private.git";
-    let made = encoded.run(offline_init(url).iter().chain(&["--json"]));
+    let made = encoded.run_json(offline_init(url));
     made.assert_ok();
     let stored = meta(&encoded);
     assert!(!stored.contains("s%65cret"), "{stored}");
@@ -92,7 +92,7 @@ fn remote_url_shapes_that_are_already_safe() {
         "{\"workspace\": \"named-ws\", \"remote\": \"origin\"}\n",
     )
     .unwrap();
-    let info = named.run(["info", "--json"]);
+    let info = named.run_json(["info"]);
     let reported = super::fixtures::redacted_json(&info, &["supersecret"]);
     assert_eq!(
         reported["remote"].as_str(),
@@ -106,9 +106,9 @@ fn remote_credentials_are_not_disclosed_or_world_readable() {
     let secret = "supersecret";
     let remote = format!("https://alice:{secret}@example.invalid/private.git");
     let machine = Machine::new(&sandbox, "secret");
-    let initialized = machine.run(offline_init(&remote).iter().chain(&["--json"]));
+    let initialized = machine.run_json(offline_init(&remote));
     initialized.assert_ok();
-    let info = machine.run(["info", "--json"]);
+    let info = machine.run_json(["info"]);
     info.assert_ok();
     assert!(!info.stdout.contains(secret), "{}", info.stdout);
     let meta = machine.store().join("meta.json");

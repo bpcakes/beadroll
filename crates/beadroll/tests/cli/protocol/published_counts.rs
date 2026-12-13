@@ -32,7 +32,7 @@ fn writes_after_the_sync_round_remain_unpublished() {
         });
         published.assert_ok();
 
-        b.bead(["sync"]);
+        b.sync();
         let remote = b.show(key);
         assert!(remote.get("claim").is_none(), "{scenario}: {remote:?}");
         assert!(remote.get("provisional_claims").is_none());
@@ -50,9 +50,9 @@ fn writes_after_the_sync_round_remain_unpublished() {
             Some(1),
             "{scenario}: a fresh process reads the saved counts"
         );
-        a.bead(["sync"]);
+        a.sync();
         assert!(a.info().get("unpublished").is_none());
-        b.bead(["sync"]);
+        b.sync();
         let remote = b.show(key);
         if scenario == "claim" {
             assert_eq!(remote["provisional_claims"].as_array().unwrap().len(), 1);

@@ -5,7 +5,7 @@ mod raced;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::PathBuf;
 
-use beadroll_test_support::{Machine, Sandbox, printed_id, temporary_names};
+use beadroll_test_support::{Machine, Sandbox, printed_id, sync_in_order, temporary_names};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadPath {
@@ -119,12 +119,11 @@ fn bead_answers_alike_with_and_without_its_projection() {
 fn machines_that_sync_answer_alike_with_and_without_their_projections() {
     let (sandbox, a) = crate::fresh_rust_machine("kept-a");
     let mut keys = tracker(&a);
-    a.bead(["sync"]);
+    a.sync();
     let b = crate::rust_only(&sandbox, "kept-b").synced();
     let _ = answers(&b, &keys, ReadPath::Projection);
     keys.push(b.create("from b"));
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    sync_in_order(&[&b, &a]);
     a.bead(["update", &keys[3], "--title", "from a"]);
     b.bead(["update", &keys[3], "--title", "also from b"]);
     crate::fixtures::exchange(&a, &b);
@@ -148,15 +147,13 @@ fn ownership_histories_print_alike_with_and_without_the_projection() {
     let (first, second, third) = (&keys[0], &keys[1], &keys[2]);
     a.bead(["release", first, "-r", "for now"]);
     a.bead(["claim", third]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     b.bead(["takeover", third, "-r", "a looked dead"]);
     a.run(["close", third, "-r", "done"]).assert_ok();
     b.bead(["reopen", second]);
     b.bead(["claim", second]);
     b.bead(["claim", first, "--offline"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    sync_in_order(&[&b, &a]);
     a.bead(["claim", first]);
     crate::commands::ownership::plant_lost_claim(&a, first);
     a.bead(["update", first, "--notes", "a later text"]);
@@ -183,9 +180,9 @@ fn cached_tracker(sandbox: &Sandbox) -> (Machine, Vec<String>, Vec<u8>) {
 #[track_caller]
 fn kill_during_list(machine: &Machine, point: &str) {
     let killed = machine
-        .cmd(["list", "--json"])
+        .cmd(["list"])
         .failpoints(&format!("{point}=sigkill"))
-        .run();
+        .run_json();
     killed.assert_exit(-9);
 }
 
@@ -210,7 +207,7 @@ fn a_bead_killed_as_it_writes_a_projection_leaves_the_last_one() {
     kill_during_list(&a, "atomic-write:/projection");
     assert_eq!(std::fs::read(projection(&a)).unwrap(), last);
     assert_one_temporary(&a, ".projection.");
-    let listed = a.run(["list", "--json"]);
+    let listed = a.run_json(["list"]);
     assert!(listed.stdout.contains("after"), "{}", listed.stdout);
     assert_rebuilt(&a, &keys, &last);
 }
@@ -227,7 +224,7 @@ fn a_bead_killed_as_it_starts_its_text_file_leaves_a_copy_the_next_write_back_re
     std::fs::write(projection(&a), &last).unwrap();
     let before = std::fs::metadata(texts(&a)).unwrap();
     a.bead(["comments", "add", &keys[0], "after the kill", "--offline"]);
-    let listed = a.run(["list", "--json"]);
+    let listed = a.run_json(["list"]);
     listed.assert_ok();
     let after = std::fs::metadata(texts(&a)).unwrap();
     assert!(
@@ -241,14 +238,14 @@ fn a_bead_killed_as_it_starts_its_text_file_leaves_a_copy_the_next_write_back_re
 fn a_merge_appends_what_another_machines_segment_lacks() {
     let (sandbox, a) = crate::fresh_rust_machine("kept-a");
     let keys = tracker(&a);
-    a.bead(["sync"]);
+    a.sync();
     let b = crate::rust_only(&sandbox, "kept-b").synced();
     b.bead(["comments", "add", &keys[0], "from b"]);
-    a.bead(["sync"]);
+    a.sync();
     let theirs = a.store().join("events").join(b.id()).join("000001.jsonl");
     let before = std::fs::metadata(&theirs).unwrap();
     b.bead(["comments", "add", &keys[0], "more from b"]);
-    a.bead(["sync"]);
+    a.sync();
     let after = std::fs::metadata(&theirs).unwrap();
     assert_eq!((after.dev(), after.ino()), (before.dev(), before.ino()));
     assert!(after.len() > before.len());
@@ -295,7 +292,7 @@ fn a_bead_killed_as_it_adds_texts_leaves_the_last_projection() {
     a.bead(["comments", "add", &keys[0], "written offline", "--offline"]);
     kill_during_list(&a, "projection.texts-appended");
     assert_eq!(std::fs::read(projection(&a)).unwrap(), last);
-    let shown = a.run(["show", &keys[0], "--json"]);
+    let shown = a.run_json(["show", &keys[0]]);
     assert!(shown.stdout.contains("written offline"), "{}", shown.stdout);
     assert_matches_replay(&a, &keys);
 }

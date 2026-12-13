@@ -25,7 +25,7 @@ impl Pair<'_> {
 
     fn sync_all(&self) {
         for machine in [self.a, self.b, self.a] {
-            machine.bead(["sync"]);
+            machine.sync();
         }
         self.nothing_waits("synced");
     }
@@ -35,7 +35,7 @@ impl Pair<'_> {
         let claimed = b.run(["claim", key]);
         claimed.assert_ok();
         self.nothing_waits("b claimed");
-        a.bead(["sync"]);
+        a.sync();
         assert_eq!(counts(a, self.sandbox, "a merged b"), Some("0".into()));
         a.bead(["comments", "add", key, "one", "--offline"]);
         assert_eq!(counts(a, self.sandbox, "a wrote"), Some("1".into()));
@@ -47,9 +47,9 @@ impl Pair<'_> {
         released.assert_ok();
         let waiting = counts(a, self.sandbox, "a released offline").expect("a count");
         assert!(waiting.parse::<i64>().unwrap() > 0, "the release waits");
-        a.bead(["sync"]);
+        a.sync();
         assert_eq!(counts(a, self.sandbox, "a synced"), Some("0".into()));
-        b.bead(["sync"]);
+        b.sync();
         self.nothing_waits("b merged a");
     }
 
@@ -61,7 +61,7 @@ impl Pair<'_> {
             .run();
         lost.assert_exit(99);
         self.count("b lost an acknowledgement");
-        b.bead(["sync"]);
+        b.sync();
         assert_eq!(counts(b, self.sandbox, "b synced"), Some("0".into()));
 
         let died = a
@@ -100,7 +100,7 @@ impl Pair<'_> {
             assert_eq!(count.as_deref(), Some("0"));
         }
         self.count("b before it merges the rotation");
-        self.b.bead(["sync"]);
+        self.b.sync();
         self.nothing_waits("b merged the rotation");
     }
 

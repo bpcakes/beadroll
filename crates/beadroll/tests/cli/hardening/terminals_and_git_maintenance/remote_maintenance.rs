@@ -9,7 +9,7 @@ fn setup(sandbox: &Sandbox) -> ([Machine; 3], Vec<String>) {
     let machines = sandbox.machines(["a", "b", "c"]);
     let a = &machines[0];
     a.bead(["init", "--prefix", "gc"]);
-    a.bead(["sync"]);
+    a.sync();
     let keys = (0..5)
         .map(|i| {
             let created = a.expect_json(["create", &format!("t{i}")]);
@@ -17,7 +17,7 @@ fn setup(sandbox: &Sandbox) -> ([Machine; 3], Vec<String>) {
         })
         .collect();
     for machine in &machines {
-        machine.bead(["sync"]);
+        machine.sync();
     }
     (machines, keys)
 }

@@ -19,7 +19,7 @@ fn maximum_count() -> MaximumCount {
     let files = published_three(&machine);
     let key = json_id(&json(&machine, &["list"])["issues"][0]);
     let edited = files.write_count(&format!("\"{}\"", 3 - i128::MAX));
-    let listed = machine.run(["list", "--json"]);
+    let listed = machine.run_json(["list"]);
     listed.assert_ok();
     assert!(
         listed
@@ -56,7 +56,7 @@ impl MaximumCount {
             saved["published"],
             parse_json(&self.edited).unwrap()["published"]
         );
-        let refused = self.machine.run(["list", "--json"]);
+        let refused = self.machine.run_json(["list"]);
         refused.assert_error_code("IO");
         assert_eq!(self.events(), after);
     }
@@ -114,7 +114,7 @@ fn a_committed_write_keeps_its_result_when_the_unpublished_count_overflows() {
             before.lines().count() + 1,
             "{shape:?}"
         );
-        let refused = r.run(["list", "--json"]);
+        let refused = r.run_json(["list"]);
         refused.assert_error_code("IO");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
         counts.files.restore();

@@ -4,7 +4,7 @@ use beadroll_store::{REMOTE_REF, Workspace, replica_id};
 use beadroll_sync::{Error, Link, PublishMode, PushOutcome, locked};
 use beadroll_test_support::{
     git_on_path, plumbing_in, raw_tree_entry_literal, replace_loose_object, shell_quoted,
-    unpack_objects,
+    sync_in_order, unpack_objects,
 };
 use rustix::io::Errno;
 use rustix::process::{WaitOptions, wait};
@@ -33,7 +33,7 @@ fn a_home_with_a_newline_publishes_paths_the_batch_writer_rejects() {
     let run = |args: &[&str]| a.cmd(args).env("BEAD_HOME", &home).json();
     run(&["init", "--prefix", "ex"]);
     let issue = run(&["create", "x"]).unwrap();
-    b.bead(["sync"]);
+    b.sync();
     assert!(b.ready().contains(&text(&issue["id"])));
 }
 
@@ -41,7 +41,7 @@ fn a_home_with_a_newline_publishes_paths_the_batch_writer_rejects() {
 fn the_gits_a_link_keeps_end_with_it() {
     let (sandbox, a) = tracker();
     a.bead(["create", "x"]);
-    a.bead(["sync"]);
+    a.sync();
     let ws = workspace(&a, sandbox.origin(), &[]);
     let origin = sandbox.origin();
     sync_at(&ws, origin).expect("a first sync");
@@ -189,7 +189,7 @@ exec @git@ "$@"
     assert!(!ws.wrote(), "accepted claim is already published");
     assert!(beadroll_store::pending_files(&ws).unwrap().is_empty());
     assert!(a.show(&key).get("claim").is_some());
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(a.export(), b.export());
 
     let published_tip = sandbox.journal_tip();
@@ -330,11 +330,9 @@ fn annotated_tag_remote_tip_merges_and_distinguishes_local_tag_damage_from_non_c
     let sandbox = sandbox();
     let [a, b, c] = sandbox.machines(["a", "b", "c"]);
     a.bead(["init", "--prefix", "ex"]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
-    c.bead(["sync"]);
+    sync_in_order(&[&a, &b, &c]);
     let key = a.create("tagged issue");
-    a.bead(["sync"]);
+    a.sync();
 
     let origin = sandbox.origin();
     let commit = sandbox.journal_tip();

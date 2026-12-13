@@ -1,5 +1,5 @@
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Gate, Json, Machine, Run, Sandbox, json, json_find};
+use beadroll_test_support::{Gate, Json, Machine, Run, Sandbox, json, json_find, sync_in_order};
 
 use super::fixtures::races::{
     NO_PUBLISH, during_sibling_sync, fetch_without_publishing, publish_key_collision,
@@ -53,14 +53,13 @@ fn resolve_offline_succeeds_and_rejects_blank_issue_type() {
     let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let key = a.create("Base title");
     let key2 = a.create("Type target");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
 
     a.bead(["update", &key, "--title", "From A", "--offline"]);
     b.bead(["update", &key, "--title", "From B", "--offline"]);
     dispute_type(&a, &b, &key2);
 
-    let offline = a.run([
+    let offline = a.run_json([
         "resolve",
         &key,
         "--field",
@@ -68,19 +67,10 @@ fn resolve_offline_succeeds_and_rejects_blank_issue_type() {
         "--value",
         "ok",
         "--offline",
-        "--json",
     ]);
     offline.assert_ok();
 
-    let empty_type = a.run([
-        "resolve",
-        &key2,
-        "--field",
-        "issue_type",
-        "--value",
-        "   ",
-        "--json",
-    ]);
+    let empty_type = a.run_json(["resolve", &key2, "--field", "issue_type", "--value", "   "]);
     empty_type.assert_error_code("VALIDATION");
 }
 
@@ -88,22 +78,12 @@ fn resolve_offline_succeeds_and_rejects_blank_issue_type() {
 fn resolve_publishes_before_checking_still_conflicted() {
     let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let key = a.create("Type race");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
 
     dispute_type(&a, &b, &key);
 
     b.bead(["update", &key, "--type", "chore"]);
-    let raced = a.run([
-        "resolve",
-        &key,
-        "--field",
-        "issue_type",
-        "--value",
-        "task",
-        "--json",
-    ]);
-    let body = raced.assert_json();
+    let body = a.expect_json(["resolve", &key, "--field", "issue_type", "--value", "task"]);
     assert_eq!(body["still_conflicted"], Json::Bool(true), "{body:?}");
 }
 
@@ -112,8 +92,7 @@ fn resolve_take_preserves_reopen_reason() {
     let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let key = a.create("Reopen conflict");
     a.bead(["close", &key, "-r", "done once"]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
 
     a.bead(["reopen", &key, "-r", "failed staging", "--offline"]);
     b.bead(["update", &key, "--status", "deferred", "--offline"]);
@@ -145,8 +124,7 @@ fn competing_set(
     let a = machine(sandbox, "a");
     let b = Machine::new(sandbox, "b");
     let key = a.create(title);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
 
     let shown = a.show(&key);
     let uid = shown["uid"].as_str().unwrap();
@@ -160,8 +138,7 @@ fn competing_set(
     write_segment(&workspace_dir(&b), "b1b2c3d4", &[event]);
 
     a.bead(["update", &key, option, value, "--offline"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    sync_in_order(&[&b, &a]);
     (a, key)
 }
 
@@ -177,7 +154,7 @@ fn custom_status_can_be_adopted_but_not_authored() {
         ["--status", "blocked"],
     );
     for status in ["reviewing", "in_progress"] {
-        let explicit = a.run(["resolve", &key, "--value", status, "--json"]);
+        let explicit = a.run_json(["resolve", &key, "--value", status]);
         explicit.assert_error_code("VALIDATION");
     }
     let taken = a.expect_json(["resolve", &key, "--take", custom_event]);
@@ -208,7 +185,7 @@ fn resolve_human_output_reports_observed_value_after_concurrent_local_update() {
     let (sandbox, a) = crate::rust_only_tracker("a");
     let b = crate::rust_only(&sandbox, "b");
     let key = a.create("Disputed title");
-    b.bead(["sync"]);
+    b.sync();
 
     a.bead(["update", &key, "--title", "From A", "--offline"]);
     b.bead(["update", &key, "--title", "From B", "--offline"]);
@@ -234,7 +211,7 @@ fn resolve_same_owner_winning_close_is_not_marked_superseded() {
     let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let key = a.create("Same owner race");
     a.bead(["claim", &key, "--actor", "shared-owner"]);
-    b.bead(["sync"]);
+    b.sync();
 
     a.bead([
         "update",
@@ -275,7 +252,7 @@ fn resolve_same_owner_winning_close_is_not_marked_superseded() {
 fn resolve_human_output_uses_post_sync_key_after_collision() {
     let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let key = a.create("Will collide on key");
-    b.bead(["sync"]);
+    b.sync();
     a.bead(["update", &key, "--title", "Title A", "--offline"]);
     b.bead(["update", &key, "--title", "Title B", "--offline"]);
     crate::fixtures::exchange(&a, &b);

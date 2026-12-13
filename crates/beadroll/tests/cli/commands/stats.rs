@@ -1,5 +1,5 @@
 use beadroll_core::json::{Format, write};
-use beadroll_test_support::{Json, Machine};
+use beadroll_test_support::{Json, Machine, sync_in_order};
 
 use super::fixtures::{add_coord, unpublished_error, workspace_dir};
 use crate::fixtures::read_json;
@@ -39,7 +39,7 @@ fn stats_recomputes_scope_on_text_cache_fallback() {
 fn stats_reports_unpublished_error_on_corrupt_meta() {
     let (_sandbox, a) = crate::tracker("a");
     a.create("Any task");
-    a.bead(["sync"]);
+    a.sync();
 
     let meta_path = workspace_dir(&a).join("meta.json");
     let mut meta = read_json(&meta_path);
@@ -84,8 +84,7 @@ fn stats_cycles_counts_active_waits_for_deadlocks_and_ignores_closed_cycles() {
     let child = a.create("Deadlocked child");
     let hist_a = a.create("Closed loop A");
     let hist_b = a.create("Closed loop B");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
 
     a.bead([
         "dep",
@@ -141,7 +140,7 @@ fn stats_reports_unpublished_error_on_conflicting_coordination_remote() {
         human.stdout
     );
 
-    let listed = a.run(["list", "--json"]);
+    let listed = a.run_json(["list"]);
     assert_eq!(
         listed.returncode(),
         0,

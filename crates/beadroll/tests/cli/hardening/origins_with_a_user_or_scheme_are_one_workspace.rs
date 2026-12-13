@@ -95,10 +95,9 @@ fn scp_origin_with_a_user_syncs_over_ssh() {
     let worktree = sandbox.root().join("a-wt");
     let added = worktree.to_str().expect("a UTF-8 path");
     git(["worktree", "add", "-q", added], Some(a.checkout()));
-    let made = a.run(["init", "--prefix", "ex", "--offline", "--json"]);
+    let made = a.run_json(["init", "--prefix", "ex", "--offline"]);
     made.assert_ok();
-    let synced = a.run(["sync", "--json"]);
-    let result = synced.assert_json();
+    let result = a.expect_json(["sync"]);
     assert_eq!(
         json_member(&result, "pushed").as_i64(),
         Some(1),

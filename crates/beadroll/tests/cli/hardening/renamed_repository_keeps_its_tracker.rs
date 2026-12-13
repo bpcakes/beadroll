@@ -20,7 +20,7 @@ fn machine_that_updates_origin_keeps_its_tracker() {
     let (a, issue) = set_up(&sandbox);
     let renamed = move_repository(&sandbox);
     a.set_origin(&renamed);
-    let sync = a.run(["sync", "--json"]);
+    let sync = a.run_json(["sync"]);
     sync.assert_ok();
     assert_eq!(a.show(&issue)["title"].as_str(), Some("one"));
     a.bead(["claim", &issue]);
@@ -33,7 +33,7 @@ fn fresh_clone_under_the_new_url_uses_the_published_tracker() {
     let [c, d] = sandbox.machines(["c", "d"]);
     let renamed = move_repository(&sandbox);
     reclone(&c, &renamed);
-    let sync = c.run(["sync", "--json"]);
+    let sync = c.run_json(["sync"]);
     sync.assert_ok();
     assert_eq!(c.show(&issue)["title"].as_str(), Some("one"));
     let listed = c.list(&[]);
@@ -41,13 +41,13 @@ fn fresh_clone_under_the_new_url_uses_the_published_tracker() {
     let unrelated = sandbox.clone("unrelated", Some(&sandbox.bare("unrelated.git")));
     reclone(&d, &renamed);
     let foreign = d
-        .cmd(["sync", "--remote", path_text(&renamed), "--json"])
+        .cmd(["sync", "--remote", path_text(&renamed)])
         .cwd(&unrelated)
-        .run();
+        .run_json();
     foreign.assert_error_code("WORKSPACE_MISMATCH");
     let error = parse_json(&foreign.stderr).expect("a structured error");
     let message = error["error"]["message"].as_str().expect("its message");
     assert!(message.contains("BEAD_WORKSPACE="), "{message}");
-    let listed = d.cmd(["list", "--json"]).cwd(&unrelated).run();
+    let listed = d.cmd(["list"]).cwd(&unrelated).run_json();
     listed.assert_error_code("NOT_INITIALIZED");
 }

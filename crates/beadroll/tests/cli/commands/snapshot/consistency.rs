@@ -1,4 +1,6 @@
-use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, json, json_find, printed_id};
+use beadroll_test_support::{
+    Gate, Json, Machine, Sandbox, beside, json, json_find, printed_id, sync_in_order,
+};
 
 use super::{issues, snapshot_with_pending};
 use crate::fixtures::{crash_after_push, pause_at, reject_claim, resume_json};
@@ -57,7 +59,7 @@ fn snapshot_never_loses_a_claim_confirmed_during_its_read() {
         let (a, first) = first_issue(&sandbox);
         crash_after_push(&a, &["claim", &first]);
         let snapshot = snapshot_during(&sandbox, &a, point, || {
-            a.bead(["sync"]);
+            a.sync();
         });
         assert_eq!(snapshot["pending_ownership"], json!([]), "{point}");
         let shown = issues(&snapshot);
@@ -77,7 +79,7 @@ fn snapshot_retries_when_a_pending_claim_is_rejected_during_its_read() {
     let a = crate::rust_only(&sandbox, "a").initialized("ex").synced();
     let b = crate::rust_only(&sandbox, "b").synced();
     let first = a.create("First");
-    b.bead(["sync"]);
+    b.sync();
 
     let (publish, read) = (Gate::new(&sandbox, "publish"), Gate::new(&sandbox, "read"));
     let claimer = pause_at(
@@ -99,11 +101,10 @@ fn snapshot_retries_when_a_pending_claim_is_rejected_during_its_read() {
 fn snapshot_retries_when_journal_segments_change_during_its_read() {
     let (sandbox, a) = crate::rust_only_tracker("a");
     a.bead(["create", "Initial A"]);
-    a.bead(["sync"]);
+    a.sync();
     let b = crate::rust_only(&sandbox, "b").synced();
     b.bead(["create", "Initial B"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    sync_in_order(&[&b, &a]);
 
     let (first_machine, second_machine) = if a.id() < b.id() { (&a, &b) } else { (&b, &a) };
     let projection = a.store().join("projection");
@@ -113,10 +114,9 @@ fn snapshot_retries_when_journal_segments_change_during_its_read() {
 
     let snapshot = snapshot_during(&sandbox, &a, "journal.before-read@nth(2)", || {
         first_machine.bead(["create", "Update first"]);
-        first_machine.bead(["sync"]);
+        first_machine.sync();
         second_machine.bead(["create", "Update second"]);
-        second_machine.bead(["sync"]);
-        a.bead(["sync"]);
+        sync_in_order(&[second_machine, &a]);
     });
     let titles = titles(&snapshot);
     assert!(
@@ -157,9 +157,9 @@ fn snapshot_propagates_lock_error_after_retries_are_exhausted() {
 
     let (out, stopped) = beside(
         || {
-            a.cmd(["snapshot", "--json"])
+            a.cmd(["snapshot"])
                 .env("BEAD_FAILPOINTS", &failpoints)
-                .run()
+                .run_json()
         },
         |finished| {
             gates
@@ -184,7 +184,7 @@ fn snapshot_propagates_lock_error_after_retries_are_exhausted() {
 fn snapshot_retries_when_sync_updates_meta_and_issues_during_its_read() {
     let (sandbox, a) = crate::rust_only_tracker("a");
     a.bead(["create", "Initial"]);
-    a.bead(["sync"]);
+    a.sync();
     let b = crate::rust_only(&sandbox, "b").synced();
     let second = sandbox.bare("second.git");
     let second_text = second.to_str().unwrap().to_owned();
@@ -212,10 +212,10 @@ fn check_pending_error(expected: &str, damage: impl FnOnce(std::path::PathBuf)) 
     a.bead(["create", "First"]);
     damage(a.store().join("pending"));
 
-    let failed = a.run(["snapshot", "--json"]);
+    let failed = a.run_json(["snapshot"]);
     failed.assert_exit(1).assert_error_code("IO");
     assert!(failed.stderr.contains(expected), "{}", failed.stderr);
-    a.run(["info", "--json"]).assert_ok();
+    a.run_json(["info"]).assert_ok();
 }
 
 #[test]

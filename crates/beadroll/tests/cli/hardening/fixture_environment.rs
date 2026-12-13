@@ -154,8 +154,8 @@ fn a_machines_bead_reads_no_global_git_configuration() {
     let mut chosen = Machine::new(&sandbox, "chosen");
     let config = planted.config.clone().into_os_string();
     chosen.extra.insert("GIT_CONFIG_GLOBAL".into(), config);
-    chosen.run(["sync", "--json"]).assert_ok();
-    chosen.run(["create", "hooked", "--json"]).assert_ok();
+    chosen.run_json(["sync"]).assert_ok();
+    chosen.run_json(["create", "hooked"]).assert_ok();
     let ran = planted.ran();
     for noted in ["reference-transaction", "pre-receive"] {
         assert!(ran.lines().any(|line| line == noted), "no {noted}: {ran}");

@@ -23,7 +23,7 @@ fn name_over(machine: &Machine, aliases: &Path, text: &str, mode: u32) -> (Run, 
     let own = format!("{}=new", machine.id());
     std::fs::write(aliases, text).unwrap();
     std::fs::set_permissions(aliases, Permissions::from_mode(mode)).unwrap();
-    let named = machine.run(["machines", "--name", own.as_str(), "--json"]);
+    let named = machine.run_json(["machines", "--name", own.as_str()]);
     std::fs::set_permissions(aliases, Permissions::from_mode(0o600)).unwrap();
     let after = std::fs::read_to_string(aliases).unwrap();
     (named, after)

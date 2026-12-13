@@ -341,7 +341,7 @@ pub(crate) fn assert_claim_recovered(a: &Machine, b: &Machine, key: &str, recove
     assert_eq!(recovered["generation"].as_i64(), Some(1));
     assert_eq!(count(&ops(a, key), "claim"), 1);
     assert_eq!(json_member(&a.show(key), "claim"), recovered);
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(json_member(&b.show(key), "claim"), recovered);
 }
 

@@ -63,7 +63,7 @@ fn reader_keeps_an_unreadable_accepted_attempt_and_its_receipt() {
         };
         let receipt = attempt.with_extension("command");
         chmod(&attempt, 0);
-        let shown = a.run(["show", &key, "--json"]);
+        let shown = a.run_json(["show", &key]);
         if attempt.exists() {
             chmod(&attempt, 0o600);
         }
@@ -74,7 +74,7 @@ fn reader_keeps_an_unreadable_accepted_attempt_and_its_receipt() {
             "{name}: a read-only command deleted an accepted attempt it could not read, and its \
              receipt"
         );
-        let retry = a.cmd(with_json(&argv)).run();
+        let retry = a.run_json(&argv);
         assert_eq!(retry.returncode(), 0, "{name}: {}", retry.stderr);
     }
 }
@@ -88,7 +88,7 @@ fn reader_racing_a_sync_keeps_the_receipt_the_sync_kept() {
     let listed = Gate::new(&sandbox, "pending-listed");
     let show = a.cmd(["show", &argv[1], "--json"]).thread("reader");
     let (shown, paused) = listed.run_at("pending.after-list", show, || {
-        let synced = a.run(["sync", "--json"]);
+        let synced = a.run_json(["sync"]);
         (
             synced.returncode(),
             synced.stderr,
@@ -106,7 +106,7 @@ fn reader_racing_a_sync_keeps_the_receipt_the_sync_kept() {
         receipt.exists(),
         "a reader (show, no lock) deleted the receipt the locked sync kept"
     );
-    let retry = a.cmd(with_json(&argv)).run();
+    let retry = a.run_json(&argv);
     retry.assert_ok();
 }
 
@@ -133,7 +133,7 @@ fn readers_work_on_a_read_only_store_with_a_junk_pending_file() {
     ];
     let results: Vec<(&str, Run)> = readers
         .iter()
-        .map(|argv| (argv[0], a.cmd(argv.iter().chain(&["--json"])).run()))
+        .map(|argv| (argv[0], a.run_json(*argv)))
         .collect();
     chmod_tree("u+w", &store);
     for (name, run) in results {
@@ -151,7 +151,7 @@ fn locked_sweep_does_not_delete_an_unreadable_attempt() {
     let (argv, attempt) = release_with_lost_ack(&a);
     let receipt = attempt.with_extension("command");
     chmod(&attempt, 0);
-    let synced = a.run(["sync", "--json"]);
+    let synced = a.run_json(["sync"]);
     if attempt.exists() {
         chmod(&attempt, 0o600);
     }
@@ -162,6 +162,6 @@ fn locked_sweep_does_not_delete_an_unreadable_attempt() {
         synced.returncode()
     );
     synced.assert_error_code("IO");
-    let retry = a.cmd(with_json(&argv)).run();
+    let retry = a.run_json(&argv);
     retry.assert_ok();
 }

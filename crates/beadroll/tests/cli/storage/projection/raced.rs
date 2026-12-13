@@ -28,7 +28,7 @@ fn files(machine: &Machine) -> ProjectionFiles {
 }
 
 fn prepare_write_back(machine: &Machine, key: &str) {
-    machine.run(["list", "--json"]).assert_ok();
+    machine.run_json(["list"]).assert_ok();
     machine.bead(["comments", "add", key, "taken in by the list", "--offline"]);
 }
 
@@ -46,7 +46,7 @@ fn overtaken(
         machine.cmd(["list", "--json"]),
         || {
             std::fs::remove_file(projection(machine)).unwrap();
-            let replayed = machine.run(["list", "--json"]);
+            let replayed = machine.run_json(["list"]);
             replayed.assert_ok();
             assert_ne!(generation(machine), read, "the text file was started again");
             files(machine)
@@ -95,14 +95,14 @@ fn a_write_back_whose_text_file_grew_under_it_writes_every_record_anew() {
     let gate = Gate::new(&sandbox, "raced-c");
     let (list, grown) = gate.run_at("projection.before-save", c.cmd(["list", "--json"]), || {
         c.bead(["update", &keys[2], "--description-file", &long, "--offline"]);
-        c.run(["list", "--json"]).assert_ok();
+        c.run_json(["list"]).assert_ok();
         std::fs::metadata(texts(&c)).unwrap().len()
     });
     list.assert_ok();
     assert!(grown > 1 << 20, "the text file grew to {grown} bytes");
     let started = files(&c);
     assert!(started.texts.len() < 1 << 20, "a text file of its own");
-    let shown = c.run(["show", &keys[2], "--json"]);
+    let shown = c.run_json(["show", &keys[2]]);
     shown.assert_ok();
     assert_eq!(
         files(&c).texts_inode,

@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, Sandbox};
+use beadroll_test_support::{Json, Machine, Sandbox, sync_in_order};
 
 use crate::commands::fixtures::published_issue;
 
@@ -24,7 +24,7 @@ fn forced_close_through_update_publishes_like_forced_close() {
     let result = &updated[0];
     assert_eq!(result["status"].as_str(), Some("closed"));
     assert!(result.get("claim").is_none(), "{result:?}");
-    a.bead(["sync"]);
+    a.sync();
     assert_eq!(
         a.show(&key)["status"].as_str(),
         Some("closed"),
@@ -38,7 +38,7 @@ fn claim_update_cycle_validation_is_atomic_for_all_targets() {
     let (a, key) = published_issue(&sandbox);
     let child = a.create_with("child", &["--parent", &key]);
     let before = a.export();
-    let proc = a.run([
+    let proc = a.run_json([
         "update",
         &key,
         &child,
@@ -47,7 +47,6 @@ fn claim_update_cycle_validation_is_atomic_for_all_targets() {
         &child,
         "--title",
         "must not persist",
-        "--json",
     ]);
     proc.assert_exit(1).assert_error_code("CYCLE");
     assert_eq!(a.export(), before);
@@ -60,17 +59,9 @@ fn claim_update_cycle_validation_is_atomic_for_all_targets() {
 fn failed_claim_does_not_publish_bundled_field_edit() {
     let sandbox = crate::sandbox();
     let (a, b, key) = claimed_issue(&sandbox);
-    let proc = b.run([
-        "update",
-        &key,
-        "--claim",
-        "--title",
-        "must not persist",
-        "--json",
-    ]);
+    let proc = b.run_json(["update", &key, "--claim", "--title", "must not persist"]);
     proc.assert_error_code("ALREADY_CLAIMED");
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    sync_in_order(&[&b, &a]);
     for machine in [&a, &b] {
         assert_eq!(machine.show(&key)["title"].as_str(), Some("root re-audit"));
     }

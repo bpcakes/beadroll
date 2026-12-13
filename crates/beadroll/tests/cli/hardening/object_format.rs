@@ -22,9 +22,9 @@ fn sync_git_format(machine: &Machine, plain: &Env) -> String {
 }
 
 fn assert_published(a: &Machine, a_dir: &Path, b: &Machine, b_dir: &Path, issue: &str, why: &str) {
-    let sync = a.cmd(["sync", "--json"]).cwd(a_dir).run();
+    let sync = a.cmd(["sync"]).cwd(a_dir).run_json();
     assert_eq!(sync.returncode(), 0, "{why}: {}", sync.stderr);
-    let claim = a.cmd(["claim", issue, "--json"]).cwd(a_dir).run();
+    let claim = a.cmd(["claim", issue]).cwd(a_dir).run_json();
     assert_eq!(claim.returncode(), 0, "{why}, claim: {}", claim.stderr);
     b.cmd(["sync"]).cwd(b_dir).json();
     let shown = b.cmd(["show", issue]).cwd(b_dir).json();
@@ -114,7 +114,7 @@ fn sync_git_made_in_the_wrong_format_is_made_again() {
     a.bead(["init", "--prefix", "of"]);
     let issue = a.create("one");
     poison(&a, &plain);
-    let first = a.run(["sync", "--json"]);
+    let first = a.run_json(["sync"]);
     assert_eq!(
         first.returncode(),
         0,
@@ -122,11 +122,11 @@ fn sync_git_made_in_the_wrong_format_is_made_again() {
         first.stderr
     );
     assert_eq!(sync_git_format(&a, &plain), "sha1");
-    b.bead(["sync"]);
+    b.sync();
     poison(&b, &plain);
     a.bead(["create", "two"]);
-    a.bead(["sync"]);
-    let sync = b.run(["sync", "--json"]);
+    a.sync();
+    let sync = b.run_json(["sync"]);
     assert_eq!(
         sync.returncode(),
         0,

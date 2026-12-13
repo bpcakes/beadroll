@@ -5,11 +5,11 @@ fn resetting_the_ref_to_the_last_valid_commit_converges_without_loss() {
     let sandbox = crate::sandbox();
     let [a, b, c] = sandbox.machines(["a", "b", "c"]);
     a.bead(["init", "--prefix", "ex"]);
-    a.bead(["sync"]);
+    a.sync();
     let key = a.create("work");
     let other = a.create("other");
     for machine in [&a, &b, &c] {
-        machine.bead(["sync"]);
+        machine.sync();
     }
     let valid = sandbox.remote_journal().expect("a journal published");
     c.bead(["claim", &key]);
@@ -28,11 +28,11 @@ fn resetting_the_ref_to_the_last_valid_commit_converges_without_loss() {
         .join(&tip[2..]);
     assert!(loose.exists(), "{}", loose.display());
     std::fs::remove_file(&loose).unwrap();
-    let outage = b.run(["claim", &other, "--json"]);
+    let outage = b.run_json(["claim", &other]);
     outage.assert_exit(1);
     sandbox.origin_git(["update-ref", "refs/beads/journal", valid.as_str()]);
     for machine in [&c, &a, &b] {
-        machine.bead(["sync"]);
+        machine.sync();
     }
     let claims = converge_and_compare(&[&a, &b, &c], sandbox.origin());
     let confirmed: Vec<&(String, String, String)> = claims["a"]

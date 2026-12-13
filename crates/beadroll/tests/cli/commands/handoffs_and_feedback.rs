@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, Run, json_find};
+use beadroll_test_support::{Json, Machine, Run, json_find, sync_in_order};
 
 use super::fixtures::{missing_key_with_details, non_retryable_error};
 
@@ -67,7 +67,7 @@ fn show_surfaces_claim_history_and_reopen_reason_and_filters_comments() {
     let zero_comments = a.expect_json(["show", &key, "--last-comments", "0"]);
     assert!(zero_comments[0]["comments"].as_array().unwrap().is_empty());
 
-    let neg_comments = a.run(["show", &key, "--last-comments", "-1", "--json"]);
+    let neg_comments = a.run_json(["show", &key, "--last-comments", "-1"]);
     neg_comments.assert_error_code("VALIDATION");
 
     let no_comments = a.expect_json(["show", &key, "--no-comments"]);
@@ -142,7 +142,7 @@ fn superseded_close_omits_unblocked_and_epic_progress_feedback() {
     let waiter = a.create("Waiting task");
     a.bead(["dep", "add", &waiter, &blocker]);
     a.bead(["claim", &blocker]);
-    b.bead(["sync"]);
+    b.sync();
 
     b.bead(["takeover", &blocker, "-r", "taking over"]);
 
@@ -184,16 +184,16 @@ fn errors_include_structured_details_retryable_and_hint() {
     let held = a.create("Held task");
     a.cmd(["claim", &held]).thread("first").expect_json();
 
-    let same_agent = a.cmd(["claim", &held, "--json"]).thread("second").run();
+    let same_agent = a.cmd(["claim", &held]).thread("second").run_json();
     let err = already_claimed(&same_agent, "bead takeover");
     assert_eq!(err["details"]["same_agent_other_thread"], Json::Bool(true));
     assert_eq!(err["details"]["branch"].as_str(), Some("main"));
 
     let other_agent = |command: &str| {
-        a.cmd([command, &held, "--json"])
+        a.cmd([command, &held])
             .agent("claude")
             .thread("other")
-            .run()
+            .run_json()
     };
     let err = already_claimed(&other_agent("claim"), "bead claim --next");
     assert_eq!(err["details"]["same_agent_other_thread"], Json::Bool(false));
@@ -204,19 +204,17 @@ fn errors_include_structured_details_retryable_and_hint() {
     let c1 = a.create("Node one");
     let c2 = a.create("Node two");
     a.bead(["dep", "add", &c2, &c1]);
-    let cycle = a.run(["dep", "add", &c1, &c2, "--json"]);
+    let cycle = a.run_json(["dep", "add", &c1, &c2]);
     let path = cycle_path(&cycle);
     assert_eq!(path, [c1.as_str(), c2.as_str(), c1.as_str()]);
 
     let parent = a.create("Parent");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     let child_a = a.create_with("Child A", &["--parent", &parent, "--offline"]);
     let child_b = b.create_with("Child B", &["--parent", &parent, "--offline"]);
     assert_eq!(child_a, child_b);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
-    let missing = a.run(["show", &format!("{parent}.999"), "--json"]);
+    sync_in_order(&[&a, &b]);
+    let missing = a.run_json(["show", &format!("{parent}.999")]);
     non_retryable_error(&missing, "ISSUE_NOT_FOUND");
 
     let err = missing_key_with_details(&a, &parent[..parent.len() - 1]);
@@ -233,14 +231,13 @@ fn renamed_key_error_names_the_new_key_and_status_conflict_lists_alternatives() 
     let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let parent = a.create("Epic");
     let disputed = a.create("Disputed");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
 
     a.bead(["update", &disputed, "--status", "blocked", "--offline"]);
     b.bead(["close", &disputed, "-r", "done", "--offline"]);
     crate::fixtures::exchange(&a, &b);
 
-    let conflict = a.run(["claim", &disputed, "--json"]);
+    let conflict = a.run_json(["claim", &disputed]);
     let err = non_retryable_error(&conflict, "STATUS_CONFLICT");
     assert_eq!(
         err["details"]["alternatives"].as_array().map(<[_]>::len),
@@ -280,7 +277,7 @@ fn parent_child_cycle_error_reports_full_planned_witness() {
     let pb = a.create_with("Parent B", &["--parent", &pa]);
     let pc = a.create_with("Parent C", &["--parent", &pb]);
 
-    let parent_cycle = a.run(["dep", "add", &pa, &pc, "--type", "parent-child", "--json"]);
+    let parent_cycle = a.run_json(["dep", "add", &pa, &pc, "--type", "parent-child"]);
     let ppath = cycle_path(&parent_cycle);
     assert_eq!(ppath.len(), 4, "{ppath:?}");
     assert_eq!(ppath.first(), ppath.last());
@@ -356,8 +353,7 @@ fn truncated_claim_history_hint_names_runnable_show_command() {
         human.stdout
     );
 
-    let full = a.run(["show", &key, "--json"]);
-    let parsed = full.assert_json();
+    let parsed = a.expect_json(["show", &key]);
     assert_eq!(
         parsed[0]["claim_history"].as_array().map(<[_]>::len),
         Some(6)

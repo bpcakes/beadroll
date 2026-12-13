@@ -11,7 +11,7 @@ struct InitCheck {
 fn init(machine: &Machine, url: &str) -> InitCheck {
     let made = machine.run(["init", "--prefix", "ex", "--remote", url]);
     made.assert_ok();
-    let info = machine.run(["info", "--json"]);
+    let info = machine.run_json(["info"]);
     info.assert_ok();
     let meta = read_json(&meta_path(machine));
     let shown = parse_json(&info.stdout)
@@ -80,7 +80,7 @@ fn origin_with_at_sign_in_its_path_syncs() {
     machine.bead(["create", "through a path with an at sign"]);
     let info = machine.info();
     assert_eq!(info.get("remote"), Some(&Json::from(url.as_str())));
-    let synced = machine.run(["sync", "--json"]);
+    let synced = machine.run_json(["sync"]);
     synced.assert_ok();
     let refs = git(["for-each-ref", "refs/beads"], Some(&tracker));
     assert!(refs.contains("refs/beads/journal"), "{refs}");

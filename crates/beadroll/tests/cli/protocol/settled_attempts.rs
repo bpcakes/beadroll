@@ -14,9 +14,9 @@ fn setup() -> PublishedPair {
 
 fn stalled_claim_stays_pending(s: &PublishedPair, held: &HeldPush) {
     let result =
-        s.a.cmd(["claim", &s.key, "--json"])
+        s.a.cmd(["claim", &s.key])
             .env("BEAD_NET_TIMEOUT", GIVE_UP)
-            .run();
+            .run_json();
     result.assert_exit(1);
     let answer = code(&result);
     assert!(
@@ -32,9 +32,9 @@ fn stalled_claim_stays_pending(s: &PublishedPair, held: &HeldPush) {
     );
     assert!(s.a.show(&s.key).get("claim").is_none());
     let stalled =
-        s.a.cmd(["sync", "--json"])
+        s.a.cmd(["sync"])
             .env("BEAD_NET_TIMEOUT", GIVE_UP)
-            .run();
+            .run_json();
     stalled
         .assert_exit(1)
         .assert_error_code("REMOTE_UNREACHABLE");
@@ -88,7 +88,7 @@ fn delayed_push_after_timeout_and_absent_fetch_must_not_fork() {
     let landed = || s.remote_tip() != previous_tip;
     wait_until("the delayed push to land", Duration::from_secs(30), landed);
     s.sandbox.await_remote_settled();
-    let recovered = s.a.run(["sync", "--json"]);
+    let recovered = s.a.run_json(["sync"]);
     assert_eq!(
         recovered.returncode(),
         0,
@@ -125,8 +125,8 @@ fn delayed_push_after_timeout_and_absent_fetch_must_not_fork() {
 fn successful_push_with_nonzero_exit_must_preserve_accepted_claim() {
     let s = setup();
     let path = s.sandbox.nonzero_after_push();
-    let result = s.a.cmd(["claim", &s.key, "--json"]).env("PATH", path).run();
-    s.b.bead(["sync"]);
+    let result = s.a.cmd(["claim", &s.key]).env("PATH", path).run_json();
+    s.b.sync();
     let shown = s.b.show(&s.key);
     let accepted = shown.get("claim").expect("b sees the claim").clone();
     result.assert_ok();

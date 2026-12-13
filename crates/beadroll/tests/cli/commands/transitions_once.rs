@@ -65,7 +65,7 @@ fn several_issues_and_one_named_twice_are_answered_as_each_event_left_them() {
         );
         assert!(closed.contains(&format!("{one} was already closed: the reason given")));
         assert!(a.show(&one)["claim"] == Json::Null, "{journal:?}");
-        let deleted = a.run(["delete", &three, &three, "--offline", "--json"]);
+        let deleted = a.run_json(["delete", &three, &three, "--offline"]);
         let deleted = parse_json(&deleted.stdout).unwrap();
         let unchanged: Vec<bool> = (deleted.as_array().unwrap().iter())
             .map(|item| item.get("unchanged").is_some())
@@ -200,8 +200,7 @@ fn an_issue_named_again_after_an_event_that_waits_is_decided_as_it_was() {
         ]
     );
     assert_eq!(waiting(), 6);
-    let deletes = a.run(["delete", &deleted, &deleted, "--offline", "--json"]);
-    let deletes = deletes.assert_json();
+    let deletes = a.expect_json(["delete", &deleted, &deleted, "--offline"]);
     assert_eq!(
         deletes.as_array().map(|items| items.len()),
         Some(2),
@@ -285,8 +284,7 @@ fn an_issue_named_again_is_as_the_events_before_left_it_though_they_did_not_see_
             .sum::<usize>()
     };
     let before = own();
-    let closes = a.run(["close", &alpha, &alpha, "--offline", "--json"]);
-    let closes = closes.assert_json();
+    let closes = a.expect_json(["close", &alpha, &alpha, "--offline"]);
     let unchanged: Vec<bool> = (closes.as_array().unwrap().iter())
         .map(|item| item.get("unchanged").is_some())
         .collect();

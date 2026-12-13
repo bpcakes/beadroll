@@ -197,7 +197,7 @@ fn an_actor_that_is_not_utf8_holds_nothing() {
                 primed.stdout
             );
         }
-        let in_json = m.cmd(args.into_iter().chain([OsStr::new("--json")])).run();
+        let in_json = m.run_json(args);
         let document = parse_json(&in_json.stdout).expect("prime's JSON");
         let text = document["prime"].as_str().expect("the prime text");
         assert!(text.contains(&tracker), "{text}");

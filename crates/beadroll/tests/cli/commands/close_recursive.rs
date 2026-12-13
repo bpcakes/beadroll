@@ -1,5 +1,5 @@
 use super::fixtures::ok;
-use beadroll_test_support::{Json, Machine, Sandbox, code, json_ids};
+use beadroll_test_support::{Json, Machine, Sandbox, code, json_ids, sync_in_order};
 
 fn tree(sandbox: &Sandbox) -> (Machine, [String; 4]) {
     tree_on(Machine::new(sandbox, "a"))
@@ -65,9 +65,9 @@ fn without_the_flag_close_closes_only_what_it_names() {
         assert_eq!(status(&a, key), "open", "{key}");
     }
     ok(&a, &["claim", &child_b, "--actor", "other"]);
-    let refused = a.run(["close", &child_a, &child_b, "ex-missing", "--json"]);
+    let refused = a.run_json(["close", &child_a, &child_b, "ex-missing"]);
     refused.assert_error_code("CLAIMED_BY_OTHER");
-    let refused = a.run(["close", &child_a, "ex-missing", &child_b, "--json"]);
+    let refused = a.run_json(["close", &child_a, "ex-missing", &child_b]);
     refused.assert_error_code("ISSUE_NOT_FOUND");
     assert_eq!(status(&a, &child_a), "open");
 }
@@ -117,7 +117,7 @@ fn another_owners_claim_beneath_refuses_all_and_names_each_until_forced() {
     ok(&a, &["claim", &child_b, "--actor", "other"]);
     ok(&a, &["claim", &g, "--actor", "other"]);
     let events = a.expect_json(["log"]).as_array().unwrap().len();
-    let refused = a.run(["close", "--recursive", &e, "--json"]);
+    let refused = a.run_json(["close", "--recursive", &e]);
     refused.assert_exit(1).assert_error_code("CLAIMED_BY_OTHER");
     for key in [&g, &child_b] {
         assert!(
@@ -151,11 +151,10 @@ fn another_owners_claim_on_a_deleted_issue_beneath_refuses_too() {
     let b = Machine::new(&sandbox, "b").synced();
     ok(&a, &["claim", &g, "--actor", "other"]);
     ok(&b, &["delete", &g, "--offline"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    sync_in_order(&[&b, &a]);
     assert_eq!(status(&a, &g), "tombstone");
     assert_ne!(a.show(&g)["claim"], Json::Null);
-    let refused = a.run(["close", "--recursive", &e, "--json"]);
+    let refused = a.run_json(["close", "--recursive", &e]);
     refused.assert_error_code("CLAIMED_BY_OTHER");
     assert!(
         refused.stderr.contains(&format!("{g} is claimed by other")),
@@ -200,14 +199,14 @@ fn a_retry_of_an_unpublished_recursive_close_publishes_the_claim_it_ended() {
         .env("BEAD_FAILPOINTS", "push.before=exit(98)")
         .run();
     stopped.assert_exit(98);
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(status(&b, &child_a), "in_progress");
     let again = ok(&a, &["close", "--recursive", &e]);
     assert!(
         again.contains("3 issues beneath were already closed or deleted"),
         "{again}"
     );
-    b.bead(["sync"]);
+    b.sync();
     for key in [&e, &child_a, &child_b, &g] {
         assert_eq!(status(&b, key), "closed", "{key}");
     }
@@ -292,7 +291,7 @@ fn only_close_takes_the_flag() {
     let sandbox = crate::sandbox();
     let (a, [e, ..]) = tree(&sandbox);
     for op in ["reopen", "delete"] {
-        let refused = a.run([op, "--recursive", &e, "--json"]);
+        let refused = a.run_json([op, "--recursive", &e]);
         assert_eq!(refused.returncode(), 2, "{op}: {}", refused.stderr);
         assert_eq!(code(&refused), "USAGE", "{op}");
     }

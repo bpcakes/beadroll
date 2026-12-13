@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use beadroll_test_support::{Gate, Json, Machine, ProcessGroup, Run, parse_json};
+use beadroll_test_support::{Gate, Json, Machine, ProcessGroup, Run, parse_json, sync_in_order};
 
 fn message(run: &Run) -> String {
     let document = parse_json(&run.stderr)
@@ -18,12 +18,11 @@ fn concurrent_syncs_and_claims_on_one_machine_do_not_fail_on_the_shared_remote_r
     let sandbox = crate::sandbox();
     let (a, b) = sandbox.initialized_pair("ex");
     let keys: Vec<_> = (0..6).map(|n| a.create(&format!("issue {n}"))).collect();
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     let mut failures = Vec::new();
     for round_no in 0..3 {
         b.bead(["create", &format!("round {round_no}")]);
-        b.bead(["sync"]);
+        b.sync();
         let mut argvs: Vec<Vec<&str>> = vec![vec!["sync"]; 5];
         argvs.push(vec!["claim", &keys[2 * round_no]]);
         argvs.push(vec!["claim", &keys[2 * round_no + 1]]);
@@ -53,7 +52,7 @@ fn concurrent_syncs_and_claims_on_one_machine_do_not_fail_on_the_shared_remote_r
         failures.len()
     );
     let exported = a.export();
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(exported, b.export());
 }
 
@@ -82,9 +81,9 @@ fn a_fetch_that_keeps_losing_gives_up_after_five_attempts() {
     broken_fetch_ref(&a);
     let waited = |nth: u32| {
         let failpoints = format!("fetch.retry@nth({nth})=exit(7)");
-        a.cmd(["sync", "--json"])
+        a.cmd(["sync"])
             .env("BEAD_FAILPOINTS", failpoints)
-            .run()
+            .run_json()
     };
     let fourth = waited(4);
     assert_eq!(fourth.returncode(), 7, "no fourth wait: {}", fourth.stderr);

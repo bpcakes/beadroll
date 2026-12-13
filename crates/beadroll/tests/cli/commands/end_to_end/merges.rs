@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use beadroll_test_support::{Json, Machine, git, json, json_id, pool_map};
+use beadroll_test_support::{Json, Machine, git, json, json_id, pool_map, sync_in_order};
 
 use super::{TwoMachines, column, first_child, offline_child, settle, sync_renames, two_machines};
 
@@ -80,8 +80,7 @@ fn two_machines_converge_and_flag_what_both_changed() {
 fn an_edit_made_after_seeing_another_is_not_a_conflict() {
     let (_sandbox, TwoMachines { a, b, x, .. }) = two_machines();
     a.bead(["update", &x, "--priority", "0"]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     b.bead(["update", &x, "--priority", "3"]);
     settle(&[&a, &b]);
     for machine in [&a, &b] {
@@ -118,7 +117,7 @@ fn status_disagreement_holds_dependents_until_settled() {
         assert_eq!(texts(&values), expected);
         assert_eq!(machine.ready(), BTreeSet::new());
     }
-    a.run(["claim", &x, "--json"])
+    a.run_json(["claim", &x])
         .assert_error_code("STATUS_CONFLICT");
     a.bead(["close", &x, "--reason", "confirmed done"]);
     settle(&[&a, &b]);
@@ -134,7 +133,7 @@ fn same_child_number_on_two_machines_is_renumbered_identically() {
     let (first, second) = (format!("{x}.1"), format!("{x}.2"));
     assert_eq!(offline_child(&a, "child made on a", &x), first);
     assert_eq!(offline_child(&b, "child made on b", &x), first);
-    a.bead(["sync"]);
+    a.sync();
     assert_eq!(sync_renames(&b), [(first.clone(), second.clone())]);
     settle(&[&a, &b]);
     for machine in [&a, &b] {
@@ -175,7 +174,7 @@ impl TwoMachines {
     fn dependent(&self) -> String {
         let after = self.a.create("after x");
         self.a.bead(["dep", "add", &after, &self.x]);
-        self.b.bead(["sync"]);
+        self.b.sync();
         after
     }
 }
@@ -240,7 +239,7 @@ fn concurrent_sync_from_three_machines_all_succeed() {
             machine.bead(["create", &title]);
         }
     }
-    let codes = pool_map(3, &[&a, &b, &c], |m| m.run(["sync", "--json"]).returncode());
+    let codes = pool_map(3, &[&a, &b, &c], |m| m.run_json(["sync"]).returncode());
     assert_eq!(codes, [0, 0, 0]);
     settle(&[&a, &b, &c]);
     let listed = a.list(&["--limit", "0"]);

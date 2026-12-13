@@ -29,10 +29,10 @@ fn file_size_limit_is_io_and_the_next_write_and_sync_are_clean() {
         "{}",
         created.stderr
     );
-    let after = a.run(["create", "after", "--json"]);
+    let after = a.run_json(["create", "after"]);
     after.assert_ok();
     other.bead(["create", "growth", "--description-file", body]);
-    other.bead(["sync"]);
+    other.sync();
     let synced = limited(&a, "-f 200", &["sync"]);
     assert!(!synced.crashed(), "{}", synced.stderr);
     let code = failure_code(&synced);
@@ -46,7 +46,7 @@ fn file_size_limit_is_io_and_the_next_write_and_sync_are_clean() {
         "{}",
         synced.stderr
     );
-    let resynced = a.run(["sync", "--json"]);
+    let resynced = a.run_json(["sync"]);
     resynced.assert_ok();
     let info = a.info();
     assert_eq!(json_member(&info, "integrity"), &Json::Array(Vec::new()));

@@ -35,7 +35,7 @@ fn two(sandbox: &Sandbox, a: &Machine) -> Machine {
 }
 
 fn two_with(sandbox: &Sandbox, a: &Machine, make: Make) -> Machine {
-    a.bead(["sync"]);
+    a.sync();
     make(sandbox, "b").synced()
 }
 

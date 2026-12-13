@@ -156,7 +156,7 @@ fn a_comment_given_two_ways_is_refused() {
         ][..],
         &["comments", "add", key.as_str(), "-m", "second", "-f", file],
     ] {
-        let refused = machine.run(args.iter().copied().chain(["--json"]));
+        let refused = machine.run_json(args);
         assert_eq!(code(&refused), "USAGE", "{args:?}: {}", refused.stderr);
     }
     let shown = machine.expect_json(["comments", key.as_str()]);
@@ -173,14 +173,14 @@ fn empty_titles_tombstone_creates_and_empty_labels_change_nothing() {
     let key = machine.create("kept");
     let before = event_count(&machine);
     for title in ["", "   "] {
-        let refused = machine.run(["update", key.as_str(), "--title", title, "--json"]);
+        let refused = machine.run_json(["update", key.as_str(), "--title", title]);
         assert_eq!(
             code(&refused),
             "VALIDATION",
             "{title:?}: {}",
             refused.stderr
         );
-        let created = machine.run(["create", title, "--json"]);
+        let created = machine.run_json(["create", title]);
         assert_eq!(
             code(&created),
             "VALIDATION",
@@ -190,7 +190,7 @@ fn empty_titles_tombstone_creates_and_empty_labels_change_nothing() {
     }
     let shown = machine.expect_json(["show", key.as_str()]);
     assert_eq!(shown[0]["title"].as_str(), Some("kept"), "{shown:?}");
-    let tombstone = machine.run(["create", "gone", "-s", "tombstone", "--json"]);
+    let tombstone = machine.run_json(["create", "gone", "-s", "tombstone"]);
     tombstone.assert_error_code("VALIDATION");
     for label in ["", ","] {
         let unchanged = machine.run(["update", key.as_str(), "--add-label", label]);
@@ -234,14 +234,14 @@ fn removing_a_label_the_issue_does_not_have_writes_nothing() {
 #[test]
 fn missing_arguments_say_what_is_missing_and_how_to_give_it() {
     let (_sandbox, machine) = crate::tracker("a");
-    let claim = machine.run(["claim", "--json"]);
+    let claim = machine.run_json(["claim"]);
     claim.assert_error_code("USAGE");
     assert!(
         claim.stderr.contains("not provided: <ID>"),
         "{}",
         claim.stderr
     );
-    let add = machine.run(["comments", "add", "--json"]);
+    let add = machine.run_json(["comments", "add"]);
     add.assert_error_code("VALIDATION");
     assert!(
         add.stderr.contains("usage: bead comments add ISSUE TEXT"),
@@ -270,7 +270,7 @@ fn an_empty_parent_or_type_is_refused() {
         let run = machine.run(&args);
         assert_eq!(code(&run), "VALIDATION", "{args:?}: {}", run.stderr);
     }
-    let refused = machine.run(["update", key.as_str(), "--parent", "", "--json"]);
+    let refused = machine.run_json(["update", key.as_str(), "--parent", ""]);
     assert!(
         refused.stderr.contains("bead dep remove"),
         "{}",
@@ -289,7 +289,7 @@ fn update_refuses_what_it_would_undo_itself() {
     let (_sandbox, machine) = crate::tracker("a");
     let key = machine.create("x");
     let before = event_count(&machine);
-    let claimed = machine.run([
+    let claimed = machine.run_json([
         "update",
         key.as_str(),
         "--claim",
@@ -297,27 +297,24 @@ fn update_refuses_what_it_would_undo_itself() {
         "open",
         "--title",
         "y",
-        "--json",
     ]);
     claimed.assert_error_code("VALIDATION");
-    let labels = machine.run([
+    let labels = machine.run_json([
         "update",
         key.as_str(),
         "--set-labels",
         "a,b",
         "--add-label",
         "c",
-        "--json",
     ]);
     labels.assert_error_code("USAGE");
-    let removed = machine.run([
+    let removed = machine.run_json([
         "update",
         key.as_str(),
         "--set-labels",
         "a",
         "--remove-label",
         "a",
-        "--json",
     ]);
     removed.assert_error_code("USAGE");
     assert_eq!(event_count(&machine), before, "a refused update wrote");
@@ -327,7 +324,7 @@ fn update_refuses_what_it_would_undo_itself() {
 fn an_option_given_as_nothing_is_refused() {
     let (sandbox, fresh) = crate::fresh_machine("fresh");
     for args in [&["init", "--prefix", ""][..], &["init", "--remote", ""]] {
-        let run = fresh.run(args.iter().copied().chain(["--json"]));
+        let run = fresh.run_json(args);
         assert_eq!(code(&run), "VALIDATION", "{args:?}: {}", run.stderr);
     }
     let machine = Machine::new(&sandbox, "a").initialized("ex");
@@ -347,7 +344,7 @@ fn an_option_given_as_nothing_is_refused() {
         (&["export", "-o", ""], "USAGE"),
     ];
     for (args, expected) in refused {
-        let run = machine.run(args.iter().copied().chain(["--json"]));
+        let run = machine.run_json(args);
         assert_eq!(code(&run), expected, "{args:?}: {}", run.stderr);
     }
     assert_eq!(event_count(&machine), before, "a refused option wrote");

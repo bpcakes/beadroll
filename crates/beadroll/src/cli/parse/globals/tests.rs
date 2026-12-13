@@ -1,11 +1,12 @@
 use std::ffi::OsString;
 
+use beadroll_test_support::os_args;
+
 use super::Globals;
 use crate::cli::paint::When;
 use crate::cli::parse::tests::{text, usage_with_globals, with_globals as parsed};
 use crate::cli::parse::{Page, Parsed, parse};
 use crate::commands::OutputMode;
-use crate::testing::args;
 
 #[test]
 fn global_flags_do_not_steal_option_values() {
@@ -68,14 +69,14 @@ fn top_level_version_and_help_preserve_globals() {
         (&["--json", "-V"], OutputMode::Json),
         (&["--version", "--json"], OutputMode::Json),
     ] {
-        let Parsed::Version(globals) = parse(&args(argv)) else {
+        let Parsed::Version(globals) = parse(&os_args(argv)) else {
             panic!("expected version for {argv:?}");
         };
         assert_eq!(globals.output, expected, "{argv:?}");
     }
     usage_with_globals(&["--version", "list"]);
     assert!(matches!(
-        parse(&args(&["--json"])),
+        parse(&os_args(["--json"])),
         Parsed::Help(
             Page::Top,
             Globals {
@@ -85,7 +86,7 @@ fn top_level_version_and_help_preserve_globals() {
         )
     ));
     assert!(matches!(
-        parse(&args(&["create", "--help", "--json"])),
+        parse(&os_args(["create", "--help", "--json"])),
         Parsed::Help(
             Page::Command(spec),
             Globals {

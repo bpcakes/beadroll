@@ -52,12 +52,12 @@ fn takeover_retry_after_the_claim_ended_does_not_crash() {
     let pair = PublishedPair::new(crate::sandbox(), ["ended", "ended-b"], "X");
     let (a, b, x) = (&pair.a, &pair.b, pair.key.as_str());
     b.bead(["claim", x]);
-    a.bead(["sync"]);
+    a.sync();
     crash_after_push(a, &["takeover", x, "--reason", "idle"]);
-    b.bead(["sync"]);
+    b.sync();
     let closed = b.run(["close", x, "--force"]);
     closed.assert_ok();
-    let retry = a.run(["takeover", x, "--reason", "idle", "--json"]);
+    let retry = a.run_json(["takeover", x, "--reason", "idle"]);
     assert!(!retry.crashed(), "{}", retry.stderr);
     assert_ne!(retry.returncode(), 0, "{}", retry.stdout);
     assert!(reported_code(&retry).is_some(), "{}", retry.stderr);

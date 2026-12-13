@@ -103,7 +103,7 @@ fn a_tracked_path_one_dot_git_apart_is_a_change() {
         body.replace(path_text(&dotted), path_text(&plain)),
     )
     .expect("the file");
-    a.run(["sync", "--json"]).assert_error_code("CONFIG");
+    a.run_json(["sync"]).assert_error_code("CONFIG");
     assert!(
         !holds_tracker(&plain),
         "the store moved to the other repository"
@@ -117,7 +117,7 @@ fn a_name_rewritten_to_a_relative_path_is_compared_from_the_top() {
     add_rewritten_tracker(&a, "url.../.insteadOf");
     remember_tracker(&a, &tracker);
     let below = subdirectory(&a);
-    let synced = a.cmd(["sync", "--json"]).cwd(&below).run();
+    let synced = a.cmd(["sync"]).cwd(&below).run_json();
     synced.assert_ok();
 }
 

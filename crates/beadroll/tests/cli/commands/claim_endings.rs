@@ -8,8 +8,8 @@ use crate::fixtures::{confirmed_attempts, exchange, pending_attempts};
 fn tombstone_update_cannot_leave_a_releasable_claim() {
     let (sandbox, a) = crate::tracker("q05-tombstone");
     let key = a.create("delete me");
-    a.bead(["sync"]);
-    let result = a.run(["update", &key, "--claim", "--status", "tombstone", "--json"]);
+    a.sync();
+    let result = a.run_json(["update", &key, "--claim", "--status", "tombstone"]);
     result.assert_exit(1).assert_error_code("VALIDATION");
     let shown = a.show(&key);
     assert_eq!(shown["status"], json!("open"));
@@ -25,7 +25,7 @@ fn tombstone_update_cannot_leave_a_releasable_claim() {
 fn offline_close_ends_a_provisional_claim() {
     let (sandbox, a) = crate::tracker("q11-provisional");
     let key = a.create("offline work");
-    a.bead(["sync"]);
+    a.sync();
     let concurrent = Machine::new(&sandbox, "q11-concurrent").synced();
 
     concurrent.bead(["claim", &key, "--offline"]);

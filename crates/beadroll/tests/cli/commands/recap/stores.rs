@@ -225,7 +225,7 @@ fn a_store_whose_journal_bead_cannot_inspect_is_reported_and_shows_once_it_can()
     let store = workspace_dir(&b);
     let run = {
         let _restore = RestoreMode::set(&store, 0o600);
-        a.run(["recap", "--advance", "--json"])
+        a.run_json(["recap", "--advance"])
     };
     let answer = run.assert_json();
     assert_eq!(each(&answer, "title"), ["Readable"]);

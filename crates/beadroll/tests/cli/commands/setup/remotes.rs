@@ -177,9 +177,9 @@ fn init_joining_keeps_a_named_remote_as_it_was_chosen() {
     let b = Machine::new(&sandbox, "b");
     let joined = b.expect_json(["init", "--remote", "origin"]);
     assert_eq!(joined["joined"], Json::Bool(true), "{joined:?}");
-    let synced = b.run(["sync", "--json"]);
+    let synced = b.run_json(["sync"]);
     synced.assert_ok();
-    let claimed = b.run(["claim", &key, "--json"]);
+    let claimed = b.run_json(["claim", &key]);
     claimed.assert_ok();
     let stored = crate::fixtures::metas(&b);
     assert_eq!(stored.len(), 1, "{stored:?}");
@@ -194,7 +194,7 @@ fn a_tracked_remote_saved_as_git_rewrote_it_is_still_the_same_remote() {
     let rewrite = format!("url.{}/.insteadOf", path_text(sandbox.root()));
     add_rewritten_tracker(&a, &rewrite);
     let store = remember_tracker(&a, &tracker);
-    let synced = a.run(["sync", "--json"]);
+    let synced = a.run_json(["sync"]);
     synced.assert_ok();
     let elsewhere = sandbox.bare("elsewhere.git");
     let push_url = [
@@ -206,19 +206,16 @@ fn a_tracked_remote_saved_as_git_rewrote_it_is_still_the_same_remote() {
     ];
     a.git(&push_url);
     save_remote(&store, path_text(&tracker));
-    a.run(["sync", "--json"]).assert_error_code("CONFIG");
+    a.run_json(["sync"]).assert_error_code("CONFIG");
 }
 
 #[test]
 fn a_checkout_whose_name_ends_in_a_space_reaches_its_remote() {
     let (sandbox, a) = crate::fresh_machine("a");
     let spaced = sandbox.clone("spaced ", None);
-    let init = a
-        .cmd(["init", "--prefix", "ex", "--json"])
-        .cwd(&spaced)
-        .run();
+    let init = a.cmd(["init", "--prefix", "ex"]).cwd(&spaced).run_json();
     init.assert_ok();
-    let synced = a.cmd(["sync", "--json"]).cwd(&spaced).run();
+    let synced = a.cmd(["sync"]).cwd(&spaced).run_json();
     synced.assert_ok();
     assert_ne!(refs(sandbox.origin()), "", "nothing reached the remote");
 }
@@ -264,7 +261,7 @@ fn a_remote_name_an_older_bead_saved_is_that_remote() {
     a.git(&["remote", "add", "tracker", path_text(&tracker)]);
     let store = offline_store(&a);
     save_remote(&store, "tracker");
-    let synced = a.run(["sync", "--json"]);
+    let synced = a.run_json(["sync"]);
     synced.assert_ok();
     assert_ne!(
         refs(&tracker),
@@ -280,7 +277,7 @@ fn a_tracked_remote_pushed_to_otherwise_is_a_change() {
     let own = add_push_url(&a, &tracker);
     a.expect_json(tracked_init("tracker"));
     edit_tracked(&a, "remote", Json::Str(own));
-    a.run(["sync", "--json"]).assert_error_code("CONFIG");
+    a.run_json(["sync"]).assert_error_code("CONFIG");
 }
 
 #[test]
@@ -322,7 +319,7 @@ fn a_tracked_name_spelled_like_the_saved_alias_is_a_change() {
     alias_both_ways(&a, &first, &second);
     a.expect_json(tracked_init("tracker"));
     edit_tracked(&a, "remote", Json::from("alias"));
-    a.run(["sync", "--json"]).assert_error_code("CONFIG");
+    a.run_json(["sync"]).assert_error_code("CONFIG");
     assert_eq!(
         refs(&second),
         "",
@@ -342,7 +339,7 @@ fn a_tracked_name_that_pushes_elsewhere_is_a_change() {
     a.git(&["config", &pushed, "alias"]);
     a.git(&["remote", "add", "tracker", "alias"]);
     track_by_name(&a);
-    a.run(["sync", "--json"]).assert_error_code("CONFIG");
+    a.run_json(["sync"]).assert_error_code("CONFIG");
     assert_eq!(refs(&second), "", "a write went where the name pushes");
 }
 
@@ -352,8 +349,7 @@ fn init_publishes_only_where_it_chose_to() {
     let (own, pushed) = origin_with_push_rewrite(&sandbox, &a);
     let hook = sandbox.origin().join("hooks").join("pre-receive");
     executable(&hook, "#!/bin/sh\necho refused >&2\nexit 1\n");
-    let run = a.run(["init", "--prefix", "ex", "--remote", &own, "--json"]);
-    let result = run.assert_json();
+    let result = a.expect_json(["init", "--prefix", "ex", "--remote", &own]);
     let behind = result["unpublished"].as_i64();
     assert!(behind.is_some_and(|n| n > 0), "{result:?}");
     assert_eq!(
@@ -375,5 +371,5 @@ fn a_tracked_name_reaching_another_place_than_the_saved_url_is_a_change() {
     a.git(&["remote", "add", "tracker", "alias:repo"]);
     save_remote(&store, path_text(&named));
     track_by_name(&a);
-    a.run(["sync", "--json"]).assert_error_code("CONFIG");
+    a.run_json(["sync"]).assert_error_code("CONFIG");
 }

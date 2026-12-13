@@ -81,7 +81,7 @@ fn a_tracker_without_a_remote_cannot_sync() {
     init.assert_ok();
     a.bead(["create", "local only"]);
     let before = a.export();
-    let synced = a.run(["sync", "--json"]);
+    let synced = a.run_json(["sync"]);
     synced.assert_error_code("NO_REMOTE");
     assert_eq!(a.export(), before);
 }
@@ -144,7 +144,7 @@ fn failed_init_publication_keeps_the_warning_without_an_acknowledgment() {
 #[test]
 fn init_json_remains_a_single_document_without_human_acknowledgments() {
     let (_sandbox, a) = crate::fresh_machine("a");
-    let run = a.run(["init", "--json"]);
+    let run = a.run_json(["init"]);
     let result = run.assert_json();
     assert!(run.stderr.is_empty(), "{}", run.stderr);
     assert_eq!(result["imported"].as_i64(), Some(0));
@@ -220,9 +220,9 @@ fn clones_spelling_one_origin_apart_count_one_publication() {
     git(["clone", "-q", &slashed, path_text(&second)], None);
     let unpublished = |dir: &Path| unpublished_count(a.cmd(["info", "--json"]).cwd(dir));
     let made = a
-        .cmd(["create", "from the second clone", "--json"])
+        .cmd(["create", "from the second clone"])
         .cwd(&second)
-        .run();
+        .run_json();
     made.assert_ok();
     assert_eq!(
         unpublished(a.checkout()),

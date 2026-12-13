@@ -191,7 +191,7 @@ fn pty_output_matches_pipe_output_and_escapes_hostile_text() {
         keys.push(created["id"].as_str().expect("an id").to_owned());
         a.bead(["comments", "add", &keys[keys.len() - 1], title]);
     }
-    a.bead(["sync"]);
+    a.sync();
     a.cmd(["claim", &keys[2]])
         .thread("thr\u{202e}evil\x1b[2J")
         .json();

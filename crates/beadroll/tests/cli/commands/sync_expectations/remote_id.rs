@@ -13,10 +13,7 @@ fn snapshot_omits_query_credentials_and_guards_sync_with_remote_id() {
     guarded_push(&a, &remote_id, &ref_name);
 
     let query_url = "https://example.invalid/repo.git?access_token=SAMPLE";
-    let with_query = a
-        .cmd(["snapshot", "--json"])
-        .env("BEAD_REMOTE", query_url)
-        .run();
+    let with_query = a.cmd(["snapshot"]).env("BEAD_REMOTE", query_url).run_json();
     let parsed = crate::commands::fixtures::redacted_json(&with_query, &["SAMPLE"]);
     assert_eq!(
         parsed["remote"].as_str(),
@@ -25,11 +22,7 @@ fn snapshot_omits_query_credentials_and_guards_sync_with_remote_id() {
     let query_id = parsed["remote_id"].as_str().unwrap().to_owned();
     assert!(query_id.starts_with("sha256:"), "{query_id}");
     assert_ne!(query_id, remote_id);
-    let info_with_query = a
-        .cmd(["info", "--json"])
-        .env("BEAD_REMOTE", query_url)
-        .run();
-    let info_parsed = info_with_query.assert_json();
+    let info_parsed = a.cmd(["info"]).env("BEAD_REMOTE", query_url).expect_json();
     assert_eq!(info_parsed["remote_id"], parsed["remote_id"]);
 
     let check = |url, expected: &str| {

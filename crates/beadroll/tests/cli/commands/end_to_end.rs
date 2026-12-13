@@ -32,7 +32,7 @@ fn two_machines_with(make: fn(&Sandbox, &str) -> Machine) -> (Sandbox, TwoMachin
     let a = make(&sandbox, "a").initialized("ex");
     let x = a.create_with("Issue X", &["-d", "original"]);
     let y = a.create("Issue Y");
-    a.bead(["sync"]);
+    a.sync();
     let b = make(&sandbox, "b").synced();
     (sandbox, TwoMachines { a, b, x, y })
 }
@@ -145,7 +145,7 @@ fn replay_does_not_depend_on_delivery_order() {
     b.bead(["claim", &y, "--offline"]);
     settle(&[&a, &b, &c]);
     a.bead(["update", &x, "--notes", "after seeing everything"]);
-    a.bead(["sync"]);
+    a.sync();
 
     let settings = machine_settings(&a);
     let store = a.store();

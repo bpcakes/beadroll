@@ -9,7 +9,7 @@ fn setup(sandbox: &Sandbox) -> (Machine, Vec<String>) {
             created["id"].as_str().expect("an id").to_owned()
         })
         .collect();
-    a.bead(["sync"]);
+    a.sync();
     for key in &keys {
         a.bead(["claim", key]);
     }
@@ -27,17 +27,14 @@ fn members(issue: &Json) -> &beadroll_core::json::Object {
 
 fn runs_without_the_remote(a: &Machine, keys: &[String]) -> [(&'static str, Run); 4] {
     [
-        (
-            "close",
-            a.run(["close", &keys[0], "--reason", "done", "--json"]),
-        ),
+        ("close", a.run_json(["close", &keys[0], "--reason", "done"])),
         (
             "delete",
-            a.run(["delete", &keys[1], "--reason", "gone", "--json"]),
+            a.run_json(["delete", &keys[1], "--reason", "gone"]),
         ),
         (
             "update",
-            a.run(["update", &keys[2], "--status", "closed", "--json"]),
+            a.run_json(["update", &keys[2], "--status", "closed"]),
         ),
         (
             "close (text)",
@@ -50,8 +47,7 @@ fn runs_without_the_remote(a: &Machine, keys: &[String]) -> [(&'static str, Run)
 fn json_close_delete_update_say_they_were_not_published() {
     let sandbox = crate::sandbox();
     let (a, keys) = setup(&sandbox);
-    let control = a.run(["close", &keys[3], "--reason", "done", "--json"]);
-    let answer = control.assert_json();
+    let answer = a.expect_json(["close", &keys[3], "--reason", "done"]);
     assert!(
         !members(first(&answer)).contains_key("unpublished"),
         "a published close is not marked"

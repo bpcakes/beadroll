@@ -10,7 +10,7 @@ mod non_utf8_identity_and_text {
     fn non_utf8_identity_and_text_are_validation_and_write_nothing() {
         let (_sandbox, machine) = crate::tracker("non-utf8-id");
         let key = machine.create("x");
-        machine.bead(["sync"]);
+        machine.sync();
         let before = machine.export();
         let key = key.as_bytes();
         let cases: [(&[&[u8]], Option<Variable<'_>>); 6] = [
@@ -110,7 +110,7 @@ mod foreign_folder_default_quote_path {
     fn non_utf8_ref_folder_does_not_crash_sync_under_default_quotepath() {
         let (sandbox, machine) = crate::tracker("quotepath");
         machine.bead(["create", "x"]);
-        machine.bead(["sync"]);
+        machine.sync();
         let config = sandbox.root().join("gitconfig-empty");
         std::fs::write(&config, "").unwrap();
         let events = machine.store().join("events");
@@ -121,10 +121,10 @@ mod foreign_folder_default_quote_path {
         for name in [b"caf\xe9".as_slice(), "line\u{2028}sep".as_bytes()] {
             plant_named_machine_folder(&sandbox, name, &folder);
             let run = machine
-                .cmd(["sync", "--json"])
+                .cmd(["sync"])
                 .env("GIT_CONFIG_GLOBAL", &config)
                 .env("GIT_CONFIG_NOSYSTEM", "1")
-                .run();
+                .run_json();
             let shown = String::from_utf8_lossy(name);
             assert!(!run.crashed(), "{shown}: {}", run.stderr);
             assert_eq!(run.returncode(), 0, "{shown}: {}", run.stderr);
@@ -163,9 +163,9 @@ fn identities_that_hold_nothing_or_print_another_label_are_refused() {
         );
     }
     let empty = machine
-        .cmd(["--actor", "", "ready", "--json"])
+        .cmd(["--actor", "", "ready"])
         .env("BEAD_ACTOR", "bob")
-        .run();
+        .run_json();
     empty.assert_error_code("VALIDATION");
     let fine = machine
         .cmd(["ready", "--json"])
@@ -174,10 +174,10 @@ fn identities_that_hold_nothing_or_print_another_label_are_refused() {
     let fine = fine.run();
     fine.assert_ok();
     let named = machine
-        .cmd(["ready", "--json"])
+        .cmd(["ready"])
         .agent("a:b")
         .env("BEAD_ACTOR", "alice")
-        .run();
+        .run_json();
     named.assert_ok();
     let help = machine.cmd(["help"]).agent("a:b").run();
     assert_eq!(

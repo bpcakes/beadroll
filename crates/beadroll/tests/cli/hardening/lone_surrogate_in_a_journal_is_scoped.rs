@@ -38,7 +38,7 @@ fn export_survives_a_lone_surrogate_in_a_journal() {
         std::fs::write(folder.join("000001.jsonl"), [line, b"\n".to_vec()].concat()).unwrap();
     }
     let out = sandbox.root().join("out.jsonl");
-    let proc = m.run(["export", "-o", out.to_str().unwrap(), "--json"]);
+    let proc = m.run_json(["export", "-o", out.to_str().unwrap()]);
     assert!(
         !proc.crashed(),
         "export -o crashed: {}",

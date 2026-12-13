@@ -16,7 +16,7 @@ fn set_up(sandbox: &Sandbox) -> (Machine, Machine) {
 fn claimed(sandbox: &Sandbox) -> (Machine, String) {
     let (a, _) = set_up(sandbox);
     let key = a.create("x");
-    a.bead(["sync"]);
+    a.sync();
     a.bead(["claim", &key]);
     (a, key)
 }
@@ -27,7 +27,7 @@ fn full(a: &Machine, part: &str, argv: &[&str]) -> Run {
 }
 
 fn remote(obs: &Machine, key: &str) -> (String, Option<String>) {
-    obs.bead(["sync"]);
+    obs.sync();
     status_and_owner(obs, key)
 }
 
@@ -45,7 +45,7 @@ fn accepted_command_is_not_reported_as_io_when_meta_cannot_be_written() {
     let (a, obs) = set_up(&sandbox);
     let released = a.create("released");
     let closed = a.create("closed");
-    a.bead(["sync"]);
+    a.sync();
     a.bead(["claim", &released]);
     let cases: [(&str, Vec<&str>, &str); 2] = [
         ("release", vec!["release", &released], "open"),
@@ -86,7 +86,7 @@ fn recognised_retry_is_not_reported_as_io_when_meta_cannot_be_written() {
     let before = meta(&a);
     let retry = full(&a, META, &["release", &key, "--json"]);
     let kept = meta(&a) == before;
-    let again = (retry.returncode() != 0).then(|| answered(&a.run(["release", &key, "--json"])));
+    let again = (retry.returncode() != 0).then(|| answered(&a.run_json(["release", &key])));
     assert_eq!(
         retry.returncode(),
         0,
@@ -103,7 +103,7 @@ fn owner_close_whose_publish_hits_a_full_volume_is_recorded_not_failed() {
     let (a, key) = claimed(&sandbox);
     let b = crate::rust_only(&sandbox, "b").synced();
     b.bead(["create", "growth on b"]);
-    b.bead(["sync"]);
+    b.sync();
     let foreign = format!("/events/{}/", b.replica_id());
     let closed = full(&a, &foreign, &["close", &key, "--reason", "done"]);
     assert_eq!(

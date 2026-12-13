@@ -68,7 +68,7 @@ fn this_build_settles_the_selected_writers_stopped_claims() {
     for setup in [PendingSetup::Published, PendingSetup::Local] {
         let (_sandbox, m) = crate::tracker("m");
         let key = m.create("x");
-        m.bead(["sync"]);
+        m.sync();
         let claim = ["claim", &key];
         match setup {
             PendingSetup::Published => crash_after_push(&m, &claim),
@@ -124,7 +124,7 @@ fn the_selected_reader_settles_claims_left_in_process_by_this_build() {
     for setup in [PendingSetup::Published, PendingSetup::Local] {
         let (sandbox, r) = crate::rust_only_tracker("r");
         let x = r.create("x");
-        r.bead(["sync"]);
+        r.sync();
         let settings = machine_settings(&r);
         let ws = find_workspace(&settings).unwrap();
         let st = replay(load_journal(&ws).unwrap()).unwrap();
@@ -152,7 +152,7 @@ fn an_unremovable_invalid_pending_file_is_an_io_error() {
         std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(bits)).unwrap();
     };
     mode(0o500);
-    let synced = r.run(["sync", "--json"]);
+    let synced = r.run_json(["sync"]);
     mode(0o700);
     synced.assert_exit(1).assert_error_code("IO");
     let error = parse_json(&synced.stderr).unwrap();
@@ -226,7 +226,7 @@ fn unpublished_counts_handle_metadata_json_shapes() {
     let files = published_three(&r);
     for (count, unpublished) in COUNTS {
         files.write_count(count);
-        let listed = r.run(["list", "--json"]);
+        let listed = r.run_json(["list"]);
         assert_eq!(listed.returncode(), 0, "{count}: {}", listed.stderr);
         let said = listed.stdout.split("\"unpublished\": ").nth(1);
         let said = said.map(|rest| rest.trim_end_matches(['}', '\n', ' ']));
@@ -253,7 +253,7 @@ fn a_published_count_that_is_not_a_number_is_an_io_error() {
         "-99999999999999999999999999999999999999999999",
     ] {
         files.write_count(count);
-        let refused = r.run(["list", "--json"]);
+        let refused = r.run_json(["list"]);
         assert_eq!(code(&refused), "IO", "{count}: {}", refused.stderr);
         let wanted = format!("the published count of {} is not a number", files.segment);
         assert!(
@@ -304,7 +304,7 @@ fn unpublished_count_arithmetic_overflow_is_an_unchanged_store_error() {
         let bytes = write(&Value::from(edited), Format::INDENTED).unwrap();
         std::fs::write(&meta, &bytes).unwrap();
         let events = durable_inputs(&r.store().join("events"));
-        let refused = r.run(["list", "--json"]);
+        let refused = r.run_json(["list"]);
         assert_eq!(code(&refused), "IO", "{boundary}: {}", refused.stderr);
         let what = if boundary == "attempt" {
             "attempt files"

@@ -176,11 +176,10 @@ fn description_stdin_multi_id_and_filters() {
         x,
         y,
     } = set_up();
-    let p = a
-        .cmd(["update", &x, &y, "--description-file", "-", "--json"])
+    let updated = a
+        .cmd(["update", &x, &y, "--description-file", "-"])
         .stdin("multiline\nbody\n")
-        .run();
-    let updated = p.assert_json();
+        .expect_json();
     let descriptions: Vec<Option<&str>> = updated
         .as_array()
         .unwrap()
@@ -229,7 +228,7 @@ fn multi_id_update_rolls_back_on_missing_issue() {
         ..
     } = set_up();
     let before = a.export();
-    let p = a.run(["update", &x, "missing", "--title", "changed", "--json"]);
+    let p = a.run_json(["update", &x, "missing", "--title", "changed"]);
     p.assert_exit(1).assert_error_code("ISSUE_NOT_FOUND");
     assert_eq!(a.export(), before);
 }
@@ -241,7 +240,7 @@ fn domain_error_json_envelope() {
         a,
         ..
     } = set_up();
-    let p = a.run(["show", "missing", "--json"]);
+    let p = a.run_json(["show", "missing"]);
     p.assert_exit(1);
     assert_eq!(p.stdout, "");
     p.assert_error_code("ISSUE_NOT_FOUND");
@@ -254,7 +253,7 @@ fn parser_error_json_envelope() {
         a,
         ..
     } = set_up();
-    let p = a.run(["show", "--json"]);
+    let p = a.run_json(["show"]);
     p.assert_exit(2);
     assert_eq!(p.stdout, "");
     assert!(
@@ -297,7 +296,7 @@ fn claiming_update_validates_parent_before_committing_claim() {
         x,
         ..
     } = set_up();
-    let p = a.run(["update", &x, "--claim", "--parent", "missing", "--json"]);
+    let p = a.run_json(["update", &x, "--claim", "--parent", "missing"]);
     assert_ne!(p.returncode(), 0);
     p.assert_error_code("ISSUE_NOT_FOUND");
     assert!(
@@ -313,7 +312,7 @@ fn workspace_config_cannot_escape_home() {
     for wid in [absolute.to_str().unwrap(), "../escaped-relative"] {
         let config = json_line(&json!({ "workspace": wid }));
         std::fs::write(a.checkout().join(".beadroll.json"), config).unwrap();
-        let p = a.run(["init", "--prefix", "evil", "--json"]);
+        let p = a.run_json(["init", "--prefix", "evil"]);
         assert_ne!(
             p.returncode(),
             0,
@@ -342,7 +341,7 @@ fn changed_workspace_config_does_not_delete_old_store() {
     let config = a.checkout().join(".beadroll.json");
     let second = json_line(&json!({ "workspace": "second-workspace" }));
     std::fs::write(&config, second).unwrap();
-    let p = a.run(["show", &x, "--json"]);
+    let p = a.run_json(["show", &x]);
     p.assert_error_code("NOT_INITIALIZED");
     std::fs::remove_file(&config).unwrap();
     assert_eq!(a.store(), before);

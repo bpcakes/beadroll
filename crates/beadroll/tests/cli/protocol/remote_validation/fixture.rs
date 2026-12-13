@@ -50,7 +50,7 @@ pub(super) fn assert_no_pending(machine: &Machine) {
 #[track_caller]
 pub(super) fn assert_claim_refused(sandbox: &Sandbox, machine: &Machine, key: &str, reason: &str) {
     let before = sandbox.journal_tip();
-    let message = error_message(&machine.run(["claim", key, "--json"]), "IO");
+    let message = error_message(&machine.run_json(["claim", key]), "IO");
     assert!(message.contains(reason), "{message}");
     assert_eq!(
         sandbox.journal_tip(),
@@ -223,7 +223,7 @@ impl PublishedJournal {
     }
 
     pub(super) fn assert_clean_sync(&self, machine: &Machine, label: &str) {
-        let run = machine.run(["sync", "--json"]);
+        let run = machine.run_json(["sync"]);
         assert!(!run.crashed(), "{label}: {}", run.stderr);
         assert_eq!(run.returncode(), 0, "{label}: {}", run.stderr);
         let synced = parse_json(&run.stdout).expect("a sync record");

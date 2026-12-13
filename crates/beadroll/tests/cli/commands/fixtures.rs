@@ -202,11 +202,10 @@ pub(crate) fn moved_reader(
 }
 
 pub(crate) fn fallback_after_move(machine: &Machine, command: &str) -> Json {
-    let fallback = machine
-        .cmd([command, "--sync", "--json"])
+    let body = machine
+        .cmd([command, "--sync"])
         .failpoints("fetch.result@nth(2)=error(REMOTE_UNREACHABLE);backoff@always=skip")
-        .run();
-    let body = fallback.assert_json();
+        .expect_json();
     assert!(
         body["sync_note"]
             .as_str()
@@ -222,11 +221,7 @@ pub(crate) const UNREACHABLE_FETCH: &str =
 pub(crate) fn assert_sync_errors(command: &str) {
     let (_sandbox, a) = crate::rust_only_tracker("a");
     a.create("Local issue");
-    let run = |failpoints: &str| {
-        a.cmd([command, "--sync", "--json"])
-            .failpoints(failpoints)
-            .run()
-    };
+    let run = |failpoints: &str| a.cmd([command, "--sync"]).failpoints(failpoints).run_json();
 
     let unreachable = run(UNREACHABLE_FETCH);
     let body = unreachable.assert_json();
@@ -258,7 +253,7 @@ pub(super) fn non_retryable_error(run: &Run, code: &str) -> Json {
 
 #[track_caller]
 pub(super) fn missing_key_with_details(machine: &Machine, query: &str) -> Json {
-    let error = non_retryable_error(&machine.run(["show", query, "--json"]), "ISSUE_NOT_FOUND");
+    let error = non_retryable_error(&machine.run_json(["show", query]), "ISSUE_NOT_FOUND");
     assert_eq!(
         error["details"]["requested"].as_str(),
         Some(query),
@@ -270,7 +265,7 @@ pub(super) fn missing_key_with_details(machine: &Machine, query: &str) -> Json {
 #[track_caller]
 pub(crate) fn validation_errors(machine: &Machine, args: &[&str]) -> (Run, Run) {
     let human = machine.run(args);
-    let json = machine.run(args.iter().copied().chain(["--json"]));
+    let json = machine.run_json(args);
     for run in [&human, &json] {
         assert_eq!(run.returncode(), 1, "{args:?}: {run:?}");
         assert!(run.stdout.is_empty(), "{args:?}: {run:?}");

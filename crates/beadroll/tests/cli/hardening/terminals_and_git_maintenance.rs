@@ -31,7 +31,7 @@ fn claims_of(machine: &Machine) -> Claims {
 fn converge_and_compare(machines: &[&Machine], remote: &Path) -> BTreeMap<String, Claims> {
     for _ in 0..2 {
         for machine in machines {
-            machine.bead(["sync"]);
+            machine.sync();
         }
     }
     let exports: BTreeSet<String> = machines.iter().map(|m| m.export()).collect();
@@ -98,7 +98,7 @@ fn mixed_ops(
             let words = ["update", &key, "--notes", &notes];
             ("update", words.map(str::to_owned).to_vec())
         };
-        let run = machine.run(args.iter().map(String::as_str).chain(["--json"]));
+        let run = machine.run_json(&args);
         if run.returncode() == 0 {
             match op {
                 "claim" => {

@@ -1,7 +1,8 @@
-use super::*;
 use std::time::Duration;
 
-use crate::workspace::args;
+use beadroll_test_support::os_args;
+
+use super::*;
 
 #[test]
 fn dates_are_civil_utc() {
@@ -45,29 +46,35 @@ fn a_record_is_one_json_object() {
     }
 }
 
-fn assert_usage(words: &[&str]) {
-    assert!(
-        matches!(parse(args(words)), Err(Failure::Usage(_))),
-        "{words:?}"
-    );
+#[track_caller]
+fn parsed(words: &[&str]) -> Options {
+    parse(os_args(words)).unwrap()
+}
+
+#[track_caller]
+fn expect_usage(words: &[&str]) -> String {
+    match parse(os_args(words)) {
+        Err(Failure::Usage(text)) => text,
+        other => panic!("{words:?}: {:?}", other.map(|options| options.mode)),
+    }
 }
 
 #[test]
 fn the_command_follows_two_dashes() {
-    let options = parse(args(&["--label", "x", "--", "sleep", "--label"])).unwrap();
+    let options = parsed(&["--label", "x", "--", "sleep", "--label"]);
     assert_eq!(options.label.as_deref(), Some("x"));
-    assert_eq!(options.command, args(&["sleep", "--label"]));
-    assert_usage(&["--label", "x"]);
-    assert_usage(&["sleep"]);
+    assert_eq!(options.command, os_args(["sleep", "--label"]));
+    expect_usage(&["--label", "x"]);
+    expect_usage(&["sleep"]);
 }
 
 #[test]
 fn sync_takes_a_count_a_shape_and_a_rotation() {
-    let options = parse(args(&["--sync", "200", "--ownership", "--rotate", "4096"])).unwrap();
+    let options = parsed(&["--sync", "200", "--ownership", "--rotate", "4096"]);
     assert_eq!(options.mode, Some(Mode::Sync(200)));
     assert_eq!(options.rotate, Some(4096));
     assert_eq!(options.shape, history::Shape::Ownership);
-    assert_eq!(parse(args(&["--sync", "10"])).unwrap().rotate, None);
+    assert_eq!(parsed(&["--sync", "10"]).rotate, None);
     for wrong in [
         &["--sync", "ten"][..],
         &["--sync", "10", "--replay", "10"],
@@ -75,28 +82,20 @@ fn sync_takes_a_count_a_shape_and_a_rotation() {
         &["--replay", "10", "--rotate", "4096"],
         &["--rotate", "4096", "--", "true"],
     ] {
-        assert_usage(wrong);
+        expect_usage(wrong);
     }
 }
 
 #[test]
 fn concurrent_goes_with_merge() {
-    let options = parse(args(&["--merge", "500", "--concurrent", "--text"])).unwrap();
+    let options = parsed(&["--merge", "500", "--concurrent", "--text"]);
     assert!(options.concurrent);
-    assert!(parse(args(&["--read", "500", "--concurrent"])).is_err());
+    assert!(parse(os_args(["--read", "500", "--concurrent"])).is_err());
 }
 
 #[test]
 fn contend_takes_machines_writes_and_a_latency() {
-    let options = parse(args(&[
-        "--contend",
-        "4",
-        "--writes",
-        "50",
-        "--latency",
-        "0",
-    ]))
-    .unwrap();
+    let options = parsed(&["--contend", "4", "--writes", "50", "--latency", "0"]);
     assert_eq!(options.mode, Some(Mode::Contend(4)));
     assert_eq!(options.writes, Some(50));
     assert_eq!(options.latency, Some(0));
@@ -105,21 +104,21 @@ fn contend_takes_machines_writes_and_a_latency() {
         &["--latency", "100"],
         &["--contend", "0"],
     ] {
-        assert!(parse(args(alone)).is_err(), "{alone:?}");
+        assert!(parse(os_args(alone)).is_err(), "{alone:?}");
     }
-    assert!(parse(args(&["--contend", "2", "--read", "10"])).is_err());
+    assert!(parse(os_args(["--contend", "2", "--read", "10"])).is_err());
 }
 
 fn single_measurement(words: &[&str], expected: Mode) -> Options {
-    let options = parse(args(words)).unwrap();
+    let options = parsed(words);
     assert_eq!(options.mode, Some(expected));
     let flag = words[0];
-    assert_usage(&[flag]);
-    assert_usage(&[flag, "many"]);
-    assert_usage(&[flag, "10", "--rotate", "4096"]);
+    expect_usage(&[flag]);
+    expect_usage(&[flag, "many"]);
+    expect_usage(&[flag, "10", "--rotate", "4096"]);
     for other in MODES {
         if other.flag != flag {
-            assert_usage(&[flag, "10", other.flag, "10"]);
+            expect_usage(&[flag, "10", other.flag, "10"]);
         }
     }
     options
@@ -167,14 +166,11 @@ fn parse_takes_a_count_of_files_a_shape_and_is_a_measurement_of_its_own() {
 
 #[test]
 fn ownership_shapes_a_replay_and_load_names_a_directory() {
-    let options = parse(args(&["--replay", "10", "--ownership"])).unwrap();
+    let options = parsed(&["--replay", "10", "--ownership"]);
     assert_eq!(options.mode, Some(Mode::Replay(10)));
     assert_eq!(options.shape, history::Shape::Ownership);
-    assert_eq!(
-        parse(args(&["--replay", "10"])).unwrap().shape,
-        history::Shape::Plain
-    );
-    let options = parse(args(&["--load", "dir", "--no-replay"])).unwrap();
+    assert_eq!(parsed(&["--replay", "10"]).shape, history::Shape::Plain);
+    let options = parsed(&["--load", "dir", "--no-replay"]);
     assert_eq!(options.load, Some(PathBuf::from("dir")));
     assert!(options.no_replay);
     for wrong in [
@@ -182,29 +178,25 @@ fn ownership_shapes_a_replay_and_load_names_a_directory() {
         &["--replay", "10", "--no-replay"],
         &["--load"],
     ] {
-        assert_usage(wrong);
+        expect_usage(wrong);
     }
 }
 
 #[test]
 fn measurements_are_named_once_and_one_at_a_time() {
-    let usage = |words: &[&str]| match parse(args(words)) {
-        Err(Failure::Usage(text)) => text,
-        other => panic!("{words:?}: {:?}", other.map(|options| options.mode)),
-    };
     assert_eq!(
-        usage(&["--label", "x"]),
+        expect_usage(&["--label", "x"]),
         "timing needs --replay N, --sync N, --read N, --merge N, --contend M, --import N, \
          --plan N, --extend N, --dangling N, --ready N, --details N, --renames N, --decode N, \
          --parse N, or a command after --"
     );
     assert_eq!(
-        usage(&["--plan", "1", "--parse", "1"]),
+        expect_usage(&["--plan", "1", "--parse", "1"]),
         "one of --replay N, --sync N, --read N, --merge N, --contend M, --import N, \
          --plan N, --extend N, --dangling N, --ready N, --details N, --renames N, \
          --decode N and --parse N"
     );
-    let options = parse(args(&["--plan", "1", "--plan", "5"])).unwrap();
+    let options = parsed(&["--plan", "1", "--plan", "5"]);
     assert_eq!(options.mode, Some(Mode::Plan(5)));
-    assert!(usage(&["--import", "many"]).contains("--import"));
+    assert!(expect_usage(&["--import", "many"]).contains("--import"));
 }

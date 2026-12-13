@@ -21,7 +21,7 @@ fn release(a: &Machine, key: &str, between: &Gate) -> Run {
 
 #[track_caller]
 fn assert_released(a: &Machine, b: &Machine, key: &str) {
-    b.bead(["sync"]);
+    b.sync();
     assert!(a.show(key).get("claim").is_none());
     assert!(b.show(key).get("claim").is_none());
     assert_eq!(pending(a), Vec::<PathBuf>::new());
@@ -79,7 +79,7 @@ fn crash_after_accepted_release_can_be_retried_idempotently() {
     let PublishedPair { a, b, key, .. } = pair;
 
     crash_after_push(&a, &["release", &key, "--json"]);
-    let retry = a.run(["release", &key, "--json"]);
+    let retry = a.run_json(["release", &key]);
     assert_released(&a, &b, &key);
     assert_eq!(
         retry.returncode(),

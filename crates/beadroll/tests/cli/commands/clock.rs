@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use beadroll_test_support::{Json, Machine, reported_code};
+use beadroll_test_support::{Json, Machine, reported_code, sync_in_order};
 
 use super::fixtures::{rust_machine as machine, set_stamps};
 
@@ -12,25 +12,18 @@ const NEARLY_48_HOURS: i64 = 47 * 3600 * 1000;
 fn work_written_offline_months_ago_still_merges() {
     let (sandbox, away) = crate::rust_only_tracker("clock-away");
     let key = away.create("shared");
-    away.bead(["sync"]);
+    away.sync();
     let here = crate::rust_only(&sandbox, "clock-here").synced();
     let old = away
-        .cmd([
-            "comments",
-            "add",
-            &key,
-            "written months ago",
-            "--offline",
-            "--json",
-        ])
+        .cmd(["comments", "add", &key, "written months ago", "--offline"])
         .env("BEAD_FAILPOINTS", "clock@always=offset(-180d)")
-        .run();
+        .run_json();
     old.assert_ok();
     here.bead(["update", &key, "--title", "kept working"]);
     here.bead(["create", "meanwhile"]);
-    let synced = away.run(["sync", "--json"]);
+    let synced = away.run_json(["sync"]);
     synced.assert_ok();
-    here.bead(["sync"]);
+    here.sync();
     for machine in [&away, &here] {
         let shown = machine.show(&key);
         let texts = crate::fixtures::comment_texts(&shown);
@@ -55,9 +48,9 @@ fn work_written_offline_months_ago_still_merges() {
 fn future_clock_create_is_a_structured_error() {
     let (_sandbox, machine) = crate::rust_only_tracker("clock-future-create");
     let created = machine
-        .cmd(["create", "future", "--json"])
+        .cmd(["create", "future"])
         .env("BEAD_FAILPOINTS", "clock@always=at(4429000000000000000)")
-        .run();
+        .run_json();
     assert!(!created.crashed(), "{}", created.stderr);
     assert_ne!(created.returncode(), 0, "{}", created.stdout);
     assert!(reported_code(&created).is_some(), "{}", created.stderr);
@@ -73,15 +66,13 @@ fn clock_skew_does_not_override_causality() {
     };
     let past = machine(&sandbox, "clock-past");
     let key = past.create("base");
-    past.bead(["sync"]);
+    past.sync();
     let future = crate::rust_only(&sandbox, "clock-future").synced();
     past.bead(["update", &key, "--title", "from-a"]);
-    past.bead(["sync"]);
-    future.bead(["sync"]);
+    sync_in_order(&[&past, &future]);
     let updated = behind(&future, &key, "from-b-behind");
     updated.assert_ok();
-    future.bead(["sync"]);
-    past.bead(["sync"]);
+    sync_in_order(&[&future, &past]);
     let shown = past.show(&key);
     assert_eq!(shown["title"].as_str(), Some("from-b-behind"));
     assert!(shown.get("conflicts").is_none(), "{shown:?}");
@@ -92,14 +83,11 @@ fn clock_skew_does_not_override_causality() {
     );
 
     let key2 = past.create("race");
-    past.bead(["sync"]);
-    future.bead(["sync"]);
+    sync_in_order(&[&past, &future]);
     past.bead(["update", &key2, "--title", "alpha"]);
     let other = behind(&future, &key2, "beta");
     other.assert_ok();
-    past.bead(["sync"]);
-    future.bead(["sync"]);
-    past.bead(["sync"]);
+    sync_in_order(&[&past, &future, &past]);
     let raced = past.show(&key2);
     let titles = raced.get("conflicts").and_then(|c| c.get("title"));
     let titles = titles.and_then(Json::as_array);

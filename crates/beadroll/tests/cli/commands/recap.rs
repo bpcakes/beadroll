@@ -1,7 +1,9 @@
 mod delivery;
 mod stores;
 
-use beadroll_test_support::{Json, Machine, code, git, json, parse_json, path_text, segments};
+use beadroll_test_support::{
+    Json, Machine, code, git, json, parse_json, path_text, segments, sync_in_order,
+};
 
 use super::fixtures::{newer_event, write_segment};
 use crate::fixtures::{blocking_record, read_json};
@@ -240,7 +242,7 @@ fn the_three_layouts_show_the_same_activity() {
         let json = a.expect_json(["recap", "--all", "--format", layout]);
         assert_eq!(json, plain, "--format {layout}");
     }
-    let wrong = a.run(["recap", "--format", "table", "--json"]);
+    let wrong = a.run_json(["recap", "--format", "table"]);
     assert_eq!((wrong.returncode(), code(&wrong)), (2, "USAGE".to_owned()));
 }
 
@@ -290,9 +292,9 @@ fn an_event_from_a_machine_whose_clock_is_behind_shows_when_it_arrives() {
     let b = crate::rust_only(&sandbox, "b");
     a.bead(["init", "--prefix", "ex"]);
     let key = a.create("Shared");
-    b.bead(["sync"]);
+    b.sync();
     b.bead(["comments", "add", &key, "Seen first"]);
-    a.bead(["sync"]);
+    a.sync();
     let first = recap(&a);
     let previous = events(&first).last().unwrap()["at"]
         .as_str()
@@ -302,8 +304,7 @@ fn an_event_from_a_machine_whose_clock_is_behind_shows_when_it_arrives() {
         .env("BEAD_FAILPOINTS", "clock@always=offset(-7d)")
         .json();
     assert!(events(&recap(&a)).is_empty(), "recap itself never syncs");
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    sync_in_order(&[&b, &a]);
     let later = recap(&a);
     assert_eq!(each(&later, "summary"), ["comment: Arrived later"]);
     let row = events(&later)[0];
@@ -331,7 +332,7 @@ fn an_ownership_attempt_shows_once_the_remote_has_accepted_it() {
     recap(&a);
     crate::fixtures::crash_after_push(&a, &["claim", &key]);
     assert!(events(&recap(&a)).is_empty());
-    a.bead(["sync"]);
+    a.sync();
     assert_eq!(each(&recap(&a), "op"), ["claim"]);
 }
 

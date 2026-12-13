@@ -50,22 +50,21 @@ fn relative_tracked_remote_works_from_a_subdirectory() {
     sandbox.bare("tracker.git");
     let machine = Machine::new(&sandbox, "rel");
     std::fs::create_dir(machine.checkout().join("src")).unwrap();
-    let made = machine.run([
+    let made = machine.run_json([
         "init",
         "--prefix",
         "ex",
         "--tracked",
         "--remote",
         "../tracker.git",
-        "--json",
     ]);
     made.assert_ok();
-    let top = machine.run(["sync", "--json"]);
+    let top = machine.run_json(["sync"]);
     top.assert_ok();
     let sub = machine
-        .cmd(["sync", "--json"])
+        .cmd(["sync"])
         .cwd(machine.checkout().join("src"))
-        .run();
+        .run_json();
     assert_eq!(
         sub.returncode(),
         0,
@@ -93,14 +92,14 @@ fn relative_remote_given_to_init_in_a_subdirectory_works_from_the_top() {
         }
         let made = machine.cmd(args).cwd(machine.checkout().join("src")).run();
         assert_eq!(made.returncode(), 0, "tracked={shown}: {}", made.stderr);
-        let info = machine.run(["info", "--json"]);
+        let info = machine.run_json(["info"]);
         assert_eq!(info.returncode(), 0, "tracked={shown}: {}", info.stderr);
         assert_eq!(
             remote(&info.stdout),
             tracker.to_str().expect("a UTF-8 path"),
             "tracked={shown}"
         );
-        let top = machine.run(["sync", "--json"]);
+        let top = machine.run_json(["sync"]);
         assert_eq!(
             top.returncode(),
             0,
@@ -122,10 +121,7 @@ fn named_remote_with_a_relative_url_works_from_a_subdirectory() {
     git(["ls-remote", "tr"], Some(&src));
     let init = machine.run(["init", "--prefix", "ex"]);
     init.assert_ok();
-    let sub = machine
-        .cmd(["sync", "--remote", "tr", "--json"])
-        .cwd(&src)
-        .run();
+    let sub = machine.cmd(["sync", "--remote", "tr"]).cwd(&src).run_json();
     sub.assert_ok();
 }
 
@@ -144,10 +140,10 @@ fn configured_remote_name_wins_over_a_same_named_directory() {
     nested_repository(&vendored);
     let init = machine.run(["init", "--prefix", "ex"]);
     init.assert_ok();
-    let info = machine.run(["info", "--json"]);
+    let info = machine.run_json(["info"]);
     info.assert_ok();
     assert_eq!(remote(&info.stdout), team_path);
-    let synced = machine.run(["sync", "--json"]);
+    let synced = machine.run_json(["sync"]);
     synced.assert_ok();
     assert_eq!(
         beads_refs(&vendored),
@@ -184,10 +180,10 @@ fn a_directory_named_like_the_remote_does_not_let_two_machines_claim_one_issue()
     a.cmd(["sync"]).cwd(&src).json();
     let init = b.run(["init", "--prefix", "ex"]);
     init.assert_ok();
-    b.bead(["sync"]);
-    let first = a.run(["claim", &key, "--json"]);
+    b.sync();
+    let first = a.run_json(["claim", &key]);
     first.assert_ok();
-    let second = b.run(["claim", &key, "--json"]);
+    let second = b.run_json(["claim", &key]);
     let shown: String = second.stdout.trim().chars().take(200).collect();
     assert_ne!(
         second.returncode(),

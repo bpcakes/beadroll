@@ -1,6 +1,8 @@
 use beadroll_store::{Endpoint, write_attempt_file};
 use beadroll_sync::{Error, Link, Mode, PublishMode, PushOutcome, Tx, locked};
-use beadroll_test_support::{Json, Machine, PublishedPair, REMOTE_SETTLES, wait_until};
+use beadroll_test_support::{
+    Json, Machine, PublishedPair, REMOTE_SETTLES, sync_in_order, wait_until,
+};
 
 use super::during_lost_reply;
 use crate::support::{
@@ -52,8 +54,7 @@ fn fence_wins_against_a_real_push_still_running_after_timeout() {
     });
     s.sandbox.await_remote_settled();
     assert_eq!(s.remote_tip(), fenced.as_str());
-    s.b.bead(["sync"]);
-    s.a.bead(["sync"]);
+    sync_in_order(&[&s.b, &s.a]);
     assert!(s.a.show(&s.key).get("claim").is_none());
     assert!(s.b.show(&s.key).get("claim").is_none());
     assert_eq!(s.a.export(), s.b.export());
@@ -103,7 +104,7 @@ fn recovered_atomic_update_is_not_applied_again_after_a_later_observed_edit() {
         &s,
         |ws, actor, key| claiming_update(ws, actor, key, "accepted first", None),
         || {
-            s.a.bead(["sync"]);
+            s.a.sync();
             let title = s.a.show(&s.key)["title"].clone();
             s.a.bead(["update", &s.key, "--title", "later observed edit"]);
             title
@@ -111,8 +112,7 @@ fn recovered_atomic_update_is_not_applied_again_after_a_later_observed_edit() {
     );
     result.unwrap();
     assert_eq!(title.as_str(), Some("accepted first"));
-    s.b.bead(["sync"]);
-    s.a.bead(["sync"]);
+    sync_in_order(&[&s.b, &s.a]);
     assert_eq!(
         s.a.show(&s.key)["title"].as_str(),
         Some("later observed edit"),
@@ -129,7 +129,7 @@ fn release_recovers_a_successful_push_with_lost_acknowledgement() {
     let result = release_command(&ws, &actor(&s.a), &s.key);
     assert_eq!(ws.settings.failpoints.hits("push.reply"), 1);
     assert_eq!(ws.settings.failpoints.hits("backoff"), 1);
-    s.b.bead(["sync"]);
+    s.b.sync();
     assert!(s.b.show(&s.key).get("claim").is_none());
     assert!(s.a.show(&s.key).get("claim").is_none());
     assert_eq!(pending_ids(&ws), Vec::<String>::new());

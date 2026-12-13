@@ -54,9 +54,9 @@ fn bug_local_write_after_lost_ack_must_not_fork_accepted_claim() {
     assert!(a.show(&key).get("claim").is_none());
     let text = "local work after lost acknowledgement";
     a.bead(["comments", "add", &key, text]);
-    b.bead(["sync"]);
+    b.sync();
     let accepted = claim(&b.show(&key));
-    let recovered = a.run(["sync", "--json"]);
+    let recovered = a.run_json(["sync"]);
     assert_eq!(
         recovered.returncode(),
         0,

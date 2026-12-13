@@ -56,7 +56,7 @@ fn dubious_ownership_gives_gits_reason_and_fix() {
         return;
     };
     for argv in ["info", "sync"] {
-        let proc = a.run([argv, "--json"]);
+        let proc = a.run_json([argv]);
         let message = crate::fixtures::error_message(&proc, "NO_WORKSPACE");
         assert!(
             message.contains("safe.directory"),
@@ -94,7 +94,7 @@ fn reason_survives_a_translated_git() {
     let Some((_sandbox, a, _)) = refused_checkout(locale) else {
         return;
     };
-    let proc = a.run(["info", "--json"]);
+    let proc = a.run_json(["info"]);
     let message = crate::fixtures::error_message(&proc, "NO_WORKSPACE");
     assert!(
         message.contains("safe.directory"),

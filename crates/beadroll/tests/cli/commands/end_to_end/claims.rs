@@ -26,11 +26,11 @@ fn online_claim_is_exclusive_across_machines() {
     let (_sandbox, TwoMachines { a, b, x, y }) = two_machines();
     let first = a.expect_json(["claim", &x])[0]["claim"].clone();
     assert_eq!(first["generation"].as_i64(), Some(1));
-    let refused = b.run(["claim", &x, "--json"]);
+    let refused = b.run_json(["claim", &x]);
     refused.assert_error_code("ALREADY_CLAIMED");
     assert_eq!(b.show(&x)["claim"]["owner"], first["owner"]);
     let attempts = pool_map(2, &[&a, &b], |m| {
-        m.run(["update", &y, "--status", "in_progress", "--json"])
+        m.run_json(["update", &y, "--status", "in_progress"])
     });
     assert_eq!(sorted_codes(&attempts), [0, 1]);
     let refused = attempts.iter().find(|p| p.returncode() != 0).unwrap();
@@ -43,21 +43,20 @@ fn online_claim_is_exclusive_across_machines() {
 #[test]
 fn claim_lasts_until_its_owner_releases_or_closes_it() {
     let (_sandbox, TwoMachines { a, b, x, .. }) = two_machines();
-    let shortcut = a.run(["create", "shortcut", "--status", "in_progress", "--json"]);
+    let shortcut = a.run_json(["create", "shortcut", "--status", "in_progress"]);
     shortcut.assert_error_code("VALIDATION");
     a.bead(["claim", &x]);
     assert_eq!(claim_rows(&b), []);
-    b.bead(["sync"]);
+    b.sync();
     let confirmed = ClaimRow {
         id: Json::from(x.as_str()),
         state: Json::from("confirmed"),
         generation: Json::from(1),
     };
     assert_eq!(claim_rows(&b), [confirmed]);
-    b.run(["close", &x, "--json"])
+    b.run_json(["close", &x])
         .assert_error_code("CLAIMED_BY_OTHER");
-    b.run(["release", &x, "--json"])
-        .assert_error_code("NOT_OWNER");
+    b.run_json(["release", &x]).assert_error_code("NOT_OWNER");
     a.bead(["release", &x, "--reason", "parking it"]);
     assert_eq!(a.show(&x)["status"].as_str(), Some("open"));
     let claimed = b.expect_json(["claim", &x]);
@@ -81,14 +80,14 @@ fn both_claimed() -> (Sandbox, TwoMachines) {
 #[test]
 fn update_to_open_ends_your_claim_as_reopen_does() {
     let (_sandbox, TwoMachines { a, b, x, y }) = both_claimed();
-    let updated = a.run(["update", &x, "--status", "open", "--json"]);
+    let updated = a.run_json(["update", &x, "--status", "open"]);
     updated.assert_ok();
     a.bead(["reopen", &y]);
     assert!(
         a.info().get("unpublished").is_none(),
         "not published at once"
     );
-    b.bead(["sync"]);
+    b.sync();
     for machine in [&a, &b] {
         for key in [&x, &y] {
             let shown = machine.show(key);
@@ -102,14 +101,7 @@ fn update_to_open_ends_your_claim_as_reopen_does() {
 fn releasing_a_provisional_claim_keeps_its_reason() {
     let (_sandbox, TwoMachines { a, x, .. }) = two_machines();
     a.bead(["claim", &x, "--offline"]);
-    let released = a.run([
-        "release",
-        &x,
-        "--reason",
-        "parked for now",
-        "--offline",
-        "--json",
-    ]);
+    let released = a.run_json(["release", &x, "--reason", "parked for now", "--offline"]);
     released.assert_ok();
     let recap = a.expect_json(["recap"]);
     let events = recap["workspaces"][0]["events"]
@@ -151,7 +143,7 @@ fn unpublished(machine: &Machine) -> i64 {
 fn a_refused_claim_counts_nothing_it_fetched_as_unpublished() {
     let (_sandbox, TwoMachines { a, b, x, .. }) = two_machines();
     a.bead(["claim", &x]);
-    let refused = b.run(["claim", &x, "--json"]);
+    let refused = b.run_json(["claim", &x]);
     refused.assert_error_code("ALREADY_CLAIMED");
     assert_eq!(
         unpublished(&b),
@@ -160,7 +152,7 @@ fn a_refused_claim_counts_nothing_it_fetched_as_unpublished() {
     );
     b.bead(["create", "only here", "--offline"]);
     a.bead(["comments", "add", &x, "more of a's"]);
-    let again = b.run(["claim", &x, "--json"]);
+    let again = b.run_json(["claim", &x]);
     again.assert_error_code("ALREADY_CLAIMED");
     assert_eq!(
         unpublished(&b),
@@ -204,7 +196,7 @@ fn a_refused_claiming_update_says_its_edits_were_not_recorded() {
     let (sandbox, TwoMachines { a, x, .. }) = two_machines();
     let hook = sandbox.origin().join("hooks").join("pre-receive");
     beadroll_test_support::executable(&hook, "#!/bin/sh\nexit 1\n");
-    let refused = a.run(["update", &x, "--claim", "--notes", "important", "--json"]);
+    let refused = a.run_json(["update", &x, "--claim", "--notes", "important"]);
     std::fs::remove_file(&hook).unwrap();
     refused.assert_error_code("REMOTE_REFUSED");
     assert!(
@@ -237,10 +229,10 @@ fn ending_a_claim_gives_back_the_assignee_from_before_it() {
             "reopen" => drop(a.bead(["reopen", &key])),
             "open" => drop(a.bead(["update", &key, "--status", "open"])),
             _ => {
-                b.bead(["sync"]);
+                b.sync();
                 b.bead(["takeover", &key, "-r", "a went quiet"]);
                 b.bead(["release", &key]);
-                a.bead(["sync"]);
+                a.sync();
             }
         }
         assert_eq!(assignee(&a, &key), Some(json!("bob")), "{end}");
@@ -256,9 +248,9 @@ fn an_accepted_claim_whose_recording_fails_says_it_stands() {
     let (_sandbox, a) = crate::rust_only_tracker("a");
     let key = a.create("x");
     let failed = a
-        .cmd(["claim", &key, "--json"])
+        .cmd(["claim", &key])
         .env("BEAD_FAILPOINTS", "atomic-flush:claims=errno(EIO)")
-        .run();
+        .run_json();
     failed.assert_error_code("IO");
     assert!(
         failed.stderr.contains("the remote accepted this"),
@@ -266,7 +258,7 @@ fn an_accepted_claim_whose_recording_fails_says_it_stands() {
         failed.stderr
     );
     assert!(failed.stderr.contains("bead sync"), "{}", failed.stderr);
-    a.bead(["sync"]);
+    a.sync();
     let shown = a.show(&key);
     assert!(shown["claim"]["owner"].as_str().is_some(), "{shown:?}");
 }
@@ -300,7 +292,7 @@ fn a_takeover_is_refused_offline() {
 #[test]
 fn takeover_fences_the_previous_owner() {
     let (_sandbox, TwoMachines { a, b, x, y }) = both_claimed();
-    let unexplained = b.run(["takeover", &x, "--json"]);
+    let unexplained = b.run_json(["takeover", &x]);
     unexplained.assert_error_code("VALIDATION");
     a.bead(["close", &y, "--reason", "finished", "--offline"]);
     for key in [&x, &y] {
@@ -308,10 +300,9 @@ fn takeover_fences_the_previous_owner() {
         let taken = b.cmd(takeover).thread("b-developer").expect_json();
         assert_eq!(taken[0]["claim"]["generation"].as_i64(), Some(2));
     }
-    let closed = a.run(["close", &x, "--reason", "finished", "--json"]);
+    let closed = a.run_json(["close", &x, "--reason", "finished"]);
     closed.assert_ok();
-    a.run(["release", &x, "--json"])
-        .assert_error_code("NOT_OWNER");
+    a.run_json(["release", &x]).assert_error_code("NOT_OWNER");
     settle(&[&a, &b]);
     for machine in [&a, &b] {
         for key in [&x, &y] {
@@ -360,7 +351,7 @@ fn offline_claims_are_provisional() {
 #[test]
 fn a_refused_claim_leaves_no_trace_anywhere() {
     let (_sandbox, TwoMachines { a, b, x, .. }) = two_machines();
-    let attempts = pool_map(2, &[&a, &b], |m| m.run(["claim", &x, "--json"]));
+    let attempts = pool_map(2, &[&a, &b], |m| m.run_json(["claim", &x]));
     assert_eq!(sorted_codes(&attempts), [0, 1]);
     let winner = if attempts[0].returncode() != 0 {
         &b
@@ -399,7 +390,7 @@ fn closing_through_update_publishes_like_close() {
         "--notes",
         "done via update",
     ]);
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(b.show(&x)["status"].as_str(), Some("closed"));
     assert!(b.show(&x).get("claim").is_none());
 }
@@ -409,7 +400,7 @@ fn claim_needs_the_remote_unless_offline_is_asked_for() {
     let (sandbox, TwoMachines { a, x, .. }) = two_machines();
     let gone = sandbox.root().join("unreachable.git");
     let gone = gone.to_str().unwrap();
-    let refused = a.run(["claim", &x, "--remote", gone, "--json"]);
+    let refused = a.run_json(["claim", &x, "--remote", gone]);
     refused.assert_error_code("REMOTE_UNREACHABLE");
     assert!(a.show(&x).get("claim").is_none());
     let claimed = a.expect_json(["claim", &x, "--offline"]);

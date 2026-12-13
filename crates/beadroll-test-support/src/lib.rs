@@ -31,9 +31,9 @@ pub use files::{
     segments_in, temporary_names,
 };
 pub use gate::{Gate, Open, alongside, beside};
-pub use invocation::{Invocation, SandboxInvocation};
+pub use invocation::{Invocation, SandboxInvocation, os_args};
 pub use isolation::assert_git_isolation;
-pub use machine::{Machine, UNPROFILED, converge};
+pub use machine::{Machine, UNPROFILED, converge, sync_in_order};
 pub use output::{head, tail, uncoloured};
 pub use pool::pool_map;
 pub use run::{Run, code, failure_code, reported_code};

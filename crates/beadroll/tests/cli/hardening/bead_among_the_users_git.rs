@@ -22,7 +22,7 @@ fn git_env(genv: &Env) -> Env {
 fn publish_one(a: &Machine) -> String {
     a.bead(["init"]);
     let issue = a.create("one");
-    a.bead(["sync"]);
+    a.sync();
     issue
 }
 

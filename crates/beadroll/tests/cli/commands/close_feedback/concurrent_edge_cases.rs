@@ -13,8 +13,7 @@ fn batch_close_reports_peer_reopened_issue_as_skipped_not_already_closed() {
     };
 
     let (x, y) = reopened_pair();
-    let json_run = a.run(["close", &x, &y, "-r", "batch", "--json"]);
-    let rows = json_run.assert_json();
+    let rows = a.expect_json(["close", &x, &y, "-r", "batch"]);
     let items = rows.as_array().unwrap();
     assert_eq!(items.len(), 2, "{items:?}");
     assert_eq!(items[0]["id"].as_str(), Some(x.as_str()));
@@ -130,16 +129,14 @@ fn stale_concurrent_close_by_same_actor_does_not_blame_takeover() {
         "shared-owner",
     ]);
 
-    let stale_close = a.run([
+    let rows = a.expect_json([
         "close",
         &key,
         "-r",
         "second close",
         "--actor",
         "shared-owner",
-        "--json",
     ]);
-    let rows = stale_close.assert_json();
     let superseded = rows[0]["superseded"]
         .as_str()
         .expect("second close of ended claim must be superseded");

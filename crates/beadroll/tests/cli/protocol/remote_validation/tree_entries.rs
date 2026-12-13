@@ -183,7 +183,7 @@ fn unsafe_remote_tree_recovery_advice_shell_quotes_custom_ref() {
     .unwrap();
     a.bead(["init", "--prefix", "ex"]);
     a.bead(["create", "published"]);
-    a.bead(["sync"]);
+    a.sync();
     let base_tip = sandbox.origin_plumbing(&["rev-parse", custom_ref], None);
     let (_, planted_folder) = planted_segment_and_folder(&sandbox);
     let damaged_tip = plant_raw_tree_entry_on(
@@ -195,7 +195,7 @@ fn unsafe_remote_tree_recovery_advice_shell_quotes_custom_ref() {
         b"..",
         &planted_folder,
     );
-    let run = a.run(["sync", "--json"]);
+    let run = a.run_json(["sync"]);
     let message = error_message(&run, "REMOTE_DAMAGED");
     assert!(
         message.contains(&format!(
@@ -282,7 +282,7 @@ fn malformed_remote_tree_encoding_is_reported_distinctly_from_unsafe_entry_name(
     let bad_events = sandbox.origin_tree(&format!("040000 tree {bad_machine}\t0000ab01\n"));
     let _ = publish_events_tree_on(&sandbox, "refs/beads/journal", &tip, &bad_events);
 
-    let failed = existing.run(["sync", "--json"]);
+    let failed = existing.run_json(["sync"]);
     let message = error_message(&failed, "REMOTE_DAMAGED");
     assert!(
         message.contains("malformed encoding that cannot be parsed"),

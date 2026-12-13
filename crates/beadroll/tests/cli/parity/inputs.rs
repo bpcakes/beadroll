@@ -363,14 +363,11 @@ fn aliases_are_utf8_and_existing_members_survive_a_rename() {
     let file = m.home().join("aliases.json");
     std::fs::write(&file, seeded).unwrap();
     let replica = m.id();
-    let refused = m
-        .cmd([
-            OsStr::new("machines"),
-            OsStr::new("--name"),
-            OsStr::from_bytes(b"ab\xff=c\xfed"),
-            OsStr::new("--json"),
-        ])
-        .run();
+    let refused = m.run_json([
+        OsStr::new("machines"),
+        OsStr::new("--name"),
+        OsStr::from_bytes(b"ab\xff=c\xfed"),
+    ]);
     refused.assert_exit(1);
     assert_eq!(
         refused.stderr.trim(),
@@ -393,7 +390,7 @@ fn aliases_are_utf8_and_existing_members_survive_a_rename() {
     let shown = line.split("events").next().unwrap();
     assert_eq!(shown, format!("<replica>  {:<14} {:>6} ", "host", 1));
     std::fs::write(&file, r#"{"zz": "lone \udcfe"}"#).unwrap();
-    let kept = m.run(["machines", "--name", "zz=new", "--json"]);
+    let kept = m.run_json(["machines", "--name", "zz=new"]);
     kept.assert_exit(1);
     let error = parse_json(&kept.stderr).unwrap();
     assert_eq!(error["error"]["code"], Json::from("IO"));

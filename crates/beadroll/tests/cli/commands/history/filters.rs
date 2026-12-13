@@ -106,7 +106,7 @@ fn log_parses_timestamp_cutoffs_and_matches_canonical_actor_labels() {
             .any(|row| row["event"] == last["event"]),
         "whole-second cutoff {whole_second} must include subsecond event {at}"
     );
-    let bad_since = a.run(["log", "--since", "not-a-timestamp", "--json"]);
+    let bad_since = a.run_json(["log", "--since", "not-a-timestamp"]);
     bad_since.assert_error_code("VALIDATION");
 }
 
@@ -116,7 +116,7 @@ fn log_rejects_empty_op_selection() {
     a.create("Op filter target");
 
     for raw in [",", "", " , "] {
-        let out = a.run(["log", "--op", raw, "--json"]);
+        let out = a.run_json(["log", "--op", raw]);
         assert_eq!(code(&out), "VALIDATION", "--op {raw:?}: {}", out.stdout);
     }
 }

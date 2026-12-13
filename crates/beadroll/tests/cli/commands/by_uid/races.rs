@@ -18,7 +18,7 @@ fn coordinated_claim_and_update_by_uid_survive_remote_key_renumbering() {
         child_a_uid,
         child_b_uid,
     } = CollidingChildren::new(&sandbox, &["--offline"]);
-    a.bead(["sync"]);
+    a.sync();
 
     // B has not synced yet, so child_b still has key `<parent>.1` locally.
     // Claiming by UID fetches A's `<parent>.1`, renumbers child_b to `<parent>.2`,
@@ -67,7 +67,7 @@ fn claim_next_by_uid_stays_scoped_to_renamed_parent_subtree() {
     let (_, task_a_uid) = subtree(&a, "A");
     let (sub_b_uid, task_b_uid) = subtree(&b, "B");
 
-    a.bead(["sync"]);
+    a.sync();
 
     let claimed = b.expect_json([
         "claim",
@@ -102,18 +102,10 @@ fn crashed_by_uid_claim_recognizes_case_folded_retry_and_never_matches_key_claim
     assert!(pending_receipts(&a).is_empty());
 
     // A takeover by another thread using --by-uid targets A, leaving B untouched.
-    let other = a
-        .cmd([
-            "takeover",
-            "--by-uid",
-            &a_uid,
-            "-r",
-            "new session",
-            "--json",
-        ])
+    let taken: Json = a
+        .cmd(["takeover", "--by-uid", &a_uid, "-r", "new session"])
         .env("BEAD_THREAD", "other-thread")
-        .run();
-    let taken: Json = other.assert_json();
+        .expect_json();
     assert_eq!(taken[0]["uid"].as_str(), Some(a_uid.as_str()));
     assert_eq!(taken[0]["claim"]["generation"], Json::from(2));
     assert!(a.show(&a_uid).get("claim").is_none());

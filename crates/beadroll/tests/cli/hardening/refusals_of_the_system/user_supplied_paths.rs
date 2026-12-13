@@ -40,7 +40,7 @@ fn oserror_on_a_user_supplied_input_path_is_io_and_writes_nothing() {
     let Some((sandbox, a, key)) = super::permission_case() else {
         return;
     };
-    a.bead(["sync"]);
+    a.sync();
     let root = sandbox.root();
     file_and_directory(root);
     let noread = root.join("noread");
@@ -69,7 +69,7 @@ fn oserror_on_a_user_supplied_input_path_is_io_and_writes_nothing() {
             &["update", &key, "--claim", "--description-file", path],
         ];
         for argv in commands {
-            let proc = a.run(argv.iter().chain(&["--json"]));
+            let proc = a.run_json(argv);
             assert_io(&proc, &format!("{label} {}", argv[0]));
         }
     }
@@ -99,7 +99,7 @@ fn export_output_path_errors_are_io_and_missing_parents_are_created() {
         bad.push(("/dev/stdout", PathBuf::from("/dev/stdout")));
     }
     for (name, path) in &bad {
-        let proc = a.run(["export", "-o", path_text(path), "--json"]);
+        let proc = a.run_json(["export", "-o", path_text(path)]);
         assert_io(&proc, name);
     }
     assert_eq!(std::fs::read_to_string(root.join("afile")).unwrap(), "x");
@@ -109,7 +109,7 @@ fn export_output_path_errors_are_io_and_missing_parents_are_created() {
         .collect();
     assert_eq!(left, Vec::<PathBuf>::new());
     let target = root.join("new").join("deeper").join("out.jsonl");
-    let proc = a.run(["export", "-o", path_text(&target), "--json"]);
+    let proc = a.run_json(["export", "-o", path_text(&target)]);
     proc.assert_ok();
     assert_eq!(line_count(&std::fs::read_to_string(&target).unwrap()), 1);
 }

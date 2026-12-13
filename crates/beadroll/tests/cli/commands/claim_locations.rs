@@ -68,9 +68,8 @@ fn a_bare_repository_without_a_commit_records_no_place() {
     let origin = sandbox.origin().to_str().unwrap().to_owned();
     git(["remote", "add", "origin", &origin], Some(&bare));
     let made = a
-        .cmd(["create", "made in a bare repository", "--json"])
+        .cmd(["create", "made in a bare repository"])
         .cwd(&bare)
-        .run();
-    let made = made.assert_json();
+        .expect_json();
     assert!(made.get("where").is_none(), "{made:?}");
 }

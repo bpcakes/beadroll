@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use beadroll_test_support::{Json, Machine};
+use beadroll_test_support::{Json, Machine, sync_in_order};
 
 use super::fixture::{
     PLANTED_ATTEMPT_ID, PublishedJournal, assert_claim_refused, first_issue, issue_titles,
@@ -112,9 +112,9 @@ fn previously_imported_non_replica_folders_are_not_replayed_published_or_counted
     let sync_a = a.expect_json(["sync"]);
     assert_eq!(sync_a["pushed"].as_i64(), Some(0), "{sync_a:?}");
     assert_eq!(sandbox.journal_tip(), tip_before);
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(sandbox.journal_tip(), tip_before);
-    a.bead(["sync"]);
+    a.sync();
     assert_eq!(sandbox.journal_tip(), tip_before);
 
     assert_eq!(
@@ -133,7 +133,7 @@ fn previously_imported_non_replica_folders_are_not_replayed_published_or_counted
 
     a.bead(["create", "after"]);
     assert_eq!(std::fs::read_to_string(&stray_notes).unwrap(), "stray\n");
-    a.bead(["sync"]);
+    a.sync();
     let synced_b = b.expect_json(["sync"]);
     assert_eq!(synced_b["waiting_events"].as_i64(), Some(0), "{synced_b:?}");
     let published_folders: BTreeSet<String> = sandbox
@@ -151,8 +151,7 @@ fn previously_imported_non_replica_folders_are_not_replayed_published_or_counted
     );
 
     let tip_after = sandbox.journal_tip();
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     assert_eq!(sandbox.journal_tip(), tip_after);
 }
 
@@ -173,10 +172,10 @@ fn no_op_sync_preserves_remote_ref_with_non_replica_folder() {
     assert_eq!(sandbox.journal_tip(), tip_with_legacy);
 
     a.bead(["create", "real-edit"]);
-    a.bead(["sync"]);
+    a.sync();
     let tip_after_edit = sandbox.journal_tip();
     assert_ne!(tip_after_edit, tip_with_legacy);
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(
         issue_titles(&b),
         BTreeSet::from(["published".to_owned(), "real-edit".to_owned()])
@@ -194,7 +193,7 @@ fn case_conflicting_local_folder_stops_merge_before_publication() {
 
     let uppercase_dir = a.store().join("events").join("0000AB01");
     std::fs::create_dir_all(&uppercase_dir).unwrap();
-    let failed = a.run(["sync", "--json"]);
+    let failed = a.run_json(["sync"]);
     let message = error_message(&failed, "IO");
     assert!(message.contains("0000AB01"), "{message}");
     assert_eq!(
@@ -207,13 +206,13 @@ fn case_conflicting_local_folder_stops_merge_before_publication() {
     std::fs::remove_dir_all(&uppercase_dir).unwrap();
     let uppercase_claims = a.store().join("events").join("0000ab01").join("CLAIMS");
     std::fs::create_dir_all(&uppercase_claims).unwrap();
-    let failed_claims = a.run(["sync", "--json"]);
+    let failed_claims = a.run_json(["sync"]);
     let message = error_message(&failed_claims, "IO");
     assert!(message.contains("CLAIMS"), "{message}");
     assert_eq!(sandbox.journal_tip(), tip_with_canonical);
 
     std::fs::remove_dir_all(a.store().join("events").join("0000ab01")).unwrap();
-    a.bead(["sync"]);
+    a.sync();
     assert_eq!(
         issue_titles(&a),
         BTreeSet::from(["published".to_owned(), "from-canonical".to_owned()])
@@ -223,7 +222,7 @@ fn case_conflicting_local_folder_stops_merge_before_publication() {
     if std::fs::create_dir(&coexisting_upper).is_ok() {
         let marker = coexisting_upper.join("keep.txt");
         std::fs::write(&marker, "legacy").unwrap();
-        let synced = a.run(["sync", "--json"]);
+        let synced = a.run_json(["sync"]);
         synced.assert_ok();
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), "legacy");
         std::fs::remove_dir_all(&coexisting_upper).unwrap();
@@ -281,8 +280,7 @@ fn misplaced_events_in_unnumbered_segment_are_surfaced_and_recoverable() {
         issue_titles(&a),
         BTreeSet::from(["published".to_owned(), "trapped-in-notes".to_owned()])
     );
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     assert_eq!(
         issue_titles(&b),
         BTreeSet::from(["published".to_owned(), "trapped-in-notes".to_owned()])
@@ -300,7 +298,7 @@ fn claim_preflights_confirmed_destination_before_publishing() {
     std::fs::create_dir_all(&upper_dir).unwrap();
 
     assert_claim_refused(&sandbox, &b, &key, b_upper);
-    a.bead(["sync"]);
+    a.sync();
     assert!(a.show(&key).get("claim").is_none());
 }
 
@@ -311,9 +309,9 @@ fn misplaced_attempt_filename_is_surfaced_and_recoverable() {
     let b = Machine::new(&sandbox, "claim-recover-b").synced();
     let key = first_issue(&a);
     let claimed = a
-        .cmd(["claim", &key, "--offline", "--json"])
+        .cmd(["claim", &key, "--offline"])
         .env("BEAD_FAILPOINTS", "clock@always=at(1850000000000000000)")
-        .run();
+        .run_json();
     claimed.assert_ok();
     let claims_dir = a.store().join("events").join(a.replica_id()).join("claims");
     let canonical = std::fs::read_dir(&claims_dir)
@@ -354,8 +352,7 @@ fn misplaced_attempt_filename_is_surfaced_and_recoverable() {
             .map(<[Json]>::len),
         Some(1)
     );
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     assert_eq!(
         b.show(&key)["provisional_claims"]
             .as_array()

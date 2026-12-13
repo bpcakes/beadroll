@@ -11,7 +11,7 @@ fn damaged_twin_of_an_accepted_release_keeps_its_receipt() {
     let twin = glob_ending(&pending, ".json");
     let twin = twin.first().expect("the pending twin");
     crate::fixtures::append_bytes(twin, b"\n");
-    let retry = a.run(["release", &x, "--json"]);
+    let retry = a.run_json(["release", &x]);
     assert_eq!(
         retry.returncode(),
         0,

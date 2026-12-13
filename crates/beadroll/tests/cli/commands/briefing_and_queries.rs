@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, json_find, json_ids, parse_json};
+use beadroll_test_support::{Json, json_find, json_ids, parse_json, sync_in_order};
 
 #[test]
 fn prime_reports_branch_match_active_peers_anomalies_epics_top_ready_cursor_compact_and_sync() {
@@ -7,8 +7,7 @@ fn prime_reports_branch_match_active_peers_anomalies_epics_top_ready_cursor_comp
     let branch_task = a.create_with("Work on feature", &["--parent", &epic, "-p", "1"]);
     let peer_task = a.create_with("Peer work", &["--parent", &epic, "-p", "2"]);
     let ready_task = a.create_with("Ready work", &["--parent", &epic, "-p", "1"]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
 
     a.git(&["checkout", "-q", "-b", "feat/work"]);
     a.bead(["claim", &branch_task]);
@@ -16,7 +15,7 @@ fn prime_reports_branch_match_active_peers_anomalies_epics_top_ready_cursor_comp
 
     b.bead(["claim", &peer_task]);
     let peer_only = b.create("Created on B");
-    b.bead(["sync"]);
+    b.sync();
 
     let before_sync = a.expect_json(["prime"]);
     assert_eq!(before_sync["current_branch"].as_str(), Some("feat/work"));
@@ -65,12 +64,11 @@ fn schema_describes_all_commands_and_error_codes_without_creating_state() {
     std::fs::create_dir(&root).unwrap();
     let state = root.join("state");
 
-    let out = sandbox
-        .cmd(["schema", "--json"])
+    let doc = sandbox
+        .cmd(["schema"])
         .cwd(&root)
         .env("BEAD_HOME", &state)
-        .run();
-    let doc = out.assert_json();
+        .expect_json();
     assert!(!state.exists(), "schema must not create BEAD_HOME");
 
     assert_eq!(doc["format"].as_i64(), Some(1));
@@ -102,12 +100,11 @@ fn schema_describes_all_commands_and_error_codes_without_creating_state() {
         assert!(error_codes.contains(&code.as_str()), "missing {code:?}");
     }
 
-    let one = sandbox
-        .cmd(["schema", "claim", "--json"])
+    let single = sandbox
+        .cmd(["schema", "claim"])
         .cwd(&root)
         .env("BEAD_HOME", &state)
-        .run();
-    let single = one.assert_json();
+        .expect_json();
     assert_eq!(single["commands"].as_array().unwrap().len(), 1);
     assert_eq!(single["commands"][0]["name"].as_str(), Some("claim"));
     let ids_arg = &single["commands"][0]["args"][0];
@@ -233,11 +230,11 @@ fn diff_returns_causal_delta_since_cursor_and_scopes_by_epic() {
     let synced = a.expect_json(["sync"]);
     let cursor = synced["cursor"].as_str().expect("sync cursor").to_owned();
     assert!(cursor.starts_with("v1:"));
-    b.bead(["sync"]);
+    b.sync();
 
     b.bead(["comments", "add", &child, "progress on child"]);
     b.bead(["comments", "add", &unrelated, "progress elsewhere"]);
-    b.bead(["sync"]);
+    b.sync();
 
     let delta = a.expect_json(["diff", "--since", &cursor, "--epic", &epic, "--sync"]);
     assert_eq!(delta["count"].as_i64(), Some(1));
@@ -249,14 +246,14 @@ fn diff_returns_causal_delta_since_cursor_and_scopes_by_epic() {
     let empty = a.expect_json(["diff", "--since", &next_cursor]);
     assert_eq!(empty["count"].as_i64(), Some(0));
 
-    let bad = a.run(["diff", "--since", "not-a-cursor", "--json"]);
+    let bad = a.run_json(["diff", "--since", "not-a-cursor"]);
     bad.assert_error_code("VALIDATION");
 
     let peer_only = b.create("Must not sync on bad args");
-    b.bead(["sync"]);
-    let bad_sync = a.run(["diff", "--sync", "--since", "not-a-cursor", "--json"]);
+    b.sync();
+    let bad_sync = a.run_json(["diff", "--sync", "--since", "not-a-cursor"]);
     bad_sync.assert_error_code("VALIDATION");
-    let unseen_locally = a.run(["show", &peer_only, "--json"]);
+    let unseen_locally = a.run_json(["show", &peer_only]);
     unseen_locally.assert_error_code("ISSUE_NOT_FOUND");
 }
 
@@ -264,8 +261,7 @@ fn diff_returns_causal_delta_since_cursor_and_scopes_by_epic() {
 fn diff_and_log_reject_ahead_of_local_cursor_until_synced() {
     let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let key = a.create("Shared");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
 
     b.bead(["comments", "add", &key, "seen on b only"]);
     let cursor_b = b.expect_json(["prime"])["cursor"]
@@ -273,7 +269,7 @@ fn diff_and_log_reject_ahead_of_local_cursor_until_synced() {
         .unwrap()
         .to_owned();
 
-    let diff_before = a.run(["diff", "--since", &cursor_b, "--json"]);
+    let diff_before = a.run_json(["diff", "--since", &cursor_b]);
     diff_before.assert_error_code("VALIDATION");
     let diff_err = parse_json(&diff_before.stderr).unwrap();
     assert!(
@@ -290,10 +286,10 @@ fn diff_and_log_reject_ahead_of_local_cursor_until_synced() {
         "{diff_err:?}"
     );
 
-    let log_before = a.run(["log", "--since", &cursor_b, "--json"]);
+    let log_before = a.run_json(["log", "--since", &cursor_b]);
     log_before.assert_error_code("VALIDATION");
 
-    b.bead(["sync"]);
+    b.sync();
     let after_sync = a.expect_json(["diff", "--sync", "--since", &cursor_b]);
     assert_eq!(after_sync["count"].as_i64(), Some(0), "{after_sync:?}");
     let log_after = a.expect_json(["log", "--since", &cursor_b]);

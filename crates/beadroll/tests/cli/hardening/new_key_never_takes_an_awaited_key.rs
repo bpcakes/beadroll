@@ -74,7 +74,7 @@ fn merge_rename_does_not_capture_an_imported_dependency() {
     std::fs::write(&epic, record("ex-p", "parent epic", &[], "epic") + "\n").unwrap();
     m1.bead(["import", utf8(&epic)]);
     for machine in [m1, m2, m3] {
-        machine.bead(["sync"]);
+        machine.sync();
     }
     let waits = sandbox.root().join("waits.jsonl");
     let waiting = record("ex-r", "waits for ex-p.2", &[("ex-p.2", "blocks")], "task");
@@ -89,7 +89,7 @@ fn merge_rename_does_not_capture_an_imported_dependency() {
         "ex-p.3"
     );
     for machine in [m3, m1, m2, m3, m1, m2] {
-        machine.bead(["sync"]);
+        machine.sync();
     }
     let exports: BTreeSet<String> = machines.iter().map(Machine::export).collect();
     assert_eq!(exports.len(), 1, "machines did not converge");

@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, json_find, json_ids};
+use beadroll_test_support::{Json, Machine, json_find, json_ids, sync_in_order};
 
 use super::fixtures::non_retryable_error;
 
@@ -52,7 +52,7 @@ fn ready_and_claim_next_support_leverage_sorting_filters_uncontested_context_and
         .collect();
     assert_eq!(keys, ["id", "priority"]);
 
-    let refused = a.run(["claim", &busy_2, "--sort", "leverage", "--json"]);
+    let refused = a.run_json(["claim", &busy_2, "--sort", "leverage"]);
     refused.assert_error_code("USAGE");
 
     let claimed = a.expect_json([
@@ -182,8 +182,7 @@ fn tree_handles_multi_parent_diamonds_depth_caps_and_rootless_parent_cycles() {
 
     let cyc_a = a.create("Cycle A");
     let cyc_b = a.create("Cycle B");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     a.bead([
         "dep",
         "add",
@@ -252,8 +251,7 @@ fn stats_and_blocked_bottlenecks_report_health_and_subtree_scopes() {
     let b = Machine::new(&sandbox, "b");
     let cyc_1 = a.create("Unrelated loop 1");
     let cyc_2 = a.create("Unrelated loop 2");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     a.bead(["dep", "add", &cyc_1, &cyc_2, "--offline"]);
     b.bead(["dep", "add", &cyc_2, &cyc_1, "--offline"]);
     crate::fixtures::exchange(&a, &b);
@@ -343,7 +341,7 @@ fn update_parent_cycle_reports_witness_and_create_cycle_uses_code_true_hint() {
     let parent = a.create("Parent");
     let child = a.create_with("Child", &["--parent", &parent]);
 
-    let self_parent = a.run(["update", &parent, "--parent", &parent, "--json"]);
+    let self_parent = a.run_json(["update", &parent, "--parent", &parent]);
     let self_err = non_retryable_error(&self_parent, "CYCLE");
     assert_eq!(
         self_err["details"]["cycle"],
@@ -359,7 +357,7 @@ fn update_parent_cycle_reports_witness_and_create_cycle_uses_code_true_hint() {
         "{self_err:?}"
     );
 
-    let invert = a.run(["update", &parent, "--parent", &child, "--json"]);
+    let invert = a.run_json(["update", &parent, "--parent", &child]);
     let invert_err = non_retryable_error(&invert, "CYCLE");
     assert!(
         invert_err["details"]["cycle"]
@@ -368,14 +366,13 @@ fn update_parent_cycle_reports_witness_and_create_cycle_uses_code_true_hint() {
         "{invert_err:?}"
     );
 
-    let created = a.run([
+    let created = a.run_json([
         "create",
         "Bad cycle child",
         "--parent",
         &parent,
         "--deps",
         &format!("blocks:{parent}"),
-        "--json",
     ]);
     let create_err = non_retryable_error(&created, "CYCLE");
     assert!(create_err.get("details").is_none(), "{create_err:?}");
@@ -390,8 +387,7 @@ fn update_parent_cycle_reports_witness_and_create_cycle_uses_code_true_hint() {
 fn conflicts_and_resolve_list_and_settle_concurrent_field_and_status_disputes() {
     let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let key = a.create("Original title");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
 
     a.bead([
         "update",
@@ -421,12 +417,10 @@ fn conflicts_and_resolve_list_and_settle_concurrent_field_and_status_disputes() 
     let conflicted_list = a.list(&["--conflicted", "-a"]);
     assert_eq!(json_ids(&conflicted_list["issues"]), [key.as_str()]);
 
-    let ambiguous = a.run(["resolve", &key, "--json"]);
+    let ambiguous = a.run_json(["resolve", &key]);
     ambiguous.assert_error_code("VALIDATION");
 
-    let blank_title = a.run([
-        "resolve", &key, "--field", "title", "--value", "   ", "--json",
-    ]);
+    let blank_title = a.run_json(["resolve", &key, "--field", "title", "--value", "   "]);
     blank_title.assert_error_code("VALIDATION");
 
     let title_alts = fields["title"].as_array().unwrap();
@@ -441,9 +435,7 @@ fn conflicts_and_resolve_list_and_settle_concurrent_field_and_status_disputes() 
     let event_id = pick_a["event"].as_str().unwrap();
     let other_id = other["event"].as_str().unwrap();
     let suffix = &event_id[event_id.len() - 12..];
-    let suffix_rejected = a.run([
-        "resolve", &key, "--field", "title", "--take", suffix, "--json",
-    ]);
+    let suffix_rejected = a.run_json(["resolve", &key, "--field", "title", "--take", suffix]);
     suffix_rejected.assert_error_code("VALIDATION");
     let unique_len = event_id
         .bytes()
@@ -459,9 +451,7 @@ fn conflicts_and_resolve_list_and_settle_concurrent_field_and_status_disputes() 
     assert_eq!(resolved_status["status"].as_str(), Some("closed"));
     assert_eq!(resolved_status["close_reason"].as_str(), Some("settled"));
 
-    let already_settled = a.run([
-        "resolve", &key, "--field", "status", "--value", "open", "--json",
-    ]);
+    let already_settled = a.run_json(["resolve", &key, "--field", "status", "--value", "open"]);
     already_settled.assert_error_code("VALIDATION");
 
     let after = a.expect_json(["conflicts"]);
@@ -474,8 +464,7 @@ fn resolve_preserves_tombstone_reason_and_reports_superseded_named_close() {
     let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let deleted = a.create("Delete target");
     let raced = a.create("Raced target");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
 
     a.bead([
         "delete",
@@ -516,16 +505,12 @@ fn resolve_preserves_tombstone_reason_and_reports_superseded_named_close() {
 
     b.bead(["update", &raced, "--status", "blocked", "--offline"]);
     a.bead(["claim", &raced]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    sync_in_order(&[&b, &a]);
 
     b.bead(["resolve", &raced, "--value", "open", "--force"]);
     b.bead(["takeover", &raced, "-r", "mine now"]);
 
-    let stale = a.run([
-        "resolve", &raced, "--value", "closed", "-r", "late", "--json",
-    ]);
-    let body = stale.assert_json();
+    let body = a.expect_json(["resolve", &raced, "--value", "closed", "-r", "late"]);
     assert!(
         body["superseded"]
             .as_str()
@@ -539,13 +524,11 @@ fn resolve_preserves_tombstone_reason_and_reports_superseded_named_close() {
 fn resolve_refuses_in_progress_via_take_and_default_selection() {
     let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let wip = a.create("Disputed WIP");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
 
     b.bead(["update", &wip, "--status", "blocked", "--offline"]);
     a.bead(["claim", &wip]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    sync_in_order(&[&b, &a]);
 
     let conflicts = a.expect_json(["conflicts"]);
     let in_prog = json_find(
@@ -553,15 +536,14 @@ fn resolve_refuses_in_progress_via_take_and_default_selection() {
         "value",
         "in_progress",
     );
-    let by_take = a.run([
+    let by_take = a.run_json([
         "resolve",
         &wip,
         "--take",
         in_prog["event"].as_str().unwrap(),
-        "--json",
     ]);
     by_take.assert_error_code("VALIDATION");
 
-    let by_default = a.run(["resolve", &wip, "--json"]);
+    let by_default = a.run_json(["resolve", &wip]);
     by_default.assert_error_code("VALIDATION");
 }

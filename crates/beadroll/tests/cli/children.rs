@@ -74,7 +74,7 @@ fn a_command_starts_the_consolidated_gits_and_no_others() {
     m.bead(["init", "--prefix", "ex"]);
     let created = m.expect_json(["create", "x"]);
     let key = created["id"].as_str().unwrap().to_owned();
-    m.bead(["sync"]);
+    m.sync();
     let counted = Counted::new(&sandbox);
     let started = |args: &[&str]| -> Vec<String> {
         let (run, seen) = counted.run(m.cmd(args));
@@ -194,7 +194,7 @@ fn the_refs_a_fetch_leaves_are_set_in_one_transaction() {
         git = shell_quoted(git_on_path()),
     );
     let path = sandbox.git_shim("update-ref-shims", script);
-    let run = m.cmd(["sync", "--json"]).env("PATH", path).run();
+    let run = m.cmd(["sync"]).env("PATH", path).run_json();
     run.assert_ok();
     let logged = std::fs::read_to_string(&log).unwrap_or_default();
     assert_eq!(logged, "update-ref --stdin\n");
@@ -238,7 +238,7 @@ fn the_refs_a_fetch_leaves_are_set_in_one_transaction() {
 fn a_publish_goes_by_the_transport_settings_of_when_its_link_is_made() {
     let sandbox = crate::sandbox();
     let (a, b) = sandbox.initialized_pair("ex");
-    b.bead(["sync"]);
+    b.sync();
     let origin = sandbox.origin();
     let real = origin.parent().unwrap().display().to_string();
     let elsewhere = sandbox.root().join("not-a-directory");
@@ -256,13 +256,13 @@ fn a_publish_goes_by_the_transport_settings_of_when_its_link_is_made() {
     );
     let path = sandbox.git_shim("setting-shims", script);
     let run = a
-        .cmd(["create", "published where the setting says", "--json"])
+        .cmd(["create", "published where the setting says"])
         .env("PATH", path)
         .env("BEAD_REMOTE", &remote)
-        .run();
+        .run_json();
     run.assert_ok();
     assert!(added.is_dir(), "the transaction never asked for HEAD");
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(
         a.export(),
         b.export(),
@@ -276,7 +276,7 @@ fn with_no_kept_git_every_question_uses_a_separate_git_call() {
     let (sandbox, a) = crate::fresh_rust_machine("a");
     let b = crate::rust_only(&sandbox, "b");
     a.bead(["init", "--prefix", "ex"]);
-    b.bead(["sync"]);
+    b.sync();
     let log = sandbox.root().join("gits.log");
     let script = format!(
         "#!/bin/sh\nif [ -p /dev/stdin ]; then echo \"refused $1\" >> {log}; exit 1; fi\n\
@@ -292,7 +292,7 @@ fn with_no_kept_git_every_question_uses_a_separate_git_call() {
         beadroll_test_support::parse_json(&run.stdout).unwrap()
     };
     b.bead(["create", "from b"]);
-    b.bead(["sync"]);
+    b.sync();
     let created = refusing(&["create", "x", "--json"]);
     let key = created["id"].as_str().unwrap().to_owned();
     refusing(&["claim", &key, "--json"]);
@@ -300,7 +300,7 @@ fn with_no_kept_git_every_question_uses_a_separate_git_call() {
     let synced = refusing(&["sync", "--json"]);
     assert_eq!(synced["pulled"].as_i64(), Some(0), "{synced:?}");
     refusing(&["close", &key, "-r", "done", "--json"]);
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(a.export(), b.export());
     let gits = std::fs::read_to_string(&log).unwrap();
     for asked in [
@@ -386,9 +386,9 @@ fn a_sync_git_whose_config_lost_its_format_version_is_made_again() {
         "sha1",
         "git reads the config without its extensions"
     );
-    let create = a.cmd(["create", "one", "--json"]).cwd(&project).run();
+    let create = a.cmd(["create", "one"]).cwd(&project).run_json();
     create.assert_ok();
-    let sync = a.cmd(["sync", "--json"]).cwd(&project).run();
+    let sync = a.cmd(["sync"]).cwd(&project).run_json();
     sync.assert_ok();
     assert_eq!(
         format(),

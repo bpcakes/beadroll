@@ -88,8 +88,7 @@ fn assert_required(sandbox: &Sandbox, run: &Run, tip: &str, path: &str, event: &
 }
 
 fn create_unpublished(machine: &Machine, title: &str) {
-    let created = machine.run(["create", title, "--json"]);
-    let body = created.assert_json();
+    let body = machine.expect_json(["create", title]);
     assert!(
         body["unpublished"].as_i64().is_some_and(|n| n > 0),
         "{body:?}"
@@ -108,7 +107,7 @@ fn publishing_edit_and_claim_refuse_to_drop_required_legacy_segment() {
     assert!(!b.store().join("events").join("legacy-box").exists());
     assert_eq!(sandbox.journal_tip(), required.tip);
 
-    let claimed = b.run(["claim", &required.key, "--json"]);
+    let claimed = b.run_json(["claim", &required.key]);
     assert_required(
         &sandbox,
         &claimed,
@@ -120,7 +119,7 @@ fn publishing_edit_and_claim_refuse_to_drop_required_legacy_segment() {
 
     create_unpublished(&a, "after-legacy-dep");
     assert_eq!(sandbox.journal_tip(), required.tip);
-    let sync_failed = a.run(["sync", "--json"]);
+    let sync_failed = a.run_json(["sync"]);
     assert_required(
         &sandbox,
         &sync_failed,
@@ -156,7 +155,7 @@ fn fencing_and_tree_repair_refuse_to_drop_required_legacy_segment() {
         json_record(&stale),
     )
     .unwrap();
-    let fenced = c.run(["sync", "--json"]);
+    let fenced = c.run_json(["sync"]);
     fenced.assert_error_code("REMOTE_DAMAGED");
     assert_eq!(sandbox.journal_tip(), required.tip);
 
@@ -192,7 +191,7 @@ fn fencing_and_tree_repair_refuse_to_drop_required_legacy_segment() {
         "{dependent_listing}"
     );
     let d = Machine::new(&sandbox, "repair-d");
-    let repaired = d.run(["sync", "--json"]);
+    let repaired = d.run_json(["sync"]);
     repaired.assert_error_code("REMOTE_DAMAGED");
     assert_eq!(sandbox.journal_tip(), non_canonical_tip);
 }
@@ -216,7 +215,7 @@ fn publishing_refuses_to_drop_legacy_attempt_required_by_canonical_deps() {
     assert_eq!(sandbox.journal_tip(), planted_tip);
 
     create_unpublished(&a, "after-legacy-attempt-dep");
-    let failed = a.run(["sync", "--json"]);
+    let failed = a.run_json(["sync"]);
     assert_required(
         &sandbox,
         &failed,
@@ -229,7 +228,7 @@ fn publishing_refuses_to_drop_legacy_attempt_required_by_canonical_deps() {
 #[track_caller]
 fn assert_kept_after_create(sandbox: &Sandbox, machine: &Machine, tip: &str, path: &str) {
     create_unpublished(machine, "after-legacy-dep");
-    let failed = machine.run(["sync", "--json"]);
+    let failed = machine.run_json(["sync"]);
     assert_required(sandbox, &failed, tip, path, LEGACY_EVENT_ID);
 }
 
@@ -320,7 +319,7 @@ fn publishing_refuses_to_drop_noncanonical_filename_legacy_predecessors() {
         PLANTED_ATTEMPT_ID,
         DependentMode::Regular,
     );
-    let failed = a.run(["sync", "--json"]);
+    let failed = a.run_json(["sync"]);
     assert_required(
         &sandbox,
         &failed,
@@ -345,7 +344,7 @@ fn exceeding_the_legacy_scan_limit_leaves_no_pending_claim_or_receipt() {
     let blob = sandbox.origin_plumbing(&["hash-object", "-w", file.to_str().unwrap()], None);
     let tree = sandbox.origin_tree(&format!("100644 blob {blob}\t000001.jsonl\n"));
     let tip = plant_named_machine_folder(&sandbox, b"legacy-box", &tree);
-    let claim = a.run(["claim", &key, "--json"]);
+    let claim = a.run_json(["claim", &key]);
     assert!(error_message(&claim, "GIT_ERROR").contains("exceeds the legacy scan limit"));
     assert_eq!(sandbox.journal_tip(), tip);
     assert!(

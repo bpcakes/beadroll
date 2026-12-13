@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use beadroll_test_support::{Json, Machine, Sandbox, converge, json_record, parse_json};
+use beadroll_test_support::{
+    Json, Machine, Sandbox, converge, json_record, parse_json, sync_in_order,
+};
 
 use crate::fixtures::blocking_record as record;
 
@@ -69,8 +71,7 @@ fn target_imported_on_another_machine_stamps_the_dependency() {
     setup(&sandbox);
     let [x, y] = sandbox.machines(["x", "y"]);
     x.bead(["init", "--prefix", "ex"]);
-    x.bead(["sync"]);
-    y.bead(["sync"]);
+    sync_in_order(&[&x, &y]);
     x.bead(["import", &file(&sandbox, "a")]);
     y.bead(["import", &file(&sandbox, "b")]);
     converge(&[&x, &y]);

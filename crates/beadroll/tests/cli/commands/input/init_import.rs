@@ -10,8 +10,8 @@ fn init_import_takes_the_prefix_its_records_share() {
         let machine = beadroll_test_support::Machine::new(&sandbox, name);
         let mut args = vec!["init"];
         args.extend_from_slice(given);
-        args.extend(["--import", file.to_str().unwrap(), "--json"]);
-        let run = machine.run(args);
+        args.extend(["--import", file.to_str().unwrap()]);
+        let run = machine.run_json(args);
         (sandbox, machine, run)
     };
     let shared = [
@@ -137,7 +137,7 @@ fn init_import_takes_the_prefix_beads_keyed_the_records_under() {
         }
         let machine = beadroll_test_support::Machine::new(&sandbox, "a");
         let file = beads.join("issues.jsonl");
-        let run = machine.run(["init", "--import", file.to_str().unwrap(), "--json"]);
+        let run = machine.run_json(["init", "--import", file.to_str().unwrap()]);
         match expected {
             Ok(prefix) => {
                 assert_eq!(run.returncode(), 0, "{dir}: {}", run.stderr);
@@ -161,16 +161,14 @@ fn init_imports_standard_input_once_for_its_prefix_and_its_records() {
     let machine = beadroll_test_support::Machine::new(&sandbox, "a");
     std::fs::create_dir(machine.checkout().join("config.yaml")).unwrap();
     let planned = machine
-        .cmd(["init", "--import", "-", "--dry-run", "--json"])
+        .cmd(["init", "--import", "-", "--dry-run"])
         .stdin(records.clone())
-        .run();
-    let planned = planned.assert_json();
+        .expect_json();
     assert_eq!(planned["importable"], json!(true), "{planned:?}");
     let started = machine
-        .cmd(["init", "--import", "-", "--json"])
+        .cmd(["init", "--import", "-"])
         .stdin(records)
-        .run();
-    let started = started.assert_json();
+        .expect_json();
     assert_eq!(
         (started["prefix"].clone(), started["imported"].clone()),
         (json!("bd"), json!(2))
@@ -185,13 +183,7 @@ fn a_refused_init_import_writes_nothing() {
     let machine = beadroll_test_support::Machine::new(&sandbox, "a");
     let bad = sandbox.root().join("bad.jsonl");
     std::fs::write(&bad, b"\xff\n").unwrap();
-    let run = machine.run([
-        "init",
-        "--tracked",
-        "--import",
-        bad.to_str().unwrap(),
-        "--json",
-    ]);
+    let run = machine.run_json(["init", "--tracked", "--import", bad.to_str().unwrap()]);
     run.assert_error_code("VALIDATION");
     assert!(
         !machine.checkout().join(".beadroll.json").exists(),

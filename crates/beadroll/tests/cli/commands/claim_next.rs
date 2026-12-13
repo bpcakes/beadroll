@@ -99,7 +99,7 @@ fn claim_next_with_an_id_takes_from_that_subtree_only() {
     assert_eq!(none.stdout, ok(&a, &["ready", "ex-e"]));
     assert_eq!(next(&a, &["ex-e"]), [] as [&str; 0]);
     assert_eq!(ready(&a, &[]), ["ex-out"]);
-    let unknown = a.run(["claim", "--next", "ex-nope", "--json"]);
+    let unknown = a.run_json(["claim", "--next", "ex-nope"]);
     unknown.assert_error_code("ISSUE_NOT_FOUND");
     assert_eq!(holder(&a, "ex-out"), None);
 }
@@ -112,7 +112,7 @@ fn first_taken(sandbox: &Sandbox) -> (Machine, Machine) {
 }
 
 fn check_second_on_peer(peer: &Machine) {
-    peer.bead(["sync"]);
+    peer.sync();
     assert_eq!(holder(peer, "ex-2").as_deref(), Some("a-thread-0001"));
 }
 
@@ -129,13 +129,13 @@ fn claim_next_passes_over_an_issue_claimed_elsewhere_since_the_last_sync() {
     let sandbox = crate::sandbox();
     let (a, b) = first_taken(&sandbox);
     assert_eq!(ready(&a, &[]), ["ex-1", "ex-2", "ex-3"]);
-    let taken = a.run(["claim", "--next", "--json"]);
+    let taken = a.run_json(["claim", "--next"]);
     assert_second_claim(&a, &taken);
     assert_eq!(taken.stderr, "");
     check_second_on_peer(&b);
     let c = Machine::new(&sandbox, "c").synced();
     b.bead(["claim", "ex-3"]);
-    let refused = c.run(["claim", "ex-3", "--json"]);
+    let refused = c.run_json(["claim", "ex-3"]);
     refused.assert_error_code("ALREADY_CLAIMED");
 }
 
@@ -184,9 +184,9 @@ fn claim_next_prints_the_claim_line_and_the_issue_as_show_does() {
 fn claim_next_json_is_the_array_claim_answers_with() {
     let sandbox = crate::sandbox();
     let a = tracker(&sandbox, &ranked_issues(3));
-    let answer = a.run(["claim", "--next", "--json"]);
+    let answer = a.run_json(["claim", "--next"]);
     let taken = answer.assert_json();
-    let named = a.run(["claim", "ex-1", "--json"]);
+    let named = a.run_json(["claim", "ex-1"]);
     named.assert_ok();
     assert_eq!(answer.stdout, named.stdout);
     assert_eq!(json_ids(&taken), ["ex-1"]);
@@ -275,8 +275,8 @@ fn claim_next_stops_as_claim_does_when_the_remote_cannot_be_reached() {
     let a = tracker(&sandbox, &ranked_issues(3));
     let gone = sandbox.root().join("unreachable.git");
     let gone = gone.to_str().expect("a path");
-    let named = a.run(["claim", "ex-1", "--remote", gone, "--json"]);
-    let taken = a.run(["claim", "--next", "--remote", gone, "--json"]);
+    let named = a.run_json(["claim", "ex-1", "--remote", gone]);
+    let taken = a.run_json(["claim", "--next", "--remote", gone]);
     named.assert_error_code("REMOTE_UNREACHABLE");
     taken.assert_error_code("REMOTE_UNREACHABLE");
     taken.assert_exit(1);
@@ -309,7 +309,7 @@ fn claim_next_refuses_several_ids_and_offline() {
         assert!(refused.stderr.contains("bead claim ID --offline"));
     }
     assert!(nothing_claimed(&a, &["ex-1", "ex-2", "ex-3"]));
-    let missing = a.run(["claim", "--json"]);
+    let missing = a.run_json(["claim"]);
     assert_eq!(
         (missing.returncode(), code(&missing).as_str()),
         (2, "USAGE")
@@ -416,7 +416,7 @@ fn claim_next_rejects_non_claim_accepted_attempt_and_keeps_receipt() {
     let (_sandbox, a) = crate::rust_only_tracker("a");
     let created = a.expect_json(["create", "target"]);
     let uid = created["uid"].as_str().expect("uid").to_owned();
-    a.bead(["sync"]);
+    a.sync();
 
     let cmd_args = ["claim", "--next", "--json"];
     let receipt = plant_accepted_attempt(&a, &cmd_args, |id| {

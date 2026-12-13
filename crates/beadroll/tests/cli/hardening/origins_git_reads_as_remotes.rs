@@ -82,14 +82,14 @@ fn scp_and_shorthand_origins_sync() {
         let created = a.bead(["create", "shared through the remote"]);
         let created = created.expect("bead printed the issue it made");
         let key = created["id"].as_str().expect("an id");
-        let synced = a.run(["sync", "--json"]);
+        let synced = a.run_json(["sync"]);
         assert_eq!(
             synced.returncode(),
             0,
             "shape={shape}: bead could not sync through {url}: {}",
             synced.stderr
         );
-        let pulled = b.run(["sync", "--json"]);
+        let pulled = b.run_json(["sync"]);
         assert_eq!(pulled.returncode(), 0, "shape={shape}: {}", pulled.stderr);
         assert_eq!(
             json_member(&b.show(key), "title"),

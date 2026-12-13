@@ -138,7 +138,7 @@ fn a_key_that_names_no_issue_fails_the_command_wherever_it_stands() {
         &["claim", "ex-alpha", "ex-nope"],
         &["takeover", "ex-nope", "ex-alpha", "--reason", "gone"],
     ] {
-        let run = a.cmd(args.iter().chain(&["--json"])).run();
+        let run = a.run_json(args);
         assert_eq!(run.returncode(), 1, "{args:?}: {}", run.stderr);
         assert_eq!(code(&run), "ISSUE_NOT_FOUND", "{args:?}");
         assert!(

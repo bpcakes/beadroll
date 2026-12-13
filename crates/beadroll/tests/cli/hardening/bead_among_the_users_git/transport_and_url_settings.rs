@@ -77,7 +77,7 @@ fn git_ssh_command_in_the_environment_is_honoured() {
     std::fs::write(&log, "").unwrap();
     a.bead(["init"]);
     a.bead(["create", "one"]);
-    let sync = a.run(["sync", "--json"]);
+    let sync = a.run_json(["sync"]);
     sync.assert_ok();
     let logged = std::fs::read_to_string(&log).unwrap();
     let lines: Vec<&str> = logged.lines().collect();
@@ -122,7 +122,7 @@ fn global_push_instead_of_is_honoured() {
     a.bead(["init", "--offline"]);
     a.bead(["create", "x", "--offline"]);
     let started = Instant::now();
-    let sync = a.run(["sync", "--json"]);
+    let sync = a.run_json(["sync"]);
     let elapsed = started.elapsed();
     sync.assert_error_code("CONFIG");
     assert!(sync.stderr.contains("pushInsteadOf"), "{}", sync.stderr);
@@ -146,8 +146,7 @@ fn fetch_rc(dir: &Path, env: &Env) -> i32 {
 }
 
 fn workspace(machine: &Machine, dir: &Path) -> String {
-    let run = machine.cmd(["info", "--json"]).cwd(dir).run();
-    let info = run.assert_json();
+    let info = machine.cmd(["info"]).cwd(dir).expect_json();
     info["workspace"].as_str().expect("a workspace").to_owned()
 }
 

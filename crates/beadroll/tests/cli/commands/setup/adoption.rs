@@ -23,12 +23,12 @@ fn init_starts_nothing_when_joining_the_published_tracker_fails() {
     b.set_origin(&moved);
     let records = import_records(&sandbox);
     let failed = b
-        .cmd(["init", "--import", path_text(&records), "--json"])
+        .cmd(["init", "--import", path_text(&records)])
         .env(
             "BEAD_FAILPOINTS",
             "fetch.result@nth(2)=error(REMOTE_UNREACHABLE)",
         )
-        .run();
+        .run_json();
     failed.assert_error_code("REMOTE_UNREACHABLE");
     b.expect_json(["sync"]);
     assert_eq!(titles(&b), ["before the move"]);
@@ -54,8 +54,7 @@ fn init_starts_nothing_when_the_adopted_tracker_vanishes() {
         git(gone, None)
     });
     run.assert_error_code("NOT_INITIALIZED");
-    b.run(["list", "--json"])
-        .assert_error_code("NOT_INITIALIZED");
+    b.run_json(["list"]).assert_error_code("NOT_INITIALIZED");
 }
 
 #[test]
@@ -67,8 +66,7 @@ fn init_reports_what_it_left_unpublished_in_the_adopted_tracker() {
     let b = Machine::new(&sandbox, "b");
     b.set_origin(&moved);
     let records = import_records(&sandbox);
-    let run = b.run(["init", "--import", path_text(&records), "--json"]);
-    let result = run.assert_json();
+    let result = b.expect_json(["init", "--import", path_text(&records)]);
     assert_eq!(result["joined"], Json::Bool(true), "{result:?}");
     let behind = result["unpublished"].as_i64();
     assert!(behind.is_some_and(|n| n > 0), "{result:?}");

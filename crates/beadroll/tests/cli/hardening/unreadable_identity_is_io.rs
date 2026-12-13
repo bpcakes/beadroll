@@ -25,7 +25,7 @@ fn unreadable_identity_is_io_and_does_not_advise_a_new_identity() {
     let sandbox = crate::sandbox();
     let Setup { a, key, replica } = set_up(&sandbox);
     let mode = RestoreMode::set(&replica, 0o000);
-    let closed = a.run(["close", &key, "--json"]);
+    let closed = a.run_json(["close", &key]);
     drop(mode);
     let message = error_message(&closed, "IO");
     assert!(
@@ -33,7 +33,7 @@ fn unreadable_identity_is_io_and_does_not_advise_a_new_identity() {
         "a permission problem is reported as a damaged identity: {}",
         closed.stderr.trim()
     );
-    let again = a.run(["close", &key, "--json"]);
+    let again = a.run_json(["close", &key]);
     again.assert_ok();
     assert_eq!(a.show(&key)["status"].as_str(), Some("closed"));
 }
@@ -46,6 +46,6 @@ fn guard_undecodable_identity_stays_a_structured_identity_error() {
     let sandbox = crate::sandbox();
     let Setup { a, key, replica } = set_up(&sandbox);
     std::fs::write(&replica, b"{\"id\": \"\xff\xfe\"}\n").unwrap();
-    let closed = a.run(["close", &key, "--json"]);
+    let closed = a.run_json(["close", &key]);
     error_message(&closed, "IDENTITY");
 }

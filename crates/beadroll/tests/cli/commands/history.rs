@@ -141,7 +141,7 @@ fn troubled(sandbox: &Sandbox) -> Machine {
     let a = Machine::new(sandbox, "a").initialized("ex").synced();
     let mut b = Machine::new(sandbox, "b");
     b.extra.insert("BEAD_ROTATE_BYTES".into(), "600".into());
-    b.bead(["sync"]);
+    b.sync();
     let export = super::fixtures::import_for_rename(sandbox, &a);
     b.bead(["import", export.to_str().unwrap()]);
     let x = a.create("claimed");
@@ -151,7 +151,7 @@ fn troubled(sandbox: &Sandbox) -> Machine {
     for n in 0..6 {
         b.bead(["comments", "add", &x, &format!("from b, {n}")]);
     }
-    a.bead(["sync"]);
+    a.sync();
     crate::fixtures::crash_after_push(&a, &["claim", &y]);
     let store = a.store();
     let own = segments(&store)
@@ -236,7 +236,7 @@ fn info_machines_and_log_count_what_the_journals_files_hold() {
 fn log_without_a_tracker_says_there_is_none() {
     let (_sandbox, machine) = crate::fresh_machine("a");
     for args in [&["log"][..], &["log", "ex-1"]] {
-        let run = machine.run(args.iter().copied().chain(["--json"]));
+        let run = machine.run_json(args);
         assert_eq!(
             beadroll_test_support::code(&run),
             "NOT_INITIALIZED",
@@ -251,7 +251,7 @@ fn a_machine_name_without_an_id_is_refused() {
     let (_sandbox, machine) = crate::tracker("a");
     let aliases = machine.home().join("aliases.json");
     let before = std::fs::read(&aliases).ok();
-    let refused = machine.run(["machines", "--name", "laptop", "--json"]);
+    let refused = machine.run_json(["machines", "--name", "laptop"]);
     assert_eq!(
         beadroll_test_support::code(&refused),
         "USAGE",
@@ -272,7 +272,7 @@ fn machines_without_a_tracker_says_there_is_none() {
         &["machines"][..],
         &["machines", "--name", "deadbeef=laptop"],
     ] {
-        let run = machine.run(args.iter().copied().chain(["--json"]));
+        let run = machine.run_json(args);
         assert_eq!(
             beadroll_test_support::code(&run),
             "NOT_INITIALIZED",
@@ -294,7 +294,7 @@ fn a_machine_name_with_an_empty_id_is_refused() {
     let older = r#"{"": "old"}"#;
     std::fs::write(&aliases, older).unwrap();
     for given in ["=x", "="] {
-        let refused = machine.run(["machines", "--name", given, "--json"]);
+        let refused = machine.run_json(["machines", "--name", given]);
         assert_eq!(
             beadroll_test_support::code(&refused),
             "VALIDATION",
@@ -313,7 +313,7 @@ fn export_without_a_tracker_changes_no_file() {
     let output = machine.checkout().join("issues.jsonl");
     std::fs::write(&output, "{\"id\":\"keep-me\"}\n").unwrap();
     let target = output.to_str().unwrap();
-    let run = machine.run(["export", "-o", target, "--json"]);
+    let run = machine.run_json(["export", "-o", target]);
     assert_eq!(
         beadroll_test_support::code(&run),
         "NOT_INITIALIZED",
@@ -336,7 +336,7 @@ fn log_says_a_claim_was_a_takeover() {
     let b = Machine::new(&sandbox, "b").synced();
     let key = a.create("x");
     a.bead(["claim", key.as_str()]);
-    b.bead(["sync"]);
+    b.sync();
     b.bead(["takeover", key.as_str(), "-r", "a went quiet"]);
     let ops: Vec<String> = rows(&b, &key)
         .iter()
@@ -364,7 +364,7 @@ fn machines_lists_and_names_only_machines_the_journal_has_seen() {
     let key = a.create("x");
     let b = Machine::new(&sandbox, "b").synced();
     b.bead(["claim", key.as_str()]);
-    a.bead(["sync"]);
+    a.sync();
     let b_id = b.id();
     let listed = a.expect_json(["machines"]);
     let ids: Vec<&str> = (listed.as_array().unwrap().iter())
@@ -380,7 +380,7 @@ fn machines_lists_and_names_only_machines_the_journal_has_seen() {
         .sum();
     assert_eq!(Some(counted), info["events"].as_i64(), "{info:?}");
     for unknown in ["nosuch=foo", "=zz"] {
-        let refused = a.run(["machines", "--name", unknown, "--json"]);
+        let refused = a.run_json(["machines", "--name", unknown]);
         assert_eq!(
             beadroll_test_support::code(&refused),
             "VALIDATION",
@@ -391,6 +391,6 @@ fn machines_lists_and_names_only_machines_the_journal_has_seen() {
     let named = a.expect_json(["machines", "--name", &format!("{}=bee", &b_id[..4])]);
     let machine = json_find(&named, "machine", &b_id);
     assert_eq!(machine["alias"], json!("bee"), "{named:?}");
-    let taken = a.run(["machines", "--name", &format!("{b_id}="), "--json"]);
+    let taken = a.run_json(["machines", "--name", &format!("{b_id}=")]);
     taken.assert_ok();
 }

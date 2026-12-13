@@ -209,14 +209,14 @@ fn claim_next_retry_stopped_before_it_answers_leaves_the_receipt_for_the_next() 
 fn taken_over(sandbox: &Sandbox) -> (Machine, Machine) {
     let (a, b) = two_machines(sandbox, 3);
     stopped_after_the_push(&a);
-    b.bead(["sync"]);
+    b.sync();
     b.bead(["takeover", "ex-1", "-r", "a went quiet"]);
     (a, b)
 }
 
 #[track_caller]
 fn assert_retry_refused(a: &Machine, expected: &str, reason: &str) {
-    let again = a.run(["claim", "--next", "--json"]);
+    let again = a.run_json(["claim", "--next"]);
     let message = error_message(&again, expected);
     assert!(message.contains(reason), "{message}");
     assert_eq!(holder(a, "ex-2"), None);
