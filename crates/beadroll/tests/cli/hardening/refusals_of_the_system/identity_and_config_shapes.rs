@@ -82,7 +82,7 @@ fn an_unreadable_tracked_file_is_io_not_bad_json() {
     let tracked = machine.checkout().join(".beadroll.json");
     std::fs::create_dir(&tracked).expect("a directory where the file goes");
     let refused = machine.run(["info", "--json"]);
-    assert_eq!(code(&refused), "IO", "{}", refused.stderr);
+    refused.assert_error_code("IO");
     assert!(
         refused.stderr.contains(".beadroll.json"),
         "{}",
@@ -91,5 +91,5 @@ fn an_unreadable_tracked_file_is_io_not_bad_json() {
     std::fs::remove_dir(&tracked).expect("the directory gone");
     std::fs::write(&tracked, "{").expect("a file that does not parse");
     let refused = machine.run(["info", "--json"]);
-    assert_eq!(code(&refused), "CONFIG", "{}", refused.stderr);
+    refused.assert_error_code("CONFIG");
 }

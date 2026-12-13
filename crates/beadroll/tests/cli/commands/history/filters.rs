@@ -113,7 +113,7 @@ fn log_parses_timestamp_cutoffs_and_matches_canonical_actor_labels() {
         "whole-second cutoff {whole_second} must include subsecond event {at}"
     );
     let bad_since = a.run(["log", "--since", "not-a-timestamp", "--json"]);
-    assert_eq!(code(&bad_since), "VALIDATION");
+    bad_since.assert_error_code("VALIDATION");
 }
 
 #[test]

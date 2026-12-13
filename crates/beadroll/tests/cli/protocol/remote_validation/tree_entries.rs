@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use beadroll_test_support::{Machine, code, plumbing_in};
+use beadroll_test_support::{Machine, plumbing_in};
 
 use super::fixture::{
     PublishedJournal, TreePlacement, assert_journal_layout, assert_no_damaged_repos,
@@ -262,7 +262,7 @@ fn shared_subtree_dag_hits_tree_size_limit_as_git_error_on_kept_and_fallback_rea
         let machine = Machine::new(&sandbox, &format!("dag-{suffix}"));
         let run = sync_with_reader(&machine, path);
         assert!(!run.crashed(), "{}", run.stderr);
-        assert_eq!(code(&run), "GIT_ERROR", "{}", run.stderr);
+        run.assert_error_code("GIT_ERROR");
         assert!(
             run.stderr.contains("maximum tree listing size"),
             "{}",

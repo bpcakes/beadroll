@@ -17,7 +17,7 @@ fn stalled_claim_stays_pending(s: &PublishedPair, held: &HeldPush) {
         s.a.cmd(["claim", &s.key, "--json"])
             .env("BEAD_NET_TIMEOUT", GIVE_UP)
             .run();
-    assert_eq!(result.returncode(), 1, "{}", result.stderr);
+    result.assert_exit(1);
     let answer = code(&result);
     assert!(
         ["REMOTE_UNREACHABLE", "UNRESOLVED"].contains(&answer.as_str()),
@@ -35,8 +35,9 @@ fn stalled_claim_stays_pending(s: &PublishedPair, held: &HeldPush) {
         s.a.cmd(["sync", "--json"])
             .env("BEAD_NET_TIMEOUT", GIVE_UP)
             .run();
-    assert_eq!(stalled.returncode(), 1, "{}", stalled.stdout);
-    assert_eq!(code(&stalled), "REMOTE_UNREACHABLE");
+    stalled
+        .assert_exit(1)
+        .assert_error_code("REMOTE_UNREACHABLE");
     assert_eq!(
         pending_ids(&s.a).len(),
         1,
@@ -64,7 +65,7 @@ fn multievent_update_lost_ack_applies_whole_transaction() {
         ],
     )
     .run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crashed.assert_exit(99);
     let before = s.a.show(&s.key);
     assert_eq!(before["title"].as_str(), Some("ownership target"));
     assert!(before.get("claim").is_none(), "{before:?}");

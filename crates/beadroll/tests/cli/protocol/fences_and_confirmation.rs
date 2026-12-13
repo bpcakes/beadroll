@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, PublishedPair, code, executable, json_member};
+use beadroll_test_support::{Json, Machine, PublishedPair, executable, json_member};
 
 use crate::fixtures::{pending_attempts, pending_ids};
 
@@ -11,8 +11,7 @@ fn rejected_fences_leave_attempt_pending_and_excluded() {
     let hook = s.sandbox.origin().join("hooks").join("pre-receive");
     executable(&hook, "#!/bin/sh\nexit 1\n");
     let refused = s.a.run(["sync", "--json"]);
-    assert_eq!(refused.returncode(), 1, "{}", refused.stdout);
-    assert_eq!(code(&refused), "REMOTE_REFUSED");
+    refused.assert_exit(1).assert_error_code("REMOTE_REFUSED");
     assert_eq!(pending_ids(&s.a), before);
     assert!(s.a.show(&s.key).get("claim").is_none());
     assert_eq!(s.a.show(&s.key)["title"].as_str(), Some("before"));

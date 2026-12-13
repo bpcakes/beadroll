@@ -52,6 +52,23 @@ fn set_up(sandbox: &Sandbox) -> Machine {
     Machine::new(sandbox, "help")
 }
 
+#[track_caller]
+fn assert_plain_help(page: &str, case: impl std::fmt::Debug) {
+    assert!(
+        !page.contains("\\x1b[") && !page.contains('\u{1b}'),
+        "{case:?}: {:?}",
+        head(page, 100)
+    );
+    assert!(page.contains("Usage: bead create"), "{case:?}: {page}");
+}
+
+#[track_caller]
+fn assert_plain_terminal(command: Command, case: impl std::fmt::Debug) {
+    let (status, out) = run_on_terminal(command);
+    assert_eq!(status, 0, "{case:?}: {out}");
+    assert_plain_help(&out, case);
+}
+
 #[test]
 fn help_on_a_terminal_is_coloured_unless_no_color_and_never_shows_a_code() {
     let sandbox = crate::sandbox();
@@ -73,10 +90,7 @@ fn help_on_a_terminal_is_coloured_unless_no_color_and_never_shows_a_code() {
         assert!(uncoloured(&out).contains("Usage: bead create"), "{out}");
         let mut plain = command(&machine, args, ("TERM", "xterm-256color"));
         plain.env("NO_COLOR", "1");
-        let (status, out) = run_on_terminal(plain);
-        assert_eq!(status, 0, "{out}");
-        assert!(!out.contains('\u{1b}'), "{args:?}: {:?}", head(&out, 100));
-        assert!(out.contains("Usage: bead create"), "{out}");
+        assert_plain_terminal(plain, args);
     }
 }
 
@@ -96,10 +110,7 @@ fn clicolor_zero_and_a_dumb_terminal_turn_colour_off() {
     clicolor.env("CLICOLOR", "0");
     let dumb = command(&machine, &args, ("TERM", "dumb"));
     for (name, plain) in [("CLICOLOR=0", clicolor), ("TERM=dumb", dumb)] {
-        let (status, out) = run_on_terminal(plain);
-        assert_eq!(status, 0, "{name}: {out}");
-        assert!(!out.contains('\u{1b}'), "{name}: {:?}", head(&out, 100));
-        assert!(out.contains("Usage: bead create"), "{name}: {out}");
+        assert_plain_terminal(plain, name);
     }
 }
 
@@ -110,22 +121,9 @@ fn forced_colour_reaches_neither_help_text_nor_json() {
     let forced = ("FORCE_COLOR", "1");
     let text = run_through_pipes(command(&machine, &["help", "create"], forced));
     text.assert_ok();
-    let stdout = &text.stdout;
-    assert!(
-        !stdout.contains("\\x1b["),
-        "help through a pipe shows escaped colour codes: {:?}",
-        head(stdout, 100)
-    );
-    assert!(!stdout.contains('\u{1b}'), "{:?}", head(stdout, 100));
-    assert!(stdout.contains("Usage: bead create"), "{stdout}");
+    assert_plain_help(&text.stdout, "pipe");
     let as_json = run_through_pipes(command(&machine, &["--json", "help", "create"], forced));
     let document = as_json.assert_json();
     let page = document["help"].as_str().expect("the help page");
-    assert_eq!(
-        page.matches('\u{1b}').count(),
-        0,
-        "--json help carries ANSI codes: {:?}",
-        head(page, 100)
-    );
-    assert!(page.contains("Usage: bead create"), "{page}");
+    assert_plain_help(page, "--json");
 }

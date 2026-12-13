@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use beadroll_core::json::Value;
-use beadroll_test_support::{Machine, Run, Sandbox, code, json_id, parse_json};
+use beadroll_test_support::{Machine, Run, Sandbox, json_id, parse_json};
 
 use super::{PublishedThree, durable_inputs, json, published_three};
 use crate::fixtures::read_json;
@@ -63,7 +63,7 @@ impl MaximumCount {
             parse_json(&self.edited).unwrap()["published"]
         );
         let refused = self.machine.run(["list", "--json"]);
-        assert_eq!(code(&refused), "IO");
+        refused.assert_error_code("IO");
         assert_eq!(self.events(), after);
     }
 }
@@ -121,7 +121,7 @@ fn a_committed_write_keeps_its_result_when_the_unpublished_count_overflows() {
             "{shape:?}"
         );
         let refused = r.run(["list", "--json"]);
-        assert_eq!(code(&refused), "IO");
+        refused.assert_error_code("IO");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
         counts.files.restore();
         if matches!(shape, Comment | HumanComment) {
@@ -222,7 +222,7 @@ fn recovered_claim_keeps_result(restart: Recovery) {
             .cmd(args)
             .env("BEAD_FAILPOINTS", "ownership.after-publish-ok=exit(97)")
             .run();
-        assert_eq!(stopped.returncode(), 97, "{}", stopped.stderr);
+        stopped.assert_exit(97);
         "ownership.before-transaction=exit(96);atomic-write:meta.json=errno(ENOSPC)"
     } else {
         "push.reply=fail-reply;ownership.after-publish-ok=exit(95);atomic-write:meta.json=errno(ENOSPC);backoff@always=skip"

@@ -59,7 +59,7 @@ impl Pair<'_> {
             .cmd(["claim", key])
             .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
             .run();
-        assert_eq!(lost.returncode(), 99, "{}", lost.stderr);
+        lost.assert_exit(99);
         self.count("b lost an acknowledgement");
         b.bead(["sync"]);
         assert_eq!(counts(b, self.sandbox, "b synced"), Some("0".into()));
@@ -68,7 +68,7 @@ impl Pair<'_> {
             .cmd(["takeover", key, "-r", "again"])
             .env("BEAD_TEST_CRASH_BEFORE_PUSH", "1")
             .run();
-        assert_eq!(died.returncode(), 98, "{}", died.stderr);
+        died.assert_exit(98);
         self.count("a died before its push");
         self.sync_all();
     }

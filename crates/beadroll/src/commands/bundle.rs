@@ -5,7 +5,7 @@ use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::query::EpicProgress;
-use beadroll_core::state::{ClaimKind, Issue, State};
+use beadroll_core::state::{ClaimKind, HydratedIssue, Issue, State};
 use beadroll_core::text::str_of;
 use beadroll_git::Oid;
 use beadroll_store::{current_branch, recent_commits};
@@ -14,7 +14,7 @@ use super::claims::IssueOwners;
 use super::show::ShownItem;
 use super::{
     CONTEXT_FIELDS, Context, Failure, Line, Lookup, Reply, Tone, issue_identity, issue_summary,
-    parse_fields, resolve_uid,
+    issue_with_priority_and_type, parse_fields, resolve_uid,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -166,6 +166,16 @@ struct SectionRow {
     value: Value,
 }
 
+fn context_text(issue: HydratedIssue<'_>, field: Field) -> Option<String> {
+    issue.get(field).filter(|value| value.truthy()).map(str_of)
+}
+
+fn append_note(line: &mut String, label: &str, value: Option<&str>) {
+    if let Some(text) = value {
+        line.push_str(&format!(" · {label}: {}", one_line(text, 100)));
+    }
+}
+
 fn build_ancestors(
     chain: &[&Issue],
     epic_by_uid: &HashMap<EventId, EpicProgress>,
@@ -174,14 +184,8 @@ fn build_ancestors(
     for &ancestor in chain {
         let hydrated = ancestor.hydrated()?;
         let progress = epic_by_uid.get(&ancestor.uid()).cloned();
-        let design = hydrated
-            .get(Field::Design)
-            .filter(|v| v.truthy())
-            .map(str_of);
-        let acceptance = hydrated
-            .get(Field::AcceptanceCriteria)
-            .filter(|v| v.truthy())
-            .map(str_of);
+        let design = context_text(hydrated, Field::Design);
+        let acceptance = context_text(hydrated, Field::AcceptanceCriteria);
         let prog_text = progress
             .as_ref()
             .map(|p| format!(" [{}/{} done]", p.done, p.total))
@@ -192,12 +196,8 @@ fn build_ancestors(
             ancestor.issue_type(),
             ancestor.title()
         );
-        if let Some(d) = &design {
-            text.push_str(&format!(" · design: {}", one_line(d, 100)));
-        }
-        if let Some(a) = &acceptance {
-            text.push_str(&format!(" · ac: {}", one_line(a, 100)));
-        }
+        append_note(&mut text, "design", design.as_deref());
+        append_note(&mut text, "ac", acceptance.as_deref());
         let value = issue_summary(ancestor)
             .with("issue_type", ancestor.issue_type())
             .with("priority", ancestor.priority().number())
@@ -217,10 +217,7 @@ fn build_predecessors(preds: &[&Issue]) -> Result<Vec<SectionRow>, Failure> {
     let mut rows = Vec::with_capacity(preds.len());
     for &pred in preds {
         let hydrated = pred.hydrated()?;
-        let close_reason = hydrated
-            .get(Field::CloseReason)
-            .filter(|v| v.truthy())
-            .map(str_of);
+        let close_reason = context_text(hydrated, Field::CloseReason);
         let closed_on = pred.closed_on().filter(|v| v.truthy()).cloned();
         let last_comment = hydrated
             .comments()
@@ -237,9 +234,7 @@ fn build_predecessors(preds: &[&Issue]) -> Result<Vec<SectionRow>, Failure> {
         } else if let Some(note) = owners.provisional_note() {
             summary.push_str(&note);
         }
-        if let Some(comment) = &last_comment {
-            summary.push_str(&format!(" · last note: {}", one_line(comment, 100)));
-        }
+        append_note(&mut summary, "last note", last_comment.as_deref());
         let fields = issue_summary(pred)
             .with_some("close_reason", close_reason)
             .with_some("closed_on", closed_on)
@@ -257,22 +252,15 @@ fn build_dependents(dependents: &[(&Issue, &str)]) -> Result<Vec<SectionRow>, Fa
     let mut rows = Vec::with_capacity(dependents.len());
     for &(dep, kind) in dependents {
         let hydrated = dep.hydrated()?;
-        let ac = hydrated
-            .get(Field::AcceptanceCriteria)
-            .filter(|v| v.truthy())
-            .map(str_of);
+        let ac = context_text(hydrated, Field::AcceptanceCriteria);
         let mut text = format!(
             "  {} ({kind}) [{}] {}",
             dep.key(),
             dep.status(),
             dep.title()
         );
-        if let Some(a) = &ac {
-            text.push_str(&format!(" · ac: {}", one_line(a, 100)));
-        }
-        let value = issue_summary(dep)
-            .with("priority", dep.priority().number())
-            .with("issue_type", dep.issue_type())
+        append_note(&mut text, "ac", ac.as_deref());
+        let value = issue_with_priority_and_type(dep)
             .with("dependency_type", kind)
             .with_some("acceptance_criteria", ac)
             .into_value();

@@ -28,14 +28,15 @@ fn readiness_follows_the_rule_br_uses() {
         "{ready:?}"
     );
     let cycle = a.run(["dep", "add", &subtask, &epic, "--json"]);
-    assert_eq!(code(&cycle), "CYCLE");
+    cycle.assert_error_code("CYCLE");
 }
 
 #[test]
 fn cycle_formed_by_a_merge_is_reported_and_never_ready() {
     let (_sandbox, TwoMachines { a, b, x, y }) = two_machines();
     a.bead(["dep", "add", &x, &y]);
-    assert_eq!(code(&a.run(["dep", "add", &y, &x, "--json"])), "CYCLE");
+    a.run(["dep", "add", &y, &x, "--json"])
+        .assert_error_code("CYCLE");
     b.bead(["dep", "add", &y, &x]);
     settle(&[&a, &b]);
     for machine in [&a, &b] {
@@ -49,10 +50,10 @@ fn cycle_formed_by_a_merge_is_reported_and_never_ready() {
 fn a_parent_change_cannot_form_a_loop() {
     let (_sandbox, TwoMachines { a, x, y, .. }) = two_machines();
     let own = a.run(["update", &x, "--parent", &x, "--json"]);
-    assert_eq!(code(&own), "CYCLE");
+    own.assert_error_code("CYCLE");
     a.bead(["update", &y, "--parent", &x]);
     let around = a.run(["update", &x, "--parent", &y, "--json"]);
-    assert_eq!(code(&around), "CYCLE");
+    around.assert_error_code("CYCLE");
     let cycles = a.bead(["dep", "cycles"]).unwrap();
     assert_eq!(cycles["count"].as_i64(), Some(0));
 }
@@ -138,7 +139,7 @@ fn removing_a_dependency_that_is_not_there_is_refused() {
     let (_sandbox, a, x, y) = two_issues();
     let before = event_count(&a);
     let none = a.run(["dep", "remove", &x, &y, "--json"]);
-    assert_eq!(code(&none), "VALIDATION", "{}", none.stderr);
+    none.assert_error_code("VALIDATION");
     assert!(
         none.stderr.contains("does not depend on"),
         "{}",
@@ -146,7 +147,7 @@ fn removing_a_dependency_that_is_not_there_is_refused() {
     );
     a.bead(["dep", "add", &x, &y]);
     let wrong = a.run(["dep", "remove", &x, &y, "--type", "related", "--json"]);
-    assert_eq!(code(&wrong), "VALIDATION", "{}", wrong.stderr);
+    wrong.assert_error_code("VALIDATION");
     let listed = a.bead(["dep", "list", &x]).expect("a list");
     assert_eq!(
         listed["dependencies"].as_array().map(<[_]>::len),
@@ -197,7 +198,7 @@ fn a_loop_through_an_inherited_prerequisite_is_refused() {
         a.run(["dep", "add", &y, &x, "--type", "parent-child", "--json"]),
     ];
     for run in &refused {
-        assert_eq!(code(run), "CYCLE", "{}", run.stderr);
+        run.assert_error_code("CYCLE");
     }
     let parent = a.create("parent");
     let child = a.create_with("child", &["--parent", &parent]);
@@ -330,10 +331,10 @@ fn a_new_issue_under_two_parents_that_close_a_loop_is_refused() {
     a.bead(["dep", "add", &x, &p1]);
     let deps = format!("parent-child:{p2}");
     let under = a.run(["create", "n", "--parent", &p1, "--deps", &deps, "--json"]);
-    assert_eq!(code(&under), "CYCLE", "{}", under.stderr);
+    under.assert_error_code("CYCLE");
     let both = format!("parent-child:{p1},parent-child:{p2}");
     let named = a.run(["create", "n3", "--deps", &both, "--json"]);
-    assert_eq!(code(&named), "CYCLE", "{}", named.stderr);
+    named.assert_error_code("CYCLE");
     let (q1, q2) = (a.create("q1"), a.create("q2"));
     let fine = format!("parent-child:{q2}");
     let ok = a.run(["create", "m", "--parent", &q1, "--deps", &fine, "--json"]);

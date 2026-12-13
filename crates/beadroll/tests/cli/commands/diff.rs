@@ -1,6 +1,6 @@
 mod sync_and_errors;
 
-use beadroll_test_support::{Gate, Json, Machine, Sandbox, code, parse_json};
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, parse_json};
 
 use super::fixtures::{
     UNREACHABLE_FETCH, assert_sync_errors, fallback_after_move, first_segment, moved_reader,
@@ -24,7 +24,7 @@ fn diff_sync_rejects_negative_limit_before_adoption() {
     let (b, _) = moved_reader(&sandbox, "moved-limit.git", || Machine::new(&sandbox, "b"));
 
     let bad_limit = b.run(["diff", "--sync", "--limit", "-1", "--json"]);
-    assert_eq!(code(&bad_limit), "VALIDATION");
+    bad_limit.assert_error_code("VALIDATION");
     assert!(!b.home().join("moved.json").exists());
 }
 
@@ -166,6 +166,17 @@ fn forge_foreign_issue_key(a: &Machine, b: &Machine, key: &str) -> Replacement {
     replace_foreign_key(a, b, &first_segment(a), key)
 }
 
+#[track_caller]
+fn replacement_note<'a>(answer: &'a Json, replacement: &Replacement) -> &'a str {
+    replacement.check(answer);
+    let note = answer["sync_note"].as_str().unwrap();
+    assert!(
+        note.contains("1 renamed") && note.contains("1 forked journal(s) replaced"),
+        "{answer:?}"
+    );
+    note
+}
+
 #[test]
 fn diff_sync_reports_forked_foreign_journal_replacement_and_key_rename() {
     let sandbox = crate::sandbox();
@@ -175,12 +186,7 @@ fn diff_sync_reports_forked_foreign_journal_replacement_and_key_rename() {
     let cursor = prime_cursor(&b);
     let diffed = b.bead(["diff", "--sync", "--since", &cursor]).unwrap();
     assert_eq!(diffed["count"].as_i64(), Some(0), "{diffed:?}");
-    let note = diffed["sync_note"].as_str().unwrap();
-    assert!(
-        note.contains("1 renamed") && note.contains("1 forked journal(s) replaced"),
-        "{diffed:?}"
-    );
-    replacement.check(&diffed);
+    replacement_note(&diffed, &replacement);
 }
 
 #[test]
@@ -195,14 +201,11 @@ fn diff_sync_preserves_fork_and_rename_on_uncertain_push_and_contended_retry() {
         .failpoints("push.reply=fail-reply;backoff@always=skip")
         .run();
     let body = uncertain.assert_json();
-    let note = body["sync_note"].as_str().unwrap();
+    let note = replacement_note(&body, &replacement);
     assert!(
-        note.starts_with("Sync uncertain (REMOTE_UNREACHABLE):")
-            && note.contains("1 renamed")
-            && note.contains("1 forked journal(s) replaced"),
+        note.starts_with("Sync uncertain (REMOTE_UNREACHABLE):"),
         "{body:?}"
     );
-    replacement.check(&body);
 
     // Advance the remote between replacement and push to force a second round.
     b.bead(["sync"]);

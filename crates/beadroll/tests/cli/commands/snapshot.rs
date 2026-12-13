@@ -2,10 +2,10 @@ mod consistency;
 mod redaction;
 
 use beadroll_test_support::{
-    Json, Machine, code, json, json_find, json_id, json_record, printed_id,
+    Json, Machine, Run, json, json_find, json_id, json_record, printed_id,
 };
 
-use crate::fixtures::crash_after_push;
+use crate::fixtures::{crash_after_push, error_document};
 
 fn issues(snapshot: &Json) -> &[Json] {
     snapshot["issues"].as_array().unwrap()
@@ -136,7 +136,8 @@ fn an_issue_keeps_its_uid_when_a_sync_renames_its_key() {
 #[test]
 fn snapshot_before_any_tracker_is_not_initialized() {
     let (_sandbox, a) = crate::fresh_machine("a");
-    assert_eq!(code(&a.run(["snapshot", "--json"])), "NOT_INITIALIZED");
+    a.run(["snapshot", "--json"])
+        .assert_error_code("NOT_INITIALIZED");
 }
 
 fn remove_text_cache(machine: &Machine) -> std::path::PathBuf {
@@ -236,16 +237,16 @@ fn snapshot_fails_with_path_when_meta_json_is_corrupt() {
     let meta = a.store().join("meta.json");
     std::fs::write(&meta, "{").unwrap();
 
-    let plain = a.run(["snapshot", "--json"]);
-    assert_eq!(code(&plain), "IO", "{}", plain.stderr);
-    assert!(plain.stderr.contains("meta.json"), "{}", plain.stderr);
-
-    let with_env = a
-        .cmd(["snapshot", "--json"])
-        .env("BEAD_REMOTE", sandbox.origin())
-        .run();
-    assert_eq!(code(&with_env), "IO", "{}", with_env.stderr);
-    assert!(with_env.stderr.contains("meta.json"), "{}", with_env.stderr);
+    let check = |run: Run| {
+        error_document(&run, "IO");
+        assert!(run.stderr.contains("meta.json"), "{}", run.stderr);
+    };
+    check(a.run(["snapshot", "--json"]));
+    check(
+        a.cmd(["snapshot", "--json"])
+            .env("BEAD_REMOTE", sandbox.origin())
+            .run(),
+    );
 
     let tracked = a.checkout().join(".beadroll.json");
     let origin_text = sandbox.origin().to_str().unwrap();
@@ -254,11 +255,5 @@ fn snapshot_fails_with_path_when_meta_json_is_corrupt() {
         format!("{{\n \"remote\": \"{origin_text}\"\n}}\n"),
     )
     .unwrap();
-    let with_tracked = a.run(["snapshot", "--json"]);
-    assert_eq!(code(&with_tracked), "IO", "{}", with_tracked.stderr);
-    assert!(
-        with_tracked.stderr.contains("meta.json"),
-        "{}",
-        with_tracked.stderr
-    );
+    check(a.run(["snapshot", "--json"]));
 }

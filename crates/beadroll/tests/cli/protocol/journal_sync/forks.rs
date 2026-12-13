@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, Run, Sandbox, code, copy_tree, json_line, parse_json};
+use beadroll_test_support::{Json, Machine, Run, Sandbox, copy_tree, json_line, parse_json};
 
 use super::{last_own_segment, remote_blob, setup, setup_with, two, two_with};
 
@@ -42,7 +42,7 @@ fn bug_foreign_fork_report_must_not_replace_published_journal() {
     });
     let result = b.run(["sync", "--json"]);
     if result.returncode() != 0 {
-        assert_eq!(code(&result), "JOURNAL_FORK");
+        result.assert_error_code("JOURNAL_FORK");
     } else {
         let report = parse_json(&result.stdout).unwrap();
         let forked = Json::Array(vec![Json::from(path.as_str())]);
@@ -53,7 +53,7 @@ fn bug_foreign_fork_report_must_not_replace_published_journal() {
         remote_before,
         "sync reported a foreign fork but then replaced the good remote copy with its local fork"
     );
-    assert_eq!(a.run(["sync", "--json"]).returncode(), 0);
+    a.run(["sync", "--json"]).assert_ok();
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn bug_copied_machine_id_fork_across_segments_is_detected() {
         "a shared-machine causal fork split over two segments was accepted without an integrity \
          warning"
     );
-    assert_eq!(code(&result), "JOURNAL_FORK");
+    result.assert_error_code("JOURNAL_FORK");
 }
 
 #[test]
@@ -90,7 +90,7 @@ fn bug_segment_boundary_fork_must_not_erase_concurrent_title() {
     let sandbox = crate::sandbox();
     let CopiedIdentity { twin, key, result } = copied_identity_retitles(&sandbox);
     if result.returncode() != 0 {
-        assert_eq!(code(&result), "JOURNAL_FORK");
+        result.assert_error_code("JOURNAL_FORK");
         return;
     }
     let shown = twin.show(&key);

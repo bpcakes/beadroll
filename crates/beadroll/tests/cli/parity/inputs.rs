@@ -371,7 +371,7 @@ fn aliases_are_utf8_and_existing_members_survive_a_rename() {
             OsStr::new("--json"),
         ])
         .run();
-    assert_eq!(refused.returncode(), 1, "{}", refused.stdout);
+    refused.assert_exit(1);
     assert_eq!(
         refused.stderr.trim(),
         with_error_defaults(NOT_UTF8_JSON.2),
@@ -394,7 +394,7 @@ fn aliases_are_utf8_and_existing_members_survive_a_rename() {
     assert_eq!(shown, format!("<replica>  {:<14} {:>6} ", "host", 1));
     std::fs::write(&file, r#"{"zz": "lone \udcfe"}"#).unwrap();
     let kept = m.run(["machines", "--name", "zz=new", "--json"]);
-    assert_eq!(kept.returncode(), 1, "{}", kept.stdout);
+    kept.assert_exit(1);
     let error = parse_json(&kept.stderr).unwrap();
     assert_eq!(error["error"]["code"], Json::from("IO"));
     let message = error["error"]["message"].as_str().unwrap_or_default();

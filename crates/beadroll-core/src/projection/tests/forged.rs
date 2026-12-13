@@ -28,11 +28,11 @@ fn uid(n: u128) -> [u8; 16] {
     event_id(n).as_u128().to_be_bytes()
 }
 
-fn twice(state: &[u8], from: usize, to: usize) -> Vec<u8> {
-    let again = state[from..to].to_vec();
+fn twice(state: &[u8], from: usize, to: usize, count: u8) -> Vec<u8> {
+    let again = &state[from..to];
     let mut out = state.to_vec();
-    assert_eq!(out[from - 1], 3, "the count, in one byte");
-    out[from - 1] = 4;
+    assert_eq!(out[from - 1], count, "the count, in one byte");
+    out[from - 1] += 1;
     out.splice(to..to, again.iter().copied());
     let at = u64::from_le_bytes(out[..8].try_into().unwrap()) + again.len() as u64;
     out[..8].copy_from_slice(&at.to_le_bytes());
@@ -70,7 +70,7 @@ fn a_state_part_that_holds_an_issue_or_a_key_twice_is_refused() {
     let state = &encoded.state;
     let (a, b) = (find(state, &uid(2)), find(state, &uid(4)));
     assert!(
-        refused(twice(state, a, b), &encoded.index),
+        refused(twice(state, a, b, 3), &encoded.index),
         "an issue twice"
     );
     let mut entry = vec![4];
@@ -78,7 +78,7 @@ fn a_state_part_that_holds_an_issue_or_a_key_twice_is_refused() {
     entry.extend_from_slice(&uid(2));
     let at = find(state, &entry);
     assert!(
-        refused(twice(state, at, at + entry.len()), &encoded.index),
+        refused(twice(state, at, at + entry.len(), 3), &encoded.index),
         "a key twice"
     );
 }
@@ -309,14 +309,7 @@ fn state_decoder_refuses_duplicate_or_invalid_short_registers() {
     entry.value(&Value::from("issue 2"));
     let title_bytes = entry.finish();
     let at = find(state, &title_bytes);
-    assert_eq!(state[at - 1], 2);
-
-    let mut duplicated = state.clone();
-    duplicated[at - 1] = 3;
-    duplicated.splice(at..at, title_bytes.iter().copied());
-    let trailer_at =
-        u64::from_le_bytes(duplicated[..8].try_into().unwrap()) + title_bytes.len() as u64;
-    duplicated[..8].copy_from_slice(&trailer_at.to_le_bytes());
+    let duplicated = twice(state, at, at + title_bytes.len(), 2);
     let reject = |bytes: Vec<u8>, reason: &'static str| {
         assert_eq!(decode_state(&bytes).err(), Some(Unreadable(reason)));
         assert_eq!(

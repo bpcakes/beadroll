@@ -92,7 +92,7 @@ fn bug_kill_mid_append_then_successful_write_must_stay_readable() {
     assert_eq!(a.show(&key)["title"].as_str(), Some("Original issue"));
     worker.kill().expect("the writer's process group");
     let killed = worker.communicate(Duration::from_secs(5));
-    assert_eq!(killed.returncode(), -9, "{}", killed.stderr);
+    killed.assert_exit(-9);
     assert_eq!(a.show(&key)["title"].as_str(), Some("Original issue"));
     let title = "accepted after killed writer";
     a.create(title);

@@ -46,7 +46,7 @@ fn a_pipe_is_plain_unless_colour_is_asked_for() {
     assert!(!coloured(&json.stdout), "{}", json.stdout);
     assert!(parse_json(&json.stdout).is_ok());
     let wrong = a.run(["--color=sometimes", "list"]);
-    assert_eq!(wrong.returncode(), 2, "{}", wrong.stderr);
+    wrong.assert_exit(2);
     assert!(
         wrong.stderr.contains("auto, always, never"),
         "{}",
@@ -73,7 +73,7 @@ fn colour_never_stands_in_for_escaping() {
         uncoloured(&ok(&a, &["--color=always", "list"], &[]).stdout).contains("esc\\x1b[31mRED")
     );
     let refused = a.run(["--color=always", "show", "ex-nope"]);
-    assert_eq!(refused.returncode(), 1);
+    refused.assert_exit(1);
     assert!(coloured(&refused.stderr), "{}", refused.stderr);
     assert_eq!(
         uncoloured(&refused.stderr).trim_end(),

@@ -66,9 +66,9 @@ fn without_the_flag_close_closes_only_what_it_names() {
     }
     ok(&a, &["claim", &child_b, "--actor", "other"]);
     let refused = a.run(["close", &child_a, &child_b, "ex-missing", "--json"]);
-    assert_eq!(code(&refused), "CLAIMED_BY_OTHER", "{}", refused.stderr);
+    refused.assert_error_code("CLAIMED_BY_OTHER");
     let refused = a.run(["close", &child_a, "ex-missing", &child_b, "--json"]);
-    assert_eq!(code(&refused), "ISSUE_NOT_FOUND", "{}", refused.stderr);
+    refused.assert_error_code("ISSUE_NOT_FOUND");
     assert_eq!(status(&a, &child_a), "open");
 }
 
@@ -118,8 +118,7 @@ fn another_owners_claim_beneath_refuses_all_and_names_each_until_forced() {
     ok(&a, &["claim", &g, "--actor", "other"]);
     let events = a.bead(["log"]).unwrap().as_array().unwrap().len();
     let refused = a.run(["close", "--recursive", &e, "--json"]);
-    assert_eq!(refused.returncode(), 1, "{}", refused.stderr);
-    assert_eq!(code(&refused), "CLAIMED_BY_OTHER");
+    refused.assert_exit(1).assert_error_code("CLAIMED_BY_OTHER");
     for key in [&g, &child_b] {
         assert!(
             refused
@@ -157,7 +156,7 @@ fn another_owners_claim_on_a_deleted_issue_beneath_refuses_too() {
     assert_eq!(status(&a, &g), "tombstone");
     assert_ne!(a.show(&g)["claim"], Json::Null);
     let refused = a.run(["close", "--recursive", &e, "--json"]);
-    assert_eq!(code(&refused), "CLAIMED_BY_OTHER", "{}", refused.stderr);
+    refused.assert_error_code("CLAIMED_BY_OTHER");
     assert!(
         refused.stderr.contains(&format!("{g} is claimed by other")),
         "{}",
@@ -200,7 +199,7 @@ fn a_retry_of_an_unpublished_recursive_close_publishes_the_claim_it_ended() {
         .cmd(["close", "--recursive", &e])
         .env("BEAD_FAILPOINTS", "push.before=exit(98)")
         .run();
-    assert_eq!(stopped.returncode(), 98, "{}", stopped.stderr);
+    stopped.assert_exit(98);
     b.bead(["sync"]);
     assert_eq!(status(&b, &child_a), "in_progress");
     let again = ok(&a, &["close", "--recursive", &e]);

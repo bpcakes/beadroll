@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use beadroll_test_support::{Invocation, Machine, code, git, path_text};
+use beadroll_test_support::{Invocation, Machine, git, path_text};
 
 use super::{json, new_store, refs, sync_rewritten_link};
 use crate::commands::fixtures::add_coord;
@@ -82,7 +82,7 @@ fn a_tracker_without_a_remote_cannot_sync() {
     a.bead(["create", "local only"]);
     let before = a.export();
     let synced = a.run(["sync", "--json"]);
-    assert_eq!(code(&synced), "NO_REMOTE", "{}", synced.stderr);
+    synced.assert_error_code("NO_REMOTE");
     assert_eq!(a.export(), before);
 }
 

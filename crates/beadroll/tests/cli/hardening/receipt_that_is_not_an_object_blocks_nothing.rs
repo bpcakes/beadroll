@@ -10,7 +10,7 @@ fn list_receipt_does_not_block_claims() {
     }
     let receipt = pending.join("01900000-0000-7000-8000-0000000000bb.command");
     std::fs::write(&receipt, "[]").unwrap();
-    assert_eq!(a.run(["sync"]).returncode(), 0);
+    a.run(["sync"]).assert_ok();
     assert!(receipt.exists());
     let claim = a.cmd(["claim", &x, "--json"]).thread("other-thread").run();
     assert!(!claim.crashed(), "{}", claim.stderr);

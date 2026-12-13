@@ -69,7 +69,7 @@ fn policy_refusal_is_reported_at_once_with_the_remotes_reason() {
         let started = Instant::now();
         let proc = a.run(argv.iter().copied().chain(["--json"]));
         let elapsed = started.elapsed();
-        assert_eq!(proc.returncode(), 1, "{}", proc.stdout);
+        proc.assert_exit(1);
         let error = error(&proc);
         let code = error.get("code");
         let code = code.unwrap_or_else(|| panic!("no code in {error:?}"));
@@ -131,7 +131,7 @@ fn transport_refusal_reports_gits_reason_not_no_answer() {
     for (argv, expected) in argvs {
         let before = lines(&pushes);
         let proc = reader.run(argv.iter().copied().chain(["--json"]));
-        assert_eq!(proc.returncode(), 1, "{}", proc.stdout);
+        proc.assert_exit(1);
         assert_eq!(
             lines(&pushes) - before,
             expected,

@@ -28,7 +28,7 @@ fn init_import_takes_the_prefix_its_records_share() {
         record("xy-2", "two", json!({})),
     ];
     let (_kept, _b, refused) = start("b", &mixed, &[]);
-    assert_eq!(code(&refused), "VALIDATION", "{}", refused.stderr);
+    refused.assert_error_code("VALIDATION");
     assert!(refused.stderr.contains("--prefix"), "{}", refused.stderr);
     let (_kept, c, run) = start("c", &shared, &["--prefix", "own"]);
     run.assert_ok();
@@ -200,7 +200,7 @@ fn a_refused_init_import_writes_nothing() {
         bad.to_str().unwrap(),
         "--json",
     ]);
-    assert_eq!(code(&run), "VALIDATION", "{}", run.stderr);
+    run.assert_error_code("VALIDATION");
     assert!(
         !machine.checkout().join(".beadroll.json").exists(),
         "a tracked file was written"

@@ -24,41 +24,28 @@ fn problems(state: &State) -> Vec<&str> {
         .collect()
 }
 
+fn initialized(replica: &str) -> Json {
+    event(1, "init", replica, &[], None, json!({"prefix": "ex"}))
+}
+
+fn created_after(number: u64, replica: &str, previous: &Json, key: &str, title: &str) -> Json {
+    event(
+        number,
+        "create",
+        replica,
+        &[id_of(previous)],
+        None,
+        json!({"key": key, "fields": {"title": title}}),
+    )
+}
+
 #[test]
 fn key_numbers_are_ascii_digits() {
-    let init = event(1, "init", "seed", &[], None, json!({"prefix": "ex"}));
-    let parent = event(
-        2,
-        "create",
-        "seed",
-        &[id_of(&init)],
-        None,
-        json!({"key": "ex-p", "fields": {"title": "p"}}),
-    );
-    let child = event(
-        3,
-        "create",
-        "seed",
-        &[id_of(&parent)],
-        None,
-        json!({"key": "ex-p.١", "fields": {"title": "c"}}),
-    );
-    let first = event(
-        4,
-        "create",
-        "a",
-        &[id_of(&init)],
-        None,
-        json!({"key": "x.٣", "fields": {"title": "one"}}),
-    );
-    let second = event(
-        5,
-        "create",
-        "b",
-        &[id_of(&init)],
-        None,
-        json!({"key": "x.٣", "fields": {"title": "two"}}),
-    );
+    let init = initialized("seed");
+    let parent = created_after(2, "seed", &init, "ex-p", "p");
+    let child = created_after(3, "seed", &parent, "ex-p.١", "c");
+    let first = created_after(4, "a", &init, "x.٣", "one");
+    let second = created_after(5, "b", &init, "x.٣", "two");
     let state = replay(journal(&[&init, &parent, &child, &first, &second])).unwrap();
     let renamed = state.issue(uid(&second)).unwrap().key().to_owned();
     assert!(
@@ -81,24 +68,10 @@ fn key_numbers_are_ascii_digits() {
 
 #[test]
 fn payloads_that_reached_the_last_resort_are_refused_by_name() {
-    let init = event(1, "init", "seed", &[], None, json!({"prefix": "ex"}));
-    let target = event(
-        2,
-        "create",
-        "seed",
-        &[id_of(&init)],
-        None,
-        json!({"key": "ex-t", "fields": {"title": "t"}}),
-    );
+    let init = initialized("seed");
+    let target = created_after(2, "seed", &init, "ex-t", "t");
     let long = format!("x.{}", "1".repeat(4300));
-    let taken = event(
-        3,
-        "create",
-        "seed",
-        &[id_of(&target)],
-        None,
-        json!({"key": (long.as_str()), "fields": {"title": "x"}}),
-    );
+    let taken = created_after(3, "seed", &target, &long, "x");
     let rows = [
         (
             "dep_add event has a malformed 'meta'",
@@ -197,7 +170,7 @@ fn imported_comments_carry_neither_a_uid_nor_a_where() {
             "{extra:?}"
         );
     }
-    let init = event(1, "init", "a", &[], None, json!({"prefix": "ex"}));
+    let init = initialized("a");
     let numbered = merged(&comment, &json!({"legacy_id": 7}));
     let kept = event(
         2,

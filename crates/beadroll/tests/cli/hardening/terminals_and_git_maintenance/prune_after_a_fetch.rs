@@ -2,7 +2,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use beadroll_test_support::{
-    Gate, Json, Machine, Run, Sandbox, code, loose_object, parse_json, plumbing_in, unpack_objects,
+    Gate, Json, Machine, Run, Sandbox, loose_object, parse_json, plumbing_in, unpack_objects,
 };
 
 mod mismatched_trees;
@@ -133,7 +133,7 @@ fn sync_harming_with(
 }
 
 fn assert_rebuilt_and_synced(run: &Run, a: &Machine) {
-    assert_eq!(run.returncode(), 0, "{}{}", run.stdout, run.stderr);
+    run.assert_ok();
     let result = parse_json(&run.stdout).expect("a sync's record");
     let rebuilt = result.get("sync_repo_rebuilt").and_then(Json::as_str);
     let aside = format!("{}.damaged-", a.store().join("sync.git").display());
@@ -250,7 +250,7 @@ fn a_whole_tree_without_a_manifest_blob_is_still_manifest_missing() {
     for instead in [NoManifest::Absent, NoManifest::Tree, NoManifest::Gitlink] {
         let sandbox = crate::sandbox();
         let (run, a) = sync_replaced_tip(&sandbox, |origin| without_a_manifest(origin, instead));
-        assert_eq!(code(&run), "MANIFEST_MISSING", "{}", run.stderr);
+        run.assert_error_code("MANIFEST_MISSING");
         assert_kept(&a);
     }
 }
@@ -268,7 +268,7 @@ fn a_tree_corrupt_beside_a_missing_manifest_is_local_damage_first() {
     let run = sync_held(&sandbox, &a, || {
         harm(&sync_git, &a_folder, Harm::Flip);
     });
-    assert_eq!(code(&run), "MANIFEST_MISSING", "{}", run.stderr);
+    run.assert_error_code("MANIFEST_MISSING");
     let info = a.bead(["info"]).expect("an info record");
     let damaged = info.get("damaged_sync_repos").and_then(Json::as_array);
     assert_eq!(damaged.map_or(0, <[Json]>::len), 1, "{info:?}");
@@ -279,7 +279,7 @@ fn a_gitlink_where_a_segment_goes_is_not_local_damage() {
     for linked in ["main", TIP] {
         let sandbox = crate::sandbox();
         let (run, a) = sync_replaced_tip(&sandbox, |origin| gitlink_for_a_segment(origin, linked));
-        assert_eq!(code(&run), "GIT_ERROR", "{}", run.stderr);
+        run.assert_error_code("GIT_ERROR");
         assert_kept(&a);
     }
 }

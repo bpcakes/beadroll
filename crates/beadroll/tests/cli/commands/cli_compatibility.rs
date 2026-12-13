@@ -58,8 +58,7 @@ fn global_json_actor_positions() {
     assert_eq!(info["actor"]["name"].as_str(), Some("second"));
 
     let missing_actor = a.run(["info", "--actor", "--json"]);
-    assert_eq!(missing_actor.returncode(), 2, "{}", missing_actor.stdout);
-    assert_eq!(code(&missing_actor), "USAGE");
+    missing_actor.assert_exit(2).assert_error_code("USAGE");
 
     let sub_help_json = a.run(["create", "--help", "--json"]);
     let help_via_flag = sub_help_json.assert_json();
@@ -164,8 +163,7 @@ fn abbreviated_global_flags_are_refused_without_mutating_the_tracker() {
     }
 
     let json_refused = a.run(["--json", "--act", "alice", "info"]);
-    assert_eq!(json_refused.returncode(), 2, "{}", json_refused.stderr);
-    assert_eq!(code(&json_refused), "USAGE");
+    json_refused.assert_exit(2).assert_error_code("USAGE");
 
     assert_eq!(a.export(), before);
 }
@@ -234,8 +232,7 @@ fn multi_id_update_rolls_back_on_missing_issue() {
     } = set_up();
     let before = a.export();
     let p = a.run(["update", &x, "missing", "--title", "changed", "--json"]);
-    assert_eq!(p.returncode(), 1);
-    assert_eq!(code(&p), "ISSUE_NOT_FOUND");
+    p.assert_exit(1).assert_error_code("ISSUE_NOT_FOUND");
     assert_eq!(a.export(), before);
 }
 
@@ -247,9 +244,9 @@ fn domain_error_json_envelope() {
         ..
     } = set_up();
     let p = a.run(["show", "missing", "--json"]);
-    assert_eq!(p.returncode(), 1);
+    p.assert_exit(1);
     assert_eq!(p.stdout, "");
-    assert_eq!(code(&p), "ISSUE_NOT_FOUND");
+    p.assert_error_code("ISSUE_NOT_FOUND");
 }
 
 #[test]
@@ -260,7 +257,7 @@ fn parser_error_json_envelope() {
         ..
     } = set_up();
     let p = a.run(["show", "--json"]);
-    assert_eq!(p.returncode(), 2);
+    p.assert_exit(2);
     assert_eq!(p.stdout, "");
     assert!(
         p.stderr.trim_start_matches(is_space).starts_with('{'),
@@ -304,7 +301,7 @@ fn claiming_update_validates_parent_before_committing_claim() {
     } = set_up();
     let p = a.run(["update", &x, "--claim", "--parent", "missing", "--json"]);
     assert_ne!(p.returncode(), 0);
-    assert_eq!(code(&p), "ISSUE_NOT_FOUND", "{}", p.stderr);
+    p.assert_error_code("ISSUE_NOT_FOUND");
     assert!(
         a.show(&x).get("claim").is_none(),
         "failed update left an accepted online claim behind"
@@ -348,7 +345,7 @@ fn changed_workspace_config_does_not_delete_old_store() {
     let second = json_line(&json!({ "workspace": "second-workspace" }));
     std::fs::write(&config, second).unwrap();
     let p = a.run(["show", &x, "--json"]);
-    assert_eq!(code(&p), "NOT_INITIALIZED");
+    p.assert_error_code("NOT_INITIALIZED");
     std::fs::remove_file(&config).unwrap();
     assert_eq!(a.store(), before);
     assert_eq!(a.export(), saved);

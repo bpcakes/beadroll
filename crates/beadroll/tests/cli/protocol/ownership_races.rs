@@ -58,7 +58,7 @@ fn six_simultaneous_claims_have_one_winner() {
     assert_eq!(codes, [0, 1, 1, 1, 1, 1], "{results:?}");
     for result in &results {
         if result.returncode() != 0 {
-            assert_eq!(code(result), "ALREADY_CLAIMED");
+            result.assert_error_code("ALREADY_CLAIMED");
         }
     }
     let won = results
@@ -90,7 +90,7 @@ fn claim_racing_release_matches_accepted_outcome() {
     released.assert_ok();
     let issue = settle(&[&a, &b], &key);
     if claim.returncode() != 0 {
-        assert_eq!(code(claim), "ALREADY_CLAIMED");
+        claim.assert_error_code("ALREADY_CLAIMED");
         assert!(issue.get("claim").is_none(), "{issue:?}");
     } else {
         let held = json_member(&issue, "claim");
@@ -135,7 +135,7 @@ fn takeover_racing_release_ends_at_new_owner() {
     let (released, taken) = (&raced[0], &raced[1]);
     taken.assert_ok();
     if released.returncode() != 0 {
-        assert_eq!(code(released), "NOT_OWNER");
+        released.assert_error_code("NOT_OWNER");
     }
     let settled = settle(&[&a, &b], &key);
     let held = json_member(&settled, "claim");
@@ -150,7 +150,8 @@ fn forced_close_tombstone_and_reopen_generation() {
     a.bead(["claim", &key]);
     b.bead(["sync"]);
     b.bead(["close", &key, "--force"]);
-    assert_eq!(code(&a.run(["claim", &key, "--json"])), "VALIDATION");
+    a.run(["claim", &key, "--json"])
+        .assert_error_code("VALIDATION");
     let issue = a.show(&key);
     assert!(issue.get("claim").is_none(), "{issue:?}");
     a.bead(["reopen", &key]);
@@ -158,7 +159,8 @@ fn forced_close_tombstone_and_reopen_generation() {
     assert_eq!(claimed[0]["claim"]["generation"].as_i64(), Some(2));
     a.bead(["release", &key]);
     a.bead(["delete", &key]);
-    assert_eq!(code(&a.run(["claim", &key, "--json"])), "VALIDATION");
+    a.run(["claim", &key, "--json"])
+        .assert_error_code("VALIDATION");
 }
 
 #[test]
@@ -203,7 +205,7 @@ fn nonowner_cannot_bypass_close_guard_with_status_update() {
         .cmd(["close", &key, "--json"])
         .thread("other-thread")
         .run();
-    assert_eq!(code(&close), "CLAIMED_BY_OTHER");
+    close.assert_error_code("CLAIMED_BY_OTHER");
     assert_status_refused(&a, &key, "closed");
     let shown = a.show(&key);
     assert_ne!(shown["status"], Json::from("closed"), "{shown:?}");

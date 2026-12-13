@@ -1,6 +1,4 @@
-use beadroll_test_support::{
-    Gate, Json, Machine, Run, Sandbox, beside, code, json_ids, parse_json,
-};
+use beadroll_test_support::{Gate, Json, Machine, Run, Sandbox, beside, json_ids, parse_json};
 
 use crate::commands::claim_next::{
     assert_second_claim, holder, next, published, ranked_issues, ready,
@@ -90,8 +88,7 @@ fn claim_next_stops_once_it_has_lost_as_many_issues_as_it_goes_for() {
     let stopped = contended(&sandbox, &a, bound, |round| {
         b.bead(["claim", &format!("ex-{}", round + 1)]);
     });
-    assert_eq!(stopped.returncode(), 1, "{}", stopped.stdout);
-    assert_eq!(code(&stopped), "ALREADY_CLAIMED");
+    stopped.assert_exit(1).assert_error_code("ALREADY_CLAIMED");
     let error = parse_json(&stopped.stderr).expect("a JSON error");
     let message = error["error"]["message"].as_str().expect("a message");
     let said = "claim --next stopped after 5 attempts: each issue it went for was claimed by \
@@ -163,7 +160,7 @@ fn stopped_before_the_answer(machine: &Machine, faults: &[&str]) {
     let specs = [faults, &[BEFORE_THE_ANSWER]].concat().join(";");
     let stopped = machine.cmd(["claim", "--next"]);
     let stopped = stopped.env("BEAD_FAILPOINTS", &specs).run();
-    assert_eq!(stopped.returncode(), 97, "{}", stopped.stderr);
+    stopped.assert_exit(97);
     assert_eq!(stopped.stdout, "");
 }
 

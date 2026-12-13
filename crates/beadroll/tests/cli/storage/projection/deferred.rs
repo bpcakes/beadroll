@@ -164,7 +164,7 @@ fn a_write_killed_between_its_steps_leaves_the_projection_it_found() {
     let killed = (a.cmd(["comments", "add", &keys[1], "killed-mid-write", "--offline"]))
         .env("BEAD_FAILPOINTS", "atomic-write:/projection=sigkill")
         .run();
-    assert_eq!(killed.returncode(), -9, "{}", killed.stderr);
+    killed.assert_exit(-9);
     assert_eq!(std::fs::read(projection(&a)).unwrap(), stored);
     assert_eq!(journal_bytes(&a), segments, "killed before its own record");
     comment(&a, &keys[1], "after the kills");

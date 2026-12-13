@@ -18,7 +18,7 @@ const RETRIED: [&str; 7] = [
 fn crash_after_push(sandbox: &Sandbox, a: &Machine, args: &[&str], input: &str) {
     tracker(sandbox, a);
     let stopped = call(a, args, input, &[CRASH_AFTER]);
-    assert_eq!(stopped.returncode(), 99, "{}", stopped.stderr);
+    stopped.assert_exit(99);
 }
 
 fn retry_update(a: &Machine, input: &str) {
@@ -133,7 +133,7 @@ fn a_request_confirmed_before_a_stop_is_recognised() {
     tracker(&sandbox, &a);
     let stop = ("BEAD_FAILPOINTS", "ownership.after-confirm=exit(97)");
     let stopped = call(&a, &RETRIED, INPUT, &[stop]);
-    assert_eq!(stopped.returncode(), 97, "{}", stopped.stderr);
+    stopped.assert_exit(97);
     let pending = json(&a, &["info"])["pending_ownership"]
         .as_array()
         .map(<[Json]>::len);

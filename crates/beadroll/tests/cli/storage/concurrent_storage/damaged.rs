@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use beadroll_test_support::{
-    Json, Machine, PublishedPair, code, copy_tree, json, json_line, json_lines, json_member,
+    Json, Machine, PublishedPair, copy_tree, json, json_line, json_lines, json_member,
 };
 
 use super::{pair, set_up};
@@ -195,7 +195,7 @@ fn copied_identity_divergence_across_rotation_refuses_remote_change() {
     a.bead(["sync"]);
     let tip = sandbox.remote_journal();
     let attempted = twin.run(["sync", "--json"]);
-    assert_eq!(code(&attempted), "JOURNAL_FORK");
+    attempted.assert_error_code("JOURNAL_FORK");
     assert_eq!(sandbox.remote_journal(), tip);
     assert_eq!(
         json_member(&a.show(&key), "title"),

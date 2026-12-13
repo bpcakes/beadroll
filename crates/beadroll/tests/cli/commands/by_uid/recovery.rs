@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
 
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Gate, Json, Machine, Sandbox, code, json, json_id};
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, json, json_id};
 
 use super::fixtures::{
-    CollidingChildren, NO_REBUILD, child_by_uid, json_args, retry_without_rebuild, two_machines,
-    uid_of,
+    CollidingChildren, NO_REBUILD, assert_recovered_targets, child_by_uid, json_args,
+    retry_without_rebuild, two_machines, uid_of,
 };
 use crate::commands::fixtures::{attempt_path, record};
 use crate::fixtures::{crash_after_push, error_message, pending_receipts};
@@ -52,12 +52,11 @@ impl ShiftedPair {
     #[track_caller]
     fn recovered(&self, args: &[&str]) -> Json {
         let reply = retry_without_rebuild(&self.b, args);
-        assert_eq!(reply.as_array().unwrap().len(), 2, "{reply:?}");
-        assert_eq!(reply[0]["uid"].as_str(), Some(self.a_uid.as_str()));
-        assert_eq!(reply[0]["id"].as_str(), Some(self.second.as_str()));
-        assert_eq!(reply[1]["uid"].as_str(), Some(self.b_uid.as_str()));
-        assert_eq!(reply[1]["id"].as_str(), Some(self.third.as_str()));
-        assert!(pending_receipts(&self.b).is_empty());
+        assert_recovered_targets(
+            &self.b,
+            &reply,
+            &[(&self.a_uid, &self.second), (&self.b_uid, &self.third)],
+        );
         self.assert_sibling_untouched();
         reply
     }
@@ -161,11 +160,7 @@ fn interrupted_partial_claim_after_settled_sibling_collision_recovers() {
     crash_after_push(&b, &["claim", &k3, &k4]);
 
     let retried = retry_without_rebuild(&b, &["--json", "claim", &k3, &k4]);
-    assert_eq!(retried[0]["uid"].as_str(), Some(u3.as_str()));
-    assert_eq!(retried[0]["id"].as_str(), Some(k3.as_str()));
-    assert_eq!(retried[1]["uid"].as_str(), Some(u4.as_str()));
-    assert_eq!(retried[1]["id"].as_str(), Some(k4.as_str()));
-    assert!(pending_receipts(&b).is_empty());
+    assert_recovered_targets(&b, &retried, &[(&u3, &k3), (&u4, &k4)]);
 }
 
 #[test]
@@ -195,11 +190,7 @@ fn interrupted_partial_claim_with_shortened_key_survives_exact_key_import() {
     a.bead(["sync"]);
 
     let retried = retry_without_rebuild(&b, &["--json", "claim", short_x, short_y]);
-    assert_eq!(retried[0]["uid"].as_str(), Some(x_uid.as_str()));
-    assert_eq!(retried[0]["id"].as_str(), Some(x_key.as_str()));
-    assert_eq!(retried[1]["uid"].as_str(), Some(y_uid.as_str()));
-    assert_eq!(retried[1]["id"].as_str(), Some(y_key.as_str()));
-    assert!(pending_receipts(&b).is_empty());
+    assert_recovered_targets(&b, &retried, &[(&x_uid, &x_key), (&y_uid, &y_key)]);
 
     let shadow = b.show(short_x);
     assert_eq!(shadow["title"].as_str(), Some("Shadow exact key"));
@@ -342,8 +333,7 @@ fn corrupt_mismatched_or_unreadable_attempt_on_release_retry_keeps_receipt_and_f
             .cmd(["release", &setup.first, "--json"])
             .env("BEAD_FAILPOINTS", NO_REBUILD)
             .run();
-        assert_eq!(failed.returncode(), 1, "{}", failed.stdout);
-        assert_eq!(code(&failed), "UNRESOLVED", "{}", failed.stderr);
+        failed.assert_exit(1).assert_error_code("UNRESOLVED");
         assert_eq!(pending_receipts(&setup.b).len(), 2);
     }
     std::fs::remove_file(&bad_attempt).expect("remove planted attempt");
@@ -361,8 +351,7 @@ fn corrupt_mismatched_or_unreadable_attempt_on_release_retry_keeps_receipt_and_f
         std::fs::remove_file(&attempt).expect("remove attempt file");
         std::fs::create_dir(&attempt).expect("directory at attempt path");
     });
-    assert_eq!(unreadable.returncode(), 1, "{}", unreadable.stdout);
-    assert_eq!(code(&unreadable), "IO", "{}", unreadable.stderr);
+    unreadable.assert_exit(1).assert_error_code("IO");
     assert!(
         unreadable.stderr.contains(&attempt.display().to_string()),
         "{}",

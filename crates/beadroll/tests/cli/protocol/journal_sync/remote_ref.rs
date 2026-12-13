@@ -29,12 +29,13 @@ fn manifest_missing_and_foreign_workspace_are_refused() {
     a.bead(["sync"]);
     let code_tip = sandbox.origin_git(["rev-parse", "main"]);
     sandbox.origin_git(["update-ref", "refs/beads/journal", code_tip.trim()]);
-    assert_eq!(code(&a.run(["sync", "--json"])), "MANIFEST_MISSING");
+    a.run(["sync", "--json"])
+        .assert_error_code("MANIFEST_MISSING");
     sandbox.origin_git(["update-ref", "-d", "refs/beads/journal"]);
     a.bead(["sync"]);
     let elsewhere = a.cmd(["sync", "--json"]);
     let elsewhere = elsewhere.env("BEAD_WORKSPACE", "a-different-workspace");
-    assert_eq!(code(&elsewhere.run()), "WORKSPACE_MISMATCH");
+    elsewhere.run().assert_error_code("WORKSPACE_MISMATCH");
 }
 
 #[test]

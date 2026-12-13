@@ -194,7 +194,7 @@ fn machine_identity_can_recover_from_first_use_crash() {
     let mut process = pause_at(init(), &gate, "identity.before-link@always");
     process.kill().expect("its process group");
     let killed = process.communicate(Duration::from_secs(10));
-    assert_eq!(killed.returncode(), -9, "{}", killed.stderr);
+    killed.assert_exit(-9);
     assert!(
         !fresh.home().join("replica.json").exists(),
         "a half-made identity became visible"

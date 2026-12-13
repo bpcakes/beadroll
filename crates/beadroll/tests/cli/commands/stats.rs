@@ -1,38 +1,38 @@
 use beadroll_core::json::{Format, write};
-use beadroll_test_support::Json;
+use beadroll_test_support::{Json, Machine};
 
-use super::fixtures::{add_coord, workspace_dir};
+use super::fixtures::{add_coord, unpublished_error, workspace_dir};
 use crate::fixtures::read_json;
+
+fn epic_with_open_tasks(machine: &Machine) -> String {
+    let epic = machine.create_with("Scoped epic", &["-t", "epic"]);
+    machine.create_with("Missing AC", &["--parent", &epic]);
+    machine.create_with(
+        "Has AC",
+        &["--parent", &epic, "--acceptance", "covered by tests"],
+    );
+    epic
+}
+
+#[track_caller]
+fn assert_scoped_stats(machine: &Machine, key: &str, total: i64, missing: i64) {
+    let stats = machine.bead(["stats", key]).unwrap();
+    assert_eq!(stats["scope"].as_str(), Some(key), "{stats:?}");
+    assert_eq!(stats["total"].as_i64(), Some(total), "{stats:?}");
+    assert_eq!(
+        stats["missing_acceptance_criteria"].as_i64(),
+        Some(missing),
+        "only open in-scope tasks missing acceptance should count: {stats:?}"
+    );
+}
 
 #[test]
 fn stats_recomputes_scope_on_text_cache_fallback() {
     let (_sandbox, m) = crate::tracker("stats");
-    let epic = m.create_with("Root epic", &["-t", "epic"]);
-    let _child_missing = m.create_with("Missing AC", &["--parent", &epic]);
-    let _child_with_ac = m.create_with(
-        "Has AC",
-        &["--parent", &epic, "--acceptance", "covered by tests"],
-    );
-
-    let first = m.bead(["stats", &epic]).unwrap();
-    assert_eq!(first["total"].as_i64(), Some(3), "{first:?}");
-    assert_eq!(first["missing_acceptance_criteria"].as_i64(), Some(1));
-
-    let texts_cache = workspace_dir(&m).join("projection-texts");
-    std::fs::remove_file(&texts_cache).unwrap();
-
-    let after_fallback = m.bead(["stats", &epic]).unwrap();
-    assert_eq!(after_fallback["scope"].as_str(), Some(epic.as_str()));
-    assert_eq!(
-        after_fallback["total"].as_i64(),
-        Some(3),
-        "{after_fallback:?}"
-    );
-    assert_eq!(
-        after_fallback["missing_acceptance_criteria"].as_i64(),
-        Some(1),
-        "{after_fallback:?}"
-    );
+    let epic = epic_with_open_tasks(&m);
+    assert_scoped_stats(&m, &epic, 3, 1);
+    std::fs::remove_file(workspace_dir(&m).join("projection-texts")).unwrap();
+    assert_scoped_stats(&m, &epic, 3, 1);
 }
 
 #[test]
@@ -54,45 +54,23 @@ fn stats_reports_unpublished_error_on_corrupt_meta() {
     std::fs::write(&meta_path, broken).unwrap();
 
     let stats = a.bead(["stats"]).unwrap();
-    assert_eq!(stats["unpublished"], Json::Null, "{stats:?}");
-    assert!(
-        stats["unpublished_error"].as_str().is_some(),
-        "stats must return unpublished_error instead of failing: {stats:?}"
-    );
+    unpublished_error(&stats);
 }
 
 #[test]
 fn scoped_stats_hydrates_texts_only_for_open_in_scope_issues() {
     let (_sandbox, m) = crate::tracker("stats");
-    let epic = m.create_with("Scoped epic", &["-t", "epic"]);
-    let _scoped_open = m.create_with("Scoped open without ac", &["--parent", &epic]);
-    let _scoped_ac = m.create_with(
-        "Scoped open with ac",
-        &["--parent", &epic, "--acceptance", "tests pass"],
-    );
+    let epic = epic_with_open_tasks(&m);
     let scoped_closed = m.create_with("Scoped closed without ac", &["--parent", &epic]);
     m.bead(["close", &scoped_closed, "-r", "done"]).unwrap();
 
-    let scoped = m.bead(["stats", &epic]).unwrap();
-    assert_eq!(scoped["scope"].as_str(), Some(epic.as_str()));
-    assert_eq!(scoped["total"].as_i64(), Some(4), "{scoped:?}");
-    assert_eq!(
-        scoped["missing_acceptance_criteria"].as_i64(),
-        Some(1),
-        "only open non-epic in-scope tasks missing acceptance should count: {scoped:?}"
-    );
+    assert_scoped_stats(&m, &epic, 4, 1);
 
     let texts_cache = workspace_dir(&m).join("projection-texts");
     assert!(texts_cache.exists(), "stats built projection-texts cache");
     std::fs::remove_file(&texts_cache).unwrap();
 
-    let closed_only = m.bead(["stats", &scoped_closed]).unwrap();
-    assert_eq!(closed_only["total"].as_i64(), Some(1), "{closed_only:?}");
-    assert_eq!(
-        closed_only["missing_acceptance_criteria"].as_i64(),
-        Some(0),
-        "{closed_only:?}"
-    );
+    assert_scoped_stats(&m, &scoped_closed, 1, 0);
     assert!(
         !texts_cache.exists(),
         "scoped stats with no open task/bug/feature issues must not hydrate texts"
@@ -153,10 +131,7 @@ fn stats_reports_unpublished_error_on_conflicting_coordination_remote() {
     .unwrap();
 
     let stats = a.bead(["stats"]).unwrap();
-    assert_eq!(stats["unpublished"], Json::Null, "{stats:?}");
-    let err = stats["unpublished_error"]
-        .as_str()
-        .expect("conflicting remote must populate unpublished_error");
+    let err = unpublished_error(&stats);
     assert!(err.contains("coordinates through"), "{err:?}");
 
     let human = a.cmd(["stats"]).run();
@@ -189,9 +164,5 @@ fn stats_reports_unpublished_error_on_truncated_meta_with_explicit_remote() {
         .env("BEAD_REMOTE", "origin")
         .json()
         .unwrap();
-    assert_eq!(stats["unpublished"], Json::Null, "{stats:?}");
-    assert!(
-        stats["unpublished_error"].as_str().is_some(),
-        "truncated meta.json must surface unpublished_error even with BEAD_REMOTE set: {stats:?}"
-    );
+    unpublished_error(&stats);
 }

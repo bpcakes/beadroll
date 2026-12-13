@@ -251,6 +251,18 @@ fn issue_summary(issue: &Issue) -> Fields {
     issue_identity(issue).with("status", issue.status())
 }
 
+fn issue_with_priority_and_type(issue: &Issue) -> Fields {
+    issue_summary(issue)
+        .with("priority", issue.priority().number())
+        .with("issue_type", issue.issue_type())
+}
+
+fn count_object(map: BTreeMap<String, usize>) -> Object {
+    map.into_iter()
+        .map(|(k, v)| (k, Value::from(v as i64)))
+        .collect()
+}
+
 pub(crate) fn issue_line(verb: &str, id: &str, title: &str) -> String {
     format!("{verb} {id}: {title}")
 }

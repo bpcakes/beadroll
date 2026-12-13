@@ -2,30 +2,32 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use beadroll_test_support::{
-    Json, Machine, RestoreMode, Sandbox, code, parse_json, segments, skipped_as_root,
+    Json, Machine, RestoreMode, Sandbox, code, json_find, segments, skipped_as_root,
 };
 
 use crate::commands::fixtures::workspace_dir;
 
-use super::{each, events, recap};
+use super::{cursor_path, each, events, only_mark, recap, saved_cursor, workspaces};
 
-fn beside(machine: &Machine, make: fn(&Sandbox, &str) -> Machine) -> (Sandbox, Machine) {
+fn peer_of_first_tracker(
+    machine: &Machine,
+    make: fn(&Sandbox, &str) -> Machine,
+) -> (Sandbox, Machine) {
     let sandbox = crate::sandbox();
     let mut other = make(&sandbox, "b");
     let home = machine.home().as_os_str().to_owned();
     other.extra.insert("BEAD_HOME".into(), home);
+    machine.bead(["init", "--prefix", "one"]);
     (sandbox, other)
 }
 
 fn two_trackers(machine: &Machine, make: fn(&Sandbox, &str) -> Machine) -> (Sandbox, Machine) {
-    let (sandbox, other) = beside(machine, make);
-    machine.bead(["init", "--prefix", "one"]);
+    let (sandbox, other) = peer_of_first_tracker(machine, make);
     (sandbox, other.initialized("two"))
 }
 
 fn after_recap(machine: &Machine, make: fn(&Sandbox, &str) -> Machine) -> (Sandbox, Machine) {
-    let second = beside(machine, make);
-    machine.bead(["init", "--prefix", "one"]);
+    let second = peer_of_first_tracker(machine, make);
     machine.create("Seen");
     recap(machine);
     second
@@ -53,11 +55,26 @@ fn block_journals(store: PathBuf) -> impl FnOnce() {
     }
 }
 
-fn earlier(machine: &Machine, args: &[&str]) {
-    machine
-        .cmd(args)
-        .env("BEAD_FAILPOINTS", "clock@always=offset(-2d)")
-        .json();
+fn create_before_and_after(machine: &Machine, clock: &str, options: &[&str]) {
+    for args in [
+        &["init", "--prefix", "two"][..],
+        &["create", "Older than the last recap"],
+    ] {
+        machine
+            .cmd(args.iter().chain(options))
+            .failpoints(clock)
+            .json();
+    }
+    machine.create_with("Newer than the last recap", options);
+}
+
+#[track_caller]
+fn tracker_with_one_earlier_event(answer: &Json) -> &Json {
+    assert_eq!(each(answer, "title"), ["Newer than the last recap"]);
+    workspaces(answer)
+        .iter()
+        .find(|tracker| tracker["earlier"] == Json::from(1_i64))
+        .unwrap_or_else(|| panic!("missing earlier event in {answer:?}"))
 }
 
 #[test]
@@ -78,7 +95,9 @@ fn every_tracker_shows_from_anywhere_without_git_or_the_network() {
             )
     };
     let answer = anywhere().json().unwrap();
-    let ids: Vec<&str> = (answer["workspaces"].as_array().unwrap().iter())
+    let trackers = workspaces(&answer);
+    let ids: Vec<&str> = trackers
+        .iter()
         .map(|tracker| tracker["workspace"].as_str().unwrap())
         .collect();
     assert_eq!(ids.len(), 2);
@@ -91,7 +110,6 @@ fn every_tracker_shows_from_anywhere_without_git_or_the_network() {
     let told = a.run(["recap", "--all", "--color", "never"]);
     told.assert_ok();
     let lines: Vec<&str> = told.stdout.lines().collect();
-    let trackers = answer["workspaces"].as_array().unwrap();
     assert_eq!(lines.len(), 2 * trackers.len(), "{}", told.stdout);
     for (tracker, part) in trackers.iter().zip(lines.chunks(2)) {
         let name = tracker["name"].as_str().unwrap();
@@ -108,17 +126,10 @@ fn every_tracker_shows_from_anywhere_without_git_or_the_network() {
 fn a_tracker_first_seen_after_a_recap_shows_what_came_since() {
     let (_sandbox, a) = crate::fresh_machine("a");
     let (_other, b) = after_recap(&a, crate::rust_only);
-    earlier(&b, &["init", "--prefix", "two"]);
-    earlier(&b, &["create", "Older than the last recap"]);
-    b.create("Newer than the last recap");
+    create_before_and_after(&b, "clock@always=offset(-2d)", &[]);
     let shown = recap(&a);
-    assert_eq!(each(&shown, "title"), ["Newer than the last recap"]);
-    let trackers = shown["workspaces"].as_array().unwrap();
-    let new = trackers.iter().find(|t| t["earlier"] == Json::from(1_i64));
-    assert!(
-        new.is_some_and(|t| t["since"].as_str().is_some()),
-        "{shown:?}"
-    );
+    let tracker = tracker_with_one_earlier_event(&shown);
+    assert!(tracker["since"].as_str().is_some(), "{shown:?}");
     assert!(events(&recap(&a)).is_empty());
 }
 
@@ -126,29 +137,15 @@ fn a_tracker_first_seen_after_a_recap_shows_what_came_since() {
 fn a_recap_of_everything_marks_where_a_tracker_first_seen_after_it_starts() {
     let (_sandbox, a) = crate::fresh_rust_machine("a");
     let (_other, b) = after_recap(&a, crate::rust_only);
-    let at = || {
-        let text = std::fs::read_to_string(a.home().join(".recap.json")).unwrap();
-        parse_json(&text).unwrap()["at"].as_i64().unwrap()
-    };
+    let at = || saved_cursor(&a)["at"].as_i64().unwrap();
     let marked = at();
     let all = a.cmd(["recap", "--all", "--advance"]).json().unwrap();
     assert_eq!(each(&all, "title"), ["Seen"]);
     let again = at();
     assert!(again > marked, "{marked} {again}");
-    let before = |args: &[&str]| {
-        let clock = format!("clock@always=at({})", (again - 1) * 1_000_000);
-        b.cmd(args).env("BEAD_FAILPOINTS", clock).json()
-    };
-    before(&["init", "--prefix", "two"]);
-    before(&["create", "Older than the recap of everything"]);
-    b.create("Newer than it");
-    let shown = recap(&a);
-    assert_eq!(each(&shown, "title"), ["Newer than it"]);
-    let trackers = shown["workspaces"].as_array().unwrap();
-    assert!(
-        trackers.iter().any(|t| t["earlier"] == Json::from(1_i64)),
-        "{shown:?}"
-    );
+    let clock = format!("clock@always=at({})", (again - 1) * 1_000_000);
+    create_before_and_after(&b, &clock, &[]);
+    tracker_with_one_earlier_event(&recap(&a));
 }
 
 #[test]
@@ -167,12 +164,9 @@ fn a_tracker_that_cannot_be_read_is_reported_and_the_others_still_show() {
     let (_other, b) = two_trackers(&a, Machine::new);
     a.create("In the damaged store");
     b.create("In the healthy store");
-    let healthy_id = b.bead(["info"]).unwrap()["workspace"].clone();
-    let named = |answer: &Json| {
-        let trackers = answer["workspaces"].as_array().unwrap();
-        let tracker = trackers.iter().find(|t| t["workspace"] == healthy_id);
-        tracker.expect("the healthy tracker")["name"].clone()
-    };
+    let info = b.bead(["info"]).unwrap();
+    let id = info["workspace"].as_str().unwrap();
+    let named = |answer: &Json| json_find(&answer["workspaces"], "workspace", id)["name"].clone();
     let name = named(&recap(&a));
     a.create("Unseen behind the damage");
     b.create("Unseen and readable");
@@ -180,29 +174,26 @@ fn a_tracker_that_cannot_be_read_is_reported_and_the_others_still_show() {
     let restore = block_segment(damaged);
     std::fs::write(healthy.join("meta.json"), "{").unwrap();
     std::fs::create_dir_all(a.home().join("old copy/events")).unwrap();
-    let cursor = std::fs::read(a.home().join(".recap.json")).unwrap();
+    let cursor = saved_cursor(&a);
     let answer = recap(&a);
     assert_eq!(each(&answer, "title"), ["Unseen and readable"]);
-    let trackers = answer["workspaces"].as_array().unwrap();
+    let trackers = workspaces(&answer);
     let errors: Vec<&str> = (trackers.iter())
         .filter_map(|tracker| tracker["error"]["code"].as_str())
         .collect();
     assert_eq!(errors, ["IO", "CONFIG"], "{answer:?}");
     assert_eq!(named(&answer), name);
-    assert_ne!(name, healthy_id, "named by its id, not its journal");
+    assert_ne!(name, info["workspace"], "named by its id, not its journal");
     let told = a.run(["recap"]).stdout;
     assert!(told.contains("old copy\n  cannot be read: "), "{told}");
     assert!(told.contains("is not a workspace id"), "{told}");
-    let marks = |text: &[u8]| parse_json(std::str::from_utf8(text).unwrap()).unwrap();
-    let id = trackers
+    let damaged = trackers
         .iter()
-        .find(|t| t["error"]["code"] == Json::from("IO"));
-    let id = id.unwrap()["workspace"].as_str().unwrap().to_owned();
-    let now = std::fs::read(a.home().join(".recap.json")).unwrap();
-    assert_eq!(
-        marks(&now)["workspaces"][&*id],
-        marks(&cursor)["workspaces"][&*id]
-    );
+        .find(|t| t["error"]["code"] == Json::from("IO"))
+        .unwrap();
+    let id = damaged["workspace"].as_str().unwrap();
+    let now = saved_cursor(&a);
+    assert_eq!(now["workspaces"][id], cursor["workspaces"][id]);
     restore();
     assert_eq!(each(&recap(&a), "title"), ["Unseen behind the damage"]);
 }
@@ -216,11 +207,7 @@ fn an_entry_of_the_home_bead_cannot_inspect_is_reported_and_the_others_still_sho
     std::os::unix::fs::symlink("loop", &entry).unwrap();
     let answer = a.bead(["recap"]).unwrap();
     assert_eq!(each(&answer, "title"), ["Shown all the same"]);
-    let trackers = answer["workspaces"].as_array().unwrap();
-    let found = trackers
-        .iter()
-        .find(|t| t["workspace"] == Json::from("loop"));
-    let error = &found.unwrap_or_else(|| panic!("{answer:?}"))["error"];
+    let error = &json_find(&answer["workspaces"], "workspace", "loop")["error"];
     assert_eq!(error["code"].as_str(), Some("IO"), "{answer:?}");
     let message = error["message"].as_str().unwrap();
     assert!(message.contains(entry.to_str().unwrap()), "{message}");
@@ -242,7 +229,8 @@ fn a_store_whose_journal_bead_cannot_inspect_is_reported_and_shows_once_it_can()
     };
     let answer = run.assert_json();
     assert_eq!(each(&answer, "title"), ["Readable"]);
-    let errors: Vec<&Json> = (answer["workspaces"].as_array().unwrap().iter())
+    let errors: Vec<&Json> = workspaces(&answer)
+        .iter()
         .map(|tracker| &tracker["error"])
         .filter(|error| error["code"].as_str().is_some())
         .collect();
@@ -294,23 +282,18 @@ fn owed_until_its_events_can_show(held: usize) {
     let (_sandbox, a) = crate::fresh_machine("a");
     let (_other, mut b) = after_recap(&a, crate::rust_only);
     b.extra.insert("BEAD_ROTATE_BYTES".into(), "1".into());
-    earlier(&b, &["init", "--prefix", "two", "--offline"]);
-    earlier(&b, &["create", "Older than the last recap", "--offline"]);
-    b.bead(["create", "Newer than the last recap", "--offline"]);
+    create_before_and_after(&b, "clock@always=offset(-2d)", &["--offline"]);
     let segment = segments(&workspace_dir(&b)).remove(held);
     let away = segment.with_extension("held");
     std::fs::rename(&segment, &away).unwrap();
     let waiting = recap(&a);
     assert!(events(&waiting).is_empty(), "{waiting:?}");
-    let tracker = (waiting["workspaces"].as_array().unwrap().iter())
+    let tracker = workspaces(&waiting)
+        .iter()
         .find(|tracker| tracker["pending"].as_i64() > Some(0));
     assert!(tracker.is_some(), "{waiting:?}");
     std::fs::rename(away, segment).unwrap();
-    let arrived = recap(&a);
-    assert_eq!(each(&arrived, "title"), ["Newer than the last recap"]);
-    let new = (arrived["workspaces"].as_array().unwrap().iter())
-        .find(|tracker| tracker["earlier"] == Json::from(1_i64));
-    assert!(new.is_some(), "{arrived:?}");
+    tracker_with_one_earlier_event(&recap(&a));
     assert!(events(&recap(&a)).is_empty());
 }
 
@@ -349,10 +332,10 @@ fn the_cursor_files_cannot_be_taken_for_a_store() {
         a.bead(["create", workspace, "--offline"]);
     }
     let answer = recap(&a);
-    assert_eq!(answer["workspaces"].as_array().unwrap().len(), 2);
+    assert_eq!(workspaces(&answer).len(), 2);
     assert_eq!(events(&answer).len(), 2);
     assert!(a.home().join("recap.json/events").is_dir());
-    assert!(a.home().join(".recap.json").is_file());
+    assert!(cursor_path(&a).is_file());
     assert!(events(&recap(&a)).is_empty());
 }
 
@@ -360,7 +343,7 @@ fn the_cursor_files_cannot_be_taken_for_a_store() {
 fn a_cursor_that_is_not_one_is_reported_and_never_replaced() {
     let (_sandbox, a) = crate::rust_only_tracker("a");
     a.create("Unseen");
-    let path = a.home().join(".recap.json");
+    let path = cursor_path(&a);
     for bytes in [
         "{",
         "[]",
@@ -403,10 +386,8 @@ fn the_cursor_keeps_a_frontier_however_long_the_history() {
         ]);
     }
     assert_eq!(events(&recap(&a)).len(), 31);
-    let cursor = std::fs::read_to_string(a.home().join(".recap.json")).unwrap();
-    let cursor = parse_json(&cursor).unwrap();
-    let marks = cursor["workspaces"].as_object().unwrap();
-    let (_, mark) = marks.iter().next().unwrap();
+    let cursor = saved_cursor(&a);
+    let mark = only_mark(&cursor);
     assert_eq!(mark.as_object().unwrap().len(), 1, "{cursor:?}");
     assert_eq!(mark["frontier"].as_array().unwrap().len(), 1, "{cursor:?}");
 }

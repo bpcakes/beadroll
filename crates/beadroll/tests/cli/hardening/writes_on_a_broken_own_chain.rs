@@ -1,5 +1,5 @@
 use beadroll_core::json::write;
-use beadroll_test_support::{Json, Machine, code, parse_json, tail};
+use beadroll_test_support::{Json, Machine, parse_json, tail};
 
 use crate::fixtures::{COMPACT_ASCII, first_own_segment};
 
@@ -38,15 +38,14 @@ fn create_on_a_broken_own_chain_is_a_structured_error_and_writes_nothing() {
         "create on a broken own chain crashed:\n{}",
         tail(&proc.stderr, 400)
     );
-    assert_eq!(proc.returncode(), 1, "{}", proc.stdout);
-    assert_eq!(code(&proc), "JOURNAL_FORK");
+    proc.assert_exit(1).assert_error_code("JOURNAL_FORK");
     assert_eq!(
         std::fs::read_to_string(&segment).unwrap(),
         before,
         "an inert event was appended"
     );
     let title = a.run(["update", key, "--title", "renamed", "--json"]);
-    assert_eq!(code(&title), "JOURNAL_FORK", "{}", title.stderr);
+    title.assert_error_code("JOURNAL_FORK");
     assert_eq!(
         std::fs::read_to_string(&segment).unwrap(),
         before,

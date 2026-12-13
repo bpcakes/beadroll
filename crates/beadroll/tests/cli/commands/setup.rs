@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use beadroll_core::json::{Format, write};
-use beadroll_test_support::{Json, Machine, Run, Sandbox, code, git, parse_json, path_text};
+use beadroll_test_support::{Json, Machine, Run, Sandbox, git, parse_json, path_text};
 
 use super::fixtures::{clone_mirror, event_count, mirror};
 use crate::fixtures::{commit_tracked_file, coordination_refs as refs, read_json, titles};
@@ -110,7 +110,7 @@ fn copy_branches(sandbox: &Sandbox, path: &Path) {
 
 #[track_caller]
 fn assert_move_advice(synced: &Run, old: &str, remote: &str) {
-    assert_eq!(code(synced), "NOT_INITIALIZED", "{}", synced.stderr);
+    synced.assert_error_code("NOT_INITIALIZED");
     let command = format!("BEAD_WORKSPACE={old} bead sync --remote {remote}");
     assert!(synced.stderr.contains(&command), "{}", synced.stderr);
 }
@@ -197,7 +197,7 @@ fn init_tracked_never_pins_a_url_derived_tracker() {
     let (a, b) = untracked_pair(&sandbox);
     for machine in [&b, &b, &a] {
         let refused = machine.run(["init", "--tracked", "--json"]);
-        assert_eq!(code(&refused), "CONFIG", "{}", refused.stderr);
+        refused.assert_error_code("CONFIG");
         assert!(refused.stderr.contains("URL-derived"), "{}", refused.stderr);
         assert!(!machine.checkout().join(".beadroll.json").exists());
     }
@@ -225,13 +225,14 @@ fn init_refuses_a_published_tracker_it_cannot_adopt() {
     let other = "{\"workspace\": \"01a12a00-0000-7000-8000-000000000000\"}\n";
     std::fs::write(b.checkout().join(".beadroll.json"), other).expect("a tracked file");
     let refused = b.run(["init", "--json"]);
-    assert_eq!(code(&refused), "WORKSPACE_MISMATCH", "{}", refused.stderr);
+    refused.assert_error_code("WORKSPACE_MISMATCH");
     assert!(
         refused.stderr.contains("BEAD_WORKSPACE="),
         "{}",
         refused.stderr
     );
-    assert_eq!(code(&b.run(["list", "--json"])), "NOT_INITIALIZED");
+    b.run(["list", "--json"])
+        .assert_error_code("NOT_INITIALIZED");
 }
 
 #[test]
@@ -254,7 +255,7 @@ fn a_move_without_the_tracker_says_how_to_bring_it_along() {
 fn not_initialized_points_to_sync_first() {
     let (_sandbox, a) = crate::fresh_machine("a");
     let listed = a.run(["list", "--json"]);
-    assert_eq!(code(&listed), "NOT_INITIALIZED");
+    listed.assert_error_code("NOT_INITIALIZED");
     let error = parse_json(&listed.stderr).expect("a JSON error");
     let message = error["error"]["message"].as_str().expect("a message");
     let expected = "no tracker for this repository here yet: run `bead sync` to fetch it";

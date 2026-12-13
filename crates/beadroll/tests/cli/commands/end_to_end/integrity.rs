@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use beadroll_test_support::{Json, Machine, code, copy_tree, json, segments};
+use beadroll_test_support::{Json, Machine, copy_tree, json, segments};
 
 use super::{TwoMachines, column, length, settle, two_machines};
 use crate::fixtures::{journal_events, plant_ascii_journal};
@@ -79,7 +79,8 @@ fn one_corrupt_event_does_not_stop_the_tracker() {
     assert_eq!(length(&info["integrity"]), 1, "{info:?}");
     assert_eq!(info["waiting_events"].as_i64(), Some(0));
     assert_eq!(a.show(&y)["title"].as_str(), Some("Issue Y"));
-    assert_eq!(code(&a.run(["show", &x, "--json"])), "ISSUE_NOT_FOUND");
+    a.run(["show", &x, "--json"])
+        .assert_error_code("ISSUE_NOT_FOUND");
     a.bead(["create", "work continues"]);
     assert_eq!(a.ready().len(), 2);
 }
@@ -98,7 +99,8 @@ fn a_copied_machine_identity_is_detected() {
     a.bead(["create", "made on the original"]);
     twin.bead(["create", "made on the copy"]);
     a.bead(["sync"]);
-    assert_eq!(code(&twin.run(["sync", "--json"])), "JOURNAL_FORK");
+    twin.run(["sync", "--json"])
+        .assert_error_code("JOURNAL_FORK");
     b.bead(["sync"]);
     assert_eq!(b.list(&[])["total"].as_i64(), Some(3));
 }

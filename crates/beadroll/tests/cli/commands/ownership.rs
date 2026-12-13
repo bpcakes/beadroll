@@ -154,7 +154,7 @@ fn a_retried_takeover_answers_with_the_issue_whole() {
     let first = (b.cmd(["takeover", "ow-2", "-r", "a looked dead", "--json"]))
         .env("BEAD_FAILPOINTS", "ownership.after-publish-ok=exit(99)")
         .run();
-    assert_eq!(first.returncode(), 99, "{}", first.stderr);
+    first.assert_exit(99);
     let answer = b
         .bead(["takeover", "ow-2", "-r", "a looked dead"])
         .expect("an answer");
@@ -278,7 +278,7 @@ fn a_takeover_recognised_after_a_rejected_round_answers_for_the_attempt_it_recog
             let recognised = waiting.meet(finished, || {
                 a.bead(["takeover", &mine, "-r", "another reason"]);
                 let died = crashing_after_push(&a, &takeover).run();
-                assert_eq!(died.returncode(), 99, "{}", died.stderr);
+                died.assert_exit(99);
             });
             rejected.is_some() && recognised.is_some()
         },
@@ -330,7 +330,7 @@ fn a_takeover_stopped_before_it_answers_is_answered_for_by_the_next_run() {
     let takeover = ["takeover", theirs.as_str(), "-r", TAKEOVER_REASON];
     let stop = "view.before-load-pending=exit(97)";
     let stopped = a.cmd(takeover).env("BEAD_FAILPOINTS", stop).run();
-    assert_eq!(stopped.returncode(), 97, "{}", stopped.stderr);
+    stopped.assert_exit(97);
     assert_eq!(stopped.stdout, "");
     let taken = ["claim".to_owned(), format!("takeover: {TAKEOVER_REASON}")];
     assert_eq!(

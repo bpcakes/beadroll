@@ -51,10 +51,7 @@ fn several_issues_and_one_named_twice_are_answered_as_each_event_left_them() {
         add(&a, journal);
         ok(&a, &["claim", &one]);
         ok(&a, &["claim", &three, "--offline"]);
-        assert_eq!(
-            a.cmd(["claim", &four]).thread("other").run().returncode(),
-            0
-        );
+        a.cmd(["claim", &four]).thread("other").run().assert_ok();
 
         let closed = ok(&a, &["close", &one, &two, &one, "--offline", "-r", "done"]);
         assert_eq!(

@@ -3,12 +3,18 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::json::Object;
-use beadroll_test_support::{Json, Machine, Sandbox, code, json, json_member, parse_json};
+use beadroll_test_support::{Json, Machine, Run, Sandbox, code, json, json_member, parse_json};
 
 use super::fixtures::{STAND_IN, machine, published_issue, record, record_text, strict_json};
-use crate::fixtures::edges;
+use crate::fixtures::{edges, error_document};
 
 mod init_import;
+
+#[track_caller]
+fn assert_validation(run: &Run) {
+    assert!(!run.crashed(), "{}", run.stderr);
+    error_document(run, "VALIDATION");
+}
 
 #[test]
 fn non_utf8_input_is_a_structured_error() {
@@ -17,9 +23,7 @@ fn non_utf8_input_is_a_structured_error() {
     let created = machine
         .cmd([OsStr::new("create"), title, OsStr::new("--json")])
         .run();
-    assert_ne!(created.returncode(), 0, "{}", created.stdout);
-    assert!(!created.crashed(), "{}", created.stderr);
-    assert_eq!(code(&created), "VALIDATION", "{}", created.stderr);
+    assert_validation(&created);
     let listed = machine.run(["list", "--all", "--limit", "0", "--json"]);
     assert_eq!(listed.assert_json()["issues"], json!([]));
     assert!(
@@ -38,9 +42,7 @@ fn non_utf8_input_is_a_structured_error() {
         raw.to_str().unwrap(),
         "--json",
     ]);
-    assert_ne!(updated.returncode(), 0, "{}", updated.stdout);
-    assert!(!updated.crashed(), "{}", updated.stderr);
-    assert_eq!(code(&updated), "VALIDATION", "{}", updated.stderr);
+    assert_validation(&updated);
     let shown = machine.show(&key);
     assert!(shown.get("description").is_none(), "{shown:?}");
 }
@@ -54,7 +56,7 @@ fn import_keeps_a_cycle_its_records_form_and_dep_cycles_reports_it() {
     let cycles = machine.bead(["dep", "cycles"]).expect("the cycles");
     assert_eq!(cycles["count"].as_i64(), Some(1), "{cycles:?}");
     let by_hand = machine.run(["dep", "add", "ex-b", "ex-a", "--json"]);
-    assert_eq!(code(&by_hand), "CYCLE", "{}", by_hand.stderr);
+    by_hand.assert_error_code("CYCLE");
 }
 
 #[test]
@@ -67,9 +69,7 @@ fn import_probes_dependencies_before_writing() {
     ];
     let typed = sandbox.records("typed.jsonl", &records);
     let imported = machine.run(["import", typed.to_str().unwrap(), "--json"]);
-    assert_ne!(imported.returncode(), 0, "{}", imported.stdout);
-    assert!(!imported.crashed(), "{}", imported.stderr);
-    assert_eq!(code(&imported), "VALIDATION", "{}", imported.stderr);
+    assert_validation(&imported);
     assert_eq!(machine.bead(["info"]).unwrap()["integrity"], json!([]));
     crate::fixtures::assert_no_issues(&machine);
 
@@ -213,7 +213,7 @@ fn a_record_without_a_creation_time_is_not_imported() {
     let untimed = record("ex-untimed", "no time", json!({"created_at": null}));
     let source = sandbox.records("no-creation-time.jsonl", &[untimed]);
     let imported = machine.run(["import", &source.display().to_string(), "--json"]);
-    assert_eq!(imported.returncode(), 1, "{}", imported.stdout);
+    imported.assert_exit(1);
     let hint = beadroll_core::code::Code::Validation.spec().default_hint;
     assert_eq!(
         strict_json(&imported.stderr)["error"],

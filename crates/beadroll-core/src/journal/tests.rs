@@ -214,35 +214,38 @@ fn an_attempt_is_read_whole_or_not_at_all() {
         "an attempt's events have no place in the order"
     );
 
+    let first = line(1, "init", None, "{}");
+    let wanted = BTreeSet::from([eid(1)]);
+    let digester = journal.legacy_digester();
+    let retained = digester.scan_segment(first.as_bytes(), &wanted);
+    assert_eq!(retained.len(), 1);
     let cases = [
+        (r#"{"v":"#.to_owned(), "line is not valid JSON"),
+        ("[]".to_owned(), "attempt line is not an event"),
         (
-            segment(&[&line(1, "init", None, "{}"), "{\"v\":"]),
-            "line is not valid JSON",
-        ),
-        (
-            segment(&[&line(1, "init", None, "{}"), "[]"]),
-            "attempt line is not an event",
-        ),
-        (
-            segment(&[
-                &line(1, "init", None, "{}"),
-                r#"{"id":"x","op":"frobnicate","data":null}"#,
-            ]),
+            r#"{"id":"x","op":"frobnicate","data":null}"#.to_owned(),
             "id is not a UUID",
         ),
         (
-            segment(&[&line(1, "init", None, "{}"), &line(2, "create", None, "{}")]),
+            line(2, "create", None, "{}"),
             "create event has no valid 'key'",
         ),
         (
-            segment(&[
-                &line(1, "init", None, "{}"),
-                &line(2, "frobnicate", None, "{}"),
-            ]),
+            line(2, "frobnicate", None, "{}"),
             "unknown operation 'frobnicate'",
         ),
     ];
-    for (data, problem) in cases {
+    for (bad, problem) in cases {
+        let data = segment(&[&first, &bad]);
+        assert_eq!(digester.scan_segment(&data, &wanted), retained, "{problem}");
+        assert_eq!(
+            digester.scan_attempt(&data, &wanted),
+            [LegacyRecordMatch {
+                id: eid(1),
+                kind: LegacyRecordKind::Unadmitted
+            }],
+            "{problem}"
+        );
         let mut journal = Journal::new();
         journal.add_attempt(&data, "a", "events/a/claims/x.json");
         assert_eq!(

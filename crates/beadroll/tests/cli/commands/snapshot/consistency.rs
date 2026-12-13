@@ -1,6 +1,4 @@
-use beadroll_test_support::{
-    Gate, Json, Machine, Sandbox, beside, code, json, json_find, printed_id,
-};
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, json, json_find, printed_id};
 
 use super::{issues, snapshot_with_pending};
 use crate::fixtures::{crash_after_push, pause_at, reject_claim, resume_json};
@@ -178,8 +176,7 @@ fn snapshot_propagates_lock_error_after_retries_are_exhausted() {
         },
     );
     assert_eq!(stopped, points.len(), "{}", out.stderr);
-    assert_eq!(out.returncode(), 1, "{}", out.stderr);
-    assert_eq!(code(&out), "IO", "{}", out.stderr);
+    out.assert_exit(1).assert_error_code("IO");
     assert!(out.stderr.contains("lock"), "{}", out.stderr);
 }
 
@@ -216,8 +213,7 @@ fn check_pending_error(expected: &str, damage: impl FnOnce(std::path::PathBuf)) 
     damage(a.store().join("pending"));
 
     let failed = a.run(["snapshot", "--json"]);
-    assert_eq!(failed.returncode(), 1, "{}", failed.stderr);
-    assert_eq!(code(&failed), "IO", "{}", failed.stderr);
+    failed.assert_exit(1).assert_error_code("IO");
     assert!(failed.stderr.contains(expected), "{}", failed.stderr);
     a.run(["info", "--json"]).assert_ok();
 }

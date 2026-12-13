@@ -4,10 +4,15 @@ mod stores;
 use beadroll_test_support::{Json, Machine, code, git, json, parse_json, path_text, segments};
 
 use super::fixtures::{newer_event, write_segment};
-use crate::fixtures::blocking_record;
+use crate::fixtures::{blocking_record, read_json};
+
+fn workspaces(answer: &Json) -> &[Json] {
+    answer["workspaces"].as_array().expect("recap workspaces")
+}
 
 pub(crate) fn events(answer: &Json) -> Vec<&Json> {
-    (answer["workspaces"].as_array().unwrap().iter())
+    workspaces(answer)
+        .iter()
         .flat_map(|ws| ws["events"].as_array().into_iter().flatten())
         .collect()
 }
@@ -20,6 +25,21 @@ pub(crate) fn each<'a>(answer: &'a Json, member: &str) -> Vec<&'a str> {
 
 pub(crate) fn recap(machine: &Machine) -> Json {
     machine.bead(["recap", "--advance"]).unwrap()
+}
+
+fn cursor_path(machine: &Machine) -> std::path::PathBuf {
+    machine.home().join(".recap.json")
+}
+
+fn saved_cursor(machine: &Machine) -> Json {
+    read_json(&cursor_path(machine))
+}
+
+#[track_caller]
+fn only_mark(cursor: &Json) -> &Json {
+    let marks = cursor["workspaces"].as_object().unwrap();
+    assert_eq!(marks.len(), 1, "{cursor:?}");
+    marks.values().next().unwrap()
 }
 
 fn place_newer_event(machine: &Machine, op: &str, issue: Option<&str>, data: Json) {
@@ -131,7 +151,7 @@ fn each_event_is_its_log_row_with_title_summary_machine_and_commit() {
     let commit = git(["rev-parse", "HEAD"], Some(a.checkout()));
     let preview = a.bead(["recap"]).unwrap();
     assert_eq!(preview["advance"], Json::Bool(false));
-    assert!(!a.home().join(".recap.json").exists());
+    assert!(!cursor_path(&a).exists());
     assert!(!a.home().join(".recap.lock").exists());
     let ops = ["create", "set", "comment", "claim", "close"];
     assert_eq!(each(&preview, "op"), ops);
@@ -403,7 +423,8 @@ fn a_reopen_says_why() {
     a.bead(["delete", key.as_str(), "-r", "a duplicate"]);
     a.bead(["reopen", key.as_str(), "-r", "not a duplicate"]);
     let recap = a.bead(["recap", "--all"]).unwrap();
-    let summaries: Vec<String> = (recap["workspaces"].as_array().unwrap().iter())
+    let summaries: Vec<String> = workspaces(&recap)
+        .iter()
         .flat_map(|tracker| tracker["events"].as_array().unwrap().iter())
         .filter(|event| event["op"] == json!("reopen"))
         .map(|event| event["summary"].as_str().unwrap().to_owned())

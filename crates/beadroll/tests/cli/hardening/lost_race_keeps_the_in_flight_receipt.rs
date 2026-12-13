@@ -10,7 +10,7 @@ fn ordinary_contention_after_a_settled_receipt_retries_the_claim() {
     a.bead(["sync"]);
     let b = crate::rust_only(&sandbox, "contend-b").synced();
     crate::fixtures::crash_after_push(&a, &["claim", &x]);
-    assert_eq!(a.run(["sync"]).returncode(), 0);
+    a.run(["sync"]).assert_ok();
     let receipts = pending_receipts(&a);
     assert_eq!(receipts.len(), 1, "{receipts:?}");
     let contention = Gate::new(&sandbox, "before-claim-push");

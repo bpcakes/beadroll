@@ -161,7 +161,7 @@ fn a_pending_attempt_stays_until_the_copy_that_confirms_it_is_flushed() {
     let lost = (m.cmd(["claim", &key, "--json"]))
         .failpoints("ownership.after-publish-ok=exit(99)")
         .run();
-    assert_eq!(lost.returncode(), 99, "{}", lost.stderr);
+    lost.assert_exit(99);
     let pending = m.store().join("pending");
     assert_eq!(ending(&pending, ".json").len(), 1, "the attempt pending");
     let claims = m.store().join("events").join(m.id()).join("claims");

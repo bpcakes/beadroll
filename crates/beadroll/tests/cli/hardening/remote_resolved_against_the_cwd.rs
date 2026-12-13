@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use beadroll_test_support::{Json, Machine, code, git, json, json_record, parse_json, printed_id};
+use beadroll_test_support::{Json, Machine, git, json, json_record, parse_json, printed_id};
 
 fn nested_repository(path: &Path) {
     git(
@@ -194,5 +194,5 @@ fn a_directory_named_like_the_remote_does_not_let_two_machines_claim_one_issue()
         0,
         "B was granted a claim A already holds: {shown}"
     );
-    assert_eq!(code(&second), "ALREADY_CLAIMED", "{}", second.stderr);
+    second.assert_error_code("ALREADY_CLAIMED");
 }

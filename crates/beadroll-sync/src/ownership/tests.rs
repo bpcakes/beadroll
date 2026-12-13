@@ -141,19 +141,38 @@ fn published_count(ws: &Workspace) -> Option<Int> {
     meta.published().and_then(|counts| counts.count(SEGMENT))
 }
 
+fn check_fetch_sources(sandbox: &Sandbox, ws: &Workspace, usual: &Endpoint, before: Option<Value>) {
+    let other = Endpoint::at(sandbox.root().join("other.git")).unwrap();
+    let place = || {
+        let meta = ws.metadata(MetadataRead::Strict).unwrap();
+        meta.value("published_to").cloned()
+    };
+    let fetched = HashMap::from([(SEGMENT.to_owned(), 5usize)]);
+    note_fetched(ws, &other, Some(OsStr::new("other")), &fetched);
+    assert_eq!(
+        published_count(ws),
+        Some(Int::from(1)),
+        "count after fetching from the other remote"
+    );
+    assert_eq!(
+        place(),
+        before,
+        "destination after fetching from the other remote"
+    );
+    note_fetched(ws, usual, None, &fetched);
+    assert_eq!(published_count(ws), Some(Int::from(5)));
+    assert_eq!(place(), Some(published_to(ws, usual)));
+}
+
 #[test]
 fn note_fetched_leaves_the_counts_of_another_remote_as_they_are() {
     let sandbox = Sandbox::new(built_bead());
     let ws = store(&sandbox, "two-remotes");
     let usual = Endpoint::at(sandbox.root().join("usual.git")).unwrap();
-    let other = Endpoint::at(sandbox.root().join("other.git")).unwrap();
     let to = published_to(&ws, &usual);
-    (ws.save_meta(&[("published", published(1)), ("published_to", to)])).unwrap();
-    let fetched = HashMap::from([(SEGMENT.to_owned(), 5usize)]);
-    note_fetched(&ws, &other, Some(OsStr::new("other")), &fetched);
-    assert_eq!(published_count(&ws), Some(Int::from(1)), "the other's");
-    note_fetched(&ws, &usual, None, &fetched);
-    assert_eq!(published_count(&ws), Some(Int::from(5)));
+    ws.save_meta(&[("published", published(1)), ("published_to", to.clone())])
+        .unwrap();
+    check_fetch_sources(&sandbox, &ws, &usual, Some(to));
 }
 
 #[test]
@@ -161,19 +180,8 @@ fn note_fetched_takes_counts_with_no_place_for_the_usual_remotes() {
     let sandbox = Sandbox::new(built_bead());
     let ws = store(&sandbox, "no-place");
     let usual = Endpoint::at(sandbox.root().join("usual.git")).unwrap();
-    let other = Endpoint::at(sandbox.root().join("other.git")).unwrap();
-    (ws.save_meta(&[("published", published(1))])).unwrap();
-    let place = |ws: &Workspace| {
-        let meta = ws.metadata(MetadataRead::Strict).unwrap();
-        meta.value("published_to").cloned()
-    };
-    let fetched = HashMap::from([(SEGMENT.to_owned(), 5usize)]);
-    note_fetched(&ws, &other, Some(OsStr::new("other")), &fetched);
-    assert_eq!(published_count(&ws), Some(Int::from(1)), "the other's");
-    assert_eq!(place(&ws), None, "given the other's place");
-    note_fetched(&ws, &usual, None, &fetched);
-    assert_eq!(published_count(&ws), Some(Int::from(5)));
-    assert_eq!(place(&ws), Some(published_to(&ws, &usual)), "no place");
+    ws.save_meta(&[("published", published(1))]).unwrap();
+    check_fetch_sources(&sandbox, &ws, &usual, None);
 }
 
 fn settings_with_fake_git(sandbox: &Sandbox) -> (Arc<Settings>, PathBuf) {

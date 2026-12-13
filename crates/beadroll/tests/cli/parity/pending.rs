@@ -202,8 +202,7 @@ fn an_unremovable_invalid_pending_file_is_an_io_error() {
     mode(0o500);
     let synced = r.run(["sync", "--json"]);
     mode(0o700);
-    assert_eq!(synced.returncode(), 1, "{}", synced.stdout);
-    assert_eq!(code(&synced), "IO", "{}", synced.stderr);
+    synced.assert_exit(1).assert_error_code("IO");
     let error = parse_json(&synced.stderr).unwrap();
     let message = error["error"]["message"].as_str().unwrap();
     assert!(

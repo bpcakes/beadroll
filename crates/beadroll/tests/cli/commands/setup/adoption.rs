@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use beadroll_test_support::{Gate, Json, Machine, Sandbox, code, executable, git, path_text};
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, executable, git, path_text};
 
 use super::{json, mirrored_tracker, titles, workspace};
 use crate::fixtures::metas;
@@ -29,7 +29,7 @@ fn init_starts_nothing_when_joining_the_published_tracker_fails() {
             "fetch.result@nth(2)=error(REMOTE_UNREACHABLE)",
         )
         .run();
-    assert_eq!(code(&failed), "REMOTE_UNREACHABLE", "{}", failed.stderr);
+    failed.assert_error_code("REMOTE_UNREACHABLE");
     json(&b, &["sync"]);
     assert_eq!(titles(&b), ["before the move"]);
     assert_eq!(workspace(&b), workspace(&a));
@@ -53,8 +53,9 @@ fn init_starts_nothing_when_the_adopted_tracker_vanishes() {
     let (run, _) = gate.run_at("fetch.result@nth(2)", b.cmd(["init", "--json"]), || {
         git(gone, None)
     });
-    assert_eq!(code(&run), "NOT_INITIALIZED", "{}", run.stderr);
-    assert_eq!(code(&b.run(["list", "--json"])), "NOT_INITIALIZED");
+    run.assert_error_code("NOT_INITIALIZED");
+    b.run(["list", "--json"])
+        .assert_error_code("NOT_INITIALIZED");
 }
 
 #[test]

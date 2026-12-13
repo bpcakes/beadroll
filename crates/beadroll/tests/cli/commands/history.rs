@@ -321,7 +321,7 @@ fn export_without_a_tracker_changes_no_file() {
         run.stderr
     );
     let run = machine.run(["export"]);
-    assert_eq!(run.returncode(), 1, "{}", run.stderr);
+    run.assert_exit(1);
     assert!(run.stderr.contains("no tracker"), "{}", run.stderr);
     assert!(run.stdout.is_empty(), "{}", run.stdout);
     assert_eq!(

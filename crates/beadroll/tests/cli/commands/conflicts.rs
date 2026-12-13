@@ -1,5 +1,5 @@
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Gate, Json, Machine, Run, Sandbox, code, json, json_find};
+use beadroll_test_support::{Gate, Json, Machine, Run, Sandbox, json, json_find};
 
 use super::fixtures::races::{
     NO_PUBLISH, during_sibling_sync, fetch_without_publishing, publish_key_collision,
@@ -83,7 +83,7 @@ fn resolve_offline_succeeds_and_rejects_blank_issue_type() {
         "   ",
         "--json",
     ]);
-    assert_eq!(code(&empty_type), "VALIDATION");
+    empty_type.assert_error_code("VALIDATION");
 }
 
 #[test]
@@ -182,7 +182,7 @@ fn custom_status_can_be_adopted_but_not_authored() {
     );
     for status in ["reviewing", "in_progress"] {
         let explicit = a.run(["resolve", &key, "--value", status, "--json"]);
-        assert_eq!(code(&explicit), "VALIDATION");
+        explicit.assert_error_code("VALIDATION");
     }
     let taken = a.bead(["resolve", &key, "--take", custom_event]).unwrap();
     assert_eq!(taken["status"].as_str(), Some("reviewing"), "{taken:?}");
@@ -324,7 +324,7 @@ fn assert_retry_conflict(title: &str, options: &[&str]) {
         .cmd(&args)
         .failpoints("ownership.after-publish-ok=exit(99)")
         .run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crashed.assert_exit(99);
 
     b.bead(["sync"]).unwrap();
 

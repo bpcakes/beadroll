@@ -4,8 +4,7 @@ use std::collections::BTreeSet;
 
 use beadroll_test_support::{Json, code, json_find, parse_json};
 
-use super::fixtures::HELP_COMMANDS;
-use crate::fixtures::error_document;
+use super::fixtures::{HELP_COMMANDS, non_retryable_error};
 
 fn fields(target: &Json) -> Vec<&str> {
     target["fields"]
@@ -133,8 +132,7 @@ fn schema_resolve_marks_take_and_value_exclusive_and_cli_rejects_both() {
     }
 
     let both = a.run(["resolve", &key, "--take", "abc", "--value", "def", "--json"]);
-    assert_eq!(both.returncode(), 2, "{}", both.stderr);
-    assert_eq!(code(&both), "USAGE");
+    both.assert_exit(2).assert_error_code("USAGE");
 }
 
 #[test]
@@ -155,8 +153,7 @@ fn schema_takeover_marks_reason_required_while_missing_reason_returns_validation
     );
 
     let missing = a.run(["takeover", &key, "--json"]);
-    assert_eq!(missing.returncode(), 1, "{}", missing.stderr);
-    assert_eq!(code(&missing), "VALIDATION");
+    missing.assert_exit(1).assert_error_code("VALIDATION");
 }
 
 #[test]
@@ -241,8 +238,7 @@ fn fields_rejects_missing_or_flag_like_values_before_claiming() {
     let key = a.create("Guard target");
 
     let missing = a.run(["claim", &key, "--fields", "--offline", "--json"]);
-    assert_eq!(missing.returncode(), 2, "{}", missing.stderr);
-    assert_eq!(code(&missing), "USAGE");
+    missing.assert_exit(2).assert_error_code("USAGE");
 
     for argv in [
         &["list", "--fields", "--json"][..],
@@ -261,12 +257,10 @@ fn fields_rejects_missing_or_flag_like_values_before_claiming() {
     }
 
     let flag_like = a.run(["claim", &key, "--fields=--offline", "--json"]);
-    assert_eq!(flag_like.returncode(), 1, "{}", flag_like.stderr);
-    assert_eq!(code(&flag_like), "VALIDATION");
+    flag_like.assert_exit(1).assert_error_code("VALIDATION");
 
     let misspelled = a.run(["claim", "--next", "--fields", "iud", "--json"]);
-    assert_eq!(misspelled.returncode(), 1, "{}", misspelled.stderr);
-    assert_eq!(code(&misspelled), "VALIDATION");
+    misspelled.assert_exit(1).assert_error_code("VALIDATION");
     assert!(
         misspelled.stderr.contains("unknown field 'iud'"),
         "{}",
@@ -274,8 +268,7 @@ fn fields_rejects_missing_or_flag_like_values_before_claiming() {
     );
 
     let list_unknown = a.run(["list", "--fields", "description", "--json"]);
-    assert_eq!(list_unknown.returncode(), 1, "{}", list_unknown.stderr);
-    assert_eq!(code(&list_unknown), "VALIDATION");
+    list_unknown.assert_exit(1).assert_error_code("VALIDATION");
 
     let shown = a.show(&key);
     assert_eq!(shown["status"].as_str(), Some("open"), "{shown:?}");
@@ -291,26 +284,24 @@ fn recursive_close_emits_structured_claimed_by_other_details() {
 
     a.cmd(["claim", &child_one]).thread("other").json();
     let single = a.run(["close", &child_one, "--recursive", "--json"]);
-    let single_err = error_document(&single, "CLAIMED_BY_OTHER");
-    assert_eq!(single_err["error"]["retryable"], Json::Bool(false));
+    let single_err = non_retryable_error(&single, "CLAIMED_BY_OTHER");
     assert_eq!(
-        single_err["error"]["details"]["issue"].as_str(),
+        single_err["details"]["issue"].as_str(),
         Some(child_one.as_str())
     );
     assert!(
-        single_err["error"]["details"]["owner"].as_str().is_some(),
+        single_err["details"]["owner"].as_str().is_some(),
         "{single_err:?}"
     );
     assert!(
-        single_err["error"]["details"]["uid"].as_str().is_some(),
+        single_err["details"]["uid"].as_str().is_some(),
         "{single_err:?}"
     );
 
     a.cmd(["claim", &child_two]).thread("other").json();
     let multi = a.run(["close", &parent, "--recursive", "--json"]);
-    let multi_err = error_document(&multi, "CLAIMED_BY_OTHER");
-    assert_eq!(multi_err["error"]["retryable"], Json::Bool(false));
-    let claimed = multi_err["error"]["details"]["claimed"]
+    let multi_err = non_retryable_error(&multi, "CLAIMED_BY_OTHER");
+    let claimed = multi_err["details"]["claimed"]
         .as_array()
         .expect("details.claimed array");
     assert_eq!(claimed.len(), 2, "{multi_err:?}");

@@ -2,7 +2,7 @@ mod merged;
 
 use beadroll_test_support::{Json, Machine, Run, git, json_find, json_ids};
 
-use crate::commands::fixtures::empty_commit;
+use crate::commands::fixtures::{empty_commit, unpublished_error};
 
 const HELD: &str = "Held by other threads of codex on this machine: ";
 
@@ -434,20 +434,8 @@ fn prime_reports_unpublished_error_and_unknown_last_sync_on_corrupt_meta() {
     std::fs::write(a.store().join("meta.json"), "{not valid json").unwrap();
 
     let primed = a.bead(["prime"]).unwrap();
-    assert_eq!(
-        primed["unpublished"],
-        beadroll_test_support::Json::Null,
-        "{primed:?}"
-    );
-    assert_eq!(
-        primed["last_sync"],
-        beadroll_test_support::Json::Null,
-        "{primed:?}"
-    );
-    assert!(
-        primed["unpublished_error"].as_str().is_some(),
-        "corrupt meta.json must populate unpublished_error: {primed:?}"
-    );
+    unpublished_error(&primed);
+    assert_eq!(primed["last_sync"], Json::Null, "{primed:?}");
     let human = a.run(["prime", "--compact"]);
     human.assert_ok();
     assert!(

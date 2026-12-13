@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use beadroll_test_support::{Json, Machine, Sandbox, code, path_text};
+use beadroll_test_support::{Json, Machine, Sandbox, path_text};
 
 use super::remotes::{add_push_url, add_rewritten_tracker};
 use super::{
@@ -22,7 +22,7 @@ fn sync_checks_the_git_config_count_before_discovering_the_workspace() {
         .env("GIT_CONFIG_COUNT", "-3")
         .run();
     assert_ne!(refused.returncode(), 0);
-    assert_eq!(code(&refused), "CONFIG");
+    refused.assert_error_code("CONFIG");
     assert!(
         refused.stderr.contains("GIT_CONFIG_COUNT"),
         "{}",
@@ -127,6 +127,19 @@ fn a_remotes_own_push_url_is_pushed_to_as_git_pushes_to_it() {
     );
 }
 
+#[track_caller]
+fn assert_ignores_inherited_url(a: &Machine, key: &str, target: &Path, inherited: &Path) {
+    let synced = a
+        .cmd(["sync", "--remote", "tracker", "--json"])
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", key)
+        .env("GIT_CONFIG_VALUE_0", path_text(inherited))
+        .run();
+    synced.assert_ok();
+    assert_reached(target);
+    assert_eq!(refs(inherited), "", "the push used {key}");
+}
+
 #[test]
 fn the_remote_defined_for_a_push_inherits_no_urls() {
     let sandbox = crate::sandbox();
@@ -134,19 +147,7 @@ fn the_remote_defined_for_a_push_inherits_no_urls() {
     let tracker = sandbox.bare("tracker.git");
     let other = sandbox.bare("other.git");
     add_push_url(&a, &tracker);
-    let synced = a
-        .cmd(["sync", "--remote", "tracker", "--json"])
-        .env("GIT_CONFIG_COUNT", "1")
-        .env("GIT_CONFIG_KEY_0", "remote.bead-coordination.pushurl")
-        .env("GIT_CONFIG_VALUE_0", path_text(&other))
-        .run();
-    synced.assert_ok();
-    assert_ne!(
-        refs(&tracker),
-        "",
-        "nothing reached the remote's own push URL"
-    );
-    assert_eq!(refs(&other), "", "the push went to an inherited URL too");
+    assert_ignores_inherited_url(&a, "remote.bead-coordination.pushurl", &tracker, &other);
 }
 
 #[test]
@@ -244,23 +245,7 @@ fn an_inherited_remote_never_takes_an_alias_for_its_name() {
     let rewrite = format!("url.{}.insteadOf", path_text(&first));
     a.git(&["config", &rewrite, "alias"]);
     a.git(&["remote", "add", "tracker", "alias"]);
-    let synced = a
-        .cmd(["sync", "--remote", "tracker", "--json"])
-        .env("GIT_CONFIG_COUNT", "1")
-        .env("GIT_CONFIG_KEY_0", "remote.alias.url")
-        .env("GIT_CONFIG_VALUE_0", path_text(&second))
-        .run();
-    synced.assert_ok();
-    assert_ne!(
-        refs(&first),
-        "",
-        "nothing reached what the alias is rewritten to"
-    );
-    assert_eq!(
-        refs(&second),
-        "",
-        "the inherited remote took the alias for its name"
-    );
+    assert_ignores_inherited_url(&a, "remote.alias.url", &first, &second);
 }
 
 #[track_caller]
@@ -341,6 +326,6 @@ fn rules_that_fetch_and_push_at_two_repositories_are_refused() {
     let push_rule = format!("url.{}.pushInsteadOf", path_text(&pushed));
     a.git(&["config", &push_rule, "alias:proj"]);
     let synced = a.run(["sync", "--json"]);
-    assert_eq!(code(&synced), "CONFIG", "{}", synced.stderr);
+    synced.assert_error_code("CONFIG");
     assert!(synced.stderr.contains("pushurl"), "{}", synced.stderr);
 }

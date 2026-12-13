@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use beadroll_test_support::{Run, code, parse_json, printed_id};
+use beadroll_test_support::{Run, parse_json, printed_id};
 
 use super::fixtures::strict_json;
 use crate::fixtures::meta_path;
@@ -65,7 +65,7 @@ fn failed_command_with_closed_stderr_keeps_its_status() {
     let mut command = machine.cmd(["create"]).command();
     command.stdout(Stdio::piped()).stderr(write);
     let proc = communicate(command);
-    assert_eq!(proc.returncode(), 1);
+    proc.assert_exit(1);
 }
 
 #[test]
@@ -180,9 +180,9 @@ fn an_import_holding_nan_is_refused_whole_with_a_strict_json_error() {
     );
     std::fs::write(&source, nonfinite).unwrap();
     let imported = machine.run(["import", &source.display().to_string(), "--json"]);
-    assert_eq!(imported.returncode(), 1, "{}", imported.stdout);
+    imported.assert_exit(1);
     strict_json(&imported.stderr);
-    assert_eq!(code(&imported), "VALIDATION", "{}", imported.stderr);
+    imported.assert_error_code("VALIDATION");
     let exported = machine.run(["export"]);
     exported.assert_ok();
     assert_eq!(exported.stdout, "");
@@ -230,7 +230,7 @@ fn export_with_json_needs_a_file() {
     let (sandbox, machine) = crate::tracker("a");
     machine.bead(["create", "x"]);
     let refused = machine.run(["export", "--json"]);
-    assert_eq!(code(&refused), "USAGE", "{}", refused.stderr);
+    refused.assert_error_code("USAGE");
     assert!(refused.stdout.is_empty(), "{}", refused.stdout);
     let plain = machine.run(["export"]);
     plain.assert_ok();

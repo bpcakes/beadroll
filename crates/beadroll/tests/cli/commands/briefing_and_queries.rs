@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, code, json_find, json_ids, parse_json};
+use beadroll_test_support::{Json, json_find, json_ids, parse_json};
 
 #[test]
 fn prime_reports_branch_match_active_peers_anomalies_epics_top_ready_cursor_compact_and_sync() {
@@ -254,14 +254,14 @@ fn diff_returns_causal_delta_since_cursor_and_scopes_by_epic() {
     assert_eq!(empty["count"].as_i64(), Some(0));
 
     let bad = a.run(["diff", "--since", "not-a-cursor", "--json"]);
-    assert_eq!(code(&bad), "VALIDATION");
+    bad.assert_error_code("VALIDATION");
 
     let peer_only = b.create("Must not sync on bad args");
     b.bead(["sync"]);
     let bad_sync = a.run(["diff", "--sync", "--since", "not-a-cursor", "--json"]);
-    assert_eq!(code(&bad_sync), "VALIDATION");
+    bad_sync.assert_error_code("VALIDATION");
     let unseen_locally = a.run(["show", &peer_only, "--json"]);
-    assert_eq!(code(&unseen_locally), "ISSUE_NOT_FOUND");
+    unseen_locally.assert_error_code("ISSUE_NOT_FOUND");
 }
 
 #[test]
@@ -278,7 +278,7 @@ fn diff_and_log_reject_ahead_of_local_cursor_until_synced() {
         .to_owned();
 
     let diff_before = a.run(["diff", "--since", &cursor_b, "--json"]);
-    assert_eq!(code(&diff_before), "VALIDATION", "{}", diff_before.stdout);
+    diff_before.assert_error_code("VALIDATION");
     let diff_err = parse_json(&diff_before.stderr).unwrap();
     assert!(
         diff_err["error"]["hint"]
@@ -295,7 +295,7 @@ fn diff_and_log_reject_ahead_of_local_cursor_until_synced() {
     );
 
     let log_before = a.run(["log", "--since", &cursor_b, "--json"]);
-    assert_eq!(code(&log_before), "VALIDATION", "{}", log_before.stdout);
+    log_before.assert_error_code("VALIDATION");
 
     b.bead(["sync"]);
     let after_sync = a.bead(["diff", "--sync", "--since", &cursor_b]).unwrap();

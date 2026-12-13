@@ -12,10 +12,13 @@ fn refused(machine: &Machine, args: &[&str]) -> String {
     message.to_owned()
 }
 
-fn listed(machine: &Machine, args: &[&str]) -> Vec<String> {
-    let mut ids = json_ids(&machine.list(args)["issues"]);
+fn sorted(mut ids: Vec<String>) -> Vec<String> {
     ids.sort();
     ids
+}
+
+fn listed(machine: &Machine, args: &[&str]) -> Vec<String> {
+    sorted(json_ids(&machine.list(args)["issues"]))
 }
 
 #[test]
@@ -42,9 +45,7 @@ fn a_status_named_beside_all_still_filters() {
         assert_eq!(listed(&a, args), std::slice::from_ref(&closed), "{args:?}");
     }
     let ids = listed(&a, &["-a"]);
-    let mut both = vec![open, closed];
-    both.sort();
-    assert_eq!(ids, both);
+    assert_eq!(ids, sorted(vec![open, closed]));
 }
 
 #[test]
@@ -100,23 +101,23 @@ fn a_near_miss_of_a_status_is_answered_with_the_one_it_meant() {
     assert!(!far.contains("did you mean"), "{far}");
 }
 
+fn blocked_and_closed(a: &Machine) -> (String, String) {
+    let blocked = a.create("blocked one");
+    a.bead(["update", &blocked, "--status", "blocked"]);
+    let closed = a.create("closed one");
+    a.bead(["close", &closed, "--reason", "done"]);
+    (blocked, closed)
+}
+
 #[test]
 fn every_status_bead_sets_and_all_still_filter() {
     let (_sandbox, a) = crate::tracker("a");
     let open = a.create("open one");
     let claimed = a.create("claimed one");
     a.bead(["claim", &claimed]);
-    let blocked = a.create("blocked one");
-    a.bead(["update", &blocked, "--status", "blocked"]);
-    let closed = a.create("closed one");
-    a.bead(["close", &closed, "--reason", "done"]);
+    let (blocked, closed) = blocked_and_closed(&a);
     let deleted = a.create("deleted one");
     a.bead(["delete", &deleted, "--reason", "a mistake"]);
-    let sorted = |ids: &[&String]| {
-        let mut ids: Vec<String> = ids.iter().map(|id| (*id).clone()).collect();
-        ids.sort();
-        ids
-    };
     for (status, has) in [
         ("open", vec![&open]),
         ("in_progress", vec![&claimed]),
@@ -128,11 +129,15 @@ fn every_status_bead_sets_and_all_still_filter() {
         ("open,closed", vec![&open, &closed]),
         ("deferred,tombstone", vec![&deleted]),
     ] {
-        assert_eq!(listed(&a, &["-s", status]), sorted(&has), "{status}");
+        assert_eq!(
+            listed(&a, &["-s", status]),
+            sorted(has.into_iter().cloned().collect()),
+            "{status}"
+        );
     }
     assert_eq!(
         listed(&a, &["-s", "blocked", "--status", "in_progress"]),
-        sorted(&[&claimed, &blocked])
+        sorted(vec![claimed, blocked])
     );
 }
 
@@ -167,12 +172,8 @@ fn a_status_of_another_tool_filters_while_an_issue_has_it() {
 fn a_blank_status_is_no_filter() {
     let (_sandbox, a) = crate::tracker("a");
     let open = a.create("open one");
-    let blocked = a.create("blocked one");
-    a.bead(["update", &blocked, "--status", "blocked"]);
-    let closed = a.create("closed one");
-    a.bead(["close", &closed, "--reason", "done"]);
-    let mut shown = vec![open.clone(), blocked.clone()];
-    shown.sort();
+    let (blocked, closed) = blocked_and_closed(&a);
+    let shown = sorted(vec![open.clone(), blocked.clone()]);
     assert_eq!(listed(&a, &[]), shown);
     for (status, wanted) in [("", &shown), (" ", &shown), ("open,", &vec![open.clone()])] {
         assert_eq!(&listed(&a, &["-s", status]), wanted, "{status:?}");
@@ -199,7 +200,8 @@ fn a_status_of_deferred_lists_deferred_issues() {
         listed(&a, &["-s", "deferred"]),
         std::slice::from_ref(&deferred)
     );
-    let mut both = vec![open, deferred];
-    both.sort();
-    assert_eq!(listed(&a, &["-s", "open,deferred"]), both);
+    assert_eq!(
+        listed(&a, &["-s", "open,deferred"]),
+        sorted(vec![open, deferred])
+    );
 }

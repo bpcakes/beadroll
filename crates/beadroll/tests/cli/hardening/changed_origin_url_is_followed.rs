@@ -1,5 +1,5 @@
 use crate::hardening::reclone;
-use beadroll_test_support::{Machine, code, git, path_text};
+use beadroll_test_support::{Machine, git, path_text};
 
 fn track(machine: &Machine) {
     machine.bead(["init", "--prefix", "fz", "--tracked"]);
@@ -53,5 +53,5 @@ fn moved_repository_does_not_split_the_crew() {
         0,
         "two exclusive claims of one issue were both confirmed: {printed}"
     );
-    assert_eq!(code(&claim), "ALREADY_CLAIMED");
+    claim.assert_error_code("ALREADY_CLAIMED");
 }
