@@ -170,7 +170,7 @@ impl AttemptTarget {
         self.path
     }
 
-    pub fn check(&self, ws: &Workspace) -> Result<CheckedAttemptTarget, Error> {
+    fn check_workspace(&self, ws: &Workspace) -> Result<(), Error> {
         if ws.dir != self.workspace_dir {
             return Err(Error::Validation(format!(
                 "{} does not belong to workspace {}",
@@ -178,6 +178,11 @@ impl AttemptTarget {
                 ws.dir.display()
             )));
         }
+        Ok(())
+    }
+
+    pub fn check(&self, ws: &Workspace) -> Result<CheckedAttemptTarget, Error> {
+        self.check_workspace(ws)?;
         match &self.kind {
             AttemptTargetKind::Pending { .. } => {
                 paths::check_pending_attempt_path(ws, &self.path)?;
@@ -187,9 +192,7 @@ impl AttemptTarget {
             }
         }
         Ok(CheckedAttemptTarget {
-            workspace_dir: self.workspace_dir.clone(),
-            path: self.path.clone(),
-            kind: self.kind.clone(),
+            target: self.clone(),
         })
     }
 }
@@ -202,18 +205,16 @@ impl AsRef<Path> for AttemptTarget {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckedAttemptTarget {
-    workspace_dir: PathBuf,
-    path: PathBuf,
-    kind: AttemptTargetKind,
+    target: AttemptTarget,
 }
 
 impl CheckedAttemptTarget {
     pub fn path(&self) -> &Path {
-        &self.path
+        self.target.path()
     }
 
     pub fn into_path(self) -> PathBuf {
-        self.path
+        self.target.into_path()
     }
 
     fn write_with(
@@ -222,16 +223,10 @@ impl CheckedAttemptTarget {
         events: &[Value],
         naming: Naming<'_>,
     ) -> Result<(), Error> {
-        if ws.dir != self.workspace_dir {
-            return Err(Error::Validation(format!(
-                "{} does not belong to workspace {}",
-                self.path.display(),
-                ws.dir.display()
-            )));
-        }
+        self.target.check_workspace(ws)?;
         let data = encode_events(events)?;
         let failpoints = &ws.settings.failpoints;
-        let (hops, file): (Vec<&str>, &str) = match &self.kind {
+        let (hops, file): (Vec<&str>, &str) = match &self.target.kind {
             AttemptTargetKind::Pending { file } => (vec![layout::PENDING], file.as_str()),
             AttemptTargetKind::Confirmed { replica, file } => (
                 vec![layout::EVENTS, replica.as_str(), layout::CLAIMS],
@@ -239,11 +234,11 @@ impl CheckedAttemptTarget {
             ),
         };
         let (parent_fd, parent_path) = open_private_dir_nofollow(&ws.dir, &hops, failpoints)?;
-        if matches!(naming, Naming::Now) && first_claim(&parent_path, &self.path) {
+        if matches!(naming, Naming::Now) && first_claim(&parent_path, self.path()) {
             flush_up_to(&parent_path, &ws.settings.home()?, failpoints)?;
         }
         write_attempt_in_dir(&parent_fd, &parent_path, file, &data, naming, failpoints)?;
-        ws.forget_claims(&self.path);
+        ws.forget_claims(self.path());
         Ok(())
     }
 
@@ -263,7 +258,7 @@ impl CheckedAttemptTarget {
 
 impl AsRef<Path> for CheckedAttemptTarget {
     fn as_ref(&self) -> &Path {
-        &self.path
+        self.path()
     }
 }
 

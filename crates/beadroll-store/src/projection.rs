@@ -21,7 +21,7 @@ use sources::Sources;
 use crate::fs::{content_sum, read_keyed};
 use crate::journal::{
     ContentSums, claim_files_afresh, claim_keys, folder_name, load_journal, load_listed,
-    read_accepted, segment_files,
+    read_accepted, segment_files, segments_for_read,
 };
 use crate::layout;
 use crate::listing::{Keys, Stamp};
@@ -131,8 +131,7 @@ impl Now {
 
 fn current(ws: &Workspace, want: Want) -> Result<Now, ViewError> {
     ws.settings.failpoints.hit("projection.read");
-    let segments = segment_files(ws)?;
-    ws.settings.failpoints.hit("journal.after-enumerate");
+    let segments = segments_for_read(ws)?;
     let Some(build) = ws.settings.build.as_deref() else {
         let loaded = load_listed(ws, &segments, ContentSums::Skip)?;
         return Ok(if matches!(want, Want::Projection | Want::Full) {

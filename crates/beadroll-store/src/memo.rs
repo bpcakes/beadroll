@@ -167,20 +167,21 @@ impl Memo {
         }
     }
 
+    fn known(&self, path: &str, key: &FileKey) -> Option<&Remembered> {
+        self.files.get(path).filter(|file| file.key == *key)
+    }
+
     pub fn blob(&self, path: &str, key: &FileKey) -> Option<&Oid> {
-        self.files
-            .get(path)
-            .filter(|file| file.key == *key)
-            .and_then(|file| file.blob.as_ref())
+        self.known(path, key)?.blob.as_ref()
+    }
+
+    fn known_lines(&self, path: &str, key: &FileKey) -> Option<usize> {
+        self.known(path, key)?.lines
     }
 
     pub fn lines(&mut self, path: &str, file: &Path) -> Result<usize, Error> {
         if let Some(key) = FileKey::of(file)
-            && let Some(lines) = self
-                .files
-                .get(path)
-                .filter(|known| known.key == key)
-                .and_then(|known| known.lines)
+            && let Some(lines) = self.known_lines(path, &key)
         {
             return Ok(lines);
         }
@@ -194,11 +195,7 @@ impl Memo {
     }
 
     pub fn hashed(&mut self, path: &str, key: FileKey, blob: &Oid) {
-        let lines = self
-            .files
-            .get(path)
-            .filter(|known| known.key == key)
-            .and_then(|known| known.lines);
+        let lines = self.known_lines(path, &key);
         self.set(path, key, lines, Some(blob.to_owned()));
     }
 
@@ -294,24 +291,29 @@ fn parse(data: &[u8], wanted: &dyn Fn(&str) -> bool) -> Option<BTreeMap<String, 
     Some(files)
 }
 
-fn fields_of(fields: &str) -> Option<Remembered> {
-    let mut fields = fields.split(' ');
-    let [len, modified, changed, inode, device, lines, blob] = [(); 7].map(|()| fields.next());
-    if fields.next().is_some() {
-        return None;
+fn split_fields(fields: &str) -> Option<[&str; 7]> {
+    let mut words = fields.split(' ');
+    let mut parts = [""; 7];
+    for part in &mut parts {
+        *part = words.next()?;
     }
+    words.next().is_none().then_some(parts)
+}
+
+fn fields_of(fields: &str) -> Option<Remembered> {
+    let [len, modified, changed, inode, device, lines, blob] = split_fields(fields)?;
     let key = FileKey {
-        len: parse_ascii_integer(len?)?,
-        modified: parse_ascii_integer(modified?)?,
-        changed: parse_ascii_integer(changed?)?,
-        inode: parse_ascii_integer(inode?)?,
-        device: parse_ascii_integer(device?)?,
+        len: parse_ascii_integer(len)?,
+        modified: parse_ascii_integer(modified)?,
+        changed: parse_ascii_integer(changed)?,
+        inode: parse_ascii_integer(inode)?,
+        device: parse_ascii_integer(device)?,
     };
-    let lines = match lines? {
+    let lines = match lines {
         "-" => None,
         lines => Some(parse_ascii_integer(lines)?),
     };
-    let blob = match blob? {
+    let blob = match blob {
         "-" => None,
         name => Some(Oid::parse(name)?),
     };
@@ -319,22 +321,10 @@ fn fields_of(fields: &str) -> Option<Remembered> {
 }
 
 fn fields_are_written(fields: &str) -> bool {
-    let mut fields = fields.split(' ');
-    let [len, modified, changed, inode, device, lines, blob] = [(); 7].map(|()| fields.next());
-    let (
-        Some(len),
-        Some(modified),
-        Some(changed),
-        Some(inode),
-        Some(device),
-        Some(lines),
-        Some(blob),
-    ) = (len, modified, changed, inode, device, lines, blob)
-    else {
+    let Some([len, modified, changed, inode, device, lines, blob]) = split_fields(fields) else {
         return false;
     };
-    fields.next().is_none()
-        && number_is_written::<u64>(len, 19)
+    number_is_written::<u64>(len, 19)
         && number_is_written::<i128>(modified, 38)
         && number_is_written::<i128>(changed, 38)
         && number_is_written::<u64>(inode, 19)

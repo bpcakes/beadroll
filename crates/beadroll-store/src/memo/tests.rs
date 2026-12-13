@@ -230,15 +230,14 @@ fn a_line_is_checked_as_it_is_made() {
         "10 1 2 3 4 5 - -",
         "10 1 2 3 4 - ",
         "10  1 2 3 4 5 -",
-        "10 1 2 3 4 - -",
     ] {
-        assert_eq!(
-            fields_are_written(line),
-            fields_of(line).is_some(),
+        assert!(
+            !fields_are_written(line) && fields_of(line).is_none(),
             "{line:?}"
         );
-        checked += 1;
     }
+    let no_counts = "10 1 2 3 4 - -";
+    assert!(fields_are_written(no_counts) && fields_of(no_counts).is_some());
     assert!(checked > 1_000);
     let written = format!("10 1791558245123456789 -5 42 {} 3 {sha1}", u64::MAX);
     assert!(fields_are_written(&written) && fields_of(&written).is_some());

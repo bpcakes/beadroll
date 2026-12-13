@@ -1,15 +1,16 @@
 use std::fs::File;
 use std::io::{self, Write as _};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
 use beadroll_git::IoError;
 use rustix::fs::{Access, AtFlags, FileType, Mode, OFlags};
 
+use super::directory::flush_dir;
 use super::names::{not_directory_error, reject_symlink_dir, symlink_directory_error};
-use super::{Naming, fsync, private_dirs};
+use super::{Naming, flush_atomic, private_dirs, rename_atomic};
 use crate::error::Error;
-use crate::failpoint::{Failpoints, Fired};
+use crate::failpoint::Failpoints;
 use crate::journal::paths::{non_regular_attempt_error, symlink_attempt_error};
 
 pub(crate) fn check_dir_writable(path: &Path) -> Result<(), Error> {
@@ -59,7 +60,7 @@ fn open_or_create_hop(
         Err(rustix::io::Errno::EXIST) => false,
         Err(error) => return Err(IoError::at(&io::Error::from(error), path).into()),
     };
-    if let Err(error) = flush_dir_fd(parent, parent_path, path, failpoints) {
+    if let Err(error) = flush_dir(parent_path, Some(parent), path, failpoints) {
         if made {
             let _ = rustix::fs::unlinkat(parent, name, AtFlags::REMOVEDIR);
         }
@@ -89,21 +90,6 @@ fn map_dir_open_error(
             }
         }
         other => IoError::at(&io::Error::from(other), path).into(),
-    }
-}
-
-fn flush_dir_fd(
-    dir: impl AsFd,
-    dir_path: &Path,
-    entry: &Path,
-    failpoints: &Failpoints,
-) -> Result<(), Error> {
-    if let Some(Fired::Errno(errno)) = failpoints.hit_path("dir-flush", entry) {
-        return Err(IoError::at(&io::Error::from_raw_os_error(errno), dir_path).into());
-    }
-    match rustix::fs::fsync(dir) {
-        Ok(()) | Err(rustix::io::Errno::INVAL) => Ok(()),
-        Err(error) => Err(IoError::at(&io::Error::from(error), dir_path).into()),
     }
 }
 
@@ -157,21 +143,15 @@ pub(crate) fn write_attempt_in_dir(
     temp_file
         .write_all(data)
         .map_err(|error| IoError::at(&error, &target))?;
-    if let Some(Fired::Errno(errno)) = failpoints.hit_path("atomic-flush", &target) {
-        return Err(IoError::at(&io::Error::from_raw_os_error(errno), &target).into());
-    }
-    fsync(&temp_file, &target)?;
-    failpoints.hit_path("atomic-flushed", &target);
-    if let Some(Fired::Errno(errno)) = failpoints.hit_path("atomic-write", &target) {
-        return Err(IoError::at(&io::Error::from_raw_os_error(errno), &target).into());
-    }
-    rustix::fs::renameat(parent_fd, &tmp_name, parent_fd, file)
-        .map_err(|error| IoError::at(&io::Error::from(error), &target))?;
-    guard.active = false;
-    failpoints.hit_path("atomic-written", &target);
+    flush_atomic(&temp_file, &target, failpoints)?;
+    rename_atomic(&target, failpoints, || {
+        rustix::fs::renameat(parent_fd, &tmp_name, parent_fd, file)?;
+        guard.active = false;
+        Ok(())
+    })?;
     drop(temp_file);
     match naming {
-        Naming::Now => flush_dir_fd(parent_fd, parent_path, &target, failpoints)?,
+        Naming::Now => flush_dir(parent_path, Some(parent_fd), &target, failpoints)?,
         Naming::Batch(unflushed) => unflushed.note(&target),
     }
     Ok(())

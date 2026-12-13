@@ -26,7 +26,7 @@ use beadroll_core::json::{self, Value};
 use beadroll_git::IoError;
 
 use crate::error::Error;
-use crate::failpoint::Failpoints;
+use crate::failpoint::{Failpoints, Fired};
 use crate::memo::FileKey;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +177,28 @@ fn temporary(path: &Path) -> PathBuf {
     path.with_file_name(OsStr::from_bytes(&raw))
 }
 
+fn flush_atomic(file: &File, path: &Path, failpoints: &Failpoints) -> Result<(), IoError> {
+    if let Some(Fired::Errno(errno)) = failpoints.hit_path("atomic-flush", path) {
+        return Err(IoError::at(&io::Error::from_raw_os_error(errno), path));
+    }
+    fsync(file, path)?;
+    failpoints.hit_path("atomic-flushed", path);
+    Ok(())
+}
+
+fn rename_atomic(
+    target: &Path,
+    failpoints: &Failpoints,
+    rename: impl FnOnce() -> io::Result<()>,
+) -> Result<(), IoError> {
+    if let Some(Fired::Errno(errno)) = failpoints.hit_path("atomic-write", target) {
+        return Err(IoError::at(&io::Error::from_raw_os_error(errno), target));
+    }
+    rename().map_err(|e| IoError::at(&e, target))?;
+    failpoints.hit_path("atomic-written", target);
+    Ok(())
+}
+
 pub(crate) fn fsync(file: &File, path: &Path) -> Result<(), IoError> {
     // Uses fsync(2), not F_FULLFSYNC.
     rustix::fs::fsync(file).map_err(|e| IoError::at(&io::Error::from(e), path))
@@ -194,18 +216,20 @@ pub(crate) fn entry_type(path: &Path) -> Result<Option<std::fs::FileType>, Error
     Ok(if_present(path, std::fs::symlink_metadata(path))?.map(|meta| meta.file_type()))
 }
 
+pub(crate) fn sort_path_bytes(paths: &mut [PathBuf]) {
+    paths.sort_unstable_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
+}
+
 pub fn dir_entries(folder: &Path) -> Result<Vec<PathBuf>, Error> {
-    let entries = match std::fs::read_dir(folder) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(IoError::at(&error, folder).into()),
+    let Some(entries) = if_present(folder, std::fs::read_dir(folder))? else {
+        return Ok(Vec::new());
     };
     let mut paths = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| Error::Io(IoError::at(&e, folder)))?;
         paths.push(entry.path());
     }
-    paths.sort_unstable_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
+    sort_path_bytes(&mut paths);
     Ok(paths)
 }
 
@@ -224,7 +248,7 @@ pub fn glob_ending(folder: &Path, ending: &str) -> Vec<PathBuf> {
                 .is_some_and(|name| name.as_bytes().ends_with(ending.as_bytes()))
         })
         .collect();
-    paths.sort_unstable_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
+    sort_path_bytes(&mut paths);
     paths
 }
 

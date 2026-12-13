@@ -11,7 +11,10 @@ use beadroll_git::IoError;
 use crate::{
     LockState,
     error::Error,
-    fs::{EntryPresence, check_exact_entry, dir_entries, is_real_directory, reject_symlink_dir},
+    fs::{
+        EntryPresence, check_exact_entry, dir_entries, is_real_directory, reject_symlink_dir,
+        sort_path_bytes,
+    },
     journal::paths::{
         UnrelatedFiles, check_excluded_attempt, is_excluded_attempt_name, symlink_attempt_error,
     },
@@ -332,8 +335,8 @@ fn read_directory(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(IoError::at(&error, path).into()),
     }
-    accepted.sort_unstable_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
-    excluded_json.sort_unstable_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
+    sort_path_bytes(&mut accepted);
+    sort_path_bytes(&mut excluded_json);
     let excluded_refs: Vec<&PathBuf> = excluded_json.iter().collect();
     unrelated.prune_dir(path, &excluded_refs);
     for file in &excluded_json {

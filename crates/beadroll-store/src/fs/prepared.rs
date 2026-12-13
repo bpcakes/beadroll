@@ -1,5 +1,5 @@
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write as _};
+use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
@@ -7,10 +7,11 @@ use beadroll_git::IoError;
 
 use super::directory::{made_dirs, parent_of};
 use super::{
-    Durability, FileMode, Naming, Unflushed, flush_parent, fsync, private_dirs, temporary,
+    Durability, FileMode, Naming, Unflushed, flush_atomic, flush_parent, private_dirs,
+    rename_atomic, temporary,
 };
 use crate::Error;
-use crate::failpoint::{Failpoints, Fired};
+use crate::failpoint::Failpoints;
 
 #[must_use = "install the prepared file, or drop it to discard it"]
 pub struct PreparedAtomic {
@@ -68,11 +69,7 @@ pub(super) fn parts(
         file.write_all(part).map_err(|e| IoError::at(&e, path))?;
     }
     if matches!(durability, Durability::Whole | Durability::Durable) {
-        if let Some(Fired::Errno(errno)) = failpoints.hit_path("atomic-flush", path) {
-            return Err(IoError::at(&io::Error::from_raw_os_error(errno), path).into());
-        }
-        fsync(file, path)?;
-        failpoints.hit_path("atomic-flushed", path);
+        flush_atomic(file, path, failpoints)?;
     }
     Ok(prepared)
 }
@@ -97,12 +94,9 @@ impl PreparedAtomic {
         naming: Naming<'_>,
         failpoints: &Failpoints,
     ) -> Result<File, Error> {
-        if let Some(Fired::Errno(errno)) = failpoints.hit_path("atomic-write", &self.target) {
-            return Err(IoError::at(&io::Error::from_raw_os_error(errno), &self.target).into());
-        }
-        std::fs::rename(&self.temporary, &self.target)
-            .map_err(|e| IoError::at(&e, &self.target))?;
-        failpoints.hit_path("atomic-written", &self.target);
+        rename_atomic(&self.target, failpoints, || {
+            std::fs::rename(&self.temporary, &self.target)
+        })?;
         let file = self
             .file
             .take()
