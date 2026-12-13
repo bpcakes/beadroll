@@ -8,14 +8,16 @@ task claims, dependency tracking, and Beads JSONL import and export.
 
 - Every worktree and clone of a repository uses the same tracker.
 - Claims are confirmed by the remote, so two agents cannot hold the same task.
+- [Append-only event journals](#how-it-works) are the source of truth.
+  beadroll can replay them to rebuild the current state of every issue.
 - Tracker data lives outside your checkout and syncs through a dedicated Git
   ref. Your code branches stay free of tracker commits.
 - One Rust binary uses your existing Git remote and credentials. No server,
   daemon, or database to set up.
 
 [Install](#install) · [Quick start](#quick-start) · [For agents](#for-agents) ·
-[Coming from Beads](#coming-from-beads) · [Configuration](#configuration) ·
-[Contributing](#contributing)
+[Coming from Beads](#coming-from-beads) · [Performance](#performance) ·
+[Configuration](#configuration) · [Contributing](#contributing)
 
 ## Install
 
@@ -263,13 +265,52 @@ Imports containing memory records (`_type: memory`) are rejected. Unimplemented
 Beads features include `count`, `epic status`, `graph`, saved queries,
 templates, and external-project dependencies.
 
+## Performance
+
+**beadroll had the fastest local agent loop** at all three tracker sizes,
+both after import and after 1,000 prior loops. Each loop ran five separate
+commands to list ready work, claim a task, show it, add a comment, and close it.
+
+| Issues | Prior loops | `bead` 0.2.0 | `br` 0.7.6 | `bd` 1.4.0 |
+|---:|---:|---:|---:|---:|
+| 250 | 0 | 119 ms | 692 ms | 4.76 s |
+| 250 | 1,000 | 126 ms | 651 ms | 5.05 s |
+| 2,500 | 0 | 180 ms | 1.71 s | 5.26 s |
+| 2,500 | 1,000 | 205 ms | 1.92 s | 5.63 s |
+| 25,000 | 0 | 1.37 s | 24.06 s | 22.78 s |
+| 25,000 | 1,000 | 1.20 s | 15.23 s | 23.48 s |
+
+These are median wall times over 20 runs after one warm-up. The
+[comparison harness](infra/compare.py) imports the same synthetic issues,
+rotates the tool order, and checks the ready lists and issue details.
+We built `bead` in release mode at
+[`50249a2a`](https://github.com/bpcakes/beadroll/commit/50249a2a17c01c72bb3fb00f4fb7e866ed3d3e05).
+Each benchmark group ran on four cores of an AMD Ryzen Threadripper 3970X
+under Linux. Groups shared the disk, so timings can vary with load.
+
+Writes stayed local. `bead` used `--offline`, so claims were provisional,
+and `bd` used embedded Dolt.
+
+With four or eight concurrent agents, `bd` with a persistent Dolt server
+had the highest throughput at every size. At 25,000 issues and eight agents,
+it completed 1.39 loops per second. `bead` completed 0.48 loops per second
+while publishing each write to a local Git remote.
+
 ## How it works
 
-Each machine appends events to its own journal under
-`~/.local/state/beadroll/<workspace>/`. Worktrees and clones on that machine
-share the store. Sync exchanges journals through `refs/beads/journal` on the
-coordination remote, which defaults to `origin`. Events record what their
-writer had seen, allowing every machine to reconstruct the same issue state.
+Each machine keeps its own append-only event journal under
+`~/.local/state/beadroll/<workspace>/`. Closing an issue adds an event.
+Reopening it adds another. You can see both changes with `bead log ID`.
+
+Worktrees and clones on the same machine share the store. Sync exchanges
+journals through `refs/beads/journal` on the coordination remote, which
+defaults to `origin`. Each event records which earlier changes its writer
+had seen, so machines with the same events reconstruct the same issue state.
+
+beadroll caches that state locally and can apply new events incrementally.
+`bead ready` uses an outline of the issues, and `bead show ID` loads the
+description and comments for the selected issue. If the cache is missing
+or invalid, beadroll rebuilds it from the journals.
 
 Claims use a conditional fast-forward push of the remote ref. A claim is
 exclusive only after the remote accepts it; an offline or unanswered claim is
