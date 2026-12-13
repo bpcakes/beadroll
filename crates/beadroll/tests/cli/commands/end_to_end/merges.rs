@@ -169,6 +169,12 @@ fn an_online_child_answers_the_key_its_publish_settled() {
     );
 }
 
+fn exchange_reasons(a: &Machine, b: &Machine, key: &str, action: &str, reasons: [&str; 2]) {
+    a.bead([action, key, "-r", reasons[0], "--offline"]);
+    b.bead([action, key, "-r", reasons[1]]);
+    settle(&[a, b]);
+}
+
 fn dependent(a: &Machine, b: &Machine, key: &str) -> String {
     let after = a.create("after x");
     a.bead(["dep", "add", &after, key]);
@@ -181,9 +187,13 @@ fn closes_with_different_reasons_are_a_conflict_a_new_close_settles() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     let after = dependent(&a, &b, &x);
-    a.bead(["close", &x, "-r", "fixed in abc", "--offline"]);
-    b.bead(["close", &x, "-r", "duplicate of another"]);
-    settle(&[&a, &b]);
+    exchange_reasons(
+        &a,
+        &b,
+        &x,
+        "close",
+        ["fixed in abc", "duplicate of another"],
+    );
     let shown = a.show(&x);
     let reasons: Vec<&str> = (shown["conflicts"]["status"].as_array())
         .unwrap_or_else(|| panic!("no status conflict: {shown:?}"))
@@ -211,9 +221,7 @@ fn deletes_with_different_reasons_are_one_tombstone() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     let after = dependent(&a, &b, &x);
-    a.bead(["delete", &x, "-r", "a duplicate", "--offline"]);
-    b.bead(["delete", &x, "-r", "obsolete"]);
-    settle(&[&a, &b]);
+    exchange_reasons(&a, &b, &x, "delete", ["a duplicate", "obsolete"]);
     assert!(a.show(&x).get("conflicts").is_none(), "{:?}", a.show(&x));
     assert!(
         a.ready().contains(&after),
@@ -225,9 +233,7 @@ fn deletes_with_different_reasons_are_one_tombstone() {
 fn closes_with_the_same_reason_agree() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    a.bead(["close", &x, "-r", "done", "--offline"]);
-    b.bead(["close", &x, "-r", "done"]);
-    settle(&[&a, &b]);
+    exchange_reasons(&a, &b, &x, "close", ["done", "done"]);
     let shown = a.show(&x);
     assert!(shown.get("conflicts").is_none(), "{shown:?}");
 }

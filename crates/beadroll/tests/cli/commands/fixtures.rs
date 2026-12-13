@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use beadroll_core::json::{Format, Object, write};
-use beadroll_store::Settings;
+use beadroll_store::{Clock, Settings, uuid7};
+use beadroll_test_support::events::Event;
 use beadroll_test_support::{
     GIT_IDENTITY, Json, Machine, Run, Sandbox, code, git, git_command, json, parse_json, path_text,
     run_within,
@@ -93,15 +94,23 @@ pub(crate) fn first_segment(machine: &Machine) -> PathBuf {
         .expect("a segment in the store")
 }
 
-pub(crate) fn write_segment(machine: &Machine, replica: &str, events: &[Json]) {
-    let dir = workspace_dir(machine).join("events").join(replica);
+pub(crate) fn write_segment(store: &Path, replica: &str, events: &[Json]) {
+    let dir = store.join("events").join(replica);
     std::fs::create_dir_all(&dir).expect("create replica dir");
-    let mut body = String::new();
-    for event in events {
-        body.push_str(&as_written(event));
-        body.push('\n');
-    }
+    let body = beadroll_store::encode_events(events).expect("journal lines");
     std::fs::write(dir.join("000001.jsonl"), body).expect("write segment");
+}
+
+pub(crate) fn newer_event(machine: &Machine, op: &str, issue: Option<&str>, data: Json) -> Json {
+    let info = machine.bead(["info"]).unwrap();
+    let id = uuid7(&Clock::system()).to_string();
+    Event::new(&id, op)
+        .replica("feedface")
+        .with("deps", info["frontier"].clone())
+        .actor(json!({"agent": "newer"}))
+        .issue(issue.unwrap_or(&id))
+        .data(data)
+        .json()
 }
 
 pub(crate) fn mirror(sandbox: &Sandbox, path: &Path) {

@@ -78,7 +78,7 @@ fn relative_tracked_remote_works_from_a_subdirectory() {
 fn relative_remote_given_to_init_in_a_subdirectory_works_from_the_top() {
     let sandbox = crate::sandbox();
     for (tracked, shown) in [(true, "True"), (false, "False")] {
-        let tracker = sandbox.bare(&format!("tracker-{shown}.git"));
+        let tracker = sandbox.bare(format!("tracker-{shown}.git"));
         let machine = Machine::new(&sandbox, &format!("typed-{shown}"));
         std::fs::create_dir(machine.checkout().join("src")).unwrap();
         let name = tracker

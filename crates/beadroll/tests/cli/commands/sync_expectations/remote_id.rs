@@ -1,4 +1,6 @@
-use beadroll_test_support::{Machine, code, git, parse_json};
+use beadroll_test_support::{Machine, git, parse_json};
+
+use super::mismatch;
 
 #[test]
 fn snapshot_omits_query_credentials_and_guards_sync_with_remote_id() {
@@ -53,48 +55,23 @@ fn snapshot_omits_query_credentials_and_guards_sync_with_remote_id() {
     let info_parsed = parse_json(&info_with_query.stdout).unwrap();
     assert_eq!(info_parsed["remote_id"], parsed["remote_id"]);
 
-    let stripped_does_not_match = a
-        .cmd([
-            "sync",
-            "--json",
-            "--expect-remote",
-            "https://example.invalid/repo.git",
-        ])
-        .env("BEAD_REMOTE", query_url)
-        .run();
-    assert_eq!(
-        code(&stripped_does_not_match),
-        "EXPECTATION_MISMATCH",
-        "{}",
-        stripped_does_not_match.stderr
-    );
-    assert!(
-        !stripped_does_not_match.stderr.contains("SAMPLE"),
-        "{}",
-        stripped_does_not_match.stderr
-    );
+    let check = |url, expected: &str| {
+        mismatch(
+            a.cmd(["sync", "--json", "--expect-remote", expected])
+                .env("BEAD_REMOTE", url)
+                .run(),
+        )
+    };
+    let stripped = check(query_url, "https://example.invalid/repo.git");
+    assert!(!stripped.contains("SAMPLE"), "{stripped}");
 
     for other in [
         "https://example.invalid/repo.git",
         "https://example.invalid/repo.git?access_token=OTHER",
+        &query_id,
     ] {
-        let changed = a
-            .cmd(["sync", "--json", "--expect-remote", &query_id])
-            .env("BEAD_REMOTE", other)
-            .run();
-        assert_eq!(code(&changed), "EXPECTATION_MISMATCH", "{}", changed.stderr);
+        check(other, &query_id);
     }
-
-    let literal_id_as_url = a
-        .cmd(["sync", "--json", "--expect-remote", &query_id])
-        .env("BEAD_REMOTE", &query_id)
-        .run();
-    assert_eq!(
-        code(&literal_id_as_url),
-        "EXPECTATION_MISMATCH",
-        "{}",
-        literal_id_as_url.stderr
-    );
 }
 
 #[test]
@@ -146,16 +123,12 @@ fn relative_remote_id_binds_to_the_checkout_destination() {
     assert_ne!(snap_a["remote_id"], snap_b["remote_id"]);
 
     let id_a = snap_a["remote_id"].as_str().unwrap().to_owned();
-    let wrong_checkout = machine
-        .cmd(["sync", "--json", "--expect-remote", &id_a])
-        .cwd(&repo_b)
-        .env("BEAD_WORKSPACE", "shared-rel")
-        .run();
-    assert_eq!(
-        code(&wrong_checkout),
-        "EXPECTATION_MISMATCH",
-        "{}",
-        wrong_checkout.stderr
+    mismatch(
+        machine
+            .cmd(["sync", "--json", "--expect-remote", &id_a])
+            .cwd(&repo_b)
+            .env("BEAD_WORKSPACE", "shared-rel")
+            .run(),
     );
     let refs_b = git(["for-each-ref", "refs/beads"], Some(&upstream_b));
     assert!(refs_b.trim().is_empty(), "synced to wrong repo: {refs_b}");

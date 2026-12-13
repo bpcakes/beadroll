@@ -4,11 +4,11 @@ use std::process::Stdio;
 use beadroll_core::json::write;
 use beadroll_store::glob_ending;
 use beadroll_test_support::{
-    Json, Machine, failure_code, git, json, json_line, parse_json, printed_id, segments,
+    Json, Machine, failure_code, git, json, json_line, parse_json, printed_id,
 };
 
 use crate::commands::fixtures::{count, ops};
-use crate::fixtures::{COMPACT_ASCII, crash_after_push};
+use crate::fixtures::{COMPACT_ASCII, crash_after_push, journal_events};
 
 fn remote_blob(remote: &Path, revision_path: &str) -> Vec<u8> {
     let output = beadroll_test_support::git_command()
@@ -100,15 +100,7 @@ fn malformed_attempt_is_inert_as_a_whole() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "q01-malformed").initialized("ex");
     let key = a.create("survivor");
-    let records: Vec<Json> = segments(&a.store())
-        .iter()
-        .flat_map(|path| {
-            let text = read_text(path);
-            text.lines()
-                .map(|line| parse_json(line).expect("a journal line is JSON"))
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    let records = journal_events(&a);
     let created = records
         .iter()
         .find(|event| event["op"] == Json::from("create"))

@@ -237,9 +237,8 @@ fn create_with_parent_preserves_publish_warning_alongside_unpublished_count() {
 #[test]
 fn update_status_closed_and_claimed_reopen_verify_post_exchange_state() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
+    let a = rust_machine(&sandbox, "a");
     let b = crate::rust_only(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
     let taken = a.create("taken over before update close");
     let disputed_update = a.create("concurrent update close");
     let disputed_reopen = a.create("concurrent claimed reopen");
@@ -296,9 +295,8 @@ fn update_status_closed_and_claimed_reopen_verify_post_exchange_state() {
 #[test]
 fn sync_after_remote_move_adopts_workspace_and_finalizes_against_it() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
+    let a = rust_machine(&sandbox, "a");
     let b = crate::rust_only(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
     let _published = a.create("published");
     b.bead(["sync"]);
 

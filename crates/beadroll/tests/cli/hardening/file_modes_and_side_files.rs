@@ -79,7 +79,7 @@ mod data_file_modes {
         for (umask, expected) in [(0o022, 0o644), (0o002, 0o664), (0o077, 0o600)] {
             let m = Machine::new(&sandbox, &format!("umask-{umask:o}"))
                 .with_bead(under_umask(&sandbox, umask));
-            let remote = sandbox.bare(&format!("r{umask:o}.git"));
+            let remote = sandbox.bare(format!("r{umask:o}.git"));
             let remote = remote.to_str().expect("a UTF-8 path");
             m.bead(["init", "--prefix", "ex", "--tracked", "--remote", remote]);
             let own = m.id();

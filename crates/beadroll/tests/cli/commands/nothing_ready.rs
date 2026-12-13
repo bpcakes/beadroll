@@ -4,6 +4,10 @@ use super::fixtures::{linked_record as issue, machine, ok};
 
 const PLAIN: &str = "Nothing is ready";
 
+fn task(key: &str, blockers: &[&str]) -> Json {
+    issue(key, json!({}), &[], blockers)
+}
+
 fn tracker(sandbox: &Sandbox, rows: &[Json]) -> Machine {
     let a = Machine::new(sandbox, "a");
     let rows = sandbox.records("issues.jsonl", rows);
@@ -34,9 +38,9 @@ fn ready_with_only_blocked_work_says_how_many_issues_are_blocked() {
     let a = tracker(
         &sandbox,
         &[
-            issue("ex-1", json!({}), &[], &["ex-2"]),
-            issue("ex-2", json!({}), &[], &["ex-1"]),
-            issue("ex-3", json!({}), &[], &["ex-4"]),
+            task("ex-1", &["ex-2"]),
+            task("ex-2", &["ex-1"]),
+            task("ex-3", &["ex-4"]),
             issue("ex-4", json!({"status": "deferred"}), &[], &[]),
         ],
     );
@@ -68,9 +72,9 @@ fn an_issue_both_blocked_and_held_is_counted_as_blocked_and_as_held() {
     let a = tracker(
         &sandbox,
         &[
-            issue("ex-1", json!({}), &[], &[]),
-            issue("ex-2", json!({}), &[], &["ex-1"]),
-            issue("ex-3", json!({}), &[], &["ex-1"]),
+            task("ex-1", &[]),
+            task("ex-2", &["ex-1"]),
+            task("ex-3", &["ex-1"]),
         ],
     );
     let other = a.cmd(["claim", "ex-1"]).thread("another-thread").run();
@@ -116,7 +120,7 @@ fn an_issue_kept_back_by_its_status_alone_is_counted_apart() {
         &[
             issue("ex-1", json!({"status": "in_progress"}), &[], &[]),
             issue("ex-2", json!({"status": "blocked"}), &[], &[]),
-            issue("ex-3", json!({}), &[], &[]),
+            task("ex-3", &[]),
         ],
     );
     let b = Machine::new(&sandbox, "b").synced();
@@ -160,12 +164,12 @@ fn the_counts_are_of_the_scope_and_under_the_filters_given() {
     let a = tracker(
         &sandbox,
         &[
-            issue("ex-g", json!({}), &[], &[]),
+            task("ex-g", &[]),
             issue("ex-a", json!({"issue_type": "epic"}), &[], &[]),
             issue("ex-a1", json!({"issue_type": "bug"}), &["ex-a"], &["ex-g"]),
             issue("ex-a2", json!({"labels": ["front"]}), &["ex-a"], &[]),
             issue("ex-a3", json!({"priority": 0}), &["ex-a2"], &["ex-g"]),
-            issue("ex-b", json!({}), &[], &[]),
+            task("ex-b", &[]),
             issue(
                 "ex-b1",
                 json!({"status": "closed", "closed_at": "2026-01-02T00:00:00Z"}),
@@ -208,9 +212,9 @@ fn a_limit_that_leaves_every_ready_issue_out_is_not_answered_with_why_nothing_is
     let a = tracker(
         &sandbox,
         &[
-            issue("ex-1", json!({}), &[], &[]),
-            issue("ex-2", json!({}), &[], &[]),
-            issue("ex-3", json!({}), &[], &["ex-1"]),
+            task("ex-1", &[]),
+            task("ex-2", &[]),
+            task("ex-3", &["ex-1"]),
         ],
     );
     assert_eq!(

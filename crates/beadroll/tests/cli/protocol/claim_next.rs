@@ -2,7 +2,9 @@ use beadroll_test_support::{
     Gate, Json, Machine, Run, Sandbox, beside, code, json_ids, parse_json,
 };
 
-use crate::commands::claim_next::{assert_second_claim, holder, issue, next, published, ready};
+use crate::commands::claim_next::{
+    assert_second_claim, holder, next, published, ranked_issues, ready,
+};
 use crate::commands::fixtures::{count, ok, ops};
 use crate::fixtures::{crash_after_push, error_message, pending_receipts as receipts};
 
@@ -15,9 +17,7 @@ const BETWEEN_FETCH_AND_PUSH: [&str; 5] = [
 ];
 
 fn two_machines(sandbox: &Sandbox, count: i64) -> (Machine, Machine) {
-    let rows: Vec<Json> = (1..=count)
-        .map(|n| issue(&format!("ex-{n}"), n.min(4), None))
-        .collect();
+    let rows = ranked_issues(count);
     let a = published(sandbox, crate::rust_only(sandbox, "a"), &rows);
     (a, Machine::new(sandbox, "b").synced())
 }

@@ -4,17 +4,16 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use beadroll_core::json::{Format, write};
 use beadroll_test_support::events::{Event, id_at};
 use beadroll_test_support::{
     GIT_IDENTITY, Json, Machine, code, git, json, json_id, json_ids, json_line, parse_json,
-    pool_map, segments,
+    pool_map,
 };
 
 use super::{column, length, sorted_codes};
 
 use crate::commands::fixtures::{commit_at, empty_commit};
-use crate::fixtures::worktree;
+use crate::fixtures::{journal_events, plant_ascii_journal, worktree};
 
 #[test]
 fn worktrees_and_clones_share_one_tracker_and_checkouts_stay_clean() {
@@ -269,17 +268,14 @@ fn assert_merge_status(machine: &Machine, keys: &[String], expected: &[Json]) {
 fn closed_elsewhere(a: &Machine, titles: &[(&str, &str)]) -> Vec<String> {
     let keys: Vec<String> = (titles.iter()).map(|(title, _)| a.create(title)).collect();
     let mut created = BTreeMap::new();
-    for path in segments(&a.store()) {
-        for row in std::fs::read_to_string(path).unwrap().lines() {
-            let event = parse_json(row).unwrap();
-            if let Some(key) = event["data"].get("key").and_then(Json::as_str) {
-                created.insert(key.to_owned(), event["id"].as_str().unwrap().to_owned());
-            }
+    for event in journal_events(a) {
+        if let Some(key) = event["data"].get("key").and_then(Json::as_str) {
+            created.insert(key.to_owned(), event["id"].as_str().unwrap().to_owned());
         }
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let millis = u64::try_from(now.as_millis()).unwrap() + 1_000;
-    let (mut journal, mut previous) = (String::new(), None);
+    let (mut journal, mut previous) = (Vec::new(), None);
     for (n, (key, (_, commit))) in keys.iter().zip(titles).enumerate() {
         let (event, uid) = (id_at(millis, n as u64), created[key].as_str());
         let deps: Vec<&str> = [Some(uid), previous.as_deref()]
@@ -291,12 +287,10 @@ fn closed_elsewhere(a: &Machine, titles: &[(&str, &str)]) -> Vec<String> {
             .deps(&deps)
             .issue(uid)
             .with("where", json!({"branch": "main", "commit": (*commit)}));
-        journal += &(write(&close.json(), Format::ASCII).unwrap() + "\n");
+        journal.push(close.json());
         previous = Some(event);
     }
-    let folder = a.store().join("events").join("ffffffff");
-    std::fs::create_dir(&folder).unwrap();
-    std::fs::write(folder.join("000001.jsonl"), journal).unwrap();
+    plant_ascii_journal(a, "ffffffff", &journal);
     keys
 }
 

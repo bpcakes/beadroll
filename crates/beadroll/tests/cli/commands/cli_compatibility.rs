@@ -1,7 +1,7 @@
-use std::path::Path;
-
 use beadroll_core::text::is_space;
 use beadroll_test_support::{Json, Machine, Sandbox, code, json, json_ids, json_line, parse_json};
+
+use crate::fixtures::journal_events;
 
 struct CompatSetup {
     sandbox: Sandbox,
@@ -411,7 +411,7 @@ fn metadata_excludes_local_machine_identifiers() {
         hostname(),
         format!("{}@", user()),
     ];
-    let events = journal_events(&a.store());
+    let events = journal_events(&a);
     assert!(
         !events.is_empty(),
         "no event read from the store's journals"
@@ -430,23 +430,6 @@ fn metadata_excludes_local_machine_identifiers() {
             "replica {replica:?} is not 8 lowercase hex digits"
         );
     }
-}
-
-fn journal_events(store: &Path) -> Vec<Json> {
-    let mut events = Vec::new();
-    for replica in std::fs::read_dir(store.join("events")).unwrap() {
-        let Ok(segments) = std::fs::read_dir(replica.unwrap().path()) else {
-            continue;
-        };
-        for segment in segments {
-            let path = segment.unwrap().path();
-            if path.to_str().unwrap().ends_with(".jsonl") {
-                let text = std::fs::read_to_string(&path).unwrap();
-                events.extend(text.lines().map(|line| parse_json(line).unwrap()));
-            }
-        }
-    }
-    events
 }
 
 fn user_home() -> String {

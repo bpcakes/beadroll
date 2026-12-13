@@ -103,6 +103,23 @@ pub(crate) fn events(path: &Path) -> Vec<Json> {
         .collect()
 }
 
+pub(crate) fn journal_events(machine: &Machine) -> Vec<Json> {
+    beadroll_test_support::segments(&machine.store())
+        .iter()
+        .flat_map(|path| events(path))
+        .collect()
+}
+
+pub(crate) fn plant_ascii_journal(machine: &Machine, replica: &str, rows: &[Json]) {
+    let dir = machine.store().join("events").join(replica);
+    std::fs::create_dir(&dir).expect("a new replica");
+    std::fs::write(
+        dir.join("000001.jsonl"),
+        beadroll_test_support::json_lines(rows),
+    )
+    .expect("the replica's journal");
+}
+
 pub(crate) fn last_event(machine: &Machine) -> Json {
     events(&last_own_segment(machine)).pop().expect("a record")
 }

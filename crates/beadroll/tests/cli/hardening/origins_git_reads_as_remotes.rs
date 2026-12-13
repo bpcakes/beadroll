@@ -78,7 +78,7 @@ fn scp_and_shorthand_origins_sync() {
     for (shape, template, env) in shapes {
         let name = format!("tracker-{shape}");
         let url = template.replace("{name}", &name);
-        sandbox.bare(&format!("{name}.git"));
+        sandbox.bare(format!("{name}.git"));
         let mut a = Machine::new(&sandbox, &format!("{shape}-a"));
         let mut b = Machine::new(&sandbox, &format!("{shape}-b"));
         for machine in [&mut a, &mut b] {

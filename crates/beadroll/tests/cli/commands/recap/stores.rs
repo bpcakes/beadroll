@@ -17,6 +17,12 @@ fn beside(machine: &Machine, make: fn(&Sandbox, &str) -> Machine) -> (Sandbox, M
     (sandbox, other)
 }
 
+fn two_trackers(machine: &Machine, make: fn(&Sandbox, &str) -> Machine) -> (Sandbox, Machine) {
+    let (sandbox, other) = beside(machine, make);
+    machine.bead(["init", "--prefix", "one"]);
+    (sandbox, other.initialized("two"))
+}
+
 fn after_recap(machine: &Machine, make: fn(&Sandbox, &str) -> Machine) -> (Sandbox, Machine) {
     let second = beside(machine, make);
     machine.bead(["init", "--prefix", "one"]);
@@ -58,9 +64,7 @@ fn earlier(machine: &Machine, args: &[&str]) {
 fn every_tracker_shows_from_anywhere_without_git_or_the_network() {
     let sandbox = crate::sandbox();
     let a = crate::rust_only(&sandbox, "a");
-    let (_other, b) = beside(&a, crate::rust_only);
-    a.bead(["init", "--prefix", "one"]);
-    b.bead(["init", "--prefix", "two"]);
+    let (_other, b) = two_trackers(&a, crate::rust_only);
     let one = a.create("First repository");
     let two = b.create("Second repository");
     let listed = std::fs::read_dir(a.home()).unwrap().count();
@@ -165,9 +169,7 @@ fn a_home_without_trackers_says_so_and_succeeds() {
 fn a_tracker_that_cannot_be_read_is_reported_and_the_others_still_show() {
     let sandbox = crate::sandbox();
     let a = crate::rust_only(&sandbox, "a");
-    let (_other, b) = beside(&a, Machine::new);
-    a.bead(["init", "--prefix", "one"]);
-    b.bead(["init", "--prefix", "two"]);
+    let (_other, b) = two_trackers(&a, Machine::new);
     a.create("In the damaged store");
     b.create("In the healthy store");
     let healthy_id = b.bead(["info"]).unwrap()["workspace"].clone();
@@ -236,9 +238,7 @@ fn a_store_whose_journal_bead_cannot_inspect_is_reported_and_shows_once_it_can()
     }
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
-    let (_other, b) = beside(&a, Machine::new);
-    a.bead(["init", "--prefix", "one"]);
-    b.bead(["init", "--prefix", "two"]);
+    let (_other, b) = two_trackers(&a, Machine::new);
     a.create("Readable");
     b.create("Behind a directory bead cannot search");
     let store = workspace_dir(&b);

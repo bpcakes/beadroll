@@ -5,7 +5,7 @@ use super::fixtures::races::{
     NO_PUBLISH, during_sibling_sync, fetch_without_publishing, publish_key_collision,
     publish_losing_close, renumbered_key,
 };
-use super::fixtures::{machine, rust_machine, write_segment};
+use super::fixtures::{machine, rust_machine, workspace_dir, write_segment};
 
 fn disputed_status(sandbox: &Sandbox, title: &str, reason: &str) -> (Machine, String) {
     let a = rust_machine(sandbox, "a");
@@ -179,7 +179,7 @@ fn competing_set(
         .issue(uid)
         .data(json!({"fields": fields}))
         .json();
-    write_segment(&b, "b1b2c3d4", &[event]);
+    write_segment(&workspace_dir(&b), "b1b2c3d4", &[event]);
 
     a.bead(["update", &key, option, value, "--offline"]);
     b.bead(["sync"]);
