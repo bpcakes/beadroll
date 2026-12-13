@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, json_ids};
+use beadroll_test_support::{Json, Machine, json, json_ids};
 
 #[test]
 fn search_snippets_preserve_match_after_expanding_unicode_case_fold() {
@@ -29,6 +29,30 @@ fn search_matches_greek_final_sigma_with_snippets() {
     assert_eq!(arr.len(), 1, "{greek_hits:?}");
     assert_eq!(arr[0]["id"].as_str(), Some(greek.as_str()));
     assert_eq!(arr[0]["matches"][0]["snippet"].as_str(), Some("ΟΣ"));
+}
+
+#[test]
+fn search_keeps_field_order_and_original_comment_indices_when_capping_snippets() {
+    let (_sandbox, m) = crate::tracker("search");
+    let key = m.create_with("Scope title", &["-d", "scope description"]);
+    for text in ["preface", "scope first", "scope last"] {
+        m.bead(["comments", "add", &key, text]).unwrap();
+    }
+
+    let hits = m.bead(["search", "scope"]).unwrap();
+    assert_eq!(
+        hits[0]["matches"],
+        json!([
+            {"field": "title", "snippet": "Scope title"},
+            {"field": "description", "snippet": "scope description"},
+            {"field": "comment[1]", "snippet": "scope first"}
+        ])
+    );
+    let last = m.bead(["search", "last"]).unwrap();
+    assert_eq!(
+        last[0]["matches"],
+        json!([{"field":"comment[2]", "snippet":"scope last"}])
+    );
 }
 
 #[test]
