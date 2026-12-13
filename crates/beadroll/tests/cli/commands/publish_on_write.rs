@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, Sandbox, json, json_line};
+use beadroll_test_support::{Json, Machine, Sandbox, json, json_line, json_record};
 
 use super::fixtures::clone_mirror;
 use super::fixtures::races::during_sibling_sync;
@@ -185,7 +185,7 @@ fn init_with_an_import_publishes_the_tracker_at_once() {
     let record = json!({"id": "im-1", "title": "imported", "status": "open", "priority": 2,
                         "issue_type": "task", "created_at": "2026-01-01T00:00:00Z",
                         "updated_at": "2026-01-01T00:00:00Z"});
-    std::fs::write(&source, json_line(&record) + "\n").unwrap();
+    std::fs::write(&source, json_record(&record)).unwrap();
     let one = Machine::new(&fresh, "one");
     let made = one
         .bead([

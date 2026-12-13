@@ -3,7 +3,7 @@ use std::io::Write as _;
 
 use beadroll_core::json::Value;
 use beadroll_store::{Clock, uuid7};
-use beadroll_test_support::{json, json_line, json_lines, parse_json};
+use beadroll_test_support::{json, json_lines, json_record, parse_json};
 
 use super::fixtures::first_segment;
 
@@ -31,7 +31,7 @@ fn list_and_show_print_legacy_boolean_priorities_as_numbers() {
                     };
                     fields.insert("priority".into(), Value::Bool(flag));
                 }
-                json_line(&event) + "\n"
+                json_record(&event)
             })
             .collect();
         std::fs::write(&path, legacy).unwrap();

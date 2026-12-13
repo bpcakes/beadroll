@@ -4,11 +4,11 @@ use beadroll_core::id::EventId;
 use beadroll_core::journal::{Journal, LegacyRecordKind};
 use beadroll_store::Sourced;
 use beadroll_test_support::events::{Event, id};
-use beadroll_test_support::{Machine, Sandbox, built_bead, json, json_line};
+use beadroll_test_support::{Machine, Sandbox, built_bead, json, json_record};
 
 use super::super::tests::{
-    canonical_machine, claimed_machine, dependent_blob, event_blob, publish_events_tree,
-    segment_tree, synced_peer,
+    canonical_machine, claimed_machine, dependent_blob, event_blob, event_blob_with_size,
+    publish_events_tree, segment_tree, synced_peer,
 };
 use crate::Error;
 use crate::link::Link;
@@ -71,15 +71,14 @@ fn dag_aliased_legacy_blobs_are_scanned_once_and_resolve_matching_writer() {
             .replica(replica)
             .data(json!({"text": (padding.as_str())}))
             .json();
-        let bytes = format!("{}\n", json_line(&event));
-        let blob = sandbox.origin_blob(bytes.as_bytes());
+        let (blob, size) = event_blob_with_size(&sandbox, &event);
         let entries: Vec<_> = names
             .iter()
             .map(|name| (name.as_str(), blob.as_str()))
             .collect();
         (
             plant_many_legacy_folders(&sandbox, &id(1), &entries),
-            bytes.len() + 64,
+            size + 64,
         )
     };
     let (matching_tip, tight_limit) = plant(1, "legacy-0199");
@@ -110,9 +109,7 @@ fn distinct_legacy_blobs_exceeding_scan_limit_fail_closed_as_git_error() {
             .replica(&format!("legacy-{n:02}"))
             .data(json!({"text": (fill.to_string().repeat(2048))}))
             .json();
-        let bytes = format!("{}\n", json_line(&ev));
-        let oid = sandbox.origin_blob(bytes.as_bytes());
-        (oid, bytes.len())
+        event_blob_with_size(&sandbox, &ev)
     };
     let (blob_a, len_a) = make_blob(1, 'a');
     let (blob_b, len_b) = make_blob(2, 'b');
@@ -142,17 +139,17 @@ fn distinct_legacy_blobs_exceeding_scan_limit_fail_closed_as_git_error() {
 fn legacy_digester_caps_distinct_variants_per_id_and_handles_invalid_and_unadmitted() {
     let journal = Journal::new();
     let digester = journal.legacy_digester();
-    let target = EventId::parse(&id(1)).unwrap();
+    let target_id = id(1);
+    let target = EventId::parse(&target_id).unwrap();
     let wanted = BTreeSet::from([target]);
 
     let mut crowded = String::new();
     for n in 0..50 {
-        let ev = Event::new(&id(1), "comment")
+        let ev = Event::new(&target_id, "comment")
             .replica("legacy-box")
             .data(json!({"text": (format!("variant-{n}"))}))
             .json();
-        crowded.push_str(&json_line(&ev));
-        crowded.push('\n');
+        crowded.push_str(&json_record(&ev));
     }
     crowded.push_str(r#"{"v":1,"torn"#);
     let matches = digester.scan_segment(crowded.as_bytes(), &wanted);
@@ -167,7 +164,6 @@ fn legacy_digester_caps_distinct_variants_per_id_and_handles_invalid_and_unadmit
             .all(|m| m.id == target && matches!(m.kind, LegacyRecordKind::Valid { .. }))
     );
 
-    let target_id = id(1);
     let invalid = json!({
         "v": 1,
         "id": (target_id.as_str()),
@@ -176,7 +172,7 @@ fn legacy_digester_caps_distinct_variants_per_id_and_handles_invalid_and_unadmit
         "op": "comment",
         "data": {},
     });
-    let invalid_bytes = format!("{}\n", json_line(&invalid));
+    let invalid_bytes = json_record(&invalid);
     let invalid_matches = digester.scan_segment(invalid_bytes.as_bytes(), &wanted);
     assert_eq!(invalid_matches.len(), 1);
     assert!(matches!(
@@ -194,7 +190,7 @@ fn legacy_digester_caps_distinct_variants_per_id_and_handles_invalid_and_unadmit
         "issue": (target_id.as_str()),
         "data": {"ttl": 60},
     });
-    let attempt_bytes = format!("{}\n", json_line(&future_attempt));
+    let attempt_bytes = json_record(&future_attempt);
     let attempt_matches = digester.scan_attempt(attempt_bytes.as_bytes(), &wanted);
     assert_eq!(attempt_matches.len(), 1);
     assert_eq!(attempt_matches[0].kind, LegacyRecordKind::Unadmitted);
@@ -209,12 +205,11 @@ fn matching_records_share_the_listed_legacy_path() {
     for number in 1..=128 {
         let event_id = id(number);
         wanted.insert(EventId::parse(&event_id).unwrap());
-        records.push_str(&json_line(
+        records.push_str(&json_record(
             &Event::new(&event_id, "comment")
                 .replica("legacy-box")
                 .json(),
         ));
-        records.push('\n');
     }
     let oid = sandbox.origin_blob(records.as_bytes());
     plant_many_legacy_folders(&sandbox, &id(1), &[("legacy-box", &oid)]);

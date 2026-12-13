@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use beadroll_test_support::{Json, Machine, Sandbox, converge, json_line, parse_json};
+use beadroll_test_support::{Json, Machine, Sandbox, converge, json_record, parse_json};
 
 use crate::fixtures::blocking_record as record;
 
@@ -11,7 +11,7 @@ fn path(sandbox: &Sandbox, name: &str) -> PathBuf {
 fn setup(sandbox: &Sandbox) {
     let (a, b) = (record("ex-a", &["ex-b"]), record("ex-b", &[]));
     for (name, records) in [("a", vec![&a]), ("b", vec![&b]), ("ab", vec![&a, &b])] {
-        let text: String = records.into_iter().map(|r| json_line(r) + "\n").collect();
+        let text: String = records.into_iter().map(json_record).collect();
         std::fs::write(path(sandbox, name), text).unwrap();
     }
 }

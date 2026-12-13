@@ -1,5 +1,7 @@
 use beadroll_core::text::is_space;
-use beadroll_test_support::{Json, Machine, Sandbox, code, json, json_ids, json_line, parse_json};
+use beadroll_test_support::{
+    Json, Machine, Sandbox, code, json, json_ids, json_line, json_record, parse_json,
+};
 
 use crate::fixtures::journal_events;
 
@@ -370,7 +372,7 @@ fn import_preserves_dependency_metadata_extra_and_tombstone_mutation() {
             "metadata": "{\"kept\":true}", "thread_id": "meta-thread"
         }]
     });
-    std::fs::write(&src, json_line(&rec) + "\n").unwrap();
+    std::fs::write(&src, json_record(&rec)).unwrap();
     a.bead(["import", src.to_str().unwrap()]);
     a.bead(["delete", "ex-z", "--reason", "duplicate"]);
     let got = record(&a.export(), "ex-z");
@@ -387,7 +389,7 @@ fn imported_comment_zero_id_roundtrips() {
     let rec = json!({"id": "ex-z", "title": "zero comment", "comments": [{
         "id": 0, "author": "audit", "text": "zero", "created_at": "2026-01-01T00:00:00Z"
     }]});
-    std::fs::write(&src, json_line(&rec) + "\n").unwrap();
+    std::fs::write(&src, json_record(&rec)).unwrap();
     a.bead(["import", src.to_str().unwrap()]);
     let p = a.run(["export"]);
     p.assert_ok();

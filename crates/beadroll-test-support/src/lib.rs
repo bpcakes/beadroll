@@ -89,6 +89,7 @@ fn written(value: &Json, format: beadroll_core::json::Format) -> String {
         .unwrap_or_else(|error| panic!("{value:?} cannot be written: {error}"))
 }
 
+/// Returns the ASCII JSON of a value without a line ending.
 pub fn json_line(value: &Json) -> String {
     written(value, beadroll_core::json::Format::ASCII)
 }
@@ -108,8 +109,13 @@ pub fn last_line(text: &str) -> &str {
         .unwrap_or_default()
 }
 
+/// Returns one ASCII JSON record with its terminating newline.
+pub fn json_record(value: &Json) -> String {
+    json_line(value) + "\n"
+}
+
 pub fn json_lines(rows: &[Json]) -> String {
-    rows.iter().map(|row| json_line(row) + "\n").collect()
+    rows.iter().map(json_record).collect()
 }
 
 pub fn skipped_as_root(why: &str) -> bool {
@@ -129,7 +135,18 @@ pub fn executable(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Json, last_line, parse_json, printed_id};
+    use super::{Json, json_line, json_lines, last_line, parse_json, printed_id};
+
+    #[test]
+    fn ascii_records_escape_newlines_and_terminate_each_row_once() {
+        let row = parse_json(r#"{"note":"é\n"}"#).unwrap();
+        assert_eq!(json_line(&row), r#"{"note": "\u00e9\n"}"#);
+        assert_eq!(
+            json_lines(&[row, Json::Null]),
+            "{\"note\": \"\\u00e9\\n\"}\nnull\n"
+        );
+        assert_eq!(json_lines(&[]), "");
+    }
 
     #[test]
     fn the_last_line_is_the_last_one_with_text() {

@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, json, json_line};
+use beadroll_test_support::{Json, Machine, json, json_line, json_record};
 
 #[test]
 fn show_and_dep_list_report_an_unresolved_imported_dependency() {
@@ -18,7 +18,7 @@ fn show_and_dep_list_report_an_unresolved_imported_dependency() {
         ],
     });
     let path = sandbox.root().join("a.jsonl");
-    std::fs::write(&path, json_line(&rec) + "\n").unwrap();
+    std::fs::write(&path, json_record(&rec)).unwrap();
     let machine = Machine::new(&sandbox, "vis").initialized("ex");
     machine.bead(["import", path.to_str().expect("a UTF-8 path")]);
 

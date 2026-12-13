@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use beadroll_git::normalize_remote;
 use beadroll_test_support::{
-    Json, Machine, Run, Sandbox, code, git, head, json, json_line, json_member, path_text,
+    Json, Machine, Run, Sandbox, code, git, head, json, json_member, json_record, path_text,
     printed_id,
 };
 use sha2::{Digest as _, Sha256};
@@ -11,7 +11,7 @@ use crate::fixtures::read_json;
 
 fn seed_repo(sandbox: &Sandbox, name: &str, origin: &Path, config: &Json) -> PathBuf {
     let checkout = sandbox.clone(name, Some(origin));
-    std::fs::write(checkout.join(".beadroll.json"), json_line(config) + "\n").unwrap();
+    std::fs::write(checkout.join(".beadroll.json"), json_record(config)).unwrap();
     git(["add", "-A"], Some(&checkout));
     git(
         beadroll_test_support::GIT_IDENTITY
@@ -146,7 +146,7 @@ fn tracked_remote_change_does_not_silently_move_an_existing_store() {
         panic!("{config:?} is not an object");
     };
     config.insert("remote".into(), Json::from(path_text(&evil)));
-    std::fs::write(&config_path, json_line(&Json::Object(config)) + "\n").unwrap();
+    std::fs::write(&config_path, json_record(&Json::Object(config))).unwrap();
 
     let sync = a.run(["sync", "--json"]);
     assert_eq!(
