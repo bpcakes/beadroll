@@ -57,6 +57,10 @@ impl ObjectHeader {
         })
     }
 
+    pub fn exceeds(&self, max_bytes: usize) -> bool {
+        self.size.is_none_or(|size| size > max_bytes as u64)
+    }
+
     pub fn for_object(line: &str, expected: &Oid) -> Option<Self> {
         Self::parse(line).filter(|header| &header.oid == expected)
     }
@@ -80,6 +84,8 @@ mod tests {
             let parsed = ObjectHeader::for_object(&line, &oid).unwrap();
             assert_eq!(parsed.kind, kind);
             assert_eq!(parsed.size, Some(17));
+            assert!(!parsed.exceeds(17));
+            assert!(parsed.exceeds(16));
             assert!(ObjectHeader::for_object(&line, &other).is_none());
         }
         for suffix in [
@@ -95,5 +101,7 @@ mod tests {
             assert!(ObjectHeader::parse(&format!("{oid} {suffix}")).is_none());
         }
         assert!(ObjectHeader::parse("HEAD blob 0").is_none());
+        let huge = format!("{oid} blob 18446744073709551616");
+        assert!(ObjectHeader::parse(&huge).unwrap().exceeds(usize::MAX));
     }
 }
