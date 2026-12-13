@@ -1,6 +1,7 @@
 use super::super::codec::Unreadable;
 use super::super::{Encoded, Projection, Record, decode_state, project};
 use super::fixture::{HERE, at, event_id, fields, journal};
+use crate::event::Field;
 use crate::json::{Object, Value};
 
 fn three() -> Vec<Record> {
@@ -285,10 +286,19 @@ fn tabled_records_accept_references_and_refuse_inline_entries() {
     tabled.trailer.done().unwrap();
 }
 
+/// Returns field numbers that neither a short register nor a text entry may name.
+fn invalid_register_fields() -> [(u8, &'static str); 4] {
+    [
+        (Field::CreatedAt.index() as u8, "a register field"),
+        (Field::UpdatedAt.index() as u8, "a register field"),
+        (Field::CreatedBy.index() as u8, "a register field"),
+        (u8::try_from(Field::ALL.len()).unwrap(), "a field"),
+    ]
+}
+
 #[test]
-fn state_decoder_refuses_duplicate_or_bookkeeping_short_registers() {
+fn state_decoder_refuses_duplicate_or_invalid_short_registers() {
     use super::super::codec::Writer;
-    use crate::event::Field;
 
     let (encoded, _) = project(journal(&three())).unwrap().encode(0);
     let state = &encoded.state;
@@ -307,44 +317,29 @@ fn state_decoder_refuses_duplicate_or_bookkeeping_short_registers() {
     let trailer_at =
         u64::from_le_bytes(duplicated[..8].try_into().unwrap()) + title_bytes.len() as u64;
     duplicated[..8].copy_from_slice(&trailer_at.to_le_bytes());
-    assert_eq!(
-        decode_state(&duplicated).err(),
-        Some(Unreadable("a field twice"))
-    );
-    assert_eq!(
-        refusal(Encoded {
-            state: duplicated,
-            index: encoded.index.clone(),
-            texts: Vec::new(),
-        }),
-        Some(Unreadable("a field twice"))
-    );
-
-    for bookkeeping in [Field::CreatedAt, Field::UpdatedAt, Field::CreatedBy] {
-        let mut bad = state.clone();
-        assert_eq!(bad[at], Field::Title.index() as u8);
-        bad[at] = bookkeeping.index() as u8;
-        assert_eq!(
-            decode_state(&bad).err(),
-            Some(Unreadable("a register field")),
-            "{bookkeeping:?}"
-        );
+    let reject = |bytes: Vec<u8>, reason: &'static str| {
+        assert_eq!(decode_state(&bytes).err(), Some(Unreadable(reason)));
         assert_eq!(
             refusal(Encoded {
-                state: bad,
+                state: bytes,
                 index: encoded.index.clone(),
                 texts: Vec::new(),
             }),
-            Some(Unreadable("a register field")),
-            "{bookkeeping:?}"
+            Some(Unreadable(reason))
         );
+    };
+    reject(duplicated, "a field twice");
+    assert_eq!(state[at], Field::Title.index() as u8);
+    for (number, reason) in invalid_register_fields() {
+        let mut bad = state.clone();
+        bad[at] = number;
+        reject(bad, reason);
     }
 }
 
 #[test]
-fn text_decoder_refuses_duplicate_or_bookkeeping_fields_without_mutating_registers() {
+fn text_decoder_refuses_duplicate_or_invalid_fields_without_mutating_registers() {
     use super::super::sum;
-    use crate::event::Field;
     use crate::state::{IdMap, TextPlace, Texts, ValueField};
 
     let mut create = fields("issue 2");
@@ -375,15 +370,11 @@ fn text_decoder_refuses_duplicate_or_bookkeeping_fields_without_mutating_registe
             assert!(!issue.texts().here());
             assert_eq!(issue.registers(), &before);
         };
-    for (field, reason) in [
-        (Field::Title, "a field twice"),
-        (Field::CreatedAt, "a register field"),
-        (Field::UpdatedAt, "a register field"),
-        (Field::CreatedBy, "a register field"),
-    ] {
+    let duplicate = (Field::Title.index() as u8, "a field twice");
+    for (number, reason) in std::iter::once(duplicate).chain(invalid_register_fields()) {
         let mut bytes = valid_texts.to_vec();
         bytes[0] = 4;
-        bytes.splice(3..3, [field.index() as u8, 0]);
+        bytes.splice(3..3, [number, 0]);
         let bad_place = TextPlace {
             at: 0,
             len: u32::try_from(bytes.len()).unwrap(),
@@ -391,7 +382,7 @@ fn text_decoder_refuses_duplicate_or_bookkeeping_fields_without_mutating_registe
         };
         let mut state = decoded.state().clone();
         let Texts::There(stored) = &mut state.issues.get_mut(&issue_uid).unwrap().texts else {
-            panic!("expected deferred texts for {field:?}")
+            panic!("expected deferred texts for field {number}")
         };
         stored.place = bad_place;
         reject(state, bad_place, &bytes, reason);

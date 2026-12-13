@@ -73,10 +73,7 @@ pub(crate) fn write_texts(issue: &Issue) -> Vec<u8> {
             }
         }
     }
-    w.byte(u8::from(issue.extra.is_some()));
-    if let Some(extra) = &issue.extra {
-        w.object(extra);
-    }
+    w.optional(issue.extra.as_deref(), Writer::object);
     write_edge_metadata(&mut w, &issue.dep_tags);
     write_history(&mut w, issue);
     w.finish()
@@ -161,42 +158,38 @@ struct History {
 }
 
 fn read_history(r: &mut Reader<'_>) -> Result<History, Unreadable> {
-    let mut ended = Vec::new();
-    for _ in 0..r.count()? {
-        ended.push(EndedClaim {
+    let ended = r.list(|r| {
+        Ok(EndedClaim {
             claim: read_claim(r)?,
             ending: r.id()?,
             ended_by: r.name()?,
             how: read_how(r)?,
             reason: r.optional_text()?,
-        });
-    }
-    let mut released = Vec::new();
-    for _ in 0..r.count()? {
-        released.push(ReleasedOffline {
+        })
+    })?;
+    let released = r.list(|r| {
+        Ok(ReleasedOffline {
             claim: read_offline(r)?,
             ending: r.id()?,
             ended_by: r.name()?,
             reason: r.optional_text()?,
-        });
-    }
-    let mut lost = Vec::new();
-    for _ in 0..r.count()? {
-        lost.push(LostClaim {
+        })
+    })?;
+    let lost = r.list(|r| {
+        Ok(LostClaim {
             by: r.name()?,
             held_by: r.name()?,
             event: r.id()?,
-        });
-    }
-    let mut stale = Vec::new();
-    for _ in 0..r.count()? {
-        stale.push(Stale {
+        })
+    })?;
+    let stale = r.list(|r| {
+        Ok(Stale {
             op: r.op_name()?,
             by: r.name()?,
             event: r.id()?,
             claim: r.optional_target()?,
-        });
-    }
+        })
+    })?;
     let mut reopen_notes = BTreeMap::new();
     for _ in 0..r.count()? {
         let event = r.id()?;
@@ -228,11 +221,9 @@ pub(crate) fn read_texts(
         return Err(Unreadable("texts of another place"));
     }
     let mut r = Reader::new(bytes);
-    let mut order = Vec::new();
     let mut seen_order: u32 = 0;
-    for _ in 0..r.count()? {
-        let field = Field::ALL.get(r.index()?).copied();
-        let field = field.ok_or(Unreadable("a field"))?;
+    let order = r.list(|r| {
+        let field = r.variant(&Field::ALL, "a field")?;
         if field != Field::Status && ValueField::new(field).is_none() {
             return Err(Unreadable("a register field"));
         }
@@ -247,28 +238,25 @@ pub(crate) fn read_texts(
         }
         let read = if long {
             let value_field = ValueField::new(field).ok_or(Unreadable("a long field"))?;
-            Some((value_field, read_tags(&mut r)?))
+            Some((value_field, read_tags(r)?))
         } else {
             None
         };
-        order.push((field, read));
-    }
-    let mut comments = Vec::new();
-    for _ in 0..r.count()? {
-        comments.push(match r.byte()? {
-            0 => Comment::Native {
-                uid: r.id()?,
-                seq: r.number()?,
-                author: r.name()?,
-                by: r.optional_name()?,
-                text: r.text()?,
-                where_: r.optional_shared()?,
-            },
-            1 => Comment::Imported(r.object()?),
-            _ => return Err(Unreadable("a comment")),
-        });
-    }
-    let extra = r.flag()?.then(|| r.object()).transpose()?.map(Box::new);
+        Ok((field, read))
+    })?;
+    let comments = r.list(|r| match r.byte()? {
+        0 => Ok(Comment::Native {
+            uid: r.id()?,
+            seq: r.number()?,
+            author: r.name()?,
+            by: r.optional_name()?,
+            text: r.text()?,
+            where_: r.optional_shared()?,
+        }),
+        1 => r.object().map(Comment::Imported),
+        _ => Err(Unreadable("a comment")),
+    })?;
+    let extra = r.optional(Reader::object)?.map(Box::new);
     let metadata = read_edge_metadata(&mut r)?;
     let history = read_history(&mut r)?;
     r.done()?;

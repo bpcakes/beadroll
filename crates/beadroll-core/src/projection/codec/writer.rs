@@ -188,7 +188,11 @@ impl Writer {
         self.out.push(byte);
     }
 
-    fn optional<T>(&mut self, value: Option<T>, write: impl FnOnce(&mut Self, T)) {
+    pub(in super::super) fn optional<T>(
+        &mut self,
+        value: Option<T>,
+        write: impl FnOnce(&mut Self, T),
+    ) {
         self.byte(u8::from(value.is_some()));
         if let Some(value) = value {
             write(self, value);

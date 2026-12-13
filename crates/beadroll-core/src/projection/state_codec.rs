@@ -150,22 +150,22 @@ pub(crate) fn read_state(
         return Err(Unreadable("a key twice"));
     }
     let keys = from..r.at();
-    for _ in 0..r.count()? {
-        st.renames.push(Rename {
+    st.renames = r.list(|r| {
+        Ok(Rename {
             from: r.text()?,
             to: r.text()?,
             replica: r.text()?,
             uid: r.id()?,
-        });
-    }
-    for _ in 0..r.count()? {
-        st.integrity.push(Integrity {
+        })
+    })?;
+    st.integrity = r.list(|r| {
+        Ok(Integrity {
             event: r.optional_id()?,
             issue: r.optional_text()?,
             problem: r.text()?,
             origin: r.optional_text()?,
-        });
-    }
+        })
+    })?;
     st.pending = r.ids()?;
     st.placed_heads = r.ids()?;
     st.orphans = r.number()?;
@@ -265,11 +265,10 @@ pub(super) fn write_issue(w: &mut Writer, issue: &Issue, place: TextPlace, knowl
     for field in &stored.disputed {
         w.count(field.index());
     }
-    w.byte(u8::from(stored.ended.is_some()));
-    if let Some(ended) = &stored.ended {
+    w.optional(stored.ended.as_ref(), |w, ended| {
         w.name(&ended.by);
         write_how(w, ended.how);
-    }
+    });
     let writers: Vec<(EventId, &crate::journal::Event)> = (asked(issue).into_iter())
         .filter_map(|id| Some((id, knowledge.events.get(&id)?)))
         .collect();
@@ -291,20 +290,15 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
         own_closed_at: r.flag()?,
         own_close_reason: r.flag()?,
     };
-    let mut reg = Vec::new();
-    for _ in 0..r.count()? {
-        let field = Field::ALL.get(r.index()?).copied();
-        let field = field.ok_or(Unreadable("a field"))?;
+    let reg = r.list(|r| {
+        let field = r.variant(&Field::ALL, "a field")?;
         if is_text(field) {
             return Err(Unreadable("a short field"));
         }
-        reg.push(read_register(r, field)?);
-    }
+        read_register(r, field)
+    })?;
     let reg = Registers::from_distinct(reg).ok_or(Unreadable("a field twice"))?;
-    let mut label_tags = Vec::new();
-    for _ in 0..r.count()? {
-        label_tags.push((r.text()?, read_ids(r)?));
-    }
+    let label_tags = r.list(|r| Ok((r.text()?, read_ids(r)?)))?;
     let dep_tags = read_edges(r)?;
     let dangling = read_dangling(r)?;
     let mut retracted = std::collections::BTreeMap::new();
@@ -326,17 +320,9 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
         len: r.small()?,
         sum: r.content_sum()?,
     };
-    let mut tags = Vec::new();
-    for _ in 0..r.count()? {
-        let field = Field::ALL.get(r.index()?).copied();
-        tags.push((field.ok_or(Unreadable("a long field"))?, r.ids()?));
-    }
-    let mut disputed = Vec::new();
-    for _ in 0..r.count()? {
-        let field = Field::ALL.get(r.index()?).copied();
-        disputed.push(field.ok_or(Unreadable("a long field"))?);
-    }
-    let ended = r.flag()?.then(|| read_ended(r)).transpose()?;
+    let tags = r.list(|r| Ok((r.variant(&Field::ALL, "a long field")?, r.ids()?)))?;
+    let disputed = r.list(|r| r.variant(&Field::ALL, "a long field"))?;
+    let ended = r.optional(read_ended)?;
     for _ in 0..r.count()? {
         let id = r.id()?;
         let event =
