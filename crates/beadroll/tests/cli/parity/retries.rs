@@ -1,9 +1,10 @@
-use std::process::Output;
+use beadroll_test_support::{Json, Machine, Sandbox};
 
-use beadroll_test_support::{Json, Machine, parse_json};
+use super::json;
+use super::receipts::{CRASH_AFTER, call, receipts, tracker};
+use crate::fixtures::{error_document, error_message};
 
-use super::receipts::{CRASH_AFTER, call, ok, receipts, tracker};
-
+const INPUT: &str = "from stdin\n";
 const RETRIED: [&str; 7] = [
     "update",
     "ex-a",
@@ -14,19 +15,26 @@ const RETRIED: [&str; 7] = [
     "-",
 ];
 
-fn code(out: &Output) -> String {
-    assert_eq!(
-        out.status.code(),
-        Some(1),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
+fn crash_after_push(sandbox: &Sandbox, a: &Machine, args: &[&str], input: &str) {
+    tracker(sandbox, a);
+    let stopped = call(a, args, input, &[CRASH_AFTER]);
+    assert_eq!(stopped.returncode(), 99, "{}", stopped.stderr);
+}
+
+fn retry_update(a: &Machine, input: &str) {
+    call(a, &RETRIED, input, &[]).assert_ok();
+}
+
+fn assert_retired(a: &Machine, expected_ops: &[&str]) {
+    assert_eq!(ops_by_a(a), expected_ops);
+    assert!(
+        receipts(a).is_empty(),
+        "a recognised retry retires its receipt"
     );
-    let error = parse_json(&String::from_utf8_lossy(&out.stderr)).expect("a JSON error");
-    error["error"]["code"].as_str().expect("a code").to_owned()
 }
 
 fn ops_by_a(a: &Machine) -> Vec<String> {
-    let log = ok(a, &["log", "ex-a", "--limit", "0"]);
+    let log = json(a, &["log", "ex-a", "--limit", "0"]);
     log.as_array()
         .expect("a list")
         .iter()
@@ -44,17 +52,14 @@ enum Switch {
 fn retried(switch: Switch) {
     let sandbox = crate::sandbox();
     let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
-    tracker(&sandbox, &a);
-    let crashed = call(&a, &RETRIED, "from stdin\n", &[CRASH_AFTER]);
-    let said = String::from_utf8_lossy(&crashed.stderr);
-    assert_eq!(crashed.status.code(), Some(99), "{said}");
-    ok(&b, &["sync"]);
-    ok(&b, &["update", "ex-a", "--title", "newer title"]);
-    ok(&b, &["sync"]);
+    crash_after_push(&sandbox, &a, &RETRIED, INPUT);
+    json(&b, &["sync"]);
+    json(&b, &["update", "ex-a", "--title", "newer title"]);
+    json(&b, &["sync"]);
     if let Switch::AfterSync = switch {
-        ok(&a, &["sync"]);
+        json(&a, &["sync"]);
     }
-    let info = ok(&a, &["info"]);
+    let info = json(&a, &["info"]);
     let left = info["pending_ownership"].as_array().map(<[Json]>::len);
     match switch {
         Switch::AfterSync => assert_eq!(left, Some(0), "{switch:?}: sync settles the attempt"),
@@ -69,24 +74,19 @@ fn retried(switch: Switch) {
     let mut other = RETRIED.to_vec();
     other.push("--json");
     let elsewhere = [("BEAD_THREAD", "other-thread")];
-    let refused = call(&a, &other, "from stdin\n", &elsewhere);
-    assert_eq!(code(&refused), "ALREADY_CLAIMED");
+    let refused = call(&a, &other, INPUT, &elsewhere);
+    error_document(&refused, "ALREADY_CLAIMED");
     let failed = call(&a, &["claim", "ex-zzz", "--json"], "", &[]);
-    assert_eq!(code(&failed), "ISSUE_NOT_FOUND");
+    error_document(&failed, "ISSUE_NOT_FOUND");
     assert_eq!(receipts(&a).len(), 1);
 
-    let retry = call(&a, &RETRIED, "from stdin\n", &[]);
-    let said = String::from_utf8_lossy(&retry.stderr);
-    assert!(retry.status.success(), "{said}");
-    let shown = &ok(&a, &["show", "ex-a"])[0];
+    retry_update(&a, INPUT);
+    let shown = &json(&a, &["show", "ex-a"])[0];
     assert_eq!(shown["title"].as_str(), Some("newer title"));
-    assert_eq!(shown["description"].as_str(), Some("from stdin\n"));
+    assert_eq!(shown["description"].as_str(), Some(INPUT));
     assert_eq!(shown["claim"]["thread"].as_str(), Some("a-thread-0001"));
-    let again = "the request was applied again";
-    assert_eq!(ops_by_a(&a), ["create", "claim", "set"], "{again}");
-    let retired = "a recognised retry retires its receipt";
-    assert!(receipts(&a).is_empty(), "{retired}");
-    let info = ok(&a, &["info"]);
+    assert_retired(&a, &["create", "claim", "set"]);
+    let info = json(&a, &["info"]);
     let none = Json::Array(Vec::new());
     assert_eq!(info["pending_ownership"], none, "{switch:?}");
     assert_eq!(info["integrity"], none, "{switch:?}");
@@ -106,40 +106,26 @@ fn an_outstanding_request_is_settled_and_recognised() {
 fn changed_content_is_a_new_request() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
-    tracker(&sandbox, &a);
-    let crashed = call(&a, &RETRIED, "from stdin\n", &[CRASH_AFTER]);
-    let said = String::from_utf8_lossy(&crashed.stderr);
-    assert_eq!(crashed.status.code(), Some(99), "{said}");
+    crash_after_push(&sandbox, &a, &RETRIED, INPUT);
     assert_eq!(receipts(&a).len(), 1);
-    let changed = call(&a, &RETRIED, "changed\n", &[]);
-    let said = String::from_utf8_lossy(&changed.stderr);
-    assert!(changed.status.success(), "{said}");
-    let shown = &ok(&a, &["show", "ex-a"])[0];
+    retry_update(&a, "changed\n");
+    let shown = &json(&a, &["show", "ex-a"])[0];
     assert_eq!(shown["description"].as_str(), Some("changed\n"));
-    assert_eq!(ops_by_a(&a), ["create", "claim", "set", "set"]);
-    assert!(receipts(&a).is_empty(), "a receipt was kept");
+    assert_retired(&a, &["create", "claim", "set", "set"]);
 }
 
 #[test]
 fn a_retry_answers_for_a_claim_that_moved_on() {
     let sandbox = crate::sandbox();
     let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
-    tracker(&sandbox, &a);
-    let crashed = call(&a, &["claim", "ex-a"], "", &[CRASH_AFTER]);
-    let said = String::from_utf8_lossy(&crashed.stderr);
-    assert_eq!(crashed.status.code(), Some(99), "{said}");
-    ok(&b, &["sync"]);
-    ok(&b, &["takeover", "ex-a", "-r", "a went quiet"]);
+    crash_after_push(&sandbox, &a, &["claim", "ex-a"], "");
+    json(&b, &["sync"]);
+    json(&b, &["takeover", "ex-a", "-r", "a went quiet"]);
     let retry = call(&a, &["claim", "ex-a", "--json"], "", &[]);
-    assert_eq!(code(&retry), "ALREADY_CLAIMED");
-    let error = parse_json(&String::from_utf8_lossy(&retry.stderr)).expect("a JSON error");
-    let message = error["error"]["message"].as_str().expect("a message");
+    let message = error_message(&retry, "ALREADY_CLAIMED");
     let moved = "ex-a: your claim was accepted but is now held by ";
     assert!(message.starts_with(moved), "{message}");
-    let again = "the claim was applied again";
-    assert_eq!(ops_by_a(&a), ["create", "claim"], "{again}");
-    let retired = "a recognised retry retires its receipt";
-    assert!(receipts(&a).is_empty(), "{retired}");
+    assert_retired(&a, &["create", "claim"]);
 }
 
 #[test]
@@ -148,19 +134,14 @@ fn a_request_confirmed_before_a_stop_is_recognised() {
     let a = crate::rust_only(&sandbox, "a");
     tracker(&sandbox, &a);
     let stop = ("BEAD_FAILPOINTS", "ownership.after-confirm=exit(97)");
-    let stopped = call(&a, &RETRIED, "from stdin\n", &[stop]);
-    let said = String::from_utf8_lossy(&stopped.stderr);
-    assert_eq!(stopped.status.code(), Some(97), "{said}");
-    let pending = ok(&a, &["info"])["pending_ownership"]
+    let stopped = call(&a, &RETRIED, INPUT, &[stop]);
+    assert_eq!(stopped.returncode(), 97, "{}", stopped.stderr);
+    let pending = json(&a, &["info"])["pending_ownership"]
         .as_array()
         .map(<[Json]>::len);
     assert_eq!(pending, Some(2));
-    let retry = call(&a, &RETRIED, "from stdin\n", &[]);
-    let said = String::from_utf8_lossy(&retry.stderr);
-    assert!(retry.status.success(), "{said}");
-    assert_eq!(ops_by_a(&a), ["create", "claim", "set"]);
+    retry_update(&a, INPUT);
+    assert_retired(&a, &["create", "claim", "set"]);
     let none = Json::Array(Vec::new());
-    assert_eq!(ok(&a, &["info"])["pending_ownership"], none);
-    let retired = "a recognised retry retires its receipt";
-    assert!(receipts(&a).is_empty(), "{retired}");
+    assert_eq!(json(&a, &["info"])["pending_ownership"], none);
 }
