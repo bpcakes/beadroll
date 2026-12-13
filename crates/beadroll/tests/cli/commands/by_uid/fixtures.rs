@@ -1,12 +1,19 @@
-use beadroll_test_support::{Json, Machine, Sandbox, code, json_id, parse_json};
+use beadroll_test_support::{Json, Machine, Sandbox, code, json_id};
+
+use crate::fixtures::pending_receipts;
 
 pub(super) const NO_REBUILD: &str = "ownership.before-transaction=exit(97)";
 
+/// Returns the same command with JSON output requested before any option separator.
+pub(super) fn json_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    std::iter::once("--json")
+        .chain(args.iter().copied())
+        .collect()
+}
+
 #[track_caller]
 pub(super) fn retry_without_rebuild(machine: &Machine, args: &[&str]) -> Json {
-    let run = machine.cmd(args).env("BEAD_FAILPOINTS", NO_REBUILD).run();
-    assert_eq!(run.returncode(), 0, "{args:?}: {}", run.stderr);
-    parse_json(&run.stdout).expect("JSON output")
+    machine.cmd(args).failpoints(NO_REBUILD).run().assert_json()
 }
 
 pub(super) fn uid_of(value: &Json) -> String {
@@ -16,14 +23,13 @@ pub(super) fn uid_of(value: &Json) -> String {
         .to_owned()
 }
 
+#[track_caller]
 pub(super) fn bead_json(m: &Machine, args: &[&str]) -> Json {
-    let run = m.run(std::iter::once("--json").chain(args.iter().copied()));
-    assert_eq!(run.returncode(), 0, "{args:?}: {}", run.stderr);
-    parse_json(&run.stdout).expect("valid JSON output")
+    m.run(json_args(args)).assert_json()
 }
 
 pub(super) fn assert_code(m: &Machine, args: &[&str], expected: &str) {
-    let run = m.run(std::iter::once("--json").chain(args.iter().copied()));
+    let run = m.run(json_args(args));
     assert_eq!(run.returncode(), 1, "{args:?}: {run:?}");
     assert!(run.stdout.is_empty(), "{args:?}: {}", run.stdout);
     assert_eq!(code(&run), expected, "{args:?}: {}", run.stderr);
@@ -56,6 +62,17 @@ pub(super) struct CollidingChildren {
 }
 
 impl CollidingChildren {
+    #[track_caller]
+    pub(super) fn assert_recovered(&self, answer: &Json, uid: &str, key: &str, title: &str) {
+        let [issue] = answer.as_array().expect("a list of issues") else {
+            panic!("expected just the recovered issue in {answer:?}")
+        };
+        assert_eq!(issue["uid"].as_str(), Some(uid));
+        assert_eq!(issue["id"].as_str(), Some(key));
+        assert_eq!(issue["title"].as_str(), Some(title));
+        assert!(pending_receipts(&self.b).is_empty());
+    }
+
     pub(super) fn assert_untouched(&self, uid: &str, key: &str, title: &str) {
         let shown = self.b.bead(["show", "--by-uid", uid]).unwrap();
         let issue = &shown[0];

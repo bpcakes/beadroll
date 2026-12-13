@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
 
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Gate, Machine, Sandbox, beside, code, json, json_id};
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, code, json, json_id};
 
 use super::fixtures::{
-    CollidingChildren, NO_REBUILD, child_by_uid, retry_without_rebuild, two_machines, uid_of,
+    CollidingChildren, NO_REBUILD, child_by_uid, json_args, retry_without_rebuild, two_machines,
+    uid_of,
 };
 use crate::commands::fixtures::record;
 use crate::fixtures::{crash_after_push, error_message, pending_receipts};
@@ -33,7 +34,7 @@ enum PartialClaim {
 impl ShiftedPair {
     fn interrupt(&self, command: PartialClaim) -> Vec<&str> {
         self.b.bead(["claim", &self.first]);
-        let mut args = match command {
+        let args = match command {
             PartialClaim::Claim => vec!["claim", self.first.as_str(), self.second.as_str()],
             PartialClaim::Update => vec![
                 "update",
@@ -44,8 +45,21 @@ impl ShiftedPair {
         };
         crash_after_push(&self.b, &args);
         self.a.bead(["sync"]);
-        args.insert(0, "--json");
-        args
+        json_args(&args)
+    }
+
+    /// Returns the accepted answer in its original order after the sibling takes the first key.
+    #[track_caller]
+    fn recovered(&self, args: &[&str]) -> Json {
+        let reply = retry_without_rebuild(&self.b, args);
+        assert_eq!(reply.as_array().unwrap().len(), 2, "{reply:?}");
+        assert_eq!(reply[0]["uid"].as_str(), Some(self.a_uid.as_str()));
+        assert_eq!(reply[0]["id"].as_str(), Some(self.second.as_str()));
+        assert_eq!(reply[1]["uid"].as_str(), Some(self.b_uid.as_str()));
+        assert_eq!(reply[1]["id"].as_str(), Some(self.third.as_str()));
+        assert!(pending_receipts(&self.b).is_empty());
+        self.assert_sibling_untouched();
+        reply
     }
 
     fn assert_sibling_untouched(&self) {
@@ -208,14 +222,7 @@ fn interrupted_partial_claim_and_update_after_key_shift_recover_original_order()
         let pair = setup_shifted_pair(&sandbox);
         let args = pair.interrupt(command);
 
-        let retried = retry_without_rebuild(&pair.b, &args);
-        assert_eq!(retried[0]["uid"].as_str(), Some(pair.a_uid.as_str()));
-        assert_eq!(retried[0]["id"].as_str(), Some(pair.second.as_str()));
-        assert_eq!(retried[1]["uid"].as_str(), Some(pair.b_uid.as_str()));
-        assert_eq!(retried[1]["id"].as_str(), Some(pair.third.as_str()));
-        assert!(pending_receipts(&pair.b).is_empty());
-
-        pair.assert_sibling_untouched();
+        pair.recovered(&args);
     }
 }
 
@@ -309,17 +316,8 @@ fn interrupted_update_claim_with_partial_label_removal_survives_key_shift() {
 
     pair.a.bead(["sync"]);
 
-    let mut json_args = vec!["--json"];
-    json_args.extend_from_slice(&args);
-    let updated = retry_without_rebuild(&pair.b, &json_args);
-    assert_eq!(updated[0]["uid"].as_str(), Some(pair.a_uid.as_str()));
-    assert_eq!(updated[0]["id"].as_str(), Some(pair.second.as_str()));
-    assert_eq!(updated[1]["uid"].as_str(), Some(pair.b_uid.as_str()));
-    assert_eq!(updated[1]["id"].as_str(), Some(pair.third.as_str()));
+    let updated = pair.recovered(&json_args(&args));
     assert!(updated[1].get("labels").is_none(), "{updated:?}");
-    assert!(pending_receipts(&pair.b).is_empty());
-
-    pair.assert_sibling_untouched();
 }
 
 #[test]
@@ -394,11 +392,5 @@ fn corrupt_mismatched_or_unreadable_attempt_on_release_retry_keeps_receipt_and_f
     std::fs::remove_dir(&attempt).expect("remove attempt dir");
     std::fs::write(&attempt, &original).expect("restore attempt");
     let released = retry_without_rebuild(&setup.b, &["release", &setup.first, "--json"]);
-    assert_eq!(
-        released[0]["uid"].as_str(),
-        Some(setup.child_b_uid.as_str())
-    );
-    assert_eq!(released[0]["id"].as_str(), Some(setup.second.as_str()));
-    assert_eq!(released[0]["title"].as_str(), Some("From B"));
-    assert!(pending_receipts(&setup.b).is_empty());
+    setup.assert_recovered(&released, &setup.child_b_uid, &setup.second, "From B");
 }
