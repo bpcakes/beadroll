@@ -319,6 +319,14 @@ mod tests {
         );
     }
 
+    #[track_caller]
+    fn assert_io_at(err: Error, path: &Path) {
+        assert!(
+            matches!(&err, Error::Io(io) if io.path.as_deref() == Some(path)),
+            "{err}"
+        );
+    }
+
     #[test]
     fn probe_errors_propagate_through_exact_entry_and_cache_instead_of_absent() {
         let dir = tempfile::tempdir().unwrap();
@@ -333,17 +341,11 @@ mod tests {
         };
 
         let err = check_exact_entry_with(&folder, "claims", deny).unwrap_err();
-        assert!(
-            matches!(&err, Error::Io(io) if io.path.as_ref() == Some(&target)),
-            "{err}"
-        );
+        assert_io_at(err, &target);
 
         let mut cache = ExactEntryCache::default();
         let err = cache.check_with(&folder, "claims", deny).unwrap_err();
-        assert!(
-            matches!(&err, Error::Io(io) if io.path.as_ref() == Some(&target)),
-            "{err}"
-        );
+        assert_io_at(err, &target);
 
         let mut calls = 0;
         let err = cache
@@ -353,31 +355,19 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(calls, 2);
-        assert!(
-            matches!(&err, Error::Io(io) if io.path.as_ref() == Some(&target)),
-            "{err}"
-        );
+        assert_io_at(err, &target);
 
         let err = check_exact_leaf_with(&folder, "claims", deny).unwrap_err();
-        assert!(
-            matches!(&err, Error::Io(io) if io.path.as_ref() == Some(&target)),
-            "{err}"
-        );
+        assert_io_at(err, &target);
 
         // Real OS non-NotFound error (ENOTDIR) propagates unconditionally, even as root.
         let regular_file = dir.path().join("not-a-dir");
         std::fs::write(&regular_file, b"").unwrap();
         let nested = regular_file.join("claims");
         let err = target_exists(&nested).unwrap_err();
-        assert!(
-            matches!(&err, Error::Io(io) if io.path.as_ref() == Some(&nested)),
-            "{err}"
-        );
+        assert_io_at(err, &nested);
         let err = check_exact_leaf(&regular_file, "claims").unwrap_err();
-        assert!(
-            matches!(&err, Error::Io(io) if io.path.as_ref() == Some(&nested)),
-            "{err}"
-        );
+        assert_io_at(err, &nested);
     }
 
     #[test]
