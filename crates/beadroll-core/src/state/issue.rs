@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use super::claim::{
     ActiveHolder, Claim, ClaimKind, Ended, EndedClaim, LostClaim, Provisional, ReleasedOffline,
@@ -23,9 +23,8 @@ pub struct Issue {
     pub(crate) key: String,
     pub(crate) stamps: Stamps,
     pub(crate) reg: Registers,
-    pub(crate) label_tags: VecMap<String, IdSet>,
+    pub(crate) labels: LabelTags,
     pub(crate) dep_tags: DepTags,
-    pub(crate) labels: BTreeSet<String>,
     pub(crate) comments: Vec<Comment>,
     pub(crate) extra: Option<Box<Object>>,
     pub(crate) dangling: DanglingList,
@@ -92,17 +91,56 @@ pub(crate) struct Origin {
     pub(crate) place: Option<Arc<Value>>,
 }
 
+#[derive(Clone)]
+pub(crate) struct LabelTags {
+    tags: VecMap<String, IdSet>,
+    active: OnceLock<BTreeSet<String>>,
+}
+
+impl std::fmt::Debug for LabelTags {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("LabelTags").field(&self.tags).finish()
+    }
+}
+
+impl PartialEq for LabelTags {
+    fn eq(&self, other: &Self) -> bool {
+        self.tags == other.tags
+    }
+}
+
+impl LabelTags {
+    pub(crate) fn new(tags: VecMap<String, IdSet>) -> Self {
+        Self {
+            tags,
+            active: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn tags(&self) -> &VecMap<String, IdSet> {
+        &self.tags
+    }
+
+    pub(crate) fn tags_mut(&mut self) -> &mut VecMap<String, IdSet> {
+        self.active.take();
+        &mut self.tags
+    }
+
+    fn active(&self) -> &BTreeSet<String> {
+        self.active.get_or_init(|| {
+            let tags = self.tags();
+            tally(Work::Relabel, 1 + tags.len());
+            tags.iter()
+                .filter(|(_, ids)| !ids.is_empty())
+                .map(|(label, _)| label.clone())
+                .collect()
+        })
+    }
+}
+
 static NO_EXTRA: LazyLock<Object> = LazyLock::new(Object::new);
 
 impl Issue {
-    pub(crate) fn relabel(&mut self) {
-        tally(Work::Relabel, 1 + self.label_tags.len());
-        self.labels = (self.label_tags.iter())
-            .filter(|(_, tags)| !tags.is_empty())
-            .map(|(label, _)| label.clone())
-            .collect();
-    }
-
     pub fn uid(&self) -> EventId {
         self.uid
     }
@@ -172,7 +210,7 @@ impl Issue {
     }
 
     pub fn labels(&self) -> &BTreeSet<String> {
-        &self.labels
+        self.labels.active()
     }
 
     pub fn deps(&self) -> Deps<'_> {

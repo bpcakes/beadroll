@@ -278,7 +278,8 @@ fn names(state: &State) -> impl Iterator<Item = EventId> + '_ {
             .chain(texts.flat_map(|(_, ids)| ids.iter().copied()))
             .chain(
                 issue
-                    .label_tags
+                    .labels
+                    .tags()
                     .values()
                     .flat_map(|tags| tags.iter().copied()),
             )

@@ -35,6 +35,36 @@ fn each_issue(
 }
 
 #[test]
+fn labels_are_built_on_first_read_and_invalidated_on_change() {
+    let (mut history, ids) = labelled(SMALL);
+    let (projection, replay) = counted(|| history.projection());
+    assert_eq!(replay.of(Work::Relabel), 0);
+    let (encoded, _) = projection.encode(0);
+    let (cached, read) = counted(|| crate::projection::decode_state(&encoded.state).unwrap());
+    assert_eq!(read.of(Work::Relabel), 0);
+    for state in [projection.state(), &cached] {
+        let first = state.resolve(&key(1)).unwrap();
+        let copy = first.clone();
+        let before = format!("{first:?}");
+        let (names, work) = counted(|| first.labels());
+        assert_eq!(names.len(), 2);
+        assert_eq!(work.of(Work::Relabel), 3);
+        assert_eq!(counted(|| first.labels()).1.of(Work::Relabel), 0);
+        assert_eq!(*first, copy);
+        assert_eq!(format!("{first:?}"), before);
+    }
+    let held = history.events.len();
+    history.add("label_remove", Some(ids[0]), labels(&["ui"]));
+    let (updated, extension) = counted(|| applied(projection, history.after(held)));
+    assert_eq!(extension.of(Work::Relabel), 0);
+    let first = updated.state().resolve(&key(1)).unwrap();
+    let (names, work) = counted(|| first.labels());
+    assert!(names.contains("db") && !names.contains("ui"));
+    assert_eq!(work.of(Work::Relabel), 3);
+    assert_eq!(counted(|| first.labels()).1.of(Work::Relabel), 0);
+}
+
+#[test]
 fn closes_applied_one_at_a_time_derive_no_labels_and_no_index() {
     grows_linearly(
         "closing every issue one event at a time",
@@ -50,12 +80,17 @@ fn closes_applied_one_at_a_time_derive_no_labels_and_no_index() {
 }
 
 #[test]
-fn label_additions_applied_one_at_a_time_relabel_their_own_issues_alone() {
+fn reading_all_labels_after_separate_additions_stays_linear() {
     grows_linearly(
         "adding a label to every issue one event at a time",
         &[Work::Relabel, Work::Index],
         |issues| each_issue(issues, "label_add", |n| labels(&[&format!("l{n}")])),
-        |(projection, additions)| drop(one_at_a_time(projection, additions)),
+        |(projection, additions)| {
+            let updated = one_at_a_time(projection, additions);
+            for issue in updated.state().issues() {
+                assert_eq!(issue.labels().len(), 3);
+            }
+        },
     );
 }
 
@@ -74,6 +109,10 @@ fn a_batch_that_changes_one_issues_labels_over_and_over_relabels_it_once() {
         "adding labels to one issue in one batch",
         &[Work::Relabel],
         build,
-        |(projection, additions)| drop(applied(projection, additions)),
+        |(projection, additions)| {
+            let updated = applied(projection, additions);
+            let first = updated.state().resolve(&key(1)).unwrap();
+            assert!(first.labels().contains("c0"));
+        },
     );
 }

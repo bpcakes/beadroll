@@ -54,18 +54,6 @@ impl Issues {
         self.map.get_mut(uid).map(|issue| &mut **issue)
     }
 
-    pub(crate) fn relabel(&mut self, uid: &EventId) {
-        if let Some(issue) = self.map.get_mut(uid) {
-            issue.relabel();
-        }
-    }
-
-    pub(crate) fn relabel_all(&mut self) {
-        for issue in self.map.values_mut() {
-            issue.relabel();
-        }
-    }
-
     pub(crate) fn hold_as_read(&mut self) {
         self.read = self.map.len();
         self.marks = vec![0; self.read.div_ceil(64)];
@@ -116,8 +104,7 @@ mod tests {
         assert_eq!(marked(&issues), [3]);
         let fifth = uid(&issues, 5);
         issues.read_in(&fifth).unwrap();
-        issues.relabel(&fifth);
-        issues.relabel_all();
+        issues.get(&fifth).unwrap().labels();
         assert_eq!(marked(&issues), [3]);
         issues.read_in(&fifth).unwrap().texts = Texts::Here;
         assert_eq!(marked(&issues), [3, 5]);

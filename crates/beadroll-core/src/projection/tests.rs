@@ -79,6 +79,9 @@ fn same(a: &State, b: &State) -> bool {
         && a.prefix == b.prefix
         && a.name == b.name
         && a.issues.iter().eq(b.issues.iter())
+        && a.issues()
+            .map(|i| i.labels())
+            .eq(b.issues().map(|i| i.labels()))
         && a.by_key.iter().eq(b.by_key.iter())
         && a.renames == b.renames
         && a.integrity == b.integrity

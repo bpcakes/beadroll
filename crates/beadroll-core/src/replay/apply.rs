@@ -284,25 +284,24 @@ enum Labels {
 }
 
 fn label(c: &Ctx<'_>, issue: &mut Issue, labels: &[String], how: Labels) -> bool {
+    let held = issue.labels.tags_mut();
     if how != Labels::Add {
         let every: Vec<String>;
         let targets: &[String] = if how == Labels::Set {
-            every = issue.label_tags.keys().cloned().collect();
+            every = held.keys().cloned().collect();
             &every
         } else {
             labels
         };
         for label in targets {
-            if let Some(tags) = issue.label_tags.get_mut(label) {
+            if let Some(tags) = held.get_mut(label) {
                 tags.retain(|tag| !c.k.saw_at(c.at, *tag));
             }
         }
     }
     if how != Labels::Remove {
         for label in labels {
-            issue
-                .label_tags
-                .get_or_insert_with(label.clone(), IdSet::default)
+            held.get_or_insert_with(label.clone(), IdSet::default)
                 .insert(c.eid);
         }
     }
