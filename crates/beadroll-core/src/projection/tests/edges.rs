@@ -9,7 +9,7 @@ use crate::journal::Journal;
 use crate::json::{Format, Object, Value, write};
 use crate::projection::Appended;
 use crate::projection::tests::HistoryKind;
-use crate::query::{Edges, ReadyScope};
+use crate::query::{Edges, ReadyScope, TreeScope};
 use crate::replay::replay;
 use crate::state::{Issue, Meta, State};
 
@@ -76,7 +76,7 @@ pub(super) fn outline(state: &State) -> String {
         out.push_str(&format!("  listed {}\n", keys(lists.of(issue))));
         out.push_str(&format!(
             "  direct {}\n",
-            keys(state.direct_blockers(issue))
+            keys(state.direct_predecessors(issue, TreeScope::Open))
         ));
         out.push_str(&format!("  parents {}\n", keys(state.parents_of(issue))));
         let children = state.children(uid).iter().copied();

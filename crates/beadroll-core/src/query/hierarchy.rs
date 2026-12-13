@@ -6,13 +6,19 @@ use crate::state::{Issue, State};
 use crate::view::Dependents;
 
 use super::dag::{CondensedDag, child_edges, descendant_sums, issue_positions};
-use super::{blocking, sort_for_listing};
+use super::sort_for_listing;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TreeScope {
     #[default]
     Open,
     All,
+}
+
+impl TreeScope {
+    pub(super) fn includes(self, state: &State, issue: &Issue) -> bool {
+        self == Self::All || !state.is_done(issue)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,17 +165,25 @@ impl State {
     }
 
     pub fn ancestors<'s>(&'s self, start: &'s Issue) -> Vec<&'s Issue> {
-        let mut out = Vec::new();
+        self.ancestors_in(start, TreeScope::All).collect()
+    }
+
+    pub(super) fn ancestors_in(
+        &self,
+        start: &Issue,
+        scope: TreeScope,
+    ) -> impl Iterator<Item = &Issue> {
         let mut seen = HashSet::from([start.uid()]);
-        let mut queue = self.parents_of(start);
-        while let Some(parent) = queue.pop() {
-            if !seen.insert(parent.uid()) {
-                continue;
+        let mut stack = self.parents_of(start);
+        std::iter::from_fn(move || {
+            while let Some(parent) = stack.pop() {
+                if seen.insert(parent.uid()) && scope.includes(self, parent) {
+                    stack.extend(self.parents_of(parent));
+                    return Some(parent);
+                }
             }
-            out.push(parent);
-            queue.extend(self.parents_of(parent));
-        }
-        out
+            None
+        })
     }
 
     pub fn active_siblings(&self, issue: &Issue) -> Vec<&Issue> {
@@ -188,7 +202,7 @@ impl State {
                 }
             }
         }
-        siblings.sort_by(|a, b| a.key().cmp(b.key()));
+        siblings.sort_by_key(|issue| issue.key());
         siblings
     }
 
@@ -224,37 +238,7 @@ impl State {
 
     pub fn issue_neighborhood<'s>(&'s self, issue: &'s Issue) -> IssueNeighborhood<'s> {
         let ancestors = self.ancestors(issue);
-        let mut predecessors: Vec<&Issue> = issue
-            .deps()
-            .keys()
-            .filter(|e| blocking(e.kind()))
-            .filter_map(|e| self.target(e.to()))
-            .collect();
-        let mut seen_parents = HashSet::from([issue.uid()]);
-        let mut parent_queue = self.parents_of(issue);
-        while let Some(parent) = parent_queue.pop() {
-            if !seen_parents.insert(parent.uid()) || self.is_done(parent) {
-                continue;
-            }
-            predecessors.extend(
-                parent
-                    .deps()
-                    .keys()
-                    .filter(|e| blocking(e.kind()))
-                    .filter_map(|e| self.target(e.to())),
-            );
-            parent_queue.extend(self.parents_of(parent));
-        }
-        if issue.issue_type() == "epic" {
-            predecessors.extend(
-                self.children(issue.uid())
-                    .iter()
-                    .filter_map(|&uid| self.issue(uid)),
-            );
-        }
-        predecessors.extend(self.open_blockers(issue));
-        predecessors.sort_by(|a, b| a.key().cmp(b.key()));
-        predecessors.dedup_by_key(|i| i.uid());
+        let predecessors = self.predecessors(issue, TreeScope::All);
         let dependents = self.dependents_of([issue]);
         let active_siblings = self.active_siblings(issue);
         IssueNeighborhood {
@@ -413,9 +397,7 @@ fn is_tree_visible(
     scope: TreeScope,
     bridges: Option<&HashSet<EventId>>,
 ) -> bool {
-    scope == TreeScope::All
-        || !st.is_done(issue)
-        || bridges.is_some_and(|set| set.contains(&issue.uid()))
+    scope.includes(st, issue) || bridges.is_some_and(|set| set.contains(&issue.uid()))
 }
 
 fn root_issues<'a>(

@@ -24,17 +24,15 @@ impl Deref for Issues {
 }
 
 impl Issues {
-    fn mark(&mut self, at: usize) {
-        if let Some(word) = self.marks.get_mut(at / 64) {
+    fn mark(marks: &mut [u64], at: usize) {
+        if let Some(word) = marks.get_mut(at / 64) {
             *word |= 1 << (at % 64);
         }
     }
 
     pub(crate) fn get_mut(&mut self, uid: &EventId) -> Option<&mut Issue> {
         let (at, _, issue) = self.map.get_full_mut(uid)?;
-        if let Some(word) = self.marks.get_mut(at / 64) {
-            *word |= 1 << (at % 64);
-        }
+        Self::mark(&mut self.marks, at);
         Some(issue)
     }
 
@@ -49,7 +47,7 @@ impl Issues {
 
     pub(crate) fn insert(&mut self, uid: EventId, issue: Box<Issue>) {
         let (at, _) = self.map.insert_full(uid, issue);
-        self.mark(at);
+        Self::mark(&mut self.marks, at);
     }
 
     pub(crate) fn read_in(&mut self, uid: &EventId) -> Option<&mut Issue> {

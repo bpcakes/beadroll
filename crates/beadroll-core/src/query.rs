@@ -15,7 +15,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::event::{BLOCKS, DONE, Field, PARENT_CHILD, status};
 use crate::id::EventId;
 use crate::json::{self, Fields, Format, Object, Value};
-use crate::state::{Edge, HydratedIssue, Issue, Register, State, Texts};
+use crate::state::{HydratedIssue, Issue, Register, State, Texts};
 use crate::time::event_time;
 
 pub use blockers::BlockerLists;
@@ -98,51 +98,41 @@ impl State {
         }
     }
 
-    pub fn conflicts(&self, issue: HydratedIssue<'_>) -> Vec<(Field, Vec<Alternative>)> {
-        let mut out = Vec::new();
-        for register in issue.registers() {
-            if split(register) {
-                let alternatives = match register {
-                    Register::Value(_, tags) => tags
-                        .iter()
-                        .map(|(event, value)| self.alternative(*event, value.clone(), None))
-                        .collect(),
-                    Register::Status(tags) => tags
-                        .iter()
-                        .map(|(event, entry)| {
-                            self.alternative(
-                                *event,
-                                entry.status.clone(),
-                                entry.conflict_reason().cloned(),
-                            )
-                        })
-                        .collect(),
-                };
-                out.push((register.field(), alternatives));
-            }
+    fn alternatives(&self, register: &Register) -> Vec<Alternative> {
+        match register {
+            Register::Value(_, tags) => tags
+                .iter()
+                .map(|(event, value)| self.alternative(*event, value.clone(), None))
+                .collect(),
+            Register::Status(tags) => tags
+                .iter()
+                .map(|(event, entry)| {
+                    self.alternative(
+                        *event,
+                        entry.status.clone(),
+                        entry.conflict_reason().cloned(),
+                    )
+                })
+                .collect(),
         }
-        out
+    }
+
+    pub fn conflicts(&self, issue: HydratedIssue<'_>) -> Vec<(Field, Vec<Alternative>)> {
+        issue
+            .registers()
+            .iter()
+            .filter(|register| split(register))
+            .map(|register| (register.field(), self.alternatives(register)))
+            .collect()
     }
 
     pub fn status_conflicts(&self, issue: &Issue) -> Vec<Alternative> {
-        let Some(register) = issue.registers().get(Field::Status) else {
-            return Vec::new();
-        };
-        if !split(register) {
-            return Vec::new();
-        }
-        let Some(tags) = register.as_status() else {
-            return Vec::new();
-        };
-        tags.iter()
-            .map(|(event, entry)| {
-                self.alternative(
-                    *event,
-                    entry.status.clone(),
-                    entry.conflict_reason().cloned(),
-                )
-            })
-            .collect()
+        issue
+            .registers()
+            .get(Field::Status)
+            .filter(|register| split(register))
+            .map(|register| self.alternatives(register))
+            .unwrap_or_default()
     }
 
     pub fn status_event_reason(&self, issue: HydratedIssue<'_>, event: EventId) -> Option<String> {
@@ -205,13 +195,10 @@ impl State {
         issue: &Issue,
         include: impl Fn(&str) -> bool,
     ) -> impl Iterator<Item = &Issue> {
-        let mut edges: Vec<&Edge> = issue
+        issue
             .deps()
-            .keys()
-            .filter(|edge| include(edge.kind()))
-            .collect();
-        edges.sort();
-        edges.into_iter().filter_map(|edge| self.target(edge.to()))
+            .sorted_matching(include)
+            .filter_map(|edge| self.target(edge.to()))
     }
 
     pub fn descendants(&self, uid: EventId) -> BTreeSet<EventId> {
@@ -260,42 +247,38 @@ impl State {
         listed
     }
 
-    pub(crate) fn direct_blockers(&self, issue: &Issue) -> Vec<&Issue> {
+    pub(crate) fn direct_predecessors(
+        &self,
+        issue: &Issue,
+        scope: TreeScope,
+    ) -> impl Iterator<Item = &Issue> {
         self.sorted_targets(issue, blocking)
-            .filter(|target| !self.is_done(target))
-            .collect()
+            .filter(move |target| scope.includes(self, target))
     }
 
-    pub fn open_blockers(&self, issue: &Issue) -> Vec<&Issue> {
-        let mut found: HashMap<EventId, &Issue> = self
-            .direct_blockers(issue)
-            .into_iter()
-            .map(|b| (b.uid(), b))
-            .collect();
+    fn predecessors(&self, issue: &Issue, scope: TreeScope) -> Vec<&Issue> {
+        let mut found = HashMap::new();
+        let mut add = |source: &Issue| {
+            for target in self.direct_predecessors(source, scope) {
+                found.insert(target.uid(), target);
+            }
+        };
+        add(issue);
+        self.ancestors_in(issue, TreeScope::Open).for_each(add);
         if issue.issue_type() == "epic" {
-            for child in self.children(issue.uid()) {
-                if let Some(child) = self.issue(*child).filter(|child| !self.is_done(child)) {
-                    found.insert(child.uid(), child);
+            for &uid in self.children(issue.uid()) {
+                if let Some(child) = self.issue(uid).filter(|child| scope.includes(self, child)) {
+                    found.insert(uid, child);
                 }
             }
         }
-        let mut seen = HashSet::from([issue.uid()]);
-        let mut queue = self.parents_of(issue);
-        while let Some(parent) = queue.pop() {
-            if seen.contains(&parent.uid()) || self.is_done(parent) {
-                continue;
-            }
-            seen.insert(parent.uid());
-            found.extend(
-                self.direct_blockers(parent)
-                    .into_iter()
-                    .map(|b| (b.uid(), b)),
-            );
-            queue.extend(self.parents_of(parent));
-        }
-        let mut blockers: Vec<&Issue> = found.into_values().collect();
-        blockers.sort_by(|a, b| a.key().cmp(b.key()));
-        blockers
+        let mut predecessors: Vec<_> = found.into_values().collect();
+        predecessors.sort_by_key(|issue| issue.key());
+        predecessors
+    }
+
+    pub fn open_blockers(&self, issue: &Issue) -> Vec<&Issue> {
+        self.predecessors(issue, TreeScope::Open)
     }
 
     pub fn is_ready(&self, held: &Readiness<'_>, issue: &Issue) -> bool {
@@ -337,11 +320,9 @@ impl State {
                     let Some(issue) = self.issue(*uid) else {
                         return Vec::new();
                     };
-                    let mut targets: Vec<&Edge> = issue.deps().keys().collect();
-                    targets.sort();
-                    targets
-                        .into_iter()
-                        .filter(|edge| blocking(edge.kind()))
+                    issue
+                        .deps()
+                        .sorted_matching(blocking)
                         .filter_map(|edge| {
                             edge.to()
                                 .id()

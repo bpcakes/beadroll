@@ -44,16 +44,9 @@ pub struct Leverage<'a> {
 
 impl<'a> Leverage<'a> {
     pub fn of(&self, issue: &Issue) -> IssueLeverage {
-        let Some(&at) = self.active_by_uid.get(&issue.uid()) else {
-            return inactive_leverage(issue);
-        };
-        let epic_remaining = self.epic_remaining_vec().get(at).copied().flatten();
-        let trans = self
-            .transitive_for_nodes(&[at])
-            .into_iter()
-            .next()
-            .unwrap_or(0);
-        self.leverage_at(issue, at, trans, epic_remaining)
+        self.for_issue(issue, |at| {
+            self.epic_remaining_vec().get(at).copied().flatten()
+        })
     }
 
     pub fn of_with_epic_remaining(
@@ -61,9 +54,18 @@ impl<'a> Leverage<'a> {
         issue: &Issue,
         epic_remaining: Option<usize>,
     ) -> IssueLeverage {
+        self.for_issue(issue, |_| epic_remaining)
+    }
+
+    fn for_issue(
+        &self,
+        issue: &Issue,
+        remaining: impl FnOnce(usize) -> Option<usize>,
+    ) -> IssueLeverage {
         let Some(&at) = self.active_by_uid.get(&issue.uid()) else {
             return inactive_leverage(issue);
         };
+        let epic_remaining = remaining(at);
         let trans = self
             .transitive_for_nodes(&[at])
             .into_iter()
@@ -345,7 +347,7 @@ impl State {
             }
             stack.extend(self.parents_of(parent));
         }
-        epics.sort_by(|a, b| a.key().cmp(b.key()));
+        epics.sort_by_key(|issue| issue.key());
         epics
     }
 }

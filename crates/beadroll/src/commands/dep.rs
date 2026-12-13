@@ -8,7 +8,7 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::query::{Edges, GraphChange, OtherParents, blocking};
-use beadroll_core::state::{Edge, Issue, State, Target};
+use beadroll_core::state::{Issue, State, Target};
 use beadroll_core::view::Brief;
 use beadroll_store::view_outline;
 use beadroll_sync::writing_spent;
@@ -212,13 +212,13 @@ fn tree(st: &State, issue: &Issue) -> DepTree {
         if again {
             continue;
         }
-        let mut edges: Vec<&Edge> = node.deps().keys().collect();
-        edges.sort();
-        let children: Vec<&Issue> = edges
-            .into_iter()
-            .filter_map(|edge| st.target(edge.to()))
-            .collect();
-        work.extend(children.into_iter().rev().map(|child| (child, depth + 1)));
+        work.extend(
+            node.deps()
+                .sorted_keys()
+                .rev()
+                .filter_map(|edge| st.target(edge.to()))
+                .map(|child| (child, depth + 1)),
+        );
     }
     DepTree { lines, nodes }
 }
