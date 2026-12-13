@@ -8,13 +8,13 @@ use beadroll_core::query::EpicProgress;
 use beadroll_core::state::{ClaimKind, Issue, State};
 use beadroll_core::text::str_of;
 use beadroll_git::Oid;
-use beadroll_store::{current_branch, recent_commits, view_selecting};
+use beadroll_store::{current_branch, recent_commits};
 
 use super::claims::IssueOwners;
 use super::show::ShownItem;
 use super::{
     CONTEXT_FIELDS, Context, Failure, Line, Lookup, Reply, Tone, issue_identity, issue_summary,
-    need_tracker, parse_fields,
+    parse_fields, resolve_uid,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,14 +55,8 @@ pub(crate) struct BuiltContext {
 pub(crate) fn context(ctx: &Context<'_>, args: &ContextArgs) -> Result<Reply, Failure> {
     let projected = parse_fields(&args.fields, CONTEXT_FIELDS)?;
     let target = args.lookup.parse(&args.id)?;
-    let (st, uid) = view_selecting(ctx.ws, |outline| {
-        need_tracker(outline)?;
-        let uid = target.resolve(outline)?.uid();
-        Ok::<_, Failure>((uid, context_uids(outline, uid)))
-    })?;
-    let issue = st
-        .issue(uid)
-        .ok_or_else(|| super::issue_not_found(uid.to_string().as_bytes()))?;
+    let (st, uid) = ctx.select_issue(&target, context_uids)?;
+    let issue = resolve_uid(&st, uid)?;
     let git = match args.git {
         GitContextMode::Include => GitContext::FromIssue,
         GitContextMode::Skip => GitContext::Skip,

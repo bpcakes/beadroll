@@ -19,15 +19,13 @@ use beadroll_sync::{NetworkMode, Tx, writing_spent};
 use self::feedback::{
     append_close_feedback, apply_close_feedback, finalize_close_feedback, has_close_candidates,
 };
-use self::render::{
-    RowState, TransitionItem, TransitionWords, answer, items_of, known, left_as_they_are,
-};
+use self::render::{RowState, TransitionItem, TransitionWords, answer, items_of, left_as_they_are};
 use super::publish::{
     TrackedEmit, Verification, VerifySpec, publish_and_verify, stale_note, status_conflict_note,
 };
 use super::{
     Context, Failure, IssueRef, Line, Lookup, Payload, Reply, Retryability, encodable, ended_by,
-    foreign_claim_details, need_tracker, refuse_foreign_claim,
+    foreign_claim_details, need_tracker, refuse_foreign_claim, resolve_uid,
 };
 
 pub(crate) struct TransitionArgs {
@@ -378,7 +376,7 @@ fn decide(
     me: &Label,
     decided: &mut Decided,
 ) -> Result<Option<Object>, Failure> {
-    let issue = known(st, uid)?;
+    let issue = resolve_uid(st, uid)?;
     if !args.force {
         refuse_foreign_claim(issue, me)?;
     }

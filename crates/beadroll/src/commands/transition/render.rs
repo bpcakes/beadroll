@@ -3,10 +3,10 @@ use std::ffi::OsStr;
 use beadroll_core::id::EventId;
 use beadroll_core::json::Value;
 use beadroll_core::query::EpicProgress;
-use beadroll_core::state::{Issue, State};
+use beadroll_core::state::State;
 use beadroll_core::view::Brief;
 
-use super::super::{Failure, Line, Tone, issue_line, issue_not_found};
+use super::super::{Failure, Line, Tone, issue_line, resolve_uid};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RowState {
@@ -44,17 +44,12 @@ impl From<TransitionItem> for Value {
     }
 }
 
-pub(super) fn known(st: &State, uid: EventId) -> Result<&Issue, Failure> {
-    st.issue(uid)
-        .ok_or_else(|| issue_not_found(uid.to_string().as_bytes()))
-}
-
 pub(super) fn items_of(st: &State, issues: &[EventId]) -> Result<Vec<TransitionItem>, Failure> {
     issues
         .iter()
         .map(|uid| {
             Ok(TransitionItem {
-                brief: st.brief(known(st, *uid)?),
+                brief: st.brief(resolve_uid(st, *uid)?),
                 unpublished: None,
                 superseded: None,
                 unchanged: None,

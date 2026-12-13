@@ -6,12 +6,11 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::text::strip;
-use beadroll_store::view_selecting;
 use beadroll_sync::writing_spent;
 
 use super::{
     Context, Failure, Line, Lookup, Reply, arg_text, encodable, holds_nothing, need_tracker,
-    read_utf8,
+    read_utf8, resolve_uid,
 };
 use crate::commands::args::TextValidity;
 
@@ -48,14 +47,8 @@ pub(crate) fn comments(ctx: &Context<'_>, args: &CommentArgs) -> Result<Reply, F
         return Err(Failure::new(Code::Validation, USAGE));
     }
     let target = args.lookup.parse(key)?;
-    let (st, uid) = view_selecting(ctx.ws, |st| {
-        need_tracker(st)?;
-        let uid = target.resolve(st)?.uid();
-        Ok::<_, Failure>((uid, vec![uid]))
-    })?;
-    let issue = st
-        .issue(uid)
-        .ok_or_else(|| super::issue_not_found(uid.to_string().as_bytes()))?;
+    let (st, uid) = ctx.select_issue(&target, |_, uid| vec![uid])?;
+    let issue = resolve_uid(&st, uid)?;
     let comments = st.comments(issue.hydrated()?);
     let mut lines: Vec<Line> = Vec::new();
     super::show::comments(&mut lines, "", &comments);

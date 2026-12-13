@@ -12,7 +12,7 @@ use beadroll_store::{ViewError, Workspace, load_journal, view_selecting};
 use beadroll_sync::{AttemptEvent, Coordinated};
 use indexmap::IndexSet;
 
-use super::{ContextBundle, Failure, UnresolvedKind, issue_not_found, resolve_arg};
+use super::{ContextBundle, Failure, UnresolvedKind, resolve_arg, resolve_uid};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Lookup {
@@ -76,9 +76,7 @@ impl IssueRef {
     pub(crate) fn resolve<'s>(&self, st: &'s State) -> Result<&'s Issue, Failure> {
         match self {
             IssueRef::Key(key) => resolve_arg(st, key),
-            IssueRef::Uid(uid) => st
-                .issue(*uid)
-                .ok_or_else(|| issue_not_found(uid.to_string().as_bytes())),
+            IssueRef::Uid(uid) => resolve_uid(st, *uid),
         }
     }
 
