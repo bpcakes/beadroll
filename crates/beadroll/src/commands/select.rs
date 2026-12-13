@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 
 use beadroll_core::code::Code;
@@ -7,7 +7,7 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::{Int, Value};
 use beadroll_core::op::IntegerField;
 use beadroll_core::query::Readiness;
-use beadroll_core::state::{Issue, State, Target};
+use beadroll_core::state::{HydratedIssue, Issue, State, Target};
 use beadroll_store::Label;
 
 use super::args::parse_priority_arg;
@@ -135,6 +135,22 @@ impl Criteria<'_> {
         }
         Ok(true)
     }
+}
+
+pub(super) fn acceptance_candidates(st: &State, scope: Option<&BTreeSet<EventId>>) -> Vec<EventId> {
+    st.issues()
+        .filter(|issue| {
+            scope.is_none_or(|set| set.contains(&issue.uid()))
+                && st.needs_acceptance_criteria(issue)
+        })
+        .map(Issue::uid)
+        .collect()
+}
+
+pub(super) fn lacks_acceptance(issue: HydratedIssue<'_>) -> bool {
+    !issue
+        .get(Field::AcceptanceCriteria)
+        .is_some_and(Value::truthy)
 }
 
 pub(super) fn matching<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s Issue>, Failure> {

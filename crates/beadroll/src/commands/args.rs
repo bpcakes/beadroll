@@ -30,6 +30,10 @@ impl TextValidity {
     }
 }
 
+pub(super) fn usize_or_max(n: &Int) -> usize {
+    usize::try_from(n.as_i128()).unwrap_or(usize::MAX)
+}
+
 pub(crate) fn arg_text(value: &OsStr) -> (String, TextValidity) {
     match value.to_str() {
         Some(text) => (text.to_owned(), TextValidity::Utf8),

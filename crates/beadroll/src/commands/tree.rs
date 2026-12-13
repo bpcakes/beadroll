@@ -57,10 +57,7 @@ enum Guide {
 
 pub(crate) fn tree(ctx: &Context<'_>, args: &TreeArgs) -> Result<Reply, Failure> {
     let projected = parse_fields(&args.fields, TREE_FIELDS)?;
-    let max_depth = args
-        .depth
-        .as_ref()
-        .map(|n| usize::try_from(n.as_i128()).unwrap_or(usize::MAX));
+    let max_depth = args.depth.as_ref().map(super::args::usize_or_max);
     let root_ref = args.lookup.parse_optional(args.root.as_deref())?;
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;

@@ -18,20 +18,6 @@ use super::{
     edge_data, encodable, need_tracker, remove_edge, row,
 };
 
-struct CyclesResult {
-    cycles: Vec<Vec<String>>,
-}
-
-impl From<CyclesResult> for Value {
-    fn from(result: CyclesResult) -> Value {
-        let count = result.cycles.len() as i64;
-        Fields::new()
-            .with("cycles", result.cycles)
-            .with("count", count)
-            .into_value()
-    }
-}
-
 struct TreeNode {
     brief: Brief,
     depth: usize,
@@ -165,7 +151,7 @@ pub(crate) fn dep(
     need_tracker(&st)?;
     if action == Action::Cycles {
         let cycles = st.cycles(edges);
-        let mut lines: Vec<String> = cycles
+        let lines: Vec<String> = cycles
             .iter()
             .map(|cycle| {
                 let mut around = cycle.clone();
@@ -173,10 +159,7 @@ pub(crate) fn dep(
                 around.join(" -> ")
             })
             .collect();
-        if lines.is_empty() {
-            lines.push("No cycles".to_owned());
-        }
-        return Ok(Reply::new(CyclesResult { cycles }, lines).answered_from(st));
+        return Ok(Reply::counted_rows("cycles", cycles, lines, "No cycles").answered_from(st));
     }
     let Some(target) = target else {
         return Err(Failure::new(

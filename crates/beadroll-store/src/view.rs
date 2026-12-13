@@ -33,6 +33,15 @@ pub fn view_outline(ws: &Workspace) -> Result<State, ViewError> {
     Ok(state)
 }
 
+pub fn view_issues<E: From<ViewError>>(
+    ws: &Workspace,
+    select: impl FnMut(&State) -> Result<Vec<EventId>, E>,
+) -> Result<(State, Vec<EventId>), E> {
+    let state = outline(ws).map_err(E::from)?;
+    let (state, _, uids) = select_texts(ws, state, select, Vec::as_slice)?;
+    Ok((state, uids))
+}
+
 pub fn view_selecting<T, E: From<ViewError>>(
     ws: &Workspace,
     select: impl FnMut(&State) -> Result<(T, Vec<EventId>), E>,
@@ -45,7 +54,7 @@ pub fn view_written_selecting<T, E: From<ViewError>>(
     state: State,
     select: impl FnMut(&State) -> Result<(T, Vec<EventId>), E>,
 ) -> Result<(State, T), E> {
-    let (state, _, selected) = select_texts(ws, state, select)?;
+    let (state, _, (selected, _)) = select_texts(ws, state, select, |(_, uids)| uids)?;
     Ok((state, selected))
 }
 
@@ -54,7 +63,8 @@ pub fn projection_selecting<T, E: From<ViewError>>(
     select: impl FnMut(&State) -> Result<(T, Vec<EventId>), E>,
 ) -> Result<(StoreView, T), E> {
     let state = outline(ws).map_err(E::from)?;
-    let (state, pending_attempts, selected) = select_texts(ws, state, select)?;
+    let (state, pending_attempts, (selected, _)) =
+        select_texts(ws, state, select, |(_, uids)| uids)?;
     let placed_heads = state.placed_heads().to_vec();
     Ok((
         StoreView {
@@ -69,16 +79,17 @@ pub fn projection_selecting<T, E: From<ViewError>>(
 fn select_texts<T, E: From<ViewError>>(
     ws: &Workspace,
     mut state: State,
-    mut select: impl FnMut(&State) -> Result<(T, Vec<EventId>), E>,
+    mut select: impl FnMut(&State) -> Result<T, E>,
+    uids: impl Fn(&T) -> &[EventId],
 ) -> Result<(State, usize, T), E> {
     let pending = pending_listed(ws, &mut state).map_err(E::from)?;
-    let (selected, uids) = select(&state)?;
-    if read_texts(ws, &mut state, uids) {
+    let selected = select(&state)?;
+    if read_texts(ws, &mut state, uids(&selected).iter().copied()) {
         return Ok((state, pending, selected));
     }
     let mut state = full_state(ws).map_err(E::from)?;
     let pending = pending_listed(ws, &mut state).map_err(E::from)?;
-    let (selected, _) = select(&state)?;
+    let selected = select(&state)?;
     Ok((state, pending, selected))
 }
 
@@ -103,7 +114,7 @@ mod tests {
     use beadroll_core::json::Fields;
     use beadroll_test_support::events::{Event, id, writer_id};
 
-    use super::{pending_listed, projection_selecting, view_outline, view_selecting};
+    use super::{pending_listed, projection_selecting, view_issues, view_outline, view_selecting};
     use crate::journal::{append_events, encode_events, pending_dir, pending_paths};
     use crate::projection::texts_path;
     use crate::{Configuration, Settings, Workspace};
@@ -207,6 +218,16 @@ mod tests {
         .unwrap();
         assert_eq!(calls, 2);
         assert_eq!(selected_uid, uid);
+        assert!(st.issue(uid).unwrap().hydrated().is_ok());
+
+        clear_texts();
+        let mut selections = 0;
+        let (st, uids) = view_issues::<super::ViewError>(&ws, |st| {
+            selections += 1;
+            Ok(vec![st.resolve("ex-1").unwrap().uid(); selections])
+        })
+        .unwrap();
+        assert_eq!(uids, [uid, uid]);
         assert!(st.issue(uid).unwrap().hydrated().is_ok());
 
         let written = clear_texts();
