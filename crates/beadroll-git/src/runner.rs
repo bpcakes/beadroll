@@ -7,9 +7,14 @@ use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::FileExt as _;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, mpsc};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
+
+mod wait;
+
+pub(crate) use wait::kill;
+use wait::wait_for;
 
 use crate::env::ConfigCount;
 use crate::error::{Error, IoError};
@@ -304,72 +309,6 @@ fn failure(args: &[OsString], output: &Output) -> Error {
         command: command.join(" "),
         said,
     }
-}
-
-fn wait_for(
-    mut command: Command,
-    timeout: Option<Duration>,
-    kill_scope: KillScope,
-    started: impl FnOnce(),
-) -> Result<Option<ExitStatus>, Error> {
-    let (give, child_slot) = mpsc::channel::<Child>();
-    let (tell, done) = mpsc::channel::<io::Result<ExitStatus>>();
-    let waiter = std::thread::Builder::new()
-        .name("git-waiter".into())
-        .spawn(move || {
-            if let Ok(mut child) = child_slot.recv() {
-                let _ = tell.send(child.wait());
-            }
-        })
-        .map_err(|e| Error::Io(IoError::bare(&e)))?;
-    let child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            drop(give);
-            let _ = waiter.join();
-            return Err(spawn_error(&command, &error));
-        }
-    };
-    started();
-    let pid = child.id();
-    drop(command);
-    if give.send(child).is_err() {
-        return Err(Error::Io(IoError::bare(&io::Error::other(
-            "the git waiter thread is gone",
-        ))));
-    }
-    let status = match timeout.map(|limit| done.recv_timeout(limit)) {
-        None => done.recv(),
-        Some(Ok(status)) => Ok(status),
-        Some(Err(mpsc::RecvTimeoutError::Disconnected)) => Err(mpsc::RecvError),
-        Some(Err(mpsc::RecvTimeoutError::Timeout)) => {
-            kill(pid, kill_scope);
-            let _ = done.recv();
-            let _ = waiter.join();
-            return Ok(None);
-        }
-    };
-    let _ = waiter.join();
-    let status = status.map_err(|_| {
-        Error::Io(IoError::bare(&io::Error::other(
-            "the git waiter thread is gone",
-        )))
-    })?;
-    status.map(Some).map_err(|e| Error::Io(IoError::bare(&e)))
-}
-
-pub(crate) fn kill(pid: u32, scope: KillScope) {
-    let Some(pid) = i32::try_from(pid)
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-    else {
-        return;
-    };
-    let signal = rustix::process::Signal::KILL;
-    let _ = match scope {
-        KillScope::ProcessGroup => rustix::process::kill_process_group(pid, signal),
-        KillScope::Client => rustix::process::kill_process(pid, signal),
-    };
 }
 
 #[allow(
