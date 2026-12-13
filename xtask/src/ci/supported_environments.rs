@@ -1,6 +1,4 @@
-use regex_lite::Regex;
-
-use super::{job, read, step_with, workflow};
+use super::{captures, job, read, step_with, workflow};
 
 #[test]
 fn the_suite_runs_on_linux_macos_and_the_oldest_supported_git() {
@@ -12,10 +10,9 @@ fn the_suite_runs_on_linux_macos_and_the_oldest_supported_git() {
     );
 
     let readme = read("README.md");
-    let supported = Regex::new(r"git (\d+\.\d+)\+").expect("a valid pattern");
-    let oldest = supported
-        .captures(&readme)
-        .map(|found| found[1].to_owned())
+    let oldest = captures(&readme, r"git (\d+\.\d+)\+")
+        .into_iter()
+        .next()
         .expect("the README names the oldest git it supports");
 
     let nightly = workflow(".github/workflows/rust-nightly.yml");
@@ -42,19 +39,15 @@ fn the_suite_runs_on_linux_macos_and_the_oldest_supported_git() {
 }
 
 fn nextest_installs(workflow: &str) -> Vec<String> {
-    let pinned = Regex::new(r"cargo-nextest@([0-9][0-9A-Za-z.+-]*)").expect("a valid pattern");
-    (pinned.captures_iter(workflow))
-        .map(|found| found[1].to_owned())
-        .collect()
+    captures(workflow, r"cargo-nextest@([0-9][0-9A-Za-z.+-]*)")
 }
 
 #[test]
 fn every_workflow_installs_the_nextest_the_settings_require() {
     let settings = read(".config/nextest.toml");
-    let required = Regex::new(r#"(?m)^nextest-version = "([^"]+)"$"#)
-        .expect("a valid pattern")
-        .captures(&settings)
-        .map(|found| found[1].to_owned())
+    let required = captures(&settings, r#"(?m)^nextest-version = "([^"]+)"$"#)
+        .into_iter()
+        .next()
         .expect(".config/nextest.toml sets nextest-version");
     let setup = workflow(".github/actions/setup-tests/action.yml");
     assert_eq!(nextest_installs(&setup), [required]);

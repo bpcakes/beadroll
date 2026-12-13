@@ -3,6 +3,14 @@ fn read(path: &str) -> String {
     std::fs::read_to_string(&file).unwrap_or_else(|error| panic!("{path}: {error}"))
 }
 
+fn captures(text: &str, pattern: &str) -> Vec<String> {
+    regex_lite::Regex::new(pattern)
+        .expect("a valid pattern")
+        .captures_iter(text)
+        .map(|found| found[1].to_owned())
+        .collect()
+}
+
 fn workflow(path: &str) -> String {
     uncommented(&read(path))
 }

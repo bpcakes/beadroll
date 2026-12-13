@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Instant;
 
-use super::history::Files;
+use super::history::{Files, Shape, history};
 use super::memory::{self, Peaks};
 use crate::workspace::Failure;
 pub(super) use crate::workspace::bead;
@@ -26,6 +26,10 @@ pub(super) fn write_store(
     rotate: usize,
 ) -> Result<memory::Layout, Failure> {
     memory::write_journal(&store.join("events"), files, rotate)
+}
+
+pub(super) fn offline_comment(text: &str) -> [&str; 5] {
+    ["comments", "add", "ex-1", text, "--offline"]
 }
 
 pub(super) struct World {
@@ -64,6 +68,20 @@ impl World {
         let commit = ["commit", "--quiet", "--allow-empty", "-m", "timing"];
         git(&world.checkout, &[&identity[..], &commit[..]].concat())?;
         Ok(world)
+    }
+
+    pub(super) fn populated(
+        scenario: &str,
+        count: usize,
+        shape: Shape,
+        rotate: usize,
+    ) -> Result<(PathBuf, Self, memory::Layout), Failure> {
+        let bead = bead()?;
+        let dir = super::scratch(&format!("{scenario}-{}-{count}", shape.name()))?;
+        let files = history(count, shape);
+        let world = Self::new(&dir, bead, rotate)?;
+        let layout = write_store(&world.store(), &files, rotate)?;
+        Ok((dir, world, layout))
     }
 
     pub(super) fn store(&self) -> PathBuf {
@@ -132,7 +150,7 @@ impl World {
     }
 
     pub(super) fn write(&self, text: &str) -> Result<(), Failure> {
-        self.bead(&["comments", "add", "ex-1", text, "--offline"])
+        self.bead(&offline_comment(text))
     }
 
     pub(super) fn without_remote(&self) -> Result<(), Failure> {
@@ -198,8 +216,6 @@ fn check_output(tool: &str, args: &[&str], output: &Output) -> Result<(), Failur
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use super::super::history::{Shape, history};
 
     #[test]
     fn the_scratch_gits_and_beads_inherit_no_repository_or_store() {

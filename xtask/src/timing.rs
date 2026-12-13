@@ -290,13 +290,16 @@ pub(crate) fn main(args: Vec<OsString>) -> Result<ExitCode, Failure> {
     })
 }
 
-pub(crate) fn scratch(name: &str) -> Result<std::path::PathBuf, Failure> {
+fn scratch(name: &str) -> Result<PathBuf, Failure> {
     let dir = workspace::output_dir("timing")?.join(name);
     if dir.exists() {
-        std::fs::remove_dir_all(&dir)
-            .map_err(|error| Failure::io("cannot remove", &dir, &error))?;
+        remove_scratch(&dir)?;
     }
     Ok(dir)
+}
+
+fn remove_scratch(dir: &Path) -> Result<(), Failure> {
+    std::fs::remove_dir_all(dir).map_err(|error| Failure::io("cannot remove", dir, &error))
 }
 
 pub(crate) fn fastest_of<G, T, E>(

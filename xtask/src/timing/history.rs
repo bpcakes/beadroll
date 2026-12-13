@@ -25,6 +25,13 @@ impl Shape {
         }
     }
 
+    pub(super) fn label(self, measure: &str, count: usize, label: Option<&str>) -> String {
+        label.map_or_else(
+            || format!("{measure} of {count} {}", self.events()),
+            str::to_owned,
+        )
+    }
+
     pub(crate) fn events(self) -> &'static str {
         match self {
             Shape::Plain => "events",
@@ -41,6 +48,15 @@ pub(crate) struct Files {
     pub(crate) replica: String,
     pub(crate) segment: Vec<u8>,
     pub(crate) attempts: Vec<(String, Vec<u8>)>,
+}
+
+#[cfg(test)]
+pub(super) fn attempt_events(files: &[Files]) -> usize {
+    files
+        .iter()
+        .flat_map(|machine| &machine.attempts)
+        .map(|(_, data)| data.iter().filter(|b| **b == b'\n').count())
+        .sum()
 }
 
 pub(crate) const ROTATE_BYTES: usize = 256 * 1024;

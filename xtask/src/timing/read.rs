@@ -1,5 +1,5 @@
-use super::history::{ROTATE_BYTES, Shape, history};
-use super::world::{RUNS, World, bead, profile, write_store};
+use super::history::{ROTATE_BYTES, Shape};
+use super::world::{RUNS, World, offline_comment, profile};
 use crate::workspace::{Failure, json_string};
 
 const READS: [(&str, &[&str]); 6] = [
@@ -12,12 +12,7 @@ const READS: [(&str, &[&str]); 6] = [
 ];
 
 pub(crate) fn measure(count: usize, shape: Shape, label: Option<&str>) -> Result<String, Failure> {
-    let bead = bead()?;
-    let dir = super::scratch(&format!("read-{}-{count}", shape.name()))?;
-    let files = history(count, shape);
-    let world = World::new(&dir, bead, ROTATE_BYTES)?;
-    let layout = write_store(&world.store(), &files, ROTATE_BYTES)?;
-    drop(files);
+    let (dir, world, layout) = World::populated("read", count, shape, ROTATE_BYTES)?;
     world.bead(&["sync"])?;
     world.forget("projection")?;
     let first = world.timed(&["list", "--json"])?;
@@ -25,37 +20,17 @@ pub(crate) fn measure(count: usize, shape: Shape, label: Option<&str>) -> Result
     let texts = world.stored_bytes("projection-texts")?;
     let mut fields = Vec::new();
     for (name, args) in READS {
-        let (mut warm, mut cold) = (f64::INFINITY, f64::INFINITY);
-        for _ in 0..RUNS {
-            warm = warm.min(world.timed(args)?);
-        }
-        for _ in 0..RUNS {
-            world.forget("projection")?;
-            cold = cold.min(world.timed(args)?);
-        }
-        fields.push(format!(
-            "\"{name}_seconds\": {warm:.4}, \"cold_{name}_seconds\": {cold:.4}, "
-        ));
+        fields.push(warm_and_cold(&world, name, |_, _| world.timed(args))?);
     }
-    let (mut warm, mut cold) = (f64::INFINITY, f64::INFINITY);
-    for run in 0..RUNS {
-        let text = format!("write {run}");
-        warm = warm.min(world.timed(&["comments", "add", "ex-1", &text, "--offline"])?);
-    }
-    for run in 0..RUNS {
-        world.forget("projection")?;
-        let text = format!("cold write {run}");
-        cold = cold.min(world.timed(&["comments", "add", "ex-1", &text, "--offline"])?);
-    }
-    fields.push(format!(
-        "\"write_seconds\": {warm:.4}, \"cold_write_seconds\": {cold:.4}, "
-    ));
+    fields.push(warm_and_cold(&world, "write", |what, run| {
+        world.timed(&offline_comment(&format!("{what} {run}")))
+    })?);
     let [mut write, mut read, mut again] = [f64::INFINITY; 3];
     for run in 0..RUNS {
         world.bead(&["list", "--json"])?;
         let comment = |what: &str| -> Result<f64, Failure> {
             let text = format!("cycle {run}, {what}");
-            world.timed(&["comments", "add", "ex-1", &text, "--offline"])
+            world.timed(&offline_comment(&text))
         };
         write = write.min(comment("after a read")?);
         read = read.min(world.timed(&["show", "ex-1", "--json"])?);
@@ -75,23 +50,36 @@ pub(crate) fn measure(count: usize, shape: Shape, label: Option<&str>) -> Result
         alone = alone.min(world.timed(&["comments", "add", "ex-1", &text])?);
     }
     fields.push(format!("\"no_remote_write_seconds\": {alone:.4}, "));
-    std::fs::remove_dir_all(&dir).map_err(|error| Failure::io("cannot remove", &dir, &error))?;
-    let label = label.map_or_else(
-        || format!("reads of {count} {}", shape.events()),
-        str::to_owned,
-    );
+    super::remove_scratch(&dir)?;
+    let label = shape.label("reads", count, label);
+    let layout = layout.json_fields();
     Ok(format!(
-        "{{\"label\": {}, \"shape\": {}, \"events\": {count}, \"segments\": {}, \
-         \"attempt_files\": {}, \"journal_bytes\": {}, \"projection_bytes\": {bytes}, \
+        "{{\"label\": {}, \"shape\": {}, \"events\": {count}, {layout}, \"projection_bytes\": {bytes}, \
          \"texts_bytes\": {texts}, \"profile\": {}, \"runs\": {RUNS}, \"first_seconds\": {first:.4}, \
          {}",
         json_string(&label),
         json_string(shape.name()),
-        layout.segments,
-        layout.attempts,
-        layout.bytes,
         json_string(profile()),
         fields.concat(),
+    ))
+}
+
+fn warm_and_cold(
+    world: &World,
+    name: &str,
+    timed: impl Fn(&str, usize) -> Result<f64, Failure>,
+) -> Result<String, Failure> {
+    let (mut warm, mut cold) = (f64::INFINITY, f64::INFINITY);
+    for run in 0..RUNS {
+        warm = warm.min(timed(name, run)?);
+    }
+    let cold_name = format!("cold {name}");
+    for run in 0..RUNS {
+        world.forget("projection")?;
+        cold = cold.min(timed(&cold_name, run)?);
+    }
+    Ok(format!(
+        "\"{name}_seconds\": {warm:.4}, \"cold_{name}_seconds\": {cold:.4}, "
     ))
 }
 
