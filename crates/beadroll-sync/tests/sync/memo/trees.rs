@@ -21,7 +21,7 @@ fn claims_tree(ws: &Workspace, link: &Link<'_>, tip: Option<&Oid>) -> String {
 }
 
 fn rebuilt_tree(ws: &Workspace, origin: &Path) -> String {
-    let mut link = Link::new(ws, &Endpoint::at(origin).unwrap()).unwrap();
+    let mut link = open_link(ws, origin);
     let tip = link.fetch().unwrap();
     locked(ws, || publish_sync(&mut link, tip.as_ref())).unwrap();
     assert!(link.reused_trees.is_empty());
@@ -71,7 +71,7 @@ fn a_pending_attempt_changes_the_tree_even_when_all_accepted_files_are_unchanged
         "id".into(),
         Value::from("01999999-9999-7999-8999-999999999999"),
     );
-    let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap()).unwrap();
+    let mut link = open_link(&ws, origin);
     merge_then(&ws, &mut link, |link, tip| {
         assert_eq!(
             link.publish(
@@ -102,7 +102,7 @@ fn a_new_merge_forgets_subtrees_no_longer_reachable_from_its_tip() {
     let sandbox = sandbox();
     let origin = sandbox.origin();
     let Setup { a, ws, key, .. } = set_up(&sandbox);
-    let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap()).unwrap();
+    let mut link = open_link(&ws, origin);
     let earlier = link.fetch().unwrap();
     claim_command(&ws, &actor(&a), &key).unwrap();
     let tip = link.fetch().unwrap();
@@ -143,7 +143,7 @@ fn a_missing_reused_tree_is_rebuilt_from_local_files() {
     let origin = sandbox.origin();
     let Setup { ws, .. } = claimed(&sandbox);
     let quiet = round(&ws, origin);
-    let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap()).unwrap();
+    let mut link = open_link(&ws, origin);
     merge_then(&ws, &mut link, |link, tip| {
         let tree = claims_tree(&ws, link, tip);
         for file in journal_files(&ws) {
@@ -166,11 +166,11 @@ fn a_rebuild_forgets_created_blobs_and_merged_subtrees() {
     let origin = sandbox.origin();
     let Setup { a, ws, key, .. } = claimed(&sandbox);
     comment(&ws, &a, &key, "only in the old cache");
-    let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap()).unwrap();
+    let mut link = open_link(&ws, origin);
     let tip = link.fetch().unwrap();
     locked(&ws, || link.merge(tip.as_ref())).unwrap();
     assert!(!link.hashed.is_empty(), "the old cache made local blobs");
-    memo_time(&ws, Duration::from_secs(60), TimeDirection::Later);
+    MemoChange::Newer(MINUTE).apply(&ws);
     let already_hashed = link.hashed.len();
     locked(&ws, || link.rebuild()).unwrap();
     git(

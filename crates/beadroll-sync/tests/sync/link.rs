@@ -1,5 +1,7 @@
-use beadroll_store::{Endpoint, REMOTE_REF, Workspace, replica_id};
-use beadroll_sync::{Error, Link, PublishMode, PushOutcome, locked, synchronise};
+use std::path::Path;
+
+use beadroll_store::{REMOTE_REF, Workspace, replica_id};
+use beadroll_sync::{Error, Link, PublishMode, PushOutcome, locked};
 use beadroll_test_support::{
     Machine, git_on_path, plumbing_in, raw_tree_entry_literal, replace_loose_object, shell_quoted,
     unpack_objects,
@@ -7,7 +9,9 @@ use beadroll_test_support::{
 use rustix::io::Errno;
 use rustix::process::{WaitOptions, wait};
 
-use crate::support::{actor, claim_command, sandbox, shared_issue, text, workspace};
+use crate::support::{
+    actor, claim_command, open_link, sandbox, shared_issue, sync_at, text, workspace,
+};
 
 fn open_descriptors() -> usize {
     std::fs::read_dir("/dev/fd")
@@ -41,14 +45,14 @@ fn the_gits_a_link_keeps_end_with_it() {
     a.bead(["create", "x"]);
     a.bead(["sync"]);
     let ws = workspace(&a, sandbox.origin(), &[]);
-    let origin = Endpoint::at(sandbox.origin()).unwrap();
-    synchronise(&ws, &origin).expect("a first sync");
+    let origin = sandbox.origin();
+    sync_at(&ws, origin).expect("a first sync");
     let before = open_descriptors();
     for _ in 0..3 {
-        synchronise(&ws, &origin).expect("a sync");
+        sync_at(&ws, origin).expect("a sync");
     }
     let nowhere = sandbox.root().join("nowhere.git");
-    let error = synchronise(&ws, &Endpoint::at(&nowhere).unwrap()).expect_err("no remote there");
+    let error = sync_at(&ws, &nowhere).expect_err("no remote there");
     assert_eq!(error.code().as_str(), "REMOTE_UNREACHABLE", "{error}");
     assert_helpers_gone(before);
 }
@@ -67,7 +71,7 @@ fn fetched_heads_are_kept_temporary_refs_removed_and_failed_bookkeeping_fails_no
     let sandbox = sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex");
     let ws = workspace(&a, sandbox.origin(), &[]);
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("a link");
+    let mut link = open_link(&ws, sandbox.origin());
     for n in 0..2 {
         a.bead(["create", &format!("issue {n}")]);
         let tip = link.fetch().expect("a fetch").expect("a head");
@@ -93,9 +97,7 @@ fn rebuilding_a_live_link_ends_its_helpers_and_it_can_publish_again() {
     let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "x"]);
     let ws = workspace(&a, sandbox.origin(), &[]);
-    check_helper_lifetimes(&ws, &Endpoint::at(sandbox.origin()).unwrap(), |link| {
-        link.rebuild()
-    });
+    check_helper_lifetimes(&ws, sandbox.origin(), |link| link.rebuild());
 }
 
 #[test]
@@ -120,7 +122,7 @@ exec @git@ "$@"
         sandbox.origin(),
         &[("PATH", path), ("BEAD_REPACK_LOOSE", "1")],
     );
-    check_helper_lifetimes(&ws, &Endpoint::at(sandbox.origin()).unwrap(), |link| {
+    check_helper_lifetimes(&ws, sandbox.origin(), |link| {
         assert!(link.maintain()?, "maintenance reached repack");
         let children = std::fs::read_to_string(&log).expect("observed repack entry");
         assert_eq!(
@@ -134,10 +136,10 @@ exec @git@ "$@"
 
 fn check_helper_lifetimes(
     ws: &Workspace,
-    origin: &Endpoint,
+    origin: &Path,
     change: impl FnOnce(&mut Link<'_>) -> Result<(), Error>,
 ) {
-    let mut link = Link::new(ws, origin).unwrap();
+    let mut link = open_link(ws, origin);
     let before = open_descriptors();
     let tip = link.fetch().unwrap();
     locked(ws, || -> Result<(), Error> {
@@ -205,8 +207,7 @@ exec @git@ "$@"
     );
 
     let healthy = workspace(&a, sandbox.origin(), &[]);
-    let synced =
-        synchronise(&healthy, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync recovers");
+    let synced = sync_at(&healthy, sandbox.origin()).expect("sync recovers");
     assert_eq!(synced.tip.unwrap().as_str(), published_tip);
     let kept = plumbing_in(
         &healthy.dir.join("sync.git"),
@@ -237,7 +238,7 @@ fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths
         .to_str()
         .unwrap()
         .to_owned();
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
+    let mut link = open_link(&ws, sandbox.origin());
     let mut publish = |events: &[beadroll_core::json::Value]| {
         locked(&ws, || {
             let tip = link.fetch()?;
@@ -254,9 +255,8 @@ fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths
         escaped.to_str().unwrap(),
         own_dir.to_str().unwrap(),
     ] {
-        let forged = [Event::new(&existing_id, "claim")
+        let forged = [Event::claim(&existing_id, "online", 99)
             .replica(bad_replica)
-            .data(json!({"mode": "online", "generation": 99}))
             .json()];
         let err = publish(&forged).unwrap_err();
         assert_eq!(err.code().as_str(), "IDENTITY", "{bad_replica}: {err}");
@@ -264,21 +264,18 @@ fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths
     let abs_id = own_dir.join("claims").join(&existing_id);
     for forged in [
         vec![
-            Event::new(abs_id.to_str().unwrap(), "claim")
+            Event::claim(abs_id.to_str().unwrap(), "online", 99)
                 .replica(own.as_str())
-                .data(json!({"mode": "online", "generation": 99}))
                 .json(),
         ],
         vec![
-            Event::new("../escape", "claim")
+            Event::claim("../escape", "online", 99)
                 .replica(own.as_str())
-                .data(json!({"mode": "online", "generation": 99}))
                 .json(),
         ],
         vec![
-            Event::new(&id(1), "claim")
+            Event::claim(&id(1), "online", 1)
                 .replica(own.as_str())
-                .data(json!({"mode": "online", "generation": 1}))
                 .json(),
             Event::new(&id(2), "update")
                 .replica("0000ff01")
@@ -286,9 +283,8 @@ fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths
                 .json(),
         ],
         vec![
-            Event::new(&existing_id, "claim")
+            Event::claim(&existing_id, "online", 99)
                 .replica(own.as_str())
-                .data(json!({"mode": "online", "generation": 99}))
                 .json(),
         ],
     ] {
@@ -313,7 +309,7 @@ fn corrupted_local_commit_pointing_to_unsafe_tree_reports_sync_repo_damaged() {
     let sandbox = sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex");
     let ws = workspace(&a, sandbox.origin(), &[]);
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
+    let mut link = open_link(&ws, sandbox.origin());
     let tip = locked(&ws, || link.fetch()).unwrap().expect("fetched tip");
 
     let sync_git = ws.dir.join("sync.git");
@@ -362,7 +358,7 @@ fn annotated_tag_remote_tip_merges_and_distinguishes_local_tag_damage_from_non_c
     );
 
     let ws = workspace(&b, origin, &[]);
-    let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap()).unwrap();
+    let mut link = open_link(&ws, origin);
     let tip = locked(&ws, || link.fetch()).unwrap().expect("fetched tag");
     assert_eq!(tip.as_str(), tag);
     locked(&ws, || link.merge(Some(&tip))).unwrap();
@@ -379,7 +375,7 @@ fn annotated_tag_remote_tip_merges_and_distinguishes_local_tag_damage_from_non_c
     );
     let alt_tag = plumbing_in(&sync_git, &["mktag"], Some(alt_tag_body.as_bytes()));
     replace_loose_object(&sync_git, &tag, &alt_tag);
-    let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap()).unwrap();
+    let mut link = open_link(&ws, origin);
     assert_damaged_object(locked(&ws, || link.merge(Some(&tip))).unwrap_err());
 
     // Pointing the remote ref directly at a tree object must report REMOTE_DAMAGED, not
@@ -391,7 +387,7 @@ fn annotated_tag_remote_tip_merges_and_distinguishes_local_tag_damage_from_non_c
         None,
     );
     let ws_c = workspace(&c, origin, &[]);
-    let mut link_c = Link::new(&ws_c, &Endpoint::at(origin).unwrap()).unwrap();
+    let mut link_c = open_link(&ws_c, origin);
     let tree_tip = locked(&ws_c, || link_c.fetch())
         .unwrap()
         .expect("fetched tree");

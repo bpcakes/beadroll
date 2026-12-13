@@ -39,9 +39,8 @@ fn bounded_line_reader_skips_oversized_non_json_lines_and_caps_json_objects() {
 }
 
 fn claim_bytes(n: u64, replica: &str, generation: i64) -> Vec<u8> {
-    let ev = Event::new(&id(n), "claim")
+    let ev = Event::claim(&id(n), "offline", generation)
         .replica(replica)
-        .data(json!({"mode": "offline", "generation": generation}))
         .json();
     crate::encode_events([&ev]).unwrap()
 }

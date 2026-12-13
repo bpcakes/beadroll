@@ -23,10 +23,9 @@ fn no_past(_: EventId) -> Result<Option<State>, super::Failure> {
 }
 
 fn claim(number: u64, parent: u64, issue: u64) -> Event {
-    Event::new(&id(number), "claim")
+    Event::claim(&id(number), "online", 1)
         .deps(&[id(parent)])
         .issue(&id(issue))
-        .data(json!({"mode": "online", "generation": 1}))
 }
 
 fn shifted_journal(extra: &[Value]) -> Journal {

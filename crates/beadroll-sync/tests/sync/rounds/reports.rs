@@ -1,19 +1,14 @@
 use std::path::{Path, PathBuf};
 
-use beadroll_store::{Endpoint, Workspace, claim_files, read_attempt};
-use beadroll_sync::{Error, NetworkMode, Synced, Tx, locked, synchronise};
-use beadroll_test_support::{Machine, Sandbox, git, json};
+use beadroll_store::{Workspace, claim_files, read_attempt};
+use beadroll_sync::{Error, NetworkMode, Synced, Tx, locked};
+use beadroll_test_support::{Machine, Sandbox, git};
 
 use super::damage_tip;
-use crate::support::{Gate, actor, alongside, sandbox, shared_issue, text, workspace};
-
-fn imported_record(sandbox: &Sandbox) -> PathBuf {
-    let record = json!({
-        "id": "ex-a", "title": "A", "status": "open", "priority": 2, "issue_type": "task",
-        "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
-    });
-    sandbox.records("ext.jsonl", &[record])
-}
+use crate::support::{
+    Gate, actor, alongside, imported_record, new_pair, sandbox, shared_issue, sync_at, text,
+    workspace,
+};
 
 fn imported_twice(sandbox: &Sandbox, network: NetworkMode) -> (Machine, Machine) {
     let m1 = Machine::new(sandbox, "m1");
@@ -22,7 +17,7 @@ fn imported_twice(sandbox: &Sandbox, network: NetworkMode) -> (Machine, Machine)
     m1.bead(["init", "--prefix", "ex"]);
     m2.bead(["sync"]);
     m3.bead(["sync"]);
-    let path = imported_record(sandbox);
+    let path = imported_record(sandbox, None);
     let path = path.to_str().expect("a UTF-8 path");
     match network {
         NetworkMode::Online => m3.bead(["import", path]),
@@ -76,7 +71,7 @@ fn damage_segment(
 fn sync_during_rebuild(sandbox: &Sandbox, machine: &Machine, tip: &str, segment: &str) -> Synced {
     let (ws, retry) = damage_segment(sandbox, machine, tip, segment);
     let (result, met) = alongside(
-        || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
+        || sync_at(&ws, sandbox.origin()),
         |done| retry.meet(done, || machine.bead(["sync"])),
     );
     assert!(met.is_some(), "the rebuilt round fetched");
@@ -88,16 +83,50 @@ fn sync_during_rebuild(sandbox: &Sandbox, machine: &Machine, tip: &str, segment:
     synced
 }
 
-fn retry_workspace(sandbox: &Sandbox, machine: &Machine) -> (Workspace, Gate, Gate) {
-    let publishing = Gate::new(sandbox, "publishing");
-    let backoff = Gate::new(sandbox, "backoff");
-    let faults = format!(
-        "publish.before={};backoff={}",
-        publishing.action(),
-        backoff.action()
-    );
-    let ws = workspace(machine, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
-    (ws, publishing, backoff)
+struct Retry<'a> {
+    ws: Workspace,
+    origin: &'a Path,
+    publishing: Gate,
+    backoff: Gate,
+}
+
+impl<'a> Retry<'a> {
+    fn new(sandbox: &'a Sandbox, machine: &Machine) -> Self {
+        let origin = sandbox.origin();
+        let publishing = Gate::new(sandbox, "publishing");
+        let backoff = Gate::new(sandbox, "backoff");
+        let faults = format!(
+            "publish.before={};backoff={}",
+            publishing.action(),
+            backoff.action()
+        );
+        let ws = workspace(machine, origin, &[("BEAD_FAILPOINTS", &faults)]);
+        Self {
+            ws,
+            origin,
+            publishing,
+            backoff,
+        }
+    }
+
+    fn run<T: Send>(
+        &self,
+        before_publish: impl FnOnce() + Send,
+        before_retry: impl FnOnce() -> T + Send,
+    ) -> (Synced, T) {
+        let (publishing, backoff) = (&self.publishing, &self.backoff);
+        let (result, (published, retried)) = alongside(
+            || sync_at(&self.ws, self.origin),
+            |done| {
+                let published = publishing.meet(done, before_publish);
+                let retried = backoff.meet(done, before_retry);
+                (published, retried)
+            },
+        );
+        published.expect("the first round reached publication");
+        let value = retried.expect("the first round reached backoff");
+        (result.expect("the retried round succeeds"), value)
+    }
 }
 
 fn pending_twin(store: &Path, accepted: &Path) -> PathBuf {
@@ -111,9 +140,7 @@ fn pending_twin(store: &Path, accepted: &Path) -> PathBuf {
 #[test]
 fn a_retry_reports_only_its_final_confirmations_and_all_incoming_events() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
+    let (a, b) = new_pair(&sandbox);
     let key = a.create("owned here");
     a.bead(["claim", &key]);
     a.bead(["release", &key]);
@@ -121,8 +148,9 @@ fn a_retry_reports_only_its_final_confirmations_and_all_incoming_events() {
     a.bead(["create", "local edit", "--offline"]);
     b.bead(["create", "before the first merge"]);
 
-    let (ws, publishing, backoff) = retry_workspace(&sandbox, &a);
-    let attempts = claim_files(&ws).unwrap();
+    let retry = Retry::new(&sandbox, &a);
+    let ws = &retry.ws;
+    let attempts = claim_files(ws).unwrap();
     let attempt = |op: &str| {
         attempts
             .iter()
@@ -134,33 +162,22 @@ fn a_retry_reports_only_its_final_confirmations_and_all_incoming_events() {
     let first_id = text(&read_attempt(first, None)[0]["id"]);
     let last_id = text(&read_attempt(last, None)[0]["id"]);
     assert_ne!(first_id, last_id);
-    let first_pending = pending_twin(&ws.dir, first);
+    let store = &ws.dir;
+    let first_pending = pending_twin(store, first);
 
-    let (result, met) = alongside(
-        || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
-        |done| {
-            let published = publishing.meet(done, || {
-                assert!(
-                    !first_pending.exists(),
-                    "the first merge confirmed its twin"
-                );
-                b.bead(["create", "after the first merge"]);
-            });
-            let retried = backoff.meet(done, || pending_twin(&ws.dir, last));
-            (published, retried)
+    let (synced, last_pending) = retry.run(
+        || {
+            assert!(
+                !first_pending.exists(),
+                "the first merge confirmed its twin"
+            );
+            b.bead(["create", "after the first merge"]);
         },
+        || pending_twin(store, last),
     );
-    assert!(
-        met.0.is_some() && met.1.is_some(),
-        "both round boundaries were reached"
-    );
-    let synced = result.unwrap();
     assert_eq!((synced.attempts, synced.pulled, synced.pushed), (2, 2, 1));
     assert_eq!(synced.confirmed, [last_id]);
-    assert!(
-        !met.1.unwrap().exists(),
-        "the final merge confirmed its twin"
-    );
+    assert!(!last_pending.exists(), "the final merge confirmed its twin");
     assert_eq!(ws.settings.failpoints.hits("publish.before"), 2);
     assert_eq!(ws.settings.failpoints.hits("backoff"), 1);
     b.bead(["sync"]);
@@ -174,7 +191,7 @@ fn a_rebuilt_round_reports_the_rename_its_first_merge_made() {
     m1.extra.insert("BEAD_ROTATE_BYTES".into(), "1".into());
     m1.bead(["init", "--prefix", "ex"]);
     m2.bead(["sync"]);
-    let path = imported_record(&sandbox);
+    let path = imported_record(&sandbox, None);
     let path = path.to_str().expect("a UTF-8 path");
     m1.bead(["import", path]);
     m1.bead(["create", "later"]);
@@ -195,7 +212,7 @@ fn a_rebuilt_round_reports_the_rename_its_first_merge_made() {
         .to_owned();
     let (ws, retry) = damage_segment(&sandbox, &m2, &tip, &last);
     let (result, met) = alongside(
-        || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
+        || sync_at(&ws, sandbox.origin()),
         |done| {
             retry.meet(done, || {
                 (ws.dir.join(&import).exists(), ws.dir.join(&last).exists())
@@ -219,20 +236,13 @@ fn a_rebuilt_round_reports_the_rename_its_first_merge_made() {
 fn a_retried_round_reports_against_the_keys_the_sync_began_with() {
     let sandbox = sandbox();
     let (m2, m3) = imported_twice(&sandbox, NetworkMode::Offline);
-    let (ws, publishing, backoff) = retry_workspace(&sandbox, &m2);
-    let (result, met) = alongside(
-        || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
-        |done| {
-            let published = publishing.meet(done, || m3.bead(["sync"]));
-            let retried = backoff.meet(done, || m2.bead(["sync"]));
-            (published, retried)
+    let retry = Retry::new(&sandbox, &m2);
+    let (synced, _) = retry.run(
+        || {
+            m3.bead(["sync"]);
         },
+        || m2.bead(["sync"]),
     );
-    assert!(
-        met.0.is_some() && met.1.is_some(),
-        "both round boundaries were reached"
-    );
-    let synced = result.expect("the retried round succeeds");
     reports_the_copy_that_gave_way(&m2, sandbox.origin(), &synced.renamed);
 }
 

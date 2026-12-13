@@ -107,9 +107,7 @@ enum KeptEvent<'a> {
 
 fn plant_partial(machine: &Machine, deps: &[&str], kept: KeptEvent<'_>) -> PathBuf {
     let event = match kept {
-        KeptEvent::Claim(uid) => Event::new(LATER_VALID_ID, "claim")
-            .issue(uid)
-            .data(json!({"mode": "online", "generation": 1})),
+        KeptEvent::Claim(uid) => Event::claim(LATER_VALID_ID, "online", 1).issue(uid),
         KeptEvent::Release(uid) => Event::new(LATER_VALID_ID, "release").issue(uid),
     }
     .replica(&machine.id())

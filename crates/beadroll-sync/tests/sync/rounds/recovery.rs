@@ -1,31 +1,15 @@
 use beadroll_core::code::Code;
 use beadroll_store::{Actor, Workspace, glob_ending, pending_files};
 use beadroll_sync::{Error, Mode};
-use beadroll_test_support::{Machine, Sandbox, skipped_as_root};
+use beadroll_test_support::skipped_as_root;
 
 use super::set_title_and_claim;
 use crate::support::{
     Gate, LocalIssue, RestoreMode, actor, assert_claim_retry, assert_confirmed_only,
-    assert_no_transaction, assert_published, assert_retry, assert_unconfirmed, block_retirement,
-    claim_command, command_signature, coordinated, fail_cleanup, lost_acknowledgement,
-    retry_without_transaction, sandbox, shared_issue, stopped_after_confirmation, text,
-    write_older_receipt,
+    assert_no_transaction, assert_published, assert_retry, block_retirement, claim_command,
+    command_signature, coordinated, fail_cleanup, lost_acknowledgement, retry_without_transaction,
+    sandbox, shared_issue, stopped_after_confirmation, text, write_older_receipt,
 };
-
-fn retry_mixed_write(sandbox: &Sandbox, machine: &Machine, actor: &Actor, signature: &str) {
-    assert_retry(sandbox, machine, |retry| {
-        coordinated(retry, actor, signature, |_, _| {
-            panic!("retry must recognise accepted receipt")
-        })
-    });
-}
-
-fn assert_mixed_write(peer: &Machine, key: &str) {
-    peer.bead(["sync"]);
-    let shown = peer.show(key);
-    assert_eq!(text(&shown["title"]), "after");
-    assert!(shown.get("claim").is_some());
-}
 
 fn mixed_set_and_claim(
     ws: &Workspace,
@@ -40,88 +24,101 @@ fn mixed_set_and_claim(
     })
 }
 
-#[test]
-fn a_recovered_mixed_write_clears_unpublished_before_receipt_cleanup_fails() {
+enum Write {
+    Claim,
+    EditAndClaim,
+}
+
+enum Blocked {
+    ReceiptRetirement,
+    AttemptRemoval,
+}
+
+fn recover(write: Write, blocked: Blocked) {
+    if matches!(blocked, Blocked::AttemptRemoval)
+        && skipped_as_root("chmod 0500 on pending/ does not block unlink as root")
+    {
+        return;
+    }
     let sandbox = sandbox();
-    let (a, b, key) = shared_issue(&sandbox, "before");
+    let title = match write {
+        Write::Claim => "claimable",
+        Write::EditAndClaim => "before",
+    };
+    let (a, b, key) = shared_issue(&sandbox, title);
     let actor = actor(&a);
-    let signature = command_signature(&actor, "mixed");
-    let gate = Gate::new(&sandbox, "mixed-lost-ack-cleanup");
+    let gate = Gate::new(&sandbox, "lost-ack-cleanup");
     let ws = lost_acknowledgement(&sandbox, &a, &gate);
     let pending = ws.dir.join("pending");
-    let older = write_older_receipt(&ws, &actor);
-
-    fail_cleanup(
-        &gate,
-        || mixed_set_and_claim(&ws, &actor, &signature, &key),
-        || block_retirement(&older),
-    );
+    let claims = ws.events_dir.join(a.id()).join("claims");
+    let (older, label) = match blocked {
+        Blocked::ReceiptRetirement => (Some(write_older_receipt(&ws, &actor)), "mixed"),
+        Blocked::AttemptRemoval => (None, "mixed-ro"),
+    };
+    let signature = command_signature(&actor, label);
+    let command = || match write {
+        Write::Claim => claim_command(&ws, &actor, &key),
+        Write::EditAndClaim => mixed_set_and_claim(&ws, &actor, &signature, &key),
+    };
+    assert!(!ws.committed(), "fresh workspace starts uncommitted");
+    fail_cleanup(&gate, command, || {
+        if let Write::Claim = write {
+            assert!(
+                glob_ending(&claims, ".json").is_empty(),
+                "premature local confirmation"
+            );
+        }
+        match &older {
+            Some(path) => {
+                block_retirement(path);
+                None
+            }
+            None => Some(RestoreMode::set(&pending, 0o500)),
+        }
+    });
+    assert!(ws.committed(), "commitment must precede cleanup");
     assert_published(&ws, &a);
-    std::fs::remove_dir(&older).unwrap();
+    if let Some(path) = older {
+        std::fs::remove_dir(path).unwrap();
+    } else {
+        assert_eq!(pending_files(&ws).unwrap().len(), 1);
+    }
     assert_eq!(glob_ending(&pending, ".command").len(), 1);
 
-    retry_mixed_write(&sandbox, &a, &actor, &signature);
-    assert_mixed_write(&b, &key);
+    match write {
+        Write::Claim => assert_claim_retry(&sandbox, &a, &actor, &key),
+        Write::EditAndClaim => assert_retry(&sandbox, &a, |retry| {
+            coordinated(retry, &actor, &signature, |_, _| {
+                panic!("retry must recognise accepted receipt")
+            })
+        }),
+    }
+    b.bead(["sync"]);
+    let shown = b.show(&key);
+    assert!(shown.get("claim").is_some());
+    if let Write::EditAndClaim = write {
+        assert_eq!(text(&shown["title"]), "after");
+    }
+}
+
+#[test]
+fn a_recovered_lost_acknowledgement_records_commitment_before_receipt_cleanup_fails() {
+    recover(Write::Claim, Blocked::ReceiptRetirement);
+}
+
+#[test]
+fn a_recovered_mixed_write_clears_unpublished_before_receipt_cleanup_fails() {
+    recover(Write::EditAndClaim, Blocked::ReceiptRetirement);
 }
 
 #[test]
 fn a_recovered_lost_acknowledgement_records_confirmation_when_pending_is_read_only() {
-    if skipped_as_root("chmod 0500 on pending/ does not block unlink as root") {
-        return;
-    }
-    let sandbox = sandbox();
-    let (a, b, key) = shared_issue(&sandbox, "claimable");
-    let actor = actor(&a);
-    let gate = Gate::new(&sandbox, "lost-ack-ro-pending");
-    let ws = lost_acknowledgement(&sandbox, &a, &gate);
-    let pending = ws.dir.join("pending");
-    let claims = ws.events_dir.join(a.id()).join("claims");
-    assert!(!ws.committed(), "fresh workspace starts uncommitted");
-
-    fail_cleanup(
-        &gate,
-        || claim_command(&ws, &actor, &key),
-        || {
-            assert_unconfirmed(&claims);
-            RestoreMode::set(&pending, 0o500)
-        },
-    );
-    assert!(
-        ws.committed(),
-        "recovery must record commitment before unlinking the pending twin"
-    );
-    assert_published(&ws, &a);
-    assert_eq!(pending_files(&ws).unwrap().len(), 1);
-    assert_eq!(glob_ending(&pending, ".command").len(), 1);
-
-    assert_claim_retry(&sandbox, &a, &actor, &key);
-    b.bead(["sync"]);
-    assert!(b.show(&key).get("claim").is_some());
+    recover(Write::Claim, Blocked::AttemptRemoval);
 }
 
 #[test]
 fn a_recovered_mixed_write_clears_unpublished_when_pending_is_read_only() {
-    if skipped_as_root("chmod 0500 on pending/ does not block unlink as root") {
-        return;
-    }
-    let sandbox = sandbox();
-    let (a, b, key) = shared_issue(&sandbox, "before");
-    let actor = actor(&a);
-    let signature = command_signature(&actor, "mixed-ro");
-    let gate = Gate::new(&sandbox, "mixed-lost-ack-ro-pending");
-    let ws = lost_acknowledgement(&sandbox, &a, &gate);
-    let pending = ws.dir.join("pending");
-
-    fail_cleanup(
-        &gate,
-        || mixed_set_and_claim(&ws, &actor, &signature, &key),
-        || RestoreMode::set(&pending, 0o500),
-    );
-    assert_published(&ws, &a);
-    assert_eq!(pending_files(&ws).unwrap().len(), 1);
-
-    retry_mixed_write(&sandbox, &a, &actor, &signature);
-    assert_mixed_write(&b, &key);
+    recover(Write::EditAndClaim, Blocked::AttemptRemoval);
 }
 
 #[test]

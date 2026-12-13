@@ -1,19 +1,17 @@
 use beadroll_core::code::Code;
 use beadroll_core::json::{Int, Value};
 use beadroll_store::{Endpoint, Workspace, glob_ending, layout, pending_files, published_to};
-use beadroll_sync::{Mode, synchronise, unpublished_count};
+use beadroll_sync::{Mode, unpublished_count};
 use beadroll_test_support::{Json, Machine, Sandbox, git, parse_json, skipped_as_root};
 
 use crate::support::{
     Gate, LocalIssue, RestoreMode, actor, alongside, assert_no_transaction, claim, claim_command,
-    coordinated_at, lost_acknowledgement, release_command, retry_without_transaction, sandbox,
-    stopped_after_confirmation, text, workspace,
+    coordinated_at, lost_acknowledgement, new_pair, release_command, retry_without_transaction,
+    sandbox, stopped_after_confirmation, sync_at, text, workspace,
 };
 
 fn held_issue(sandbox: &Sandbox) -> (Machine, Machine, String) {
-    let a = Machine::new(sandbox, "a");
-    let b = Machine::new(sandbox, "b");
-    let a = a.initialized("ex");
+    let (a, b) = new_pair(sandbox);
     let key = a.create("held");
     a.bead(["claim", &key]);
     (a, b.synced(), key)
@@ -35,7 +33,7 @@ fn publish_offline_edit(
         a.bead(["info"]).expect("info")["unpublished"].as_i64(),
         Some(1)
     );
-    let synced = synchronise(ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync publishes");
+    let synced = sync_at(ws, sandbox.origin()).expect("sync publishes");
     assert_eq!(synced.pushed, 1);
     assert_eq!(
         unpublished_count(ws).expect("unpublished count after sync"),
@@ -108,7 +106,7 @@ fn a_recognised_retry_against_an_empty_remote_persists_empty_published_counts() 
         key,
         ws: failed,
     } = stopped_after_confirmation(&sandbox);
-    synchronise(&failed, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync on origin");
+    sync_at(&failed, sandbox.origin()).expect("sync on origin");
     assert_eq!(
         unpublished_count(&failed).expect("unpublished on origin"),
         Some(Int::from(0))

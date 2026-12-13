@@ -164,16 +164,10 @@ mod tests {
         let (ws, uid) = seeded_workspace(home.path());
         std::fs::create_dir_all(pending_dir(&ws)).unwrap();
         let attempt = [
-            Event::new(&id(3), "claim")
+            Event::claim(&id(3), "online", 1)
                 .replica("aa000001")
                 .deps(&[&id(2)])
                 .issue(&id(2))
-                .data(
-                    Fields::new()
-                        .with("mode", "online")
-                        .with("generation", 1)
-                        .into_value(),
-                )
                 .json(),
             Event::new(&id(4), "set")
                 .replica("aa000001")

@@ -2,7 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::journal::{Journal, JournalOrder};
-use beadroll_core::json::{Fields, Object};
+use beadroll_core::json::{Fields, Int, Object};
 use beadroll_core::replay::replay;
 use beadroll_core::state::State;
 
@@ -30,6 +30,13 @@ pub fn creation(key: &str) -> Object {
     Fields::new()
         .with("key", key)
         .with("fields", Fields::new().with("title", key))
+        .into_object()
+}
+
+pub fn claim_data(mode: &str, generation: impl Into<Int>) -> Object {
+    Fields::new()
+        .with("mode", mode)
+        .with("generation", Json::Int(generation.into()))
         .into_object()
 }
 
@@ -92,6 +99,10 @@ impl Event {
         members.insert("issue".into(), Json::from(id));
         members.insert("data".into(), Json::from(Object::new()));
         Event(members)
+    }
+
+    pub fn claim(id: &str, mode: &str, generation: i64) -> Event {
+        Self::new(id, "claim").data(Json::from(claim_data(mode, generation)))
     }
 
     pub fn replica(mut self, replica: &str) -> Event {

@@ -3,16 +3,16 @@ use std::path::PathBuf;
 use beadroll_core::code::Code;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
-use beadroll_store::{Endpoint, glob_ending, pending_files};
-use beadroll_sync::{Coordinated, Mode, coordinated_until_answered, synchronise};
+use beadroll_store::{glob_ending, pending_files};
+use beadroll_sync::{Coordinated, Mode, coordinated_until_answered};
+use beadroll_test_support::events::claim_data;
 use beadroll_test_support::{Machine, Sandbox, skipped_as_root};
 
 use crate::support::{
     Gate, LocalIssue, RestoreMode, actor, assert_claim_retry, assert_confirmed_only,
-    assert_no_transaction, assert_published, assert_unconfirmed, block_retirement, claim_command,
-    command_signature, coordinated, fail_cleanup, local_issue, lost_acknowledgement,
-    retry_without_transaction, sandbox, shared_issue, stopped_after_confirmation, text, workspace,
-    write_older_receipt,
+    assert_no_transaction, block_retirement, claim_command, command_signature, coordinated,
+    fail_cleanup, local_issue, retry_without_transaction, sandbox, stopped_after_confirmation,
+    sync_at, text, workspace, write_older_receipt,
 };
 
 #[test]
@@ -37,7 +37,7 @@ fn a_confirmed_attempts_receipt_recovers_commitment_without_another_transaction(
 fn newer_unaccepted_receipt(sandbox: &Sandbox) -> (LocalIssue, PathBuf) {
     let claim = stopped_after_confirmation(sandbox);
     let ws = &claim.ws;
-    synchronise(ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync confirms");
+    sync_at(ws, sandbox.origin()).expect("sync confirms");
     assert!(pending_files(ws).unwrap().is_empty());
     let pending = ws.dir.join("pending");
     let mut receipts = glob_ending(&pending, ".command");
@@ -104,38 +104,6 @@ fn a_recognised_retry_records_commitment_even_when_retiring_newer_receipts_fails
 }
 
 #[test]
-fn a_recovered_lost_acknowledgement_records_commitment_before_receipt_cleanup_fails() {
-    let sandbox = sandbox();
-    let (a, b, key) = shared_issue(&sandbox, "claimable");
-    let actor = actor(&a);
-    let gate = Gate::new(&sandbox, "lost-ack-commit");
-    let ws = lost_acknowledgement(&sandbox, &a, &gate);
-    let pending = ws.dir.join("pending");
-    let claims = ws.events_dir.join(a.id()).join("claims");
-    let older = write_older_receipt(&ws, &actor);
-    assert!(!ws.committed(), "fresh workspace starts uncommitted");
-
-    fail_cleanup(
-        &gate,
-        || claim_command(&ws, &actor, &key),
-        || {
-            assert_unconfirmed(&claims);
-            block_retirement(&older);
-        },
-    );
-    assert!(
-        ws.committed(),
-        "recovery must record commitment before receipt cleanup"
-    );
-    assert_published(&ws, &a);
-    std::fs::remove_dir(&older).unwrap();
-    assert_eq!(glob_ending(&pending, ".command").len(), 1);
-    assert_claim_retry(&sandbox, &a, &actor, &key);
-    b.bead(["sync"]);
-    assert!(b.show(&key).get("claim").is_some());
-}
-
-#[test]
 fn a_confirmed_claim_drops_its_pending_twin_before_retiring_older_receipts() {
     let sandbox = sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex");
@@ -198,9 +166,7 @@ fn a_recovered_until_answered_attempt_validates_events_and_keeps_receipt_until_r
 
     let done = coordinated_until_answered(&ws, &actor, None, &signature, |tx, mode| {
         let issue = tx.state()?.resolve(&key).expect("issue").uid();
-        let mut data = Object::new();
-        data.insert("mode".into(), Value::from(mode.as_str()));
-        data.insert("generation".into(), Value::from(1));
+        let data = claim_data(mode.as_str(), 1);
         tx.emit(OpName::Claim, Some(issue), data, None)
     })
     .expect("lost-ack recovery returns accepted attempt");

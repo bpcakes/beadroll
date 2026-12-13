@@ -1,6 +1,7 @@
 use std::time::{Duration, SystemTime};
 
 use beadroll_test_support::Gate;
+use beadroll_test_support::events::claim_data;
 
 use super::*;
 
@@ -13,9 +14,7 @@ fn write_attempt(ws: &Workspace, events: &[Value]) -> PathBuf {
 }
 
 fn claim_then_update(ws: &Workspace, n: u128) {
-    let mut data = Object::new();
-    data.insert("mode".into(), Value::from("online"));
-    data.insert("generation".into(), Value::from(1));
+    let data = claim_data("online", 1);
     let claim = event(n, &[n - 1], "claim", 2, data);
     write_attempt_file(ws, &claimed(ws, n), &[claim]).unwrap();
     append_events(
