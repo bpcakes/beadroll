@@ -123,8 +123,20 @@ mod journal_lines {
     use beadroll_test_support::json;
     use beadroll_test_support::values::{Rng, identical};
 
-    fn read_back_alike(read: &[Value], written: &[Value]) -> bool {
-        read.len() == written.len() && read.iter().zip(written).all(|(r, w)| identical(r, w))
+    #[test]
+    fn segments_have_one_newline_per_compact_record_or_report_the_first_error() {
+        let values = [json!({"z": "ü\nx", "a": true}), Value::Null];
+        let expected = "{\"z\":\"ü\\nx\",\"a\":true}\nnull\n".as_bytes();
+        assert_eq!(encode_events(&values).unwrap(), expected);
+        assert!(encode_events(&values[..0]).unwrap().is_empty());
+        let invalid = [
+            Value::Null,
+            Value::Float(f64::INFINITY),
+            Value::Float(f64::NAN),
+        ];
+        let error = encode_events(invalid).unwrap_err();
+        assert_eq!(error.code(), beadroll_core::code::Code::Validation);
+        assert!(error.to_string().contains("inf"), "{error}");
     }
 
     #[test]
@@ -136,7 +148,7 @@ mod journal_lines {
             let mut problems: Vec<Problem> = Vec::new();
             let read = read_segment(&segment, "events/a/000001.jsonl", Some(&mut problems));
             assert!(problems.is_empty(), "seed {seed}: {problems:?}");
-            assert!(read_back_alike(&read, &values), "seed {seed}");
+            assert!(json::all_identical(&read, &values), "seed {seed}");
             let last = segment.len() - 1;
             let start = segment[..last]
                 .iter()
@@ -149,10 +161,13 @@ mod journal_lines {
             let tail = json::parse(&cut[start..]).ok().map(|parsed| parsed.value);
             match tail {
                 Some(tail) if !cut[start..].is_empty() => {
-                    assert!(read_back_alike(&read[..kept.len()], kept), "seed {seed}");
+                    assert!(
+                        json::all_identical(&read[..kept.len()], kept),
+                        "seed {seed}"
+                    );
                     assert!(identical(&read[kept.len()], &tail), "seed {seed}");
                 }
-                _ => assert!(read_back_alike(&read, kept), "seed {seed}"),
+                _ => assert!(json::all_identical(&read, kept), "seed {seed}"),
             }
         }
     }
@@ -177,7 +192,7 @@ mod journal_lines {
             let mut problems: Vec<Problem> = Vec::new();
             let read = read_attempt(&attempt, "events/a/claims/x.json", Some(&mut problems));
             assert!(problems.is_empty(), "seed {seed}: {problems:?}");
-            assert!(read_back_alike(&read, &events), "seed {seed}");
+            assert!(json::all_identical(&read, &events), "seed {seed}");
         }
     }
 }

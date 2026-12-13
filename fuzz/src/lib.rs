@@ -5,31 +5,7 @@ use beadroll_core::query::{Edges, ReadyScope};
 use beadroll_core::state::State;
 
 pub fn lines<V: std::borrow::Borrow<Value>>(values: impl IntoIterator<Item = V>) -> String {
-    let mut text = String::new();
-    for value in values {
-        text.push_str(&json::write(value.borrow(), Format::COMPACT).expect("a value is written"));
-        text.push('\n');
-    }
-    text
-}
-
-fn identical(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
-        (Value::Array(a), Value::Array(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| identical(a, b))
-        }
-        (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len()
-                && (a.iter().zip(b.iter()))
-                    .all(|((ka, va), (kb, vb))| ka == kb && identical(va, vb))
-        }
-        (a, b) => a == b,
-    }
-}
-
-pub fn all_identical(a: &[Value], b: &[Value]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| identical(a, b))
+    json::write_lines(values).expect("the values are written")
 }
 
 pub fn id(n: u64) -> String {

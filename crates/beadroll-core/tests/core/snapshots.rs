@@ -1,5 +1,5 @@
 use beadroll_core::journal::{Journal, JournalOrder};
-use beadroll_core::json::{self, Format, Value};
+use beadroll_core::json::{Value, write_lines};
 use beadroll_core::order::{causal_order, effective_deps};
 use beadroll_core::projection::{Extended, Projection, decode_state, project};
 use beadroll_core::published::Tree;
@@ -158,16 +158,13 @@ fn projections_never_claim_full_history_even_when_hydrated_or_extended() {
 }
 
 fn tree(events: &[Value]) -> Tree {
-    let lines: String = events
-        .iter()
-        .map(|event| {
-            let mut event = event.clone();
-            if let Value::Object(members) = &mut event {
-                members.insert("replica".into(), Value::from("aaaa0001"));
-            }
-            format!("{}\n", json::write(&event, Format::COMPACT).unwrap())
-        })
-        .collect();
+    let records = events.iter().cloned().map(|mut event| {
+        if let Value::Object(members) = &mut event {
+            members.insert("replica".into(), Value::from("aaaa0001"));
+        }
+        event
+    });
+    let lines = write_lines(records).unwrap();
     Tree::read(
         [
             (

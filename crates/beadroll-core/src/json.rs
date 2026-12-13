@@ -1,4 +1,5 @@
 mod fields;
+mod identity;
 mod int;
 mod read;
 mod write;
@@ -6,10 +7,11 @@ mod write;
 use indexmap::IndexMap;
 
 pub use fields::Fields;
+pub use identity::{all_identical, identical};
 pub use int::Int;
 pub(crate) use read::deserialize;
 pub use read::{MAX_DEPTH, ParseError, Parsed, parse};
-pub use write::{Format, Style, WriteError, float_repr, write};
+pub use write::{Format, Style, WriteError, float_repr, write, write_lines};
 pub(crate) use write::{record_line, write_chars};
 
 pub type Object = IndexMap<String, Value>;

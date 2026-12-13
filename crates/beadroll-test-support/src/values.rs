@@ -1,3 +1,4 @@
+pub use beadroll_core::json::identical;
 use beadroll_core::json::{Int, Object};
 
 use crate::Json;
@@ -169,21 +170,6 @@ impl Rng {
         for at in (1..items.len()).rev() {
             items.swap(at, self.below(at + 1));
         }
-    }
-}
-
-pub fn identical(a: &Json, b: &Json) -> bool {
-    match (a, b) {
-        (Json::Float(a), Json::Float(b)) => a.to_bits() == b.to_bits(),
-        (Json::Array(a), Json::Array(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| identical(a, b))
-        }
-        (Json::Object(a), Json::Object(b)) => {
-            a.len() == b.len()
-                && (a.iter().zip(b.iter()))
-                    .all(|((ka, va), (kb, vb))| ka == kb && identical(va, vb))
-        }
-        (a, b) => a == b,
     }
 }
 

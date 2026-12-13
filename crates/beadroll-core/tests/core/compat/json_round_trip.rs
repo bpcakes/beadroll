@@ -50,6 +50,26 @@ fn round_trip(value: &Value, format: Format) -> Result<String, String> {
 }
 
 #[test]
+fn exact_comparisons_keep_member_order_and_float_bits_at_every_depth() {
+    let objects = [
+        r#"{"a":0.0,"b":true}"#,
+        r#"{"b":true,"a":0.0}"#,
+        r#"{"a":-0.0,"b":true}"#,
+        r#"{"a":0,"b":true}"#,
+        r#"{"a":0.0,"b":[true]}"#,
+        r#"{"a":0.0,"c":true}"#,
+    ]
+    .map(|text| json::from_text(text).unwrap());
+    for (i, a) in objects.iter().enumerate() {
+        for (j, b) in objects.iter().enumerate() {
+            assert_eq!(identical(a, b), i == j);
+            let nested = |value: &Value| Value::Array(vec![Value::Null, value.clone()]);
+            assert_eq!(identical(&nested(a), &nested(b)), i == j);
+        }
+    }
+}
+
+#[test]
 fn every_dialect_reads_back_what_it_wrote() {
     let formats = dialects();
     for named in [
@@ -230,6 +250,11 @@ fn exports_views_and_errors_read_back_as_bead_wrote_them() {
             text.push_str(&json::write(&Value::from(record.clone()), Format::COMPACT).unwrap());
             text.push('\n');
         }
+        assert_eq!(
+            st.hydrated().unwrap().export_jsonl().unwrap(),
+            text,
+            "seed {seed}"
+        );
         let back = read_records(&text, "export.jsonl").unwrap();
         assert_eq!(back.len(), export.len(), "seed {seed}");
         for (read, record) in back.iter().zip(&export) {
