@@ -1,24 +1,13 @@
 use beadroll_core::json::{Object, Value};
 use beadroll_core::state::{Edge, Issue, State, Target};
 
-use beadroll_test_support::readiness::key;
+use beadroll_test_support::readiness::sparse_links;
 
 use super::graph::{self, Question, fastest};
 use crate::workspace::Failure;
 
-fn linked(n: usize) -> Vec<(String, &'static str)> {
-    let mut linked = Vec::new();
-    if n > 1 {
-        linked.push((key(n / 2), "blocks"));
-    }
-    if n > 1 && n.is_multiple_of(3) {
-        linked.push((key(n - 1), "related"));
-    }
-    linked
-}
-
 fn state(issues: usize) -> Result<State, Failure> {
-    graph::linked_state(issues, linked)
+    graph::linked_state(issues, sparse_links)
 }
 
 fn listed(detail: &Object) -> usize {
@@ -97,23 +86,22 @@ fn questions(state: &State) -> Result<[Question<'_>; 7], Failure> {
 
 pub(crate) fn measure(issues: usize, label: Option<&str>) -> Result<String, Failure> {
     let state = state(issues)?;
-    let mut figures = String::new();
+    let mut report = graph::report(label, "issues", issues, || {
+        format!("details of {issues} issues and their dependents, seven ways")
+    });
     for (question, ask) in questions(&state)? {
         let (seconds, answer) = fastest(ask);
-        figures.push_str(&format!(
+        report.push_str(&format!(
             "\"{question}_seconds\": {seconds:.6}, \"{question}_dependents\": {answer}, "
         ));
     }
-    let label = label.map_or_else(
-        || format!("details of {issues} issues and their dependents, seven ways"),
-        str::to_owned,
-    );
-    Ok(graph::report(&label, "issues", issues, &figures))
+    Ok(report)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use beadroll_test_support::readiness::key;
 
     #[test]
     fn the_graph_is_sparse_names_only_issues_and_has_no_parents() {
@@ -145,7 +133,7 @@ mod tests {
         let answers: Vec<usize> = (questions(&state).unwrap().iter())
             .map(|(_, ask)| ask())
             .collect();
-        let edges: usize = (1..=30).map(|n| linked(n).len()).sum();
+        let edges: usize = (1..=30).map(|n| sparse_links(n).len()).sum();
         assert_eq!(answers, [edges, edges, edges, edges, 3, 3, 3]);
     }
 }

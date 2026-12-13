@@ -177,11 +177,16 @@ fn waiting(state: &State) -> usize {
 }
 
 pub(crate) fn measure(issues: usize, label: Option<&str>) -> Result<String, Failure> {
-    let mut figures = String::new();
+    let mut report = graph::report(label, "copies", issues, || {
+        format!(
+            "replay of {issues} copies renamed, of plain and of numbered keys, and of the same \
+                 creates renamed by nobody"
+        )
+    });
     for shape in Shape::ALL {
         let (seconds, state) = graph::fastest_replay(&journal(shape, issues))?;
         let name = shape.name();
-        figures.push_str(&format!(
+        report.push_str(&format!(
             "\"{name}_seconds\": {seconds:.4}, \"{name}_issues\": {}, \"{name}_renamed\": {}, \
              \"{name}_waiting\": {}, ",
             state.issues().count(),
@@ -189,16 +194,7 @@ pub(crate) fn measure(issues: usize, label: Option<&str>) -> Result<String, Fail
             waiting(&state),
         ));
     }
-    let label = label.map_or_else(
-        || {
-            format!(
-                "replay of {issues} copies renamed, of plain and of numbered keys, and of the same \
-                 creates renamed by nobody"
-            )
-        },
-        str::to_owned,
-    );
-    Ok(graph::report(&label, "copies", issues, &figures))
+    Ok(report)
 }
 
 #[cfg(test)]

@@ -4,33 +4,28 @@ use crate::replay::replay;
 use crate::state::State;
 
 use super::super::{Work, counted};
-use super::{History, SMALL, applied, grows_linearly, id, key, one_at_a_time};
+use super::{History, SMALL, applied, blockers, grows_linearly, id, key, one_at_a_time};
 
 fn with_hub(issues: usize) -> (History, u64) {
     let mut history = History::new();
     for n in 1..issues {
         history.create(&key(n), &[], &[]);
     }
-    let named: Vec<_> = (1..issues).map(|n| (key(n), "blocks")).collect();
-    let hub = history.create(&key(issues), &named, &[]);
+    let hub = history.create(&key(issues), &blockers(1..issues), &[]);
     (history, hub)
 }
 
 fn unbound(issues: usize) -> History {
     let (mut history, hub) = with_hub(issues);
     for n in 1..issues {
-        let mut data = Object::new();
-        data.insert("key".into(), Value::from(key(n)));
-        data.insert("type".into(), Value::from("blocks"));
-        history.add("dep_remove", Some(hub), data);
+        history.remove_named(hub, key(n), "blocks");
     }
     history
 }
 
 fn awaits_many(issues: usize) -> History {
     let mut history = History::new();
-    let named: Vec<(String, &str)> = (2..=issues).map(|n| (key(n), "blocks")).collect();
-    history.create(&key(1), &named, &[]);
+    history.create(&key(1), &blockers(2..=issues), &[]);
     for n in 2..=issues {
         history.create(&key(n), &[], &[]);
     }

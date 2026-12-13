@@ -154,36 +154,27 @@ fn fastest(journal: &Journal) -> Result<(f64, (usize, usize)), Failure> {
     Ok((best, counted(&state)))
 }
 
+fn figures(name: &str, (seconds, (edges, waiting)): (f64, (usize, usize))) -> String {
+    format!(
+        "\"{name}_seconds\": {seconds:.4}, \"{name}_edges\": {edges}, \
+         \"{name}_waiting\": {waiting}, "
+    )
+}
+
 pub(crate) fn measure(issues: usize, label: Option<&str>) -> Result<String, Failure> {
-    let mut figures = String::new();
+    let mut report = graph::report(label, "issues", issues, || {
+        format!("replay of {issues} creates naming keys not yet issues")
+    });
     for shape in Shape::ALL {
-        let (seconds, (edges, waiting)) = fastest(&journal(shape, issues))?;
-        let name = shape.name();
-        figures.push_str(&format!(
-            "\"{name}_seconds\": {seconds:.4}, \"{name}_edges\": {edges}, \
-             \"{name}_waiting\": {waiting}, "
-        ));
+        report.push_str(&figures(shape.name(), fastest(&journal(shape, issues))?));
     }
-    let (seconds, (edges, waiting)) = fastest(&added(issues))?;
-    figures.push_str(&format!(
-        "\"one_added_many_seconds\": {seconds:.4}, \"one_added_many_edges\": {edges}, \
-         \"one_added_many_waiting\": {waiting}, "
-    ));
+    report.push_str(&figures("one_added_many", fastest(&added(issues))?));
     for shape in [Shape::Plain, Shape::OneAwaitsMany] {
         let (seed, records) = extension(shape, issues)?;
-        let (seconds, (edges, waiting)) = fastest_taken(&seed, &records)?;
-        let name = shape.name();
-        figures.push_str(&format!(
-            "\"{name}_taken_one_a_batch_seconds\": {seconds:.4}, \
-             \"{name}_taken_one_a_batch_edges\": {edges}, \
-             \"{name}_taken_one_a_batch_waiting\": {waiting}, "
-        ));
+        let name = format!("{}_taken_one_a_batch", shape.name());
+        report.push_str(&figures(&name, fastest_taken(&seed, &records)?));
     }
-    let label = label.map_or_else(
-        || format!("replay of {issues} creates naming keys not yet issues"),
-        str::to_owned,
-    );
-    Ok(graph::report(&label, "issues", issues, &figures))
+    Ok(report)
 }
 
 #[cfg(test)]

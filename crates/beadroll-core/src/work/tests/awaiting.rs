@@ -1,6 +1,5 @@
 use super::super::Work;
-use super::{History, grows_linearly, key, one_at_a_time};
-use crate::json::{Object, Value};
+use super::{History, blockers, grows_linearly, key, one_at_a_time};
 use crate::replay::replay;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,13 +64,10 @@ fn a_projection_taking_awaited_keys_one_create_a_batch_visits_their_entries_alon
 fn removals_by_key_visit_the_entries_for_that_key_alone() {
     let build = |keys: usize| {
         let mut history = History::new();
-        let named: Vec<(String, &str)> = (0..keys).map(|n| (key(n), "blocks")).collect();
+        let named = blockers(0..keys);
         let issue = history.create("ex-waits", &named, &[]);
         for (named, kind) in named {
-            let mut data = Object::new();
-            data.insert("key".into(), Value::from(named));
-            data.insert("type".into(), Value::from(kind));
-            history.add("dep_remove", Some(issue), data);
+            history.remove_named(issue, named, kind);
         }
         history.journal()
     };

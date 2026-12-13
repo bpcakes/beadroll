@@ -9,7 +9,7 @@ use beadroll_test_support::readiness::key;
 
 use super::{Work, counted};
 use crate::journal::{Journal, JournalOrder};
-use crate::json::{Object, Value};
+use crate::json::{Fields, Object, Value};
 use crate::projection::{Extended, Projection, Record, project};
 use crate::replay::replay;
 use crate::state::State;
@@ -47,6 +47,10 @@ use beadroll_test_support::events::ordered_id as id;
 
 const MACHINE: &str = "a";
 
+fn blockers(numbers: impl Iterator<Item = usize>) -> Vec<(String, &'static str)> {
+    numbers.map(|n| (key(n), "blocks")).collect()
+}
+
 struct History {
     events: Vec<Value>,
 }
@@ -78,6 +82,11 @@ impl History {
         let deps = dependencies(linked.iter().map(|(key, kind)| (key.as_str(), *kind)));
         let data = imported(key, labels, deps);
         self.add("create", None, data)
+    }
+
+    fn remove_named(&mut self, issue: u64, key: String, kind: &str) {
+        let data = Fields::new().with("key", key).with("type", kind);
+        self.add("dep_remove", Some(issue), data.into_object());
     }
 
     fn journal(&self) -> Journal {

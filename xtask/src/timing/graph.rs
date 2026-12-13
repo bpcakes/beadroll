@@ -82,10 +82,16 @@ pub(super) fn fastest(ask: impl Fn() -> usize) -> (f64, usize) {
 
 pub(super) type Question<'s> = (&'static str, Box<dyn Fn() -> usize + 's>);
 
-pub(super) fn report(label: &str, unit: &str, count: usize, figures: &str) -> String {
+pub(super) fn report(
+    label: Option<&str>,
+    unit: &str,
+    count: usize,
+    default: impl FnOnce() -> String,
+) -> String {
+    let label = label.map_or_else(default, str::to_owned);
     format!(
-        "{{\"label\": {}, \"{unit}\": {count}, \"profile\": {}, \"runs\": {RUNS}, {figures}",
-        json_string(label),
+        "{{\"label\": {}, \"{unit}\": {count}, \"profile\": {}, \"runs\": {RUNS}, ",
+        json_string(&label),
         json_string(profile()),
     )
 }
