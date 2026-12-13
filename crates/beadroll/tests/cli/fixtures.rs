@@ -357,6 +357,10 @@ pub(crate) fn crash_after_confirm(command: Invocation<'_>) {
     assert_eq!(run.returncode(), 97, "{}", run.stderr);
 }
 
+pub(crate) fn in_locale<'m>(command: Invocation<'m>, locale: &str) -> Invocation<'m> {
+    command.env("LC_ALL", locale).env("LANG", locale)
+}
+
 pub(crate) fn crashing_after_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'m> {
     machine.cmd(args).env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
 }

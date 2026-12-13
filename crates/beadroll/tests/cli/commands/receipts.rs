@@ -1,42 +1,43 @@
-use beadroll_test_support::{Json, code, json, parse_json, printed_id};
+use std::path::Path;
+
+use beadroll_test_support::{Json, Machine, code, json, parse_json, path_text, printed_id};
 
 use super::fixtures::{count, machine, ops, plant_accepted_attempt};
-use crate::fixtures::{crash_after_push, crashing_after_push, pending_receipts};
+use crate::fixtures::{crash_after_push, crashing_after_push, in_locale, pending_receipts, titles};
 
-fn receipts(machine: &beadroll_test_support::Machine) -> usize {
+fn receipts(machine: &Machine) -> usize {
     pending_receipts(machine).len()
 }
 
 #[test]
 fn failed_command_does_not_forget_an_accepted_retry() {
+    let retry = |m: &Machine, update: &[&str]| {
+        m.bead(["sync"]);
+        crash_after_push(m, update);
+        let missed = m.run(["claim", "missing-id", "--json"]);
+        assert_ne!(missed.returncode(), 0, "{}", missed.stdout);
+        assert_eq!(receipts(m), 1);
+        m.run(update).assert_ok();
+    };
     let (sandbox, owner) = crate::tracker("owner");
     let key = owner.create("close once");
-    owner.bead(["sync"]);
-    let close = ["update", &key, "--claim", "--status", "closed", "--json"];
-    crash_after_push(&owner, &close);
-    let missed = owner.run(["claim", "missing-id", "--json"]);
-    assert_ne!(missed.returncode(), 0, "{}", missed.stdout);
-    assert_eq!(receipts(&owner), 1);
-    let retry = owner.run(close);
-    retry.assert_ok();
+    retry(&owner, &claiming_update(&key, "--status", "closed"));
     assert_eq!(count(&ops(&owner, &key), "close"), 1);
 
     let parent = machine(&sandbox, "parent");
     let first = parent.create("first");
     let second = parent.create("second");
     let child = printed_id(parent.bead(["create", "child", "--parent", &first]));
-    parent.bead(["sync"]);
-    let move_child = ["update", &child, "--claim", "--parent", &second, "--json"];
-    crash_after_push(&parent, &move_child);
-    let missed = parent.run(["claim", "missing-id", "--json"]);
-    assert_ne!(missed.returncode(), 0, "{}", missed.stdout);
-    let retry = parent.run(move_child);
-    retry.assert_ok();
+    retry(&parent, &claiming_update(&child, "--parent", &second));
     assert_eq!(
         parent.show(&child).get("parent").and_then(|p| p.as_str()),
         Some(second.as_str())
     );
     assert_eq!(count(&ops(&parent, &child), "dep_remove"), 1);
+}
+
+fn claiming_update<'a>(key: &'a str, option: &'a str, value: &'a str) -> [&'a str; 6] {
+    ["update", key, "--claim", option, value, "--json"]
 }
 
 #[test]
@@ -45,94 +46,59 @@ fn locale_retry_keeps_the_accepted_description() {
     let body = sandbox.root().join("cafe.txt");
     std::fs::write(&body, "café body\n".as_bytes()).unwrap();
     let body = body.to_str().unwrap();
-    let latin = machine(&sandbox, "latin");
-    let key = latin.create("locale");
-    latin.bead(["sync"]);
-    let describe = [
-        "update",
-        &key,
-        "--claim",
-        "--description-file",
-        body,
-        "--json",
-    ];
-    crash_after_push(&latin, &describe);
-    let retry = latin
-        .cmd(describe)
-        .env("LC_ALL", "en_US.ISO8859-1")
-        .env("LANG", "en_US.ISO8859-1")
-        .run();
-    retry.assert_ok();
-    assert_eq!(
-        latin.show(&key).get("description").and_then(|d| d.as_str()),
-        Some("café body\n")
-    );
-    assert_eq!(count(&ops(&latin, &key), "set"), 1);
+    for (name, title, locale) in [
+        ("latin", "locale", "en_US.ISO8859-1"),
+        ("c-locale", "locale c", "C"),
+    ] {
+        let m = machine(&sandbox, name);
+        let key = m.create(title);
+        m.bead(["sync"]);
+        let describe = claiming_update(&key, "--description-file", body);
+        crash_after_push(&m, &describe);
+        let retry = in_locale(m.cmd(describe), locale).run();
+        retry.assert_ok();
+        assert!(!retry.crashed(), "{locale}: {}", retry.stderr);
+        assert_eq!(
+            m.show(&key)["description"].as_str(),
+            Some("café body\n"),
+            "{locale}"
+        );
+        assert_eq!(count(&ops(&m, &key), "set"), 1, "{locale}");
+    }
+}
 
-    let sea = machine(&sandbox, "c-locale");
-    let key = sea.create("locale c");
-    sea.bead(["sync"]);
-    let describe = [
-        "update",
-        &key,
-        "--claim",
-        "--description-file",
-        body,
-        "--json",
-    ];
-    crash_after_push(&sea, &describe);
-    let retry = sea.cmd(describe).env("LC_ALL", "C").env("LANG", "C").run();
-    retry.assert_ok();
-    assert!(!retry.crashed(), "{}", retry.stderr);
-    assert_eq!(
-        sea.show(&key).get("description").and_then(|d| d.as_str()),
-        Some("café body\n")
-    );
-    assert_eq!(count(&ops(&sea, &key), "set"), 1);
+#[track_caller]
+fn retry_changed_file(m: &Machine, key: &str, body: &Path, before_retry: impl FnOnce()) {
+    m.bead(["sync"]);
+    std::fs::write(body, "first body").unwrap();
+    let describe = claiming_update(key, "--description-file", path_text(body));
+    crash_after_push(m, &describe);
+    before_retry();
+    std::fs::write(body, "second body").unwrap();
+    m.run(describe).assert_ok();
+    assert_eq!(m.show(key)["description"].as_str(), Some("second body"));
 }
 
 #[test]
 fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
     let (sandbox, m) = crate::tracker("receipt-ok");
     let key = m.create("receipt");
-    m.bead(["sync"]);
-    let body = sandbox.root().join("body.txt");
-    std::fs::write(&body, "first body").unwrap();
-    let path = body.to_str().unwrap();
-    let describe = [
-        "update",
-        &key,
-        "--claim",
-        "--description-file",
-        path,
-        "--json",
-    ];
-    crash_after_push(&m, &describe);
-    let other = m
-        .cmd(["claim", "missing-id", "--json"])
-        .thread("other-thread")
-        .run();
-    assert_ne!(other.returncode(), 0, "{}", other.stdout);
-    assert_eq!(receipts(&m), 1);
-    let synced = m.run(["sync", "--json"]);
-    synced.assert_ok();
-    assert_eq!(receipts(&m), 1);
-    std::fs::write(&body, "second body").unwrap();
-    let retry = m.run(describe);
-    retry.assert_ok();
-    assert_eq!(m.show(&key)["description"].as_str(), Some("second body"));
+    retry_changed_file(&m, &key, &sandbox.root().join("body.txt"), || {
+        let other = m
+            .cmd(["claim", "missing-id", "--json"])
+            .thread("other-thread")
+            .run();
+        assert_ne!(other.returncode(), 0, "{}", other.stdout);
+        assert_eq!(receipts(&m), 1);
+        let synced = m.run(["sync", "--json"]);
+        synced.assert_ok();
+        assert_eq!(receipts(&m), 1);
+    });
 
     let piped = machine(&sandbox, "receipt-stdin");
     let key = piped.create("stdin");
     piped.bead(["sync"]);
-    let from_stdin = [
-        "update",
-        &key,
-        "--claim",
-        "--description-file",
-        "-",
-        "--json",
-    ];
+    let from_stdin = claiming_update(&key, "--description-file", "-");
     let crashed = crashing_after_push(&piped, &from_stdin)
         .stdin("stdin one")
         .run();
@@ -146,7 +112,7 @@ fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
     flagged.bead(["sync"]);
     let crashed =
         crashing_after_push(&flagged, &["update", &key, "--claim", "--title", "once"]).run();
-    let retry = flagged.run(["update", &key, "--claim", "--title", "once", "--json"]);
+    let retry = flagged.run(claiming_update(&key, "--title", "once"));
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
     retry.assert_ok();
     assert_eq!(count(&ops(&flagged, &key), "set"), 1);
@@ -155,55 +121,28 @@ fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
 #[test]
 fn ascii_locale_cannot_turn_a_committed_create_into_failure() {
     let (_sandbox, machine) = crate::tracker("ascii");
-    let result = machine
-        .cmd(["create", "committed but failed"])
-        .env("LC_ALL", "C")
-        .env("LANG", "C")
-        .run();
-    result.assert_ok();
-    assert!(!result.crashed(), "{}", result.stderr);
-    let listed = machine.bead(["list", "--all", "--limit", "0"]).unwrap();
-    let issues = listed["issues"].as_array().expect("issues");
-    let titles: Vec<Option<&str>> = issues.iter().map(|i| i["title"].as_str()).collect();
-    assert_eq!(titles, [Some("committed but failed")]);
-    let accented = machine
-        .cmd(["create", "café"])
-        .env("LC_ALL", "C")
-        .env("LANG", "C")
-        .run();
-    accented.assert_ok();
-    let printed = machine
-        .cmd(["list"])
-        .env("LC_ALL", "C")
-        .env("LANG", "C")
-        .run();
-    assert!(printed.stdout.contains("café"), "{:?}", printed.stdout);
+    let run = |args: &[&str]| {
+        let output = in_locale(machine.cmd(args), "C").run();
+        output.assert_ok();
+        assert!(!output.crashed(), "{}", output.stderr);
+        output.stdout
+    };
+    run(&["create", "committed but failed"]);
+    assert_eq!(titles(&machine), ["committed but failed"]);
+    run(&["create", "café"]);
+    let printed = run(&["list"]);
+    assert!(printed.contains("café"), "{printed:?}");
 }
 
 #[test]
 fn receipt_identity_includes_resolved_file_content() {
     let (sandbox, machine) = crate::tracker("receipt-file");
     let key = machine.create("receipt target");
-    machine.bead(["sync"]);
-    let body = sandbox.root().join("description.txt");
-    let file = body.display().to_string();
-    std::fs::write(&body, "first body").unwrap();
-    let update = [
-        "update",
+    retry_changed_file(
+        &machine,
         &key,
-        "--claim",
-        "--description-file",
-        &file,
-        "--json",
-    ];
-    let first = crashing_after_push(&machine, &update).run();
-    assert_eq!(first.returncode(), 99, "{}", first.stderr);
-    std::fs::write(&body, "second body").unwrap();
-    let retry = machine.run(update);
-    retry.assert_ok();
-    assert_eq!(
-        machine.show(&key)["description"].as_str(),
-        Some("second body")
+        &sandbox.root().join("description.txt"),
+        || {},
     );
 }
 
