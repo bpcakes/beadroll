@@ -154,16 +154,10 @@ fn edit(
     let mut tracked_close = None;
     match status {
         Some(status::CLOSED) => {
-            let claim = issue
-                .claim()
-                .filter(|held| me.is(&held.owner))
-                .map(|held| held.id.to_string());
-            let named = claim.is_some();
-            let data = Fields::new().with_some("claim", claim).into_object();
-            let emitted = tx.emit(OpName::Close, Some(uid), data, None)?;
-            if named {
-                tracked_close = Some(emitted);
-            }
+            let claim = me.claim_id_on(issue);
+            let data = Payload::ending(None, claim);
+            let emitted = tx.emit(OpName::Close, Some(uid), data.values, None)?;
+            tracked_close = claim.map(|_| emitted);
         }
         Some(status::OPEN) if DONE.contains(&issue.status()) || issue.claim().is_some() => {
             tx.emit(OpName::Reopen, Some(uid), Object::new(), None)?;

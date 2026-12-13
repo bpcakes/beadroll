@@ -186,7 +186,7 @@ fn competing_set(
 }
 
 #[test]
-fn resolve_take_adopts_custom_status() {
+fn custom_status_can_be_adopted_but_not_authored() {
     let sandbox = crate::sandbox();
     let custom_event = "01ff0000-0000-7000-8000-000000000001";
     let (a, key) = competing_set(
@@ -196,6 +196,10 @@ fn resolve_take_adopts_custom_status() {
         json!({"status": "reviewing"}),
         ["--status", "blocked"],
     );
+    for status in ["reviewing", "in_progress"] {
+        let explicit = a.run(["resolve", &key, "--value", status, "--json"]);
+        assert_eq!(code(&explicit), "VALIDATION");
+    }
     let taken = a.bead(["resolve", &key, "--take", custom_event]).unwrap();
     assert_eq!(taken["status"].as_str(), Some("reviewing"), "{taken:?}");
 }

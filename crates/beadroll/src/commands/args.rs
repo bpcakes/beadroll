@@ -3,6 +3,7 @@ use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
 use beadroll_core::event::STATUSES;
+use beadroll_core::id::EventId;
 use beadroll_core::json::{Int, Object, Value};
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::repr_bytes;
@@ -63,6 +64,17 @@ pub(crate) struct Payload {
 impl Payload {
     pub(crate) fn new() -> Payload {
         Payload::default()
+    }
+
+    pub(super) fn ending(reason: Option<&OsStr>, claim: Option<EventId>) -> Self {
+        let mut data = Self::new();
+        if let Some(reason) = reason.filter(|r| !r.is_empty()) {
+            data.set_text("reason", reason);
+        }
+        if let Some(id) = claim {
+            data.set("claim", id.to_string());
+        }
+        data
     }
 
     pub(crate) fn set(&mut self, name: &str, value: impl Into<Value>) {

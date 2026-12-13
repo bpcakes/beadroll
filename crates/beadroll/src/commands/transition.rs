@@ -66,7 +66,24 @@ pub(crate) enum Transition {
 }
 
 impl Transition {
-    fn op(self) -> OpName {
+    pub(super) fn for_status(target: &str) -> Option<Self> {
+        match target {
+            status::CLOSED => Some(Self::Close),
+            status::OPEN => Some(Self::Reopen),
+            status::TOMBSTONE => Some(Self::Delete),
+            _ => None,
+        }
+    }
+
+    pub(super) fn claim_id(self, issue: &Issue, me: &Label) -> Option<EventId> {
+        if self.names_claim() {
+            me.claim_id_on(issue)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn op(self) -> OpName {
         match self {
             Transition::Close => OpName::Close,
             Transition::Reopen => OpName::Reopen,
@@ -361,21 +378,17 @@ fn decide(
     me: &Label,
     decided: &mut Decided,
 ) -> Result<Option<Object>, Failure> {
-    let names_claim = op.names_claim();
     let issue = known(st, uid)?;
-    let held = issue.claim();
     if !args.force {
         refuse_foreign_claim(issue, me)?;
     }
-    let mut data = Payload::new();
-    if let Some(reason) = args.reason.as_deref().filter(|r| !r.is_empty()) {
-        data.set_text("reason", reason);
-    }
-    if names_claim && let Some(held) = held.filter(|held| me.is(&held.owner)) {
-        data.set("claim", held.id.to_string());
+    let claim = op.claim_id(issue, me);
+    let data = Payload::ending(args.reason.as_deref(), claim);
+    if claim.is_some() {
         decided.record_named(uid);
     }
-    decided.ended = decided.ended || held.is_some() || (names_claim && ended_by(issue, me));
+    decided.ended =
+        decided.ended || issue.claim().is_some() || (op.names_claim() && ended_by(issue, me));
     let settled = already(st, issue, status);
     decided.rows.push(if settled {
         RowState::Already
