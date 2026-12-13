@@ -4,16 +4,42 @@ use beadroll_core::code::Code;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::{glob_ending, pending_files};
-use beadroll_sync::{Coordinated, Mode, coordinated_until_answered};
+use beadroll_sync::{
+    Coordinated, Mode, coordinated_until_answered, coordinated_until_answered_with_state,
+};
 use beadroll_test_support::events::claim_data;
 use beadroll_test_support::{Sandbox, skipped_as_root};
 
 use crate::support::{
     Gate, LocalIssue, RestoreMode, actor, assert_claim_retry, assert_confirmed_only,
-    assert_no_transaction, block_retirement, claim_command, command_signature, coordinated,
+    assert_no_transaction, block_retirement, claim, claim_command, command_signature, coordinated,
     fail_cleanup, local_issue, retry_without_transaction, sandbox, stopped_after_confirmation,
     sync_at, text, tracker, workspace, write_older_receipt,
 };
+
+#[test]
+fn a_remote_confirmation_and_its_retry_both_require_a_fresh_answer_view() {
+    let sandbox = sandbox();
+    let LocalIssue { a, actor, key, ws } = local_issue(&sandbox, &[]);
+    let signature = command_signature(&actor, "takeover");
+    let run = |ws| {
+        coordinated_until_answered_with_state(ws, &actor, None, &signature, |tx, mode| {
+            claim(tx, mode, &key)
+        })
+        .unwrap()
+    };
+    let (first, written) = run(&ws);
+    assert!(matches!(first, Coordinated::Confirmed { .. }));
+    assert!(written.is_none());
+    let retry = retry_without_transaction(&sandbox, &a);
+    let (second, written) = run(&retry);
+    assert_no_transaction(&retry);
+    assert!(written.is_none());
+    let Coordinated::Recognized(accepted) = second else {
+        panic!("expected the accepted attempt");
+    };
+    accepted.retire().unwrap();
+}
 
 #[test]
 fn a_confirmed_attempts_receipt_recovers_commitment_without_another_transaction() {

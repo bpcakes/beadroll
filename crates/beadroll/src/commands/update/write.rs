@@ -2,7 +2,9 @@ use beadroll_core::event::status;
 use beadroll_core::id::EventId;
 use beadroll_core::json::Fields;
 use beadroll_core::state::State;
-use beadroll_sync::{Accepted, Coordinated, Mode, coordinated_for_answer, writing_state};
+use beadroll_sync::{
+    Accepted, Coordinated, Mode, coordinated_for_answer_with_state, writing_state,
+};
 
 use super::super::ownership::{ClaimStep, claim_note, command_signature};
 use super::super::publish::TrackedEmit;
@@ -58,7 +60,7 @@ pub(super) fn write_update(
             .with("status", status.map(str::to_owned))
             .into_value();
         let signature = command_signature(ctx.actor, &args.asked, Some(&request));
-        let done = coordinated_for_answer(
+        let (done, written) = coordinated_for_answer_with_state(
             ctx.ws,
             ctx.actor,
             args.network,
@@ -109,7 +111,7 @@ pub(super) fn write_update(
             tracked,
             status_changed,
             targets,
-            written: None,
+            written,
             notes,
             check_held,
             coordinated,

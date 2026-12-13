@@ -137,6 +137,56 @@ fn every_end_of_a_claim_prints_as_it_did() {
     t.finish_at(&transcript_path());
 }
 
+const ONE_PROJECTION: &str = "projection.read@nth(2)=exit(97)";
+
+#[test]
+fn local_ownership_answers_from_the_write_and_hydrates_the_selected_issues() {
+    let (_sandbox, a) = crate::fresh_rust_machine("own-local");
+    git(["remote", "remove", "origin"], Some(a.checkout()));
+    a.bead(["init", "--prefix", "ex"]);
+    let key = a.create_with("First", &["--description", "Stored text"]);
+    a.bead(["comments", "add", &key, "Read this too"]);
+    a.show(&key);
+    let answer = |args: &[&str]| a.cmd(args).failpoints(ONE_PROJECTION).expect_json();
+    let claimed = answer(&["claim", &key]);
+    assert_eq!(claimed[0]["claim"]["mode"].as_str(), Some("local"));
+    assert_eq!(claimed[0]["status"].as_str(), Some("in_progress"));
+    assert_eq!(claimed[0]["description"].as_str(), Some("Stored text"));
+    assert_eq!(claimed[0], a.show(&key));
+    assert_eq!(answer(&["claim", &key]), claimed);
+    assert_eq!(
+        answer(&["release", &key])[0]["status"].as_str(),
+        Some("open")
+    );
+    let next = answer(&["claim", "--next", "--context"]);
+    assert_eq!(next["issue"], a.show(&key));
+    assert_eq!(answer(&["claim", "--next"]), json!([]));
+    answer(&["release", &key]);
+    let updated = answer(&["update", &key, "--claim", "--title", "Edited"]);
+    assert_eq!(updated[0]["title"].as_str(), Some("Edited"));
+    assert_eq!(updated[0], a.show(&key));
+    let taken = answer(&["takeover", &key, "-r", "same task"]);
+    assert_eq!(taken[0]["unchanged"].as_str(), Some("already yours"));
+}
+
+#[test]
+fn an_offline_claim_with_a_remote_is_still_provisional_in_the_written_view() {
+    let (_sandbox, a) = crate::rust_only_tracker("own-offline");
+    let key = a.create_with("A task", &["--description", "From the cache"]);
+    a.show(&key);
+    let claimed = a
+        .cmd(["claim", &key, "--offline"])
+        .failpoints(ONE_PROJECTION)
+        .expect_json();
+    assert!(claimed[0].get("claim").is_none());
+    assert!(
+        claimed[0]["provisional_claims"][0]["owner"]
+            .as_str()
+            .is_some()
+    );
+    assert_eq!(claimed[0], a.show(&key));
+}
+
 #[test]
 fn a_retried_takeover_answers_with_the_issue_whole() {
     let (sandbox, a) = crate::fresh_rust_machine("own-a");

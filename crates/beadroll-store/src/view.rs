@@ -47,26 +47,31 @@ pub fn view_after_write(
     written: Option<State>,
     uids: &[EventId],
 ) -> Result<State, ViewError> {
-    let state = match written {
-        Some(state) => state,
-        None => outline(ws)?,
-    };
+    let state = written_or_outline(ws, written)?;
     let (state, _, _) = select_texts(ws, state, |_| Ok::<_, ViewError>(uids), |ids| ids)?;
     Ok(state)
+}
+
+fn written_or_outline(ws: &Workspace, written: Option<State>) -> Result<State, ViewError> {
+    match written {
+        Some(state) => Ok(state),
+        None => outline(ws),
+    }
 }
 
 pub fn view_selecting<T, E: From<ViewError>>(
     ws: &Workspace,
     select: impl FnMut(&State) -> Result<(T, Vec<EventId>), E>,
 ) -> Result<(State, T), E> {
-    view_written_selecting(ws, outline(ws).map_err(E::from)?, select)
+    view_written_selecting(ws, None, select)
 }
 
 pub fn view_written_selecting<T, E: From<ViewError>>(
     ws: &Workspace,
-    state: State,
+    written: impl Into<Option<State>>,
     select: impl FnMut(&State) -> Result<(T, Vec<EventId>), E>,
 ) -> Result<(State, T), E> {
+    let state = written_or_outline(ws, written.into()).map_err(E::from)?;
     let (state, _, (selected, _)) = select_texts(ws, state, select, |(_, uids)| uids)?;
     Ok((state, selected))
 }

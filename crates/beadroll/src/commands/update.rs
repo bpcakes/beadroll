@@ -198,6 +198,7 @@ fn load_after_state(
         WrittenTargets::Recognized(accepted) => {
             let (after, st) = AnswerTargets::Recognized(accepted.events()).view(
                 ctx.ws,
+                None,
                 targets,
                 AnswerPolicy::Update(required),
                 ContextBundle::IssueOnly,

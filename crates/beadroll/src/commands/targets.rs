@@ -8,7 +8,7 @@ use beadroll_core::op::OpName;
 use beadroll_core::replay::replay;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::{repr_bytes, repr_str};
-use beadroll_store::{ViewError, Workspace, load_journal, view_selecting};
+use beadroll_store::{ViewError, Workspace, load_journal, view_written_selecting};
 use beadroll_sync::{AttemptEvent, Coordinated};
 use indexmap::IndexSet;
 
@@ -251,11 +251,12 @@ impl<'a> AnswerTargets<'a> {
     pub(crate) fn view(
         self,
         ws: &Workspace,
+        written: Option<State>,
         targets: &[IssueRef],
         policy: AnswerPolicy<'_>,
         bundle: ContextBundle,
     ) -> Result<(Vec<IssueRef>, State), Failure> {
-        let (st, after) = view_selecting(ws, |outline| {
+        let (st, after) = view_written_selecting(ws, written, |outline| {
             let uids = self.resolve(ws, outline, targets, policy)?;
             let after = IssueRef::from_uids(&uids);
             Ok::<_, Failure>((after, bundle.hydration_uids(outline, uids)))

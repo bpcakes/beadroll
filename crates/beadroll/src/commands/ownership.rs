@@ -9,9 +9,10 @@ use beadroll_core::json::Value;
 use beadroll_core::op::OpName;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::printed_text;
-use beadroll_store::view_outline;
+use beadroll_store::view_after_write;
 use beadroll_sync::{
-    Coordinated, Mode, NetworkMode, coordinated_for_answer, coordinated_until_answered,
+    Coordinated, Mode, NetworkMode, coordinated_for_answer_with_state,
+    coordinated_until_answered_with_state,
 };
 
 pub(crate) use self::helpers::{
@@ -40,10 +41,12 @@ impl ClaimStep<'_> {
         &self,
         ctx: &Context<'_>,
         done: &Coordinated<Claimed>,
+        written: Option<State>,
         bundle: ContextBundle,
     ) -> Result<(Vec<IssueRef>, State), Failure> {
         AnswerTargets::from_coordinated(done, |answer| &answer.issues).view(
             ctx.ws,
+            written,
             self.targets,
             AnswerPolicy::Claim,
             bundle,
@@ -71,7 +74,7 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Reply, Fa
         takeover: None,
     };
     let signature = command_signature(ctx.actor, &own.asked, None);
-    let done = coordinated_for_answer(
+    let (done, written) = coordinated_for_answer_with_state(
         ctx.ws,
         ctx.actor,
         own.network,
@@ -79,7 +82,7 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Reply, Fa
         &signature,
         |tx, mode| step.run_claiming(tx, mode),
     )?;
-    let (after, st) = step.answer_view(ctx, &done, args.bundle)?;
+    let (after, st) = step.answer_view(ctx, &done, written, args.bundle)?;
     let mode = done.mode();
     let (prior_commits, mut accepted) = match done {
         Coordinated::Built { answer, .. } => (answer.prior_commits, None),
@@ -137,14 +140,14 @@ pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply,
         takeover: Some(reason),
     };
     let signature = command_signature(ctx.actor, &args.asked, None);
-    let done = coordinated_until_answered(
+    let (done, written) = coordinated_until_answered_with_state(
         ctx.ws,
         ctx.actor,
         args.remote.as_deref(),
         &signature,
         |tx, mode| step.run_claiming(tx, mode),
     )?;
-    let (after, st) = step.answer_view(ctx, &done, ContextBundle::IssueOnly)?;
+    let (after, st) = step.answer_view(ctx, &done, written, ContextBundle::IssueOnly)?;
     let (written, mut accepted) = match done {
         Coordinated::Built { answer, .. } => (answer.claims, None),
         Coordinated::Confirmed { accepted, .. } | Coordinated::Recognized(accepted) => (
@@ -217,7 +220,7 @@ fn taken_over(
 pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply, Failure> {
     let targets = args.lookup.parse_all(&args.ids)?;
     let signature = command_signature(ctx.actor, &args.asked, None);
-    let done = coordinated_for_answer(
+    let (done, written) = coordinated_for_answer_with_state(
         ctx.ws,
         ctx.actor,
         args.network,
@@ -245,7 +248,7 @@ pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply, 
             })
         },
     )?;
-    let st = view_outline(ctx.ws)?;
+    let st = view_after_write(ctx.ws, written, &[])?;
     let resolved = AnswerTargets::from_coordinated(&done, Vec::as_slice);
     let uids = resolved.resolve(ctx.ws, &st, &targets, AnswerPolicy::Release)?;
     let after = IssueRef::from_uids(&uids);

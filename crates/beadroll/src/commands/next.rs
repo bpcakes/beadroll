@@ -4,8 +4,8 @@ use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::Value;
 use beadroll_core::state::{Issue, State};
-use beadroll_store::{view_issues, view_outline};
-use beadroll_sync::{Coordinated, NetworkMode, Tx, coordinated_until_answered};
+use beadroll_store::{view_after_write, view_written_selecting};
+use beadroll_sync::{Coordinated, NetworkMode, Tx, coordinated_until_answered_with_state};
 
 use super::bundle::{GitContext, build_context, context_uids, issue_commit};
 use super::list::{FilterArgs, ReadyScope, ready_in, validate_ready_filters};
@@ -96,7 +96,7 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Repl
     let signature = command_signature(ctx.actor, &own.asked, None);
     let mut previous = None;
     let mut lost = Vec::new();
-    let done = coordinated_until_answered(
+    let (done, written) = coordinated_until_answered_with_state(
         ctx.ws,
         ctx.actor,
         own.remote.as_deref(),
@@ -120,7 +120,7 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Repl
             answer: Choice::Nothing(nothing),
             ..
         } => {
-            let st = view_outline(ctx.ws)?;
+            let st = view_after_write(ctx.ws, written, &[])?;
             return Ok(
                 Reply::new(Value::Array(Vec::new()), vec![nothing.as_str()]).answered_from(st)
             );
@@ -139,8 +139,8 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Repl
         }
         Coordinated::Recognized(accepted) => (recognized_claim_next(accepted.events())?, None),
     };
-    let (st, _) = view_issues(ctx.ws, |outline| {
-        Ok::<_, Failure>(args.bundle.hydration_uids(outline, vec![uid]))
+    let (st, ()) = view_written_selecting(ctx.ws, written, |outline| {
+        Ok::<_, Failure>(((), args.bundle.hydration_uids(outline, vec![uid])))
     })?;
     let issue = st.issue(uid).ok_or_else(|| {
         Failure::new(
