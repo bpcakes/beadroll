@@ -67,7 +67,7 @@ fn incremental_import_stamps_the_dependency_like_one_shot() {
 fn target_imported_on_another_machine_stamps_the_dependency() {
     let sandbox = crate::sandbox();
     setup(&sandbox);
-    let (x, y) = (Machine::new(&sandbox, "x"), Machine::new(&sandbox, "y"));
+    let [x, y] = sandbox.machines(["x", "y"]);
     x.bead(["init", "--prefix", "ex"]);
     x.bead(["sync"]);
     y.bead(["sync"]);

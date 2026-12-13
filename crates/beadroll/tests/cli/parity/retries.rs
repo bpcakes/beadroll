@@ -51,7 +51,7 @@ enum Switch {
 
 fn retried(switch: Switch) {
     let sandbox = crate::sandbox();
-    let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
+    let [a, b] = sandbox.machines(["a", "b"]);
     crash_after_push(&sandbox, &a, &RETRIED, INPUT);
     json(&b, &["sync"]);
     json(&b, &["update", "ex-a", "--title", "newer title"]);
@@ -117,7 +117,7 @@ fn changed_content_is_a_new_request() {
 #[test]
 fn a_retry_answers_for_a_claim_that_moved_on() {
     let sandbox = crate::sandbox();
-    let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
+    let [a, b] = sandbox.machines(["a", "b"]);
     crash_after_push(&sandbox, &a, &["claim", "ex-a"], "");
     json(&b, &["sync"]);
     json(&b, &["takeover", "ex-a", "-r", "a went quiet"]);

@@ -4,11 +4,10 @@ use std::path::Path;
 use beadroll_test_support::{Machine, code};
 
 use super::fixture::{
-    TreePlacement, assert_journal_layout, assert_no_damaged_repos,
-    assert_sync_error_in_both_readers, both_readers, folder_names, issue_titles,
-    plant_raw_tree_entry_on, plant_segment_tag, planted_blobs_for, planted_machine_tree,
-    publish_events_tree_on, publish_root_tree_on, raw_tree_entry, raw_tree_entry_literal,
-    seed_sync_repo_objects, set_up, sync_with_reader,
+    PublishedJournal, TreePlacement, assert_journal_layout, assert_no_damaged_repos,
+    assert_sync_error_in_both_readers, both_readers, plant_raw_tree_entry_on, plant_segment_tag,
+    planted_blobs, planted_segment_and_folder, publish_events_tree_on, publish_root_tree_on,
+    raw_tree_entry, raw_tree_entry_literal, seed_sync_repo_objects, set_up, sync_with_reader,
 };
 use crate::fixtures::error_message;
 
@@ -16,8 +15,7 @@ fn assert_unsafe_tree_refused(
     machine: &Machine,
     shim_path: Option<&std::ffi::OsStr>,
     damaged_tip: &str,
-    want_folders: &BTreeSet<Vec<u8>>,
-    want_titles: Option<&BTreeSet<String>>,
+    expected: Option<&PublishedJournal>,
     desc: &str,
 ) {
     let run = sync_with_reader(machine, shim_path);
@@ -36,16 +34,16 @@ fn assert_unsafe_tree_refused(
         "{desc}: {message}"
     );
     assert_no_damaged_repos(machine, desc);
-    assert_journal_layout(machine, want_folders, desc);
+    match expected {
+        Some(journal) => journal.check(machine, desc),
+        None => assert_journal_layout(machine, &BTreeSet::new(), desc),
+    }
     let forbidden = machine.store().join("events").join("ffffffff");
     assert!(
         !forbidden.exists(),
         "{desc}: {} was written",
         forbidden.display()
     );
-    if let Some(expected) = want_titles {
-        assert_eq!(issue_titles(machine), *expected, "{desc}");
-    }
 }
 
 #[test]
@@ -53,11 +51,8 @@ fn unsafe_remote_tree_entries_are_refused_in_both_readers() {
     let sandbox = crate::sandbox();
     let existing = set_up(&sandbox);
     let base_tip = sandbox.journal_tip();
-    let (segment_blob, attempt_blob) =
-        planted_blobs_for(&sandbox, "ffffffff", "ex-planted", "planted");
-    let planted_folder = planted_machine_tree(&sandbox, &segment_blob, &attempt_blob);
-    let expected_folders = folder_names(&existing.store().join("events"));
-    let expected_titles = BTreeSet::from(["published".to_owned()]);
+    let (segment_blob, planted_folder) = planted_segment_and_folder(&sandbox);
+    let expected = PublishedJournal::new(&existing);
 
     let cases: [(&str, TreePlacement, &str, &[u8], &str); 4] = [
         (
@@ -101,22 +96,15 @@ fn unsafe_remote_tree_entries_are_refused_in_both_readers() {
         );
         both_readers(&sandbox, label, |suffix, shim_path| {
             let fresh = Machine::new(&sandbox, &format!("fresh-{label}-{suffix}"));
-            let empty_folders = BTreeSet::new();
-            for (tag, machine, want_folders, want_titles) in [
-                ("fresh", &fresh, &empty_folders, None),
-                (
-                    "existing",
-                    &existing,
-                    &expected_folders,
-                    Some(&expected_titles),
-                ),
+            for (tag, machine, journal) in [
+                ("fresh", &fresh, None),
+                ("existing", &existing, Some(&expected)),
             ] {
                 assert_unsafe_tree_refused(
                     machine,
                     shim_path,
                     &damaged_tip,
-                    want_folders,
-                    want_titles,
+                    journal,
                     &format!("{tag} {label} ({suffix})"),
                 );
             }
@@ -153,9 +141,8 @@ fn empty_tree_entry_name_is_refused_in_both_readers() {
     let sandbox = crate::sandbox();
     let existing = set_up(&sandbox);
     let base_tip = sandbox.journal_tip();
-    let (segment_blob, _) = planted_blobs_for(&sandbox, "ffffffff", "ex-planted", "planted");
-    let expected_folders = folder_names(&existing.store().join("events"));
-    let expected_titles = BTreeSet::from(["published".to_owned()]);
+    let (segment_blob, _) = planted_blobs(&sandbox);
+    let expected = PublishedJournal::new(&existing);
     let damaged_tip = plant_raw_tree_entry_on(
         &sandbox,
         "refs/beads/journal",
@@ -184,8 +171,7 @@ fn empty_tree_entry_name_is_refused_in_both_readers() {
             &existing,
             shim_path,
             &damaged_tip,
-            &expected_folders,
-            Some(&expected_titles),
+            Some(&expected),
             &format!("empty-name ({suffix})"),
         );
     });
@@ -205,9 +191,7 @@ fn unsafe_remote_tree_recovery_advice_shell_quotes_custom_ref() {
     a.bead(["create", "published"]);
     a.bead(["sync"]);
     let base_tip = sandbox.origin_plumbing(&["rev-parse", custom_ref], None);
-    let (segment_blob, attempt_blob) =
-        planted_blobs_for(&sandbox, "ffffffff", "ex-planted", "planted");
-    let planted_folder = planted_machine_tree(&sandbox, &segment_blob, &attempt_blob);
+    let (_, planted_folder) = planted_segment_and_folder(&sandbox);
     let damaged_tip = plant_raw_tree_entry_on(
         &sandbox,
         custom_ref,
@@ -249,18 +233,13 @@ fn deep_valid_unrelated_subtree_syncs_in_both_readers() {
     let root = sandbox.origin_tree(&root_rows);
     let deep_tip = publish_root_tree_on(&sandbox, "refs/beads/journal", &tip, &root);
 
-    let expected_folders = folder_names(&existing.store().join("events"));
-    let expected_titles = BTreeSet::from(["published".to_owned()]);
+    let expected = PublishedJournal::new(&existing);
     both_readers(&sandbox, "deep", |suffix, shim_path| {
         let fresh = Machine::new(&sandbox, &format!("fresh-deep-{suffix}"));
         for machine in [&fresh, &existing] {
             let run = sync_with_reader(machine, shim_path);
             assert_eq!(run.returncode(), 0, "deep ({suffix}): {}", run.stderr);
-            assert_eq!(
-                folder_names(&machine.store().join("events")),
-                expected_folders
-            );
-            assert_eq!(issue_titles(machine), expected_titles);
+            expected.check(machine, &format!("deep ({suffix})"));
         }
     });
     assert_eq!(sandbox.journal_tip(), deep_tip);

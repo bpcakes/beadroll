@@ -86,8 +86,7 @@ fn reinit_keeps_where_false_ref_and_unknown_keys() {
 #[test]
 fn reinit_does_not_move_the_checkout_to_another_ref() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "reinit-a");
-    let b = Machine::new(&sandbox, "reinit-b");
+    let [a, b] = sandbox.machines(["reinit-a", "reinit-b"]);
     let origin = path_text(sandbox.origin());
     init_with(&a, &["--remote", origin], json!({"ref": "refs/beads/team"}));
     crate::fixtures::commit_tracked_file(&a, "tracker");

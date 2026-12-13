@@ -8,7 +8,7 @@ use beadroll_test_support::{Machine, Sandbox, path_text, printed_id};
 type Env = BTreeMap<OsString, OsString>;
 
 fn machines(sandbox: &Sandbox, genv: &Env) -> (Machine, Machine) {
-    let (mut a, mut b) = (Machine::new(sandbox, "a"), Machine::new(sandbox, "b"));
+    let [mut a, mut b] = sandbox.machines(["a", "b"]);
     a.extra.extend(genv.clone());
     b.extra.extend(genv.clone());
     (a, b)

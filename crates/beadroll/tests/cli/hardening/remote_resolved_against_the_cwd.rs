@@ -168,8 +168,7 @@ fn a_directory_named_like_the_remote_does_not_let_two_machines_claim_one_issue()
     let team = sandbox.bare("team.git");
     let team_path = team.to_str().expect("a UTF-8 path");
     let config = named_config();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let [a, b] = sandbox.machines(["a", "b"]);
     for machine in [&a, &b] {
         git(
             ["remote", "add", "upstream", team_path],

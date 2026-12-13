@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 
 use tempfile::TempDir;
 
-use crate::{InputMode, SandboxInvocation, output_with_input};
+use crate::{InputMode, Machine, SandboxInvocation, output_with_input};
 
 pub const UNDER_TEST: &str = "BEAD_UNDER_TEST";
 
@@ -147,6 +147,15 @@ impl Sandbox {
         ];
         git(config.into_iter().chain(["false".as_ref()]), None);
         path
+    }
+
+    pub fn machines<const N: usize>(&self, names: [&str; N]) -> [Machine; N] {
+        names.map(|name| Machine::new(self, name))
+    }
+
+    pub fn initialized_pair(&self, prefix: &str) -> (Machine, Machine) {
+        let [a, b] = self.machines(["a", "b"]);
+        (a.initialized(prefix), b)
     }
 
     pub fn clone(&self, name: &str, origin: Option<&Path>) -> PathBuf {

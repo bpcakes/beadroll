@@ -30,7 +30,7 @@ fn machine_that_updates_origin_keeps_its_tracker() {
 fn fresh_clone_under_the_new_url_uses_the_published_tracker() {
     let sandbox = crate::sandbox();
     let (_, issue) = set_up(&sandbox);
-    let (c, d) = (Machine::new(&sandbox, "c"), Machine::new(&sandbox, "d"));
+    let [c, d] = sandbox.machines(["c", "d"]);
     let renamed = move_repository(&sandbox);
     reclone(&c, &renamed);
     let sync = c.run(["sync", "--json"]);

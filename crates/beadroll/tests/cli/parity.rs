@@ -123,7 +123,7 @@ fn export(machine: &Machine) -> Vec<u8> {
 #[test]
 fn common_writes_export_the_same_on_both_machines() {
     let sandbox = crate::sandbox();
-    let (p, r) = (Machine::new(&sandbox, "p"), Machine::new(&sandbox, "r"));
+    let [p, r] = sandbox.machines(["p", "r"]);
     let beads = sandbox.root().join("beads.jsonl");
     std::fs::write(&beads, BEADS).unwrap();
     let beads = beads.display().to_string();

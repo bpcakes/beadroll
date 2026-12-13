@@ -1,11 +1,9 @@
-use beadroll_test_support::Machine;
-
 use super::converge_and_compare;
 
 #[test]
 fn resetting_the_ref_to_the_last_valid_commit_converges_without_loss() {
     let sandbox = crate::sandbox();
-    let [a, b, c] = ["a", "b", "c"].map(|name| Machine::new(&sandbox, name));
+    let [a, b, c] = sandbox.machines(["a", "b", "c"]);
     a.bead(["init", "--prefix", "ex"]);
     a.bead(["sync"]);
     let key = a.create("work");

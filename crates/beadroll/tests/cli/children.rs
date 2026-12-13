@@ -242,9 +242,7 @@ fn the_refs_a_fetch_leaves_are_set_in_one_transaction() {
 #[test]
 fn a_publish_goes_by_the_transport_settings_of_when_its_link_is_made() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
+    let (a, b) = sandbox.initialized_pair("ex");
     b.bead(["sync"]);
     let origin = sandbox.origin();
     let real = origin.parent().unwrap().display().to_string();

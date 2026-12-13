@@ -5,6 +5,7 @@ use beadroll_test_support::{Machine, Sandbox};
 use super::fixture::{
     assert_sync_error_in_both_readers, issue_titles, legacy_tree, plant_segment_tag,
     publish_events_tree_on, publish_root_tree_on, raw_tree_entry, raw_tree_entry_literal, set_up,
+    take_last_event,
 };
 
 #[track_caller]
@@ -79,13 +80,7 @@ fn duplicate_replica_directories_in_remote_tree_are_repaired_on_sync() {
     let a = set_up(&sandbox);
     a.bead(["create", "second", "--offline"]);
     let own = a.replica_id();
-    let own_dir = a.store().join("events").join(&own);
-    let first = own_dir.join("000001.jsonl");
-    let full = std::fs::read_to_string(&first).unwrap();
-    let mut lines: Vec<&str> = full.lines().collect();
-    let second_line = format!("{}\n", lines.pop().expect("second create"));
-    let first_bytes = format!("{}\n", lines.join("\n"));
-    std::fs::write(&first, &first_bytes).unwrap();
+    let (own_dir, second_line) = take_last_event(&a);
     std::fs::write(own_dir.join("000002.jsonl"), &second_line).unwrap();
     a.bead(["sync"]);
 

@@ -54,7 +54,7 @@ fn machines(sandbox: &Sandbox, kind: &str) -> Machines {
     m1.bead(["import", a]);
     let q = m1.create("Q");
     m1.bead(["sync"]);
-    let (m2, m3) = (Machine::new(sandbox, "m2"), Machine::new(sandbox, "m3"));
+    let [m2, m3] = sandbox.machines(["m2", "m3"]);
     m2.bead(["sync"]);
     m3.bead(["sync"]);
     m3.bead(["import", b]);

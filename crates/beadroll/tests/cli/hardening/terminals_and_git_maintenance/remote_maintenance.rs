@@ -6,7 +6,7 @@ use beadroll_test_support::{Machine, Sandbox, alongside, git, within};
 use super::{Outcome, converge_and_compare, mixed_ops};
 
 fn setup(sandbox: &Sandbox) -> ([Machine; 3], Vec<String>) {
-    let machines = ["a", "b", "c"].map(|name| Machine::new(sandbox, name));
+    let machines = sandbox.machines(["a", "b", "c"]);
     let a = &machines[0];
     a.bead(["init", "--prefix", "gc"]);
     a.bead(["sync"]);

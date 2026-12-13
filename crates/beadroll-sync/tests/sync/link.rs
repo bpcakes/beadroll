@@ -28,8 +28,7 @@ fn assert_helpers_gone(before: usize) {
 #[test]
 fn a_home_with_a_newline_publishes_paths_the_batch_writer_rejects() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let [a, b] = sandbox.machines(["a", "b"]);
     let home = sandbox.root().join("two\nlines");
     let run = |args: &[&str]| a.cmd(args).env("BEAD_HOME", &home).json();
     run(&["init", "--prefix", "ex"]);
@@ -335,9 +334,7 @@ fn corrupted_local_commit_pointing_to_unsafe_tree_reports_sync_repo_damaged() {
 #[test]
 fn annotated_tag_remote_tip_merges_and_distinguishes_local_tag_damage_from_non_commit_tip() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    let c = Machine::new(&sandbox, "c");
+    let [a, b, c] = sandbox.machines(["a", "b", "c"]);
     a.bead(["init", "--prefix", "ex"]);
     a.bead(["sync"]);
     b.bead(["sync"]);

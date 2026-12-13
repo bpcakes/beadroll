@@ -167,14 +167,8 @@ pub(crate) fn write_older_receipt(ws: &Workspace, actor: &Actor) -> PathBuf {
     older
 }
 
-pub(crate) fn new_pair(sandbox: &Sandbox) -> (Machine, Machine) {
-    let a = Machine::new(sandbox, "a");
-    let b = Machine::new(sandbox, "b");
-    (a.initialized("ex"), b)
-}
-
 pub(crate) fn shared_issue(sandbox: &Sandbox, title: &str) -> (Machine, Machine, String) {
-    let (a, b) = new_pair(sandbox);
+    let (a, b) = sandbox.initialized_pair("ex");
     let key = a.create(title);
     (a, b.synced(), key)
 }

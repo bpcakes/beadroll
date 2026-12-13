@@ -175,8 +175,7 @@ const READINGS: &[&[&str]] = &[
 #[test]
 fn reading_commands_over_one_tracker() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "gold-a");
-    let b = Machine::new(&sandbox, "gold-b");
+    let [a, b] = sandbox.machines(["gold-a", "gold-b"]);
     let mut t = Transcript::new("tracker", &sandbox);
     let loose = build_tracker(&mut t, &sandbox, &a);
     for key in [
