@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
-use beadroll_store::glob_ending;
 use beadroll_test_support::{Machine, code, json};
+
+use crate::fixtures::{confirmed_attempts, exchange, pending_attempts};
 
 #[test]
 fn tombstone_update_cannot_leave_a_releasable_claim() {
@@ -14,15 +15,8 @@ fn tombstone_update_cannot_leave_a_releasable_claim() {
     let shown = a.show(&key);
     assert_eq!(shown["status"], json!("open"));
     assert!(shown.get("claim").is_none(), "{shown:?}");
-    assert_eq!(
-        glob_ending(&a.store().join("pending"), ".json"),
-        Vec::<PathBuf>::new()
-    );
-    let claims: Vec<PathBuf> = glob_ending(&a.store().join("events"), "")
-        .iter()
-        .flat_map(|replica| glob_ending(&replica.join("claims"), ".json"))
-        .collect();
-    assert_eq!(claims, Vec::<PathBuf>::new());
+    assert_eq!(pending_attempts(&a), Vec::<PathBuf>::new());
+    assert_eq!(confirmed_attempts(&a), Vec::<PathBuf>::new());
     let peer = Machine::new(&sandbox, "q05-rejected-peer").synced();
     assert_eq!(peer.show(&key)["status"], json!("open"));
     assert!(peer.show(&key).get("claim").is_none());
@@ -38,9 +32,7 @@ fn offline_close_ends_a_provisional_claim() {
     concurrent.bead(["claim", &key, "--offline"]);
     a.bead(["claim", &key, "--offline"]);
     a.bead(["close", &key, "--offline"]);
-    a.bead(["sync"]);
-    concurrent.bead(["sync"]);
-    a.bead(["sync"]);
+    exchange(&a, &concurrent);
     let shown = a.show(&key);
     assert_eq!(shown["status"], json!("closed"));
     let provisional = shown

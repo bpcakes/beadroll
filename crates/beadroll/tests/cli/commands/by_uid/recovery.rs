@@ -7,7 +7,7 @@ use super::fixtures::{
     CollidingChildren, NO_REBUILD, child_by_uid, json_args, retry_without_rebuild, two_machines,
     uid_of,
 };
-use crate::commands::fixtures::record;
+use crate::commands::fixtures::{attempt_path, record};
 use crate::fixtures::{crash_after_push, error_message, pending_receipts};
 
 // Valid UUIDv7 at MAX_MILLIS (2100-01-01) so it passes timestamp checks and sorts after real IDs.
@@ -89,15 +89,6 @@ fn setup_shifted_pair(sandbox: &Sandbox) -> ShiftedPair {
         a_uid: uid_of(&child_a),
         b_uid: uid_of(&child_b),
     }
-}
-
-fn attempt_path(machine: &Machine, event_id: &str) -> PathBuf {
-    machine
-        .store()
-        .join("events")
-        .join(machine.id())
-        .join("claims")
-        .join(format!("{event_id}.json"))
 }
 
 fn plant_matching_attempt(machine: &Machine, attempt_bytes: &[u8]) -> (PathBuf, PathBuf) {

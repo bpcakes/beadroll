@@ -404,6 +404,13 @@ pub(crate) fn pending_receipts(machine: &Machine) -> Vec<PathBuf> {
     ending_in(&machine.store().join("pending"), ".command")
 }
 
+pub(crate) fn confirmed_attempts(machine: &Machine) -> Vec<PathBuf> {
+    ending_in(&machine.store().join("events"), "")
+        .into_iter()
+        .flat_map(|replica| ending_in(&replica.join("claims"), ".json"))
+        .collect()
+}
+
 pub(crate) fn pending_attempts(machine: &Machine) -> Vec<PathBuf> {
     ending_in(&machine.store().join("pending"), ".json")
 }

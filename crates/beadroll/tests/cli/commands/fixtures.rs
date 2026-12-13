@@ -87,6 +87,39 @@ pub(crate) fn workspace_dir(machine: &Machine) -> PathBuf {
     PathBuf::from(info["path"].as_str().expect("workspace path"))
 }
 
+pub(crate) fn attempt_path(machine: &Machine, event_id: &str) -> PathBuf {
+    machine
+        .store()
+        .join("events")
+        .join(machine.id())
+        .join("claims")
+        .join(format!("{event_id}.json"))
+}
+
+/// Stops a claim before publication and returns the receipt paired with the substituted attempt.
+pub(crate) fn plant_accepted_attempt(
+    machine: &Machine,
+    claim: &[&str],
+    event: impl FnOnce(&str) -> Json,
+) -> PathBuf {
+    let crashed = machine
+        .cmd(claim)
+        .failpoints("ownership.before-publish=exit(98)")
+        .run();
+    assert_eq!(crashed.returncode(), 98, "{}", crashed.stderr);
+
+    let [receipt]: [PathBuf; 1] = crate::fixtures::pending_receipts(machine)
+        .try_into()
+        .expect("one pending receipt");
+    let id = receipt.file_stem().unwrap().to_str().unwrap();
+    std::fs::remove_file(receipt.with_extension("json")).expect("remove pending attempt");
+    let attempt = attempt_path(machine, id);
+    std::fs::create_dir_all(attempt.parent().unwrap()).expect("claims directory");
+    let body = beadroll_store::encode_events([event(id)]).expect("attempt line");
+    std::fs::write(attempt, body).expect("write accepted attempt");
+    receipt
+}
+
 pub(crate) fn first_segment(machine: &Machine) -> PathBuf {
     beadroll_test_support::segments(&machine.store())
         .into_iter()

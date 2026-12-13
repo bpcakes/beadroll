@@ -1,17 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use beadroll_store::glob_ending;
 use beadroll_test_support::{Machine, Run, Sandbox, code, git, parse_json, skipped_as_root};
 
-fn attempts(machine: &Machine) -> Vec<PathBuf> {
-    let Ok(replicas) = std::fs::read_dir(machine.store().join("events")) else {
-        return Vec::new();
-    };
-    replicas
-        .flat_map(|replica| glob_ending(&replica.unwrap().path().join("claims"), ".json"))
-        .collect()
-}
+use crate::fixtures::confirmed_attempts;
 
 fn splitlines(bytes: &[u8]) -> Vec<&[u8]> {
     let mut lines = Vec::new();
@@ -81,7 +73,7 @@ fn non_event_json_makes_the_whole_attempt_inert() {
         "kept",
     ]);
     reader.bead(["sync"]);
-    let attempt = attempts(&reader)
+    let attempt = confirmed_attempts(&reader)
         .into_iter()
         .find(|path| splitlines(&std::fs::read(path).unwrap()).len() >= 2)
         .expect("an attempt of two lines or more");
@@ -95,6 +87,20 @@ fn non_event_json_makes_the_whole_attempt_inert() {
     assert!(reader.bead(["info"]).unwrap()["integrity"].truthy());
 }
 
+/// Copies a confirmed attempt with one extra newline and returns the pending path and bytes.
+fn plant_pending_twin(source: &Machine, reader: &Machine) -> (PathBuf, Vec<u8>) {
+    let [attempt]: [PathBuf; 1] = confirmed_attempts(source)
+        .try_into()
+        .expect("one confirmed attempt");
+    let mut bytes = std::fs::read(&attempt).unwrap();
+    bytes.push(b'\n');
+    let pending = reader.store().join("pending");
+    std::fs::create_dir_all(&pending).unwrap();
+    let path = pending.join(attempt.file_name().unwrap());
+    std::fs::write(&path, &bytes).unwrap();
+    (path, bytes)
+}
+
 #[test]
 fn stale_pending_twin_does_not_fork_a_matching_attempt() {
     let (sandbox, writer) = crate::tracker("twin-writer");
@@ -103,13 +109,7 @@ fn stale_pending_twin_does_not_fork_a_matching_attempt() {
     let reader = Machine::new(&sandbox, "twin-reader").synced();
     writer.bead(["claim", &key]);
     reader.bead(["sync"]);
-    let attempt = attempts(&reader).into_iter().next().expect("an attempt");
-    let pending = reader.store().join("pending");
-    std::fs::create_dir_all(&pending).unwrap();
-    let mut twin = std::fs::read(&attempt).unwrap();
-    twin.push(b'\n');
-    let stem = attempt.file_stem().unwrap().to_str().unwrap();
-    std::fs::write(pending.join(format!("{stem}.json")), twin).unwrap();
+    plant_pending_twin(&reader, &reader);
     let synced = reader.run(["sync", "--json"]);
     synced.assert_ok();
     assert!(!synced.stderr.contains("ATTEMPT_FORK"), "{}", synced.stderr);
@@ -124,14 +124,7 @@ fn a_pending_attempt_that_differs_from_the_remote_one_is_an_attempt_fork() {
     writer.bead(["sync"]);
     let reader = Machine::new(&sandbox, "fork-reader").synced();
     writer.bead(["claim", &key]);
-    let attempt = attempts(&writer).into_iter().next().expect("an attempt");
-    let mut other = std::fs::read(&attempt).unwrap();
-    other.push(b'\n');
-    let pending = reader.store().join("pending");
-    std::fs::create_dir_all(&pending).unwrap();
-    let stem = attempt.file_stem().unwrap().to_str().unwrap();
-    let planted = pending.join(format!("{stem}.json"));
-    std::fs::write(&planted, &other).unwrap();
+    let (planted, other) = plant_pending_twin(&writer, &reader);
     let synced = reader.run(["sync", "--json"]);
     assert_eq!(code(&synced), "ATTEMPT_FORK", "{}", synced.stderr);
     assert!(
@@ -145,7 +138,7 @@ fn a_pending_attempt_that_differs_from_the_remote_one_is_an_attempt_fork() {
         "the pending attempt was not kept"
     );
     assert!(
-        attempts(&reader).is_empty(),
+        confirmed_attempts(&reader).is_empty(),
         "the remote's attempt was taken in for it"
     );
 }
