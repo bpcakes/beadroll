@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use beadroll_test_support::{Gate, Json, Machine, ProcessGroup, Run, code, parse_json};
+use beadroll_test_support::{Gate, Json, Machine, ProcessGroup, Run, parse_json};
 
 fn message(run: &Run) -> String {
     let document = parse_json(&run.stderr)
@@ -89,7 +89,7 @@ fn a_fetch_that_keeps_losing_gives_up_after_five_attempts() {
     let fourth = waited(4);
     assert_eq!(fourth.returncode(), 7, "no fourth wait: {}", fourth.stderr);
     let given_up = waited(5);
-    assert_eq!(code(&given_up), "REMOTE_UNREACHABLE", "{}", given_up.stderr);
+    given_up.assert_error_code("REMOTE_UNREACHABLE");
     let said = message(&given_up);
     assert!(
         said.contains("bad object refs/beads/fetch/1-0badc0de"),

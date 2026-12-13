@@ -126,7 +126,7 @@ fn a_pending_attempt_that_differs_from_the_remote_one_is_an_attempt_fork() {
     writer.bead(["claim", &key]);
     let (planted, other) = plant_pending_twin(&writer, &reader);
     let synced = reader.run(["sync", "--json"]);
-    assert_eq!(code(&synced), "ATTEMPT_FORK", "{}", synced.stderr);
+    synced.assert_error_code("ATTEMPT_FORK");
     assert!(
         synced.stderr.contains("in use somewhere else"),
         "{}",
@@ -179,11 +179,9 @@ fn local_state_files_are_strict_json() {
     let saved = std::fs::read(&replica).unwrap();
     std::fs::write(&replica, "{\"id\": NaN}\n").unwrap();
     let info = machine.run(["info", "--json"]);
-    assert_eq!(info.returncode(), 1, "{}", info.stdout);
-    assert_eq!(code(&info), "IDENTITY", "{}", info.stderr);
+    info.assert_exit(1).assert_error_code("IDENTITY");
     let created = machine.run(["create", "after nan identity", "--json"]);
-    assert_eq!(created.returncode(), 1, "{}", created.stdout);
-    assert_eq!(code(&created), "IDENTITY", "{}", created.stderr);
+    created.assert_exit(1).assert_error_code("IDENTITY");
     std::fs::write(&replica, saved).unwrap();
 
     std::fs::write(machine.home().join("aliases.json"), "[1, 2]\n").unwrap();
@@ -204,7 +202,7 @@ fn read_only_store_write_is_a_structured_error() {
     let created = machine.run(["create", "nope", "--json"]);
     assert_ne!(created.returncode(), 0, "{}", created.stdout);
     assert!(!created.crashed(), "{}", created.stderr);
-    assert_eq!(code(&created), "IO", "{}", created.stderr);
+    created.assert_error_code("IO");
     let shown = machine.run(["show", &key, "--json"]);
     assert_eq!(shown.assert_json()[0]["title"].as_str(), Some("kept"));
     chmod("u+w", &store);

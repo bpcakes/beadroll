@@ -6,17 +6,22 @@ use beadroll_test_support::{
     Gate, Invocation, Json, Machine, Run, beside, code, exited_within, parse_json, wait_until,
 };
 
-use super::{each, events, recap};
+use super::{cursor_path, each, events, only_mark, recap, saved_cursor};
 use crate::hardening::help_is_plain_text::run_on_terminal;
 
-fn cursor(machine: &Machine) -> (Vec<Json>, Json) {
-    let text = std::fs::read_to_string(machine.home().join(".recap.json")).unwrap();
-    let cursor = parse_json(&text).unwrap();
-    let marks = cursor["workspaces"].as_object().unwrap();
-    assert_eq!(marks.len(), 1, "{cursor:?}");
-    let (_, mark) = marks.iter().next().unwrap();
-    let frontier = mark["frontier"].as_array().unwrap().to_vec();
+fn frontier_and_time(machine: &Machine) -> (Vec<Json>, Json) {
+    let cursor = saved_cursor(machine);
+    let frontier = only_mark(&cursor)["frontier"].as_array().unwrap().to_vec();
     (frontier, cursor["at"].clone())
+}
+
+fn unread_comment(machine: &Machine, title: &str, text: &str) -> (std::path::PathBuf, Vec<u8>) {
+    let key = machine.create(title);
+    recap(machine);
+    machine.bead(["comments", "add", &key, text]);
+    let path = cursor_path(machine);
+    let before = std::fs::read(&path).unwrap();
+    (path, before)
 }
 
 fn second_recap(second: &Run) -> Json {
@@ -35,7 +40,7 @@ fn held<'m>(machine: &'m Machine, gate: &Gate) -> Invocation<'m> {
 fn only_output_to_a_terminal_marks_activity_seen_unless_advance_asks() {
     let (_sandbox, a) = crate::tracker("a");
     a.create("One");
-    let cursor = a.home().join(".recap.json");
+    let cursor = cursor_path(&a);
     assert!(a.run(["recap"]).stdout.contains("One"));
     assert_eq!(each(&a.bead(["recap"]).unwrap(), "title"), ["One"]);
     for args in [&["recap", "--no-advance"][..], &["recap", "--json"]] {
@@ -58,11 +63,7 @@ fn only_output_to_a_terminal_marks_activity_seen_unless_advance_asks() {
 #[test]
 fn a_reader_that_went_away_leaves_what_it_missed_unseen() {
     let (_sandbox, a) = crate::tracker("a");
-    let key = a.create("Read");
-    recap(&a);
-    a.bead(["comments", "add", &key, "Never read"]);
-    let path = a.home().join(".recap.json");
-    let before = std::fs::read(&path).unwrap();
+    let (path, before) = unread_comment(&a, "Read", "Never read");
     for args in [
         &["recap", "--advance"][..],
         &["recap", "--advance", "--json"],
@@ -85,11 +86,7 @@ fn a_reader_that_went_away_leaves_what_it_missed_unseen() {
 #[test]
 fn a_cursor_that_cannot_be_saved_says_so_and_the_activity_shows_again() {
     let (_sandbox, a) = crate::rust_only_tracker("a");
-    let key = a.create("Read once");
-    recap(&a);
-    a.bead(["comments", "add", &key, "Shown, not saved"]);
-    let path = a.home().join(".recap.json");
-    let before = std::fs::read(&path).unwrap();
+    let (path, before) = unread_comment(&a, "Read once", "Shown, not saved");
     let failing = |fault: &str| {
         a.cmd(["recap", "--advance", "--json"])
             .env("BEAD_FAILPOINTS", fault)
@@ -102,10 +99,10 @@ fn a_cursor_that_cannot_be_saved_says_so_and_the_activity_shows_again() {
     assert_eq!(each(&answer, "summary"), ["comment: Shown, not saved"]);
     assert_eq!(std::fs::read(&path).unwrap(), before);
     let stopped = failing("atomic-write:.recap.json=exit(99)");
-    assert_eq!(stopped.returncode(), 99, "{}", stopped.stderr);
+    stopped.assert_exit(99);
     assert_eq!(std::fs::read(&path).unwrap(), before);
     let stopped = failing("journal.after-enumerate=exit(98)");
-    assert_eq!(stopped.returncode(), 98, "{}", stopped.stderr);
+    stopped.assert_exit(98);
     assert!(stopped.stdout.is_empty());
     assert_eq!(each(&recap(&a), "summary"), ["comment: Shown, not saved"]);
     assert!(events(&recap(&a)).is_empty());
@@ -125,10 +122,10 @@ fn two_recaps_at_once_lose_neither_ones_mark() {
     });
     assert_eq!(each(&first.assert_json(), "title"), ["First answer"]);
     second_recap(&second);
-    let (frontier, at) = cursor(&a);
+    let (frontier, at) = frontier_and_time(&a);
     assert_eq!(frontier.len(), 2, "{frontier:?}");
     assert!(events(&recap(&a)).is_empty());
-    let (compacted, unmoved) = cursor(&a);
+    let (compacted, unmoved) = frontier_and_time(&a);
     assert_eq!(compacted.len(), 1, "{compacted:?}");
     assert!(
         frontier.contains(&compacted[0]),
@@ -165,7 +162,7 @@ fn recaps_that_overlap_one_after_another_keep_one_frontier() {
     assert_eq!(each(&first.assert_json(), "op"), ["create"]);
     let (second, ()) = second.expect("the first recap reached its save");
     let saw = second_recap(&second);
-    let (frontier, _) = cursor(&a);
+    let (frontier, _) = frontier_and_time(&a);
     assert_eq!(frontier.len(), 1, "{frontier:?}");
     assert_eq!(frontier[0], saw["workspaces"][0]["events"][1]["event"]);
     assert!(events(&recap(&a)).is_empty());

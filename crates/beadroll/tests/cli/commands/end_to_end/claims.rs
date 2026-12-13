@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, Sandbox, code, json, json_ids, path_text, pool_map};
+use beadroll_test_support::{Json, Machine, Sandbox, json, json_ids, path_text, pool_map};
 
 use super::super::fixtures::{count, ops};
 use super::{TwoMachines, column, length, owner, settle, sorted_codes, two_machines};
@@ -27,14 +27,14 @@ fn online_claim_is_exclusive_across_machines() {
     let first = a.bead(["claim", &x]).unwrap()[0]["claim"].clone();
     assert_eq!(first["generation"].as_i64(), Some(1));
     let refused = b.run(["claim", &x, "--json"]);
-    assert_eq!(code(&refused), "ALREADY_CLAIMED");
+    refused.assert_error_code("ALREADY_CLAIMED");
     assert_eq!(b.show(&x)["claim"]["owner"], first["owner"]);
     let attempts = pool_map(2, &[&a, &b], |m| {
         m.run(["update", &y, "--status", "in_progress", "--json"])
     });
     assert_eq!(sorted_codes(&attempts), [0, 1]);
     let refused = attempts.iter().find(|p| p.returncode() != 0).unwrap();
-    assert_eq!(code(refused), "ALREADY_CLAIMED");
+    refused.assert_error_code("ALREADY_CLAIMED");
     settle(&[&a, &b]);
     assert_eq!(a.show(&y)["claim"], b.show(&y)["claim"]);
     assert!(a.show(&y).get("lost_claims").is_none());
@@ -44,7 +44,7 @@ fn online_claim_is_exclusive_across_machines() {
 fn claim_lasts_until_its_owner_releases_or_closes_it() {
     let (_sandbox, TwoMachines { a, b, x, .. }) = two_machines();
     let shortcut = a.run(["create", "shortcut", "--status", "in_progress", "--json"]);
-    assert_eq!(code(&shortcut), "VALIDATION");
+    shortcut.assert_error_code("VALIDATION");
     a.bead(["claim", &x]);
     assert_eq!(claim_rows(&b), []);
     b.bead(["sync"]);
@@ -54,8 +54,10 @@ fn claim_lasts_until_its_owner_releases_or_closes_it() {
         generation: Json::from(1),
     };
     assert_eq!(claim_rows(&b), [confirmed]);
-    assert_eq!(code(&b.run(["close", &x, "--json"])), "CLAIMED_BY_OTHER");
-    assert_eq!(code(&b.run(["release", &x, "--json"])), "NOT_OWNER");
+    b.run(["close", &x, "--json"])
+        .assert_error_code("CLAIMED_BY_OTHER");
+    b.run(["release", &x, "--json"])
+        .assert_error_code("NOT_OWNER");
     a.bead(["release", &x, "--reason", "parking it"]);
     assert_eq!(a.show(&x)["status"].as_str(), Some("open"));
     let claimed = b.bead(["claim", &x]).unwrap();
@@ -150,7 +152,7 @@ fn a_refused_claim_counts_nothing_it_fetched_as_unpublished() {
     let (_sandbox, TwoMachines { a, b, x, .. }) = two_machines();
     a.bead(["claim", &x]);
     let refused = b.run(["claim", &x, "--json"]);
-    assert_eq!(code(&refused), "ALREADY_CLAIMED", "{}", refused.stderr);
+    refused.assert_error_code("ALREADY_CLAIMED");
     assert_eq!(
         unpublished(&b),
         0,
@@ -159,7 +161,7 @@ fn a_refused_claim_counts_nothing_it_fetched_as_unpublished() {
     b.bead(["create", "only here", "--offline"]);
     a.bead(["comments", "add", &x, "more of a's"]);
     let again = b.run(["claim", &x, "--json"]);
-    assert_eq!(code(&again), "ALREADY_CLAIMED", "{}", again.stderr);
+    again.assert_error_code("ALREADY_CLAIMED");
     assert_eq!(
         unpublished(&b),
         1,
@@ -204,7 +206,7 @@ fn a_refused_claiming_update_says_its_edits_were_not_recorded() {
     beadroll_test_support::executable(&hook, "#!/bin/sh\nexit 1\n");
     let refused = a.run(["update", &x, "--claim", "--notes", "important", "--json"]);
     std::fs::remove_file(&hook).unwrap();
-    assert_eq!(code(&refused), "REMOTE_REFUSED", "{}", refused.stderr);
+    refused.assert_error_code("REMOTE_REFUSED");
     assert!(
         refused.stderr.contains("not recorded"),
         "{}",
@@ -257,7 +259,7 @@ fn an_accepted_claim_whose_recording_fails_says_it_stands() {
         .cmd(["claim", &key, "--json"])
         .env("BEAD_FAILPOINTS", "atomic-flush:claims=errno(EIO)")
         .run();
-    assert_eq!(code(&failed), "IO", "{}", failed.stderr);
+    failed.assert_error_code("IO");
     assert!(
         failed.stderr.contains("the remote accepted this"),
         "{}",
@@ -285,7 +287,7 @@ fn a_takeover_is_refused_offline() {
         "--json",
     ];
     let refused = b.cmd(offline).thread("b-developer").run();
-    assert_eq!(code(&refused), "VALIDATION", "{}", refused.stderr);
+    refused.assert_error_code("VALIDATION");
     assert!(refused.stderr.contains("online"), "{}", refused.stderr);
     assert_eq!(events(&b), before, "a refused takeover wrote an event");
     settle(&[&a, &b]);
@@ -299,7 +301,7 @@ fn a_takeover_is_refused_offline() {
 fn takeover_fences_the_previous_owner() {
     let (_sandbox, TwoMachines { a, b, x, y }) = both_claimed();
     let unexplained = b.run(["takeover", &x, "--json"]);
-    assert_eq!(code(&unexplained), "VALIDATION");
+    unexplained.assert_error_code("VALIDATION");
     a.bead(["close", &y, "--reason", "finished", "--offline"]);
     for key in [&x, &y] {
         let takeover = ["takeover", key, "--reason", "owner crashed; continuing"];
@@ -308,7 +310,8 @@ fn takeover_fences_the_previous_owner() {
     }
     let closed = a.run(["close", &x, "--reason", "finished", "--json"]);
     closed.assert_ok();
-    assert_eq!(code(&a.run(["release", &x, "--json"])), "NOT_OWNER");
+    a.run(["release", &x, "--json"])
+        .assert_error_code("NOT_OWNER");
     settle(&[&a, &b]);
     for machine in [&a, &b] {
         for key in [&x, &y] {
@@ -407,7 +410,7 @@ fn claim_needs_the_remote_unless_offline_is_asked_for() {
     let gone = sandbox.root().join("unreachable.git");
     let gone = gone.to_str().unwrap();
     let refused = a.run(["claim", &x, "--remote", gone, "--json"]);
-    assert_eq!(code(&refused), "REMOTE_UNREACHABLE");
+    refused.assert_error_code("REMOTE_UNREACHABLE");
     assert!(a.show(&x).get("claim").is_none());
     let claimed = a.bead(["claim", &x, "--offline"]).unwrap();
     assert_eq!(length(&claimed[0]["provisional_claims"]), 1);

@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, code, executable};
+use beadroll_test_support::{Json, Machine, executable};
 
 use crate::commands::fixtures::{count, ops};
 use crate::fixtures::{crash_after_push, crash_before_push};
@@ -46,8 +46,7 @@ fn unresolved_later_command_keeps_the_accepted_release() {
     std::fs::remove_dir(&gate).unwrap();
     sandbox.await_remote_settled();
     std::fs::remove_file(&hook).unwrap();
-    assert_eq!(later.returncode(), 1, "{}", later.stderr);
-    assert_eq!(code(&later), "UNRESOLVED");
+    later.assert_exit(1).assert_error_code("UNRESOLVED");
     let retry = a.run(["release", &x, "--json"]);
     assert_eq!(
         retry.returncode(),

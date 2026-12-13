@@ -7,7 +7,7 @@ use std::time::Duration;
 use beadroll_core::json::{Format, write};
 use beadroll_test_support::events::{Event, id_at};
 use beadroll_test_support::{
-    Gate, Invocation, Json, Machine, ProcessGroup, PublishedPair, Run, Sandbox, Spawned, code,
+    Gate, Invocation, Json, Machine, ProcessGroup, PublishedPair, Run, Sandbox, Spawned,
     files_ending, git, git_on_path, json, json_member, parse_json, segments_in, shell_quoted,
 };
 pub(crate) use beadroll_test_support::{append_bytes, published_issue};
@@ -348,13 +348,13 @@ pub(crate) fn assert_claim_recovered(a: &Machine, b: &Machine, key: &str, recove
 #[track_caller]
 pub(crate) fn crash_before_push(command: Invocation<'_>) {
     let run = command.env("BEAD_TEST_CRASH_BEFORE_PUSH", "1").run();
-    assert_eq!(run.returncode(), 98, "{}", run.stderr);
+    run.assert_exit(98);
 }
 
 #[track_caller]
 pub(crate) fn crash_after_confirm(command: Invocation<'_>) {
     let run = command.failpoints("ownership.after-confirm=exit(97)").run();
-    assert_eq!(run.returncode(), 97, "{}", run.stderr);
+    run.assert_exit(97);
 }
 
 pub(crate) fn in_locale<'m>(command: Invocation<'m>, locale: &str) -> Invocation<'m> {
@@ -386,8 +386,7 @@ pub(crate) fn reject_claim(
     let claimed = winner.bead(["claim", key]).expect("the claimed issue");
     publish.open();
     let rejected = claimer.communicate(Duration::from_secs(15));
-    assert_eq!(rejected.returncode(), 1, "{}", rejected.stderr);
-    assert_eq!(code(&rejected), "ALREADY_CLAIMED", "{}", rejected.stderr);
+    rejected.assert_exit(1).assert_error_code("ALREADY_CLAIMED");
     json_member(&claimed[0], "claim").clone()
 }
 

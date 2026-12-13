@@ -166,7 +166,7 @@ fn identities_that_hold_nothing_or_print_another_label_are_refused() {
         .cmd(["--actor", "", "ready", "--json"])
         .env("BEAD_ACTOR", "bob")
         .run();
-    assert_eq!(code(&empty), "VALIDATION", "{}", empty.stderr);
+    empty.assert_error_code("VALIDATION");
     let fine = machine
         .cmd(["ready", "--json"])
         .thread("b:c")

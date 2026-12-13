@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use beadroll_test_support::{Json, Machine, code, git, json, json_id, pool_map};
+use beadroll_test_support::{Json, Machine, git, json, json_id, pool_map};
 
 use super::{TwoMachines, column, first_child, offline_child, settle, sync_renames, two_machines};
 
@@ -118,7 +118,8 @@ fn status_disagreement_holds_dependents_until_settled() {
         assert_eq!(texts(&values), expected);
         assert_eq!(machine.ready(), BTreeSet::new());
     }
-    assert_eq!(code(&a.run(["claim", &x, "--json"])), "STATUS_CONFLICT");
+    a.run(["claim", &x, "--json"])
+        .assert_error_code("STATUS_CONFLICT");
     a.bead(["close", &x, "--reason", "confirmed done"]);
     settle(&[&a, &b]);
     for machine in [&a, &b] {

@@ -207,12 +207,7 @@ fn an_import_shows_the_stamps_and_close_it_gives_and_an_unknown_author() {
         "updated_at": "2026-01-02T00:00:00Z"
     });
     let mut events = created(record, CreateOrigin::Imported);
-    assert_eq!(shown(&events, Field::Status), Some(json!("closed")));
-    assert_eq!(
-        shown(&events, Field::ClosedAt),
-        Some(json!("2026-01-03T00:00:00Z"))
-    );
-    assert_eq!(shown(&events, Field::CloseReason), Some(json!("shipped")));
+    assert_closed(&events, json!("2026-01-03T00:00:00Z"), json!("shipped"));
     assert_eq!(
         shown(&events, Field::CreatedAt),
         Some(json!("2026-01-01T00:00:00Z"))
@@ -233,30 +228,36 @@ fn an_import_shows_the_stamps_and_close_it_gives_and_an_unknown_author() {
     assert_eq!(shown(&native, Field::CreatedBy), Some(json!("test:a@a")));
     events.push(on(3, "a", &[2], "reopen", json!({})));
     assert_eq!(shown(&events, Field::UpdatedAt), Some(time(3)));
-    assert_eq!(shown(&events, Field::Status), Some(json!("open")));
-    assert_eq!(shown(&events, Field::ClosedAt), None);
-    assert_eq!(shown(&events, Field::CloseReason), None);
+    assert_reopened(&events);
     assert_eq!(
         shown(&events, Field::CreatedAt),
         Some(json!("2026-01-01T00:00:00Z"))
     );
 }
 
+#[track_caller]
+fn assert_closed(events: &[Json], at: Json, reason: Json) {
+    assert_eq!(shown(events, Field::Status), Some(json!("closed")));
+    assert_eq!(shown(events, Field::ClosedAt), Some(at));
+    assert_eq!(shown(events, Field::CloseReason), Some(reason));
+}
+
+#[track_caller]
+fn assert_reopened(events: &[Json]) {
+    assert_eq!(shown(events, Field::Status), Some(json!("open")));
+    assert_eq!(shown(events, Field::ClosedAt), None);
+    assert_eq!(shown(events, Field::CloseReason), None);
+}
+
 #[test]
 fn a_close_a_reopen_and_a_close_again_show_the_status_registers_members() {
     let mut events = created(json!({"title": "t"}), CreateOrigin::Local);
     events.push(on(3, "a", &[2], "close", json!({"reason": "first"})));
-    assert_eq!(shown(&events, Field::Status), Some(json!("closed")));
-    assert_eq!(shown(&events, Field::ClosedAt), Some(time(3)));
-    assert_eq!(shown(&events, Field::CloseReason), Some(json!("first")));
+    assert_closed(&events, time(3), json!("first"));
     events.push(on(4, "a", &[3], "reopen", json!({})));
-    assert_eq!(shown(&events, Field::Status), Some(json!("open")));
-    assert_eq!(shown(&events, Field::ClosedAt), None);
-    assert_eq!(shown(&events, Field::CloseReason), None);
+    assert_reopened(&events);
     events.push(on(5, "a", &[4], "close", json!({})));
-    assert_eq!(shown(&events, Field::Status), Some(json!("closed")));
-    assert_eq!(shown(&events, Field::ClosedAt), Some(time(5)));
-    assert_eq!(shown(&events, Field::CloseReason), Some(json!("")));
+    assert_closed(&events, time(5), json!(""));
     events.push(set(6, json!({"status": "deferred"})));
     assert_eq!(shown(&events, Field::ClosedAt), None);
     events.push(set(7, json!({"status": "tombstone"})));
@@ -288,9 +289,7 @@ fn a_status_member_given_null_shows_null() {
         json!({"title": "t", "status": "closed", "closed_at": null, "close_reason": null}),
         CreateOrigin::Imported,
     );
-    assert_eq!(shown(&events, Field::Status), Some(json!("closed")));
-    assert_eq!(shown(&events, Field::ClosedAt), Some(Json::Null));
-    assert_eq!(shown(&events, Field::CloseReason), Some(Json::Null));
+    assert_closed(&events, Json::Null, Json::Null);
 }
 
 #[test]

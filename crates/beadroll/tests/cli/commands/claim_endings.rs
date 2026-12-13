@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use beadroll_test_support::{Machine, code, json};
+use beadroll_test_support::{Machine, json};
 
 use crate::fixtures::{confirmed_attempts, exchange, pending_attempts};
 
@@ -10,8 +10,7 @@ fn tombstone_update_cannot_leave_a_releasable_claim() {
     let key = a.create("delete me");
     a.bead(["sync"]);
     let result = a.run(["update", &key, "--claim", "--status", "tombstone", "--json"]);
-    assert_eq!(result.returncode(), 1, "{}", result.stdout);
-    assert_eq!(code(&result), "VALIDATION");
+    result.assert_exit(1).assert_error_code("VALIDATION");
     let shown = a.show(&key);
     assert_eq!(shown["status"], json!("open"));
     assert!(shown.get("claim").is_none(), "{shown:?}");

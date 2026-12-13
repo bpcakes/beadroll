@@ -288,7 +288,7 @@ mod kill_at_rename {
             .cmd(["export", "-o", "issues.jsonl"])
             .env("BEAD_FAILPOINTS", "atomic-write:issues.jsonl=sigkill")
             .run();
-        assert_eq!(killed.returncode(), -9, "{}", killed.stderr);
+        killed.assert_exit(-9);
         assert_eq!(
             std::fs::read_to_string(&target).unwrap(),
             "previous export\n"
@@ -298,7 +298,7 @@ mod kill_at_rename {
             .cmd(["claim", &key, "--json"])
             .env("BEAD_FAILPOINTS", "atomic-write:/claims/=sigkill")
             .run();
-        assert_eq!(killed.returncode(), -9, "{}", killed.stderr);
+        killed.assert_exit(-9);
         let events = std::fs::read_dir(m.store().join("events")).unwrap();
         let claims = events.map(|replica| replica.unwrap().path().join("claims"));
         let leftovers: Vec<String> = claims

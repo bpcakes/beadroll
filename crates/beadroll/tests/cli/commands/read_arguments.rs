@@ -194,7 +194,7 @@ fn empty_titles_tombstone_creates_and_empty_labels_change_nothing() {
     let shown = machine.bead(["show", key.as_str()]).unwrap();
     assert_eq!(shown[0]["title"].as_str(), Some("kept"), "{shown:?}");
     let tombstone = machine.run(["create", "gone", "-s", "tombstone", "--json"]);
-    assert_eq!(code(&tombstone), "VALIDATION", "{}", tombstone.stderr);
+    tombstone.assert_error_code("VALIDATION");
     for label in ["", ","] {
         let unchanged = machine.run(["update", key.as_str(), "--add-label", label]);
         unchanged.assert_ok();
@@ -238,14 +238,14 @@ fn removing_a_label_the_issue_does_not_have_writes_nothing() {
 fn missing_arguments_say_what_is_missing_and_how_to_give_it() {
     let (_sandbox, machine) = crate::tracker("a");
     let claim = machine.run(["claim", "--json"]);
-    assert_eq!(code(&claim), "USAGE", "{}", claim.stderr);
+    claim.assert_error_code("USAGE");
     assert!(
         claim.stderr.contains("not provided: <ID>"),
         "{}",
         claim.stderr
     );
     let add = machine.run(["comments", "add", "--json"]);
-    assert_eq!(code(&add), "VALIDATION", "{}", add.stderr);
+    add.assert_error_code("VALIDATION");
     assert!(
         add.stderr.contains("usage: bead comments add ISSUE TEXT"),
         "{}",
@@ -302,7 +302,7 @@ fn update_refuses_what_it_would_undo_itself() {
         "y",
         "--json",
     ]);
-    assert_eq!(code(&claimed), "VALIDATION", "{}", claimed.stderr);
+    claimed.assert_error_code("VALIDATION");
     let labels = machine.run([
         "update",
         key.as_str(),
@@ -312,7 +312,7 @@ fn update_refuses_what_it_would_undo_itself() {
         "c",
         "--json",
     ]);
-    assert_eq!(code(&labels), "USAGE", "{}", labels.stderr);
+    labels.assert_error_code("USAGE");
     let removed = machine.run([
         "update",
         key.as_str(),
@@ -322,7 +322,7 @@ fn update_refuses_what_it_would_undo_itself() {
         "a",
         "--json",
     ]);
-    assert_eq!(code(&removed), "USAGE", "{}", removed.stderr);
+    removed.assert_error_code("USAGE");
     assert_eq!(event_count(&machine), before, "a refused update wrote");
 }
 

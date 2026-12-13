@@ -55,8 +55,7 @@ fn diff_sync_since_fork_invalidated_cursor_reports_replaced_journal_and_rename()
     assert!(cursor.contains(extra_id), "{cursor}");
 
     let out = b.run(["diff", "--sync", "--since", &cursor, "--json"]);
-    assert_eq!(out.returncode(), 1, "{}", out.stdout);
-    assert_eq!(code(&out), "VALIDATION", "{}", out.stderr);
+    out.assert_exit(1).assert_error_code("VALIDATION");
     let err = parse_json(&out.stderr).unwrap();
     replacement.check(&err["error"]["details"]);
     assert!(

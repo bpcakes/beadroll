@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use beadroll_test_support::{Json, Machine, code, git, path_text};
+use beadroll_test_support::{Json, Machine, git, path_text};
 
 use super::remotes::{
     add_rewritten_tracker, offline_store, remember_tracker, save_remote, track_by_name,
@@ -103,7 +103,7 @@ fn a_tracked_path_one_dot_git_apart_is_a_change() {
         body.replace(path_text(&dotted), path_text(&plain)),
     )
     .expect("the file");
-    assert_eq!(code(&a.run(["sync", "--json"])), "CONFIG");
+    a.run(["sync", "--json"]).assert_error_code("CONFIG");
     assert!(
         !holds_tracker(&plain),
         "the store moved to the other repository"

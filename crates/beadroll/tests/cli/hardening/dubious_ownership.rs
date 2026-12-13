@@ -73,7 +73,7 @@ fn human_error_shows_the_fix_command_readably() {
         return;
     };
     let proc = a.run(["info"]);
-    assert_eq!(proc.returncode(), 1, "{}", proc.stdout);
+    proc.assert_exit(1);
     let fix = format!(
         "git config --global --add safe.directory {}",
         a.checkout().display()

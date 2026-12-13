@@ -251,8 +251,19 @@ pub(crate) fn assert_retry(
     );
     assert!(!retry.wrote());
     assert_no_transaction(&retry);
-    assert!(pending_files(&retry).unwrap().is_empty());
-    assert!(glob_ending(&retry.dir.join("pending"), ".command").is_empty());
+    assert_no_pending_ownership(&retry);
+}
+
+#[track_caller]
+pub(crate) fn assert_no_pending_ownership(ws: &Workspace) {
+    assert!(
+        pending_files(ws).unwrap().is_empty(),
+        "no orphan pending attempt"
+    );
+    assert!(
+        glob_ending(&ws.dir.join("pending"), ".command").is_empty(),
+        "no orphan receipt"
+    );
 }
 
 pub(crate) fn assert_confirmed_only(machine: &Machine, key: &str) {

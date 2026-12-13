@@ -3,7 +3,7 @@ mod remote_id;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
-use beadroll_test_support::{Json, Machine, Run, code, git};
+use beadroll_test_support::{Json, Machine, Run, Sandbox, code, git};
 
 use crate::fixtures::error_document;
 
@@ -34,10 +34,24 @@ fn offline_snapshot(machine: &Machine, origin: impl AsRef<OsStr>) -> Json {
     snapshot
 }
 
+fn synced_tracker() -> (Sandbox, Machine) {
+    let (sandbox, machine) = crate::tracker("a");
+    (sandbox, machine.synced())
+}
+
+#[track_caller]
+fn guarded_push(machine: &Machine, remote: &str, reference: &str) -> Json {
+    let synced = machine
+        .bead(["sync", "--expect-remote", remote, "--expect-ref", reference])
+        .unwrap();
+    assert_eq!(synced["ref"].as_str(), Some(reference), "{synced:?}");
+    assert_eq!(synced["pushed"].as_i64(), Some(1), "{synced:?}");
+    synced
+}
+
 #[test]
 fn sync_exchanges_only_through_the_remote_and_ref_it_expects() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex").synced();
+    let (sandbox, a) = synced_tracker();
     let info = a.bead(["info"]).unwrap();
     let remote = info["remote"].as_str().unwrap().to_owned();
     let ref_name = info["ref"].as_str().unwrap().to_owned();
@@ -63,24 +77,15 @@ fn sync_exchanges_only_through_the_remote_and_ref_it_expects() {
     assert_eq!(sandbox.remote_journal(), published);
     std::fs::remove_file(&config).unwrap();
 
-    let synced = (a.bead([
-        "sync",
-        "--expect-remote",
-        &remote,
-        "--expect-ref",
-        &ref_name,
-    ]))
-    .unwrap();
+    let synced = guarded_push(&a, &remote, &ref_name);
     assert_eq!(synced["remote"], info["remote"]);
-    assert_eq!(synced["ref"], info["ref"]);
-    assert_eq!(synced["pushed"].as_i64(), Some(1));
     assert_ne!(sandbox.remote_journal(), published);
 }
 
 fn assert_redacted_mismatch(a: &Machine, expected: &str, secret: &str) {
     let json = mismatch(a.run(["sync", "--json", "--expect-remote", expected]));
     let human = a.run(["sync", "--expect-remote", expected]);
-    assert_eq!(human.returncode(), 1, "{}", human.stderr);
+    human.assert_exit(1);
     for said in [json, human.stderr] {
         assert!(!said.contains(secret), "leaked {secret:?} in {said}");
     }
@@ -88,8 +93,7 @@ fn assert_redacted_mismatch(a: &Machine, expected: &str, secret: &str) {
 
 #[test]
 fn remote_expectation_mismatch_redacts_credentials_from_stderr() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex").synced();
+    let (_sandbox, a) = synced_tracker();
 
     for (expected, secret) in [
         (
@@ -160,7 +164,7 @@ fn removing_an_expected_remote_is_an_expectation_mismatch() {
     }
 
     let unguarded = a.run(["sync", "--json"]);
-    assert_eq!(code(&unguarded), "NO_REMOTE", "{}", unguarded.stderr);
+    unguarded.assert_error_code("NO_REMOTE");
 }
 
 #[test]

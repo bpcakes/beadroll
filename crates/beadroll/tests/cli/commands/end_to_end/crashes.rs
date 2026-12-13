@@ -83,7 +83,7 @@ fn a_sync_that_fetched_before_a_lost_acknowledgement_confirms_it_in_its_first_ro
             let crashed = claim.thread("a-claimer").run();
             (stale, sandbox.journal_tip(), crashed, pending_attempts(&a))
         });
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crashed.assert_exit(99);
     assert_ne!(stale, claimed);
     assert_eq!(attempts.len(), 1, "{attempts:?}");
     let report = synced.assert_json();

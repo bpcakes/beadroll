@@ -103,7 +103,7 @@ fn init_import_names_a_file_whose_name_is_not_utf8() {
     let run = m
         .cmd([OsStr::new("init"), OsStr::new("--import"), odd.as_os_str()])
         .run();
-    assert_eq!(run.returncode(), 1, "{}", run.stderr);
+    run.assert_exit(1);
     assert!(
         run.stderr.contains("jsonl:1:"),
         "the file is not named: {}",

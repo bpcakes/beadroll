@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use beadroll_test_support::{
-    Json, Machine, REMOTE_SETTLES, Sandbox, code, executable, json_line, json_member, shell_quoted,
+    Json, Machine, REMOTE_SETTLES, Sandbox, executable, json_line, json_member, shell_quoted,
     wait_until,
 };
 
@@ -39,7 +39,7 @@ fn stalled_receive_with_a_stderr_flood_is_given_up_before_the_stall_ends() {
         !done.exists(),
         "bead waited for the stalled receive ({took:?})"
     );
-    assert_eq!(code(&stalled), "REMOTE_UNREACHABLE");
+    stalled.assert_error_code("REMOTE_UNREACHABLE");
     wait_for(&done);
     std::fs::remove_file(&hook).unwrap();
     sandbox.await_remote_settled();

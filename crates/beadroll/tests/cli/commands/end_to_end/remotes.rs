@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use beadroll_test_support::{Machine, code, git};
+use beadroll_test_support::{Machine, git};
 
 fn published(remote: &Path) -> BTreeMap<String, String> {
     let remote = remote.to_str().unwrap();
@@ -84,5 +84,5 @@ fn tracked_workspace_id_and_a_separate_coordination_remote() {
     assert_eq!(count("--all"), count("refs/beads/journal"));
     let c = Machine::new(&sandbox, "c").initialized("zz");
     let refused = c.run(["sync", "--remote", coordination, "--json"]);
-    assert_eq!(code(&refused), "WORKSPACE_MISMATCH");
+    refused.assert_error_code("WORKSPACE_MISMATCH");
 }

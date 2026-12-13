@@ -2,7 +2,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use beadroll_test_support::{Machine, code, executable, git, shell_quoted};
+use beadroll_test_support::{Machine, executable, git, shell_quoted};
 
 use super::{Env, git_env, has_ref, scratch_git_config, sh};
 
@@ -126,7 +126,7 @@ fn global_push_instead_of_is_honoured() {
     let started = Instant::now();
     let sync = a.run(["sync", "--json"]);
     let elapsed = started.elapsed();
-    assert_eq!(code(&sync), "CONFIG", "{}", sync.stderr);
+    sync.assert_error_code("CONFIG");
     assert!(sync.stderr.contains("pushInsteadOf"), "{}", sync.stderr);
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
     assert!(!has_ref(sandbox.origin(), "refs/beads/journal"));

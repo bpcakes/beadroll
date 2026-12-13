@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::fixtures::published_issue;
 use crate::hardening::reclone;
-use beadroll_test_support::{Machine, Sandbox, code, parse_json, path_text};
+use beadroll_test_support::{Machine, Sandbox, parse_json, path_text};
 
 fn set_up(sandbox: &Sandbox) -> (Machine, String) {
     published_issue(sandbox, Machine::new, "a", "rn", "one")
@@ -44,10 +44,10 @@ fn fresh_clone_under_the_new_url_uses_the_published_tracker() {
         .cmd(["sync", "--remote", path_text(&renamed), "--json"])
         .cwd(&unrelated)
         .run();
-    assert_eq!(code(&foreign), "WORKSPACE_MISMATCH", "{}", foreign.stdout);
+    foreign.assert_error_code("WORKSPACE_MISMATCH");
     let error = parse_json(&foreign.stderr).expect("a structured error");
     let message = error["error"]["message"].as_str().expect("its message");
     assert!(message.contains("BEAD_WORKSPACE="), "{message}");
     let listed = d.cmd(["list", "--json"]).cwd(&unrelated).run();
-    assert_eq!(code(&listed), "NOT_INITIALIZED");
+    listed.assert_error_code("NOT_INITIALIZED");
 }

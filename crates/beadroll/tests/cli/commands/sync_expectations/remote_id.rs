@@ -1,27 +1,16 @@
-use beadroll_test_support::{Machine, git};
+use beadroll_test_support::git;
 
-use super::mismatch;
+use super::{guarded_push, mismatch, synced_tracker};
 
 #[test]
 fn snapshot_omits_query_credentials_and_guards_sync_with_remote_id() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex").synced();
-
+    let (_sandbox, a) = synced_tracker();
     let snapshot = a.bead(["snapshot"]).unwrap();
     let remote_id = snapshot["remote_id"].as_str().unwrap().to_owned();
     let ref_name = snapshot["ref"].as_str().unwrap().to_owned();
     assert!(remote_id.starts_with("sha256:"), "{remote_id}");
     a.bead(["create", "guarded by digest", "--offline"]);
-    let synced = a
-        .bead([
-            "sync",
-            "--expect-remote",
-            &remote_id,
-            "--expect-ref",
-            &ref_name,
-        ])
-        .unwrap();
-    assert_eq!(synced["pushed"].as_i64(), Some(1));
+    guarded_push(&a, &remote_id, &ref_name);
 
     let query_url = "https://example.invalid/repo.git?access_token=SAMPLE";
     let with_query = a

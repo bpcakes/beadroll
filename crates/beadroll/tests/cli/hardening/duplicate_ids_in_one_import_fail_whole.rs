@@ -34,7 +34,7 @@ fn duplicate_ids_in_one_import_fail_whole() {
         "import with a repeated id was accepted: {}",
         proc.stdout.trim()
     );
-    assert_eq!(code(&proc), "VALIDATION");
+    proc.assert_error_code("VALIDATION");
     crate::fixtures::assert_no_issues(&m);
 }
 

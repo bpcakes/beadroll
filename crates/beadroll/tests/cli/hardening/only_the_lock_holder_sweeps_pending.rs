@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use beadroll_test_support::{Gate, Machine, Run, Sandbox, code, skipped_as_root};
+use beadroll_test_support::{Gate, Machine, Run, Sandbox, skipped_as_root};
 
 use crate::fixtures::{crash_after_push, pending_attempts, published_issue};
 
@@ -96,7 +96,7 @@ fn reader_racing_a_sync_keeps_the_receipt_the_sync_kept() {
             receipt.exists(),
         )
     });
-    assert_eq!(shown.returncode(), 0, "{}{}", shown.stdout, shown.stderr);
+    shown.assert_ok();
     assert_eq!(
         paused,
         (0, String::new(), false, true),
@@ -161,7 +161,7 @@ fn locked_sweep_does_not_delete_an_unreadable_attempt() {
         "sync (exit {}) swept away an accepted attempt it could not read, and its receipt",
         synced.returncode()
     );
-    assert_eq!(code(&synced), "IO", "{}", synced.stderr);
+    synced.assert_error_code("IO");
     let retry = a.cmd(with_json(&argv)).run();
     retry.assert_ok();
 }

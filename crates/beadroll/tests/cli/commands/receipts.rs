@@ -1,8 +1,8 @@
 use std::path::Path;
 
-use beadroll_test_support::{Json, Machine, code, json, parse_json, path_text, printed_id};
+use beadroll_test_support::{Machine, json, path_text, printed_id};
 
-use super::fixtures::{count, machine, ops, plant_accepted_attempt};
+use super::fixtures::{count, machine, non_retryable_error, ops, plant_accepted_attempt};
 use crate::fixtures::{crash_after_push, crashing_after_push, in_locale, pending_receipts, titles};
 
 fn receipts(machine: &Machine) -> usize {
@@ -102,7 +102,7 @@ fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
     let crashed = crashing_after_push(&piped, &from_stdin)
         .stdin("stdin one")
         .run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crashed.assert_exit(99);
     let retry = piped.cmd(from_stdin).stdin("stdin two").run();
     retry.assert_ok();
     assert_eq!(piped.show(&key)["description"].as_str(), Some("stdin two"));
@@ -113,7 +113,7 @@ fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
     let crashed =
         crashing_after_push(&flagged, &["update", &key, "--claim", "--title", "once"]).run();
     let retry = flagged.run(claiming_update(&key, "--title", "once"));
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crashed.assert_exit(99);
     retry.assert_ok();
     assert_eq!(count(&ops(&flagged, &key), "set"), 1);
 }
@@ -161,7 +161,7 @@ fn an_unreadable_receipt_is_kept_and_reported() {
         .cmd(claim)
         .failpoints("ownership.after-publish-ok=exit(99)")
         .run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crashed.assert_exit(99);
     let receipt = pending_receipts(&owner).pop().expect("the claim's receipt");
     let mode = |m: u32| std::fs::set_permissions(&receipt, std::fs::Permissions::from_mode(m));
     mode(0o000).expect("an unreadable receipt");
@@ -193,20 +193,13 @@ fn corrupt_accepted_attempt_is_unresolved_and_not_retryable() {
     let receipt = plant_accepted_attempt(&a, &claim, |_| json!({}));
 
     let broken = a.run(claim);
-    assert_eq!(broken.returncode(), 1, "{}", broken.stdout);
-    assert_eq!(code(&broken), "UNRESOLVED");
+    let err_json = non_retryable_error(&broken, "UNRESOLVED");
     assert!(
         receipt.exists(),
         "an unresolved attempt must keep its receipt"
     );
-    let err_json = parse_json(&broken.stderr).unwrap();
-    assert_eq!(
-        err_json["error"]["retryable"],
-        Json::Bool(false),
-        "corrupt accepted attempt must not be marked retryable: {err_json:?}"
-    );
     assert!(
-        err_json["error"]["hint"]
+        err_json["hint"]
             .as_str()
             .is_some_and(|h| h.contains("will not repair it")),
         "corrupt accepted attempt must not prescribe bead sync retry: {err_json:?}"

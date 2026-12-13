@@ -71,11 +71,11 @@ fn a_killed_or_failed_history_cache_write_keeps_the_journal_and_recovers() {
             .failpoints(fault)
             .run();
         if fault.contains("exit(98)") {
-            assert_eq!(run.returncode(), 98);
+            run.assert_exit(98);
         } else if fault.contains("exit(99)") {
-            assert_eq!(run.returncode(), 99);
+            run.assert_exit(99);
         } else {
-            assert_eq!(run.returncode(), 0);
+            run.assert_ok();
             assert_eq!(run.stdout, original.stdout);
         }
         let recovered = a.run(["log", "--limit", "0", "--json"]);

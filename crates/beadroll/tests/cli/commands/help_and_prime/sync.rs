@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, code, parse_json};
+use beadroll_test_support::{Json, Machine, parse_json};
 
 use super::super::fixtures::{assert_sync_errors, fallback_after_move, moved_reader};
 
@@ -22,8 +22,7 @@ fn prime_sync_propagates_config_errors_while_local_prime_succeeds() {
     std::fs::write(broken.checkout().join(".beadroll.json"), "{not valid json").unwrap();
 
     let prime_sync = broken.run(["prime", "--sync", "--json"]);
-    assert_eq!(prime_sync.returncode(), 1, "{}", prime_sync.stdout);
-    assert_eq!(code(&prime_sync), "CONFIG");
+    prime_sync.assert_exit(1).assert_error_code("CONFIG");
 
     let prime_local = broken.run(["prime", "--json"]);
     prime_local.assert_ok();
@@ -123,8 +122,7 @@ fn prime_sync_and_diff_sync_redact_split_rewrite_config_errors() {
             )
             .env("GIT_CONFIG_VALUE_1", coord)
             .run();
-        assert_eq!(out.returncode(), 1, "{}", out.stdout);
-        assert_eq!(code(&out), "CONFIG", "{}", out.stderr);
+        out.assert_exit(1).assert_error_code("CONFIG");
         for secret in ["FETCHSECRET", "FETCHTOK", "PUSHSECRET", "PUSHTOK"] {
             assert!(
                 !out.stdout.contains(secret) && !out.stderr.contains(secret),

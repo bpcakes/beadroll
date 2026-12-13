@@ -16,6 +16,17 @@ pub(super) fn retry_without_rebuild(machine: &Machine, args: &[&str]) -> Json {
     machine.cmd(args).failpoints(NO_REBUILD).run().assert_json()
 }
 
+#[track_caller]
+pub(super) fn assert_recovered_targets(machine: &Machine, answer: &Json, targets: &[(&str, &str)]) {
+    let issues = answer.as_array().expect("a list of issues");
+    assert_eq!(issues.len(), targets.len(), "{answer:?}");
+    for (issue, &(uid, key)) in issues.iter().zip(targets) {
+        assert_eq!(issue["uid"].as_str(), Some(uid), "{answer:?}");
+        assert_eq!(issue["id"].as_str(), Some(key), "{answer:?}");
+    }
+    assert!(pending_receipts(machine).is_empty());
+}
+
 pub(super) fn uid_of(value: &Json) -> String {
     value["uid"]
         .as_str()
@@ -64,13 +75,8 @@ pub(super) struct CollidingChildren {
 impl CollidingChildren {
     #[track_caller]
     pub(super) fn assert_recovered(&self, answer: &Json, uid: &str, key: &str, title: &str) {
-        let [issue] = answer.as_array().expect("a list of issues") else {
-            panic!("expected just the recovered issue in {answer:?}")
-        };
-        assert_eq!(issue["uid"].as_str(), Some(uid));
-        assert_eq!(issue["id"].as_str(), Some(key));
-        assert_eq!(issue["title"].as_str(), Some(title));
-        assert!(pending_receipts(&self.b).is_empty());
+        assert_recovered_targets(&self.b, answer, &[(uid, key)]);
+        assert_eq!(answer[0]["title"].as_str(), Some(title));
     }
 
     pub(super) fn assert_untouched(&self, uid: &str, key: &str, title: &str) {

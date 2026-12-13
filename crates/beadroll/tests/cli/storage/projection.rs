@@ -186,7 +186,7 @@ fn kill_during_list(machine: &Machine, point: &str) {
         .cmd(["list", "--json"])
         .failpoints(&format!("{point}=sigkill"))
         .run();
-    assert_eq!(killed.returncode(), -9, "{}", killed.stderr);
+    killed.assert_exit(-9);
 }
 
 #[track_caller]

@@ -70,7 +70,7 @@ fn sync_rebuilds_a_damaged_sync_repo_once_and_info_lists_the_copy() {
             .exists(),
         "the damaged repository is kept for a look"
     );
-    assert_eq!(a.run(["sync", "--json"]).returncode(), 0);
+    a.run(["sync", "--json"]).assert_ok();
     let again = a.run(["sync", "--json"]).assert_json();
     assert!(again.get("sync_repo_rebuilt").is_none(), "{again:?}");
 }

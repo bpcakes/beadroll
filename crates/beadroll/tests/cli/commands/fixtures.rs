@@ -106,7 +106,7 @@ pub(crate) fn plant_accepted_attempt(
         .cmd(claim)
         .failpoints("ownership.before-publish=exit(98)")
         .run();
-    assert_eq!(crashed.returncode(), 98, "{}", crashed.stderr);
+    crashed.assert_exit(98);
 
     let [receipt]: [PathBuf; 1] = crate::fixtures::pending_receipts(machine)
         .try_into()
@@ -241,8 +241,34 @@ pub(crate) fn assert_sync_errors(command: &str) {
     );
 
     let fatal = run("fetch.result@always=error(FORMAT_UNSUPPORTED)");
-    assert_eq!(fatal.returncode(), 1, "{}", fatal.stdout);
-    assert_eq!(code(&fatal), "FORMAT_UNSUPPORTED");
+    fatal.assert_exit(1).assert_error_code("FORMAT_UNSUPPORTED");
+}
+
+#[track_caller]
+pub(super) fn unpublished_error(answer: &Json) -> &str {
+    assert_eq!(answer["unpublished"], Json::Null, "{answer:?}");
+    answer["unpublished_error"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no unpublished_error in {answer:?}"))
+}
+
+#[track_caller]
+pub(super) fn non_retryable_error(run: &Run, code: &str) -> Json {
+    let document = crate::fixtures::error_document(run, code);
+    let error = &document["error"];
+    assert_eq!(error["retryable"], Json::Bool(false), "{error:?}");
+    error.clone()
+}
+
+#[track_caller]
+pub(super) fn missing_key_with_details(machine: &Machine, query: &str) -> Json {
+    let error = non_retryable_error(&machine.run(["show", query, "--json"]), "ISSUE_NOT_FOUND");
+    assert_eq!(
+        error["details"]["requested"].as_str(),
+        Some(query),
+        "{error:?}"
+    );
+    error
 }
 
 #[track_caller]

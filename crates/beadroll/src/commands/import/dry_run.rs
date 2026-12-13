@@ -4,12 +4,12 @@ use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::import::dry_run::{Preview, preview, problems};
 use beadroll_core::import::{Step, plan_import, read_records};
-use beadroll_core::json::{Fields, Object, Value};
+use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::State;
 use beadroll_core::text::printed_text;
 use beadroll_store::{Elsewhere, Workspace, elsewhere};
 
-use super::super::{Failure, Line, Reply, Tone, counted};
+use super::super::{Failure, Line, Reply, Tone, count_object, counted};
 
 const BEADS_FILE: &str = ".beads/issues.jsonl";
 
@@ -80,16 +80,12 @@ impl From<DryRunResult> for Value {
                 unowned,
                 waiting,
             } => {
-                let statuses: Object = statuses
-                    .into_iter()
-                    .map(|(status, count)| (status, Value::from(count as i64)))
-                    .collect();
                 out.set("importable", true)
                     .set("records", records as i64)
                     .set("new", new as i64)
                     .set("known", known as i64)
                     .set("retracted", retracted as i64)
-                    .set("statuses", statuses)
+                    .set("statuses", count_object(statuses))
                     .set("unowned", unowned)
                     .set("waiting", waiting);
             }

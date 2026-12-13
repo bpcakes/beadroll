@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use beadroll_test_support::{Machine, Sandbox, code, parse_json};
+use beadroll_test_support::{Machine, Sandbox, parse_json};
 
 fn untracked(checkout: &Path) -> Vec<String> {
     let output = beadroll_test_support::git_command()
@@ -89,5 +89,5 @@ fn relative_bead_home_never_writes_into_the_checkout() {
         1,
         "a relative BEAD_HOME was accepted: {said}"
     );
-    assert_eq!(code(&made), "CONFIG", "{}", made.stderr);
+    made.assert_error_code("CONFIG");
 }

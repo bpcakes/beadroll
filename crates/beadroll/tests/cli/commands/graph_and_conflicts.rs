@@ -1,4 +1,6 @@
-use beadroll_test_support::{Json, Machine, code, json_find, json_ids, parse_json};
+use beadroll_test_support::{Json, Machine, json_find, json_ids};
+
+use super::fixtures::non_retryable_error;
 
 #[test]
 fn ready_and_claim_next_support_leverage_sorting_filters_uncontested_context_and_fields() {
@@ -55,7 +57,7 @@ fn ready_and_claim_next_support_leverage_sorting_filters_uncontested_context_and
     assert_eq!(keys, ["id", "priority"]);
 
     let refused = a.run(["claim", &busy_2, "--sort", "leverage", "--json"]);
-    assert_eq!(code(&refused), "USAGE");
+    refused.assert_error_code("USAGE");
 
     let claimed = a
         .bead([
@@ -355,30 +357,25 @@ fn update_parent_cycle_reports_witness_and_create_cycle_uses_code_true_hint() {
     let child = a.create_with("Child", &["--parent", &parent]);
 
     let self_parent = a.run(["update", &parent, "--parent", &parent, "--json"]);
-    assert_eq!(self_parent.returncode(), 1, "{}", self_parent.stdout);
-    assert_eq!(code(&self_parent), "CYCLE");
-    let self_err = parse_json(&self_parent.stderr).unwrap();
-    assert_eq!(self_err["error"]["retryable"], Json::Bool(false));
+    let self_err = non_retryable_error(&self_parent, "CYCLE");
     assert_eq!(
-        self_err["error"]["details"]["cycle"],
+        self_err["details"]["cycle"],
         Json::Array(vec![
             Json::from(parent.as_str()),
             Json::from(parent.as_str())
         ])
     );
     assert!(
-        self_err["error"]["hint"]
+        self_err["hint"]
             .as_str()
             .is_some_and(|h| h.contains("details.cycle")),
         "{self_err:?}"
     );
 
     let invert = a.run(["update", &parent, "--parent", &child, "--json"]);
-    assert_eq!(invert.returncode(), 1, "{}", invert.stdout);
-    assert_eq!(code(&invert), "CYCLE");
-    let invert_err = parse_json(&invert.stderr).unwrap();
+    let invert_err = non_retryable_error(&invert, "CYCLE");
     assert!(
-        invert_err["error"]["details"]["cycle"]
+        invert_err["details"]["cycle"]
             .as_array()
             .is_some_and(|path| path.len() >= 2),
         "{invert_err:?}"
@@ -393,14 +390,9 @@ fn update_parent_cycle_reports_witness_and_create_cycle_uses_code_true_hint() {
         &format!("blocks:{parent}"),
         "--json",
     ]);
-    assert_eq!(created.returncode(), 1, "{}", created.stdout);
-    assert_eq!(code(&created), "CYCLE");
-    let create_err = parse_json(&created.stderr).unwrap();
-    assert!(
-        create_err["error"].get("details").is_none(),
-        "{create_err:?}"
-    );
-    let hint = create_err["error"]["hint"].as_str().unwrap();
+    let create_err = non_retryable_error(&created, "CYCLE");
+    assert!(create_err.get("details").is_none(), "{create_err:?}");
+    let hint = create_err["hint"].as_str().unwrap();
     assert!(
         !hint.contains("details") && !hint.contains("dep cycles"),
         "default CYCLE hint must stay true when no details are attached: {hint:?}"
@@ -443,12 +435,12 @@ fn conflicts_and_resolve_list_and_settle_concurrent_field_and_status_disputes() 
     assert_eq!(json_ids(&conflicted_list["issues"]), [key.as_str()]);
 
     let ambiguous = a.run(["resolve", &key, "--json"]);
-    assert_eq!(code(&ambiguous), "VALIDATION");
+    ambiguous.assert_error_code("VALIDATION");
 
     let blank_title = a.run([
         "resolve", &key, "--field", "title", "--value", "   ", "--json",
     ]);
-    assert_eq!(code(&blank_title), "VALIDATION");
+    blank_title.assert_error_code("VALIDATION");
 
     let title_alts = fields["title"].as_array().unwrap();
     let pick_a = title_alts
@@ -465,7 +457,7 @@ fn conflicts_and_resolve_list_and_settle_concurrent_field_and_status_disputes() 
     let suffix_rejected = a.run([
         "resolve", &key, "--field", "title", "--take", suffix, "--json",
     ]);
-    assert_eq!(code(&suffix_rejected), "VALIDATION");
+    suffix_rejected.assert_error_code("VALIDATION");
     let unique_len = event_id
         .bytes()
         .zip(other_id.bytes())
@@ -487,7 +479,7 @@ fn conflicts_and_resolve_list_and_settle_concurrent_field_and_status_disputes() 
     let already_settled = a.run([
         "resolve", &key, "--field", "status", "--value", "open", "--json",
     ]);
-    assert_eq!(code(&already_settled), "VALIDATION");
+    already_settled.assert_error_code("VALIDATION");
 
     let after = a.bead(["conflicts"]).unwrap();
     assert_eq!(after["count"].as_i64(), Some(0));
@@ -587,8 +579,8 @@ fn resolve_refuses_in_progress_via_take_and_default_selection() {
         in_prog["event"].as_str().unwrap(),
         "--json",
     ]);
-    assert_eq!(code(&by_take), "VALIDATION");
+    by_take.assert_error_code("VALIDATION");
 
     let by_default = a.run(["resolve", &wip, "--json"]);
-    assert_eq!(code(&by_default), "VALIDATION");
+    by_default.assert_error_code("VALIDATION");
 }

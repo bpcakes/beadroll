@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, Sandbox, code};
+use beadroll_test_support::{Json, Machine, Sandbox};
 
 use crate::commands::fixtures::published_issue;
 
@@ -49,8 +49,7 @@ fn claim_update_cycle_validation_is_atomic_for_all_targets() {
         "must not persist",
         "--json",
     ]);
-    assert_eq!(proc.returncode(), 1, "{}", proc.stderr);
-    assert_eq!(code(&proc), "CYCLE");
+    proc.assert_exit(1).assert_error_code("CYCLE");
     assert_eq!(a.export(), before);
     assert_no_claims(&a);
     let c = Machine::new(&sandbox, "root2-c").synced();
@@ -69,7 +68,7 @@ fn failed_claim_does_not_publish_bundled_field_edit() {
         "must not persist",
         "--json",
     ]);
-    assert_eq!(code(&proc), "ALREADY_CLAIMED");
+    proc.assert_error_code("ALREADY_CLAIMED");
     b.bead(["sync"]);
     a.bead(["sync"]);
     for machine in [&a, &b] {

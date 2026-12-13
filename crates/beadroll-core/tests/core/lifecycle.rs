@@ -38,6 +38,13 @@ fn decoded(encoded: Encoded, generation: beadroll_core::projection::TextsGenerat
     projection
 }
 
+fn saved_history() -> (Projection, Encoded) {
+    let mut original = project(journal(&history())).unwrap();
+    let write = original.prepare_rewrite(0).unwrap();
+    let encoded = write.encoded().clone();
+    (decoded(encoded.clone(), write.generation()), encoded)
+}
+
 #[test]
 fn collecting_a_batch_stops_the_producer_at_the_first_unreadable_record() {
     let valid = history();
@@ -68,9 +75,7 @@ fn collecting_a_batch_stops_the_producer_at_the_first_unreadable_record() {
 
 #[test]
 fn attempt_admission_agrees_for_file_bytes_and_in_memory_records() {
-    let mut original = project(journal(&history())).unwrap();
-    let saved = original.prepare_rewrite(0).unwrap();
-    let projection = decoded(saved.encoded().clone(), saved.generation());
+    let (projection, encoded) = saved_history();
     let wanted = projection.state().wanted_texts([uid(1)]);
     assert_eq!(wanted.len(), 1);
     let set = chained(4, "set").issue(&id(1));
@@ -124,11 +129,7 @@ fn attempt_admission_agrees_for_file_bytes_and_in_memory_records() {
             assert_eq!(prepared.wanted_texts(), expected, "{name}");
             for &(issue, place) in expected {
                 prepared
-                    .read_texts(
-                        issue,
-                        place,
-                        place.bytes_in(&saved.encoded().texts).unwrap(),
-                    )
+                    .read_texts(issue, place, place.bytes_in(&encoded.texts).unwrap())
                     .unwrap();
             }
             assert_eq!(
@@ -281,9 +282,7 @@ fn rejected_records_are_safe_to_discard_at_any_depth() {
 
 #[test]
 fn an_unreadable_batch_requests_no_texts_for_its_valid_prefix() {
-    let mut original = project(journal(&history())).unwrap();
-    let saved = original.prepare_rewrite(0).unwrap();
-    let read = decoded(saved.encoded().clone(), saved.generation());
+    let (read, encoded) = saved_history();
     let expected = read.state().wanted_texts([uid(1)]);
     assert_eq!(expected.len(), 1);
 
@@ -293,7 +292,7 @@ fn an_unreadable_batch_requests_no_texts_for_its_valid_prefix() {
     let mut complete = read.clone().prepare_appended(batch.clone());
     assert_eq!(complete.wanted_texts(), expected);
     let (issue, place) = expected[0];
-    let texts = place.bytes_in(&saved.encoded().texts).unwrap();
+    let texts = place.bytes_in(&encoded.texts).unwrap();
     complete.read_texts(issue, place, texts).unwrap();
     assert!(matches!(complete.apply().unwrap(), Extended::Applied(_)));
 
@@ -409,10 +408,7 @@ fn abandoned_writebacks_do_not_acknowledge_locations_and_can_be_retried() {
 
 #[test]
 fn rewriting_requires_all_texts_and_preserves_unloaded_locations_on_refusal() {
-    let mut original = project(journal(&history())).unwrap();
-    let write = original.prepare_rewrite(0).unwrap();
-    let (encoded, generation) = (write.encoded().clone(), write.generation());
-    let mut read = decoded(encoded.clone(), generation);
+    let (mut read, encoded) = saved_history();
     let (issue, place) = read.state().all_wanted_texts()[0];
     read.state_mut()
         .read_texts(issue, place, place.bytes_in(&encoded.texts).unwrap())

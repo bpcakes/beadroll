@@ -88,13 +88,13 @@ fn deep_tracked_config_or_manifest_is_a_structured_error() {
     sandbox.origin_plumbing(&["update-ref", "refs/beads/journal", &commit, &tip], None);
     let sync = m.run(["sync", "--json"]);
     assert_no_crash(&sync, "sync against a deep manifest");
-    assert_eq!(code(&sync), "MANIFEST_MISSING");
+    sync.assert_error_code("MANIFEST_MISSING");
 
     let config = format!("{{\"workspace\": \"ws-deep-0001\", \"x\": {deep}}}");
     std::fs::write(m.checkout().join(".beadroll.json"), config).expect("a deep config");
     let listed = m.run(["list", "--json"]);
     assert_no_crash(&listed, "list beside a deep .beadroll.json");
-    assert_eq!(code(&listed), "CONFIG");
+    listed.assert_error_code("CONFIG");
     let help = m.run(["help"]);
     assert_works(&help, "bead help beside a deep .beadroll.json");
 }

@@ -1,4 +1,4 @@
-use beadroll_test_support::{Machine, Run, Sandbox, code, json, json_record};
+use beadroll_test_support::{Machine, Run, Sandbox, json, json_record};
 
 use super::fixture::{
     PLANTED_ATTEMPT_ID, assert_no_pending, first_issue, legacy_blobs, legacy_tree,
@@ -157,7 +157,7 @@ fn fencing_and_tree_repair_refuse_to_drop_required_legacy_segment() {
     )
     .unwrap();
     let fenced = c.run(["sync", "--json"]);
-    assert_eq!(code(&fenced), "REMOTE_DAMAGED", "{}", fenced.stderr);
+    fenced.assert_error_code("REMOTE_DAMAGED");
     assert_eq!(sandbox.journal_tip(), required.tip);
 
     let non_canonical_tip = plant_dependent_legacy_history(
@@ -193,7 +193,7 @@ fn fencing_and_tree_repair_refuse_to_drop_required_legacy_segment() {
     );
     let d = Machine::new(&sandbox, "repair-d");
     let repaired = d.run(["sync", "--json"]);
-    assert_eq!(code(&repaired), "REMOTE_DAMAGED", "{}", repaired.stderr);
+    repaired.assert_error_code("REMOTE_DAMAGED");
     assert_eq!(sandbox.journal_tip(), non_canonical_tip);
 }
 

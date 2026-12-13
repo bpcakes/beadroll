@@ -1,7 +1,7 @@
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use beadroll_test_support::{Machine, RestoreMode, code, git, path_text, skipped_as_root};
+use beadroll_test_support::{Machine, RestoreMode, git, path_text, skipped_as_root};
 
 use super::fixture::{assert_claim_refused, first_issue, set_up, synced_replica};
 use crate::fixtures::{crash_after_push, error_message, titles};
@@ -118,7 +118,7 @@ fn symlinked_pending_directory_is_rejected_without_deleting_external_files() {
         std::fs::create_dir(&pending).unwrap();
         let restore = RestoreMode::set(&pending, 0o000);
         let denied = b.run(["create", "after-unreadable-pending", "--json"]);
-        assert_eq!(code(&denied), "IO", "{}", denied.stderr);
+        denied.assert_error_code("IO");
         drop(restore);
         assert_only_published(
             &b,
@@ -275,7 +275,7 @@ fn readonly_pending_directory_refuses_receipt_retirement_before_appending() {
 
     let restore = RestoreMode::set(&pending, 0o500);
     let denied = a.run(["create", "should-not-append", "--offline", "--json"]);
-    assert_eq!(code(&denied), "IO", "{}", denied.stderr);
+    denied.assert_error_code("IO");
     drop(restore);
 
     for receipt in &receipts_before {

@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{Json, Machine, code, executable, git, path_text};
+use beadroll_test_support::{Json, Machine, executable, git, path_text};
 
 use super::{
     alias_both_ways, clone_mirror, commit_tracked_file, copy_branches, edit_tracked, init_store,
@@ -206,7 +206,7 @@ fn a_tracked_remote_saved_as_git_rewrote_it_is_still_the_same_remote() {
     ];
     a.git(&push_url);
     save_remote(&store, path_text(&tracker));
-    assert_eq!(code(&a.run(["sync", "--json"])), "CONFIG");
+    a.run(["sync", "--json"]).assert_error_code("CONFIG");
 }
 
 #[test]
@@ -280,7 +280,7 @@ fn a_tracked_remote_pushed_to_otherwise_is_a_change() {
     let own = add_push_url(&a, &tracker);
     json(&a, &tracked_init("tracker"));
     edit_tracked(&a, "remote", Json::Str(own));
-    assert_eq!(code(&a.run(["sync", "--json"])), "CONFIG");
+    a.run(["sync", "--json"]).assert_error_code("CONFIG");
 }
 
 #[test]
@@ -322,7 +322,7 @@ fn a_tracked_name_spelled_like_the_saved_alias_is_a_change() {
     alias_both_ways(&a, &first, &second);
     json(&a, &tracked_init("tracker"));
     edit_tracked(&a, "remote", Json::from("alias"));
-    assert_eq!(code(&a.run(["sync", "--json"])), "CONFIG");
+    a.run(["sync", "--json"]).assert_error_code("CONFIG");
     assert_eq!(
         refs(&second),
         "",
@@ -342,7 +342,7 @@ fn a_tracked_name_that_pushes_elsewhere_is_a_change() {
     a.git(&["config", &pushed, "alias"]);
     a.git(&["remote", "add", "tracker", "alias"]);
     track_by_name(&a);
-    assert_eq!(code(&a.run(["sync", "--json"])), "CONFIG");
+    a.run(["sync", "--json"]).assert_error_code("CONFIG");
     assert_eq!(refs(&second), "", "a write went where the name pushes");
 }
 
@@ -375,5 +375,5 @@ fn a_tracked_name_reaching_another_place_than_the_saved_url_is_a_change() {
     a.git(&["remote", "add", "tracker", "alias:repo"]);
     save_remote(&store, path_text(&named));
     track_by_name(&a);
-    assert_eq!(code(&a.run(["sync", "--json"])), "CONFIG");
+    a.run(["sync", "--json"]).assert_error_code("CONFIG");
 }

@@ -11,7 +11,7 @@ use beadroll_core::view::icon;
 use super::claims::IssueOwners;
 use super::{
     Context, Failure, Line, Lookup, OutputMode, ProjectTarget, Reply, TREE_FIELDS, Tone,
-    issue_summary, parse_fields,
+    issue_with_priority_and_type, parse_fields,
 };
 
 pub(crate) struct TreeArgs {
@@ -24,9 +24,7 @@ pub(crate) struct TreeArgs {
 
 fn node_value(entry: &TreeEntry<'_>, blockers: Vec<String>, owners: IssueOwners<'_>) -> Value {
     let issue = entry.issue;
-    let fields = issue_summary(issue)
-        .with("priority", issue.priority().number())
-        .with("issue_type", issue.issue_type())
+    let fields = issue_with_priority_and_type(issue)
         .with("depth", entry.depth as i64)
         .with_some("parent", entry.parent.map(|p| p.key()))
         .with("blocked", !blockers.is_empty())

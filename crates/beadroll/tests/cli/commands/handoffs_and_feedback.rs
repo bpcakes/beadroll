@@ -1,4 +1,16 @@
-use beadroll_test_support::{Json, Machine, code, json_find, parse_json};
+use beadroll_test_support::{Json, Machine, Run, json_find};
+
+use super::fixtures::{missing_key_with_details, non_retryable_error};
+
+#[track_caller]
+fn assert_claim_history(shown: &Json, expected: &[(&str, &str)]) {
+    let history = shown["claim_history"].as_array().expect("claim_history");
+    assert_eq!(history.len(), expected.len(), "{history:?}");
+    for (entry, &(how, reason)) in history.iter().zip(expected) {
+        assert_eq!(entry["how"].as_str(), Some(how), "{entry:?}");
+        assert_eq!(entry["reason"].as_str(), Some(reason), "{entry:?}");
+    }
+}
 
 #[test]
 fn show_surfaces_claim_history_and_reopen_reason_and_filters_comments() {
@@ -36,20 +48,14 @@ fn show_surfaces_claim_history_and_reopen_reason_and_filters_comments() {
     );
 
     let full = a.show(&key);
-    let history = full["claim_history"].as_array().expect("claim_history");
-    assert_eq!(history.len(), 3, "{history:?}");
-    assert_eq!(history[0]["how"].as_str(), Some("release"));
-    assert_eq!(
-        history[0]["reason"].as_str(),
-        Some("blocked on schema check")
+    assert_claim_history(
+        &full,
+        &[
+            ("release", "blocked on schema check"),
+            ("takeover", "continuing after crash"),
+            ("close", "initial fix"),
+        ],
     );
-    assert_eq!(history[1]["how"].as_str(), Some("takeover"));
-    assert_eq!(
-        history[1]["reason"].as_str(),
-        Some("continuing after crash")
-    );
-    assert_eq!(history[2]["how"].as_str(), Some("close"));
-    assert_eq!(history[2]["reason"].as_str(), Some("initial fix"));
     assert_eq!(
         full["reopen_reason"]["reason"].as_str(),
         Some("regression on empty input")
@@ -64,7 +70,7 @@ fn show_surfaces_claim_history_and_reopen_reason_and_filters_comments() {
     assert!(zero_comments[0]["comments"].as_array().unwrap().is_empty());
 
     let neg_comments = a.run(["show", &key, "--last-comments", "-1", "--json"]);
-    assert_eq!(code(&neg_comments), "VALIDATION");
+    neg_comments.assert_error_code("VALIDATION");
 
     let no_comments = a.bead(["show", &key, "--no-comments"]).unwrap();
     assert!(no_comments[0]["comments"].as_array().unwrap().is_empty());
@@ -92,13 +98,7 @@ fn show_preserves_delete_reason_in_claim_history() {
     a.bead(["claim", &doomed]);
     a.bead(["delete", &doomed, "-r", "superseded by redesign"]);
     let deleted = a.show(&doomed);
-    let del_history = deleted["claim_history"].as_array().expect("claim_history");
-    assert_eq!(del_history.len(), 1, "{del_history:?}");
-    assert_eq!(del_history[0]["how"].as_str(), Some("delete"));
-    assert_eq!(
-        del_history[0]["reason"].as_str(),
-        Some("superseded by redesign")
-    );
+    assert_claim_history(&deleted, &[("delete", "superseded by redesign")]);
 }
 
 #[test]
@@ -164,6 +164,22 @@ fn superseded_close_omits_unblocked_and_epic_progress_feedback() {
     );
 }
 
+#[track_caller]
+fn assert_hint(error: &Json, expected: &str) {
+    let hint = error["hint"].as_str().expect("recovery hint");
+    assert!(
+        hint.contains(expected),
+        "{expected:?} missing from {error:?}"
+    );
+}
+
+#[track_caller]
+fn already_claimed(run: &Run, hint: &str) -> Json {
+    let error = non_retryable_error(run, "ALREADY_CLAIMED");
+    assert_hint(&error, hint);
+    error
+}
+
 #[test]
 fn errors_include_structured_details_retryable_and_hint() {
     let (sandbox, a) = crate::tracker("a");
@@ -173,46 +189,19 @@ fn errors_include_structured_details_retryable_and_hint() {
     a.cmd(["claim", &held]).thread("first").json().unwrap();
 
     let same_agent = a.cmd(["claim", &held, "--json"]).thread("second").run();
-    assert_eq!(code(&same_agent), "ALREADY_CLAIMED");
-    let err = error_json(&same_agent.stderr);
-    assert_eq!(err["retryable"].as_bool(), Some(false));
-    assert_eq!(
-        err["details"]["same_agent_other_thread"].as_bool(),
-        Some(true)
-    );
+    let err = already_claimed(&same_agent, "bead takeover");
+    assert_eq!(err["details"]["same_agent_other_thread"], Json::Bool(true));
     assert_eq!(err["details"]["branch"].as_str(), Some("main"));
-    assert!(
-        err["hint"]
-            .as_str()
-            .is_some_and(|h| h.contains("bead takeover")),
-        "{err:?}"
-    );
 
-    let other_agent = a
-        .cmd(["claim", &held, "--json"])
-        .agent("claude")
-        .thread("other")
-        .run();
-    let err = error_json(&other_agent.stderr);
-    assert_eq!(
-        err["details"]["same_agent_other_thread"].as_bool(),
-        Some(false)
-    );
-    assert!(
-        err["hint"]
-            .as_str()
-            .is_some_and(|h| h.contains("bead claim --next")),
-        "{err:?}"
-    );
-
-    let foreign_close = a
-        .cmd(["close", &held, "--json"])
-        .agent("claude")
-        .thread("other")
-        .run();
-    assert_eq!(code(&foreign_close), "CLAIMED_BY_OTHER");
-    let err = error_json(&foreign_close.stderr);
-    assert_eq!(err["retryable"].as_bool(), Some(false));
+    let other_agent = |command: &str| {
+        a.cmd([command, &held, "--json"])
+            .agent("claude")
+            .thread("other")
+            .run()
+    };
+    let err = already_claimed(&other_agent("claim"), "bead claim --next");
+    assert_eq!(err["details"]["same_agent_other_thread"], Json::Bool(false));
+    let err = non_retryable_error(&other_agent("close"), "CLAIMED_BY_OTHER");
     assert_eq!(err["details"]["issue"].as_str(), Some(held.as_str()));
     assert!(err["hint"].as_str().is_some());
 
@@ -220,15 +209,7 @@ fn errors_include_structured_details_retryable_and_hint() {
     let c2 = a.create("Node two");
     a.bead(["dep", "add", &c2, &c1]);
     let cycle = a.run(["dep", "add", &c1, &c2, "--json"]);
-    assert_eq!(code(&cycle), "CYCLE");
-    let err = error_json(&cycle.stderr);
-    assert_eq!(err["retryable"].as_bool(), Some(false));
-    let path: Vec<&str> = err["details"]["cycle"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Json::as_str)
-        .collect();
+    let path = cycle_path(&cycle);
     assert_eq!(path, [c1.as_str(), c2.as_str(), c1.as_str()]);
 
     let parent = a.create("Parent");
@@ -240,15 +221,9 @@ fn errors_include_structured_details_retryable_and_hint() {
     a.bead(["sync"]);
     b.bead(["sync"]);
     let missing = a.run(["show", &format!("{parent}.999"), "--json"]);
-    assert_eq!(code(&missing), "ISSUE_NOT_FOUND");
-    let err = error_json(&missing.stderr);
-    assert_eq!(err["retryable"].as_bool(), Some(false));
-    let suggestions = err["details"].get("suggestions");
-    let _ = suggestions;
+    non_retryable_error(&missing, "ISSUE_NOT_FOUND");
 
-    let prefix_miss = a.run(["show", &parent[..parent.len() - 1], "--json"]);
-    assert_eq!(code(&prefix_miss), "ISSUE_NOT_FOUND");
-    let err = error_json(&prefix_miss.stderr);
+    let err = missing_key_with_details(&a, &parent[..parent.len() - 1]);
     assert!(
         err["details"]["suggestions"]
             .as_array()
@@ -270,43 +245,36 @@ fn renamed_key_error_names_the_new_key_and_status_conflict_lists_alternatives() 
     crate::fixtures::exchange(&a, &b);
 
     let conflict = a.run(["claim", &disputed, "--json"]);
-    assert_eq!(code(&conflict), "STATUS_CONFLICT");
-    let err = error_json(&conflict.stderr);
-    assert_eq!(err["retryable"].as_bool(), Some(false));
+    let err = non_retryable_error(&conflict, "STATUS_CONFLICT");
     assert_eq!(
         err["details"]["alternatives"].as_array().map(<[_]>::len),
         Some(2)
     );
-    assert!(
-        err["hint"]
-            .as_str()
-            .is_some_and(|h| h.contains("bead resolve")),
-        "{err:?}"
-    );
+    assert_hint(&err, "bead resolve");
 
     let b_child = b.create_with("B child", &["--parent", &parent, "--offline"]);
     let a_child = a.create_with("A child", &["--parent", &parent, "--offline"]);
     let a_grand = a.create_with("A grandchild", &["--parent", &a_child, "--offline"]);
     assert_eq!(a_child, b_child);
     crate::fixtures::exchange(&a, &b);
-    let gone = a.run(["show", &a_grand, "--json"]);
-    assert_eq!(code(&gone), "ISSUE_NOT_FOUND");
-    let err = error_json(&gone.stderr);
+    let err = missing_key_with_details(&a, &a_grand);
+    let renamed = format!("{parent}.2.1");
     assert_eq!(
         err["details"]["renamed_to"].as_str(),
-        Some(format!("{parent}.2.1").as_str()),
+        Some(renamed.as_str()),
         "{err:?}"
     );
-    assert!(
-        err["hint"]
-            .as_str()
-            .is_some_and(|h| h.contains(&format!("{parent}.2.1"))),
-        "{err:?}"
-    );
+    assert_hint(&err, &renamed);
 }
 
-fn error_json(stderr: &str) -> Json {
-    parse_json(stderr).expect("error JSON")["error"].clone()
+#[track_caller]
+fn cycle_path(run: &Run) -> Vec<String> {
+    non_retryable_error(run, "CYCLE")["details"]["cycle"]
+        .as_array()
+        .expect("cycle witness")
+        .iter()
+        .map(|key| key.as_str().expect("issue key").to_owned())
+        .collect()
 }
 
 #[test]
@@ -317,18 +285,11 @@ fn parent_child_cycle_error_reports_full_planned_witness() {
     let pc = a.create_with("Parent C", &["--parent", &pb]);
 
     let parent_cycle = a.run(["dep", "add", &pa, &pc, "--type", "parent-child", "--json"]);
-    assert_eq!(code(&parent_cycle), "CYCLE");
-    let perr = error_json(&parent_cycle.stderr);
-    let ppath: Vec<&str> = perr["details"]["cycle"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Json::as_str)
-        .collect();
+    let ppath = cycle_path(&parent_cycle);
     assert_eq!(ppath.len(), 4, "{ppath:?}");
     assert_eq!(ppath.first(), ppath.last());
     for node in [&pa, &pb, &pc] {
-        assert!(ppath.iter().any(|p| p == node), "{ppath:?}");
+        assert!(ppath.contains(node), "{ppath:?}");
     }
 }
 
@@ -360,13 +321,9 @@ fn offline_release_surfaces_handoff_reason_in_show_and_context() {
     a.bead(["sync"]).unwrap();
 
     let shown = a.show(&key);
-    let history = shown["claim_history"]
-        .as_array()
-        .expect("offline release should appear in claim_history");
-    assert_eq!(history.len(), 1, "{history:?}");
-    assert_eq!(history[0]["mode"].as_str(), Some("offline"));
-    assert_eq!(history[0]["how"].as_str(), Some("release"));
-    assert_eq!(history[0]["reason"].as_str(), Some("waiting for review"));
+    let expected = [("release", "waiting for review")];
+    assert_claim_history(&shown, &expected);
+    assert_eq!(shown["claim_history"][0]["mode"].as_str(), Some("offline"));
 
     let human_show = a.run(["show", &key]);
     human_show.assert_ok();
@@ -377,10 +334,7 @@ fn offline_release_surfaces_handoff_reason_in_show_and_context() {
     );
 
     let ctx_json = a.bead(["context", &key]).unwrap();
-    assert_eq!(
-        ctx_json["issue"]["claim_history"][0]["reason"].as_str(),
-        Some("waiting for review")
-    );
+    assert_claim_history(&ctx_json["issue"], &expected);
     let human_ctx = a.run(["context", &key]);
     human_ctx.assert_ok();
     assert!(

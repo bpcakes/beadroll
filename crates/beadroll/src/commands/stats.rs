@@ -3,14 +3,14 @@ use std::ffi::OsString;
 
 use beadroll_core::event::STATUSES;
 use beadroll_core::id::EventId;
-use beadroll_core::json::{Fields, Int, Object, Value};
+use beadroll_core::json::{Fields, Int, Value};
 use beadroll_core::query::{Edges, EpicProgress, Readiness, Subtree};
 use beadroll_core::state::State;
 use beadroll_store::{MetadataRead, view_selecting};
 use beadroll_sync::unpublished_count_strict;
 
 use super::select::{acceptance_candidates, lacks_acceptance};
-use super::{Context, Failure, Line, Lookup, Reply, Tone, need_tracker};
+use super::{Context, Failure, Line, Lookup, Reply, Tone, count_object, need_tracker};
 
 pub(crate) struct StatsArgs {
     pub(crate) root: Option<OsString>,
@@ -130,12 +130,6 @@ fn tally_stats(
     }
     counts.cycles = st.cycles_in(Edges::WaitsFor, Some(&active)).len();
     Ok(counts)
-}
-
-fn count_object(map: BTreeMap<String, usize>) -> Object {
-    map.into_iter()
-        .map(|(k, v)| (k, Value::from(v as i64)))
-        .collect()
 }
 
 fn build_json(

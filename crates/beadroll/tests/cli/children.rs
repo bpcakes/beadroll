@@ -145,7 +145,7 @@ fn discovery_reads_the_committed_configuration_only_where_the_tree_has_none() {
     assert_eq!(listed(&below, &committed), tracked);
     let refused = |said: &str| {
         let (run, seen) = counted.run(m.cmd(["list", "--json"]));
-        assert_eq!(run.returncode(), 1, "{}", run.stdout);
+        run.assert_exit(1);
         assert!(run.stderr.contains(said), "{}", run.stderr);
         assert_eq!(seen, ["config", "rev-parse"]);
     };
@@ -162,7 +162,7 @@ fn discovery_reads_the_committed_configuration_only_where_the_tree_has_none() {
             bead = bead.env("GIT_DIR", &elsewhere);
         }
         let (run, seen) = counted.run(bead);
-        assert_eq!(run.returncode(), 1, "{}", run.stdout);
+        run.assert_exit(1);
         assert!(
             run.stderr.contains("names workspace 0123456789abcdef"),
             "{}",

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{Gate, Machine, Sandbox, code, git};
+use beadroll_test_support::{Gate, Machine, Sandbox, git};
 
 fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     stored_files(root)
@@ -134,8 +134,7 @@ fn bootstrap_recovers_at_batch_boundaries_and_after_write_error() {
             "atomic-write:events@nth(3)=errno(ENOSPC)",
         )
         .run();
-    assert_eq!(run.returncode(), 1, "{}", run.stderr);
-    assert_eq!(code(&run), "IO", "{}", run.stderr);
+    run.assert_exit(1).assert_error_code("IO");
     assert_eq!(
         files(&c.store().join("events")),
         prefix(&expected, &order, 2)
@@ -173,8 +172,7 @@ fn bootstrap_discards_prepared_siblings_after_a_flush_error_and_retries() {
         );
         assert_eq!(prepared_bytes(&events, &order[7]), expected[&order[7]]);
     });
-    assert_eq!(run.returncode(), 1, "{}", run.stderr);
-    assert_eq!(code(&run), "IO", "{}", run.stderr);
+    run.assert_exit(1).assert_error_code("IO");
     let events = b.store().join("events");
     assert_eq!(stored_files(&events), prefix(&expected, &order, 2));
     b.bead(["sync"]);

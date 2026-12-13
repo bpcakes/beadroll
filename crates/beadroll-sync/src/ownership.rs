@@ -230,10 +230,13 @@ fn settle_before_build<T>(
     let ws = lock.workspace();
     let facts = &merged.facts;
     let projection = merged.state.as_ref().map(Sourced::projection);
-    if let Some(recovered) = recovery.take_if(|attempt| attempt.files.confirmed()) {
+    let record_confirmation = || {
         ws.record_commit();
         note_remote_published(ws, request.remote, &facts.remote_counts);
-        drop_confirmed_pending(&facts.confirmed_pending)?;
+        drop_confirmed_pending(&facts.confirmed_pending)
+    };
+    if let Some(recovered) = recovery.take_if(|attempt| attempt.files.confirmed()) {
+        record_confirmation()?;
         let outcome = match request.receipts {
             Receipts::KeepRecognized => RoundOutcome::Done(recovered.retire(None)?),
             Receipts::UntilAnswered => RoundOutcome::Recovered(recovered),
@@ -248,9 +251,7 @@ fn settle_before_build<T>(
         &facts.confirmed_pending,
     ) {
         Ok(Settlement::Accepted(recognized)) => {
-            ws.record_commit();
-            note_remote_published(ws, request.remote, &facts.remote_counts);
-            drop_confirmed_pending(&facts.confirmed_pending)?;
+            record_confirmation()?;
             return Ok(BeforeBuild::Done(RoundOutcome::Recognized(recognized)));
         }
         Ok(Settlement::New(new)) => {

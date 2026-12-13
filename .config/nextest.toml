@@ -10,18 +10,17 @@ fail-fast = false
 # A hang fails instead of stalling the run: a warning every minute, killed after five.
 slow-timeout = { period = "60s", terminate-after = 5 }
 
-# These run alone, their clocks tight: the lost-acknowledgement test's BEAD_NET_TIMEOUT of 2 s,
-# meant to cut a push short, caps every local fetch too; the stalled-receive test fetches before it
-# pushes under a 1.5 s timeout; the timeout-hygiene test's helpers must start within 0.2 s; the fence
-# and delayed-push tests each publish within 2 s, by which time the remote's stalling hook must have
-# started; and a long claim and release history must replay in under a second. Tests running beside
-# them can slow those fetches, pushes and replays past the mark.
+# Run these tests alone so other tests cannot consume their deadlines. The lost-acknowledgement
+# test has a 2 s timeout for each fetch and push. Both stalled-receive tests have 1.5 s per
+# operation to finish the fetch and then reach the hook during the push. The fence and delayed-push
+# tests must reach their hooks within 2 s. The timeout-hygiene helpers must start within 0.2 s.
+# A long claim and release history must replay within a second.
 [[profile.default.overrides]]
 filter = """\
     test(=protocol::journal_sync::lost_acks::claim_timeout_after_real_applied_push_is_recovered) \
     | test(=protocol::fences_and_confirmation::fence_wins_against_a_real_push_still_running_after_timeout) \
     | test(=protocol::settled_attempts::delayed_push_after_timeout_and_absent_fetch_must_not_fork) \
-    | test(=hardening::stalled_and_translated_pushes::stalled_receive_timeouts::stalled_receive_with_a_stderr_flood_is_given_up_before_the_stall_ends) \
+    | test(/^hardening::stalled_and_translated_pushes::stalled_receive_timeouts::/) \
     | test(=hardening::run_git_timeout_hygiene::timeouts_leak_nothing_and_reap_as_documented) \
     | test(=replay::replay_scale::ownership_ancestry_replays_within_a_second_on_a_long_claim_release_history)"""
 threads-required = "num-cpus"

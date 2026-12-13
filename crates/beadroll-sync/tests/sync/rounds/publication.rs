@@ -6,7 +6,7 @@ use beadroll_store::{Actor, pending_files};
 use beadroll_sync::{Error, Mode, Tx, unpublished_count};
 use beadroll_test_support::{Machine, Sandbox, skipped_as_root};
 
-use super::{damage_tip, set_title_and_claim};
+use super::{damage_during, damage_gates, set_title_and_claim};
 use crate::support::{
     Gate, RestoreMode, actor, alongside, claim_command, coordinated, sandbox, shared_issue,
     sync_at, text, tracker, workspace,
@@ -26,19 +26,14 @@ fn a_mixed_write_that_rebuilds_and_becomes_a_noop_stays_marked_unpublished() {
     let sandbox = sandbox();
     let (a, b, key) = shared_issue(&sandbox, "before");
     let before_tip = sandbox.journal_tip();
-    let gate = Gate::new(&sandbox, "mixed-publish");
-    let faults = format!("publish.before={};backoff@always=skip", gate.action());
+    let (gates, faults) = damage_gates(&sandbox, ["publish.before"]);
     let ws = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
     let actor = actor(&a);
-    let (result, met) = alongside(
-        || {
-            coordinated(&ws, &actor, "mixed-rebuild-noop", |tx, mode| {
-                set_title_and_claim_if_needed(tx, mode, &key)
-            })
-        },
-        |done| gate.meet(done, || damage_tip(&ws.dir.join("sync.git"), &before_tip)),
-    );
-    assert!(met.is_some(), "first round reached publish.before");
+    let result = damage_during(&ws, &before_tip, gates, || {
+        coordinated(&ws, &actor, "mixed-rebuild-noop", |tx, mode| {
+            set_title_and_claim_if_needed(tx, mode, &key)
+        })
+    });
     assert_eq!(result.expect("rebuilt round succeeds"), Mode::Online);
     assert!(
         ws.wrote(),

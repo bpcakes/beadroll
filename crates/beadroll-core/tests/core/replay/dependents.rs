@@ -1,5 +1,6 @@
 use beadroll_core::event::Field;
 use beadroll_core::state::{Issue, State};
+use beadroll_core::view::Dependents;
 use beadroll_test_support::events::{Event, id, state};
 use beadroll_test_support::values::Draws;
 use beadroll_test_support::{Json, compact_json, json};
@@ -97,23 +98,30 @@ fn reference(st: &State, issue: &Issue) -> Json {
     Json::Array(found)
 }
 
+#[track_caller]
+fn checked_detail(st: &State, issue: &Issue, dependents: &Dependents<'_>) -> Json {
+    let issue = issue.hydrated().unwrap();
+    let together = Json::from(st.detail_with(issue, dependents));
+    let alone = Json::from(st.detail(issue));
+    assert_eq!(
+        compact_json(&together),
+        compact_json(&alone),
+        "{}",
+        issue.as_issue().key()
+    );
+    together
+}
+
 fn agree(st: &State, asked: &[&Issue]) -> Vec<Vec<String>> {
     let dependents = st.dependents_of(asked.iter().copied());
     let details = st.details_of(asked.iter().copied());
     (asked.iter())
         .map(|issue| {
-            let together = Json::from(st.detail_with(issue.hydrated().unwrap(), &dependents));
-            let alone = Json::from(st.detail(issue.hydrated().unwrap()));
-            assert_eq!(
-                compact_json(&together),
-                compact_json(&alone),
-                "{}",
-                issue.key()
-            );
+            let together = checked_detail(st, issue, &dependents);
             let shared = Json::from(details.of(issue.hydrated().unwrap()));
             assert_eq!(
                 compact_json(&shared),
-                compact_json(&alone),
+                compact_json(&together),
                 "{}",
                 issue.key()
             );
@@ -333,12 +341,7 @@ fn issues_asked_twice_or_not_at_all_get_the_detail_they_would_alone() {
         ]
     );
     let made = st.dependents_of([source]);
-    assert_eq!(
-        compact_json(&Json::from(
-            st.detail_with(target.hydrated().unwrap(), &made)
-        )),
-        compact_json(&Json::from(st.detail(target.hydrated().unwrap())))
-    );
+    checked_detail(&st, target, &made);
     for asked in [vec![source, other], vec![source], vec![]] {
         let details = st.details_of(asked.iter().copied());
         for issue in [target, other, source] {
@@ -359,12 +362,7 @@ fn issues_asked_twice_or_not_at_all_get_the_detail_they_would_alone() {
     );
     let later = h.state();
     let found = later.dependents_of(later.issues());
-    assert_eq!(
-        compact_json(&Json::from(
-            st.detail_with(target.hydrated().unwrap(), &found)
-        )),
-        compact_json(&Json::from(st.detail(target.hydrated().unwrap())))
-    );
+    checked_detail(&st, target, &found);
     let target_later = named(&later, "dd-target");
     assert_eq!(
         agree(&later, &[target_later]),
@@ -376,12 +374,7 @@ fn issues_asked_twice_or_not_at_all_get_the_detail_they_would_alone() {
     );
     let none = st.dependents_of([]);
     for issue in [target, other, source] {
-        assert_eq!(
-            compact_json(&Json::from(
-                st.detail_with(issue.hydrated().unwrap(), &none)
-            )),
-            compact_json(&Json::from(st.detail(issue.hydrated().unwrap())))
-        );
+        checked_detail(&st, issue, &none);
     }
 }
 

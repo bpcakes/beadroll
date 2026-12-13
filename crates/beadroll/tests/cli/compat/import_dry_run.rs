@@ -120,7 +120,7 @@ fn every_problem_is_listed_and_the_dry_run_still_answers() {
         human.stdout
     );
     let refused = a.run(["init", "--import", &file, "--json"]);
-    assert_eq!(code(&refused), "VALIDATION", "{}", refused.stderr);
+    refused.assert_error_code("VALIDATION");
 }
 
 #[test]
@@ -296,8 +296,7 @@ fn import_plans_against_the_tracker_here() {
 fn init_dry_run_needs_an_import() {
     let (sandbox, a) = crate::fresh_machine("a");
     let refused = a.run(["init", "--dry-run", "--json"]);
-    assert_eq!(refused.returncode(), 2, "{}", refused.stderr);
-    assert_eq!(code(&refused), "USAGE");
+    refused.assert_exit(2).assert_error_code("USAGE");
     assert!(!sandbox.root().join("home-a").exists());
 }
 

@@ -3,7 +3,7 @@ mod sync;
 
 use std::path::Path;
 
-use beadroll_test_support::{Machine, Sandbox, code, git, json_find, parse_json};
+use beadroll_test_support::{Machine, Sandbox, git, json_find, parse_json};
 
 use super::fixtures::HELP_COMMANDS;
 
@@ -44,7 +44,8 @@ fn help_command_shows_one_commands_usage() {
     assert!(result.stdout.contains("--offline"), "{}", result.stdout);
     assert!(!result.stdout.contains("\\x0a"), "{}", result.stdout);
     assert!(a.run(["prime"]).stdout.contains("\n1. Find work"));
-    assert_eq!(code(&a.run(["help", "nonsense", "--json"])), "USAGE");
+    a.run(["help", "nonsense", "--json"])
+        .assert_error_code("USAGE");
 }
 
 #[test]
@@ -59,7 +60,7 @@ fn every_command_has_help() {
         }
     }
     let refused = a.run(["lisst", "--json"]);
-    assert_eq!(code(&refused), "USAGE", "{}", refused.stderr);
+    refused.assert_error_code("USAGE");
     let error = parse_json(&refused.stderr).unwrap();
     let message = error["error"]["message"].as_str().expect("a message");
     assert!(message.contains("'list'"), "{message}");
@@ -177,7 +178,7 @@ fn prime_counts_batch_pending_attempt_once() {
         .cmd(["claim", &p1, &p2, "--json"])
         .failpoints("ownership.before-publish=exit(98)")
         .run();
-    assert_eq!(stopped.returncode(), 98, "{}", stopped.stderr);
+    stopped.assert_exit(98);
 
     let prime = m.bead(["prime"]).unwrap();
     assert_eq!(

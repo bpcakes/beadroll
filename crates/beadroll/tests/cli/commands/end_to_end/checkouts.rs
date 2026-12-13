@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use beadroll_test_support::events::{Event, id_at};
 use beadroll_test_support::{
-    GIT_IDENTITY, Json, Machine, code, git, json, json_id, json_ids, json_line, pool_map,
+    GIT_IDENTITY, Json, Machine, git, json, json_id, json_ids, json_line, pool_map,
 };
 
 use super::{column, length, sorted_codes};
@@ -65,7 +65,7 @@ fn parallel_writers_lose_nothing_and_claim_is_exclusive() {
         .iter()
         .find(|claim| claim.returncode() == 1)
         .expect("the refused claim");
-    assert_eq!(code(refused), "ALREADY_CLAIMED", "{}", refused.stderr);
+    refused.assert_error_code("ALREADY_CLAIMED");
 }
 
 #[test]

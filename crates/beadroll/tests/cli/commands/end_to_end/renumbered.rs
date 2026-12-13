@@ -1,6 +1,7 @@
-use beadroll_test_support::{Json, Machine, Sandbox, code, json, json_id, json_line, parse_json};
+use beadroll_test_support::{Json, Machine, Sandbox, json, json_id, json_line};
 
 use super::{TwoMachines, first_child, offline_child, settle, sync_renames, two_machines_with};
+use crate::commands::fixtures::missing_key_with_details;
 
 fn two_machines() -> (Sandbox, TwoMachines) {
     two_machines_with(crate::rust_only)
@@ -313,13 +314,8 @@ fn issue_not_found_reports_unique_rename() {
     let held_x = keys(&b);
     let renamed_x = &held_x["grand b x"];
     let uid_x = b.show(renamed_x)["uid"].as_str().unwrap().to_owned();
-    let missing_unique = b.run(["show", &b_x11, "--json"]);
-    assert_eq!(missing_unique.returncode(), 1, "{}", missing_unique.stdout);
-    assert_eq!(code(&missing_unique), "ISSUE_NOT_FOUND");
-    let unique_err = parse_json(&missing_unique.stderr).unwrap();
-    assert_eq!(unique_err["error"]["retryable"], Json::Bool(false));
-    let details = &unique_err["error"]["details"];
-    assert_eq!(details["requested"].as_str(), Some(b_x11.as_str()));
+    let unique_err = missing_key_with_details(&b, &b_x11);
+    let details = &unique_err["details"];
     assert_eq!(details["renamed_to"].as_str(), Some(renamed_x.as_str()));
     assert_eq!(details["uid"].as_str(), Some(uid_x.as_str()));
     assert!(details["replica"].as_str().is_some(), "{unique_err:?}");
@@ -357,13 +353,8 @@ fn issue_not_found_reports_ambiguous_rename_candidates() {
 }
 
 fn assert_ambiguous_rename(machine: &Machine, query: &str, expected: &[(String, String)]) {
-    let missing = machine.run(["show", query, "--json"]);
-    assert_eq!(missing.returncode(), 1, "{}", missing.stdout);
-    assert_eq!(code(&missing), "ISSUE_NOT_FOUND");
-    let err = parse_json(&missing.stderr).unwrap();
-    assert_eq!(err["error"]["retryable"], Json::Bool(false));
-    let details = &err["error"]["details"];
-    assert_eq!(details["requested"].as_str(), Some(query));
+    let err = missing_key_with_details(machine, query);
+    let details = &err["details"];
     assert!(details.get("renamed_to").is_none(), "{err:?}");
     assert!(details.get("uid").is_none(), "{err:?}");
     let candidates = details["candidates"].as_array().expect("candidates array");
@@ -378,7 +369,7 @@ fn assert_ambiguous_rename(machine: &Machine, query: &str, expected: &[(String, 
         })
         .collect();
     assert_eq!(got, expected, "{err:?}");
-    let hint = err["error"]["hint"].as_str().expect("hint present");
+    let hint = err["hint"].as_str().expect("hint present");
     assert!(hint.contains("details.candidates"), "{hint}");
     for (id, _) in expected {
         assert!(hint.contains(id), "{hint}");

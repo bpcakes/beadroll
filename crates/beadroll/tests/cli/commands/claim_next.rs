@@ -1,7 +1,7 @@
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Json, Machine, Run, Sandbox, code, git, json, json_ids, parse_json};
+use beadroll_test_support::{Json, Machine, Run, Sandbox, code, git, json, json_ids};
 
-use super::fixtures::{linked_record, ok, plant_accepted_attempt, record};
+use super::fixtures::{linked_record, non_retryable_error, ok, plant_accepted_attempt, record};
 
 fn issue(key: &str, priority: i64, parent: Option<&str>) -> Json {
     let more = json!({"priority": priority, "title": (format!("Issue {key}"))});
@@ -100,7 +100,7 @@ fn claim_next_with_an_id_takes_from_that_subtree_only() {
     assert_eq!(next(&a, &["ex-e"]), [] as [&str; 0]);
     assert_eq!(ready(&a, &[]), ["ex-out"]);
     let unknown = a.run(["claim", "--next", "ex-nope", "--json"]);
-    assert_eq!(code(&unknown), "ISSUE_NOT_FOUND");
+    unknown.assert_error_code("ISSUE_NOT_FOUND");
     assert_eq!(holder(&a, "ex-out"), None);
 }
 
@@ -136,7 +136,7 @@ fn claim_next_passes_over_an_issue_claimed_elsewhere_since_the_last_sync() {
     let c = Machine::new(&sandbox, "c").synced();
     b.bead(["claim", "ex-3"]);
     let refused = c.run(["claim", "ex-3", "--json"]);
-    assert_eq!(code(&refused), "ALREADY_CLAIMED");
+    refused.assert_error_code("ALREADY_CLAIMED");
 }
 
 #[track_caller]
@@ -277,9 +277,9 @@ fn claim_next_stops_as_claim_does_when_the_remote_cannot_be_reached() {
     let gone = gone.to_str().expect("a path");
     let named = a.run(["claim", "ex-1", "--remote", gone, "--json"]);
     let taken = a.run(["claim", "--next", "--remote", gone, "--json"]);
-    assert_eq!(code(&named), "REMOTE_UNREACHABLE");
-    assert_eq!(code(&taken), "REMOTE_UNREACHABLE");
-    assert_eq!(taken.returncode(), 1);
+    named.assert_error_code("REMOTE_UNREACHABLE");
+    taken.assert_error_code("REMOTE_UNREACHABLE");
+    taken.assert_exit(1);
     assert_eq!(taken.stdout, "");
     assert!(nothing_claimed(&a, &["ex-1", "ex-2", "ex-3"]));
     assert_eq!(ready(&a, &[]), ["ex-1", "ex-2", "ex-3"]);
@@ -429,14 +429,7 @@ fn claim_next_rejects_non_claim_accepted_attempt_and_keeps_receipt() {
     });
 
     let retried = a.cmd(cmd_args).run();
-    assert_eq!(retried.returncode(), 1, "{}", retried.stdout);
-    assert_eq!(code(&retried), "UNRESOLVED", "{}", retried.stderr);
-    let err = parse_json(&retried.stderr).expect("error json");
-    assert_eq!(
-        err["error"]["retryable"],
-        Json::Bool(false),
-        "non-claim accepted attempt must not be retryable: {err:?}"
-    );
+    non_retryable_error(&retried, "UNRESOLVED");
     assert!(
         receipt.exists(),
         "receipt must be preserved on UNRESOLVED so retries never claim a second issue"

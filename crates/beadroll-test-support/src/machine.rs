@@ -319,6 +319,20 @@ impl Run {
         self
     }
 
+    /// Returns this run after checking its exit code or the negative signal number.
+    #[track_caller]
+    pub fn assert_exit(&self, expected: i32) -> &Self {
+        assert_eq!(self.returncode(), expected, "exit status for {self:?}");
+        self
+    }
+
+    /// Checks the JSON error on stderr independently of the process exit status.
+    #[track_caller]
+    pub fn assert_error_code(&self, expected: &str) {
+        let actual = reported_code(self);
+        assert_eq!(actual.as_deref(), Some(expected), "error code for {self:?}");
+    }
+
     pub fn returncode(&self) -> i32 {
         match (self.status.code(), self.status.signal()) {
             (Some(code), _) => code,
@@ -456,7 +470,7 @@ mod tests {
     }
 
     #[test]
-    fn assert_ok_returns_self_when_zero_and_panics_when_nonzero() {
+    fn command_assertions_check_success_exit_status_and_error_code_independently() {
         let ok = Run {
             status: ExitStatus::from_raw(0),
             stdout: "hello".to_owned(),
@@ -466,11 +480,11 @@ mod tests {
         let failed = Run {
             status: ExitStatus::from_raw(2 << 8),
             stdout: String::new(),
-            stderr: "boom".to_owned(),
+            stderr: r#"{"error":{"code":"USAGE"}}"#.to_owned(),
         };
-        let panic = std::panic::catch_unwind(|| {
-            failed.assert_ok();
-        });
-        assert!(panic.is_err());
+        failed.assert_exit(2).assert_error_code("USAGE");
+        assert!(std::panic::catch_unwind(|| failed.assert_ok()).is_err());
+        assert!(std::panic::catch_unwind(|| failed.assert_exit(1)).is_err());
+        assert!(std::panic::catch_unwind(|| failed.assert_error_code("IO")).is_err());
     }
 }

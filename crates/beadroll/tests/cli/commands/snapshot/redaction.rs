@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, Sandbox, code, git, json};
+use beadroll_test_support::{Json, Machine, Sandbox, git, json};
 
 use crate::commands::fixtures::redacted_json;
 
@@ -153,7 +153,7 @@ fn snapshot_redacts_conflicting_remote_config_errors() {
     assert_eq!(snapshot["remote_id"], Json::Null);
 
     let sync_err = a.run(["sync", "--json"]);
-    assert_eq!(code(&sync_err), "CONFIG", "{}", sync_err.stderr);
+    sync_err.assert_error_code("CONFIG");
     for secret in secrets {
         assert!(
             !sync_err.stderr.contains(secret),

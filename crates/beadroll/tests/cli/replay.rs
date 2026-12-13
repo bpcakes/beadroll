@@ -1,5 +1,4 @@
 mod thread_ownership {
-    use beadroll_test_support::code;
 
     #[test]
     fn distinct_threads_with_shared_first_eight_characters_are_not_same_owner() {
@@ -16,7 +15,7 @@ mod thread_ownership {
             0,
             "different thread sharing displayed 8-char prefix released the claim"
         );
-        assert_eq!(code(&proc), "NOT_OWNER");
+        proc.assert_error_code("NOT_OWNER");
     }
 }
 

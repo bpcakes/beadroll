@@ -8,7 +8,7 @@ pub(crate) const NO_PUBLISH: &str =
 
 pub(crate) fn fetch_without_publishing(machine: &Machine) {
     let sync = machine.cmd(["sync", "--json"]).failpoints(NO_PUBLISH).run();
-    assert_eq!(sync.returncode(), 1, "{}", sync.stdout);
+    sync.assert_exit(1);
 }
 
 pub(crate) fn during_sibling_sync(sandbox: &Sandbox, machine: &Machine, args: &[&str]) -> Run {

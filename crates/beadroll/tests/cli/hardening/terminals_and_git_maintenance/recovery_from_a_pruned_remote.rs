@@ -29,7 +29,7 @@ fn resetting_the_ref_to_the_last_valid_commit_converges_without_loss() {
     assert!(loose.exists(), "{}", loose.display());
     std::fs::remove_file(&loose).unwrap();
     let outage = b.run(["claim", &other, "--json"]);
-    assert_eq!(outage.returncode(), 1, "{}{}", outage.stdout, outage.stderr);
+    outage.assert_exit(1);
     sandbox.origin_git(["update-ref", "refs/beads/journal", valid.as_str()]);
     for machine in [&c, &a, &b] {
         machine.bead(["sync"]);

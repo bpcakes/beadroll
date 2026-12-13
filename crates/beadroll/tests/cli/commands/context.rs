@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, git, json_find, json_ids};
+use beadroll_test_support::{Json, Machine, git, json_find, json_ids};
 
 use super::fixtures::claim_then_comment_on_main;
 use crate::fixtures::crash_after_push;
@@ -36,14 +36,18 @@ fn context_reports_progress_for_nested_closed_epic_ancestors() {
     assert_eq!(progress_for(&e0), (3, 4));
 }
 
+fn inherited_prerequisite(a: &Machine) -> (String, String, String) {
+    let gate = a.create("External prerequisite");
+    let epic = a.create_with("Gated epic", &["-t", "epic"]);
+    let child = a.create_with("Child", &["--parent", &epic]);
+    a.bead(["dep", "add", &epic, &gate]).unwrap();
+    (gate, epic, child)
+}
+
 #[test]
 fn context_includes_inherited_parent_blockers() {
     let (_sandbox, a) = crate::tracker("a");
-    let gate = a.create("External prerequisite");
-    let epic = a.create_with("Blocked epic", &["-t", "epic"]);
-    let child = a.create_with("Blocked child", &["--parent", &epic]);
-    a.bead(["dep", "add", &epic, &gate]);
-
+    let (gate, _, child) = inherited_prerequisite(&a);
     let bundle = a.bead(["context", &child]).unwrap();
     assert_eq!(bundle["issue"]["blocked"], Json::Bool(true));
     assert_eq!(json_ids(&bundle["predecessors"]), [gate.as_str()]);
@@ -171,10 +175,7 @@ fn assert_handoff(context: &Json, key: &str, reason: &str, note: &str) {
 #[test]
 fn context_retains_closed_inherited_prerequisite() {
     let (_sandbox, a) = crate::tracker("inh");
-    let gate = a.create("Inherited gate");
-    let epic = a.create_with("Gated epic", &["-t", "epic"]);
-    let child = a.create_with("Unlocked child", &["--parent", &epic]);
-    a.bead(["dep", "add", &epic, &gate]).unwrap();
+    let (gate, epic, child) = inherited_prerequisite(&a);
     a.bead(["comments", "add", &gate, "migration applied"])
         .unwrap();
     a.bead(["close", &gate, "-r", "schema ready"]).unwrap();
