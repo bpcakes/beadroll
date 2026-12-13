@@ -222,7 +222,7 @@ impl State {
 
     pub fn issues_by_key(&self) -> Vec<&Issue> {
         let mut issues: Vec<&Issue> = self.issues().collect();
-        issues.sort_by(|a, b| a.key().cmp(b.key()));
+        issues.sort_by_key(|issue| issue.key());
         issues
     }
 

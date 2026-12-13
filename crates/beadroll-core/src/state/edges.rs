@@ -126,6 +126,19 @@ impl<'a> Deps<'a> {
             .map(|(edge, _)| edge)
     }
 
+    pub fn sorted_keys(self) -> impl DoubleEndedIterator<Item = &'a Edge> {
+        self.sorted_matching(|_| true)
+    }
+
+    pub(crate) fn sorted_matching(
+        self,
+        include: impl Fn(&str) -> bool,
+    ) -> impl DoubleEndedIterator<Item = &'a Edge> {
+        let mut edges: Vec<_> = self.keys().filter(|edge| include(edge.kind())).collect();
+        edges.sort();
+        edges.into_iter()
+    }
+
     pub fn contains(self, to: &Target, kind: &str) -> bool {
         self.0.get(to, kind).is_some_and(|tags| !tags.is_empty())
     }

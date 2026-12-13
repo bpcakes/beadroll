@@ -128,7 +128,7 @@ impl<'a> BlockerLists<'a> {
             .filter_map(|&at| state.issues.get_index(at as usize))
             .map(|(_, issue)| &**issue)
             .collect();
-        listed.sort_by(|a, b| a.key().cmp(b.key()));
+        listed.sort_by_key(|issue| issue.key());
         listed
     }
 

@@ -9,13 +9,15 @@ use super::{EpicProgress, Readiness};
 
 const POINT_QUERY_LIMIT: usize = 32;
 
+type Adjacency = HashMap<EventId, Vec<EventId>>;
+
 #[derive(Clone, Debug, Default)]
 pub struct BeforeClose {
     closing: HashSet<EventId>,
     blocked_before: HashSet<EventId>,
-    expand_seeds: HashMap<EventId, Vec<EventId>>,
-    epic_seeds: HashMap<EventId, Vec<EventId>>,
-    expand_edges: HashMap<EventId, Vec<EventId>>,
+    expand_seeds: Adjacency,
+    epic_seeds: Adjacency,
+    expand_edges: Adjacency,
     open_epics: BTreeSet<EventId>,
 }
 
@@ -41,14 +43,9 @@ pub struct CloseImpact {
 
 impl State {
     pub fn before_close(&self, closing: &[EventId]) -> BeforeClose {
-        let mut closing_set: HashSet<EventId> = HashSet::new();
-        let closing: Vec<EventId> = closing
-            .iter()
-            .copied()
-            .filter(|&uid| {
-                self.issue(uid).is_some_and(|issue| !self.is_done(issue)) && closing_set.insert(uid)
-            })
-            .collect();
+        let (closing, closing_set) = distinct_targets(closing, |uid| {
+            self.issue(uid).is_some_and(|issue| !self.is_done(issue))
+        });
         if closing.is_empty() {
             return BeforeClose::default();
         }
@@ -59,30 +56,22 @@ impl State {
             .map(Issue::uid)
             .collect();
         let rev_blocking = blocking_dependents_of(self, &closing_set);
-        let mut potential: HashSet<EventId> = HashSet::new();
-        let mut queued: HashSet<EventId> = HashSet::new();
-        let mut expand: Vec<EventId> = Vec::new();
-        let mut expand_seeds: HashMap<EventId, Vec<EventId>> = HashMap::new();
-        let mut epic_seeds: HashMap<EventId, Vec<EventId>> = HashMap::new();
-        let mut expand_edges: HashMap<EventId, Vec<EventId>> = HashMap::new();
+        let mut reach = Reach::default();
+        let mut expand_seeds = Adjacency::new();
+        let mut epic_seeds = Adjacency::new();
+        let mut expand_edges = Adjacency::new();
         let mut with_children: Vec<&Issue> = Vec::new();
         for &uid in &closing {
-            for &dep in rev_blocking.get(&uid).map_or(&[][..], Vec::as_slice) {
-                if dep != uid {
-                    expand_seeds.entry(uid).or_default().push(dep);
-                    enqueue(dep, &mut potential, &mut queued, &mut expand);
-                }
+            if let Some(dependents) = rev_blocking.get(&uid) {
+                reach.follow(uid, dependents, Some(&mut expand_seeds));
             }
             if let Some(issue) = self.issue(uid) {
                 if self.children(uid).iter().any(|&child| child != uid) {
                     with_children.push(issue);
                 }
-                for parent in self.parents_of(issue) {
-                    if parent.uid() != uid && parent.issue_type() == "epic" && !self.is_done(parent)
-                    {
-                        epic_seeds.entry(uid).or_default().push(parent.uid());
-                        potential.insert(parent.uid());
-                    }
+                for epic in self.open_epic_parents(issue) {
+                    epic_seeds.entry(uid).or_default().push(epic);
+                    reach.found.insert(epic);
                 }
             }
         }
@@ -90,25 +79,11 @@ impl State {
             (with_children.len() > POINT_QUERY_LIMIT).then(|| self.readiness());
         for issue in with_children {
             if passes_blocker_to_children(self, readiness.as_ref(), issue) {
-                for &child in self.children(issue.uid()) {
-                    if child != issue.uid() {
-                        expand_seeds.entry(issue.uid()).or_default().push(child);
-                        enqueue(child, &mut potential, &mut queued, &mut expand);
-                    }
-                }
+                let uid = issue.uid();
+                reach.follow(uid, self.children(uid), Some(&mut expand_seeds));
             }
         }
-        while let Some(uid) = expand.pop() {
-            if self.issue(uid).is_none_or(|issue| self.is_done(issue)) {
-                continue;
-            }
-            for &child in self.children(uid) {
-                if child != uid {
-                    expand_edges.entry(uid).or_default().push(child);
-                    enqueue(child, &mut potential, &mut queued, &mut expand);
-                }
-            }
-        }
+        let potential = reach.through_children(self, Some(&mut expand_edges));
         if potential.is_empty() && open_epics.is_empty() {
             return BeforeClose {
                 closing: closing_set,
@@ -137,16 +112,10 @@ impl State {
         before: &BeforeClose,
         kept_closed: &[EventId],
     ) -> CloseImpact {
-        let mut surviving_set: HashSet<EventId> = HashSet::new();
-        let surviving: Vec<EventId> = kept_closed
-            .iter()
-            .copied()
-            .filter(|&uid| {
-                before.closing.contains(&uid)
-                    && self.issue(uid).is_some_and(|issue| self.is_done(issue))
-                    && surviving_set.insert(uid)
-            })
-            .collect();
+        let (surviving, surviving_set) = distinct_targets(kept_closed, |uid| {
+            before.closing.contains(&uid)
+                && self.issue(uid).is_some_and(|issue| self.is_done(issue))
+        });
         if surviving.is_empty() {
             return CloseImpact::default();
         }
@@ -166,7 +135,7 @@ impl State {
             .filter_map(|uid| self.issue(uid))
             .filter(|issue| self.is_ready(readiness, issue))
             .collect();
-        newly_ready.sort_by(|a, b| a.key().cmp(b.key()));
+        newly_ready.sort_by_key(|issue| issue.key());
         let unblocked: Vec<EventId> = newly_ready.into_iter().map(Issue::uid).collect();
         let epic_uids: BTreeSet<EventId> = self
             .ancestor_epics_of(&surviving)
@@ -185,31 +154,49 @@ impl State {
             epic_progress,
         }
     }
+
+    fn open_epic_parents(&self, issue: &Issue) -> impl Iterator<Item = EventId> {
+        self.parents_of(issue)
+            .into_iter()
+            .filter(move |parent| {
+                parent.uid() != issue.uid()
+                    && parent.issue_type() == "epic"
+                    && !self.is_done(parent)
+            })
+            .map(Issue::uid)
+    }
+}
+
+fn distinct_targets(
+    targets: &[EventId],
+    include: impl Fn(EventId) -> bool,
+) -> (Vec<EventId>, HashSet<EventId>) {
+    let mut seen = HashSet::new();
+    let selected = targets
+        .iter()
+        .copied()
+        .filter(|&uid| include(uid) && seen.insert(uid))
+        .collect();
+    (selected, seen)
 }
 
 impl BeforeClose {
     fn reach_from(&self, closed: &[EventId]) -> HashSet<EventId> {
-        let mut reached = HashSet::new();
-        let mut expanded = HashSet::new();
-        let mut stack = Vec::new();
+        let mut reach = Reach::default();
         for &uid in closed {
             if let Some(epics) = self.epic_seeds.get(&uid) {
-                reached.extend(epics.iter().copied());
+                reach.found.extend(epics.iter().copied());
             }
             if let Some(seeds) = self.expand_seeds.get(&uid) {
-                for &seed in seeds {
-                    enqueue(seed, &mut reached, &mut expanded, &mut stack);
-                }
+                reach.follow(uid, seeds, None);
             }
         }
-        while let Some(cur) = stack.pop() {
-            if let Some(children) = self.expand_edges.get(&cur) {
-                for &child in children {
-                    enqueue(child, &mut reached, &mut expanded, &mut stack);
-                }
+        while let Some(uid) = reach.stack.pop() {
+            if let Some(children) = self.expand_edges.get(&uid) {
+                reach.follow(uid, children, None);
             }
         }
-        reached
+        reach.found
     }
 }
 
@@ -240,11 +227,8 @@ fn blocked_candidates<'a>(
         .collect()
 }
 
-fn blocking_dependents_of(
-    st: &State,
-    targets: &HashSet<EventId>,
-) -> HashMap<EventId, Vec<EventId>> {
-    let mut deps: HashMap<EventId, Vec<EventId>> = HashMap::new();
+fn blocking_dependents_of(st: &State, targets: &HashSet<EventId>) -> Adjacency {
+    let mut deps = Adjacency::new();
     for issue in st.issues() {
         for edge in issue.deps().keys() {
             if blocking(edge.kind())
@@ -267,14 +251,10 @@ fn post_reach_from(
     let is_active = |issue: &Issue| !st.is_done(issue) || surviving_set.contains(&issue.uid());
     let post_passes = (surviving.len() > POINT_QUERY_LIMIT)
         .then(|| post_passes_blocker_to_children(st, is_active));
-    let mut reached = HashSet::new();
-    let mut expanded = HashSet::new();
-    let mut stack = Vec::new();
+    let mut reach = Reach::default();
     for &uid in surviving {
-        for &dep in rev_blocking.get(&uid).map_or(&[][..], Vec::as_slice) {
-            if dep != uid {
-                enqueue(dep, &mut reached, &mut expanded, &mut stack);
-            }
+        if let Some(dependents) = rev_blocking.get(&uid) {
+            reach.follow(uid, dependents, None);
         }
         if let Some(issue) = st.issue(uid) {
             let passed = match &post_passes {
@@ -282,30 +262,12 @@ fn post_reach_from(
                 None => st.has_blocker(issue, is_active),
             };
             if passed {
-                for &child in st.children(uid) {
-                    if child != uid {
-                        enqueue(child, &mut reached, &mut expanded, &mut stack);
-                    }
-                }
+                reach.follow(uid, st.children(uid), None);
             }
-            for parent in st.parents_of(issue) {
-                if parent.uid() != uid && parent.issue_type() == "epic" && !st.is_done(parent) {
-                    reached.insert(parent.uid());
-                }
-            }
+            reach.found.extend(st.open_epic_parents(issue));
         }
     }
-    while let Some(cur) = stack.pop() {
-        if st.issue(cur).is_none_or(|issue| st.is_done(issue)) {
-            continue;
-        }
-        for &child in st.children(cur) {
-            if child != cur {
-                enqueue(child, &mut reached, &mut expanded, &mut stack);
-            }
-        }
-    }
-    reached
+    reach.through_children(st, None)
 }
 
 fn post_passes_blocker_to_children(
@@ -343,15 +305,42 @@ fn passes_blocker_to_children(
     st.has_blocker(issue, |target| !st.is_done(target))
 }
 
-fn enqueue(
-    uid: EventId,
-    potential: &mut HashSet<EventId>,
-    queued: &mut HashSet<EventId>,
-    expand: &mut Vec<EventId>,
-) {
-    potential.insert(uid);
-    if queued.insert(uid) {
-        expand.push(uid);
+#[derive(Default)]
+struct Reach {
+    // A parent epic counts even when no blocking path leads through it.
+    found: HashSet<EventId>,
+    queued: HashSet<EventId>,
+    stack: Vec<EventId>,
+}
+
+impl Reach {
+    fn follow(&mut self, from: EventId, targets: &[EventId], mut record: Option<&mut Adjacency>) {
+        for &uid in targets {
+            if uid == from {
+                continue;
+            }
+            // Save each route so a later partial close can discard any of the others.
+            if let Some(edges) = &mut record {
+                edges.entry(from).or_default().push(uid);
+            }
+            self.found.insert(uid);
+            if self.queued.insert(uid) {
+                self.stack.push(uid);
+            }
+        }
+    }
+
+    fn through_children(
+        mut self,
+        st: &State,
+        mut record: Option<&mut Adjacency>,
+    ) -> HashSet<EventId> {
+        while let Some(uid) = self.stack.pop() {
+            if st.issue(uid).is_some_and(|issue| !st.is_done(issue)) {
+                self.follow(uid, st.children(uid), record.as_deref_mut());
+            }
+        }
+        self.found
     }
 }
 

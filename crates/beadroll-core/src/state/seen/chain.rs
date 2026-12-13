@@ -2,17 +2,22 @@ use std::collections::HashMap;
 
 use crate::id::EventId;
 
-use super::{ChainId, Knowledge, Place};
+use super::{ChainId, ChainPos, Knowledge, Place};
 
 impl Knowledge {
+    fn last_on(&self, chain: usize) -> Option<ChainPos> {
+        self.applicable.get(chain)?.last().copied()
+    }
+
+    fn tail_of(&self, machine: &str) -> Option<(ChainId, ChainPos)> {
+        let chain = self.replicas.iter().position(|name| name == machine)?;
+        Some((ChainId::from_index(chain), self.last_on(chain)?))
+    }
+
     pub(crate) fn misses_predecessor(&self, machine: &str, causes: &[EventId]) -> bool {
-        let Some(chain) = (self.replicas.iter()).position(|name| name == machine) else {
+        let Some((chain, predecessor)) = self.tail_of(machine) else {
             return false;
         };
-        let Some(&predecessor) = self.applicable.get(chain).and_then(|at| at.last()) else {
-            return false;
-        };
-        let chain = ChainId::from_index(chain);
         let ancestry = &self.ancestry;
         !(causes.iter())
             .filter_map(|cause| self.events.get_index_of(cause))
@@ -27,7 +32,7 @@ impl Knowledge {
     pub(crate) fn places_last(&self, tails: &HashMap<String, EventId>) -> bool {
         let mut named = 0;
         for (chain, machine) in self.replicas.iter().enumerate() {
-            let Some(&last) = self.applicable.get(chain).and_then(|at| at.last()) else {
+            let Some(last) = self.last_on(chain) else {
                 continue;
             };
             let at = (tails.get(machine)).and_then(|tail| self.events.get_index_of(tail));
@@ -42,10 +47,7 @@ impl Knowledge {
     }
 
     pub(crate) fn last_broke_chain(&self, machine: &str) -> bool {
-        let Some(chain) = (self.replicas.iter()).position(|name| name == machine) else {
-            return false;
-        };
-        let Some(&last) = self.applicable.get(chain).and_then(|at| at.last()) else {
+        let Some((_, last)) = self.tail_of(machine) else {
             return false;
         };
         (self.chain_breaks.get(machine)).is_some_and(|breaks| breaks.contains(&last.index()))
@@ -65,8 +67,7 @@ impl Knowledge {
             let Place::Sequenced(chain, number) = self.ancestry.place(at) else {
                 continue;
             };
-            let last = (self.applicable.get(chain.index())).and_then(|at| at.last());
-            if last == Some(&number)
+            if self.last_on(chain.index()) == Some(number)
                 && let Some(machine) = self.replicas.get(chain.index())
             {
                 found.insert(machine.clone(), *id);

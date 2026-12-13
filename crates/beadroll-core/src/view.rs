@@ -4,7 +4,7 @@ mod types;
 
 use crate::event::{EXPORT_FIELDS, Field};
 use crate::json::Value;
-use crate::state::{Comment, Edge, HydratedIssue, Issue, State, branch_value};
+use crate::state::{Comment, HydratedIssue, Issue, State, branch_value};
 use crate::text::str_of;
 
 pub use dependents::Dependents;
@@ -148,10 +148,9 @@ impl State {
     }
 
     fn dependencies_shown(&self, issue: &Issue) -> Vec<DependencyView> {
-        let mut edges: Vec<&Edge> = issue.deps().keys().collect();
-        edges.sort();
-        edges
-            .iter()
+        issue
+            .deps()
+            .sorted_keys()
             .map(|edge| {
                 let target = self.target(edge.to());
                 DependencyView {

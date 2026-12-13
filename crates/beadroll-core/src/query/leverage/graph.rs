@@ -269,7 +269,7 @@ pub(super) fn find_bottlenecks<'a>(
             stack.extend(edges[node].iter().copied());
         }
         if !blocked.is_empty() {
-            blocked.sort_by(|a, b| a.key().cmp(b.key()));
+            blocked.sort_by_key(|issue| issue.key());
             out.push(Bottleneck {
                 blocker,
                 effective_priority: effective_priority[root_at].clone(),
