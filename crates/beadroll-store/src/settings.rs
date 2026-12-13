@@ -135,6 +135,12 @@ impl Settings {
         self.git.var(name).filter(|value| !value.is_empty())
     }
 
+    pub(crate) fn git_without_lazy_fetch(&self) -> Result<Env, beadroll_git::Error> {
+        let mut vars = self.git.vars().clone();
+        vars.insert("GIT_NO_LAZY_FETCH".into(), "1".into());
+        self.git.with_vars(vars)
+    }
+
     pub fn fact(&self, fact: Fact) -> Result<Output, beadroll_git::Error> {
         self.checkout.fact(&self.git, fact)
     }
