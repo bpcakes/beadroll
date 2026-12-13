@@ -1,6 +1,6 @@
 mod sync_and_errors;
 
-use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, code, parse_json};
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, code, parse_json};
 
 use super::fixtures::{
     UNREACHABLE_FETCH, assert_sync_errors, fallback_after_move, first_segment, moved_reader,
@@ -210,20 +210,11 @@ fn diff_sync_preserves_fork_and_rename_on_uncertain_push_and_contended_retry() {
     b.create_with("Offline work hitting contention", &["--offline"]);
     let gate = Gate::new(&sandbox, "diff-fork-retry");
     let failpoints = format!("{};backoff@always=skip", gate.at("push.before"));
-    let (retried, met) = beside(
-        || {
-            b.cmd(["diff", "--sync", "--json"])
-                .failpoints(&failpoints)
-                .run()
-        },
-        |finished| {
-            gate.meet(finished, || {
-                a.create("Concurrent remote push");
-                a.bead(["sync"]);
-            })
-        },
-    );
-    assert!(met.is_some(), "diff --sync never reached push.before");
+    let diff = b.cmd(["diff", "--sync", "--json"]).failpoints(&failpoints);
+    let (retried, ()) = gate.run_paused(diff, || {
+        a.create("Concurrent remote push");
+        a.bead(["sync"]);
+    });
     let retry_body = retried.assert_json();
     replacement.check(&retry_body);
 }

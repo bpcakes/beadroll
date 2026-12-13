@@ -1,8 +1,6 @@
 use std::path::PathBuf;
 
-use beadroll_test_support::{
-    Gate, Json, Machine, Sandbox, beside, code, executable, git, path_text,
-};
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, code, executable, git, path_text};
 
 use super::{json, mirrored_tracker, titles, workspace};
 use crate::fixtures::metas;
@@ -45,7 +43,6 @@ fn init_starts_nothing_when_the_adopted_tracker_vanishes() {
     let b = crate::rust_only(&sandbox, "b");
     b.set_origin(&moved);
     let gate = Gate::new(&sandbox, "adopted-fetch");
-    let failpoints = format!("fetch.result@nth(2)={}", gate.action());
     let gone = [
         "--git-dir",
         path_text(&moved),
@@ -53,17 +50,9 @@ fn init_starts_nothing_when_the_adopted_tracker_vanishes() {
         "-d",
         "refs/beads/journal",
     ];
-    let (run, met) = beside(
-        || {
-            let init = b.cmd(["init", "--json"]);
-            init.env("BEAD_FAILPOINTS", &failpoints).run()
-        },
-        |finished| gate.meet(finished, || git(gone, None)),
-    );
-    assert!(
-        met.is_some(),
-        "bead never reached the adopted tracker's fetch"
-    );
+    let (run, _) = gate.run_at("fetch.result@nth(2)", b.cmd(["init", "--json"]), || {
+        git(gone, None)
+    });
     assert_eq!(code(&run), "NOT_INITIALIZED", "{}", run.stderr);
     assert_eq!(code(&b.run(["list", "--json"])), "NOT_INITIALIZED");
 }

@@ -1,5 +1,5 @@
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Gate, Json, Machine, Run, Sandbox, beside, code, json, json_find};
+use beadroll_test_support::{Gate, Json, Machine, Run, Sandbox, code, json, json_find};
 
 use super::fixtures::races::{
     NO_PUBLISH, during_sibling_sync, fetch_without_publishing, publish_key_collision,
@@ -221,20 +221,10 @@ fn resolve_human_output_reports_observed_value_after_concurrent_local_update() {
     crate::fixtures::exchange(&a, &b);
 
     let gate = Gate::new(&sandbox, "resolve-post-read");
-    let failpoint = format!("projection.read@nth(3)={}", gate.action());
-    let (resolved, met) = beside(
-        || {
-            a.cmd(["resolve", &key, "--value", "Settled first"])
-                .failpoints(&failpoint)
-                .run()
-        },
-        |finished| {
-            gate.meet(finished, || {
-                a.bead(["update", &key, "--title", "Later local title", "--offline"]);
-            })
-        },
-    );
-    assert!(met.is_some(), "resolve never reached post-lock read gate");
+    let command = a.cmd(["resolve", &key, "--value", "Settled first"]);
+    let (resolved, ()) = gate.run_at("projection.read@nth(3)", command, || {
+        a.bead(["update", &key, "--title", "Later local title", "--offline"]);
+    });
     resolved.assert_ok();
     assert!(
         resolved

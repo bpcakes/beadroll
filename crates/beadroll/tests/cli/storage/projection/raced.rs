@@ -1,6 +1,6 @@
 use std::os::unix::fs::MetadataExt as _;
 
-use beadroll_test_support::{Gate, Machine, Run, Sandbox, beside};
+use beadroll_test_support::{Gate, Machine, Run, Sandbox};
 
 use super::{answers, projection, texts, tracker};
 use crate::storage::projection::ReadPath;
@@ -27,34 +27,31 @@ fn files(machine: &Machine) -> ProjectionFiles {
     }
 }
 
+fn prepare_write_back(machine: &Machine, key: &str) {
+    machine.run(["list", "--json"]).assert_ok();
+    machine.bead(["comments", "add", key, "taken in by the list", "--offline"]);
+}
+
 fn overtaken(
     sandbox: &Sandbox,
     machine: &Machine,
     key: &str,
     gate: &str,
 ) -> (Run, ProjectionFiles) {
-    let _ = machine.run(["list", "--json"]);
-    machine.bead(["comments", "add", key, "taken in by the list", "--offline"]);
+    prepare_write_back(machine, key);
     let read = generation(machine);
     let gate = Gate::new(sandbox, gate);
-    let failpoints = format!("projection.before-save={}", gate.action());
-    let (list, met) = beside(
+    let (list, left) = gate.run_at(
+        "projection.before-save",
+        machine.cmd(["list", "--json"]),
         || {
-            (machine.cmd(["list", "--json"]))
-                .env("BEAD_FAILPOINTS", &failpoints)
-                .run()
-        },
-        |finished| {
-            gate.meet(finished, || {
-                std::fs::remove_file(projection(machine)).unwrap();
-                let replayed = machine.run(["list", "--json"]);
-                replayed.assert_ok();
-                assert_ne!(generation(machine), read, "the text file was started again");
-                files(machine)
-            })
+            std::fs::remove_file(projection(machine)).unwrap();
+            let replayed = machine.run(["list", "--json"]);
+            replayed.assert_ok();
+            assert_ne!(generation(machine), read, "the text file was started again");
+            files(machine)
         },
     );
-    let left = met.unwrap_or_else(|| panic!("the list wrote nothing back: {}", list.stderr));
     list.assert_ok();
     (list, left)
 }
@@ -73,8 +70,7 @@ fn a_write_back_overtaken_by_a_text_file_started_again_writes_nothing_or_every_t
     assert_eq!(files(&a), left, "the overtaken write-back wrote nothing");
     assert_list_matches_replay(&a, &keys, &list);
     let (sandbox, b) = crate::rust_only_tracker("raced-b");
-    let only = b.bead(["create", "only"]).expect("an issue");
-    let only = vec![only["id"].as_str().expect("its key").to_owned()];
+    let only = [b.create("only")];
     let (list, left) = overtaken(&sandbox, &b, &only[0], "raced-b");
     let now = files(&b);
     assert_ne!(
@@ -92,34 +88,16 @@ fn a_write_back_overtaken_by_a_text_file_started_again_writes_nothing_or_every_t
 fn a_write_back_whose_text_file_grew_under_it_writes_every_record_anew() {
     let (sandbox, c) = crate::fresh_rust_machine("raced-c");
     let keys = tracker(&c);
-    let _ = c.run(["list", "--json"]);
-    c.bead([
-        "comments",
-        "add",
-        &keys[0],
-        "taken in by the list",
-        "--offline",
-    ]);
+    prepare_write_back(&c, &keys[0]);
     let long = sandbox.root().join("long.txt");
     std::fs::write(&long, "x".repeat(1_200_000)).unwrap();
     let long = long.to_str().unwrap().to_owned();
     let gate = Gate::new(&sandbox, "raced-c");
-    let failpoints = format!("projection.before-save={}", gate.action());
-    let (list, grown) = beside(
-        || {
-            (c.cmd(["list", "--json"]))
-                .env("BEAD_FAILPOINTS", &failpoints)
-                .run()
-        },
-        |finished| {
-            gate.meet(finished, || {
-                c.bead(["update", &keys[2], "--description-file", &long, "--offline"]);
-                let _ = c.run(["list", "--json"]);
-                std::fs::metadata(texts(&c)).unwrap().len()
-            })
-        },
-    );
-    let grown = grown.unwrap_or_else(|| panic!("the list wrote nothing back: {}", list.stderr));
+    let (list, grown) = gate.run_at("projection.before-save", c.cmd(["list", "--json"]), || {
+        c.bead(["update", &keys[2], "--description-file", &long, "--offline"]);
+        c.run(["list", "--json"]).assert_ok();
+        std::fs::metadata(texts(&c)).unwrap().len()
+    });
     list.assert_ok();
     assert!(grown > 1 << 20, "the text file grew to {grown} bytes");
     let started = files(&c);

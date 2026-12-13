@@ -1,5 +1,5 @@
 use beadroll_store::glob_ending;
-use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, segments};
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, segments};
 
 use super::{TwoMachines, column, owner, settle, two_machines};
 
@@ -75,22 +75,14 @@ fn a_sync_that_fetched_before_a_lost_acknowledgement_confirms_it_in_its_first_ro
     a.bead(["sync"]);
     let b = Machine::new(&sandbox, "b").synced();
     let fetched = Gate::new(&sandbox, "fetched");
-    let failpoints = fetched.at("fetch.fetched");
-    let (synced, met) = beside(
-        || {
-            let sync = a.cmd(["sync", "--json"]).thread("a-sync");
-            sync.env("BEAD_FAILPOINTS", &failpoints).run()
-        },
-        |finished| {
-            fetched.meet(finished, || {
-                let stale = sandbox.journal_tip();
-                let claim = crashing_after_push(&a, &["claim", x]);
-                let crashed = claim.thread("a-claimer").run();
-                (stale, sandbox.journal_tip(), crashed, pending_attempts(&a))
-            })
-        },
-    );
-    let (stale, claimed, crashed, attempts) = met.expect("the sync never reached its fetch");
+    let sync = a.cmd(["sync", "--json"]).thread("a-sync");
+    let (synced, (stale, claimed, crashed, attempts)) =
+        fetched.run_at("fetch.fetched", sync, || {
+            let stale = sandbox.journal_tip();
+            let claim = crashing_after_push(&a, &["claim", x]);
+            let crashed = claim.thread("a-claimer").run();
+            (stale, sandbox.journal_tip(), crashed, pending_attempts(&a))
+        });
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
     assert_ne!(stale, claimed);
     assert_eq!(attempts.len(), 1, "{attempts:?}");

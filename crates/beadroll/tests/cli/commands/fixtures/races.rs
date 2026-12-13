@@ -1,5 +1,5 @@
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Gate, Machine, Run, Sandbox, beside, json, parse_json};
+use beadroll_test_support::{Gate, Machine, Run, Sandbox, json, parse_json};
 
 use super::{workspace_dir, write_segment};
 
@@ -13,12 +13,9 @@ pub(crate) fn fetch_without_publishing(machine: &Machine) {
 
 pub(crate) fn during_sibling_sync(sandbox: &Sandbox, machine: &Machine, args: &[&str]) -> Run {
     let gate = Gate::new(sandbox, "sibling-merge");
-    let failpoint = format!("fetch.fetched@nth(1)={};{NO_PUBLISH}", gate.action());
-    let (run, met) = beside(
-        || machine.cmd(args).failpoints(&failpoint).run(),
-        |finished| gate.meet(finished, || fetch_without_publishing(machine)),
-    );
-    assert!(met.is_some(), "{args:?} never reached fetch.fetched gate");
+    let failpoint = format!("{};{NO_PUBLISH}", gate.at("fetch.fetched@nth(1)"));
+    let command = machine.cmd(args).failpoints(&failpoint);
+    let (run, ()) = gate.run_paused(command, || fetch_without_publishing(machine));
     run.assert_ok();
     run
 }

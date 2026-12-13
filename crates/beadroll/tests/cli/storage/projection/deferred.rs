@@ -2,7 +2,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use beadroll_test_support::{Gate, Machine, beside, exited_within};
+use beadroll_test_support::{Gate, Machine, exited_within};
 
 use super::{answers, assert_matches_replay, projection};
 use crate::storage::projection::ReadPath;
@@ -185,22 +185,15 @@ fn writes_while_a_read_writes_the_projection_back_are_taken_in_by_the_next_read(
     comment(&a, &keys[0], "before the read");
     let stored = std::fs::read(projection(&a)).unwrap();
     let gate = Gate::new(&sandbox, "deferred-race");
-    let failpoints = format!("atomic-write:/projection={}", gate.action());
-    let (read, met) = beside(
+    let (read, during) = gate.run_at(
+        "atomic-write:/projection",
+        a.cmd(["list", "--json"]),
         || {
-            (a.cmd(["list", "--json"]))
-                .env("BEAD_FAILPOINTS", &failpoints)
-                .run()
-        },
-        |finished| {
-            gate.meet(finished, || {
-                comment_within(&a, &keys[1], "while the read waits").unwrap();
-                comment_within(&a, &keys[2], "this one too").unwrap();
-                std::fs::read(projection(&a)).unwrap()
-            })
+            comment_within(&a, &keys[1], "while the read waits").unwrap();
+            comment_within(&a, &keys[2], "this one too").unwrap();
+            std::fs::read(projection(&a)).unwrap()
         },
     );
-    let during = met.unwrap_or_else(|| panic!("the read wrote nothing back: {}", read.stderr));
     read.assert_ok();
     assert!(read.stdout.contains("ex-1"), "{}", read.stdout);
     assert_eq!(during, stored, "the writes left the stored projection");

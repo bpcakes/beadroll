@@ -1,5 +1,5 @@
+use beadroll_test_support::Gate;
 use beadroll_test_support::store::{Arrival, MergeWindow};
-use beadroll_test_support::{Gate, beside};
 
 fn check_change(arrival: Arrival) {
     let pair = MergeWindow::new(
@@ -9,16 +9,8 @@ fn check_change(arrival: Arrival) {
     );
     let (written, write) = pair.prepare(arrival);
     let window = Gate::new(&pair.sandbox, "window");
-    let (claimed, copied) = beside(
-        || {
-            pair.a
-                .cmd(["claim", &pair.keys[0], "--json"])
-                .failpoints(&window.at("ownership.before-transaction"))
-                .run()
-        },
-        |finished| window.meet(finished, write),
-    );
-    assert!(copied.is_some(), "the claim never reached the window");
+    let claim = pair.a.cmd(["claim", &pair.keys[0], "--json"]);
+    let (claimed, ()) = window.run_at("ownership.before-transaction", claim, write);
     claimed.assert_ok();
     assert!(pair.a.show(&pair.keys[0]).get("claim").is_some());
     pair.assert_cause(&written);

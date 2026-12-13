@@ -1,4 +1,4 @@
-use beadroll_test_support::{Gate, beside};
+use beadroll_test_support::Gate;
 
 use crate::fixtures::pending_receipts;
 
@@ -14,20 +14,11 @@ fn ordinary_contention_after_a_settled_receipt_retries_the_claim() {
     let receipts = pending_receipts(&a);
     assert_eq!(receipts.len(), 1, "{receipts:?}");
     let contention = Gate::new(&sandbox, "before-claim-push");
-    let failpoints = format!("claim.before-push={}", contention.action());
-    let (claimed, contended) = beside(
-        || {
-            let claim = a.cmd(["claim", &y, "--json"]);
-            claim.env("BEAD_FAILPOINTS", &failpoints).run()
-        },
-        |finished| {
-            contention.meet(finished, || {
-                b.bead(["create", "B's unrelated work"]);
-                b.bead(["sync"]);
-            })
-        },
-    );
-    assert!(contended.is_some(), "the contention was not injected");
+    let (claimed, ()) =
+        contention.run_at("claim.before-push", a.cmd(["claim", &y, "--json"]), || {
+            b.bead(["create", "B's unrelated work"]);
+            b.bead(["sync"]);
+        });
     assert!(
         !claimed.crashed(),
         "claim crashed after an ordinary refused push: {}",

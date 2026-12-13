@@ -1,4 +1,4 @@
-use beadroll_test_support::{Gate, beside, parse_json};
+use beadroll_test_support::{Gate, parse_json};
 
 #[test]
 fn writes_after_the_sync_round_remain_unpublished() {
@@ -12,34 +12,24 @@ fn writes_after_the_sync_round_remain_unpublished() {
             a.bead(["comments", "add", key, "queued", "--offline"]);
         }
         let window = Gate::new(&sandbox, "after-round");
-        let faults = format!("sync.after-round={}", window.action());
-        let (published, met) = beside(
-            || {
-                let args = if scenario == "automatic" {
-                    vec!["comments", "add", key, "online", "--json"]
-                } else {
-                    vec!["sync", "--json"]
-                };
-                a.cmd(args).env("BEAD_FAILPOINTS", &faults).run()
-            },
-            |finished| {
-                window.meet(finished, || {
-                    let args = if scenario == "claim" {
-                        vec!["claim", key, "--offline", "--json"]
-                    } else {
-                        vec!["comments", "add", key, "kept local", "--offline", "--json"]
-                    };
-                    let command = a.cmd(args);
-                    let written = if scenario == "rotate" {
-                        command.env("BEAD_ROTATE_BYTES", "1").run()
-                    } else {
-                        command.run()
-                    };
-                    written.assert_ok();
-                })
-            },
-        );
-        assert!(met.is_some(), "{scenario}: the unlocked window was reached");
+        let command = if scenario == "automatic" {
+            a.cmd(["comments", "add", key, "online", "--json"])
+        } else {
+            a.cmd(["sync", "--json"])
+        };
+        let (published, ()) = window.run_at("sync.after-round", command, || {
+            let command = if scenario == "claim" {
+                a.cmd(["claim", key, "--offline", "--json"])
+            } else {
+                a.cmd(["comments", "add", key, "kept local", "--offline", "--json"])
+            };
+            let written = if scenario == "rotate" {
+                command.env("BEAD_ROTATE_BYTES", "1").run()
+            } else {
+                command.run()
+            };
+            written.assert_ok();
+        });
         published.assert_ok();
 
         b.bead(["sync"]);

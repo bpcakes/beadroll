@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use beadroll_test_support::{Gate, Json, Machine, ProcessGroup, Run, beside, code, parse_json};
+use beadroll_test_support::{Gate, Json, Machine, ProcessGroup, Run, code, parse_json};
 
 fn message(run: &Run) -> String {
     let document = parse_json(&run.stderr)
@@ -69,16 +69,10 @@ fn a_fetch_that_loses_to_another_fetch_tries_again() {
     let (sandbox, a) = crate::rust_only_tracker("again");
     let other = broken_fetch_ref(&a);
     let gate = Gate::new(&sandbox, "fetch-again");
-    let failpoints = format!("fetch.retry={}", gate.action());
-    let (synced, met) = beside(
-        || {
-            let sync = a.cmd(["sync", "--json"]);
-            sync.env("BEAD_FAILPOINTS", &failpoints).run()
-        },
-        |finished| gate.meet(finished, || std::fs::remove_file(&other)),
-    );
-    let met = met.unwrap_or_else(|| panic!("no second attempt: {}", synced.stderr));
-    met.expect("the other fetch's ref went");
+    let (synced, removed) = gate.run_at("fetch.retry", a.cmd(["sync", "--json"]), || {
+        std::fs::remove_file(&other)
+    });
+    removed.expect("the other fetch's ref went");
     synced.assert_ok();
 }
 

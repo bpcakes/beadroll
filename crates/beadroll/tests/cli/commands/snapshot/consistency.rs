@@ -20,20 +20,7 @@ fn titles(snapshot: &Json) -> Vec<&str> {
 
 fn snapshot_during(sandbox: &Sandbox, machine: &Machine, point: &str, step: impl FnOnce()) -> Json {
     let gate = Gate::new(sandbox, "snapshot");
-    let (run, met) = beside(
-        || {
-            machine
-                .cmd(["snapshot", "--json"])
-                .failpoints(&gate.at(point))
-                .run()
-        },
-        |finished| gate.meet(finished, step),
-    );
-    assert!(
-        met.is_some(),
-        "snapshot never reached {point}: {}",
-        run.stderr
-    );
+    let (run, ()) = gate.run_at(point, machine.cmd(["snapshot", "--json"]), step);
     run.assert_json()
 }
 
