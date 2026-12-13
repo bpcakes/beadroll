@@ -69,13 +69,16 @@ fn diff_sync_preserves_fallback_details_and_propagates_fatal_errors() {
     assert_sync_errors("diff");
 }
 
-fn epic_branches(machine: &Machine) -> [String; 5] {
+fn branch_delta(machine: &Machine, change: impl FnOnce([&str; 4])) -> (Json, String, String) {
     let source = machine.create_with("Epic A", &["-t", "epic"]);
     let target = machine.create_with("Epic B", &["-t", "epic"]);
     let child = machine.create_with("Child", &["--parent", &source]);
     let sub = machine.create_with("Sub-epic", &["-t", "epic", "--parent", &source]);
     let grandchild = machine.create_with("Grandchild", &["--parent", &sub]);
-    [source, target, child, sub, grandchild]
+    let delta = epic_delta(machine, &source, || {
+        change([&target, &child, &sub, &grandchild])
+    });
+    (delta, child, grandchild)
 }
 
 fn epic_delta(machine: &Machine, epic: &str, change: impl FnOnce()) -> Json {
@@ -99,10 +102,9 @@ fn operations(delta: &Json) -> Vec<(&str, &str)> {
 #[test]
 fn diff_epic_includes_parent_removal_when_child_leaves_epic() {
     let (_sandbox, a) = crate::tracker("a");
-    let [epic_a, epic_b, child, sub, grandchild] = epic_branches(&a);
-    let delta = epic_delta(&a, &epic_a, || {
-        a.bead(["update", &child, "--parent", &epic_b]).unwrap();
-        a.bead(["dep", "remove", &grandchild, &sub, "--type", "parent-child"])
+    let (delta, child, grandchild) = branch_delta(&a, |[epic_b, child, sub, grandchild]| {
+        a.bead(["update", child, "--parent", epic_b]).unwrap();
+        a.bead(["dep", "remove", grandchild, sub, "--type", "parent-child"])
             .unwrap();
     });
     let removed_issues = operations(&delta);
@@ -123,15 +125,14 @@ fn diff_epic_includes_parent_removal_when_child_leaves_epic() {
 #[test]
 fn diff_epic_keeps_pre_move_activity_and_excludes_post_move_activity() {
     let (_sandbox, a) = crate::tracker("a");
-    let [epic_a, epic_b, child, sub, grandchild] = epic_branches(&a);
-    let delta = epic_delta(&a, &epic_a, || {
-        a.bead(["comments", "add", &child, "comment while under epic A"]);
-        a.bead(["update", &child, "--parent", &epic_b]).unwrap();
-        a.bead(["comments", "add", &child, "comment after moving to epic B"]);
+    let (delta, ..) = branch_delta(&a, |[epic_b, child, sub, grandchild]| {
+        a.bead(["comments", "add", child, "comment while under epic A"]);
+        a.bead(["update", child, "--parent", epic_b]).unwrap();
+        a.bead(["comments", "add", child, "comment after moving to epic B"]);
 
-        a.bead(["comments", "add", &grandchild, "grandchild under epic A"]);
-        a.bead(["update", &sub, "--parent", &epic_b]).unwrap();
-        a.bead(["comments", "add", &grandchild, "grandchild under epic B"]);
+        a.bead(["comments", "add", grandchild, "grandchild under epic A"]);
+        a.bead(["update", sub, "--parent", epic_b]).unwrap();
+        a.bead(["comments", "add", grandchild, "grandchild under epic B"]);
     });
     let includes = |text: &str| {
         delta["events"]

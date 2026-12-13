@@ -16,8 +16,7 @@ fn texts(values: &[Json]) -> BTreeSet<String> {
 
 #[test]
 fn two_machines_converge_and_flag_what_both_changed() {
-    let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, y } = two_machines(&sandbox);
+    let (_sandbox, TwoMachines { a, b, x, y }) = two_machines();
     assert_eq!(b.show(&x)["description"].as_str(), Some("original"));
     a.bead([
         "update",
@@ -79,8 +78,7 @@ fn two_machines_converge_and_flag_what_both_changed() {
 
 #[test]
 fn an_edit_made_after_seeing_another_is_not_a_conflict() {
-    let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
+    let (_sandbox, TwoMachines { a, b, x, .. }) = two_machines();
     a.bead(["update", &x, "--priority", "0"]);
     a.bead(["sync"]);
     b.bead(["sync"]);
@@ -94,8 +92,7 @@ fn an_edit_made_after_seeing_another_is_not_a_conflict() {
 
 #[test]
 fn removing_a_label_only_removes_what_the_remover_saw() {
-    let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
+    let (_sandbox, TwoMachines { a, b, x, .. }) = two_machines();
     a.bead(["update", &x, "--add-label", "urgent"]);
     settle(&[&a, &b]);
     b.bead(["update", &x, "--add-label", "urgent"]);
@@ -109,8 +106,7 @@ fn removing_a_label_only_removes_what_the_remover_saw() {
 
 #[test]
 fn status_disagreement_holds_dependents_until_settled() {
-    let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, y } = two_machines(&sandbox);
+    let (_sandbox, TwoMachines { a, b, x, y }) = two_machines();
     a.bead(["dep", "add", &y, &x]);
     settle(&[&a, &b]);
     a.bead(["close", &x, "--reason", "done"]);
@@ -133,8 +129,7 @@ fn status_disagreement_holds_dependents_until_settled() {
 
 #[test]
 fn same_child_number_on_two_machines_is_renumbered_identically() {
-    let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
+    let (_sandbox, TwoMachines { a, b, x, .. }) = two_machines();
     let (first, second) = (format!("{x}.1"), format!("{x}.2"));
     assert_eq!(offline_child(&a, "child made on a", &x), first);
     assert_eq!(offline_child(&b, "child made on b", &x), first);
@@ -152,8 +147,7 @@ fn same_child_number_on_two_machines_is_renumbered_identically() {
 
 #[test]
 fn an_online_child_answers_the_key_its_publish_settled() {
-    let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
+    let (_sandbox, TwoMachines { a, b, x, .. }) = two_machines();
     let first = first_child(&a, "on a", &x);
     let made = b.bead(["create", "on b", "--parent", &x]).unwrap();
     let key = json_id(&made);
@@ -169,31 +163,28 @@ fn an_online_child_answers_the_key_its_publish_settled() {
     );
 }
 
-fn exchange_reasons(a: &Machine, b: &Machine, key: &str, action: &str, reasons: [&str; 2]) {
-    a.bead([action, key, "-r", reasons[0], "--offline"]);
-    b.bead([action, key, "-r", reasons[1]]);
-    settle(&[a, b]);
-}
+impl TwoMachines {
+    fn exchange_reasons(&self, action: &str, reasons: [&str; 2]) {
+        self.a
+            .bead([action, &self.x, "-r", reasons[0], "--offline"]);
+        self.b.bead([action, &self.x, "-r", reasons[1]]);
+        settle(&[&self.a, &self.b]);
+    }
 
-fn dependent(a: &Machine, b: &Machine, key: &str) -> String {
-    let after = a.create("after x");
-    a.bead(["dep", "add", &after, key]);
-    b.bead(["sync"]);
-    after
+    fn dependent(&self) -> String {
+        let after = self.a.create("after x");
+        self.a.bead(["dep", "add", &after, &self.x]);
+        self.b.bead(["sync"]);
+        after
+    }
 }
 
 #[test]
 fn closes_with_different_reasons_are_a_conflict_a_new_close_settles() {
-    let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let after = dependent(&a, &b, &x);
-    exchange_reasons(
-        &a,
-        &b,
-        &x,
-        "close",
-        ["fixed in abc", "duplicate of another"],
-    );
+    let (_sandbox, pair) = two_machines();
+    let after = pair.dependent();
+    pair.exchange_reasons("close", ["fixed in abc", "duplicate of another"]);
+    let TwoMachines { a, b, x, .. } = pair;
     let shown = a.show(&x);
     let reasons: Vec<&str> = (shown["conflicts"]["status"].as_array())
         .unwrap_or_else(|| panic!("no status conflict: {shown:?}"))
@@ -218,11 +209,12 @@ fn closes_with_different_reasons_are_a_conflict_a_new_close_settles() {
 
 #[test]
 fn deletes_with_different_reasons_are_one_tombstone() {
-    let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let after = dependent(&a, &b, &x);
-    exchange_reasons(&a, &b, &x, "delete", ["a duplicate", "obsolete"]);
-    assert!(a.show(&x).get("conflicts").is_none(), "{:?}", a.show(&x));
+    let (_sandbox, pair) = two_machines();
+    let after = pair.dependent();
+    pair.exchange_reasons("delete", ["a duplicate", "obsolete"]);
+    let TwoMachines { a, x, .. } = pair;
+    let shown = a.show(&x);
+    assert!(shown.get("conflicts").is_none(), "{shown:?}");
     assert!(
         a.ready().contains(&after),
         "{after} is held behind a deleted issue"
@@ -231,17 +223,15 @@ fn deletes_with_different_reasons_are_one_tombstone() {
 
 #[test]
 fn closes_with_the_same_reason_agree() {
-    let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    exchange_reasons(&a, &b, &x, "close", ["done", "done"]);
-    let shown = a.show(&x);
+    let (_sandbox, pair) = two_machines();
+    pair.exchange_reasons("close", ["done", "done"]);
+    let shown = pair.a.show(&pair.x);
     assert!(shown.get("conflicts").is_none(), "{shown:?}");
 }
 
 #[test]
 fn concurrent_sync_from_three_machines_all_succeed() {
-    let sandbox = crate::sandbox();
-    let TwoMachines { a, b, .. } = two_machines(&sandbox);
+    let (sandbox, TwoMachines { a, b, .. }) = two_machines();
     let c = Machine::new(&sandbox, "c").synced();
     for machine in [&a, &b, &c] {
         for n in 0..3 {

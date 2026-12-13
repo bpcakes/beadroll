@@ -20,8 +20,7 @@ fn uuid_version(text: &str) -> Option<u128> {
 
 #[test]
 fn every_event_carries_machine_agent_and_thread() {
-    let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
+    let (_sandbox, TwoMachines { a, b, x, .. }) = two_machines();
     b.cmd(["comments", "add", &x, "from a claude session"])
         .agent("claude")
         .thread("0f0f0f0f-claude-session")
@@ -64,8 +63,7 @@ fn a_damaged_line_is_reported_not_fatal() {
 
 #[test]
 fn one_corrupt_event_does_not_stop_the_tracker() {
-    let sandbox = crate::sandbox();
-    let TwoMachines { a, x, y, .. } = two_machines(&sandbox);
+    let (_sandbox, TwoMachines { a, x, y, .. }) = two_machines();
     let events = journal_events(&a);
     let victim = events
         .iter()
@@ -94,8 +92,7 @@ fn title(event: &Json) -> &Json {
 
 #[test]
 fn a_copied_machine_identity_is_detected() {
-    let sandbox = crate::sandbox();
-    let TwoMachines { a, b, .. } = two_machines(&sandbox);
+    let (sandbox, TwoMachines { a, b, .. }) = two_machines();
     let twin = Machine::new(&sandbox, "twin");
     copy_tree(a.home(), twin.home());
     a.bead(["create", "made on the original"]);
