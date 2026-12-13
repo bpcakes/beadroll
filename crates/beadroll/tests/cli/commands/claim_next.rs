@@ -1,6 +1,7 @@
+use beadroll_test_support::events::Event;
 use beadroll_test_support::{Json, Machine, Run, Sandbox, code, git, json, json_ids, parse_json};
 
-use super::fixtures::{linked_record, ok, record};
+use super::fixtures::{linked_record, ok, plant_accepted_attempt, record};
 
 fn issue(key: &str, priority: i64, parent: Option<&str>) -> Json {
     let more = json!({"priority": priority, "title": (format!("Issue {key}"))});
@@ -418,37 +419,14 @@ fn claim_next_rejects_non_claim_accepted_attempt_and_keeps_receipt() {
     a.bead(["sync"]);
 
     let cmd_args = ["claim", "--next", "--json"];
-    let crashed = a
-        .cmd(cmd_args)
-        .failpoints("ownership.before-publish=exit(98)")
-        .run();
-    assert_eq!(crashed.returncode(), 98, "{}", crashed.stderr);
-
-    let pending_dir = a.store().join("pending");
-    let receipt = std::fs::read_dir(&pending_dir)
-        .expect("pending dir")
-        .map(|entry| entry.expect("entry").path())
-        .find(|path| path.extension().and_then(|e| e.to_str()) == Some("command"))
-        .expect("pending receipt");
-    let attempt_id = receipt
-        .file_stem()
-        .expect("stem")
-        .to_str()
-        .expect("utf8")
-        .to_owned();
-    let _ = std::fs::remove_file(pending_dir.join(format!("{attempt_id}.json")));
-
-    // Plant a valid-JSON release event under the claim --next receipt's attempt ID.
-    let claims_dir = a.store().join("events").join(a.id()).join("claims");
-    std::fs::create_dir_all(&claims_dir).expect("claims dir");
-    let release_line = format!(
-        "{{\"v\":1,\"id\":\"{attempt_id}\",\"replica\":\"{}\",\"deps\":[\"{uid}\"],\
-         \"actor\":{{\"agent\":\"codex\",\"thread\":\"a-thread-0001\"}},\"op\":\"release\",\
-         \"issue\":\"{uid}\",\"data\":{{}}}}\n",
-        a.id()
-    );
-    std::fs::write(claims_dir.join(format!("{attempt_id}.json")), release_line)
-        .expect("write release attempt");
+    let receipt = plant_accepted_attempt(&a, &cmd_args, |id| {
+        Event::new(id, "release")
+            .replica(&a.id())
+            .deps(&[&uid])
+            .actor(json!({"agent": "codex", "thread":"a-thread-0001"}))
+            .issue(&uid)
+            .json()
+    });
 
     let retried = a.cmd(cmd_args).run();
     assert_eq!(retried.returncode(), 1, "{}", retried.stdout);
