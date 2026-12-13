@@ -1,7 +1,7 @@
 use super::*;
 use crate::journal::{Journal, JournalOrder};
 use crate::json::{Fields, Object};
-use crate::testing::event_header;
+use crate::testing::{event_header, journal_event_id as eid, journal_id as id};
 
 fn entries() -> Vec<HistoryEntry> {
     vec![
@@ -55,14 +55,6 @@ fn a_cache_reads_back_as_the_entries_written() {
 fn an_empty_history_can_have_a_redundant_count_byte() {
     assert_eq!(cached(&[]), [0]);
     assert_eq!(from_cached(&[0x80, 0]), Some(Vec::new()));
-}
-
-fn id(n: u64) -> String {
-    format!("0190{n:04x}-0000-7000-8000-{n:012x}")
-}
-
-fn eid(n: u64) -> EventId {
-    EventId::parse(&id(n)).unwrap()
 }
 
 fn history_rows(events: impl IntoIterator<Item = Value>) -> Vec<HistoryEntry> {

@@ -1,6 +1,6 @@
-use beadroll_test_support::{Json, Machine, Sandbox, code, json};
+use beadroll_test_support::{Json, Machine, Sandbox, code, compact_json, json};
 
-use super::fixtures::{alone, as_written};
+use super::fixtures::alone;
 
 const CREATED: &str = "2026-01-01T00:00:00Z";
 
@@ -73,7 +73,7 @@ fn show_update_claim_and_takeover_answer_with_each_issue_as_show_gives_it_alone(
         "ex-zeta", "ex-alpha", "ex-zeta", "ex-src", "ex-done", "ex-wait",
     ];
     let shown = a.bead(["show"].into_iter().chain(keys)).unwrap();
-    assert_eq!(as_written(&shown), alone(&a, &keys));
+    assert_eq!(compact_json(&shown), alone(&a, &keys));
     assert_eq!(
         dependents(&shown[0]),
         [
@@ -101,13 +101,13 @@ fn show_update_claim_and_takeover_answer_with_each_issue_as_show_gives_it_alone(
         ])
         .unwrap();
     assert_eq!(
-        as_written(&updated),
+        compact_json(&updated),
         alone(&a, &["ex-alpha", "ex-zeta", "ex-alpha"])
     );
 
     let claimed = a.bead(["claim", "ex-zeta", "ex-src", "ex-zeta"]).unwrap();
     assert_eq!(
-        as_written(&claimed),
+        compact_json(&claimed),
         alone(&a, &["ex-zeta", "ex-src", "ex-zeta"])
     );
 
@@ -122,7 +122,7 @@ fn show_update_claim_and_takeover_answer_with_each_issue_as_show_gives_it_alone(
         .thread("successor")
         .json()
         .unwrap();
-    assert_eq!(as_written(&taken), alone(&a, &["ex-src", "ex-zeta"]));
+    assert_eq!(compact_json(&taken), alone(&a, &["ex-src", "ex-zeta"]));
     for item in taken.as_array().unwrap() {
         let owner = item["claim"]["owner"].as_str().unwrap();
         assert!(owner.contains(":successor@"), "{owner}");

@@ -6,20 +6,14 @@ use crate::json::{self, Format, parse};
 use crate::projection::Record;
 use crate::projection::tests::{HistoryKind, history};
 
+use crate::testing::{journal_event_id as eid, journal_id as id};
+
 fn line(n: u64, op: &str, issue: Option<u64>, data: &str) -> String {
-    let id = id(n);
-    let issue = issue.map_or_else(|| id.clone(), id_of);
+    let event = id(n);
+    let issue = issue.map_or_else(|| event.clone(), id);
     format!(
-        r#"{{"v":1,"id":"{id}","replica":"a","deps":[],"actor":{{"agent":"t"}},"op":"{op}","issue":"{issue}","data":{data}}}"#
+        r#"{{"v":1,"id":"{event}","replica":"a","deps":[],"actor":{{"agent":"t"}},"op":"{op}","issue":"{issue}","data":{data}}}"#
     )
-}
-
-fn id(n: u64) -> String {
-    format!("0190{:04x}-0000-7000-8000-{:012x}", n % 0x1_0000, n)
-}
-
-fn id_of(n: u64) -> String {
-    id(n)
 }
 
 fn segment(lines: &[&str]) -> Vec<u8> {
@@ -333,7 +327,6 @@ fn a_copy_written_otherwise_is_another_content() {
 
 #[test]
 fn causal_past_of_excludes_concurrent_and_later_events_and_rejects_missing_deps() {
-    let eid = |n: u64| EventId::parse(&id(n)).unwrap();
     let e1 = eid(1);
     let e2 = eid(2);
     let e3 = eid(3);
@@ -402,7 +395,6 @@ fn causal_past_of_excludes_concurrent_and_later_events_and_rejects_missing_deps(
 fn settled_problems_and_causal_past_keep_typed_event_ids_and_targets() {
     use crate::state::Target;
 
-    let eid = |n: u64| EventId::parse(&id(n)).unwrap();
     let mut journal = Journal::new();
     let malformed_ancestor = format!(
         "{{\"v\":1,\"id\":\"{}\",\"replica\":\"a\",\"deps\":[],\"op\":\"init\",\"data\":\"bad\"}}\n",
@@ -462,7 +454,6 @@ fn settled_problems_and_causal_past_keep_typed_event_ids_and_targets() {
 
 #[test]
 fn same_origin_attempt_and_sequenced_records_keep_distinct_journal_orders() {
-    let eid = |n: u64| EventId::parse(&id(n)).unwrap();
     let value = |n: u64, op: &str| parse(line(n, op, None, "{}").as_bytes()).unwrap().value;
     let mut journal = Journal::new();
     journal.add(

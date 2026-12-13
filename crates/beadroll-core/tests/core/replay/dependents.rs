@@ -1,9 +1,8 @@
 use beadroll_core::event::Field;
-use beadroll_core::json::{Format, write};
 use beadroll_core::state::{Issue, State};
 use beadroll_test_support::events::{Event, id, state};
 use beadroll_test_support::values::Draws;
-use beadroll_test_support::{Json, json};
+use beadroll_test_support::{Json, compact_json, json};
 
 struct History {
     events: Vec<Json>,
@@ -68,10 +67,6 @@ impl History {
     }
 }
 
-fn text(value: &Json) -> String {
-    write(value, Format::COMPACT).unwrap()
-}
-
 fn reference(st: &State, issue: &Issue) -> Json {
     let uid = issue.uid().to_string();
     let mut found = Vec::new();
@@ -109,11 +104,26 @@ fn agree(st: &State, asked: &[&Issue]) -> Vec<Vec<String>> {
         .map(|issue| {
             let together = Json::from(st.detail_with(issue.hydrated().unwrap(), &dependents));
             let alone = Json::from(st.detail(issue.hydrated().unwrap()));
-            assert_eq!(text(&together), text(&alone), "{}", issue.key());
+            assert_eq!(
+                compact_json(&together),
+                compact_json(&alone),
+                "{}",
+                issue.key()
+            );
             let shared = Json::from(details.of(issue.hydrated().unwrap()));
-            assert_eq!(text(&shared), text(&alone), "{}", issue.key());
+            assert_eq!(
+                compact_json(&shared),
+                compact_json(&alone),
+                "{}",
+                issue.key()
+            );
             let listed = &together["dependents"];
-            assert_eq!(text(listed), text(&reference(st, issue)), "{}", issue.key());
+            assert_eq!(
+                compact_json(listed),
+                compact_json(&reference(st, issue)),
+                "{}",
+                issue.key()
+            );
             (listed.as_array().unwrap().iter())
                 .map(|dep| {
                     let part = |name: &str| dep[name].as_str().unwrap_or("null").to_owned();
@@ -324,17 +334,17 @@ fn issues_asked_twice_or_not_at_all_get_the_detail_they_would_alone() {
     );
     let made = st.dependents_of([source]);
     assert_eq!(
-        text(&Json::from(
+        compact_json(&Json::from(
             st.detail_with(target.hydrated().unwrap(), &made)
         )),
-        text(&Json::from(st.detail(target.hydrated().unwrap())))
+        compact_json(&Json::from(st.detail(target.hydrated().unwrap())))
     );
     for asked in [vec![source, other], vec![source], vec![]] {
         let details = st.details_of(asked.iter().copied());
         for issue in [target, other, source] {
             assert_eq!(
-                text(&Json::from(details.of(issue.hydrated().unwrap()))),
-                text(&Json::from(st.detail(issue.hydrated().unwrap()))),
+                compact_json(&Json::from(details.of(issue.hydrated().unwrap()))),
+                compact_json(&Json::from(st.detail(issue.hydrated().unwrap()))),
                 "{} among {} asked",
                 issue.key(),
                 asked.len()
@@ -350,10 +360,10 @@ fn issues_asked_twice_or_not_at_all_get_the_detail_they_would_alone() {
     let later = h.state();
     let found = later.dependents_of(later.issues());
     assert_eq!(
-        text(&Json::from(
+        compact_json(&Json::from(
             st.detail_with(target.hydrated().unwrap(), &found)
         )),
-        text(&Json::from(st.detail(target.hydrated().unwrap())))
+        compact_json(&Json::from(st.detail(target.hydrated().unwrap())))
     );
     let target_later = named(&later, "dd-target");
     assert_eq!(
@@ -367,10 +377,10 @@ fn issues_asked_twice_or_not_at_all_get_the_detail_they_would_alone() {
     let none = st.dependents_of([]);
     for issue in [target, other, source] {
         assert_eq!(
-            text(&Json::from(
+            compact_json(&Json::from(
                 st.detail_with(issue.hydrated().unwrap(), &none)
             )),
-            text(&Json::from(st.detail(issue.hydrated().unwrap())))
+            compact_json(&Json::from(st.detail(issue.hydrated().unwrap())))
         );
     }
 }

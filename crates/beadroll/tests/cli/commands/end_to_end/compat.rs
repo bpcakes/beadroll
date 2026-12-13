@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 
-use beadroll_core::json::{Format, write};
 use beadroll_test_support::{Json, json, parse_json};
 
 fn records() -> Vec<Json> {
@@ -40,18 +39,16 @@ fn rows(export: &str) -> Vec<Json> {
 fn import_export_round_trips_beads_records() {
     let (sandbox, a) = crate::fresh_machine("a");
     let records = records();
-    let source = sandbox.root().join("issues.jsonl");
-    let mut text = String::new();
+    let mut input = Vec::new();
     for record in &records {
         let mut line = record.as_object().unwrap().clone();
         line.insert(
             "source_repo_path".into(),
             Json::from("/private/machine/path"),
         );
-        text += &write(&Json::from(line), Format::ASCII).unwrap();
-        text += "\n";
+        input.push(Json::from(line));
     }
-    std::fs::write(&source, text).unwrap();
+    let source = sandbox.records("issues.jsonl", &input);
     let source = source.to_str().unwrap();
     let init = a
         .bead(["init", "--prefix", "ex", "--import", source])
