@@ -1,3 +1,5 @@
+use beadroll_test_support::events::ordered_id;
+
 use crate::id::EventId;
 use crate::json::{Fields, Object, Value};
 
@@ -26,6 +28,11 @@ pub(crate) fn event_header(
         .with("deps", Value::Array(ids))
 }
 
+/// Returns the typed ID for an event from the ordered history fixtures.
+pub(crate) fn ordered_event_id(n: impl TryInto<u64>) -> EventId {
+    EventId::parse(&ordered_id(n)).unwrap()
+}
+
 pub(crate) fn ordered_event<N: Copy + TryInto<u64>>(
     n: N,
     replica: &str,
@@ -34,7 +41,6 @@ pub(crate) fn ordered_event<N: Copy + TryInto<u64>>(
     issue: N,
     data: Object,
 ) -> Value {
-    use beadroll_test_support::events::ordered_id;
     event_header(
         &ordered_id(n),
         replica,

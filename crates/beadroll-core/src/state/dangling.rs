@@ -379,44 +379,43 @@ mod tests {
             assert!(!Dangling::valid_value(&value), "{bad}");
             assert!(Dangling::from_value(value).is_none(), "{bad}");
         }
-        for (raw_kind, expected_export) in [
+        for (raw, id, kind, expected_export) in [
             (
                 r#"{"depends_on_id":"ex-1"}"#,
+                "ex-1",
+                BLOCKS,
                 r#"{"depends_on_id":"ex-1","issue_id":"ex-self","created_at":null,"created_by":null,"metadata":"{}","thread_id":""}"#,
             ),
             (
                 r#"{"depends_on_id":"ex-1","type":null}"#,
+                "ex-1",
+                BLOCKS,
                 r#"{"depends_on_id":"ex-1","type":null,"issue_id":"ex-self","created_at":null,"created_by":null,"metadata":"{}","thread_id":""}"#,
             ),
             (
                 r#"{"depends_on_id":"ex-1","type":""}"#,
+                "ex-1",
+                BLOCKS,
                 r#"{"depends_on_id":"ex-1","type":"","issue_id":"ex-self","created_at":null,"created_by":null,"metadata":"{}","thread_id":""}"#,
             ),
+            (
+                r#"{"depends_on_id":"ex-2","type":"tracks","note":"extra","metadata":"{\"a\":1}"}"#,
+                "ex-2",
+                "tracks",
+                r#"{"depends_on_id":"ex-2","type":"tracks","note":"extra","metadata":"{\"a\":1}","issue_id":"ex-self","created_at":null,"created_by":null,"thread_id":""}"#,
+            ),
         ] {
-            let dep = parse_dangling(raw_kind);
-            assert_eq!(dep.depends_on_id(), "ex-1");
-            assert_eq!(dep.kind(), BLOCKS, "{raw_kind}");
-            assert_eq!(
-                write(&Value::from(&dep), Format::COMPACT).unwrap(),
-                raw_kind
-            );
+            let dep = parse_dangling(raw);
+            assert_eq!(dep.depends_on_id(), id, "{raw}");
+            assert_eq!(dep.kind(), kind, "{raw}");
+            assert_eq!(write(&Value::from(&dep), Format::COMPACT).unwrap(), raw);
             let exported = Value::from(dep.to_exported_object("ex-self"));
             assert_eq!(
                 write(&exported, Format::COMPACT).unwrap(),
                 expected_export,
-                "{raw_kind}"
+                "{raw}"
             );
         }
-        let raw =
-            r#"{"depends_on_id":"ex-2","type":"tracks","note":"extra","metadata":"{\"a\":1}"}"#;
-        let dep = parse_dangling(raw);
-        assert_eq!(dep.kind(), "tracks");
-        assert_eq!(write(&Value::from(&dep), Format::COMPACT).unwrap(), raw);
-        let exported = Value::from(dep.to_exported_object("ex-self"));
-        assert_eq!(
-            write(&exported, Format::COMPACT).unwrap(),
-            r#"{"depends_on_id":"ex-2","type":"tracks","note":"extra","metadata":"{\"a\":1}","issue_id":"ex-self","created_at":null,"created_by":null,"thread_id":""}"#
-        );
     }
 
     #[test]

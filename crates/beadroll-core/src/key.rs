@@ -160,16 +160,13 @@ mod tests {
             mint_key("ex", "s", Some("ex-1"), &[]).as_deref(),
             Ok("ex-1.1")
         );
-        let most = format!("ex-1.{MOST}");
-        assert_eq!(
-            mint_key("ex", "s", Some("ex-1"), &[&most]),
-            Err(MintError::NumberTooLong("ex-1".into()))
-        );
-        let beyond = format!("ex-1.{}", "1".repeat(40));
-        assert_eq!(
-            mint_key("ex", "s", Some("ex-1"), &[&beyond]),
-            Err(MintError::NumberTooLong("ex-1".into()))
-        );
+        for child in [format!("ex-1.{MOST}"), format!("ex-1.{}", "1".repeat(40))] {
+            assert_eq!(
+                mint_key("ex", "s", Some("ex-1"), &[&child]),
+                Err(MintError::NumberTooLong("ex-1".into())),
+                "{child}"
+            );
+        }
         assert_eq!(
             mint_key("ex", "s", Some("ex-1"), &[&format!("ex-1.{BELOW}")]).as_deref(),
             Ok(&*format!("ex-1.{MOST}"))
