@@ -151,12 +151,35 @@ impl<'a, I> Reader<'a, I> {
         usize::try_from(self.number()?).map_err(|_| Unreadable("an index"))
     }
 
+    pub(super) fn variant<T: Copy>(
+        &mut self,
+        options: &[T],
+        expected: &'static str,
+    ) -> Result<T, Unreadable> {
+        options
+            .get(self.index()?)
+            .copied()
+            .ok_or(Unreadable(expected))
+    }
+
     pub(crate) fn count(&mut self) -> Result<usize, Unreadable> {
         let n = usize::try_from(self.number()?).map_err(|_| Unreadable("a count"))?;
         if n > self.bytes.len() - self.at {
             return Err(Unreadable("a count"));
         }
         Ok(n)
+    }
+
+    pub(super) fn list<T>(
+        &mut self,
+        mut read: impl FnMut(&mut Self) -> Result<T, Unreadable>,
+    ) -> Result<Vec<T>, Unreadable> {
+        // The count is bounded by the bytes left, but each decoded item may be much larger.
+        let mut items = Vec::new();
+        for _ in 0..self.count()? {
+            items.push(read(self)?);
+        }
+        Ok(items)
     }
 
     pub(crate) fn text(&mut self) -> Result<String, Unreadable> {
@@ -176,11 +199,10 @@ impl<'a, I> Reader<'a, I> {
     }
 
     pub(crate) fn ids(&mut self) -> Result<Vec<EventId>, Unreadable> {
-        let n = self.count()?;
-        (0..n).map(|_| self.id()).collect()
+        self.list(Self::id)
     }
 
-    fn optional<T>(
+    pub(super) fn optional<T>(
         &mut self,
         read: impl FnOnce(&mut Self) -> Result<T, Unreadable>,
     ) -> Result<Option<T>, Unreadable> {
@@ -192,10 +214,7 @@ impl<'a, I> Reader<'a, I> {
     }
 
     pub(crate) fn op_name(&mut self) -> Result<OpName, Unreadable> {
-        OpName::ALL
-            .get(self.index()?)
-            .copied()
-            .ok_or(Unreadable("an operation"))
+        self.variant(&OpName::ALL, "an operation")
     }
 
     pub(crate) fn target(&mut self) -> Result<Target, Unreadable> {

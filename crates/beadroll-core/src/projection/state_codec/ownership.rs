@@ -10,10 +10,7 @@ pub(super) struct Ownership {
 }
 
 pub(super) fn write_ownership(w: &mut Writer, issue: &Issue) {
-    w.byte(u8::from(issue.claim.is_some()));
-    if let Some(claim) = &issue.claim {
-        write_claim(w, claim);
-    }
+    w.optional(issue.claim.as_deref(), write_claim);
     w.value(&Value::Int(issue.claim_generation.clone()));
     w.count(issue.provisional_claims.len());
     for offline in &issue.provisional_claims {
@@ -22,12 +19,9 @@ pub(super) fn write_ownership(w: &mut Writer, issue: &Issue) {
 }
 
 pub(super) fn read_ownership(r: &mut Reader<'_>) -> Result<Ownership, Unreadable> {
-    let claim = r.flag()?.then(|| read_claim(r)).transpose()?.map(Box::new);
+    let claim = r.optional(read_claim)?.map(Box::new);
     let claim_generation = read_int(r)?;
-    let mut provisional_claims = Vec::new();
-    for _ in 0..r.count()? {
-        provisional_claims.push(read_offline(r)?);
-    }
+    let provisional_claims = r.list(read_offline)?;
     Ok(Ownership {
         claim,
         claim_generation,
@@ -46,16 +40,14 @@ pub(super) fn write_unconfirmed(w: &mut Writer, entries: &[Unconfirmed]) {
 }
 
 pub(super) fn read_unconfirmed(r: &mut Reader<'_>) -> Result<Vec<Unconfirmed>, Unreadable> {
-    let mut entries = Vec::new();
-    for _ in 0..r.count()? {
-        entries.push(Unconfirmed {
+    r.list(|r| {
+        Ok(Unconfirmed {
             event: r.id()?,
             op: r.op_name()?,
             by: r.text()?,
             where_: r.optional_value()?,
-        });
-    }
-    Ok(entries)
+        })
+    })
 }
 
 pub(in super::super) fn write_how(w: &mut Writer, how: ClaimEnding) {
@@ -63,10 +55,7 @@ pub(in super::super) fn write_how(w: &mut Writer, how: ClaimEnding) {
 }
 
 pub(in super::super) fn read_how(r: &mut Reader<'_>) -> Result<ClaimEnding, Unreadable> {
-    ClaimEnding::ALL
-        .get(r.index()?)
-        .copied()
-        .ok_or(Unreadable("an ending"))
+    r.variant(&ClaimEnding::ALL, "an ending")
 }
 
 pub(super) fn read_ended(r: &mut Reader<'_>) -> Result<Ended, Unreadable> {
