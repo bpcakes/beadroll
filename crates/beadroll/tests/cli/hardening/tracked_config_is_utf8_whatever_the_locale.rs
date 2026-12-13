@@ -1,6 +1,8 @@
 use std::process::{Command, Stdio};
 
-use beadroll_test_support::{Invocation, Machine, Sandbox, code, parse_json};
+use beadroll_test_support::{Machine, Sandbox, code, parse_json};
+
+use crate::fixtures::in_locale;
 
 const REF: &str = "refs/beads/équipe";
 
@@ -26,10 +28,6 @@ fn installed(wanted: &str) -> String {
     found.to_owned()
 }
 
-fn under<'m>(invocation: Invocation<'m>, locale: &str) -> Invocation<'m> {
-    invocation.env("LC_ALL", locale).env("LANG", locale)
-}
-
 struct Setup {
     a: Machine,
     b: Machine,
@@ -53,7 +51,7 @@ fn reads_a_valid_utf8_config(wanted: &str) {
     let locale = installed(wanted);
     let sandbox = crate::sandbox();
     let Setup { b, .. } = set_up(&sandbox);
-    let info = under(b.cmd(["info", "--json"]), &locale).run();
+    let info = in_locale(b.cmd(["info", "--json"]), &locale).run();
     assert_eq!(
         info.returncode(),
         0,
@@ -77,7 +75,7 @@ fn latin1_claim_excludes_a_utf8_claim() {
     let sandbox = crate::sandbox();
     let Setup { a, b, key } = set_up(&sandbox);
     let claim = b.cmd(["claim", &key, "--json"]).thread("b-agent");
-    let first = under(claim, &latin1).run();
+    let first = in_locale(claim, &latin1).run();
     first.assert_ok();
     let second = a.cmd(["claim", &key, "--json"]).thread("a-agent").run();
     let refs = crate::fixtures::coordination_refs(sandbox.origin());

@@ -226,41 +226,18 @@ fn context_predecessors_pair_claim_owner_with_claim_branch() {
 #[test]
 fn claim_context_preserves_prior_work_commit_history() {
     let (_sandbox, a) = crate::tracker("git-ctx");
+    let commit = |file: &str, text: &str, marker: &str| {
+        std::fs::write(a.checkout().join(file), text).unwrap();
+        git(["add", file], Some(a.checkout()));
+        a.git(&["commit", "-q", "-m", marker]);
+    };
     git(["checkout", "-b", "work-branch"], Some(a.checkout()));
-    std::fs::write(a.checkout().join("prior.txt"), "prior\n").unwrap();
-    git(["add", "prior.txt"], Some(a.checkout()));
-    git(
-        [
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.invalid",
-            "commit",
-            "-q",
-            "-m",
-            "prior-work-marker",
-        ],
-        Some(a.checkout()),
-    );
+    commit("prior.txt", "prior\n", "prior-work-marker");
     let named = a.create_with("Named claim task", &["-p", "0"]);
     let next_task = a.create_with("Next claim task", &["-p", "1"]);
 
     git(["checkout", "main"], Some(a.checkout()));
-    std::fs::write(a.checkout().join("claimant.txt"), "claimant\n").unwrap();
-    git(["add", "claimant.txt"], Some(a.checkout()));
-    git(
-        [
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.invalid",
-            "commit",
-            "-q",
-            "-m",
-            "claimant-head-marker",
-        ],
-        Some(a.checkout()),
-    );
+    commit("claimant.txt", "claimant\n", "claimant-head-marker");
 
     let before = a.bead(["context", &named]).unwrap();
     let has_marker = |doc: &Json, needle: &str| {
