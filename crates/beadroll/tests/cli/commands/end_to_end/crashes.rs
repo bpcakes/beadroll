@@ -112,9 +112,9 @@ fn an_interrupted_append_is_repaired_before_the_next_write() {
     let segment = segments(&a.store()).remove(0);
     let torn = br#"{"v": 1, "id": "01a0c450-0000-7000-8000-00000000"#;
     crate::fixtures::append_bytes(&segment, torn);
-    assert_eq!(a.bead(["list"]).unwrap()["total"].as_i64(), Some(1));
+    assert_eq!(a.list(&[])["total"].as_i64(), Some(1));
     a.bead(["create", "written after the interruption"]);
-    assert_eq!(a.bead(["list"]).unwrap()["total"].as_i64(), Some(2));
+    assert_eq!(a.list(&[])["total"].as_i64(), Some(2));
     let saved = crate::fixtures::side_files(&segment, ".torn-");
     assert_eq!(saved.len(), 1, "{saved:?}");
     assert_eq!(std::fs::read(&saved[0]).unwrap(), torn);

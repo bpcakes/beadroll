@@ -42,12 +42,5 @@ fn resetting_the_ref_to_the_last_valid_commit_converges_without_loss() {
     assert_eq!(confirmed.len(), 1, "{claims:?}");
     assert_eq!(confirmed[0].0, key);
     assert!(confirmed[0].1.contains("c-thread"), "{claims:?}");
-    let listed = b.bead(["list", "--all", "--limit", "0"]).expect("a list");
-    let issues = listed["issues"].as_array().expect("a list of issues");
-    let mut titles: Vec<&str> = issues
-        .iter()
-        .map(|issue| issue["title"].as_str().expect("a title"))
-        .collect();
-    titles.sort_unstable();
-    assert_eq!(titles, ["other", "work"]);
+    assert_eq!(crate::fixtures::titles(&b), ["other", "work"]);
 }

@@ -183,7 +183,7 @@ fn init_imports_standard_input_once_for_its_prefix_and_its_records() {
         (started["prefix"].clone(), started["imported"].clone()),
         (json!("bd"), json!(2))
     );
-    let listed = machine.bead(["list", "--all", "--limit", "0"]).unwrap();
+    let listed = machine.list_all();
     assert_eq!(listed["total"], json!(2), "{listed:?}");
 }
 

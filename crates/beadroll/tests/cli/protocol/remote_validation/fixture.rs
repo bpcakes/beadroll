@@ -25,7 +25,7 @@ pub(super) fn set_up(sandbox: &Sandbox) -> Machine {
 }
 
 pub(super) fn first_issue(machine: &Machine) -> String {
-    let listed = machine.bead(["list", "--all"]).expect("a list of issues");
+    let listed = machine.list(&["--all"]);
     beadroll_test_support::json_id(&listed["issues"][0])
 }
 

@@ -78,7 +78,7 @@ fn a_repack_git_refuses_fails_neither_the_sync_nor_its_answer() {
         "{result:?}"
     );
     b.bead(["sync"]);
-    let listed = b.bead(["list", "--all", "--limit", "0"]).unwrap();
+    let listed = b.list_all();
     assert!(
         format!("{listed:?}").contains("after a refused repack"),
         "not published"

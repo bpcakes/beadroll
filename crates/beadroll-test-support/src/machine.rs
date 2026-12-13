@@ -191,6 +191,30 @@ impl Machine {
         crate::printed_id(self.bead(args))
     }
 
+    #[track_caller]
+    pub fn list(&self, options: &[&str]) -> Json {
+        self.bead(std::iter::once("list").chain(options.iter().copied()))
+            .expect("a list of issues")
+    }
+
+    #[track_caller]
+    pub fn list_all(&self) -> Json {
+        let listed = self.list(&["--all", "--limit", "0"]);
+        let issues = listed["issues"].as_array().expect("the listed issues");
+        assert_eq!(
+            listed["total"].as_i64(),
+            Some(i64::try_from(issues.len()).unwrap()),
+            "{listed:?}"
+        );
+        listed
+    }
+
+    #[track_caller]
+    pub fn show_listed(&self) -> Option<Json> {
+        let ids = crate::json_ids(&self.list_all()["issues"]);
+        self.bead(std::iter::once("show".to_owned()).chain(ids))
+    }
+
     pub fn show(&self, key: &str) -> Json {
         let shown = self.bead(["show", key]).expect("bead show prints a list");
         shown[0].clone()

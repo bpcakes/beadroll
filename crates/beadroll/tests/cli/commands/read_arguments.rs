@@ -279,7 +279,7 @@ fn an_empty_parent_or_type_is_refused() {
         "{}",
         refused.stderr
     );
-    let listed = machine.bead(["list", "--all", "--limit", "0"]).unwrap();
+    let listed = machine.list_all();
     assert_eq!(
         listed["total"],
         json!(1),

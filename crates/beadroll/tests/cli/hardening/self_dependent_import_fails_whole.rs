@@ -26,8 +26,7 @@ fn import_refuses_a_self_dependency_whole() {
             proc.stdout
         );
         assert_eq!(code(&proc), "VALIDATION", "{kind}");
-        let listed = machine.bead(["list", "--all", "--limit", "0"]);
-        let listed = listed.expect("a listing");
+        let listed = machine.list_all();
         assert_eq!(
             listed.get("total"),
             Some(&Json::from(0)),

@@ -127,14 +127,7 @@ fn import_refuses_nesting_that_not_every_machine_can_read() {
         );
         assert_eq!(code(&run), "VALIDATION", "{name}");
     }
-    let listed = m.bead(["list", "--all", "--limit", "0"]);
-    let listed = listed.expect("bead list prints a record");
-    let issues = listed["issues"].as_array().expect("a list of issues");
-    let titles: BTreeSet<&str> = issues
-        .iter()
-        .map(|issue| issue["title"].as_str().expect("a title"))
-        .collect();
-    assert_eq!(titles, BTreeSet::from(["ordinary work"]));
+    assert_eq!(crate::fixtures::titles(&m), ["ordinary work"]);
     let ordinary = sandbox.root().join("nested-50.jsonl");
     let nested_50 = record("ex-nested", 50, "custom");
     std::fs::write(&ordinary, nested_50).expect("the record to import");
@@ -159,8 +152,8 @@ fn import_refuses_nesting_that_not_every_machine_can_read() {
             assert_eq!(code(&run), "VALIDATION", "{depth}: {}", run.stderr);
             assert!(run.stderr.contains("more than 98 levels"), "{}", run.stderr);
         }
-        let listed = m.bead(["list", "--all", "--id", &key, "--limit", "0"]);
-        let total = listed.expect("bead list prints a record")["total"].as_i64();
+        let listed = m.list(&["--all", "--id", &key, "--limit", "0"]);
+        let total = listed["total"].as_i64();
         assert_eq!(total, Some(i64::from(accepted)), "{depth}");
     }
 }
@@ -194,7 +187,6 @@ fn peer_keeps_working_after_a_deep_import_elsewhere() {
     let listed = b.run(["list", "--all", "--limit", "0", "--json"]);
     assert_works(&listed, "the peer's list");
     let seen = parse_json(&listed.stdout).expect("bead list prints a record");
-    let first = a.bead(["list", "--all", "--limit", "0"]);
-    assert_eq!(ids(&seen), ids(&first.expect("bead list prints a record")));
+    assert_eq!(ids(&seen), ids(&a.list_all()));
     assert_eq!(ids(&seen).len(), 2, "{seen:?}");
 }

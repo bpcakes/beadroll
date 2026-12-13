@@ -128,9 +128,7 @@ fn the_subtree_at_any_depth_judged_on_the_whole_tracker() {
     }
     assert_eq!(a.run(["ready", "ex-t"]).stdout.trim(), "Nothing is ready");
     assert_eq!(ids(&a, &["--parent", "ex-e"]), ["ex-f"]);
-    let children = a
-        .bead(["list", "--parent", "ex-e", "--all", "--limit", "0"])
-        .unwrap();
+    let children = a.list(&["--parent", "ex-e", "--all", "--limit", "0"]);
     let children: BTreeSet<String> = json_ids(&children["issues"]).into_iter().collect();
     assert_eq!(children, set(&["ex-n", "ex-c", "ex-d", "ex-f", "ex-q"]));
     let filtered: [(&[&str], &[&str]); 5] = [

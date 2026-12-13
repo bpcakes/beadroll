@@ -98,7 +98,7 @@ fn repair_preserves_a_complete_record_that_only_lacks_newline() {
     assert_eq!(a.export(), expected);
     a.bead(["create", "after missing separator"]);
     a.bead(["sync"]);
-    let listed = a.bead(["list"]).expect("bead list prints a page");
+    let listed = a.list(&[]);
     assert_eq!(json_member(&listed, "total"), &json!(2));
     let torn = side_files(&segment, ".torn-");
     assert!(torn.is_empty(), "{torn:?}");

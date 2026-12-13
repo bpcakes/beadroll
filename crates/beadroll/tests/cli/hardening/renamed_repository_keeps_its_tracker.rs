@@ -36,7 +36,7 @@ fn fresh_clone_under_the_new_url_uses_the_published_tracker() {
     let sync = c.run(["sync", "--json"]);
     sync.assert_ok();
     assert_eq!(c.show(&issue)["title"].as_str(), Some("one"));
-    let listed = c.bead(["list"]).expect("bead list prints a record");
+    let listed = c.list(&[]);
     assert_eq!(listed["total"].as_i64(), Some(1));
     let unrelated = sandbox.clone("unrelated", Some(&sandbox.bare("unrelated.git")));
     reclone(&d, &renamed);

@@ -65,9 +65,7 @@ mod compat_custom_statuses {
         assert_eq!(statuses(&a.export()), BTreeMap::from(wanted));
         assert_eq!(a.ready(), BTreeSet::from(["ex-open".to_owned()]));
         assert_eq!(a.bead(["blocked"]), Some(json!([])));
-        let listed = a
-            .bead(["list", "--limit", "0"])
-            .expect("bead list prints a page");
+        let listed = a.list(&["--limit", "0"]);
         let ids: BTreeSet<String> = json_ids(&listed["issues"]).into_iter().collect();
         assert_eq!(
             ids,

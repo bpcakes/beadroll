@@ -7,7 +7,7 @@ fn setup(sandbox: &Sandbox) -> Machine {
 }
 
 fn sorted_ids(m: &Machine) -> Vec<String> {
-    let listed = m.bead(["list", "--all", "--limit", "0"]).unwrap();
+    let listed = m.list_all();
     let mut ids = json_ids(&listed["issues"]);
     ids.sort();
     ids
@@ -35,8 +35,7 @@ fn duplicate_ids_in_one_import_fail_whole() {
         proc.stdout.trim()
     );
     assert_eq!(code(&proc), "VALIDATION");
-    let listed = m.bead(["list", "--all", "--limit", "0"]).unwrap();
-    assert_eq!(listed["total"].as_i64(), Some(0), "{listed:?}");
+    crate::fixtures::assert_no_issues(&m);
 }
 
 #[test]

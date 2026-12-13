@@ -39,7 +39,7 @@ fn prune_now_on_the_private_sync_repo_during_syncs_is_transient() {
         "{codes:?}"
     );
     converge_and_compare(&[&a, &b], sandbox.origin());
-    let listed = b.bead(["list", "--all", "--limit", "0"]).expect("a list");
+    let listed = b.list_all();
     let issues = listed["issues"].as_array().expect("a list of issues");
     assert_eq!(issues.len(), 30);
 }

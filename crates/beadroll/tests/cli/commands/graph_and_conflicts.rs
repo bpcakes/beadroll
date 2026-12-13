@@ -439,7 +439,7 @@ fn conflicts_and_resolve_list_and_settle_concurrent_field_and_status_disputes() 
     let fields = listed["conflicts"][0]["fields"].as_object().unwrap();
     assert!(fields.contains_key("title") && fields.contains_key("status"));
 
-    let conflicted_list = a.bead(["list", "--conflicted", "-a"]).unwrap();
+    let conflicted_list = a.list(&["--conflicted", "-a"]);
     assert_eq!(json_ids(&conflicted_list["issues"]), [key.as_str()]);
 
     let ambiguous = a.run(["resolve", &key, "--json"]);

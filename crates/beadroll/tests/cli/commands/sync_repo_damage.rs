@@ -47,7 +47,7 @@ fn sync_rebuilds_a_damaged_sync_repo_once_and_info_lists_the_copy() {
         "{result:?}"
     );
     assert_eq!(result["pulled"].as_i64(), Some(1));
-    let listed = a.bead(["list"]).unwrap();
+    let listed = a.list(&[]);
     let mut titles: Vec<&str> = listed["issues"]
         .as_array()
         .unwrap()

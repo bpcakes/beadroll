@@ -36,7 +36,7 @@ fn full_segments_are_never_rewritten() {
         assert_eq!(before[*path], after[*path], "{path}");
     }
     let b = Machine::new(&sandbox, "b").synced();
-    let listed = b.bead(["list", "--limit", "0"]).unwrap();
+    let listed = b.list(&["--limit", "0"]);
     assert_eq!(listed["total"].as_i64(), Some(13));
 }
 

@@ -51,7 +51,7 @@ fn parallel_writers_lose_nothing_and_claim_is_exclusive() {
         a.cmd(["create", title]).cwd(*cwd).run().returncode()
     });
     assert_eq!(results, [0; 30]);
-    let listed = a.bead(["list", "--limit", "0"]).unwrap();
+    let listed = a.list(&["--limit", "0"]);
     assert_eq!(listed["total"].as_i64(), Some(30));
     let ids: BTreeSet<String> = json_ids(&listed["issues"]).into_iter().collect();
     assert_eq!(ids.len(), 30);
@@ -79,7 +79,7 @@ fn reads_work_when_the_store_is_read_only() {
         .unwrap();
     assert!(status.success(), "chmod -R a-w {}", a.home().display());
     assert_eq!(a.show(&key)["title"].as_str(), Some("readable"));
-    assert_eq!(a.bead(["list"]).unwrap()["total"].as_i64(), Some(1));
+    assert_eq!(a.list(&[])["total"].as_i64(), Some(1));
     assert_eq!(length(&a.bead(["ready"]).unwrap()), 1);
     assert_ne!(a.run(["create", "nope"]).returncode(), 0);
 }

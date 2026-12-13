@@ -18,7 +18,7 @@ use beadroll_core::replay::replay;
 use beadroll_store::{
     Workspace, claim_files, ensure_replica_id, load_journal, read_attempt, segment_files,
 };
-use beadroll_test_support::{Json, Machine, Run, Sandbox, converge, json_ids};
+use beadroll_test_support::{Json, Machine, Run, Sandbox, converge};
 
 struct TwoMachines {
     a: Machine,
@@ -69,14 +69,7 @@ pub(crate) fn settle(machines: &[&Machine]) {
     converge(machines);
     let views: Vec<String> = machines
         .iter()
-        .map(|m| {
-            let listed = m.bead(["list", "--all", "--limit", "0"]).unwrap();
-            let ids = json_ids(&listed["issues"]);
-            let shown = m
-                .bead(std::iter::once("show".to_owned()).chain(ids))
-                .unwrap();
-            write(&shown, Format::SORTED_ASCII).unwrap()
-        })
+        .map(|m| write(&m.show_listed().unwrap(), Format::SORTED_ASCII).unwrap())
         .collect();
     assert!(
         views.iter().all(|v| *v == views[0]),

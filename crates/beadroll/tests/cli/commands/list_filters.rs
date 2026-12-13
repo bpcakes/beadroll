@@ -1,4 +1,4 @@
-use beadroll_test_support::{Machine, json, json_ids, parse_json, printed_id};
+use beadroll_test_support::{Machine, json, json_ids, parse_json};
 
 use super::fixtures::{record, validation_errors};
 
@@ -13,8 +13,7 @@ fn refused(machine: &Machine, args: &[&str]) -> String {
 }
 
 fn listed(machine: &Machine, args: &[&str]) -> Vec<String> {
-    let answer = machine.bead(["list"].into_iter().chain(args.iter().copied()));
-    let mut ids = json_ids(&answer.expect("a list")["issues"]);
+    let mut ids = json_ids(&machine.list(args)["issues"]);
     ids.sort();
     ids
 }
@@ -28,10 +27,7 @@ fn parent_filter_matches_every_direct_parent() {
     machine.bead(["dep", "add", &child, &first, "--type", "parent-child"]);
     machine.bead(["dep", "add", &child, &second, "--type", "parent-child"]);
     for parent in [&first, &second] {
-        let result = machine
-            .bead(["list", "--all", "--parent", parent, "--limit", "0"])
-            .unwrap();
-        let ids = json_ids(&result["issues"]);
+        let ids = listed(&machine, &["--all", "--parent", parent, "--limit", "0"]);
         assert!(ids.contains(&child), "parent {parent}: {ids:?}");
     }
 }
@@ -42,20 +38,10 @@ fn a_status_named_beside_all_still_filters() {
     let open = a.create("open one");
     let closed = a.create("closed one");
     a.bead(["close", &closed, "--reason", "done"]);
-    for args in [
-        &["list", "-s", "closed"][..],
-        &["list", "-a", "-s", "closed"],
-    ] {
-        let listed = a.bead(args).expect("a list");
-        assert_eq!(
-            json_ids(&listed["issues"]),
-            std::slice::from_ref(&closed),
-            "{args:?}"
-        );
+    for args in [&["-s", "closed"][..], &["-a", "-s", "closed"]] {
+        assert_eq!(listed(&a, args), std::slice::from_ref(&closed), "{args:?}");
     }
-    let everything = a.bead(["list", "-a"]).expect("a list");
-    let mut ids = json_ids(&everything["issues"]);
-    ids.sort();
+    let ids = listed(&a, &["-a"]);
     let mut both = vec![open, closed];
     both.sort();
     assert_eq!(ids, both);
@@ -117,15 +103,14 @@ fn a_near_miss_of_a_status_is_answered_with_the_one_it_meant() {
 #[test]
 fn every_status_bead_sets_and_all_still_filter() {
     let (_sandbox, a) = crate::tracker("a");
-    let made = |title: &str| printed_id(a.bead(["create", title]));
-    let open = made("open one");
-    let claimed = made("claimed one");
+    let open = a.create("open one");
+    let claimed = a.create("claimed one");
     a.bead(["claim", &claimed]);
-    let blocked = made("blocked one");
+    let blocked = a.create("blocked one");
     a.bead(["update", &blocked, "--status", "blocked"]);
-    let closed = made("closed one");
+    let closed = a.create("closed one");
     a.bead(["close", &closed, "--reason", "done"]);
-    let deleted = made("deleted one");
+    let deleted = a.create("deleted one");
     a.bead(["delete", &deleted, "--reason", "a mistake"]);
     let sorted = |ids: &[&String]| {
         let mut ids: Vec<String> = ids.iter().map(|id| (*id).clone()).collect();
