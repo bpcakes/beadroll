@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use beadroll_test_support::{Json, code, json_find, parse_json};
 
-use super::fixtures::{HELP_COMMANDS, machine};
+use super::fixtures::HELP_COMMANDS;
 use crate::fixtures::error_document;
 
 fn fields(target: &Json) -> Vec<&str> {
@@ -111,8 +111,7 @@ fn schema_unresolved_guides_retryable_hint_and_claims() {
 
 #[test]
 fn schema_resolve_marks_take_and_value_exclusive_and_cli_rejects_both() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let key = a.create("Any issue");
 
     let schema = a.bead(["schema", "resolve"]).unwrap();
@@ -140,8 +139,7 @@ fn schema_resolve_marks_take_and_value_exclusive_and_cli_rejects_both() {
 
 #[test]
 fn schema_takeover_marks_reason_required_while_missing_reason_returns_validation() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let key = a.create("Takeover target");
 
     let schema = a.bead(["schema", "takeover"]).unwrap();
@@ -163,8 +161,7 @@ fn schema_takeover_marks_reason_required_while_missing_reason_returns_validation
 
 #[test]
 fn fields_projects_list_and_show_json_outputs() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "fields");
+    let (_sandbox, a) = crate::tracker("fields");
     let key = a.create("Projected item");
 
     let listed = a.bead(["list", "--fields", "id,title"]).unwrap();
@@ -201,8 +198,7 @@ fn referenced_bead_commands(text: &str) -> Vec<&str> {
 
 #[test]
 fn schema_error_recovery_and_prime_only_reference_registered_commands() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "schema-cmds");
+    let (_sandbox, a) = crate::tracker("schema-cmds");
 
     let schema = a.bead(["schema"]).unwrap();
     let registered: BTreeSet<&str> = schema["commands"]
@@ -241,8 +237,7 @@ fn schema_error_recovery_and_prime_only_reference_registered_commands() {
 
 #[test]
 fn fields_rejects_missing_or_flag_like_values_before_claiming() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "fields-guard");
+    let (_sandbox, a) = crate::tracker("fields-guard");
     let key = a.create("Guard target");
 
     let missing = a.run(["claim", &key, "--fields", "--offline", "--json"]);
@@ -289,8 +284,7 @@ fn fields_rejects_missing_or_flag_like_values_before_claiming() {
 
 #[test]
 fn recursive_close_emits_structured_claimed_by_other_details() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "rec-close");
+    let (_sandbox, a) = crate::tracker("rec-close");
     let parent = a.create("Parent");
     let child_one = a.create_with("Child one", &["--parent", &parent]);
     let child_two = a.create_with("Child two", &["--parent", &parent]);
@@ -329,8 +323,7 @@ fn recursive_close_emits_structured_claimed_by_other_details() {
 
 #[test]
 fn schema_claim_declares_context_projection_variant() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "schema-claim");
+    let (_sandbox, a) = crate::tracker("schema-claim");
     let claim_schema = a.bead(["schema", "claim"]).unwrap();
     let target = &claim_schema["commands"][0]["project_target"];
     assert_eq!(target["kind"].as_str(), Some("root"), "{target:?}");

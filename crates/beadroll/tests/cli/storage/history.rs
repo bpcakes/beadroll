@@ -13,8 +13,7 @@ fn seed(machine: &Machine) -> String {
 
 #[test]
 fn history_cache_preserves_limits_filters_and_current_machine_aliases() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_rust_machine("a");
     let key = seed(&a);
     for args in [
         vec!["log", "--limit", "0"],
@@ -58,8 +57,7 @@ fn history_cache_preserves_limits_filters_and_current_machine_aliases() {
 
 #[test]
 fn a_killed_or_failed_history_cache_write_keeps_the_journal_and_recovers() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_rust_machine("a");
     seed(&a);
     let original = a.run(["log", "--limit", "0", "--json"]);
     for fault in [

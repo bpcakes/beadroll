@@ -66,8 +66,7 @@ fn origin_spelled_otherwise_is_origin_unless_a_rule_rewrites_it() {
 
 #[test]
 fn origins_path_spelled_as_a_url_is_a_url_of_its_own() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let spelled = format!("file://{}", path_text(sandbox.origin()));
     let elsewhere = sandbox.bare("elsewhere.git");
     let rule = format!("url.file://{}.insteadOf", path_text(&elsewhere));
@@ -87,8 +86,7 @@ fn origins_path_spelled_as_a_url_is_a_url_of_its_own() {
 
 #[test]
 fn a_tracked_path_one_dot_git_apart_is_a_change() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let (plain, dotted) = (sandbox.bare("tracker"), sandbox.bare("tracker.git"));
     let init = [
         "init",
@@ -115,8 +113,7 @@ fn a_tracked_path_one_dot_git_apart_is_a_change() {
 
 #[test]
 fn a_name_rewritten_to_a_relative_path_is_compared_from_the_top() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let tracker = sandbox.bare("tracker.git");
     add_rewritten_tracker(&a, "url.../.insteadOf");
     remember_tracker(&a, &tracker);
@@ -127,8 +124,7 @@ fn a_name_rewritten_to_a_relative_path_is_compared_from_the_top() {
 
 #[test]
 fn origin_is_reached_as_configured_where_a_rule_rewrites_it() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let tracker = sandbox.bare("tracker.git");
     let rule = format!("url.{}/.insteadOf", path_text(sandbox.root()));
     a.git(&["config", &rule, "company/"]);
@@ -154,8 +150,7 @@ fn origin_is_reached_as_configured_where_a_rule_rewrites_it() {
 
 #[test]
 fn origins_relative_path_made_absolute_is_a_url_of_its_own() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let coord = sandbox.bare("coord.git");
     a.set_origin("../coord.git");
     json(&a, &["init", "--prefix", "ex"]);
@@ -171,8 +166,7 @@ fn origins_relative_path_made_absolute_is_a_url_of_its_own() {
 
 #[test]
 fn a_saved_url_for_a_name_with_a_password_is_still_that_remote() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     let store = offline_store(&a);
     let url = "https://example.invalid/org/tracker.git";
     let configured = "https://user:secret@example.invalid/org/tracker.git";

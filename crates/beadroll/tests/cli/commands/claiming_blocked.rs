@@ -146,8 +146,7 @@ fn each_blocked_issue_of_several_claimed_at_once_gets_its_line() {
 
 #[test]
 fn a_batch_of_descendants_names_the_shared_prerequisite_in_request_order() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let rows = [
         issue("ex-gate", json!({}), &[], &[]),
         issue("ex-root", json!({}), &[], &["ex-gate"]),
@@ -188,8 +187,7 @@ fn claiming_an_issue_nothing_blocks_adds_no_line() {
 
 #[test]
 fn a_claim_names_at_most_five_blockers_and_counts_the_rest() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let mut rows = vec![issue("ex-e", json!({"issue_type": "epic"}), &[], &[])];
     rows.extend((1..=7).map(|n| issue(&format!("ex-c{n}"), json!({}), &["ex-e"], &[])));
     let rows = sandbox.records("issues.jsonl", &rows);

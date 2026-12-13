@@ -1,6 +1,6 @@
 use beadroll_test_support::{Json, Machine, json, json_find, path_text};
 
-use super::super::fixtures::{machine, record};
+use super::super::fixtures::record;
 use crate::fixtures::error_document;
 
 const SHELL_KEY: &str = "bad; $(id)";
@@ -19,8 +19,7 @@ fn assert_issue_hint(document: &Json, issue: &str, guidance: &[&str]) {
 
 #[test]
 fn ownership_hints_stay_conceptual_and_carry_issue_identity_in_details() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "quote-hints");
+    let (sandbox, a) = crate::tracker("quote-hints");
     let later = "2026-01-01T00:00:01Z";
     let export = sandbox.records(
         "hostile-keys.jsonl",
@@ -65,8 +64,7 @@ fn ownership_hints_stay_conceptual_and_carry_issue_identity_in_details() {
 
 #[test]
 fn status_conflict_hint_stays_conceptual_and_carries_issue_identity_in_details() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "sc-a");
+    let (sandbox, a) = crate::tracker("sc-a");
     let export = sandbox.records(
         "sc-hostile.jsonl",
         &[record(SHELL_KEY, "Disputed", json!({}))],
@@ -89,8 +87,7 @@ fn status_conflict_hint_stays_conceptual_and_carries_issue_identity_in_details()
 
 #[test]
 fn error_hints_qualify_workspace_mismatch_unresolved_remote_and_unreachable_recovery() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "hint-contracts");
+    let (sandbox, a) = crate::tracker("hint-contracts");
     let schema = a.bead(["schema"]).unwrap();
     let find_err = |wanted: &str| json_find(&schema["error_codes"], "code", wanted);
 

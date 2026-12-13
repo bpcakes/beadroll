@@ -58,8 +58,7 @@ fn answer(machine: &Machine, args: &[&str]) -> Json {
 
 #[test]
 fn init_says_what_it_would_import_and_writes_nothing() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let file = beads_file(&a, EXPORT);
     let said = answer(&a, &["init", "--import", &file, "--dry-run"]);
     assert_eq!(said["importable"], Json::Bool(true));
@@ -90,8 +89,7 @@ fn init_says_what_it_would_import_and_writes_nothing() {
 
 #[test]
 fn every_problem_is_listed_and_the_dry_run_still_answers() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     let text = format!(
         "{EXPORT}{{\"_type\":\"memory\",\"key\":\"a\",\"value\":\"x\"}}\n\
          {{\"_type\":\"memory\",\"key\":\"b\",\"value\":\"y\"}}\n{{\"id\":\"ex-1\",\"title\":\"again\"}}\n"
@@ -264,8 +262,7 @@ fn files(store: &Path) -> Vec<FileEntry> {
 
 #[test]
 fn a_dry_run_writes_nothing_in_a_store_either() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     let file = beads_file(&a, EXPORT);
     a.bead(["init", "--import", &file, "--offline"]);
     let store = a.store();
@@ -281,8 +278,7 @@ fn a_dry_run_writes_nothing_in_a_store_either() {
 
 #[test]
 fn import_plans_against_the_tracker_here() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     let file = beads_file(&a, EXPORT);
     a.bead(["init", "--import", &file]);
     let events = a.bead(["log"]).unwrap().as_array().unwrap().len();
@@ -298,8 +294,7 @@ fn import_plans_against_the_tracker_here() {
 
 #[test]
 fn init_dry_run_needs_an_import() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let refused = a.run(["init", "--dry-run", "--json"]);
     assert_eq!(refused.returncode(), 2, "{}", refused.stderr);
     assert_eq!(code(&refused), "USAGE");
@@ -308,8 +303,7 @@ fn init_dry_run_needs_an_import() {
 
 #[test]
 fn a_dry_run_refuses_what_it_would_not_apply() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
+    let (sandbox, machine) = crate::fresh_machine("a");
     let export = sandbox.root().join("export.jsonl");
     std::fs::write(&export, EXPORT).unwrap();
     let export = export.to_str().unwrap();

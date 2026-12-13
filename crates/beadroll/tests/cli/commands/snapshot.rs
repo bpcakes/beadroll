@@ -30,8 +30,7 @@ fn without_key(issue: &Json, key: &str) -> Json {
 
 #[test]
 fn snapshot_says_what_info_says_and_details_every_issue_as_show_does() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     let first = a.create_with("First", &["--description", "a body"]);
     let second = printed_id(a.bead(["create", "Second", "--parent", &first]));
     a.bead(["comments", "add", &first, "a note"]);
@@ -139,8 +138,7 @@ fn an_issue_keeps_its_uid_when_a_sync_renames_its_key() {
 
 #[test]
 fn snapshot_before_any_tracker_is_not_initialized() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     assert_eq!(code(&a.run(["snapshot", "--json"])), "NOT_INITIALIZED");
 }
 
@@ -153,8 +151,7 @@ fn remove_text_cache(machine: &Machine) -> std::path::PathBuf {
 
 #[test]
 fn snapshot_reads_the_journal_when_its_text_file_is_gone() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     let first = a.create_with("First", &["--description", "a body"]);
     a.bead(["comments", "add", &first, "a note"]);
     let before = a.bead(["snapshot"]).unwrap();
@@ -180,8 +177,7 @@ fn snapshot_lists_the_attempts_awaiting_the_remote_as_info_does() {
 
 #[test]
 fn snapshot_reports_quarantined_events_under_integrity_as_info_does() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     let first = a.create("First");
     let before = a.bead(["snapshot"]).unwrap();
     let replica = before["machine"].as_str().unwrap().to_owned();
@@ -217,8 +213,7 @@ fn snapshot_reports_quarantined_events_under_integrity_as_info_does() {
 
 #[test]
 fn human_snapshot_reports_summary_without_reading_text_cache() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     a.bead(["create", "First", "--description", "a body"]);
     a.bead(["snapshot"]).unwrap();
 
@@ -236,8 +231,7 @@ fn human_snapshot_reports_summary_without_reading_text_cache() {
 
 #[test]
 fn snapshot_fails_with_path_when_meta_json_is_corrupt() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::tracker("a");
     a.bead(["create", "Synced"]);
     a.bead(["sync"]);
     let healthy = a.bead(["snapshot"]).unwrap();

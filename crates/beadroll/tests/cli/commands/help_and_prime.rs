@@ -5,11 +5,10 @@ use std::path::Path;
 
 use beadroll_test_support::{Machine, Sandbox, code, git, parse_json};
 
-use super::fixtures::{HELP_COMMANDS, machine, rust_machine};
+use super::fixtures::HELP_COMMANDS;
 
 fn set_up() -> (Sandbox, Machine) {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "help-a");
+    let (sandbox, a) = crate::fresh_machine("help-a");
     (sandbox, a)
 }
 
@@ -144,8 +143,7 @@ fn help_needs_no_repository_and_creates_no_state() {
 
 #[test]
 fn prime_says_what_is_held_provisionally_and_not_yet_published() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     let key = a.create("x");
     a.bead(["claim", key.as_str(), "--offline"]);
     let primed = a.run(["prime"]);
@@ -170,8 +168,7 @@ fn prime_says_what_is_held_provisionally_and_not_yet_published() {
 
 #[test]
 fn prime_counts_batch_pending_attempt_once() {
-    let sandbox = crate::sandbox();
-    let m = rust_machine(&sandbox, "batch");
+    let (_sandbox, m) = crate::rust_only_tracker("batch");
     let p1 = m.create("Pending one");
     let p2 = m.create("Pending two");
     m.bead(["sync"]).unwrap();
@@ -201,8 +198,7 @@ fn prime_counts_batch_pending_attempt_once() {
 
 #[test]
 fn prime_active_peers_tracks_last_activity_per_owner() {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
+    let (_sandbox, a) = crate::rust_only_tracker("a");
     let i1 = a.create("Alice task");
     let i2 = a.create("Bob task");
 
@@ -253,8 +249,7 @@ fn prime_active_peers_tracks_last_activity_per_owner() {
 
 #[test]
 fn prime_guides_unresolved_separately_from_retryable() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "guide");
+    let (_sandbox, m) = crate::tracker("guide");
     let prime_out = m.cmd(["prime"]).run();
     prime_out.assert_ok();
     let retryable_line = prime_out

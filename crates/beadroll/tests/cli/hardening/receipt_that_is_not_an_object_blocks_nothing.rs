@@ -1,9 +1,6 @@
-use beadroll_test_support::Machine;
-
 #[test]
 fn list_receipt_does_not_block_claims() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "shape").initialized("ex");
+    let (_sandbox, a) = crate::tracker("shape");
     let x = a.create("X");
     let y = a.create("Y");
     a.bead(["sync"]);

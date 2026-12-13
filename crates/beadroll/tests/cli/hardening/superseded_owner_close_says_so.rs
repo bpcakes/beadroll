@@ -40,8 +40,7 @@ fn close_superseded_by_a_takeover_does_not_answer_closed() {
 
 #[test]
 fn a_close_replay_ignores_is_superseded_with_nothing_published() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_rust_machine("a");
     git(["remote", "remove", "origin"], Some(a.checkout()));
     a.bead(["init", "--prefix", "so"]);
     let key = a.create("x");

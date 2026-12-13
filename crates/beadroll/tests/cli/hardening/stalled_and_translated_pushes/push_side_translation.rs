@@ -4,8 +4,7 @@ use std::process::{Command, Output};
 
 use beadroll_git::{Ended, PushOutcome, push_outcome};
 use beadroll_test_support::{
-    InputMode, Machine, Sandbox, executable, json_member, output_with_input, parse_json,
-    shell_quoted,
+    InputMode, Sandbox, executable, json_member, output_with_input, parse_json, shell_quoted,
 };
 
 use super::{Env, Setting, WINNER_IDENTITY, applied, git_is_translated, locales};
@@ -262,8 +261,7 @@ fn lost_races_are_recognised_and_retried_under_translated_git() {
         "locales() lists every one measured"
     );
     for (name, setting) in chosen {
-        let sandbox = crate::sandbox();
-        let mut m = Machine::new(&sandbox, "x");
+        let (sandbox, mut m) = crate::fresh_machine("x");
         for (key, value) in &setting {
             m.extra.insert(key.into(), value.into());
         }

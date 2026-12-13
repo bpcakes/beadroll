@@ -3,8 +3,6 @@ mod races;
 
 use beadroll_test_support::{Json, Machine, json_ids};
 
-use super::fixtures::machine;
-
 fn waiting_on(machine: &Machine, title: &str, blocker: &str) -> String {
     let waiter = machine.create(title);
     machine.bead(["dep", "add", &waiter, blocker]).unwrap();
@@ -47,9 +45,7 @@ fn assert_no_feedback(row: &Json) {
 
 #[test]
 fn close_feedback_excludes_unrelated_remote_work_and_claimed_waiters() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let blocker = a.create("Claimed blocker");
     let waiter = waiting_on(&a, "Waiter", &blocker);
     a.bead(["claim", &blocker]);
@@ -63,8 +59,7 @@ fn close_feedback_excludes_unrelated_remote_work_and_claimed_waiters() {
 
 #[test]
 fn bulk_close_reports_leaves_unblocked_through_shared_ancestor_on_last_row() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
 
     let blocker = a.create("Top blocker");
     let g0 = a.create_with("Chain root", &["--type", "epic"]);
@@ -83,8 +78,7 @@ fn bulk_close_reports_leaves_unblocked_through_shared_ancestor_on_last_row() {
 
 #[test]
 fn close_feedback_is_order_independent_for_blocked_epic_and_child() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "fb");
+    let (_sandbox, m) = crate::tracker("fb");
 
     let blocked_epic = |title: &str, n: u8| {
         let epic = m.create_with(title, &["-t", "epic"]);
@@ -112,8 +106,7 @@ fn close_feedback_is_order_independent_for_blocked_epic_and_child() {
 
 #[test]
 fn recursive_close_of_chain_without_surviving_children_reports_no_unblocked() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "rec");
+    let (_sandbox, m) = crate::tracker("rec");
     let head = m.create("Chain 0");
     let mut prev = head.clone();
     for idx in 1..6 {
@@ -132,8 +125,7 @@ fn recursive_close_of_chain_without_surviving_children_reports_no_unblocked() {
 
 #[test]
 fn closing_blocked_parent_reports_surviving_child_unblocked() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "par");
+    let (_sandbox, m) = crate::tracker("par");
 
     let blocker = m.create("Parent blocker");
     let parent = m.create("Blocked parent");
@@ -148,8 +140,7 @@ fn closing_blocked_parent_reports_surviving_child_unblocked() {
 
 #[test]
 fn batch_close_reports_inherited_unblocking_on_last_closed_row() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
 
     let ext = a.create("External open blocker");
     let parent = a.create("Blocked parent");
@@ -166,8 +157,7 @@ fn batch_close_reports_inherited_unblocking_on_last_closed_row() {
 
 #[test]
 fn batch_close_attributes_feedback_to_closing_items_not_unchanged_siblings() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
 
     let epic1 = a.create_with("Epic one", &["--type", "epic"]);
     let b1 = a.create_with("Blocker one", &["--parent", &epic1]);

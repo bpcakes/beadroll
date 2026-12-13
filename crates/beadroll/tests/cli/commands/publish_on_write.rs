@@ -1,7 +1,7 @@
 use beadroll_test_support::{Json, Machine, Sandbox, json, json_line};
 
+use super::fixtures::clone_mirror;
 use super::fixtures::races::during_sibling_sync;
-use super::fixtures::{clone_mirror, rust_machine};
 
 fn set_up(sandbox: &Sandbox) -> (Machine, Machine) {
     let a = Machine::new(sandbox, "a").initialized("ex");
@@ -90,8 +90,7 @@ fn an_unreachable_remote_never_fails_a_write() {
 
 #[test]
 fn a_failed_publish_of_an_ended_claim_is_said_once_and_not_tried_again() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::rust_only_tracker("a");
     let tip = || sandbox.remote_journal();
     let endings: [&[&str]; 3] = [
         &["close", "-r", "done"],
@@ -131,8 +130,7 @@ fn a_failed_publish_of_an_ended_claim_is_said_once_and_not_tried_again() {
 
 #[test]
 fn a_failed_publish_of_a_child_is_said_once_and_counted() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::rust_only_tracker("a");
     let parent = a.create("parent");
     let before = sandbox.remote_journal();
     let failing = (
@@ -163,8 +161,7 @@ fn a_failed_publish_of_a_child_is_said_once_and_counted() {
 
 #[test]
 fn a_child_whose_remote_cannot_be_chosen_says_so_in_json() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::tracker("a");
     let parent = a.create("parent");
     let other = sandbox.bare("other.git");
     a.bead(["sync", "--remote", other.to_str().unwrap()]);
@@ -210,8 +207,7 @@ fn init_with_an_import_publishes_the_tracker_at_once() {
 
 #[test]
 fn create_with_parent_preserves_publish_warning_alongside_unpublished_count() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::rust_only_tracker("a");
     let parent = a.create("parent");
     let run = a
         .cmd(["create", "child", "--parent", &parent, "--json"])
@@ -228,8 +224,7 @@ fn create_with_parent_preserves_publish_warning_alongside_unpublished_count() {
 
 #[test]
 fn update_status_closed_and_claimed_reopen_verify_post_exchange_state() {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
+    let (sandbox, a) = crate::rust_only_tracker("a");
     let b = crate::rust_only(&sandbox, "b");
     let taken = a.create("taken over before update close");
     let disputed_update = a.create("concurrent update close");
@@ -285,8 +280,7 @@ fn update_status_closed_and_claimed_reopen_verify_post_exchange_state() {
 
 #[test]
 fn sync_after_remote_move_adopts_workspace_and_finalizes_against_it() {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
+    let (sandbox, a) = crate::rust_only_tracker("a");
     let b = crate::rust_only(&sandbox, "b");
     let _published = a.create("published");
     b.bead(["sync"]);
@@ -315,8 +309,7 @@ fn sync_after_remote_move_adopts_workspace_and_finalizes_against_it() {
 
 #[test]
 fn create_parent_silent_returns_post_collision_key_after_sibling_sync_and_unexchanged_push() {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
+    let (sandbox, a) = crate::rust_only_tracker("a");
     let b = Machine::new(&sandbox, "b");
     let parent = a.create("Shared parent");
     b.bead(["sync"]);

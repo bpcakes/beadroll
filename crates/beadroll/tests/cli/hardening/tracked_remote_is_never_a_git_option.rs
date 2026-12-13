@@ -2,8 +2,7 @@ use beadroll_test_support::{Machine, git, json, json_line};
 
 #[test]
 fn tracked_remote_that_looks_like_an_option_runs_nothing() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "option-remote");
+    let (sandbox, a) = crate::fresh_machine("option-remote");
     let claim_marker = sandbox.root().join("RAN-ON-CLAIM");
     let sync_marker = sandbox.root().join("RAN-ON-SYNC");
     let config = a.checkout().join(".beadroll.json");

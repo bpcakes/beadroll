@@ -67,14 +67,12 @@ fn assert_list_matches_replay(machine: &Machine, keys: &[String], list: &Run) {
 
 #[test]
 fn a_write_back_overtaken_by_a_text_file_started_again_writes_nothing_or_every_text_anew() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "raced-a");
+    let (sandbox, a) = crate::fresh_rust_machine("raced-a");
     let keys = tracker(&a);
     let (list, left) = overtaken(&sandbox, &a, &keys[0], "raced-a");
     assert_eq!(files(&a), left, "the overtaken write-back wrote nothing");
     assert_list_matches_replay(&a, &keys, &list);
-    let sandbox = crate::sandbox();
-    let b = crate::rust_only(&sandbox, "raced-b").initialized("ex");
+    let (sandbox, b) = crate::rust_only_tracker("raced-b");
     let only = b.bead(["create", "only"]).expect("an issue");
     let only = vec![only["id"].as_str().expect("its key").to_owned()];
     let (list, left) = overtaken(&sandbox, &b, &only[0], "raced-b");
@@ -92,8 +90,7 @@ fn a_write_back_overtaken_by_a_text_file_started_again_writes_nothing_or_every_t
 
 #[test]
 fn a_write_back_whose_text_file_grew_under_it_writes_every_record_anew() {
-    let sandbox = crate::sandbox();
-    let c = crate::rust_only(&sandbox, "raced-c");
+    let (sandbox, c) = crate::fresh_rust_machine("raced-c");
     let keys = tracker(&c);
     let _ = c.run(["list", "--json"]);
     c.bead([

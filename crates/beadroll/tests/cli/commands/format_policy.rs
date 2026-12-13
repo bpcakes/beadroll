@@ -3,15 +3,14 @@ use std::io::Write as _;
 
 use beadroll_core::json::Value;
 use beadroll_store::{Clock, uuid7};
-use beadroll_test_support::{Machine, json, json_line, json_lines, parse_json};
+use beadroll_test_support::{json, json_line, json_lines, parse_json};
 
 use super::fixtures::first_segment;
 
 #[test]
 fn list_and_show_print_legacy_boolean_priorities_as_numbers() {
     for (flag, number) in [(true, "1"), (false, "0")] {
-        let sandbox = crate::sandbox();
-        let m = crate::rust_only(&sandbox, "m").initialized("ex");
+        let (_sandbox, m) = crate::rust_only_tracker("m");
         let created = m.bead(["create", "legacy priority"]).unwrap();
         let key = created["id"].as_str().unwrap();
         let path = first_segment(&m);
@@ -58,9 +57,7 @@ fn list_and_show_print_legacy_boolean_priorities_as_numbers() {
 
 #[test]
 fn unapplicable_events_travel_untouched_and_hold_nothing_up() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let x = a.create("x");
     a.bead(["sync"]);
     b.bead(["sync"]);

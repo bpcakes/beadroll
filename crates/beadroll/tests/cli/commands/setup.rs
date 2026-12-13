@@ -248,8 +248,7 @@ fn a_move_without_the_tracker_says_how_to_bring_it_along() {
 
 #[test]
 fn not_initialized_points_to_sync_first() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     let listed = a.run(["list", "--json"]);
     assert_eq!(code(&listed), "NOT_INITIALIZED");
     let error = parse_json(&listed.stderr).expect("a JSON error");
@@ -316,8 +315,7 @@ fn init_tracked_names_the_tracker_an_earlier_init_adopted() {
 
 #[test]
 fn init_tracked_in_a_subdirectory_reads_a_missing_path_from_there() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let beside = sandbox.bare("tracker.git");
     let below = subdirectory(&a);
     let init = [
@@ -351,8 +349,7 @@ fn an_adopted_tracker_does_not_remember_origin_by_its_push_url() {
 
 #[test]
 fn init_tracked_writes_the_workspace_bead_workspace_named() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     let started = a
         .cmd(["init", "--tracked", "--prefix", "ex", "--json"])
         .env("BEAD_WORKSPACE", "chosen-ws")
@@ -367,8 +364,7 @@ fn init_tracked_writes_the_workspace_bead_workspace_named() {
 #[test]
 fn a_local_origin_moved_away_keeps_its_tracker() {
     for relative in [true, false] {
-        let sandbox = crate::sandbox();
-        let a = Machine::new(&sandbox, "a");
+        let (sandbox, a) = crate::fresh_machine("a");
         let there = sandbox.root().join("local.git");
         mirror(&sandbox, &there);
         if relative {

@@ -126,8 +126,7 @@ fn foreign_derived_workspace_id_is_refused() {
 
 #[test]
 fn tracked_remote_change_does_not_silently_move_an_existing_store() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let good = sandbox.bare("good.git");
     let evil = sandbox.bare("evil.git");
     let third = sandbox.bare("third.git");

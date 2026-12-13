@@ -22,8 +22,7 @@ fn marked(machine: &Machine, args: &[&str]) -> Option<Json> {
 
 #[test]
 fn a_prefix_given_to_a_tracker_that_has_one_is_said_not_to_apply() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     json(&a, &["init", "--prefix", "ex"]);
     let (other, same, none) = (
         &["init", "--prefix", "other"][..],
@@ -52,8 +51,7 @@ fn a_prefix_given_to_a_tracker_that_has_one_is_said_not_to_apply() {
 
 #[test]
 fn a_dry_run_says_a_prefix_would_not_apply_to_the_tracker_here() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     json(&a, &["init", "--prefix", "ex"]);
     let export = sandbox.root().join("issues.jsonl");
     std::fs::write(

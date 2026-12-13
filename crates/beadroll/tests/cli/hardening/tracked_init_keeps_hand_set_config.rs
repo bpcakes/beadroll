@@ -47,8 +47,7 @@ fn init_with(machine: &Machine, options: &[&str], members: Json) -> PathBuf {
 
 #[test]
 fn reinit_keeps_where_false_ref_and_unknown_keys() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "reinit");
+    let (sandbox, m) = crate::fresh_machine("reinit");
     let config_path = init_with(
         &m,
         &[],
@@ -121,8 +120,7 @@ fn reinit_does_not_move_the_checkout_to_another_ref() {
 
 #[test]
 fn reinit_does_not_write_back_a_hand_set_password() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "reinit-pw");
+    let (_sandbox, m) = crate::fresh_machine("reinit-pw");
     let config_path = init_with(
         &m,
         &[],

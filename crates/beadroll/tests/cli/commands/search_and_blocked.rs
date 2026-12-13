@@ -1,11 +1,8 @@
 use beadroll_test_support::{Json, Machine, json_ids};
 
-use super::fixtures::machine;
-
 #[test]
 fn search_snippets_preserve_match_after_expanding_unicode_case_fold() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "uni");
+    let (_sandbox, m) = crate::tracker("uni");
     let description = format!("{}target_phrase_here", "İ".repeat(100));
     let uni_issue = m.create_with("Unicode case fold", &["-d", &description]);
 
@@ -24,8 +21,7 @@ fn search_snippets_preserve_match_after_expanding_unicode_case_fold() {
 
 #[test]
 fn search_matches_greek_final_sigma_with_snippets() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "greek");
+    let (_sandbox, m) = crate::tracker("greek");
     let greek = m.create("ΟΣ");
 
     let greek_hits = m.bead(["search", "ΟΣ", "--snippets"]).unwrap();
@@ -37,8 +33,7 @@ fn search_matches_greek_final_sigma_with_snippets() {
 
 #[test]
 fn search_limit_reports_omitted_matches_and_keeps_json_snippets() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "limit");
+    let (_sandbox, m) = crate::tracker("limit");
     let c1 = m.create_with("Common alpha", &["-p", "0", "-d", "common_term alpha"]);
     let _c2 = m.create_with("Common beta", &["-p", "1", "-d", "common_term beta"]);
     let _c3 = m.create_with("Common gamma", &["-p", "2", "-d", "common_term gamma"]);
@@ -64,8 +59,7 @@ fn search_limit_reports_omitted_matches_and_keeps_json_snippets() {
 
 #[test]
 fn blocked_scopes_results_to_subtree() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "blk");
+    let (_sandbox, m) = crate::tracker("blk");
     let blk = m.create("Subtree blocker");
     let sub_root = m.create("Scoped root");
     let sub_child = m.create_with("Scoped child", &["--parent", &sub_root]);
@@ -83,8 +77,7 @@ fn blocked_scopes_results_to_subtree() {
 
 #[test]
 fn search_epic_includes_root_and_descendants() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "srch");
+    let (_sandbox, m) = crate::tracker("srch");
     let epic = m.create_with("OAuth epic root", &["-t", "epic"]);
     let child = m.create_with("OAuth child step", &["--parent", &epic]);
     let leaf = m.create("OAuth solo leaf");
@@ -99,8 +92,7 @@ fn search_epic_includes_root_and_descendants() {
 
 #[test]
 fn list_filters_and_pagination_cover_ownership_conflicts_subtree_and_offset() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "list-a");
+    let (sandbox, a) = crate::tracker("list-a");
     let b = Machine::new(&sandbox, "list-b");
 
     let epic = a.create_with("Subtree root", &["-t", "epic", "-p", "0"]);

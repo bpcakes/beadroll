@@ -5,8 +5,7 @@ use crate::fixtures::{crash_after_push, crash_before_push};
 
 #[test]
 fn crash_before_push_of_a_later_command_keeps_the_accepted_close() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "crash").initialized("ex");
+    let (_sandbox, a) = crate::tracker("crash");
     let x = a.create("X");
     let y = a.create("Y");
     a.bead(["sync"]);
@@ -26,8 +25,7 @@ fn crash_before_push_of_a_later_command_keeps_the_accepted_close() {
 
 #[test]
 fn unresolved_later_command_keeps_the_accepted_release() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "unresolved").initialized("ex");
+    let (sandbox, a) = crate::tracker("unresolved");
     let x = a.create("X");
     let y = a.create("Y");
     a.bead(["claim", &x]);
@@ -66,8 +64,7 @@ fn unresolved_later_command_keeps_the_accepted_release() {
 
 #[test]
 fn failed_later_command_does_not_make_the_retry_reapply_edits() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "overwrite").initialized("ex");
+    let (sandbox, a) = crate::tracker("overwrite");
     let x = a.create("X");
     let y = a.create("Y");
     a.bead(["sync"]);

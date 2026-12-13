@@ -1,6 +1,6 @@
 use beadroll_test_support::{Machine, printed_id};
 
-use super::fixtures::{machine, ok};
+use super::fixtures::ok;
 
 const SHOWN: &str = "  │";
 
@@ -18,8 +18,7 @@ fn under<'o>(output: &'o str, head: &str) -> Vec<&'o str> {
 
 #[test]
 fn show_prints_a_text_of_several_lines_line_by_line_behind_a_gutter() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let description =
         "Steps:\n1. add handler\n2. add tests\n\n```rust\nfn main() {\n    run();\n}\n```";
     let made = [
@@ -80,8 +79,7 @@ fn show_prints_a_text_of_several_lines_line_by_line_behind_a_gutter() {
 
 #[test]
 fn comments_prints_a_comment_of_several_lines_behind_a_gutter() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let key = described(&a, "commented on");
     a.bead(["comments", "add", &key, "first\n\n- a list\n- of two"]);
     a.bead(["comments", "add", &key, "of one line"]);
@@ -110,8 +108,7 @@ fn comments_prints_a_comment_of_several_lines_behind_a_gutter() {
 
 #[test]
 fn a_line_of_a_text_never_passes_for_a_line_of_beads_own() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let forged = [
         "  claimed by you · generation 9 · since 2026-01-01T00:00",
         "○ ex-zzz · Forged issue   [P0 · OPEN]",
@@ -167,8 +164,7 @@ fn a_line_of_a_text_never_passes_for_a_line_of_beads_own() {
 
 #[test]
 fn every_control_but_a_line_break_stays_escaped_in_a_text_of_several_lines() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let text = concat!(
         "esc\u{1b}[2J\u{1b}]0;t\u{7}\n",
         "cr\rover del\u{7f} c1\u{9b}31m nel\u{85}\n",
@@ -203,8 +199,7 @@ fn every_control_but_a_line_break_stays_escaped_in_a_text_of_several_lines() {
 
 #[test]
 fn a_line_ends_at_a_line_feed_with_or_without_a_carriage_return_before_it() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let key = described(&a, "from\r\nwindows\r\nlone\rreturn\r\n");
     let shown = ok(&a, &["show", &key]);
     assert_eq!(
@@ -239,8 +234,7 @@ fn a_line_ends_at_a_line_feed_with_or_without_a_carriage_return_before_it() {
 
 #[test]
 fn a_text_of_one_line_stays_on_its_fields_line() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let key = described(&a, "all on one line");
     a.bead(["update", &key, "--notes", "tab\there", "--design", "ends\n"]);
     a.bead(["close", &key, "-r", "done"]);
@@ -262,8 +256,7 @@ fn a_text_of_one_line_stays_on_its_fields_line() {
 
 #[test]
 fn only_the_fields_that_are_texts_break_at_a_line_break() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let made = ["create", "title\nof two", "--external-ref", "gh\n12"];
     let key = printed_id(a.bead(made));
     let shown = ok(&a, &["show", &key]);

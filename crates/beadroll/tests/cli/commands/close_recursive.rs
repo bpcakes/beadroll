@@ -253,8 +253,7 @@ fn overlapping_roots_close_each_issue_once_and_a_second_parent_outside_stays_ope
 
 #[test]
 fn a_parent_loop_merged_from_two_machines_ends() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::tracker("a");
     let k = a.create("k");
     let m = a.create("m");
     let z = a.create_with("beneath m", &["--parent", &m]);

@@ -34,8 +34,7 @@ fn integrity(machine: &Machine) -> usize {
 
 #[test]
 fn two_machines_converge() {
-    let sandbox = crate::sandbox();
-    let p = crate::rust_only(&sandbox, "p");
+    let (sandbox, p) = crate::fresh_rust_machine("p");
     let r = crate::rust_only(&sandbox, "r");
     json(&p, &["init", "--prefix", "ex"]);
     let x = json_id(&json(&p, &["create", "from p", "-p", "1", "-l", "a,b"]));
@@ -72,8 +71,7 @@ fn on_remote(remote: &std::path::Path, args: &[&str]) -> String {
 
 #[test]
 fn the_published_tree_is_format_1s() {
-    let sandbox = crate::sandbox();
-    let r = Machine::new(&sandbox, "r");
+    let (sandbox, r) = crate::fresh_machine("r");
     json(&r, &["init", "--prefix", "ex"]);
     let x = json_id(&json(&r, &["create", "one", "-l", "x,y"]));
     json(&r, &["create", "two", "--parent", &x]);

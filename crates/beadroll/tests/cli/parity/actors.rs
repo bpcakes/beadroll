@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
-use beadroll_test_support::{Machine, json_id, parse_json};
+use beadroll_test_support::{json_id, parse_json};
 
 use super::json;
 
@@ -153,8 +153,7 @@ fn check_json_refusal(
 
 #[test]
 fn an_actor_that_is_not_utf8_holds_nothing() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "who");
+    let (_sandbox, m) = crate::fresh_machine("who");
     json(&m, &["init", "--prefix", "ex"]);
     let held = json_id(&json(&m, &["create", "held by ?"]));
     let free = json_id(&json(&m, &["create", "held by nobody"]));

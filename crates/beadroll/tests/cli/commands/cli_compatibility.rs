@@ -11,8 +11,7 @@ struct CompatSetup {
 }
 
 fn set_up() -> CompatSetup {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "compat").initialized("ex");
+    let (sandbox, a) = crate::tracker("compat");
     let x = a.create("Issue X");
     let y = a.create("Issue Y");
     CompatSetup { sandbox, a, x, y }

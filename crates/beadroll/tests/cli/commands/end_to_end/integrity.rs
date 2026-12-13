@@ -49,8 +49,7 @@ fn every_event_carries_machine_agent_and_thread() {
 
 #[test]
 fn a_damaged_line_is_reported_not_fatal() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     let key = a.create("survivor");
     let segment = segments(&a.store()).remove(0);
     let text = std::fs::read_to_string(&segment).unwrap();

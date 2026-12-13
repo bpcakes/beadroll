@@ -7,8 +7,7 @@ use super::{TwoMachines, settle, two_machines};
 
 #[test]
 fn readiness_follows_the_rule_br_uses() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     let gate = a.create("prerequisite");
     let epic = a.create_with("epic", &["-t", "epic"]);
     let feature = a.create_with(
@@ -233,8 +232,7 @@ fn a_loop_through_an_inherited_prerequisite_is_refused() {
 
 #[test]
 fn dep_tree_json_gives_each_row_as_data() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     let (top, left, right, shared) = (
         a.create("top"),
         a.create("left"),
@@ -280,8 +278,7 @@ fn dep_tree_json_gives_each_row_as_data() {
 
 #[test]
 fn a_loop_is_judged_on_the_graph_as_it_will_be() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     let made = |title: &str, parent: Option<&str>| {
         let mut args = vec!["create", title];
         if let Some(parent) = parent {
@@ -335,8 +332,7 @@ fn a_loop_is_judged_on_the_graph_as_it_will_be() {
 
 #[test]
 fn a_new_issue_under_two_parents_that_close_a_loop_is_refused() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     let (p1, p2, x) = (a.create("p1"), a.create("p2"), a.create("x"));
     a.bead(["dep", "add", &p2, &x]);
     a.bead(["dep", "add", &x, &p1]);

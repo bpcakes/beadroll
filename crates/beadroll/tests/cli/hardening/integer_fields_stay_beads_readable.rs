@@ -1,11 +1,10 @@
-use beadroll_test_support::{Json, Machine, json};
+use beadroll_test_support::{Json, json};
 
 use super::{assert_invalid_fields, assert_validation};
 
 #[test]
 fn writes_refuse_booleans_and_estimates_beads_cannot_read() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "integers").initialized("ex");
+    let (sandbox, m) = crate::tracker("integers");
     let cases = [
         ("prio-true", json!({"priority": true})),
         ("prio-false", json!({"priority": false})),

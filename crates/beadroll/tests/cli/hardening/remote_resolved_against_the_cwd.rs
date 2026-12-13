@@ -131,8 +131,7 @@ fn named_remote_with_a_relative_url_works_from_a_subdirectory() {
 
 #[test]
 fn configured_remote_name_wins_over_a_same_named_directory() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "shadow");
+    let (sandbox, machine) = crate::fresh_machine("shadow");
     let team = sandbox.bare("team.git");
     let team_path = team.to_str().expect("a UTF-8 path");
     git(

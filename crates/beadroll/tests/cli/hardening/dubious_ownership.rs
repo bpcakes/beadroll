@@ -3,8 +3,7 @@ use std::process::{Command, Stdio};
 use beadroll_test_support::{Machine, Sandbox, git_command};
 
 fn refused_checkout(locale: &str) -> Option<(Sandbox, Machine)> {
-    let sandbox = crate::sandbox();
-    let mut a = Machine::new(&sandbox, "a");
+    let (sandbox, mut a) = crate::fresh_machine("a");
     let scratch = sandbox.root().join("global.gitconfig");
     std::fs::write(&scratch, "").unwrap();
     let extra = [

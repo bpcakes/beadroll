@@ -2,8 +2,7 @@ use beadroll_store::glob_ending;
 
 #[test]
 fn damaged_twin_of_an_accepted_release_keeps_its_receipt() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "twin").initialized("ex");
+    let (_sandbox, a) = crate::rust_only_tracker("twin");
     let x = a.create("X");
     a.bead(["claim", &x]);
     crate::fixtures::crash_after_confirm(a.cmd(["release", &x]));

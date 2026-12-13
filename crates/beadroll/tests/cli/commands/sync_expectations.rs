@@ -126,8 +126,7 @@ fn remote_expectation_mismatch_redacts_credentials_from_stderr() {
 
 #[test]
 fn remote_expectation_refuses_lossy_question_mark_for_non_utf8_path() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
 
     let raw_remote = OsStr::from_bytes(b"/nonexistent/repo-\xff.git");
     let refused = remote_mismatch(&a, raw_remote, "/nonexistent/repo-?.git");
@@ -139,8 +138,7 @@ fn remote_expectation_refuses_lossy_question_mark_for_non_utf8_path() {
 
 #[test]
 fn removing_an_expected_remote_is_an_expectation_mismatch() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     let remote = a.bead(["snapshot"]).unwrap()["remote"]
         .as_str()
         .unwrap()
@@ -167,8 +165,7 @@ fn removing_an_expected_remote_is_an_expectation_mismatch() {
 
 #[test]
 fn non_utf8_remote_reported_by_info_and_snapshot_cannot_match_a_question_mark_path() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_machine("a");
     let snapshot = offline_snapshot(&a, OsStr::from_bytes(b"/nonexistent/repo-\xff.git"));
     let remote_id = snapshot["remote_id"].as_str().unwrap();
     assert!(remote_id.starts_with("sha256:"), "{remote_id:?}");
@@ -196,8 +193,7 @@ fn non_utf8_remote_reported_by_info_and_snapshot_cannot_match_a_question_mark_pa
 #[test]
 #[cfg_attr(target_os = "macos", ignore = "APFS rejects non-UTF-8 filenames")]
 fn guarded_sync_succeeds_through_non_utf8_remote_id() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let bare = sandbox.bare(OsStr::from_bytes(b"remote-\xff.git"));
     let snapshot = offline_snapshot(&a, bare);
     let remote_id = snapshot["remote_id"].as_str().unwrap();
@@ -207,8 +203,7 @@ fn guarded_sync_succeeds_through_non_utf8_remote_id() {
 
 #[test]
 fn malformed_credential_bearing_remote_expectations_never_leak_secrets() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
     let cases = [
         (
             " https://user:leadingsecret@example.com/org/repo.git",
@@ -245,8 +240,7 @@ fn malformed_credential_bearing_remote_expectations_never_leak_secrets() {
 
 #[test]
 fn malformed_actual_remote_is_not_echoed_on_mismatch() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, a) = crate::tracker("a");
 
     for (actual, secret) in [
         (

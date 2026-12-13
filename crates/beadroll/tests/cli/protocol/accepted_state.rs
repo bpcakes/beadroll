@@ -97,8 +97,7 @@ fn damaged_immutable_attempt_cannot_replace_remote_transaction() {
 
 #[test]
 fn malformed_attempt_is_inert_as_a_whole() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "q01-malformed").initialized("ex");
+    let (_sandbox, a) = crate::tracker("q01-malformed");
     let key = a.create("survivor");
     let records = journal_events(&a);
     let created = records
@@ -140,8 +139,7 @@ fn malformed_attempt_is_inert_as_a_whole() {
 
 #[test]
 fn retry_after_accepted_claiming_parent_move_keeps_parent() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "q02-a").initialized("ex");
+    let (sandbox, a) = crate::tracker("q02-a");
     let first = a.create("first parent");
     let second = a.create("second parent");
     let child = printed_id(a.bead(["create", "child", "--parent", &first]));
@@ -161,8 +159,7 @@ fn retry_after_accepted_claiming_parent_move_keeps_parent() {
 
 #[test]
 fn retry_after_accepted_claiming_close_emits_one_close() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "q02-close").initialized("ex");
+    let (_sandbox, a) = crate::tracker("q02-close");
     let key = a.create("close once");
     a.bead(["sync"]);
     let close = ["update", &key, "--claim", "--status", "closed", "--json"];
@@ -175,8 +172,7 @@ fn retry_after_accepted_claiming_close_emits_one_close() {
 
 #[test]
 fn future_manifest_is_refused_without_remote_rewrite() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "q04-a").initialized("ex");
+    let (sandbox, a) = crate::tracker("q04-a");
     a.bead(["create", "published"]);
     a.bead(["sync"]);
 

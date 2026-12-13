@@ -91,8 +91,7 @@ fn each_format_one_install_fails_its_command_when_its_directory_cannot_be_flushe
 
 #[test]
 fn caches_and_the_journal_memo_never_flush_their_directory() {
-    let sandbox = crate::sandbox();
-    let m = crate::rust_only(&sandbox, "m");
+    let (_sandbox, m) = crate::fresh_rust_machine("m");
     let spec = "dir-flush:/projection@always=exit(97);dir-flush:/history@always=exit(97);\
                 dir-flush:journal-memo@always=exit(97)";
     let run = under(&m, spec, &["init", "--prefix", "ex"]);
@@ -123,8 +122,7 @@ fn caches_and_the_journal_memo_never_flush_their_directory() {
 
 #[test]
 fn a_sync_flushes_each_directory_it_brought_files_into_once() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::rust_only_tracker("a");
     let claim_three = || {
         for n in 0..3 {
             let key = a.create(&format!("claimed {n}"));
@@ -158,8 +156,7 @@ fn a_sync_flushes_each_directory_it_brought_files_into_once() {
 
 #[test]
 fn a_pending_attempt_stays_until_the_copy_that_confirms_it_is_flushed() {
-    let sandbox = crate::sandbox();
-    let m = crate::rust_only(&sandbox, "m").initialized("ex");
+    let (_sandbox, m) = crate::rust_only_tracker("m");
     let key = m.create("claimed");
     let lost = (m.cmd(["claim", &key, "--json"]))
         .failpoints("ownership.after-publish-ok=exit(99)")
@@ -182,8 +179,7 @@ fn a_pending_attempt_stays_until_the_copy_that_confirms_it_is_flushed() {
 
 #[test]
 fn an_export_flushes_the_directories_it_made_and_writes_where_it_cannot_read() {
-    let sandbox = crate::sandbox();
-    let m = crate::rust_only(&sandbox, "m").initialized("ex");
+    let (sandbox, m) = crate::rust_only_tracker("m");
     m.bead(["create", "exported"]);
     let root = sandbox.root().join("exports");
     std::fs::create_dir(&root).unwrap();

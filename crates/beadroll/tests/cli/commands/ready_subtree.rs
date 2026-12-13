@@ -82,8 +82,7 @@ fn records(sandbox: &Sandbox, rows: &[Json]) -> PathBuf {
 }
 
 fn set_up() -> (Sandbox, Machine) {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let tree = records(&sandbox, &tree());
     a.bead(["init", "--prefix", "ex", "--import", tree.to_str().unwrap()]);
     (sandbox, a)

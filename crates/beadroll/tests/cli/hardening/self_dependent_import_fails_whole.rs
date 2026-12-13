@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, code, json_line};
+use beadroll_test_support::{Json, code, json_line};
 
 use crate::fixtures::beads_record;
 
@@ -8,8 +8,7 @@ fn record(key: &str, depends_on: &[(&str, &str)]) -> Json {
 
 #[test]
 fn import_refuses_a_self_dependency_whole() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "self").initialized("ex");
+    let (sandbox, machine) = crate::tracker("self");
     for (n, kind) in ["blocks", "related", "parent-child"]
         .into_iter()
         .enumerate()

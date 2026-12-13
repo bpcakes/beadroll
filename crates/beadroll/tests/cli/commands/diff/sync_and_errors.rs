@@ -4,7 +4,7 @@ use beadroll_core::json::write;
 use beadroll_test_support::events::Event;
 use beadroll_test_support::{Json, Machine, code, json, parse_json};
 
-use super::super::fixtures::{first_segment, machine, rust_machine};
+use super::super::fixtures::first_segment;
 use super::{forge_foreign_issue_key, prime_cursor, published_pair};
 use crate::fixtures::COMPACT_ASCII;
 
@@ -22,8 +22,7 @@ fn append_after_last(path: &std::path::Path, event: Event) {
 
 #[test]
 fn diff_sync_surfaces_transport_error_for_missing_epic_and_uninitialized_clone() {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
+    let (sandbox, a) = crate::rust_only_tracker("a");
     let b = crate::rust_only(&sandbox, "b");
     a.create("Shared");
     a.bead(["sync"]);
@@ -133,8 +132,7 @@ fn ignored_delta(machine: &Machine, cursor: &str, prefix: &str) -> Json {
 
 #[test]
 fn diff_and_verbose_log_flag_ignored_additive_format1_updates() {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
+    let (_sandbox, a) = crate::rust_only_tracker("a");
     let key = a.create("Original title");
     let cursor = prime_cursor(&a);
 
@@ -176,9 +174,7 @@ fn diff_and_verbose_log_flag_ignored_additive_format1_updates() {
 
 #[test]
 fn diff_and_verbose_log_mark_superseded_close_as_ignored() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let key = a.create("Contested task");
     a.bead(["claim", &key]);
     b.bead(["sync"]);

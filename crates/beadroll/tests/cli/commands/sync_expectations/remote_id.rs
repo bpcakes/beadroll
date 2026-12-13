@@ -64,8 +64,7 @@ fn snapshot_omits_query_credentials_and_guards_sync_with_remote_id() {
 
 #[test]
 fn relative_remote_id_binds_to_the_checkout_destination() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "rel");
+    let (sandbox, machine) = crate::fresh_machine("rel");
     let make_checkout = |dir_name: &str| {
         let parent = sandbox.root().join(dir_name);
         std::fs::create_dir(&parent).unwrap();

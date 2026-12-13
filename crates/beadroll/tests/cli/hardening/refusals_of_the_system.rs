@@ -14,8 +14,7 @@ fn permission_case() -> Option<(Sandbox, Machine, String)> {
     if skipped_as_root("chmod 0 does not deny access, so EACCES cannot be produced") {
         return None;
     }
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, machine) = crate::tracker("a");
     let key = machine.create("x");
     Some((sandbox, machine, key))
 }

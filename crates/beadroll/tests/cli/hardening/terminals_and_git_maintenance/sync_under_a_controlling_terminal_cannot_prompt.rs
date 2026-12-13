@@ -1,15 +1,14 @@
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use beadroll_test_support::{Machine, drain, executable, shell_quoted};
+use beadroll_test_support::{drain, executable, shell_quoted};
 
 use super::script;
 use crate::hardening::{contains_bytes, terminal};
 
 #[test]
 fn sync_under_a_controlling_terminal_cannot_prompt() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, a) = crate::tracker("a");
     let bindir = sandbox.root().join("fake-bin");
     std::fs::create_dir(&bindir).unwrap();
     let fake = bindir.join("ssh");

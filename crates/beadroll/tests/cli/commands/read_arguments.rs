@@ -11,8 +11,7 @@ fn rejected(machine: &Machine, args: &[&str], syntax: &str) -> String {
 
 #[test]
 fn comments_require_add_for_text_and_writing_options() {
-    let sandbox = crate::sandbox();
-    let machine = crate::rust_only(&sandbox, "comments").initialized("ex");
+    let (_sandbox, machine) = crate::rust_only_tracker("comments");
     let issue = machine.bead(["create", "Notes"]).unwrap();
     let key = issue["id"].as_str().unwrap();
     let before = machine.bead(["log", "--limit", "0"]).unwrap();
@@ -52,8 +51,7 @@ fn comments_require_add_for_text_and_writing_options() {
 
 #[test]
 fn dependency_reads_reject_surplus_issues_and_writing_options() {
-    let sandbox = crate::sandbox();
-    let machine = crate::rust_only(&sandbox, "dependencies").initialized("ex");
+    let (_sandbox, machine) = crate::rust_only_tracker("dependencies");
     let (a, b) = (machine.create("A"), machine.create("B"));
     let (a, b) = (a.as_str(), b.as_str());
     let before = machine.bead(["log", "--limit", "0"]).unwrap();
@@ -81,8 +79,7 @@ fn dependency_reads_reject_surplus_issues_and_writing_options() {
 
 #[test]
 fn comment_reads_and_explicit_add_keep_their_meaning() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "comments").initialized("ex");
+    let (_sandbox, machine) = crate::tracker("comments");
     let issue = machine.bead(["create", "Notes"]).unwrap();
     let key = issue["id"].as_str().unwrap();
     for args in [vec!["comments", key], vec!["comments", "list", key]] {
@@ -112,8 +109,7 @@ fn comment_reads_and_explicit_add_keep_their_meaning() {
 
 #[test]
 fn dependency_reads_and_explicit_changes_keep_their_meaning() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "dependencies").initialized("ex");
+    let (_sandbox, machine) = crate::tracker("dependencies");
     let (a, b) = (machine.create("A"), machine.create("B"));
     let (a, b) = (a.as_str(), b.as_str());
     machine.bead(["dep", "add", a, b, "--type", "blocks"]);
@@ -144,8 +140,7 @@ fn dependency_reads_and_explicit_changes_keep_their_meaning() {
 
 #[test]
 fn a_comment_given_two_ways_is_refused() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a").initialized("ex");
+    let (sandbox, machine) = crate::tracker("a");
     let key = machine.create("x");
     let file = sandbox.root().join("comment.txt");
     std::fs::write(&file, "from the file").unwrap();
@@ -177,8 +172,7 @@ fn a_comment_given_two_ways_is_refused() {
 
 #[test]
 fn empty_titles_tombstone_creates_and_empty_labels_change_nothing() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, machine) = crate::tracker("a");
     let key = machine.create("kept");
     let before = event_count(&machine);
     for title in ["", "   "] {
@@ -219,8 +213,7 @@ fn empty_titles_tombstone_creates_and_empty_labels_change_nothing() {
 
 #[test]
 fn removing_a_label_the_issue_does_not_have_writes_nothing() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, machine) = crate::tracker("a");
     let key = machine.bead(["create", "x", "-l", "kept"]).unwrap()["id"]
         .as_str()
         .unwrap()
@@ -243,8 +236,7 @@ fn removing_a_label_the_issue_does_not_have_writes_nothing() {
 
 #[test]
 fn missing_arguments_say_what_is_missing_and_how_to_give_it() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, machine) = crate::tracker("a");
     let claim = machine.run(["claim", "--json"]);
     assert_eq!(code(&claim), "USAGE", "{}", claim.stderr);
     assert!(
@@ -268,8 +260,7 @@ fn missing_arguments_say_what_is_missing_and_how_to_give_it() {
 
 #[test]
 fn an_empty_parent_or_type_is_refused() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, machine) = crate::tracker("a");
     let key = machine.create("x");
     for args in [
         &["update", key.as_str(), "--parent", ""][..],
@@ -298,8 +289,7 @@ fn an_empty_parent_or_type_is_refused() {
 
 #[test]
 fn update_refuses_what_it_would_undo_itself() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, machine) = crate::tracker("a");
     let key = machine.create("x");
     let before = event_count(&machine);
     let claimed = machine.run([
@@ -338,8 +328,7 @@ fn update_refuses_what_it_would_undo_itself() {
 
 #[test]
 fn an_option_given_as_nothing_is_refused() {
-    let sandbox = crate::sandbox();
-    let fresh = Machine::new(&sandbox, "fresh");
+    let (sandbox, fresh) = crate::fresh_machine("fresh");
     for args in [&["init", "--prefix", ""][..], &["init", "--remote", ""]] {
         let run = fresh.run(args.iter().copied().chain(["--json"]));
         assert_eq!(code(&run), "VALIDATION", "{args:?}: {}", run.stderr);
@@ -369,8 +358,7 @@ fn an_option_given_as_nothing_is_refused() {
 
 #[test]
 fn an_unknown_status_to_set_is_refused_with_those_the_command_takes() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a").initialized("ex");
+    let (_sandbox, machine) = crate::tracker("a");
     let created = machine.bead(["create", "x"]).unwrap();
     let key = created["id"].as_str().unwrap();
     let before = event_count(&machine);

@@ -119,8 +119,7 @@ pub(crate) fn plant_lost_claim(machine: &Machine, key: &str) {
 
 #[test]
 fn every_end_of_a_claim_prints_as_it_did() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "own-a");
+    let (sandbox, a) = crate::fresh_rust_machine("own-a");
     let b = crate::rust_only(&sandbox, "own-b");
     let mut t = Transcript::new("ownership", &sandbox);
     work(&mut t, &sandbox, &a, &b);
@@ -141,8 +140,7 @@ fn every_end_of_a_claim_prints_as_it_did() {
 
 #[test]
 fn a_retried_takeover_answers_with_the_issue_whole() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "own-a");
+    let (sandbox, a) = crate::fresh_rust_machine("own-a");
     let b = crate::rust_only(&sandbox, "own-b");
     let issues = sandbox.root().join("issues.jsonl");
     std::fs::write(&issues, ISSUES).expect("the export");
@@ -190,8 +188,7 @@ fn claim_from_other_thread(a: &Machine, key: &str) {
 
 #[test]
 fn a_takeover_records_its_reason_in_every_claim_it_writes() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "own-a").initialized("ex");
+    let (_sandbox, a) = crate::rust_only_tracker("own-a");
     let (theirs, free) = (a.create("theirs"), a.create("free"));
     claim_from_other_thread(&a, &theirs);
     let reason = "same task, new session";
@@ -257,8 +254,7 @@ fn a_takeover_of_an_issue_already_yours_says_so_rather_than_echo_its_reason() {
 
 #[test]
 fn a_takeover_recognised_after_a_rejected_round_answers_for_the_attempt_it_recognised() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "own-a");
+    let (sandbox, a) = crate::fresh_rust_machine("own-a");
     let b = crate::rust_only(&sandbox, "own-b");
     a.bead(["init", "--prefix", "ex"]);
     let (theirs, mine) = (a.create("theirs"), a.create("mine"));

@@ -10,8 +10,7 @@ const NEARLY_48_HOURS: i64 = 47 * 3600 * 1000;
 
 #[test]
 fn work_written_offline_months_ago_still_merges() {
-    let sandbox = crate::sandbox();
-    let away = machine(&sandbox, "clock-away");
+    let (sandbox, away) = crate::rust_only_tracker("clock-away");
     let key = away.create("shared");
     away.bead(["sync"]);
     let here = crate::rust_only(&sandbox, "clock-here").synced();
@@ -54,8 +53,7 @@ fn work_written_offline_months_ago_still_merges() {
 
 #[test]
 fn future_clock_create_is_a_structured_error() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "clock-future-create");
+    let (_sandbox, machine) = crate::rust_only_tracker("clock-future-create");
     let created = machine
         .cmd(["create", "future", "--json"])
         .env("BEAD_FAILPOINTS", "clock@always=at(4429000000000000000)")

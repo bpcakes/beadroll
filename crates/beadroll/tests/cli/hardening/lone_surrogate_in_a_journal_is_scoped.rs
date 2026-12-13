@@ -1,6 +1,6 @@
 use beadroll_core::json::{Format, write};
 use beadroll_test_support::events::id_now as event_id;
-use beadroll_test_support::{Json, Machine, json, json_line, last_line, parse_json};
+use beadroll_test_support::{Json, json, json_line, last_line, parse_json};
 
 const SURROGATE: &str = "<lone surrogate>";
 
@@ -25,8 +25,7 @@ fn raw_line(event: &Json) -> Vec<u8> {
 
 #[test]
 fn export_survives_a_lone_surrogate_in_a_journal() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "surrogate").initialized("ex");
+    let (sandbox, m) = crate::tracker("surrogate");
     m.bead(["create", "ordinary work"]);
     let escaped = create(1, "fffffff0", "ex-esc", &format!("bad{SURROGATE}title"));
     let raw = create(2, "fffffff1", "ex-raw", &format!("raw{SURROGATE}title"));

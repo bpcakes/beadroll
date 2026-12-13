@@ -1,12 +1,8 @@
-use beadroll_test_support::{Json, Machine, code, json_ids, parse_json};
-
-use super::fixtures::machine as init_machine;
+use beadroll_test_support::{Json, code, json_ids, parse_json};
 
 #[test]
 fn prime_reports_branch_match_active_peers_anomalies_epics_top_ready_cursor_compact_and_sync() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let epic = a.create_with("Core epic", &["-t", "epic", "-p", "1"]);
     let branch_task = a.create_with("Work on feature", &["--parent", &epic, "-p", "1"]);
     let peer_task = a.create_with("Peer work", &["--parent", &epic, "-p", "2"]);
@@ -173,8 +169,7 @@ fn assert_declarative_schema_metadata(doc: &Json, claim_cmd: &Json) {
 
 #[test]
 fn context_bundles_issue_ancestors_predecessors_dependents_siblings_and_git() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let epic = a.create_with(
         "Storage overhaul",
         &["-t", "epic", "--design", "Use append-only logs"],
@@ -242,9 +237,7 @@ fn context_bundles_issue_ancestors_predecessors_dependents_siblings_and_git() {
 
 #[test]
 fn diff_returns_causal_delta_since_cursor_and_scopes_by_epic() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let epic = a.create_with("Tracked epic", &["-t", "epic"]);
     let child = a.create_with("Child task", &["--parent", &epic]);
     let unrelated = a.create("Unrelated");
@@ -282,9 +275,7 @@ fn diff_returns_causal_delta_since_cursor_and_scopes_by_epic() {
 
 #[test]
 fn diff_and_log_reject_ahead_of_local_cursor_until_synced() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let key = a.create("Shared");
     a.bead(["sync"]);
     b.bead(["sync"]);
@@ -324,8 +315,7 @@ fn diff_and_log_reject_ahead_of_local_cursor_until_synced() {
 
 #[test]
 fn local_only_prime_and_stats_report_unknown_publication_and_no_remote_sync_note() {
-    let sandbox = crate::sandbox();
-    let local = Machine::new(&sandbox, "local");
+    let (_sandbox, local) = crate::fresh_machine("local");
     local.git(&["remote", "remove", "origin"]);
     local.bead(["init", "--prefix", "ex"]);
     local.create("Local item");
@@ -346,8 +336,7 @@ fn local_only_prime_and_stats_report_unknown_publication_and_no_remote_sync_note
 
 #[test]
 fn list_search_and_log_support_pagination_filters_snippets_and_verbose_summaries() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
+    let (_sandbox, a) = crate::tracker("a");
     let epic = a.create_with("Search epic", &["-t", "epic", "-p", "2"]);
     let i1 = a.create_with(
         "Alpha parser",

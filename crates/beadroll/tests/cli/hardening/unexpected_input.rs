@@ -2,14 +2,13 @@ mod non_utf8_identity_and_text {
     use std::ffi::{OsStr, OsString};
     use std::os::unix::ffi::OsStrExt as _;
 
-    use beadroll_test_support::{Machine, json, parse_json};
+    use beadroll_test_support::{json, parse_json};
 
     type Variable<'a> = (&'a str, &'a [u8]);
 
     #[test]
     fn non_utf8_identity_and_text_are_validation_and_write_nothing() {
-        let sandbox = crate::sandbox();
-        let machine = Machine::new(&sandbox, "non-utf8-id").initialized("ex");
+        let (_sandbox, machine) = crate::tracker("non-utf8-id");
         let key = machine.create("x");
         machine.bead(["sync"]);
         let before = machine.export();
@@ -72,7 +71,7 @@ mod non_utf8_identity_and_text {
 }
 
 mod import_shape_errors {
-    use beadroll_test_support::{Json, Machine, json};
+    use beadroll_test_support::{Json, json};
 
     use crate::hardening::assert_invalid_fields;
 
@@ -82,8 +81,7 @@ mod import_shape_errors {
 
     #[test]
     fn import_shape_errors_are_validation() {
-        let sandbox = crate::sandbox();
-        let machine = Machine::new(&sandbox, "import-shape").initialized("ex");
+        let (sandbox, machine) = crate::tracker("import-shape");
         let cases = [
             ("labels-str", json!({"labels": "a,b"})),
             ("labels-int", json!({"labels": [1]})),
@@ -109,14 +107,11 @@ mod import_shape_errors {
 }
 
 mod foreign_folder_default_quote_path {
-    use beadroll_test_support::Machine;
-
     use crate::fixtures::tree::{folder_names, plant_named_machine_folder};
 
     #[test]
     fn non_utf8_ref_folder_does_not_crash_sync_under_default_quotepath() {
-        let sandbox = crate::sandbox();
-        let machine = Machine::new(&sandbox, "quotepath").initialized("ex");
+        let (sandbox, machine) = crate::tracker("quotepath");
         machine.bead(["create", "x"]);
         machine.bead(["sync"]);
         let config = sandbox.root().join("gitconfig-empty");
@@ -143,9 +138,8 @@ mod foreign_folder_default_quote_path {
 
 #[test]
 fn identities_that_hold_nothing_or_print_another_label_are_refused() {
-    use beadroll_test_support::{Machine, code};
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a").initialized("ex");
+    use beadroll_test_support::code;
+    let (_sandbox, machine) = crate::tracker("a");
     let refused: [(&str, Option<&str>, Option<&str>); 7] = [
         ("a:b", Some("c"), None),
         ("a@b", Some("c"), None),

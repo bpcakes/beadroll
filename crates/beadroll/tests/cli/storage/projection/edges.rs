@@ -18,8 +18,7 @@ fn edge_reads(machine: &beadroll_test_support::Machine, replaying: ReadPath) -> 
 
 #[test]
 fn edges_and_their_metadata_answer_alike_from_the_texts_and_from_the_journal() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "kept-a").initialized("ex");
+    let (_sandbox, a) = crate::rust_only_tracker("kept-a");
     let first = a.home().join("first.jsonl");
     let records = [
         r#"{"id": "ex-e", "title": "epic", "status": "open", "priority": 1, "issue_type": "epic"}"#,

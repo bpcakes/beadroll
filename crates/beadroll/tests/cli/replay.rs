@@ -1,11 +1,9 @@
 mod thread_ownership {
-
-    use beadroll_test_support::{Machine, code};
+    use beadroll_test_support::code;
 
     #[test]
     fn distinct_threads_with_shared_first_eight_characters_are_not_same_owner() {
-        let sandbox = crate::sandbox();
-        let a = Machine::new(&sandbox, "ownership");
+        let (_sandbox, a) = crate::fresh_machine("ownership");
         a.bead(["init", "--prefix", "au"]);
         let created = a.bead(["create", "thread ownership"]).expect("the issue");
         let issue = created["id"].as_str().expect("the issue's id").to_owned();

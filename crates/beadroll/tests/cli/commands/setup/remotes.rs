@@ -37,8 +37,7 @@ pub(super) fn save_remote(store: &Path, remote: &str) {
 
 #[test]
 fn init_tracked_given_origins_url_stores_its_name() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let origin = path_text(sandbox.origin());
     json(
         &a,
@@ -86,8 +85,7 @@ fn holds_the_tracker(path: &Path) -> bool {
 
 #[test]
 fn a_tracked_origin_publishes_the_tracker_where_a_move_left_it_behind() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     json(
         &a,
         &["init", "--tracked", "--prefix", "ex", "--remote", "origin"],
@@ -116,8 +114,7 @@ fn a_tracked_origin_publishes_the_tracker_where_a_move_left_it_behind() {
 
 #[test]
 fn bead_remote_names_a_remote_of_the_checkout() {
-    let sandbox = crate::sandbox();
-    let mut a = Machine::new(&sandbox, "a");
+    let (sandbox, mut a) = crate::fresh_machine("a");
     let mirror = sandbox.bare("mirror.git");
     a.git(&["remote", "add", "mirror", path_text(&mirror)]);
     a.extra.insert("BEAD_REMOTE".into(), "mirror".into());
@@ -138,8 +135,7 @@ fn bead_remote_names_a_remote_of_the_checkout() {
 
 #[test]
 fn init_tracked_rewrites_a_remote_stored_as_a_url_to_origin() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let other = sandbox.bare("other.git");
     let url = path_text(&other);
     json(
@@ -155,8 +151,7 @@ fn init_tracked_rewrites_a_remote_stored_as_a_url_to_origin() {
 
 #[test]
 fn a_tracked_origin_resolves_to_where_git_pushes() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let pushed = sandbox.bare("push.git");
     let push_url = ["remote", "set-url", "--push", "origin", path_text(&pushed)];
     git(push_url, Some(a.checkout()));
@@ -183,8 +178,7 @@ fn a_tracked_origin_resolves_to_where_git_pushes() {
 
 #[test]
 fn init_joining_keeps_a_named_remote_as_it_was_chosen() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     json(
         &a,
         &["init", "--tracked", "--prefix", "ex", "--remote", "origin"],
@@ -210,8 +204,7 @@ fn init_joining_keeps_a_named_remote_as_it_was_chosen() {
 
 #[test]
 fn a_tracked_remote_saved_as_git_rewrote_it_is_still_the_same_remote() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let tracker = sandbox.bare("tracker.git");
     let rewrite = format!("url.{}/.insteadOf", path_text(sandbox.root()));
     add_rewritten_tracker(&a, &rewrite);
@@ -233,8 +226,7 @@ fn a_tracked_remote_saved_as_git_rewrote_it_is_still_the_same_remote() {
 
 #[test]
 fn a_checkout_whose_name_ends_in_a_space_reaches_its_remote() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let spaced = sandbox.clone("spaced ", None);
     let init = a
         .cmd(["init", "--prefix", "ex", "--json"])
@@ -248,8 +240,7 @@ fn a_checkout_whose_name_ends_in_a_space_reaches_its_remote() {
 
 #[test]
 fn a_remote_url_that_names_another_remote_is_still_a_path() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let inside = bare_in_checkout(&a, "origin");
     a.git(&["remote", "add", "tracker", "origin"]);
     json(&a, &INIT_TRACKER);
@@ -283,8 +274,7 @@ fn a_typed_relative_path_is_read_from_where_it_was_typed() {
 
 #[test]
 fn a_remote_name_an_older_bead_saved_is_that_remote() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let tracker = sandbox.bare("tracker.git");
     a.git(&["remote", "add", "tracker", path_text(&tracker)]);
     let store = offline_store(&a);
@@ -300,8 +290,7 @@ fn a_remote_name_an_older_bead_saved_is_that_remote() {
 
 #[test]
 fn a_tracked_remote_pushed_to_otherwise_is_a_change() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let tracker = sandbox.bare("tracker.git");
     let own = add_push_url(&a, &tracker);
     json(&a, &INIT_TRACKER);
@@ -311,8 +300,7 @@ fn a_tracked_remote_pushed_to_otherwise_is_a_change() {
 
 #[test]
 fn init_given_a_remotes_name_that_is_also_origins_path_reaches_the_remote() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let inside = bare_in_checkout(&a, "tracker");
     a.set_origin(&inside);
     let named = sandbox.bare("named.git");
@@ -344,8 +332,7 @@ fn a_url_that_names_another_remote_stays_a_url() {
 
 #[test]
 fn a_tracked_name_spelled_like_the_saved_alias_is_a_change() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let (first, second) = two_remotes(&sandbox);
     alias_both_ways(&a, &first, &second);
     json(&a, &INIT_TRACKER);
@@ -376,8 +363,7 @@ fn a_tracked_name_that_pushes_elsewhere_is_a_change() {
 
 #[test]
 fn init_publishes_only_where_it_chose_to() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let (own, pushed) = origin_with_push_rewrite(&sandbox, &a);
     let hook = sandbox.origin().join("hooks").join("pre-receive");
     executable(&hook, "#!/bin/sh\necho refused >&2\nexit 1\n");
@@ -394,8 +380,7 @@ fn init_publishes_only_where_it_chose_to() {
 
 #[test]
 fn a_tracked_name_reaching_another_place_than_the_saved_url_is_a_change() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let store = offline_store(&a);
     let (named, saved) = (sandbox.bare("B.git"), sandbox.bare("C.git"));
     let to_named = format!("url.{}.insteadOf", path_text(&named));

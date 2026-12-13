@@ -14,8 +14,7 @@ mod init_import;
 
 #[test]
 fn non_utf8_input_is_a_structured_error() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "non-utf8");
+    let (sandbox, machine) = crate::tracker("non-utf8");
     let title = OsStr::from_bytes(b"bad\xfftitle");
     let created = machine
         .cmd([OsStr::new("create"), title, OsStr::new("--json")])
@@ -56,8 +55,7 @@ fn non_utf8_input_is_a_structured_error() {
 
 #[test]
 fn import_keeps_a_cycle_its_records_form_and_dep_cycles_reports_it() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "cycled");
+    let (sandbox, machine) = crate::tracker("cycled");
     let on = |from: &str, to: &str| json!({"dependencies": [{"issue_id": from, "depends_on_id": to, "type": "blocks"}]});
     let records = [
         record("ex-a", "A", on("ex-a", "ex-b")),
@@ -75,8 +73,7 @@ fn import_keeps_a_cycle_its_records_form_and_dep_cycles_reports_it() {
 
 #[test]
 fn import_probes_dependencies_before_writing() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "dep-probe");
+    let (sandbox, machine) = crate::tracker("dep-probe");
     let typed = sandbox.root().join("typed.jsonl");
     let dependency = json!({"issue_id": "ex-a", "depends_on_id": "ex-b", "type": 1});
     let records = [
@@ -200,8 +197,7 @@ fn str_of(value: &Json) -> String {
 
 #[test]
 fn invalid_import_fails_instead_of_counting_an_inert_event() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "invalid-import");
+    let (sandbox, machine) = crate::tracker("invalid-import");
     let source = sandbox.root().join("invalid.jsonl");
     let invalid = record_text(
         json!({"id": "ex-invalid", "title": "discarded"}),
@@ -217,8 +213,7 @@ fn invalid_import_fails_instead_of_counting_an_inert_event() {
 
 #[test]
 fn nullable_import_values_do_not_crash_render_or_export() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "nullable");
+    let (sandbox, machine) = crate::tracker("nullable");
     let comments = sandbox.root().join("nullable-comment.jsonl");
     let commented = record_text(
         json!({"id": "ex-null", "title": "nullable comment"}),
@@ -249,8 +244,7 @@ fn nullable_import_values_do_not_crash_render_or_export() {
 
 #[test]
 fn a_record_without_a_creation_time_is_not_imported() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "u09-created");
+    let (sandbox, machine) = crate::tracker("u09-created");
     machine.bead(["create", "listed first"]);
     let source = sandbox.root().join("no-creation-time.jsonl");
     let untimed = record_text(
@@ -278,8 +272,7 @@ fn a_record_without_a_creation_time_is_not_imported() {
 
 #[test]
 fn an_escaped_lone_surrogate_fails_the_import_wherever_it_is() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "u11-surrogate");
+    let (sandbox, machine) = crate::tracker("u11-surrogate");
     let good = record_text(json!({"id": "ex-fine", "title": "fine"}), json!({}));
     let escape = |unit: u32| format!(r"\u{unit:04x}");
     let lone = |line: String, surrogate: u32| {
@@ -369,8 +362,7 @@ fn incremental_import_resolves_late_dependency_target() {
 
 #[test]
 fn reserved_dangling_extra_cannot_crash_export() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "q10-import").initialized("ex");
+    let (sandbox, a) = crate::tracker("q10-import");
     let record = json!({
         "id": "ex-one", "title": "one", "status": "open", "priority": 2,
         "issue_type": "task", "_dangling_dependencies": "user supplied"
@@ -430,8 +422,7 @@ fn importing_legacy_comment_does_not_renumber_existing_local_comment() {
 
 #[test]
 fn import_refuses_a_blank_title_and_a_dependency_of_another_record() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "refusals");
+    let (sandbox, machine) = crate::tracker("refusals");
     let dependency = json!({"issue_id": "ex-a", "depends_on_id": "ex-x", "type": "blocks"});
     let cases = [
         (
@@ -489,8 +480,7 @@ fn memories_and_records_without_a_prefix_are_refused() {
 
 #[test]
 fn a_reimport_that_takes_back_a_dependency_says_so() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "retract");
+    let (sandbox, machine) = crate::tracker("retract");
     let dependency = json!({"issue_id": "ex-7", "depends_on_id": "ex-99", "type": "blocks"});
     let with = sandbox.root().join("with.jsonl");
     std::fs::write(

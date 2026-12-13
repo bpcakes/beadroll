@@ -1,12 +1,8 @@
-use beadroll_test_support::{Json, Machine, json_ids};
-
-use super::super::fixtures::machine;
+use beadroll_test_support::{Json, json_ids};
 
 #[test]
 fn batch_close_reports_peer_reopened_issue_as_skipped_not_already_closed() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let reopened_pair = || {
         let x = a.create("Reopened by peer");
         let y = a.create("Open sibling");
@@ -54,9 +50,7 @@ fn batch_close_reports_peer_reopened_issue_as_skipped_not_already_closed() {
 
 #[test]
 fn closing_tombstone_does_not_claim_peer_unblocked_dependent() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let peer_unblocked = || {
         let deleted = a.create("Deleted blocker");
         let peer_blocker = a.create("Peer blocker");
@@ -95,9 +89,7 @@ fn closing_tombstone_does_not_claim_peer_unblocked_dependent() {
 
 #[test]
 fn closing_standalone_issue_reports_peer_added_parent_epic() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let linked_by_peer = || {
         let epic = a.create_with("Peer-linked epic", &["-t", "epic"]);
         let solo = a.create("Standalone child");
@@ -127,9 +119,7 @@ fn closing_standalone_issue_reports_peer_added_parent_epic() {
 
 #[test]
 fn stale_concurrent_close_by_same_actor_does_not_blame_takeover() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let key = a.create("Shared-actor claimed issue");
     a.bead(["claim", &key, "--actor", "shared-owner"]).unwrap();
     b.bead(["sync"]).unwrap();
@@ -169,9 +159,7 @@ fn stale_concurrent_close_by_same_actor_does_not_blame_takeover() {
 
 #[test]
 fn batch_close_of_children_under_closed_epics_omits_closed_epic_feedback() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let mut children = Vec::new();
     for idx in 0..4 {
         let epic = a.create_with(&format!("Closed epic {idx}"), &["-t", "epic"]);
