@@ -12,7 +12,7 @@ use beadroll_store::{ViewError, Workspace, load_journal, view_selecting};
 use beadroll_sync::{AttemptEvent, Coordinated};
 use indexmap::IndexSet;
 
-use super::{Failure, UnresolvedKind, issue_not_found, resolve_arg};
+use super::{ContextBundle, Failure, UnresolvedKind, issue_not_found, resolve_arg};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Lookup {
@@ -255,15 +255,12 @@ impl<'a> AnswerTargets<'a> {
         ws: &Workspace,
         targets: &[IssueRef],
         policy: AnswerPolicy<'_>,
-        mut extra_uids: impl FnMut(&State, &[EventId]) -> Vec<EventId>,
+        bundle: ContextBundle,
     ) -> Result<(Vec<IssueRef>, State), Failure> {
         let (st, after) = view_selecting(ws, |outline| {
             let uids = self.resolve(ws, outline, targets, policy)?;
             let after = IssueRef::from_uids(&uids);
-            let extra = extra_uids(outline, &uids);
-            let mut hydrate = uids;
-            hydrate.extend(extra);
-            Ok::<_, Failure>((after, hydrate))
+            Ok::<_, Failure>((after, bundle.hydration_uids(outline, uids)))
         })?;
         Ok((after, st))
     }
