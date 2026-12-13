@@ -17,8 +17,8 @@ use super::args::{TextValidity, parse_priority_arg};
 use super::select::{ClaimFilter, IdFilter, matching, nothing_ready, slice_window};
 use super::statuses::filterable;
 use super::{
-    BRIEF_FIELDS, Context, Failure, Filters, IssueRef, Line, Lookup, OutputMode, ProjectTarget,
-    READY_FIELDS, Reply, first, holds_nothing, parse_fields, parse_sort, parse_uid_arg, split_args,
+    BRIEF_FIELDS, Context, Failure, Filters, IssueRef, Line, Lookup, OutputMode, READY_FIELDS,
+    Reply, first, holds_nothing, parse_fields, parse_sort, parse_uid_arg, split_args,
     split_comma_operands,
 };
 
@@ -278,14 +278,16 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Reply, Failure>
         OutputMode::Json => {
             let has_more = (offset as usize).saturating_add(shown.len()) < total;
             let result = Fields::new()
-                .with("issues", render::json(&st, &shown, None))
+                .with(
+                    "issues",
+                    render::json(&st, &shown, projected.as_deref(), None),
+                )
                 .with("total", total as i64)
                 .with("limit", limit.clone())
                 .with("offset", offset)
                 .with("has_more", has_more)
                 .into_value();
             Reply::new(result, Vec::<Line>::new())
-                .projected(projected, ProjectTarget::ArrayKey("issues"))
         }
     };
     Ok(reply.answered_from(st))
@@ -318,15 +320,15 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Reply, Failur
             render::human(&st, &items, left_out, &nothing, metrics.as_ref())
         }
         OutputMode::Json => {
-            let metrics = metrics.or_else(|| {
-                let requested = projected
-                    .as_ref()
-                    .is_some_and(|fields| fields.iter().any(|field| field == "leverage"));
-                (requested && !items.is_empty())
-                    .then(|| st.leverage_with(&otherwise.held).metrics_for(&items))
-            });
-            let result = render::json(&st, &items, metrics.as_ref());
-            Reply::new(result, Vec::<Line>::new()).projected(projected, ProjectTarget::Root)
+            let metrics = match projected.as_deref() {
+                Some(names) if !names.iter().any(|name| name == "leverage") => None,
+                Some(_) if metrics.is_none() && !items.is_empty() => {
+                    Some(st.leverage_with(&otherwise.held).metrics_for(&items))
+                }
+                _ => metrics,
+            };
+            let result = render::json(&st, &items, projected.as_deref(), metrics.as_ref());
+            Reply::new(result, Vec::<Line>::new())
         }
     };
     Ok(reply.answered_from(st))

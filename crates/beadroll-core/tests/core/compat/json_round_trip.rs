@@ -1,6 +1,7 @@
 use beadroll_core::import::{Step, Target, plan_import, read_records};
 use beadroll_core::json::{self, Format, MAX_DEPTH, Object, Style, Value, float_repr};
 use beadroll_core::state::State;
+use beadroll_core::view::Brief;
 use beadroll_test_support::events::{Event, id, state};
 use beadroll_test_support::json;
 use beadroll_test_support::values::{Rng, identical, sorted};
@@ -276,10 +277,15 @@ fn exports_views_and_errors_read_back_as_bead_wrote_them() {
         }
         assert_eq!(plan_import(&st, &back).unwrap().imported, 0, "seed {seed}");
         for issue in st.issues() {
-            for view in [
-                st.brief(issue).into_object(),
-                st.detail(issue.hydrated().unwrap()).into_object(),
-            ] {
+            let brief = st.brief(issue).into_object();
+            for &name in Brief::FIELD_NAMES {
+                assert_eq!(
+                    st.brief_field(issue, name).as_ref(),
+                    brief.get(name),
+                    "seed {seed}: {name}"
+                );
+            }
+            for view in [brief, st.detail(issue.hydrated().unwrap()).into_object()] {
                 round_trip(&Value::from(view), Format::SPACED).unwrap();
             }
         }
