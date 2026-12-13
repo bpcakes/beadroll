@@ -31,11 +31,11 @@ impl Normaliser {
 
     pub(crate) fn apply(&mut self, text: &str) -> String {
         let mut text = text.to_owned();
-        for root in self.roots.clone() {
-            text = text.replace(&root, "<ROOT>");
+        for root in &self.roots {
+            text = text.replace(root, "<ROOT>");
         }
-        text = minutes_replaced(&text);
-        text = idle_replaced(&text);
+        text = minutes_replaced(&text, "\"idle_minutes\": ", "");
+        text = minutes_replaced(&text, "idle ", "m");
         let bytes = text.as_bytes();
         let mut out = String::with_capacity(text.len());
         let mut at = 0;
@@ -43,16 +43,10 @@ impl Normaliser {
             let starts = at == 0 || !is_word(bytes[at - 1]);
             if starts && let Some((kind, len)) = token_at(bytes, at) {
                 let value = &text[at..at + len];
-                match kind {
-                    "TIME" => out.push_str("<TIME>"),
-                    "KEY" => {
-                        let shown = self.placeholder("KEY", value);
-                        out.push_str(&shown);
-                    }
-                    _ => {
-                        let shown = self.placeholder(kind, value);
-                        out.push_str(&shown);
-                    }
+                if kind == "TIME" {
+                    out.push_str("<TIME>");
+                } else {
+                    out.push_str(&self.placeholder(kind, value));
                 }
                 at += len;
                 continue;
@@ -65,32 +59,16 @@ impl Normaliser {
     }
 }
 
-fn minutes_replaced(text: &str) -> String {
-    const FIELD: &str = "\"idle_minutes\": ";
+fn minutes_replaced(text: &str, prefix: &str, suffix: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find(FIELD) {
-        let (before, after) = rest.split_at(at + FIELD.len());
+    while let Some((before, after)) = rest.split_once(prefix) {
         out.push_str(before);
+        out.push_str(prefix);
         let digits = after.bytes().take_while(u8::is_ascii_digit).count();
-        out.push_str(if digits > 0 { "<MINUTES>" } else { "" });
-        rest = &after[digits..];
-    }
-    out.push_str(rest);
-    out
-}
-
-fn idle_replaced(text: &str) -> String {
-    const PREFIX: &str = "idle ";
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(PREFIX) {
-        let (before, after) = rest.split_at(at + PREFIX.len());
-        out.push_str(before);
-        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
-        if digits > 0 && after.as_bytes().get(digits) == Some(&b'm') {
-            out.push_str("<MINUTES>m");
-            rest = &after[digits + 1..];
+        if digits > 0 && after[digits..].starts_with(suffix) {
+            out.push_str("<MINUTES>");
+            rest = &after[digits..];
         } else {
             rest = after;
         }
@@ -194,18 +172,25 @@ fn time_at(rest: &[u8]) -> Option<usize> {
 
 #[test]
 fn idle_minutes_become_a_placeholder() {
+    let mut normal = Normaliser::default();
     for minutes in ["0", "1", "187"] {
         let line = format!("{{\"id\": \"ex-1\", \"idle_minutes\": {minutes}}}");
         assert_eq!(
-            minutes_replaced(&line),
+            normal.apply(&line),
             "{\"id\": \"ex-1\", \"idle_minutes\": <MINUTES>}"
         );
         let peer = format!("ow-2 (codex:a@m, main, idle {minutes}m)");
         assert_eq!(
-            idle_replaced(&peer),
+            normal.apply(&peer),
             "ow-2 (codex:a@m, main, idle <MINUTES>m)"
         );
     }
+    let incomplete = r#"idle 4s, idle m, idle -1m, "idle_minutes": x, idle 5"#;
+    assert_eq!(normal.apply(incomplete), incomplete);
+    assert_eq!(
+        normal.apply(r#"idle x, idle 2midle 3m, "idle_minutes": 27"#),
+        r#"idle x, idle <MINUTES>midle <MINUTES>m, "idle_minutes": <MINUTES>"#
+    );
 }
 
 #[test]
