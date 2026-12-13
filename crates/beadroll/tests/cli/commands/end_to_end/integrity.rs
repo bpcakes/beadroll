@@ -79,7 +79,7 @@ fn one_corrupt_event_does_not_stop_the_tracker() {
     assert_eq!(length(&info["integrity"]), 1, "{info:?}");
     assert_eq!(info["waiting_events"].as_i64(), Some(0));
     assert_eq!(a.show(&y)["title"].as_str(), Some("Issue Y"));
-    a.run(["show", &x, "--json"])
+    a.run_json(["show", &x])
         .assert_error_code("ISSUE_NOT_FOUND");
     a.bead(["create", "work continues"]);
     assert_eq!(a.ready().len(), 2);
@@ -98,9 +98,8 @@ fn a_copied_machine_identity_is_detected() {
     copy_tree(a.home(), twin.home());
     a.bead(["create", "made on the original"]);
     twin.bead(["create", "made on the copy"]);
-    a.bead(["sync"]);
-    twin.run(["sync", "--json"])
-        .assert_error_code("JOURNAL_FORK");
-    b.bead(["sync"]);
+    a.sync();
+    twin.run_json(["sync"]).assert_error_code("JOURNAL_FORK");
+    b.sync();
     assert_eq!(b.list(&[])["total"].as_i64(), Some(3));
 }

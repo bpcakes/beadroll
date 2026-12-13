@@ -3,7 +3,7 @@ use crate::fixtures::synced_pair;
 use beadroll_git::SYNC_REPO_CONFIG;
 use beadroll_store::{Endpoint, find_workspace};
 use beadroll_sync::Link;
-use beadroll_test_support::{Json, Machine, PublishedPair, git, parse_json};
+use beadroll_test_support::{Json, Machine, PublishedPair, git, parse_json, sync_in_order};
 
 fn counts(machine: &Machine) -> (usize, usize) {
     let objects = machine.store().join("sync.git").join("objects");
@@ -39,8 +39,7 @@ fn no_git_maintenance_in_sync_git_and_fetches_stay_packed() {
     }
     let (_, packs_before) = counts(&a);
     b.bead(["create", "from b"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    sync_in_order(&[&b, &a]);
     let (_, packs_after) = counts(&a);
     assert_eq!(
         packs_after,
@@ -66,10 +65,10 @@ fn a_repack_git_refuses_fails_neither_the_sync_nor_its_answer() {
     let mode = |m: u32| std::fs::set_permissions(&pack, std::fs::Permissions::from_mode(m));
     mode(0o555).expect("a read-only pack directory");
     let synced = a
-        .cmd(["sync", "--json"])
+        .cmd(["sync"])
         .env("BEAD_REPACK_LOOSE", "1")
         .env("BEAD_REPACK_PACKS", "1")
-        .run();
+        .run_json();
     mode(0o755).expect("the pack directory back");
     let result = synced.assert_json();
     assert_eq!(result["pushed"].as_i64(), Some(1), "{result:?}");
@@ -77,7 +76,7 @@ fn a_repack_git_refuses_fails_neither_the_sync_nor_its_answer() {
         !result.get("repacked").is_some_and(Json::truthy),
         "{result:?}"
     );
-    b.bead(["sync"]);
+    b.sync();
     let listed = b.list_all();
     assert!(
         format!("{listed:?}").contains("after a refused repack"),
@@ -95,16 +94,15 @@ fn repacks_when_packs_pile_up() {
     } = synced_pair();
     for n in 0..3 {
         b.bead(["create", &format!("from b {n}")]);
-        b.bead(["sync"]);
-        a.bead(["sync"]);
+        sync_in_order(&[&b, &a]);
     }
     let (_, packs_before) = counts(&a);
     assert!(packs_before >= 2, "{packs_before}");
     let synced = a
-        .cmd(["sync", "--json"])
+        .cmd(["sync"])
         .env("BEAD_REPACK_PACKS", "2")
         .env("BEAD_REPACK_LOOSE", "1000000")
-        .run();
+        .run_json();
     let result = parse_json(&synced.stdout).unwrap();
     assert!(
         result.get("repacked").is_some_and(Json::truthy),
@@ -123,14 +121,11 @@ fn repacks_under_the_lock_when_loose_objects_pile_up() {
     } = synced_pair();
     for n in 0..3 {
         a.bead(["create", &format!("t{n}")]);
-        a.bead(["sync"]);
+        a.sync();
     }
     let (loose_before, _) = counts(&a);
     assert!(loose_before > 3, "{loose_before}");
-    let synced = a
-        .cmd(["sync", "--json"])
-        .env("BEAD_REPACK_LOOSE", "3")
-        .run();
+    let synced = a.cmd(["sync"]).env("BEAD_REPACK_LOOSE", "3").run_json();
     let result = parse_json(&synced.stdout).unwrap();
     assert!(
         result.get("repacked").is_some_and(Json::truthy),
@@ -151,10 +146,10 @@ fn repacks_under_the_lock_when_loose_objects_pile_up() {
         None,
     );
     assert_eq!(fsck.trim(), "");
-    let again = a.run(["sync", "--json"]).assert_json();
+    let again = a.expect_json(["sync"]);
     assert!(again.get("repacked").is_none(), "{again:?}");
     a.bead(["claim", &key]);
-    b.bead(["sync"]);
+    b.sync();
     let owner = b.show(&key)["claim"]["owner"].clone();
     assert!(owner.as_str().unwrap().contains("codex:"), "{owner:?}");
 }

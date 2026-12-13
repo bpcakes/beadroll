@@ -3,7 +3,7 @@ use std::io::Write as _;
 
 use beadroll_core::json::Value;
 use beadroll_store::{Clock, uuid7};
-use beadroll_test_support::{json, json_lines, json_record, parse_json};
+use beadroll_test_support::{json, json_lines, json_record, parse_json, sync_in_order};
 
 use super::fixtures::first_segment;
 
@@ -59,8 +59,7 @@ fn list_and_show_print_legacy_boolean_priorities_as_numbers() {
 fn unapplicable_events_travel_untouched_and_hold_nothing_up() {
     let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let x = a.create("x");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     let segment = first_segment(&a);
     let text = std::fs::read_to_string(&segment).unwrap();
     let last = parse_json(text.lines().last().unwrap()).unwrap();
@@ -83,8 +82,7 @@ fn unapplicable_events_travel_untouched_and_hold_nothing_up() {
     file.write_all(foreign.as_bytes()).unwrap();
     drop(file);
     a.bead(["update", &x, "--title", "after"]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     for m in [&a, &b] {
         let info = m.info();
         let mut problems: Vec<String> = info["integrity"]

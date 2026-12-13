@@ -21,15 +21,7 @@ fn token_user_part_is_not_written_to_tracked_config_or_meta() {
     ];
     for (shape, url) in shapes {
         let tracked = Machine::new(&sandbox, &format!("{shape}-tracked"));
-        let made = tracked.run([
-            "init",
-            "--prefix",
-            "ex",
-            "--tracked",
-            "--remote",
-            &url,
-            "--json",
-        ]);
+        let made = tracked.run_json(["init", "--prefix", "ex", "--tracked", "--remote", &url]);
         assert_eq!(made.returncode(), 0, "shape={shape}: {}", made.stderr);
         let config = std::fs::read_to_string(tracked.checkout().join(".beadroll.json")).unwrap();
         assert!(
@@ -37,7 +29,7 @@ fn token_user_part_is_not_written_to_tracked_config_or_meta() {
             "shape={shape}: the token is in .beadroll.json, which bead says to commit"
         );
         let plain = Machine::new(&sandbox, &format!("{shape}-meta"));
-        let made = plain.run(["init", "--prefix", "ex", "--remote", &url, "--json"]);
+        let made = plain.run_json(["init", "--prefix", "ex", "--remote", &url]);
         assert_eq!(made.returncode(), 0, "shape={shape}: {}", made.stderr);
         let meta = read_json(&meta_path(&plain));
         let remote = json_member(&meta, "remote").as_str().expect("a remote");
@@ -45,7 +37,7 @@ fn token_user_part_is_not_written_to_tracked_config_or_meta() {
             !remote.contains(TOKEN),
             "shape={shape}: the token is stored in meta.json"
         );
-        let info = plain.run(["info", "--json"]);
+        let info = plain.run_json(["info"]);
         assert_eq!(info.returncode(), 0, "shape={shape}: {}", info.stderr);
         assert!(
             !info.stdout.contains(TOKEN),
@@ -70,14 +62,14 @@ fn token_user_part_of_origin_is_not_shown() {
     let (_sandbox, machine) = crate::fresh_machine("origin-token");
     let url = format!("http://{TOKEN}:x-oauth-basic@127.0.0.1:{port}/org/repo.git");
     machine.set_origin(&url);
-    let made = machine.run(["init", "--prefix", "ex", "--json"]);
+    let made = machine.run_json(["init", "--prefix", "ex"]);
     made.assert_ok();
-    let info = machine.run(["info", "--json"]);
+    let info = machine.run_json(["info"]);
     info.assert_ok();
     let synced = machine
-        .cmd(["sync", "--json"])
+        .cmd(["sync"])
         .env("GIT_TERMINAL_PROMPT", "0")
-        .run();
+        .run_json();
     assert_ne!(synced.returncode(), 0, "{}", synced.stdout);
     let stored = metas(&machine);
     assert!(!stored.is_empty(), "no store's meta.json to look in");

@@ -96,7 +96,7 @@ fn bug_kill_mid_append_then_successful_write_must_stay_readable() {
     assert_eq!(a.show(&key)["title"].as_str(), Some("Original issue"));
     let title = "accepted after killed writer";
     a.create(title);
-    a.bead(["sync"]);
+    a.sync();
     assert_recovered(&a, title);
 }
 
@@ -106,7 +106,7 @@ fn parallel_rotation_preserves_causal_predecessor_and_all_events() {
     let (mut a, _) = setup(&sandbox);
     a.extra.insert("BEAD_ROTATE_BYTES".into(), "600".into());
     let jobs: Vec<String> = (0..50).map(|i| format!("parallel {i}")).collect();
-    let results = pool_map(12, &jobs, |title| a.run(["create", title, "--json"]));
+    let results = pool_map(12, &jobs, |title| a.run_json(["create", title]));
     let failed: Vec<&str> = results
         .iter()
         .filter(|p| p.returncode() != 0)
@@ -127,7 +127,7 @@ fn parallel_rotation_preserves_causal_predecessor_and_all_events() {
         );
     }
     assert_eq!(a.info()["waiting_events"].as_i64(), Some(0));
-    a.bead(["sync"]);
+    a.sync();
     sandbox.peer_with_same_export("b", &a);
 }
 
@@ -139,13 +139,13 @@ fn deleted_local_segment_is_restored_from_remote() {
     for i in 0..4 {
         a.bead(["create", &format!("rotated {i}")]);
     }
-    a.bead(["sync"]);
+    a.sync();
     let expected = a.export();
     let paths = segments(&a.store());
     std::fs::remove_file(&paths[1]).unwrap();
     let waiting = a.info()["waiting_events"].as_i64();
     assert!(waiting.is_some_and(|waiting| waiting > 0), "{waiting:?}");
-    a.bead(["sync"]);
+    a.sync();
     assert_eq!(a.export(), expected);
     assert_eq!(a.info()["waiting_events"].as_i64(), Some(0));
 }

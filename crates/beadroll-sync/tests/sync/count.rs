@@ -138,7 +138,7 @@ fn the_count_is_the_slow_count_on_every_path_and_whatever_the_memo_holds() {
         &claimed,
     );
 
-    a.bead(["sync"]);
+    a.sync();
     assert_eq!(counts(&a, &sandbox, "a sync"), Some("0".into()));
     check_memos(
         &a,
@@ -151,7 +151,7 @@ fn the_count_is_the_slow_count_on_every_path_and_whatever_the_memo_holds() {
         ],
         "0",
     );
-    a.bead(["sync"]);
+    a.sync();
     MemoChange::Newer(HOUR).apply(&workspace(&a, origin, &[]));
     a.bead(["comments", "add", &key, "five", "--offline"]);
     assert_eq!(counts(&a, &sandbox, "a write after it"), Some("1".into()));
@@ -163,7 +163,7 @@ fn the_count_is_the_slow_count_on_every_path_and_whatever_the_memo_holds() {
     a.bead(["comments", "add", &key, "six", "--offline"]);
     assert_eq!(counts(&a, &sandbox, "a failed sync"), Some("2".into()));
     std::fs::rename(&away, origin).expect("the remote is back");
-    a.bead(["sync"]);
+    a.sync();
     assert_eq!(counts(&a, &sandbox, "synced again"), Some("0".into()));
 
     let meta = a.store().join("meta.json");
@@ -191,7 +191,7 @@ fn a_vouched_segment_is_not_read_by_the_count() {
     let origin = sandbox.origin();
     let (a, key) = one_issue(&sandbox);
     a.bead(["comments", "add", &key, "one", "--offline"]);
-    a.bead(["sync"]);
+    a.sync();
     assert_eq!(counts(&a, &sandbox, "synced"), Some("0".into()));
 
     let ws = workspace(&a, origin, &[]);

@@ -46,7 +46,7 @@ fn a_sync_that_brings_a_rename_reads_the_state_before_and_after_its_merge() {
     let path = path.to_str().expect("a UTF-8 path");
     let [m1, m2] = sandbox.machines(["m1", "m2"]);
     m1.bead(["init", "--prefix", "ex"]);
-    m2.bead(["sync"]);
+    m2.sync();
     m1.bead(["import", path]);
     m2.bead(["import", path, "--offline"]);
     let ws = workspace(&m2, sandbox.origin(), &[COUNTED]);

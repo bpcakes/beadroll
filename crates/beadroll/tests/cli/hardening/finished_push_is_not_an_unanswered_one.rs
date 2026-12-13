@@ -55,12 +55,12 @@ fn finished_push_is_not_reported_unanswered_when_a_helper_keeps_stderr() {
     a.bead(["init", "--prefix", "ex"]);
     let created = a.expect_json(["create", "one"]);
     let key = created["id"].as_str().expect("an id");
-    a.bead(["sync"]);
+    a.sync();
     a.bead(["comments", "add", key, "publish me", "--offline"]);
     a.extra.insert("HELPER_BG_SECONDS".into(), HELD.into());
     let before = sandbox.remote_journal();
     let started = Instant::now();
-    let synced = a.run(["sync", "--json"]);
+    let synced = a.run_json(["sync"]);
     let took = started.elapsed();
     assert_ne!(
         sandbox.remote_journal(),

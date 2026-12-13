@@ -93,7 +93,7 @@ fn recover(write: Write, blocked: Blocked) {
             })
         }),
     }
-    b.bead(["sync"]);
+    b.sync();
     let shown = b.show(&key);
     assert!(shown.get("claim").is_some());
     if let Write::EditAndClaim = write {

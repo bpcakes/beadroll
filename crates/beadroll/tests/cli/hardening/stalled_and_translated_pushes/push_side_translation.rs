@@ -268,7 +268,7 @@ fn lost_races_are_recognised_and_retried_under_translated_git() {
         );
         m.bead(["init", "--prefix", "ex"]);
         let key = m.create("one");
-        let first = m.cmd(["sync", "--json"]).env("LC_ALL", "C").run();
+        let first = m.cmd(["sync"]).env("LC_ALL", "C").run_json();
         assert_eq!(first.returncode(), 0, "{name}: {}", first.stderr);
         let gate = sandbox.root().join("raced");
         let hook = sandbox.origin().join("hooks").join("pre-receive");
@@ -283,7 +283,7 @@ fn lost_races_are_recognised_and_retried_under_translated_git() {
         );
         executable(&hook, &script);
         m.bead(["comments", "add", &key, "racing", "--offline"]);
-        let synced = m.run(["sync", "--json"]);
+        let synced = m.run_json(["sync"]);
         assert_eq!(synced.returncode(), 0, "{name}: {}", synced.stderr);
         assert!(gate.exists(), "{name}");
         let result = parse_json(&synced.stdout).unwrap();

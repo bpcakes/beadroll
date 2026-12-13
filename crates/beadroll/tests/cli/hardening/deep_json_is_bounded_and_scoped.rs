@@ -50,7 +50,7 @@ fn line_too_deep_for_json_is_one_integrity_problem() {
     std::fs::write(folder.join("000001.jsonl"), foreign() + "\n").expect("a deep segment");
     for command in ["list", "ready", "info"] {
         let what = format!("bead {command} with a deep segment line");
-        assert_works(&m.run([command, "--json"]), &what);
+        assert_works(&m.run_json([command]), &what);
     }
     let info = m.info();
     let integrity = info.get("integrity").and_then(Json::as_array);
@@ -64,12 +64,12 @@ fn line_too_deep_for_json_is_one_integrity_problem() {
         .join("claims")
         .join("01a1179c-0000-7000-8000-000000000001.json");
     std::fs::write(attempt, foreign() + "\n").expect("a deep attempt file");
-    let listed = m.run(["list", "--json"]);
+    let listed = m.run_json(["list"]);
     assert_works(&listed, "bead list with a deep attempt file");
     let torn = m.store().join("events").join("fffffff1");
     std::fs::create_dir(&torn).expect("another foreign replica's folder");
     std::fs::write(torn.join("000001.jsonl"), foreign()).expect("a deep unterminated tail");
-    let synced = m.run(["sync", "--json"]);
+    let synced = m.run_json(["sync"]);
     assert_works(&synced, "bead sync with a deep unterminated tail");
 }
 
@@ -77,7 +77,7 @@ fn line_too_deep_for_json_is_one_integrity_problem() {
 fn deep_tracked_config_or_manifest_is_a_structured_error() {
     let sandbox = crate::sandbox();
     let m = set_up(&sandbox);
-    m.bead(["sync"]);
+    m.sync();
     let tip = sandbox.journal_tip();
     let deep = foreign();
     let blob = sandbox.origin_blob(deep.as_bytes());
@@ -86,13 +86,13 @@ fn deep_tracked_config_or_manifest_is_a_structured_error() {
     let commit_tree = ["commit-tree", &tree, "-p", &tip, "-m", "deep manifest"];
     let commit = sandbox.origin_plumbing(&commit_tree, None);
     sandbox.origin_plumbing(&["update-ref", "refs/beads/journal", &commit, &tip], None);
-    let sync = m.run(["sync", "--json"]);
+    let sync = m.run_json(["sync"]);
     assert_no_crash(&sync, "sync against a deep manifest");
     sync.assert_error_code("MANIFEST_MISSING");
 
     let config = format!("{{\"workspace\": \"ws-deep-0001\", \"x\": {deep}}}");
     std::fs::write(m.checkout().join(".beadroll.json"), config).expect("a deep config");
-    let listed = m.run(["list", "--json"]);
+    let listed = m.run_json(["list"]);
     assert_no_crash(&listed, "list beside a deep .beadroll.json");
     listed.assert_error_code("CONFIG");
     let help = m.run(["help"]);
@@ -117,7 +117,7 @@ fn import_refuses_nesting_that_not_every_machine_can_read() {
     for (name, contents) in cases {
         let path = sandbox.root().join(format!("{name}.jsonl"));
         std::fs::write(&path, contents).expect("the records to import");
-        let run = m.run(["import", path_text(&path), "--json"]);
+        let run = m.run_json(["import", path_text(&path)]);
         assert_no_crash(&run, &format!("import of {name}"));
         assert_ne!(
             run.returncode(),
@@ -144,7 +144,7 @@ fn import_refuses_nesting_that_not_every_machine_can_read() {
         let path = sandbox.root().join(format!("bound-{depth}.jsonl"));
         let key = format!("ex-bound{depth}");
         std::fs::write(&path, record(&key, depth, "custom")).expect("the record to import");
-        let run = m.run(["import", path_text(&path), "--json"]);
+        let run = m.run_json(["import", path_text(&path)]);
         assert_no_crash(&run, &format!("import {depth} deep"));
         if accepted {
             assert_eq!(run.returncode(), 0, "{depth}: {}", run.stderr);
@@ -166,12 +166,12 @@ fn ids(listed: &Json) -> BTreeSet<String> {
 fn peer_keeps_working_after_a_deep_import_elsewhere() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
-    a.bead(["sync"]);
+    a.sync();
     let b = Machine::new(&sandbox, "peer");
-    assert_works(&b.run(["sync", "--json"]), "the peer's first sync");
+    assert_works(&b.run_json(["sync"]), "the peer's first sync");
     let path = sandbox.root().join("deep.jsonl");
     std::fs::write(&path, record("ex-deep", 12_000, "x_state")).expect("the record");
-    let imported = a.run(["import", path_text(&path), "--json"]);
+    let imported = a.run_json(["import", path_text(&path)]);
     assert_no_crash(&imported, "the deep import");
     let accepted = imported.returncode() == 0;
     assert!(
@@ -181,10 +181,10 @@ fn peer_keeps_working_after_a_deep_import_elsewhere() {
     );
     assert_eq!(code(&imported), "VALIDATION", "the deep import");
     a.bead(["create", "made after the import"]);
-    a.bead(["sync"]);
-    let synced = b.run(["sync", "--json"]);
+    a.sync();
+    let synced = b.run_json(["sync"]);
     assert_works(&synced, "the peer's sync after the import");
-    let listed = b.run(["list", "--all", "--limit", "0", "--json"]);
+    let listed = b.run_json(["list", "--all", "--limit", "0"]);
     assert_works(&listed, "the peer's list");
     let seen = parse_json(&listed.stdout).expect("bead list prints a record");
     assert_eq!(ids(&seen), ids(&a.list_all()));

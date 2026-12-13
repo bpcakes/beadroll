@@ -49,7 +49,7 @@ fn a_lent_state_is_the_one_before_and_the_next_has_every_event() {
     let key = a.create("x");
     a.bead(["create", "y"]);
     for machine in [&a, &b] {
-        machine.bead(["sync"]);
+        machine.sync();
         let ws = workspace(machine, sandbox.origin(), &[]);
         let actor = actor(machine);
         locked(&ws, || -> Result<(), Error> {
@@ -122,7 +122,7 @@ fn a_written_state_survives_draining_and_publication_preserves_commitment() {
     let (a, b) = sandbox.initialized_pair("ex");
     let key = a.create("x");
     for machine in [&a, &b] {
-        machine.bead(["sync"]);
+        machine.sync();
         let ws = workspace(machine, sandbox.origin(), &[]);
         let actor = actor(machine);
         assert!(!ws.committed());

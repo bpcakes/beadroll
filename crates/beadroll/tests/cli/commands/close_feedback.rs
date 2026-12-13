@@ -47,7 +47,7 @@ fn close_feedback_excludes_unrelated_remote_work_and_claimed_waiters() {
     let blocker = a.create("Claimed blocker");
     let waiter = waiting_on(&a, "Waiter", &blocker);
     a.bead(["claim", &blocker]);
-    b.bead(["sync"]);
+    b.sync();
 
     let _unrelated = b.create("Unrelated remote task");
     b.bead(["claim", &waiter]);

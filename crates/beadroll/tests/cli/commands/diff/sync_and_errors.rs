@@ -2,7 +2,7 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use beadroll_core::json::write;
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Json, Machine, code, json, parse_json};
+use beadroll_test_support::{Json, Machine, code, json, parse_json, sync_in_order};
 
 use super::super::fixtures::{UNREACHABLE_FETCH, first_segment};
 use super::{assert_retryable_diff, forge_foreign_issue_key, prime_cursor, published_pair};
@@ -25,8 +25,7 @@ fn diff_sync_surfaces_transport_error_for_missing_epic_and_uninitialized_clone()
     let (sandbox, a) = crate::rust_only_tracker("a");
     let b = crate::rust_only(&sandbox, "b");
     a.create("Shared");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
 
     let peer_epic = b.create_with("Peer epic", &["-t", "epic"]);
     let peer_uid = b.show(&peer_epic)["uid"].as_str().unwrap().to_owned();
@@ -54,7 +53,7 @@ fn diff_sync_since_fork_invalidated_cursor_reports_replaced_journal_and_rename()
     let cursor = prime_cursor(&b);
     assert!(cursor.contains(extra_id), "{cursor}");
 
-    let out = b.run(["diff", "--sync", "--since", &cursor, "--json"]);
+    let out = b.run_json(["diff", "--sync", "--since", &cursor]);
     out.assert_exit(1).assert_error_code("VALIDATION");
     let err = parse_json(&out.stderr).unwrap();
     replacement.check(&err["error"]["details"]);
@@ -153,13 +152,13 @@ fn diff_and_verbose_log_mark_superseded_close_as_ignored() {
     let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let key = a.create("Contested task");
     a.bead(["claim", &key]);
-    b.bead(["sync"]);
+    b.sync();
 
     b.bead(["takeover", &key, "-r", "taking over"]);
     let cursor = prime_cursor(&b);
 
     a.bead(["close", &key, "-r", "late close"]);
-    b.bead(["sync"]);
+    b.sync();
 
     let prefix = "ignored (stale close";
     ignored_delta(&b, &cursor, prefix);

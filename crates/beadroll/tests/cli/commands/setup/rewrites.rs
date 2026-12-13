@@ -17,10 +17,7 @@ fn sync_checks_the_git_config_count_before_discovering_the_workspace() {
     let other = clone_mirror(&sandbox, "mirror.git");
     a.expect_json(["create", "--offline", "waiting to publish"]);
 
-    let refused = a
-        .cmd(["sync", "--json"])
-        .env("GIT_CONFIG_COUNT", "-3")
-        .run();
+    let refused = a.cmd(["sync"]).env("GIT_CONFIG_COUNT", "-3").run_json();
     assert_ne!(refused.returncode(), 0);
     refused.assert_error_code("CONFIG");
     assert!(
@@ -30,14 +27,14 @@ fn sync_checks_the_git_config_count_before_discovering_the_workspace() {
     );
 
     let synced = a
-        .cmd(["sync", "--json"])
+        .cmd(["sync"])
         .env("GIT_CONFIG_COUNT", " 1 ")
         .env(
             "GIT_CONFIG_KEY_0",
             format!("url.{}.insteadOf", path_text(&other)),
         )
         .env("GIT_CONFIG_VALUE_0", path_text(sandbox.origin()))
-        .run();
+        .run_json();
     synced.assert_ok();
     assert_eq!(sandbox.remote_journal(), Some(before));
     let reader = crate::rust_only(&sandbox, "reader");
@@ -70,8 +67,7 @@ fn a_remote_git_rewrites_is_not_read_as_a_path() {
     let rewrite = format!("url.{}/.insteadOf", path_text(sandbox.root()));
     a.git(&["config", &rewrite, "company/"]);
     a.git(&["remote", "add", "tracker", "company/tracker.git"]);
-    let run = a.run(tracked_init("tracker").into_iter().chain(["--json"]));
-    let result = run.assert_json();
+    let result = a.expect_json(tracked_init("tracker"));
     a.expect_json(["create", "published"]);
     assert_ne!(refs(&tracker), "", "nothing reached the rewritten remote");
     assert_eq!(result.get("unpublished"), None, "{result:?}");
@@ -83,17 +79,14 @@ fn a_rewrite_to_a_relative_path_is_read_from_the_top() {
     let tracker = sandbox.bare("tracker.git");
     add_rewritten_tracker(&a, "url.../.insteadOf");
     let below = subdirectory(&a);
-    let run = a
-        .cmd(tracked_init("tracker").into_iter().chain(["--json"]))
-        .cwd(&below)
-        .run();
+    let run = a.cmd(tracked_init("tracker")).cwd(&below).run_json();
     run.assert_ok();
     assert_ne!(
         refs(&tracker),
         "",
         "the tracker did not reach the rewritten remote"
     );
-    let synced = a.cmd(["sync", "--json"]).cwd(&below).run();
+    let synced = a.cmd(["sync"]).cwd(&below).run_json();
     synced.assert_ok();
 }
 
@@ -118,7 +111,7 @@ fn a_remotes_own_push_url_is_pushed_to_as_git_pushes_to_it() {
         "bead pushed where the rule sends other URLs"
     );
     a.expect_json(["create", "after"]);
-    let resynced = a.run(["sync", "--json"]);
+    let resynced = a.run_json(["sync"]);
     resynced.assert_ok();
     assert_eq!(
         refs(&other),
@@ -130,11 +123,11 @@ fn a_remotes_own_push_url_is_pushed_to_as_git_pushes_to_it() {
 #[track_caller]
 fn assert_ignores_inherited_url(a: &Machine, key: &str, target: &Path, inherited: &Path) {
     let synced = a
-        .cmd(["sync", "--remote", "tracker", "--json"])
+        .cmd(["sync", "--remote", "tracker"])
         .env("GIT_CONFIG_COUNT", "1")
         .env("GIT_CONFIG_KEY_0", key)
         .env("GIT_CONFIG_VALUE_0", path_text(inherited))
-        .run();
+        .run_json();
     synced.assert_ok();
     assert_reached(target);
     assert_eq!(refs(inherited), "", "the push used {key}");
@@ -198,7 +191,7 @@ fn moved_store(sandbox: &Sandbox) -> (Machine, String) {
 }
 
 fn assert_tracker_advice(a: &Machine, old: &str) {
-    let synced = a.run(["sync", "--remote", "tracker", "--json"]);
+    let synced = a.run_json(["sync", "--remote", "tracker"]);
     assert_move_advice(&synced, old, "tracker");
 }
 
@@ -263,7 +256,7 @@ fn check_tracked_rewrite(machine: &Machine, shared: &Path, source: &str, spellin
     machine.git(&["config", &rule, source]);
     machine.expect_json(tracked_init(spelling));
     assert_eq!(tracked_file(machine)["remote"].as_str(), Some(spelling));
-    machine.run(["sync", "--json"]).assert_ok();
+    machine.run_json(["sync"]).assert_ok();
     assert_reached(shared);
 }
 
@@ -325,7 +318,7 @@ fn rules_that_fetch_and_push_at_two_repositories_are_refused() {
     a.git(&["config", &fetch_rule, "alias:proj"]);
     let push_rule = format!("url.{}.pushInsteadOf", path_text(&pushed));
     a.git(&["config", &push_rule, "alias:proj"]);
-    let synced = a.run(["sync", "--json"]);
+    let synced = a.run_json(["sync"]);
     synced.assert_error_code("CONFIG");
     assert!(synced.stderr.contains("pushurl"), "{}", synced.stderr);
 }

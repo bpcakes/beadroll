@@ -1,9 +1,9 @@
 use super::{dangling_pair, import_target};
 use crate::fixtures::edges;
-use beadroll_test_support::{Machine, converge};
+use beadroll_test_support::{Machine, converge, sync_in_order};
 
 fn unseen(machine: &Machine, key: &str) {
-    let run = machine.run(["show", key, "--json"]);
+    let run = machine.run_json(["show", key]);
     assert_ne!(run.returncode(), 0, "{} already has {key}", machine.name());
 }
 
@@ -30,8 +30,7 @@ fn uid_retraction_after_the_target_arrived_holds() {
     let sandbox = crate::sandbox();
     let (m1, m2) = dangling_pair(&sandbox);
     import_target(&sandbox, &m2, &["ex-a"]);
-    m2.bead(["sync"]);
-    m1.bead(["sync"]);
+    sync_in_order(&[&m2, &m1]);
     assert_eq!(edges(&m1, "ex-a"), blocks("ex-b"));
     m1.bead(["dep", "remove", "ex-a", "ex-b"]);
     converge(&[&m1, &m2]);

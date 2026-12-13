@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use beadroll_core::json::{Format, Object, write};
-use beadroll_test_support::{Json, Machine, Run, git, json, json_line, parse_json, path_text};
+use beadroll_test_support::{
+    Json, Machine, Run, git, json, json_line, parse_json, path_text, sync_in_order,
+};
 
 fn outcome(run: &Run) -> String {
     if run.returncode() != 0 {
@@ -91,15 +93,14 @@ fn reinit_does_not_move_the_checkout_to_another_ref() {
     crate::fixtures::commit_tracked_file(&a, "tracker");
     git(["pull", "-q", "origin", "main"], Some(b.checkout()));
     let key = a.create("shared work");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     a.bead(["init", "--tracked", "--remote", origin]);
     let claims: Vec<_> = [&a, &b]
         .into_iter()
         .map(|m| {
-            m.cmd(["claim", &key, "--json"])
+            m.cmd(["claim", &key])
                 .thread(format!("{}-agent", m.name()))
-                .run()
+                .run_json()
         })
         .collect();
     let outcomes: Vec<String> = claims.iter().map(outcome).collect();

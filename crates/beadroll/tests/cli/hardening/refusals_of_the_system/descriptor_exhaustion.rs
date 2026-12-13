@@ -30,7 +30,7 @@ fn descriptor_exhaustion_never_drops_a_pending_attempt() {
         let a = Machine::new(&sandbox, &format!("fd{limit}")).initialized("ex");
         let x = a.create("x");
         let y = a.create("y");
-        a.bead(["sync"]);
+        a.sync();
         let argv = [
             "update",
             x.as_str(),

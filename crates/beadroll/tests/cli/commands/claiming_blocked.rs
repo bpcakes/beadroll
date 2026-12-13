@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, Sandbox, compact_json, json};
+use beadroll_test_support::{Json, Machine, Sandbox, compact_json, json, sync_in_order};
 
 use super::fixtures::{lines, linked_record as issue};
 
@@ -96,8 +96,7 @@ fn a_blocker_note_shows_confirmed_and_provisional_claimants_together() {
     let b = Machine::new(&sandbox, "b").synced();
     a.bead(["claim", "ex-4"]);
     b.bead(["claim", "ex-4", "--offline"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    sync_in_order(&[&b, &a]);
     let blocker = a.show("ex-4");
     let held = blocker["claim"]["owner"].as_str().unwrap();
     let provisional = blocker["provisional_claims"][0]["owner"].as_str().unwrap();

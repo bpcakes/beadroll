@@ -5,9 +5,9 @@ use crate::fixtures::{crash_after_push, pending_receipts};
 
 fn claim_on_another_thread(machine: &Machine, key: &str) {
     machine
-        .cmd(["claim", key, "--json"])
+        .cmd(["claim", key])
         .thread("other-thread")
-        .run()
+        .run_json()
         .assert_ok();
 }
 
@@ -33,7 +33,7 @@ fn run_overlapping(
         |finished| {
             let first_hit = publish_gate
                 .meet(finished, || {
-                    setup.a.bead(["sync"]);
+                    setup.a.sync();
                     after_sync();
                 })
                 .is_some();
@@ -89,7 +89,7 @@ fn single_interrupted_key_claim_after_renumbering_answers_the_claimed_issue() {
 
     crash_after_push(&setup.b, &["claim", &setup.first]);
 
-    setup.a.bead(["sync"]);
+    setup.a.sync();
 
     let retried = retry_without_rebuild(&setup.b, &["claim", &setup.first, "--json"]);
     setup.assert_recovered(&retried, &setup.child_b_uid, &setup.second, "From B");

@@ -36,10 +36,9 @@ fn sync_rebuilds_a_damaged_sync_repo_once_and_info_lists_the_copy() {
         ..
     } = synced_pair();
     b.bead(["create", "from b"]);
-    b.bead(["sync"]);
+    b.sync();
     let sync_git = damage(&a);
-    let synced = a.run(["sync", "--json"]);
-    let result = synced.assert_json();
+    let result = a.expect_json(["sync"]);
     let rebuilt = result.get("sync_repo_rebuilt").and_then(Json::as_str);
     let aside = format!("{}.damaged-", sync_git.to_str().unwrap());
     assert!(
@@ -67,8 +66,8 @@ fn sync_rebuilds_a_damaged_sync_repo_once_and_info_lists_the_copy() {
             .exists(),
         "the damaged repository is kept for a look"
     );
-    a.run(["sync", "--json"]).assert_ok();
-    let again = a.run(["sync", "--json"]).assert_json();
+    a.run_json(["sync"]).assert_ok();
+    let again = a.expect_json(["sync"]);
     assert!(again.get("sync_repo_rebuilt").is_none(), "{again:?}");
 }
 
@@ -81,9 +80,9 @@ fn a_claim_rebuilds_a_damaged_sync_repo_and_goes_through_it() {
         key,
     } = synced_pair();
     damage(&a);
-    let claimed = a.run(["claim", &key, "--json"]);
+    let claimed = a.run_json(["claim", &key]);
     claimed.assert_ok();
-    b.bead(["sync"]);
+    b.sync();
     let shown = b.show(&key);
     let owner = shown["claim"]["owner"].as_str().unwrap_or_default();
     assert!(

@@ -47,13 +47,6 @@ fn init_import_with_wrong_comment_shape_is_validation() {
     let bad = with_comments("bx-bad", "t", json!(["x"]));
     let path = sandbox.records("init.jsonl", &[bad]);
     let m = Machine::new(&sandbox, "comments-init");
-    let proc = m.run([
-        "init",
-        "--prefix",
-        "bx",
-        "--import",
-        path_text(&path),
-        "--json",
-    ]);
+    let proc = m.run_json(["init", "--prefix", "bx", "--import", path_text(&path)]);
     assert_validation(&proc, "init --import with comments as a list of strings");
 }

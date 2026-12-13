@@ -42,14 +42,14 @@ mod receipts_are_per_actor {
         let y = a.create("Y");
         let z = a.create("Z");
         a.bead(["claim", &x]);
-        a.bead(["sync"]);
+        a.sync();
         crate::fixtures::crash_after_push(&a, &["release", &x, "--json"]);
         crate::fixtures::crash_before_push(a.cmd(["claim", &z, "--json"]).thread("other"));
-        let landed = a.cmd(["claim", &y, "--json"]).thread("other").run();
+        let landed = a.cmd(["claim", &y]).thread("other").run_json();
         landed.assert_ok();
         let receipts = pending_receipts(&a);
         assert_eq!(receipts.len(), 1, "{:?}", pending(&a));
-        let retry = a.run(["release", &x, "--json"]);
+        let retry = a.run_json(["release", &x]);
         retry.assert_ok();
         assert_eq!(a.show(&x)["status"].as_str(), Some("open"));
         let shown = a.show(&x);
@@ -84,7 +84,7 @@ mod in_flight_attempt_across_actors {
         let x = m.create_with("X", &["--offline"]);
         let y = m.create_with("Y", &["--offline"]);
         m.cmd(["claim", &x]).thread("actor-a").json();
-        m.bead(["sync"]);
+        m.sync();
         let root = sandbox.root();
         let (gate, started, done) = (root.join("gate"), root.join("started"), root.join("done"));
         std::fs::create_dir(&gate).unwrap();
@@ -114,7 +114,7 @@ mod in_flight_attempt_across_actors {
                         std::fs::remove_dir(&gate).unwrap();
                         settled(&sandbox, &done);
                     }
-                    let claimed = m.cmd(["claim", &y, "--json"]).thread("actor-b").run();
+                    let claimed = m.cmd(["claim", &y]).thread("actor-b").run_json();
                     (claimed.returncode(), pending(&m))
                 })
             },
@@ -132,7 +132,7 @@ mod in_flight_attempt_across_actors {
             released.stderr
         );
         assert_eq!(pending(&m), Vec::<String>::new());
-        m.bead(["sync"]);
+        m.sync();
         let peer = crate::rust_only(&sandbox, &format!("flight-peer-{n}")).synced();
         for machine in [&m, &peer] {
             assert_eq!(machine.show(&x)["status"].as_str(), Some("open"));
@@ -198,7 +198,7 @@ mod confirmed_twin_keeps_the_retry_recognised {
             std::fs::read(&twin).unwrap(),
             std::fs::read(&confirmed).unwrap()
         );
-        let retry = a.run(["release", &x, "--json"]);
+        let retry = a.run_json(["release", &x]);
         retry.assert_ok();
         assert_eq!(pending(&a), Vec::<String>::new());
         assert_eq!(a.show(&x)["status"].as_str(), Some("open"));

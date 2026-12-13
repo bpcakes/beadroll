@@ -2,7 +2,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use beadroll_test_support::{Gate, Machine, exited_within};
+use beadroll_test_support::{Gate, Machine, exited_within, sync_in_order};
 
 use super::{answers, assert_matches_replay, projection};
 use crate::storage::projection::ReadPath;
@@ -110,7 +110,7 @@ fn writes_in_a_row_leave_the_projection_until_the_records_after_it_are_many() {
         "the read wrote it back"
     );
     assert_eq!(answers(&a, &keys, ReadPath::Replay), read);
-    let shown = a.run(["show", &keys[0], "--json"]);
+    let shown = a.run_json(["show", &keys[0]]);
     assert!(shown.stdout.contains("note 15"), "{}", shown.stdout);
 }
 
@@ -169,7 +169,7 @@ fn a_write_killed_between_its_steps_leaves_the_projection_it_found() {
     assert_eq!(journal_bytes(&a), segments, "killed before its own record");
     comment(&a, &keys[1], "after the kills");
     assert_matches_replay(&a, &keys);
-    let shown = a.run(["show", &keys[1], "--json"]);
+    let shown = a.run_json(["show", &keys[1]]);
     assert!(shown.stdout.contains("after the kills"), "{}", shown.stdout);
     assert!(
         !shown.stdout.contains("killed-mid-write"),
@@ -206,7 +206,7 @@ fn writes_while_a_read_writes_the_projection_back_are_taken_in_by_the_next_read(
         (&keys[1], "while the read waits"),
         (&keys[2], "this one too"),
     ] {
-        let shown = a.run(["show", key, "--json"]);
+        let shown = a.run_json(["show", key]);
         assert!(shown.stdout.contains(text), "{}", shown.stdout);
     }
 }
@@ -222,11 +222,9 @@ fn a_merge_extends_the_projection_only_while_concurrent_with_writes_left_after_i
             comment(&a, &keys[0], &format!("a's segment {n}"));
         }
         a.extra.clear();
-        a.bead(["sync"]);
-        b.bead(["sync"]);
+        sync_in_order(&[&a, &b]);
         comment(&b, &keys[0], "b's first");
-        b.bead(["sync"]);
-        a.bead(["sync"]);
+        sync_in_order(&[&b, &a]);
         let _ = answers(&b, &keys, ReadPath::Projection);
         let stored = std::fs::read(projection(&b)).unwrap();
         for n in 0..3 {
@@ -236,7 +234,7 @@ fn a_merge_extends_the_projection_only_while_concurrent_with_writes_left_after_i
         assert!(left, "b's notes written back");
         comment(&a, &keys[1], "a's note");
         a.bead(["update", &keys[2], "--title", "a's title", "--offline"]);
-        a.bead(["sync"]);
+        a.sync();
         if written_back {
             let _ = answers(&b, &keys, ReadPath::Projection);
             let written = std::fs::read(projection(&b)).unwrap() != stored;
@@ -261,7 +259,7 @@ fn a_merge_extends_the_projection_only_while_concurrent_with_writes_left_after_i
             read,
             "written back {written_back}"
         );
-        let shown = b.run(["show", &keys[1], "--json"]);
+        let shown = b.run_json(["show", &keys[1]]);
         for note in ["a's note", "b's note 2"] {
             assert!(shown.stdout.contains(note), "{}", shown.stdout);
         }

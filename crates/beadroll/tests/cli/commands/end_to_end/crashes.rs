@@ -28,7 +28,7 @@ fn local_work_after_a_lost_acknowledgement_does_not_fork_the_journal() {
         Some("unconfirmed claim")
     );
     a.bead(["comments", "add", &x, "work continues before anyone syncs"]);
-    b.bead(["sync"]);
+    b.sync();
     let accepted = b.show(&x)["claim"].clone();
     assert_eq!(a.expect_json(["sync"])["pulled"].as_i64(), Some(0));
     assert_eq!(a.show(&x)["claim"], accepted);
@@ -72,7 +72,7 @@ fn a_sync_that_fetched_before_a_lost_acknowledgement_confirms_it_in_its_first_ro
     let (sandbox, a) = crate::rust_only_tracker("a");
     let x = a.expect_json(["create", "Issue X"])["id"].clone();
     let x = x.as_str().unwrap();
-    a.bead(["sync"]);
+    a.sync();
     let b = Machine::new(&sandbox, "b").synced();
     let fetched = Gate::new(&sandbox, "fetched");
     let sync = a.cmd(["sync", "--json"]).thread("a-sync");
@@ -91,7 +91,7 @@ fn a_sync_that_fetched_before_a_lost_acknowledgement_confirms_it_in_its_first_ro
     assert_eq!(report["confirmed"], Json::Array(attempts), "{report:?}");
     assert_eq!(report["tip"].as_str(), Some(claimed.as_str()), "{report:?}");
     assert!(pending_attempts(&a).is_empty());
-    b.bead(["sync"]);
+    b.sync();
     let issue = b.show(x);
     assert!(owner(&issue).contains("a-claimer"), "{issue:?}");
     assert_eq!(a.show(x)["claim"], issue["claim"]);

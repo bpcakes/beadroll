@@ -27,7 +27,7 @@ fn writes_reach_the_other_machine_without_the_writer_syncing() {
     let y = a.create("y");
     a.bead(["dep", "add", &y, &x]);
     a.bead(["update", &x, "--title", "x renamed"]);
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(b.show(&x)["title"].as_str(), Some("x renamed"));
     let shown = b.show(&x);
     let comments: Vec<&str> = shown["comments"]
@@ -46,8 +46,7 @@ fn writes_reach_the_other_machine_without_the_writer_syncing() {
 fn offline_keeps_it_local_and_says_so_until_the_next_publish() {
     let sandbox = crate::sandbox();
     let (a, b) = set_up(&sandbox);
-    let made = a.run(["create", "local", "--offline", "--json"]);
-    let made = made.assert_json();
+    let made = a.expect_json(["create", "local", "--offline"]);
     assert_eq!(made["unpublished"].as_i64(), Some(1));
     let human = a.run(["create", "also local", "--offline"]);
     assert_eq!(
@@ -60,11 +59,11 @@ fn offline_keeps_it_local_and_says_so_until_the_next_publish() {
     let ready = ready.as_array().expect("ready prints a list");
     assert_eq!(ready.len(), 2);
     assert!(ready.iter().all(|issue| issue.get("unpublished").is_none()));
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(b.list(&[])["issues"], Json::Array(Vec::new()));
     a.bead(["create", "published, and the two before it with it"]);
     assert!(a.info().get("unpublished").is_none());
-    b.bead(["sync"]);
+    b.sync();
     let list = b.list(&[]);
     assert_eq!(list["issues"].as_array().unwrap().len(), 3);
 }
@@ -75,14 +74,14 @@ fn an_unreachable_remote_never_fails_a_write() {
     let (a, b) = set_up(&sandbox);
     let aside = sandbox.origin().with_file_name("origin.away");
     std::fs::rename(sandbox.origin(), &aside).unwrap();
-    let made = a.run(["create", "while away", "--json"]);
+    let made = a.run_json(["create", "while away"]);
     assert_eq!(made.assert_json()["unpublished"].as_i64(), Some(1));
     let text = a.run(["create", "still away"]).stdout;
     assert!(text.contains("not yet published"), "{text}");
     std::fs::rename(&aside, sandbox.origin()).unwrap();
     let synced = a.expect_json(["sync"]);
     assert_eq!(synced["pushed"].as_i64(), Some(2));
-    b.bead(["sync"]);
+    b.sync();
     let mut titles = listed(&b, "title");
     titles.sort_unstable();
     assert_eq!(titles, ["still away", "while away"]);
@@ -123,7 +122,7 @@ fn a_failed_publish_of_an_ended_claim_is_said_once_and_not_tried_again() {
             "{ending:?}"
         );
         assert_eq!(tip(), before, "{ending:?}: the remote was tried again");
-        a.bead(["sync"]);
+        a.sync();
         assert_ne!(tip(), before, "{ending:?}");
     }
 }
@@ -169,8 +168,7 @@ fn a_child_whose_remote_cannot_be_chosen_says_so_in_json() {
     let elsewhere = elsewhere.to_str().unwrap();
     let tracked = json!({"remote": elsewhere});
     std::fs::write(a.checkout().join(".beadroll.json"), json_line(&tracked)).unwrap();
-    let made = a.run(["create", "child", "--parent", &parent, "--json"]);
-    let made = made.assert_json();
+    let made = a.expect_json(["create", "child", "--parent", &parent]);
     assert_eq!(
         made["unpublished"].as_str(),
         Some("recorded locally, not yet published (CONFIG)"),
@@ -199,7 +197,7 @@ fn init_with_an_import_publishes_the_tracker_at_once() {
     let two = Machine::new(&fresh, "two").synced();
     assert_eq!(listed(&two, "id"), ["im-1"]);
     let offline = Machine::new(&fresh, "three");
-    let init = offline.run(["init", "--prefix", "im", "--offline", "--json"]);
+    let init = offline.run_json(["init", "--prefix", "im", "--offline"]);
     init.assert_ok();
 }
 
@@ -207,11 +205,10 @@ fn init_with_an_import_publishes_the_tracker_at_once() {
 fn create_with_parent_preserves_publish_warning_alongside_unpublished_count() {
     let (_sandbox, a) = crate::rust_only_tracker("a");
     let parent = a.create("parent");
-    let run = a
-        .cmd(["create", "child", "--parent", &parent, "--json"])
+    let made = a
+        .cmd(["create", "child", "--parent", &parent])
         .failpoints("publish.result=error(REMOTE_UNREACHABLE)")
-        .run();
-    let made = run.assert_json();
+        .expect_json();
     assert_eq!(made["unpublished"].as_i64(), Some(2), "{made:?}");
     assert_eq!(
         made["publish_warning"].as_str(),
@@ -229,14 +226,11 @@ fn update_status_closed_and_claimed_reopen_verify_post_exchange_state() {
     let disputed_reopen = a.create("concurrent claimed reopen");
     a.bead(["claim", &taken]);
     a.bead(["claim", &disputed_reopen]);
-    b.bead(["sync"]);
+    b.sync();
 
     // Peer takes over `taken`; original owner runs `update --status closed`.
     b.bead(["takeover", &taken, "-r", "peer took over"]);
-    let superseded_run = a
-        .cmd(["update", &taken, "--status", "closed", "--json"])
-        .run();
-    let superseded = superseded_run.assert_json();
+    let superseded = a.expect_json(["update", &taken, "--status", "closed"]);
     assert_eq!(
         superseded[0]["status"].as_str(),
         Some("in_progress"),
@@ -281,13 +275,12 @@ fn sync_after_remote_move_adopts_workspace_and_finalizes_against_it() {
     let (sandbox, a) = crate::rust_only_tracker("a");
     let b = crate::rust_only(&sandbox, "b");
     let _published = a.create("published");
-    b.bead(["sync"]);
+    b.sync();
 
     let moved = clone_mirror(&sandbox, "moved-sync.git");
     let local_id = b.create_with("offline before move", &["--offline"]);
     b.set_origin(&moved);
-    let synced_run = b.cmd(["sync", "--json"]).run();
-    let synced = synced_run.assert_json();
+    let synced = b.expect_json(["sync"]);
     assert_eq!(synced["pushed"].as_i64(), Some(1), "{synced:?}");
     assert!(
         synced.get("unpublished").is_none(),
@@ -298,7 +291,7 @@ fn sync_after_remote_move_adopts_workspace_and_finalizes_against_it() {
         "adopted workspace must have zero unpublished events"
     );
     a.set_origin(&moved);
-    a.bead(["sync"]);
+    a.sync();
     assert_eq!(
         a.show(&local_id)["title"].as_str(),
         Some("offline before move")
@@ -310,7 +303,7 @@ fn create_parent_silent_returns_post_collision_key_after_sibling_sync_and_unexch
     let (sandbox, a) = crate::rust_only_tracker("a");
     let b = Machine::new(&sandbox, "b");
     let parent = a.create("Shared parent");
-    b.bead(["sync"]);
+    b.sync();
 
     let b_child = b.create_with("Child from B", &["--parent", &parent]);
     assert_eq!(b_child, format!("{parent}.1"));

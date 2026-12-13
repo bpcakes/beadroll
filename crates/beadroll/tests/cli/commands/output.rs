@@ -22,7 +22,7 @@ fn communicate(mut command: Command) -> Run {
 #[test]
 fn checkout_files_stay_readable_in_a_shared_tree() {
     let (sandbox, machine) = crate::fresh_machine("shared-tree");
-    let made = machine.run(["init", "--prefix", "ex", "--tracked", "--json"]);
+    let made = machine.run_json(["init", "--prefix", "ex", "--tracked"]);
     made.assert_ok();
     let config = machine.checkout().join(".beadroll.json");
     let target = sandbox.root().join("shared").join("issues.jsonl");
@@ -93,8 +93,7 @@ fn closed_stdout_on_success_exits_zero_and_store_stays_private() {
 fn json_keeps_bidi_text() {
     let (_sandbox, machine) = crate::tracker("bidi");
     let title = "bidi-\u{202e}JSON";
-    let created = machine.run(["create", title, "--json"]);
-    let result = created.assert_json();
+    let result = machine.expect_json(["create", title]);
     assert_eq!(result["title"].as_str(), Some(title));
 }
 
@@ -156,7 +155,7 @@ fn human_output_escapes_terminal_controls() {
 #[test]
 fn silent_create_still_honors_json_mode() {
     let (_sandbox, machine) = crate::tracker("silent");
-    let created = machine.run(["create", "machine result", "--silent", "--json"]);
+    let created = machine.run_json(["create", "machine result", "--silent"]);
     created.assert_ok();
     let result = parse_json(&created.stdout).unwrap_or_else(|error| {
         panic!(
@@ -179,7 +178,7 @@ fn an_import_holding_nan_is_refused_whole_with_a_strict_json_error() {
         "\n",
     );
     std::fs::write(&source, nonfinite).unwrap();
-    let imported = machine.run(["import", &source.display().to_string(), "--json"]);
+    let imported = machine.run_json(["import", &source.display().to_string()]);
     imported.assert_exit(1);
     strict_json(&imported.stderr);
     imported.assert_error_code("VALIDATION");
@@ -219,7 +218,7 @@ fn closed_downstream_pipe_has_defined_quiet_exit() {
 fn machine_json_preserves_and_escapes_control_data() {
     let (_sandbox, machine) = crate::tracker("json-control");
     let title = "safe\x1b]52;c;SGVsbG8=\x07\nline";
-    let result = machine.run(["create", title, "--json"]);
+    let result = machine.run_json(["create", title]);
     result.assert_ok();
     assert!(!result.stdout.contains('\x1b'), "{:?}", result.stdout);
     assert_eq!(strict_json(&result.stdout)["title"].as_str(), Some(title));
@@ -229,14 +228,14 @@ fn machine_json_preserves_and_escapes_control_data() {
 fn export_with_json_needs_a_file() {
     let (sandbox, machine) = crate::tracker("a");
     machine.bead(["create", "x"]);
-    let refused = machine.run(["export", "--json"]);
+    let refused = machine.run_json(["export"]);
     refused.assert_error_code("USAGE");
     assert!(refused.stdout.is_empty(), "{}", refused.stdout);
     let plain = machine.run(["export"]);
     plain.assert_ok();
     assert_eq!(plain.stdout.lines().count(), 1);
     let target = sandbox.root().join("out.jsonl");
-    let written = machine.run(["export", "-o", target.to_str().unwrap(), "--json"]);
+    let written = machine.run_json(["export", "-o", target.to_str().unwrap()]);
     assert_eq!(
         parse_json(&written.stdout).unwrap()["exported"].as_i64(),
         Some(1),

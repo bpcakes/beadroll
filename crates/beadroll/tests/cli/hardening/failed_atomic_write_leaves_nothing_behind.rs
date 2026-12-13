@@ -38,7 +38,7 @@ fn export_onto_a_directory_leaves_no_copy_and_names_the_target() {
     let sandbox = crate::sandbox();
     let (m, _) = setup(&sandbox);
     std::fs::create_dir(m.checkout().join("out")).unwrap();
-    let failed = m.run(["export", "-o", "out", "--json"]);
+    let failed = m.run_json(["export", "-o", "out"]);
     let message = error_message(&failed, "IO");
     assert_eq!(
         leftovers(m.checkout()),
@@ -88,7 +88,7 @@ fn failed_store_write_leaves_no_temporary_file() {
         Vec::<String>::new(),
         "the failed write left its file"
     );
-    let synced = m.run(["sync", "--json"]);
+    let synced = m.run_json(["sync"]);
     synced.assert_ok();
     assert_eq!(
         leftovers(&m.store()),

@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Gate, Json, Machine, Sandbox, json, json_id};
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, json, json_id, sync_in_order};
 
 use super::fixtures::{
     CollidingChildren, NO_REBUILD, assert_recovered_targets, child_by_uid, json_args,
@@ -44,7 +44,7 @@ impl ShiftedPair {
             ],
         };
         crash_after_push(&self.b, &args);
-        self.a.bead(["sync"]);
+        self.a.sync();
         json_args(&args)
     }
 
@@ -144,8 +144,7 @@ fn interrupted_partial_claim_after_settled_sibling_collision_recovers() {
 
     child_by_uid(&a, "Earlier sibling", &parent_uid, &["--offline"]);
     child_by_uid(&b, "Colliding sibling", &parent_uid, &["--offline"]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
 
     let third = child_by_uid(&b, "Child 3", &parent_uid, &[]);
     let fourth = child_by_uid(&b, "Child 4", &parent_uid, &[]);
@@ -187,7 +186,7 @@ fn interrupted_partial_claim_with_shortened_key_survives_exact_key_import() {
         &[record(short_x, "Shadow exact key", json!({}))],
     );
     a.bead(["import", export.to_str().expect("UTF-8 path")]);
-    a.bead(["sync"]);
+    a.sync();
 
     let retried = retry_without_rebuild(&b, &["--json", "claim", short_x, short_y]);
     assert_recovered_targets(&b, &retried, &[(&x_uid, &x_key), (&y_uid, &y_key)]);
@@ -214,7 +213,7 @@ fn repeated_unresolved_target_match_retries_keep_receipt_and_never_rebuild() {
         let sandbox = crate::sandbox();
         let pair = setup_shifted_pair(&sandbox);
         let args = pair.interrupt(command);
-        pair.b.bead(["sync"]);
+        pair.b.sync();
 
         let missing_dep = "01900000-0000-7000-8000-000000000000";
         let receipt = plant_partial(&pair.b, &[missing_dep], KeptEvent::Claim(&pair.b_uid));
@@ -237,7 +236,7 @@ fn damaged_two_issue_release_missing_second_event_returns_unresolved_and_keeps_r
             (vec!["release", &a_key, &b_key], TARGET_MISMATCH)
         };
         crash_after_push(&b, &args);
-        b.bead(["sync"]);
+        b.sync();
         let receipt = plant_partial(&b, &[&a_uid, &b_uid], KeptEvent::Release(&a_uid));
         args.insert(0, "--json");
         assert_unresolved(&b, &args, &receipt, expected_msg);
@@ -249,7 +248,7 @@ fn release_receipt_paired_with_wrong_issue_attempt_returns_unresolved_and_keeps_
     let sandbox = crate::sandbox();
     let (b, [a_key, _], [a_uid, b_uid]) = claimed_pair(&sandbox, ["Issue A", "Issue B"]);
     crash_after_push(&b, &["release", &a_key]);
-    b.bead(["sync"]);
+    b.sync();
 
     let receipt = plant_partial(&b, &[&a_uid, &b_uid], KeptEvent::Release(&b_uid));
     assert_unresolved(
@@ -271,7 +270,7 @@ fn damaged_update_claim_close_missing_close_event_returns_unresolved_and_keeps_r
         "update", "--by-uid", &u_uid, "--claim", "--status", "closed",
     ];
     crash_after_push(&b, &args);
-    b.bead(["sync"]);
+    b.sync();
 
     let receipt = plant_partial(&b, &[&u_uid], KeptEvent::Claim(&u_uid));
     let mut json_args = vec!["--json"];
@@ -296,7 +295,7 @@ fn interrupted_update_claim_with_partial_label_removal_survives_key_shift() {
     ];
     crash_after_push(&pair.b, &args);
 
-    pair.a.bead(["sync"]);
+    pair.a.sync();
 
     let updated = pair.recovered(&json_args(&args));
     assert!(updated[1].get("labels").is_none(), "{updated:?}");
@@ -310,8 +309,7 @@ fn corrupt_mismatched_or_unreadable_attempt_on_release_retry_keeps_receipt_and_f
 
     crash_after_push(&setup.b, &["release", &setup.first]);
 
-    setup.a.bead(["sync"]);
-    setup.b.bead(["sync"]);
+    sync_in_order(&[&setup.a, &setup.b]);
 
     let receipts = pending_receipts(&setup.b);
     assert_eq!(receipts.len(), 1, "{receipts:?}");
@@ -330,9 +328,9 @@ fn corrupt_mismatched_or_unreadable_attempt_on_release_retry_keeps_receipt_and_f
         std::fs::write(&bad_attempt, planted).expect("plant attempt");
         let failed = setup
             .b
-            .cmd(["release", &setup.first, "--json"])
+            .cmd(["release", &setup.first])
             .env("BEAD_FAILPOINTS", NO_REBUILD)
-            .run();
+            .run_json();
         failed.assert_exit(1).assert_error_code("UNRESOLVED");
         assert_eq!(pending_receipts(&setup.b).len(), 2);
     }

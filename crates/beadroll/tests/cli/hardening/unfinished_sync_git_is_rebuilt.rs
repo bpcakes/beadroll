@@ -16,21 +16,21 @@ fn set_up(sandbox: &Sandbox) -> Setup {
     }
     a.bead(["init", "--prefix", "wd"]);
     let issue = a.create("one");
-    a.bead(["sync"]);
+    a.sync();
     Setup { a, b, issue }
 }
 
 fn assert_b_works(a: &Machine, b: &Machine, issue: &str, after: &str) {
-    let sync = b.run(["sync", "--json"]);
+    let sync = b.run_json(["sync"]);
     assert_eq!(sync.returncode(), 0, "sync after {after}: {}", sync.stderr);
-    let claim = b.run(["claim", issue, "--json"]);
+    let claim = b.run_json(["claim", issue]);
     assert_eq!(
         claim.returncode(),
         0,
         "claim after {after}: {}",
         claim.stderr
     );
-    a.bead(["sync"]);
+    a.sync();
     assert_eq!(
         a.show(issue)["status"].as_str(),
         Some("in_progress"),
@@ -60,9 +60,9 @@ fn git_work_tree_at_first_contact() {
     let sandbox = crate::sandbox();
     let Setup { a, b, issue } = set_up(&sandbox);
     let first = b
-        .cmd(["sync", "--json"])
+        .cmd(["sync"])
         .env("GIT_WORK_TREE", b.checkout())
-        .run();
+        .run_json();
     assert_eq!(
         first.returncode(),
         0,
@@ -76,7 +76,7 @@ fn git_work_tree_at_first_contact() {
 fn sync_git_left_empty_by_an_interrupted_init_is_completed() {
     let sandbox = crate::sandbox();
     let Setup { a, b, issue } = set_up(&sandbox);
-    b.bead(["sync"]);
+    b.sync();
     let sync_git = b.store().join("sync.git");
     std::fs::remove_dir_all(&sync_git).expect("b's sync.git");
     std::fs::create_dir(&sync_git).expect("an empty sync.git");
@@ -90,9 +90,9 @@ fn caller_object_directory_never_reaches_sync_git() {
     let objects = sandbox.root().join("caller-objects");
     std::fs::create_dir(&objects).expect("the caller's object directory");
     let first = b
-        .cmd(["sync", "--json"])
+        .cmd(["sync"])
         .env("GIT_OBJECT_DIRECTORY", &objects)
-        .run();
+        .run_json();
     first.assert_ok();
     assert_eq!(
         files_under(&objects),
@@ -106,9 +106,9 @@ fn caller_object_directory_never_reaches_sync_git() {
         "a first contact with GIT_OBJECT_DIRECTORY set",
     );
     let later = b
-        .cmd(["sync", "--json"])
+        .cmd(["sync"])
         .env("GIT_OBJECT_DIRECTORY", &objects)
-        .run();
+        .run_json();
     later.assert_ok();
     assert_eq!(
         files_under(&objects),
@@ -121,7 +121,7 @@ fn caller_object_directory_never_reaches_sync_git() {
 fn sync_git_without_objects_is_completed() {
     let sandbox = crate::sandbox();
     let Setup { a, b, issue } = set_up(&sandbox);
-    b.bead(["sync"]);
+    b.sync();
     let objects = b.store().join("sync.git").join("objects");
     std::fs::remove_dir_all(objects).expect("sync.git's objects");
     assert_b_works(&a, &b, &issue, "finding sync.git without objects/");

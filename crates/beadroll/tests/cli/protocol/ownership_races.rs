@@ -148,10 +148,9 @@ fn forced_close_tombstone_and_reopen_generation() {
     let sandbox = crate::sandbox();
     let (a, b, key) = synced_pair(&sandbox);
     a.bead(["claim", &key]);
-    b.bead(["sync"]);
+    b.sync();
     b.bead(["close", &key, "--force"]);
-    a.run(["claim", &key, "--json"])
-        .assert_error_code("VALIDATION");
+    a.run_json(["claim", &key]).assert_error_code("VALIDATION");
     let issue = a.show(&key);
     assert!(issue.get("claim").is_none(), "{issue:?}");
     a.bead(["reopen", &key]);
@@ -159,8 +158,7 @@ fn forced_close_tombstone_and_reopen_generation() {
     assert_eq!(claimed[0]["claim"]["generation"].as_i64(), Some(2));
     a.bead(["release", &key]);
     a.bead(["delete", &key]);
-    a.run(["claim", &key, "--json"])
-        .assert_error_code("VALIDATION");
+    a.run_json(["claim", &key]).assert_error_code("VALIDATION");
 }
 
 #[test]
@@ -201,10 +199,7 @@ fn assert_status_refused(a: &Machine, key: &str, status: &str) {
 fn nonowner_cannot_bypass_close_guard_with_status_update() {
     let sandbox = crate::sandbox();
     let (a, key) = claimed_by_owner(&sandbox);
-    let close = a
-        .cmd(["close", &key, "--json"])
-        .thread("other-thread")
-        .run();
+    let close = a.cmd(["close", &key]).thread("other-thread").run_json();
     close.assert_error_code("CLAIMED_BY_OTHER");
     assert_status_refused(&a, &key, "closed");
     let shown = a.show(&key);

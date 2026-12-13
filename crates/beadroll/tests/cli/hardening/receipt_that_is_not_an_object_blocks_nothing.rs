@@ -3,7 +3,7 @@ fn list_receipt_does_not_block_claims() {
     let (_sandbox, a) = crate::tracker("shape");
     let x = a.create("X");
     let y = a.create("Y");
-    a.bead(["sync"]);
+    a.sync();
     let pending = a.store().join("pending");
     if !pending.is_dir() {
         std::fs::create_dir(&pending).unwrap();
@@ -12,10 +12,10 @@ fn list_receipt_does_not_block_claims() {
     std::fs::write(&receipt, "[]").unwrap();
     a.run(["sync"]).assert_ok();
     assert!(receipt.exists());
-    let claim = a.cmd(["claim", &x, "--json"]).thread("other-thread").run();
+    let claim = a.cmd(["claim", &x]).thread("other-thread").run_json();
     assert!(!claim.crashed(), "{}", claim.stderr);
     claim.assert_ok();
-    let mine = a.run(["claim", &y, "--json"]);
+    let mine = a.run_json(["claim", &y]);
     mine.assert_ok();
     assert!(
         !receipt.exists(),

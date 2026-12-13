@@ -3,8 +3,7 @@ use std::path::{Path, PathBuf};
 use beadroll_test_support::{Machine, RestoreMode, Run, files_ending, json_id};
 
 fn under(m: &Machine, spec: &str, argv: &[&str]) -> Run {
-    let argv = [argv, &["--json"]].concat();
-    m.cmd(argv).failpoints(spec).run()
+    m.cmd(argv).failpoints(spec).run_json()
 }
 
 fn io_message(run: &Run) -> String {
@@ -85,7 +84,7 @@ fn each_format_one_install_fails_its_command_when_its_directory_cannot_be_flushe
         accepted + 1,
         "the accepted attempt in place"
     );
-    m.bead(["sync"]);
+    m.sync();
     assert_eq!(m.show(&key)["status"].as_str(), Some("in_progress"));
 }
 
@@ -172,7 +171,7 @@ fn a_pending_attempt_stays_until_the_copy_that_confirms_it_is_flushed() {
         1,
         "kept until its copy is flushed"
     );
-    m.bead(["sync"]);
+    m.sync();
     assert_eq!(ending(&pending, ".json"), Vec::<PathBuf>::new());
     assert_eq!(m.show(&key)["status"].as_str(), Some("in_progress"));
 }
@@ -191,7 +190,7 @@ fn an_export_flushes_the_directories_it_made_and_writes_where_it_cannot_read() {
         "{}",
         run.stderr
     );
-    let run = m.cmd([&argv[..], &["--json"]].concat()).run();
+    let run = m.run_json(argv);
     run.assert_ok();
     assert!(target.is_file());
 

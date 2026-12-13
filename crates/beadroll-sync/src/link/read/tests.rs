@@ -63,7 +63,7 @@ fn mismatched_root_bounded_rejects_oversized_root_tree_before_reading() {
 
     let (sandbox, a) = Sandbox::new(built_bead()).with_tracker("a", "ex");
     a.bead(["create", "canonical"]);
-    a.bead(["sync"]);
+    a.sync();
 
     let tip = sandbox.journal_tip();
     let events_tree = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:events")], None);

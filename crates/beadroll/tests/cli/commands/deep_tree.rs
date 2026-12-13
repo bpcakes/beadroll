@@ -88,13 +88,12 @@ fn deep_valid_dependency_tree_does_not_overflow() {
     }
     append_events(&workspace, writer_id("000077ee"), &chain.events).unwrap();
 
-    let result = sandbox
-        .cmd(["dep", "tree", "ex-0", "--json"])
+    let tree = sandbox
+        .cmd(["dep", "tree", "ex-0"])
         .env("BEAD_HOME", sandbox.root().join("home"))
         .env("BEAD_WORKSPACE", "deep-tree")
         .env("BEAD_AGENT", "test")
         .env("BEAD_THREAD", "tree-thread")
-        .run();
-    let tree = result.assert_json();
+        .expect_json();
     assert_eq!(tree["tree"].as_array().unwrap().len(), 1100);
 }

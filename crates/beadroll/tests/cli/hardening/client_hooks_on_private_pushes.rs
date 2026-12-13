@@ -49,7 +49,7 @@ impl Hooks {
     }
 
     fn assert_claim_and_sync_work(&self, issue: &str) {
-        let claim = self.a.run(["claim", issue, "--json"]);
+        let claim = self.a.run_json(["claim", issue]);
         assert_eq!(
             claim.returncode(),
             0,
@@ -57,7 +57,7 @@ impl Hooks {
             claim.stderr,
             self.ran()
         );
-        let sync = self.a.run(["sync", "--json"]);
+        let sync = self.a.run_json(["sync"]);
         assert_eq!(
             sync.returncode(),
             0,
@@ -87,7 +87,7 @@ fn template_hook_is_not_copied_into_sync_git() {
     h.hook(&template.join("hooks").join("pre-push"), blocked);
     h.configure(&[("init.templateDir", path_text(&template))]);
     let issue = h.tracker();
-    h.a.run(["sync", "--json"]).assert_ok();
+    h.a.run_json(["sync"]).assert_ok();
     h.configure(&[]);
     let copied = h.a.store().join("sync.git").join("hooks").join("pre-push");
     assert!(
@@ -105,7 +105,7 @@ fn global_hook_written_for_code_pushes_does_not_block_claims() {
     let body = "git rev-parse --show-toplevel >/dev/null || exit 1";
     h.hook(&hooks.join("pre-push"), body);
     let issue = h.tracker();
-    h.a.bead(["sync"]);
+    h.a.sync();
     h.configure(&[("core.hooksPath", path_text(&hooks))]);
     let env = h.a.env(None, "codex");
     let commit = ["commit", "-q", "--allow-empty", "-m", "work"];
@@ -124,7 +124,7 @@ fn global_hook_written_for_code_pushes_does_not_block_claims() {
 fn hook_already_in_an_existing_sync_git_is_not_run() {
     let h = Hooks::set_up();
     let issue = h.tracker();
-    h.a.bead(["sync"]);
+    h.a.sync();
     let hook = h.a.store().join("sync.git").join("hooks").join("pre-push");
     h.hook(&hook, "echo 'policy: refused' >&2\nexit 1");
     h.assert_claim_and_sync_work(&issue);
@@ -155,7 +155,7 @@ fn config_based_global_hook_does_not_block_claims() {
         return;
     }
     let issue = h.tracker();
-    h.a.bead(["sync"]);
+    h.a.sync();
     h.configure(&settings);
     h.assert_claim_and_sync_work(&issue);
 }

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use beadroll_core::json::write;
 use beadroll_test_support::{
-    Json, Machine, failure_code, git, json, json_record, parse_json, printed_id,
+    Json, Machine, failure_code, git, json, json_record, parse_json, printed_id, sync_in_order,
 };
 
 use crate::commands::fixtures::{count, ops};
@@ -19,8 +19,7 @@ fn damaged_immutable_attempt_cannot_replace_remote_transaction() {
     let [a, b, c] = sandbox.machines(["q01-a", "q01-b", "q01-c"]);
     a.bead(["init", "--prefix", "ex"]);
     let key = a.create("before");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     a.bead([
         "update",
         &key,
@@ -30,7 +29,7 @@ fn damaged_immutable_attempt_cannot_replace_remote_transaction() {
         "--add-label",
         "kept",
     ]);
-    b.bead(["sync"]);
+    b.sync();
 
     let attempt = confirmed_attempts(&b)
         .into_iter()
@@ -44,8 +43,8 @@ fn damaged_immutable_attempt_cannot_replace_remote_transaction() {
     )
     .unwrap();
 
-    b.run(["sync", "--json"]).assert_ok();
-    c.bead(["sync"]);
+    b.run_json(["sync"]).assert_ok();
+    c.sync();
     let shown = c.show(&key);
     assert_eq!(shown["title"], Json::from("accepted"), "{shown:?}");
     assert_eq!(shown.get("labels"), Some(&json!(["kept"])), "{shown:?}");
@@ -100,7 +99,7 @@ fn retry_after_accepted_claiming_parent_move_keeps_parent() {
     let first = a.create("first parent");
     let second = a.create("second parent");
     let child = printed_id(a.bead(["create", "child", "--parent", &first]));
-    a.bead(["sync"]);
+    a.sync();
     let peer = Machine::new(&sandbox, "q02-peer").synced();
 
     let move_child = ["update", &child, "--claim", "--parent", &second, "--json"];
@@ -110,7 +109,7 @@ fn retry_after_accepted_claiming_parent_move_keeps_parent() {
     retry.assert_ok();
     let second = Json::from(second);
     assert_eq!(a.show(&child).get("parent"), Some(&second));
-    peer.bead(["sync"]);
+    peer.sync();
     assert_eq!(peer.show(&child).get("parent"), Some(&second));
 }
 
@@ -118,7 +117,7 @@ fn retry_after_accepted_claiming_parent_move_keeps_parent() {
 fn retry_after_accepted_claiming_close_emits_one_close() {
     let (_sandbox, a) = crate::tracker("q02-close");
     let key = a.create("close once");
-    a.bead(["sync"]);
+    a.sync();
     let close = ["update", &key, "--claim", "--status", "closed", "--json"];
     crash_after_push(&a, &close);
     let retry = a.run(close);
@@ -131,7 +130,7 @@ fn retry_after_accepted_claiming_close_emits_one_close() {
 fn future_manifest_is_refused_without_remote_rewrite() {
     let (sandbox, a) = crate::tracker("q04-a");
     a.bead(["create", "published"]);
-    a.bead(["sync"]);
+    a.sync();
 
     let attacker = sandbox.clone("q04-attacker", None);
     let at = Some(attacker.as_path());
@@ -184,7 +183,7 @@ fn future_manifest_is_refused_without_remote_rewrite() {
     let future_tip = sandbox.remote_journal().expect("the future journal");
 
     let fresh = Machine::new(&sandbox, "q04-fresh");
-    let result = fresh.run(["sync", "--json"]);
+    let result = fresh.run_json(["sync"]);
     let after = sandbox.remote_journal().expect("a journal");
     let listing = sandbox.origin_git(["ls-tree", "-r", "--name-only", after.as_str()]);
     let names: Vec<_> = listing.lines().collect();

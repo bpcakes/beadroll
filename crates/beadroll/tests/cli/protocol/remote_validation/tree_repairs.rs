@@ -82,7 +82,7 @@ fn duplicate_replica_directories_in_remote_tree_are_repaired_on_sync() {
     let own = a.replica_id();
     let (own_dir, second_line) = take_last_event(&a);
     std::fs::write(own_dir.join("000002.jsonl"), &second_line).unwrap();
-    a.bead(["sync"]);
+    a.sync();
 
     let blob_one = segment_blob(&sandbox, &own, 1);
     let blob_two = segment_blob(&sandbox, &own, 2);
@@ -159,7 +159,7 @@ fn non_canonical_directory_mode_and_manifest_in_remote_tree_are_repaired_on_sync
     let current_tip = sandbox.journal_tip();
     let bad_manifest_tip =
         publish_root_tree_on(&sandbox, "refs/beads/journal", &current_tip, &top_tree);
-    a.bead(["sync"]);
+    a.sync();
     let fixed_manifest_tip = sandbox.journal_tip();
     assert_ne!(
         fixed_manifest_tip, bad_manifest_tip,

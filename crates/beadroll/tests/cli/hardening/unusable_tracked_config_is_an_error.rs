@@ -28,7 +28,7 @@ fn unresolvable_config_link_is_config_not_absent() {
     for kind in ["loop", "dangling"] {
         break_config(&config, kind);
         for command in ["info", "list", "sync"] {
-            let proc = a.run([command, "--json"]);
+            let proc = a.run_json([command]);
             let found = (proc.returncode() == 0)
                 .then(|| parse_json(&proc.stdout).ok()?.get("workspace").cloned())
                 .flatten();
@@ -78,7 +78,7 @@ fn empty_workspace_is_refused() {
     let _set_up = set_up(&sandbox);
     let b = Machine::new(&sandbox, "empty-workspace");
     std::fs::write(b.checkout().join(".beadroll.json"), r#"{"workspace": ""}"#).unwrap();
-    let proc = b.run(["info", "--json"]);
+    let proc = b.run_json(["info"]);
     let found = (proc.returncode() == 0)
         .then(|| {
             parse_json(&proc.stdout)

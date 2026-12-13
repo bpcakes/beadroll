@@ -1,6 +1,6 @@
 use std::process::{Command, Stdio};
 
-use beadroll_test_support::{Machine, Sandbox, code, parse_json};
+use beadroll_test_support::{Machine, Sandbox, code, parse_json, sync_in_order};
 
 use crate::fixtures::in_locale;
 
@@ -42,8 +42,7 @@ fn set_up(sandbox: &Sandbox) -> Setup {
     }
     a.bead(["init", "--prefix", "ex"]);
     let key = a.create("shared work");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     Setup { a, b, key }
 }
 
@@ -77,7 +76,7 @@ fn latin1_claim_excludes_a_utf8_claim() {
     let claim = b.cmd(["claim", &key, "--json"]).thread("b-agent");
     let first = in_locale(claim, &latin1).run();
     first.assert_ok();
-    let second = a.cmd(["claim", &key, "--json"]).thread("a-agent").run();
+    let second = a.cmd(["claim", &key]).thread("a-agent").run_json();
     let refs = crate::fixtures::coordination_refs(sandbox.origin());
     let refs: Vec<_> = refs.lines().collect();
     assert_eq!(

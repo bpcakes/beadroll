@@ -37,10 +37,10 @@ fn timeout_reaps_the_git_helper() {
     let machine = machine(&sandbox, "helper-timeout");
     machine.bead(["create", "one"]);
     let proc = machine
-        .cmd(["sync", "--json"])
+        .cmd(["sync"])
         .env("BEAD_NET_TIMEOUT", "2")
         .env("GIT_EXEC_PATH", &fake)
-        .run();
+        .run_json();
     assert_ne!(proc.returncode(), 0, "{}", proc.stdout);
     assert!(!proc.crashed(), "{}", proc.stderr);
     let pids: Vec<i32> = std::fs::read_to_string(&log)

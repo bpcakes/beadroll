@@ -113,7 +113,7 @@ fn sync_harming_with(
     let mut a = published(sandbox);
     let b = Machine::new(sandbox, "b").synced();
     b.bead(["create", "from b"]);
-    b.bead(["sync"]);
+    b.sync();
     let (origin, sync_git) = (sandbox.origin(), a.store().join("sync.git"));
     let theirs = folders(&sync_git, "refs/beads/remote");
     let b_folder = folders(origin, TIP)
@@ -210,7 +210,7 @@ fn sync_replaced_tip(sandbox: &Sandbox, listing: impl Fn(&Path) -> String) -> (R
     let a = published(sandbox);
     let origin = sandbox.origin();
     replace_tip(origin, &listing(origin));
-    (a.run(["sync", "--json"]), a)
+    (a.run_json(["sync"]), a)
 }
 
 fn assert_kept(a: &Machine) {

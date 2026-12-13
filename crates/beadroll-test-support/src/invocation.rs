@@ -16,12 +16,17 @@ pub struct Session<'m> {
 }
 
 pub trait Context {
+    fn name(&self) -> &str;
     fn executable(&self) -> &Path;
     fn directory(&self) -> &Path;
     fn configure(&self, env: &mut BTreeMap<OsString, OsString>);
 }
 
 impl Context for Session<'_> {
+    fn name(&self) -> &str {
+        self.machine.name()
+    }
+
     fn executable(&self) -> &Path {
         self.machine.executable()
     }
@@ -37,6 +42,10 @@ impl Context for Session<'_> {
 }
 
 impl Context for &Sandbox {
+    fn name(&self) -> &str {
+        "sandbox"
+    }
+
     fn executable(&self) -> &Path {
         self.bead()
     }
@@ -90,15 +99,16 @@ impl SandboxInvocation<'_> {
     }
 }
 
+/// Returns owned arguments without converting them to UTF-8.
+pub fn os_args(words: impl IntoIterator<Item: AsRef<OsStr>>) -> Vec<OsString> {
+    words.into_iter().map(|w| w.as_ref().to_owned()).collect()
+}
+
 impl<C: Context> BeadCommand<C> {
-    pub(crate) fn new<I, S>(source: C, args: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
+    pub(crate) fn new(source: C, args: impl IntoIterator<Item: AsRef<OsStr>>) -> Self {
         Self {
             source,
-            args: args.into_iter().map(|a| a.as_ref().to_owned()).collect(),
+            args: os_args(args),
             cwd: None,
             overrides: BTreeMap::new(),
             stdin: None,
@@ -179,13 +189,24 @@ impl<C: Context> BeadCommand<C> {
             .iter()
             .map(|arg| arg.to_string_lossy())
             .collect::<Vec<_>>();
-        format!("bead {}", args.join(" "))
+        format!("[{}] bead {}", self.source.name(), args.join(" "))
     }
 
     #[track_caller]
-    fn run_json(&mut self) -> Run {
+    fn execute_json(&mut self) -> Run {
         self.insert_json_flag();
-        let run = self.execute();
+        self.execute()
+    }
+
+    /// Returns the raw result with the JSON flag set, including failures.
+    #[track_caller]
+    pub fn run_json(mut self) -> Run {
+        self.execute_json()
+    }
+
+    #[track_caller]
+    fn successful_json(&mut self) -> Run {
+        let run = self.execute_json();
         run.check_success(|| self.label());
         run
     }
@@ -193,7 +214,7 @@ impl<C: Context> BeadCommand<C> {
     /// Returns the printed JSON, allowing a successful command to print nothing.
     #[track_caller]
     pub fn json(mut self) -> Option<Json> {
-        let run = self.run_json();
+        let run = self.successful_json();
         if run.stdout.trim().is_empty() {
             return None;
         }
@@ -203,7 +224,7 @@ impl<C: Context> BeadCommand<C> {
     /// Returns the document printed by a successful command.
     #[track_caller]
     pub fn expect_json(mut self) -> Json {
-        self.run_json().json_document(|| self.label())
+        self.successful_json().json_document(|| self.label())
     }
 }
 
@@ -212,7 +233,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[should_panic(expected = "bead -c true --json printed no JSON")]
+    #[should_panic(expected = "[quiet] bead -c true --json printed no JSON")]
     fn required_output_rejects_a_successful_silent_command() {
         let sandbox = Sandbox::selecting("/bin/sh", None);
         let machine = Machine::new(&sandbox, "quiet");
@@ -292,6 +313,25 @@ mod tests {
             let expected = Some(expected);
             assert_eq!(sandbox.cmd(args.clone()).stdin("input\n").json(), expected);
             assert_eq!(machine.cmd(args).stdin("input\n").json(), expected);
+        }
+    }
+
+    #[test]
+    fn raw_json_runs_keep_both_streams_and_the_exit_status() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        let machine = Machine::new(&sandbox, "raw");
+        let args = [
+            "-c",
+            r#"printf '%s' "$*"; printf 'refused' >&2; exit 2"#,
+            "probe",
+            "show",
+            "--",
+            "--json",
+        ];
+        for result in [machine.run_json(args), sandbox.cmd(args).run_json()] {
+            result.assert_exit(2);
+            assert_eq!(result.stdout, "show --json -- --json");
+            assert_eq!(result.stderr, "refused");
         }
     }
 

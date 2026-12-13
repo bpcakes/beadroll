@@ -7,7 +7,7 @@ pub(crate) const NO_PUBLISH: &str =
     "publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip";
 
 pub(crate) fn fetch_without_publishing(machine: &Machine) {
-    let sync = machine.cmd(["sync", "--json"]).failpoints(NO_PUBLISH).run();
+    let sync = machine.cmd(["sync"]).failpoints(NO_PUBLISH).run_json();
     sync.assert_exit(1);
 }
 

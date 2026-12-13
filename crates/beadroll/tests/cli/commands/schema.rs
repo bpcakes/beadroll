@@ -32,13 +32,12 @@ fn schema_runs_without_writable_tmp_and_exports_typed_defaults() {
     std::fs::create_dir(&root).unwrap();
     let missing_tmp = root.join("no-such-tmp");
 
-    let out = sandbox
-        .cmd(["schema", "list", "--json"])
+    let doc = sandbox
+        .cmd(["schema", "list"])
         .cwd(&root)
         .env("TMPDIR", &missing_tmp)
         .env("BEAD_HOME", root.join("state"))
-        .run();
-    let doc = out.assert_json();
+        .expect_json();
 
     let args = &doc["commands"][0]["args"];
     let all_flag = json_find(args, "name", "all");
@@ -62,8 +61,7 @@ fn schema_runs_without_writable_tmp_and_exports_typed_defaults() {
 #[test]
 fn schema_unresolved_guides_retryable_hint_and_claims() {
     let sandbox = crate::sandbox();
-    let out = sandbox.cmd(["schema", "--json"]).run();
-    let schema = out.assert_json();
+    let schema = sandbox.cmd(["schema"]).expect_json();
     let unresolved = json_find(&schema["error_codes"], "code", "UNRESOLVED");
     assert!(unresolved.get("retryable").is_none(), "{unresolved:?}");
     assert_eq!(
@@ -131,7 +129,7 @@ fn schema_resolve_marks_take_and_value_exclusive_and_cli_rejects_both() {
         );
     }
 
-    let both = a.run(["resolve", &key, "--take", "abc", "--value", "def", "--json"]);
+    let both = a.run_json(["resolve", &key, "--take", "abc", "--value", "def"]);
     both.assert_exit(2).assert_error_code("USAGE");
 }
 
@@ -152,7 +150,7 @@ fn schema_takeover_marks_reason_required_while_missing_reason_returns_validation
         "{close_reason:?}"
     );
 
-    let missing = a.run(["takeover", &key, "--json"]);
+    let missing = a.run_json(["takeover", &key]);
     missing.assert_exit(1).assert_error_code("VALIDATION");
 }
 
@@ -237,7 +235,7 @@ fn fields_rejects_missing_or_flag_like_values_before_claiming() {
     let (_sandbox, a) = crate::tracker("fields-guard");
     let key = a.create("Guard target");
 
-    let missing = a.run(["claim", &key, "--fields", "--offline", "--json"]);
+    let missing = a.run_json(["claim", &key, "--fields", "--offline"]);
     missing.assert_exit(2).assert_error_code("USAGE");
 
     for argv in [
@@ -256,10 +254,10 @@ fn fields_rejects_missing_or_flag_like_values_before_claiming() {
         assert_eq!(err["error"]["code"].as_str(), Some("USAGE"), "{err:?}");
     }
 
-    let flag_like = a.run(["claim", &key, "--fields=--offline", "--json"]);
+    let flag_like = a.run_json(["claim", &key, "--fields=--offline"]);
     flag_like.assert_exit(1).assert_error_code("VALIDATION");
 
-    let misspelled = a.run(["claim", "--next", "--fields", "iud", "--json"]);
+    let misspelled = a.run_json(["claim", "--next", "--fields", "iud"]);
     misspelled.assert_exit(1).assert_error_code("VALIDATION");
     assert!(
         misspelled.stderr.contains("unknown field 'iud'"),
@@ -267,7 +265,7 @@ fn fields_rejects_missing_or_flag_like_values_before_claiming() {
         misspelled.stderr
     );
 
-    let list_unknown = a.run(["list", "--fields", "description", "--json"]);
+    let list_unknown = a.run_json(["list", "--fields", "description"]);
     list_unknown.assert_exit(1).assert_error_code("VALIDATION");
 
     let shown = a.show(&key);
@@ -283,7 +281,7 @@ fn recursive_close_emits_structured_claimed_by_other_details() {
     let child_two = a.create_with("Child two", &["--parent", &parent]);
 
     a.cmd(["claim", &child_one]).thread("other").json();
-    let single = a.run(["close", &child_one, "--recursive", "--json"]);
+    let single = a.run_json(["close", &child_one, "--recursive"]);
     let single_err = non_retryable_error(&single, "CLAIMED_BY_OTHER");
     assert_eq!(
         single_err["details"]["issue"].as_str(),
@@ -299,7 +297,7 @@ fn recursive_close_emits_structured_claimed_by_other_details() {
     );
 
     a.cmd(["claim", &child_two]).thread("other").json();
-    let multi = a.run(["close", &parent, "--recursive", "--json"]);
+    let multi = a.run_json(["close", &parent, "--recursive"]);
     let multi_err = non_retryable_error(&multi, "CLAIMED_BY_OTHER");
     let claimed = multi_err["details"]["claimed"]
         .as_array()

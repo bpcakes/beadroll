@@ -212,7 +212,7 @@ fn check_filtered_errors(argvs: &[&[&str]], expected: &str) {
     for &argv in argvs {
         for (machine, filters) in cases {
             let label = format!("{argv:?} on {}", machine.name());
-            let proc = machine.run(argv.iter().chain(filters).chain(&["--json"]));
+            let proc = machine.run_json(argv.iter().chain(filters));
             assert_eq!(
                 (proc.returncode(), proc.stdout.as_str()),
                 (1, ""),
@@ -262,7 +262,7 @@ fn one_scope_at_a_time() {
         &["list", "--parent", "ex-e", "--parent", "ex-f"],
     ];
     for argv in argvs {
-        let proc = a.run(argv.iter().chain(&["--json"]));
+        let proc = a.run_json(argv);
         assert_eq!(
             (proc.returncode(), proc.stdout.as_str()),
             (2, ""),

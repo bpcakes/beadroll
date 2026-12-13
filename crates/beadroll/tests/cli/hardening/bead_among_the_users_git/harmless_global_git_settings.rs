@@ -1,4 +1,4 @@
-use beadroll_test_support::code;
+use beadroll_test_support::{code, sync_in_order};
 
 use super::scratch_git_config;
 
@@ -41,13 +41,12 @@ fn round(settings: Settings) {
         machine.extra.extend(genv.clone());
     }
     let issue = super::publish_one(&a);
-    b.bead(["sync"]);
+    b.sync();
     b.bead(["claim", &issue]);
-    let competing = a.run(["claim", &issue, "--json"]);
+    let competing = a.run_json(["claim", &issue]);
     assert_eq!(code(&competing), "ALREADY_CLAIMED", "{settings:?}");
     b.bead(["close", &issue, "-r", "done"]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     assert_eq!(a.export(), b.export(), "{settings:?}");
     assert_eq!(
         a.bead(["show", &issue]),

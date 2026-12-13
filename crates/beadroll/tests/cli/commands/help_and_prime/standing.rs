@@ -1,6 +1,6 @@
 mod merged;
 
-use beadroll_test_support::{Json, Machine, Run, git, json_find, json_ids};
+use beadroll_test_support::{Json, Machine, Run, git, json_find, json_ids, sync_in_order};
 
 use crate::commands::fixtures::{empty_commit, unpublished_error};
 
@@ -111,7 +111,7 @@ fn prime_does_not_name_what_another_agent_or_another_machine_holds() {
     other_agent.json();
     let b = Machine::new(&sandbox, "b").synced();
     on(&b, "old", &["claim", &elsewhere]);
-    a.bead(["sync"]);
+    a.sync();
     let primed = prime(&a, "new");
     let held = line(&primed.stdout, HELD).expect("a line for other threads");
     assert!(held.starts_with(&format!("{mine} (main, idle ")), "{held}");
@@ -375,11 +375,10 @@ fn prime_warm_cache_emits_cursor_without_reading_projection_index() {
     let first = a.expect_json(["prime"]);
     let expected_cursor = first["cursor"].as_str().unwrap().to_owned();
 
-    let warm = a
-        .cmd(["prime", "--compact", "--json"])
+    let body = a
+        .cmd(["prime", "--compact"])
         .failpoints("projection.read-index=exit(97)")
-        .run();
-    let body = warm.assert_json();
+        .expect_json();
     assert_eq!(body["cursor"].as_str(), Some(expected_cursor.as_str()));
 }
 
@@ -409,8 +408,7 @@ fn prime_counts_active_epic_child_dependency_cycles() {
         .unwrap()
         .to_owned();
     let child = a.create("Cycle task");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
 
     a.bead(["update", &child, "--parent", &epic, "--offline"]);
     b.bead(["dep", "add", &child, &epic, "--offline"]);
@@ -430,7 +428,7 @@ fn prime_counts_active_epic_child_dependency_cycles() {
 fn prime_reports_unpublished_error_and_unknown_last_sync_on_corrupt_meta() {
     let (_sandbox, a) = crate::tracker("a");
     a.create("Synced item");
-    a.bead(["sync"]);
+    a.sync();
     std::fs::write(a.store().join("meta.json"), "{not valid json").unwrap();
 
     let primed = a.expect_json(["prime"]);

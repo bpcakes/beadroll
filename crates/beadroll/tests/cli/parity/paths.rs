@@ -87,9 +87,9 @@ fn init_succeeds_when_tmpdir_does_not_exist() {
     let (sandbox, m) = crate::fresh_machine("tmp");
     let missing = sandbox.root().join("no-such-tmp");
     let init = m
-        .cmd(["init", "--prefix", "ex", "--json"])
+        .cmd(["init", "--prefix", "ex"])
         .env("TMPDIR", &missing)
-        .run();
+        .run_json();
     init.assert_ok();
 }
 

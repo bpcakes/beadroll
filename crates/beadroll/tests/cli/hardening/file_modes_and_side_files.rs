@@ -177,7 +177,7 @@ mod retighten {
         std::fs::create_dir(m.home()).unwrap();
         std::fs::set_permissions(m.home(), Permissions::from_mode(0o775)).unwrap();
         assert_eq!(format!("{:#o}", mode(m.home())), "0o775");
-        let made = m.run(["init", "--prefix", "ex", "--json"]);
+        let made = m.run_json(["init", "--prefix", "ex"]);
         made.assert_ok();
         assert_eq!(format!("{:#o}", mode(m.home())), "0o700");
     }
@@ -195,7 +195,7 @@ mod git_dir_in_hook {
         let (sandbox, publisher) = crate::fresh_machine("publisher");
         publisher.bead(["init", "--prefix", "ex", "--remote", origin(&sandbox)]);
         publisher.bead(["create", "x"]);
-        publisher.bead(["sync"]);
+        publisher.sync();
         for variant in ["rel", "abs"] {
             let m = Machine::new(&sandbox, &format!("hook-{variant}"));
             let gitdir = if variant == "rel" {
@@ -205,7 +205,7 @@ mod git_dir_in_hook {
             };
             let before = git(["config", "--get", "core.bare"], Some(m.checkout()));
             assert_eq!(before.trim(), "false", "{variant}");
-            let synced = m.cmd(["sync", "--json"]).env("GIT_DIR", gitdir).run();
+            let synced = m.cmd(["sync"]).env("GIT_DIR", gitdir).run_json();
             assert_eq!(synced.returncode(), 0, "{variant}: {}", synced.stderr);
             assert!(
                 m.store().join("sync.git").join("HEAD").exists(),
@@ -295,9 +295,9 @@ mod kill_at_rename {
         );
         assert!(!named(m.checkout(), ".issues.jsonl.", ".tmp").is_empty());
         let killed = m
-            .cmd(["claim", &key, "--json"])
+            .cmd(["claim", &key])
             .env("BEAD_FAILPOINTS", "atomic-write:/claims/=sigkill")
-            .run();
+            .run_json();
         killed.assert_exit(-9);
         let events = std::fs::read_dir(m.store().join("events")).unwrap();
         let claims = events.map(|replica| replica.unwrap().path().join("claims"));
@@ -311,7 +311,7 @@ mod kill_at_rename {
             "no temporary attempt file in claims/"
         );
         assert_eq!(named(&m.store().join("pending"), "", "").len(), 2);
-        let retried = m.run(["claim", &key, "--json"]);
+        let retried = m.run_json(["claim", &key]);
         retried.assert_ok();
         let info = m.info();
         let none = Json::Array(Vec::new());
@@ -363,10 +363,10 @@ mod signing_config_is_inert {
         let key = m.create("one");
         m.extra.insert("GIT_CONFIG_GLOBAL".into(), config.into());
         m.extra.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-        let claimed = m.run(["claim", &key, "--json"]);
+        let claimed = m.run_json(["claim", &key]);
         claimed.assert_ok();
         m.bead(["create", "two"]);
-        let synced = m.run(["sync", "--json"]);
+        let synced = m.run_json(["sync"]);
         synced.assert_ok();
         assert!(!log.exists());
         let shown = m.show(&key);

@@ -52,8 +52,7 @@ fn published(origin: &Path) -> bool {
 }
 
 fn answer(machine: &Machine, args: &[&str]) -> Json {
-    let run = machine.cmd(args.iter().chain(&["--json"])).run();
-    run.assert_json()
+    machine.expect_json(args)
 }
 
 #[test]
@@ -119,7 +118,7 @@ fn every_problem_is_listed_and_the_dry_run_still_answers() {
         "{}",
         human.stdout
     );
-    let refused = a.run(["init", "--import", &file, "--json"]);
+    let refused = a.run_json(["init", "--import", &file]);
     refused.assert_error_code("VALIDATION");
 }
 
@@ -136,12 +135,11 @@ fn a_worktree_is_judged_in_its_own_repository_whatever_the_callers_git_dir() {
         Some(&committed),
     );
     let dot_git = checkout.join(".git");
-    let said = a
-        .cmd(["init", "--import", &file, "--dry-run", "--json"])
+    let said: Json = a
+        .cmd(["init", "--import", &file, "--dry-run"])
         .env("GIT_DIR", &dot_git)
         .env("GIT_INDEX_FILE", dot_git.join("index"))
-        .run();
-    let said: Json = said.assert_json();
+        .expect_json();
     let trees = said["elsewhere"]["worktrees"]
         .as_array()
         .map(<[Json]>::to_vec);
@@ -189,17 +187,10 @@ fn branches_and_worktrees_with_tracker_changes_the_checkout_lacks_are_named() {
     );
     let sub = checkout.join("sub");
     std::fs::create_dir_all(&sub).unwrap();
-    let from_sub = a
-        .cmd([
-            "init",
-            "--import",
-            "../.beads/issues.jsonl",
-            "--dry-run",
-            "--json",
-        ])
+    let said = a
+        .cmd(["init", "--import", "../.beads/issues.jsonl", "--dry-run"])
         .cwd(&sub)
-        .run();
-    let said = from_sub.assert_json();
+        .expect_json();
     assert_eq!(
         said["elsewhere"]["refs"].as_array().map(<[Json]>::len),
         Some(1),
@@ -295,7 +286,7 @@ fn import_plans_against_the_tracker_here() {
 #[test]
 fn init_dry_run_needs_an_import() {
     let (sandbox, a) = crate::fresh_machine("a");
-    let refused = a.run(["init", "--dry-run", "--json"]);
+    let refused = a.run_json(["init", "--dry-run"]);
     refused.assert_exit(2).assert_error_code("USAGE");
     assert!(!sandbox.root().join("home-a").exists());
 }
@@ -310,7 +301,7 @@ fn a_dry_run_refuses_what_it_would_not_apply() {
         let args = ["init", "--dry-run", "--import", export]
             .into_iter()
             .chain(extra.iter().copied());
-        let refused = machine.run(args.chain(["--json"]));
+        let refused = machine.run_json(args);
         assert_eq!(code(&refused), "USAGE", "{extra:?}: {}", refused.stderr);
     }
     assert!(

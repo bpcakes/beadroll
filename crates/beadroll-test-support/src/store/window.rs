@@ -26,7 +26,7 @@ impl MergeWindow {
         let (a, b) = (make(&sandbox, "a"), make(&sandbox, "b"));
         let a = a.initialized("ex");
         let keys = titles.map(|title| a.create(title));
-        b.bead(["sync"]);
+        b.sync();
         let own = a.replica_id();
         assert_eq!(folders(&a), [own.as_str()], "a has written alone");
         Self {
@@ -48,7 +48,7 @@ impl MergeWindow {
     fn shared_claim(&self) -> PathBuf {
         self.b.bead(["claim", &self.keys[1]]);
         let folder = self.theirs();
-        self.a.bead(["sync"]);
+        self.a.sync();
         Path::new(&folder).join("claims")
     }
 
@@ -69,7 +69,7 @@ impl MergeWindow {
             Arrival::AppendedEvent => {
                 self.b.bead(["comments", "add", &self.keys[1], "published"]);
                 let folder = self.theirs();
-                self.a.bead(["sync"]);
+                self.a.sync();
                 self.b
                     .bead(["comments", "add", &self.keys[1], "kept back", "--offline"]);
                 Path::new(&folder).join("000001.jsonl")

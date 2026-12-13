@@ -162,7 +162,7 @@ fn removing_an_expected_remote_is_an_expectation_mismatch() {
         assert_redacted_mismatch(&a, expected, secret);
     }
 
-    let unguarded = a.run(["sync", "--json"]);
+    let unguarded = a.run_json(["sync"]);
     unguarded.assert_error_code("NO_REMOTE");
 }
 

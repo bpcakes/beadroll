@@ -14,7 +14,7 @@ fn identity_and_tracked_config_shapes_are_validated() {
         std::fs::write(&replica, json_line(body)).unwrap();
         let commands: [&[&str]; 3] = [&["create", "y"], &["machines"], &["claims"]];
         for argv in commands {
-            let proc = a.run(argv.iter().chain(&["--json"]));
+            let proc = a.run_json(argv);
             assert_eq!(
                 proc.returncode(),
                 0,
@@ -41,7 +41,7 @@ fn identity_and_tracked_config_shapes_are_validated() {
     bad.extend(workspaces.iter().map(|w| json!({"workspace": (*w)})));
     for body in &bad {
         std::fs::write(&config, json_line(body)).unwrap();
-        let proc = a.run(["info", "--json"]);
+        let proc = a.run_json(["info"]);
         assert!(!proc.crashed(), "{}: {}", json_line(body), proc.stderr);
         assert_eq!(
             failure_code(&proc).as_deref(),
@@ -53,7 +53,7 @@ fn identity_and_tracked_config_shapes_are_validated() {
     }
     let future = json!({"workspace": "w", "future": {"x": 1}});
     std::fs::write(&config, json_line(&future)).unwrap();
-    let proc = a.run(["info", "--json"]);
+    let proc = a.run_json(["info"]);
     proc.assert_ok();
 }
 
@@ -62,9 +62,9 @@ fn an_unreadable_numeric_setting_refuses_even_version() {
     let (_sandbox, machine) = crate::fresh_machine("a");
     for flag in ["--version", "-V"] {
         let refused = machine
-            .cmd([flag, "--json"])
+            .cmd([flag])
             .env("BEAD_NET_TIMEOUT", "soon")
-            .run();
+            .run_json();
         assert_eq!(code(&refused), "CONFIG", "{flag}: {}", refused.stderr);
         assert!(
             refused.stderr.contains("BEAD_NET_TIMEOUT"),
@@ -81,7 +81,7 @@ fn an_unreadable_tracked_file_is_io_not_bad_json() {
     let (_sandbox, machine) = crate::fresh_machine("a");
     let tracked = machine.checkout().join(".beadroll.json");
     std::fs::create_dir(&tracked).expect("a directory where the file goes");
-    let refused = machine.run(["info", "--json"]);
+    let refused = machine.run_json(["info"]);
     refused.assert_error_code("IO");
     assert!(
         refused.stderr.contains(".beadroll.json"),
@@ -90,6 +90,6 @@ fn an_unreadable_tracked_file_is_io_not_bad_json() {
     );
     std::fs::remove_dir(&tracked).expect("the directory gone");
     std::fs::write(&tracked, "{").expect("a file that does not parse");
-    let refused = machine.run(["info", "--json"]);
+    let refused = machine.run_json(["info"]);
     refused.assert_error_code("CONFIG");
 }

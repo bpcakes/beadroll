@@ -53,7 +53,7 @@ fn work(t: &mut Transcript, sandbox: &beadroll_test_support::Sandbox, a: &Machin
     t.record(a, &["claim", "ow-2", "--json"]);
     t.record(b, &["sync"]);
     t.record(b, &["takeover", "ow-2", "-r", "a looked dead", "--json"]);
-    let named = b.run(["machines", "--name", &format!("{}=own-b", b.id()), "--json"]);
+    let named = b.run_json(["machines", "--name", &format!("{}=own-b", b.id())]);
     named.assert_ok();
     t.record(a, &["close", "ow-2", "-r", "done"]);
     t.record(b, &["claim", "ow-3"]);
@@ -145,11 +145,11 @@ fn a_retried_takeover_answers_with_the_issue_whole() {
     std::fs::write(&issues, ISSUES).expect("the export");
     let import = issues.display().to_string();
     a.bead(["init", "--prefix", "ow", "--import", &import]);
-    b.bead(["sync"]);
+    b.sync();
     b.bead(["comments", "add", "ow-1", "b was here"]);
-    a.bead(["sync"]);
+    a.sync();
     a.bead(["claim", "ow-2"]);
-    b.bead(["sync"]);
+    b.sync();
     b.bead(["list"]);
     let first = (b.cmd(["takeover", "ow-2", "-r", "a looked dead", "--json"]))
         .env("BEAD_FAILPOINTS", "ownership.after-publish-ok=exit(99)")
@@ -255,7 +255,7 @@ fn a_takeover_recognised_after_a_rejected_round_answers_for_the_attempt_it_recog
     let b = crate::rust_only(&sandbox, "own-b");
     a.bead(["init", "--prefix", "ex"]);
     let (theirs, mine) = (a.create("theirs"), a.create("mine"));
-    b.bead(["sync"]);
+    b.sync();
     b.bead(["claim", &theirs, &mine]);
     let reason = "b went quiet";
     let takeover = ["takeover", theirs.as_str(), mine.as_str(), "-r", reason];
@@ -270,7 +270,7 @@ fn a_takeover_recognised_after_a_rejected_round_answers_for_the_attempt_it_recog
             // b publishes after a's fetch, so a's push is rejected
             let rejected = pushing.meet(finished, || {
                 b.bead(["create", "unrelated"]);
-                b.bead(["sync"]);
+                b.sync();
             });
             // before round two: mine becomes a's, and another run's takeover of theirs is accepted
             let recognised = waiting.meet(finished, || {

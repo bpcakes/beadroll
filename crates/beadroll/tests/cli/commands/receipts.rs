@@ -12,9 +12,9 @@ fn receipts(machine: &Machine) -> usize {
 #[test]
 fn failed_command_does_not_forget_an_accepted_retry() {
     let retry = |m: &Machine, update: &[&str]| {
-        m.bead(["sync"]);
+        m.sync();
         crash_after_push(m, update);
-        let missed = m.run(["claim", "missing-id", "--json"]);
+        let missed = m.run_json(["claim", "missing-id"]);
         assert_ne!(missed.returncode(), 0, "{}", missed.stdout);
         assert_eq!(receipts(m), 1);
         m.run(update).assert_ok();
@@ -52,7 +52,7 @@ fn locale_retry_keeps_the_accepted_description() {
     ] {
         let m = machine(&sandbox, name);
         let key = m.create(title);
-        m.bead(["sync"]);
+        m.sync();
         let describe = claiming_update(&key, "--description-file", body);
         crash_after_push(&m, &describe);
         let retry = in_locale(m.cmd(describe), locale).run();
@@ -69,7 +69,7 @@ fn locale_retry_keeps_the_accepted_description() {
 
 #[track_caller]
 fn retry_changed_file(m: &Machine, key: &str, body: &Path, before_retry: impl FnOnce()) {
-    m.bead(["sync"]);
+    m.sync();
     std::fs::write(body, "first body").unwrap();
     let describe = claiming_update(key, "--description-file", path_text(body));
     crash_after_push(m, &describe);
@@ -85,19 +85,19 @@ fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
     let key = m.create("receipt");
     retry_changed_file(&m, &key, &sandbox.root().join("body.txt"), || {
         let other = m
-            .cmd(["claim", "missing-id", "--json"])
+            .cmd(["claim", "missing-id"])
             .thread("other-thread")
-            .run();
+            .run_json();
         assert_ne!(other.returncode(), 0, "{}", other.stdout);
         assert_eq!(receipts(&m), 1);
-        let synced = m.run(["sync", "--json"]);
+        let synced = m.run_json(["sync"]);
         synced.assert_ok();
         assert_eq!(receipts(&m), 1);
     });
 
     let piped = machine(&sandbox, "receipt-stdin");
     let key = piped.create("stdin");
-    piped.bead(["sync"]);
+    piped.sync();
     let from_stdin = claiming_update(&key, "--description-file", "-");
     let crashed = crashing_after_push(&piped, &from_stdin)
         .stdin("stdin one")
@@ -109,7 +109,7 @@ fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
 
     let flagged = machine(&sandbox, "receipt-json");
     let key = flagged.create("json flag");
-    flagged.bead(["sync"]);
+    flagged.sync();
     let crashed =
         crashing_after_push(&flagged, &["update", &key, "--claim", "--title", "once"]).run();
     let retry = flagged.run(claiming_update(&key, "--title", "once"));
@@ -156,7 +156,7 @@ fn an_unreadable_receipt_is_kept_and_reported() {
     let (_sandbox, owner) = crate::rust_only_tracker("unreadable");
     let key = owner.create("claimed once");
     let other = owner.create("claimed after");
-    owner.bead(["sync"]);
+    owner.sync();
     let claim = ["claim", key.as_str(), "--json"];
     let crashed = owner
         .cmd(claim)
@@ -166,7 +166,7 @@ fn an_unreadable_receipt_is_kept_and_reported() {
     let receipt = pending_receipts(&owner).pop().expect("the claim's receipt");
     let mode = |m: u32| std::fs::set_permissions(&receipt, std::fs::Permissions::from_mode(m));
     mode(0o000).expect("an unreadable receipt");
-    let refused = owner.run(["claim", other.as_str(), "--json"]);
+    let refused = owner.run_json(["claim", other.as_str()]);
     mode(0o600).expect("the receipt readable again");
     assert_eq!(
         beadroll_test_support::code(&refused),
@@ -189,7 +189,7 @@ fn corrupt_accepted_attempt_is_unresolved_and_not_retryable() {
     let (_sandbox, a) = crate::rust_only_tracker("a");
 
     let key = a.create("Attempt target");
-    a.bead(["sync"]);
+    a.sync();
     let claim = ["claim", &key, "--json"];
     let receipt = plant_accepted_attempt(&a, &claim, |_| json!({}));
 
@@ -212,7 +212,7 @@ fn claim_next_retry_with_context_or_fields_recognizes_accepted_claim() {
     let (_sandbox, a) = crate::tracker("a");
     let first = a.create_with("First ready", &["-p", "0"]);
     let _second = a.create_with("Second ready", &["-p", "1"]);
-    a.bead(["sync"]);
+    a.sync();
 
     crash_after_push(&a, &["claim", "--next", "--json"]);
 

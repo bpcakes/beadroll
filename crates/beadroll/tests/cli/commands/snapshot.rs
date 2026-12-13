@@ -112,7 +112,7 @@ fn an_issue_keeps_its_uid_when_a_sync_renames_its_key() {
     let (ours, theirs) = (uid_of(&a), uid_of(&b));
     assert_ne!(ours, theirs);
     for machine in [&b, &a] {
-        machine.bead(["sync"]);
+        machine.sync();
     }
 
     let renames = a.info()["renamed_keys"].clone();
@@ -136,7 +136,7 @@ fn an_issue_keeps_its_uid_when_a_sync_renames_its_key() {
 #[test]
 fn snapshot_before_any_tracker_is_not_initialized() {
     let (_sandbox, a) = crate::fresh_machine("a");
-    a.run(["snapshot", "--json"])
+    a.run_json(["snapshot"])
         .assert_error_code("NOT_INITIALIZED");
 }
 
@@ -227,7 +227,7 @@ fn human_snapshot_reports_summary_without_reading_text_cache() {
 fn snapshot_fails_with_path_when_meta_json_is_corrupt() {
     let (sandbox, a) = crate::tracker("a");
     a.bead(["create", "Synced"]);
-    a.bead(["sync"]);
+    a.sync();
     let healthy = a.expect_json(["snapshot"]);
     assert!(healthy.get("unpublished").is_none(), "{healthy:?}");
 
@@ -238,11 +238,11 @@ fn snapshot_fails_with_path_when_meta_json_is_corrupt() {
         error_document(&run, "IO");
         assert!(run.stderr.contains("meta.json"), "{}", run.stderr);
     };
-    check(a.run(["snapshot", "--json"]));
+    check(a.run_json(["snapshot"]));
     check(
-        a.cmd(["snapshot", "--json"])
+        a.cmd(["snapshot"])
             .env("BEAD_REMOTE", sandbox.origin())
-            .run(),
+            .run_json(),
     );
 
     let tracked = a.checkout().join(".beadroll.json");
@@ -252,5 +252,5 @@ fn snapshot_fails_with_path_when_meta_json_is_corrupt() {
         format!("{{\n \"remote\": \"{origin_text}\"\n}}\n"),
     )
     .unwrap();
-    check(a.run(["snapshot", "--json"]));
+    check(a.run_json(["snapshot"]));
 }

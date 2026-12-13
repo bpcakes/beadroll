@@ -117,7 +117,7 @@ fn symlinked_pending_directory_is_rejected_without_deleting_external_files() {
     if !skipped_as_root("chmod 0000 on pending/ does not block reading as root") {
         std::fs::create_dir(&pending).unwrap();
         let restore = RestoreMode::set(&pending, 0o000);
-        let denied = b.run(["create", "after-unreadable-pending", "--json"]);
+        let denied = b.run_json(["create", "after-unreadable-pending"]);
         denied.assert_error_code("IO");
         drop(restore);
         assert_only_published(
@@ -248,7 +248,7 @@ fn symlinked_pending_directory_blocks_workspace_adoption() {
     assert_eq!(std::fs::read(&keep).unwrap(), b"pending attempt\n");
 
     std::fs::remove_file(&pending).unwrap();
-    b.bead(["sync"]);
+    b.sync();
     assert!(
         b.home().join("moved.json").exists(),
         "removing the symlink allows adoption to proceed"
@@ -274,7 +274,7 @@ fn readonly_pending_directory_refuses_receipt_retirement_before_appending() {
     );
 
     let restore = RestoreMode::set(&pending, 0o500);
-    let denied = a.run(["create", "should-not-append", "--offline", "--json"]);
+    let denied = a.run_json(["create", "should-not-append", "--offline"]);
     denied.assert_error_code("IO");
     drop(restore);
 

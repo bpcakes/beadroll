@@ -11,16 +11,16 @@ fn set_url_is_followed() {
     let (sandbox, a) = crate::fresh_machine("a");
     track(&a);
     let issue = a.create("one");
-    a.bead(["sync"]);
+    a.sync();
     let moved = sandbox.root().join("moved.git");
     std::fs::rename(sandbox.origin(), &moved).expect("the repository moves");
     a.set_origin(&moved);
     git(["fetch", "-q", "origin"], Some(a.checkout()));
-    let sync = a.run(["sync", "--json"]);
+    let sync = a.run_json(["sync"]);
     sync.assert_ok();
     let info = a.info();
     assert_eq!(info["remote"].as_str(), Some(path_text(&moved)));
-    let claim = a.run(["claim", &issue, "--json"]);
+    let claim = a.run_json(["claim", &issue]);
     claim.assert_ok();
 }
 
@@ -29,7 +29,7 @@ fn moved_repository_does_not_split_the_crew() {
     let (sandbox, a) = crate::fresh_machine("a");
     track(&a);
     let issue = a.create("contested");
-    a.bead(["sync"]);
+    a.sync();
     let new_home = sandbox.root().join("new-home.git");
     git(
         [
@@ -44,9 +44,9 @@ fn moved_repository_does_not_split_the_crew() {
     a.set_origin(&new_home);
     let b = Machine::new(&sandbox, "b");
     reclone(&b, &new_home);
-    b.bead(["sync"]);
+    b.sync();
     b.bead(["claim", &issue]);
-    let claim = a.run(["claim", &issue, "--json"]);
+    let claim = a.run_json(["claim", &issue]);
     let printed: String = claim.stdout.chars().take(120).collect();
     assert_ne!(
         claim.returncode(),

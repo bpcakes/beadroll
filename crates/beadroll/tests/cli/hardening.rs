@@ -51,7 +51,7 @@ fn assert_validation(run: &Run, what: &str) {
 
 fn assert_rejected_import(sandbox: &Sandbox, machine: &Machine, name: &str, records: &[Json]) {
     let path = sandbox.records(&format!("{}.jsonl", name.replace(' ', "-")), records);
-    assert_validation(&machine.run(["import", path_text(&path), "--json"]), name);
+    assert_validation(&machine.run_json(["import", path_text(&path)]), name);
 }
 
 fn assert_invalid_fields(
@@ -69,7 +69,7 @@ fn dangling_pair(sandbox: &Sandbox) -> (Machine, Machine) {
     let a = Machine::new(sandbox, "m1").initialized("ex");
     let source = crate::fixtures::blocking_record("ex-a", &["ex-b"]);
     a.bead(["import", path_text(&sandbox.records("a.jsonl", &[source]))]);
-    a.bead(["sync"]);
+    a.sync();
     let b = Machine::new(sandbox, "m2").synced();
     assert_eq!(crate::fixtures::edges(&b, "ex-a"), []);
     (a, b)

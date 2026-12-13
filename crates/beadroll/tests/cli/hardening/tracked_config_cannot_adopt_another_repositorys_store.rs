@@ -40,7 +40,7 @@ fn foreign_derived_workspace_id_is_refused() {
     let sandbox = crate::sandbox();
     let victim = Machine::new(&sandbox, "victim").initialized("p");
     let secret = printed_id(victim.bead(["create", "SECRET acquisition plan", "-p", "1"]));
-    victim.bead(["sync"]);
+    victim.sync();
     let info = victim.info();
     let pid = json_member(&info, "workspace")
         .as_str()
@@ -59,7 +59,7 @@ fn foreign_derived_workspace_id_is_refused() {
     seed_repo(&sandbox, "hostile-seed", &attacker_bare, &hostile);
     let victim_in_m = sandbox.clone("victim-in-m", Some(&attacker_bare));
 
-    let ready = victim.cmd(["ready", "--json"]).cwd(&victim_in_m).run();
+    let ready = victim.cmd(["ready"]).cwd(&victim_in_m).run_json();
     assert_eq!(
         outcome(&ready),
         (1, Some("CONFIG".to_owned())),
@@ -67,7 +67,7 @@ fn foreign_derived_workspace_id_is_refused() {
         ready.returncode(),
         head(&ready.stdout, 200)
     );
-    let sync = victim.cmd(["sync", "--json"]).cwd(&victim_in_m).run();
+    let sync = victim.cmd(["sync"]).cwd(&victim_in_m).run_json();
     assert_ne!(
         sync.returncode(),
         0,
@@ -102,7 +102,7 @@ fn foreign_derived_workspace_id_is_refused() {
         path_text(&coordination),
     ]);
     a.bead(["create", "shared"]);
-    a.bead(["sync"]);
+    a.sync();
     let elsewhere = sandbox.clone("elsewhere", Some(&sandbox.bare("another-origin.git")));
     std::fs::copy(
         a.checkout().join(".beadroll.json"),
@@ -110,7 +110,7 @@ fn foreign_derived_workspace_id_is_refused() {
     )
     .unwrap();
     let b = Machine::new(&sandbox, "b");
-    let joined = b.cmd(["sync", "--json"]).cwd(&elsewhere).run();
+    let joined = b.cmd(["sync"]).cwd(&elsewhere).run_json();
     joined.assert_ok();
     let listed = b.cmd(["list"]).cwd(&elsewhere).expect_json();
     assert_eq!(json_member(&listed, "total"), &json!(1));
@@ -136,7 +136,7 @@ fn tracked_remote_change_does_not_silently_move_an_existing_store() {
         path_text(&good),
     ]);
     a.bead(["create", "work"]);
-    a.bead(["sync"]);
+    a.sync();
     let config_path = a.checkout().join(".beadroll.json");
     let config = read_json(&config_path);
     let Json::Object(mut config) = config else {
@@ -145,7 +145,7 @@ fn tracked_remote_change_does_not_silently_move_an_existing_store() {
     config.insert("remote".into(), Json::from(path_text(&evil)));
     std::fs::write(&config_path, json_record(&Json::Object(config))).unwrap();
 
-    let sync = a.run(["sync", "--json"]);
+    let sync = a.run_json(["sync"]);
     assert_eq!(
         outcome(&sync),
         (1, Some("CONFIG".to_owned())),
@@ -157,13 +157,13 @@ fn tracked_remote_change_does_not_silently_move_an_existing_store() {
         "the journal was republished to the config's new remote"
     );
     assert_eq!(
-        a.run(["sync", "--remote", path_text(&evil), "--json"])
+        a.run_json(["sync", "--remote", path_text(&evil)])
             .returncode(),
         0,
         "an explicit --remote switch was refused"
     );
     a.bead(["init", "--tracked", "--remote", path_text(&third)]);
-    let switched = a.run(["sync", "--json"]);
+    let switched = a.run_json(["sync"]);
     assert_eq!(
         switched.returncode(),
         0,

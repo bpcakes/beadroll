@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, parse_json};
+use beadroll_test_support::{Json, Machine, parse_json, sync_in_order};
 
 use super::super::fixtures::{assert_sync_errors, fallback_after_move, moved_reader};
 
@@ -21,10 +21,10 @@ fn prime_sync_propagates_config_errors_while_local_prime_succeeds() {
     let (_sandbox, broken) = crate::fresh_machine("broken-cfg");
     std::fs::write(broken.checkout().join(".beadroll.json"), "{not valid json").unwrap();
 
-    let prime_sync = broken.run(["prime", "--sync", "--json"]);
+    let prime_sync = broken.run_json(["prime", "--sync"]);
     prime_sync.assert_exit(1).assert_error_code("CONFIG");
 
-    let prime_local = broken.run(["prime", "--json"]);
+    let prime_local = broken.run_json(["prime"]);
     prime_local.assert_ok();
 }
 
@@ -78,22 +78,20 @@ fn prime_sync_and_diff_sync_redact_remote_query_and_userinfo_credentials() {
 fn prime_sync_and_diff_sync_distinguish_uncertain_push_from_skipped_sync() {
     let (sandbox, a) = crate::rust_only_tracker("a");
     let b = crate::rust_only(&sandbox, "b");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
 
     for command in ["prime", "diff"] {
         let issue = a.create_with(&format!("Offline before {command}"), &["--offline"]);
-        let out = a
-            .cmd([command, "--sync", "--json"])
+        let body = a
+            .cmd([command, "--sync"])
             .failpoints("push.reply=fail-reply;backoff@always=skip")
-            .run();
-        let body = out.assert_json();
+            .expect_json();
         let note = body["sync_note"].as_str().unwrap();
         assert!(
             note.starts_with("Sync uncertain (REMOTE_UNREACHABLE):"),
             "{command} must distinguish an uncertain push from a skipped sync: {note}"
         );
-        b.bead(["sync"]);
+        b.sync();
         assert_eq!(b.show(&issue)["id"].as_str(), Some(issue.as_str()));
     }
 }

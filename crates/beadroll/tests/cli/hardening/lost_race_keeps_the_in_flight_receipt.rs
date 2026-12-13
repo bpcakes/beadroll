@@ -7,7 +7,7 @@ fn ordinary_contention_after_a_settled_receipt_retries_the_claim() {
     let (sandbox, a) = crate::rust_only_tracker("contend");
     let x = a.create("X");
     let y = a.create("Y");
-    a.bead(["sync"]);
+    a.sync();
     let b = crate::rust_only(&sandbox, "contend-b").synced();
     crate::fixtures::crash_after_push(&a, &["claim", &x]);
     a.run(["sync"]).assert_ok();
@@ -17,7 +17,7 @@ fn ordinary_contention_after_a_settled_receipt_retries_the_claim() {
     let (claimed, ()) =
         contention.run_at("claim.before-push", a.cmd(["claim", &y, "--json"]), || {
             b.bead(["create", "B's unrelated work"]);
-            b.bead(["sync"]);
+            b.sync();
         });
     assert!(
         !claimed.crashed(),

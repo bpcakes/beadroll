@@ -30,7 +30,7 @@ fn slow_push_holds_lock_then_local_writer_completes_without_loss() {
     let _ = sync.communicate(FIVE_SECONDS);
     let written = writer.communicate(FIVE_SECONDS);
     written.assert_ok();
-    a.bead(["sync"]);
+    a.sync();
     assert_eq!(a.list(&[])["total"].as_i64(), Some(3));
     assert_eq!(a.info()["waiting_events"].as_i64(), Some(0));
 }
@@ -55,6 +55,6 @@ fn killed_slow_fetch_does_not_block_local_writer() {
     result.assert_ok();
     worker.kill().expect("the sync's process group");
     let _ = worker.communicate(FIVE_SECONDS);
-    a.bead(["sync"]);
+    a.sync();
     assert_eq!(a.list(&[])["total"].as_i64(), Some(2));
 }

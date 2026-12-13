@@ -25,23 +25,23 @@ fn tilde_bead_home_means_the_users_home() {
     let fake = sandbox.root().join("fakehome");
     std::fs::create_dir(&fake).unwrap();
     let made = m
-        .cmd(["init", "--prefix", "ex", "--json"])
+        .cmd(["init", "--prefix", "ex"])
         .env("BEAD_HOME", "~/beads")
         .env("HOME", &fake)
-        .run();
+        .run_json();
     made.assert_ok();
     let created = m
-        .cmd(["create", "from top", "--json"])
+        .cmd(["create", "from top"])
         .env("BEAD_HOME", "~/beads")
         .env("HOME", &fake)
-        .run();
+        .run_json();
     created.assert_ok();
     let listed = m
-        .cmd(["list", "--json"])
+        .cmd(["list"])
         .cwd(m.checkout().join("src"))
         .env("BEAD_HOME", "~/beads")
         .env("HOME", &fake)
-        .run();
+        .run_json();
     assert_eq!(
         untracked(m.checkout()),
         Vec::<String>::new(),
@@ -71,9 +71,9 @@ fn relative_bead_home_never_writes_into_the_checkout() {
     let sandbox = crate::sandbox();
     let m = setup(&sandbox);
     let made = m
-        .cmd(["init", "--prefix", "ex", "--json"])
+        .cmd(["init", "--prefix", "ex"])
         .env("BEAD_HOME", "state/beads")
-        .run();
+        .run_json();
     let said = if made.stdout.is_empty() {
         &made.stderr
     } else {

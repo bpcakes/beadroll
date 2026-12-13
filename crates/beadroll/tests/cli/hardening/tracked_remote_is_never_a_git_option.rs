@@ -11,7 +11,7 @@ fn tracked_remote_that_looks_like_an_option_runs_nothing() {
     std::fs::write(&config, json_line(&tracked)).unwrap();
     a.bead(["init", "--prefix", "ex"]);
     let key = a.create("work");
-    let claim = a.run(["claim", &key, "--json"]);
+    let claim = a.run_json(["claim", &key]);
     assert!(
         !claim_marker.exists(),
         "bead claim passed the tracked remote to git as an option and ran the command it named \
@@ -21,7 +21,7 @@ fn tracked_remote_that_looks_like_an_option_runs_nothing() {
     let remote = format!("--upload-pack=touch {} ;", sync_marker.display());
     let tracked = json!({"workspace": "ws-option-0001", "remote": remote});
     std::fs::write(&config, json_line(&tracked)).unwrap();
-    let sync = a.run(["sync", "--json"]);
+    let sync = a.run_json(["sync"]);
     assert!(
         !sync_marker.exists(),
         "bead sync passed the tracked remote to git as an option and ran the command it named \
@@ -46,7 +46,7 @@ fn tracked_remote_that_looks_like_an_option_runs_nothing() {
     .unwrap();
     b.bead(["init", "--prefix", "ex"]);
     let other = b.create("work");
-    let honest = b.run(["claim", &other, "--json"]);
+    let honest = b.run_json(["claim", &other]);
     honest.assert_ok();
     assert!(
         git(["for-each-ref", "--format=%(refname)"], Some(&bare)).contains("refs/beads/journal"),

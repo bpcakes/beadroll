@@ -39,13 +39,13 @@ fn a_mixed_write_that_rebuilds_and_becomes_a_noop_stays_marked_unpublished() {
         ws.wrote(),
         "sequential edit appended on round 1 was never published and must stay marked unpublished"
     );
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(text(&b.show(&key)["title"]), "before");
 
     let synced = sync_at(&ws, sandbox.origin()).expect("sync publishes edit");
     assert_eq!(synced.pushed, 1);
     assert!(!ws.wrote());
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(text(&b.show(&key)["title"]), "after");
 }
 
@@ -77,7 +77,7 @@ fn a_mixed_write_published_by_a_fence_clears_unpublished_before_a_noop_rebuild()
         Some(Int::from(0)),
         "the successful fence must also save updated published counts in meta.json"
     );
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(text(&b.show(&key)["title"]), "after");
 }
 
@@ -140,7 +140,7 @@ fn an_ownership_fence_saves_published_counts_when_the_following_build_is_a_noop(
         a.info().get("unpublished").is_none(),
         "bead info must omit `unpublished` once the fence saved published counts"
     );
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(text(&b.show(&offline_key)["title"]), "offline edit");
     assert!(b.show(&other).get("claim").is_none());
 }
@@ -182,7 +182,7 @@ fn an_ownership_fence_saves_published_counts_even_when_pending_cleanup_fails() {
         a.info().get("unpublished").is_none(),
         "fresh bead info must see zero unpublished events after accepted fence"
     );
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(text(&b.show(&offline_key)["title"]), "offline edit");
 }
 
@@ -265,7 +265,7 @@ fn a_mixed_write_failing_after_confirm_clears_unpublished_once_pushed() {
         !ws.wrote(),
         "the accepted push already published both the sequential edit and the claim"
     );
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(text(&b.show(&key)["title"]), "after");
     assert!(b.show(&key).get("claim").is_some());
 }

@@ -8,7 +8,7 @@ use std::time::Instant;
 use self::oracle::{check_claims, expected_ready, exported_keys, settled};
 use super::{
     MACHINES, Rng, details, each, expected_error, joined, missing, random_update, realized, reply,
-    run_json, seed_machines, sorted, viewed, words,
+    seed_machines, sorted, viewed, words,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,7 +144,7 @@ fn work(
             },
             keys,
         );
-        let run = run_json(machine, &args);
+        let run = machine.run_json(&args);
         let exit = run.returncode();
         let mut row = Row {
             wave,

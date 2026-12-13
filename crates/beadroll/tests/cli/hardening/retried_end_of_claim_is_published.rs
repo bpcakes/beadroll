@@ -1,5 +1,5 @@
 use crate::hardening::status_and_owner;
-use beadroll_test_support::{Machine, Sandbox};
+use beadroll_test_support::{Machine, Sandbox, sync_in_order};
 
 const BEFORE_ANY_PUSH: &str = "push.before=exit(98)";
 
@@ -18,10 +18,9 @@ fn set_up() -> SetUp {
     );
     a.bead(["init", "--prefix", "gc"]);
     let key = a.create("work");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     a.bead(["claim", &key]);
-    b.bead(["sync"]);
+    b.sync();
     assert!(
         b.show(&key).get("claim").is_some(),
         "b does not see the claim"
@@ -48,7 +47,7 @@ fn crash_then_retry(command: &str, rest: &[&str]) -> (String, Option<String>) {
         "the failpoint did not stop bead before the push: {}",
         crashed.stderr
     );
-    s.b.bead(["sync"]);
+    s.b.sync();
     assert_eq!(
         status_and_owner(&s.b, &s.key).0,
         "in_progress",
@@ -56,7 +55,7 @@ fn crash_then_retry(command: &str, rest: &[&str]) -> (String, Option<String>) {
     );
     let retry = s.a.run(&argv);
     retry.assert_ok();
-    s.b.bead(["sync"]);
+    s.b.sync();
     status_and_owner(&s.b, &s.key)
 }
 

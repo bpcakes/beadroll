@@ -40,7 +40,7 @@ fn a_mismatched_subtree_is_rebuilt_before_a_fresh_machine_syncs() {
         let sandbox = crate::sandbox();
         let (run, a) = sync_harming(&sandbox, B_FOLDER, Harm::OtherTree { empty });
         let c = assert_recovered(&sandbox, &run, &a);
-        a.bead(["sync"]);
+        a.sync();
         assert_eq!(a.export(), c.export());
     }
 }

@@ -2,6 +2,9 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+use beadroll_test_support::os_args;
+
 #[derive(Debug)]
 pub(crate) enum Failure {
     Usage(String),
@@ -105,11 +108,6 @@ pub(crate) fn json_string(text: &str) -> String {
 }
 
 #[cfg(test)]
-pub(crate) fn args(words: &[&str]) -> Vec<OsString> {
-    words.iter().map(OsString::from).collect()
-}
-
-#[cfg(test)]
 #[track_caller]
 pub(crate) fn assert_suite_flags(
     extra: &str,
@@ -122,10 +120,10 @@ pub(crate) fn assert_suite_flags(
         (&[extra], [false, true]),
         (&[extra, "--stress"], [true, true]),
     ] {
-        assert_eq!(parse(args(flags)).unwrap(), enabled, "{flags:?}");
+        assert_eq!(parse(os_args(flags)).unwrap(), enabled, "{flags:?}");
     }
     assert!(matches!(
-        parse(args(&[rejected])),
+        parse(os_args([rejected])),
         Err(Failure::Usage(message)) if message == format!("unknown option {rejected}")
     ));
 }
@@ -166,11 +164,11 @@ mod tests {
     fn flags_allow_repetition_and_preserve_the_first_unknown_argument() {
         let names = ["--stress", "--real"];
         assert_eq!(
-            flags(args(&["--real", "--real"]), names).unwrap(),
+            flags(os_args(["--real", "--real"]), names).unwrap(),
             [false, true]
         );
         assert!(matches!(
-            flags(args(&["--stress", "--first", "--second"]), names),
+            flags(os_args(["--stress", "--first", "--second"]), names),
             Err(Failure::Usage(message)) if message == "unknown option --first"
         ));
     }

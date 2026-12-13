@@ -80,8 +80,15 @@ impl Machine {
         self
     }
 
-    pub fn synced(self) -> Self {
+    /// Runs one sync and accepts a successful command with no output.
+    #[track_caller]
+    pub fn sync(&self) {
         self.bead(["sync"]);
+    }
+
+    #[track_caller]
+    pub fn synced(self) -> Self {
+        self.sync();
         self
     }
 
@@ -144,6 +151,16 @@ impl Machine {
         S: AsRef<OsStr>,
     {
         self.cmd(args).run()
+    }
+
+    /// Returns both streams and the exit status of a JSON invocation.
+    #[track_caller]
+    pub fn run_json<I, S>(&self, args: I) -> Run
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.cmd(args).run_json()
     }
 
     /// Returns the JSON output, or None if the command succeeded silently.
@@ -297,9 +314,18 @@ fn same_path(left: &Path, right: &Path) -> bool {
         )
 }
 
+/// Runs one sync per entry, in order, including repeated machines.
+#[track_caller]
+pub fn sync_in_order(machines: &[&Machine]) {
+    for machine in machines {
+        machine.sync();
+    }
+}
+
+#[track_caller]
 pub fn converge(machines: &[&Machine]) {
-    for machine in machines.iter().chain(machines) {
-        machine.bead(["sync"]);
+    for _ in 0..2 {
+        sync_in_order(machines);
     }
     let exports: BTreeSet<String> = machines.iter().map(|machine| machine.export()).collect();
     assert!(exports.len() <= 1, "the machines did not converge");
@@ -315,6 +341,38 @@ mod tests {
             .map(|name| (OsString::from(*name), OsString::from("x")))
             .collect::<Vec<_>>()
             .into_iter()
+    }
+
+    #[test]
+    fn ordered_sync_keeps_repeated_machines_and_stops_on_failure() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        let probe = sandbox.root().join("sync-probe");
+        crate::executable(
+            &probe,
+            r#"#!/bin/sh
+printf '%s %s\n' "$BEAD_THREAD" "$*" >> "$0.log"
+case "$BEAD_THREAD" in
+    a-thread-0001) echo null ;;
+    stop-thread-0001) exit 1 ;;
+esac
+"#,
+        );
+        let a = Machine::new(&sandbox, "a").with_bead(&probe);
+        let b = Machine::new(&sandbox, "b").with_bead(&probe);
+        let stop = Machine::new(&sandbox, "stop").with_bead(&probe);
+        sync_in_order(&[&a, &b, &a]);
+        let failed = std::panic::catch_unwind(|| sync_in_order(&[&stop, &b]));
+        assert!(failed.is_err());
+        let log = std::fs::read_to_string(probe.with_extension("log")).unwrap();
+        assert_eq!(
+            log.lines().collect::<Vec<_>>(),
+            [
+                "a-thread-0001 sync --json",
+                "b-thread-0001 sync --json",
+                "a-thread-0001 sync --json",
+                "stop-thread-0001 sync --json",
+            ]
+        );
     }
 
     #[test]

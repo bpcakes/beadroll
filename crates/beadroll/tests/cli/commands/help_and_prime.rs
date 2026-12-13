@@ -41,14 +41,13 @@ fn help_command_shows_one_commands_usage() {
     assert!(result.stdout.contains("--offline"), "{}", result.stdout);
     assert!(!result.stdout.contains("\\x0a"), "{}", result.stdout);
     assert!(a.run(["prime"]).stdout.contains("\n1. Find work"));
-    a.run(["help", "nonsense", "--json"])
-        .assert_error_code("USAGE");
+    a.run_json(["help", "nonsense"]).assert_error_code("USAGE");
 }
 
 #[test]
 fn a_misspelled_command_suggests_the_nearest_command() {
     let (_sandbox, a) = set_up();
-    let refused = a.run(["lisst", "--json"]);
+    let refused = a.run_json(["lisst"]);
     refused.assert_error_code("USAGE");
     let error = parse_json(&refused.stderr).unwrap();
     let message = error["error"]["message"].as_str().expect("a message");
@@ -147,7 +146,7 @@ fn prime_says_what_is_held_provisionally_and_not_yet_published() {
         text.contains("1 event not yet published: bead sync"),
         "{text}"
     );
-    a.bead(["sync"]);
+    a.sync();
     let primed = a.run(["prime"]);
     assert!(
         !primed.stdout.contains("published: bead sync"),
@@ -164,9 +163,9 @@ fn prime_counts_batch_pending_attempt_once() {
     m.expect_json(["sync"]);
 
     let stopped = m
-        .cmd(["claim", &p1, &p2, "--json"])
+        .cmd(["claim", &p1, &p2])
         .failpoints("ownership.before-publish=exit(98)")
-        .run();
+        .run_json();
     stopped.assert_exit(98);
 
     let prime = m.expect_json(["prime"]);
@@ -198,22 +197,14 @@ fn prime_active_peers_tracks_last_activity_per_owner() {
         .unwrap()
         .to_owned();
     let bob_claim = a
-        .cmd(["claim", &i2, "--actor", "bob", "--json"])
+        .cmd(["claim", &i2, "--actor", "bob"])
         .failpoints("clock=offset(120s)")
-        .run();
+        .run_json();
     bob_claim.assert_ok();
     let bob_comment = a
-        .cmd([
-            "comments",
-            "add",
-            &i2,
-            "bob working",
-            "--actor",
-            "bob",
-            "--json",
-        ])
+        .cmd(["comments", "add", &i2, "bob working", "--actor", "bob"])
         .failpoints("clock=offset(180s)")
-        .run();
+        .run_json();
     bob_comment.assert_ok();
 
     let prime = a.expect_json(["prime", "--actor", "observer"]);
@@ -263,18 +254,17 @@ fn prime_reports_unborn_git_branch_before_first_commit() {
     let unborn_home = sandbox.root().join("unborn-home");
 
     let init_out = sandbox
-        .cmd(["init", "--prefix", "ub", "--offline", "--json"])
+        .cmd(["init", "--prefix", "ub", "--offline"])
         .cwd(&unborn_dir)
         .env("BEAD_HOME", &unborn_home)
-        .run();
+        .run_json();
     init_out.assert_ok();
 
-    let prime_out = sandbox
-        .cmd(["prime", "--json"])
+    let prime = sandbox
+        .cmd(["prime"])
         .cwd(&unborn_dir)
         .env("BEAD_HOME", &unborn_home)
-        .run();
-    let prime = prime_out.assert_json();
+        .expect_json();
     assert_eq!(
         prime["current_branch"].as_str(),
         Some("feat/unborn"),

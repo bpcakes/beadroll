@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use beadroll_test_support::{Machine, Sandbox, git, path_text};
+use beadroll_test_support::{Machine, Sandbox, git, path_text, sync_in_order};
 
 fn has_journal(repo: &Path) -> bool {
     let status = beadroll_test_support::git_command()
@@ -45,7 +45,7 @@ fn pushurl_receives_the_tracker() {
     let (m, mirror) = mirror_machine(&sandbox, "m");
     m.bead(["init", "--prefix", "pu"]);
     m.bead(["create", "one"]);
-    let sync = m.run(["sync", "--json"]);
+    let sync = m.run_json(["sync"]);
     sync.assert_ok();
     assert!(
         has_journal(sandbox.origin()),
@@ -62,12 +62,11 @@ fn mirror_fetching_machine_joins_the_crews_tracker() {
     let sandbox = crate::sandbox();
     let (a, issue) = crate::fixtures::published_issue(&sandbox, Machine::new, "a", "pu", "one");
     let (m, _) = mirror_machine(&sandbox, "m");
-    let sync = m.run(["sync", "--json"]);
+    let sync = m.run_json(["sync"]);
     sync.assert_ok();
     assert_eq!(m.show(&issue)["title"].as_str(), Some("one"));
     let added = m.create("two");
-    m.bead(["sync"]);
-    a.bead(["sync"]);
+    sync_in_order(&[&m, &a]);
     assert_eq!(a.show(&added)["title"].as_str(), Some("two"));
 }
 
@@ -88,7 +87,7 @@ fn second_url_does_not_move_the_tracker() {
     assert_eq!(fetches_from.trim(), origin);
     let info = c.info();
     assert_eq!(info["remote"].as_str(), Some(origin));
-    let sync = c.run(["sync", "--json"]);
+    let sync = c.run_json(["sync"]);
     sync.assert_ok();
     assert_eq!(c.show(&issue)["title"].as_str(), Some("one"));
     assert!(!has_journal(&backup));

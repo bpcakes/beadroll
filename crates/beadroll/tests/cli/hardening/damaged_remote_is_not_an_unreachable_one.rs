@@ -1,4 +1,4 @@
-use beadroll_test_support::{Machine, git, parse_json};
+use beadroll_test_support::{Machine, git, parse_json, sync_in_order};
 
 #[test]
 fn remote_ref_naming_lost_objects_is_reported_as_damage_naming_the_ref() {
@@ -7,10 +7,9 @@ fn remote_ref_naming_lost_objects_is_reported_as_damage_naming_the_ref() {
         let a = Machine::new(&sandbox, &format!("writer-{lost}"));
         let b = Machine::new(&sandbox, &format!("reader-{lost}"));
         a.bead(["init", "--prefix", "ex"]);
-        a.bead(["sync"]);
-        b.bead(["sync"]);
+        sync_in_order(&[&a, &b]);
         let key = a.create("work");
-        a.bead(["sync"]);
+        a.sync();
         let spec = match lost {
             "commit" => "refs/beads/journal",
             _ => "refs/beads/journal^{tree}",
@@ -27,7 +26,7 @@ fn remote_ref_naming_lost_objects_is_reported_as_damage_naming_the_ref() {
         std::fs::remove_file(&loose).expect("the loose object");
         let commands: [&[&str]; 2] = [&["sync"], &["claim", &key]];
         for argv in commands {
-            let proc = b.run(argv.iter().chain(&["--json"]));
+            let proc = b.run_json(argv);
             assert_eq!(proc.returncode(), 1, "{lost}: {}", proc.stdout);
             let document = parse_json(&proc.stderr)
                 .unwrap_or_else(|error| panic!("{lost}: {error}: {}", proc.stderr));

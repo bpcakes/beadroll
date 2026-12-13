@@ -44,11 +44,10 @@ fn close_marks_superseded_on_push_warning_and_omits_unblocked() {
     peer_takes_over(&a, &b, &taken);
     b.expect_json(["close", &taken, "-r", "peer closed it"]);
 
-    let push_failed = a
-        .cmd(["close", &taken, "-r", "local stale close", "--json"])
+    let rows = a
+        .cmd(["close", &taken, "-r", "local stale close"])
         .failpoints(NO_PUBLISH)
-        .run();
-    let rows = push_failed.assert_json();
+        .expect_json();
     assert!(
         rows[0]["superseded"].as_str().is_some(),
         "fetched peer takeover/close must mark local close superseded on push warning: {rows:?}"
@@ -101,8 +100,7 @@ fn disputed_unclaimed_close_warns_and_omits_epic_feedback() {
     let (_sandbox, a, b) = crate::tracker_with_new_peer();
 
     let child = disputed_child(&a, &b, "Unclaimed");
-    let disputed_close = a.run(["close", &child, "-r", "done", "--json"]);
-    let rows = disputed_close.assert_json();
+    let rows = a.expect_json(["close", &child, "-r", "done"]);
     assert_disputed(&rows[0]);
 
     let child2 = disputed_child(&a, &b, "Human conflict");
@@ -121,7 +119,7 @@ fn unclaimed_close_refreshes_post_sync_key_after_collision() {
 
     let blocker = a.create("Unclaimed key collision");
     waiting_on(&a, "Waiter for unclaimed", &blocker);
-    b.bead(["sync"]);
+    b.sync();
 
     let blocker_uid = publish_key_collision(&a, &b, &blocker);
 
@@ -142,7 +140,7 @@ fn same_owner_winning_close_keeps_unblocked_feedback_against_peer_race() {
     let claimed_blocker = a.create("Claimed race blocker");
     let claimed_waiter = waiting_on(&a, "Waiter for claimed", &claimed_blocker);
     a.bead(["claim", &claimed_blocker, "--actor", "same-owner"]);
-    b.bead(["sync"]);
+    b.sync();
 
     publish_losing_close(&a, &b, &claimed_blocker, "same-owner");
 
@@ -169,14 +167,14 @@ fn unclaimed_online_close_publishes_before_reporting_unblocked() {
     let (_sandbox, a, b) = crate::tracker_with_new_peer();
     let blocker = a.create("Unclaimed blocker");
     let waiter = waiting_on(&a, "Waiting task", &blocker);
-    b.bead(["sync"]);
+    b.sync();
 
     let second_blocker = b.create("Remote second blocker");
     b.bead(["dep", "add", &waiter, &second_blocker]);
 
     close_without_unblocking(&a, &blocker);
 
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(b.show(&blocker)["status"].as_str(), Some("closed"));
 }
 

@@ -61,7 +61,7 @@ fn assert_strict_json(info: &Run) {
 fn non_event_json_makes_the_whole_attempt_inert() {
     let (sandbox, writer) = crate::tracker("inert-writer");
     let key = writer.create("attempt");
-    writer.bead(["sync"]);
+    writer.sync();
     let reader = Machine::new(&sandbox, "inert-reader").synced();
     writer.bead([
         "update",
@@ -72,7 +72,7 @@ fn non_event_json_makes_the_whole_attempt_inert() {
         "--add-label",
         "kept",
     ]);
-    reader.bead(["sync"]);
+    reader.sync();
     let attempt = confirmed_attempts(&reader)
         .into_iter()
         .find(|path| splitlines(&std::fs::read(path).unwrap()).len() >= 2)
@@ -105,12 +105,12 @@ fn plant_pending_twin(source: &Machine, reader: &Machine) -> (PathBuf, Vec<u8>) 
 fn stale_pending_twin_does_not_fork_a_matching_attempt() {
     let (sandbox, writer) = crate::tracker("twin-writer");
     let key = writer.create("twin");
-    writer.bead(["sync"]);
+    writer.sync();
     let reader = Machine::new(&sandbox, "twin-reader").synced();
     writer.bead(["claim", &key]);
-    reader.bead(["sync"]);
+    reader.sync();
     plant_pending_twin(&reader, &reader);
-    let synced = reader.run(["sync", "--json"]);
+    let synced = reader.run_json(["sync"]);
     synced.assert_ok();
     assert!(!synced.stderr.contains("ATTEMPT_FORK"), "{}", synced.stderr);
     let shown = reader.show(&key);
@@ -121,11 +121,11 @@ fn stale_pending_twin_does_not_fork_a_matching_attempt() {
 fn a_pending_attempt_that_differs_from_the_remote_one_is_an_attempt_fork() {
     let (sandbox, writer) = crate::tracker("fork-writer");
     let key = writer.create("forked");
-    writer.bead(["sync"]);
+    writer.sync();
     let reader = Machine::new(&sandbox, "fork-reader").synced();
     writer.bead(["claim", &key]);
     let (planted, other) = plant_pending_twin(&writer, &reader);
-    let synced = reader.run(["sync", "--json"]);
+    let synced = reader.run_json(["sync"]);
     synced.assert_error_code("ATTEMPT_FORK");
     assert!(
         synced.stderr.contains("in use somewhere else"),
@@ -147,14 +147,14 @@ fn a_pending_attempt_that_differs_from_the_remote_one_is_an_attempt_fork() {
 fn unreadable_pending_file_is_not_fenced_forever() {
     let (sandbox, machine) = crate::tracker("junk-pending");
     machine.bead(["create", "quiet"]);
-    machine.bead(["sync"]);
+    machine.sync();
     let pending = machine.store().join("pending");
     std::fs::create_dir_all(&pending).unwrap();
     let junk = pending.join("01900000-0000-7000-8000-0000000000aa.json");
     std::fs::write(&junk, "{").unwrap();
     let before = journal_commits(&sandbox);
-    let first = machine.run(["sync", "--json"]);
-    let second = machine.run(["sync", "--json"]);
+    let first = machine.run_json(["sync"]);
+    let second = machine.run_json(["sync"]);
     let after = journal_commits(&sandbox);
     first.assert_ok();
     second.assert_ok();
@@ -170,7 +170,7 @@ fn local_state_files_are_strict_json() {
     let (_sandbox, machine) = crate::tracker("strict-state");
     let meta = machine.store().join("meta.json");
     std::fs::write(meta, "{\"last_sync\": NaN, \"name\": \"ex\"}\n").unwrap();
-    let info = machine.run(["info", "--json"]);
+    let info = machine.run_json(["info"]);
     info.assert_ok();
     assert!(!info.crashed(), "{}", info.stderr);
     assert_strict_json(&info);
@@ -178,14 +178,14 @@ fn local_state_files_are_strict_json() {
     let replica = machine.home().join("replica.json");
     let saved = std::fs::read(&replica).unwrap();
     std::fs::write(&replica, "{\"id\": NaN}\n").unwrap();
-    let info = machine.run(["info", "--json"]);
+    let info = machine.run_json(["info"]);
     info.assert_exit(1).assert_error_code("IDENTITY");
-    let created = machine.run(["create", "after nan identity", "--json"]);
+    let created = machine.run_json(["create", "after nan identity"]);
     created.assert_exit(1).assert_error_code("IDENTITY");
     std::fs::write(&replica, saved).unwrap();
 
     std::fs::write(machine.home().join("aliases.json"), "[1, 2]\n").unwrap();
-    let listed = machine.run(["machines", "--json"]);
+    let listed = machine.run_json(["machines"]);
     assert!(!listed.crashed(), "{}", listed.stderr);
     listed.assert_ok();
 }
@@ -199,11 +199,11 @@ fn read_only_store_write_is_a_structured_error() {
     let key = machine.create("kept");
     let store = machine.store();
     chmod("a-w", &store);
-    let created = machine.run(["create", "nope", "--json"]);
+    let created = machine.run_json(["create", "nope"]);
     assert_ne!(created.returncode(), 0, "{}", created.stdout);
     assert!(!created.crashed(), "{}", created.stderr);
     created.assert_error_code("IO");
-    let shown = machine.run(["show", &key, "--json"]);
+    let shown = machine.run_json(["show", &key]);
     assert_eq!(shown.assert_json()[0]["title"].as_str(), Some("kept"));
     chmod("u+w", &store);
 }
@@ -219,7 +219,7 @@ fn invalid_config_types_return_structured_config_errors() {
     ];
     for body in cases {
         std::fs::write(&config, body).unwrap();
-        let result = machine.run(["info", "--json"]);
+        let result = machine.run_json(["info"]);
         assert_ne!(result.returncode(), 0, "config {body:?}");
         assert!(!result.crashed(), "config {body:?}: {}", result.stderr);
         assert_eq!(code(&result), "CONFIG", "config {body:?}");

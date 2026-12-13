@@ -1,6 +1,6 @@
 mod sync_and_errors;
 
-use beadroll_test_support::{Gate, Json, Machine, Sandbox, parse_json};
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, parse_json, sync_in_order};
 
 use super::fixtures::{
     UNREACHABLE_FETCH, assert_sync_errors, fallback_after_move, first_segment, moved_reader,
@@ -23,7 +23,7 @@ fn diff_sync_rejects_negative_limit_before_adoption() {
     let sandbox = crate::sandbox();
     let (b, _) = moved_reader(&sandbox, "moved-limit.git", || Machine::new(&sandbox, "b"));
 
-    let bad_limit = b.run(["diff", "--sync", "--limit", "-1", "--json"]);
+    let bad_limit = b.run_json(["diff", "--sync", "--limit", "-1"]);
     bad_limit.assert_error_code("VALIDATION");
     assert!(!b.home().join("moved.json").exists());
 }
@@ -194,9 +194,9 @@ fn diff_sync_preserves_fork_and_rename_on_uncertain_push_and_contended_retry() {
     let replacement = forge_foreign_issue_key(&a, &b, &key);
     b.create_with("Offline work requiring push", &["--offline"]);
     let uncertain = b
-        .cmd(["diff", "--sync", "--json"])
+        .cmd(["diff", "--sync"])
         .failpoints("push.reply=fail-reply;backoff@always=skip")
-        .run();
+        .run_json();
     let body = uncertain.assert_json();
     let note = replacement_note(&body, &replacement);
     assert!(
@@ -205,7 +205,7 @@ fn diff_sync_preserves_fork_and_rename_on_uncertain_push_and_contended_retry() {
     );
 
     // Advance the remote between replacement and push to force a second round.
-    b.bead(["sync"]);
+    b.sync();
     let replacement = forge_foreign_issue_key(&a, &b, &key);
     b.create_with("Offline work hitting contention", &["--offline"]);
     let gate = Gate::new(&sandbox, "diff-fork-retry");
@@ -213,7 +213,7 @@ fn diff_sync_preserves_fork_and_rename_on_uncertain_push_and_contended_retry() {
     let diff = b.cmd(["diff", "--sync", "--json"]).failpoints(&failpoints);
     let (retried, ()) = gate.run_paused(diff, || {
         a.create("Concurrent remote push");
-        a.bead(["sync"]);
+        a.sync();
     });
     let retry_body = retried.assert_json();
     replacement.check(&retry_body);
@@ -245,9 +245,8 @@ fn diff_epic_includes_incoming_dependency_changes_touching_subtree() {
 fn assert_retryable_diff(machine: &Machine, options: &[&str]) {
     let args = ["diff", "--sync"]
         .into_iter()
-        .chain(options.iter().copied())
-        .chain(["--json"]);
-    let out = machine.cmd(args).failpoints(UNREACHABLE_FETCH).run();
+        .chain(options.iter().copied());
+    let out = machine.cmd(args).failpoints(UNREACHABLE_FETCH).run_json();
     assert_eq!(out.returncode(), 1, "{out:?}");
     let err = parse_json(&out.stderr).unwrap();
     assert_eq!(
@@ -263,8 +262,7 @@ fn diff_sync_since_ahead_cursor_reports_transport_error_instead_of_validation() 
     let (sandbox, a) = crate::rust_only_tracker("a");
     let b = crate::rust_only(&sandbox, "b");
     let key = a.create("Shared");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
 
     b.bead(["comments", "add", &key, "peer event"]);
     let cursor_b = prime_cursor(&b);

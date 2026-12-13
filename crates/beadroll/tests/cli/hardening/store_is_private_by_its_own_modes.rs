@@ -1,7 +1,9 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
-use beadroll_test_support::{Machine, Sandbox, descendants, executable, segments_in, shell_quoted};
+use beadroll_test_support::{
+    Machine, Sandbox, descendants, executable, segments_in, shell_quoted, sync_in_order,
+};
 
 use crate::fixtures::{append_bytes, last_own_segment, side_files};
 
@@ -42,10 +44,9 @@ fn every_store_path_is_owner_only_under_umask_022() {
     a.bead(["init", "--prefix", "ex", "--remote", origin]);
     let key = a.create("one");
     a.bead(["claim", &key]);
-    b.bead(["sync"]);
+    b.sync();
     b.bead(["create", "from b"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    sync_in_order(&[&b, &a]);
     let segment = last_own_segment(&a);
     append_bytes(&segment, br#"{"torn"#);
     a.bead(["create", "after torn"]);
@@ -53,7 +54,7 @@ fn every_store_path_is_owner_only_under_umask_022() {
     let theirs = segments_in(&folder).pop().expect("a segment");
     let text = std::fs::read_to_string(&theirs).unwrap();
     std::fs::write(&theirs, text.replace("from b", "FROM B")).unwrap();
-    a.bead(["sync"]);
+    a.sync();
     assert!(
         !side_files(&segment, ".torn-").is_empty(),
         "the scenario made no torn fragment"
@@ -74,7 +75,7 @@ fn every_store_path_is_owner_only_under_umask_022() {
 fn machines_name_as_first_command_makes_a_private_home() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "first");
-    let named = m.run(["machines", "--name", "deadbeef=laptop", "--json"]);
+    let named = m.run_json(["machines", "--name", "deadbeef=laptop"]);
     assert_eq!(
         beadroll_test_support::code(&named),
         "NOT_INITIALIZED",
@@ -90,7 +91,7 @@ fn machines_name_as_first_command_makes_a_private_home() {
     }
     m.bead(["init", "--prefix", "ex"]);
     let own = m.id();
-    let named = m.run(["machines", "--name", &format!("{own}=laptop"), "--json"]);
+    let named = m.run_json(["machines", "--name", &format!("{own}=laptop")]);
     named.assert_ok();
     assert!(m.home().join("aliases.json").exists());
     assert_eq!(loose(m.home()), Vec::<String>::new());
@@ -108,9 +109,9 @@ fn two_torn_fragments_in_one_second_are_both_kept() {
     for (fragment, at) in cuts {
         append_bytes(&segment, fragment);
         let repaired = m
-            .cmd(["sync", "--json"])
+            .cmd(["sync"])
             .env("BEAD_FAILPOINTS", format!("clock@always=at({at})"))
-            .run();
+            .run_json();
         repaired.assert_ok();
     }
     let torn = format!("{}.torn-", segment.file_name().unwrap().to_str().unwrap());

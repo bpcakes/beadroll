@@ -119,12 +119,7 @@ fn error_hints_qualify_workspace_mismatch_unresolved_remote_and_unreachable_reco
     );
 
     let missing_remote = sandbox.root().join("no-such-remote.git");
-    let unreachable = a.run([
-        "sync",
-        "--remote",
-        &missing_remote.to_string_lossy(),
-        "--json",
-    ]);
+    let unreachable = a.run_json(["sync", "--remote", &missing_remote.to_string_lossy()]);
     let err = error_document(&unreachable, "REMOTE_UNREACHABLE");
     assert_eq!(err["error"]["retryable"], Json::Bool(true), "{err:?}");
     let hint = err["error"]["hint"].as_str().unwrap();

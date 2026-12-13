@@ -59,17 +59,14 @@ fn history_cache_preserves_limits_filters_and_current_machine_aliases() {
 fn a_killed_or_failed_history_cache_write_keeps_the_journal_and_recovers() {
     let (_sandbox, a) = crate::fresh_rust_machine("a");
     seed(&a);
-    let original = a.run(["log", "--limit", "0", "--json"]);
+    let original = a.run_json(["log", "--limit", "0"]);
     for fault in [
         "atomic-write:history=exit(98)",
         "atomic-written:history=exit(99)",
         "atomic-write:history=errno(ENOSPC)",
     ] {
         std::fs::remove_file(a.store().join("history")).unwrap();
-        let run = a
-            .cmd(["log", "--limit", "0", "--json"])
-            .failpoints(fault)
-            .run();
+        let run = a.cmd(["log", "--limit", "0"]).failpoints(fault).run_json();
         if fault.contains("exit(98)") {
             run.assert_exit(98);
         } else if fault.contains("exit(99)") {
@@ -78,7 +75,7 @@ fn a_killed_or_failed_history_cache_write_keeps_the_journal_and_recovers() {
             run.assert_ok();
             assert_eq!(run.stdout, original.stdout);
         }
-        let recovered = a.run(["log", "--limit", "0", "--json"]);
+        let recovered = a.run_json(["log", "--limit", "0"]);
         recovered.assert_ok();
         assert_eq!(recovered.stdout, original.stdout);
         assert!(

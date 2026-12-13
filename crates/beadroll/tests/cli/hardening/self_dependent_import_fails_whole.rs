@@ -18,7 +18,7 @@ fn import_refuses_a_self_dependency_whole() {
         let text = json_record(&record(&ok, &[])) + &json_line(&record(&own, &[(&own, kind)]));
         std::fs::write(&path, text + "\n").unwrap();
         let path = path.to_str().expect("a UTF-8 path");
-        let proc = machine.run(["import", path, "--json"]);
+        let proc = machine.run_json(["import", path]);
         assert_ne!(
             proc.returncode(),
             0,

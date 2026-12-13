@@ -117,7 +117,7 @@ fn damaged_copies(store: &Path) -> usize {
 fn a_rebuild_after_merging_keeps_the_pulled_count() {
     let sandbox = sandbox();
     let (a, b) = sandbox.initialized_pair("ex");
-    b.bead(["sync"]);
+    b.sync();
     b.bead(["create", "from b"]);
     a.bead(["create", "from a", "--offline"]);
     let tip = sandbox.journal_tip();
@@ -131,7 +131,7 @@ fn a_rebuild_after_merging_keeps_the_pulled_count() {
     assert!(synced.sync_repo_rebuilt.is_some());
     assert_eq!(ws.settings.failpoints.hits("backoff"), 0);
     assert!(!ws.wrote());
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(a.export(), b.export());
 }
 
@@ -153,7 +153,7 @@ fn a_second_damaged_round_stops_without_another_rebuild() {
     assert_eq!(damaged_copies(&ws.dir), 1);
     assert_eq!(ws.settings.failpoints.hits("backoff"), 0);
     assert!(ws.wrote());
-    a.bead(["sync"]);
+    a.sync();
     sandbox.peer_with_same_export("b", &a);
 }
 
@@ -241,7 +241,7 @@ fn a_damaged_claim_publish_rebuilds_without_a_spurious_fence_commit() {
         "1",
         "only the claim commit should be pushed, with no spurious fence commit"
     );
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(a.export(), b.export());
 }
 

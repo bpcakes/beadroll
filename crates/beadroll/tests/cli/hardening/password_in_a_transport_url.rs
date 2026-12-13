@@ -107,7 +107,7 @@ fn password_in_transport_url_is_not_stored_or_shown() {
         let (machine, printed) = fixture.initialised(&url, &[]);
         said.push(printed);
         stored.push(remote(&read_json(&meta_path(&machine))));
-        let info = machine.run(["info", "--json"]);
+        let info = machine.run_json(["info"]);
         shown.push(remote(&info.assert_json()));
     }
     let [stored_helper, stored_plain] = &stored[..] else {

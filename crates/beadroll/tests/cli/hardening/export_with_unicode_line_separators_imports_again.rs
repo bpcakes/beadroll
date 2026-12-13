@@ -19,7 +19,7 @@ fn own_export_with_unicode_line_separators_imports_again() {
     }
     let out = sandbox.root().join("export.jsonl");
     let out = out.to_str().expect("a UTF-8 path");
-    let proc = src.run(["export", "-o", out, "--json"]);
+    let proc = src.run_json(["export", "-o", out]);
     proc.assert_ok();
     let raw = std::fs::read(out).unwrap();
     assert_eq!(raw.iter().filter(|byte| **byte == b'\n').count(), 3);
@@ -28,7 +28,7 @@ fn own_export_with_unicode_line_separators_imports_again() {
     assert!(written_raw, "{}", String::from_utf8_lossy(&raw));
     let dst = Machine::new(&sandbox, "dst");
     dst.bead(["init", "--prefix", "zz", "--offline"]);
-    let proc = dst.run(["import", out, "--offline", "--json"]);
+    let proc = dst.run_json(["import", out, "--offline"]);
     assert_eq!(
         proc.returncode(),
         0,
@@ -72,7 +72,7 @@ fn init_import_of_a_br_export_with_a_raw_line_separator() {
     std::fs::write(&path, bytes).unwrap();
     let machine = Machine::new(&sandbox, "br-import");
     let path = path.to_str().expect("a UTF-8 path");
-    let proc = machine.run(["init", "--prefix", "bx", "--import", path, "--json"]);
+    let proc = machine.run_json(["init", "--prefix", "bx", "--import", path]);
     assert_eq!(
         proc.returncode(),
         0,

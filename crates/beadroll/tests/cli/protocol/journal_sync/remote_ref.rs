@@ -7,17 +7,17 @@ use super::{setup, setup_with, two_with};
 fn remote_rollback_and_deleted_ref_restore_from_surviving_copy() {
     let sandbox = crate::sandbox();
     let (a, _) = setup(&sandbox);
-    a.bead(["sync"]);
+    a.sync();
     let old_tip = sandbox.journal_tip();
     a.bead(["create", "survives rollback"]);
-    a.bead(["sync"]);
+    a.sync();
     let expected = a.export();
     sandbox.origin_git(["update-ref", "refs/beads/journal", &old_tip]);
-    a.bead(["sync"]);
+    a.sync();
     let b = Machine::new(&sandbox, "b").synced();
     assert_eq!(b.export(), expected);
     sandbox.origin_git(["update-ref", "-d", "refs/beads/journal"]);
-    a.bead(["sync"]);
+    a.sync();
     let c = Machine::new(&sandbox, "c").synced();
     assert_eq!(c.export(), expected);
 }
@@ -26,13 +26,12 @@ fn remote_rollback_and_deleted_ref_restore_from_surviving_copy() {
 fn manifest_missing_and_foreign_workspace_are_refused() {
     let sandbox = crate::sandbox();
     let (a, _) = setup(&sandbox);
-    a.bead(["sync"]);
+    a.sync();
     let code_tip = sandbox.origin_git(["rev-parse", "main"]);
     sandbox.origin_git(["update-ref", "refs/beads/journal", code_tip.trim()]);
-    a.run(["sync", "--json"])
-        .assert_error_code("MANIFEST_MISSING");
+    a.run_json(["sync"]).assert_error_code("MANIFEST_MISSING");
     sandbox.origin_git(["update-ref", "-d", "refs/beads/journal"]);
-    a.bead(["sync"]);
+    a.sync();
     let elsewhere = a.cmd(["sync", "--json"]);
     let elsewhere = elsewhere.env("BEAD_WORKSPACE", "a-different-workspace");
     elsewhere.run().assert_error_code("WORKSPACE_MISMATCH");
@@ -68,6 +67,6 @@ fn retry_exhaustion_retains_local_edits_and_no_partial_claim() {
         let issue = a.show(&key);
         assert!(issue.get("claim").is_none(), "{command}: {issue:?}");
     }
-    a.bead(["sync"]);
+    a.sync();
     assert_eq!(a.info()["waiting_events"].as_i64(), Some(0));
 }

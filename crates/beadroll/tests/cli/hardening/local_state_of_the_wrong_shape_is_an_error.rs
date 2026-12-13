@@ -38,7 +38,7 @@ fn non_string_meta_remote_does_not_crash() {
     for body in bodies {
         std::fs::write(&meta, body).unwrap();
         for argv in commands {
-            let proc = a.run(argv.iter().chain(&["--json"]));
+            let proc = a.run_json(argv);
             answered(&proc, &format!("meta={body} {argv:?}"));
         }
     }
@@ -72,7 +72,7 @@ fn replica_json_that_is_not_an_object_does_not_crash() {
     for body in [r#"["x"]"#, "5", "null", r#""s""#] {
         std::fs::write(&replica, body).unwrap();
         for argv in [["claims"], ["machines"], ["log"]] {
-            let proc = a.run(argv.iter().chain(&["--json"]));
+            let proc = a.run_json(argv);
             answered(&proc, &format!("replica={body} {argv:?}"));
         }
     }

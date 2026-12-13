@@ -10,13 +10,13 @@ fn rejected_fences_leave_attempt_pending_and_excluded() {
     assert_eq!(before.len(), 1);
     let hook = s.sandbox.origin().join("hooks").join("pre-receive");
     executable(&hook, "#!/bin/sh\nexit 1\n");
-    let refused = s.a.run(["sync", "--json"]);
+    let refused = s.a.run_json(["sync"]);
     refused.assert_exit(1).assert_error_code("REMOTE_REFUSED");
     assert_eq!(pending_ids(&s.a), before);
     assert!(s.a.show(&s.key).get("claim").is_none());
     assert_eq!(s.a.show(&s.key)["title"].as_str(), Some("before"));
     std::fs::remove_file(&hook).unwrap();
-    s.a.bead(["sync"]);
+    s.a.sync();
     assert!(
         pending_attempts(&s.a).is_empty(),
         "the attempt file is removed once settled: {:?}",
@@ -50,9 +50,9 @@ fn kill_during_local_confirmation_does_not_leave_partial_atomic_update() {
         process.stderr
     );
     let partial = s.a.show(&s.key);
-    s.b.bead(["sync"]);
+    s.b.sync();
     let remote = s.b.show(&s.key);
-    s.a.bead(["sync"]);
+    s.a.sync();
     let recovered = s.a.show(&s.key);
     assert_eq!(recovered["title"].as_str(), Some("after"));
     assert_eq!(

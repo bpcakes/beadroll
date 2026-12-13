@@ -35,7 +35,7 @@ fn store_damage_is_answered_with_a_structured_code() {
     let Some((_sandbox, a, key)) = super::permission_case() else {
         return;
     };
-    a.bead(["sync"]);
+    a.sync();
     let store = a.store();
     let journal = store.join("events").join(a.replica_id());
     let seg = journal.join("000001.jsonl");
@@ -70,7 +70,7 @@ fn store_damage_is_answered_with_a_structured_code() {
         ];
         for argv in commands {
             let repair = damage(name);
-            let proc = a.run(argv.iter().chain(&["--json"]));
+            let proc = a.run_json(argv);
             repair();
             let _ = a.run(["release", &key]);
             assert!(!proc.crashed(), "{name} {}: {}", argv[0], proc.stderr);

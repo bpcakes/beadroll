@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use beadroll_store::{Workspace, claim_files, read_attempt};
 use beadroll_sync::{Error, NetworkMode, Synced, Tx, locked};
-use beadroll_test_support::{Machine, Sandbox, git};
+use beadroll_test_support::{Machine, Sandbox, git, sync_in_order};
 
 use super::damage_tip;
 use crate::support::{
@@ -12,8 +12,7 @@ use crate::support::{
 fn imported_twice(sandbox: &Sandbox, network: NetworkMode) -> (Machine, Machine) {
     let [m1, m2, m3] = sandbox.machines(["m1", "m2", "m3"]);
     m1.bead(["init", "--prefix", "ex"]);
-    m2.bead(["sync"]);
-    m3.bead(["sync"]);
+    sync_in_order(&[&m2, &m3]);
     let path = imported_record(sandbox, None);
     let path = path.to_str().expect("a UTF-8 path");
     match network {
@@ -69,7 +68,7 @@ fn sync_during_rebuild(sandbox: &Sandbox, machine: &Machine, tip: &str, segment:
     let (ws, retry) = damage_segment(sandbox, machine, tip, segment);
     let (result, met) = alongside(
         || sync_at(&ws, sandbox.origin()),
-        |done| retry.meet(done, || machine.bead(["sync"])),
+        |done| retry.meet(done, || machine.sync()),
     );
     assert!(met.is_some(), "the rebuilt round fetched");
     let synced = result.expect("the rebuilt round succeeds");
@@ -141,7 +140,7 @@ fn a_retry_reports_only_its_final_confirmations_and_all_incoming_events() {
     let key = a.create("owned here");
     a.bead(["claim", &key]);
     a.bead(["release", &key]);
-    b.bead(["sync"]);
+    b.sync();
     a.bead(["create", "local edit", "--offline"]);
     b.bead(["create", "before the first merge"]);
 
@@ -177,7 +176,7 @@ fn a_retry_reports_only_its_final_confirmations_and_all_incoming_events() {
     assert!(!last_pending.exists(), "the final merge confirmed its twin");
     assert_eq!(ws.settings.failpoints.hits("publish.before"), 2);
     assert_eq!(ws.settings.failpoints.hits("backoff"), 1);
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(a.export(), b.export());
 }
 
@@ -187,7 +186,7 @@ fn a_rebuilt_round_reports_the_rename_its_first_merge_made() {
     let [mut m1, m2] = sandbox.machines(["m1", "m2"]);
     m1.extra.insert("BEAD_ROTATE_BYTES".into(), "1".into());
     m1.bead(["init", "--prefix", "ex"]);
-    m2.bead(["sync"]);
+    m2.sync();
     let path = imported_record(&sandbox, None);
     let path = path.to_str().expect("a UTF-8 path");
     m1.bead(["import", path]);
@@ -234,12 +233,7 @@ fn a_retried_round_reports_against_the_keys_the_sync_began_with() {
     let sandbox = sandbox();
     let (m2, m3) = imported_twice(&sandbox, NetworkMode::Offline);
     let retry = Retry::new(&sandbox, &m2);
-    let (synced, _) = retry.run(
-        || {
-            m3.bead(["sync"]);
-        },
-        || m2.bead(["sync"]),
-    );
+    let (synced, ()) = retry.run(|| m3.sync(), || m2.sync());
     reports_the_copy_that_gave_way(&m2, sandbox.origin(), &synced.renamed);
 }
 

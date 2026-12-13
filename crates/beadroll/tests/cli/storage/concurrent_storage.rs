@@ -106,7 +106,7 @@ fn refused_claiming_update_leaves_the_journal_untouched_under_a_reader() {
         seen.is_none() || seen == Some(&accepted),
         "the reader showed something other than nothing or the accepted claim: {seen:?}"
     );
-    a.bead(["sync"]);
+    a.sync();
     assert_eq!(json_member(&a.show(&key), "claim"), &accepted);
     assert_eq!(a.show(&key)["title"].as_str(), Some("storage survivor"));
 }

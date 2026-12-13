@@ -2,6 +2,7 @@ use std::path::Path;
 
 use beadroll_test_support::{
     Gate, Json, Machine, Sandbox, beside, executable, git_on_path, parse_json, shell_quoted,
+    sync_in_order,
 };
 
 fn install_post_receive(sandbox: &Sandbox, gate: &Path) {
@@ -33,7 +34,7 @@ fn applied_release_is_not_reported_not_owner_because_a_hook_printed_rejected() {
     install_post_receive(&sandbox, &gate);
     let before = sandbox.remote_journal();
     let (path, kept) = keeping_git_stderr(&sandbox);
-    let released = a.cmd(["release", &key, "--json"]).env("PATH", &path).run();
+    let released = a.cmd(["release", &key]).env("PATH", &path).run_json();
     assert!(gate.exists(), "the post-receive hook did not run");
     let relayed = std::fs::read_to_string(&kept).unwrap_or_default();
     assert!(
@@ -103,14 +104,14 @@ fn applied_claiming_edit_is_not_rebuilt_over_a_later_observed_edit() {
         },
         |finished| {
             between.meet(finished, || {
-                b.bead(["sync"]);
+                b.sync();
                 assert_eq!(
                     b.show(&key)["title"].as_str(),
                     Some("accepted first"),
                     "b did not see the accepted edit"
                 );
                 b.bead(["update", &key, "--title", "later observed edit"]);
-                b.bead(["sync"]);
+                b.sync();
             })
         },
     );
@@ -122,8 +123,7 @@ fn applied_claiming_edit_is_not_rebuilt_over_a_later_observed_edit() {
         updated.stderr.trim()
     );
     assert!(fired.exists(), "the post-receive hook did not run");
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    sync_in_order(&[&b, &a]);
     let mut events = Vec::new();
     events_under(&a.store().join("events"), &mut events);
     let sets = events.iter().filter(|event| {

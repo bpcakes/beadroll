@@ -28,10 +28,7 @@ fn stalled_receive_with_a_stderr_flood_is_given_up_before_the_stall_ends() {
     let hook = sandbox.timed_hook("pre-receive", &script);
     a.bead(["comments", "add", &key, "stalled", "--offline"]);
     let started = Instant::now();
-    let stalled = a
-        .cmd(["sync", "--json"])
-        .env("BEAD_NET_TIMEOUT", "1.5")
-        .run();
+    let stalled = a.cmd(["sync"]).env("BEAD_NET_TIMEOUT", "1.5").run_json();
     let took = started.elapsed();
     assert!(
         !done.exists(),
@@ -41,7 +38,7 @@ fn stalled_receive_with_a_stderr_flood_is_given_up_before_the_stall_ends() {
     wait_for(&done);
     std::fs::remove_file(&hook).unwrap();
     sandbox.await_remote_settled();
-    let settled = a.run(["sync", "--json"]);
+    let settled = a.run_json(["sync"]);
     settled.assert_ok();
     let info = a.info();
     assert_eq!(
@@ -65,11 +62,10 @@ fn claim_whose_ack_is_held_by_a_slow_post_receive_is_recovered() {
         shell_quoted(&done)
     );
     sandbox.timed_hook("post-receive", &script);
-    let claimed = a
-        .cmd(["claim", &key, "--json"])
+    let printed = a
+        .cmd(["claim", &key])
         .env("BEAD_NET_TIMEOUT", "1.5")
-        .run();
-    let printed = claimed.assert_json();
+        .expect_json();
     assert!(gate.exists(), "the slow post-receive never ran");
     let claim = json_member(&printed[0], "claim");
     assert_eq!(

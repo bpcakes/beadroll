@@ -16,7 +16,7 @@ fn snapshot_strips_origin_queries_from_name_and_prefix_but_keeps_local_names() {
         let machine = Machine::new(&sandbox, name);
         machine.set_origin(url);
         machine.bead(init);
-        redacted_json(&machine.run(["snapshot", "--json"]), secrets)
+        redacted_json(&machine.run_json(["snapshot"]), secrets)
     };
     let slash_query = snapshot_for(
         "slash-query",
@@ -116,7 +116,7 @@ fn snapshot_omits_malformed_credential_bearing_remote_but_keeps_remote_id() {
             "word",
         ),
     ] {
-        let run = a.cmd(["snapshot", "--json"]).env("BEAD_REMOTE", raw).run();
+        let run = a.cmd(["snapshot"]).env("BEAD_REMOTE", raw).run_json();
         let snapshot = redacted_json(&run, &[secret]);
         assert_eq!(snapshot["remote"], Json::Null, "{raw}: {snapshot:?}");
         let remote_id = snapshot["remote_id"].as_str().unwrap_or_default();
@@ -145,13 +145,13 @@ fn snapshot_redacts_conflicting_remote_config_errors() {
     )
     .unwrap();
 
-    let run = a.run(["snapshot", "--json"]);
+    let run = a.run_json(["snapshot"]);
     let secrets = ["REMEMBEREDSECRET", "TRACKEDSECRET"];
     let snapshot = redacted_json(&run, &secrets);
     assert_eq!(snapshot["remote"], json!("unknown (CONFIG)"));
     assert_eq!(snapshot["remote_id"], Json::Null);
 
-    let sync_err = a.run(["sync", "--json"]);
+    let sync_err = a.run_json(["sync"]);
     sync_err.assert_error_code("CONFIG");
     for secret in secrets {
         assert!(

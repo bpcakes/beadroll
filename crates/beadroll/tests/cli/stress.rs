@@ -29,7 +29,7 @@ fn seed_machines<const N: usize>(
             .collect()
     });
     for machine in &machines {
-        machine.bead(["sync"]);
+        machine.sync();
     }
     (machines, keys)
 }
@@ -69,10 +69,6 @@ fn expected_error(run: &Run, row: &dyn std::fmt::Debug, extra: &[&str]) -> Strin
         run.stderr
     );
     code
-}
-
-pub(crate) fn run_json(machine: &Machine, args: &[String]) -> Run {
-    machine.run(args.iter().map(String::as_str).chain(["--json"]))
 }
 
 pub(crate) fn reply(run: &Run, context: &dyn std::fmt::Debug) -> Json {

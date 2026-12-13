@@ -22,7 +22,7 @@ mod thread_ownership {
 mod merged_cycles {
     use std::collections::BTreeSet;
 
-    use beadroll_test_support::{converge, json};
+    use beadroll_test_support::{converge, json, sync_in_order};
 
     #[test]
     fn merged_parent_cycle_matches_br_readiness() {
@@ -30,8 +30,7 @@ mod merged_cycles {
         let (a, b) = sandbox.initialized_pair("ex");
         let x = a.create("first task");
         let y = a.create("second task");
-        a.bead(["sync"]);
-        b.bead(["sync"]);
+        sync_in_order(&[&a, &b]);
         a.bead(["update", &x, "--parent", &y]);
         b.bead(["update", &y, "--parent", &x]);
         converge(&[&a, &b]);

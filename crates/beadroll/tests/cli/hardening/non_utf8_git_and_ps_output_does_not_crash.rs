@@ -92,7 +92,7 @@ fn create_on_a_branch_whose_name_is_not_utf8() {
     git_bytes(head, m.checkout(), None, None);
     let abbrev: &[&[u8]] = &[b"rev-parse", b"--abbrev-ref", b"HEAD"];
     assert_eq!(git_bytes(abbrev, m.checkout(), None, None), b"caf\xe9");
-    let proc = m.run(["create", "on a latin-1 branch", "--json"]);
+    let proc = m.run_json(["create", "on a latin-1 branch"]);
     assert_did_not_crash(&proc, "create on branch caf\\xe9");
     let created = proc.assert_json();
     let shown = m.show(created["id"].as_str().expect("the new issue's id"));
@@ -117,7 +117,7 @@ fn every_command_with_an_origin_url_that_is_not_utf8() {
         &["info"],
     ];
     for args in commands {
-        let proc = m.run(args.iter().chain(&["--json"]));
+        let proc = m.run_json(args);
         assert_did_not_crash(&proc, &format!("bead {}", args[0]));
         assert_eq!(proc.returncode(), 0, "bead {}: {}", args[0], proc.stderr);
     }
@@ -141,7 +141,7 @@ fn show_closed_issue_when_origin_head_names_a_latin1_branch() {
         b"refs/remotes/origin/caf\xe9",
     ];
     git_bytes(head, m.checkout(), None, None);
-    let proc = m.run(["show", key, "--json"]);
+    let proc = m.run_json(["show", key]);
     assert_did_not_crash(&proc, "show of a closed issue");
     proc.assert_ok();
 }
@@ -199,24 +199,24 @@ fn plant_foreign_folder(sandbox: &Sandbox) {
 fn sync_with_a_foreign_folder_named_in_latin1_and_quotepath_false() {
     let (sandbox, m) = crate::tracker("foreign-folder");
     m.bead(["create", "x"]);
-    m.bead(["sync"]);
+    m.sync();
     plant_foreign_folder(&sandbox);
     let quote = sandbox.root().join("quote.gitconfig");
     std::fs::write(&quote, "[core]\n\tquotePath = false\n").unwrap();
     let empty = sandbox.root().join("empty.gitconfig");
     std::fs::write(&empty, "").unwrap();
     let proc = m
-        .cmd(["sync", "--json"])
+        .cmd(["sync"])
         .env("GIT_CONFIG_GLOBAL", &quote)
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .run();
+        .run_json();
     assert_did_not_crash(&proc, "sync with core.quotePath=false");
     proc.assert_ok();
     let control = m
-        .cmd(["sync", "--json"])
+        .cmd(["sync"])
         .env("GIT_CONFIG_GLOBAL", &empty)
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .run();
+        .run_json();
     assert_did_not_crash(&control, "sync with the default quotePath");
     control.assert_ok();
 }

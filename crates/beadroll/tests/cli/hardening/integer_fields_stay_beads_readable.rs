@@ -16,19 +16,18 @@ fn writes_refuse_booleans_and_estimates_beads_cannot_read() {
     for value in ["-7", "2147483648"] {
         let estimate = format!("--estimate={value}");
         assert_validation(
-            &m.run(["create", "e", &estimate, "--json"]),
+            &m.run_json(["create", "e", &estimate]),
             &format!("create {estimate}"),
         );
     }
     let created = m.expect_json(["create", "ok", "--estimate=0"]);
     let key = created["id"].as_str().unwrap().to_owned();
-    m.bead(["sync"]);
+    m.sync();
     for args in [
         vec!["update", key.as_str(), "--estimate=-7"],
         vec!["update", key.as_str(), "--claim", "--estimate=-7"],
     ] {
-        let all = args.iter().copied().chain(["--json"]);
-        assert_validation(&m.run(all), &args.join(" "));
+        assert_validation(&m.run_json(&args), &args.join(" "));
     }
     let issue = m.show(&key);
     let estimate = issue.get("estimated_minutes").and_then(Json::as_i64);

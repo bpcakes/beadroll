@@ -37,7 +37,7 @@ fn publish_offline_edit(
         Some(Int::from(0))
     );
     assert!(a.info().get("unpublished").is_none());
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(text(&b.show(key)["title"]), title);
 }
 
@@ -158,11 +158,10 @@ fn a_recognised_retry_against_an_empty_remote_persists_empty_published_counts() 
         unpublished_count(&retry).expect("unpublished on empty remote"),
         Some(Int::from(3))
     );
-    let info_run = a
-        .cmd(["info", "--json"])
+    let info = a
+        .cmd(["info"])
         .env("BEAD_REMOTE", &empty_remote)
-        .run();
-    let info = info_run.assert_json();
+        .expect_json();
     assert_eq!(
         info["unpublished"].as_i64(),
         Some(3),

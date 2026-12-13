@@ -7,7 +7,7 @@ use beadroll_test_support::{Json, Machine, Run, json_id};
 
 use super::{
     MACHINES, Rng, details, each, expected_error, missing, random_update, realized, replayed,
-    reply, run_json, seed_machines, sorted, status_disputed, words,
+    reply, seed_machines, sorted, status_disputed, words,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -161,7 +161,7 @@ impl Soak {
             },
         );
         *self.counts.entry(args[0].clone()).or_default() += 1;
-        let run = run_json(&self.machines[mi], &args);
+        let run = self.machines[mi].run_json(&args);
         let row = Row {
             step,
             machine: mi,

@@ -52,7 +52,7 @@ fn policy_refusal_is_reported_at_once_with_the_remotes_reason() {
     for argv in argvs {
         let before = lines(&refusals);
         let started = Instant::now();
-        let proc = a.run(argv.iter().copied().chain(["--json"]));
+        let proc = a.run_json(argv);
         let elapsed = started.elapsed();
         proc.assert_exit(1);
         let error = error(&proc);
@@ -81,7 +81,7 @@ fn policy_refusal_is_reported_at_once_with_the_remotes_reason() {
     assert!(a.show(&key).get("claim").is_none());
     std::fs::remove_file(&hook).unwrap();
     assert_eq!(
-        a.run(["claim", &key, "--json"]).returncode(),
+        a.run_json(["claim", &key]).returncode(),
         0,
         "the refused claim left the issue unclaimable"
     );
@@ -95,7 +95,7 @@ fn transport_refusal_reports_gits_reason_not_no_answer() {
     writer.extra.extend(config.clone());
     writer.bead(["init", "--prefix", "ex"]);
     let key = writer.create("one");
-    writer.bead(["sync"]);
+    writer.sync();
     let ssh = sandbox.root().join("read-only-ssh.sh");
     executable(&ssh, READ_ONLY_SSH);
     let mut reader = Machine::new(&sandbox, "reader");
@@ -110,12 +110,12 @@ fn transport_refusal_reports_gits_reason_not_no_answer() {
     reader
         .extra
         .insert("REFUSED_PUSHES".into(), pushes.clone().into_os_string());
-    reader.bead(["sync"]);
+    reader.sync();
     reader.bead(["comments", "add", &key, "a note from a read-only clone"]);
     let argvs: [(&[&str], usize); 2] = [(&["sync"], 1), (&["claim", &key], 2)];
     for (argv, expected) in argvs {
         let before = lines(&pushes);
-        let proc = reader.run(argv.iter().copied().chain(["--json"]));
+        let proc = reader.run_json(argv);
         proc.assert_exit(1);
         assert_eq!(
             lines(&pushes) - before,

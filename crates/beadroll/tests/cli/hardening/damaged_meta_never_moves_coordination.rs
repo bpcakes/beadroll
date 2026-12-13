@@ -38,7 +38,7 @@ impl Fixture {
         a.bead(["init", "--prefix", "ex", "--remote", path_text(&coord)]);
         let key = a.create("contested");
         let other = a.create("uncontested");
-        a.bead(["sync"]);
+        a.sync();
         let b = Machine::new(&sandbox, "b");
         b.bead(["sync", "--remote", path_text(&coord)]);
         let meta = b.store().join("meta.json");
@@ -62,7 +62,7 @@ impl Fixture {
 
     fn contest(&self) {
         self.a.bead(["claim", &self.key]);
-        let claimed = self.b.run(["claim", &self.key, "--json"]);
+        let claimed = self.b.run_json(["claim", &self.key]);
         assert!(
             !origin_refs(&self.sandbox).contains("refs/beads/journal"),
             "the tracker was published to the code origin"
@@ -98,9 +98,9 @@ fn malformed_meta_does_not_move_coordination_to_origin() {
         "init replaced a meta.json it could not read"
     );
     let claimed =
-        s.b.run(["claim", &s.other, "--remote", path_text(&s.coord), "--json"]);
+        s.b.run_json(["claim", &s.other, "--remote", path_text(&s.coord)]);
     claimed.assert_ok();
-    s.a.bead(["sync"]);
+    s.a.sync();
     assert_eq!(owner(&s.a.show(&s.other)), owner(&s.b.show(&s.other)));
     assert_eq!(
         json_member(&read_json(&s.meta), "remote"),
@@ -142,8 +142,7 @@ fn owner_close_with_damaged_meta_stays_off_origin() {
         json_member(&s.b.show(&s.key), "status"),
         &Json::from("closed")
     );
-    let info = s.b.run(["info", "--json"]);
-    let reported = info.assert_json();
+    let reported = s.b.info();
     let remote = json_member(&reported, "remote").as_str().expect("a remote");
     assert!(remote.contains("meta.json"), "{remote}");
 }

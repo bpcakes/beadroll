@@ -46,7 +46,7 @@ fn a_manifest_that_only_equals_format_1_is_refused() {
     for (spelling, expected) in cases {
         let manifest = format!(r#"{{"format": {spelling}, "workspace": "{workspace}"}}"#) + "\n";
         let tip = publish_manifest(&sandbox, manifest.as_bytes());
-        let synced = a.run(["sync", "--json"]);
+        let synced = a.run_json(["sync"]);
         assert_eq!(code(&synced), expected, "format={spelling}");
         let now = sandbox.journal_tip();
         assert_eq!(now, tip, "format={spelling}");

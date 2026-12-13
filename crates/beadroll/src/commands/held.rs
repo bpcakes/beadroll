@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use beadroll_store::{Actor, Workspace};
 use beadroll_sync::NetworkMode;
 use beadroll_test_support::store::configured_workspace;
-use beadroll_test_support::{Machine, Sandbox};
+use beadroll_test_support::{Machine, Sandbox, os_args};
 
 use super::{
     ClaimNextArgs, CommentArgs, CommentsView, Context, ContextBundle, CreateArgs, Failure,
@@ -11,7 +11,7 @@ use super::{
     TransitionArgs, UpdateArgs, claim, comments, create, dep, history, import, info, show,
     transition, update,
 };
-use crate::testing::{actor, args, tracker, workspace};
+use crate::testing::{actor, tracker, workspace};
 
 fn issue(machine: &Machine, title: &str) -> OsString {
     machine.create(title).into()
@@ -64,7 +64,7 @@ fn a_write_hands_the_command_line_its_transaction_to_keep() {
     );
     assert!(holds(made), "create");
     let said = CommentArgs {
-        words: [args(&["add"]), vec![one.clone()], args(&["said"])].concat(),
+        words: vec!["add".into(), one.clone(), "said".into()],
         message: None,
         file: None,
         author: None,
@@ -72,7 +72,7 @@ fn a_write_hands_the_command_line_its_transaction_to_keep() {
     };
     assert!(holds(comments(&ctx, &said)), "comments add");
     for action in ["add", "remove"] {
-        let edge = [args(&[action]), vec![one.clone(), two.clone()]].concat();
+        let edge = [action.into(), one.clone(), two.clone()];
         assert!(
             holds(dep(
                 &ctx,
@@ -139,7 +139,7 @@ fn a_write_that_publishes_or_fails_hands_over_nothing() {
     );
     assert!(!ws.wrote(), "the close was published");
     let unknown = CommentArgs {
-        words: args(&["add", "ex-nothing", "said"]),
+        words: os_args(["add", "ex-nothing", "said"]),
         message: None,
         file: None,
         author: None,

@@ -1,4 +1,6 @@
-use beadroll_test_support::{Machine, RestoreMode, Sandbox, json_id, parse_json, skipped_as_root};
+use beadroll_test_support::{
+    Machine, RestoreMode, Sandbox, json_id, parse_json, skipped_as_root, sync_in_order,
+};
 use std::path::PathBuf;
 
 use crate::fixtures::error_message;
@@ -28,7 +30,7 @@ fn unlistable_own_journal_is_io_not_no_tracker() {
     let (a, key) = tracker(&sandbox);
     let journal = own_journal(&a);
     let _mode = RestoreMode::set(&journal, 0o000);
-    let message = error_message(&a.run(["show", &key, "--json"]), "IO");
+    let message = error_message(&a.run_json(["show", &key]), "IO");
     let journal = journal.to_str().unwrap();
     assert!(message.contains(journal), "{journal} not in {message}");
 }
@@ -43,7 +45,7 @@ fn unlistable_claims_do_not_turn_a_claimed_issue_ready() {
     a.bead(["update", &key, "--claim"]);
     assert_eq!(a.show(&key)["status"].as_str(), Some("in_progress"));
     let _mode = RestoreMode::set(&own_journal(&a).join("claims"), 0o000);
-    error_message(&a.run(["ready", "--json"]), "IO");
+    error_message(&a.run_json(["ready"]), "IO");
 }
 
 #[test]
@@ -57,15 +59,14 @@ fn create_into_an_unlistable_journal_is_refused_not_lost() {
         Machine::new(&sandbox, "store-b"),
     );
     a.bead(["init", "--prefix", "ex"]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     b.bead(["create", "first"]);
     let mode = RestoreMode::set(&own_journal(&b), 0o300);
-    let result = b.run(["create", "second", "--json"]);
+    let result = b.run_json(["create", "second"]);
     if result.returncode() == 0 {
         let key = json_id(&parse_json(&result.stdout).unwrap());
         drop(mode);
-        let shown = b.run(["show", &key, "--json"]);
+        let shown = b.run_json(["show", &key]);
         assert_eq!(
             shown.returncode(),
             0,

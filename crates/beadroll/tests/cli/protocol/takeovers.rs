@@ -1,17 +1,16 @@
-use beadroll_test_support::Machine;
+use beadroll_test_support::{Machine, sync_in_order};
 
 #[test]
 fn takeover_fences_an_owners_concurrent_offline_delete() {
     let (sandbox, owner) = crate::tracker("owner");
     let key = owner.create("terminal race");
-    owner.bead(["sync"]);
+    owner.sync();
     let successor = Machine::new(&sandbox, "successor").synced();
     owner.bead(["claim", &key]);
 
     owner.bead(["delete", &key, "--offline"]);
     successor.bead(["takeover", &key, "--reason", "continue work"]);
-    owner.bead(["sync"]);
-    successor.bead(["sync"]);
+    sync_in_order(&[&owner, &successor]);
 
     let shown = successor.show(&key);
     assert_eq!(shown["status"].as_str(), Some("in_progress"), "{shown:?}");

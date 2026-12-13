@@ -1,5 +1,5 @@
 use beadroll_core::code::Code;
-use beadroll_test_support::{Json, PublishedPair};
+use beadroll_test_support::{Json, PublishedPair, sync_in_order};
 
 use super::during_lost_reply;
 use crate::support::{
@@ -125,15 +125,14 @@ fn nonzero_applied_push_with_interleaved_writer_must_not_fork() {
         let note = "writer acquires lock between retries";
         s.a.bead(["comments", "add", &s.key, note]);
     });
-    s.b.bead(["sync"]);
+    s.b.sync();
     assert!(s.b.show(&s.key).get("claim").is_some());
     assert!(
         result.is_ok(),
         "accepted claim was rolled back on ambiguous git failure; local writer now forks the \
          journal: {result:?}"
     );
-    s.a.bead(["sync"]);
-    s.b.bead(["sync"]);
+    sync_in_order(&[&s.a, &s.b]);
     assert_eq!(
         s.a.export(),
         s.b.export(),

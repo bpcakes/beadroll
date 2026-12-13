@@ -22,7 +22,7 @@ fn duplicate_ids_in_one_import_fail_whole() {
         record("ex-a", "second", json!({})),
     ];
     let path = sandbox.records("dup.jsonl", &records);
-    let proc = m.run(["import", path.to_str().unwrap(), "--json"]);
+    let proc = m.run_json(["import", path.to_str().unwrap()]);
     assert!(
         !proc.crashed(),
         "import crashed: {}",
@@ -46,7 +46,7 @@ fn concatenated_export_does_not_double_issues_or_unblock_them() {
     let one = [record("ex-x", "x", json!({})), record("ex-y", "y", blocked)];
     let twice = [one.clone(), one.clone()].concat();
     let path = sandbox.records("twice.jsonl", &twice);
-    let proc = m.run(["import", path.to_str().unwrap(), "--json"]);
+    let proc = m.run_json(["import", path.to_str().unwrap()]);
     assert!(
         !proc.crashed(),
         "import crashed: {}",
