@@ -7,12 +7,12 @@ use beadroll_core::state::{State, Target};
 use beadroll_test_support::events::{Event, id, journal, uid};
 use beadroll_test_support::json;
 
-use crate::fixtures::{chained, init, text_bytes};
+use crate::fixtures::{chained, init};
 
 fn load(state: &mut State, issue: EventId, bytes: &[u8]) {
     for (uid, place) in state.wanted_texts([issue]) {
         state
-            .read_texts(uid, place, text_bytes(bytes, place))
+            .read_texts(uid, place, place.bytes_in(bytes).unwrap())
             .unwrap();
     }
 }

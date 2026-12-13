@@ -204,27 +204,9 @@ impl Projection {
             Some(kept) => self.merged_ids(w, kept),
             None => w.ids(self.ids.iter()),
         }
-        let mut lengths: Vec<(&String, &u32)> = self.lengths.iter().collect();
-        lengths.sort();
-        w.count(lengths.len());
-        for (machine, length) in lengths {
-            w.text(machine);
-            w.number(u64::from(*length));
-        }
-        let mut lasts: Vec<(&String, &EventId)> = self.lasts.iter().collect();
-        lasts.sort();
-        w.count(lasts.len());
-        for (machine, last) in lasts {
-            w.text(machine);
-            w.id(*last);
-        }
-        let mut tails: Vec<(&String, &EventId)> = self.tails.iter().collect();
-        tails.sort();
-        w.count(tails.len());
-        for (machine, tail) in tails {
-            w.text(machine);
-            w.id(*tail);
-        }
+        write_by_machine(w, &self.lengths, |w, n| w.number(u64::from(n)));
+        write_by_machine(w, &self.lasts, Writer::id);
+        write_by_machine(w, &self.tails, Writer::id);
         let mut superseded: Vec<EventId> = self.superseded.iter().copied().collect();
         superseded.sort_unstable();
         w.ids(superseded.iter());
@@ -383,6 +365,20 @@ fn decode_state_part<T>(
         return Err(Unreadable("the entries made anew"));
     }
     Ok((state, keys, kept, fresh))
+}
+
+fn write_by_machine<T: Copy>(
+    w: &mut Writer,
+    entries: &HashMap<String, T>,
+    write: impl Fn(&mut Writer, T),
+) {
+    let mut sorted: Vec<_> = entries.iter().collect();
+    sorted.sort_unstable_by_key(|(machine, _)| *machine);
+    w.count(sorted.len());
+    for (machine, &value) in sorted {
+        w.text(machine);
+        write(w, value);
+    }
 }
 
 fn by_machine<'a, T>(

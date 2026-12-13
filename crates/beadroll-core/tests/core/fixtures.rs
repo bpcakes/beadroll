@@ -1,6 +1,6 @@
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::projection::Record;
-use beadroll_core::state::{State, TextPlace};
+use beadroll_core::state::State;
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::{Json, json};
 
@@ -21,15 +21,10 @@ pub(crate) fn sequenced(value: Json, origin: &str) -> Record {
     }
 }
 
-pub(crate) fn text_bytes(file: &[u8], place: TextPlace) -> &[u8] {
-    let at = usize::try_from(place.at).unwrap();
-    &file[at..][..place.len as usize]
-}
-
 pub(crate) fn load_texts(state: &mut State, file: &[u8]) {
     for (uid, place) in state.all_wanted_texts() {
         state
-            .read_texts(uid, place, text_bytes(file, place))
+            .read_texts(uid, place, place.bytes_in(file).unwrap())
             .unwrap();
     }
 }

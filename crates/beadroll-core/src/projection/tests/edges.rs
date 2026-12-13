@@ -354,7 +354,7 @@ fn texts_whose_edges_differ_from_the_issues_are_never_read_in() {
     let [(uid, place)] = state.wanted_texts([edged])[..] else {
         panic!("its texts are there");
     };
-    let bytes = super::text_at(&file, place);
+    let bytes = place.bytes_in(&file).unwrap();
     let later = EventId::from_u128(u128::MAX);
     let changes: [fn(&mut crate::state::DepTags, EventId); 4] = [
         |edges, later| {

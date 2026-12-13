@@ -1,7 +1,7 @@
 use super::super::{Extended, Projection, Record, project};
 use super::fixture::{HERE, at, base, event, event_id, fields, id, journal, record};
+use super::same;
 use super::shown::replayed;
-use super::{same, text_at};
 use crate::journal::JournalOrder;
 use crate::json::{Object, Value};
 
@@ -172,7 +172,7 @@ fn a_change_to_texts_not_read_in_is_declined_until_they_are() {
     let wanted = read.state().wanted_texts([uid]);
     for (uid, place) in wanted {
         read.state_mut()
-            .read_texts(uid, place, text_at(&file, place))
+            .read_texts(uid, place, place.bytes_in(&file).unwrap())
             .unwrap();
     }
     let Extended::Applied(extended) = read.extend(comment()).unwrap() else {
@@ -190,7 +190,7 @@ fn a_change_to_texts_not_read_in_is_declined_until_they_are() {
 fn damaged_texts_are_never_read_in() {
     let (projection, file) = with_texts();
     for (uid, place) in projection.state().all_wanted_texts() {
-        let bytes = text_at(&file, place);
+        let bytes = place.bytes_in(&file).unwrap();
         for cut in 0..bytes.len() {
             let mut state = projection.state().clone();
             assert!(state.read_texts(uid, place, &bytes[..cut]).is_err());
@@ -218,12 +218,12 @@ fn one_issues_texts_are_never_read_in_as_anothers() {
     let mut state = projection.state().clone();
     assert!(
         state
-            .read_texts(first, second_at, text_at(&file, second_at))
+            .read_texts(first, second_at, second_at.bytes_in(&file).unwrap())
             .is_err()
     );
     assert!(
         state
-            .read_texts(second, first_at, text_at(&file, first_at))
+            .read_texts(second, first_at, first_at.bytes_in(&file).unwrap())
             .is_err()
     );
     assert!(!state.issue(first).unwrap().texts().here());
@@ -239,7 +239,7 @@ fn an_issue_many_records_are_about_has_its_texts_read_once() {
     let mut state = projection.state().clone();
     for (uid, place) in &wanted {
         state
-            .read_texts(*uid, *place, text_at(&file, *place))
+            .read_texts(*uid, *place, place.bytes_in(&file).unwrap())
             .unwrap();
     }
     assert!(state.wanted_texts([two, five]).is_empty());
