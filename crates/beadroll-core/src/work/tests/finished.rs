@@ -65,6 +65,48 @@ fn labels_are_built_on_first_read_and_invalidated_on_change() {
 }
 
 #[test]
+fn short_label_queries_skip_the_set_and_ignore_removed_names() {
+    let mut history = History::new();
+    let id = history.create(&key(1), &[], &["ui", "中", "db", "api"]);
+    history.add("label_remove", Some(id), labels(&["ui"]));
+    let projection = history.projection();
+    let (encoded, _) = projection.encode(0);
+    let cached = crate::projection::decode_state(&encoded.state).unwrap();
+    for state in [projection.state(), &cached] {
+        let issue = state.resolve(&key(1)).unwrap();
+        assert!(issue.has_label("db"));
+        assert!(!issue.has_label("ui"));
+        assert!(!issue.has_label("other"));
+        let names = state.brief(issue).labels;
+        assert_eq!(names, ["api", "db", "中"]);
+        let (active, work) = counted(|| issue.labels());
+        assert_eq!(work.of(Work::Relabel), 5);
+        assert!(active.iter().eq(&names));
+        let (again, work) = counted(|| (issue.has_label("中"), state.brief(issue).labels));
+        assert_eq!(again, (true, names));
+        assert_eq!(work.of(Work::Relabel), 0);
+    }
+}
+
+#[test]
+fn filtering_many_labels_builds_the_ordered_set_once() {
+    let mut history = History::new();
+    history.create(&key(1), &[], &["i", "g", "h", "c", "b", "a", "f", "d", "e"]);
+    let projection = history.projection();
+    let state = projection.state();
+    let issue = state.resolve(&key(1)).unwrap();
+    let (found, first) = counted(|| issue.has_label("f"));
+    assert!(found);
+    assert_eq!(first.of(Work::Relabel), 10);
+    let (names, later) = counted(|| {
+        assert!(!issue.has_label("other"));
+        state.brief(issue).labels
+    });
+    assert_eq!(names, ["a", "b", "c", "d", "e", "f", "g", "h", "i"]);
+    assert_eq!(later.of(Work::Relabel), 0);
+}
+
+#[test]
 fn reading_one_brief_field_skips_the_other_fields() {
     let (history, _) = labelled(SMALL);
     let projection = history.projection();

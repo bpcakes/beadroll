@@ -126,15 +126,21 @@ impl LabelTags {
         &mut self.tags
     }
 
+    fn names(&self) -> impl Iterator<Item = &String> {
+        tally(Work::Relabel, 1 + self.tags.len());
+        self.tags
+            .iter()
+            .filter(|(_, ids)| !ids.is_empty())
+            .map(|(name, _)| name)
+    }
+
+    fn small_uncached(&self) -> bool {
+        // Bound repeated scans when a filter tests many labels.
+        self.tags.len() <= 8 && self.active.get().is_none()
+    }
+
     fn active(&self) -> &BTreeSet<String> {
-        self.active.get_or_init(|| {
-            let tags = self.tags();
-            tally(Work::Relabel, 1 + tags.len());
-            tags.iter()
-                .filter(|(_, ids)| !ids.is_empty())
-                .map(|(label, _)| label.clone())
-                .collect()
-        })
+        self.active.get_or_init(|| self.names().cloned().collect())
     }
 }
 
@@ -211,6 +217,25 @@ impl Issue {
 
     pub fn labels(&self) -> &BTreeSet<String> {
         self.labels.active()
+    }
+
+    pub fn has_label(&self, label: &str) -> bool {
+        if self.labels.small_uncached() {
+            self.labels.names().any(|name| name == label)
+        } else {
+            self.labels().contains(label)
+        }
+    }
+
+    pub(crate) fn label_names(&self) -> Vec<String> {
+        if !self.labels.small_uncached() {
+            return self.labels().iter().cloned().collect();
+        }
+        let mut names = Vec::with_capacity(self.labels.tags.len());
+        names.extend(self.labels.names().cloned());
+        names.sort_unstable();
+        names.dedup();
+        names
     }
 
     pub fn deps(&self) -> Deps<'_> {
