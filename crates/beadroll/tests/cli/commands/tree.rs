@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Json, Machine, json, json_ids};
+use beadroll_test_support::{Json, Machine, json, json_find, json_ids};
 
 use super::fixtures::{claim_then_comment_on_main, progress_of, workspace_dir, write_segment};
 
@@ -119,33 +119,26 @@ fn human_tree_shows_external_epic_blockers_and_omits_direct_children() {
     m.bead(["close", &done_child, "-r", "done"]).unwrap();
     m.bead(["dep", "add", &epic, &ext_blocker]).unwrap();
 
-    let human_tree = m.cmd(["tree", &epic, "--all"]).run();
-    human_tree.assert_ok();
-    let epic_line = human_tree
-        .stdout
-        .lines()
-        .find(|line| line.contains(&epic))
-        .expect("epic line present in human tree");
-    assert!(
-        epic_line.contains(&ext_blocker),
-        "human tree must show external blocker on epic: {epic_line}"
-    );
-    assert!(
-        !epic_line.contains(&open_child),
-        "human tree must omit direct child blockers already counted in epic progress: {epic_line}"
-    );
-
-    let depth_zero = m.cmd(["tree", &epic, "--depth", "0"]).run();
-    depth_zero.assert_ok();
-    let only_line = depth_zero
-        .stdout
-        .lines()
-        .find(|line| line.contains(&epic))
-        .expect("epic line present at depth 0");
-    assert!(
-        only_line.contains(&ext_blocker) && !only_line.contains(&open_child),
-        "depth-0 human tree must still show external blocker and omit child blockers: {only_line}"
-    );
+    for args in [
+        &["tree", &epic, "--all"][..],
+        &["tree", &epic, "--depth", "0"],
+    ] {
+        let tree = m.cmd(args).run();
+        tree.assert_ok();
+        let line = tree
+            .stdout
+            .lines()
+            .find(|line| line.contains(&epic))
+            .unwrap_or_else(|| panic!("no {epic} for {args:?}: {}", tree.stdout));
+        assert!(
+            line.contains(&ext_blocker),
+            "missing external blocker for {args:?}: {line}"
+        );
+        assert!(
+            !line.contains(&open_child),
+            "child already counted in progress for {args:?}: {line}"
+        );
+    }
 }
 
 #[test]
@@ -170,18 +163,18 @@ fn tree_reexpands_shared_node_when_later_reached_at_shallower_depth() {
 fn tree_diamond_chain_reports_exact_primary_progress() {
     let (_sandbox, m) = crate::tracker("diam");
     let d0 = m.create("Diamond 0");
-    let l0 = m.create_with("Left 0", &["--parent", &d0]);
-    let r0 = m.create_with("Right 0", &["--parent", &d0]);
-    let d1 = m.create_with("Diamond 1", &["--parent", &l0]);
-    m.bead(["dep", "add", &d1, &r0, "--type", "parent-child"])
-        .unwrap();
+    let diamond = |root: &str, level: usize| {
+        let left = m.create_with(&format!("Left {level}"), &["--parent", root]);
+        let right = m.create_with(&format!("Right {level}"), &["--parent", root]);
+        let leaf = m.create_with(&format!("Diamond {}", level + 1), &["--parent", &left]);
+        m.bead(["dep", "add", &leaf, &right, "--type", "parent-child"])
+            .unwrap();
+        (left, right, leaf)
+    };
+    let (l0, r0, d1) = diamond(&d0, 0);
     m.bead(["dep", "add", &d1, &d0, "--type", "parent-child"])
         .unwrap();
-    let l1 = m.create_with("Left 1", &["--parent", &d1]);
-    let r1 = m.create_with("Right 1", &["--parent", &d1]);
-    let d2 = m.create_with("Diamond 2", &["--parent", &l1]);
-    m.bead(["dep", "add", &d2, &r1, "--type", "parent-child"])
-        .unwrap();
+    let (l1, r1, d2) = diamond(&d1, 1);
     m.bead(["close", &r0, &d2, "-r", "done"]).unwrap();
 
     let tree = m.bead(["tree", &d0, "--all"]).unwrap();
@@ -268,17 +261,13 @@ fn rooted_and_unscoped_tree_keep_open_descendants_under_closed_parent() {
         .unwrap();
 
     for tree in [m.bead(["tree", &epic]).unwrap(), m.bead(["tree"]).unwrap()] {
-        let nodes = tree["nodes"].as_array().unwrap();
         let ids = json_ids(&tree["nodes"]);
         assert_eq!(
             ids,
             [epic.as_str(), closed_parent.as_str(), open_child.as_str()],
             "closed bridge parent must connect open descendant while closed-only branch stays hidden: {tree:?}"
         );
-        let child_node = nodes
-            .iter()
-            .find(|n| n["id"].as_str() == Some(open_child.as_str()))
-            .unwrap();
+        let child_node = json_find(&tree["nodes"], "id", &open_child);
         assert_eq!(child_node["parent"].as_str(), Some(closed_parent.as_str()));
         assert_eq!(child_node["depth"].as_i64(), Some(2));
     }
@@ -339,12 +328,7 @@ fn tree_and_context_surface_competing_provisional_claims_separately() {
     crate::fixtures::exchange(&a, &b);
 
     let tree = a.bead(["tree"]).unwrap();
-    let pred_node = tree["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|n| n["id"].as_str() == Some(pred.as_str()))
-        .unwrap();
+    let pred_node = json_find(&tree["nodes"], "id", &pred);
     let context = a.bead(["context", &waiter]).unwrap();
     for row in [pred_node, &context["predecessors"][0]] {
         assert_eq!(row["id"].as_str(), Some(pred.as_str()), "{row:?}");

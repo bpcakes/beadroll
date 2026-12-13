@@ -3,7 +3,7 @@ mod sync;
 
 use std::path::Path;
 
-use beadroll_test_support::{Machine, Sandbox, code, git, parse_json};
+use beadroll_test_support::{Machine, Sandbox, code, git, json_find, parse_json};
 
 use super::fixtures::HELP_COMMANDS;
 
@@ -227,15 +227,9 @@ fn prime_active_peers_tracks_last_activity_per_owner() {
     bob_comment.assert_ok();
 
     let prime = a.bead(["prime", "--actor", "observer"]).unwrap();
-    let peers = prime["active_peers"].as_array().unwrap();
-    let alice = peers
-        .iter()
-        .find(|p| p["owner"].as_str() == Some("alice"))
-        .expect("alice listed in active_peers");
-    let bob = peers
-        .iter()
-        .find(|p| p["owner"].as_str() == Some("bob"))
-        .expect("bob listed in active_peers");
+    let peers = &prime["active_peers"];
+    let alice = json_find(peers, "owner", "alice");
+    let bob = json_find(peers, "owner", "bob");
     assert!(
         bob["last_activity"].as_str() > alice["last_activity"].as_str(),
         "bob's later comment must advance bob's last_activity beyond alice: {peers:?}"

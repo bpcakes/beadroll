@@ -1,5 +1,5 @@
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Gate, Json, Machine, Run, Sandbox, beside, code, json};
+use beadroll_test_support::{Gate, Json, Machine, Run, Sandbox, beside, code, json, json_find};
 
 use super::fixtures::races::{
     NO_PUBLISH, during_sibling_sync, fetch_without_publishing, publish_key_collision,
@@ -122,18 +122,8 @@ fn resolve_take_preserves_reopen_reason() {
     crate::fixtures::exchange(&a, &b);
 
     let conflicts = a.bead(["conflicts"]).unwrap();
-    let reopen_entry = conflicts["conflicts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["id"].as_str() == Some(key.as_str()))
-        .unwrap();
-    let reopen_alt = reopen_entry["fields"]["status"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|alt| alt["value"].as_str() == Some("open"))
-        .unwrap();
+    let reopen_entry = json_find(&conflicts["conflicts"], "id", &key);
+    let reopen_alt = json_find(&reopen_entry["fields"]["status"], "value", "open");
     let taken = a
         .bead([
             "resolve",

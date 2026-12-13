@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, code, json_ids, parse_json};
+use beadroll_test_support::{Json, code, json_find, json_ids, parse_json};
 
 #[test]
 fn prime_reports_branch_match_active_peers_anomalies_epics_top_ready_cursor_compact_and_sync() {
@@ -122,46 +122,37 @@ fn schema_describes_all_commands_and_error_codes_without_creating_state() {
     assert_declarative_schema_metadata(&doc, &single["commands"][0]);
 }
 
-fn schema_entry<'a>(items: &'a Json, field: &str, wanted: &str) -> &'a Json {
-    items
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item[field].as_str() == Some(wanted))
-        .unwrap()
-}
-
 fn assert_declarative_schema_metadata(doc: &Json, claim_cmd: &Json) {
     assert_eq!(claim_cmd["project_target"]["kind"].as_str(), Some("root"));
-    let sort_arg = schema_entry(&claim_cmd["args"], "name", "sort");
+    let sort_arg = json_find(&claim_cmd["args"], "name", "sort");
     assert_eq!(sort_arg["requires"].as_str(), Some("next"));
     assert_eq!(sort_arg["enum"].as_array().map(<[_]>::len), Some(4));
     assert_eq!(
-        schema_entry(&claim_cmd["args"], "name", "context")["role"].as_str(),
+        json_find(&claim_cmd["args"], "name", "context")["role"].as_str(),
         Some("presentation")
     );
-    let list_cmd = schema_entry(&doc["commands"], "name", "list");
+    let list_cmd = json_find(&doc["commands"], "name", "list");
     assert_eq!(
         list_cmd["project_target"]["kind"].as_str(),
         Some("array_key")
     );
     assert_eq!(list_cmd["project_target"]["key"].as_str(), Some("issues"));
     assert_eq!(
-        schema_entry(&list_cmd["args"], "name", "offset")["minimum"].as_i64(),
+        json_find(&list_cmd["args"], "name", "offset")["minimum"].as_i64(),
         Some(0)
     );
     assert_eq!(
-        schema_entry(&doc["commands"], "name", "tree")["project_target"]["key"].as_str(),
+        json_find(&doc["commands"], "name", "tree")["project_target"]["key"].as_str(),
         Some("nodes")
     );
     assert!(
-        schema_entry(&doc["commands"], "name", "dep")["epilog"]
+        json_find(&doc["commands"], "name", "dep")["epilog"]
             .as_str()
             .is_some_and(|e| e.contains("dep add"))
     );
     for cond in ["ALREADY_CLAIMED", "UNRESOLVED"] {
         assert_eq!(
-            schema_entry(&doc["error_codes"], "code", cond)["retryability"].as_str(),
+            json_find(&doc["error_codes"], "code", cond)["retryability"].as_str(),
             Some("conditional")
         );
     }

@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, code, json_ids, parse_json};
+use beadroll_test_support::{Json, Machine, code, json_find, json_ids, parse_json};
 
 #[test]
 fn ready_and_claim_next_support_leverage_sorting_filters_uncontested_context_and_fields() {
@@ -513,13 +513,11 @@ fn resolve_preserves_tombstone_reason_and_reports_superseded_named_close() {
     crate::fixtures::exchange(&a, &b);
 
     let listed = a.bead(["conflicts"]).unwrap();
-    let alts = listed["conflicts"][0]["fields"]["status"]
-        .as_array()
-        .unwrap();
-    let tomb = alts
-        .iter()
-        .find(|alt| alt["value"].as_str() == Some("tombstone"))
-        .expect("tombstone alt");
+    let tomb = json_find(
+        &listed["conflicts"][0]["fields"]["status"],
+        "value",
+        "tombstone",
+    );
     let resolved = a
         .bead([
             "resolve",
@@ -577,13 +575,11 @@ fn resolve_refuses_in_progress_via_take_and_default_selection() {
     a.bead(["sync"]);
 
     let conflicts = a.bead(["conflicts"]).unwrap();
-    let status_alts = conflicts["conflicts"][0]["fields"]["status"]
-        .as_array()
-        .expect("status conflict");
-    let in_prog = status_alts
-        .iter()
-        .find(|alt| alt["value"].as_str() == Some("in_progress"))
-        .expect("in_progress alt");
+    let in_prog = json_find(
+        &conflicts["conflicts"][0]["fields"]["status"],
+        "value",
+        "in_progress",
+    );
     let by_take = a.run([
         "resolve",
         &wip,
