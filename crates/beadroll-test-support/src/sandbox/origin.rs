@@ -6,6 +6,25 @@ use super::{Machine, Sandbox, git, git_command, plumbing, printed};
 use crate::path_text;
 
 impl Sandbox {
+    pub(super) fn seed_origin(&self) {
+        let seed = b"commit refs/heads/main
+committer t <t@example.invalid> now
+data <<END
+init
+END
+M 100644 inline README.md
+data <<END
+example project
+END
+
+done
+";
+        self.origin_plumbing(
+            &["fast-import", "--quiet", "--date-format=now", "--done"],
+            Some(seed),
+        );
+    }
+
     pub fn origin_git<I, S>(&self, args: I) -> String
     where
         I: IntoIterator<Item = S>,
@@ -83,5 +102,27 @@ impl Sandbox {
             &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
             Some(bytes),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fresh_clone_starts_on_main_with_the_example_project() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        let checkout = sandbox.clone("work", None);
+        assert_eq!(git(["branch", "--show-current"], Some(&checkout)), "main\n");
+        assert_eq!(
+            git(["log", "--format=%an <%ae> %s"], Some(&checkout)),
+            "t <t@example.invalid> init\n"
+        );
+        assert_eq!(
+            std::fs::read(checkout.join("README.md")).unwrap(),
+            b"example project\n"
+        );
+        assert_eq!(git(["status", "--porcelain"], Some(&checkout)), "");
+        assert_eq!(sandbox.remote_journal(), None);
     }
 }
