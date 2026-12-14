@@ -17,8 +17,8 @@ use super::args::{TextValidity, parse_priority_arg};
 use super::select::{ClaimFilter, IdFilter, matching, nothing_ready, slice_window};
 use super::statuses::filterable;
 use super::{
-    BRIEF_FIELDS, Context, Failure, Filters, IssueRef, Line, Lookup, OutputMode, READY_FIELDS,
-    Reply, first, holds_nothing, parse_fields, parse_sort, parse_uid_arg, split_args,
+    BRIEF_FIELDS, Context, Failure, Filters, IssueRef, Lookup, OutputMode, READY_FIELDS, Reply,
+    first, holds_nothing, parse_fields, parse_sort, parse_uid_arg, split_args,
     split_comma_operands,
 };
 
@@ -277,17 +277,13 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Reply, Failure>
         OutputMode::Human => render::human(&st, &shown, left_out, "No issues", None),
         OutputMode::Json => {
             let has_more = (offset as usize).saturating_add(shown.len()) < total;
-            let result = Fields::new()
-                .with(
-                    "issues",
-                    render::json(&st, &shown, projected.as_deref(), None),
-                )
+            let page = Fields::new()
                 .with("total", total as i64)
                 .with("limit", limit.clone())
                 .with("offset", offset)
                 .with("has_more", has_more)
-                .into_value();
-            Reply::new(result, Vec::<Line>::new())
+                .into_object();
+            render::json(&st, &shown, projected.as_deref(), None, Some(page))?
         }
     };
     Ok(reply.answered_from(st))
@@ -327,8 +323,7 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Reply, Failur
                 }
                 _ => metrics,
             };
-            let result = render::json(&st, &items, projected.as_deref(), metrics.as_ref());
-            Reply::new(result, Vec::<Line>::new())
+            render::json(&st, &items, projected.as_deref(), metrics.as_ref(), None)?
         }
     };
     Ok(reply.answered_from(st))

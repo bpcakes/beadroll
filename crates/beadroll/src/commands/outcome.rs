@@ -1,9 +1,9 @@
-use beadroll_core::json::{Fields, Int, Value};
+use beadroll_core::json::{self, Fields, Format, Int, Object, SpacedRows, Value};
 use beadroll_core::state::State;
 use beadroll_store::Workspace;
 use beadroll_sync::{Accepted, Spent, unpublished_count};
 
-use super::{Delivered, Failure, Line, ProjectTarget, Tone};
+use super::{Delivered, Failure, Line, ProjectTarget, Tone, project_value};
 
 #[derive(Debug)]
 pub(crate) enum Outcome {
@@ -24,16 +24,44 @@ pub(crate) enum Publication {
 }
 
 #[derive(Debug)]
-pub(crate) struct FieldProjection {
-    pub(crate) fields: Vec<String>,
-    pub(crate) target: ProjectTarget,
+pub(crate) enum JsonReply {
+    Data {
+        value: Value,
+        projection: Option<(Vec<String>, ProjectTarget)>,
+    },
+    Rows(SpacedRows),
+}
+
+impl JsonReply {
+    pub(crate) fn encode(self) -> Result<String, json::WriteError> {
+        match self {
+            Self::Data { value, projection } => {
+                let value = match projection {
+                    Some((fields, target)) => project_value(value, &fields, target),
+                    None => value,
+                };
+                json::write(&value, Format::SPACED)
+            }
+            Self::Rows(rows) => rows.finish(),
+        }
+    }
+
+    fn object_mut(&mut self) -> Option<&mut Object> {
+        match self {
+            Self::Data {
+                value: Value::Object(object),
+                ..
+            } => Some(object),
+            Self::Data { .. } => None,
+            Self::Rows(rows) => rows.fields_mut(),
+        }
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct Reply {
-    pub(crate) result: Value,
+    pub(crate) json: JsonReply,
     pub(crate) lines: Vec<Line>,
-    pub(crate) projection: Option<FieldProjection>,
     pub(crate) publication: Publication,
     pub(crate) held: Option<Box<dyn Held>>,
     pub(crate) notes: Notes,
@@ -58,10 +86,21 @@ impl Held for beadroll_core::snapshot::Snapshot {}
 
 impl Reply {
     pub(crate) fn new<L: Into<Line>>(result: impl Into<Value>, lines: Vec<L>) -> Reply {
-        Reply {
-            result: result.into(),
-            lines: lines.into_iter().map(Into::into).collect(),
+        let json = JsonReply::Data {
+            value: result.into(),
             projection: None,
+        };
+        Self::from_json(json, lines.into_iter().map(Into::into).collect())
+    }
+
+    pub(super) fn rows(rows: SpacedRows) -> Reply {
+        Self::from_json(JsonReply::Rows(rows), Vec::new())
+    }
+
+    fn from_json(json: JsonReply, lines: Vec<Line>) -> Reply {
+        Reply {
+            json,
+            lines,
             publication: Publication::Pending,
             held: None,
             notes: Notes::WithAnswer,
@@ -100,9 +139,11 @@ impl Reply {
             .answered_from(state)
     }
 
-    pub(crate) fn projected(self, fields: Option<Vec<String>>, target: ProjectTarget) -> Reply {
-        let projection = fields.map(|fields| FieldProjection { fields, target });
-        Reply { projection, ..self }
+    pub(crate) fn projected(mut self, fields: Option<Vec<String>>, target: ProjectTarget) -> Reply {
+        if let JsonReply::Data { projection, .. } = &mut self.json {
+            *projection = fields.map(|fields| (fields, target));
+        }
+        self
     }
 
     pub(super) fn retire_on_delivery(self, accepted: Option<Accepted>) -> Self {
@@ -192,7 +233,7 @@ impl Reply {
         let Some(behind) = counted.filter(|n| *n != Int::from(0)) else {
             return;
         };
-        if let Value::Object(result) = &mut self.result {
+        if let Some(result) = self.json.object_mut() {
             result.insert("unpublished".into(), Value::Int(behind.clone()));
         }
         let plural = if behind == Int::from(1) { "" } else { "s" };

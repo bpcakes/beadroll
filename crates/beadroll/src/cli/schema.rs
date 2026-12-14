@@ -226,7 +226,9 @@ mod tests {
     use super::run;
 
     fn schema_doc(command: Option<&str>) -> Value {
-        run(command.map(OsStr::new)).expect("schema builds").result
+        run(command.map(OsStr::new))
+            .expect("schema builds")
+            .result()
     }
 
     /// Returns the arguments of the only command in a filtered schema.

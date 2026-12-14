@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 
 use beadroll_core::id::EventId;
-use beadroll_core::json::{Fields, Object, Value};
+use beadroll_core::json::{Object, SpacedRows, Value};
 use beadroll_core::query::IssueLeverage;
 use beadroll_core::state::{Issue, State};
+use beadroll_core::view::Brief;
 
-use crate::commands::{Reply, Tone, row, say_not_shown};
+use crate::commands::{Failure, Reply, Tone, row, say_not_shown};
 
 pub(super) fn human(
     st: &State,
@@ -36,30 +37,28 @@ pub(super) fn json(
     items: &[&Issue],
     projected: Option<&[String]>,
     metrics: Option<&HashMap<EventId, IssueLeverage>>,
-) -> Value {
-    let mut values = Vec::with_capacity(items.len());
-    for issue in items {
-        let leverage = metrics.and_then(|all| all.get(&issue.uid()));
-        let fields = match projected {
-            None => st
-                .brief(issue)
-                .into_fields()
-                .with_some("leverage", leverage),
-            Some(names) => {
-                let mut fields = Fields::from_object(Object::with_capacity(names.len()));
-                for name in names {
-                    let value = match name.as_str() {
-                        "leverage" => leverage.map(Value::from),
-                        _ => st.brief_field(issue, name),
-                    };
-                    fields.set_some(name, value);
-                }
-                fields
-            }
-        };
-        values.push(fields.into_value());
-    }
-    Value::Array(values)
+    page: Option<Object>,
+) -> Result<Reply, Failure> {
+    let columns: Vec<_> = match projected {
+        Some(names) => names.iter().map(String::as_str).collect(),
+        None => Brief::FIELD_NAMES
+            .iter()
+            .copied()
+            .chain(metrics.map(|_| "leverage"))
+            .collect(),
+    };
+    let rows = SpacedRows::encode(
+        items,
+        &columns,
+        |issue, name| match name {
+            "leverage" => metrics
+                .and_then(|all| all.get(&issue.uid()))
+                .map(Value::from),
+            _ => st.brief_field(issue, name),
+        },
+        page.map(|fields| ("issues", fields)),
+    )?;
+    Ok(Reply::rows(rows))
 }
 
 pub(crate) fn leverage_tag(issue: &Issue, info: &IssueLeverage) -> Option<String> {

@@ -225,7 +225,7 @@ fn a_write_with_nowhere_to_publish_itself_reads_no_state_after_it() {
         let issue = st.issue(uid).expect("the child");
         beadroll_core::json::Value::from(st.detail(issue.hydrated().expect("its texts")))
     };
-    assert_eq!(made.result, shown, "the answer of create --parent");
+    assert_eq!(made.result(), shown, "the answer of create --parent");
     assert_eq!(alone, 1, "create read the store's state again");
     assert_eq!(child, alone, "create --parent read the store again");
     machine.bead(["close", plain.to_str().expect("a key")]);
@@ -302,7 +302,7 @@ fn info_log_and_machines_hand_over_their_state_and_info_tolerates_bad_meta() {
     std::fs::write(ws.dir.join(beadroll_store::layout::META), b"not json").expect("corrupt meta");
     let diagnosed = info::info(&ctx).expect("info diagnoses corrupt meta.json");
     assert!(diagnosed.held.is_some(), "info with corrupt meta");
-    let body = diagnosed.result;
+    let body = diagnosed.result();
     assert_eq!(
         body.get("last_sync"),
         Some(&beadroll_core::json::Value::Null)
@@ -339,7 +339,7 @@ fn batch_show_fails_fast_without_hydrating_and_preserves_duplicates() {
     };
     let doubled = show(&ctx, &show_ids(vec![valid.clone(), valid.clone()]))
         .expect("duplicate valid keys succeed");
-    let rows = match doubled.result {
+    let rows = match doubled.result() {
         beadroll_core::json::Value::Array(rows) => rows,
         other => panic!("expected array, got {other:?}"),
     };

@@ -1,5 +1,9 @@
+mod rows;
+
 use std::borrow::Borrow;
 use std::fmt::Write as _;
+
+pub use rows::SpacedRows;
 
 use super::Value;
 
