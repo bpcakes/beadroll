@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 
-use beadroll_store::{DefaultBranch, Settings};
+use beadroll_store::{
+    ClaimGitStatus, ClaimQuery, DefaultBranch, DefaultRefInfo, LandedCommit, Settings,
+};
 use beadroll_test_support::{git, git_command};
 
 use crate::settings_in;
@@ -332,4 +334,245 @@ fn a_shallow_clone_calls_nothing_merged() {
     let shallow = cloned(dir.path(), &["--depth=3"]);
     assert_eq!(merged(&shallow, &names, &[root, side]), [false, false]);
     assert_eq!(merged(&shallow, &names, &[root]), [false]);
+    let default = DefaultBranch::find(&shallow).unwrap().unwrap();
+    let statuses = default
+        .claim_statuses(&[
+            ClaimQuery {
+                branch: Some("main"),
+                commit: Some(names[&main].as_str()),
+            },
+            ClaimQuery {
+                branch: Some("side"),
+                commit: Some(names[&side].as_str()),
+            },
+            ClaimQuery {
+                branch: None,
+                commit: Some(names[&side].as_str()),
+            },
+        ])
+        .unwrap();
+    assert_eq!(
+        statuses,
+        [
+            ClaimGitStatus::DefaultBranch,
+            ClaimGitStatus::Unknown,
+            ClaimGitStatus::Unknown,
+        ]
+    );
+}
+
+#[test]
+fn landed_returns_first_parent_merge_commit_across_skewed_dates_and_nested_merges() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut history = History::default();
+    let root = history.commit("main", &[], EARLY_DATE);
+    let inner_base = history.commit("inner", &[root], LATE_DATE + 10);
+    let inner_tip = history.commit("inner", &[inner_base], LATE_DATE + 20);
+    let outer_tip = history.commit("outer", &[root, inner_tip], LATE_DATE + 30);
+    let main_step = history.commit("main", &[root], EARLY_DATE + 10);
+    let first_merge = history.commit("main", &[main_step, outer_tip], LATE_DATE + 50);
+    let second_branch = history.commit("other", &[inner_tip], EARLY_DATE + 20);
+    let second_merge = history.commit("main", &[first_merge, second_branch], EARLY_DATE + 30);
+    let tip = history.commit("main", &[second_merge], EARLY_DATE + 40);
+    let (settings, names) = history.import(dir.path());
+
+    let default = DefaultBranch::find(&settings).unwrap().unwrap();
+    assert_eq!(
+        default.head_info().unwrap(),
+        Some(DefaultRefInfo {
+            default_branch: "main".to_owned(),
+            ref_name: "main".to_owned(),
+            commit: names[&tip].clone(),
+        })
+    );
+    let landed = default
+        .landed(&[
+            names[&inner_base].as_str(),
+            names[&outer_tip].as_str(),
+            names[&second_branch].as_str(),
+            names[&main_step].as_str(),
+        ])
+        .unwrap();
+    assert_eq!(
+        landed,
+        [
+            Some(LandedCommit {
+                merge_commit: Some(names[&first_merge].clone()),
+            }),
+            Some(LandedCommit {
+                merge_commit: Some(names[&first_merge].clone()),
+            }),
+            Some(LandedCommit {
+                merge_commit: Some(names[&second_merge].clone()),
+            }),
+            None,
+        ]
+    );
+}
+
+struct ClaimMatrix {
+    settings: Arc<Settings>,
+    names: BTreeMap<usize, String>,
+    merged_tip: usize,
+    merge_one: usize,
+    ahead_2: usize,
+    remote_only_1: usize,
+    detached_wip: usize,
+}
+
+fn build_claim_matrix(dir: &Path) -> ClaimMatrix {
+    let mut history = History::default();
+    let root = history.commit("main", &[], 1_700_000_000);
+    let merged_tip = history.commit("feat/merged", &[root], 1_700_000_010);
+    let merge_one = history.commit("main", &[root, merged_tip], 1_700_000_020);
+    let local_extra_1 = history.commit("feat/reused", &[merged_tip], 1_700_000_030);
+    let _local_extra_2 = history.commit("feat/reused", &[local_extra_1], 1_700_000_040);
+    let ahead_1 = history.commit("feat/wip", &[merge_one], 1_700_000_050);
+    let ahead_2 = history.commit("feat/wip", &[ahead_1], 1_700_000_060);
+    let remote_only_1 = history.commit("feat/peer", &[merge_one], 1_700_000_070);
+    let remote_only_2 = history.commit("feat/peer", &[remote_only_1], 1_700_000_080);
+    let _fresh = history.commit("main", &[merge_one], 1_700_000_090);
+    let detached_wip = history.commit("tmp/detached", &[merge_one], 1_700_000_100);
+    let (settings, names) = history.import(dir);
+    let repo = dir.join("repo");
+    git(["branch", "-D", "feat/merged"], Some(&repo));
+    git(
+        [
+            "update-ref",
+            "refs/remotes/origin/feat/peer",
+            names[&remote_only_2].as_str(),
+        ],
+        Some(&repo),
+    );
+    git(["branch", "-D", "feat/peer"], Some(&repo));
+    git(["branch", "feat/fresh", "main"], Some(&repo));
+    git(["branch", "-D", "tmp/detached"], Some(&repo));
+    git(
+        ["update-ref", "refs/remotes/origin/main", "main"],
+        Some(&repo),
+    );
+    ClaimMatrix {
+        settings,
+        names,
+        merged_tip,
+        merge_one,
+        ahead_2,
+        remote_only_1,
+        detached_wip,
+    }
+}
+
+#[test]
+fn claim_statuses_reports_landed_ahead_on_base_detached_and_not_local() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = build_claim_matrix(dir.path());
+    let default = DefaultBranch::find(&m.settings).unwrap().unwrap();
+    assert_eq!(
+        default.head_info().unwrap().map(|info| info.ref_name),
+        Some("origin/main".to_owned())
+    );
+    let missing = "1111111111111111111111111111111111111111";
+    let query = |branch, commit| ClaimQuery { branch, commit };
+    let queries = [
+        query(Some("main"), Some(m.names[&m.merge_one].as_str())),
+        query(Some("feat/merged"), Some(m.names[&m.merged_tip].as_str())),
+        query(Some("feat/reused"), Some(m.names[&m.merged_tip].as_str())),
+        query(Some("feat/wip"), Some(m.names[&m.ahead_2].as_str())),
+        query(Some("feat/peer"), Some(m.names[&m.remote_only_1].as_str())),
+        query(Some("feat/fresh"), Some(m.names[&m.merge_one].as_str())),
+        query(Some("feat/elsewhere"), Some(missing)),
+        query(None, Some(m.names[&m.merged_tip].as_str())),
+        query(None, Some(m.names[&m.detached_wip].as_str())),
+        query(None, Some(missing)),
+        query(None, None),
+    ];
+    let merge = Some(m.names[&m.merge_one].clone());
+    assert_eq!(
+        default.claim_statuses(&queries).unwrap(),
+        [
+            ClaimGitStatus::DefaultBranch,
+            ClaimGitStatus::Landed {
+                merge_commit: merge.clone(),
+                ahead: None,
+            },
+            ClaimGitStatus::Landed {
+                merge_commit: merge.clone(),
+                ahead: Some(2),
+            },
+            ClaimGitStatus::Ahead {
+                commits: 2,
+                ref_name: Some("feat/wip".to_owned()),
+            },
+            ClaimGitStatus::Ahead {
+                commits: 2,
+                ref_name: Some("origin/feat/peer".to_owned()),
+            },
+            ClaimGitStatus::OnBase {
+                ref_name: Some("feat/fresh".to_owned()),
+            },
+            ClaimGitStatus::NotLocal,
+            ClaimGitStatus::Landed {
+                merge_commit: merge,
+                ahead: None,
+            },
+            ClaimGitStatus::Ahead {
+                commits: 1,
+                ref_name: None,
+            },
+            ClaimGitStatus::NotLocal,
+            ClaimGitStatus::Unknown,
+        ]
+    );
+}
+
+#[test]
+fn partial_clone_claim_statuses_does_not_fetch_missing_commits() {
+    let dir = tempfile::tempdir().unwrap();
+    let SideBranch { names, all, .. } = merged_side_branch(dir.path());
+    let settings = cloned(dir.path(), &["--filter=blob:none"]);
+    let repo = dir.path().join("repo");
+    let made = [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit-tree",
+        "-m",
+        "never fetched",
+        "-p",
+        names[&all[6]].as_str(),
+        "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    ];
+    let lacked = git(made, Some(&repo)).trim().to_owned();
+    let objects = dir.path().join("clone/.git/objects");
+    let before = files_under(&objects);
+    let default = DefaultBranch::find(&settings).unwrap().unwrap();
+    let statuses = default
+        .claim_statuses(&[
+            ClaimQuery {
+                branch: Some("feat/other"),
+                commit: Some(lacked.as_str()),
+            },
+            ClaimQuery {
+                branch: None,
+                commit: Some(lacked.as_str()),
+            },
+            ClaimQuery {
+                branch: Some("side"),
+                commit: Some(names[&all[2]].as_str()),
+            },
+        ])
+        .unwrap();
+    assert_eq!(
+        statuses,
+        [
+            ClaimGitStatus::NotLocal,
+            ClaimGitStatus::NotLocal,
+            ClaimGitStatus::Landed {
+                merge_commit: Some(names[&all[5]].clone()),
+                ahead: None,
+            },
+        ]
+    );
+    assert_eq!(files_under(&objects), before);
 }

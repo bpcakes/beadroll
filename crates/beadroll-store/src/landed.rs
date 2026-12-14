@@ -1,6 +1,10 @@
-use std::collections::HashSet;
+mod claims;
+
+use std::collections::{HashMap, HashSet};
 
 use beadroll_git::{Env, Oid};
+
+pub use claims::{ClaimGitStatus, ClaimQuery};
 
 use crate::error::Error;
 use crate::place::{
@@ -11,6 +15,28 @@ use crate::settings::Settings;
 const UNKNOWN_PASSED_OVER: &str = "--ignore-missing";
 
 const NOTHING_FETCHED: &str = "--missing=allow-any";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefaultRefInfo {
+    pub default_branch: String,
+    pub ref_name: String,
+    pub commit: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LandedCommit {
+    pub merge_commit: Option<String>,
+}
+
+struct FirstParents {
+    answers: Vec<Option<bool>>,
+    positions: HashMap<Vec<u8>, usize>,
+}
+
+struct Mainline {
+    answers: Vec<Option<bool>>,
+    first_parents: Vec<HashMap<Vec<u8>, usize>>,
+}
 
 #[derive(Clone, Debug)]
 pub struct DefaultBranch {
@@ -37,26 +63,47 @@ impl DefaultBranch {
         &self.name
     }
 
+    pub fn head_info(&self) -> Result<Option<DefaultRefInfo>, Error> {
+        let Some(tips) = self.tips()? else {
+            return Ok(None);
+        };
+        let (Some(first_ref), Some(first_tip)) = (self.refs.first(), tips.first()) else {
+            return Ok(None);
+        };
+        Ok(Some(DefaultRefInfo {
+            default_branch: self.name.clone(),
+            ref_name: short_ref(first_ref).to_owned(),
+            commit: first_tip.as_str().to_owned(),
+        }))
+    }
+
     pub fn merged(&self, commits: &[&str]) -> Result<Vec<bool>, Error> {
+        Ok(self
+            .landed(commits)?
+            .into_iter()
+            .map(|entry| entry.is_some())
+            .collect())
+    }
+
+    pub fn landed(&self, commits: &[&str]) -> Result<Vec<Option<LandedCommit>>, Error> {
         let mut seen = HashSet::new();
         let asked: Vec<Oid> = (commits.iter().copied())
             .filter(|commit| seen.insert(*commit))
             .filter_map(Oid::parse)
             .collect();
-        let merged: HashSet<&str> = if asked.is_empty() {
-            HashSet::new()
+        let found: HashMap<Oid, LandedCommit> = if asked.is_empty() {
+            HashMap::new()
+        } else if let Some(tips) = self.tips()? {
+            self.landed_among(&tips, &asked)?
         } else {
-            self.merged_among(&asked)?
-                .into_iter()
-                .map(Oid::as_str)
-                .collect()
+            HashMap::new()
         };
         Ok((commits.iter())
-            .map(|commit| merged.contains(commit))
+            .map(|commit| Oid::parse(commit).and_then(|oid| found.get(&oid).cloned()))
             .collect())
     }
 
-    fn tips(&self) -> Result<Option<Vec<Oid>>, Error> {
+    pub(super) fn tips(&self) -> Result<Option<Vec<Oid>>, Error> {
         let mut ask = vec![
             "rev-parse".to_owned(),
             "--verify".to_owned(),
@@ -76,15 +123,19 @@ impl DefaultBranch {
         Ok(Some(tips))
     }
 
-    fn merged_among<'c>(&self, asked: &'c [Oid]) -> Result<Vec<&'c Oid>, Error> {
-        let Some(tips) = self.tips()? else {
-            return Ok(Vec::new());
-        };
+    pub(super) fn landed_among(
+        &self,
+        tips: &[Oid],
+        asked: &[Oid],
+    ) -> Result<HashMap<Oid, LandedCommit>, Error> {
+        if asked.is_empty() {
+            return Ok(HashMap::new());
+        }
         let input = revision_input(tips.iter().map(|tip| tip.as_str().as_bytes()), asked);
         let outside = ["rev-list", UNKNOWN_PASSED_OVER, NOTHING_FETCHED, "--stdin"];
         let outside = self.git.git(outside).input(input).run()?;
         if !outside.success() {
-            return Ok(Vec::new());
+            return Ok(HashMap::new());
         }
         let outside: HashSet<&[u8]> = lines(&outside.stdout).collect();
         let (listed, inside): (Vec<&Oid>, Vec<&Oid>) = asked
@@ -93,35 +144,44 @@ impl DefaultBranch {
         let known = if inside.is_empty() {
             HashSet::new()
         } else {
-            let names = revision_input([], inside);
-            let known = [
-                "rev-list",
-                "--no-walk",
-                UNKNOWN_PASSED_OVER,
-                NOTHING_FETCHED,
-                "--stdin",
-            ];
-            let known = self.git.git(known).input(names).run()?;
-            if !known.success() {
-                return Ok(Vec::new());
-            }
-            lines(&known.stdout).map(<[u8]>::to_vec).collect()
+            self.known_commits(&inside)?
         };
-        let found = self.in_history(&tips, &listed)?;
+        let found = self.in_history(tips, &listed)?;
         let contained: Vec<&Oid> = asked
             .iter()
             .filter(|commit| known.contains(commit.as_str().as_bytes()) || found.contains(commit))
             .collect();
         if contained.is_empty() || !self.whole_history()? {
-            return Ok(Vec::new());
+            return Ok(HashMap::new());
         }
-        let mut merged = Vec::new();
-        for (commit, mainline) in contained.iter().zip(self.on_mainline(&tips, &contained)?) {
-            if mainline == Some(false) {
-                merged.push(*commit);
+        let mainline = self.on_mainline(tips, &contained)?;
+        let mut landed = HashMap::new();
+        for (commit, on_line) in contained.iter().zip(mainline.answers) {
+            if on_line == Some(false) {
+                let merge_commit = self.find_merge_commit(commit, tips, &mainline.first_parents)?;
+                landed.insert((*commit).clone(), LandedCommit { merge_commit });
             }
         }
-        Ok(merged)
+        Ok(landed)
+    }
+
+    pub(super) fn known_commits(&self, asked: &[&Oid]) -> Result<HashSet<Vec<u8>>, Error> {
+        if asked.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let names = revision_input([], asked.iter().copied());
+        let known = [
+            "rev-list",
+            "--no-walk",
+            UNKNOWN_PASSED_OVER,
+            NOTHING_FETCHED,
+            "--stdin",
+        ];
+        let known = self.git.git(known).input(names).run()?;
+        if !known.success() {
+            return Ok(HashSet::new());
+        }
+        Ok(lines(&known.stdout).map(<[u8]>::to_vec).collect())
     }
 
     fn in_history<'c>(&self, tips: &[Oid], listed: &[&'c Oid]) -> Result<HashSet<&'c Oid>, Error> {
@@ -139,16 +199,18 @@ impl DefaultBranch {
             .collect())
     }
 
-    fn whole_history(&self) -> Result<bool, Error> {
+    pub(super) fn whole_history(&self) -> Result<bool, Error> {
         let shallow = (self.git.git(["rev-parse", "--is-shallow-repository"])).run()?;
         Ok(shallow.success() && lines(&shallow.stdout).eq([b"false".as_slice()]))
     }
 
-    fn on_mainline(&self, tips: &[Oid], contained: &[&Oid]) -> Result<Vec<Option<bool>>, Error> {
+    fn on_mainline(&self, tips: &[Oid], contained: &[&Oid]) -> Result<Mainline, Error> {
         let mut answers = vec![Some(false); contained.len()];
+        let mut first_parents = Vec::with_capacity(tips.len());
         for tip in tips {
-            let on = self.on_first_parents(tip, contained)?;
-            for (answer, on) in answers.iter_mut().zip(on) {
+            let walked = self.on_first_parents(tip, contained)?;
+            first_parents.push(walked.positions);
+            for (answer, on) in answers.iter_mut().zip(walked.answers) {
                 *answer = match (*answer, on) {
                     (Some(true), _) | (_, Some(true)) => Some(true),
                     (Some(false), Some(false)) => Some(false),
@@ -156,25 +218,37 @@ impl DefaultBranch {
                 };
             }
         }
-        Ok(answers)
+        Ok(Mainline {
+            answers,
+            first_parents,
+        })
     }
 
-    fn on_first_parents(&self, tip: &Oid, contained: &[&Oid]) -> Result<Vec<Option<bool>>, Error> {
+    fn on_first_parents(&self, tip: &Oid, contained: &[&Oid]) -> Result<FirstParents, Error> {
         let bound = WALKED_PER_COMMIT * contained.len();
         let walk = [
             "rev-list",
             "--first-parent",
             &format!("--max-count={bound}"),
+            NOTHING_FETCHED,
             tip.as_str(),
             "--",
         ];
         let walked = self.git.git(walk).run()?;
         if !walked.success() {
-            return Ok(vec![None; contained.len()]);
+            return Ok(FirstParents {
+                answers: vec![None; contained.len()],
+                positions: HashMap::new(),
+            });
         }
-        let listed: Vec<&[u8]> = lines(&walked.stdout).collect();
-        let last = listed.last().copied();
-        let listed: HashSet<&[u8]> = listed.into_iter().collect();
+        let listed_vec: Vec<&[u8]> = lines(&walked.stdout).collect();
+        let last = listed_vec.last().copied();
+        let positions: HashMap<Vec<u8>, usize> = listed_vec
+            .iter()
+            .enumerate()
+            .map(|(index, line)| (line.to_vec(), index))
+            .collect();
+        let listed: HashSet<&[u8]> = listed_vec.into_iter().collect();
         let mut answers: Vec<_> = contained
             .iter()
             .map(|commit| history_contains(&listed, bound, commit))
@@ -184,13 +258,13 @@ impl DefaultBranch {
             .map(|(_, commit)| *commit)
             .collect();
         let Some(last) = last.filter(|_| !open.is_empty()) else {
-            return Ok(answers);
+            return Ok(FirstParents { answers, positions });
         };
         let input = revision_input([last], open);
         let below = ["rev-list", "--ancestry-path", NOTHING_FETCHED, "--stdin"];
         let below = self.git.git(below).input(input).run()?;
         if !below.success() {
-            return Ok(answers);
+            return Ok(FirstParents { answers, positions });
         }
         let below: HashSet<&[u8]> = lines(&below.stdout).collect();
         for (answer, commit) in answers.iter_mut().zip(contained) {
@@ -198,6 +272,46 @@ impl DefaultBranch {
                 *answer = Some(false);
             }
         }
-        Ok(answers)
+        Ok(FirstParents { answers, positions })
     }
+
+    fn find_merge_commit(
+        &self,
+        commit: &Oid,
+        tips: &[Oid],
+        first_parents: &[HashMap<Vec<u8>, usize>],
+    ) -> Result<Option<String>, Error> {
+        for (tip, positions) in tips.iter().zip(first_parents) {
+            if positions.is_empty() {
+                continue;
+            }
+            let input = revision_input([commit.as_str().as_bytes()], [tip]);
+            let ask = [
+                "rev-list",
+                "--ancestry-path",
+                "--merges",
+                NOTHING_FETCHED,
+                "--stdin",
+            ];
+            let out = self.git.git(ask).input(input).run()?;
+            if !out.success() {
+                continue;
+            }
+            let oldest = lines(&out.stdout)
+                .filter_map(|line| Some((line, *positions.get(line)?)))
+                .max_by_key(|(_, index)| *index);
+            if let Some((merge, _)) = oldest
+                && let Some(oid) = Oid::from_bytes(merge)
+            {
+                return Ok(Some(oid.as_str().to_owned()));
+            }
+        }
+        Ok(None)
+    }
+}
+
+pub(super) fn short_ref(full: &str) -> &str {
+    full.strip_prefix("refs/remotes/")
+        .or_else(|| full.strip_prefix("refs/heads/"))
+        .unwrap_or(full)
 }

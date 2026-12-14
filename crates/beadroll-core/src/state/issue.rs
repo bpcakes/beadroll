@@ -10,6 +10,7 @@ use super::edges::{DepTags, Deps, Target};
 use super::register::{Registers, StatusEntry};
 use super::small::{IdSet, VecMap};
 use super::texts::{Texts, is_text};
+use super::tips::HolderWork;
 use crate::event::Field;
 use crate::id::EventId;
 use crate::json::{Fields, Int, Object, Value};
@@ -41,6 +42,7 @@ pub struct Issue {
     pub(crate) origin: Origin,
     pub(crate) where_: Option<Arc<Value>>,
     pub(crate) closed_on: Option<Arc<Value>>,
+    pub(crate) holder_work: HolderWork,
     pub(crate) texts: Texts,
 }
 

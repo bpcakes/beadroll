@@ -1,18 +1,18 @@
 mod render;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::json::{Int, Value};
 use beadroll_core::query::{Edges, EpicProgress, SortOrder};
 use beadroll_core::recap::encode_cursor;
-use beadroll_core::state::{Claim, HydratedIssue, Issue, State, Tip};
+use beadroll_core::state::{Claim, Issue, State, WorkTip};
 use beadroll_core::text::{repr, str_of};
 use beadroll_core::view::Brief;
 use beadroll_git::redact_urls_in_text;
 use beadroll_store::{
-    Actor, DefaultBranch, Holder, Label, MetadataRead, OtherThreads, Workspace, current_branch,
-    machine_aliases, projection_selecting,
+    Actor, DefaultBranch, Holder, Label, LandedCommit, MetadataRead, OtherThreads, Workspace,
+    current_branch, machine_aliases, projection_selecting,
 };
 use beadroll_sync::unpublished_count_strict;
 
@@ -59,16 +59,22 @@ pub(crate) struct Standing {
 
 pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, Failure> {
     let others = (reader.replica).and_then(|replica| reader.actor.other_threads(replica));
-    let (view, examined) = projection_selecting(ws, |st| {
+    let (view, ()) = projection_selecting(ws, |st| {
         need_tracker(st)?;
-        let examined = candidates(st, reader.me, others.as_ref());
-        Ok::<_, Failure>((examined.clone(), examined))
+        Ok::<_, Failure>(((), Vec::new()))
     })?;
     let cursor = encode_cursor(&view.placed_heads);
     let waiting_attempts = view.pending_attempts;
     let st = view.state;
     let default_branch = DefaultBranch::find(&ws.settings).ok().flatten();
-    let merged = merged_work(&st, &examined, default_branch.as_ref());
+    let examined = candidates(&st, reader.me, others.as_ref());
+    let peer_issues = peer_claim_issues(&st, reader.me, others.as_ref());
+    let landed = detect_merged(&st, &examined, &peer_issues, default_branch.as_ref());
+    let merged: Vec<&Issue> = examined
+        .iter()
+        .filter(|uid| landed.contains_key(uid))
+        .filter_map(|uid| st.issue(*uid))
+        .collect();
     let elsewhere = match &others {
         Some(others) => held_elsewhere(&st, others),
         None => Vec::new(),
@@ -76,7 +82,7 @@ pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, 
     let branch_now = current_branch(&ws.settings);
     let branch_matches = matching_branch(&st, branch_now.as_deref(), default_branch.as_ref());
     let aliases = machine_aliases(&ws.settings);
-    let active_peers = peer_claims(&st, reader.me, others.as_ref(), &aliases, reader.now);
+    let active_peers = peer_claims(&st, &peer_issues, &landed, &aliases, reader.now);
     let readiness = st.readiness();
     let leverage = st.leverage_with(&readiness);
     let mut ready_issues: Vec<&Issue> =
@@ -125,9 +131,12 @@ pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, 
         lines.push(top_ready_line(&ready_issues, &top_ready));
     }
     let elsewhere = (elsewhere.iter())
-        .map(|held| held.to_claim(&merged, reader.now))
+        .map(|held| held.to_claim(&merged, &landed, reader.now))
         .collect();
-    let merged = merged.iter().map(|issue| merged_issue(issue)).collect();
+    let merged = merged
+        .iter()
+        .map(|issue| merged_issue(issue, landed.get(&issue.uid())))
+        .collect();
     let prefix = st.prefix().filter(|v| v.truthy()).map(str_of);
     Ok(Standing {
         lines,
@@ -237,7 +246,7 @@ fn matching_branch(
         .issues_by_key()
         .into_iter()
         .filter(|i| !st.is_done(i))
-        .filter(|i| i.last_tip().is_some_and(|tip| tip.branch == branch))
+        .filter(|i| effective_branch(i) == Some(branch))
         .map(|i| BranchMatch {
             id: i.key().to_owned(),
             title: i.title().to_owned(),
@@ -249,13 +258,18 @@ fn matching_branch(
     found
 }
 
-fn peer_claims(
-    st: &State,
+fn effective_branch(issue: &Issue) -> Option<&str> {
+    match issue.holder_work_tip() {
+        Some(tip) => tip.branch,
+        None => issue.last_tip().map(|tip| tip.branch),
+    }
+}
+
+fn peer_claim_issues<'s>(
+    st: &'s State,
     me: &Label,
     others: Option<&OtherThreads>,
-    aliases: &std::collections::BTreeMap<String, String>,
-    now: f64,
-) -> Vec<PeerClaim> {
+) -> Vec<&'s Issue> {
     let mut peers = Vec::new();
     for issue in st.issues_by_key() {
         if st.is_done(issue) {
@@ -270,13 +284,37 @@ fn peer_claims(
         if others.is_some_and(|o| o.thread_of(&Holder::from(held)).is_some()) {
             continue;
         }
+        peers.push(issue);
+    }
+    peers
+}
+
+fn peer_claims(
+    st: &State,
+    peer_issues: &[&Issue],
+    landed: &HashMap<EventId, LandedCommit>,
+    aliases: &std::collections::BTreeMap<String, String>,
+    now: f64,
+) -> Vec<PeerClaim> {
+    let mut peers = Vec::new();
+    for &issue in peer_issues {
+        let Some(held) = issue.claim() else {
+            continue;
+        };
+        let branch = match issue.holder_work_tip() {
+            Some(tip) => tip.branch.map(str::to_owned),
+            None => held.branch(),
+        };
+        let entry = landed.get(&issue.uid());
         peers.push(PeerClaim {
             id: issue.key().to_owned(),
             title: issue.title().to_owned(),
             owner: held.owner.to_string(),
             machine: machine_name(aliases, &held.machine).to_owned(),
-            branch: held.branch(),
+            branch,
             activity: ClaimActivity::for_owner(st, held).view(now),
+            merged: entry.is_some(),
+            merge_commit: entry.and_then(|info| info.merge_commit.clone()),
         });
     }
     peers
@@ -358,8 +396,8 @@ impl Elsewhere<'_> {
         if self.state == "provisional" {
             parts.push("provisional".to_owned());
         }
-        if let Some(tip) = self.issue.last_tip() {
-            parts.push(visible(tip.branch));
+        if let Some(branch) = effective_branch(self.issue) {
+            parts.push(visible(branch));
         }
         if self.merged(merged) {
             parts.push("merged".to_owned());
@@ -368,24 +406,35 @@ impl Elsewhere<'_> {
         format!("{} ({})", self.issue.key(), parts.join(", "))
     }
 
-    fn to_claim(&self, merged: &[&Issue], now: f64) -> ElsewhereClaim {
+    fn to_claim(
+        &self,
+        merged: &[&Issue],
+        landed: &HashMap<EventId, LandedCommit>,
+        now: f64,
+    ) -> ElsewhereClaim {
+        let is_merged = self.merged(merged);
         ElsewhereClaim {
             id: self.issue.key().to_owned(),
             owner: self.owner.to_owned(),
             state: self.state,
-            branch: self.issue.last_tip().map(|tip| tip.branch.to_owned()),
+            branch: effective_branch(self.issue).map(str::to_owned),
             activity: self.activity.view(now),
-            merged: self.merged(merged),
+            merged: is_merged,
+            merge_commit: is_merged
+                .then(|| landed.get(&self.issue.uid()))
+                .flatten()
+                .and_then(|entry| entry.merge_commit.clone()),
         }
     }
 }
 
-fn merged_issue(issue: &Issue) -> MergedIssue {
-    let tip = issue.last_tip();
+fn merged_issue(issue: &Issue, entry: Option<&LandedCommit>) -> MergedIssue {
+    let tip = issue.holder_work_tip();
     MergedIssue {
         id: issue.key().to_owned(),
-        branch: tip.map(|tip| tip.branch.to_owned()),
+        branch: tip.and_then(|tip| tip.branch.map(str::to_owned)),
         commit: tip.map(|tip| tip.commit.to_owned()),
+        merge_commit: entry.and_then(|info| info.merge_commit.clone()),
     }
 }
 
@@ -396,7 +445,7 @@ fn candidates(st: &State, me: &Label, others: Option<&OtherThreads>) -> Vec<Even
     };
     let mut found: Vec<&Issue> = (st.issues())
         .filter(|issue| !st.is_done(issue))
-        .filter(|issue| issue.tip_since_created().is_some())
+        .filter(|issue| issue.holder_work_tip_since_created().is_some())
         .filter(|issue| issue.claim().is_none_or(ours))
         .collect();
     found.sort_by(|a, b| (b.updated_at().cmp(a.updated_at())).then_with(|| a.key().cmp(b.key())));
@@ -404,33 +453,43 @@ fn candidates(st: &State, me: &Label, others: Option<&OtherThreads>) -> Vec<Even
     found.into_iter().map(Issue::uid).collect()
 }
 
-fn merged_work<'s>(
-    st: &'s State,
+fn detect_merged(
+    st: &State,
     examined: &[EventId],
+    peer_issues: &[&Issue],
     default: Option<&DefaultBranch>,
-) -> Vec<&'s Issue> {
+) -> HashMap<EventId, LandedCommit> {
     let Some(default) = default else {
-        return Vec::new();
+        return HashMap::new();
     };
-    let worked: Vec<(&Issue, Tip<'_>)> = (examined.iter())
-        .filter_map(|uid| st.issue(*uid))
-        .filter(|issue| {
-            issue
-                .hydrated()
-                .is_ok_and(HydratedIssue::held_on_last_branch)
-        })
-        .filter_map(|issue| Some((issue, issue.last_tip()?)))
-        .filter(|(_, tip)| tip.branch != default.name())
-        .collect();
+    let mut worked: Vec<(EventId, WorkTip<'_>)> = Vec::new();
+    for uid in examined {
+        if let Some(issue) = st.issue(*uid)
+            && let Some(tip) = issue.holder_work_tip_since_created()
+            && tip.branch != Some(default.name())
+        {
+            worked.push((issue.uid(), tip));
+        }
+    }
+    for &issue in peer_issues {
+        if let Some(tip) = issue.holder_work_tip_since_created()
+            && tip.branch != Some(default.name())
+        {
+            worked.push((issue.uid(), tip));
+        }
+    }
     if worked.is_empty() {
-        return Vec::new();
+        return HashMap::new();
     }
     let commits: Vec<&str> = worked.iter().map(|(_, tip)| tip.commit).collect();
-    let Ok(merged) = default.merged(&commits) else {
-        return Vec::new();
+    let Ok(landed) = default.landed(&commits) else {
+        return HashMap::new();
     };
-    (worked.into_iter().zip(merged))
-        .filter(|(_, merged)| *merged)
-        .map(|((issue, _), _)| issue)
-        .collect()
+    let mut out = HashMap::new();
+    for ((uid, _), entry) in worked.into_iter().zip(landed) {
+        if let Some(entry) = entry {
+            out.insert(uid, entry);
+        }
+    }
+    out
 }

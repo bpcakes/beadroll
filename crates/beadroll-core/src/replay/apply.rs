@@ -199,6 +199,7 @@ fn set(c: &Ctx<'_>, issue: &mut Issue, fields: &[(Field, Value)]) -> bool {
             c.write(issue, field, value.clone(), &[]);
         }
     }
+    issue.holder_work.advance_same_branch(c.place);
     true
 }
 
@@ -212,6 +213,11 @@ fn comment(c: &Ctx<'_>, issue: &mut Issue, seq: u64, text: &str, author: Option<
         text: text.to_owned(),
         where_: c.place.cloned(),
     });
+    if issue.holder_work.is_holder(c.who) {
+        issue.holder_work.record_tip(c.place);
+    } else {
+        issue.holder_work.advance_same_branch(c.place);
+    }
     true
 }
 
@@ -231,6 +237,7 @@ fn dep_add(c: &Ctx<'_>, issue: &mut Issue, to: &Target, kind: Option<&str>, meta
         .dep_tags
         .added(edge)
         .insert(c.eid, Meta::of(stamp.into_object()));
+    issue.holder_work.advance_same_branch(c.place);
     true
 }
 
@@ -273,6 +280,7 @@ fn dep_remove(
         }
         DepRemoval::MissingTarget => return false,
     }
+    issue.holder_work.advance_same_branch(c.place);
     true
 }
 
@@ -305,6 +313,7 @@ fn label(c: &Ctx<'_>, issue: &mut Issue, labels: &[String], how: Labels) -> bool
                 .insert(c.eid);
         }
     }
+    issue.holder_work.advance_same_branch(c.place);
     true
 }
 

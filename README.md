@@ -91,7 +91,8 @@ Other agents cannot claim it, and `bead ready` excludes it while held.
 
 `bead claim --next` does `ready`, `claim`, and `show` in one command: it claims
 the first ready issue as the remote has it now, passing over any that another
-agent claimed since your last sync, and prints the issue in full.
+agent claimed since your last sync or whose branch work has already merged into
+the default branch, and prints the issue in full.
 
 On another machine, run these commands in any clone of the same repository:
 
@@ -160,10 +161,13 @@ in a new session:
 bead takeover ID -r "same task, new session"
 ```
 
-`bead prime` also names open issues whose branch a merge commit has brought
-into the default branch, to verify and close. It asks only the local
-repository, and leaves out work that was fast-forwarded, rebased, or squashed,
-which it cannot tell apart from the default branch's own commits.
+`bead prime`, `bead ready`, and `bead claims` also check local Git history
+against the default branch: `prime` and `ready` flag open issues whose branch
+work a merge commit has brought in (with `claim --next` skipping them), and
+`claims` reports whether each active claim's branch has landed, is ahead, or is
+not local. These checks ask only local refs and leave out work that was
+fast-forwarded, rebased, or squashed, which cannot be told apart from the
+default branch's own commits.
 
 Use `--actor NAME` or `BEAD_ACTOR` for an explicit identity. Verify who owns a
 task before taking it over; claims never expire automatically.

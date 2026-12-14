@@ -60,6 +60,8 @@ pub(super) fn claim(
                 c.write_status(issue, "in_progress", None, &[]);
             }
         }
+        issue.holder_work.add_holder(c.name(who));
+        issue.holder_work.record_tip(c.place);
     } else if c.claim.is_none() || takes_over(c.claim, claiming) {
         let next = issue
             .claim_generation
@@ -91,6 +93,15 @@ pub(super) fn claim(
             assignee_before,
         }));
         issue.provisional_claims.retain(|p| *p.owner != *who);
+        let others: Vec<Arc<str>> = issue
+            .provisional_claims
+            .iter()
+            .map(|p| Arc::clone(&p.owner))
+            .collect();
+        issue
+            .holder_work
+            .set_holders(c.name(who), others.into_iter());
+        issue.holder_work.record_tip(c.place);
         c.write_status(issue, "in_progress", None, &[]);
         c.write(issue, ValueField::ASSIGNEE, Value::from(who), &[]);
     } else if c.claim.is_some_and(|held| !held.mine) {
@@ -102,6 +113,9 @@ pub(super) fn claim(
             event: c.eid,
         });
         return Ok(false);
+    } else {
+        issue.holder_work.add_holder(c.name(who));
+        issue.holder_work.record_tip(c.place);
     }
     Ok(true)
 }
@@ -140,6 +154,11 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
         }
     } else {
         return c.stale(issue, OpName::Release, named.cloned());
+    }
+    if issue.holder_work.is_holder(c.who) {
+        issue.holder_work.record_tip(c.place);
+    } else {
+        issue.holder_work.advance_same_branch(c.place);
     }
     true
 }
@@ -185,6 +204,7 @@ pub(super) fn close(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending, kind: Endin
 pub(super) fn reopen(c: &Ctx<'_>, issue: &mut Issue, reason: Option<&str>) -> bool {
     c.write_status(issue, "open", None, &[]);
     issue.closed_on = None;
+    issue.holder_work.clear();
     if let Some(text) = reason.filter(|text| !text.is_empty()) {
         issue.note_reopen(ReopenNote {
             event: c.eid,

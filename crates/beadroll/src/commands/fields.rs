@@ -10,7 +10,7 @@ use beadroll_core::view::{Brief, Detail};
 use super::{Failure, split_args, text};
 
 pub(crate) const BRIEF_FIELDS: &[&[&str]] = &[Brief::FIELD_NAMES];
-pub(crate) const READY_FIELDS: &[&[&str]] = &[Brief::FIELD_NAMES, &["leverage"]];
+pub(crate) const READY_FIELDS: &[&[&str]] = &[Brief::FIELD_NAMES, &["leverage", "landed"]];
 pub(crate) const SEARCH_FIELDS: &[&[&str]] = &[Brief::FIELD_NAMES, &["matches"]];
 pub(crate) const DETAIL_FIELDS: &[&[&str]] =
     &[Detail::FIELD_NAMES, &["claim_history", "reopen_reason"]];

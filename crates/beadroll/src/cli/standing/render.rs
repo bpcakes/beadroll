@@ -6,7 +6,7 @@ use beadroll_store::OtherThreads;
 
 use super::super::output::visible;
 use super::{Elsewhere, SyncStatus};
-use crate::commands::{ActivityView, leverage_tag};
+use crate::commands::{ActivityView, idle_span, leverage_tag};
 
 const NAMED: usize = 5;
 
@@ -17,6 +17,7 @@ pub(crate) struct ElsewhereClaim {
     pub(crate) branch: Option<String>,
     pub(crate) activity: ActivityView,
     pub(crate) merged: bool,
+    pub(crate) merge_commit: Option<String>,
 }
 
 impl From<ElsewhereClaim> for Value {
@@ -30,6 +31,7 @@ impl From<ElsewhereClaim> for Value {
             .activity
             .append_to(fields)
             .with("merged", claim.merged)
+            .with_some("merge_commit", claim.merge_commit)
             .into_value()
     }
 }
@@ -41,6 +43,8 @@ pub(crate) struct PeerClaim {
     pub(crate) machine: String,
     pub(crate) branch: Option<String>,
     pub(crate) activity: ActivityView,
+    pub(crate) merged: bool,
+    pub(crate) merge_commit: Option<String>,
 }
 
 impl From<PeerClaim> for Value {
@@ -51,7 +55,11 @@ impl From<PeerClaim> for Value {
             .with("owner", peer.owner)
             .with("machine", peer.machine)
             .with("branch", peer.branch);
-        peer.activity.append_to(fields).into_value()
+        peer.activity
+            .append_to(fields)
+            .with("merged", peer.merged)
+            .with_some("merge_commit", peer.merge_commit)
+            .into_value()
     }
 }
 
@@ -77,6 +85,7 @@ pub(crate) struct MergedIssue {
     pub(crate) id: String,
     pub(crate) branch: Option<String>,
     pub(crate) commit: Option<String>,
+    pub(crate) merge_commit: Option<String>,
 }
 
 impl From<MergedIssue> for Value {
@@ -85,6 +94,7 @@ impl From<MergedIssue> for Value {
             .with("id", issue.id)
             .with("branch", issue.branch)
             .with("commit", issue.commit)
+            .with_some("merge_commit", issue.merge_commit)
             .into_value()
     }
 }
@@ -206,8 +216,11 @@ pub(super) fn peers_line(peers: &[PeerClaim]) -> String {
             if let Some(b) = &p.branch {
                 parts.push(visible(b));
             }
+            if p.merged {
+                parts.push("merged".to_owned());
+            }
             if let Some(idle) = &p.activity.idle_minutes {
-                parts.push(format!("idle {}", span(idle.as_i128() as f64)));
+                parts.push(format!("idle {}", idle_span(idle.as_i128() as f64)));
             }
             format!("{} ({})", p.id, parts.join(", "))
         })
@@ -271,13 +284,7 @@ pub(super) fn top_ready_line(issues: &[&Issue], previews: &[ReadyPreview]) -> St
 }
 
 pub(super) fn span(minutes: f64) -> String {
-    if minutes < 60.0 {
-        format!("{minutes:.0}m")
-    } else if minutes < 2880.0 {
-        format!("{:.0}h", (minutes / 60.0).trunc())
-    } else {
-        format!("{:.0}d", (minutes / 1440.0).trunc())
-    }
+    idle_span(minutes)
 }
 
 fn listed(names: Vec<String>, command: &str) -> String {
@@ -315,8 +322,8 @@ pub(super) fn elsewhere_line(
 
 pub(super) fn merged_line(merged: &[&Issue]) -> String {
     let names: Vec<String> = (merged.iter())
-        .map(|issue| match issue.last_tip() {
-            Some(tip) => format!("{} ({})", issue.key(), visible(tip.branch)),
+        .map(|issue| match issue.holder_work_branch() {
+            Some(branch) => format!("{} ({})", issue.key(), visible(branch)),
             None => issue.key().to_owned(),
         })
         .collect();

@@ -10,9 +10,9 @@ use crate::id::EventId;
 use crate::json::Value;
 use crate::replay::Batch;
 use crate::state::{
-    Awaiting, ContentSum, DepTags, Edge, IdMap, IdSet, Integrity, Issue, Knowledge, LabelTags,
-    Meta, Origin, Register, Registers, Rename, Stamps, State, StatusEntry, Stored, TextPlace,
-    Texts, ThreadKey, ValueField, VecMap, is_text,
+    Awaiting, ContentSum, DepTags, Edge, HolderWork, IdMap, IdSet, Integrity, Issue, Knowledge,
+    LabelTags, Meta, Origin, Register, Registers, Rename, Stamps, State, StatusEntry, Stored,
+    TextPlace, Texts, ThreadKey, ValueField, VecMap, is_text,
 };
 
 use dangling::{read_dangling, write_dangling};
@@ -249,6 +249,11 @@ pub(super) fn write_issue(w: &mut Writer, issue: &Issue, place: TextPlace, knowl
     w.optional_shared(issue.origin.place.as_ref());
     w.optional_shared(issue.where_.as_ref());
     w.optional_shared(issue.closed_on.as_ref());
+    w.optional_shared(issue.holder_work.tip.as_ref());
+    w.count(issue.holder_work.holders.len());
+    for holder in &issue.holder_work.holders {
+        w.name(holder);
+    }
     let stored = match &issue.texts {
         Texts::There(stored) => (**stored).clone(),
         Texts::Read(place) => summary(issue, *place),
@@ -316,6 +321,10 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
     };
     let where_ = r.optional_shared()?;
     let closed_on = r.optional_shared()?;
+    let holder_work = HolderWork {
+        tip: r.optional_shared()?,
+        holders: r.list(Reader::name)?,
+    };
     let place = TextPlace {
         at: r.number()?,
         len: r.small()?,
@@ -353,6 +362,7 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
         origin,
         where_,
         closed_on,
+        holder_work,
         texts: Texts::There(Box::new(Stored {
             place,
             tags,
