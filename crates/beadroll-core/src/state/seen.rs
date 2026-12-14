@@ -141,6 +141,11 @@ impl Ancestry {
         self.read(self.clocks.get(at).copied().unwrap_or(UNOBSERVED))
     }
 
+    #[cfg(test)]
+    pub(crate) fn clock_entries(&self, at: usize) -> Vec<(ChainId, ChainPos)> {
+        self.clock(at).entries().collect()
+    }
+
     fn read(&self, clock: Clock) -> Seen<'_> {
         let chains = (self.sets.get_index(clock.set.index())).map_or(&[][..], |set| &set[..]);
         let end = clock.start.saturating_add(chains.len());
@@ -422,19 +427,6 @@ impl Knowledge {
     pub(crate) fn who(&self, event: EventId) -> Option<String> {
         let event = self.events.get(&event)?;
         Some(actor_of(event))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn record_of(&self, at: usize) -> Option<String> {
-        let (id, event) = self.events.get_index(at)?;
-        let seen: Vec<(ChainId, ChainPos)> = self.ancestry.clock(at).entries().collect();
-        Some(format!(
-            "{id} {:?} {} {:?} {:?} {seen:?}",
-            event.deps(),
-            event.replica(),
-            event.actor(),
-            self.ancestry.place(at),
-        ))
     }
 }
 

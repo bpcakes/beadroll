@@ -6,9 +6,9 @@ use super::super::{Projection, Record, project};
 use super::history;
 use crate::id::EventId;
 use crate::journal::Event;
-use crate::json::Value;
+use crate::json::{self, Value};
 use crate::projection::tests::HistoryKind;
-use crate::state::{ContentSum, Issue, Knowledge, TextPlace, Texts};
+use crate::state::{ChainId, ChainPos, ContentSum, Issue, Knowledge, Place, TextPlace, Texts};
 
 const ANEW: TextPlace = TextPlace {
     at: u64::MAX,
@@ -22,11 +22,34 @@ pub(super) fn record_of(issue: &Issue, knowledge: &Knowledge) -> Vec<u8> {
     w.finish()
 }
 
+#[derive(Clone, Debug)]
+struct EventRecord {
+    id: EventId,
+    event: Event,
+    place: Place,
+    seen: Vec<(ChainId, ChainPos)>,
+}
+
+impl PartialEq for EventRecord {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.event.deps() == other.event.deps()
+            && self.event.replica() == other.event.replica()
+            && self.place == other.place
+            && self.seen == other.seen
+            && match (self.event.actor(), other.event.actor()) {
+                (Some(a), Some(b)) => json::identical(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Records {
     issues: Vec<(EventId, Vec<u8>)>,
     marked: Vec<bool>,
-    events: Vec<String>,
+    events: Vec<EventRecord>,
     renames: usize,
 }
 
@@ -41,8 +64,13 @@ impl Records {
             marked: (0..state.issues.len())
                 .map(|at| marked(projection, at))
                 .collect(),
-            events: (0..knowledge.events.len())
-                .filter_map(|at| knowledge.record_of(at))
+            events: (knowledge.events.iter().enumerate())
+                .map(|(at, (&id, event))| EventRecord {
+                    id,
+                    event: event.clone(),
+                    place: knowledge.ancestry.place(at),
+                    seen: knowledge.ancestry.clock_entries(at),
+                })
                 .collect(),
             renames: state.renames.len(),
         }
@@ -285,6 +313,24 @@ fn an_issue_changed_moved_or_an_event_changed_is_seen() {
     let mut fewer = read.clone();
     fewer.events.pop();
     assert_eq!(changed(&read, &fewer).event, Some(read.events.len() - 1));
+}
+
+#[test]
+fn a_change_only_in_the_sign_of_an_actor_number_is_seen() {
+    let records = |number| {
+        let mut projection = read_back(7);
+        let events = &mut projection.state.knowledge.events;
+        let (id, event) = events.get_index_mut(4).unwrap();
+        let actor = json::Object::from([("number".into(), Value::Float(number))]);
+        *event = Event::applied(
+            *id,
+            event.deps().into(),
+            event.shared_replica().clone(),
+            Some(Value::from(actor).into()),
+        );
+        Records::of(&projection)
+    };
+    assert_eq!(changed(&records(0.0), &records(-0.0)).event, Some(4));
 }
 
 #[test]
