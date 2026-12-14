@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 
 use beadroll_test_support::{Run, parse_json, printed_id};
 
-use super::fixtures::strict_json;
+use super::fixtures::{local_tracker, strict_json};
 use crate::fixtures::meta_path;
 
 fn mode(path: &Path) -> u32 {
@@ -38,7 +38,7 @@ fn checkout_files_stay_readable_in_a_shared_tree() {
 
 #[test]
 fn human_output_escapes_tab_and_line_separators() {
-    let (_sandbox, machine) = crate::tracker("separators");
+    let (_sandbox, machine) = local_tracker("separators");
     let created = machine.run(["create", "col\tFORGED\u{2028}line\u{202e}title"]);
     created.assert_ok();
     for raw in ['\t', '\u{2028}', '\u{202e}'] {
@@ -91,7 +91,7 @@ fn closed_stdout_on_success_exits_zero_and_store_stays_private() {
 
 #[test]
 fn json_keeps_bidi_text() {
-    let (_sandbox, machine) = crate::tracker("bidi");
+    let (_sandbox, machine) = local_tracker("bidi");
     let title = "bidi-\u{202e}JSON";
     let result = machine.expect_json(["create", title]);
     assert_eq!(result["title"].as_str(), Some(title));
@@ -139,7 +139,7 @@ fn prime_matches_ready_and_help_outside_a_repository_is_silent() {
 
 #[test]
 fn human_output_escapes_terminal_controls() {
-    let (_sandbox, machine) = crate::tracker("terminal");
+    let (_sandbox, machine) = local_tracker("terminal");
     let title = "safe\x1b]52;c;SGVsbG8=\x07\nFORGED: success";
     let created = machine.run(["create", title]);
     created.assert_ok();
@@ -154,7 +154,7 @@ fn human_output_escapes_terminal_controls() {
 
 #[test]
 fn silent_create_still_honors_json_mode() {
-    let (_sandbox, machine) = crate::tracker("silent");
+    let (_sandbox, machine) = local_tracker("silent");
     let created = machine.run_json(["create", "machine result", "--silent"]);
     created.assert_ok();
     let result = parse_json(&created.stdout).unwrap_or_else(|error| {
@@ -216,7 +216,7 @@ fn closed_downstream_pipe_has_defined_quiet_exit() {
 
 #[test]
 fn machine_json_preserves_and_escapes_control_data() {
-    let (_sandbox, machine) = crate::tracker("json-control");
+    let (_sandbox, machine) = local_tracker("json-control");
     let title = "safe\x1b]52;c;SGVsbG8=\x07\nline";
     let result = machine.run_json(["create", title]);
     result.assert_ok();
@@ -246,7 +246,7 @@ fn export_with_json_needs_a_file() {
 
 #[test]
 fn show_text_gives_the_external_ref_and_the_estimate() {
-    let (_sandbox, machine) = crate::tracker("a");
+    let (_sandbox, machine) = local_tracker("a");
     let made = ["create", "x", "--external-ref", "gh-12", "--estimate", "90"];
     let key = machine.expect_json(made)["id"].as_str().unwrap().to_owned();
     let shown = machine.run(["show", key.as_str()]);

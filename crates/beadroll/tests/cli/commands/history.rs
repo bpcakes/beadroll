@@ -8,6 +8,8 @@ use beadroll_core::json::Object;
 use beadroll_core::time::event_time;
 use beadroll_test_support::{Json, Machine, Sandbox, json, json_find, parse_json, segments};
 
+use super::fixtures::local_tracker;
+
 fn rows(machine: &Machine, key: &str) -> Vec<Vec<String>> {
     let run = machine.run(["log", key]);
     run.assert_ok();
@@ -19,7 +21,7 @@ fn rows(machine: &Machine, key: &str) -> Vec<Vec<String>> {
 
 #[test]
 fn log_names_a_named_actor_and_the_fields_a_set_changed() {
-    let (_sandbox, a) = crate::tracker("a");
+    let (_sandbox, a) = local_tracker("a");
     let key = a.create("Named");
     let renamed = a.run(["--actor", "alice", "update", &key, "--title", "Renamed"]);
     renamed.assert_ok();

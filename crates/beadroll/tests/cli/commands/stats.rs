@@ -1,7 +1,7 @@
 use beadroll_core::json::{Format, write};
 use beadroll_test_support::{Json, Machine, sync_in_order};
 
-use super::fixtures::{add_coord, unpublished_error, workspace_dir};
+use super::fixtures::{add_coord, local_tracker, unpublished_error, workspace_dir};
 use crate::fixtures::read_json;
 
 fn epic_with_open_tasks(machine: &Machine) -> String {
@@ -28,7 +28,7 @@ fn assert_scoped_stats(machine: &Machine, key: &str, total: i64, missing: i64) {
 
 #[test]
 fn stats_recomputes_scope_on_text_cache_fallback() {
-    let (_sandbox, m) = crate::tracker("stats");
+    let (_sandbox, m) = local_tracker("stats");
     let epic = epic_with_open_tasks(&m);
     assert_scoped_stats(&m, &epic, 3, 1);
     std::fs::remove_file(workspace_dir(&m).join("projection-texts")).unwrap();
@@ -59,7 +59,7 @@ fn stats_reports_unpublished_error_on_corrupt_meta() {
 
 #[test]
 fn scoped_stats_hydrates_texts_only_for_open_in_scope_issues() {
-    let (_sandbox, m) = crate::tracker("stats");
+    let (_sandbox, m) = local_tracker("stats");
     let epic = epic_with_open_tasks(&m);
     let scoped_closed = m.create_with("Scoped closed without ac", &["--parent", &epic]);
     m.expect_json(["close", &scoped_closed, "-r", "done"]);
