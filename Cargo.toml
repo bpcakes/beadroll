@@ -68,3 +68,5 @@ debug = "line-tables-only"
 debug = false
 [profile.dev.package.beadroll-core]
 opt-level = 2
+[profile.dev.package.regex-lite]
+opt-level = 2
