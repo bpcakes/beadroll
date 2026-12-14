@@ -52,6 +52,12 @@ pub(crate) const HELP_COMMANDS: [&str; 36] = [
     "schema",
 ];
 
+pub(crate) fn local_tracker(name: &str) -> (Sandbox, Machine) {
+    let (sandbox, machine) = crate::fresh_machine(name);
+    machine.git(&["remote", "remove", "origin"]);
+    (sandbox, machine.initialized("ex"))
+}
+
 pub(crate) fn machine(sandbox: &Sandbox, name: &str) -> Machine {
     Machine::new(sandbox, name).initialized("ex")
 }

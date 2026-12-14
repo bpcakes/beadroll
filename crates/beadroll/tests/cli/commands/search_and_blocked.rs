@@ -1,8 +1,10 @@
 use beadroll_test_support::{Json, Machine, json, json_ids};
 
+use super::fixtures::local_tracker;
+
 #[test]
 fn search_snippets_preserve_match_after_expanding_unicode_case_fold() {
-    let (_sandbox, m) = crate::tracker("uni");
+    let (_sandbox, m) = local_tracker("uni");
     let description = format!("{}target_phrase_here", "İ".repeat(100));
     let uni_issue = m.create_with("Unicode case fold", &["-d", &description]);
 
@@ -19,7 +21,7 @@ fn search_snippets_preserve_match_after_expanding_unicode_case_fold() {
 
 #[test]
 fn search_matches_greek_final_sigma_with_snippets() {
-    let (_sandbox, m) = crate::tracker("greek");
+    let (_sandbox, m) = local_tracker("greek");
     let greek = m.create("ΟΣ");
 
     let greek_hits = m.expect_json(["search", "ΟΣ", "--snippets"]);
@@ -31,7 +33,7 @@ fn search_matches_greek_final_sigma_with_snippets() {
 
 #[test]
 fn search_keeps_field_order_and_original_comment_indices_when_capping_snippets() {
-    let (_sandbox, m) = crate::tracker("search");
+    let (_sandbox, m) = local_tracker("search");
     let key = m.create_with("Scope title", &["-d", "scope description"]);
     for text in ["preface", "scope first", "scope last"] {
         m.expect_json(["comments", "add", &key, text]);
@@ -55,7 +57,7 @@ fn search_keeps_field_order_and_original_comment_indices_when_capping_snippets()
 
 #[test]
 fn search_limit_reports_omitted_matches_and_keeps_json_snippets() {
-    let (_sandbox, m) = crate::tracker("limit");
+    let (_sandbox, m) = local_tracker("limit");
     let c1 = m.create_with("Common alpha", &["-p", "0", "-d", "common_term alpha"]);
     let _c2 = m.create_with("Common beta", &["-p", "1", "-d", "common_term beta"]);
     let _c3 = m.create_with("Common gamma", &["-p", "2", "-d", "common_term gamma"]);
@@ -81,7 +83,7 @@ fn search_limit_reports_omitted_matches_and_keeps_json_snippets() {
 
 #[test]
 fn blocked_scopes_results_to_subtree() {
-    let (_sandbox, m) = crate::tracker("blk");
+    let (_sandbox, m) = local_tracker("blk");
     let blk = m.create("Subtree blocker");
     let sub_root = m.create("Scoped root");
     let sub_child = m.create_with("Scoped child", &["--parent", &sub_root]);
@@ -99,7 +101,7 @@ fn blocked_scopes_results_to_subtree() {
 
 #[test]
 fn search_epic_includes_root_and_descendants() {
-    let (_sandbox, m) = crate::tracker("srch");
+    let (_sandbox, m) = local_tracker("srch");
     let epic = m.create_with("OAuth epic root", &["-t", "epic"]);
     let child = m.create_with("OAuth child step", &["--parent", &epic]);
     let leaf = m.create("OAuth solo leaf");
