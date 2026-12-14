@@ -1,3 +1,4 @@
+mod cleanup;
 mod origin;
 
 use std::ffi::{OsStr, OsString};
@@ -47,7 +48,7 @@ pub struct Sandbox {
     root: PathBuf,
     origin: PathBuf,
     bead: PathBuf,
-    _dir: TempDir,
+    dir: TempDir,
 }
 
 impl Sandbox {
@@ -73,7 +74,7 @@ impl Sandbox {
             origin: root.join("origin.git"),
             root,
             bead,
-            _dir: dir,
+            dir,
         };
         sandbox.bare("origin.git");
         let seed = sandbox.clone("seed", None);
@@ -184,19 +185,6 @@ impl Sandbox {
             None,
         );
         path
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = Command::new("chmod")
-            .arg("-R")
-            .arg("u+w")
-            .arg(&self.root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
     }
 }
 
