@@ -1,43 +1,36 @@
-use std::path::Path;
-use std::time::Instant;
-
 use beadroll_test_support::{
-    Json, Machine, REMOTE_SETTLES, Sandbox, json_line, json_member, shell_quoted, wait_until,
+    HeldPush, Json, Machine, REMOTE_SETTLES, Sandbox, json_line, json_member, wait_until,
 };
 
 fn set_up(sandbox: &Sandbox) -> (Machine, String) {
     crate::fixtures::published_issue(sandbox, Machine::new, "a", "ex", "one")
 }
 
-fn wait_for(done: &Path) {
+fn release(sandbox: &Sandbox, held: HeldPush) {
+    assert!(
+        held.stalled(),
+        "bead did not return during the stalled receive"
+    );
+    held.release();
     wait_until("the stalled receive side to finish", REMOTE_SETTLES, || {
-        done.exists()
+        held.finished.exists()
     });
+    sandbox.await_remote_settled();
+    held.uninstall();
 }
 
 #[test]
 fn stalled_receive_with_a_stderr_flood_is_given_up_before_the_stall_ends() {
     let sandbox = crate::sandbox();
     let (a, key) = set_up(&sandbox);
-    let done = sandbox.root().join("hook-done");
-    let script = format!(
-        "cat >/dev/null\nhead -c 204800 /dev/zero | tr '\\0' x >&2\nsleep 8\ntouch \
-         {}\nexit 0\n",
-        shell_quoted(&done)
+    let held = sandbox.hold_first_receive(
+        "pre-receive",
+        "cat >/dev/null\nhead -c 204800 /dev/zero | tr '\\0' x >&2 || exit 1",
     );
-    let hook = sandbox.timed_hook("pre-receive", &script);
     a.bead(["comments", "add", &key, "stalled", "--offline"]);
-    let started = Instant::now();
     let stalled = a.cmd(["sync"]).env("BEAD_NET_TIMEOUT", "1.5").run_json();
-    let took = started.elapsed();
-    assert!(
-        !done.exists(),
-        "bead waited for the stalled receive ({took:?})"
-    );
+    release(&sandbox, held);
     stalled.assert_error_code("REMOTE_UNREACHABLE");
-    wait_for(&done);
-    std::fs::remove_file(&hook).unwrap();
-    sandbox.await_remote_settled();
     let settled = a.run_json(["sync"]);
     settled.assert_ok();
     let info = a.info();
@@ -54,19 +47,12 @@ fn stalled_receive_with_a_stderr_flood_is_given_up_before_the_stall_ends() {
 fn claim_whose_ack_is_held_by_a_slow_post_receive_is_recovered() {
     let sandbox = crate::sandbox();
     let (a, key) = set_up(&sandbox);
-    let gate = sandbox.root().join("slow-once");
-    let done = sandbox.root().join("slow-done");
-    let script = format!(
-        "cat >/dev/null\nif mkdir {} 2>/dev/null; then sleep 4; touch {}; fi\nexit 0\n",
-        shell_quoted(&gate),
-        shell_quoted(&done)
-    );
-    sandbox.timed_hook("post-receive", &script);
+    let held = sandbox.hold_first_receive("post-receive", "cat >/dev/null");
     let printed = a
         .cmd(["claim", &key])
         .env("BEAD_NET_TIMEOUT", "1.5")
         .expect_json();
-    assert!(gate.exists(), "the slow post-receive never ran");
+    release(&sandbox, held);
     let claim = json_member(&printed[0], "claim");
     assert_eq!(
         json_member(claim, "generation").as_i64(),
@@ -78,5 +64,4 @@ fn claim_whose_ack_is_held_by_a_slow_post_receive_is_recovered() {
         json_member(&info, "pending_ownership"),
         &Json::Array(Vec::new())
     );
-    wait_for(&done);
 }
