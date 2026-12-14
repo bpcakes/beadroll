@@ -1,49 +1,36 @@
-//! G27 (`docs/FINDINGS.md`): Link.fetch treats sync.git as ready whenever the directory exists,
-//! and creates it with `git init` in the caller's raw environment. GIT_WORK_TREE at first contact
-//! makes that init fail after mkdir, an init killed midway leaves the same empty directory, and
-//! GIT_OBJECT_DIRECTORY sends sync.git's objects to the caller's directory. Every later sync and
-//! claim then fails with REMOTE_UNREACHABLE ('not a git repository'), documented as 'retry later',
-//! until the user deletes $BEAD_HOME/<ws>/sync.git, although it holds nothing that is not also in
-//! events/ or on the remote.
-
 use std::path::{Path, PathBuf};
 
 use beadroll_test_support::{Machine, Sandbox};
 
-/// Machines a and b, each run of theirs under a scratch global git config
-/// (never the developer's); a publishes its tracker (prefix `wd`) holding one issue, whose key
-/// this returns with them.
-fn set_up(sandbox: &Sandbox) -> (Machine, Machine, String) {
-    let config = sandbox.root().join("global.gitconfig");
-    std::fs::write(&config, "").expect("the scratch config");
-    let (mut a, mut b) = (Machine::new(sandbox, "a"), Machine::new(sandbox, "b"));
-    for m in [&mut a, &mut b] {
-        m.extra
-            .insert("GIT_CONFIG_GLOBAL".into(), config.as_os_str().to_owned());
-        m.extra.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-    }
-    a.bead(["init", "--prefix", "wd"]);
-    let created = a
-        .bead(["create", "one"])
-        .expect("bead create prints the issue");
-    let issue = created["id"].as_str().expect("an id").to_owned();
-    a.bead(["sync"]);
-    (a, b, issue)
+struct Setup {
+    a: Machine,
+    b: Machine,
+    issue: String,
 }
 
-/// `assert_b_works`: after `after`, b's sync and its claim of `issue` succeed, and a, once it
-/// has synced, sees the issue in progress.
+fn set_up(sandbox: &Sandbox) -> Setup {
+    let config = super::scratch_git_config(sandbox, &[]);
+    let [mut a, mut b] = sandbox.machines(["a", "b"]);
+    for m in [&mut a, &mut b] {
+        m.extra.extend(config.clone());
+    }
+    a.bead(["init", "--prefix", "wd"]);
+    let issue = a.create("one");
+    a.sync();
+    Setup { a, b, issue }
+}
+
 fn assert_b_works(a: &Machine, b: &Machine, issue: &str, after: &str) {
-    let sync = b.run(["sync", "--json"]);
+    let sync = b.run_json(["sync"]);
     assert_eq!(sync.returncode(), 0, "sync after {after}: {}", sync.stderr);
-    let claim = b.run(["claim", issue, "--json"]);
+    let claim = b.run_json(["claim", issue]);
     assert_eq!(
         claim.returncode(),
         0,
         "claim after {after}: {}",
         claim.stderr
     );
-    a.bead(["sync"]);
+    a.sync();
     assert_eq!(
         a.show(issue)["status"].as_str(),
         Some("in_progress"),
@@ -51,8 +38,6 @@ fn assert_b_works(a: &Machine, b: &Machine, issue: &str, after: &str) {
     );
 }
 
-/// The names of the files anywhere under `dir`, in the order of a walk that does not enter linked
-/// directories.
 fn files_under(dir: &Path) -> Vec<String> {
     let mut names = Vec::new();
     let mut folders: Vec<PathBuf> = vec![dir.to_path_buf()];
@@ -70,16 +55,14 @@ fn files_under(dir: &Path) -> Vec<String> {
     names
 }
 
-/// G27: GIT_WORK_TREE in the environment at first contact (Link.env strips it for every later
-/// git call, but not for the init) leaves an empty sync.git that wedges the store.
 #[test]
 fn git_work_tree_at_first_contact() {
     let sandbox = crate::sandbox();
-    let (a, b, issue) = set_up(&sandbox);
+    let Setup { a, b, issue } = set_up(&sandbox);
     let first = b
-        .cmd(["sync", "--json"])
+        .cmd(["sync"])
         .env("GIT_WORK_TREE", b.checkout())
-        .run();
+        .run_json();
     assert_eq!(
         first.returncode(),
         0,
@@ -89,33 +72,28 @@ fn git_work_tree_at_first_contact() {
     assert_b_works(&a, &b, &issue, "a first contact with GIT_WORK_TREE set");
 }
 
-/// G27: an empty sync.git (what an init killed or failing after mkdir leaves) is never
-/// completed.
 #[test]
 fn sync_git_left_empty_by_an_interrupted_init_is_completed() {
     let sandbox = crate::sandbox();
-    let (a, b, issue) = set_up(&sandbox);
-    b.bead(["sync"]);
+    let Setup { a, b, issue } = set_up(&sandbox);
+    b.sync();
     let sync_git = b.store().join("sync.git");
     std::fs::remove_dir_all(&sync_git).expect("b's sync.git");
     std::fs::create_dir(&sync_git).expect("an empty sync.git");
     assert_b_works(&a, &b, &issue, "finding sync.git empty");
 }
 
-/// G27: GIT_OBJECT_DIRECTORY at first contact put sync.git's objects in the caller's directory
-/// and left sync.git without objects/, which every later command then failed on. Neither that
-/// first contact nor a later one writes there.
 #[test]
 fn caller_object_directory_never_reaches_sync_git() {
     let sandbox = crate::sandbox();
-    let (a, b, issue) = set_up(&sandbox);
+    let Setup { a, b, issue } = set_up(&sandbox);
     let objects = sandbox.root().join("caller-objects");
     std::fs::create_dir(&objects).expect("the caller's object directory");
     let first = b
-        .cmd(["sync", "--json"])
+        .cmd(["sync"])
         .env("GIT_OBJECT_DIRECTORY", &objects)
-        .run();
-    assert_eq!(first.returncode(), 0, "{}", first.stderr);
+        .run_json();
+    first.assert_ok();
     assert_eq!(
         files_under(&objects),
         Vec::<String>::new(),
@@ -127,12 +105,11 @@ fn caller_object_directory_never_reaches_sync_git() {
         &issue,
         "a first contact with GIT_OBJECT_DIRECTORY set",
     );
-    // and not at a later contact either, sync.git already made: "never", not "not first"
     let later = b
-        .cmd(["sync", "--json"])
+        .cmd(["sync"])
         .env("GIT_OBJECT_DIRECTORY", &objects)
-        .run();
-    assert_eq!(later.returncode(), 0, "{}", later.stderr);
+        .run_json();
+    later.assert_ok();
     assert_eq!(
         files_under(&objects),
         Vec::<String>::new(),
@@ -140,13 +117,11 @@ fn caller_object_directory_never_reaches_sync_git() {
     );
 }
 
-/// G27: a sync.git with HEAD but no objects/ (what an earlier bead left after a first contact
-/// with GIT_OBJECT_DIRECTORY set) is never completed.
 #[test]
 fn sync_git_without_objects_is_completed() {
     let sandbox = crate::sandbox();
-    let (a, b, issue) = set_up(&sandbox);
-    b.bead(["sync"]);
+    let Setup { a, b, issue } = set_up(&sandbox);
+    b.sync();
     let objects = b.store().join("sync.git").join("objects");
     std::fs::remove_dir_all(objects).expect("sync.git's objects");
     assert_b_works(&a, &b, &issue, "finding sync.git without objects/");

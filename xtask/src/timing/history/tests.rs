@@ -1,5 +1,6 @@
 use beadroll_core::journal::Journal;
 use beadroll_core::replay::replay;
+use beadroll_core::state::ClaimEnding;
 
 use super::*;
 
@@ -33,11 +34,7 @@ fn every_event_of_every_shape_applies() {
 #[test]
 fn the_ownership_shape_is_heavy_in_attempts() {
     let files = history(3000, Shape::Ownership);
-    let attempted: usize = files
-        .iter()
-        .flat_map(|machine| &machine.attempts)
-        .map(|(_, data)| data.iter().filter(|b| **b == b'\n').count())
-        .sum();
+    let attempted = attempt_events(&files);
     assert!(
         attempted > 1200,
         "{attempted} of 3000 events in attempt files"
@@ -46,7 +43,7 @@ fn the_ownership_shape_is_heavy_in_attempts() {
     let taken_over = st
         .issues()
         .flat_map(|issue| issue.hydrated().unwrap().claim_history())
-        .filter(|ended| ended.how == "takeover")
+        .filter(|ended| ended.how == ClaimEnding::Takeover)
         .count();
     assert!(taken_over > 50, "{taken_over} takeovers");
     assert!(
@@ -66,7 +63,7 @@ fn the_churn_shape_keeps_its_state_the_size_it_is() {
                     .hydrated()
                     .unwrap()
                     .registers()
-                    .values()
+                    .iter()
                     .map(|tags| tags.len())
                     .sum::<usize>()
             })
@@ -101,20 +98,22 @@ fn the_text_shape_is_mostly_text() {
         })
         .sum();
     let issues = st.issues().count();
-    // a create's description alone is 1.2 KB at least
     assert!(
         text > issues * 2400,
         "{text} bytes of text on {issues} issues"
     );
 }
 
-/// The plain history is the one measured before the ownership shape was added, byte for byte
-/// (its digest is pinned), so earlier records stay comparable.
 #[test]
 fn the_plain_history_is_the_one_always_measured() {
     use sha2::{Digest as _, Sha256};
     let mut digest = Sha256::new();
     for machine in history(2000, Shape::Plain) {
+        assert!(
+            beadroll_core::id::ReplicaId::parse(&machine.replica).is_some(),
+            "{}",
+            machine.replica
+        );
         digest.update(machine.replica.as_bytes());
         digest.update(&machine.segment);
         assert!(machine.attempts.is_empty());
@@ -126,12 +125,10 @@ fn the_plain_history_is_the_one_always_measured() {
         .collect();
     assert_eq!(
         hex,
-        "de17de630f0a4b6dfcd50a0797a6a56a93ada20b0f175a1f885ba1549c8dcbfe"
+        "9659e6eef1e8574b58be22197f3a8fd77d66c0853191f429515bcb1167e6742f"
     );
 }
 
-/// The histories rotate their segments where bead does when `BEAD_ROTATE_BYTES` is unset: a change
-/// to the store's default fails here, not as a timing of another shape.
 #[test]
 fn segments_rotate_at_the_stores_default_size() {
     assert_eq!(

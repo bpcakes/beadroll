@@ -1,66 +1,40 @@
-//! Merges the remote journals into the local store.
-
 mod bootstrap;
+mod types;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use beadroll_core::json::Value;
+use beadroll_core::id::ReplicaId;
+use beadroll_core::journal::JournalOrder;
+use beadroll_core::published::JournalPath;
 use beadroll_core::text::newlines;
+use beadroll_git::Oid;
 use beadroll_store::{
-    FileMode, Memo, Sourced, complete_prefix, extend_segment, layout, pending_files,
-    projection_sourced, read, read_attempt, repair_tail, replica_id, segment_files, write_atomic,
+    FileMode, Memo, Sourced, Unflushed, check_journal_destinations, complete_prefix,
+    extend_segment, pending_files, read, relative, repair_tail, replica_id, segment_files,
+    write_atomic, write_atomic_unflushed,
 };
 
+pub(crate) use self::types::{MergeError, MergeFacts, MergeProgress, Merged};
 use super::Link;
 use crate::error::{Error, OWN_CHAIN};
 use crate::link::write::BlobUse;
-use crate::synchronise::SyncReport;
-use crate::tx::Spent;
+use crate::synchronise::RenameBaseline;
+use crate::tx::{Deferred, DeferredGuard, DeferredOwned, Spent};
+
+#[cfg(test)]
+pub(crate) fn drop_probe(ws: &beadroll_store::Workspace) -> Option<crate::tx::DropProbe> {
+    drop_tests::probe(ws)
+}
 
 const OWN_FORK: &str = "this machine's journal differs from the published one: the same machine \
                         identity is being used from two places. Give one of them a new identity.";
 
-/// `events/<machine>/claims/<id>.json`, the id of `[0-9a-f-]+`.
-fn attempt_shaped(path: &str) -> bool {
-    let parts: Vec<&str> = path.split('/').collect();
-    let [events, machine, claims, file] = parts.as_slice() else {
-        return false;
-    };
-    let Some(id) = file.strip_suffix(".json") else {
-        return false;
-    };
-    *events == layout::EVENTS
-        && !machine.is_empty()
-        && *claims == layout::CLAIMS
-        && !id.is_empty()
-        && id
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
-}
-
-/// `events/<machine>/<digits>.jsonl`.
-fn segment_shaped(path: &str) -> bool {
-    let parts: Vec<&str> = path.split('/').collect();
-    let [events, machine, file] = parts.as_slice() else {
-        return false;
-    };
-    let Some(number) = file.strip_suffix(".jsonl") else {
-        return false;
-    };
-    *events == layout::EVENTS
-        && !machine.is_empty()
-        && !number.is_empty()
-        && number.bytes().all(|b| b.is_ascii_digit())
-}
-
-/// `NAME.fork-<ns>` beside `target`.
 fn fork_path(link: &Link<'_>, target: &Path) -> PathBuf {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     target.with_file_name(format!("{name}.fork-{}", link.ws.settings.clock.real_ns()))
 }
 
-/// The filename without its final suffix.
 fn stem(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     match name.rfind('.') {
@@ -69,188 +43,313 @@ fn stem(path: &Path) -> String {
     }
 }
 
-/// A completed merge owns the checked state and the facts from that same round.
-pub(crate) struct Merged {
-    pub state: Sourced,
-    pub pulled: i64,
-    pub facts: MergeFacts,
-    // Last field: observes destruction after the unused sourced projection, in unit tests only.
-    #[cfg(test)]
-    _drop_probe: Option<crate::tx::DropProbe>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingCleanup {
+    Immediate,
+    Deferred,
 }
 
-#[derive(Default)]
-pub(crate) struct MergeFacts {
-    pub remote_counts: HashMap<String, usize>,
-    pub forks: Vec<String>,
-    pub confirmed: Vec<String>,
-    pub confirmed_events: Vec<Value>,
-}
-
-/// Only a running merge can hold partial facts or remember journal writes.
-struct Merging<'l, 'w> {
+struct Merging<'l, 'w, 'b, 'd> {
     link: &'l mut Link<'w>,
-    facts: MergeFacts,
+    baseline: &'b mut RenameBaseline,
+    pending_cleanup: PendingCleanup,
+    deferred: &'d Deferred,
+    facts: DeferredOwned<'d, MergeFacts>,
     wrote: bool,
+    unflushed: Unflushed,
+    found: Option<DeferredGuard<'d, Sourced>>,
 }
 
 impl Link<'_> {
-    /// Brings in the journals at `tip`, checking this machine's chain, and returns the number of
-    /// events received. Foreign forks are preserved beside their published replacements; an own
-    /// fork fails. Pending attempts found published are confirmed. Call with the store lock held.
-    /// The public report fields retain this operation's facts, including progress before an error.
-    /// Keep this link outside the lock scope: it retains the completed view until its next merge
-    /// or destruction, so freeing a large projection need not hold up other writers.
-    pub fn merge(&mut self, tip: Option<&str>) -> Result<i64, Error> {
-        let mut merging = Merging::new(self);
-        let result = merging.run(tip, SyncReport::Skip);
-        let facts = merging.facts;
+    pub fn merge(&mut self, tip: Option<&Oid>) -> Result<i64, Error> {
+        self.retained = Spent::default();
+        let mut baseline = RenameBaseline::Skip;
+        let mut deferred = Deferred::detached();
+        let (result, facts) = {
+            let mut merging =
+                Merging::new(self, &mut baseline, PendingCleanup::Immediate, &deferred);
+            let outcome = match merging.run(tip) {
+                Ok((_state, pulled)) => Ok(pulled),
+                Err(failed) => Err(failed.error),
+            };
+            let facts = std::mem::take(&mut *merging.facts);
+            (outcome, facts)
+        };
         self.remote_counts = facts.remote_counts;
         self.forks = facts.forks;
-        self.confirmed = facts.confirmed;
-        self.confirmed_events = facts.confirmed_events;
-        let (state, pulled) = result?;
-        self.retained = Spent::from_projection(state.into_projection());
-        Ok(pulled)
+        if let Some(sourced) = deferred.take_sourced() {
+            self.retained = Spent::from_projection(sourced.into_projection());
+        }
+        result
     }
 
-    /// Internal rounds receive a completed merge rather than reading report slots on the link.
-    /// The first requested rename count remains command-wide, even across a failed round.
-    pub(crate) fn merge_from(
+    pub(crate) fn merge_for_sync<'d>(
         &mut self,
-        tip: Option<&str>,
-        count: SyncReport,
-    ) -> Result<Merged, Error> {
-        let mut merging = Merging::new(self);
-        let (state, pulled) = merging.run(tip, count)?;
+        tip: Option<&Oid>,
+        baseline: &mut RenameBaseline,
+        deferred: &'d Deferred,
+    ) -> Result<Merged<'d>, MergeError<'d>> {
+        self.merge_internal(tip, baseline, PendingCleanup::Immediate, deferred)
+    }
+
+    pub(crate) fn merge_from<'d>(
+        &mut self,
+        tip: Option<&Oid>,
+        deferred: &'d Deferred,
+    ) -> Result<Merged<'d>, Error> {
+        let mut baseline = RenameBaseline::Skip;
+        self.merge_internal(tip, &mut baseline, PendingCleanup::Deferred, deferred)
+            .map_err(|failed| failed.error)
+    }
+
+    fn merge_internal<'d>(
+        &mut self,
+        tip: Option<&Oid>,
+        baseline: &mut RenameBaseline,
+        pending_cleanup: PendingCleanup,
+        deferred: &'d Deferred,
+    ) -> Result<Merged<'d>, MergeError<'d>> {
+        let mut merging = Merging::new(self, baseline, pending_cleanup, deferred);
+        let (state, pulled) = match merging.run(tip) {
+            Ok(done) => done,
+            Err(mut failed) => {
+                if merging.wrote || !merging.facts.confirmed.is_empty() {
+                    failed.progress = MergeProgress::Merged;
+                }
+                for path in &merging.facts.confirmed_pending {
+                    let _ = beadroll_store::remove(path);
+                }
+                return Err(failed);
+            }
+        };
+        let progress = if merging.wrote || pulled > 0 || !merging.facts.confirmed.is_empty() {
+            MergeProgress::Merged
+        } else {
+            MergeProgress::Untouched
+        };
         Ok(Merged {
             state,
             pulled,
+            progress,
             facts: merging.facts,
-            #[cfg(test)]
-            _drop_probe: drop_tests::probe(self.ws),
         })
     }
 }
 
-impl<'l, 'w> Merging<'l, 'w> {
-    fn new(link: &'l mut Link<'w>) -> Self {
-        link.retained = Spent::default();
+impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
+    fn new(
+        link: &'l mut Link<'w>,
+        baseline: &'b mut RenameBaseline,
+        pending_cleanup: PendingCleanup,
+        deferred: &'d Deferred,
+    ) -> Self {
         Self {
             link,
-            facts: MergeFacts::default(),
+            baseline,
+            pending_cleanup,
+            deferred,
+            facts: deferred.hold_owned(MergeFacts::default()),
             wrote: false,
+            unflushed: Unflushed::new(),
+            found: None,
         }
     }
 
-    fn run(&mut self, tip: Option<&str>, count: SyncReport) -> Result<(Sourced, i64), Error> {
-        // the memo as it is now: another bead process may have written it since this link last did
+    fn run(
+        &mut self,
+        tip: Option<&Oid>,
+    ) -> Result<(DeferredGuard<'d, Sourced>, i64), MergeError<'d>> {
+        let plain = |error: Error| MergeError {
+            error,
+            unwritten: None,
+            progress: MergeProgress::Untouched,
+        };
         self.link.memo = Some(Memo::load(self.link.ws));
         self.link.known.before_merge();
         let mut pulled: i64 = 0;
-        for path in segment_files(self.link.ws)? {
-            repair_tail(self.link.ws, &path)?;
+        for path in segment_files(self.link.ws).map_err(|e| plain(e.into()))? {
+            if JournalPath::is_canonical_segment(&relative(self.link.ws, &path)) {
+                repair_tail(self.link.ws, &path).map_err(|e| plain(e.into()))?;
+            }
         }
-        // the store's projection, with every whole line its segments hold
-        let found = if count == SyncReport::Collect && self.link.renames_before.is_none() {
-            let found = projection_sourced(self.link.ws)?;
-            self.link.renames_before = Some(found.state().renames().len());
-            Some(found)
+        self.found = if self.baseline.needs_initial_projection() {
+            Some(
+                self.deferred
+                    .projection_sourced(self.link.ws)
+                    .map_err(plain)?,
+            )
         } else {
             None
         };
-        let own = replica_id(&self.link.ws.settings)?;
+        let own = replica_id(&self.link.ws.settings).map_err(|e| plain(e.into()))?;
         let pending: HashMap<String, PathBuf> = pending_files(self.link.ws)
+            .map_err(|e| plain(e.into()))?
             .into_iter()
             .map(|path| (stem(&path), path))
             .collect();
-        if let Some(tip) = tip {
-            let local = self.link.local_blobs(BlobUse::Comparison)?;
-            let listing = self.link.listing(tip)?;
-            if local.is_empty() && pending.is_empty() && self.can_bootstrap(&listing) {
-                pulled += self.bootstrap(tip, &listing)?;
-            } else {
-                for (path, sha) in listing {
-                    let Ok(path) = String::from_utf8(path) else {
-                        continue; // a name no bead writes
-                    };
-                    self.link.known.listed_blob(path.clone(), sha.clone());
-                    if attempt_shaped(&path) {
-                        if self.merge_attempt(tip, &path, &sha, &local, &pending)? {
-                            pulled += 1;
-                        }
-                        continue;
-                    }
-                    if segment_shaped(&path) {
-                        pulled += self.merge_segment(tip, &path, &sha, &local, own.as_deref())?;
-                    }
-                }
+        pulled += match self.merge_listing(tip, &pending, own) {
+            Ok(merged) => merged,
+            Err(error) => {
+                let unwritten = matches!(error, Error::SyncRepoDamaged(_))
+                    .then(|| self.found.take().map(Box::new))
+                    .flatten();
+                return Err(MergeError {
+                    error,
+                    unwritten,
+                    progress: MergeProgress::Untouched,
+                });
             }
-        }
+        };
         self.link.save_memo();
-        // the store's projection, the records merged applied to it, or the journal replayed
-        let merged = match found {
+        let merged = match self.found.take() {
             Some(found) if !self.wrote => found,
-            _ => projection_sourced(self.link.ws)?,
+            _ => self
+                .deferred
+                .projection_sourced(self.link.ws)
+                .map_err(plain)?,
         };
         if let Some(own) = &own
-            && merged.state().chain_breaks().contains_key(own)
+            && merged
+                .as_ref()
+                .is_some_and(|sourced| sourced.state().chain_breaks().contains_key(own.as_str()))
         {
-            return Err(Error::JournalFork(OWN_CHAIN.to_owned()));
+            return Err(plain(Error::JournalFork(OWN_CHAIN.to_owned())));
         }
         Ok((merged, pulled))
     }
 
-    /// Writes `data` to the journal file at `target` (`path` under the store) as published: the
-    /// memo remembers it, and the merge has written.
+    fn merge_listing(
+        &mut self,
+        tip: Option<&Oid>,
+        pending: &HashMap<String, PathBuf>,
+        own: Option<ReplicaId>,
+    ) -> Result<i64, Error> {
+        let mut pulled = 0;
+        if let Some(tip) = tip {
+            let local = self.link.local_blobs(BlobUse::Comparison)?;
+            let listing = self.link.listing(tip)?;
+            check_journal_destinations(
+                self.link.ws,
+                listing
+                    .iter()
+                    .filter_map(|entry| std::str::from_utf8(&entry.path).ok())
+                    .filter_map(JournalPath::canonical),
+            )?;
+            if local.is_empty() && pending.is_empty() && self.can_bootstrap(&listing) {
+                pulled += self.bootstrap(tip, &listing)?;
+            } else {
+                for entry in listing {
+                    let Ok(path) = String::from_utf8(entry.path) else {
+                        continue;
+                    };
+                    let Some(parsed) = JournalPath::canonical(&path) else {
+                        continue;
+                    };
+                    match parsed.kind {
+                        JournalOrder::Attempt => {
+                            if self.merge_attempt(
+                                tip,
+                                &path,
+                                parsed.file,
+                                &entry.oid,
+                                &local,
+                                pending,
+                            )? {
+                                pulled += 1;
+                            }
+                        }
+                        JournalOrder::Sequenced => {
+                            pulled += self.merge_segment(
+                                tip,
+                                &path,
+                                parsed.replica,
+                                &entry.oid,
+                                &local,
+                                own,
+                            )?;
+                        }
+                    }
+                }
+            }
+        }
+        std::mem::take(&mut self.unflushed).flush(&self.link.ws.settings.failpoints)?;
+        Ok(pulled)
+    }
+
     fn write_journal(
         &mut self,
         path: &str,
         target: &Path,
         data: &[u8],
-        blob: Option<&str>,
+        blob: Option<&Oid>,
     ) -> Result<(), Error> {
-        write_atomic(
+        self.before_writing();
+        if self.baseline.is_captured() && target.exists() {
+            self.baseline.unsettle();
+        }
+        write_atomic_unflushed(
             target,
             data,
-            FileMode::Private,
+            &mut self.unflushed,
             &self.link.ws.settings.failpoints,
         )?;
         self.wrote(path, target, data, blob);
         Ok(())
     }
 
-    /// The journal file at `target` (`path` under the store) was written with `data`: the memo
-    /// remembers it, and the merge has written.
-    fn wrote(&mut self, path: &str, target: &Path, data: &[u8], blob: Option<&str>) {
+    fn before_writing(&mut self) {
+        if self.wrote || !self.baseline.needs_initial_projection() {
+            return;
+        }
+        if let Some(found) = self
+            .found
+            .take()
+            .and_then(DeferredGuard::release_for_replacement)
+        {
+            // Release the pre-merge projection before loading the post-merge projection so a
+            // reporting sync does not hold two projections on the heap at once.
+            self.baseline.capture_before_write(self.link.ws, found);
+        }
+    }
+
+    fn wrote(&mut self, path: &str, target: &Path, data: &[u8], blob: Option<&Oid>) {
         self.wrote = true;
         self.link.memo().wrote(path, target, data, blob);
     }
 
-    /// One remote attempt file at `tip`: confirms a pending attempt of ours, copies a new one, or
-    /// replaces a local copy that differs (kept beside it). Whether it was new here.
+    fn retire_pending_twin(&mut self, pending_path: &Path, accepted: &Path) -> Result<(), Error> {
+        beadroll_store::flush_parent(accepted, &self.link.ws.settings.failpoints)?;
+        match self.pending_cleanup {
+            PendingCleanup::Immediate => beadroll_store::remove(pending_path)?,
+            PendingCleanup::Deferred => self
+                .facts
+                .confirmed_pending
+                .push(pending_path.to_path_buf()),
+        }
+        Ok(())
+    }
+
     fn merge_attempt(
         &mut self,
-        tip: &str,
+        tip: &Oid,
         path: &str,
-        sha: &str,
-        local: &BTreeMap<String, String>,
+        file: &str,
+        sha: &Oid,
+        local: &BTreeMap<String, Oid>,
         pending: &HashMap<String, PathBuf>,
     ) -> Result<bool, Error> {
         self.facts.remote_counts.insert(path.to_owned(), 1);
-        let attempt_id = stem(Path::new(path));
+        let attempt_id = file.strip_suffix(".json").unwrap_or(file).to_owned();
         let target = self.link.ws.dir.join(path);
         let ours_pending = pending.get(&attempt_id);
-        if local.get(path).map(String::as_str) == Some(sha) && ours_pending.is_none() {
+        if local.get(path) == Some(sha) && ours_pending.is_none() {
             return Ok(false);
         }
         let theirs = self.link.blob(tip, sha)?;
         if let Some(pending_path) = ours_pending {
-            // the remote has our attempt: it counts, whole
             if read(pending_path)? != theirs {
                 if target.exists() && read(&target)? == theirs {
-                    // a leftover twin of a confirmed attempt; its receipt stays: it was accepted
-                    beadroll_store::remove(pending_path)?;
+                    self.retire_pending_twin(pending_path, &target)?;
                     return Ok(false);
                 }
                 return Err(Error::AttemptFork(format!(
@@ -258,19 +357,15 @@ impl<'l, 'w> Merging<'l, 'w> {
                      id: the machine identity is in use somewhere else"
                 )));
             }
-            if local.get(path).map(String::as_str) != Some(sha) {
+            if local.get(path) != Some(sha) {
                 self.write_journal(path, &target, &theirs, Some(sha))?;
                 self.link.ws.forget_claims(&target);
             }
-            beadroll_store::remove(pending_path)?;
+            self.retire_pending_twin(pending_path, &target)?;
             self.facts.confirmed.push(attempt_id);
-            self.facts
-                .confirmed_events
-                .extend(read_attempt(&target, None));
             return Ok(false);
         }
         let new = if target.exists() {
-            // an immutable file that differs from the accepted copy was damaged here
             write_atomic(
                 &fork_path(self.link, &target),
                 &read(&target)?,
@@ -287,21 +382,17 @@ impl<'l, 'w> Merging<'l, 'w> {
         Ok(new)
     }
 
-    /// One remote segment at `tip`: ours extended to it (what it lacks appended), or, when neither
-    /// is a prefix of the other, a foreign one replaced (ours kept beside it); our own is a fork.
-    /// How many events came in. A segment whose published blob is ours is not read: its lines are
-    /// the remembered ones.
     fn merge_segment(
         &mut self,
-        tip: &str,
+        tip: &Oid,
         path: &str,
-        sha: &str,
-        local: &BTreeMap<String, String>,
-        own: Option<&str>,
+        replica: ReplicaId,
+        sha: &Oid,
+        local: &BTreeMap<String, Oid>,
+        own: Option<ReplicaId>,
     ) -> Result<i64, Error> {
-        let replica = path.split('/').nth(1).unwrap_or_default();
         let target = self.link.ws.dir.join(path);
-        if local.get(path).map(String::as_str) == Some(sha) {
+        if local.get(path) == Some(sha) {
             let lines = self.link.memo().lines(path, &target)?;
             self.facts.remote_counts.insert(path.to_owned(), lines);
             return Ok(0);
@@ -313,7 +404,6 @@ impl<'l, 'w> Merging<'l, 'w> {
         };
         let blob = self.link.blob(tip, sha)?;
         let theirs = complete_prefix(&blob);
-        // what is written is the published blob itself unless an interrupted line was cut from it
         let written = (theirs == blob).then_some(sha);
         self.facts
             .remote_counts
@@ -324,8 +414,8 @@ impl<'l, 'w> Merging<'l, 'w> {
         if theirs.starts_with(&ours) {
             let pulled = newlines(&theirs) as i64 - newlines(&ours) as i64;
             match theirs.get(ours.len()..).filter(|_| !ours.is_empty()) {
-                // what ours lacks, appended: the segment stays the file it was (roll-lqjj.2)
                 Some(more) => {
+                    self.before_writing();
                     extend_segment(&target, more)?;
                     self.wrote(path, &target, &theirs, written);
                 }

@@ -1,6 +1,3 @@
-//! The core behaviours, end to end. Its tests are grouped by subject in the modules
-//! below; the replay test and the helpers they share are here.
-
 mod checkouts;
 mod claims;
 mod compat;
@@ -9,6 +6,7 @@ mod graph;
 mod integrity;
 mod merges;
 mod remotes;
+mod renumbered;
 
 use std::collections::BTreeMap;
 
@@ -20,35 +18,59 @@ use beadroll_core::replay::replay;
 use beadroll_store::{
     Workspace, claim_files, ensure_replica_id, load_journal, read_attempt, segment_files,
 };
-use beadroll_test_support::{Json, Machine, Run, Sandbox, converge, json_ids};
+use beadroll_test_support::{Json, Machine, Run, Sandbox, converge};
 
-/// Machine a owns an initialised tracker with issues X and Y; machine b has synced it.
-pub(crate) fn two_machines(sandbox: &Sandbox) -> (Machine, Machine, String, String) {
-    let a = Machine::new(sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let x = a.bead(["create", "Issue X", "-d", "original"]).unwrap()["id"].clone();
-    let y = a.bead(["create", "Issue Y"]).unwrap()["id"].clone();
-    a.bead(["sync"]);
-    let b = Machine::new(sandbox, "b");
-    b.bead(["sync"]);
-    let text = |v: Json| v.as_str().unwrap().to_owned();
-    (a, b, text(x), text(y))
+struct TwoMachines {
+    a: Machine,
+    b: Machine,
+    x: String,
+    y: String,
 }
 
-/// The machines converge (`beadroll_test_support::converge`); then they must also show the same
-/// issues, claims and conflicts included.
+fn two_machines_with(make: fn(&Sandbox, &str) -> Machine) -> (Sandbox, TwoMachines) {
+    let sandbox = crate::sandbox();
+    let a = make(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex", "--offline"]);
+    let x = a.create_with("Issue X", &["-d", "original", "--offline"]);
+    let y = a.create_with("Issue Y", &["--offline"]);
+    a.sync();
+    let b = make(&sandbox, "b").synced();
+    (sandbox, TwoMachines { a, b, x, y })
+}
+
+fn two_machines() -> (Sandbox, TwoMachines) {
+    two_machines_with(Machine::new)
+}
+
+fn offline_child(machine: &Machine, title: &str, parent: &str) -> String {
+    machine.create_with(title, &["--parent", parent, "--offline"])
+}
+
+#[track_caller]
+fn first_child(machine: &Machine, title: &str, parent: &str) -> String {
+    let child = machine.create_with(title, &["--parent", parent]);
+    assert_eq!(child, format!("{parent}.1"));
+    child
+}
+
+fn sync_renames(machine: &Machine) -> Vec<(String, String)> {
+    let report = machine.expect_json(["sync"]);
+    report["renamed"]
+        .as_array()
+        .expect("renames")
+        .iter()
+        .map(|row| {
+            let key = |name: &str| row[name].as_str().expect("a key").to_owned();
+            (key("from"), key("to"))
+        })
+        .collect()
+}
+
 pub(crate) fn settle(machines: &[&Machine]) {
     converge(machines);
     let views: Vec<String> = machines
         .iter()
-        .map(|m| {
-            let listed = m.bead(["list", "--all", "--limit", "0"]).unwrap();
-            let ids = json_ids(&listed["issues"]);
-            let shown = m
-                .bead(std::iter::once("show".to_owned()).chain(ids))
-                .unwrap();
-            write(&shown, Format::SORTED_ASCII).unwrap()
-        })
+        .map(|m| write(&m.show_listed().unwrap(), Format::SORTED_ASCII).unwrap())
         .collect();
     assert!(
         views.iter().all(|v| *v == views[0]),
@@ -56,13 +78,11 @@ pub(crate) fn settle(machines: &[&Machine]) {
     );
 }
 
-/// Who holds the claim on `issue`, as `show` prints it.
 pub(crate) fn owner(issue: &Json) -> &str {
     let owner = issue["claim"]["owner"].as_str();
     owner.unwrap_or_else(|| panic!("no claim owner in {issue:?}"))
 }
 
-/// The member `key` of every row of the list `rows`, in order.
 pub(crate) fn column(rows: &Json, key: &str) -> Vec<Json> {
     let rows = rows
         .as_array()
@@ -70,7 +90,6 @@ pub(crate) fn column(rows: &Json, key: &str) -> Vec<Json> {
     rows.iter().map(|row| row[key].clone()).collect()
 }
 
-/// The number of items in `list`.
 pub(crate) fn length(list: &Json) -> usize {
     let items = list
         .as_array()
@@ -78,14 +97,12 @@ pub(crate) fn length(list: &Json) -> usize {
     items.len()
 }
 
-/// The exit statuses of `runs`, in ascending order.
 pub(crate) fn sorted_codes(runs: &[Run]) -> Vec<i32> {
     let mut codes: Vec<i32> = runs.iter().map(Run::returncode).collect();
     codes.sort_unstable();
     codes
 }
 
-/// What a reader sees of `journal`: the export and every issue in full, as sorted JSON.
 fn view(journal: Journal) -> String {
     let st = replay(journal).unwrap();
     let mut issues: Vec<_> = st.issues().collect();
@@ -107,14 +124,10 @@ fn view(journal: Journal) -> String {
     write(&Value::Array(vec![export, details]), Format::SORTED_ASCII).unwrap()
 }
 
-/// Replay is the same under every delivery order of the machines' journals, each event delivered
-/// twice; an event whose cause has not arrived waits, never treated as concurrent.
 #[test]
 fn replay_does_not_depend_on_delivery_order() {
-    let sandbox = crate::sandbox();
-    let (a, b, x, y) = two_machines(&sandbox);
-    let c = Machine::new(&sandbox, "c");
-    c.bead(["sync"]);
+    let (sandbox, TwoMachines { a, b, x, y }) = two_machines();
+    let c = Machine::new(&sandbox, "c").synced();
     a.bead(["update", &x, "--priority", "0", "--add-label", "one"]);
     b.bead([
         "update",
@@ -133,7 +146,7 @@ fn replay_does_not_depend_on_delivery_order() {
     b.bead(["claim", &y, "--offline"]);
     settle(&[&a, &b, &c]);
     a.bead(["update", &x, "--notes", "after seeing everything"]);
-    a.bead(["sync"]);
+    a.sync();
 
     let settings = machine_settings(&a);
     let store = a.store();
@@ -141,7 +154,6 @@ fn replay_does_not_depend_on_delivery_order() {
     let ws = Workspace::new(settings.clone(), id, None, None, Default::default()).unwrap();
     let journal = load_journal(&ws).unwrap();
     let expected = view(journal.clone());
-    // the records as the store holds them: a journal keeps only what replay reads of each
     let segments = segment_files(&ws).unwrap().into_iter();
     let mut written: BTreeMap<EventId, Value> = BTreeMap::new();
     for event in segments.flat_map(|path| read_segment(&std::fs::read(path).unwrap(), "", None)) {
@@ -160,7 +172,6 @@ fn replay_does_not_depend_on_delivery_order() {
     for order in orders {
         let mut shuffled = Journal::new();
         for replica in order.iter().chain(&order) {
-            // every event delivered twice
             for id in &journal.settled().unwrap().order()[replica] {
                 shuffled.add(written[id].clone(), replica, "", JournalOrder::Sequenced);
             }
@@ -174,8 +185,13 @@ fn replay_does_not_depend_on_delivery_order() {
     }
     let own = ensure_replica_id(&settings).unwrap();
     let mut partial = Journal::new();
-    for id in &journal.settled().unwrap().order()[&own] {
-        partial.add(written[id].clone(), &own, "", JournalOrder::Sequenced);
+    for id in &journal.settled().unwrap().order()[own.as_str()] {
+        partial.add(
+            written[id].clone(),
+            own.as_str(),
+            "",
+            JournalOrder::Sequenced,
+        );
     }
     let st = replay(partial).unwrap();
     assert!(!st.pending().is_empty());
@@ -187,8 +203,6 @@ fn replay_does_not_depend_on_delivery_order() {
     assert!(waiting.join(" ").contains("after seeing everything"));
 }
 
-/// Every order of `items[at..]` after `items[..at]`, in lexicographic order of the items' places
-/// in `items`.
 fn permutations(items: &mut Vec<String>, at: usize, out: &mut Vec<Vec<String>>) {
     if at == items.len() {
         out.push(items.clone());

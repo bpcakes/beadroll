@@ -1,52 +1,91 @@
-//! What the unit tests that run bead in this process share: a machine of the sandbox with a
-//! tracker, its store opened as its runs open it, and its actor.
-
-use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
-use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use beadroll_core::json::Object;
-use beadroll_store::{Actor, Settings, Workspace};
-use beadroll_test_support::{Machine, Sandbox, built_bead, json};
+use beadroll_core::op::OpName;
+use beadroll_store::{Configuration, Workspace};
+use beadroll_sync::AttemptEvent;
+use beadroll_test_support::events::uid;
+pub(crate) use beadroll_test_support::store::{actor, settings, without_origin, workspace};
+use beadroll_test_support::{Gate, Machine, Sandbox, alongside, built_bead, git};
 
-/// The settings of `machine`'s runs, from its checkout, with `vars` set besides.
-pub(crate) fn settings(machine: &Machine, vars: &[(&str, &str)]) -> Arc<Settings> {
-    let mut env: BTreeMap<OsString, OsString> = machine.env(None, "codex");
-    for (name, value) in vars {
-        env.insert((*name).into(), (*value).into());
+use crate::commands::{Held, Line, Reply};
+
+impl Reply {
+    pub(crate) fn result(self) -> beadroll_core::json::Value {
+        let text = self.json.encode().expect("reply encodes");
+        beadroll_core::json::parse(text.as_bytes())
+            .expect("valid JSON reply")
+            .value
     }
-    let settings = Settings::from_process(
-        env,
-        Some(machine.checkout().to_path_buf()),
-        std::env::var_os("HOME").unwrap_or_default(),
-        std::env::temp_dir(),
-        &|_| None,
-    );
-    Arc::new(settings.expect("the machine's settings"))
 }
 
-/// Opens the machine's store in-process, as its runs open it, with `vars` in its environment.
-pub(crate) fn workspace(machine: &Machine, origin: &Path, vars: &[(&str, &str)]) -> Workspace {
-    let store = machine.store();
-    let id = store
-        .file_name()
-        .and_then(OsStr::to_str)
-        .expect("a store id");
-    let origin = Some(origin.as_os_str().to_owned());
-    Workspace::new(settings(machine, vars), id, None, origin, Object::new()).expect("the store")
+pub(crate) fn texts(lines: &[Line]) -> Vec<String> {
+    lines.iter().map(Line::text).collect()
 }
 
-/// The actor of the machine's in-process runs.
-pub(crate) fn actor(machine: &Machine) -> Actor {
-    let thread = format!("{}-thread-0001", machine.name());
-    Actor::writable(json!({"agent": "codex", "thread": thread}))
+fn local_machine() -> (Sandbox, Machine) {
+    let (sandbox, machine) = Sandbox::new(built_bead()).with_machine("a");
+    (sandbox, machine.with_bead(built_bead()))
 }
 
-/// A machine with a tracker (prefix `ex`), in a sandbox whose remote it publishes to.
 pub(crate) fn tracker() -> (Sandbox, Machine) {
-    let sandbox = Sandbox::new(built_bead());
-    let machine = Machine::new(&sandbox, "a");
-    machine.bead(["init", "--prefix", "ex"]);
-    (sandbox, machine)
+    let (sandbox, machine) = local_machine();
+    (sandbox, machine.initialized("ex"))
+}
+
+pub(crate) fn tracker_without_remote() -> (Sandbox, Machine) {
+    let (sandbox, machine) = local_machine();
+    git(["remote", "remove", "origin"], Some(machine.checkout()));
+    (sandbox, machine.initialized("ex"))
+}
+
+#[derive(Debug)]
+pub(crate) struct Probe(Arc<AtomicUsize>);
+
+impl Held for Probe {}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+pub(crate) fn probe() -> (Probe, Arc<AtomicUsize>) {
+    let freed = Arc::new(AtomicUsize::new(0));
+    (Probe(Arc::clone(&freed)), freed)
+}
+
+pub(crate) fn attempt(event_id: u64, op: OpName, issue: u64) -> AttemptEvent {
+    AttemptEvent {
+        id: uid(event_id),
+        op,
+        issue: uid(issue),
+    }
+}
+
+pub(crate) fn conflicting_remotes() -> (Sandbox, Workspace) {
+    let (sandbox, machine) = tracker();
+    let other = sandbox.bare("other.git");
+    machine.bead(["sync", "--remote", other.to_str().expect("a path")]);
+    let elsewhere = sandbox.root().join("elsewhere.git");
+    let config = Configuration::default()
+        .with_remote(elsewhere.to_str().expect("a path"))
+        .unwrap();
+    (sandbox, without_origin(&machine, config))
+}
+
+pub(crate) fn check_release_before_read<T>(run: impl FnOnce(&Workspace, Probe) -> T) -> T {
+    let (sandbox, machine) = tracker();
+    let gate = Gate::new(&sandbox, "publish-reads");
+    let held = gate.at("projection.read");
+    let ws = workspace(&machine, sandbox.origin(), &[("BEAD_FAILPOINTS", &held)]);
+    let (probe, freed) = probe();
+    let (answer, met) = alongside(
+        || run(&ws, probe),
+        |done| gate.meet(done, || freed.load(Ordering::SeqCst)),
+    );
+    assert_eq!(met, Some(1), "freed by the time the publish read a state");
+    assert_eq!(ws.settings.failpoints.hits("projection.read"), 1);
+    assert_eq!(freed.load(Ordering::SeqCst), 1, "and not again");
+    answer
 }

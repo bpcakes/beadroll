@@ -1,61 +1,37 @@
-//! When an issue ends, so do its claims: no claim outlives a tombstone (Q05), and an offline
-//! close ends the provisional claims it saw (Q11).
-
 use std::path::PathBuf;
 
-use beadroll_store::glob_ending;
-use beadroll_test_support::{Machine, code, json, printed_id};
+use beadroll_test_support::{Machine, json};
 
-/// Q05: a terminal tombstone transition must not survive with a live claim.
+use crate::fixtures::{confirmed_attempts, exchange, pending_attempts};
+
 #[test]
 fn tombstone_update_cannot_leave_a_releasable_claim() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "q05-tombstone");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(a.bead(["create", "delete me"]));
-    a.bead(["sync"]);
-    let result = a.run(["update", &key, "--claim", "--status", "tombstone", "--json"]);
-    // this spelling is refused in favour of `delete`, and nothing of the claim is left anywhere
-    assert_eq!(result.returncode(), 1, "{}", result.stdout);
-    assert_eq!(code(&result), "VALIDATION");
+    let (sandbox, a) = crate::tracker("q05-tombstone");
+    let key = a.create("delete me");
+    a.sync();
+    let result = a.run_json(["update", &key, "--claim", "--status", "tombstone"]);
+    result.assert_exit(1).assert_error_code("VALIDATION");
     let shown = a.show(&key);
     assert_eq!(shown["status"], json!("open"));
     assert!(shown.get("claim").is_none(), "{shown:?}");
-    assert_eq!(
-        glob_ending(&a.store().join("pending"), ".json"),
-        Vec::<PathBuf>::new()
-    );
-    // events/*/claims/*.json
-    let claims: Vec<PathBuf> = glob_ending(&a.store().join("events"), "")
-        .iter()
-        .flat_map(|replica| glob_ending(&replica.join("claims"), ".json"))
-        .collect();
-    assert_eq!(claims, Vec::<PathBuf>::new());
-    let peer = Machine::new(&sandbox, "q05-rejected-peer");
-    peer.bead(["sync"]);
+    assert_eq!(pending_attempts(&a), Vec::<PathBuf>::new());
+    assert_eq!(confirmed_attempts(&a), Vec::<PathBuf>::new());
+    let peer = Machine::new(&sandbox, "q05-rejected-peer").synced();
     assert_eq!(peer.show(&key)["status"], json!("open"));
     assert!(peer.show(&key).get("claim").is_none());
 }
 
-/// Q11: close clears seen provisional claims but preserves concurrent ones.
 #[test]
 fn offline_close_ends_a_provisional_claim() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "q11-provisional");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(a.bead(["create", "offline work"]));
-    a.bead(["sync"]);
-    let concurrent = Machine::new(&sandbox, "q11-concurrent");
-    concurrent.bead(["sync"]);
+    let (sandbox, a) = crate::tracker("q11-provisional");
+    let key = a.create("offline work");
+    a.sync();
+    let concurrent = Machine::new(&sandbox, "q11-concurrent").synced();
 
-    // This claim has an earlier id but was made from a stale frontier, so A's later close did not
-    // see it and must not erase it.
     concurrent.bead(["claim", &key, "--offline"]);
     a.bead(["claim", &key, "--offline"]);
     a.bead(["close", &key, "--offline"]);
-    a.bead(["sync"]);
-    concurrent.bead(["sync"]);
-    a.bead(["sync"]);
+    exchange(&a, &concurrent);
     let shown = a.show(&key);
     assert_eq!(shown["status"], json!("closed"));
     let provisional = shown
@@ -66,7 +42,7 @@ fn offline_close_ends_a_provisional_claim() {
     assert_eq!(provisional.len(), 1, "{provisional:?}");
     let owner = provisional[0]["owner"].as_str().unwrap();
     assert!(owner.contains("q11-concurrent-thread"), "{owner}");
-    let claims = a.bead(["claims"]).unwrap()["claims"].clone();
+    let claims = a.expect_json(["claims"])["claims"].clone();
     let claims = claims.as_array().unwrap();
     assert_eq!(claims.len(), 1, "{claims:?}");
     let owner = claims[0]["owner"].as_str().unwrap();

@@ -1,25 +1,28 @@
-//! Sync and ownership protocols: local transactions, remote
-//! fetch/merge/publish, maintenance, pending-attempt settlement, unpublished counts, receipts and
-//! fences.
-//!
-//! Commands try up to [`ROUNDS`] rounds. Between rounds they wait outside the store lock for a
-//! random duration up to `0.1 × 2^(attempt − 1)` seconds, capped at two seconds.
-
+mod counts;
 mod error;
 mod link;
 mod ownership;
 mod receipts;
 mod synchronise;
+#[cfg(test)]
+mod testing;
 mod tx;
 
 pub use beadroll_git::PushOutcome;
+pub use counts::{unpublished_count, unpublished_count_from, unpublished_count_strict};
 pub use error::Error;
 pub use link::{Link, PublishMode};
-pub use ownership::{Mode, Settled, coordinated, settle_pending};
+pub use ownership::{
+    Coordinated, Mode, coordinated_for_answer, coordinated_for_answer_with_state,
+    coordinated_until_answered, coordinated_until_answered_with_state,
+};
+pub use receipts::{Accepted, AttemptEvent};
 pub use synchronise::{
-    NetworkMode, ROUNDS, Synced, adopt_published, destination, pause, publish_soon,
-    publish_soon_at, publish_soon_to, refused, synchronise, unpublished_count,
+    ExchangeOutcome, NetworkMode, ROUNDS, SyncAttempt, SyncFailureKind, SyncSideEffects, Synced,
+    destination, publish_exchange_at, publish_exchange_to, publish_soon, publish_soon_at,
+    publish_soon_to, synchronise, synchronise_into,
 };
 pub use tx::{
-    Attempt, Emitter, Spent, Tx, drop_pending, locked, writing, writing_spent, writing_state,
+    Attempt, Emitter, Minted, OwnershipAttempt, Spent, Tx, locked, writing, writing_spent,
+    writing_state,
 };

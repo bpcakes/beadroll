@@ -1,110 +1,53 @@
-//! G52: a store directory bead cannot read, or a store path that is not a directory, is an `IO`
-//! error. Reading it as "no journal here" made readers say `NOT_INITIALIZED` ("run bead init"),
-//! `info` exit 0 with no issues, and an unreadable `claims/` turn a claimed issue ready. These tests
-//! skip as root, whom directory modes do not stop, by returning at once.
+use beadroll_test_support::{
+    Machine, RestoreMode, Sandbox, json_id, parse_json, skipped_as_root, sync_in_order,
+};
+use std::path::PathBuf;
 
-use std::fs::Permissions;
-use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
+use crate::fixtures::error_message;
 
-use beadroll_test_support::{Json, Machine, Run, parse_json, printed_id, skipped_as_root};
-
-/// A failed JSON call's code and message; success returns `None` and stdout. A crash returns
-/// `TRACEBACK`; an unstructured failure returns `UNSTRUCTURED`, both with stderr.
-fn failed_call(run: &Run) -> (Option<String>, String) {
-    if run.returncode() == 0 {
-        return (None, run.stdout.clone());
-    }
-    if let Ok(document) = parse_json(&run.stderr) {
-        let error = &document["error"];
-        if let (Some(code), Some(message)) = (error["code"].as_str(), error["message"].as_str()) {
-            return (Some(code.to_owned()), message.to_owned());
-        }
-    }
-    let label = if run.crashed() {
-        "TRACEBACK"
-    } else {
-        "UNSTRUCTURED"
-    };
-    (Some(label.to_owned()), run.stderr.clone())
-}
-
-/// This machine's own journal directory, `events/<the id in replica.json>`.
 fn own_journal(machine: &Machine) -> PathBuf {
-    let replica = std::fs::read_to_string(machine.home().join("replica.json")).unwrap();
-    let replica = parse_json(&replica).unwrap();
-    let id = replica.get("id").and_then(Json::as_str).expect("an id");
-    machine.store().join("events").join(id)
+    machine.store().join("events").join(machine.replica_id())
 }
 
-/// Gives `path` the requested mode until the guard drops, then restores its old mode before
-/// the sandbox is removed.
-struct Unreadable {
-    path: PathBuf,
-    old: u32,
+fn tracker(sandbox: &Sandbox) -> (Machine, String) {
+    let a = Machine::new(sandbox, "store-a").initialized("ex");
+    let key = a.create("x");
+    (a, key)
 }
 
-impl Unreadable {
-    fn new(path: &Path, mode: u32) -> Unreadable {
-        let old = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        std::fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
-        Unreadable {
-            path: path.to_owned(),
-            old,
-        }
+fn assert_unreadable(machine: &Machine, key: &str) {
+    for args in [&["show", key, "--json"][..], &["info", "--json"]] {
+        error_message(&machine.run(args), "IO");
     }
 }
 
-impl Drop for Unreadable {
-    fn drop(&mut self) {
-        let _ = std::fs::set_permissions(&self.path, Permissions::from_mode(self.old));
-    }
-}
-
-/// G52: an unreadable journal directory makes `show` report IO naming the directory, not a
-/// missing tracker.
 #[test]
 fn unlistable_own_journal_is_io_not_no_tracker() {
     if skipped_as_root("root ignores directory modes") {
         return;
     }
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "g52-a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(a.bead(["create", "x"]));
+    let (a, key) = tracker(&sandbox);
     let journal = own_journal(&a);
-    let _mode = Unreadable::new(&journal, 0o000);
-    let (code, message) = failed_call(&a.run(["show", &key, "--json"]));
-    assert_eq!(code.as_deref(), Some("IO"), "{message}");
+    let _mode = RestoreMode::set(&journal, 0o000);
+    let message = error_message(&a.run_json(["show", &key]), "IO");
     let journal = journal.to_str().unwrap();
     assert!(message.contains(journal), "{journal} not in {message}");
 }
 
-/// G52: with `claims/` unreadable, `ready` answers `IO`, instead of showing the claimed issue
-/// open and listing it (exit 0).
 #[test]
 fn unlistable_claims_do_not_turn_a_claimed_issue_ready() {
     if skipped_as_root("root ignores directory modes") {
         return;
     }
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "g52-a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(a.bead(["create", "x"]));
+    let (a, key) = tracker(&sandbox);
     a.bead(["update", &key, "--claim"]);
     assert_eq!(a.show(&key)["status"].as_str(), Some("in_progress"));
-    let _mode = Unreadable::new(&own_journal(&a).join("claims"), 0o000);
-    let (code, message) = failed_call(&a.run(["ready", "--json"]));
-    assert_eq!(
-        code.as_deref(),
-        Some("IO"),
-        "ready answered from a journal it could not read: {message}"
-    );
+    let _mode = RestoreMode::set(&own_journal(&a).join("claims"), 0o000);
+    error_message(&a.run_json(["ready"]), "IO");
 }
 
-/// G52: a create while the own journal cannot be listed is refused with `IO`, not acknowledged
-/// and then missing afterwards (it started a second chain, reported as a copied machine
-/// identity).
 #[test]
 fn create_into_an_unlistable_journal_is_refused_not_lost() {
     if skipped_as_root("root ignores directory modes") {
@@ -112,24 +55,18 @@ fn create_into_an_unlistable_journal_is_refused_not_lost() {
     }
     let sandbox = crate::sandbox();
     let (a, b) = (
-        Machine::new(&sandbox, "g52-a"),
-        Machine::new(&sandbox, "g52-b"),
+        Machine::new(&sandbox, "store-a"),
+        Machine::new(&sandbox, "store-b"),
     );
     a.bead(["init", "--prefix", "ex"]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    sync_in_order(&[&a, &b]);
     b.bead(["create", "first"]);
-    // writable and searchable, not listable
-    let _mode = Unreadable::new(&own_journal(&b), 0o300);
-    let (code, message) = failed_call(&b.run(["create", "second", "--json"]));
-    if code.is_none() {
-        // acknowledged: it must then exist
-        let key = parse_json(&message).unwrap()["id"]
-            .as_str()
-            .expect("an id")
-            .to_owned();
-        std::fs::set_permissions(own_journal(&b), Permissions::from_mode(0o700)).unwrap();
-        let shown = b.run(["show", &key, "--json"]);
+    let mode = RestoreMode::set(&own_journal(&b), 0o300);
+    let result = b.run_json(["create", "second"]);
+    if result.returncode() == 0 {
+        let key = json_id(&parse_json(&result.stdout).unwrap());
+        drop(mode);
+        let shown = b.run_json(["show", &key]);
         assert_eq!(
             shown.returncode(),
             0,
@@ -137,46 +74,30 @@ fn create_into_an_unlistable_journal_is_refused_not_lost() {
             shown.stderr.trim()
         );
     }
-    assert_eq!(code.as_deref(), Some("IO"), "{message}");
+    error_message(&result, "IO");
 }
 
-/// G52: `BEAD_HOME` naming a regular file is `IO` for `show` and `info`, as it is for `create`
-/// on the same store, not `NOT_INITIALIZED` for `show` and exit 0 with no issues for `info`.
 #[test]
 fn store_that_is_not_a_directory_is_io() {
     if skipped_as_root("root ignores directory modes") {
         return;
     }
     let sandbox = crate::sandbox();
-    let mut a = Machine::new(&sandbox, "g52-a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(a.bead(["create", "x"]));
+    let (mut a, key) = tracker(&sandbox);
     let not_a_dir = sandbox.root().join("home-file");
     std::fs::write(&not_a_dir, "not a directory\n").unwrap();
     a.extra
         .insert("BEAD_HOME".into(), not_a_dir.into_os_string());
-    for args in [vec!["show", key.as_str()], vec!["info"]] {
-        let (code, message) = failed_call(&a.run(args.iter().chain(&["--json"])));
-        assert_eq!(code.as_deref(), Some("IO"), "{}: {message}", args[0]);
-    }
+    assert_unreadable(&a, &key);
 }
 
-/// G52: an inaccessible workspace store makes both `show` and `info` report IO. Neither may
-/// treat EACCES as an absent tracker. Skip under root, where chmod does not enforce this
-/// denial.
 #[test]
 fn unenterable_store_is_io_not_no_tracker() {
     if skipped_as_root("root ignores directory modes") {
         return;
     }
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "g52-a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(a.bead(["create", "x"]));
-    // its mode comes back before the sandbox goes, which could not remove it otherwise
-    let _mode = Unreadable::new(&a.store(), 0o000);
-    for args in [vec!["show", key.as_str()], vec!["info"]] {
-        let (code, message) = failed_call(&a.run(args.iter().chain(&["--json"])));
-        assert_eq!(code.as_deref(), Some("IO"), "{}: {message}", args[0]);
-    }
+    let (a, key) = tracker(&sandbox);
+    let _mode = RestoreMode::set(&a.store(), 0o000);
+    assert_unreadable(&a, &key);
 }

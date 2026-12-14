@@ -1,32 +1,10 @@
-//! G04 (`docs/FINDINGS.md`): re-running `init --tracked` rewrote `.beadroll.json` from scratch,
-//! dropping `ref`, `where` and unknown keys (two refs, so two owners).
-//!
-//! G04: `init --tracked` rebuilds .beadroll.json from scratch, keeping only workspace and remote.
-
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use beadroll_core::json::{Format, Object, write};
 use beadroll_test_support::{
-    Json, Machine, Run, git, json, json_line, parse_json, path_text, segments,
+    Json, Machine, Run, git, json, json_line, parse_json, path_text, sync_in_order,
 };
 
-/// Commits `machine`'s .beadroll.json and pushes it to origin's `main`.
-fn commit_config(machine: &Machine) {
-    git(["add", ".beadroll.json"], Some(machine.checkout()));
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
-    git(
-        identity
-            .into_iter()
-            .chain(["commit", "-q", "-m", "tracker"]),
-        Some(machine.checkout()),
-    );
-    git(
-        ["push", "-q", "origin", "HEAD:main"],
-        Some(machine.checkout()),
-    );
-}
-
-/// The owner a successful claim reports, or the error of a refused one.
 fn outcome(run: &Run) -> String {
     if run.returncode() != 0 {
         return run.stderr.trim().chars().take(200).collect();
@@ -41,7 +19,6 @@ fn outcome(run: &Run) -> String {
     format!("confirmed owner {}", owner.as_str().expect("an owner"))
 }
 
-/// The JSON object held by path.
 fn read_object(path: &Path) -> Object {
     let read = std::fs::read_to_string(path).unwrap();
     match parse_json(&read) {
@@ -53,45 +30,36 @@ fn read_object(path: &Path) -> Object {
     }
 }
 
-/// Writes config as ASCII-escaped JSON with one-space indentation and a final newline.
-fn write_indented(path: &Path, config: Object) {
-    let written = write(&Json::from(config), Format::INDENTED).expect("a config");
-    std::fs::write(path, written + "\n").unwrap();
-}
-
-/// `config.update(members)`: each member replaced in place, or added at the end.
-fn update(config: &mut Object, members: Json) {
+fn init_with(machine: &Machine, options: &[&str], members: Json) -> PathBuf {
+    machine.bead(
+        ["init", "--prefix", "ex", "--tracked"]
+            .iter()
+            .chain(options),
+    );
+    let path = machine.checkout().join(".beadroll.json");
+    let mut config = read_object(&path);
     let Json::Object(members) = members else {
         panic!("{members:?} is not an object");
     };
     config.extend(*members);
+    let written = write(&Json::from(config), Format::INDENTED).expect("a config");
+    std::fs::write(&path, written + "\n").unwrap();
+    path
 }
 
-/// G04: re-running `init --tracked --remote X` keeps `"where": false`, `"ref"` and keys bead
-/// does not know; without them the next event records branch and commit again and the
-/// checkout changes ref.
 #[test]
 fn reinit_keeps_where_false_ref_and_unknown_keys() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "g04");
-    let made = m.run(["init", "--prefix", "ex", "--tracked", "--json"]);
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
-    let config_path = m.checkout().join(".beadroll.json");
-    let mut config = read_object(&config_path);
-    update(
-        &mut config,
+    let (sandbox, m) = crate::fresh_machine("reinit");
+    let config_path = init_with(
+        &m,
+        &[],
         json!({"where": false, "ref": "refs/beads/team", "later_key": 1}),
     );
-    write_indented(&config_path, config);
     let other = sandbox.bare("other.git");
-    let again = m.run(["init", "--tracked", "--remote", path_text(&other), "--json"]);
-    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    m.bead(["init", "--tracked", "--remote", path_text(&other)]);
     m.bead(["create", "after re-init"]);
     let rewritten = read_object(&config_path);
-    let segment = segments(&m.store()).pop().expect("a journal segment");
-    let read = std::fs::read_to_string(&segment).unwrap();
-    let line = read.lines().last().expect("an event in the segment");
-    let last = parse_json(line).unwrap_or_else(|error| panic!("{error}: {line}"));
+    let last = crate::fixtures::last_event(&m);
     let last = last.as_object().expect("an event");
     assert_eq!(
         rewritten.get("remote"),
@@ -116,46 +84,25 @@ fn reinit_keeps_where_false_ref_and_unknown_keys() {
     );
 }
 
-/// G04: re-init naming the same remote drops `"ref"`: this checkout moves to
-/// refs/beads/journal while its teammates stay on the committed ref, and two machines both
-/// hold an online-confirmed claim on one issue.
 #[test]
 fn reinit_does_not_move_the_checkout_to_another_ref() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "g04-a");
-    let b = Machine::new(&sandbox, "g04-b");
+    let [a, b] = sandbox.machines(["reinit-a", "reinit-b"]);
     let origin = path_text(sandbox.origin());
-    let made = a.run([
-        "init",
-        "--prefix",
-        "ex",
-        "--tracked",
-        "--remote",
-        origin,
-        "--json",
-    ]);
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
-    let config_path = a.checkout().join(".beadroll.json");
-    let mut config = read_object(&config_path);
-    config.insert("ref".into(), Json::from("refs/beads/team"));
-    write_indented(&config_path, config);
-    commit_config(&a);
+    init_with(&a, &["--remote", origin], json!({"ref": "refs/beads/team"}));
+    crate::fixtures::commit_tracked_file(&a, "tracker");
     git(["pull", "-q", "origin", "main"], Some(b.checkout()));
-    let created = a.bead(["create", "shared work"]).expect("the issue");
-    let key = created["id"].as_str().expect("an id").to_owned();
-    a.bead(["sync"]);
-    b.bead(["sync"]);
-    let again = a.run(["init", "--tracked", "--remote", origin, "--json"]);
-    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    let key = a.create("shared work");
+    sync_in_order(&[&a, &b]);
+    a.bead(["init", "--tracked", "--remote", origin]);
     let claims: Vec<_> = [&a, &b]
         .into_iter()
         .map(|m| {
-            m.cmd(["claim", &key, "--json"])
+            m.cmd(["claim", &key])
                 .thread(format!("{}-agent", m.name()))
-                .run()
+                .run_json()
         })
         .collect();
-    // Build the diagnostic before comparing the values.
     let outcomes: Vec<String> = claims.iter().map(outcome).collect();
     let mut codes: Vec<i32> = claims.iter().map(|run| run.returncode()).collect();
     codes.sort_unstable();
@@ -165,31 +112,22 @@ fn reinit_does_not_move_the_checkout_to_another_ref() {
         "both machines hold a confirmed claim on the same issue: {}",
         outcomes.join(" | ")
     );
-    let info = a.bead(["info"]).expect("info prints a record");
+    let info = a.info();
     assert_eq!(
         info.get("ref").expect("info reports the ref"),
         &json!("refs/beads/team")
     );
 }
 
-/// G04: re-running `init --tracked` keeps `"where": false` and, while keeping the existing
-/// keys, never writes a hand-set password back into the tracked file (guard for the fix; bead
-/// never stores one).
 #[test]
 fn reinit_does_not_write_back_a_hand_set_password() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "g04-pw");
-    let made = m.run(["init", "--prefix", "ex", "--tracked", "--json"]);
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
-    let config_path = m.checkout().join(".beadroll.json");
-    let mut config = read_object(&config_path);
-    update(
-        &mut config,
+    let (_sandbox, m) = crate::fresh_machine("reinit-pw");
+    let config_path = init_with(
+        &m,
+        &[],
         json!({"remote": "https://alice:supersecret@example.invalid/x.git", "where": false}),
     );
-    write_indented(&config_path, config);
-    let again = m.run(["init", "--tracked", "--json"]);
-    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    m.bead(["init", "--tracked"]);
     let rewritten = Json::from(read_object(&config_path));
     let dumped = json_line(&rewritten);
     assert!(!dumped.contains("supersecret"), "{dumped}");

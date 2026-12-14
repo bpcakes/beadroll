@@ -1,23 +1,16 @@
-//! V7: origins with user parts or schemes yield stable workspace ids, and scp-like origins with
-//! users sync over SSH. Password-shape and normalization checks are in beadroll-git.
-
-use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::Path;
-use std::process::{Command, ExitStatus};
+use std::process::Command;
 use std::time::Duration;
 
-use beadroll_test_support::{
-    Json, Machine, ProcessGroup, Spawned, git, json_member, parse_json, shell_quoted,
-};
+use beadroll_test_support::{git, json_member, run_within, shell_quoted};
 
-/// Environment variables for a child process.
-type Env = BTreeMap<OsString, OsString>;
+use crate::fixtures::info_in as info;
 
-/// Git with no user, system or global config, no proxies and no prompts: it sees
-/// only `root`. `more` is set last.
+use super::Env;
+
 fn git_env(root: &Path, more: &[(&str, &str)]) -> Env {
-    let home = root.join("v7-home");
+    let home = root.join("git-home");
     if !home.is_dir() {
         std::fs::create_dir(&home).unwrap();
     }
@@ -42,9 +35,8 @@ fn git_env(root: &Path, more: &[(&str, &str)]) -> Env {
         .collect();
     env.insert("HOME".into(), home.clone().into());
     env.insert("XDG_CONFIG_HOME".into(), home.into());
-    env.insert("GIT_CONFIG_GLOBAL".into(), config.into());
+    env.extend(super::config_env(&config));
     for (key, value) in [
-        ("GIT_CONFIG_NOSYSTEM", "1"),
         ("GIT_TERMINAL_PROMPT", "0"),
         ("NO_PROXY", "*"),
         ("no_proxy", "*"),
@@ -57,80 +49,17 @@ fn git_env(root: &Path, more: &[(&str, &str)]) -> Env {
     env
 }
 
-/// What `bead info --json` printed, run by `machine` in `cwd` (its checkout when
-/// `None`), which must succeed.
-fn info(machine: &Machine, cwd: Option<&Path>) -> Json {
-    let mut invocation = machine.cmd(["info", "--json"]);
-    if let Some(cwd) = cwd {
-        invocation = invocation.cwd(cwd);
-    }
-    let proc = invocation.run();
-    assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
-    parse_json(&proc.stdout).unwrap()
-}
-
-/// Runs `command` with empty standard input: its status and standard error. If it has not ended
-/// within `timeout`, it is killed and the test fails.
-fn run_within(command: Command, timeout: Duration) -> (ExitStatus, String) {
-    let run = Spawned::start(command, ProcessGroup::Inherited).communicate(timeout);
-    (run.status, run.stderr)
-}
-
-/// Verified (V7): an origin with a user part or a scheme (scp `git@host.example:org/repo.git`,
-/// `ssh://git@...`, `https://...`, `git://...`) gives one workspace id, and `info` reports the
-/// origin itself as the remote, in a clone, its linked worktree, a subdirectory and a second
-/// clone. The review measured 4 shapes x 4 locations = 16 info calls and 1 distinct id,
-/// 987c37c1f56322a0.
 #[test]
 fn shapes_with_a_user_or_scheme_give_one_workspace_everywhere() {
-    let sandbox = crate::sandbox();
-    let one = Machine::new(&sandbox, "one");
-    let two = Machine::new(&sandbox, "two");
-    let worktree = sandbox.root().join("one-wt");
-    let added = worktree.to_str().expect("a UTF-8 path");
-    git(["worktree", "add", "-q", added], Some(one.checkout()));
-    let sub = one.checkout().join("sub");
-    std::fs::create_dir(&sub).unwrap();
-    let mut ids = BTreeSet::new();
-    let mut calls = 0;
-    for url in [
+    let ids = super::origin_workspaces([
         "git@host.example:org/repo.git",
         "ssh://git@host.example/org/repo.git",
         "https://host.example/org/repo.git",
         "git://host.example/org/repo.git",
-    ] {
-        for machine in [&one, &two] {
-            git(
-                ["remote", "set-url", "origin", url],
-                Some(machine.checkout()),
-            );
-        }
-        let places = [
-            ("clone", &one, None),
-            ("worktree", &one, Some(worktree.as_path())),
-            ("subdirectory", &one, Some(sub.as_path())),
-            ("second clone", &two, None),
-        ];
-        for (place, machine, cwd) in places {
-            let data = info(machine, cwd);
-            calls += 1;
-            let workspace = json_member(&data, "workspace").as_str().expect("an id");
-            ids.insert(workspace.to_owned());
-            assert_eq!(
-                json_member(&data, "remote").as_str(),
-                Some(url),
-                "{url} in the {place}"
-            );
-        }
-    }
-    assert_eq!(calls, 16);
-    assert_eq!(ids, BTreeSet::from(["987c37c1f56322a0".to_owned()]));
+    ]);
+    assert_eq!(ids, [["987c37c1f56322a0"; 4]; 4]);
 }
 
-/// Verified (V7): an scp-like origin with a user part (`git@myhost:origin.git`, reached through
-/// an ssh stand-in that runs the remote command in the sandbox) syncs, and the clone, its linked
-/// worktree and a second clone agree on the workspace. The review measured sync rc 0 with pushed
-/// 1 and the one id 606ef04ef5c6313e in all three places.
 #[test]
 fn scp_origin_with_a_user_syncs_over_ssh() {
     let sandbox = crate::sandbox();
@@ -146,13 +75,9 @@ fn scp_origin_with_a_user_syncs_over_ssh() {
         .filter(|(key, _)| key.as_encoded_bytes().starts_with(b"GIT_") || *key == "FAKE_SSH_ROOT")
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
-    let mut a = Machine::new(&sandbox, "a");
-    let mut b = Machine::new(&sandbox, "b");
+    let [mut a, mut b] = sandbox.machines(["a", "b"]);
     for machine in [&mut a, &mut b] {
-        git(
-            ["remote", "set-url", "origin", url],
-            Some(machine.checkout()),
-        );
+        machine.set_origin(url);
         machine.extra.extend(git_only.iter().cloned());
     }
     let mut ls_remote = Command::new("git");
@@ -161,17 +86,18 @@ fn scp_origin_with_a_user_syncs_over_ssh() {
         .current_dir(a.checkout())
         .env_clear()
         .envs(&env);
-    let (status, stderr) = run_within(ls_remote, Duration::from_secs(60));
-    assert!(status.success(), "git itself cannot reach {url}: {stderr}");
+    let run = run_within(ls_remote, Duration::from_secs(60));
+    assert!(
+        run.status.success(),
+        "git itself cannot reach {url}: {}",
+        run.stderr
+    );
     let worktree = sandbox.root().join("a-wt");
     let added = worktree.to_str().expect("a UTF-8 path");
     git(["worktree", "add", "-q", added], Some(a.checkout()));
-    // kept local: the sync below is the publish
-    let made = a.run(["init", "--prefix", "ex", "--offline", "--json"]);
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
-    let synced = a.run(["sync", "--json"]);
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
-    let result = parse_json(&synced.stdout).unwrap();
+    let made = a.run_json(["init", "--prefix", "ex", "--offline"]);
+    made.assert_ok();
+    let result = a.expect_json(["sync"]);
     assert_eq!(
         json_member(&result, "pushed").as_i64(),
         Some(1),

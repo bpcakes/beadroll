@@ -1,14 +1,8 @@
-//! G22 (`docs/FINDINGS.md`): find_workspace takes origin from `git config --get
-//! remote.origin.url`, which is the LAST url value and never the pushurl. bead then derives the
-//! workspace id from it and coordinates through it, while `git push origin` goes to the pushurl
-//! (or the first url) and `git fetch` reads the first url.
-
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use beadroll_test_support::{Machine, Sandbox, git, path_text, printed_id};
+use beadroll_test_support::{Machine, Sandbox, git, path_text, sync_in_order};
 
-/// Whether the repository `repo` has a `refs/beads/journal`.
 fn has_journal(repo: &Path) -> bool {
     let status = beadroll_test_support::git_command()
         .arg("--git-dir")
@@ -22,9 +16,6 @@ fn has_journal(repo: &Path) -> bool {
     status.success()
 }
 
-/// A machine `name` that fetches from a mirror and pushes to the primary
-/// (url=mirror, pushurl=primary), and the mirror, `mirror.git`, cloned from the primary the
-/// first time a test asks for it.
 fn mirror_machine(sandbox: &Sandbox, name: &str) -> (Machine, PathBuf) {
     let mirror = sandbox.root().join("mirror.git");
     let origin = path_text(sandbox.origin());
@@ -35,10 +26,7 @@ fn mirror_machine(sandbox: &Sandbox, name: &str) -> (Machine, PathBuf) {
         );
     }
     let m = Machine::new(sandbox, name);
-    git(
-        ["remote", "set-url", "origin", path_text(&mirror)],
-        Some(m.checkout()),
-    );
+    m.set_origin(&mirror);
     git(
         ["remote", "set-url", "--push", "origin", origin],
         Some(m.checkout()),
@@ -51,16 +39,14 @@ fn mirror_machine(sandbox: &Sandbox, name: &str) -> (Machine, PathBuf) {
     (m, mirror)
 }
 
-/// G22: with remote.origin.pushurl set, bead publishes to the fetch url (a mirror), not where
-/// `git push origin` goes.
 #[test]
 fn pushurl_receives_the_tracker() {
     let sandbox = crate::sandbox();
     let (m, mirror) = mirror_machine(&sandbox, "m");
     m.bead(["init", "--prefix", "pu"]);
     m.bead(["create", "one"]);
-    let sync = m.run(["sync", "--json"]);
-    assert_eq!(sync.returncode(), 0, "{}", sync.stderr);
+    let sync = m.run_json(["sync"]);
+    sync.assert_ok();
     assert!(
         has_journal(sandbox.origin()),
         "the tracker was not published where `git push origin` goes (the pushurl)"
@@ -71,38 +57,26 @@ fn pushurl_receives_the_tracker() {
     );
 }
 
-/// G22: a machine with url=mirror and pushurl=primary derives another workspace id than its
-/// crew's direct clones and cannot join the tracker they publish on the primary.
 #[test]
 fn mirror_fetching_machine_joins_the_crews_tracker() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "pu"]);
-    let issue = printed_id(a.bead(["create", "one"]));
-    a.bead(["sync"]);
+    let (a, issue) = crate::fixtures::published_issue(&sandbox, Machine::new, "a", "pu", "one");
     let (m, _) = mirror_machine(&sandbox, "m");
-    let sync = m.run(["sync", "--json"]);
-    assert_eq!(sync.returncode(), 0, "{}", sync.stderr);
+    let sync = m.run_json(["sync"]);
+    sync.assert_ok();
     assert_eq!(m.show(&issue)["title"].as_str(), Some("one"));
-    let added = printed_id(m.bead(["create", "two"]));
-    m.bead(["sync"]);
-    a.bead(["sync"]);
+    let added = m.create("two");
+    sync_in_order(&[&m, &a]);
     assert_eq!(a.show(&added)["title"].as_str(), Some("two"));
 }
 
-/// G22: after `git remote set-url --add origin <backup>` (git still fetches from the first url
-/// and pushes code to both), bead coordinates through the last url: NOT_INITIALIZED, and
-/// following its advice would start a second tracker on the backup.
 #[test]
 fn second_url_does_not_move_the_tracker() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "pu"]);
-    let issue = printed_id(a.bead(["create", "one"]));
-    a.bead(["sync"]);
+    let (_writer, issue) =
+        crate::fixtures::published_issue(&sandbox, Machine::new, "a", "pu", "one");
     let origin = path_text(sandbox.origin());
     let backup = sandbox.root().join("backup.git");
-    // branches only: no tracker
     git(["clone", "-q", "--bare", origin, path_text(&backup)], None);
     let c = Machine::new(&sandbox, "c");
     git(
@@ -111,10 +85,10 @@ fn second_url_does_not_move_the_tracker() {
     );
     let fetches_from = git(["remote", "get-url", "origin"], Some(c.checkout()));
     assert_eq!(fetches_from.trim(), origin);
-    let info = c.bead(["info"]).expect("bead info prints a record");
+    let info = c.info();
     assert_eq!(info["remote"].as_str(), Some(origin));
-    let sync = c.run(["sync", "--json"]);
-    assert_eq!(sync.returncode(), 0, "{}", sync.stderr);
+    let sync = c.run_json(["sync"]);
+    sync.assert_ok();
     assert_eq!(c.show(&issue)["title"].as_str(), Some("one"));
     assert!(!has_journal(&backup));
 }

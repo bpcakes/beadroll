@@ -1,15 +1,15 @@
-//! A whole run of the command on a fake `cargo`: the reports it writes, what it says of the suites,
-//! and what it does when a suite fails or no report is made.
-
 use super::*;
 
-/// What a run of the whole command does on a fake `cargo`: nextest ends with `nextest_exit`, a
-/// report is written from `lcov` (none when it is `None`, as when no profile was made), and every
-/// report step warns that each of `unmerged` was left out.
 struct Fake {
     dir: tempfile::TempDir,
     out: PathBuf,
     unmerged: Vec<&'static str>,
+}
+
+struct RunOutput {
+    passed: Result<bool, Failure>,
+    out: String,
+    err: String,
 }
 
 impl Fake {
@@ -24,18 +24,11 @@ impl Fake {
         }
     }
 
-    /// Runs the command with `options`: whether it passed, standard output and standard error.
-    fn run(
-        &self,
-        nextest_exit: i32,
-        lcov: Option<&str>,
-        options: Options,
-    ) -> (Result<bool, Failure>, String, String) {
+    fn run(&self, nextest_exit: i32, lcov: Option<&str>, options: Options) -> RunOutput {
         let root = self.dir.path();
         let source = root.join("report.lcov");
         match lcov {
             Some(text) => {
-                // The report is of files under the root it was made in.
                 let text = text.replace("SF:/repo/", &format!("SF:{}/", root.display()));
                 std::fs::write(&source, text).expect("the report to copy");
             }
@@ -66,10 +59,18 @@ impl Fake {
             source = source.display()
         );
         let tools = tools(root, "fake", &cargo, super::LlvmTools::Installed);
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let passed = make(&tools, root, &self.out, options, &mut out, &mut err);
-        let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8");
-        (passed, text(out), text(err))
+        run_with(&tools, root, &self.out, options)
+    }
+}
+
+fn run_with(tools: &Tools, root: &Path, destination: &Path, options: Options) -> RunOutput {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let passed = make(tools, root, destination, options, &mut out, &mut err);
+    let text = |bytes| String::from_utf8(bytes).expect("UTF-8");
+    RunOutput {
+        passed,
+        out: text(out),
+        err: text(err),
     }
 }
 
@@ -81,7 +82,7 @@ const REPORT: &[(&str, &[(u32, u64)])] = &[
 #[test]
 fn a_run_writes_the_three_reports_and_says_what_the_suites_ran() {
     let fake = Fake::new();
-    let (passed, out, err) = fake.run(0, Some(&report(REPORT)), Options::default());
+    let RunOutput { passed, out, err } = fake.run(0, Some(&report(REPORT)), Options::default());
     assert!(passed.expect("a report"), "{out}{err}");
     let kinds: Vec<&str> = out
         .lines()
@@ -123,7 +124,7 @@ fn a_run_writes_the_three_reports_and_says_what_the_suites_ran() {
 #[test]
 fn a_failed_suite_fails_the_run_but_the_report_is_still_made() {
     let fake = Fake::new();
-    let (passed, out, _) = fake.run(100, Some(&report(REPORT)), Options::default());
+    let RunOutput { passed, out, .. } = fake.run(100, Some(&report(REPORT)), Options::default());
     assert!(!passed.expect("a report"), "{out}");
     assert!(
         out.contains("tests          5 tests run: 5 passed"),
@@ -140,7 +141,7 @@ fn a_failed_suite_fails_the_run_but_the_report_is_still_made() {
 #[test]
 fn a_report_that_lost_the_children_fails_the_run() {
     let fake = Fake::new();
-    let (passed, out, _) = fake.run(
+    let RunOutput { passed, out, .. } = fake.run(
         0,
         Some(&report(&[("crates/beadroll-sync/src/tx.rs", RAN)])),
         Options::default(),
@@ -153,7 +154,9 @@ fn a_report_that_lost_the_children_fails_the_run() {
 fn a_run_that_made_no_report_is_an_error_and_an_earlier_report_does_not_stand_in() {
     let fake = Fake::new();
     std::fs::write(fake.out.join("lcov.info"), report(REPORT)).expect("an earlier report");
-    let (made, out, _) = fake.run(0, None, Options::default());
+    let RunOutput {
+        passed: made, out, ..
+    } = fake.run(0, None, Options::default());
     let Err(Failure::Failed(message)) = made else {
         panic!("a run without a report passed: {made:?}\n{out}");
     };
@@ -168,7 +171,8 @@ fn a_run_that_made_no_report_is_an_error_and_an_earlier_report_does_not_stand_in
 #[test]
 fn a_report_that_does_not_read_is_an_error_naming_the_file() {
     let fake = Fake::new();
-    let (made, _, _) = fake.run(0, Some("SF:/repo/a.rs\nDA:x,1\n"), Options::default());
+    let RunOutput { passed: made, .. } =
+        fake.run(0, Some("SF:/repo/a.rs\nDA:x,1\n"), Options::default());
     let Err(Failure::Failed(message)) = made else {
         panic!("a report that does not read passed: {made:?}");
     };
@@ -185,7 +189,7 @@ fn the_slow_suites_are_run_when_asked() {
         stress: true,
         sweep: true,
     };
-    let (passed, out, err) = fake.run(0, Some(&report(REPORT)), slow);
+    let RunOutput { passed, out, err } = fake.run(0, Some(&report(REPORT)), slow);
     assert!(passed.expect("a report"), "{out}{err}");
     for suite in ["tests", "stress", "sweep"] {
         assert!(
@@ -200,15 +204,11 @@ fn missing_tools_stop_the_run_before_anything_runs() {
     let dir = tempfile::tempdir().expect("a scratch directory");
     let out = dir.path().join("coverage");
     let tools = tools(dir.path(), "none", NO_SUBCOMMAND, super::LlvmTools::Missing);
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let made = make(
-        &tools,
-        dir.path(),
-        &out,
-        Options::default(),
-        &mut stdout,
-        &mut stderr,
-    );
+    let RunOutput {
+        passed: made,
+        out: stdout,
+        ..
+    } = run_with(&tools, dir.path(), &out, Options::default());
     assert!(matches!(made, Err(Failure::Failed(_))), "{made:?}");
     assert!(stdout.is_empty() && !out.exists(), "something ran");
 }
@@ -217,9 +217,8 @@ fn missing_tools_stop_the_run_before_anything_runs() {
 fn a_profile_left_out_of_the_reports_is_said_and_fails_the_run() {
     let mut fake = Fake::new();
     fake.unmerged = vec!["beadroll-1_3.profraw"];
-    let (passed, out, _) = fake.run(0, Some(&report(REPORT)), Options::default());
+    let RunOutput { passed, out, .. } = fake.run(0, Some(&report(REPORT)), Options::default());
     assert!(!passed.expect("a report"), "{out}");
-    // Three report steps warned of it; it is one profile.
     let first = format!("{}/beadroll-1_3.profraw", fake.dir.path().display());
     let said = format!(
         "profiles       1 profile could not be merged and the counts in them are missing from this report, the first {first} (target/coverage/logs/report-*.log name them all)"
@@ -232,7 +231,7 @@ fn a_profile_left_out_of_the_reports_is_said_and_fails_the_run() {
 
     let mut fake = Fake::new();
     fake.unmerged = vec!["b.profraw", "a.profraw"];
-    let (passed, out, _) = fake.run(0, Some(&report(REPORT)), Options::default());
+    let RunOutput { passed, out, .. } = fake.run(0, Some(&report(REPORT)), Options::default());
     assert!(!passed.expect("a report"), "{out}");
     assert!(
         out.contains("profiles       2 profiles could not be merged"),
@@ -247,7 +246,7 @@ fn a_profile_left_out_of_the_reports_is_said_and_fails_the_run() {
 #[test]
 fn a_run_where_every_profile_merged_says_nothing_of_profiles() {
     let fake = Fake::new();
-    let (passed, out, _) = fake.run(0, Some(&report(REPORT)), Options::default());
+    let RunOutput { passed, out, .. } = fake.run(0, Some(&report(REPORT)), Options::default());
     assert!(passed.expect("a report"), "{out}");
     assert!(!out.contains("profiles "), "{out}");
 }
@@ -259,21 +258,15 @@ fn a_step_that_fails_is_reported_failed_with_what_it_printed_and_never_as_done()
                  echo 'error: boom' >&2\nexit 1\n";
     let tools = tools(dir.path(), "boom", cargo, super::LlvmTools::Installed);
     let out = dir.path().join("coverage");
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let made = make(
-        &tools,
-        dir.path(),
-        &out,
-        Options::default(),
-        &mut stdout,
-        &mut stderr,
-    );
+    let RunOutput {
+        passed: made,
+        out: shown,
+        ..
+    } = run_with(&tools, dir.path(), &out, Options::default());
     assert!(
         matches!(made, Err(Failure::Failed(_))),
         "no report: {made:?}"
     );
-    let shown = String::from_utf8(stdout).expect("UTF-8");
-    // However long a fake step took: whole seconds, as the runner counts them.
     let failed = regex_lite::Regex::new(r"(?m)^(.{14}) failed, exit 1 \(\d+s\)\n    error: boom$")
         .expect("a valid pattern");
     let steps: Vec<&str> = (failed.captures_iter(&shown))

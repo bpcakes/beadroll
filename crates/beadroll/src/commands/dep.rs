@@ -1,6 +1,3 @@
-//! `bead dep`: add or take back a dependency, list one issue's, draw its tree, or find the
-//! dependency cycles.
-
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
@@ -8,21 +5,69 @@ use std::os::unix::ffi::OsStrExt as _;
 use beadroll_core::code::Code;
 use beadroll_core::event::{BLOCKS, PARENT_CHILD};
 use beadroll_core::id::EventId;
-use beadroll_core::json::{Object, Value};
+use beadroll_core::json::{Fields, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::query::{Edges, GraphChange, OtherParents, blocking};
-use beadroll_core::state::{Edge, Issue, State, Target};
-use beadroll_core::text::str_of;
-use beadroll_store::view_outline;
+use beadroll_core::state::{Issue, State, Target};
+use beadroll_core::view::Brief;
 use beadroll_sync::writing_spent;
 
 use super::{
-    Context, Failure, Line, Outcome, TextValidity, Tone, arg_text, edge_data, encodable,
-    need_tracker, remove_edge, resolve_arg, row,
+    Context, Failure, IssueRef, Line, Lookup, Reply, Retryability, TextValidity, Tone, arg_text,
+    edge_data, encodable, need_tracker, remove_edge, row,
 };
 
-/// What `dep` was asked to do, by the word that asked it: `rm` and `remove` take an edge back
-/// alike, and the answer names the one given.
+struct TreeNode {
+    brief: Brief,
+    depth: usize,
+    again: bool,
+}
+
+impl From<TreeNode> for Value {
+    fn from(node: TreeNode) -> Value {
+        node.brief
+            .into_fields()
+            .with("depth", node.depth as i64)
+            .with_some("again", node.again.then_some(true))
+            .into_value()
+    }
+}
+
+struct TreeResult {
+    tree: Vec<String>,
+    nodes: Vec<Value>,
+}
+
+impl From<TreeResult> for Value {
+    fn from(result: TreeResult) -> Value {
+        Fields::new()
+            .with("tree", result.tree)
+            .with("nodes", Value::Array(result.nodes))
+            .into_value()
+    }
+}
+
+struct DepTree {
+    lines: Vec<Line>,
+    nodes: Vec<Value>,
+}
+
+struct DepChanged {
+    issue_id: String,
+    depends_on_id: String,
+    action: &'static str,
+}
+
+impl From<DepChanged> for Value {
+    fn from(changed: DepChanged) -> Value {
+        Fields::new()
+            .with("issue_id", changed.issue_id)
+            .with("depends_on_id", changed.depends_on_id)
+            .with("action", changed.action)
+            .into_value()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Add,
@@ -43,7 +88,6 @@ impl Action {
         Action::Cycles,
     ];
 
-    /// The word that asks for this action.
     fn word(self) -> &'static str {
         match self {
             Action::Add => "add",
@@ -55,25 +99,30 @@ impl Action {
         }
     }
 
-    /// The action `word` asks for, if it is one of the words.
     fn named(word: &OsStr) -> Option<Action> {
         (Action::ALL.into_iter()).find(|action| word.as_bytes() == action.word().as_bytes())
     }
 }
 
-/// Runs `dep ACTION ...`; without a known action word, `list`.
 pub(crate) fn dep(
     ctx: &Context<'_>,
     words: &[OsString],
     kind: Option<&OsStr>,
     edges: Edges,
-) -> Result<Outcome, Failure> {
+    lookup: Lookup,
+) -> Result<Reply, Failure> {
     let (action, words) = match words.split_first() {
         Some((first, rest)) if let Some(action) = Action::named(first) => (action, rest),
         _ => (Action::List, words),
     };
+    if edges == Edges::Blocking && action != Action::Cycles {
+        return Err(Failure::new(
+            Code::Validation,
+            "--blocking-only requires bead dep cycles",
+        ));
+    }
     if matches!(action, Action::Add | Action::Remove | Action::Rm) {
-        return change(ctx, action, words, kind);
+        return change(ctx, action, words, kind, lookup);
     }
     if kind.is_some() {
         return Err(Failure::new(
@@ -92,11 +141,15 @@ pub(crate) fn dep(
         };
         return Err(Failure::new(Code::Validation, usage));
     }
-    let st = view_outline(ctx.ws)?;
-    need_tracker(&st)?;
+    let target = (action != Action::Cycles)
+        .then(|| words.first())
+        .flatten()
+        .map(|key| lookup.parse(key))
+        .transpose()?;
+    let st = ctx.tracker_outline()?;
     if action == Action::Cycles {
         let cycles = st.cycles(edges);
-        let mut lines: Vec<String> = cycles
+        let lines: Vec<String> = cycles
             .iter()
             .map(|cycle| {
                 let mut around = cycle.clone();
@@ -104,136 +157,130 @@ pub(crate) fn dep(
                 around.join(" -> ")
             })
             .collect();
-        if lines.is_empty() {
-            lines.push("No cycles".to_owned());
-        }
-        let count = cycles.len() as i64;
-        let mut result = Object::new();
-        result.insert("cycles".into(), Value::from(cycles));
-        result.insert("count".into(), Value::from(count));
-        return Ok(Outcome::new(result, lines).answered_from(st));
+        return Ok(Reply::counted_rows("cycles", cycles, lines, "No cycles").answered_from(st));
     }
-    let Some(key) = words.first() else {
+    let Some(target) = target else {
         return Err(Failure::new(
             Code::Validation,
             format!("usage: bead dep {} ISSUE", action.word()),
         ));
     };
-    let issue = resolve_arg(&st, key)?;
+    let issue = target.resolve(&st)?;
     if action == Action::Tree {
-        let (lines, nodes) = tree(&st, issue);
-        let mut result = Object::new();
-        result.insert(
-            "tree".into(),
-            Value::Array(lines.iter().map(|l| Value::from(l.text())).collect()),
-        );
-        // the same rows as data: the issue's brief, its depth, and whether it was met before
-        result.insert("nodes".into(), Value::Array(nodes));
-        return Ok(Outcome::new(result, lines).answered_from(st));
+        let built = tree(&st, issue);
+        let result = TreeResult {
+            tree: built.lines.iter().map(Line::text).collect(),
+            nodes: built.nodes,
+        };
+        return Ok(Reply::new(result, built.lines).answered_from(st));
     }
-    let result = st.dependency_summary(issue);
-    let entries = |name: &str| match result.get(name) {
-        Some(Value::Array(items)) => items.clone(),
-        _ => Vec::new(),
-    };
-    let shown = |item: &Value, key: &str| item.get(key).map(str_of).unwrap_or_default();
+    let summary = st.dependency_summary(issue);
     let mut lines: Vec<String> = Vec::new();
-    for d in entries("dependencies") {
-        lines.push(format!(
-            "depends on {} ({})",
-            shown(&d, "id"),
-            shown(&d, "dependency_type")
-        ));
+    for d in &summary.dependencies {
+        lines.push(format!("depends on {} ({})", d.id, d.dependency_type));
     }
-    for d in entries("unresolved_dependencies") {
+    for d in &summary.unresolved_dependencies {
         lines.push(format!(
             "depends on {} ({}, not an issue yet)",
-            shown(&d, "id"),
-            shown(&d, "dependency_type")
+            d.id, d.dependency_type
         ));
     }
-    for d in entries("dependents") {
-        lines.push(format!(
-            "needed by {} ({})",
-            shown(&d, "id"),
-            shown(&d, "dependency_type")
-        ));
+    for d in &summary.dependents {
+        lines.push(format!("needed by {} ({})", d.id, d.dependency_type));
     }
     if lines.is_empty() {
         lines.push("No dependencies".to_owned());
     }
-    Ok(Outcome::new(result, lines).answered_from(st))
+    Ok(Reply::new(summary, lines).answered_from(st))
 }
 
-/// The tree beneath `issue`: each issue it depends on, indented under it, depth first in the
-/// order of its edges; an issue met again is listed but not opened again. Its lines, and the same
-/// rows as data (`--json`'s `nodes`): each issue's brief with its `depth`, and `again` for one
-/// met before.
-fn tree(st: &State, issue: &Issue) -> (Vec<Line>, Vec<Value>) {
+fn tree(st: &State, issue: &Issue) -> DepTree {
     let mut lines = Vec::new();
     let mut nodes = Vec::new();
     let mut seen: BTreeSet<EventId> = BTreeSet::new();
     let mut work: Vec<(&Issue, usize)> = vec![(issue, 0)];
     while let Some((node, depth)) = work.pop() {
         lines.push(Line::toned(Tone::Plain, "  ".repeat(depth)).then(row(st, node)));
-        let mut data = st.brief(node);
-        data.insert("depth".into(), Value::from(depth as i64));
         let again = !seen.insert(node.uid());
-        if again {
-            data.insert("again".into(), Value::Bool(true));
-        }
-        nodes.push(Value::from(data));
+        nodes.push(Value::from(TreeNode {
+            brief: st.brief(node),
+            depth,
+            again,
+        }));
         if again {
             continue;
         }
-        let mut edges: Vec<&Edge> = node.deps().keys().collect();
-        edges.sort();
-        let children: Vec<&Issue> = edges
-            .into_iter()
-            .filter_map(|edge| st.target(edge.to()))
-            .collect();
-        work.extend(children.into_iter().rev().map(|child| (child, depth + 1)));
+        work.extend(
+            node.deps()
+                .sorted_keys()
+                .rev()
+                .filter_map(|edge| st.target(edge.to()))
+                .map(|child| (child, depth + 1)),
+        );
     }
-    (lines, nodes)
+    DepTree { lines, nodes }
 }
 
-/// Whether `issue` depending on `target` with a dependency of `kind` would close a loop, judged on
-/// the graph as it will be ([`State::would_wait_for_itself`]): a child inherits its ancestors'
-/// prerequisites, and a loop through them is refused as a cycle is, though `dep cycles` finds none.
-/// A kind that does not wait (`related`) closes none.
-fn closes_a_loop(st: &State, issue: &Issue, target: &Issue, kind: &str) -> bool {
+fn planned_edge(issue: &Issue, target: &Issue, kind: &str) -> Option<GraphChange> {
     if blocking(kind) {
-        st.would_wait_for_itself(GraphChange::Prerequisite {
+        Some(GraphChange::Prerequisite {
             issue: issue.uid(),
             target: target.uid(),
         })
     } else if kind == PARENT_CHILD {
-        st.would_wait_for_itself(GraphChange::Parent {
+        Some(GraphChange::Parent {
             child: issue.uid(),
             parent: target.uid(),
             others: OtherParents::Kept,
         })
     } else {
-        false
+        None
     }
 }
 
-/// `dep add|remove|rm ISSUE DEPENDS_ON`: one edge added, or the edges to it taken back; a
-/// dependency an import made on a key that is not an issue yet can be taken back by that key.
+fn cycle_failure(
+    st: &State,
+    issue: &Issue,
+    target: &Issue,
+    planned: Option<GraphChange>,
+) -> Failure {
+    let witness = if issue.uid() == target.uid() {
+        Some(vec![issue.key().to_owned(), issue.key().to_owned()])
+    } else {
+        planned.and_then(|change| st.cycle_witness(change))
+    };
+    let mut failure = Failure::new(
+        Code::Cycle,
+        format!(
+            "{} -> {} would create a dependency cycle",
+            issue.key(),
+            target.key()
+        ),
+    )
+    .with_retryable(Retryability::NotRetryable);
+    if let Some(cycle) = witness {
+        failure = failure
+            .with_details(Fields::new().with("cycle", cycle).into_value())
+            .with_hint("inspect the cycle path in `details.cycle` and adjust dependencies");
+    }
+    failure
+}
+
 fn change(
     ctx: &Context<'_>,
     action: Action,
     words: &[OsString],
     kind: Option<&OsStr>,
-) -> Result<Outcome, Failure> {
+    lookup: Lookup,
+) -> Result<Reply, Failure> {
     let [issue_key, target_key] = words else {
         return Err(Failure::new(
             Code::Validation,
             format!("usage: bead dep {} ISSUE DEPENDS_ON", action.word()),
         ));
     };
-    // An empty `--type` is no type given, for `add` (which then adds `blocks`) and `remove` (which
-    // then takes back the edges of any type) alike: no edge has the empty type.
+    let issue_target = lookup.parse(issue_key)?;
+    let dep_target = lookup.parse(target_key)?;
     let (kind, validity) = match kind.filter(|kind| !kind.is_empty()) {
         Some(kind) => {
             let (text, valid) = arg_text(kind);
@@ -242,54 +289,36 @@ fn change(
         None => (None, TextValidity::Utf8),
     };
     let ((issue_key, shown), spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
-        // read as it was before anything is emitted, without a copy (roll-lqjj.29)
         let (st, mut tx) = tx.lend()?;
         need_tracker(st)?;
-        let issue = resolve_arg(st, issue_key)?;
-        let uid = issue.uid().to_string();
-        let target = match resolve_arg(st, target_key) {
-            Ok(target) => Some(target),
-            Err(failure) => {
-                if action == Action::Add || dangling_key(st, issue, target_key).is_none() {
-                    return Err(failure);
-                }
-                // an imported dependency on a key that is not an issue yet: it can still be
-                // taken back
-                None
-            }
-        };
+        let issue = issue_target.resolve(st)?;
+        let uid = issue.uid();
+        let target = resolve_dep_target(st, issue, &dep_target, action)?;
         let shown = match (action, target) {
-            (Action::Add, Some(target)) => {
+            (Action::Add, DepTarget::Issue(target)) => {
                 let kind = kind.as_deref().unwrap_or(BLOCKS);
-                let looped = closes_a_loop(st, issue, target, kind);
-                if issue.uid() == target.uid() || looped {
-                    return Err(Failure::new(
-                        Code::Cycle,
-                        format!(
-                            "{} -> {} would create a dependency cycle",
-                            issue.key(),
-                            target.key()
-                        ),
-                    ));
+                let planned = planned_edge(issue, target, kind);
+                if issue.uid() == target.uid()
+                    || planned.is_some_and(|change| st.would_wait_for_itself(change))
+                {
+                    return Err(cycle_failure(st, issue, target, planned));
                 }
-                let edge = edge_data(&target.uid().to_string(), kind);
-                tx.emit(OpName::DepAdd, Some(&uid), edge, None)?;
+                let edge = edge_data(target.uid(), kind);
+                tx.emit(OpName::DepAdd, Some(uid), edge, None)?;
                 encodable(validity)?;
                 target.key().to_owned()
             }
-            (_, None) => {
-                let key = dangling_key(st, issue, target_key).unwrap_or_default();
-                let mut data = Object::new();
-                data.insert("key".into(), Value::from(key.as_str()));
-                data.insert("type".into(), kind.clone().map_or(Value::Null, Value::from));
-                tx.emit(OpName::DepRemove, Some(&uid), data, None)?;
+            (_, DepTarget::Dangling(key)) => {
+                let data = Fields::new()
+                    .with("key", key.as_str())
+                    .with("type", kind.clone().map_or(Value::Null, Value::from))
+                    .into_object();
+                tx.emit(OpName::DepRemove, Some(uid), data, None)?;
                 encodable(validity)?;
                 key
             }
-            (_, Some(target)) => {
+            (_, DepTarget::Issue(target)) => {
                 let to = Target::Id(target.uid());
-                // what this machine has of it: a dependency removed elsewhere meanwhile is gone
-                // there too, so the removals still agree
                 let depends = (issue.deps().keys()).any(|edge| {
                     *edge.to() == to && kind.as_deref().is_none_or(|k| k == edge.kind())
                 });
@@ -318,22 +347,45 @@ fn change(
     } else {
         "no longer depends on"
     };
-    let mut result = Object::new();
-    result.insert("issue_id".into(), Value::from(issue_key.as_str()));
-    result.insert("depends_on_id".into(), Value::from(shown.as_str()));
-    result.insert("action".into(), Value::from(action.word()));
-    Ok(Outcome::new(result, vec![format!("{issue_key} {done} {shown}")]).wrote_in(spent))
+    let line = format!("{issue_key} {done} {shown}");
+    let result = DepChanged {
+        issue_id: issue_key,
+        depends_on_id: shown,
+        action: action.word(),
+    };
+    Ok(Reply::new(result, vec![line]).wrote_in(spent))
 }
 
-/// The key of the imported dependency of `issue` that `given` names, itself or with the prefix.
+enum DepTarget<'s> {
+    Issue(&'s Issue),
+    Dangling(String),
+}
+
+fn resolve_dep_target<'s>(
+    st: &'s State,
+    issue: &Issue,
+    dep_target: &IssueRef,
+    action: Action,
+) -> Result<DepTarget<'s>, Failure> {
+    match dep_target.resolve(st) {
+        Ok(target) => Ok(DepTarget::Issue(target)),
+        Err(failure) => match (dep_target, action) {
+            (IssueRef::Key(target_key), Action::Remove | Action::Rm) => {
+                match dangling_key(st, issue, target_key) {
+                    Some(key) => Ok(DepTarget::Dangling(key)),
+                    None => Err(failure),
+                }
+            }
+            _ => Err(failure),
+        },
+    }
+}
+
 fn dangling_key(st: &State, issue: &Issue, given: &OsStr) -> Option<String> {
     let given = given.to_str()?;
     let prefixed = format!("{}-{given}", st.key_prefix());
-    issue
-        .dangling()
-        .iter()
-        .find_map(|d| match d.get("depends_on_id") {
-            Some(Value::Str(key)) if *key == given || *key == prefixed => Some(key.clone()),
-            _ => None,
-        })
+    issue.dangling().iter().find_map(|d| {
+        let key = d.depends_on_id();
+        (key == given || key == prefixed).then(|| key.to_owned())
+    })
 }

@@ -1,5 +1,4 @@
-//! `bead log` says who wrote each event as its claims name them, and what a `set` changed; `bead
-//! info` and `bead machines` count the journal's events as its files hold them.
+mod filters;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -7,12 +6,13 @@ use std::path::Path;
 use beadroll_core::id::EventId;
 use beadroll_core::json::Object;
 use beadroll_core::time::event_time;
-use beadroll_test_support::{Json, Machine, Sandbox, json, json_line, parse_json, segments};
+use beadroll_test_support::{Json, Machine, Sandbox, json, json_find, parse_json, segments};
 
-/// The words of the human `bead log KEY` row for each event, in order.
+use super::fixtures::local_tracker;
+
 fn rows(machine: &Machine, key: &str) -> Vec<Vec<String>> {
     let run = machine.run(["log", key]);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     run.stdout
         .lines()
         .map(|line| line.split_whitespace().map(str::to_owned).collect())
@@ -21,27 +21,23 @@ fn rows(machine: &Machine, key: &str) -> Vec<Vec<String>> {
 
 #[test]
 fn log_names_a_named_actor_and_the_fields_a_set_changed() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let made = a.bead(["create", "Named"]).unwrap();
-    let key = made["id"].as_str().unwrap().to_owned();
+    let (_sandbox, a) = local_tracker("a");
+    let key = a.create("Named");
     let renamed = a.run(["--actor", "alice", "update", &key, "--title", "Renamed"]);
-    assert_eq!(renamed.returncode(), 0, "{}", renamed.stderr);
+    renamed.assert_ok();
     let noted = a
         .cmd(["update", &key, "--notes", "n", "-p", "1"])
         .env("BEAD_ACTOR", "bob")
         .run();
-    assert_eq!(noted.returncode(), 0, "{}", noted.stderr);
+    noted.assert_ok();
 
-    // time, machine, who, operation, issue, branch
     let rows = rows(&a, &key);
     assert_eq!(rows.len(), 3, "{rows:?}");
     assert_eq!(rows[0][2..6], ["codex", "a-thread", "create", key.as_str()]);
     assert_eq!(rows[1][2..5], ["alice", "set", "title"]);
     assert_eq!(rows[2][2..5], ["bob", "set", "notes,priority"]);
 
-    let log = a.bead(["log", &key]).unwrap();
+    let log = a.expect_json(["log", &key]);
     let column = |name: &str| -> Vec<Json> {
         log.as_array()
             .unwrap()
@@ -53,7 +49,6 @@ fn log_names_a_named_actor_and_the_fields_a_set_changed() {
     assert_eq!(names[0], Json::Null);
     assert_eq!(names[1].as_str(), Some("alice"));
     assert_eq!(names[2].as_str(), Some("bob"));
-    // the agent and thread stay as the event records them
     assert!(
         column("agent")
             .iter()
@@ -67,9 +62,6 @@ fn log_names_a_named_actor_and_the_fields_a_set_changed() {
     );
 }
 
-/// What a store's files hold, read as the test reads them: each machine's events, by id, its
-/// journal's and its accepted attempt files', every event's causes, an attempt file's among them,
-/// and how many segments there are.
 struct Files {
     journals: BTreeMap<String, BTreeSet<String>>,
     causes: BTreeMap<String, Vec<String>>,
@@ -94,7 +86,6 @@ fn files(store: &Path) -> Files {
         let machine = segment.parent().unwrap().file_name().unwrap();
         let machine = machine.to_str().unwrap().to_owned();
         for line in std::fs::read_to_string(&segment).unwrap().lines() {
-            // a line that is not an event is an integrity problem, and no event
             let Ok(event) = parse_json(line) else {
                 continue;
             };
@@ -127,7 +118,6 @@ fn files(store: &Path) -> Files {
     found
 }
 
-/// What `machine` answers to `log`, `info` and `machines`, as JSON and as lines.
 fn histories(machine: &Machine) -> Vec<String> {
     let mut out = Vec::new();
     for args in [
@@ -149,55 +139,23 @@ fn histories(machine: &Machine) -> Vec<String> {
     out
 }
 
-/// Two machines' tracker on `a`, as `a`'s store holds it: an attempt file, a key both machines
-/// imported (one copy renamed), an attempt that awaits the remote, a line of `a`'s journal that is
-/// not an event, and a segment of `b`'s gone, the events after it waiting for their causes.
 fn troubled(sandbox: &Sandbox) -> Machine {
-    let a = Machine::new(sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    a.bead(["sync"]);
+    let a = Machine::new(sandbox, "a").initialized("ex").synced();
     let mut b = Machine::new(sandbox, "b");
     b.extra.insert("BEAD_ROTATE_BYTES".into(), "600".into());
-    b.bead(["sync"]);
-    // the same record imported on both machines: one copy is renamed in the merge
-    let record = json!({
-        "id": "ex-a",
-        "title": "A",
-        "status": "open",
-        "priority": 2,
-        "issue_type": "task",
-        "created_at": "2026-01-01T00:00:00Z",
-        "updated_at": "2026-01-01T00:00:00Z",
-        "created_by": "seed",
-    });
-    let export = sandbox.root().join("ext.jsonl");
-    std::fs::write(&export, json_line(&record) + "\n").unwrap();
-    let export = export.to_str().unwrap();
-    a.bead(["import", export]);
-    b.bead(["import", export]);
-    let made = a.bead(["create", "claimed"]).unwrap();
-    let x = made["id"].as_str().unwrap().to_owned();
-    a.bead(["claim", &x]); // an attempt file
-    let y = a.bead(["create", "to claim"]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    for machine in [&a, &b, &a] {
-        machine.bead(["sync"]);
-    }
+    b.sync();
+    let export = super::fixtures::import_for_rename(sandbox, &a);
+    b.bead(["import", export.to_str().unwrap()]);
+    let x = a.create("claimed");
+    a.bead(["claim", &x]);
+    let y = a.create("to claim");
+    crate::fixtures::exchange(&a, &b);
     for n in 0..6 {
         b.bead(["comments", "add", &x, &format!("from b, {n}")]);
     }
-    a.bead(["sync"]);
-    // an attempt that reached the remote, its answer lost: awaiting it
-    let stopped = a
-        .cmd(["claim", &y])
-        .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-        .run();
-    assert_eq!(stopped.returncode(), 99, "{}", stopped.stderr);
+    a.sync();
+    crate::fixtures::crash_after_push(&a, &["claim", &y]);
     let store = a.store();
-    // a line of a's journal that is not an event, and a segment of b's gone, the events after it
-    // waiting for their causes
     let own = segments(&store)
         .into_iter()
         .find(|path| path.parent().unwrap() == store.join("events").join(a.id()))
@@ -212,17 +170,13 @@ fn troubled(sandbox: &Sandbox) -> Machine {
     a
 }
 
-/// `info` counts every event the journal's files hold, each machine's, the frontier, the segments,
-/// an attempt awaiting the remote, the events waiting for their causes, an integrity problem and a
-/// renamed key; `machines` each machine's events and when it last wrote; `log` every event that
-/// applies. Each answers alike with the store's projection and without it (roll-lqjj.31).
 #[test]
 fn info_machines_and_log_count_what_the_journals_files_hold() {
     let sandbox = crate::sandbox();
     let a = troubled(&sandbox);
     let store = a.store();
     let held = files(&store);
-    let info = a.bead(["info"]).unwrap();
+    let info = a.info();
     assert_eq!(info["events"].as_i64(), Some(held.causes.len() as i64));
     let by_machine: Object = (held.journals.iter())
         .map(|(machine, ids)| (machine.clone(), Json::from(ids.len() as i64)))
@@ -247,12 +201,11 @@ fn info_machines_and_log_count_what_the_journals_files_hold() {
     assert_eq!(info["renamed_keys"].as_array().map(<[Json]>::len), Some(1));
     let waiting = info["waiting_events"].as_i64().unwrap();
     assert!(waiting > 0, "{info:?}");
-    // every event applies but the one init and those waiting
-    let log = a.bead(["log", "--limit", "0"]).unwrap();
+    let log = a.expect_json(["log", "--limit", "0"]);
     let rows = log.as_array().unwrap().len() as i64;
     assert_eq!(rows + 1 + waiting, info["events"].as_i64().unwrap());
 
-    let machines = a.bead(["machines"]).unwrap();
+    let machines = a.expect_json(["machines"]);
     let listed: Vec<(String, i64, String)> = (machines.as_array().unwrap().iter())
         .map(|row| {
             let text = |key: &str| row[key].as_str().unwrap().to_owned();
@@ -281,14 +234,11 @@ fn info_machines_and_log_count_what_the_journals_files_hold() {
     assert_eq!(histories(&a), kept);
 }
 
-/// `bead log` before any tracker is made is `NOT_INITIALIZED`, as `show`, `list` and `comments`
-/// are, not an empty history or an issue not found.
 #[test]
 fn log_without_a_tracker_says_there_is_none() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
+    let (_sandbox, machine) = crate::fresh_machine("a");
     for args in [&["log"][..], &["log", "ex-1"]] {
-        let run = machine.run(args.iter().copied().chain(["--json"]));
+        let run = machine.run_json(args);
         assert_eq!(
             beadroll_test_support::code(&run),
             "NOT_INITIALIZED",
@@ -298,16 +248,12 @@ fn log_without_a_tracker_says_there_is_none() {
     }
 }
 
-/// `machines --name` takes `ID=NAME`: a word without `=` is `USAGE` and leaves `aliases.json` as it
-/// was, rather than read as `ID=`, which takes a name back.
 #[test]
 fn a_machine_name_without_an_id_is_refused() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
-    machine.bead(["init", "--prefix", "ex"]);
+    let (_sandbox, machine) = crate::tracker("a");
     let aliases = machine.home().join("aliases.json");
     let before = std::fs::read(&aliases).ok();
-    let refused = machine.run(["machines", "--name", "laptop", "--json"]);
+    let refused = machine.run_json(["machines", "--name", "laptop"]);
     assert_eq!(
         beadroll_test_support::code(&refused),
         "USAGE",
@@ -321,25 +267,63 @@ fn a_machine_name_without_an_id_is_refused() {
     );
 }
 
-/// `bead export` before any tracker is `NOT_INITIALIZED` and leaves a file it was told to write as
-/// it was, never an empty export over it.
+#[test]
+fn machines_without_a_tracker_says_there_is_none() {
+    let (_sandbox, machine) = crate::fresh_machine("a");
+    for args in [
+        &["machines"][..],
+        &["machines", "--name", "deadbeef=laptop"],
+    ] {
+        let run = machine.run_json(args);
+        assert_eq!(
+            beadroll_test_support::code(&run),
+            "NOT_INITIALIZED",
+            "{args:?}: {}",
+            run.stderr
+        );
+        let human = machine.run(args);
+        assert_eq!(human.returncode(), 1, "{args:?}: {}", human.stdout);
+        assert!(human.stdout.is_empty(), "{args:?}: {}", human.stdout);
+        assert!(human.stderr.contains("no tracker"), "{}", human.stderr);
+    }
+    assert!(!machine.home().join("aliases.json").exists());
+}
+
+#[test]
+fn a_machine_name_with_an_empty_id_is_refused() {
+    let (_sandbox, machine) = crate::tracker("a");
+    let aliases = machine.home().join("aliases.json");
+    let older = r#"{"": "old"}"#;
+    std::fs::write(&aliases, older).unwrap();
+    for given in ["=x", "="] {
+        let refused = machine.run_json(["machines", "--name", given]);
+        assert_eq!(
+            beadroll_test_support::code(&refused),
+            "VALIDATION",
+            "{given}: {}",
+            refused.stderr
+        );
+        assert_eq!(std::fs::read_to_string(&aliases).unwrap(), older, "{given}");
+    }
+    let listed = machine.expect_json(["machines"]);
+    assert_eq!(listed[0]["machine"], json!(machine.id()), "{listed:?}");
+}
+
 #[test]
 fn export_without_a_tracker_changes_no_file() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
+    let (_sandbox, machine) = crate::fresh_machine("a");
     let output = machine.checkout().join("issues.jsonl");
     std::fs::write(&output, "{\"id\":\"keep-me\"}\n").unwrap();
     let target = output.to_str().unwrap();
-    let run = machine.run(["export", "-o", target, "--json"]);
+    let run = machine.run_json(["export", "-o", target]);
     assert_eq!(
         beadroll_test_support::code(&run),
         "NOT_INITIALIZED",
         "{}",
         run.stderr
     );
-    // to standard output, Beads JSONL, which `--json` cannot take: the human error
     let run = machine.run(["export"]);
-    assert_eq!(run.returncode(), 1, "{}", run.stderr);
+    run.assert_exit(1);
     assert!(run.stderr.contains("no tracker"), "{}", run.stderr);
     assert!(run.stdout.is_empty(), "{}", run.stdout);
     assert_eq!(
@@ -348,21 +332,13 @@ fn export_without_a_tracker_changes_no_file() {
     );
 }
 
-/// A takeover is a claim in the journal, and `log` says which: its row reads `takeover`, and its
-/// `--json` row keeps the claim's `op` with the claim it took over beside it, as `recap` names it.
 #[test]
 fn log_says_a_claim_was_a_takeover() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
-    let key = a.bead(["create", "x"]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let (sandbox, a) = crate::tracker("a");
+    let b = Machine::new(&sandbox, "b").synced();
+    let key = a.create("x");
     a.bead(["claim", key.as_str()]);
-    b.bead(["sync"]);
+    b.sync();
     b.bead(["takeover", key.as_str(), "-r", "a went quiet"]);
     let ops: Vec<String> = rows(&b, &key)
         .iter()
@@ -370,7 +346,7 @@ fn log_says_a_claim_was_a_takeover() {
         .collect();
     assert!(ops.contains(&"takeover".to_owned()), "{ops:?}");
     assert_eq!(ops.iter().filter(|op| *op == "claim").count(), 1, "{ops:?}");
-    let logged = b.bead(["log", key.as_str()]).unwrap();
+    let logged = b.expect_json(["log", key.as_str()]);
     let claims: Vec<&Json> = (logged.as_array().unwrap().iter())
         .filter(|row| row["op"] == json!("claim"))
         .collect();
@@ -384,24 +360,15 @@ fn log_says_a_claim_was_a_takeover() {
     );
 }
 
-/// `machines` lists every machine the journal has seen, one whose only writes are claims too, and
-/// `info` counts its events; `--name` names one of them, by its id or a prefix of it alone, and
-/// refuses an id no machine has, while `ID=` takes back any name already stored.
 #[test]
 fn machines_lists_and_names_only_machines_the_journal_has_seen() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = a.bead(["create", "x"]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let (sandbox, a) = crate::tracker("a");
+    let key = a.create("x");
+    let b = Machine::new(&sandbox, "b").synced();
     b.bead(["claim", key.as_str()]);
-    a.bead(["sync"]);
+    a.sync();
     let b_id = b.id();
-    let listed = a.bead(["machines"]).unwrap();
+    let listed = a.expect_json(["machines"]);
     let ids: Vec<&str> = (listed.as_array().unwrap().iter())
         .map(|row| row["machine"].as_str().unwrap())
         .collect();
@@ -409,13 +376,13 @@ fn machines_lists_and_names_only_machines_the_journal_has_seen() {
         ids.contains(&b_id.as_str()),
         "the claiming machine is missing: {listed:?}"
     );
-    let info = a.bead(["info"]).unwrap();
+    let info = a.info();
     let counted: i64 = (info["events_by_machine"].as_object().unwrap().values())
         .map(|n| n.as_i64().unwrap())
         .sum();
     assert_eq!(Some(counted), info["events"].as_i64(), "{info:?}");
     for unknown in ["nosuch=foo", "=zz"] {
-        let refused = a.run(["machines", "--name", unknown, "--json"]);
+        let refused = a.run_json(["machines", "--name", unknown]);
         assert_eq!(
             beadroll_test_support::code(&refused),
             "VALIDATION",
@@ -423,13 +390,9 @@ fn machines_lists_and_names_only_machines_the_journal_has_seen() {
             refused.stderr
         );
     }
-    let named = a
-        .bead(["machines", "--name", &format!("{}=bee", &b_id[..4])])
-        .unwrap();
-    let alias = (named.as_array().unwrap().iter())
-        .find(|row| row["machine"].as_str() == Some(b_id.as_str()))
-        .map(|row| row["alias"].clone());
-    assert_eq!(alias, Some(json!("bee")), "{named:?}");
-    let taken = a.run(["machines", "--name", &format!("{b_id}="), "--json"]);
-    assert_eq!(taken.returncode(), 0, "{}", taken.stderr);
+    let named = a.expect_json(["machines", "--name", &format!("{}=bee", &b_id[..4])]);
+    let machine = json_find(&named, "machine", &b_id);
+    assert_eq!(machine["alias"], json!("bee"), "{named:?}");
+    let taken = a.run_json(["machines", "--name", &format!("{b_id}=")]);
+    taken.assert_ok();
 }

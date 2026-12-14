@@ -1,25 +1,17 @@
-//! The first audit's fixture (`ReplayAuditFixture`): a history of an `init` and the issue
-//! `au-one` on machine `seed`, the events a test adds, and the snapshot of what a reader sees,
-//! which `properties`, `ancestry`, `quarantine` and `readiness` share.
-
 use beadroll_core::event::Field;
 use beadroll_core::journal::Journal;
 use beadroll_core::json::{Format, Object, write};
 use beadroll_core::query::Alternative;
 use beadroll_core::replay::replay;
-use beadroll_core::state::{Integrity, Issue, State};
-use beadroll_test_support::events::journal;
+use beadroll_core::state::{Issue, State};
+use beadroll_test_support::events::{Event, journal, ordered_id};
 use beadroll_test_support::{Json, json};
 
-/// A cause no journal holds.
 pub(crate) const MISSING: &str = "6f2c1b9a-3d4e-4f50-8a61-7b8c9d0e1f2a";
 
-/// The audit's history: an `init` and the issue `au-one` on machine `seed`, then whatever a test
-/// adds. Ids carry the event's number in their clock and their random bits, so they sort as made.
 pub(crate) struct Fixture {
     pub(crate) events: Vec<Json>,
     counter: u128,
-    /// The id of `au-one`'s create.
     pub(crate) issue: String,
 }
 
@@ -41,7 +33,6 @@ impl Fixture {
         f
     }
 
-    /// Records an event as the audit wrote them; returns its id.
     pub(crate) fn event(
         &mut self,
         op: &str,
@@ -51,35 +42,77 @@ impl Fixture {
         data: Json,
     ) -> String {
         self.counter += 1;
-        let n = u64::try_from(self.counter).expect("a small event number");
-        let eid = beadroll_test_support::events::id_at(1_790_000_000_000 + n, n);
-        let deps = Json::Array(deps.iter().map(|d| Json::from(*d)).collect());
-        self.events.push(json!({
-            "v": 1,
-            "id": (eid.as_str()),
-            "replica": replica,
-            "deps": deps,
-            "actor": {"agent": "codex", "thread": (format!("{replica}-thread"))},
-            "op": op,
-            "issue": (issue.unwrap_or(&eid)),
-            "data": data
-        }));
+        let eid = ordered_id(self.counter);
+        let event = Event::new(&eid, op)
+            .replica(replica)
+            .deps(deps)
+            .actor(json!({"agent": "codex", "thread": (format!("{replica}-thread"))}))
+            .issue(issue.unwrap_or(&eid))
+            .data(data);
+        self.events.push(event.json());
         eid
     }
 
-    /// A create on `seed` after the last event, its title its key.
-    pub(crate) fn create(&mut self, key: &str) -> String {
-        let last = self.last();
+    pub(crate) fn set_priority(
+        &mut self,
+        uid: &str,
+        replica: &str,
+        after: &str,
+        priority: i64,
+    ) -> String {
         self.event(
+            "set",
+            Some(uid),
+            replica,
+            &[after],
+            fields(Field::Priority, Json::from(priority)),
+        )
+    }
+
+    pub(crate) fn first_claim(&mut self, uid: &str, replica: &str, after: &str) -> String {
+        self.event(
+            "claim",
+            Some(uid),
+            replica,
+            &[after],
+            json!({"mode": "online", "generation": 1}),
+        )
+    }
+
+    pub(crate) fn close_with_claim(&mut self, uid: &str, replica: &str, claim: &str) {
+        self.event(
+            "close",
+            Some(uid),
+            replica,
+            &[claim],
+            json!({"claim": claim}),
+        );
+    }
+
+    pub(crate) fn seed(&mut self, op: &str, issue: Option<&str>, data: Json) -> String {
+        self.event(op, issue, "seed", &[&self.last()], data)
+    }
+
+    pub(crate) fn create(&mut self, key: &str) -> String {
+        self.seed(
             "create",
             None,
-            "seed",
-            &[&last],
             json!({"key": key, "fields": {"title": key}}),
         )
     }
 
-    /// The id of the last event.
+    pub(crate) fn link(&mut self, from: &str, to: &str, kind: &str) {
+        self.seed("dep_add", Some(from), json!({"to": to, "type": kind}));
+    }
+
+    pub(crate) fn adopt(&mut self, child: &str, parent: &str) {
+        self.link(child, parent, "parent-child");
+    }
+
+    pub(crate) fn wait(&mut self, issue: &str, prerequisite: &str) {
+        self.link(issue, prerequisite, "blocks");
+    }
+
     pub(crate) fn last(&self) -> String {
         self.events
             .last()
@@ -89,7 +122,6 @@ impl Fixture {
             .to_owned()
     }
 
-    /// Modifies the recorded event `eid` in place.
     pub(crate) fn edit(&mut self, eid: &str, change: impl FnOnce(&mut Object)) {
         let event = self
             .events
@@ -100,7 +132,6 @@ impl Fixture {
         }
     }
 
-    /// Every event, each in its own machine's journal (an event that names none in machine `a`'s).
     pub(crate) fn journal(&self) -> Journal {
         journal(&self.events)
     }
@@ -110,19 +141,16 @@ impl Fixture {
     }
 }
 
-/// A `set` payload writing one field.
 pub(crate) fn fields(field: Field, value: Json) -> Json {
     let mut fields = Object::new();
     fields.insert(field.name().into(), value);
     json!({"fields": (Json::from(fields))})
 }
 
-/// The issue `uid`.
 pub(crate) fn issue<'a>(st: &'a State, uid: &str) -> &'a Issue {
     st.issue_named(uid).unwrap()
 }
 
-/// The alternatives of a disputed field, if it is disputed.
 pub(crate) fn conflict(st: &State, issue: &Issue, field: Field) -> Option<Vec<Alternative>> {
     st.conflicts(issue.hydrated().unwrap())
         .into_iter()
@@ -130,16 +158,6 @@ pub(crate) fn conflict(st: &State, issue: &Issue, field: Field) -> Option<Vec<Al
         .map(|(_, alternatives)| alternatives)
 }
 
-fn integrity_row(row: &Integrity) -> Json {
-    let mut out = json!({"event": (row.event.clone()), "issue": (row.issue.clone()), "problem": (row.problem.as_str())});
-    if let (Json::Object(members), Some(origin)) = (&mut out, &row.origin) {
-        members.insert("origin".into(), Json::from(origin.as_str()));
-    }
-    out
-}
-
-/// Everything a reader sees of a journal: the export, every issue in full, what is ready,
-/// integrity and pending events.
 pub(crate) fn snapshot(journal: Journal) -> String {
     let st = replay(journal).unwrap();
     let issues = st.issues_by_key();
@@ -159,7 +177,7 @@ pub(crate) fn snapshot(journal: Journal) -> String {
         .filter(|i| i.status() == "open" && !st.is_blocked(i) && !st.disputed(i, Field::Status))
         .map(|i| Json::from(i.key()))
         .collect();
-    let integrity: Vec<Json> = st.integrity().iter().map(integrity_row).collect();
+    let integrity: Vec<Json> = st.integrity().iter().map(Json::from).collect();
     let mut pending: Vec<String> = st.pending().iter().map(ToString::to_string).collect();
     pending.sort();
     let snapshot = json!({

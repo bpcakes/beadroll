@@ -1,12 +1,10 @@
-//! A transaction has one materialized view. Once incremental application cannot reproduce replay,
-//! it stays on replay; a failed read or application leaves it ready to retry from the journal.
-
-use beadroll_core::journal::JournalOrder;
-use beadroll_core::projection::{Extended, Projection, Record};
+use beadroll_core::id::{EventId, ReplicaId};
+use beadroll_core::projection::{Appended, Extended, Projection, Record};
 use beadroll_core::replay::replay;
 use beadroll_core::state::State;
-use beadroll_store::{Workspace, extend_projection, load_journal};
+use beadroll_store::{Workspace, extend_appended, load_journal, read_texts};
 
+use super::deferred::Deferred;
 use crate::error::Error;
 
 #[derive(Debug, Default)]
@@ -14,7 +12,6 @@ pub(super) enum Materialized {
     Projected {
         projection: Box<Projection>,
         applied: usize,
-        // Dropped after the actual view; present only in unit tests of lock lifetimes.
         #[cfg(test)]
         drop_probe: Option<super::tests::DropProbe>,
     },
@@ -38,59 +35,96 @@ impl Materialized {
         }
     }
 
-    pub(super) fn ensure(
+    pub(super) fn applied(&self) -> usize {
+        match self {
+            Self::Projected { applied, .. } | Self::Replayed { applied, .. } => *applied,
+            Self::ReplayNeeded => 0,
+        }
+    }
+
+    pub(super) fn ensure<'a>(
         &mut self,
         ws: &Workspace,
-        replica: &str,
-        emitted: &[Record],
+        replica: ReplicaId,
+        emitted: impl ExactSizeIterator<Item = &'a Record> + Clone,
+        deferred: Option<&Deferred>,
     ) -> Result<(), Error> {
+        let count = emitted.len();
         match self {
             Self::Projected { applied, .. } | Self::Replayed { applied, .. }
-                if *applied >= emitted.len() =>
+                if *applied >= count =>
             {
                 return Ok(());
             }
             _ => {}
         }
-        // Application consumes the projection. On any error the next request must replay,
-        // rather than reuse a view that may contain only part of the emitted prefix.
-        if let Self::Projected {
-            projection,
-            applied,
-            ..
-        } = std::mem::take(self)
-        {
-            let records = emitted.get(applied..).unwrap_or_default().to_vec();
-            if let Extended::Applied(projection) = extend_projection(ws, *projection, records)? {
-                *self = Self::Projected {
-                    projection,
-                    applied: emitted.len(),
-                    #[cfg(test)]
-                    drop_probe: None,
-                };
-                return Ok(());
+        match std::mem::take(self) {
+            Self::Projected {
+                projection,
+                applied,
+                #[cfg(test)]
+                drop_probe,
+            } if projection.extendable() => {
+                let records = Appended::read_records(&mut emitted.clone().skip(applied).cloned());
+                if let Extended::Applied(projection) = extend_appended(ws, *projection, records)? {
+                    *self = Self::Projected {
+                        projection,
+                        applied: count,
+                        #[cfg(test)]
+                        drop_probe,
+                    };
+                    return Ok(());
+                }
             }
+            replaced => replaced.set_aside(deferred),
         }
+        *self = Self::replayed(ws, replica, emitted)?;
+        Ok(())
+    }
+
+    pub(super) fn hydrate<'a>(
+        &mut self,
+        ws: &Workspace,
+        replica: ReplicaId,
+        emitted: impl ExactSizeIterator<Item = &'a Record> + Clone,
+        uids: impl IntoIterator<Item = EventId>,
+        deferred: Option<&Deferred>,
+    ) -> Result<(), Error> {
+        self.ensure(ws, replica, emitted.clone(), deferred)?;
+        let ok = match self {
+            Self::Projected { projection, .. } => read_texts(ws, projection.state_mut(), uids),
+            Self::Replayed { .. } => true,
+            Self::ReplayNeeded => false,
+        };
+        if !ok {
+            let replayed = Self::replayed(ws, replica, emitted)?;
+            std::mem::replace(self, replayed).set_aside(deferred);
+        }
+        Ok(())
+    }
+
+    fn replayed<'a>(
+        ws: &Workspace,
+        replica: ReplicaId,
+        emitted: impl ExactSizeIterator<Item = &'a Record>,
+    ) -> Result<Self, Error> {
+        let applied = emitted.len();
         let mut journal = load_journal(ws)?;
         for record in emitted {
-            journal.add(
-                record.value.clone(),
-                replica,
-                "",
-                if record.sequenced {
-                    JournalOrder::Sequenced
-                } else {
-                    JournalOrder::Attempt
-                },
-            );
+            journal.add(record.value.clone(), replica.as_str(), "", record.order);
         }
-        *self = Self::Replayed {
+        Ok(Self::Replayed {
             state: Box::new(replay(journal)?),
-            applied: emitted.len(),
+            applied,
             #[cfg(test)]
             drop_probe: None,
-        };
-        Ok(())
+        })
+    }
+
+    fn set_aside(self, deferred: Option<&Deferred>) {
+        if let Some(deferred) = deferred {
+            deferred.defer_materialized(self);
+        }
     }
 
     pub(super) fn state(&self) -> Result<&State, Error> {

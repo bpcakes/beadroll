@@ -1,11 +1,8 @@
-//! Cached history keeps filters and aliases current and recovers interrupted cache writes.
-
-use beadroll_test_support::Machine;
+use beadroll_test_support::{Machine, temporary_names};
 
 fn seed(machine: &Machine) -> String {
     machine.bead(["init", "--prefix", "ex"]);
-    let made = machine.bead(["create", "first"]).unwrap();
-    let key = made["id"].as_str().unwrap().to_owned();
+    let key = machine.create("first");
     machine.bead(["create", "second"]);
     machine.bead([
         "--actor", "named", "update", &key, "--title", "renamed", "--notes", "note",
@@ -16,8 +13,7 @@ fn seed(machine: &Machine) -> String {
 
 #[test]
 fn history_cache_preserves_limits_filters_and_current_machine_aliases() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_rust_machine("a");
     let key = seed(&a);
     for args in [
         vec!["log", "--limit", "0"],
@@ -33,64 +29,59 @@ fn history_cache_preserves_limits_filters_and_current_machine_aliases() {
                 std::fs::remove_file(&cache).unwrap();
             }
             let cold = a.run(&args);
-            // the cold run made the cache the warm one reads, or the two compared one path
             assert!(cache.is_file(), "{args:?} left no history cache");
             let warm = a.run(&args);
-            assert_eq!(cold.returncode(), 0, "{}", cold.stderr);
-            assert_eq!(warm.returncode(), 0, "{}", warm.stderr);
+            cold.assert_ok();
+            warm.assert_ok();
             assert_eq!(cold.stdout, warm.stdout, "{args:?}");
         }
     }
-    let rows = a.bead(["machines"]).unwrap();
+    let rows = a.expect_json(["machines"]);
     let machine = rows.as_array().unwrap()[0]["machine"].as_str().unwrap();
     a.bead(["machines", "--name", &format!("{machine}=new-alias")]);
-    let rows = a.bead(["log", "--limit", "1"]).unwrap();
+    let rows = a.expect_json(["log", "--limit", "1"]);
     assert_eq!(
         rows.as_array().unwrap()[0]["machine"].as_str(),
         Some("new-alias")
     );
-    // AS06: a name taken back leaves the machine its id, in `log` and `claims` as in `machines`
     a.bead(["machines", "--name", &format!("{machine}=")]);
-    let rows = a.bead(["log", "--limit", "1"]).unwrap();
+    let rows = a.expect_json(["log", "--limit", "1"]);
     assert_eq!(
         rows.as_array().unwrap()[0]["machine"].as_str(),
         Some(machine)
     );
     a.bead(["claim", &key]);
-    let claims = a.bead(["claims"]).unwrap();
+    let claims = a.expect_json(["claims"]);
     assert_eq!(claims["claims"][0]["machine"].as_str(), Some(machine));
 }
 
 #[test]
 fn a_killed_or_failed_history_cache_write_keeps_the_journal_and_recovers() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
+    let (_sandbox, a) = crate::fresh_rust_machine("a");
     seed(&a);
-    let original = a.run(["log", "--limit", "0", "--json"]);
+    let original = a.run_json(["log", "--limit", "0"]);
     for fault in [
         "atomic-write:history=exit(98)",
         "atomic-written:history=exit(99)",
         "atomic-write:history=errno(ENOSPC)",
     ] {
         std::fs::remove_file(a.store().join("history")).unwrap();
-        let run = a
-            .cmd(["log", "--limit", "0", "--json"])
-            .env("BEAD_FAILPOINTS", fault)
-            .run();
+        let run = a.cmd(["log", "--limit", "0"]).failpoints(fault).run_json();
         if fault.contains("exit(98)") {
-            assert_eq!(run.returncode(), 98);
+            run.assert_exit(98);
         } else if fault.contains("exit(99)") {
-            assert_eq!(run.returncode(), 99);
+            run.assert_exit(99);
         } else {
-            assert_eq!(run.returncode(), 0);
+            run.assert_ok();
             assert_eq!(run.stdout, original.stdout);
         }
-        let recovered = a.run(["log", "--limit", "0", "--json"]);
-        assert_eq!(recovered.returncode(), 0, "{}", recovered.stderr);
+        let recovered = a.run_json(["log", "--limit", "0"]);
+        recovered.assert_ok();
         assert_eq!(recovered.stdout, original.stdout);
-        assert!(!std::fs::read_dir(a.store()).unwrap().any(|e| {
-            let name = e.unwrap().file_name().to_string_lossy().into_owned();
-            name.starts_with(".history.") && name.ends_with(".tmp")
-        }));
+        assert!(
+            !temporary_names(&a.store())
+                .iter()
+                .any(|name| name.starts_with(".history."))
+        );
     }
 }

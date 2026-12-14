@@ -1,81 +1,55 @@
-//! The journal's segments: the torn tail an interrupted append leaves, an append killed midway or
-//! cut short by the file-size limit, rotation under parallel writers, and a segment deleted from
-//! the store.
-
-use std::fs::OpenOptions;
-use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
 use beadroll_test_support::{
-    Gate, Json, Machine, ProcessGroup, UNPROFILED, parse_json, pool_map, segments, ulimit_block,
+    Gate, Json, Machine, ProcessGroup, Sandbox, UNPROFILED, pool_map, segments, ulimit_block,
 };
 
-use super::{own_segment, setup, setup_with};
+use super::{last_own_segment, setup, setup_with};
+use crate::fixtures::{events, titles};
 
-/// The unterminated fragment an append interrupted mid-line leaves at the end of a segment.
 const TORN: &[u8] = br#"{"v":1,"id":"interrupted"#;
 
-/// Appends `bytes` to the file `path`.
-fn append(path: &Path, bytes: &[u8]) {
-    let mut file = OpenOptions::new().append(true).open(path).unwrap();
-    file.write_all(bytes).unwrap();
-}
-
-/// The size of the file `path`, in bytes.
 fn size(path: &Path) -> u64 {
     std::fs::metadata(path).unwrap().len()
 }
 
-/// Every line of the segment `path`, read as JSON.
-fn events(path: &Path) -> Vec<Json> {
-    let text = std::fs::read_to_string(path).unwrap();
-    text.lines().map(|line| parse_json(line).unwrap()).collect()
+fn torn_tail(sandbox: &Sandbox) -> Machine {
+    let (a, key) = setup(sandbox);
+    crate::fixtures::append_bytes(&last_own_segment(&a), TORN);
+    assert_eq!(a.show(&key)["title"].as_str(), Some("Original issue"));
+    a
 }
 
-/// A reader skips only the unterminated fragment an interrupted append leaves at the end of a
-/// segment: the issue reads as it was, and both events before the fragment still count.
+#[track_caller]
+fn assert_recovered(machine: &Machine, title: &str) {
+    let mut expected = ["Original issue", title];
+    expected.sort();
+    assert_eq!(titles(machine), expected);
+}
+
 #[test]
 fn torn_tail_reader_ignores_only_unterminated_fragment() {
     let sandbox = crate::sandbox();
-    let (a, key) = setup(&sandbox);
-    let segment = own_segment(&a);
-    append(&segment, TORN);
-    assert_eq!(a.show(&key)["title"].as_str(), Some("Original issue"));
-    assert_eq!(a.bead(["info"]).unwrap()["events"].as_i64(), Some(2));
+    let a = torn_tail(&sandbox);
+    assert_eq!(a.info()["events"].as_i64(), Some(2));
 }
 
-/// An append after a torn tail does not poison the journal: the write succeeds, and a listing
-/// reads both issues, the one written before the interruption and the one after it.
 #[test]
 fn bug_torn_tail_followed_by_successful_append_must_stay_readable() {
     let sandbox = crate::sandbox();
-    let (a, key) = setup(&sandbox);
-    let segment = own_segment(&a);
-    append(&segment, TORN);
-    assert_eq!(a.show(&key)["title"].as_str(), Some("Original issue"));
-    let created = a.run(["create", "Acknowledged after interruption", "--json"]);
-    assert_eq!(created.returncode(), 0, "{}", created.stderr);
-    let read = a.run(["list", "--all", "--json"]);
-    assert_eq!(
-        read.returncode(),
-        0,
-        "successful append poisoned the journal: {}",
-        read.stderr
-    );
-    assert_eq!(parse_json(&read.stdout).unwrap()["total"].as_i64(), Some(2));
+    let a = torn_tail(&sandbox);
+    let title = "Acknowledged after interruption";
+    a.create(title);
+    assert_recovered(&a, title);
 }
 
-/// A file-size limit cuts an append short, leaving a partial line while the previous issue
-/// remains readable. The next write repairs it and subsequent reads succeed. A shell sets `ulimit
-/// -f` before execing bead; measure its block units and choose the first whole-block limit at
-/// least 100 bytes past the segment, well below the 100,000-byte description.
 #[test]
 fn bug_file_size_limit_partial_append_must_not_poison_next_write() {
     let sandbox = crate::sandbox();
     let (a, key) = setup(&sandbox);
-    let segment = own_segment(&a);
+    let segment = last_own_segment(&a);
     let block = ulimit_block(sandbox.root());
     let blocks = (size(&segment) + 100).div_ceil(block);
     let limit = blocks * block;
@@ -99,26 +73,11 @@ fn bug_file_size_limit_partial_append_must_not_poison_next_write() {
     assert!(!proc.status.success(), "{:?}", proc.status);
     assert_eq!(size(&segment), limit);
     assert_eq!(a.show(&key)["title"].as_str(), Some("Original issue"));
-    let after = a.run(["create", "After full disk cleared", "--json"]);
-    assert_eq!(after.returncode(), 0, "{}", after.stderr);
-    let read = a.run(["list", "--all", "--json"]);
-    assert_eq!(
-        read.returncode(),
-        0,
-        "partial failed write poisons the next accepted append: {}",
-        read.stderr
-    );
-    assert!(
-        read.stdout.contains("After full disk cleared"),
-        "{}",
-        read.stdout
-    );
+    let title = "After full disk cleared";
+    a.create(title);
+    assert_recovered(&a, title);
 }
 
-/// Killing a writer during append must leave the journal readable and allow the next write and
-/// sync. Pause every append at `append.mid`, after half the line is written and flushed, then
-/// kill the process group. The paused writer still holds the store lock while a reader checks the
-/// prior issue state.
 #[test]
 fn bug_kill_mid_append_then_successful_write_must_stay_readable() {
     let sandbox = crate::sandbox();
@@ -133,36 +92,21 @@ fn bug_kill_mid_append_then_successful_write_must_stay_readable() {
     assert_eq!(a.show(&key)["title"].as_str(), Some("Original issue"));
     worker.kill().expect("the writer's process group");
     let killed = worker.communicate(Duration::from_secs(5));
-    assert_eq!(killed.returncode(), -9, "{}", killed.stderr);
+    killed.assert_exit(-9);
     assert_eq!(a.show(&key)["title"].as_str(), Some("Original issue"));
-    let later = a.run(["create", "accepted after killed writer", "--json"]);
-    assert_eq!(later.returncode(), 0, "{}", later.stderr);
-    let result = a.run(["sync", "--json"]);
-    assert_eq!(
-        result.returncode(),
-        0,
-        "killed append and next accepted write prevent sync: {}",
-        result.stderr
-    );
-    let read = a.run(["list", "--all", "--json"]);
-    assert_eq!(read.returncode(), 0, "{}", read.stderr);
-    assert!(
-        read.stdout.contains("accepted after killed writer"),
-        "{}",
-        read.stdout
-    );
+    let title = "accepted after killed writer";
+    a.create(title);
+    a.sync();
+    assert_recovered(&a, title);
 }
 
-/// Fifty creates from twelve writers at once, with a segment rotated every 600 bytes, lose no event
-/// and keep one causal chain across the segments' boundaries: every event names the one before it
-/// among its dependencies. Nothing waits, and a new machine reads the same tracker.
 #[test]
 fn parallel_rotation_preserves_causal_predecessor_and_all_events() {
     let sandbox = crate::sandbox();
     let (mut a, _) = setup(&sandbox);
     a.extra.insert("BEAD_ROTATE_BYTES".into(), "600".into());
     let jobs: Vec<String> = (0..50).map(|i| format!("parallel {i}")).collect();
-    let results = pool_map(12, &jobs, |title| a.run(["create", title, "--json"]));
+    let results = pool_map(12, &jobs, |title| a.run_json(["create", title]));
     let failed: Vec<&str> = results
         .iter()
         .filter(|p| p.returncode() != 0)
@@ -182,19 +126,11 @@ fn parallel_rotation_preserves_causal_predecessor_and_all_events() {
             "{previous:?} not in {deps:?}"
         );
     }
-    assert_eq!(
-        a.bead(["info"]).unwrap()["waiting_events"].as_i64(),
-        Some(0)
-    );
-    a.bead(["sync"]);
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
-    assert_eq!(a.export(), b.export());
+    assert_eq!(a.info()["waiting_events"].as_i64(), Some(0));
+    a.sync();
+    sandbox.peer_with_same_export("b", &a);
 }
 
-/// A segment deleted from the store after the journal was published leaves the events after it
-/// waiting for their causes; the next sync restores it from the remote, and the tracker reads as
-/// it did, with nothing waiting.
 #[test]
 fn deleted_local_segment_is_restored_from_remote() {
     let sandbox = crate::sandbox();
@@ -203,16 +139,13 @@ fn deleted_local_segment_is_restored_from_remote() {
     for i in 0..4 {
         a.bead(["create", &format!("rotated {i}")]);
     }
-    a.bead(["sync"]);
+    a.sync();
     let expected = a.export();
     let paths = segments(&a.store());
     std::fs::remove_file(&paths[1]).unwrap();
-    let waiting = a.bead(["info"]).unwrap()["waiting_events"].as_i64();
+    let waiting = a.info()["waiting_events"].as_i64();
     assert!(waiting.is_some_and(|waiting| waiting > 0), "{waiting:?}");
-    a.bead(["sync"]);
+    a.sync();
     assert_eq!(a.export(), expected);
-    assert_eq!(
-        a.bead(["info"]).unwrap()["waiting_events"].as_i64(),
-        Some(0)
-    );
+    assert_eq!(a.info()["waiting_events"].as_i64(), Some(0));
 }

@@ -1,9 +1,3 @@
-//! An issue's dependency edges, held typed (roll-lqjj.39): each one's target an issue's id, or the
-//! text of a target that is no id, and its kind a name replay and a decoded projection hold once
-//! for every edge of that kind; and the metadata each addition of an edge carries, which only an export prints
-//! and a projection keeps with the issue's texts (roll-lqjj.6), so that a state read alone has the
-//! edges and the events behind them, and their metadata once its texts are read in.
-
 use std::cmp::Ordering;
 use std::fmt;
 use std::sync::Arc;
@@ -17,46 +11,52 @@ mod tags;
 
 pub use tags::DepTags;
 
-/// What a dependency names: an issue's id, held as the id, when the text is an id's spelling (the
-/// issue it names may not be there, or not yet), and the text otherwise, which names no issue (a
-/// key, an external reference). Shown and ordered as the text it was named by.
+/// ```compile_fail,E0423
+/// let _ = beadroll_core::state::TargetText(Box::<str>::from("01a11621-e285-7398-ab1c-b9af4864eaa2"));
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TargetText(Box<str>);
+
+crate::text::unrecognized_text!(TargetText, EventId::parse);
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
-    /// An id, as an issue's uid is.
     Id(EventId),
-    /// Text that is no id's spelling.
-    Text(Box<str>),
+    Text(TargetText),
 }
 
 impl Target {
-    /// The target `text` names: its id when it is an id's spelling, which [`EventId::parse`] reads
-    /// exactly and [`EventId`]'s `Display` writes again, else the text.
     pub fn of(text: &str) -> Target {
         match EventId::parse(text) {
             Some(id) => Target::Id(id),
-            None => Target::Text(text.into()),
+            None => Target::Text(TargetText(text.into())),
         }
     }
 
-    /// The target of text known to be no id's spelling, as a projection reads it back: `None` for
-    /// one that is.
-    pub(crate) fn text(text: String) -> Option<Target> {
-        EventId::parse(&text)
-            .is_none()
-            .then(|| Target::Text(text.into()))
+    pub(crate) fn from_string(text: String) -> Target {
+        match EventId::parse(&text) {
+            Some(id) => Target::Id(id),
+            None => Target::Text(TargetText(text.into_boxed_str())),
+        }
     }
 
-    /// The id it names, if it is one.
+    pub(crate) fn text(text: String) -> Option<Target> {
+        TargetText::from_string(text).map(Target::Text)
+    }
+
     pub fn id(&self) -> Option<EventId> {
         match self {
             Target::Id(id) => Some(*id),
             Target::Text(_) => None,
         }
     }
+
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Target::Text(text) if text.is_empty())
+    }
 }
 
 impl fmt::Display for Target {
-    /// The text it was named by.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Target::Id(id) => id.fmt(f),
@@ -66,14 +66,12 @@ impl fmt::Display for Target {
 }
 
 impl Ord for Target {
-    /// As the texts they were named by order bytewise: ids by their numbers, which order as their
-    /// spellings do.
     fn cmp(&self, other: &Target) -> Ordering {
         match (self, other) {
             (Target::Id(a), Target::Id(b)) => a.cmp(b),
             (Target::Text(a), Target::Text(b)) => a.cmp(b),
-            (Target::Id(a), Target::Text(b)) => a.to_string().as_str().cmp(b),
-            (Target::Text(a), Target::Id(b)) => (**a).cmp(b.to_string().as_str()),
+            (Target::Id(a), Target::Text(b)) => a.to_string().as_str().cmp(b.as_str()),
+            (Target::Text(a), Target::Id(b)) => a.as_str().cmp(b.to_string().as_str()),
         }
     }
 }
@@ -84,115 +82,97 @@ impl PartialOrd for Target {
     }
 }
 
-/// A dependency: what it names and its kind (`blocks`, `parent-child`, `related` or any other
-/// word). Ordered by target, then kind, as the pair of texts was.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Edge {
     pub(crate) to: Target,
-    /// Held once for every edge of this kind, by replay and by a projection's name table as it is
-    /// decoded; an extension interns the kinds of its batch alone, so an edge it adds holds its own
-    /// until the projection is next decoded.
     pub(crate) kind: Arc<str>,
 }
 
 impl Edge {
-    /// What it names.
     pub fn to(&self) -> &Target {
         &self.to
     }
 
-    /// Its kind.
     pub fn kind(&self) -> &str {
         &self.kind
     }
 
-    /// Whether it names `to` and is of `kind`.
-    pub fn is(&self, to: &Target, kind: &str) -> bool {
+    pub(crate) fn is(&self, to: &Target, kind: &str) -> bool {
         self.to == *to && *self.kind == *kind
     }
 }
 
-/// The metadata an addition of a dependency carries (`created_at`, `created_by`, and whatever an
-/// import or the `dep_add` brought), kept with its issue's texts: `None` while they are not read
-/// in, which only an export and applying more events need.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Meta(pub(crate) Option<Box<Object>>);
 
 impl Meta {
-    /// The metadata `members`.
     pub(crate) fn of(members: Object) -> Meta {
         Meta(Some(Box::new(members)))
     }
 
-    /// Its members, once the issue's texts are read in.
     pub fn members(&self) -> Option<&Object> {
         self.0.as_deref()
     }
 }
 
-/// An issue's dependencies ([`super::Issue::deps`]), read from the additions behind them, which
-/// hold the metadata each was added with: a removed dependency has none left.
 #[derive(Clone, Copy)]
 pub struct Deps<'a>(pub(super) &'a DepTags);
 
 impl<'a> Deps<'a> {
-    /// Each dependency and the metadata of its earliest addition.
-    pub fn iter(self) -> DepsIter<'a> {
-        let earliest: fn(_) -> _ = earliest;
-        self.0.into_iter().filter_map(earliest)
-    }
-
-    /// Each dependency.
     pub fn keys(self) -> impl Iterator<Item = &'a Edge> {
-        self.iter().map(|(edge, _)| edge)
+        self.0
+            .iter()
+            .filter(|(_, tags)| !tags.is_empty())
+            .map(|(edge, _)| edge)
     }
 
-    /// The metadata of the earliest addition of the dependency on `to` of `kind`, if the issue has
-    /// it.
-    pub fn get(self, to: &Target, kind: &str) -> Option<&'a Meta> {
-        let tags = self.0.get(to, kind)?;
-        tags.first().map(|(_, meta)| meta)
+    pub fn sorted_keys(self) -> impl DoubleEndedIterator<Item = &'a Edge> {
+        self.sorted_matching(|_| true)
     }
 
-    /// Whether the issue depends on `to` with `kind`.
+    pub(crate) fn sorted_matching(
+        self,
+        include: impl Fn(&str) -> bool,
+    ) -> impl DoubleEndedIterator<Item = &'a Edge> {
+        let mut edges: Vec<_> = self.keys().filter(|edge| include(edge.kind())).collect();
+        edges.sort();
+        edges.into_iter()
+    }
+
     pub fn contains(self, to: &Target, kind: &str) -> bool {
-        self.get(to, kind).is_some()
+        self.0.get(to, kind).is_some_and(|tags| !tags.is_empty())
     }
 
-    /// How many dependencies the issue has.
     pub fn len(self) -> usize {
-        self.iter().count()
+        self.keys().count()
     }
 
-    /// Whether it has none.
     pub fn is_empty(self) -> bool {
-        self.iter().next().is_none()
+        self.keys().next().is_none()
     }
-}
 
-impl<'a> IntoIterator for Deps<'a> {
-    type Item = (&'a Edge, &'a Meta);
-    type IntoIter = DepsIter<'a>;
-
-    fn into_iter(self) -> DepsIter<'a> {
-        self.iter()
+    /// Includes edges whose last tag was removed.
+    pub fn tag_ids(self) -> impl ExactSizeIterator<Item = (&'a Edge, TagIds<'a>)> {
+        self.0.iter().map(|(edge, tags)| (edge, TagIds(tags)))
     }
-}
-
-/// The iterator over [`Deps`].
-pub(crate) type DepsIter<'a> = std::iter::FilterMap<
-    <&'a DepTags as IntoIterator>::IntoIter,
-    fn((&'a Edge, &'a IdMap<Meta>)) -> Option<(&'a Edge, &'a Meta)>,
->;
-
-/// A dependency and the metadata of its earliest addition, if it has one left.
-fn earliest<'a>((edge, tags): (&'a Edge, &'a IdMap<Meta>)) -> Option<(&'a Edge, &'a Meta)> {
-    tags.first().map(|(_, meta)| (edge, meta))
 }
 
 impl fmt::Debug for Deps<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_map().entries(self.iter()).finish()
+        f.debug_set().entries(self.keys()).finish()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct TagIds<'a>(&'a IdMap<Meta>);
+
+impl<'a> TagIds<'a> {
+    pub fn iter(self) -> impl ExactSizeIterator<Item = &'a EventId> {
+        self.0.slice().iter().map(|(id, _)| id)
+    }
+
+    pub fn contains(self, id: &EventId) -> bool {
+        self.0.contains_key(id)
     }
 }
 
@@ -214,6 +194,15 @@ mod tests {
             assert_eq!(target.id().is_some(), typed, "{text:?}");
             assert_eq!(target.to_string(), text);
             assert_eq!(Target::text(text.to_owned()).is_some(), !typed, "{text:?}");
+            match TargetText::new(text) {
+                Some(plain) => {
+                    assert!(!typed, "{text:?}");
+                    assert_eq!(plain.as_str(), text);
+                    assert_eq!(&*plain, text);
+                    assert_eq!(plain.to_string(), text);
+                }
+                None => assert!(typed, "{text:?}"),
+            }
         }
     }
 

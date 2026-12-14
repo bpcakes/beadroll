@@ -1,17 +1,10 @@
-//! V8: terminal output matches pipe output, transport cannot prompt, and hangup ends bead
-//! quietly. Remote and local git maintenance, including repair of a lost remote tip, must
-//! preserve convergence.
-//!
-//! External tools create terminals without unsafe test code. `script` makes its child session
-//! leader and copies terminal output to stdout; the hangup tests document the additional setup
-//! they need. Platform coverage is checked by xtask's CI tests.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 
-use beadroll_test_support::{Machine, json, parse_json};
+use beadroll_test_support::values::Draws;
+use beadroll_test_support::{Machine, json, parse_json, tail};
 
 mod hangup_of_the_controlling_terminal;
 mod prune_after_a_fetch;
@@ -21,14 +14,10 @@ mod recovery_from_a_pruned_remote;
 mod remote_maintenance;
 mod sync_under_a_controlling_terminal_cannot_prompt;
 
-/// The claims a machine lists, as (id, owner, state), sorted.
 type Claims = Vec<(String, String, String)>;
 
-/// The claims `machine` lists, as sorted tuples of id, owner and state.
 fn claims_of(machine: &Machine) -> Claims {
-    let listed = machine
-        .bead(["claims"])
-        .expect("bead claims prints a record");
+    let listed = machine.expect_json(["claims"]);
     let rows = listed["claims"].as_array().expect("a list of claims");
     let text = |value: &beadroll_test_support::Json| value.as_str().expect("a string").to_owned();
     let mut claims: Claims = rows
@@ -39,12 +28,10 @@ fn claims_of(machine: &Machine) -> Claims {
     claims
 }
 
-/// Two full sync rounds, then identical exports and claims, a clean
-/// `info` and a clean remote fsck; the claims each machine lists, by machine name.
 fn converge_and_compare(machines: &[&Machine], remote: &Path) -> BTreeMap<String, Claims> {
     for _ in 0..2 {
         for machine in machines {
-            machine.bead(["sync"]);
+            machine.sync();
         }
     }
     let exports: BTreeSet<String> = machines.iter().map(|m| m.export()).collect();
@@ -58,7 +45,7 @@ fn converge_and_compare(machines: &[&Machine], remote: &Path) -> BTreeMap<String
         assert_eq!(seen, &claims[first], "claims on {name} differ from {first}");
     }
     for machine in machines {
-        let info = machine.bead(["info"]).expect("info");
+        let info = machine.info();
         assert_eq!(info["integrity"], json!([]), "{}", machine.name());
         assert_eq!(
             info["waiting_events"].as_i64(),
@@ -82,42 +69,11 @@ fn converge_and_compare(machines: &[&Machine], remote: &Path) -> BTreeMap<String
     claims
 }
 
-/// A small deterministic generator in [0, 1) (a 64-bit LCG), so the operation mix is
-/// reproducible.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> f64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        (self.0 >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    /// One of `items`.
-    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
-        let index = (self.next() * items.len() as f64) as usize;
-        &items[index.min(items.len() - 1)]
-    }
-}
-
-/// The last `count` Unicode scalar values of `text`.
-fn tail(text: &str, count: usize) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    chars[chars.len().saturating_sub(count)..].iter().collect()
-}
-
-/// What `mixed_ops` saw: the owner model built from claims accepted online (key → machine), and
-/// every failure whose code is not an expected refusal, as (step, machine, arguments, code).
 type Outcome = (
     BTreeMap<String, String>,
     Vec<(usize, String, Vec<String>, String)>,
 );
 
-/// `steps` random claims, releases, edits and syncs on `machines` over `keys`,
-/// drawn from `seed`; `after_remote_op` runs after each operation that reaches the remote (all but
-/// the edits).
 fn mixed_ops(
     machines: &[&Machine],
     keys: &[String],
@@ -125,12 +81,12 @@ fn mixed_ops(
     seed: u64,
     mut after_remote_op: Option<&mut dyn FnMut()>,
 ) -> Outcome {
-    let mut rng = Rng(seed);
+    let mut rng = Draws::new(seed);
     let (mut owner, mut unexpected) = (BTreeMap::new(), Vec::new());
     for step in 0..steps {
         let machine = *rng.pick(machines);
         let key = rng.pick(keys).clone();
-        let roll = rng.next();
+        let roll = rng.unit();
         let (op, args) = if roll < 0.3 {
             ("sync", vec!["sync".to_owned()])
         } else if roll < 0.55 {
@@ -142,7 +98,7 @@ fn mixed_ops(
             let words = ["update", &key, "--notes", &notes];
             ("update", words.map(str::to_owned).to_vec())
         };
-        let run = machine.run(args.iter().map(String::as_str).chain(["--json"]));
+        let run = machine.run_json(&args);
         if run.returncode() == 0 {
             match op {
                 "claim" => {
@@ -157,7 +113,7 @@ fn mixed_ops(
             let code = parse_json(&run.stderr)
                 .ok()
                 .and_then(|error| error["error"]["code"].as_str().map(str::to_owned))
-                .unwrap_or_else(|| tail(&run.stderr, 300));
+                .unwrap_or_else(|| tail(&run.stderr, 300).to_owned());
             if !["ALREADY_CLAIMED", "NOT_OWNER", "ISSUE_NOT_FOUND"].contains(&code.as_str()) {
                 unexpected.push((step, machine.name().to_owned(), args, code));
             }
@@ -171,12 +127,6 @@ fn mixed_ops(
     (owner, unexpected)
 }
 
-/// `script(1)` running the shell command `line` with exactly `env`, on a new pseudo-terminal: its
-/// `/bin/sh` is the session leader there, with the terminal as its controlling terminal and as its
-/// standard input, output and error, and what the terminal shows is copied to script's standard
-/// output. An `exec` in `line` makes the command it runs that session leader. BSD's script (macOS)
-/// takes the command as arguments; util-linux's runs one line with `$SHELL`, which is `/bin/sh`
-/// for it, and exits with the command's status (`-e`), as BSD's always does.
 fn script(line: &str, env: &BTreeMap<OsString, OsString>) -> Command {
     let mut command = Command::new("script");
     command.env_clear().envs(env);

@@ -1,4 +1,6 @@
-//! The sandbox: a temporary root with a local bare remote, and the `bead` its machines run.
+mod cleanup;
+mod origin;
+mod repositories;
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -6,11 +8,10 @@ use std::process::{Command, Stdio};
 
 use tempfile::TempDir;
 
-/// The environment variable selecting the binary under test.
+use crate::{InputMode, Machine, SandboxInvocation, output_with_input};
+
 pub const UNDER_TEST: &str = "BEAD_UNDER_TEST";
 
-/// Selects a nonempty under_test value, otherwise default. Both must be absolute paths because
-/// commands run from multiple directories; relative paths panic during setup.
 fn select_bead(under_test: Option<&OsStr>, default: &Path) -> PathBuf {
     let (path, source) = match under_test.filter(|value| !value.is_empty()) {
         Some(value) => (PathBuf::from(value), UNDER_TEST),
@@ -24,20 +25,11 @@ fn select_bead(under_test: Option<&OsStr>, default: &Path) -> PathBuf {
     path
 }
 
-/// The `bead` Cargo builds for the workspace of the running test, found beside that test's own
-/// executable: Cargo puts tests in `<target>/<profile>/build/<package>/<hash>/out/` (or `deps/`
-/// with older Cargo), and binaries in `<target>/<profile>/`, whatever the target directory,
-/// the build target or the profile.
-/// It is the default `bead` of the tests of a crate other than `beadroll`, to which Cargo gives no
-/// `CARGO_BIN_EXE_bead`. A build that includes the `beadroll` package makes it, as `cargo nextest
-/// run --workspace` does; when it is missing, [`Sandbox::new`] fails the test and says how to build
-/// it.
 pub fn built_bead() -> PathBuf {
     let test = std::env::current_exe().expect("the running test's own executable");
     bead_for_test(&test)
 }
 
-/// Recognizes Cargo's test layouts without depending on a target directory or profile name.
 fn bead_for_test(test: &Path) -> PathBuf {
     let output = test.parent().expect("a test executable's directory");
     let profile = match output.file_name().and_then(OsStr::to_str) {
@@ -53,29 +45,19 @@ fn bead_for_test(test: &Path) -> PathBuf {
     profile.join("bead")
 }
 
-/// A temporary sandbox with a bare origin.git whose main has one commit. Dropping restores write
-/// permissions and removes the root, including stores made read-only by tests.
 pub struct Sandbox {
     root: PathBuf,
     origin: PathBuf,
     bead: PathBuf,
-    // Removes the root when the sandbox drops, after `Drop for Sandbox` has made it writable.
-    _dir: TempDir,
+    dir: TempDir,
 }
 
 impl Sandbox {
-    /// A new sandbox whose machines run `default_bead`, unless `BEAD_UNDER_TEST` names another or
-    /// a machine has its own ([`crate::Machine::with_bead`]). The `bead` chosen must exist: one
-    /// that does not fails the test here, saying how to build it, rather than in every command the
-    /// test runs.
     pub fn new(default_bead: impl AsRef<Path>) -> Sandbox {
         let under_test = std::env::var_os(UNDER_TEST);
         Sandbox::selecting(default_bead, under_test.as_deref())
     }
 
-    /// A new sandbox as [`Sandbox::new`] makes it, with the value of `BEAD_UNDER_TEST` given
-    /// instead of read from the environment, which a test cannot change for itself alone: for the
-    /// tests of the selection.
     pub fn selecting(default_bead: impl AsRef<Path>, under_test: Option<&OsStr>) -> Sandbox {
         let bead = select_bead(under_test, default_bead.as_ref());
         assert!(
@@ -88,40 +70,26 @@ impl Sandbox {
             .prefix("bead-test-")
             .tempdir()
             .expect("a temporary directory for the sandbox");
-        // Resolve symlinks so paths match bead's output; macOS temporary directories are reached
-        // through a symlink.
         let root = dir.path().canonicalize().expect("the sandbox's own path");
         let sandbox = Sandbox {
             origin: root.join("origin.git"),
             root,
             bead,
-            _dir: dir,
+            dir,
         };
         sandbox.bare("origin.git");
-        let seed = sandbox.clone("seed", None);
-        std::fs::write(seed.join("README.md"), "example project\n").expect("the seed's README");
-        git(["add", "-A"], Some(&seed));
-        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
-        git(
-            identity.into_iter().chain(["commit", "-q", "-m", "init"]),
-            Some(&seed),
-        );
-        git(["push", "-q", "origin", "HEAD:main"], Some(&seed));
+        sandbox.seed_origin();
         sandbox
     }
 
-    /// The sandbox's root directory, symlinks resolved.
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// The bare remote every machine clones, `origin.git`.
     pub fn origin(&self) -> &Path {
         &self.origin
     }
 
-    /// Writes `rows` as JSON lines ([`crate::json_lines`]) to the file `name` at the sandbox's root, a
-    /// Beads export for a test to import: its path.
     pub fn records(&self, name: &str, rows: &[crate::Json]) -> PathBuf {
         let path = self.root.join(name);
         std::fs::write(&path, crate::json_lines(rows))
@@ -129,25 +97,6 @@ impl Sandbox {
         path
     }
 
-    /// What `git --git-dir ORIGIN ARGS` printed, run on the bare remote as [`git`] runs git: a
-    /// failure panics with git's standard error.
-    pub fn origin_git<I, S>(&self, args: I) -> String
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        let at = [OsStr::new("--git-dir"), self.origin.as_os_str()];
-        git(
-            at.into_iter()
-                .map(OsStr::to_owned)
-                .chain(args.into_iter().map(|a| a.as_ref().to_owned())),
-            None,
-        )
-    }
-
-    /// An ssh stand-in for `GIT_SSH_COMMAND`, `fake-ssh` at the sandbox's root: it answers `-G`
-    /// (the configuration ssh would use) with nothing, and runs the remote command locally, with
-    /// git's own programs on `PATH`, in the directory `$FAKE_SSH_ROOT` names. Its path.
     pub fn fake_ssh(&self) -> PathBuf {
         let path = self.root.join("fake-ssh");
         let script = concat!(
@@ -161,153 +110,68 @@ impl Sandbox {
         path
     }
 
-    /// What `git ARGS` printed, stripped, run as plumbing on the bare remote (`GIT_DIR`, from inside
-    /// it) as author and committer `t`, `input` on its standard input: objects and refs a test
-    /// writes there by hand. A failure panics with git's standard error.
-    pub fn origin_plumbing(&self, args: &[&str], input: Option<&[u8]>) -> String {
-        let mut command = git_command();
-        command
-            .args(args)
-            .current_dir(&self.origin)
-            .env("GIT_DIR", &self.origin)
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = command.spawn().expect("git starts");
-        let pipe = child.stdin.take();
-        let output = std::thread::scope(|scope| {
-            // written from another thread, so that git never waits for us while we wait for it
-            if let (Some(mut pipe), Some(input)) = (pipe, input) {
-                scope.spawn(move || std::io::Write::write_all(&mut pipe, input));
-            }
-            child.wait_with_output().expect("git's output")
-        });
-        assert!(
-            output.status.success(),
-            "git {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let printed = String::from_utf8(output.stdout).expect("git's output is UTF-8");
-        printed.trim().to_owned()
-    }
-
-    /// The commit the remote's `refs/beads/journal` names, or `None` when it names none: no
-    /// publish has reached it yet. Any other failure of git's panics, so that it is never taken
-    /// for a remote without a journal.
-    pub fn remote_journal(&self) -> Option<String> {
-        let output = git_command()
-            .arg("--git-dir")
-            .arg(&self.origin)
-            .args(["rev-parse", "--verify", "--quiet", "refs/beads/journal"])
-            .stdin(Stdio::null())
-            .output()
-            .expect("git starts");
-        match output.status.code() {
-            Some(0) => Some(
-                String::from_utf8(output.stdout)
-                    .expect("a commit id")
-                    .trim()
-                    .to_owned(),
-            ),
-            // --verify --quiet: the ref does not exist, and git says nothing
-            Some(1) if output.stdout.is_empty() => None,
-            _ => panic!(
-                "git rev-parse refs/beads/journal on the remote failed ({}): {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-            ),
-        }
-    }
-
-    /// The `bead` this sandbox's machines run unless they have their own.
     pub fn bead(&self) -> &Path {
         &self.bead
     }
 
-    /// A new bare repository `name` in the sandbox, whose default branch is `main`, and which never
-    /// maintains itself: after every push git would start its auto maintenance there
-    /// (`receive.autogc`), detached, and repack the remote behind the test's back, packing the very
-    /// objects a test inspects or damages (roll-k2wy.20). It changes only when a test or bead
-    /// changes it.
-    pub fn bare(&self, name: &str) -> PathBuf {
-        let path = self.root.join(name);
-        let args: [&OsStr; 5] = [
-            "init".as_ref(),
-            "-q".as_ref(),
-            "--bare".as_ref(),
-            "-b".as_ref(),
-            "main".as_ref(),
-        ];
-        git(args.into_iter().chain([path.as_os_str()]), None);
-        let config: [&OsStr; 4] = [
-            "--git-dir".as_ref(),
-            path.as_os_str(),
-            "config".as_ref(),
-            "receive.autogc".as_ref(),
-        ];
-        git(config.into_iter().chain(["false".as_ref()]), None);
-        path
+    pub fn cmd<I, S>(&self, args: I) -> SandboxInvocation<'_>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        SandboxInvocation::new(self, args)
     }
 
-    /// A clone `name` in the sandbox of `origin`, or of `origin.git` when that is `None`.
-    pub fn clone(&self, name: &str, origin: Option<&Path>) -> PathBuf {
-        let path = self.root.join(name);
-        let from = origin.unwrap_or(&self.origin);
-        let args: [&OsStr; 2] = ["clone".as_ref(), "-q".as_ref()];
-        git(
-            args.into_iter().chain([from.as_os_str(), path.as_os_str()]),
-            None,
-        );
-        path
+    pub fn with_machine(self, name: &str) -> (Self, Machine) {
+        let machine = Machine::new(&self, name);
+        (self, machine)
+    }
+
+    pub fn with_tracker(self, name: &str, prefix: &str) -> (Self, Machine) {
+        let (sandbox, machine) = self.with_machine(name);
+        (sandbox, machine.initialized(prefix))
+    }
+
+    #[track_caller]
+    pub fn peer_with_same_export(&self, name: &str, source: &Machine) -> Machine {
+        let peer = Machine::new(self, name).synced();
+        assert_eq!(source.export(), peer.export());
+        peer
+    }
+
+    pub fn machines<const N: usize>(&self, names: [&str; N]) -> [Machine; N] {
+        names.map(|name| Machine::new(self, name))
+    }
+
+    pub fn initialized_pair(&self, prefix: &str) -> (Machine, Machine) {
+        let [a, b] = self.machines(["a", "b"]);
+        (a.initialized(prefix), b)
     }
 }
 
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        // As `Sandbox.cleanup`: a read-only directory inside would stop the removal that follows.
-        let _ = Command::new("chmod")
-            .arg("-R")
-            .arg("u+w")
-            .arg(&self.root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-}
+/// Keeps the global and system git configuration of whoever runs the tests out of fixtures and of
+/// the git a machine's bead starts; a test that needs one sets its own `GIT_CONFIG_GLOBAL` after.
+pub const GIT_IDENTITY: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
 
-/// `git` for a fixture, with none of the `GIT_*` variables among `inherited`: one that a hook or a
-/// wrapper the tests were started under exports (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`)
-/// would turn a fixture's commit and push on the repository they were started from. It starts no
-/// auto maintenance (`maintenance.auto`): after a commit git would start it detached, and it would
-/// take `objects/maintenance.lock` in the fixture's repository whenever it got to it, a file a test
-/// that compares a repository before and after (`assert_git_isolation`) then sees changed.
+pub(crate) const NO_GLOBAL_GIT_CONFIG: [(&str, &str); 2] = [
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+];
+
 fn fixture_git(inherited: impl Iterator<Item = OsString>) -> Command {
     let mut command = Command::new("git");
     for name in inherited.filter(|name| name.as_encoded_bytes().starts_with(b"GIT_")) {
         command.env_remove(name);
     }
+    command.envs(NO_GLOBAL_GIT_CONFIG);
     command.args(["-c", "maintenance.auto=false"]);
     command
 }
 
-/// A fixture's git command, without inherited `GIT_*` variables. Callers may then supply their
-/// own environment overrides, byte arguments, input or output handling without losing isolation.
 pub fn git_command() -> Command {
     fixture_git(std::env::vars_os().map(|(name, _)| name))
 }
 
-/// Runs git in cwd, or the inherited directory when absent, with the test environment less every
-/// `GIT_*` variable, and returns stdout. Failure panics with git's stderr.
 pub fn git<I, S>(args: I, cwd: Option<&Path>) -> String
 where
     I: IntoIterator<Item = S>,
@@ -328,37 +192,130 @@ where
     String::from_utf8(output.stdout).expect("git's output is UTF-8")
 }
 
+fn plumbing(
+    git_dir: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    name: &str,
+    email: &str,
+) -> Vec<u8> {
+    let mut command = git_command();
+    command
+        .args(args)
+        .current_dir(git_dir)
+        .env("GIT_DIR", git_dir)
+        .env("GIT_AUTHOR_NAME", name)
+        .env("GIT_AUTHOR_EMAIL", email)
+        .env("GIT_COMMITTER_NAME", name)
+        .env("GIT_COMMITTER_EMAIL", email);
+    let output =
+        output_with_input(&mut command, input, InputMode::BestEffort).expect("git's output");
+    assert!(
+        output.status.success(),
+        "git {}: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+fn printed(bytes: Vec<u8>) -> String {
+    let printed = String::from_utf8(bytes).expect("git's output is UTF-8");
+    printed.trim().to_owned()
+}
+
+pub fn plumbing_in(git_dir: &Path, args: &[&str], input: Option<&[u8]>) -> String {
+    printed(plumbing(git_dir, args, input, "bead", "bead@localhost"))
+}
+
+pub fn raw_tree_entry_literal(mode: &str, name: &[u8], oid: &str) -> Vec<u8> {
+    let raw: Vec<u8> = (0..oid.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&oid[at..at + 2], 16).expect("a hex object id"))
+        .collect();
+    [mode.as_bytes(), b" ", name, b"\0", &raw].concat()
+}
+
+pub fn loose_object(git_dir: &Path, oid: &str) -> PathBuf {
+    git_dir.join("objects").join(&oid[..2]).join(&oid[2..])
+}
+
+pub fn replace_loose_object(git_dir: &Path, oid: &str, replacement: &str) {
+    let path = loose_object(git_dir, oid);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::copy(loose_object(git_dir, replacement), path).unwrap();
+}
+
+pub fn unpack_objects(git_dir: &Path) {
+    let packs = git_dir.join("objects/pack");
+    if !packs.is_dir() {
+        return;
+    }
+    let aside = tempfile::tempdir_in(git_dir).unwrap();
+    let mut moved = Vec::new();
+    for entry in std::fs::read_dir(packs).unwrap() {
+        let path = entry.unwrap().path();
+        let target = aside.path().join(path.file_name().unwrap());
+        std::fs::rename(&path, &target).unwrap();
+        if target.extension().is_some_and(|ext| ext == "pack") {
+            moved.push(target);
+        }
+    }
+    for pack in moved {
+        let unpacked = git_command()
+            .arg("--git-dir")
+            .arg(git_dir)
+            .args(["unpack-objects", "-q"])
+            .stdin(Stdio::from(std::fs::File::open(pack).unwrap()))
+            .output()
+            .unwrap();
+        assert!(
+            unpacked.status.success(),
+            "{}",
+            String::from_utf8_lossy(&unpacked.stderr)
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// AS08: a fixture's git is started without the `GIT_*` variables the tests inherited, and
-    /// with every other one.
     #[test]
     fn a_fixtures_git_takes_none_of_the_inherited_git_variables() {
-        let inherited = ["GIT_DIR", "GIT_INDEX_FILE", "GITHUB_TOKEN", "PATH"];
+        let inherited = [
+            "GIT_DIR",
+            "GIT_INDEX_FILE",
+            "GIT_CONFIG_GLOBAL",
+            "GITHUB_TOKEN",
+            "PATH",
+        ];
         let command = fixture_git(inherited.into_iter().map(OsString::from));
-        let removed: Vec<_> = (command.get_envs())
-            .map(|(name, value)| (name.to_str().unwrap(), value.is_none()))
+        let set: Vec<_> = (command.get_envs())
+            .map(|(name, value)| (name.to_str().unwrap(), value.and_then(OsStr::to_str)))
             .collect();
-        assert_eq!(removed, [("GIT_DIR", true), ("GIT_INDEX_FILE", true)]);
+        assert_eq!(
+            set,
+            [
+                ("GIT_CONFIG_GLOBAL", Some("/dev/null")),
+                ("GIT_CONFIG_NOSYSTEM", Some("1")),
+                ("GIT_DIR", None),
+                ("GIT_INDEX_FILE", None),
+            ]
+        );
     }
 
-    /// A remote no publish reached has no journal; one whose `refs/beads/journal` names a commit
-    /// answers that commit; a remote git cannot read at all panics, never passing for one without
-    /// a journal.
     #[test]
     fn the_remote_journal_is_its_commit_or_none_and_a_broken_remote_panics() {
         let sandbox = Sandbox::selecting("/bin/sh", None);
         assert_eq!(sandbox.remote_journal(), None);
         let tree = sandbox.origin_git(["hash-object", "-t", "tree", "-w", "/dev/null"]);
-        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
-        let commit =
-            sandbox.origin_git(
-                identity
-                    .into_iter()
-                    .chain(["commit-tree", tree.trim(), "-m", "j"]),
-            );
+        let commit = sandbox.origin_git(crate::GIT_IDENTITY.into_iter().chain([
+            "commit-tree",
+            tree.trim(),
+            "-m",
+            "j",
+        ]));
         let commit = commit.trim();
         sandbox.origin_git(["update-ref", "refs/beads/journal", commit]);
         assert_eq!(sandbox.remote_journal().as_deref(), Some(commit));
@@ -371,15 +328,12 @@ mod tests {
         );
     }
 
-    /// A fixture's commit starts no auto maintenance, which git would otherwise start detached and
-    /// which would take a lock in the repository whenever it got to it: what made
-    /// `assert_git_isolation` see a fixture's own repository changed, now and then, on CI.
     #[test]
     fn a_fixtures_commit_starts_no_auto_maintenance() {
         let dir = tempfile::tempdir().unwrap();
         git(["init", "-q", "-b", "main"], Some(dir.path()));
         let traced = git_command()
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(crate::GIT_IDENTITY)
             .args(["commit", "-q", "--allow-empty", "-m", "m"])
             .current_dir(dir.path())
             .env("GIT_TRACE", "1")
@@ -453,11 +407,6 @@ mod tests {
         bead_for_test(Path::new("/target/debug/unknown/package/hash/out/test"));
     }
 
-    /// What a test pushes into a sandbox remote stays as it arrived (roll-k2wy.20). git's auto
-    /// maintenance after a push counts loose objects by `objects/17` alone, times 256, so two loose
-    /// objects there read as 512, over the 100 at which git 2.55's geometric repack runs; run in the
-    /// foreground, as here, a remote that maintained itself would answer the push with every object
-    /// packed and none left loose.
     #[test]
     fn a_push_leaves_the_remotes_objects_as_they_arrived() {
         let sandbox = Sandbox::selecting(std::env::current_exe().unwrap(), None);
@@ -466,8 +415,6 @@ mod tests {
             let git_dir: [&OsStr; 2] = ["--git-dir".as_ref(), origin.as_os_str()];
             git(git_dir.into_iter().chain(args.iter().map(OsStr::new)), None)
         };
-        // two loose objects in objects/17: candidates hashed in the remote's own format, two of them
-        // written
         let candidates = sandbox.root().join("candidates");
         std::fs::create_dir(&candidates).unwrap();
         let paths: Vec<String> = (0..2000)
@@ -490,20 +437,17 @@ mod tests {
         let mut write = vec!["hash-object", "-w"];
         write.extend(&named_17);
         remote(&write);
-        // at least two: the sandbox's own seed commit, named by the time it was made, may be one more
         let seventeen = std::fs::read_dir(origin.join("objects").join("17")).unwrap();
         assert!(seventeen.count() >= 2, "{named_17:?}");
-        // a remote that maintained itself would do it before the push returns
         remote(&["config", "maintenance.autoDetach", "false"]);
         remote(&["config", "gc.autoDetach", "false"]);
         let work = sandbox.clone("pusher", None);
-        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
         let commit = ["commit", "-q", "--allow-empty", "-m", "pushed"];
-        git(identity.into_iter().chain(commit), Some(&work));
+        git(crate::GIT_IDENTITY.into_iter().chain(commit), Some(&work));
         git(["push", "-q", "origin", "HEAD:main"], Some(&work));
         let pushed = git(["rev-parse", "HEAD"], Some(&work));
         let pushed = pushed.trim();
-        let loose = origin.join("objects").join(&pushed[..2]).join(&pushed[2..]);
+        let loose = loose_object(origin, pushed);
         let packs: Vec<_> = std::fs::read_dir(origin.join("objects").join("pack"))
             .unwrap()
             .map(|entry| entry.unwrap().file_name())

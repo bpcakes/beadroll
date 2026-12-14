@@ -1,74 +1,193 @@
-//! A failure or a warning on standard error: JSON with `--json`, else a painted line.
-
-use beadroll_core::code::Code;
-use beadroll_core::json::{self, Format, Object, Value};
-use beadroll_core::text::json_ascii_bytes;
+use beadroll_core::code::{Code, RetryPolicy};
+use beadroll_core::json::{self, Fields, Format, Value};
+use beadroll_core::text::json_text_bytes;
 
 use super::OutputMode;
 use super::output::{Stream, emit};
 use super::paint::{self, Color};
-use crate::commands::{Failure, Line, Tone};
+use crate::commands::{Failure, Line, Retryability, Tone};
 
-/// Reports a post-commit count warning separately, preserving every command's stdout shape.
+fn message_fields(failure: &Failure) -> Fields {
+    let message = failure
+        .raw
+        .as_deref()
+        .map(json_text_bytes)
+        .unwrap_or_else(|| failure.message.clone());
+    Fields::new()
+        .with("code", failure.code.as_str())
+        .with("message", message)
+}
+
 pub(super) fn warn(failure: &Failure, output: OutputMode, color_mode: Color) {
     let text = if output == OutputMode::Json {
-        let raw = failure.raw.as_deref().unwrap_or(failure.message.as_bytes());
-        format!(
-            "{{\"warning\": {{\"code\": {}, \"message\": {}}}}}",
-            json_ascii_bytes(failure.code.as_str().as_bytes()),
-            json_ascii_bytes(raw)
-        )
+        let body = Fields::new()
+            .with("warning", message_fields(failure))
+            .into_value();
+        json::write(&body, Format::ASCII).unwrap_or_default()
     } else {
         let line = Line::toned(Tone::Warning, "Warning:")
             .with(Tone::Plain, " ")
             .with(Tone::Plain, failure.printed());
         paint::render_all(&[line], color_mode)
     };
-    // A warning cannot turn an already committed command into a failure, even if stderr is gone.
-    let _ = emit(Some(&text), Stream::Stderr);
+    let _ = emit(&text, Stream::Stderr);
 }
 
-/// Reports `failure` on standard error: `{"error": {"code", "message"}}` with `--json`, else
-/// `Error: message`, painted as `color_mode` says. The status is the command's (2 for `USAGE`, else
-/// 1), whatever stderr does.
-pub(super) fn report(failure: &Failure, output: OutputMode, color_mode: Color) -> u8 {
-    let text = match (output == OutputMode::Json, &failure.raw) {
-        // Bytes that are not UTF-8 become U+FFFD.
-        (true, Some(raw)) => format!(
-            "{{\"error\": {{\"code\": {}, \"message\": {}}}}}",
-            json_ascii_bytes(failure.code.as_str().as_bytes()),
-            json_ascii_bytes(raw)
-        ),
-        (true, None) => {
-            let mut error = Object::new();
-            error.insert("code".into(), Value::from(failure.code.as_str()));
-            error.insert("message".into(), Value::from(failure.message.as_str()));
-            let mut body = Object::new();
-            body.insert("error".into(), Value::from(error));
-            json::write(&Value::from(body), Format::ASCII).unwrap_or_default()
-        }
-        (false, _) => {
-            let mut lines = vec![
-                Line::toned(Tone::Error, "Error:")
-                    .with(Tone::Plain, " ")
-                    .with(Tone::Plain, failure.printed()),
-            ];
-            if let Some(after) = &failure.after {
-                lines.push(Line::new());
-                lines.extend(
-                    after
-                        .split('\n')
-                        .map(|line| match line.strip_prefix("Usage:") {
-                            Some(usage) => {
-                                Line::toned(Tone::Heading, "Usage:").with(Tone::Plain, usage)
-                            }
-                            None => Line::from(line),
-                        }),
-                );
-            }
-            paint::render_all(&lines, color_mode)
-        }
+pub(super) fn json_error(failure: &Failure) -> String {
+    let spec = failure.code.spec();
+    let retryable = match failure.retryable() {
+        Some(Retryability::Retryable) => true,
+        Some(Retryability::NotRetryable) => false,
+        None => spec.retryability == RetryPolicy::Always,
     };
-    let _ = emit(Some(&text), Stream::Stderr);
+    let hint = failure.hint().unwrap_or(spec.default_hint);
+    let render = |details: Option<&Value>| {
+        let error = message_fields(failure)
+            .with_some("details", details.cloned())
+            .with("retryable", retryable)
+            .with("hint", hint);
+        let body = Fields::new().with("error", error).into_value();
+        json::write(&body, Format::ASCII)
+    };
+    match render(failure.details()) {
+        Ok(rendered) => rendered,
+        Err(_) if failure.raw.is_some() => render(None).unwrap_or_default(),
+        Err(_) => String::new(),
+    }
+}
+
+pub(super) fn report(failure: &Failure, output: OutputMode, color_mode: Color) -> u8 {
+    let text = if output == OutputMode::Json {
+        json_error(failure)
+    } else {
+        let mut lines = vec![
+            Line::toned(Tone::Error, "Error:")
+                .with(Tone::Plain, " ")
+                .with(Tone::Plain, failure.printed()),
+        ];
+        if let Some(after) = &failure.after {
+            lines.push(Line::new());
+            lines.extend(
+                after
+                    .split('\n')
+                    .map(|line| match line.strip_prefix("Usage:") {
+                        Some(usage) => {
+                            Line::toned(Tone::Heading, "Usage:").with(Tone::Plain, usage)
+                        }
+                        None => Line::from(line),
+                    }),
+            );
+        }
+        paint::render_all(&lines, color_mode)
+    };
+    let _ = emit(&text, Stream::Stderr);
     if failure.code == Code::Usage { 2 } else { 1 }
+}
+
+#[cfg(test)]
+mod tests {
+    use beadroll_core::code::{Code, RetryPolicy};
+    use beadroll_core::json::{self, Fields};
+
+    use super::json_error;
+    use crate::commands::{Failure, Retryability, UnresolvedKind};
+
+    #[test]
+    fn json_error_applies_code_spec_defaults_for_every_code() {
+        for code in Code::ALL {
+            let spec = code.spec();
+            let rendered = json_error(&Failure::new(code, "boom"));
+            let parsed = json::parse(rendered.as_bytes()).expect("valid error JSON");
+            let err = parsed.value.get("error").expect("error object");
+            assert_eq!(
+                err.get("code").and_then(|v| v.as_str()),
+                Some(code.as_str())
+            );
+            assert_eq!(err.get("message").and_then(|v| v.as_str()), Some("boom"));
+            assert_eq!(
+                err.get("retryable").and_then(|v| v.as_bool()),
+                Some(spec.retryability == RetryPolicy::Always),
+                "{code}"
+            );
+            assert_eq!(
+                err.get("hint").and_then(|v| v.as_str()),
+                Some(spec.default_hint),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn json_error_preserves_metadata_on_non_utf8_raw_failures() {
+        let details = Fields::new().with("path", "bad").into_value();
+        let failure = Failure::bytes(Code::Io, b"bad \xff path".to_vec())
+            .with_details(details)
+            .with_retryable(Retryability::Retryable)
+            .with_hint("custom raw hint");
+        let rendered = json_error(&failure);
+        assert!(rendered.is_ascii(), "{rendered}");
+        assert!(rendered.contains(r"bad \ufffd path"), "{rendered}");
+        let parsed = json::parse(rendered.as_bytes()).expect("valid raw error JSON");
+        let err = parsed.value.get("error").expect("error object");
+        assert_eq!(err.get("code").and_then(|v| v.as_str()), Some("IO"));
+        assert_eq!(
+            err.get("details")
+                .and_then(|v| v.get("path"))
+                .and_then(|v| v.as_str()),
+            Some("bad")
+        );
+        assert_eq!(err.get("retryable").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            err.get("hint").and_then(|v| v.as_str()),
+            Some("custom raw hint")
+        );
+    }
+
+    #[test]
+    fn json_errors_replace_each_invalid_byte_and_keep_the_envelope_on_bad_details() {
+        let failure = Failure::bytes(Code::Io, b"bad \xe2\x82".to_vec())
+            .with_details(json::Value::Float(f64::NAN))
+            .with_hint("hint")
+            .with_retryable(Retryability::Retryable);
+        assert_eq!(
+            json_error(&failure),
+            r#"{"error": {"code": "IO", "message": "bad \ufffd\ufffd", "retryable": true, "hint": "hint"}}"#
+        );
+    }
+
+    #[test]
+    fn json_error_preserves_explicit_unresolved_variants() {
+        let pending = json::parse(
+            json_error(&Failure::unresolved(
+                UnresolvedKind::PendingSync,
+                "still pending",
+            ))
+            .as_bytes(),
+        )
+        .expect("pending JSON");
+        assert_eq!(
+            pending
+                .value
+                .get("error")
+                .and_then(|e| e.get("retryable"))
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        let corrupt = json::parse(
+            json_error(&Failure::unresolved(
+                UnresolvedKind::CorruptAttempt,
+                "corrupt attempt",
+            ))
+            .as_bytes(),
+        )
+        .expect("corrupt JSON");
+        assert_eq!(
+            corrupt
+                .value
+                .get("error")
+                .and_then(|e| e.get("retryable"))
+                .and_then(|v| v.as_bool()),
+            Some(false)
+        );
+    }
 }

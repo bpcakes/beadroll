@@ -1,30 +1,19 @@
-//! Field values drawn by the projection and replay differential histories.
-
 use crate::json::{Object, Value};
 
 use super::Rng;
 
-/// Whether a generated field value may be null.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FieldValue {
-    /// Never null.
     Required,
-    /// Null now and then, where the field may be cleared.
     Nullable,
 }
 
-/// Whether a generated create imports an existing issue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CreateOrigin {
-    /// A create made here: bead sets its times and author.
     Local,
-    /// An import: the record's own times and author, now and then.
     Imported,
 }
 
-/// The fields of a generated create, which now and then leaves a field to its default, gives one
-/// null or a legacy boolean priority, or makes an issue closed with what it gives of the close;
-/// an import's, now and then the times and the author its record gives, the author null included.
 pub(super) fn created(r: &mut Rng, roll: usize, imported: CreateOrigin) -> Object {
     let mut fields = Object::new();
     for field in ["title", "priority", "issue_type"] {
@@ -67,8 +56,6 @@ pub(super) fn created(r: &mut Rng, roll: usize, imported: CreateOrigin) -> Objec
     fields
 }
 
-/// The fields of a generated set: one to three, in the order drawn, so that a status comes before
-/// or after a closed_at or close_reason, which a set writes into registers of their own.
 pub(super) fn written(r: &mut Rng, roll: usize) -> Object {
     let mut fields = Object::new();
     for _ in 0..=r.below(3) {
@@ -81,7 +68,6 @@ pub(super) fn written(r: &mut Rng, roll: usize) -> Object {
     fields
 }
 
-/// The fields a generated set writes.
 const SET: [&str; 10] = [
     "title",
     "assignee",
@@ -95,8 +81,6 @@ const SET: [&str; 10] = [
     "notes",
 ];
 
-/// A value of `field` for an event of `roll` to write: null now and then where `nullable` and the
-/// field may be cleared, and a legacy boolean priority now and then.
 fn drawn(r: &mut Rng, field: &str, roll: usize, nullable: FieldValue) -> Value {
     let required = matches!(field, "title" | "priority" | "issue_type" | "status");
     if nullable == FieldValue::Nullable && !required && r.chance(30) {

@@ -1,12 +1,8 @@
-//! What an export says of an issue comes from bead's own fields: a create's compatibility extras
-//! cannot override its id, status or comments.
-
 use beadroll_core::event::payload_problem;
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::replay::replay;
 use beadroll_test_support::json;
 
-/// E10: a valid event's compatibility extras cannot forge its exported identity/state.
 #[test]
 fn extra_cannot_override_canonical_export_fields() {
     let init_id = "019a4444-4444-7000-8000-000000000001";
@@ -44,8 +40,6 @@ fn extra_cannot_override_canonical_export_fields() {
     );
 }
 
-/// A deleted issue exports its deletion (`deleted_at`, `deleted_by`, `delete_reason`); reopened, it
-/// is alive again, and its record says nothing of the delete a Beads reader would take it for.
 #[test]
 fn a_reopened_issue_exports_no_deletion() {
     let id = |n: u64| format!("019a4444-4444-7000-8000-{n:012x}");

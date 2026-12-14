@@ -1,0 +1,549 @@
+use beadroll_test_support::{Json, Machine, json_find, json_ids, sync_in_order};
+
+use super::fixtures::non_retryable_error;
+
+#[test]
+fn ready_and_claim_next_support_leverage_sorting_filters_uncontested_context_and_fields() {
+    let (_sandbox, a) = crate::tracker("a");
+
+    let epic_busy = a.create_with("Busy epic", &["-t", "epic", "-p", "1"]);
+    let busy_1 = a.create_with("Taken task", &["--parent", &epic_busy, "-p", "1"]);
+    let busy_2 = a.create_with("Free in busy epic", &["--parent", &epic_busy, "-p", "1"]);
+    a.cmd(["claim", &busy_1]).thread("peer").expect_json();
+
+    let epic_free = a.create_with("Free epic", &["-t", "epic", "-p", "2"]);
+    let blocker = a.create_with(
+        "Low prio blocker",
+        &[
+            "--parent", &epic_free, "-t", "bug", "-p", "3", "-l", "backend",
+        ],
+    );
+    let urgent = a.create_with(
+        "Urgent waiter",
+        &["--parent", &epic_free, "-t", "task", "-p", "0"],
+    );
+    a.bead(["dep", "add", &urgent, &blocker]);
+
+    let skipped = a.create_with("Avoid me", &["-t", "bug", "-p", "1", "-l", "wip,backend"]);
+
+    let lev = a.expect_json(["ready", "--sort", "leverage", "--exclude-label", "wip"]);
+    let ids = json_ids(&lev);
+    assert_eq!(ids[0], blocker, "P3 blocking P0 ranks first: {ids:?}");
+    assert!(!ids.contains(&skipped), "{ids:?}");
+    assert_eq!(lev[0]["leverage"]["effective_priority"].as_i64(), Some(0));
+    assert_eq!(lev[0]["leverage"]["unblocks_now"].as_i64(), Some(1));
+
+    let uncontested = a.expect_json([
+        "ready",
+        "--uncontested",
+        "--exclude-label",
+        "wip",
+        "--fields",
+        "id,priority",
+    ]);
+    let unc_ids = json_ids(&uncontested);
+    assert!(!unc_ids.contains(&busy_2), "{unc_ids:?}");
+    assert!(unc_ids.contains(&blocker), "{unc_ids:?}");
+    let keys: Vec<&str> = uncontested[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, ["id", "priority"]);
+
+    let refused = a.run_json(["claim", &busy_2, "--sort", "leverage"]);
+    refused.assert_error_code("USAGE");
+
+    let claimed = a.expect_json([
+        "claim",
+        "--next",
+        "-t",
+        "bug",
+        "-l",
+        "backend",
+        "--exclude-label",
+        "wip",
+        "--sort",
+        "leverage",
+        "--uncontested",
+        "--context",
+    ]);
+    assert_eq!(claimed["issue"]["id"].as_str(), Some(blocker.as_str()));
+    assert!(claimed.get("ancestors").is_some(), "{claimed:?}");
+    assert!(claimed.get("dependents").is_some(), "{claimed:?}");
+    assert_eq!(claimed["leverage"]["effective_priority"].as_i64(), Some(0));
+
+    let max_prio = a.expect_json(["ready", "--max-priority", "1"]);
+    for item in max_prio.as_array().unwrap() {
+        assert!(item["priority"].as_i64().unwrap() <= 1, "{item:?}");
+    }
+}
+
+#[test]
+fn ready_uncontested_excludes_directly_claimed_epics_and_plain_ready_ignores_replica() {
+    let (_sandbox, a) = crate::tracker("a");
+    let held_epic = a.create_with("Directly claimed epic", &["-t", "epic", "-p", "1"]);
+    let held_epic_child = a.create_with(
+        "Child of claimed epic",
+        &["--parent", &held_epic, "-p", "1"],
+    );
+    let free = a.create_with("Free task", &["-p", "2"]);
+    a.cmd(["claim", &held_epic]).thread("peer").expect_json();
+    let unc_after_epic = a.expect_json(["ready", "--uncontested"]);
+    let ids = json_ids(&unc_after_epic);
+    assert!(!ids.contains(&held_epic_child), "{ids:?}");
+    assert!(ids.contains(&free), "{ids:?}");
+
+    let replica_path = a.home().join("replica.json");
+    let saved_replica = std::fs::read(&replica_path).unwrap();
+    std::fs::write(&replica_path, b"not valid json").unwrap();
+    let plain_ready = a.expect_json(["ready"]);
+    assert!(!plain_ready.as_array().unwrap().is_empty());
+    std::fs::write(&replica_path, saved_replica).unwrap();
+}
+
+#[test]
+fn tree_renders_hierarchy_progress_blockers_and_depth_limit() {
+    let (_sandbox, a) = crate::tracker("a");
+    let epic = a.create_with("Root epic", &["-t", "epic", "-p", "1"]);
+    let done = a.create_with("Done child", &["--parent", &epic]);
+    let open = a.create_with("Open child", &["--parent", &epic]);
+    let grand = a.create_with("Grandchild", &["--parent", &open]);
+    let gate = a.create("External gate");
+    a.bead(["dep", "add", &grand, &gate]);
+    a.bead(["close", &done, "-r", "shipped"]);
+
+    let human = a.run(["tree", &epic]);
+    human.assert_ok();
+    assert!(human.stdout.contains("[1/3]"), "{}", human.stdout);
+    assert!(human.stdout.contains(&open), "{}", human.stdout);
+    assert!(human.stdout.contains(&grand), "{}", human.stdout);
+    assert!(human.stdout.contains(&gate), "{}", human.stdout);
+    assert!(!human.stdout.contains(&done), "{}", human.stdout);
+
+    let all = a.expect_json(["tree", &epic, "-a"]);
+    let all_nodes = all["nodes"].as_array().unwrap();
+    assert_eq!(all_nodes.len(), 4);
+
+    let shallow = a.expect_json(["tree", &epic, "--depth", "1", "--fields", "id,depth"]);
+    let nodes = shallow["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 2, "{nodes:?}");
+    assert_eq!(nodes[0]["depth"].as_i64(), Some(0));
+    assert_eq!(nodes[1]["depth"].as_i64(), Some(1));
+    assert!(nodes[0].as_object().unwrap().keys().len() == 2);
+
+    let epic_uid = a.show(&epic)["uid"].as_str().unwrap().to_owned();
+    let by_uid = a.expect_json(["tree", &epic_uid, "--by-uid"]);
+    assert_eq!(by_uid["roots"][0].as_str(), Some(epic.as_str()));
+
+    let roots_only = a.expect_json(["tree", &epic, "--depth", "0"]);
+    let root_nodes = roots_only["nodes"].as_array().unwrap();
+    assert_eq!(root_nodes.len(), 1, "{root_nodes:?}");
+    assert_eq!(root_nodes[0]["id"].as_str(), Some(epic.as_str()));
+}
+
+#[test]
+fn tree_handles_multi_parent_diamonds_depth_caps_and_rootless_parent_cycles() {
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
+    let root = a.create_with("Diamond root", &["-t", "epic"]);
+    let left = a.create_with("Left branch", &["--parent", &root]);
+    let right = a.create_with("Right branch", &["--parent", &root]);
+    let shared = a.create_with("Shared node", &["--parent", &left]);
+    let leaf = a.create_with("Shared leaf", &["--parent", &shared]);
+    a.bead(["dep", "add", &shared, &right, "--type", "parent-child"]);
+
+    let full = a.expect_json(["tree", &root]);
+    let full_nodes = full["nodes"].as_array().unwrap();
+    assert_eq!(
+        full_nodes
+            .iter()
+            .filter(|n| n["id"].as_str() == Some(leaf.as_str()))
+            .count(),
+        1,
+        "shared subtree must not expand twice: {full_nodes:?}"
+    );
+    assert!(
+        full_nodes
+            .iter()
+            .any(|n| n["id"].as_str() == Some(shared.as_str())
+                && n["shared"].as_bool() == Some(true)),
+        "second occurrence should be marked shared: {full_nodes:?}"
+    );
+
+    let capped = a.expect_json(["tree", &root, "--depth", "2"]);
+    let capped_nodes = capped["nodes"].as_array().unwrap();
+    assert!(
+        capped_nodes
+            .iter()
+            .all(|n| n["cycle"].as_bool() != Some(true)),
+        "depth-capped diamond must not report a cycle: {capped_nodes:?}"
+    );
+
+    let cyc_a = a.create("Cycle A");
+    let cyc_b = a.create("Cycle B");
+    sync_in_order(&[&a, &b]);
+    a.bead([
+        "dep",
+        "add",
+        &cyc_a,
+        &cyc_b,
+        "--type",
+        "parent-child",
+        "--offline",
+    ]);
+    b.bead([
+        "dep",
+        "add",
+        &cyc_b,
+        &cyc_a,
+        "--type",
+        "parent-child",
+        "--offline",
+    ]);
+    crate::fixtures::exchange(&a, &b);
+
+    let with_cycle = a.expect_json(["tree"]);
+    let cycle_nodes = with_cycle["nodes"].as_array().unwrap();
+    assert!(
+        cycle_nodes
+            .iter()
+            .any(|n| (n["id"].as_str() == Some(cyc_a.as_str())
+                || n["id"].as_str() == Some(cyc_b.as_str()))
+                && n["cycle"].as_bool() == Some(true)),
+        "isolated parent cycle should surface in default tree: {cycle_nodes:?}"
+    );
+}
+
+#[test]
+fn stats_and_blocked_bottlenecks_report_health_and_subtree_scopes() {
+    let (sandbox, a) = crate::tracker("a");
+    let epic = a.create_with("Main epic", &["-t", "epic", "-p", "1"]);
+    let root_blk = a.create_with("Root blocker", &["--parent", &epic, "-p", "2"]);
+    let mid = a.create_with("Middle step", &["--parent", &epic, "-p", "2"]);
+    let leaf = a.create_with("Leaf step", &["--parent", &epic, "-p", "0"]);
+    let outside = a.create_with("Outside", &["-p", "3"]);
+    a.bead(["dep", "add", &mid, &root_blk]);
+    a.bead(["dep", "add", &leaf, &mid]);
+
+    let global = a.expect_json(["stats"]);
+    assert_eq!(global["total"].as_i64(), Some(5));
+    assert_eq!(global["ready"].as_i64(), Some(2));
+    assert_eq!(global["blocked"].as_i64(), Some(3));
+    assert_eq!(global["missing_acceptance_criteria"].as_i64(), Some(4));
+
+    let scoped = a.expect_json(["stats", &epic]);
+    assert_eq!(scoped["scope"].as_str(), Some(epic.as_str()));
+    assert_eq!(scoped["total"].as_i64(), Some(4));
+    assert!(!format!("{scoped:?}").contains(&outside));
+
+    let bottlenecks = a.expect_json(["blocked", "--bottlenecks"]);
+    let rows = bottlenecks.as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"].as_str(), Some(root_blk.as_str()));
+    assert_eq!(rows[0]["effective_priority"].as_i64(), Some(0));
+    assert_eq!(rows[0]["blocks_count"].as_i64(), Some(3));
+
+    let scoped_blocked = a.expect_json(["blocked", &epic]);
+    let blocked_ids = json_ids(&scoped_blocked);
+    assert!(blocked_ids.contains(&mid) && blocked_ids.contains(&leaf));
+
+    let b = Machine::new(&sandbox, "b");
+    let cyc_1 = a.create("Unrelated loop 1");
+    let cyc_2 = a.create("Unrelated loop 2");
+    sync_in_order(&[&a, &b]);
+    a.bead(["dep", "add", &cyc_1, &cyc_2, "--offline"]);
+    b.bead(["dep", "add", &cyc_2, &cyc_1, "--offline"]);
+    crate::fixtures::exchange(&a, &b);
+    assert_eq!(a.expect_json(["stats"])["cycles"].as_i64(), Some(1));
+    assert_eq!(a.expect_json(["stats", &epic])["cycles"].as_i64(), Some(0));
+}
+
+#[test]
+fn epic_finish_ranks_ready_to_close_epic_ahead_of_unfinished_work() {
+    let (_sandbox, a) = crate::tracker("ef");
+    let finishable = a.create_with("Finishable epic", &["-t", "epic", "-p", "3"]);
+    let done_child = a.create_with("Done child", &["--parent", &finishable, "-p", "2"]);
+    a.expect_json(["close", &done_child, "-r", "done"]);
+
+    let busy = a.create_with("Busy epic", &["-t", "epic", "-p", "0"]);
+    let busy_1 = a.create_with("Busy 1", &["--parent", &busy, "-p", "0"]);
+    let _busy_2 = a.create_with("Busy 2", &["--parent", &busy, "-p", "1"]);
+    let empty_epic = a.create_with("Empty placeholder epic", &["-t", "epic", "-p", "0"]);
+
+    let ranked = a.expect_json(["ready", "--sort", "epic-finish"]);
+    let ids = json_ids(&ranked);
+    assert_eq!(ids[0], finishable, "{ranked:?}");
+    assert_eq!(
+        ranked[0]["leverage"]["epic_remaining"].as_i64(),
+        Some(0),
+        "{ranked:?}"
+    );
+    let busy_pos = ids.iter().position(|id| id == &busy_1).unwrap();
+    let empty_pos = ids.iter().position(|id| id == &empty_epic).unwrap();
+    assert!(
+        busy_pos < empty_pos,
+        "empty epic must not outrank unfinished epic: {ranked:?}"
+    );
+
+    let human = a.cmd(["ready", "--sort", "epic-finish"]).run();
+    human.assert_ok();
+    assert!(human.stdout.contains("ready to close"), "{}", human.stdout);
+
+    let ctx = a.expect_json(["context", &finishable]);
+    assert_eq!(
+        ctx["leverage"]["epic_remaining"].as_i64(),
+        Some(0),
+        "{ctx:?}"
+    );
+
+    let claimed = a.expect_json(["claim", "--next", "--sort", "epic-finish"]);
+    assert_eq!(claimed[0]["id"].as_str(), Some(finishable.as_str()));
+}
+
+#[test]
+fn ready_fields_leverage_populates_under_default_and_recent_sorts() {
+    let (_sandbox, a) = crate::tracker("lev-fields");
+    let blocker = a.create_with("Root blocker", &["-p", "2"]);
+    let waiter = a.create_with("Blocked urgent", &["-p", "0"]);
+    a.expect_json(["dep", "add", &waiter, &blocker]);
+
+    let default_plain = a.expect_json(["ready"]);
+    assert!(
+        default_plain[0].get("leverage").is_none(),
+        "default ready without --fields leverage stays compact: {default_plain:?}"
+    );
+
+    for args in [
+        vec!["ready", "--fields", "id,leverage"],
+        vec!["ready", "--fields", "leverage"],
+        vec!["ready", "--sort", "recent", "--fields", "id,leverage"],
+    ] {
+        let rows = a.expect_json(args);
+        let arr = rows.as_array().unwrap();
+        assert_eq!(arr.len(), 1, "{rows:?}");
+        assert_eq!(
+            arr[0]["leverage"]["unblocks_now"].as_i64(),
+            Some(1),
+            "{rows:?}"
+        );
+        assert_eq!(
+            arr[0]["leverage"]["effective_priority"].as_i64(),
+            Some(0),
+            "{rows:?}"
+        );
+    }
+}
+
+#[test]
+fn update_parent_cycle_reports_witness_and_create_cycle_uses_code_true_hint() {
+    let (_sandbox, a) = crate::tracker("cyc-hint");
+    let parent = a.create("Parent");
+    let child = a.create_with("Child", &["--parent", &parent]);
+
+    let self_parent = a.run_json(["update", &parent, "--parent", &parent]);
+    let self_err = non_retryable_error(&self_parent, "CYCLE");
+    assert_eq!(
+        self_err["details"]["cycle"],
+        Json::Array(vec![
+            Json::from(parent.as_str()),
+            Json::from(parent.as_str())
+        ])
+    );
+    assert!(
+        self_err["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("details.cycle")),
+        "{self_err:?}"
+    );
+
+    let invert = a.run_json(["update", &parent, "--parent", &child]);
+    let invert_err = non_retryable_error(&invert, "CYCLE");
+    assert!(
+        invert_err["details"]["cycle"]
+            .as_array()
+            .is_some_and(|path| path.len() >= 2),
+        "{invert_err:?}"
+    );
+
+    let created = a.run_json([
+        "create",
+        "Bad cycle child",
+        "--parent",
+        &parent,
+        "--deps",
+        &format!("blocks:{parent}"),
+    ]);
+    let create_err = non_retryable_error(&created, "CYCLE");
+    assert!(create_err.get("details").is_none(), "{create_err:?}");
+    let hint = create_err["hint"].as_str().unwrap();
+    assert!(
+        !hint.contains("details") && !hint.contains("dep cycles"),
+        "default CYCLE hint must stay true when no details are attached: {hint:?}"
+    );
+}
+
+#[test]
+fn conflicts_and_resolve_list_and_settle_concurrent_field_and_status_disputes() {
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
+    let key = a.create("Original title");
+    sync_in_order(&[&a, &b]);
+
+    a.bead([
+        "update",
+        &key,
+        "--title",
+        "Title from A",
+        "--status",
+        "blocked",
+        "--offline",
+    ]);
+    b.bead([
+        "update",
+        &key,
+        "--title",
+        "Title from B",
+        "--status",
+        "deferred",
+        "--offline",
+    ]);
+    crate::fixtures::exchange(&a, &b);
+
+    let listed = a.expect_json(["conflicts"]);
+    assert_eq!(listed["count"].as_i64(), Some(1));
+    let fields = listed["conflicts"][0]["fields"].as_object().unwrap();
+    assert!(fields.contains_key("title") && fields.contains_key("status"));
+
+    let conflicted_list = a.list(&["--conflicted", "-a"]);
+    assert_eq!(json_ids(&conflicted_list["issues"]), [key.as_str()]);
+
+    let ambiguous = a.run_json(["resolve", &key]);
+    ambiguous.assert_error_code("VALIDATION");
+
+    let blank_title = a.run_json(["resolve", &key, "--field", "title", "--value", "   "]);
+    blank_title.assert_error_code("VALIDATION");
+
+    let title_alts = fields["title"].as_array().unwrap();
+    let pick_a = title_alts
+        .iter()
+        .find(|alt| alt["value"].as_str() == Some("Title from A"))
+        .expect("alt A");
+    let other = title_alts
+        .iter()
+        .find(|alt| alt["value"].as_str() != Some("Title from A"))
+        .expect("alt B");
+    let event_id = pick_a["event"].as_str().unwrap();
+    let other_id = other["event"].as_str().unwrap();
+    let suffix = &event_id[event_id.len() - 12..];
+    let suffix_rejected = a.run_json(["resolve", &key, "--field", "title", "--take", suffix]);
+    suffix_rejected.assert_error_code("VALIDATION");
+    let unique_len = event_id
+        .bytes()
+        .zip(other_id.bytes())
+        .position(|(a, b)| a != b)
+        .expect("distinct event ids")
+        + 1;
+    let prefix = &event_id[..unique_len];
+    let resolved_title = a.expect_json(["resolve", &key, "--field", "title", "--take", prefix]);
+    assert_eq!(resolved_title["title"].as_str(), Some("Title from A"));
+
+    let resolved_status = a.expect_json(["resolve", &key, "--value", "closed", "-r", "settled"]);
+    assert_eq!(resolved_status["status"].as_str(), Some("closed"));
+    assert_eq!(resolved_status["close_reason"].as_str(), Some("settled"));
+
+    let already_settled = a.run_json(["resolve", &key, "--field", "status", "--value", "open"]);
+    already_settled.assert_error_code("VALIDATION");
+
+    let after = a.expect_json(["conflicts"]);
+    assert_eq!(after["count"].as_i64(), Some(0));
+    let _ = Json::Null;
+}
+
+#[test]
+fn resolve_preserves_tombstone_reason_and_reports_superseded_named_close() {
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
+    let deleted = a.create("Delete target");
+    let raced = a.create("Raced target");
+    sync_in_order(&[&a, &b]);
+
+    a.bead([
+        "delete",
+        &deleted,
+        "-r",
+        "duplicate of another task",
+        "--offline",
+    ]);
+    b.bead(["update", &deleted, "--status", "deferred", "--offline"]);
+    crate::fixtures::exchange(&a, &b);
+
+    let listed = a.expect_json(["conflicts"]);
+    let tomb = json_find(
+        &listed["conflicts"][0]["fields"]["status"],
+        "value",
+        "tombstone",
+    );
+    let resolved = a.expect_json([
+        "resolve",
+        &deleted,
+        "--take",
+        tomb["event"].as_str().unwrap(),
+    ]);
+    assert_eq!(resolved["status"].as_str(), Some("tombstone"));
+    assert_eq!(
+        resolved["close_reason"].as_str(),
+        Some("duplicate of another task")
+    );
+    let exported = a.run(["export"]);
+    exported.assert_ok();
+    assert!(
+        exported
+            .stdout
+            .contains("\"delete_reason\":\"duplicate of another task\""),
+        "{}",
+        exported.stdout
+    );
+
+    b.bead(["update", &raced, "--status", "blocked", "--offline"]);
+    a.bead(["claim", &raced]);
+    sync_in_order(&[&b, &a]);
+
+    b.bead(["resolve", &raced, "--value", "open", "--force"]);
+    b.bead(["takeover", &raced, "-r", "mine now"]);
+
+    let body = a.expect_json(["resolve", &raced, "--value", "closed", "-r", "late"]);
+    assert!(
+        body["superseded"]
+            .as_str()
+            .is_some_and(|s| s.contains("ignored")),
+        "{body:?}"
+    );
+    assert_eq!(body["status"].as_str(), Some("in_progress"), "{body:?}");
+}
+
+#[test]
+fn resolve_refuses_in_progress_via_take_and_default_selection() {
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
+    let wip = a.create("Disputed WIP");
+    sync_in_order(&[&a, &b]);
+
+    b.bead(["update", &wip, "--status", "blocked", "--offline"]);
+    a.bead(["claim", &wip]);
+    sync_in_order(&[&b, &a]);
+
+    let conflicts = a.expect_json(["conflicts"]);
+    let in_prog = json_find(
+        &conflicts["conflicts"][0]["fields"]["status"],
+        "value",
+        "in_progress",
+    );
+    let by_take = a.run_json([
+        "resolve",
+        &wip,
+        "--take",
+        in_prog["event"].as_str().unwrap(),
+    ]);
+    by_take.assert_error_code("VALIDATION");
+
+    let by_default = a.run_json(["resolve", &wip]);
+    by_default.assert_error_code("VALIDATION");
+}

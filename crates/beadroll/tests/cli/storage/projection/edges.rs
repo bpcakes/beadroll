@@ -1,16 +1,6 @@
-//! Dependency edges held typed, each addition's metadata kept with its issue's texts
-//! (roll-lqjj.39): bead answers alike from its projection, its texts read in where a command needs
-//! them, and from the journal replayed, for edges of every kind, an import's metadata with members
-//! of its own, an edge an awaited key binds after the projection was written, and edges removed and
-//! added again.
-
 use super::{answers, projection};
 use crate::storage::projection::ReadPath;
 
-/// The reads that answer from edges beside those `answers` makes: the children of a parent, a
-/// subtree's readiness, a tree of dependencies and the cycles; with `replaying`, the projection
-/// is removed before each, as `answers` removes it, so that each replays the journal (a read
-/// writes the projection back, which the next would otherwise answer from).
 fn edge_reads(machine: &beadroll_test_support::Machine, replaying: ReadPath) -> Vec<String> {
     let reads: [&[&str]; 6] = [
         &["list", "--parent", "ex-e", "--json"],
@@ -20,23 +10,15 @@ fn edge_reads(machine: &beadroll_test_support::Machine, replaying: ReadPath) -> 
         &["dep", "cycles", "--json"],
         &["show", "ex-c", "ex-d", "ex-e"],
     ];
-    (reads.iter())
-        .map(|args| {
-            if replaying == ReadPath::Replay {
-                let _ = std::fs::remove_file(projection(machine));
-            }
-            let run = machine.run(*args);
-            assert_eq!(run.returncode(), 0, "{args:?}: {}", run.stderr);
-            run.stdout
-        })
+    reads
+        .into_iter()
+        .map(|args| replaying.read(machine, args))
         .collect()
 }
 
 #[test]
 fn edges_and_their_metadata_answer_alike_from_the_texts_and_from_the_journal() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "kept-a");
-    a.bead(["init", "--prefix", "ex"]);
+    let (_sandbox, a) = crate::rust_only_tracker("kept-a");
     let first = a.home().join("first.jsonl");
     let records = [
         r#"{"id": "ex-e", "title": "epic", "status": "open", "priority": 1, "issue_type": "epic"}"#,
@@ -48,8 +30,6 @@ fn edges_and_their_metadata_answer_alike_from_the_texts_and_from_the_journal() {
     let keys: Vec<String> = ["ex-e", "ex-c", "ex-d"].map(str::to_owned).to_vec();
     let _ = answers(&a, &keys, ReadPath::Projection);
     assert!(projection(&a).is_file(), "a read keeps a projection");
-    // the key ex-c waits for arrives after the projection was written: its edge is made in ex-c,
-    // whose texts are only in the text file
     let second = a.home().join("second.jsonl");
     let far = r#"{"id": "ex-far", "title": "far", "status": "open", "priority": 3, "issue_type": "task"}"#;
     std::fs::write(&second, format!("{far}\n")).unwrap();

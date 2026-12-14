@@ -1,159 +1,140 @@
-//! Persistent git writers: hash-object for blobs, mktree for trees and update-ref transactions
-//! for ref bookkeeping. Results match standalone commands. An unrepresentable request, such as a
-//! newline in a line-based name, returns [`NoAnswer`] before sending anything; invalid responses
-//! do likewise, allowing the caller to use the standalone command.
-
 use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
-use crate::runner::Env;
-use crate::session::{NoAnswer, Session};
+use crate::Oid;
+use crate::session::{BrokenSession, Process, git_client};
 
-/// Paths asked of `hash-object` at a time: their answers (one name a line) always fit in a pipe's
-/// buffer, so git never waits for bead to read while bead waits for git to read.
 const PATHS_AT_A_TIME: usize = 32;
 
-/// `git hash-object -w --no-filters --stdin-paths`: each file named becomes a blob, written into
-/// the repository unless it is there already, as the one-shot command writes it. A `hash-object`
-/// sees the packs present when it first looks for an object; one kept across a fetch would write
-/// loose copies of what the fetch brought, which a fresh one does not, so a caller keeps one only
-/// between fetches.
-#[derive(Debug)]
-pub struct Hasher {
-    session: Session,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum WriteError {
+    #[error("the git writer rejected the request before sending it")]
+    Rejected,
+    #[error("the git writer could not start or gave an invalid reply")]
+    BrokenSession,
 }
+
+impl From<BrokenSession> for WriteError {
+    fn from(_: BrokenSession) -> Self {
+        Self::BrokenSession
+    }
+}
+
+git_client!(Hasher, "hash-object", "-w", "--no-filters", "--stdin-paths");
 
 impl Hasher {
-    /// A `hash-object` in the repository `env` runs git in.
-    pub fn start(env: &Env) -> Result<Hasher, NoAnswer> {
-        let args = ["hash-object", "-w", "--no-filters", "--stdin-paths"];
-        Ok(Hasher {
-            session: Session::start(env, args)?,
-        })
+    /// Returns the input for paths that passed the preflight in [Self::hash].
+    pub fn path_lines(paths: &[&Path]) -> Vec<u8> {
+        let mut input = Vec::new();
+        for path in paths {
+            input.extend_from_slice(path.as_os_str().as_bytes());
+            input.push(b'\n');
+        }
+        input
     }
 
-    /// The blob names of the files at `paths`, in order: what `hash-object -w --no-filters
-    /// --stdin-paths` prints for them, one a line.
-    pub fn hash(&mut self, paths: &[&Path]) -> Result<Vec<String>, NoAnswer> {
-        let mut names = Vec::with_capacity(paths.len());
-        for chunk in paths.chunks(PATHS_AT_A_TIME) {
-            let mut request = Vec::new();
-            for path in chunk {
-                let bytes = path.as_os_str().as_bytes();
-                // a newline ends the line early, a leading quote is unquoted: not the same question
-                if bytes.is_empty() || bytes.contains(&b'\n') || bytes.starts_with(b"\"") {
-                    return Err(NoAnswer);
-                }
-                request.extend_from_slice(bytes);
-                request.push(b'\n');
-            }
-            self.session.send(&request)?;
-            for _ in chunk {
-                names.push(object_name(self.session.line()?)?);
+    pub fn hash(&mut self, paths: &[&Path]) -> Result<Vec<Oid>, WriteError> {
+        for path in paths {
+            let bytes = path.as_os_str().as_bytes();
+            if bytes.is_empty()
+                || bytes.contains(&b'\n')
+                || bytes.contains(&0)
+                || bytes.starts_with(b"\"")
+            {
+                return Err(WriteError::Rejected);
             }
         }
-        Ok(names)
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.session
+            .request(|process| {
+                let mut names = Vec::with_capacity(paths.len());
+                for chunk in paths.chunks(PATHS_AT_A_TIME) {
+                    process.send(&Self::path_lines(chunk))?;
+                    for _ in chunk {
+                        names.push(read_object_name(process)?);
+                    }
+                }
+                Ok(names)
+            })
+            .map_err(Into::into)
     }
 
-    /// The blob name of `data`, written as `hash-object -w --stdin` writes it: through a file of its
-    /// own in `tmp`, removed once git has read it.
-    pub fn hash_data(&mut self, data: &[u8], tmp: &Path) -> Result<String, NoAnswer> {
-        let mut file = tempfile::NamedTempFile::new_in(tmp).map_err(|_| NoAnswer)?;
+    pub fn hash_data(&mut self, data: &[u8]) -> Result<Oid, WriteError> {
+        let mut file = tempfile::NamedTempFile::new_in(self.session.tmp())
+            .map_err(|_| WriteError::Rejected)?;
         file.write_all(data)
             .and_then(|()| file.flush())
-            .map_err(|_| NoAnswer)?;
+            .map_err(|_| WriteError::Rejected)?;
         let names = self.hash(&[file.path()])?;
-        names.into_iter().next().ok_or(NoAnswer)
+        names.into_iter().next().ok_or(WriteError::BrokenSession)
     }
 }
 
-/// `git mktree --batch`: the trees of one publish, each written as one-shot `mktree` writes it. A
-/// `mktree` looks objects up without looking for packs again, so one is started after the fetch
-/// whose packs its trees name.
-#[derive(Debug)]
-pub struct Trees {
-    session: Session,
-}
+git_client!(Trees, "mktree", "--batch");
 
 impl Trees {
-    /// A `mktree --batch` in the repository `env` runs git in.
-    pub fn start(env: &Env) -> Result<Trees, NoAnswer> {
-        Ok(Trees {
-            session: Session::start(env, ["mktree", "--batch"])?,
-        })
-    }
-
-    /// The name of the tree `entries` make (`mktree`'s input: one entry a line, each ending in a
-    /// newline; none for the empty tree), written.
-    pub fn make(&mut self, entries: &[u8]) -> Result<String, NoAnswer> {
-        // a blank line ends a tree in batch mode, where one-shot mktree refuses it
+    pub fn make(&mut self, entries: &[u8]) -> Result<Oid, WriteError> {
         let blank = entries.starts_with(b"\n") || entries.windows(2).any(|w| w == b"\n\n");
-        if blank || !(entries.is_empty() || entries.ends_with(b"\n")) {
-            return Err(NoAnswer);
+        if blank || entries.contains(&0) || !(entries.is_empty() || entries.ends_with(b"\n")) {
+            return Err(WriteError::Rejected);
         }
         let mut request = entries.to_vec();
         request.push(b'\n');
-        self.session.send(&request)?;
-        object_name(self.session.line()?)
+        self.session
+            .request(|process| {
+                process.send(&request)?;
+                read_object_name(process)
+            })
+            .map_err(Into::into)
     }
 }
 
-/// `git update-ref --stdin`: ref updates made as transactions, one after another in one git, each
-/// confirmed before the next.
-#[derive(Debug)]
-pub struct Refs {
-    session: Session,
-}
+git_client!(Refs, "update-ref", "--stdin");
 
 impl Refs {
-    /// An `update-ref --stdin` in the repository `env` runs git in.
-    pub fn start(env: &Env) -> Result<Refs, NoAnswer> {
-        Ok(Refs {
-            session: Session::start(env, ["update-ref", "--stdin"])?,
-        })
-    }
-
-    /// Applies `commands` (`update-ref --stdin` lines such as `update REF NEW` and `delete REF`) as
-    /// one transaction: all of them, or none and no answer. git ends at a transaction it could not
-    /// commit; this one cannot be used again.
-    pub fn apply(&mut self, commands: &[String]) -> Result<(), NoAnswer> {
+    pub fn apply(&mut self, commands: &[String]) -> Result<(), WriteError> {
         let mut request = String::from("start\n");
         for command in commands {
-            if command.is_empty() || command.contains(['\n', '\r']) {
-                return Err(NoAnswer);
+            if command.is_empty() || command.contains(['\n', '\r', '\0']) {
+                return Err(WriteError::Rejected);
             }
             request.push_str(command);
             request.push('\n');
         }
         request.push_str("commit\n");
-        self.session.send(request.as_bytes())?;
-        for expected in [&b"start: ok"[..], b"commit: ok"] {
-            if self.session.line()? != expected {
-                return Err(NoAnswer);
-            }
-        }
-        Ok(())
+        self.session
+            .request(|process| {
+                process.send(request.as_bytes())?;
+                for expected in [&b"start: ok"[..], b"commit: ok"] {
+                    if process.line()? != expected {
+                        return Err(BrokenSession);
+                    }
+                }
+                Ok(())
+            })
+            .map_err(Into::into)
     }
 }
 
-/// An object name as git prints it on a line of its own.
-fn object_name(line: Vec<u8>) -> Result<String, NoAnswer> {
-    let name = String::from_utf8(line).map_err(|_| NoAnswer)?;
-    if crate::objects::is_object_name(name.as_bytes()) {
-        Ok(name)
-    } else {
-        Err(NoAnswer)
-    }
+fn read_object_name(process: &mut Process) -> Result<Oid, BrokenSession> {
+    let line = process.line()?;
+    Oid::from_bytes(&line).ok_or(BrokenSession)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Env;
 
-    /// A bare repository in a temporary directory, and the environment git runs in there.
     fn repository() -> (tempfile::TempDir, Env) {
         crate::testing::bare("sha1")
+    }
+
+    fn echo_lines(env: &Env) -> Process {
+        Process::start(env, ["-c", "alias.echo-lines=!cat", "echo-lines"]).unwrap()
     }
 
     #[test]
@@ -161,27 +142,27 @@ mod tests {
         let (dir, env) = repository();
         let file = dir.path().join("hello");
         std::fs::write(&file, b"hello\n").unwrap();
-        let mut hasher = Hasher::start(&env).unwrap();
+        let mut hasher = Hasher::new(&env);
         let paths: Vec<&Path> = std::iter::repeat_n(file.as_path(), 70).collect();
         let names = hasher.hash(&paths).unwrap();
         assert_eq!(names.len(), 70);
         assert!(
             names
                 .iter()
-                .all(|n| n == "ce013625030ba8dba906f756967f9e9ca394464a")
+                .all(|n| n.as_str() == "ce013625030ba8dba906f756967f9e9ca394464a")
         );
-        let blob = hasher.hash_data(b"hello\n", &std::env::temp_dir()).unwrap();
+        let blob = hasher.hash_data(b"hello\n").unwrap();
         assert_eq!(blob, names[0]);
-        let mut trees = Trees::start(&env).unwrap();
+        let mut trees = Trees::new(&env);
         let entry = format!("100644 blob {blob}\thello\n");
         let tree = trees.make(entry.as_bytes()).unwrap();
         let once = env.git(["mktree"]).input(entry).string().unwrap();
-        assert_eq!(tree, once);
+        assert_eq!(tree.as_str(), once);
         assert_eq!(
-            trees.make(b"").unwrap(),
+            trees.make(b"").unwrap().as_str(),
             "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
         );
-        assert_eq!(trees.make(b"x\n\ny\n"), Err(NoAnswer));
+        assert_eq!(trees.make(b"x\n\ny\n"), Err(WriteError::Rejected));
         let commit = env
             .git((crate::testing::IDENTITY.into_iter()).chain([
                 "commit-tree",
@@ -191,7 +172,7 @@ mod tests {
             ]))
             .string()
             .unwrap();
-        let mut refs = Refs::start(&env).unwrap();
+        let mut refs = Refs::new(&env);
         refs.apply(&[format!("update refs/beads/remote {commit}")])
             .unwrap();
         refs.apply(&["delete refs/beads/nothing-here".to_owned()])
@@ -201,13 +182,143 @@ mod tests {
             .string()
             .unwrap();
         assert_eq!(tip, commit);
-        // a transaction git cannot commit ends that git: no answer, and none after it
-        refs.apply(&[format!("update refs/beads/remote {blob} {blob}")])
-            .unwrap_err();
+        let pid = refs.session.pid().unwrap();
         assert_eq!(
-            refs.apply(&["delete refs/beads/x".to_owned()]),
-            Err(NoAnswer)
+            refs.apply(&[format!("update refs/beads/remote {blob} {blob}")]),
+            Err(WriteError::BrokenSession)
         );
-        assert_eq!(hasher.hash(&[Path::new("/no\nsuch")]), Err(NoAnswer));
+        crate::testing::assert_reaped(pid);
+        refs.apply(&["delete refs/beads/x".to_owned()]).unwrap();
+    }
+
+    #[test]
+    fn hash_input_keeps_raw_names_in_request_order() {
+        let name = std::ffi::OsStr::from_bytes(b"subdir/\xff ");
+        let paths = [Path::new(name), Path::new("a b"), Path::new(name)];
+        assert_eq!(
+            Hasher::path_lines(&paths),
+            b"subdir/\xff \na b\nsubdir/\xff \n"
+        );
+    }
+
+    #[test]
+    fn an_invalid_path_after_a_full_chunk_leaves_its_blob_unwritten() {
+        let (dir, env) = repository();
+        let file = dir.path().join("blob");
+        let content = "first chunk\n";
+        std::fs::write(&file, content).unwrap();
+        let oid = env
+            .git(["hash-object", "--stdin"])
+            .input(content)
+            .string()
+            .unwrap();
+        let mut paths = vec![file.as_path(); PATHS_AT_A_TIME];
+        paths.push(Path::new("bad\npath"));
+
+        let mut hasher = Hasher::new(&env);
+        assert_eq!(hasher.hash(&paths), Err(WriteError::Rejected));
+        let found = env
+            .git(["cat-file", "--batch-check"])
+            .input(format!("{oid}\n"))
+            .string()
+            .unwrap();
+        assert_eq!(found, format!("{oid} missing"));
+        assert_eq!(hasher.hash(&[&file]).unwrap(), [Oid::parse(&oid).unwrap()]);
+    }
+
+    #[test]
+    fn a_malformed_acknowledgement_reaps_the_ref_writer_before_retry() {
+        let (_dir, env) = repository();
+        let commands = [String::from("delete refs/beads/test")];
+        let ok = "start: ok\ncommit: ok\n";
+        for malformed in ["unexpected\n", "start: ok\nunexpected\n"] {
+            let mut process = echo_lines(&env);
+            process
+                .send(format!("{ok}{malformed}{ok}").as_bytes())
+                .unwrap();
+            let mut refs = Refs::new(&env);
+            refs.session.use_process(process);
+            let pid = refs.session.pid().unwrap();
+            assert_eq!(refs.apply(&commands), Ok(()));
+            assert_eq!(refs.apply(&commands), Err(WriteError::BrokenSession));
+            crate::testing::assert_reaped(pid);
+            assert_eq!(refs.apply(&commands), Ok(()));
+            refs.stop();
+        }
+    }
+
+    #[test]
+    fn a_malformed_batch_reply_cannot_answer_a_later_hash() {
+        let (dir, env) = repository();
+        let mut hasher = Hasher::new(&env);
+        hasher.session.use_process(echo_lines(&env));
+        let pid = hasher.session.pid().unwrap();
+        let oid = "ce013625030ba8dba906f756967f9e9ca394464a";
+        let valid = Path::new(oid);
+        assert_eq!(hasher.hash(&[valid]).unwrap(), [Oid::parse(oid).unwrap()]);
+        assert_eq!(
+            hasher.hash(&[Path::new("malformed"), valid]),
+            Err(WriteError::BrokenSession)
+        );
+        crate::testing::assert_reaped(pid);
+        let file = dir.path().join("later");
+        std::fs::write(&file, b"").unwrap();
+        assert_eq!(
+            hasher.hash(&[&file]).unwrap(),
+            [Oid::parse("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391").unwrap()]
+        );
+    }
+
+    #[test]
+    fn a_broken_tree_writer_discards_unread_replies_before_starting_again() {
+        let (_dir, env) = repository();
+        let mut trees = Trees::new(&env);
+        trees.session.use_process(echo_lines(&env));
+        let pid = trees.session.pid().unwrap();
+        assert_eq!(trees.make(b"bad\n"), Err(WriteError::BrokenSession));
+        crate::testing::assert_reaped(pid);
+        assert_eq!(
+            trees.make(b"").unwrap().as_str(),
+            "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+        );
+    }
+
+    #[test]
+    fn preflight_rejections_keep_each_writer_and_stop_reaps_it() {
+        let (_dir, env) = repository();
+        let mut hasher = Hasher::new(&env);
+        assert_eq!(hasher.hash(&[Path::new("")]), Err(WriteError::Rejected));
+        assert!(hasher.session.pid().is_none());
+        hasher.start().unwrap();
+        let pid = hasher.session.pid().unwrap();
+        assert_eq!(
+            hasher.hash(&[Path::new("bad\npath")]),
+            Err(WriteError::Rejected)
+        );
+        hasher.hash_data(b"").unwrap();
+        assert_eq!(hasher.session.pid(), Some(pid));
+        hasher.stop();
+        crate::testing::assert_reaped(pid);
+        hasher.hash_data(b"again").unwrap();
+
+        let mut trees = Trees::new(&env);
+        trees.start().unwrap();
+        let pid = trees.session.pid().unwrap();
+        assert_eq!(trees.make(b"\n"), Err(WriteError::Rejected));
+        trees.make(b"").unwrap();
+        assert_eq!(trees.session.pid(), Some(pid));
+        trees.stop();
+        crate::testing::assert_reaped(pid);
+        trees.make(b"").unwrap();
+
+        let mut refs = Refs::new(&env);
+        refs.start().unwrap();
+        let pid = refs.session.pid().unwrap();
+        assert_eq!(refs.apply(&["not\none".into()]), Err(WriteError::Rejected));
+        refs.apply(&[]).unwrap();
+        assert_eq!(refs.session.pid(), Some(pid));
+        refs.stop();
+        crate::testing::assert_reaped(pid);
+        refs.apply(&[]).unwrap();
     }
 }

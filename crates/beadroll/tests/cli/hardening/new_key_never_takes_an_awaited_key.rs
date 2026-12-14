@@ -1,38 +1,13 @@
-//! G15: a key minted by `create --parent`, or one the merge renames a twin to, never takes a key
-//! an imported dependency is still waiting for (`docs/FINDINGS.md`).
-//!
-//! mint_key (create --parent) and State.free_key (the rename of a key two machines minted
-//! concurrently) avoid only keys that are issues, not keys an imported dependency is still waiting
-//! for. A new or renamed issue can take such a key; the imported dependency then binds to that
-//! unrelated issue, and the genuine record imported later is skipped as already known.
-
 use std::collections::BTreeSet;
-use std::path::Path;
 
-use beadroll_test_support::{Json, Machine, json, json_line, printed_id};
+use beadroll_test_support::{Json, Machine, json_line, path_text as utf8, printed_id};
 
-/// A Beads JSON record with `key`, `title`, `kind` and a dependency for each `(key, type)` in
-/// `deps`.
+use crate::fixtures::beads_record_of;
+
 fn record(key: &str, title: &str, deps: &[(&str, &str)], kind: &str) -> String {
-    let dependencies: Vec<Json> = deps
-        .iter()
-        .map(|(d, t)| json!({"issue_id": key, "depends_on_id": (*d), "type": (*t)}))
-        .collect();
-    let record = json!({
-        "id": key,
-        "title": title,
-        "status": "open",
-        "priority": 2,
-        "issue_type": kind,
-        "created_at": "2026-01-01T00:00:00Z",
-        "updated_at": "2026-01-01T00:00:00Z",
-        "created_by": "seed",
-        "dependencies": dependencies,
-    });
-    json_line(&record)
+    json_line(&beads_record_of(key, title, kind, deps))
 }
 
-/// The titles of the dependencies `show` lists for `key` on `machine`.
 fn titles(machine: &Machine, key: &str) -> Vec<String> {
     let shown = machine.show(key);
     let dependencies = shown.get("dependencies").and_then(Json::as_array);
@@ -45,18 +20,9 @@ fn titles(machine: &Machine, key: &str) -> Vec<String> {
     dependencies.iter().map(title).collect()
 }
 
-/// `path` as the text of a command-line argument.
-fn utf8(path: &Path) -> &str {
-    path.to_str().expect("a UTF-8 path")
-}
-
-/// G15: `create --parent ex-p` does not mint ex-p.2 while an imported dependency waits for
-/// ex-p.2; the genuine ex-p.2 imported next is imported and is what ex-r depends on.
 #[test]
 fn local_child_key_does_not_capture_an_imported_dependency() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let (sandbox, a) = crate::tracker("a");
     let first = sandbox.root().join("first.jsonl");
     let second = sandbox.root().join("second.jsonl");
     let lines = [
@@ -84,9 +50,7 @@ fn local_child_key_does_not_capture_an_imported_dependency() {
         "create --parent minted ex-p.2, the key an imported dependency waits for"
     );
     assert_eq!(titles(&a, "ex-r"), Vec::<String>::new());
-    let imported = a
-        .bead(["import", utf8(&second)])
-        .expect("the import's result");
+    let imported = a.expect_json(["import", utf8(&second)]);
     let count = imported.get("imported");
     let count = count.unwrap_or_else(|| panic!("no imported count in {imported:?}"));
     assert_eq!(
@@ -100,38 +64,32 @@ fn local_child_key_does_not_capture_an_imported_dependency() {
     assert!(!ready.contains("ex-r"), "ex-r is in {ready:?}");
 }
 
-/// G15: when two machines both mint ex-p.1 and replay renames one of them, the rename skips
-/// ex-p.2, which an imported dependency (already applied in replay order) is waiting for, and the
-/// renamed child's online create answers the key it was renamed to.
 #[test]
 fn merge_rename_does_not_capture_an_imported_dependency() {
     let sandbox = crate::sandbox();
-    let machines = ["m1", "m2", "m3"].map(|name| Machine::new(&sandbox, name));
+    let machines = sandbox.machines(["m1", "m2", "m3"]);
     let [m1, m2, m3] = &machines;
     m1.bead(["init", "--prefix", "ex"]);
     let epic = sandbox.root().join("epic.jsonl");
     std::fs::write(&epic, record("ex-p", "parent epic", &[], "epic") + "\n").unwrap();
     m1.bead(["import", utf8(&epic)]);
     for machine in [m1, m2, m3] {
-        machine.bead(["sync"]);
+        machine.sync();
     }
     let waits = sandbox.root().join("waits.jsonl");
     let waiting = record("ex-r", "waits for ex-p.2", &[("ex-p.2", "blocks")], "task");
     std::fs::write(&waits, waiting + "\n").unwrap();
-    // first by clock: applied before both children in replay order
     m3.bead(["import", utf8(&waits)]);
     assert_eq!(
         printed_id(m1.bead(["create", "machine 1 child", "--parent", "ex-p"])),
         "ex-p.1"
     );
-    // published at once, m2's child meets m1's ex-p.1 in its own publish, and answers the key it
-    // is renamed to: past ex-p.2, which ex-r waits for
     assert_eq!(
         printed_id(m2.bead(["create", "machine 2 child", "--parent", "ex-p"])),
         "ex-p.3"
     );
     for machine in [m3, m1, m2, m3, m1, m2] {
-        machine.bead(["sync"]);
+        machine.sync();
     }
     let exports: BTreeSet<String> = machines.iter().map(Machine::export).collect();
     assert_eq!(exports.len(), 1, "machines did not converge");

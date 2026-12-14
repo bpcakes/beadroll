@@ -1,15 +1,15 @@
-//! Init acknowledges publication only when its write reached the coordination remote.
+use std::path::Path;
 
-use beadroll_test_support::{Machine, code, git, parse_json, path_text};
+use beadroll_test_support::{Invocation, Machine, git, path_text};
 
-use super::commit;
+use super::{new_store, refs, sync_rewritten_link};
+use crate::commands::fixtures::add_coord;
 
 #[test]
 fn init_acknowledges_publication_but_repeat_and_join_do_not_claim_a_push() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let run = a.run(["init"]);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     let expected = format!(
         "Published to {} (refs/beads/journal)",
         sandbox.origin().display()
@@ -32,7 +32,7 @@ fn init_acknowledges_publication_but_repeat_and_join_do_not_claim_a_push() {
     );
 
     let repeated = a.run(["init"]);
-    assert_eq!(repeated.returncode(), 0, "{}", repeated.stderr);
+    repeated.assert_ok();
     assert!(
         !repeated.stdout.contains("Published to"),
         "{}",
@@ -40,24 +40,23 @@ fn init_acknowledges_publication_but_repeat_and_join_do_not_claim_a_push() {
     );
     let b = Machine::new(&sandbox, "b");
     let joined = b.run(["init"]);
-    assert_eq!(joined.returncode(), 0, "{}", joined.stderr);
+    joined.assert_ok();
     assert!(joined.stdout.contains("joined it"), "{}", joined.stdout);
     assert!(!joined.stdout.contains("Published to"), "{}", joined.stdout);
 }
 
 #[test]
 fn init_acknowledges_the_chosen_remote_and_ref() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     let remote = sandbox.bare("tracker.git");
-    commit(&a, &["remote", "add", "tracker", path_text(&remote)]);
+    a.git(&["remote", "add", "tracker", path_text(&remote)]);
     std::fs::write(
         a.checkout().join(".beadroll.json"),
         r#"{"workspace":"publication-test","ref":"refs/beads/custom"}"#,
     )
     .unwrap();
     let run = a.run(["init", "--remote", "tracker"]);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     let expected = format!("Published to {} (refs/beads/custom)", remote.display());
     assert!(
         run.stdout.lines().any(|line| line == expected),
@@ -74,35 +73,31 @@ fn init_acknowledges_the_chosen_remote_and_ref() {
     );
 }
 
-/// A repository with neither a remote nor a `.beadroll.json` keeps a machine-local tracker that
-/// cannot sync: `sync` is `NO_REMOTE`, and the tracker is left as it was.
 #[test]
 fn a_tracker_without_a_remote_cannot_sync() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    commit(&a, &["remote", "remove", "origin"]);
+    let (_sandbox, a) = crate::fresh_machine("a");
+    a.git(&["remote", "remove", "origin"]);
     let init = a.run(["init", "--prefix", "ex"]);
-    assert_eq!(init.returncode(), 0, "{}", init.stderr);
+    init.assert_ok();
     a.bead(["create", "local only"]);
     let before = a.export();
-    let synced = a.run(["sync", "--json"]);
-    assert_eq!(code(&synced), "NO_REMOTE", "{}", synced.stderr);
+    let synced = a.run_json(["sync"]);
+    synced.assert_error_code("NO_REMOTE");
     assert_eq!(a.export(), before);
 }
 
 #[test]
 fn offline_init_and_init_without_a_remote_do_not_acknowledge_publication() {
     for offline in [true, false] {
-        let sandbox = crate::sandbox();
-        let a = Machine::new(&sandbox, "a");
+        let (sandbox, a) = crate::fresh_machine("a");
         let args = if offline {
             vec!["init", "--offline"]
         } else {
-            commit(&a, &["remote", "remove", "origin"]);
+            a.git(&["remote", "remove", "origin"]);
             vec!["init"]
         };
         let run = a.run(args);
-        assert_eq!(run.returncode(), 0, "{}", run.stderr);
+        run.assert_ok();
         assert!(!run.stdout.contains("Published to"), "{}", run.stdout);
         if offline {
             assert!(
@@ -123,16 +118,12 @@ fn offline_init_and_init_without_a_remote_do_not_acknowledge_publication() {
 
 #[test]
 fn failed_init_publication_keeps_the_warning_without_an_acknowledgment() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_rust_machine("a");
     let run = a
         .cmd(["init"])
-        // the first publish alone: init tries once, so nothing publishes behind the warning
         .env("BEAD_FAILPOINTS", "publish.result=error(REMOTE_REFUSED)")
         .run();
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
-    // This code comes from the injected publish result, proving that the fault fired; and it is
-    // said once (AS07).
+    run.assert_ok();
     let said = "not yet published (REMOTE_REFUSED)";
     assert_eq!(run.stdout.matches(said).count(), 1, "{}", run.stdout);
     assert!(
@@ -152,13 +143,96 @@ fn failed_init_publication_keeps_the_warning_without_an_acknowledgment() {
 
 #[test]
 fn init_json_remains_a_single_document_without_human_acknowledgments() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let run = a.run(["init", "--json"]);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    let (_sandbox, a) = crate::fresh_machine("a");
+    let run = a.run_json(["init"]);
+    let result = run.assert_json();
     assert!(run.stderr.is_empty(), "{}", run.stderr);
-    let result = parse_json(&run.stdout).expect("one JSON document");
     assert_eq!(result["imported"].as_i64(), Some(0));
     assert!(result.get("unpublished").is_none(), "{result:?}");
     assert!(!run.stdout.contains("Published to"), "{}", run.stdout);
+}
+
+#[test]
+fn a_remote_pushed_to_by_origins_url_is_not_forgotten_as_origin() {
+    let sandbox = crate::sandbox();
+    let (a, _) = new_store(&sandbox);
+    let origin = path_text(sandbox.origin());
+    let pushed = sandbox.bare("push.git");
+    let rewrite = format!("url.{}.pushInsteadOf", path_text(&pushed));
+    a.git(&["config", &rewrite, origin]);
+    let tracker = sandbox.bare("tracker.git");
+    a.git(&["remote", "add", "tracker", path_text(&tracker)]);
+    a.git(&["remote", "set-url", "--push", "tracker", origin]);
+    a.expect_json(["sync", "--remote", "tracker"]);
+    a.expect_json(["create", "after"]);
+    assert_eq!(
+        refs(&pushed),
+        "",
+        "a later command reached origin's URL as origin"
+    );
+}
+
+#[test]
+fn a_remote_rewritten_away_from_origin_is_not_forgotten_as_origin() {
+    let sandbox = crate::sandbox();
+    let (a, _) = new_store(&sandbox);
+    let before = sandbox.journal_tip();
+    let coord = sandbox.bare("coord.git");
+    sync_rewritten_link(&sandbox, &a, sandbox.origin(), &coord);
+    a.expect_json(["create", "after"]);
+    assert_eq!(
+        sandbox.journal_tip(),
+        before,
+        "a write after the sync went to origin"
+    );
+}
+
+fn unpublished_count(info: Invocation<'_>) -> i64 {
+    let run = info.run();
+    run.assert_json()["unpublished"].as_i64().unwrap_or(0)
+}
+
+#[test]
+fn the_unpublished_count_is_of_the_remote_chosen_now() {
+    let (sandbox, a) = crate::tracker("a");
+    add_coord(&sandbox, &a);
+    let unpublished = |remote: Option<&str>| {
+        let mut cmd = a.cmd(["info", "--json"]);
+        if let Some(remote) = remote {
+            cmd = cmd.env("BEAD_REMOTE", remote);
+        }
+        unpublished_count(cmd)
+    };
+    a.bead(["sync", "--remote", "coord"]);
+    a.bead(["create", "only on coord"]);
+    assert_eq!(unpublished(None), 0);
+    assert!(unpublished(Some("origin")) >= 1, "origin lacks the create");
+    let synced = a.expect_json(["sync", "--remote", "origin"]);
+    assert_eq!(synced["pushed"].as_i64(), Some(1), "{synced:?}");
+    assert_eq!(unpublished(None), 0);
+}
+
+#[test]
+fn clones_spelling_one_origin_apart_count_one_publication() {
+    let (sandbox, a) = crate::tracker("a");
+    let second = sandbox.root().join("second");
+    let slashed = format!("{}/", path_text(sandbox.origin()));
+    git(["clone", "-q", &slashed, path_text(&second)], None);
+    let unpublished = |dir: &Path| unpublished_count(a.cmd(["info", "--json"]).cwd(dir));
+    let made = a
+        .cmd(["create", "from the second clone"])
+        .cwd(&second)
+        .run_json();
+    made.assert_ok();
+    assert_eq!(
+        unpublished(a.checkout()),
+        0,
+        "the first clone counts the second's publish"
+    );
+    a.bead(["create", "from the first"]);
+    assert_eq!(
+        unpublished(&second),
+        0,
+        "the second clone counts the first's publish"
+    );
 }

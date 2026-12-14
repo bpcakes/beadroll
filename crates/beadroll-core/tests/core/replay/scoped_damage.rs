@@ -1,81 +1,20 @@
-//! Storage damage stays scoped to the offending event, and replayed state does not depend on
-//! journal delivery order. The merged-parent-cycle command test is the CLI suite's
-//! `replay::merged_cycles`.
-
 use beadroll_test_support::{Json, json, json_id};
 
 mod scale;
 
 use beadroll_core::event::{Field, FieldType, REGISTERS, REQUIRED_FIELDS};
-use beadroll_core::journal::{Journal, JournalOrder};
+use beadroll_core::journal::{Journal, JournalOrder, Problem};
 use beadroll_core::json::{Format, Int, write};
 use beadroll_core::replay::replay;
-use beadroll_core::state::{Integrity, State};
-use beadroll_test_support::events::{Event, journal};
+use beadroll_core::state::State;
+use beadroll_test_support::events::{journal, state as replayed};
 
-/// Events with fixed UUIDv7s, so every order assertion is independent of the clock.
-pub(crate) struct Fixture {
-    serial: u64,
-}
+use super::builders::actors::{
+    Fixture,
+    Target::{Itself, Named},
+};
+use super::builders::{id_of, uid, with};
 
-impl Fixture {
-    pub(crate) fn new() -> Fixture {
-        Fixture { serial: 0 }
-    }
-
-    /// The next event: `op` by machine `machine`, on `issue` (itself when `None`).
-    pub(crate) fn event(
-        &mut self,
-        op: &str,
-        machine: &str,
-        deps: &[&str],
-        issue: Option<&str>,
-        data: Json,
-    ) -> Json {
-        self.serial += 1;
-        let eid = format!("019a1111-1111-7000-8000-{:012x}", self.serial);
-        Event::new(&eid, op)
-            .replica(machine)
-            .deps(deps)
-            .issue(issue.unwrap_or(&eid))
-            .actor(json!({"agent": "codex", "thread": (format!("{machine}-thread"))}))
-            .data(data)
-            .json()
-    }
-
-    /// The tracker's init, and one issue, `ex-ok`, titled `survivor`.
-    pub(crate) fn fixture(&mut self) -> (Json, Json) {
-        let init = self.event("init", "a", &[], None, json!({"prefix": "ex"}));
-        let create = self.event(
-            "create",
-            "a",
-            &[&json_id(&init)],
-            None,
-            json!({"key": "ex-ok", "fields": {"title": "survivor"}}),
-        );
-        (init, create)
-    }
-}
-
-/// The state `events` replay to, each in its writer's journal.
-fn replayed(events: &[Json]) -> State {
-    replay(journal(events)).unwrap()
-}
-
-/// An integrity row as a JSON object.
-pub(crate) fn row(row: &Integrity) -> Json {
-    let mut members = json!({
-        "event": (row.event.clone()),
-        "issue": (row.issue.clone()),
-        "problem": (row.problem.as_str())
-    });
-    if let (Json::Object(members), Some(origin)) = (&mut members, &row.origin) {
-        members.insert("origin".into(), Json::from(origin.as_str()));
-    }
-    members
-}
-
-/// A deterministic text snapshot of export, issue details, integrity rows and pending events.
 pub(crate) fn projection(journal: Journal) -> String {
     let st = replay(journal).unwrap();
     let canonical = |value: &Json| write(value, Format::CANONICAL).unwrap();
@@ -92,7 +31,7 @@ pub(crate) fn projection(journal: Journal) -> String {
             .map(|issue| Json::from(st.detail(issue.hydrated().unwrap())))
             .collect(),
     );
-    let mut integrity: Vec<Json> = st.integrity().iter().map(row).collect();
+    let mut integrity: Vec<Json> = st.integrity().iter().map(Json::from).collect();
     integrity.sort_by_key(|row| canonical(row));
     let mut pending: Vec<String> = st.pending().iter().map(ToString::to_string).collect();
     pending.sort();
@@ -104,29 +43,68 @@ pub(crate) fn projection(journal: Journal) -> String {
     }))
 }
 
-/// The issue `event` created.
 fn issue<'a>(st: &'a State, event: &Json) -> &'a beadroll_core::state::Issue {
     st.issue_named(&json_id(event)).unwrap()
 }
 
-/// A copy of `event` with member `name` set to `value`.
-fn with(event: &Json, name: &str, value: Json) -> Json {
-    let mut copy = event.clone();
-    if let Json::Object(members) = &mut copy {
-        members.insert(name.into(), value);
-    }
-    copy
+#[test]
+fn resettling_preserves_reports_and_replaces_placement_findings() {
+    let (init, _) = Fixture::scoped().base();
+    let mut journal = Journal::new();
+    let reported = Problem {
+        event: Some(uid(&init)),
+        origin: "reader".into(),
+        problem: "reported for the init".into(),
+    };
+    journal.report(reported.clone());
+    journal.add(init.clone(), "b", "copy", JournalOrder::Sequenced);
+    let misplaced = Problem {
+        event: Some(uid(&init)),
+        origin: "copy".into(),
+        problem: "written by machine a but found only in machine b's journal".into(),
+    };
+    assert_eq!(
+        journal.settled_view().invalid(),
+        [reported.clone(), misplaced.clone()]
+    );
+
+    journal.add_segment(b"invalid JSON\n", "a", "segment");
+    let unreadable = Problem {
+        event: None,
+        origin: "segment:1".into(),
+        problem: "line is not valid JSON".into(),
+    };
+    assert_eq!(
+        journal.settled_view().invalid(),
+        [reported.clone(), misplaced.clone(), unreadable.clone()]
+    );
+    journal.add(init.clone(), "b", "another copy", JournalOrder::Sequenced);
+    assert_eq!(
+        journal.settled_view().invalid(),
+        [reported.clone(), unreadable.clone(), misplaced.clone()]
+    );
+
+    journal.report(misplaced.clone());
+    journal.add(init, "a", "original", JournalOrder::Sequenced);
+    let state = replay(journal).unwrap();
+    let problems: Vec<_> = state
+        .integrity()
+        .iter()
+        .map(|p| (p.event, p.origin.as_deref(), p.problem.as_str()))
+        .collect();
+    let expected = [&reported, &unreadable, &misplaced]
+        .map(|p| (p.event, Some(p.origin.as_str()), p.problem.as_str()));
+    assert_eq!(problems, expected);
 }
 
 #[test]
 fn malformed_duplicate_order_does_not_change_projection() {
-    let mut f = Fixture::new();
-    let (init, create) = f.fixture();
+    let mut f = Fixture::scoped();
+    let (init, create) = f.base();
     let malformed = with(&create, "op", json!(["create"]));
     let build = |variant_first: bool| {
         let mut j = Journal::new();
         j.add(init.clone(), "a", "", JournalOrder::Sequenced);
-        // Corruption in another machine's copy; valid envelope cannot be checked for placement.
         let mut rows = vec![(malformed.clone(), "b"), (create.clone(), "a")];
         if !variant_first {
             rows.reverse();
@@ -141,7 +119,6 @@ fn malformed_duplicate_order_does_not_change_projection() {
         left.hydrated().unwrap().export_records(),
         right.hydrated().unwrap().export_records()
     );
-    // the projection itself, as the name says, and the event ignored in both orders
     assert_eq!(projection(build(true)), projection(build(false)));
     for state in [&left, &right] {
         assert!(
@@ -153,13 +130,13 @@ fn malformed_duplicate_order_does_not_change_projection() {
 
 #[test]
 fn quarantined_variant_cannot_hold_descendants_in_cycle() {
-    let mut f = Fixture::new();
-    let (init, create) = f.fixture();
+    let mut f = Fixture::scoped();
+    let (init, create) = f.base();
     let child = f.event(
         "create",
         "a",
-        &[&json_id(&create)],
-        None,
+        &[id_of(&create)],
+        Itself,
         json!({"key": "ex-child", "fields": {"title": "unrelated survivor"}}),
     );
     let variant = with(&create, "deps", json!([(json_id(&child))]));
@@ -174,9 +151,9 @@ fn quarantined_variant_cannot_hold_descendants_in_cycle() {
 
 #[test]
 fn invalid_timestamp_is_scoped_even_when_event_is_inert() {
-    let mut f = Fixture::new();
-    let (init, create) = f.fixture();
-    let invalid = f.event("future_op", "b", &[&json_id(&create)], None, json!({}));
+    let mut f = Fixture::scoped();
+    let (init, create) = f.base();
+    let invalid = f.event("future_op", "b", &[id_of(&create)], Itself, json!({}));
     let invalid = with(
         &invalid,
         "id",
@@ -189,13 +166,13 @@ fn invalid_timestamp_is_scoped_even_when_event_is_inert() {
 
 #[test]
 fn non_scalar_actor_thread_is_scoped() {
-    let mut f = Fixture::new();
-    let (init, create) = f.fixture();
+    let mut f = Fixture::scoped();
+    let (init, create) = f.base();
     let invalid = f.event(
         "comment",
         "b",
-        &[&json_id(&create)],
-        Some(&json_id(&create)),
+        &[id_of(&create)],
+        Named(id_of(&create)),
         json!({"text": "bad"}),
     );
     let invalid = with(
@@ -216,25 +193,24 @@ fn non_scalar_actor_thread_is_scoped() {
 
 #[test]
 fn malformed_set_is_atomic_and_cannot_overwrite_internal_state() {
-    let mut f = Fixture::new();
-    let (init, create) = f.fixture();
+    let mut f = Fixture::scoped();
+    let (init, create) = f.base();
     let invalid = f.event(
         "set",
         "b",
-        &[&json_id(&create)],
-        Some(&json_id(&create)),
+        &[id_of(&create)],
+        Named(id_of(&create)),
         json!({"fields": {"title": "partial poison", "reg": null}}),
     );
     let st = replayed(&[init, create.clone(), invalid]);
     let survivor = issue(&st, &create);
     assert_eq!(survivor.title(), "survivor");
-    // The create's registers remain unchanged.
     assert_eq!(
         survivor
             .hydrated()
             .unwrap()
             .registers()
-            .get(&Field::Title)
+            .get(Field::Title)
             .map(|register| register.len()),
         Some(1)
     );
@@ -243,13 +219,13 @@ fn malformed_set_is_atomic_and_cannot_overwrite_internal_state() {
 
 #[test]
 fn duplicate_create_uid_does_not_destroy_issue() {
-    let mut f = Fixture::new();
-    let (init, create) = f.fixture();
+    let mut f = Fixture::scoped();
+    let (init, create) = f.base();
     let overwrite = f.event(
         "create",
         "b",
-        &[&json_id(&create)],
-        Some(&json_id(&create)),
+        &[id_of(&create)],
+        Named(id_of(&create)),
         json!({"key": "ex-other", "fields": {"title": "replacement"}}),
     );
     let st = replayed(&[init, create, overwrite]);
@@ -257,33 +233,34 @@ fn duplicate_create_uid_does_not_destroy_issue() {
     assert!(!st.integrity().is_empty());
 }
 
-#[test]
-fn offline_forged_takeover_stays_provisional_and_does_not_fence_close() {
-    let mut f = Fixture::new();
-    let (init, create) = f.fixture();
-    let uid = json_id(&create);
-    let claim = f.event(
+fn online_claim(f: &mut Fixture, replica: &str, uid: &str) -> Json {
+    f.event(
         "claim",
-        "a",
-        &[&uid],
-        Some(&uid),
+        replica,
+        &[uid],
+        Named(uid),
         json!({"mode": "online", "generation": 1}),
-    );
-    let fake = f.event(
-        "claim",
-        "b",
-        &[&json_id(&claim)],
-        Some(&uid),
-        json!({"mode": "offline", "generation": 999, "takeover": (json_id(&claim)), "reason": "offline"}),
-    );
-    let close = f.event(
+    )
+}
+
+fn close(f: &mut Fixture, replica: &str, uid: &str, claim: &Json) -> Json {
+    f.event(
         "close",
-        "a",
-        &[&json_id(&claim)],
-        Some(&uid),
-        json!({"claim": (json_id(&claim))}),
-    );
-    let st = replayed(&[init, create.clone(), claim, fake, close]);
+        replica,
+        &[id_of(claim)],
+        Named(uid),
+        json!({"claim": (id_of(claim))}),
+    )
+}
+
+fn assert_unfenced_close(takeover: impl FnOnce(&mut Fixture, &str, &str) -> Json) {
+    let mut f = Fixture::scoped();
+    let (init, create) = f.base();
+    let uid = id_of(&create);
+    let claim = online_claim(&mut f, "a", uid);
+    let competing = takeover(&mut f, uid, id_of(&claim));
+    let close = close(&mut f, "a", uid, &claim);
+    let st = replayed(&[init, create.clone(), claim, competing, close]);
     let issue = issue(&st, &create);
     assert_eq!(issue.status(), "closed");
     assert!(issue.claim().is_none());
@@ -292,48 +269,41 @@ fn offline_forged_takeover_stays_provisional_and_does_not_fence_close() {
 }
 
 #[test]
+fn offline_forged_takeover_stays_provisional_and_does_not_fence_close() {
+    assert_unfenced_close(|f, uid, claim| {
+        f.event(
+            "claim",
+            "b",
+            &[claim],
+            Named(uid),
+            json!({"mode": "offline", "generation": 999, "takeover": claim, "reason": "offline"}),
+        )
+    });
+}
+
+#[test]
 fn orphan_takeover_does_not_fence_another_issues_close() {
-    let mut f = Fixture::new();
-    let (init, create) = f.fixture();
-    let uid = json_id(&create);
-    let claim = f.event(
-        "claim",
-        "a",
-        &[&uid],
-        Some(&uid),
-        json!({"mode": "online", "generation": 1}),
-    );
-    let orphan = f.event(
-        "claim",
-        "b",
-        &[&json_id(&claim)],
-        Some("019a1111-1111-7000-8000-111111111111"),
-        json!({"mode": "online", "generation": 2, "takeover": (json_id(&claim)), "reason": "wrong target"}),
-    );
-    let close = f.event(
-        "close",
-        "a",
-        &[&json_id(&claim)],
-        Some(&uid),
-        json!({"claim": (json_id(&claim))}),
-    );
-    let st = replayed(&[init, create.clone(), claim, orphan, close]);
-    let issue = issue(&st, &create);
-    assert_eq!(issue.status(), "closed");
-    assert!(issue.claim().is_none());
-    assert!(issue.hydrated().unwrap().stale().is_empty());
+    assert_unfenced_close(|f, _, claim| {
+        f.event(
+            "claim",
+            "b",
+            &[claim],
+            Named("019a1111-1111-7000-8000-111111111111"),
+            json!({"mode": "online", "generation": 2, "takeover": claim, "reason": "wrong target"}),
+        )
+    });
 }
 
 #[test]
 fn partially_invalid_label_add_applies_nothing() {
-    let mut f = Fixture::new();
-    let (init, create) = f.fixture();
+    let mut f = Fixture::scoped();
+    let (init, create) = f.base();
     let uid = json_id(&create);
     let bad = f.event(
         "label_add",
         "b",
         &[&uid],
-        Some(&uid),
+        Named(&uid),
         json!({"labels": ["must-not-stick", {}]}),
     );
     let st = replayed(&[init, create.clone(), bad]);
@@ -346,10 +316,9 @@ fn partially_invalid_label_add_applies_nothing() {
 
 #[test]
 fn every_clearable_register_preserves_none_against_concurrent_value() {
-    let mut f = Fixture::new();
-    let (init, create) = f.fixture();
+    let mut f = Fixture::scoped();
+    let (init, create) = f.base();
     let uid = json_id(&create);
-    // Q09: the required registers cannot be cleared.
     let clearable: Vec<Field> = REGISTERS
         .into_iter()
         .filter(|field| !REQUIRED_FIELDS.contains(field))
@@ -360,7 +329,7 @@ fn every_clearable_register_preserves_none_against_concurrent_value() {
             .map(|field| (field.name().to_owned(), value(*field)));
         json!({"fields": (Json::Object(Box::new(members.collect())))})
     };
-    let left = f.event("set", "b", &[&uid], Some(&uid), fields(&|_| Json::Null));
+    let left = f.event("set", "b", &[&uid], Named(&uid), fields(&|_| Json::Null));
     let a_value = |field: Field| {
         if field.kind() == FieldType::Int {
             json!(1)
@@ -368,7 +337,7 @@ fn every_clearable_register_preserves_none_against_concurrent_value() {
             json!("a value")
         }
     };
-    let right = f.event("set", "c", &[&uid], Some(&uid), fields(&a_value));
+    let right = f.event("set", "c", &[&uid], Named(&uid), fields(&a_value));
     let mut j = journal(&[init, create.clone(), left.clone(), right.clone()]);
     let st = replay(j.clone()).unwrap();
     let mut disputed: Vec<Field> = st
@@ -382,7 +351,7 @@ fn every_clearable_register_preserves_none_against_concurrent_value() {
         "set",
         "d",
         &[&json_id(&left), &json_id(&right)],
-        Some(&uid),
+        Named(&uid),
         fields(&|_| Json::Null),
     );
     j.add(settled, "d", "", JournalOrder::Sequenced);
@@ -395,23 +364,11 @@ fn every_clearable_register_preserves_none_against_concurrent_value() {
 
 #[test]
 fn missing_predecessor_holds_claim_and_close_then_recovers() {
-    let mut f = Fixture::new();
-    let (init, create) = f.fixture();
-    let uid = json_id(&create);
-    let claim = f.event(
-        "claim",
-        "b",
-        &[&uid],
-        Some(&uid),
-        json!({"mode": "online", "generation": 1}),
-    );
-    let close = f.event(
-        "close",
-        "b",
-        &[&json_id(&claim)],
-        Some(&uid),
-        json!({"claim": (json_id(&claim))}),
-    );
+    let mut f = Fixture::scoped();
+    let (init, create) = f.base();
+    let uid = id_of(&create);
+    let claim = online_claim(&mut f, "b", uid);
+    let close = close(&mut f, "b", uid, &claim);
     let mut j = journal(&[init, claim.clone(), close.clone()]);
     let st = replay(j.clone()).unwrap();
     let mut pending: Vec<String> = st.pending().iter().map(ToString::to_string).collect();
@@ -429,14 +386,14 @@ fn missing_predecessor_holds_claim_and_close_then_recovers() {
 
 #[test]
 fn ignored_op_with_valid_id_does_not_hold_descendant() {
-    let mut f = Fixture::new();
-    let (init, create) = f.fixture();
-    let unknown = f.event("future_op", "a", &[&json_id(&create)], None, json!({}));
+    let mut f = Fixture::scoped();
+    let (init, create) = f.base();
+    let unknown = f.event("future_op", "a", &[id_of(&create)], Itself, json!({}));
     let child = f.event(
         "comment",
         "a",
-        &[&json_id(&unknown)],
-        Some(&json_id(&create)),
+        &[id_of(&unknown)],
+        Named(id_of(&create)),
         json!({"text": "survivor"}),
     );
     let st = replayed(&[init, create.clone(), unknown, child]);

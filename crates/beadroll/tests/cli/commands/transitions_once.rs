@@ -1,80 +1,38 @@
-//! `bead close`, `reopen` and `delete` of several issues decide every one from the state before
-//! they write and read the state once more after, and once more before each issue named again
-//! (roll-lqjj.28): every issue is answered as the events before it left it, on a clean journal, one
-//! with a newer bead's operation in it, and one with a takeover of an id no event has, which keeps
-//! the store's projection from being extended; and on journals whose waiting events keep the
-//! events written from applying, or from seeing everything.
-
-use std::path::Path;
-
-use super::fixtures::ok;
 use beadroll_store::{Clock, uuid7};
-use beadroll_test_support::{Json, Machine, json, json_line, json_lines, parse_json};
+use beadroll_test_support::events::Event;
+use beadroll_test_support::{Json, Machine, json, parse_json};
 
-/// What a journal holds besides this machine's records.
+use super::fixtures::{newer_event, ok};
+use crate::fixtures::{events, own_segments, plant_ascii_journal};
+
 #[derive(Clone, Copy, Debug)]
 enum Journal {
-    /// Nothing.
     Clean,
-    /// An event of an operation this bead does not know, as a newer bead writes.
     Newer,
-    /// A takeover of an id no event has: replay refuses it, and a projection of it is not extended.
     Dangling,
 }
 
 const JOURNALS: [Journal; 3] = [Journal::Clean, Journal::Newer, Journal::Dangling];
 
-/// Creates an issue titled `title` on `machine`, beneath `parent` when given: its key.
-fn create(machine: &Machine, title: &str, parent: Option<&str>) -> String {
-    let mut args = vec!["create", title];
-    args.extend(
-        parent
-            .map(|parent| ["--parent", parent])
-            .into_iter()
-            .flatten(),
-    );
-    machine.bead(&args).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned()
-}
-
-/// The lines of `out` that answer for an issue.
 fn answers(out: &str) -> Vec<&str> {
     out.lines().filter(|line| line.starts_with('✓')).collect()
 }
 
-/// Writes `record` as the only one of the journal of a machine of its own, `feedface`.
-fn place(machine: &Machine, record: &Json) {
-    let folder = machine.store().join("events").join("feedface");
-    std::fs::create_dir_all(&folder).unwrap();
-    let line = json_line(record) + "\n";
-    std::fs::write(Path::new(&folder).join("000001.jsonl"), line).unwrap();
-}
-
-/// Puts `journal`'s record, built on everything `machine` holds, in a journal of a machine of its
-/// own, and checks that replay reports what it should of it.
 fn add(machine: &Machine, journal: Journal) {
-    let event = |op: &str, data: Json| {
-        let info = machine.bead(["info"]).unwrap();
-        let id = uuid7(&Clock::system());
-        json!({"v": 1, "id": (id.as_str()), "replica": "feedface",
-               "deps": (info["frontier"].clone()), "actor": {"agent": "newer"},
-               "op": op, "issue": (id.as_str()), "data": data})
-    };
+    let event = |op, data| newer_event(machine, op, None, data);
     let (record, problem) = match journal {
         Journal::Clean => return,
         Journal::Newer => (event("archive", json!({})), "unknown operation 'archive'"),
         Journal::Dangling => (
             event(
                 "claim",
-                json!({"mode": "online", "takeover": (uuid7(&Clock::system()))}),
+                json!({"mode": "online", "takeover": (uuid7(&Clock::system()).to_string())}),
             ),
             "takeover names a claim that is not a claim on this issue",
         ),
     };
-    place(machine, &record);
-    let info = machine.bead(["info"]).unwrap();
+    plant_ascii_journal(machine, "feedface", &[record]);
+    let info = machine.info();
     let problems: Vec<&str> = (info["integrity"].as_array().unwrap().iter())
         .map(|entry| entry["problem"].as_str().unwrap())
         .collect();
@@ -84,23 +42,17 @@ fn add(machine: &Machine, journal: Journal) {
 #[test]
 fn several_issues_and_one_named_twice_are_answered_as_each_event_left_them() {
     for journal in JOURNALS {
-        let sandbox = crate::sandbox();
-        let a = Machine::new(&sandbox, "a");
-        a.bead(["init", "--prefix", "ex"]);
-        let [one, two, three, four] = ["one", "two", "three", "four"].map(|t| create(&a, t, None));
-        let epic = create(&a, "epic", None);
+        let (_sandbox, a) = crate::tracker("a");
+        let [one, two, three, four] = ["one", "two", "three", "four"].map(|t| a.create(t));
+        let epic = a.create("epic");
         ok(&a, &["update", &epic, "--type", "epic"]);
-        let kid = create(&a, "kid", Some(&epic));
-        let grandkid = create(&a, "grandkid", Some(&kid));
+        let kid = a.create_with("kid", &["--parent", &epic]);
+        let grandkid = a.create_with("grandkid", &["--parent", &kid]);
         add(&a, journal);
         ok(&a, &["claim", &one]);
         ok(&a, &["claim", &three, "--offline"]);
-        assert_eq!(
-            a.cmd(["claim", &four]).thread("other").run().returncode(),
-            0
-        );
+        a.cmd(["claim", &four]).thread("other").run().assert_ok();
 
-        // the claim ended once, the issue named again already closed
         let closed = ok(&a, &["close", &one, &two, &one, "--offline", "-r", "done"]);
         assert_eq!(
             answers(&closed),
@@ -113,14 +65,12 @@ fn several_issues_and_one_named_twice_are_answered_as_each_event_left_them() {
         );
         assert!(closed.contains(&format!("{one} was already closed: the reason given")));
         assert!(a.show(&one)["claim"] == Json::Null, "{journal:?}");
-        // a delete leaves a provisional claim, so the issue named again is deleted again
-        let deleted = a.run(["delete", &three, &three, "--offline", "--json"]);
+        let deleted = a.run_json(["delete", &three, &three, "--offline"]);
         let deleted = parse_json(&deleted.stdout).unwrap();
         let unchanged: Vec<bool> = (deleted.as_array().unwrap().iter())
             .map(|item| item.get("unchanged").is_some())
             .collect();
         assert_eq!(unchanged, [false, false], "{journal:?}");
-        // another owner's claim, forced: ended by the first close, the second finds it closed
         let forced = ok(&a, &["close", &four, &four, "--force", "--offline"]);
         assert_eq!(
             answers(&forced),
@@ -130,7 +80,6 @@ fn several_issues_and_one_named_twice_are_answered_as_each_event_left_them() {
             ],
             "{journal:?}"
         );
-        // named and beneath a named one: once, children first
         let recursive = ok(&a, &["close", "--recursive", &epic, &kid, "--offline"]);
         assert_eq!(
             answers(&recursive),
@@ -172,15 +121,9 @@ fn several_issues_and_one_named_twice_are_answered_as_each_event_left_them() {
 #[test]
 fn a_transition_reads_the_state_once_more_and_again_only_before_an_issue_named_again() {
     for journal in JOURNALS {
-        let sandbox = crate::sandbox();
-        let a = crate::rust_only(&sandbox, "a");
-        a.bead(["init", "--prefix", "ex"]);
-        let keys: Vec<String> = (0..6).map(|n| create(&a, &format!("t{n}"), None)).collect();
+        let (_sandbox, a) = crate::rust_only_tracker("a");
+        let keys: Vec<String> = (0..6).map(|n| a.create(&format!("t{n}"))).collect();
         add(&a, journal);
-        // The projection read, or the journal: once, and once more after the events only when
-        // the projection cannot be extended past them, and before an issue named again, after the
-        // events before it, likewise. Every issue's state read again after the event before it
-        // would load the journal once an issue.
         let stop = |nth: usize| format!("journal.after-enumerate@nth({nth})=exit(97)");
         for (op, again) in [("close", false), ("reopen", true), ("delete", true)] {
             let reads = match journal {
@@ -195,7 +138,6 @@ fn a_transition_reads_the_state_once_more_and_again_only_before_an_issue_named_a
             }
             args.extend(keys[3..].iter().map(String::as_str));
             args.push("--offline");
-            // the last read is reached, and stops it before anything is written
             let stopped = a.cmd(&args).env("BEAD_FAILPOINTS", stop(reads)).run();
             assert_eq!(
                 stopped.returncode(),
@@ -214,39 +156,40 @@ fn a_transition_reads_the_state_once_more_and_again_only_before_an_issue_named_a
     }
 }
 
-#[test]
-fn an_issue_named_again_after_an_event_that_waits_is_decided_as_it_was() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let [claimed, open, closed, deleted] =
-        ["claimed", "open", "closed", "deleted"].map(|t| create(&a, t, None));
-    ok(&a, &["claim", &claimed, "--offline"]);
-    ok(&a, &["close", &closed]);
-    // On the frontier, an event waiting for a cause no record has: every event written after it
-    // builds on it and waits too, so an issue named again is as it was before the first.
-    let id = uuid7(&Clock::system());
-    place(
-        &a,
-        &json!({"v": 1, "id": (id.as_str()), "replica": "feedface",
-                "deps": [(uuid7(&Clock::system()))], "actor": {"agent": "newer"},
-                "op": "set", "issue": (id.as_str()), "data": {"fields": {"title": "x"}}}),
-    );
-    let waiting = || {
-        a.bead(["info"]).unwrap()["waiting_events"]
-            .as_i64()
-            .unwrap()
-    };
-    assert_eq!(waiting(), 1);
-    let closes = ok(&a, &["close", &claimed, &open, &claimed, "--offline"]);
+fn waiting_event(id: &str, cause: &str) -> Json {
+    Event::new(id, "set")
+        .replica("feedface")
+        .actor(json!({"agent": "newer"}))
+        .deps(&[cause])
+        .data(json!({"fields": {"title": "x"}}))
+        .json()
+}
+
+fn close_again(machine: &Machine, claimed: &str, open: &str, last: &str) {
+    let closes = ok(machine, &["close", claimed, open, claimed, "--offline"]);
     assert_eq!(
         answers(&closes),
         [
             format!("✓ Closed {claimed}: claimed"),
             format!("✓ Closed {open}: open"),
-            format!("✓ Closed {claimed}: claimed"),
+            format!("✓ {last} {claimed}: claimed"),
         ]
     );
+}
+
+#[test]
+fn an_issue_named_again_after_an_event_that_waits_is_decided_as_it_was() {
+    let (_sandbox, a) = crate::tracker("a");
+    let [claimed, open, closed, deleted] =
+        ["claimed", "open", "closed", "deleted"].map(|t| a.create(t));
+    ok(&a, &["claim", &claimed, "--offline"]);
+    ok(&a, &["close", &closed]);
+    let id = uuid7(&Clock::system()).to_string();
+    let missing = uuid7(&Clock::system()).to_string();
+    plant_ascii_journal(&a, "feedface", &[waiting_event(&id, &missing)]);
+    let waiting = || a.info()["waiting_events"].as_i64().unwrap();
+    assert_eq!(waiting(), 1);
+    close_again(&a, &claimed, &open, "Closed");
     assert_eq!(waiting(), 4);
     let reopens = ok(&a, &["reopen", &closed, &closed, "--offline"]);
     assert_eq!(
@@ -257,10 +200,7 @@ fn an_issue_named_again_after_an_event_that_waits_is_decided_as_it_was() {
         ]
     );
     assert_eq!(waiting(), 6);
-    let deletes = a.run(["delete", &deleted, &deleted, "--offline", "--json"]);
-    assert_eq!(deletes.returncode(), 0, "{}", deletes.stderr);
-    let deletes = parse_json(&deletes.stdout).unwrap();
-    // one answer for each id named, or the checks below would run over none
+    let deletes = a.expect_json(["delete", &deleted, &deleted, "--offline"]);
     assert_eq!(
         deletes.as_array().map(|items| items.len()),
         Some(2),
@@ -283,88 +223,68 @@ fn an_issue_named_again_after_an_event_that_waits_is_decided_as_it_was() {
 
 #[test]
 fn an_issue_named_again_is_as_its_event_left_it_though_events_off_the_frontier_wait() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let [claimed, open] = ["claimed", "open"].map(|t| create(&a, t, None));
+    let (_sandbox, a) = crate::tracker("a");
+    let [claimed, open] = ["claimed", "open"].map(|t| a.create(t));
     ok(&a, &["claim", &claimed, "--offline"]);
-    // Two events, each naming the other as its cause: both wait, and neither is on the frontier,
-    // so the events written after them apply.
-    let [first, second] = [(); 2].map(|()| uuid7(&Clock::system()));
-    let frontier = a.bead(["info"]).unwrap()["frontier"].clone();
-    let event = |id: &str, cause: &str| {
-        json!({"v": 1, "id": id, "replica": "feedface", "deps": [cause],
-               "actor": {"agent": "newer"}, "op": "set", "issue": id,
-               "data": {"fields": {"title": "x"}}})
-    };
-    let folder = a.store().join("events").join("feedface");
-    std::fs::create_dir_all(&folder).unwrap();
-    let lines = json_lines(&[event(&first, &second), event(&second, &first)]);
-    std::fs::write(folder.join("000001.jsonl"), lines).unwrap();
-    let info = a.bead(["info"]).unwrap();
+    let [first, second] = [(); 2].map(|()| uuid7(&Clock::system()).to_string());
+    let frontier = a.info()["frontier"].clone();
+    plant_ascii_journal(
+        &a,
+        "feedface",
+        &[
+            waiting_event(&first, &second),
+            waiting_event(&second, &first),
+        ],
+    );
+    let info = a.info();
     assert_eq!(info["waiting_events"].as_i64(), Some(2));
     assert_eq!(info["frontier"], frontier);
-    let closes = ok(&a, &["close", &claimed, &open, &claimed, "--offline"]);
-    assert_eq!(
-        answers(&closes),
-        [
-            format!("✓ Closed {claimed}: claimed"),
-            format!("✓ Closed {open}: open"),
-            format!("✓ Already closed {claimed}: claimed"),
-        ]
-    );
+    close_again(&a, &claimed, &open, "Already closed");
     assert_eq!(a.show(&claimed)["status"].as_str(), Some("closed"));
 }
 
 #[test]
 fn an_issue_named_again_is_as_the_events_before_left_it_though_they_did_not_see_everything() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let alpha = create(&a, "alpha", None);
-    let uid = a.bead(["info"]).unwrap()["frontier"][0]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    create(&a, "beta", None);
-    // Another machine set alpha's status without having seen beta's create, and two events naming
-    // each other, one of them that change, wait: the change is on no head's past, so the close
-    // built on the frontier does not see it, and alpha's status stays disputed after it.
-    let [change, first, second] = [(); 3].map(|()| uuid7(&Clock::system()));
+    let (_sandbox, a) = crate::tracker("a");
+    let alpha = a.create("alpha");
+    let uid = a.info()["frontier"][0].as_str().unwrap().to_owned();
+    a.create("beta");
+    let [change, first, second] = [(); 3].map(|()| uuid7(&Clock::system()).to_string());
     let event = |id: &str, deps: &[&str], issue: &str, data: Json| {
-        let deps = Json::Array(deps.iter().map(|dep| Json::from(*dep)).collect());
-        json!({"v": 1, "id": id, "replica": "feedface", "deps": deps,
-               "actor": {"agent": "other"}, "op": "set", "issue": issue, "data": data})
+        Event::new(id, "set")
+            .replica("feedface")
+            .actor(json!({"agent": "other"}))
+            .deps(deps)
+            .issue(issue)
+            .data(data)
+            .json()
     };
     let title = || json!({"fields": {"title": "x"}});
-    let folder = a.store().join("events").join("feedface");
-    std::fs::create_dir_all(&folder).unwrap();
-    let lines = json_lines(&[
-        event(
-            &change,
-            &[&uid],
-            &uid,
-            json!({"fields": {"status": "in_progress"}}),
-        ),
-        event(&first, &[&second, &change], &first, title()),
-        event(&second, &[&first], &second, title()),
-    ]);
-    std::fs::write(folder.join("000001.jsonl"), lines).unwrap();
-    let info = a.bead(["info"]).unwrap();
+    plant_ascii_journal(
+        &a,
+        "feedface",
+        &[
+            event(
+                &change,
+                &[&uid],
+                &uid,
+                json!({"fields": {"status": "in_progress"}}),
+            ),
+            event(&first, &[&second, &change], &first, title()),
+            event(&second, &[&first], &second, title()),
+        ],
+    );
+    let info = a.info();
     assert_eq!(info["waiting_events"].as_i64(), Some(2));
     assert_eq!(info["frontier"].as_array().map(<[Json]>::len), Some(1));
-    // this machine's records
     let own = || {
-        let me = a.id();
-        (std::fs::read_dir(a.store().join("events").join(me)).unwrap())
-            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
-            .map(|text| text.lines().count())
+        own_segments(&a)
+            .iter()
+            .map(|path| events(path).len())
             .sum::<usize>()
     };
     let before = own();
-    let closes = a.run(["close", &alpha, &alpha, "--offline", "--json"]);
-    assert_eq!(closes.returncode(), 0, "{}", closes.stderr);
-    let closes = parse_json(&closes.stdout).unwrap();
+    let closes = a.expect_json(["close", &alpha, &alpha, "--offline"]);
     let unchanged: Vec<bool> = (closes.as_array().unwrap().iter())
         .map(|item| item.get("unchanged").is_some())
         .collect();

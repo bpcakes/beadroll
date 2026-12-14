@@ -1,60 +1,47 @@
-//! Consumer-facing state capabilities and reads tied to one published tree (roll-sb21).
-
-use beadroll_core::id::EventId;
 use beadroll_core::journal::{Journal, JournalOrder};
-use beadroll_core::json::{self, Format, Value};
+use beadroll_core::json::{Value, write_lines};
 use beadroll_core::order::{causal_order, effective_deps};
-use beadroll_core::projection::{Extended, Projection, Record, decode_state, project};
+use beadroll_core::projection::{Extended, Projection, decode_state, project};
 use beadroll_core::published::Tree;
 use beadroll_core::recap::{Window, unseen};
 use beadroll_core::replay::replay;
 use beadroll_core::snapshot::Snapshot;
-use beadroll_core::state::{KnowledgeScope, State};
-use beadroll_test_support::events::{Event, id, journal};
+use beadroll_core::state::KnowledgeScope;
+use beadroll_test_support::events::{Event, id, journal, uid as eid};
 use beadroll_test_support::json;
 
-fn eid(n: u64) -> EventId {
-    EventId::parse(&id(n)).unwrap()
-}
+use crate::fixtures::{chained, init, load_texts, sequenced};
 
 fn records() -> Vec<Value> {
     vec![
-        Event::new(&id(0), "init")
-            .data(json!({"prefix": "ex"}))
-            .json(),
-        Event::new(&id(1), "create")
-            .deps(&[&id(0)])
+        init(0).json(),
+        chained(1, "create")
             .data(json!({
                 "key": "ex-one", "fields": {"title": "before", "description": "long description"},
                 "extra": {"x-origin": "imported"}
             }))
             .json(),
-        Event::new(&id(2), "create")
-            .deps(&[&id(1)])
+        chained(2, "create")
             .data(json!({
                 "key": "ex-two", "fields": {"title": "two", "notes": "long notes"}
             }))
             .json(),
-        Event::new(&id(3), "comment")
-            .deps(&[&id(2)])
+        chained(3, "comment")
             .issue(&id(1))
             .data(json!({"text": "a comment"}))
             .json(),
-        Event::new(&id(4), "dep_add")
-            .deps(&[&id(3)])
+        chained(4, "dep_add")
             .issue(&id(1))
             .data(json!({"to": (id(2)), "type": "blocks", "meta": {"metadata": "kept"}}))
             .json(),
     ]
 }
 
-fn load_texts(state: &mut State, texts: &[u8]) {
-    for (uid, place) in state.all_wanted_texts() {
-        let at = usize::try_from(place.at).unwrap();
-        state
-            .read_texts(uid, place, &texts[at..at + place.len as usize])
-            .unwrap();
-    }
+fn retitle() -> Value {
+    chained(5, "set")
+        .issue(&id(1))
+        .data(json!({"fields": {"title": "after"}}))
+        .json()
 }
 
 #[test]
@@ -96,12 +83,10 @@ fn complete_export_requires_every_issues_texts_and_failed_loading_grants_nothing
     let (uid, place) = summary.all_wanted_texts()[0];
     assert!(summary.read_texts(uid, place, b"damaged").is_err());
     assert!(summary.hydrated().is_err());
-    let at = place.at as usize;
     summary
-        .read_texts(uid, place, &encoded.texts[at..at + place.len as usize])
+        .read_texts(uid, place, place.bytes_in(&encoded.texts).unwrap())
         .unwrap();
     assert_eq!(summary.hydrated().unwrap_err().issue, eid(2));
-    // Selective readers still have the first issue's detail before the rest are loaded.
     assert_eq!(
         summary
             .resolve("ex-one")
@@ -131,13 +116,7 @@ fn complete_export_requires_every_issues_texts_and_failed_loading_grants_nothing
 #[test]
 fn projections_never_claim_full_history_even_when_hydrated_or_extended() {
     let mut events = records();
-    events.push(
-        Event::new(&id(5), "set")
-            .deps(&[&id(4)])
-            .issue(&id(1))
-            .data(json!({"fields": {"title": "after"}}))
-            .json(),
-    );
+    events.push(retitle());
     let full = replay(journal(&events)).unwrap();
     let knowledge = full.full_knowledge().unwrap();
     assert_eq!(full.knowledge_scope(), KnowledgeScope::Full);
@@ -161,18 +140,12 @@ fn projections_never_claim_full_history_even_when_hydrated_or_extended() {
     assert!(decoded.state().hydrated().is_err());
     load_texts(decoded.state_mut(), &encoded.texts);
     assert!(decoded.state().full_knowledge().is_none());
-    let next = Event::new(&id(6), "comment")
-        .deps(&[&id(5)])
+    let next = chained(6, "comment")
         .issue(&id(1))
         .data(json!({"text": "next"}))
         .json();
     let extended = decoded
-        .prepare_extension(vec![Record {
-            value: next,
-            replica: "a".into(),
-            origin: "next".into(),
-            sequenced: true,
-        }])
+        .prepare_extension(vec![sequenced(next, "next")])
         .apply()
         .unwrap();
     let Extended::Applied(extended) = extended else {
@@ -185,17 +158,20 @@ fn projections_never_claim_full_history_even_when_hydrated_or_extended() {
 }
 
 fn tree(events: &[Value]) -> Tree {
-    let lines: String = events
-        .iter()
-        .map(|event| format!("{}\n", json::write(event, Format::COMPACT).unwrap()))
-        .collect();
+    let records = events.iter().cloned().map(|mut event| {
+        if let Value::Object(members) = &mut event {
+            members.insert("replica".into(), Value::from("aaaa0001"));
+        }
+        event
+    });
+    let lines = write_lines(records).unwrap();
     Tree::read(
         [
             (
                 "manifest.json".into(),
                 b"{\"format\":1,\"workspace\":\"workspace\"}".to_vec(),
             ),
-            ("events/a/000001.jsonl".into(), lines.into_bytes()),
+            ("events/aaaa0001/000001.jsonl".into(), lines.into_bytes()),
         ],
         "workspace",
     )
@@ -209,19 +185,16 @@ fn tree_snapshot_binds_activity_export_and_issue_resolution_to_one_read() {
     let mut events = records();
     let old = tree(&events).snapshot().unwrap();
     let selected = old.recap(Window::All);
-    events.push(
-        Event::new(&id(5), "set")
-            .deps(&[&id(4)])
-            .issue(&id(1))
-            .data(json!({"fields": {"title": "after"}}))
-            .json(),
-    );
+    events.push(retitle());
     let new = tree(&events).snapshot().unwrap();
     let created = selected
         .events()
         .find(|event| event.event().id() == eid(1))
         .unwrap();
-    assert_eq!(created.event().issue(), Some(id(1).as_str()));
+    assert_eq!(
+        created.event().issue(),
+        Some(&beadroll_core::state::Target::Id(eid(1)))
+    );
     assert_eq!(created.issue().unwrap().title(), "before");
     let later_create = new.event(eid(1)).unwrap();
     assert_eq!(later_create.issue().unwrap().title(), "after");
@@ -240,7 +213,7 @@ fn tree_snapshot_binds_activity_export_and_issue_resolution_to_one_read() {
     );
     assert_eq!(new.event(eid(3)).unwrap().issue().unwrap().title(), "after");
     assert_eq!(selected.event_ids(), [eid(1), eid(2), eid(3), eid(4)]);
-    assert_eq!(selected.placed().count(), 5); // init counts as placed, never activity
+    assert_eq!(selected.placed().count(), 5);
     assert_eq!(selected.frontier(), [eid(4)]);
     assert_eq!(
         new.recap(Window::After(selected.frontier())).event_ids(),
@@ -253,6 +226,14 @@ fn tree_snapshot_binds_activity_export_and_issue_resolution_to_one_read() {
     assert!(window.event_ids().is_empty());
     assert_eq!(window.earlier(), 4);
     assert_eq!(window.frontier(), [eid(4)]);
+}
+
+fn missing_cause(text: &str) -> Value {
+    chained(5, "comment")
+        .replica("b")
+        .issue(&id(1))
+        .data(json!({"text": text}))
+        .json()
 }
 
 #[test]
@@ -284,14 +265,7 @@ fn pending_ancestry_recognizes_only_named_causes_until_the_event_is_placed() {
         "a pending event has no clock for its transitive ancestry"
     );
 
-    events.push(
-        Event::new(&id(5), "comment")
-            .replica("b")
-            .deps(&[&id(4)])
-            .issue(&id(1))
-            .data(json!({"text": "the missing cause"}))
-            .json(),
-    );
+    events.push(missing_cause("the missing cause"));
     let placed = Snapshot::from_journal(journal(&events)).unwrap();
     assert!(placed.state().pending().is_empty());
     assert!(placed.knowledge().saw(eid(6), eid(3)));
@@ -305,9 +279,7 @@ fn pending_ancestry_recognizes_only_named_causes_until_the_event_is_placed() {
 #[test]
 fn bound_recap_keeps_pending_and_quarantined_events_in_its_own_read() {
     let mut events = records();
-    // The cause arrives after a read that already holds the effect.
-    let effect = Event::new(&id(6), "comment")
-        .deps(&[&id(5)])
+    let effect = chained(6, "comment")
         .issue(&id(1))
         .data(json!({"text": "waiting"}))
         .json();
@@ -322,13 +294,7 @@ fn bound_recap_keeps_pending_and_quarantined_events_in_its_own_read() {
         [eid(6)]
     );
     assert_eq!(recap.frontier(), [eid(4)]);
-    let cause = Event::new(&id(5), "comment")
-        .replica("b")
-        .deps(&[&id(4)])
-        .issue(&id(1))
-        .data(json!({"text": "cause"}))
-        .json();
-    events.push(cause);
+    events.push(missing_cause("cause"));
     let later = Snapshot::from_journal(journal(&events)).unwrap();
     let next = later.recap(Window::After(recap.frontier()));
     assert_eq!(next.event_ids(), [eid(5), eid(6)]);
@@ -339,15 +305,7 @@ fn bound_recap_keeps_pending_and_quarantined_events_in_its_own_read() {
         1,
         "the earlier result stays unchanged"
     );
-    // A conflicting copy becomes inert, and the bound reader reports that same judgment.
-    events.push(
-        Event::new(&id(5), "comment")
-            .replica("b")
-            .deps(&[&id(4)])
-            .issue(&id(1))
-            .data(json!({"text": "conflicting cause"}))
-            .json(),
-    );
+    events.push(missing_cause("conflicting cause"));
     let conflicted = Snapshot::from_journal(journal(&events)).unwrap();
     assert!(conflicted.event(eid(5)).unwrap().quarantined());
     assert!(!later.event(eid(5)).unwrap().quarantined());
@@ -356,7 +314,7 @@ fn bound_recap_keeps_pending_and_quarantined_events_in_its_own_read() {
             .state()
             .integrity()
             .iter()
-            .any(|row| row.event.as_deref() == Some(&id(5)))
+            .any(|row| row.event == Some(eid(5)))
     );
     assert_eq!(
         conflicted.recap(Window::After(&[eid(5)])).event_ids(),

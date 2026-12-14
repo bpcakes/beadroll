@@ -1,93 +1,384 @@
-//! `bead log` and `bead machines`: who did what, and the machines that did it.
+mod machines;
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt as _;
+use std::ffi::{OsStr, OsString};
 
 use beadroll_core::code::Code;
 use beadroll_core::history::HistoryEntry;
 use beadroll_core::id::EventId;
-use beadroll_core::journal::Event;
-use beadroll_core::json::{self, Format, Int, Object, Value};
-use beadroll_core::projection::Projection;
-use beadroll_core::state::State;
-use beadroll_core::text::{printed_text, repr_str, str_of};
-use beadroll_core::time::event_time;
-use beadroll_store::{
-    FileMode, Unreadable, claim_files, history, layout, machine_aliases, projection,
-    read_json_text, view_outline, write_atomic,
+use beadroll_core::journal::{Event, SettledJournal};
+use beadroll_core::json::{Fields, Int, Value};
+use beadroll_core::op::OpName;
+use beadroll_core::order::causal_order;
+use beadroll_core::recap::{Window, unseen};
+use beadroll_core::state::{Issue, State, Target};
+use beadroll_core::text::{repr_str, str_of};
+use beadroll_core::time::{event_time, parse_timestamp_nanos};
+use beadroll_store::{history, machine_aliases};
+
+pub(crate) use self::machines::{machines, machines_seen};
+
+use super::activity::{EventSummaries, check_cursor_known, load_snapshot, parse_cursor};
+use super::{
+    Context, Failure, Line, Lookup, Reply, Tone, machine_name, need_tracker, say_not_shown,
+    split_args, text,
 };
 
-use super::{Context, Failure, Line, Outcome, Tone, need_tracker, resolve_arg, text};
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LogDetail {
+    #[default]
+    Compact,
+    Verbose,
+}
 
-/// The tracker's events in causal order, excluding `init`, or one issue's events: time, machine,
-/// who (the actor's name when it was given one, as its claims are labelled, else its agent and
-/// thread), operation (with the fields a `set` changed) and issue. A positive `limit` keeps the
-/// last that many; a negative limit leaves that many off the start.
-///
-/// The metadata and order come from the journal or its validated history cache. Issue keys
-/// come from the state, read afterwards so every issue an event names is there (roll-lqjj.31).
-/// A cache miss reads the whole journal; a hit checks source identities and reads only metadata.
-/// Replay is needed only to rebuild a stale projection, as for every command.
-pub(crate) fn log(
-    ctx: &Context<'_>,
-    key: Option<&OsStr>,
-    limit: Option<&Int>,
-) -> Result<Outcome, Failure> {
-    let history = history(ctx.ws)?;
-    let st = view_outline(ctx.ws)?;
-    need_tracker(&st)?;
-    let aliases = machine_aliases(&ctx.ws.settings);
-    // an empty key names no issue: refused, never every event instead
-    let wanted = match key {
-        Some(key) if key.is_empty() => {
-            return Err(Failure::new(
-                Code::Validation,
-                "log takes an issue's key, or none for every event",
-            ));
-        }
-        Some(key) => Some(resolve_arg(&st, key)?.uid().to_string()),
-        None => None,
-    };
-    let mut rows: Vec<_> = history
-        .iter()
-        .filter(|e| e.operation != "init")
-        .filter(|e| wanted.is_none() || e.issue.as_deref() == wanted.as_deref())
-        .collect();
-    let limit = limit.map_or(0, Int::as_i128);
-    if limit != 0 {
-        let len = rows.len() as i128;
-        let start = if limit > 0 {
-            (len - limit).max(0)
-        } else {
-            limit.saturating_neg().min(len)
-        };
-        rows.drain(..usize::try_from(start).unwrap_or(0));
+pub(crate) struct LogArgs {
+    pub(crate) key: Option<OsString>,
+    pub(crate) limit: Option<Int>,
+    pub(crate) detail: LogDetail,
+    pub(crate) since: Option<OsString>,
+    pub(crate) actor: Option<OsString>,
+    pub(crate) op: Vec<OsString>,
+    pub(crate) lookup: Lookup,
+}
+
+pub(crate) struct LogEntry {
+    pub(crate) at: String,
+    pub(crate) machine: String,
+    pub(crate) agent: Value,
+    pub(crate) thread: Value,
+    pub(crate) name: Value,
+    pub(crate) op: String,
+    pub(crate) issue: Value,
+    pub(crate) event: String,
+    pub(crate) branch: Value,
+    pub(crate) takeover: Option<String>,
+    pub(crate) summary: Option<String>,
+    pub(crate) commit: Option<Value>,
+}
+
+impl LogEntry {
+    pub(crate) fn into_fields(self) -> Fields {
+        Fields::new()
+            .with("at", self.at)
+            .with("machine", self.machine)
+            .with("agent", self.agent)
+            .with("thread", self.thread)
+            .with("name", self.name)
+            .with("op", self.op)
+            .with("issue", self.issue)
+            .with("event", self.event)
+            .with("branch", self.branch)
+            .with_some("takeover", self.takeover)
+            .with_some("summary", self.summary)
+            .with_some("commit", self.commit)
     }
-    let mut result = Vec::new();
-    let mut lines = Vec::new();
+}
+
+impl From<LogEntry> for Value {
+    fn from(entry: LogEntry) -> Value {
+        entry.into_fields().into_value()
+    }
+}
+
+pub(crate) struct Logged {
+    pub(crate) entry: LogEntry,
+    pub(crate) line: Line,
+}
+
+enum LogSince {
+    None,
+    Cursor(Vec<EventId>),
+    AfterNanos(i128),
+}
+
+struct LogFilters {
+    target: Option<super::IssueRef>,
+    since: LogSince,
+    actor: Option<String>,
+    ops: Vec<String>,
+}
+
+pub(crate) fn log(ctx: &Context<'_>, args: &LogArgs) -> Result<Reply, Failure> {
+    let ops = parse_log_ops(&args.op)?;
+    let filters = LogFilters {
+        target: parse_log_target(args)?,
+        since: parse_log_since(args.since.as_deref())?,
+        actor: args
+            .actor
+            .as_deref()
+            .map(text)
+            .transpose()?
+            .map(|s| s.to_lowercase()),
+        ops,
+    };
+    let aliases = machine_aliases(&ctx.ws.settings);
+    if args.detail == LogDetail::Compact && !matches!(filters.since, LogSince::Cursor(_)) {
+        return log_compact(ctx, args, &filters, &aliases);
+    }
+    log_from_snapshot(ctx, args, &filters, &aliases)
+}
+
+fn log_compact(
+    ctx: &Context<'_>,
+    args: &LogArgs,
+    filters: &LogFilters,
+    aliases: &BTreeMap<String, String>,
+) -> Result<Reply, Failure> {
+    let history = history(ctx.ws)?;
+    let st = ctx.tracker_outline()?;
+    let (result, lines) = build_log_output(&history, &st, aliases, args, filters, None)?;
+    Ok(Reply::new(Value::Array(result), lines).answered_from(st))
+}
+
+fn log_from_snapshot(
+    ctx: &Context<'_>,
+    args: &LogArgs,
+    filters: &LogFilters,
+    aliases: &BTreeMap<String, String>,
+) -> Result<Reply, Failure> {
+    let snapshot = load_snapshot(ctx.ws)?;
+    let (result, lines) = {
+        let st = snapshot.state();
+        need_tracker(&st)?;
+        let settled = snapshot.journal();
+        let order: Vec<EventId> = match &filters.since {
+            LogSince::Cursor(frontier) => {
+                let got = unseen(settled, Window::After(frontier));
+                check_cursor_known(frontier, &got.placed)?;
+                got.events
+            }
+            LogSince::None | LogSince::AfterNanos(_) => causal_order(settled).0,
+        };
+        let entries: Vec<HistoryEntry> = order
+            .iter()
+            .filter_map(|id| settled.event(*id))
+            .map(HistoryEntry::from)
+            .collect();
+        build_log_output(&entries, &st, aliases, args, filters, Some(settled))?
+    };
+    Ok(Reply::new(Value::Array(result), lines).answered_from_snapshot(snapshot))
+}
+
+fn build_log_output(
+    entries: &[HistoryEntry],
+    st: &State,
+    aliases: &BTreeMap<String, String>,
+    args: &LogArgs,
+    filters: &LogFilters,
+    settled: Option<SettledJournal<'_>>,
+) -> Result<(Vec<Value>, Vec<Line>), Failure> {
+    let wanted = filters
+        .target
+        .as_ref()
+        .map(|t| t.resolve(st).map(|i| Target::Id(i.uid())))
+        .transpose()?;
+    let since_nanos = match filters.since {
+        LogSince::AfterNanos(nanos) => Some(nanos),
+        LogSince::None | LogSince::Cursor(_) => None,
+    };
+    let mut rows: Vec<_> = entries
+        .iter()
+        .filter(|e| e.operation != OpName::Init)
+        .filter(|e| wanted.is_none() || e.issue.as_ref() == wanted.as_ref())
+        .filter(|e| since_nanos.is_none_or(|cut| i128::from(e.id.millis()) * 1_000_000 >= cut))
+        .filter(|e| op_matches(e, &filters.ops))
+        .filter(|e| actor_matches(e, aliases, filters.actor.as_deref()))
+        .collect();
+    let earlier = trim_log_rows(&mut rows, args.limit.as_ref());
+    let verbose = settled.filter(|_| args.detail == LogDetail::Verbose && !rows.is_empty());
+    let (result, mut lines) = render_log_rows(&rows, st, aliases, verbose);
+    let shown = rows.len();
+    let (one, many) = if shown == 0 {
+        ("event", "events")
+    } else {
+        ("earlier event", "earlier events")
+    };
+    say_not_shown(&mut lines, shown, earlier, one, many);
+    Ok((result, lines))
+}
+
+fn parse_log_since(raw: Option<&OsStr>) -> Result<LogSince, Failure> {
+    let Some(raw) = raw else {
+        return Ok(LogSince::None);
+    };
+    let value = text(raw)?;
+    if value.starts_with("v1:") {
+        return parse_cursor(&value).map(LogSince::Cursor);
+    }
+    let nanos = parse_timestamp_nanos(&value).ok_or_else(|| {
+        Failure::new(
+            Code::Validation,
+            format!(
+                "--since takes an ISO-8601 timestamp (e.g. 2026-10-09 or 2026-10-09T12:00:00Z) \
+                 or a v1: cursor, not {}",
+                repr_str(&value)
+            ),
+        )
+    })?;
+    Ok(LogSince::AfterNanos(nanos))
+}
+
+fn parse_log_ops(raw: &[OsString]) -> Result<Vec<String>, Failure> {
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ops: Vec<String> = split_args(raw)
+        .iter()
+        .map(|item| text(item))
+        .collect::<Result<_, _>>()?;
+    if ops.is_empty() {
+        return Err(Failure::new(
+            Code::Validation,
+            "--op needs at least one operation name, such as create,comment,close",
+        ));
+    }
+    Ok(ops)
+}
+
+fn parse_log_target(args: &LogArgs) -> Result<Option<super::IssueRef>, Failure> {
+    match args.key.as_deref() {
+        Some(key) if args.lookup == Lookup::Key && key.is_empty() => Err(Failure::new(
+            Code::Validation,
+            "log takes an issue's key, or none for every event",
+        )),
+        Some(key) => Ok(Some(args.lookup.parse(key)?)),
+        None => Ok(None),
+    }
+}
+
+fn trim_log_rows(rows: &mut Vec<&HistoryEntry>, limit: Option<&Int>) -> usize {
+    let limit = limit.map_or(0, Int::as_i128);
+    if limit == 0 {
+        return 0;
+    }
+    let len = rows.len() as i128;
+    let start = if limit > 0 {
+        (len - limit).max(0)
+    } else {
+        limit.saturating_neg().min(len)
+    };
+    let earlier = usize::try_from(start).unwrap_or(0);
+    rows.drain(..earlier);
+    earlier
+}
+
+fn render_log_rows(
+    rows: &[&HistoryEntry],
+    st: &State,
+    aliases: &BTreeMap<String, String>,
+    verbose: Option<SettledJournal<'_>>,
+) -> (Vec<Value>, Vec<Line>) {
+    let verbose = verbose.map(|journal| (journal, EventSummaries::new(st)));
+    let mut result = Vec::with_capacity(rows.len());
+    let mut lines = Vec::with_capacity(rows.len());
     for event in rows {
-        let (row, line) = logged_summary(event, &st, &aliases, None);
-        lines.push(line);
-        result.push(Value::from(row));
+        let mut logged = logged_summary(event, st, aliases, None);
+        if let Some((journal, summaries)) = &verbose
+            && let Some(source) = journal.event(event.id)
+        {
+            let summary = summaries.describe(source);
+            if summary.commit.truthy() {
+                let short: String = str_of(&summary.commit).chars().take(12).collect();
+                logged.line.push(Tone::Dim, format!("  {short}"));
+            }
+            logged.line.push(Tone::Plain, format!("  {}", summary.text));
+            logged.entry.summary = Some(summary.text);
+            logged.entry.commit = Some(summary.commit);
+        }
+        lines.push(logged.line);
+        result.push(Value::from(logged.entry));
     }
     if lines.is_empty() {
         lines.push("No events".into());
     }
-    Ok(Outcome::new(Value::Array(result), lines))
+    (result, lines)
 }
 
-/// One event as `log` shows it: its row, and its line, `title` after the issue when given (as
-/// `recap` gives it): time, machine (its local display name, else its id), who (the actor's name,
-/// else its agent and thread), operation (with the fields a `set` changed), issue and branch. The
-/// keys are `st`'s, the state read after the journal the event is from.
-pub(crate) fn logged(
-    event: &Event,
-    st: &State,
+fn op_matches(event: &HistoryEntry, wanted: &[String]) -> bool {
+    if wanted.is_empty() {
+        return true;
+    }
+    wanted.iter().any(|op| {
+        op == event.operation.as_str() || (op == "takeover" && event.takeover_of.is_some())
+    })
+}
+
+fn actor_matches(
+    event: &HistoryEntry,
     aliases: &BTreeMap<String, String>,
-    title: Option<&str>,
-) -> (Object, Line) {
-    logged_summary(&HistoryEntry::from(event), st, aliases, title)
+    needle: Option<&str>,
+) -> bool {
+    let Some(needle) = needle else {
+        return true;
+    };
+    let alias = aliases
+        .get(&event.machine)
+        .map(String::as_str)
+        .unwrap_or_default();
+    let name = event.name.as_deref().unwrap_or_default();
+    let canonical = canonical_actor_label(event, &event.machine);
+    let aliased = if !alias.is_empty() && name.is_empty() {
+        canonical_actor_label(event, alias)
+    } else {
+        String::new()
+    };
+    let agent = event.agent.as_deref().unwrap_or_default();
+    let effective_agent = if !agent.is_empty() {
+        agent
+    } else if name.is_empty() {
+        "human"
+    } else {
+        ""
+    };
+    let thread = event.thread.as_deref().unwrap_or_default();
+    let agent_thread = if !effective_agent.is_empty() && !thread.is_empty() {
+        format!("{effective_agent}:{thread}")
+    } else {
+        String::new()
+    };
+    [
+        canonical.as_str(),
+        aliased.as_str(),
+        agent_thread.as_str(),
+        event.machine.as_str(),
+        alias,
+        effective_agent,
+        thread,
+        name,
+    ]
+    .iter()
+    .any(|part| !part.is_empty() && part.to_lowercase() == needle)
+}
+
+fn canonical_actor_label(event: &HistoryEntry, replica: &str) -> String {
+    if let Some(name) = event.name.as_deref().filter(|s| !s.is_empty()) {
+        return name.to_owned();
+    }
+    let agent = event
+        .agent
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("human");
+    let mut label = String::with_capacity(agent.len() + replica.len() + 16);
+    label.push_str(agent);
+    if let Some(thread) = event.thread.as_deref().filter(|s| !s.is_empty()) {
+        label.push(':');
+        label.push_str(thread);
+    }
+    label.push('@');
+    label.push_str(replica);
+    label
+}
+
+pub(super) fn logged<'s>(
+    event: &Event,
+    st: &'s State,
+    aliases: &BTreeMap<String, String>,
+) -> (Logged, Option<&'s Issue>, Option<&'s str>) {
+    let issue = event.issue().and_then(|target| st.target(target));
+    let title = issue.map(Issue::title).filter(|title| !title.is_empty());
+    let row = logged_summary(&HistoryEntry::from(event), st, aliases, title);
+    (row, issue, title)
 }
 
 fn logged_summary(
@@ -95,56 +386,35 @@ fn logged_summary(
     st: &State,
     aliases: &BTreeMap<String, String>,
     title: Option<&str>,
-) -> (Object, Line) {
-    let actor = |key: &str| match key {
-        "agent" => event.agent.clone(),
-        "thread" => event.thread.clone(),
-        "name" => event.name.clone(),
-        _ => Value::Null,
-    };
+) -> Logged {
     let at = event_time(event.id.millis());
     let replica = event.machine.as_str();
-    // a machine whose name was taken back (`--name ID=`) goes by its id, as one never named
-    let machine =
-        (aliases.get(replica).filter(|alias| !alias.is_empty())).map_or(replica, String::as_str);
-    let issue = match event.issue.as_deref() {
-        Some(uid) => Value::from(st.key_of(uid)),
+    let machine = machine_name(aliases, replica);
+    let issue = match event.issue.as_ref() {
+        Some(to) => Value::from(st.target_key(to).into_owned()),
         None => Value::Null,
     };
-    let branch = event.branch.clone();
-    let mut row = Object::new();
-    row.insert("at".into(), Value::from(at.as_str()));
-    row.insert("machine".into(), Value::from(machine));
-    row.insert("agent".into(), actor("agent"));
-    row.insert("thread".into(), actor("thread"));
-    row.insert("name".into(), actor("name"));
-    row.insert("op".into(), Value::from(event.operation.as_str()));
-    row.insert("issue".into(), issue.clone());
-    row.insert("event".into(), Value::from(event.id.to_string()));
-    row.insert("branch".into(), branch.clone());
-    // the event is a claim, as the journal records it; that it took one over is said beside it
-    if let Some(taken) = &event.takeover_of {
-        row.insert("takeover".into(), Value::from(taken.as_str()));
+    fn present(text: &Option<String>) -> Option<&str> {
+        text.as_deref().filter(|s| !s.is_empty())
     }
-    let or = |value: Value, default: &str| {
-        if value.truthy() {
-            str_of(&value)
-        } else {
-            default.to_owned()
+    let who = match present(&event.name) {
+        Some(name) => name.to_owned(),
+        None => {
+            let thread: String = present(&event.thread)
+                .unwrap_or("-")
+                .chars()
+                .take(8)
+                .collect();
+            format!("{:<6} {thread:<8}", present(&event.agent).unwrap_or("?"))
         }
     };
-    let who = if actor("name").truthy() {
-        str_of(&actor("name"))
-    } else {
-        let thread: String = or(actor("thread"), "-").chars().take(8).collect();
-        format!("{:<6} {thread:<8}", or(actor("agent"), "?"))
-    };
-    let op = if event.operation == "set" && !event.changed_fields.is_empty() {
-        format!("set {}", event.changed_fields.join(","))
+    let op = if event.operation == OpName::Set && !event.changed_fields.is_empty() {
+        let fields: Vec<&str> = event.changed_fields.iter().map(|f| f.name()).collect();
+        format!("set {}", fields.join(","))
     } else if event.takeover_of.is_some() {
         "takeover".to_owned()
     } else {
-        event.operation.clone()
+        event.operation.as_str().to_owned()
     };
     let mut line = Line::new()
         .with(Tone::Dim, at.chars().take(19).collect::<String>())
@@ -155,161 +425,22 @@ fn logged_summary(
     if let Some(title) = title {
         line.push(Tone::Plain, format!("  {title}"));
     }
-    if branch.truthy() {
-        line.push(Tone::Dim, format!("  ({})", str_of(&branch)));
+    if let Some(branch) = present(&event.branch) {
+        line.push(Tone::Dim, format!("  ({branch})"));
     }
-    (row, line)
-}
-
-/// Every machine that wrote to the tracker, with its local display name, how many events it wrote
-/// and when it last wrote. With `name` (`ID=ALIAS`), that name is recorded first.
-///
-/// Each machine's journal length and latest event are the store's projection's: the journal is
-/// read only when the projection is not the journal's, to make it (roll-lqjj.31).
-pub(crate) fn machines(ctx: &Context<'_>, name: Option<&OsStr>) -> Result<Outcome, Failure> {
-    let projection = projection(ctx.ws)?;
-    let seen = machines_seen(ctx.ws, &projection)?;
-    if let Some(name) = name {
-        if name.is_empty() {
-            return Err(Failure::usage(
-                "--name takes ID=NAME (ID= takes the name back), not nothing",
-                "",
-            ));
-        }
-        record_alias(ctx, name, &seen)?;
-    }
-    let aliases = machine_aliases(&ctx.ws.settings);
-    let mut rows = Vec::new();
-    let mut lines = Vec::new();
-    for (replica, &(events, last)) in &seen {
-        let replica = replica.as_str();
-        let last = event_time(last.map_or(0, |id| id.millis()));
-        let alias = aliases.get(replica);
-        let mut row = Object::new();
-        row.insert("machine".into(), Value::from(replica));
-        row.insert("alias".into(), Value::from(alias.cloned()));
-        row.insert("events".into(), Value::from(events));
-        row.insert("last_event".into(), Value::from(last.as_str()));
-        let shown = alias
-            .filter(|a| !a.is_empty())
-            .map_or("(unnamed)", String::as_str);
-        lines.push(format!(
-            "{replica}  {shown:<14} {events:>6} events  last {}",
-            last.chars().take(19).collect::<String>()
-        ));
-        rows.push(Value::from(row));
-    }
-    if lines.is_empty() {
-        lines.push("No machines yet".to_owned());
-    }
-    Ok(Outcome::new(Value::Array(rows), lines))
-}
-
-/// Each machine the journal has seen, by id: how many events it wrote, its segments' records and
-/// its accepted attempt files (a machine whose only writes are claims has no segment), and the
-/// latest of them.
-pub(crate) fn machines_seen(
-    ws: &beadroll_store::Workspace,
-    projection: &Projection,
-) -> Result<BTreeMap<String, (i64, Option<EventId>)>, Failure> {
-    let mut seen: BTreeMap<String, (i64, Option<EventId>)> = (projection.journals().into_iter())
-        .map(|(machine, events, last)| (machine.to_owned(), (i64::from(events), last)))
-        .collect();
-    for path in claim_files(ws)?.iter() {
-        // `events/<machine>/claims/<id>.json`
-        let machine = (path.strip_prefix(&ws.events_dir).ok())
-            .and_then(|inside| inside.components().next())
-            .and_then(|first| first.as_os_str().to_str());
-        let Some(machine) = machine else { continue };
-        let id = (path.file_stem().and_then(OsStr::to_str)).and_then(EventId::parse);
-        let (events, last) = seen.entry(machine.to_owned()).or_insert((0, None));
-        *events += 1;
-        *last = (*last).max(id);
-    }
-    Ok(seen)
-}
-
-/// The machine `ident` names among those `seen`: its id, or a prefix of one id alone.
-fn seen_machine<'s>(
-    ident: &str,
-    seen: &'s BTreeMap<String, (i64, Option<EventId>)>,
-) -> Result<&'s str, Failure> {
-    if let Some((id, _)) = seen.get_key_value(ident) {
-        return Ok(id);
-    }
-    let matches: Vec<&str> = (seen.keys())
-        .filter(|id| !ident.is_empty() && id.starts_with(ident))
-        .map(String::as_str)
-        .collect();
-    match matches[..] {
-        [id] => Ok(id),
-        [] => Err(Failure::new(
-            Code::Validation,
-            format!(
-                "no machine {} in this tracker's journal: `bead machines` lists them",
-                repr_str(ident)
-            ),
-        )),
-        _ => Err(Failure::new(
-            Code::Validation,
-            format!(
-                "{} names several machines: {}",
-                repr_str(ident),
-                matches.join(", ")
-            ),
-        )),
-    }
-}
-
-/// Records `ID=ALIAS` in `aliases.json`, retaining existing names: `ID` a machine the journal has
-/// seen, or a prefix of one alone, or an id named here already, whose name it changes or (`ID=`)
-/// takes back. An
-/// unreadable file is never replaced, and a name that is not UTF-8 is refused, as every text bead
-/// writes is.
-fn record_alias(
-    ctx: &Context<'_>,
-    name: &OsStr,
-    seen: &BTreeMap<String, (i64, Option<EventId>)>,
-) -> Result<(), Failure> {
-    let name = text(name)?;
-    let Some((ident, alias)) = name.split_once('=') else {
-        return Err(Failure::usage(
-            format!("--name takes ID=NAME (ID= takes the name back), not {name}"),
-            "",
-        ));
+    let entry = LogEntry {
+        at,
+        machine: machine.to_owned(),
+        agent: Value::from(event.agent.as_deref()),
+        thread: Value::from(event.thread.as_deref()),
+        name: Value::from(event.name.as_deref()),
+        op: event.operation.as_str().to_owned(),
+        issue,
+        event: event.id.to_string(),
+        branch: Value::from(event.branch.as_deref()),
+        takeover: event.takeover_of.as_ref().map(Target::to_string),
+        summary: None,
+        commit: None,
     };
-    let path = ctx.ws.settings.home()?.join(layout::ALIASES);
-    let shown = printed_text(path.as_os_str().as_bytes());
-    let cannot = |problem: &str| {
-        Failure::new(
-            Code::Io,
-            format!("{shown} cannot be read ({problem}); repair it before adding a name"),
-        )
-    };
-    let mut aliases = match read_json_text(&path) {
-        Ok(Value::Object(aliases)) => *aliases,
-        Ok(_) => {
-            return Err(Failure::new(
-                Code::Io,
-                format!("{shown} does not hold a JSON object; repair it before adding a name"),
-            ));
-        }
-        Err(Unreadable::Missing) => Object::new(),
-        Err(Unreadable::Other(problem)) => return Err(cannot(&problem)),
-    };
-    // a name stored already is this machine's to change or take back, the machine seen or not
-    let ident = if aliases.contains_key(ident) {
-        ident
-    } else {
-        seen_machine(ident, seen)?
-    };
-    aliases.insert(ident.to_owned(), Value::from(alias));
-    let written = json::write(&Value::from(aliases), Format::INDENTED)?;
-    write_atomic(
-        &path,
-        written.as_bytes(),
-        FileMode::Private,
-        &ctx.ws.settings.failpoints,
-    )?;
-    Ok(())
+    Logged { entry, line }
 }

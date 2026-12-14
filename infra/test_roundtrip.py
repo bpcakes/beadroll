@@ -73,7 +73,8 @@ class RoundtripFailureReporting(unittest.TestCase):
         self.assertEqual(self.commands[0], [str(self.bead), "--version"])
         self.assertIn("--offline", self.commands[1])
         record = json.loads(output.split("preflight: ", 1)[1].splitlines()[0])
-        self.assertEqual((record["path"], record["version"], record["kind"]), (str(self.bead), "bead 0.2.0", "native"))
+        self.assertEqual((record["path"], record["version"]), (str(self.bead), "bead 0.2.0"))
+        self.assertRegex(record["sha256"], "^[0-9a-f]{16}$")
 
     def test_without_rt_home_every_run_has_a_fresh_store_of_its_own(self):
         homes = []
@@ -113,6 +114,10 @@ class RoundtripFailureReporting(unittest.TestCase):
             "GIT_OBJECT_DIRECTORY": "/real-repository/objects",
             "CODEX_THREAD_ID": "inherited-thread",
             "CLAUDE_SESSION_ID": "inherited-session",
+            "CURSOR_CONVERSATION_ID": "inherited-cursor",
+            "CURSOR_AGENT": "1",
+            "ANTIGRAVITY_AGENT": "1",
+            "ANTIGRAVITY_CONVERSATION_ID": "inherited-antigravity",
             "LLVM_PROFILE_FILE": "/scratch/coverage-%p.profraw",
         }
         with mock.patch.dict(os.environ, hostile):
@@ -127,7 +132,7 @@ class RoundtripFailureReporting(unittest.TestCase):
         for command, env in self.environments:
             with self.subTest(command=command):
                 isolated = {key: value for key, value in env.items()
-                            if key.startswith(("BEAD_", "GIT_", "CLAUDE", "CODEX"))}
+                            if key.startswith(("BEAD_", "GIT_", "CLAUDE", "CODEX", "CURSOR", "ANTIGRAVITY"))}
                 self.assertEqual(isolated, expected)
                 self.assertEqual(env["LLVM_PROFILE_FILE"], hostile["LLVM_PROFILE_FILE"])
 

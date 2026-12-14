@@ -1,23 +1,17 @@
-//! G01 (`docs/FINDINGS.md`): a tracked `remote` starting with `-` reached git as an option, so
-//! `--upload-pack=<cmd>` ran a command.
+use beadroll_test_support::{Machine, git, json, json_line};
 
-use beadroll_test_support::{Machine, git, json, json_line, printed_id};
-
-/// G01: a committed .beadroll.json `remote` beginning with `--upload-pack=` reaches `git fetch`
-/// as an option, so `bead claim` and `bead sync` run the command it names.
 #[test]
 fn tracked_remote_that_looks_like_an_option_runs_nothing() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "g01");
+    let (sandbox, a) = crate::fresh_machine("option-remote");
     let claim_marker = sandbox.root().join("RAN-ON-CLAIM");
     let sync_marker = sandbox.root().join("RAN-ON-SYNC");
     let config = a.checkout().join(".beadroll.json");
     let remote = format!("--upload-pack=touch {} ;", claim_marker.display());
-    let tracked = json!({"workspace": "ws-g01-0001", "remote": remote});
+    let tracked = json!({"workspace": "ws-option-0001", "remote": remote});
     std::fs::write(&config, json_line(&tracked)).unwrap();
     a.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(a.bead(["create", "work"]));
-    let claim = a.run(["claim", &key, "--json"]);
+    let key = a.create("work");
+    let claim = a.run_json(["claim", &key]);
     assert!(
         !claim_marker.exists(),
         "bead claim passed the tracked remote to git as an option and ran the command it named \
@@ -25,9 +19,9 @@ fn tracked_remote_that_looks_like_an_option_runs_nothing() {
         claim.returncode()
     );
     let remote = format!("--upload-pack=touch {} ;", sync_marker.display());
-    let tracked = json!({"workspace": "ws-g01-0001", "remote": remote});
+    let tracked = json!({"workspace": "ws-option-0001", "remote": remote});
     std::fs::write(&config, json_line(&tracked)).unwrap();
-    let sync = a.run(["sync", "--json"]);
+    let sync = a.run_json(["sync"]);
     assert!(
         !sync_marker.exists(),
         "bead sync passed the tracked remote to git as an option and ran the command it named \
@@ -40,21 +34,20 @@ fn tracked_remote_that_looks_like_an_option_runs_nothing() {
         "an option-shaped remote cannot be a successful coordination remote"
     );
 
-    // The fix must keep honest remotes working, including a relative path that begins with '-'.
-    let b = Machine::new(&sandbox, "g01c");
+    let b = Machine::new(&sandbox, "dash-remote");
     let bare = b.checkout().join("-coord.git");
     let bare_text = bare.to_str().expect("a UTF-8 path");
     git(["init", "-q", "--bare", bare_text], None);
-    let honest_config = json!({"workspace": "ws-g01-0002", "remote": "-coord.git"});
+    let honest_config = json!({"workspace": "ws-option-0002", "remote": "-coord.git"});
     std::fs::write(
         b.checkout().join(".beadroll.json"),
         json_line(&honest_config),
     )
     .unwrap();
     b.bead(["init", "--prefix", "ex"]);
-    let other = printed_id(b.bead(["create", "work"]));
-    let honest = b.run(["claim", &other, "--json"]);
-    assert_eq!(honest.returncode(), 0, "{}", honest.stderr);
+    let other = b.create("work");
+    let honest = b.run_json(["claim", &other]);
+    honest.assert_ok();
     assert!(
         git(["for-each-ref", "--format=%(refname)"], Some(&bare)).contains("refs/beads/journal"),
         "the claim was not published to the dash-named remote"

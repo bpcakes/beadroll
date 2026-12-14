@@ -1,7 +1,3 @@
-//! Replay properties: delivery order does not affect state; registers retain concurrent writes;
-//! labels and dependencies are add-wins; missing causes hold their descendants. Shared fixtures
-//! are in fixture; workspace isolation belongs to store tests.
-
 pub(crate) mod fixture;
 
 use std::collections::BTreeSet;
@@ -17,20 +13,29 @@ use fixture::{Fixture, MISSING, conflict, fields, issue, snapshot};
 
 use beadroll_test_support::values::Rng;
 
-/// Every order of `n` things.
-fn permutations(n: usize) -> Vec<Vec<usize>> {
-    if n == 0 {
-        return vec![Vec::new()];
-    }
-    let mut out = Vec::new();
-    for shorter in permutations(n - 1) {
-        for at in 0..=shorter.len() {
-            let mut order = shorter.clone();
-            order.insert(at, n - 1);
-            out.push(order);
+fn check_orders(
+    mut journal: Journal,
+    order: &mut [usize],
+    fixed: usize,
+    add: &impl Fn(&mut Journal, usize),
+    expected: &str,
+) -> usize {
+    if fixed == order.len() {
+        for &replica in order.iter().rev() {
+            add(&mut journal, replica);
         }
+        assert_eq!(snapshot(journal), expected, "{order:?}");
+        return 1;
     }
-    out
+    let mut checked = 0;
+    for next in fixed..order.len() {
+        order.swap(fixed, next);
+        let mut branch = journal.clone();
+        add(&mut branch, order[fixed]);
+        checked += check_orders(branch, order, fixed + 1, add, expected);
+        order.swap(fixed, next);
+    }
+    checked
 }
 
 #[test]
@@ -42,13 +47,7 @@ fn six_machine_3000_event_replay_all_720_enumerations() {
     }
     for item in items.iter().take(5) {
         let last = f.last();
-        f.event(
-            "claim",
-            Some(item),
-            "seed",
-            &[&last],
-            json!({"mode": "online", "generation": 1}),
-        );
+        f.first_claim(item, "seed", &last);
     }
     let replicas = ["seed", "m1", "m2", "m3", "m4", "m5"];
     let mut heads = vec![f.last(); replicas.len()];
@@ -101,16 +100,16 @@ fn six_machine_3000_event_replay_all_720_enumerations() {
         })
         .collect();
     let expected = snapshot(f.journal());
-    for order in permutations(replicas.len()) {
-        // Repeat delivery, including seed events, while preserving each journal's append order.
-        let mut j = Journal::new();
-        for &replica in order.iter().chain(order.iter().rev()) {
-            for event in &grouped[replica] {
-                j.add((*event).clone(), replicas[replica], "", Sequenced);
-            }
+    let add = |j: &mut Journal, replica: usize| {
+        for event in &grouped[replica] {
+            j.add((*event).clone(), replicas[replica], "", Sequenced);
         }
-        assert_eq!(snapshot(j), expected, "{order:?}");
-    }
+    };
+    let mut order: Vec<_> = (0..replicas.len()).collect();
+    assert_eq!(
+        check_orders(Journal::new(), &mut order, 0, &add, &expected),
+        720
+    );
     for _ in 0..16 {
         let mut j = Journal::new();
         let mut remaining: Vec<(usize, usize)> = (0..replicas.len()).map(|r| (r, 0)).collect();
@@ -142,13 +141,7 @@ fn missing_causes_hold_claim_and_close_of_pending_create() {
         &[MISSING],
         json!({"text": "waiting"}),
     );
-    let claim = f.event(
-        "claim",
-        Some(&uid),
-        "a",
-        &[&predecessor],
-        json!({"mode": "online", "generation": 1}),
-    );
+    let claim = f.first_claim(&uid, "a", &predecessor);
     let create = f.event(
         "create",
         None,
@@ -173,7 +166,6 @@ fn every_clearable_register_keeps_concurrent_clear_and_value_then_settle() {
         let mut f = Fixture::new();
         let uid = f.issue.clone();
         if REQUIRED_FIELDS.contains(&field) {
-            // Q09: clearing a required field is a validation error, not a write.
             let before = issue(&f.state(), &uid)
                 .hydrated()
                 .unwrap()
@@ -184,7 +176,7 @@ fn every_clearable_register_keeps_concurrent_clear_and_value_then_settle() {
             assert!(
                 st.integrity()
                     .iter()
-                    .any(|row| row.event.as_deref() == Some(bad.as_str())),
+                    .any(|row| row.event == beadroll_core::id::EventId::parse(&bad)),
                 "{field:?}"
             );
             assert_eq!(
@@ -211,7 +203,7 @@ fn every_clearable_register_keeps_concurrent_clear_and_value_then_settle() {
             .hydrated()
             .unwrap()
             .registers()
-            .get(&field)
+            .values(field)
             .unwrap();
         assert!(register.values().any(|v| *v == Json::Null), "{field:?}");
         f.event("set", Some(&uid), "a", &[&a, &b], fields(field, Json::Null));
@@ -319,13 +311,7 @@ fn tombstoned_blocker_unblocks_unless_status_disputed() {
 fn handwritten_offline_takeover_does_not_fence_confirmed_owner() {
     let mut f = Fixture::new();
     let uid = f.issue.clone();
-    let claim = f.event(
-        "claim",
-        Some(&uid),
-        "a",
-        &[&uid],
-        json!({"mode": "online", "generation": 1}),
-    );
+    let claim = f.first_claim(&uid, "a", &uid);
     f.event(
         "claim",
         Some(&uid),
@@ -333,13 +319,7 @@ fn handwritten_offline_takeover_does_not_fence_confirmed_owner() {
         &[&claim],
         json!({"mode": "offline", "takeover": (claim.as_str())}),
     );
-    f.event(
-        "close",
-        Some(&uid),
-        "a",
-        &[&claim],
-        json!({"claim": (claim.as_str())}),
-    );
+    f.close_with_claim(&uid, "a", &claim);
     let st = f.state();
     let issue = issue(&st, &uid);
     assert!(issue.claim().is_none());
@@ -351,20 +331,8 @@ fn handwritten_offline_takeover_does_not_fence_confirmed_owner() {
 fn causal_write_wins_despite_backwards_clock() {
     let mut f = Fixture::new();
     let uid = f.issue.clone();
-    let a = f.event(
-        "set",
-        Some(&uid),
-        "a",
-        &[&uid],
-        json!({"fields": {"priority": 1}}),
-    );
-    let b = f.event(
-        "set",
-        Some(&uid),
-        "b",
-        &[&a],
-        json!({"fields": {"priority": 4}}),
-    );
+    let a = f.set_priority(&uid, "a", &uid, 1);
+    let b = f.set_priority(&uid, "b", &a, 4);
     f.edit(&b, |event| {
         drop(event.insert("id".into(), json!("01000000-0000-7000-8000-000000000001")))
     });

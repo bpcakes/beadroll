@@ -1,75 +1,49 @@
-//! The codes bead's errors carry on the wire (`{"error": {"code", "message"}}`), which `bead prime`
-//! lists for agents: a closed set, so a code no agent knows cannot appear.
+mod spec;
 
 use std::fmt;
 
-/// An error code.
+pub use spec::{CodeSpec, ErrorGroup, RetryPolicy};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Code {
-    /// Someone else holds the issue.
     AlreadyClaimed,
-    /// A pending attempt differs from the remote's copy: the machine identity is in use twice.
     AttemptFork,
-    /// The issue is claimed by another actor.
     ClaimedByOther,
-    /// A setting or tracked configuration is unusable.
     Config,
-    /// The change would close a dependency cycle.
     Cycle,
-    /// The published journal is in a format this bead does not read.
+    ExpectationMismatch,
     FormatUnsupported,
-    /// git failed.
     GitError,
-    /// This machine's identity is unusable.
     Identity,
-    /// A file could not be read or written.
     Io,
-    /// No issue has that key.
     IssueNotFound,
-    /// This machine's journal no longer forms one chain.
     JournalFork,
-    /// No free key is left to mint or rename to.
     KeySpace,
-    /// The published journal has no readable manifest.
     ManifestMissing,
-    /// No tracker has been made for this workspace.
     NotInitialized,
-    /// Only the owner may do that.
     NotOwner,
-    /// No coordination remote is configured.
     NoRemote,
-    /// This checkout belongs to no workspace.
     NoWorkspace,
-    /// The remote names objects it no longer has.
     RemoteDamaged,
-    /// The remote refused the push.
     RemoteRefused,
-    /// The remote did not answer.
     RemoteUnreachable,
-    /// The issue's status is disputed.
     StatusConflict,
-    /// The remote kept moving; try again.
     SyncConflict,
-    /// The private sync repository is damaged.
     SyncRepoDamaged,
-    /// The outcome is not known yet.
     Unresolved,
-    /// The command line is wrong.
     Usage,
-    /// The input is not valid.
     Validation,
-    /// The published journal belongs to another workspace.
     WorkspaceMismatch,
 }
 
 impl Code {
-    /// Every code, in wire order.
-    pub const ALL: [Code; 27] = [
+    pub const ALL: [Code; 28] = [
         Code::AlreadyClaimed,
         Code::AttemptFork,
         Code::ClaimedByOther,
         Code::Config,
         Code::Cycle,
+        Code::ExpectationMismatch,
         Code::FormatUnsupported,
         Code::GitError,
         Code::Identity,
@@ -94,7 +68,6 @@ impl Code {
         Code::WorkspaceMismatch,
     ];
 
-    /// The code as it is written on the wire.
     pub fn as_str(self) -> &'static str {
         match self {
             Code::AlreadyClaimed => "ALREADY_CLAIMED",
@@ -102,6 +75,7 @@ impl Code {
             Code::ClaimedByOther => "CLAIMED_BY_OTHER",
             Code::Config => "CONFIG",
             Code::Cycle => "CYCLE",
+            Code::ExpectationMismatch => "EXPECTATION_MISMATCH",
             Code::FormatUnsupported => "FORMAT_UNSUPPORTED",
             Code::GitError => "GIT_ERROR",
             Code::Identity => "IDENTITY",
@@ -135,14 +109,12 @@ impl fmt::Display for Code {
 }
 
 impl crate::state::KeySpace {
-    /// `KEY_SPACE`.
     pub fn code(&self) -> Code {
         Code::KeySpace
     }
 }
 
 impl crate::key::MintError {
-    /// `KEY_SPACE` when no key is free; `VALIDATION` for a number too long to count on from.
     pub fn code(&self) -> Code {
         match self {
             crate::key::MintError::KeySpace => Code::KeySpace,
@@ -152,7 +124,6 @@ impl crate::key::MintError {
 }
 
 impl crate::import::ImportError {
-    /// `VALIDATION`: an import fails whole.
     pub fn code(&self) -> Code {
         Code::Validation
     }
@@ -169,5 +140,26 @@ mod tests {
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(names, sorted);
+    }
+
+    #[test]
+    fn every_code_spec_is_self_consistent_and_covers_every_error_group() {
+        let mut seen_groups = std::collections::BTreeSet::new();
+        for code in Code::ALL {
+            let spec = code.spec();
+            assert_eq!(spec.code, code);
+            assert!(!spec.description.is_empty(), "{code}");
+            assert!(!spec.default_hint.is_empty(), "{code}");
+            if spec.group == ErrorGroup::Retryable {
+                assert_eq!(spec.retryability, RetryPolicy::Always, "{code}");
+                assert!(!spec.human_required, "{code}");
+            }
+            if spec.group == ErrorGroup::StopAndAsk {
+                assert_eq!(spec.retryability, RetryPolicy::Never, "{code}");
+                assert!(spec.human_required, "{code}");
+            }
+            seen_groups.insert(spec.group);
+        }
+        assert_eq!(seen_groups.len(), ErrorGroup::ALL.len());
     }
 }

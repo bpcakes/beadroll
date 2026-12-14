@@ -1,44 +1,31 @@
-//! A transport that wants the terminal cannot have bead's: git and ssh run in a session of their
-//! own, so a sync fails fast instead of prompting.
-
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use beadroll_test_support::{Machine, drain, executable, exited_within, shell_quoted};
+use beadroll_test_support::{drain, executable, shell_quoted};
 
 use super::script;
-use crate::hardening::contains_bytes;
+use crate::hardening::{contains_bytes, terminal};
 
-/// Verified (V8): sync under a controlling terminal cannot prompt, because git and ssh run in their
-/// own session (beadroll-git's runner calls setsid for each), so a transport that wants /dev/tty
-/// fails fast instead of hanging. The review measured rc 1 after 0.44 s with bead as session leader
-/// of a PTY and a fake ssh that opens /dev/tty for a passphrase: the terminal showed '/dev/tty:
-/// Device not configured ... fatal: Could not read from remote repository.' and no prompt.
 #[test]
 fn sync_under_a_controlling_terminal_cannot_prompt() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let (sandbox, a) = crate::tracker("a");
     let bindir = sandbox.root().join("fake-bin");
     std::fs::create_dir(&bindir).unwrap();
-    // also first on PATH, so no real ssh can run whatever bead does to GIT_SSH_COMMAND
     let fake = bindir.join("ssh");
     let marker = sandbox.root().join("fake-ssh-ran");
     let program = format!(
-        "#!/bin/sh\necho ran >> '{}'\nexec 3<>/dev/tty || {{ echo 'fake-ssh: no terminal' >&2; \
+        "#!/bin/sh\necho ran >> {}\nexec 3<>/dev/tty || {{ echo 'fake-ssh: no terminal' >&2; \
          exit 255; }}\nprintf 'Passphrase: ' >&3\nread x <&3\nexit 255\n",
-        marker.display()
+        shell_quoted(&marker)
     );
     executable(&fake, program);
     let mut env = a.env(None, "codex");
-    env.insert("GIT_SSH_COMMAND".into(), fake.into_os_string());
+    env.insert("GIT_SSH_COMMAND".into(), shell_quoted(&fake).into());
     env.insert("BEAD_NET_TIMEOUT".into(), "30".into());
     let mut path = bindir.into_os_string();
     path.push(":");
     path.push(std::env::var_os("PATH").unwrap_or_default());
     env.insert("PATH".into(), path);
-    // bead is session leader; the terminal is its controlling terminal and standard input, output
-    // and error.
     let line = format!(
         "exec {} sync --remote ssh://nowhere.invalid/x.git",
         shell_quoted(a.executable())
@@ -51,16 +38,10 @@ fn sync_under_a_controlling_terminal_cannot_prompt() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("script starts");
-    // Nobody types on the terminal; script's input stays open, so it never types an end-of-file.
     let input = child.stdin.take();
     let output = drain(child.stdout.take().expect("the terminal's output"));
     let errors = drain(child.stderr.take().expect("script's errors"));
-    let Some(status) = exited_within(&mut child, Duration::from_secs(80)) else {
-        // closing the terminal ends bead too: its controlling terminal hangs up
-        let _ = child.kill();
-        let _ = child.wait();
-        panic!("bead sync hung on a transport that wants the terminal");
-    };
+    let status = terminal::wait(&mut child, Duration::from_secs(80));
     let out = output
         .recv_timeout(Duration::from_secs(40))
         .expect("the terminal's output ends");

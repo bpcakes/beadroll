@@ -1,14 +1,9 @@
-//! Black-box tests of bead, grouped under `tests/cli/`. A module is named for its subject and a
-//! test for the contract it checks; a finding's id is cited in its doc comment.
-//!
-//! Tests use `beadroll-test-support` with the binary this package builds, unless BEAD_UNDER_TEST
-//! or a machine selects another. Goldens and parity fixtures pin output and stored bytes. Tests
-//! requiring this build's failpoints or in-process storage APIs select [`rust_only`].
 #![cfg(test)]
 
 mod children;
 mod commands;
 mod compat;
+mod fixtures;
 mod golden;
 mod hardening;
 mod parity;
@@ -21,17 +16,37 @@ mod sweep;
 
 use beadroll_test_support::{Machine, Sandbox};
 
-/// A new sandbox whose machines run the `bead` this package builds, unless `BEAD_UNDER_TEST` or a
-/// machine names another. Only this test root can supply that default: Cargo defines
-/// `CARGO_BIN_EXE_bead` for the integration tests of the package that builds `bead`, never for the
-/// shared support crate.
 pub(crate) fn sandbox() -> Sandbox {
     Sandbox::new(env!("CARGO_BIN_EXE_bead"))
 }
 
-/// Selects this package's binary for a test that uses failpoints, reads the store in-process or
-/// checks a build-specific contract. An arbitrary BEAD_UNDER_TEST need not share those
-/// interfaces.
 pub(crate) fn rust_only(sandbox: &Sandbox, name: &str) -> Machine {
     Machine::new(sandbox, name).with_bead(env!("CARGO_BIN_EXE_bead"))
 }
+
+pub(crate) fn fresh_machine(name: &str) -> (Sandbox, Machine) {
+    sandbox().with_machine(name)
+}
+
+pub(crate) fn fresh_rust_machine(name: &str) -> (Sandbox, Machine) {
+    let sandbox = sandbox();
+    let machine = rust_only(&sandbox, name);
+    (sandbox, machine)
+}
+
+pub(crate) fn tracker(name: &str) -> (Sandbox, Machine) {
+    sandbox().with_tracker(name, "ex")
+}
+
+pub(crate) fn rust_only_tracker(name: &str) -> (Sandbox, Machine) {
+    let (sandbox, machine) = fresh_rust_machine(name);
+    (sandbox, machine.initialized("ex"))
+}
+
+pub(crate) fn tracker_with_new_peer() -> (Sandbox, Machine, Machine) {
+    let (sandbox, a) = tracker("a");
+    let b = Machine::new(&sandbox, "b");
+    (sandbox, a, b)
+}
+
+pub(crate) const GIVE_UP_ON_A_HELD_PUSH: &str = "10";

@@ -1,88 +1,10 @@
-//! What a projection declines, and bytes it cannot read: each way a batch can be one replay would
-//! apply otherwise than after everything, and damaged bytes, which never read as a projection.
-
 use super::super::{Extended, Projection, Record, project};
+use super::fixture::{HERE, at, base, event, event_id, fields, id, journal, record};
 use super::same;
 use super::shown::replayed;
-use crate::id::EventId;
-use crate::journal::{Journal, JournalOrder};
+use crate::journal::JournalOrder;
 use crate::json::{Object, Value};
 
-pub(super) const HERE: &str = "0000aa01";
-
-/// The id of event number `n`: a UUIDv7 `n` milliseconds into an afternoon in 2026, its random bits
-/// `n`, so that ids sort by their numbers.
-pub(super) fn id(n: u128) -> String {
-    let n = u64::try_from(n).expect("a small event number");
-    beadroll_test_support::events::id_at(1_790_000_000_000 + n, n)
-}
-
-pub(crate) fn event(
-    n: u128,
-    replica: &str,
-    deps: &[u128],
-    op: &str,
-    issue: u128,
-    data: Object,
-) -> Value {
-    let mut event = Object::new();
-    event.insert("v".into(), Value::from(1));
-    event.insert("id".into(), Value::from(id(n)));
-    event.insert("replica".into(), Value::from(replica));
-    let deps = deps.iter().map(|dep| Value::from(id(*dep))).collect();
-    event.insert("deps".into(), Value::Array(deps));
-    event.insert("op".into(), Value::from(op));
-    event.insert("issue".into(), Value::from(id(issue)));
-    event.insert("data".into(), Value::from(data));
-    Value::from(event)
-}
-
-pub(super) fn fields(title: &str) -> Object {
-    let mut fields = Object::new();
-    fields.insert("title".into(), Value::from(title));
-    let mut data = Object::new();
-    data.insert("fields".into(), Value::from(fields));
-    data
-}
-
-/// A record of the journal of `folder`.
-pub(super) fn record(value: Value, folder: &str, order: JournalOrder) -> Record {
-    Record {
-        value,
-        replica: folder.to_owned(),
-        origin: format!("events/{folder}/000001.jsonl"),
-        sequenced: order == JournalOrder::Sequenced,
-    }
-}
-
-/// An `init`, issue 2 and a title set on it, by this machine: the frontier is event 3.
-pub(super) fn base() -> Vec<Record> {
-    let mut create = fields("first");
-    create.insert("key".into(), Value::from("pr-a1"));
-    vec![
-        record(
-            event(1, HERE, &[], "init", 1, Object::new()),
-            HERE,
-            JournalOrder::Sequenced,
-        ),
-        record(
-            event(2, HERE, &[1], "create", 2, create),
-            HERE,
-            JournalOrder::Sequenced,
-        ),
-        record(
-            event(3, HERE, &[2], "set", 2, fields("second")),
-            HERE,
-            JournalOrder::Sequenced,
-        ),
-    ]
-}
-
-pub(super) fn journal(records: &[Record]) -> Journal {
-    super::super::journal_of(records.iter().cloned())
-}
-
-/// Whether the projection of `base()` declines `batch`; when it takes it, it must answer as replay.
 fn declines(batch: Vec<Record>) -> bool {
     let projection = project(journal(&base())).unwrap();
     let mut all = base();
@@ -98,11 +20,7 @@ fn declines(batch: Vec<Record>) -> bool {
 
 #[test]
 fn a_write_on_the_frontier_is_taken() {
-    let batch = vec![record(
-        event(4, HERE, &[3], "set", 2, fields("third")),
-        HERE,
-        JournalOrder::Sequenced,
-    )];
+    let batch = vec![at(4, HERE, &[3], "set", 2, fields("third"))];
     assert!(!declines(batch));
 }
 
@@ -136,11 +54,7 @@ fn every_batch_replay_applies_otherwise_is_declined() {
         ),
         (
             "a new machine's journal",
-            vec![record(
-                event(4, "0000ff09", &[3], "set", 2, fields("x")),
-                "0000ff09",
-                JournalOrder::Sequenced,
-            )],
+            vec![at(4, "0000ff09", &[3], "set", 2, fields("x"))],
         ),
         (
             "a cause behind the frontier",
@@ -156,21 +70,13 @@ fn every_batch_replay_applies_otherwise_is_declined() {
         ),
         (
             "a malformed payload",
-            vec![record(
-                event(4, HERE, &[3], "set", 2, Object::new()),
-                HERE,
-                JournalOrder::Sequenced,
-            )],
+            vec![at(4, HERE, &[3], "set", 2, Object::new())],
         ),
         (
             "one id with two contents",
             vec![
                 record(set(4, &[3]), HERE, JournalOrder::Sequenced),
-                record(
-                    event(4, HERE, &[3], "set", 2, fields("y")),
-                    HERE,
-                    JournalOrder::Sequenced,
-                ),
+                at(4, HERE, &[3], "set", 2, fields("y")),
             ],
         ),
         (
@@ -221,15 +127,12 @@ fn damaged_bytes_never_read_as_a_projection() {
                 if let Some(byte) = target.get_mut(at) {
                     *byte ^= flip;
                 }
-                // read or refused, never a panic: the store checks the bytes before it reads them
                 let _ = Projection::decode(damaged.clone());
             }
         }
     }
 }
 
-/// `base()` with a description on issue 2 and a second issue, 5, created after it: a projection of
-/// it read back from its bytes, every issue's texts there, and the bytes its texts are in.
 fn with_texts() -> (Projection, Vec<u8>) {
     let mut described = Object::new();
     described.insert(
@@ -241,24 +144,10 @@ fn with_texts() -> (Projection, Vec<u8>) {
     let mut create = fields("other");
     create.insert("key".into(), Value::from("pr-b2"));
     let mut records = base();
-    records.push(record(
-        event(4, HERE, &[3], "set", 2, data),
-        HERE,
-        JournalOrder::Sequenced,
-    ));
-    records.push(record(
-        event(5, HERE, &[4], "create", 5, create),
-        HERE,
-        JournalOrder::Sequenced,
-    ));
+    records.push(at(4, HERE, &[3], "set", 2, data));
+    records.push(at(5, HERE, &[4], "create", 5, create));
     let (encoded, _) = project(journal(&records)).unwrap().encode(0);
     (Projection::decode(encoded.clone()).unwrap(), encoded.texts)
-}
-
-/// The bytes of `file` at `place`.
-fn at(file: &[u8], place: crate::state::TextPlace) -> Vec<u8> {
-    let start = usize::try_from(place.at).unwrap();
-    file[start..start + place.len as usize].to_vec()
 }
 
 #[test]
@@ -266,33 +155,24 @@ fn a_change_to_texts_not_read_in_is_declined_until_they_are() {
     let comment = || {
         let mut data = Object::new();
         data.insert("text".into(), Value::from("noted"));
-        vec![record(
-            event(6, HERE, &[5], "comment", 2, data),
-            HERE,
-            JournalOrder::Sequenced,
-        )]
+        vec![at(6, HERE, &[5], "comment", 2, data)]
     };
     let (projection, file) = with_texts();
     assert!(matches!(
         projection.clone().extend(comment()).unwrap(),
         Extended::Replay
     ));
-    // a title set needs no texts: taken with them there
-    let retitle = vec![record(
-        event(6, HERE, &[5], "set", 2, fields("t")),
-        HERE,
-        JournalOrder::Sequenced,
-    )];
+    let retitle = vec![at(6, HERE, &[5], "set", 2, fields("t"))];
     assert!(matches!(
         projection.clone().extend(retitle).unwrap(),
         Extended::Applied(_)
     ));
     let mut read = projection;
-    let uid = EventId::parse(&id(2)).unwrap();
+    let uid = event_id(2);
     let wanted = read.state().wanted_texts([uid]);
     for (uid, place) in wanted {
         read.state_mut()
-            .read_texts(uid, place, &at(&file, place))
+            .read_texts(uid, place, place.bytes_in(&file).unwrap())
             .unwrap();
     }
     let Extended::Applied(extended) = read.extend(comment()).unwrap() else {
@@ -310,20 +190,20 @@ fn a_change_to_texts_not_read_in_is_declined_until_they_are() {
 fn damaged_texts_are_never_read_in() {
     let (projection, file) = with_texts();
     for (uid, place) in projection.state().all_wanted_texts() {
-        let bytes = at(&file, place);
+        let bytes = place.bytes_in(&file).unwrap();
         for cut in 0..bytes.len() {
             let mut state = projection.state().clone();
             assert!(state.read_texts(uid, place, &bytes[..cut]).is_err());
             assert!(!state.issue(uid).unwrap().texts().here(), "nothing read in");
         }
         for at in 0..bytes.len() {
-            let mut damaged = bytes.clone();
+            let mut damaged = bytes.to_vec();
             damaged[at] ^= 0x01;
             let mut state = projection.state().clone();
             assert!(state.read_texts(uid, place, &damaged).is_err(), "byte {at}");
         }
         let mut state = projection.state().clone();
-        state.read_texts(uid, place, &bytes).unwrap();
+        state.read_texts(uid, place, bytes).unwrap();
         assert!(state.issue(uid).unwrap().texts().here());
     }
 }
@@ -336,15 +216,14 @@ fn one_issues_texts_are_never_read_in_as_anothers() {
         panic!("two issues' texts: {wanted:?}");
     };
     let mut state = projection.state().clone();
-    // another place, its own sum: refused as another place's
     assert!(
         state
-            .read_texts(first, second_at, &at(&file, second_at))
+            .read_texts(first, second_at, second_at.bytes_in(&file).unwrap())
             .is_err()
     );
     assert!(
         state
-            .read_texts(second, first_at, &at(&file, first_at))
+            .read_texts(second, first_at, first_at.bytes_in(&file).unwrap())
             .is_err()
     );
     assert!(!state.issue(first).unwrap().texts().here());
@@ -353,19 +232,17 @@ fn one_issues_texts_are_never_read_in_as_anothers() {
 #[test]
 fn an_issue_many_records_are_about_has_its_texts_read_once() {
     let (projection, file) = with_texts();
-    let (two, five) = (
-        EventId::parse(&id(2)).unwrap(),
-        EventId::parse(&id(5)).unwrap(),
-    );
+    let (two, five) = (event_id(2), event_id(5));
     let wanted = projection.state().wanted_texts([five, two, two, five, two]);
     assert_eq!(wanted.len(), 2, "{wanted:?}");
     assert!(wanted.windows(2).all(|pair| pair[0].1.at < pair[1].1.at));
     let mut state = projection.state().clone();
     for (uid, place) in &wanted {
-        state.read_texts(*uid, *place, &at(&file, *place)).unwrap();
+        state
+            .read_texts(*uid, *place, place.bytes_in(&file).unwrap())
+            .unwrap();
     }
     assert!(state.wanted_texts([two, five]).is_empty());
-    // texts read in already are not read again: no bytes are asked of them
     let (_, place) = wanted[0];
     assert!(state.read_texts(two, place, &[]).is_ok());
 }

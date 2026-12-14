@@ -1,23 +1,27 @@
-//! Accepted attempt names reused within a command's locked phase, and each file's identity taken
-//! once in it. Directory metadata vouches only for the names: each file is still stat-ed before its
-//! contents or projection are trusted, once a locked phase (roll-lqjj.30), and every time outside
-//! the lock.
-
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use beadroll_core::id::ReplicaId;
+use beadroll_core::published::is_attempt_file;
+use beadroll_git::IoError;
+
 use crate::{
     LockState,
     error::Error,
-    fs::{dir_entries, has_suffix},
+    fs::{
+        EntryPresence, check_exact_entry, dir_entries, is_real_directory, reject_symlink_dir,
+        sort_path_bytes,
+    },
+    journal::paths::{
+        UnrelatedFiles, check_excluded_attempt, is_excluded_attempt_name, symlink_attempt_error,
+    },
     layout,
     memo::FileKey,
 };
 
-/// A directory's identity and entry-change times. An in-place file rewrite need not change any
-/// of these, so this key must never vouch for the files' bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DirectoryKey {
     len: u64,
@@ -42,54 +46,143 @@ impl DirectoryKey {
     }
 }
 
-/// Each file's identity, in the order of a listing; `None` where it could not be had.
 pub(crate) type Keys = Arc<[Option<FileKey>]>;
 
-/// The identity each claims directory had when its names were listed, by path, in the order of
-/// the listing (`None`: it was not there). A file that is added, removed or renamed over changes
-/// its directory's, whatever wrote it, which is how a reader that took a listing earlier in a
-/// locked phase tells that a file of it was written since (roll-lqjj.37).
 pub(crate) type Stamp = Arc<[(PathBuf, Option<DirectoryKey>)]>;
 
-/// The accepted attempt directories observed in one workspace. Missing or unreadable metadata
-/// never authorizes reuse. The combined listing shares its paths across callers until a
-/// directory changes, and each directory is read again only when its own identity changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ListingMode {
+    Cached,
+    // Bypass the directory cache when a coarse clock could hide a second write in one tick.
+    Afresh,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DirectoryStability {
+    Present(DirectoryKey),
+    Absent,
+    Unstable,
+}
+
+fn directory_stability(
+    before: Option<DirectoryKey>,
+    after: Option<DirectoryKey>,
+    files: &[PathBuf],
+) -> DirectoryStability {
+    match (before, after) {
+        (Some(before), Some(after)) if before == after => DirectoryStability::Present(before),
+        (None, None) if files.is_empty() => DirectoryStability::Absent,
+        _ => DirectoryStability::Unstable,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CachedDirectory {
+    key: DirectoryKey,
+    files: Arc<[PathBuf]>,
+    excluded_json: Arc<[PathBuf]>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Claims {
-    directories: HashMap<PathBuf, (DirectoryKey, Arc<[PathBuf]>)>,
-    /// The claims directories of the last listing, present or not.
-    present: Vec<PathBuf>,
-    /// Whether one of them changed as it was listed, so that no identity stands for it.
-    unstable: bool,
+    directories: HashMap<PathBuf, CachedDirectory>,
+    stamp: Option<Stamp>,
     sources: Vec<Arc<[PathBuf]>>,
-    /// The names of a directory that is not there: one listing for all of them and for every
-    /// call, so that the combined listing, which is kept while its sources are the same
-    /// listings, is not made again for want of one (roll-lqjj.47).
     absent: Arc<[PathBuf]>,
     files: Arc<[PathBuf]>,
-    /// Each file's identity as it was stat-ed in this phase, by the listing it was taken for, kept
-    /// only while the store lock is held: no other bead process writes then, and a file bead
-    /// writes itself is forgotten.
     keys: Option<(Arc<[PathBuf]>, Keys)>,
-    /// The files bead has written since their identities were taken.
-    written: Vec<PathBuf>,
+    written: HashSet<PathBuf>,
+    unrelated: UnrelatedFiles,
 }
 
 impl Claims {
+    #[cfg(test)]
     pub(crate) fn files(&mut self, events: &Path) -> Result<Arc<[PathBuf]>, Error> {
-        self.unstable = false;
+        self.list(events, ListingMode::Cached, 0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn files_afresh(&mut self, events: &Path) -> Result<Arc<[PathBuf]>, Error> {
+        self.list(events, ListingMode::Afresh, 0)
+    }
+
+    pub(crate) fn list(
+        &mut self,
+        events: &Path,
+        mode: ListingMode,
+        now_ns: i128,
+    ) -> Result<Arc<[PathBuf]>, Error> {
+        reject_symlink_dir(events)?;
+        let mut next_dirs = HashMap::new();
         let mut sources = Vec::new();
         let mut present = Vec::new();
-        // Machine directories are few, and their type can change without changing events/.
+        let mut unstable = false;
         for folder in dir_entries(events)? {
-            if folder.is_dir() {
+            let Some(replica) = folder
+                .file_name()
+                .and_then(|name| ReplicaId::from_bytes(name.as_encoded_bytes()))
+            else {
+                continue;
+            };
+            if is_real_directory(&folder)? {
                 let path = folder.join(layout::CLAIMS);
-                sources.push(self.directory(&path)?);
+                let DirectoryRead {
+                    files,
+                    excluded_json,
+                    stability,
+                } = match check_exact_entry(&folder, layout::CLAIMS)? {
+                    EntryPresence::Absent => DirectoryRead {
+                        files: Arc::clone(&self.absent),
+                        excluded_json: Arc::clone(&self.absent),
+                        stability: DirectoryStability::Absent,
+                    },
+                    EntryPresence::Present => {
+                        reject_symlink_dir(&path)?;
+                        let existing = match mode {
+                            ListingMode::Cached => self.directories.get(&path),
+                            ListingMode::Afresh => None,
+                        };
+                        read_directory(
+                            existing,
+                            &self.absent,
+                            &path,
+                            replica,
+                            now_ns,
+                            &mut self.unrelated,
+                        )?
+                    }
+                };
+                match stability {
+                    DirectoryStability::Present(key) => {
+                        next_dirs.insert(
+                            path.clone(),
+                            CachedDirectory {
+                                key,
+                                files: Arc::clone(&files),
+                                excluded_json,
+                            },
+                        );
+                    }
+                    DirectoryStability::Absent => {}
+                    DirectoryStability::Unstable => unstable = true,
+                }
+                sources.push(files);
                 present.push(path);
             }
         }
-        self.directories.retain(|path, _| present.contains(path));
-        self.present = present;
+        let stamp = (!unstable).then(|| {
+            present
+                .iter()
+                .map(|path| {
+                    let key = next_dirs.get(path).map(|entry| entry.key.clone());
+                    (path.clone(), key)
+                })
+                .collect::<Vec<_>>()
+                .into()
+        });
+        self.unrelated.retain_dirs(&present);
+        self.directories = next_dirs;
+        self.stamp = stamp;
         if sources.len() != self.sources.len()
             || !sources
                 .iter()
@@ -105,39 +198,16 @@ impl Claims {
         Ok(Arc::clone(&self.files))
     }
 
-    /// [`Claims::files`], every directory read again whatever its identity says: a directory that
-    /// gains a file within one tick of an earlier listing keeps its identity (X13).
-    pub(crate) fn files_afresh(&mut self, events: &Path) -> Result<Arc<[PathBuf]>, Error> {
-        self.directories.clear();
-        self.files(events)
-    }
-
-    /// The identity each claims directory had when the names last listed were ([`Stamp`]); `None`
-    /// when one cannot be vouched for, because it changed while it was listed. Called right after
-    /// [`Claims::files`] or [`Claims::files_afresh`], whose listing it is of.
     pub(crate) fn stamp(&self) -> Option<Stamp> {
-        if self.unstable {
-            return None;
-        }
-        // a directory that is not remembered is not there
-        let identities: Vec<_> = (self.present.iter())
-            .map(|path| {
-                let key = self.directories.get(path).map(|(key, _)| key.clone());
-                (path.clone(), key)
-            })
-            .collect();
-        Some(identities.into())
+        self.stamp.clone()
     }
 
-    /// The identity of each of `files` ([`FileKey::of`]): with the store lock held (`lock`), the
-    /// one this phase took, each file stat-ed once; else each stat-ed now. Identities are kept by
-    /// the listing they were taken for, and carried over to a new one file by file, since both are
-    /// in the order of their paths.
     pub(crate) fn keys(&mut self, files: &Arc<[PathBuf]>, lock: LockState) -> Keys {
         if lock == LockState::Unlocked {
             return files.iter().map(|file| FileKey::of(file)).collect();
         }
-        if let Some((listed, keys)) = &self.keys
+        if self.written.is_empty()
+            && let Some((listed, keys)) = &self.keys
             && Arc::ptr_eq(listed, files)
         {
             return Arc::clone(keys);
@@ -159,66 +229,136 @@ impl Claims {
         keys
     }
 
-    /// Forgets the names listed, and the identity of `written`, a file bead has just written: the
-    /// other files keep theirs.
+    pub(crate) fn has_exact_file(&self, claims_dir: &Path, target: &Path) -> bool {
+        let Some(cached) = self.directories.get(claims_dir) else {
+            return false;
+        };
+        if DirectoryKey::of(claims_dir).as_ref() != Some(&cached.key) {
+            return false;
+        }
+        cached
+            .files
+            .binary_search_by(|entry| entry.as_os_str().cmp(target.as_os_str()))
+            .is_ok()
+    }
+
     pub(crate) fn forget(&mut self, written: &Path) {
         self.directories.clear();
+        self.stamp = None;
         self.sources.clear();
         self.files = Arc::from([]);
-        if self.keys.is_some() {
-            self.written.push(written.to_path_buf());
+        if self
+            .keys
+            .as_ref()
+            .is_some_and(|(listed, _)| !listed.is_empty())
+        {
+            self.written.insert(written.to_owned());
         }
     }
 
-    /// How many directories' names are kept: what a write into one must forget.
     #[cfg(test)]
     pub(crate) fn listed(&self) -> usize {
         self.directories.len()
     }
 
-    /// How many files' identities are kept, less those bead wrote since.
     #[cfg(test)]
     pub(crate) fn identities(&self) -> usize {
-        let kept = self.keys.as_ref().map_or(0, |(listed, _)| listed.len());
-        kept - self.written.len()
+        self.keys.as_ref().map_or(0, |(listed, _)| {
+            listed
+                .iter()
+                .filter(|file| !self.written.contains(*file))
+                .count()
+        })
     }
 
-    /// The names of the directory at `path` as a listing taken before a file was added would hold
-    /// them, under the identity the directory has now: what a kernel that stamps a directory from a
-    /// coarse clock keeps when a file is added within the tick of its last change (X13).
     #[cfg(test)]
     pub(crate) fn seed_same_tick(&mut self, path: &Path, files: Vec<PathBuf>) {
         if let Some(key) = DirectoryKey::of(path) {
-            self.directories
-                .insert(path.to_path_buf(), (key, files.into()));
+            self.directories.insert(
+                path.to_path_buf(),
+                CachedDirectory {
+                    key,
+                    files: files.into(),
+                    excluded_json: Arc::clone(&self.absent),
+                },
+            );
         }
     }
+}
 
-    fn directory(&mut self, path: &Path) -> Result<Arc<[PathBuf]>, Error> {
-        let before = DirectoryKey::of(path);
-        if let Some((key, files)) = self.directories.get(path)
-            && before.as_ref() == Some(key)
-        {
-            return Ok(Arc::clone(files));
+struct DirectoryRead {
+    files: Arc<[PathBuf]>,
+    excluded_json: Arc<[PathBuf]>,
+    stability: DirectoryStability,
+}
+
+fn read_directory(
+    existing: Option<&CachedDirectory>,
+    absent: &Arc<[PathBuf]>,
+    path: &Path,
+    replica: ReplicaId,
+    now_ns: i128,
+    unrelated: &mut UnrelatedFiles,
+) -> Result<DirectoryRead, Error> {
+    let before = DirectoryKey::of(path);
+    if let Some(cached) = existing
+        && before.as_ref() == Some(&cached.key)
+    {
+        for file in cached.excluded_json.iter() {
+            check_excluded_attempt(path, replica, file, now_ns, unrelated)?;
         }
-        self.directories.remove(path);
-        let files: Arc<[PathBuf]> = dir_entries(path)?
-            .into_iter()
-            .filter(|file| has_suffix(file, ".json"))
-            .collect();
-        // A directory changed during enumeration is still the listing readdir gave us, but
-        // cannot be remembered as a listing of either identity.
-        match before {
-            Some(key) if DirectoryKey::of(path).as_ref() == Some(&key) => {
-                self.directories
-                    .insert(path.to_path_buf(), (key, Arc::clone(&files)));
-            }
-            Some(_) => self.unstable = true,
-            None if files.is_empty() => return Ok(Arc::clone(&self.absent)),
-            None => {}
-        }
-        Ok(files)
+        return Ok(DirectoryRead {
+            files: Arc::clone(&cached.files),
+            excluded_json: Arc::clone(&cached.excluded_json),
+            stability: DirectoryStability::Present(cached.key.clone()),
+        });
     }
+    let mut accepted = Vec::new();
+    let mut excluded_json = Vec::new();
+    match std::fs::read_dir(path) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|error| Error::Io(IoError::at(&error, path)))?;
+                let file = entry.path();
+                if entry.file_name().to_str().is_some_and(is_attempt_file) {
+                    match entry.file_type() {
+                        Ok(kind) if kind.is_symlink() => return Err(symlink_attempt_error(&file)),
+                        Ok(_) => accepted.push(file),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                        Err(error) => return Err(IoError::at(&error, &file).into()),
+                    }
+                } else if is_excluded_attempt_name(&file) {
+                    excluded_json.push(file);
+                }
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(IoError::at(&error, path).into()),
+    }
+    sort_path_bytes(&mut accepted);
+    sort_path_bytes(&mut excluded_json);
+    let excluded_refs: Vec<&PathBuf> = excluded_json.iter().collect();
+    unrelated.prune_dir(path, &excluded_refs);
+    for file in &excluded_json {
+        check_excluded_attempt(path, replica, file, now_ns, unrelated)?;
+    }
+    let files: Arc<[PathBuf]> = accepted.into();
+    let excluded: Arc<[PathBuf]> = if excluded_json.is_empty() {
+        Arc::clone(absent)
+    } else {
+        excluded_json.into()
+    };
+    let after = DirectoryKey::of(path);
+    let stability = directory_stability(before, after, &files);
+    let files = match stability {
+        DirectoryStability::Absent => Arc::clone(absent),
+        DirectoryStability::Present(_) | DirectoryStability::Unstable => files,
+    };
+    Ok(DirectoryRead {
+        files,
+        excluded_json: excluded,
+        stability,
+    })
 }
 
 #[cfg(test)]

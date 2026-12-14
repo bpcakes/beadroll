@@ -1,0 +1,443 @@
+mod epics_and_fan_in;
+mod ordering;
+mod reachability;
+
+use std::collections::BTreeSet;
+
+use super::graph::build_relay_graph;
+use super::{IssueLeverage, Leverage, SortOrder};
+use crate::id::EventId;
+use crate::journal::Journal;
+use crate::op::IntegerField;
+use crate::query::fixture::Builder;
+use crate::query::{EpicProgress, Readiness};
+use crate::replay::replay;
+use crate::state::State;
+
+fn metrics<const N: usize>(builder: &Builder, keys: [&str; N]) -> [IssueLeverage; N] {
+    let state = builder.build();
+    let readiness = state.readiness();
+    let leverage = state.leverage_with(&readiness);
+    keys.map(|key| leverage.of(state.resolve(key).unwrap()))
+}
+
+#[test]
+fn effective_priority_inherits_highest_priority_downstream_waiter() {
+    let mut b = Builder::new("ex");
+    let blocker = b.create("ex-blocker", "task", 3);
+    let urgent = b.create("ex-urgent", "bug", 0);
+    b.create("ex-other", "task", 1);
+    b.blocks(&urgent, &blocker);
+    let st = b.build();
+    let r = st.readiness();
+    let lev = st.leverage_with(&r);
+    let blk_issue = st.resolve("ex-blocker").unwrap();
+    let other_issue = st.resolve("ex-other").unwrap();
+    assert_eq!(lev.of(blk_issue).effective_priority, IntegerField::from(0));
+    assert_eq!(lev.of(blk_issue).unblocks_now, 1);
+    assert_eq!(lev.of(blk_issue).unblocks_transitive, 1);
+    assert_eq!(lev.of(blk_issue).downstream_depth, 1);
+    assert_eq!(
+        lev.of(other_issue).effective_priority,
+        IntegerField::from(1)
+    );
+
+    let mut ready = vec![other_issue, blk_issue];
+    lev.sort(&mut ready, SortOrder::Leverage);
+    assert_eq!(
+        ready.iter().map(|i| i.key()).collect::<Vec<_>>(),
+        ["ex-blocker", "ex-other"]
+    );
+}
+
+#[test]
+fn diamond_counts_sole_unblocks_and_deduplicates_transitive_reach() {
+    let mut b = Builder::new("ex");
+    let [a, left, right, d] = b.tasks(["ex-a", "ex-b", "ex-c", "ex-d"], 2);
+    b.blocks(&left, &a);
+    b.blocks(&right, &a);
+    b.blocks(&d, &left);
+    b.blocks(&d, &right);
+    let [la, lb] = metrics(&b, ["ex-a", "ex-b"]);
+    assert_eq!(la.unblocks_now, 2);
+    assert_eq!(la.unblocks_transitive, 3);
+    assert_eq!(la.downstream_depth, 2);
+
+    assert_eq!(lb.unblocks_now, 0);
+    assert_eq!(lb.unblocks_transitive, 1);
+    assert_eq!(lb.downstream_depth, 1);
+}
+
+#[test]
+fn blocking_cycle_condenses_into_scc_without_infinite_recursion() {
+    let mut b = Builder::new("ex");
+    let a = b.create("ex-a", "task", 3);
+    let c = b.create("ex-b", "task", 1);
+    let leaf = b.create("ex-c", "task", 0);
+    b.blocks(&a, &c);
+    b.blocks(&c, &a);
+    b.blocks(&leaf, &c);
+    let [la] = metrics(&b, ["ex-a"]);
+    assert_eq!(la.effective_priority, IntegerField::from(0));
+    assert_eq!(la.unblocks_transitive, 2);
+}
+
+#[test]
+fn bottlenecks_attributes_transitive_blockage_to_actionable_root_blockers() {
+    let mut b = Builder::new("ex");
+    let [root, mid] = b.tasks(["ex-root", "ex-mid"], 2);
+    let leaf = b.create("ex-leaf", "task", 1);
+    let [other_root, other_leaf] = b.tasks(["ex-other", "ex-other-leaf"], 2);
+    b.blocks(&mid, &root);
+    b.blocks(&leaf, &mid);
+    b.blocks(&other_leaf, &other_root);
+    let st = b.build();
+    let r = st.readiness();
+    let lev = st.leverage_with(&r);
+
+    let all = lev.bottlenecks(None);
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].blocker.key(), "ex-root");
+    assert_eq!(
+        all[0].blocked.iter().map(|i| i.key()).collect::<Vec<_>>(),
+        ["ex-leaf", "ex-mid"]
+    );
+    assert_eq!(all[1].blocker.key(), "ex-other");
+
+    let scope: BTreeSet<EventId> = [
+        EventId::parse(&other_root).unwrap(),
+        EventId::parse(&other_leaf).unwrap(),
+    ]
+    .into_iter()
+    .collect();
+    let scoped = lev.bottlenecks(Some(&scope));
+    assert_eq!(scoped.len(), 1);
+    assert_eq!(scoped[0].blocker.key(), "ex-other");
+}
+
+#[test]
+fn epic_progress_and_epic_finish_sort_favor_nearly_finished_epics() {
+    let mut b = Builder::new("ex");
+    let almost = b.create("ex-almost", "epic", 2);
+    let [a1, a2] = b.tasks(["ex-a1", "ex-a2"], 2);
+    b.parent(&a1, &almost);
+    b.parent(&a2, &almost);
+    b.close(&a1);
+
+    let fresh = b.create("ex-fresh", "epic", 1);
+    let [f1, f2, f3] = b.tasks(["ex-f1", "ex-f2", "ex-f3"], 1);
+    b.parent(&f1, &fresh);
+    b.parent(&f2, &fresh);
+    b.parent(&f3, &fresh);
+
+    let st = b.build();
+    let r = st.readiness();
+    let lev = st.leverage_with(&r);
+    assert_eq!(lev.epics().len(), 2);
+    let almost_prog = lev.epics().iter().find(|e| e.id == "ex-almost").unwrap();
+    assert_eq!(
+        (almost_prog.done, almost_prog.total, almost_prog.remaining()),
+        (1, 2, 1)
+    );
+    assert!(!almost_prog.ready_to_close());
+
+    let mut items = vec![st.resolve("ex-f1").unwrap(), st.resolve("ex-a2").unwrap()];
+    lev.sort(&mut items, SortOrder::EpicFinish);
+    assert_eq!(items[0].key(), "ex-a2");
+    assert_eq!(items[1].key(), "ex-f1");
+}
+
+#[test]
+fn epic_remaining_picks_nearest_ancestor_across_nested_epics_diamonds_and_closed_parents() {
+    let mut b = Builder::new("ex");
+    let outer = b.create("ex-outer", "epic", 1);
+    let inner = b.create("ex-inner", "epic", 2);
+    let [closed_mid, leaf, other] = b.tasks(["ex-mid", "ex-leaf", "ex-other"], 2);
+    b.parent(&inner, &outer);
+    b.parent(&closed_mid, &inner);
+    b.parent(&leaf, &closed_mid);
+    b.parent(&leaf, &outer);
+    b.parent(&other, &outer);
+    b.close(&closed_mid);
+
+    let [leaf, inner, other] = metrics(&b, ["ex-leaf", "ex-inner", "ex-other"]);
+    assert_eq!(leaf.epic_remaining, Some(1));
+    assert_eq!(inner.epic_remaining, Some(3));
+    assert_eq!(other.epic_remaining, Some(3));
+}
+
+#[test]
+fn cycle_witness_and_scoped_cycles_reflect_planned_and_restricted_graphs() {
+    use crate::query::{Edges, GraphChange, OtherParents};
+
+    let mut b = Builder::new("ex");
+    let [a, mid, c] = b.tasks(["ex-a", "ex-b", "ex-c"], 2);
+    b.parent(&mid, &a);
+    b.parent(&c, &mid);
+
+    let [x, y] = b.tasks(["ex-x", "ex-y"], 2);
+    b.blocks(&x, &y);
+    b.blocks(&y, &x);
+
+    let st = b.build();
+    let a_uid = EventId::parse(&a).unwrap();
+    let c_uid = EventId::parse(&c).unwrap();
+    for change in [
+        GraphChange::Prerequisite {
+            issue: a_uid,
+            target: a_uid,
+        },
+        GraphChange::Parent {
+            child: a_uid,
+            parent: a_uid,
+            others: OtherParents::Replaced,
+        },
+    ] {
+        assert!(st.would_wait_for_itself(change));
+        assert_eq!(st.cycle_witness(change).unwrap(), ["ex-a", "ex-a"]);
+    }
+    let witness = st
+        .cycle_witness(GraphChange::Parent {
+            child: a_uid,
+            parent: c_uid,
+            others: OtherParents::Kept,
+        })
+        .expect("three-node parent loop");
+    assert_eq!(witness.first(), witness.last());
+    assert_eq!(witness.len(), 4, "{witness:?}");
+    for key in ["ex-a", "ex-b", "ex-c"] {
+        assert!(witness.iter().any(|k| k == key), "{witness:?}");
+    }
+
+    let clean_scope: BTreeSet<EventId> = [a_uid, EventId::parse(&mid).unwrap(), c_uid]
+        .into_iter()
+        .collect();
+    assert!(st.cycles_in(Edges::Blocking, Some(&clean_scope)).is_empty());
+    assert_eq!(st.cycles_in(Edges::Blocking, None).len(), 1);
+}
+
+#[test]
+fn inherited_blockers_nested_epics_external_epic_blockers_and_recent_sort() {
+    let mut b = Builder::new("ex");
+    let [gate, gate2] = b.tasks(["ex-gate", "ex-gate2"], 3);
+    let [top_epic, sub_epic] = b.epics(["ex-top", "ex-sub"], 2);
+    let child_a = b.create("ex-ca", "task", 0);
+    let child_b = b.create("ex-cb", "task", 1);
+    b.parent(&sub_epic, &top_epic);
+    b.parent(&child_a, &sub_epic);
+    b.parent(&child_b, &sub_epic);
+    b.blocks(&top_epic, &gate);
+    b.blocks(&top_epic, &gate2);
+
+    let done_epic = b.create("ex-done-epic", "epic", 1);
+    let done_child = b.create("ex-done-child", "task", 1);
+    let ext_blocker = b.create("ex-ext", "task", 2);
+    b.parent(&done_child, &done_epic);
+    b.close(&done_child);
+    b.blocks(&done_epic, &ext_blocker);
+
+    let st = b.build();
+    let r = st.readiness();
+    let lev = st.leverage_with(&r);
+    let lg = lev.of(st.resolve("ex-gate").unwrap());
+    assert_eq!(lg.effective_priority, IntegerField::from(0));
+    assert_eq!(lg.unblocks_now, 0);
+    assert_eq!(lg.unblocks_transitive, 4);
+    assert_eq!(lg.downstream_depth, 3);
+
+    let top_prog = lev.epics().iter().find(|e| e.id == "ex-top").unwrap();
+    assert_eq!((top_prog.done, top_prog.total), (0, 3));
+    let sub_prog = lev.epics().iter().find(|e| e.id == "ex-sub").unwrap();
+    assert_eq!((sub_prog.done, sub_prog.total), (0, 2));
+
+    let blocked_epic = lev.epics().iter().find(|e| e.id == "ex-done-epic").unwrap();
+    assert_eq!((blocked_epic.done, blocked_epic.total), (1, 1));
+    assert!(
+        !blocked_epic.ready_to_close(),
+        "externally blocked epic must not report ready_to_close"
+    );
+
+    let bn = lev.bottlenecks(None);
+    let gate_bn = bn
+        .iter()
+        .find(|row| row.blocker.key() == "ex-gate")
+        .unwrap();
+    assert_eq!(gate_bn.blocked.len(), 4);
+}
+
+#[test]
+fn recent_sort_orders_by_parsed_instant_and_reopen_note_follows_winning_status() {
+    use super::sort_recent;
+
+    let mut j = Journal::new();
+    let raw_a = concat!(
+        r#"{"v":1,"id":"01900001-0000-7000-8000-000000000001","replica":"a1b2c3d4","deps":[],"actor":{"agent":"test"},"op":"init","issue":null,"data":{"prefix":"ex"}}"#,
+        "\n",
+        r#"{"v":1,"id":"01900002-0000-7000-8000-000000000002","replica":"a1b2c3d4","deps":["01900001-0000-7000-8000-000000000001"],"actor":{"agent":"test"},"op":"create","issue":"01900002-0000-7000-8000-000000000002","data":{"key":"ex-whole","fields":{"title":"Whole","issue_type":"task","priority":2,"status":"open","updated_at":"2026-10-09T12:00:00Z"},"imported":true}}"#,
+        "\n",
+        r#"{"v":1,"id":"01900003-0000-7000-8000-000000000003","replica":"a1b2c3d4","deps":["01900002-0000-7000-8000-000000000002"],"actor":{"agent":"test"},"op":"create","issue":"01900003-0000-7000-8000-000000000003","data":{"key":"ex-half","fields":{"title":"Half","issue_type":"task","priority":2,"status":"open","updated_at":"2026-10-09T12:00:00.500Z"},"imported":true}}"#,
+        "\n",
+        r#"{"v":1,"id":"01900004-0000-7000-8000-000000000004","replica":"a1b2c3d4","deps":["01900003-0000-7000-8000-000000000003"],"actor":{"agent":"test"},"op":"create","issue":"01900004-0000-7000-8000-000000000004","data":{"key":"ex-offset","fields":{"title":"Offset","issue_type":"task","priority":2,"status":"open","updated_at":"2026-10-09T14:01:00+02:00"},"imported":true}}"#,
+        "\n",
+        r#"{"v":1,"id":"01900005-0000-7000-8000-000000000005","replica":"a1b2c3d4","deps":["01900004-0000-7000-8000-000000000004"],"actor":{"agent":"test"},"op":"close","issue":"01900002-0000-7000-8000-000000000002","data":{"reason":"first"}}"#,
+        "\n",
+        r#"{"v":1,"id":"01900009-0000-7000-8000-000000000009","replica":"a1b2c3d4","deps":["01900005-0000-7000-8000-000000000005"],"actor":{"agent":"test"},"op":"reopen","issue":"01900002-0000-7000-8000-000000000002","data":{"reason":"keep this note"}}"#,
+        "\n"
+    );
+    let raw_b = concat!(
+        r#"{"v":1,"id":"0190000a-0000-7000-8000-00000000000a","replica":"b1b2c3d4","deps":["01900005-0000-7000-8000-000000000005"],"actor":{"agent":"test"},"op":"comment","issue":"01900003-0000-7000-8000-000000000003","data":{"text":"delay"}}"#,
+        "\n",
+        r#"{"v":1,"id":"01900006-0000-7000-8000-000000000006","replica":"b1b2c3d4","deps":["0190000a-0000-7000-8000-00000000000a"],"actor":{"agent":"test"},"op":"close","issue":"01900002-0000-7000-8000-000000000002","data":{"reason":"skewed losing close"}}"#,
+        "\n"
+    );
+    j.add_segment(raw_a.as_bytes(), "a1b2c3d4", "test_a");
+    j.add_segment(raw_b.as_bytes(), "b1b2c3d4", "test_b");
+    let st = replay(j).expect("replays");
+    assert!(st.integrity().is_empty(), "{:?}", st.integrity());
+
+    let mut items = vec![
+        st.resolve("ex-whole").unwrap(),
+        st.resolve("ex-half").unwrap(),
+        st.resolve("ex-offset").unwrap(),
+    ];
+    sort_recent(&mut items);
+    assert_eq!(
+        items.iter().map(|i| i.key()).collect::<Vec<_>>(),
+        ["ex-offset", "ex-half", "ex-whole"]
+    );
+
+    let target = st.resolve("ex-whole").unwrap();
+    assert_eq!(target.status(), "open");
+    let hydrated = target.hydrated().unwrap();
+    let note = hydrated
+        .reopen_reason()
+        .expect("winning reopen note survives later losing close");
+    assert_eq!(note.reason, "keep this note");
+    let reopen_id = EventId::parse("01900009-0000-7000-8000-000000000009").unwrap();
+    assert_eq!(
+        st.status_event_reason(hydrated, reopen_id).as_deref(),
+        Some("keep this note")
+    );
+}
+
+#[test]
+fn closed_epic_is_not_ready_to_close_and_scoped_progress_and_ancestors_deduplicate() {
+    use std::collections::BTreeSet;
+
+    use crate::state::Issue;
+
+    let mut b = Builder::new("ex");
+    let closed_epic = b.create("ex-ce", "epic", 1);
+    let done_child = b.create("ex-dc", "task", 1);
+    b.parent(&done_child, &closed_epic);
+    b.close(&done_child);
+    b.close(&closed_epic);
+
+    let [root_epic, sub_epic] = b.epics(["ex-re", "ex-se"], 1);
+    let [leaf_a, leaf_b] = b.tasks(["ex-la", "ex-lb"], 2);
+    b.parent(&sub_epic, &root_epic);
+    b.parent(&leaf_a, &sub_epic);
+    b.parent(&leaf_b, &sub_epic);
+    b.close(&leaf_a);
+
+    let other_epic = b.create("ex-oe", "epic", 2);
+    let other_leaf = b.create("ex-ol", "task", 2);
+    b.parent(&other_leaf, &other_epic);
+
+    let st = b.build();
+    let readiness = st.readiness();
+    let closed_uid = st.resolve("ex-ce").unwrap().uid();
+    let closed_prog = st
+        .epic_progress_for(&[closed_uid], &readiness)
+        .into_iter()
+        .next()
+        .unwrap();
+    assert!(closed_prog.closed);
+    assert_eq!((closed_prog.done, closed_prog.total), (1, 1));
+    assert!(!closed_prog.ready_to_close());
+
+    let all_direct = st.epic_progress(&readiness, None);
+    let all_leverage = st.leverage_with(&readiness).epics().to_vec();
+    assert_eq!(all_direct, all_leverage);
+
+    let scope = BTreeSet::from([st.resolve("ex-se").unwrap().uid()]);
+    let scoped = st.epic_progress(&readiness, Some(&scope));
+    assert_eq!(scoped.len(), 1);
+    assert_eq!(scoped[0].id, "ex-se");
+    assert_eq!((scoped[0].done, scoped[0].total), (1, 2));
+
+    let batch = [
+        st.resolve("ex-la").unwrap().uid(),
+        st.resolve("ex-lb").unwrap().uid(),
+    ];
+    let mut ancestors: Vec<&str> = st
+        .ancestor_epics_of(&batch)
+        .into_iter()
+        .map(Issue::key)
+        .collect();
+    ancestors.sort_unstable();
+    assert_eq!(ancestors, ["ex-re", "ex-se"]);
+}
+
+fn check_progress(st: &State, readiness: &Readiness<'_>, epic: &EpicProgress) {
+    let direct = st.epic_progress_for(&[epic.uid], readiness);
+    assert_eq!(direct.as_slice(), std::slice::from_ref(epic), "{}", epic.id);
+    assert_eq!(
+        direct[0].ready_to_close(),
+        epic.ready_to_close(),
+        "{}",
+        epic.id
+    );
+}
+
+fn check_transitive_counts(st: &State, leverage: &Leverage<'_>) {
+    let graph = build_relay_graph(st);
+    let active = &graph.active;
+    let n = active.len();
+    let exact = oracle_transitive_counts(n, &graph.edges);
+    let reverse = active.iter().copied().rev().collect::<Vec<_>>();
+    let interleaved = (0..17)
+        .flat_map(|offset| active.iter().skip(offset).step_by(17))
+        .copied()
+        .collect::<Vec<_>>();
+    for order in [active, &reverse, &interleaved] {
+        let batched = leverage.metrics_for(order);
+        for (issue, count) in active.iter().zip(&exact) {
+            assert_eq!(
+                batched.get(&issue.uid()).map(|m| m.unblocks_transitive),
+                Some(*count),
+                "batched mismatch for {}",
+                issue.key()
+            );
+        }
+    }
+    for (issue, count) in active.iter().zip(exact) {
+        assert_eq!(
+            leverage.of(issue).unblocks_transitive,
+            count,
+            "single mismatch for {}",
+            issue.key()
+        );
+    }
+}
+
+fn oracle_transitive_counts(active_len: usize, edges: &[Vec<usize>]) -> Vec<usize> {
+    (0..active_len)
+        .map(|start| {
+            let mut seen = std::collections::HashSet::from([start]);
+            let mut stack = vec![start];
+            let mut real = 0usize;
+            while let Some(u) = stack.pop() {
+                if u < active_len {
+                    real += 1;
+                }
+                for &v in &edges[u] {
+                    if seen.insert(v) {
+                        stack.push(v);
+                    }
+                }
+            }
+            real.saturating_sub(1)
+        })
+        .collect()
+}

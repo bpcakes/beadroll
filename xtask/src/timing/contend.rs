@@ -1,27 +1,15 @@
-//! `timing --contend M`: M machines writing one tracker at once, each write published as bead
-//! publishes it, against a local bare remote that `--latency MS` makes as slow as a real one (each
-//! fetch and each push waits MS milliseconds, through bead's `fetch.result` and `push.before`
-//! failpoints), `--writes W` writes each: how long a write takes, how many were left unpublished,
-//! and whether every machine holds the same tracker once all have synced (roll-lqjj.7). Evidence,
-//! never a gate.
-
 use std::time::Instant;
 
 use super::history::{ROTATE_BYTES, Shape, history};
 use super::world::{World, bead, profile, write_store};
 use crate::workspace::{Failure, json_string};
 
-/// How many writes each machine makes when `--writes` does not say.
 pub(crate) const WRITES: usize = 25;
 
-/// How many milliseconds each fetch and push waits when `--latency` does not say: about what a
-/// fetch or a push to GitHub takes.
 pub(crate) const LATENCY: u64 = 300;
 
-/// The events of the tracker the machines write to.
 const EVENTS: usize = 1000;
 
-/// Measures; returns the beginning of the line to record.
 pub(crate) fn measure(
     machines: usize,
     writes: usize,
@@ -68,7 +56,6 @@ pub(crate) fn measure(
             .collect::<Result<Vec<_>, Failure>>()
     })?;
     let wall = started.elapsed().as_secs_f64();
-    // every machine syncs until each has what all wrote
     for _ in 0..2 {
         for world in &fleet {
             world.bead(&["sync"])?;
@@ -78,7 +65,7 @@ pub(crate) fn measure(
         .map(|world| world.output(&["export"], None))
         .collect::<Result<Vec<_>, Failure>>()?;
     let converged = exported.windows(2).all(|pair| pair[0] == pair[1]);
-    std::fs::remove_dir_all(&dir).map_err(|error| Failure::io("cannot remove", &dir, &error))?;
+    super::remove_scratch(&dir)?;
     let mut seconds: Vec<f64> = runs.iter().flatten().map(|(seconds, _)| *seconds).collect();
     seconds.sort_by(f64::total_cmp);
     let at = |fraction: f64| {

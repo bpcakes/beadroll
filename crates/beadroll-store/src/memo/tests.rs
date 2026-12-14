@@ -1,6 +1,3 @@
-//! The memo as it is written and read back: whole or not at all, and trusted for a file only once
-//! the file was settled when the memo was written.
-
 use super::*;
 
 fn key(len: u64) -> FileKey {
@@ -17,7 +14,7 @@ fn remembered(len: u64, lines: Option<usize>, blob: Option<&str>) -> Remembered 
     Remembered {
         key: key(len),
         lines,
-        blob: blob.map(str::to_owned),
+        blob: blob.map(|name| Oid::parse(name).unwrap()),
     }
 }
 
@@ -26,8 +23,18 @@ fn a_memo_reads_back_as_it_was_written() {
     let mut memo = Memo::default();
     let sha1 = "0123456789abcdef0123456789abcdef01234567";
     let sha256 = "ab".repeat(32);
-    memo.set("events/m/000001.jsonl", key(10), Some(3), Some(sha1.into()));
-    memo.set("events/m/claims/x y.json", key(0), None, Some(sha256));
+    memo.set(
+        "events/m/000001.jsonl",
+        key(10),
+        Some(3),
+        Some(Oid::parse(sha1).unwrap()),
+    );
+    memo.set(
+        "events/m/claims/x y.json",
+        key(0),
+        None,
+        Some(Oid::parse(&sha256).unwrap()),
+    );
     memo.set("events/odd\nname/000002.jsonl", key(7), Some(1), None);
     let written = memo.render();
     assert!(written.starts_with(HEADER));
@@ -39,10 +46,14 @@ fn a_memo_reads_back_as_it_was_written() {
 fn a_memo_that_is_not_whole_is_none() {
     let mut memo = Memo::default();
     let sha = "0123456789abcdef0123456789abcdef01234567";
-    memo.set("events/m/000001.jsonl", key(10), Some(3), Some(sha.into()));
+    memo.set(
+        "events/m/000001.jsonl",
+        key(10),
+        Some(3),
+        Some(Oid::parse(sha).unwrap()),
+    );
     let written = memo.render();
     for cut in 0..written.len() {
-        // a record cut short anywhere is no memo, never part of one
         if cut != HEADER.len() {
             assert_eq!(parse(&written[..cut], &|_| true), None, "{cut}");
         }
@@ -65,17 +76,23 @@ fn a_memo_that_is_not_whole_is_none() {
     assert_eq!(parse(&invalid, &|_| true), None);
 }
 
-/// A memo read for some of its files keeps only theirs, and is none when any other line is
-/// not as a memo is written, as the whole memo would be: what it says of one file never
-/// depends on which files were asked for. Its files are in the order `render` writes them,
-/// each once.
 #[test]
 fn a_memo_read_for_some_files_is_checked_whole() {
     let mut memo = Memo::default();
     let sha = "0123456789abcdef0123456789abcdef01234567";
     memo.set("events/m/000001.jsonl", key(10), Some(3), None);
-    memo.set("events/m/claims/a.json", key(4), Some(1), Some(sha.into()));
-    memo.set("events/m/claims/b.json", key(5), Some(1), Some(sha.into()));
+    memo.set(
+        "events/m/claims/a.json",
+        key(4),
+        Some(1),
+        Some(Oid::parse(sha).unwrap()),
+    );
+    memo.set(
+        "events/m/claims/b.json",
+        key(5),
+        Some(1),
+        Some(Oid::parse(sha).unwrap()),
+    );
     let written = memo.render();
     let segments = |path: &str| !path.contains("/claims/");
     let only = parse(&written, &segments).unwrap();
@@ -83,7 +100,6 @@ fn a_memo_read_for_some_files_is_checked_whole() {
     let text = String::from_utf8(written).unwrap();
     let damaged = text.replace(&format!("1 {sha}\n"), &format!("one {sha}\n"));
     assert_eq!(parse(damaged.as_bytes(), &segments), None);
-    // out of order: not as one is written
     let mut lines: Vec<&str> = text[HEADER.len()..].split_inclusive('\n').collect();
     lines.swap(1, 2);
     let swapped = format!("{}{}", "bead journal memo 1\n", lines.concat());
@@ -105,7 +121,6 @@ fn a_memo_says_nothing_of_a_file_it_was_not_written_after() {
     assert_eq!(kept(Some(moment)), 0, "of the memo's own tick");
     assert_eq!(kept(Some(moment - 1)), 0, "written before the file");
     assert_eq!(kept(None), 0, "no time for the memo itself");
-    // both times must be older: a change time of that moment is as racy as a write time
     let changed_since = FileKey {
         changed: moment + 1,
         ..key(10)
@@ -120,15 +135,15 @@ fn a_blob_is_remembered_only_for_the_identity_it_was_hashed_at() {
     let sha = "0123456789abcdef0123456789abcdef01234567";
     memo.files
         .insert("p".into(), remembered(10, Some(2), Some(sha)));
-    assert_eq!(memo.blob("p", &key(10)), Some(sha));
+    let oid = Oid::parse(sha).unwrap();
+    assert_eq!(memo.blob("p", &key(10)), Some(&oid));
     assert_eq!(memo.blob("p", &key(11)), None);
     assert_eq!(memo.blob("q", &key(10)), None);
-    // hashed again at another identity: its lines are not known for that one
-    memo.hashed("p", key(11), sha);
+    memo.hashed("p", key(11), &oid);
     assert_eq!(memo.files["p"], remembered(11, None, Some(sha)));
-    memo.hashed("p", key(11), sha);
+    memo.hashed("p", key(11), &oid);
     memo.changed = false;
-    memo.hashed("p", key(11), sha);
+    memo.hashed("p", key(11), &oid);
     assert!(!memo.changed, "nothing new was learnt");
     memo.files
         .insert("q".into(), remembered(3, Some(1), Some(sha)));
@@ -145,9 +160,6 @@ fn a_blob_is_remembered_only_for_the_identity_it_was_hashed_at() {
     assert!(memo.changed && memo.files.is_empty());
 }
 
-/// The lines a memo read for some of its files only checks (roll-lqjj.47) are judged as the lines
-/// it makes into values are: whatever a field of one is, `fields_are_written` says what
-/// `fields_of` does, at the edges of each number's type and where a number is not one.
 #[test]
 fn a_line_is_checked_as_it_is_made() {
     let sha1 = "0123456789abcdef0123456789abcdef01234567";
@@ -158,7 +170,6 @@ fn a_line_is_checked_as_it_is_made() {
     let i128_over = "170141183460469231731687303715884105728";
     let i128_min = i128::MIN.to_string();
     let wide = "9".repeat(60);
-    // the numbers a field takes in turn, and the blobs that follow the fields
     let numbers = [
         "0",
         "7",
@@ -199,7 +210,6 @@ fn a_line_is_checked_as_it_is_made() {
     let mut checked = 0;
     for number in numbers {
         for blob in blobs {
-            // each position takes the number in turn, the others being as written
             for at in 0..6 {
                 let mut fields = ["10", "1791558245123456789", "-5", "42", "1", "3"];
                 fields[at] = number;
@@ -213,7 +223,6 @@ fn a_line_is_checked_as_it_is_made() {
             }
         }
     }
-    // the lines of a missing field, an extra one, and none at all
     for line in [
         "",
         " ",
@@ -221,29 +230,25 @@ fn a_line_is_checked_as_it_is_made() {
         "10 1 2 3 4 5 - -",
         "10 1 2 3 4 - ",
         "10  1 2 3 4 5 -",
-        "10 1 2 3 4 - -",
     ] {
-        assert_eq!(
-            fields_are_written(line),
-            fields_of(line).is_some(),
+        assert!(
+            !fields_are_written(line) && fields_of(line).is_none(),
             "{line:?}"
         );
-        checked += 1;
     }
+    let no_counts = "10 1 2 3 4 - -";
+    assert!(fields_are_written(no_counts) && fields_of(no_counts).is_some());
     assert!(checked > 1_000);
-    // and the line as written is both
     let written = format!("10 1791558245123456789 -5 42 {} 3 {sha1}", u64::MAX);
     assert!(fields_are_written(&written) && fields_of(&written).is_some());
 }
 
-/// A memo read for some of its files has those files' entries as a read of the whole has them,
-/// whichever they are (roll-lqjj.47: the others are checked, not made).
 #[test]
 fn a_memo_read_for_some_files_holds_what_a_read_of_the_whole_holds_of_them() {
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let mut memo = Memo::default();
     for n in 0..20u64 {
-        let blob = (n % 3 != 0).then(|| sha.to_owned());
+        let blob = (n % 3 != 0).then(|| Oid::parse(sha).unwrap());
         let lines = (n % 4 != 0).then_some(n as usize);
         memo.set(
             &format!("events/m/{n:06}.jsonl"),
@@ -274,4 +279,107 @@ fn a_memo_read_for_some_files_holds_what_a_read_of_the_whole_holds_of_them() {
             .collect();
         assert_eq!(part, expected);
     }
+}
+
+#[test]
+fn an_identity_is_kept_in_its_parts_bytes_in_order_and_read_back_from_them() {
+    let key = key(7);
+    assert_eq!(
+        key.parts(),
+        FileKeyParts {
+            len: 7,
+            modified: 1_791_558_245_123_456_789,
+            changed: -5,
+            inode: 42,
+            device: u64::MAX,
+        }
+    );
+    assert_eq!(FileKey::from_parts(key.parts()), key);
+    let bytes = key.bytes();
+    let mut expected = Vec::new();
+    expected.extend_from_slice(&7u64.to_le_bytes());
+    expected.extend_from_slice(&1_791_558_245_123_456_789i128.to_le_bytes());
+    expected.extend_from_slice(&(-5i128).to_le_bytes());
+    expected.extend_from_slice(&42u64.to_le_bytes());
+    expected.extend_from_slice(&u64::MAX.to_le_bytes());
+    assert_eq!(bytes.as_slice(), expected.as_slice());
+    assert_eq!(FileKey::from_bytes(bytes), key);
+}
+
+#[test]
+fn a_count_remembered_for_an_identity_is_answered_without_reading_the_file() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("000001.jsonl");
+    std::fs::write(&file, b"one\ntwo\n").unwrap();
+    let key = FileKey::of(&file).unwrap();
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let known = |lines| Remembered {
+        key,
+        lines,
+        blob: Some(Oid::parse(sha).unwrap()),
+    };
+    let mut memo = Memo::default();
+    memo.hashed("p", key, &Oid::parse(sha).unwrap());
+    assert_eq!(memo.lines("p", &file).unwrap(), 2);
+    assert_eq!(memo.files["p"], known(Some(2)), "its blob is kept");
+    memo.files.insert("p".into(), known(Some(7)));
+    assert_eq!(memo.lines("p", &file).unwrap(), 7, "not counted again");
+}
+
+#[test]
+fn a_file_that_cannot_be_counted_is_an_error_naming_it() {
+    let home = tempfile::tempdir().unwrap();
+    let missing = home.path().join("000001.jsonl");
+    let errno = rustix::io::Errno::NOENT.raw_os_error();
+    let expected = IoError::at(&std::io::Error::from_raw_os_error(errno), &missing);
+    let mut memo = Memo::default();
+    assert_eq!(memo.lines("p", &missing), Err(Error::Io(expected)));
+    assert!(memo.files.is_empty() && !memo.changed);
+}
+
+#[test]
+fn a_count_is_remembered_for_the_bytes_its_identity_covers() {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const LINE: &[u8] = b"a record\n";
+    const READS: usize = 500;
+    const APPENDS: usize = 1 << 15;
+
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("000001.jsonl");
+    std::fs::write(&file, LINE).unwrap();
+    let stop = AtomicBool::new(false);
+    let (growing, grows) = std::sync::mpsc::channel();
+    let uncovered = std::thread::scope(|scope| {
+        let file = &file;
+        let stop = &stop;
+        scope.spawn(move || {
+            let mut journal = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+            journal.write_all(LINE).unwrap();
+            growing.send(()).unwrap();
+            for _ in 1..APPENDS {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                journal.write_all(LINE).unwrap();
+            }
+        });
+        grows.recv().unwrap();
+        let uncovered = (0..READS).find_map(|_| {
+            let mut memo = Memo::default();
+            let counted = memo.lines("p", file).ok();
+            let known = memo.files.get("p");
+            let remembered = known.and_then(|known| known.lines);
+            let covered = known.map(|known| (known.key.len / LINE.len() as u64) as usize);
+            (counted.is_none() || remembered != counted || covered != counted)
+                .then_some((counted, remembered, covered))
+        });
+        stop.store(true, Ordering::Relaxed);
+        uncovered
+    });
+    assert_eq!(
+        uncovered, None,
+        "(lines counted, lines remembered, lines the remembered identity covers)"
+    );
 }

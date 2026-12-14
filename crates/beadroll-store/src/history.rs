@@ -1,29 +1,21 @@
-//! A disposable cache of settled history metadata in causal order. A hit checks every journal
-//! file's identity; a miss reads and settles the journal exactly as `load_journal` does.
-
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
-use beadroll_core::history::HistoryEntry;
-use beadroll_core::json::{self, Format, Value};
+use beadroll_core::history::{self as entries, HistoryEntry};
 use beadroll_core::order::causal_order;
+use beadroll_core::projection::ContentSum;
 
 use crate::{
     Error, FileKey, Workspace,
     fs::{abandoned, content_sum, read_keyed, write_cache_parts},
-    journal::{ContentSums, Loaded, claim_files_afresh, load_listed, segment_files},
+    journal::{ContentSums, Loaded, claim_files_afresh, load_listed, segments_for_read},
     layout,
 };
 
-const MAGIC: &[u8] = b"bead history 1\n";
+const MAGIC: &[u8] = b"bead history 3\n";
 
-/// Settled events in causal order, keeping only the metadata `log` prints. The journal remains
-/// the source: a changed, missing or unreadable file, another build, a damaged cache or an
-/// unsettled filesystem timestamp makes this read the journal again. Cache writes are optional
-/// and never fail the read. Pending attempts are never included.
 pub fn history(ws: &Workspace) -> Result<Vec<HistoryEntry>, Error> {
-    let segments = segment_files(ws)?;
-    ws.settings.failpoints.hit("journal.after-enumerate");
+    let segments = segments_for_read(ws)?;
     let path = ws.dir.join(layout::HISTORY);
     if let Some(rows) = cached(ws, &path, &segments) {
         return Ok(rows);
@@ -40,14 +32,12 @@ pub fn history(ws: &Workspace) -> Result<Vec<HistoryEntry>, Error> {
         && loaded.whole
         && let Some(stamp) = loaded_stamp(ws, &segments, &loaded)
     {
-        let value = Value::Array(rows.iter().map(HistoryEntry::cached).collect());
-        if let Ok(bytes) = json::write(&value, Format::COMPACT) {
-            let mut header = MAGIC.to_vec();
-            header.extend_from_slice(&stamp);
-            header.extend_from_slice(&content_sum(bytes.as_bytes()));
-            abandoned::remove(&[&path]);
-            let _ = write_cache_parts(&path, &[&header, bytes.as_bytes()], &ws.settings.failpoints);
-        }
+        let bytes = entries::cached(&rows);
+        let mut header = MAGIC.to_vec();
+        header.extend_from_slice(stamp.as_bytes());
+        header.extend_from_slice(content_sum(&bytes).as_bytes());
+        abandoned::remove(&[&path]);
+        let _ = write_cache_parts(&path, &[&header, &bytes], &ws.settings.failpoints);
     }
     Ok(rows)
 }
@@ -60,8 +50,6 @@ fn cached(
     let (bytes, file) = read_keyed(path).ok()?;
     let mut stamp = Stamp::new(ws)?;
     let written = file?.written();
-    // Take segment identities before the fresh attempt listing: an attempt is placed before
-    // a writer appends anything that depends on it, as in the journal reader.
     for path in segments {
         stamp.settled(path, FileKey::of(path)?, written)?;
     }
@@ -70,37 +58,29 @@ fn cached(
         stamp.settled(path, FileKey::of(path)?, written)?;
     }
     let bytes = bytes.strip_prefix(MAGIC)?;
-    let saved: [u8; 16] = bytes.get(..16)?.try_into().ok()?;
-    let sum: [u8; 16] = bytes.get(16..32)?.try_into().ok()?;
+    let saved = ContentSum::from_bytes(bytes.get(..16)?.try_into().ok()?);
+    let sum = ContentSum::from_bytes(bytes.get(16..32)?.try_into().ok()?);
     let data = bytes.get(32..)?;
     if saved != stamp.finish() || sum != content_sum(data) {
         return None;
     }
-    json::parse(data)
-        .ok()?
-        .value
-        .as_array()?
-        .iter()
-        .map(HistoryEntry::from_cached)
-        .collect()
+    entries::from_cached(data)
 }
 
 #[cfg(test)]
 mod tests;
 
-/// Fingerprint the files actually read, never a later stat of them: a concurrent replacement
-/// must not label old rows with the replacement's identity.
 fn loaded_stamp(
     ws: &Workspace,
     segments: &[std::path::PathBuf],
     loaded: &Loaded,
-) -> Option<[u8; 16]> {
+) -> Option<ContentSum> {
     let mut stamp = Stamp::new(ws)?;
     for (path, (key, _)) in segments.iter().zip(&loaded.segments) {
         stamp.add(path, (*key)?);
     }
-    for (path, key, _) in &loaded.attempts {
-        stamp.add(path, (*key)?);
+    for attempt in &loaded.attempts {
+        stamp.add(&attempt.path, attempt.key?);
     }
     Some(stamp.finish())
 }
@@ -122,12 +102,7 @@ impl Stamp {
 
     fn add(&mut self, path: &Path, key: FileKey) {
         self.bytes(path.as_os_str().as_bytes());
-        let (len, modified, changed, inode, device) = key.parts();
-        self.0.extend_from_slice(&len.to_le_bytes());
-        self.0.extend_from_slice(&modified.to_le_bytes());
-        self.0.extend_from_slice(&changed.to_le_bytes());
-        self.0.extend_from_slice(&inode.to_le_bytes());
-        self.0.extend_from_slice(&device.to_le_bytes());
+        self.0.extend_from_slice(&key.bytes());
     }
 
     fn settled(&mut self, path: &Path, key: FileKey, written: i128) -> Option<()> {
@@ -138,7 +113,7 @@ impl Stamp {
         Some(())
     }
 
-    fn finish(self) -> [u8; 16] {
+    fn finish(self) -> ContentSum {
         content_sum(&self.0)
     }
 }

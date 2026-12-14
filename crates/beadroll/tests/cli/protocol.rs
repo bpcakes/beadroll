@@ -1,7 +1,6 @@
-//! Sync and ownership protocol tests.
-
 mod accepted_state;
 mod bootstrap;
+mod claim_next;
 mod fences_and_confirmation;
 mod journal_sync;
 mod merged_window;

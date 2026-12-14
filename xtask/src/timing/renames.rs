@@ -1,64 +1,24 @@
-//! `timing --renames N`: what replay takes when N copies are renamed (roll-lqjj.25, X03) — two
-//! machines each create the issues `ex-1` to `ex-N`, as two machines importing one export before
-//! they sync do, so that the second machine's N creates each find their key taken and are renamed
-//! under a key neither an issue nor an import has. Its control is the same 2N creates under 2N
-//! different keys, renamed by nobody. Each is also measured with every first-machine issue
-//! importing a dependency on a key that never arrives, so that the claimed keys are the issues'
-//! and the keys waited for together. Choosing a copy's key used to collect every key claimed for
-//! each copy, so replay with copies renamed grew with the square of N while its control grew with
-//! N. The same four are measured on numbered keys (roll-lqjj.46): both machines create the
-//! children `ex-1.1` to `ex-1.N`, each copy counting upward past every number taken, and the keys
-//! the first machine's issues wait for are the next N numbers, `ex-1.N+1` to `ex-1.2N`, which the
-//! copies must count past too. Counting past every number taken one number at a time made N copies
-//! ask about N² keys. A fifth numbered shape has the first machine create every other number, so
-//! that each copy takes the number after its own and the numbers taken make N runs of one, among
-//! which every copy looks its own up. Each numbered control creates, under the second machine, the
-//! keys its copies end up with. The fastest of [`RUNS`] runs counts. Evidence, never a gate.
-
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::json::{Object, Value};
-use beadroll_core::replay::replay;
 use beadroll_core::state::State;
 
+use super::graph;
 use super::history::id;
-use super::world::profile;
-use crate::workspace::{Failure, json_string};
+use crate::workspace::Failure;
 
-/// How many times each journal is replayed; the fastest run counts.
-const RUNS: usize = 3;
-
-/// The two machines whose journals the probe's events are in.
 const MACHINES: [&str; 2] = ["a", "b"];
 
-/// What the two machines create.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shape {
-    /// Both create `ex-1` to `ex-N`: the second machine's N copies are renamed.
     Renamed,
-    /// The first creates `ex-1` to `ex-N`, the second `ex-N+1` to `ex-2N`: nothing is renamed.
     Control,
-    /// [`Shape::Renamed`], every first-machine issue also importing a dependency on a key that
-    /// never comes.
     RenamedWaiting,
-    /// [`Shape::Control`], with the same dependencies on keys that never come.
     ControlWaiting,
-    /// Both create `ex-1.1` to `ex-1.N`: the second machine's N copies count upward, to `ex-1.N+1`
-    /// to `ex-1.2N`.
     Numbered,
-    /// The first creates `ex-1.1` to `ex-1.N`, the second `ex-1.N+1` to `ex-1.2N`, the keys
-    /// [`Shape::Numbered`]'s copies end up with: nothing is renamed.
     NumberedControl,
-    /// [`Shape::Numbered`], first-machine issue n also importing a dependency on `ex-1.N+n`, which
-    /// never comes: the copies count past those too, to `ex-1.2N+1` to `ex-1.3N`.
     NumberedWaiting,
-    /// The same first machine, the second creating `ex-1.2N+1` to `ex-1.3N`, the keys
-    /// [`Shape::NumberedWaiting`]'s copies end up with: nothing is renamed, and nothing arrives.
     NumberedControlWaiting,
-    /// Both create every other number, `ex-1.1`, `ex-1.3` to `ex-1.2N-1`: each copy takes the
-    /// even number after its own, so that the numbers copies find taken are N runs of one.
     NumberedGaps,
-    /// The first machine of [`Shape::NumberedGaps`], the second creating the even numbers its
-    /// copies end up with: nothing is renamed.
     NumberedGapsControl,
 }
 
@@ -76,7 +36,6 @@ impl Shape {
         Shape::NumberedGapsControl,
     ];
 
-    /// The name its figure is recorded under.
     fn name(self) -> &'static str {
         match self {
             Shape::Renamed => "renamed",
@@ -92,7 +51,6 @@ impl Shape {
         }
     }
 
-    /// Whether the second machine creates the first's keys.
     fn copies(self) -> bool {
         matches!(
             self,
@@ -104,7 +62,6 @@ impl Shape {
         )
     }
 
-    /// Whether the first machine's issues import a dependency on a key that never comes.
     fn waits(self) -> bool {
         matches!(
             self,
@@ -115,7 +72,6 @@ impl Shape {
         )
     }
 
-    /// Whether its keys are the numbered children of `ex-1`.
     fn numbered(self) -> bool {
         matches!(
             self,
@@ -128,12 +84,10 @@ impl Shape {
         )
     }
 
-    /// Whether the first machine creates every other number.
     fn gaps(self) -> bool {
         matches!(self, Shape::NumberedGaps | Shape::NumberedGapsControl)
     }
 
-    /// Key number `n`: `ex-n`, or `ex-1.n` when numbered.
     fn key(self, n: usize) -> String {
         if self.numbered() {
             format!("ex-1.{n}")
@@ -142,10 +96,6 @@ impl Shape {
         }
     }
 
-    /// The key machine `turn`'s create number `n` of `issues` names: the first's own numbers; the
-    /// second's the same when it copies them, and otherwise the numbers after the first's and,
-    /// when numbered keys wait, after the keys they wait for too; with gaps, the first's are the
-    /// odd numbers and the second's control the even ones.
     fn named(self, turn: usize, n: usize, issues: usize) -> String {
         if self.gaps() {
             let odd = turn == 0 || self.copies();
@@ -164,8 +114,6 @@ impl Shape {
         self.key(number)
     }
 
-    /// The key first-machine issue `n` of `issues` waits for, which never comes: `ex-gone-n`, or
-    /// when numbered `ex-1.N+n`, among the numbers the copies count past.
     fn awaited(self, n: usize, issues: usize) -> String {
         if self.numbered() {
             self.key(issues + n)
@@ -175,14 +123,11 @@ impl Shape {
     }
 }
 
-/// Event `n` of `machine`, doing `op` on itself, built on `after`, as the events of one machine's
-/// journal are.
 fn event(n: u64, machine: &str, after: Option<u64>, op: &str, data: Object) -> Value {
     let deps = after.map(id).into_iter().collect();
     super::history::event(id(n), machine, deps, op, &id(n), Value::from(data))
 }
 
-/// The create of an imported issue under `key`, importing a dependency on `awaited` when given.
 fn create(key: &str, awaited: Option<String>) -> Object {
     let mut fields = Object::new();
     fields.insert("title".into(), Value::from(format!("issue {key}")));
@@ -199,8 +144,6 @@ fn create(key: &str, awaited: Option<String>) -> Object {
     data
 }
 
-/// The journal of `shape` with `issues` creates a machine, after an `init` of the first machine's:
-/// the first machine's creates in a chain after it, the second's in a chain of its own after it.
 pub(super) fn journal(shape: Shape, issues: usize) -> Journal {
     let mut journal = Journal::new();
     let mut data = Object::new();
@@ -229,28 +172,21 @@ pub(super) fn journal(shape: Shape, issues: usize) -> Journal {
     journal
 }
 
-/// The fastest of [`RUNS`] replays of `journal`, copied before the clock runs, and the state the
-/// last one made.
-fn fastest(journal: &Journal) -> Result<(f64, State), Failure> {
-    super::fastest_of(
-        RUNS,
-        || journal.clone(),
-        |trial| replay(trial).map_err(|_| Failure::Failed("the probe needs a key".into())),
-    )
-}
-
-/// How many dependencies on keys that never come the state's issues still wait with.
 fn waiting(state: &State) -> usize {
     state.issues().map(|issue| issue.dangling().len()).sum()
 }
 
-/// Measures; returns the beginning of the line to record.
 pub(crate) fn measure(issues: usize, label: Option<&str>) -> Result<String, Failure> {
-    let mut figures = String::new();
+    let mut report = graph::report(label, "copies", issues, || {
+        format!(
+            "replay of {issues} copies renamed, of plain and of numbered keys, and of the same \
+                 creates renamed by nobody"
+        )
+    });
     for shape in Shape::ALL {
-        let (seconds, state) = fastest(&journal(shape, issues))?;
+        let (seconds, state) = graph::fastest_replay(&journal(shape, issues))?;
         let name = shape.name();
-        figures.push_str(&format!(
+        report.push_str(&format!(
             "\"{name}_seconds\": {seconds:.4}, \"{name}_issues\": {}, \"{name}_renamed\": {}, \
              \"{name}_waiting\": {}, ",
             state.issues().count(),
@@ -258,27 +194,14 @@ pub(crate) fn measure(issues: usize, label: Option<&str>) -> Result<String, Fail
             waiting(&state),
         ));
     }
-    let label = label.map_or_else(
-        || {
-            format!(
-                "replay of {issues} copies renamed, of plain and of numbered keys, and of the same \
-                 creates renamed by nobody"
-            )
-        },
-        str::to_owned,
-    );
-    Ok(format!(
-        "{{\"label\": {}, \"copies\": {issues}, \"profile\": {}, \"runs\": {RUNS}, {figures}",
-        json_string(&label),
-        json_string(profile()),
-    ))
+    Ok(report)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use beadroll_core::replay::replay;
 
-    /// The state replay makes of `issues` creates a machine of `shape`.
     fn replayed(shape: Shape, issues: usize) -> State {
         replay(journal(shape, issues)).unwrap()
     }
@@ -288,7 +211,6 @@ mod tests {
         let state = replayed(Shape::Renamed, 6);
         assert_eq!(state.issues().count(), 12);
         assert_eq!(state.renames().len(), 6);
-        // a key with no number is extended by the shortest free prefix of the copy's digest
         for rename in state.renames() {
             assert!(rename.from.starts_with("ex-") && rename.to.starts_with(&rename.from));
             assert_eq!(rename.replica, "b");
@@ -311,7 +233,6 @@ mod tests {
         );
     }
 
-    /// The keys of `state`'s issues, in the order replay created them.
     fn keys(state: &State) -> Vec<String> {
         state.issues().map(|issue| issue.key().to_owned()).collect()
     }
@@ -321,7 +242,6 @@ mod tests {
         let numbered = |from: usize, to: usize| -> Vec<String> {
             (from..=to).map(|n| format!("ex-1.{n}")).collect()
         };
-        // the copies end up with the keys the second machine of each control creates
         for (shape, control, waits) in [
             (Shape::Numbered, Shape::NumberedControl, 0),
             (Shape::NumberedWaiting, Shape::NumberedControlWaiting, 6),
@@ -346,7 +266,6 @@ mod tests {
                 "{control:?}: nothing it waits for arrives"
             );
         }
-        // with gaps, each copy takes the even number after its own, the control's keys
         let state = replayed(Shape::NumberedGaps, 6);
         let odd: Vec<String> = (1..=6).map(|n| format!("ex-1.{}", 2 * n - 1)).collect();
         let even: Vec<String> = (1..=6).map(|n| format!("ex-1.{}", 2 * n)).collect();
@@ -355,7 +274,6 @@ mod tests {
         let control = replayed(Shape::NumberedGapsControl, 6);
         assert_eq!(keys(&control), [odd, even].concat());
         assert!(control.renames().is_empty());
-        // what the first machine's issues wait for is claimed, though no issue has it
         let state = replayed(Shape::NumberedWaiting, 6);
         assert!(state.claimed_keys().contains("ex-1.7"));
         assert!(!state.claimed_keys().contains("ex-1.19"));
@@ -377,7 +295,6 @@ mod tests {
         for rename in state.renames() {
             assert!(!rename.to.starts_with("ex-gone-"), "{rename:?}");
         }
-        // the keys waited for are claimed, though no issue has them
         assert!(state.claimed_keys().contains("ex-gone-3"));
     }
 

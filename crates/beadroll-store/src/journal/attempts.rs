@@ -1,0 +1,429 @@
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::{Component, Path, PathBuf};
+
+use beadroll_core::id::{EventId, ReplicaId};
+use beadroll_core::journal::{self, Problem};
+use beadroll_core::json::Value;
+use beadroll_core::published::is_attempt_file;
+use beadroll_git::IoError;
+
+use super::{encode_events, paths};
+use crate::{
+    error::Error,
+    fs::{
+        Naming, Unflushed, check_dir_writable, dir_entries, flush_up_to, glob_ending, has_suffix,
+        open_private_dir_nofollow, reject_symlink_dir, write_attempt_in_dir,
+    },
+    layout,
+    workspace::{Workspace, WorkspaceLock},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AttemptTargetKind {
+    Pending { file: String },
+    Confirmed { replica: ReplicaId, file: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttemptTarget {
+    workspace_dir: PathBuf,
+    path: PathBuf,
+    kind: AttemptTargetKind,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AttemptPayload<'a> {
+    events: &'a [Value],
+    replica: ReplicaId,
+    id: EventId,
+}
+
+impl<'a> AttemptPayload<'a> {
+    pub fn parse(events: &'a [Value]) -> Result<Self, Error> {
+        let first = events.first().ok_or_else(|| {
+            Error::Validation("an attempt must contain at least one event".to_owned())
+        })?;
+        let writer = first
+            .get("replica")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let replica = super::checked_replica(writer)?;
+        let id = first.get("id").and_then(Value::as_str).unwrap_or_default();
+        let id = EventId::parse(id).ok_or_else(|| {
+            Error::Validation(format!(
+                "attempt id {id:?} is not a canonical attempt identifier"
+            ))
+        })?;
+        if !events
+            .iter()
+            .skip(1)
+            .all(|event| event.get("replica").and_then(Value::as_str) == Some(writer))
+        {
+            return Err(Error::Validation(format!(
+                "attempt events must all belong to replica {replica}"
+            )));
+        }
+        Ok(Self {
+            events,
+            replica,
+            id,
+        })
+    }
+
+    pub fn events(self) -> &'a [Value] {
+        self.events
+    }
+
+    pub fn replica(self) -> ReplicaId {
+        self.replica
+    }
+
+    pub fn confirmed(self, ws: &Workspace) -> AttemptTarget {
+        let replica = self.replica;
+        let file = format!("{}.json", self.id);
+        let path = ws
+            .events_dir
+            .join(replica.as_str())
+            .join(layout::CLAIMS)
+            .join(&file);
+        AttemptTarget {
+            workspace_dir: ws.dir.clone(),
+            path,
+            kind: AttemptTargetKind::Confirmed { replica, file },
+        }
+    }
+
+    pub fn pending(self, ws: &Workspace) -> (AttemptTarget, PathBuf) {
+        let file = format!("{}.json", self.id);
+        let folder = pending_dir(ws);
+        let receipt = folder.join(format!("{}.command", self.id));
+        let target = AttemptTarget {
+            workspace_dir: ws.dir.clone(),
+            path: folder.join(&file),
+            kind: AttemptTargetKind::Pending { file },
+        };
+        (target, receipt)
+    }
+}
+
+impl AttemptTarget {
+    pub fn parse(ws: &Workspace, path: &Path) -> Result<Self, Error> {
+        let invalid = || {
+            Error::Validation(format!(
+                "{} is not a canonical attempt path",
+                path.display()
+            ))
+        };
+        let pending = pending_dir(ws);
+        if let Ok(rel) = path.strip_prefix(&pending) {
+            let mut parts = rel.components();
+            let Some(Component::Normal(file)) = parts.next() else {
+                return Err(invalid());
+            };
+            let Some(file) = file.to_str().filter(|name| is_attempt_file(name)) else {
+                return Err(invalid());
+            };
+            if parts.next().is_some() {
+                return Err(invalid());
+            }
+            return Ok(Self {
+                workspace_dir: ws.dir.clone(),
+                path: path.to_path_buf(),
+                kind: AttemptTargetKind::Pending {
+                    file: file.to_owned(),
+                },
+            });
+        }
+        let Ok(rel) = path.strip_prefix(&ws.events_dir) else {
+            return Err(invalid());
+        };
+        let components: Vec<&str> = rel
+            .components()
+            .map(|part| match part {
+                Component::Normal(name) => name.to_str(),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(invalid)?;
+        let [machine, claims, file] = components.as_slice() else {
+            return Err(invalid());
+        };
+        let replica = super::checked_replica(machine)?;
+        if *claims != layout::CLAIMS || !is_attempt_file(file) {
+            return Err(invalid());
+        }
+        Ok(Self {
+            workspace_dir: ws.dir.clone(),
+            path: path.to_path_buf(),
+            kind: AttemptTargetKind::Confirmed {
+                replica,
+                file: (*file).to_owned(),
+            },
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn into_path(self) -> PathBuf {
+        self.path
+    }
+
+    fn check_workspace(&self, ws: &Workspace) -> Result<(), Error> {
+        if ws.dir != self.workspace_dir {
+            return Err(Error::Validation(format!(
+                "{} does not belong to workspace {}",
+                self.path.display(),
+                ws.dir.display()
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn check(&self, ws: &Workspace) -> Result<CheckedAttemptTarget, Error> {
+        self.check_workspace(ws)?;
+        match &self.kind {
+            AttemptTargetKind::Pending { .. } => {
+                paths::check_pending_attempt_path(ws, &self.path)?;
+            }
+            AttemptTargetKind::Confirmed { replica, file } => {
+                paths::check_confirmed_attempt_path(ws, *replica, file, &self.path)?;
+            }
+        }
+        Ok(CheckedAttemptTarget {
+            target: self.clone(),
+        })
+    }
+}
+
+impl AsRef<Path> for AttemptTarget {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckedAttemptTarget {
+    target: AttemptTarget,
+}
+
+impl CheckedAttemptTarget {
+    pub fn path(&self) -> &Path {
+        self.target.path()
+    }
+
+    pub fn into_path(self) -> PathBuf {
+        self.target.into_path()
+    }
+
+    fn write_with(
+        &self,
+        ws: &Workspace,
+        events: &[Value],
+        naming: Naming<'_>,
+    ) -> Result<(), Error> {
+        self.target.check_workspace(ws)?;
+        let data = encode_events(events)?;
+        let failpoints = &ws.settings.failpoints;
+        let (hops, file): (Vec<&str>, &str) = match &self.target.kind {
+            AttemptTargetKind::Pending { file } => (vec![layout::PENDING], file.as_str()),
+            AttemptTargetKind::Confirmed { replica, file } => (
+                vec![layout::EVENTS, replica.as_str(), layout::CLAIMS],
+                file.as_str(),
+            ),
+        };
+        let (parent_fd, parent_path) = open_private_dir_nofollow(&ws.dir, &hops, failpoints)?;
+        if matches!(naming, Naming::Now) && first_claim(&parent_path, self.path()) {
+            flush_up_to(&parent_path, &ws.settings.home()?, failpoints)?;
+        }
+        write_attempt_in_dir(&parent_fd, &parent_path, file, &data, naming, failpoints)?;
+        ws.forget_claims(self.path());
+        Ok(())
+    }
+
+    pub fn write(&self, ws: &Workspace, events: &[Value]) -> Result<(), Error> {
+        self.write_with(ws, events, Naming::Now)
+    }
+
+    pub fn write_unflushed(
+        &self,
+        ws: &Workspace,
+        events: &[Value],
+        unflushed: &mut Unflushed,
+    ) -> Result<(), Error> {
+        self.write_with(ws, events, Naming::Batch(unflushed))
+    }
+}
+
+impl AsRef<Path> for CheckedAttemptTarget {
+    fn as_ref(&self) -> &Path {
+        self.path()
+    }
+}
+
+pub fn validated_attempt_path(ws: &Workspace, events: &[Value]) -> Result<AttemptTarget, Error> {
+    Ok(AttemptPayload::parse(events)?.confirmed(ws))
+}
+
+pub fn write_attempt_file(ws: &Workspace, path: &Path, events: &[Value]) -> Result<(), Error> {
+    AttemptTarget::parse(ws, path)?.check(ws)?.write(ws, events)
+}
+
+fn first_claim(claims: &Path, path: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(claims) else {
+        return true;
+    };
+    !entries.filter_map(Result::ok).any(|entry| {
+        let other = entry.path();
+        other.as_os_str().as_bytes().ends_with(b".json") && other != path
+    })
+}
+
+pub fn pending_dir(ws: &Workspace) -> PathBuf {
+    ws.dir.join(layout::PENDING)
+}
+
+pub fn ensure_pending_writable(ws: &Workspace) -> Result<(), Error> {
+    check_dir_writable(&pending_dir(ws))
+}
+
+pub fn pending_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
+    pending_entries(ws, ".json")
+}
+
+pub fn receipt_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
+    pending_entries(ws, ".command")
+}
+
+fn pending_entries(ws: &Workspace, suffix: &str) -> Result<Vec<PathBuf>, Error> {
+    let dir = pending_dir(ws);
+    reject_symlink_dir(&dir)?;
+    Ok(dir_entries(&dir)?
+        .into_iter()
+        .filter(|path| has_suffix(path, suffix))
+        .collect())
+}
+
+pub fn pending_paths(ws: &Workspace, events: &[Value]) -> Option<(PathBuf, PathBuf)> {
+    let id = events
+        .first()?
+        .get("id")?
+        .as_str()
+        .filter(|id| !id.is_empty())?;
+    let folder = pending_dir(ws);
+    Some((
+        folder.join(format!("{id}.json")),
+        folder.join(format!("{id}.command")),
+    ))
+}
+
+pub fn read_attempt(path: &Path, problems: Option<&mut Vec<Problem>>) -> Vec<Value> {
+    attempt_events(path, std::fs::read(path).ok().as_deref(), problems)
+}
+
+fn attempt_events(
+    path: &Path,
+    data: Option<&[u8]>,
+    problems: Option<&mut Vec<Problem>>,
+) -> Vec<Value> {
+    let origin = path.display().to_string();
+    match data {
+        Some(data) => journal::read_attempt(data, &origin, problems),
+        None => {
+            if let Some(problems) = problems {
+                problems.push(unreadable_attempt(origin));
+            }
+            Vec::new()
+        }
+    }
+}
+
+pub(super) fn unreadable_attempt(origin: String) -> Problem {
+    Problem {
+        event: None,
+        origin,
+        problem: "attempt file is unreadable".to_owned(),
+    }
+}
+
+pub struct PendingLoaded {
+    pub listed: Vec<PathBuf>,
+    pub attempts: Vec<Vec<Value>>,
+}
+
+pub fn load_pending(ws: &Workspace) -> Result<Vec<Vec<Value>>, Error> {
+    Ok(PendingRead::View(ws).load()?.attempts)
+}
+
+pub fn load_pending_files(ws: &Workspace) -> Result<PendingLoaded, Error> {
+    PendingRead::Snapshot(ws).load()
+}
+
+pub fn load_pending_files_into(
+    ws: &Workspace,
+    attempts: &mut Vec<Vec<Value>>,
+) -> Result<Vec<PathBuf>, Error> {
+    PendingRead::Snapshot(ws).load_into(attempts)
+}
+
+pub fn sweep_pending(lock: &WorkspaceLock<'_>) -> Result<Vec<Vec<Value>>, Error> {
+    Ok(PendingRead::Sweep(lock).load()?.attempts)
+}
+
+enum PendingRead<'a> {
+    View(&'a Workspace),
+    Snapshot(&'a Workspace),
+    Sweep(&'a WorkspaceLock<'a>),
+}
+
+impl PendingRead<'_> {
+    fn load(self) -> Result<PendingLoaded, Error> {
+        let mut attempts = Vec::new();
+        let listed = self.load_into(&mut attempts)?;
+        Ok(PendingLoaded { listed, attempts })
+    }
+
+    fn load_into(self, attempts: &mut Vec<Vec<Value>>) -> Result<Vec<PathBuf>, Error> {
+        let ws = match self {
+            Self::View(ws) | Self::Snapshot(ws) => ws,
+            Self::Sweep(lock) => lock.workspace(),
+        };
+        let listed = if matches!(self, Self::View(_)) {
+            let dir = pending_dir(ws);
+            reject_symlink_dir(&dir)?;
+            glob_ending(&dir, ".json")
+        } else {
+            pending_files(ws)?
+        };
+        ws.settings.failpoints.hit("pending.after-list");
+        for path in &listed {
+            let data = match std::fs::read(path) {
+                Ok(data) => data,
+                Err(_) if matches!(self, Self::View(_)) => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(IoError::at(&error, path).into()),
+            };
+            let events = attempt_events(path, Some(&data), None);
+            if !events.is_empty() {
+                attempts.push(events);
+            } else if matches!(self, Self::Sweep(_)) {
+                drop_unlanded(path)?;
+            }
+        }
+        Ok(listed)
+    }
+}
+
+pub fn drop_unlanded(pending: &Path) -> Result<(), Error> {
+    remove(&pending.with_extension("command"))?;
+    remove(pending)
+}
+
+pub fn remove(path: &Path) -> Result<(), Error> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(IoError::at(&error, path).into()),
+    }
+}

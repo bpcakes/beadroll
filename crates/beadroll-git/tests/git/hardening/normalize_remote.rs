@@ -1,37 +1,38 @@
-//! V7: spellings of one remote share an id; ports stay distinct.
-
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use beadroll_git::normalize_remote;
 
-fn distinct(urls: &[&str]) -> usize {
-    let set: BTreeSet<OsString> = urls
-        .iter()
-        .map(|u| normalize_remote(OsStr::new(u), Path::new("/")))
-        .collect();
-    set.len()
+fn identity(url: &str) -> OsString {
+    normalize_remote(OsStr::new(url), Path::new("/"))
 }
 
-/// normalize_remote reduces one repository's usual spellings (scp, ssh://, https with .git and a
-/// trailing slash, an https user part, host case, git://, git+ssh://) to one string, and keeps
-/// distinct ports apart.
 #[test]
 fn spellings_of_one_remote_share_an_id_and_ports_separate() {
-    let same = [
+    for url in [
         "git@github.com:Org/Repo.git",
         "ssh://git@github.com/org/repo",
         "https://github.com/org/repo.git/",
         "https://alice@GitHub.com/org/repo",
         "git://github.com/org/repo.git",
         "git+ssh://git@github.com/org/repo",
-    ];
-    assert_eq!(distinct(&same), 1);
+        "https://github.com/org/repo",
+        "ssh://git@github.com/org/repo.git",
+    ] {
+        assert_eq!(identity(url), "github.com/org/repo", "{url}");
+    }
     let ports = [
         "ssh://git@host.example/org/repo",
         "ssh://git@host.example:2222/org/repo",
         "https://host.example:8443/org/repo",
     ];
-    assert_eq!(distinct(&ports), 3);
+    assert_eq!(
+        ports
+            .map(identity)
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .len(),
+        3
+    );
 }

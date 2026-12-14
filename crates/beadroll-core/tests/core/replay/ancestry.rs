@@ -1,6 +1,3 @@
-//! What an event has seen is what its causes and its own journal say: never what the journal's
-//! order suggests, or where a copy of it was found, and a takeover only supersedes a claim it saw.
-
 use beadroll_core::event::Field;
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::op::IntegerField;
@@ -10,7 +7,6 @@ use beadroll_test_support::{Json, json, json_id};
 
 use super::builders::{actors, event_id, id_of, numbered, serial, uid};
 use super::properties::fixture::{Fixture, MISSING, conflict, issue, snapshot};
-use super::scoped_damage::row;
 
 mod detached;
 
@@ -18,13 +14,7 @@ mod detached;
 fn non_chain_same_journal_must_not_invent_ancestry() {
     let mut f = Fixture::new();
     let uid = f.issue.clone();
-    let a = f.event(
-        "set",
-        Some(&uid),
-        "a",
-        &[&uid],
-        json!({"fields": {"priority": 1}}),
-    );
+    let a = f.set_priority(&uid, "a", &uid, 1);
     let independent = f.event(
         "comment",
         Some(&uid),
@@ -32,13 +22,7 @@ fn non_chain_same_journal_must_not_invent_ancestry() {
         &[&uid],
         json!({"text": "did not see a"}),
     );
-    let b = f.event(
-        "set",
-        Some(&uid),
-        "b",
-        &[&independent],
-        json!({"fields": {"priority": 4}}),
-    );
+    let b = f.set_priority(&uid, "b", &independent, 4);
     let st = f.state();
     assert!(
         !st.full_knowledge().unwrap().saw(event_id(&b), event_id(&a)),
@@ -58,13 +42,7 @@ fn non_chain_claim_cannot_bypass_pending_predecessor() {
         &[MISSING],
         json!({"text": "missing predecessor"}),
     );
-    f.event(
-        "claim",
-        Some(&uid),
-        "a",
-        &[&uid],
-        json!({"mode": "online", "generation": 1}),
-    );
+    f.first_claim(&uid, "a", &uid);
     let st = f.state();
     assert!(
         issue(&st, &uid).claim().is_none(),
@@ -76,26 +54,13 @@ fn non_chain_claim_cannot_bypass_pending_predecessor() {
 fn identical_id_in_different_machine_journals_is_order_independent() {
     let mut f = Fixture::new();
     let uid = f.issue.clone();
-    f.event(
-        "set",
-        Some(&uid),
-        "a",
-        &[&uid],
-        json!({"fields": {"priority": 1}}),
-    );
-    f.event(
-        "set",
-        Some(&uid),
-        "b",
-        &[&uid],
-        json!({"fields": {"priority": 4}}),
-    );
+    f.set_priority(&uid, "a", &uid, 1);
+    f.set_priority(&uid, "b", &uid, 4);
     let (a, b) = (f.events[2].clone(), f.events[3].clone());
     let mut views = Vec::new();
     for order in [["a", "b"], ["b", "a"]] {
         let mut j = journal(&f.events[..2]);
         for replica in order {
-            // Machine b contains an identical misplaced copy of a, then its own concurrent edit.
             let events = if replica == "a" {
                 vec![a.clone()]
             } else {
@@ -113,7 +78,6 @@ fn identical_id_in_different_machine_journals_is_order_independent() {
     );
 }
 
-/// Q07: an inert placeholder must not invent predecessor ancestry for its tail.
 #[test]
 fn invalid_placeholder_cannot_bridge_a_broken_machine_chain() {
     let init = numbered::event(1, "init", "seed", &[], None, json!({"prefix": "ex"}));
@@ -145,7 +109,7 @@ fn invalid_placeholder_cannot_bridge_a_broken_machine_chain() {
     let Json::Object(mut members) = malformed else {
         panic!("an event is an object")
     };
-    members.insert("actor".into(), json!([])); // not an actor: the event is invalid
+    members.insert("actor".into(), json!([]));
     let malformed = Json::Object(members);
     let later = numbered::event(
         5,
@@ -172,19 +136,11 @@ fn invalid_placeholder_cannot_bridge_a_broken_machine_chain() {
     assert!(state.chain_breaks().contains_key("a"));
 }
 
-/// An identical copy of a machine's event in another machine's journal, read before or after the
-/// real one, does not reorder or break the real journal.
 #[test]
 fn identical_misplaced_duplicate_does_not_reorder_own_journal() {
     let mut f = serial::Fixture::new();
     let (init, create) = f.base();
-    let first = f.event(
-        "comment",
-        "z",
-        &[id_of(&create)],
-        Some(id_of(&create)),
-        json!({"text": "first"}),
-    );
+    let first = serial::first_comment(&f.next_id(), "z", &create, "first");
     let second = f.event(
         "comment",
         "z",
@@ -267,7 +223,7 @@ fn identical_misplaced_duplicate_does_not_change_broken_chain_result() {
             json!({
                 "title": (issue.title()),
                 "conflicts": (Json::Object(Box::new(conflicts.collect()))),
-                "integrity": (Json::Array(state.integrity().iter().map(row).collect())),
+                "integrity": (Json::Array(state.integrity().iter().map(Json::from).collect())),
                 "chain_breaks": (Json::Object(Box::new(breaks.collect())))
             })
         };

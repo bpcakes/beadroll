@@ -1,24 +1,14 @@
-//! Local gits at once: finding the workspace asks the combined `rev-parse`, origin's `config` and,
-//! where the tree may lack `.beadroll.json`, the committed copy's `cat-file`, and none waits for
-//! another.
-//!
-//! All are started from the calling thread, one after the other, so that none can inherit a
-//! descriptor another's start had not yet marked close-on-exec; each runs as the runner runs every
-//! git, and one started before is killed and reaped if it is never waited for.
-
 use std::fs::File;
 use std::io;
+use std::path::PathBuf;
 use std::process::Child;
 
 use crate::KillScope;
 use crate::error::{Error, IoError};
-use crate::runner::{Git, Output, finished, kill};
+use crate::runner::{Git, Output, finished, kill, spawn_error};
 
 impl Git<'_> {
-    /// Runs this git and `others` at once, each as [`Git::run`] runs it: `others` started first, in
-    /// order, then this one run to its end, then `others` waited for. For local questions; when one
-    /// has a time limit, each runs on its own, in turn.
-    pub fn run_alongside<const N: usize>(
+    pub(crate) fn run_alongside<const N: usize>(
         self,
         others: [Git<'_>; N],
     ) -> (Result<Output, Error>, [Result<Output, Error>; N]) {
@@ -33,36 +23,35 @@ impl Git<'_> {
     }
 }
 
-/// A git started by [`Git::run_alongside`] and not yet waited for; dropped unfinished, it is killed
-/// with its helpers and reaped.
 struct Running {
     child: Option<Child>,
     out: File,
     err: File,
+    tmp: PathBuf,
 }
 
 impl Running {
-    /// Starts `git`, to be waited for later.
     fn start(git: &Git<'_>) -> Result<Running, Error> {
-        let (mut command, out, err) = git.prepare()?;
-        let child = command
+        let mut prepared = git.prepare()?;
+        let child = prepared
+            .command
             .spawn()
-            .map_err(|e| Error::Io(IoError::at(&e, "git")))?;
+            .map_err(|e| spawn_error(&prepared.command, &e))?;
         Ok(Running {
             child: Some(child),
-            out,
-            err,
+            out: prepared.stdout,
+            err: prepared.stderr,
+            tmp: git.tmp().to_path_buf(),
         })
     }
 
-    /// Waits for git and returns what it did.
     fn finish(mut self) -> Result<Output, Error> {
         let status = match self.child.take() {
             Some(mut child) => child.wait(),
             None => Err(io::Error::other("the git was already waited for")),
         };
         let status = status.map_err(|e| Error::Io(IoError::bare(&e)))?;
-        finished(status, &self.out, &self.err)
+        finished(status, &self.out, &self.err, &self.tmp)
     }
 }
 
@@ -100,11 +89,20 @@ mod tests {
             [(OsString::from("PATH"), OsString::from("/nonexistent"))],
             None,
             std::env::temp_dir(),
-        );
+        )
+        .unwrap();
         let (a, [b]) = empty
             .git(["--version"])
             .run_alongside([empty.git(["--version"])]);
         assert_eq!(a.unwrap_err().to_string(), "No such file or directory: git");
         assert_eq!(b.unwrap_err().to_string(), "No such file or directory: git");
+
+        let gone = _dir.path().join("deleted-worktree");
+        let missing_dir = env.with_dir(gone);
+        let (a, [b]) = missing_dir
+            .git(["--version"])
+            .run_alongside([missing_dir.git(["--version"])]);
+        assert!(a.unwrap_err().to_string().contains("deleted-worktree"));
+        assert!(b.unwrap_err().to_string().contains("deleted-worktree"));
     }
 }

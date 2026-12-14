@@ -1,32 +1,123 @@
-//! `bead blocked`, `bead search` and `bead lint`: questions about the whole tracker.
+mod lint;
+mod snippets;
 
-use std::ffi::OsStr;
+use std::collections::BTreeSet;
+use std::ffi::OsString;
 
-use beadroll_core::event::{DONE, Field};
-use beadroll_core::json::{Object, Value};
+pub(crate) use self::lint::lint;
+use self::snippets::{MatchSnippet, collect_matches, has_match};
+
+use beadroll_core::event::DONE;
+use beadroll_core::id::EventId;
+use beadroll_core::json::Value;
 use beadroll_core::state::Issue;
-use beadroll_core::text::str_of;
-use beadroll_store::{view, view_outline};
+use beadroll_core::view::Brief;
 
-use super::{Context, Failure, Line, Outcome, Tone, listed, need_tracker, row};
-use crate::commands::SearchScope;
+use super::list::{FilterArgs, build_filters};
+use super::select::{Filters, matching};
+use super::statuses::filterable;
+use super::{
+    Context, Failure, Line, Lookup, OutputMode, Reply, SEARCH_FIELDS, SearchScope, Tone, first,
+    parse_fields, row, say_not_shown,
+};
 
-/// Open issues something holds back, by key, each with the issues blocking it: every issue's
-/// blockers are listed once for all of them (`State::blocker_lists`, roll-lqjj.24), so that a deep
-/// tree is not walked up once for each issue in it.
-pub(crate) fn blocked(ctx: &Context<'_>) -> Result<Outcome, Failure> {
-    let st = view_outline(ctx.ws)?;
-    need_tracker(&st)?;
-    let lists = st.blocker_lists();
-    let mut items: Vec<(&Issue, Vec<&Issue>)> = (st.issues())
-        // done as readiness and `show` judge it: a closed status still disputed is not done
-        .filter(|i| !st.is_done(i))
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BlockedView {
+    #[default]
+    Issues,
+    Bottlenecks,
+}
+
+pub(crate) struct BlockedArgs {
+    pub(crate) root: Option<OsString>,
+    pub(crate) view: BlockedView,
+    pub(crate) lookup: Lookup,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SnippetMode {
+    #[default]
+    Hide,
+    Show,
+}
+
+pub(crate) struct SearchArgs {
+    pub(crate) query: OsString,
+    pub(crate) scope: SearchScope,
+    pub(crate) status: Vec<OsString>,
+    pub(crate) filters: FilterArgs,
+    pub(crate) epic: Option<OsString>,
+    pub(crate) parent: Option<OsString>,
+    pub(crate) snippets: SnippetMode,
+    pub(crate) lookup: Lookup,
+}
+
+struct BlockedIssue {
+    brief: Brief,
+    blocked_by: Vec<String>,
+}
+
+impl From<BlockedIssue> for Value {
+    fn from(item: BlockedIssue) -> Value {
+        item.brief
+            .into_fields()
+            .with("blocked_by", item.blocked_by)
+            .into_value()
+    }
+}
+
+struct BottleneckItem {
+    brief: Brief,
+    effective_priority: Value,
+    blocks_count: usize,
+    blocked_ids: Vec<String>,
+}
+
+impl From<BottleneckItem> for Value {
+    fn from(item: BottleneckItem) -> Value {
+        item.brief
+            .into_fields()
+            .with("effective_priority", item.effective_priority)
+            .with("blocks_count", item.blocks_count as i64)
+            .with("blocked_ids", item.blocked_ids)
+            .into_value()
+    }
+}
+
+pub(crate) fn blocked(ctx: &Context<'_>, args: &BlockedArgs) -> Result<Reply, Failure> {
+    let root = args.lookup.parse_optional(args.root.as_deref())?;
+    let st = ctx.tracker_outline()?;
+    let scope: Option<BTreeSet<EventId>> = match root {
+        Some(target) => {
+            let uid = target.resolve(&st)?.uid();
+            Some(st.subtree(uid, beadroll_core::query::Subtree::IncludingRoot))
+        }
+        None => None,
+    };
+    if args.view == BlockedView::Bottlenecks {
+        return Ok(bottlenecks(st, scope.as_ref()));
+    }
+    let candidates: Vec<&Issue> = match &scope {
+        Some(allowed) => allowed
+            .iter()
+            .filter_map(|uid| st.issue(*uid))
+            .filter(|i| !st.is_done(i))
+            .collect(),
+        None => st.issues().filter(|i| !st.is_done(i)).collect(),
+    };
+    let lists = if scope.is_some() {
+        st.blocker_lists_for(&candidates)
+    } else {
+        st.blocker_lists()
+    };
+    let mut items: Vec<(&Issue, Vec<&Issue>)> = candidates
+        .into_iter()
         .map(|i| (i, lists.of(i)))
         .filter(|(_, blockers)| !blockers.is_empty())
         .collect();
     items.sort_by(|(a, _), (b, _)| a.key().cmp(b.key()));
-    let mut result = Vec::new();
-    let mut lines: Vec<Line> = Vec::new();
+    let mut result = Vec::with_capacity(items.len());
+    let mut lines: Vec<Line> = Vec::with_capacity(items.len());
     for (issue, blockers) in items {
         let blockers: Vec<String> = blockers.iter().map(|b| b.key().to_owned()).collect();
         lines.push(
@@ -34,58 +125,113 @@ pub(crate) fn blocked(ctx: &Context<'_>) -> Result<Outcome, Failure> {
                 .with(Tone::Plain, "  ⟵ ")
                 .with(Tone::Id, blockers.join(", ")),
         );
-        let mut item = st.brief(issue);
-        item.insert("blocked_by".into(), Value::from(blockers));
-        result.push(Value::from(item));
+        result.push(Value::from(BlockedIssue {
+            brief: st.brief(issue),
+            blocked_by: blockers,
+        }));
     }
     if lines.is_empty() {
         lines.push("Nothing is blocked".into());
     }
-    Ok(Outcome::new(Value::Array(result), lines).answered_from(st))
+    Ok(Reply::new(Value::Array(result), lines).answered_from(st))
 }
 
-/// Issues whose key, title, texts or comments contain `query`, ignoring case; open issues unless
-/// `scope` is `All`. A query that is not UTF-8 matches nothing.
-pub(crate) fn search(
-    ctx: &Context<'_>,
-    query: &OsStr,
-    scope: SearchScope,
-) -> Result<Outcome, Failure> {
-    let st = view(ctx.ws)?;
-    need_tracker(&st)?;
-    let needle = query.to_str().map(str::to_lowercase);
-    let mut hits: Vec<&Issue> = Vec::new();
-    for issue in st.issues() {
-        if DONE.contains(&issue.status()) && scope == SearchScope::Open {
-            continue;
+fn bottlenecks(st: beadroll_core::state::State, scope: Option<&BTreeSet<EventId>>) -> Reply {
+    let (result, lines) = {
+        let readiness = st.readiness();
+        let found = st.bottlenecks(&readiness, scope);
+        let mut result = Vec::with_capacity(found.len());
+        let mut lines = Vec::with_capacity(found.len());
+        for entry in found {
+            let blocked_ids: Vec<String> =
+                entry.blocked.iter().map(|i| i.key().to_owned()).collect();
+            let count = blocked_ids.len();
+            let shown: Vec<&str> = blocked_ids.iter().take(5).map(String::as_str).collect();
+            let suffix = if count > 5 {
+                format!(", +{}", count - 5)
+            } else {
+                String::new()
+            };
+            lines.push(
+                row(&st, entry.blocker)
+                    .with(Tone::Plain, format!("  ⟶ blocks {count}: "))
+                    .with(Tone::Id, format!("{}{suffix}", shown.join(", "))),
+            );
+            result.push(Value::from(BottleneckItem {
+                brief: st.brief(entry.blocker),
+                effective_priority: Value::from(entry.effective_priority.number()),
+                blocks_count: count,
+                blocked_ids,
+            }));
         }
-        let Some(needle) = &needle else {
-            continue;
+        if lines.is_empty() {
+            lines.push("No bottlenecks".into());
+        }
+        (result, lines)
+    };
+    Reply::new(Value::Array(result), lines).answered_from(st)
+}
+
+struct SearchHit {
+    brief: Brief,
+    matches: Vec<MatchSnippet>,
+}
+
+impl From<SearchHit> for Value {
+    fn from(hit: SearchHit) -> Value {
+        hit.brief
+            .into_fields()
+            .with_non_empty("matches", hit.matches)
+            .into_value()
+    }
+}
+
+pub(crate) fn search(ctx: &Context<'_>, args: &SearchArgs) -> Result<Reply, Failure> {
+    let projected = parse_fields(&args.filters.fields, SEARCH_FIELDS)?;
+    let epic = args.lookup.parse_optional(args.epic.as_deref())?;
+    let parent = args.lookup.parse_optional(args.parent.as_deref())?;
+    let filters = Filters {
+        all: args.scope == SearchScope::All,
+        deferred: true,
+        parent,
+        ..build_filters(&args.status, &args.filters, None, &[], args.lookup)?
+    };
+    let needle = args.query.to_str().map(str::to_lowercase);
+    let (st, candidate_uids) = ctx.select_issues(|st| {
+        filterable(st, &filters.status)?;
+        let beneath = match &epic {
+            Some(root) => Some(st.subtree(
+                root.resolve(st)?.uid(),
+                beadroll_core::query::Subtree::IncludingRoot,
+            )),
+            None => None,
         };
-        let hydrated = issue.hydrated()?;
-        let mut haystack: Vec<String> = vec![issue.key().to_owned(), issue.title().to_owned()];
-        for field in [
-            Field::Description,
-            Field::AcceptanceCriteria,
-            Field::Notes,
-            Field::Design,
-            Field::ExternalRef,
-        ] {
-            let text = hydrated
-                .get(field)
-                .filter(|v| v.truthy())
-                .map(str_of)
-                .unwrap_or_default();
-            haystack.push(text);
+        let candidates = matching(st, &filters)?;
+        if needle.is_none() {
+            return Ok(Vec::new());
         }
-        for comment in hydrated.comments() {
-            haystack.push(comment.get("text").map(|t| str_of(&t)).unwrap_or_default());
-        }
-        if haystack
-            .iter()
-            .any(|text| text.to_lowercase().contains(needle.as_str()))
-        {
-            hits.push(issue);
+        Ok(candidates
+            .into_iter()
+            .filter(|issue| {
+                beneath
+                    .as_ref()
+                    .is_none_or(|set| set.contains(&issue.uid()))
+                    && !(args.status.is_empty()
+                        && args.scope == SearchScope::Open
+                        && DONE.contains(&issue.status()))
+            })
+            .map(Issue::uid)
+            .collect())
+    })?;
+    let mut hits: Vec<&Issue> = Vec::new();
+    if let Some(needle) = &needle {
+        for uid in candidate_uids {
+            let Some(issue) = st.issue(uid) else {
+                continue;
+            };
+            if has_match(issue, needle)? {
+                hits.push(issue);
+            }
         }
     }
     hits.sort_by(|a, b| {
@@ -93,53 +239,32 @@ pub(crate) fn search(
             .cmp(&b.priority())
             .then_with(|| a.key().cmp(b.key()))
     });
-    let (result, lines) = listed(&st, &hits, "No matches");
-    Ok(Outcome::new(result, lines).answered_from(st))
-}
-
-/// Open tasks, bugs and features without acceptance criteria, by key.
-pub(crate) fn lint(ctx: &Context<'_>) -> Result<Outcome, Failure> {
-    let st = view(ctx.ws)?;
-    need_tracker(&st)?;
-    let mut missing = Vec::new();
-    for issue in st.issues() {
-        if DONE.contains(&issue.status())
-            || !matches!(issue.issue_type(), "task" | "bug" | "feature")
-        {
-            continue;
+    let (hits, left_out) = first(hits, &args.filters.limit);
+    let want_snippets = ctx.output == OutputMode::Json || args.snippets == SnippetMode::Show;
+    let mut lines: Vec<Line> = Vec::new();
+    let mut items: Vec<Value> = Vec::with_capacity(hits.len());
+    for issue in hits {
+        let matches = match (want_snippets, &needle) {
+            (true, Some(needle)) => collect_matches(issue, needle)?,
+            _ => Vec::new(),
+        };
+        lines.push(row(&st, issue));
+        if args.snippets == SnippetMode::Show {
+            for m in &matches {
+                lines.push(Line::toned(
+                    Tone::Dim,
+                    format!("  ↳ {}: {}", m.field, m.snippet),
+                ));
+            }
         }
-        let issue = issue.hydrated()?;
-        if !issue
-            .get(Field::AcceptanceCriteria)
-            .is_some_and(Value::truthy)
-        {
-            missing.push(issue);
-        }
+        items.push(Value::from(SearchHit {
+            brief: st.brief(issue),
+            matches,
+        }));
     }
-    missing.sort_by(|a, b| a.key().cmp(b.key()));
-    let problem = "missing acceptance criteria";
-    let findings: Vec<Value> = missing
-        .iter()
-        .map(|issue| {
-            let mut item = Object::new();
-            item.insert("id".into(), Value::from(issue.key()));
-            item.insert(
-                "title".into(),
-                issue.get(Field::Title).cloned().unwrap_or(Value::Null),
-            );
-            item.insert("problem".into(), Value::from(problem));
-            Value::from(item)
-        })
-        .collect();
-    let mut lines: Vec<String> = missing
-        .iter()
-        .map(|issue| format!("{}: {problem}", issue.key()))
-        .collect();
     if lines.is_empty() {
-        lines.push("Clean".to_owned());
+        lines.push("No matches".into());
     }
-    let mut result = Object::new();
-    result.insert("count".into(), Value::from(findings.len() as i64));
-    result.shift_insert(0, "findings".into(), Value::Array(findings));
-    Ok(Outcome::new(result, lines).answered_from(st))
+    say_not_shown(&mut lines, items.len(), left_out, "match", "matches");
+    Ok(Reply::new(Value::Array(items), lines).projected_from(st, projected))
 }

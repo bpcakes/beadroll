@@ -1,14 +1,8 @@
-//! The coverage report (roll-k2wy.14.5): the nightly makes it over the slow suites as well, with
-//! the cargo-llvm-cov that `cargo xtask coverage` names, and keeps it, whether the suites passed or
-//! not. `problems` reads the workflow as text, so that each way of spoiling the job is a test
-//! against an edited copy.
-
 use super::{read, uncommented};
 use crate::coverage::CARGO_LLVM_COV;
 
 const NIGHTLY: &str = ".github/workflows/rust-nightly.yml";
 
-/// Where the job `name` is in `workflow`: from its line to the next job's, or the end.
 fn job_range(workflow: &str, name: &str) -> Option<std::ops::Range<usize>> {
     let header = format!("  {name}:\n");
     let start = if workflow.starts_with(&header) {
@@ -18,7 +12,6 @@ fn job_range(workflow: &str, name: &str) -> Option<std::ops::Range<usize>> {
     };
     let mut offset = start + header.len();
     for line in workflow.get(offset..)?.split_inclusive('\n') {
-        // a sibling job: two spaces in, a name, a colon
         let sibling = line.starts_with("  ")
             && !line.starts_with("   ")
             && !line.trim_start().starts_with('#')
@@ -31,12 +24,10 @@ fn job_range(workflow: &str, name: &str) -> Option<std::ops::Range<usize>> {
     Some(start..offset)
 }
 
-/// The text of the job `name`.
 fn job<'a>(workflow: &'a str, name: &str) -> Option<&'a str> {
     workflow.get(job_range(workflow, name)?)
 }
 
-/// The steps of a job: each from its `- ` line to the next one's.
 fn steps(job: &str) -> Vec<&str> {
     let mut starts: Vec<usize> = job
         .match_indices("\n      - ")
@@ -49,7 +40,6 @@ fn steps(job: &str) -> Vec<&str> {
         .collect()
 }
 
-/// The value of the `key:` line of `text` that has `indent` spaces before it.
 fn value<'a>(text: &'a str, indent: usize, key: &str) -> Option<&'a str> {
     let prefix = format!("{}{key}: ", " ".repeat(indent));
     text.lines()
@@ -57,7 +47,6 @@ fn value<'a>(text: &'a str, indent: usize, key: &str) -> Option<&'a str> {
         .map(str::trim)
 }
 
-/// What is wrong with the coverage job of `workflow`, one line each; nothing when it is right.
 fn problems(workflow: &str) -> Vec<String> {
     let workflow = uncommented(workflow);
     let Some(coverage) = job(&workflow, "coverage") else {
@@ -76,9 +65,7 @@ fn problems(workflow: &str) -> Vec<String> {
     found
 }
 
-/// What is wrong with the job as a whole: where it runs, for how long, and whether it runs.
 fn job_problems(coverage: &str, found: &mut Vec<String>) {
-    // The runner the tool pins and the timing were measured on, and a bound that stops a hang.
     if value(coverage, 4, "runs-on") != Some("ubuntu-latest") {
         found.push("the job does not run on ubuntu-latest (runs-on)".to_owned());
     }
@@ -100,7 +87,6 @@ fn job_problems(coverage: &str, found: &mut Vec<String>) {
     }
 }
 
-/// What is wrong with the toolchain and the tools the job installs.
 fn install_problems(steps: &[&str], found: &mut Vec<String>) {
     let tools = |step: &&str| {
         step.lines()
@@ -109,7 +95,6 @@ fn install_problems(steps: &[&str], found: &mut Vec<String>) {
     if !steps.iter().any(tools) {
         found.push("the toolchain has no llvm-tools".to_owned());
     }
-    // The version, exactly: `cargo-llvm-cov@0.8.70` is not `cargo-llvm-cov@0.8.7`.
     let pinned = format!("cargo-llvm-cov@{CARGO_LLVM_COV}");
     let installed = (steps.iter())
         .filter_map(|step| value(step, 10, "tool"))
@@ -121,7 +106,6 @@ fn install_problems(steps: &[&str], found: &mut Vec<String>) {
     }
 }
 
-/// What is wrong with the step that makes the report.
 fn run_problems(steps: &[&str], found: &mut Vec<String>) {
     let Some(step) = steps.iter().find(|step| step.contains("xtask coverage")) else {
         found.push("no step makes the report".to_owned());
@@ -146,7 +130,6 @@ fn run_problems(steps: &[&str], found: &mut Vec<String>) {
     }
 }
 
-/// What is wrong with the step that keeps the report.
 fn upload_problems(steps: &[&str], found: &mut Vec<String>) {
     let Some(step) = steps
         .iter()
@@ -185,7 +168,6 @@ fn the_nightly_makes_the_report_with_pinned_tools_and_keeps_it() {
     assert!(found.is_empty(), "\n{}", found.join("\n"));
 }
 
-/// `workflow` with `from` replaced by `to` in the job `name`, where it must be once.
 fn edited(workflow: &str, name: &str, from: &str, to: &str) -> String {
     let range = job_range(workflow, name).expect("the job");
     let text = &workflow[range.clone()];
@@ -198,8 +180,6 @@ fn edited(workflow: &str, name: &str, from: &str, to: &str) -> String {
     )
 }
 
-/// Every edit of `spoiled`, each of the nightly workflow with what `problems` must then say of
-/// it, is found among the problems of the workflow it gives.
 fn each_is_found(spoiled: impl IntoIterator<Item = (&'static str, String)>) {
     for (expected, workflow) in spoiled {
         let found = problems(&workflow);
@@ -210,13 +190,10 @@ fn each_is_found(spoiled: impl IntoIterator<Item = (&'static str, String)>) {
     }
 }
 
-/// The nightly workflow with `from` replaced by `to` in its coverage job.
 fn coverage_edited(from: &str, to: &str) -> String {
     edited(&read(NIGHTLY), "coverage", from, to)
 }
 
-/// The job runs the whole coverage, stress and sweep included, fails when it fails, has its
-/// tools, and runs on Linux on every schedule.
 #[test]
 fn every_way_of_spoiling_how_the_job_runs_is_found() {
     let nightly = read(NIGHTLY);
@@ -294,8 +271,6 @@ fn every_way_of_spoiling_how_the_job_runs_is_found() {
     ]);
 }
 
-/// The job keeps its report whatever its suites did: uploaded by itself, under its name, with
-/// both of its files, for thirty days.
 #[test]
 fn every_way_of_losing_the_coverage_report_is_found() {
     let nightly = read(NIGHTLY);
@@ -306,7 +281,6 @@ fn every_way_of_losing_the_coverage_report_is_found() {
         .expect("the upload step");
     let change = coverage_edited;
     let moved = {
-        // the upload step now ends the file, in the slow job
         let without = change(upload, "");
         format!("{}\n{upload}", without.trim_end())
     };
@@ -316,7 +290,6 @@ fn every_way_of_losing_the_coverage_report_is_found() {
             "lost when a suite fails",
             change(cancelled, "        if: ${{ success() }}\n"),
         ),
-        // the condition only in a comment
         (
             "lost when a suite fails",
             change(cancelled, "        # if: ${{ !cancelled() }}\n"),
@@ -351,7 +324,6 @@ fn comments_are_not_what_a_job_does() {
         uncommented("a: 1 # one\n# two\n  b: 2\n"),
         "a: 1\n\n  b: 2\n"
     );
-    // an action's pinned commit and its version in a comment
     assert_eq!(
         uncommented("      uses: actions/checkout@de0fac # v6\n"),
         "      uses: actions/checkout@de0fac\n"

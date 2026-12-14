@@ -1,15 +1,9 @@
-//! Store hardening tests.
-
-/// G25: the first remote used (origin included) was frozen as "last used" and outranked origin
-/// forever.
 mod first_sync_remote_is_frozen {
     use std::ffi::OsString;
 
-    use beadroll_core::json::{Object, Value};
-    use beadroll_store::Workspace;
+    use beadroll_core::json::Value;
+    use beadroll_store::{Configuration, Workspace};
 
-    /// G25: a meta.json remote that is origin in another spelling (https saved, origin since
-    /// switched to ssh after a token expired) never outranks origin.
     #[test]
     fn origin_remembered_by_an_older_version_is_not_preferred() {
         let root = tempfile::tempdir().unwrap();
@@ -20,7 +14,7 @@ mod first_sync_remote_is_frozen {
             "legacy-ws",
             Some(OsString::from("repo")),
             Some(OsString::from("git@example.invalid:org/repo.git")),
-            Object::new(),
+            Configuration::default(),
         )
         .unwrap();
         std::fs::create_dir_all(&ws.dir).unwrap();
@@ -30,7 +24,7 @@ mod first_sync_remote_is_frozen {
         )
         .unwrap();
         assert_eq!(
-            ws.remote(None).unwrap(),
+            ws.endpoint(None).unwrap().map(|ep| ep.url.into_os_string()),
             Some(OsString::from("git@example.invalid:org/repo.git")),
             "the remembered spelling of origin outranks origin itself"
         );
@@ -45,17 +39,12 @@ mod first_sync_remote_is_frozen {
     }
 }
 
-/// G32: booleans and out-of-range integers were accepted for `priority`/`estimated_minutes`; br
-/// refused the export.
 mod integer_fields_stay_beads_readable {
     use beadroll_core::journal::Journal;
     use beadroll_core::replay::replay;
     use beadroll_store::read_attempt;
     use beadroll_test_support::{Json, json};
 
-    /// G32 (the guard half; the CLI half drives import, create and update): the stricter integer
-    /// rule is for writes only. Events already written with a boolean priority, or an estimate of
-    /// any sign or size, keep their issue and their attempt.
     #[test]
     fn reads_keep_events_with_booleans_and_estimates_beads_cannot_read() {
         let base = "01a00000-0000-7000-8000-00000000000";
@@ -109,25 +98,13 @@ mod integer_fields_stay_beads_readable {
     }
 }
 
-/// G57: A lone surrogate in a journal line replayed unreported, then `export -o` crashed, which
-/// this pins.
 mod lone_surrogate_in_a_journal_is_scoped {
     use beadroll_store::read_attempt;
+    use beadroll_test_support::events::id_now;
 
-    /// G57: an attempt file whose text holds a lone surrogate is not UTF-8 text, so its line is
-    /// not valid JSON: the attempt is ignored whole and reported, and nothing it holds can reach
-    /// a print or an export (until roll-lqjj.53 the surrogate read as U+FFFD and was reported).
     #[test]
     fn attempt_file_with_a_lone_surrogate_is_reported_and_ignored() {
-        let millis = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis();
-        let id = |n: u128| {
-            beadroll_core::id::EventId::from_u128((millis << 80) | (0x7 << 76) | (0b10 << 62) | n)
-                .to_string()
-        };
-        let (claim, issue) = (id(3), id(4));
+        let (claim, issue) = (id_now(3), id_now(4));
         let line = format!(
             r#"{{"v": 1, "id": "{claim}", "replica": "fffffff0", "deps": [], "actor": {{"agent": "human", "thread": "t\ud800"}}, "op": "claim", "issue": "{issue}", "data": {{"generation": 1}}}}"#
         );

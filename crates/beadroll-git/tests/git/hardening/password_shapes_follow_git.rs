@@ -1,6 +1,3 @@
-//! V7: `without_password` drops exactly the secrets git would send.
-
-use std::ffi::OsStr;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
@@ -8,16 +5,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 
-use beadroll_git::without_password;
+use super::stripped_url;
 
-fn wp(url: &str) -> (String, bool) {
-    let (out, dropped) = without_password(OsStr::new(url));
-    (out.into_string().unwrap(), dropped)
-}
-
-/// git with no user, system or global config, no proxies and no prompts: it sees only `root`.
 fn git_env(root: &Path, more: &[(&str, &str)]) -> Vec<(String, String)> {
-    let home = root.join("v7-home");
+    let home = root.join("git-home");
     std::fs::create_dir_all(&home).unwrap();
     let config = home.join("gitconfig");
     std::fs::write(&config, "").unwrap();
@@ -65,15 +56,11 @@ fn ls_remote(root: &Path, url: &str, more: &[(&str, &str)]) -> Output {
 }
 
 fn scratch() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::Builder::new()
-        .prefix("v7-urls-")
-        .tempdir()
-        .unwrap();
+    let dir = tempfile::Builder::new().prefix("urls-").tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     (dir, root)
 }
 
-/// The user:password a Basic Authorization header carries ('' when it carries none).
 fn basic(header: &str) -> String {
     let Some(encoded) = header.strip_prefix("Basic ") else {
         return String::new();
@@ -95,8 +82,6 @@ fn basic(header: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// An HTTP server on 127.0.0.1 that answers every request 401 (Basic) and records its
-/// Authorization header: its port and the headers seen.
 fn auth_server() -> (u16, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -124,15 +109,41 @@ fn auth_server() -> (u16, Arc<Mutex<Vec<String>>>) {
             }
             record.lock().unwrap().push(authorization);
             let _ = stream.write_all(
-                b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"v7\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"auth\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             );
         }
     });
     (port, seen)
 }
 
-/// without_password drops the password of every shape git sends one for and leaves ssh users and
-/// ports, IPv6 hosts, scp with a user, `ssh://git%40corp@host` and '@' inside local paths unchanged.
+#[test]
+fn passwords_go_and_users_stay_as_git_reads_them() {
+    assert_eq!(
+        stripped_url("ext::ssh://git:secret@host/x"),
+        ("ext::ssh://git@host/x".into(), true)
+    );
+    assert_eq!(
+        stripped_url("a::b::c://u:p@h/x"),
+        ("a::b::c://u:p@h/x".into(), false)
+    );
+    assert_eq!(
+        stripped_url("ssh://user:pass/word@host/x"),
+        ("ssh://user@host/x".into(), true)
+    );
+    assert_eq!(
+        stripped_url("ssh://u@h/a@b"),
+        ("ssh://u@h/a@b".into(), false)
+    );
+    assert_eq!(
+        stripped_url("https://h/a@b"),
+        ("https://h/a@b".into(), false)
+    );
+    assert_eq!(
+        stripped_url("https://[::1]x/a@b"),
+        ("https://b".into(), true)
+    );
+}
+
 #[test]
 fn git_confirmed_password_shapes_are_dropped() {
     let dropped = [
@@ -170,7 +181,7 @@ fn git_confirmed_password_shapes_are_dropped() {
         ),
     ];
     for (url, expected) in dropped {
-        assert_eq!(wp(url), (expected.into(), true), "{url}");
+        assert_eq!(stripped_url(url), (expected.into(), true), "{url}");
     }
     let unchanged = [
         "ssh://git@host.example:2222/org/repo.git",
@@ -182,14 +193,53 @@ fn git_confirmed_password_shapes_are_dropped() {
         "file:///srv/git/a@b/repo.git",
     ];
     for url in unchanged {
-        assert_eq!(wp(url), (url.into(), false), "{url}");
+        assert_eq!(stripped_url(url), (url.into(), false), "{url}");
     }
-    assert_eq!((dropped.len(), unchanged.len()), (8, 7));
 }
 
-/// Against a local 401 server recording Authorization, git sends the secret of each shape; with
-/// the URL without_password returns, git sends no secret (and no user either over http). A shape
-/// this git sends no secret for is not one the check applies to, and is skipped, saying so.
+fn git_version(root: &Path) -> (u32, u32) {
+    let said = Command::new("git")
+        .arg("--version")
+        .current_dir(root)
+        .env_clear()
+        .envs(git_env(root, &[]))
+        .output()
+        .unwrap();
+    let said = String::from_utf8(said.stdout).unwrap();
+    let number = said.split_whitespace().nth(2).unwrap_or_default();
+    let mut parts = number.split('.').map(|part| part.parse::<u32>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) => (major, minor),
+        _ => panic!("no version in {said:?}"),
+    }
+}
+
+fn known_unsent<'s>(root: &Path, shapes: &[(&'s str, &str)]) -> Vec<&'s str> {
+    let exec_path = Command::new("git")
+        .arg("--exec-path")
+        .env_clear()
+        .envs(git_env(root, &[]))
+        .output()
+        .unwrap();
+    let exec_path = PathBuf::from(String::from_utf8(exec_path.stdout).unwrap().trim());
+    assert!(
+        exec_path.join("git-remote-http").exists(),
+        "this git has no http transport in {}",
+        exec_path.display()
+    );
+    let upper_case_helper = exec_path.join("git-remote-HTTP").exists();
+    let version = git_version(root);
+    // git 2.46 to 2.48 send no password with an empty user
+    let empty_user_unsent = ((2, 46)..=(2, 48)).contains(&version);
+    (shapes.iter())
+        .map(|(template, _)| *template)
+        .filter(|template| {
+            (template.starts_with("HTTP://") && !upper_case_helper)
+                || (template.contains("://:") && empty_user_unsent)
+        })
+        .collect()
+}
+
 #[test]
 fn http_secrets_git_sends_are_the_ones_bead_drops() {
     let (_dir, root) = scratch();
@@ -201,29 +251,23 @@ fn http_secrets_git_sends_are_the_ones_bead_drops() {
         ("http://:TOKEN@{hp}/org/repo.git", "TOKEN"),
         ("http://TOKEN@{hp}/org/repo.git", "TOKEN"),
     ];
+    let unsent = known_unsent(&root, &shapes);
+    let (mut checked, mut skipped) = (Vec::new(), Vec::new());
     for (template, secret) in shapes {
         let url = template.replace("{hp}", &format!("127.0.0.1:{port}"));
         seen.lock().unwrap().clear();
         ls_remote(&root, &url, &[]);
         let sent: Vec<String> = seen.lock().unwrap().iter().map(|h| basic(h)).collect();
-        if sent.is_empty() {
-            // git looks for a remote helper named after the scheme as written: git-remote-HTTP
-            // exists only where the file system ignores case, as macOS's does
-            eprintln!("skipped {url}: this git has no remote helper for the scheme");
-            continue;
-        }
-        // git 2.46 to 2.48 send empty credentials, never the password, when the user is empty:
-        // git 610cbc1dfb ("http: allow authenticating proactively") broke it, 3306edb380 in 2.49
-        // mended it
-        if template.contains("://:") && sent.iter().all(|auth| auth.is_empty() || auth == ":") {
-            eprintln!("skipped {url}: this git sends no password with an empty user");
+        // nothing sent (no helper for the scheme) or only empty credentials
+        if sent.iter().all(|auth| auth.is_empty() || auth == ":") {
+            skipped.push(template);
             continue;
         }
         assert!(
             sent.iter().any(|auth| auth.contains(secret)),
             "git did not send {secret:?} from {url}: {sent:?}"
         );
-        let (rewritten, was_dropped) = wp(&url);
+        let (rewritten, was_dropped) = stripped_url(&url);
         assert!(was_dropped);
         seen.lock().unwrap().clear();
         ls_remote(&root, &rewritten, &[]);
@@ -236,33 +280,38 @@ fn http_secrets_git_sends_are_the_ones_bead_drops() {
             !sent.iter().any(|auth| auth.contains(secret)),
             "git still sends {secret:?} from {rewritten}"
         );
+        checked.push(template);
     }
+    assert_eq!(
+        skipped, unsent,
+        "the shapes this git sent no secret for are not the ones it is known not to send"
+    );
+    assert_eq!(
+        checked.len(),
+        shapes.len() - unsent.len(),
+        "checked {checked:?}"
+    );
 }
 
-/// Through a logging GIT_SSH_COMMAND, git hands ssh the logins bead keeps, and the password bead
-/// drops never reaches ssh once dropped.
 #[test]
 fn ssh_logins_bead_keeps_are_what_git_hands_ssh() {
     let (_dir, root) = scratch();
-    let log = root.join("v7-ssh.log");
-    let script = root.join("v7-ssh-log");
+    let log = root.join("ssh.log");
+    let script = "./ssh-log";
+    let path = root.join(script);
     std::fs::write(
-        &script,
-        "#!/bin/sh\nfor a in \"$@\"; do printf \"%s\\n\" \"$a\" >> \"$V7_SSH_LOG\"; done\nexit 1\n",
+        &path,
+        "#!/bin/sh\nfor a in \"$@\"; do printf \"%s\\n\" \"$a\" >> \"$SSH_LOG\"; done\nexit 1\n",
     )
     .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let script = format!("'{}'", script.display());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     let log_path = log.display().to_string();
     let handed = |url: &str| -> Vec<String> {
         std::fs::write(&log, "").unwrap();
         ls_remote(
             &root,
             url,
-            &[
-                ("GIT_SSH_COMMAND", script.as_str()),
-                ("V7_SSH_LOG", log_path.as_str()),
-            ],
+            &[("GIT_SSH_COMMAND", script), ("SSH_LOG", log_path.as_str())],
         );
         std::fs::read_to_string(&log)
             .unwrap()
@@ -275,7 +324,7 @@ fn ssh_logins_bead_keeps_are_what_git_hands_ssh() {
         args.contains(&"git:secret@host.example".to_owned()),
         "git does not hand ssh the user:password login: {args:?}"
     );
-    let rewritten = wp("ssh://git:secret@host.example/org/repo.git");
+    let rewritten = stripped_url("ssh://git:secret@host.example/org/repo.git");
     assert_eq!(
         rewritten,
         ("ssh://git@host.example/org/repo.git".into(), true)
@@ -303,6 +352,6 @@ fn ssh_logins_bead_keeps_are_what_git_hands_ssh() {
                 "git handed ssh {args:?} for {url}"
             );
         }
-        assert_eq!(wp(url), (url.into(), false), "{url}");
+        assert_eq!(stripped_url(url), (url.into(), false), "{url}");
     }
 }

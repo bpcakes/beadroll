@@ -1,15 +1,10 @@
-//! Actor text that is not UTF-8 prints `?` for each invalid byte, matches no owner (including a
-//! literal `?` name), and is shown as U+FFFD in JSON errors. Fixed expected outputs
-//! use `{held}` and `{free}` for issue keys and `<TIME>` for the claim time.
-
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
-use beadroll_test_support::{Machine, json_id, parse_json};
+use beadroll_test_support::{json_id, parse_json};
 
 use super::json;
 
-/// `text` with the time after each `since ` up to the `)` that closes it written `<TIME>`.
 fn untimed(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -23,10 +18,8 @@ fn untimed(text: &str) -> String {
     out
 }
 
-/// Expected status and stderr for a command with empty stdout.
 type Said = (i32, &'static str);
 
-/// Commands run by actor `\xff`, with expected human and JSON results.
 const REFUSED: [(&[&str], Said, Said); 9] = [
     (
         &["claim", "{held}"],
@@ -117,10 +110,50 @@ const REFUSED: [(&[&str], Said, Said); 9] = [
     ),
 ];
 
+fn check_json_refusal(
+    command: &[&str],
+    run: &beadroll_test_support::Run,
+    status: i32,
+    expected: &str,
+    held: &str,
+) {
+    assert_eq!(run.returncode(), status, "{command:?}, --json true");
+    assert!(run.stdout.is_empty(), "{command:?}: {}", run.stdout);
+    assert!(run.stderr.is_ascii(), "{command:?}: {}", run.stderr);
+    let got = parse_json(&run.stderr).expect("error json");
+    let want = parse_json(expected).expect("expected json");
+    assert_eq!(got["error"]["code"], want["error"]["code"], "{command:?}");
+    assert_eq!(
+        untimed(got["error"]["message"].as_str().unwrap()),
+        want["error"]["message"].as_str().unwrap(),
+        "{command:?}"
+    );
+    assert_eq!(
+        got["error"]["retryable"].as_bool(),
+        Some(false),
+        "{command:?}"
+    );
+    assert!(got["error"]["hint"].as_str().is_some(), "{command:?}");
+    if matches!(
+        got["error"]["code"].as_str(),
+        Some("ALREADY_CLAIMED" | "CLAIMED_BY_OTHER")
+    ) {
+        assert_eq!(got["error"]["details"]["issue"].as_str(), Some(held));
+        assert_eq!(got["error"]["details"]["owner"].as_str(), Some("?"));
+    } else {
+        let answer = (run.returncode(), run.stdout.as_str(), untimed(&run.stderr));
+        let wanted = (
+            status,
+            "",
+            format!("{}\n", super::inputs::with_error_defaults(expected)),
+        );
+        assert_eq!(answer, wanted, "{command:?}, --json true");
+    }
+}
+
 #[test]
 fn an_actor_that_is_not_utf8_holds_nothing() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "who");
+    let (_sandbox, m) = crate::fresh_machine("who");
     json(&m, &["init", "--prefix", "ex"]);
     let held = json_id(&json(&m, &["create", "held by ?"]));
     let free = json_id(&json(&m, &["create", "held by nobody"]));
@@ -135,12 +168,16 @@ fn an_actor_that_is_not_utf8_holds_nothing() {
                 args.push(b"--json".to_vec());
             }
             let run = m.cmd(args.iter().map(|a| OsStr::from_bytes(a))).run();
-            let answer = (run.returncode(), run.stdout.as_str(), untimed(&run.stderr));
-            let wanted = (status, "", format!("{}\n", named(stderr)));
-            assert_eq!(answer, wanted, "{command:?}, --json {json_mode}");
+            let expected = named(stderr);
+            if json_mode {
+                check_json_refusal(command, &run, status, &expected, &held);
+            } else {
+                let answer = (run.returncode(), run.stdout.as_str(), untimed(&run.stderr));
+                let wanted = (status, "", format!("{expected}\n"));
+                assert_eq!(answer, wanted, "{command:?}, --json false");
+            }
         }
     }
-    // `prime` is for anyone: \xff holds nothing, and `?` holds what `?` claimed
     for (actor, holds) in [
         (&b"\xff"[..], "0 held by you."),
         (b"?", "1 held by you ({held})."),
@@ -152,7 +189,7 @@ fn an_actor_that_is_not_utf8_holds_nothing() {
             OsStr::new("prime"),
         ];
         let primed = m.cmd(args).run();
-        assert_eq!(primed.returncode(), 0, "{}", primed.stderr);
+        primed.assert_ok();
         for wanted in ["You are ? (machine, agent, thread).", &tracker] {
             assert!(
                 primed.stdout.contains(wanted),
@@ -160,7 +197,7 @@ fn an_actor_that_is_not_utf8_holds_nothing() {
                 primed.stdout
             );
         }
-        let in_json = m.cmd(args.into_iter().chain([OsStr::new("--json")])).run();
+        let in_json = m.run_json(args);
         let document = parse_json(&in_json.stdout).expect("prime's JSON");
         let text = document["prime"].as_str().expect("the prime text");
         assert!(text.contains(&tracker), "{text}");

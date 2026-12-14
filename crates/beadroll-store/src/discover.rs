@@ -1,90 +1,24 @@
-//! Resolves a checkout's tracker from its repository identity, independent of the checkout path.
-
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::layout;
+use beadroll_core::configuration::Configuration;
 use beadroll_core::json::{Object, Value};
-use beadroll_core::text::repr_str;
 use beadroll_git::{
-    Fact, Git, IoError, Object as GitObject, Output, batch_answers, is_local_path,
-    normalize_remote, realpath,
+    Fact, Git, IoError, Object as GitObject, ObjectKind, Output, batch_answers, exists,
+    is_local_path, normalize_remote, realpath, safe_display_remote, strip_text_bytes,
 };
 use sha2::{Digest as _, Sha256};
 
 use crate::error::Error;
 use crate::fs::{json_text, read_json_text};
 use crate::settings::{Settings, join_path, normalize_path};
-use crate::workspace::{Workspace, configured_url, listed_url};
+use crate::workspace::{Workspace, configured_url};
 
-/// The JSON type a tracked configuration key must have.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ConfigType {
-    /// A string, never empty: an empty one would silently mean "not set".
-    Text,
-    Bool,
-}
-
-impl ConfigType {
-    /// The type's name in a refusal, as Python's bead named it (`str`, `bool`).
-    fn name(self) -> &'static str {
-        match self {
-            ConfigType::Text => "str",
-            ConfigType::Bool => "bool",
-        }
-    }
-
-    /// Whether `value` has this type.
-    fn fits(self, value: &Value) -> bool {
-        matches!(
-            (self, value),
-            (ConfigType::Text, Value::Str(_)) | (ConfigType::Bool, Value::Bool(_))
-        )
-    }
-}
-
-/// The tracked configuration's keys bead reads, and the JSON type each must have.
-const CONFIG_KEYS: [(&str, ConfigType); 4] = [
-    ("workspace", ConfigType::Text),
-    ("ref", ConfigType::Text),
-    ("remote", ConfigType::Text),
-    ("where", ConfigType::Bool),
-];
-
-/// The tracked configuration, or a `CONFIG` error naming what is wrong with it. Unknown keys are
-/// left for newer versions to understand.
-pub fn checked_config(config: Value, path: &str) -> Result<Object, Error> {
-    let Value::Object(config) = config else {
-        return Err(Error::Config(format!("{path} must hold a JSON object")));
-    };
-    for (key, kind) in CONFIG_KEYS {
-        let Some(value) = config.get(key) else {
-            continue;
-        };
-        if !kind.fits(value) {
-            return Err(Error::Config(format!(
-                "{path}: {} must be a {}",
-                repr_str(key),
-                kind.name()
-            )));
-        }
-        if matches!(value, Value::Str(s) if s.is_empty()) {
-            return Err(Error::Config(format!(
-                "{path}: {} must not be empty",
-                repr_str(key)
-            )));
-        }
-    }
-    Ok(*config)
-}
-
-/// Where [`committed_config`] looks for `.beadroll.json`, in order: HEAD's copy first, then the
-/// default branch's.
 const COMMITTED_REFS: [&str; 2] = ["HEAD", "refs/remotes/origin/HEAD"];
 
-/// The git that reads the committed `.beadroll.json` ([`committed_config`]): one git call.
 fn committed_query(settings: &Settings) -> Git<'_> {
     let input: String = COMMITTED_REFS
         .iter()
@@ -96,34 +30,20 @@ fn committed_query(settings: &Settings) -> Git<'_> {
         .input(input.into_bytes())
 }
 
-/// The committed `.beadroll.json`, for a checkout whose tree has none (a worktree on a branch cut
-/// before it was committed, a bisect, a bare clone), from what [`committed_query`] answered: HEAD's
-/// copy first, then the default branch's.
-fn committed_config(answer: Result<Output, beadroll_git::Error>) -> Result<Object, Error> {
+fn committed_config(answer: Result<Output, beadroll_git::Error>) -> Result<Configuration, Error> {
     let proc = answer?;
     let out: &[u8] = if proc.success() { &proc.stdout } else { b"" };
     let answers = batch_answers(out, COMMITTED_REFS.len());
     for (name, answer) in COMMITTED_REFS.iter().zip(answers) {
-        // missing: not in that commit, or no such ref
-        if let Some(object) = answer.filter(|object| object.kind == "blob") {
+        if let Some(object) = answer.filter(|object| object.kind == ObjectKind::Blob) {
             let origin = format!("{name}:.beadroll.json");
-            let config = beadroll_core::configuration::read(&object.data)
-                .map_err(|_| Error::Config(format!("{origin} is not valid JSON")))?;
-            return checked_config(config, &origin);
+            return Configuration::read(&object.data)
+                .map_err(|error| Error::Config(error.message(&origin)));
         }
     }
-    Ok(Object::new())
+    Ok(Configuration::default())
 }
 
-/// Why this checkout's `.beadroll.json` does not reach the other checkouts and machines, if it does
-/// not: it is not committed (untracked, ignored or only staged), its content is not its commit's
-/// (whatever `--skip-worktree` or `--assume-unchanged` hide from `git status`), or origin's default
-/// branch, which a clone and a worktree on an older branch read it from ([`committed_config`]),
-/// lacks it or holds another; with an `origin` but no `refs/remotes/origin/HEAD` to tell its
-/// default branch by, that is said too. The same goes for HEAD's copy where the tree has none
-/// (deleted, or left out of a sparse checkout), which `ws` then uses. `None` when the copy in use is
-/// on the default branch unchanged, or when `ws` uses none: then git is not asked. One git call,
-/// two when the file is not committed (to say why).
 pub fn tracked_config_warning(ws: &Workspace) -> Result<Option<String>, Error> {
     let settings = &ws.settings;
     let Some(top) = settings.toplevel()? else {
@@ -147,7 +67,6 @@ pub fn tracked_config_warning(ws: &Workspace) -> Result<Option<String>, Error> {
     ))
     .unwrap_or_default();
     let committed = match (at_head.as_ref(), &here) {
-        // neither here nor at HEAD: the default branch's copy, which every clone reads, or none
         (None, None) => return Ok(None),
         (None, Some(_)) => return not_committed(settings).map(Some),
         (Some(object), Some(here)) if !same_settings(&object.data, here) => {
@@ -157,7 +76,6 @@ pub fn tracked_config_warning(ws: &Workspace) -> Result<Option<String>, Error> {
                     .to_owned(),
             ));
         }
-        // the tree's copy is the commit's, or the tree has none and HEAD's is the one in use
         (Some(object), _) => &object.oid,
     };
     Ok(match (&origin_head, &at_origin) {
@@ -181,8 +99,6 @@ pub fn tracked_config_warning(ws: &Workspace) -> Result<Option<String>, Error> {
     })
 }
 
-/// Why the tree's `.beadroll.json`, which HEAD lacks, is not committed, as git's status says it:
-/// ignored, only added, or neither.
 fn not_committed(settings: &Settings) -> Result<String, Error> {
     let unseen = "other worktrees, clones and machines of this repository do not see it, and \
                   use the workspace derived from the origin URL instead";
@@ -207,9 +123,6 @@ fn not_committed(settings: &Settings) -> Result<String, Error> {
     })
 }
 
-/// Whether two texts of `.beadroll.json` hold the same settings: compared as JSON, so that line
-/// endings git converts on checkout (`core.autocrlf`, `eol`), or layout alone, make no difference;
-/// a text that is not JSON is compared as it is.
 fn same_settings(committed: &[u8], here: &[u8]) -> bool {
     match (json_text(committed), json_text(here)) {
         (Ok(committed), Ok(here)) => committed == here,
@@ -217,8 +130,6 @@ fn same_settings(committed: &[u8], here: &[u8]) -> bool {
     }
 }
 
-/// The other workspaces of this store whose `meta.json` names `name`, by id: where a repository
-/// that moved left its tracker, when nothing is published at its new URL.
 pub fn workspaces_named(
     settings: &Settings,
     name: &OsStr,
@@ -255,7 +166,6 @@ pub fn workspaces_named(
     Ok(found)
 }
 
-/// URL-derived ids whose repository's tracker was found under another id (`adopt_published`).
 pub fn moved_workspaces(settings: &Settings) -> Result<Object, Error> {
     let path = settings.home()?.join(layout::MOVED);
     Ok(match read_json_text(&path) {
@@ -267,13 +177,6 @@ pub fn moved_workspaces(settings: &Settings) -> Result<Object, Error> {
     })
 }
 
-/// Whether discovery may read the committed `.beadroll.json` ([`committed_config`]), as far as the
-/// directory git starts in tells before git answers: the tree git would find from there has no
-/// `.beadroll.json` (a symbolic link counts, even a dangling one), or no tree is found, or
-/// `GIT_DIR` or `GIT_WORK_TREE` name one elsewhere. Then the committed copy's `cat-file` starts
-/// with discovery's other two gits instead of after them. Only the guess of when to start it:
-/// git's top decides whether its answer is used, and a wrong guess costs a git whose answer is
-/// unused, or one started after the others, as it would be without the guess.
 fn may_read_committed(settings: &Settings) -> bool {
     let cwd = &settings.cwd;
     if !cwd.is_absolute()
@@ -283,8 +186,6 @@ fn may_read_committed(settings: &Settings) -> bool {
     {
         return true;
     }
-    // git's discovery, upwards: a `.git` (a directory or a file naming one) marks the top of a
-    // working tree; a directory that is itself a repository (bare, or a `.git`) has no tree
     let present = |path: &Path| path.symlink_metadata().is_ok();
     for dir in cwd.ancestors() {
         if present(&dir.join(".git")) {
@@ -297,21 +198,6 @@ fn may_read_committed(settings: &Settings) -> bool {
     true
 }
 
-/// The checkout's origin, from what `git config --get-regexp ^remote\.origin\.(push)?url$`
-/// printed there (`asked`): its [`configured_url`] as configured, the URL bead gives git to reach
-/// origin as `git push origin` does (a relative path, or a spelling a rule rewrites, left to git),
-/// and whether that is its own push URL.
-fn origin(asked: Result<Output, beadroll_git::Error>) -> Result<(OsString, bool), Error> {
-    let proc = asked?;
-    if !proc.success() {
-        return Ok((OsString::new(), false));
-    }
-    let push = listed_url(&proc.stdout, b"origin", b"pushurl").is_some();
-    let url = configured_url(&proc.stdout, b"origin");
-    Ok((OsString::from_vec(url), push))
-}
-
-/// `origin` as the URL-derived id reads it: a relative path from the top of the checkout.
 pub(crate) fn anchored(origin: &OsStr, root: Option<&Path>) -> OsString {
     match root {
         Some(root) if is_local_path(origin) && !origin.as_bytes().starts_with(b"/") => {
@@ -321,13 +207,7 @@ pub(crate) fn anchored(origin: &OsStr, root: Option<&Path>) -> OsString {
     }
 }
 
-/// Identifies the tracker from the repository, never from the checkout path. A tracked
-/// `.beadroll.json` names the workspace explicitly; without one, the id is derived from the origin
-/// URL, so every worktree and clone agrees; without an origin, it is local to the repository.
 pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
-    // Query origin URLs at each discovery. On the first call, run that query beside checkout
-    // discovery and consume its result when needed; where the tree may have no `.beadroll.json`,
-    // read the committed copy beside them too, and use it only if git's top has none.
     let early = may_read_committed(settings).then(|| committed_query(settings));
     let (origin_urls, committed) = settings.checkout.origin_urls(&settings.git, early);
     let root: Option<PathBuf> = settings
@@ -346,42 +226,32 @@ pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
     let config = match &tracked_file {
         Some(file) if file.exists() => {
             let shown = file.display().to_string();
-            // a file that cannot be read (a directory, no permission) is that, with its path, not
-            // a file whose JSON is wrong
             let bytes = std::fs::read(file).map_err(|error| IoError::at(&error, file))?;
-            let Ok(config) = beadroll_core::configuration::read(&bytes) else {
-                return Err(Error::Config(format!("{shown} is not valid JSON")));
-            };
-            checked_config(config, &shown)?
+            Configuration::read(&bytes).map_err(|error| Error::Config(error.message(&shown)))?
         }
         _ => committed_config(committed.unwrap_or_else(|| committed_query(settings).run()))?,
     };
-    let (origin, origin_push) = origin(origin_urls)?;
+    let (origin, origin_push) = configured_url(&origin_urls?, b"origin")
+        .map(|remote| (remote.url, remote.push))
+        .unwrap_or_default();
     let cwd = &settings.cwd;
     let normalized =
         (!origin.is_empty()).then(|| normalize_remote(&anchored(&origin, root.as_deref()), cwd));
-    let name: Option<OsString> = match &normalized {
-        Some(normalized) => {
-            let bytes = normalized.as_bytes();
-            let last = bytes
-                .iter()
-                .rposition(|b| *b == b'/')
-                .map_or(bytes, |at| &bytes[at + 1..]);
-            Some(OsString::from(String::from_utf8_lossy(last).into_owned()))
-        }
-        None => root
-            .as_ref()
+    let checkout_name = || {
+        root.as_ref()
             .and_then(|root| root.file_name())
-            .map(OsStr::to_owned),
+            .map(OsStr::to_owned)
+    };
+    let name: Option<OsString> = if origin.is_empty() {
+        checkout_name()
+    } else {
+        origin_name(&origin, root.as_deref(), cwd).or_else(checkout_name)
     };
     let derived = normalized
         .as_ref()
         .map(|normalized| hex16(&Sha256::digest(normalized.as_bytes())));
     let overridden = settings.var("BEAD_WORKSPACE").map(OsStr::to_owned);
-    let tracked_id = match config.get("workspace") {
-        Some(Value::Str(id)) if !id.is_empty() => Some(id.clone()),
-        _ => None,
-    };
+    let tracked_id = config.workspace().map(str::to_owned);
     if overridden.is_none()
         && let Some(tracked) = &tracked_id
         && Some(tracked) != derived.as_ref()
@@ -419,12 +289,26 @@ pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
     Ok(ws)
 }
 
-/// The id of a repository without an origin: a hash of its common directory, symlinks resolved.
+fn origin_name(origin: &OsStr, root: Option<&Path>, cwd: &Path) -> Option<OsString> {
+    let raw = strip_text_bytes(origin.as_bytes());
+    let anchored_origin = anchored(origin, root);
+    let normalized = if exists(OsStr::from_bytes(raw), cwd) || exists(&anchored_origin, cwd) {
+        normalize_remote(&anchored_origin, cwd)
+    } else {
+        let safe = safe_display_remote(OsStr::from_bytes(raw))?;
+        normalize_remote(&anchored(OsStr::from_bytes(&safe.bytes), root), cwd)
+    };
+    let bytes = normalized.as_bytes();
+    let last = bytes
+        .iter()
+        .rposition(|b| *b == b'/')
+        .map_or(bytes, |at| &bytes[at + 1..]);
+    (!last.is_empty()).then(|| OsString::from(String::from_utf8_lossy(last).into_owned()))
+}
+
 fn local_id(settings: &Settings) -> Result<String, Error> {
     let common = settings.fact(Fact::CommonDir)?;
     if !common.success() {
-        // git's own reason, in the user's language: no repository here, or one git refuses to use
-        // (dubious ownership, with the safe.directory command that fixes it). One line.
         let said = String::from_utf8_lossy(&common.stderr);
         let said: Vec<&str> = said
             .split(beadroll_core::text::is_space)
@@ -445,13 +329,11 @@ fn local_id(settings: &Settings) -> Result<String, Error> {
     Ok(format!("local-{}", &hex16(&digest)[..12]))
 }
 
-/// `[0-9a-f]{16}|local-[0-9a-f]{12}`, whole: the shape of an id bead derives itself.
 pub fn derived_shaped(id: &str) -> bool {
     let hex = |s: &str, n: usize| s.len() == n && beadroll_core::text::is_lower_hex(s.as_bytes());
     hex(id, 16) || id.strip_prefix("local-").is_some_and(|rest| hex(rest, 12))
 }
 
-/// The first 16 hex digits of a digest.
 fn hex16(digest: &[u8]) -> String {
     digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
@@ -462,9 +344,12 @@ mod tests {
 
     #[test]
     fn tracked_configuration_is_checked_by_type_and_emptiness() {
-        let parse = |text: &str| json_text(text.as_bytes()).unwrap();
-        assert!(checked_config(parse(r#"{"workspace": "w", "x": [1]}"#), "p").is_ok());
-        let error = |text: &str| checked_config(parse(text), "p").unwrap_err().to_string();
+        assert!(Configuration::read(br#"{"workspace": "w", "x": [1]}"#).is_ok());
+        let error = |text: &str| {
+            Configuration::read(text.as_bytes())
+                .unwrap_err()
+                .message("p")
+        };
         assert_eq!(error("[]"), "p must hold a JSON object");
         assert_eq!(error(r#"{"ref": 1}"#), "p: 'ref' must be a str");
         assert_eq!(error(r#"{"where": "yes"}"#), "p: 'where' must be a bool");
@@ -479,5 +364,42 @@ mod tests {
     fn derived_ids_are_known_by_their_shape() {
         assert!(derived_shaped("0123456789abcdef") && derived_shaped("local-0123456789ab"));
         assert!(!derived_shaped("0123456789ABCDEF") && !derived_shaped("local-x"));
+    }
+
+    #[test]
+    fn origin_name_strips_url_queries_and_keeps_local_names() {
+        let cwd = Path::new("/nonexistent-cwd");
+        let name = |url: &str| {
+            origin_name(
+                OsStr::new(url),
+                Some(Path::new("/nonexistent/checkout")),
+                cwd,
+            )
+            .map(|name| name.into_string().unwrap())
+        };
+        for (url, expected) in [
+            (
+                "https://example.invalid/org/repo.git?token=base64/partofsecret",
+                Some("repo"),
+            ),
+            (
+                "https://example.invalid/org/repo.git?token=sample",
+                Some("repo"),
+            ),
+            (
+                "https://example.invalid/org/repo.git#frag/ment",
+                Some("repo"),
+            ),
+            (
+                "https://user:pass/word@example.invalid/org/repo.git?token=a/b",
+                Some("repo"),
+            ),
+            ("/nonexistent/repo#7", Some("repo#7")),
+            ("file:///nonexistent/repo#7", Some("repo#7")),
+            ("https:/demo:secret@example.invalid/org/repo.git", None),
+            ("example.invalid/team/project.git?token=sample", None),
+        ] {
+            assert_eq!(name(url), expected.map(str::to_owned), "{url}");
+        }
     }
 }

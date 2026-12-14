@@ -1,25 +1,16 @@
-//! V5: store files remain private under any umask, checkout files follow the umask, and writes
-//! retighten relaxed store permissions. Hook GIT_DIR cannot move the sync repository, journal
-//! side files are ignored, and global signing does not affect internal commits. The rename crash
-//! test uses `atomic-write:` failpoints.
-
 use std::collections::BTreeSet;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{
-    Json, Machine, Sandbox, executable, json_member, parse_json, printed_id, shell_quoted,
-};
+use beadroll_test_support::{Json, Machine, Sandbox, executable, json_member, shell_quoted};
 
-/// The permission bits of `path` itself, without following symlinks.
 fn mode(path: &Path) -> u32 {
     let meta = std::fs::symlink_metadata(path)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     meta.permissions().mode() & 0o7777
 }
 
-/// Each of `paths` with its mode, in octal with a `0o` prefix.
 fn modes(paths: &[PathBuf]) -> Vec<(String, String)> {
     paths
         .iter()
@@ -27,29 +18,17 @@ fn modes(paths: &[PathBuf]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The distinct modes of `paths`.
 fn distinct_modes(paths: &[PathBuf]) -> BTreeSet<u32> {
     paths.iter().map(|path| mode(path)).collect()
 }
 
-/// The sandbox's remote as a UTF-8 path for bead's `--remote`.
 fn origin(sandbox: &Sandbox) -> &str {
     sandbox.origin().to_str().expect("a UTF-8 path")
-}
-
-/// The machine id from replica.json.
-fn replica_id(machine: &Machine) -> String {
-    let text = std::fs::read_to_string(machine.home().join("replica.json")).unwrap();
-    let identity = parse_json(&text).unwrap();
-    let id = json_member(&identity, "id");
-    id.as_str().expect("a replica id").to_owned()
 }
 
 mod data_file_modes {
     use super::*;
 
-    /// A launcher that sets `umask` and execs the sandbox's bead. Each machine uses it through
-    /// [`Machine::with_bead`], avoiding changes to the shared test process's umask.
     fn under_umask(sandbox: &Sandbox, umask: u32) -> PathBuf {
         let path = sandbox.root().join(format!("bead-umask-{umask:03o}"));
         let script = format!(
@@ -60,7 +39,6 @@ mod data_file_modes {
         path
     }
 
-    /// The entries of `dir`, sorted by path.
     fn entries(dir: &Path) -> Vec<PathBuf> {
         let listed = std::fs::read_dir(dir).unwrap_or_else(|error| panic!("{dir:?}: {error}"));
         let mut paths: Vec<PathBuf> = listed.map(|entry| entry.unwrap().path()).collect();
@@ -68,8 +46,6 @@ mod data_file_modes {
         paths
     }
 
-    /// Matching entries one directory below dir, including hidden entries, whose names end with
-    /// suffix.
     fn below(dir: &Path, suffix: &str) -> Vec<PathBuf> {
         let mut found = Vec::new();
         for folder in entries(dir).into_iter().filter(|path| path.is_dir()) {
@@ -82,7 +58,6 @@ mod data_file_modes {
         found
     }
 
-    /// `events/*/claims/*.json` in `store`: every confirmed attempt file.
     fn claim_files(store: &Path) -> Vec<PathBuf> {
         let mut found = Vec::new();
         for replica in entries(&store.join("events")) {
@@ -98,29 +73,19 @@ mod data_file_modes {
         found
     }
 
-    /// V5: under umasks 022, 002 and 077, all store files are 0600 and BEAD_HOME and the
-    /// workspace directory are 0700 after a write. Includes claim, segment, pending, receipt,
-    /// metadata, identity and alias files, with snapshots before push and after a lost
-    /// acknowledgement. Checkout configuration and exports follow the umask: 0644, 0664 and 0600
-    /// respectively (F04).
     #[test]
     fn data_files_are_0600_and_checkout_files_follow_umask() {
         let sandbox = crate::sandbox();
         for (umask, expected) in [(0o022, 0o644), (0o002, 0o664), (0o077, 0o600)] {
-            let m = Machine::new(&sandbox, &format!("v5-{umask:o}"))
+            let m = Machine::new(&sandbox, &format!("umask-{umask:o}"))
                 .with_bead(under_umask(&sandbox, umask));
-            let remote = sandbox.bare(&format!("r{umask:o}.git"));
+            let remote = sandbox.bare(format!("r{umask:o}.git"));
             let remote = remote.to_str().expect("a UTF-8 path");
             m.bead(["init", "--prefix", "ex", "--tracked", "--remote", remote]);
-            // a machine the journal has seen, this one, so that the alias file is written
             let own = m.id();
             m.bead(["machines", "--name", &format!("{own}=laptop")]);
-            let key = printed_id(m.bead(["create", "x"]));
-            let crashed = m
-                .cmd(["claim", &key, "--json"])
-                .env("BEAD_TEST_CRASH_BEFORE_PUSH", "1")
-                .run();
-            assert_eq!(crashed.returncode(), 98, "{}", crashed.stderr);
+            let key = m.create("x");
+            crate::fixtures::crash_before_push(m.cmd(["claim", &key, "--json"]));
             let pending = entries(&m.store().join("pending"));
             assert_eq!(pending.len(), 2, "umask {umask:o}: {pending:?}");
             assert_eq!(
@@ -130,12 +95,8 @@ mod data_file_modes {
                 modes(&pending)
             );
             m.bead(["claim", &key]);
-            let other = printed_id(m.bead(["create", "y"]));
-            let lost = m
-                .cmd(["claim", &other, "--json"])
-                .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-                .run();
-            assert_eq!(lost.returncode(), 99, "{}", lost.stderr);
+            let other = m.create("y");
+            crate::fixtures::crash_after_push(&m, &["claim", &other, "--json"]);
             let after_ack = entries(&m.store().join("pending"));
             assert_eq!(after_ack.len(), 2, "umask {umask:o}: {after_ack:?}");
             assert_eq!(
@@ -188,14 +149,9 @@ mod data_file_modes {
 mod retighten {
     use super::*;
 
-    /// Verified (V5): a write command chmods BEAD_HOME and <ws> back to 0700 and a read command
-    /// (list) does not. The review measured relaxed 0755/0755 -> after list 0755/0755 -> after
-    /// create 0700/0700.
     #[test]
     fn a_write_retightens_a_relaxed_store() {
-        let sandbox = crate::sandbox();
-        let m = Machine::new(&sandbox, "v5-relax");
-        m.bead(["init", "--prefix", "ex"]);
+        let (_sandbox, m) = crate::tracker("relax");
         std::fs::set_permissions(m.home(), Permissions::from_mode(0o755)).unwrap();
         std::fs::set_permissions(m.store(), Permissions::from_mode(0o755)).unwrap();
         m.bead(["list"]);
@@ -215,17 +171,14 @@ mod retighten {
         );
     }
 
-    /// Verified (V5): an existing, user-chosen BEAD_HOME (a 0775 team directory) is silently made
-    /// 0700 by the first write (design observation). The review measured 0775 -> 0700 after init.
     #[test]
     fn existing_group_directory_becomes_owner_only() {
-        let sandbox = crate::sandbox();
-        let m = Machine::new(&sandbox, "v5-group");
+        let (_sandbox, m) = crate::fresh_machine("group");
         std::fs::create_dir(m.home()).unwrap();
         std::fs::set_permissions(m.home(), Permissions::from_mode(0o775)).unwrap();
         assert_eq!(format!("{:#o}", mode(m.home())), "0o775");
-        let made = m.run(["init", "--prefix", "ex", "--json"]);
-        assert_eq!(made.returncode(), 0, "{}", made.stderr);
+        let made = m.run_json(["init", "--prefix", "ex"]);
+        made.assert_ok();
         assert_eq!(format!("{:#o}", mode(m.home())), "0o700");
     }
 }
@@ -237,19 +190,14 @@ mod git_dir_in_hook {
 
     use super::*;
 
-    /// Verified (V5): bead run from a git hook (GIT_DIR set, relative '.git' or absolute) still
-    /// creates sync.git in the store and leaves the checkout's .git alone. The review measured 2
-    /// variants: sync rc 0, sync.git/HEAD present in the store, checkout core.bare 'false' before
-    /// and after, `git status` rc 0.
     #[test]
     fn sync_repo_lands_in_the_store_with_git_dir_set() {
-        let sandbox = crate::sandbox();
-        let publisher = Machine::new(&sandbox, "v5-pub");
+        let (sandbox, publisher) = crate::fresh_machine("publisher");
         publisher.bead(["init", "--prefix", "ex", "--remote", origin(&sandbox)]);
         publisher.bead(["create", "x"]);
-        publisher.bead(["sync"]);
+        publisher.sync();
         for variant in ["rel", "abs"] {
-            let m = Machine::new(&sandbox, &format!("v5-hook-{variant}"));
+            let m = Machine::new(&sandbox, &format!("hook-{variant}"));
             let gitdir = if variant == "rel" {
                 PathBuf::from(".git")
             } else {
@@ -257,7 +205,7 @@ mod git_dir_in_hook {
             };
             let before = git(["config", "--get", "core.bare"], Some(m.checkout()));
             assert_eq!(before.trim(), "false", "{variant}");
-            let synced = m.cmd(["sync", "--json"]).env("GIT_DIR", gitdir).run();
+            let synced = m.cmd(["sync"]).env("GIT_DIR", gitdir).run_json();
             assert_eq!(synced.returncode(), 0, "{variant}: {}", synced.stderr);
             assert!(
                 m.store().join("sync.git").join("HEAD").exists(),
@@ -284,19 +232,14 @@ mod git_dir_in_hook {
 mod side_files_ignored {
     use super::*;
 
-    /// Verified (V5): side files next to journals (`.X.<pid>.tmp`, `*.torn-*`, `*.fork-*`, in
-    /// events/<m>/ and in claims/) are never read as segments or attempts and never published. The
-    /// review wrote garbage into all five name shapes, then measured sync integrity 0, info
-    /// integrity [], segments 1, and export byte-identical before and after.
     #[test]
     fn leftover_side_files_are_never_read_as_journal() {
-        let sandbox = crate::sandbox();
-        let m = Machine::new(&sandbox, "v5-side");
+        let (sandbox, m) = crate::fresh_machine("side");
         m.bead(["init", "--prefix", "ex", "--remote", origin(&sandbox)]);
-        let key = printed_id(m.bead(["create", "x"]));
+        let key = m.create("x");
         m.bead(["claim", &key]);
         let before = m.export();
-        let own = m.store().join("events").join(replica_id(&m));
+        let own = m.store().join("events").join(m.replica_id());
         assert!(own.join("claims").is_dir());
         for name in [
             ".000001.jsonl.1.tmp",
@@ -309,8 +252,8 @@ mod side_files_ignored {
         for name in [".x.json.1.tmp", "x.json.fork-1"] {
             std::fs::write(own.join("claims").join(name), "{\n").unwrap();
         }
-        let synced = m.bead(["sync"]).expect("a sync report");
-        let info = m.bead(["info"]).expect("bead info prints a record");
+        let synced = m.expect_json(["sync"]);
+        let info = m.info();
         assert_eq!(
             (
                 json_member(&synced, "integrity"),
@@ -326,7 +269,6 @@ mod side_files_ignored {
 mod kill_at_rename {
     use super::*;
 
-    /// The names in `dir` that start with `start` and end with `end`, as `glob("START*END")`.
     fn named(dir: &Path, start: &str, end: &str) -> Vec<String> {
         let listed = std::fs::read_dir(dir).unwrap_or_else(|error| panic!("{dir:?}: {error}"));
         let names = listed.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned());
@@ -335,33 +277,28 @@ mod kill_at_rename {
             .collect()
     }
 
-    /// V5: SIGKILL after a temporary file is written and fsynced but before rename leaves the
-    /// target whole. An export retains its previous bytes; a claim killed while confirming its
-    /// attempt is recognised on retry. Inject `atomic-write:<part>=sigkill` at the first matching
-    /// write in this `rust_only` test.
     #[test]
     fn kill_at_rename_keeps_targets_whole() {
-        let sandbox = crate::sandbox();
-        let m = crate::rust_only(&sandbox, "v5k");
+        let (sandbox, m) = crate::fresh_rust_machine("killed");
         m.bead(["init", "--prefix", "ex", "--remote", origin(&sandbox)]);
-        let key = printed_id(m.bead(["create", "one"]));
+        let key = m.create("one");
         let target = m.checkout().join("issues.jsonl");
         std::fs::write(&target, "previous export\n").unwrap();
         let killed = m
             .cmd(["export", "-o", "issues.jsonl"])
             .env("BEAD_FAILPOINTS", "atomic-write:issues.jsonl=sigkill")
             .run();
-        assert_eq!(killed.returncode(), -9, "{}", killed.stderr);
+        killed.assert_exit(-9);
         assert_eq!(
             std::fs::read_to_string(&target).unwrap(),
             "previous export\n"
         );
         assert!(!named(m.checkout(), ".issues.jsonl.", ".tmp").is_empty());
         let killed = m
-            .cmd(["claim", &key, "--json"])
+            .cmd(["claim", &key])
             .env("BEAD_FAILPOINTS", "atomic-write:/claims/=sigkill")
-            .run();
-        assert_eq!(killed.returncode(), -9, "{}", killed.stderr);
+            .run_json();
+        killed.assert_exit(-9);
         let events = std::fs::read_dir(m.store().join("events")).unwrap();
         let claims = events.map(|replica| replica.unwrap().path().join("claims"));
         let leftovers: Vec<String> = claims
@@ -374,9 +311,9 @@ mod kill_at_rename {
             "no temporary attempt file in claims/"
         );
         assert_eq!(named(&m.store().join("pending"), "", "").len(), 2);
-        let retried = m.run(["claim", &key, "--json"]);
-        assert_eq!(retried.returncode(), 0, "{}", retried.stderr);
-        let info = m.bead(["info"]).expect("bead info prints a record");
+        let retried = m.run_json(["claim", &key]);
+        retried.assert_ok();
+        let info = m.info();
         let none = Json::Array(Vec::new());
         assert_eq!(
             (
@@ -391,7 +328,7 @@ mod kill_at_rename {
         let shown = m.show(&key);
         assert_eq!(
             json_member(json_member(&shown, "claim"), "owner").as_str(),
-            Some(format!("codex:v5k-thread-0001@{machine}").as_str())
+            Some(format!("codex:killed-thread-0001@{machine}").as_str())
         );
     }
 }
@@ -399,9 +336,6 @@ mod kill_at_rename {
 mod signing_config_is_inert {
     use super::*;
 
-    /// V5: global `commit.gpgsign=true` must not reach internal `git commit-tree` calls. A fake
-    /// gpg logs and fails if called; claims and sync must succeed without creating that log.
-    /// Requires `/bin/sh` for the fake executable.
     #[test]
     fn global_commit_signing_does_not_affect_claims() {
         if !Path::new("/bin/sh").exists() {
@@ -424,25 +358,25 @@ mod signing_config_is_inert {
             gpg.display()
         );
         std::fs::write(&config, settings).unwrap();
-        let mut m = Machine::new(&sandbox, "v5s");
+        let mut m = Machine::new(&sandbox, "signing");
         m.bead(["init", "--prefix", "ex", "--remote", origin(&sandbox)]);
-        let key = printed_id(m.bead(["create", "one"]));
+        let key = m.create("one");
         m.extra.insert("GIT_CONFIG_GLOBAL".into(), config.into());
         m.extra.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-        let claimed = m.run(["claim", &key, "--json"]);
-        assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
+        let claimed = m.run_json(["claim", &key]);
+        claimed.assert_ok();
         m.bead(["create", "two"]);
-        let synced = m.run(["sync", "--json"]);
-        assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+        let synced = m.run_json(["sync"]);
+        synced.assert_ok();
         assert!(!log.exists());
         let shown = m.show(&key);
-        let info = m.bead(["info"]).expect("bead info prints a record");
+        let info = m.info();
         let machine = json_member(&info, "machine")
             .as_str()
             .expect("the machine's id");
         assert_eq!(
             json_member(json_member(&shown, "claim"), "owner").as_str(),
-            Some(format!("codex:v5s-thread-0001@{machine}").as_str())
+            Some(format!("codex:signing-thread-0001@{machine}").as_str())
         );
     }
 }

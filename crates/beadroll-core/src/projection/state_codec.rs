@@ -1,51 +1,30 @@
-//! A state's issues, and what replay keeps beside them, as bytes ([`super::codec`]). What replay
-//! derives once it has applied every event (each issue's labels, the parent-child index) is not
-//! written: it is derived again as the state is read, and so is where each imported dependency
-//! that waits for a key is (roll-lqjj.18), from the issues' lists.
-//!
-//! An issue's texts (its long fields, the values their registers hold, its comments, its extras,
-//! the metadata of its edges' additions and its ownership history) are written apart, each issue's
-//! as bytes of their own ([`super::text_codec`]), which a projection keeps in its text file
-//! (roll-lqjj.6, roll-lqjj.39, roll-lqjj.40); the issue is written with where they are and what a
-//! list, a later event and a command's decisions need of them unread ([`Stored`]), with its edges
-//! typed and the events that added each (roll-lqjj.39), and with its current claim, its generation
-//! and its offline claims, which every ownership decision reads. An issue read back has its texts
-//! there until they are read in.
-//!
-//! Each issue's record holds all a state read alone knows of its events too: who wrote the events
-//! behind its registers with several entries, each its own (roll-lqjj.35). The records refer to
-//! the names and values they share by number in the part's table ([`super::codec::Table`]), so
-//! that a record does not change unless its issue does, and a write-back copies it as it was read
-//! (roll-lqjj.44). Where each record begins is not written, but found as the part is read. Each
-//! key's issue is written after the issues, though it is their own keys in their order: made from
-//! the issues, it took a decode longer than read (a key a visit to its issue); only a create adds
-//! one, after the others, so a write-back copies those it read.
+mod dangling;
+mod ownership;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::codec::{Reader, Unreadable, Writer};
 use super::text_codec::summary;
 use crate::event::Field;
 use crate::id::EventId;
-use crate::json::{Int, Value};
+use crate::json::Value;
 use crate::replay::Batch;
 use crate::state::{
-    Awaiting, Claim, DepTags, Edge, Ended, IdMap, IdSet, Integrity, Issue, Knowledge, Meta, Origin,
-    Provisional, Rename, Stamps, State, Stored, Target, TextPlace, Texts, VecMap, is_text,
+    Awaiting, ContentSum, DepTags, Edge, IdMap, IdSet, Integrity, Issue, Knowledge, LabelTags,
+    Meta, Origin, Register, Registers, Rename, Stamps, State, StatusEntry, Stored, TextPlace,
+    Texts, ThreadKey, ValueField, VecMap, is_text,
 };
 
-/// The place of texts written nowhere: no texts' sum, so never read as an issue's.
+use dangling::{read_dangling, write_dangling};
+pub(super) use ownership::{read_claim, read_how, write_claim, write_how};
+use ownership::{read_ended, read_ownership, read_unconfirmed, write_ownership, write_unconfirmed};
+
 const NOWHERE: TextPlace = TextPlace {
     at: 0,
     len: 0,
-    sum: [0; 16],
+    sum: ContentSum::ZERO,
 };
 
-/// How a claim can end, as [`crate::state::EndedClaim::how`] names it.
-const ENDINGS: [&str; 5] = ["takeover", "release", "close", "reopen", "delete"];
-
-/// Records as a state part read back holds them: the part's bytes, where each issue's record
-/// begins in them and where the last ends, and where its keys' entries are and how many.
 #[derive(Clone, Copy)]
 pub(crate) struct Records<'a> {
     pub(crate) bytes: &'a [u8],
@@ -54,19 +33,12 @@ pub(crate) struct Records<'a> {
 }
 
 impl<'a> Records<'a> {
-    /// The bytes of the record of the issue at `at`.
     fn of(self, at: usize) -> Option<&'a [u8]> {
         let (start, end) = (*self.starts.get(at)?, *self.starts.get(at + 1)?);
         self.bytes.get(start as usize..end as usize)
     }
 }
 
-/// The state, each issue with where its texts are (where they were read from or are, or for texts
-/// written nowhere yet, the place `given` gives them) and the writers of its registers with several
-/// entries, as `knowledge` knows them: every issue's record written, or, for an issue that has not
-/// changed since it was read back ([`crate::state::Issues::changed`]), copied from `stored`; and
-/// each issue's key, those read back copied, since only a create adds one, after the others. Where
-/// each record begins is not written: a reader finds it.
 pub(crate) fn write_state(
     w: &mut Writer,
     st: &State,
@@ -107,18 +79,25 @@ pub(crate) fn write_state(
     }
     w.count(st.integrity.len());
     for entry in &st.integrity {
-        w.optional_text(entry.event.as_deref());
+        w.optional_id(entry.event);
         w.optional_text(entry.issue.as_deref());
         w.text(&entry.problem);
         w.optional_text(entry.origin.as_deref());
     }
     w.ids(st.pending.iter());
+    w.ids(st.placed_heads.iter());
     w.number(st.orphans);
     w.number(st.comment_count);
     w.count(st.last_by_thread.len());
-    for ((replica, thread), id) in &st.last_by_thread {
-        w.text(replica);
-        w.optional_text(thread.as_deref());
+    for (thread, id) in &st.last_by_thread {
+        w.text(&thread.machine);
+        w.optional_text(thread.agent.as_deref());
+        w.optional_text(thread.thread.as_deref());
+        w.id(*id);
+    }
+    w.count(st.last_by_owner.len());
+    for (owner, id) in &st.last_by_owner {
+        w.text(owner);
         w.id(*id);
     }
     let breaks = &st.knowledge.chain_breaks;
@@ -132,10 +111,6 @@ pub(crate) fn write_state(
     }
 }
 
-/// A state as [`write_state`] wrote it, its issues held as read back; of its events, it knows who
-/// wrote those behind its registers with several entries and where machines' journals broke. With
-/// `starts`, where each issue's record begins, and where the last ends, and then where its keys'
-/// entries are.
 pub(crate) fn read_state(
     r: &mut Reader<'_>,
     mut starts: Option<&mut Vec<u32>>,
@@ -153,9 +128,11 @@ pub(crate) fn read_state(
             starts.push(u32::try_from(r.at()).map_err(|_| Unreadable("an issue"))?);
         }
         let issue = read_issue(r, &mut st.knowledge)?;
+        if !issue.unconfirmed.is_empty() {
+            st.unconfirmed_issues.insert(issue.uid);
+        }
         st.issues.insert(issue.uid, Box::new(issue));
     }
-    // each issue once, as each record is: a write-back copies the records by position
     if st.issues.len() != n {
         return Err(Unreadable("an issue twice"));
     }
@@ -173,28 +150,37 @@ pub(crate) fn read_state(
         return Err(Unreadable("a key twice"));
     }
     let keys = from..r.at();
-    for _ in 0..r.count()? {
-        st.renames.push(Rename {
+    st.renames = r.list(|r| {
+        Ok(Rename {
             from: r.text()?,
             to: r.text()?,
             replica: r.text()?,
             uid: r.id()?,
-        });
-    }
-    for _ in 0..r.count()? {
-        st.integrity.push(Integrity {
-            event: r.optional_text()?,
+        })
+    })?;
+    st.integrity = r.list(|r| {
+        Ok(Integrity {
+            event: r.optional_id()?,
             issue: r.optional_text()?,
             problem: r.text()?,
             origin: r.optional_text()?,
-        });
-    }
+        })
+    })?;
     st.pending = r.ids()?;
+    st.placed_heads = r.ids()?;
     st.orphans = r.number()?;
     st.comment_count = r.number()?;
     for _ in 0..r.count()? {
-        let thread = (r.text()?, r.optional_text()?);
+        let thread = ThreadKey {
+            machine: r.text()?,
+            agent: r.optional_text()?,
+            thread: r.optional_text()?,
+        };
         st.last_by_thread.insert(thread, r.id()?);
+    }
+    for _ in 0..r.count()? {
+        let owner = r.text()?;
+        st.last_by_owner.insert(owner, r.id()?);
     }
     for _ in 0..r.count()? {
         let replica = r.text()?;
@@ -210,13 +196,10 @@ pub(crate) fn read_state(
     Ok((st, keys))
 }
 
-/// The events behind `issue`'s registers with several entries, ascending: those
-/// [`State::conflicts`] can name, and asks who wrote, a long field's among them when the issue's
-/// texts are not read in. A register of one entry is never a conflict.
 pub(super) fn asked(issue: &Issue) -> Vec<EventId> {
     let mut out = Vec::new();
-    for tags in issue.reg.values().filter(|tags| tags.len() > 1) {
-        out.extend(tags.iter().map(|(id, _)| *id));
+    for register in issue.reg.iter().filter(|register| register.len() > 1) {
+        out.extend(register.ids());
     }
     if let Texts::There(stored) = &issue.texts {
         for (_, ids) in stored.tags.iter().filter(|(_, ids)| ids.len() > 1) {
@@ -228,9 +211,6 @@ pub(super) fn asked(issue: &Issue) -> Vec<EventId> {
     out
 }
 
-/// An issue without its texts, and where they are (`place`, for texts written nowhere yet), and
-/// who wrote the events behind its registers with several entries, as `knowledge` knows them: each
-/// is an event of the issue's own, which only a change to the issue changes.
 pub(super) fn write_issue(w: &mut Writer, issue: &Issue, place: TextPlace, knowledge: &Knowledge) {
     w.id(issue.uid);
     w.text(&issue.key);
@@ -241,28 +221,29 @@ pub(super) fn write_issue(w: &mut Writer, issue: &Issue, place: TextPlace, knowl
     w.byte(u8::from(stamps.own_closed_at));
     w.byte(u8::from(stamps.own_close_reason));
     let registers: Vec<_> = (issue.reg.iter())
-        .filter(|(field, _)| !is_text(**field))
+        .filter(|register| !is_text(register.field()))
         .collect();
     w.count(registers.len());
-    for (field, tags) in registers {
-        w.count(field.index());
-        write_tags(w, tags);
+    for register in registers {
+        w.count(register.field().index());
+        write_register(w, register);
     }
-    w.count(issue.label_tags.len());
-    for (label, tags) in &issue.label_tags {
+    let labels = issue.labels.tags();
+    w.count(labels.len());
+    for (label, tags) in labels {
         w.text(label);
         w.ids(tags.iter());
     }
     write_edges(w, &issue.dep_tags);
-    write_values(w, &issue.dangling);
+    write_dangling(w, &issue.dangling);
     w.count(issue.retracted.len());
     for ((to, kind), removals) in &issue.retracted {
-        w.text(to);
+        w.target(to);
         w.optional_text(kind.as_deref());
         w.ids(removals.iter());
     }
     write_ownership(w, issue);
-    write_values(w, &issue.unconfirmed);
+    write_unconfirmed(w, &issue.unconfirmed);
     w.name(&issue.origin.machine);
     w.optional_shared(issue.origin.actor.as_ref());
     w.optional_shared(issue.origin.place.as_ref());
@@ -275,7 +256,7 @@ pub(super) fn write_issue(w: &mut Writer, issue: &Issue, place: TextPlace, knowl
     };
     w.number(stored.place.at);
     w.number(u64::from(stored.place.len));
-    w.sixteen(&stored.place.sum);
+    w.content_sum(stored.place.sum);
     w.count(stored.tags.len());
     for (field, ids) in &stored.tags {
         w.count(field.index());
@@ -285,11 +266,10 @@ pub(super) fn write_issue(w: &mut Writer, issue: &Issue, place: TextPlace, knowl
     for field in &stored.disputed {
         w.count(field.index());
     }
-    w.byte(u8::from(stored.ended.is_some()));
-    if let Some(ended) = &stored.ended {
+    w.optional(stored.ended.as_ref(), |w, ended| {
         w.name(&ended.by);
         write_how(w, ended.how);
-    }
+    });
     let writers: Vec<(EventId, &crate::journal::Event)> = (asked(issue).into_iter())
         .filter_map(|id| Some((id, knowledge.events.get(&id)?)))
         .collect();
@@ -301,7 +281,6 @@ pub(super) fn write_issue(w: &mut Writer, issue: &Issue, place: TextPlace, knowl
     }
 }
 
-/// An issue [`write_issue`] wrote, the writers it names taken into `knowledge`.
 fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Unreadable> {
     let uid = r.id()?;
     let key = r.text()?;
@@ -312,24 +291,24 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
         own_closed_at: r.flag()?,
         own_close_reason: r.flag()?,
     };
-    let mut reg = Vec::new();
-    for _ in 0..r.count()? {
-        let field = Field::ALL.get(r.index()?).copied();
-        reg.push((field.ok_or(Unreadable("a field"))?, read_tags(r)?));
-    }
-    let mut label_tags = Vec::new();
-    for _ in 0..r.count()? {
-        label_tags.push((r.text()?, read_ids(r)?));
-    }
+    let reg = r.list(|r| {
+        let field = r.variant(&Field::ALL, "a field")?;
+        if is_text(field) {
+            return Err(Unreadable("a short field"));
+        }
+        read_register(r, field)
+    })?;
+    let reg = Registers::from_distinct(reg).ok_or(Unreadable("a field twice"))?;
+    let label_tags = r.list(|r| Ok((r.text()?, read_ids(r)?)))?;
     let dep_tags = read_edges(r)?;
-    let dangling = read_values(r)?;
+    let dangling = read_dangling(r)?;
     let mut retracted = std::collections::BTreeMap::new();
     for _ in 0..r.count()? {
-        let removed = (r.text()?, r.optional_text()?);
+        let removed = (r.target()?, r.optional_text()?);
         retracted.insert(removed, read_ids(r)?);
     }
     let held = read_ownership(r)?;
-    let unconfirmed = read_values(r)?;
+    let unconfirmed = read_unconfirmed(r)?;
     let origin = Origin {
         machine: r.name()?,
         actor: r.optional_shared()?,
@@ -340,19 +319,11 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
     let place = TextPlace {
         at: r.number()?,
         len: r.small()?,
-        sum: r.sixteen()?,
+        sum: r.content_sum()?,
     };
-    let mut tags = Vec::new();
-    for _ in 0..r.count()? {
-        let field = Field::ALL.get(r.index()?).copied();
-        tags.push((field.ok_or(Unreadable("a long field"))?, r.ids()?));
-    }
-    let mut disputed = Vec::new();
-    for _ in 0..r.count()? {
-        let field = Field::ALL.get(r.index()?).copied();
-        disputed.push(field.ok_or(Unreadable("a long field"))?);
-    }
-    let ended = r.flag()?.then(|| read_ended(r)).transpose()?;
+    let tags = r.list(|r| Ok((r.variant(&Field::ALL, "a long field")?, r.ids()?)))?;
+    let disputed = r.list(|r| r.variant(&Field::ALL, "a long field"))?;
+    let ended = r.optional(read_ended)?;
     for _ in 0..r.count()? {
         let id = r.id()?;
         let event =
@@ -363,10 +334,9 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
         uid,
         key,
         stamps,
-        reg: VecMap::from_distinct(reg),
-        label_tags: VecMap::from_distinct(label_tags),
+        reg,
+        labels: LabelTags::new(VecMap::from_distinct(label_tags)),
         dep_tags,
-        labels: std::collections::BTreeSet::new(),
         comments: Vec::new(),
         extra: None,
         dangling,
@@ -374,7 +344,9 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
         claim: held.claim,
         claim_generation: held.claim_generation,
         claim_history: Vec::new(),
+        reopen_notes: BTreeMap::new(),
         provisional_claims: held.provisional_claims,
+        released_offline: Vec::new(),
         lost_claims: Vec::new(),
         stale: Vec::new(),
         unconfirmed,
@@ -390,141 +362,65 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
     })
 }
 
-/// An issue's edges (roll-lqjj.39): each one's target, an id as its 16 bytes or text, its kind
-/// through the name table, so that each kind is written once, and the events that added it. Their
-/// metadata is with the issue's texts ([`super::text_codec`]).
 fn write_edges(w: &mut Writer, edges: &DepTags) {
     w.count(edges.len());
     for (edge, tags) in edges {
-        match &edge.to {
-            Target::Id(id) => {
-                w.byte(0);
-                w.id(*id);
-            }
-            Target::Text(text) => {
-                w.byte(1);
-                w.text(text);
-            }
-        }
+        w.target(&edge.to);
         w.name(&edge.kind);
         w.ids(tags.into_iter().map(|(id, _)| id));
     }
 }
 
-/// The edges [`write_edges`] wrote, each addition's metadata not read: an issue read back has its
-/// texts there. Marked `#[inline]`, though it stays a call of its own: without the mark, the
-/// ownership-heavy history at 200,000 events, which has no edges, decoded 0.8 and 1.45 ms slower
-/// (median of 33) in two alternated sets of 8 and 10 rounds, and alike in a review's set, the code
-/// read per issue being the same; what the mark changes is how the code around it is compiled,
-/// which another change may undo.
 #[inline]
 fn read_edges(r: &mut Reader<'_>) -> Result<DepTags, Unreadable> {
     let n = r.count()?;
     let mut edges = Vec::with_capacity(n);
     for _ in 0..n {
-        let to = match r.byte()? {
-            0 => Target::Id(r.id()?),
-            1 => Target::text(r.text()?).ok_or(Unreadable("a target"))?,
-            _ => return Err(Unreadable("a target")),
-        };
         let edge = Edge {
-            to,
+            to: r.target()?,
             kind: r.name()?,
         };
-        let tags = r.ids()?.into_iter().map(|id| (id, Meta::default()));
-        let tags = IdMap::from_ascending(tags.collect()).ok_or(Unreadable("an edge's tags"))?;
+        let tags = r.list(|r| Ok((r.id()?, Meta::default())))?;
+        let tags = IdMap::from_ascending(tags).ok_or(Unreadable("an edge's tags"))?;
         edges.push((edge, tags));
     }
     Ok(DepTags::from_entries(edges))
 }
 
-/// Who holds an issue and how many times it was claimed, as [`Issue`] records it: what every
-/// ownership decision reads, which its ownership history, kept with its texts, is not.
-struct Ownership {
-    claim: Option<Box<Claim>>,
-    claim_generation: Int,
-    provisional_claims: Vec<Provisional>,
-}
-
-fn write_ownership(w: &mut Writer, issue: &Issue) {
-    w.byte(u8::from(issue.claim.is_some()));
-    if let Some(claim) = &issue.claim {
-        write_claim(w, claim);
-    }
-    w.value(&Value::Int(issue.claim_generation.clone()));
-    w.count(issue.provisional_claims.len());
-    for offline in &issue.provisional_claims {
-        w.id(offline.id);
-        w.name(&offline.owner);
-        w.optional_shared(offline.where_.as_ref());
+fn write_register(w: &mut Writer, register: &Register) {
+    match register {
+        Register::Value(_, tags) => write_tags(w, tags),
+        Register::Status(tags) => {
+            w.count(tags.len());
+            for (id, entry) in tags {
+                w.id(*id);
+                w.value(&entry.status);
+                w.optional_value(entry.closed_at.as_ref());
+                w.optional_value(entry.close_reason.as_ref());
+            }
+        }
     }
 }
 
-fn read_ownership(r: &mut Reader<'_>) -> Result<Ownership, Unreadable> {
-    let claim = r.flag()?.then(|| read_claim(r)).transpose()?.map(Box::new);
-    let claim_generation = read_int(r)?;
-    let mut provisional_claims = Vec::new();
-    for _ in 0..r.count()? {
-        provisional_claims.push(Provisional {
-            id: r.id()?,
-            owner: r.name()?,
-            where_: r.optional_shared()?,
-        });
-    }
-    Ok(Ownership {
-        claim,
-        claim_generation,
-        provisional_claims,
-    })
-}
-
-/// How a claim ended, as one of [`ENDINGS`].
-pub(super) fn write_how(w: &mut Writer, how: &str) {
-    let at = ENDINGS.iter().position(|known| *known == how);
-    w.count(at.unwrap_or(ENDINGS.len()));
-}
-
-pub(super) fn read_how(r: &mut Reader<'_>) -> Result<&'static str, Unreadable> {
-    (ENDINGS.get(r.index()?).copied()).ok_or(Unreadable("an ending"))
-}
-
-fn read_ended(r: &mut Reader<'_>) -> Result<Ended, Unreadable> {
-    Ok(Ended {
-        by: r.name()?,
-        how: read_how(r)?,
-    })
-}
-
-pub(super) fn write_claim(w: &mut Writer, claim: &Claim) {
-    w.id(claim.id);
-    w.name(&claim.owner);
-    w.name(&claim.machine);
-    w.optional_name(claim.agent.as_ref());
-    w.optional_name(claim.thread.as_ref());
-    w.value(&Value::Int(claim.generation.clone()));
-    w.name(&claim.mode);
-    w.optional_shared(claim.where_.as_ref());
-    w.value(&claim.assignee_before);
-}
-
-pub(super) fn read_claim(r: &mut Reader<'_>) -> Result<Claim, Unreadable> {
-    Ok(Claim {
-        id: r.id()?,
-        owner: r.name()?,
-        machine: r.name()?,
-        agent: r.optional_name()?,
-        thread: r.optional_name()?,
-        generation: read_int(r)?,
-        mode: r.name()?,
-        where_: r.optional_shared()?,
-        assignee_before: r.value()?,
-    })
-}
-
-fn read_int(r: &mut Reader<'_>) -> Result<Int, Unreadable> {
-    match r.value()? {
-        Value::Int(n) => Ok(n),
-        _ => Err(Unreadable("an integer")),
+fn read_register(r: &mut Reader<'_>, field: Field) -> Result<Register, Unreadable> {
+    if field == Field::Status {
+        let n = r.count()?;
+        let mut tags = Vec::with_capacity(n);
+        for _ in 0..n {
+            let id = r.id()?;
+            let entry = StatusEntry {
+                status: r.value()?,
+                closed_at: r.optional_value()?,
+                close_reason: r.optional_value()?,
+            };
+            tags.push((id, entry));
+        }
+        IdMap::from_ascending(tags)
+            .map(Register::Status)
+            .ok_or(Unreadable("tags"))
+    } else {
+        let field = ValueField::new(field).ok_or(Unreadable("a register field"))?;
+        read_tags(r).map(|tags| Register::Value(field, tags))
     }
 }
 
@@ -547,16 +443,4 @@ pub(super) fn read_tags(r: &mut Reader<'_>) -> Result<IdMap<Value>, Unreadable> 
 
 fn read_ids(r: &mut Reader<'_>) -> Result<IdSet, Unreadable> {
     IdSet::from_ascending(r.ids()?).ok_or(Unreadable("ids"))
-}
-
-fn write_values(w: &mut Writer, values: &[Value]) {
-    w.count(values.len());
-    for value in values {
-        w.value(value);
-    }
-}
-
-fn read_values(r: &mut Reader<'_>) -> Result<Vec<Value>, Unreadable> {
-    let n = r.count()?;
-    (0..n).map(|_| r.value()).collect()
 }

@@ -1,30 +1,26 @@
-//! A whole file prepared before its atomic installation. Keeping preparation apart lets a merge
-//! flush several independent new files concurrently, then install them in journal order.
-
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write as _};
+use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use beadroll_git::IoError;
 
-use super::{Durability, FileMode, fsync, private_dirs, temporary};
+use super::directory::{made_dirs, parent_of};
+use super::{
+    Durability, FileMode, Naming, Unflushed, flush_atomic, flush_parent, private_dirs,
+    rename_atomic, temporary,
+};
 use crate::Error;
-use crate::failpoint::{Failpoints, Fired};
+use crate::failpoint::Failpoints;
 
-/// A complete temporary file awaiting atomic installation. Dropping it removes the temporary
-/// file without replacing the target. Preparation and installation must share the writer's
-/// exclusion of other writes to the same path, as [`super::write_atomic`] requires.
 #[must_use = "install the prepared file, or drop it to discard it"]
 pub struct PreparedAtomic {
     target: PathBuf,
     temporary: PathBuf,
     file: Option<File>,
+    durability: Durability,
 }
 
-/// Writes and fsyncs a private file beside `path`, without replacing `path` yet. The returned
-/// value can be moved between threads, and can be installed only once. Every preparation for
-/// one target must finish or be dropped before another begins for that target.
 pub fn prepare_atomic(
     path: &Path,
     data: &[u8],
@@ -46,12 +42,10 @@ pub(super) fn parts(
     durability: Durability,
     failpoints: &Failpoints,
 ) -> Result<PreparedAtomic, Error> {
-    let parent = path.parent().unwrap_or(Path::new("."));
+    let parent = parent_of(path);
     match mode {
-        FileMode::Private => private_dirs(parent)?,
-        FileMode::Checkout => {
-            std::fs::create_dir_all(parent).map_err(|e| IoError::at(&e, parent))?;
-        }
+        FileMode::Private => private_dirs(parent, failpoints)?,
+        FileMode::Checkout => made_dirs(parent, 0o777, failpoints)?,
     }
     let temporary = temporary(path);
     let file = OpenOptions::new()
@@ -65,6 +59,7 @@ pub(super) fn parts(
         target: path.to_owned(),
         temporary,
         file: Some(file),
+        durability,
     };
     let mut file = prepared
         .file
@@ -73,33 +68,46 @@ pub(super) fn parts(
     for part in parts {
         file.write_all(part).map_err(|e| IoError::at(&e, path))?;
     }
-    if matches!(durability, Durability::Durable) {
-        if let Some(Fired::Errno(errno)) = failpoints.hit_path("atomic-flush", path) {
-            return Err(IoError::at(&io::Error::from_raw_os_error(errno), path).into());
-        }
-        fsync(file, path)?;
-        failpoints.hit_path("atomic-flushed", path);
+    if matches!(durability, Durability::Whole | Durability::Durable) {
+        flush_atomic(file, path, failpoints)?;
     }
     Ok(prepared)
 }
 
 impl PreparedAtomic {
-    /// Installs the complete file, with the same before/after-rename failpoints as `write_atomic`.
-    pub fn install(self, failpoints: &Failpoints) -> Result<(), Error> {
-        self.install_file(failpoints).map(drop)
+    #[cfg(test)]
+    pub(crate) fn install(self, failpoints: &Failpoints) -> Result<(), Error> {
+        self.install_file(Naming::Now, failpoints).map(drop)
     }
 
-    pub(super) fn install_file(mut self, failpoints: &Failpoints) -> Result<File, Error> {
-        if let Some(Fired::Errno(errno)) = failpoints.hit_path("atomic-write", &self.target) {
-            // as the rename it stands in for would fail: naming its target
-            return Err(IoError::at(&io::Error::from_raw_os_error(errno), &self.target).into());
-        }
-        std::fs::rename(&self.temporary, &self.target)
-            .map_err(|e| IoError::at(&e, &self.target))?;
-        failpoints.hit_path("atomic-written", &self.target);
-        self.file
+    pub fn install_unflushed(
+        self,
+        unflushed: &mut Unflushed,
+        failpoints: &Failpoints,
+    ) -> Result<(), Error> {
+        self.install_file(Naming::Batch(unflushed), failpoints)
+            .map(drop)
+    }
+
+    pub(super) fn install_file(
+        mut self,
+        naming: Naming<'_>,
+        failpoints: &Failpoints,
+    ) -> Result<File, Error> {
+        rename_atomic(&self.target, failpoints, || {
+            std::fs::rename(&self.temporary, &self.target)
+        })?;
+        let file = self
+            .file
             .take()
-            .ok_or_else(|| Error::io_message("missing prepared file"))
+            .ok_or_else(|| Error::io_message("missing prepared file"))?;
+        if self.durability == Durability::Durable {
+            match naming {
+                Naming::Now => flush_parent(&self.target, failpoints)?,
+                Naming::Batch(unflushed) => unflushed.note(&self.target),
+            }
+        }
+        Ok(file)
     }
 }
 
@@ -112,17 +120,21 @@ impl Drop for PreparedAtomic {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsStr;
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
-    use crate::CrashHooks;
+    use crate::testing::failpoints;
 
-    #[test]
-    fn preparation_keeps_the_old_target_until_installation_and_drop_discards_it() {
+    fn existing_file() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("file");
         std::fs::write(&target, b"old").unwrap();
+        (dir, target)
+    }
+
+    #[test]
+    fn preparation_keeps_the_old_target_until_installation_and_drop_discards_it() {
+        let (_dir, target) = existing_file();
         let prepared = prepare_atomic(&target, b"new", &Failpoints::none()).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"old");
         assert_eq!(std::fs::read(&prepared.temporary).unwrap(), b"new");
@@ -143,36 +155,21 @@ mod tests {
 
     #[test]
     fn failed_installation_preserves_the_target_and_removes_the_temporary_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("file");
-        std::fs::write(&target, b"old").unwrap();
+        let (_dir, target) = existing_file();
         let prepared = prepare_atomic(&target, b"new", &Failpoints::none()).unwrap();
         let temporary = prepared.temporary.clone();
-        let faults = Failpoints::from_env(
-            Some(OsStr::new("atomic-write:file=errno(ENOSPC)")),
-            CrashHooks::default(),
-        )
-        .unwrap();
+        let faults = failpoints("atomic-write:file=errno(ENOSPC)");
         assert!(prepared.install(&faults).is_err());
         assert_eq!(faults.hits("atomic-write:file"), 1);
         assert_eq!(std::fs::read(target).unwrap(), b"old");
         assert!(!temporary.exists());
     }
 
-    /// AP01: durable preparation reaches the successful-fsync boundary before any rename;
-    /// cache preparation uses the same writer without flushing.
     #[test]
     fn durable_preparation_flushes_before_installation_and_caches_do_not() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("file");
-        std::fs::write(&target, b"old").unwrap();
-        let faults = Failpoints::from_env(
-            Some(OsStr::new(
-                "atomic-flushed:file@always=sleep(0);atomic-write:file@always=sleep(0)",
-            )),
-            CrashHooks::default(),
-        )
-        .unwrap();
+        let (_dir, target) = existing_file();
+        let faults =
+            failpoints("atomic-flushed:file@always=sleep(0);atomic-write:file@always=sleep(0)");
         let prepared = prepare_atomic(&target, b"new", &faults).unwrap();
         assert_eq!(faults.hits("atomic-flushed:file"), 1);
         assert_eq!(faults.hits("atomic-write:file"), 0);
@@ -194,20 +191,10 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"cache");
     }
 
-    /// AP02: a flush error is a preparation error, so no install is possible and the partial
-    /// preparation is discarded while the old target survives.
     #[test]
     fn failed_preparation_flush_preserves_the_target_and_discards_the_temporary() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("file");
-        std::fs::write(&target, b"old").unwrap();
-        let faults = Failpoints::from_env(
-            Some(OsStr::new(
-                "atomic-flush:file=errno(ENOSPC);atomic-flushed:file=sleep(0)",
-            )),
-            CrashHooks::default(),
-        )
-        .unwrap();
+        let (_dir, target) = existing_file();
+        let faults = failpoints("atomic-flush:file=errno(ENOSPC);atomic-flushed:file=sleep(0)");
         let Err(error) = prepare_atomic(&target, b"new", &faults) else {
             panic!("the flush must fail");
         };

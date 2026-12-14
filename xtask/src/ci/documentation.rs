@@ -1,7 +1,3 @@
-//! The docs: every push builds them with warnings denied, so a link that names nothing fails, and
-//! the workspace's rustdoc lints say which links are meant: a public item's doc may name the private
-//! one it depends on, for these crates are documented for those who maintain them.
-
 use super::{job, read, step_with, workflow};
 
 #[test]

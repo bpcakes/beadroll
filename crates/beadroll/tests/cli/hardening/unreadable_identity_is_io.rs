@@ -1,83 +1,51 @@
-//! G53: `replica_id` mapped every failure to read `replica.json`, a permission error included, to
-//! `IDENTITY` "... is unreadable; restore it, or move it aside to mint a new machine identity".
-//! Following that advice for what is only a mode problem changes every actor label on the machine,
-//! so its agents can no longer close or release the claims they hold. These tests skip as root,
-//! who reads a mode-0 file; its tests then return at once.
-
-use std::fs::Permissions;
-use std::os::unix::fs::PermissionsExt as _;
+use beadroll_test_support::{Machine, RestoreMode, Sandbox, skipped_as_root};
 use std::path::PathBuf;
 
-use beadroll_test_support::{Machine, Run, Sandbox, parse_json, skipped_as_root};
+use crate::fixtures::error_message;
 
-/// A failed JSON call's code and message; a crash returns `TRACEBACK` with stderr, and no
-/// structured error returns `None` with stderr.
-fn failed_call(run: &Run) -> (Option<String>, String) {
-    if run.crashed() {
-        return (Some("TRACEBACK".to_owned()), run.stderr.clone());
-    }
-    if let Ok(document) = parse_json(&run.stderr) {
-        let error = &document["error"];
-        if let (Some(code), Some(message)) = (error["code"].as_str(), error["message"].as_str()) {
-            return (Some(code.to_owned()), message.to_owned());
-        }
-    }
-    (None, run.stderr.clone())
+struct Setup {
+    a: Machine,
+    key: String,
+    replica: PathBuf,
 }
 
-/// Machine `a` with a tracker (prefix `gi`) and one issue, which it has claimed; the
-/// issue's key and the path of the machine's `replica.json`.
-fn set_up(sandbox: &Sandbox) -> (Machine, String, PathBuf) {
-    let a = Machine::new(sandbox, "a");
-    a.bead(["init", "--prefix", "gi"]);
-    let created = a.bead(["create", "x"]).expect("bead printed a result");
-    let key = created["id"].as_str().expect("an id").to_owned();
+fn set_up(sandbox: &Sandbox) -> Setup {
+    let a = Machine::new(sandbox, "a").initialized("gi");
+    let key = a.create("x");
     a.bead(["claim", &key]);
     let replica = a.home().join("replica.json");
-    (a, key, replica)
+    Setup { a, key, replica }
 }
 
-/// G53: a permission error on `replica.json` is `IO`, and the advice is not to mint a new
-/// identity (which would orphan this machine's claims): fixing the mode is the whole cure.
 #[test]
 fn unreadable_identity_is_io_and_does_not_advise_a_new_identity() {
     if skipped_as_root("root reads a mode-000 file") {
         return;
     }
     let sandbox = crate::sandbox();
-    let (a, key, replica) = set_up(&sandbox);
-    std::fs::set_permissions(&replica, Permissions::from_mode(0o000)).unwrap();
-    let closed = a.run(["close", &key, "--json"]);
-    // The `finally`: should starting bead panic, the sandbox goes with the file all the same.
-    std::fs::set_permissions(&replica, Permissions::from_mode(0o600)).unwrap();
-    assert_eq!(closed.returncode(), 1, "{}", closed.stderr);
-    let (code, message) = failed_call(&closed);
-    assert_eq!(
-        (code.as_deref(), message.contains("mint a new")),
-        (Some("IO"), false),
+    let Setup { a, key, replica } = set_up(&sandbox);
+    let mode = RestoreMode::set(&replica, 0o000);
+    let closed = a.run_json(["close", &key]);
+    drop(mode);
+    let message = error_message(&closed, "IO");
+    assert!(
+        !message.contains("mint a new"),
         "a permission problem is reported as a damaged identity: {}",
         closed.stderr.trim()
     );
-    let again = a.run(["close", &key, "--json"]);
-    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    let again = a.run_json(["close", &key]);
+    again.assert_ok();
     assert_eq!(a.show(&key)["status"].as_str(), Some("closed"));
 }
 
-/// G53: guard for the fix (it passed before it too): a `replica.json` that is not UTF-8 is
-/// still a damaged identity (F13), a structured `IDENTITY` error, not a crash.
 #[test]
 fn guard_undecodable_identity_stays_a_structured_identity_error() {
     if skipped_as_root("root reads a mode-000 file") {
         return;
     }
     let sandbox = crate::sandbox();
-    let (a, key, replica) = set_up(&sandbox);
+    let Setup { a, key, replica } = set_up(&sandbox);
     std::fs::write(&replica, b"{\"id\": \"\xff\xfe\"}\n").unwrap();
-    let closed = a.run(["close", &key, "--json"]);
-    assert_eq!(
-        failed_call(&closed).0.as_deref(),
-        Some("IDENTITY"),
-        "{}",
-        closed.stderr
-    );
+    let closed = a.run_json(["close", &key]);
+    error_message(&closed, "IDENTITY");
 }

@@ -1,7 +1,3 @@
-//! G14: a key-based `dep_remove` (the target is not an issue on the remover's machine) only
-//! filtered `dangling`; when another machine's concurrent import of the target had the earlier
-//! event id, replay had already turned the entry into an edge, so the retraction was lost.
-
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::json::Value;
 use beadroll_core::replay::replay;
@@ -19,7 +15,6 @@ fn fields() -> Value {
     json!({"title": "t", "status": "open", "priority": 2, "issue_type": "task"})
 }
 
-/// These events, without actors, each added to its writer's journal.
 fn replayed(events: Vec<Event>) -> State {
     let mut journal = Journal::new();
     for event in events {
@@ -37,7 +32,6 @@ fn init() -> Event {
         .data(json!({"prefix": "ex", "name": "ex"}))
 }
 
-/// ex-a, imported with a dependency on ex-b, which is not an issue yet.
 fn import_a() -> Event {
     Event::new(A, "create")
         .replica("m1")
@@ -65,7 +59,6 @@ fn import_b(id: &str) -> Event {
         .data(json!({"key": "ex-b", "fields": (fields()), "imported": true}))
 }
 
-/// ex-a's edges, sorted, and whether anything holds it.
 fn project(remove: &str, create_b: &str) -> (Vec<(String, String)>, bool) {
     let state = replayed(vec![
         init(),
@@ -83,9 +76,6 @@ fn project(remove: &str, create_b: &str) -> (Vec<(String, String)>, bool) {
     (edges, state.is_blocked(a))
 }
 
-/// G14: replay of {import ex-a (dangling ex-b), key dep_remove, concurrent create of ex-b} gives
-/// the same edges whichever of the two concurrent events has the smaller id; a concurrent explicit
-/// `dep add` that had not seen the removal still keeps its edge.
 #[test]
 fn replay_does_not_depend_on_the_tie_break_between_the_two_concurrent_events() {
     assert_eq!(project(EARLY, LATE), (vec![], false));
@@ -94,8 +84,6 @@ fn replay_does_not_depend_on_the_tie_break_between_the_two_concurrent_events() {
         (vec![], false),
         "the key-based removal lost because the target's create had the smaller id"
     );
-    // Only the import's own tag is taken back: a concurrent explicit `dep add ex-a ex-b` by a writer
-    // that had not seen the removal keeps its edge (add-wins).
     let add = Event::new(ADD, "dep_add")
         .replica("m2")
         .deps(&[EARLY])

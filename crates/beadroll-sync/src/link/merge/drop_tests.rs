@@ -1,20 +1,20 @@
-//! Observe unused internal merge projections on real production exits, after their state drops.
-
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use beadroll_core::code::Code;
-use beadroll_core::json::{Format, Object, Value, write};
+use beadroll_core::json::Value;
 use beadroll_core::op::OpName;
-use beadroll_store::{Actor, Endpoint, LockState, Workspace, pending_files};
-use beadroll_test_support::json;
+use beadroll_store::{
+    Endpoint, LockState, Workspace, append_events, encode_events, pending_files, replica_id,
+};
+use beadroll_test_support::events::{claim_data, writer_id};
+use beadroll_test_support::{Gate, Sandbox, alongside, built_bead, events, json};
 
-use super::Link;
 use super::tests::fixture;
-use crate::synchronise::SyncReport;
-use crate::tx::DropProbe;
-use crate::{Error, Mode, NetworkMode, coordinated, locked, synchronise};
+use crate::testing::{command_request, origin_link};
+use crate::tx::{DropProbe, with_lock_deferred, with_lock_keeping};
+use crate::{Error, Mode, NetworkMode, coordinated_for_answer, synchronise};
 
 struct Observation {
     lock: PathBuf,
@@ -22,11 +22,9 @@ struct Observation {
 }
 
 thread_local! {
-    // Only the test's thread and selected workspace are observed; no production state or hooks.
     static OBSERVATION: RefCell<Option<Observation>> = const { RefCell::new(None) };
 }
 
-/// Attach only for tests whose merge stays unused: a state moved into Tx has a separate probe.
 pub(super) fn probe(ws: &Workspace) -> Option<DropProbe> {
     OBSERVATION.with_borrow(|slot| {
         slot.as_ref()
@@ -61,14 +59,12 @@ fn observe<T>(ws: &Workspace, body: impl FnOnce() -> T) -> (T, Vec<LockState>) {
 }
 
 #[test]
-fn unused_merge_probe_detects_destruction_while_locked() {
-    let (sandbox, ws) = fixture("");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+fn merge_drop_probe_detects_destruction_while_locked() {
+    let (_sandbox, ws) = fixture("");
     let (result, states) = observe(&ws, || {
-        locked(&ws, || -> Result<(), Error> {
-            let tip = link.fetch()?;
-            let merged = link.merge_from(tip.as_deref(), SyncReport::Collect)?;
-            drop(merged);
+        with_lock_deferred(&ws, |_, _| -> Result<(), Error> {
+            let probe = probe(&ws).expect("active observation probe");
+            drop(probe);
             Ok(())
         })
     });
@@ -76,10 +72,94 @@ fn unused_merge_probe_detects_destruction_while_locked() {
     assert_eq!(states, [LockState::Locked]);
 }
 
+fn observe_merge(sandbox: &Sandbox, ws: &Workspace) -> (Result<(), Error>, Vec<LockState>) {
+    let mut link = origin_link(sandbox, ws);
+    observe(ws, || {
+        with_lock_deferred(ws, |_, deferred| -> Result<(), Error> {
+            let tip = link.fetch()?;
+            let merged = link.merge_from(tip.as_ref(), deferred)?;
+            drop(merged);
+            Ok(())
+        })
+    })
+}
+
+#[test]
+fn dropping_a_locked_merge_defers_its_destruction_until_unlocked() {
+    let (sandbox, ws) = fixture("");
+    let (result, states) = observe_merge(&sandbox, &ws);
+    result.unwrap();
+    assert_eq!(states, [LockState::Unlocked]);
+}
+
+fn create(seq: u64, replica: &str, key: &str) -> Value {
+    events::Event::new(&events::id(seq), "create")
+        .replica(replica)
+        .data(json!({"key": key, "fields": {}}))
+        .json()
+}
+
+#[test]
+fn replacing_a_kept_merge_defers_the_prior_view_until_unlocked() {
+    let (sandbox, ws) = fixture("");
+    let mut link = origin_link(&sandbox, &ws);
+    let mut replace = |before: usize, seq: u64, replica: &str, key: &str| {
+        let issue = create(seq, replica, key);
+        let (result, kept) = with_lock_keeping(&ws, |_, deferred, out| -> Result<(), Error> {
+            let tip = link.fetch()?;
+            let first = link.merge_from(tip.as_ref(), deferred)?;
+            assert_eq!(
+                first.state.as_ref().unwrap().state().issues().count(),
+                before
+            );
+            append_events(&ws, writer_id(replica), [issue])?;
+            let second = link.merge_from(tip.as_ref(), deferred)?;
+            assert_eq!(
+                second.state.as_ref().unwrap().state().issues().count(),
+                before + 1
+            );
+            out.keep(first.state);
+            out.keep(second.state);
+            Ok(())
+        });
+        result.unwrap();
+        let kept = kept.expect("the second merge stays alive");
+        assert_eq!(kept.state().issues().count(), before + 1);
+        kept
+    };
+
+    let (kept, states) = observe(&ws, || replace(1, 11, "bbbb0002", "ex-second"));
+    assert_eq!(states, [LockState::Unlocked]);
+    drop(kept);
+
+    let ((), states) = observe(&ws, || drop(replace(2, 12, "bbbb0003", "ex-third")));
+    assert_eq!(states, [LockState::Unlocked, LockState::Unlocked]);
+}
+
+#[test]
+fn dropping_a_locked_merge_defers_its_facts_until_unlocked() {
+    let (sandbox, ws) = fixture("");
+    let mut link = origin_link(&sandbox, &ws);
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
+        let tip = link.fetch()?;
+        let mut merged = link.merge_from(tip.as_ref(), deferred)?;
+        merged.facts.drop_probe = Some(DropProbe::new(ws.dir.join("lock"), Arc::clone(&observed)));
+        let _forks = std::mem::take(&mut merged.facts.forks);
+        let _confirmed = std::mem::take(&mut merged.facts.confirmed);
+        drop(merged);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(*observed.lock().unwrap(), [LockState::Unlocked]);
+}
+
 #[test]
 fn failed_sync_destroys_its_unused_merge_after_unlocking() {
     let (sandbox, ws) = fixture("publish.result=error(IO)");
-    let (result, states) = observe(&ws, || synchronise(&ws, &Endpoint::at(sandbox.origin())));
+    let (result, states) = observe(&ws, || {
+        synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap())
+    });
     assert_eq!(result.unwrap_err().code(), Code::Io);
     assert_eq!(ws.settings.failpoints.hits("publish.result"), 1);
     assert_eq!(states, [LockState::Unlocked]);
@@ -88,32 +168,25 @@ fn failed_sync_destroys_its_unused_merge_after_unlocking() {
 #[test]
 fn accepted_receipt_destroys_its_unused_merge_after_unlocking() {
     let (_sandbox, ws) = fixture("ownership.after-confirm=error(IO)");
-    let actor = Actor::writable(json!({"agent": "codex", "thread": "merge-drop"}));
-    let signature = write(
-        &json!({"actor": (actor.value.clone()), "args": {"command": "claim"}, "request": null}),
-        Format::SORTED_ASCII,
-    )
-    .unwrap();
-    let result = coordinated(
+    let (actor, signature) = command_request("merge-drop", "claim");
+    let result = coordinated_for_answer(
         &ws,
         &actor,
         NetworkMode::Online,
         None,
         &signature,
         |tx, mode| -> Result<_, Error> {
-            let uid = tx.state()?.issues().next().unwrap().uid().to_string();
-            let mut data = Object::new();
-            data.insert("mode".into(), Value::from(mode.as_str()));
-            data.insert("generation".into(), Value::from(1));
-            tx.emit(OpName::Claim, Some(&uid), data, None)?;
+            let uid = tx.state()?.issues().next().unwrap().uid();
+            let data = claim_data(mode.as_str(), 1);
+            tx.emit(OpName::Claim, Some(uid), data, None)?;
             Ok(mode)
         },
     );
     assert_eq!(result.unwrap_err().code(), Code::Io);
     assert_eq!(ws.settings.failpoints.hits("ownership.after-confirm"), 1);
-    assert_eq!(pending_files(&ws).len(), 1);
+    assert_eq!(pending_files(&ws).unwrap().len(), 1);
     let (result, states) = observe(&ws, || {
-        coordinated(
+        coordinated_for_answer(
             &ws,
             &actor,
             NetworkMode::Online,
@@ -122,7 +195,87 @@ fn accepted_receipt_destroys_its_unused_merge_after_unlocking() {
             |_, _| -> Result<Mode, Error> { panic!("accepted receipt must skip the build") },
         )
     });
-    assert_eq!(result.unwrap(), Mode::Online);
-    assert!(pending_files(&ws).is_empty());
+    let done = result.unwrap();
+    let crate::Coordinated::Recognized(accepted) = done else {
+        panic!("expected recognized receipt")
+    };
+    accepted.retire().unwrap();
+    assert!(pending_files(&ws).unwrap().is_empty());
     assert_eq!(states, [LockState::Unlocked]);
+}
+
+#[test]
+fn failed_reporting_merge_destroys_its_starting_projection_after_unlocking() {
+    let (sandbox, ws) = fixture("");
+    let own = replica_id(&ws.settings).unwrap().expect("own replica");
+    let forked = create(8, own.as_str(), "ex-forked");
+    let line = encode_events([forked]).unwrap();
+    std::fs::write(ws.events_dir.join(own.as_str()).join("000001.jsonl"), line).unwrap();
+    let (result, states) = observe(&ws, || {
+        synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap())
+    });
+    assert!(matches!(result, Err(Error::JournalFork(_))), "{result:?}");
+    assert_eq!(states, [LockState::Unlocked]);
+}
+
+#[test]
+fn merge_with_own_chain_break_destroys_its_projection_after_unlocking() {
+    let (sandbox, ws) = fixture("");
+    let own = replica_id(&ws.settings).unwrap().expect("own replica");
+    let broken = create(9, own.as_str(), "ex-broken");
+    append_events(&ws, own, [broken]).unwrap();
+    let (result, states) = observe_merge(&sandbox, &ws);
+    assert!(matches!(result, Err(Error::JournalFork(_))), "{result:?}");
+    assert_eq!(states, [LockState::Unlocked]);
+}
+
+fn observed_start(
+    ws: &Workspace,
+    gate: &Gate,
+    change: impl FnOnce() + Send,
+) -> Result<Mode, Error> {
+    let (actor, signature) = command_request("stale-drop", "claim");
+    let ((result, states), met) = alongside(
+        || {
+            observe(ws, || {
+                coordinated_for_answer(
+                    ws,
+                    &actor,
+                    NetworkMode::Online,
+                    None,
+                    &signature,
+                    |_, mode| -> Result<Mode, Error> { Ok(mode) },
+                )
+            })
+        },
+        |done| gate.meet(done, change),
+    );
+    assert!(met.is_some(), "transaction start gate reached");
+    assert_eq!(states, [LockState::Unlocked]);
+    result.map(|done| done.mode())
+}
+
+#[test]
+fn coordinated_stale_merge_and_failed_tx_start_destroy_merged_views_after_unlocking() {
+    let gate_sandbox = Sandbox::new(built_bead());
+    let gate = Gate::new(&gate_sandbox, "stale-window");
+    let (sandbox, ws) = fixture(&gate.at("ownership.before-transaction"));
+    let extra = create(10, "bbbb0002", "ex-window");
+    let foreign_dir = ws.events_dir.join("bbbb0002");
+    let foreign_seg = foreign_dir.join("000001.jsonl");
+    let line = encode_events([extra]).unwrap();
+    let result = observed_start(&ws, &gate, || {
+        std::fs::create_dir_all(&foreign_dir).unwrap();
+        std::fs::write(&foreign_seg, &line).unwrap();
+    });
+    assert_eq!(result.unwrap(), Mode::Online);
+    drop(sandbox);
+
+    let fail_gate = Gate::new(&gate_sandbox, "tx-start-fail");
+    let (_sandbox, ws) = fixture(&fail_gate.at("ownership.before-transaction"));
+    let replica_file = ws.settings.home().unwrap().join("replica.json");
+    let result = observed_start(&ws, &fail_gate, || {
+        std::fs::write(&replica_file, b"{").unwrap();
+    });
+    assert_eq!(result.unwrap_err().code(), Code::Identity);
 }

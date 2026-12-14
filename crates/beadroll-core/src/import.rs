@@ -1,6 +1,3 @@
-//! Plans a Beads JSONL import: validates records and produces ordered events. The caller writes
-//! all events or none. [`dry_run`] says what an import would do without planning to write it.
-
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
@@ -11,7 +8,7 @@ use crate::event::{
 };
 use crate::export::reserved;
 use crate::id::EventId;
-use crate::json::{self, Object, Value};
+use crate::json::{self, Fields, Object, Value};
 use crate::op::OpName;
 use crate::state::State;
 use crate::text::{repr_str, strip};
@@ -19,49 +16,33 @@ use crate::work::{Work, tally};
 
 pub mod dry_run;
 
-/// The id a would-be create is checked under before it is minted.
-pub(crate) const PROBE_ID: &str = "00000000-0000-7000-8000-000000000000";
+const PROBE_ID: &str = "00000000-0000-7000-8000-000000000000";
 
-/// Why the whole import fails, reported as VALIDATION.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct ImportError(pub String);
 
-/// The issue a dependency targets: one the tracker has, or one this import creates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
-    /// An issue the tracker has.
     Issue(EventId),
-    /// The issue the plan's create number `n` (from 0) makes.
     Created(usize),
 }
 
-/// One event of an import, in order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
-    /// A known record no longer lists a dependency on a key: take it back
-    /// (`dep_remove {"key", "type"}` on the issue).
     DepRemove {
-        /// The issue that holds it.
         issue: EventId,
-        /// Its payload.
         data: Object,
     },
-    /// A new record's issue (`create`, its payload).
     Create(Object),
-    /// A new record's dependency on an issue that exists, or is created here.
     DepAdd {
-        /// The create, by its number among the plan's creates.
         issue: usize,
-        /// What it depends on.
         to: Target,
-        /// Its payload, but for `to`, which goes first.
         data: Object,
     },
 }
 
 impl Step {
-    /// The operation it emits.
     pub fn op(&self) -> OpName {
         match self {
             Step::DepRemove { .. } => OpName::DepRemove,
@@ -71,12 +52,9 @@ impl Step {
     }
 }
 
-/// An import's events, and how many records it creates.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
-    /// The events, in order.
     pub steps: Vec<Step>,
-    /// The records new to the tracker.
     pub imported: usize,
 }
 
@@ -84,10 +62,7 @@ fn fail(message: String) -> ImportError {
     ImportError(message)
 }
 
-/// The records of `text` (the file named `path`, already decoded as UTF-8), each checked: what an
-/// import reads before it looks at the tracker.
 pub fn read_records(text: &str, path: &str) -> Result<Vec<Value>, ImportError> {
-    // Records end at "\n" only: U+2028, U+2029 and U+0085 are ordinary text inside a JSON string.
     let mut records = Vec::new();
     for (number, row) in (1..).zip(text.split('\n').filter(|row| !strip(row).is_empty())) {
         let parsed = json::parse(row.as_bytes())
@@ -97,7 +72,6 @@ pub fn read_records(text: &str, path: &str) -> Result<Vec<Value>, ImportError> {
     for (number, record) in (1..).zip(&records) {
         check(path, number, record)?;
     }
-    // One id is one issue; br refuses a file that repeats one too.
     let mut first: HashMap<&str, usize> = HashMap::new();
     for (number, record) in (1..).zip(&records) {
         let id = id_of(record);
@@ -112,7 +86,6 @@ pub fn read_records(text: &str, path: &str) -> Result<Vec<Value>, ImportError> {
     Ok(records)
 }
 
-/// The events that import `records` (read by [`read_records`]) into `state`.
 pub fn plan_import(state: &State, records: &[Value]) -> Result<Plan, ImportError> {
     let known = state.keys();
     let fresh: Vec<&Value> = records
@@ -121,7 +94,6 @@ pub fn plan_import(state: &State, records: &[Value]) -> Result<Plan, ImportError
         .collect();
     let mut steps = Vec::new();
     for record in records {
-        // A known record that no longer lists a dependency we still hold by key takes it back.
         let Some(uid) = known.get(id_of(record)) else {
             continue;
         };
@@ -130,7 +102,6 @@ pub fn plan_import(state: &State, records: &[Value]) -> Result<Plan, ImportError
             .map(|issue| issue.dangling())
             .unwrap_or_default();
         if dangling.is_empty() {
-            // The usual re-import: the record is here, its dependencies all resolved long ago.
             continue;
         }
         let listed: HashSet<(&str, &str)> = dependencies(record)
@@ -138,22 +109,24 @@ pub fn plan_import(state: &State, records: &[Value]) -> Result<Plan, ImportError
             .map(|d| (target(d), kind(d)))
             .collect();
         for dep in dangling {
-            if !listed.contains(&(target(dep), kind(dep))) {
+            let dep_target = || {
+                tally(Work::Key, 1);
+                dep.depends_on_id()
+            };
+            if !listed.contains(&(dep_target(), dep.kind())) {
                 let data = members([
-                    ("key", Value::from(target(dep))),
-                    ("type", Value::from(kind(dep))),
+                    ("key", Value::from(dep_target())),
+                    ("type", Value::from(dep.kind())),
                 ]);
                 steps.push(Step::DepRemove { issue: *uid, data });
             }
         }
     }
-    // Only `fresh` determines the order of creates and dependency additions.
     let new_keys = created_keys(&fresh);
     let taken = |key: &str| resolves(known, &new_keys, key);
     for record in &fresh {
         let data = create_data(record, &taken);
         if let Some(problem) = create_problem(record, &data) {
-            // Nothing has been written yet: the import fails whole.
             return Err(problem);
         }
         steps.push(Step::Create(data));
@@ -188,26 +161,22 @@ pub fn plan_import(state: &State, records: &[Value]) -> Result<Plan, ImportError
     })
 }
 
-/// Why `record`'s create, whose payload is `data`, cannot be written, checked as the create bead
-/// would mint for it.
 fn create_problem(record: &Value, data: &Object) -> Option<ImportError> {
-    // a title that holds nothing is none, as `create` and `update` refuse one: an issue made of
-    // this record would be one a reader cannot name
     if !matches!(record.get("title"), Some(Value::Str(title)) if !strip(title).is_empty()) {
         return Some(fail(format!(
             "record {} cannot be imported: it has no title",
             repr_str(id_of(record))
         )));
     }
-    let mut probe = Object::new();
-    probe.insert("v".into(), Value::from(FORMAT));
-    probe.insert("id".into(), Value::from(PROBE_ID));
-    probe.insert("replica".into(), Value::from("probe"));
-    probe.insert("deps".into(), Value::Array(Vec::new()));
-    probe.insert("op".into(), Value::from(OpName::Create.as_str()));
-    probe.insert("issue".into(), Value::from(PROBE_ID));
-    probe.insert("data".into(), Value::from(data.clone()));
-    let probe = Value::from(probe);
+    let probe = Fields::new()
+        .with("v", FORMAT)
+        .with("id", PROBE_ID)
+        .with("replica", "probe")
+        .with("deps", Value::Array(Vec::new()))
+        .with("op", OpName::Create.as_str())
+        .with("issue", PROBE_ID)
+        .with("data", data.clone())
+        .into_value();
     let problem = event_problem(&probe)
         .or_else(|| payload_problem(&probe))
         .or_else(|| write_problem(&probe))?;
@@ -217,10 +186,7 @@ fn create_problem(record: &Value, data: &Object) -> Option<ImportError> {
     )))
 }
 
-/// The checks every record passes before anything is planned.
 fn check(path: &str, number: usize, record: &Value) -> Result<(), ImportError> {
-    // recent Beads keep memories in `issues.jsonl` beside the issues: never taken for one, with an
-    // id and a title or without
     if record.get("_type").and_then(Value::as_str) == Some("memory") {
         return Err(fail(format!(
             "{path}:{number}: a Beads memory record (\"_type\": \"memory\"): an export holding \
@@ -258,8 +224,6 @@ fn check(path: &str, number: usize, record: &Value) -> Result<(), ImportError> {
             "{path}:{number}: record {id} has a malformed dependency"
         )));
     }
-    // a dependency names the record it is listed under: one that names another issue is reported,
-    // never moved onto this one without a word
     if let Some(other) = (dependencies(record).iter())
         .filter_map(|dep| dep.get("issue_id"))
         .find(|named| **named != Value::Null && Some(*named) != record.get("id"))
@@ -273,12 +237,10 @@ fn check(path: &str, number: usize, record: &Value) -> Result<(), ImportError> {
         .iter()
         .any(|dep| dep.get("depends_on_id") == record.get("id"))
     {
-        // As `dep add` and br refuse it.
         return Err(fail(format!(
             "{path}:{number}: record {id} depends on itself"
         )));
     }
-    // Its create event holds it two levels down (data, then extra).
     if record.deeper_than(MAX_NESTING - 2) {
         return Err(fail(format!(
             "{path}:{number}: record {id} nests more than {} levels deep",
@@ -300,7 +262,6 @@ fn id_of(record: &Value) -> &str {
     record.get("id").and_then(Value::as_str).unwrap_or_default()
 }
 
-/// A record's dependency array, or an empty slice when no array is present.
 fn dependencies(record: &Value) -> &[Value] {
     record
         .get("dependencies")
@@ -308,7 +269,6 @@ fn dependencies(record: &Value) -> &[Value] {
         .unwrap_or_default()
 }
 
-/// The key a dependency names, empty when it names none.
 fn target(dep: &Value) -> &str {
     tally(Work::Key, 1);
     dep.get("depends_on_id")
@@ -316,7 +276,6 @@ fn target(dep: &Value) -> &str {
         .unwrap_or_default()
 }
 
-/// A dependency's nonempty type string, defaulting to `blocks`.
 fn kind(dep: &Value) -> &str {
     dep.get("type")
         .filter(|kind| kind.truthy())
@@ -324,8 +283,6 @@ fn kind(dep: &Value) -> &str {
         .unwrap_or(BLOCKS)
 }
 
-/// The keys `fresh` (the records the tracker does not have) brings, each with the number of the
-/// create that makes it: how a dependency finds a target in its own batch.
 fn created_keys<'a>(fresh: &[&'a Value]) -> HashMap<&'a str, usize> {
     let mut keys = HashMap::with_capacity(fresh.len());
     for (created, record) in fresh.iter().enumerate() {
@@ -334,17 +291,12 @@ fn created_keys<'a>(fresh: &[&'a Value]) -> HashMap<&'a str, usize> {
     keys
 }
 
-/// Whether a dependency on `key` has an issue once the import is done: one the tracker holds, or
-/// one the batch creates. Planning and [`dry_run::problems`] decide it here, together, so that the
-/// payload a dry run checks is the payload the import writes.
 fn resolves(known: &IndexMap<String, EventId>, created: &HashMap<&str, usize>, key: &str) -> bool {
     known.contains_key(key) || created.contains_key(key)
 }
 
-/// The members of a record that is not an object.
 static NO_MEMBERS: LazyLock<Object> = LazyLock::new(Object::new);
 
-/// What the create of a new record carries.
 fn create_data(record: &Value, taken: &dyn Fn(&str) -> bool) -> Object {
     let all = record.as_object().unwrap_or(&NO_MEMBERS);
     let extra: Object = all
@@ -356,14 +308,13 @@ fn create_data(record: &Value, taken: &dyn Fn(&str) -> bool) -> Object {
         .iter()
         .filter(|dep| !taken(target(dep)))
         .map(|dep| {
-            let mut dep = dep.as_object().cloned().unwrap_or_default();
+            let dep = dep.as_object().cloned().unwrap_or_default();
             let kind = dep
                 .get("type")
                 .filter(|kind| kind.truthy())
                 .cloned()
                 .unwrap_or(Value::from(BLOCKS));
-            dep.insert("type".into(), kind);
-            Value::from(dep)
+            Fields::from_object(dep).with("type", kind).into_value()
         })
         .collect();
     let comments: Vec<Value> = record
@@ -396,16 +347,14 @@ fn create_data(record: &Value, taken: &dyn Fn(&str) -> bool) -> Object {
         .filter(|labels| labels.truthy())
         .cloned()
         .unwrap_or(Value::Array(Vec::new()));
-    let mut data = members([
+    Fields::from_object(members([
         ("key", Value::from(id_of(record))),
         ("fields", Value::from(fields)),
         ("labels", labels),
         ("comments", Value::Array(comments)),
         ("extra", Value::from(extra)),
         ("imported", Value::Bool(true)),
-    ]);
-    if !dangling.is_empty() {
-        data.insert("dangling".into(), Value::Array(dangling));
-    }
-    data
+    ]))
+    .with_non_empty("dangling", dangling)
+    .into_object()
 }

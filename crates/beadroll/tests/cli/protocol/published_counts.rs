@@ -1,52 +1,38 @@
-//! Publication counts must describe the locked round, before another process writes offline.
-
-use beadroll_test_support::{Gate, beside, parse_json};
+use beadroll_test_support::{Gate, parse_json};
 
 #[test]
 fn writes_after_the_sync_round_remain_unpublished() {
     for scenario in ["append", "rotate", "claim", "automatic", "unchanged"] {
-        let sandbox = crate::sandbox();
-        let a = crate::rust_only(&sandbox, "a");
+        let (sandbox, a) = crate::fresh_rust_machine("a");
         let b = crate::rust_only(&sandbox, "b");
         a.bead(["init", "--prefix", "ex"]);
-        let created = a.bead(["create", "issue"]).unwrap();
+        let created = a.expect_json(["create", "issue"]);
         let key = created["id"].as_str().unwrap();
         if scenario != "unchanged" {
             a.bead(["comments", "add", key, "queued", "--offline"]);
         }
         let window = Gate::new(&sandbox, "after-round");
-        let faults = format!("sync.after-round={}", window.action());
-        let (published, met) = beside(
-            || {
-                let args = if scenario == "automatic" {
-                    vec!["comments", "add", key, "online", "--json"]
-                } else {
-                    vec!["sync", "--json"]
-                };
-                a.cmd(args).env("BEAD_FAILPOINTS", &faults).run()
-            },
-            |finished| {
-                window.meet(finished, || {
-                    let args = if scenario == "claim" {
-                        vec!["claim", key, "--offline", "--json"]
-                    } else {
-                        vec!["comments", "add", key, "kept local", "--offline", "--json"]
-                    };
-                    let command = a.cmd(args);
-                    let written = if scenario == "rotate" {
-                        command.env("BEAD_ROTATE_BYTES", "1").run()
-                    } else {
-                        command.run()
-                    };
-                    assert_eq!(written.returncode(), 0, "{}", written.stderr);
-                })
-            },
-        );
-        assert!(met.is_some(), "{scenario}: the unlocked window was reached");
-        assert_eq!(published.returncode(), 0, "{}", published.stderr);
+        let command = if scenario == "automatic" {
+            a.cmd(["comments", "add", key, "online", "--json"])
+        } else {
+            a.cmd(["sync", "--json"])
+        };
+        let (published, ()) = window.run_at("sync.after-round", command, || {
+            let command = if scenario == "claim" {
+                a.cmd(["claim", key, "--offline", "--json"])
+            } else {
+                a.cmd(["comments", "add", key, "kept local", "--offline", "--json"])
+            };
+            let written = if scenario == "rotate" {
+                command.env("BEAD_ROTATE_BYTES", "1").run()
+            } else {
+                command.run()
+            };
+            written.assert_ok();
+        });
+        published.assert_ok();
 
-        // Another machine observes the actual published tree, independently of a's metadata.
-        b.bead(["sync"]);
+        b.sync();
         let remote = b.show(key);
         assert!(remote.get("claim").is_none(), "{scenario}: {remote:?}");
         assert!(remote.get("provisional_claims").is_none());
@@ -60,13 +46,13 @@ fn writes_after_the_sync_round_remain_unpublished() {
         let answer = parse_json(&published.stdout).unwrap();
         assert_eq!(answer["unpublished"].as_i64(), Some(1), "{scenario}");
         assert_eq!(
-            a.bead(["info"]).unwrap()["unpublished"].as_i64(),
+            a.info()["unpublished"].as_i64(),
             Some(1),
             "{scenario}: a fresh process reads the saved counts"
         );
-        a.bead(["sync"]);
-        assert!(a.bead(["info"]).unwrap().get("unpublished").is_none());
-        b.bead(["sync"]);
+        a.sync();
+        assert!(a.info().get("unpublished").is_none());
+        b.sync();
         let remote = b.show(key);
         if scenario == "claim" {
             assert_eq!(remote["provisional_claims"].as_array().unwrap().len(), 1);

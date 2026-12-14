@@ -1,11 +1,10 @@
-//! State retained between commands: pending attempts and receipts settled by sync, invalid
-//! pending files and published counts in `meta.json` (`docs/REVIEWING.md` §1).
-
-use beadroll_test_support::{Machine, code, json_id, parse_json};
+use beadroll_test_support::events::claim_data;
+use beadroll_test_support::{Machine, code, descendants, parse_json, skipped_as_root};
 
 mod publication;
 
 use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
 
 use beadroll_core::json::{Format, Object, Value, write};
 use beadroll_core::op::OpName;
@@ -17,73 +16,79 @@ use beadroll_sync::{Link, PublishMode, PushOutcome, Tx, locked};
 
 use super::json;
 use crate::commands::fixtures::machine_settings;
+use crate::fixtures::{crash_after_push, crash_before_push, pending_attempts, pending_receipts};
 
-/// Whether the pending attempt is also published by its fixture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PendingSetup {
-    /// Only written here: the remote never heard of it.
+enum PendingSetup {
     Local,
-    /// Pushed with the journal too, its answer lost, so it stays pending.
     Published,
 }
 
-/// What settling left of a store's pending attempts: the files in `pending/` by suffix, and whether
-/// the issue is claimed.
-fn settled(machine: &Machine, key: &str) -> (usize, usize, bool) {
-    let pending = machine.store().join("pending");
-    let names: Vec<String> = std::fs::read_dir(&pending)
-        .map(|entries| {
-            entries
-                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    let count = |suffix: &str| names.iter().filter(|n| n.ends_with(suffix)).count();
-    let shown = json(machine, &["show", key]);
-    (
-        count(".json"),
-        count(".command"),
-        shown[0].get("claim").is_some(),
-    )
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SettledState {
+    pending_json: usize,
+    pending_command: usize,
+    claimed: bool,
 }
 
-/// Sync settles a stopped claim's pending attempt: confirm it if accepted, otherwise fence and
-/// drop it. The pending file is removed; an accepted attempt's receipt remains.
-#[test]
-fn pending_attempts_a_stopped_claim_left_are_settled_by_sync() {
-    let cases = [
-        ("BEAD_TEST_CRASH_AFTER_PUSH", 99, (0, 1, true)),
-        ("BEAD_TEST_CRASH_BEFORE_PUSH", 98, (0, 0, false)),
-    ];
-    for (hook, status, expected) in cases {
-        let sandbox = crate::sandbox();
-        let m = Machine::new(&sandbox, "m");
-        json(&m, &["init", "--prefix", "ex"]);
-        let x = json_id(&json(&m, &["create", "x"]));
-        json(&m, &["sync"]);
-        let stopped = m.cmd(["claim", &x]).env(hook, "1").run();
-        assert_eq!(stopped.returncode(), status, "{hook}: {}", stopped.stderr);
-        assert_eq!(settled(&m, &x), (1, 1, false), "{hook}: before settling");
-        json(&m, &["sync"]);
-        assert_eq!(settled(&m, &x), expected, "{hook}, settled");
+fn settled(machine: &Machine, key: &str) -> SettledState {
+    SettledState {
+        pending_json: pending_attempts(machine).len(),
+        pending_command: pending_receipts(machine).len(),
+        claimed: machine.show(key).get("claim").is_some(),
     }
 }
 
-/// A claim of `issue` by `ws`'s actor written as an ownership command writes it, in-process: the
-/// receipt first, then the pending attempt; with `publish`, pushed with the journal, its answer
-/// lost (the attempt stays pending).
+#[track_caller]
+fn assert_settlement(machine: &Machine, key: &str, setup: PendingSetup) {
+    let before = SettledState {
+        pending_json: 1,
+        pending_command: 1,
+        claimed: false,
+    };
+    assert_eq!(settled(machine, key), before, "{setup:?}, before sync");
+    json(machine, &["sync"]);
+    let expected = match setup {
+        PendingSetup::Published => SettledState {
+            pending_json: 0,
+            pending_command: 1,
+            claimed: true,
+        },
+        PendingSetup::Local => SettledState {
+            pending_json: 0,
+            pending_command: 0,
+            claimed: false,
+        },
+    };
+    assert_eq!(settled(machine, key), expected, "{setup:?}, after sync");
+}
+
+#[test]
+fn this_build_settles_the_selected_writers_stopped_claims() {
+    for setup in [PendingSetup::Published, PendingSetup::Local] {
+        let (_sandbox, m) = crate::tracker("m");
+        let key = m.create("x");
+        m.sync();
+        let claim = ["claim", &key];
+        match setup {
+            PendingSetup::Published => crash_after_push(&m, &claim),
+            PendingSetup::Local => crash_before_push(m.cmd(claim)),
+        }
+        let reader = m.with_bead(beadroll_test_support::built_bead());
+        assert_settlement(&reader, &key, setup);
+    }
+}
+
 fn leave_pending(ws: &Workspace, actor: &Value, issue: &str, publish: PendingSetup) {
     let remote = ws.endpoint(None).unwrap().unwrap();
     let mut link = Link::new(ws, &remote).unwrap();
     locked(ws, || -> Result<(), beadroll_sync::Error> {
         let tip = link.fetch()?;
-        link.merge(tip.as_deref())?;
+        link.merge(tip.as_ref())?;
         let mut tx = Tx::new(ws, &beadroll_store::Actor::writable(actor.clone()))?;
-        let mut data = Object::new();
-        data.insert("mode".into(), Value::from("online"));
-        data.insert("generation".into(), Value::from(1));
-        tx.emit(OpName::Claim, Some(issue), data, None)?;
-        let first = tx.ownership[0]["id"].as_str().unwrap().to_owned();
+        let data = claim_data("online", 1);
+        let issue = beadroll_core::id::EventId::parse(issue).unwrap();
+        let first = tx.emit(OpName::Claim, Some(issue), data, None)?;
         let folder = ws.dir.join("pending");
         let receipt = format!(
             "{{\"actor\": {}, \"args\": {{\"command\": \"claim\"}}, \"request\": null}}",
@@ -95,12 +100,16 @@ fn leave_pending(ws: &Workspace, actor: &Value, issue: &str, publish: PendingSet
             FileMode::Private,
             &ws.settings.failpoints,
         )?;
-        write_attempt_file(ws, &folder.join(format!("{first}.json")), &tx.ownership)?;
+        write_attempt_file(
+            ws,
+            &folder.join(format!("{first}.json")),
+            tx.ownership().payload()?.events(),
+        )?;
         if publish == PendingSetup::Published {
             let outcome = link.publish(
-                tip.as_deref(),
+                tip.as_ref(),
                 "claim",
-                &tx.ownership,
+                Some(tx.ownership().payload()?),
                 PublishMode::IfChanged,
             )?;
             assert_eq!(outcome, PushOutcome::Ok);
@@ -110,43 +119,29 @@ fn leave_pending(ws: &Workspace, actor: &Value, issue: &str, publish: PendingSet
     .unwrap();
 }
 
-/// Sync settles an attempt and receipt written through the in-process ownership APIs, both after
-/// a lost push acknowledgement and when no push occurred.
 #[test]
-fn pending_attempts_left_in_process_are_settled_by_sync() {
-    for (publish, expected) in [(true, (0, 1, true)), (false, (0, 0, false))] {
-        let sandbox = crate::sandbox();
-        let r = crate::rust_only(&sandbox, "r");
-        json(&r, &["init", "--prefix", "ex"]);
-        let x = json_id(&json(&r, &["create", "x"]));
-        json(&r, &["sync"]);
+fn the_selected_reader_settles_claims_left_in_process_by_this_build() {
+    for setup in [PendingSetup::Published, PendingSetup::Local] {
+        let (sandbox, r) = crate::rust_only_tracker("r");
+        let x = r.create("x");
+        r.sync();
         let settings = machine_settings(&r);
         let ws = find_workspace(&settings).unwrap();
         let st = replay(load_journal(&ws).unwrap()).unwrap();
         let uid = st.resolve(&x).unwrap().uid().to_string();
         let actor = beadroll_test_support::json!({"agent": "codex", "thread": "r-thread-0001"});
-        leave_pending(
-            &ws,
-            &actor,
-            &uid,
-            if publish {
-                PendingSetup::Published
-            } else {
-                PendingSetup::Local
-            },
-        );
-        assert_eq!(settled(&r, &x), (1, 1, false), "before settling");
-        json(&r, &["sync"]);
-        assert_eq!(settled(&r, &x), expected, "published={publish}, settled");
+        leave_pending(&ws, &actor, &uid, setup);
+        let reader = r.with_bead(sandbox.bead());
+        assert_settlement(&reader, &x, setup);
     }
 }
 
-/// A pending file that is not an attempt is swept by the store lock's holder; one that cannot be
-/// removed is an IO error naming it, never a silent success, and stays until it can be removed.
 #[test]
 fn an_unremovable_invalid_pending_file_is_an_io_error() {
-    let sandbox = crate::sandbox();
-    let r = Machine::new(&sandbox, "r");
+    if skipped_as_root("root removes a file from a read-only directory") {
+        return;
+    }
+    let (_sandbox, r) = crate::fresh_machine("r");
     json(&r, &["init", "--prefix", "ex"]);
     json(&r, &["sync"]);
     let pending = r.store().join("pending");
@@ -157,10 +152,9 @@ fn an_unremovable_invalid_pending_file_is_an_io_error() {
         std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(bits)).unwrap();
     };
     mode(0o500);
-    let synced = r.run(["sync", "--json"]);
+    let synced = r.run_json(["sync"]);
     mode(0o700);
-    assert_eq!(synced.returncode(), 1, "{}", synced.stdout);
-    assert_eq!(code(&synced), "IO", "{}", synced.stderr);
+    synced.assert_exit(1).assert_error_code("IO");
     let error = parse_json(&synced.stderr).unwrap();
     let message = error["error"]["message"].as_str().unwrap();
     assert!(
@@ -170,16 +164,9 @@ fn an_unremovable_invalid_pending_file_is_an_io_error() {
     assert!(junk.exists(), "the file stays until it can be removed");
 }
 
-/// Expected unpublished counts for a three-event segment with unusual published counts. Falsy
-/// values read as zero; integer arithmetic is exact within an `i128`, an integer beyond a `u64`
-/// or an `i64` reads as a float (roll-lqjj.53; exact to 4,300 digits before) and one beyond an
-/// `i128` is refused (roll-lqjj.53.2); floats truncate and strings parse as whole numbers. A large
-/// negative published count therefore produces a large unpublished count. Omit the count when
-/// nothing is unpublished.
 const COUNTS: [(&str, Option<&str>); 10] = [
     ("-9223372036854775808", Some("9223372036854775811")),
     (
-        // the float -1e30, whole: -1000000000000000019884624838656
         "-999999999999999999999999999999",
         Some("1000000000000000019884624838659"),
     ),
@@ -193,9 +180,14 @@ const COUNTS: [(&str, Option<&str>); 10] = [
     ("[]", Some("3")),
 ];
 
-/// A store of `machine` with one segment of three events, published: its `meta.json`, what that
-/// file held, the segment's path in the store, and the text that records its count.
-fn published_three(machine: &Machine) -> (std::path::PathBuf, String, String, String) {
+struct PublishedThree {
+    meta: PathBuf,
+    original: String,
+    segment: String,
+    published: String,
+}
+
+fn published_three(machine: &Machine) -> PublishedThree {
     json(machine, &["init", "--prefix", "ex"]);
     json(machine, &["create", "one"]);
     json(machine, &["create", "two"]);
@@ -207,21 +199,34 @@ fn published_three(machine: &Machine) -> (std::path::PathBuf, String, String, St
     let segment = format!("events/{replica}/000001.jsonl");
     let published = format!("\"{segment}\": 3");
     assert!(original.contains(&published), "{original}");
-    (meta, original, segment, published)
+    PublishedThree {
+        meta,
+        original,
+        segment,
+        published,
+    }
 }
 
-/// Hand-edited published counts in `meta.json` must be interpreted consistently and produce the
-/// expected unpublished warning in both output modes.
+impl PublishedThree {
+    fn write_count(&self, count: &str) -> String {
+        let entry = format!("\"{}\": {count}", self.segment);
+        let edited = self.original.replacen(&self.published, &entry, 1);
+        std::fs::write(&self.meta, &edited).unwrap();
+        edited
+    }
+
+    fn restore(&self) {
+        std::fs::write(&self.meta, &self.original).unwrap();
+    }
+}
+
 #[test]
 fn unpublished_counts_handle_metadata_json_shapes() {
-    let sandbox = crate::sandbox();
-    let r = Machine::new(&sandbox, "r");
-    let (meta, original, segment, published) = published_three(&r);
+    let (_sandbox, r) = crate::fresh_machine("r");
+    let files = published_three(&r);
     for (count, unpublished) in COUNTS {
-        let edited = original.replacen(&published, &format!("\"{segment}\": {count}"), 1);
-        std::fs::write(&meta, edited).unwrap();
-        // the text itself: a count beyond a u64 is written whole, which no reader keeps exact
-        let listed = r.run(["list", "--json"]);
+        files.write_count(count);
+        let listed = r.run_json(["list"]);
         assert_eq!(listed.returncode(), 0, "{count}: {}", listed.stderr);
         let said = listed.stdout.split("\"unpublished\": ").nth(1);
         let said = said.map(|rest| rest.trim_end_matches(['}', '\n', ' ']));
@@ -238,25 +243,19 @@ fn unpublished_counts_handle_metadata_json_shapes() {
     }
 }
 
-/// A nonnumeric published count returns IO naming the value: text that is not a whole number
-/// (`" 1_0 "`, which read as 10 until roll-lqjj.53.2), or a number beyond what bead counts (the
-/// 44-digit integer reads as the float -1e44, beyond an `i128`). This build-specific error check
-/// uses the package's binary regardless of BEAD_UNDER_TEST.
 #[test]
 fn a_published_count_that_is_not_a_number_is_an_io_error() {
-    let sandbox = crate::sandbox();
-    let r = crate::rust_only(&sandbox, "r");
-    let (meta, original, segment, published) = published_three(&r);
+    let (_sandbox, r) = crate::fresh_rust_machine("r");
+    let files = published_three(&r);
     for count in [
         "\"x\"",
         "\" 1_0 \"",
         "-99999999999999999999999999999999999999999999",
     ] {
-        let edited = original.replacen(&published, &format!("\"{segment}\": {count}"), 1);
-        std::fs::write(&meta, edited).unwrap();
-        let refused = r.run(["list", "--json"]);
+        files.write_count(count);
+        let refused = r.run_json(["list"]);
         assert_eq!(code(&refused), "IO", "{count}: {}", refused.stderr);
-        let wanted = format!("the published count of {segment} is not a number");
+        let wanted = format!("the published count of {} is not a number", files.segment);
         assert!(
             refused.stderr.contains(&wanted),
             "{count}: {}",
@@ -267,14 +266,16 @@ fn a_published_count_that_is_not_a_number_is_an_io_error() {
     }
 }
 
-/// AD03: valid i128 inputs can still overflow the caller's subtraction, aggregate or final
-/// attempt increment. None may turn into a default count, panic or partial durable write.
 #[test]
 fn unpublished_count_arithmetic_overflow_is_an_unchanged_store_error() {
     for boundary in ["subtraction", "aggregate", "attempt"] {
-        let sandbox = crate::sandbox();
-        let r = crate::rust_only(&sandbox, "r");
-        let (meta, original, segment, _) = published_three(&r);
+        let (_sandbox, r) = crate::fresh_rust_machine("r");
+        let PublishedThree {
+            meta,
+            original,
+            segment,
+            ..
+        } = published_three(&r);
         let mut edited = parse_json(&original).unwrap().as_object().unwrap().clone();
         let mut counts = Object::new();
         let known = match boundary {
@@ -289,7 +290,6 @@ fn unpublished_count_arithmetic_overflow_is_an_unchanged_store_error() {
                 let listed = json(&r, &["list"]);
                 let key = listed["issues"][0]["id"].as_str().unwrap();
                 json(&r, &["claim", key]);
-                // The real accepted attempt is now absent from the edited published map.
                 assert!(
                     durable_inputs(&r.store().join("events"))
                         .iter()
@@ -299,13 +299,12 @@ fn unpublished_count_arithmetic_overflow_is_an_unchanged_store_error() {
             }
             _ => unreachable!(),
         };
-        // Strings preserve the exact i128 values through the JSON reader and typed metadata.
         counts.insert(segment, Value::from(known.to_string()));
         edited.insert("published".into(), Value::from(counts));
         let bytes = write(&Value::from(edited), Format::INDENTED).unwrap();
         std::fs::write(&meta, &bytes).unwrap();
         let events = durable_inputs(&r.store().join("events"));
-        let refused = r.run(["list", "--json"]);
+        let refused = r.run_json(["list"]);
         assert_eq!(code(&refused), "IO", "{boundary}: {}", refused.stderr);
         let what = if boundary == "attempt" {
             "attempt files"
@@ -329,105 +328,15 @@ fn unpublished_count_arithmetic_overflow_is_an_unchanged_store_error() {
     }
 }
 
-/// AF01: the count is valid before the write and overflows only after its event is committed.
-/// A warning preserves the success and result shape, so a caller has no false failure to retry.
-#[test]
-fn a_committed_write_keeps_its_result_when_the_unpublished_count_overflows() {
-    for shape in ["object", "array", "silent", "human", "init"] {
-        let sandbox = crate::sandbox();
-        let r = crate::rust_only(&sandbox, "r");
-        let (meta, original, segment, published) = published_three(&r);
-        let listed = json(&r, &["list"]);
-        let key = json_id(&listed["issues"][0]);
-        let edited = original.replacen(
-            &published,
-            &format!("\"{segment}\": \"{}\"", 3 - i128::MAX),
-            1,
-        );
-        std::fs::write(&meta, &edited).unwrap();
-        let listed = r.run(["list", "--json"]);
-        assert_eq!(listed.returncode(), 0, "{}", listed.stderr);
-        assert!(
-            listed
-                .stdout
-                .contains(&format!("\"unpublished\": {}", i128::MAX))
-        );
-        let path = r.store().join(&segment);
-        let before = std::fs::read_to_string(&path).unwrap();
-        let import = sandbox.root().join("extra.jsonl");
-        std::fs::write(&import, "{\"id\":\"ex-imported\",\"title\":\"imported\"}\n").unwrap();
-        let mut args = match shape {
-            "array" => vec!["update", &key, "--title", "after"],
-            "silent" => vec!["create", "third", "--silent"],
-            "init" => vec![
-                "init",
-                "--remote",
-                "origin",
-                "--import",
-                import.to_str().unwrap(),
-            ],
-            _ => vec!["comments", "add", &key, "once"],
-        };
-        args.push("--offline");
-        if shape != "human" {
-            args.push("--json");
-        }
-        let written = r.run(args);
-        assert_eq!(written.returncode(), 0, "{shape}: {}", written.stderr);
-        assert_count_warning(shape, &written.stdout, &written.stderr);
-        let after = std::fs::read_to_string(&path).unwrap();
-        assert!(after.starts_with(&before));
-        assert_eq!(after.lines().count(), before.lines().count() + 1, "{shape}");
-        // Merely reading the new state still reports the count error and writes no event.
-        let refused = r.run(["list", "--json"]);
-        assert_eq!(code(&refused), "IO");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
-        std::fs::write(&meta, &original).unwrap();
-        if matches!(shape, "object" | "human") {
-            let shown = json(&r, &["show", &key]);
-            let comments = shown[0]["comments"].as_array().unwrap();
-            assert_eq!(comments.len(), 1);
-            assert_eq!(comments[0]["text"].as_str(), Some("once"));
-        }
-    }
-}
-
-/// A committed write's usual result and a separate, actionable count warning.
-fn assert_count_warning(shape: &str, stdout: &str, stderr: &str) {
-    if shape == "human" {
-        assert!(stdout.contains("Comment added"));
-        assert!(stderr.starts_with("Warning: write recorded locally;"));
-    } else {
-        let warning = parse_json(stderr).unwrap();
-        assert_eq!(warning["warning"]["code"].as_str(), Some("IO"));
-        assert!(
-            warning["warning"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("write recorded locally;")
-        );
-        let result = parse_json(stdout).unwrap();
-        match shape {
-            "array" => assert_eq!(result[0]["title"].as_str(), Some("after")),
-            "silent" => assert!(result["id"].as_str().unwrap().starts_with("ex-")),
-            "init" => assert_eq!(result["imported"].as_i64(), Some(1)),
-            _ => assert_eq!(result["text"].as_str(), Some("once")),
-        }
-    }
-    assert!(stderr.contains("repair it, or run"));
-}
-
-fn durable_inputs(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            files.extend(durable_inputs(&path));
-        } else {
+fn durable_inputs(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files: Vec<_> = descendants(dir)
+        .into_iter()
+        .filter(|path| !path.is_dir())
+        .map(|path| {
             let bytes = std::fs::read(&path).unwrap();
-            files.push((path, bytes));
-        }
-    }
+            (path, bytes)
+        })
+        .collect();
     files.sort();
     files
 }

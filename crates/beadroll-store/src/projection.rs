@@ -1,37 +1,3 @@
-//! The store's projection (roll-lqjj.2, step 3 of epic roll-lqjj): the state its journal replays
-//! into, kept in `<store>/projection` with what it was made from (the build of bead that made it,
-//! every journal file's identity on disk as the memo of roll-lqjj.1 compares files, and a sum of
-//! each segment's bytes), so that a command reads it instead of replaying the whole journal. It is
-//! a cache, never a source.
-//!
-//! A command lists the journal's files as replay does and compares them with the ones the
-//! projection names. All the same: the projection is read, a command that only reads reading its
-//! state alone. Records appended since (a segment grown whose bytes before are the ones summed, a
-//! segment or an attempt file added) are read alone and applied after it, when replay would apply
-//! them so ([`Projection::prepare_extension`]). A file whose times are the projection's own, which
-//! could have been rewritten in place since with nothing to show for it, is read again and its
-//! bytes summed: the sum kept of it says whether it is the one the projection was made from.
-//! Anything else (a file replaced, rewritten, cut or gone, a record replay would apply otherwise) and a
-//! projection that is missing, unreadable, damaged or written by another build of bead: the
-//! journal is replayed. A projection made is written back, whole or not at all, with the identity
-//! each file had as it was read, when every segment ended with a whole line, never into a store
-//! that is not there; one caught up for a command that writes, only once the records it applied
-//! are many ([`kept_for`]), so that a run of writes does not write the whole projection again for
-//! each. Deleting it is safe at any moment, and so it is not flushed: whatever a crash
-//! leaves of it, or of its text file, is read as replay would answer or not at all
-//! ([`crate::fs::write_cache_parts`]).
-//!
-//! Each issue's texts are kept apart, in `<store>/projection-texts` (roll-lqjj.6, [`texts`]): a
-//! state read from the projection has them there, and a command reads in those it prints. A
-//! command that prints none (`list`, `ready`) reads the state alone ([`outline`]); one that may
-//! print any, every text ([`state`]); and records applied after the projection have the texts of
-//! the issues they can change read in first: those they are about, and those that wait for a key a
-//! create among them brings, in which it makes an edge (`Extension::wanted_texts`, roll-lqjj.39).
-//! Texts that cannot be read as written have the journal
-//! replayed, as a projection that cannot be does. Texts written nowhere yet are appended to the
-//! text file, and a projection made whole, or whose text file holds more texts no longer read than
-//! read, writes them all to a new one.
-
 mod extension;
 mod file;
 mod sources;
@@ -43,8 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use beadroll_core::id::EventId;
-use beadroll_core::journal::{self, Problem};
-use beadroll_core::projection::{Extended, Projection, Record, decode_state, project};
+use beadroll_core::journal::JournalOrder;
+use beadroll_core::projection::{
+    Appended, ContentSum, Extended, Projection, TextsGeneration, decode_state, project,
+};
 use beadroll_core::replay::replay;
 use beadroll_core::state::State;
 use file::{Held, Made};
@@ -52,89 +20,65 @@ use sources::Sources;
 
 use crate::fs::{content_sum, read_keyed};
 use crate::journal::{
-    ContentSums, ViewError, attempt_events, claim_files_afresh, claim_keys, folder_name,
-    load_journal, load_listed, segment_files,
+    ContentSums, claim_files_afresh, claim_keys, folder_name, load_journal, load_listed,
+    read_accepted, segment_files, segments_for_read,
 };
 use crate::layout;
 use crate::listing::{Keys, Stamp};
 use crate::memo::FileKey;
 use crate::projection::texts::TextFileAccess;
+use crate::view::ViewError;
 use crate::workspace::Workspace;
 
-pub use extension::extend_projection;
+pub use extension::extend_appended;
+#[cfg(test)]
+pub(crate) use extension::extend_projection;
 pub use sources::Sourced;
 pub(crate) use texts::texts_path;
 use writeback::save;
 
-/// The kind of journal file a projection records.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum JournalFile {
-    /// An accepted ownership attempt, one file.
-    Attempt,
-    /// A segment of a replica's append-only journal.
-    Segment,
-}
-
-/// How many bytes of texts no longer read a text file may hold beyond as many as are read, before
-/// a projection writes its texts to a new one.
 const SLACK: u64 = 1 << 20;
 
-/// How many times the bytes of the records applied after a stored projection its own bytes may
-/// hold before a command that extends it to write writes it back ([`kept_for`]). Applying a
-/// record costs about fifty nanoseconds a byte of it and writing a projection back about six a
-/// byte of it, so the last write before one is written back spends about an eighth of what that
-/// costs on the records, and a run of writes about a sixteenth a write on average. A record about
-/// an issue no other is about costs more, its issue's texts read in and, when the projection is
-/// written back, appended again: about twenty microseconds a comment at 200,000 events, so that the
-/// write that ends a run took 4% longer than a write after a write did before. This crate's
-/// tests take 4: their stores hold a few kilobytes, in which with 64 every write would write the
-/// projection back, and with 4 their writes leave it to the next command for a record or two.
 const TAIL: u64 = if cfg!(test) { 4 } else { 64 };
 
-/// Where a store keeps its projection.
 pub(crate) fn projection_path(ws: &Workspace) -> PathBuf {
     ws.dir.join(layout::PROJECTION)
 }
 
-/// The projection of the store's journal as it is now: the stored one, the records appended since
-/// applied after it, or the journal replayed. Its issues' texts are there but for those the records
-/// applied are about; [`read_texts`] reads in more. For a command that applies events to it: the
-/// stored one caught up with a few records is not written back (`kept_for`).
 pub fn projection(ws: &Workspace) -> Result<Projection, ViewError> {
     Ok(projection_sourced(ws)?.into_projection())
 }
 
-/// [`projection`], with the journal files it was made from, which tell later whether it still is
-/// the store's (roll-lqjj.37, [`Sourced::into_current`]): the files `current` listed and stat-ed to
-/// read it, kept, not taken again.
 pub fn projection_sourced(ws: &Workspace) -> Result<Sourced, ViewError> {
-    match current(ws, Want::Projection)? {
+    sourced(ws, Want::Projection)
+}
+
+pub fn projection_hydrated(ws: &Workspace) -> Result<Sourced, ViewError> {
+    sourced(ws, Want::Full)
+}
+
+fn sourced(ws: &Workspace, want: Want) -> Result<Sourced, ViewError> {
+    match current(ws, want)? {
         Now::Projection(projection, sources) => Ok(Sourced::new(*projection, sources)),
         Now::State(_) => Ok(Sourced::new(project(load_journal(ws)?)?, None)),
     }
 }
 
-/// The state of the store's journal as it is now, every issue's texts in it: what [`projection`]
-/// holds, read alone when the stored projection is the journal's.
+pub fn projection_replayed(ws: &Workspace) -> Result<Sourced, ViewError> {
+    let segments = segment_files(ws)?;
+    let loaded = load_listed(ws, &segments, ContentSums::Skip)?;
+    let sources = Sources::read(ws, &segments, &loaded);
+    Ok(Sourced::new(project(loaded.journal)?, sources))
+}
+
 pub(crate) fn state(ws: &Workspace) -> Result<State, ViewError> {
-    Ok(match current(ws, Want::Texts)? {
-        Now::State(state) => *state,
-        Now::Projection(projection, _) => projection.into_state(),
-    })
+    Ok(current(ws, Want::Texts)?.into_state())
 }
 
-/// The state of the store's journal as it is now, its issues' texts there, for a command that
-/// prints none of them or reads in those it does ([`read_texts`]).
 pub(crate) fn outline(ws: &Workspace) -> Result<State, ViewError> {
-    Ok(match current(ws, Want::Outline)? {
-        Now::State(state) => *state,
-        Now::Projection(projection, _) => projection.into_state(),
-    })
+    Ok(current(ws, Want::Outline)?.into_state())
 }
 
-/// Reads into `state` the texts of the issues `uids` names that it has there: `false` when they
-/// cannot all be read as written, its text file gone or changed. Texts already loaded remain;
-/// callers must not treat a partial load as completion of the requested selection.
 pub fn read_texts(
     ws: &Workspace,
     state: &mut State,
@@ -144,7 +88,6 @@ pub fn read_texts(
     read_wanted(ws, state, &wanted)
 }
 
-/// Reads into `state` the texts of every issue it has there.
 fn read_all(ws: &Workspace, state: &mut State) -> bool {
     let wanted = state.all_wanted_texts();
     read_wanted(ws, state, &wanted)
@@ -164,31 +107,34 @@ fn read_wanted(
     file.is_some_and(|file| texts::read_in(&file, state, wanted))
 }
 
-/// What a command wants of the store.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Want {
-    /// A projection, to apply events to.
     Projection,
-    /// A state, every text in it.
+    Full,
     Texts,
-    /// A state, its texts there.
     Outline,
 }
 
-/// What a command takes from the store: a state alone, or a projection, and the journal files it
-/// was made from when they are known.
 enum Now {
     State(Box<State>),
     Projection(Box<Projection>, Option<Sources>),
 }
 
+impl Now {
+    fn into_state(self) -> State {
+        match self {
+            Self::State(state) => *state,
+            Self::Projection(projection, _) => projection.into_state(),
+        }
+    }
+}
+
 fn current(ws: &Workspace, want: Want) -> Result<Now, ViewError> {
     ws.settings.failpoints.hit("projection.read");
-    let segments = segment_files(ws)?;
-    ws.settings.failpoints.hit("journal.after-enumerate");
+    let segments = segments_for_read(ws)?;
     let Some(build) = ws.settings.build.as_deref() else {
         let loaded = load_listed(ws, &segments, ContentSums::Skip)?;
-        return Ok(if want == Want::Projection {
+        return Ok(if matches!(want, Want::Projection | Want::Full) {
             let sources = Sources::read(ws, &segments, &loaded);
             Now::Projection(Box::new(project(loaded.journal)?), sources)
         } else {
@@ -196,71 +142,30 @@ fn current(ws: &Workspace, want: Want) -> Result<Now, ViewError> {
         });
     };
     let stored = file::read(&projection_path(ws)).filter(|stored| stored.made.build == build);
-    if let (Some(stored), Some(seen)) = (stored, held(ws, &segments, JournalFile::Segment))
+    if let (Some(stored), Some(seen)) = (stored, held(ws, &segments, JournalOrder::Sequenced))
         && let Some(tails) = grown(&stored.made, &seen, stored.written)
-        && let Some((mut records, read)) = read_tails(ws, &tails)
-        // listed once the segments are read: an attempt file is in place before a record built on
-        // it is appended
-        && let Some(listed) = attempts(ws)?
+        && let Some(now) = from_stored(ws, stored, seen, &tails, want)?
     {
-        let file = Some(stored.made.texts);
-        let settled = stored.written;
-        let (size, was) = (stored.size, stored.made.journal_bytes());
-        if tails.is_empty() && same(&stored.made, &seen, &listed.held, settled) {
-            if want != Want::Projection
-                && let Ok(mut state) = decode_state(&stored.state)
-            {
-                state.set_texts_file(file);
-                // texts that cannot be read have the journal replayed
-                if want == Want::Outline || read_all(ws, &mut state) {
-                    return Ok(Now::State(Box::new(state)));
-                }
-            } else if let Some(mut projection) =
-                stored.encoded().and_then(|e| Projection::decode(e).ok())
-            {
-                projection.state_mut().set_texts_file(file);
-                projection.let_go(); // nothing to write back
-                let seen = (seen.into_iter())
-                    .map(|held| (held.path, held.key))
-                    .collect();
-                let sources = Sources::of(seen, listed.paths, listed.keys, listed.stamp);
-                return Ok(Now::Projection(Box::new(projection), sources));
-            }
-        } else if let Some((now, sources)) =
-            appended(ws, &stored.made, read, listed, &mut records, build, settled)
-            && let Some(mut projection) = stored.encoded().and_then(|e| Projection::decode(e).ok())
-        {
-            projection.state_mut().set_texts_file(file);
-            // the records applied: the bytes the journal's files grew by, only appended to
-            let tail = now.journal_bytes().saturating_sub(was);
-            if let Extended::Applied(mut projection) = extend_projection(ws, projection, records)? {
-                if kept_for(want, tail, size) {
-                    save(ws, now, &mut projection);
-                }
-                // written back or not, the command goes on without the bytes it was read from
-                projection.let_go();
-                if want != Want::Texts || read_all(ws, projection.state_mut()) {
-                    return Ok(Now::Projection(projection, sources));
-                }
-            }
-        }
+        return Ok(now);
     }
     let loaded = load_listed(ws, &segments, ContentSums::Compute)?;
     let sources = Sources::read(ws, &segments, &loaded);
     let mut projection = project(loaded.journal)?;
-    // each file as it was read: the projection is theirs
     let read = (segments.iter().zip(loaded.segments))
-        .map(|(path, (key, sum))| kept(ws, path, key, JournalFile::Segment, sum))
-        .chain(
-            loaded
-                .attempts
-                .iter()
-                .map(|(path, key, sum)| kept(ws, path, *key, JournalFile::Attempt, *sum)),
-        )
+        .map(|(path, (key, sum))| kept(ws, path, key, JournalOrder::Sequenced, sum))
+        .chain(loaded.attempts.iter().map(|attempt| {
+            kept(
+                ws,
+                &attempt.path,
+                attempt.key,
+                JournalOrder::Attempt,
+                attempt.sum,
+            )
+        }))
         .collect::<Option<Vec<Held>>>();
     if let Some(files) = read.filter(|_| loaded.whole) {
         let build = build.to_owned();
-        let texts = [0; 16];
+        let texts = TextsGeneration::ZERO;
         save(
             ws,
             Made {
@@ -274,36 +179,108 @@ fn current(ws: &Workspace, want: Want) -> Result<Now, ViewError> {
     Ok(Now::Projection(Box::new(projection), sources))
 }
 
-/// Whether a projection of `size` bytes, extended by records that `tail` bytes of the journal's
-/// files hold, is written back for a command that wants `want` (roll-lqjj.36, X17). A command that
-/// reads writes back whatever it extended: the next one then reads the state alone, where with
-/// records still to apply it would decode the index and apply them again, each time. A command that
-/// extends the projection to write (a transaction, a merge) decodes the index and applies records
-/// whatever it is given, so for it a few more cost twelve to twenty microseconds each, and a save
-/// the whole projection encoded and written: it writes back only once the records hold more than a
-/// [`TAIL`]th of the projection's bytes, and leaves the stored one and its records to the next
-/// command otherwise.
+fn from_stored(
+    ws: &Workspace,
+    stored: file::Stored,
+    seen: Vec<Held>,
+    tails: &[Tail],
+    want: Want,
+) -> Result<Option<Now>, ViewError> {
+    let file = Some(stored.made.texts);
+    let settled = stored.written;
+    let size = stored.size;
+    let listed = if tails.is_empty() {
+        let Some(listed) = attempts(ws)? else {
+            return Ok(None);
+        };
+        if same(&stored.made, &seen, &listed.held, settled) {
+            return Ok(unchanged(ws, stored, seen, listed, want));
+        }
+        Some(listed)
+    } else {
+        None
+    };
+    let mut records = (stored.catch_up == file::CatchUp::Extend).then(Appended::new);
+    let Some(read) = read_tails(ws, tails, records.as_mut()) else {
+        return Ok(None);
+    };
+    let listed = match listed {
+        None => attempts(ws)?,
+        known => known,
+    };
+    let Some(listed) = listed else {
+        return Ok(None);
+    };
+    let Some((now, sources)) = appended(ws, &stored.made, read, listed, records.as_mut(), settled)
+    else {
+        return Ok(None);
+    };
+    let tail = now
+        .journal_bytes()
+        .saturating_sub(stored.made.journal_bytes());
+    let Some(mut projection) = stored.decode(&ws.settings.failpoints) else {
+        return Ok(None);
+    };
+    projection.state_mut().set_texts_file(file);
+    let mut projection = if let Some(records) = records {
+        let Extended::Applied(projection) = extend_appended(ws, projection, records)? else {
+            return Ok(None);
+        };
+        projection
+    } else {
+        Box::new(projection)
+    };
+    if kept_for(want, tail, size) {
+        save(ws, now, &mut projection);
+    }
+    projection.let_go();
+    Ok(
+        (matches!(want, Want::Projection | Want::Outline) || read_all(ws, projection.state_mut()))
+            .then_some(Now::Projection(projection, sources)),
+    )
+}
+
+fn unchanged(
+    ws: &Workspace,
+    stored: file::Stored,
+    seen: Vec<Held>,
+    listed: Listed,
+    want: Want,
+) -> Option<Now> {
+    let file = Some(stored.made.texts);
+    if matches!(want, Want::Texts | Want::Outline) {
+        let mut state = decode_state(&stored.state).ok()?;
+        state.set_texts_file(file);
+        return (want == Want::Outline || read_all(ws, &mut state))
+            .then(|| Now::State(Box::new(state)));
+    }
+    let mut projection = stored.decode(&ws.settings.failpoints)?;
+    projection.state_mut().set_texts_file(file);
+    projection.let_go();
+    if want == Want::Full && !read_all(ws, projection.state_mut()) {
+        return None;
+    }
+    let seen = seen.into_iter().map(|held| (held.path, held.key)).collect();
+    let sources = Sources::of(seen, listed.paths, listed.keys, listed.stamp);
+    Some(Now::Projection(Box::new(projection), sources))
+}
+
 fn kept_for(want: Want, tail: u64, size: u64) -> bool {
     want != Want::Projection || tail.saturating_mul(TAIL) > size
 }
 
-/// The identities of `paths` now, by their paths under the store's `events`; `None` when one
-/// cannot be had (a file gone, a name that is not UTF-8): nothing is then kept of them.
-fn held(ws: &Workspace, paths: &[PathBuf], journal_file: JournalFile) -> Option<Vec<Held>> {
+fn held(ws: &Workspace, paths: &[PathBuf], journal_file: JournalOrder) -> Option<Vec<Held>> {
     (paths.iter())
         .map(|path| kept(ws, path, FileKey::of(path), journal_file, None))
         .collect()
 }
 
-/// What a projection keeps of the file at `path`: its path under the store's `events`, its
-/// identity `key`, whether it is a segment, and the sum of its bytes when they were read; `None`
-/// without an identity or a UTF-8 path.
 fn kept(
     ws: &Workspace,
     path: &Path,
     key: Option<FileKey>,
-    kind: JournalFile,
-    sum: Option<[u8; 16]>,
+    kind: JournalOrder,
+    sum: Option<ContentSum>,
 ) -> Option<Held> {
     let path = path.strip_prefix(&ws.events_dir).ok()?.to_str()?.to_owned();
     Some(Held {
@@ -314,9 +291,6 @@ fn kept(
     })
 }
 
-/// Whether the projection was made from just these segments and attempt files, as they are: the
-/// same paths and identities, each settled when the projection was written (`settled`), since an
-/// identity of that moment's own tick cannot say a file was not rewritten in place since.
 fn same(made: &Made, segments: &[Held], attempts: &[Held], settled: i128) -> bool {
     let files: HashMap<&str, &Held> = (made.files.iter())
         .map(|held| (held.path.as_str(), held))
@@ -329,29 +303,18 @@ fn same(made: &Made, segments: &[Held], attempts: &[Held], settled: i128) -> boo
         })
 }
 
-/// A segment to read: one that grew since the projection was made, whose bytes up to `from` were
-/// summed as `sum`, or a new one (`from` 0).
 struct Tail {
     path: String,
     from: u64,
-    sum: Option<[u8; 16]>,
+    grew: bool,
+    sum: Option<ContentSum>,
 }
 
-/// What of the segments grew since the projection was made, when that is all that happened to
-/// them: each it was made from is the same file, as long as it was or longer, only a machine's
-/// last one longer (records appended to an earlier one come before the later ones' in its
-/// journal). A file whose identity was not settled when the projection was written (`settled`)
-/// is read whole instead, however unchanged it looks, and the sum kept of it says whether it is
-/// the one the projection was made from. `None` otherwise: a file was replaced, rewritten in
-/// place, cut or removed, an earlier segment grew, a machine's journal began, or a file of the
-/// projection's own tick has no sum to be read against. Whether a grown segment kept its bytes is
-/// for its sum to say, once it is read ([`appended`]).
 fn grown(made: &Made, segments: &[Held], settled: i128) -> Option<Vec<Tail>> {
     let before: HashMap<&str, &Held> = (made.files.iter())
         .filter(|held| held.is_segment())
         .map(|held| (held.path.as_str(), held))
         .collect();
-    // each machine's last segment, by name
     let mut last: HashMap<&str, &str> = HashMap::new();
     for held in made.files.iter().filter(|held| held.is_segment()) {
         let was = last.entry(machine(&held.path)).or_insert(&held.path);
@@ -359,24 +322,15 @@ fn grown(made: &Made, segments: &[Held], settled: i128) -> Option<Vec<Tail>> {
     }
     let mut tails = Vec::new();
     for now in segments {
-        match before.get(now.path.as_str()) {
-            Some(was) if now.key == was.key && was.key.settled_before(settled) => {}
-            // Nothing was appended, but the identity cannot vouch for the bytes: they must.
-            Some(was) if now.key == was.key => tails.push(Tail {
-                path: now.path.clone(),
-                from: was.key.len(),
-                sum: Some(was.sum?),
-            }),
+        let (from, sum) = match before.get(now.path.as_str()) {
+            Some(was) if now.key == was.key && was.key.settled_before(settled) => continue,
+            Some(was) if now.key == was.key => (was.key.len(), Some(was.sum?)),
             Some(was)
                 if now.key.same_file(&was.key)
                     && now.key.len() > was.key.len()
                     && last.get(machine(&now.path)) == Some(&now.path.as_str()) =>
             {
-                tails.push(Tail {
-                    path: now.path.clone(),
-                    from: was.key.len(),
-                    sum: was.sum,
-                });
+                (was.key.len(), was.sum)
             }
             Some(_) => return None,
             None => {
@@ -384,13 +338,15 @@ fn grown(made: &Made, segments: &[Held], settled: i128) -> Option<Vec<Tail>> {
                 if now.path.as_str() <= *after {
                     return None;
                 }
-                tails.push(Tail {
-                    path: now.path.clone(),
-                    from: 0,
-                    sum: None,
-                });
+                (0, None)
             }
-        }
+        };
+        tails.push(Tail {
+            path: now.path.clone(),
+            from,
+            grew: now.key.len() > from,
+            sum,
+        });
     }
     let still: HashSet<&str> = segments.iter().map(|held| held.path.as_str()).collect();
     before
@@ -399,32 +355,27 @@ fn grown(made: &Made, segments: &[Held], settled: i128) -> Option<Vec<Tail>> {
         .then_some(tails)
 }
 
-/// What a projection keeps of the attempt file at `path`, whose identity `was` not settled when
-/// the projection was written, read against the sum kept of it: `None` when it cannot be read, is
-/// another file than `now`, or holds other bytes than the ones summed. An attempt file never
-/// changes but by being replaced, so there is nothing to apply after it either way.
 fn resummed(ws: &Workspace, path: &Path, was: &Held, now: &Held) -> Option<Held> {
     let (data, key) = read_keyed(path).ok()?;
     let key = key.filter(|key| *key == now.key)?;
     if was.sum != Some(content_sum(&data)) {
         return None;
     }
-    kept(ws, path, Some(key), JournalFile::Attempt, was.sum)
+    kept(ws, path, Some(key), JournalOrder::Attempt, was.sum)
 }
 
-/// The machine whose folder holds the file at `path` (`<machine>/...`).
 fn machine(path: &str) -> &str {
     path.split('/').next().unwrap_or_default()
 }
 
-/// The records of the segments `tails` name after where each was read up to, and what a
-/// projection keeps of each as it was read. `None` when they cannot be read as a store reads them
-/// whole: a grown segment's bytes before are not the ones summed, a file of the projection's own
-/// tick is not the one it was made from or has no sum, a segment ends in a line not yet whole, a
-/// record is unreadable.
-fn read_tails(ws: &Workspace, tails: &[Tail]) -> Option<(Vec<Record>, Vec<Held>)> {
-    let mut records = Vec::new();
-    let mut problems: Vec<Problem> = Vec::new();
+fn read_tails(
+    ws: &Workspace,
+    tails: &[Tail],
+    mut records: Option<&mut Appended>,
+) -> Option<Vec<Held>> {
+    if records.is_none() && tails.iter().any(|tail| tail.grew) {
+        return None;
+    }
     let mut read = Vec::with_capacity(tails.len());
     for tail in tails {
         let path = ws.events_dir.join(&tail.path);
@@ -439,30 +390,24 @@ fn read_tails(ws: &Workspace, tails: &[Tail]) -> Option<(Vec<Record>, Vec<Held>)
         {
             return None;
         }
-        let origin = path.display().to_string();
-        let replica = folder_name(&path, 1);
-        for value in journal::read_segment(after, &origin, Some(&mut problems)) {
-            records.push(Record {
-                value,
-                replica: replica.clone(),
-                origin: origin.clone(),
-                sequenced: true,
-            });
+        if !after.is_empty() {
+            let batch = records.as_deref_mut()?;
+            batch.add_segment(after, &folder_name(&path, 1), &path.display().to_string());
+            if !batch.is_readable() {
+                return None;
+            }
         }
         read.push(kept(
             ws,
             &path,
             Some(key),
-            JournalFile::Segment,
+            JournalOrder::Sequenced,
             Some(content_sum(&data)),
         )?);
     }
-    problems.is_empty().then_some((records, read))
+    Some(read)
 }
 
-/// The accepted attempt files as they are: each one's path and identity as the phase has them,
-/// the identity each claims directory had when they were listed, and what a projection keeps of
-/// each.
 struct Listed {
     paths: Arc<[PathBuf]>,
     keys: Keys,
@@ -470,13 +415,11 @@ struct Listed {
     held: Vec<Held>,
 }
 
-/// The accepted attempt files, listed and each stat-ed once the segments are read
-/// ([`claim_files_afresh`], [`claim_keys`]); `None` when one's identity cannot be had.
 fn attempts(ws: &Workspace) -> Result<Option<Listed>, ViewError> {
     let (paths, stamp) = claim_files_afresh(ws)?;
     let keys = claim_keys(ws, &paths);
     let held = (paths.iter().zip(keys.iter().copied()))
-        .map(|(path, key)| kept(ws, path, key, JournalFile::Attempt, None))
+        .map(|(path, key)| kept(ws, path, key, JournalOrder::Attempt, None))
         .collect::<Option<Vec<Held>>>();
     Ok(held.map(|held| Listed {
         paths,
@@ -486,72 +429,53 @@ fn attempts(ws: &Workspace) -> Result<Option<Listed>, ViewError> {
     }))
 }
 
-/// What a projection with the records appended since it was made is made from, each file as it was
-/// read: the segments `read` (whose records are in `records` already), then each attempt file
-/// `listed` that it was not made from, its records added to `records`. An attempt file whose
-/// identity was not settled when the projection was written (`settled`) is read and summed, as a
-/// segment of that moment's own tick is. `None` when what was appended cannot be read as a store
-/// reads it whole: a file of the projection's own tick is not the one it was made from or has no
-/// sum, a record is unreadable, an attempt file was replaced or removed. With it, the journal
-/// files it is made from, for [`Sourced`]: the attempt files by the listing and identities the
-/// phase has of them.
 fn appended(
     ws: &Workspace,
     made: &Made,
     read: Vec<Held>,
     listed: Listed,
-    records: &mut Vec<Record>,
-    build: &str,
+    mut records: Option<&mut Appended>,
     settled: i128,
 ) -> Option<(Made, Option<Sources>)> {
-    let mut problems: Vec<Problem> = Vec::new();
     let before: HashMap<&str, &Held> = (made.files.iter())
-        .filter(|held| held.kind == JournalFile::Attempt)
+        .filter(|held| held.kind == JournalOrder::Attempt)
         .map(|held| (held.path.as_str(), held))
         .collect();
     let still: HashSet<&str> = listed.held.iter().map(|held| held.path.as_str()).collect();
     if !before.keys().all(|path| still.contains(path)) {
-        return None; // an attempt file is gone
+        return None;
     }
     let mut files: Vec<Held> = Vec::new();
     for (path, now) in listed.paths.iter().zip(listed.held) {
         match before.get(now.path.as_str()) {
             Some(was) if was.key == now.key && was.key.settled_before(settled) => {
-                files.push(now);
+                files.push(now.with_sum(was.sum));
                 continue;
             }
             Some(was) if was.key != now.key => return None,
-            // Of the projection's own tick: only its bytes can say it is the file it was made
-            // from, and an attempt file never changes but by being replaced.
             Some(was) => {
                 files.push(resummed(ws, path, was, &now)?);
                 continue;
             }
             None => {}
         }
-        let Ok((data, Some(key))) = read_keyed(path) else {
+        let batch = records.as_deref_mut()?;
+        let Ok((data, Some(key))) = read_accepted(ws, path) else {
             return None;
         };
         let origin = path.display().to_string();
         let replica = folder_name(path, 2);
-        for value in attempt_events(path, Some(&data), Some(&mut problems)) {
-            records.push(Record {
-                value,
-                replica: replica.clone(),
-                origin: origin.clone(),
-                sequenced: false,
-            });
+        batch.add_attempt(&data, &replica, &origin);
+        if !batch.is_readable() {
+            return None;
         }
         files.extend(kept(
             ws,
             path,
             Some(key),
-            JournalFile::Attempt,
+            JournalOrder::Attempt,
             Some(content_sum(&data)),
         ));
-    }
-    if !problems.is_empty() {
-        return None;
     }
     let mut read: HashMap<String, Held> = (read.into_iter())
         .map(|held| (held.path.clone(), held))
@@ -566,9 +490,8 @@ fn appended(
     segments.extend(read.into_values());
     segments.sort_by(|a, b| a.path.cmp(&b.path));
     segments.extend(files);
-    let build = build.to_owned();
     let made = Made {
-        build,
+        build: made.build.clone(),
         files: segments,
         texts: made.texts,
     };

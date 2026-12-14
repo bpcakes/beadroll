@@ -1,36 +1,25 @@
-//! Caller identity from harness environment, with BEAD_* and --actor overrides.
-
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 
-use beadroll_core::json::{Object, Value};
-use beadroll_core::state::actor_label;
-use beadroll_core::text::{printed_text, repr_str, strip};
+use beadroll_core::id::{EventId, ReplicaId};
+use beadroll_core::json::{Fields, Value};
+use beadroll_core::state::{Claim, Issue, Provisional, actor_label};
+use beadroll_core::text::{is_space, parse_ascii_integer, printed_text, repr_str, strip};
 
 use crate::settings::Settings;
 
-/// What one `ps -o ppid=,args= -p PID` gave: its exit status and standard output (decoded leniently),
-/// or `None` when `ps` could not be run. The CLI supplies the function that runs it, from `PATH`.
 pub(crate) type Ps<'a> = dyn Fn(u32) -> Option<(i32, String)> + 'a;
 
-/// Walks up the process tree from `parent` (the caller's parent process) to the closest coding
-/// agent, at most 12 levels: `codex` or `claude`, or `None`. It settles nested harnesses, where an
-/// agent started from another agent's session inherits both sets of variables.
 pub fn nearest_harness(parent: u32, ps: &Ps<'_>) -> Option<&'static str> {
     let mut pid = parent;
     for _ in 0..12 {
         let (status, stdout) = ps(pid)?;
-        let line = stdout.trim_matches(beadroll_core::text::is_space);
+        let line = strip(&stdout);
         if status != 0 || line.is_empty() {
             return None;
         }
         let (parent, args) = line.split_once(' ').unwrap_or((line, ""));
-        let words: Vec<&str> = args
-            .split(beadroll_core::text::is_space)
-            .filter(|w| !w.is_empty())
-            .collect();
-        // A row without a command ends the process-tree walk (`docs/REVIEWING.md` §2).
-        let first = words.first().copied()?;
+        let first = args.split(is_space).find(|word| !word.is_empty())?;
         let command = first.rsplit('/').next().unwrap_or_default();
         if command.starts_with("codex") || first.contains("/codex") {
             return Some("codex");
@@ -38,32 +27,30 @@ pub fn nearest_harness(parent: u32, ps: &Ps<'_>) -> Option<&'static str> {
         if command == "claude" || (command == "node" && args.contains("claude")) {
             return Some("claude");
         }
-        let parent = parent.trim_matches(beadroll_core::text::is_space);
-        if parent.is_empty() || !parent.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
+        if command.starts_with("cursor")
+            || command == "Cursor"
+            || first.contains("/cursor")
+            || first.contains("/Cursor.app/")
+            || (command == "node" && args.contains("cursor"))
+        {
+            return Some("cursor");
         }
-        match parent.parse::<u32>() {
-            Ok(next) if next > 1 => pid = next,
-            _ => return None,
+        if command == "agy" {
+            return Some("antigravity");
         }
+        // pid 1 too: in a PID namespace, such as agy's sandbox, pid 1 is the harness itself
+        pid = parse_ascii_integer::<u32>(strip(parent)).filter(|&next| next > 0)?;
     }
     None
 }
 
-/// The recorded actor and validity of its text. Invalid UTF-8 bytes prevent writes from being
-/// encoded and match no receipt or claim owner. Human-readable labels replace each invalid byte
-/// with `?`; the original identity remains distinct from a literal question mark.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Actor {
-    /// `{"agent", "thread"?, "name"?}`, as bead prints it.
     pub value: Value,
-    /// Whether its text is valid UTF-8.
     pub writable: bool,
-    /// Its members as they were given, byte for byte; `None` when `value` is all there is.
     given: Option<Given>,
 }
 
-/// The members of an actor as they were given.
 #[derive(Clone, Debug, PartialEq)]
 struct Given {
     agent: OsString,
@@ -72,7 +59,6 @@ struct Given {
 }
 
 impl Actor {
-    /// An actor whose text is valid UTF-8.
     pub fn writable(value: Value) -> Actor {
         Actor {
             value,
@@ -81,9 +67,9 @@ impl Actor {
         }
     }
 
-    /// The actor's owner label on `replica`: explicit name, else agent:thread@replica or
-    /// agent@replica. Retains the original bytes.
-    pub fn label(&self, replica: &str) -> Label {
+    pub fn label(&self, replica: impl Into<Option<ReplicaId>>) -> Label {
+        let replica = replica.into();
+        let replica = replica.as_ref().map_or("?", ReplicaId::as_str);
         let Some(given) = &self.given else {
             return Label(actor_label(Some(&self.value), replica).into_bytes());
         };
@@ -103,16 +89,9 @@ impl Actor {
 }
 
 impl Actor {
-    /// Why this identity cannot be used, when it cannot: one that holds nothing (an agent, thread
-    /// or name of spaces alone), or one whose parts would print another identity's label. A label
-    /// is `agent:thread@machine`, the machine eight lowercase hex digits, or a name alone, and an
-    /// owner is its label: an agent holding `:` or `@`, or a thread holding `@`, splits two ways
-    /// (`a:b` with `c` and `a` with `b:c`), and a name ending in `@` and a machine id is a label.
     pub fn problem(&self) -> Option<String> {
         let given = self.given.as_ref()?;
         let blank = |value: &OsStr| strip(&value.to_string_lossy()).is_empty();
-        // a name is the whole label: the agent and thread beside it print nothing that could
-        // collide, and are read as given
         if let Some(name) = given.name.as_ref().filter(|name| !name.is_empty()) {
             return Self::name_problem(name);
         }
@@ -146,7 +125,6 @@ impl Actor {
         None
     }
 
-    /// Why `name`, an explicit name that is the whole label, cannot be used, when it cannot.
     fn name_problem(name: &OsStr) -> Option<String> {
         if strip(&name.to_string_lossy()).is_empty() {
             return Some("--actor or BEAD_ACTOR holds only spaces: give a name".to_owned());
@@ -161,40 +139,126 @@ impl Actor {
     }
 }
 
-/// Whether `name` ends in `@` and eight lowercase hex digits, as a thread's label ends in its
-/// machine's id.
+impl Actor {
+    pub fn other_threads(&self, replica: ReplicaId) -> Option<OtherThreads> {
+        let member = |key: &str| self.value.get(key).and_then(Value::as_str);
+        let (agent, named) = match &self.given {
+            Some(given) => (
+                given.agent.as_bytes().to_vec(),
+                given.name.as_ref().is_some_and(|name| !name.is_empty()),
+            ),
+            None => (
+                member("agent").unwrap_or("human").as_bytes().to_vec(),
+                self.value.get("name").is_some_and(Value::truthy),
+            ),
+        };
+        (!named).then(|| OtherThreads {
+            agent,
+            machine: replica,
+            own: self.label(replica),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherThreads {
+    agent: Vec<u8>,
+    machine: ReplicaId,
+    own: Label,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Holder<'a> {
+    pub owner: &'a str,
+    pub machine: &'a str,
+    pub agent: Option<&'a str>,
+    pub thread: Option<&'a str>,
+}
+
+impl<'a> From<&'a Claim> for Holder<'a> {
+    fn from(claim: &'a Claim) -> Self {
+        Self {
+            owner: &claim.owner,
+            machine: &claim.machine,
+            agent: claim.agent.as_deref(),
+            thread: claim.thread.as_deref(),
+        }
+    }
+}
+
+impl<'a> From<&'a Provisional> for Holder<'a> {
+    fn from(offline: &'a Provisional) -> Self {
+        Self {
+            owner: &offline.owner,
+            machine: &offline.machine,
+            agent: offline.agent.as_deref(),
+            thread: offline.thread.as_deref(),
+        }
+    }
+}
+
+impl OtherThreads {
+    pub fn thread_of<'h>(&self, holder: &Holder<'h>) -> Option<&'h str> {
+        if self.own.is(holder.owner) || holder.machine != self.machine.as_str() {
+            return None;
+        }
+        let agent = holder.agent.unwrap_or("human");
+        if agent.as_bytes() != self.agent.as_slice() {
+            return None;
+        }
+        let thread = holder.thread.filter(|thread| !thread.is_empty());
+        let label = match thread {
+            Some(thread) => format!("{agent}:{thread}@{}", self.machine),
+            None => format!("{agent}@{}", self.machine),
+        };
+        (holder.owner == label).then_some(thread.unwrap_or(""))
+    }
+
+    pub fn agent(&self) -> String {
+        printed_text(&self.agent)
+    }
+}
+
 fn ends_in_a_machine(name: &[u8]) -> bool {
     name.len() > 9
         && name[name.len() - 9] == b'@'
-        && (name[name.len() - 8..].iter()).all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+        && ReplicaId::from_bytes(&name[name.len() - 8..]).is_some()
 }
 
-/// An actor label as its original bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Label(Vec<u8>);
 
 impl Label {
-    /// Whether the journal's UTF-8 owner matches this label. A label containing invalid UTF-8
-    /// matches no owner.
     pub fn is(&self, owner: &str) -> bool {
         self.0 == owner.as_bytes()
     }
 
-    /// As bead prints it: a `?` for each byte that is not UTF-8.
+    pub fn claim_id_on(&self, issue: &Issue) -> Option<EventId> {
+        issue
+            .claim()
+            .filter(|held| self.is(&held.owner))
+            .map(|held| held.id)
+    }
+
+    pub fn holds_provisionally(&self, issue: &Issue) -> bool {
+        issue
+            .provisional_claims()
+            .iter()
+            .any(|held| self.is(&held.owner))
+    }
+
     pub fn shown(&self) -> String {
         printed_text(&self.0)
     }
 
-    /// Original label bytes for messages, escaping invalid bytes as `\udcXX` in JSON.
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
 }
 
-/// The caller's actor: `{"agent", "thread"?, "name"?}` in that order. `BEAD_AGENT` (with
-/// `BEAD_THREAD`) wins; with both a Claude and a Codex session in the environment, the nearest
-/// harness in the process tree decides (Codex when none is found); then Claude, then Codex, else
-/// `human`. `BEAD_THREAD` overrides the thread, and `name` (`--actor`) or `BEAD_ACTOR` names it.
+/// With more than one harness's variables set, the nearest harness in the process tree decides
+/// when it is one of them; otherwise the first in the fallback order Codex, Claude, Cursor,
+/// Antigravity does. A harness learned later goes last, so every earlier pair keeps its answer.
 pub fn detect_actor(
     settings: &Settings,
     name: Option<&OsStr>,
@@ -208,40 +272,49 @@ pub fn detect_actor(
     let raw = |key: &str| settings.var(key).map(OsStr::to_os_string);
     let claude_thread = raw("CLAUDE_CODE_SESSION_ID");
     let codex_thread = raw("CODEX_THREAD_ID").or_else(|| raw("CODEX_SESSION_ID"));
-    let (agent, thread): (Option<OsString>, Option<OsString>) =
-        if let Some(agent) = raw("BEAD_AGENT") {
-            (Some(agent), raw("BEAD_THREAD"))
-        } else if claude_thread.is_some() && codex_thread.is_some() {
-            let agent = nearest().unwrap_or("codex");
-            let thread = if agent == "codex" {
-                codex_thread
-            } else {
-                claude_thread
-            };
-            (Some(OsString::from(agent)), thread)
-        } else if claude_thread.is_some() || raw("CLAUDECODE").is_some() {
-            (Some(OsString::from("claude")), claude_thread)
-        } else if codex_thread.is_some() {
-            (Some(OsString::from("codex")), codex_thread)
-        } else {
-            (Some(OsString::from("human")), None)
+    let cursor_thread = raw("CURSOR_CONVERSATION_ID");
+    let antigravity_conversation = raw("ANTIGRAVITY_CONVERSATION_ID");
+    let (agent, thread): (OsString, Option<OsString>) = if let Some(agent) = raw("BEAD_AGENT") {
+        (agent, raw("BEAD_THREAD"))
+    } else {
+        let mut detected: Vec<(&'static str, Option<OsString>)> = Vec::new();
+        if codex_thread.is_some() {
+            detected.push(("codex", codex_thread));
+        }
+        if claude_thread.is_some() || raw("CLAUDECODE").is_some() {
+            detected.push(("claude", claude_thread));
+        }
+        if cursor_thread.is_some() || raw("CURSOR_AGENT").is_some() {
+            detected.push(("cursor", cursor_thread));
+        }
+        if antigravity_conversation.is_some() || raw("ANTIGRAVITY_AGENT").is_some() {
+            let root = raw("ANTIGRAVITY_SOURCE_METADATA").and_then(|m| root_conversation(&m));
+            detected.push(("antigravity", root.or(antigravity_conversation)));
+        }
+        let chosen = match detected.len() {
+            0 => ("human", None),
+            1 => detected.into_iter().next().unwrap_or(("human", None)),
+            _ => {
+                let index = nearest()
+                    .and_then(|agent| detected.iter().position(|(kind, _)| *kind == agent))
+                    .unwrap_or(0);
+                detected.into_iter().nth(index).unwrap_or(("human", None))
+            }
         };
+        (OsString::from(chosen.0), chosen.1)
+    };
     let thread = raw("BEAD_THREAD").or(thread);
-    let agent = agent.unwrap_or_default();
-    let mut actor = Object::new();
-    actor.insert("agent".into(), Value::from(text(&agent)));
-    if let Some(thread) = &thread {
-        actor.insert("thread".into(), Value::from(text(thread)));
-    }
     let name = name
         .filter(|n| !n.is_empty())
         .map(OsStr::to_os_string)
         .or_else(|| raw("BEAD_ACTOR"));
-    if let Some(name) = &name {
-        actor.insert("name".into(), Value::from(text(name)));
-    }
+    let actor = Fields::new()
+        .with("agent", text(&agent))
+        .with_some("thread", thread.as_deref().map(&mut text))
+        .with_some("name", name.as_deref().map(&mut text))
+        .into_value();
     Actor {
-        value: Value::from(actor),
+        value: actor,
         writable,
         given: Some(Given {
             agent,
@@ -251,12 +324,18 @@ pub fn detect_actor(
     }
 }
 
+/// A subagent's metadata names its parent's conversation as the root, so it acts as that thread.
+fn root_conversation(metadata: &OsStr) -> Option<OsString> {
+    let parsed = beadroll_core::json::parse(metadata.as_bytes()).ok()?;
+    let root = parsed.value.get("rootConversationId")?.as_str()?;
+    (!strip(root).is_empty()).then(|| OsString::from(root))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A `ps` that answers from a table of `pid -> output`, 1 for anything else.
-    fn table(rows: &'static [(u32, &'static str)]) -> impl Fn(u32) -> Option<(i32, String)> {
+    fn table(rows: &[(u32, &str)]) -> impl Fn(u32) -> Option<(i32, String)> {
         move |pid| {
             rows.iter()
                 .find(|(at, _)| *at == pid)
@@ -274,18 +353,53 @@ mod tests {
             (30, "1 codex"),
         ]);
         assert_eq!(nearest_harness(10, &ps), Some("claude"));
-        let ps = table(&[(10, "20 /opt/bin/codex --worker")]);
-        assert_eq!(nearest_harness(10, &ps), Some("codex"));
-        let ps = table(&[(10, "1 /bin/sh")]);
-        assert_eq!(nearest_harness(10, &ps), None);
+        for (row, expected) in [
+            ("20 /opt/bin/codex --worker", Some("codex")),
+            ("20 /opt/bin/cursor-agent --worker", Some("cursor")),
+            (
+                "20 /opt/cursor-agent/versions/2026.11/node index.js",
+                Some("cursor"),
+            ),
+            (
+                "20 /Applications/Cursor.app/Contents/MacOS/Cursor",
+                Some("cursor"),
+            ),
+            ("20 node /opt/cursor/cli.js", Some("cursor")),
+            ("20 /opt/bin/agy -p prompt", Some("antigravity")),
+            ("1 /bin/sh", None),
+        ] {
+            assert_eq!(nearest_harness(10, &table(&[(10, row)])), expected, "{row}");
+        }
         assert_eq!(nearest_harness(10, &|_| None), None);
     }
 
     #[test]
+    fn the_walk_looks_at_pid_1_and_stops_there() {
+        let ps = table(&[
+            (10, "7 /bin/bash -c bead info"),
+            (7, "1 /bin/bash"),
+            (1, "0 /opt/bin/agy"),
+        ]);
+        assert_eq!(nearest_harness(10, &ps), Some("antigravity"));
+        let asked = std::cell::RefCell::new(Vec::new());
+        let rows = table(&[
+            (10, "1 /bin/sh"),
+            (1, "0 /sbin/init splash"),
+            (0, "0 claude"),
+        ]);
+        let ps = |pid| {
+            asked.borrow_mut().push(pid);
+            rows(pid)
+        };
+        assert_eq!(nearest_harness(10, &ps), None);
+        assert_eq!(*asked.borrow(), [10, 1]);
+    }
+
+    #[test]
     fn a_row_without_a_command_ends_the_walk() {
-        let ps = table(&[(10, "42"), (42, "1 claude")]);
-        assert_eq!(nearest_harness(10, &ps), None);
-        let ps = table(&[(10, "42 \t "), (42, "1 claude")]);
-        assert_eq!(nearest_harness(10, &ps), None);
+        for row in ["42", "42 \t "] {
+            let rows = [(10, row), (42, "1 claude")];
+            assert_eq!(nearest_harness(10, &table(&rows)), None, "{row:?}");
+        }
     }
 }

@@ -1,34 +1,121 @@
-//! The metadata history displays, without operation payloads or replay authority.
+use std::fmt;
 
+use crate::event::Field;
 use crate::id::EventId;
 use crate::journal::Event;
 use crate::json::Value;
-use crate::op::Op;
+use crate::op::{Op, OpName};
+use crate::projection::Unreadable;
+use crate::projection::codec::{Reader, Writer};
+use crate::state::Target;
 
-/// One settled event's display metadata. Issue ids and machine ids remain unresolved so a
-/// reader uses today's keys and aliases. This is not an event that replay can apply.
-#[derive(Clone, Debug, PartialEq)]
+/// ```compile_fail,E0423
+/// let _ = beadroll_core::history::UnknownOp(Box::<str>::from("set"));
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UnknownOp(Box<str>);
+
+crate::text::unrecognized_text!(UnknownOp, OpName::from_name);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum HistoryOp {
+    Known(OpName),
+    Quarantined,
+    Invalid,
+    Other(UnknownOp),
+}
+
+impl HistoryOp {
+    pub fn of(name: &str) -> HistoryOp {
+        match OpName::from_name(name) {
+            Some(op) => HistoryOp::Known(op),
+            None => HistoryOp::Other(UnknownOp(name.into())),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            HistoryOp::Known(op) => op.as_str(),
+            HistoryOp::Quarantined => "quarantined",
+            HistoryOp::Invalid => "invalid",
+            HistoryOp::Other(name) => name.as_str(),
+        }
+    }
+
+    pub fn known(&self) -> Option<OpName> {
+        match self {
+            HistoryOp::Known(op) => Some(*op),
+            HistoryOp::Quarantined | HistoryOp::Invalid | HistoryOp::Other(_) => None,
+        }
+    }
+
+    const QUARANTINED_TAG: usize = OpName::ALL.len();
+    const INVALID_TAG: usize = OpName::ALL.len() + 1;
+    const OTHER_TAG: usize = OpName::ALL.len() + 2;
+
+    fn write(&self, w: &mut Writer) {
+        match self {
+            HistoryOp::Known(op) => w.count(op.index()),
+            HistoryOp::Quarantined => w.count(Self::QUARANTINED_TAG),
+            HistoryOp::Invalid => w.count(Self::INVALID_TAG),
+            HistoryOp::Other(name) => {
+                w.count(Self::OTHER_TAG);
+                w.text(name);
+            }
+        }
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<HistoryOp, Unreadable> {
+        match r.index()? {
+            at if at < OpName::ALL.len() => Ok(HistoryOp::Known(OpName::ALL[at])),
+            Self::QUARANTINED_TAG => Ok(HistoryOp::Quarantined),
+            Self::INVALID_TAG => Ok(HistoryOp::Invalid),
+            Self::OTHER_TAG => UnknownOp::from_string(r.text()?)
+                .map(HistoryOp::Other)
+                .ok_or(Unreadable("an operation")),
+            _ => Err(Unreadable("an operation")),
+        }
+    }
+}
+
+impl From<&Op> for HistoryOp {
+    fn from(op: &Op) -> HistoryOp {
+        if let Some(known) = op.kind() {
+            return HistoryOp::Known(known);
+        }
+        match op {
+            Op::Quarantined => HistoryOp::Quarantined,
+            Op::Invalid => HistoryOp::Invalid,
+            Op::Unknown(name) => HistoryOp::of(name),
+            _ => HistoryOp::of(op.name()),
+        }
+    }
+}
+
+impl PartialEq<OpName> for HistoryOp {
+    fn eq(&self, other: &OpName) -> bool {
+        matches!(self, HistoryOp::Known(op) if op == other)
+    }
+}
+
+impl fmt::Display for HistoryOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryEntry {
-    /// The event's id, including its timestamp.
     pub id: EventId,
-    /// The machine id as recorded.
     pub machine: String,
-    /// The actor's agent, as recorded, or null.
-    pub agent: Value,
-    /// The actor's thread, as recorded, or null.
-    pub thread: Value,
-    /// The actor's explicit name, as recorded, or null.
-    pub name: Value,
-    /// The operation's name, including invalid and quarantined placeholders.
-    pub operation: String,
-    /// The issue's internal id, when the event names one.
-    pub issue: Option<String>,
-    /// The branch as recorded, or null.
-    pub branch: Value,
-    /// Fields a `set` changed, in their original order.
-    pub changed_fields: Vec<String>,
-    /// The claim a `claim` took over, by its event id, when it is a takeover.
-    pub takeover_of: Option<String>,
+    pub agent: Option<String>,
+    pub thread: Option<String>,
+    pub name: Option<String>,
+    pub operation: HistoryOp,
+    pub issue: Option<Target>,
+    pub branch: Option<String>,
+    pub changed_fields: Vec<Field>,
+    pub takeover_of: Option<Target>,
 }
 
 impl From<&Event> for HistoryEntry {
@@ -37,8 +124,8 @@ impl From<&Event> for HistoryEntry {
             event
                 .actor()
                 .and_then(|a| a.get(key))
-                .cloned()
-                .unwrap_or(Value::Null)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
         };
         Self {
             id: event.id(),
@@ -46,89 +133,96 @@ impl From<&Event> for HistoryEntry {
             agent: actor("agent"),
             thread: actor("thread"),
             name: actor("name"),
-            operation: event.op_name().to_owned(),
-            issue: event.issue().map(str::to_owned),
+            operation: HistoryOp::from(event.op()),
+            issue: event.issue().cloned(),
             branch: event
                 .place()
                 .and_then(|p| p.get("branch"))
-                .cloned()
-                .unwrap_or(Value::Null),
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             changed_fields: match event.op() {
-                Op::Set(fields) => fields
-                    .iter()
-                    .map(|(field, _)| field.name().to_owned())
-                    .collect(),
+                Op::Set(fields) => fields.iter().map(|(field, _)| *field).collect(),
                 _ => Vec::new(),
             },
             takeover_of: match event.op() {
-                Op::Claim(claim) => claim.takeover_of().map(str::to_owned),
+                Op::Claim(claim) => claim.takeover_of().cloned(),
                 _ => None,
             },
         }
     }
 }
 
+pub fn cached(entries: &[HistoryEntry]) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.count(entries.len());
+    for entry in entries {
+        entry.write(&mut w);
+    }
+    w.finish()
+}
+
+const ENTRY_BYTES: usize = 16 + 9;
+
+pub fn from_cached(bytes: &[u8]) -> Option<Vec<HistoryEntry>> {
+    read_cache(bytes).ok()
+}
+
+fn read_cache(bytes: &[u8]) -> Result<Vec<HistoryEntry>, Unreadable> {
+    let mut r = Reader::new(bytes);
+    let count = r.count()?;
+    if count > (bytes.len() - r.at()) / ENTRY_BYTES {
+        return Err(Unreadable("a history entry count"));
+    }
+    let mut entries = Vec::new();
+    entries
+        .try_reserve_exact(count)
+        .map_err(|_| Unreadable("history entry allocation"))?;
+    for _ in 0..count {
+        entries.push(HistoryEntry::read(&mut r)?);
+    }
+    r.done()?;
+    Ok(entries)
+}
+
 impl HistoryEntry {
-    /// A compact cache record. This is not part of the published journal format.
-    pub fn cached(&self) -> Value {
-        Value::Array(vec![
-            Value::from(self.id.to_string()),
-            Value::from(self.machine.as_str()),
-            self.agent.clone(),
-            self.thread.clone(),
-            self.name.clone(),
-            Value::from(self.operation.as_str()),
-            Value::from(self.issue.as_deref()),
-            self.branch.clone(),
-            Value::Array(
-                self.changed_fields
-                    .iter()
-                    .map(|field| Value::from(field.as_str()))
-                    .collect(),
-            ),
-            Value::from(self.takeover_of.as_deref()),
-        ])
+    fn write(&self, w: &mut Writer) {
+        w.id(self.id);
+        w.text(&self.machine);
+        w.optional_text(self.agent.as_deref());
+        w.optional_text(self.thread.as_deref());
+        w.optional_text(self.name.as_deref());
+        self.operation.write(w);
+        w.optional_target(self.issue.as_ref());
+        w.optional_text(self.branch.as_deref());
+        w.count(self.changed_fields.len());
+        for field in &self.changed_fields {
+            w.count(field.index());
+        }
+        w.optional_target(self.takeover_of.as_ref());
     }
 
-    /// Reads a record written by [`Self::cached`], or refuses a malformed cache.
-    pub fn from_cached(value: &Value) -> Option<Self> {
-        let [
-            id,
-            machine,
-            agent,
-            thread,
-            name,
-            operation,
-            issue,
-            branch,
-            fields,
-            takeover_of,
-        ] = value.as_array()?
-        else {
-            return None;
-        };
-        let text_or_null = |value: &Value| match value {
-            Value::Null => Some(None),
-            Value::Str(text) => Some(Some(text.clone())),
-            _ => None,
-        };
-        let issue = text_or_null(issue)?;
-        let takeover_of = text_or_null(takeover_of)?;
-        Some(Self {
-            id: EventId::parse(id.as_str()?)?,
-            machine: machine.as_str()?.to_owned(),
-            agent: agent.clone(),
-            thread: thread.clone(),
-            name: name.clone(),
-            operation: operation.as_str()?.to_owned(),
-            issue,
-            branch: branch.clone(),
-            changed_fields: fields
-                .as_array()?
-                .iter()
-                .map(|field| field.as_str().map(str::to_owned))
-                .collect::<Option<_>>()?,
-            takeover_of,
+    fn read(r: &mut Reader<'_>) -> Result<HistoryEntry, Unreadable> {
+        Ok(HistoryEntry {
+            id: r.id()?,
+            machine: r.text()?,
+            agent: r.optional_text()?,
+            thread: r.optional_text()?,
+            name: r.optional_text()?,
+            operation: HistoryOp::read(r)?,
+            issue: r.optional_target()?,
+            branch: r.optional_text()?,
+            changed_fields: (0..r.count()?)
+                .map(|_| {
+                    Field::ALL
+                        .get(r.index()?)
+                        .copied()
+                        .ok_or(Unreadable("a field"))
+                })
+                .collect::<Result<_, _>>()?,
+            takeover_of: r.optional_target()?,
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

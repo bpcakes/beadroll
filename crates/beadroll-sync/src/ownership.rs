@@ -1,40 +1,39 @@
-//! Ownership changes are conditional updates against the current remote head. Write a receipt and
-//! pending attempt first; they count only after remote acceptance. Drop definitely refused
-//! pushes. Retain unknown outcomes until a later fetch confirms them or a fence on that head
-//! prevents them from landing. Receipts recognise accepted retries by the same actor without
-//! applying twice. Backoff never holds the store lock.
-
+use std::collections::HashMap;
 use std::ffi::OsStr;
+use std::path::PathBuf;
 
-use beadroll_core::json::Value;
-use beadroll_git::PushOutcome;
+use beadroll_core::id::ReplicaId;
+use beadroll_core::json::{Int, Object, Value};
+use beadroll_core::projection::Projection;
+use beadroll_core::state::State;
+use beadroll_git::{Oid, PushOutcome};
 use beadroll_store::{
-    Actor, Endpoint, MetadataRead, PublicationState, Workspace, ensure_replica_id, load_pending,
+    Actor, Endpoint, MetadataRead, PublicationState, Sourced, Workspace, WorkspaceLock,
+    ensure_replica_id, published_to, remove, sweep_pending,
 };
 
 use crate::error::Error;
-use crate::link::Link;
-use crate::receipts::{Request, RetireAfterSuccess, settle};
-use crate::synchronise::{ROUNDS, conflict_detail, pause, refused, refused_attempt};
-use crate::tx::{Spent, Tx, drop_pending, locked, writing};
+use crate::link::{Link, Merged};
+use crate::receipts::{Receipts, RecognizedRetry, RetireAfterSuccess, Settlement, settle};
+use crate::synchronise::{ROUNDS, Rebuild, conflict_detail, pause, refused, refused_attempt};
+use crate::tx::{
+    Deferred, Spent, SweptPending, Tx, WriteResult, locked, with_lock_deferred, writing,
+    writing_state,
+};
 use crate::{NetworkMode, PublishMode};
 
 mod attempt;
+pub use attempt::Coordinated;
 use attempt::{AttemptOutcome, PendingAttempt, Recovery};
 
-/// How an ownership change was made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// Coordinated with the remote, which accepted it.
     Online,
-    /// With `--offline`: provisional, not exclusive until claimed online.
     Offline,
-    /// On a tracker with no remote.
     Local,
 }
 
 impl Mode {
-    /// The mode name: online, offline or local.
     pub fn as_str(self) -> &'static str {
         match self {
             Mode::Online => "online",
@@ -44,164 +43,203 @@ impl Mode {
     }
 }
 
-/// The result of settling this machine's pending attempts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Settled {
-    /// None is left: each was confirmed, or fenced off and dropped.
+enum Settled {
     Clear,
-    /// The head moved before the fence landed: fetch again.
     Moved,
-    /// The fence's push did not complete: they stay unsettled.
     Unresolved,
 }
 
-/// Settles unknown local attempts after merging tip has confirmed accepted ones. Fence remaining
-/// attempts, which were absent at tip, with a commit on that head before dropping them, so an
-/// in-flight push cannot land later. Requires the store lock.
-pub fn settle_pending(
-    ws: &Workspace,
+fn settle_pending(
+    lock: &WorkspaceLock<'_>,
     link: &mut Link<'_>,
-    tip: Option<&str>,
+    tip: Option<&Oid>,
+    projection: Option<&Projection>,
+    deferred: Option<&Deferred>,
 ) -> Result<Settled, Error> {
-    let pending = load_pending(ws)?;
-    if pending.is_empty() {
+    let ws = lock.workspace();
+    let pending = SweptPending::from_swept(ws, sweep_pending(lock)?);
+    if !pending.any {
         return Ok(Settled::Clear);
     }
-    match link.publish(tip, "fence", &[], PublishMode::Fence)? {
+    // Fence pending attempts absent at tip before deleting them so an in-flight push cannot land later.
+    match link.publish_with_projection(
+        tip,
+        "fence",
+        None,
+        PublishMode::Fence,
+        projection,
+        deferred,
+    )? {
         PushOutcome::Ok => {
-            drop_pending(ws, &pending)?;
+            ws.set_wrote(PublicationState::Published);
+            let _ = published(ws, link);
+            pending.drop_files()?;
             Ok(Settled::Clear)
         }
-        // the attempts stay pending: the fence that would settle them did not land
         PushOutcome::Refused => Err(refused(link)),
         PushOutcome::Rejected => Ok(Settled::Moved),
         PushOutcome::Uncertain => Ok(Settled::Unresolved),
     }
 }
 
-/// Builds and conditionally publishes an ownership change against the current remote head.
-/// Offline mode or no remote makes it a local write. A matching accepted receipt signature
-/// returns the previous result without executing again.
-///
-/// Failpoints mark the start of the transaction on the merge's projection
-/// (`ownership.before-transaction`), the persisted receipt and attempt (`ownership.before-publish`),
-/// impending push (`claim.before-push`), acceptance (`ownership.after-publish-ok`), local
-/// confirmation (`ownership.after-confirm`) and backoff. An error after confirmation leaves the
-/// pending twin in place.
-pub fn coordinated<E: From<Error>>(
+pub fn coordinated_for_answer<T, E: From<Error>>(
     ws: &Workspace,
     actor: &Actor,
     network_mode: NetworkMode,
     remote: Option<&OsStr>,
     signature: &str,
-    mut build: impl FnMut(&mut Tx<'_>, Mode) -> Result<Mode, E>,
-) -> Result<Mode, E> {
-    let remote = match connection(ws, network_mode, remote).map_err(E::from)? {
+    build: impl FnMut(&mut Tx<'_>, Mode) -> Result<T, E>,
+) -> Result<Coordinated<T>, E> {
+    let policy = (Receipts::KeepRecognized, WriteResult::DiscardState);
+    coordinate(ws, actor, network_mode, remote, signature, policy, build).map(|(done, _)| done)
+}
+
+pub fn coordinated_for_answer_with_state<T, E: From<Error>>(
+    ws: &Workspace,
+    actor: &Actor,
+    network_mode: NetworkMode,
+    remote: Option<&OsStr>,
+    signature: &str,
+    build: impl FnMut(&mut Tx<'_>, Mode) -> Result<T, E>,
+) -> Result<(Coordinated<T>, Option<State>), E> {
+    let policy = (Receipts::KeepRecognized, WriteResult::KeepState);
+    coordinate(ws, actor, network_mode, remote, signature, policy, build)
+}
+
+pub fn coordinated_until_answered<T, E: From<Error>>(
+    ws: &Workspace,
+    actor: &Actor,
+    remote: Option<&OsStr>,
+    signature: &str,
+    build: impl FnMut(&mut Tx<'_>, Mode) -> Result<T, E>,
+) -> Result<Coordinated<T>, E> {
+    let policy = (Receipts::UntilAnswered, WriteResult::DiscardState);
+    let online = NetworkMode::Online;
+    coordinate(ws, actor, online, remote, signature, policy, build).map(|(done, _)| done)
+}
+
+pub fn coordinated_until_answered_with_state<T, E: From<Error>>(
+    ws: &Workspace,
+    actor: &Actor,
+    remote: Option<&OsStr>,
+    signature: &str,
+    build: impl FnMut(&mut Tx<'_>, Mode) -> Result<T, E>,
+) -> Result<(Coordinated<T>, Option<State>), E> {
+    let policy = (Receipts::UntilAnswered, WriteResult::KeepState);
+    let online = NetworkMode::Online;
+    coordinate(ws, actor, online, remote, signature, policy, build)
+}
+
+fn local_answer<T, E: From<Error>>(
+    ws: &Workspace,
+    actor: &Actor,
+    mode: Mode,
+    local: WriteResult,
+    body: impl FnOnce(&mut Tx<'_>) -> Result<T, E>,
+) -> Result<(Coordinated<T>, Option<State>), E> {
+    let (answer, written) = match local {
+        WriteResult::KeepState => writing_state(ws, actor, body)?,
+        WriteResult::DiscardState => (writing(ws, actor, body)?, None),
+    };
+    Ok((Coordinated::Built { mode, answer }, written))
+}
+
+fn coordinate<T, E: From<Error>>(
+    ws: &Workspace,
+    actor: &Actor,
+    network_mode: NetworkMode,
+    named: Option<&OsStr>,
+    signature: &str,
+    (receipts, local): (Receipts, WriteResult),
+    mut build: impl FnMut(&mut Tx<'_>, Mode) -> Result<T, E>,
+) -> Result<(Coordinated<T>, Option<State>), E> {
+    let remote = match connection(ws, network_mode, named).map_err(E::from)? {
         Connection::Remote(remote) => remote,
-        Connection::Local(mode) => return writing(ws, actor, |tx| build(tx, mode)),
+        Connection::Local(mode) => {
+            return local_answer(ws, actor, mode, local, |tx| build(tx, mode));
+        }
     };
     let mut link = Link::new(ws, &remote).map_err(E::from)?;
     let replica = ensure_replica_id(&ws.settings).map_err(|e| E::from(e.into()))?;
-    // a push of ours that got no answer, with what it answered: it may still have landed
-    let mut recovery = Recovery::Ready;
-    // this actor's settled receipts: dropped only once this command has gone through
-    let mut stale = RetireAfterSuccess::default();
-    // Preparing consumes each round's transaction. Its view and any unwritten events are let go
-    // of after the lock, as `writing` lets go of its own, including on a failed build.
-    let mut spent = Spent::default();
-    let mut pending_write = None;
+    let request = RequestContext {
+        remote: &remote,
+        replica,
+        actor,
+        signature,
+        receipts,
+    };
+    let mut recovery = None;
+    let mut rebuild = Rebuild::Available;
     for attempt in 1..=ROUNDS {
-        let mut unused_merge = None;
-        let round = locked(ws, || -> Result<Option<Mode>, Round<E>> {
-            // under the lock: ownership is decided against the head as it is now
+        let round = with_lock_deferred(ws, |lock, deferred| -> Answered<T, E> {
             let tip = link.fetch()?;
-            let merged = link.merge_from(tip.as_deref(), crate::synchronise::SyncReport::Skip)?;
-            let before = (|| -> Result<BeforeBuild, Round<E>> {
-                if let Some(answer) = recovery.confirmed(ws)? {
-                    // it had landed: the work is done, not to be redone
-                    stale.retire()?;
-                    // The merge confirmed this request without going through confirm_ownership.
-                    ws.record_commit();
-                    published(ws, &mut link, &remote)?;
-                    return Ok(BeforeBuild::Done(Some(answer)));
-                }
-                let settled = settle(ws, &replica, actor, signature)?;
-                stale = settled.retire;
-                if settled.request == Request::Accepted {
-                    // an earlier run of this command was accepted
-                    ws.record_commit();
-                    published(ws, &mut link, &remote)?;
-                    return Ok(BeforeBuild::Done(Some(Mode::Online)));
-                }
-                match settle_pending(ws, &mut link, tip.as_deref())? {
-                    Settled::Unresolved => return Err(unresolved(&link).into()),
-                    Settled::Moved => return Ok(BeforeBuild::Done(None)),
-                    Settled::Clear => {}
-                }
-                Ok(BeforeBuild::Build)
-            })();
-            match before {
-                Ok(BeforeBuild::Build) => {}
-                Ok(BeforeBuild::Done(answer)) => {
-                    unused_merge = Some(merged);
-                    return Ok(answer);
-                }
-                Err(error) => {
-                    unused_merge = Some(merged);
-                    return Err(error);
-                }
-            }
-            // whatever this command had in flight is settled one way or the other
-            recovery = Recovery::Ready;
-            // nothing between the merge and here writes the journal, so the projection the merge
-            // left is the store's (roll-lqjj.29); `Tx::on` reads the store again if something did
-            // (roll-lqjj.37)
+            let mut merged = link.merge_from(tip.as_ref(), deferred)?;
+            let stale = match settle_before_build(
+                lock,
+                &mut link,
+                &request,
+                tip.as_ref(),
+                &merged,
+                deferred,
+                &mut recovery,
+            )? {
+                BeforeBuild::Build(stale) => stale,
+                BeforeBuild::Done(outcome) => return Ok(outcome),
+            };
+            let remote_counts =
+                deferred.hold_owned(std::mem::take(&mut merged.facts.remote_counts));
             ws.settings.failpoints.hit("ownership.before-transaction");
-            let mut tx = Tx::on(ws, actor, merged.state)?;
-            let built = build(&mut tx, Mode::Online).map_err(Round::Build);
-            let (prepared, retained) = tx.prepare();
-            spent = retained;
-            let prepared = pending_write.insert(prepared);
-            if built.is_err() {
-                // refused, but the fetch took in what the remote holds: that is published
-                note_fetched(ws, &merged.facts.remote_counts);
+            let mut tx = Tx::on_merged(ws, actor, merged, deferred)?;
+            let answer = match build(&mut tx, Mode::Online) {
+                Ok(answer) => answer,
+                Err(error) => {
+                    note_fetched(ws, &remote, named, &remote_counts);
+                    return Err(Round::Build(error));
+                }
+            };
+            let (mut prepared, retained) = tx.prepare(deferred);
+            let appended = prepared.append(ws)?;
+            if appended {
+                ws.set_wrote(PublicationState::Unpublished);
             }
-            let answer = built?;
-            prepared.append(ws)?;
             if prepared.ownership.is_empty() {
-                stale.retire()?; // nothing to settle: this command went through
-                return Ok(Some(answer));
+                note_fetched(ws, &remote, named, &remote_counts);
+                stale.retire()?;
+                return Ok(RoundOutcome::Done(Coordinated::Built {
+                    mode: Mode::Online,
+                    answer,
+                }));
             }
-            let pending = PendingAttempt::prepare(
-                ws,
-                std::mem::take(&mut prepared.ownership),
-                signature,
-                answer,
-            )?;
-            let outcome = pending.publish(ws, &mut link, tip.as_deref())?;
-            match outcome {
-                AttemptOutcome::Confirmed(answer) => {
-                    // this command went through: the actor has moved on from those
-                    stale.retire()?;
-                    published(ws, &mut link, &remote)?;
-                    Ok(Some(answer))
+            let pending = PendingAttempt::prepare(ws, &prepared.ownership, signature)?;
+            let projection = (!appended)
+                .then(|| retained.as_ref().and_then(Spent::unmodified_projection))
+                .flatten();
+            match pending.publish(ws, &mut link, tip.as_ref(), projection, deferred)? {
+                AttemptOutcome::Confirmed(confirmed) => {
+                    let answer = confirmed.finish(answer, &prepared.ownership, stale, receipts)?;
+                    published(ws, &mut link)?;
+                    Ok(RoundOutcome::Done(answer))
                 }
                 AttemptOutcome::Refused => Err(refused_attempt(&link).into()),
-                // someone else got there first; decide again against the new head
-                AttemptOutcome::Rejected => Ok(None),
-                AttemptOutcome::Uncertain(pending) => {
-                    recovery = Recovery::Awaiting(pending);
-                    Ok(None)
+                AttemptOutcome::Rejected => Ok(RoundOutcome::Retry),
+                AttemptOutcome::Uncertain(files) => {
+                    recovery = Some(Recovery {
+                        files,
+                        answer,
+                        stale,
+                    });
+                    Ok(RoundOutcome::Retry)
                 }
             }
         });
-        drop(std::mem::take(&mut spent));
-        drop(pending_write.take());
         match round {
-            Ok(Some(answer)) => return Ok(answer),
-            Ok(None) => {}
-            Err(Round::Sync(Error::SyncRepoDamaged(_))) if link.rebuilt.is_none() => {
-                // once: set the sync repository aside and decide again
+            Ok(outcome) => {
+                if let Some(answer) = outcome.finish(ws)? {
+                    return Ok((answer, None));
+                }
+            }
+            Err(Round::Sync(error)) if rebuild.consume_for_damage(&error) => {
                 locked(ws, || link.rebuild()).map_err(E::from)?;
                 continue;
             }
@@ -213,8 +251,85 @@ pub fn coordinated<E: From<Error>>(
     Err(contended(&link).into())
 }
 
-/// Why a round of [`coordinated`] stopped: the protocol's own failure, which one rebuild of a
-/// damaged sync repository may cure, or the command's.
+struct RequestContext<'a> {
+    remote: &'a Endpoint,
+    replica: ReplicaId,
+    actor: &'a Actor,
+    signature: &'a str,
+    receipts: Receipts,
+}
+
+fn settle_before_build<T>(
+    lock: &WorkspaceLock<'_>,
+    link: &mut Link<'_>,
+    request: &RequestContext<'_>,
+    tip: Option<&Oid>,
+    merged: &Merged<'_>,
+    deferred: &Deferred,
+    recovery: &mut Option<Recovery<T>>,
+) -> Result<BeforeBuild<T>, Error> {
+    let ws = lock.workspace();
+    let facts = &merged.facts;
+    let projection = merged.state.as_ref().map(Sourced::projection);
+    let record_confirmation = || {
+        ws.record_commit();
+        note_remote_published(ws, request.remote, &facts.remote_counts);
+        drop_confirmed_pending(&facts.confirmed_pending)
+    };
+    if let Some(recovered) = recovery.take_if(|attempt| attempt.files.confirmed()) {
+        record_confirmation()?;
+        let outcome = match request.receipts {
+            Receipts::KeepRecognized => RoundOutcome::Done(recovered.retire(None)?),
+            Receipts::UntilAnswered => RoundOutcome::Recovered(recovered),
+        };
+        return Ok(BeforeBuild::Done(outcome));
+    }
+    let retire = match settle(
+        ws,
+        request.replica,
+        request.actor,
+        request.signature,
+        &facts.confirmed_pending,
+    ) {
+        Ok(Settlement::Accepted(recognized)) => {
+            record_confirmation()?;
+            return Ok(BeforeBuild::Done(RoundOutcome::Recognized(recognized)));
+        }
+        Ok(Settlement::New(new)) => {
+            drop_confirmed_pending(&facts.confirmed_pending)?;
+            new.retire_stale()?
+        }
+        Err(error) => {
+            let _ = drop_confirmed_pending(&facts.confirmed_pending);
+            return Err(error);
+        }
+    };
+    match settle_pending(lock, link, tip, projection, Some(deferred))? {
+        Settled::Unresolved => return Err(unresolved(link)),
+        Settled::Moved => return Ok(BeforeBuild::Done(RoundOutcome::Retry)),
+        Settled::Clear => {}
+    }
+    *recovery = None;
+    Ok(BeforeBuild::Build(retire))
+}
+
+fn drop_confirmed_pending(paths: &[PathBuf]) -> Result<(), Error> {
+    let mut first = None;
+    for path in paths {
+        if let Err(error) = remove(path)
+            && first.is_none()
+        {
+            first = Some(error.into());
+        }
+    }
+    match first {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+type Answered<T, E> = Result<RoundOutcome<T>, Round<E>>;
+
 enum Round<E> {
     Sync(Error),
     Build(E),
@@ -241,44 +356,97 @@ impl<E> From<Error> for Round<E> {
     }
 }
 
-/// The remote has all of this store: the counts it holds, and nothing left unpublished.
-fn published(ws: &Workspace, link: &mut Link<'_>, remote: &Endpoint) -> Result<(), Error> {
+fn published(ws: &Workspace, link: &mut Link<'_>) -> Result<(), Error> {
     let counts = link.published_counts()?;
-    ws.note_sync(remote, &[("published", Value::from(counts))]);
+    ws.note_sync(link.endpoint(), &[("published", Value::from(counts))]);
     ws.set_wrote(PublicationState::Published);
     Ok(())
 }
 
-/// A command refused after its fetch merged the remote in: each file the remote holds is
-/// published as far as the remote holds it, raised and never lowered, so that what the fetch
-/// brought (another machine's events) is not counted as this machine's to publish, while what is
-/// only here still is. Bookkeeping, as `note_sync` is: it never turns the refusal into another
-/// failure.
-fn note_fetched(ws: &Workspace, remote: &std::collections::HashMap<String, usize>) {
+fn note_remote_published(ws: &Workspace, remote: &Endpoint, counts: &HashMap<String, usize>) {
+    let published = crate::counts::remote_published_counts(counts);
+    ws.note_sync(remote, &[("published", Value::from(published))]);
+    ws.set_wrote(PublicationState::Published);
+}
+
+fn note_fetched(
+    ws: &Workspace,
+    endpoint: &Endpoint,
+    named: Option<&OsStr>,
+    remote: &HashMap<String, usize>,
+) {
     let Ok(meta) = ws.metadata(MetadataRead::Lenient) else {
         return;
     };
-    let mut published = match (*meta).clone().into_object().shift_remove("published") {
-        Some(Value::Object(published)) => *published,
-        _ => beadroll_core::json::Object::new(),
+    let theirs = match meta.value("published_to") {
+        Some(to) => *to == published_to(ws, endpoint),
+        None => named.is_none(),
     };
-    for (name, held) in remote {
-        let held = beadroll_core::json::Int::from(*held as i64);
-        let kept = meta.published().and_then(|counts| counts.count(name));
+    if !theirs {
+        return;
+    }
+    let counts = meta.published();
+    let mut updated = Vec::new();
+    let mut added = Vec::new();
+    for (name, &held) in remote {
+        let held = Int::from(held as i64);
+        let kept = counts.and_then(|counts| counts.count(name));
         if kept.is_none_or(|kept| kept < held) {
-            published.insert(name.clone(), Value::Int(held));
+            if counts.is_some_and(|counts| counts.contains_key(name)) {
+                updated.push((name.as_str(), held));
+            } else {
+                added.push((name.as_str(), held));
+            }
         }
     }
-    let _ = ws.save_meta(&[("published", Value::from(published))]);
+    if updated.is_empty() && added.is_empty() {
+        drop(meta);
+        let _ = ws.drop_remembered_origin();
+        return;
+    }
+    added.sort_unstable_by_key(|&(name, _)| name);
+    let mut published = match (*meta).clone().into_object().shift_remove("published") {
+        Some(Value::Object(published)) => *published,
+        _ => Object::new(),
+    };
+    drop(meta);
+    for (name, held) in updated.into_iter().chain(added) {
+        published.insert(name.to_owned(), Value::Int(held));
+    }
+    let place = ("published_to", published_to(ws, endpoint));
+    let _ = ws.save_meta(&[("published", Value::from(published)), place]);
 }
 
-/// Settlement either allows a fresh transaction or finishes this round (retrying on `None`).
-enum BeforeBuild {
-    Build,
-    Done(Option<Mode>),
+enum RoundOutcome<T> {
+    Done(Coordinated<T>),
+    Recognized(RecognizedRetry),
+    Recovered(Recovery<T>),
+    Retry,
 }
 
-/// Whether this request reaches a coordination remote or writes provisionally on this machine.
+impl<T> RoundOutcome<T> {
+    fn finish(self, ws: &Workspace) -> Result<Option<Coordinated<T>>, Error> {
+        let answer = match self {
+            Self::Done(answer) => answer,
+            Self::Recognized(retry) => {
+                let validated = retry.validate()?;
+                Coordinated::Recognized(locked(ws, || validated.retire())?)
+            }
+            Self::Recovered(recovery) => {
+                let events = recovery.validate()?;
+                locked(ws, || recovery.retire(Some(events)))?
+            }
+            Self::Retry => return Ok(None),
+        };
+        Ok(Some(answer))
+    }
+}
+
+enum BeforeBuild<T> {
+    Build(RetireAfterSuccess),
+    Done(RoundOutcome<T>),
+}
+
 enum Connection {
     Remote(Endpoint),
     Local(Mode),
@@ -289,7 +457,7 @@ fn connection(
     network_mode: NetworkMode,
     remote: Option<&OsStr>,
 ) -> Result<Connection, Error> {
-    let remote = ws.endpoint(remote)?.filter(|remote| !remote.url.is_empty());
+    let remote = ws.endpoint(remote)?;
     Ok(match remote {
         Some(remote) if network_mode == NetworkMode::Online => Connection::Remote(remote),
         Some(_) => Connection::Local(Mode::Offline),
@@ -298,13 +466,4 @@ fn connection(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::Mode;
-
-    /// A claim made offline records the mode replay reads as provisional (`Claiming::provisional`).
-    #[test]
-    fn an_offline_claim_is_written_with_the_provisional_mode() {
-        assert_eq!(Mode::Offline.as_str(), beadroll_core::op::PROVISIONAL);
-        assert_ne!(Mode::Online.as_str(), beadroll_core::op::PROVISIONAL);
-    }
-}
+mod tests;

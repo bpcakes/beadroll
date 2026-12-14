@@ -1,0 +1,205 @@
+use std::path::{Path, PathBuf};
+
+use beadroll_test_support::{Machine, RestoreMode, Run, files_ending, json_id};
+
+fn under(m: &Machine, spec: &str, argv: &[&str]) -> Run {
+    m.cmd(argv).failpoints(spec).run_json()
+}
+
+fn io_message(run: &Run) -> String {
+    crate::fixtures::error_message(run, "IO")
+}
+
+fn names(message: &str, dir: &Path) -> bool {
+    let resolved = std::fs::canonicalize(dir).unwrap_or_else(|error| panic!("{dir:?}: {error}"));
+    [dir, resolved.as_path()].iter().any(|dir| {
+        let named = format!(": {}", dir.display());
+        message.ends_with(&named) || message.contains(&format!("{named})"))
+    })
+}
+
+fn ending(dir: &Path, suffix: &str) -> Vec<PathBuf> {
+    files_ending(dir, suffix).unwrap_or_else(|error| panic!("{dir:?}: {error}"))
+}
+
+#[test]
+fn each_format_one_install_fails_its_command_when_its_directory_cannot_be_flushed() {
+    let sandbox = crate::sandbox();
+
+    let identity = crate::rust_only(&sandbox, "identity");
+    let run = under(&identity, "dir-flush:replica.json=errno(EIO)", &["init"]);
+    assert!(names(&io_message(&run), identity.home()), "{}", run.stderr);
+    assert!(identity.home().join("replica.json").is_file());
+
+    let segment = crate::rust_only(&sandbox, "segment");
+    let run = under(&segment, "dir-flush:000001.jsonl=errno(EIO)", &["init"]);
+    let journal = segment.store().join("events").join(segment.replica_id());
+    assert!(names(&io_message(&run), &journal), "{}", run.stderr);
+    assert_eq!(std::fs::read(journal.join("000001.jsonl")).unwrap(), b"");
+
+    let tracked = crate::rust_only(&sandbox, "tracked");
+    let argv = ["init", "--tracked", "--prefix", "ex"];
+    let run = under(&tracked, "dir-flush:.beadroll.json=errno(EIO)", &argv);
+    assert!(
+        names(&io_message(&run), tracked.checkout()),
+        "{}",
+        run.stderr
+    );
+    assert!(tracked.checkout().join(".beadroll.json").is_file());
+
+    let m = crate::rust_only(&sandbox, "m").initialized("ex");
+    let id = m.id();
+    let naming = ["machines", "--name", &format!("{id}=renamed")];
+    let run = under(&m, "dir-flush:aliases.json=errno(EIO)", &naming);
+    assert!(names(&io_message(&run), m.home()), "{}", run.stderr);
+    assert!(m.home().join("aliases.json").is_file());
+
+    let key = m.create("claimed");
+    let pending = m.store().join("pending");
+    let run = under(&m, "dir-flush:.command=errno(EIO)", &["claim", &key]);
+    assert!(names(&io_message(&run), &pending), "{}", run.stderr);
+    assert_eq!(ending(&pending, ".command").len(), 1);
+    assert_eq!(ending(&pending, ".json").len(), 1, "the attempt in place");
+    let other = m.create("claimed once");
+    let run = under(
+        &m,
+        "dir-flush:pending/@nth(2)=errno(EIO)",
+        &["claim", &other],
+    );
+    assert_eq!(
+        run.returncode(),
+        0,
+        "pending/ flushed twice: {}",
+        run.stderr
+    );
+
+    let claims = m.store().join("events").join(&id).join("claims");
+    let accepted = ending(&claims, ".json").len();
+    let run = under(&m, "dir-flush:claims/=errno(EIO)", &["claim", &key]);
+    let message = io_message(&run);
+    assert!(message.contains("the remote accepted this"), "{message}");
+    assert!(names(&message, &claims), "{message}");
+    assert_eq!(
+        ending(&claims, ".json").len(),
+        accepted + 1,
+        "the accepted attempt in place"
+    );
+    m.sync();
+    assert_eq!(m.show(&key)["status"].as_str(), Some("in_progress"));
+}
+
+#[test]
+fn caches_and_the_journal_memo_never_flush_their_directory() {
+    let (_sandbox, m) = crate::fresh_rust_machine("m");
+    let spec = "dir-flush:/projection@always=exit(97);dir-flush:/history@always=exit(97);\
+                dir-flush:journal-memo@always=exit(97)";
+    let run = under(&m, spec, &["init", "--prefix", "ex"]);
+    run.assert_ok();
+    let created = under(&m, spec, &["create", "cached"]);
+    let key = json_id(&created.assert_json());
+    for argv in [
+        vec!["comments", "add", &key, "a comment"],
+        vec!["claim", &key],
+        vec!["sync"],
+        vec!["list"],
+        vec!["show", &key],
+        vec!["log"],
+    ] {
+        let run = under(&m, spec, &argv);
+        assert_eq!(run.returncode(), 0, "{argv:?}: {}", run.stderr);
+    }
+    let store = m.store();
+    for cache in [
+        "projection",
+        "projection-texts",
+        "history",
+        "sync.git/journal-memo",
+    ] {
+        assert!(store.join(cache).is_file(), "{cache} was never written");
+    }
+}
+
+#[test]
+fn a_sync_flushes_each_directory_it_brought_files_into_once() {
+    let (sandbox, a) = crate::rust_only_tracker("a");
+    let claim_three = || {
+        for n in 0..3 {
+            let key = a.create(&format!("claimed {n}"));
+            a.bead(["claim", &key]);
+        }
+    };
+    claim_three();
+    let id = a.id();
+    let second = "dir-flush:claims/@nth(2)=errno(EIO)";
+    let first = "dir-flush:claims/=errno(EIO)";
+
+    let b = crate::rust_only(&sandbox, "b");
+    let downloaded = under(&b, second, &["sync"]);
+    downloaded.assert_ok();
+    let claims = b.store().join("events").join(&id).join("claims");
+    assert_eq!(ending(&claims, ".json").len(), 3);
+    claim_three();
+    let merged = under(&b, second, &["sync"]);
+    merged.assert_ok();
+    assert_eq!(ending(&claims, ".json").len(), 6);
+    claim_three();
+    let run = under(&b, first, &["sync"]);
+    assert!(names(&io_message(&run), &claims), "{}", run.stderr);
+
+    let c = crate::rust_only(&sandbox, "c");
+    let run = under(&c, first, &["sync"]);
+    let claims = c.store().join("events").join(&id).join("claims");
+    assert!(names(&io_message(&run), &claims), "{}", run.stderr);
+    assert_eq!(ending(&claims, ".json").len(), 9, "every file in place");
+}
+
+#[test]
+fn a_pending_attempt_stays_until_the_copy_that_confirms_it_is_flushed() {
+    let (_sandbox, m) = crate::rust_only_tracker("m");
+    let key = m.create("claimed");
+    let lost = (m.cmd(["claim", &key, "--json"]))
+        .failpoints("ownership.after-publish-ok=exit(99)")
+        .run();
+    lost.assert_exit(99);
+    let pending = m.store().join("pending");
+    assert_eq!(ending(&pending, ".json").len(), 1, "the attempt pending");
+    let claims = m.store().join("events").join(m.id()).join("claims");
+    let run = under(&m, "dir-flush:claims/=errno(EIO)", &["sync"]);
+    assert!(names(&io_message(&run), &claims), "{}", run.stderr);
+    assert_eq!(
+        ending(&pending, ".json").len(),
+        1,
+        "kept until its copy is flushed"
+    );
+    m.sync();
+    assert_eq!(ending(&pending, ".json"), Vec::<PathBuf>::new());
+    assert_eq!(m.show(&key)["status"].as_str(), Some("in_progress"));
+}
+
+#[test]
+fn an_export_flushes_the_directories_it_made_and_writes_where_it_cannot_read() {
+    let (sandbox, m) = crate::rust_only_tracker("m");
+    m.bead(["create", "exported"]);
+    let root = sandbox.root().join("exports");
+    std::fs::create_dir(&root).unwrap();
+    let target = root.join("new").join("deeper").join("issues.jsonl");
+    let argv = ["export", "-o", target.to_str().unwrap()];
+    let run = under(&m, "dir-flush:new/deeper=errno(EIO)", &argv);
+    assert!(
+        names(&io_message(&run), &root.join("new")),
+        "{}",
+        run.stderr
+    );
+    let run = m.run_json(argv);
+    run.assert_ok();
+    assert!(target.is_file());
+
+    let drop_box = sandbox.root().join("drop-box");
+    std::fs::create_dir(&drop_box).unwrap();
+    let mode = RestoreMode::set(&drop_box, 0o300);
+    let dropped = drop_box.join("issues.jsonl");
+    let run = m.cmd(["export", "-o", dropped.to_str().unwrap()]).run();
+    drop(mode);
+    run.assert_ok();
+    assert!(dropped.is_file());
+}

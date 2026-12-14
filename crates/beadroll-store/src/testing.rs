@@ -1,12 +1,22 @@
-//! What the store's unit tests share.
-
 use std::path::Path;
 use std::time::SystemTime;
 
-/// Sets the modification time of the file or directory `path` to `time`: a listing's or a
-/// projection's view of it moved behind or past a change, whatever the clock an inode's times
-/// come from has done since. Setting a time needs the owner, not write access, so the path is
-/// opened to read, which a directory can be too.
+use crate::failpoint::{CrashHooks, Failpoints};
+use crate::{Configuration, Error, Settings, Workspace};
+
+pub(crate) fn points(spec: &str) -> Result<Failpoints, Error> {
+    Failpoints::from_env(Some(std::ffi::OsStr::new(spec)), CrashHooks::default())
+}
+
+pub(crate) fn failpoints(spec: &str) -> Failpoints {
+    points(spec).expect("a test failpoint")
+}
+
+pub(crate) fn workspace(settings: Settings, id: &str) -> Workspace {
+    Workspace::new(settings.into(), id, None, None, Configuration::default())
+        .expect("a test workspace")
+}
+
 pub(crate) fn set_modified(path: &Path, time: SystemTime) {
     let opened =
         std::fs::File::open(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));

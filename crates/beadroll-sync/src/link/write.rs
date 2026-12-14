@@ -1,64 +1,67 @@
-//! Writes to sync.git through persistent git processes: hash-object between fetches for files the
-//! memo cannot validate, mktree per publication and update-ref transactions after fetches and
-//! pushes. Unusable answers fall back to standalone commands.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use beadroll_git::NoAnswer;
+use beadroll_core::published::JournalPath;
+use beadroll_git::{Hasher, Oid, WriteError};
 use beadroll_store::{FileKey, Memo, REMOTE_REF, claim_files, claim_keys, relative, segment_files};
 
 use super::Link;
-use super::helpers::TreeBatch;
 use crate::error::Error;
 
-/// What local journal blob names are needed for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BlobUse {
-    /// To compare with a tree: any blob the memo remembers will do.
     Comparison,
-    /// To build the tree pushed: only blobs the sync repository holds are taken from the memo.
     Publication,
 }
 
 impl Link<'_> {
-    /// Local journal blobs by store path, under the lock. Reuse a memoized hash while the file
-    /// identity matches: an attempt file's is the one taken in this locked phase, each stat-ed
-    /// once whoever asks ([`claim_keys`]). A publication tree additionally requires the blob to
-    /// exist in sync.git: this link created it or the last merged tree references it at this
-    /// path, protecting against garbage collection. Merge comparisons need only the hash. Hash and
-    /// remember other files; failures may indicate local damage.
     pub(super) fn local_blobs(
         &mut self,
         for_tree: BlobUse,
-    ) -> Result<BTreeMap<String, String>, Error> {
+    ) -> Result<BTreeMap<String, Oid>, Error> {
         let ws = self.ws;
         let segments = segment_files(ws)?;
         let attempts = claim_files(ws)?;
-        let keys = (segments.iter().map(|file| FileKey::of(file)))
-            .chain(claim_keys(ws, &attempts).iter().copied())
-            .collect::<Vec<_>>();
-        let files: Vec<&PathBuf> = segments.iter().chain(attempts.iter()).collect();
-        let names: Vec<String> = files.iter().map(|file| relative(ws, file)).collect();
-        let present: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+        let attempt_keys = claim_keys(ws, &attempts);
+        let entries: Vec<(&Path, String, Option<FileKey>)> = segments
+            .iter()
+            .filter_map(|file| {
+                let name = relative(ws, file);
+                JournalPath::is_canonical_segment(&name)
+                    .then(|| (file.as_path(), name, FileKey::of(file)))
+            })
+            .chain(
+                attempts
+                    .iter()
+                    .zip(attempt_keys.iter().copied())
+                    .filter_map(|(file, key)| {
+                        let name = relative(ws, file);
+                        JournalPath::is_canonical_attempt(&name).then_some((
+                            file.as_path(),
+                            name,
+                            key,
+                        ))
+                    }),
+            )
+            .collect();
+        let present: BTreeSet<&str> = entries.iter().map(|(_, name, _)| name.as_str()).collect();
         let memo = self.memo.get_or_insert_with(|| Memo::load(ws));
         memo.retain(|name| present.contains(name));
         let mut blobs = BTreeMap::new();
         let mut unknown = Vec::new();
-        for ((file, name), key) in files.iter().zip(&names).zip(keys) {
+        for (file, name, key) in entries {
             let remembered = key
                 .as_ref()
-                .and_then(|key| memo.blob(name, key))
+                .and_then(|key| memo.blob(&name, key))
                 .filter(|blob| {
-                    for_tree == BlobUse::Comparison || self.known.contains_blob(name, blob)
+                    for_tree == BlobUse::Comparison || self.known.contains_blob(&name, blob)
                 });
             match remembered {
                 Some(blob) => {
-                    blobs.insert(name.clone(), blob.to_owned());
+                    blobs.insert(name, blob.to_owned());
                 }
-                None => unknown.push((file.as_path(), name, key)),
+                None => unknown.push((file, name, key)),
             }
         }
         if unknown.is_empty() {
@@ -69,65 +72,65 @@ impl Link<'_> {
         for ((_, name, key), sha) in unknown.into_iter().zip(shas) {
             self.hashed.push(name.clone());
             if let Some(key) = key {
-                self.memo().hashed(name, key, &sha);
+                self.memo().hashed(&name, key, &sha);
             }
             self.known.made_blob(sha.clone());
-            blobs.insert(name.clone(), sha);
+            blobs.insert(name, sha);
         }
         Ok(blobs)
     }
 
-    /// Blobs for `paths`, in order, through persistent hash-object or standalone fallback.
-    /// Failures may indicate local damage.
-    fn hash_files(&mut self, paths: &[&Path]) -> Result<Vec<String>, Error> {
-        match self.helpers.hash(&self.env, paths) {
+    fn hash_files(&mut self, paths: &[&Path]) -> Result<Vec<Oid>, Error> {
+        match self.helpers.hasher.hash(paths) {
             Ok(shas) => Ok(shas),
-            Err(NoAnswer) => {
-                let mut input = Vec::new();
-                for path in paths {
-                    input.extend_from_slice(path.as_os_str().as_bytes());
-                    input.push(b'\n');
-                }
+            Err(WriteError::Rejected) => paths
+                .iter()
+                .map(|path| {
+                    self.git_oid(
+                        &[
+                            OsStr::new("hash-object"),
+                            "-w".as_ref(),
+                            "--no-filters".as_ref(),
+                            "--".as_ref(),
+                            path.as_os_str(),
+                        ],
+                        None,
+                    )
+                })
+                .collect(),
+            Err(WriteError::BrokenSession) => {
                 let args = ["hash-object", "-w", "--no-filters", "--stdin-paths"].map(OsStr::new);
-                let printed = self.git(&args, Some(input))?;
-                Ok(printed.split_whitespace().map(str::to_owned).collect())
+                let printed = self.git(&args, Some(Hasher::path_lines(paths)))?;
+                parse_hashes(&printed, paths.len())
             }
         }
     }
 
-    /// Writes `data` as a blob using hash-object -w --stdin. Failure may indicate local damage.
-    pub(super) fn blob_of(&mut self, data: Vec<u8>) -> Result<String, Error> {
-        match self.helpers.hash_data(&self.env, &data) {
+    pub(super) fn blob_of(&mut self, data: Vec<u8>) -> Result<Oid, Error> {
+        match self.helpers.hasher.hash_data(&data) {
             Ok(sha) => Ok(sha),
-            Err(NoAnswer) => {
+            Err(WriteError::Rejected | WriteError::BrokenSession) => {
                 let args = ["hash-object", "-w", "--stdin"].map(OsStr::new);
-                self.git(&args, Some(data))
+                self.git_oid(&args, Some(data))
             }
         }
     }
 
-    /// Creates the tree from `entries` through this publish's mktree batch process while
-    /// available. Failure may indicate local damage.
-    pub(super) fn make_tree(
-        &self,
-        trees: &mut TreeBatch,
-        entries: String,
-    ) -> Result<String, Error> {
-        if let Ok(tree) = trees.make(entries.as_bytes()) {
-            return Ok(tree);
+    pub(super) fn make_tree(&mut self, entries: String) -> Result<Oid, Error> {
+        match self.helpers.trees.make(entries.as_bytes()) {
+            Ok(tree) => Ok(tree),
+            Err(WriteError::Rejected) => Err(Error::GitError("invalid mktree input".into())),
+            Err(WriteError::BrokenSession) => {
+                self.git_oid(&[OsStr::new("mktree")], Some(entries.into_bytes()))
+            }
         }
-        self.git(&[OsStr::new("mktree")], Some(entries.into_bytes()))
     }
 
-    /// After fetching `tip` into `mine`, update refs/beads/remote to keep the fetched objects
-    /// reachable and delete `mine` in the same transaction. Ignore failures of these bookkeeping
-    /// calls, falling back to separate invocations if the transaction cannot answer.
-    ///
-    /// Deleting the fetch ref can race another fetch's check of all refs. That fetch retries
-    /// (`fetch.retry`), including when this transaction removes the ref sooner than two calls did.
-    pub(super) fn keep_fetched(&mut self, tip: &str, mine: &str) -> Result<(), Error> {
+    pub(super) fn keep_fetched(&mut self, tip: &Oid, mine: &str) -> Result<(), Error> {
         if self
-            .transaction(&[
+            .helpers
+            .refs
+            .apply(&[
                 format!("update {REMOTE_REF} {tip}"),
                 format!("delete {mine}"),
             ])
@@ -140,27 +143,60 @@ impl Link<'_> {
         Ok(())
     }
 
-    /// Starts the link's `update-ref` if the fetch did not, once a publish knows it will push:
-    /// it is ready when the push is done.
-    pub(super) fn ready_refs(&mut self) {
-        self.helpers.ready_refs(&self.env);
-    }
-
-    /// Updates refs/beads/remote to the accepted commit. Failure may indicate local damage.
-    pub(super) fn keep_published(&mut self, commit: &str) -> Result<(), Error> {
+    pub(super) fn keep_published(&mut self, commit: &Oid) {
         if self
-            .transaction(&[format!("update {REMOTE_REF} {commit}")])
+            .helpers
+            .refs
+            .apply(&[format!("update {REMOTE_REF} {commit}")])
             .is_ok()
         {
-            return Ok(());
+            return;
         }
-        let args = ["update-ref", REMOTE_REF, commit].map(OsStr::new);
-        self.git(&args, None).map(drop)
+        let _ = self.run(&[
+            OsStr::new("update-ref"),
+            REMOTE_REF.as_ref(),
+            commit.as_ref(),
+        ]);
     }
+}
 
-    /// `commands` as one transaction of the link's `update-ref`, started when first needed;
-    /// one that does not go through ends it.
-    fn transaction(&mut self, commands: &[String]) -> Result<(), NoAnswer> {
-        self.helpers.transaction(&self.env, commands)
+fn parse_hashes(printed: &str, paths: usize) -> Result<Vec<Oid>, Error> {
+    let names = printed
+        .lines()
+        .map(Link::parse_oid)
+        .collect::<Result<Vec<_>, _>>()?;
+    if names.len() != paths {
+        return Err(Error::GitError(
+            "git returned the wrong number of object IDs".into(),
+        ));
+    }
+    Ok(names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_hashes_require_one_full_object_id_per_path() {
+        let first = "a".repeat(40);
+        let last = "2".repeat(40);
+        let printed = format!("{first}\n{last}\n");
+        assert_eq!(
+            parse_hashes(&printed, 2).unwrap(),
+            [Oid::parse(&first).unwrap(), Oid::parse(&last).unwrap()]
+        );
+        for (answer, count) in [
+            ("", 1),
+            (&printed, 1),
+            (&printed, 3),
+            (&format!("{first}\nHEAD"), 2),
+            (&format!("{}\n{last}", first.to_uppercase()), 2),
+        ] {
+            assert!(
+                matches!(parse_hashes(answer, count), Err(Error::GitError(_))),
+                "{answer:?}"
+            );
+        }
     }
 }

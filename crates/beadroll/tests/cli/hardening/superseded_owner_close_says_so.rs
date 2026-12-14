@@ -1,25 +1,18 @@
-//! G65: an owner's close that a takeover has already superseded does not answer as if it closed.
+use beadroll_test_support::{Machine, git, sync_in_order};
 
-use beadroll_test_support::{Machine, parse_json};
+use crate::fixtures::{last_event, plant_comment_cycle};
 
-/// G65: an owner's close (or delete) published right after another machine's takeover is
-/// ignored everywhere and listed under stale, as REVIEWING section 2 decides; but the command
-/// still answers '✓ Closed' / status closed with exit 0, although its own publish has just
-/// fetched the takeover and this machine now shows the issue in_progress under the new owner.
 #[test]
 fn close_superseded_by_a_takeover_does_not_answer_closed() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let a = Machine::new(&sandbox, "a").initialized("so");
     let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "so"]);
-    let created = a.bead(["create", "x"]).expect("the created issue");
-    let key = created["id"].as_str().expect("an id").to_owned();
-    a.bead(["sync"]);
-    b.bead(["sync"]);
+    let key = a.create("x");
+    sync_in_order(&[&a, &b]);
     a.bead(["claim", &key]);
-    b.bead(["sync"]);
+    b.sync();
     b.bead(["takeover", &key, "--reason", "a looked dead"]);
-    let closed = a.run(["close", &key, "--reason", "done", "--json"]);
+    let closed = a.run_json(["close", &key, "--reason", "done"]);
     let shown = a.show(&key);
     let stale: Vec<String> = shown.get("stale").map_or_else(Vec::new, |stale| {
         let entries = stale.as_array().expect("stale is a list");
@@ -29,9 +22,7 @@ fn close_superseded_by_a_takeover_does_not_answer_closed() {
     });
     let status = shown["status"].as_str().expect("a status");
     assert_eq!((status, stale), ("in_progress", vec!["close".to_owned()]));
-    // exit 0, as the decision in REVIEWING §2 has it, saying it was superseded and not closed
-    assert_eq!(closed.returncode(), 0, "{}", closed.stderr);
-    let result = parse_json(&closed.stdout).expect("close printed JSON");
+    let result = closed.assert_json();
     assert_ne!(
         result[0]["status"].as_str(),
         Some("closed"),
@@ -41,6 +32,36 @@ fn close_superseded_by_a_takeover_does_not_answer_closed() {
     let said = result[0]["superseded"].as_str().unwrap_or_default();
     assert!(
         said.contains("another owner took over"),
+        "{}",
+        closed.stdout
+    );
+}
+
+#[test]
+fn a_close_replay_ignores_is_superseded_with_nothing_published() {
+    let (_sandbox, a) = crate::fresh_rust_machine("a");
+    git(["remote", "remove", "origin"], Some(a.checkout()));
+    a.bead(["init", "--prefix", "so"]);
+    let key = a.create("x");
+    a.bead(["claim", &key]);
+    let shown = a.show(&key);
+    let claim = shown["claim"]["id"].as_str().expect("a claim");
+    let event = last_event(&a);
+    let issue = event["issue"].as_str().expect("an issue");
+    plant_comment_cycle(&a, issue, claim);
+    let closed = (a.cmd(["close", &key, "--json"]))
+        .env("BEAD_FAILPOINTS", "clock=offset(-1d)")
+        .run();
+    let result = closed.assert_json();
+    assert_eq!(a.show(&key)["status"].as_str(), Some("in_progress"));
+    assert!(
+        result[0]["superseded"].as_str().is_some(),
+        "{}",
+        closed.stdout
+    );
+    assert_eq!(
+        result[0]["status"].as_str(),
+        Some("in_progress"),
         "{}",
         closed.stdout
     );

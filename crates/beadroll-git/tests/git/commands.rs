@@ -1,10 +1,6 @@
-//! Command-related contracts owned by beadroll-git.
-
 mod sync_repo_damage {
     use beadroll_git::local_damage;
 
-    /// What counts as local damage: git's own read errors, never a line the remote relayed (the
-    /// classifier half; the CLI half drives `claim` through a damaged sync.git).
     #[test]
     fn local_damage_is_gits_own_read_errors_never_a_relayed_line() {
         assert!(local_damage(

@@ -1,13 +1,11 @@
 # bead's nightly checks: the tests under the oldest git bead supports, 2.40, built from source,
-# beside the newer git every push already tests with (V8_Python312's replacement); a coverage
-# report of the suites, the slow ones included, kept as an artifact (roll-k2wy.14.5); the slow
-# suites, the stress models, the full ownership sweep, and the growth guards only time can keep,
-# timed in release (X15); and the fuzz targets of fuzz/, each for a time budget on the corpus
-# earlier nights grew and seeds of what bead writes in scratch stores, a crash failing the job and
-# kept as an artifact.
-# Until the cutover the tests also ran here against Python's launcher, and the first stress model
-# on a fleet that alternated the two implementations. Nothing here touches a real store or a real
-# remote: every test builds its own repositories and bare remotes in a temporary directory.
+# beside the newer git every push already tests with; a coverage report of the suites, the slow
+# ones included, kept as an artifact; the slow suites, the stress models, the full ownership
+# sweep, and the growth guards only time can keep, timed in release; and the fuzz targets of
+# fuzz/, each for a time budget on the corpus earlier nights grew and seeds of what bead writes in
+# scratch stores, a crash failing the job and kept as an artifact.
+# Nothing here touches a real store or a real remote: every test builds its own repositories and
+# bare remotes in a temporary directory.
 name: rust-nightly
 
 on:
@@ -30,19 +28,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-      - name: Install Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6 # v1
-        with:
-          cache: false
-          rustflags: ""
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@13608cbb45b01feb47ef444ab1a42dc41ad56f1a # v2.79.11
-        with:
-          tool: cargo-nextest@0.9.130
-      - name: Cache Rust artifacts
-        uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
-        with:
-          shared-key: rust-${{ runner.os }}-${{ github.job }}
+      - name: Set up Rust tests
+        uses: ./.github/actions/setup-tests
       # libcurl: the transport tests reach their HTTP server through git-remote-http.
       - name: Build git ${{ env.GIT_VERSION }} from source
         run: |
@@ -78,20 +65,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-      - name: Install Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6 # v1
+      - name: Set up Rust tests
+        uses: ./.github/actions/setup-tests
         with:
-          cache: false
-          rustflags: ""
           components: llvm-tools
-      - name: Install cargo-nextest and cargo-llvm-cov
+      - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@13608cbb45b01feb47ef444ab1a42dc41ad56f1a # v2.79.11
         with:
-          tool: cargo-nextest@0.9.130,cargo-llvm-cov@0.8.7
-      - name: Cache Rust artifacts
-        uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
-        with:
-          shared-key: rust-${{ runner.os }}-${{ github.job }}
+          tool: cargo-llvm-cov@0.8.7
       - name: A git identity for the repositories the tests create
         run: |
           git config --global user.name check
@@ -118,19 +99,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-      - name: Install Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6 # v1
-        with:
-          cache: false
-          rustflags: ""
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@13608cbb45b01feb47ef444ab1a42dc41ad56f1a # v2.79.11
-        with:
-          tool: cargo-nextest@0.9.130
-      - name: Cache Rust artifacts
-        uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
-        with:
-          shared-key: rust-${{ runner.os }}-${{ github.job }}
+      - name: Set up Rust tests
+        uses: ./.github/actions/setup-tests
       - name: A git identity for the repositories the tests create
         run: |
           git config --global user.name check
@@ -147,30 +117,34 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo nextest run --locked --release --package xtask --run-ignored only --test-threads 1 -E 'test(/^timing::growth::/)'
 
-  # The differential tests over 10,000 seeded histories, which docs/REVIEWING.md cites as evidence:
-  # about nine minutes in release on 16 cores, so a job of their own beside `slow`'s budget.
+  # The differential tests over 10,000 flawed seeded histories (four shards of 2,500) and 2,000
+  # chained seeded histories: each shard runs on its own runner so none approaches nextest's
+  # 60-minute hang ceiling on a small runner.
   seeds:
-    name: projection over many seeds, in release (ubuntu-latest)
+    name: projection over many seeds (${{ matrix.label }}), in release (ubuntu-latest)
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: flawed 1/4
+            test: projection::tests::flawed::many_seeds_past_integrity_entries_shard_0
+          - label: flawed 2/4
+            test: projection::tests::flawed::many_seeds_past_integrity_entries_shard_1
+          - label: flawed 3/4
+            test: projection::tests::flawed::many_seeds_past_integrity_entries_shard_2
+          - label: flawed 4/4
+            test: projection::tests::flawed::many_seeds_past_integrity_entries_shard_3
+          - label: chained
+            test: projection::tests::chained::many_chained_seeds
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-      - name: Install Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6 # v1
-        with:
-          cache: false
-          rustflags: ""
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@13608cbb45b01feb47ef444ab1a42dc41ad56f1a # v2.79.11
-        with:
-          tool: cargo-nextest@0.9.130
-      - name: Cache Rust artifacts
-        uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
-        with:
-          shared-key: rust-${{ runner.os }}-${{ github.job }}
-      - name: The projection past integrity entries, over 10,000 seeds
-        run: cargo nextest run --locked --release --package beadroll-core --run-ignored only -E 'test(=projection::tests::flawed::many_seeds_past_integrity_entries)'
+      - name: Set up Rust tests
+        uses: ./.github/actions/setup-tests
+      - name: Run ${{ matrix.label }} seeds
+        run: cargo nextest run --locked --release --package beadroll-core --run-ignored only -E 'test(=${{ matrix.test }})'
 
   # fuzz/ is a workspace of its own on the nightly its rust-toolchain.toml pins; bead itself, which
   # writes the seed corpus, builds on the root's toolchain as everywhere else. Nothing real seeds

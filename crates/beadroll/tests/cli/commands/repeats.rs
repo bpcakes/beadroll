@@ -1,20 +1,14 @@
-//! A command repeated on an issue already as it asks, or an update that asks for nothing, writes
-//! nothing and says so; a repeat that would still settle something is written as before.
-
 use super::fixtures::ok;
-use beadroll_test_support::{Json, Machine, Sandbox, parse_json};
+use beadroll_test_support::{Json, Machine, Sandbox, parse_json, sync_in_order};
 
-/// Machine a with tracker `ex` and one issue: its key.
 fn set_up(sandbox: &Sandbox) -> (Machine, String) {
-    let a = Machine::new(sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let made = a.bead(["create", "Repeated"]).unwrap();
-    (a, made["id"].as_str().unwrap().to_owned())
+    let a = Machine::new(sandbox, "a").initialized("ex");
+    let key = a.create("Repeated");
+    (a, key)
 }
 
-/// The operations `bead log KEY` lists, in order.
 fn ops(machine: &Machine, key: &str) -> Vec<String> {
-    let log = machine.bead(["log", key]).unwrap();
+    let log = machine.expect_json(["log", key]);
     let rows = log.as_array().unwrap();
     rows.iter()
         .map(|row| row["op"].as_str().unwrap().to_owned())
@@ -39,12 +33,11 @@ fn a_repeated_close_delete_or_reopen_writes_nothing_and_keeps_the_reason() {
         ]
     );
     assert_eq!(a.show(&key)["close_reason"].as_str(), Some("first reason"));
-    let json = a.run(["close", &key, "--json"]);
+    let json = a.run_json(["close", &key]);
     let json = parse_json(&json.stdout).expect("one JSON document");
     assert_eq!(json[0]["unchanged"].as_str(), Some("already closed"));
     assert_eq!(ops(&a, &key), ["create", "close"]);
 
-    // once each in one command: the second sees the first
     let reopened = ok(&a, &["reopen", &key, &key]);
     assert_eq!(
         reopened.lines().collect::<Vec<_>>(),
@@ -73,17 +66,16 @@ fn an_update_that_asks_for_nothing_writes_nothing_and_says_so() {
                 .to_owned(),
         ]
     );
-    let json = a.bead(["update", &key]).unwrap();
+    let json = a.expect_json(["update", &key]);
     assert_eq!(
         json[0]["unchanged"].as_str(),
         Some("nothing to update was given")
     );
     assert_eq!(ops(&a, &key), ["create"]);
-    // anything asked is an update, as before
     let renamed = ok(&a, &["update", &key, "--title", "Renamed"]);
     assert_eq!(renamed.trim(), format!("Updated {key}: Renamed"));
     assert!(
-        a.bead(["update", &key, "--title", "Renamed"]).unwrap()[0]
+        a.expect_json(["update", &key, "--title", "Renamed"])[0]
             .get("unchanged")
             .is_none()
     );
@@ -93,21 +85,47 @@ fn an_update_that_asks_for_nothing_writes_nothing_and_says_so() {
 fn a_repeated_close_still_settles_a_disputed_status() {
     let sandbox = crate::sandbox();
     let (a, key) = set_up(&sandbox);
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
-    // b defers it, unheard, while a closes it: two statuses, the later close shown
+    let b = Machine::new(&sandbox, "b").synced();
     ok(&b, &["update", &key, "--status", "deferred", "--offline"]);
     ok(&a, &["close", &key, "-r", "by a"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    sync_in_order(&[&b, &a]);
     let disputed = |machine: &Machine| -> Json { machine.show(&key)["conflicts"].clone() };
     assert!(disputed(&a).get("status").is_some(), "{:?}", disputed(&a));
     assert_eq!(a.show(&key)["status"].as_str(), Some("closed"));
 
-    // closed as shown, but disputed: the repeat is the write that settles it
     let settled = ok(&a, &["close", &key, "-r", "settled"]);
     assert!(settled.starts_with(&format!("✓ Closed {key}")), "{settled}");
     assert_eq!(a.show(&key)["close_reason"].as_str(), Some("settled"));
     assert!(disputed(&a).get("status").is_none(), "{:?}", disputed(&a));
     assert_eq!(ops(&a, &key).iter().filter(|op| *op == "close").count(), 2);
+}
+
+#[test]
+fn repeated_update_close_on_claimed_issue_emits_once_without_false_superseded() {
+    let sandbox = crate::sandbox();
+    let (a, key) = set_up(&sandbox);
+    a.expect_json(["claim", &key]);
+
+    let updated = a.expect_json(["update", &key, &key, "--status", "closed"]);
+    let rows = updated.as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{updated:?}");
+    for row in rows {
+        assert_eq!(row["status"].as_str(), Some("closed"), "{updated:?}");
+        assert!(
+            row.get("superseded").is_none(),
+            "repeating an issue in update --status closed must not falsely report superseded: {updated:?}"
+        );
+    }
+    assert_eq!(
+        ops(&a, &key).iter().filter(|op| *op == "close").count(),
+        1,
+        "repeated target in one update must emit a single close event"
+    );
+    let shown = a.show(&key);
+    assert!(
+        shown
+            .get("stale")
+            .is_none_or(|stale| stale.as_array().is_some_and(<[_]>::is_empty)),
+        "repeated target in one update must not record a stale event: {shown:?}"
+    );
 }

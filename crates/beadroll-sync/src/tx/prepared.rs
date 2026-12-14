@@ -1,51 +1,88 @@
-//! Preparing consumes the emitter and separates durable work from the view retained after unlock.
-
-use beadroll_core::json::Value;
+use beadroll_core::id::ReplicaId;
+use beadroll_core::journal::JournalOrder;
 use beadroll_core::projection::Record;
 use beadroll_store::{Workspace, append_events};
 
-use super::{Spent, Tx};
+use super::deferred::{Deferred, DeferredGuard};
+use super::{OwnershipAttempt, Spent, Tx};
 use crate::Error;
 
-/// Events ready for persistence. There is no emitter or applied-prefix counter in this phase.
-pub(crate) struct PreparedWrite {
-    replica: String,
-    pub(crate) ownership: Vec<Value>,
-    emitted: Vec<Record>,
+pub(crate) struct PreparedWrite<'d> {
+    replica: ReplicaId,
+    pub(crate) ownership: OwnershipAttempt,
+    pub(super) emitted: std::vec::IntoIter<Record>,
+    deferred: &'d Deferred,
 }
 
 impl Tx<'_> {
-    /// The caller retains the returned view outside the store lock, even if persistence fails.
-    pub(crate) fn prepare(self) -> (PreparedWrite, Spent) {
+    pub(crate) fn prepare<'d>(
+        mut self,
+        deferred: &'d Deferred,
+    ) -> (PreparedWrite<'d>, DeferredGuard<'d, Spent>) {
+        self.deferred = None;
+        deferred.defer_created(std::mem::take(&mut self.created));
         (
             PreparedWrite {
                 replica: self.replica,
-                ownership: self.ownership,
-                emitted: self.emitted,
+                ownership: std::mem::take(&mut self.ownership),
+                emitted: std::mem::take(&mut self.emitted).into_iter(),
+                deferred,
             },
-            Spent {
-                materialized: self.materialized,
-            },
+            deferred.hold_spent(Spent {
+                materialized: std::mem::take(&mut self.materialized),
+            }),
         )
     }
 }
 
-impl PreparedWrite {
-    /// Append only the sequential records, before the attempt is confirmed or published.
-    pub(crate) fn append(&mut self, ws: &Workspace) -> Result<bool, Error> {
-        let sequenced = self.emitted.iter().any(|record| record.sequenced);
-        let pending = self.take_pending();
-        if sequenced {
-            append_events(ws, &self.replica, pending)?;
-        }
-        Ok(sequenced)
+impl PreparedWrite<'_> {
+    pub(super) fn has_writes(&self) -> bool {
+        !self.emitted.as_slice().is_empty()
     }
 
-    /// Keep each record once and free it as encoded, including large imports (roll-lqjj.9).
-    fn take_pending(&mut self) -> impl Iterator<Item = Value> + use<> {
-        std::mem::take(&mut self.emitted)
-            .into_iter()
-            .filter(|record| record.sequenced)
-            .map(|record| record.value)
+    pub(super) fn write_local(&mut self, ws: &Workspace) -> Result<(), Error> {
+        let ownership = if self.ownership.is_empty() {
+            None
+        } else {
+            let payload = self.ownership.payload()?;
+            Some((payload.confirmed(ws).check(ws)?, payload))
+        };
+        append_sequenced(ws, self.replica, &mut self.emitted)?;
+        if let Some((target, payload)) = ownership {
+            target.write(ws, payload.events())?;
+            ws.record_commit();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn append(&mut self, ws: &Workspace) -> Result<bool, Error> {
+        append_sequenced(ws, self.replica, &mut self.emitted)
+    }
+}
+
+fn append_sequenced(
+    ws: &Workspace,
+    replica: ReplicaId,
+    emitted: &mut std::vec::IntoIter<Record>,
+) -> Result<bool, Error> {
+    let sequenced = emitted
+        .as_slice()
+        .iter()
+        .any(|record| record.order == JournalOrder::Sequenced);
+    if sequenced {
+        let pending = emitted
+            .filter(|record| record.order == JournalOrder::Sequenced)
+            .map(|record| record.value);
+        append_events(ws, replica, pending)?;
+    }
+    Ok(sequenced)
+}
+
+impl Drop for PreparedWrite<'_> {
+    fn drop(&mut self) {
+        self.deferred
+            .defer_records(std::mem::take(&mut self.emitted));
+        self.deferred
+            .defer_attempt(std::mem::take(&mut self.ownership));
     }
 }

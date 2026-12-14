@@ -1,5 +1,3 @@
-//! Help pages: every command's, plain unless coloured.
-
 use super::*;
 use crate::cli::paint::Color;
 use crate::cli::spec::COMMANDS;
@@ -12,7 +10,7 @@ fn every_page_says_what_its_command_does_and_how_to_call_it() {
             let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
             assert!(words.starts_with(spec.help), "{text}");
             assert!(
-                text.contains(&format!("Usage: bead {}", spec.name)),
+                text.contains(&format!("Usage: bead {}", spec.id.as_str())),
                 "{text}"
             );
             assert!(!text.contains('\u{1b}'), "{text}");

@@ -1,22 +1,11 @@
-//! G62: in a checkout git refuses for dubious ownership (container mounts, shared machines, CI
-//! runners), bead's error keeps git's reason and its `safe.directory` fix.
-
 use std::process::{Command, Stdio};
 
-use beadroll_test_support::{Machine, Run, Sandbox, parse_json};
+use beadroll_test_support::{Machine, Sandbox, git_command};
 
-/// A sandbox whose checkout git refuses for dubious ownership under `locale`.
-/// `GIT_TEST_ASSUME_DIFFERENT_OWNER` invokes the real ownership check. Return `None` when git
-/// does not honour it, as determined under the C locale.
-fn refused_checkout(locale: &str) -> Option<(Sandbox, Machine)> {
-    let sandbox = crate::sandbox();
-    let mut a = Machine::new(&sandbox, "a");
-    // never the developer's own config (it may hold safe.directory)
-    let scratch = sandbox.root().join("global.gitconfig");
-    std::fs::write(&scratch, "").unwrap();
+fn refused_checkout(locale: &str) -> Option<(Sandbox, Machine, String)> {
+    let (sandbox, mut a) = crate::fresh_machine("a");
+    a.extra.extend(super::scratch_git_config(&sandbox, &[]));
     let extra = [
-        ("GIT_CONFIG_GLOBAL", scratch.into_os_string()),
-        ("GIT_CONFIG_NOSYSTEM", "1".into()),
         ("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1".into()),
         ("LANG", locale.into()),
         ("LC_ALL", locale.into()),
@@ -41,62 +30,34 @@ fn refused_checkout(locale: &str) -> Option<(Sandbox, Machine)> {
         );
         return None;
     }
-    Some((sandbox, a))
+    let fix = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("git config --global --add safe.directory "))
+        .unwrap_or_else(|| panic!("git gave no fix: {stderr}"));
+    Some((sandbox, a, fix.to_owned()))
 }
 
-/// Whether git speaks `locale`, which its message for a repository that is not
-/// one shows: something, without the untranslated "fatal:".
 fn translates(locale: &str) -> bool {
-    let inherited = std::env::vars_os().filter(|(key, _)| {
-        let key = key.as_encoded_bytes();
-        !key.starts_with(b"GIT_")
-    });
-    let probe = Command::new("git")
+    let probe = git_command()
         .args(["--git-dir", "/dev/null", "rev-parse"])
         .current_dir("/")
-        .env_clear()
-        .envs(inherited)
-        .envs([
-            ("LANG", locale),
-            ("LC_ALL", locale),
-            ("LANGUAGE", ""),
-            ("GIT_CONFIG_GLOBAL", "/dev/null"),
-            ("GIT_CONFIG_NOSYSTEM", "1"),
-        ])
+        .envs([("LANG", locale), ("LC_ALL", locale), ("LANGUAGE", "")])
         .stdin(Stdio::null())
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&probe.stderr);
-    !stderr.trim().is_empty() && !stderr.contains("fatal:")
+    !stderr.trim().is_empty() && !stderr.contains("not a git repository")
 }
 
-/// The error code and message from JSON stderr, both required.
-fn error(run: &Run) -> (String, String) {
-    let document = parse_json(&run.stderr).unwrap();
-    let error = document.get("error").expect("an error");
-    let member = |name: &str| {
-        let value = error
-            .get(name)
-            .unwrap_or_else(|| panic!("the error's {name}"));
-        value.as_str().expect("text").to_owned()
-    };
-    (member("code"), member("message"))
-}
-
-/// G62: in a checkout git refuses for dubious ownership (container mounts, shared machines, CI
-/// runners), `info` and `sync` answer `NO_WORKSPACE` with git's reason and its
-/// `safe.directory` fix, not "not inside a git repository (or set BEAD_WORKSPACE)", which
-/// drops both.
 #[test]
 fn dubious_ownership_gives_gits_reason_and_fix() {
-    let Some((_sandbox, a)) = refused_checkout("C") else {
+    let Some((_sandbox, a, _)) = refused_checkout("C") else {
         return;
     };
     for argv in ["info", "sync"] {
-        let proc = a.run([argv, "--json"]);
-        assert_eq!(proc.returncode(), 1, "{}", proc.stdout);
-        let (code, message) = error(&proc);
-        assert_eq!(code, "NO_WORKSPACE");
+        let proc = a.run_json([argv]);
+        let message = crate::fixtures::error_message(&proc, "NO_WORKSPACE");
         assert!(
             message.contains("safe.directory"),
             "{argv}: git's reason and fix are dropped: {message:?}"
@@ -108,18 +69,13 @@ fn dubious_ownership_gives_gits_reason_and_fix() {
     }
 }
 
-/// G62: the human error carries git's `safe.directory` command as one copyable line.
 #[test]
 fn human_error_shows_the_fix_command_readably() {
-    let Some((_sandbox, a)) = refused_checkout("C") else {
+    let Some((_sandbox, a, fix)) = refused_checkout("C") else {
         return;
     };
     let proc = a.run(["info"]);
-    assert_eq!(proc.returncode(), 1, "{}", proc.stdout);
-    let fix = format!(
-        "git config --global --add safe.directory {}",
-        a.checkout().display()
-    );
+    proc.assert_exit(1);
     assert!(
         proc.stderr.contains(&fix),
         "the fix git gives is missing or mangled: {:?}",
@@ -127,24 +83,19 @@ fn human_error_shows_the_fix_command_readably() {
     );
 }
 
-/// G62: the same under a translated git (the `safe.directory` command itself is never
-/// translated).
 #[test]
+#[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
 fn reason_survives_a_translated_git() {
     let found = ["de_DE.UTF-8", "fr_FR.UTF-8"]
         .into_iter()
         .find(|name| translates(name));
-    let Some(locale) = found else {
-        eprintln!("skipped: this git has no German or French messages");
+    let locale =
+        found.expect("this git has no German or French messages, or no de_DE.UTF-8 or fr_FR.UTF-8");
+    let Some((_sandbox, a, _)) = refused_checkout(locale) else {
         return;
     };
-    let Some((_sandbox, a)) = refused_checkout(locale) else {
-        return;
-    };
-    let proc = a.run(["info", "--json"]);
-    assert_eq!(proc.returncode(), 1, "{}", proc.stdout);
-    let (code, message) = error(&proc);
-    assert_eq!(code, "NO_WORKSPACE");
+    let proc = a.run_json(["info"]);
+    let message = crate::fixtures::error_message(&proc, "NO_WORKSPACE");
     assert!(
         message.contains("safe.directory"),
         "under {locale}, git's reason and fix are dropped: {message:?}"

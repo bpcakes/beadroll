@@ -1,45 +1,19 @@
-//! Ownership against a real coordination remote (A09). Claims, takeovers and releases raced from
-//! several machines end where the operations the remote accepted lead, with one confirmed owner at
-//! most and generations that only grow; a forced close or a tombstone ends ownership; a provisional
-//! claim can be released, or replaced by its thread's online claim; a status edit obeys the
-//! ownership rules `close` does; and an edit made after another settles the register even when its
-//! clock reads earlier, which the Rust `bead`'s `clock` failpoint shows.
-
 use std::sync::Barrier;
 
 use crate::commands::fixtures::set_stamps;
-use beadroll_test_support::{Json, Machine, Run, Sandbox, code, json_member, parse_json};
+use beadroll_test_support::{Json, Machine, Run, Sandbox, code, json_member, parse_json, pool_map};
 
-/// Machine `root-a` has initialised tracker `root`, created the issue every test works
-/// on and synced. Returns the machine and the issue's id.
 fn set_up(sandbox: &Sandbox) -> (Machine, String) {
     set_up_with(sandbox, Machine::new)
 }
 
-/// Sets up machine `root-a` using `make`: `Machine::new`, or `crate::rust_only` for a test
-/// that injects its fault through a failpoint.
 fn set_up_with(sandbox: &Sandbox, make: fn(&Sandbox, &str) -> Machine) -> (Machine, String) {
-    let a = make(sandbox, "root-a");
-    a.bead(["init", "--prefix", "root"]);
-    let created = a.bead(["create", "ownership check"]).expect("the issue");
-    let key = created["id"].as_str().expect("an id").to_owned();
-    a.bead(["sync"]);
-    (a, key)
+    crate::fixtures::published_issue(sandbox, make, "root-a", "root", "ownership check")
 }
 
-/// Another machine, synced.
-fn machine(sandbox: &Sandbox, name: &str) -> Machine {
-    let machine = Machine::new(sandbox, name);
-    machine.bead(["sync"]);
-    machine
-}
-
-/// Every machine syncs twice, each sync reporting no forked journal and no
-/// event waiting for its causes; then every machine shows `key` as the first does, and that issue
-/// is returned.
 fn settle(machines: &[&Machine], key: &str) -> Json {
     for machine in machines.iter().chain(machines) {
-        let report = machine.bead(["sync"]).expect("a sync report");
+        let report = machine.expect_json(["sync"]);
         assert_eq!(
             report["forked_journals"],
             Json::Array(Vec::new()),
@@ -54,44 +28,26 @@ fn settle(machines: &[&Machine], key: &str) -> Json {
     expected
 }
 
-/// The claim in the first issue returned by a successful JSON command.
 fn claim_of(run: &Run) -> Json {
     let printed = parse_json(&run.stdout)
         .unwrap_or_else(|error| panic!("bead printed no JSON ({error}): {}", run.stdout));
     json_member(&printed[0], "claim").clone()
 }
 
-/// `bead ARGS` from each `(machine, ARGS)` at the same instant, a thread each, released together
-/// once every thread has started: the runs in the order given, as the futures of a
-/// `ThreadPoolExecutor` with a worker for each give them.
 fn race(runs: &[(&Machine, &[&str])]) -> Vec<Run> {
     let start = Barrier::new(runs.len());
-    std::thread::scope(|scope| {
-        let threads: Vec<_> = runs
-            .iter()
-            .map(|&(machine, args)| {
-                let start = &start;
-                scope.spawn(move || {
-                    start.wait();
-                    machine.run(args)
-                })
-            })
-            .collect();
-        threads
-            .into_iter()
-            .map(|thread| thread.join().expect("a racing bead's thread"))
-            .collect()
+    pool_map(runs.len(), runs, |&(machine, args)| {
+        start.wait();
+        machine.run(args)
     })
 }
 
-/// Six machines claim one issue at the same instant: one claim wins, the other five are refused
-/// with `ALREADY_CLAIMED`, and once they have all settled every machine shows the winner's claim.
 #[test]
 fn six_simultaneous_claims_have_one_winner() {
     let sandbox = crate::sandbox();
     let (a, key) = set_up(&sandbox);
     let others: Vec<Machine> = (0..5)
-        .map(|n| machine(&sandbox, &format!("root-{n}")))
+        .map(|n| Machine::new(&sandbox, &format!("root-{n}")).synced())
         .collect();
     let machines: Vec<&Machine> = std::iter::once(&a).chain(&others).collect();
     let claim = ["claim", key.as_str(), "--json"];
@@ -102,7 +58,7 @@ fn six_simultaneous_claims_have_one_winner() {
     assert_eq!(codes, [0, 1, 1, 1, 1, 1], "{results:?}");
     for result in &results {
         if result.returncode() != 0 {
-            assert_eq!(code(result), "ALREADY_CLAIMED");
+            result.assert_error_code("ALREADY_CLAIMED");
         }
     }
     let won = results
@@ -113,16 +69,17 @@ fn six_simultaneous_claims_have_one_winner() {
     assert_eq!(json_member(&settle(&machines, &key), "claim"), &winner);
 }
 
-/// The owner's release races another machine's claim: the release succeeds, and the issue settles
-/// as the order the remote accepted them in makes it. Either the claim came first and was refused
-/// with `ALREADY_CLAIMED`, and nobody holds the issue, or it came after the release and holds it,
-/// one generation after the released claim.
+fn synced_pair(sandbox: &Sandbox) -> (Machine, Machine, String) {
+    let (a, key) = set_up(sandbox);
+    let b = Machine::new(sandbox, "root-b").synced();
+    (a, b, key)
+}
+
 #[test]
 fn claim_racing_release_matches_accepted_outcome() {
     let sandbox = crate::sandbox();
-    let (a, key) = set_up(&sandbox);
-    let b = machine(&sandbox, "root-b");
-    let claimed = a.bead(["claim", &key]).expect("the claimed issue");
+    let (a, b, key) = synced_pair(&sandbox);
+    let claimed = a.expect_json(["claim", &key]);
     let first = json_member(&claimed[0], "claim");
     let generation = first["generation"].as_i64().expect("a generation");
     let raced = race(&[
@@ -130,10 +87,10 @@ fn claim_racing_release_matches_accepted_outcome() {
         (&b, &["claim", &key, "--json"]),
     ]);
     let (released, claim) = (&raced[0], &raced[1]);
-    assert_eq!(released.returncode(), 0, "{}", released.stderr);
+    released.assert_ok();
     let issue = settle(&[&a, &b], &key);
     if claim.returncode() != 0 {
-        assert_eq!(code(claim), "ALREADY_CLAIMED");
+        claim.assert_error_code("ALREADY_CLAIMED");
         assert!(issue.get("claim").is_none(), "{issue:?}");
     } else {
         let held = json_member(&issue, "claim");
@@ -142,13 +99,11 @@ fn claim_racing_release_matches_accepted_outcome() {
     }
 }
 
-/// Two machines take over one claimed issue at the same instant: the takeovers are serialised and
-/// both succeed, at generations 2 and 3, and every machine settles on the generation 3 claim.
 #[test]
 fn two_takeovers_are_serial_and_generation_increases() {
     let sandbox = crate::sandbox();
-    let (a, key) = set_up(&sandbox);
-    let (b, c) = (machine(&sandbox, "root-b"), machine(&sandbox, "root-c"));
+    let (a, b, key) = synced_pair(&sandbox);
+    let c = Machine::new(&sandbox, "root-c").synced();
     a.bead(["claim", &key]);
     let takeover = ["takeover", key.as_str(), "--reason", "synthetic", "--json"];
     let results = race(&[(&b, &takeover), (&c, &takeover)]);
@@ -168,23 +123,19 @@ fn two_takeovers_are_serial_and_generation_increases() {
     assert_eq!(json_member(&settle(&[&a, &b, &c], &key), "claim"), last);
 }
 
-/// The owner's release races another machine's takeover: the takeover succeeds, the release either
-/// lands before it or is refused with `NOT_OWNER`, and the issue settles with the new owner's
-/// claim, generation 2.
 #[test]
 fn takeover_racing_release_ends_at_new_owner() {
     let sandbox = crate::sandbox();
-    let (a, key) = set_up(&sandbox);
-    let b = machine(&sandbox, "root-b");
+    let (a, b, key) = synced_pair(&sandbox);
     a.bead(["claim", &key]);
     let raced = race(&[
         (&a, &["release", &key, "--json"]),
         (&b, &["takeover", &key, "--reason", "synthetic", "--json"]),
     ]);
     let (released, taken) = (&raced[0], &raced[1]);
-    assert_eq!(taken.returncode(), 0, "{}", taken.stderr);
+    taken.assert_ok();
     if released.returncode() != 0 {
-        assert_eq!(code(released), "NOT_OWNER");
+        released.assert_error_code("NOT_OWNER");
     }
     let settled = settle(&[&a, &b], &key);
     let held = json_member(&settled, "claim");
@@ -192,31 +143,24 @@ fn takeover_racing_release_ends_at_new_owner() {
     assert_eq!(held["generation"].as_i64(), Some(2));
 }
 
-/// Another machine's forced close ends the owner's claim: the closed issue cannot be claimed
-/// (`VALIDATION`) and has no claim; once reopened, its next claim is generation 2; and once it is
-/// deleted, its tombstone cannot be claimed either.
 #[test]
 fn forced_close_tombstone_and_reopen_generation() {
     let sandbox = crate::sandbox();
-    let (a, key) = set_up(&sandbox);
-    let b = machine(&sandbox, "root-b");
+    let (a, b, key) = synced_pair(&sandbox);
     a.bead(["claim", &key]);
-    b.bead(["sync"]);
+    b.sync();
     b.bead(["close", &key, "--force"]);
-    assert_eq!(code(&a.run(["claim", &key, "--json"])), "VALIDATION");
+    a.run_json(["claim", &key]).assert_error_code("VALIDATION");
     let issue = a.show(&key);
     assert!(issue.get("claim").is_none(), "{issue:?}");
     a.bead(["reopen", &key]);
-    let claimed = a.bead(["claim", &key]).expect("the claimed issue");
+    let claimed = a.expect_json(["claim", &key]);
     assert_eq!(claimed[0]["claim"]["generation"].as_i64(), Some(2));
     a.bead(["release", &key]);
     a.bead(["delete", &key]);
-    assert_eq!(code(&a.run(["claim", &key, "--json"])), "VALIDATION");
+    a.run_json(["claim", &key]).assert_error_code("VALIDATION");
 }
 
-/// A provisional claim, made offline, can be released offline, which leaves the issue open with no
-/// provisional claim; and a thread's online claim over its own provisional one replaces it: the
-/// confirmed claim is generation 1, and no provisional claim is left.
 #[test]
 fn provisional_release_and_same_thread_online_upgrade() {
     let sandbox = crate::sandbox();
@@ -227,60 +171,53 @@ fn provisional_release_and_same_thread_online_upgrade() {
     assert_eq!(issue["status"].as_str(), Some("open"));
     assert!(issue.get("provisional_claims").is_none(), "{issue:?}");
     a.bead(["claim", &key, "--offline"]);
-    let claimed = a.bead(["claim", &key]).expect("the claimed issue");
+    let claimed = a.expect_json(["claim", &key]);
     let issue = &claimed[0];
     assert_eq!(issue["claim"]["generation"].as_i64(), Some(1));
     assert!(issue.get("provisional_claims").is_none(), "{issue:?}");
 }
 
-/// A09: a thread that does not hold the claim can neither close the issue (`CLAIMED_BY_OTHER`) nor
-/// get around that guard with `update --status closed`, which would leave the claim live.
-#[test]
-fn nonowner_cannot_bypass_close_guard_with_status_update() {
-    let sandbox = crate::sandbox();
-    let (a, key) = set_up(&sandbox);
+fn claimed_by_owner(sandbox: &Sandbox) -> (Machine, String) {
+    let (a, key) = set_up(sandbox);
     a.cmd(["claim", &key]).thread("owner-thread").json();
-    let close = a
-        .cmd(["close", &key, "--json"])
-        .thread("other-thread")
-        .run();
-    assert_eq!(code(&close), "CLAIMED_BY_OTHER");
-    let status = ["update", &key, "--status", "closed", "--json"];
-    let changed = a.cmd(status).thread("other-thread").run();
+    (a, key)
+}
+
+#[track_caller]
+fn assert_status_refused(a: &Machine, key: &str, status: &str) {
+    let update = ["update", key, "--status", status, "--json"];
+    let changed = a.cmd(update).thread("other-thread").run();
     assert_eq!(
         code(&changed),
         "CLAIMED_BY_OTHER",
-        "update --status closed bypassed close ownership check and left claim live"
+        "{status}: {}",
+        changed.stdout
     );
-    // refused whole: neither closed nor its claim ended
+}
+
+#[test]
+fn nonowner_cannot_bypass_close_guard_with_status_update() {
+    let sandbox = crate::sandbox();
+    let (a, key) = claimed_by_owner(&sandbox);
+    let close = a.cmd(["close", &key]).thread("other-thread").run_json();
+    close.assert_error_code("CLAIMED_BY_OTHER");
+    assert_status_refused(&a, &key, "closed");
     let shown = a.show(&key);
-    assert_ne!(
-        shown["status"],
-        beadroll_test_support::Json::from("closed"),
-        "{shown:?}"
-    );
+    assert_ne!(shown["status"], Json::from("closed"), "{shown:?}");
     assert!(shown.get("claim").is_some(), "{shown:?}");
 }
 
-/// A09: a thread that does not hold the claim cannot set the issue's status to open, and `ready`
-/// still does not offer it, since it has a confirmed owner.
 #[test]
 fn claimed_issue_is_not_ready_after_nonowner_status_update() {
     let sandbox = crate::sandbox();
-    let (a, key) = set_up(&sandbox);
-    a.cmd(["claim", &key]).thread("owner-thread").json();
-    let status = ["update", &key, "--status", "open", "--json"];
-    let refused = a.cmd(status).thread("other-thread").run();
-    assert_eq!(code(&refused), "CLAIMED_BY_OTHER", "{}", refused.stdout);
+    let (a, key) = claimed_by_owner(&sandbox);
+    assert_status_refused(&a, &key, "open");
     assert!(
         !a.ready().contains(&key),
         "ready offers an issue that still has a confirmed owner"
     );
 }
 
-/// A later edit that has seen the earlier one must settle it despite a clock moving backward.
-/// Inject `clock@always=offset(-1d)` for the second edit and verify its timestamp is over 23
-/// hours earlier, proving both the clock shift and causal resolution.
 #[test]
 fn clock_moves_back_but_later_observed_edit_settles_register() {
     let sandbox = crate::sandbox();
@@ -289,7 +226,7 @@ fn clock_moves_back_but_later_observed_edit_settles_register() {
     let behind = ("BEAD_FAILPOINTS", "clock@always=offset(-1d)");
     let update = a.cmd(["update", &key, "--priority", "4", "--json"]);
     let p = update.env(behind.0, behind.1).run();
-    assert_eq!(p.returncode(), 0, "{}", p.stderr);
+    p.assert_ok();
     let issue = a.show(&key);
     assert_eq!(issue["priority"].as_i64(), Some(4), "{issue:?}");
     assert!(issue.get("conflicts").is_none(), "{issue:?}");

@@ -1,5 +1,3 @@
-//! Metadata's typed path and legacy fallback preserve both reads and whole-file rewrites.
-
 use super::*;
 use crate::json::{Format, write};
 

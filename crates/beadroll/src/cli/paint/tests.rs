@@ -1,5 +1,3 @@
-//! Painting: escaped first, coloured only when asked, and colour decided as the conventions say.
-
 use std::collections::BTreeMap;
 
 use super::*;
@@ -57,7 +55,6 @@ fn colour_follows_the_flag_then_the_conventions() {
         shows_on(When::Auto, &[("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")]),
         Colors::default()
     );
-    // an empty NO_COLOR says nothing
     assert_eq!(
         shows_on(When::Auto, &[("NO_COLOR", ""), ("CLICOLOR_FORCE", "1")]),
         all

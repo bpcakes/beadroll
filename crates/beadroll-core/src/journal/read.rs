@@ -1,28 +1,17 @@
-//! Reads segment and attempt lines, reporting unreadable content: into the journal itself, each
-//! line read straight into what the journal keeps of a record ([`Journal::add_segment`],
-//! [`Journal::add_attempt`], roll-lqjj.53.1); or into values, for a tool that needs a record as
-//! it was written ([`read_segment`], [`read_attempt`]). Both read a file by the same rules.
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::content::Digest;
-use super::{Journal, Problem};
-use crate::event::{Envelope, event_problem, payload_problem};
+use super::content::{Digest, Digester};
+use super::{Admitted, Journal, Problem};
+use crate::event::{Envelope, checked_attempt};
+use crate::id::EventId;
 use crate::journal::JournalOrder;
 use crate::json::{self, ParseError, Value};
 use crate::text::strip_bytes;
 
-/// Reads one journal or attempt line. A line that is not strict JSON (not UTF-8, a lone
-/// surrogate, a number beyond a float, nesting beyond [`json::MAX_DEPTH`]) is an error the
-/// caller reports.
 fn loads_line(line: &[u8]) -> Result<Value, ParseError> {
     json::parse(line).map(|parsed| parsed.value)
 }
 
-/// What an attempt line holds, judged whole: a line that is not strict JSON, not an object, or
-/// not a valid event is the problem with it.
-type Judged<T> = Result<T, String>;
-
-/// Reads a segment's lines with `read`: the records of each, in order. A last line not yet whole
-/// is skipped, since it may still be undergoing append; any other unreadable line is reported.
 fn segment_lines<T>(
     data: &[u8],
     origin: &str,
@@ -49,118 +38,350 @@ fn segment_lines<T>(
     out
 }
 
-/// Reads an attempt's lines with `read`, which judges each whole: the events of all of them, or
-/// none, since any bad line is reported and invalidates the entire attempt.
+pub(crate) struct BadAttempt {
+    line: usize,
+    reason: String,
+}
+
+impl BadAttempt {
+    fn at(self, origin: &str) -> Problem {
+        Problem::new(
+            None,
+            format!("{origin}:{}", self.line),
+            format!("{}; the whole attempt is ignored", self.reason),
+        )
+    }
+}
+
+fn nonblank_lines(data: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
+    data.split(|b| *b == b'\n')
+        .enumerate()
+        .filter(|(_, line)| !strip_bytes(line).is_empty())
+}
+
 fn attempt_lines<T>(
     data: &[u8],
-    origin: &str,
-    mut problems: Option<&mut Vec<Problem>>,
-    mut read: impl FnMut(&[u8]) -> Judged<T>,
-) -> Vec<T> {
+    mut read: impl FnMut(&[u8]) -> Result<T, String>,
+) -> Result<Vec<T>, BadAttempt> {
     let mut out = Vec::new();
-    for (number, line) in data.split(|b| *b == b'\n').enumerate() {
-        if strip_bytes(line).is_empty() {
-            continue;
-        }
-        match read(line) {
-            Ok(record) => out.push(record),
-            Err(problem) => {
-                if let Some(problems) = problems.as_deref_mut() {
-                    let origin = format!("{origin}:{}", number + 1);
-                    problems.push(Problem::new(
-                        None,
-                        origin,
-                        format!("{problem}; the whole attempt is ignored"),
-                    ));
+    for (number, line) in nonblank_lines(data) {
+        let record = read(line).map_err(|reason| BadAttempt {
+            line: number + 1,
+            reason,
+        })?;
+        out.push(record);
+    }
+    Ok(out)
+}
+
+fn invalid_json(_: ParseError) -> String {
+    "line is not valid JSON".to_owned()
+}
+
+pub fn read_segment(data: &[u8], origin: &str, problems: Option<&mut Vec<Problem>>) -> Vec<Value> {
+    segment_lines(data, origin, problems, loads_line)
+}
+
+pub fn is_retained_segment_line(line: &[u8]) -> bool {
+    let trimmed = strip_bytes(line);
+    if !trimmed.starts_with(b"{") {
+        return false;
+    }
+    json::deserialize::<Envelope>(line).is_ok_and(|envelope| envelope.id.is_some())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttemptLine {
+    Empty,
+    Valid,
+    Damaged,
+    Other,
+}
+
+pub fn classify_attempt_line(line: &[u8]) -> AttemptLine {
+    let trimmed = strip_bytes(line);
+    if trimmed.is_empty() {
+        return AttemptLine::Empty;
+    }
+    if !trimmed.starts_with(b"{") {
+        return AttemptLine::Other;
+    }
+    let Ok(envelope) = json::deserialize::<Envelope>(line) else {
+        return AttemptLine::Other;
+    };
+    if envelope.attempt_id().is_err() {
+        return if envelope.id.is_some() {
+            AttemptLine::Damaged
+        } else {
+            AttemptLine::Other
+        };
+    }
+    if envelope.replica.is_some() {
+        AttemptLine::Valid
+    } else {
+        AttemptLine::Damaged
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AttemptEnvelopes {
+    pub ids: Vec<EventId>,
+    pub deps: Vec<EventId>,
+}
+
+fn envelopes_with_id(data: &[u8]) -> impl Iterator<Item = (EventId, Vec<EventId>)> {
+    data.split(|b| *b == b'\n')
+        .filter(|line| strip_bytes(line).starts_with(b"{"))
+        .filter_map(|line| {
+            let envelope = json::deserialize::<Envelope>(line).ok()?;
+            Some((envelope.id?, envelope.deps))
+        })
+}
+
+pub fn attempt_envelopes(data: &[u8]) -> AttemptEnvelopes {
+    let mut out = AttemptEnvelopes::default();
+    for (id, deps) in envelopes_with_id(data) {
+        out.ids.push(id);
+        out.deps.extend(deps);
+    }
+    out
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LegacyRecordKind {
+    Valid { writer: String, digest: [u64; 2] },
+    Invalid { writer: String, digest: [u64; 2] },
+    Unadmitted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LegacyRecordMatch {
+    pub id: EventId,
+    pub kind: LegacyRecordKind,
+}
+
+#[derive(Clone, Debug)]
+pub struct LegacyDigester(Digester);
+
+impl LegacyDigester {
+    pub(super) fn new(digester: Digester) -> Self {
+        Self(digester)
+    }
+
+    pub fn scan_segment(&self, data: &[u8], wanted: &BTreeSet<EventId>) -> Vec<LegacyRecordMatch> {
+        self.scan(data, wanted, JournalOrder::Sequenced)
+    }
+
+    pub fn scan_attempt(&self, data: &[u8], wanted: &BTreeSet<EventId>) -> Vec<LegacyRecordMatch> {
+        self.scan(data, wanted, JournalOrder::Attempt)
+    }
+
+    fn scan(
+        &self,
+        data: &[u8],
+        wanted: &BTreeSet<EventId>,
+        order: JournalOrder,
+    ) -> Vec<LegacyRecordMatch> {
+        let mut out = Vec::new();
+        let mut seen = HashMap::new();
+        for (_, line) in nonblank_lines(data) {
+            let admitted = json::deserialize::<Envelope>(line)
+                .ok()
+                .and_then(|envelope| Admitted::for_batch(envelope, order).ok());
+            let Some(record) = admitted else {
+                match order {
+                    JournalOrder::Sequenced => continue,
+                    JournalOrder::Attempt => return scan_unadmitted_attempt(data, wanted),
                 }
-                return Vec::new();
+            };
+            if wanted.contains(&record.id) {
+                self.record_match(record, line, &mut seen, &mut out);
             }
+        }
+        out
+    }
+
+    fn record_match(
+        &self,
+        record: Admitted,
+        line: &[u8],
+        seen: &mut HashMap<EventId, SeenDigests>,
+        out: &mut Vec<LegacyRecordMatch>,
+    ) {
+        let state = seen.entry(record.id).or_default();
+        if state.full() {
+            return;
+        }
+        let digest = self.0.digest(line);
+        if !state.insert(digest) {
+            return;
+        }
+        let kind = if record.is_invalid() {
+            LegacyRecordKind::Invalid {
+                writer: record.replica,
+                digest,
+            }
+        } else {
+            LegacyRecordKind::Valid {
+                writer: record.replica,
+                digest,
+            }
+        };
+        out.push(LegacyRecordMatch {
+            id: record.id,
+            kind,
+        });
+    }
+}
+
+#[derive(Default)]
+struct SeenDigests {
+    first: Option<[u64; 2]>,
+    conflicted: bool,
+}
+
+impl SeenDigests {
+    fn full(&self) -> bool {
+        self.conflicted
+    }
+
+    fn insert(&mut self, digest: [u64; 2]) -> bool {
+        match self.first {
+            None => {
+                self.first = Some(digest);
+                true
+            }
+            Some(first) if first == digest => false,
+            Some(_) => {
+                self.conflicted = true;
+                true
+            }
+        }
+    }
+}
+
+fn scan_unadmitted_attempt(data: &[u8], wanted: &BTreeSet<EventId>) -> Vec<LegacyRecordMatch> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for (id, _) in envelopes_with_id(data) {
+        if wanted.contains(&id) && seen.insert(id) {
+            out.push(LegacyRecordMatch {
+                id,
+                kind: LegacyRecordKind::Unadmitted,
+            });
         }
     }
     out
 }
 
-/// An attempt line's event, judged whole: `read` reads the line, and `problem` checks it by
-/// reference so a reader that keeps the written value need not copy it for validation.
-fn judged<T>(
-    line: &[u8],
-    read: impl FnOnce(&[u8]) -> Result<T, ParseError>,
-    problem: impl FnOnce(&T) -> Option<String>,
-) -> Judged<T> {
-    let Ok(record) = read(line) else {
-        return Err("line is not valid JSON".to_owned());
-    };
-    match problem(&record) {
-        None => Ok(record),
-        Some(problem) => Err(problem),
+pub fn read_attempt(data: &[u8], origin: &str, problems: Option<&mut Vec<Problem>>) -> Vec<Value> {
+    match attempt_lines(data, |line| {
+        checked_attempt(loads_line(line).map_err(invalid_json)?)
+    }) {
+        Ok(records) => records,
+        Err(problem) => {
+            if let Some(problems) = problems {
+                problems.push(problem.at(origin));
+            }
+            Vec::new()
+        }
     }
 }
 
-/// Reads a segment into the records as written. Skip an unreadable final line that may still be
-/// undergoing append; report any other unreadable line.
-pub fn read_segment(data: &[u8], origin: &str, problems: Option<&mut Vec<Problem>>) -> Vec<Value> {
-    segment_lines(data, origin, problems, loads_line)
-}
-
-/// Reads an attempt as a whole into the records as written: any bad line is reported and
-/// invalidates the entire attempt.
-pub fn read_attempt(data: &[u8], origin: &str, problems: Option<&mut Vec<Problem>>) -> Vec<Value> {
-    attempt_lines(data, origin, problems, |line| {
-        judged(line, loads_line, |value| {
-            if !matches!(value, Value::Object(_)) {
-                Some("attempt line is not an event".to_owned())
-            } else {
-                event_problem(value).or_else(|| payload_problem(value))
-            }
-        })
-    })
-}
-
-/// A line read into what the journal keeps: what was read of it, and its content's digest.
 type Line = (Envelope, Digest);
 
 impl Journal {
-    /// Reads `line` into what this journal keeps of it.
     fn read_line(&self, line: &[u8]) -> Result<Line, ParseError> {
+        crate::work::tally(crate::work::Work::JournalLine, 1);
         let envelope = json::deserialize(line)?;
         Ok((envelope, self.shared.digester.digest(line)))
     }
 
-    /// Adds the records of a segment found in `replica`'s journal at `origin`, each line read
-    /// straight into what the journal keeps of it, as [`read_segment`] reads them: a last line not
-    /// yet whole is skipped, any other unreadable line reported.
     pub fn add_segment(&mut self, data: &[u8], replica: &str, origin: &str) {
         let mut problems = Vec::new();
         let lines = segment_lines(data, origin, Some(&mut problems), |line| {
             self.read_line(line)
         });
-        self.invalid.append(&mut problems);
+        for problem in problems {
+            self.report(problem);
+        }
         for (envelope, digest) in lines {
-            self.add_read(envelope, digest, replica, origin, JournalOrder::Sequenced);
+            self.add_for_replay(envelope, digest, replica, origin, JournalOrder::Sequenced);
         }
     }
 
-    /// Adds the events of an attempt file found in `replica`'s journal at `origin`, each line
-    /// read straight into what the journal keeps of it, as [`read_attempt`] reads them: all of
-    /// them, or none, since any bad line is reported and invalidates the entire attempt.
-    pub fn add_attempt(&mut self, data: &[u8], replica: &str, origin: &str) {
-        let mut problems = Vec::new();
-        let lines = attempt_lines(data, origin, Some(&mut problems), |line| {
-            judged(
-                line,
-                |line| self.read_line(line),
-                |(envelope, _)| {
-                    if !envelope.object {
-                        Some("attempt line is not an event".to_owned())
-                    } else {
-                        envelope.problem().or_else(|| envelope.payload_problem())
-                    }
-                },
-            )
-        });
-        self.invalid.append(&mut problems);
-        for (envelope, digest) in lines {
-            self.add_read(envelope, digest, replica, origin, JournalOrder::Attempt);
+    pub(crate) fn try_add_segment(&mut self, data: &[u8], replica: &str, origin: &str) -> bool {
+        if data.last().is_some_and(|last| *last != b'\n') {
+            return false;
         }
+        for (_, line) in nonblank_lines(data) {
+            let Ok((envelope, digest)) = self.read_line(line) else {
+                return false;
+            };
+            let Ok(record) = Admitted::for_batch(envelope, JournalOrder::Sequenced) else {
+                return false;
+            };
+            self.add_read(record, digest, replica, origin);
+        }
+        true
+    }
+
+    pub fn add_attempt(&mut self, data: &[u8], replica: &str, origin: &str) {
+        if let Err(problem) = self.try_add_attempt(data, replica, origin) {
+            self.report(problem.at(origin));
+        }
+    }
+
+    pub fn add_attempt_collecting_unadmitted(
+        &mut self,
+        data: &[u8],
+        replica: &str,
+        origin: &str,
+    ) -> Option<AttemptEnvelopes> {
+        match self.try_add_attempt(data, replica, origin) {
+            Ok(()) => None,
+            Err(problem) => {
+                self.report(problem.at(origin));
+                Some(attempt_envelopes(data))
+            }
+        }
+    }
+
+    pub(crate) fn try_add_attempt(
+        &mut self,
+        data: &[u8],
+        replica: &str,
+        origin: &str,
+    ) -> Result<(), BadAttempt> {
+        let records = attempt_lines(data, |line| {
+            let (envelope, digest) = self.read_line(line).map_err(invalid_json)?;
+            Ok((
+                Admitted::for_batch(envelope, JournalOrder::Attempt)?,
+                digest,
+            ))
+        })?;
+        for (record, digest) in records {
+            self.add_read(record, digest, replica, origin);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn try_add_record(
+        &mut self,
+        value: Value,
+        replica: &str,
+        origin: &str,
+        order: JournalOrder,
+    ) -> bool {
+        let Some(digest) = self.shared.digester.readable_digest(&value) else {
+            value.discard();
+            return false;
+        };
+        let envelope = Envelope::from_value(value);
+        let Ok(record) = Admitted::for_batch(envelope, order) else {
+            return false;
+        };
+        self.add_read(record, digest, replica, origin);
+        true
     }
 }

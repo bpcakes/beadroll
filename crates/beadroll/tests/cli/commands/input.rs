@@ -1,47 +1,29 @@
-//! F07–F09, E04, E08, Q06, Q10, R13, U09, U11 and a verified property of F09's fix: what bead
-//! reads. Text that is not UTF-8, on the command line or in a file, is a structured error; an
-//! import checks its dependencies before it writes, fails whole on a record it cannot take (one
-//! without a creation time, or with a lone surrogate anywhere), takes null where a field may be,
-//! renumbers no comment already exported, and keeps a reserved field it imports from breaking the
-//! export; a dependency taken back before its target exists stays taken back; and an import split
-//! in two, or a mutual dependency imported in two batches, is the one a single import makes.
-
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::json::Object;
-use beadroll_test_support::{
-    Json, Machine, code, json, json_line, json_lines, json_member, parse_json, printed_id,
-};
+use beadroll_test_support::{Json, Machine, Run, Sandbox, code, json, json_member, parse_json};
 
 use super::fixtures::{STAND_IN, machine, published_issue, record, record_text, strict_json};
+use crate::fixtures::{edges, error_document};
 
 mod init_import;
 
-/// F07: non-UTF-8 titles and description files return a JSON error and store nothing.
+#[track_caller]
+fn assert_validation(run: &Run) {
+    assert!(!run.crashed(), "{}", run.stderr);
+    error_document(run, "VALIDATION");
+}
+
 #[test]
 fn non_utf8_input_is_a_structured_error() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "f07");
-    // The invalid byte 0xFF appears within the supplied title.
+    let (sandbox, machine) = crate::tracker("non-utf8");
     let title = OsStr::from_bytes(b"bad\xfftitle");
-    let created = machine
-        .cmd([OsStr::new("create"), title, OsStr::new("--json")])
-        .run();
-    assert_ne!(created.returncode(), 0, "{}", created.stdout);
-    assert!(!created.crashed(), "{}", created.stderr);
-    assert_eq!(code(&created), "VALIDATION", "{}", created.stderr);
-    // No issue was created: the title is nowhere, as itself, as U+FFFD or as an escape.
-    let listed = machine.run(["list", "--all", "--limit", "0", "--json"]);
-    assert_eq!(listed.returncode(), 0, "{}", listed.stderr);
-    let titles: Vec<_> = parse_json(&listed.stdout).unwrap()["issues"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|issue| issue["title"].clone())
-        .collect();
-    assert_eq!(titles, Vec::<Json>::new());
+    let created = machine.run_json([OsStr::new("create"), title]);
+    assert_validation(&created);
+    let listed = machine.run_json(["list", "--all", "--limit", "0"]);
+    assert_eq!(listed.assert_json()["issues"], json!([]));
     assert!(
         !listed.stdout.contains("bad") && !listed.stdout.contains("\\ud"),
         "{}",
@@ -50,280 +32,200 @@ fn non_utf8_input_is_a_structured_error() {
 
     let raw = sandbox.root().join("raw.txt");
     std::fs::write(&raw, b"caf\xff").unwrap();
-    let key = printed_id(machine.bead(["create", "file target"]));
-    let updated = machine.run([
-        "update",
-        &key,
-        "--description-file",
-        raw.to_str().unwrap(),
-        "--json",
-    ]);
-    assert_ne!(updated.returncode(), 0, "{}", updated.stdout);
-    assert!(!updated.crashed(), "{}", updated.stderr);
-    assert_eq!(code(&updated), "VALIDATION", "{}", updated.stderr);
+    let key = machine.create("file target");
+    let updated = machine.run_json(["update", &key, "--description-file", raw.to_str().unwrap()]);
+    assert_validation(&updated);
     let shown = machine.show(&key);
     assert!(shown.get("description").is_none(), "{shown:?}");
 }
 
-/// An import keeps a cycle its records form between them, as the export has it, where `dep add`
-/// would refuse the edge that closes it: both issues come in, and `dep cycles` reports the loop
-/// (the maintainer's decision of 2026-11-18, `docs/REVIEWING.md` §2).
 #[test]
 fn import_keeps_a_cycle_its_records_form_and_dep_cycles_reports_it() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "cycled");
-    let on = |from: &str, to: &str| json!({"dependencies": [{"issue_id": from, "depends_on_id": to, "type": "blocks"}]});
-    let records = [
-        record("ex-a", "A", on("ex-a", "ex-b")),
-        record("ex-b", "B", on("ex-b", "ex-a")),
-    ];
-    let looped = sandbox.root().join("looped.jsonl");
-    std::fs::write(&looped, json_lines(&records)).unwrap();
-    let imported = machine.run(["import", looped.to_str().unwrap(), "--json"]);
-    assert_eq!(imported.returncode(), 0, "{}", imported.stderr);
-    let cycles = machine.bead(["dep", "cycles"]).expect("the cycles");
+    let (sandbox, machine) = crate::tracker("cycled");
+    let looped = sandbox.records("looped.jsonl", &mutual_dependencies());
+    let imported = machine.run_json(["import", looped.to_str().unwrap()]);
+    imported.assert_ok();
+    let cycles = machine.expect_json(["dep", "cycles"]);
     assert_eq!(cycles["count"].as_i64(), Some(1), "{cycles:?}");
-    // the same edge given by hand is refused
-    let by_hand = machine.run(["dep", "add", "ex-b", "ex-a", "--json"]);
-    assert_eq!(code(&by_hand), "CYCLE", "{}", by_hand.stderr);
+    let by_hand = machine.run_json(["dep", "add", "ex-b", "ex-a"]);
+    by_hand.assert_error_code("CYCLE");
 }
 
-/// F08: a bad dependency fails the import; it is not dropped and it is not a traceback.
 #[test]
 fn import_probes_dependencies_before_writing() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "f08");
-    let typed = sandbox.root().join("typed.jsonl");
+    let (sandbox, machine) = crate::tracker("dep-probe");
     let dependency = json!({"issue_id": "ex-a", "depends_on_id": "ex-b", "type": 1});
     let records = [
         record("ex-a", "A", json!({"dependencies": [dependency]})),
         record("ex-b", "B", json!({})),
     ];
-    std::fs::write(&typed, json_lines(&records)).unwrap();
-    let imported = machine.run(["import", typed.to_str().unwrap(), "--json"]);
-    assert_ne!(imported.returncode(), 0, "{}", imported.stdout);
-    assert!(!imported.crashed(), "{}", imported.stderr);
-    assert_eq!(code(&imported), "VALIDATION", "{}", imported.stderr);
-    assert_eq!(machine.bead(["info"]).unwrap()["integrity"], json!([]));
-    // probed before writing: neither record's create was written
-    let none = machine
-        .bead(["list", "--all", "--limit", "0"])
-        .expect("a list");
-    assert_eq!(none["total"], json!(0), "{none:?}");
+    let typed = sandbox.records("typed.jsonl", &records);
+    let imported = machine.run_json(["import", typed.to_str().unwrap()]);
+    assert_validation(&imported);
+    assert_eq!(machine.info()["integrity"], json!([]));
+    crate::fixtures::assert_no_issues(&machine);
 
-    let bare = sandbox.root().join("bare.jsonl");
     let records = [record("ex-c", "C", json!({"dependencies": ["ex-b"]}))];
-    std::fs::write(&bare, json_lines(&records)).unwrap();
-    let imported = machine.run(["import", bare.to_str().unwrap(), "--json"]);
+    let bare = sandbox.records("bare.jsonl", &records);
+    let imported = machine.run_json(["import", bare.to_str().unwrap()]);
     assert_ne!(imported.returncode(), 0, "{}", imported.stdout);
     assert!(!imported.crashed(), "{}", imported.stderr);
-    let listed = machine.bead(["list", "--all", "--id", "ex-c", "--limit", "0"]);
-    assert_eq!(listed.unwrap()["total"].as_i64(), Some(0));
+    let listed = machine.list(&["--all", "--id", "ex-c", "--limit", "0"]);
+    assert_eq!(listed["total"].as_i64(), Some(0));
 }
 
-/// The dependencies `bead show KEY` lists, as sorted (id, type) pairs.
-fn edges(machine: &Machine, key: &str) -> Vec<(String, String)> {
-    let shown = machine.show(key);
-    let text = |value: &Json| value.as_str().unwrap().to_owned();
-    let mut edges: Vec<_> = shown["dependencies"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|item| (text(&item["id"]), text(&item["dependency_type"])))
-        .collect();
-    edges.sort();
-    edges
-}
-
-/// A record's `dependencies`: `key` is blocked by `blocker`.
 fn blocked_by(key: &str, blocker: &str) -> Json {
     let dependency = json!({"issue_id": key, "depends_on_id": blocker, "type": "blocks"});
     json!({"dependencies": [dependency]})
 }
 
-/// Verified (no finding): a mutual dependency imported in two batches matches one import.
+fn mutual_dependencies() -> [Json; 2] {
+    [
+        record("ex-a", "A", blocked_by("ex-a", "ex-b")),
+        record("ex-b", "B", blocked_by("ex-b", "ex-a")),
+    ]
+}
+
+fn imported_both_ways(
+    sandbox: &Sandbox,
+    name: &str,
+    [a, b, both]: [&str; 3],
+    records: [Json; 2],
+) -> (Machine, Machine) {
+    let first = sandbox.records(a, &records[..1]);
+    let second = sandbox.records(b, &records[1..]);
+    let together = sandbox.records(both, &records);
+    let split = machine(sandbox, &format!("{name}-split"));
+    split.bead(["import", first.to_str().unwrap()]);
+    split.bead(["import", second.to_str().unwrap()]);
+    let one = machine(sandbox, &format!("{name}-one"));
+    one.bead(["import", together.to_str().unwrap()]);
+    (split, one)
+}
+
 #[test]
 fn incremental_mutual_import_matches_one_shot() {
     let sandbox = crate::sandbox();
-    let root = sandbox.root();
-    let first = record("ex-a", "A", blocked_by("ex-a", "ex-b"));
-    let second = record("ex-b", "B", blocked_by("ex-b", "ex-a"));
-    std::fs::write(
-        root.join("a.jsonl"),
-        json_lines(std::slice::from_ref(&first)),
-    )
-    .unwrap();
-    std::fs::write(
-        root.join("b.jsonl"),
-        json_lines(std::slice::from_ref(&second)),
-    )
-    .unwrap();
-    std::fs::write(root.join("both.jsonl"), json_lines(&[first, second])).unwrap();
-    let path = |name: &str| root.join(name).to_str().unwrap().to_owned();
-    let split = machine(&sandbox, "mutual-split");
-    split.bead(["import", &path("a.jsonl")]);
-    split.bead(["import", &path("b.jsonl")]);
-    let one = machine(&sandbox, "mutual-one");
-    one.bead(["import", &path("both.jsonl")]);
-
-    assert_eq!(edges(&split, "ex-a"), edges(&one, "ex-a"));
-    assert_eq!(edges(&split, "ex-b"), edges(&one, "ex-b"));
+    let (split, one) = imported_both_ways(
+        &sandbox,
+        "mutual",
+        ["a.jsonl", "b.jsonl", "both.jsonl"],
+        mutual_dependencies(),
+    );
+    let blocks = |id: &str| vec![(id.to_owned(), "blocks".to_owned())];
+    assert_eq!(edges(&split, "ex-a"), blocks("ex-b"));
+    assert_eq!(edges(&one, "ex-a"), blocks("ex-b"));
+    assert_eq!(edges(&split, "ex-b"), blocks("ex-a"));
+    assert_eq!(edges(&one, "ex-b"), blocks("ex-a"));
     assert_eq!(split.ready(), one.ready());
     assert_eq!(split.ready(), BTreeSet::new());
 }
 
-/// F09: a dependency removed before its target exists does not reappear, and does not cycle (the
-/// command-line subtests; the replay one is beadroll-core's `commands::dangling_dependencies`).
 #[test]
 fn dangling_dependency_can_be_retracted_before_its_target_exists() {
     let sandbox = crate::sandbox();
-    let root = sandbox.root();
-    let dangling = record(
-        "ex-a",
-        "A",
-        json!({"dependencies": [{"issue_id": "ex-a", "depends_on_id": "ex-b", "type": "blocks"}]}),
-    );
-    let cleared = record("ex-a", "A", json!({}));
-    let target = record(
-        "ex-b",
-        "B",
-        json!({"dependencies": [{"issue_id": "ex-b", "depends_on_id": "ex-a", "type": "blocks"}]}),
-    );
-    for (name, records) in [("a", dangling), ("cleared", cleared), ("b", target)] {
-        let text = json_lines(std::slice::from_ref(&records));
-        std::fs::write(root.join(format!("{name}.jsonl")), text).unwrap();
-    }
-    let file = |name: &str| root.join(format!("{name}.jsonl")).display().to_string();
+    let [dangling, target] = mutual_dependencies();
+    let a = sandbox.records("a.jsonl", &[dangling]);
+    let cleared = sandbox.records("cleared.jsonl", &[record("ex-a", "A", json!({}))]);
+    let b = sandbox.records("b.jsonl", &[target]);
 
-    // dep remove
-    let retracted = machine(&sandbox, "f09");
-    retracted.bead(["import", &file("a")]);
-    let removed = retracted.run(["dep", "remove", "ex-a", "ex-b", "--json"]);
+    let retracted = machine(&sandbox, "retracted");
+    retracted.bead(["import", a.to_str().unwrap()]);
+    let removed = retracted.run_json(["dep", "remove", "ex-a", "ex-b"]);
     assert_eq!(removed.returncode(), 0, "dep remove: {}", removed.stderr);
-    retracted.bead(["import", &file("b")]);
-    assert_eq!(
-        retracted.show("ex-a").get("dependencies"),
-        Some(&Json::Array(Vec::new())),
-        "dep remove"
-    );
-    let ready = retracted.ready();
-    assert!(ready.contains("ex-a"), "dep remove: {ready:?}");
-    assert!(!ready.contains("ex-b"), "dep remove: {ready:?}");
+    retracted.bead(["import", b.to_str().unwrap()]);
+    let check = |machine: &Machine, step: &str| {
+        assert_eq!(
+            machine.show("ex-a").get("dependencies"),
+            Some(&Json::Array(Vec::new())),
+            "{step}"
+        );
+        let ready = machine.ready();
+        assert!(ready.contains("ex-a"), "{step}: {ready:?}");
+        assert!(!ready.contains("ex-b"), "{step}: {ready:?}");
+        let cycles = machine.expect_json(["dep", "cycles"]);
+        assert_eq!(cycles["count"].as_i64(), Some(0), "{step}: {cycles:?}");
+    };
+    check(&retracted, "dep remove");
 
-    // reimport
-    let reimported = machine(&sandbox, "f09-reimport");
-    for name in ["a", "cleared", "b"] {
-        reimported.bead(["import", &file(name)]);
+    let reimported = machine(&sandbox, "reimport");
+    for file in [&a, &cleared, &b] {
+        reimported.bead(["import", file.to_str().unwrap()]);
     }
-    let shown = reimported.show("ex-a");
-    let deps: Vec<(String, String)> = shown["dependencies"]
-        .as_array()
-        .unwrap_or_default()
-        .iter()
-        .map(|d| (str_of(&d["id"]), str_of(&d["dependency_type"])))
-        .collect();
-    assert_eq!(deps, Vec::<(String, String)>::new(), "reimport");
-    assert!(reimported.ready().contains("ex-a"), "reimport");
-    let cycles = reimported.bead(["dep", "cycles"]).unwrap();
-    assert_eq!(cycles["count"].as_i64(), Some(0), "reimport");
+    check(&reimported, "reimport");
 }
 
-/// The text of a JSON string.
-fn str_of(value: &Json) -> String {
-    value.as_str().expect("a string").to_owned()
-}
-
-/// E04: an import count and exit zero must mean the issue was imported.
 #[test]
 fn invalid_import_fails_instead_of_counting_an_inert_event() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "e04-import");
-    let source = sandbox.root().join("invalid.jsonl");
-    let invalid = record_text(
-        json!({"id": "ex-invalid", "title": "discarded"}),
-        // a lower-case custom status imports
-        json!({"status": "NOT A STATUS"}),
-    );
-    std::fs::write(&source, invalid + "\n").unwrap();
-    let imported = machine.run(["import", &source.display().to_string(), "--json"]);
+    let (sandbox, machine) = crate::tracker("invalid-import");
+    let invalid = record("ex-invalid", "discarded", json!({"status": "NOT A STATUS"}));
+    let source = sandbox.records("invalid.jsonl", &[invalid]);
+    let imported = machine.run_json(["import", &source.display().to_string()]);
     assert_ne!(imported.returncode(), 0, "{}", imported.stdout);
     let error = strict_json(&imported.stderr)["error"].clone();
     assert_eq!(error["code"].as_str(), Some("VALIDATION"), "{error:?}");
-    assert_eq!(machine.bead(["info"]).unwrap()["integrity"], json!([]));
+    assert_eq!(machine.info()["integrity"], json!([]));
 }
 
-/// E08: values accepted by import validation must be safe in every query path.
 #[test]
 fn nullable_import_values_do_not_crash_render_or_export() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "e08-nullable");
-    let comments = sandbox.root().join("nullable-comment.jsonl");
-    let commented = record_text(
-        json!({"id": "ex-null", "title": "nullable comment"}),
+    let (sandbox, machine) = crate::tracker("nullable");
+    let commented = record(
+        "ex-null",
+        "nullable comment",
         json!({"comments": [{"id": 1, "author": null, "text": "hello", "created_at": null}]}),
     );
-    std::fs::write(&comments, commented + "\n").unwrap();
-    let imported = machine.run(["import", &comments.display().to_string(), "--json"]);
-    assert_eq!(imported.returncode(), 0, "{}", imported.stderr);
+    let comments = sandbox.records("nullable-comment.jsonl", &[commented]);
+    let imported = machine.run_json(["import", &comments.display().to_string()]);
+    imported.assert_ok();
     for args in [["show", "ex-null"], ["comments", "ex-null"]] {
         let result = machine.run(args);
         assert_eq!(result.returncode(), 0, "{args:?}: {}", result.stderr);
     }
 
-    let dependencies = sandbox.root().join("nullable-dependencies.jsonl");
-    let depending = record_text(
-        json!({"id": "ex-deps", "title": "nullable dependency"}),
+    let depending = record(
+        "ex-deps",
+        "nullable dependency",
         json!({"dependencies": [
             {"issue_id": "ex-deps", "depends_on_id": "missing", "type": null},
             {"issue_id": "ex-deps", "depends_on_id": "missing", "type": "blocks"}
         ]}),
     );
-    std::fs::write(&dependencies, depending + "\n").unwrap();
-    let imported = machine.run(["import", &dependencies.display().to_string(), "--json"]);
-    assert_eq!(imported.returncode(), 0, "{}", imported.stderr);
+    let dependencies = sandbox.records("nullable-dependencies.jsonl", &[depending]);
+    let imported = machine.run_json(["import", &dependencies.display().to_string()]);
+    imported.assert_ok();
     let exported = machine.run(["export"]);
-    assert_eq!(exported.returncode(), 0, "{}", exported.stderr);
+    exported.assert_ok();
 }
 
-/// U09 (docs/FINDINGS.md): a record whose created_at is null imported, and then `list` failed
-/// comparing times; the import fails whole instead, and the tracker keeps listing.
 #[test]
 fn a_record_without_a_creation_time_is_not_imported() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "u09-created");
+    let (sandbox, machine) = crate::tracker("u09-created");
     machine.bead(["create", "listed first"]);
-    let source = sandbox.root().join("no-creation-time.jsonl");
-    let untimed = record_text(
-        json!({"id": "ex-untimed", "title": "no time"}),
-        json!({"created_at": null}),
-    );
-    std::fs::write(&source, untimed + "\n").unwrap();
-    let imported = machine.run(["import", &source.display().to_string(), "--json"]);
-    assert_eq!(imported.returncode(), 1, "{}", imported.stdout);
+    let untimed = record("ex-untimed", "no time", json!({"created_at": null}));
+    let source = sandbox.records("no-creation-time.jsonl", &[untimed]);
+    let imported = machine.run_json(["import", &source.display().to_string()]);
+    imported.assert_exit(1);
+    let hint = beadroll_core::code::Code::Validation.spec().default_hint;
     assert_eq!(
         strict_json(&imported.stderr)["error"],
         json!({
             "code": "VALIDATION",
-            "message": "record 'ex-untimed' cannot be imported: field 'created_at' cannot be cleared"
+            "message": "record 'ex-untimed' cannot be imported: field 'created_at' cannot be cleared",
+            "retryable": false,
+            "hint": hint
         })
     );
-    let listed = machine.bead(["list"]).unwrap();
+    let listed = machine.list(&[]);
     let issues = listed["issues"].as_array().expect("issues");
     let titles: Vec<Option<&str>> = issues.iter().map(|i| i["title"].as_str()).collect();
     assert_eq!(titles, [Some("listed first")]);
 }
 
-/// U11 (docs/FINDINGS.md): an escaped lone surrogate failed an import only where it reached an
-/// event ("text is not valid UTF-8" when the create was written), and passed where the import
-/// drops it (a known record, source_repo_path); every record is refused for it, as a raw one
-/// already was: since roll-lqjj.53 the record is not valid JSONL at all, named by its line.
 #[test]
 fn an_escaped_lone_surrogate_fails_the_import_wherever_it_is() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "u11-surrogate");
+    let (sandbox, machine) = crate::tracker("u11-surrogate");
     let good = record_text(json!({"id": "ex-fine", "title": "fine"}), json!({}));
-    // A Rust string cannot hold a lone surrogate. Write STAND_IN instead, then replace its JSON
-    // escape with the surrogate escape.
     let escape = |unit: u32| format!(r"\u{unit:04x}");
     let lone = |line: String, surrogate: u32| {
         let stand_in = escape(u32::from(STAND_IN));
@@ -344,9 +246,8 @@ fn an_escaped_lone_surrogate_fails_the_import_wherever_it_is() {
     ];
     for (name, bad) in cases {
         let source = sandbox.root().join(format!("{name}.jsonl"));
-        // escaped: ASCII text
         std::fs::write(&source, format!("{good}\n{bad}\n")).unwrap();
-        let imported = machine.run(["import", &source.display().to_string(), "--json"]);
+        let imported = machine.run_json(["import", &source.display().to_string()]);
         assert_eq!(imported.returncode(), 1, "{name}: {}", imported.stdout);
         let error = strict_json(&imported.stderr)["error"].clone();
         assert_eq!(error["code"], json!("VALIDATION"), "{name}: {error:?}");
@@ -354,10 +255,9 @@ fn an_escaped_lone_surrogate_fails_the_import_wherever_it_is() {
         let expected = format!("{}:2 is not valid JSONL: ", source.display());
         assert!(message.starts_with(&expected), "{name}: {message}");
     }
-    assert_eq!(machine.bead(["list"]).unwrap()["issues"], json!([]));
+    assert_eq!(machine.list(&[])["issues"], json!([]));
 }
 
-/// An issue record as Q06 writes it: `id` and `title`, then the fields both of its records share.
 fn issue(id: &str, title: &str) -> Object {
     let record = json!({
         "id": id, "title": title, "status": "open", "priority": 2, "issue_type": "task",
@@ -367,7 +267,6 @@ fn issue(id: &str, title: &str) -> Object {
     record.as_object().unwrap().clone()
 }
 
-/// Q06: split and one-shot imports must have the same dependencies and readiness.
 #[test]
 fn incremental_import_resolves_late_dependency_target() {
     let sandbox = crate::sandbox();
@@ -378,25 +277,12 @@ fn incremental_import_resolves_late_dependency_target() {
     });
     let mut issue_a = issue("ex-a", "A");
     issue_a.insert("dependencies".into(), json!([dep]));
-    let (issue_a, issue_b) = (Json::from(issue_a), Json::from(issue("ex-b", "B")));
-    let root = sandbox.root();
-    let (a_path, b_path, all_path) = (
-        root.join("q06-a.jsonl"),
-        root.join("q06-b.jsonl"),
-        root.join("q06-all.jsonl"),
+    let (split, one) = imported_both_ways(
+        &sandbox,
+        "q06",
+        ["q06-a.jsonl", "q06-b.jsonl", "q06-all.jsonl"],
+        [Json::from(issue_a), Json::from(issue("ex-b", "B"))],
     );
-    std::fs::write(&a_path, json_line(&issue_a) + "\n").unwrap();
-    std::fs::write(&b_path, json_line(&issue_b) + "\n").unwrap();
-    let both = json_line(&issue_a) + "\n" + &json_line(&issue_b) + "\n";
-    std::fs::write(&all_path, both).unwrap();
-
-    let split = Machine::new(&sandbox, "q06-split");
-    split.bead(["init", "--prefix", "ex"]);
-    split.bead(["import", a_path.to_str().unwrap()]);
-    split.bead(["import", b_path.to_str().unwrap()]);
-    let one = Machine::new(&sandbox, "q06-one");
-    one.bead(["init", "--prefix", "ex"]);
-    one.bead(["import", all_path.to_str().unwrap()]);
 
     assert_eq!(
         split.export(),
@@ -415,26 +301,20 @@ fn incremental_import_resolves_late_dependency_target() {
     assert_eq!(split.ready(), one.ready());
 }
 
-/// Q10: an imported unknown field must not poison internal dependency bookkeeping.
 #[test]
 fn reserved_dangling_extra_cannot_crash_export() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "q10-import");
-    a.bead(["init", "--prefix", "ex"]);
+    let (sandbox, a) = crate::tracker("q10-import");
     let record = json!({
         "id": "ex-one", "title": "one", "status": "open", "priority": 2,
         "issue_type": "task", "_dangling_dependencies": "user supplied"
     });
-    let path = sandbox.root().join("q10.jsonl");
-    std::fs::write(&path, json_line(&record) + "\n").unwrap();
+    let path = sandbox.records("q10.jsonl", &[record]);
     a.bead(["import", path.to_str().unwrap()]);
     let exported = a.run(["export"]);
-    assert_eq!(exported.returncode(), 0, "{}", exported.stderr);
-    let exported = parse_json(&exported.stdout).unwrap();
+    let exported = exported.assert_json();
     assert_eq!(exported["_dangling_dependencies"], json!("user supplied"));
 }
 
-/// The first comment id in the exported record for key.
 fn first_comment_id(export: &str, key: &str) -> Json {
     let record = export
         .lines()
@@ -446,15 +326,12 @@ fn first_comment_id(export: &str, key: &str) -> Json {
     id.unwrap_or_else(|| panic!("no first comment id in {record:?}"))
 }
 
-/// R13: importing a legacy Beads record whose comment has id 41 does not renumber the comment this
-/// machine had already exported.
 #[test]
 fn importing_legacy_comment_does_not_renumber_existing_local_comment() {
     let sandbox = crate::sandbox();
     let (a, key) = published_issue(&sandbox);
     a.bead(["comments", "add", &key, "existing local comment"]);
     let before = first_comment_id(&a.export(), &key);
-    let src = sandbox.root().join("legacy.jsonl");
     let legacy = json!({
         "id": "re-legacy",
         "title": "legacy issue",
@@ -472,8 +349,7 @@ fn importing_legacy_comment_does_not_renumber_existing_local_comment() {
             "created_at": "2026-01-01T00:00:00Z"
         }]
     });
-    let line = json_line(&legacy) + "\n";
-    std::fs::write(&src, line).expect("the legacy file");
+    let src = sandbox.records("legacy.jsonl", &[legacy]);
     a.bead(["import", src.to_str().expect("a UTF-8 path")]);
     let after = first_comment_id(&a.export(), &key);
     assert_eq!(
@@ -482,13 +358,9 @@ fn importing_legacy_comment_does_not_renumber_existing_local_comment() {
     );
 }
 
-/// A record to import with a title that holds nothing, or a dependency that names another issue as
-/// its own, is refused whole, naming it, and nothing is imported: an issue no reader can name, or a
-/// dependency moved onto another record without a word, is never made.
 #[test]
 fn import_refuses_a_blank_title_and_a_dependency_of_another_record() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "refusals");
+    let (sandbox, machine) = crate::tracker("refusals");
     let dependency = json!({"issue_id": "ex-a", "depends_on_id": "ex-x", "type": "blocks"});
     let cases = [
         (
@@ -507,9 +379,8 @@ fn import_refuses_a_blank_title_and_a_dependency_of_another_record() {
         ),
     ];
     for (name, records, said) in cases {
-        let file = sandbox.root().join(format!("{name}.jsonl"));
-        std::fs::write(&file, json_lines(&records)).unwrap();
-        let imported = machine.run(["import", file.to_str().unwrap(), "--json"]);
+        let file = sandbox.records(&format!("{name}.jsonl"), &records);
+        let imported = machine.run_json(["import", file.to_str().unwrap()]);
         assert_eq!(code(&imported), "VALIDATION", "{name}: {}", imported.stderr);
         assert!(
             imported.stderr.contains(said),
@@ -517,15 +388,9 @@ fn import_refuses_a_blank_title_and_a_dependency_of_another_record() {
             imported.stderr
         );
     }
-    let listed = machine
-        .bead(["list", "--all", "--limit", "0"])
-        .expect("a list");
-    assert_eq!(listed["total"], json!(0), "{listed:?}");
+    crate::fixtures::assert_no_issues(&machine);
 }
 
-/// What the import refuses whatever shape its records take: a Beads memory (`_type: memory`), with
-/// an id and a title too, which was imported as a task and exported back with its `_type`; and a
-/// record keyed under no prefix (`-1`), which started a tracker whose prefix was empty.
 #[test]
 fn memories_and_records_without_a_prefix_are_refused() {
     let sandbox = crate::sandbox();
@@ -538,36 +403,24 @@ fn memories_and_records_without_a_prefix_are_refused() {
         ("unprefixed", record("-1", "x", json!({})), "no prefix"),
     ];
     for (name, record, said) in cases {
-        let file = sandbox.root().join(format!("{name}.jsonl"));
-        std::fs::write(&file, json_lines(&[record])).unwrap();
+        let file = sandbox.records(&format!("{name}.jsonl"), &[record]);
         let machine = beadroll_test_support::Machine::new(&sandbox, name);
-        let run = machine.run(["init", "--import", file.to_str().unwrap(), "--json"]);
+        let run = machine.run_json(["init", "--import", file.to_str().unwrap()]);
         assert_eq!(code(&run), "VALIDATION", "{name}: {}", run.stderr);
         assert!(run.stderr.contains(said), "{name}: {}", run.stderr);
     }
 }
 
-/// A re-import that only takes back a dependency, its record imported again without it, says so,
-/// `taken_back` in `--json` too: it answered `Imported 0 issues` while it wrote a `dep_remove`.
 #[test]
 fn a_reimport_that_takes_back_a_dependency_says_so() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "retract");
-    let dependency = json!({"issue_id": "ex-7", "depends_on_id": "ex-99", "type": "blocks"});
-    let with = sandbox.root().join("with.jsonl");
-    std::fs::write(
-        &with,
-        json_lines(&[record(
-            "ex-7",
-            "seven",
-            json!({"dependencies": [dependency]}),
-        )]),
-    )
-    .unwrap();
-    let without = sandbox.root().join("without.jsonl");
-    std::fs::write(&without, json_lines(&[record("ex-7", "seven", json!({}))])).unwrap();
+    let (sandbox, machine) = crate::tracker("retract");
+    let with = sandbox.records(
+        "with.jsonl",
+        &[record("ex-7", "seven", blocked_by("ex-7", "ex-99"))],
+    );
+    let without = sandbox.records("without.jsonl", &[record("ex-7", "seven", json!({}))]);
     machine.bead(["import", with.to_str().unwrap()]);
-    let again = machine.bead(["import", without.to_str().unwrap()]).unwrap();
+    let again = machine.expect_json(["import", without.to_str().unwrap()]);
     assert_eq!(again["imported"], json!(0), "{again:?}");
     assert_eq!(again["taken_back"], json!(1), "{again:?}");
     let human = machine.run(["import", without.to_str().unwrap()]);

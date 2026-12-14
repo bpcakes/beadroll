@@ -1,6 +1,3 @@
-//! The `compat` subject's tests of the core: comment ids in the Beads export, what an import plans for
-//! a file, and what its dry run says about one.
-
 mod export_extras;
 mod import_plan;
 mod json_round_trip;
@@ -12,7 +9,6 @@ mod comment_ids {
     use beadroll_test_support::events::{Event, id_at};
     use beadroll_test_support::json;
 
-    /// The exported id of a comment, by its text.
     fn exported(journal: &Journal, text: &str) -> Value {
         let state = replay(journal.clone()).unwrap();
         let records = state.hydrated().unwrap().export_records();
@@ -30,7 +26,6 @@ mod comment_ids {
         comment.unwrap()["id"].clone()
     }
 
-    /// An exported comment's id stays what it was after a later comment whose clock went back.
     #[test]
     fn existing_comment_export_id_survives_clock_skewed_new_comment() {
         let (create, first, later) = (id_at(1000, 0), id_at(3000, 0), id_at(2000, 0));
@@ -80,8 +75,6 @@ mod comment_ids {
     }
 }
 
-/// What `--dry-run` says of an import (roll-dih8.26): every problem the import would be refused for,
-/// and what it would bring.
 mod import_dry_run {
     use beadroll_core::import::dry_run::{preview, problems};
     use beadroll_core::import::{plan_import, read_records};
@@ -92,7 +85,6 @@ mod import_dry_run {
     use beadroll_test_support::events::{Event, id};
     use beadroll_test_support::json;
 
-    /// A tracker `ex` with issue `ex-1`, which depends on `ex-9` by key, as an import leaves it.
     fn tracker() -> State {
         let events = [
             Event::new(&id(1), "init")
@@ -120,7 +112,6 @@ mod import_dry_run {
         replay(journal).unwrap()
     }
 
-    /// Whether the import itself takes `text` into `state`.
     fn imports(state: &State, text: &str) -> bool {
         read_records(text, "f")
             .and_then(|records| plan_import(state, &records))
@@ -134,7 +125,6 @@ mod import_dry_run {
         let cases = [
             (format!("{fine}\n"), 0),
             (format!("{fine}\n{{not json\n"), 1),
-            // Beads memory records have no id: each is a problem (roll-dih8.16)
             (
                 format!(
                     "{fine}\n{{\"_type\":\"memory\",\"key\":\"a\"}}\n{{\"_type\":\"memory\",\"key\":\"b\"}}\n"
@@ -152,7 +142,6 @@ mod import_dry_run {
                 format!("{fine}\n{{\"id\":\"ex-3\",\"title\":\"x\",\"comments\":[1]}}\n"),
                 1,
             ),
-            // a create bead would refuse to write: the planner's check
             (
                 format!("{fine}\n{{\"id\":\"ex-3\",\"title\":\"x\",\"priority\":\"high\"}}\n"),
                 1,
@@ -186,7 +175,6 @@ mod import_dry_run {
     fn the_preview_counts_what_is_new_known_unowned_and_waiting() {
         let state = tracker();
         let text = concat!(
-            // known: left as it is, but for the dependency it no longer lists
             "{\"id\":\"ex-1\",\"title\":\"one\"}\n",
             "{\"id\":\"ex-2\",\"title\":\"two\",\"status\":\"in_progress\",\"dependencies\":",
             "[{\"depends_on_id\":\"ex-8\",\"type\":\"blocks\"},{\"depends_on_id\":\"ex-1\",\"type\":\"blocks\"}]}\n",
@@ -203,7 +191,6 @@ mod import_dry_run {
         assert_eq!(statuses, [("closed", 1), ("in_progress", 1), ("open", 1)]);
         assert_eq!(would.unowned, ["ex-2"]);
         assert_eq!(would.waiting, ["ex-8"]);
-        // what the import would do agrees: three issues made, ex-1's dependency on ex-9 taken back
         let plan = plan_import(&state, &records).unwrap();
         assert_eq!(plan.imported, would.records - would.known);
         assert_eq!(

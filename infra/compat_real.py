@@ -5,7 +5,7 @@
 scratch repositories with no remotes. Writes results.json under --out. The bead it runs, and the preflight
 record of it before any data is written, are infra/selected.py's: the one BEAD_UNDER_TEST names (an absolute
 path), else the installed one."""
-import argparse, collections, json, os, pathlib, shutil, subprocess, sys, tempfile
+import argparse, json, os, pathlib, shutil, subprocess, tempfile
 import environment
 import selected
 from records import canonical
@@ -36,8 +36,8 @@ for src in sorted(P(args.documents).glob('*/.beads/issues.jsonl')):
  extra={'BEAD_WORKSPACE':'compat-'+name}
  # README's migration step as written: bead takes the prefix the records share, and br is given it
  r=run([bead,'init','--import',str(src),'--json'],case,extra)
- row={'name':name,'records':len(records),'bp_import_rc':r.returncode}
- if r.returncode:row['bp_error']=r.stderr
+ row={'name':name,'records':len(records),'bead_import_rc':r.returncode}
+ if r.returncode:row['bead_error']=r.stderr
  else:
   prefix=json.loads(r.stdout)['prefix']
   output=run([bead,'export'],case,extra);exported=[json.loads(l) for l in output.stdout.splitlines() if l.strip()]
@@ -45,20 +45,20 @@ for src in sorted(P(args.documents).glob('*/.beads/issues.jsonl')):
   if not row['roundtrip_equal']:
    row['differences']=[{'id':a['id'],'fields':[k for k in a.keys()|b.keys() if a.get(k)!=b.get(k)]}for a,b in zip(canon(records),canon(exported)) if a!=b]
   (case/'bead-export.jsonl').write_text(output.stdout)
-  bp_ready=run([bead,'ready','--json'],case,extra);bp_blocked=run([bead,'blocked','--json'],case,extra)
+  bead_ready=run([bead,'ready','--json'],case,extra);bead_blocked=run([bead,'blocked','--json'],case,extra)
   init=run([br,'init','--prefix',prefix,'--json'],case);row['br_init_rc']=init.returncode
   (case/'.beads/issues.jsonl').write_bytes(src.read_bytes())
   imp=run([br,'sync','--import-only','--json'],case);row['br_source_import_rc']=imp.returncode
   if imp.returncode:row['br_source_error']=imp.stderr
   else:
    ready=run([br,'ready','--limit','0','--json'],case);blocked=run([br,'blocked','--limit','0','--json'],case)  # both default to 50
-   row['ready_equal']=keys(ready)==keys(bp_ready);row['blocked_equal']=keys(blocked)==keys(bp_blocked)
-   row['ready_counts']=[len(keys(ready)),len(keys(bp_ready))];row['blocked_counts']=[len(keys(blocked)),len(keys(bp_blocked))]
-   if not row['ready_equal']:row['ready_differences']={'br_only':sorted(set(keys(ready))-set(keys(bp_ready))),'bp_only':sorted(set(keys(bp_ready))-set(keys(ready)))}
-   if not row['blocked_equal']:row['blocked_differences']={'br_only':sorted(set(keys(blocked))-set(keys(bp_blocked))),'bp_only':sorted(set(keys(bp_blocked))-set(keys(blocked)))}
+   row['ready_equal']=keys(ready)==keys(bead_ready);row['blocked_equal']=keys(blocked)==keys(bead_blocked)
+   row['ready_counts']=[len(keys(ready)),len(keys(bead_ready))];row['blocked_counts']=[len(keys(blocked)),len(keys(bead_blocked))]
+   if not row['ready_equal']:row['ready_differences']={'br_only':sorted(set(keys(ready))-set(keys(bead_ready))),'bead_only':sorted(set(keys(bead_ready))-set(keys(ready)))}
+   if not row['blocked_equal']:row['blocked_differences']={'br_only':sorted(set(keys(blocked))-set(keys(bead_blocked))),'bead_only':sorted(set(keys(bead_blocked))-set(keys(blocked)))}
   if imp.returncode:
    (case/'.beads/issues.jsonl').write_text(output.stdout)
-   eximp=run([br,'sync','--import-only','--json'],case);row['br_bp_export_import_rc']=eximp.returncode;row['br_bp_export_error']=eximp.stderr
+   eximp=run([br,'sync','--import-only','--json'],case);row['br_bead_export_import_rc']=eximp.returncode;row['br_bead_export_error']=eximp.stderr
   (case/'.beads/issues.jsonl').write_text(output.stdout)
   row['bv']={}
   for mode in ('triage','plan','insights'):

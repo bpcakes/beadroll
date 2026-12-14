@@ -1,13 +1,3 @@
-//! The segment reader (roll-k2wy.14.4). Any bytes, read as a journal segment and as an attempt
-//! file: what cannot be read is reported, never a panic; an attempt read whole holds what the
-//! segment reader reads of the same bytes; the values read, written again as journal lines, read
-//! back alike with nothing reported. Then what was read goes where a store would find it, each
-//! record in the journal of the machine it names, and is replayed, which is total: whichever order
-//! the journals are read in, with each journal's own order kept, the state answers alike (what
-//! could not be used compared as a set, being reported in the order found), unless an input has an
-//! id that roll-k2wy.14.14 lets the journals' order place, whose orders are not compared at all;
-//! its export is written and read back by the importer's reader; and the projection of the same
-//! journal, encoded and decoded with its texts read back, answers as replay does.
 #![no_main]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,13 +8,9 @@ use beadroll_core::journal::{Journal, JournalOrder, read_attempt, read_segment};
 use beadroll_core::json::{self, Format, Value};
 use beadroll_core::projection::{Projection, project};
 use beadroll_core::replay::replay;
-use beadroll_fuzz::{
-    MACHINE, all_identical, answers, attempt_path, first_difference, segment_path,
-};
+use beadroll_fuzz::{MACHINE, answers, attempt_path, first_difference, segment_path};
 use libfuzzer_sys::fuzz_target;
 
-/// The machine in whose journal `record` is found: the one it names, as a store holding it would
-/// find it, or [`MACHINE`] when it names none that can be a folder.
 fn machine_of(record: &Value) -> &str {
     let named = record.get("replica").and_then(Value::as_str);
     named
@@ -32,13 +18,6 @@ fn machine_of(record: &Value) -> &str {
         .unwrap_or(MACHINE)
 }
 
-/// Whether an id of `records` has several contents, not exactly one of them its writer's own (a
-/// valid event in the journal of the machine it names), in two journals or more: the journal then
-/// places it by the first own copy it found, or the first copy, so the order the journals were read
-/// in, which a store keeps the same, their names', decides which issue its stand-in names, which
-/// chain holds it and what its integrity row says, and with the issue all that issue answers
-/// (roll-k2wy.14.14). Copies in one journal are read in its order whatever the order of the
-/// journals.
 fn placed_by_order(records: &[Value]) -> bool {
     #[derive(Default)]
     struct Copies<'r> {
@@ -69,7 +48,10 @@ fuzz_target!(|data: &[u8]| {
     let read = read_segment(data, &segment_path(1), Some(&mut problems));
     let attempt = read_attempt(data, &attempt_path(), Some(&mut problems));
     if !attempt.is_empty() {
-        assert!(all_identical(&attempt, &read), "an attempt read otherwise");
+        assert!(
+            json::all_identical(&attempt, &read),
+            "an attempt read otherwise"
+        );
     }
     let lines = beadroll_fuzz::lines(&read);
     problems.clear();
@@ -79,11 +61,10 @@ fuzz_target!(|data: &[u8]| {
         "lines bead wrote are reported: {problems:?}"
     );
     assert!(
-        all_identical(&again, &read),
+        json::all_identical(&again, &read),
         "lines bead wrote read back otherwise"
     );
 
-    // Each record in the journal of the machine it names, the attempt's in an attempt file.
     let mut machines: Vec<(String, Vec<&Value>)> = Vec::new();
     for value in &read {
         let machine = machine_of(value);
@@ -112,13 +93,10 @@ fuzz_target!(|data: &[u8]| {
     };
     let first = journal(&machines);
     let Ok(state) = replay(first.clone()) else {
-        return; // a renamed copy found no free key: reported as KEY_SPACE
+        return;
     };
     let said = answers(&state);
 
-    // The same records as a store's files hold them, each machine's lines a segment and the
-    // attempt's an attempt file, read straight into the journal (roll-lqjj.53.1): what the journal
-    // keeps of a line is what it keeps of the value read from it.
     let mut typed = Journal::new();
     for (machine, records) in &machines {
         let segment = beadroll_fuzz::lines(records.iter().copied());
@@ -140,14 +118,11 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 
-    let export = beadroll_fuzz::lines(
-        state
-            .hydrated()
-            .unwrap()
-            .export_records()
-            .into_iter()
-            .map(Value::from),
-    );
+    let export = state
+        .hydrated()
+        .unwrap()
+        .export_jsonl()
+        .expect("the export is written");
     if let Err(error) = read_records(&export, "export.jsonl") {
         panic!("bead's own export is refused: {error}");
     }

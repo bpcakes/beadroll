@@ -1,21 +1,13 @@
-//! G39: the password of a remote in git's `<transport>::<address>` form (`https::https://user:pw@
-//! host/...`) is dropped exactly as the plain URL's is: never stored, shown, committed or handed to
-//! git.
-
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use beadroll_test_support::{Json, Machine, Sandbox, parse_json};
+use beadroll_test_support::{Json, Machine, Sandbox};
 
-/// The `Authorization` headers a recording server has seen, one per request, `None` for a request
-/// that carried none.
+use crate::fixtures::{meta_path, read_json};
+
 type Seen = Arc<Mutex<Vec<Option<String>>>>;
 
-/// A local HTTP/1.0 server that answers GET with 401 until credentials arrive, then 404. Returns
-/// its port and recorded Authorization headers. Each response closes the connection; other
-/// methods return 501 without being recorded.
 fn recording_server() -> (u16, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -64,28 +56,22 @@ fn recording_server() -> (u16, Seen) {
     (port, seen)
 }
 
-/// `PLAIN`: an https remote with a user and a password.
 const PLAIN: &str = "https://alice:supersecret@example.invalid/org/repo.git";
 
-/// `HELPER`: `PLAIN` in git's `<transport>::<address>` form, where git-remote-https gets the
-/// address as is.
 fn helper() -> String {
     format!("https::{PLAIN}")
 }
 
-/// The sandbox, and an empty global git config, so that no credential
-/// helper or askpass comes from the developer's own config.
 struct Fixture {
     sandbox: Sandbox,
-    gitconfig: PathBuf,
+    gitconfig: super::Env,
     count: usize,
 }
 
 impl Fixture {
     fn new() -> Fixture {
         let sandbox = crate::sandbox();
-        let gitconfig = sandbox.root().join("empty-gitconfig");
-        std::fs::write(&gitconfig, "").unwrap();
+        let gitconfig = super::scratch_git_config(&sandbox, &[]);
         Fixture {
             sandbox,
             gitconfig,
@@ -93,44 +79,24 @@ impl Fixture {
         }
     }
 
-    /// `initialised`: a new machine after `init --remote URL`, and what init printed.
     fn initialised(&mut self, url: &str, more: &[&str]) -> (Machine, String) {
         self.count += 1;
         let mut machine = Machine::new(&self.sandbox, &format!("m{}", self.count));
-        machine
-            .extra
-            .insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-        machine
-            .extra
-            .insert("GIT_CONFIG_GLOBAL".into(), self.gitconfig.clone().into());
+        machine.extra.extend(self.gitconfig.clone());
         machine.extra.insert("GIT_ASKPASS".into(), "".into());
         let args = ["init", "--prefix", "ex", "--remote", url];
         let made = machine.run(args.iter().chain(more));
-        assert_eq!(made.returncode(), 0, "{}", made.stderr);
+        made.assert_ok();
         let said = made.stdout + &made.stderr;
         (machine, said)
     }
 }
 
-/// The `remote` member of `document`, which must be text.
 fn remote(document: &Json) -> String {
     let remote = document["remote"].as_str();
     remote.expect("a remote, as text").to_owned()
 }
 
-/// The first `meta.json` in `machine`'s home.
-fn meta(machine: &Machine) -> Json {
-    let entries = std::fs::read_dir(machine.home()).unwrap();
-    let path = entries
-        .map(|entry| entry.unwrap().path().join("meta.json"))
-        .find(|path| path.exists())
-        .expect("a store's meta.json");
-    parse_json(&std::fs::read_to_string(path).unwrap()).unwrap()
-}
-
-/// G39: the password of `https::https://user:pw@host/...` must be dropped exactly as for
-/// `https://user:pw@host/...`: not kept in meta.json, not shown by info, with the `https::`
-/// prefix kept.
 #[test]
 fn password_in_transport_url_is_not_stored_or_shown() {
     let mut fixture = Fixture::new();
@@ -140,10 +106,9 @@ fn password_in_transport_url_is_not_stored_or_shown() {
     for url in [helper(), PLAIN.to_owned()] {
         let (machine, printed) = fixture.initialised(&url, &[]);
         said.push(printed);
-        stored.push(remote(&meta(&machine)));
-        let info = machine.run(["info", "--json"]);
-        assert_eq!(info.returncode(), 0, "{}", info.stderr);
-        shown.push(remote(&parse_json(&info.stdout).unwrap()));
+        stored.push(remote(&read_json(&meta_path(&machine))));
+        let info = machine.run_json(["info"]);
+        shown.push(remote(&info.assert_json()));
     }
     let [stored_helper, stored_plain] = &stored[..] else {
         panic!("two remotes stored")
@@ -164,8 +129,6 @@ fn password_in_transport_url_is_not_stored_or_shown() {
     assert_eq!(dropped[0], dropped[1], "{said:?}");
 }
 
-/// G39: `init --tracked --remote https::https://user:pw@host/...` must not write the password
-/// into .beadroll.json, the file bead tells the user to commit.
 #[test]
 fn password_in_transport_url_is_not_committed() {
     let mut fixture = Fixture::new();
@@ -173,7 +136,7 @@ fn password_in_transport_url_is_not_committed() {
     for url in [helper(), PLAIN.to_owned()] {
         let (machine, _) = fixture.initialised(&url, &["--tracked", "--json"]);
         let config = machine.checkout().join(".beadroll.json");
-        let config = parse_json(&std::fs::read_to_string(config).unwrap()).unwrap();
+        let config = read_json(&config);
         configs.push(remote(&config));
     }
     let [with_helper, plain] = &configs[..] else {
@@ -186,16 +149,13 @@ fn password_in_transport_url_is_not_committed() {
     assert_eq!(*with_helper, format!("https::{plain}"));
 }
 
-/// G39: bead must not hand git the password of `http::http://user:pw@host/...` (git sends it
-/// as Basic auth), nor print it when the sync fails.
 #[test]
 fn password_in_transport_url_is_not_handed_to_git() {
     let mut fixture = Fixture::new();
     let (port, seen) = recording_server();
-    let url = format!("http::http://alice:secret-g39@127.0.0.1:{port}/org/repo.git");
+    let url = format!("http::http://alice:transport-secret@127.0.0.1:{port}/org/repo.git");
     let (machine, _) = fixture.initialised(&url, &["--json"]);
     let synced = machine.run(["sync"]);
-    // the server never accepts; only what it was sent matters
     assert_ne!(synced.returncode(), 0, "{}", synced.stdout);
     let seen = seen.lock().unwrap().clone();
     assert!(!seen.is_empty(), "git never reached the recording server");
@@ -205,5 +165,5 @@ fn password_in_transport_url_is_not_handed_to_git() {
         "git was handed the password and sent it to the server: {sent:?}"
     );
     let printed = synced.stdout + &synced.stderr;
-    assert!(!printed.contains("secret-g39"), "{printed}");
+    assert!(!printed.contains("transport-secret"), "{printed}");
 }

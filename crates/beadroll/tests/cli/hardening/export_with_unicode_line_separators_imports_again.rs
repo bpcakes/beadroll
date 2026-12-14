@@ -1,22 +1,15 @@
-//! G31: an export whose text holds U+2028, U+2029 or U+0085 imports again, and a Beads file with
-//! CRLF line ends and blank lines between its records is read whole.
-
 use beadroll_core::json::{Format, write};
 use beadroll_test_support::{Json, Machine, json, json_line, last_line, parse_json, printed_id};
 
-/// Titles holding U+2028, U+2029 and U+0085 (escapes only: raw ones would be split
-/// by line-based tools).
+use crate::fixtures::comment_texts;
+
 fn titles() -> [&'static str; 3] {
     ["line\u{2028}sep", "para\u{2029}sep", "nel\u{0085}x"]
 }
 
-/// G31: `export` writes U+2028/U+2029/U+0085 raw inside JSON strings (valid JSONL), but `import`
-/// splits the file at Unicode line boundaries, so bead cannot import its own export.
 #[test]
 fn own_export_with_unicode_line_separators_imports_again() {
-    let sandbox = crate::sandbox();
-    let src = Machine::new(&sandbox, "g31src");
-    src.bead(["init", "--prefix", "ex"]);
+    let (sandbox, src) = crate::tracker("src");
     let mut keys = Vec::new();
     for title in titles() {
         let description = format!("d:{title}");
@@ -26,26 +19,22 @@ fn own_export_with_unicode_line_separators_imports_again() {
     }
     let out = sandbox.root().join("export.jsonl");
     let out = out.to_str().expect("a UTF-8 path");
-    let proc = src.run(["export", "-o", out, "--json"]);
-    assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
+    let proc = src.run_json(["export", "-o", out]);
+    proc.assert_ok();
     let raw = std::fs::read(out).unwrap();
-    // three records, three physical lines
     assert_eq!(raw.iter().filter(|byte| **byte == b'\n').count(), 3);
-    // written raw, which is valid JSON
     let separator = "\u{2028}".as_bytes();
     let written_raw = raw.windows(separator.len()).any(|w| w == separator);
     assert!(written_raw, "{}", String::from_utf8_lossy(&raw));
-    let dst = Machine::new(&sandbox, "g31dst");
-    // its own tracker: not a second machine of the source's
+    let dst = Machine::new(&sandbox, "dst");
     dst.bead(["init", "--prefix", "zz", "--offline"]);
-    let proc = dst.run(["import", out, "--offline", "--json"]);
+    let proc = dst.run_json(["import", out, "--offline"]);
     assert_eq!(
         proc.returncode(),
         0,
         "bead could not import its own export: {}",
         last_line(&proc.stderr)
     );
-    // (--offline: the result also counts the unpublished)
     let imported = parse_json(&proc.stdout).unwrap();
     assert_eq!(imported["imported"].as_i64(), Some(3), "{}", proc.stdout);
     for (title, key) in &keys {
@@ -53,17 +42,10 @@ fn own_export_with_unicode_line_separators_imports_again() {
         assert_eq!(issue["title"].as_str(), Some(*title));
         let description = format!("d:{title}");
         assert_eq!(issue["description"].as_str(), Some(description.as_str()));
-        let comments = issue["comments"].as_array().expect("the issue's comments");
-        let texts: Vec<&str> = comments
-            .iter()
-            .map(|comment| comment["text"].as_str().expect("a comment's text"))
-            .collect();
-        assert_eq!(texts, [format!("c:{title}")]);
+        assert_eq!(comment_texts(&issue), [format!("c:{title}")]);
     }
 }
 
-/// G31: `init --import` of a br-written record whose title holds a raw U+2028 fails as invalid
-/// JSONL. CRLF line ends and blank lines must keep working.
 #[test]
 fn init_import_of_a_br_export_with_a_raw_line_separator() {
     let sandbox = crate::sandbox();
@@ -76,7 +58,6 @@ fn init_import_of_a_br_export_with_a_raw_line_separator() {
         "created_at": "2026-10-07T18:24:00Z",
         "updated_at": "2026-10-07T18:24:00Z",
     });
-    // `record` with another id and title: the same members in the same places
     let mut other = record.clone();
     let Json::Object(members) = &mut other else {
         panic!("a record is an object")
@@ -84,15 +65,14 @@ fn init_import_of_a_br_export_with_a_raw_line_separator() {
     members.insert("id".into(), Json::from("bx-crlf"));
     members.insert("title".into(), Json::from("plain"));
     let path = sandbox.root().join("issues.jsonl");
-    // Write the first record with raw Unicode and the second with ASCII escapes.
     let mut bytes = write(&record, Format::SPACED).unwrap().into_bytes();
     bytes.extend_from_slice(b"\r\n\n");
     bytes.extend(json_line(&other).into_bytes());
     bytes.extend_from_slice(b"\r\n");
     std::fs::write(&path, bytes).unwrap();
-    let machine = Machine::new(&sandbox, "g31br");
+    let machine = Machine::new(&sandbox, "br-import");
     let path = path.to_str().expect("a UTF-8 path");
-    let proc = machine.run(["init", "--prefix", "bx", "--import", path, "--json"]);
+    let proc = machine.run_json(["init", "--prefix", "bx", "--import", path]);
     assert_eq!(
         proc.returncode(),
         0,

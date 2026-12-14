@@ -1,13 +1,7 @@
-//! Texts laid out at a width: columns, hanging indents, stacking, and none at all.
-
 use super::*;
+use crate::testing::texts;
 
-/// The lines' texts.
-fn texts(lines: Vec<Line>) -> Vec<String> {
-    lines.iter().map(Line::text).collect()
-}
-
-const ROWS: &[Row] = &[
+const ROWS: &[Row<'static>] = &[
     row(
         "Find",
         "ready [ID]",
@@ -82,7 +76,7 @@ fn a_long_term_has_its_line_and_brackets_and_hyphens_hold() {
         ),
     ];
     assert_eq!(
-        texts(table(rows, Some(40))),
+        texts(&table(rows, Some(40))),
         [
             "short  fits",
             "create TITLE [--parent P]",
@@ -90,7 +84,6 @@ fn a_long_term_has_its_line_and_brackets_and_hyphens_hold() {
             "       a long one",
         ]
     );
-    // no break after a hyphen, inside a word or inside brackets
     assert_eq!(
         paragraph("parent-child [-l LABEL] supercalifragilistic", Some(12)),
         "parent-child\n[-l LABEL]\nsupercalifragilistic"
@@ -100,7 +93,7 @@ fn a_long_term_has_its_line_and_brackets_and_hyphens_hold() {
 #[test]
 fn wide_characters_take_two_columns() {
     let rows = &[row("", "寛寛", "x"), row("", "ab", "y")];
-    assert_eq!(texts(table(rows, None)), ["寛寛  x", "ab    y"]);
+    assert_eq!(texts(&table(rows, None)), ["寛寛  x", "ab    y"]);
     assert_eq!(paragraph("寛寛 寛寛", Some(6)), "寛寛\n寛寛");
 }
 

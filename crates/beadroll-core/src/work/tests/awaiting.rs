@@ -1,23 +1,13 @@
-//! The imported dependencies that wait for keys (roll-lqjj.18): a create visits the entries its key
-//! settles and a removal by key the entries for that key, and nothing else waiting.
-
 use super::super::Work;
-use super::{History, grows_linearly, key, one_at_a_time};
-use crate::json::{Object, Value};
+use super::{History, blockers, grows_linearly, key, one_at_a_time};
 use crate::replay::replay;
 
-/// Whether generated dependencies name keys later brought by the history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AwaitedKeys {
-    /// Keys that never come.
     Missing,
-    /// Keys the second half of the history brings.
     Brought,
 }
 
-/// The history of `issues` creates whose imports each wait for a key no issue has: the first
-/// half's for the keys the second half brings when `brought` is `AwaitedKeys::Brought`, and for keys that never come
-/// otherwise.
 fn waiting(issues: usize, brought: AwaitedKeys) -> History {
     let mut history = History::new();
     let half = issues / 2;
@@ -74,13 +64,10 @@ fn a_projection_taking_awaited_keys_one_create_a_batch_visits_their_entries_alon
 fn removals_by_key_visit_the_entries_for_that_key_alone() {
     let build = |keys: usize| {
         let mut history = History::new();
-        let named: Vec<(String, &str)> = (0..keys).map(|n| (key(n), "blocks")).collect();
+        let named = blockers(0..keys);
         let issue = history.create("ex-waits", &named, &[]);
         for (named, kind) in named {
-            let mut data = Object::new();
-            data.insert("key".into(), Value::from(named));
-            data.insert("type".into(), Value::from(kind));
-            history.add("dep_remove", Some(issue), data);
+            history.remove_named(issue, named, kind);
         }
         history.journal()
     };

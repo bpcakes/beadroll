@@ -1,52 +1,34 @@
-//! F01, F02, E12, E13 and a verified property: the retry of an accepted command is recognised by
-//! its receipt (`pending/*.command`), whatever failed or ran in between, whatever the locale, and
-//! whatever standard input held, and a retry whose file changed is a new request. The first attempt
-//! stops on the crash hook `BEAD_TEST_CRASH_AFTER_PUSH`, which any bead under test implements: exit
-//! status 99 once the remote has taken the push.
+use std::path::Path;
 
-use beadroll_store::glob_ending;
-use beadroll_test_support::{Invocation, Machine, printed_id};
+use beadroll_test_support::{Machine, json, path_text, printed_id};
 
-use super::fixtures::{count, machine, ops};
+use super::fixtures::{count, machine, non_retryable_error, ops, plant_accepted_attempt};
+use crate::fixtures::{crash_after_push, crashing_after_push, in_locale, pending_receipts, titles};
 
-/// `bead ARGS` from `machine`, stopped by the crash hook right after its push was accepted.
-fn crashing_after_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'m> {
-    machine.cmd(args).env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-}
-
-/// How many `.command` receipts `machine`'s store keeps in `pending/`.
 fn receipts(machine: &Machine) -> usize {
-    glob_ending(&machine.store().join("pending"), ".command").len()
+    pending_receipts(machine).len()
 }
 
-/// F01: a failed command must not make a retry of an accepted command look new.
 #[test]
 fn failed_command_does_not_forget_an_accepted_retry() {
-    let sandbox = crate::sandbox();
-    let owner = machine(&sandbox, "f01");
-    let key = printed_id(owner.bead(["create", "close once"]));
-    owner.bead(["sync"]);
-    let close = ["update", &key, "--claim", "--status", "closed", "--json"];
-    let crashed = crashing_after_push(&owner, &close).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
-    let missed = owner.run(["claim", "missing-id", "--json"]);
-    assert_ne!(missed.returncode(), 0, "{}", missed.stdout);
-    assert_eq!(receipts(&owner), 1);
-    let retry = owner.run(close);
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    let retry = |m: &Machine, update: &[&str]| {
+        m.sync();
+        crash_after_push(m, update);
+        let missed = m.run_json(["claim", "missing-id"]);
+        assert_ne!(missed.returncode(), 0, "{}", missed.stdout);
+        assert_eq!(receipts(m), 1);
+        m.run(update).assert_ok();
+    };
+    let (sandbox, owner) = crate::tracker("owner");
+    let key = owner.create("close once");
+    retry(&owner, &claiming_update(&key, "--status", "closed"));
     assert_eq!(count(&ops(&owner, &key), "close"), 1);
 
-    let parent = machine(&sandbox, "f01-parent");
-    let first = printed_id(parent.bead(["create", "first"]));
-    let second = printed_id(parent.bead(["create", "second"]));
+    let parent = machine(&sandbox, "parent");
+    let first = parent.create("first");
+    let second = parent.create("second");
     let child = printed_id(parent.bead(["create", "child", "--parent", &first]));
-    parent.bead(["sync"]);
-    let move_child = ["update", &child, "--claim", "--parent", &second, "--json"];
-    let crashed = crashing_after_push(&parent, &move_child).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
-    parent.run(["claim", "missing-id", "--json"]);
-    let retry = parent.run(move_child);
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    retry(&parent, &claiming_update(&child, "--parent", &second));
     assert_eq!(
         parent.show(&child).get("parent").and_then(|p| p.as_str()),
         Some(second.as_str())
@@ -54,228 +36,137 @@ fn failed_command_does_not_forget_an_accepted_retry() {
     assert_eq!(count(&ops(&parent, &child), "dep_remove"), 1);
 }
 
-/// F02: a retry decodes the same file as the same request, whatever the locale.
+fn claiming_update<'a>(key: &'a str, option: &'a str, value: &'a str) -> [&'a str; 6] {
+    ["update", key, "--claim", option, value, "--json"]
+}
+
 #[test]
 fn locale_retry_keeps_the_accepted_description() {
     let sandbox = crate::sandbox();
     let body = sandbox.root().join("cafe.txt");
     std::fs::write(&body, "café body\n".as_bytes()).unwrap();
     let body = body.to_str().unwrap();
-    let latin = machine(&sandbox, "f02-latin");
-    let key = printed_id(latin.bead(["create", "locale"]));
-    latin.bead(["sync"]);
-    let describe = [
-        "update",
-        &key,
-        "--claim",
-        "--description-file",
-        body,
-        "--json",
-    ];
-    let crashed = crashing_after_push(&latin, &describe).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
-    let retry = latin
-        .cmd(describe)
-        .env("LC_ALL", "en_US.ISO8859-1")
-        .env("LANG", "en_US.ISO8859-1")
-        .env("PYTHONUTF8", "0")
-        .env("PYTHONCOERCECLOCALE", "0")
-        .run();
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
-    assert_eq!(
-        latin.show(&key).get("description").and_then(|d| d.as_str()),
-        Some("café body\n")
-    );
-    assert_eq!(count(&ops(&latin, &key), "set"), 1);
-
-    let sea = machine(&sandbox, "f02-c");
-    let key = printed_id(sea.bead(["create", "locale c"]));
-    sea.bead(["sync"]);
-    let describe = [
-        "update",
-        &key,
-        "--claim",
-        "--description-file",
-        body,
-        "--json",
-    ];
-    let crashed = crashing_after_push(&sea, &describe).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
-    let retry = sea
-        .cmd(describe)
-        .env("LC_ALL", "C")
-        .env("LANG", "C")
-        .env("PYTHONUTF8", "0")
-        .env("PYTHONCOERCECLOCALE", "0")
-        .run();
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
-    assert!(!retry.crashed(), "{}", retry.stderr);
-    assert_eq!(
-        sea.show(&key).get("description").and_then(|d| d.as_str()),
-        Some("café body\n")
-    );
-    // the accepted description kept, as for Latin-1, not written again by a new request
-    assert_eq!(count(&ops(&sea, &key), "set"), 1);
+    for (name, title, locale) in [
+        ("latin", "locale", "en_US.ISO8859-1"),
+        ("c-locale", "locale c", "C"),
+    ] {
+        let m = machine(&sandbox, name);
+        let key = m.create(title);
+        m.sync();
+        let describe = claiming_update(&key, "--description-file", body);
+        crash_after_push(&m, &describe);
+        let retry = in_locale(m.cmd(describe), locale).run();
+        retry.assert_ok();
+        assert!(!retry.crashed(), "{locale}: {}", retry.stderr);
+        assert_eq!(
+            m.show(&key)["description"].as_str(),
+            Some("café body\n"),
+            "{locale}"
+        );
+        assert_eq!(count(&ops(&m, &key), "set"), 1, "{locale}");
+    }
 }
 
-/// Verified (no finding): another thread, a sync, changed stdin and `--json` do not confuse a
-/// receipt.
+#[track_caller]
+fn retry_changed_file(m: &Machine, key: &str, body: &Path, before_retry: impl FnOnce()) {
+    m.sync();
+    std::fs::write(body, "first body").unwrap();
+    let describe = claiming_update(key, "--description-file", path_text(body));
+    crash_after_push(m, &describe);
+    before_retry();
+    std::fs::write(body, "second body").unwrap();
+    m.run(describe).assert_ok();
+    assert_eq!(m.show(key)["description"].as_str(), Some("second body"));
+}
+
 #[test]
 fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
-    let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "receipt-ok");
-    let key = printed_id(m.bead(["create", "receipt"]));
-    m.bead(["sync"]);
-    let body = sandbox.root().join("body.txt");
-    std::fs::write(&body, "first body").unwrap();
-    let path = body.to_str().unwrap();
-    let describe = [
-        "update",
-        &key,
-        "--claim",
-        "--description-file",
-        path,
-        "--json",
-    ];
-    let crashed = crashing_after_push(&m, &describe).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
-    let other = m
-        .cmd(["claim", "missing-id", "--json"])
-        .thread("other-thread")
-        .run();
-    assert_ne!(other.returncode(), 0, "{}", other.stdout);
-    assert_eq!(receipts(&m), 1);
-    let synced = m.run(["sync", "--json"]);
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
-    assert_eq!(receipts(&m), 1);
-    std::fs::write(&body, "second body").unwrap();
-    let retry = m.run(describe);
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
-    assert_eq!(m.show(&key)["description"].as_str(), Some("second body"));
+    let (sandbox, m) = crate::tracker("receipt-ok");
+    let key = m.create("receipt");
+    retry_changed_file(&m, &key, &sandbox.root().join("body.txt"), || {
+        let other = m
+            .cmd(["claim", "missing-id"])
+            .thread("other-thread")
+            .run_json();
+        assert_ne!(other.returncode(), 0, "{}", other.stdout);
+        assert_eq!(receipts(&m), 1);
+        let synced = m.run_json(["sync"]);
+        synced.assert_ok();
+        assert_eq!(receipts(&m), 1);
+    });
 
     let piped = machine(&sandbox, "receipt-stdin");
-    let key = printed_id(piped.bead(["create", "stdin"]));
-    piped.bead(["sync"]);
-    let from_stdin = [
-        "update",
-        &key,
-        "--claim",
-        "--description-file",
-        "-",
-        "--json",
-    ];
+    let key = piped.create("stdin");
+    piped.sync();
+    let from_stdin = claiming_update(&key, "--description-file", "-");
     let crashed = crashing_after_push(&piped, &from_stdin)
         .stdin("stdin one")
         .run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crashed.assert_exit(99);
     let retry = piped.cmd(from_stdin).stdin("stdin two").run();
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    retry.assert_ok();
     assert_eq!(piped.show(&key)["description"].as_str(), Some("stdin two"));
 
     let flagged = machine(&sandbox, "receipt-json");
-    let key = printed_id(flagged.bead(["create", "json flag"]));
-    flagged.bead(["sync"]);
+    let key = flagged.create("json flag");
+    flagged.sync();
     let crashed =
         crashing_after_push(&flagged, &["update", &key, "--claim", "--title", "once"]).run();
-    let retry = flagged.run(["update", &key, "--claim", "--title", "once", "--json"]);
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    let retry = flagged.run(claiming_update(&key, "--title", "once"));
+    crashed.assert_exit(99);
+    retry.assert_ok();
     assert_eq!(count(&ops(&flagged, &key), "set"), 1);
 }
 
-/// E12: rendering in a reduced locale must not report failure after committing.
 #[test]
 fn ascii_locale_cannot_turn_a_committed_create_into_failure() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "e12-ascii");
-    let result = machine
-        .cmd(["create", "committed but failed"])
-        .env("LC_ALL", "C")
-        .env("LANG", "C")
-        .env("PYTHONUTF8", "0")
-        .env("PYTHONCOERCECLOCALE", "0")
-        .run();
-    assert_eq!(result.returncode(), 0, "{}", result.stderr);
-    assert!(!result.crashed(), "{}", result.stderr);
-    let listed = machine.bead(["list", "--all", "--limit", "0"]).unwrap();
-    let issues = listed["issues"].as_array().expect("issues");
-    let titles: Vec<Option<&str>> = issues.iter().map(|i| i["title"].as_str()).collect();
-    assert_eq!(titles, [Some("committed but failed")]);
-    // and output is UTF-8 whatever the locale: a title that is not ASCII prints as its bytes
-    let accented = machine
-        .cmd(["create", "café"])
-        .env("LC_ALL", "C")
-        .env("LANG", "C")
-        .run();
-    assert_eq!(accented.returncode(), 0, "{}", accented.stderr);
-    let printed = machine
-        .cmd(["list"])
-        .env("LC_ALL", "C")
-        .env("LANG", "C")
-        .run();
-    assert!(printed.stdout.contains("café"), "{:?}", printed.stdout);
+    let (_sandbox, machine) = crate::tracker("ascii");
+    let run = |args: &[&str]| {
+        let output = in_locale(machine.cmd(args), "C").run();
+        output.assert_ok();
+        assert!(!output.crashed(), "{}", output.stderr);
+        output.stdout
+    };
+    run(&["create", "committed but failed"]);
+    assert_eq!(titles(&machine), ["committed but failed"]);
+    run(&["create", "café"]);
+    let printed = run(&["list"]);
+    assert!(printed.contains("café"), "{printed:?}");
 }
 
-/// E13: changed file input is a new semantic request after lost-ack recovery.
+/// An immediate retry has no intervening actor or sync to invalidate its receipt.
 #[test]
 fn receipt_identity_includes_resolved_file_content() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "e13-receipt-file");
-    let key = printed_id(machine.bead(["create", "receipt target"]));
-    machine.bead(["sync"]);
-    let body = sandbox.root().join("description.txt");
-    let file = body.display().to_string();
-    std::fs::write(&body, "first body").unwrap();
-    let update = [
-        "update",
+    let (sandbox, machine) = crate::tracker("receipt-file");
+    let key = machine.create("receipt target");
+    retry_changed_file(
+        &machine,
         &key,
-        "--claim",
-        "--description-file",
-        &file,
-        "--json",
-    ];
-    let first = machine
-        .cmd(update)
-        .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-        .run();
-    assert_eq!(first.returncode(), 99, "{}", first.stderr);
-    std::fs::write(&body, "second body").unwrap();
-    let retry = machine.run(update);
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
-    assert_eq!(
-        machine.show(&key)["description"].as_str(),
-        Some("second body")
+        &sandbox.root().join("description.txt"),
+        || {},
     );
 }
 
-/// A receipt that cannot be read is never taken for junk and deleted: under the lock it may be
-/// what a retry needs, so a later command is refused as `IO` naming it and the receipt stays, and
-/// once it can be read again the retry is still recognised.
 #[test]
 fn an_unreadable_receipt_is_kept_and_reported() {
     use std::os::unix::fs::PermissionsExt as _;
     if beadroll_test_support::skipped_as_root("a mode-000 file is readable to root") {
         return;
     }
-    let sandbox = crate::sandbox();
-    let owner = crate::rust_only(&sandbox, "unreadable");
-    owner.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(owner.bead(["create", "claimed once"]));
-    let other = printed_id(owner.bead(["create", "claimed after"]));
-    owner.bead(["sync"]);
+    let (_sandbox, owner) = crate::rust_only_tracker("unreadable");
+    let key = owner.create("claimed once");
+    let other = owner.create("claimed after");
+    owner.sync();
     let claim = ["claim", key.as_str(), "--json"];
     let crashed = owner
         .cmd(claim)
-        .env("BEAD_FAILPOINTS", "ownership.after-publish-ok=exit(99)")
+        .failpoints("ownership.after-publish-ok=exit(99)")
         .run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
-    let pending = owner.store().join("pending");
-    let receipt = glob_ending(&pending, ".command")
-        .pop()
-        .expect("the claim's receipt");
+    crashed.assert_exit(99);
+    let receipt = pending_receipts(&owner).pop().expect("the claim's receipt");
     let mode = |m: u32| std::fs::set_permissions(&receipt, std::fs::Permissions::from_mode(m));
     mode(0o000).expect("an unreadable receipt");
-    let refused = owner.run(["claim", other.as_str(), "--json"]);
+    let refused = owner.run_json(["claim", other.as_str()]);
     mode(0o600).expect("the receipt readable again");
     assert_eq!(
         beadroll_test_support::code(&refused),
@@ -285,10 +176,58 @@ fn an_unreadable_receipt_is_kept_and_reported() {
     );
     assert!(receipt.exists(), "the unreadable receipt was deleted");
     let retry = owner.run(claim);
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    retry.assert_ok();
     assert_eq!(
         count(&ops(&owner, &key), "claim"),
         1,
         "the retry was not recognised"
     );
+}
+
+#[test]
+fn corrupt_accepted_attempt_is_unresolved_and_not_retryable() {
+    let (_sandbox, a) = crate::rust_only_tracker("a");
+
+    let key = a.create("Attempt target");
+    a.sync();
+    let claim = ["claim", &key, "--json"];
+    let receipt = plant_accepted_attempt(&a, &claim, |_| json!({}));
+
+    let broken = a.run(claim);
+    let err_json = non_retryable_error(&broken, "UNRESOLVED");
+    assert!(
+        receipt.exists(),
+        "an unresolved attempt must keep its receipt"
+    );
+    assert!(
+        err_json["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("will not repair it")),
+        "corrupt accepted attempt must not prescribe bead sync retry: {err_json:?}"
+    );
+}
+
+#[test]
+fn claim_next_retry_with_context_or_fields_recognizes_accepted_claim() {
+    let (_sandbox, a) = crate::tracker("a");
+    let first = a.create_with("First ready", &["-p", "0"]);
+    let _second = a.create_with("Second ready", &["-p", "1"]);
+    a.sync();
+
+    crash_after_push(&a, &["claim", "--next", "--json"]);
+
+    let retried = a.expect_json(["claim", "--next", "--context", "--fields", "issue"]);
+    assert_eq!(
+        retried["issue"]["id"].as_str(),
+        Some(first.as_str()),
+        "retry with output flags must recognize the accepted claim: {retried:?}"
+    );
+    let claims = a.expect_json(["claims"]);
+    let held = claims["claims"].as_array().unwrap();
+    assert_eq!(
+        held.len(),
+        1,
+        "output flags on retry must not claim a second issue: {held:?}"
+    );
+    assert_eq!(held[0]["id"].as_str(), Some(first.as_str()));
 }

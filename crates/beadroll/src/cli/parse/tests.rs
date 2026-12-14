@@ -1,29 +1,39 @@
-//! What clap makes of command lines: the values commands read, their defaults, and the errors.
+mod receipts;
 
 use std::os::unix::ffi::OsStringExt as _;
+
+use beadroll_test_support::os_args;
 
 use super::*;
 use crate::cli::spec::COMMANDS;
 
-fn args(list: &[&str]) -> Vec<OsString> {
-    list.iter().map(OsString::from).collect()
+pub(super) fn with_globals(list: &[&str]) -> (Namespace, Globals) {
+    match parse(&os_args(list)) {
+        Parsed::Command(namespace, globals) => (namespace, globals),
+        other => panic!("{list:?}: {other:?}"),
+    }
 }
 
 fn parsed(list: &[&str]) -> Namespace {
-    match parse(&args(list)) {
-        Parsed::Command(namespace) => namespace,
-        other => panic!("{list:?}: {other:?}"),
-    }
+    with_globals(list).0
 }
 
 fn usage(list: &[&str]) -> String {
-    match parse(&args(list)) {
-        Parsed::Usage(usage) => String::from_utf8_lossy(&usage.message).into_owned(),
+    usage_with_globals(list).0
+}
+
+/// Returns the usage message and globals from the same rejected command line.
+pub(super) fn usage_with_globals(list: &[&str]) -> (String, Globals) {
+    match parse(&os_args(list)) {
+        Parsed::Usage(usage, globals) => (
+            String::from_utf8_lossy(&usage.message).into_owned(),
+            globals,
+        ),
         other => panic!("{list:?}: {other:?}"),
     }
 }
 
-fn text(namespace: &Namespace, dest: &str) -> Option<String> {
+pub(super) fn text(namespace: &Namespace, dest: &str) -> Option<String> {
     namespace
         .text(dest)
         .map(|t| t.to_string_lossy().into_owned())
@@ -41,11 +51,16 @@ fn texts(namespace: &Namespace, dest: &str) -> Vec<String> {
 fn the_table_builds_a_command_line_clap_accepts() {
     command(None).debug_assert();
     command(Some(40)).debug_assert();
+    strict_command().debug_assert();
     for spec in &COMMANDS {
         for arg in spec.args {
             let list = matches!(arg.nargs, Nargs::ZeroOrMore | Nargs::OneOrMore)
                 || arg.action == Action::Append;
-            assert!(!list || arg.kind == Kind::Text, "{}", arg.dest);
+            assert!(
+                !list || !matches!(arg.value, ArgValue::Flag | ArgValue::Int { .. }),
+                "{}",
+                arg.dest
+            );
         }
     }
 }
@@ -60,7 +75,7 @@ fn an_unambiguous_prefix_names_its_option() {
         "--acceptance-c",
         "a",
     ]);
-    assert_eq!(ns.spec.name, "create");
+    assert_eq!(ns.spec.id.as_str(), "create");
     assert_eq!(text(&ns, "description"), Some(String::new()));
     assert_eq!(text(&ns, "title"), Some("t".into()));
     assert_eq!(text(&ns, "title_pos"), Some("x".into()));
@@ -146,7 +161,6 @@ fn an_options_value_may_start_with_a_dash_and_a_positionals_after_a_double_dash(
         parsed(&["log", "--limit", "-2"]).int("limit"),
         Some(&Int::from(-2))
     );
-    // an issue id is not free text: a mistyped option is an error, with a suggestion
     let mistyped = usage(&["update", "A", "--stauts", "open"]);
     assert!(mistyped.contains("'--status'"), "{mistyped}");
 }
@@ -196,9 +210,9 @@ fn errors_name_what_is_missing_or_unknown_and_suggest() {
 
 #[test]
 fn help_is_answered_for_the_command_it_follows() {
-    let page = |list: &[&str]| match parse(&args(list)) {
-        Parsed::Help(Page::Command(spec)) => spec.name.to_owned(),
-        Parsed::Help(Page::Top) => "bead".to_owned(),
+    let page = |list: &[&str]| match parse(&os_args(list)) {
+        Parsed::Help(Page::Command(spec), _) => spec.id.as_str().to_owned(),
+        Parsed::Help(Page::Top, _) => "bead".to_owned(),
         other => panic!("{list:?}: {other:?}"),
     };
     assert_eq!(page(&["create", "--help"]), "create");
@@ -206,13 +220,16 @@ fn help_is_answered_for_the_command_it_follows() {
     assert_eq!(page(&["list", "-h"]), "list");
     assert_eq!(page(&["-h", "create"]), "bead");
     assert_eq!(page(&["--he", "create"]), "bead");
+    assert_eq!(page(&["--actor", "alice", "create", "--help"]), "create");
+    assert_eq!(page(&["--json", "--help"]), "bead");
+    assert_eq!(page(&["--color=always", "list", "--help"]), "list");
 }
 
 #[test]
 fn bytes_that_are_not_utf8_stay_as_given() {
     let raw = OsString::from_vec(vec![b'x', 0xff]);
     let ns = match parse(&[OsString::from("create"), raw.clone()]) {
-        Parsed::Command(ns) => ns,
+        Parsed::Command(ns, _) => ns,
         other => panic!("{other:?}"),
     };
     assert_eq!(
@@ -221,20 +238,129 @@ fn bytes_that_are_not_utf8_stay_as_given() {
     );
     assert!(matches!(
         parse(&["list".into(), "--limit".into(), raw]),
-        Parsed::Usage(_)
+        Parsed::Usage(_, _)
     ));
 }
 
 #[test]
-fn a_receipt_signs_every_destination_with_its_value_or_default() {
-    assert_eq!(
-        parsed(&["claim", "A", "B"]).asked(),
-        "{\"command\": \"claim\", \"ids\": [\"A\", \"B\"], \"offline\": false, \"remote\": null}"
+fn a_flag_that_makes_a_positional_a_scope_takes_one_value_of_it_at_most() {
+    let ns = parsed(&["claim", "--next"]);
+    assert!(ns.flag("next"));
+    assert!(ns.texts("ids").is_empty());
+    assert_eq!(texts(&parsed(&["claim", "--next", "A"]), "ids"), ["A"]);
+    assert_eq!(texts(&parsed(&["claim", "A", "--next"]), "ids"), ["A"]);
+    let several = "the argument '--next' cannot be used with more than one <ID>";
+    assert_eq!(usage(&["claim", "--next", "A", "B"]), several);
+    assert_eq!(usage(&["claim", "A", "--next", "B"]), several);
+    let ns = parsed(&["claim", "A", "B"]);
+    assert!(!ns.flag("next"));
+    assert_eq!(texts(&ns, "ids"), ["A", "B"]);
+    assert!(usage(&["claim"]).contains("<ID>"));
+    assert!(usage(&["claim", "--offline"]).contains("<ID>"));
+}
+
+#[test]
+fn by_uid_is_accepted_on_every_issue_command_and_refused_elsewhere() {
+    let uid = "01a11621-e285-7398-ab1c-b9af4864eaa2";
+    for argv in [
+        &["create", "Title", "--by-uid", "--parent", uid][..],
+        &["update", "--by-uid", uid, "--parent", uid],
+        &["claim", "--by-uid", uid],
+        &["claim", "--next", "--by-uid", uid],
+        &["release", "--by-uid", uid],
+        &["takeover", "--by-uid", uid, "-r", "why"],
+        &["close", "--by-uid", uid],
+        &["reopen", "--by-uid", uid],
+        &["delete", "--by-uid", uid],
+        &["show", "--by-uid", uid],
+        &["list", "--by-uid", "--id", uid, "--parent", uid],
+        &["ready", "--by-uid", uid],
+        &["blocked", "--by-uid", uid],
+        &["search", "--by-uid", "needle", "--epic", uid],
+        &["tree", "--by-uid", uid],
+        &["stats", "--by-uid", uid],
+        &["resolve", "--by-uid", uid],
+        &["context", "--by-uid", uid],
+        &["diff", "--by-uid", "--epic", uid],
+        &["dep", "--by-uid", "add", uid, uid],
+        &["comments", "--by-uid", "add", "--", uid, "decision"],
+        &["log", "--by-uid", uid],
+    ] {
+        let ns = parsed(argv);
+        assert!(ns.flag("by_uid"), "{argv:?}");
+    }
+    let comments = parsed(&["comments", "--by-uid", "add", "--", uid, "decision"]);
+    assert_eq!(texts(&comments, "words"), ["add", uid, "decision"]);
+    for non_issue in [
+        "init",
+        "import",
+        "export",
+        "claims",
+        "conflicts",
+        "lint",
+        "sync",
+        "info",
+        "machines",
+        "recap",
+        "help",
+        "prime",
+        "onboard",
+        "schema",
+    ] {
+        assert!(
+            usage(&[non_issue, "--by-uid"]).contains("--by-uid"),
+            "{non_issue} unexpectedly accepted --by-uid"
+        );
+    }
+}
+
+#[test]
+fn dep_cycles_keeps_double_dash_b_abbreviation_alongside_by_uid() {
+    let short = parsed(&["dep", "cycles", "--b"]);
+    assert!(short.flag("blocking_only"));
+    assert!(!short.flag("by_uid"));
+
+    let prefix = parsed(&["dep", "cycles", "--bl"]);
+    assert!(prefix.flag("blocking_only"));
+    assert!(!prefix.flag("by_uid"));
+
+    let by = parsed(&["dep", "--by", "add", "ex-1", "ex-2"]);
+    assert!(by.flag("by_uid"));
+    assert!(!by.flag("blocking_only"));
+}
+
+#[test]
+fn declarative_requires_exclusive_groups_and_min_bounds_are_enforced() {
+    assert!(usage(&["claim", "ex-1", "--sort", "leverage"]).contains("--next"));
+    assert!(usage(&["claim", "ex-1", "--uncontested"]).contains("--next"));
+    assert!(
+        usage(&["show", "ex-1", "--no-comments", "--last-comments", "1"])
+            .contains("cannot be used with")
     );
-    // close writes no receipt; its namespace shows a flag's default as well as a given value
-    assert_eq!(
-        parsed(&["close", "A", "-r", "done", "--force"]).asked(),
-        "{\"command\": \"close\", \"force\": true, \"ids\": [\"A\"], \"offline\": false, \
-         \"reason\": \"done\", \"recursive\": false, \"remote\": null}"
+    assert!(
+        usage(&["resolve", "ex-1", "--take", "a", "--value", "b"]).contains("cannot be used with")
     );
+    assert!(usage(&["list", "--mine", "--unclaimed"]).contains("cannot be used with"));
+
+    for (argv, option) in [
+        (&["list", "--offset", "-1"][..], "--offset"),
+        (&["tree", "--depth", "-2"], "--depth"),
+        (
+            &["show", "ex-1", "--last-comments", "-1"],
+            "--last-comments",
+        ),
+        (&["diff", "--limit", "-1"], "--limit"),
+    ] {
+        let error = parsed(argv)
+            .validate_bounds()
+            .expect_err("the negative value must fail validation");
+        assert_eq!(error.code, Code::Validation, "{argv:?}");
+        assert_eq!(
+            error.message,
+            format!("{option} cannot be negative"),
+            "{argv:?}"
+        );
+    }
+
+    assert!(parsed(&["list", "--limit", "-1"]).validate_bounds().is_ok());
 }

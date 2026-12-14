@@ -1,0 +1,271 @@
+mod sync_and_errors;
+
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, parse_json, sync_in_order};
+
+use super::fixtures::{
+    UNREACHABLE_FETCH, assert_sync_errors, fallback_after_move, first_segment, moved_reader,
+    published_mirror,
+};
+use crate::fixtures::{Replacement, published_issue, replace_foreign_key};
+
+fn assert_touched(diff: &Json, key: &str) {
+    let touched = diff["issues_touched"].as_array().unwrap();
+    assert!(
+        touched
+            .iter()
+            .any(|issue| issue["id"].as_str() == Some(key)),
+        "{key} missing from {diff:?}"
+    );
+}
+
+#[test]
+fn diff_sync_rejects_negative_limit_before_adoption() {
+    let sandbox = crate::sandbox();
+    let (b, _) = moved_reader(&sandbox, "moved-limit.git", || Machine::new(&sandbox, "b"));
+
+    let bad_limit = b.run_json(["diff", "--sync", "--limit", "-1"]);
+    bad_limit.assert_error_code("VALIDATION");
+    assert!(!b.home().join("moved.json").exists());
+}
+
+#[test]
+fn diff_sync_reads_adopted_workspace_after_remote_move() {
+    let sandbox = crate::sandbox();
+    let (b, item) = moved_reader(&sandbox, "moved-read.git", || Machine::new(&sandbox, "b"));
+
+    let diffed = b.expect_json(["diff", "--sync"]);
+    assert!(diffed["count"].as_i64().unwrap_or(0) >= 1, "{diffed:?}");
+    assert_touched(&diffed, &item);
+}
+
+#[test]
+fn diff_sync_fallback_counts_unpublished_on_adopted_workspace() {
+    let sandbox = crate::sandbox();
+    let (moved, _) = published_mirror(&sandbox, "moved-unpub.git", "Published item");
+    let b = crate::rust_only(&sandbox, "b").synced();
+    let local = b.create_with("Local offline work", &["--offline"]);
+    b.set_origin(&moved);
+
+    let diff_body = fallback_after_move(&b, "diff");
+    assert!(
+        diff_body["unpublished"].as_i64().unwrap_or(0) >= 1,
+        "diff --sync fallback must finalize unpublished count against adopted workspace: {diff_body:?}"
+    );
+    assert_touched(&diff_body, &local);
+}
+
+#[test]
+fn diff_sync_keeps_adopted_workspace_when_retry_exchange_fails() {
+    let sandbox = crate::sandbox();
+    let (b, item) = moved_reader(&sandbox, "moved-retry.git", || {
+        crate::rust_only(&sandbox, "b").synced()
+    });
+
+    let diff_body = fallback_after_move(&b, "diff");
+    assert_touched(&diff_body, &item);
+}
+
+#[test]
+fn diff_sync_preserves_fallback_details_and_propagates_fatal_errors() {
+    assert_sync_errors("diff");
+}
+
+fn branch_delta(machine: &Machine, change: impl FnOnce([&str; 4])) -> (Json, String, String) {
+    let source = machine.create_with("Epic A", &["-t", "epic"]);
+    let target = machine.create_with("Epic B", &["-t", "epic"]);
+    let child = machine.create_with("Child", &["--parent", &source]);
+    let sub = machine.create_with("Sub-epic", &["-t", "epic", "--parent", &source]);
+    let grandchild = machine.create_with("Grandchild", &["--parent", &sub]);
+    let delta = epic_delta(machine, &source, || {
+        change([&target, &child, &sub, &grandchild])
+    });
+    (delta, child, grandchild)
+}
+
+fn epic_delta(machine: &Machine, epic: &str, change: impl FnOnce()) -> Json {
+    let baseline = machine.expect_json(["diff", "--epic", epic]);
+    let cursor = baseline["cursor"].as_str().unwrap();
+    change();
+    machine.expect_json(["diff", "--epic", epic, "--since", cursor])
+}
+
+fn operations(delta: &Json) -> Vec<(&str, &str)> {
+    delta["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|event| Some((event["issue"].as_str()?, event["op"].as_str()?)))
+        .collect()
+}
+
+#[test]
+fn diff_epic_includes_parent_removal_when_child_leaves_epic() {
+    let (_sandbox, a) = crate::tracker("a");
+    let (delta, child, grandchild) = branch_delta(&a, |[epic_b, child, sub, grandchild]| {
+        a.expect_json(["update", child, "--parent", epic_b]);
+        a.expect_json(["dep", "remove", grandchild, sub, "--type", "parent-child"]);
+    });
+    let removed_issues = operations(&delta);
+    assert!(
+        removed_issues.contains(&(child.as_str(), "dep_remove")),
+        "moving child to another epic must surface its dep_remove in diff --epic A: {delta:?}"
+    );
+    assert!(
+        removed_issues.contains(&(grandchild.as_str(), "dep_remove")),
+        "detaching grandchild from sub-epic under A must surface dep_remove in diff --epic A: {delta:?}"
+    );
+    assert!(
+        !removed_issues.contains(&(child.as_str(), "dep_add")),
+        "reparenting into Epic B must not leak Epic B dep_add into diff --epic A: {delta:?}"
+    );
+}
+
+#[test]
+fn diff_epic_keeps_pre_move_activity_and_excludes_post_move_activity() {
+    let (_sandbox, a) = crate::tracker("a");
+    let (delta, ..) = branch_delta(&a, |[epic_b, child, sub, grandchild]| {
+        a.bead(["comments", "add", child, "comment while under epic A"]);
+        a.expect_json(["update", child, "--parent", epic_b]);
+        a.bead(["comments", "add", child, "comment after moving to epic B"]);
+
+        a.bead(["comments", "add", grandchild, "grandchild under epic A"]);
+        a.expect_json(["update", sub, "--parent", epic_b]);
+        a.bead(["comments", "add", grandchild, "grandchild under epic B"]);
+    });
+    let includes = |text: &str| {
+        delta["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|event| event["summary"].as_str())
+            .any(|summary| summary.contains(text))
+    };
+    assert!(includes("comment while under epic A"), "{delta:?}");
+    assert!(includes("grandchild under epic A"), "{delta:?}");
+    assert!(!includes("comment after moving to epic B"), "{delta:?}");
+    assert!(!includes("grandchild under epic B"), "{delta:?}");
+}
+
+fn published_pair(sandbox: &Sandbox) -> (Machine, Machine, String) {
+    let (a, key) = published_issue(sandbox, crate::rust_only, "a", "ex", "Published issue");
+    let b = crate::rust_only(sandbox, "b").synced();
+    (a, b, key)
+}
+
+fn prime_cursor(machine: &Machine) -> String {
+    machine.expect_json(["prime"])["cursor"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn forge_foreign_issue_key(a: &Machine, b: &Machine, key: &str) -> Replacement {
+    replace_foreign_key(a, b, &first_segment(a), key)
+}
+
+#[track_caller]
+fn replacement_note<'a>(answer: &'a Json, replacement: &Replacement) -> &'a str {
+    replacement.check(answer);
+    let note = answer["sync_note"].as_str().unwrap();
+    assert!(
+        note.contains("1 renamed") && note.contains("1 forked journal(s) replaced"),
+        "{answer:?}"
+    );
+    note
+}
+
+#[test]
+fn diff_sync_reports_forked_foreign_journal_replacement_and_key_rename() {
+    let sandbox = crate::sandbox();
+    let (a, b, key) = published_pair(&sandbox);
+
+    let replacement = forge_foreign_issue_key(&a, &b, &key);
+    let cursor = prime_cursor(&b);
+    let diffed = b.expect_json(["diff", "--sync", "--since", &cursor]);
+    assert_eq!(diffed["count"].as_i64(), Some(0), "{diffed:?}");
+    replacement_note(&diffed, &replacement);
+}
+
+#[test]
+fn diff_sync_preserves_fork_and_rename_on_uncertain_push_and_contended_retry() {
+    let sandbox = crate::sandbox();
+    let (a, b, key) = published_pair(&sandbox);
+
+    let replacement = forge_foreign_issue_key(&a, &b, &key);
+    b.create_with("Offline work requiring push", &["--offline"]);
+    let uncertain = b
+        .cmd(["diff", "--sync"])
+        .failpoints("push.reply=fail-reply;backoff@always=skip")
+        .run_json();
+    let body = uncertain.assert_json();
+    let note = replacement_note(&body, &replacement);
+    assert!(
+        note.starts_with("Sync uncertain (REMOTE_UNREACHABLE):"),
+        "{body:?}"
+    );
+
+    // Advance the remote between replacement and push to force a second round.
+    b.sync();
+    let replacement = forge_foreign_issue_key(&a, &b, &key);
+    b.create_with("Offline work hitting contention", &["--offline"]);
+    let gate = Gate::new(&sandbox, "diff-fork-retry");
+    let failpoints = format!("{};backoff@always=skip", gate.at("push.before"));
+    let diff = b.cmd(["diff", "--sync", "--json"]).failpoints(&failpoints);
+    let (retried, ()) = gate.run_paused(diff, || {
+        a.create("Concurrent remote push");
+        a.sync();
+    });
+    let retry_body = retried.assert_json();
+    replacement.check(&retry_body);
+}
+
+#[test]
+fn diff_epic_includes_incoming_dependency_changes_touching_subtree() {
+    let (_sandbox, a) = crate::tracker("a");
+    let epic = a.create_with("Epic", &["-t", "epic"]);
+    let child = a.create_with("Child", &["--parent", &epic]);
+    let outside = a.create("Outside");
+
+    let delta = epic_delta(&a, &epic, || {
+        a.expect_json(["dep", "add", &outside, &child]);
+        a.expect_json(["dep", "remove", &outside, &child]);
+    });
+    let ops = operations(&delta);
+    assert_eq!(
+        ops,
+        [
+            (outside.as_str(), "dep_add"),
+            (outside.as_str(), "dep_remove")
+        ],
+        "{delta:?}"
+    );
+}
+
+#[track_caller]
+fn assert_retryable_diff(machine: &Machine, options: &[&str]) {
+    let args = ["diff", "--sync"]
+        .into_iter()
+        .chain(options.iter().copied());
+    let out = machine.cmd(args).failpoints(UNREACHABLE_FETCH).run_json();
+    assert_eq!(out.returncode(), 1, "{out:?}");
+    let err = parse_json(&out.stderr).unwrap();
+    assert_eq!(
+        err["error"]["code"].as_str(),
+        Some("REMOTE_UNREACHABLE"),
+        "{err:?}"
+    );
+    assert_eq!(err["error"]["retryable"].as_bool(), Some(true), "{err:?}");
+}
+
+#[test]
+fn diff_sync_since_ahead_cursor_reports_transport_error_instead_of_validation() {
+    let (sandbox, a) = crate::rust_only_tracker("a");
+    let b = crate::rust_only(&sandbox, "b");
+    let key = a.create("Shared");
+    sync_in_order(&[&a, &b]);
+
+    b.bead(["comments", "add", &key, "peer event"]);
+    let cursor_b = prime_cursor(&b);
+
+    assert_retryable_diff(&a, &["--since", &cursor_b]);
+}

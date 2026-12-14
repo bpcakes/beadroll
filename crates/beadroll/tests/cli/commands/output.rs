@@ -1,58 +1,34 @@
-//! F04–F06, E01, E05–E07, V01 and verified properties: what bead prints and the files it writes for
-//! others to read. Files written into a checkout follow the caller's umask while the store stays
-//! private, the human output escapes what a terminal would act on, `--json` is always JSON and
-//! keeps text exactly, an export never holds a number JSON cannot, a closed stream leaves the
-//! command's own status, and the help pages create no state.
-
 use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 
-use beadroll_test_support::{Machine, Run, code, parse_json, printed_id};
+use beadroll_test_support::{Run, parse_json, printed_id};
 
-use super::fixtures::{machine, metas, strict_json};
+use super::fixtures::{local_tracker, strict_json};
+use crate::fixtures::meta_path;
 
-/// The permission bits of `path`: `stat.S_IMODE(path.stat().st_mode)`.
 fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
 }
 
-/// `output` as a [`Run`]; output that is not UTF-8 fails the test.
-fn finished(output: Output) -> Run {
-    Run {
-        status: output.status,
-        stdout: String::from_utf8(output.stdout).unwrap(),
-        stderr: String::from_utf8(output.stderr).unwrap(),
-    }
-}
-
-/// Runs `command` to completion with empty standard input and captures output bytes for lossy
-/// text comparison.
 fn communicate(mut command: Command) -> Run {
     let child = command.stdin(Stdio::null()).spawn().unwrap();
-    // Our copy of the pipe's write end goes with the command.
     drop(command);
     let output = child.wait_with_output().unwrap();
-    Run {
-        status: output.status,
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    }
+    Run::lossy(output)
 }
 
-/// F04: `.beadroll.json` and `export -o` are not forced owner-only.
 #[test]
 fn checkout_files_stay_readable_in_a_shared_tree() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "f04");
-    let made = machine.run(["init", "--prefix", "ex", "--tracked", "--json"]);
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
+    let (sandbox, machine) = crate::fresh_machine("shared-tree");
+    let made = machine.run_json(["init", "--prefix", "ex", "--tracked"]);
+    made.assert_ok();
     let config = machine.checkout().join(".beadroll.json");
     let target = sandbox.root().join("shared").join("issues.jsonl");
     std::fs::create_dir(target.parent().unwrap()).unwrap();
     let exported = machine.run(["export", "-o", target.to_str().unwrap()]);
-    assert_eq!(exported.returncode(), 0, "{}", exported.stderr);
+    exported.assert_ok();
     for path in [&config, &target] {
         let mode = mode(path);
         let name = path.file_name().unwrap().to_string_lossy();
@@ -60,13 +36,11 @@ fn checkout_files_stay_readable_in_a_shared_tree() {
     }
 }
 
-/// F05: human output escapes TAB and Unicode line separators.
 #[test]
 fn human_output_escapes_tab_and_line_separators() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "f05");
+    let (_sandbox, machine) = local_tracker("separators");
     let created = machine.run(["create", "col\tFORGED\u{2028}line\u{202e}title"]);
-    assert_eq!(created.returncode(), 0, "{}", created.stderr);
+    created.assert_ok();
     for raw in ['\t', '\u{2028}', '\u{202e}'] {
         assert!(
             !created.stdout.contains(raw),
@@ -74,7 +48,6 @@ fn human_output_escapes_tab_and_line_separators() {
             created.stdout
         );
     }
-    // escaped, not dropped: the title is all there, as a reader can see it
     assert!(
         created
             .stdout
@@ -84,34 +57,29 @@ fn human_output_escapes_tab_and_line_separators() {
     );
 }
 
-/// F06: a closed stderr on a failed command exits with the command status, not 120.
 #[test]
 fn failed_command_with_closed_stderr_keeps_its_status() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "f06");
+    let (_sandbox, machine) = crate::tracker("closed-stderr");
     let (read, write) = std::io::pipe().unwrap();
     drop(read);
     let mut command = machine.cmd(["create"]).command();
     command.stdout(Stdio::piped()).stderr(write);
     let proc = communicate(command);
-    assert_eq!(proc.returncode(), 1);
+    proc.assert_exit(1);
 }
 
-/// Verified (no finding): a closed stdout after a successful read exits 0; store files stay
-/// private.
 #[test]
 fn closed_stdout_on_success_exits_zero_and_store_stays_private() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "pipe-ok");
-    let key = printed_id(machine.bead(["create", "pipe"]));
+    let (_sandbox, machine) = crate::tracker("pipe-ok");
+    let key = machine.create("pipe");
     let (read, write) = std::io::pipe().unwrap();
     drop(read);
     let mut command = machine.cmd(["show", &key]).command();
     command.stdout(write).stderr(Stdio::piped());
     let proc = communicate(command);
-    assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
+    proc.assert_ok();
     assert!(!proc.crashed(), "{}", proc.stderr);
-    let meta = metas(&machine).into_iter().next().expect("a meta.json");
+    let meta = meta_path(&machine);
     assert_eq!(
         mode(&meta) & 0o077,
         0,
@@ -121,51 +89,36 @@ fn closed_stdout_on_success_exits_zero_and_store_stays_private() {
     );
 }
 
-/// Verified (no finding): JSON keeps bidi characters in the stored title and escapes them as JSON.
 #[test]
 fn json_keeps_bidi_text() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "bidi");
+    let (_sandbox, machine) = local_tracker("bidi");
     let title = "bidi-\u{202e}JSON";
-    let created = machine.run(["create", title, "--json"]);
-    assert_eq!(created.returncode(), 0, "{}", created.stderr);
-    let result = parse_json(&created.stdout).unwrap();
+    let result = machine.expect_json(["create", title]);
     assert_eq!(result["title"].as_str(), Some(title));
 }
 
-/// Verified (no finding): prime's ready count matches bead ready, and help creates no state.
 #[test]
 fn prime_matches_ready_and_help_outside_a_repository_is_silent() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "prime");
-    let open_id = printed_id(machine.bead(["create", "open"]));
+    let (sandbox, machine) = crate::tracker("prime");
+    let open_id = machine.create("open");
     machine.bead(["create", "blocked", "--deps", &format!("blocks:{open_id}")]);
-    let claimed = printed_id(machine.bead(["create", "claimed"]));
+    let claimed = machine.create("claimed");
     machine.bead(["claim", &claimed, "--offline"]);
-    let deferred = printed_id(machine.bead(["create", "deferred"]));
+    let deferred = machine.create("deferred");
     machine.bead(["update", &deferred, "--status", "deferred"]);
-    let closed = printed_id(machine.bead(["create", "closed"]));
+    let closed = machine.create("closed");
     machine.bead(["close", &closed, "--reason", "done"]);
     let epic = printed_id(machine.bead(["create", "epic", "--type", "epic"]));
     machine.bead(["create", "child", "--parent", &epic]);
-    let primed = machine.bead(["prime"]).unwrap();
+    let primed = machine.expect_json(["prime"]);
     let primed = primed["prime"].as_str().unwrap();
-    let ready = machine.bead(["ready"]).unwrap();
+    let ready = machine.expect_json(["ready"]);
     let ready = ready.as_array().unwrap().len();
     assert!(primed.contains(&format!("{ready} ready")), "{primed}");
 
     let outside = sandbox.root().join("outside");
     std::fs::create_dir(&outside).unwrap();
     let state = sandbox.root().join("outside-state");
-    // The test's own environment without bead's, git's or a harness's variables, and no identity.
-    let env: Vec<_> = std::env::vars_os()
-        .filter(|(key, _)| {
-            let key = key.as_encoded_bytes();
-            !["BEAD_", "GIT_", "CLAUDE", "CODEX"]
-                .iter()
-                .any(|prefix| key.starts_with(prefix.as_bytes()))
-        })
-        .collect();
     for args in [
         &["help"][..],
         &["help", "claim"],
@@ -173,31 +126,25 @@ fn prime_matches_ready_and_help_outside_a_repository_is_silent() {
         &["onboard"],
         &["--help"],
     ] {
-        let result = Command::new(sandbox.bead())
-            .args(args)
-            .current_dir(&outside)
-            .env_clear()
-            .envs(env.iter().cloned())
+        let result = sandbox
+            .cmd(args)
+            .cwd(&outside)
             .env("BEAD_HOME", &state)
-            .output()
-            .unwrap();
-        let result = finished(result);
+            .run();
         assert_eq!(result.returncode(), 0, "{args:?}: {}", result.stderr);
         assert!(!result.crashed(), "{args:?}: {}", result.stderr);
         assert!(!state.exists(), "{args:?} made {}", state.display());
     }
 }
 
-/// E01: untrusted fields must not execute terminal protocols or forge lines.
 #[test]
 fn human_output_escapes_terminal_controls() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "e01-terminal");
+    let (_sandbox, machine) = local_tracker("terminal");
     let title = "safe\x1b]52;c;SGVsbG8=\x07\nFORGED: success";
     let created = machine.run(["create", title]);
-    assert_eq!(created.returncode(), 0, "{}", created.stderr);
+    created.assert_ok();
     let listing = machine.run(["list"]);
-    assert_eq!(listing.returncode(), 0, "{}", listing.stderr);
+    listing.assert_ok();
     for output in [&created.stdout, &listing.stdout] {
         assert!(!output.contains('\x1b'), "{output:?}");
         assert!(!output.contains('\x07'), "{output:?}");
@@ -205,13 +152,11 @@ fn human_output_escapes_terminal_controls() {
     }
 }
 
-/// E05: every successful --json command must emit valid JSON.
 #[test]
 fn silent_create_still_honors_json_mode() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "e05-silent");
-    let created = machine.run(["create", "machine result", "--silent", "--json"]);
-    assert_eq!(created.returncode(), 0, "{}", created.stderr);
+    let (_sandbox, machine) = local_tracker("silent");
+    let created = machine.run_json(["create", "machine result", "--silent"]);
+    created.assert_ok();
     let result = parse_json(&created.stdout).unwrap_or_else(|error| {
         panic!(
             "successful --json output was not JSON: {error}; bytes={:?}",
@@ -222,11 +167,9 @@ fn silent_create_still_honors_json_mode() {
     assert!(members.contains_key("id"), "{result:?}");
 }
 
-/// E06: accepted data must not make Beads JSONL violate RFC 8259.
 #[test]
 fn an_import_holding_nan_is_refused_whole_with_a_strict_json_error() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "e06-json");
+    let (sandbox, machine) = crate::tracker("nan-json");
     let source = sandbox.root().join("nonfinite.jsonl");
     let nonfinite = concat!(
         r#"{"id":"ex-nan","title":"bad number","status":"open","priority":2,"#,
@@ -235,29 +178,25 @@ fn an_import_holding_nan_is_refused_whole_with_a_strict_json_error() {
         "\n",
     );
     std::fs::write(&source, nonfinite).unwrap();
-    let imported = machine.run(["import", &source.display().to_string(), "--json"]);
-    // refused whole, with an error that is itself strict JSON: nothing is there to export
-    assert_eq!(imported.returncode(), 1, "{}", imported.stdout);
+    let imported = machine.run_json(["import", &source.display().to_string()]);
+    imported.assert_exit(1);
     strict_json(&imported.stderr);
-    assert_eq!(code(&imported), "VALIDATION", "{}", imported.stderr);
+    imported.assert_error_code("VALIDATION");
     let exported = machine.run(["export"]);
-    assert_eq!(exported.returncode(), 0, "{}", exported.stderr);
+    exported.assert_ok();
     assert_eq!(exported.stdout, "");
 }
 
-/// E07: an early pipeline consumer exit must not produce flush errors.
 #[test]
 fn closed_downstream_pipe_has_defined_quiet_exit() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "e07-pipe");
-    let key = printed_id(machine.bead(["create", "pipe target"]));
+    let (_sandbox, machine) = crate::tracker("pipe");
+    let key = machine.create("pipe target");
     let mut command = machine.cmd(["show", &key]).command();
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("bead starts");
-    // the reader of standard output is gone before bead writes to it
     drop(child.stdout.take());
     let mut stderr = Vec::new();
     child
@@ -271,39 +210,32 @@ fn closed_downstream_pipe_has_defined_quiet_exit() {
         stdout: String::new(),
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
     };
-    // a reader that went away is a quiet exit 0, whether bead found it gone or wrote first
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     assert_eq!(run.stderr, "");
 }
 
-/// V01: the standard JSON serializer keeps control data inert and recoverable.
 #[test]
 fn machine_json_preserves_and_escapes_control_data() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "v01-json-control");
+    let (_sandbox, machine) = local_tracker("json-control");
     let title = "safe\x1b]52;c;SGVsbG8=\x07\nline";
-    let result = machine.run(["create", title, "--json"]);
-    assert_eq!(result.returncode(), 0, "{}", result.stderr);
+    let result = machine.run_json(["create", title]);
+    result.assert_ok();
     assert!(!result.stdout.contains('\x1b'), "{:?}", result.stdout);
     assert_eq!(strict_json(&result.stdout)["title"].as_str(), Some(title));
 }
 
-/// `export --json` without `-o` is `USAGE`: its standard output is Beads JSONL, a document an
-/// issue, never the one document `--json` promises. With `-o`, the answer is what was written.
 #[test]
 fn export_with_json_needs_a_file() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
-    machine.bead(["init", "--prefix", "ex"]);
+    let (sandbox, machine) = crate::tracker("a");
     machine.bead(["create", "x"]);
-    let refused = machine.run(["export", "--json"]);
-    assert_eq!(code(&refused), "USAGE", "{}", refused.stderr);
+    let refused = machine.run_json(["export"]);
+    refused.assert_error_code("USAGE");
     assert!(refused.stdout.is_empty(), "{}", refused.stdout);
     let plain = machine.run(["export"]);
-    assert_eq!(plain.returncode(), 0, "{}", plain.stderr);
+    plain.assert_ok();
     assert_eq!(plain.stdout.lines().count(), 1);
     let target = sandbox.root().join("out.jsonl");
-    let written = machine.run(["export", "-o", target.to_str().unwrap(), "--json"]);
+    let written = machine.run_json(["export", "-o", target.to_str().unwrap()]);
     assert_eq!(
         parse_json(&written.stdout).unwrap()["exported"].as_i64(),
         Some(1),
@@ -312,17 +244,11 @@ fn export_with_json_needs_a_file() {
     );
 }
 
-/// `show`'s text gives every field its `--json` has: an external reference and an estimate too.
 #[test]
 fn show_text_gives_the_external_ref_and_the_estimate() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
-    machine.bead(["init", "--prefix", "ex"]);
+    let (_sandbox, machine) = local_tracker("a");
     let made = ["create", "x", "--external-ref", "gh-12", "--estimate", "90"];
-    let key = machine.bead(made).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let key = machine.expect_json(made)["id"].as_str().unwrap().to_owned();
     let shown = machine.run(["show", key.as_str()]);
     assert!(
         shown.stdout.contains("external_ref: gh-12"),
@@ -336,15 +262,11 @@ fn show_text_gives_the_external_ref_and_the_estimate() {
     );
 }
 
-/// `create --silent` prints the new id alone on standard output, offline too: that it is not yet
-/// published goes to standard error, so that `ID=$(bead create … --silent --offline)` is the id.
 #[test]
 fn create_silent_prints_the_id_alone_offline_too() {
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
-    machine.bead(["init", "--prefix", "ex"]);
+    let (_sandbox, machine) = crate::tracker("a");
     let made = machine.run(["create", "x", "--silent", "--offline"]);
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
+    made.assert_ok();
     assert_eq!(made.stdout.lines().count(), 1, "{:?}", made.stdout);
     assert!(made.stdout.trim().starts_with("ex-"), "{:?}", made.stdout);
     assert!(

@@ -1,33 +1,16 @@
-//! `cargo xtask check [--stress] [--real]`: the workspace's baseline before a commit, which
-//! `./check.sh` runs. Every step runs with a scratch `BEAD_HOME`
-//! and gets one line; a failed step fails the check, and the steps after it still run.
-//!
-//! - `tests`: the workspace's tests through nextest, the sweep's slice among them;
-//!   `BEAD_UNDER_TEST` and `BEAD_SWEEP` reach them as they are set;
-//! - `doctests`: `cargo test --doc`, which nextest does not run;
-//! - `infra`: the Python tests of the `infra/` drivers, beside them;
-//! - with `--stress`, `stress`: the ignored stress models;
-//! - with `--real`, `compat real` and then `roundtrip`: the real-export compatibility test, and
-//!   `infra/roundtrip.py` over this machine's Beads exports, against `BEAD_UNDER_TEST` or else the
-//!   bead Cargo builds. A round trip that passes shows only its summary, the last line; one that
-//!   fails shows everything it printed.
-//!
-//! A failed step shows what it printed but nextest's progress lines; `target/check/` keeps each
-//! step's whole output.
-
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Output, Stdio};
 use std::time::Instant;
 
+use beadroll_core::json;
+
 use crate::workspace::{self, Failure};
 
-/// The real-export compatibility test, `#[ignore]`d until a check asks for it.
 const COMPAT_REAL: &str =
     "test(=compat::real_exports::all_available_real_exports_and_br_bv_consumers)";
 
-/// What the command line asked for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Options {
     stress: bool,
@@ -35,15 +18,8 @@ struct Options {
 }
 
 fn parse(args: Vec<OsString>) -> Result<Options, Failure> {
-    let mut options = Options::default();
-    for arg in args {
-        match arg.to_str() {
-            Some("--stress") => options.stress = true,
-            Some("--real") => options.real = true,
-            _ => return Err(Failure::unknown_option(&arg)),
-        }
-    }
-    Ok(options)
+    let [stress, real] = workspace::flags(args, ["--stress", "--real"])?;
+    Ok(Options { stress, real })
 }
 
 pub(crate) fn main(args: Vec<OsString>) -> Result<ExitCode, Failure> {
@@ -51,7 +27,6 @@ pub(crate) fn main(args: Vec<OsString>) -> Result<ExitCode, Failure> {
     let root = workspace::root();
     let out = workspace::output_dir("check")?;
     let home = out.join("home");
-    // A fresh scratch store for every check, never the real one, whatever this shell has.
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).map_err(|error| Failure::io("cannot create", &home, &error))?;
     let bead = if options.real {
@@ -81,9 +56,6 @@ pub(crate) fn main(args: Vec<OsString>) -> Result<ExitCode, Failure> {
     })
 }
 
-/// Builds `bead` in the profile xtask itself was built in and returns the executable Cargo
-/// reports: the target directory, a build target and the profile can each move it, so its path is
-/// never guessed.
 pub(crate) fn build(root: &Path) -> Result<PathBuf, Failure> {
     let profile = workspace::profile_dir()?;
     let output = build_command(root, &profile)?
@@ -99,8 +71,6 @@ pub(crate) fn build(root: &Path) -> Result<PathBuf, Failure> {
     built_executable(&String::from_utf8_lossy(&output.stdout))
 }
 
-/// The cargo command that builds `bead` in the profile of `profile`, the directory xtask was built
-/// in, and reports its artifacts as JSON on standard output.
 fn build_command(root: &Path, profile: &Path) -> Result<Command, Failure> {
     let Some(name) = profile.file_name().and_then(|name| name.to_str()) else {
         return Err(Failure::Failed(format!(
@@ -120,22 +90,29 @@ fn build_command(root: &Path, profile: &Path) -> Result<Command, Failure> {
         ])
         .arg("--message-format=json-render-diagnostics")
         .current_dir(root);
-    // Cargo's dev profile builds into `debug`; every other profile into its own name.
     if name != "debug" {
         command.args(["--profile", name]);
     }
     Ok(command)
 }
 
-/// The executable Cargo reported for the `bead` binary among its artifact messages.
+fn bead_artifact(line: &str) -> Option<String> {
+    let message = json::parse(line.as_bytes()).ok()?.value;
+    let target = message.get("target")?;
+    let [kind] = target.get("kind")?.as_array()? else {
+        return None;
+    };
+    if message.get("reason")?.as_str()? != "compiler-artifact"
+        || target.get("name")?.as_str()? != "bead"
+        || kind.as_str()? != "bin"
+    {
+        return None;
+    }
+    Some(message.get("executable")?.as_str()?.to_owned())
+}
+
 fn built_executable(messages: &str) -> Result<PathBuf, Failure> {
-    let found: Vec<String> = messages
-        .lines()
-        .filter(|line| line.contains(r#""reason":"compiler-artifact""#))
-        .filter(|line| line.contains(r#""kind":["bin"]"#))
-        .filter(|line| workspace::json_field(line, "name").as_deref() == Some("bead"))
-        .filter_map(|line| workspace::json_field(line, "executable"))
-        .collect();
+    let found: Vec<_> = messages.lines().filter_map(bead_artifact).collect();
     match found.as_slice() {
         [executable] => Ok(PathBuf::from(executable)),
         _ => Err(Failure::Failed(format!(
@@ -145,40 +122,30 @@ fn built_executable(messages: &str) -> Result<PathBuf, Failure> {
     }
 }
 
-/// Where a check runs and with what. `cargo xtask coverage` runs its steps the same way
-/// ([`run`]), with no `bead` of its own.
 pub(crate) struct Setup {
     pub(crate) root: PathBuf,
     pub(crate) cargo: OsString,
     pub(crate) python: OsString,
-    /// The scratch `BEAD_HOME` of every step.
     pub(crate) home: PathBuf,
-    /// Where each step's whole output is kept.
     pub(crate) logs: PathBuf,
-    /// The bead `--real` runs.
     pub(crate) bead: Option<PathBuf>,
 }
 
-/// How a step's output is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Nextest,
+    Optional,
     Doctests,
     Unittest,
-    /// `infra/roundtrip.py`, reported by its own summary line ([`report_roundtrip`]).
     Roundtrip,
-    /// A command with nothing to sum up, reported as `done`, or as `failed` and how it ended: it
-    /// printed what its log keeps.
     Plain,
 }
 
-/// One step of a check: its name, how to read it, and the command (program and arguments).
 pub(crate) struct Step {
     pub(crate) name: &'static str,
     pub(crate) kind: Kind,
     pub(crate) program: OsString,
     pub(crate) args: Vec<OsString>,
-    /// Variables the step sets besides `BEAD_HOME`.
     pub(crate) env: Vec<(&'static str, OsString)>,
 }
 
@@ -199,7 +166,6 @@ impl Step {
     }
 }
 
-/// The steps `options` select, in the order they run.
 fn steps(setup: &Setup, options: Options) -> Vec<Step> {
     let (cargo, python) = (&setup.cargo, &setup.python);
     let mut steps = vec![
@@ -250,11 +216,12 @@ fn steps(setup: &Setup, options: Options) -> Vec<Step> {
     if let (true, Some(bead)) = (options.real, &setup.bead) {
         let compat = ["nextest", "run", "--package", "beadroll", "--locked"];
         let ignored = ["--run-ignored", "only", "-E", COMPAT_REAL];
+        let shown = ["--success-output", "final"];
         let mut compat = Step::new(
             "compat real",
-            Kind::Nextest,
+            Kind::Optional,
             cargo,
-            compat.into_iter().chain(ignored),
+            compat.into_iter().chain(ignored).chain(shown),
         );
         compat
             .env
@@ -273,8 +240,6 @@ fn steps(setup: &Setup, options: Options) -> Vec<Step> {
     steps
 }
 
-/// Runs every step, reporting each on `out` (and a round trip's standard error on `err`): whether
-/// all of them passed.
 pub(crate) fn run(
     steps: &[Step],
     setup: &Setup,
@@ -325,9 +290,6 @@ pub(crate) fn run(
     Ok(passed)
 }
 
-/// A round trip: when it passed, only the last line it printed, its summary; when it failed,
-/// everything it printed, so that a failure keeps its whole report (H02 in `docs/FINDINGS.md`).
-/// What it said on standard error goes to `err`.
 fn report_roundtrip(output: &Output, out: &mut dyn Write, err: &mut dyn Write) -> io::Result<()> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     if output.status.success() {
@@ -343,18 +305,27 @@ fn report_roundtrip(output: &Output, out: &mut dyn Write, err: &mut dyn Write) -
     err.write_all(&output.stderr)
 }
 
-/// The line that sums up a step's run, when its output has one: nextest's `Summary`, the test
-/// counts of every doctest binary, unittest's `Ran` and verdict.
 fn summary(kind: Kind, output: &Output) -> Option<String> {
     let text = [&output.stdout[..], &output.stderr[..]].concat();
     let text = String::from_utf8_lossy(&text);
-    match kind {
-        Kind::Nextest => text
-            .lines()
+    let nextest = || {
+        text.lines()
             .rev()
             .find_map(|line| line.trim().strip_prefix("Summary ["))
             .and_then(|rest| rest.split_once("] "))
-            .map(|(_, counts)| counts.to_owned()),
+            .map(|(_, counts)| counts.to_owned())
+    };
+    match kind {
+        Kind::Nextest => nextest(),
+        Kind::Optional => {
+            let skipped = (text.lines())
+                .map(str::trim)
+                .find(|line| line.starts_with("skipped: "));
+            match skipped {
+                Some(line) if output.status.success() => Some(line.to_owned()),
+                _ => nextest(),
+            }
+        }
         Kind::Doctests => {
             let results: Vec<&str> = text
                 .lines()
@@ -383,7 +354,6 @@ fn summary(kind: Kind, output: &Output) -> Option<String> {
     }
 }
 
-/// The number before ` WORD` in a `test result:` line (`ok. 3 passed; 0 failed; ...`).
 fn counted(result: &str, word: &str) -> Option<u64> {
     let suffix = format!(" {word}");
     let part = result
@@ -397,12 +367,10 @@ fn counted(result: &str, word: &str) -> Option<u64> {
         .ok()
 }
 
-/// How a step ended, when its output sums up nothing (it did not build, or it was killed).
 fn status(output: &Output) -> String {
     format!("{}, no summary", ended(output))
 }
 
-/// How the process ended: its exit status, or the signal that ended it.
 fn ended(output: &Output) -> String {
     match output.status.code() {
         Some(code) => format!("exit {code}"),
@@ -410,14 +378,14 @@ fn ended(output: &Output) -> String {
     }
 }
 
-/// What a failed step printed, but nextest's lines for tests that started, passed or were slow.
 fn diagnostics(kind: Kind, output: &Output) -> Vec<String> {
     let text = [&output.stdout[..], &output.stderr[..]].concat();
     let progress = ["PASS [", "START ", "SLOW [", "LEAK [", "SETUP ["];
     String::from_utf8_lossy(&text)
         .lines()
         .filter(|line| {
-            kind != Kind::Nextest || !progress.iter().any(|p| line.trim_start().starts_with(p))
+            !matches!(kind, Kind::Nextest | Kind::Optional)
+                || !progress.iter().any(|p| line.trim_start().starts_with(p))
         })
         .map(str::to_owned)
         .collect()

@@ -1,7 +1,3 @@
-//! `sort_for_listing`, the order `bead list` and `bead ready` print in (roll-lqjj.24): priority,
-//! then creation time, then key, whatever order the issues are given in, and what it was when it
-//! copied each creation time into a string for every comparison.
-
 use beadroll_core::event::Field;
 use beadroll_core::json::Value;
 use beadroll_core::query::sort_for_listing;
@@ -10,7 +6,6 @@ use beadroll_test_support::json;
 
 use super::properties::fixture::{Fixture, fields};
 
-/// The order the sort had before it compared borrowed text: owned creation times, compared whole.
 fn reference(items: &mut [&Issue]) {
     let created = |issue: &Issue| {
         issue
@@ -33,10 +28,34 @@ fn keys(items: &[&Issue]) -> Vec<String> {
 }
 
 #[test]
+fn small_and_large_listings_keep_the_same_order_at_every_length() {
+    let mut fixture = Fixture::new();
+    for n in 0..64 {
+        let uid = fixture.create(&format!("au-{}", 64 - n));
+        let last = fixture.last();
+        fixture.event(
+            "set",
+            Some(&uid),
+            "seed",
+            &[&last],
+            fields(Field::Priority, json!(n % 5)),
+        );
+    }
+    let state = fixture.state();
+    let mut all: Vec<_> = state.issues().collect();
+    all.reverse();
+    for n in 0..=all.len() {
+        let mut actual = all[..n].to_vec();
+        let mut expected = actual.clone();
+        reference(&mut expected);
+        sort_for_listing(&mut actual);
+        assert_eq!(keys(&actual), keys(&expected), "length {n}");
+    }
+}
+
+#[test]
 fn issues_are_listed_by_priority_then_creation_in_whatever_order_they_come() {
     let mut f = Fixture::new();
-    // keys that sort against the order they were made in, the priorities 0 to 4, and several
-    // made close together, a millisecond apart (so no two made at once: no key tiebreak met)
     for (n, priority) in [2, 0, 1, 2, 0, 3, 1, 2, 0, 1, 2, 4].into_iter().enumerate() {
         let uid = f.create(&format!("au-{}", 20 - n));
         let last = f.last();
@@ -52,7 +71,6 @@ fn issues_are_listed_by_priority_then_creation_in_whatever_order_they_come() {
     let all: Vec<&Issue> = st.issues().collect();
     let mut wanted = all.clone();
     reference(&mut wanted);
-    // the priorities lead, so the order is not the order made or the order of the keys
     assert_ne!(keys(&wanted), keys(&all));
     assert_eq!(
         wanted.first().map(|i| i.priority().to_string()).as_deref(),

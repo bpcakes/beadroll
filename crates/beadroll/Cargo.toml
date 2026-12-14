@@ -18,15 +18,16 @@ beadroll-git.workspace = true
 beadroll-store.workspace = true
 beadroll-sync.workspace = true
 clap.workspace = true
+indexmap.workspace = true
 libc.workspace = true
 nix.workspace = true
 rustix.workspace = true
 textwrap.workspace = true
 
 [dev-dependencies]
-beadroll-test-support.workspace = true
-sha2.workspace = true                       # G02 derives the workspace id as bead does
-rustix = { workspace = true, features = ["pty"] }  # G36 opens a pseudo-terminal
+beadroll-test-support = { workspace = true, features = ["store"] }
+sha2.workspace = true
+rustix = { workspace = true, features = ["pty"] }
 
 [lints]
 workspace = true

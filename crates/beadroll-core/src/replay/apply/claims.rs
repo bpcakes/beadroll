@@ -1,27 +1,22 @@
-//! Applies ownership events: current owners, ended and lost claims, and claim endings that arrive
-//! too late.
-
 use std::sync::Arc;
 
 use super::{CLAIM_GENERATION_EXHAUSTED, Ctx, Held};
 use crate::event::{Field, status};
 use crate::id::EventId;
-use crate::journal::Event;
 use crate::json::Value;
-use crate::op::{Claiming, Ending, IntegerField};
-use crate::state::{Claim, EndedClaim, Issue, LostClaim, Provisional};
+use crate::op::{Claiming, Ending, IntegerField, OpName};
+use crate::state::{
+    Claim, ClaimEnding, EndedClaim, Issue, LostClaim, Provisional, ReleasedOffline, ReopenNote,
+    Target, ValueField,
+};
 
-/// How an issue and its claim end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum EndingKind {
-    /// `delete`: the issue becomes a tombstone, with who deleted it, when and why.
     Delete,
-    /// `close`: the issue is closed where it was closed, and the provisional claims it saw end.
     Close,
 }
 
 impl EndingKind {
-    /// The status the issue is left with.
     fn status(self) -> &'static str {
         match self {
             EndingKind::Delete => status::TOMBSTONE,
@@ -29,11 +24,17 @@ impl EndingKind {
         }
     }
 
-    /// The operation that ends the claim, as its history records it.
-    fn op(self) -> &'static str {
+    fn op(self) -> OpName {
         match self {
-            EndingKind::Delete => "delete",
-            EndingKind::Close => "close",
+            EndingKind::Delete => OpName::Delete,
+            EndingKind::Close => OpName::Close,
+        }
+    }
+
+    fn ending(self) -> ClaimEnding {
+        match self {
+            EndingKind::Delete => ClaimEnding::Delete,
+            EndingKind::Close => ClaimEnding::Close,
         }
     }
 }
@@ -45,12 +46,14 @@ pub(super) fn claim(
 ) -> Result<bool, &'static str> {
     let who = c.who;
     if claiming.provisional() {
-        // Provisional: never displaces a confirmed owner.
         if !c.claim.is_some_and(|held| held.mine) {
             issue.provisional_claims.retain(|p| *p.owner != *who);
             issue.provisional_claims.push(Provisional {
                 id: c.eid,
                 owner: c.name(who),
+                machine: Arc::clone(c.event.trace.shared_replica()),
+                agent: actor_name(c, "agent"),
+                thread: actor_name(c, "thread"),
                 where_: c.place.cloned(),
             });
             if c.claim.is_none() {
@@ -58,18 +61,15 @@ pub(super) fn claim(
             }
         }
     } else if c.claim.is_none() || takes_over(c.claim, claiming) {
-        // Refuse exhaustion before ending an owner or changing any of the issue's fields.
         let next = issue
             .claim_generation
             .plus_one()
             .ok_or(CLAIM_GENERATION_EXHAUSTED)?;
-        // the assignee before any claim: a takeover's owner gives back what the first one would
         let assignee_before = match &issue.claim {
             Some(held) => held.assignee_before.clone(),
             None => issue.get(Field::Assignee).cloned().unwrap_or(Value::Null),
         };
-        end_claim(c, issue, "takeover", claiming.reason.as_deref());
-        // Choose the greater of the incremented and proposed generations, keeping the first on ties.
+        end_claim(c, issue, ClaimEnding::Takeover, claiming.reason.as_deref());
         let given = claiming
             .generation
             .as_ref()
@@ -83,8 +83,8 @@ pub(super) fn claim(
             id: c.eid,
             owner: c.name(who),
             machine: Arc::clone(c.event.trace.shared_replica()),
-            agent: actor_text(c.event.trace, "agent").map(|agent| c.name(agent)),
-            thread: actor_text(c.event.trace, "thread").map(|thread| c.name(thread)),
+            agent: actor_name(c, "agent"),
+            thread: actor_name(c, "thread"),
             generation: issue.claim_generation.clone(),
             mode: c.name(mode),
             where_: c.place.cloned(),
@@ -92,9 +92,8 @@ pub(super) fn claim(
         }));
         issue.provisional_claims.retain(|p| *p.owner != *who);
         c.write_status(issue, "in_progress", None, &[]);
-        c.write(issue, Field::Assignee, Value::from(who), &[]);
+        c.write(issue, ValueField::ASSIGNEE, Value::from(who), &[]);
     } else if c.claim.is_some_and(|held| !held.mine) {
-        // Nothing has changed the issue's claim: it is still the one held before this event.
         let held_by =
             (issue.claim.as_ref()).map_or_else(|| c.name(""), |held| Arc::clone(&held.owner));
         issue.lost(LostClaim {
@@ -108,39 +107,53 @@ pub(super) fn claim(
 }
 
 pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
-    let named = ending.claim.as_deref();
-    let named_id = named.and_then(EventId::parse);
+    let named = ending.claim.as_ref();
+    let named_id = named.and_then(Target::id);
     if named_id.is_some_and(|named| c.superseded.contains(&named)) {
-        return c.stale(issue, named);
+        return c.stale(issue, OpName::Release, named.cloned());
     }
     if let Some(held) = c.claim.filter(|held| Some(held.id) == named_id) {
         let before = assignee_before(issue);
-        end_claim(c, issue, "release", ending.reason.as_deref());
+        end_claim(c, issue, ClaimEnding::Release, ending.reason.as_deref());
         c.write_status(issue, "open", None, &[held.id]);
-        c.write(issue, Field::Assignee, before, &[held.id]);
+        c.write(issue, ValueField::ASSIGNEE, before, &[held.id]);
     } else if issue.provisional_claims.iter().any(|p| *p.owner == *c.who) {
-        issue.provisional_claims.retain(|p| *p.owner != *c.who);
+        let (released, kept) = (std::mem::take(&mut issue.provisional_claims).into_iter())
+            .partition(|p| *p.owner == *c.who);
+        issue.provisional_claims = kept;
+        let released: Vec<Provisional> = released;
+        let reason = ending
+            .reason
+            .as_deref()
+            .filter(|reason| !reason.is_empty())
+            .map(str::to_owned);
+        for offline in released {
+            issue.released(ReleasedOffline {
+                claim: offline,
+                ending: c.eid,
+                ended_by: c.name(c.who),
+                reason: reason.clone(),
+            });
+        }
         if c.claim.is_none() && issue.provisional_claims.is_empty() {
             c.write_status(issue, "open", None, &[]);
         }
     } else {
-        return c.stale(issue, named); // a delayed release from an owner that has since been replaced
+        return c.stale(issue, OpName::Release, named.cloned());
     }
     true
 }
 
-/// `close` and `delete` (`kind`): both may name the claim they end.
 pub(super) fn close(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending, kind: EndingKind) -> bool {
-    let named = ending.claim.as_deref().filter(|named| !named.is_empty());
-    let named_id = named.and_then(EventId::parse);
+    let named = ending.claim.as_ref().filter(|named| !named.is_empty());
+    let named_id = named.and_then(Target::id);
     let current = c.claim.is_some_and(|held| Some(held.id) == named_id);
     if named.is_some() && (named_id.is_some_and(|named| c.superseded.contains(&named)) || !current)
     {
-        return c.stale(issue, named); // an owner replaced by a takeover
+        return c.stale(issue, kind.op(), named.cloned());
     }
     let supersede: Vec<EventId> = named_id.into_iter().collect();
     let reason = ending.reason.as_deref();
-    // A close that names its claim knows about it, even when the claim's bytes arrived later.
     c.write_status(issue, kind.status(), reason, &supersede);
     if kind == EndingKind::Delete {
         let extra = issue.extra_mut();
@@ -156,9 +169,9 @@ pub(super) fn close(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending, kind: Endin
     {
         if kind == EndingKind::Close && named.is_some() {
             let assignee = issue.get(Field::Assignee).cloned().unwrap_or(Value::Null);
-            c.write(issue, Field::Assignee, assignee, &supersede);
+            c.write(issue, ValueField::ASSIGNEE, assignee, &supersede);
         }
-        end_claim(c, issue, kind.op(), None);
+        end_claim(c, issue, kind.ending(), reason);
     }
     if kind == EndingKind::Close {
         issue.provisional_claims.retain(|p| !c.k.saw_at(c.at, p.id));
@@ -169,39 +182,43 @@ pub(super) fn close(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending, kind: Endin
     true
 }
 
-pub(super) fn reopen(c: &Ctx<'_>, issue: &mut Issue) -> bool {
+pub(super) fn reopen(c: &Ctx<'_>, issue: &mut Issue, reason: Option<&str>) -> bool {
     c.write_status(issue, "open", None, &[]);
     issue.closed_on = None;
+    if let Some(text) = reason.filter(|text| !text.is_empty()) {
+        issue.note_reopen(ReopenNote {
+            event: c.eid,
+            by: c.name(c.who),
+            reason: text.to_owned(),
+        });
+    }
     if let Some(held) = c.claim.filter(|held| c.k.saw_at(c.at, held.id)) {
-        // an end of the claim as a release is: the assignee goes back to what it was before
         let before = assignee_before(issue);
-        end_claim(c, issue, "reopen", None);
-        c.write(issue, Field::Assignee, before, &[held.id]);
+        end_claim(c, issue, ClaimEnding::Reopen, reason);
+        c.write(issue, ValueField::ASSIGNEE, before, &[held.id]);
     }
     true
 }
 
-/// The assignee `issue` had before its current claim, which ending the claim gives back; null
-/// without a claim.
 fn assignee_before(issue: &Issue) -> Value {
     (issue.claim.as_ref()).map_or(Value::Null, |claim| claim.assignee_before.clone())
 }
 
-/// Whether a claim takes over the current one by naming it.
 fn takes_over(claim: Option<Held>, claiming: &Claiming) -> bool {
-    let named = claiming.takeover_of().and_then(EventId::parse);
+    let named = claiming.takeover_of().and_then(Target::id);
     claim.is_some_and(|held| named == Some(held.id))
 }
 
-/// A member of the event's actor, as the claim records it.
-fn actor_text<'a>(trace: &'a Event, key: &str) -> Option<&'a str> {
-    (trace.actor())
-        .and_then(|actor| actor.get(key))
-        .and_then(Value::as_str)
+fn actor_name(c: &Ctx<'_>, key: &str) -> Option<Arc<str>> {
+    c.event
+        .trace
+        .actor()?
+        .get(key)?
+        .as_str()
+        .map(|name| c.name(name))
 }
 
-/// The issue's claim ended by this event, `how`, for `reason`.
-fn end_claim(c: &Ctx<'_>, issue: &mut Issue, how: &'static str, reason: Option<&str>) {
+fn end_claim(c: &Ctx<'_>, issue: &mut Issue, how: ClaimEnding, reason: Option<&str>) {
     if let Some(claim) = issue.claim.take() {
         issue.ended(EndedClaim {
             claim: *claim,

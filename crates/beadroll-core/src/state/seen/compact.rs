@@ -1,22 +1,13 @@
-//! What a projection keeps of what every event had seen when it is compacted (roll-lqjj.2): the
-//! events its state still names, each with its place and its clock, and enough of every chain to
-//! place the events that come after all of them; and between compactions every event taken in
-//! since as well, each pushed after them (roll-lqjj.43).
-
 use std::collections::{HashMap, HashSet};
 
 use indexmap::{IndexMap, IndexSet};
 
 use crate::id::EventId;
 use crate::journal::Event;
-use crate::order::position;
 
-use super::{Ancestry, Clock, Knowledge, Place, UNOBSERVED};
+use super::{Ancestry, ChainId, ChainPos, Clock, Knowledge, Place, SetId, UNOBSERVED};
 
 impl Knowledge {
-    /// This knowledge cut down to the events in `keep`, in the journal's order, each with its place
-    /// and what it had seen: what applying an event after all of them asks of it. Each machine's
-    /// applicable positions are cut to its last, which is all that an event after it compares with.
     pub(crate) fn kept(&self, keep: &HashSet<EventId>) -> Knowledge {
         let at: Vec<usize> = (self.events.keys().enumerate())
             .filter(|(_, id)| keep.contains(id))
@@ -38,17 +29,13 @@ impl Knowledge {
         }
     }
 
-    /// Takes `event` after every event here, at position `number` of its machine's journal when it
-    /// is one of its records (`None` for an attempt's), and says where it is. Its machine must have
-    /// a journal here already when it is: chains are numbered by machine. `None` when that is not
-    /// so.
-    pub(crate) fn push(&mut self, event: Event, number: Option<u32>) -> Option<usize> {
+    pub(crate) fn push(&mut self, event: Event, number: Option<ChainPos>) -> Option<usize> {
         let place = match number {
             Some(number) => {
                 let chain = (self.replicas.iter()).position(|name| name == event.replica())?;
                 let positions = self.applicable.get_mut(chain)?;
                 positions.push(number);
-                Place::Sequenced(position(chain), number)
+                Place::Sequenced(ChainId::from_index(chain), number)
             }
             None => Place::Nowhere,
         };
@@ -61,8 +48,6 @@ impl Knowledge {
 }
 
 impl Ancestry {
-    /// The places and clocks of the events at `at` alone, renumbered in that order; the chains as
-    /// they are.
     fn kept(&self, at: &[usize]) -> Ancestry {
         let mut out = Ancestry {
             places: Vec::with_capacity(at.len()),
@@ -73,7 +58,6 @@ impl Ancestry {
             lengths: self.lengths.clone(),
             last: self.last.clone(),
         };
-        // A clock several events share stays shared.
         let mut moved: HashMap<Clock, Clock> = HashMap::new();
         for &at in at {
             out.places.push(self.place(at));
@@ -88,7 +72,7 @@ impl Ancestry {
                 let start = out.positions.len();
                 out.positions.extend_from_slice(seen.positions);
                 Clock {
-                    set: position(set),
+                    set: SetId::from_index(set),
                     start,
                 }
             });

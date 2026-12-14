@@ -1,33 +1,29 @@
-//! The checkout's own hooks are the user's pushes' business, never bead's.
+use std::process::Command;
 
-use beadroll_test_support::{Machine, executable, git};
+use beadroll_test_support::{Machine, executable, git, shell_quoted};
 
 use super::scratch_git_config;
 
-/// Verified (V9): per-repository hooks do not leak into bead's push. A refusing
-/// .git/hooks/pre-push in the checkout and a refusing husky hook (per-repository
-/// core.hooksPath=.husky) never run, and sync and claim succeed. The review measured 0 hook runs
-/// out of the 2 refusing per-repository hooks, on both sync and claim.
 #[test]
 fn checkout_and_husky_pre_push_hooks_never_run() {
     let sandbox = crate::sandbox();
-    let marker = sandbox.root().join("ran");
+    let marker = sandbox.root().join("hook's marker");
     let mut a = Machine::new(&sandbox, "a");
-    a.extra.extend(scratch_git_config(&sandbox, ""));
+    a.extra.extend(scratch_git_config(&sandbox, &[]));
     let hooks = [
         a.checkout().join(".git").join("hooks").join("pre-push"),
         a.checkout().join(".husky").join("pre-push"),
     ];
+    let script = format!("#!/bin/sh\ntouch {}\nexit 1\n", shell_quoted(&marker));
     for hook in hooks {
         std::fs::create_dir_all(hook.parent().expect("a hooks folder")).unwrap();
-        let script = format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display());
-        executable(&hook, script);
+        executable(&hook, &script);
+        let status = Command::new(&hook).status().expect("the hook starts");
+        assert_eq!(status.code(), Some(1));
+        std::fs::remove_file(&marker).expect("the hook leaves a marker when it runs");
     }
     git(["config", "core.hooksPath", ".husky"], Some(a.checkout()));
-    a.bead(["init"]);
-    let created = a.bead(["create", "one"]).expect("the created issue");
-    let issue = created["id"].as_str().expect("an id").to_owned();
-    a.bead(["sync"]);
+    let issue = super::publish_one(&a);
     assert!(
         !marker.exists(),
         "a checkout pre-push hook ran on bead sync"

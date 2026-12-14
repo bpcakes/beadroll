@@ -1,27 +1,26 @@
 #!/usr/bin/env python3
 """Drive bead across real machines through ssh: cross-machine scenarios against a throwaway repository
-on a real git host. Read-only outside that repository's clones and the beads-poc-test state directories.
+on a real git host. Read-only outside that repository's clones and the beadroll-test state directories.
 
 Configuration (environment):
   BEAD_DRIVE_HOSTS       three ssh targets for the roles one, two, three: "one=user@host1,two=host2,three=user@host3"
   BEAD_TEST_REMOTE       the throwaway repository, e.g. git@github.com:owner/throwaway.git (never a real one)
-  BEAD_TEST_LOCAL_REPO   a clone of it on this machine (default ~/beads-poc-test/repo)
+  BEAD_TEST_LOCAL_REPO   a clone of it on this machine (default ~/beadroll-test/repo)
   BEAD_UNDER_TEST        the bead to run here, an absolute path (default: the installed ~/.local/bin/bead;
                          infra/selected.py)
   BEAD_DRIVE_BEADS       the bead to run on the remote hosts, by role, absolute paths there:
                          "one=/path/bead,three=/path/bead" (default: each host's installed ~/.local/bin/bead)
-  BEAD_EXPECT_VERSION    the version every machine's bead must report, e.g. 0.2.0; each must then also be a native
-                         build, never a script (Python's launcher or installed entry point)
+  BEAD_EXPECT_VERSION    the version every machine's bead must report, e.g. 0.2.0
 Before any test data is written, a preflight prints one `preflight:` JSON line per machine: its role, system,
-the bead selected there, the first line its `--version` prints, its kind (native, script or missing), a
-digest, and the URLs its clone's origin fetches from and pushes to, as git reads them there; a machine that
-does not meet BEAD_EXPECT_VERSION, or whose clone fetches or pushes anywhere but BEAD_TEST_REMOTE (no clone
-included), stops the run: bead publishes to that origin. `drive.py --preflight` stops after it.
+the bead selected there, the first line its `--version` prints, a digest, and the URLs its clone's origin
+fetches from and pushes to, as git reads them there; a machine that does not meet BEAD_EXPECT_VERSION, or whose
+clone fetches or pushes anywhere but BEAD_TEST_REMOTE (no clone included), stops the run: bead publishes to that
+origin. `drive.py --preflight` stops after it.
 Setup (once): on each remote host a bead (installed at ~/.local/bin/bead, or staged anywhere and named in
-BEAD_DRIVE_BEADS) and a clone of the throwaway repository at ~/beads-poc-test/repo (plus soak.py for the soak);
+BEAD_DRIVE_BEADS) and a clone of the throwaway repository at ~/beadroll-test/repo (plus soak.py for the soak);
 here, the clone above. To reset the tracker: `git push origin :refs/beads/journal`,
-`rm -rf ~/.local/state/beads-poc-test` everywhere, then `bead init --prefix bpt --import seed.jsonl` from here
-and `bead sync` on the others, all with BEAD_HOME=$HOME/.local/state/beads-poc-test."""
+`rm -rf ~/.local/state/beadroll-test` everywhere, then `bead init --prefix brt --import seed.jsonl` from here
+and `bead sync` on the others, all with BEAD_HOME=$HOME/.local/state/beadroll-test."""
 import concurrent.futures as cf
 import hashlib
 import json
@@ -60,9 +59,9 @@ def remote_beads(environ, roles):
 
 BEADS = {"local": selected.local_bead(), **remote_beads(os.environ, set(HOSTS) - {"local"})}  # role -> the bead it runs
 EXPECT = os.environ.get("BEAD_EXPECT_VERSION", "")
-REPO_REMOTE = "~/beads-poc-test/repo"
-REPO_LOCAL = os.environ.get("BEAD_TEST_LOCAL_REPO") or os.path.expanduser("~/beads-poc-test/repo")  # a clone of the throwaway repo
-STATE = "$HOME/.local/state/beads-poc-test"
+REPO_REMOTE = "~/beadroll-test/repo"
+REPO_LOCAL = os.environ.get("BEAD_TEST_LOCAL_REPO") or os.path.expanduser("~/beadroll-test/repo")  # a clone of the throwaway repo
+STATE = "$HOME/.local/state/beadroll-test"
 # seconds a command may take, run here or over ssh against the git host: one longer is hung, and the run
 # stops on it
 TIMEOUT = 120
@@ -89,15 +88,15 @@ def over(host, cmd):
     return ["bash", "-c", cmd] if HOSTS[host] is None else ["ssh", "-o", "BatchMode=yes", HOSTS[host], "bash -c " + shlex.quote(cmd)]
 
 
-# What a machine's bead is, and where its clone's origin fetches and pushes, printed as eight lines:
+# What a machine's bead is, and where its clone's origin fetches and pushes, printed as seven lines:
 # role-free facts the preflight records.
 PROBE = ('b={bead}; '
-         'if [ -e "$b" ]; then v=$("$b" --version 2>&1 | head -n 1); else v=; fi; '
-         'if [ ! -e "$b" ]; then k=missing; elif [ "$(head -c 2 "$b")" = "#!" ]; then k=script; else k=native; fi; '
+         'if [ -e "$b" ]; then v=$("$b" --version 2>&1 | head -n 1); '
          'd=$( (sha256sum "$b" 2>/dev/null || shasum -a 256 "$b" 2>/dev/null) | cut -c1-16); '
+         'else v=; d=; fi; '
          'o=$(git -C {repo} remote get-url origin 2>/dev/null); '
          'p=$(git -C {repo} remote get-url --push origin 2>/dev/null); '
-         'printf "%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n" "$b" "$v" "$k" "$d" "$(uname -sm)" "$o" "$p" end')
+         'printf "%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n" "$b" "$v" "$d" "$(uname -sm)" "$o" "$p" end')
 
 
 def probe(host):
@@ -106,10 +105,10 @@ def probe(host):
     repo = word(REPO_LOCAL if HOSTS[host] is None else REPO_REMOTE)
     proc = ran(over(host, PROBE.format(bead=word(BEADS[host]), repo=repo)), capture_output=True, text=True)
     lines = proc.stdout.split("\n")
-    if proc.returncode or len(lines) < 8 or lines[7] != "end":
+    if proc.returncode or len(lines) < 7 or lines[6] != "end":
         sys.exit(f"preflight: cannot reach {host} ({HOSTS[host] or 'here'}): {proc.stderr.strip()[-300:]}")
-    path, version, kind, digest, system, origin, push = lines[:7]
-    return {"role": host, "system": system, "path": path, "version": version, "kind": kind, "sha256": digest,
+    path, version, digest, system, origin, push = lines[:6]
+    return {"role": host, "system": system, "path": path, "version": version, "sha256": digest,
             "origin": origin, "push": push}
 
 

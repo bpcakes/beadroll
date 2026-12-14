@@ -1,0 +1,133 @@
+use beadroll_test_support::{Json, Machine, parse_json, sync_in_order};
+
+use super::super::fixtures::{assert_sync_errors, fallback_after_move, moved_reader};
+
+fn assert_adopted(body: &Json) {
+    assert_eq!(body["prefix"].as_str(), Some("ex"), "{body:?}");
+    assert_eq!(body["ready_count"].as_i64(), Some(1), "{body:?}");
+}
+
+#[test]
+fn prime_sync_reads_adopted_workspace_after_remote_move() {
+    let sandbox = crate::sandbox();
+    let (c, _) = moved_reader(&sandbox, "moved-prime.git", || Machine::new(&sandbox, "c"));
+
+    let primed = c.expect_json(["prime", "--sync"]);
+    assert_adopted(&primed);
+}
+
+#[test]
+fn prime_sync_propagates_config_errors_while_local_prime_succeeds() {
+    let (_sandbox, broken) = crate::fresh_machine("broken-cfg");
+    std::fs::write(broken.checkout().join(".beadroll.json"), "{not valid json").unwrap();
+
+    let prime_sync = broken.run_json(["prime", "--sync"]);
+    prime_sync.assert_exit(1).assert_error_code("CONFIG");
+
+    let prime_local = broken.run_json(["prime"]);
+    prime_local.assert_ok();
+}
+
+#[test]
+fn prime_sync_keeps_adopted_workspace_when_retry_exchange_fails() {
+    let sandbox = crate::sandbox();
+    let (c, _) = moved_reader(&sandbox, "moved-prime-retry.git", || {
+        crate::rust_only(&sandbox, "c").synced()
+    });
+
+    let prime_body = fallback_after_move(&c, "prime");
+    assert_adopted(&prime_body);
+}
+
+#[test]
+fn prime_sync_preserves_fallback_details_and_propagates_fatal_errors() {
+    assert_sync_errors("prime");
+}
+
+#[test]
+fn prime_sync_and_diff_sync_redact_remote_query_and_userinfo_credentials() {
+    let (_sandbox, a) = crate::rust_only_tracker("a");
+    a.create("Local issue");
+    let secret_remote = "https://demo:USERSECRET@127.0.0.1:1/org/repo.git?access_token=QUERYSECRET";
+
+    for cmd in [
+        ["prime", "--sync", "--remote", secret_remote, "--json"],
+        ["diff", "--sync", "--remote", secret_remote, "--json"],
+    ] {
+        let out = a.cmd(cmd).failpoints("backoff@always=skip").run();
+        out.assert_ok();
+        for secret in ["USERSECRET", "QUERYSECRET"] {
+            assert!(
+                !out.stdout.contains(secret) && !out.stderr.contains(secret),
+                "{cmd:?} leaked {secret}: stdout={} stderr={}",
+                out.stdout,
+                out.stderr
+            );
+        }
+        let body = parse_json(&out.stdout).unwrap();
+        let note = body["sync_note"].as_str().unwrap();
+        assert!(
+            note.contains("REMOTE_UNREACHABLE")
+                && note.contains("https://127.0.0.1:1/org/repo.git"),
+            "{cmd:?} sync_note should retain redacted URL and code: {note}"
+        );
+    }
+}
+
+#[test]
+fn prime_sync_and_diff_sync_distinguish_uncertain_push_from_skipped_sync() {
+    let (sandbox, a) = crate::rust_only_tracker("a");
+    let b = crate::rust_only(&sandbox, "b");
+    sync_in_order(&[&a, &b]);
+
+    for command in ["prime", "diff"] {
+        let issue = a.create_with(&format!("Offline before {command}"), &["--offline"]);
+        let body = a
+            .cmd([command, "--sync"])
+            .failpoints("push.reply=fail-reply;backoff@always=skip")
+            .expect_json();
+        let note = body["sync_note"].as_str().unwrap();
+        assert!(
+            note.starts_with("Sync uncertain (REMOTE_UNREACHABLE):"),
+            "{command} must distinguish an uncertain push from a skipped sync: {note}"
+        );
+        b.sync();
+        assert_eq!(b.show(&issue)["id"].as_str(), Some(issue.as_str()));
+    }
+}
+
+#[test]
+fn prime_sync_and_diff_sync_redact_split_rewrite_config_errors() {
+    let (_sandbox, a) = crate::rust_only_tracker("a");
+    a.create("Local issue");
+    let coord = "https://coord.invalid/org/repo.git";
+
+    for cmd in [
+        ["prime", "--sync", "--remote", coord, "--json"],
+        ["diff", "--sync", "--remote", coord, "--json"],
+    ] {
+        let out = a
+            .cmd(cmd)
+            .env("GIT_CONFIG_COUNT", "2")
+            .env(
+                "GIT_CONFIG_KEY_0",
+                "url.https://fetchuser:FETCHSECRET@fetch.invalid/org/repo.git?token=FETCHTOK.insteadOf",
+            )
+            .env("GIT_CONFIG_VALUE_0", coord)
+            .env(
+                "GIT_CONFIG_KEY_1",
+                "url.https://pushuser:PUSHSECRET@push.invalid/org/repo.git?token=PUSHTOK.pushInsteadOf",
+            )
+            .env("GIT_CONFIG_VALUE_1", coord)
+            .run();
+        out.assert_exit(1).assert_error_code("CONFIG");
+        for secret in ["FETCHSECRET", "FETCHTOK", "PUSHSECRET", "PUSHTOK"] {
+            assert!(
+                !out.stdout.contains(secret) && !out.stderr.contains(secret),
+                "{cmd:?} leaked {secret}: stdout={} stderr={}",
+                out.stdout,
+                out.stderr
+            );
+        }
+    }
+}

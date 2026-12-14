@@ -1,39 +1,29 @@
-//! A transaction's state while it emits ([`Tx::lend`], roll-lqjj.29): what is lent is the state
-//! before, and the next state asked for has every event emitted since, from the projection or
-//! from the journal replayed; and what a write does with its transaction once it is done
-//! ([`writing`] lets go of it, [`writing_spent`] hands it over, roll-lqjj.42).
-
 use beadroll_core::id::EventId;
+use beadroll_core::journal::JournalOrder;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
+use beadroll_store::Workspace;
 use beadroll_sync::{
     Error, NetworkMode, Tx, locked, publish_soon, writing, writing_spent, writing_state,
 };
-use beadroll_test_support::Machine;
+use beadroll_test_support::events::{Event, creation, ordered_id, titled, writer_id};
+use beadroll_test_support::{Machine, Sandbox, json};
 
-use crate::support::{actor, comments, sandbox, text, workspace};
+use crate::support::{LocalIssue, actor, comments, local_issue, sandbox, tracker, workspace};
 
-/// Preparation preserves both destinations, including events emitted after the last cached
-/// state read. The returned state and the persisted journal must contain the same whole write.
 #[test]
 fn preparing_a_write_keeps_sequential_and_conditional_events_together() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "x"]).expect("an issue")["id"]);
-    let ws = workspace(&a, sandbox.origin(), &[]);
-    let actor = actor(&a);
+    let LocalIssue { a, key, ws, actor } = local_issue(&sandbox, &[]);
     let (_, state) = writing_state(&ws, &actor, |tx| -> Result<(), Error> {
-        comment_on(&key, "before the claim")(tx)?;
+        comment_on(&key, "before the read")(tx)?;
         let uid = tx.state()?.resolve(&key).expect("the issue").uid();
+        comment_on(&key, "before the claim")(tx)?;
         crate::support::claim(tx, beadroll_sync::Mode::Local, &key)?;
-        tx.attempt().emit(
-            OpName::Set,
-            Some(&uid.to_string()),
-            titled("with the claim"),
-            None,
-        )?;
-        comment_on(&key, "after the attempt")(tx)?;
+        tx.attempt()
+            .emit(OpName::Set, Some(uid), titled("with the claim"), None)?;
+        let after = comment_on(&key, "after the attempt")(tx);
+        assert!(matches!(after, Err(Error::Validation(_))), "{after:?}");
         Ok(())
     })
     .expect("the mixed write");
@@ -43,51 +33,36 @@ fn preparing_a_write_keeps_sequential_and_conditional_events_together() {
     assert!(issue.claim().is_some());
     let shown = a.show(&key);
     assert_eq!(shown["title"].as_str(), Some("with the claim"));
-    assert_eq!(comments(&shown), ["before the claim", "after the attempt"]);
+    assert_eq!(comments(&shown), ["before the read", "before the claim"]);
     assert!(shown["claim"].as_object().is_some());
 }
 
-/// `{"fields": {"title": title}}`.
-fn titled(title: &str) -> Object {
-    let mut fields = Object::new();
-    fields.insert("title".into(), Value::from(title));
-    let mut data = Object::new();
-    data.insert("fields".into(), Value::from(fields));
-    data
-}
-
-/// The title of the issue `uid` in the transaction's state now.
 fn title(tx: &mut Tx<'_>, uid: EventId) -> String {
     let st = tx.state().expect("the state");
     st.issue(uid).expect("the issue").title().to_owned()
 }
 
-/// On a machine's first record, which the projection cannot take, the state is the journal
-/// replayed; each later emit is in the next state asked for, as on the projection, and what is
-/// lent while emitting is the state before.
 #[test]
 fn a_lent_state_is_the_one_before_and_the_next_has_every_event() {
     let sandbox = sandbox();
-    let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "x"]).expect("an issue")["id"]);
+    let (a, b) = sandbox.initialized_pair("ex");
+    let key = a.create("x");
     a.bead(["create", "y"]);
     for machine in [&a, &b] {
-        machine.bead(["sync"]);
+        machine.sync();
         let ws = workspace(machine, sandbox.origin(), &[]);
         let actor = actor(machine);
         locked(&ws, || -> Result<(), Error> {
             let mut tx = Tx::new(&ws, &actor)?;
             let uid = tx.state()?.resolve(&key).expect("the issue").uid();
-            let id = uid.to_string();
             for name in ["one", "two"] {
-                tx.emit(OpName::Set, Some(&id), titled(name), None)?;
+                tx.emit(OpName::Set, Some(uid), titled(name), None)?;
                 assert_eq!(title(&mut tx, uid), name);
             }
             {
                 let (st, mut emitter) = tx.lend()?;
-                emitter.emit(OpName::Set, Some(&id), titled("three"), None)?;
-                emitter.emit(OpName::Set, Some(&id), titled("four"), None)?;
+                emitter.emit(OpName::Set, Some(uid), titled("three"), None)?;
+                emitter.emit(OpName::Set, Some(uid), titled("four"), None)?;
                 assert_eq!(st.issue(uid).expect("the issue").title(), "two");
             }
             assert_eq!(title(&mut tx, uid), "four");
@@ -99,31 +74,23 @@ fn a_lent_state_is_the_one_before_and_the_next_has_every_event() {
     }
 }
 
-/// Emits a comment on the issue `key` names and says its text.
 fn comment_on(key: &str, text: &str) -> impl FnOnce(&mut Tx<'_>) -> Result<String, Error> {
     let (key, text) = (key.to_owned(), text.to_owned());
     move |tx| {
         let uid = (tx.state()?.resolve(&key))
-            .map(|issue| issue.uid().to_string())
+            .map(|issue| issue.uid())
             .ok_or_else(|| Error::Validation(format!("Issue not found: {key}")))?;
         let mut data = Object::new();
         data.insert("text".into(), Value::from(text.as_str()));
-        tx.emit(OpName::Comment, Some(&uid), data, None)?;
+        tx.emit(OpName::Comment, Some(uid), data, None)?;
         Ok(text)
     }
 }
 
-/// A write that keeps its transaction hands over what it held, and writes exactly what `writing`
-/// does: the comment is appended to the journal, the store's lock is let go of, and a body that
-/// fails writes nothing and hands over nothing (roll-lqjj.42).
 #[test]
 fn a_write_hands_over_its_transaction_where_it_is_asked_to() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "x"]).expect("an issue")["id"]);
-    let ws = workspace(&a, sandbox.origin(), &[]);
-    let actor = actor(&a);
+    let LocalIssue { a, key, ws, actor } = local_issue(&sandbox, &[]);
 
     let (said, spent) =
         writing_spent(&ws, &actor, comment_on(&key, "kept")).expect("a write that keeps");
@@ -135,13 +102,11 @@ fn a_write_hands_over_its_transaction_where_it_is_asked_to() {
     assert!(ws.wrote(), "the write is on record");
     assert_eq!(comments(&a.show(&key)), ["kept"]);
 
-    // the lock is not held while the transaction is: another write goes through
     let said = writing(&ws, &actor, comment_on(&key, "freed")).expect("a write that frees");
     assert_eq!(said, "freed");
     assert_eq!(comments(&a.show(&key)), ["kept", "freed"]);
     drop(spent);
 
-    // a body that fails writes nothing, whichever way the write was asked
     let failing = |tx: &mut Tx<'_>| -> Result<String, Error> {
         comment_on(&key, "lost")(tx)?;
         Err(Error::Validation("refused".to_owned()))
@@ -151,16 +116,13 @@ fn a_write_hands_over_its_transaction_where_it_is_asked_to() {
     assert_eq!(comments(&a.show(&key)), ["kept", "freed"]);
 }
 
-/// Returning the state happens after the write drains the emitted records. Both incremental
-/// application and first-record replay must retain the final view through that handoff.
 #[test]
 fn a_written_state_survives_draining_and_publication_preserves_commitment() {
     let sandbox = sandbox();
-    let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "x"]).expect("an issue")["id"]);
+    let (a, b) = sandbox.initialized_pair("ex");
+    let key = a.create("x");
     for machine in [&a, &b] {
-        machine.bead(["sync"]);
+        machine.sync();
         let ws = workspace(machine, sandbox.origin(), &[]);
         let actor = actor(machine);
         assert!(!ws.committed());
@@ -175,12 +137,7 @@ fn a_written_state_survives_draining_and_publication_preserves_commitment() {
 
         let (said, state) = writing_state(&ws, &actor, |tx| -> Result<String, Error> {
             let uid = tx.state()?.resolve(&key).expect("the issue").uid();
-            tx.emit(
-                OpName::Set,
-                Some(&uid.to_string()),
-                titled(machine.name()),
-                None,
-            )?;
+            tx.emit(OpName::Set, Some(uid), titled(machine.name()), None)?;
             Ok(machine.name().to_owned())
         })
         .expect("a write with its state");
@@ -194,4 +151,229 @@ fn a_written_state_survives_draining_and_publication_preserves_commitment() {
         assert_eq!(machine.show(&key)["title"].as_str(), Some(said.as_str()));
         assert!(comments(&machine.show(&key)).is_empty());
     }
+}
+
+#[test]
+fn a_refused_create_leaves_its_parent_out_of_the_next_events_causes() {
+    let (sandbox, a) = tracker();
+    let parent = a.create("p");
+    let other = a.create("q");
+    let ws = workspace(&a, sandbox.origin(), &[]);
+    let actor = actor(&a);
+    let (parent_id, comment) = writing(&ws, &actor, |tx| -> Result<(EventId, EventId), Error> {
+        let uid = tx.state()?.resolve(&parent).expect("the issue").uid();
+        let commented = tx.state()?.resolve(&other).expect("the issue").uid();
+        let mut fields = Object::new();
+        fields.insert("title".into(), Value::from("child"));
+        fields.insert("priority".into(), Value::from(true));
+        let mut data = Object::new();
+        data.insert("key".into(), Value::from(format!("{parent}.1")));
+        data.insert("fields".into(), Value::from(fields));
+        data.insert("labels".into(), Value::Array(Vec::new()));
+        data.insert("parent".into(), Value::from(uid.to_string()));
+        let refused = tx.emit(OpName::Create, None, data, None);
+        assert!(matches!(refused, Err(Error::Validation(_))), "{refused:?}");
+        let mut said = Object::new();
+        said.insert("text".into(), Value::from("after the refusal"));
+        let comment = tx.emit(OpName::Comment, Some(commented), said, None)?;
+        Ok((uid, comment))
+    })
+    .expect("a write");
+    let mut events = Vec::new();
+    for segment in beadroll_store::segment_files(&ws).expect("the segments") {
+        let text = std::fs::read_to_string(segment).expect("a segment");
+        events.extend(
+            text.lines()
+                .map(|line| beadroll_test_support::parse_json(line).unwrap()),
+        );
+    }
+    let written = (events.iter())
+        .find(|event| event["id"] == beadroll_test_support::Json::from(comment.to_string()))
+        .expect("the comment");
+    let deps = written["deps"].as_array().expect("its causes");
+    let named = beadroll_test_support::Json::from(parent_id.to_string());
+    assert!(!deps.contains(&named), "{deps:?}");
+}
+
+#[test]
+fn a_create_whose_parent_is_no_issue_is_refused() {
+    let sandbox = sandbox();
+    let LocalIssue { key, ws, actor, .. } = local_issue(&sandbox, &[]);
+    let child = format!("{key}.1");
+    let create = |parent: &str| create_of(&child, Some(parent));
+    locked(&ws, || -> Result<(), Error> {
+        let mut tx = Tx::new(&ws, &actor)?;
+        let uid = tx.state()?.resolve(&key).expect("the issue").uid();
+        let mut said = Object::new();
+        said.insert("text".into(), Value::from("a comment"));
+        let comment = tx.emit(OpName::Comment, Some(uid), said, None)?;
+        let refused = tx.emit(OpName::Create, None, create(&comment.to_string()), None);
+        assert!(matches!(refused, Err(Error::Validation(_))), "{refused:?}");
+        {
+            let (_, mut emitter) = tx.lend()?;
+            let lent = emitter.emit(OpName::Create, None, create(&comment.to_string()), None);
+            assert!(matches!(lent, Err(Error::Validation(_))), "{lent:?}");
+        }
+        tx.emit(OpName::Create, None, create(&uid.to_string()), None)?;
+        Ok(())
+    })
+    .expect("a transaction");
+}
+
+#[test]
+fn a_create_under_a_parent_is_judged_for_its_structure() {
+    let sandbox = sandbox();
+    let LocalIssue { key, ws, actor, .. } = local_issue(&sandbox, &[]);
+    locked(&ws, || -> Result<(), Error> {
+        let mut tx = Tx::new(&ws, &actor)?;
+        let uid = tx
+            .state()?
+            .resolve(&key)
+            .expect("the issue")
+            .uid()
+            .to_string();
+        let unnumbered = tx.emit(
+            OpName::Create,
+            None,
+            create_of(&format!("{key}.x"), Some(&uid)),
+            None,
+        );
+        assert!(
+            matches!(unnumbered, Err(Error::Validation(_))),
+            "{unnumbered:?}"
+        );
+        let (_, mut emitter) = tx.lend()?;
+        let parent = emitter.emit(OpName::Create, None, create_of("ex-made", None), None)?;
+        let child = create_of("ex-made.1", Some(&parent.to_string()));
+        emitter.emit(OpName::Create, None, child, None)?;
+        for n in [7, 8] {
+            let sibling = create_of(&format!("{key}.{n}"), Some(&uid));
+            emitter.emit(OpName::Create, None, sibling, None)?;
+        }
+        Ok(())
+    })
+    .expect("a transaction");
+}
+
+fn create_of(key: &str, parent: Option<&str>) -> Object {
+    let mut data = creation(key);
+    data.insert("labels".into(), Value::Array(Vec::new()));
+    if let Some(parent) = parent {
+        data.insert("parent".into(), Value::from(parent));
+    }
+    data
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Parent {
+    Applied,
+    SetAside,
+}
+
+fn check_parent(
+    ws: &Workspace,
+    machine: &Machine,
+    broken: Option<&str>,
+    order: JournalOrder,
+    expected: Parent,
+) {
+    let actor = actor(machine);
+    let key = match order {
+        JournalOrder::Sequenced => "ex-p",
+        JournalOrder::Attempt => "ex-q",
+    };
+    let create = |tx: &mut Tx<'_>, data| match order {
+        JournalOrder::Sequenced => tx.emit(OpName::Create, None, data, None),
+        JournalOrder::Attempt => tx.attempt().emit(OpName::Create, None, data, None),
+    };
+    for read_between in [false, true] {
+        locked(ws, || -> Result<(), Error> {
+            let mut tx = Tx::new(ws, &actor)?;
+            if let Some(replica) = broken {
+                assert!(
+                    tx.state()?.chain_breaks().contains_key(replica),
+                    "broken chain"
+                );
+            }
+            let parent = create(&mut tx, create_of(key, None))?;
+            if read_between {
+                assert_eq!(
+                    tx.state()?.issue(parent).is_some(),
+                    expected == Parent::Applied
+                );
+            }
+            let child = create_of(&format!("{key}.1"), Some(&parent.to_string()));
+            let judged = create(&mut tx, child);
+            match expected {
+                Parent::Applied => {
+                    assert!(judged.is_ok(), "read between: {read_between}: {judged:?}")
+                }
+                Parent::SetAside => assert!(
+                    matches!(judged, Err(Error::Validation(_))),
+                    "read between: {read_between}: {judged:?}"
+                ),
+            }
+            Ok(())
+        })
+        .expect("a transaction");
+    }
+}
+
+#[test]
+fn a_create_built_on_a_waiting_cause_is_no_parent_however_the_transaction_is_read() {
+    let (sandbox, a) = tracker();
+    let ws = workspace(&a, sandbox.origin(), &[]);
+    let waiting = beadroll_test_support::events::id_at(1_790_000_000_001, 1);
+    let missing = beadroll_test_support::events::id_at(1_790_000_000_002, 2);
+    let event = beadroll_test_support::json!({
+        "v": 1, "id": (waiting.as_str()), "replica": "0000000f", "deps": [(missing.as_str())],
+        "actor": {"agent": "test", "thread": "f"},
+        "op": "comment", "issue": (missing.as_str()), "data": {"text": "waits"}
+    });
+    beadroll_store::append_events(&ws, writer_id("0000000f"), [&event])
+        .expect("the foreign journal");
+    check_parent(&ws, &a, None, JournalOrder::Sequenced, Parent::SetAside);
+}
+
+fn broken_chain(
+    sandbox: &Sandbox,
+    event: impl FnOnce(Event) -> Event,
+) -> (Machine, String, Workspace) {
+    let a = Machine::new(sandbox, "a").initialized("ex");
+    a.bead(["create", "x"]);
+    let replica = a.id();
+    let ws = workspace(&a, sandbox.origin(), &[]);
+    let stray = Event::new(&ordered_id(1), "comment")
+        .replica(&replica)
+        .actor(json!({"agent": "test", "thread": "a"}));
+    beadroll_store::append_events(&ws, writer_id(&replica), [&event(stray).json()])
+        .expect("the chain break");
+    (a, replica, ws)
+}
+
+#[test]
+fn a_create_on_a_broken_chain_is_no_parent_however_the_transaction_is_read() {
+    let sandbox = sandbox();
+    let (a, replica, ws) = broken_chain(&sandbox, |event| event.data(json!({"text": "stray"})));
+    check_parent(
+        &ws,
+        &a,
+        Some(&replica),
+        JournalOrder::Sequenced,
+        Parent::SetAside,
+    );
+    check_parent(&ws, &a, None, JournalOrder::Attempt, Parent::Applied);
+}
+
+#[test]
+fn a_create_after_a_placeholder_that_broke_the_chain_is_a_parent() {
+    let sandbox = sandbox();
+    let (a, replica, ws) = broken_chain(&sandbox, |event| event.with("op", Value::from(7)));
+    check_parent(
+        &ws,
+        &a,
+        Some(&replica),
+        JournalOrder::Sequenced,
+        Parent::Applied,
+    );
 }

@@ -1,17 +1,10 @@
-//! G11: server hook output relayed as `remote:` lines must not determine the push outcome; git's
-//! status for the ref does. A second test pauses between publish rounds to check that an accepted
-//! claiming edit is not rebuilt over a later edit.
-
 use std::path::Path;
 
 use beadroll_test_support::{
     Gate, Json, Machine, Sandbox, beside, executable, git_on_path, parse_json, shell_quoted,
+    sync_in_order,
 };
 
-/// Post-receive runs after the ref update and after receive-pack sent
-/// its status report. On its first run, the one that makes the directory `gate`, it prints a line
-/// that looks like a refusal (the client relays it as `remote: ...`) and kills receive-pack, so the
-/// client's push exits 1 although the remote applied the update.
 fn install_post_receive(sandbox: &Sandbox, gate: &Path) {
     let hook = sandbox.origin().join("hooks").join("post-receive");
     let lines = [
@@ -28,34 +21,21 @@ fn install_post_receive(sandbox: &Sandbox, gate: &Path) {
     executable(&hook, lines.join("\n") + "\n");
 }
 
-/// Machine `g11` (made by `make`) has initialised tracker `ex`, created
-/// the issue `one` and synced. Returns the machine and the issue's key.
 fn set_up(sandbox: &Sandbox, make: fn(&Sandbox, &str) -> Machine) -> (Machine, String) {
-    let a = make(sandbox, "g11");
-    a.bead(["init", "--prefix", "ex"]);
-    let created = a.bead(["create", "one"]).expect("the new issue");
-    let key = created["id"].as_str().expect("the issue's id").to_owned();
-    a.bead(["sync"]);
-    (a, key)
+    crate::fixtures::published_issue(sandbox, make, "hook", "ex", "one")
 }
 
-/// G11: Link.publish classifies a failed push by searching all of git's stderr, including the
-/// `remote:` lines a server hook prints. A push the remote applied, whose connection then drops
-/// after a post-receive hook printed '[rejected] ... (fetch first)', is taken as refused: the
-/// attempt and its receipt are dropped, the command is rebuilt, and the accepted release
-/// answers NOT_OWNER.
 #[test]
 fn applied_release_is_not_reported_not_owner_because_a_hook_printed_rejected() {
     let sandbox = crate::sandbox();
     let (a, key) = set_up(&sandbox, Machine::new);
     a.bead(["claim", &key]);
-    let gate = sandbox.root().join("g11-hook-fired");
+    let gate = sandbox.root().join("hook-fired");
     install_post_receive(&sandbox, &gate);
     let before = sandbox.remote_journal();
     let (path, kept) = keeping_git_stderr(&sandbox);
-    let released = a.cmd(["release", &key, "--json"]).env("PATH", &path).run();
+    let released = a.cmd(["release", &key]).env("PATH", &path).run_json();
     assert!(gate.exists(), "the post-receive hook did not run");
-    // the hook's refusal reached bead's git, or bead never saw the text this test is about
     let relayed = std::fs::read_to_string(&kept).unwrap_or_default();
     assert!(
         relayed.contains("remote: mirror: ! [rejected]"),
@@ -78,12 +58,7 @@ fn applied_release_is_not_reported_not_owner_because_a_hook_printed_rejected() {
     );
 }
 
-/// A `PATH` whose `git` is the real one with a copy of everything it prints on standard error
-/// kept in the file returned beside it, and passed on unchanged: what reached bead's side of a
-/// push, `remote:` lines among it.
 fn keeping_git_stderr(sandbox: &Sandbox) -> (std::ffi::OsString, std::path::PathBuf) {
-    let shims = sandbox.root().join("stderr-keeping-shims");
-    std::fs::create_dir(&shims).unwrap();
     let kept = sandbox.root().join("git-stderr.log");
     let script = format!(
         "#!/bin/sh\nerr=$(mktemp)\n{git} \"$@\" 2>\"$err\"\nstatus=$?\ncat \"$err\" >&2\n\
@@ -91,13 +66,9 @@ fn keeping_git_stderr(sandbox: &Sandbox) -> (std::ffi::OsString, std::path::Path
         git = shell_quoted(git_on_path()),
         kept = shell_quoted(&kept),
     );
-    executable(shims.join("git"), script);
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let dirs = std::iter::once(shims).chain(std::env::split_paths(&path));
-    (std::env::join_paths(dirs).unwrap(), kept)
+    (sandbox.git_shim("stderr-keeping-shims", script), kept)
 }
 
-/// Every JSON line in files under `dir` whose names contain `.json`.
 fn events_under(dir: &Path, found: &mut Vec<Json>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -115,20 +86,15 @@ fn events_under(dir: &Path, found: &mut Vec<Json>) {
     }
 }
 
-/// G11: misclassifying an accepted `update --claim --title` as refused can replay it over a
-/// later edit. Pause each retry wait with `backoff@always=pause-until(...)`; at the first
-/// wait, machine b observes and changes the title. Later waits pass through the open gate.
-/// Correctly recognising acceptance causes no second round, so b never runs.
 #[test]
 fn applied_claiming_edit_is_not_rebuilt_over_a_later_observed_edit() {
     let sandbox = crate::sandbox();
     let (a, key) = set_up(&sandbox, crate::rust_only);
-    let b = crate::rust_only(&sandbox, "g11b");
-    b.bead(["sync"]);
+    let b = crate::rust_only(&sandbox, "peer").synced();
     let workspace = a.store().file_name().unwrap().to_owned();
-    let fired = sandbox.root().join("g11-hook-fired");
+    let fired = sandbox.root().join("hook-fired");
     install_post_receive(&sandbox, &fired);
-    let between = Gate::new(&sandbox, "g11-between-rounds");
+    let between = Gate::new(&sandbox, "between-rounds");
     let failpoints = format!("backoff@always={}", between.action());
     let argv = ["update", &key, "--claim", "--title", "accepted first"];
     let (updated, later) = beside(
@@ -138,14 +104,14 @@ fn applied_claiming_edit_is_not_rebuilt_over_a_later_observed_edit() {
         },
         |finished| {
             between.meet(finished, || {
-                b.bead(["sync"]);
+                b.sync();
                 assert_eq!(
                     b.show(&key)["title"].as_str(),
                     Some("accepted first"),
                     "b did not see the accepted edit"
                 );
                 b.bead(["update", &key, "--title", "later observed edit"]);
-                b.bead(["sync"]);
+                b.sync();
             })
         },
     );
@@ -157,8 +123,7 @@ fn applied_claiming_edit_is_not_rebuilt_over_a_later_observed_edit() {
         updated.stderr.trim()
     );
     assert!(fired.exists(), "the post-receive hook did not run");
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    sync_in_order(&[&b, &a]);
     let mut events = Vec::new();
     events_under(&a.store().join("events"), &mut events);
     let sets = events.iter().filter(|event| {

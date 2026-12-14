@@ -1,21 +1,12 @@
-//! G56: `-` with standard input closed.
-
 use std::process::Command;
 
 use beadroll_test_support::{Machine, parse_json, shell_quoted};
 
-/// G56: `-` names standard input. When descriptor 0 is closed, file-based comments,
-/// descriptions and import must return a structured error and write nothing. Open standard
-/// input must still work.
 #[test]
 fn closed_stdin_for_every_dash_reader_is_a_structured_error() {
     let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "g56");
-    m.bead(["init", "--prefix", "cs"]);
-    let key = m.bead(["create", "seed"]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let m = Machine::new(&sandbox, "closed-stdin").initialized("cs");
+    let key = m.create("seed");
     let before = m.export();
     let cases: [(&str, &[&str]); 4] = [
         ("comments add -f -", &["comments", "add", &key, "-f", "-"]),
@@ -44,7 +35,7 @@ fn closed_stdin_for_every_dash_reader_is_a_structured_error() {
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            !stderr.contains("Traceback") && !stderr.contains("panicked at"),
+            !stderr.contains("panicked at"),
             "{label} with stdin closed crashed: {stderr}"
         );
         assert_eq!(out.status.code(), Some(1), "{label}: {stderr}");
@@ -53,7 +44,6 @@ fn closed_stdin_for_every_dash_reader_is_a_structured_error() {
         assert!(["IO", "VALIDATION"].contains(&code), "{label}: {stderr}");
     }
     assert_eq!(m.export(), before);
-    // an open stdin still works
     m.cmd(["update", &key, "--description-file", "-"])
         .stdin("from stdin")
         .json();

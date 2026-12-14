@@ -1,62 +1,309 @@
-//! Public projection preparation, loading, writeback and retry against full replay.
-
-use beadroll_core::id::EventId;
-use beadroll_core::json::Value;
-use beadroll_core::projection::{Encoded, Extended, Projection, Record, project};
+use beadroll_core::json::{Format, Value, write, write_lines};
+use beadroll_core::projection::{
+    Appended, Encoded, Extended, OwnedRecords, Projection, Record, project,
+};
 use beadroll_core::replay::replay;
-use beadroll_core::state::{State, Texts};
-use beadroll_test_support::events::{Event, id, journal};
+use beadroll_core::state::Texts;
+use beadroll_test_support::events::{Event, id, journal, uid};
 use beadroll_test_support::json;
 
-fn uid(n: u64) -> EventId {
-    EventId::parse(&id(n)).unwrap()
-}
+use crate::fixtures::{chained, init, load_texts, sequenced};
 
 fn history() -> Vec<Value> {
     vec![
-        Event::new(&id(0), "init")
-            .data(json!({"prefix": "ex"}))
-            .json(),
-        Event::new(&id(1), "create")
-            .deps(&[&id(0)])
+        init(0).json(),
+        chained(1, "create")
             .data(json!({"key": "ex-one", "fields": {"description": "before"}}))
             .json(),
-        Event::new(&id(2), "create")
-            .deps(&[&id(1)])
+        chained(2, "create")
             .data(json!({"key": "ex-two", "fields": {"notes": "unrelated"}}))
             .json(),
     ]
 }
 
 fn changed() -> Value {
-    Event::new(&id(3), "set")
-        .deps(&[&id(2)])
+    chained(3, "set")
         .issue(&id(1))
         .data(json!({"fields": {"description": "after"}}))
         .json()
 }
 
 fn record(value: Value) -> Record {
-    Record {
-        value,
-        replica: "a".into(),
-        origin: "test".into(),
-        sequenced: true,
-    }
+    sequenced(value, "test")
 }
 
-fn decoded(encoded: Encoded, generation: [u8; 16]) -> Projection {
+fn decoded(encoded: Encoded, generation: beadroll_core::projection::TextsGeneration) -> Projection {
     let mut projection = Projection::decode(encoded).unwrap();
     projection.state_mut().set_texts_file(Some(generation));
     projection
 }
 
-fn load(state: &mut State, file: &[u8]) {
-    for (uid, place) in state.all_wanted_texts() {
-        let at = place.at as usize;
-        state
-            .read_texts(uid, place, &file[at..at + place.len as usize])
-            .unwrap();
+fn saved_history() -> (Projection, Encoded) {
+    let mut original = project(journal(&history())).unwrap();
+    let write = original.prepare_rewrite(0).unwrap();
+    let encoded = write.encoded().clone();
+    (decoded(encoded.clone(), write.generation()), encoded)
+}
+
+#[test]
+fn collecting_a_batch_stops_the_producer_at_the_first_unreadable_record() {
+    let valid = history();
+    for (total, bad) in [
+        (1024, Some(0)),
+        (1024, Some(1)),
+        (3, Some(2)),
+        (3, None),
+        (0, None),
+    ] {
+        let mut produced = 0;
+        let mut source = (0..total).map(|i| {
+            produced += 1;
+            record(if Some(i) == bad {
+                Value::Null
+            } else {
+                valid[i % valid.len()].clone()
+            })
+        });
+        let batch = Appended::read_records(&mut source);
+        let remaining = source.len();
+        let expected = bad.map_or(total, |i| i + 1);
+        assert_eq!(produced, expected, "first unreadable at {bad:?}");
+        assert_eq!(remaining, total - expected);
+        assert_eq!(batch.is_readable(), bad.is_none());
+    }
+}
+
+#[test]
+fn attempt_admission_agrees_for_file_bytes_and_in_memory_records() {
+    let (projection, encoded) = saved_history();
+    let wanted = projection.state().wanted_texts([uid(1)]);
+    assert_eq!(wanted.len(), 1);
+    let set = chained(4, "set").issue(&id(1));
+    let valid = set
+        .clone()
+        .data(json!({"fields": {"title": "second"}}))
+        .json();
+    let suffix = chained(5, "set")
+        .issue(&id(1))
+        .data(json!({"fields": {"title": "last"}}))
+        .json();
+    for (name, middle, readable) in [
+        ("valid", valid, true),
+        ("non-object", Value::Null, false),
+        (
+            "bad envelope",
+            set.clone().actor(json!({"thread": []})).json(),
+            false,
+        ),
+        ("bad payload", set.data(json!({"fields": []})).json(), false),
+    ] {
+        let values = [changed(), middle, suffix.clone()];
+        let file = write_lines(&values).unwrap().into_bytes();
+        let mut bytes = Appended::new();
+        bytes.add_attempt(&file, "a", "test");
+        let mut problems = Vec::new();
+        let as_values = beadroll_core::journal::read_attempt(&file, "test", Some(&mut problems));
+        if readable {
+            assert_eq!(as_values, values, "{name}");
+            assert!(problems.is_empty());
+        } else {
+            assert!(as_values.is_empty(), "{name}");
+            assert_eq!(problems.len(), 1);
+            assert_eq!(problems[0].origin, "test:2");
+        }
+        let records = values.map(|value| Record {
+            order: beadroll_core::journal::JournalOrder::Attempt,
+            ..record(value)
+        });
+        let mut source = records.iter().cloned();
+        let collected = Appended::read_records(&mut source);
+        assert_eq!(collected.is_readable(), readable, "{name}");
+        assert_eq!(bytes.is_readable(), readable, "{name}");
+        assert_eq!(source.len(), usize::from(!readable), "{name}");
+        let expected = if readable { wanted.as_slice() } else { &[] };
+        for mut prepared in [
+            projection.clone().prepare_appended(bytes),
+            projection.clone().prepare_appended(collected),
+            projection.clone().prepare_extension(records.into()),
+        ] {
+            assert_eq!(prepared.wanted_texts(), expected, "{name}");
+            for &(issue, place) in expected {
+                prepared
+                    .read_texts(issue, place, place.bytes_in(&encoded.texts).unwrap())
+                    .unwrap();
+            }
+            assert_eq!(
+                matches!(prepared.apply().unwrap(), Extended::Applied(_)),
+                readable,
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn admission_preserves_segment_and_format_rules_for_both_sources() {
+    let set = chained(3, "set").issue(&id(1));
+    for (value, attempt_ok, segment_ok) in [
+        (set.clone().without("id").json(), false, false),
+        (set.clone().with("deps", json!([0])).json(), false, true),
+        (
+            set.clone().data(json!({"fields": false})).json(),
+            false,
+            true,
+        ),
+        (
+            set.clone()
+                .with("v", json!(2))
+                .data(json!({"fields": {}}))
+                .json(),
+            true,
+            true,
+        ),
+        (
+            set.with("v", json!(2))
+                .data(json!({"fields": false}))
+                .json(),
+            false,
+            true,
+        ),
+    ] {
+        let file = write_lines([&value]).unwrap().into_bytes();
+        for (order, readable) in [
+            (beadroll_core::journal::JournalOrder::Sequenced, segment_ok),
+            (beadroll_core::journal::JournalOrder::Attempt, attempt_ok),
+        ] {
+            let mut bytes = Appended::new();
+            match order {
+                beadroll_core::journal::JournalOrder::Sequenced => {
+                    bytes.add_segment(&file, "a", "test");
+                }
+                beadroll_core::journal::JournalOrder::Attempt => {
+                    bytes.add_attempt(&file, "a", "test");
+                }
+            }
+            let mut built = Appended::new();
+            built.add(Record {
+                order,
+                ..record(value.clone())
+            });
+            assert_eq!(bytes.is_readable(), readable, "{value:?}, order={order:?}");
+            assert_eq!(built.is_readable(), readable, "{value:?}, order={order:?}");
+        }
+    }
+}
+
+#[test]
+fn a_caller_built_record_must_round_trip_through_journal_json() {
+    use beadroll_core::json::{Int, MAX_DEPTH};
+    let nested = |depth| (0..depth).fold(Value::Null, |child, _| Value::Array(vec![child]));
+    for (extra, readable) in [
+        (Value::Int(Int::from(i64::MIN)), true),
+        (Value::Int(Int::from_u64(u64::MAX)), true),
+        (Value::Int(Int::from_i128(i128::from(u64::MAX) + 1)), false),
+        (Value::Int(Int::from_i128(i128::from(i64::MIN) - 1)), false),
+        (Value::Float(f64::INFINITY), false),
+        (nested(MAX_DEPTH - 1), true),
+        (nested(MAX_DEPTH), false),
+    ] {
+        let event = Event::new(&id(3), "set")
+            .data(json!({"fields": {}}))
+            .with("extra", extra)
+            .json();
+        let round_trip = write(&event, Format::COMPACT)
+            .ok()
+            .and_then(|line| beadroll_core::json::parse(line.as_bytes()).ok());
+        assert_eq!(
+            round_trip.is_some_and(|parsed| parsed.value == event),
+            readable
+        );
+        for order in [
+            beadroll_core::journal::JournalOrder::Attempt,
+            beadroll_core::journal::JournalOrder::Sequenced,
+        ] {
+            let mut batch = Appended::new();
+            batch.add(Record {
+                order,
+                ..record(event.clone())
+            });
+            assert_eq!(batch.is_readable(), readable);
+        }
+    }
+}
+
+#[test]
+fn rejected_records_are_safe_to_discard_at_any_depth() {
+    let deep = || {
+        let leaves = Value::Array(vec![Value::Null; 1024]);
+        let value = (0..30_000).fold(leaves, |child, i| {
+            if i % 2 == 0 {
+                Value::Array(vec![child])
+            } else {
+                Value::from(beadroll_core::json::Object::from_iter([(
+                    "x".into(),
+                    child,
+                )]))
+            }
+        });
+        record(value)
+    };
+    let mut batch = Appended::new();
+    batch.add(deep());
+    assert!(!batch.is_readable());
+    batch.add(deep());
+    let batch: Appended = vec![record(Value::Null), deep()].into();
+    assert!(!batch.is_readable());
+
+    let mut records = OwnedRecords::from(vec![record(Value::Null), deep(), record(changed())]);
+    assert!(!records.read_batch().is_readable());
+    assert_eq!(records.remaining().len(), 2);
+    assert_eq!(records.remaining()[1].value, changed());
+    drop(records);
+
+    let mut records = OwnedRecords::from(vec![deep(), record(changed())]);
+    assert!(!records.read_batch().is_readable());
+    assert!(records.read_batch().is_readable());
+    assert!(records.remaining().is_empty());
+
+    let mut events = history();
+    events.push(
+        chained(9, "set")
+            .issue(&id(1))
+            .data(json!({"fields": {"title": "waiting"}}))
+            .json(),
+    );
+    let waiting = project(journal(&events)).unwrap();
+    assert!(!waiting.extendable());
+    assert!(matches!(
+        waiting.prepare_extension(vec![deep()]).apply().unwrap(),
+        Extended::Replay
+    ));
+}
+
+#[test]
+fn an_unreadable_batch_requests_no_texts_for_its_valid_prefix() {
+    let (read, encoded) = saved_history();
+    let expected = read.state().wanted_texts([uid(1)]);
+    assert_eq!(expected.len(), 1);
+
+    let line = write_lines([changed()]).unwrap();
+    let mut batch = Appended::new();
+    batch.add_segment(line.as_bytes(), "a", "test");
+    let mut complete = read.clone().prepare_appended(batch.clone());
+    assert_eq!(complete.wanted_texts(), expected);
+    let (issue, place) = expected[0];
+    let texts = place.bytes_in(&encoded.texts).unwrap();
+    complete.read_texts(issue, place, texts).unwrap();
+    assert!(matches!(complete.apply().unwrap(), Extended::Applied(_)));
+
+    batch.add_segment(b"{", "a", "test");
+    for mut unreadable in [
+        read.clone().prepare_appended(batch),
+        read.prepare_extension(vec![record(changed()), record(Value::Null)]),
+    ] {
+        assert!(unreadable.wanted_texts().is_empty());
+        assert!(unreadable.read_texts(issue, place, texts).is_err());
+        assert!(matches!(unreadable.apply().unwrap(), Extended::Replay));
     }
 }
 
@@ -78,7 +325,7 @@ fn preparation_loads_only_its_batch_and_a_written_extension_reloads_as_replay() 
             .unwrap(),
         Extended::Replay
     ));
-    let mut extension = read.prepare_extension(vec![record(changed())]);
+    let mut extension = read.prepare_extension(std::iter::once(record(changed())).collect());
     let [(issue, place)] = extension.wanted_texts() else {
         panic!("one issue requested")
     };
@@ -90,9 +337,8 @@ fn preparation_loads_only_its_batch_and_a_written_extension_reloads_as_replay() 
             .is_err()
     );
     assert!(extension.read_texts(issue, place, b"corrupt").is_err());
-    let at = place.at as usize;
     extension
-        .read_texts(issue, place, &file[at..at + place.len as usize])
+        .read_texts(issue, place, place.bytes_in(&file).unwrap())
         .unwrap();
     let Extended::Applied(mut next) = extension.apply().unwrap() else {
         panic!("loaded extension")
@@ -100,7 +346,6 @@ fn preparation_loads_only_its_batch_and_a_written_extension_reloads_as_replay() 
     assert!(next.state().issue(uid(1)).unwrap().hydrated().is_ok());
     assert!(next.state().issue(uid(2)).unwrap().hydrated().is_err());
 
-    // An append writes only the changed issue and keeps the other issue's old location.
     let write = next.prepare_append(file.len() as u64).unwrap();
     let after = write.encoded().clone();
     assert_eq!(write.generation(), generation);
@@ -108,7 +353,7 @@ fn preparation_loads_only_its_batch_and_a_written_extension_reloads_as_replay() 
     file.extend_from_slice(&after.texts);
     write.written();
     let mut reloaded = decoded(after, generation);
-    load(reloaded.state_mut(), &file);
+    load_texts(reloaded.state_mut(), &file);
     events.push(changed());
     let full = replay(journal(&events)).unwrap();
     assert_eq!(
@@ -163,14 +408,10 @@ fn abandoned_writebacks_do_not_acknowledge_locations_and_can_be_retried() {
 
 #[test]
 fn rewriting_requires_all_texts_and_preserves_unloaded_locations_on_refusal() {
-    let mut original = project(journal(&history())).unwrap();
-    let write = original.prepare_rewrite(0).unwrap();
-    let (encoded, generation) = (write.encoded().clone(), write.generation());
-    let mut read = decoded(encoded.clone(), generation);
+    let (mut read, encoded) = saved_history();
     let (issue, place) = read.state().all_wanted_texts()[0];
-    let at = place.at as usize;
     read.state_mut()
-        .read_texts(issue, place, &encoded.texts[at..at + place.len as usize])
+        .read_texts(issue, place, place.bytes_in(&encoded.texts).unwrap())
         .unwrap();
     let before = read.state().all_wanted_texts();
     assert_eq!(read.prepare_rewrite(0).unwrap_err().issue, uid(2));
@@ -179,7 +420,7 @@ fn rewriting_requires_all_texts_and_preserves_unloaded_locations_on_refusal() {
         read.state().issue(uid(1)).unwrap().texts(),
         Texts::Read(_)
     ));
-    load(read.state_mut(), &encoded.texts);
+    load_texts(read.state_mut(), &encoded.texts);
     let rewrite = read.prepare_rewrite(0).unwrap();
     assert_eq!(rewrite.encoded().state, encoded.state);
     assert_eq!(rewrite.encoded().texts, encoded.texts);

@@ -2,19 +2,31 @@
 
 [![CI](https://github.com/bpcakes/beadroll/actions/workflows/rust.yml/badge.svg)](https://github.com/bpcakes/beadroll/actions/workflows/rust.yml)
 
-An issue tracker for coding agents working across Git worktrees, clones, and
-machines. beadroll provides the `bead` command: a shared tracker with exclusive
-task claims, dependency tracking, and Beads JSONL import and export.
+An event-sourced issue tracker for coding agents working across Git worktrees,
+clones, and machines. beadroll provides the `bead` command: a shared tracker
+with remote-confirmed exclusive claims, causal conflict tracking, dependency
+graphs, and Beads JSONL import and export.
 
-- Every worktree and clone of a repository uses the same tracker.
-- Claims are confirmed by the remote, so two agents cannot hold the same task.
-- Tracker data lives outside your checkout and syncs through a dedicated Git
-  ref. Your code branches stay free of tracker commits.
-- One Rust binary uses your existing Git remote and credentials. No server,
-  daemon, or database to set up.
+- Claims are settled by a conditional fast-forward push on your Git remote, so
+  two agents across worktrees or machines cannot hold the same task. Offline
+  claims stay provisional until synced, and unanswered attempts are confirmed or
+  fenced off on the next sync.
+- Each machine appends to its own [causal event journal](#how-it-works). Every
+  event records which earlier changes its writer had seen, so concurrent edits
+  to the same field or status are both kept and flagged until settled, rather
+  than overwritten by a machine clock.
+- Tracker state lives outside your checkout and syncs through one dedicated Git
+  ref (`refs/beads/journal`) using Git plumbing. Every worktree and clone shares
+  one store, while your code branches stay free of tracker files, merge
+  conflicts, and commits.
+- One Rust binary uses your existing Git remote and credentials, with no server,
+  background daemon, or database. Local query caches are checksummed and
+  disposable, rebuilding from the journals on any mismatch.
 
 [Install](#install) · [Quick start](#quick-start) · [For agents](#for-agents) ·
-[Migration guide](MIGRATING.md) · [Contributing](CONTRIBUTING.md)
+[Coming from Beads](#coming-from-beads) · [Performance](#performance) ·
+[How it works](#how-it-works) · [Configuration](#configuration) ·
+[Contributing](#contributing)
 
 ## Install
 
@@ -77,6 +89,10 @@ bead show app-zs43
 A confirmed claim belongs to its owner until release, close, or takeover.
 Other agents cannot claim it, and `bead ready` excludes it while held.
 
+`bead claim --next` does `ready`, `claim`, and `show` in one command: it claims
+the first ready issue as the remote has it now, passing over any that another
+agent claimed since your last sync, and prints the issue in full.
+
 On another machine, run these commands in any clone of the same repository:
 
 ```sh
@@ -94,18 +110,21 @@ sync first when you need the latest changes.
 
 | Task | Command |
 |---|---|
-| Find available work | `bead ready`, or `bead ready EPIC` for an epic's subtree |
-| Inspect an issue and its history | `bead show ID`, `bead log ID` |
-| List or search issues | `bead list`, `bead search "query"` |
+| Find available work | `bead ready`, `bead ready EPIC --sort leverage`, `--uncontested` |
+| Take the next available issue | `bead claim --next [EPIC]`, with `--sort leverage`, `--context`, or filters (`-t`, `-l`, `--exclude-label`, `-p`, `--max-priority`) |
+| Inspect an issue and its context | `bead show ID`, `bead context ID`, `bead log ID [-v]` |
+| View hierarchy, health, and blockers | `bead tree [ID]`, `bead stats [ID]`, `bead blocked [ID] [--bottlenecks]`, `bead dep tree ID` |
+| List or search issues | `bead list` (`--mine`, `--unclaimed`, `--subtree`, `--conflicted`, `--offset`, `--sort`), `bead search "query" [--snippets]` |
 | See who is working on what | `bead claims` |
-| Hand back unfinished work | `bead release ID` |
+| Hand back or settle conflicts | `bead release ID -r "why"`, `bead conflicts`, `bead resolve ID`, `bead close --recursive ID` |
 | Create a child task | `bead create "Title" --parent ID` |
-| Inspect blockers | `bead blocked`, `bead dep tree ID` |
-| Review activity across local trackers | `bead recap` |
-| Inspect the store and remote | `bead info` |
+| Catch up on changes | `bead sync`, `bead diff --since CURSOR`, `bead recap` |
+| Inspect the store, schema, and machines | `bead info`, `bead machines`, `bead schema --json` |
+| Read the whole tracker at once, for a program | `bead snapshot --json` |
 
-Run `bead` for the command overview and `bead help COMMAND` for usage and
-options. Add `--json` for machine-readable output.
+Run `bead` for the command overview, `bead help COMMAND` for usage and options,
+and `bead schema --json` for machine-readable command and error schemas. Add
+`--json` for machine-readable output and `--fields a,b` to project JSON fields.
 
 `bead comments ID` and `bead dep ID` list what is recorded. To write, use
 `bead comments add ID "a note"` or `bead dep add A B` (A depends on B).
@@ -129,77 +148,219 @@ in the project specifics at the end of the generated block. Each agent then
 starts a session with `bead prime`, which reports its identity, held issues,
 workflow, and error codes.
 
-bead detects Claude Code and Codex session identities from their environments.
-A claim belongs to the agent thread that made it. To continue your own work
+bead detects Claude Code, Codex, Cursor, and Antigravity CLI (`agy`) session
+identities from their environments. A claim belongs to the agent thread that
+made it, so a new session holds nothing. An Antigravity subagent acts as its
+parent conversation's thread, as a Claude Code subagent does. `bead prime`
+names the issues other threads of the same agent hold on this machine, with
+their branch and how long each thread has been idle. To continue your own work
 in a new session:
 
 ```sh
 bead takeover ID -r "same task, new session"
 ```
 
+`bead prime` also names open issues whose branch a merge commit has brought
+into the default branch, to verify and close. It asks only the local
+repository, and leaves out work that was fast-forwarded, rebased, or squashed,
+which it cannot tell apart from the default branch's own commits.
+
 Use `--actor NAME` or `BEAD_ACTOR` for an explicit identity. Verify who owns a
 task before taking it over; claims never expire automatically.
 
-For automation, use `--json` and inspect structured error codes such as
-`ALREADY_CLAIMED`. If a write succeeds but bead cannot count unpublished
-events, the result stays on stdout and a warning goes to stderr. With
-`--json`, the warning is a separate JSON document. Do not repeat a successful
-write because of that warning; follow its repair instructions. See the
-[command guarantees](docs/GUARANTEES.md) for error and recovery details.
+For automation, use `--json` (with optional `--fields` projection) and inspect
+structured error codes such as `ALREADY_CLAIMED`; error documents include `code`,
+`message`, `retryable`, `hint`, and optional `details`. `bead prime [--sync]
+[--compact] --json` returns the full session briefing (current branch matches,
+active peers, anomalies, epics, top ready items, and a causal `cursor` for `bead
+diff --since CURSOR`), and `bead schema --json` exports the full command,
+argument, and error-code schema. Issue objects returned by commands such as
+`create`, `show`, `list`, and `ready` include both the display key (`id`) and
+the permanent `uid` (commands that accept `--fields`, such as `show`, `list`,
+`ready`, `search`, and `claim`, return only the requested fields; `create
+--silent --json` omits `uid`, and non-issue rows such as `dep list --json` have
+no `uid`); pass `--by-uid` to resolve every issue argument on a command strictly
+by UID rather than key, even if a key is renumbered after sync. If a write
+succeeds but bead cannot count unpublished events, the result stays on stdout
+and a warning goes to stderr (`{"warning": {"code", "message"}}` under `--json`).
+Do not repeat a successful write because of that warning; follow its repair
+instructions.
+
+A program that shows a tracker reads it with `bead snapshot --json`: what
+`bead info` says of where it lives and syncs, the journal's `frontier`, and
+every issue as `bead show` details it (without the checkout-derived `merged`
+status on closed issues), each with a `uid` that stays with the issue when a
+sync renames its key. It is one read of the journal. A program polling
+`bead info --json` between snapshots should check the store identity
+(`workspace`, `path`, `machine`), the journal state (`frontier`, `events`,
+`waiting_events`, `pending_ownership`, `integrity`), the tracker metadata
+(`remote_id`, `ref`, `name`, `last_sync`), and the optional `unpublished` count
+(treating its appearance, change, or disappearance as a change). To guard against
+the checkout switching to another configured remote or ref before syncing, it
+passes `bead sync --expect-remote REMOTE_ID --expect-ref REF` using the
+snapshot's opaque `remote_id` (which omits query credentials, works for
+non-UTF-8 paths, and binds relative local paths to the checkout's resolved
+destination; plain URLs are also accepted for literal byte comparison, so use
+`remote_id` to guard a relative remote across checkouts) and `ref`: if the
+checkout's configured remote URL or ref has changed (or the remote was removed),
+the sync is refused with `EXPECTATION_MISMATCH` and nothing is exchanged
+(configuration errors such as a conflicting `.beadroll.json` still report
+`CONFIG` first). (Git transport rewrites such as `url.*.insteadOf` still apply
+when Git connects.)
+
+### Under Antigravity's sandbox
+
+`agy` runs an agent's commands in a sandbox in auto mode, its default, and with
+`--sandbox`. Tried with agy 1.5.23 and 1.5.25 in print mode on Linux:
+
+- Inside the sandbox `~` is read-only, so bead cannot write its default store
+  and fails with `Read-only file system` and the store's path (an `IO` error).
+  A `write_file` allow rule naming the store's absolute path, passed for one
+  session with `agy --settings`, makes it writable there; Antigravity's docs
+  keep rules for every session in `~/.gemini/antigravity-cli/settings.json`:
+
+  ```json
+  {"permissions": {"allow": ["write_file(/home/<name>/.local/state/beadroll)"]}}
+  ```
+
+- The sandbox has no network and no SSH agent, so a remote over SSH cannot be
+  reached from it. A write such as `bead create` or `bead comments add` is
+  recorded locally and reported as not yet published (`REMOTE_UNREACHABLE`);
+  run `bead sync` outside the sandbox to publish it. A command that changes who
+  holds an issue (`claim`, `claim --next`, `takeover`, `release`, or an
+  `update` that claims) needs the remote: it fails with `REMOTE_UNREACHABLE`
+  and records nothing, and an `--offline` claim is provisional, never
+  exclusive. Take and hand back issues from outside the sandbox.
+
+Taken from the Sandbox and Permissions pages of
+[Antigravity's docs](https://antigravity.google/docs), not tried: a
+`command(bead)` allow rule lets bead run without an approval prompt, inside or
+outside the sandbox, and business and enterprise accounts use an
+`unsandboxed(bead)` rule to run it outside instead.
 
 ## Coming from Beads
 
 beadroll reads and writes [Beads](https://github.com/steveyegge/beads) JSONL,
 including issue IDs, parent-child keys, dependencies, comments, labels,
-statuses, and timestamps. Preview an import, then apply it:
+statuses, and timestamps.
+
+It uses per-machine event journals rather than SQLite or Dolt. Tracker data
+moves out of `.beads/` on your code branches into an external store synced on
+`refs/beads/journal`, shared across every worktree and clone without a database
+or background daemon. Claims become exclusive once confirmed by your Git remote,
+and concurrent edits surface as explicit conflicts rather than being resolved by
+wall clock or file merges.
+
+1. If changes live only in `br` or `bd`'s database, flush them first (`br sync
+   --flush-only` or `bd export`), and merge any branches or worktrees with
+   unmerged `.beads/issues.jsonl` edits.
+2. Preview the import (which checks every record, infers the shared prefix, and
+   warns about unmerged `.beads/issues.jsonl` copies), then run it once on one
+   machine:
+
+   ```sh
+   bead init --import .beads/issues.jsonl --dry-run
+   bead init --import .beads/issues.jsonl
+   ```
+
+3. Replace `br`/`bd` instructions in `AGENTS.md` / `CLAUDE.md` with `bead onboard`.
+   Other clones and machines simply run `bead sync`.
+
+After migration, `.beads/` is no longer read or updated automatically. Imported
+`in_progress` issues arrive without an owner (`bead list --status in_progress`
+lists them so someone can `claim` or reopen each). Claims have no Beads
+equivalent and export as `in_progress`. To export for `bv` or move back to
+Beads:
 
 ```sh
-bead init --import .beads/issues.jsonl --dry-run
-bead init --import .beads/issues.jsonl
+bead export -o .beads/issues.jsonl
+br sync --import-only
 ```
 
-After migration, use `bead` for tracker changes. The old `.beads/` directory
-is no longer read or updated automatically. Export when a Beads reader such
-as `bv` needs a copy:
+Imports containing memory records (`_type: memory`) are rejected. Unimplemented
+Beads features include `count`, `epic status`, `graph`, saved queries,
+templates, and external-project dependencies.
 
-```sh
-bead export -o issues.jsonl
-```
+## Performance
 
-Imported `in_progress` issues have no owner until someone claims them.
-beadroll's claims have no Beads equivalent and are not exported. The
-[migration guide](MIGRATING.md) covers preparation, validation, and moving back.
+**beadroll had the fastest local agent loop** at all three tracker sizes,
+both after import and after 1,000 prior loops. Each loop ran five separate
+commands to list ready work, claim a task, show it, add a comment, and close it.
 
-Compatibility checks cover import, export, `ready`, and `blocked` against
-`br` 0.5.7 on 48 real trackers, plus reading exports with `bv`. Upstream `bd`
-has not been tested. Imports containing memory records (`_type: memory`)
-are rejected. Commands and features not implemented include `stats`, `count`,
-`epic status`, `graph`, saved queries, templates, external-project
-dependencies, and `bv`-style ranking.
+| Issues | Prior loops | `bead` 0.2.0 | `br` 0.7.6 | `bd` 1.4.0 |
+|---:|---:|---:|---:|---:|
+| 250 | 0 | 119 ms | 692 ms | 4.76 s |
+| 250 | 1,000 | 126 ms | 651 ms | 5.05 s |
+| 2,500 | 0 | 180 ms | 1.71 s | 5.26 s |
+| 2,500 | 1,000 | 205 ms | 1.92 s | 5.63 s |
+| 25,000 | 0 | 1.37 s | 24.06 s | 22.78 s |
+| 25,000 | 1,000 | 1.20 s | 15.23 s | 23.48 s |
+
+These are median wall times over 20 runs after one warm-up. The
+[comparison harness](infra/compare.py) imports the same synthetic issues,
+rotates the tool order, and checks the ready lists and issue details.
+We built `bead` in release mode at
+[`50249a2a`](https://github.com/bpcakes/beadroll/commit/50249a2a17c01c72bb3fb00f4fb7e866ed3d3e05).
+Each benchmark group ran on four cores of an AMD Ryzen Threadripper 3970X
+under Linux. Groups shared the disk, so timings can vary with load.
+
+Writes stayed local. `bead` used `--offline`, so claims were provisional,
+and `bd` used embedded Dolt.
+
+With four or eight concurrent agents, `bd` with a persistent Dolt server
+had the highest throughput at every size. At 25,000 issues and eight agents,
+it completed 1.39 loops per second. `bead` completed 0.48 loops per second
+while publishing each write to a local Git remote.
 
 ## How it works
 
-Each machine appends events to its own journal under
-`~/.local/state/beadroll/<workspace>/`. Worktrees and clones on that machine
-share the store. Sync exchanges journals through `refs/beads/journal` on the
-coordination remote, which defaults to `origin`. Events record what their
-writer had seen, allowing every machine to reconstruct the same issue state.
+### Per-machine causal journals
 
-Claims use a conditional update of the remote ref. A claim is exclusive only
-after the remote accepts it; an offline or unanswered claim is provisional.
-Publishing is serialized on that ref, so heavy contention and network latency
-can delay writes.
+Each machine appends only to its own event journal under
+`~/.local/state/beadroll/<workspace>/events/<machine>/`, fsynced in place and
+rotated into numbered segments. Because machines never write to one another's
+journal files, syncing journals never produces a text merge conflict. Closing an
+issue adds an event; reopening it adds another. `bead log ID` reads the full
+history.
 
-The stored and published format is frozen at version 1, with additive changes
-only. Machines can upgrade in any order. Older versions preserve and report
-events they cannot apply until upgraded. The [guarantees](docs/GUARANTEES.md)
-describe recovery after interrupted writes, lost acknowledgements, and damaged
-stores, along with measured performance and known limits.
+Every event records which earlier events its writer had seen. Replay uses that
+causal graph rather than wall-clock timestamps, so any two machines with the
+same events reconstruct the same issue state, and concurrent edits to the same
+field or status are preserved as explicit conflicts instead of being dropped by
+last-write-wins.
 
-`log` keeps a disposable history metadata cache for repeated reads, and first sync into an
-empty store flushes independent journal files in bounded parallel batches. The
-[3,135-event before/after probe](docs/evidence/hotspots-2026-11-08.md) records the measurements,
-output equivalence and remaining first-read cost.
+### Sync and remote-confirmed claims
+
+Worktrees and clones on the same machine share one store, coordinated with
+`flock(2)` and no background daemon. Across machines, beadroll syncs through a
+private bare repository (`sync.git`) using Git plumbing (`commit-tree` and
+conditional fast-forward pushes to `refs/beads/journal` on the coordination
+remote, which defaults to `origin`), leaving your checkout's index, branches,
+and working tree untouched.
+
+The remote ref acts as a single coordination point for task ownership. A claim
+is exclusive only after the remote accepts the fast-forward push; an offline
+claim is provisional. Before pushing a claim or ownership change, beadroll
+records a local pending attempt and command receipt. If the process crashes or
+the network drops before an answer arrives, the next sync or retry checks the
+remote tip and either confirms the landed attempt or publishes a fence commit so
+a stale in-flight push cannot land later. Publishing is serialized on that ref,
+so heavy contention and network latency can delay writes.
+
+### Disposable caches, recovery, and Format 1
+
+The journals are the only source of truth. beadroll maintains checksummed local
+caches for the issue outline, full text, and history, applying new events
+incrementally: `bead ready` reads only the outline, and `bead show ID` loads the
+description and comments for the selected issue. Any missing or invalid cache is
+discarded and rebuilt from the journals.
+
+Interrupted journal tails (`*.torn-*`), foreign journal forks (`*.fork-*`), and
+damaged local `sync.git` caches self-heal while preserving set-aside copies for
+inspection (`bead info`). The stored and published format is frozen at version
+1, with additive changes only. Machines can upgrade in any order; older versions
+quarantine unfamiliar events under `integrity` without losing them and apply
+them once upgraded.
 
 ### When two machines edit the same thing
 
@@ -216,7 +377,9 @@ output equivalence and remaining first-read cost.
 
 An edit made after seeing another is not a conflict, regardless of clock
 differences. Child keys can change after concurrent creation; a key copied
-into a commit message before sync may then refer to another issue.
+into a commit message before sync may then refer to another issue. Automation
+that stores an issue reference should keep its `uid` from `--json` output and
+pass `--by-uid`.
 
 ## Configuration
 
@@ -225,41 +388,42 @@ origin URL; SSH and HTTPS URLs for the same host and repository resolve to
 the same workspace. A repository with neither a remote nor a `.beadroll.json`
 gets a machine-local tracker that cannot sync.
 
-For a different coordination remote, create a tracked configuration:
+If a repository's `origin` URL changes (for example after a forge rename or
+transfer that keeps `refs/beads/journal`), the first `bead sync` at the new URL
+adopts the published tracker automatically (`moved.json`). If refs were not
+copied during a move, republish from a machine that holds the store with
+`BEAD_WORKSPACE=ID bead sync --remote origin`.
+
+For a coordination remote other than `origin` (or `"where": false`), create a
+tracked configuration and commit `.beadroll.json` on the default branch:
 
 ```sh
 bead init --tracked --remote NAME_OR_URL
 ```
 
-Commit the generated `.beadroll.json` on the default branch so other
-checkouts can find it. bead uses your checkout's Git transport settings,
-including credential helpers and SSH configuration. See
-[configuration](docs/GUARANTEES.md#configuration) and
-[moving a repository](docs/GUARANTEES.md#moving-a-repository) for details.
-
-All environment variables are optional:
+bead uses your checkout's Git transport settings, including credential helpers
+and SSH configuration. All environment variables are optional:
 
 | Variable | Purpose / default |
 |---|---|
 | `BEAD_HOME` | Store root; must be absolute after `~` expansion. Default: `~/.local/state/beadroll`. |
-| `BEAD_WORKSPACE` | Override the derived workspace ID and its check; see the repository move guide above. |
+| `BEAD_WORKSPACE` | Override the derived workspace ID and its check. |
 | `BEAD_REMOTE` | Coordination remote for this call: a remote name, URL, or path. |
 | `BEAD_AGENT`, `BEAD_THREAD`, `BEAD_ACTOR` | Override detected identity. `--actor` takes precedence. |
-| `CLAUDE_CODE_SESSION_ID`, `CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SESSION_ID` | Agent harness and session detection. |
+| `CLAUDE_CODE_SESSION_ID`, `CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SESSION_ID`, `CURSOR_CONVERSATION_ID`, `CURSOR_AGENT`, `ANTIGRAVITY_CONVERSATION_ID`, `ANTIGRAVITY_AGENT` | Agent harness and session detection. |
+| `ANTIGRAVITY_SOURCE_METADATA` | Its `rootConversationId` is an Antigravity session's thread, so a subagent acts as its parent conversation. |
 | `BEAD_NET_TIMEOUT` | Fetch or push timeout in seconds, including decimals. Default: 45. |
 | `BEAD_ROTATE_BYTES` | Journal segment rotation size. Default: 262,144 bytes. |
 | `BEAD_REPACK_LOOSE`, `BEAD_REPACK_PACKS` | Repack thresholds for loose objects and packs. Defaults: 1,000 and 40. |
-| `NO_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`, `TERM` | Terminal color; see the [command-line reference](docs/GUARANTEES.md#the-command-line). |
+| `NO_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`, `TERM` | Terminal color (`--color always\|never` overrides; `FORCE_COLOR` is ignored). |
 | `COLUMNS` | Text wrapping width, else the terminal's; either is capped at 100. A value that is not a positive whole number is ignored. |
 | `HOME` | Where `~` in `BEAD_HOME` and the default store root point. |
 | `TMPDIR`, `TEMP`, `TMP` | Where temporary files go, the first usable; else `/tmp`, `/var/tmp`, `/usr/tmp`, then the working directory. |
 | `GIT_DIR`, `GIT_WORK_TREE` | The checkout bead works in, found as git finds it. |
 | `GIT_SSH_COMMAND`, `GIT_SSH` | Used as git uses them. With neither, and no `core.sshCommand`, bead's fetches and pushes run `ssh` with a 15 s connect timeout and keepalives, so a dead remote fails instead of hanging. |
 
-Invalid numeric settings (`BEAD_NET_TIMEOUT`, `BEAD_ROTATE_BYTES`, `BEAD_REPACK_*`) produce a
-`CONFIG` error, even for `--version`.
-Variables used by tests and infrastructure scripts are listed in
-[CONTRIBUTING.md](CONTRIBUTING.md#variables-the-tests-and-drivers-read).
+Invalid numeric settings (`BEAD_NET_TIMEOUT`, `BEAD_ROTATE_BYTES`, `BEAD_REPACK_*`)
+and invalid `GIT_CONFIG_COUNT` values produce a `CONFIG` error, even for `--version`.
 
 ## Published data
 
@@ -272,72 +436,21 @@ the command ran. Set `"where": false` in `.beadroll.json` to omit the branch
 and commit from future events. Hostnames used as machine aliases stay local;
 remote URL credentials are removed before storage or display.
 
-## Reading from Rust
-
-`beadroll-core` reads a coordination ref's tree without I/O. Pass its paths and bytes to
-`published::Tree::read(entries, expected_workspace)`, then call `tree.snapshot()?`.
-The snapshot supplies `state().export_records()`, `journal()`, `knowledge()` and
-`recap(Window::After(saved_frontier))`. Iterate the recap's `events()` and resolve each event's
-`issue()` through that same snapshot. Valid creation events name themselves as the issue and
-resolve here too; the issue reflects the snapshot, including later edits captured in that read.
-Save the recap's frontier only after delivery; use
-`recap.joined(other_frontier)` when another read may have advanced the cursor meanwhile.
-
-Source-pinned consumers must migrate the older direct readers: journal collections, causal order
-and `recap::unseen` require `journal.settled_view()` (or a checked `journal.settled()`), complete
-export requires `state.hydrated()?`, and whole-journal ancestry requires `state.full_knowledge()`.
-A projection retains only part of the history; loading its texts enables export but does not
-recover full ancestry. `Tree::snapshot()` supplies both capabilities from one replay.
-Pending events are included in its knowledge, but `saw` recognizes only their direct causes;
-check `state().pending()` before treating a false ancestry answer as ruling out an ancestor.
-These are source API changes; CLI output and format 1 are unchanged.
-
-For selective cache reads, obtain `issue.hydrated()?` before reading long fields, comments,
-extras, ownership history, full details or conflict alternatives. Other issues may stay unloaded.
-`issue.read_field(field)?` also reads short fields without loading texts; an unloaded long field
-returns an error, distinct from an absent or empty value. Summary and topology queries keep
-their existing cost.
-`state.dependency_summary(issue)` returns dependency, dependent and unresolved-key rows from
-an outline without building full details or loading texts.
-
-To advance a projection, use `projection.prepare_extension(records)`, load the preparation's
-`wanted_texts()` from its text-file generation, and consume it with `apply()`. Missing texts or
-an unsafe batch return `Extended::Replay`. The store's `extend_projection` performs that loading
-for both cache reads and sync transactions.
-
-To persist a projection, use `prepare_append` for its existing text-file generation or
-`prepare_rewrite` after loading all texts. The returned `Writeback` exclusively borrows the
-projection and supplies its bytes and generation. Call `written()` only after successfully
-writing both texts and projection; dropping it leaves new text locations unacknowledged.
-The pure `encode` entrypoint still supports standalone serialization, without acknowledging
-storage. Raw `about`, `extend` and `placed` are now internal.
-
-## Documentation and support
-
-- [Migration guide](MIGRATING.md): move a Beads tracker to beadroll or export it back.
-- [Guarantees](docs/GUARANTEES.md): behavior, recovery, configuration, and known limits.
-- [Design and review guide](docs/REVIEWING.md): architecture, format, and design decisions.
-- [Review findings](docs/FINDINGS.md): findings and their resolutions.
-- [Changelog](CHANGELOG.md): changes by version.
-
-To report a problem, [open an issue](https://github.com/bpcakes/beadroll/issues)
-with the command you ran, its `--json` output, `bead info --json`, and your
-Git version. Check the output for private information before posting it.
-
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, crate boundaries,
-and test requirements. From the checkout root:
+See [AGENTS.md](AGENTS.md) for workspace architecture, crate rules, Format 1,
+testing, and release steps, and [CHANGELOG.md](CHANGELOG.md) for release notes.
+Rust library consumers of `beadroll-core` can read its crate documentation via
+`cargo doc --open --no-deps -p beadroll-core`. From the checkout root:
 
 ```sh
 cargo build --package beadroll
 ./check.sh
 ```
 
-The build produces `target/debug/bead`. The baseline requires cargo-nextest
-and Python 3 in addition to the install prerequisites. Tests use temporary
-stores; for manual experiments, set `BEAD_HOME` to a scratch directory and
-work in a disposable repository to keep real trackers untouched.
+To report a problem, [open an issue](https://github.com/bpcakes/beadroll/issues)
+with the command you ran, its `--json` output, `bead info --json`, and your
+Git version. Check the output for private information before posting it.
 
 ## License
 

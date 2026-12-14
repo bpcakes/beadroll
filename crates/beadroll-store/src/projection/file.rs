@@ -1,79 +1,80 @@
-//! `<store>/projection` on disk: a fixed header, then what the projection was made from (the build
-//! of bead that made it, every journal file's identity, and the generation of the text file its
-//! issues' texts are placed in), its state and its index. The header gives each part's length and a
-//! 128-bit sum of its bytes, so that a part is read only when it is whole and as written: a damaged
-//! or truncated file is no projection, and a command that only reads reads the first two parts
-//! alone.
-
 use std::fs::File;
-use std::io::{Read as _, Seek as _, SeekFrom};
+use std::io::Read as _;
 use std::path::Path;
 
-use beadroll_core::projection::{ENCODING, Encoded, sum};
+use beadroll_core::projection::{ContentSum, ENCODING, Encoded, Projection, TextsGeneration, sum};
 
 use crate::memo::FileKey;
-use crate::projection::JournalFile;
+use beadroll_core::journal::JournalOrder;
 
-/// The first bytes of a projection.
 const MAGIC: &[u8; 16] = b"bead projection\n";
 
-/// The version of this layout.
-const LAYOUT: u32 = 2;
+const LAYOUT: u32 = 3;
 
-/// The header's length: the magic, the two versions, three lengths and three sums.
 const HEADER: usize = 16 + 4 + 4 + 3 * 8 + 3 * 16;
 
-/// A journal file a projection was made from: its path under the store's `events`, its identity
-/// up to what was read of it, its kind (a segment or an attempt file), and the sum of the
-/// bytes that were read, which a segment that grew since must still begin with, and which says
-/// whether a file of the projection's own timestamp tick is the one it was made from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Held {
     pub(super) path: String,
     pub(super) key: FileKey,
-    pub(super) kind: JournalFile,
-    pub(super) sum: Option<[u8; 16]>,
+    pub(super) kind: JournalOrder,
+    pub(super) sum: Option<ContentSum>,
 }
 
 impl Held {
-    /// Whether the file is a segment of a machine's journal, not an attempt file.
     pub(super) fn is_segment(&self) -> bool {
-        self.kind == JournalFile::Segment
+        self.kind == JournalOrder::Sequenced
+    }
+
+    pub(super) fn with_sum(self, sum: Option<ContentSum>) -> Held {
+        Held { sum, ..self }
     }
 }
 
-/// What a projection was made from: the build of bead that made it, the journal's files, and the
-/// generation of the text file its issues' texts are placed in (roll-lqjj.6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Made {
     pub(super) build: String,
     pub(super) files: Vec<Held>,
-    pub(super) texts: [u8; 16],
+    pub(super) texts: TextsGeneration,
 }
 
-/// A projection file read as far as its state: what it was made from, when it was written, how
-/// many bytes it holds, its state, and where its index is in the file it was read from, which
-/// stays open, whatever replaces it on disk.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CatchUp {
+    Verify,
+    Extend,
+}
+
+impl CatchUp {
+    pub(super) fn of(projection: &Projection) -> Self {
+        if projection.extendable() {
+            Self::Extend
+        } else {
+            Self::Verify
+        }
+    }
+}
+
 pub(super) struct Stored {
     pub(super) made: Made,
-    /// When the projection itself was written: a file not settled by then is read again.
+    pub(super) catch_up: CatchUp,
     pub(super) written: i128,
-    /// The file's length: what writing it again costs, near enough.
     pub(super) size: u64,
     pub(super) state: Vec<u8>,
     file: File,
-    index_at: u64,
-    index_len: usize,
-    index_sum: [u8; 16],
+    index_len: u64,
+    index_sum: ContentSum,
 }
 
 impl Stored {
-    /// Its parts, the index read now. `None` when the index is not as written.
-    pub(super) fn encoded(mut self) -> Option<Encoded> {
-        self.file.seek(SeekFrom::Start(self.index_at)).ok()?;
-        let mut index = vec![0; self.index_len];
-        self.file.read_exact(&mut index).ok()?;
-        (sum(&index) == self.index_sum).then_some(Encoded {
+    pub(super) fn decode(self, points: &crate::failpoint::Failpoints) -> Option<Projection> {
+        Projection::decode(self.encoded(points)?).ok()
+    }
+
+    fn encoded(mut self, points: &crate::failpoint::Failpoints) -> Option<Encoded> {
+        drop(self.made);
+        points.hit("projection.read-index");
+        let index = read_part(&mut self.file, self.index_len, self.index_sum)?;
+        Some(Encoded {
             state: self.state,
             index,
             texts: Vec::new(),
@@ -81,8 +82,12 @@ impl Stored {
     }
 }
 
-/// The projection at `path` as far as its state, when it is whole, written in this layout and
-/// encoding, and its parts are as written. `None` for anything else: no projection.
+fn read_part(file: &mut File, len: u64, expected: ContentSum) -> Option<Vec<u8>> {
+    let mut bytes = vec![0; usize::try_from(len).ok()?];
+    file.read_exact(&mut bytes).ok()?;
+    (sum(&bytes) == expected).then_some(bytes)
+}
+
 pub(super) fn read(path: &Path) -> Option<Stored> {
     let mut file = File::open(path).ok()?;
     let meta = file.metadata().ok()?;
@@ -97,44 +102,45 @@ pub(super) fn read(path: &Path) -> Option<Stored> {
         return None;
     }
     let (made_len, state_len, index_len) = (at.number()?, at.number()?, at.number()?);
-    let [made_sum, state_sum, index_sum]: [[u8; 16]; 3] = [at.take()?, at.take()?, at.take()?];
-    // the lengths are the file's, so that nothing larger than it is read
+    let [made_sum, state_sum, index_sum] = [
+        ContentSum::from_bytes(at.take()?),
+        ContentSum::from_bytes(at.take()?),
+        ContentSum::from_bytes(at.take()?),
+    ];
     let index_at = (HEADER as u64)
         .checked_add(made_len)?
         .checked_add(state_len)?;
     if index_at.checked_add(index_len)? != size {
         return None;
     }
-    let mut parts = vec![0; usize::try_from(index_at).ok()? - HEADER];
-    file.read_exact(&mut parts).ok()?;
-    let state = parts.split_off(usize::try_from(made_len).ok()?);
-    if sum(&parts) != made_sum || sum(&state) != state_sum {
-        return None;
-    }
+    let metadata = read_part(&mut file, made_len, made_sum)?;
+    let (flag, sources) = metadata.split_last()?;
+    let catch_up = match flag {
+        0 => CatchUp::Verify,
+        1 => CatchUp::Extend,
+        _ => return None,
+    };
     Some(Stored {
-        made: unmade(&parts)?,
+        made: unmade(sources)?,
+        catch_up,
         written,
         size,
-        state,
+        state: read_part(&mut file, state_len, state_sum)?,
         file,
-        index_at,
-        index_len: usize::try_from(index_len).ok()?,
+        index_len,
         index_sum,
     })
 }
 
 impl Made {
-    /// How many bytes the journal's files held as they were read.
     pub(super) fn journal_bytes(&self) -> u64 {
         self.files.iter().map(|held| held.key.len()).sum()
     }
 }
 
-/// The bytes of a projection made from `made`, its parts `encoded`, before its state: the header
-/// and what it was made from. The state and the index follow as they are ([`parts`]), not copied
-/// behind them first (roll-lqjj.44).
-pub(super) fn head(made: &Made, encoded: &Encoded) -> Vec<u8> {
-    let made = made_bytes(made);
+pub(super) fn head(made: &Made, encoded: &Encoded, catch_up: CatchUp) -> Vec<u8> {
+    let mut made = made_bytes(made);
+    made.push(u8::from(catch_up == CatchUp::Extend));
     let mut out = Vec::with_capacity(HEADER + made.len());
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&ENCODING.to_le_bytes());
@@ -143,13 +149,12 @@ pub(super) fn head(made: &Made, encoded: &Encoded) -> Vec<u8> {
         out.extend_from_slice(&(part.len() as u64).to_le_bytes());
     }
     for part in [&made, &encoded.state, &encoded.index] {
-        out.extend_from_slice(&sum(part));
+        out.extend_from_slice(sum(part).as_bytes());
     }
     out.extend_from_slice(&made);
     out
 }
 
-/// A projection's bytes as the parts it is written in: `head` ([`head`]), its state and its index.
 pub(super) fn parts<'a>(head: &'a [u8], encoded: &'a Encoded) -> [&'a [u8]; 3] {
     [head, &encoded.state, &encoded.index]
 }
@@ -164,23 +169,17 @@ fn made_bytes(made: &Made) -> Vec<u8> {
     out.extend_from_slice(&(made.files.len() as u64).to_le_bytes());
     for held in &made.files {
         text(&mut out, &held.path);
-        // the layout's byte: 1 for a segment, 0 for an attempt file
-        out.push(u8::from(held.kind == JournalFile::Segment));
+        out.push(u8::from(held.kind == JournalOrder::Sequenced));
         match held.sum {
             Some(sum) => {
                 out.push(1);
-                out.extend_from_slice(&sum);
+                out.extend_from_slice(sum.as_bytes());
             }
             None => out.push(0),
         }
-        let (len, modified, changed, inode, device) = held.key.parts();
-        out.extend_from_slice(&len.to_le_bytes());
-        out.extend_from_slice(&modified.to_le_bytes());
-        out.extend_from_slice(&changed.to_le_bytes());
-        out.extend_from_slice(&inode.to_le_bytes());
-        out.extend_from_slice(&device.to_le_bytes());
+        out.extend_from_slice(&held.key.bytes());
     }
-    out.extend_from_slice(&made.texts);
+    out.extend_from_slice(made.texts.as_bytes());
     out
 }
 
@@ -192,20 +191,16 @@ fn unmade(bytes: &[u8]) -> Option<Made> {
     for _ in 0..count {
         let path = at.text()?;
         let kind = match at.take::<1>()? {
-            [0] => JournalFile::Attempt,
-            [1] => JournalFile::Segment,
+            [0] => JournalOrder::Attempt,
+            [1] => JournalOrder::Sequenced,
             _ => return None,
         };
         let sum = match at.take::<1>()? {
             [0] => None,
-            [1] => Some(at.take::<16>()?),
+            [1] => Some(ContentSum::from_bytes(at.take::<16>()?)),
             _ => return None,
         };
-        let len = at.number()?;
-        let modified = i128::from_le_bytes(at.take()?);
-        let changed = i128::from_le_bytes(at.take()?);
-        let (inode, device) = (at.number()?, at.number()?);
-        let key = FileKey::from_parts((len, modified, changed, inode, device));
+        let key = FileKey::from_bytes(at.take()?);
         files.push(Held {
             path,
             key,
@@ -213,7 +208,7 @@ fn unmade(bytes: &[u8]) -> Option<Made> {
             sum,
         });
     }
-    let texts = at.take::<16>()?;
+    let texts = TextsGeneration::from_bytes(at.take::<16>()?);
     (at.1 == bytes.len()).then_some(Made {
         build,
         files,
@@ -221,7 +216,6 @@ fn unmade(bytes: &[u8]) -> Option<Made> {
     })
 }
 
-/// Fixed-width fields read from bytes, from an offset.
 struct Fields<'a>(&'a [u8], usize);
 
 impl Fields<'_> {

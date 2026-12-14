@@ -1,0 +1,162 @@
+use beadroll_test_support::{Json, Machine, Sandbox, json, json_id};
+
+use super::fixtures::{
+    CollidingChildren, assert_code, bead_json, child_by_uid, retry_without_rebuild, two_machines,
+    uid_of,
+};
+use crate::commands::fixtures::record;
+use crate::fixtures::{crash_after_push, pending_receipts};
+
+#[test]
+fn coordinated_claim_and_update_by_uid_survive_remote_key_renumbering() {
+    let sandbox = crate::sandbox();
+    let CollidingChildren {
+        a,
+        b,
+        first,
+        second,
+        child_a_uid,
+        child_b_uid,
+    } = CollidingChildren::new(&sandbox, &["--offline"]);
+    a.sync();
+
+    // B has not synced yet, so child_b still has key `<parent>.1` locally.
+    // Claiming by UID fetches A's `<parent>.1`, renumbers child_b to `<parent>.2`,
+    // and still claims child_b rather than A's issue.
+    let claimed = b.expect_json(["claim", "--by-uid", &child_b_uid.to_ascii_uppercase()]);
+    assert_eq!(claimed[0]["uid"].as_str(), Some(child_b_uid.as_str()));
+    assert_eq!(claimed[0]["id"].as_str(), Some(second.as_str()));
+    assert_eq!(claimed[0]["title"].as_str(), Some("From B"));
+
+    let shown_a = b.expect_json(["show", "--by-uid", &child_a_uid]);
+    assert_eq!(shown_a[0]["id"].as_str(), Some(first.as_str()));
+    assert!(shown_a[0].get("claim").is_none(), "{shown_a:?}");
+
+    let updated = b.expect_json([
+        "update",
+        "--by-uid",
+        &child_b_uid,
+        "--notes",
+        "still mine after rename",
+    ]);
+    assert_eq!(updated[0]["uid"].as_str(), Some(child_b_uid.as_str()));
+    assert_eq!(updated[0]["id"].as_str(), Some(second.as_str()));
+
+    let released = b.expect_json(["release", "--by-uid", &child_b_uid]);
+    assert_eq!(released[0]["uid"].as_str(), Some(child_b_uid.as_str()));
+    assert_eq!(released[0]["id"].as_str(), Some(second.as_str()));
+}
+
+#[test]
+fn claim_next_by_uid_stays_scoped_to_renamed_parent_subtree() {
+    let sandbox = crate::sandbox();
+    let (a, b, parent_key, parent_uid) = two_machines(&sandbox);
+
+    let subtree = |machine: &Machine, side: &str| {
+        let epic = child_by_uid(
+            machine,
+            &format!("Epic {side}"),
+            &parent_uid,
+            &["-t", "epic", "--offline"],
+        );
+        let uid = uid_of(&epic);
+        let task = child_by_uid(machine, &format!("Task under {side}"), &uid, &["--offline"]);
+        assert_eq!(json_id(&epic), format!("{parent_key}.1"));
+        (uid, uid_of(&task))
+    };
+    let (_, task_a_uid) = subtree(&a, "A");
+    let (sub_b_uid, task_b_uid) = subtree(&b, "B");
+
+    a.sync();
+
+    let claimed = b.expect_json([
+        "claim",
+        "--next",
+        "--by-uid",
+        &sub_b_uid.to_ascii_uppercase(),
+    ]);
+    assert_eq!(claimed[0]["uid"].as_str(), Some(task_b_uid.as_str()));
+    assert_eq!(claimed[0]["title"].as_str(), Some("Task under B"));
+    assert_ne!(claimed[0]["uid"].as_str(), Some(task_a_uid.as_str()));
+}
+
+fn key_matching_another_uid(sandbox: &Sandbox) -> (Machine, String) {
+    let a = crate::rust_only(sandbox, "a").initialized("ex");
+    let created = a.expect_json(["create", "Issue A"]);
+    let uid = uid_of(&created);
+    let export = sandbox.records("b.jsonl", &[record(&uid, "Issue B", json!({}))]);
+    a.bead(["import", export.to_str().expect("UTF-8 path")]);
+    (a, uid)
+}
+
+#[test]
+fn crashed_by_uid_claim_recognizes_case_folded_retry_and_never_matches_key_claim() {
+    let sandbox = crate::sandbox();
+    let (a, a_uid) = key_matching_another_uid(&sandbox);
+    crash_after_push(&a, &["claim", "--by-uid", &a_uid.to_ascii_uppercase()]);
+
+    // Retry with lowercase --by-uid must recognise the receipt before starting a transaction.
+    let retried = retry_without_rebuild(&a, &["claim", "--by-uid", &a_uid, "--json"]);
+    assert_eq!(retried[0]["uid"].as_str(), Some(a_uid.as_str()));
+    assert_eq!(retried[0]["claim"]["generation"], Json::from(1));
+    assert!(pending_receipts(&a).is_empty());
+
+    // A takeover by another thread using --by-uid targets A, leaving B untouched.
+    let taken: Json = a
+        .cmd(["takeover", "--by-uid", &a_uid, "-r", "new session"])
+        .env("BEAD_THREAD", "other-thread")
+        .expect_json();
+    assert_eq!(taken[0]["uid"].as_str(), Some(a_uid.as_str()));
+    assert_eq!(taken[0]["claim"]["generation"], Json::from(2));
+    assert!(a.show(&a_uid).get("claim").is_none());
+
+    // Without --by-uid, claiming by A's UID string claims B by key instead.
+    let claimed_b = bead_json(&a, &["claim", "--", &a_uid]);
+    assert_eq!(claimed_b[0]["id"].as_str(), Some(a_uid.as_str()));
+    assert_ne!(claimed_b[0]["uid"].as_str(), Some(a_uid.as_str()));
+
+    // Original thread trying to release A now gets NOT_OWNER (not B).
+    assert_code(&a, &["release", "--by-uid", &a_uid], "NOT_OWNER");
+}
+
+#[test]
+fn crashed_by_uid_claim_receipt_does_not_match_key_claim_of_same_string() {
+    let sandbox = crate::sandbox();
+    let (a, a_uid) = key_matching_another_uid(&sandbox);
+    crash_after_push(&a, &["claim", "--by-uid", &a_uid]);
+
+    // Claiming without --by-uid must NOT treat the --by-uid receipt as a match:
+    // it proceeds as a new command and claims B by key.
+    let claimed_b = bead_json(&a, &["claim", "--", &a_uid]);
+    assert_eq!(claimed_b[0]["id"].as_str(), Some(a_uid.as_str()));
+    assert_eq!(claimed_b[0]["title"].as_str(), Some("Issue B"));
+    assert_ne!(claimed_b[0]["uid"].as_str(), Some(a_uid.as_str()));
+    assert!(claimed_b[0].get("claim").is_some());
+
+    // And A is still claimed from the accepted first attempt.
+    let shown_a = a.expect_json(["show", "--by-uid", &a_uid]);
+    assert!(shown_a[0].get("claim").is_some(), "{shown_a:?}");
+}
+
+#[test]
+fn crashed_unscoped_claim_next_recognizes_retry_regardless_of_by_uid() {
+    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let first = a.expect_json(["create", "First ready", "-p", "1"]);
+    let second = a.expect_json(["create", "Second ready", "-p", "2"]);
+    let first_uid = uid_of(&first);
+    let second_uid = uid_of(&second);
+
+    crash_after_push(&a, &["claim", "--next"]);
+
+    // Retrying with --by-uid added must recognize the accepted unscoped claim rather than
+    // claiming the second ready issue.
+    let retried = retry_without_rebuild(&a, &["claim", "--next", "--by-uid", "--json"]);
+    assert_eq!(retried[0]["uid"].as_str(), Some(first_uid.as_str()));
+    assert!(pending_receipts(&a).is_empty());
+
+    let second_after = a.expect_json(["show", "--by-uid", &second_uid]);
+    assert!(
+        second_after[0].get("claim").is_none(),
+        "second ready issue must remain unclaimed: {second_after:?}"
+    );
+}

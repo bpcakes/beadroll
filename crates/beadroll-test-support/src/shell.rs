@@ -1,13 +1,95 @@
-//! What a test writes into the shell scripts it runs or puts on `PATH`: a word quoted for `sh`,
-//! the git a fake `git` hands on to, and the block `ulimit -f` counts in.
-
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
-/// `word` quoted for `sh`: in single quotes, each `'` in it closed, escaped and reopened, so the
-/// shell reads it back as it is. A word that is not UTF-8 fails the test: a script is text.
+use crate::{Sandbox, executable, within};
+
+fn check_new_script<T>(limit: Duration, mut run: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    // A concurrent fork can retain the script's writable descriptor until exec.
+    let busy =
+        |r: &io::Result<T>| matches!(r, Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy);
+    let mut result = run();
+    if busy(&result) {
+        within(limit, || {
+            result = run();
+            !busy(&result)
+        });
+    }
+    result
+}
+
+/// Installs a shell script ready to run within a deadline.
+#[track_caller]
+pub fn timed_script(path: &Path, body: &str) {
+    let script =
+        format!("#!/bin/sh\nif [ \"$1\" = --check ]; then exec /bin/sh -n \"$0\"; fi\n{body}");
+    executable(path, script);
+    // On macOS starting a new executable for the first time can take the
+    // entire deadline. Check its syntax through the script itself.
+    let check = check_new_script(Duration::from_secs(2), || {
+        Command::new(path).arg("--check").output()
+    })
+    .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert!(
+        check.status.success(),
+        "invalid script {}: {}",
+        path.display(),
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
+
+impl Sandbox {
+    /// Returns the installed hook, ready for a push with a deadline.
+    #[track_caller]
+    pub fn timed_hook(&self, name: &str, body: &str) -> PathBuf {
+        let hook = self.origin().join("hooks").join(name);
+        timed_script(&hook, body);
+        hook
+    }
+
+    pub fn git_shim(&self, name: &str, script: impl AsRef<[u8]>) -> OsString {
+        let bin = self.root().join(name);
+        std::fs::create_dir(&bin).expect("a Git shim directory");
+        executable(bin.join("git"), script);
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)))
+            .expect("a PATH with the Git shim first")
+    }
+
+    pub fn nonzero_after_push(&self) -> OsString {
+        let git = shell_quoted(git_on_path());
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = push ]; then\n  {git} \"$@\" || exit $?\n  exit 1\nfi\nexec {git} \"$@\"\n"
+        );
+        self.git_shim("git-wrapper", script)
+    }
+
+    pub fn advance_before_push(&self, counter: &Path) -> OsString {
+        let script = r#"#!/bin/sh
+if [ "$1" = push ]; then
+  ahead() {
+    GIT_AUTHOR_NAME=audit GIT_AUTHOR_EMAIL=audit@example.invalid \
+    GIT_COMMITTER_NAME=audit GIT_COMMITTER_EMAIL=audit@example.invalid \
+    @git@ --git-dir @origin@ "$@"
+  }
+  tip=$(ahead rev-parse refs/beads/journal) || exit 1
+  tree=$(ahead rev-parse "$tip^{tree}") || exit 1
+  moved=$(ahead commit-tree "$tree" -p "$tip" -m 'another push') || exit 1
+  ahead update-ref refs/beads/journal "$moved" || exit 1
+  echo moved >> @counter@
+fi
+exec @git@ "$@"
+"#
+        .replace("@git@", &shell_quoted(git_on_path()))
+        .replace("@origin@", &shell_quoted(self.origin()))
+        .replace("@counter@", &shell_quoted(counter));
+        self.git_shim("competing-pushes", script)
+    }
+}
+
 pub fn shell_quoted(word: impl AsRef<OsStr>) -> String {
     let word = word.as_ref();
     let text = word
@@ -16,8 +98,6 @@ pub fn shell_quoted(word: impl AsRef<OsStr>) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// The git the test's `PATH` finds: the first executable file named `git` on it, which a fake
-/// `git` put earlier on a bead's `PATH` runs.
 pub fn git_on_path() -> PathBuf {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let runnable = |git: &PathBuf| {
@@ -30,12 +110,8 @@ pub fn git_on_path() -> PathBuf {
         .expect("git on PATH")
 }
 
-/// The block `ulimit -f` counts in, in bytes, which the shell decides: 512 in dash and in bash's
-/// POSIX mode, 1024 in the bash 3.2 that is macOS's `/bin/sh`. Measured by a file written in `dir`
-/// under a limit of one block, which stops there.
 pub fn ulimit_block(dir: &Path) -> u64 {
     let probe = dir.join("ulimit-block");
-    // dd ends at the limit, killed by SIGXFSZ or refused with EFBIG: either way the probe is full
     Command::new("/bin/sh")
         .args([
             "-c",
@@ -55,11 +131,40 @@ pub fn ulimit_block(dir: &Path) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
     use std::path::Path;
+    use std::time::Duration;
 
-    use super::shell_quoted;
+    use super::{Sandbox, check_new_script, shell_quoted};
 
-    /// A quoted word is read back by `sh` as it was, a single quote included.
+    #[test]
+    fn only_a_busy_executable_delays_the_hook_check() {
+        let mut results = [Err(ErrorKind::ExecutableFileBusy.into()), Ok(())].into_iter();
+        check_new_script(Duration::from_secs(1), || results.next().unwrap()).unwrap();
+        assert_eq!(results.len(), 0);
+
+        let mut denied = [Err(ErrorKind::PermissionDenied.into()), Ok(())].into_iter();
+        let error =
+            check_new_script(Duration::from_secs(1), || denied.next().unwrap()).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+        assert_eq!(denied.len(), 1);
+    }
+
+    #[test]
+    fn an_executable_that_stays_busy_preserves_the_launch_error() {
+        let error =
+            check_new_script::<()>(Duration::ZERO, || Err(ErrorKind::ExecutableFileBusy.into()))
+                .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ExecutableFileBusy);
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid script")]
+    fn a_malformed_hook_fails_during_setup_before_the_push() {
+        let sandbox = Sandbox::selecting(std::env::current_exe().unwrap(), None);
+        sandbox.timed_hook("pre-receive", "if true; then\n");
+    }
+
     #[test]
     fn sh_reads_a_quoted_word_back_as_it_was() {
         for word in ["plain", "with space", "it's", "'", "$HOME `x` \\n"] {

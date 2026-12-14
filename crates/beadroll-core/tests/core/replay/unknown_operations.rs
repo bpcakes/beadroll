@@ -1,12 +1,8 @@
-//! An event this bead cannot read, of an unknown version or operation, is reported and applies
-//! nothing, a stand-in's operation included.
-
 use beadroll_core::event::Field;
 use beadroll_test_support::{Json, json, json_id};
 
 use super::builders::actors;
 use super::properties::fixture::{Fixture, issue};
-use super::scoped_damage::row;
 
 #[test]
 fn unknown_event_version_is_not_applied_silently() {
@@ -53,9 +49,6 @@ fn unknown_operation_is_reported_and_does_not_mutate_timestamp() {
     assert!(!st.integrity().is_empty());
 }
 
-/// AS01: an event may name the operation one of the journal's own stand-ins carries (`quarantined`,
-/// `invalid`). It is an unknown operation like any other: reported under its issue and applied
-/// nowhere, never taken for a stand-in that was reported as it was loaded.
 #[test]
 fn an_event_naming_a_stand_ins_operation_is_an_unknown_operation() {
     for op in ["frobnicate", "quarantined", "invalid"] {
@@ -64,7 +57,7 @@ fn an_event_naming_a_stand_ins_operation_is_an_unknown_operation() {
         let uid = json_id(&create);
         let odd = f.event(op, "a", &[&uid], actors::Target::Named(&uid), json!({}));
         let state = actors::replayed(&[(&init, "a"), (&create, "a"), (&odd, "a")]);
-        let rows: Vec<Json> = state.integrity().iter().map(row).collect();
+        let rows: Vec<Json> = state.integrity().iter().map(Json::from).collect();
         let expected = json!({
             "event": (json_id(&odd)),
             "issue": "ex-one",

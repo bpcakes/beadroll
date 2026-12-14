@@ -1,11 +1,3 @@
-//! The only crate that starts git, and it starts the git binary (`docs/REVIEWING.md` §2). It owns
-//! process sessions, timeout handling, output files, persistent object readers and writers,
-//! checkout facts, transport environments, push and damage classification, URL normalization and
-//! lenient path resolution.
-//!
-//! Every process runs in an explicit [`Env`]; this crate reads no ambient environment, working
-//! directory or clock.
-
 mod alongside;
 mod checkout;
 mod classify;
@@ -25,23 +17,29 @@ mod tree;
 mod url;
 mod writers;
 
-pub use checkout::{Checkout, Fact, HeadAnswers, ORIGIN_KEYS, head_and_branch};
+pub use checkout::{Checkout, Fact, HeadAnswers, head_and_branch};
 pub use classify::{
     PushOutcome, local_damage, lost_to_other_fetch, push_outcome, remote_lacks_objects,
 };
 pub use env::{
-    CountRules, REPO_LOCATION_ENV, SYNC_REPO_CONFIG, TRANSPORT_KEYS, sync_env, transport_config,
-    transport_settings, with_settings,
+    REPO_LOCATION_ENV, SYNC_REPO_CONFIG, sync_env, transport_config, transport_settings,
+    with_settings,
 };
 pub use error::{Error, IoError, strerror};
-pub use format::{StoredFormat, stored_format};
+pub use format::{ObjectFormat, StoredFormat, stored_format};
+pub use hash::{Oid, local_remote_digest, remote_digest};
 pub use objects::{
-    Object, Objects, TreeListing, batch_answers, is_object_name, list_tree,
-    list_tree_with_subtrees, root_tree,
+    MAX_PEEL_OBJECT_BYTES, MAX_TAG_DEPTH, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES,
+    MAX_TREE_RAW_BYTES, Object, ObjectHeader, ObjectKind, Objects, REGULAR_BLOB, ReadError,
+    TreeEntry, TreeListing, WalkError, batch_answers, commit_tree, list_tree_with_subtrees,
+    peel_commit, peel_root_tree, root_tree, walk_tree_with_subtrees,
 };
 pub use path::{exists, realpath};
 pub use runner::{Ended, Env, Git, KillScope, Output};
-pub use session::NoAnswer;
+pub use session::BrokenSession;
 pub use tree::blob_tree_id;
-pub use url::{is_local_path, normalize_remote, strip_text_bytes, without_password};
-pub use writers::{Hasher, Refs, Trees};
+pub use url::{
+    Redaction, SafeRemote, display_remote_text, is_local_path, normalize_remote,
+    redact_urls_in_text, safe_display_remote, strip_text_bytes, without_password,
+};
+pub use writers::{Hasher, Refs, Trees, WriteError};

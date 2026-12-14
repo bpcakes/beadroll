@@ -1,23 +1,78 @@
-//! Directory trees a test copies or walks: a whole tree copied as it is, every path under one, and
-//! the journal segments of a store or of one machine's journal.
-
+use std::fs::{File, FileTimes, OpenOptions, Permissions};
+use std::io::Write as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, SystemTime};
 
-/// The journal segments in the folder `dir`, its `*.jsonl`, sorted by name: one machine's journal.
-/// A folder that cannot be read fails the test, never passing for one with no segment.
-pub fn segments_in(dir: &Path) -> Vec<PathBuf> {
-    let entries = std::fs::read_dir(dir)
-        .unwrap_or_else(|error| panic!("a journal's folder {}: {error}", dir.display()));
-    let mut found: Vec<PathBuf> = entries
-        .map(|entry| entry.expect("a directory entry").path())
-        .filter(|path| path.is_file() && path.as_os_str().as_encoded_bytes().ends_with(b".jsonl"))
-        .collect();
+#[track_caller]
+pub fn append_bytes(path: &Path, bytes: &[u8]) {
+    OpenOptions::new()
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(bytes))
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+pub struct RestoreMode(pub PathBuf, pub u32);
+
+impl RestoreMode {
+    pub fn set(path: &Path, mode: u32) -> Self {
+        let saved = std::fs::metadata(path)
+            .expect("the original mode")
+            .permissions()
+            .mode();
+        std::fs::set_permissions(path, Permissions::from_mode(mode))
+            .expect("set temporary permissions");
+        Self(path.to_owned(), saved)
+    }
+}
+
+impl Drop for RestoreMode {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(&self.0, Permissions::from_mode(self.1));
+    }
+}
+
+pub fn backdate(path: &Path, ago: Duration) {
+    let past = SystemTime::now() - ago;
+    File::open(path)
+        .expect("a path to backdate")
+        .set_times(FileTimes::new().set_modified(past))
+        .expect("the path's time");
+}
+
+pub fn files_ending(dir: &Path, suffix: &str) -> std::io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path
+            .as_os_str()
+            .as_encoded_bytes()
+            .ends_with(suffix.as_bytes())
+        {
+            found.push(path);
+        }
+    }
     found.sort();
+    Ok(found)
+}
+
+pub fn temporary_names(dir: &Path) -> Vec<String> {
+    files_ending(dir, ".tmp")
+        .unwrap_or_else(|error| panic!("{}: {error}", dir.display()))
+        .iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect()
+}
+
+pub fn segments_in(dir: &Path) -> Vec<PathBuf> {
+    let mut found = files_ending(dir, ".jsonl")
+        .unwrap_or_else(|error| panic!("a journal's folder {}: {error}", dir.display()));
+    found.retain(|path| path.is_file());
     found
 }
 
-/// Every journal segment in the store `store`, `events/*/*.jsonl`, sorted by path.
 pub fn segments(store: &Path) -> Vec<PathBuf> {
     let events = store.join("events");
     let replicas = std::fs::read_dir(&events)
@@ -30,8 +85,6 @@ pub fn segments(store: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// `to`, which must not exist yet, becomes a copy of the directory `from`, its files' modes and
-/// times kept (`cp -pR`): a machine's home cloned to make a twin, say.
 pub fn copy_tree(from: &Path, to: &Path) {
     assert!(!to.exists(), "{} exists", to.display());
     let status = Command::new("cp")
@@ -43,15 +96,12 @@ pub fn copy_tree(from: &Path, to: &Path) {
     assert!(status.success(), "cp -pR {} failed", from.display());
 }
 
-/// Every path under `dir`, `dir` itself not among them: depth first, each directory before what
-/// it holds, symbolic links listed and not followed.
 pub fn descendants(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     gather(dir, &mut found);
     found
 }
 
-/// [`descendants`] of `dir`, appended to `found`.
 fn gather(dir: &Path, found: &mut Vec<PathBuf>) {
     let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     for entry in entries {
@@ -68,8 +118,6 @@ fn gather(dir: &Path, found: &mut Vec<PathBuf>) {
 mod tests {
     use super::{copy_tree, descendants};
 
-    /// A copy holds what its source does; a walk lists each directory before what it holds and a
-    /// link without what it points at.
     #[test]
     fn a_tree_copied_is_walked_as_its_source() {
         let root = tempfile::tempdir().expect("a scratch directory");

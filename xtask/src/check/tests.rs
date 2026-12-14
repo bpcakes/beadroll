@@ -1,20 +1,10 @@
-//! The check's own tests: its options, how each runner's output is read, and how `bead` is built.
-
 use super::*;
 
 #[test]
 fn options_are_stress_and_real_and_nothing_else() {
-    let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
-    assert_eq!(parse(args(&[])).ok(), Some(Options::default()));
-    let both = Options {
-        stress: true,
-        real: true,
-    };
-    assert_eq!(parse(args(&["--real", "--stress"])).ok(), Some(both));
-    assert!(matches!(
-        parse(args(&["--full"])),
-        Err(Failure::Usage(message)) if message == "unknown option --full"
-    ));
+    workspace::assert_suite_flags("--real", "--full", |args| {
+        parse(args).map(|options| [options.stress, options.real])
+    });
 }
 
 #[test]
@@ -47,6 +37,41 @@ fn summaries_are_read_from_each_runners_output() {
     assert_eq!(
         summary(Kind::Nextest, &output("error: could not compile", "")),
         None
+    );
+}
+
+#[test]
+fn an_optional_test_that_skipped_reads_as_skipped_not_passed() {
+    use std::os::unix::process::ExitStatusExt as _;
+    let ended = |raw: i32, stderr: &str| Output {
+        status: std::process::ExitStatus::from_raw(raw),
+        stdout: Vec::new(),
+        stderr: stderr.as_bytes().to_vec(),
+    };
+    let summed = "     Summary [   0.2s] 1 test run: 1 passed, 1700 skipped\n";
+    let skipped = format!(
+        "        PASS [   0.1s] (1/1) beadroll::cli compat::real_exports::x\n\
+         \x20   STDERR:             beadroll::cli compat::real_exports::x\n\
+         \x20   skipped: br, bv unavailable on this machine\n{summed}"
+    );
+    assert_eq!(
+        summary(Kind::Optional, &ended(0, &skipped)).as_deref(),
+        Some("skipped: br, bv unavailable on this machine")
+    );
+    assert_eq!(
+        summary(Kind::Nextest, &ended(0, &skipped)).as_deref(),
+        Some("1 test run: 1 passed, 1700 skipped")
+    );
+    let compared = "        PASS [   9.1s] (1/1) x\n    trackers: 4 compared\n";
+    assert_eq!(
+        summary(Kind::Optional, &ended(0, &format!("{compared}{summed}"))).as_deref(),
+        Some("1 test run: 1 passed, 1700 skipped")
+    );
+    let failed =
+        "    skipped: br unavailable\n     Summary [   0.2s] 1 test run: 0 passed, 1 failed\n";
+    assert_eq!(
+        summary(Kind::Optional, &ended(1 << 8, failed)).as_deref(),
+        Some("1 test run: 0 passed, 1 failed")
     );
 }
 
@@ -103,8 +128,6 @@ fn bead_is_built_in_the_profile_xtask_runs_from_and_reports_its_artifacts() {
 
 #[test]
 fn the_executable_tested_is_the_one_cargo_reports_for_bead() {
-    // What `cargo build --message-format=json-render-diagnostics` prints, shortened: the library
-    // has no executable, the binary has one, wherever a build target put it.
     let lib = r#"{"reason":"compiler-artifact","target":{"kind":["lib"],"crate_types":["lib"],"name":"beadroll"},"executable":null,"fresh":true}"#;
     let bin = r#"{"reason":"compiler-artifact","target":{"kind":["bin"],"crate_types":["bin"],"name":"bead"},"filenames":["/t/x86_64-unknown-linux-gnu/debug/bead"],"executable":"/t/x86_64-unknown-linux-gnu/debug/bead","fresh":false}"#;
     let done = r#"{"reason":"build-finished","success":true}"#;
@@ -115,4 +138,23 @@ fn the_executable_tested_is_the_one_cargo_reports_for_bead() {
     );
     assert!(built_executable(&[lib, done].join("\n")).is_err());
     assert!(built_executable(&[bin, bin].join("\n")).is_err());
+}
+
+#[test]
+fn the_binary_target_and_executable_come_from_the_same_cargo_message() {
+    let message = r#"{"name":"unrelated","target": {"kind":["bin"],"name":"bead"},"reason":"compiler-artifact","executable":"a \"name\":\"x\" \\ \u0007 \/ é \ud83c\udf31"}"#;
+    assert_eq!(
+        bead_artifact(message).as_deref(),
+        Some("a \"name\":\"x\" \\ \u{7} / é 🌱")
+    );
+    for wrong in [
+        message.replace("bead", "other"),
+        message.replace("compiler-artifact", "build-finished"),
+        message.replace(r#"["bin"]"#, r#"["lib","bin"]"#),
+        message.replace(r#""executable":"#, r#""executable":null,"other":"#),
+        message.replace(r"\u0007", r"\u12"),
+        message.trim_end_matches("\"}").to_owned(),
+    ] {
+        assert_eq!(bead_artifact(&wrong), None, "{wrong}");
+    }
 }

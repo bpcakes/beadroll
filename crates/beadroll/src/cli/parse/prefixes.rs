@@ -1,0 +1,123 @@
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+
+use clap::error::{ContextKind, ContextValue, ErrorKind};
+use clap::{Arg, ArgAction, Command};
+
+use super::globals::GLOBAL;
+use crate::cli::spec::CommandSpec;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LongOwner {
+    Arg(&'static str),
+    Global(&'static str),
+    Help,
+    Version,
+}
+
+pub(super) fn root_longs() -> Vec<(LongOwner, &'static str)> {
+    GLOBAL
+        .iter()
+        .map(|spec| (LongOwner::Global(spec.name), spec.name))
+        .chain([(LongOwner::Version, "version"), (LongOwner::Help, "help")])
+        .collect()
+}
+
+pub(super) fn command_longs(spec: &'static CommandSpec) -> Vec<(LongOwner, &'static str)> {
+    let mut longs: Vec<(LongOwner, &'static str)> = GLOBAL
+        .iter()
+        .map(|global| (LongOwner::Global(global.name), global.name))
+        .chain(std::iter::once((LongOwner::Help, "help")))
+        .collect();
+    for arg in spec.args {
+        let owner = LongOwner::Arg(arg.dest);
+        for flag in arg.flags {
+            if let Some(long) = flag.strip_prefix("--") {
+                longs.push((owner, long));
+            }
+        }
+        for alias in arg.aliases {
+            longs.push((owner, *alias));
+        }
+    }
+    longs
+}
+
+pub(super) fn unambiguous_prefixes(
+    owner: LongOwner,
+    names: &[&'static str],
+    all: &[(LongOwner, &'static str)],
+) -> Vec<&'static str> {
+    let mut prefixes = BTreeSet::new();
+    for name in names {
+        for (len, _) in name.char_indices().skip(1) {
+            let prefix = &name[..len];
+            if all.iter().any(|(_, existing)| *existing == prefix) {
+                continue;
+            }
+            if all
+                .iter()
+                .all(|(other, existing)| !existing.starts_with(prefix) || *other == owner)
+            {
+                prefixes.insert(prefix);
+            }
+        }
+    }
+    prefixes.into_iter().collect()
+}
+
+pub(super) fn help_arg(all: &[(LongOwner, &'static str)]) -> Arg {
+    let mut arg = Arg::new("help")
+        .short('h')
+        .long("help")
+        .action(ArgAction::Help)
+        .help("Print help");
+    let prefixes = unambiguous_prefixes(LongOwner::Help, &["help"], all);
+    if !prefixes.is_empty() {
+        arg = arg.aliases(prefixes);
+    }
+    arg
+}
+
+pub(super) fn usage_error(
+    strict_err: clap::Error,
+    mut native: Command,
+    argv: &[OsString],
+) -> clap::Error {
+    let native_err = native.try_get_matches_from_mut(argv).err();
+    if let Some(prefix) = invalid_arg_flag(&strict_err)
+        && let Some(full) = exact_only_long(prefix)
+        && native_err.as_ref().and_then(invalid_arg_flag) != Some(prefix)
+    {
+        return native.error(
+            ErrorKind::UnknownArgument,
+            format!("write --{full} in full"),
+        );
+    }
+    match native_err {
+        Some(err) if err.kind() != ErrorKind::DisplayHelp => err,
+        _ => strict_err,
+    }
+}
+
+fn invalid_arg_flag(error: &clap::Error) -> Option<&str> {
+    if error.kind() != ErrorKind::UnknownArgument {
+        return None;
+    }
+    match error.get(ContextKind::InvalidArg)? {
+        ContextValue::String(raw) => {
+            let name = raw.strip_prefix("--")?;
+            Some(name.split_once('=').map_or(name, |(flag, _)| flag))
+        }
+        _ => None,
+    }
+}
+
+fn exact_only_long(prefix: &str) -> Option<&'static str> {
+    if prefix.is_empty() {
+        return None;
+    }
+    ["json", "actor", "color", "version"]
+        .into_iter()
+        .find(|full| prefix.len() < full.len() && full.starts_with(prefix))
+}

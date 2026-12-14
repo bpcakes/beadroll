@@ -1,18 +1,8 @@
-//! G45: `show` and `dep list` name an imported dependency on a key that is not an issue yet.
-//!
-//! An imported dependency on a key that is not an issue yet appears only in export: show (JSON and
-//! human) and dep list omit it, although `dep remove` accepts it and it blocks the issue as soon
-//! as the key is imported.
+use beadroll_test_support::{Json, Machine, json, json_line, json_record};
 
-use beadroll_test_support::{Json, Machine, json, json_line};
-
-/// G45: show --json, human show, dep list --json and human dep list name an imported
-/// dependency on a key that is not an issue yet (once, although the record lists it twice).
 #[test]
 fn show_and_dep_list_report_an_unresolved_imported_dependency() {
     let sandbox = crate::sandbox();
-    // ex-a, depending twice on the key ex-b, the second time without a
-    // type, imported on a new machine.
     let rec = json!({
         "id": "ex-a",
         "title": "A",
@@ -28,13 +18,11 @@ fn show_and_dep_list_report_an_unresolved_imported_dependency() {
         ],
     });
     let path = sandbox.root().join("a.jsonl");
-    std::fs::write(&path, json_line(&rec) + "\n").unwrap();
-    let machine = Machine::new(&sandbox, "vis");
-    machine.bead(["init", "--prefix", "ex"]);
+    std::fs::write(&path, json_record(&rec)).unwrap();
+    let machine = Machine::new(&sandbox, "vis").initialized("ex");
     machine.bead(["import", path.to_str().expect("a UTF-8 path")]);
 
     assert!(machine.export().contains("ex-b"));
-    // ready now; it becomes blocked the moment ex-b is imported
     assert!(machine.ready().contains("ex-a"));
     let shown = json_line(&machine.show("ex-a"));
     assert!(
@@ -48,7 +36,7 @@ fn show_and_dep_list_report_an_unresolved_imported_dependency() {
         "dep list --json hides it: {listed}"
     );
     let human = machine.run(["show", "ex-a"]);
-    assert_eq!(human.returncode(), 0, "{}", human.stderr);
+    human.assert_ok();
     assert_eq!(
         human.stdout.matches("ex-b").count(),
         1,

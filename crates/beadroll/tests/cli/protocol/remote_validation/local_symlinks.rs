@@ -1,0 +1,291 @@
+use std::os::unix::fs::symlink;
+use std::path::Path;
+
+use beadroll_test_support::{Machine, RestoreMode, git, path_text, skipped_as_root};
+
+use super::fixture::{assert_claim_refused, first_issue, set_up, synced_replica};
+use crate::fixtures::{crash_after_push, error_message, titles};
+
+#[track_caller]
+fn assert_only_published(machine: &Machine, reason: &str) {
+    assert_eq!(titles(machine), ["published"], "{reason}");
+}
+
+const LINK_ERROR: &str = "not symbolic links";
+
+#[track_caller]
+fn assert_link_refused(machine: &Machine, args: &[&str]) {
+    let message = error_message(&machine.run(args), "IO");
+    assert!(message.contains(LINK_ERROR), "{args:?}: {message}");
+}
+
+#[derive(Clone, Copy)]
+enum SymlinkKind {
+    Live,
+    Dangling,
+}
+
+impl SymlinkKind {
+    fn link(self, outside: &Path, link: &Path) {
+        let target = match self {
+            Self::Live => {
+                std::fs::create_dir(outside).unwrap();
+                outside.to_owned()
+            }
+            Self::Dangling => outside.join("missing"),
+        };
+        symlink(target, link).unwrap();
+    }
+
+    #[track_caller]
+    fn assert_unchanged(self, outside: &Path) {
+        match self {
+            Self::Live => assert_eq!(std::fs::read_dir(outside).unwrap().count(), 0),
+            Self::Dangling => assert!(!outside.exists()),
+        }
+    }
+}
+
+#[test]
+fn symlinked_claims_directories_are_rejected_before_push_and_during_merge() {
+    for kind in [SymlinkKind::Live, SymlinkKind::Dangling] {
+        let sandbox = crate::sandbox();
+        let a = set_up(&sandbox);
+        let key = first_issue(&a);
+        let b = synced_replica(&sandbox, "symlink-claim-b", "0000bb02");
+        let outside = sandbox.root().join("outside-claims");
+        let b_machine = b.store().join("events").join(b.replica_id());
+        std::fs::create_dir_all(&b_machine).unwrap();
+        kind.link(&outside, &b_machine.join("claims"));
+        assert_claim_refused(&sandbox, &b, &key, LINK_ERROR);
+        kind.assert_unchanged(&outside);
+
+        a.bead(["claim", &key]);
+        let c = Machine::new(&sandbox, "symlink-merge-c").synced();
+        let c_a_claims = c.store().join("events").join(a.replica_id()).join("claims");
+        std::fs::remove_dir_all(&c_a_claims).unwrap();
+        let merge_outside = sandbox.root().join("outside-merge");
+        kind.link(&merge_outside, &c_a_claims);
+        a.bead(["release", &key]);
+        assert_link_refused(&c, &["sync", "--json"]);
+        kind.assert_unchanged(&merge_outside);
+    }
+}
+
+#[test]
+fn symlinked_pending_directory_is_rejected_without_deleting_external_files() {
+    let sandbox = crate::sandbox();
+    let a = set_up(&sandbox);
+    let key = first_issue(&a);
+    let b = Machine::new(&sandbox, "pending-symlink-b").synced();
+
+    let outside = sandbox.root().join("outside-pending");
+    std::fs::create_dir(&outside).unwrap();
+    let keep_json = outside.join("keep.json");
+    let keep_command = outside.join("keep.command");
+    std::fs::write(&keep_json, b"not an attempt\n").unwrap();
+    std::fs::write(&keep_command, b"not a receipt\n").unwrap();
+    let pending = b.store().join("pending");
+    if pending.exists() {
+        std::fs::remove_dir_all(&pending).unwrap();
+    }
+    symlink(&outside, &pending).unwrap();
+
+    for args in [
+        vec!["sync", "--json"],
+        vec!["claim", &key, "--json"],
+        vec!["create", "after-pending-link", "--json"],
+        vec!["info", "--json"],
+    ] {
+        assert_link_refused(&b, &args);
+        assert_eq!(
+            std::fs::read(&keep_json).unwrap(),
+            b"not an attempt\n",
+            "{args:?} must not remove external .json files"
+        );
+        assert_eq!(
+            std::fs::read(&keep_command).unwrap(),
+            b"not a receipt\n",
+            "{args:?} must not remove external .command files"
+        );
+    }
+
+    // Verify that the failed `create` did NOT durably append a local event before rejecting `pending`.
+    std::fs::remove_file(&pending).unwrap();
+    assert_only_published(&b, "failed create must not append to the local journal");
+
+    if !skipped_as_root("chmod 0000 on pending/ does not block reading as root") {
+        std::fs::create_dir(&pending).unwrap();
+        let restore = RestoreMode::set(&pending, 0o000);
+        let denied = b.run_json(["create", "after-unreadable-pending"]);
+        denied.assert_error_code("IO");
+        drop(restore);
+        assert_only_published(
+            &b,
+            "create with unreadable pending/ must fail before appending",
+        );
+    }
+}
+
+#[test]
+fn symlinked_claim_file_in_real_claims_dir_is_rejected_before_hash_or_publish() {
+    let sandbox = crate::sandbox();
+    let a = set_up(&sandbox);
+    let key = first_issue(&a);
+    let tip_before = sandbox.journal_tip();
+
+    let outside = sandbox.root().join("external-claim.json");
+    std::fs::write(&outside, b"external secret bytes\n").unwrap();
+    let claims_dir = a.store().join("events").join(a.replica_id()).join("claims");
+    std::fs::create_dir_all(&claims_dir).unwrap();
+    let claim_link = claims_dir.join("019a5555-5555-7000-8000-000000000055.json");
+    symlink(&outside, &claim_link).unwrap();
+
+    for args in [
+        vec!["sync", "--json"],
+        vec!["claim", &key, "--json"],
+        vec!["info", "--json"],
+    ] {
+        assert_link_refused(&a, &args);
+        assert_eq!(
+            sandbox.journal_tip(),
+            tip_before,
+            "{args:?} must not publish external bytes through a symlinked claim file"
+        );
+    }
+
+    // Even when a remote accepted claim already has the exact same bytes/hash, sync must reject
+    // a local symlink standing in for that claim file.
+    std::fs::remove_file(&claim_link).unwrap();
+    a.bead(["claim", &key]);
+    let b = Machine::new(&sandbox, "claim-link-b").synced();
+    let b_claims = b.store().join("events").join(a.replica_id()).join("claims");
+    let accepted = std::fs::read_dir(&b_claims)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|e| e.to_str()) == Some("json"))
+        .expect("synced accepted claim");
+    let copied = sandbox.root().join("copied-claim.json");
+    std::fs::copy(&accepted, &copied).unwrap();
+    std::fs::remove_file(&accepted).unwrap();
+    symlink(&copied, &accepted).unwrap();
+
+    assert_link_refused(&b, &["sync", "--json"]);
+}
+
+#[test]
+fn symlinked_canonical_segment_is_rejected_before_tail_repair_or_publish() {
+    let sandbox = crate::sandbox();
+    let a = set_up(&sandbox);
+    let tip_before = sandbox.journal_tip();
+    let outside = sandbox.root().join("external.json");
+    std::fs::write(&outside, br#"{"external":"secret"}"#).unwrap();
+
+    let machine_dir = a.store().join("events").join(a.replica_id());
+    let seg_link = machine_dir.join("000002.jsonl");
+    symlink(&outside, &seg_link).unwrap();
+
+    for args in [
+        vec!["create", "should-not-repair-symlink", "--json"],
+        vec!["sync", "--json"],
+        vec!["info", "--json"],
+    ] {
+        assert_link_refused(&a, &args);
+        assert!(
+            std::fs::symlink_metadata(&seg_link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "{args:?} must not replace the segment symlink with a regular file"
+        );
+        assert_eq!(
+            std::fs::read(&outside).unwrap(),
+            br#"{"external":"secret"}"#
+        );
+    }
+    let torn_files = crate::fixtures::side_files(&seg_link, ".torn-");
+    assert!(torn_files.is_empty(), "{torn_files:?}");
+    assert_eq!(sandbox.journal_tip(), tip_before);
+}
+
+#[test]
+fn symlinked_pending_directory_blocks_workspace_adoption() {
+    let sandbox = crate::sandbox();
+    let _a = set_up(&sandbox);
+    let moved = sandbox.root().join("moved.git");
+    git(
+        [
+            "clone",
+            "-q",
+            "--mirror",
+            path_text(sandbox.origin()),
+            path_text(&moved),
+        ],
+        None,
+    );
+    let b = Machine::new(&sandbox, "adopt-pending-link");
+    b.set_origin(&moved);
+    let derived_id = b.info()["workspace"]
+        .as_str()
+        .expect("derived workspace id")
+        .to_owned();
+    let derived_dir = b.home().join(&derived_id);
+    std::fs::create_dir_all(&derived_dir).unwrap();
+
+    let outside = sandbox.root().join("outside-adopt-pending");
+    std::fs::create_dir(&outside).unwrap();
+    let keep = outside.join("outstanding.json");
+    std::fs::write(&keep, b"pending attempt\n").unwrap();
+    let pending = derived_dir.join("pending");
+    symlink(&outside, &pending).unwrap();
+
+    assert_link_refused(&b, &["sync", "--json"]);
+    assert!(
+        !b.home().join("moved.json").exists(),
+        "symlinked pending/ must not authorize workspace adoption"
+    );
+    assert_eq!(std::fs::read(&keep).unwrap(), b"pending attempt\n");
+
+    std::fs::remove_file(&pending).unwrap();
+    b.sync();
+    assert!(
+        b.home().join("moved.json").exists(),
+        "removing the symlink allows adoption to proceed"
+    );
+}
+
+#[test]
+fn readonly_pending_directory_refuses_receipt_retirement_before_appending() {
+    if skipped_as_root("chmod 0500 on pending/ does not block unlinking as root") {
+        return;
+    }
+    let sandbox = crate::sandbox();
+    let a = set_up(&sandbox);
+    let key = first_issue(&a);
+
+    crash_after_push(&a, &["claim", &key, "--json"]);
+
+    let pending = a.store().join("pending");
+    let receipts_before = crate::fixtures::pending_receipts(&a);
+    assert!(
+        !receipts_before.is_empty(),
+        "crashed claim must leave a command receipt in pending/"
+    );
+
+    let restore = RestoreMode::set(&pending, 0o500);
+    let denied = a.run_json(["create", "should-not-append", "--offline"]);
+    denied.assert_error_code("IO");
+    drop(restore);
+
+    for receipt in &receipts_before {
+        assert!(
+            receipt.exists(),
+            "receipt must remain intact after refused retirement"
+        );
+    }
+    assert_only_published(
+        &a,
+        "failed create with read-only pending/ must not append to the local journal",
+    );
+}

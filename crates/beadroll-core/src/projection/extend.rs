@@ -1,96 +1,46 @@
-//! Events applied after all of a projection's, when replay would apply them so.
-//!
-//! Replay applies events in causal order, ties broken by id. A new event that has every event of
-//! the frontier in its past comes after every event the journal held: each of those is in some
-//! head's past. When every new event does, replay applies the old events as before and the new
-//! ones after them, in the order their own causes give, and each new event sees what it saw in a
-//! replay: the projection keeps every event the state names, and the frontier, with its place and
-//! what it had seen (and between compactions every event taken in since, which it saw as replay
-//! did: roll-lqjj.43). A local write's events build on the frontier; so do a merge's, when one
-//! writer worked at a time or when the frontier is that of a projection saved before this
-//! machine's writes that the merged events are concurrent with (roll-lqjj.36): those writes and
-//! the merged events are new together, one batch, and each has the frontier in its past.
-//!
-//! Anything replay would do otherwise and the projection declines, before it changes anything:
-//! a takeover, which can turn an earlier end of its claim stale; a record that is not new, or not
-//! its machine's own, or unreadable; a new machine's journal, since chains are numbered by machine;
-//! a cause that is neither new nor on the frontier. An event that cannot apply, which replay
-//! reports in an order of its own, is found as it is observed: the projection is then dropped.
-//!
-//! What replay reports does not stop the projection (roll-lqjj.28): a newer bead's operation, a
-//! payload or a record that cannot be used, an unreadable line, an id with two contents, a broken
-//! chain, a refused takeover. Replay sets each aside from what nothing after can change: the records
-//! of its id, its causes and its machine's journal before it, and for a takeover the claim it names;
-//! and it lists them in an order nothing after can change either, those found as the journal was
-//! read first, then the rest in causal order, where every new event comes after them. A batch that
-//! would add one is declined, so the list stays replay's. What a record still to come can change,
-//! the projection declines too. A record of an id an integrity entry names settles anew an id found
-//! only in another machine's journal (an event, or two contents): such a batch is declined. A
-//! takeover refused for naming an id no event has is refused for another reason once an event has
-//! it; and an id with several contents waits only for the causes the journal holds, so one it names
-//! that is still to come, or causes that loop back onto it (it is then released after every other
-//! event), place it after events still to come: a journal holding either is not extended at all
-//! ([`Projection::extendable`]), nor is one with an event waiting for a cause, which replay applies
-//! once the cause comes.
-//!
-//! An event that changes an issue's texts (a long field set, a comment, a delete's record, an edge
-//! added or removed, whose additions' metadata is with them, roll-lqjj.39), or may (a claim, a
-//! release, a close or a reopen, which can add to the ownership history they hold, roll-lqjj.40),
-//! needs them in the issue, and a create needs those of each issue that waits for its key, in which
-//! it makes an edge: a store reads them in before it extends ([`Projection::about`], roll-lqjj.6),
-//! and when one is not, the projection declines too. Texts read in that change are written again.
-
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use indexmap::IndexMap;
 
-use super::{Projection, Record};
+use super::Projection;
+use super::appended::ReadableAppended;
+use crate::event::Field;
 use crate::id::EventId;
-use crate::journal::{Event, Journal, Parts, Rest};
-use crate::json::Value;
+use crate::journal::{Event, Parts, Rest};
 use crate::op::Op;
 use crate::order::position;
 use crate::replay::{Batch, Contents, Names, Room, observe_one};
-use crate::state::{KeySpace, Texts, is_text};
+use crate::state::{ChainPos, EventIndex, KeySpace, Target, Texts, is_text};
 
-/// How an operation uses issue texts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TextAccess {
-    /// The texts are only read: texts read in from the text file stay there.
+enum TextAccess {
     Read,
-    /// The texts may change: texts read in are placed anew, which marks the issue.
     Change,
 }
 
-/// What became of a projection that events were applied to.
 #[derive(Debug)]
 pub enum Extended {
-    /// Applied as replay would apply them: the projection, with them.
     Applied(Box<Projection>),
-    /// Replay would apply them otherwise: replay the journal.
     Replay,
 }
 
 impl Projection {
-    /// Applies `records`, read from the journal's files after the records this projection was made
-    /// from, as replay would apply them after every event of that journal; or declines
-    /// ([`Extended::Replay`]). Fails only as replay does, when a renamed copy finds no free key.
-    pub(crate) fn extend(mut self, records: Vec<Record>) -> Result<Extended, KeySpace> {
-        if records.is_empty() {
+    pub(super) fn extend_readable(
+        mut self,
+        records: ReadableAppended,
+    ) -> Result<Extended, KeySpace> {
+        if records.records().is_empty() {
             return Ok(Extended::Applied(Box::new(self)));
         }
         if !self.open {
             return Ok(Extended::Replay);
         }
-        // Read and judged as a journal reads and judges them: every record a new, valid event of
-        // the machine whose folder held it.
-        let count = records.len();
-        let mut journal = read_batch(records);
+        let count = records.records().len();
+        let mut journal = records.into_journal();
         let settled = journal.settled_view();
-        // an id replay reported a record of, held or not (found only in another machine's journal)
         let reported: HashSet<EventId> = (self.state.integrity.iter())
-            .filter_map(|entry| entry.event.as_deref().and_then(EventId::parse))
+            .filter_map(|entry| entry.event)
             .collect();
         if !settled.invalid().is_empty()
             || !settled.quarantined().is_empty()
@@ -102,14 +52,13 @@ impl Projection {
         let Parts {
             mut events, order, ..
         } = journal.into_parts();
-        // Each new record of a machine's journal at its place there, after the ones held.
-        let mut numbers: HashMap<EventId, u32> = HashMap::new();
+        let mut numbers: HashMap<EventId, ChainPos> = HashMap::new();
         for (machine, added) in &order {
             let Some(length) = self.lengths.get(machine).copied() else {
                 return Ok(Extended::Replay);
             };
             for (n, id) in added.iter().enumerate() {
-                numbers.insert(*id, length.saturating_add(position(n)));
+                numbers.insert(*id, ChainPos::from_raw(length.saturating_add(position(n))));
             }
         }
         let mut doing = Vec::with_capacity(count);
@@ -129,9 +78,6 @@ impl Projection {
             return Ok(Extended::Replay);
         };
         let mut knowledge = std::mem::take(&mut self.state.knowledge);
-        // Every new record in its place first, as replay places every record before it observes
-        // any: whether one builds on its predecessor is asked of the predecessor in the journal,
-        // which may come later in the order they apply in.
         let mut placed = Vec::with_capacity(events.len());
         for (id, event) in &events {
             let Some(at) = knowledge.push(event.clone(), numbers.get(id).copied()) else {
@@ -147,9 +93,9 @@ impl Projection {
             else {
                 return Ok(Extended::Replay);
             };
-            let causes: Vec<u32> = (event.deps().iter())
+            let causes: Vec<EventIndex> = (event.deps().iter())
                 .filter_map(|dep| knowledge.events.get_index_of(dep))
-                .map(position)
+                .map(EventIndex::from_index)
                 .collect();
             if observe_one(
                 &mut knowledge,
@@ -170,46 +116,13 @@ impl Projection {
         Ok(Extended::Applied(Box::new(self)))
     }
 
-    /// The issues whose texts applying `records` can change, which a store reads in before it
-    /// extends ([`Projection::extend`]): each issue a record is about, and each that waits, by an
-    /// imported dependency, for the key a create among them brings, which that create makes an edge
-    /// of, its metadata with the issue's texts (roll-lqjj.39). Which of them a record needs read in
-    /// is [`Projection::texts_in`]'s to say.
-    pub(crate) fn about(&self, records: &[Record]) -> Vec<EventId> {
-        let mut about = Vec::new();
-        for record in records {
-            let value = &record.value;
-            about.extend(
-                value
-                    .get("issue")
-                    .and_then(Value::as_str)
-                    .and_then(EventId::parse),
-            );
-            if value.get("op").and_then(Value::as_str) == Some("create")
-                && let Some(key) = value.get("data").and_then(|data| data.get("key"))
-                && let Some(key) = key.as_str()
-                && !self.state.by_key.contains_key(key)
-            {
-                about.extend(self.state.awaiting.waiting(key));
-            }
-        }
-        about
-    }
-
-    /// Whether every issue whose texts `doing` changes, or may, has them in it, read in by the
-    /// store first (roll-lqjj.6, [`Projection::about`]): those read in that it changes are then to
-    /// be written again. An edge's metadata is with them (roll-lqjj.39), so an edge added or
-    /// removed changes them, and so does a create in each issue that waits for its key. An
-    /// ownership event may add to the issue's ownership history, which they hold too
-    /// (roll-lqjj.40): whether it does, replay knows once it applies it, and marks them then
-    /// (`Issue::ended`, `Issue::lost`, `Issue::ignored`).
     fn texts_in(&mut self, doing: &[Box<Rest>]) -> bool {
         for what in doing {
-            // whether it needs the issue's texts, and whether it changes them whatever it does
             let (needs, changes) = match &what.op {
                 Op::Set(fields) => {
                     let texts = fields.iter().any(|(field, _)| is_text(*field));
-                    (texts, texts)
+                    let status = fields.iter().any(|(field, _)| *field == Field::Status);
+                    (texts || status, texts)
                 }
                 Op::Comment { .. } | Op::Delete(_) | Op::DepAdd { .. } | Op::DepRemove { .. } => {
                     (true, true)
@@ -217,7 +130,7 @@ impl Projection {
                 Op::Claim(_) | Op::Release(_) | Op::Close(_) | Op::Reopen { .. } => (true, false),
                 Op::Create(making) if !self.state.by_key.contains_key(&making.key) => {
                     for uid in self.state.awaiting.waiting(&making.key) {
-                        if !self.texts_here(uid, TextAccess::Change) {
+                        if !self.texts_here(uid, TextAccess::Read) {
                             return false;
                         }
                     }
@@ -225,7 +138,7 @@ impl Projection {
                 }
                 _ => (false, false),
             };
-            let issue = (what.issue.as_deref()).and_then(EventId::parse);
+            let issue = (what.issue.as_ref()).and_then(Target::id);
             if let Some(uid) = issue.filter(|_| needs)
                 && !self.texts_here(
                     uid,
@@ -242,10 +155,6 @@ impl Projection {
         true
     }
 
-    /// Whether issue `uid`'s texts are in it, if it is an issue, to be written again when `changes`
-    /// is `TextAccess::Change`:
-    /// `false` when they are only in the text file. Texts read in that change are then to be placed
-    /// anew, which marks the issue; otherwise it is left as it is.
     fn texts_here(&mut self, uid: EventId, changes: TextAccess) -> bool {
         match self.state.issues.get(&uid).map(|issue| &issue.texts) {
             None | Some(Texts::Here) => true,
@@ -261,12 +170,8 @@ impl Projection {
         }
     }
 
-    /// The new `events` in the order replay applies them after the projection's, when every one
-    /// has the whole frontier in its past: their causal order, ties broken by id. `None` when one
-    /// does not, or names a cause that is neither on the frontier nor new, or never comes.
     fn after_all(&self, events: &IndexMap<EventId, Event>) -> Option<Vec<usize>> {
         let words = self.heads.len().div_ceil(64);
-        // Which heads each new event has in its past, a bit each.
         let mut past = vec![vec![0u64; words]; events.len()];
         let mut waiting = vec![0usize; events.len()];
         let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); events.len()];
@@ -276,10 +181,11 @@ impl Projection {
                 if let Ok(head) = self.heads.binary_search(dep) {
                     let word = past.get_mut(at)?.get_mut(head / 64)?;
                     *word |= 1 << (head % 64);
-                } else {
-                    let cause = events.get_index_of(dep)?;
+                } else if let Some(cause) = events.get_index_of(dep) {
                     *waiting.get_mut(at)? += 1;
                     dependents.get_mut(cause)?.push(at);
+                } else if !self.ids.contains(dep) || !self.state.knowledge.observed(*dep) {
+                    return None;
                 }
             }
             if waiting.get(at) == Some(&0) {
@@ -312,10 +218,6 @@ impl Projection {
         (ordered.len() == events.len()).then_some(ordered)
     }
 
-    /// The frontier, the ids and the journals' lengths and latest events with the new `events` and
-    /// their machines' records (`order`), once they apply, and for a projection read back the ids
-    /// taken in since (`added`). Whether more can be applied after stays
-    /// as it was: a batch that waits for a cause or holds a takeover is declined.
     fn advance(
         &mut self,
         events: &IndexMap<EventId, Event>,
@@ -329,6 +231,10 @@ impl Projection {
             .copied()
             .collect();
         self.heads.sort_unstable();
+        self.state.placed_heads.retain(|id| !named.contains(id));
+        self.state.placed_heads.extend(self.heads.iter().copied());
+        self.state.placed_heads.sort_unstable();
+        self.state.placed_heads.dedup();
         self.ids.extend(events.keys().copied());
         if self.kept.is_some() {
             self.added.extend(events.keys().copied());
@@ -341,13 +247,9 @@ impl Projection {
                 let last = self.lasts.entry(machine.clone()).or_insert(latest);
                 *last = (*last).max(latest);
             }
+            if let Some(&tail) = added.last() {
+                self.tails.insert(machine.clone(), tail);
+            }
         }
     }
-}
-
-/// Reads a candidate batch by the same validation and ordering rules as a journal.
-fn read_batch(records: Vec<Record>) -> Journal {
-    let mut journal = super::journal_of(records);
-    journal.settle();
-    journal
 }

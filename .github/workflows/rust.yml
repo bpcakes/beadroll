@@ -94,19 +94,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-      - name: Install Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6 # v1
-        with:
-          cache: false
-          rustflags: ""
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@13608cbb45b01feb47ef444ab1a42dc41ad56f1a # v2.79.11
-        with:
-          tool: cargo-nextest@0.9.130
-      - name: Cache Rust artifacts
-        uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
-        with:
-          shared-key: rust-${{ runner.os }}-${{ github.job }}
+      - name: Set up Rust tests
+        uses: ./.github/actions/setup-tests
       - name: A git identity for the repositories the tests create
         run: |
           git config --global user.name check
@@ -118,6 +107,21 @@ jobs:
       # Nextest does not run doctests.
       - name: Run the doctests
         run: cargo test --workspace --doc --locked
+      # The ignored locale tests, which fail without their locales and git's German and French
+      # messages; macOS ships both, Ubuntu needs them installed.
+      - name: Install the locales and git translations the locale tests need
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q language-pack-de-base language-pack-fr-base
+          sudo localedef -i de_DE -f UTF-8 de_DE.UTF-8
+          sudo localedef -i fr_FR -f UTF-8 fr_FR.UTF-8
+          sudo localedef -i en_US -f UTF-8 en_US.UTF-8
+          sudo localedef -i fr_FR -f ISO-8859-1 fr_FR.ISO-8859-1
+          sudo localedef -i en_US -f ISO-8859-1 en_US.ISO-8859-1
+          sudo localedef -c -i en_US -f ANSI_X3.4-1968 en_US.US-ASCII
+      - name: Run the locale tests
+        run: cargo nextest run --workspace --locked --profile locales --run-ignored only
       - name: Upload test timings
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -149,7 +153,7 @@ jobs:
       - name: The same for fuzz/'s own workspace, under fuzz/deny.toml
         run: cargo deny --manifest-path fuzz/Cargo.toml --locked check
 
-  # The infra/ drivers stay stdlib Python (docs/REVIEWING.md §2) and run on the maintainer's
+  # The infra/ drivers stay stdlib Python and run on the maintainer's
   # machines with whatever Python each has, so their tests run on the Pythons check.sh ran them on
   # before the cutover: 3.11 to 3.14 on Linux, the newest on macOS. They drive stand-ins, never a
   # bead.

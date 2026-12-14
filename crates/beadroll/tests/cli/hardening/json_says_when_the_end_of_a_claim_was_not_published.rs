@@ -1,56 +1,40 @@
-//! G37: close, delete and `update --status closed` by the owner publish at once (`publish_soon`);
-//! when that publish fails, text mode prints "recorded locally, not yet published (CODE)", but the
-//! `--json` answer is the issue list alone, identical to a published one. An agent that reads
-//! `--json` (the mode `bead prime` tells it to use) believes the other machines know the claim has
-//! ended.
-
 use beadroll_test_support::{Json, Machine, Run, Sandbox, parse_json};
 
-/// Machine a's tracker (prefix `gj`) with five issues, published, each
-/// claimed by a; their keys in the order `closed`, `deleted`, `updated`, `control`, `text`.
 fn setup(sandbox: &Sandbox) -> (Machine, Vec<String>) {
-    let a = Machine::new(sandbox, "a");
-    a.bead(["init", "--prefix", "gj"]);
+    let a = Machine::new(sandbox, "a").initialized("gj");
     let keys: Vec<String> = ["closed", "deleted", "updated", "control", "text"]
         .into_iter()
         .map(|name| {
-            let created = a.bead(["create", name]).expect("the new issue");
+            let created = a.expect_json(["create", name]);
             created["id"].as_str().expect("an id").to_owned()
         })
         .collect();
-    a.bead(["sync"]);
+    a.sync();
     for key in &keys {
         a.bead(["claim", key]);
     }
     (a, keys)
 }
 
-/// The first issue in a JSON answer, which must exist.
 fn first(answer: &Json) -> &Json {
     let issues = answer.as_array().expect("the answer is a list");
     issues.first().expect("the answer holds an issue")
 }
 
-/// The members of the issue `issue`, which must be an object.
 fn members(issue: &Json) -> &beadroll_core::json::Object {
     issue.as_object().expect("an issue is an object")
 }
 
-/// The runs the test makes while the remote is away, in its order: `close`, `delete` and
-/// `update --status closed` with `--json`, then a close in text mode.
 fn runs_without_the_remote(a: &Machine, keys: &[String]) -> [(&'static str, Run); 4] {
     [
-        (
-            "close",
-            a.run(["close", &keys[0], "--reason", "done", "--json"]),
-        ),
+        ("close", a.run_json(["close", &keys[0], "--reason", "done"])),
         (
             "delete",
-            a.run(["delete", &keys[1], "--reason", "gone", "--json"]),
+            a.run_json(["delete", &keys[1], "--reason", "gone"]),
         ),
         (
             "update",
-            a.run(["update", &keys[2], "--status", "closed", "--json"]),
+            a.run_json(["update", &keys[2], "--status", "closed"]),
         ),
         (
             "close (text)",
@@ -59,22 +43,16 @@ fn runs_without_the_remote(a: &Machine, keys: &[String]) -> [(&'static str, Run)
     ]
 }
 
-/// G37: with `--json`, an owner's close/delete/update --status closed whose publish failed
-/// must say so.
 #[test]
 fn json_close_delete_update_say_they_were_not_published() {
     let sandbox = crate::sandbox();
     let (a, keys) = setup(&sandbox);
-    // the remote answers
-    let control = a.run(["close", &keys[3], "--reason", "done", "--json"]);
-    assert_eq!(control.returncode(), 0, "{}", control.stderr);
-    let answer = parse_json(&control.stdout).unwrap();
+    let answer = a.expect_json(["close", &keys[3], "--reason", "done"]);
     assert!(
         !members(first(&answer)).contains_key("unpublished"),
         "a published close is not marked"
     );
     let away = sandbox.root().join("origin-away.git");
-    // the remote is unreachable from here on
     std::fs::rename(sandbox.origin(), &away).unwrap();
     let runs = runs_without_the_remote(&a, &keys);
     std::fs::rename(&away, sandbox.origin()).unwrap();

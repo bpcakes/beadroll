@@ -1,5 +1,3 @@
-//! Compares every machine's observations with the remote as seen by a fresh reader.
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -8,9 +6,6 @@ use beadroll_test_support::{Json, parse_json};
 use super::{OBS, Remote, Run, lock, shown};
 
 impl Run {
-    /// Local views (no network) of X on every machine, then the remote as a fresh reader sees it:
-    /// a claim a machine counts must be one the remote accepted, its generation never lower than
-    /// one shown before, and no claim lost.
     pub(super) fn observe(&self, after: &str) -> Remote {
         let x = self.keys.of('X');
         let label = format!("view after {after}");
@@ -51,8 +46,6 @@ impl Run {
         remote
     }
 
-    /// X, Y and Z as the observer sees them once it has synced: empty, and a violation, when it
-    /// could not read the remote.
     fn remote(&self) -> Remote {
         let step = self.call(&self.obs, &["sync"], OBS, None, "observer sync");
         if !step.rc.is(0) {
@@ -74,8 +67,6 @@ impl Run {
             .collect()
     }
 
-    /// The ids of every event in an attempt the remote accepted: the observer's
-    /// `events/*/claims/*.json`.
     fn accepted_ids(&self) -> BTreeSet<String> {
         let mut ids = BTreeSet::new();
         let events = self.obs.store().join("events");
@@ -95,7 +86,6 @@ impl Run {
     }
 }
 
-/// The entries of `dir`, or none when it cannot be read.
 fn entries(dir: &Path) -> Vec<PathBuf> {
     let Ok(listing) = std::fs::read_dir(dir) else {
         return Vec::new();

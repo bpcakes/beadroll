@@ -1,67 +1,78 @@
-//! Remote resolution: what a remote given to bead (a configured remote's name, a URL, a path)
-//! means, and the one coordination remote a store goes through.
-//!
-//! A remote is kept as it was chosen: the name of a remote the checkout configures (origin when
-//! none is chosen), or a URL or a path as given. That choice is what a store remembers and what is
-//! compared; a name is read for its URL only to reach the remote, where git applies its own rules
-//! to it, as for `git fetch NAME` and `git push NAME` (the link defines a remote at that URL, its
-//! own push URL as its push URL).
-
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 
 use beadroll_core::json::Value;
-use beadroll_git::{is_local_path, normalize_remote, realpath, without_password};
+use beadroll_core::metadata::Metadata;
+use beadroll_git::{
+    Output, is_local_path, local_remote_digest, normalize_remote, realpath, remote_digest,
+    safe_display_remote, strip_text_bytes, without_password,
+};
 
 use super::Workspace;
 use crate::MetadataRead;
 use crate::error::Error;
 
-/// Where a remote spelling came from, for resolving relative paths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemoteSource {
-    /// Stored in the workspace: a relative path is read from the top of the checkout.
     Remembered,
-    /// Given on the command line just now: a relative path is read from the working directory.
     Typed,
 }
 
-/// The coordination remote as it was chosen ([`Workspace::endpoint`]) and as git is given it: the
-/// URL a link defines a remote at, whether that is the remote's own push URL (which git pushes to
-/// as configured, without `pushInsteadOf`), and the name it was chosen by, if it was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NonEmptyUrl(OsString);
+
+impl NonEmptyUrl {
+    pub fn new(url: impl Into<OsString>) -> Result<Self, Error> {
+        let url = url.into();
+        if url.is_empty() {
+            return Err(Error::Validation(
+                "a remote URL must not be empty".to_owned(),
+            ));
+        }
+        Ok(Self(url))
+    }
+
+    pub fn into_os_string(self) -> OsString {
+        self.0
+    }
+}
+
+impl std::ops::Deref for NonEmptyUrl {
+    type Target = OsStr;
+
+    fn deref(&self) -> &OsStr {
+        &self.0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint {
-    /// The URL, as bead hands it to git.
-    pub url: OsString,
-    /// Whether it is the remote's own push URL.
+    pub url: NonEmptyUrl,
     pub own_push_url: bool,
-    /// The name of the remote it was chosen by, when it was (`origin` for origin).
     pub name: Option<OsString>,
 }
 
 impl Endpoint {
-    /// The endpoint at `url`, given by its URL alone: git applies its rules to it as to any URL.
-    pub fn at(url: impl Into<OsString>) -> Endpoint {
-        Endpoint {
-            url: url.into(),
+    pub fn at(url: impl Into<OsString>) -> Result<Endpoint, Error> {
+        Ok(Endpoint {
+            url: NonEmptyUrl::new(url)?,
             own_push_url: false,
             name: None,
-        }
+        })
     }
 
-    /// The remote as it was chosen: its name, else its URL. What a store remembers, what is
-    /// compared, and how a command gives the remote again.
     pub fn chosen(&self) -> &OsStr {
         self.name.as_deref().unwrap_or(&self.url)
     }
 }
 
 impl Workspace {
-    /// The remote last named here, as it was chosen (its name or its URL). Origin is never
-    /// remembered (older versions saved its URL too): it is looked up each time, so `git remote
-    /// set-url origin` is followed.
     pub fn remembered_remote(&self) -> Result<Option<OsString>, Error> {
         let meta = self.metadata(MetadataRead::Strict)?;
+        self.remembered_remote_in(&meta)
+    }
+
+    fn remembered_remote_in(&self, meta: &Metadata) -> Result<Option<OsString>, Error> {
         Ok(match meta.value("remote") {
             Some(Value::Str(remote)) if !self.is_origin_chosen(OsStr::new(remote))? => {
                 Some(OsString::from(remote))
@@ -70,11 +81,6 @@ impl Workspace {
         })
     }
 
-    /// Whether `chosen`, a remote as it was chosen, is origin: its name, or, as an older version
-    /// saved it, origin's URL: the same spelling, or, for two URLs that are not local paths and
-    /// that no rule rewrites, the same repository however spelled (ssh, https, `.git`), which a
-    /// forge serves alike and the URL-derived id already takes for one; two local paths are origin
-    /// only spelled alike, since `x` and `x.git` are two repositories.
     pub(crate) fn is_origin_chosen(&self, chosen: &OsStr) -> Result<bool, Error> {
         let Some(origin) = self.origin.clone() else {
             return Ok(false);
@@ -97,10 +103,6 @@ impl Workspace {
             && !self.rewrites(&origin)?)
     }
 
-    /// Whether `value`, a URL or a path as given, is origin's own URL: spelled as origin is
-    /// configured, a password dropped from each, which git reaches alike, rules and all; never two
-    /// spellings taken for one place. A relative path typed just now (`typed`) is read from where
-    /// it was typed, a path of its own.
     pub fn is_origin_url(&self, value: &OsStr, typed: RemoteSource) -> bool {
         let Some(origin) = self.origin.as_deref() else {
             return false;
@@ -110,12 +112,6 @@ impl Workspace {
             && without_password(value).0 == without_password(origin).0
     }
 
-    /// One remote spelling as bead reads it: a configured remote's name wins over a same-named
-    /// path, and is that remote, reached at the URL it is configured with for `git push NAME` (its
-    /// first push URL, else its first URL, as written: git rewrites it, and reads a relative path
-    /// from the top of the checkout, where bead runs it); anything else is a URL or a path
-    /// ([`Workspace::endpoint_at`]), and origin's own URL so spelled is origin, reached as origin
-    /// is, its own push URL included. A password is dropped.
     pub fn resolve_endpoint(
         &self,
         value: &OsStr,
@@ -125,7 +121,7 @@ impl Workspace {
             && let Some(Configured { url, push }) = configured_remote(&self.settings.git, value)?
         {
             return Ok(Endpoint {
-                url: without_password(&url).0,
+                url: NonEmptyUrl::new(without_password(&url).0)?,
                 own_push_url: push,
                 name: Some(value.to_owned()),
             });
@@ -138,59 +134,40 @@ impl Workspace {
         self.endpoint_at(value, remote_source)
     }
 
-    /// Whether `value` names a remote configured here, which wins over a same-named path.
     pub fn names_remote(&self, value: &OsStr) -> Result<bool, Error> {
         Ok(name_shaped(value) && configured_remote(&self.settings.git, value)?.is_some())
     }
 
-    /// Whether git rewrites `url` before it reaches it: an `insteadOf` or `pushInsteadOf` rule
-    /// configured here is a prefix of it.
     pub fn rewrites(&self, url: &OsStr) -> Result<bool, Error> {
         rewritten(&self.settings.git, url)
     }
 
-    /// `value` as a URL or a path, never a remote's name: a relative path read from the top of the
-    /// checkout when it is stored, from the cwd when it was typed just now (`typed`), and a path
-    /// through its symbolic links, whether it exists or not; except a spelling git rewrites
-    /// (`insteadOf`), kept as written for git to rewrite. A password is dropped.
     fn endpoint_at(&self, value: &OsStr, typed: RemoteSource) -> Result<Endpoint, Error> {
         let git = &self.settings.git;
-        let mut value = without_password(value).0;
-        if is_local_path(&value) {
-            if rewritten(git, &value)? {
-                // a path in spelling only: git makes a URL of it, which it could no longer do to
-                // the path bead would make of it
-                return Ok(Endpoint::at(value));
+        let mut endpoint = Endpoint::at(without_password(value).0)?;
+        if is_local_path(&endpoint.url) {
+            if rewritten(git, &endpoint.url)? {
+                return Ok(endpoint);
             }
-            if !value.as_bytes().starts_with(b"/") {
+            if !endpoint.url.as_bytes().starts_with(b"/") {
                 let base = if typed == RemoteSource::Typed {
                     Some(self.settings.cwd.as_os_str().as_bytes().to_vec())
                 } else {
                     (self.settings.toplevel()?).map(|top| top.into_os_string().into_vec())
                 };
                 if let Some(base) = base {
-                    value = joined(base, &value);
+                    endpoint.url = NonEmptyUrl::new(joined(base, &endpoint.url))?;
                 }
             }
-            let real = realpath(&value, &self.settings.cwd).into_os_string();
-            // the whole spelling a rule may rewrite, which the resolved one no longer starts with
-            if real != value && rewritten(git, &value)? {
-                return Ok(Endpoint::at(value));
+            let real = realpath(&endpoint.url, &self.settings.cwd).into_os_string();
+            if real != *endpoint.url && rewritten(git, &endpoint.url)? {
+                return Ok(endpoint);
             }
-            value = real;
+            endpoint.url = NonEmptyUrl::new(real)?;
         }
-        Ok(Endpoint::at(value))
+        Ok(endpoint)
     }
 
-    /// The URL of the one coordination remote ([`Workspace::endpoint`]).
-    pub fn remote(&self, override_: Option<&OsStr>) -> Result<Option<OsString>, Error> {
-        Ok(self.endpoint(override_)?.map(|endpoint| endpoint.url))
-    }
-
-    /// The one coordination remote: `override` (`--remote`), else `BEAD_REMOTE`, the tracked
-    /// configuration, the remote last named here, then origin, each read as
-    /// [`Workspace::resolve_endpoint`] reads it. A tracked configuration seeds a new store's
-    /// remote, but never silently moves an existing store's ([`Workspace::same_choice`]).
     pub fn endpoint(&self, override_: Option<&OsStr>) -> Result<Option<Endpoint>, Error> {
         let typed = override_
             .filter(|value| !value.is_empty())
@@ -198,24 +175,45 @@ impl Workspace {
         if let Some(typed) = typed {
             return self.resolve_endpoint(typed, RemoteSource::Typed).map(Some);
         }
-        let tracked = self
-            .config_str("remote")
-            .filter(|tracked| !tracked.is_empty())
-            .map(OsString::from);
-        let used = match self.remembered_remote() {
+        self.endpoint_with_remembered(self.remembered_remote())
+    }
+
+    pub fn endpoint_from_meta(&self, meta: &Metadata) -> Result<Option<Endpoint>, Error> {
+        if let Some(typed) = self.settings.var("BEAD_REMOTE") {
+            return self.resolve_endpoint(typed, RemoteSource::Typed).map(Some);
+        }
+        self.endpoint_with_remembered(self.remembered_remote_in(meta))
+    }
+
+    fn endpoint_with_remembered(
+        &self,
+        remembered: Result<Option<OsString>, Error>,
+    ) -> Result<Option<Endpoint>, Error> {
+        let tracked = self.config.remote().map(OsString::from);
+        let used = match remembered {
             Ok(used) => used.filter(|used| !used.is_empty()),
             Err(error) if tracked.is_none() => return Err(error),
-            Err(_) => None, // a damaged meta.json: only fatal when it is the sole record
+            Err(_) => None,
         };
         if let (Some(tracked), Some(used)) = (&tracked, &used)
             && !self.same_choice(tracked, used)?
         {
+            let tracked_shown = safe_display_remote(tracked)
+                .map(|safe| String::from_utf8_lossy(&safe.bytes).into_owned());
+            let used_shown = safe_display_remote(used)
+                .map(|safe| String::from_utf8_lossy(&safe.bytes).into_owned());
+            let detail = match (tracked_shown, used_shown) {
+                (Some(tracked), Some(used)) => format!(
+                    ".beadroll.json names coordination remote {tracked}, but this tracker already \
+                     coordinates through {used}"
+                ),
+                _ => ".beadroll.json names a different coordination remote than this tracker \
+                      already coordinates through"
+                    .to_owned(),
+            };
             return Err(Error::Config(format!(
-                ".beadroll.json names coordination remote {}, but this tracker already coordinates \
-                 through {}; change it deliberately with `bead sync --remote` or `bead init \
-                 --tracked --remote`",
-                without_password(tracked).0.to_string_lossy(),
-                used.to_string_lossy()
+                "{detail}; change it deliberately with `bead sync --remote` or `bead init \
+                 --tracked --remote`"
             )));
         }
         match tracked.or(used) {
@@ -226,22 +224,15 @@ impl Workspace {
         }
     }
 
-    /// Origin as it is reached when it is the coordination remote, as `git push origin` reaches it:
-    /// its URL as configured ([`Workspace::origin`]), its own push URL or not, the same endpoint
-    /// as the name `origin` given ([`Workspace::resolve_endpoint`]); `None` when the checkout has
-    /// none.
-    pub fn origin_endpoint(&self) -> Option<Endpoint> {
-        let origin = self.origin.clone()?;
+    pub(crate) fn origin_endpoint(&self) -> Option<Endpoint> {
+        let origin = self.origin.as_ref()?;
         Some(Endpoint {
-            url: without_password(&origin).0,
+            url: NonEmptyUrl::new(without_password(origin).0).ok()?,
             own_push_url: self.origin_push,
             name: Some(OsString::from("origin")),
         })
     }
 
-    /// Whether the tracked remote `tracked` is `used`, the remote this store last went through,
-    /// as they were chosen: the same name, or the same URL. A name and a URL are the same only as
-    /// an older version saved a name, as git expanded it ([`Workspace::saved_for`]).
     fn same_choice(&self, tracked: &OsStr, used: &OsStr) -> Result<bool, Error> {
         let tracked = self.resolve_endpoint(tracked, RemoteSource::Remembered)?;
         let used = self.resolve_endpoint(used, RemoteSource::Remembered)?;
@@ -253,11 +244,6 @@ impl Workspace {
         }
     }
 
-    /// Whether `saved`, a URL an older version remembered for remote `name` (`git remote get-url
-    /// NAME`, resolved, its password dropped), is where git takes that remote: git fetches the
-    /// name there and pushes it there, and takes `saved` itself there too, each answer git's own
-    /// (`git remote get-url`, with and without `--push`, and `git ls-remote --get-url`, every rule
-    /// applied once), read as the link reads it, a password dropped as from every URL.
     fn saved_for(&self, name: &OsStr, saved: &OsStr) -> Result<bool, Error> {
         if saved.as_bytes().starts_with(b"-") {
             return Ok(false);
@@ -284,8 +270,14 @@ impl Workspace {
         Ok(places.windows(2).all(|pair| pair[0] == pair[1]))
     }
 
-    /// `url`, which git answered with every rule applied, where the link reaches it: a relative
-    /// path from the top of the checkout, through its symbolic links; any other URL as it is.
+    pub fn remote_id(&self, remote: &Endpoint) -> Result<String, Error> {
+        if !is_local_path(&remote.url) {
+            return Ok(remote_digest(&remote.url));
+        }
+        let resolved = self.place(&remote.url)?;
+        Ok(local_remote_digest(&remote.url, &resolved))
+    }
+
     fn place(&self, url: &OsStr) -> Result<OsString, Error> {
         if !is_local_path(url) {
             return Ok(url.to_owned());
@@ -300,7 +292,6 @@ impl Workspace {
     }
 }
 
-/// Appends `value` to `base`, inserting a slash if needed.
 fn joined(mut base: Vec<u8>, value: &OsStr) -> OsString {
     if !base.is_empty() && !base.ends_with(b"/") {
         base.push(b'/');
@@ -309,8 +300,6 @@ fn joined(mut base: Vec<u8>, value: &OsStr) -> OsString {
     OsString::from_vec(base)
 }
 
-/// Whether `value` has a remote name's shape, `[A-Za-z0-9._-]+`: a configured remote of that name
-/// wins over a same-named path.
 fn name_shaped(value: &OsStr) -> bool {
     !value.is_empty()
         && value
@@ -319,9 +308,6 @@ fn name_shaped(value: &OsStr) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Whether git rewrites `url` before it reaches it: some `url.<base>.insteadOf` or
-/// `url.<base>.pushInsteadOf` configured here is a prefix of it, as git matches them. Asked of the
-/// rules, never by having git expand `url`, which it reads as a remote's name when it is one.
 fn rewritten(git: &beadroll_git::Env, url: &OsStr) -> Result<bool, Error> {
     let rules = git
         .git([
@@ -342,121 +328,116 @@ fn rewritten(git: &beadroll_git::Env, url: &OsStr) -> Result<bool, Error> {
         }))
 }
 
-/// A remote as git is configured with it.
-struct Configured {
-    /// Its URL, read as discovery reads origin's ([`configured_url`]).
-    url: OsString,
-    /// Whether that is a push URL of its own, rather than the URL git also fetches from.
-    push: bool,
+pub(crate) struct Configured {
+    pub(crate) url: OsString,
+    pub(crate) push: bool,
 }
 
-/// Remote `name` as git is configured with it, asked now; `None` when no remote of that name has a
-/// URL. `name` has a remote name's shape, `[A-Za-z0-9._-]`, so only its dots need escaping in
-/// git's pattern.
 fn configured_remote(git: &beadroll_git::Env, name: &OsStr) -> Result<Option<Configured>, Error> {
     let escaped = name.to_string_lossy().replace('.', "\\.");
     let pattern = format!("^remote\\.{escaped}\\.(push)?url$");
     let listed = git
         .git(["config", "--get-regexp", pattern.as_str()])
         .run()?;
+    Ok(configured_url(&listed, name.as_bytes()))
+}
+
+pub(crate) fn configured_url(listed: &Output, name: &[u8]) -> Option<Configured> {
     if !listed.success() {
-        return Ok(None);
+        return None;
     }
-    let url = configured_url(&listed.stdout, name.as_bytes());
-    let push = listed_url(&listed.stdout, name.as_bytes(), b"pushurl").is_some();
-    Ok((!url.is_empty()).then(|| Configured {
-        url: OsString::from_vec(url),
-        push,
-    }))
-}
-
-/// The URL remote `name` is configured with, from what `git config --get-regexp
-/// ^remote\.NAME\.(push)?url$` printed (`listed`): where `git push NAME` goes, its first push URL,
-/// else its first URL (the one git fetches from), as configured (`insteadOf` stays git's, not the
-/// id's); empty when it has neither. Discovery reads origin with it, and a remote named by the
-/// user is read the same way ([`Workspace::resolve_endpoint`], [`configured_remote`]).
-pub(crate) fn configured_url(listed: &[u8], name: &[u8]) -> Vec<u8> {
-    listed_url(listed, name, b"pushurl")
-        .or_else(|| listed_url(listed, name, b"url"))
-        .map(<[u8]>::to_vec)
-        .unwrap_or_default()
-}
-
-/// The first value of `remote.NAME.KEY` that is not empty in what `git config --get-regexp`
-/// printed (`listed`), as configured.
-pub(crate) fn listed_url<'a>(listed: &'a [u8], name: &[u8], key: &[u8]) -> Option<&'a [u8]> {
-    // git lowers the section and the key, never the remote's name
-    let wanted = [&b"remote."[..], name, b".", key].concat();
-    split_lines(listed).into_iter().find_map(|line| {
-        let (listed_key, url) = match line.iter().position(|b| *b == b' ') {
-            Some(at) => (&line[..at], &line[at + 1..]),
-            None => (line, &b""[..]),
+    let prefix = [&b"remote."[..], name, b"."].concat();
+    let mut fetch = None;
+    for line in listed.stdout_lines() {
+        let Some(at) = line.iter().position(|b| *b == b' ') else {
+            continue;
         };
-        let url = beadroll_git::strip_text_bytes(url);
-        (listed_key == wanted.as_slice() && !url.is_empty()).then_some(url)
-    })
-}
-
-/// Splits OS bytes at text line boundaries. ASCII separators and multibyte separator encodings
-/// cannot occur inside another valid character, so invalid bytes can remain untouched.
-fn split_lines(data: &[u8]) -> Vec<&[u8]> {
-    let mut lines = Vec::new();
-    let mut start = 0;
-    let mut at = 0;
-    while at < data.len() {
-        let width = match &data[at..] {
-            [b'\r', b'\n', ..] => 2,
-            [b'\n' | b'\r' | 0x0b | 0x0c | 0x1c | 0x1d | 0x1e, ..] => 1,
-            [0xc2, 0x85, ..] => 2,
-            [0xe2, 0x80, 0xa8 | 0xa9, ..] => 3,
-            _ => 0,
+        let Some(key) = line[..at].strip_prefix(prefix.as_slice()) else {
+            continue;
         };
-        if width == 0 {
-            at += 1;
+        let url = strip_text_bytes(&line[at + 1..]);
+        if url.is_empty() {
             continue;
         }
-        lines.push(&data[start..at]);
-        at += width;
-        start = at;
+        match key {
+            b"pushurl" => {
+                return Some(Configured {
+                    url: OsStr::from_bytes(url).to_owned(),
+                    push: true,
+                });
+            }
+            b"url" if fetch.is_none() => fetch = Some(OsStr::from_bytes(url)),
+            _ => {}
+        }
     }
-    if start < data.len() {
-        lines.push(&data[start..]);
-    }
-    lines
+    fetch.map(|url| Configured {
+        url: url.to_owned(),
+        push: false,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use beadroll_git::Ended;
+
+    fn listing(stdout: &[u8]) -> Output {
+        Output {
+            ended: Ended::Exit(0),
+            stdout: stdout.to_vec(),
+            stderr: Vec::new(),
+        }
+    }
 
     #[test]
     fn lines_split_at_unicode_boundaries() {
-        assert_eq!(
-            split_lines(b"a b\r\nc\xc2\x85d\xffe\n"),
-            [&b"a b"[..], b"c", b"d\xffe"]
-        );
+        let output = listing(b"a b\r\nc\xc2\x85d\xffe\n");
+        assert!(output.stdout_lines().eq([&b"a b"[..], b"c", b"d\xffe"]));
     }
 
     #[test]
     fn a_remotes_configured_url_is_its_first_push_url_else_its_first_url() {
-        let listed = b"remote.up.stream.url /fetch\nremote.up.stream.pushurl\n\
+        let listed = listing(
+            b"remote.up.stream.url /fetch\nremote.up.stream.pushurl\n\
                        remote.up.stream.pushurl /push\nremote.up.stream.pushurl /second\n\
-                       remote.Up.stream.pushurl /other\n";
-        assert_eq!(configured_url(listed, b"up.stream"), b"/push");
-        assert_eq!(configured_url(listed, b"Up.stream"), b"/other");
-        assert_eq!(configured_url(listed, b"up"), b"");
-        let fetched = b"remote.origin.url /fetch\nremote.origin.url /second\n";
-        assert_eq!(configured_url(fetched, b"origin"), b"/fetch");
+                       remote.Up.stream.pushurl /other\n",
+        );
+        let pushed = configured_url(&listed, b"up.stream").unwrap();
+        assert_eq!(pushed.url, "/push");
+        assert!(pushed.push);
+        assert_eq!(configured_url(&listed, b"Up.stream").unwrap().url, "/other");
+        assert!(configured_url(&listed, b"up").is_none());
+        let fetched = listing(b"remote.origin.url /fetch\nremote.origin.url /second\n");
+        let origin = configured_url(&fetched, b"origin").unwrap();
+        assert_eq!(origin.url, "/fetch");
+        assert!(!origin.push);
+    }
+
+    #[test]
+    fn empty_push_urls_and_unsuccessful_listings_do_not_override_remote_selection() {
+        let mut listed = listing(b"remote.x.url \xc2\xa0repo/\xff \r\nremote.x.pushurl \t \xe2\x80\xa8remote.y.pushurl /other");
+        let chosen = configured_url(&listed, b"x").unwrap();
+        assert_eq!(chosen.url.as_bytes(), b"repo/\xff");
+        assert!(!chosen.push);
+        listed.ended = Ended::Exit(1);
+        assert!(configured_url(&listed, b"x").is_none());
+    }
+
+    #[test]
+    fn endpoints_reject_empty_urls_and_keep_non_utf8_paths() {
+        assert!(matches!(Endpoint::at(""), Err(Error::Validation(_))));
+        let path = OsStr::from_bytes(b"repo/\xff");
+        assert_eq!(Endpoint::at(path).unwrap().chosen(), path);
     }
 
     #[test]
     fn a_remote_is_remembered_and_compared_as_it_was_chosen() {
         let named = Endpoint {
-            url: OsString::from("git@host:o/r.git"),
+            url: NonEmptyUrl::new("git@host:o/r.git").unwrap(),
             own_push_url: true,
             name: Some(OsString::from("tracker")),
         };
         assert_eq!(named.chosen(), "tracker");
-        assert_eq!(Endpoint::at("/srv/r.git").chosen(), "/srv/r.git");
+        assert_eq!(Endpoint::at("/srv/r.git").unwrap().chosen(), "/srv/r.git");
     }
 }

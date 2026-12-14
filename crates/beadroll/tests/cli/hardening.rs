@@ -1,57 +1,159 @@
-//! Black-box hardening tests: the findings the port of Python's suite brought with it, a module for
-//! each, or for each group of related ones, named for what it checks; its doc names the finding
-//! (`docs/FINDINGS.md`). Fault injection uses failpoints on this build's binary
-//! (`crate::rust_only`); `beadroll_test_support::Gate` coordinates a test with a paused process.
-
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
 
-use beadroll_test_support::{Machine, Sandbox, git, path_text};
+use beadroll_test_support::{
+    GIT_IDENTITY, Json, Machine, Run, Sandbox, git, git_command, json_member, path_text, run_within,
+};
 
-/// How a test machine first opens its tracker.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TrackerSetup {
-    /// The tracker another machine published, fetched with `bead sync`.
-    Sync,
-    /// A tracker started here with `bead init --prefix ex`.
-    Init,
+fn origin_workspaces<const N: usize>(urls: [&str; N]) -> [[String; 4]; N] {
+    let sandbox = crate::sandbox();
+    let [one, two] = sandbox.machines(["one", "two"]);
+    let worktree = sandbox.root().join("one-wt");
+    git(
+        ["worktree", "add", "-q", path_text(&worktree)],
+        Some(one.checkout()),
+    );
+    let sub = one.checkout().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+
+    urls.map(|url| {
+        one.set_origin(url);
+        two.set_origin(url);
+        [
+            ("clone", &one, None),
+            ("worktree", &one, Some(worktree.as_path())),
+            ("subdirectory", &one, Some(sub.as_path())),
+            ("second clone", &two, None),
+        ]
+        .map(|(place, machine, cwd)| {
+            let data = crate::fixtures::info_in(machine, cwd);
+            assert_eq!(
+                json_member(&data, "remote").as_str(),
+                Some(url),
+                "{url} in the {place}"
+            );
+            json_member(&data, "workspace")
+                .as_str()
+                .expect("an id")
+                .to_owned()
+        })
+    })
 }
 
-impl TrackerSetup {
-    /// `machine`, its tracker opened this way: started with prefix `ex`, or the published one synced.
-    fn open(self, machine: Machine) -> Machine {
-        match self {
-            TrackerSetup::Init => machine.bead(["init", "--prefix", "ex"]),
-            TrackerSetup::Sync => machine.bead(["sync"]),
-        };
-        machine
+#[track_caller]
+fn assert_validation(run: &Run, what: &str) {
+    assert!(!run.crashed(), "{what} crashed: {}", run.stderr);
+    crate::fixtures::error_document(run, "VALIDATION");
+}
+
+fn assert_rejected_import(sandbox: &Sandbox, machine: &Machine, name: &str, records: &[Json]) {
+    let path = sandbox.records(&format!("{}.jsonl", name.replace(' ', "-")), records);
+    assert_validation(&machine.run_json(["import", path_text(&path)]), name);
+}
+
+fn assert_invalid_fields(
+    sandbox: &Sandbox,
+    machine: &Machine,
+    cases: impl IntoIterator<Item = (&'static str, Json)>,
+) {
+    for (name, fields) in cases {
+        let record = crate::commands::fixtures::record(&format!("ex-{name}"), name, fields);
+        assert_rejected_import(sandbox, machine, name, &[record]);
     }
 }
 
-/// Machine `name`, running the bead under test, its tracker opened as `setup` says.
-pub(crate) fn tracker_machine(sandbox: &Sandbox, name: &str, setup: TrackerSetup) -> Machine {
-    setup.open(Machine::new(sandbox, name))
+fn dangling_pair(sandbox: &Sandbox) -> (Machine, Machine) {
+    let a = Machine::new(sandbox, "m1").initialized("ex");
+    let source = crate::fixtures::blocking_record("ex-a", &["ex-b"]);
+    a.bead(["import", path_text(&sandbox.records("a.jsonl", &[source]))]);
+    a.sync();
+    let b = Machine::new(sandbox, "m2").synced();
+    assert_eq!(crate::fixtures::edges(&b, "ex-a"), []);
+    (a, b)
 }
 
-/// Machine `name`, running this build's bead (`crate::rust_only`), its tracker opened as `setup`
-/// says.
-pub(crate) fn rust_tracker_machine(sandbox: &Sandbox, name: &str, setup: TrackerSetup) -> Machine {
-    setup.open(crate::rust_only(sandbox, name))
+fn import_target(sandbox: &Sandbox, machine: &Machine, deps: &[&str]) {
+    let target = crate::fixtures::blocking_record("ex-b", deps);
+    machine.bead(["import", path_text(&sandbox.records("b.jsonl", &[target]))]);
 }
 
-/// A scratch global git config holding `text` for this sandbox (never the user's), with system
-/// config off: the variables that select it.
-pub(crate) fn scratch_git_config(sandbox: &Sandbox, text: &str) -> BTreeMap<OsString, OsString> {
-    let path = sandbox.root().join("global.gitconfig");
-    std::fs::write(&path, text).expect("the scratch config");
-    BTreeMap::from([
-        ("GIT_CONFIG_GLOBAL".into(), path.into_os_string()),
+type Env = BTreeMap<OsString, OsString>;
+
+fn config_env(path: &Path) -> Env {
+    Env::from([
+        ("GIT_CONFIG_GLOBAL".into(), path.into()),
         ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
     ])
 }
 
-/// `machine`'s checkout cloned again, from `origin`.
+fn write_git_config(path: &Path, settings: &[(&str, &str)]) {
+    std::fs::write(path, "").expect("the scratch config");
+    for &(name, value) in settings {
+        git(
+            ["config", "--file", path_text(path), "--add", name, value],
+            None,
+        );
+    }
+}
+
+fn scratch_git_config(sandbox: &Sandbox, settings: &[(&str, &str)]) -> Env {
+    let path = sandbox.root().join("global.gitconfig");
+    write_git_config(&path, settings);
+    config_env(&path)
+}
+
+#[test]
+fn scratch_git_settings_keep_literal_paths_and_repeated_values() {
+    let sandbox = crate::sandbox();
+    let name = r#"it's a "quoted" path #1; with \slashes"#;
+    let path = sandbox.root().join(name);
+    let settings = [
+        ("core.hooksPath", path_text(&path)),
+        ("test.many", name),
+        ("test.many", "two"),
+    ];
+    let env = scratch_git_config(&sandbox, &settings);
+    let read = |key| git_with_env(&["config", "--global", "--get-all", key], None, &env);
+    assert_eq!(read("core.hooksPath"), path_text(&path));
+    assert_eq!(read("test.many"), format!("{name}\ntwo"));
+}
+
+fn run_git<S: AsRef<OsStr>>(
+    mut command: Command,
+    args: &[S],
+    cwd: Option<&Path>,
+    env: &Env,
+) -> String {
+    command.args(GIT_IDENTITY).args(args).envs(env);
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
+    let run = run_within(command, Duration::from_secs(30));
+    assert!(
+        run.status.success(),
+        "git {}: {}",
+        args.iter()
+            .map(|arg| arg.as_ref().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" "),
+        run.stderr
+    );
+    run.stdout.trim().to_owned()
+}
+
+fn git_with_env(args: &[&str], cwd: Option<&Path>, env: &Env) -> String {
+    run_git(git_command(), args, cwd, env)
+}
+
+fn git_with_exact_env<S: AsRef<OsStr>>(args: &[S], cwd: Option<&Path>, env: &Env) -> String {
+    let mut command = Command::new("git");
+    command.env_clear();
+    run_git(command, args, cwd, env)
+}
+
 pub(crate) fn reclone(machine: &Machine, origin: &Path) {
     std::fs::remove_dir_all(machine.checkout()).expect("the machine's first clone");
     git(
@@ -65,7 +167,6 @@ pub(crate) fn reclone(machine: &Machine, origin: &Path) {
     );
 }
 
-/// The status of issue `key` as `machine` sees it, and its owner if it is claimed.
 pub(crate) fn status_and_owner(machine: &Machine, key: &str) -> (String, Option<String>) {
     let issue = machine.show(key);
     let status = issue["status"].as_str().expect("a status").to_owned();
@@ -73,7 +174,6 @@ pub(crate) fn status_and_owner(machine: &Machine, key: &str) -> (String, Option<
     (status, owner)
 }
 
-/// Whether `needle` occurs in `haystack`.
 pub(crate) fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     haystack
         .windows(needle.len())
@@ -114,7 +214,7 @@ mod machines_name_keeps_aliases_it_could_not_read;
 mod materialised_dependency_exports_its_meta;
 mod merged_check_sees_origin_main;
 mod new_key_never_takes_an_awaited_key;
-mod non_utf8_git_and_ps_output_is_not_a_traceback;
+mod non_utf8_git_and_ps_output_does_not_crash;
 mod object_format;
 mod only_the_lock_holder_sweeps_pending;
 mod origin_is_where_git_pushes;
@@ -140,6 +240,7 @@ mod stalled_and_translated_pushes;
 mod store_is_private_by_its_own_modes;
 mod store_never_lands_in_the_checkout;
 mod superseded_owner_close_says_so;
+mod terminal;
 mod terminals_and_git_maintenance;
 mod tracked_config_cannot_adopt_another_repositorys_store;
 mod tracked_config_is_utf8_whatever_the_locale;

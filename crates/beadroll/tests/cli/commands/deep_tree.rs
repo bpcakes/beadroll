@@ -1,15 +1,11 @@
-//! `dep tree` over a deep valid chain does not overflow (Q08).
-
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::process::Command;
 use std::sync::Arc;
 
-use beadroll_core::json::Object;
 use beadroll_store::{Settings, Workspace, append_events};
-use beadroll_test_support::{Json, Run, json, parse_json};
+use beadroll_test_support::events::writer_id;
+use beadroll_test_support::{Json, json};
 
-/// One machine's journal as the test writes it: each event caused by the one before.
 #[derive(Default)]
 struct Chain {
     events: Vec<Json>,
@@ -18,15 +14,11 @@ struct Chain {
 }
 
 impl Chain {
-    /// The next event id: a UUIDv7 whose time and random bits both count the events, rendered
-    /// as lowercase hexadecimal with the standard UUID hyphens.
     fn next_id(&mut self) -> String {
         self.serial += 1;
-        let n = u64::try_from(self.serial).expect("a small event number");
-        beadroll_test_support::events::id_at(1_790_000_000_000 + n, n)
+        beadroll_test_support::events::ordered_id(self.serial)
     }
 
-    /// Appends an event doing `op` to `issue` (to itself when `None`) with payload `data`; its id.
     fn emit(&mut self, op: &str, issue: Option<&str>, data: Json) -> String {
         let event_id = self.next_id();
         let deps: Vec<Json> = self
@@ -36,7 +28,7 @@ impl Chain {
             .collect();
         let issue = issue.unwrap_or(&event_id).to_owned();
         self.events.push(json!({
-            "v": 1, "id": (event_id.as_str()), "replica": "tree", "deps": deps,
+            "v": 1, "id": (event_id.as_str()), "replica": "000077ee", "deps": deps,
             "actor": {"agent": "test", "thread": "tree-thread"},
             "op": op, "issue": issue, "data": data
         }));
@@ -45,18 +37,13 @@ impl Chain {
     }
 }
 
-/// Q08: a dependency tree over a valid 1,100-node chain must not crash through recursion.
-///
-/// Write the journal through the store's `append_events`, then run bead against the test's own
-/// `BEAD_HOME` and `BEAD_WORKSPACE`, outside any repository. The sandbox removes the developer's
-/// harness, store and repository variables.
 #[test]
 fn deep_valid_dependency_tree_does_not_overflow() {
     let sandbox = crate::sandbox();
     let mut env: BTreeMap<OsString, OsString> = std::env::vars_os()
         .filter(|(key, _)| {
             let key = key.as_encoded_bytes();
-            !["CLAUDE", "CODEX", "BEAD_", "GIT_"]
+            !["CLAUDE", "CODEX", "CURSOR", "ANTIGRAVITY", "BEAD_", "GIT_"]
                 .iter()
                 .any(|prefix| key.starts_with(prefix.as_bytes()))
         })
@@ -78,7 +65,14 @@ fn deep_valid_dependency_tree_does_not_overflow() {
     )
     .unwrap();
     let id = "deep-tree";
-    let workspace = Workspace::new(Arc::new(settings), id, None, None, Object::new()).unwrap();
+    let workspace = Workspace::new(
+        Arc::new(settings),
+        id,
+        None,
+        None,
+        beadroll_store::Configuration::default(),
+    )
+    .unwrap();
     let mut chain = Chain::default();
     chain.emit("init", None, json!({"prefix": "ex"}));
     let issue_ids: Vec<String> = (0..1100)
@@ -92,21 +86,14 @@ fn deep_valid_dependency_tree_does_not_overflow() {
         let data = json!({"to": (pair[1].as_str()), "type": "blocks"});
         chain.emit("dep_add", Some(&pair[0]), data);
     }
-    append_events(&workspace, "tree", &chain.events).unwrap();
+    append_events(&workspace, writer_id("000077ee"), &chain.events).unwrap();
 
-    let output = Command::new(sandbox.bead())
-        .args(["dep", "tree", "ex-0", "--json"])
-        .current_dir(sandbox.root())
-        .env_clear()
-        .envs(&env)
-        .output()
-        .unwrap();
-    let result = Run {
-        status: output.status,
-        stdout: String::from_utf8(output.stdout).unwrap(),
-        stderr: String::from_utf8(output.stderr).unwrap(),
-    };
-    assert_eq!(result.returncode(), 0, "{}", result.stderr);
-    let tree = parse_json(&result.stdout).unwrap();
+    let tree = sandbox
+        .cmd(["dep", "tree", "ex-0"])
+        .env("BEAD_HOME", sandbox.root().join("home"))
+        .env("BEAD_WORKSPACE", "deep-tree")
+        .env("BEAD_AGENT", "test")
+        .env("BEAD_THREAD", "tree-thread")
+        .expect_json();
     assert_eq!(tree["tree"].as_array().unwrap().len(), 1100);
 }

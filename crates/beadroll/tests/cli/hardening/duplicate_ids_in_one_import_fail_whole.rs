@@ -1,28 +1,18 @@
-//! G33: two records with one id in one import fail the import whole, as br refuses them; the same
-//! export twice in one file never gives two copies of an issue nor unblocks one.
-
 use beadroll_test_support::{Machine, Sandbox, code, json, json_ids, last_line};
 
 use crate::commands::fixtures::record;
 
-/// Machine g33, its tracker initialised with the prefix `ex`.
 fn setup(sandbox: &Sandbox) -> Machine {
-    let m = Machine::new(sandbox, "g33");
-    m.bead(["init", "--prefix", "ex"]);
-    m
+    Machine::new(sandbox, "dup").initialized("ex")
 }
 
-/// The ids of every issue returned by `bead list --all --limit 0`, sorted.
 fn sorted_ids(m: &Machine) -> Vec<String> {
-    let listed = m.bead(["list", "--all", "--limit", "0"]).unwrap();
+    let listed = m.list_all();
     let mut ids = json_ids(&listed["issues"]);
     ids.sort();
     ids
 }
 
-/// G33: two records with one id in an import are minted as two issues (the second renamed, and
-/// the first record's blockers moved onto it) instead of failing whole with VALIDATION, as br
-/// does.
 #[test]
 fn duplicate_ids_in_one_import_fail_whole() {
     let sandbox = crate::sandbox();
@@ -32,7 +22,7 @@ fn duplicate_ids_in_one_import_fail_whole() {
         record("ex-a", "second", json!({})),
     ];
     let path = sandbox.records("dup.jsonl", &records);
-    let proc = m.run(["import", path.to_str().unwrap(), "--json"]);
+    let proc = m.run_json(["import", path.to_str().unwrap()]);
     assert!(
         !proc.crashed(),
         "import crashed: {}",
@@ -44,14 +34,10 @@ fn duplicate_ids_in_one_import_fail_whole() {
         "import with a repeated id was accepted: {}",
         proc.stdout.trim()
     );
-    assert_eq!(code(&proc), "VALIDATION");
-    let listed = m.bead(["list", "--all", "--limit", "0"]).unwrap();
-    assert_eq!(listed["total"].as_i64(), Some(0), "{listed:?}");
+    proc.assert_error_code("VALIDATION");
+    crate::fixtures::assert_no_issues(&m);
 }
 
-/// G33: the same export twice in one file (a union merge of issues.jsonl) gives two claimable
-/// copies of each issue and leaves a blocked issue ready; it is refused whole, as any repeated
-/// id is.
 #[test]
 fn concatenated_export_does_not_double_issues_or_unblock_them() {
     let sandbox = crate::sandbox();
@@ -60,7 +46,7 @@ fn concatenated_export_does_not_double_issues_or_unblock_them() {
     let one = [record("ex-x", "x", json!({})), record("ex-y", "y", blocked)];
     let twice = [one.clone(), one.clone()].concat();
     let path = sandbox.records("twice.jsonl", &twice);
-    let proc = m.run(["import", path.to_str().unwrap(), "--json"]);
+    let proc = m.run_json(["import", path.to_str().unwrap()]);
     assert!(
         !proc.crashed(),
         "import crashed: {}",
@@ -68,9 +54,8 @@ fn concatenated_export_does_not_double_issues_or_unblock_them() {
     );
     assert_eq!(code(&proc), "VALIDATION", "{}", proc.stdout.trim());
     assert_eq!(sorted_ids(&m), Vec::<String>::new());
-    // the same file imported once is still whole
     let path = sandbox.records("once.jsonl", &one);
-    let imported = m.bead(["import", path.to_str().unwrap()]).unwrap();
+    let imported = m.expect_json(["import", path.to_str().unwrap()]);
     assert_eq!(imported["imported"].as_i64(), Some(2), "{imported:?}");
     assert!(!m.ready().contains("ex-y"));
     assert_eq!(sorted_ids(&m), ["ex-x", "ex-y"]);

@@ -1,55 +1,32 @@
-//! Fetching the coordination ref into `sync.git`. Every bead process of a store fetches at its own
-//! time, outside the store lock or under it, each into a ref of its own under `refs/beads/fetch/`
-//! that it deletes once it has kept what it fetched. git's checks of a fetch read every ref, so a
-//! fetch can find another process's fetch ref gone between listing it and reading it, or the
-//! directory of its own removed while it makes it, which git reports as a bad object or a ref it
-//! cannot lock. Such a fetch lost nothing and is tried again: the other fetch is over by then.
-
 use std::ffi::{OsStr, OsString};
 use std::time::Duration;
 
 use beadroll_core::event::FORMAT;
-use beadroll_core::json::{self, Value};
-use beadroll_core::text::{repr, str_of, strip};
+use beadroll_core::published::{ManifestError, validate_manifest};
+use beadroll_core::text::{str_of, strip};
 use beadroll_git::{
-    IoError, Output, StoredFormat, local_damage, lost_to_other_fetch, remote_lacks_objects,
-    stored_format,
+    IoError, ObjectFormat, Oid, Output, StoredFormat, local_damage, lost_to_other_fetch,
+    remote_lacks_objects, stored_format,
 };
 use beadroll_store::{Failpoints, Fired, hex_token, object_format};
 
 use super::Link;
 use crate::error::Error;
 
-/// Where each bead process of a store fetches the coordination ref, into a ref of its own.
 const FETCH_REFS: &str = "refs/beads/fetch/";
 
-/// How many times a fetch is tried that loses to other processes' fetches each time.
 const FETCH_ATTEMPTS: u32 = 5;
 
 impl Link<'_> {
-    /// Fetches exactly the coordination ref: its head, or `None` if nobody has published. The
-    /// manifest must name this workspace in format 1. A fetch that lost to another process's
-    /// fetch is tried again, `FETCH_ATTEMPTS` times in all.
-    ///
-    /// Failpoints: `fetch.result` (`error(CODE)` fails the fetch) at its start; `fetch.retry`
-    /// before each wait to try again (`skip` waits not at all); `fetch.fetched` once a fetch has
-    /// brought a head, before its tip is read.
-    pub fn fetch(&mut self) -> Result<Option<String>, Error> {
+    pub fn fetch(&mut self) -> Result<Option<Oid>, Error> {
         if let Some(Fired::Error(code)) = self.ws.settings.failpoints.hit("fetch.result") {
             return Err(Error::injected(code, "fetch.result"));
         }
-        // what this fetch brings may be in a pack a `hash-object` or `mktree` started earlier
-        // would not see
         self.helpers.before_fetch();
         self.prepare_repository()?;
-        // the reader starts while the fetch runs, ready when it is done: it finds names and
-        // objects afresh at each question
-        self.helpers.objects.start();
+        let _ = self.helpers.objects.start();
         let mut attempt = 1;
         let (proc, mine) = loop {
-            // Into a ref of this process's own: git fetch updates its destination only if it still
-            // holds the value it read first, and every bead process of this store fetches at its
-            // own time.
             let mine = format!("{FETCH_REFS}{}-{}", std::process::id(), hex_token(8));
             let proc = self.fetch_into(&mine)?;
             let said = String::from_utf8_lossy(&proc.stderr);
@@ -59,32 +36,27 @@ impl Link<'_> {
             {
                 break (proc, mine);
             }
-            // that other fetch is over in a moment, its ref gone from the next listing
             wait_to_fetch_again(attempt, &self.ws.settings.failpoints);
             attempt += 1;
         };
         let nothing = !proc.success() && found_nothing(&proc.stderr);
         if proc.success() || nothing {
-            // the writers start once the fetch's pack is in place, ready when the round writes
-            self.helpers.after_fetch(&self.env);
+            self.helpers.after_fetch();
         }
         if !proc.success() {
             return self.fetch_failed(&proc.stderr);
         }
         self.ws.settings.failpoints.hit("fetch.fetched");
         let tip = self.fetched_tip(&mine)?;
-        // keeps what was fetched reachable
         self.keep_fetched(&tip, &mine)?;
         self.check_manifest(&tip)?;
         Ok(Some(tip))
     }
 
-    /// `git fetch` of the coordination ref into `mine`, from the remote defined for the link,
-    /// whatever its exit status.
     fn fetch_into(&self, mine: &str) -> Result<Output, Error> {
         let refspec = format!("+{}:{mine}", self.ref_name);
         Ok(self
-            .remote_env()
+            .remote_env()?
             .git([
                 OsStr::new("fetch"),
                 "--quiet".as_ref(),
@@ -98,28 +70,23 @@ impl Link<'_> {
             .run()?)
     }
 
-    /// Whether sync.git has an object format different from `wanted`. Trust a supported config
-    /// naming the wanted format; otherwise ask git. A failed query does not establish a mismatch.
-    fn stored_format_differs(&self, wanted: &str) -> Result<bool, Error> {
+    fn stored_format_differs(&self, wanted: ObjectFormat) -> Result<bool, Error> {
         match stored_format(&self.git_dir) {
             StoredFormat::Absent => Ok(false),
             StoredFormat::Named(have) if have == wanted => Ok(false),
             StoredFormat::Named(_) | StoredFormat::Unsure => {
                 let have = self.run(&[OsStr::new("rev-parse"), "--show-object-format".as_ref()])?;
-                Ok(have.success() && have.stdout_text() != wanted)
+                Ok(have.success() && have.stdout_text() != wanted.as_str())
             }
         }
     }
 
-    /// `sync.git`, in the project's object format: made if it is not there, made again if it was
-    /// made in another.
     fn prepare_repository(&mut self) -> Result<(), Error> {
         if self.object_format.is_none() {
-            // sync.git hashes like the project, not like this machine's default
-            let wanted = object_format(&self.ws.settings)?.unwrap_or_default();
-            if !wanted.is_empty() && self.stored_format_differs(&wanted)? {
-                // made in another format it can never exchange objects with the remote; it holds
-                // nothing that is not also in events/ or on the remote, so it is made again
+            let wanted = object_format(&self.ws.settings)?;
+            if let Some(format) = wanted
+                && self.stored_format_differs(format)?
+            {
                 self.before_replacement();
                 let stale = self
                     .git_dir
@@ -132,14 +99,11 @@ impl Link<'_> {
                 }
                 let _ = std::fs::remove_dir_all(&stale);
             }
-            self.object_format = Some(wanted);
+            self.object_format = wanted;
         }
         self.ensure_repository()
     }
 
-    /// A missing or unfinished `sync.git` (a failed or interrupted init) completed in place, with no
-    /// template (the user's hooks are for their repositories) and private modes. Two processes may
-    /// race here; whichever loses finds the directory in place.
     fn ensure_repository(&self) -> Result<(), Error> {
         let complete = ["HEAD", "objects", "refs"]
             .iter()
@@ -147,12 +111,11 @@ impl Link<'_> {
         if complete {
             return Ok(());
         }
-        let format = self.object_format.clone().unwrap_or_default();
         let mut args: Vec<OsString> = ["init", "--quiet", "--bare", "--template=", "--shared=0600"]
             .iter()
             .map(OsString::from)
             .collect();
-        if !format.is_empty() {
+        if let Some(format) = self.object_format {
             args.push(format!("--object-format={format}").into());
         }
         args.push(self.git_dir.clone().into_os_string());
@@ -164,12 +127,13 @@ impl Link<'_> {
         Ok(())
     }
 
-    fn fetch_failed(&self, stderr: &[u8]) -> Result<Option<String>, Error> {
+    fn fetch_failed(&self, stderr: &[u8]) -> Result<Option<Oid>, Error> {
         if found_nothing(stderr) {
             return Ok(None);
         }
         let said = String::from_utf8_lossy(stderr);
-        let said = strip(&said);
+        let said = self.redact_output(strip(&said));
+        let said = said.as_str();
         let (shown_ref, url) = (&self.ref_name, self.url_text());
         if remote_lacks_objects(said) {
             return Err(Error::RemoteDamaged(format!(
@@ -187,51 +151,38 @@ impl Link<'_> {
         )))
     }
 
-    fn check_manifest(&mut self, tip: &str) -> Result<(), Error> {
+    fn check_manifest(&mut self, tip: &Oid) -> Result<(), Error> {
         let (shown_ref, url) = (self.ref_name.clone(), self.url_text());
         let Some(manifest) = self.manifest(tip)? else {
             return Err(Error::ManifestMissing(format!(
                 "{shown_ref} on {url} has no manifest; refusing to adopt it"
             )));
         };
-        let unreadable =
-            || Error::ManifestMissing(format!("{shown_ref} on {url} has an unreadable manifest"));
-        let Ok(parsed) = json::parse(&manifest) else {
-            return Err(unreadable());
-        };
-        let Value::Object(parsed) = parsed.value else {
-            return Err(unreadable());
-        };
-        let found = parsed.get("workspace").cloned().unwrap_or(Value::Null);
-        if found != Value::from(self.ws.id.as_str()) {
-            let shown = str_of(&found);
-            return Err(Error::WorkspaceMismatch {
-                message: format!(
-                    "{shown_ref} on {url} belongs to workspace {shown}, not {}; if that is this \
-                     repository's tracker (renamed, or its URL spelled differently here), set \
-                     BEAD_WORKSPACE={shown} or commit a .beadroll.json holding {{\"workspace\": \
-                     \"{shown}\"}}",
-                    self.ws.id
-                ),
-                found,
-            });
-        }
-        let version = parsed.get("format").cloned().unwrap_or(Value::Null);
-        // Only integer 1 denotes format 1; boolean true and float 1.0 do not.
-        if !matches!(&version, Value::Int(n) if n.as_i64() == Some(FORMAT)) {
-            return Err(Error::FormatUnsupported(format!(
-                "{shown_ref} on {url} is in format {}; this version of bead reads format {FORMAT} \
-                 only and will not rewrite it",
-                repr(&version)
-            )));
-        }
-        Ok(())
+        validate_manifest(&manifest, &self.ws.id).map_err(|error| match error {
+            ManifestError::Unreadable => Error::ManifestMissing(format!(
+                "{shown_ref} on {url} has an unreadable manifest"
+            )),
+            ManifestError::WorkspaceMismatch(found) => {
+                let shown = str_of(&found);
+                Error::WorkspaceMismatch {
+                    message: format!(
+                        "{shown_ref} on {url} belongs to workspace {shown}, not {}; if that is this \
+                         repository's tracker (renamed, or its URL spelled differently here), set \
+                         BEAD_WORKSPACE={shown} or commit a .beadroll.json holding {{\"workspace\": \
+                         \"{shown}\"}}",
+                        self.ws.id
+                    ),
+                    found,
+                }
+            }
+            ManifestError::Format(version) => Error::FormatUnsupported(format!(
+                "{shown_ref} on {url} is in format {version}; this version of bead reads format {FORMAT} \
+                 only and will not rewrite it"
+            )),
+        })
     }
 }
 
-/// The wait before a fetch that lost to another process's fetch is tried again: `U(10, 50) ms ×
-/// attempt`, enough for that fetch to be over, short even under the store lock. The `fetch.retry`
-/// failpoint passes here (`skip` waits not at all).
 fn wait_to_fetch_again(attempt: u32, failpoints: &Failpoints) {
     if failpoints.hit("fetch.retry") == Some(Fired::Skip) {
         return;
@@ -240,7 +191,6 @@ fn wait_to_fetch_again(attempt: u32, failpoints: &Failpoints) {
     std::thread::sleep(Duration::from_secs_f64(seconds));
 }
 
-/// Whether a failed fetch found no coordination ref: nobody has published.
 fn found_nothing(stderr: &[u8]) -> bool {
     stderr.windows(15).any(|w| w == b"find remote ref")
 }

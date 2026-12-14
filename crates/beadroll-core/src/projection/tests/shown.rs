@@ -1,17 +1,7 @@
-//! What every field of every issue shows (roll-lqjj.41), against a model of it made from the
-//! issue's registers, the create that made it and the order replay applied the events in, which is
-//! what replay showed when it copied each write's value out of its register into the issue: a
-//! register's entry of the largest id (absent when that entry is a later write's null), the
-//! members of the status register's (status, closed_at, close_reason), and what the create gave or
-//! defaulted to beside them. Written before short fields were shown from their registers, and
-//! green on the code that copied them out; checked on every history the differential tests replay,
-//! and on the journals of two stores bead built ([`FIXTURES`]), whose fields are also compared with
-//! what bead showed of them when they were recorded, by the code that copied them out.
-
 use std::collections::HashMap;
 
 use super::super::Record;
-use super::hostile::journal;
+use super::fixture::journal;
 use crate::event::Field;
 use crate::id::EventId;
 use crate::journal::{Journal, JournalOrder};
@@ -22,20 +12,14 @@ use crate::replay::replay;
 use crate::state::{Issue, State, actor_label, is_text};
 use crate::time::event_time;
 
-/// What a field shows, by the model: exactly one value or none, or for `updated_at`, which every
-/// event that touches the issue writes and no register holds, one of the times it can have.
 #[derive(Debug)]
 enum Shown {
     Exactly(Option<Value>),
     OneOf(Vec<Value>),
 }
 
-/// Asserts that every field of every issue of `state`, replayed from `journal`, shows what the
-/// model makes of it.
-pub(super) fn agree(journal: &Journal, state: &State) {
-    let mut journal = journal.clone();
-    journal.settle();
-    let (ordered, _) = causal_order(journal.settled().unwrap());
+pub(super) fn agree(mut journal: Journal, state: &State) {
+    let (ordered, _) = causal_order(journal.settled_view());
     let place: HashMap<EventId, usize> = (ordered.iter().enumerate())
         .map(|(at, id)| (*id, at))
         .collect();
@@ -66,13 +50,11 @@ pub(super) fn agree(journal: &Journal, state: &State) {
     }
 }
 
-/// The events in the order replay applied them, and each one's place in it.
 struct Order<'a> {
     ordered: &'a [EventId],
     place: &'a HashMap<EventId, usize>,
 }
 
-/// What `field` of `issue` shows by the model.
 fn model(journal: &Journal, order: &Order<'_>, issue: &Issue, field: Field) -> Shown {
     let uid = issue.uid();
     let made = journal.event(uid).expect("the create");
@@ -85,15 +67,11 @@ fn model(journal: &Journal, order: &Order<'_>, issue: &Issue, field: Field) -> S
             .map(|(_, value)| value.clone())
     };
     let registers = issue.registers();
-    // the event that wrote a register last: the one of its entries replay applied last
     let latest = |field: Field| {
-        let register = registers.get(&field)?;
-        register.iter().map(|(id, _)| order.place[id]).max()
+        let register = registers.get(field)?;
+        register.ids().map(|id| order.place[&id]).max()
     };
-    let member = |name: &str| {
-        let (_, value) = registers.get(&Field::Status)?.last()?;
-        value.get(name).cloned()
-    };
+    let status = || registers.status()?.last().map(|(_, entry)| entry);
     let exactly = match field {
         Field::CreatedAt => given(field).or_else(|| Some(Value::from(event_time(uid.millis())))),
         Field::CreatedBy => given(field).or_else(|| {
@@ -107,18 +85,16 @@ fn model(journal: &Journal, order: &Order<'_>, issue: &Issue, field: Field) -> S
         Field::UpdatedAt => {
             let created = given(field).unwrap_or_else(|| Value::from(event_time(uid.millis())));
             let mut times = vec![created];
-            let about = uid.to_string();
+            let about = crate::state::Target::Id(uid);
             for event in journal.events().values() {
-                if event.issue() == Some(about.as_str()) && !event.imported() {
+                if event.issue() == Some(&about) && !event.imported() {
                     times.push(Value::from(event_time(event.id().millis())));
                 }
             }
             return Shown::OneOf(times);
         }
-        Field::Status => member("status"),
+        Field::Status => status().map(|entry| entry.status.clone()),
         Field::ClosedAt | Field::CloseReason => {
-            // a set may write either field, into a register of its own; a status written after it
-            // shows the status register's member again
             let own = match (latest(field), latest(Field::Status)) {
                 (Some(own), Some(status)) if own == status => {
                     let Op::Set(fields) = journal.events()[&order.ordered[own]].op() else {
@@ -132,21 +108,22 @@ fn model(journal: &Journal, order: &Order<'_>, issue: &Issue, field: Field) -> S
             };
             if own {
                 let (_, value) = registers
-                    .get(&field)
+                    .values(field)
                     .and_then(|r| r.last())
                     .expect("a value");
                 (*value != Value::Null).then(|| value.clone())
+            } else if field == Field::ClosedAt {
+                status().and_then(|entry| entry.closed_at.clone())
             } else {
-                member(field.name())
+                status().and_then(|entry| entry.close_reason.clone())
             }
         }
         _ if is_text(field) => {
-            let last = registers.get(&field).and_then(|r| r.last());
+            let last = registers.values(field).and_then(|r| r.last());
             last.filter(|(id, value)| **value != Value::Null || **id == uid)
                 .map(|(_, value)| value.clone())
         }
-        _ => match registers.get(&field) {
-            // the create's own value, null included, until a write replaces it
+        _ => match registers.values(field) {
             Some(register) if register.iter().all(|(id, _)| *id == uid) => {
                 register.last().map(|(_, value)| value.clone())
             }
@@ -164,13 +141,6 @@ fn model(journal: &Journal, order: &Order<'_>, issue: &Issue, field: Field) -> S
     Shown::Exactly(exactly)
 }
 
-/// The journals of two stores bead built, each line a record and the file it was in under the
-/// store's `events/` (as `<file>\t<record>`), and what every field of every issue showed when
-/// they were recorded (`<key>\t<field>\t<value>`, absent fields left out): the golden tracker of
-/// `crates/beadroll/tests/cli/golden.rs` up to its conflicting titles, and a fleet of two machines
-/// (a Beads export with closed issues imported, concurrent edits of short fields and of a status
-/// synced into conflicts, an issue closed, reopened and closed again, a claim released and claimed
-/// again, a close by its owner, an imported closed issue reopened and closed by its status).
 pub(super) const FIXTURES: [(&str, &str, &str); 2] = [
     (
         "golden",
@@ -184,7 +154,6 @@ pub(super) const FIXTURES: [(&str, &str, &str); 2] = [
     ),
 ];
 
-/// The journal of a fixture's lines.
 pub(super) fn fixture(lines: &str) -> Journal {
     let mut journal = Journal::new();
     for line in lines.lines() {
@@ -205,7 +174,6 @@ pub(super) fn fixture(lines: &str) -> Journal {
     journal
 }
 
-/// What every field of every issue of `state` shows, as a fixture records it.
 fn fields(state: &State) -> String {
     let mut out = String::new();
     for issue in state.issues() {
@@ -222,9 +190,10 @@ fn fields(state: &State) -> String {
 #[test]
 fn every_field_of_the_stores_bead_built_shows_what_it_showed_and_the_model_says() {
     for (name, journal, recorded) in FIXTURES {
-        let state = replay(fixture(journal)).unwrap();
+        let journal = fixture(journal);
+        let state = replay(journal.clone()).unwrap();
         assert!(state.issues().count() > 5, "{name}");
-        agree(&fixture(journal), &state);
+        agree(journal, &state);
         let shown = fields(&state);
         assert!(
             shown == recorded,
@@ -233,9 +202,9 @@ fn every_field_of_the_stores_bead_built_shows_what_it_showed_and_the_model_says(
     }
 }
 
-/// What replay makes of `records`, every field of every issue checked against the model.
 pub(super) fn replayed(records: &[Record]) -> State {
-    let state = replay(journal(records)).unwrap();
-    agree(&journal(records), &state);
+    let journal = journal(records);
+    let state = replay(journal.clone()).unwrap();
+    agree(journal, &state);
     state
 }

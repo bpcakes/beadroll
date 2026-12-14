@@ -1,34 +1,21 @@
-//! A journal reads a line straight into what it keeps of a record, and a record built in memory
-//! as the line bead writes of it (roll-lqjj.53.1): both ways, the journal is the same, and the
-//! files are read by the rules the value readers keep.
-
 use std::collections::BTreeSet;
 
 use super::*;
 use crate::journal::JournalOrder;
-use crate::json::parse;
+use crate::json::{self, Format, parse};
 use crate::projection::Record;
 use crate::projection::tests::{HistoryKind, history};
 
-/// Event `n` by machine `a`, as one line without its newline.
+use crate::testing::{journal_event_id as eid, journal_id as id};
+
 fn line(n: u64, op: &str, issue: Option<u64>, data: &str) -> String {
-    let id = id(n);
-    let issue = issue.map_or_else(|| id.clone(), id_of);
+    let event = id(n);
+    let issue = issue.map_or_else(|| event.clone(), id);
     format!(
-        r#"{{"v":1,"id":"{id}","replica":"a","deps":[],"actor":{{"agent":"t"}},"op":"{op}","issue":"{issue}","data":{data}}}"#
+        r#"{{"v":1,"id":"{event}","replica":"a","deps":[],"actor":{{"agent":"t"}},"op":"{op}","issue":"{issue}","data":{data}}}"#
     )
 }
 
-/// The id of event `n`.
-fn id(n: u64) -> String {
-    format!("0190{:04x}-0000-7000-8000-{:012x}", n % 0x1_0000, n)
-}
-
-fn id_of(n: u64) -> String {
-    id(n)
-}
-
-/// A segment of `lines`, each terminated.
 fn segment(lines: &[&str]) -> Vec<u8> {
     lines
         .iter()
@@ -42,8 +29,6 @@ fn problems(journal: &Journal) -> Vec<(String, String)> {
         .collect()
 }
 
-/// `records`, as a store's files hold them (one file per origin, in the order first found), read
-/// into a journal as values and as lines: both settled, taken apart, and compared whole.
 fn both_ways(records: &[Record]) -> Parts {
     let origins: Vec<&str> = {
         let mut seen = BTreeSet::new();
@@ -51,26 +36,16 @@ fn both_ways(records: &[Record]) -> Parts {
             .filter(|origin| seen.insert(*origin))
             .collect()
     };
-    // Two journals with one set of digest keys, so that their events' digests compare.
     let mut values = Journal::new();
     let mut lines = values.clone();
     for origin in origins {
         let of_file: Vec<&Record> = records.iter().filter(|r| r.origin == origin).collect();
         let replica = &of_file[0].replica;
-        let sequenced = of_file[0].sequenced;
+        let order = of_file[0].order;
         let mut text = Vec::new();
         for record in &of_file {
-            assert_eq!(record.sequenced, sequenced);
-            values.add(
-                record.value.clone(),
-                replica,
-                origin,
-                if sequenced {
-                    JournalOrder::Sequenced
-                } else {
-                    JournalOrder::Attempt
-                },
-            );
+            assert_eq!(record.order, order);
+            values.add(record.value.clone(), replica, origin, order);
             text.extend(
                 json::write(&record.value, Format::COMPACT)
                     .unwrap()
@@ -78,10 +53,9 @@ fn both_ways(records: &[Record]) -> Parts {
             );
             text.push(b'\n');
         }
-        if sequenced {
-            lines.add_segment(&text, replica, origin);
-        } else {
-            lines.add_attempt(&text, replica, origin);
+        match order {
+            JournalOrder::Sequenced => lines.add_segment(&text, replica, origin),
+            JournalOrder::Attempt => lines.add_attempt(&text, replica, origin),
         }
     }
     assert_eq!(values.heads(), lines.heads());
@@ -112,8 +86,6 @@ fn a_journal_of_what_replay_reports_reads_alike_either_way() {
     assert!(reported > 0, "the flawed histories report nothing");
 }
 
-/// A duplicate invalidates derived collections, including fresh records that follow it. Both
-/// borrowed and compatibility readers must see the entire settled journal.
 #[test]
 fn settled_views_include_records_added_after_a_duplicate() {
     let mut journal = Journal::new();
@@ -185,7 +157,6 @@ fn a_segment_skips_a_last_line_not_yet_whole_and_reports_any_other() {
     );
     assert_eq!(journal.events().len(), 2);
     assert_eq!(journal.order()["a"].len(), 2);
-    // as the value reader reports the same bytes
     let mut reported = Vec::new();
     let values = read_segment(&data, "events/a/000001.jsonl", Some(&mut reported));
     assert_eq!(values.len(), 2);
@@ -218,6 +189,11 @@ fn a_segment_line_that_is_no_event_is_reported_with_its_file() {
 }
 
 #[test]
+fn a_staged_attempt_record_fits_in_the_space_of_its_parsed_line() {
+    assert!(size_of::<super::Admitted>() <= size_of::<crate::event::Envelope>());
+}
+
+#[test]
 fn an_attempt_is_read_whole_or_not_at_all() {
     let good = segment(&[
         &line(1, "init", None, r#"{"prefix":"ex"}"#),
@@ -238,35 +214,38 @@ fn an_attempt_is_read_whole_or_not_at_all() {
         "an attempt's events have no place in the order"
     );
 
+    let first = line(1, "init", None, "{}");
+    let wanted = BTreeSet::from([eid(1)]);
+    let digester = journal.legacy_digester();
+    let retained = digester.scan_segment(first.as_bytes(), &wanted);
+    assert_eq!(retained.len(), 1);
     let cases = [
+        (r#"{"v":"#.to_owned(), "line is not valid JSON"),
+        ("[]".to_owned(), "attempt line is not an event"),
         (
-            segment(&[&line(1, "init", None, "{}"), "{\"v\":"]),
-            "line is not valid JSON",
-        ),
-        (
-            segment(&[&line(1, "init", None, "{}"), "[]"]),
-            "attempt line is not an event",
-        ),
-        (
-            segment(&[
-                &line(1, "init", None, "{}"),
-                r#"{"id":"x","op":"frobnicate","data":null}"#,
-            ]),
+            r#"{"id":"x","op":"frobnicate","data":null}"#.to_owned(),
             "id is not a UUID",
         ),
         (
-            segment(&[&line(1, "init", None, "{}"), &line(2, "create", None, "{}")]),
+            line(2, "create", None, "{}"),
             "create event has no valid 'key'",
         ),
         (
-            segment(&[
-                &line(1, "init", None, "{}"),
-                &line(2, "frobnicate", None, "{}"),
-            ]),
+            line(2, "frobnicate", None, "{}"),
             "unknown operation 'frobnicate'",
         ),
     ];
-    for (data, problem) in cases {
+    for (bad, problem) in cases {
+        let data = segment(&[&first, &bad]);
+        assert_eq!(digester.scan_segment(&data, &wanted), retained, "{problem}");
+        assert_eq!(
+            digester.scan_attempt(&data, &wanted),
+            [LegacyRecordMatch {
+                id: eid(1),
+                kind: LegacyRecordKind::Unadmitted
+            }],
+            "{problem}"
+        );
         let mut journal = Journal::new();
         journal.add_attempt(&data, "a", "events/a/claims/x.json");
         assert_eq!(
@@ -330,8 +309,6 @@ fn a_line_is_one_content_whatever_the_whitespace_around_it() {
 
 #[test]
 fn a_copy_written_otherwise_is_another_content() {
-    // The same members in another order, or spaced: bead never writes a record twice, so two
-    // lines of one content are the same bytes, and a line that differs is another content.
     let text = line(1, "init", None, r#"{"prefix":"ex"}"#);
     let spaced = text.replace("\"v\":1,", "\"v\": 1, ");
     assert_eq!(
@@ -349,4 +326,161 @@ fn a_copy_written_otherwise_is_another_content() {
     assert_eq!(journal.quarantined().len(), 1);
     assert_eq!(journal.events().len(), 1);
     assert_eq!(journal.events()[0].op_name(), "quarantined");
+}
+
+#[test]
+fn causal_past_of_excludes_concurrent_and_later_events_and_rejects_missing_deps() {
+    let e1 = eid(1);
+    let e2 = eid(2);
+    let e3 = eid(3);
+    let mut journal = Journal::new();
+    let make = |n: u64, deps: &[EventId], replica: &str| {
+        let deps: Vec<String> = deps.iter().map(|d| format!("\"{d}\"")).collect();
+        let text = format!(
+            "{{\"v\":1,\"id\":\"{}\",\"replica\":\"{replica}\",\"deps\":[{}],\
+             \"actor\":{{\"agent\":\"test\",\"thread\":\"t\"}},\"op\":\"init\",\"data\":{{}}}}",
+            id(n),
+            deps.join(",")
+        );
+        parse(text.as_bytes()).unwrap().value
+    };
+    let add = |journal: &mut Journal, n: u64, deps: &[EventId], replica: &str| {
+        journal.add(
+            make(n, deps, replica),
+            replica,
+            &format!("events/{replica}/000001.jsonl"),
+            JournalOrder::Sequenced,
+        );
+    };
+    add(&mut journal, 1, &[], "a");
+    add(&mut journal, 2, &[e1], "a"); // ancestor of e3
+    add(&mut journal, 6, &[e1], "b"); // concurrent with e3
+    add(&mut journal, 3, &[e2], "a"); // target event
+    add(&mut journal, 4, &[e3], "a"); // after target
+
+    let mut past = journal.clone().causal_past_of(e3).expect("causal past");
+    assert_eq!(past.events().keys().copied().collect::<Vec<_>>(), [e1, e2]);
+    // Re-adding a duplicate of one retained event and resettling must preserve all ancestors.
+    past.add(
+        make(2, &[e1], "a"),
+        "a",
+        "events/a/000002.jsonl",
+        JournalOrder::Sequenced,
+    );
+    past.settle();
+    assert_eq!(past.events().keys().copied().collect::<Vec<_>>(), [e1, e2]);
+    assert!(journal.clone().causal_past_of(eid(99)).is_none());
+
+    // Event depending on a missing ancestor cannot produce a complete causal past.
+    add(&mut journal, 5, &[eid(88)], "a");
+    assert!(journal.clone().causal_past_of(eid(5)).is_none());
+
+    // Diamond DAGs are acyclic and include every ancestor once.
+    add(&mut journal, 7, &[e1], "c");
+    add(&mut journal, 8, &[e2, eid(7)], "c");
+    let diamond = journal.clone().causal_past_of(eid(8)).expect("diamond DAG");
+    let mut kept: Vec<_> = diamond.events().keys().copied().collect();
+    kept.sort();
+    assert_eq!(kept, [e1, e2, eid(7)]);
+
+    // Direct self-dependency and transitive cycles must be rejected as invalid history.
+    add(&mut journal, 9, &[eid(9)], "d");
+    assert!(journal.clone().causal_past_of(eid(9)).is_none());
+
+    add(&mut journal, 10, &[eid(11)], "e");
+    add(&mut journal, 11, &[eid(10)], "e");
+    add(&mut journal, 12, &[eid(10)], "e");
+    assert!(journal.clone().causal_past_of(eid(10)).is_none());
+    assert!(journal.causal_past_of(eid(12)).is_none());
+}
+
+#[test]
+fn settled_problems_and_causal_past_keep_typed_event_ids_and_targets() {
+    use crate::state::Target;
+
+    let mut journal = Journal::new();
+    let malformed_ancestor = format!(
+        "{{\"v\":1,\"id\":\"{}\",\"replica\":\"a\",\"deps\":[],\"op\":\"init\",\"data\":\"bad\"}}\n",
+        id(1)
+    );
+    let valid_child = format!(
+        "{{\"v\":1,\"id\":\"{}\",\"replica\":\"a\",\"deps\":[\"{}\"],\"op\":\"comment\",\"issue\":\"{}\",\"data\":{{\"text\":\"ok\"}}}}\n",
+        id(2),
+        id(1),
+        id(9)
+    );
+    let text_target = format!(
+        "{{\"v\":1,\"id\":\"{}\",\"replica\":\"a\",\"deps\":[\"{}\"],\"op\":\"comment\",\"issue\":\"ex-legacy\",\"data\":{{\"text\":\"legacy\"}}}}\n",
+        id(3),
+        id(2)
+    );
+    let concurrent_misplaced = format!(
+        "{{\"v\":1,\"id\":\"{}\",\"replica\":\"b\",\"deps\":[],\"op\":\"init\",\"data\":{{}}}}\n",
+        id(4)
+    );
+    let data =
+        format!("not-json\n{malformed_ancestor}{valid_child}{text_target}{concurrent_misplaced}");
+    journal.add_segment(data.as_bytes(), "a", "events/a/000001.jsonl");
+    let report = Problem::new(Some(eid(2)), "reader".into(), "problem with the child");
+    journal.report(report.clone());
+    let settled = journal.settled_view();
+    assert_eq!(
+        settled.event(eid(2)).unwrap().issue(),
+        Some(&Target::Id(eid(9)))
+    );
+    assert_eq!(
+        settled.event(eid(3)).unwrap().issue(),
+        Some(&Target::of("ex-legacy"))
+    );
+    let events: Vec<Option<EventId>> = settled.invalid().iter().map(|p| p.event).collect();
+    assert_eq!(events, [None, Some(eid(2)), Some(eid(1)), Some(eid(4))]);
+    assert!(settled.unplaced_event(eid(4)).is_some());
+    let derived = settled.invalid()[2].clone();
+    let later = Problem::new(Some(eid(1)), "reader".into(), "problem with the ancestor");
+    journal.report(later.clone());
+    journal.report(Problem::new(
+        Some(eid(3)),
+        "reader".into(),
+        "problem with the target",
+    ));
+
+    let mut past = journal.causal_past_of(eid(3)).unwrap();
+    let settled_past = past.settled_view();
+    assert!(settled_past.unplaced_event(eid(4)).is_none());
+    assert_eq!(
+        settled_past.invalid(),
+        [report.clone(), derived.clone(), later.clone()]
+    );
+    past.add_segment(valid_child.as_bytes(), "a", "child copy");
+    assert_eq!(past.settled_view().invalid(), [report, later, derived]);
+}
+
+#[test]
+fn same_origin_attempt_and_sequenced_records_keep_distinct_journal_orders() {
+    let value = |n: u64, op: &str| parse(line(n, op, None, "{}").as_bytes()).unwrap().value;
+    let mut journal = Journal::new();
+    journal.add(
+        value(1, "init"),
+        "a",
+        "shared-origin",
+        JournalOrder::Sequenced,
+    );
+    journal.add(
+        value(2, "claim"),
+        "a",
+        "shared-origin",
+        JournalOrder::Attempt,
+    );
+    journal.add(
+        value(3, "comment"),
+        "a",
+        "shared-origin",
+        JournalOrder::Sequenced,
+    );
+    let settled = journal.settled_view();
+    assert_eq!(settled.events().len(), 3);
+    assert_eq!(
+        settled.order().get("a").map(Vec::as_slice),
+        Some(&[eid(1), eid(3)][..])
+    );
 }

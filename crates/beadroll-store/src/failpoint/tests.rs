@@ -1,19 +1,9 @@
-//! The registry: what parses, what is refused, and which hits fire.
-
+use beadroll_test_support::{Gate, alongside};
 use std::ffi::OsStr;
 
 use super::*;
-use crate::CrashHooks;
 
-fn points(spec: &str) -> Result<Failpoints, Error> {
-    Failpoints::from_env(
-        Some(OsStr::new(spec)),
-        CrashHooks {
-            before_push: false,
-            after_push: false,
-        },
-    )
-}
+use crate::testing::points;
 
 fn refused(spec: &str) -> String {
     match points(spec) {
@@ -47,7 +37,8 @@ fn every_action_reads_as_its_point_takes_it() {
         " push.reply@always=fail-reply ; publish.result=error(REMOTE_UNREACHABLE);\
          atomic-write:pending/=errno(ENOSPC);append.mid=torn-sigkill;clock@always=offset(-48h);\
          push.before=sleep(0);ownership.after-confirm=error(IO);\
-         atomic-flush:pending/=errno(ENOSPC);atomic-flushed:pending/=sleep(0)",
+         atomic-flush:pending/=errno(ENOSPC);atomic-flushed:pending/=sleep(0);\
+         dir-flush:claims/=errno(EIO)",
     )
     .unwrap();
     assert_eq!(
@@ -81,6 +72,14 @@ fn every_action_reads_as_its_point_takes_it() {
         fp.hit_path("atomic-write", written),
         Some(Fired::Errno(_))
     ));
+    assert_eq!(fp.hit_path("dir-flush", written), None);
+    assert_eq!(
+        fp.hit_path(
+            "dir-flush",
+            Path::new("/s/ws/events/0000ab01/claims/x.json")
+        ),
+        Some(Fired::Errno(rustix::io::Errno::IO.raw_os_error()))
+    );
     assert_eq!(
         points("clock=at(4429000000000000000)")
             .unwrap()
@@ -104,6 +103,8 @@ fn what_cannot_fire_as_written_is_refused() {
         "atomic-written:x=errno(ENOSPC)",
         "atomic-flush:=sigkill",
         "atomic-flushed:x=errno(ENOSPC)",
+        "dir-flush:=sleep(0)",
+        "dir-flush:x=skip",
         "publish.result=error(NO_SUCH_CODE)",
         "push.before=error(IO)",
         "backoff=exit(nine)",
@@ -141,22 +142,16 @@ fn the_crash_hooks_are_failpoints() {
 #[test]
 fn a_pause_waits_for_its_go_file() {
     let dir = tempfile::tempdir().unwrap();
-    let at = dir.path().join("gate");
-    let fp = points(&format!("push.before=pause-until({})", at.display())).unwrap();
-    let go = at.with_extension("go");
-    let ready = at.with_extension("ready");
-    let opener = std::thread::spawn(move || {
-        while !ready.exists() {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        std::fs::write(go, b"").unwrap();
-    });
-    assert_eq!(fp.hit("push.before"), None);
-    opener.join().unwrap();
+    let gate = Gate::from_path(dir.path().join("gate"));
+    let fp = points(&gate.at("push.before")).unwrap();
+    let (result, met) = alongside(
+        || fp.hit("push.before"),
+        |finished| gate.meet(finished, || ()),
+    );
+    assert_eq!(result, None);
+    assert_eq!(met, Some(()), "push did not reach the gate");
 }
 
-/// The clock failpoint and a configured offset move the event clock only: the real clock, which
-/// `last_sync`, a claim's age and `recap`'s now read, stays where it is.
 #[test]
 fn the_real_clock_is_not_moved_by_offsets_or_the_clock_failpoint() {
     let day = 86_400 * 1_000_000_000_i128;

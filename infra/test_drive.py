@@ -32,7 +32,7 @@ class DrivePreflight(unittest.TestCase):
         self.home = self.root / "home"
         (self.home / ".local" / "bin").mkdir(parents=True)
         # every machine's clone, the ssh above running here: a clone of the throwaway repository
-        self.clone = self.home / "beads-poc-test" / "repo"
+        self.clone = self.home / "beadroll-test" / "repo"
         self.git("init", "-q", str(self.clone))
         self.git("-C", str(self.clone), "remote", "add", "origin", REMOTE)
 
@@ -46,11 +46,9 @@ class DrivePreflight(unittest.TestCase):
         path.chmod(0o755)
         return path
 
-    def bead(self, name, version, script=False):
-        """A stand-in bead that prints `version` and logs every run; with no `#!` line it is what the probe
-        takes for a native build (bash runs it all the same)."""
-        body = f'echo "$0 $*" >> {self.log}\necho "{version}"\n'
-        return self.executable(self.root / name, ("#!/bin/sh\n" if script else "") + body)
+    def bead(self, name, version):
+        """A stand-in bead that prints `version` and logs every run."""
+        return self.executable(self.root / name, f'#!/bin/sh\necho "$0 $*" >> {self.log}\necho "{version}"\n')
 
     def drive(self, beads=None, expect="0.2.0", local=None, *args, caller=None):
         env = {key: value for key, value in os.environ.items() if not key.startswith(("BEAD_", "GIT_"))}
@@ -81,27 +79,20 @@ class DrivePreflight(unittest.TestCase):
         for role, path in beads.items():
             self.assertEqual(rows[role]["path"], str(path))
         for row in rows.values():
-            self.assertEqual((row["version"], row["kind"]), ("bead 0.2.0", "native"), row)
+            self.assertEqual(row["version"], "bead 0.2.0", row)
             self.assertRegex(row["sha256"], "^[0-9a-f]{16}$")
             self.assertTrue(row["system"], row)
         self.assertEqual(len(self.runs()), 4, self.runs())
         self.assertTrue(all(run.endswith(" --version") for run in self.runs()), self.runs())
 
-    def test_a_machine_that_still_runs_python_stops_the_run(self):
-        python = self.bead("python-bead", "bead 0.1.0", script=True)
-        rust = self.bead("rust-bead", "bead 0.2.0")
-        proc = self.drive(f"one={rust},two={python},three={rust}")
+    def test_a_machine_reporting_another_version_stops_the_run(self):
+        older = self.bead("older-bead", "bead 0.1.0")
+        current = self.bead("current-bead", "bead 0.2.0")
+        proc = self.drive(f"one={current},two={older},three={current}")
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("two: ", proc.stderr)
         self.assertIn("'bead 0.1.0'", proc.stderr)
-        self.assertEqual(self.records(proc)["two"]["kind"], "script")
         self.assertTrue(all(run.endswith(" --version") for run in self.runs()), self.runs())
-        # a script that claims the version is still not a native build
-        claimed = self.bead("claimed-bead", "bead 0.2.0", script=True)
-        proc = self.drive(f"one={rust},two={rust},three={rust}", "0.2.0", claimed)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("local: ", proc.stderr)
-        self.assertIn("is a script, not a native build", proc.stderr)
 
     def test_a_clone_that_fetches_or_pushes_elsewhere_stops_the_run(self):
         rust = self.bead("rust-bead", "bead 0.2.0")
@@ -138,24 +129,24 @@ class DrivePreflight(unittest.TestCase):
         self.assertIn("local: its clone has no origin (or there is no clone)", proc.stderr)
 
     def test_without_an_expected_version_the_preflight_only_records(self):
-        python = self.bead("python-bead", "bead 0.1.0", script=True)
-        proc = self.drive(f"one={python}", "", python)
+        older = self.bead("older-bead", "bead 0.1.0")
+        proc = self.drive(f"one={older}", "", older)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.records(proc)["one"]["version"], "bead 0.1.0")
 
     def test_a_remote_host_runs_its_installed_bead_unless_told_otherwise(self):
-        installed = self.executable(self.home / ".local" / "bin" / "bead", 'echo "bead 0.2.0"\n')
-        rust = self.bead("rust-bead", "bead 0.2.0")
-        proc = self.drive(f"three={rust}")
+        installed = self.executable(self.home / ".local" / "bin" / "bead", '#!/bin/sh\necho "bead 0.2.0"\n')
+        staged = self.bead("staged-bead", "bead 0.2.0")
+        proc = self.drive(f"three={staged}")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         rows = self.records(proc)
         self.assertEqual(rows["one"]["path"], str(installed))
         self.assertEqual(rows["two"]["path"], str(installed))
-        self.assertEqual(rows["three"]["path"], str(rust))
+        self.assertEqual(rows["three"]["path"], str(staged))
         installed.unlink()
-        proc = self.drive(f"three={rust}")
+        proc = self.drive(f"three={staged}")
         self.assertNotEqual(proc.returncode, 0)
-        self.assertEqual(self.records(proc)["one"]["kind"], "missing")
+        self.assertEqual(self.records(proc)["one"]["sha256"], "")
         self.assertIn("does not exist", proc.stderr)
 
     def test_every_bead_is_named_by_an_absolute_path(self):
@@ -183,13 +174,12 @@ class LocalSelection(unittest.TestCase):
         self.assertEqual(selected.local_bead({}), installed)
         self.assertEqual(selected.local_bead({"BEAD_UNDER_TEST": ""}), installed)
 
-    def test_the_verdict_wants_the_version_from_a_native_build(self):
-        row = {"path": "/b", "version": "bead 0.2.0", "kind": "native", "sha256": "0" * 16}
+    def test_the_verdict_wants_the_expected_version(self):
+        row = {"path": "/b", "version": "bead 0.2.0", "sha256": "0" * 16}
         self.assertIsNone(selected.verdict(row, "0.2.0"))
-        self.assertIsNone(selected.verdict({**row, "kind": "script"}, ""))
+        self.assertIsNone(selected.verdict({**row, "sha256": ""}, ""))
         self.assertIn("not 'bead 0.2.0'", selected.verdict({**row, "version": "bead 0.1.0"}, "0.2.0"))
-        self.assertIn("not a native build", selected.verdict({**row, "kind": "script"}, "0.2.0"))
-        self.assertIn("does not exist", selected.verdict({**row, "kind": "missing"}, "0.2.0"))
+        self.assertIn("does not exist", selected.verdict({**row, "sha256": ""}, "0.2.0"))
 
 
 class SoakPreflight(unittest.TestCase):
@@ -205,17 +195,18 @@ class SoakPreflight(unittest.TestCase):
 
     def test_the_soak_records_its_bead_first_and_refuses_another(self):
         with tempfile.TemporaryDirectory(prefix="bead-soak-bead-") as tmp:
-            python = Path(tmp) / "bead"
-            python.write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo "bead 0.1.0"; else echo "{}"; fi\n')
-            python.chmod(0o755)
-            proc, rows = self.soak(python, "")
+            older = Path(tmp) / "bead"
+            older.write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo "bead 0.1.0"; else echo "{}"; fi\n')
+            older.chmod(0o755)
+            proc, rows = self.soak(older, "")
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(rows[0]["preflight"], str(python))
-            self.assertEqual((rows[0]["version"], rows[0]["kind"]), ("bead 0.1.0", "script"))
+            self.assertEqual(rows[0]["preflight"], str(older))
+            self.assertEqual(rows[0]["version"], "bead 0.1.0")
+            self.assertRegex(rows[0]["sha256"], "^[0-9a-f]{16}$")
             self.assertEqual(rows[-1]["done"], True)
-            proc, rows = self.soak(python, "0.2.0")
+            proc, rows = self.soak(older, "0.2.0")
             self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("not a native 'bead 0.2.0'", proc.stderr)
+            self.assertIn("reports 'bead 0.1.0', not 'bead 0.2.0'", proc.stderr)
             self.assertEqual(len(rows), 1, rows)
 
     def test_the_soak_records_a_missing_or_unrunnable_bead_and_says_why(self):
@@ -223,9 +214,8 @@ class SoakPreflight(unittest.TestCase):
             missing = Path(tmp) / "no-bead"
             proc, rows = self.soak(missing, "")
             self.assertNotEqual(proc.returncode, 0)
-            self.assertIn(f"soak.py: {missing} does not exist", proc.stderr)
-            self.assertNotIn("Traceback", proc.stderr)
-            self.assertEqual((rows[0]["kind"], rows[0]["sha256"]), ("missing", ""))
+            self.assertEqual(proc.stderr.strip(), f"soak.py: {missing} does not exist")
+            self.assertEqual(rows[0]["sha256"], "")
             self.assertEqual(len(rows), 1, rows)
             # an executable the system cannot start: recorded with why, refused by the version it lacks
             unrunnable = Path(tmp) / "bead"
@@ -233,7 +223,8 @@ class SoakPreflight(unittest.TestCase):
             unrunnable.chmod(0o755)
             proc, rows = self.soak(unrunnable, "0.2.0")
             self.assertNotEqual(proc.returncode, 0)
-            self.assertNotIn("Traceback", proc.stderr)
+            self.assertEqual(len(proc.stderr.strip().splitlines()), 1, proc.stderr)
+            self.assertTrue(proc.stderr.strip().startswith(f"soak.py: {unrunnable} reports "), proc.stderr)
             self.assertTrue(rows[0]["version"].startswith("(does not run: "), rows[0])
 
     def test_a_bead_named_by_a_relative_path_is_refused_before_anything_runs(self):
@@ -250,7 +241,7 @@ class SoakPreflight(unittest.TestCase):
             proc = subprocess.run([sys.executable, str(ROOT / "infra" / "soak.py"), "./bead", str(repo), "0", "1", str(log)],
                                   cwd=here, env=env, capture_output=True, text=True, timeout=120)
             self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("soak.py: BP must be an absolute path, not './bead'", proc.stderr)
+            self.assertIn("soak.py: BEAD must be an absolute path, not './bead'", proc.stderr)
             self.assertFalse(runs.exists(), runs.read_text() if runs.exists() else "")
             self.assertFalse(log.exists())
 

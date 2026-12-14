@@ -1,52 +1,74 @@
-//! The `pause-until(PATH)` handshake (`crates/beadroll-store/src/failpoint.rs`): bead touches
-//! `PATH.ready` on reaching the failpoint, then waits for the test to touch `PATH.go` after acting
-//! at that boundary. This is how a test holds bead at a point; a fixed sleep never is.
-
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::{Run, Sandbox};
+use crate::{Invocation, Run, Sandbox};
 
-/// How long a test waits for bead to reach a gate before it gives up on it.
 const PATIENCE: Duration = Duration::from_secs(120);
 
-/// A gate a `pause-until` failpoint stops at, named in the sandbox.
 pub struct Gate {
     path: PathBuf,
 }
 
 impl Gate {
-    /// The gate `name` in `sandbox`.
     pub fn new(sandbox: &Sandbox, name: &str) -> Gate {
-        Gate {
-            path: sandbox.root().join(name),
-        }
+        Self::from_path(sandbox.root().join(name))
     }
 
-    /// The failpoint action that stops at this gate: `pause-until(PATH)`.
+    pub fn from_path(path: PathBuf) -> Gate {
+        Gate { path }
+    }
+
     pub fn action(&self) -> String {
         format!("pause-until({})", self.path.display())
     }
 
-    /// The `BEAD_FAILPOINTS` spec that stops at this gate at `point`, which may carry a selector
-    /// (`journal.after-enumerate@always`).
     pub fn at(&self, point: &str) -> String {
         format!("{point}={}", self.action())
     }
 
-    /// The file bead touches once it has stopped at this gate.
     pub fn ready(&self) -> PathBuf {
         self.with(".ready")
     }
 
-    /// Once bead has reached the gate, runs `step` and then opens the gate, even if `step` fails:
-    /// what `step` came to, or `None` when bead finished (`finished`) without reaching it. The gate
-    /// is opened however this ends, so that bead never waits out its limit for a test that gave
-    /// up; once open it stays open, and bead passes any later hit of the point at once.
+    /// Returns the command's output and the value observed while it waited at the point.
+    #[track_caller]
+    pub fn run_at<T>(
+        &self,
+        point: &str,
+        command: Invocation<'_>,
+        step: impl FnOnce() -> T,
+    ) -> (Run, T) {
+        self.run_paused(command.failpoints(&self.at(point)), step)
+    }
+
+    /// Like run_at for a command whose failpoints already include this gate.
+    #[track_caller]
+    pub fn run_paused<T>(&self, command: Invocation<'_>, step: impl FnOnce() -> T) -> (Run, T) {
+        let (run, met) = beside(|| command.run(), |finished| self.meet(finished, step));
+        let Some(value) = met else {
+            panic!(
+                "command missed gate {}: {}",
+                self.path.display(),
+                run.stderr
+            );
+        };
+        (run, value)
+    }
+
     pub fn meet<T>(&self, finished: &dyn Fn() -> bool, step: impl FnOnce() -> T) -> Option<T> {
+        self.meet_for(PATIENCE, finished, step)
+    }
+
+    pub fn meet_for<T>(
+        &self,
+        timeout: Duration,
+        finished: &dyn Fn() -> bool,
+        step: impl FnOnce() -> T,
+    ) -> Option<T> {
         let ready = self.ready();
         let _open = Open(self.with(".go"));
-        let deadline = Instant::now() + PATIENCE;
+        let deadline = Instant::now() + timeout;
         while !ready.exists() {
             if finished() || Instant::now() > deadline {
                 return None;
@@ -56,12 +78,10 @@ impl Gate {
         Some(step())
     }
 
-    /// Opens the gate now: bead, waiting at it or yet to reach it, passes it at once.
     pub fn open(&self) {
         std::fs::write(self.with(".go"), b"").expect("the gate's go file");
     }
 
-    /// The gate's path with `suffix` added to its name.
     fn with(&self, suffix: &str) -> PathBuf {
         let mut name = self.path.as_os_str().to_owned();
         name.push(suffix);
@@ -69,9 +89,7 @@ impl Gate {
     }
 }
 
-/// Touches its file when dropped: the gate opened, whatever the test came to. It ignores a failed
-/// write, since it runs while a failed test unwinds too.
-struct Open(PathBuf);
+pub struct Open(pub PathBuf);
 
 impl Drop for Open {
     fn drop(&mut self) {
@@ -79,8 +97,32 @@ impl Drop for Open {
     }
 }
 
-/// Runs `bead` (a run of it, to the end) in a thread of its own while `test` meets it at its gates,
-/// told whether it has finished: what each came to.
+struct Done<'a>(&'a AtomicBool);
+
+impl Drop for Done<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+pub fn alongside<M, H: Send>(
+    main: impl FnOnce() -> M,
+    helper: impl FnOnce(&dyn Fn() -> bool) -> H + Send,
+) -> (M, H) {
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let helper = scope.spawn(|| helper(&|| done.load(Ordering::SeqCst)));
+        let out = {
+            let _done = Done(&done);
+            main()
+        };
+        let met = helper
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (out, met)
+    })
+}
+
 pub fn beside<T>(
     bead: impl FnOnce() -> Run + Send,
     test: impl FnOnce(&dyn Fn() -> bool) -> T,
@@ -99,7 +141,6 @@ pub fn beside<T>(
 mod tests {
     use super::*;
 
-    /// A sandbox with nothing to run: any file stands in for bead.
     fn sandbox() -> Sandbox {
         let this = std::env::current_exe().expect("the running test's own executable");
         Sandbox::selecting(this, None)
@@ -117,7 +158,6 @@ mod tests {
         assert_eq!(gate.ready(), sandbox.root().join("g.ready"));
     }
 
-    /// A paused process stands in for bead: the step runs while it waits, and it goes on after.
     #[test]
     fn a_meeting_runs_the_step_while_the_process_waits_and_then_lets_it_go() {
         let sandbox = sandbox();

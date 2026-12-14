@@ -1,0 +1,410 @@
+use beadroll_test_support::{Json, json_find, json_ids, parse_json, sync_in_order};
+
+#[test]
+fn prime_reports_branch_match_active_peers_anomalies_epics_top_ready_cursor_compact_and_sync() {
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
+    let epic = a.create_with("Core epic", &["-t", "epic", "-p", "1"]);
+    let branch_task = a.create_with("Work on feature", &["--parent", &epic, "-p", "1"]);
+    let peer_task = a.create_with("Peer work", &["--parent", &epic, "-p", "2"]);
+    let ready_task = a.create_with("Ready work", &["--parent", &epic, "-p", "1"]);
+    sync_in_order(&[&a, &b]);
+
+    a.git(&["checkout", "-q", "-b", "feat/work"]);
+    a.bead(["claim", &branch_task]);
+    a.bead(["release", &branch_task, "-r", "pausing"]);
+
+    b.bead(["claim", &peer_task]);
+    let peer_only = b.create("Created on B");
+    b.sync();
+
+    let before_sync = a.expect_json(["prime"]);
+    assert_eq!(before_sync["current_branch"].as_str(), Some("feat/work"));
+    assert_eq!(
+        json_ids(&before_sync["branch_matches"]),
+        [branch_task.as_str()]
+    );
+    assert!(
+        before_sync["cursor"]
+            .as_str()
+            .is_some_and(|c| c.starts_with("v1:"))
+    );
+    assert!(!before_sync["epics"].as_array().unwrap().is_empty());
+    assert!(!before_sync["top_ready"].as_array().unwrap().is_empty());
+    assert!(before_sync["active_peers"].as_array().unwrap().is_empty());
+
+    let after_sync = a.expect_json(["prime", "--sync"]);
+    assert!(after_sync["sync_note"].as_str().is_some());
+    assert_eq!(json_ids(&after_sync["active_peers"]), [peer_task.as_str()]);
+    assert!(a.show(&peer_only)["id"].as_str() == Some(peer_only.as_str()));
+
+    let compact = a.run(["prime", "--compact"]);
+    compact.assert_ok();
+    assert!(
+        compact.stdout.contains("Active peers:"),
+        "{}",
+        compact.stdout
+    );
+    assert!(
+        compact.stdout.contains("On branch feat/work:"),
+        "{}",
+        compact.stdout
+    );
+    assert!(
+        !compact.stdout.contains("1. Find work"),
+        "{}",
+        compact.stdout
+    );
+    let _ = ready_task;
+}
+
+#[test]
+fn schema_describes_all_commands_and_error_codes_without_creating_state() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("schema-outside");
+    std::fs::create_dir(&root).unwrap();
+    let state = root.join("state");
+
+    let doc = sandbox
+        .cmd(["schema"])
+        .cwd(&root)
+        .env("BEAD_HOME", &state)
+        .expect_json();
+    assert!(!state.exists(), "schema must not create BEAD_HOME");
+
+    assert_eq!(doc["format"].as_i64(), Some(1));
+    let cmd_names: Vec<&str> = doc["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    for expected in [
+        "claim",
+        "context",
+        "diff",
+        "tree",
+        "stats",
+        "conflicts",
+        "resolve",
+        "schema",
+    ] {
+        assert!(cmd_names.contains(&expected), "missing {expected}");
+    }
+    let error_codes: Vec<&str> = doc["error_codes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["code"].as_str())
+        .collect();
+    for code in beadroll_core::code::Code::ALL {
+        assert!(error_codes.contains(&code.as_str()), "missing {code:?}");
+    }
+
+    let single = sandbox
+        .cmd(["schema", "claim"])
+        .cwd(&root)
+        .env("BEAD_HOME", &state)
+        .expect_json();
+    assert_eq!(single["commands"].as_array().unwrap().len(), 1);
+    assert_eq!(single["commands"][0]["name"].as_str(), Some("claim"));
+    let ids_arg = &single["commands"][0]["args"][0];
+    assert_eq!(ids_arg["scope_with"].as_str(), Some("next"));
+    assert_eq!(ids_arg["format"].as_str(), Some("issue_ref"));
+    assert_eq!(
+        ids_arg["scoped_cardinality"]["flag"].as_str(),
+        Some("--next")
+    );
+    assert_eq!(ids_arg["scoped_cardinality"]["min"].as_i64(), Some(0));
+    assert_eq!(ids_arg["scoped_cardinality"]["max"].as_i64(), Some(1));
+    assert_declarative_schema_metadata(&doc, &single["commands"][0]);
+}
+
+fn assert_declarative_schema_metadata(doc: &Json, claim_cmd: &Json) {
+    assert_eq!(claim_cmd["project_target"]["kind"].as_str(), Some("root"));
+    let sort_arg = json_find(&claim_cmd["args"], "name", "sort");
+    assert_eq!(sort_arg["requires"].as_str(), Some("next"));
+    assert_eq!(sort_arg["enum"].as_array().map(<[_]>::len), Some(4));
+    assert_eq!(
+        json_find(&claim_cmd["args"], "name", "context")["role"].as_str(),
+        Some("presentation")
+    );
+    let list_cmd = json_find(&doc["commands"], "name", "list");
+    assert_eq!(
+        list_cmd["project_target"]["kind"].as_str(),
+        Some("array_key")
+    );
+    assert_eq!(list_cmd["project_target"]["key"].as_str(), Some("issues"));
+    assert_eq!(
+        json_find(&list_cmd["args"], "name", "offset")["minimum"].as_i64(),
+        Some(0)
+    );
+    assert_eq!(
+        json_find(&doc["commands"], "name", "tree")["project_target"]["key"].as_str(),
+        Some("nodes")
+    );
+    assert!(
+        json_find(&doc["commands"], "name", "dep")["epilog"]
+            .as_str()
+            .is_some_and(|e| e.contains("dep add"))
+    );
+    for cond in ["ALREADY_CLAIMED", "UNRESOLVED"] {
+        assert_eq!(
+            json_find(&doc["error_codes"], "code", cond)["retryability"].as_str(),
+            Some("conditional")
+        );
+    }
+}
+
+#[test]
+fn context_bundles_issue_ancestors_predecessors_dependents_siblings_and_git() {
+    let (_sandbox, a) = crate::tracker("a");
+    let epic = a.create_with(
+        "Storage overhaul",
+        &["-t", "epic", "--design", "Use append-only logs"],
+    );
+    let pred = a.create_with("Design schema", &["--parent", &epic]);
+    a.bead(["comments", "add", &pred, "decided on v1 layout"]);
+    a.bead(["close", &pred, "-r", "schema finalized"]);
+
+    let target = a.create_with("Implement reader", &["--parent", &epic]);
+    a.bead(["dep", "add", &target, &pred]);
+    let dependent = a.create_with(
+        "Wire CLI",
+        &["--parent", &epic, "--acceptance", "all flags work"],
+    );
+    a.bead(["dep", "add", &dependent, &target]);
+    let sibling = a.create_with("Write docs", &["--parent", &epic]);
+    a.cmd(["claim", &sibling]).thread("sib").expect_json();
+
+    let bundle = a.expect_json(["context", &target]);
+    assert_eq!(bundle["issue"]["id"].as_str(), Some(target.as_str()));
+    assert_eq!(bundle["ancestors"][0]["id"].as_str(), Some(epic.as_str()));
+    assert_eq!(
+        bundle["ancestors"][0]["design"].as_str(),
+        Some("Use append-only logs")
+    );
+    assert_eq!(
+        bundle["predecessors"][0]["id"].as_str(),
+        Some(pred.as_str())
+    );
+    assert_eq!(
+        bundle["predecessors"][0]["close_reason"].as_str(),
+        Some("schema finalized")
+    );
+    assert_eq!(
+        bundle["predecessors"][0]["last_comment"].as_str(),
+        Some("decided on v1 layout")
+    );
+    assert_eq!(
+        bundle["dependents"][0]["id"].as_str(),
+        Some(dependent.as_str())
+    );
+    assert_eq!(
+        bundle["dependents"][0]["acceptance_criteria"].as_str(),
+        Some("all flags work")
+    );
+    assert_eq!(
+        bundle["active_siblings"][0]["id"].as_str(),
+        Some(sibling.as_str())
+    );
+    assert!(bundle["git"]["current_branch"].as_str().is_some());
+
+    let no_git = a.expect_json([
+        "context",
+        &target,
+        "--no-git",
+        "--fields",
+        "issue,ancestors",
+    ]);
+    assert!(no_git.get("git").is_none());
+    assert!(no_git.get("issue").is_some() && no_git.get("ancestors").is_some());
+    assert!(no_git.get("dependents").is_none());
+}
+
+#[test]
+fn diff_returns_causal_delta_since_cursor_and_scopes_by_epic() {
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
+    let epic = a.create_with("Tracked epic", &["-t", "epic"]);
+    let child = a.create_with("Child task", &["--parent", &epic]);
+    let unrelated = a.create("Unrelated");
+    let synced = a.expect_json(["sync"]);
+    let cursor = synced["cursor"].as_str().expect("sync cursor").to_owned();
+    assert!(cursor.starts_with("v1:"));
+    b.sync();
+
+    b.bead(["comments", "add", &child, "progress on child"]);
+    b.bead(["comments", "add", &unrelated, "progress elsewhere"]);
+    b.sync();
+
+    let delta = a.expect_json(["diff", "--since", &cursor, "--epic", &epic, "--sync"]);
+    assert_eq!(delta["count"].as_i64(), Some(1));
+    assert_eq!(
+        delta["issues_touched"][0]["id"].as_str(),
+        Some(child.as_str())
+    );
+    let next_cursor = delta["cursor"].as_str().unwrap().to_owned();
+    let empty = a.expect_json(["diff", "--since", &next_cursor]);
+    assert_eq!(empty["count"].as_i64(), Some(0));
+
+    let bad = a.run_json(["diff", "--since", "not-a-cursor"]);
+    bad.assert_error_code("VALIDATION");
+
+    let peer_only = b.create("Must not sync on bad args");
+    b.sync();
+    let bad_sync = a.run_json(["diff", "--sync", "--since", "not-a-cursor"]);
+    bad_sync.assert_error_code("VALIDATION");
+    let unseen_locally = a.run_json(["show", &peer_only]);
+    unseen_locally.assert_error_code("ISSUE_NOT_FOUND");
+}
+
+#[test]
+fn diff_and_log_reject_ahead_of_local_cursor_until_synced() {
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
+    let key = a.create("Shared");
+    sync_in_order(&[&a, &b]);
+
+    b.bead(["comments", "add", &key, "seen on b only"]);
+    let cursor_b = b.expect_json(["prime"])["cursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let diff_before = a.run_json(["diff", "--since", &cursor_b]);
+    diff_before.assert_error_code("VALIDATION");
+    let diff_err = parse_json(&diff_before.stderr).unwrap();
+    assert!(
+        diff_err["error"]["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("bead sync")),
+        "{diff_err:?}"
+    );
+    assert!(
+        !diff_err["error"]["details"]["unknown_events"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{diff_err:?}"
+    );
+
+    let log_before = a.run_json(["log", "--since", &cursor_b]);
+    log_before.assert_error_code("VALIDATION");
+
+    b.sync();
+    let after_sync = a.expect_json(["diff", "--sync", "--since", &cursor_b]);
+    assert_eq!(after_sync["count"].as_i64(), Some(0), "{after_sync:?}");
+    let log_after = a.expect_json(["log", "--since", &cursor_b]);
+    assert!(log_after.as_array().unwrap().is_empty(), "{log_after:?}");
+}
+
+#[test]
+fn local_only_prime_and_stats_report_unknown_publication_and_no_remote_sync_note() {
+    let (_sandbox, local) = crate::fresh_machine("local");
+    local.git(&["remote", "remove", "origin"]);
+    local.bead(["init", "--prefix", "ex"]);
+    local.create("Local item");
+
+    let prime = local.expect_json(["prime", "--sync"]);
+    assert_eq!(prime["unpublished"], Json::Null, "{prime:?}");
+    let note = "Sync skipped (NO_REMOTE): no coordination remote configured; showing local state";
+    assert_eq!(
+        prime["sync_note"],
+        Json::from(format!("{note}.")),
+        "{prime:?}"
+    );
+    let stats = local.expect_json(["stats"]);
+    assert_eq!(stats["unpublished"], Json::Null, "{stats:?}");
+    let diff = local.expect_json(["diff", "--sync"]);
+    assert_eq!(diff["sync_note"].as_str(), Some(note), "{diff:?}");
+}
+
+#[test]
+fn list_search_and_log_support_pagination_filters_snippets_and_verbose_summaries() {
+    let (_sandbox, a) = crate::tracker("a");
+    let epic = a.create_with("Search epic", &["-t", "epic", "-p", "2"]);
+    let i1 = a.create_with(
+        "Alpha parser",
+        &[
+            "--parent",
+            &epic,
+            "-t",
+            "bug",
+            "-p",
+            "1",
+            "-l",
+            "core",
+            "-d",
+            "Fails when parsing quantum flux tokens",
+        ],
+    );
+    let i2 = a.create_with(
+        "Beta handler",
+        &[
+            "--parent",
+            &epic,
+            "-t",
+            "task",
+            "-p",
+            "3",
+            "-l",
+            "core,skip",
+        ],
+    );
+    a.bead(["claim", &i1]);
+    let cursor = a.expect_json(["prime"])["cursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    a.bead(["comments", "add", &i1, "verified quantum fix"]);
+
+    let page = a.expect_json([
+        "list",
+        "--subtree",
+        &epic,
+        "--limit",
+        "1",
+        "--offset",
+        "2",
+        "--fields",
+        "id,title",
+    ]);
+    assert_eq!(page["total"].as_i64(), Some(3));
+    assert_eq!(page["limit"].as_i64(), Some(1));
+    assert_eq!(page["offset"].as_i64(), Some(2));
+    assert_eq!(page["has_more"].as_bool(), Some(false));
+    let page_issues = page["issues"].as_array().unwrap();
+    assert_eq!(page_issues.len(), 1);
+    let projected_keys: Vec<&str> = page_issues[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(projected_keys, ["id", "title"]);
+    assert_eq!(page_issues[0]["id"].as_str(), Some(i2.as_str()));
+    assert_eq!(page_issues[0]["title"].as_str(), Some("Beta handler"));
+
+    let mine = a.list(&["--mine"]);
+    assert_eq!(json_ids(&mine["issues"]), [i1.as_str()]);
+    let unclaimed = a.list(&["--unclaimed", "--subtree", &epic]);
+    assert_eq!(json_ids(&unclaimed["issues"]), [epic.as_str(), i2.as_str()]);
+
+    let hits = a.expect_json(["search", "quantum", "-t", "bug", "--epic", &epic]);
+    assert_eq!(json_ids(&hits), [i1.as_str()]);
+    let matches = hits[0]["matches"].as_array().unwrap();
+    assert!(!matches.is_empty(), "{hits:?}");
+    let human_snippets = a.run(["search", "quantum", "--snippets"]);
+    assert!(
+        human_snippets.stdout.contains("↳ description:"),
+        "{}",
+        human_snippets.stdout
+    );
+
+    let vlog = a.expect_json([
+        "log", &i1, "-v", "--since", &cursor, "--op", "comment", "--by", "codex",
+    ]);
+    let entries = vlog.as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert!(entries[0]["summary"].as_str().is_some());
+    assert!(entries[0].get("commit").is_some());
+    let _ = Json::Null;
+}

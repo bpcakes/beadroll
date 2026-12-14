@@ -1,35 +1,47 @@
-//! Observe the real store lock when a failed write destroys its materialized view. A probe is
-//! attached after the body's final state read, and follows that view through preparation.
+mod drops;
 
 use std::fs::{File, TryLockError};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use beadroll_core::code::Code;
+use beadroll_core::id::EventId;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
-use beadroll_store::{Actor, LockState, Settings, Workspace};
+use beadroll_store::{Actor, LockState, Workspace};
+use beadroll_test_support::events::{Event, id, text_field, writer_id};
 use beadroll_test_support::{Machine, Sandbox, built_bead, json};
 
 use super::materialized::Materialized;
-use super::{Spent, Tx, locked, writing};
-use crate::{Error, Mode, NetworkMode, coordinated};
+use super::{Spent, Tx, locked};
+use crate::Error;
+use crate::testing::machine_workspace;
 
-/// The enum drops the view before this field, so this records its actual destruction boundary.
 #[derive(Debug)]
 pub(crate) struct DropProbe {
     lock: PathBuf,
     observed: Arc<Mutex<Vec<LockState>>>,
+    armed: bool,
 }
 
 impl DropProbe {
     pub(crate) fn new(lock: PathBuf, observed: Arc<Mutex<Vec<LockState>>>) -> Self {
-        Self { lock, observed }
+        Self {
+            lock,
+            observed,
+            armed: true,
+        }
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.armed = false;
     }
 }
 
 impl Drop for DropProbe {
     fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
         let file = File::options()
             .read(true)
             .write(true)
@@ -45,7 +57,6 @@ impl Drop for DropProbe {
 }
 
 impl Spent {
-    /// Observe this retained view's real destruction, for compatibility merge tests too.
     pub(crate) fn observe_drop(&mut self, lock: PathBuf) -> Arc<Mutex<Vec<LockState>>> {
         let observed = Arc::new(Mutex::new(Vec::new()));
         let slot = match &mut self.materialized {
@@ -53,24 +64,30 @@ impl Spent {
             | Materialized::Replayed { drop_probe, .. } => drop_probe,
             Materialized::ReplayNeeded => panic!("no retained view to observe"),
         };
-        *slot = Some(DropProbe {
-            lock,
-            observed: Arc::clone(&observed),
-        });
+        *slot = Some(DropProbe::new(lock, Arc::clone(&observed)));
         observed
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum View {
-    Projection,
-    Replay,
+pub(super) fn machine_with_issue() -> (Sandbox, Machine, String) {
+    let sandbox = Sandbox::new(built_bead());
+    let machine = Machine::new(&sandbox, "a")
+        .with_bead(built_bead())
+        .initialized("ex");
+    let key = machine.create("x");
+    (sandbox, machine, key)
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Write {
-    Local,
-    Coordinated,
+pub(super) fn append_waiting_event(ws: &Workspace) -> &'static str {
+    let other = "0000bb02";
+    let waiting = Event::new(&id(2), "create")
+        .replica(other)
+        .deps(&[&id(1)])
+        .data(json!({"key": "ex-waiting", "fields": {}}))
+        .json();
+    beadroll_store::append_events(ws, writer_id(other), [waiting])
+        .expect("another machine's event");
+    other
 }
 
 struct Fixture {
@@ -81,37 +98,18 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn transaction(&self, check: impl FnOnce(&mut Tx<'_>, EventId) -> Result<(), Error>) {
+        locked(&self.ws, || -> Result<(), Error> {
+            let mut tx = Tx::new(&self.ws, &self.actor)?;
+            let uid = tx.state()?.resolve(&self.key).expect("the issue").uid();
+            check(&mut tx, uid)
+        })
+        .unwrap();
+    }
+
     fn new(fault: &str) -> Self {
-        let sandbox = Sandbox::new(built_bead());
-        let machine = Machine::new(&sandbox, "a").with_bead(built_bead());
-        machine.bead(["init", "--prefix", "ex"]);
-        let key = machine.bead(["create", "x"]).expect("an issue")["id"]
-            .as_str()
-            .expect("an issue key")
-            .to_owned();
-        let mut env = machine.env(None, "codex");
-        env.insert("BEAD_FAILPOINTS".into(), fault.into());
-        let settings = Settings::from_process(
-            env,
-            Some(machine.checkout().to_path_buf()),
-            std::env::var_os("HOME").unwrap_or_default(),
-            std::env::temp_dir(),
-            &|_| None,
-        )
-        .expect("the machine's settings");
-        let store = machine.store();
-        let id = store
-            .file_name()
-            .and_then(|s| s.to_str())
-            .expect("store id");
-        let ws = Workspace::new(
-            Arc::new(settings),
-            id,
-            None,
-            Some(sandbox.origin().as_os_str().to_owned()),
-            Object::new(),
-        )
-        .expect("the machine's workspace");
+        let (sandbox, machine, key) = machine_with_issue();
+        let ws = machine_workspace(&sandbox, &machine, fault);
         Self {
             ws,
             actor: Actor::writable(json!({"agent": "codex", "thread": "drop-order"})),
@@ -119,108 +117,95 @@ impl Fixture {
             _sandbox: sandbox,
         }
     }
-
-    fn write(
-        &self,
-        write: Write,
-        mut body: impl FnMut(&mut Tx<'_>, Mode) -> Result<Mode, Error>,
-    ) -> Result<Mode, Error> {
-        match write {
-            Write::Local => writing(&self.ws, &self.actor, |tx| body(tx, Mode::Local)),
-            Write::Coordinated => coordinated(
-                &self.ws,
-                &self.actor,
-                NetworkMode::Online,
-                None,
-                "drop-order",
-                |tx, mode| {
-                    assert_eq!(mode, Mode::Online, "exercise the coordinated lock");
-                    body(tx, mode)
-                },
-            ),
-        }
-    }
-}
-
-/// Attach only after the last application: replacement during application is a different lifetime.
-fn observe(tx: &mut Tx<'_>, view: View, observed: &Arc<Mutex<Vec<LockState>>>) {
-    if matches!(view, View::Replay) {
-        tx.materialized = Materialized::ReplayNeeded;
-    }
-    tx.state().expect("a materialized view");
-    let slot = match (&mut tx.materialized, view) {
-        (Materialized::Projected { drop_probe, .. }, View::Projection)
-        | (Materialized::Replayed { drop_probe, .. }, View::Replay) => drop_probe,
-        _ => panic!("the requested view was not materialized"),
-    };
-    *slot = Some(DropProbe {
-        lock: tx.ws.dir.join("lock"),
-        observed: Arc::clone(observed),
-    });
 }
 
 #[test]
-fn a_drop_probe_detects_a_view_destroyed_while_locked() {
+fn the_minted_create_id_is_its_issue_and_the_target_of_following_events() {
     let fixture = Fixture::new("");
-    for view in [View::Projection, View::Replay] {
-        let observed = Arc::new(Mutex::new(Vec::new()));
-        locked(&fixture.ws, || -> Result<(), Error> {
-            let mut tx = Tx::new(&fixture.ws, &fixture.actor)?;
-            observe(&mut tx, view, &observed);
-            drop(tx);
-            Ok(())
-        })
-        .expect("the locked control");
-        assert_eq!(*observed.lock().unwrap(), [LockState::Locked]);
-    }
+    locked(&fixture.ws, || -> Result<(), Error> {
+        let mut tx = Tx::new(&fixture.ws, &fixture.actor)?;
+        let minted = tx.mint();
+        let uid = minted.id();
+        let key = tx.state()?.mint_key(uid, None).unwrap();
+        let data = beadroll_core::json::Fields::new()
+            .with("key", key.as_str())
+            .with("fields", Object::new())
+            .into_object();
+        assert_eq!(tx.emit(OpName::Create, None, data, Some(minted))?, uid);
+        let note = tx.emit(OpName::Comment, Some(uid), comment(), None)?;
+        assert_eq!(tx.emitted[0].value["id"], Value::from(uid));
+        assert_eq!(tx.emitted[0].value["issue"], Value::from(uid));
+        assert_eq!(tx.emitted[1].value["id"], Value::from(note));
+        assert_eq!(tx.emitted[1].value["issue"], Value::from(uid));
+        assert_eq!(tx.state()?.issue(uid).unwrap().key(), key);
+        Ok(())
+    })
+    .unwrap();
 }
 
 #[test]
-fn failed_builds_destroy_the_view_after_unlocking() {
-    for write in [Write::Local, Write::Coordinated] {
-        let fixture = Fixture::new("");
-        for view in [View::Projection, View::Replay] {
-            let observed = Arc::new(Mutex::new(Vec::new()));
-            let result = fixture.write(write, |tx, _| {
-                observe(tx, view, &observed);
-                Err(Error::Validation("body refused".to_owned()))
-            });
-            assert_eq!(result, Err(Error::Validation("body refused".to_owned())));
-            assert_eq!(*observed.lock().unwrap(), [LockState::Unlocked]);
-        }
-    }
+fn a_projection_waiting_for_a_cause_is_set_aside_before_batch_preparation() {
+    use beadroll_core::projection::Record;
+
+    let fixture = Fixture::new("journal.after-enumerate@always=sleep(0)");
+    let ws = &fixture.ws;
+    append_waiting_event(ws);
+    let projection = beadroll_store::projection(ws).unwrap();
+    assert!(!projection.extendable());
+    let mut view = Materialized::projected(projection);
+    let cause = Record {
+        value: Event::new(&id(1), "create")
+            .replica("0000aa01")
+            .data(json!({"key": "ex-cause", "fields": {}}))
+            .json(),
+        replica: "0000aa01".into(),
+        origin: String::new(),
+        order: beadroll_core::journal::JournalOrder::Sequenced,
+    };
+    let reads = || ws.settings.failpoints.hits("journal.after-enumerate");
+    let before = reads();
+    let visits = std::cell::Cell::new(0);
+    let emitted = std::iter::once(&cause).inspect(|_| {
+        assert_eq!(reads(), before + 1, "record visited before full replay");
+        visits.set(visits.get() + 1);
+    });
+    view.ensure(ws, writer_id("0000aa01"), emitted, None)
+        .unwrap();
+    assert_eq!(visits.get(), 1);
+    assert!(matches!(view, Materialized::Replayed { applied: 1, .. }));
+    assert!(view.state().unwrap().resolve("ex-waiting").is_some());
 }
 
 #[test]
-fn failed_persistence_destroys_the_view_after_unlocking() {
-    for write in [Write::Local, Write::Coordinated] {
-        let point = match write {
-            Write::Local => "atomic-write:claims/",
-            Write::Coordinated => "atomic-write:pending/",
-        };
-        for view in [View::Projection, View::Replay] {
-            let fixture = Fixture::new(&format!("{point}=errno(ENOSPC)"));
-            let observed = Arc::new(Mutex::new(Vec::new()));
-            let result = fixture.write(write, |tx, mode| {
-                let issue = tx.state()?.resolve(&fixture.key).expect("the issue");
-                let uid = issue.uid().to_string();
-                let mut data = Object::new();
-                data.insert("mode".into(), Value::from(mode.as_str()));
-                data.insert("generation".into(), Value::Int(1.into()));
-                tx.emit(OpName::Claim, Some(&uid), data, None)?;
-                observe(tx, view, &observed);
-                Ok(mode)
-            });
-            assert_eq!(result.expect_err("persistence failed").code(), Code::Io);
-            assert_eq!(fixture.ws.settings.failpoints.hits(point), 1);
-            assert_eq!(*observed.lock().unwrap(), [LockState::Unlocked]);
-        }
-    }
+fn replay_recovers_the_suffix_that_batch_preparation_leaves_unread() {
+    use beadroll_core::projection::Record;
+
+    let fixture = Fixture::new("");
+    let projection = beadroll_store::projection(&fixture.ws).unwrap();
+    assert!(projection.extendable());
+    let mut view = Materialized::projected(projection);
+    let create = Event::new(&id(1), "create")
+        .replica("0000aa01")
+        .data(json!({"key": "ex-after", "fields": {}}))
+        .json();
+    let records = [Value::Null, create].map(|value| Record {
+        value,
+        replica: "0000aa01".into(),
+        origin: String::new(),
+        order: beadroll_core::journal::JournalOrder::Sequenced,
+    });
+    let visits = [std::cell::Cell::new(0), std::cell::Cell::new(0)];
+    let emitted = records.iter().enumerate().map(|(i, record)| {
+        visits[i].set(visits[i].get() + 1);
+        record
+    });
+    view.ensure(&fixture.ws, writer_id("0000aa01"), emitted, None)
+        .unwrap();
+    assert_eq!(visits.map(std::cell::Cell::into_inner), [2, 1]);
+    assert!(matches!(view, Materialized::Replayed { applied: 2, .. }));
+    assert!(view.state().unwrap().resolve("ex-after").is_some());
 }
 
-/// An event is written only within the 100 levels every reader takes back: its object, its data,
-/// then what the data holds. A member 98 arrays deep is written; one 99 deep is `Validation`, and
-/// nothing is recorded for it.
 #[test]
 fn an_event_nested_past_a_hundred_levels_is_refused() {
     let fixture = Fixture::new("");
@@ -229,17 +214,15 @@ fn an_event_nested_past_a_hundred_levels_is_refused() {
             Value::Array(vec![inner])
         })
     };
-    locked(&fixture.ws, || -> Result<(), Error> {
-        let mut tx = Tx::new(&fixture.ws, &fixture.actor)?;
-        let uid = tx.state()?.resolve(&fixture.key).unwrap().uid().to_string();
+    fixture.transaction(|tx, uid| {
         let comment = |depth: usize| {
             let mut data = Object::new();
             data.insert("text".into(), Value::from("deep"));
             data.insert("x_deep".into(), nested(depth - 1));
             data
         };
-        tx.emit(OpName::Comment, Some(&uid), comment(98), None)?;
-        let refused = tx.emit(OpName::Comment, Some(&uid), comment(99), None);
+        tx.emit(OpName::Comment, Some(uid), comment(98), None)?;
+        let refused = tx.emit(OpName::Comment, Some(uid), comment(99), None);
         match refused {
             Err(Error::Validation(message)) => {
                 assert!(message.contains("more than 100 levels"), "{message}");
@@ -248,50 +231,145 @@ fn an_event_nested_past_a_hundred_levels_is_refused() {
         }
         assert_eq!(tx.emitted.len(), 1, "the refused event was recorded");
         Ok(())
-    })
-    .unwrap();
+    });
 }
 
-/// An attempt scope routes ordinary edits with the claim and never changes later emission.
+#[test]
+fn validation_mentioning_timestamp_is_not_mistaken_for_a_clock_past_2100() {
+    let fixture = Fixture::new("");
+    fixture.transaction(|tx, uid| {
+        let data = text_field("timestamp", "2026-01-01T00:00:00Z");
+        let refused = tx.emit(OpName::Set, Some(uid), data, None);
+        assert_eq!(
+            refused,
+            Err(Error::Validation(
+                "field 'timestamp' is not writable".to_owned()
+            ))
+        );
+        Ok(())
+    });
+
+    let future = Fixture::new("clock@always=at(4429000000000000000)");
+    future.transaction(|tx, uid| {
+        let refused = tx.emit(OpName::Comment, Some(uid), comment(), None);
+        assert_eq!(
+            refused,
+            Err(Error::Validation(
+                "the clock is beyond the year 2100; fix it before writing".to_owned()
+            ))
+        );
+        Ok(())
+    });
+}
+
 #[test]
 fn attempt_emission_is_scoped_even_after_an_error() {
     let fixture = Fixture::new("");
-    locked(&fixture.ws, || -> Result<(), Error> {
-        let mut tx = Tx::new(&fixture.ws, &fixture.actor)?;
-        let uid = tx.state()?.resolve(&fixture.key).unwrap().uid().to_string();
-        let comment = || {
-            let mut data = Object::new();
-            data.insert("text".into(), Value::from("comment"));
-            data
-        };
-        tx.emit(OpName::Comment, Some(&uid), comment(), None)?;
+    fixture.transaction(|tx, uid| {
+        tx.emit(OpName::Comment, Some(uid), comment(), None)?;
         {
             let mut attempt = tx.attempt();
-            attempt.emit(OpName::Comment, Some(&uid), comment(), None)?;
+            attempt.emit(OpName::Comment, Some(uid), comment(), None)?;
             let (_, mut emitter) = attempt.lend()?;
-            emitter.emit(OpName::Comment, Some(&uid), comment(), None)?;
-            // a refused event records nothing: a comment whose text is not text
+            emitter.emit(OpName::Comment, Some(uid), comment(), None)?;
             let mut malformed = Object::new();
             malformed.insert("text".into(), Value::from(1));
             assert!(
                 emitter
-                    .emit(OpName::Comment, Some(&uid), malformed, None)
+                    .emit(OpName::Comment, Some(uid), malformed, None)
                     .is_err()
             );
         }
-        tx.emit(OpName::Comment, Some(&uid), comment(), None)?;
+        let summary = tx.ownership().summary();
+        assert_eq!(summary.len(), 2);
+        for (event, record) in summary.iter().zip(&tx.emitted[1..]) {
+            assert_eq!(event.id.to_string(), record.value["id"].as_str().unwrap());
+            assert_eq!(event.issue, uid);
+            assert_eq!(event.op, OpName::Comment);
+        }
+        let after = tx.emit(OpName::Comment, Some(uid), comment(), None);
+        assert!(matches!(after, Err(Error::Validation(_))), "{after:?}");
         assert_eq!(
             tx.emitted
                 .iter()
-                .map(|record| record.sequenced)
+                .map(|record| record.order)
                 .collect::<Vec<_>>(),
-            [true, false, false, true]
+            [
+                beadroll_core::journal::JournalOrder::Sequenced,
+                beadroll_core::journal::JournalOrder::Attempt,
+                beadroll_core::journal::JournalOrder::Attempt,
+            ]
         );
         assert_eq!(
-            tx.ownership,
+            tx.ownership().payload()?.events(),
             [tx.emitted[1].value.clone(), tx.emitted[2].value.clone()]
         );
         Ok(())
-    })
-    .unwrap();
+    });
+}
+
+#[test]
+fn a_create_the_state_applies_is_a_parent_only_if_replay_made_it() {
+    use std::collections::HashMap;
+
+    use beadroll_core::journal::Journal;
+
+    use super::emitter::checked_parent;
+
+    let state = beadroll_core::replay::replay(Journal::new()).expect("an empty state");
+    let made = EventId::parse("0190a8a2-5e9a-7000-8000-000000000001").expect("an id");
+    let created = HashMap::from([(made, 3)]);
+    let parent = Value::from(made.to_string());
+    let judged = |applied| checked_parent(&parent, Some(&state), applied, &created);
+    assert_eq!(judged(3).unwrap(), made);
+    assert!(matches!(judged(4), Err(Error::Validation(_))));
+    assert_eq!(checked_parent(&parent, None, 0, &created).unwrap(), made);
+}
+
+#[test]
+fn a_record_of_the_journal_after_the_attempt_began_is_refused() {
+    let fixture = Fixture::new("");
+    fixture.transaction(|tx, uid| {
+        let labels = || {
+            let mut data = Object::new();
+            data.insert("labels".into(), Value::Array(vec![Value::from("ui")]));
+            data
+        };
+        let journal = tx.emit(OpName::Comment, Some(uid), comment(), None)?;
+        let attempted = tx.attempt().emit(OpName::LabelAdd, Some(uid), labels(), None)?;
+        let deps = |tx: &Tx<'_>, at: usize| -> Vec<String> {
+            match &tx.emitted[at].value["deps"] {
+                Value::Array(deps) => deps.iter().map(|dep| dep.as_str().unwrap().into()).collect(),
+                _ => Vec::new(),
+            }
+        };
+        assert_eq!(deps(tx, 1), [journal.to_string()], "the attempt on the journal");
+        let refused = |judged: Result<_, Error>| {
+            matches!(&judged, Err(Error::Validation(problem)) if problem.contains("attempt"))
+        };
+        for read_between in [false, true] {
+            if read_between {
+                tx.state()?;
+            }
+            let undone = tx.emit(OpName::LabelRemove, Some(uid), labels(), None);
+            assert!(refused(undone), "read between: {read_between}");
+            let elsewhere = tx.emit(OpName::Comment, None, comment(), None);
+            assert!(refused(elsewhere), "read between: {read_between}");
+            let mut claim = Object::new();
+            claim.insert("mode".into(), Value::from("online"));
+            claim.insert("generation".into(), Value::from(1));
+            assert!(tx.emit(OpName::Claim, Some(uid), claim, None).is_ok(), "an attempt's");
+        }
+        assert_eq!(tx.emitted.len(), 4, "nothing refused recorded");
+        let after = tx.attempt().emit(OpName::LabelRemove, Some(uid), labels(), None)?;
+        assert_eq!(deps(tx, 4), [tx.emitted[3].value["id"].as_str().unwrap().to_owned()]);
+        assert!(after != attempted);
+        Ok(())
+    });
+}
+
+fn comment() -> Object {
+    let mut data = Object::new();
+    data.insert("text".into(), Value::from("comment"));
+    data
 }

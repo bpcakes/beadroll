@@ -1,32 +1,18 @@
-//! The coverage command's own tests: its options and steps, the tools it asks for, how its
-//! summary reads a report, and a whole run on fake tools.
-
 use std::path::PathBuf;
 
 use super::*;
-use crate::workspace::args;
 
-/// Whether a test toolchain contains the LLVM binaries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LlvmTools {
-    /// Missing.
     Missing,
-    /// Installed.
     Installed,
 }
 
 #[test]
 fn options_are_stress_and_sweep_and_nothing_else() {
-    assert_eq!(parse(args(&[])).ok(), Some(Options::default()));
-    let both = Options {
-        stress: true,
-        sweep: true,
-    };
-    assert_eq!(parse(args(&["--sweep", "--stress"])).ok(), Some(both));
-    assert!(matches!(
-        parse(args(&["--real"])),
-        Err(Failure::Usage(message)) if message == "unknown option --real"
-    ));
+    workspace::assert_suite_flags("--sweep", "--real", |args| {
+        parse(args).map(|options| [options.stress, options.sweep])
+    });
 }
 
 fn setup() -> Setup {
@@ -40,7 +26,6 @@ fn setup() -> Setup {
     }
 }
 
-/// A step's command line and its variables, for comparison.
 fn shown(step: &Step) -> (String, String) {
     let args: Vec<String> = step
         .args
@@ -55,6 +40,11 @@ fn shown(step: &Step) -> (String, String) {
     (args.join(" "), env.join(" "))
 }
 
+const ALL_SUITES: Options = Options {
+    stress: true,
+    sweep: true,
+};
+
 #[test]
 fn the_fast_suite_is_always_run_and_the_slow_ones_when_asked() {
     let names = |options| -> Vec<&'static str> {
@@ -66,24 +56,16 @@ fn the_fast_suite_is_always_run_and_the_slow_ones_when_asked() {
     let reports = ["report html", "report lcov", "report json"];
     let fast: Vec<&str> = ["clean", "tests"].into_iter().chain(reports).collect();
     assert_eq!(names(Options::default()), fast);
-    let slow = Options {
-        stress: true,
-        sweep: true,
-    };
     let all: Vec<&str> = ["clean", "tests", "stress", "sweep"]
         .into_iter()
         .chain(reports)
         .collect();
-    assert_eq!(names(slow), all);
+    assert_eq!(names(ALL_SUITES), all);
 }
 
 #[test]
 fn each_suite_is_the_one_check_and_the_nightly_run_and_profiles_merge() {
-    let slow = Options {
-        stress: true,
-        sweep: true,
-    };
-    let steps = steps(&setup(), Path::new("/out"), slow);
+    let steps = steps(&setup(), Path::new("/out"), ALL_SUITES);
     let step = |name: &str| {
         steps
             .iter()
@@ -91,7 +73,6 @@ fn each_suite_is_the_one_check_and_the_nightly_run_and_profiles_merge() {
             .map(shown)
             .expect("a step")
     };
-    // The bead the build makes is the one counted, whatever BEAD_UNDER_TEST is in the shell.
     let profile = format!("BEAD_UNDER_TEST= LLVM_PROFILE_FILE_NAME={PROFILE}");
     assert_eq!(
         step("tests"),
@@ -107,7 +88,6 @@ fn each_suite_is_the_one_check_and_the_nightly_run_and_profiles_merge() {
             profile.clone()
         )
     );
-    // The nightly's own selection of the sweep, with all of its schedules.
     assert_eq!(
         step("sweep"),
         (
@@ -115,7 +95,6 @@ fn each_suite_is_the_one_check_and_the_nightly_run_and_profiles_merge() {
             format!("{profile} BEAD_SWEEP=full")
         )
     );
-    // Sixteen files per binary, however many processes: a pool, not one file for each process.
     assert!(
         PROFILE.contains("%16m") && !PROFILE.contains("%p"),
         "{PROFILE}"
@@ -146,8 +125,6 @@ fn the_reports_leave_out_the_tooling_and_tolerate_a_profile_that_did_not_finish(
         report("report json"),
         format!("{common} --json --summary-only --output-path /out/summary.json")
     );
-    // The pattern is a regular expression llvm-cov reads: it names the tooling and nothing of the
-    // product's.
     let ignored = regex_lite::Regex::new(IGNORED).expect("a valid pattern");
     for tooling in [
         "/r/xtask/src/check.rs",
@@ -184,7 +161,6 @@ fn the_protocol_and_the_child_only_file_are_files_of_this_repository() {
 
 #[test]
 fn a_log_with_a_byte_that_is_not_utf8_still_names_the_profiles_it_left_out() {
-    // The checkout's path is in the line that says where the report was saved, in all three logs.
     let dir = tempfile::tempdir().expect("a scratch directory");
     let log = [
         b"warning: /t/x.profraw: invalid instrumentation profile data (file header is corrupt)\n"
@@ -205,7 +181,6 @@ fn a_log_with_a_byte_that_is_not_utf8_still_names_the_profiles_it_left_out() {
 #[test]
 fn a_log_that_cannot_be_read_is_an_error_and_not_a_log_with_nothing_in_it() {
     let dir = tempfile::tempdir().expect("a scratch directory");
-    // a directory where a log should be: it lists as one and cannot be read as a file
     std::fs::create_dir(dir.path().join("report-lcov.log")).expect("a directory");
     let Err(Failure::Failed(message)) = unmerged_profiles(dir.path()) else {
         panic!("a log that cannot be read passed");
@@ -238,12 +213,8 @@ error: not a warning about /t/y.profraw: but an error
     assert!(skipped_in("").is_empty());
 }
 
-/// A `bead` that was never built is the same as no tool: `cargo` prints this for a subcommand it
-/// does not have.
 const NO_SUBCOMMAND: &str = "echo 'error: no such command: `llvm-cov`' >&2\nexit 101\n";
 
-/// A toolchain whose libraries are in `dir/lib` and whose LLVM tools, when `llvm_tools` is
-/// `LlvmTools::Installed`, are in `dir/bin`, as `rustup component add llvm-tools` puts them.
 fn rustc(dir: &Path, llvm_tools: LlvmTools) -> OsString {
     std::fs::create_dir_all(dir.join("lib")).expect("the libraries");
     std::fs::create_dir_all(dir.join("bin")).expect("the binaries");
@@ -256,7 +227,6 @@ fn rustc(dir: &Path, llvm_tools: LlvmTools) -> OsString {
     workspace::fake_tool(dir, "rustc", &format!("echo '{}'\n", libdir.display()))
 }
 
-/// Tools in a directory of their own under `base`, `name`, so that each case has its toolchain.
 fn tools(base: &Path, name: &str, cargo_body: &str, llvm_tools_mode: LlvmTools) -> Tools {
     let dir = base.join(name);
     std::fs::create_dir_all(&dir).expect("the tools' directory");
@@ -319,7 +289,6 @@ fn the_tools_are_checked_and_each_missing_one_says_how_to_install_it() {
     );
     assert!(!message.contains("cargo install"), "{message}");
 
-    // LLVM_COV and LLVM_PROFDATA stand in for the toolchain's: its libraries are not looked at.
     let own_llvm = Tools {
         llvm_from_env: true,
         ..tools(
@@ -381,7 +350,6 @@ fn a_file_belongs_to_its_crate_or_to_its_first_directory() {
     assert_eq!(crate_of("/elsewhere/b.rs"), "");
 }
 
-/// A report of these `(path, lines)`: each line `n` is `(n, hits)`.
 fn report(files: &[(&str, &[(u32, u64)])]) -> String {
     let mut text = String::new();
     for (path, lines) in files {
@@ -414,8 +382,6 @@ fn the_summary_gives_lines_by_crate_and_the_protocols_unreached_lines() {
     ]);
     let (counted, shown) = summary_of(&text);
     assert!(counted, "{shown}");
-    // Only the protocol's files (not main.rs, not core's json), and of a file that ran in part the
-    // runs of lines that never did: 2-3 and 9, not 5. A file that ran in full lists none.
     let expected = "\
 lines           60.0% (6 of 10)
   beadroll                 100.0% (2 of 2)

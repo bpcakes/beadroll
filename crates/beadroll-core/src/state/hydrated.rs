@@ -1,72 +1,94 @@
-//! Selective evidence that an issue's text-bearing answers are complete.
-
 use std::ops::Deref;
 
 use crate::event::Field;
+use crate::id::EventId;
 use crate::json::{Object, Value};
 
-use super::{Comment, EndedClaim, IdMap, Issue, LostClaim, MissingTexts, Stale, VecMap, is_text};
+use super::{
+    Comment, DepTags, EndedClaim, HydratedState, Issue, LostClaim, MissingTexts, Registers,
+    ReleasedOffline, ReopenNote, Stale, is_text,
+};
 
-/// One issue with its long fields, comments, extras and ownership history loaded.
-/// Obtain it through [`Issue::hydrated`]; other issues may remain unloaded.
-/// The shared borrow keeps the evidence valid while it is used.
-///
 /// ```compile_fail,E0624
 /// use beadroll_core::state::Issue;
 /// fn comments(issue: &Issue) { issue.comments(); }
 /// ```
-///
 /// ```compile_fail,E0308
 /// use beadroll_core::state::{Issue, State};
 /// fn detail(state: &State, issue: &Issue) { state.detail(issue); }
+/// ```
+/// ```compile_fail,E0599
+/// use beadroll_core::state::{Issue, Target};
+/// fn lookup(issue: &Issue, to: &Target) {
+///     if let Some(meta) = issue.deps().get(to, "blocks") { meta.members(); }
+/// }
+/// ```
+/// ```compile_fail,E0599
+/// use beadroll_core::state::Issue;
+/// fn metadata(issue: &Issue) { for (_, meta) in issue.deps().iter() { meta.members(); } }
+/// ```
+/// ```compile_fail,E0277
+/// use beadroll_core::state::Issue;
+/// fn metadata(issue: &Issue) { for (_, meta) in issue.deps() { meta.members(); } }
+/// ```
+/// ```compile_fail,E0599
+/// use beadroll_core::state::Issue;
+/// fn tags(issue: &Issue) { issue.dep_tags(); }
 /// ```
 #[derive(Clone, Copy, Debug)]
 pub struct HydratedIssue<'a>(&'a Issue);
 
 impl<'a> HydratedIssue<'a> {
-    /// The underlying issue, for summary and topology queries.
     pub fn as_issue(self) -> &'a Issue {
         self.0
     }
 
-    /// A field's value, including a create's explicit null, or `None` when absent.
     pub fn field(self, field: Field) -> Option<&'a Value> {
         self.0.field(field)
     }
 
-    /// A field's value, or `None` when absent or null.
     pub fn get(self, field: Field) -> Option<&'a Value> {
         self.0.get(field)
     }
 
-    /// Every value behind each field, including the long fields' registers.
-    pub fn registers(self) -> &'a VecMap<Field, IdMap<Value>> {
+    pub fn registers(self) -> &'a Registers {
         self.0.registers()
     }
 
-    /// Imported comments followed by native comments in replay order.
+    pub fn dep_tags(self) -> &'a DepTags {
+        self.0.dependency_tags()
+    }
+
     pub fn comments(self) -> &'a [Comment] {
         self.0.comments()
     }
 
-    /// Imported fields bead does not know, and what a delete records.
     pub fn extra(self) -> &'a Object {
         self.0.extra()
     }
 
-    /// Claims that ended, oldest first.
     pub fn claim_history(self) -> &'a [EndedClaim] {
         self.0.claim_history()
     }
 
-    /// Claims that lost to the owner of the time.
+    pub fn released_offline(self) -> &'a [ReleasedOffline] {
+        self.0.released_offline()
+    }
+
+    pub fn reopen_reason(self) -> Option<&'a ReopenNote> {
+        self.0.reopen_reason()
+    }
+
     pub fn lost_claims(self) -> &'a [LostClaim] {
         self.0.lost_claims()
     }
 
-    /// Ends of claims that were no longer current and were ignored.
     pub fn stale(self) -> &'a [Stale] {
         self.0.stale()
+    }
+
+    pub fn is_stale(self, event: EventId) -> bool {
+        self.0.stale().iter().any(|stale| stale.event == event)
     }
 }
 
@@ -78,9 +100,13 @@ impl Deref for HydratedIssue<'_> {
     }
 }
 
+impl HydratedState<'_> {
+    pub(crate) fn hydrated_issues_by_key(&self) -> impl Iterator<Item = HydratedIssue<'_>> {
+        self.issues_by_key().into_iter().map(HydratedIssue)
+    }
+}
+
 impl Issue {
-    /// Borrows this issue's complete text-bearing answers, or identifies the texts to load.
-    /// This checks only this issue, without requiring the rest of its state to be hydrated.
     pub fn hydrated(&self) -> Result<HydratedIssue<'_>, MissingTexts> {
         if self.texts().here() {
             Ok(HydratedIssue(self))
@@ -89,9 +115,6 @@ impl Issue {
         }
     }
 
-    /// A field's value, including a create's explicit null, or `None` when absent.
-    /// Short fields are always available; a long field whose texts are not loaded is an error,
-    /// including when that field will turn out to be absent or empty.
     pub fn read_field(&self, field: Field) -> Result<Option<&Value>, MissingTexts> {
         if is_text(field) {
             self.hydrated()?;

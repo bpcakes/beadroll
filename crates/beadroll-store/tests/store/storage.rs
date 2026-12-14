@@ -1,23 +1,42 @@
-//! Storage tests: what the store writes, its readers read back.
-
+mod attempts;
 mod rotation;
 
-mod metadata {
-    use beadroll_core::json::{self, Format, Int, Object, Value};
-    use beadroll_store::Workspace;
+use beadroll_core::code::Code;
+use beadroll_store::{Configuration, Error, Workspace};
+use std::path::Path;
 
-    /// AB03: typed counts survive generic rewrites with unknown fields and insertion order.
+#[track_caller]
+fn io_failure<T: std::fmt::Debug>(result: Result<T, Error>) -> String {
+    let error = result.expect_err("the operation must fail");
+    assert_eq!(error.code(), Code::Io, "{error}");
+    error.to_string()
+}
+
+#[track_caller]
+fn refuses_symlink(result: Result<(), Error>) {
+    let message = io_failure(result);
+    assert!(message.contains("not symbolic links"), "{message}");
+}
+
+fn workspace(home: &Path, name: &str, vars: &[(&str, &str)]) -> Workspace {
+    Workspace::new(
+        crate::settings(home, vars),
+        name,
+        None,
+        None,
+        Configuration::default(),
+    )
+    .expect("a test workspace")
+}
+
+mod metadata {
+    use super::workspace;
+    use beadroll_core::json::{self, Format, Int, Value};
+
     #[test]
     fn typed_metadata_preserves_rewrites_and_refreshes_after_replacement() {
         let root = tempfile::tempdir().unwrap();
-        let ws = Workspace::new(
-            crate::settings(root.path(), &[]),
-            "typed",
-            None,
-            None,
-            Object::new(),
-        )
-        .unwrap();
+        let ws = workspace(root.path(), "typed", &[]);
         std::fs::create_dir_all(&ws.dir).unwrap();
         let path = ws.dir.join("meta.json");
         let original = br#"{"unknown":{"keep":[1]},"published":{"a":2,"legacy":"3","bad":[1]},"name":"before"}"#;
@@ -48,7 +67,6 @@ mod metadata {
                 .value("name"),
             Some(&Value::from("after"))
         );
-        // A replacement must invalidate the cached typed map, just as it invalidated the old map.
         let replacement = ws.dir.join("replacement");
         std::fs::write(&replacement, br#"{"published":{"a":9},"name":"next"}"#).unwrap();
         std::fs::rename(replacement, path).unwrap();
@@ -61,27 +79,18 @@ mod metadata {
             Some(Int::from(9))
         );
         assert_eq!(
-            ws.meta(beadroll_store::MetadataRead::Strict)
+            ws.metadata(beadroll_store::MetadataRead::Strict)
                 .unwrap()
-                .get("name"),
+                .value("name"),
             Some(&Value::from("next"))
         );
         assert_eq!(before.value("name"), Some(&Value::from("before")));
     }
 
-    /// AB03: metadata shape errors still protect the remembered remote, and malformed UTF-8
-    /// keeps the store diagnostic rather than adopting serde's alternate diagnostic.
     #[test]
     fn typed_metadata_retains_strict_errors_and_lenient_empty_results() {
         let root = tempfile::tempdir().unwrap();
-        let ws = Workspace::new(
-            crate::settings(root.path(), &[]),
-            "typed",
-            None,
-            None,
-            Object::new(),
-        )
-        .unwrap();
+        let ws = workspace(root.path(), "typed", &[]);
         std::fs::create_dir_all(&ws.dir).unwrap();
         for bytes in [b"[]".as_slice(), br#"{"remote":false}"#, b"{\xff}"] {
             let temp = ws.dir.join("replacement");
@@ -98,7 +107,7 @@ mod metadata {
             };
             assert!(error.contains(&diagnostic), "{error}");
             assert!(
-                ws.meta(beadroll_store::MetadataRead::Lenient)
+                ws.metadata(beadroll_store::MetadataRead::Lenient)
                     .unwrap()
                     .is_empty()
             );
@@ -106,10 +115,6 @@ mod metadata {
     }
 }
 
-/// A journal's lines (roll-k2wy.14.4): events encoded as the store appends them, compact JSON a
-/// line, read back by the segment and attempt readers as the events written, member for member;
-/// and a segment whose last line was cut as it was appended loses only that line. The values are
-/// drawn by `beadroll_test_support::values`, seeded: a failure names its seed.
 mod journal_lines {
     use beadroll_core::journal::{Problem, read_attempt, read_segment};
     use beadroll_core::json::{self, Value};
@@ -118,8 +123,20 @@ mod journal_lines {
     use beadroll_test_support::json;
     use beadroll_test_support::values::{Rng, identical};
 
-    fn read_back_alike(read: &[Value], written: &[Value]) -> bool {
-        read.len() == written.len() && read.iter().zip(written).all(|(r, w)| identical(r, w))
+    #[test]
+    fn segments_have_one_newline_per_compact_record_or_report_the_first_error() {
+        let values = [json!({"z": "ü\nx", "a": true}), Value::Null];
+        let expected = "{\"z\":\"ü\\nx\",\"a\":true}\nnull\n".as_bytes();
+        assert_eq!(encode_events(&values).unwrap(), expected);
+        assert!(encode_events(&values[..0]).unwrap().is_empty());
+        let invalid = [
+            Value::Null,
+            Value::Float(f64::INFINITY),
+            Value::Float(f64::NAN),
+        ];
+        let error = encode_events(invalid).unwrap_err();
+        assert_eq!(error.code(), beadroll_core::code::Code::Validation);
+        assert!(error.to_string().contains("inf"), "{error}");
     }
 
     #[test]
@@ -131,9 +148,7 @@ mod journal_lines {
             let mut problems: Vec<Problem> = Vec::new();
             let read = read_segment(&segment, "events/a/000001.jsonl", Some(&mut problems));
             assert!(problems.is_empty(), "seed {seed}: {problems:?}");
-            assert!(read_back_alike(&read, &values), "seed {seed}");
-            // Cut inside its last line, as an append interrupted leaves it: every line before that
-            // one reads back as it was, and the cut line only if what is left of it is JSON.
+            assert!(json::all_identical(&read, &values), "seed {seed}");
             let last = segment.len() - 1;
             let start = segment[..last]
                 .iter()
@@ -146,10 +161,13 @@ mod journal_lines {
             let tail = json::parse(&cut[start..]).ok().map(|parsed| parsed.value);
             match tail {
                 Some(tail) if !cut[start..].is_empty() => {
-                    assert!(read_back_alike(&read[..kept.len()], kept), "seed {seed}");
+                    assert!(
+                        json::all_identical(&read[..kept.len()], kept),
+                        "seed {seed}"
+                    );
                     assert!(identical(&read[kept.len()], &tail), "seed {seed}");
                 }
-                _ => assert!(read_back_alike(&read, kept), "seed {seed}"),
+                _ => assert!(json::all_identical(&read, kept), "seed {seed}"),
             }
         }
     }
@@ -174,7 +192,7 @@ mod journal_lines {
             let mut problems: Vec<Problem> = Vec::new();
             let read = read_attempt(&attempt, "events/a/claims/x.json", Some(&mut problems));
             assert!(problems.is_empty(), "seed {seed}: {problems:?}");
-            assert!(read_back_alike(&read, &events), "seed {seed}");
+            assert!(json::all_identical(&read, &events), "seed {seed}");
         }
     }
 }

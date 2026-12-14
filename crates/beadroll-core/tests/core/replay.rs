@@ -1,7 +1,5 @@
-//! In-process replay checks for causality, registers, labels, dependencies, quarantine,
-//! validation and cycles.
-
 mod ancestry;
+mod branch_tips;
 mod builders;
 mod comment_ids;
 mod cycles;

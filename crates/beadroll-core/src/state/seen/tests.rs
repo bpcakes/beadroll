@@ -1,15 +1,12 @@
-//! Checks the ancestry index against a bitset reference on hostile histories: attempts based on
-//! arbitrary earlier events, copied identities breaking journal chains, quarantined ids and
-//! missing causes.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::id::EventId;
 use crate::journal::{Journal, JournalOrder};
-use crate::json::{Object, Value};
+use crate::json::Value;
 use crate::order::{causal_order, effective_deps};
 use crate::projection::tests::Rng;
 use crate::replay::replay;
+use crate::testing::comment;
 
 const REPLICAS: [&str; 4] = ["0000aa", "0000bb", "0000cc", "0000dd"];
 
@@ -17,23 +14,6 @@ fn id(n: usize, millis: u64) -> String {
     beadroll_test_support::events::id_at(millis, n as u64)
 }
 
-fn event(id: &str, replica: &str, deps: &[String], text: &str) -> Value {
-    let mut data = Object::new();
-    data.insert("text".into(), Value::from(text));
-    let mut event = Object::new();
-    event.insert("v".into(), Value::from(1));
-    event.insert("id".into(), Value::from(id));
-    event.insert("replica".into(), Value::from(replica));
-    let deps = deps.iter().map(|d| Value::from(d.as_str())).collect();
-    event.insert("deps".into(), Value::Array(deps));
-    event.insert("op".into(), Value::from("comment"));
-    event.insert("issue".into(), Value::from(id));
-    event.insert("data".into(), Value::from(data));
-    Value::from(event)
-}
-
-/// A hostile history of `count` events on four machines, about half of them in attempt files; and
-/// ids nobody wrote, which some events name.
 fn history(rng: &mut Rng, count: usize) -> (Journal, Vec<EventId>) {
     let mut ids: Vec<String> = Vec::new();
     let mut last: Vec<Option<usize>> = vec![None; REPLICAS.len()];
@@ -44,7 +24,6 @@ fn history(rng: &mut Rng, count: usize) -> (Journal, Vec<EventId>) {
         let replica = rng.below(REPLICAS.len());
         let attempt = rng.chance(50);
         let mut deps = Vec::new();
-        // Usually the writer's own latest event; an attempt often builds on nothing of its own.
         if let Some(previous) = last.get(replica).copied().flatten()
             && rng.chance(if attempt { 40 } else { 95 })
         {
@@ -61,15 +40,14 @@ fn history(rng: &mut Rng, count: usize) -> (Journal, Vec<EventId>) {
             deps.push(nobody);
         }
         let name = id(n, 1_700_000_000_000 + rng.below(50_000) as u64);
-        let value = event(&name, REPLICAS[replica], &deps, "x");
+        let value = comment(&name, REPLICAS[replica], &deps, "x");
         if attempt {
             attempts.push((replica, value));
         } else {
             segments[replica].push(value);
         }
         if rng.chance(2) {
-            // The same id with other contents: quarantined.
-            attempts.push((replica, event(&name, REPLICAS[replica], &deps, "y")));
+            attempts.push((replica, comment(&name, REPLICAS[replica], &deps, "y")));
         }
         ids.push(name);
         last[replica] = Some(n);
@@ -87,8 +65,6 @@ fn history(rng: &mut Rng, count: usize) -> (Journal, Vec<EventId>) {
     (journal, missing)
 }
 
-/// `saw` as the bitsets answered it: every event's furthest position in each machine's journal, and
-/// the set of unsequenced events in its past, built in causal order as the old replay did.
 fn bitset_saw(journal: &Journal) -> impl Fn(EventId, EventId) -> bool + '_ {
     let (ordered, _) = causal_order(journal.settled().unwrap());
     let mut seq: HashMap<EventId, (usize, usize)> = HashMap::new();
@@ -180,7 +156,6 @@ fn every_answer_is_the_bitsets_answer_on_hostile_histories() {
             wider += 1;
         }
     }
-    // Most histories need more chains than machines: the index is not leaning on their shape.
     assert!(
         wider > 12,
         "{wider} of 24 histories needed more chains than machines"
@@ -189,13 +164,12 @@ fn every_answer_is_the_bitsets_answer_on_hostile_histories() {
 
 #[test]
 fn a_valid_history_needs_a_chain_per_machine_that_writes_attempts() {
-    // Every event builds on everything its writer holds, as `Tx.emit` writes them.
     let mut journal = Journal::new();
     let mut heads: Vec<String> = Vec::new();
     for n in 0..600 {
         let replica = REPLICAS[n % REPLICAS.len()];
         let name = id(n, 1_700_000_000_000 + n as u64);
-        let value = event(&name, replica, &heads, "x");
+        let value = comment(&name, replica, &heads, "x");
         journal.add(
             value,
             replica,
@@ -215,4 +189,119 @@ fn a_valid_history_needs_a_chain_per_machine_that_writes_attempts() {
     let last = EventId::parse(&id(599, 1_700_000_000_599)).unwrap();
     assert!(st.saw(last, first));
     assert!(!st.saw(first, last));
+}
+
+fn round_trip_projection(
+    projection: &crate::projection::Projection,
+    texts: &mut Vec<u8>,
+) -> crate::projection::Projection {
+    let (encoded, _) = projection.encode(texts.len() as u64);
+    texts.extend_from_slice(&encoded.texts);
+    crate::projection::Projection::decode(encoded).unwrap()
+}
+
+fn extend_with_texts(
+    projection: crate::projection::Projection,
+    texts: &[u8],
+    record: crate::projection::Record,
+) -> crate::projection::Projection {
+    let mut ext = projection.prepare_extension(vec![record]);
+    for (uid, place) in ext.wanted_texts().to_vec() {
+        let slice = place.bytes_in(texts).unwrap();
+        ext.read_texts(uid, place, slice).unwrap();
+    }
+    let crate::projection::Extended::Applied(applied) = ext.apply().unwrap() else {
+        panic!("sequential extension declined")
+    };
+    *applied
+}
+
+fn event_value(id: &str, replica: &str, deps: &[&str], issue: &str, op: &str, data: &str) -> Value {
+    let deps: Vec<String> = deps.iter().map(|dep| format!("\"{dep}\"")).collect();
+    let line = format!(
+        r#"{{"v":1,"id":"{id}","replica":"{replica}","deps":[{}],"op":"{op}","issue":"{issue}","data":{data}}}"#,
+        deps.join(",")
+    );
+    crate::json::parse(line.as_bytes()).unwrap().value
+}
+
+#[test]
+fn typed_chain_ids_positions_and_cause_indices_round_trip_through_projection_and_extension() {
+    use crate::projection::{Record, project};
+    use crate::state::{ChainId, ChainPos, Place, raise, reached};
+
+    let mut clock = Vec::new();
+    let (chain_a, chain_b) = (ChainId::from_index(1), ChainId::from_index(3));
+    let (pos_low, pos_high) = (ChainPos::from_index(2), ChainPos::from_index(7));
+    raise(&mut clock, chain_b, pos_low);
+    raise(&mut clock, chain_a, pos_high);
+    raise(&mut clock, chain_b, pos_high);
+    assert_eq!(reached(&clock, chain_a), Some(pos_high));
+    assert_eq!(reached(&clock, chain_b), Some(pos_high));
+    assert_eq!(reached(&clock, ChainId::from_index(2)), None);
+
+    let [e0, e1, e2, e3] = [0, 1, 2, 3].map(|n| id(n, 1_700_000_000_000 + n as u64));
+    let mut journal = Journal::new();
+    journal.add(
+        event_value(
+            &e0,
+            REPLICAS[0],
+            &[],
+            &e0,
+            "create",
+            r#"{"key":"ex-1","fields":{"title":"tracked","status":"open"}}"#,
+        ),
+        REPLICAS[0],
+        "seg",
+        JournalOrder::Sequenced,
+    );
+    journal.add(
+        event_value(
+            &e1,
+            REPLICAS[1],
+            &[&e0],
+            &e0,
+            "claim",
+            r#"{"mode":"online"}"#,
+        ),
+        REPLICAS[1],
+        "att",
+        JournalOrder::Attempt,
+    );
+
+    let mut texts = Vec::new();
+    let decoded = round_trip_projection(&project(journal).unwrap(), &mut texts);
+    let [id0, id1, id2, id3] = [&e0, &e1, &e2, &e3].map(|raw| EventId::parse(raw).unwrap());
+    assert_eq!(
+        decoded.state().knowledge.ancestry.place(0),
+        Place::Sequenced(ChainId::from_index(0), ChainPos::from_index(0))
+    );
+    assert_eq!(
+        decoded.state().knowledge.ancestry.place(1),
+        Place::Linked(ChainId::from_index(1), ChainPos::from_index(0))
+    );
+    assert!(decoded.state().saw(id1, id0) && !decoded.state().saw(id0, id1));
+
+    let set_record = |eid: &str, dep: &str, priority: i64| Record {
+        value: event_value(
+            eid,
+            REPLICAS[0],
+            &[dep],
+            &e0,
+            "set",
+            &format!(r#"{{"fields":{{"priority":{priority}}}}}"#),
+        ),
+        replica: REPLICAS[0].to_owned(),
+        origin: "seg".to_owned(),
+        order: JournalOrder::Sequenced,
+    };
+    let extended = extend_with_texts(decoded, &texts, set_record(&e2, &e1, 1));
+    let redecoded = round_trip_projection(&extended, &mut texts);
+    let further = extend_with_texts(redecoded, &texts, set_record(&e3, &e2, 2));
+    let reloaded = round_trip_projection(&further, &mut texts);
+    for state in [further.state(), reloaded.state()] {
+        assert_eq!(state.knowledge.events.get(&id3).unwrap().deps(), &[id2]);
+        assert!(state.saw(id3, id0) && state.saw(id3, id1) && state.saw(id3, id2));
+        assert!(!state.saw(id1, id3) && !state.saw(id2, id3));
+    }
 }

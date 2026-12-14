@@ -1,76 +1,69 @@
-//! A completed merge remains its own snapshot while the link fails and retries later rounds.
-
-use std::sync::Arc;
-
-use beadroll_core::json::Object;
-use beadroll_store::{Endpoint, LockState, Settings, Workspace};
-use beadroll_test_support::{Machine, Sandbox, built_bead};
-
-use super::{Link, attempt_shaped, segment_shaped, stem};
-use crate::synchronise::SyncReport;
-use crate::{Error, locked};
 use std::path::Path;
 
+use beadroll_core::published::JournalPath;
+use beadroll_git::Oid;
+use beadroll_store::{LockState, Workspace};
+use beadroll_test_support::{Machine, Sandbox, built_bead};
+
+use super::stem;
+use crate::synchronise::RenameBaseline;
+use crate::testing::{machine_workspace, origin_link};
+use crate::tx::{with_lock_deferred, with_lock_keeping};
+use crate::{Error, locked};
+
 pub(super) fn fixture(faults: &str) -> (Sandbox, Workspace) {
-    let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let (sandbox, a) = Sandbox::new(built_bead()).with_tracker("a", "ex");
     a.bead(["create", "first"]);
-    let mut env = a.env(None, "codex");
-    env.insert("BEAD_FAILPOINTS".into(), faults.into());
-    let settings = Settings::from_process(
-        env,
-        Some(a.checkout().to_path_buf()),
-        std::env::var_os("HOME").unwrap_or_default(),
-        std::env::temp_dir(),
-        &|_| None,
-    )
-    .unwrap();
-    let store = a.store();
-    let ws = Workspace::new(
-        Arc::new(settings),
-        store.file_name().unwrap().to_str().unwrap(),
-        None,
-        Some(sandbox.origin().as_os_str().to_owned()),
-        Object::new(),
-    )
-    .unwrap();
+    let ws = machine_workspace(&sandbox, &a, faults);
     (sandbox, ws)
 }
 
 #[test]
 fn completed_merges_keep_their_state_and_counts_across_failed_rounds() {
     let (sandbox, ws) = fixture("");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
-    let first = locked(&ws, || -> Result<_, Error> {
+    let mut link = origin_link(&sandbox, &ws);
+    let mut baseline = RenameBaseline::Pending;
+    let (first, first_state) = with_lock_keeping(&ws, |_, deferred, out| -> Result<_, Error> {
         let tip = link.fetch()?;
-        link.merge_from(tip.as_deref(), SyncReport::Collect)
-    })
-    .unwrap();
-    assert_eq!(first.state.state().issues().count(), 1);
-    assert_eq!(first.pulled, 0);
-    let original_counts = first.facts.remote_counts.clone();
+        let mut merged = link
+            .merge_for_sync(tip.as_ref(), &mut baseline, deferred)
+            .map_err(|failed| failed.error)?;
+        out.keep(merged.state);
+        Ok((merged.pulled, std::mem::take(&mut *merged.facts)))
+    });
+    let (first_pulled, first_facts) = first.unwrap();
+    let first_state = first_state.unwrap();
+    assert_eq!(first_state.state().issues().count(), 1);
+    assert_eq!(first_pulled, 0);
+    let original_counts = first_facts.remote_counts.clone();
 
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     b.bead(["create", "second"]);
-    locked(&ws, || -> Result<(), Error> {
+    with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         assert!(
-            link.merge_from(Some("missing-tip"), SyncReport::Collect)
-                .is_err()
+            link.merge_for_sync(
+                Some(&Oid::parse(&"1".repeat(40)).unwrap()),
+                &mut baseline,
+                deferred
+            )
+            .is_err()
         );
         let tip = link.fetch()?;
-        let second = link.merge_from(tip.as_deref(), SyncReport::Collect)?;
+        let second = link
+            .merge_for_sync(tip.as_ref(), &mut baseline, deferred)
+            .map_err(|failed| failed.error)?;
         assert_eq!(
-            (second.pulled, second.state.state().issues().count()),
+            (
+                second.pulled,
+                second.state.as_ref().unwrap().state().issues().count()
+            ),
             (1, 2)
         );
         assert_eq!(link.unpublished_after(&second)?, 0);
         assert_ne!(second.facts.remote_counts, original_counts);
-        assert_eq!(first.state.state().issues().count(), 1);
-        assert_eq!(first.facts.remote_counts, original_counts);
-        // The compatibility API still exposes the latest merge's report on Link.
-        assert_eq!(link.merge(tip.as_deref())?, 0);
+        assert_eq!(first_state.state().issues().count(), 1);
+        assert_eq!(first_facts.remote_counts, original_counts);
+        assert_eq!(link.merge(tip.as_ref())?, 0);
         assert_eq!(link.remote_counts, second.facts.remote_counts);
         assert_eq!(link.unpublished()?, 0);
         Ok(())
@@ -78,16 +71,14 @@ fn completed_merges_keep_their_state_and_counts_across_failed_rounds() {
     .unwrap();
 }
 
-/// Public merge callers keep Link outside the lock; its retained projection must follow it.
-/// Dropping the retained view under the lock is the negative control for the same probe.
 #[test]
 fn public_merge_keeps_its_view_until_the_link_is_dropped() {
     let (sandbox, ws) = fixture("");
     for expected in [LockState::Locked, LockState::Unlocked] {
-        let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+        let mut link = origin_link(&sandbox, &ws);
         let observed = locked(&ws, || -> Result<_, Error> {
             let tip = link.fetch()?;
-            link.merge(tip.as_deref())?;
+            link.merge(tip.as_ref())?;
             let observed = link.retained.observe_drop(ws.dir.join("lock"));
             assert!(observed.lock().unwrap().is_empty());
             if expected == LockState::Locked {
@@ -103,13 +94,53 @@ fn public_merge_keeps_its_view_until_the_link_is_dropped() {
 
 #[test]
 fn published_paths_are_told_apart_by_their_shape() {
-    assert!(attempt_shaped("events/ab12cd34/claims/0190-ab.json"));
-    assert!(!attempt_shaped("events/ab12cd34/claims/0190-AB.json"));
-    assert!(!attempt_shaped("events/ab12cd34/claims/.json"));
-    assert!(!attempt_shaped("events//claims/x.json"));
-    assert!(segment_shaped("events/ab12cd34/000001.jsonl"));
-    assert!(!segment_shaped("events/ab12cd34/00a001.jsonl"));
-    assert!(!segment_shaped("events/ab12cd34/claims/000001.jsonl"));
+    assert!(JournalPath::is_canonical_attempt(
+        "events/ab12cd34/claims/0190-ab.json"
+    ));
+    assert!(!JournalPath::is_canonical_attempt(
+        "events/ab12cd34/claims/0190-AB.json"
+    ));
+    assert!(!JournalPath::is_canonical_attempt(
+        "events/ab12cd34/claims/.json"
+    ));
+    assert!(!JournalPath::is_canonical_attempt(
+        "events/ab12cd34/claims/..json"
+    ));
+    assert!(!JournalPath::is_canonical_attempt("events//claims/x.json"));
+    assert!(JournalPath::is_canonical_segment(
+        "events/ab12cd34/000001.jsonl"
+    ));
+    assert!(!JournalPath::is_canonical_segment(
+        "events/ab12cd34/00a001.jsonl"
+    ));
+    assert!(!JournalPath::is_canonical_segment(
+        "events/ab12cd34/claims/000001.jsonl"
+    ));
+    assert!(!JournalPath::is_canonical_segment(
+        "events/ab12cd34/../000001.jsonl"
+    ));
+    for machine in [
+        "",
+        ".",
+        "..",
+        "0000AB01",
+        "ab12cd3",
+        "ab12cd345",
+        "arbitrary-name",
+        "ab12\ncd3",
+        "ab12\tcd3",
+        "\"ab12cd\"",
+        "ab12 cd3",
+        "ab12\x01cd3",
+        "ab12cd3\0",
+        "caf\u{e9}0001",
+        "line\u{2028}sep",
+    ] {
+        let segment = format!("events/{machine}/000001.jsonl");
+        let attempt = format!("events/{machine}/claims/0190-ab.json");
+        assert!(!JournalPath::is_canonical_segment(&segment), "{segment:?}");
+        assert!(!JournalPath::is_canonical_attempt(&attempt), "{attempt:?}");
+    }
     assert_eq!(stem(Path::new("a/0190-ab.json")), "0190-ab");
     assert_eq!(stem(Path::new("a/.json")), ".json");
 }

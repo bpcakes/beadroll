@@ -1,0 +1,352 @@
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use beadroll_test_support::{Machine, plumbing_in};
+
+use super::fixture::{
+    PublishedJournal, TreePlacement, assert_journal_layout, assert_no_damaged_repos,
+    assert_sync_error_in_both_readers, both_readers, plant_raw_tree_entry_on, plant_replica_entry,
+    plant_segment_tag, planted_blobs, planted_segment_and_folder, publish_events_tree_on,
+    publish_root_tree_on, raw_tree_entry_literal, set_up, sync_with_reader,
+};
+use crate::fixtures::error_message;
+
+fn assert_unsafe_tree_refused(
+    machine: &Machine,
+    shim_path: Option<&std::ffi::OsStr>,
+    damaged_tip: &str,
+    expected: Option<&PublishedJournal>,
+    desc: &str,
+) {
+    let run = sync_with_reader(machine, shim_path);
+    assert!(!run.crashed(), "{desc}: {}", run.stderr);
+    let message = error_message(&run, "REMOTE_DAMAGED");
+    assert!(
+        message.contains(&format!(
+            "git update-ref refs/beads/journal <clean-commit> {damaged_tip}"
+        )),
+        "{desc}: {message}"
+    );
+    assert!(
+        message.contains(&format!(
+            "git update-ref -d refs/beads/journal {damaged_tip}"
+        )),
+        "{desc}: {message}"
+    );
+    assert_no_damaged_repos(machine, desc);
+    match expected {
+        Some(journal) => journal.check(machine, desc),
+        None => assert_journal_layout(machine, &BTreeSet::new(), desc),
+    }
+    let forbidden = machine.store().join("events").join("ffffffff");
+    assert!(
+        !forbidden.exists(),
+        "{desc}: {} was written",
+        forbidden.display()
+    );
+}
+
+#[test]
+fn unsafe_remote_tree_entries_are_refused_in_both_readers() {
+    let sandbox = crate::sandbox();
+    let existing = set_up(&sandbox);
+    let base_tip = sandbox.journal_tip();
+    let (segment_blob, planted_folder) = planted_segment_and_folder(&sandbox);
+    let expected = PublishedJournal::new(&existing);
+
+    let cases: [(&str, TreePlacement, &str, &[u8], &str); 4] = [
+        (
+            "parent-dir",
+            TreePlacement::UnderEvents,
+            "40000",
+            b"..",
+            &planted_folder,
+        ),
+        (
+            "dot-dir",
+            TreePlacement::UnderEvents,
+            "40000",
+            b".",
+            &planted_folder,
+        ),
+        (
+            "slash-blob",
+            TreePlacement::UnderEvents,
+            "100644",
+            b"../000001.jsonl",
+            &segment_blob,
+        ),
+        (
+            "root-slash-blob",
+            TreePlacement::AtRoot,
+            "100644",
+            b"events/ffffffff/000001.jsonl",
+            &segment_blob,
+        ),
+    ];
+    for (label, placement, mode, name, oid) in cases {
+        let damaged_tip = plant_raw_tree_entry_on(
+            &sandbox,
+            "refs/beads/journal",
+            &base_tip,
+            placement,
+            mode,
+            name,
+            oid,
+        );
+        both_readers(&sandbox, label, |suffix, shim_path| {
+            let fresh = Machine::new(&sandbox, &format!("fresh-{label}-{suffix}"));
+            for (tag, machine, journal) in [
+                ("fresh", &fresh, None),
+                ("existing", &existing, Some(&expected)),
+            ] {
+                assert_unsafe_tree_refused(
+                    machine,
+                    shim_path,
+                    &damaged_tip,
+                    journal,
+                    &format!("{tag} {label} ({suffix})"),
+                );
+            }
+        });
+    }
+}
+
+fn copy_loose_objects(from_git_dir: &Path, to_git_dir: &Path) {
+    let source = from_git_dir.join("objects");
+    let dest = to_git_dir.join("objects");
+    for entry in std::fs::read_dir(&source).expect("source objects") {
+        let entry = entry.expect("an object dir entry");
+        let name = entry.file_name();
+        let Some(text) = name.to_str() else {
+            continue;
+        };
+        if text.len() != 2 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let target_dir = dest.join(&name);
+        std::fs::create_dir_all(&target_dir).expect("destination fanout dir");
+        for object in std::fs::read_dir(entry.path()).expect("loose objects") {
+            let object = object.expect("a loose object");
+            let dst = target_dir.join(object.file_name());
+            if !dst.exists() {
+                std::fs::copy(object.path(), dst).expect("copied loose object");
+            }
+        }
+    }
+}
+
+#[test]
+fn empty_tree_entry_name_is_refused_in_both_readers() {
+    let sandbox = crate::sandbox();
+    let existing = set_up(&sandbox);
+    let base_tip = sandbox.journal_tip();
+    let (segment_blob, _) = planted_blobs(&sandbox);
+    let expected = PublishedJournal::new(&existing);
+    let damaged_tip = plant_raw_tree_entry_on(
+        &sandbox,
+        "refs/beads/journal",
+        &base_tip,
+        TreePlacement::UnderEvents,
+        "100644",
+        b"",
+        &segment_blob,
+    );
+    let sync_git = existing.store().join("sync.git");
+    copy_loose_objects(sandbox.origin(), &sync_git);
+    plumbing_in(
+        &sync_git,
+        &["update-ref", "refs/beads/remote", &damaged_tip],
+        None,
+    );
+
+    both_readers(&sandbox, "empty", |suffix, shim_path| {
+        assert_unsafe_tree_refused(
+            &existing,
+            shim_path,
+            &damaged_tip,
+            Some(&expected),
+            &format!("empty-name ({suffix})"),
+        );
+    });
+}
+
+#[test]
+fn unsafe_remote_tree_recovery_advice_shell_quotes_custom_ref() {
+    let sandbox = crate::sandbox();
+    let custom_ref = "refs/beads/team;ops";
+    let a = Machine::new(&sandbox, "quoted-ref-a");
+    std::fs::write(
+        a.checkout().join(".beadroll.json"),
+        format!("{{\"workspace\": \"quoted-ref-ws\", \"ref\": \"{custom_ref}\"}}\n"),
+    )
+    .unwrap();
+    a.bead(["init", "--prefix", "ex"]);
+    a.bead(["create", "published"]);
+    a.sync();
+    let base_tip = sandbox.origin_plumbing(&["rev-parse", custom_ref], None);
+    let (_, planted_folder) = planted_segment_and_folder(&sandbox);
+    let damaged_tip = plant_raw_tree_entry_on(
+        &sandbox,
+        custom_ref,
+        &base_tip,
+        TreePlacement::UnderEvents,
+        "40000",
+        b"..",
+        &planted_folder,
+    );
+    let run = a.run_json(["sync"]);
+    let message = error_message(&run, "REMOTE_DAMAGED");
+    assert!(
+        message.contains(&format!(
+            "git update-ref '{custom_ref}' <clean-commit> {damaged_tip}"
+        )),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!("git update-ref -d '{custom_ref}' {damaged_tip}")),
+        "{message}"
+    );
+}
+
+#[test]
+fn deep_valid_unrelated_subtree_syncs_in_both_readers() {
+    let sandbox = crate::sandbox();
+    let existing = set_up(&sandbox);
+    let tip = sandbox.journal_tip();
+    let leaf = sandbox.origin_blob(b"deep\n");
+    let path = format!("extra/{}leaf.txt", "d/".repeat(300));
+    sandbox.origin_plumbing(&["read-tree", &tip], None);
+    sandbox.origin_plumbing(
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{leaf},{path}"),
+        ],
+        None,
+    );
+    let root = sandbox.origin_plumbing(&["write-tree"], None);
+    let deep_tip = publish_root_tree_on(&sandbox, "refs/beads/journal", &tip, &root);
+    assert_eq!(
+        sandbox.origin_bytes(&["show", &format!("{deep_tip}:{path}")]),
+        b"deep\n"
+    );
+
+    let expected = PublishedJournal::new(&existing);
+    both_readers(&sandbox, "deep", |suffix, shim_path| {
+        let fresh = Machine::new(&sandbox, &format!("fresh-deep-{suffix}"));
+        for machine in [&fresh, &existing] {
+            let run = sync_with_reader(machine, shim_path);
+            assert_eq!(run.returncode(), 0, "deep ({suffix}): {}", run.stderr);
+            expected.check(machine, &format!("deep ({suffix})"));
+        }
+    });
+    assert_eq!(sandbox.journal_tip(), deep_tip);
+}
+
+#[test]
+fn shared_subtree_dag_hits_tree_size_limit_as_git_error_on_kept_and_fallback_readers() {
+    let sandbox = crate::sandbox();
+    set_up(&sandbox);
+    let tip = sandbox.journal_tip();
+    let events = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:events")], None);
+    let manifest = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:manifest.json")], None);
+
+    let blob = sandbox.origin_blob(b"leaf\n");
+    let mut dag = sandbox.origin_tree(&format!("100644 blob {blob}\tleaf.txt\n"));
+    for _ in 0..22 {
+        dag = sandbox.origin_tree(&format!("040000 tree {dag}\ta\n040000 tree {dag}\tb\n"));
+    }
+    let root_entries = format!(
+        "040000 tree {events}\tevents\n040000 tree {dag}\textra\n100644 blob {manifest}\tmanifest.json\n"
+    );
+    let root_tree = sandbox.origin_tree(&root_entries);
+    let _dag_tip = publish_root_tree_on(&sandbox, "refs/beads/journal", &tip, &root_tree);
+
+    both_readers(&sandbox, "dag", |suffix, path| {
+        let machine = Machine::new(&sandbox, &format!("dag-{suffix}"));
+        let run = sync_with_reader(&machine, path);
+        assert!(!run.crashed(), "{}", run.stderr);
+        run.assert_error_code("GIT_ERROR");
+        assert!(
+            run.stderr.contains("maximum tree listing size"),
+            "{}",
+            run.stderr
+        );
+    });
+}
+
+#[test]
+fn malformed_remote_tree_encoding_is_reported_distinctly_from_unsafe_entry_name() {
+    let sandbox = crate::sandbox();
+    let existing = set_up(&sandbox);
+    let tip = sandbox.journal_tip();
+    let blob = sandbox.origin_blob(b"x\n");
+    let raw_bad_mode = raw_tree_entry_literal("200000", b"000001.jsonl", &blob);
+    let bad_machine = sandbox.literal_tree(&raw_bad_mode);
+    let bad_events = sandbox.origin_tree(&format!("040000 tree {bad_machine}\t0000ab01\n"));
+    let _ = publish_events_tree_on(&sandbox, "refs/beads/journal", &tip, &bad_events);
+
+    let failed = existing.run_json(["sync"]);
+    let message = error_message(&failed, "REMOTE_DAMAGED");
+    assert!(
+        message.contains("malformed encoding that cannot be parsed"),
+        "{message}"
+    );
+    assert!(!message.contains("unsafe entry name"), "{message}");
+}
+
+#[test]
+fn directory_entry_pointing_to_blob_reports_remote_damaged_in_both_readers() {
+    let sandbox = crate::sandbox();
+    let existing = set_up(&sandbox);
+    let tip = sandbox.journal_tip();
+    let blob = sandbox.origin_blob(b"not a tree\n");
+    plant_replica_entry(&sandbox, &existing, &tip, b"0000ab01", &blob, &[]);
+    assert_sync_error_in_both_readers(
+        &sandbox,
+        &existing,
+        "wrong-type-blob",
+        "REMOTE_DAMAGED",
+        &format!("references blob object {blob} as a tree"),
+    );
+}
+
+#[test]
+fn peelable_wrong_kind_objects_report_remote_damaged_in_both_readers() {
+    let sandbox = crate::sandbox();
+    let existing = set_up(&sandbox);
+    let tip = sandbox.journal_tip();
+
+    // 1. Directory entry pointing to a commit object (peelable by `git cat-file tree`).
+    let dir_commit = plant_replica_entry(&sandbox, &existing, &tip, b"0000ab01", &tip, &[]);
+    assert_sync_error_in_both_readers(
+        &sandbox,
+        &existing,
+        "wrong-type-commit-dir",
+        "REMOTE_DAMAGED",
+        &format!("references commit object {tip} as a tree"),
+    );
+
+    // 2. File entry pointing to an annotated tag targeting a blob (peelable by `git cat-file blob`).
+    let blob = sandbox.origin_blob(b"{}\n");
+    let tag_body = format!(
+        "object {blob}\ntype blob\ntag blob-tag\ntagger bead <bead@localhost> 0 +0000\n\npeelable\n"
+    );
+    let tag = plant_segment_tag(
+        &sandbox,
+        &existing,
+        &dir_commit,
+        b"0000ab02",
+        &tag_body,
+        Some(&blob),
+    );
+    assert_sync_error_in_both_readers(
+        &sandbox,
+        &existing,
+        "wrong-type-tag-blob",
+        "REMOTE_DAMAGED",
+        &format!("references tag object {tag} as a blob"),
+    );
+}

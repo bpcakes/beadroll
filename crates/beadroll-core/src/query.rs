@@ -1,111 +1,160 @@
-//! Queries over state: conflicts, blockers (listed for one issue here, and for every issue at once
-//! in [`blockers`]), descendants and subtrees, readiness (judged for one issue here, and for every
-//! issue at once in [`readiness`]) and waits-for cycles.
-
 mod blockers;
+mod close_impact;
+mod components;
+mod cycles;
+mod dag;
+#[cfg(test)]
+mod fixture;
+mod hierarchy;
+mod leverage;
 mod loops;
 mod readiness;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::hash::Hash;
 
 use crate::event::{BLOCKS, DONE, Field, PARENT_CHILD, status};
 use crate::id::EventId;
-use crate::json::{self, Format, Object, Value};
-use crate::state::{Edge, HydratedIssue, IdMap, Issue, State, Texts};
+use crate::json::{self, Fields, Format, Int, Object, Value};
+use crate::state::{HydratedIssue, Issue, Register, State, Texts};
 use crate::time::event_time;
 
 pub use blockers::BlockerLists;
+pub use close_impact::{BeforeClose, CloseImpact};
+pub use cycles::find_cycles;
+pub use hierarchy::{
+    HierarchyTree, IssueNeighborhood, NodeMarker, TreeEntry, TreePosition, TreeScope,
+};
+pub use leverage::{Bottleneck, EpicProgress, IssueLeverage, Leverage, SortOrder, sort_recent};
 pub use loops::{GraphChange, OtherParents};
 pub use readiness::Readiness;
 
-/// At most this many cycles are reported.
-pub(crate) const MAX_CYCLES: usize = 200;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subtree {
+    IncludingRoot,
+    DescendantsOnly,
+}
 
-/// Whether this dependency type blocks its issue until the target is done.
+const MAX_CYCLES: usize = 200;
+
 pub fn blocking(kind: &str) -> bool {
     kind == BLOCKS
 }
 
-/// One value of a disputed field.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Alternative {
-    /// The value (for `status`, the status alone).
     pub value: Value,
-    /// For a done `status`, the reason it was closed with, when it was given one.
     pub close_reason: Option<Value>,
-    /// Who wrote it.
     pub by: String,
-    /// When.
     pub at: String,
-    /// The event that wrote it.
     pub event: EventId,
 }
 
 impl Alternative {
-    /// As a JSON object, in field order.
     pub fn to_value(&self) -> Object {
-        let mut out = Object::new();
-        out.insert("value".into(), self.value.clone());
-        if let Some(reason) = &self.close_reason {
-            out.insert("close_reason".into(), reason.clone());
-        }
-        out.insert("by".into(), Value::from(self.by.as_str()));
-        out.insert("at".into(), Value::from(self.at.as_str()));
-        out.insert("event".into(), Value::from(self.event.to_string()));
-        out
+        self.clone().into_value()
+    }
+
+    pub fn into_value(self) -> Object {
+        Fields::new()
+            .with("value", self.value)
+            .with_some("close_reason", self.close_reason)
+            .with("by", self.by)
+            .with("at", self.at)
+            .with("event", self.event.to_string())
+            .into_object()
     }
 }
 
-/// Which edges a cycle follows.
+crate::json::from_object! {
+    &Alternative => to_value,
+    Alternative => into_value,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edges {
-    /// `blocks` dependencies, and parent to child (br's rule, used by `bead dep cycles`).
     WaitsFor,
-    /// `blocks` dependencies only.
     Blocking,
 }
 
-/// Which issues readiness considers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadyScope {
-    /// Every issue.
     All,
-    /// The issues beneath one (its descendants through parent-child edges, itself excluded).
     Subtree(EventId),
 }
 
 impl State {
-    /// Fields two writers changed without seeing each other, with every alternative, in the order
-    /// the issue's registers were made. The issue must be hydrated so long-field alternatives
-    /// cannot disappear from the answer; [`State::disputed_fields`] needs no texts.
-    pub fn conflicts(&self, issue: HydratedIssue<'_>) -> Vec<(Field, Vec<Alternative>)> {
-        let mut out = Vec::new();
-        for (field, register) in issue.registers() {
-            if split(*field, register) {
-                let alternatives = register
-                    .iter()
-                    .map(|(event, value)| Alternative {
-                        value: shown(*field, value),
-                        close_reason: given_reason(*field, value),
-                        by: self.who(*event),
-                        at: event_time(event.millis()),
-                        event: *event,
-                    })
-                    .collect();
-                out.push((*field, alternatives));
-            }
+    fn alternative(
+        &self,
+        event: EventId,
+        value: Value,
+        close_reason: Option<Value>,
+    ) -> Alternative {
+        Alternative {
+            value,
+            close_reason,
+            by: self.who(event),
+            at: event_time(event.millis()),
+            event,
         }
-        out
     }
 
-    /// The fields of `issue` two writers set differently ([`State::conflicts`]), in the order its
-    /// registers were made; for an issue whose texts were not read, its long fields as its texts
-    /// were when written, after the others (roll-lqjj.6).
+    fn alternatives(&self, register: &Register) -> Vec<Alternative> {
+        match register {
+            Register::Value(_, tags) => tags
+                .iter()
+                .map(|(event, value)| self.alternative(*event, value.clone(), None))
+                .collect(),
+            Register::Status(tags) => tags
+                .iter()
+                .map(|(event, entry)| {
+                    self.alternative(
+                        *event,
+                        entry.status.clone(),
+                        entry.conflict_reason().cloned(),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    pub fn conflicts(&self, issue: HydratedIssue<'_>) -> Vec<(Field, Vec<Alternative>)> {
+        issue
+            .registers()
+            .iter()
+            .filter(|register| split(register))
+            .map(|register| (register.field(), self.alternatives(register)))
+            .collect()
+    }
+
+    pub fn status_conflicts(&self, issue: &Issue) -> Vec<Alternative> {
+        issue
+            .registers()
+            .get(Field::Status)
+            .filter(|register| split(register))
+            .map(|register| self.alternatives(register))
+            .unwrap_or_default()
+    }
+
+    pub fn status_event_reason(&self, issue: HydratedIssue<'_>, event: EventId) -> Option<String> {
+        let raw = issue.as_issue();
+        if let Some(reason) = raw
+            .registers()
+            .get(Field::Status)
+            .and_then(Register::as_status)
+            .and_then(|tags| tags.iter().find(|(id, _)| **id == event))
+            .and_then(|(_, entry)| entry.close_reason.as_ref())
+            .filter(|reason| reason.truthy())
+            .map(crate::text::str_of)
+        {
+            return Some(reason);
+        }
+        raw.reopen_note_for(event).map(|note| note.reason.clone())
+    }
+
     pub fn disputed_fields(&self, issue: &Issue) -> Vec<Field> {
         let mut out: Vec<Field> = (issue.registers().iter())
-            .filter(|(field, register)| split(**field, register))
-            .map(|(field, _)| *field)
+            .filter(|register| split(register))
+            .map(Register::field)
             .collect();
         if let Texts::There(stored) = issue.texts() {
             out.extend(stored.disputed.iter().copied());
@@ -113,18 +162,16 @@ impl State {
         out
     }
 
-    /// Whether a field of `issue` is disputed.
     pub fn disputed(&self, issue: &Issue, field: Field) -> bool {
         self.disputed_fields(issue).contains(&field)
     }
 
-    /// Finished for the purposes of unblocking others. A disputed status does not count.
     pub fn is_done(&self, issue: &Issue) -> bool {
         DONE.contains(&issue.status()) && !self.disputed(issue, Field::Status)
     }
 
-    /// Whether `start` already waits, directly or not, for `goal`.
-    pub fn reaches(&self, start: EventId, goal: EventId) -> bool {
+    #[cfg(test)]
+    pub(crate) fn reaches(&self, start: EventId, goal: EventId) -> bool {
         let (mut stack, mut seen) = (vec![start], HashSet::new());
         while let Some(uid) = stack.pop() {
             if uid == goal {
@@ -138,20 +185,22 @@ impl State {
         false
     }
 
-    /// The issues `issue` names as parents, by sorted edge.
     pub fn parents_of(&self, issue: &Issue) -> Vec<&Issue> {
-        let mut edges: Vec<&Edge> = issue.deps().keys().collect();
-        edges.sort();
-        edges
-            .into_iter()
-            .filter(|edge| edge.kind() == PARENT_CHILD)
-            .filter_map(|edge| self.target(edge.to()))
+        self.sorted_targets(issue, |kind| kind == PARENT_CHILD)
             .collect()
     }
 
-    /// Every issue beneath `uid`: its children, theirs, and so on, through every parent link and
-    /// whatever the issues in between are. Only parent-child edges count, and `uid` itself is never
-    /// among them, even when a merged cycle leads back.
+    fn sorted_targets(
+        &self,
+        issue: &Issue,
+        include: impl Fn(&str) -> bool,
+    ) -> impl Iterator<Item = &Issue> {
+        issue
+            .deps()
+            .sorted_matching(include)
+            .filter_map(|edge| self.target(edge.to()))
+    }
+
     pub fn descendants(&self, uid: EventId) -> BTreeSet<EventId> {
         let mut found = BTreeSet::new();
         let mut stack: Vec<EventId> = self.children(uid).to_vec();
@@ -163,13 +212,15 @@ impl State {
         found
     }
 
-    /// Each of `roots` and every issue beneath it, as [`State::descendants`] finds them, each once
-    /// and after every issue beneath it: children in the order replay made them, which is the
-    /// order of their creates (never their ids', which share a millisecond in random order), roots
-    /// in the order given. A merged cycle is followed until it leads back to an issue already
-    /// listed. The walk keeps its own stack, so a deep tree cannot overflow the thread's.
+    pub fn subtree(&self, root: EventId, mode: Subtree) -> BTreeSet<EventId> {
+        let mut set = self.descendants(root);
+        if mode == Subtree::IncludingRoot {
+            set.insert(root);
+        }
+        set
+    }
+
     pub fn subtrees_leaf_up(&self, roots: &[EventId]) -> Vec<EventId> {
-        // the children still to visit, the last made first so that the first made pops first
         let pending = |uid: EventId| {
             let mut children = self.children(uid).to_vec();
             children.reverse();
@@ -196,55 +247,40 @@ impl State {
         listed
     }
 
-    /// The `blocks` targets of `issue` that are issues and not done, by sorted edge.
-    pub fn direct_blockers(&self, issue: &Issue) -> Vec<&Issue> {
-        let mut edges: Vec<&Edge> = issue.deps().keys().collect();
-        edges.sort();
-        edges
-            .into_iter()
-            .filter(|edge| blocking(edge.kind()))
-            .filter_map(|edge| self.target(edge.to()))
-            .filter(|target| !self.is_done(target))
-            .collect()
+    pub(crate) fn direct_predecessors(
+        &self,
+        issue: &Issue,
+        scope: TreeScope,
+    ) -> impl Iterator<Item = &Issue> {
+        self.sorted_targets(issue, blocking)
+            .filter(move |target| scope.includes(self, target))
     }
 
-    /// br's readiness rule: prerequisites block directly; an epic (only an epic) waits for its open
-    /// children; and an ancestor held by a prerequisite holds its descendants. Sorted by key.
-    pub fn open_blockers(&self, issue: &Issue) -> Vec<&Issue> {
-        let mut found: HashMap<EventId, &Issue> = self
-            .direct_blockers(issue)
-            .into_iter()
-            .map(|b| (b.uid(), b))
-            .collect();
+    fn predecessors(&self, issue: &Issue, scope: TreeScope) -> Vec<&Issue> {
+        let mut found = HashMap::new();
+        let mut add = |source: &Issue| {
+            for target in self.direct_predecessors(source, scope) {
+                found.insert(target.uid(), target);
+            }
+        };
+        add(issue);
+        self.ancestors_in(issue, TreeScope::Open).for_each(add);
         if issue.issue_type() == "epic" {
-            for child in self.children(issue.uid()) {
-                if let Some(child) = self.issue(*child).filter(|child| !self.is_done(child)) {
-                    found.insert(child.uid(), child);
+            for &uid in self.children(issue.uid()) {
+                if let Some(child) = self.issue(uid).filter(|child| scope.includes(self, child)) {
+                    found.insert(uid, child);
                 }
             }
         }
-        let mut seen = HashSet::from([issue.uid()]);
-        let mut queue = self.parents_of(issue);
-        while let Some(parent) = queue.pop() {
-            if seen.contains(&parent.uid()) || self.is_done(parent) {
-                continue;
-            }
-            seen.insert(parent.uid());
-            found.extend(
-                self.direct_blockers(parent)
-                    .into_iter()
-                    .map(|b| (b.uid(), b)),
-            );
-            queue.extend(self.parents_of(parent));
-        }
-        let mut blockers: Vec<&Issue> = found.into_values().collect();
-        blockers.sort_by(|a, b| a.key().cmp(b.key()));
-        blockers
+        let mut predecessors: Vec<_> = found.into_values().collect();
+        predecessors.sort_by_key(|issue| issue.key());
+        predecessors
     }
 
-    /// Whether `issue` is ready, with `held` the tracker's [`State::readiness`]: open, nobody holds
-    /// it, nothing blocks it and its status is not disputed. The one rule `ready`, `prime`'s count
-    /// and [`State::ready`] keep.
+    pub fn open_blockers(&self, issue: &Issue) -> Vec<&Issue> {
+        self.predecessors(issue, TreeScope::Open)
+    }
+
     pub fn is_ready(&self, held: &Readiness<'_>, issue: &Issue) -> bool {
         issue.status() == status::OPEN
             && issue.claim().is_none()
@@ -252,10 +288,6 @@ impl State {
             && !self.disputed(issue, Field::Status)
     }
 
-    /// What `bead ready` lists: open issues in scope that nobody holds, nothing blocks and whose
-    /// status is not disputed, by priority, then creation time, then key. Readiness is judged on the
-    /// whole tracker, so a blocker outside the scope still holds an issue inside it, and once for
-    /// every issue ([`State::readiness`]) rather than candidate by candidate.
     pub fn ready(&self, scope: ReadyScope) -> Vec<&Issue> {
         let beneath = match scope {
             ReadyScope::All => None,
@@ -275,27 +307,32 @@ impl State {
         items
     }
 
-    /// Every elementary cycle of the graph (Johnson's algorithm), each written from its smallest
-    /// member's key, at most [`MAX_CYCLES`] of them.
     pub fn cycles(&self, edges: Edges) -> Vec<Vec<String>> {
+        self.cycles_in(edges, None)
+    }
+
+    pub fn cycles_in(&self, edges: Edges, scope: Option<&BTreeSet<EventId>>) -> Vec<Vec<String>> {
+        let within = |uid: &EventId| scope.is_none_or(|allowed| allowed.contains(uid));
         let follow = |uid: &EventId| -> Vec<EventId> {
             match edges {
-                Edges::WaitsFor => self.waits_for(*uid),
+                Edges::WaitsFor => self.waits_for(*uid).into_iter().filter(within).collect(),
                 Edges::Blocking => {
                     let Some(issue) = self.issue(*uid) else {
                         return Vec::new();
                     };
-                    let mut targets: Vec<&Edge> = issue.deps().keys().collect();
-                    targets.sort();
-                    targets
-                        .into_iter()
-                        .filter(|edge| blocking(edge.kind()))
-                        .filter_map(|edge| edge.to().id().filter(|to| self.issues.contains_key(to)))
+                    issue
+                        .deps()
+                        .sorted_matching(blocking)
+                        .filter_map(|edge| {
+                            edge.to()
+                                .id()
+                                .filter(|to| self.issues.contains_key(to) && within(to))
+                        })
                         .collect()
                 }
             }
         };
-        let mut nodes: Vec<EventId> = self.issues.keys().copied().collect();
+        let mut nodes: Vec<EventId> = self.issues.keys().copied().filter(within).collect();
         nodes.sort_unstable();
         find_cycles(&nodes, &follow)
             .into_iter()
@@ -312,201 +349,47 @@ impl State {
     }
 }
 
-/// Sorts as `bead list` and `bead ready` list: by priority (`true` is 1), creation time, then key.
 pub fn sort_for_listing(items: &mut [&Issue]) {
-    items.sort_by(|a, b| {
-        (a.priority().cmp(&b.priority()))
-            .then_with(|| created(a).cmp(created(b)))
-            .then_with(|| a.key().cmp(b.key()))
-    });
-}
-
-/// When an issue was created, as listings sort it: borrowed, since a sort asks it of each issue
-/// about log₂ N times (roll-lqjj.24).
-fn created(issue: &Issue) -> &str {
-    (issue.get(Field::CreatedAt))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-}
-
-/// What a register of `field` shows of `value`: a status register's status, any other's value.
-fn shown(field: Field, value: &Value) -> Value {
-    if field == Field::Status {
-        value.get("status").cloned().unwrap_or(Value::Null)
+    if items.len() <= 4 {
+        items.sort_by(|a, b| {
+            a.priority()
+                .cmp(&b.priority())
+                .then_with(|| creation_and_key(a).cmp(&creation_and_key(b)))
+        });
     } else {
-        value.clone()
+        items.sort_by_cached_key(|issue| listing_key(issue));
     }
 }
 
-/// The reason a `status` value of a close was closed with, when it was given one: what tells two
-/// closes apart, beside the status. A delete's reason is not one: two deletes are one tombstone,
-/// each reason kept in `delete_reason`, as the maintainer's decision is of closes alone.
-fn given_reason(field: Field, value: &Value) -> Option<Value> {
-    (field == Field::Status && value.get("status") == Some(&Value::from(status::CLOSED)))
-        .then(|| value.get("close_reason"))
-        .flatten()
-        .filter(|reason| reason.truthy())
-        .cloned()
+fn listing_key(issue: &Issue) -> (Int, (&str, &str)) {
+    (issue.priority().number(), creation_and_key(issue))
 }
 
-/// What two values of `field` are compared by: a `status` by the status and the reason it was
-/// closed with (two closes with different reasons are a conflict, settled by a close that saw
-/// both), never by `closed_at`, which two closes give apart always; any other field whole.
-fn compared(field: Field, value: &Value) -> Value {
-    match given_reason(field, value) {
-        Some(reason) => Value::from(vec![shown(field, value), reason]),
-        None => shown(field, value),
-    }
+fn creation_and_key(issue: &Issue) -> (&str, &str) {
+    let created = issue
+        .get(Field::CreatedAt)
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    (created, issue.key())
 }
 
-/// Whether `register`, of `field`, holds values two writers left different, as conflicts compare
-/// them: what a projection keeps of a long field whose texts it has not read (roll-lqjj.6).
-pub(crate) fn split(field: Field, register: &IdMap<Value>) -> bool {
+pub(crate) fn split(register: &Register) -> bool {
     register.len() > 1 && {
-        let distinct: HashSet<String> = (register.values())
-            .map(|value| dumps(&compared(field, value)))
-            .collect();
-        distinct.len() > 1
+        match register {
+            Register::Value(_, tags) => {
+                let distinct: HashSet<String> = tags.values().map(dumps).collect();
+                distinct.len() > 1
+            }
+            Register::Status(tags) => {
+                let distinct: HashSet<(String, Option<String>)> = (tags.values())
+                    .map(|entry| (dumps(&entry.status), entry.conflict_reason().map(dumps)))
+                    .collect();
+                distinct.len() > 1
+            }
+        }
     }
 }
 
-/// Sorted-key JSON used to compare conflicting values.
 fn dumps(value: &Value) -> String {
     json::write(value, Format::SORTED_ASCII).unwrap_or_else(|_| format!("{value:?}"))
-}
-
-/// Tarjan's strongly connected components, without recursion, over `nodes` in order: only the
-/// components that can hold a cycle, each sorted.
-pub(crate) fn strongly_connected<N, F>(nodes: &[N], edges: &F) -> Vec<Vec<N>>
-where
-    N: Clone + Ord + Hash,
-    F: Fn(&N) -> Vec<N>,
-{
-    let mut index: HashMap<N, usize> = HashMap::new();
-    let mut low: HashMap<N, usize> = HashMap::new();
-    let (mut on_stack, mut stack, mut out) = (HashSet::new(), Vec::new(), Vec::new());
-    for root in nodes {
-        if index.contains_key(root) {
-            continue;
-        }
-        let mut work = vec![(root.clone(), edges(root).into_iter())];
-        index.insert(root.clone(), index.len());
-        low.insert(root.clone(), index.len() - 1);
-        stack.push(root.clone());
-        on_stack.insert(root.clone());
-        while let Some((node, children)) = work.last_mut() {
-            let node = node.clone();
-            if let Some(child) = children.next() {
-                if !index.contains_key(&child) {
-                    let at = index.len();
-                    index.insert(child.clone(), at);
-                    low.insert(child.clone(), at);
-                    stack.push(child.clone());
-                    on_stack.insert(child.clone());
-                    let next = edges(&child).into_iter();
-                    work.push((child, next));
-                } else if on_stack.contains(&child) {
-                    let reached = index.get(&child).copied().unwrap_or(usize::MAX);
-                    if let Some(own) = low.get_mut(&node) {
-                        *own = (*own).min(reached);
-                    }
-                }
-                continue;
-            }
-            work.pop();
-            let node_low = low.get(&node).copied().unwrap_or(usize::MAX);
-            if let Some((parent, _)) = work.last()
-                && let Some(parent_low) = low.get_mut(parent)
-            {
-                *parent_low = (*parent_low).min(node_low);
-            }
-            if Some(&node_low) == index.get(&node) {
-                let mut component = Vec::new();
-                while let Some(member) = stack.pop() {
-                    on_stack.remove(&member);
-                    let last = member == node;
-                    component.push(member);
-                    if last {
-                        break;
-                    }
-                }
-                if component.len() > 1 || edges(&node).contains(&node) {
-                    component.sort();
-                    out.push(component);
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Enumerates elementary cycles using iterative Johnson's algorithm. Each begins at its smallest
-/// member; return at most [`MAX_CYCLES`] in deterministic traversal order.
-pub fn find_cycles<N, F>(nodes: &[N], edges: &F) -> Vec<Vec<N>>
-where
-    N: Clone + Ord + Hash,
-    F: Fn(&N) -> Vec<N>,
-{
-    let mut cycles: Vec<Vec<N>> = Vec::new();
-    let mut components = strongly_connected(nodes, edges);
-    while cycles.len() < MAX_CYCLES {
-        let Some(component) = components.pop() else {
-            break;
-        };
-        let mut component: BTreeSet<N> = component.into_iter().collect();
-        let Some(start) = component.first().cloned() else {
-            continue;
-        };
-        let inside = |uid: &N, component: &BTreeSet<N>| -> Vec<N> {
-            edges(uid)
-                .into_iter()
-                .filter(|to| component.contains(to))
-                .collect()
-        };
-        let mut path = vec![start.clone()];
-        let mut blocked: HashSet<N> = HashSet::from([start.clone()]);
-        let mut closed: HashSet<N> = HashSet::new();
-        let mut unblock_later: HashMap<N, BTreeSet<N>> = HashMap::new();
-        let mut work = vec![(start.clone(), inside(&start, &component).into_iter())];
-        while cycles.len() < MAX_CYCLES {
-            let Some((node, children)) = work.last_mut() else {
-                break;
-            };
-            let node = node.clone();
-            if let Some(child) = children.next() {
-                if child == start {
-                    cycles.push(path.clone());
-                    closed.extend(path.iter().cloned());
-                } else if !blocked.contains(&child) {
-                    path.push(child.clone());
-                    blocked.insert(child.clone());
-                    closed.remove(&child);
-                    let next = inside(&child, &component).into_iter();
-                    work.push((child, next));
-                }
-                continue;
-            }
-            work.pop();
-            path.pop();
-            if closed.contains(&node) {
-                // A cycle went through here: everything waiting on it may try again.
-                let mut queue = vec![node];
-                while let Some(unblocked) = queue.pop() {
-                    if blocked.remove(&unblocked) {
-                        queue.extend(unblock_later.remove(&unblocked).unwrap_or_default());
-                    }
-                }
-            } else {
-                for to in inside(&node, &component) {
-                    unblock_later.entry(to).or_default().insert(node.clone());
-                }
-            }
-        }
-        // Cycles through `start` are all found; the rest live in what remains.
-        component.remove(&start);
-        let remaining: Vec<N> = component.iter().cloned().collect();
-        let within = |uid: &N| inside(uid, &component);
-        components.extend(strongly_connected(&remaining, &within));
-    }
-    cycles
 }

@@ -1,17 +1,7 @@
-//! G43: a record renamed in a merge exports its dependencies under its own id.
-//!
-//! When a record imported on two machines is renamed in the merge (ex-a -> ex-aX), the renamed
-//! copy's still-unresolved imported dependency is exported with issue_id 'ex-a', the other
-//! record's id; br refuses the whole file ('dependency issue_id ... does not match import issue
-//! ...').
-
 use std::collections::BTreeSet;
 
-use beadroll_test_support::{Json, Machine, json, json_line, parse_json};
+use beadroll_test_support::{Json, Machine, json, json_record, parse_json};
 
-/// G43: every exported dependency names its own record (issue_id == id), including a
-/// still-dangling imported dependency of a record that was renamed because two machines
-/// imported the same key.
 #[test]
 fn unresolved_dependency_is_exported_under_the_records_own_id() {
     let sandbox = crate::sandbox();
@@ -36,20 +26,16 @@ fn unresolved_dependency_is_exported_under_the_records_own_id() {
         "dependencies": [dep],
     });
     let path = sandbox.root().join("ext.jsonl");
-    let line = json_line(&rec) + "\n";
+    let line = json_record(&rec);
     std::fs::write(&path, line).unwrap();
     let path = path.to_str().expect("a UTF-8 path");
-    let m1 = Machine::new(&sandbox, "m1");
-    m1.bead(["init", "--prefix", "ex"]);
-    m1.bead(["sync"]);
-    let m2 = Machine::new(&sandbox, "m2");
-    m2.bead(["sync"]);
+    let m1 = Machine::new(&sandbox, "m1").initialized("ex").synced();
+    let m2 = Machine::new(&sandbox, "m2").synced();
     m1.bead(["import", path]);
     m2.bead(["import", path]);
     for machine in [&m1, &m2, &m1, &m2] {
-        machine.bead(["sync"]);
+        machine.sync();
     }
-    // The records are ASCII and have no line separator other than newline.
     let records: Vec<Json> = m1
         .export()
         .lines()
@@ -71,7 +57,6 @@ fn unresolved_dependency_is_exported_under_the_records_own_id() {
     }
 }
 
-/// The text `record[key]`, which must be there.
 fn member(record: &Json, key: &str) -> String {
     let value = record.get(key).and_then(Json::as_str);
     value

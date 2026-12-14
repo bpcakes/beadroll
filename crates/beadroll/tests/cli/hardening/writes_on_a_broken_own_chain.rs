@@ -1,24 +1,8 @@
-//! G64: writes on a broken own chain are refused with a structured error and write nothing.
+use beadroll_core::json::write;
+use beadroll_test_support::{Json, Machine, parse_json, tail};
 
-use beadroll_core::json::{Format, Style, write};
-use beadroll_test_support::{Json, Machine, code, parse_json, segments_in};
+use crate::fixtures::{COMPACT_ASCII, first_own_segment};
 
-/// Compact, ASCII-escaped JSON.
-const COMPACT_ASCII: Format = Format {
-    style: Style::Compact,
-    ascii: true,
-    sorted: false,
-};
-
-/// The last `count` Unicode scalar values of `text`.
-fn tail(text: &str, count: usize) -> String {
-    let skip = text.chars().count().saturating_sub(count);
-    text.chars().skip(skip).collect()
-}
-
-/// `event` made the first of a chain of its own, as a copied identity or a write made while the
-/// journal directory could not be listed leaves one: its id (and the issue it creates) the
-/// same but for the last 12 digits, no causes, and the key `cb-forked`.
 fn forked(event: &mut Json) {
     let Json::Object(members) = event else {
         panic!("an event is an object: {event:?}");
@@ -34,49 +18,34 @@ fn forked(event: &mut Json) {
     data.insert("key".into(), Json::from("cb-forked"));
 }
 
-/// G64: once this machine's own journal has an event that does not build on its predecessor
-/// (a copied identity, or a write made while the journal directory could not be listed),
-/// every later local write would be inert on replay. `create` then answers `JOURNAL_FORK`
-/// and appends nothing (it crashed with a KeyError at `cmd_create`'s
-/// `tx.state.issues[uid]`), and `update` does not exit 0 having changed nothing (other writes,
-/// update, comments and close, exited 0, appended an event and changed nothing).
 #[test]
 fn create_on_a_broken_own_chain_is_a_structured_error_and_writes_nothing() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "cb"]);
-    let created = a.bead(["create", "before the break"]).expect("a result");
+    let a = Machine::new(&sandbox, "a").initialized("cb");
+    let created = a.expect_json(["create", "before the break"]);
     let key = created["id"].as_str().expect("an id");
-    let info = a.bead(["info"]).expect("bead info prints a record");
-    let own = info.get("machine").expect("info's machine");
-    let own = own.as_str().expect("a machine id");
-    let segment = segments_in(&a.store().join("events").join(own))
-        .into_iter()
-        .next()
-        .expect("a segment of the machine's own journal");
+    let segment = first_own_segment(&a);
     let text = std::fs::read_to_string(&segment).unwrap();
-    // The events are ASCII and have no line separator other than newline.
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     let mut bad = parse_json(lines.last().expect("an event")).unwrap();
     forked(&mut bad);
     lines.push(write(&bad, COMPACT_ASCII).unwrap());
     std::fs::write(&segment, lines.join("\n") + "\n").unwrap();
     let before = std::fs::read_to_string(&segment).unwrap();
-    let proc = a.run(["create", "after the break", "--json"]);
+    let proc = a.run_json(["create", "after the break"]);
     assert!(
         !proc.crashed(),
         "create on a broken own chain crashed:\n{}",
         tail(&proc.stderr, 400)
     );
-    assert_eq!(proc.returncode(), 1, "{}", proc.stdout);
-    assert_eq!(code(&proc), "JOURNAL_FORK");
+    proc.assert_exit(1).assert_error_code("JOURNAL_FORK");
     assert_eq!(
         std::fs::read_to_string(&segment).unwrap(),
         before,
         "an inert event was appended"
     );
-    let title = a.run(["update", key, "--title", "renamed", "--json"]);
-    assert_eq!(code(&title), "JOURNAL_FORK", "{}", title.stderr);
+    let title = a.run_json(["update", key, "--title", "renamed"]);
+    title.assert_error_code("JOURNAL_FORK");
     assert_eq!(
         std::fs::read_to_string(&segment).unwrap(),
         before,

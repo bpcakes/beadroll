@@ -1,0 +1,437 @@
+use beadroll_test_support::events::Event;
+use beadroll_test_support::{Json, Machine, Run, Sandbox, code, git, json, json_ids};
+
+use super::fixtures::{linked_record, non_retryable_error, ok, plant_accepted_attempt, record};
+
+fn issue(key: &str, priority: i64, parent: Option<&str>) -> Json {
+    let more = json!({"priority": priority, "title": (format!("Issue {key}"))});
+    linked_record(key, more, parent.as_slice(), &[])
+}
+
+fn tracker(sandbox: &Sandbox, rows: &[Json]) -> Machine {
+    published(sandbox, Machine::new(sandbox, "a"), rows)
+}
+
+fn imported(sandbox: &Sandbox, machine: Machine, rows: &[Json]) -> Machine {
+    let machine = machine.initialized("ex");
+    let export = sandbox.records("issues.jsonl", rows);
+    machine.bead(["import", export.to_str().expect("a path")]);
+    machine
+}
+
+pub(crate) fn published(sandbox: &Sandbox, machine: Machine, rows: &[Json]) -> Machine {
+    imported(sandbox, machine, rows).synced()
+}
+
+pub(crate) fn ranked_issues(count: i64) -> Vec<Json> {
+    (1..=count)
+        .map(|n| issue(&format!("ex-{n}"), n.min(4), None))
+        .collect()
+}
+
+pub(crate) fn ready(machine: &Machine, scope: &[&str]) -> Vec<String> {
+    let args = ["ready"].iter().chain(scope);
+    json_ids(&machine.expect_json(args))
+}
+
+pub(crate) fn next(machine: &Machine, scope: &[&str]) -> Vec<String> {
+    let args = ["claim", "--next"].iter().chain(scope);
+    json_ids(&machine.expect_json(args))
+}
+
+pub(crate) fn holder(machine: &Machine, key: &str) -> Option<String> {
+    let shown = machine.show(key);
+    let thread = shown.get("claim")?["thread"].as_str();
+    Some(thread.expect("a claim's thread").to_owned())
+}
+
+fn nothing_claimed(machine: &Machine, keys: &[&str]) -> bool {
+    let free = keys.iter().all(|key| {
+        let shown = machine.show(key);
+        let provisional = shown.get("provisional_claims").and_then(Json::as_array);
+        shown.get("claim").is_none() && provisional.is_none_or(<[Json]>::is_empty)
+    });
+    let info = machine.info();
+    free && info["pending_ownership"] == Json::Array(Vec::new())
+}
+
+#[test]
+fn claim_next_takes_the_first_issue_ready_lists() {
+    let sandbox = crate::sandbox();
+    let rows = [
+        issue("ex-3", 3, None),
+        issue("ex-2b", 2, None),
+        issue("ex-1", 1, None),
+        issue("ex-2a", 2, None),
+    ];
+    let a = tracker(&sandbox, &rows);
+    let mut taken = Vec::new();
+    while let Some(first) = ready(&a, &[]).into_iter().next() {
+        assert_eq!(next(&a, &[]), std::slice::from_ref(&first));
+        assert_eq!(holder(&a, &first).as_deref(), Some("a-thread-0001"));
+        taken.push(first);
+    }
+    assert_eq!(taken, ["ex-1", "ex-2a", "ex-2b", "ex-3"]);
+}
+
+#[test]
+fn claim_next_with_an_id_takes_from_that_subtree_only() {
+    let sandbox = crate::sandbox();
+    let rows = [
+        issue("ex-out", 0, None),
+        record(
+            "ex-e",
+            "An epic",
+            json!({"priority": 1, "issue_type": "epic"}),
+        ),
+        issue("ex-e.1", 3, Some("ex-e")),
+        issue("ex-e.2", 2, Some("ex-e")),
+        issue("ex-e.2.1", 4, Some("ex-e.2")),
+    ];
+    let a = tracker(&sandbox, &rows);
+    assert_eq!(ready(&a, &[])[0], "ex-out");
+    for expected in ["ex-e.2", "ex-e.1", "ex-e.2.1"] {
+        assert_eq!(ready(&a, &["ex-e"])[0], expected);
+        assert_eq!(next(&a, &["ex-e"]), [expected]);
+    }
+    let none = a.run(["claim", "--next", "ex-e"]);
+    none.assert_ok();
+    assert_eq!(none.stdout, ok(&a, &["ready", "ex-e"]));
+    assert_eq!(next(&a, &["ex-e"]), [] as [&str; 0]);
+    assert_eq!(ready(&a, &[]), ["ex-out"]);
+    let unknown = a.run_json(["claim", "--next", "ex-nope"]);
+    unknown.assert_error_code("ISSUE_NOT_FOUND");
+    assert_eq!(holder(&a, "ex-out"), None);
+}
+
+fn first_taken(sandbox: &Sandbox) -> (Machine, Machine) {
+    let a = tracker(sandbox, &ranked_issues(3));
+    let b = Machine::new(sandbox, "b").synced();
+    b.bead(["claim", "ex-1"]);
+    (a, b)
+}
+
+fn check_second_on_peer(peer: &Machine) {
+    peer.sync();
+    assert_eq!(holder(peer, "ex-2").as_deref(), Some("a-thread-0001"));
+}
+
+#[track_caller]
+pub(crate) fn assert_second_claim(machine: &Machine, taken: &Run) {
+    let answer = taken.assert_json();
+    assert_eq!(json_ids(&answer), ["ex-2"]);
+    assert_eq!(holder(machine, "ex-1").as_deref(), Some("b-thread-0001"));
+    assert_eq!(holder(machine, "ex-2").as_deref(), Some("a-thread-0001"));
+}
+
+#[test]
+fn claim_next_passes_over_an_issue_claimed_elsewhere_since_the_last_sync() {
+    let sandbox = crate::sandbox();
+    let (a, b) = first_taken(&sandbox);
+    assert_eq!(ready(&a, &[]), ["ex-1", "ex-2", "ex-3"]);
+    let taken = a.run_json(["claim", "--next"]);
+    assert_second_claim(&a, &taken);
+    assert_eq!(taken.stderr, "");
+    check_second_on_peer(&b);
+    let c = Machine::new(&sandbox, "c").synced();
+    b.bead(["claim", "ex-3"]);
+    let refused = c.run_json(["claim", "ex-3"]);
+    refused.assert_error_code("ALREADY_CLAIMED");
+}
+
+#[track_caller]
+fn claim_with_show(machine: &Machine, key: &str, line: &str) -> String {
+    let taken = ok(machine, &["claim", "--next"]);
+    let shown = ok(machine, &["show", key]);
+    assert_eq!(taken, format!("{line}\n{shown}"));
+    taken
+}
+
+#[test]
+fn claim_next_prints_the_claim_line_and_the_issue_as_show_does() {
+    let sandbox = crate::sandbox();
+    let comment = json!({"id": 7, "issue_id": "ex-1", "author": "reviewer",
+                         "text": "start with the tests", "created_at": "2026-01-01T02:00:00Z"});
+    let description = "POST /cart adds an item.\n\nSteps:\n1. add the handler\n2. add tests";
+    let more = json!({"priority": 1, "description": description,
+                      "acceptance_criteria": "A 201 with the cart.", "labels": ["api"],
+                      "comments": [comment]});
+    let rows = [
+        record("ex-1", "Add cart endpoint", more),
+        issue("ex-2", 2, None),
+    ];
+    let a = tracker(&sandbox, &rows);
+    let taken = claim_with_show(&a, "ex-1", "Claimed ex-1: Add cart endpoint (confirmed)");
+    let texts = "
+  description:
+  │ POST /cart adds an item.
+  │
+  │ Steps:
+  │ 1. add the handler
+  │ 2. add tests
+  acceptance_criteria: A 201 with the cart.
+";
+    for part in [
+        "claimed by codex:a-thread-0001",
+        texts,
+        "start with the tests",
+    ] {
+        assert!(taken.contains(part), "no {part:?} in {taken}");
+    }
+}
+
+#[test]
+fn claim_next_json_is_the_array_claim_answers_with() {
+    let sandbox = crate::sandbox();
+    let a = tracker(&sandbox, &ranked_issues(3));
+    let answer = a.run_json(["claim", "--next"]);
+    let taken = answer.assert_json();
+    let named = a.run_json(["claim", "ex-1"]);
+    named.assert_ok();
+    assert_eq!(answer.stdout, named.stdout);
+    assert_eq!(json_ids(&taken), ["ex-1"]);
+    assert_eq!(taken[0]["status"].as_str(), Some("in_progress"));
+    assert_eq!(taken[0]["claim"]["mode"].as_str(), Some("online"));
+}
+
+#[test]
+fn claim_next_with_nothing_ready_claims_nothing_and_says_so() {
+    let sandbox = crate::sandbox();
+    let a = tracker(&sandbox, &ranked_issues(1));
+    let b = Machine::new(&sandbox, "b").synced();
+    b.bead(["claim", "ex-1"]);
+    let published = sandbox.remote_journal();
+    let none = a.run(["claim", "--next"]);
+    none.assert_ok();
+    assert_eq!(none.stderr, "");
+    assert_eq!(none.stdout, "Nothing is ready: 1 held (bead claims)\n");
+    assert_eq!(none.stdout, ok(&a, &["ready"]));
+    assert_eq!(ok(&a, &["claim", "--next", "--json"]), "[]\n");
+    assert_eq!(holder(&a, "ex-1").as_deref(), Some("b-thread-0001"));
+    assert_eq!(sandbox.remote_journal(), published);
+    let info = a.info();
+    assert_eq!(info["pending_ownership"], Json::Array(Vec::new()));
+
+    let empty = crate::sandbox();
+    let e = Machine::new(&empty, "e").initialized("ex");
+    assert_eq!(ok(&e, &["claim", "--next"]), "Nothing is ready\n");
+    assert_eq!(ok(&e, &["claim", "--next"]), ok(&e, &["ready"]));
+    assert_eq!(ok(&e, &["claim", "--next", "--json"]), "[]\n");
+}
+
+#[test]
+fn claim_next_with_nothing_ready_says_why_as_ready_does_for_the_same_scope() {
+    let sandbox = crate::sandbox();
+    let child =
+        |key: &str, blocked_by: &[&str]| linked_record(key, json!({}), &["ex-e"], blocked_by);
+    let rows = [
+        linked_record("ex-e", json!({"issue_type": "epic"}), &[], &[]),
+        child("ex-e.1", &["ex-out"]),
+        child("ex-e.2", &["ex-e.3"]),
+        child("ex-e.3", &[]),
+        linked_record("ex-out", json!({}), &[], &[]),
+    ];
+    let a = tracker(&sandbox, &rows);
+    let b = Machine::new(&sandbox, "b").synced();
+    b.bead(["claim", "ex-e.3"]);
+    assert_eq!(ready(&a, &["ex-e"]), ["ex-e.3"]);
+    let none = a.run(["claim", "--next", "ex-e"]);
+    none.assert_ok();
+    let why = "Nothing is ready: 2 blocked (bead blocked), 1 held (bead claims)\n";
+    assert_eq!(none.stdout, why);
+    assert_eq!(none.stdout, ok(&a, &["ready", "ex-e"]));
+    assert_eq!(ok(&a, &["claim", "--next", "ex-e", "--json"]), "[]\n");
+    assert_eq!(holder(&a, "ex-out"), None);
+    assert_eq!(next(&a, &[]), ["ex-out"]);
+    let all = "Nothing is ready: 3 blocked (bead blocked), 2 held (bead claims)\n";
+    assert_eq!(ok(&a, &["claim", "--next"]), all);
+    assert_eq!(ok(&a, &["ready"]), all);
+}
+
+#[test]
+fn claim_next_passes_over_a_blocked_issue_and_so_prints_no_note_of_blockers() {
+    let sandbox = crate::sandbox();
+    let rows = [
+        linked_record("ex-1", json!({"priority": 0}), &[], &["ex-2"]),
+        linked_record("ex-2", json!({"priority": 3}), &[], &[]),
+    ];
+    let a = tracker(&sandbox, &rows);
+    let taken = claim_with_show(&a, "ex-2", "Claimed ex-2: ex-2 (confirmed)");
+    assert!(!taken.contains("blocked by"), "{taken}");
+    assert_eq!(a.show("ex-2")["blocked"], Json::Bool(false));
+    let why = "Nothing is ready: 1 blocked (bead blocked), 1 held (bead claims)\n";
+    assert_eq!(ok(&a, &["claim", "--next"]), why);
+    assert_eq!(holder(&a, "ex-1"), None);
+    let named = ok(&a, &["claim", "ex-1"]);
+    assert!(
+        named.contains("ex-1 is blocked by ex-2 (held by "),
+        "{named}"
+    );
+}
+
+#[test]
+fn claim_next_stops_as_claim_does_when_the_remote_cannot_be_reached() {
+    let sandbox = crate::sandbox();
+    let a = tracker(&sandbox, &ranked_issues(3));
+    let gone = sandbox.root().join("unreachable.git");
+    let gone = gone.to_str().expect("a path");
+    let named = a.run_json(["claim", "ex-1", "--remote", gone]);
+    let taken = a.run_json(["claim", "--next", "--remote", gone]);
+    named.assert_error_code("REMOTE_UNREACHABLE");
+    taken.assert_error_code("REMOTE_UNREACHABLE");
+    taken.assert_exit(1);
+    assert_eq!(taken.stdout, "");
+    assert!(nothing_claimed(&a, &["ex-1", "ex-2", "ex-3"]));
+    assert_eq!(ready(&a, &[]), ["ex-1", "ex-2", "ex-3"]);
+}
+
+#[test]
+fn claim_next_refuses_several_ids_and_offline() {
+    let sandbox = crate::sandbox();
+    let a = tracker(&sandbox, &ranked_issues(3));
+    for args in [
+        &["claim", "--next", "ex-1", "ex-2", "--json"][..],
+        &["claim", "ex-1", "--next", "ex-2", "--json"],
+        &["claim", "ex-1", "ex-2", "--next", "--json"],
+    ] {
+        let refused = a.run(args);
+        assert_eq!(refused.returncode(), 2, "{args:?}: {}", refused.stdout);
+        assert_eq!(code(&refused), "USAGE", "{args:?}");
+        assert!(refused.stderr.contains("'--next'"), "{}", refused.stderr);
+    }
+    for args in [
+        &["claim", "--next", "--offline", "--json"][..],
+        &["claim", "--next", "ex-1", "--offline", "--json"],
+    ] {
+        let refused = a.run(args);
+        assert_eq!(refused.returncode(), 1, "{args:?}: {}", refused.stdout);
+        assert_eq!(code(&refused), "VALIDATION", "{args:?}");
+        assert!(refused.stderr.contains("bead claim ID --offline"));
+    }
+    assert!(nothing_claimed(&a, &["ex-1", "ex-2", "ex-3"]));
+    let missing = a.run_json(["claim"]);
+    assert_eq!(
+        (missing.returncode(), code(&missing).as_str()),
+        (2, "USAGE")
+    );
+    let named = a.expect_json(["claim", "ex-1", "--offline"]);
+    let provisional = named[0]["provisional_claims"].as_array();
+    assert_eq!(provisional.map(<[Json]>::len), Some(1));
+}
+
+#[test]
+fn claim_next_coordinates_with_the_remote_named_or_with_none() {
+    let sandbox = crate::sandbox();
+    let (a, b) = first_taken(&sandbox);
+    let origin = sandbox.origin().to_str().expect("a path");
+    assert_eq!(next(&a, &["--remote", origin]), ["ex-2"]);
+    check_second_on_peer(&b);
+
+    let alone = crate::sandbox();
+    let l = Machine::new(&alone, "l");
+    git(["remote", "remove", "origin"], Some(l.checkout()));
+    let l = imported(&alone, l, &ranked_issues(3));
+    claim_with_show(
+        &l,
+        "ex-1",
+        "Claimed ex-1: Issue ex-1 (local tracker, no remote)",
+    );
+}
+
+#[test]
+fn a_claim_by_id_prints_one_line_an_issue() {
+    let sandbox = crate::sandbox();
+    let a = tracker(&sandbox, &ranked_issues(3));
+    assert_eq!(
+        ok(&a, &["claim", "ex-2"]),
+        "Claimed ex-2: Issue ex-2 (confirmed)\n"
+    );
+    assert_eq!(
+        ok(&a, &["claim", "ex-3", "ex-1"]),
+        "Claimed ex-3: Issue ex-3 (confirmed)\nClaimed ex-1: Issue ex-1 (confirmed)\n"
+    );
+}
+
+#[test]
+fn claim_next_validates_filters_before_contacting_remote() {
+    let (sandbox, a) = crate::rust_only_tracker("a");
+    a.bead(["create", "ready item"]);
+    let missing = sandbox.root().join("missing-remote.git");
+    let missing = missing.to_str().expect("utf8 path");
+
+    let cases: [&[&str]; 4] = [
+        &[
+            "claim", "--next", "--remote", missing, "--sort", "bogus", "--json",
+        ],
+        &[
+            "claim",
+            "--next",
+            "--remote",
+            missing,
+            "--priority",
+            "9",
+            "--json",
+        ],
+        &[
+            "claim",
+            "--next",
+            "--remote",
+            missing,
+            "--max-priority",
+            "P9",
+            "--json",
+        ],
+        &[
+            "claim",
+            "--next",
+            "--remote",
+            missing,
+            "--assignee",
+            "   ",
+            "--json",
+        ],
+    ];
+    for args in cases {
+        let failed = a.cmd(args.iter().copied()).run();
+        assert_eq!(failed.returncode(), 1, "{args:?}: {}", failed.stdout);
+        assert_eq!(
+            code(&failed),
+            "VALIDATION",
+            "{args:?} must fail VALIDATION before contacting remote: {}",
+            failed.stderr
+        );
+    }
+    let pending_dir = a.store().join("pending");
+    let pending_count = std::fs::read_dir(&pending_dir)
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(
+        pending_count, 0,
+        "invalid claim --next filters must leave no pending receipts"
+    );
+}
+
+#[test]
+fn claim_next_rejects_non_claim_accepted_attempt_and_keeps_receipt() {
+    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let created = a.expect_json(["create", "target"]);
+    let uid = created["uid"].as_str().expect("uid").to_owned();
+    a.sync();
+
+    let cmd_args = ["claim", "--next", "--json"];
+    let receipt = plant_accepted_attempt(&a, &cmd_args, |id| {
+        Event::new(id, "release")
+            .replica(&a.id())
+            .deps(&[&uid])
+            .actor(json!({"agent": "codex", "thread":"a-thread-0001"}))
+            .issue(&uid)
+            .json()
+    });
+
+    let retried = a.cmd(cmd_args).run();
+    non_retryable_error(&retried, "UNRESOLVED");
+    assert!(
+        receipt.exists(),
+        "receipt must be preserved on UNRESOLVED so retries never claim a second issue"
+    );
+}

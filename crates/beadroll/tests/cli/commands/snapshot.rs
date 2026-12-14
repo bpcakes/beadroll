@@ -1,0 +1,256 @@
+mod consistency;
+mod redaction;
+
+use beadroll_test_support::{
+    Json, Machine, Run, json, json_find, json_id, json_record, printed_id,
+};
+
+use crate::fixtures::{crash_after_push, error_document};
+
+fn issues(snapshot: &Json) -> &[Json] {
+    snapshot["issues"].as_array().unwrap()
+}
+
+fn snapshot_with_pending(machine: &Machine) -> Json {
+    let snapshot = machine.expect_json(["snapshot"]);
+    let info = machine.info();
+    assert_eq!(snapshot["pending_ownership"], info["pending_ownership"]);
+    assert_eq!(
+        snapshot["pending_ownership"].as_array().map(<[Json]>::len),
+        Some(1)
+    );
+    snapshot
+}
+
+fn without_key(issue: &Json, key: &str) -> Json {
+    let mut issue = issue.clone();
+    if let Json::Object(members) = &mut issue {
+        members.shift_remove(key);
+    }
+    issue
+}
+
+#[test]
+fn snapshot_says_what_info_says_and_details_every_issue_as_show_does() {
+    let (_sandbox, a) = crate::tracker("a");
+    let first = a.create_with("First", &["--description", "a body"]);
+    let second = printed_id(a.bead(["create", "Second", "--parent", &first]));
+    a.bead(["comments", "add", &first, "a note"]);
+    let done = a.create("Done");
+    a.bead(["close", &done, "--reason", "finished"]);
+    let gone = a.create("Gone");
+    a.bead(["delete", &gone, "--reason", "not needed"]);
+
+    let snapshot = a.expect_json(["snapshot"]);
+    let info = a.info();
+    for member in [
+        "workspace",
+        "path",
+        "name",
+        "prefix",
+        "remote",
+        "remote_id",
+        "ref",
+        "machine",
+        "last_sync",
+        "events",
+        "frontier",
+        "pending_ownership",
+        "waiting_events",
+        "integrity",
+    ] {
+        assert_eq!(snapshot[member], info[member], "{member}");
+    }
+    let issues = issues(&snapshot);
+    let keys: Vec<String> = (issues.iter()).map(json_id).collect();
+    let mut ordered = keys.clone();
+    ordered.sort_unstable();
+    assert_eq!(keys, ordered);
+    assert_eq!(ordered, {
+        let mut made = vec![first, second, done.clone(), gone.clone()];
+        made.sort_unstable();
+        made
+    });
+    let mut uids: Vec<&str> = (issues.iter())
+        .map(|issue| issue["uid"].as_str().unwrap())
+        .collect();
+    uids.sort_unstable();
+    uids.dedup();
+    assert_eq!(uids.len(), issues.len());
+    for issue in issues {
+        let members: Vec<&String> = issue.as_object().unwrap().keys().collect();
+        assert_eq!(members[..2], ["id", "uid"]);
+        if issue["id"] == Json::from(gone.as_str()) {
+            assert_eq!(issue["status"], json!("tombstone"));
+            continue;
+        }
+        let shown = a.show(issue["id"].as_str().unwrap());
+        if issue["id"] == Json::from(done.as_str()) {
+            assert!(shown.get("merged").is_some(), "{shown:?}");
+            assert!(issue.get("merged").is_none(), "{issue:?}");
+            assert_eq!(issue, &without_key(&shown, "merged"));
+        } else {
+            assert_eq!(issue, &shown);
+        }
+    }
+}
+
+#[test]
+fn an_issue_keeps_its_uid_when_a_sync_renames_its_key() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "a").initialized("ex").synced();
+    let b = Machine::new(&sandbox, "b").synced();
+    let export = super::fixtures::import_for_rename(&sandbox, &a);
+    b.bead(["import", export.to_str().unwrap(), "--offline"]);
+    let uid_of = |machine: &Machine| {
+        let snapshot = machine.expect_json(["snapshot"]);
+        let issues = issues(&snapshot);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0]["id"], json!("ex-a"));
+        issues[0]["uid"].as_str().unwrap().to_owned()
+    };
+    let (ours, theirs) = (uid_of(&a), uid_of(&b));
+    assert_ne!(ours, theirs);
+    for machine in [&b, &a] {
+        machine.sync();
+    }
+
+    let renames = a.info()["renamed_keys"].clone();
+    let renames = renames.as_array().unwrap();
+    assert_eq!(renames.len(), 1, "{renames:?}");
+    let renamed = renames[0]["uid"].as_str().unwrap().to_owned();
+    let kept = if renamed == ours {
+        &theirs
+    } else {
+        assert_eq!(renamed, theirs);
+        &ours
+    };
+    for machine in [&a, &b] {
+        let snapshot = machine.expect_json(["snapshot"]);
+        let key_of = |uid: &str| &json_find(&snapshot["issues"], "uid", uid)["id"];
+        assert_eq!(key_of(&renamed), &renames[0]["to"]);
+        assert_eq!(key_of(kept), &json!("ex-a"));
+    }
+}
+
+#[test]
+fn snapshot_before_any_tracker_is_not_initialized() {
+    let (_sandbox, a) = crate::fresh_machine("a");
+    a.run_json(["snapshot"])
+        .assert_error_code("NOT_INITIALIZED");
+}
+
+fn remove_text_cache(machine: &Machine) -> std::path::PathBuf {
+    let texts = machine.store().join("projection-texts");
+    assert!(texts.exists(), "{}", texts.display());
+    std::fs::remove_file(&texts).unwrap();
+    texts
+}
+
+#[test]
+fn snapshot_reads_the_journal_when_its_text_file_is_gone() {
+    let (_sandbox, a) = crate::tracker("a");
+    let first = a.create_with("First", &["--description", "a body"]);
+    a.bead(["comments", "add", &first, "a note"]);
+    let before = a.expect_json(["snapshot"]);
+    let texts = remove_text_cache(&a);
+    let after = a.expect_json(["snapshot"]);
+    assert_eq!(after, before);
+    assert_eq!(issues(&after)[0]["description"], json!("a body"));
+    assert!(texts.exists(), "snapshot rebuilt {}", texts.display());
+}
+
+#[test]
+fn snapshot_lists_the_attempts_awaiting_the_remote_as_info_does() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "a").initialized("ex").synced();
+    let first = a.create("First");
+    assert_eq!(a.expect_json(["snapshot"])["pending_ownership"], json!([]));
+    crash_after_push(&a, &["claim", &first]);
+    snapshot_with_pending(&a);
+}
+
+#[test]
+fn snapshot_reports_quarantined_events_under_integrity_as_info_does() {
+    let (_sandbox, a) = crate::tracker("a");
+    let first = a.create("First");
+    let before = a.expect_json(["snapshot"]);
+    let replica = before["machine"].as_str().unwrap().to_owned();
+    let head = before["frontier"][0].as_str().unwrap().to_owned();
+    let uid = issues(&before)[0]["uid"].as_str().unwrap().to_owned();
+    let segment = a.store().join("events").join(&replica).join("000001.jsonl");
+    let unknown = json!({
+        "v": 1,
+        "id": "019fffff-ffff-7fff-8000-000000000001",
+        "replica": replica,
+        "deps": [head],
+        "actor": {"name": "future"},
+        "op": "future_op",
+        "issue": uid,
+        "data": {}
+    });
+    let mut contents = std::fs::read_to_string(&segment).unwrap();
+    contents.push_str(&json_record(&unknown));
+    std::fs::write(&segment, contents).unwrap();
+
+    let snapshot = a.expect_json(["snapshot"]);
+    let info = a.info();
+    assert_eq!(snapshot["integrity"], info["integrity"]);
+    assert_eq!(
+        snapshot["integrity"].as_array().map(<[Json]>::len),
+        Some(1),
+        "{snapshot:?}"
+    );
+    assert_eq!(snapshot["waiting_events"], json!(0));
+    assert_eq!(issues(&snapshot)[0]["id"], Json::from(first.as_str()));
+}
+
+#[test]
+fn human_snapshot_reports_summary_without_reading_text_cache() {
+    let (_sandbox, a) = crate::tracker("a");
+    a.bead(["create", "First", "--description", "a body"]);
+    a.expect_json(["snapshot"]);
+
+    let texts = remove_text_cache(&a);
+
+    let human = a.run(["snapshot"]);
+    human.assert_ok();
+    assert!(human.stdout.contains("issues: 1"), "{}", human.stdout);
+    assert!(
+        !texts.exists(),
+        "human snapshot should not need or rebuild {}",
+        texts.display()
+    );
+}
+
+#[test]
+fn snapshot_fails_with_path_when_meta_json_is_corrupt() {
+    let (sandbox, a) = crate::tracker("a");
+    a.bead(["create", "Synced"]);
+    a.sync();
+    let healthy = a.expect_json(["snapshot"]);
+    assert!(healthy.get("unpublished").is_none(), "{healthy:?}");
+
+    let meta = a.store().join("meta.json");
+    std::fs::write(&meta, "{").unwrap();
+
+    let check = |run: Run| {
+        error_document(&run, "IO");
+        assert!(run.stderr.contains("meta.json"), "{}", run.stderr);
+    };
+    check(a.run_json(["snapshot"]));
+    check(
+        a.cmd(["snapshot"])
+            .env("BEAD_REMOTE", sandbox.origin())
+            .run_json(),
+    );
+
+    let tracked = a.checkout().join(".beadroll.json");
+    let origin_text = sandbox.origin().to_str().unwrap();
+    std::fs::write(
+        &tracked,
+        format!("{{\n \"remote\": \"{origin_text}\"\n}}\n"),
+    )
+    .unwrap();
+    check(a.run_json(["snapshot"]));
+}

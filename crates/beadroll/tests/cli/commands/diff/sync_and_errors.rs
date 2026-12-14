@@ -1,0 +1,167 @@
+use std::os::unix::fs::PermissionsExt as _;
+
+use beadroll_core::json::write;
+use beadroll_test_support::events::Event;
+use beadroll_test_support::{Json, Machine, code, json, parse_json, sync_in_order};
+
+use super::super::fixtures::{UNREACHABLE_FETCH, first_segment};
+use super::{assert_retryable_diff, forge_foreign_issue_key, prime_cursor, published_pair};
+use crate::fixtures::COMPACT_ASCII;
+
+fn append_after_last(path: &std::path::Path, event: Event) {
+    let raw = std::fs::read_to_string(path).unwrap();
+    let last: Json = parse_json(raw.lines().last().unwrap()).unwrap();
+    let next = event
+        .replica(last["replica"].as_str().unwrap())
+        .deps(&[last["id"].as_str().unwrap()])
+        .issue(last["issue"].as_str().unwrap())
+        .json();
+    let line = write(&next, COMPACT_ASCII).unwrap();
+    std::fs::write(path, format!("{raw}{line}\n")).unwrap();
+}
+
+#[test]
+fn diff_sync_surfaces_transport_error_for_missing_epic_and_uninitialized_clone() {
+    let (sandbox, a) = crate::rust_only_tracker("a");
+    let b = crate::rust_only(&sandbox, "b");
+    a.create("Shared");
+    sync_in_order(&[&a, &b]);
+
+    let peer_epic = b.create_with("Peer epic", &["-t", "epic"]);
+    let peer_uid = b.show(&peer_epic)["uid"].as_str().unwrap().to_owned();
+
+    assert_retryable_diff(&a, &["--epic", &peer_uid, "--by-uid"]);
+
+    let fresh = crate::rust_only(&sandbox, "fresh");
+    assert_retryable_diff(&fresh, &[]);
+}
+
+#[test]
+fn diff_sync_since_fork_invalidated_cursor_reports_replaced_journal_and_rename() {
+    let sandbox = crate::sandbox();
+    let (a, b, key) = published_pair(&sandbox);
+
+    let replacement = forge_foreign_issue_key(&a, &b, &key);
+    let extra_id = "01999999-0000-7000-8000-000000000099";
+    append_after_last(
+        &b.store().join(&replacement.path),
+        Event::new(extra_id, "comment")
+            .actor(json!({"agent": "test"}))
+            .data(json!({"text": "divergent foreign note"})),
+    );
+
+    let cursor = prime_cursor(&b);
+    assert!(cursor.contains(extra_id), "{cursor}");
+
+    let out = b.run_json(["diff", "--sync", "--since", &cursor]);
+    out.assert_exit(1).assert_error_code("VALIDATION");
+    let err = parse_json(&out.stderr).unwrap();
+    replacement.check(&err["error"]["details"]);
+    assert!(
+        err["error"]["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("forked journal")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn prime_sync_and_diff_sync_report_applied_side_effects_on_remote_refused() {
+    let sandbox = crate::sandbox();
+    let (a, b, key) = published_pair(&sandbox);
+
+    let hook = sandbox.origin().join("hooks").join("pre-receive");
+    std::fs::write(&hook, "#!/bin/sh\necho 'refused by policy' >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    for cmd in [["prime", "--sync", "--json"], ["diff", "--sync", "--json"]] {
+        let replacement = forge_foreign_issue_key(&a, &b, &key);
+        b.create_with("Offline edit blocked by hook", &["--offline"]);
+        let out = b.run(cmd);
+        assert_eq!(out.returncode(), 1, "{cmd:?}: {}", out.stdout);
+        assert_eq!(code(&out), "REMOTE_REFUSED", "{cmd:?}: {}", out.stderr);
+        let err = parse_json(&out.stderr).unwrap();
+        replacement.check(&err["error"]["details"]);
+    }
+}
+
+fn assert_ignored(events: &Json, prefix: &str) {
+    assert!(
+        events[0]["summary"]
+            .as_str()
+            .is_some_and(|s| s.starts_with(prefix)),
+        "expected {prefix:?} in {events:?}"
+    );
+}
+
+fn ignored_delta(machine: &Machine, cursor: &str, prefix: &str) -> Json {
+    let diffed = machine.expect_json(["diff", "--since", cursor]);
+    assert_eq!(diffed["count"].as_i64(), Some(1), "{diffed:?}");
+    assert_ignored(&diffed["events"], prefix);
+    assert!(
+        diffed["issues_touched"].as_array().unwrap().is_empty(),
+        "{diffed:?}"
+    );
+    diffed
+}
+
+#[test]
+fn diff_and_verbose_log_flag_ignored_additive_format1_updates() {
+    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let key = a.create("Original title");
+    let cursor = prime_cursor(&a);
+
+    append_after_last(
+        &first_segment(&a),
+        Event::new("01999999-0000-7000-8000-000000000123", "set")
+            .actor(json!({"agent": "future"}))
+            .data(json!({"fields": {"title": "Unapplied title", "future_field": 1}})),
+    );
+
+    assert_eq!(a.show(&key)["title"].as_str(), Some("Original title"));
+
+    let prefix = "ignored (";
+    let diffed = ignored_delta(&a, &cursor, prefix);
+    assert!(
+        diffed["integrity"].as_i64().unwrap_or(0) >= 1,
+        "local diff must surface integrity count: {diffed:?}"
+    );
+
+    let after_cursor = diffed["cursor"].as_str().unwrap().to_owned();
+    let fallback_human = a
+        .cmd(["diff", "--sync", "--since", &after_cursor])
+        .failpoints(UNREACHABLE_FETCH)
+        .run();
+    fallback_human.assert_ok();
+    assert_eq!(
+        fallback_human
+            .stdout
+            .matches("integrity problem(s)")
+            .count(),
+        1,
+        "diff --sync fallback human output must retain local integrity warning: {}",
+        fallback_human.stdout
+    );
+
+    let logged = a.expect_json(["log", "-v", "--since", &cursor]);
+    assert_ignored(&logged, prefix);
+}
+
+#[test]
+fn diff_and_verbose_log_mark_superseded_close_as_ignored() {
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
+    let key = a.create("Contested task");
+    a.bead(["claim", &key]);
+    b.sync();
+
+    b.bead(["takeover", &key, "-r", "taking over"]);
+    let cursor = prime_cursor(&b);
+
+    a.bead(["close", &key, "-r", "late close"]);
+    b.sync();
+
+    let prefix = "ignored (stale close";
+    ignored_delta(&b, &cursor, prefix);
+    let logged = b.expect_json(["log", "-v", "--since", &cursor]);
+    assert_ignored(&logged, prefix);
+}

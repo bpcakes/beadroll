@@ -1,0 +1,265 @@
+use super::{
+    HELD, MERGED, empty_commit, held_elsewhere, ids, line, merge, new_session, on, prime, release,
+    work,
+};
+use beadroll_test_support::Machine;
+
+fn assert_unmerged(machine: &Machine) {
+    let before = prime(machine, "new");
+    assert_eq!(line(&before.stdout, MERGED), None, "{}", before.stdout);
+}
+
+fn assert_merged_commit(machine: &Machine, key: &str, commit: &str) {
+    let document = new_session(machine);
+    assert_eq!(ids(&document, "merged_not_closed"), [key]);
+    let row = &document["merged_not_closed"][0];
+    assert_eq!(row["commit"].as_str(), Some(commit));
+}
+
+fn merge_as_second_parent(machine: &Machine, message: &str) {
+    machine.git(&["checkout", "-q", "-b", "other", "origin/main"]);
+    empty_commit(machine.checkout(), message);
+    merge(machine, "main");
+    machine.git(&["branch", "-f", "main", "other"]);
+    machine.git(&["push", "-q", "origin", "main"]);
+}
+
+#[test]
+fn prime_names_work_a_merge_commit_brought_into_the_default_branch() {
+    let (_sandbox, a) = crate::tracker("a");
+    let key = a.create("merged and left open");
+    let commit = work(&a, "old", &key, "chore/merged");
+    release(&a, "old", &key, "chore/merged");
+    assert_unmerged(&a);
+    merge(&a, "chore/merged");
+    let primed = prime(&a, "new");
+    let merged = line(&primed.stdout, MERGED).expect("a line for merged work");
+    let wanted =
+        format!("{key} (chore/merged). Verify and close: bead close ID -r \"what was done\".");
+    assert_eq!(merged, wanted);
+    let document = new_session(&a);
+    let row = &document["merged_not_closed"][0];
+    assert_eq!(row["id"].as_str(), Some(key.as_str()));
+    assert_eq!(row["branch"].as_str(), Some("chore/merged"));
+    assert_eq!(row["commit"].as_str(), Some(commit.as_str()));
+    a.git(&["checkout", "-q", "chore/merged"]);
+    on(&a, "new", &["claim", &key]);
+    a.git(&["checkout", "-q", "main"]);
+    let holding = prime(&a, "new");
+    assert!(holding.stdout.contains(&format!("1 held by you ({key})")));
+    assert!(line(&holding.stdout, MERGED).is_some_and(|said| said.contains(&key)));
+    on(&a, "new", &["close", &key, "-r", "merged"]);
+    let closed = prime(&a, "new");
+    assert_eq!(line(&closed.stdout, MERGED), None, "{}", closed.stdout);
+}
+
+#[test]
+fn an_issue_held_by_another_thread_and_merged_is_named_once() {
+    let (_sandbox, a) = crate::tracker("a");
+    let key = a.create("held and merged");
+    work(&a, "old", &key, "fix/merged");
+    merge(&a, "fix/merged");
+    let primed = prime(&a, "new");
+    let held = line(&primed.stdout, HELD).expect("a line for other threads");
+    assert!(
+        held.starts_with(&format!("{key} (fix/merged, merged, idle ")),
+        "{held}"
+    );
+    assert!(held.ends_with("take it over, verify, close."), "{held}");
+    let document = held_elsewhere(&a, &primed, &key, "fix/merged");
+    assert_eq!(
+        document["held_by_other_threads"][0]["merged"].as_bool(),
+        Some(true)
+    );
+    assert_eq!(ids(&document, "merged_not_closed"), [key]);
+}
+
+#[test]
+fn work_noted_once_from_the_branch_that_was_merged_is_named() {
+    let (_sandbox, a) = crate::tracker("a");
+    a.git(&["checkout", "-q", "-b", "worktree/first", "main"]);
+    let key = a.create("worked in a worktree, sent out from another branch");
+    on(&a, "old", &["claim", &key]);
+    a.git(&["checkout", "-q", "-b", "chore/sent-out", "main"]);
+    empty_commit(a.checkout(), "the work");
+    let commit = a.git(&["rev-parse", "HEAD"]);
+    on(
+        &a,
+        "old",
+        &["comments", "add", &key, "Opened the pull request"],
+    );
+    on(&a, "old", &["release", &key]);
+    a.git(&["checkout", "-q", "main"]);
+    assert_unmerged(&a);
+    merge(&a, "chore/sent-out");
+    let primed = prime(&a, "new");
+    let merged = line(&primed.stdout, MERGED).expect("a line for merged work");
+    assert!(
+        merged.starts_with(&format!("{key} (chore/sent-out). ")),
+        "{merged}"
+    );
+    assert_merged_commit(&a, &key, &commit);
+}
+
+#[test]
+fn work_claimed_where_its_branch_began_and_released_after_a_commit_is_named() {
+    let (_sandbox, a) = crate::tracker("a");
+    let key = a.create("claimed, committed to, released");
+    a.git(&["checkout", "-q", "-b", "fix/quiet", "main"]);
+    on(&a, "old", &["claim", &key]);
+    empty_commit(a.checkout(), "the work");
+    let commit = a.git(&["rev-parse", "HEAD"]);
+    release(&a, "old", &key, "fix/quiet");
+    assert_unmerged(&a);
+    merge(&a, "fix/quiet");
+    assert_merged_commit(&a, &key, &commit);
+}
+
+#[test]
+fn work_claimed_offline_and_released_after_a_commit_is_named() {
+    let (_sandbox, a) = crate::tracker("a");
+    let key = a.create("claimed offline, committed to, released");
+    a.git(&["checkout", "-q", "-b", "fix/offline", "main"]);
+    on(&a, "old", &["claim", &key, "--offline"]);
+    empty_commit(a.checkout(), "the work");
+    release(&a, "old", &key, "fix/offline");
+    merge(&a, "fix/offline");
+    let document = new_session(&a);
+    assert_eq!(ids(&document, "merged_not_closed"), [key]);
+}
+
+#[test]
+fn a_branch_just_created_off_the_default_branch_is_never_called_merged() {
+    let (_sandbox, a) = crate::tracker("a");
+    let (claimed, noted, following, other) = (
+        a.create("claimed"),
+        a.create("claimed and commented on"),
+        a.create("following"),
+        a.create("other"),
+    );
+    a.git(&["checkout", "-q", "-b", "claimed", "main"]);
+    on(&a, "new", &["claim", &claimed]);
+    for (key, branch) in [(&noted, "noted"), (&following, "following")] {
+        a.git(&["checkout", "-q", "-b", branch, "main"]);
+        on(&a, "new", &["claim", key]);
+        on(&a, "new", &["comments", "add", key, "starting"]);
+    }
+    a.git(&["checkout", "-q", "main"]);
+    empty_commit(a.checkout(), "on main");
+    a.git(&["checkout", "-q", "following"]);
+    a.git(&["merge", "-q", "--ff-only", "main"]);
+    on(&a, "new", &["comments", "add", &following, "caught up"]);
+    a.git(&["checkout", "-q", "main"]);
+    work(&a, "new", &other, "other");
+    merge(&a, "other");
+    a.git(&["push", "-q", "origin", "main"]);
+    let primed = prime(&a, "new");
+    let merged = line(&primed.stdout, MERGED).expect("a line for merged work");
+    assert!(
+        merged.starts_with(&format!("{other} (other). ")),
+        "{merged}"
+    );
+    let document = new_session(&a);
+    assert_eq!(ids(&document, "merged_not_closed"), [other]);
+}
+
+#[test]
+fn an_issue_only_touched_from_a_branch_by_someone_who_never_held_it_is_not_called_merged() {
+    let (_sandbox, a) = crate::tracker("a");
+    let (worked, noted, triaged, held) = (
+        a.create("worked on the branch"),
+        a.create("commented on from the branch"),
+        a.create("given a priority from the branch"),
+        a.create("held by someone who was never on the branch"),
+    );
+    on(&a, "new", &["claim", &held]);
+    a.git(&["checkout", "-q", "-b", "feat/work", "main"]);
+    on(&a, "old", &["claim", &worked]);
+    empty_commit(a.checkout(), "the work");
+    on(&a, "old", &["comments", "add", &worked, "progress"]);
+    on(&a, "old", &["comments", "add", &noted, "seen while here"]);
+    on(&a, "old", &["update", &triaged, "--priority", "1"]);
+    on(&a, "old", &["comments", "add", &held, "related"]);
+    let filed = a.create("filed from the branch");
+    a.git(&["checkout", "-q", "main"]);
+    merge(&a, "feat/work");
+    let document = new_session(&a);
+    assert_eq!(ids(&document, "merged_not_closed"), [worked.as_str()]);
+    for key in [&noted, &triaged, &held, &filed] {
+        let shown = on(&a, "new", &["show", key]).unwrap();
+        let place = &shown[0]["where"]["branch"];
+        assert_eq!(place.as_str(), Some("feat/work"), "{key}");
+    }
+}
+
+#[test]
+fn an_issue_claimed_on_a_branch_stacked_on_a_merged_one_is_named_until_its_branch_moves() {
+    let (_sandbox, a) = crate::tracker("a");
+    let (base, stacked) = (a.create("base"), a.create("stacked"));
+    work(&a, "new", &base, "base");
+    a.git(&["checkout", "-q", "-b", "stacked", "base"]);
+    on(&a, "new", &["claim", &stacked]);
+    a.git(&["checkout", "-q", "main"]);
+    merge(&a, "base");
+    let mut both = vec![base.clone(), stacked.clone()];
+    both.sort();
+    let document = new_session(&a);
+    assert_eq!(ids(&document, "merged_not_closed"), both);
+    a.git(&["checkout", "-q", "stacked"]);
+    empty_commit(a.checkout(), "its own work");
+    on(&a, "new", &["comments", "add", &stacked, "started"]);
+    a.git(&["checkout", "-q", "main"]);
+    let document = new_session(&a);
+    assert_eq!(ids(&document, "merged_not_closed"), [base]);
+}
+
+#[test]
+fn an_issue_claimed_at_a_default_branch_tip_a_merge_made_a_second_parent_is_named() {
+    let (_sandbox, a) = crate::tracker("a");
+    let key = a.create("claimed on a branch just created");
+    empty_commit(a.checkout(), "on main");
+    a.git(&["checkout", "-q", "-b", "fresh", "main"]);
+    on(&a, "new", &["claim", &key]);
+    let document = new_session(&a);
+    assert_eq!(ids(&document, "merged_not_closed"), Vec::<String>::new());
+    merge_as_second_parent(&a, "elsewhere");
+    let document = new_session(&a);
+    assert_eq!(ids(&document, "merged_not_closed"), [key]);
+}
+
+#[test]
+fn an_issue_last_worked_on_the_default_branch_is_not_called_merged() {
+    let (_sandbox, a) = crate::tracker("a");
+    let (on_main, on_twin) = (a.create("on main"), a.create("on twin"));
+    on(&a, "new", &["claim", &on_main]);
+    a.git(&["checkout", "-q", "-b", "twin"]);
+    on(&a, "new", &["claim", &on_twin]);
+    a.git(&["checkout", "-q", "main"]);
+    empty_commit(a.checkout(), "made on main");
+    on(&a, "new", &["comments", "add", &on_main, "committed"]);
+    a.git(&["checkout", "-q", "twin"]);
+    a.git(&["merge", "-q", "--ff-only", "main"]);
+    on(&a, "new", &["comments", "add", &on_twin, "the same commit"]);
+    merge_as_second_parent(&a, "made elsewhere");
+    let document = new_session(&a);
+    assert_eq!(ids(&document, "merged_not_closed"), [on_twin.as_str()]);
+    a.git(&["checkout", "-q", "main"]);
+    on(&a, "new", &["comments", "add", &on_twin, "not done yet"]);
+    let document = new_session(&a);
+    assert_eq!(ids(&document, "merged_not_closed"), Vec::<String>::new());
+}
+
+#[test]
+fn work_fast_forwarded_or_squashed_is_left_unsaid() {
+    let (_sandbox, a) = crate::tracker("a");
+    let (forwarded, squashed) = (a.create("forwarded"), a.create("squashed"));
+    work(&a, "new", &squashed, "squashed");
+    a.git(&["merge", "-q", "--squash", "squashed"]);
+    empty_commit(a.checkout(), "squashed");
+    work(&a, "new", &forwarded, "forwarded");
+    a.git(&["merge", "-q", "--ff-only", "forwarded"]);
+    let primed = prime(&a, "new");
+    assert_eq!(line(&primed.stdout, MERGED), None, "{}", primed.stdout);
+    let document = new_session(&a);
+    assert_eq!(ids(&document, "merged_not_closed"), Vec::<String>::new());
+}

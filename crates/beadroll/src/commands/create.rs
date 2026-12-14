@@ -1,25 +1,22 @@
-//! `bead create`: one issue, with its parent and dependencies, published at once.
-
 use std::ffi::OsString;
 
 use beadroll_core::code::Code;
 use beadroll_core::event::{BLOCKS, PARENT_CHILD, status};
 use beadroll_core::id::EventId;
-use beadroll_core::json::{Object, Value};
+use beadroll_core::json::{Fields, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::query::blocking;
-use beadroll_core::state::{Issue, State};
+use beadroll_core::state::{Issue, State, Target};
+use beadroll_core::view::Detail;
+use beadroll_sync::{NetworkMode, Tx, writing_spent};
 
-use beadroll_store::{uuid7, view_outline};
-use beadroll_sync::{NetworkMode, Tx, publish_soon, writing_spent};
-
+use super::publish::{VerifySpec, publish_and_verify};
 use super::{
-    ContentArgs, Context, Failure, Line, Outcome, Payload, Tone, arg_text, arg_texts, edge_data,
-    encodable, field_args, holds_nothing, need_tracker, resolve_arg, rpartition, split_args,
-    texts_in,
+    ContentArgs, Context, Failure, IssueRef, Line, Lookup, Payload, Reply, StatusOf, TextValidity,
+    Tone, arg_text, arg_texts, edge_data, encodable, field_args, holds_nothing, need_tracker,
+    rpartition, split_args, split_comma_operands,
 };
 
-/// `create`'s arguments.
 #[derive(Default)]
 pub(crate) struct CreateArgs {
     pub(crate) title_pos: Option<OsString>,
@@ -29,13 +26,71 @@ pub(crate) struct CreateArgs {
     pub(crate) deps: Vec<OsString>,
     pub(crate) silent: bool,
     pub(crate) network: NetworkMode,
-    pub(crate) remote: Option<OsString>,
+    pub(crate) lookup: Lookup,
 }
 
-/// Creates an issue: its key minted under its parent or from its id, its parent and dependency
-/// edges with it. In-progress is reached only through a claim.
-pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Outcome, Failure> {
-    // a title that holds nothing, spaces alone, is none, as `update` refuses one
+struct CreatedDetail {
+    key: String,
+    title: String,
+    detail: Detail,
+}
+
+struct WrittenIssue {
+    shown: CreatedDetail,
+    uid: EventId,
+}
+
+struct ParsedDep {
+    target: IssueRef,
+    kind: String,
+    valid: TextValidity,
+}
+
+struct CreateRefs {
+    parent: Option<IssueRef>,
+    deps: Vec<ParsedDep>,
+}
+
+struct PlannedDep {
+    target: EventId,
+    kind: String,
+    valid: TextValidity,
+}
+
+struct PlannedIssue {
+    deps: Vec<PlannedDep>,
+    parent_uid: Option<EventId>,
+    key: String,
+}
+
+struct SilentCreated {
+    id: String,
+}
+
+impl From<SilentCreated> for Value {
+    fn from(created: SilentCreated) -> Value {
+        Fields::new().with("id", created.id).into_value()
+    }
+}
+
+struct CreatedResult {
+    detail: Detail,
+    unpublished: Option<String>,
+    publish_warning: Option<String>,
+}
+
+impl From<CreatedResult> for Value {
+    fn from(result: CreatedResult) -> Value {
+        result
+            .detail
+            .into_fields()
+            .with_some("unpublished", result.unpublished)
+            .with_some("publish_warning", result.publish_warning)
+            .into_value()
+    }
+}
+
+pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Reply, Failure> {
     let title = [&args.title, &args.title_pos]
         .into_iter()
         .flatten()
@@ -43,8 +98,7 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Outcome, Fa
     let Some(title) = title else {
         return Err(Failure::new(Code::Validation, "a title is required"));
     };
-    let mut fields = field_args(args.title.as_deref(), &args.fields)?;
-    fields.set_text("title", title);
+    let fields = field_args(Some(title), &args.fields, StatusOf::Create)?;
     if fields.values.get("status") == Some(&Value::from(status::TOMBSTONE)) {
         return Err(Failure::new(
             Code::Validation,
@@ -57,148 +111,176 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Outcome, Fa
             "create the issue, then claim it: in_progress is reached only through a claim",
         ));
     }
-    let (((key, title, result), uid), spent) =
-        writing_spent(ctx.ws, ctx.actor, |tx| write_issue(tx, args, &fields))?;
-    let child = args.fields.parent.as_deref().is_some_and(|p| !p.is_empty());
-    if !child {
-        return Ok(answer(args, key, &title, result).wrote_in(spent));
+    let refs = parse_refs(args)?;
+    let (written, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
+        write_issue(tx, args, &refs, &fields)
+    })?;
+    if refs.parent.is_none() {
+        return Ok(answer(args, written.shown, None).wrote_in(spent));
     }
-    // A child's key is the one a merge renumbers when another machine gave its parent a child of
-    // the same number first: published here rather than after the answer, so that the answer
-    // names the key the issue has once its publish has merged, never one that names another
-    drop(spent);
-    let warning = publish_soon(ctx.ws, args.network, args.remote.as_deref());
-    let st = view_outline(ctx.ws)?;
-    let eid = st.issue_named(&uid).map(Issue::uid);
-    let st = texts_in(ctx.ws, st, eid)?;
-    let (key, title, mut result) = shown(&st, &uid)?;
+    let spec = VerifySpec {
+        hydrate: &[written.uid],
+        ..VerifySpec::default()
+    };
+    let verified = publish_and_verify(ctx.ws, args.network, None, spent, &spec)?;
+    let warning = verified.warning().map(str::to_owned);
+    let mut outcome = match (verified.reloaded, verified.held) {
+        (Some(st), _) => {
+            let shown = shown(&st, written.uid)?;
+            answer(args, shown, warning.clone()).answered_from(st)
+        }
+        (None, Some(held)) => answer(args, written.shown, warning.clone()).wrote_in(held),
+        (None, None) => answer(args, written.shown, warning.clone()),
+    };
     if let Some(warning) = &warning {
-        // --json is told too, as `update` tells it: the other machines do not know yet
-        result.insert("unpublished".into(), Value::from(warning.as_str()));
+        outcome
+            .lines
+            .push(Line::toned(Tone::Warning, warning.clone()));
     }
-    let mut outcome = answer(args, key, &title, result);
-    if let (Some(warning), Some(lines)) = (&warning, &mut outcome.lines) {
-        lines.push(Line::toned(Tone::Warning, warning.clone()));
-    }
-    outcome
-        .answered_from(st)
-        .after_its_publish(ctx.ws, warning.as_deref())
+    outcome.after_its_publish(ctx.ws, warning.as_deref())
 }
 
-/// What `create` answers of the issue it made, `key`: its key alone (`--silent`), or its detail.
-fn answer(args: &CreateArgs, key: String, title: &str, result: Object) -> Outcome {
+fn answer(args: &CreateArgs, shown: CreatedDetail, warning: Option<String>) -> Reply {
     if args.silent {
-        let mut out = Object::new();
-        out.insert("id".into(), Value::from(key.as_str()));
-        return Outcome::new(out, vec![key]).first_line_alone();
+        let line = shown.key.clone();
+        return Reply::new(SilentCreated { id: shown.key }, vec![line]).first_line_alone();
     }
-    Outcome::new(result, vec![format!("✓ Created {key}: {title}")])
+    let line = format!("✓ Created {}: {}", shown.key, shown.title);
+    let result = CreatedResult {
+        detail: shown.detail,
+        unpublished: warning.clone(),
+        publish_warning: warning,
+    };
+    Reply::new(result, vec![line])
 }
 
-/// The issue `uid` as `create` shows it: its key, its title and its detail.
-fn shown(st: &State, uid: &str) -> Result<(String, String, Object), Failure> {
+fn shown(st: &State, uid: EventId) -> Result<CreatedDetail, Failure> {
     let issue = st
-        .issue_named(uid)
+        .issue(uid)
         .ok_or_else(|| Failure::new(Code::Validation, "the created issue is not there"))?;
-    Ok((
-        issue.key().to_owned(),
-        issue.title().to_owned(),
-        st.detail(issue.hydrated()?),
-    ))
+    Ok(CreatedDetail {
+        key: issue.key().to_owned(),
+        title: issue.title().to_owned(),
+        detail: st.detail(issue.hydrated()?),
+    })
 }
 
-/// Emits the issue (`fields`, under `--parent`, depending on each `--deps` item, `[type:]KEY`,
-/// with `--labels`): its key, its title and its detail, and its id.
+fn parse_refs(args: &CreateArgs) -> Result<CreateRefs, Failure> {
+    let parent = args.lookup.parse_non_empty(args.fields.parent.as_deref())?;
+    let specs = match args.lookup {
+        Lookup::Key => split_args(&args.deps),
+        Lookup::Uid => split_comma_operands(&args.deps),
+    };
+    let mut deps = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let (kind, target) = rpartition(&spec, b':');
+        let (kind, valid) = arg_text(kind);
+        let kind = if kind.is_empty() {
+            BLOCKS.to_owned()
+        } else {
+            kind
+        };
+        deps.push(ParsedDep {
+            target: args.lookup.parse(target)?,
+            kind,
+            valid,
+        });
+    }
+    Ok(CreateRefs { parent, deps })
+}
+
+fn plan_issue(st: &State, uid: EventId, refs: &CreateRefs) -> Result<PlannedIssue, Failure> {
+    need_tracker(st)?;
+    let parent = refs
+        .parent
+        .as_ref()
+        .map(|parent| parent.resolve(st))
+        .transpose()?;
+    let mut deps = Vec::with_capacity(refs.deps.len());
+    for dep in &refs.deps {
+        deps.push(PlannedDep {
+            target: dep.target.resolve(st)?.uid(),
+            kind: dep.kind.clone(),
+            valid: dep.valid,
+        });
+    }
+    let parents: Vec<EventId> = (parent.map(Issue::uid).into_iter())
+        .chain(
+            (deps.iter())
+                .filter(|dep| dep.kind == PARENT_CHILD)
+                .map(|dep| dep.target),
+        )
+        .collect();
+    for &parent in &parents {
+        for dep in &deps {
+            if blocking(&dep.kind) && st.waits_on(dep.target, parent) {
+                return Err(Failure::new(
+                    Code::Cycle,
+                    format!(
+                        "depending on {} would make {} wait for itself",
+                        st.target_key(&Target::Id(dep.target)),
+                        st.target_key(&Target::Id(parent))
+                    ),
+                ));
+            }
+        }
+    }
+    for &waiting in &parents {
+        for &passing in parents.iter().filter(|other| **other != waiting) {
+            if st.passes_down_to(passing, waiting) {
+                return Err(Failure::new(
+                    Code::Cycle,
+                    format!(
+                        "an issue under both {} and {} would make {} wait for itself",
+                        st.target_key(&Target::Id(waiting)),
+                        st.target_key(&Target::Id(passing)),
+                        st.target_key(&Target::Id(waiting))
+                    ),
+                ));
+            }
+        }
+    }
+    let key = st.mint_key(uid, parent)?;
+    Ok(PlannedIssue {
+        deps,
+        parent_uid: parent.map(Issue::uid),
+        key,
+    })
+}
+
 fn write_issue(
     tx: &mut Tx<'_>,
     args: &CreateArgs,
+    refs: &CreateRefs,
     fields: &Payload,
-) -> Result<((String, String, Object), String), Failure> {
-    let clock = tx.ws.settings.clock.clone();
-    let (deps, parent_uid, key, uid) = {
-        let st = tx.state()?;
-        need_tracker(st)?;
-        let parent = match args.fields.parent.as_deref().filter(|p| !p.is_empty()) {
-            Some(key) => Some(resolve_arg(st, key)?),
-            None => None,
-        };
-        let mut deps = Vec::new();
-        for spec in split_args(&args.deps) {
-            let (kind, target) = rpartition(&spec, b':');
-            let (kind, valid) = arg_text(kind);
-            let kind = if kind.is_empty() {
-                BLOCKS.to_owned()
-            } else {
-                kind
-            };
-            deps.push((resolve_arg(st, target)?.uid(), kind, valid));
-        }
-        // The new issue waits for what it blocks on, and each of its parents waits for it, whether
-        // named by --parent or as a parent-child dependency: none of them may be reached from what
-        // it waits for, or the edges would close a loop through it.
-        let parents: Vec<EventId> = (parent.map(|parent| parent.uid()).into_iter())
-            .chain(
-                (deps.iter())
-                    .filter(|(_, kind, _)| kind == PARENT_CHILD)
-                    .map(|(t, _, _)| *t),
-            )
-            .collect();
-        for &parent in &parents {
-            for (target, kind, _) in &deps {
-                // reached through its parents alone, the new issue loops when a prerequisite waits on
-                // one of them, what parents pass down counted
-                if blocking(kind) && st.waits_on(*target, parent) {
-                    return Err(Failure::new(
-                        Code::Cycle,
-                        format!(
-                            "depending on {} would make {} wait for itself",
-                            st.key_of(&target.to_string()),
-                            st.key_of(&parent.to_string())
-                        ),
-                    ));
-                }
-            }
-        }
-        // two parents: one waits for the new issue, which inherits what the other passes down
-        for &waiting in &parents {
-            for &passing in parents.iter().filter(|other| **other != waiting) {
-                if st.passes_down_to(passing, waiting) {
-                    return Err(Failure::new(
-                        Code::Cycle,
-                        format!(
-                            "an issue under both {} and {} would make {} wait for itself",
-                            st.key_of(&waiting.to_string()),
-                            st.key_of(&passing.to_string()),
-                            st.key_of(&waiting.to_string())
-                        ),
-                    ));
-                }
-            }
-        }
-        let uid = uuid7(&clock);
-        let key = st.mint_key(&uid, parent)?;
-        (deps, parent.map(|p| p.uid().to_string()), key, uid)
-    };
+) -> Result<WrittenIssue, Failure> {
+    let minted = tx.mint();
+    let planned = plan_issue(tx.state()?, minted.id(), refs)?;
     let (labels, labels_valid) = arg_texts(&split_args(&args.labels));
-    let mut data = Object::new();
-    data.insert("key".into(), Value::from(key));
-    data.insert("fields".into(), Value::from(fields.values.clone()));
-    data.insert("labels".into(), Value::from(labels));
-    tx.emit(OpName::Create, None, data, Some(uid.clone()))?;
+    let data = Fields::new()
+        .with("key", planned.key)
+        .with("fields", fields.values.clone())
+        .with("labels", labels)
+        .with_some("parent", planned.parent_uid)
+        .into_object();
+    let created = tx.emit(OpName::Create, None, data, Some(minted))?;
     encodable(fields.valid.and(labels_valid))?;
-    if let Some(parent) = &parent_uid {
+    if let Some(parent) = planned.parent_uid {
         tx.emit(
             OpName::DepAdd,
-            Some(&uid),
+            Some(created),
             edge_data(parent, PARENT_CHILD),
             None,
         )?;
     }
-    for (target, kind, valid) in deps {
-        let edge = edge_data(&target.to_string(), &kind);
-        tx.emit(OpName::DepAdd, Some(&uid), edge, None)?;
-        encodable(valid)?;
+    for dep in planned.deps {
+        let edge = edge_data(dep.target, &dep.kind);
+        tx.emit(OpName::DepAdd, Some(created), edge, None)?;
+        encodable(dep.valid)?;
     }
     let st = tx.state()?;
-    Ok((shown(st, &uid)?, uid))
+    Ok(WrittenIssue {
+        shown: shown(st, created)?,
+        uid: created,
+    })
 }

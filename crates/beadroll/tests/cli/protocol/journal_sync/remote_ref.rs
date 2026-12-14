@@ -1,104 +1,50 @@
-//! The remote's journal ref when it is not what bead published: rolled back, deleted, pointed at a
-//! commit that is no journal, another workspace's, or moved on by someone else before every push
-//! bead makes.
-
-use std::ffi::OsString;
-use std::path::Path;
-
 use beadroll_sync::ROUNDS;
-use beadroll_test_support::{Machine, Sandbox, code, executable, git_on_path, shell_quoted};
+use beadroll_test_support::{Machine, code};
 
 use super::{setup, setup_with, two_with};
 
-/// A git wrapper advances the remote journal before every push by adding a commit with the same
-/// tree under identity `audit`, recording each in `counter`. The real push then fails as
-/// non-fast-forward. Other git commands run unchanged.
-fn hostile_git(sandbox: &Sandbox, counter: &Path) -> OsString {
-    let folder = sandbox.root().join("hostile-git");
-    std::fs::create_dir(&folder).unwrap();
-    let script = r#"#!/bin/sh
-if [ "$1" = push ]; then
-  hostile() {
-    GIT_AUTHOR_NAME=audit GIT_AUTHOR_EMAIL=audit@example.invalid \
-    GIT_COMMITTER_NAME=audit GIT_COMMITTER_EMAIL=audit@example.invalid \
-    @git@ --git-dir @origin@ "$@"
-  }
-  tip=$(hostile rev-parse refs/beads/journal) || exit 1
-  tree=$(hostile rev-parse "$tip^{tree}") || exit 1
-  moved=$(hostile commit-tree "$tree" -p "$tip" -m 'hostile advancement') || exit 1
-  hostile update-ref refs/beads/journal "$moved" || exit 1
-  echo moved >> @counter@
-fi
-exec @git@ "$@"
-"#
-    .replace("@git@", &shell_quoted(git_on_path()))
-    .replace("@origin@", &shell_quoted(sandbox.origin()))
-    .replace("@counter@", &shell_quoted(counter));
-    let wrapper = folder.join("git");
-    executable(&wrapper, script);
-    let mut path = folder.into_os_string();
-    path.push(":");
-    path.push(std::env::var_os("PATH").expect("the test's PATH"));
-    path
-}
-
-/// A remote journal rolled back to an older commit, and later deleted, is restored from the copy a
-/// machine still holds: its next sync publishes everything again, and a new machine reads the
-/// whole tracker each time.
 #[test]
 fn remote_rollback_and_deleted_ref_restore_from_surviving_copy() {
     let sandbox = crate::sandbox();
     let (a, _) = setup(&sandbox);
-    a.bead(["sync"]);
-    let old_tip = sandbox.origin_git(["rev-parse", "refs/beads/journal"]);
-    let old_tip = old_tip.trim();
+    a.sync();
+    let old_tip = sandbox.journal_tip();
     a.bead(["create", "survives rollback"]);
-    a.bead(["sync"]);
+    a.sync();
     let expected = a.export();
-    sandbox.origin_git(["update-ref", "refs/beads/journal", old_tip]);
-    a.bead(["sync"]);
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    sandbox.origin_git(["update-ref", "refs/beads/journal", &old_tip]);
+    a.sync();
+    let b = Machine::new(&sandbox, "b").synced();
     assert_eq!(b.export(), expected);
     sandbox.origin_git(["update-ref", "-d", "refs/beads/journal"]);
-    a.bead(["sync"]);
-    let c = Machine::new(&sandbox, "c");
-    c.bead(["sync"]);
+    a.sync();
+    let c = Machine::new(&sandbox, "c").synced();
     assert_eq!(c.export(), expected);
 }
 
-/// A journal ref that points at a commit without a manifest, the code's `main`, is refused with
-/// MANIFEST_MISSING; once the ref is gone and the journal published again, a sync under another
-/// workspace's name is refused with WORKSPACE_MISMATCH.
 #[test]
 fn manifest_missing_and_foreign_workspace_are_refused() {
     let sandbox = crate::sandbox();
     let (a, _) = setup(&sandbox);
-    a.bead(["sync"]);
+    a.sync();
     let code_tip = sandbox.origin_git(["rev-parse", "main"]);
     sandbox.origin_git(["update-ref", "refs/beads/journal", code_tip.trim()]);
-    assert_eq!(code(&a.run(["sync", "--json"])), "MANIFEST_MISSING");
+    a.run_json(["sync"]).assert_error_code("MANIFEST_MISSING");
     sandbox.origin_git(["update-ref", "-d", "refs/beads/journal"]);
-    a.bead(["sync"]);
+    a.sync();
     let elsewhere = a.cmd(["sync", "--json"]);
     let elsewhere = elsewhere.env("BEAD_WORKSPACE", "a-different-workspace");
-    assert_eq!(code(&elsewhere.run()), "WORKSPACE_MISMATCH");
+    elsewhere.run().assert_error_code("WORKSPACE_MISMATCH");
 }
 
-/// Advance the remote before every push. Claim and sync must each exhaust exactly ROUNDS attempts
-/// with SYNC_CONFLICT, preserving offline edits and leaving no partial claim. Skip backoff with
-/// `backoff@always=skip` and count pushes to prove each round ran. Once the remote stops
-/// changing, sync must publish all remaining work.
 #[test]
 fn retry_exhaustion_retains_local_edits_and_no_partial_claim() {
     let sandbox = crate::sandbox();
     let (a, key) = setup_with(&sandbox, crate::rust_only);
     two_with(&sandbox, &a, crate::rust_only);
     a.bead(["create", "unpublished edit", "--offline"]);
-    // Move the actual local remote forward immediately before each attempted push.
-    // The transport and fast-forward rejection remain real; only backoff is suppressed.
     let counter = sandbox.root().join("rejections");
-    let path = hostile_git(&sandbox, &counter);
+    let path = sandbox.advance_before_push(&counter);
     let before = a.export();
     let commands: [&[&str]; 2] = [&["claim", &key, "--json"], &["sync", "--json"]];
     for (index, args) in (1..).zip(commands) {
@@ -121,9 +67,6 @@ fn retry_exhaustion_retains_local_edits_and_no_partial_claim() {
         let issue = a.show(&key);
         assert!(issue.get("claim").is_none(), "{command}: {issue:?}");
     }
-    a.bead(["sync"]);
-    assert_eq!(
-        a.bead(["info"]).unwrap()["waiting_events"].as_i64(),
-        Some(0)
-    );
+    a.sync();
+    assert_eq!(a.info()["waiting_events"].as_i64(), Some(0));
 }

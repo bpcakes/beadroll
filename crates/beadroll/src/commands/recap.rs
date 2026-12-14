@@ -1,19 +1,13 @@
-//! `bead recap`: what is new in every tracker on this machine since a recap last marked activity
-//! seen (roll-dih8.2). It reads each store's journal whole and its projection's state, one
-//! store at a time, each let go of before the next, and never a checkout, git or the network. What
-//! it shows is marked seen only once the answer has been written ([`Delivered`]).
-
 mod layout;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use beadroll_core::event::BLOCKS;
 use beadroll_core::id::EventId;
-use beadroll_core::json::{self, Format, Object, Value};
-use beadroll_core::op::Op;
+use beadroll_core::journal::Event;
+use beadroll_core::json::{Fields, Value};
 use beadroll_core::recap::{Window, joined, unseen};
-use beadroll_core::state::{Integrity, Issue, State};
+use beadroll_core::state::{Integrity, State};
 use beadroll_core::text::str_of;
 use beadroll_core::time::event_time;
 use beadroll_store::{
@@ -22,42 +16,122 @@ use beadroll_store::{
 };
 
 use self::layout::{activity, time};
-use super::history::logged;
-use super::{Delivered, Failure, Line, Outcome, Tone, counted, tracker_name};
+use super::activity::{event_commit, summary};
+use super::history::{LogEntry, logged};
+use super::{Delivered, Failure, Line, Reply, Tone, counted, tracker_name};
 
 pub(crate) use self::layout::Layout;
 
-/// How far back a machine's first recap reaches: a day, in milliseconds.
 const FIRST: u64 = 86_400_000;
 
-/// `recap`'s arguments, as the command line decided them.
 pub(crate) struct RecapArgs {
-    /// Every event, seen or not (`--all`).
     pub(crate) all: bool,
-    /// Whether what it shows is marked seen once the answer is written: on a terminal, or when
-    /// asked (`--advance`).
     pub(crate) advance: bool,
     pub(crate) layout: Layout,
-    /// Now, in milliseconds since 1970: a machine's first recap shows the day before it.
     pub(crate) now: u64,
 }
 
-/// What is new in every tracker under `BEAD_HOME`: for each, the events not below the frontier the
-/// cursor keeps of it, or, for one never shown, those since the window it is owed or else since
-/// the last recap marked anything (the last day, on a machine that never did). With it, when the
-/// recap marks what it shows as seen and that changes the cursor, what records that once the answer
-/// has been written: each mark that changed (one with nothing new to show may still compact a
-/// frontier), and this recap's time when it showed or counted an event, seen before or not. A
-/// tracker that cannot be read says why and lets the others show; it keeps its frontier, or, never
-/// shown, is owed its window from then on ([`owed`]).
-pub(crate) fn recap(
-    settings: &Arc<Settings>,
-    args: &RecapArgs,
-) -> Result<(Outcome, Option<Delivered>), Failure> {
+pub(super) struct RecapEvent {
+    pub(super) base: LogEntry,
+    pub(super) machine_id: String,
+    pub(super) title: Option<String>,
+    pub(super) summary: String,
+    pub(super) commit: Value,
+}
+
+impl From<RecapEvent> for Value {
+    fn from(event: RecapEvent) -> Value {
+        event
+            .base
+            .into_fields()
+            .with("machine_id", event.machine_id)
+            .with("title", event.title)
+            .with("summary", event.summary)
+            .with("commit", event.commit)
+            .into_value()
+    }
+}
+
+pub(super) struct RecapRow<'a> {
+    pub(super) event: &'a Event,
+    pub(super) entry: RecapEvent,
+    pub(super) line: Line,
+}
+
+struct ReadableWorkspace {
+    workspace: String,
+    name: String,
+    last_sync: Value,
+    since: Option<String>,
+    earlier: u64,
+    events: Vec<RecapEvent>,
+    pending: u64,
+    integrity: Vec<Integrity>,
+}
+
+struct UnusableWorkspace {
+    workspace: String,
+    name: Value,
+    last_sync: Value,
+    error_code: &'static str,
+    error_message: String,
+}
+
+enum WorkspaceRecap {
+    Readable(ReadableWorkspace),
+    Unusable(UnusableWorkspace),
+}
+
+impl From<WorkspaceRecap> for Value {
+    fn from(recap: WorkspaceRecap) -> Value {
+        match recap {
+            WorkspaceRecap::Readable(ws) => Fields::new()
+                .with("workspace", ws.workspace)
+                .with("name", ws.name)
+                .with("last_sync", ws.last_sync)
+                .with("since", ws.since)
+                .with("earlier", number(ws.earlier))
+                .with("events", ws.events)
+                .with("pending", number(ws.pending))
+                .with("integrity", ws.integrity)
+                .into_value(),
+            WorkspaceRecap::Unusable(ws) => {
+                let error = Fields::new()
+                    .with("code", ws.error_code)
+                    .with("message", ws.error_message)
+                    .into_value();
+                Fields::new()
+                    .with("workspace", ws.workspace)
+                    .with("name", ws.name)
+                    .with("last_sync", ws.last_sync)
+                    .with("error", error)
+                    .into_value()
+            }
+        }
+    }
+}
+
+struct RecapResult {
+    workspaces: Vec<WorkspaceRecap>,
+    advance: bool,
+}
+
+impl From<RecapResult> for Value {
+    fn from(result: RecapResult) -> Value {
+        Fields::new()
+            .with("workspaces", result.workspaces)
+            .with("advance", result.advance)
+            .into_value()
+    }
+}
+
+pub(crate) fn recap(settings: &Arc<Settings>, args: &RecapArgs) -> Result<Reply, Failure> {
     let cursor = RecapCursor::read(settings)?;
     let aliases = machine_aliases(settings);
     let first = cursor.at.unwrap_or(args.now.saturating_sub(FIRST));
-    let (mut trackers, mut lines, mut marks) = (Vec::new(), Vec::new(), BTreeMap::new());
+    let mut trackers = Vec::new();
+    let mut lines = Vec::new();
+    let mut marks = BTreeMap::new();
     let mut seen = false;
     for found in home_stores(settings)? {
         let part = match found {
@@ -86,10 +160,8 @@ pub(crate) fn recap(
                 Part::unusable(&unusable.name, None, Value::Null, &failure, mark)
             }
         };
-        trackers.push(Value::from(part.value));
+        trackers.push(part.workspace);
         lines.extend(part.lines);
-        // what it shows marks the time, events seen before (`--all`) as much as new ones, whether
-        // its mark changes or not
         seen |= part.seen;
         if let Some((id, mark)) = part.mark
             && cursor.marks.get(&id) != Some(&mark)
@@ -100,23 +172,17 @@ pub(crate) fn recap(
     if trackers.is_empty() {
         lines.push("No local trackers".into());
     }
-    let mut result = Object::new();
-    result.insert("workspaces".into(), Value::Array(trackers));
-    result.insert("advance".into(), Value::from(args.advance));
+    let result = RecapResult {
+        workspaces: trackers,
+        advance: args.advance,
+    };
     let delivered = (args.advance && (seen || !marks.is_empty())).then(|| {
-        // a window owed or a frontier compacted, with nothing shown or counted, marks nothing
-        // seen: the time of the last recap that showed or counted an event stays
         let (settings, at) = (Arc::clone(settings), seen.then_some(args.now));
         Delivered::new(move || Ok(cursor.save(&settings, marks, at)?))
     });
-    Ok((Outcome::new(result, lines), delivered))
+    Ok(Reply::new(result, lines).once_delivered(delivered))
 }
 
-/// The window a tracker that cannot be read is owed from then on, in milliseconds since 1970: the
-/// one it is owed already, or, when it has never been shown, where a tracker first seen now starts
-/// (`first`). None once it has been shown: its frontier stays as it is. Without it, a tracker found
-/// unreadable would start at the next recap's time instead, and what came before that would be
-/// counted as earlier without ever being shown.
 fn owed(mark: Option<&Mark>, first: u64) -> Option<u64> {
     match mark {
         Some(Mark::Shown(_)) => None,
@@ -125,23 +191,15 @@ fn owed(mark: Option<&Mark>, first: u64) -> Option<u64> {
     }
 }
 
-/// One tracker's part of the answer: its JSON, its lines, and its id and the mark the cursor is to
-/// keep of it: its frontier once shown, the window it is owed until a recap can show or count any
-/// of its events, or none.
 struct Part {
-    value: Object,
+    workspace: WorkspaceRecap,
     lines: Vec<Line>,
     mark: Option<(String, Mark)>,
-    /// Every event its read placed, sorted: below its frontier, so that a save over a frontier
-    /// another recap saved meanwhile keeps only what this read did not place.
     placed: Vec<EventId>,
-    /// Whether it showed or counted an event: what marks activity seen.
     seen: bool,
 }
 
 impl Part {
-    /// A tracker that cannot be read: its id (or its directory's name), its name and last sync as
-    /// far as they are known, and why; with the window it is owed meanwhile, when it is.
     fn unusable(
         workspace: &str,
         name: Option<Value>,
@@ -150,14 +208,6 @@ impl Part {
         mark: Option<(String, Mark)>,
     ) -> Part {
         let shown = name.as_ref().map(str_of);
-        let mut error = Object::new();
-        error.insert("code".into(), Value::from(failure.code.as_str()));
-        error.insert("message".into(), Value::from(failure.message.as_str()));
-        let mut value = Object::new();
-        value.insert("workspace".into(), Value::from(workspace));
-        value.insert("name".into(), name.unwrap_or(Value::Null));
-        value.insert("last_sync".into(), synced);
-        value.insert("error".into(), Value::from(error));
         let lines = vec![
             heading(shown.as_deref(), workspace),
             Line::toned(
@@ -166,7 +216,13 @@ impl Part {
             ),
         ];
         Part {
-            value,
+            workspace: WorkspaceRecap::Unusable(UnusableWorkspace {
+                workspace: workspace.to_owned(),
+                name: name.unwrap_or(Value::Null),
+                last_sync: synced,
+                error_code: failure.code.as_str(),
+                error_message: failure.message.clone(),
+            }),
             lines,
             mark,
             placed: Vec::new(),
@@ -175,7 +231,6 @@ impl Part {
     }
 }
 
-/// The line a tracker's part starts with: its name, and its id when that is not its name.
 fn heading(name: Option<&str>, workspace: &str) -> Line {
     match name.filter(|name| *name != workspace) {
         Some(name) => Line::toned(Tone::Heading, name).with(Tone::Dim, format!(" [{workspace}]")),
@@ -183,12 +238,6 @@ fn heading(name: Option<&str>, workspace: &str) -> Line {
     }
 }
 
-/// What `ws` shows through `window`, laid out as `layout`: its journal read whole and its state
-/// from the projection, the state after the journal so that every issue an event names is in it,
-/// and both let go of when it returns. Its name is the repository's as this machine last saw it in a
-/// checkout, else the tracker's own; a `meta.json` that cannot be read is no reason to stop here.
-/// With the mark the cursor is to keep of it, given `kept`, the frontier the cursor holds of it,
-/// and the window it is `owed` when it has never been shown.
 fn tracker(
     ws: &Workspace,
     window: Window<'_>,
@@ -198,7 +247,7 @@ fn tracker(
     layout: Layout,
 ) -> Part {
     let meta = ws.metadata(MetadataRead::Lenient).unwrap_or_default();
-    let synced = meta.value("last_sync").cloned().unwrap_or(Value::Null);
+    let synced = meta.last_sync();
     let named = meta.value("name").filter(|name| name.truthy()).cloned();
     let read = load_journal(ws)
         .map_err(Failure::from)
@@ -215,47 +264,42 @@ fn tracker(
     let shown = unseen(journal, window);
     let mut rows = Vec::with_capacity(shown.events.len());
     for event in shown.events.iter().filter_map(|id| journal.event(*id)) {
-        let title = (event.issue().and_then(|uid| st.issue_named(uid)))
-            .map(Issue::title)
-            .filter(|title| !title.is_empty());
-        let (mut row, line) = logged(event, &st, aliases, title);
-        row.insert("machine_id".into(), Value::from(event.replica()));
-        row.insert("title".into(), title.map_or(Value::Null, Value::from));
-        row.insert("summary".into(), Value::from(summary(event.op(), &st)));
-        let commit = (event.place().filter(|place| place.truthy()))
-            .and_then(|place| place.get("commit"))
-            .cloned();
-        row.insert("commit".into(), commit.unwrap_or(Value::Null));
-        rows.push((event, row, line));
+        let (logged, _, title) = logged(event, &st, aliases);
+        rows.push(RecapRow {
+            event,
+            entry: RecapEvent {
+                base: logged.entry,
+                machine_id: event.replica().to_owned(),
+                title: title.map(str::to_owned),
+                summary: summary(event.op(), &st),
+                commit: event_commit(event),
+            },
+            line: logged.line,
+        });
     }
     let mut lines = opening(&name, &ws.id, &synced, window, shown.earlier, &st);
     lines.extend(activity(layout, &rows, &st));
-    let mut value = Object::new();
-    value.insert("workspace".into(), Value::from(ws.id.as_str()));
-    value.insert("name".into(), Value::from(name));
-    value.insert("last_sync".into(), synced);
     let since = match window {
-        Window::Since(millis) => Value::from(event_time(millis)),
-        Window::After(_) | Window::All => Value::Null,
+        Window::Since(millis) => Some(event_time(millis)),
+        Window::After(_) | Window::All => None,
     };
-    value.insert("since".into(), since);
-    value.insert("earlier".into(), number(shown.earlier));
-    let events = rows.into_iter().map(|(_, row, _)| Value::from(row));
-    value.insert("events".into(), Value::Array(events.collect()));
-    value.insert("pending".into(), number(st.pending().len() as u64));
-    let integrity = st.integrity().iter().map(|row| Value::from(row.to_value()));
-    value.insert("integrity".into(), Value::Array(integrity.collect()));
-    // the window applies to what a recap shows or counts: a tracker never shown, of which this one
-    // did neither (nothing but its init in causal order yet), stays owed it; else the cursor keeps
-    // the frontier, with what of the one it held this read did not place, so that a recap with
-    // nothing new replaces the frontiers two recaps at once left with its own
+    let events: Vec<RecapEvent> = rows.into_iter().map(|row| row.entry).collect();
     let seen = !shown.events.is_empty() || shown.earlier > 0;
     let mark = match owed {
         Some(since) if !seen => Mark::Owed(since),
         _ => Mark::Shown(joined(&shown.frontier, &shown.placed, kept)),
     };
     Part {
-        value,
+        workspace: WorkspaceRecap::Readable(ReadableWorkspace {
+            workspace: ws.id.clone(),
+            name,
+            last_sync: synced,
+            since,
+            earlier: shown.earlier,
+            events,
+            pending: st.pending().len() as u64,
+            integrity: st.integrity().to_vec(),
+        }),
         lines,
         mark: Some((ws.id.clone(), mark)),
         placed: shown.placed,
@@ -263,9 +307,6 @@ fn tracker(
     }
 }
 
-/// The lines a readable tracker's part opens with: its heading and its last sync; where a first
-/// recap's window starts, and how many `earlier` events it left out; and, from `st`, each of its
-/// integrity problems and how many events wait for causes.
 fn opening(
     name: &str,
     workspace: &str,
@@ -312,11 +353,16 @@ fn opening(
     lines
 }
 
-/// An integrity problem as `bead info` gives it, in a line: what it is about (the issue, else the
-/// event), what is wrong, and where the record was found, when it was a record that could not be
-/// used.
 fn problem(row: &Integrity) -> String {
-    let about = row.issue.as_deref().or(row.event.as_deref());
+    let event;
+    let about = match (&row.issue, row.event) {
+        (Some(issue), _) => Some(issue.as_str()),
+        (None, Some(id)) => {
+            event = id.to_string();
+            Some(event.as_str())
+        }
+        (None, None) => None,
+    };
     match (about, row.origin.as_deref()) {
         (Some(about), Some(origin)) => format!("{about}: {} ({origin})", row.problem),
         (Some(about), None) => format!("{about}: {}", row.problem),
@@ -325,56 +371,6 @@ fn problem(row: &Integrity) -> String {
     }
 }
 
-/// `n` as JSON.
 fn number(n: u64) -> Value {
     Value::from(i64::try_from(n).unwrap_or(i64::MAX))
-}
-
-/// What an event did, in a few words, as it was recorded: not what its issue is now.
-fn summary(op: &Op, st: &State) -> String {
-    let why = |what: &str, reason: Option<&str>| match reason.filter(|r| !r.is_empty()) {
-        Some(reason) => format!("{what}: {reason}"),
-        None => what.to_owned(),
-    };
-    match op {
-        Op::Create(create) if create.imported => "create (imported)".to_owned(),
-        Op::Set(fields) => {
-            let fields: Vec<String> = (fields.iter())
-                .map(|(field, value)| {
-                    let value =
-                        json::write(value, Format::SPACED).unwrap_or_else(|_| str_of(value));
-                    format!("{}={value}", field.name())
-                })
-                .collect();
-            format!("set {}", fields.join(", "))
-        }
-        Op::Comment { text, .. } => format!("comment: {text}"),
-        Op::Claim(claim) => {
-            let what = if claim.provisional() {
-                "claim (provisional)"
-            } else if claim.takeover_of().is_some() {
-                "takeover"
-            } else {
-                "claim"
-            };
-            why(what, claim.reason.as_deref())
-        }
-        Op::Release(ending) | Op::Close(ending) | Op::Delete(ending) => {
-            why(op.name(), ending.reason.as_deref())
-        }
-        Op::Reopen { reason } => why(op.name(), reason.as_deref()),
-        Op::DepAdd { to, kind, .. } => {
-            let kind = kind.as_deref().filter(|k| !k.is_empty()).unwrap_or(BLOCKS);
-            format!("dep_add {kind} {}", st.key_of(to))
-        }
-        Op::DepRemove { to, key, kind } => {
-            let to = to.as_deref().or(key.as_deref()).unwrap_or("?");
-            let kind = kind.as_deref().unwrap_or("every type");
-            format!("dep_remove {kind} {}", st.key_of(to))
-        }
-        Op::LabelAdd(labels) | Op::LabelRemove(labels) | Op::LabelSet(labels) => {
-            format!("{} {}", op.name(), labels.join(", "))
-        }
-        _ => op.name().to_owned(),
-    }
 }

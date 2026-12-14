@@ -1,24 +1,13 @@
-//! What bead prints of who held each issue (roll-lqjj.40): two machines that claim, release, take
-//! over and close, an offline claim that loses to the owner of the time and one settled later, a
-//! close and a release that come too late, and a claim that lost, each write's answer and then the
-//! reading commands on both machines, human and `--json`, as this build printed them at 9cbd60a,
-//! before an issue's ownership history was kept with its texts; and last, writes that answer with
-//! issues whose description, comments and history they read in (a repeated claim, an update of an
-//! issue already held, a takeover, updates that close). Ids, keys, machines, commits,
-//! times and paths are normalised as the goldens' are (`golden/normal.rs`); a change of output
-//! edits `ownership/transcript.txt` by hand in the same change. Beside it, a takeover run again
-//! after its first run died once the remote had accepted it answers with the issue whole.
-
 use std::path::Path;
+use std::process::Stdio;
 
-use beadroll_core::json::{Format, write};
 use beadroll_test_support::events::{Event, id_at};
-use beadroll_test_support::{Json, Machine, json};
+use beadroll_test_support::{Gate, Machine, Sandbox, beside, git, json, json_find};
 
+use super::fixtures::write_segment;
+use crate::fixtures::{crashing_after_push, pending_receipts as receipts};
 use crate::golden::Transcript;
 
-/// The issues, imported with keys of their own so that what lists them by key lists them alike on
-/// every run.
 const ISSUES: &str = r#"{"id":"ow-1","title":"Released","description":"A long text","notes":"kept with the texts","status":"open","priority":1,"issue_type":"task","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","created_by":"seed"}
 {"id":"ow-2","title":"Taken over, closed too late","description":"Its own text","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-01T01:00:00Z","updated_at":"2026-01-01T01:00:00Z","created_by":"seed","comments":[{"id":21,"issue_id":"ow-2","author":"seed","text":"a comment of its own","created_at":"2026-01-01T01:30:00Z"}]}
 {"id":"ow-3","title":"Closed by its owner","status":"open","priority":2,"issue_type":"bug","created_at":"2026-01-01T02:00:00Z","updated_at":"2026-01-01T02:00:00Z","created_by":"seed"}
@@ -29,13 +18,10 @@ const ISSUES: &str = r#"{"id":"ow-1","title":"Released","description":"A long te
 {"id":"ow-8","title":"Closed through update","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-01T07:00:00Z","updated_at":"2026-01-01T07:00:00Z","created_by":"seed"}
 "#;
 
-/// The keys of [`ISSUES`].
 const KEYS: [&str; 8] = [
     "ow-1", "ow-2", "ow-3", "ow-4", "ow-5", "ow-6", "ow-7", "ow-8",
 ];
 
-/// What both machines are asked once the work is done (not `info` or `machines`, which list
-/// machines by their ids).
 const READINGS: &[&[&str]] = &[
     &["export"],
     &["claims"],
@@ -53,33 +39,25 @@ fn transcript_path() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cli/commands/ownership/transcript.txt")
 }
 
-/// Two machines' work, recorded on `t`: every ending of a claim there is, and a claim that lost.
 fn work(t: &mut Transcript, sandbox: &beadroll_test_support::Sandbox, a: &Machine, b: &Machine) {
     let issues = sandbox.root().join("issues.jsonl");
     std::fs::write(&issues, ISSUES).expect("the export");
     let import = issues.display().to_string();
     t.record(a, &["init", "--prefix", "ow", "--import", &import]);
     t.record(a, &["machines", "--name", &format!("{}=own-a", a.id())]);
-    // texts written here, beside the imported ones (a comment would export a number its id makes)
     t.record(a, &["update", "ow-1", "--design", "drawn here"]);
     t.record(a, &["sync"]);
     t.record(b, &["sync"]);
-    // ended by a release, with a reason
     t.record(a, &["claim", "ow-1"]);
     t.record(a, &["release", "ow-1", "-r", "handing back", "--json"]);
-    // taken over with a reason, and the old owner's close comes too late: superseded
     t.record(a, &["claim", "ow-2", "--json"]);
     t.record(b, &["sync"]);
     t.record(b, &["takeover", "ow-2", "-r", "a looked dead", "--json"]);
-    // a machine has an id once it has written; named, unrecorded: `machines` lists both machines
-    // by their ids, which each run mints anew, so their order is the run's
-    let named = b.run(["machines", "--name", &format!("{}=own-b", b.id()), "--json"]);
-    assert_eq!(named.returncode(), 0, "{}", named.stderr);
+    let named = b.run_json(["machines", "--name", &format!("{}=own-b", b.id())]);
+    named.assert_ok();
     t.record(a, &["close", "ow-2", "-r", "done"]);
-    // ended by its owner's close
     t.record(b, &["claim", "ow-3"]);
     t.record(b, &["close", "ow-3", "-r", "finished", "--json"]);
-    // an offline claim while another holds the issue, then that owner's close, which saw it
     t.record(a, &["sync"]);
     t.record(a, &["claim", "ow-4"]);
     t.record(b, &["claim", "ow-4", "--offline", "--json"]);
@@ -87,18 +65,15 @@ fn work(t: &mut Transcript, sandbox: &beadroll_test_support::Sandbox, a: &Machin
     t.record(a, &["sync"]);
     t.record(a, &["show", "ow-4"]);
     t.record(a, &["close", "ow-4", "-r", "closed over it"]);
-    // an offline claim settled later: claimed online by its owner, then released
     t.record(b, &["claim", "ow-5", "--offline"]);
     t.record(b, &["claim", "ow-5"]);
     t.record(b, &["release", "ow-5"]);
-    // taken over while its owner was away, whose release then comes too late
     t.record(a, &["sync"]);
     t.record(a, &["claim", "ow-6"]);
     t.record(b, &["sync"]);
     t.record(b, &["takeover", "ow-6", "-r", "stale"]);
     t.record(a, &["release", "ow-6", "--offline"]);
     t.record(a, &["sync"]);
-    // a claim ended by a reopen, and one by a close through update
     t.record(b, &["claim", "ow-7"]);
     t.record(b, &["reopen", "ow-7"]);
     t.record(b, &["claim", "ow-8"]);
@@ -111,14 +86,9 @@ fn work(t: &mut Transcript, sandbox: &beadroll_test_support::Sandbox, a: &Machin
     t.note("a third machine's online claim of ow-7, which had not seen a's, planted in a's store");
     t.record(a, &["show", "ow-7"]);
     t.record(a, &["show", "ow-7", "--json"]);
-    // an offline claim nobody settles
     t.record(a, &["claim", "ow-1", "--offline"]);
 }
 
-/// What a write that reads in the issue's texts to answer prints of issues with a description,
-/// comments and a history (ow-7's lost claim, ow-2's close that came too late): a claim and an
-/// update of an issue its machine already holds, a takeover, and updates that close, each ending
-/// a published claim.
 fn again(t: &mut Transcript, a: &Machine) {
     t.note("writes that answer with issues whose texts and histories they read in");
     t.record(a, &["claim", "ow-7", "--json"]);
@@ -129,16 +99,12 @@ fn again(t: &mut Transcript, a: &Machine) {
     t.record(a, &["update", "ow-7", "--status", "closed", "--json"]);
 }
 
-/// Plants in `machine`'s store a third machine's journal holding an online claim of `key` that
-/// saw only its create, placed after the claim `machine` holds: no remote accepts two claims of
-/// one issue, so a journal holds a claim that lost only when one was planted.
 pub(crate) fn plant_lost_claim(machine: &Machine, key: &str) {
     let shown = machine.show(key);
     let held = shown["claim"]["id"].as_str().expect("a claim").to_owned();
-    let log = machine.bead(["log", key]).expect("its log");
-    let created = (log.as_array().expect("a log").iter())
-        .find(|entry| entry["op"].as_str() == Some("create"))
-        .and_then(|entry| entry["event"].as_str())
+    let log = machine.expect_json(["log", key]);
+    let created = json_find(&log, "op", "create")["event"]
+        .as_str()
         .expect("its create")
         .to_owned();
     let millis = u64::from_str_radix(&held.replace('-', "")[..12], 16).expect("a time");
@@ -147,16 +113,12 @@ pub(crate) fn plant_lost_claim(machine: &Machine, key: &str) {
         .deps(&[&created])
         .issue(&created)
         .data(json!({"mode": "online"}));
-    let line = write(&Json::from(claim), Format::COMPACT).expect("a record");
-    let journal = machine.store().join("events/fffffff1");
-    std::fs::create_dir_all(&journal).expect("a journal's folder");
-    std::fs::write(journal.join("000001.jsonl"), format!("{line}\n")).expect("its record");
+    write_segment(&machine.store(), "fffffff1", &[claim.json()]);
 }
 
 #[test]
 fn every_end_of_a_claim_prints_as_it_did() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "own-a");
+    let (sandbox, a) = crate::fresh_rust_machine("own-a");
     let b = crate::rust_only(&sandbox, "own-b");
     let mut t = Transcript::new("ownership", &sandbox);
     work(&mut t, &sandbox, &a, &b);
@@ -175,32 +137,75 @@ fn every_end_of_a_claim_prints_as_it_did() {
     t.finish_at(&transcript_path());
 }
 
-/// A takeover whose first run died once the remote had accepted it, run again, finds its takeover
-/// accepted and answers with the issue whole, its description and comment read in from the texts:
-/// the projection the retry's merge saved already holds the takeover, so nothing replays it.
+const ONE_PROJECTION: &str = "projection.read@nth(2)=exit(97)";
+
+#[test]
+fn local_ownership_answers_from_the_write_and_hydrates_the_selected_issues() {
+    let (_sandbox, a) = crate::fresh_rust_machine("own-local");
+    git(["remote", "remove", "origin"], Some(a.checkout()));
+    a.bead(["init", "--prefix", "ex"]);
+    let key = a.create_with("First", &["--description", "Stored text"]);
+    a.bead(["comments", "add", &key, "Read this too"]);
+    a.show(&key);
+    let answer = |args: &[&str]| a.cmd(args).failpoints(ONE_PROJECTION).expect_json();
+    let claimed = answer(&["claim", &key]);
+    assert_eq!(claimed[0]["claim"]["mode"].as_str(), Some("local"));
+    assert_eq!(claimed[0]["status"].as_str(), Some("in_progress"));
+    assert_eq!(claimed[0]["description"].as_str(), Some("Stored text"));
+    assert_eq!(claimed[0], a.show(&key));
+    assert_eq!(answer(&["claim", &key]), claimed);
+    assert_eq!(
+        answer(&["release", &key])[0]["status"].as_str(),
+        Some("open")
+    );
+    let next = answer(&["claim", "--next", "--context"]);
+    assert_eq!(next["issue"], a.show(&key));
+    assert_eq!(answer(&["claim", "--next"]), json!([]));
+    answer(&["release", &key]);
+    let updated = answer(&["update", &key, "--claim", "--title", "Edited"]);
+    assert_eq!(updated[0]["title"].as_str(), Some("Edited"));
+    assert_eq!(updated[0], a.show(&key));
+    let taken = answer(&["takeover", &key, "-r", "same task"]);
+    assert_eq!(taken[0]["unchanged"].as_str(), Some("already yours"));
+}
+
+#[test]
+fn an_offline_claim_with_a_remote_is_still_provisional_in_the_written_view() {
+    let (_sandbox, a) = crate::rust_only_tracker("own-offline");
+    let key = a.create_with("A task", &["--description", "From the cache"]);
+    a.show(&key);
+    let claimed = a
+        .cmd(["claim", &key, "--offline"])
+        .failpoints(ONE_PROJECTION)
+        .expect_json();
+    assert!(claimed[0].get("claim").is_none());
+    assert!(
+        claimed[0]["provisional_claims"][0]["owner"]
+            .as_str()
+            .is_some()
+    );
+    assert_eq!(claimed[0], a.show(&key));
+}
+
 #[test]
 fn a_retried_takeover_answers_with_the_issue_whole() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "own-a");
+    let (sandbox, a) = crate::fresh_rust_machine("own-a");
     let b = crate::rust_only(&sandbox, "own-b");
     let issues = sandbox.root().join("issues.jsonl");
     std::fs::write(&issues, ISSUES).expect("the export");
     let import = issues.display().to_string();
     a.bead(["init", "--prefix", "ow", "--import", &import]);
-    b.bead(["sync"]);
-    // b has a journal of its own before the takeover, as a's projection knows
+    b.sync();
     b.bead(["comments", "add", "ow-1", "b was here"]);
-    a.bead(["sync"]);
+    a.sync();
     a.bead(["claim", "ow-2"]);
-    b.bead(["sync"]);
+    b.sync();
     b.bead(["list"]);
     let first = (b.cmd(["takeover", "ow-2", "-r", "a looked dead", "--json"]))
         .env("BEAD_FAILPOINTS", "ownership.after-publish-ok=exit(99)")
         .run();
-    assert_eq!(first.returncode(), 99, "{}", first.stderr);
-    let answer = b
-        .bead(["takeover", "ow-2", "-r", "a looked dead"])
-        .expect("an answer");
+    first.assert_exit(99);
+    let answer = b.expect_json(["takeover", "ow-2", "-r", "a looked dead"]);
     let item = &answer[0];
     assert_eq!(
         item["description"].as_str(),
@@ -209,4 +214,197 @@ fn a_retried_takeover_answers_with_the_issue_whole() {
     );
     let comments = item["comments"].as_array().map(|comments| comments.len());
     assert_eq!(comments, Some(1), "{item:?}");
+}
+
+fn claim_summaries(machine: &Machine, key: &str) -> Vec<String> {
+    let recap = machine.expect_json(["recap", "--all"]);
+    let workspaces = recap["workspaces"].as_array().expect("its trackers");
+    (workspaces.iter())
+        .flat_map(|workspace| workspace["events"].as_array().expect("its events"))
+        .filter(|event| event["issue"] == json!(key) && event["op"] == json!("claim"))
+        .map(|event| event["summary"].as_str().expect("a summary").to_owned())
+        .collect()
+}
+
+fn claim_from_other_thread(a: &Machine, key: &str) {
+    a.cmd(["claim", key])
+        .thread("other-thread")
+        .run()
+        .assert_ok();
+}
+
+#[test]
+fn a_takeover_records_its_reason_in_every_claim_it_writes() {
+    let (_sandbox, a) = crate::rust_only_tracker("own-a");
+    let (theirs, free) = (a.create("theirs"), a.create("free"));
+    claim_from_other_thread(&a, &theirs);
+    let reason = "same task, new session";
+    let took = a.run(["takeover", &theirs, &free, "-r", reason]);
+    assert_eq!(
+        took.assert_ok().stdout.lines().collect::<Vec<_>>(),
+        [
+            format!("Took over {theirs} (generation 2): {reason}"),
+            format!("Took over {free} (generation 1): {reason}"),
+        ]
+    );
+    assert_eq!(
+        claim_summaries(&a, &theirs),
+        ["claim".to_owned(), format!("takeover: {reason}")]
+    );
+    assert_eq!(claim_summaries(&a, &free), [format!("claim: {reason}")]);
+}
+
+#[test]
+fn a_takeover_of_an_issue_already_yours_says_so_rather_than_echo_its_reason() {
+    let (sandbox, alone) = (crate::sandbox(), crate::sandbox());
+    let online = crate::rust_only(&sandbox, "own-a");
+    let local = crate::rust_only(&alone, "own-l");
+    git(["remote", "remove", "origin"], Some(local.checkout()));
+    for a in [&online, &local] {
+        a.bead(["init", "--prefix", "ex"]);
+        let (mine, theirs, free) = (a.create("mine"), a.create("theirs"), a.create("free"));
+        a.bead(["claim", &mine]);
+        claim_from_other_thread(a, &theirs);
+        let reason = "same task, new session";
+        let took = a.run(["takeover", &mine, &theirs, &free, "-r", reason]);
+        assert_eq!(
+            took.assert_ok().stdout.lines().collect::<Vec<_>>(),
+            [
+                format!("Already yours: {mine} (generation 1)"),
+                format!("Took over {theirs} (generation 2): {reason}"),
+                format!("Took over {free} (generation 1): {reason}"),
+                format!("{mine} was already yours: the reason given is not recorded"),
+            ],
+            "{}",
+            a.name()
+        );
+        assert_eq!(claim_summaries(a, &mine), ["claim"], "{}", a.name());
+        assert!(
+            receipts(a).is_empty(),
+            "{}: the answered receipt was kept",
+            a.name()
+        );
+        let again = a.bead(["takeover", &free, &theirs, "-r", "again"]);
+        let again = again.expect("an answer");
+        let marked: Vec<_> = (again.as_array().expect("a list").iter())
+            .map(|item| item["unchanged"].as_str())
+            .collect();
+        assert_eq!(marked, [Some("already yours"); 2], "{}", a.name());
+        assert_eq!(
+            claim_summaries(a, &theirs),
+            ["claim".to_owned(), format!("takeover: {reason}")],
+            "{}",
+            a.name()
+        );
+    }
+}
+
+#[test]
+fn a_takeover_recognised_after_a_rejected_round_answers_for_the_attempt_it_recognised() {
+    let (sandbox, a) = crate::fresh_rust_machine("own-a");
+    let b = crate::rust_only(&sandbox, "own-b");
+    a.bead(["init", "--prefix", "ex"]);
+    let (theirs, mine) = (a.create("theirs"), a.create("mine"));
+    b.sync();
+    b.bead(["claim", &theirs, &mine]);
+    let reason = "b went quiet";
+    let takeover = ["takeover", theirs.as_str(), mine.as_str(), "-r", reason];
+    let (pushing, waiting) = (
+        Gate::new(&sandbox, "pushing"),
+        Gate::new(&sandbox, "waiting"),
+    );
+    let faults = [pushing.at("claim.before-push"), waiting.at("backoff")].join(";");
+    let (answered, stopped) = beside(
+        || a.cmd(takeover).env("BEAD_FAILPOINTS", &faults).run(),
+        |finished| {
+            // b publishes after a's fetch, so a's push is rejected
+            let rejected = pushing.meet(finished, || {
+                b.bead(["create", "unrelated"]);
+                b.sync();
+            });
+            // before round two: mine becomes a's, and another run's takeover of theirs is accepted
+            let recognised = waiting.meet(finished, || {
+                a.bead(["takeover", &mine, "-r", "another reason"]);
+                let died = crashing_after_push(&a, &takeover).run();
+                died.assert_exit(99);
+            });
+            rejected.is_some() && recognised.is_some()
+        },
+    );
+    assert!(stopped, "a round was not stopped: {}", answered.stderr);
+    answered.assert_ok();
+    assert_eq!(
+        answered.stdout.lines().collect::<Vec<_>>(),
+        [
+            format!("Took over {theirs} (generation 2): {reason}"),
+            format!("Already yours: {mine} (generation 2)"),
+            format!("{mine} was already yours: the reason given is not recorded"),
+        ]
+    );
+    assert_eq!(
+        claim_summaries(&a, &theirs),
+        ["claim".to_owned(), format!("takeover: {reason}")]
+    );
+    assert_eq!(
+        claim_summaries(&a, &mine),
+        ["claim", "takeover: another reason"]
+    );
+    assert!(receipts(&a).is_empty(), "the answered receipt was kept");
+}
+
+const TAKEOVER_REASON: &str = "other-thread went quiet";
+
+fn other_thread_claim(sandbox: &Sandbox) -> (Machine, String) {
+    let a = crate::rust_only(sandbox, "own-a").initialized("ex");
+    let theirs = a.create("theirs");
+    claim_from_other_thread(&a, &theirs);
+    (a, theirs)
+}
+
+fn check_takeover_answer(a: &Machine, takeover: [&str; 4], key: &str) {
+    let again = a.run(takeover);
+    again.assert_ok();
+    assert_eq!(
+        again.stdout,
+        format!("Took over {key} (generation 2): {TAKEOVER_REASON}\n")
+    );
+    assert!(receipts(a).is_empty(), "the answered receipt was kept");
+}
+
+#[test]
+fn a_takeover_stopped_before_it_answers_is_answered_for_by_the_next_run() {
+    let sandbox = crate::sandbox();
+    let (a, theirs) = other_thread_claim(&sandbox);
+    let takeover = ["takeover", theirs.as_str(), "-r", TAKEOVER_REASON];
+    let stop = "view.before-load-pending=exit(97)";
+    let stopped = a.cmd(takeover).env("BEAD_FAILPOINTS", stop).run();
+    stopped.assert_exit(97);
+    assert_eq!(stopped.stdout, "");
+    let taken = ["claim".to_owned(), format!("takeover: {TAKEOVER_REASON}")];
+    assert_eq!(
+        claim_summaries(&a, &theirs),
+        taken,
+        "stopped before its claim"
+    );
+    assert_eq!(receipts(&a).len(), 1, "the receipt went before the answer");
+    check_takeover_answer(&a, takeover, &theirs);
+    assert_eq!(claim_summaries(&a, &theirs), taken, "claimed again");
+}
+
+#[test]
+fn a_takeover_whose_reader_went_away_is_answered_for_by_the_next_run() {
+    let sandbox = crate::sandbox();
+    let (a, theirs) = other_thread_claim(&sandbox);
+    let takeover = ["takeover", theirs.as_str(), "-r", TAKEOVER_REASON];
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    drop(reader);
+    let gone = (a.cmd(takeover).command())
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .output()
+        .expect("a run");
+    assert!(gone.status.success(), "{gone:?}");
+    assert_eq!(receipts(&a).len(), 1, "the receipt went unanswered");
+    check_takeover_answer(&a, takeover, &theirs);
 }

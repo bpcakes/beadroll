@@ -1,37 +1,38 @@
-//! What a command hands the command line besides its answer (`Outcome::held`): a write that goes
-//! on to neither read a state nor publish hands over the transaction it was made in, to be kept
-//! until the process exits (roll-lqjj.42); one that publishes what it wrote itself, or fails,
-//! hands over nothing, having let go of it first.
-
 use std::ffi::OsString;
 
+use beadroll_store::{Actor, Workspace};
 use beadroll_sync::NetworkMode;
-use beadroll_test_support::Machine;
+use beadroll_test_support::store::configured_workspace;
+use beadroll_test_support::{Machine, Sandbox, os_args};
 
 use super::{
-    CommentArgs, Context, CreateArgs, Failure, Outcome, OwnershipArgs, Transition, TransitionArgs,
-    UpdateArgs, claim, comments, create, dep, import, transition, update,
+    ClaimNextArgs, CommentArgs, CommentsView, Context, ContextBundle, CreateArgs, Failure,
+    FilterArgs, LogArgs, LogDetail, Lookup, OwnershipArgs, Reply, ShowArgs, Transition,
+    TransitionArgs, UpdateArgs, claim, comments, create, dep, history, import, info, show,
+    transition, update,
 };
 use crate::testing::{actor, tracker, workspace};
 
-/// An issue `machine` created, by its key.
 fn issue(machine: &Machine, title: &str) -> OsString {
-    let made = machine.bead(["create", title]).expect("an issue");
-    OsString::from(made["id"].as_str().expect("a key"))
+    machine.create(title).into()
 }
 
-/// `words` as arguments.
-fn words(words: &[&str]) -> Vec<OsString> {
-    words.iter().map(OsString::from).collect()
+fn claim_each(machine: &Machine, keys: &[&OsString]) {
+    for key in keys {
+        machine.bead(["claim", key.to_str().expect("a key")]);
+    }
 }
 
-/// `close`, `reopen` or `delete` of `key`, published at once unless `network` is offline.
+fn session(sandbox: &Sandbox, machine: &Machine, vars: &[(&str, &str)]) -> (Workspace, Actor) {
+    (workspace(machine, sandbox.origin(), vars), actor(machine))
+}
+
 fn transit(
     ctx: &Context<'_>,
     op: Transition,
     key: &OsString,
     network: NetworkMode,
-) -> Result<Outcome, Failure> {
+) -> Result<Reply, Failure> {
     let args = TransitionArgs {
         ids: vec![key.clone()],
         reason: None,
@@ -39,28 +40,21 @@ fn transit(
         force: false,
         network,
         remote: None,
+        lookup: Lookup::Key,
     };
     transition(ctx, op, &args)
 }
 
-/// Whether the command handed anything over, and it answered.
-fn holds(outcome: Result<Outcome, Failure>) -> bool {
+fn holds(outcome: Result<Reply, Failure>) -> bool {
     outcome.expect("the command answers").held.is_some()
 }
 
-/// Every command that writes and answers from what it wrote, without a state or a publish of its
-/// own in between, hands its transaction over, or the state it answers from: `create`, `comments
-/// add`, `dep add` and `remove`, `close`, `reopen` and `delete`, `import` and `update`.
 #[test]
 fn a_write_hands_the_command_line_its_transaction_to_keep() {
     let (sandbox, machine) = tracker();
     let (one, two) = (issue(&machine, "one"), issue(&machine, "two"));
-    let ws = workspace(&machine, sandbox.origin(), &[]);
-    let actor = actor(&machine);
-    let ctx = Context {
-        ws: &ws,
-        actor: &actor,
-    };
+    let (ws, actor) = session(&sandbox, &machine, &[]);
+    let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
     let made = create(
         &ctx,
         &CreateArgs {
@@ -70,20 +64,22 @@ fn a_write_hands_the_command_line_its_transaction_to_keep() {
     );
     assert!(holds(made), "create");
     let said = CommentArgs {
-        words: [words(&["add"]), vec![one.clone()], words(&["said"])].concat(),
+        words: vec!["add".into(), one.clone(), "said".into()],
         message: None,
         file: None,
         author: None,
+        lookup: Lookup::Key,
     };
     assert!(holds(comments(&ctx, &said)), "comments add");
     for action in ["add", "remove"] {
-        let edge = [words(&[action]), vec![one.clone(), two.clone()]].concat();
+        let edge = [action.into(), one.clone(), two.clone()];
         assert!(
             holds(dep(
                 &ctx,
                 &edge,
                 None,
-                beadroll_core::query::Edges::WaitsFor
+                beadroll_core::query::Edges::WaitsFor,
+                Lookup::Key,
             )),
             "dep {action}"
         );
@@ -109,40 +105,30 @@ fn a_write_hands_the_command_line_its_transaction_to_keep() {
         "import"
     );
     let retitle = UpdateArgs {
-        ids: vec![one],
         title: Some("retitled".into()),
-        fields: Default::default(),
-        claim: false,
-        force: false,
-        add_label: Vec::new(),
-        remove_label: Vec::new(),
-        set_labels: None,
-        network: NetworkMode::Offline,
-        remote: None,
-        asked: "{}".to_owned(),
+        ..offline_update(one)
     };
     assert!(holds(update(&ctx, &retitle)), "update");
 }
 
-/// A close that ends a claim publishes at once, inside the command, and reads the store after:
-/// it lets go of its transaction first, so that it holds one only for the publish, and hands over
-/// nothing. A write that fails hands over nothing either.
 #[test]
 fn a_write_that_publishes_or_fails_hands_over_nothing() {
     let (sandbox, machine) = tracker();
     let key = issue(&machine, "claimed");
-    let ws = workspace(&machine, sandbox.origin(), &[]);
-    let actor = actor(&machine);
-    let ctx = Context {
-        ws: &ws,
-        actor: &actor,
-    };
-    let taking = OwnershipArgs {
-        ids: vec![key.clone()],
-        reason: None,
-        network: NetworkMode::Online,
-        remote: None,
-        asked: "{}".to_owned(),
+    let (ws, actor) = session(&sandbox, &machine, &[]);
+    let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
+    let taking = ClaimNextArgs {
+        ownership: OwnershipArgs {
+            ids: vec![key.clone()],
+            reason: None,
+            network: NetworkMode::Online,
+            remote: None,
+            asked: "{}".to_owned(),
+            lookup: Lookup::Key,
+        },
+        parent: None,
+        filters: FilterArgs::default(),
+        bundle: ContextBundle::IssueOnly,
     };
     claim(&ctx, &taking).expect("a claim");
     let ended = transit(&ctx, Transition::Close, &key, NetworkMode::Online)
@@ -153,11 +139,246 @@ fn a_write_that_publishes_or_fails_hands_over_nothing() {
     );
     assert!(!ws.wrote(), "the close was published");
     let unknown = CommentArgs {
-        words: words(&["add", "ex-nothing", "said"]),
+        words: os_args(["add", "ex-nothing", "said"]),
         message: None,
         file: None,
         author: None,
+        lookup: Lookup::Key,
     };
     assert!(comments(&ctx, &unknown).is_err(), "no such issue");
     drop(sandbox);
+}
+
+const COUNT_READS: [(&str, &str); 1] =
+    [("BEAD_FAILPOINTS", "projection.read@nth(1000000)=sleep(0)")];
+
+fn reads<T>(ws: &Workspace, run: impl FnOnce() -> T) -> (u64, T) {
+    let before = ws.settings.failpoints.hits("projection.read");
+    let done = run();
+    (
+        ws.settings.failpoints.hits("projection.read") - before,
+        done,
+    )
+}
+
+fn closing_update(key: &OsString) -> UpdateArgs {
+    UpdateArgs {
+        fields: super::ContentArgs {
+            status: Some("closed".into()),
+            ..Default::default()
+        },
+        ..offline_update(key.clone())
+    }
+}
+
+fn offline_update(key: OsString) -> UpdateArgs {
+    UpdateArgs {
+        ids: vec![key],
+        title: None,
+        fields: Default::default(),
+        claim: false,
+        force: false,
+        add_label: Vec::new(),
+        remove_label: Vec::new(),
+        set_labels: None,
+        network: NetworkMode::Offline,
+        remote: None,
+        asked: "{}".to_owned(),
+        lookup: Lookup::Key,
+    }
+}
+
+#[test]
+fn a_write_with_nowhere_to_publish_itself_reads_no_state_after_it() {
+    let (sandbox, machine) = tracker();
+    let parent = issue(&machine, "parent");
+    machine.bead(["claim", parent.to_str().expect("a key"), "--offline"]);
+    let [claimed, updated, plain, other] =
+        ["claimed", "updated", "plain", "other"].map(|title| issue(&machine, title));
+    claim_each(&machine, &[&claimed, &updated]);
+    let (ws, actor) = session(&sandbox, &machine, &COUNT_READS);
+    let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
+    let offline = |title: &str, parent: Option<&OsString>| {
+        let fields = super::ContentArgs {
+            parent: parent.cloned(),
+            ..Default::default()
+        };
+        CreateArgs {
+            title_pos: Some(title.into()),
+            fields,
+            network: NetworkMode::Offline,
+            ..CreateArgs::default()
+        }
+    };
+    let (alone, made) = reads(&ws, || create(&ctx, &offline("alone", None)));
+    assert!(holds(made), "create");
+    let (child, made) = reads(&ws, || create(&ctx, &offline("child", Some(&parent))));
+    let made = made.expect("create --parent");
+    assert!(made.held.is_some(), "create --parent handed nothing over");
+    let shown = {
+        let (st, uid) = beadroll_store::view_selecting(&ws, |st| {
+            let named = |issue: &&beadroll_core::state::Issue| issue.title() == "child";
+            let uid = st.issues().find(named).expect("the child").uid();
+            Ok::<_, Failure>((uid, vec![uid]))
+        })
+        .expect("its texts");
+        let issue = st.issue(uid).expect("the child");
+        beadroll_core::json::Value::from(st.detail(issue.hydrated().expect("its texts")))
+    };
+    assert_eq!(made.result(), shown, "the answer of create --parent");
+    assert_eq!(alone, 1, "create read the store's state again");
+    assert_eq!(child, alone, "create --parent read the store again");
+    machine.bead(["close", plain.to_str().expect("a key")]);
+    let (unclaimed, reopened) = reads(&ws, || {
+        transit(&ctx, Transition::Reopen, &plain, NetworkMode::Offline)
+    });
+    assert!(holds(reopened), "reopen");
+    let (ending, reopened) = reads(&ws, || {
+        transit(&ctx, Transition::Reopen, &claimed, NetworkMode::Offline)
+    });
+    assert!(
+        holds(reopened),
+        "a reopen that ends a claim handed nothing over"
+    );
+    assert_eq!(unclaimed, 1, "reopen read the store's state again");
+    assert_eq!(
+        ending, unclaimed,
+        "a reopen that ends a claim read the store again"
+    );
+    let (unclaimed, closed) = reads(&ws, || update(&ctx, &closing_update(&other)));
+    closed.expect("update --status closed");
+    let (ending, closed) = reads(&ws, || update(&ctx, &closing_update(&updated)));
+    assert!(
+        holds(closed),
+        "an update that ends a claim handed nothing over"
+    );
+    assert_eq!(unclaimed, 1, "update read the store's state again");
+    assert_eq!(
+        ending, unclaimed,
+        "an update that ends a claim read the store again"
+    );
+}
+
+#[test]
+fn an_offline_claimed_close_or_delete_reads_no_state_after_it() {
+    let (sandbox, machine) = tracker();
+    let [claimed_close, claimed_delete] =
+        ["claimed-close", "claimed-delete"].map(|title| issue(&machine, title));
+    claim_each(&machine, &[&claimed_close, &claimed_delete]);
+    let (ws, actor) = session(&sandbox, &machine, &COUNT_READS);
+    let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
+    for (op, key) in [
+        (Transition::Close, claimed_close),
+        (Transition::Delete, claimed_delete),
+    ] {
+        let (count, result) = reads(&ws, || transit(&ctx, op, &key, NetworkMode::Offline));
+        assert!(
+            holds(result),
+            "an offline claimed {op:?} handed nothing over"
+        );
+        assert_eq!(count, 1, "an offline claimed {op:?} read the store again");
+    }
+}
+
+#[test]
+fn info_log_and_machines_hand_over_their_state_and_info_tolerates_bad_meta() {
+    let (sandbox, machine) = tracker();
+    machine.create("one");
+    let (ws, actor) = session(&sandbox, &machine, &[]);
+    let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
+    assert!(holds(info::info(&ctx)), "info");
+    let log_args = LogArgs {
+        key: None,
+        limit: None,
+        detail: LogDetail::Compact,
+        since: None,
+        actor: None,
+        op: Vec::new(),
+        lookup: Lookup::Key,
+    };
+    assert!(holds(history::log(&ctx, &log_args)), "log");
+    assert!(holds(history::machines(&ctx, None)), "machines");
+
+    std::fs::write(ws.dir.join(beadroll_store::layout::META), b"not json").expect("corrupt meta");
+    let diagnosed = info::info(&ctx).expect("info diagnoses corrupt meta.json");
+    assert!(diagnosed.held.is_some(), "info with corrupt meta");
+    let body = diagnosed.result();
+    assert_eq!(
+        body.get("last_sync"),
+        Some(&beadroll_core::json::Value::Null)
+    );
+}
+
+#[test]
+fn batch_show_fails_fast_without_hydrating_and_preserves_duplicates() {
+    let (sandbox, machine) = tracker();
+    let valid = OsString::from(machine.create_with("Stored", &["-d", "body in texts file"]));
+    machine.bead(["close", valid.to_str().expect("a key"), "-r", "done"]);
+
+    let counted = [(
+        "BEAD_FAILPOINTS",
+        "projection.read@nth(1000000)=sleep(0);journal.before-read@nth(1000000)=sleep(0)",
+    )];
+    let mut built = (*crate::testing::settings(&machine, &counted)).clone();
+    built.build = Some("test-build".to_owned());
+    let ws = configured_workspace(
+        &machine,
+        std::sync::Arc::new(built),
+        Some(sandbox.origin()),
+        beadroll_store::Configuration::default(),
+    );
+    let actor = actor(&machine);
+    let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
+
+    let show_ids = |ids: Vec<OsString>| ShowArgs {
+        ids,
+        lookup: Lookup::Key,
+        last_comments: None,
+        comments: CommentsView::All,
+        fields: Vec::new(),
+    };
+    let doubled = show(&ctx, &show_ids(vec![valid.clone(), valid.clone()]))
+        .expect("duplicate valid keys succeed");
+    let rows = match doubled.result() {
+        beadroll_core::json::Value::Array(rows) => rows,
+        other => panic!("expected array, got {other:?}"),
+    };
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].get("id"), rows[1].get("id"));
+    assert_eq!(
+        rows[0].get("description").and_then(|v| v.as_str()),
+        Some("body in texts file")
+    );
+
+    let texts = ws.dir.join("projection-texts");
+    assert!(texts.exists(), "projection-texts was cached");
+    std::fs::remove_file(&texts).expect("remove projection-texts");
+
+    let before_proj = ws.settings.failpoints.hits("projection.read");
+    let before_journal = ws.settings.failpoints.hits("journal.before-read");
+    let missing = show(
+        &ctx,
+        &show_ids(vec![
+            valid,
+            OsString::from("ex-missing-1"),
+            OsString::from("ex-missing-2"),
+        ]),
+    )
+    .expect_err("missing target fails");
+    assert_eq!(missing.code, beadroll_core::code::Code::IssueNotFound);
+    assert!(
+        missing.message.contains("ex-missing-1"),
+        "{}",
+        missing.message
+    );
+    assert_eq!(
+        ws.settings.failpoints.hits("projection.read") - before_proj,
+        1,
+        "batch show fell back to full projection instead of failing fast"
+    );
+    assert_eq!(
+        ws.settings.failpoints.hits("journal.before-read") - before_journal,
+        0,
+        "batch show re-read journal segments on a missing target"
+    );
 }

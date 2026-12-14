@@ -1,72 +1,73 @@
-//! Folds a journal into deterministic state in three phases: establish ancestry and unusable
-//! events, identify claims superseded by takeovers, then apply events in causal order. Events are
-//! addressed by journal index to avoid repeated id lookups.
-//!
-//! Replay consumes the journal (roll-dih8.11), retaining only the ancestry, machine and actor
-//! data needed by `saw` and `who`. Applied payloads are released so the entire journal and state
-//! need not coexist.
-
 mod apply;
 mod batch;
+mod epic;
 
 pub(crate) use batch::Batch;
+pub(crate) use epic::{StepObserver, StepStage, epic_events};
 
 use std::collections::{HashMap, HashSet};
 
 use crate::id::EventId;
-use crate::journal::{Journal, Parts, Rest};
+use crate::journal::{Event, Journal, Parts, Rest};
 use crate::json::Value;
 use crate::op::Op;
 use crate::order::Order;
-use crate::state::{Integrity, KeySpace, Knowledge, Place, State, actor_label, raise, reached};
+use crate::state::{
+    ChainId, ChainPos, EventIndex, Integrity, KeySpace, Knowledge, Place, State, Target,
+    actor_label, raise, reached,
+};
 use crate::time::event_time;
 
 pub(crate) use apply::Names;
 
-/// Whether one event id was found with several contents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Contents {
-    /// One content for the id, as an event id promises.
     Unique,
-    /// Different contents under one id: the event is reported, never applied.
     Doubled,
 }
 
-/// Folds `journal` into state. Returns KEY_SPACE only when a renamed duplicate has no free key.
 pub fn replay(journal: Journal) -> Result<State, KeySpace> {
-    Ok(replayed(journal)?.0)
+    Ok(replay_with(journal, Event::take_rest, &mut ())?.0)
 }
 
-/// What a projection keeps of a replay besides its state, to apply the events that come after it.
+pub(crate) fn replay_snapshot(journal: &Journal) -> Result<State, KeySpace> {
+    Ok(replay_with(
+        journal.clone(),
+        |event| Box::new(event.rest().clone()),
+        &mut (),
+    )?
+    .0)
+}
+
 pub(crate) struct Replayed {
-    /// The claims takeovers superseded.
     pub(crate) superseded: HashSet<EventId>,
-    /// Whether a record still to come can change what replay made of the events before it, other
-    /// than by applying after them: a takeover was refused for naming as its claim an id no event
-    /// has, which it is refused for otherwise once an event has it; or a quarantined id is placed
-    /// by less than its causes ([`Order::loose`]).
     pub(crate) unsettled: bool,
 }
 
-/// What replay settled of the journal's takeovers: the claims they superseded, and whether one was
-/// refused for naming an id no event has.
 struct Takeovers {
     superseded: HashSet<EventId>,
     awaiting: bool,
 }
 
-/// [`replay`], with what a projection keeps besides the state.
-pub(crate) fn replayed(mut journal: Journal) -> Result<(State, Replayed), KeySpace> {
+pub(crate) fn replayed(journal: Journal) -> Result<(State, Replayed), KeySpace> {
+    replay_with(journal, Event::take_rest, &mut ())
+}
+
+fn replay_with<O: StepObserver>(
+    mut journal: Journal,
+    operation: fn(&mut Event) -> Box<Rest>,
+    observer: &mut O,
+) -> Result<(State, Replayed), KeySpace> {
     let mut order = Order::of(journal.settled_view());
+    let placed_heads = journal.settled_view().placed_frontier(&order.ordered);
     let Parts {
         mut events,
         order: chains,
         quarantined,
         invalid,
     } = journal.into_parts();
-    // What each event does, taken from it by index: the state keeps the rest of each event.
     let mut applying: Vec<Option<Box<Rest>>> = (events.values_mut())
-        .map(|event| Some(event.take_rest()))
+        .map(|event| Some(operation(event)))
         .collect();
     let placeholder = |at: usize| {
         applying
@@ -80,6 +81,7 @@ pub(crate) fn replayed(mut journal: Journal) -> Result<(State, Replayed), KeySpa
         .filter_map(|at| st.knowledge.events.get_index(*at))
         .map(|(id, _)| *id)
         .collect();
+    st.placed_heads = placed_heads;
     for entry in invalid {
         st.integrity.push(Integrity {
             event: entry.event,
@@ -89,11 +91,8 @@ pub(crate) fn replayed(mut journal: Journal) -> Result<(State, Replayed), KeySpa
         });
     }
     let mut inert = observe(&mut st.knowledge, &order, &applying, &quarantined);
-    order.forget_causes(); // what follows needs the order alone
+    order.forget_causes();
     let knowledge = std::mem::take(&mut st.knowledge);
-    // Only native values can approach i128 exhaustion: parsed JSON integers fit in a u64.
-    // Keep those rare histories to replay without a refused takeover's supersession. Otherwise
-    // that takeover could still silence its predecessor's release even though it acquired nothing.
     let count = i128::try_from(applying.len()).unwrap_or(i128::MAX);
     let may_exhaust = applying.iter().flatten().any(|event| {
         matches!(&event.op, Op::Claim(claiming) if claiming.generation.as_ref().is_some_and(|g|
@@ -104,8 +103,6 @@ pub(crate) fn replayed(mut journal: Journal) -> Result<(State, Replayed), KeySpa
     let mut awaiting = false;
     let takeovers = loop {
         let takeovers = settle_takeovers(&knowledge, &order.ordered, &applying, &mut inert);
-        // A later pass skips takeovers already marked inert. A missing target can still arrive
-        // and change their diagnostic, so the projection must keep waiting across those passes.
         awaiting |= takeovers.awaiting;
         apply_all(
             &mut batch,
@@ -114,19 +111,19 @@ pub(crate) fn replayed(mut journal: Journal) -> Result<(State, Replayed), KeySpa
             &mut applying,
             &inert,
             &takeovers.superseded,
+            observer,
         )?;
         let Some((initial, events)) = &saved else {
             break takeovers;
         };
         let mut refused = false;
-        for entry in batch.integrity() {
+        // Only failures from this pass can invalidate a takeover.
+        for entry in batch.integrity().iter().skip(initial.integrity.len()) {
             if entry.problem != apply::CLAIM_GENERATION_EXHAUSTED {
                 continue;
             }
             let at = entry
                 .event
-                .as_deref()
-                .and_then(EventId::parse)
                 .and_then(|id| knowledge.events.get_index_of(&id));
             let Some(at) = at.filter(|at| !inert.contains_key(at)) else {
                 continue;
@@ -141,6 +138,7 @@ pub(crate) fn replayed(mut journal: Journal) -> Result<(State, Replayed), KeySpa
         if !refused {
             break takeovers;
         }
+        observer.reset();
         batch = Batch::new(initial.clone());
         applying = events.clone();
     };
@@ -153,9 +151,6 @@ pub(crate) fn replayed(mut journal: Journal) -> Result<(State, Replayed), KeySpa
     Ok((st, replayed))
 }
 
-/// Phase 1: what every event had seen, and which events cannot be applied at all, each with the
-/// integrity text it is reported with (empty: reported when it was loaded), by event index; they
-/// are few, so only they are held.
 fn observe(
     k: &mut Knowledge,
     order: &Order,
@@ -190,20 +185,16 @@ fn observe(
     inert
 }
 
-/// Room to merge clocks in, kept from one event to the next.
 #[derive(Default)]
 pub(crate) struct Room {
-    clock: Vec<(u32, u32)>,
-    spare: Vec<(u32, u32)>,
+    clock: Vec<(ChainId, ChainPos)>,
+    spare: Vec<(ChainId, ChainPos)>,
 }
 
-/// What the event at `at` had seen, from its `causes`, recorded; and whether it cannot be applied
-/// at all, with the integrity text it is reported with (empty: reported when it was loaded).
-/// `doubled`: `Contents::Doubled` when its id was found with several contents.
 pub(crate) fn observe_one(
     k: &mut Knowledge,
     at: usize,
-    causes: &[u32],
+    causes: &[EventIndex],
     what: &Rest,
     doubled: Contents,
     room: &mut Room,
@@ -219,24 +210,22 @@ pub(crate) fn observe_one(
     let Room { clock, spare } = room;
     ancestry.gather(causes, clock, spare);
     if let Place::Sequenced(chain, number) = ancestry.place(at) {
-        // The last position before this one in the machine's journal that holds an applicable event.
         let positions = applicable
-            .get(chain as usize)
+            .get(chain.index())
             .map(Vec::as_slice)
             .unwrap_or_default();
         let before = positions.partition_point(|position| *position < number);
-        let predecessor = (before.checked_sub(1))
+        let broke = (before.checked_sub(1))
             .and_then(|before| positions.get(before))
-            .map_or(-1, |position| i64::from(*position));
-        if reached(clock, chain).map_or(-1, i64::from) < predecessor {
-            // Not a single writer's log: the event does not build on its predecessor. Report it
-            // and do not pretend it saw what came before (a copied machine identity looks like
-            // this). A placeholder that fails this must not lend its position to what follows.
-            let name = replicas.get(chain as usize).cloned().unwrap_or_default();
+            .is_some_and(|&predecessor| {
+                reached(clock, chain).is_none_or(|seen| seen < predecessor)
+            });
+        if broke {
+            let name = replicas.get(chain.index()).cloned().unwrap_or_default();
             chain_breaks
                 .entry(name.clone())
                 .or_default()
-                .push(number as usize);
+                .push(number.index());
             ancestry.record(at, clock, causes, replica);
             return (!matches!(what.op, Op::Quarantined | Op::Invalid)).then(|| {
                 format!(
@@ -252,14 +241,10 @@ pub(crate) fn observe_one(
     } else if matches!(what.op, Op::Invalid) {
         Some(String::new())
     } else {
-        // its format or its payload, found when it was read
         what.flaw().map(str::to_owned)
     }
 }
 
-/// Phase 2: ownership bookkeeping, over applicable events only. A takeover is settled online, so it
-/// outranks anything its predecessor published later, whichever of the two sorts first here. Returns
-/// the claims superseded, and whether a takeover was refused for naming an id no event has.
 fn settle_takeovers(
     k: &Knowledge,
     ordered: &[usize],
@@ -282,16 +267,27 @@ fn settle_takeovers(
         let Some(takeover) = claiming.takeover_of() else {
             continue;
         };
-        let named = EventId::parse(takeover);
+        let named = takeover.id();
         awaiting |= named.is_some_and(|named| !k.events.contains_key(&named));
+        struct PriorClaim<'a> {
+            index: usize,
+            id: EventId,
+            event: &'a Rest,
+        }
         let previous = named.and_then(|p| {
-            let (before, previous, _) = k.events.get_full(&p)?;
-            Some((before, *previous, what(before)?))
+            let (index, id, _) = k.events.get_full(&p)?;
+            Some(PriorClaim {
+                index,
+                id: *id,
+                event: what(index)?,
+            })
         });
         let refused = match previous {
-            Some((before, previous, earlier))
-                if matches!(earlier.op, Op::Claim(_)) && earlier.issue == event.issue =>
-            {
+            Some(PriorClaim {
+                index: before,
+                id: previous,
+                event: earlier,
+            }) if matches!(earlier.op, Op::Claim(_)) && earlier.issue == event.issue => {
                 if !k.saw_at(at, previous) {
                     Some("takeover of a claim its writer had not seen")
                 } else {
@@ -313,61 +309,93 @@ fn settle_takeovers(
     }
 }
 
-/// Phase 3: every event applied, or reported.
-fn apply_all(
+pub(super) struct ApplyStep<'a> {
+    pub(super) k: &'a Knowledge,
+    pub(super) at: usize,
+    pub(super) event: &'a Rest,
+    pub(super) inert: Option<&'a String>,
+    pub(super) superseded: &'a HashSet<EventId>,
+    pub(super) names: &'a Names,
+}
+
+fn apply_all<O: StepObserver>(
     batch: &mut Batch,
     k: &Knowledge,
     ordered: &[usize],
     applying: &mut [Option<Box<Rest>>],
     inert: &HashMap<usize, String>,
     superseded: &HashSet<EventId>,
+    observer: &mut O,
 ) -> Result<(), KeySpace> {
     let names = Names::default();
     for &at in ordered {
-        // applied once: what it does goes with this turn of the loop
         let Some(event) = applying.get_mut(at).and_then(Option::take) else {
             continue;
         };
-        batch.apply(k, at, &event, inert.get(&at), superseded, &names)?;
+        batch.apply_observed(
+            ApplyStep {
+                k,
+                at,
+                event: &event,
+                inert: inert.get(&at),
+                superseded,
+                names: &names,
+            },
+            observer,
+        )?;
     }
     Ok(())
 }
 
-/// The event at `at`, doing `event`, applied; or reported, when it cannot apply (`inert`, with its
-/// integrity text: empty when it was reported as it was loaded).
-fn apply_one(
+fn apply_one<O: StepObserver>(
     st: &mut State,
-    k: &Knowledge,
-    at: usize,
-    event: &Rest,
-    inert: Option<&String>,
-    superseded: &HashSet<EventId>,
-    names: &Names,
+    step: ApplyStep<'_>,
+    observer: &mut O,
 ) -> Result<(), KeySpace> {
+    let ApplyStep {
+        k,
+        at,
+        event,
+        inert,
+        superseded,
+        names,
+    } = step;
     let Some((&id, trace)) = k.events.get_index(at) else {
         return Ok(());
     };
-    let uid = event.issue.as_deref();
+    observer.on_step(st, id, event, StepStage::Before);
+    let uid = event.issue.as_ref();
     if let Some(reason) = inert {
         if !reason.is_empty() {
-            let issue = uid.map(|uid| st.key_of(uid).to_owned());
+            let issue = uid.map(|to| st.target_key(to).into_owned());
             st.integrity.push(Integrity {
-                event: Some(id.to_string()),
+                event: Some(id),
                 issue,
                 problem: reason.clone(),
                 origin: None,
             });
         }
+        observer.on_step(st, id, event, StepStage::AfterIgnored);
         return Ok(());
     }
     let actor = trace.actor();
     let who = actor_label(actor, trace.replica());
     let when = event_time(id.millis());
-    let thread = actor
-        .and_then(|actor| actor.get("thread"))
-        .and_then(Value::as_str);
-    st.last_by_thread
-        .insert((trace.replica().to_owned(), thread.map(str::to_owned)), id);
+    let named = |key: &str| {
+        (actor.and_then(|actor| actor.get(key)))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let key = crate::state::ThreadKey {
+        machine: trace.replica().to_owned(),
+        agent: named("agent"),
+        thread: named("thread"),
+    };
+    st.last_by_thread.insert(key, id);
+    st.last_by_owner
+        .entry(who.clone())
+        .and_modify(|prev| *prev = (*prev).max(id))
+        .or_insert(id);
     let doing = apply::Doing {
         at,
         id,
@@ -375,7 +403,7 @@ fn apply_one(
         what: event,
     };
     let applied = apply::apply_event(st, k, &doing, names, &who, &when, superseded)?;
-    let target = uid.and_then(EventId::parse);
+    let target = uid.and_then(Target::id);
     if let Some(issue) = target
         .filter(|_| applied)
         .and_then(|uid| st.issues.get_mut(&uid))
@@ -387,84 +415,41 @@ fn apply_one(
             issue.where_ = Some(std::sync::Arc::clone(place));
         }
     }
+    let stage = if applied || matches!(event.op, Op::Create(_)) {
+        StepStage::AfterApplied
+    } else {
+        StepStage::AfterIgnored
+    };
+    observer.on_step(st, id, event, stage);
     Ok(())
 }
 
-/// What replay finishes with once every event has applied: each list of imported dependencies an
-/// entry was taken from made whole, each issue's labels, the labels whose tags remain, and the
-/// parent-child index.
 fn finish(st: &mut State) {
     st.settle_awaiting();
-    st.issues.relabel_all();
     st.index_children();
 }
 
-/// [`finish`] after a batch applied to a state replay had already finished, over what `doing` can
-/// have changed alone, so that a projection extended again and again costs what was applied and
-/// not what the journal holds (roll-lqjj.17). An operation changes the labels of the issue it names
-/// and of no other, a create the issue it makes (which it must name as its issue to be valid); the
-/// parent-child index is made of dependency edges, which only a create or a dependency written
-/// touches. Each issue is relabelled once however many of the batch's events change its labels, as
-/// only the labels it has once they have all applied are derived from. The lists of imported
-/// dependencies an entry was taken from are made whole, as replay makes them.
 fn finish_some(st: &mut State, doing: &[Box<Rest>]) {
     st.settle_awaiting();
-    let mut relabelled: Vec<EventId> = (doing.iter())
-        .filter(|what| relabels(&what.op))
-        .filter_map(|what| what.issue.as_deref())
-        .filter_map(EventId::parse)
-        .collect();
-    relabelled.sort_unstable();
-    relabelled.dedup();
-    for uid in relabelled {
-        st.issues.relabel(&uid);
-    }
-    if doing.iter().any(|what| rewires(&what.op)) {
-        st.index_children();
-    }
-}
-
-/// Whether `op` can change the labels of the issue it names: a create carries the labels an import
-/// brought. Every operation is named, so that one added says which it is.
-fn relabels(op: &Op) -> bool {
-    match op {
-        Op::Create(_) | Op::LabelAdd(_) | Op::LabelRemove(_) | Op::LabelSet(_) => true,
-        Op::Init { .. }
-        | Op::Set(_)
-        | Op::Claim(_)
-        | Op::Release(_)
-        | Op::Close(_)
-        | Op::Reopen { .. }
-        | Op::Delete(_)
-        | Op::Comment { .. }
-        | Op::DepAdd { .. }
-        | Op::DepRemove { .. }
-        | Op::Quarantined
-        | Op::Invalid
-        | Op::Unknown(_) => false,
-    }
-}
-
-/// Whether `op` can change a dependency edge: a create carries the edges an import brought on keys
-/// that exist, and gives the imports that waited for its key theirs. Every operation is named, so
-/// that one added says which it is.
-fn rewires(op: &Op) -> bool {
-    match op {
+    let reindex = doing.iter().any(|what| match &what.op {
         Op::Create(_) | Op::DepAdd { .. } | Op::DepRemove { .. } => true,
-        Op::Init { .. }
-        | Op::Set(_)
-        | Op::Claim(_)
-        | Op::Release(_)
-        | Op::Close(_)
-        | Op::Reopen { .. }
-        | Op::Delete(_)
-        | Op::Comment { .. }
-        | Op::LabelAdd(_)
+        Op::LabelAdd(_)
         | Op::LabelRemove(_)
         | Op::LabelSet(_)
+        | Op::Init { .. }
+        | Op::Set(_)
+        | Op::Claim(_)
+        | Op::Release(_)
+        | Op::Close(_)
+        | Op::Reopen { .. }
+        | Op::Delete(_)
+        | Op::Comment { .. }
         | Op::Quarantined
         | Op::Invalid
         | Op::Unknown(_) => false,
+    });
+    if reindex {
+        st.index_children();
     }
 }
 

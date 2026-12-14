@@ -1,0 +1,182 @@
+use super::*;
+
+#[test]
+fn condensed_reach_matches_exact_bitset_across_fanout_chains_and_cycles() {
+    let mut b = Builder::new("ex");
+    let stage = b.create("ex-stage", "task", 1);
+
+    for idx in 0..8 {
+        let key = format!("ex-pre-{idx}");
+        let uid = b.create(&key, "task", 1);
+        b.blocks(&stage, &uid);
+    }
+
+    let chain_head = b.create("ex-ch-0", "task", 1);
+    b.blocks(&chain_head, &stage);
+    let mut prev = chain_head;
+    for idx in 1..6 {
+        let key = format!("ex-ch-{idx}");
+        let cur = b.create(&key, "task", 1);
+        b.blocks(&cur, &prev);
+        prev = cur;
+    }
+
+    let [cyc_a, cyc_b] = b.tasks(["ex-cyc-a", "ex-cyc-b"], 1);
+    b.blocks(&cyc_a, &stage);
+    b.blocks(&cyc_b, &cyc_a);
+    b.blocks(&cyc_a, &cyc_b);
+
+    let fan_sink = b.create("ex-sink", "task", 0);
+    b.blocks(&fan_sink, &prev);
+    b.blocks(&fan_sink, &cyc_b);
+    for idx in 0..70 {
+        let key = format!("ex-leaf-{idx}");
+        let leaf = b.create(&key, "task", 2);
+        b.blocks(&leaf, &stage);
+        if idx % 2 == 0 {
+            b.blocks(&fan_sink, &leaf);
+        }
+    }
+
+    let st = b.build();
+    let readiness = st.readiness();
+    let lev = st.leverage_with(&readiness);
+    check_transitive_counts(&st, &lev);
+}
+
+#[test]
+fn condensed_reach_deduplicates_chain_into_fork_and_epic_spine_reuses_diamond() {
+    let mut b = Builder::new("ex");
+    let sink = b.create("ex-sink", "task", 0);
+    let [fork_a, fork_b, fork] = b.tasks(["ex-fa", "ex-fb", "ex-fork"], 1);
+    b.blocks(&sink, &fork_a);
+    b.blocks(&sink, &fork_b);
+    b.blocks(&fork_a, &fork);
+    b.blocks(&fork_b, &fork);
+
+    let mut prev = fork;
+    for idx in 0..80 {
+        let key = format!("ex-c-{idx}");
+        let cur = b.create(&key, "task", 2);
+        b.blocks(&prev, &cur);
+        prev = cur;
+    }
+
+    let d_bot = b.create("ex-db", "task", 2);
+    b.close(&d_bot);
+    let d_left = b.create("ex-dl", "task", 1);
+    let d_right = b.create("ex-dr", "task", 2);
+    b.close(&d_left);
+    let d_top = b.create("ex-dt", "task", 1);
+    b.parent(&d_bot, &d_left);
+    b.parent(&d_bot, &d_right);
+    b.parent(&d_left, &d_top);
+    b.parent(&d_right, &d_top);
+
+    let mut spine_parent = d_top;
+    let mut epic_keys = Vec::new();
+    for idx in 0..16 {
+        let ekey = format!("ex-sp-{idx:02}");
+        let epic = b.create(&ekey, "epic", 1);
+        let side = b.create(&format!("ex-sd-{idx:02}"), "task", 2);
+        if idx % 2 == 0 {
+            b.close(&side);
+        }
+        b.parent(&spine_parent, &epic);
+        b.parent(&side, &epic);
+        epic_keys.push(ekey);
+        spine_parent = epic;
+    }
+
+    let st = b.build();
+    let readiness = st.readiness();
+    let lev = st.leverage_with(&readiness);
+
+    check_transitive_counts(&st, &lev);
+
+    let epics = st.epic_progress(&readiness, None);
+    assert_eq!(epics.len(), epic_keys.len());
+    for epic in &epics {
+        check_progress(&st, &readiness, epic);
+    }
+
+    let mut items: Vec<_> = st.issues().filter(|i| !st.is_done(i)).collect();
+    let metrics = lev.sort_with_metrics(&mut items, SortOrder::Leverage);
+    for issue in &items {
+        assert_eq!(metrics.get(&issue.uid()), Some(&lev.of(issue)));
+        assert_eq!(
+            lev.effective_priority(issue),
+            lev.of(issue).effective_priority
+        );
+    }
+}
+
+#[test]
+fn condensed_reach_partitions_disconnected_forks() {
+    let mut b = Builder::new("ex");
+    for idx in 0..12 {
+        let root = b.create(&format!("ex-fr-{idx:02}"), "task", 1);
+        let left = b.create(&format!("ex-fl-{idx:02}"), "task", 2);
+        let right = b.create(&format!("ex-frr-{idx:02}"), "task", 2);
+        b.blocks(&left, &root);
+        b.blocks(&right, &root);
+    }
+
+    let [hub, dl, dr] = b.tasks(["ex-hub", "ex-dl", "ex-dr"], 1);
+    let sink = b.create("ex-sink", "task", 0);
+    b.blocks(&dl, &hub);
+    b.blocks(&dr, &hub);
+    b.blocks(&sink, &dl);
+    b.blocks(&sink, &dr);
+    for idx in 0..4 {
+        let r = b.create(&format!("ex-sr-{idx}"), "task", 2);
+        b.blocks(&hub, &r);
+        let side = b.create(&format!("ex-ss-{idx}"), "task", 2);
+        b.blocks(&side, &r);
+    }
+
+    let st = b.build();
+    let readiness = st.readiness();
+    let lev = st.leverage_with(&readiness);
+    check_transitive_counts(&st, &lev);
+}
+
+#[test]
+fn epics_sharing_sole_child_chain_match_direct_epic_progress() {
+    let mut b = Builder::new("ex");
+    let shared = b.create("ex-shared", "task", 1);
+    let mut prev = shared.clone();
+    let mut chain = Vec::new();
+    for idx in 0..8 {
+        let task = b.create(&format!("ex-ch-{idx:02}"), "task", 2);
+        b.parent(&task, &prev);
+        chain.push(task.clone());
+        prev = task;
+    }
+    b.close(&chain[0]);
+    b.close(&chain[7]);
+    let gate = b.create("ex-gate", "task", 1);
+    b.blocks(&chain[3], &gate);
+
+    for idx in 0..8 {
+        let epic = b.create(&format!("ex-se-{idx:02}"), "epic", 1);
+        b.parent(&shared, &epic);
+    }
+
+    let d_hub = b.create("ex-dhub", "task", 1);
+    let [d_left, d_right, d_leaf] = b.tasks(["ex-dl", "ex-dr", "ex-dleaf"], 2);
+    b.diamond(&d_hub, &d_left, &d_right, &d_leaf);
+    b.close(&d_leaf);
+    for idx in 0..4 {
+        let epic = b.create(&format!("ex-de-{idx:02}"), "epic", 2);
+        b.parent(&d_hub, &epic);
+    }
+
+    let st = b.build();
+    let readiness = st.readiness();
+    let lev = st.leverage_with(&readiness);
+    assert_eq!(lev.epics().len(), 12);
+    for epic in lev.epics() {
+        check_progress(&st, &readiness, epic);
+    }
+}

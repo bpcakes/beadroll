@@ -1,17 +1,48 @@
-//! Event ids: fixed-width lowercase UUIDv7 strings (`8-4-4-4-12` hex), held as numbers. Numeric
-//! and lexical ordering agree.
-
 use std::fmt;
 
-/// An event id: the UUID shape exactly, with no trailing newline (U02 in `docs/FINDINGS.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ReplicaId([u8; 8]);
+
+impl ReplicaId {
+    pub fn from_u32(value: u32) -> Self {
+        Self(std::array::from_fn(|i| {
+            let digit = (value >> (4 * (7 - i))) & 0xf;
+            b"0123456789abcdef"[digit as usize]
+        }))
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::from_bytes(text.as_bytes())
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let digits = bytes.try_into().ok()?;
+        crate::text::is_lower_hex(bytes).then_some(Self(digits))
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0).unwrap_or_default()
+    }
+}
+
+impl fmt::Display for ReplicaId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl From<ReplicaId> for crate::json::Value {
+    fn from(id: ReplicaId) -> Self {
+        Self::from(id.as_str())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EventId(u128);
 
-/// The groups of a UUID's hex digits, dash-separated.
 const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
 
 impl EventId {
-    /// The event id spelled by `text`, if it matches the UUID shape exactly.
     pub fn parse(text: &str) -> Option<EventId> {
         let bytes = text.as_bytes();
         if bytes.len() != 36 {
@@ -39,19 +70,22 @@ impl EventId {
         Some(EventId(value))
     }
 
-    /// The id whose 128 bits are `value`.
     pub fn from_u128(value: u128) -> EventId {
         EventId(value)
     }
 
-    /// Its 128 bits.
     pub fn as_u128(self) -> u128 {
         self.0
     }
 
-    /// The timestamp in milliseconds, from the first 48 bits.
     pub fn millis(self) -> u64 {
         (self.0 >> 80) as u64
+    }
+}
+
+impl From<EventId> for crate::json::Value {
+    fn from(id: EventId) -> Self {
+        Self::from(id.to_string())
     }
 }
 
@@ -73,6 +107,37 @@ impl fmt::Display for EventId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replica_ids_are_eight_lowercase_hex_digits() {
+        for good in ["00000000", "0123abcd", "deadbeef", "ffffffff"] {
+            let parsed = ReplicaId::parse(good).unwrap();
+            assert_eq!(parsed.to_string(), good);
+            assert_eq!(
+                parsed,
+                ReplicaId::from_u32(u32::from_str_radix(good, 16).unwrap())
+            );
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            "0000ab0",
+            "0000ab012",
+            "0000AB01",
+            "0000ab0g",
+            "0000ab0\n",
+            "0000ab0\t",
+            "\"0000ab\"",
+            "0000ab0 ",
+            "0000/b01",
+            "0000ab0\0",
+            "0000ab0\x01",
+            "café0001",
+        ] {
+            assert_eq!(ReplicaId::parse(bad), None, "{bad:?}");
+        }
+    }
 
     #[test]
     fn ids_have_the_uuid_shape_exactly() {

@@ -1,7 +1,3 @@
-//! Remote URL rules over OS bytes. ASCII patterns identify schemes and other structural
-//! components. Trimming and lowercase mapping operate on Unicode text while retaining invalid
-//! UTF-8 bytes unchanged (U06 in `docs/FINDINGS.md`).
-
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::Path;
@@ -9,19 +5,200 @@ use std::path::Path;
 use crate::path::{exists, realpath};
 use crate::text::is_space;
 
-/// `url` without any password in its user-info part, and whether one was there. bead never stores
-/// or uses an embedded password: git's credential helpers are the place for it. Over http(s) the
-/// whole user-info goes, because the user part may be the token (`TOKEN@`, `TOKEN:x-oauth-basic@`);
-/// elsewhere a user stays (`ssh://user@host` names a login, not a secret).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Redaction {
+    Clean,
+    Omitted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SafeRemote {
+    pub bytes: Vec<u8>,
+    pub redaction: Redaction,
+}
+
+pub fn safe_display_remote(raw: &OsStr) -> Option<SafeRemote> {
+    let bytes = raw.as_bytes();
+    if bytes != strip_text_bytes(bytes) {
+        return None;
+    }
+    let (clean, dropped_authority) = without_password(raw);
+    let (shown, dropped_query) = without_query(clean.as_bytes());
+    if has_unparsed_credentials(shown) {
+        return None;
+    }
+    let redaction = if dropped_authority || dropped_query {
+        Redaction::Omitted
+    } else {
+        Redaction::Clean
+    };
+    Some(SafeRemote {
+        bytes: shown.to_vec(),
+        redaction,
+    })
+}
+
+pub fn display_remote_text(raw: &OsStr) -> String {
+    match safe_display_remote(raw) {
+        Some(safe) => String::from_utf8_lossy(&safe.bytes).into_owned(),
+        None => "<remote>".to_owned(),
+    }
+}
+
+pub fn redact_urls_in_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut start = 0;
+    for (idx, ch) in text.char_indices() {
+        if is_url_delimiter(ch) {
+            if start < idx {
+                push_redacted_token(&mut out, &text[start..idx]);
+            }
+            out.push(ch);
+            start = idx + ch.len_utf8();
+        }
+    }
+    if start < text.len() {
+        push_redacted_token(&mut out, &text[start..]);
+    }
+    out
+}
+
+fn is_url_delimiter(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '\'' | '"' | '`' | '<' | '>' | '(' | ')' | ',' | ';')
+}
+
+fn push_redacted_token(out: &mut String, token: &str) {
+    let (rest, colon) = match token.strip_suffix(':') {
+        Some(stripped) => (stripped, ":"),
+        None => (token, ""),
+    };
+    let (prefix, rest) = match rest.strip_prefix('[') {
+        Some(stripped) => ("[", stripped),
+        None => ("", rest),
+    };
+    let open = rest.bytes().filter(|b| *b == b'[').count();
+    let close = rest.bytes().filter(|b| *b == b']').count();
+    let (core, close_bracket) = if close > open
+        && let Some(stripped) = rest.strip_suffix(']')
+    {
+        (stripped, "]")
+    } else {
+        (rest, "")
+    };
+    let looks_like_remote = core.contains("://")
+        || single_slash_scheme(core.as_bytes()).is_some()
+        || core.find('@').is_some_and(|at| {
+            let (before, after) = (&core[..at], &core[at + 1..]);
+            before.contains(':') && !before.contains('/') && after.contains(':')
+        });
+    if !looks_like_remote {
+        out.push_str(token);
+        return;
+    }
+    match safe_display_remote(OsStr::new(core)) {
+        Some(safe) if safe.redaction == Redaction::Omitted => {
+            out.push_str(prefix);
+            out.push_str(&String::from_utf8_lossy(&safe.bytes));
+            out.push_str(close_bracket);
+            out.push_str(colon);
+        }
+        Some(_) => out.push_str(token),
+        None => {
+            out.push_str(prefix);
+            out.push_str("<remote>");
+            out.push_str(close_bracket);
+            out.push_str(colon);
+        }
+    }
+}
+
+fn scheme_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'.' | b'-')
+}
+
+fn single_slash_scheme(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let colon = bytes.iter().position(|b| *b == b':')?;
+    let scheme = &bytes[..colon];
+    let rest = bytes[colon + 1..].strip_prefix(b"/")?;
+    (!scheme.is_empty() && scheme.iter().copied().all(scheme_byte)).then_some((scheme, rest))
+}
+
+fn authority_has_credentials(scheme: &[u8], rest: &[u8]) -> bool {
+    let end = rest.iter().position(|b| *b == b'/').unwrap_or(rest.len());
+    let authority = &rest[..end];
+    authority
+        .iter()
+        .rposition(|b| *b == b'@')
+        .is_some_and(|at| {
+            scheme.eq_ignore_ascii_case(b"http")
+                || scheme.eq_ignore_ascii_case(b"https")
+                || authority[..at].contains(&b':')
+        })
+}
+
+fn has_unparsed_credentials(bytes: &[u8]) -> bool {
+    if let Some((prefix_end, scheme)) = scheme_prefix(bytes) {
+        if authority_has_credentials(scheme, &bytes[prefix_end..]) {
+            return true;
+        }
+    } else {
+        if bytes.windows(3).any(|w| w == b"://") && bytes.contains(&b'@') {
+            return true;
+        }
+        if has_scp_or_malformed_credentials(bytes) {
+            return true;
+        }
+        if !is_local_path(OsStr::from_bytes(bytes)) && bytes.contains(&b'?') {
+            return true;
+        }
+    }
+    bytes
+        .iter()
+        .position(|b| *b == b'?')
+        .is_some_and(|query| bytes[query + 1..].contains(&b'='))
+}
+
+fn has_scp_or_malformed_credentials(bytes: &[u8]) -> bool {
+    if bytes.starts_with(b"/") {
+        return false;
+    }
+    if let Some((scheme, rest)) = single_slash_scheme(bytes)
+        && authority_has_credentials(scheme, rest)
+    {
+        return true;
+    }
+    let head_end = bytes.iter().position(|b| *b == b'/').unwrap_or(bytes.len());
+    let head = &bytes[..head_end];
+    head.iter()
+        .position(|b| *b == b'@')
+        .is_some_and(|at| head[..at].contains(&b':'))
+}
+
+fn without_query(bytes: &[u8]) -> (&[u8], bool) {
+    let Some(scheme_end) = bytes.windows(3).position(|w| w == b"://") else {
+        return (bytes, false);
+    };
+    let after_scheme = scheme_end + 3;
+    if bytes[..scheme_end].eq_ignore_ascii_case(b"file") && bytes[after_scheme..].starts_with(b"/")
+    {
+        return (bytes, false);
+    }
+    let Some(cut) = bytes[after_scheme..]
+        .iter()
+        .position(|b| matches!(b, b'?' | b'#'))
+    else {
+        return (bytes, false);
+    };
+    (&bytes[..after_scheme + cut], true)
+}
+
 pub fn without_password(url: &OsStr) -> (OsString, bool) {
     let bytes = url.as_bytes();
     let unchanged = || (url.to_owned(), false);
-    // git's `<transport>::<address>` form hands the address, password included, to the remote helper.
     let Some((prefix_end, scheme)) = scheme_prefix(bytes) else {
         return unchanged();
     };
     let (prefix, rest) = bytes.split_at(prefix_end);
-    // As git reads a URL, user-info is only in the authority.
     let end = rest
         .iter()
         .position(|b| matches!(b, b'/' | b'?' | b'#'))
@@ -31,11 +208,10 @@ pub fn without_password(url: &OsStr) -> (OsString, bool) {
         let (authority, host) = (&head[..at], &head[at + 1..]);
         (authority, [host, after].concat())
     } else if after.contains(&b'@') && !host_and_port(head) {
-        // No host[:port] git could use: `user:pass/word@host`.
         let at = rest.iter().position(|b| *b == b'@').unwrap_or_default();
         (&rest[..at], rest[at + 1..].to_vec())
     } else {
-        return unchanged(); // an '@' in the path, query or fragment is not user-info
+        return unchanged();
     };
     let scheme = scheme.to_ascii_lowercase();
     if scheme == b"http" || scheme == b"https" {
@@ -53,37 +229,24 @@ pub fn without_password(url: &OsStr) -> (OsString, bool) {
     unchanged()
 }
 
-/// `^((?:[a-z][a-z0-9+.-]*::)?([a-z][a-z0-9+.-]*)://)`, case-insensitive and ASCII: where the prefix
-/// ends, and the scheme (the part before `://`).
-fn scheme_prefix(bytes: &[u8]) -> Option<(usize, &[u8])> {
-    let word = |from: usize| -> usize {
-        let Some(first) = bytes.get(from) else {
-            return from;
-        };
-        if !first.is_ascii_alphabetic() {
-            return from;
-        }
-        from + 1
-            + bytes[from + 1..]
-                .iter()
-                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
-                .count()
-    };
-    let scheme_at = |from: usize| -> Option<(usize, &[u8])> {
-        let end = word(from);
-        (end > from && bytes[end..].starts_with(b"://")).then(|| (end + 3, &bytes[from..end]))
-    };
-    let transport = word(0);
-    if transport > 0
-        && bytes[transport..].starts_with(b"::")
-        && let Some(found) = scheme_at(transport + 2)
-    {
-        return Some(found);
+fn scheme_word(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    if !bytes.first()?.is_ascii_alphabetic() {
+        return None;
     }
-    scheme_at(0)
+    let end = bytes.iter().take_while(|b| scheme_byte(**b)).count();
+    Some(bytes.split_at(end))
 }
 
-/// `(\[[^\]]*\]|[^:]*)(:[0-9]*)?`, matched whole: a host and an optional numeric port.
+fn scheme_prefix(bytes: &[u8]) -> Option<(usize, &[u8])> {
+    let (word, tail) = scheme_word(bytes)?;
+    let (scheme, tail) = match tail.strip_prefix(b"::") {
+        Some(inner) => scheme_word(inner)?,
+        None => (word, tail),
+    };
+    let rest = tail.strip_prefix(b"://")?;
+    Some((bytes.len() - rest.len(), scheme))
+}
+
 fn host_and_port(text: &[u8]) -> bool {
     let port = |rest: &[u8]| {
         rest.is_empty() || (rest.first() == Some(&b':') && rest[1..].iter().all(u8::is_ascii_digit))
@@ -104,15 +267,8 @@ fn rposition(bytes: &[u8], wanted: u8) -> Option<usize> {
     bytes.iter().rposition(|b| *b == wanted)
 }
 
-/// Normalises equivalent remote spellings: SSH, scp-like and HTTPS forms, a `file://` URL of a path
-/// and the path, .git suffixes, trailing slashes and host case. Existing local paths resolve relative to cwd, and an absolute path
-/// resolves whether it exists or not, as `os.path.realpath` resolves one: a local origin moved
-/// away for a while keeps the id it derived while it was there (origin's relative path reaches
-/// here anchored at the top of the checkout). Trimming and lowercase mapping use Unicode
-/// characters.
 pub fn normalize_remote(url: &OsStr, cwd: &Path) -> OsString {
     let u = strip_text_bytes(url.as_bytes());
-    // `file:///path` is the repository at `/path`, as git reads it: the same place, so the same id
     let u = match u.strip_prefix(b"file://") {
         Some(path) if path.starts_with(b"/") => path,
         _ => u,
@@ -123,19 +279,16 @@ pub fn normalize_remote(url: &OsStr, cwd: &Path) -> OsString {
             real.as_os_str().as_bytes(),
         )));
     }
-    let mut u: Vec<u8> = u.to_vec();
-    // An ASCII scheme, as in without_password.
-    if let Some(end) = plain_scheme(&u) {
-        u.drain(..end);
-    }
-    // ^[^@/]+@
+    let mut u = scheme_word(u)
+        .and_then(|(_, tail)| tail.strip_prefix(b"://"))
+        .unwrap_or(u);
     if let Some(at) = u.iter().position(|b| matches!(b, b'@' | b'/'))
         && at > 0
         && u[at] == b'@'
     {
-        u.drain(..=at);
+        u = &u[at + 1..];
     }
-    // ^[^/:]+:[^/0-9] : scp-like `host:path`, made `host/path`.
+    let mut u = u.to_vec();
     if let Some(colon) = u.iter().position(|b| matches!(b, b'/' | b':'))
         && colon > 0
         && u[colon] == b':'
@@ -151,19 +304,6 @@ pub fn normalize_remote(url: &OsStr, cwd: &Path) -> OsString {
     OsString::from_vec(lowercase_text_bytes(&out))
 }
 
-/// `^[a-z][a-z0-9+.-]*://`, case-insensitive and ASCII: where it ends.
-fn plain_scheme(bytes: &[u8]) -> Option<usize> {
-    if !bytes.first()?.is_ascii_alphabetic() {
-        return None;
-    }
-    let end = 1 + bytes[1..]
-        .iter()
-        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
-        .count();
-    bytes[end..].starts_with(b"://").then_some(end + 3)
-}
-
-/// `re.sub(r"\.git/?$", "", text)`: `.git` or `.git/` at the end, or just before a final newline.
 fn without_dot_git(text: &[u8]) -> Vec<u8> {
     let (body, newline) = match text.strip_suffix(b"\n") {
         Some(body) => (body, &b"\n"[..]),
@@ -176,11 +316,8 @@ fn without_dot_git(text: &[u8]) -> Vec<u8> {
     [body, newline].concat()
 }
 
-/// Whether `url` is a repository path rather than a URL, told apart as git does: no `scheme://` or
-/// `transport::` prefix, and no ':' before the first '/' (`host:path` is scp-like ssh).
 pub fn is_local_path(url: &OsStr) -> bool {
     let bytes = url.as_bytes();
-    // ^[A-Za-z][A-Za-z0-9+.-]*(://|::)
     if bytes.first().is_some_and(u8::is_ascii_alphabetic) {
         let end = 1 + bytes[1..]
             .iter()
@@ -199,139 +336,31 @@ pub fn is_local_path(url: &OsStr) -> bool {
     }
 }
 
-/// One decoded OS-text unit: valid UTF-8 text or an invalid byte retained unchanged.
-enum Unit<'a> {
-    Text(&'a str),
-    Byte(u8),
-}
-
-fn units(bytes: &[u8]) -> Vec<Unit<'_>> {
-    let mut out = Vec::new();
-    for chunk in bytes.utf8_chunks() {
-        if !chunk.valid().is_empty() {
-            out.push(Unit::Text(chunk.valid()));
-        }
-        out.extend(chunk.invalid().iter().map(|b| Unit::Byte(*b)));
-    }
-    out
-}
-
-/// OS bytes without Unicode whitespace or separators U+001C to U+001F at either end.
-/// A byte that is not UTF-8 is never whitespace.
 pub fn strip_text_bytes(bytes: &[u8]) -> &[u8] {
-    let mut start = 0;
-    for chunk in bytes.utf8_chunks() {
-        let valid = chunk.valid();
-        let trimmed = valid.trim_start_matches(is_space);
-        start += valid.len() - trimmed.len();
-        if !trimmed.is_empty() || !chunk.invalid().is_empty() {
-            break;
-        }
-    }
-    let rest = &bytes[start..];
-    // From the end: the last chunk's valid text, if nothing invalid follows it.
-    let mut end = rest.len();
-    let chunks: Vec<_> = rest.utf8_chunks().collect();
-    for chunk in chunks.iter().rev() {
-        if !chunk.invalid().is_empty() {
-            break;
-        }
-        let valid = chunk.valid();
-        let trimmed = valid.trim_end_matches(is_space);
-        end -= valid.len() - trimmed.len();
-        if !trimmed.is_empty() {
-            break;
-        }
-    }
-    &rest[..end]
+    let mut chunks = bytes.utf8_chunks();
+    let Some(first) = chunks.next() else {
+        return bytes;
+    };
+    let leading = first.valid();
+    let start = leading.len() - leading.trim_start_matches(is_space).len();
+    let last = chunks.last().unwrap_or(first);
+    let end = if last.invalid().is_empty() {
+        let trailing = last.valid();
+        bytes.len() - (trailing.len() - trailing.trim_end_matches(is_space).len())
+    } else {
+        bytes.len()
+    };
+    &bytes[start..end.max(start)]
 }
 
-/// OS bytes with each run of UTF-8 lowercased (final sigma included).
-/// Bytes that are not UTF-8 stay as they are.
-pub(crate) fn lowercase_text_bytes(bytes: &[u8]) -> Vec<u8> {
+fn lowercase_text_bytes(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
-    for unit in units(bytes) {
-        match unit {
-            Unit::Text(text) => out.extend_from_slice(text.to_lowercase().as_bytes()),
-            Unit::Byte(byte) => out.push(byte),
-        }
+    for chunk in bytes.utf8_chunks() {
+        out.extend_from_slice(chunk.valid().to_lowercase().as_bytes());
+        out.extend_from_slice(chunk.invalid());
     }
     out
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn wp(url: &str) -> (String, bool) {
-        let (out, dropped) = without_password(OsStr::new(url));
-        (out.into_string().unwrap(), dropped)
-    }
-
-    fn norm(url: &str) -> String {
-        normalize_remote(OsStr::new(url), Path::new("/nonexistent-cwd"))
-            .into_string()
-            .unwrap()
-    }
-
-    /// A `file://` URL of an absolute path is that path, as git reads it: one repository, one id.
-    #[test]
-    fn a_file_url_normalises_as_its_path() {
-        assert_eq!(
-            norm("file:///nonexistent-root/w/Origin.git"),
-            norm("/nonexistent-root/w/Origin.git")
-        );
-        assert_eq!(norm("file:///nonexistent-root/x/"), "/nonexistent-root/x");
-    }
-
-    /// A missing absolute path normalises as it would existing, its `..` taken back and `.git`
-    /// dropped, so a local origin moved away for a while derives the id it had.
-    #[test]
-    fn a_missing_absolute_path_resolves_as_an_existing_one() {
-        assert_eq!(
-            norm("/nonexistent-root/w/../Origin.git"),
-            "/nonexistent-root/origin"
-        );
-        assert_eq!(norm("/nonexistent-root/./x.git/"), "/nonexistent-root/x");
-    }
-
-    #[test]
-    fn passwords_go_and_users_stay_as_git_reads_them() {
-        assert_eq!(
-            wp("ext::ssh://git:secret@host/x"),
-            ("ext::ssh://git@host/x".into(), true)
-        );
-        assert_eq!(wp("a::b::c://u:p@h/x"), ("a::b::c://u:p@h/x".into(), false));
-        assert_eq!(
-            wp("ssh://user:pass/word@host/x"),
-            ("ssh://user@host/x".into(), true)
-        );
-        assert_eq!(wp("ssh://u@h/a@b"), ("ssh://u@h/a@b".into(), false));
-        assert_eq!(wp("https://h/a@b"), ("https://h/a@b".into(), false));
-        assert_eq!(wp("https://[::1]x/a@b"), ("https://b".into(), true));
-    }
-
-    #[test]
-    fn normalising_strips_lowers_and_reads_scp() {
-        assert_eq!(norm("  Host:Org/Repo.git/ \n"), "host/org/repo");
-        assert_eq!(norm("host:2222/x"), "host:2222/x");
-        assert_eq!(norm("x.git\n"), "x");
-        assert_eq!(norm("ΑΣ"), "ας");
-    }
-
-    #[test]
-    fn local_paths_are_told_apart_from_urls() {
-        for local in ["/srv/x", "x", "./a:b", "a/b:c"] {
-            assert!(is_local_path(OsStr::new(local)), "{local}");
-        }
-        for url in ["ssh://h/x", "ext::x", "host:path", "u@host:path", "a:"] {
-            assert!(!is_local_path(OsStr::new(url)), "{url}");
-        }
-    }
-
-    #[test]
-    fn bytes_that_are_not_text_survive_strip_and_lower() {
-        assert_eq!(strip_text_bytes(b" \xff A \xfe "), b"\xff A \xfe");
-        assert_eq!(lowercase_text_bytes(b"A\xffB\xce\xa3"), b"a\xffb\xcf\x82");
-    }
-}
+mod tests;

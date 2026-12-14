@@ -1,6 +1,3 @@
-//! What an import would do, for `--dry-run`: every problem it would be refused for, where the import
-//! itself stops at the first, and what it would bring when it goes through.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::event::status;
@@ -13,24 +10,15 @@ use super::{
     resolves, target,
 };
 
-/// What an import of records (read by [`super::read_records`]) into a state would bring.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Preview {
-    /// The records in the file.
     pub records: usize,
-    /// Those the tracker already has: an import leaves them as they are, but for dependencies they
-    /// no longer list, which it takes back.
     pub known: usize,
-    /// How many of the new records have each status (`open` when a record gives none).
     pub statuses: BTreeMap<String, usize>,
-    /// The new records that are `in_progress`: in bead that is a claim, and they arrive with none.
     pub unowned: Vec<String>,
-    /// Keys the new records depend on that neither the tracker nor the file has, each once: kept by
-    /// key until an issue of that key arrives.
     pub waiting: Vec<String>,
 }
 
-/// What importing `records` into `state` would bring.
 pub fn preview(state: &State, records: &[Value]) -> Preview {
     let known = state.keys();
     let ids: HashSet<&str> = records.iter().map(id_of).collect();
@@ -62,11 +50,6 @@ pub fn preview(state: &State, records: &[Value]) -> Preview {
     preview
 }
 
-/// Every problem an import of `text` (the file named `path`) into `state` would be refused for,
-/// where the import stops at the first: rows that are not JSON, records [`super::read_records`]
-/// refuses, repeated ids, and records that cannot be created. Empty exactly when
-/// [`super::read_records`] and [`super::plan_import`] both accept the file. Records are numbered as
-/// they are, rows of nothing but whitespace not counted.
 pub fn problems(state: &State, text: &str, path: &str) -> Vec<ImportError> {
     let mut problems = Vec::new();
     let mut accepted: Vec<(usize, Value)> = Vec::new();

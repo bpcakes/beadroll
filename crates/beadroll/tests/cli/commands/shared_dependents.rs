@@ -1,17 +1,9 @@
-//! The commands that answer with several issues in full — `bead show`, `bead update`, `bead claim`
-//! and `bead takeover` — find the issues that depend on them once for all of them (roll-lqjj.20),
-//! and each detail is still the one `bead show` gives of its issue alone, member for member, in
-//! the order the issues were named, an issue named twice included; a key that names no issue still
-//! fails the command with ISSUE_NOT_FOUND and prints nothing else.
+use beadroll_test_support::{Json, Machine, Sandbox, code, compact_json, json};
 
-use beadroll_test_support::{Json, Machine, Sandbox, code, json};
+use super::fixtures::alone;
 
-use super::fixtures::{alone, as_written};
-
-/// When every record was made and last changed.
 const CREATED: &str = "2026-01-01T00:00:00Z";
 
-/// A Beads record: `key`, in `status`, with a dependency of each type on each key of `deps`.
 fn record(key: &str, status: &str, deps: &[(&str, &str)]) -> Json {
     let deps: Vec<Json> = (deps.iter())
         .map(|(to, kind)| {
@@ -33,9 +25,6 @@ fn record(key: &str, status: &str, deps: &[(&str, &str)]) -> Json {
     record
 }
 
-/// The tracker: two targets, a source with three types of edge to one and a parent-child edge to
-/// the other, a closed source, a source made after the targets' key order would put it, and an
-/// issue waiting for a key no issue has.
 fn tracker() -> Vec<Json> {
     vec![
         record("ex-zeta", "open", &[]),
@@ -60,7 +49,6 @@ fn tracker() -> Vec<Json> {
     ]
 }
 
-/// The machine with the tracker imported.
 fn machine(sandbox: &Sandbox) -> Machine {
     let a = Machine::new(sandbox, "a");
     let path = sandbox.records("records.jsonl", &tracker());
@@ -68,7 +56,6 @@ fn machine(sandbox: &Sandbox) -> Machine {
     a
 }
 
-/// The keys and types of an issue's dependents, as its detail lists them.
 fn dependents(detail: &Json) -> Vec<String> {
     (detail["dependents"].as_array().unwrap().iter())
         .map(|dep| {
@@ -85,9 +72,8 @@ fn show_update_claim_and_takeover_answer_with_each_issue_as_show_gives_it_alone(
     let keys = [
         "ex-zeta", "ex-alpha", "ex-zeta", "ex-src", "ex-done", "ex-wait",
     ];
-    let shown = a.bead(["show"].into_iter().chain(keys)).unwrap();
-    assert_eq!(as_written(&shown), alone(&a, &keys));
-    // replay order, then each source's edges by type
+    let shown = a.expect_json(["show"].into_iter().chain(keys));
+    assert_eq!(compact_json(&shown), alone(&a, &keys));
     assert_eq!(
         dependents(&shown[0]),
         [
@@ -104,24 +90,22 @@ fn show_update_claim_and_takeover_answer_with_each_issue_as_show_gives_it_alone(
     );
     assert!(dependents(&shown[3]).is_empty());
 
-    let updated = a
-        .bead([
-            "update",
-            "ex-alpha",
-            "ex-zeta",
-            "ex-alpha",
-            "--priority",
-            "1",
-        ])
-        .unwrap();
+    let updated = a.expect_json([
+        "update",
+        "ex-alpha",
+        "ex-zeta",
+        "ex-alpha",
+        "--priority",
+        "1",
+    ]);
     assert_eq!(
-        as_written(&updated),
+        compact_json(&updated),
         alone(&a, &["ex-alpha", "ex-zeta", "ex-alpha"])
     );
 
-    let claimed = a.bead(["claim", "ex-zeta", "ex-src", "ex-zeta"]).unwrap();
+    let claimed = a.expect_json(["claim", "ex-zeta", "ex-src", "ex-zeta"]);
     assert_eq!(
-        as_written(&claimed),
+        compact_json(&claimed),
         alone(&a, &["ex-zeta", "ex-src", "ex-zeta"])
     );
 
@@ -134,10 +118,8 @@ fn show_update_claim_and_takeover_answer_with_each_issue_as_show_gives_it_alone(
             "the work moved",
         ])
         .thread("successor")
-        .json()
-        .unwrap();
-    assert_eq!(as_written(&taken), alone(&a, &["ex-src", "ex-zeta"]));
-    // the successor holds what it took over
+        .expect_json();
+    assert_eq!(compact_json(&taken), alone(&a, &["ex-src", "ex-zeta"]));
     for item in taken.as_array().unwrap() {
         let owner = item["claim"]["owner"].as_str().unwrap();
         assert!(owner.contains(":successor@"), "{owner}");
@@ -156,7 +138,7 @@ fn a_key_that_names_no_issue_fails_the_command_wherever_it_stands() {
         &["claim", "ex-alpha", "ex-nope"],
         &["takeover", "ex-nope", "ex-alpha", "--reason", "gone"],
     ] {
-        let run = a.cmd(args.iter().chain(&["--json"])).run();
+        let run = a.run_json(args);
         assert_eq!(run.returncode(), 1, "{args:?}: {}", run.stderr);
         assert_eq!(code(&run), "ISSUE_NOT_FOUND", "{args:?}");
         assert!(
@@ -166,7 +148,6 @@ fn a_key_that_names_no_issue_fails_the_command_wherever_it_stands() {
         );
         assert!(run.stdout.is_empty(), "{args:?}: {}", run.stdout);
     }
-    // nothing was written
     for key in ["ex-zeta", "ex-alpha"] {
         let shown = a.show(key);
         assert_eq!(shown["priority"].as_i64(), Some(2), "{key}");

@@ -1,22 +1,17 @@
-//! Colour (roll-dih8.23): where it is asked for, or a terminal shows it, and never in JSON or
-//! instead of escaping what an issue says. Terminals are `hardening::help_is_plain_text`'s and `hardening::terminals_and_git_maintenance`'s.
+use beadroll_test_support::{Machine, Run, Sandbox, parse_json, uncoloured};
 
-use beadroll_test_support::{Machine, Run, parse_json, uncoloured};
+use super::fixtures::local_tracker;
 
-/// Machine a with tracker `ex` and one issue whose title holds a colour code of its own.
-fn set_up(sandbox: &beadroll_test_support::Sandbox) -> (Machine, String) {
-    let a = Machine::new(sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let made = a.bead(["create", "esc\u{1b}[31mRED"]).unwrap();
-    (a, made["id"].as_str().unwrap().to_owned())
+fn set_up() -> (Sandbox, Machine, String) {
+    let (sandbox, a) = local_tracker("a");
+    let key = a.create("esc\u{1b}[31mRED");
+    (sandbox, a, key)
 }
 
-/// Whether `text` holds an escape character.
 fn coloured(text: &str) -> bool {
     text.contains('\u{1b}')
 }
 
-/// `bead ARGS` on `a` with `vars` set: what it printed, having succeeded.
 fn ok(a: &Machine, args: &[&str], vars: &[(&str, &str)]) -> Run {
     let mut command = a.cmd(args);
     for (key, value) in vars {
@@ -29,8 +24,7 @@ fn ok(a: &Machine, args: &[&str], vars: &[(&str, &str)]) -> Run {
 
 #[test]
 fn a_pipe_is_plain_unless_colour_is_asked_for() {
-    let sandbox = crate::sandbox();
-    let (a, _) = set_up(&sandbox);
+    let (_sandbox, a, _) = set_up();
     assert!(!coloured(&ok(&a, &["list"], &[]).stdout));
     assert!(coloured(
         &ok(&a, &["list"], &[("CLICOLOR_FORCE", "1")]).stdout
@@ -39,7 +33,6 @@ fn a_pipe_is_plain_unless_colour_is_asked_for() {
     assert!(coloured(
         &ok(&a, &["list", "--color", "always"], &[]).stdout
     ));
-    // NO_COLOR outweighs CLICOLOR_FORCE, and --color both
     let off = [("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")];
     assert!(!coloured(&ok(&a, &["list"], &off).stdout));
     assert!(coloured(&ok(&a, &["--color=always", "list"], &off).stdout));
@@ -47,7 +40,6 @@ fn a_pipe_is_plain_unless_colour_is_asked_for() {
     assert!(!coloured(
         &ok(&a, &["--color=never", "list"], &forced).stdout
     ));
-    // FORCE_COLOR is not bead's to follow: agent harnesses set it
     assert!(!coloured(
         &ok(&a, &["list"], &[("FORCE_COLOR", "1")]).stdout
     ));
@@ -55,7 +47,7 @@ fn a_pipe_is_plain_unless_colour_is_asked_for() {
     assert!(!coloured(&json.stdout), "{}", json.stdout);
     assert!(parse_json(&json.stdout).is_ok());
     let wrong = a.run(["--color=sometimes", "list"]);
-    assert_eq!(wrong.returncode(), 2, "{}", wrong.stderr);
+    wrong.assert_exit(2);
     assert!(
         wrong.stderr.contains("auto, always, never"),
         "{}",
@@ -65,8 +57,7 @@ fn a_pipe_is_plain_unless_colour_is_asked_for() {
 
 #[test]
 fn colour_never_stands_in_for_escaping() {
-    let sandbox = crate::sandbox();
-    let (a, key) = set_up(&sandbox);
+    let (_sandbox, a, key) = set_up();
     for args in [&["show", key.as_str()][..], &["list"], &["log"]] {
         let all: Vec<&str> = ["--color=always"].iter().chain(args).copied().collect();
         let shown = ok(&a, &all, &[]).stdout;
@@ -82,7 +73,7 @@ fn colour_never_stands_in_for_escaping() {
         uncoloured(&ok(&a, &["--color=always", "list"], &[]).stdout).contains("esc\\x1b[31mRED")
     );
     let refused = a.run(["--color=always", "show", "ex-nope"]);
-    assert_eq!(refused.returncode(), 1);
+    refused.assert_exit(1);
     assert!(coloured(&refused.stderr), "{}", refused.stderr);
     assert_eq!(
         uncoloured(&refused.stderr).trim_end(),

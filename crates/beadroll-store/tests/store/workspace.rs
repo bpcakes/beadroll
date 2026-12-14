@@ -1,10 +1,5 @@
-//! What a workspace keeps of the checkout it was made for.
+use beadroll_store::{Configuration, Workspace};
 
-use beadroll_core::json::Object;
-use beadroll_store::Workspace;
-
-/// An origin given as empty is none, so that no reader has to tell the two apart; a real one is
-/// kept as it was given.
 #[test]
 fn an_empty_origin_is_none() {
     let home = tempfile::tempdir().unwrap();
@@ -15,7 +10,7 @@ fn an_empty_origin_is_none() {
             "origins",
             None,
             Some(origin.into()),
-            Object::new(),
+            Configuration::default(),
         )
         .unwrap()
     };

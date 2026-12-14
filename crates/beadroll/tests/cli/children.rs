@@ -1,39 +1,24 @@
-//! Child processes inherit only standard input, output and error. These tests also pin which git
-//! processes bead starts, their arguments and timing, and the equivalence of in-process object
-//! reads to git's answers (`crates/beadroll-git/AGENTS.md`).
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use beadroll_test_support::{
-    Gate, Invocation, Json, Machine, Run, Sandbox, beside, executable, git, git_on_path,
-    parse_json, shell_quoted,
+    Gate, Invocation, Json, Machine, Run, Sandbox, git, git_on_path, parse_json, shell_quoted,
 };
 
-/// bead started with descriptor 7 open, as a caller's pipe or a make jobserver would be, writes
-/// through git; a git first on PATH notes, each time bead starts it, whether descriptor 7 reached
-/// it, then runs the real one.
 #[test]
 fn git_inherits_no_descriptor_beyond_the_standard_three() {
-    let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "fds");
+    let (sandbox, m) = crate::fresh_machine("fds");
     m.bead(["init", "--prefix", "ex"]);
-    let shims = sandbox.root().join("shims");
-    std::fs::create_dir(&shims).unwrap();
     let log = sandbox.root().join("descriptor-7.log");
     let script = format!(
-        // the probe runs in a subshell: dash leaves the whole script when a redirection of `:` fails
         "#!/bin/sh\nif ( : >&7 ) 2>/dev/null; then echo inherited >> {log}; else echo closed >> \
          {log}; fi\nexec {git} \"$@\"\n",
         log = shell_quoted(&log),
         git = shell_quoted(git_on_path()),
     );
-    executable(shims.join("git"), script);
     let mut env = m.env(None, "codex");
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let dirs = std::iter::once(shims).chain(std::env::split_paths(&path));
-    env.insert("PATH".into(), std::env::join_paths(dirs).unwrap());
+    env.insert("PATH".into(), sandbox.git_shim("shims", script));
     let bead = shell_quoted(m.executable());
     let out = Command::new("/bin/sh")
         .args([
@@ -56,8 +41,6 @@ fn git_inherits_no_descriptor_beyond_the_standard_three() {
     assert!(seen.iter().all(|s| *s == "closed"), "{seen:?}");
 }
 
-/// A git first on PATH that notes each git bead starts, by its first argument, then runs the
-/// real one.
 struct Counted {
     path: OsString,
     log: PathBuf,
@@ -65,22 +48,16 @@ struct Counted {
 
 impl Counted {
     fn new(sandbox: &Sandbox) -> Counted {
-        let shims = sandbox.root().join("counting-shims");
-        std::fs::create_dir(&shims).unwrap();
         let log = sandbox.root().join("gits.log");
         let script = format!(
             "#!/bin/sh\necho \"$1\" >> {log}\nexec {git} \"$@\"\n",
             log = shell_quoted(&log),
             git = shell_quoted(git_on_path()),
         );
-        executable(shims.join("git"), script);
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let dirs = std::iter::once(shims).chain(std::env::split_paths(&path));
-        let path = std::env::join_paths(dirs).unwrap();
+        let path = sandbox.git_shim("counting-shims", script);
         Counted { path, log }
     }
 
-    /// What `bead` did, and the gits it started, sorted.
     fn run(&self, bead: Invocation<'_>) -> (Run, Vec<String>) {
         std::fs::write(&self.log, "").unwrap();
         let run = bead.env("PATH", &self.path).run();
@@ -91,19 +68,13 @@ impl Counted {
     }
 }
 
-/// Pins the number and arguments of git invocations. A read asks for checkout facts, origin
-/// configuration and committed configuration. Sync adds transport settings, fetch, one ref
-/// transaction and persistent object readers and writers. Publishing adds the transaction's HEAD
-/// lookup, commit and push, reusing the ref writer. A git wrapper records each invocation, catching
-/// accidental fallback to one process per question.
 #[test]
 fn a_command_starts_the_consolidated_gits_and_no_others() {
-    let sandbox = crate::sandbox();
-    let m = crate::rust_only(&sandbox, "counted");
+    let (sandbox, m) = crate::fresh_rust_machine("counted");
     m.bead(["init", "--prefix", "ex"]);
-    let created = m.bead(["create", "x"]).unwrap();
+    let created = m.expect_json(["create", "x"]);
     let key = created["id"].as_str().unwrap().to_owned();
-    m.bead(["sync"]);
+    m.sync();
     let counted = Counted::new(&sandbox);
     let started = |args: &[&str]| -> Vec<String> {
         let (run, seen) = counted.run(m.cmd(args));
@@ -143,28 +114,25 @@ fn a_command_starts_the_consolidated_gits_and_no_others() {
     assert_eq!(started(&["claim", &key, "--json"]), write);
 }
 
-/// Discovery reads the committed `.beadroll.json` only where the tree has none, and starts that
-/// `cat-file` beside its other two gits where the directory bead starts in shows none (X11): a
-/// tracked checkout starts none, from its top or below, nor does a tree whose `.beadroll.json` is
-/// a dangling link or not JSON, which discovery refuses first, each refusal as before; a tree
-/// without one reads the committed copy, from a subdirectory too, and resolves to the same
-/// tracker.
 #[test]
 fn discovery_reads_the_committed_configuration_only_where_the_tree_has_none() {
-    let sandbox = crate::sandbox();
-    let m = crate::rust_only(&sandbox, "tracked");
+    let (sandbox, m) = crate::fresh_rust_machine("tracked");
     m.bead(["init", "--tracked", "--prefix", "ex"]);
     git(["add", ".beadroll.json"], Some(m.checkout()));
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
     let commit = ["commit", "-q", "-m", "track bead"];
-    git(identity.into_iter().chain(commit), Some(m.checkout()));
+    git(
+        beadroll_test_support::GIT_IDENTITY
+            .into_iter()
+            .chain(commit),
+        Some(m.checkout()),
+    );
     m.bead(["create", "x"]);
     let below = m.checkout().join("sub").join("deeper");
     std::fs::create_dir_all(&below).unwrap();
     let counted = Counted::new(&sandbox);
     let listed = |cwd: &Path, gits: &[&str]| -> String {
         let (run, seen) = counted.run(m.cmd(["list", "--json"]).cwd(cwd));
-        assert_eq!(run.returncode(), 0, "{}", run.stderr);
+        run.assert_ok();
         assert_eq!(seen, gits, "{}", cwd.display());
         run.stdout
     };
@@ -177,7 +145,7 @@ fn discovery_reads_the_committed_configuration_only_where_the_tree_has_none() {
     assert_eq!(listed(&below, &committed), tracked);
     let refused = |said: &str| {
         let (run, seen) = counted.run(m.cmd(["list", "--json"]));
-        assert_eq!(run.returncode(), 1, "{}", run.stdout);
+        run.assert_exit(1);
         assert!(run.stderr.contains(said), "{}", run.stderr);
         assert_eq!(seen, ["config", "rev-parse"]);
     };
@@ -186,10 +154,6 @@ fn discovery_reads_the_committed_configuration_only_where_the_tree_has_none() {
     std::fs::remove_file(&file).unwrap();
     std::fs::write(&file, "{").unwrap();
     refused("is not valid JSON");
-    // Where the directory tells nothing (`GIT_DIR` names the repository), the committed copy is
-    // read beside the other gits whatever the tree holds, and its answer is used only where the
-    // tree has no file: a tree whose file names a derived-looking workspace is refused for that
-    // file, not listed through the committed copy's workspace.
     std::fs::write(&file, r#"{"workspace": "0123456789abcdef"}"#).unwrap();
     let elsewhere = m.checkout().join(".git");
     let discovered = |git_dir: bool| {
@@ -198,7 +162,7 @@ fn discovery_reads_the_committed_configuration_only_where_the_tree_has_none() {
             bead = bead.env("GIT_DIR", &elsewhere);
         }
         let (run, seen) = counted.run(bead);
-        assert_eq!(run.returncode(), 1, "{}", run.stdout);
+        run.assert_exit(1);
         assert!(
             run.stderr.contains("names workspace 0123456789abcdef"),
             "{}",
@@ -210,21 +174,16 @@ fn discovery_reads_the_committed_configuration_only_where_the_tree_has_none() {
     assert_eq!(discovered(true), committed);
     std::fs::remove_file(&file).unwrap();
     let (run, seen) = counted.run(m.cmd(["list", "--json"]).env("GIT_DIR", &elsewhere));
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     assert_eq!(run.stdout, tracked);
     assert_eq!(seen, committed);
 }
 
-/// After fetch, keep the fetched head and delete the private fetch ref in one transaction. The
-/// wrapper records both the invocation and its input; G16 checks the concurrent fetch retries.
 #[test]
 fn the_refs_a_fetch_leaves_are_set_in_one_transaction() {
-    let sandbox = crate::sandbox();
-    let m = crate::rust_only(&sandbox, "refs");
+    let (sandbox, m) = crate::fresh_rust_machine("refs");
     m.bead(["init", "--prefix", "ex"]);
     m.bead(["create", "x"]);
-    let shims = sandbox.root().join("update-ref-shims");
-    std::fs::create_dir(&shims).unwrap();
     let log = sandbox.root().join("update-refs.log");
     let input = sandbox.root().join("update-refs-input.log");
     let script = format!(
@@ -234,11 +193,9 @@ fn the_refs_a_fetch_leaves_are_set_in_one_transaction() {
         input = shell_quoted(&input),
         git = shell_quoted(git_on_path()),
     );
-    executable(shims.join("git"), script);
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let path = std::env::join_paths(std::iter::once(shims).chain(std::env::split_paths(&path)));
-    let run = m.cmd(["sync", "--json"]).env("PATH", path.unwrap()).run();
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    let path = sandbox.git_shim("update-ref-shims", script);
+    let run = m.cmd(["sync"]).env("PATH", path).run_json();
+    run.assert_ok();
     let logged = std::fs::read_to_string(&log).unwrap_or_default();
     assert_eq!(logged, "update-ref --stdin\n");
     let input = std::fs::read_to_string(&input).unwrap();
@@ -277,16 +234,11 @@ fn the_refs_a_fetch_leaves_are_set_in_one_transaction() {
     assert!(temporary.is_empty(), "{temporary}");
 }
 
-/// Transport settings are read when a link is made, after a write's transaction. A git wrapper
-/// adds an `insteadOf` rule when the transaction asks for HEAD, after workspace discovery but
-/// before publication. The subsequent push must use it, and another machine must see the write.
 #[test]
 fn a_publish_goes_by_the_transport_settings_of_when_its_link_is_made() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
-    b.bead(["sync"]);
+    let (a, b) = sandbox.initialized_pair("ex");
+    b.sync();
     let origin = sandbox.origin();
     let real = origin.parent().unwrap().display().to_string();
     let elsewhere = sandbox.root().join("not-a-directory");
@@ -302,19 +254,15 @@ fn a_publish_goes_by_the_transport_settings_of_when_its_link_is_made() {
         key = shell_quoted(format!("url.{real}/.insteadOf")),
         prefix = shell_quoted(format!("{}/", elsewhere.display())),
     );
-    let shims = sandbox.root().join("setting-shims");
-    std::fs::create_dir(&shims).unwrap();
-    executable(shims.join("git"), script);
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let path = std::env::join_paths(std::iter::once(shims).chain(std::env::split_paths(&path)));
+    let path = sandbox.git_shim("setting-shims", script);
     let run = a
-        .cmd(["create", "published where the setting says", "--json"])
-        .env("PATH", path.unwrap())
+        .cmd(["create", "published where the setting says"])
+        .env("PATH", path)
         .env("BEAD_REMOTE", &remote)
-        .run();
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+        .run_json();
+    run.assert_ok();
     assert!(added.is_dir(), "the transaction never asked for HEAD");
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(
         a.export(),
         b.export(),
@@ -323,36 +271,28 @@ fn a_publish_goes_by_the_transport_settings_of_when_its_link_is_made() {
     );
 }
 
-/// If persistent git processes cannot answer, fall back to individual git invocations. A wrapper
-/// immediately ends every git whose standard input is a pipe. Machine a writes, claims and syncs
-/// through the fallback; machine b must see the same state.
 #[test]
 fn with_no_kept_git_every_question_uses_a_separate_git_call() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_rust_machine("a");
     let b = crate::rust_only(&sandbox, "b");
     a.bead(["init", "--prefix", "ex"]);
-    b.bead(["sync"]);
-    let shims = sandbox.root().join("refusing-shims");
-    std::fs::create_dir(&shims).unwrap();
+    b.sync();
     let log = sandbox.root().join("gits.log");
     let script = format!(
         "#!/bin/sh\nif [ -p /dev/stdin ]; then echo \"refused $1\" >> {log}; exit 1; fi\n\
-         echo \"$1\" >> {log}\nexec {git} \"$@\"\n",
+         if [ \"$1\" = cat-file ]; then echo \"$1 $2\" >> {log}; else echo \"$1\" >> {log}; fi\n\
+         exec {git} \"$@\"\n",
         log = shell_quoted(&log),
         git = shell_quoted(git_on_path()),
     );
-    executable(shims.join("git"), script);
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let path = std::env::join_paths(std::iter::once(shims).chain(std::env::split_paths(&path)));
-    let path = path.unwrap();
+    let path = sandbox.git_shim("refusing-shims", script);
     let refusing = |args: &[&str]| {
         let run = a.cmd(args).env("PATH", &path).run();
         assert_eq!(run.returncode(), 0, "{args:?}: {}", run.stderr);
         beadroll_test_support::parse_json(&run.stdout).unwrap()
     };
     b.bead(["create", "from b"]);
-    b.bead(["sync"]);
+    b.sync();
     let created = refusing(&["create", "x", "--json"]);
     let key = created["id"].as_str().unwrap().to_owned();
     refusing(&["claim", &key, "--json"]);
@@ -360,7 +300,7 @@ fn with_no_kept_git_every_question_uses_a_separate_git_call() {
     let synced = refusing(&["sync", "--json"]);
     assert_eq!(synced["pulled"].as_i64(), Some(0), "{synced:?}");
     refusing(&["close", &key, "-r", "done", "--json"]);
-    b.bead(["sync"]);
+    b.sync();
     assert_eq!(a.export(), b.export());
     let gits = std::fs::read_to_string(&log).unwrap();
     for asked in [
@@ -368,35 +308,26 @@ fn with_no_kept_git_every_question_uses_a_separate_git_call() {
         "refused hash-object",
         "refused mktree",
         "refused update-ref",
-        "ls-tree",
+        "cat-file tree",
     ] {
         assert!(gits.lines().any(|line| line == asked), "{asked}: {gits}");
     }
 }
 
-/// Read the event's branch when its transaction starts under the store lock, and again for each
-/// ownership round. A failpoint pauses after discovery but before the transaction reads HEAD; the
-/// test switches branches there. Both create and claim must record the branch selected after
-/// discovery.
 #[test]
 fn the_branch_an_event_records_is_read_when_its_transaction_starts() {
-    let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_rust_machine("a");
     a.bead(["init", "--prefix", "ex"]);
     let moved_during = |args: &[&str], branch: &str| -> Json {
         let gate = Gate::new(&sandbox, &format!("gate-{branch}"));
-        let point = format!("journal.after-enumerate={}", gate.action());
-        let switch = ["checkout", "-q", "-b", branch];
-        let (run, met) = beside(
-            || a.cmd(args).env("BEAD_FAILPOINTS", &point).run(),
-            |finished| gate.meet(finished, || git(switch, Some(a.checkout()))),
-        );
-        assert!(met.is_some(), "{args:?} passed no gate: {}", run.stderr);
+        let (run, _) = gate.run_at("journal.after-enumerate", a.cmd(args), || {
+            git(["checkout", "-q", "-b", branch], Some(a.checkout()))
+        });
         assert_eq!(run.returncode(), 0, "{args:?}: {}", run.stderr);
         parse_json(&run.stdout).unwrap()
     };
     let branches = |key: &str| -> Vec<Json> {
-        let log = a.bead(["log", key]).unwrap();
+        let log = a.expect_json(["log", key]);
         let rows = log.as_array().expect("log lists events");
         rows.iter().map(|row| row["branch"].clone()).collect()
     };
@@ -407,10 +338,6 @@ fn the_branch_an_event_records_is_read_when_its_transaction_starts() {
     assert_eq!(branches(&key).last(), Some(&Json::from("during-claim")));
 }
 
-/// Git ignores extensions when `core.repositoryformatversion` is absent, so a SHA-256 sync
-/// repository missing that setting is read as SHA-1 and must be rebuilt. The test removes it and
-/// verifies sync restores a SHA-256 repository. The project is created with `git init` so this
-/// also runs under git 2.40.
 #[test]
 fn a_sync_git_whose_config_lost_its_format_version_is_made_again() {
     let sandbox = crate::sandbox();
@@ -432,7 +359,7 @@ fn a_sync_git_whose_config_lost_its_format_version_is_made_again() {
     git(["remote", "add", "origin", origin_path], Some(&project));
     let a = Machine::new(&sandbox, "a");
     let init = a.cmd(["init", "--prefix", "of"]).cwd(&project).run();
-    assert_eq!(init.returncode(), 0, "{}", init.stderr);
+    init.assert_ok();
     let sync_git = a.store().join("sync.git");
     let sync_git_path = sync_git.to_str().unwrap().to_owned();
     let format = || {
@@ -459,10 +386,10 @@ fn a_sync_git_whose_config_lost_its_format_version_is_made_again() {
         "sha1",
         "git reads the config without its extensions"
     );
-    let create = a.cmd(["create", "one", "--json"]).cwd(&project).run();
-    assert_eq!(create.returncode(), 0, "{}", create.stderr);
-    let sync = a.cmd(["sync", "--json"]).cwd(&project).run();
-    assert_eq!(sync.returncode(), 0, "{}", sync.stderr);
+    let create = a.cmd(["create", "one"]).cwd(&project).run_json();
+    create.assert_ok();
+    let sync = a.cmd(["sync"]).cwd(&project).run_json();
+    sync.assert_ok();
     assert_eq!(
         format(),
         "sha256",

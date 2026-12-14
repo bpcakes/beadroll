@@ -1,0 +1,401 @@
+use std::collections::{BTreeMap, HashSet};
+
+use super::fields::{CreateOrigin, created, written};
+use super::{Causes, HistoryKind, Rng};
+use crate::event::event_problem;
+use crate::id::EventId;
+use crate::journal::{Journal, JournalOrder, canonical};
+use crate::json::{Fields, Object, Value};
+use crate::projection::Record;
+
+pub(super) const MACHINES: [&str; 3] = ["0000aa01", "0000bb02", "0000cc03"];
+
+#[derive(Clone)]
+pub(super) struct Written {
+    pub(super) value: Value,
+    pub(super) machine: usize,
+    pub(super) order: JournalOrder,
+}
+
+#[derive(Default)]
+pub(super) struct Machine {
+    pub(super) known: Vec<usize>,
+}
+
+pub(super) struct World {
+    pub(super) rng: Rng,
+    pub(super) events: Vec<Written>,
+    pub(super) machines: Vec<Machine>,
+    pub(super) folders: Vec<&'static str>,
+    pub(super) remote: Vec<usize>,
+    pub(super) clock: u64,
+    pub(super) flawed: bool,
+    pub(super) next_id: Option<String>,
+    pub(super) promised: Vec<(String, String)>,
+    pub(super) chained: bool,
+    pub(super) built: Vec<(usize, Causes)>,
+    pub(super) owed: Vec<String>,
+    pub(super) cycles: bool,
+}
+
+impl World {
+    pub(super) fn new(seed: u64) -> World {
+        World {
+            rng: Rng::new(seed),
+            events: Vec::new(),
+            machines: MACHINES.iter().map(|_| Machine::default()).collect(),
+            folders: MACHINES.to_vec(),
+            remote: Vec::new(),
+            clock: 1_790_000_000_000,
+            flawed: false,
+            next_id: None,
+            promised: Vec::new(),
+            chained: false,
+            built: Vec::new(),
+            owed: Vec::new(),
+            cycles: false,
+        }
+    }
+
+    pub(super) fn init(&mut self) {
+        let mut data = Object::new();
+        data.insert("prefix".into(), Value::from("pr"));
+        self.write(0, "init", None, data);
+    }
+
+    pub(super) fn id_of(&self, at: usize) -> String {
+        str_of(self.events[at].value.get("id"))
+    }
+
+    pub(super) fn heads(&self, m: usize) -> Vec<String> {
+        let mut records: BTreeMap<String, Vec<&Written>> = BTreeMap::new();
+        for at in &self.machines[m].known {
+            records
+                .entry(self.id_of(*at))
+                .or_default()
+                .push(&self.events[*at]);
+        }
+        let mut named = HashSet::new();
+        let mut events = Vec::new();
+        for (id, records) in records.iter().filter(|(id, _)| !id.is_empty()) {
+            let valid = |written: &&&Written| event_problem(&written.value).is_none();
+            let own = (records.iter()).find(|written| {
+                valid(written)
+                    && str_of(written.value.get("replica")) == self.folders[written.machine]
+            });
+            let disagree = || {
+                records
+                    .windows(2)
+                    .any(|pair| canonical(&pair[0].value) != canonical(&pair[1].value))
+            };
+            let builds_on = match (own, records.first()) {
+                (Some(own), _) => Some(own),
+                (None, _) if disagree() => None,
+                (None, Some(first)) if !valid(&first) => Some(first),
+                _ => continue,
+            };
+            events.push(id.clone());
+            if let Some(Value::Array(deps)) = builds_on.and_then(|on| on.value.get("deps")) {
+                named.extend(deps.iter().map(|dep| str_of(Some(dep))));
+            }
+        }
+        events.retain(|id| !named.contains(id));
+        events
+    }
+
+    pub(super) fn learn(&mut self, m: usize, at: usize) {
+        if !self.machines[m].known.contains(&at) {
+            self.machines[m].known.push(at);
+        }
+    }
+
+    pub(super) fn write(
+        &mut self,
+        m: usize,
+        op: &str,
+        issue: Option<String>,
+        data: Object,
+    ) -> String {
+        self.write_as(m, None, op, issue, data)
+    }
+
+    pub(super) fn write_as(
+        &mut self,
+        m: usize,
+        thread: Option<&str>,
+        op: &str,
+        issue: Option<String>,
+        data: Object,
+    ) -> String {
+        self.clock += 1 + self.rng.below(3) as u64;
+        let id = match self.next_id.take() {
+            Some(id) => id,
+            None => self.mint(),
+        };
+        let order = match op {
+            "claim" | "release" => JournalOrder::Attempt,
+            _ => JournalOrder::Sequenced,
+        };
+        let causes = (self.chained && m == 0).then(|| {
+            let known = self.machines[0].known.clone();
+            crate::projection::project(load(self, &known))
+                .unwrap()
+                .causes_for(MACHINES[0])
+        });
+        let deps: Vec<Value> = match &causes {
+            Some(causes) => (causes.ids.iter())
+                .chain(
+                    causes
+                        .predecessor
+                        .iter()
+                        .filter(|_| order == JournalOrder::Sequenced),
+                )
+                .map(|id| Value::from(id.to_string()))
+                .collect(),
+            None => self.heads(m).into_iter().map(Value::from).collect(),
+        };
+        let thread = match thread {
+            Some(thread) => thread.to_owned(),
+            None => format!("t{}", self.rng.below(2)),
+        };
+        let event = crate::testing::event_header(&id, self.folders[m], deps)
+            .with(
+                "actor",
+                Fields::new().with("agent", "claude").with("thread", thread),
+            )
+            .with("op", op)
+            .with("issue", issue.as_deref().unwrap_or(&id))
+            .with("data", data)
+            .into_value();
+        self.events.push(Written {
+            value: event,
+            machine: m,
+            order,
+        });
+        let at = self.events.len() - 1;
+        self.learn(m, at);
+        self.built.extend(causes.map(|causes| (at, causes)));
+        id
+    }
+
+    pub(super) fn mint(&mut self) -> String {
+        let random = u128::from(self.rng.bits()) & ((1 << 62) - 1);
+        let value = (u128::from(self.clock) << 80) | (7 << 76) | (2 << 62) | random;
+        EventId::from_u128(value).to_string()
+    }
+
+    pub(super) fn sync(&mut self, m: usize) -> Vec<usize> {
+        for at in self.machines[m].known.clone() {
+            if !self.remote.contains(&at) {
+                self.remote.push(at);
+            }
+        }
+        let new: Vec<usize> = (self.remote.iter())
+            .filter(|at| !self.machines[m].known.contains(at))
+            .copied()
+            .collect();
+        for at in &new {
+            self.learn(m, *at);
+        }
+        new
+    }
+
+    pub(super) fn issues(&self, m: usize) -> (Vec<String>, Vec<(String, String)>) {
+        let mut issues = Vec::new();
+        let mut claims = Vec::new();
+        for at in &self.machines[m].known {
+            let value = &self.events[*at].value;
+            match value.get("op").and_then(Value::as_str) {
+                Some("create") => issues.push(self.id_of(*at)),
+                Some("claim") => claims.push((str_of(value.get("issue")), self.id_of(*at))),
+                _ => {}
+            }
+        }
+        (issues, claims)
+    }
+
+    pub(super) fn draw_action(&mut self, m: usize) -> (usize, Option<String>, Vec<String>) {
+        let (issues, _) = self.issues(m);
+        let roll = self.rng.below(100);
+        let issue = self.rng.pick(&issues).cloned();
+        (roll, issue, issues)
+    }
+
+    pub(super) fn create_issue(&mut self, m: usize, roll: usize, mut data: Object) {
+        let key = format!("pr-{}", ["a1", "b2", "c3", "d4", "e5"][self.rng.below(5)]);
+        data.insert("key".into(), Value::from(key));
+        let origin = if self.rng.chance(20) {
+            CreateOrigin::Imported
+        } else {
+            CreateOrigin::Local
+        };
+        let fields = created(&mut self.rng, roll, origin);
+        data.insert("fields".into(), Value::from(fields));
+        if origin == CreateOrigin::Imported {
+            let mut dep = Object::new();
+            let key = format!("pr-{}", ["a1", "b2", "f6"][self.rng.below(3)]);
+            dep.insert("depends_on_id".into(), Value::from(key));
+            dep.insert("type".into(), Value::from("blocks"));
+            let mut dangling = vec![Value::from(dep)];
+            if self.rng.chance(50) {
+                dangling.extend(self.awaited(roll));
+            }
+            data.insert("dangling".into(), Value::Array(dangling));
+            data.insert("imported".into(), Value::from(true));
+        }
+        self.write(m, "create", None, data);
+    }
+
+    pub(super) fn act(&mut self, m: usize) {
+        let (issues, claims) = self.issues(m);
+        let r = &mut self.rng;
+        let issue = r.pick(&issues).cloned();
+        let claim = r.pick(&claims).cloned();
+        let roll = r.below(100);
+        let label = || Value::Array(vec![Value::from(["ui", "db", "ops"][roll % 3])]);
+        let mut data = Object::new();
+        if issue.is_none() || roll < 18 {
+            self.create_issue(m, roll, data);
+            return;
+        }
+        if let Some(issue) = issue.clone().filter(|_| roll >= 70 && self.rng.chance(50)) {
+            return self.own(m, issue);
+        }
+        let (op, data) = match roll {
+            18..=34 => {
+                data.insert("fields".into(), Value::from(written(&mut self.rng, roll)));
+                ("set", data)
+            }
+            35..=44 => {
+                data.insert("text".into(), Value::from(format!("c{roll}")));
+                ("comment", data)
+            }
+            45..=54 => {
+                data.insert("labels".into(), label());
+                (["label_add", "label_remove", "label_set"][roll % 3], data)
+            }
+            55..=66 if self.rng.chance(40) => {
+                let issue = issue.unwrap_or_default();
+                let drawn = self.edge_drawn(m, issue, &issues, roll);
+                return drop(self.write(m, drawn.op, Some(drawn.issue), drawn.data));
+            }
+            55..=66 => {
+                let to = self.rng.pick(&issues).cloned().unwrap_or_default();
+                data.insert("to".into(), Value::from(to));
+                data.insert(
+                    "type".into(),
+                    Value::from(["blocks", "parent-child"][roll % 2]),
+                );
+                if roll.is_multiple_of(4) {
+                    ("dep_remove", data)
+                } else {
+                    data.insert("meta".into(), Value::from(Object::new()));
+                    ("dep_add", data)
+                }
+            }
+            67..=69 => {
+                data.insert("key".into(), Value::from("pr-a1"));
+                ("dep_remove", data)
+            }
+            70..=79 => {
+                let offline = roll.is_multiple_of(4);
+                data.insert(
+                    "mode".into(),
+                    Value::from(if offline { "offline" } else { "online" }),
+                );
+                if roll == 79
+                    && let Some((on, held)) = &claim
+                {
+                    data.insert("takeover".into(), Value::from(held.as_str()));
+                    data.insert("reason".into(), Value::from("gone"));
+                    return drop(self.write(m, "claim", Some(on.clone()), data));
+                }
+                ("claim", data)
+            }
+            80..=86 => match &claim {
+                Some((on, held)) => {
+                    data.insert("claim".into(), Value::from(held.as_str()));
+                    return drop(self.write(m, "release", Some(on.clone()), data));
+                }
+                None => ("reopen", data),
+            },
+            87..=93 => {
+                if let Some((_, held)) = claim.filter(|_| roll.is_multiple_of(2)) {
+                    data.insert("claim".into(), Value::from(held));
+                }
+                data.insert("reason".into(), Value::from("done"));
+                ("close", data)
+            }
+            94..=97 => ("reopen", data),
+            _ => ("delete", data),
+        };
+        self.write(m, op, issue, data);
+    }
+}
+
+pub(super) fn str_of(value: Option<&Value>) -> String {
+    value.and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+pub(super) fn records(world: &World, batch: &[usize]) -> Vec<Record> {
+    batch
+        .iter()
+        .map(|at| {
+            let written = &world.events[*at];
+            let machine = world.folders[written.machine];
+            let id = world.id_of(*at);
+            let origin = match written.order {
+                JournalOrder::Attempt => format!("events/{machine}/claims/{id}.json"),
+                JournalOrder::Sequenced => format!("events/{machine}/000001.jsonl"),
+            };
+            Record {
+                value: written.value.clone(),
+                replica: machine.to_owned(),
+                origin,
+                order: written.order,
+            }
+        })
+        .collect()
+}
+
+pub(super) fn load(world: &World, held: &[usize]) -> Journal {
+    let mut journal = Journal::new();
+    let mut attempts: BTreeMap<(usize, String), usize> = BTreeMap::new();
+    for (m, folder) in MACHINES.iter().enumerate() {
+        let here = |at: &&usize| world.folders[world.events[**at].machine] == *folder;
+        for at in held.iter().filter(here) {
+            if world.events[*at].order == JournalOrder::Attempt {
+                attempts.insert((m, world.id_of(*at)), *at);
+                continue;
+            }
+            for record in records(world, &[*at]) {
+                journal.add(record.value, &record.replica, &record.origin, record.order);
+            }
+        }
+    }
+    for at in attempts.into_values() {
+        for record in records(world, &[at]) {
+            journal.add(record.value, &record.replica, &record.origin, record.order);
+        }
+    }
+    journal
+}
+
+pub(crate) fn history(seed: u64, batches: usize, flawed: HistoryKind) -> Vec<Record> {
+    let mut world = World::of(seed, flawed);
+    world.init();
+    for _ in 0..batches {
+        world.next_batch();
+    }
+    let every: Vec<usize> = (0..world.events.len()).collect();
+    records(&world, &every)
+}
+
+impl World {
+    pub(super) fn takes_over(&self, batch: &[usize]) -> bool {
+        (batch.iter()).any(|at| {
+            let data = self.events[*at].value.get("data");
+            data.is_some_and(|data| data.get("takeover").is_some())
+        })
+    }
+}

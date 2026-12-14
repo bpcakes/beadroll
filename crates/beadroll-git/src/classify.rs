@@ -1,7 +1,3 @@
-//! What git's messages mean to bead: whether a complaint is about
-//! `sync.git`'s own objects, whether a fetch found the remote missing objects or lost to another
-//! process's fetch, and what a push's porcelain status line says happened.
-
 use std::sync::LazyLock;
 
 use regex_lite::Regex;
@@ -9,7 +5,6 @@ use regex_lite::Regex;
 use crate::runner::Ended;
 use crate::text::{split_lines, strip};
 
-/// Git's own read errors about local repository objects.
 static LOCAL_DAMAGE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(concat!(
         r"object file .* is empty|corrupt or missing|cannot read existing object info|",
@@ -21,7 +16,6 @@ static LOCAL_DAMAGE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     .ok()
 });
 
-/// Remote errors reporting objects missing from the remote's repository.
 static REMOTE_LACKS: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(concat!(
         r"not our ref|bad (?:tree |blob |commit )?object|unable to read [0-9a-f]{40}|",
@@ -30,7 +24,6 @@ static REMOTE_LACKS: LazyLock<Option<Regex>> = LazyLock::new(|| {
     .ok()
 });
 
-/// A rejection that means someone else updated the ref first.
 static RACE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(concat!(
         r"cannot lock ref|failed to update ref|failed to lock|",
@@ -39,7 +32,6 @@ static RACE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     .ok()
 });
 
-/// A `[remote rejected]` that is the remote's own verdict (a hook, a rule): final.
 static VERDICT: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r"declined|prohibited|not allowed|denied|deny|checked out|funny|protected").ok()
 });
@@ -48,66 +40,38 @@ fn search(pattern: &LazyLock<Option<Regex>>, text: &str) -> bool {
     pattern.as_ref().is_some_and(|re| re.is_match(text))
 }
 
-/// Whether a line came from the remote, relayed by git (`remote:` or `upload-pack:`), rather than
-/// from git about this repository.
 fn relayed(line: &str) -> bool {
     line.starts_with("remote:") || line.contains("upload-pack:")
 }
 
-/// Whether git reports damage to local objects. Relayed remote lines concern remote objects and
-/// are excluded.
+fn local_lines(said: &str) -> impl Iterator<Item = &str> {
+    split_lines(said).filter(|line| !relayed(line))
+}
+
 pub fn local_damage(said: &str) -> bool {
-    let local: Vec<&str> = split_lines(said)
-        .into_iter()
-        .filter(|line| !relayed(line))
-        .collect();
-    search(&LOCAL_DAMAGE, &local.join("\n"))
+    local_lines(said).any(|line| search(&LOCAL_DAMAGE, line))
 }
 
-/// Whether a failed fetch's relayed lines say the remote lacks objects its ref names.
 pub fn remote_lacks_objects(said: &str) -> bool {
-    let relayed: Vec<&str> = split_lines(said)
-        .into_iter()
-        .filter(|line| relayed(line))
-        .collect();
-    search(&REMOTE_LACKS, &relayed.join("\n"))
+    split_lines(said).any(|line| relayed(line) && search(&REMOTE_LACKS, line))
 }
 
-/// Whether a failed fetch lost to another process's fetch, each of which lands in a ref of its own
-/// under `namespace` and deletes it after: git listed such a ref that was gone when it read it
-/// (`bad object REF`, ref paranoia being on), or the directory of the fetch's own ref vanished
-/// while git made it (`cannot lock ref 'REF'`, after git's own tries). Never a line the remote
-/// relayed: its refs are not this repository's.
 pub fn lost_to_other_fetch(said: &str, namespace: &str) -> bool {
     let (listed, locked) = (
         format!("bad object {namespace}"),
         format!("cannot lock ref '{namespace}"),
     );
-    split_lines(said)
-        .into_iter()
-        .filter(|line| !relayed(line))
-        .any(|line| line.contains(&listed) || line.contains(&locked))
+    local_lines(said).any(|line| line.contains(&listed) || line.contains(&locked))
 }
 
-/// What became of a push, as `Link.publish` reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PushOutcome {
-    /// The remote holds the commit.
     Ok,
-    /// The remote did not apply it: someone else got there first, or it could not take the pack
-    /// this time. Decide again against the new head.
     Rejected,
-    /// The remote did not apply it and will not on a retry: a hook, a rule.
     Refused,
-    /// Unknown: the update may still be applied.
     Uncertain,
 }
 
-/// The outcome of `git push --porcelain` of `refspec` (`<commit>:<ref>`): git's own status line
-/// for that ref (`<flag>\t<from>:<to>\t<summary>`), never what stderr says, since a server hook can
-/// print anything there, even after the ref was updated. Also what to keep as the error when it did
-/// not go through: the status summary and every stderr line but `To ...` and hints, or the exit
-/// status.
 pub fn push_outcome(
     ended: Ended,
     stdout: &[u8],
@@ -115,25 +79,22 @@ pub fn push_outcome(
     refspec: &str,
 ) -> (PushOutcome, String) {
     let stdout = String::from_utf8_lossy(stdout);
-    let status: Option<Vec<&str>> = split_lines(&stdout)
-        .into_iter()
-        .map(|line| line.split('\t').collect::<Vec<&str>>())
-        .find(|fields| fields.get(1) == Some(&refspec));
-    let flag = status.as_ref().and_then(|s| s.first()).copied();
+    let status = split_lines(&stdout).find_map(|line| {
+        let mut fields = line.split('\t');
+        let flag = fields.next()?;
+        (fields.next()? == refspec).then(|| (flag, fields.next().unwrap_or_default()))
+    });
+    let flag = status.map(|(flag, _)| flag);
     if ended == Ended::Exit(0) || matches!(flag, Some(" " | "+" | "*" | "=")) {
         return (PushOutcome::Ok, String::new());
     }
     let said = String::from_utf8_lossy(stderr);
-    let summary = status
-        .as_ref()
-        .and_then(|s| s.get(2))
-        .copied()
-        .unwrap_or_default();
-    let mut parts = vec![summary.to_owned()];
+    let summary = status.map(|(_, summary)| summary).unwrap_or_default();
+    let mut parts = vec![summary];
     for line in split_lines(&said) {
         let trimmed = strip(line);
         if !trimmed.is_empty() && !line.starts_with("To ") && !line.starts_with("hint:") {
-            parts.push(trimmed.to_owned());
+            parts.push(trimmed);
         }
     }
     let joined = parts.join(" ");
@@ -145,9 +106,6 @@ pub fn push_outcome(
         if summary.starts_with("[rejected]") || search(&RACE, summary) {
             PushOutcome::Rejected
         } else if summary.starts_with("[remote rejected]") {
-            // The remote's own verdict on this ref is final; one that could not take the pack
-            // (maintenance there, our sync repository pruned under us) answers differently after a
-            // fresh fetch.
             if search(&VERDICT, summary) {
                 PushOutcome::Refused
             } else {
@@ -171,6 +129,31 @@ mod tests {
         for pattern in [&LOCAL_DAMAGE, &REMOTE_LACKS, &RACE, &VERDICT] {
             assert!(pattern.is_some());
         }
+    }
+
+    #[test]
+    fn local_and_relayed_damage_are_classified_line_by_line() {
+        let local = "remote: progress\r\nfatal: object file abc is empty";
+        assert!(local_damage(local));
+        assert!(!local_damage("error: object file abc\n is empty"));
+        assert!(!local_damage("remote: object file abc is empty"));
+        assert!(!local_damage("fatal: upload-pack: bad object header"));
+        assert!(!remote_lacks_objects("fatal: bad object abc\nremote: done"));
+        assert!(remote_lacks_objects("done\u{85}remote: bad tree object"));
+        assert!(remote_lacks_objects("fatal: upload-pack: not our ref"));
+    }
+
+    #[test]
+    fn the_first_matching_push_status_supplies_only_its_summary() {
+        let status = b" \tother\tok\n!\twanted\t[rejected]\textra\n \twanted\tok\n";
+        assert_eq!(
+            push_outcome(Ended::Exit(1), status, b"", "wanted"),
+            (PushOutcome::Rejected, "[rejected]".into())
+        );
+        assert_eq!(
+            push_outcome(Ended::Exit(1), b"!\twanted\n", b"error: failed", "wanted"),
+            (PushOutcome::Uncertain, "error: failed".into())
+        );
     }
 
     #[test]

@@ -1,165 +1,149 @@
-//! Count bookkeeping after a successful publication must preserve a committed command's answer.
+use std::path::{Path, PathBuf};
 
 use beadroll_core::json::Value;
-use beadroll_test_support::{code, json_id, parse_json};
+use beadroll_test_support::{Machine, Run, Sandbox, json_id, parse_json};
 
-use super::super::on_remote;
-use super::{durable_inputs, json, published_three};
+use super::{PublishedThree, durable_inputs, json, published_three};
+use crate::fixtures::read_json;
 
-/// How a lost ownership acknowledgement is recovered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Recovery {
-    /// The next round's merge confirms the accepted push whose reply was lost.
-    RetryRound,
-    /// The command run again recognises the stopped invocation's matching receipt.
-    Restart,
+struct MaximumCount {
+    machine: Machine,
+    files: PublishedThree,
+    key: String,
+    edited: String,
+    sandbox: Sandbox,
 }
 
-/// AG01: publication clears the pending-write flag even when saving its counts fails. Local
-/// appends, init's own publication and coordinated ownership must all retain committed success.
-#[test]
-fn a_published_write_keeps_its_result_when_saving_counts_fails() {
-    for command in ["comment", "init", "claim"] {
-        let sandbox = crate::sandbox();
-        let r = crate::rust_only(&sandbox, "r");
-        let (meta, original, segment, published) = published_three(&r);
-        let key = json_id(&json(&r, &["list"])["issues"][0]);
-        let edited = original.replacen(
-            &published,
-            &format!("\"{segment}\": \"{}\"", 3 - i128::MAX),
-            1,
-        );
-        std::fs::write(&meta, &edited).unwrap();
-        let listed = r.run(["list", "--json"]);
-        assert_eq!(listed.returncode(), 0, "{}", listed.stderr);
-        assert!(
-            listed
-                .stdout
-                .contains(&format!("\"unpublished\": {}", i128::MAX))
-        );
-        let before = durable_inputs(&r.store().join("events"));
-        let import = sandbox.root().join("extra.jsonl");
-        std::fs::write(&import, "{\"id\":\"ex-imported\",\"title\":\"imported\"}\n").unwrap();
-        let (mut args, fault) = match command {
-            // init first saves its chosen remote successfully; its publication saves next.
-            "init" => (
-                vec![
-                    "init",
-                    "--remote",
-                    "origin",
-                    "--import",
-                    import.to_str().unwrap(),
-                ],
-                "atomic-write:meta.json@nth(2)=errno(ENOSPC)",
-            ),
-            "claim" => (vec!["claim", &key], "atomic-write:meta.json=errno(ENOSPC)"),
-            _ => (
-                vec!["comments", "add", &key, "once"],
-                "atomic-write:meta.json=errno(ENOSPC)",
-            ),
-        };
-        args.push("--json");
-        let written = r.cmd(args).env("BEAD_FAILPOINTS", fault).run();
-        assert_eq!(written.returncode(), 0, "{command}: {}", written.stderr);
-        let result = parse_json(&written.stdout).unwrap();
-        assert_result(command, &result, &key);
-        let warning = parse_json(&written.stderr).unwrap();
-        assert_eq!(warning["warning"]["code"].as_str(), Some("IO"));
-        assert!(
-            warning["warning"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("write recorded locally;")
-        );
-        // The remote has the new event, but the old counts remain: the save fault fired after
-        // successful publication. The command did not merely fall back to an offline write.
-        let after = durable_inputs(&r.store().join("events"));
-        assert_ne!(after, before, "{command}");
-        for (path, bytes) in &after {
-            let relative = path.strip_prefix(r.store()).unwrap().to_str().unwrap();
-            let object = format!("refs/beads/journal:{relative}");
-            assert_eq!(
-                on_remote(sandbox.origin(), &["show", &object]).as_bytes(),
-                bytes
-            );
-        }
-        let saved = parse_json(&std::fs::read_to_string(&meta).unwrap()).unwrap();
-        assert_eq!(
-            saved["published"],
-            parse_json(&edited).unwrap()["published"]
-        );
-        let refused = r.run(["list", "--json"]);
-        assert_eq!(code(&refused), "IO");
-        assert_eq!(durable_inputs(&r.store().join("events")), after);
-        std::fs::write(&meta, &original).unwrap();
-        if command == "comment" {
-            let shown = json(&r, &["show", &key]);
-            assert_eq!(shown[0]["comments"].as_array().unwrap().len(), 1);
-        }
-    }
-}
-
-fn assert_result(command: &str, result: &Value, key: &str) {
-    match command {
-        "init" => assert_eq!(result["imported"].as_i64(), Some(1)),
-        "claim" => assert_eq!(result[0]["id"].as_str(), Some(key)),
-        _ => assert_eq!(result["text"].as_str(), Some("once")),
-    }
-}
-
-/// AH01: an accepted push with a lost reply is confirmed by the next round's merge, not the
-/// direct confirmation path. Its successful result survives a failed count save too.
-#[test]
-fn a_claim_recovered_after_a_lost_reply_keeps_its_result() {
-    recovered_claim_keeps_result(Recovery::RetryRound);
-}
-
-/// AH01: The matching receipt of a stopped invocation is the other accepted recovery path.
-#[test]
-fn an_earlier_invocations_accepted_receipt_keeps_its_result() {
-    recovered_claim_keeps_result(Recovery::Restart);
-}
-
-fn recovered_claim_keeps_result(restart: Recovery) {
-    let sandbox = crate::sandbox();
-    let r = crate::rust_only(&sandbox, "r");
-    let (meta, original, segment, published) = published_three(&r);
-    let key = json_id(&json(&r, &["list"])["issues"][0]);
-    let edited = original.replacen(
-        &published,
-        &format!("\"{segment}\": \"{}\"", 3 - i128::MAX),
-        1,
-    );
-    std::fs::write(&meta, &edited).unwrap();
-    let listed = r.run(["list", "--json"]);
-    assert_eq!(listed.returncode(), 0, "{}", listed.stderr);
+fn maximum_count() -> MaximumCount {
+    let (sandbox, machine) = crate::fresh_rust_machine("r");
+    let files = published_three(&machine);
+    let key = json_id(&json(&machine, &["list"])["issues"][0]);
+    let edited = files.write_count(&format!("\"{}\"", 3 - i128::MAX));
+    let listed = machine.run_json(["list"]);
+    listed.assert_ok();
     assert!(
         listed
             .stdout
             .contains(&format!("\"unpublished\": {}", i128::MAX))
     );
-    let before = durable_inputs(&r.store().join("events"));
-    let args = ["claim", key.as_str(), "--json"];
-    let fault = if restart == Recovery::Restart {
-        let stopped = r
-            .cmd(args)
-            .env("BEAD_FAILPOINTS", "ownership.after-publish-ok=exit(97)")
-            .run();
-        assert_eq!(stopped.returncode(), 97, "{}", stopped.stderr);
-        // A matching accepted receipt must answer without building a new transaction.
-        "ownership.before-transaction=exit(96);atomic-write:meta.json=errno(ENOSPC)"
-    } else {
-        // A direct success would hit exit(95). Reaching the answer therefore proves that the
-        // accepted push lost its reply and was recovered through the next round's receipt.
-        "push.reply=fail-reply;ownership.after-publish-ok=exit(95);atomic-write:meta.json=errno(ENOSPC);backoff@always=skip"
-    };
-    let recovered = r.cmd(args).env("BEAD_FAILPOINTS", fault).run();
-    assert_eq!(recovered.returncode(), 0, "{}", recovered.stderr);
-    let result = parse_json(&recovered.stdout).unwrap();
-    assert_result("claim", &result, &key);
-    assert_eq!(result[0]["claim"]["generation"].as_i64(), Some(1));
-    assert_eq!(result[0]["claim"]["mode"].as_str(), Some("online"));
-    let warning = parse_json(&recovered.stderr).unwrap();
+    MaximumCount {
+        machine,
+        files,
+        key,
+        edited,
+        sandbox,
+    }
+}
+
+impl MaximumCount {
+    fn extra_import(&self) -> PathBuf {
+        let path = self.sandbox.root().join("extra.jsonl");
+        std::fs::write(&path, "{\"id\":\"ex-imported\",\"title\":\"imported\"}\n").unwrap();
+        path
+    }
+
+    fn assert_published(&self, path: &Path, bytes: &[u8]) {
+        assert_eq!(self.sandbox.published_bytes(&self.machine, path), bytes);
+    }
+
+    fn events(&self) -> Vec<(PathBuf, Vec<u8>)> {
+        durable_inputs(&self.machine.store().join("events"))
+    }
+
+    fn assert_unchanged(&self, after: &[(PathBuf, Vec<u8>)]) {
+        let saved = read_json(&self.files.meta);
+        assert_eq!(
+            saved["published"],
+            parse_json(&self.edited).unwrap()["published"]
+        );
+        let refused = self.machine.run_json(["list"]);
+        refused.assert_error_code("IO");
+        assert_eq!(self.events(), after);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WriteCase {
+    Comment,
+    Update,
+    SilentCreate,
+    HumanComment,
+    Init,
+    Claim,
+}
+
+use WriteCase::{Claim, Comment, HumanComment, Init, SilentCreate, Update};
+
+fn assert_one_comment(machine: &Machine, key: &str) {
+    let shown = json(machine, &["show", key]);
+    let comments = shown[0]["comments"].as_array().unwrap();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0]["text"].as_str(), Some("once"));
+}
+
+#[test]
+fn a_committed_write_keeps_its_result_when_the_unpublished_count_overflows() {
+    for shape in [Comment, Update, SilentCreate, HumanComment, Init] {
+        let counts = maximum_count();
+        let r = &counts.machine;
+        let path = r.store().join(&counts.files.segment);
+        let before = std::fs::read_to_string(&path).unwrap();
+        let import = counts.extra_import();
+        let mut args = write_args(shape, &counts.key, &import);
+        args.push("--offline");
+        if shape != HumanComment {
+            args.push("--json");
+        }
+        let written = r.run(args);
+        if shape == HumanComment {
+            written.assert_ok();
+            assert!(written.stdout.contains("Comment added"));
+            assert!(
+                written
+                    .stderr
+                    .starts_with("Warning: write recorded locally;")
+            );
+        } else {
+            check_recorded_write(shape, &written, &counts.key);
+        }
+        assert!(written.stderr.contains("repair it, or run"));
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(after.starts_with(&before));
+        assert_eq!(
+            after.lines().count(),
+            before.lines().count() + 1,
+            "{shape:?}"
+        );
+        let refused = r.run_json(["list"]);
+        refused.assert_error_code("IO");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
+        counts.files.restore();
+        if matches!(shape, Comment | HumanComment) {
+            assert_one_comment(r, &counts.key);
+        }
+    }
+}
+
+fn write_args<'a>(shape: WriteCase, key: &'a str, import: &'a Path) -> Vec<&'a str> {
+    match shape {
+        Update => vec!["update", key, "--title", "after"],
+        SilentCreate => vec!["create", "third", "--silent"],
+        Init => vec![
+            "init",
+            "--remote",
+            "origin",
+            "--import",
+            import.to_str().unwrap(),
+        ],
+        Claim => vec!["claim", key],
+        HumanComment | Comment => vec!["comments", "add", key, "once"],
+    }
+}
+
+#[track_caller]
+fn check_recorded_write(shape: WriteCase, written: &Run, key: &str) -> Value {
+    assert_eq!(written.returncode(), 0, "{shape:?}: {}", written.stderr);
+    let warning = parse_json(&written.stderr).unwrap();
     assert_eq!(warning["warning"]["code"].as_str(), Some("IO"));
     assert!(
         warning["warning"]["message"]
@@ -167,7 +151,81 @@ fn recovered_claim_keeps_result(restart: Recovery) {
             .unwrap()
             .contains("write recorded locally;")
     );
-    let after = durable_inputs(&r.store().join("events"));
+    let result = parse_json(&written.stdout).unwrap();
+    match shape {
+        Update => assert_eq!(result[0]["title"].as_str(), Some("after")),
+        SilentCreate => assert!(result["id"].as_str().unwrap().starts_with("ex-")),
+        Init => assert_eq!(result["imported"].as_i64(), Some(1)),
+        Claim => assert_eq!(result[0]["id"].as_str(), Some(key)),
+        HumanComment | Comment => assert_eq!(result["text"].as_str(), Some("once")),
+    }
+    result
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Recovery {
+    RetryRound,
+    Restart,
+}
+
+#[test]
+fn a_published_write_keeps_its_result_when_saving_counts_fails() {
+    for shape in [Comment, Init, Claim] {
+        let counts = maximum_count();
+        let before = counts.events();
+        let import = counts.extra_import();
+        let mut args = write_args(shape, &counts.key, &import);
+        let fault = if shape == Init {
+            "atomic-write:meta.json@nth(2)=errno(ENOSPC)"
+        } else {
+            "atomic-write:meta.json=errno(ENOSPC)"
+        };
+        args.push("--json");
+        let written = counts.machine.cmd(args).env("BEAD_FAILPOINTS", fault).run();
+        check_recorded_write(shape, &written, &counts.key);
+        let after = counts.events();
+        assert_ne!(after, before, "{shape:?}");
+        for (path, bytes) in &after {
+            counts.assert_published(path, bytes);
+        }
+        counts.assert_unchanged(&after);
+        counts.files.restore();
+        if shape == Comment {
+            assert_one_comment(&counts.machine, &counts.key);
+        }
+    }
+}
+
+#[test]
+fn a_claim_recovered_after_a_lost_reply_keeps_its_result() {
+    recovered_claim_keeps_result(Recovery::RetryRound);
+}
+
+#[test]
+fn an_earlier_invocations_accepted_receipt_keeps_its_result() {
+    recovered_claim_keeps_result(Recovery::Restart);
+}
+
+fn recovered_claim_keeps_result(restart: Recovery) {
+    let counts = maximum_count();
+    let before = counts.events();
+    let args = ["claim", counts.key.as_str(), "--json"];
+    let fault = if restart == Recovery::Restart {
+        let stopped = counts
+            .machine
+            .cmd(args)
+            .env("BEAD_FAILPOINTS", "ownership.after-publish-ok=exit(97)")
+            .run();
+        stopped.assert_exit(97);
+        "ownership.before-transaction=exit(96);atomic-write:meta.json=errno(ENOSPC)"
+    } else {
+        "push.reply=fail-reply;ownership.after-publish-ok=exit(95);atomic-write:meta.json=errno(ENOSPC);backoff@always=skip"
+    };
+    let recovered = counts.machine.cmd(args).env("BEAD_FAILPOINTS", fault).run();
+    let result = check_recorded_write(Claim, &recovered, &counts.key);
+    assert_eq!(result[0]["claim"]["generation"].as_i64(), Some(1));
+    assert_eq!(result[0]["claim"]["mode"].as_str(), Some("online"));
+    let after = counts.events();
     let added: Vec<_> = after
         .iter()
         .filter(|entry| !before.contains(entry))
@@ -177,19 +235,6 @@ fn recovered_claim_keeps_result(restart: Recovery) {
     let text = std::str::from_utf8(bytes).unwrap();
     assert_eq!(text.lines().count(), 1);
     assert_eq!(parse_json(text).unwrap()["op"].as_str(), Some("claim"));
-    let relative = path.strip_prefix(r.store()).unwrap().to_str().unwrap();
-    let object = format!("refs/beads/journal:{relative}");
-    assert_eq!(
-        on_remote(sandbox.origin(), &["show", &object]).as_bytes(),
-        bytes
-    );
-    let saved = parse_json(&std::fs::read_to_string(&meta).unwrap()).unwrap();
-    // Publication succeeded, but its metadata save did not: the second fault fired as well.
-    assert_eq!(
-        saved["published"],
-        parse_json(&edited).unwrap()["published"]
-    );
-    let refused = r.run(["list", "--json"]);
-    assert_eq!(code(&refused), "IO");
-    assert_eq!(durable_inputs(&r.store().join("events")), after);
+    counts.assert_published(path, bytes);
+    counts.assert_unchanged(&after);
 }

@@ -1,41 +1,65 @@
-//! A sync round's progress and outcome, and the recovery allowed between rounds.
-
 use beadroll_core::json::Object;
-use beadroll_git::PushOutcome;
-use beadroll_store::{Workspace, load_pending, segment_files};
+use beadroll_core::published::JournalPath;
+use beadroll_git::{Oid, PushOutcome};
+use beadroll_store::{Sourced, Workspace, WorkspaceLock, relative, segment_files, sweep_pending};
 
-use super::{SyncReport, nothing_published, refused};
+use super::{RenameBaseline, SyncFailureKind, nothing_published, refused};
 use crate::PublishMode;
 use crate::error::Error;
-use crate::link::{Link, Merged};
-use crate::tx::{drop_pending, locked};
+use crate::link::{Link, MergeProgress, Merged, PublishFailure};
+use crate::tx::{Deferred, Kept, SweptPending, with_lock_keeping};
 
-/// A merge can bring events in before publication fails. Keep that progress on every outcome
-/// so a later round's successful report includes what came in before a rebuild.
 pub(super) struct Round {
     pub pulled: i64,
+    pub progress: MergeProgress,
+    pub failure_kind: SyncFailureKind,
+    pub forks: Vec<String>,
     pub outcome: Result<Outcome, Error>,
+    pub unwritten: Option<Box<Kept<Sourced>>>,
 }
 
 pub(super) enum Outcome {
     Published(Published),
-    Contended,
+    Contended(Box<Kept<Sourced>>),
 }
 
-/// Only the successful round contributes its outgoing count and maintenance result.
 pub(super) struct Published {
     pub pushed: i64,
     pub repacked: bool,
     pub counts: Object,
-    pub merged: Box<Merged>,
+    pub state: Box<Kept<Sourced>>,
+    pub confirmed: Vec<String>,
 }
 
-/// Independent of the path Link keeps for the report: recovery spends this allowance once.
-pub(super) enum Rebuild {
+enum LockOutcome {
+    Published {
+        pushed: i64,
+        repacked: bool,
+        counts: Object,
+        confirmed: Vec<String>,
+    },
+    Contended,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rebuild {
     Available,
     Used,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Adoption {
+    Open,
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Remedies {
+    rebuild: Rebuild,
+    adoption: Adoption,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AfterError {
     Rebuild,
     ConsiderAdoption,
@@ -43,78 +67,217 @@ pub(super) enum AfterError {
 }
 
 impl Rebuild {
-    pub(super) fn after_error(&mut self, attempt: u32, error: &Error) -> AfterError {
+    pub(crate) fn consume_for_damage(&mut self, error: &Error) -> bool {
         if matches!(error, Error::SyncRepoDamaged(_)) && matches!(self, Self::Available) {
             *self = Self::Used;
-            AfterError::Rebuild
-        } else if attempt == 1 {
-            AfterError::ConsiderAdoption
+            true
         } else {
-            AfterError::Stop
+            false
         }
     }
 }
 
-/// Fetch before locking, and fetch again under the lock when pending attempts need the current
-/// head. All merge, fence, retirement, maintenance and publication counting stays under that
-/// same lock.
-pub(super) fn sync_round(ws: &Workspace, link: &mut Link<'_>, report: SyncReport) -> Round {
+impl Remedies {
+    pub(super) fn untried() -> Self {
+        Self {
+            rebuild: Rebuild::Available,
+            adoption: Adoption::Open,
+        }
+    }
+
+    pub(super) fn after_exchange(&mut self) {
+        self.adoption = Adoption::Closed;
+    }
+
+    pub(super) fn after_error(&mut self, error: &Error) -> AfterError {
+        if self.rebuild.consume_for_damage(error) {
+            return AfterError::Rebuild;
+        }
+        match std::mem::replace(&mut self.adoption, Adoption::Closed) {
+            Adoption::Open => AfterError::ConsiderAdoption,
+            Adoption::Closed => AfterError::Stop,
+        }
+    }
+}
+
+pub(super) fn sync_round(
+    ws: &Workspace,
+    link: &mut Link<'_>,
+    baseline: &mut RenameBaseline,
+) -> Round {
     let mut pulled = 0;
-    let mut discarded = None;
-    let outcome = (|| {
-        let mut tip = link.fetch()?;
-        locked(ws, || {
-            if !load_pending(ws)?.is_empty() {
-                // Also sweeps pending files that are not attempts; settling our own attempts
-                // needs the current head, not a snapshot.
-                tip = link.fetch()?;
+    let mut progress = MergeProgress::Untouched;
+    let mut push_uncertain = SyncFailureKind::BeforeMerge;
+    let mut forks = Vec::new();
+    let tip = match link.fetch() {
+        Ok(tip) => tip,
+        Err(error) => {
+            return Round {
+                pulled,
+                progress,
+                failure_kind: SyncFailureKind::BeforeMerge,
+                forks,
+                outcome: Err(error),
+                unwritten: None,
+            };
+        }
+    };
+    let (locked, kept) = with_lock_keeping(ws, |lock, deferred, out| {
+        let mut tip = tip;
+        if !sweep_pending(lock)?.is_empty() {
+            tip = link.fetch()?;
+        }
+        let mut merged = match link.merge_for_sync(tip.as_ref(), baseline, deferred) {
+            Ok(merged) => merged,
+            Err(failed) => {
+                progress = progress.merge(failed.progress);
+                if let Some(sourced) = failed.unwritten {
+                    out.keep(*sourced);
+                }
+                return Err(failed.error);
             }
-            let merged = link.merge_from(tip.as_deref(), report)?;
-            pulled = merged.pulled;
-            let publication = (|| {
-                if tip.is_none() && segment_files(ws)?.is_empty() {
-                    return Err(nothing_published(ws, &link.endpoint()));
-                }
-                let pushed = link.unpublished_after(&merged)?;
-                let fence = if load_pending(ws)?.is_empty() {
-                    PublishMode::IfChanged
-                } else {
-                    PublishMode::Fence
-                };
-                match link.publish(tip.as_deref(), "sync", &[], fence)? {
-                    PushOutcome::Ok => {
-                        // Absent at a head we just advanced: they can never land.
-                        drop_pending(ws, &load_pending(ws)?)?;
-                        // the publication took effect: maintenance that fails leaves sync.git
-                        // unpacked for the next sync, never this one failed
-                        let repacked = link.maintain().unwrap_or(false);
-                        // Later offline writes must not be counted as part of this publication.
-                        let counts = link.published_counts()?;
-                        Ok(Some((pushed, repacked, counts)))
-                    }
-                    PushOutcome::Refused => Err(refused(link)),
-                    PushOutcome::Uncertain => Err(Error::RemoteUnreachable(format!(
-                        "the push did not complete; nothing was lost, run sync again once the cause is \
-                     fixed: {}",
-                        link.last_error
-                    ))),
-                    PushOutcome::Rejected => Ok(None),
-                }
-            })();
-            match publication {
-                Ok(Some((pushed, repacked, counts))) => Ok(Outcome::Published(Published {
-                    pushed,
-                    repacked,
-                    counts,
-                    merged: Box::new(merged),
-                })),
-                other => {
-                    // A failed or contended round also frees its view after unlocking.
-                    discarded = Some(merged);
-                    other.map(|_| Outcome::Contended)
-                }
+        };
+        pulled = merged.pulled;
+        progress = progress.merge(merged.progress);
+        forks = std::mem::take(&mut merged.facts.forks);
+        match publish_merged(
+            lock,
+            link,
+            tip.as_ref(),
+            &merged,
+            deferred,
+            &mut push_uncertain,
+        ) {
+            Ok(Some(published)) => {
+                out.keep(merged.state);
+                Ok(LockOutcome::Published {
+                    pushed: published.pushed,
+                    repacked: published.repacked,
+                    counts: published.counts,
+                    confirmed: std::mem::take(&mut merged.facts.confirmed),
+                })
             }
-        })
-    })();
-    Round { pulled, outcome }
+            Ok(None) => {
+                out.keep(merged.state);
+                Ok(LockOutcome::Contended)
+            }
+            Err(error) => {
+                out.keep(merged.state);
+                Err(error)
+            }
+        }
+    });
+    let (outcome, unwritten) = round_outcome(locked, kept);
+    let failure_kind = if push_uncertain == SyncFailureKind::PushUncertain {
+        SyncFailureKind::PushUncertain
+    } else if progress == MergeProgress::Merged {
+        SyncFailureKind::AfterMerge
+    } else {
+        SyncFailureKind::BeforeMerge
+    };
+    Round {
+        pulled,
+        progress,
+        failure_kind,
+        forks,
+        outcome,
+        unwritten,
+    }
+}
+
+fn round_outcome(
+    locked: Result<LockOutcome, Error>,
+    kept: Option<Kept<Sourced>>,
+) -> (Result<Outcome, Error>, Option<Box<Kept<Sourced>>>) {
+    match (locked, kept) {
+        (
+            Ok(LockOutcome::Published {
+                pushed,
+                repacked,
+                counts,
+                confirmed,
+            }),
+            Some(state),
+        ) => (
+            Ok(Outcome::Published(Published {
+                pushed,
+                repacked,
+                counts,
+                state: Box::new(state),
+                confirmed,
+            })),
+            None,
+        ),
+        (Ok(LockOutcome::Contended), Some(state)) => {
+            (Ok(Outcome::Contended(Box::new(state))), None)
+        }
+        (Ok(_), None) => (
+            Err(Error::Validation("missing merge state".to_owned())),
+            None,
+        ),
+        (Err(error), kept) => (Err(error), kept.map(Box::new)),
+    }
+}
+
+struct PublishedMerge {
+    pushed: i64,
+    repacked: bool,
+    counts: Object,
+}
+
+fn publish_merged(
+    lock: &WorkspaceLock<'_>,
+    link: &mut Link<'_>,
+    tip: Option<&Oid>,
+    merged: &Merged<'_>,
+    deferred: &Deferred,
+    failure_kind: &mut SyncFailureKind,
+) -> Result<Option<PublishedMerge>, Error> {
+    let ws = lock.workspace();
+    if tip.is_none()
+        && !segment_files(ws)?
+            .iter()
+            .any(|path| JournalPath::is_canonical_segment(&relative(ws, path)))
+    {
+        return Err(nothing_published(ws, link.endpoint()));
+    }
+    let pushed = link.unpublished_after(merged)?;
+    let remaining = SweptPending::from_swept(ws, sweep_pending(lock)?);
+    let fence = if remaining.any {
+        PublishMode::Fence
+    } else {
+        PublishMode::IfChanged
+    };
+    let projection = merged.state.as_ref().map(Sourced::projection);
+    let outcome =
+        match link.publish_with_projection(tip, "sync", None, fence, projection, Some(deferred)) {
+            Ok(outcome) => outcome,
+            Err(PublishFailure::BeforePush(error)) => return Err(error),
+            Err(PublishFailure::AfterPushStarted(error)) => {
+                *failure_kind = SyncFailureKind::PushUncertain;
+                return Err(error);
+            }
+        };
+    match outcome {
+        PushOutcome::Ok => {
+            remaining.drop_files()?;
+            let repacked = link.maintain().unwrap_or(false);
+            let counts = link.published_counts()?;
+            Ok(Some(PublishedMerge {
+                pushed,
+                repacked,
+                counts,
+            }))
+        }
+        PushOutcome::Refused => Err(refused(link)),
+        PushOutcome::Uncertain => {
+            *failure_kind = SyncFailureKind::PushUncertain;
+            Err(Error::RemoteUnreachable(format!(
+                "the push did not complete; nothing was lost, run sync again once the cause is \
+                 fixed: {}",
+                link.last_error
+            )))
+        }
+        PushOutcome::Rejected => Ok(None),
+    }
 }

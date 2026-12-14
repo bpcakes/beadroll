@@ -1,0 +1,210 @@
+use super::{BeforeClose, CloseImpact};
+use crate::id::EventId;
+use crate::query::fixture::Builder;
+use crate::state::State;
+
+fn keys(st: &State, uids: &[EventId]) -> Vec<String> {
+    uids.iter()
+        .filter_map(|uid| st.issue(*uid).map(|i| i.key().to_owned()))
+        .collect()
+}
+
+fn impact_after(
+    builder: &Builder,
+    before: &BeforeClose,
+    closed: &[EventId],
+) -> (State, CloseImpact) {
+    let state = builder.build();
+    let impact = state.close_impact(&state.readiness(), before, closed);
+    (state, impact)
+}
+
+fn assert_epic_ready(impact: &CloseImpact) {
+    assert_eq!(impact.epic_progress.len(), 1);
+    assert_eq!(impact.epic_progress[0].id, "ci-epic");
+    assert!(impact.epic_progress[0].ready_to_close());
+}
+
+#[test]
+fn close_impact_tracks_direct_inherited_and_epic_unblocks() {
+    let mut b = Builder::new("ci");
+    let epic = b.create("ci-epic", "epic", 1);
+    let blocker = b.create("ci-blk", "task", 1);
+    let [waiter, sub, _] = b.tasks(["ci-wait", "ci-sub", "ci-leaf"], 2);
+    b.parent(&blocker, &epic);
+    b.blocks(&waiter, &blocker);
+    b.parent(&sub, &waiter);
+
+    let before_st = b.build();
+    let leaf_uid = before_st.resolve("ci-leaf").unwrap().uid();
+    assert!(!before_st.before_close(&[leaf_uid]).has_candidates());
+
+    let blk_uid = before_st.resolve("ci-blk").unwrap().uid();
+    let before = before_st.before_close(&[blk_uid]);
+    assert!(before.has_candidates());
+
+    b.close(&blocker);
+    let (after_st, impact) = impact_after(&b, &before, &[blk_uid]);
+    assert_eq!(
+        keys(&after_st, &impact.unblocked),
+        ["ci-epic", "ci-sub", "ci-wait"]
+    );
+    assert_epic_ready(&impact);
+}
+
+#[test]
+fn close_impact_handles_blocked_parent_and_partial_supersession() {
+    let mut b = Builder::new("ci");
+    let [gate, parent] = b.tasks(["ci-gate", "ci-par"], 1);
+    let [child, grand] = b.tasks(["ci-ch", "ci-gr"], 2);
+    let other_blk = b.create("ci-ob", "task", 1);
+    let other_wait = b.create("ci-ow", "task", 2);
+    b.blocks(&parent, &gate);
+    b.parent(&child, &parent);
+    b.parent(&grand, &child);
+    b.blocks(&other_wait, &other_blk);
+
+    let before_st = b.build();
+    let par_uid = before_st.resolve("ci-par").unwrap().uid();
+    let ch_uid = before_st.resolve("ci-ch").unwrap().uid();
+    let ob_uid = before_st.resolve("ci-ob").unwrap().uid();
+    let before = before_st.before_close(&[par_uid, ch_uid, ob_uid]);
+
+    b.close(&parent);
+    let (after_st, impact) = impact_after(&b, &before, &[par_uid, ob_uid]);
+    assert_eq!(keys(&after_st, &impact.unblocked), ["ci-ch", "ci-gr"]);
+}
+
+#[test]
+fn closing_unblocked_epic_does_not_credit_unrelated_remote_unblock() {
+    let mut b = Builder::new("ci");
+    let epic = b.create("ci-ep", "epic", 1);
+    let child = b.create("ci-ch", "task", 2);
+    let remote_blk = b.create("ci-rb", "task", 1);
+    b.parent(&child, &epic);
+    b.blocks(&child, &remote_blk);
+
+    let before_st = b.build();
+    let epic_uid = before_st.resolve("ci-ep").unwrap().uid();
+    let before = before_st.before_close(&[epic_uid]);
+
+    b.close(&epic);
+    b.close(&remote_blk);
+    let (_, impact) = impact_after(&b, &before, &[epic_uid]);
+    assert!(impact.unblocked.is_empty());
+}
+
+#[test]
+fn close_impact_drops_candidate_when_blocking_dep_removed_concurrently() {
+    let mut b = Builder::new("ci");
+    let blocker = b.create("ci-b", "task", 1);
+    let waiter = b.create("ci-w", "task", 2);
+    b.blocks(&waiter, &blocker);
+
+    let before_st = b.build();
+    let blk_uid = before_st.resolve("ci-b").unwrap().uid();
+    let before = before_st.before_close(&[blk_uid]);
+
+    b.unblocks(&waiter, &blocker);
+    b.close(&blocker);
+    let (_, impact) = impact_after(&b, &before, &[blk_uid]);
+    assert!(impact.unblocked.is_empty());
+}
+
+#[test]
+fn closing_tombstone_does_not_credit_peer_unblock() {
+    let mut b = Builder::new("ci");
+    let [deleted, peer_blk] = b.tasks(["ci-del", "ci-peer"], 1);
+    let waiter = b.create("ci-wait", "task", 2);
+    b.blocks(&waiter, &deleted);
+    b.blocks(&waiter, &peer_blk);
+    b.delete(&deleted);
+
+    let before_st = b.build();
+    let del_uid = before_st.resolve("ci-del").unwrap().uid();
+    let before = before_st.before_close(&[del_uid]);
+    assert!(!before.has_closing());
+    assert!(!before.has_candidates());
+
+    b.close(&peer_blk);
+    b.close(&deleted);
+    let (_, impact) = impact_after(&b, &before, &[del_uid]);
+    assert!(impact.unblocked.is_empty());
+    assert!(impact.epic_progress.is_empty());
+}
+
+#[test]
+fn before_close_retains_closing_set_for_peer_added_epic() {
+    let mut b = Builder::new("ci");
+    let epic = b.create("ci-epic", "epic", 1);
+    let standalone = b.create("ci-solo", "task", 2);
+
+    let before_st = b.build();
+    let solo_uid = before_st.resolve("ci-solo").unwrap().uid();
+    let before = before_st.before_close(&[solo_uid]);
+    assert!(before.has_closing());
+    assert!(!before.has_candidates());
+
+    b.parent(&standalone, &epic);
+    b.close(&standalone);
+    let (_, impact) = impact_after(&b, &before, &[solo_uid]);
+    assert_epic_ready(&impact);
+}
+
+#[test]
+fn before_close_on_deep_nested_epic_chain_propagates_blockers_via_readiness() {
+    let mut b = Builder::new("ci");
+    let gate = b.create("ci-gate", "task", 1);
+    let mut chain: Vec<String> = Vec::new();
+    for depth in 0..48 {
+        let uid = b.create(&format!("ci-ep{depth}"), "epic", 2);
+        if let Some(parent) = chain.last() {
+            b.parent(&uid, parent);
+        }
+        chain.push(uid);
+    }
+    let leaf = b.create("ci-leaf", "task", 2);
+    b.parent(&leaf, chain.last().unwrap());
+
+    let unblocked_st = b.build();
+    let leaf_uid = unblocked_st.resolve("ci-leaf").unwrap().uid();
+    let chain_uids: Vec<EventId> = chain.iter().map(|id| EventId::parse(id).unwrap()).collect();
+    let before_unblocked = unblocked_st.before_close(&chain_uids);
+    assert!(before_unblocked.expand_seeds.is_empty());
+    assert!(!before_unblocked.blocked_before.contains(&leaf_uid));
+
+    b.blocks(&chain[0], &gate);
+    let blocked_st = b.build();
+    let before_blocked = blocked_st.before_close(&chain_uids);
+    assert_eq!(before_blocked.expand_seeds.len(), chain_uids.len());
+    assert!(before_blocked.blocked_before.contains(&leaf_uid));
+    for uid in &chain {
+        b.close(uid);
+    }
+    let (after_st, impact) = impact_after(&b, &before_blocked, &chain_uids);
+    assert_eq!(keys(&after_st, &impact.unblocked), ["ci-leaf"]);
+}
+
+#[test]
+fn before_close_deduplicates_repeated_closing_targets() {
+    let mut b = Builder::new("ci");
+    let epic = b.create("ci-ep", "epic", 1);
+    let blocker = b.create("ci-blk", "task", 1);
+    b.parent(&blocker, &epic);
+    for idx in 0..20 {
+        let dep = b.create(&format!("ci-dep-{idx:02}"), "task", 2);
+        b.blocks(&dep, &blocker);
+    }
+
+    let before_st = b.build();
+    let blk_uid = before_st.resolve("ci-blk").unwrap().uid();
+    let repeated = vec![blk_uid; 50];
+    let before = before_st.before_close(&repeated);
+    assert_eq!(before.expand_seeds[&blk_uid].len(), 20);
+    assert_eq!(before.epic_seeds[&blk_uid].len(), 1);
+
+    b.close(&blocker);
+    let (_, impact) = impact_after(&b, &before, &repeated);
+    assert_eq!(impact.unblocked.len(), 21);
+    assert_eq!(impact.epic_progress.len(), 1);
+}

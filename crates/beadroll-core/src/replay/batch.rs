@@ -1,8 +1,6 @@
-//! Owns state while applying events. Temporary dependency holes never leave a batch.
-
 use std::collections::HashSet;
 
-use super::{Names, apply_one, finish, finish_some};
+use super::{ApplyStep, Names, StepObserver, apply_one, finish, finish_some};
 use crate::id::EventId;
 use crate::journal::Rest;
 use crate::state::{Integrity, KeySpace, Knowledge, State};
@@ -25,18 +23,27 @@ impl Batch {
         superseded: &HashSet<EventId>,
         names: &Names,
     ) -> Result<(), KeySpace> {
-        apply_one(
-            &mut self.state,
-            knowledge,
-            at,
-            event,
-            inert,
-            superseded,
-            names,
+        self.apply_observed(
+            ApplyStep {
+                k: knowledge,
+                at,
+                event,
+                inert,
+                superseded,
+                names,
+            },
+            &mut (),
         )
     }
 
-    /// Replay can retry exhausted takeovers without exposing a partially applied State.
+    pub(super) fn apply_observed<O: StepObserver>(
+        &mut self,
+        step: ApplyStep<'_>,
+        observer: &mut O,
+    ) -> Result<(), KeySpace> {
+        apply_one(&mut self.state, step, observer)
+    }
+
     pub(super) fn integrity(&self) -> &[Integrity] {
         &self.state.integrity
     }
@@ -47,7 +54,6 @@ impl Batch {
         self.state
     }
 
-    /// Incremental application derives only what this batch can have changed.
     pub(crate) fn finish_some(mut self, knowledge: Knowledge, doing: &[Box<Rest>]) -> State {
         self.state.knowledge = knowledge;
         finish_some(&mut self.state, doing);

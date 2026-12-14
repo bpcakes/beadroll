@@ -1,52 +1,207 @@
-//! `list`'s filters: an issue matches `--parent` through any of its parents.
+use beadroll_test_support::{Machine, json, json_ids, parse_json};
 
-use beadroll_test_support::{json_ids, printed_id};
+use super::fixtures::{local_tracker, record, validation_errors};
 
-use super::fixtures::machine;
+const TAKEN: &str = "open, in_progress, blocked, deferred, closed or tombstone";
 
-/// E11: --parent must match any parent represented in the issue's dependency set.
+fn refused(machine: &Machine, args: &[&str]) -> String {
+    let (human, json) = validation_errors(machine, args);
+    let error = parse_json(&json.stderr).expect("a structured error");
+    let message = error["error"]["message"].as_str().expect("a message");
+    assert_eq!(human.stderr.trim_end(), format!("Error: {message}"));
+    message.to_owned()
+}
+
+fn sorted(mut ids: Vec<String>) -> Vec<String> {
+    ids.sort();
+    ids
+}
+
+fn listed(machine: &Machine, args: &[&str]) -> Vec<String> {
+    sorted(json_ids(&machine.list(args)["issues"]))
+}
+
 #[test]
 fn parent_filter_matches_every_direct_parent() {
-    let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "e11-parents");
-    let first = printed_id(machine.bead(["create", "parent one"]));
-    let second = printed_id(machine.bead(["create", "parent two"]));
-    let child = printed_id(machine.bead(["create", "child"]));
+    let (_sandbox, machine) = local_tracker("parents");
+    let first = machine.create("parent one");
+    let second = machine.create("parent two");
+    let child = machine.create("child");
     machine.bead(["dep", "add", &child, &first, "--type", "parent-child"]);
     machine.bead(["dep", "add", &child, &second, "--type", "parent-child"]);
     for parent in [&first, &second] {
-        let result = machine
-            .bead(["list", "--all", "--parent", parent, "--limit", "0"])
-            .unwrap();
-        let ids = json_ids(&result["issues"]);
+        let ids = listed(&machine, &["--all", "--parent", parent, "--limit", "0"]);
         assert!(ids.contains(&child), "parent {parent}: {ids:?}");
     }
 }
 
-/// `--all` lifts only the default that leaves done issues out: a status named beside it still
-/// filters, as it does without it.
 #[test]
 fn a_status_named_beside_all_still_filters() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let open = printed_id(a.bead(["create", "open one"]));
-    let closed = printed_id(a.bead(["create", "closed one"]));
+    let (_sandbox, a) = local_tracker("a");
+    let open = a.create("open one");
+    let closed = a.create("closed one");
     a.bead(["close", &closed, "--reason", "done"]);
-    for args in [
-        &["list", "-s", "closed"][..],
-        &["list", "-a", "-s", "closed"],
-    ] {
-        let listed = a.bead(args).expect("a list");
+    for args in [&["-s", "closed"][..], &["-a", "-s", "closed"]] {
+        assert_eq!(listed(&a, args), std::slice::from_ref(&closed), "{args:?}");
+    }
+    let ids = listed(&a, &["-a"]);
+    assert_eq!(ids, sorted(vec![open, closed]));
+}
+
+#[test]
+fn a_status_no_issue_can_have_is_refused_with_the_statuses_there_are() {
+    let (_sandbox, a) = local_tracker("a");
+    a.bead(["create", "open one"]);
+    for flag in ["-s", "--status"] {
         assert_eq!(
-            json_ids(&listed["issues"]),
-            std::slice::from_ref(&closed),
-            "{args:?}"
+            refused(&a, &["list", flag, "bogus"]),
+            format!("unknown status 'bogus': --status takes {TAKEN}, or all for every status")
         );
     }
-    let everything = a.bead(["list", "-a"]).expect("a list");
-    let mut ids = json_ids(&everything["issues"]);
-    ids.sort();
-    let mut both = vec![open, closed];
-    both.sort();
-    assert_eq!(ids, both);
+}
+
+#[test]
+fn one_unknown_status_among_those_given_is_refused() {
+    let (_sandbox, a) = local_tracker("a");
+    a.bead(["create", "open one"]);
+    for args in [
+        &["list", "-s", "open,bogus"][..],
+        &["list", "-s", "bogus,open"],
+        &["list", "-s", "open", "-s", "bogus"],
+        &["list", "--status", "open", "--status", "closed,bogus"],
+        &["list", "-s", "all,bogus"],
+        &["list", "-a", "-s", "bogus"],
+    ] {
+        let message = refused(&a, args);
+        assert!(
+            message.starts_with("unknown status 'bogus': "),
+            "{args:?}: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_near_miss_of_a_status_is_answered_with_the_one_it_meant() {
+    let (_sandbox, a) = local_tracker("a");
+    for (given, meant) in [
+        ("in-progress", "in_progress"),
+        ("Open", "open"),
+        ("close", "closed"),
+        ("ALL", "all"),
+    ] {
+        assert_eq!(
+            refused(&a, &["list", "-s", given]),
+            format!(
+                "unknown status '{given}': --status takes {TAKEN}, or all for every status; \
+                 did you mean {meant}?"
+            )
+        );
+    }
+    let far = refused(&a, &["list", "-s", "done"]);
+    assert!(!far.contains("did you mean"), "{far}");
+}
+
+fn blocked_and_closed(a: &Machine) -> (String, String) {
+    let blocked = a.create("blocked one");
+    a.bead(["update", &blocked, "--status", "blocked"]);
+    let closed = a.create("closed one");
+    a.bead(["close", &closed, "--reason", "done"]);
+    (blocked, closed)
+}
+
+#[test]
+fn every_status_bead_sets_and_all_still_filter() {
+    let (_sandbox, a) = crate::tracker("a");
+    let open = a.create("open one");
+    let claimed = a.create("claimed one");
+    a.bead(["claim", &claimed]);
+    let (blocked, closed) = blocked_and_closed(&a);
+    let deleted = a.create("deleted one");
+    a.bead(["delete", &deleted, "--reason", "a mistake"]);
+    for (status, has) in [
+        ("open", vec![&open]),
+        ("in_progress", vec![&claimed]),
+        ("blocked", vec![&blocked]),
+        ("deferred", vec![]),
+        ("closed", vec![&closed]),
+        ("tombstone", vec![&deleted]),
+        ("all", vec![&open, &claimed, &blocked, &closed, &deleted]),
+        ("open,closed", vec![&open, &closed]),
+        ("deferred,tombstone", vec![&deleted]),
+    ] {
+        assert_eq!(
+            listed(&a, &["-s", status]),
+            sorted(has.into_iter().cloned().collect()),
+            "{status}"
+        );
+    }
+    assert_eq!(
+        listed(&a, &["-s", "blocked", "--status", "in_progress"]),
+        sorted(vec![claimed, blocked])
+    );
+}
+
+#[test]
+fn a_status_of_another_tool_filters_while_an_issue_has_it() {
+    let (sandbox, a) = local_tracker("a");
+    a.bead(["create", "open one"]);
+    assert_eq!(
+        refused(&a, &["list", "-s", "pinned"]),
+        format!("unknown status 'pinned': --status takes {TAKEN}, or all for every status")
+    );
+    let pinned = record("ex-pin", "Pinned", json!({"status": "pinned"}));
+    let source = sandbox.records("pinned.jsonl", &[pinned]);
+    a.bead(["import", source.to_str().expect("a UTF-8 path")]);
+    assert_eq!(listed(&a, &["-s", "pinned"]), ["ex-pin"]);
+    assert_eq!(listed(&a, &["-s", "pinned,closed"]), ["ex-pin"]);
+    let taken = "open, in_progress, blocked, deferred, closed, tombstone or pinned";
+    assert_eq!(
+        refused(&a, &["list", "-s", "pinned,bogus"]),
+        format!("unknown status 'bogus': --status takes {taken}, or all for every status")
+    );
+    assert_eq!(
+        refused(&a, &["list", "-s", "pined"]),
+        format!(
+            "unknown status 'pined': --status takes {taken}, or all for every status; \
+             did you mean pinned?"
+        )
+    );
+}
+
+#[test]
+fn a_blank_status_is_no_filter() {
+    let (_sandbox, a) = local_tracker("a");
+    let open = a.create("open one");
+    let (blocked, closed) = blocked_and_closed(&a);
+    let shown = sorted(vec![open.clone(), blocked.clone()]);
+    assert_eq!(listed(&a, &[]), shown);
+    for (status, wanted) in [("", &shown), (" ", &shown), ("open,", &vec![open.clone()])] {
+        assert_eq!(&listed(&a, &["-s", status]), wanted, "{status:?}");
+        let human = a.run(["list", "-s", status]);
+        assert_eq!(human.returncode(), 0, "{status:?}: {human:?}");
+        for id in [&open, &blocked, &closed] {
+            assert_eq!(
+                human.stdout.contains(id.as_str()),
+                wanted.contains(id),
+                "{status:?} {id}: {human:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_status_of_deferred_lists_deferred_issues() {
+    let (_sandbox, a) = local_tracker("a");
+    let open = a.create("open one");
+    let deferred = a.create("deferred one");
+    a.bead(["update", &deferred, "--status", "deferred"]);
+    assert_eq!(listed(&a, &[]), std::slice::from_ref(&open));
+    assert_eq!(
+        listed(&a, &["-s", "deferred"]),
+        std::slice::from_ref(&deferred)
+    );
+    assert_eq!(
+        listed(&a, &["-s", "open,deferred"]),
+        sorted(vec![open, deferred])
+    );
 }

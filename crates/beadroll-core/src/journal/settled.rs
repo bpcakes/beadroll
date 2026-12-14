@@ -1,11 +1,10 @@
-//! A borrowed proof that all records have been judged. Only the journal constructs it.
+use std::collections::BTreeSet;
 
 use indexmap::IndexMap;
 
 use super::{Event, Journal, Problem};
 use crate::id::EventId;
 
-/// A journal's settled collections, held unchanged for this borrow.
 #[derive(Clone, Copy, Debug)]
 pub struct SettledJournal<'a>(&'a Journal);
 
@@ -14,33 +13,92 @@ impl<'a> SettledJournal<'a> {
         Self(journal)
     }
 
-    /// The events, in installation order.
     pub fn events(self) -> &'a IndexMap<EventId, Event> {
         self.0.events()
     }
 
-    /// The event with this id, if it has a place in the journal.
     pub fn event(self, id: EventId) -> Option<&'a Event> {
         self.0.event(id)
     }
 
-    /// Each machine's append order.
+    /// Admitted source records, including the original contents behind replay placeholders.
+    pub fn records(self) -> impl Iterator<Item = &'a Event> {
+        self.0.raw.iter()
+    }
+
+    pub fn unplaced_event(self, id: EventId) -> Option<&'a Event> {
+        self.0.unplaced.get(&id)
+    }
+
     pub fn order(self) -> &'a IndexMap<String, Vec<EventId>> {
         self.0.order()
     }
 
-    /// Every id found with several contents.
     pub fn quarantined(self) -> &'a IndexMap<EventId, Vec<Event>> {
         self.0.quarantined()
     }
 
-    /// Records and files that could not be used.
     pub fn invalid(self) -> &'a [Problem] {
         &self.0.invalid
     }
 
-    /// Events nothing here builds on, sorted by id.
     pub fn frontier(self) -> Vec<EventId> {
-        self.0.frontier()
+        self.heads(0..self.events().len(), self.events().values())
+    }
+
+    pub(crate) fn placed_frontier(self, ordered: &[usize]) -> Vec<EventId> {
+        let trusted = ordered.iter().filter_map(|&at| {
+            let (id, event) = self.events().get_index(at)?;
+            (!self.quarantined().contains_key(id)).then_some(event)
+        });
+        self.heads(ordered.iter().copied(), trusted)
+    }
+
+    fn heads(
+        self,
+        candidates: impl Iterator<Item = usize>,
+        dependents: impl Iterator<Item = &'a Event>,
+    ) -> Vec<EventId> {
+        let events = self.events();
+        let mut referenced = vec![false; events.len()];
+        for event in dependents {
+            for at in event
+                .deps()
+                .iter()
+                .filter_map(|dep| events.get_index_of(dep))
+            {
+                if let Some(flag) = referenced.get_mut(at) {
+                    *flag = true;
+                }
+            }
+        }
+        let mut heads: Vec<_> = candidates
+            .filter(|&at| referenced.get(at) == Some(&false))
+            .filter_map(|at| events.get_index(at).map(|(id, _)| *id))
+            .collect();
+        heads.sort_unstable();
+        heads
+    }
+
+    pub fn unresolved_deps(self) -> BTreeSet<EventId> {
+        let events = self.events();
+        let mut missing = BTreeSet::new();
+        for (id, event) in events {
+            for dep in event.deps() {
+                if !events.contains_key(dep) {
+                    missing.insert(*dep);
+                }
+            }
+            if let Some(variants) = self.quarantined().get(id) {
+                for variant in variants {
+                    for dep in variant.deps() {
+                        if !events.contains_key(dep) {
+                            missing.insert(*dep);
+                        }
+                    }
+                }
+            }
+        }
+        missing
     }
 }

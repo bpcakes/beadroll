@@ -1,29 +1,16 @@
-//! G51: a tracked `.beadroll.json` that bead cannot use (a looping or a dangling link, an empty
-//! workspace) is a `CONFIG` error, never taken for an absent one, which would quietly move the
-//! checkout to the workspace derived from origin.
-
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{Machine, Sandbox, failure_code, git, parse_json};
+use beadroll_test_support::{Machine, Sandbox, failure_code, git, head, parse_json};
 
-/// The first `count` Unicode scalar values of `text`.
-fn head(text: &str, count: usize) -> String {
-    text.chars().take(count).collect()
-}
-
-/// Machine `g51`, whose checkout tracks `{"workspace": "w-tracked"}` in
-/// `.beadroll.json`, with a tracker (prefix `ex`) holding one issue; the config's path.
 fn set_up(sandbox: &Sandbox) -> (Machine, PathBuf) {
-    let a = Machine::new(sandbox, "g51");
+    let a = Machine::new(sandbox, "broken-config");
     let config = a.checkout().join(".beadroll.json");
     std::fs::write(&config, r#"{"workspace": "w-tracked"}"#).unwrap();
-    // local: origin must hold no tracker at all for these tests
     a.bead(["init", "--prefix", "ex", "--offline"]);
     a.bead(["create", "tracked issue", "--offline"]);
     (a, config)
 }
 
-/// `.beadroll.json` becomes a link to itself (`loop`) or to a file that is not there.
 fn break_config(config: &Path, kind: &str) {
     std::fs::remove_file(config).unwrap();
     let target = if kind == "loop" {
@@ -34,9 +21,6 @@ fn break_config(config: &Path, kind: &str) {
     std::os::unix::fs::symlink(target, config).unwrap();
 }
 
-/// G51: a `.beadroll.json` that is a looping or a dangling symlink is a `CONFIG` error for
-/// `info`, `list` and `sync`; it is not treated as absent, which would silently make the
-/// workspace the origin-derived one.
 #[test]
 fn unresolvable_config_link_is_config_not_absent() {
     let sandbox = crate::sandbox();
@@ -44,7 +28,7 @@ fn unresolvable_config_link_is_config_not_absent() {
     for kind in ["loop", "dangling"] {
         break_config(&config, kind);
         for command in ["info", "list", "sync"] {
-            let proc = a.run([command, "--json"]);
+            let proc = a.run_json([command]);
             let found = (proc.returncode() == 0)
                 .then(|| parse_json(&proc.stdout).ok()?.get("workspace").cloned())
                 .flatten();
@@ -59,15 +43,11 @@ fn unresolvable_config_link_is_config_not_absent() {
     }
 }
 
-/// G51: under a dangling `.beadroll.json` link, following the hint bead gives (`bead init`),
-/// then creating an issue and syncing, does not start a second tracker under the
-/// origin-derived id and publish it to origin.
 #[test]
 fn following_the_hint_under_a_dangling_link_does_not_start_a_second_tracker() {
     let sandbox = crate::sandbox();
     let (a, config) = set_up(&sandbox);
     break_config(&config, "dangling");
-    // each step is refused for the link, never run under another workspace
     for args in [
         &["init", "--prefix", "ex", "--json"][..],
         &["create", "written after the link broke", "--json"],
@@ -92,15 +72,13 @@ fn following_the_hint_under_a_dangling_link_does_not_start_a_second_tracker() {
     );
 }
 
-/// G51: `"workspace": ""` in `.beadroll.json` is refused with `CONFIG`; it is not accepted as
-/// silently meaning the origin-derived workspace.
 #[test]
 fn empty_workspace_is_refused() {
     let sandbox = crate::sandbox();
     let _set_up = set_up(&sandbox);
-    let b = Machine::new(&sandbox, "g51-empty");
+    let b = Machine::new(&sandbox, "empty-workspace");
     std::fs::write(b.checkout().join(".beadroll.json"), r#"{"workspace": ""}"#).unwrap();
-    let proc = b.run(["info", "--json"]);
+    let proc = b.run_json(["info"]);
     let found = (proc.returncode() == 0)
         .then(|| {
             parse_json(&proc.stdout)

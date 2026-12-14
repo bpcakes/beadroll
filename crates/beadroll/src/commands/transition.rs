@@ -1,61 +1,87 @@
-//! `bead close`, `bead reopen` and `bead delete`: another owner's claim requires `--force`;
-//! closing or deleting your own claim ends exactly that claim and publishes immediately. An issue
-//! already as asked is left alone and said to be. `close --recursive` closes every issue beneath
-//! each one too, children first, in the same transaction.
+mod feedback;
+mod render;
 
-use std::collections::HashSet;
-use std::ffi::{OsStr, OsString};
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 
 use beadroll_core::code::Code;
 use beadroll_core::event::{Field, status};
 use beadroll_core::id::EventId;
-use beadroll_core::json::{Object, Value};
+use beadroll_core::json::{Fields, Object, Value};
 use beadroll_core::op::OpName;
-use beadroll_core::state::{Issue, State};
+use beadroll_core::query::{BeforeClose, EpicProgress};
+use beadroll_core::state::{Claim, Issue, State};
 use beadroll_core::text::str_of;
-use beadroll_store::{Label, view_outline};
-use beadroll_sync::{NetworkMode, publish_soon, writing_spent};
+use beadroll_core::view::Brief;
+use beadroll_store::Label;
+use beadroll_sync::{NetworkMode, Tx, writing_spent};
 
+use self::feedback::{
+    append_close_feedback, apply_close_feedback, finalize_close_feedback, has_close_candidates,
+};
+use self::render::{RowState, TransitionItem, TransitionWords, answer, items_of, left_as_they_are};
+use super::publish::{
+    TrackedEmit, Verification, VerifySpec, publish_and_verify, stale_note, status_conflict_note,
+};
 use super::{
-    Context, Failure, Line, Outcome, Payload, Tone, encodable, ended_by, issue_line,
-    issue_not_found, need_tracker, refuse_foreign_claim, resolve_arg, texts_in,
+    Context, Failure, IssueRef, Line, Lookup, Payload, Reply, Retryability, encodable, ended_by,
+    foreign_claim_details, need_tracker, refuse_foreign_claim, resolve_uid,
 };
 
-/// The arguments `close`, `reopen` and `delete` take.
 pub(crate) struct TransitionArgs {
     pub(crate) ids: Vec<OsString>,
     pub(crate) reason: Option<OsString>,
-    /// `close --recursive`: every issue beneath each one too.
     pub(crate) recursive: bool,
     pub(crate) force: bool,
     pub(crate) network: NetworkMode,
     pub(crate) remote: Option<OsString>,
+    pub(crate) lookup: Lookup,
 }
 
-/// The issues a transition answers for, in the order it writes them, and the issues beneath them
-/// a recursive close leaves as they are.
 struct Plan {
     issues: Vec<EventId>,
     left: Vec<EventId>,
-    /// An id named without `--recursive` that names no issue: refused once the ids before it are,
-    /// as each id was checked in turn before there was a plan.
     unknown: Option<Failure>,
 }
 
-/// The status changes `close`, `reopen` and `delete` make, which [`transition`] writes.
+struct WrittenTransition {
+    items: Vec<TransitionItem>,
+    ended: bool,
+    tracked: Vec<TrackedEmit>,
+    changed: Vec<EventId>,
+    rows: Vec<RowState>,
+    plan: Plan,
+    before_close: Option<BeforeClose>,
+    unblocked: Vec<Brief>,
+    epic_progress: Vec<EpicProgress>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Transition {
-    /// `bead close`: the issue closed, a claim on it ended.
     Close,
-    /// `bead reopen`: the issue open again.
     Reopen,
-    /// `bead delete`: the issue a tombstone, a claim on it ended.
     Delete,
 }
 
 impl Transition {
-    /// The event it writes.
-    fn op(self) -> OpName {
+    pub(super) fn for_status(target: &str) -> Option<Self> {
+        match target {
+            status::CLOSED => Some(Self::Close),
+            status::OPEN => Some(Self::Reopen),
+            status::TOMBSTONE => Some(Self::Delete),
+            _ => None,
+        }
+    }
+
+    pub(super) fn claim_id(self, issue: &Issue, me: &Label) -> Option<EventId> {
+        if self.names_claim() {
+            me.claim_id_on(issue)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn op(self) -> OpName {
         match self {
             Transition::Close => OpName::Close,
             Transition::Reopen => OpName::Reopen,
@@ -63,17 +89,26 @@ impl Transition {
         }
     }
 
-    /// What it does, the status it gives, and that status as said.
-    fn words(self) -> (&'static str, &'static str, &'static str) {
+    fn words(self) -> TransitionWords {
         match self {
-            Transition::Close => ("Closed", status::CLOSED, "closed"),
-            Transition::Reopen => ("Reopened", status::OPEN, "open"),
-            Transition::Delete => ("Deleted", status::TOMBSTONE, "deleted"),
+            Transition::Close => TransitionWords {
+                verb: "Closed",
+                status: status::CLOSED,
+                past: "closed",
+            },
+            Transition::Reopen => TransitionWords {
+                verb: "Reopened",
+                status: status::OPEN,
+                past: "open",
+            },
+            Transition::Delete => TransitionWords {
+                verb: "Deleted",
+                status: status::TOMBSTONE,
+                past: "deleted",
+            },
         }
     }
 
-    /// Whether its event names the claim it ends: a close or a delete does; a reopen ends a claim
-    /// its writer had seen without naming it (`replay::apply::claims::reopen`).
     fn names_claim(self) -> bool {
         match self {
             Transition::Close | Transition::Delete => true,
@@ -82,120 +117,74 @@ impl Transition {
     }
 }
 
-/// Applies `op` (`close`, `reopen` or `delete`) to each issue, and with `--recursive` to every
-/// issue beneath each, leaf-up. When a claim ended, the result is published at once; a close or
-/// delete that named a claim another owner had already taken over is answered as `superseded`. An
-/// issue named that is already in the status `op` gives, with no claim for it to end and that
-/// status undisputed, gets no event: the answer marks it `unchanged`, and its reason stays the one
-/// it has. An issue beneath in that state, or deleted, is left out.
 pub(crate) fn transition(
     ctx: &Context<'_>,
     op: Transition,
     args: &TransitionArgs,
-) -> Result<Outcome, Failure> {
-    let kind = op.op();
-    let (verb, status, said) = op.words();
-    let written = writing_spent(ctx.ws, ctx.actor, |tx| {
-        let me = ctx.actor.label(&tx.replica);
-        let st = tx.state()?;
-        need_tracker(st)?;
-        let mut plan = plan(st, args)?;
-        if args.recursive && !args.force {
-            // the issues left as they are too: one deleted without seeing a claim still holds it
-            let subtree: Vec<EventId> = plan.issues.iter().chain(&plan.left).copied().collect();
-            refuse_claimed(st, &subtree, &me)?;
-        }
-        let names_claim = op.names_claim();
-        let mut decided = Decided {
-            // a repeat of this actor's close that ended a claim still publishes it, as a plain
-            // close does, though the issue beneath is left out of the answer; nothing is written
-            // to those
-            ended: names_claim
-                && (plan.left.iter())
-                    .filter_map(|uid| st.issue(*uid))
-                    .any(|issue| ended_by(issue, &me)),
-            ..Decided::default()
-        };
-        // Each issue is decided from the state the events before it leave. An event changes only
-        // its own issue, so until an issue is named again that is the state read before writing;
-        // only then are the events decided so far written and the state read again
-        // (roll-lqjj.28). Read before every issue, it replayed the journal after each event the
-        // projection could not take.
-        // the events decided and not yet written
-        let mut events: Vec<(EventId, Object)> = Vec::new();
-        // the issues of those events
-        let mut unwritten: HashSet<EventId> = HashSet::new();
-        let mut failure = None;
-        for &uid in &plan.issues {
-            if unwritten.contains(&uid) {
-                for (uid, data) in events.drain(..) {
-                    tx.emit(kind, Some(&uid.to_string()), data, None)?;
-                }
-                unwritten.clear();
-            }
-            match decide(tx.state()?, uid, (op, status), args, &me, &mut decided) {
-                Ok(Some(data)) => {
-                    unwritten.insert(uid);
-                    events.push((uid, data));
-                }
-                Ok(None) => {}
-                Err(stop) => {
-                    failure = Some(stop);
-                    break;
-                }
-            }
-        }
-        for (uid, data) in events {
-            tx.emit(kind, Some(&uid.to_string()), data, None)?;
-        }
-        if let Some(failure) = failure.or_else(|| plan.unknown.take()) {
-            return Err(failure);
-        }
-        let result = briefs(tx.state()?, &plan.issues)?;
-        let Decided {
-            ended,
-            named,
-            unchanged,
-        } = decided;
-        Ok::<_, Failure>((result, ended, named, unchanged, plan))
+) -> Result<Reply, Failure> {
+    let targets = args.lookup.parse_all(&args.ids)?;
+    let words = op.words();
+    let (mut written, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
+        write_transition(tx, ctx, op, words, args, &targets)
     })?;
-    let ((mut result, ended, named, unchanged, plan), spent) = written;
-    // An ended claim is published here, and its answer reads the store again: the transaction is
-    // let go of before either, as the command line lets go of it before a publish (roll-lqjj.42).
-    // Nothing but this order keeps the two apart, which the types do not: `xtask/tests/heap`
-    // peaks a close or delete that ends a claim against the claim, and fails when it is a whole
-    // projection above. A `--force --offline` close of another owner's claim neither publishes nor
-    // reads (no claim of its own to name), and frees it all the same, which is harmless.
-    let spent = (!ended).then_some(spent);
-    let warning = if ended {
-        publish_soon(ctx.ws, args.network, args.remote.as_deref())
-    } else {
-        None
-    };
+    let should_publish = written.ended
+        || !written.changed.is_empty()
+        || (op == Transition::Close && has_close_candidates(&written));
     let mut notes = Vec::new();
+    let (spent, warning) = if should_publish {
+        let spec = VerifySpec {
+            tracked: &written.tracked,
+            check_disputed: Some((Field::Status, &written.changed)),
+            ..VerifySpec::default()
+        };
+        let verified =
+            publish_and_verify(ctx.ws, args.network, args.remote.as_deref(), spent, &spec)?;
+        let warning = verified.warning().map(str::to_owned);
+        if let Some(st) = &verified.reloaded {
+            written.items = items_of(st, &written.plan.issues)?;
+            refresh_rows(st, &mut written, words.status);
+        }
+        collect_verify_notes(op, words, &mut written, &verified.checks, &mut notes);
+        if op == Transition::Close && warning.is_none() {
+            let excluded = feedback::excluded_from(&verified.checks);
+            if let Some(st) = &verified.reloaded {
+                apply_close_feedback(st, &mut written, &excluded);
+            } else {
+                finalize_close_feedback(
+                    ctx,
+                    &mut written,
+                    verified.held.as_ref().and_then(|s| s.state()),
+                    &excluded,
+                )?;
+            }
+        }
+        (verified.held, warning)
+    } else {
+        (Some(spent), None)
+    };
     if let Some(warning) = &warning {
         notes.push(warning.clone());
-        for item in &mut result {
-            // --json is told too: the other machines do not know yet
-            item.insert("unpublished".into(), Value::from(warning.as_str()));
+        for item in &mut written.items {
+            item.unpublished = Some(warning.clone());
         }
-    } else if !named.is_empty() {
-        // published: answer with what the remote made of it
-        superseded(ctx, op, &plan.issues, &named, &mut result, &mut notes)?;
     }
     let mut lines = answer(
-        &mut result,
-        &unchanged,
-        (verb, said),
+        &mut written.items,
+        &written.rows,
+        words,
         args.reason.as_deref(),
         notes,
     );
-    if !plan.left.is_empty() {
-        // after the issues' lines, before the notes
-        lines.insert(result.len(), Line::from(left_as_they_are(plan.left.len())));
+    if !written.plan.left.is_empty() {
+        lines.insert(
+            written.items.len(),
+            Line::from(left_as_they_are(written.plan.left.len())),
+        );
     }
-    let result = Value::from(result);
-    let outcome = Outcome::new(result, lines);
+    if op == Transition::Close {
+        append_close_feedback(&mut lines, &written.unblocked, &written.epic_progress);
+    }
+    let outcome = Reply::new(written.items, lines);
     let outcome = match spent {
         Some(spent) => outcome.wrote_in(spent),
         None => outcome,
@@ -203,47 +192,207 @@ pub(crate) fn transition(
     outcome.after_its_publish(ctx.ws, warning.as_deref())
 }
 
-/// What a transition's events name and leave: the claim each issue's event names (it ends exactly
-/// that claim, never a successor's), whether a claim ended, and which issues it leaves unchanged.
-#[derive(Default)]
-struct Decided {
-    named: Vec<(EventId, EventId)>,
-    ended: bool,
-    unchanged: Vec<bool>,
+fn refresh_rows(st: &State, written: &mut WrittenTransition, target_status: &str) {
+    for (row, &uid) in written.rows.iter_mut().zip(&written.plan.issues) {
+        if *row == RowState::Already
+            && st
+                .issue(uid)
+                .is_some_and(|issue| !already(st, issue, target_status))
+        {
+            *row = RowState::ChangedDuringSync;
+        }
+    }
 }
 
-/// What `op`, giving `status`, writes for the issue `uid`, decided from `st`, the state the events
-/// before it leave: the event's data, or nothing for an issue already as asked, which `decided`
-/// marks unchanged; the claim the event ends, and whether one ended, go in `decided` too.
+fn collect_verify_notes(
+    op: Transition,
+    words: TransitionWords,
+    written: &mut WrittenTransition,
+    checks: &Verification,
+    notes: &mut Vec<String>,
+) {
+    for ((item, uid), &row) in written
+        .items
+        .iter_mut()
+        .zip(&written.plan.issues)
+        .zip(&written.rows)
+    {
+        if let Some(&by) = checks.superseded.get(uid) {
+            let text = by.message(op.op());
+            notes.push(stale_note(&item.brief.id, &text));
+            item.superseded = Some(text);
+        } else if row == RowState::ChangedDuringSync {
+            let current_status = str_of(&item.brief.status);
+            let now = if current_status == words.status {
+                String::new()
+            } else {
+                format!(" (now {current_status})")
+            };
+            notes.push(format!(
+                "! {}: was already {} locally, changed during sync{now}; no {} was written",
+                item.brief.id,
+                words.past,
+                op.op().as_str()
+            ));
+        } else if row == RowState::Changed && checks.disputed.contains(&(*uid, Field::Status)) {
+            notes.push(status_conflict_note(&item.brief.id));
+        }
+    }
+}
+
+fn write_transition(
+    tx: &mut Tx<'_>,
+    ctx: &Context<'_>,
+    op: Transition,
+    words: TransitionWords,
+    args: &TransitionArgs,
+    targets: &[IssueRef],
+) -> Result<WrittenTransition, Failure> {
+    let kind = op.op();
+    let me = ctx.actor.label(tx.replica());
+    let st = tx.state()?;
+    need_tracker(st)?;
+    let mut plan = plan(st, targets, args)?;
+    let before_close = if op == Transition::Close {
+        let closing: Vec<EventId> = plan
+            .issues
+            .iter()
+            .copied()
+            .filter(|&uid| st.issue(uid).is_some_and(|i| !st.is_done(i)))
+            .collect();
+        let prepared = st.before_close(&closing);
+        prepared.has_closing().then_some(prepared)
+    } else {
+        None
+    };
+    if args.recursive && !args.force {
+        let subtree: Vec<EventId> = plan.issues.iter().chain(&plan.left).copied().collect();
+        refuse_claimed(st, &subtree, &me)?;
+    }
+    let names_claim = op.names_claim();
+    let mut decided = Decided {
+        ended: names_claim
+            && (plan.left.iter())
+                .filter_map(|uid| st.issue(*uid))
+                .any(|issue| ended_by(issue, &me)),
+        ..Decided::default()
+    };
+    let mut events: Vec<(EventId, Object)> = Vec::new();
+    let mut unwritten: HashSet<EventId> = HashSet::new();
+    let mut failure = None;
+    for &uid in &plan.issues {
+        if unwritten.contains(&uid) {
+            for (uid, data) in events.drain(..) {
+                let emitted = tx.emit(kind, Some(uid), data, None)?;
+                decided.record_emitted(uid, emitted);
+            }
+            unwritten.clear();
+        }
+        match decide(tx.state()?, uid, op, words.status, args, &me, &mut decided) {
+            Ok(Some(data)) => {
+                unwritten.insert(uid);
+                events.push((uid, data));
+            }
+            Ok(None) => {}
+            Err(stop) => {
+                failure = Some(stop);
+                break;
+            }
+        }
+    }
+    for (uid, data) in events {
+        let emitted = tx.emit(kind, Some(uid), data, None)?;
+        decided.record_emitted(uid, emitted);
+    }
+    if let Some(failure) = failure.or_else(|| plan.unknown.take()) {
+        return Err(failure);
+    }
+    let after_st = tx.state()?;
+    let changed: Vec<EventId> = plan
+        .issues
+        .iter()
+        .copied()
+        .zip(&decided.rows)
+        .filter_map(|(uid, &row)| (row == RowState::Changed).then_some(uid))
+        .collect();
+    let tracked = decided.tracked();
+    let items = items_of(after_st, &plan.issues)?;
+    Ok(WrittenTransition {
+        items,
+        ended: decided.ended,
+        tracked,
+        changed,
+        rows: decided.rows,
+        plan,
+        before_close,
+        unblocked: Vec::new(),
+        epic_progress: Vec::new(),
+    })
+}
+
+#[derive(Default)]
+struct Decided {
+    named: Vec<(EventId, Option<EventId>)>,
+    named_at: HashMap<EventId, usize>,
+    ended: bool,
+    rows: Vec<RowState>,
+}
+
+impl Decided {
+    fn record_named(&mut self, issue: EventId) {
+        if let Some(&idx) = self.named_at.get(&issue) {
+            self.named[idx].1 = None;
+        } else {
+            self.named_at.insert(issue, self.named.len());
+            self.named.push((issue, None));
+        }
+    }
+
+    fn record_emitted(&mut self, issue: EventId, emitted: EventId) {
+        if let Some(&idx) = self.named_at.get(&issue) {
+            self.named[idx].1 = Some(emitted);
+        }
+    }
+
+    fn tracked(&self) -> Vec<TrackedEmit> {
+        self.named
+            .iter()
+            .filter_map(|&(issue, emitted)| {
+                Some(TrackedEmit {
+                    issue,
+                    emitted: emitted?,
+                })
+            })
+            .collect()
+    }
+}
+
 fn decide(
     st: &State,
     uid: EventId,
-    (op, status): (Transition, &str),
+    op: Transition,
+    status: &str,
     args: &TransitionArgs,
     me: &Label,
     decided: &mut Decided,
 ) -> Result<Option<Object>, Failure> {
-    let names_claim = op.names_claim();
-    let issue = known(st, uid)?;
-    let held = issue.claim();
+    let issue = resolve_uid(st, uid)?;
     if !args.force {
         refuse_foreign_claim(issue, me)?;
     }
-    // A reason that is not UTF-8 fails only when an event would carry it, as in every write.
-    let mut data = Payload::new();
-    if let Some(reason) = args.reason.as_deref().filter(|r| !r.is_empty()) {
-        data.set_text("reason", reason);
+    let claim = op.claim_id(issue, me);
+    let data = Payload::ending(args.reason.as_deref(), claim);
+    if claim.is_some() {
+        decided.record_named(uid);
     }
-    if names_claim && let Some(held) = held.filter(|held| me.is(&held.owner)) {
-        (data.values).insert("claim".into(), Value::from(held.id.to_string()));
-        match decided.named.iter_mut().find(|(issue, _)| *issue == uid) {
-            Some(entry) => entry.1 = held.id,
-            None => decided.named.push((uid, held.id)),
-        }
-    }
-    decided.ended = decided.ended || held.is_some() || (names_claim && ended_by(issue, me));
+    decided.ended =
+        decided.ended || issue.claim().is_some() || (op.names_claim() && ended_by(issue, me));
     let settled = already(st, issue, status);
-    decided.unchanged.push(settled);
+    decided.rows.push(if settled {
+        RowState::Already
+    } else {
+        RowState::Changed
+    });
     if settled {
         return Ok(None);
     }
@@ -251,19 +400,15 @@ fn decide(
     Ok(Some(data.values))
 }
 
-/// What `args` acts on in `st`: each id named, in the order given; with `--recursive`, each named
-/// issue and every issue beneath it, every one after those beneath it, less the issues beneath
-/// that are deleted or already closed with nothing to end. A deleted one is left so, where
-/// closing it by name brings it back.
-fn plan(st: &State, args: &TransitionArgs) -> Result<Plan, Failure> {
+fn plan(st: &State, targets: &[IssueRef], args: &TransitionArgs) -> Result<Plan, Failure> {
     let mut plan = Plan {
         issues: Vec::new(),
         left: Vec::new(),
         unknown: None,
     };
     if !args.recursive {
-        for key in &args.ids {
-            match resolve_arg(st, key) {
+        for target in targets {
+            match target.resolve(st) {
                 Ok(issue) => plan.issues.push(issue.uid()),
                 Err(unknown) => {
                     plan.unknown = Some(unknown);
@@ -273,11 +418,7 @@ fn plan(st: &State, args: &TransitionArgs) -> Result<Plan, Failure> {
         }
         return Ok(plan);
     }
-    let named = args
-        .ids
-        .iter()
-        .map(|key| resolve_arg(st, key).map(Issue::uid))
-        .collect::<Result<Vec<EventId>, Failure>>()?;
+    let named = IssueRef::resolve_uids(targets, st)?;
     for uid in st.subtrees_leaf_up(&named) {
         let beneath = !named.contains(&uid);
         let done = st.issue(uid).is_none_or(|issue| {
@@ -292,135 +433,44 @@ fn plan(st: &State, args: &TransitionArgs) -> Result<Plan, Failure> {
     Ok(plan)
 }
 
-/// Refuses a recursive close of a subtree in which another owner has claimed issues, naming every
-/// one, so that a single `takeover` round or `--force` settles them all.
 fn refuse_claimed(st: &State, issues: &[EventId], me: &Label) -> Result<(), Failure> {
-    let claimed: Vec<String> = issues
+    let claimed: Vec<(&Issue, &Claim)> = issues
         .iter()
         .filter_map(|uid| st.issue(*uid))
         .filter_map(|issue| {
             let held = issue.claim().filter(|held| !me.is(&held.owner))?;
-            Some(format!("{} is claimed by {}", issue.key(), held.owner))
+            Some((issue, held))
         })
         .collect();
-    if claimed.is_empty() {
-        return Ok(());
-    }
-    Err(Failure::new(
-        Code::ClaimedByOther,
-        format!(
-            "{}: use `bead takeover` first, or --force",
-            claimed.join("; ")
-        ),
-    ))
-}
-
-/// The issue `uid`, which a plan made from this state found.
-fn known(st: &State, uid: EventId) -> Result<&Issue, Failure> {
-    st.issue(uid)
-        .ok_or_else(|| issue_not_found(uid.to_string().as_bytes()))
-}
-
-/// The briefs of `issues`, in that order.
-fn briefs(st: &State, issues: &[EventId]) -> Result<Vec<Object>, Failure> {
-    issues
-        .iter()
-        .map(|uid| Ok(st.brief(known(st, *uid)?)))
-        .collect()
-}
-
-/// The line for `count` issues beneath that a recursive close left as they are.
-fn left_as_they_are(count: usize) -> String {
-    match count {
-        1 => "1 issue beneath was already closed or deleted: left as it is".to_owned(),
-        n => format!("{n} issues beneath were already closed or deleted: left as they are"),
+    match claimed.as_slice() {
+        [] => Ok(()),
+        [(issue, _)] => refuse_foreign_claim(issue, me),
+        many => {
+            let summary: Vec<String> = many
+                .iter()
+                .map(|(issue, held)| format!("{} is claimed by {}", issue.key(), held.owner))
+                .collect();
+            let items: Vec<Value> = many
+                .iter()
+                .map(|(issue, held)| foreign_claim_details(issue, held).into_value())
+                .collect();
+            let details = Fields::new().with("claimed", items).into_value();
+            Err(Failure::new(
+                Code::ClaimedByOther,
+                format!(
+                    "{}: use `bead takeover` first, or --force",
+                    summary.join("; ")
+                ),
+            )
+            .with_details(details)
+            .with_retryable(Retryability::NotRetryable)
+            .with_hint("inspect with `bead claims`, then take over each issue or pass `--force`"))
+        }
     }
 }
 
-/// Whether another event giving `status` would change nothing on `issue`: it has that status, no
-/// claim or provisional claim for the event to end, and no dispute over its status to settle.
 fn already(st: &State, issue: &Issue, status: &str) -> bool {
     issue.status() == status
-        && issue.claim().is_none()
-        && issue.provisional_claims().is_empty()
+        && !issue.is_held()
         && !st.disputed_fields(issue).contains(&Field::Status)
-}
-
-/// The answer's lines, `verb` for each issue changed and "Already `said`" for each `unchanged`
-/// one, which `result` marks too; then `notes`, and that a reason given for an unchanged issue is
-/// not recorded.
-fn answer(
-    result: &mut [Object],
-    unchanged: &[bool],
-    (verb, said): (&str, &str),
-    reason: Option<&OsStr>,
-    mut notes: Vec<String>,
-) -> Vec<Line> {
-    for (item, _) in result.iter_mut().zip(unchanged).filter(|(_, u)| **u) {
-        item.insert("unchanged".into(), Value::from(format!("already {said}")));
-        if reason.is_some_and(|r| !r.is_empty()) {
-            let key = item.get("id").map(str_of).unwrap_or_default();
-            notes.push(format!(
-                "{key} was already {said}: the reason given is not recorded"
-            ));
-        }
-    }
-    let mut lines: Vec<Line> = result
-        .iter()
-        .map(|item| {
-            let done = match item.get("unchanged") {
-                Some(_) => format!("Already {said}"),
-                None => verb.to_owned(),
-            };
-            Line::from(format!("✓ {}", issue_line(&done, item)))
-        })
-        .collect();
-    lines.extend(
-        notes
-            .into_iter()
-            .map(|note| Line::toned(Tone::Warning, note)),
-    );
-    lines
-}
-
-/// After a close or delete that named claims was published: the issues whose claim another owner
-/// had taken over before it reached the remote, marked `superseded`, with a note each. `issues`
-/// are those `result` answers for, in its order.
-fn superseded(
-    ctx: &Context<'_>,
-    op: Transition,
-    issues: &[EventId],
-    named: &[(EventId, EventId)],
-    result: &mut Vec<Object>,
-    notes: &mut Vec<String>,
-) -> Result<(), Failure> {
-    // the ends that came too late are in each issue's ownership history, with its texts
-    let uids = named.iter().map(|(uid, _)| *uid);
-    let st = texts_in(ctx.ws, view_outline(ctx.ws)?, uids)?;
-    let mut lost = Vec::new();
-    for (uid, claim) in named {
-        if let Some(issue) = st.issue(*uid)
-            && issue.hydrated()?.stale().iter().any(|stale| {
-                stale.op == op.op().as_str() && stale.claim.as_deref() == Some(&claim.to_string())
-            })
-        {
-            lost.push(*uid);
-        }
-    }
-    if lost.is_empty() {
-        return Ok(());
-    }
-    *result = briefs(&st, issues)?;
-    for (item, uid) in result.iter_mut().zip(issues) {
-        if lost.contains(uid) {
-            let key = item.get("id").map(str_of).unwrap_or_default();
-            let text = format!(
-                "another owner took over before this {} reached the remote; it is ignored",
-                op.op().as_str()
-            );
-            item.insert("superseded".into(), Value::from(text.as_str()));
-            notes.push(format!("! {key}: {text} (see `bead show`, under stale)"));
-        }
-    }
-    Ok(())
 }

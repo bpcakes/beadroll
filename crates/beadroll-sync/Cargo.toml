@@ -16,7 +16,7 @@ fastrand.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-beadroll-test-support.workspace = true
+beadroll-test-support = { workspace = true, features = ["store"] }
 rustix.workspace = true
 
 [lints]

@@ -1,53 +1,48 @@
-//! JSON contracts for stored data and output: serde_json reads into bead's own [`Value`], and
-//! bead's own writer prints it in the dialects bead's files and output are written in
-//! (`docs/REVIEWING.md` §2).
-//!
-//! [`parse()`] reads strict JSON: UTF-8 throughout, a lone surrogate refused, nesting bounded by
-//! [`MAX_DEPTH`], non-finite numbers refused, integers exact within a `u64` or an `i64`. A
-//! repeated key keeps its last value in its first position.
-//!
-//! [`write()`] uses the selected [`Format`] and shortest round-tripping float representations.
-
+mod fields;
+mod identity;
 mod int;
 mod read;
 mod write;
 
 use indexmap::IndexMap;
 
+pub use fields::Fields;
+pub use identity::{all_identical, identical};
 pub use int::Int;
 pub(crate) use read::deserialize;
 pub use read::{MAX_DEPTH, ParseError, Parsed, parse};
-pub use write::{Format, Style, WriteError, float_repr, write};
+pub use write::{Format, SpacedRows, Style, WriteError, float_repr, write, write_lines};
+pub(crate) use write::{record_line, write_chars};
 
-/// A JSON object with members in insertion order.
 pub type Object = IndexMap<String, Value>;
 
-/// A JSON value.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
-    /// JSON null.
     Null,
-    /// `true` or `false`.
     Bool(bool),
-    /// An integer token, exact.
     Int(Int),
-    /// A number with a fraction or an exponent: always finite.
     Float(f64),
-    /// A string.
     Str(String),
-    /// An array.
     Array(Vec<Value>),
-    /// An object, boxed: a value is as large as its largest kind, and objects are a few of the
-    /// values a journal and its state hold (roll-dih8.11).
     Object(Box<Object>),
 }
 
-/// How many members an object may have and still be searched in order: comparing a few keys is
-/// quicker than hashing one, and an event and most of what it holds are that small.
+macro_rules! from_object {
+    ($($source:ty => $method:ident),+ $(,)?) => {
+        $(
+            impl From<$source> for $crate::json::Value {
+                fn from(source: $source) -> Self {
+                    Self::from(source.$method())
+                }
+            }
+        )+
+    };
+}
+
+pub(crate) use from_object;
+
 const SCAN: usize = 12;
 
-/// The member `key` of `members`, as `IndexMap::get` finds it (keys are unique): a small object
-/// is searched in order, a larger one by hash.
 pub(crate) fn member<'a>(members: &'a Object, key: &str) -> Option<&'a Value> {
     if members.len() <= SCAN {
         members
@@ -60,7 +55,6 @@ pub(crate) fn member<'a>(members: &'a Object, key: &str) -> Option<&'a Value> {
 }
 
 impl Value {
-    /// The member `key`, if this is an object containing it.
     pub fn get(&self, key: &str) -> Option<&Value> {
         match self {
             Value::Object(members) => member(members, key),
@@ -68,7 +62,6 @@ impl Value {
         }
     }
 
-    /// The text, if this is a string.
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Value::Str(text) => Some(text),
@@ -76,7 +69,6 @@ impl Value {
         }
     }
 
-    /// The members, if this is an object.
     pub fn as_object(&self) -> Option<&Object> {
         match self {
             Value::Object(members) => Some(members),
@@ -84,7 +76,6 @@ impl Value {
         }
     }
 
-    /// The items, if this is an array.
     pub fn as_array(&self) -> Option<&[Value]> {
         match self {
             Value::Array(items) => Some(items),
@@ -92,7 +83,6 @@ impl Value {
         }
     }
 
-    /// The flag, if this is `true` or `false`.
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Value::Bool(flag) => Some(*flag),
@@ -100,7 +90,6 @@ impl Value {
         }
     }
 
-    /// The integer, if this is one that fits an `i64`.
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Value::Int(int) => int.as_i64(),
@@ -108,8 +97,6 @@ impl Value {
         }
     }
 
-    /// Null, false, zero and empty strings, arrays and objects are falsy; all other values are
-    /// truthy.
     pub fn truthy(&self) -> bool {
         match self {
             Value::Null => false,
@@ -122,7 +109,50 @@ impl Value {
         }
     }
 
-    /// Whether arrays and objects nest more than `limit` deep, checked without recursion.
+    pub(crate) fn discard(self) {
+        self.discard_to(16);
+    }
+
+    fn discard_to(self, levels: usize) {
+        let child = |value| {
+            if matches!(value, Self::Array(_) | Self::Object(_)) {
+                value.discard_to(levels - 1);
+            }
+        };
+        match self {
+            Self::Array(_) | Self::Object(_) if levels == 0 => self.discard_deep(),
+            Self::Array(items) => items.into_iter().for_each(child),
+            Self::Object(members) => members.into_values().for_each(child),
+            _ => {}
+        }
+    }
+
+    fn discard_deep(mut self) {
+        let mut parents = Vec::new();
+        loop {
+            let child = match &mut self {
+                Self::Array(items) => items.pop().map(|child| (child, !items.is_empty())),
+                Self::Object(members) => {
+                    members.pop().map(|(_, child)| (child, !members.is_empty()))
+                }
+                _ => None,
+            };
+            if let Some((child, siblings_remain)) = child {
+                if !matches!(child, Self::Array(_) | Self::Object(_)) {
+                    continue;
+                }
+                if siblings_remain {
+                    parents.push(self);
+                }
+                self = child;
+            } else if let Some(parent) = parents.pop() {
+                self = parent;
+            } else {
+                return;
+            }
+        }
+    }
+
     pub fn deeper_than(&self, limit: usize) -> bool {
         let mut stack = vec![(self, 1usize)];
         while let Some((value, depth)) = stack.pop() {
@@ -140,13 +170,11 @@ impl Value {
     }
 }
 
-/// What indexing answers for a member or item that is not there.
 static NULL: Value = Value::Null;
 
 impl std::ops::Index<&str> for Value {
     type Output = Value;
 
-    /// The member `key`, or `null` when this is not an object or has no such member.
     fn index(&self, key: &str) -> &Value {
         self.get(key).unwrap_or(&NULL)
     }
@@ -155,7 +183,6 @@ impl std::ops::Index<&str> for Value {
 impl std::ops::Index<usize> for Value {
     type Output = Value;
 
-    /// The item at `index`, or `null` when this is not an array or is shorter.
     fn index(&self, index: usize) -> &Value {
         self.as_array()
             .and_then(|items| items.get(index))
@@ -163,7 +190,6 @@ impl std::ops::Index<usize> for Value {
     }
 }
 
-/// Reads text as JSON.
 pub fn from_text(text: &str) -> Result<Value, ParseError> {
     parse(text.as_bytes()).map(|parsed| parsed.value)
 }
@@ -186,6 +212,12 @@ impl From<i64> for Value {
     }
 }
 
+impl From<Int> for Value {
+    fn from(value: Int) -> Value {
+        Value::Int(value)
+    }
+}
+
 impl From<bool> for Value {
     fn from(value: bool) -> Value {
         Value::Bool(value)
@@ -198,10 +230,17 @@ impl From<Object> for Value {
     }
 }
 
-/// An array of `items`, each made a value: values themselves, objects, strings, numbers.
 impl<T: Into<Value>> From<Vec<T>> for Value {
     fn from(items: Vec<T>) -> Value {
-        Value::Array(items.into_iter().map(Into::into).collect())
+        if size_of::<T>() > size_of::<Value>() {
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                values.push(item.into());
+            }
+            Value::Array(values)
+        } else {
+            Value::Array(items.into_iter().map(Into::into).collect())
+        }
     }
 }
 
@@ -247,5 +286,26 @@ mod tests {
         assert!(!value.deeper_than(3));
         assert!(value.deeper_than(2));
         assert!(!Value::from("x").deeper_than(0));
+    }
+
+    #[test]
+    fn vec_conversion_does_not_retain_oversized_buffer() {
+        struct Wide([Value; 8]);
+        impl From<Wide> for Value {
+            fn from(wide: Wide) -> Value {
+                wide.0.into_iter().next().unwrap_or(Value::Null)
+            }
+        }
+        assert_eq!(align_of::<Wide>(), align_of::<Value>());
+        assert!(size_of::<Wide>() > size_of::<Value>());
+        let items: Vec<Wide> = (0..128)
+            .map(|n| Wide(std::array::from_fn(|_| Value::from(n))))
+            .collect();
+        let values = match Value::from(items) {
+            Value::Array(values) => values,
+            _ => Vec::new(),
+        };
+        assert_eq!(values.len(), 128);
+        assert_eq!(values.capacity(), 128);
     }
 }

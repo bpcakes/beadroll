@@ -1,18 +1,5 @@
-//! Ancestry represented by one clock per event over chains. Each machine's journal is a chain;
-//! unsequenced attempt events join a chain of unsequenced events whose last event is already an
-//! ancestor, preferring the one their machine's last joined, or start a new chain. Every ancestor set within a chain is a prefix, so
-//! one position represents it. Writers build on all events they hold, keeping chain counts near
-//! the number of active writers.
-//!
-//! Each event's clock merges its causes' furthest positions by chain, adds unsequenced causes and
-//! records its own journal position when sequenced. Clocks share an arena, and an unchanged clock
-//! reuses its cause's storage. Chain sets are interned separately, leaving only positions in the
-//! arena. This avoids per-event bitsets growing with all ownership events.
-//!
-//! A journal contains fewer than 2³² events, each costing hundreds of bytes in memory, so chain
-//! ids and positions use u32.
-
 use std::collections::HashMap;
+use std::fmt;
 
 use indexmap::{IndexMap, IndexSet};
 
@@ -21,51 +8,112 @@ use crate::journal::Event;
 use crate::order::position;
 use crate::state::actor_of;
 
-/// Where an event is: a chain and its position there.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Place {
-    /// An unsequenced event not observed (yet): it has no place.
-    Nowhere,
-    /// `(chain, position)`: a position in a machine's journal, whose chain is that machine's.
-    Sequenced(u32, u32),
-    /// `(chain, position)`: an observed unsequenced event's position in the chain it joined.
-    Linked(u32, u32),
+macro_rules! index_methods {
+    () => {
+        pub(crate) fn from_index(n: usize) -> Self {
+            Self(position(n))
+        }
+
+        pub(crate) const fn index(self) -> usize {
+            self.0 as usize
+        }
+    };
+    (stored, $read:vis) => {
+        index_methods!();
+
+        $read const fn from_raw(n: u32) -> Self {
+            Self(n)
+        }
+
+        const fn as_u32(self) -> u32 {
+            self.0
+        }
+    };
 }
 
-/// A clock as recorded: the number of the set of chains it has seen into, and where its positions
-/// in them begin in the arena.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct ChainId(u32);
+
+impl ChainId {
+    pub(super) const ZERO: Self = Self(0);
+
+    index_methods!(stored, pub(super));
+
+    fn offset_from(self, base: ChainId) -> Option<usize> {
+        self.0.checked_sub(base.0).map(|n| n as usize)
+    }
+
+    fn plus(self, offset: usize) -> Self {
+        Self(self.0.saturating_add(position(offset)))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct ChainPos(u32);
+
+impl ChainPos {
+    pub(super) const ZERO: Self = Self(0);
+
+    index_methods!(stored, pub(crate));
+}
+
+impl fmt::Display for ChainPos {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct SetId(u32);
+
+impl SetId {
+    const UNOBSERVED: Self = Self(u32::MAX);
+
+    index_methods!(stored, pub(self));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct EventIndex(u32);
+
+impl EventIndex {
+    pub(crate) const ZERO: Self = Self(0);
+
+    index_methods!();
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    Nowhere,
+    Sequenced(ChainId, ChainPos),
+    Linked(ChainId, ChainPos),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Clock {
-    set: u32,
+    set: SetId,
     start: usize,
 }
 
-/// The clock of an event not observed: it has seen nothing.
 const UNOBSERVED: Clock = Clock {
-    set: u32::MAX,
+    set: SetId::UNOBSERVED,
     start: usize::MAX,
 };
 
-/// The least the arena grows by, in positions.
 const GROWTH: usize = 1 << 12;
 
-/// A recorded clock read back: the chains it has seen into, ascending, and the furthest position
-/// it saw in each.
 #[derive(Clone, Copy)]
 struct Seen<'a> {
-    chains: &'a [u32],
-    positions: &'a [u32],
+    chains: &'a [ChainId],
+    positions: &'a [ChainPos],
 }
 
 impl Seen<'_> {
-    /// The furthest position this clock saw in `chain`.
-    fn reached(self, chain: u32) -> Option<u32> {
+    fn reached(self, chain: ChainId) -> Option<ChainPos> {
         let at = self.chains.binary_search(&chain).ok()?;
         self.positions.get(at).copied()
     }
 
-    /// Its entries: (chain, furthest position seen), by chain.
-    fn entries(self) -> impl Iterator<Item = (u32, u32)> {
+    fn entries(self) -> impl Iterator<Item = (ChainId, ChainPos)> {
         self.chains
             .iter()
             .copied()
@@ -73,39 +121,33 @@ impl Seen<'_> {
     }
 }
 
-/// What every event had seen, by event index.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Ancestry {
-    /// Each event's place.
     places: Vec<Place>,
-    /// Each event's clock.
     clocks: Vec<Clock>,
-    /// The sets of chains the clocks have seen into, each ascending.
-    sets: IndexSet<Box<[u32]>>,
-    /// The clocks' positions: for each chain of a clock's set, the furthest position it saw there.
-    positions: Vec<u32>,
-    /// The number of machines' journals: the chains of unsequenced events are numbered after them.
-    sequenced: u32,
-    /// The length of each chain of unsequenced events.
+    sets: IndexSet<Box<[ChainId]>>,
+    positions: Vec<ChainPos>,
+    sequenced: ChainId,
     lengths: Vec<u32>,
-    /// The chain each machine's unsequenced events last joined.
-    last: HashMap<String, u32>,
+    last: HashMap<String, ChainId>,
 }
 
 impl Ancestry {
-    /// The place of the event at `at`.
     pub(crate) fn place(&self, at: usize) -> Place {
         self.places.get(at).copied().unwrap_or(Place::Nowhere)
     }
 
-    /// The clock of the event at `at`: it has seen nothing when it was not observed.
     fn clock(&self, at: usize) -> Seen<'_> {
         self.read(self.clocks.get(at).copied().unwrap_or(UNOBSERVED))
     }
 
-    /// A recorded clock, read back.
+    #[cfg(test)]
+    pub(crate) fn clock_entries(&self, at: usize) -> Vec<(ChainId, ChainPos)> {
+        self.clock(at).entries().collect()
+    }
+
     fn read(&self, clock: Clock) -> Seen<'_> {
-        let chains = (self.sets.get_index(clock.set as usize)).map_or(&[][..], |set| &set[..]);
+        let chains = (self.sets.get_index(clock.set.index())).map_or(&[][..], |set| &set[..]);
         let end = clock.start.saturating_add(chains.len());
         match self.positions.get(clock.start..end) {
             Some(positions) => Seen { chains, positions },
@@ -116,20 +158,16 @@ impl Ancestry {
         }
     }
 
-    /// Whether the event at `at` has been observed.
     pub(crate) fn observed(&self, at: usize) -> bool {
         self.clocks
             .get(at)
             .is_some_and(|clock| *clock != UNOBSERVED)
     }
 
-    /// The furthest position the event at `at` saw in `chain`.
-    fn reached(&self, at: usize, chain: u32) -> Option<u32> {
+    fn reached(&self, at: usize, chain: ChainId) -> Option<ChainPos> {
         self.clock(at).reached(chain)
     }
 
-    /// Whether the event at `at` saw the event at `other` through its clock: `other`'s position in
-    /// its chain is within what `at` saw of that chain.
     pub(crate) fn reaches(&self, at: usize, other: usize) -> bool {
         match self.place(other) {
             Place::Sequenced(chain, position) | Place::Linked(chain, position) => {
@@ -139,18 +177,15 @@ impl Ancestry {
         }
     }
 
-    /// Merges into `out` the clocks of the observed events among `causes`, each unsequenced one
-    /// counted itself: what an event with these causes has seen. `spare` is room to merge in.
     pub(crate) fn gather(
         &self,
-        causes: &[u32],
-        out: &mut Vec<(u32, u32)>,
-        spare: &mut Vec<(u32, u32)>,
+        causes: &[EventIndex],
+        out: &mut Vec<(ChainId, ChainPos)>,
+        spare: &mut Vec<(ChainId, ChainPos)>,
     ) {
         out.clear();
-        // A released quarantined id may name a cause that never applied.
         let mut observed = (causes.iter())
-            .map(|cause| *cause as usize)
+            .map(|cause| cause.index())
             .filter(|cause| self.observed(*cause));
         let Some(first) = observed.next() else {
             return;
@@ -167,15 +202,11 @@ impl Ancestry {
         }
     }
 
-    /// Records `clock` as what the event at `at` had seen, sharing the clock of one of its `causes`
-    /// when it is the same. An unsequenced event then joins a chain of unsequenced events, never a
-    /// journal's: the one its machine's (`replica`) last joined, if that chain's last event is among
-    /// its ancestors; else the first such chain whose last event is; else a chain of its own.
     pub(crate) fn record(
         &mut self,
         at: usize,
-        clock: &[(u32, u32)],
-        causes: &[u32],
+        clock: &[(ChainId, ChainPos)],
+        causes: &[EventIndex],
         replica: &str,
     ) {
         let same = self
@@ -209,18 +240,17 @@ impl Ancestry {
             Some(chain) => chain,
             None => {
                 self.lengths.push(0);
-                self.sequenced
-                    .saturating_add(position(self.lengths.len().saturating_sub(1)))
+                self.sequenced.plus(self.lengths.len().saturating_sub(1))
             }
         };
         let Some(length) = chain
-            .checked_sub(self.sequenced)
-            .and_then(|n| self.lengths.get_mut(n as usize))
+            .offset_from(self.sequenced)
+            .and_then(|n| self.lengths.get_mut(n))
         else {
             return;
         };
         if let Some(place) = self.places.get_mut(at) {
-            *place = Place::Linked(chain, *length);
+            *place = Place::Linked(chain, ChainPos::from_raw(*length));
         }
         *length = length.saturating_add(1);
         match self.last.get_mut(replica) {
@@ -231,30 +261,24 @@ impl Ancestry {
         }
     }
 
-    /// The recorded clocks of the observed events among `causes`.
-    fn recorded(&self, causes: &[u32]) -> impl Iterator<Item = Clock> {
+    fn recorded(&self, causes: &[EventIndex]) -> impl Iterator<Item = Clock> {
         (causes.iter())
-            .filter_map(|cause| self.clocks.get(*cause as usize).copied())
+            .filter_map(|cause| self.clocks.get(cause.index()).copied())
             .filter(|clock| *clock != UNOBSERVED)
     }
 
-    /// The number of the set of chains `clock` has seen into, which is new when no clock has seen
-    /// into just those. Most clocks have seen into the chains one of their `causes` saw into.
-    fn set_of(&mut self, clock: &[(u32, u32)], causes: &[u32]) -> u32 {
+    fn set_of(&mut self, clock: &[(ChainId, ChainPos)], causes: &[EventIndex]) -> SetId {
         let chains = clock.iter().map(|(chain, _)| *chain);
         let known = self.recorded(causes).map(|cause| cause.set).find(|set| {
-            (self.sets.get_index(*set as usize))
+            (self.sets.get_index(set.index()))
                 .is_some_and(|set| set.iter().copied().eq(chains.clone()))
         });
-        known.unwrap_or_else(|| position(self.sets.insert_full(chains.collect()).0))
+        known.unwrap_or_else(|| SetId::from_index(self.sets.insert_full(chains.collect()).0))
     }
 
-    /// Adds `clock`'s positions to the arena, and says where they begin.
-    fn append(&mut self, clock: &[(u32, u32)]) -> usize {
+    fn append(&mut self, clock: &[(ChainId, ChainPos)]) -> usize {
         let start = self.positions.len();
         if self.positions.capacity() - start < clock.len() {
-            // The arena is the largest thing replay builds: grown by an eighth at a time, it holds
-            // at most an eighth more than it needs, where doubling it could hold twice as much.
             let more = clock.len().max(start / 8).max(GROWTH);
             self.positions.reserve_exact(more);
         }
@@ -263,20 +287,17 @@ impl Ancestry {
         start
     }
 
-    /// Whether an event that saw `clock` can join `chain`: the chain's last event is among what it
-    /// saw.
-    fn extends(&self, clock: &[(u32, u32)], chain: u32) -> bool {
+    fn extends(&self, clock: &[(ChainId, ChainPos)], chain: ChainId) -> bool {
         let length = chain
-            .checked_sub(self.sequenced)
-            .and_then(|n| self.lengths.get(n as usize))
+            .offset_from(self.sequenced)
+            .and_then(|n| self.lengths.get(n))
             .copied()
             .unwrap_or(0);
-        length > 0 && reached(clock, chain) == Some(length - 1)
+        length > 0 && reached(clock, chain) == Some(ChainPos::from_raw(length - 1))
     }
 }
 
-/// The furthest position `clock` saw in `chain`.
-pub(crate) fn reached(clock: &[(u32, u32)], chain: u32) -> Option<u32> {
+pub(crate) fn reached(clock: &[(ChainId, ChainPos)], chain: ChainId) -> Option<ChainPos> {
     clock
         .binary_search_by_key(&chain, |(c, _)| *c)
         .ok()
@@ -284,8 +305,11 @@ pub(crate) fn reached(clock: &[(u32, u32)], chain: u32) -> Option<u32> {
         .map(|(_, position)| *position)
 }
 
-/// Merges `other` into `clock`, both sorted by chain: the furthest of each chain's positions.
-fn merge(clock: &mut Vec<(u32, u32)>, other: Seen<'_>, spare: &mut Vec<(u32, u32)>) {
+fn merge(
+    clock: &mut Vec<(ChainId, ChainPos)>,
+    other: Seen<'_>,
+    spare: &mut Vec<(ChainId, ChainPos)>,
+) {
     spare.clear();
     let (mut mine, mut theirs) = (clock.iter().copied().peekable(), other.entries().peekable());
     loop {
@@ -318,8 +342,7 @@ fn merge(clock: &mut Vec<(u32, u32)>, other: Seen<'_>, spare: &mut Vec<(u32, u32
     std::mem::swap(clock, spare);
 }
 
-/// Raises what `clock` saw of `chain` to `position`.
-pub(crate) fn raise(clock: &mut Vec<(u32, u32)>, chain: u32, position: u32) {
+pub(crate) fn raise(clock: &mut Vec<(ChainId, ChainPos)>, chain: ChainId, position: ChainPos) {
     match clock.binary_search_by_key(&chain, |(c, _)| *c) {
         Ok(at) => {
             if let Some(entry) = clock.get_mut(at) {
@@ -330,22 +353,16 @@ pub(crate) fn raise(clock: &mut Vec<(u32, u32)>, chain: u32, position: u32) {
     }
 }
 
-/// Every event replay took from its journal, by id, in the journal's order, and what each had
-/// seen. Replay has taken what each event does: what is left is what `saw` and `who` read.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Knowledge {
     pub(crate) events: IndexMap<EventId, Event>,
-    /// The machines with a journal, in the journal's order.
     pub(crate) replicas: Vec<String>,
-    /// Each machine's positions that hold an applicable event (not a placeholder), ascending.
-    pub(crate) applicable: Vec<Vec<u32>>,
+    pub(crate) applicable: Vec<Vec<ChainPos>>,
     pub(crate) ancestry: Ancestry,
     pub(crate) chain_breaks: IndexMap<String, Vec<usize>>,
 }
 
 impl Knowledge {
-    /// What `events` had seen, to be observed, given each machine's append `order` and which events
-    /// are placeholders, by index.
     pub(crate) fn new(
         events: IndexMap<EventId, Event>,
         order: &IndexMap<String, Vec<EventId>>,
@@ -360,11 +377,12 @@ impl Knowledge {
                 let Some(at) = events.get_index_of(id) else {
                     continue;
                 };
+                let position = ChainPos::from_index(number);
                 if let Some(place) = places.get_mut(at) {
-                    *place = Place::Sequenced(position(replica), position(number));
+                    *place = Place::Sequenced(ChainId::from_index(replica), position);
                 }
                 if !placeholder(at) {
-                    positions.push(position(number));
+                    positions.push(position);
                 }
             }
             applicable.push(positions);
@@ -374,7 +392,7 @@ impl Knowledge {
             clocks: vec![UNOBSERVED; events.len()],
             sets: IndexSet::new(),
             positions: Vec::new(),
-            sequenced: position(replicas.len()),
+            sequenced: ChainId::from_index(replicas.len()),
             lengths: Vec::new(),
             last: HashMap::new(),
         };
@@ -387,15 +405,12 @@ impl Knowledge {
         }
     }
 
-    /// Whether the writer of `event` had already seen `other`.
     pub(crate) fn saw(&self, event: EventId, other: EventId) -> bool {
         self.events
             .get_index_of(&event)
             .is_some_and(|at| self.saw_at(at, other))
     }
 
-    /// Whether the writer of the event at `at` had already seen `other`: it names `other` as a
-    /// cause, or `other` is within its clock.
     pub(crate) fn saw_at(&self, at: usize, other: EventId) -> bool {
         if self
             .events
@@ -409,29 +424,13 @@ impl Knowledge {
             .is_some_and(|other| self.ancestry.reaches(at, other))
     }
 
-    /// Who wrote `event`, as bead names an actor, if it was replayed.
     pub(crate) fn who(&self, event: EventId) -> Option<String> {
         let event = self.events.get(&event)?;
         Some(actor_of(event))
     }
-
-    /// Everything kept of the event at `at`, as text: its id, causes, machine and actor, its place,
-    /// and what it had seen (the chains and the furthest position in each). What a write-back may
-    /// copy of it as it was read (roll-lqjj.44) must be this, unchanged.
-    #[cfg(test)]
-    pub(crate) fn record_of(&self, at: usize) -> Option<String> {
-        let (id, event) = self.events.get_index(at)?;
-        let seen: Vec<(u32, u32)> = self.ancestry.clock(at).entries().collect();
-        Some(format!(
-            "{id} {:?} {} {:?} {:?} {seen:?}",
-            event.deps(),
-            event.replica(),
-            event.actor(),
-            self.ancestry.place(at),
-        ))
-    }
 }
 
+mod chain;
 mod codec;
 mod compact;
 

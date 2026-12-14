@@ -1,6 +1,3 @@
-//! The temporary directory for files that capture git's output, selected before the first git
-//! invocation.
-
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
@@ -16,12 +13,8 @@ use beadroll_core::text::repr_str;
 
 use crate::commands::Failure;
 
-/// The number of candidate filenames tried before giving up on a directory.
 const NAMES: usize = 10_000;
 
-/// The first usable temporary directory: `TMPDIR`, `TEMP` and `TMP` when set, then `/tmp`,
-/// `/var/tmp` and `/usr/tmp`, then the working directory. A directory is usable when a new file
-/// can be created, written and removed there. Returns an error if no candidate is usable.
 pub(crate) fn temporary_directory(
     vars: &BTreeMap<OsString, OsString>,
     cwd: Option<&Path>,
@@ -57,8 +50,6 @@ pub(crate) fn temporary_directory(
     ))
 }
 
-/// Whether a new file can be made, written and removed in `dir`, trying fresh names while a name is
-/// taken; any other failure gives up on the directory.
 fn usable(dir: &Path) -> bool {
     for _ in 0..NAMES {
         let probe = dir.join(beadroll_store::hex_token(8));
@@ -82,8 +73,6 @@ fn usable(dir: &Path) -> bool {
     false
 }
 
-/// Makes `path` absolute from `cwd`, resolving `.` and `..` and folding repeated slashes
-/// lexically. Two leading slashes stay two.
 fn abspath(path: &OsStr, cwd: Option<&Path>) -> PathBuf {
     let bytes = path.as_bytes();
     let joined: Vec<u8> = if bytes.starts_with(b"/") {

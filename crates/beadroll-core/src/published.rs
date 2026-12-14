@@ -1,32 +1,46 @@
-//! A published journal, as the coordination ref's tree holds it (`docs/REVIEWING.md` §1):
-//! `manifest.json`, then each machine's segments `events/MACHINE/N.jsonl` and attempt files
-//! `events/MACHINE/claims/ID.json`. The caller reads the entries from git; nothing here does.
-
 use crate::code::Code;
 use crate::event::FORMAT;
-use crate::journal::Journal;
+use crate::id::ReplicaId;
+use crate::journal::{Journal, JournalOrder};
 use crate::json::{self, Value};
-use crate::text::{repr, str_of};
+use crate::text::{is_ascii_digits, repr, str_of};
 
-/// Why a published tree cannot be used, as `Link.fetch` refuses one.
+pub const MANIFEST: &str = "manifest.json";
+
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum ManifestError {
+    #[error("unreadable manifest")]
+    Unreadable,
+    #[error("manifest belongs to workspace {}", str_of(.0))]
+    WorkspaceMismatch(Value),
+    #[error("unsupported format {0}")]
+    Format(String),
+}
+
+pub fn validate_manifest(bytes: &[u8], expected: &str) -> Result<(), ManifestError> {
+    let parsed = json::parse(bytes).map_err(|_| ManifestError::Unreadable)?;
+    let Value::Object(mut members) = parsed.value else {
+        return Err(ManifestError::Unreadable);
+    };
+    let found = members.swap_remove("workspace").unwrap_or(Value::Null);
+    if found.as_str() != Some(expected) {
+        return Err(ManifestError::WorkspaceMismatch(found));
+    }
+    let format = members.get("format").unwrap_or(&Value::Null);
+    if format.as_i64() != Some(FORMAT) {
+        return Err(ManifestError::Format(repr(format)));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum TreeError {
-    /// No `manifest.json`.
     #[error("the published journal has no manifest; refusing to adopt it")]
     NoManifest,
-    /// A manifest that is not a JSON object bead reads.
     #[error("the published journal has an unreadable manifest")]
     UnreadableManifest,
-    /// A journal belonging to another workspace, with the reported workspace name.
     #[error("the published journal belongs to workspace {found}, not {expected}")]
-    WorkspaceMismatch {
-        /// The workspace the manifest names.
-        found: String,
-        /// The workspace the caller expects.
-        expected: String,
-    },
-    /// A format other than the integer 1 (`true` and `1.0` are not format 1: U05 in
-    /// `docs/FINDINGS.md`).
+    WorkspaceMismatch { found: String, expected: String },
     #[error(
         "the published journal is in format {0}; this version of bead reads format 1 only and will not rewrite it"
     )]
@@ -34,7 +48,6 @@ pub enum TreeError {
 }
 
 impl TreeError {
-    /// `MANIFEST_MISSING`, `WORKSPACE_MISMATCH` or `FORMAT_UNSUPPORTED`.
     pub fn code(&self) -> Code {
         match self {
             TreeError::NoManifest | TreeError::UnreadableManifest => Code::ManifestMissing,
@@ -44,44 +57,127 @@ impl TreeError {
     }
 }
 
-/// A file of the published tree that is a journal: its machine and whether it is an attempt.
-fn journal_file(path: &str) -> Option<(&str, bool)> {
-    let rest = path.strip_prefix("events/")?;
-    let (replica, name) = rest.split_once('/')?;
-    if replica.is_empty() {
-        return None;
-    }
-    let (claims, file) = match name.split_once('/') {
-        Some(("claims", file)) => (true, file),
-        Some(_) => return None,
-        None => (false, name),
-    };
-    let (stem, matches) = if claims {
-        let stem = file.strip_suffix(".json")?;
-        (
-            stem,
-            stem.bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase() || b == b'-'),
-        )
-    } else {
-        let stem = file.strip_suffix(".jsonl")?;
-        (stem, stem.bytes().all(|b| b.is_ascii_digit()))
-    };
-    (!stem.is_empty() && matches).then_some((replica, claims))
+pub fn is_segment_file(name: &str) -> bool {
+    name.strip_suffix(".jsonl").is_some_and(is_ascii_digits)
 }
 
-/// A published journal, its manifest checked.
+pub fn is_attempt_file(name: &str) -> bool {
+    name.strip_suffix(".json").is_some_and(|stem| {
+        !stem.is_empty()
+            && stem
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JournalEntryPath<'a, R = ReplicaId> {
+    pub replica: R,
+    pub kind: JournalOrder,
+    pub file: &'a str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JournalPath<'a> {
+    Canonical(JournalEntryPath<'a>),
+    Legacy(JournalEntryPath<'a, &'a str>),
+}
+
+impl<'a> JournalPath<'a> {
+    pub fn parse(path: &'a str) -> Option<Self> {
+        let rest = path.strip_prefix("events/")?;
+        let (replica, name) = rest.split_once('/')?;
+        if replica.is_empty() || matches!(replica, "." | "..") {
+            return None;
+        }
+        let (kind, file, canonical_file) = match name.split_once('/') {
+            Some(("claims", file)) => {
+                if file.contains('/')
+                    || matches!(file, "." | "..")
+                    || !file
+                        .strip_suffix(".json")
+                        .is_some_and(|stem| !stem.is_empty())
+                {
+                    return None;
+                }
+                (JournalOrder::Attempt, file, is_attempt_file(file))
+            }
+            Some(_) => return None,
+            None => {
+                if matches!(name, "." | "..")
+                    || !name
+                        .strip_suffix(".jsonl")
+                        .is_some_and(|stem| !stem.is_empty())
+                {
+                    return None;
+                }
+                (JournalOrder::Sequenced, name, is_segment_file(name))
+            }
+        };
+        Some(match ReplicaId::parse(replica) {
+            Some(replica) if canonical_file => Self::Canonical(JournalEntryPath {
+                replica,
+                kind,
+                file,
+            }),
+            _ => Self::Legacy(JournalEntryPath {
+                replica,
+                kind,
+                file,
+            }),
+        })
+    }
+
+    pub fn canonical(path: &'a str) -> Option<JournalEntryPath<'a>> {
+        match Self::parse(path)? {
+            Self::Canonical(entry) => Some(entry),
+            Self::Legacy(_) => None,
+        }
+    }
+
+    pub fn legacy(path: &'a str) -> Option<JournalEntryPath<'a, &'a str>> {
+        match Self::parse(path)? {
+            Self::Legacy(entry) => Some(entry),
+            Self::Canonical(_) => None,
+        }
+    }
+
+    pub fn is_canonical_segment(path: &'a str) -> bool {
+        matches!(
+            Self::canonical(path),
+            Some(JournalEntryPath {
+                kind: JournalOrder::Sequenced,
+                ..
+            })
+        )
+    }
+
+    pub fn is_canonical_attempt(path: &'a str) -> bool {
+        matches!(
+            Self::canonical(path),
+            Some(JournalEntryPath {
+                kind: JournalOrder::Attempt,
+                ..
+            })
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
+struct JournalFile {
+    path: String,
+    replica: ReplicaId,
+    kind: JournalOrder,
+    bytes: Vec<u8>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Tree {
     workspace: String,
-    /// Each journal file: its path, its machine, whether it is an attempt, and its bytes.
-    files: Vec<(String, String, bool, Vec<u8>)>,
+    files: Vec<JournalFile>,
 }
 
 impl Tree {
-    /// The tree of `entries` (each path and its bytes), refused as `Link.fetch` refuses it: without
-    /// a readable manifest, for a workspace other than `expected`, or in a format other than 1.
-    /// Paths other than the manifest and journal files are ignored.
     pub fn read(
         entries: impl IntoIterator<Item = (String, Vec<u8>)>,
         expected: &str,
@@ -89,59 +185,53 @@ impl Tree {
         let mut manifest = None;
         let mut files = Vec::new();
         for (path, bytes) in entries {
-            if path == "manifest.json" {
+            if path == MANIFEST {
                 manifest = Some(bytes);
-            } else if let Some((replica, attempt)) = journal_file(&path) {
-                let replica = replica.to_owned();
-                files.push((path, replica, attempt, bytes));
+            } else if let Some(entry) = JournalPath::canonical(&path) {
+                let replica = entry.replica;
+                let kind = entry.kind;
+                files.push(JournalFile {
+                    path,
+                    replica,
+                    kind,
+                    bytes,
+                });
             }
         }
         let manifest = manifest.ok_or(TreeError::NoManifest)?;
-        let parsed = json::parse(&manifest)
-            .map_err(|_| TreeError::UnreadableManifest)?
-            .value;
-        let Value::Object(members) = &parsed else {
-            return Err(TreeError::UnreadableManifest);
-        };
-        let found = members.get("workspace").cloned().unwrap_or(Value::Null);
-        if found != Value::from(expected) {
-            return Err(TreeError::WorkspaceMismatch {
+        validate_manifest(&manifest, expected).map_err(|error| match error {
+            ManifestError::Unreadable => TreeError::UnreadableManifest,
+            ManifestError::WorkspaceMismatch(found) => TreeError::WorkspaceMismatch {
                 found: str_of(&found),
                 expected: expected.to_owned(),
-            });
-        }
-        let format = members.get("format").cloned().unwrap_or(Value::Null);
-        if !matches!(&format, Value::Int(n) if n.as_i64() == Some(FORMAT)) {
-            return Err(TreeError::Format(repr(&format)));
-        }
-        // Every machine's segments, then every machine's attempt files, each by machine and then
-        // by path.
-        files.sort_by(|a, b| (a.2, &a.1, &a.0).cmp(&(b.2, &b.1, &b.0)));
+            },
+            ManifestError::Format(format) => TreeError::Format(format),
+        })?;
+        files.sort_by(|a, b| (a.kind, &a.replica, &a.path).cmp(&(b.kind, &b.replica, &b.path)));
         Ok(Tree {
             workspace: expected.to_owned(),
             files,
         })
     }
 
-    /// The workspace it belongs to.
     pub fn workspace(&self) -> &str {
         &self.workspace
     }
 
-    /// The journal, its full state and bound recap/event readers from this one tree.
     pub fn snapshot(&self) -> Result<crate::snapshot::Snapshot, crate::state::KeySpace> {
         crate::snapshot::Snapshot::from_journal(self.journal())
     }
 
-    /// Its journal, read and settled as `load_journal` reads a store: a torn segment tail skipped,
-    /// every unreadable line, attempt and record reported.
     pub fn journal(&self) -> Journal {
         let mut journal = Journal::new();
-        for (path, replica, attempt, bytes) in &self.files {
-            if *attempt {
-                journal.add_attempt(bytes, replica, path);
-            } else {
-                journal.add_segment(bytes, replica, path);
+        for file in &self.files {
+            match file.kind {
+                JournalOrder::Attempt => {
+                    journal.add_attempt(&file.bytes, file.replica.as_str(), &file.path)
+                }
+                JournalOrder::Sequenced => {
+                    journal.add_segment(&file.bytes, file.replica.as_str(), &file.path)
+                }
             }
         }
         journal.settle();
@@ -188,7 +278,6 @@ mod tests {
             refusal(entries("{\"format\": 1}")).code(),
             Code::WorkspaceMismatch
         );
-        // Only integer 1 denotes format 1. The refusal renders the supplied format with `repr`.
         for (format, shown) in [
             ("true", "True"),
             ("1.0", "1.0"),
@@ -208,6 +297,30 @@ mod tests {
     }
 
     #[test]
+    fn manifest_preserves_the_workspace_value_and_checks_it_before_the_format() {
+        for found in [
+            Value::from(false),
+            Value::from(1),
+            Value::Null,
+            Value::from("other"),
+        ] {
+            let shown = json::write(&found, json::Format::COMPACT).unwrap();
+            let text = format!(r#"{{"workspace":{shown},"format":2}}"#);
+            assert_eq!(
+                validate_manifest(text.as_bytes(), WORKSPACE),
+                Err(ManifestError::WorkspaceMismatch(found.clone()))
+            );
+            assert_eq!(
+                refusal(entries(&text)),
+                TreeError::WorkspaceMismatch {
+                    found: str_of(&found),
+                    expected: WORKSPACE.to_owned(),
+                }
+            );
+        }
+    }
+
+    #[test]
     fn the_journal_is_read_as_load_journal_reads_a_store() {
         let id = |n: u64| format!("019a5555-5555-7000-8000-{n:012x}");
         let line = |n: u64, replica: &str, deps: &str| {
@@ -221,43 +334,147 @@ mod tests {
                 "{{\"format\": 1, \"workspace\": \"{WORKSPACE}\"}}"
             )),
             (
-                "events/b/000001.jsonl".into(),
-                line(3, "b", "").into_bytes(),
+                "events/bbbb0002/000001.jsonl".into(),
+                line(3, "bbbb0002", "").into_bytes(),
             ),
             (
-                "events/a/000002.jsonl".into(),
-                format!("{}{{\"torn", line(2, "a", &format!("\"{}\"", id(1)))).into_bytes(),
+                "events/aaaa0001/000002.jsonl".into(),
+                format!("{}{{\"torn", line(2, "aaaa0001", &format!("\"{}\"", id(1)))).into_bytes(),
             ),
             (
-                "events/a/000001.jsonl".into(),
-                line(1, "a", "").into_bytes(),
+                "events/aaaa0001/000001.jsonl".into(),
+                line(1, "aaaa0001", "").into_bytes(),
             ),
             (
-                "events/a/claims/019a5555-5555-7000-8000-000000000009.json".into(),
-                line(9, "a", "").into_bytes(),
+                "events/aaaa0001/claims/019a5555-5555-7000-8000-000000000009.json".into(),
+                line(9, "aaaa0001", "").into_bytes(),
             ),
         ];
-        // Names a merge never copies: digits that are not ASCII, upper-case hex, other places.
         for path in [
-            "events/a/\u{661}.jsonl",
-            "events/a/claims/ABC.json",
-            "events/a/x/1.jsonl",
+            "events/aaaa0001/\u{661}.jsonl",
+            "events/aaaa0001/claims/ABC.json",
+            "events/aaaa0001/x/1.jsonl",
+            "events/a/000001.jsonl",
+            "events/../000001.jsonl",
+            "events/./000001.jsonl",
+            "events/AAAA0001/000001.jsonl",
+            "events/bad\nname/000001.jsonl",
+            "events/arbitrary/claims/019a5555-5555-7000-8000-000000000007.json",
             "notes.jsonl",
         ] {
-            files.push((path.into(), line(7, "a", "").into_bytes()));
+            files.push((path.into(), line(7, "aaaa0001", "").into_bytes()));
         }
         let tree = Tree::read(files, WORKSPACE).unwrap();
-        let journal = tree.journal();
+        let mut journal = tree.journal();
+        let journal = journal.settled_view();
         let order: Vec<String> = journal
             .order()
-            .get("a")
+            .get("aaaa0001")
             .unwrap()
             .iter()
             .map(ToString::to_string)
             .collect();
-        assert_eq!(order, [id(1), id(2)]); // its own order, the torn tail skipped
-        assert!(journal.events().keys().any(|e| e.to_string() == id(9))); // the attempt, unsequenced
+        assert_eq!(order, [id(1), id(2)]);
+        assert!(journal.events().keys().any(|e| e.to_string() == id(9)));
         assert!(!journal.events().keys().any(|e| e.to_string() == id(7)));
-        assert!(journal.invalid.is_empty(), "{:?}", journal.invalid);
+        let invalid = journal.invalid();
+        assert!(invalid.is_empty(), "{invalid:?}");
+    }
+
+    #[test]
+    fn journal_path_parses_canonical_and_legacy_entries_and_rejects_traversal() {
+        assert_eq!(
+            JournalPath::parse("events/aaaa0001/000001.jsonl"),
+            Some(JournalPath::Canonical(JournalEntryPath {
+                replica: ReplicaId::parse("aaaa0001").unwrap(),
+                kind: JournalOrder::Sequenced,
+                file: "000001.jsonl",
+            }))
+        );
+        assert_eq!(
+            JournalPath::parse("events/aaaa0001/claims/019a5555-5555-7000-8000-000000000009.json"),
+            Some(JournalPath::Canonical(JournalEntryPath {
+                replica: ReplicaId::parse("aaaa0001").unwrap(),
+                kind: JournalOrder::Attempt,
+                file: "019a5555-5555-7000-8000-000000000009.json",
+            }))
+        );
+        assert_eq!(
+            JournalPath::legacy("events/legacy-box/000001.jsonl"),
+            Some(JournalEntryPath {
+                replica: "legacy-box",
+                kind: JournalOrder::Sequenced,
+                file: "000001.jsonl",
+            })
+        );
+        assert_eq!(
+            JournalPath::legacy("events/0000AB01/claims/019a5555-5555-7000-8000-000000000009.json"),
+            Some(JournalEntryPath {
+                replica: "0000AB01",
+                kind: JournalOrder::Attempt,
+                file: "019a5555-5555-7000-8000-000000000009.json",
+            })
+        );
+        assert_eq!(
+            JournalPath::legacy("events/legacy-box/notes.jsonl"),
+            Some(JournalEntryPath {
+                replica: "legacy-box",
+                kind: JournalOrder::Sequenced,
+                file: "notes.jsonl",
+            })
+        );
+        assert_eq!(
+            JournalPath::legacy("events/legacy-box/claims/UPPER.json"),
+            Some(JournalEntryPath {
+                replica: "legacy-box",
+                kind: JournalOrder::Attempt,
+                file: "UPPER.json",
+            })
+        );
+        assert_eq!(
+            JournalPath::legacy("events/aaaa0001/notes.jsonl"),
+            Some(JournalEntryPath {
+                replica: "aaaa0001",
+                kind: JournalOrder::Sequenced,
+                file: "notes.jsonl",
+            })
+        );
+        for rejected in [
+            "events//000001.jsonl",
+            "events/./000001.jsonl",
+            "events/../000001.jsonl",
+            "events/../claims/019a5555-5555-7000-8000-000000000009.json",
+            "events/legacy-box/.jsonl",
+            "events/legacy-box/claims/.json",
+            "events/legacy-box/claims/sub/a.json",
+            "events/legacy-box/notes.txt",
+            "manifest.json",
+        ] {
+            assert_eq!(JournalPath::parse(rejected), None, "{rejected}");
+        }
+        for canonical in [
+            "events/aaaa0001/000001.jsonl",
+            "events/aaaa0001/claims/019a5555-5555-7000-8000-000000000009.json",
+        ] {
+            assert_eq!(JournalPath::legacy(canonical), None, "{canonical}");
+        }
+
+        let missing = "019a5555-5555-7000-8000-000000000001";
+        let present = "019a5555-5555-7000-8000-000000000002";
+        let child = "019a5555-5555-7000-8000-000000000003";
+        let seg = format!(
+            "{{\"v\":1,\"id\":\"{present}\",\"replica\":\"aaaa0001\",\"deps\":[],\"op\":\"comment\",\"data\":{{}}}}\n\
+             {{\"v\":1,\"id\":\"{child}\",\"replica\":\"aaaa0001\",\"deps\":[\"{present}\",\"{missing}\"],\"op\":\"comment\",\"data\":{{}}}}\n"
+        );
+        let mut journal = Journal::new();
+        journal.add_segment(seg.as_bytes(), "aaaa0001", "events/aaaa0001/000001.jsonl");
+        let unresolved = journal.settled_view().unresolved_deps();
+        assert_eq!(
+            unresolved
+                .into_iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>(),
+            [missing]
+        );
     }
 }

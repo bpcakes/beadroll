@@ -1,6 +1,3 @@
-//! The sync repository's git environment: remove caller repository-location variables, set bead's
-//! identity, carry checkout transport settings and apply sync maintenance settings last.
-
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
@@ -12,12 +9,9 @@ use regex_lite::Regex;
 use crate::error::Error;
 use crate::runner::{Env, Output};
 
-/// The keys that say how git reaches remotes from the checkout (`git config --get-regexp`).
-pub const TRANSPORT_KEYS: &str =
+pub(crate) const TRANSPORT_KEYS: &str =
     r"^(core\.sshcommand|ssh\.variant|http\..+|credential\..+|url\..+\.(insteadof|pushinsteadof))$";
 
-/// Where the caller's repository is (`git rev-parse --local-env-vars`, less the `-c` settings, which
-/// stay the caller's): none of it may reach `sync.git`.
 pub const REPO_LOCATION_ENV: [&str; 14] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_OBJECT_DIRECTORY",
@@ -35,9 +29,6 @@ pub const REPO_LOCATION_ENV: [&str; 14] = [
     "GIT_QUARANTINE_PATH",
 ];
 
-/// `sync.git` is bead's own: no detached git maintenance racing the next command (bead repacks it
-/// itself, under the store lock), and what a fetch brings stays in the pack index-pack verified and
-/// wrote whole, never exploded into loose files.
 pub const SYNC_REPO_CONFIG: [(&str, &str); 4] = [
     ("gc.auto", "0"),
     ("gc.autoDetach", "false"),
@@ -45,48 +36,24 @@ pub const SYNC_REPO_CONFIG: [(&str, &str); 4] = [
     ("fetch.unpackLimit", "1"),
 ];
 
-/// The ssh command bead sets when the caller has none: a dead remote must fail, not hang.
 pub(crate) const DEFAULT_SSH_COMMAND: &str =
     "ssh -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2";
 
-/// Lists that an empty value clears (`credential.helper`, `http.extraHeader`, also per URL).
 static RESETTABLE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^(credential\.(.+\.)?helper|http\.(.+\.)?extraheader)$").ok());
 
-/// `env`, a link's ([`sync_env`]), with `settings` given after its `GIT_CONFIG_COUNT` settings: at
-/// command-line precedence, as `git -c KEY=VALUE` gives them, but in the environment, so that
-/// git's command stays its first argument, where the tests' wrappers and accounts look for it.
-pub fn with_settings(env: &Env, settings: &[(String, OsString)]) -> Env {
-    let mut vars = env.vars().clone();
-    let count_var = OsStr::new("GIT_CONFIG_COUNT");
-    // the count `sync_env` wrote, an integer it has checked has room for its own settings
-    let count = vars
-        .get(count_var)
-        .and_then(|value| value.to_str())
-        .and_then(|text| text.trim().parse::<i128>().ok())
-        .unwrap_or(0);
-    let at = |n: usize| count.saturating_add(i128::try_from(n).unwrap_or(i128::MAX));
-    for (index, (key, value)) in settings.iter().enumerate() {
-        let at = at(index);
-        vars.insert(format!("GIT_CONFIG_KEY_{at}").into(), key.into());
-        vars.insert(format!("GIT_CONFIG_VALUE_{at}").into(), value.clone());
-    }
-    vars.insert(count_var.into(), at(settings.len()).to_string().into());
-    env.with_vars(vars)
+pub fn with_settings(env: &Env, settings: &[(String, OsString)]) -> Result<Env, Error> {
+    let entries = settings
+        .iter()
+        .map(|(key, value)| (OsStr::new(key), value.as_os_str()));
+    env.with_vars(append_config(env.vars().clone(), entries)?)
 }
 
-/// Reads TRANSPORT_KEYS with git config when each link is created, so changes made while waiting
-/// for the store lock are observed.
 pub fn transport_settings(env: &Env) -> Result<Output, Error> {
     env.git(["config", "--null", "--get-regexp", TRANSPORT_KEYS])
         .run()
 }
 
-/// Checkout transport configuration, including repository, conditional-include and global
-/// settings. The private sync repository cannot see all of these itself. Apply them at
-/// command-line precedence in order, clearing resettable lists first to avoid duplicate
-/// transmission. A valueless key means true. Keys and values are carried as git gave them, bytes and
-/// all: a path or URL that is not UTF-8 reaches the sync repository as it is, never guessed at.
 pub fn transport_config(proc: &Output) -> Vec<(OsString, OsString)> {
     let mut rows = Vec::new();
     if proc.success() {
@@ -113,27 +80,54 @@ pub fn transport_config(proc: &Output) -> Vec<(OsString, OsString)> {
     resets
 }
 
-/// Rules for the caller's GIT_CONFIG_COUNT: a digit predicate determines whether settings are
-/// present, then exact integer parsing reads their count.
-pub struct CountRules<'a> {
-    /// Whether a string is nonempty and consists entirely of the caller's accepted digits.
-    pub is_digit: &'a dyn Fn(&str) -> bool,
-    /// The integer, or `None` when it is unreadable or does not fit an `i128`.
-    pub int: &'a dyn Fn(&str) -> Option<i128>,
+#[derive(Clone, Copy)]
+pub(crate) struct ConfigCount(u32);
+
+impl ConfigCount {
+    fn parse(value: &OsStr) -> Result<Self, Error> {
+        if value.is_empty() {
+            return Ok(Self(0));
+        }
+        value
+            .to_str()
+            .and_then(|text| text.trim().parse::<i32>().ok())
+            .and_then(|n| u32::try_from(n).ok())
+            .map(Self)
+            .ok_or_else(|| Error::ConfigCount(value.to_string_lossy().into_owned()))
+    }
+
+    pub(crate) fn normalize(vars: &mut BTreeMap<OsString, OsString>) -> Result<(), Error> {
+        if let Some(value) = vars.get_mut(OsStr::new("GIT_CONFIG_COUNT")) {
+            *value = Self::parse(value)?.0.to_string().into();
+        }
+        Ok(())
+    }
 }
 
-/// Builds the sync environment from the checkout's: remove repository-location variables; set
-/// GIT_DIR, disabled prompting, C locale and bead identity; append carried transport settings
-/// after the caller's GIT_CONFIG_COUNT entries; set default SSH only when absent; apply
-/// SYNC_REPO_CONFIG last.
-///
-/// An unreadable count returns [`Error::ConfigCount`] rather than silently dropping caller
-/// settings.
+fn append_config<'a>(
+    mut vars: BTreeMap<OsString, OsString>,
+    entries: impl IntoIterator<Item = (&'a OsStr, &'a OsStr)>,
+) -> Result<BTreeMap<OsString, OsString>, Error> {
+    let given = vars
+        .get(OsStr::new("GIT_CONFIG_COUNT"))
+        .cloned()
+        .unwrap_or_default();
+    let invalid = || Error::ConfigCount(given.to_string_lossy().into_owned());
+    let start = ConfigCount::parse(&given)?.0;
+    let mut indices = start..i32::MAX as u32;
+    for (key, value) in entries {
+        let at = indices.next().ok_or_else(invalid)?;
+        vars.insert(format!("GIT_CONFIG_KEY_{at}").into(), key.into());
+        vars.insert(format!("GIT_CONFIG_VALUE_{at}").into(), value.into());
+    }
+    vars.insert("GIT_CONFIG_COUNT".into(), indices.start.to_string().into());
+    Ok(vars)
+}
+
 pub fn sync_env(
     checkout: &Env,
     git_dir: &Path,
     carried: &[(OsString, OsString)],
-    rules: &CountRules<'_>,
 ) -> Result<Env, Error> {
     let mut env: BTreeMap<OsString, OsString> = checkout
         .vars()
@@ -159,33 +153,6 @@ pub fn sync_env(
     ] {
         set(name, OsStr::new(value));
     }
-    let count_var = OsStr::new("GIT_CONFIG_COUNT");
-    let refused = |value: &OsStr| Error::ConfigCount(value.to_string_lossy().into_owned());
-    // Only an all-digit count is parsed; missing or non-digit counts mean zero.
-    let given = env.get(count_var).cloned();
-    let count: i128 = match &given {
-        Some(value) => match value.to_str().filter(|text| (rules.is_digit)(text)) {
-            Some(text) => (rules.int)(text).ok_or_else(|| refused(value))?,
-            None => 0,
-        },
-        None => 0,
-    };
-    // the index `n` places after the caller's settings; a count without room for them is refused
-    let after = |count: i128, n: usize| {
-        i128::try_from(n)
-            .ok()
-            .and_then(|n| count.checked_add(n))
-            .ok_or_else(|| refused(given.as_deref().unwrap_or_default()))
-    };
-    for (index, (key, value)) in carried.iter().enumerate() {
-        let at = after(count, index)?;
-        env.insert(format!("GIT_CONFIG_KEY_{at}").into(), key.into());
-        env.insert(format!("GIT_CONFIG_VALUE_{at}").into(), value.into());
-    }
-    if !carried.is_empty() {
-        let total = after(count, carried.len())?;
-        env.insert(count_var.into(), total.to_string().into());
-    }
     let has = |name: &str| env.contains_key(OsStr::new(name));
     if !has("GIT_SSH_COMMAND")
         && !has("GIT_SSH")
@@ -193,32 +160,17 @@ pub fn sync_env(
     {
         env.insert("GIT_SSH_COMMAND".into(), DEFAULT_SSH_COMMAND.into());
     }
-    // A missing or empty count means zero; other values must parse as integers.
-    let count: i128 = match env.get(count_var) {
-        None => 0,
-        Some(value) if value.is_empty() => 0,
-        Some(value) => value
-            .to_str()
-            .and_then(|text| (rules.int)(text))
-            .ok_or_else(|| refused(value))?,
-    };
-    for (index, (key, value)) in SYNC_REPO_CONFIG.iter().enumerate() {
-        let at = after(count, index)?;
-        env.insert(format!("GIT_CONFIG_KEY_{at}").into(), (*key).into());
-        env.insert(format!("GIT_CONFIG_VALUE_{at}").into(), (*value).into());
-    }
-    let total = after(count, SYNC_REPO_CONFIG.len())?;
-    env.insert(count_var.into(), total.to_string().into());
-    Ok(checkout.with_vars(env))
+    let entries = carried
+        .iter()
+        .map(|(k, v)| (k.as_os_str(), v.as_os_str()))
+        .chain(SYNC_REPO_CONFIG.map(|(k, v)| (OsStr::new(k), OsStr::new(v))));
+    checkout.with_vars(append_config(env, entries)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A transport setting that is not UTF-8 (a cookie file's path, a URL's subsection) is carried
-    /// as git gave it, bytes and all, never with U+FFFD in place of what it could not decode; a
-    /// valueless key is true.
     #[test]
     fn transport_settings_are_carried_as_bytes() {
         let answered = Output {
@@ -245,12 +197,6 @@ mod tests {
         );
     }
 
-    /// ASCII numeric rules sufficient for these test cases.
-    const RULES: CountRules<'static> = CountRules {
-        is_digit: &|text| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()),
-        int: &|text| text.trim().parse::<i128>().ok(),
-    };
-
     fn checkout(vars: &[(&str, &str)]) -> Env {
         Env::new(
             vars.iter()
@@ -258,10 +204,24 @@ mod tests {
             None,
             std::env::temp_dir(),
         )
+        .unwrap()
     }
 
     fn get<'a>(env: &'a Env, name: &str) -> Option<&'a str> {
         env.var(name).and_then(OsStr::to_str)
+    }
+
+    #[test]
+    fn helpers_share_their_environment_until_variables_change() {
+        let env = checkout(&[("KEY", "local")]);
+        let helper = env.with_dir("/repo".into()).with_tmp("/tmp".into());
+        assert!(std::ptr::eq(env.vars(), helper.vars()));
+
+        let mut vars = helper.vars().clone();
+        vars.insert("KEY".into(), "remote".into());
+        let changed = helper.with_vars(vars).unwrap();
+        assert_eq!(get(&changed, "KEY"), Some("remote"));
+        assert_eq!(get(&env, "KEY"), Some("local"));
     }
 
     #[test]
@@ -278,7 +238,7 @@ mod tests {
             (OsString::from("credential.helper"), OsString::new()),
             (OsString::from("credential.helper"), OsString::from("store")),
         ];
-        let env = sync_env(&base, Path::new("/s/sync.git"), &carried, &RULES).unwrap();
+        let env = sync_env(&base, Path::new("/s/sync.git"), &carried).unwrap();
         assert_eq!(get(&env, "GIT_DIR"), Some("/s/sync.git"));
         assert_eq!(get(&env, "GIT_WORK_TREE"), None);
         assert_eq!(get(&env, "HOME"), Some("/h"));
@@ -291,8 +251,6 @@ mod tests {
         assert_eq!(get(&env, "GIT_SSH_COMMAND"), Some(DEFAULT_SSH_COMMAND));
     }
 
-    /// The pattern is held as an `Option`, since a library may not panic; a pattern that did not
-    /// compile would answer "not resettable" of every key, so this is where it fails.
     #[test]
     fn the_resettable_lists_pattern_compiles_and_matches_them() {
         let re = RESETTABLE.as_ref().expect("RESETTABLE compiles");
@@ -309,22 +267,21 @@ mod tests {
     #[test]
     fn a_caller_ssh_setting_suppresses_the_default() {
         for vars in [&[("GIT_SSH", "")][..], &[("GIT_SSH_COMMAND", "x")][..]] {
-            let env = sync_env(&checkout(vars), Path::new("/s"), &[], &RULES).unwrap();
+            let env = sync_env(&checkout(vars), Path::new("/s"), &[]).unwrap();
             assert_ne!(get(&env, "GIT_SSH_COMMAND"), Some(DEFAULT_SSH_COMMAND));
         }
         let carried = [(OsString::from("core.sshcommand"), OsString::from("ssh -v"))];
-        let env = sync_env(&checkout(&[]), Path::new("/s"), &carried, &RULES).unwrap();
+        let env = sync_env(&checkout(&[]), Path::new("/s"), &carried).unwrap();
         assert_eq!(get(&env, "GIT_SSH_COMMAND"), None);
     }
 
     #[test]
     fn counts_are_numbered_on_exactly() {
-        for (given, first, total) in [("007", "7", "11"), ("-3", "-3", "1"), ("-2", "-2", "2")] {
+        for (given, first, total) in [("007", "7", "11"), ("0", "0", "4")] {
             let env = sync_env(
                 &checkout(&[("GIT_CONFIG_COUNT", given)]),
                 Path::new("/s"),
                 &[],
-                &RULES,
             )
             .unwrap();
             assert_eq!(
@@ -334,29 +291,25 @@ mod tests {
             );
             assert_eq!(get(&env, "GIT_CONFIG_COUNT"), Some(total), "{given}");
         }
-        let near = (i128::MAX - 4).to_string();
+        let near = (i32::MAX - 4).to_string();
         let env = sync_env(
             &checkout(&[("GIT_CONFIG_COUNT", &near)]),
             Path::new("/s"),
             &[],
-            &RULES,
         );
         assert_eq!(
             get(&env.unwrap(), "GIT_CONFIG_COUNT"),
-            Some(i128::MAX.to_string().as_str())
+            Some(i32::MAX.to_string().as_str())
         );
     }
 
-    /// A count with no room for bead's own settings after it is refused, not wrapped or written
-    /// past what git can read.
     #[test]
     fn a_count_without_room_for_beads_settings_is_refused() {
-        let full = (i128::MAX - 3).to_string();
+        let full = (i32::MAX - 3).to_string();
         let error = sync_env(
             &checkout(&[("GIT_CONFIG_COUNT", &full)]),
             Path::new("/s"),
             &[],
-            &RULES,
         );
         assert!(matches!(error, Err(Error::ConfigCount(_))), "{error:?}");
     }
@@ -364,9 +317,29 @@ mod tests {
     #[test]
     fn settings_are_added_after_the_count_the_link_has() {
         let env = checkout(&[("GIT_CONFIG_COUNT", "5")]);
-        let added = with_settings(&env, &[("remote.r.url".to_owned(), OsString::from("u"))]);
+        let added =
+            with_settings(&env, &[("remote.r.url".to_owned(), OsString::from("u"))]).unwrap();
         assert_eq!(get(&added, "GIT_CONFIG_KEY_5"), Some("remote.r.url"));
         assert_eq!(get(&added, "GIT_CONFIG_COUNT"), Some("6"));
+    }
+
+    #[test]
+    fn transport_lookup_uses_the_normalized_count() {
+        let home = tempfile::tempdir().unwrap();
+        let base = crate::testing::clean_env(
+            Some(home.path()),
+            home.path(),
+            &[
+                ("GIT_CONFIG_COUNT", &" 1 ".into()),
+                ("GIT_CONFIG_KEY_0", &"http.useragent".into()),
+                ("GIT_CONFIG_VALUE_0", &"from caller".into()),
+            ],
+        );
+        let output = transport_settings(&base).unwrap();
+        assert!(output.success(), "{output:?}");
+        assert!(
+            transport_config(&output).contains(&("http.useragent".into(), "from caller".into()))
+        );
     }
 
     #[test]
@@ -375,17 +348,67 @@ mod tests {
             &checkout(&[("GIT_CONFIG_COUNT", " 2 ")]),
             Path::new("/s"),
             &[],
-            &RULES,
         )
         .unwrap();
         assert_eq!(get(&env, "GIT_CONFIG_KEY_2"), Some("gc.auto"));
         assert_eq!(get(&env, "GIT_CONFIG_COUNT"), Some("6"));
-        let error = sync_env(
-            &checkout(&[("GIT_CONFIG_COUNT", "x")]),
-            Path::new("/s"),
-            &[],
-            &RULES,
+        for invalid in ["x", "-3", "2147483648"] {
+            let vars = BTreeMap::from([("GIT_CONFIG_COUNT".into(), invalid.into())]);
+            assert!(matches!(Env::new(vars.clone(), None, std::env::temp_dir()),
+                Err(Error::ConfigCount(value)) if value == invalid));
+            assert!(
+                matches!(env.with_vars(vars), Err(Error::ConfigCount(value)) if value == invalid)
+            );
+        }
+    }
+
+    #[test]
+    fn carried_settings_share_single_pass_config_count_rules() {
+        let carried = [(OsString::from("http.sslverify"), OsString::from("false"))];
+        let (home, repo) = crate::testing::bare("sha1");
+        let git_dir = Path::new(repo.var("GIT_DIR").expect("bare repository path"));
+        repo.git(["config", "--local", "http.sslverify", "true"])
+            .check()
+            .unwrap();
+        let base = crate::testing::clean_env(
+            Some(home.path()),
+            home.path(),
+            &[
+                ("GIT_CONFIG_COUNT", &" 2 ".into()),
+                ("GIT_CONFIG_KEY_0", &"user.name".into()),
+                ("GIT_CONFIG_VALUE_0", &"alice".into()),
+                ("GIT_CONFIG_KEY_1", &"user.email".into()),
+                ("GIT_CONFIG_VALUE_1", &"a@example".into()),
+            ],
         );
-        assert!(matches!(error, Err(Error::ConfigCount(_))));
+        let env = sync_env(&base, git_dir, &carried).unwrap();
+        assert_eq!(get(&env, "GIT_CONFIG_KEY_0"), Some("user.name"));
+        assert_eq!(get(&env, "GIT_CONFIG_VALUE_0"), Some("alice"));
+        assert_eq!(get(&env, "GIT_CONFIG_KEY_2"), Some("http.sslverify"));
+        assert_eq!(get(&env, "GIT_CONFIG_KEY_3"), Some("gc.auto"));
+        assert_eq!(get(&env, "GIT_CONFIG_COUNT"), Some("7"));
+
+        let visible = env
+            .git(["config", "--get-all", "http.sslverify"])
+            .check()
+            .unwrap();
+        assert_eq!(visible.stdout, b"true\nfalse\n");
+
+        let full = checkout(&[("GIT_CONFIG_COUNT", &i32::MAX.to_string())]);
+        assert!(matches!(
+            with_settings(&full, &[("remote.r.url".into(), "u".into())]),
+            Err(Error::ConfigCount(_))
+        ));
+
+        let tight = (i32::MAX - 4).to_string();
+        let overflow = sync_env(
+            &checkout(&[("GIT_CONFIG_COUNT", &tight)]),
+            git_dir,
+            &carried,
+        );
+        assert!(
+            matches!(overflow, Err(Error::ConfigCount(_))),
+            "{overflow:?}"
+        );
     }
 }

@@ -1,6 +1,3 @@
-//! The event builders the replay modules share. Each is kept whole, with the ids it mints: the
-//! tests built on one rely on the order of its ids, so each lives in a module of its own.
-
 use std::collections::BTreeSet;
 
 use beadroll_core::id::EventId;
@@ -23,12 +20,13 @@ pub(crate) fn event_id(text: &str) -> EventId {
     EventId::parse(text).unwrap()
 }
 
-/// Events numbered by the caller: ids `019a4444-4444-7000-8000-<number>`, in sequenced journals.
+pub(crate) fn with(event: &Json, name: &str, value: Json) -> Json {
+    serial::with(event, &[name], value)
+}
+
 pub(crate) mod numbered {
     use super::*;
 
-    /// Event `number`: id `019a4444-4444-7000-8000-<number>`, about `issue` (itself when
-    /// `None`).
     pub(crate) fn event(
         number: u64,
         op: &str,
@@ -38,11 +36,7 @@ pub(crate) mod numbered {
         data: Json,
     ) -> Json {
         let id = format!("019a4444-4444-7000-8000-{number:012x}");
-        let event = Event::new(&id, op).replica(replica).deps(deps).data(data);
-        match issue {
-            Some(issue) => event.issue(issue).json(),
-            None => event.json(),
-        }
+        serial::built(&id, op, replica, deps, issue, data)
     }
 
     pub(crate) fn journal(events: &[&Json]) -> Journal {
@@ -55,11 +49,9 @@ pub(crate) mod numbered {
     }
 }
 
-/// Events numbered as a fixture makes them: ids `019a1111-1111-7000-8000-<serial>`, each in its writer's journal, some detached as an attempt file's are.
 pub(crate) mod serial {
     use super::*;
 
-    /// Events with ids `019a1111-1111-7000-8000-<serial>`, numbered as they are made.
     pub(crate) struct Fixture {
         serial: u64,
     }
@@ -74,7 +66,6 @@ pub(crate) mod serial {
             format!("019a1111-1111-7000-8000-{:012x}", self.serial)
         }
 
-        /// An event about `issue` (itself when `None`), written by `replica`, naming `deps`.
         pub(crate) fn event(
             &mut self,
             op: &str,
@@ -87,7 +78,6 @@ pub(crate) mod serial {
             built(&id, op, replica, deps, issue, data)
         }
 
-        /// `init`, and the create of `ex-one`, titled `survivor`.
         pub(crate) fn base(&mut self) -> (Json, Json) {
             let init = self.event("init", "a", &[], None, json!({"prefix": "ex"}));
             let data = json!({"key": "ex-one", "fields": {"title": "survivor"}});
@@ -96,7 +86,6 @@ pub(crate) mod serial {
         }
     }
 
-    /// Event `id` as the fixture writes it.
     pub(crate) fn built(
         id: &str,
         op: &str,
@@ -112,7 +101,19 @@ pub(crate) mod serial {
         }
     }
 
-    /// `event` with the member at `path` set to `value`.
+    /// Returns a comment whose only dependency is the issue's creation.
+    pub(crate) fn first_comment(id: &str, replica: &str, create: &Json, text: &str) -> Json {
+        let issue = id_of(create);
+        built(
+            id,
+            "comment",
+            replica,
+            &[issue],
+            Some(issue),
+            json!({"text": text}),
+        )
+    }
+
     pub(crate) fn with(event: &Json, path: &[&str], value: Json) -> Json {
         let mut event = event.clone();
         let mut at = &mut event;
@@ -129,8 +130,6 @@ pub(crate) mod serial {
         event
     }
 
-    /// A settled journal of `events`, each in its writer's journal; the `detached` ones unsequenced, as
-    /// an attempt file's events are.
     pub(crate) fn journal(events: &[Json], detached: &BTreeSet<String>) -> Journal {
         let mut journal = Journal::new();
         for event in events {
@@ -155,7 +154,6 @@ pub(crate) mod serial {
         replay(journal(events, &BTreeSet::new())).unwrap()
     }
 
-    /// The texts of an issue's comments, in order.
     pub(crate) fn texts(state: &State, create: &Json) -> Vec<String> {
         let issue = state.issue(uid(create)).unwrap();
         issue
@@ -167,7 +165,6 @@ pub(crate) mod serial {
             .collect()
     }
 
-    /// The exported id of the comment that says `text`, on the record `key`.
     pub(crate) fn exported_comment(state: &State, key: &str, text: &str) -> Value {
         let records = state.hydrated().unwrap().export_records();
         let record = records
@@ -183,11 +180,9 @@ pub(crate) mod serial {
     }
 }
 
-/// Events with an actor, numbered as a fixture makes them: ids `019a3333-3333-7000-8000-<serial>`, each in the journal of the machine named beside it.
 pub(crate) mod actors {
     use super::*;
 
-    /// Whose issue an event names: itself, another, or none (no `issue` member at all).
     #[derive(Clone, Copy)]
     pub(crate) enum Target<'a> {
         Itself,
@@ -195,14 +190,27 @@ pub(crate) mod actors {
         Omitted,
     }
 
-    /// Events with fixed UUIDv7s, numbered in the order they are made.
     pub(crate) struct Fixture {
+        prefix: &'static str,
+        key: &'static str,
         serial: u64,
     }
 
     impl Fixture {
         pub(crate) fn new() -> Fixture {
-            Fixture { serial: 0 }
+            Fixture {
+                prefix: "019a3333-3333",
+                key: "ex-one",
+                serial: 0,
+            }
+        }
+
+        pub(crate) fn scoped() -> Fixture {
+            Fixture {
+                prefix: "019a1111-1111",
+                key: "ex-ok",
+                serial: 0,
+            }
         }
 
         pub(crate) fn event(
@@ -214,7 +222,7 @@ pub(crate) mod actors {
             data: Json,
         ) -> Json {
             self.serial += 1;
-            let eid = format!("019a3333-3333-7000-8000-{:012x}", self.serial);
+            let eid = format!("{}-7000-8000-{:012x}", self.prefix, self.serial);
             let event = Event::new(&eid, op)
                 .replica(replica)
                 .deps(deps)
@@ -227,7 +235,6 @@ pub(crate) mod actors {
             }
         }
 
-        /// The tracker's init, and one issue, `ex-one`, titled `survivor`.
         pub(crate) fn base(&mut self) -> (Json, Json) {
             let init = self.event("init", "a", &[], Target::Itself, json!({"prefix": "ex"}));
             let create = self.event(
@@ -235,13 +242,12 @@ pub(crate) mod actors {
                 "a",
                 &[&json_id(&init)],
                 Target::Itself,
-                json!({"key": "ex-one", "fields": {"title": "survivor"}}),
+                json!({"key": (self.key), "fields": {"title": "survivor"}}),
             );
             (init, create)
         }
     }
 
-    /// A journal of `rows`, each event in the journal of the machine named beside it.
     pub(crate) fn add_all(rows: &[(&Json, &str)]) -> Journal {
         let mut journal = Journal::new();
         for (event, physical_replica) in rows {

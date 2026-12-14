@@ -1,26 +1,16 @@
-//! `State::dependents_of`, the issues that depend on each of several issues found in one pass over
-//! every issue's edges (roll-lqjj.20), against the reading every detail did on its own before:
-//! every issue in replay order, its edges sorted, those that name the one issue's uid. A detail
-//! made with it is `State::detail` of the issue alone, member for member and in the same order, for
-//! replay order that differs from uid and key order, several types between one pair, an edge added
-//! twice, removed edges, dependencies on keys and uids that are no issue's, closed and deleted
-//! sources, a key two machines minted, issues asked about twice or not at all, and random graphs.
-
 use beadroll_core::event::Field;
-use beadroll_core::json::{Format, write};
 use beadroll_core::state::{Issue, State};
+use beadroll_core::view::Dependents;
 use beadroll_test_support::events::{Event, id, state};
-use beadroll_test_support::{Json, json};
+use beadroll_test_support::values::Draws;
+use beadroll_test_support::{Json, compact_json, json};
 
-/// A history built event by event, each on machine `a` after the one before unless it says
-/// otherwise: the events and the number of the last.
 struct History {
     events: Vec<Json>,
     last: Option<String>,
 }
 
 impl History {
-    /// An `init` of prefix `dd`, numbered 1.
     fn new() -> History {
         let init = Event::new(&id(1), "init").data(json!({"prefix": "dd", "name": "dependents"}));
         History {
@@ -29,11 +19,12 @@ impl History {
         }
     }
 
-    /// Adds `event`, numbered `n`, on machine `replica`, after the last event; returns its id.
     fn add(&mut self, n: u64, replica: &str, op: &str, issue: Option<&str>, data: Json) -> String {
         let eid = id(n);
-        let deps: Vec<&str> = self.last.as_deref().into_iter().collect();
-        let mut event = Event::new(&eid, op).replica(replica).deps(&deps).data(data);
+        let mut event = Event::new(&eid, op)
+            .replica(replica)
+            .deps(self.last.as_slice())
+            .data(data);
         if let Some(issue) = issue {
             event = event.issue(issue);
         }
@@ -42,7 +33,6 @@ impl History {
         eid
     }
 
-    /// Creates the issue `key`, its event numbered `n`; returns its uid.
     fn create(&mut self, n: u64, key: &str) -> String {
         self.add(
             n,
@@ -53,7 +43,6 @@ impl History {
         )
     }
 
-    /// Adds a dependency of `kind` from `from` to `to`, numbered `n`.
     fn link(&mut self, n: u64, from: &str, to: &str, kind: &str) {
         self.add(
             n,
@@ -64,7 +53,6 @@ impl History {
         );
     }
 
-    /// Removes the dependency of `kind` from `from` to `to`, numbered `n`.
     fn unlink(&mut self, n: u64, from: &str, to: &str, kind: &str) {
         self.add(
             n,
@@ -80,13 +68,6 @@ impl History {
     }
 }
 
-/// A value as written, members in their order: `Json` equality does not see the order.
-fn text(value: &Json) -> String {
-    write(value, Format::COMPACT).unwrap()
-}
-
-/// What a detail listed as `issue`'s dependents before roll-lqjj.20: every issue in replay order,
-/// its edges sorted, those that name `issue`'s uid.
 fn reference(st: &State, issue: &Issue) -> Json {
     let uid = issue.uid().to_string();
     let mut found = Vec::new();
@@ -117,21 +98,40 @@ fn reference(st: &State, issue: &Issue) -> Json {
     Json::Array(found)
 }
 
-/// The details of `asked`, in its order, made with their dependents found once for all of them,
-/// and with readiness too (`State::details_of`), each against the issue's detail alone and its
-/// dependents against the reference; each one's dependents as `key type` pairs.
+#[track_caller]
+fn checked_detail(st: &State, issue: &Issue, dependents: &Dependents<'_>) -> Json {
+    let issue = issue.hydrated().unwrap();
+    let together = Json::from(st.detail_with(issue, dependents));
+    let alone = Json::from(st.detail(issue));
+    assert_eq!(
+        compact_json(&together),
+        compact_json(&alone),
+        "{}",
+        issue.as_issue().key()
+    );
+    together
+}
+
 fn agree(st: &State, asked: &[&Issue]) -> Vec<Vec<String>> {
     let dependents = st.dependents_of(asked.iter().copied());
     let details = st.details_of(asked.iter().copied());
     (asked.iter())
         .map(|issue| {
-            let together = Json::from(st.detail_with(issue.hydrated().unwrap(), &dependents));
-            let alone = Json::from(st.detail(issue.hydrated().unwrap()));
-            assert_eq!(text(&together), text(&alone), "{}", issue.key());
+            let together = checked_detail(st, issue, &dependents);
             let shared = Json::from(details.of(issue.hydrated().unwrap()));
-            assert_eq!(text(&shared), text(&alone), "{}", issue.key());
+            assert_eq!(
+                compact_json(&shared),
+                compact_json(&together),
+                "{}",
+                issue.key()
+            );
             let listed = &together["dependents"];
-            assert_eq!(text(listed), text(&reference(st, issue)), "{}", issue.key());
+            assert_eq!(
+                compact_json(listed),
+                compact_json(&reference(st, issue)),
+                "{}",
+                issue.key()
+            );
             (listed.as_array().unwrap().iter())
                 .map(|dep| {
                     let part = |name: &str| dep[name].as_str().unwrap_or("null").to_owned();
@@ -142,12 +142,10 @@ fn agree(st: &State, asked: &[&Issue]) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// Every issue of `st`, in replay order.
 fn every(st: &State) -> Vec<&Issue> {
     st.issues().collect()
 }
 
-/// The issue whose key is `key`.
 fn named<'s>(st: &'s State, key: &str) -> &'s Issue {
     st.resolve(key).unwrap()
 }
@@ -156,8 +154,6 @@ fn named<'s>(st: &'s State, key: &str) -> &'s Issue {
 fn dependents_keep_replay_order_where_uids_and_keys_sort_otherwise() {
     let mut h = History::new();
     let target = h.create(2, "dd-target");
-    // Each create names the one before as its cause, so replay applies them in the order made,
-    // whatever their ids: uids made later sort first, and keys sort in neither order.
     let late = h.create(90, "dd-m");
     let early = h.create(40, "dd-z");
     let middle = h.create(60, "dd-a");
@@ -178,8 +174,6 @@ fn several_types_between_one_pair_are_each_listed_once_in_sorted_order() {
     let target = h.create(2, "dd-target");
     let source = h.create(3, "dd-source");
     let other = h.create(4, "dd-other");
-    // added in an order that is not sorted, one of them twice, so that its tag set holds two
-    // additions; and an edge to another issue between them, which sorts among them by its target
     h.link(5, &source, &target, "related");
     h.link(6, &source, &other, "blocks");
     h.link(7, &source, &target, "blocks");
@@ -263,7 +257,6 @@ fn dependencies_on_what_is_no_issue_list_nobody_and_an_import_binds_when_its_key
                "dangling": [{"depends_on_id": "dd-later", "type": "related"},
                             {"depends_on_id": "dd-never", "type": "blocks"}]}),
     );
-    // an edge to a uid that names no issue
     let stray = id(1_000);
     h.link(3, &waiting, &stray, "blocks");
     let st = h.state();
@@ -291,7 +284,6 @@ fn dependencies_on_what_is_no_issue_list_nobody_and_an_import_binds_when_its_key
 fn a_key_two_machines_minted_keeps_each_copys_dependents_apart() {
     let mut h = History::new();
     let base = h.last.clone().unwrap();
-    // two machines mint dd-twin without seeing each other; the copy that sorts second is renamed
     let mut created = Vec::new();
     for (n, replica) in [(2, "a"), (3, "b")] {
         let eid = id(n);
@@ -302,7 +294,6 @@ fn a_key_two_machines_minted_keeps_each_copys_dependents_apart() {
         h.events.push(event.json());
         created.push(eid);
     }
-    // the source has seen both, so that its edges may name either
     let source = id(4);
     let event = Event::new(&source, "create")
         .deps(&[&created[0], &created[1]])
@@ -349,28 +340,20 @@ fn issues_asked_twice_or_not_at_all_get_the_detail_they_would_alone() {
             vec!["dd-source related"],
         ]
     );
-    // an issue the lookup was not made for is found on its own
     let made = st.dependents_of([source]);
-    assert_eq!(
-        text(&Json::from(
-            st.detail_with(target.hydrated().unwrap(), &made)
-        )),
-        text(&Json::from(st.detail(target.hydrated().unwrap())))
-    );
-    // and so is its readiness, however many issues the details were made for
+    checked_detail(&st, target, &made);
     for asked in [vec![source, other], vec![source], vec![]] {
         let details = st.details_of(asked.iter().copied());
         for issue in [target, other, source] {
             assert_eq!(
-                text(&Json::from(details.of(issue.hydrated().unwrap()))),
-                text(&Json::from(st.detail(issue.hydrated().unwrap()))),
+                compact_json(&Json::from(details.of(issue.hydrated().unwrap()))),
+                compact_json(&Json::from(st.detail(issue.hydrated().unwrap()))),
                 "{} among {} asked",
                 issue.key(),
                 asked.len()
             );
         }
     }
-    // nor is it given what was found in another state, even of the same issues
     h.link(
         8,
         &other.uid().to_string(),
@@ -379,12 +362,7 @@ fn issues_asked_twice_or_not_at_all_get_the_detail_they_would_alone() {
     );
     let later = h.state();
     let found = later.dependents_of(later.issues());
-    assert_eq!(
-        text(&Json::from(
-            st.detail_with(target.hydrated().unwrap(), &found)
-        )),
-        text(&Json::from(st.detail(target.hydrated().unwrap())))
-    );
+    checked_detail(&st, target, &found);
     let target_later = named(&later, "dd-target");
     assert_eq!(
         agree(&later, &[target_later]),
@@ -396,25 +374,7 @@ fn issues_asked_twice_or_not_at_all_get_the_detail_they_would_alone() {
     );
     let none = st.dependents_of([]);
     for issue in [target, other, source] {
-        assert_eq!(
-            text(&Json::from(
-                st.detail_with(issue.hydrated().unwrap(), &none)
-            )),
-            text(&Json::from(st.detail(issue.hydrated().unwrap())))
-        );
-    }
-}
-
-/// A deterministic generator, one linear congruential step a draw.
-struct Dice(u64);
-
-impl Dice {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        ((self.0 >> 33) % n as u64) as usize
+        checked_detail(&st, issue, &none);
     }
 }
 
@@ -427,16 +387,14 @@ fn random_graphs_agree_with_every_detail_read_on_its_own() {
         "discovered-from",
         "x-custom",
     ];
-    // how many dependents every issue lists, over all the graphs: they are not all empty
     let mut listed = 0;
     for seed in 0..60_u64 {
-        let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1));
+        let mut dice = Draws::graph(seed);
         let mut h = History::new();
         let mut n = 2;
         let mut uids = Vec::new();
         let count = 2 + dice.below(10);
         for at in 0..count {
-            // numbers drawn so that uid order differs from the order made
             let number = 10_000 + (dice.below(1_000) as u64) * 100 + at as u64;
             uids.push(h.create(number, &format!("dd-{}", count - at)));
         }

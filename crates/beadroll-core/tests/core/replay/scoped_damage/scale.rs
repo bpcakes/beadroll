@@ -1,6 +1,3 @@
-//! Replay at scale: thousands of seeded events across six machines, delivered in different
-//! orders. Assertions hold for every generated history.
-
 use std::collections::BTreeMap;
 
 use beadroll_core::event::{Field, REGISTERS};
@@ -9,60 +6,38 @@ use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::query::Edges;
 use beadroll_core::replay::replay;
 use beadroll_test_support::events::journal;
+use beadroll_test_support::values::Rng;
 use beadroll_test_support::{Json, json, json_id};
 
-use super::{Fixture, projection};
+use super::{Fixture, Itself, Named, projection};
 
-/// The draws the scale checks make, from the shared seeded generator: the same on every run.
-struct Rng(beadroll_test_support::values::Rng);
+fn chance(rng: &mut Rng, probability: f64) -> bool {
+    (rng.bits() >> 11) as f64 / (1_u64 << 53) as f64 <= probability
+}
 
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0.bits()
-    }
-
-    /// A number below `n`.
-    fn below(&mut self, n: usize) -> usize {
-        usize::try_from(self.next() % n as u64).unwrap()
-    }
-
-    /// True with probability `p`.
-    fn chance(&mut self, p: f64) -> bool {
-        (self.next() >> 11) as f64 / (1u64 << 53) as f64 <= p
-    }
-
-    /// One of `items`.
-    fn choice<'a, T>(&mut self, items: &'a [T]) -> &'a T {
-        &items[self.below(items.len())]
-    }
-
-    /// `count` distinct orders of the six machines, drawn without repeats from all of them in their
-    /// lexicographic order.
-    fn orders(&mut self, count: usize) -> Vec<Vec<&'static str>> {
-        let mut all: Vec<Vec<&'static str>> = vec![Vec::new()];
-        for _ in 0..MACHINES.len() {
-            let mut longer = Vec::new();
-            for order in &all {
-                for machine in MACHINES.iter().filter(|m| !order.contains(m)) {
-                    let mut next = order.clone();
-                    next.push(machine);
-                    longer.push(next);
-                }
+fn orders(rng: &mut Rng, count: usize) -> Vec<Vec<&'static str>> {
+    let mut all: Vec<Vec<&'static str>> = vec![Vec::new()];
+    for _ in 0..MACHINES.len() {
+        let mut longer = Vec::new();
+        for order in &all {
+            for machine in MACHINES.iter().filter(|m| !order.contains(m)) {
+                let mut next = order.clone();
+                next.push(machine);
+                longer.push(next);
             }
-            all = longer;
         }
-        for at in 0..count {
-            let pick = at + self.below(all.len() - at);
-            all.swap(at, pick);
-        }
-        all.truncate(count);
-        all
+        all = longer;
     }
+    for at in 0..count {
+        let pick = at + rng.below(all.len() - at);
+        all.swap(at, pick);
+    }
+    all.truncate(count);
+    all
 }
 
 const MACHINES: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
 
-/// The events of `rows`, machine by machine in `order`, each machine's in its own order.
 fn build(rows: &[(Json, &str)], order: &[&str]) -> Journal {
     let mut j = Journal::new();
     for machine in order {
@@ -73,18 +48,16 @@ fn build(rows: &[(Json, &str)], order: &[&str]) -> Journal {
     j
 }
 
-/// The 3,600 events of the mixed-envelope test: on every machine, five of each six invalid one way
-/// or another, the sixth a valid comment. Also the number of valid comments.
 fn mixed_envelope_rows(f: &mut Fixture, rng: &mut Rng) -> (Vec<(Json, &'static str)>, usize) {
-    let (init, create) = f.fixture();
+    let (init, create) = f.base();
     let uid = json_id(&create);
     let mut rows = vec![(init, "a"), (create, "a")];
     let mut heads: BTreeMap<&str, String> = BTreeMap::from([("a", uid.clone())]);
     let mut valid_comments = 0;
     for n in 0..3600 {
-        let machine = *rng.choice(&MACHINES);
+        let machine = *rng.pick(&MACHINES).unwrap();
         let mut deps = vec![heads.get(machine).cloned().unwrap_or_else(|| uid.clone())];
-        if rng.chance(0.2) {
+        if chance(rng, 0.2) {
             deps.extend(
                 heads
                     .iter()
@@ -99,24 +72,24 @@ fn mixed_envelope_rows(f: &mut Fixture, rng: &mut Rng) -> (Vec<(Json, &'static s
                 "comment",
                 machine,
                 &deps,
-                Some(&uid),
+                Named(&uid),
                 json!(["invalid type"]),
             ),
-            1 => f.event("unknown_operation", machine, &deps, Some(&uid), text),
+            1 => f.event("unknown_operation", machine, &deps, Named(&uid), text),
             2 => with(
-                f.event("comment", machine, &deps, Some(&uid), text),
+                f.event("comment", machine, &deps, Named(&uid), text),
                 "v",
                 json!(2),
             ),
             3 => with(
-                f.event("comment", machine, &deps, Some(&uid), text),
+                f.event("comment", machine, &deps, Named(&uid), text),
                 "actor",
                 json!(["invalid type"]),
             ),
-            4 => f.event("set", machine, &deps, Some(&uid), json!({"fields": []})),
+            4 => f.event("set", machine, &deps, Named(&uid), json!({"fields": []})),
             _ => {
                 valid_comments += 1;
-                f.event("comment", machine, &deps, Some(&uid), text)
+                f.event("comment", machine, &deps, Named(&uid), text)
             }
         };
         heads.insert(machine, json_id(&event));
@@ -134,8 +107,8 @@ fn with(mut event: Json, name: &str, value: Json) -> Json {
 
 #[test]
 fn six_machine_3600_mixed_envelope_events_are_scoped_and_deterministic() {
-    let mut rng = Rng(beadroll_test_support::values::Rng::new(901_834));
-    let mut f = Fixture::new();
+    let mut rng = Rng::new(901_834);
+    let mut f = Fixture::scoped();
     let (rows, valid_comments) = mixed_envelope_rows(&mut f, &mut rng);
     let uid = json_id(&rows[1].0);
     let base = build(&rows, &MACHINES);
@@ -153,22 +126,22 @@ fn six_machine_3600_mixed_envelope_events_are_scoped_and_deterministic() {
         valid_comments
     );
     let expected = projection(base);
-    for order in rng.orders(18) {
+    for order in orders(&mut rng, 18) {
         assert_eq!(projection(build(&rows, &order)), expected, "{order:?}");
     }
 }
 
 #[test]
 fn deep_valid_dependency_graph_does_not_overflow_cycle_scan() {
-    let mut f = Fixture::new();
-    let (init, first) = f.fixture();
+    let mut f = Fixture::scoped();
+    let (init, first) = f.base();
     let mut last = json_id(&first);
     let mut issues = vec![last.clone()];
     let mut events = vec![init, first];
     for n in 0..1500 {
         let data =
             json!({"key": (format!("ex-chain-{n}")), "fields": {"title": (format!("chain {n}"))}});
-        let event = f.event("create", "a", &[&last], None, data);
+        let event = f.event("create", "a", &[&last], Itself, data);
         last = json_id(&event);
         issues.push(last.clone());
         events.push(event);
@@ -178,7 +151,7 @@ fn deep_valid_dependency_graph_does_not_overflow_cycle_scan() {
             "dep_add",
             "a",
             &[&last],
-            Some(&pair[0]),
+            Named(&pair[0]),
             json!({"to": (pair[1].as_str()), "type": "blocks"}),
         );
         last = json_id(&event);
@@ -189,20 +162,21 @@ fn deep_valid_dependency_graph_does_not_overflow_cycle_scan() {
     assert!(st.cycles(Edges::WaitsFor).is_empty());
 }
 
-/// The payload of event `n` of the convergence test: a register written, a label added or removed,
-/// or a comment.
 fn valid_payload(rng: &mut Rng, n: usize) -> (&'static str, Json) {
-    let op = *rng.choice(&["set", "label_add", "label_remove", "comment"]);
+    let op = *rng
+        .pick(&["set", "label_add", "label_remove", "comment"])
+        .unwrap();
     let data = match op {
         "set" => {
-            let field = *rng.choice(&REGISTERS);
+            let field = *rng.pick(&REGISTERS).unwrap();
             let value = match field {
                 Field::Priority => json!(i64::try_from(n % 5).unwrap()),
                 Field::EstimatedMinutes => json!(i64::try_from(n % 180).unwrap()),
                 Field::IssueType => json!("task"),
                 Field::Title => json!(format!("value{}", n % 31)),
                 _ => rng
-                    .choice(&[Json::Null, json!(format!("value{}", n % 31))])
+                    .pick(&[Json::Null, json!(format!("value{}", n % 31))])
+                    .unwrap()
                     .clone(),
             };
             let fields = [(field.name().to_owned(), value)].into_iter().collect();
@@ -214,7 +188,6 @@ fn valid_payload(rng: &mut Rng, n: usize) -> (&'static str, Json) {
     (op, data)
 }
 
-/// Each event's ancestors, as a set of positions in the list of events.
 #[derive(Clone, Default)]
 struct Bits(Vec<u64>);
 
@@ -242,9 +215,8 @@ impl Bits {
     }
 }
 
-/// The 6,000 valid events of the convergence test, and the exact ancestors of each.
 fn converging_events(f: &mut Fixture, rng: &mut Rng) -> (Vec<Json>, Vec<Bits>) {
-    let (init, create) = f.fixture();
+    let (init, create) = f.base();
     let uid = json_id(&create);
     let mut ancestry = vec![Bits::default(), Bits::default()];
     ancestry[1].insert(0);
@@ -253,20 +225,20 @@ fn converging_events(f: &mut Fixture, rng: &mut Rng) -> (Vec<Json>, Vec<Bits>) {
     let mut events = vec![init, create];
     let mut heads: Vec<(&str, String)> = vec![("a", uid.clone())];
     for n in 0..5998 {
-        let machine = *rng.choice(&MACHINES);
+        let machine = *rng.pick(&MACHINES).unwrap();
         let own = heads
             .iter()
             .find(|(m, _)| *m == machine)
             .map(|(_, head)| head.clone());
         let mut deps = vec![own.unwrap_or_else(|| uid.clone())];
         for (m, head) in &heads {
-            if *m != machine && rng.chance(0.08) {
+            if *m != machine && chance(rng, 0.08) {
                 deps.push(head.clone());
             }
         }
         let (op, data) = valid_payload(rng, n);
         let refs: Vec<&str> = deps.iter().map(String::as_str).collect();
-        let event = f.event(op, machine, &refs, Some(&uid), data);
+        let event = f.event(op, machine, &refs, Named(&uid), data);
         let mut ancestors = Bits::default();
         for dep in &deps {
             let at = index[dep];
@@ -286,8 +258,8 @@ fn converging_events(f: &mut Fixture, rng: &mut Rng) -> (Vec<Json>, Vec<Bits>) {
 
 #[test]
 fn valid_six_machine_6000_events_converge_and_ancestry_is_exact() {
-    let mut rng = Rng(beadroll_test_support::values::Rng::new(901_833));
-    let mut f = Fixture::new();
+    let mut rng = Rng::new(901_833);
+    let mut f = Fixture::scoped();
     let (events, ancestry) = converging_events(&mut f, &mut rng);
     let base = journal(&events);
     let expected = projection(base.clone());
@@ -304,11 +276,10 @@ fn valid_six_machine_6000_events_converge_and_ancestry_is_exact() {
             "{later} saw {earlier}"
         );
     }
-    // Arbitrary interleaving of complete machine journals, preserving each journal's bytes.
     let written: std::collections::HashMap<EventId, &Json> = (events.iter())
         .map(|event| (EventId::parse(&json_id(event)).unwrap(), event))
         .collect();
-    for order in rng.orders(36) {
+    for order in orders(&mut rng, 36) {
         let mut j = Journal::new();
         for machine in &order {
             for eid in base

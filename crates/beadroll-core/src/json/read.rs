@@ -1,39 +1,24 @@
-//! Reads JSON into a [`Value`] with serde_json (roll-lqjj.53). What a text may hold is serde_json's
-//! strict JSON: UTF-8 throughout, a lone surrogate (escaped or as raw bytes) refused, `NaN`,
-//! `Infinity` and a number beyond a float refused, at most [`MAX_DEPTH`] levels of arrays and
-//! objects. An integer that fits a `u64` or an `i64` is exact; one beyond them, which bead never
-//! writes, arrives as a float, and so does `-0`, as serde_json reads it (`-0.0`). A repeated key
-//! keeps its last value at its first place.
-
 use std::fmt;
 
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use super::{Int, Object, Value};
 
-/// Maximum array and object nesting accepted by readers: serde_json's recursion limit, well above
-/// the 100 levels an event may use (`MAX_NESTING`). An event written with more was never valid.
 pub const MAX_DEPTH: usize = 127;
 
-/// A text read as JSON.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Parsed {
-    /// The value.
     pub value: Value,
 }
 
-/// Why a text cannot be read as JSON: serde_json's diagnostic, with its line and column.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct ParseError(String);
 
-/// Reads `bytes` as one JSON document, whitespace around it allowed, nothing else.
 pub fn parse(bytes: &[u8]) -> Result<Parsed, ParseError> {
     deserialize(bytes).map(|value| Parsed { value })
 }
 
-/// Reads `bytes` as one JSON document straight into a `T`, whitespace around it allowed, nothing
-/// else: what [`parse`] reads, taken by `T`'s own visitor rather than built as a value.
 pub(crate) fn deserialize<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, ParseError> {
     serde_json::from_slice(bytes).map_err(|error| ParseError(error.to_string()))
 }
@@ -44,7 +29,6 @@ impl<'de> Deserialize<'de> for Value {
     }
 }
 
-/// Builds a [`Value`] from whatever the deserializer finds, each object once, by key as written.
 struct ValueVisitor;
 
 impl<'de> Visitor<'de> for ValueVisitor {
@@ -97,7 +81,6 @@ impl<'de> Visitor<'de> for ValueVisitor {
     fn visit_map<A: MapAccess<'de>>(self, mut members: A) -> Result<Value, A::Error> {
         let mut out = Object::with_capacity(members.size_hint().unwrap_or(0));
         while let Some((key, value)) = members.next_entry::<String, Value>()? {
-            // a repeated key keeps its first place and takes the last value
             out.insert(key, value);
         }
         Ok(Value::Object(Box::new(out)))
@@ -139,7 +122,6 @@ mod tests {
             Value::from(i64::MIN)
         );
         assert_eq!(compact(b"[18446744073709551615]"), "[18446744073709551615]");
-        // beyond u64 and below i64: a float, and never an error, since bead writes neither
         assert_eq!(
             parse(b"18446744073709551616").unwrap().value,
             Value::Float(18_446_744_073_709_551_616.0)
@@ -183,7 +165,6 @@ mod tests {
             message(b"\"\xff\""),
             "invalid unicode code point at line 1 column 2"
         );
-        // a lone surrogate, escaped or as the raw bytes ED A0 80, is not text
         assert_eq!(
             message(b"\"a\\ud800b\""),
             "unexpected end of hex escape at line 1 column 9"

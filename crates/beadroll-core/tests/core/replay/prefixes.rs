@@ -1,13 +1,10 @@
-//! A tracker's prefix in its keys: rendered as `str_of` renders it, and `None` for a tracker no
-//! `init` named, as Python's f-string made those keys; a bare suffix resolves under it.
-
+use beadroll_core::id::EventId;
 use beadroll_core::json::Value;
 use beadroll_core::replay::replay;
 use beadroll_core::state::State;
 use beadroll_test_support::events::{Event, id, journal};
 use beadroll_test_support::json;
 
-/// The tracker an `init` with `init` as its data (none without) and one issue keyed `key` make.
 fn tracker(init: Option<Value>, key: &str) -> State {
     let mut events = Vec::new();
     if let Some(data) = init {
@@ -23,32 +20,30 @@ fn tracker(init: Option<Value>, key: &str) -> State {
     replay(journal(&events)).unwrap()
 }
 
-#[test]
-fn a_bare_suffix_resolves_under_the_prefix_init_named() {
-    let state = tracker(Some(json!({"prefix": "ex"})), "ex-one");
-    assert_eq!(state.key_prefix(), "ex");
+#[track_caller]
+fn assert_prefix(init: Option<Value>, prefix: &str) {
+    let key = format!("{prefix}-one");
+    let state = tracker(init, &key);
+    assert_eq!(state.key_prefix(), prefix);
     assert_eq!(
         state.resolve("one").map(|issue| issue.key()),
-        Some("ex-one")
+        Some(key.as_str())
     );
-    assert!(state.mint_key("seed", None).unwrap().starts_with("ex-"));
+    let minted = state.mint_key(EventId::from_u128(2), None).unwrap();
+    assert!(minted.starts_with(&format!("{prefix}-")), "{minted}");
+}
+
+#[test]
+fn a_bare_suffix_resolves_under_the_prefix_init_named() {
+    assert_prefix(Some(json!({"prefix": "ex"})), "ex");
 }
 
 #[test]
 fn a_prefix_that_is_not_text_is_rendered_as_str_of_renders_it() {
-    let state = tracker(Some(json!({"prefix": 5})), "5-one");
-    assert_eq!(state.key_prefix(), "5");
-    assert_eq!(state.resolve("one").map(|issue| issue.key()), Some("5-one"));
-    assert!(state.mint_key("seed", None).unwrap().starts_with("5-"));
+    assert_prefix(Some(json!({"prefix": 5})), "5");
 }
 
 #[test]
 fn a_tracker_no_init_named_keys_its_issues_under_none() {
-    let state = tracker(None, "None-one");
-    assert_eq!(state.key_prefix(), "None");
-    assert_eq!(
-        state.resolve("one").map(|issue| issue.key()),
-        Some("None-one")
-    );
-    assert!(state.mint_key("seed", None).unwrap().starts_with("None-"));
+    assert_prefix(None, "None");
 }

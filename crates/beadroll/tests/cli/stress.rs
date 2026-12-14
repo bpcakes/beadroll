@@ -1,44 +1,76 @@
-//! Two slow six-machine stress models run thousands of commands against one remote and check
-//! reference state or invariants. Run them with `cargo nextest run -p beadroll --run-ignored only
-//! -E 'test(/^stress::/)'`.
-//!
-//! Soft partitions replace selected remote operations with reads or offline claims. Backoff
-//! remains the protocol's own. Checks use [`replayed`] and [`viewed`] to read each machine's
-//! store, so machines run [`crate::rust_only`]. [`Rng`] preserves established seeded command
-//! sequences. The reference model is sequential; each wave of the concurrency model has six
-//! workers. Independent checkpoint reads run one thread per machine ([`each`]).
-
 pub(crate) use seeded_random::Rng;
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::path::Path;
 
-use crate::commands::fixtures::machine_settings;
-use beadroll_core::json::{Format, Object, write};
+use beadroll_core::json::{Format, write};
 use beadroll_core::replay::replay;
 use beadroll_core::state::State;
 use beadroll_store::{Workspace, load_journal, view};
-use beadroll_test_support::{Json, Machine, Run, Sandbox, parse_json};
+use beadroll_test_support::{Json, Machine, Run, Sandbox, parse_json, reported_code};
 
-/// The machines of a model: `NAME0` to `NAME5`, each running the Rust `bead`.
-pub(crate) fn machines(sandbox: &Sandbox, name: &str) -> Vec<Machine> {
-    (0..6)
-        .map(|n| crate::rust_only(sandbox, &format!("{name}{n}")))
-        .collect()
+use crate::fixtures::words;
+
+const MACHINES: usize = 6;
+
+fn seed_machines<const N: usize>(
+    sandbox: &Sandbox,
+    prefix: &str,
+    groups: [(&str, usize); N],
+) -> (Vec<Machine>, [Vec<String>; N]) {
+    let machines: Vec<_> = (0..MACHINES)
+        .map(|n| crate::rust_only(sandbox, &format!("{prefix}{n}")))
+        .collect();
+    let first = &machines[0];
+    first.bead(["init", "--prefix", prefix]);
+    let keys = groups.map(|(title, count)| {
+        (0..count)
+            .map(|n| first.create(&format!("{title} {n}")))
+            .collect()
+    });
+    for machine in &machines {
+        machine.sync();
+    }
+    (machines, keys)
 }
 
-/// `parts` as owned words: a command line for [`run_json`].
-pub(crate) fn words<const N: usize>(parts: [&str; N]) -> Vec<String> {
-    parts.map(str::to_owned).to_vec()
+fn random_update(rng: &mut Rng, key: &str, notes: &str, labels: &[&str]) -> Vec<String> {
+    let priority = rng.below(5).to_string();
+    let edit = *rng.choice(&["--add-label", "--remove-label"]);
+    let label = *rng.choice(labels);
+    words([
+        "update",
+        key,
+        "--notes",
+        notes,
+        "--priority",
+        &priority,
+        edit,
+        label,
+    ])
 }
 
-/// `bead ARGS --json` from `machine`, as the models' `m.run(*args, "--json")`.
-pub(crate) fn run_json(machine: &Machine, args: &[String]) -> Run {
-    machine.run(args.iter().map(String::as_str).chain(["--json"]))
+fn expected_error(run: &Run, row: &dyn std::fmt::Debug, extra: &[&str]) -> String {
+    let code =
+        reported_code(run).unwrap_or_else(|| panic!("{row:?}: unstructured error: {}", run.stderr));
+    let domain = matches!(
+        code.as_str(),
+        "ISSUE_NOT_FOUND"
+            | "VALIDATION"
+            | "STATUS_CONFLICT"
+            | "ALREADY_CLAIMED"
+            | "NOT_OWNER"
+            | "CLAIMED_BY_OTHER"
+            | "CYCLE"
+    );
+    assert!(
+        domain || extra.contains(&code.as_str()),
+        "{row:?}: {}",
+        run.stderr
+    );
+    code
 }
 
-/// What a successful `bead ... --json` printed; output that is not JSON fails the model.
 pub(crate) fn reply(run: &Run, context: &dyn std::fmt::Debug) -> Json {
     parse_json(&run.stdout).unwrap_or_else(|error| {
         panic!(
@@ -48,12 +80,10 @@ pub(crate) fn reply(run: &Run, context: &dyn std::fmt::Debug) -> Json {
     })
 }
 
-/// Sorted-key JSON used to compare machine results.
 pub(crate) fn sorted(value: &Json) -> String {
     write(value, Format::SORTED_ASCII).expect("bead's JSON writes back")
 }
 
-/// Whether the issue's status is disputed.
 pub(crate) fn status_disputed(issue: &Json) -> bool {
     issue
         .get("conflicts")
@@ -61,14 +91,11 @@ pub(crate) fn status_disputed(issue: &Json) -> bool {
         .is_some()
 }
 
-/// `bead show KEYS --json` from `machine`: every issue in `keys`, in full.
 pub(crate) fn details(machine: &Machine, keys: &[String]) -> Json {
     let args = std::iter::once("show").chain(keys.iter().map(String::as_str));
-    machine.bead(args).expect("bead show prints a list")
+    machine.expect_json(args)
 }
 
-/// `f(n, machine)` for every machine at once, a thread each: the answers in the machines' order.
-/// A thread's panic is the caller's, its message kept.
 pub(crate) fn each<'m, R, F>(machines: &'m [Machine], f: F) -> Vec<R>
 where
     R: Send,
@@ -85,35 +112,25 @@ where
     })
 }
 
-/// What a scoped thread returned; its panic, re-raised with its own message, if it panicked.
 pub(crate) fn joined<R>(thread: std::thread::ScopedJoinHandle<'_, R>) -> R {
     thread
         .join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
-/// Opens the machine's workspace in-process with that machine's home and store id.
 fn workspace(machine: &Machine) -> Workspace {
-    let settings = machine_settings(machine);
-    let store = machine.store();
-    let wid = store.file_name().and_then(OsStr::to_str);
-    let wid = wid.unwrap_or_else(|| panic!("{} names no workspace", store.display()));
-    Workspace::new(settings, wid, None, None, Object::new()).expect("the workspace")
+    beadroll_test_support::store::without_origin(machine, beadroll_store::Configuration::default())
 }
 
-/// The confirmed state from replaying the machine's journal.
 pub(crate) fn replayed(machine: &Machine) -> State {
     let journal = load_journal(&workspace(machine)).expect("the machine's journal");
     replay(journal).expect("the machine's journal replays")
 }
 
-/// The confirmed state with the machine's unconfirmed attempts listed on their issues.
 pub(crate) fn viewed(machine: &Machine) -> State {
     view(&workspace(machine)).expect("the machine's view")
 }
 
-/// Every claim `state` holds or has held: the ids of each issue's current claim and of its
-/// `claim_history`.
 pub(crate) fn realized(state: &State) -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
     for issue in state.issues() {
@@ -130,7 +147,6 @@ pub(crate) fn realized(state: &State) -> BTreeSet<String> {
     ids
 }
 
-/// The accepted claims `realized` lacks.
 pub(crate) fn missing<'a>(
     accepted: &'a BTreeSet<String>,
     realized: &BTreeSet<String>,
@@ -140,7 +156,6 @@ pub(crate) fn missing<'a>(
         .collect()
 }
 
-/// `path` read as JSON, when the file exists.
 pub(crate) fn json_file(path: &Path) -> Option<Json> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,

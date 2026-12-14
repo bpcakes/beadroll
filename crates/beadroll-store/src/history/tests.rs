@@ -1,28 +1,20 @@
-//! History cache results against an uncached journal, including invalidation and damaged caches.
-
 use std::path::Path;
-use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use beadroll_core::json::Object;
-use beadroll_test_support::events::Event;
+use beadroll_core::json::Value;
+use beadroll_test_support::events::{Event, titled, writer_id};
 
 use super::*;
-use crate::{FileMode, Settings, append_events, encode_events, load_journal, write_atomic};
+use crate::{
+    FileMode, Settings, append_events, encode_events, load_journal, segment_files, write_atomic,
+};
 
 const MACHINE: &str = "0000aa01";
 
 fn workspace(home: &Path, build: &str) -> Workspace {
     let mut settings = Settings::at_home(home, Some("journal.before-read@always=sleep(0)"));
     settings.build = Some(build.to_owned());
-    Workspace::new(
-        Arc::new(settings),
-        "history-test",
-        None,
-        None,
-        Object::new(),
-    )
-    .unwrap()
+    crate::testing::workspace(settings, "history-test")
 }
 
 fn id(n: u128) -> String {
@@ -31,17 +23,12 @@ fn id(n: u128) -> String {
 }
 
 fn event(n: u128, parent: Option<u128>) -> Value {
-    let mut fields = Object::new();
-    fields.insert("title".into(), Value::from(format!("value {n}")));
-    let mut data = Object::new();
-    data.insert("fields".into(), Value::from(fields));
     let deps: Vec<String> = parent.into_iter().map(id).collect();
-    let deps: Vec<&str> = deps.iter().map(String::as_str).collect();
     Event::new(&id(n), "set")
         .replica(MACHINE)
         .deps(&deps)
         .issue(&id(1))
-        .data(Value::from(data))
+        .data(Value::from(titled(&format!("value {n}"))))
         .json()
 }
 
@@ -57,7 +44,6 @@ fn oracle(ws: &Workspace) -> Vec<HistoryEntry> {
 }
 
 fn settle_cache(ws: &Workspace) {
-    // A definite later tick without sleeps; the test controls this cache's timestamp.
     let later = UNIX_EPOCH + Duration::from_secs(4_000_000_000);
     crate::testing::set_modified(&ws.dir.join("history"), later);
 }
@@ -79,9 +65,9 @@ fn cached_as_journal(ws: &Workspace) {
 fn cached_history_invalidates_for_appends_replacements_rotations_and_removal() {
     let home = tempfile::tempdir().unwrap();
     let ws = workspace(home.path(), "one");
-    append_events(&ws, MACHINE, [event(1, None), event(2, Some(1))]).unwrap();
+    append_events(&ws, writer_id(MACHINE), [event(1, None), event(2, Some(1))]).unwrap();
     cached_as_journal(&ws);
-    append_events(&ws, MACHINE, [event(3, Some(2))]).unwrap();
+    append_events(&ws, writer_id(MACHINE), [event(3, Some(2))]).unwrap();
     cached_as_journal(&ws);
     let segment = segment_files(&ws).unwrap().remove(0);
     write_atomic(
@@ -112,7 +98,7 @@ fn cached_history_invalidates_for_appends_replacements_rotations_and_removal() {
 fn a_late_attempt_changes_causal_history_but_a_pending_attempt_does_not() {
     let home = tempfile::tempdir().unwrap();
     let ws = workspace(home.path(), "one");
-    append_events(&ws, MACHINE, [event(1, None), event(3, Some(2))]).unwrap();
+    append_events(&ws, writer_id(MACHINE), [event(1, None), event(3, Some(2))]).unwrap();
     cached_as_journal(&ws);
     let data = encode_events([event(2, Some(1))]).unwrap();
     write_atomic(
@@ -146,7 +132,7 @@ fn a_late_attempt_changes_causal_history_but_a_pending_attempt_does_not() {
 fn missing_truncated_corrupt_and_foreign_caches_are_rebuilt() {
     let home = tempfile::tempdir().unwrap();
     let ws = workspace(home.path(), "one");
-    append_events(&ws, MACHINE, [event(1, None)]).unwrap();
+    append_events(&ws, writer_id(MACHINE), [event(1, None)]).unwrap();
     cached_as_journal(&ws);
     let path = ws.dir.join("history");
     let bytes = std::fs::read(&path).unwrap();
@@ -171,7 +157,7 @@ fn missing_truncated_corrupt_and_foreign_caches_are_rebuilt() {
 fn an_unsettled_source_timestamp_cannot_validate_a_cache() {
     let home = tempfile::tempdir().unwrap();
     let ws = workspace(home.path(), "one");
-    append_events(&ws, MACHINE, [event(1, None)]).unwrap();
+    append_events(&ws, writer_id(MACHINE), [event(1, None)]).unwrap();
     history(&ws).unwrap();
     let segment = segment_files(&ws).unwrap().remove(0);
     let when = std::fs::metadata(segment).unwrap().modified().unwrap();

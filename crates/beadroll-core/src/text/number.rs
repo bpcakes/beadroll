@@ -1,26 +1,21 @@
-//! Numeric text accepted by `--limit`, `--estimate` and the `BEAD_*` settings (roll-lqjj.53.2):
-//! what Rust reads, whitespace around it allowed. An integer is an optional sign and ASCII digits
-//! within an `i128`; a float is what `f64` parses (`1e3`, `.5`, `5.`, `inf`, `nan`).
-
 use crate::json::Int;
 
-/// Whether `text` has at least one character and every character is an ASCII digit.
-pub fn is_digits(text: &str) -> bool {
+pub fn is_ascii_digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// An exact decimal integer with an optional sign and whitespace around it, within an `i128`.
-pub fn parse_integer(text: &str) -> Option<Int> {
-    let trimmed = text.trim();
-    let digits = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
-    if !is_digits(digits) {
+pub fn parse_ascii_integer<N: std::str::FromStr>(text: &str) -> Option<N> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    if !is_ascii_digits(digits) {
         return None;
     }
-    trimmed.parse().ok().map(Int::from_i128)
+    text.parse().ok()
 }
 
-/// A decimal number, `inf`, `infinity` or `nan` in any case, with an optional sign and whitespace
-/// around it. Overflow produces infinity.
+pub fn parse_integer(text: &str) -> Option<Int> {
+    text.trim().parse().ok().map(Int::from_i128)
+}
+
 pub fn parse_float(text: &str) -> Option<f64> {
     text.trim().parse().ok()
 }
@@ -28,6 +23,17 @@ pub fn parse_float(text: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_integers_use_only_digits_and_a_possible_minus_sign() {
+        assert_eq!(parse_ascii_integer::<i128>("-007"), Some(-7));
+        assert_eq!(parse_ascii_integer::<u64>("-0"), None);
+        assert_eq!(parse_ascii_integer::<u64>("007"), Some(7));
+        assert_eq!(parse_ascii_integer::<u64>("18446744073709551616"), None);
+        for bad in ["", "-", "+1", " 1", "1\n", "1_0", "٣", "--1"] {
+            assert_eq!(parse_ascii_integer::<i128>(bad), None, "{bad:?}");
+        }
+    }
 
     #[test]
     fn integers_are_signed_ascii_digits_with_whitespace_around() {
@@ -92,8 +98,8 @@ mod tests {
 
     #[test]
     fn digits_are_ascii_digits() {
-        assert!(is_digits("123") && is_digits("0"));
-        assert!(!is_digits("") && !is_digits(" 1") && !is_digits("1.0"));
-        assert!(!is_digits("\u{663}") && !is_digits("\u{b2}"));
+        assert!(is_ascii_digits("123") && is_ascii_digits("0"));
+        assert!(!is_ascii_digits("") && !is_ascii_digits(" 1") && !is_ascii_digits("1.0"));
+        assert!(!is_ascii_digits("\u{663}") && !is_ascii_digits("\u{b2}"));
     }
 }

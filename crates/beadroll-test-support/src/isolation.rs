@@ -1,15 +1,9 @@
-//! Exercise real fixture callers in a child test process whose Git environment points elsewhere.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::{UNDER_TEST, git, machine::scrubbed};
 
-/// Run named tests from the current test binary under inherited repository and object routing.
-/// Each must pass without changing any file in an unrelated repository with staged work. Only
-/// the child receives the hostile environment: tests in this process remain isolated. This
-/// helper needs no bead binary; tests that run bead choose their own through their fixtures.
 pub fn assert_git_isolation(tests: &[&str]) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
@@ -36,8 +30,6 @@ pub fn assert_git_isolation(tests: &[&str]) {
     let before = snapshot(&root);
     let test_binary = std::env::current_exe().unwrap();
     let mut environment = scrubbed(std::env::vars_os());
-    // This process runs tests, whose fixtures still need the caller's binary selection.
-    // Machine removes the selector when it starts bead itself.
     if let Some(selected) = std::env::var_os(UNDER_TEST) {
         environment.insert(UNDER_TEST.into(), selected);
     }
@@ -85,8 +77,6 @@ pub fn assert_git_isolation(tests: &[&str]) {
     }
 }
 
-/// Every file's bytes, including the index, configuration, refs and objects. Symlinks are recorded
-/// without following them, so even a template's link cannot take the probe outside its sandbox.
 fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn visit(root: &Path, at: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
         for entry in std::fs::read_dir(at).unwrap() {

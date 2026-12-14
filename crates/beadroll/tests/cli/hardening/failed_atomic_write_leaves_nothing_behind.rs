@@ -1,33 +1,18 @@
-//! G48: an atomic write that fails leaves no temporary file behind, in the checkout or in the
-//! store, and its error names the file the user gave.
-//!
-//! G48: write_atomic leaves `.NAME.PID.tmp` behind when the write, fsync or rename fails: beside an
-//! `export -o` target in the user's checkout, and under pending/ and events/ in the store.
-
+use crate::fixtures::error_message;
+use beadroll_test_support::{Machine, Run, Sandbox, descendants, ulimit_block};
 use std::path::Path;
-use std::process::{Command, Stdio};
 
-use beadroll_test_support::{
-    Machine, Run, Sandbox, UNPROFILED, descendants, parse_json, ulimit_block,
-};
-
-/// Machine g48, its tracker initialised with the prefix `ex`, and the keys
-/// of the six issues it creates, each titled with a hundred `x`.
 fn setup(sandbox: &Sandbox) -> (Machine, Vec<String>) {
-    let m = Machine::new(sandbox, "g48");
-    m.bead(["init", "--prefix", "ex"]);
+    let m = Machine::new(sandbox, "atomic").initialized("ex");
     let keys = (0..6)
         .map(|n| {
             let title = format!("issue {n} {}", "x".repeat(100));
-            let created = m.bead(["create", &title]).expect("create prints the issue");
-            created["id"].as_str().expect("the issue's id").to_owned()
+            m.create(&title)
         })
         .collect();
     (m, keys)
 }
 
-/// `leftovers`: every file under `root` whose name matches `.*.tmp`, relative to `root`,
-/// sorted.
 fn leftovers(root: &Path) -> Vec<String> {
     let mut paths = Vec::new();
     paths.extend(descendants(root));
@@ -43,63 +28,18 @@ fn leftovers(root: &Path) -> Vec<String> {
     found
 }
 
-/// The code and message of a failed `--json` call; a crash or other output is
-/// reported as such, with all of its standard error.
-fn error(run: &Run) -> (String, String) {
-    let document = parse_json(&run.stderr).ok();
-    let error = document.as_ref().and_then(|d| d.get("error"));
-    let code = error.and_then(|e| e.get("code"));
-    let message = error.and_then(|e| e.get("message"));
-    match (code, message) {
-        (Some(code), Some(message)) => {
-            let text = |value: &beadroll_test_support::Json| {
-                value
-                    .as_str()
-                    .map_or_else(|| format!("{value:?}"), str::to_owned)
-            };
-            (text(code), text(message))
-        }
-        _ if run.crashed() => ("CRASH".to_owned(), run.stderr.clone()),
-        _ => (format!("rc {}", run.returncode()), run.stderr.clone()),
-    }
-}
-
-/// Runs `bead ARGS --json` under a file-size limit of `kib` KiB. SIGXFSZ is ignored so a
-/// partial write fails with EFBIG instead of killing bead. Measure the shell's block size in
-/// `dir` before translating the limit, since `ulimit -f` units vary by platform. The profile an
-/// instrumented bead writes at exit would hit the limit too ([`UNPROFILED`]): these runs write
-/// none.
 fn limited(machine: &Machine, dir: &Path, kib: u64, args: &[&str]) -> Run {
     let blocks = kib * 1024 / ulimit_block(dir);
-    let output = Command::new("/bin/sh")
-        .args(["-c", &format!("ulimit -f {blocks} && exec \"$@\""), "sh"])
-        .arg(machine.executable())
-        .args(args)
-        .arg("--json")
-        .current_dir(machine.checkout())
-        .env_clear()
-        .envs(machine.env(None, "codex"))
-        .envs([UNPROFILED])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    Run {
-        status: output.status,
-        stdout: String::from_utf8(output.stdout).expect("UTF-8 output"),
-        stderr: String::from_utf8(output.stderr).expect("UTF-8 errors"),
-    }
+    super::refusals_of_the_system::limited(machine, &format!("-f {blocks}"), args)
 }
 
-/// G48: `export -o DIR` fails at the rename; a full copy of the export stays in the checkout as
-/// `.DIR.PID.tmp`, and the IO message names that temporary file instead of DIR.
 #[test]
 fn export_onto_a_directory_leaves_no_copy_and_names_the_target() {
     let sandbox = crate::sandbox();
     let (m, _) = setup(&sandbox);
     std::fs::create_dir(m.checkout().join("out")).unwrap();
-    let failed = m.run(["export", "-o", "out", "--json"]);
-    let (code, message) = error(&failed);
-    assert_eq!(code, "IO", "{message}");
+    let failed = m.run_json(["export", "-o", "out"]);
+    let message = error_message(&failed, "IO");
     assert_eq!(
         leftovers(m.checkout()),
         Vec::<String>::new(),
@@ -112,25 +52,20 @@ fn export_onto_a_directory_leaves_no_copy_and_names_the_target() {
     assert!(message.contains("out"), "{message}");
 }
 
-/// G48: an export that fails part way (file-size limit standing in for a full volume) leaves
-/// the partial `.NAME.PID.tmp` in the checkout, and a later successful export does not remove
-/// it.
 #[test]
 fn export_that_cannot_be_written_whole_leaves_nothing() {
     let sandbox = crate::sandbox();
     let (m, _) = setup(&sandbox);
     let failed = limited(&m, sandbox.root(), 1, &["export", "-o", "big.jsonl"]);
-    let (code, message) = error(&failed);
-    assert_eq!(code, "IO", "{message}");
+    error_message(&failed, "IO");
     assert!(!m.checkout().join("big.jsonl").exists());
-    // nothing left by the failed write itself, rather than swept by the next
     assert_eq!(
         leftovers(m.checkout()),
         Vec::<String>::new(),
         "the failed export left a copy"
     );
     let again = m.run(["export", "-o", "big.jsonl"]);
-    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    again.assert_ok();
     assert_eq!(
         leftovers(m.checkout()),
         Vec::<String>::new(),
@@ -138,9 +73,6 @@ fn export_that_cannot_be_written_whole_leaves_nothing() {
     );
 }
 
-/// G48: a claim whose receipt or attempt cannot be written whole leaves
-/// `.ID.command|json.PID.tmp` under pending/; nothing ever sweeps it, not even a later
-/// successful sync.
 #[test]
 fn failed_store_write_leaves_no_temporary_file() {
     let sandbox = crate::sandbox();
@@ -150,15 +82,14 @@ fn failed_store_write_leaves_no_temporary_file() {
     let big = big.to_str().expect("a UTF-8 path");
     let args = ["update", &keys[0], "--claim", "--description-file", big];
     let failed = limited(&m, sandbox.root(), 16, &args);
-    let (code, message) = error(&failed);
-    assert_eq!(code, "IO", "{message}");
+    error_message(&failed, "IO");
     assert_eq!(
         leftovers(&m.store()),
         Vec::<String>::new(),
         "the failed write left its file"
     );
-    let synced = m.run(["sync", "--json"]);
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    let synced = m.run_json(["sync"]);
+    synced.assert_ok();
     assert_eq!(
         leftovers(&m.store()),
         Vec::<String>::new(),

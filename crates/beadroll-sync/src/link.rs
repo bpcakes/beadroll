@@ -1,15 +1,3 @@
-//! A coordination ref reached through a private bare repository. Its history holds only manifest
-//! and journal objects, with no code commits or objects reachable.
-//!
-//! A link owns persistent cat-file, hash-object, mktree and update-ref processes. Uncertain
-//! answers fall back to standalone git; processes end with the link or repository rebuild.
-//! After a fetch the head it brought is kept and the process's own fetch ref deleted in one ref
-//! transaction, in two calls only when the transaction cannot answer ([`Link::keep_fetched`]).
-//!
-//! The journal memo avoids hashing unchanged files (roll-lqjj.1). Publication reuses a remembered
-//! blob only while file identity matches and the blob is known present: this link created it or
-//! the last merged tree references it. The resulting tree is identical to hashing every file.
-
 mod asked;
 mod fetch;
 mod helpers;
@@ -19,7 +7,10 @@ mod publish;
 mod read;
 mod write;
 
-pub(crate) use merge::Merged;
+#[cfg(test)]
+pub(crate) use merge::drop_probe as merge_drop_probe;
+pub(crate) use merge::{MergeFacts, MergeProgress, Merged};
+pub(crate) use publish::PublishFailure;
 pub use publish::PublishMode;
 
 use std::collections::HashMap;
@@ -27,103 +18,54 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::PathBuf;
 
-use beadroll_core::json::{Object, Value};
+use beadroll_core::json::Object;
 use beadroll_git::{
-    CountRules, Env, IoError, local_damage, normalize_remote, sync_env, transport_config,
+    Env, IoError, ObjectFormat, Oid, local_damage, normalize_remote, sync_env, transport_config,
     transport_settings, with_settings,
 };
 use beadroll_store::{
-    Endpoint, Memo, Workspace, claim_files, dir_entries, has_suffix, hex_token, layout,
-    private_dir, relative, relative_name, segment_files,
+    Endpoint, Memo, Workspace, dir_entries, has_suffix, hex_token, layout, private_dir,
 };
 
+use crate::counts;
 use crate::error::Error;
 use crate::tx::Spent;
 
 use self::helpers::Helpers;
 use self::known::KnownObjects;
 
-/// Whether a remote has its own configured push URL.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PushUrl {
-    /// Only a URL: a push goes through git's `pushInsteadOf` rewrites, as `git push NAME` would.
     Rewrite,
-    /// The remote's own push URL, set as `pushurl` too, which git does not rewrite.
     Explicit,
 }
 
-/// The coordination ref on one remote, and what the last exchange with it found.
 #[derive(Debug)]
 pub struct Link<'a> {
     ws: &'a Workspace,
-    /// The remote, as git is given it.
-    pub url: OsString,
-    /// Whether that is the remote's own push URL, which a push goes to as `git push NAME` goes
-    /// there, without `pushInsteadOf` ([`Endpoint`]).
-    own_push_url: bool,
-    /// The name git knows the remote by in this link's commands ([`defining_remote`]).
+    endpoint: Endpoint,
     remote_name: String,
-    /// The name of the remote it was chosen by, when it was ([`Endpoint`]).
-    name: Option<OsString>,
-    /// The coordination ref.
     pub ref_name: String,
-    /// The private bare repository, `<ws>/sync.git`.
     pub git_dir: PathBuf,
-    /// The environment its git runs in.
     pub env: Env,
-    object_format: Option<String>,
-    /// What git said about the last push that did not go through.
-    pub last_error: String,
-    /// What the remote holds, by path: lines per segment, one per attempt file.
-    pub remote_counts: HashMap<String, usize>,
-    /// Paths whose local copy differed from the published one: kept beside it, replaced.
+    object_format: Option<ObjectFormat>,
+    pub(crate) last_error: String,
+    pub(crate) remote_counts: HashMap<String, usize>,
     pub forks: Vec<String>,
-    /// This machine's pending attempts the last merge found accepted.
-    pub confirmed: Vec<String>,
-    /// Their events.
-    pub confirmed_events: Vec<Value>,
-    /// Where `sync.git` was set aside after damage, once per command.
-    pub rebuilt: Option<String>,
-    /// The commit the last publish left the remote at.
-    pub last_commit: Option<String>,
-    /// Independent reader, fetch-writer, publication-batch and ref-writer lifetimes.
+    pub(crate) rebuilt: Option<String>,
+    pub last_commit: Option<Oid>,
     helpers: Helpers,
-    /// What is remembered of the store's journal files: read again by each merge, under the store
-    /// lock, added to as files are hashed, counted and written, and written back when it changed.
     memo: Option<Memo>,
-    /// Object-presence evidence from this repository and the last merged tip.
     known: KnownObjects,
-    /// The store's journal files this link has handed to `hash-object`, by path, in order: a file
-    /// whose remembered blob it could use is not among them.
     pub hashed: Vec<String>,
-    /// Unchanged claims directories named directly in publication trees, without mktree input.
     pub reused_trees: Vec<String>,
-    /// How many keys the store's state had renamed when a merge that was asked to count them
-    /// first read it ([`Link::merge_from`]).
-    pub(crate) renames_before: Option<usize>,
-    /// The public merge API cannot return its view. Retain only disposable state until the next
-    /// merge or this link's destruction; internal rounds never read or reuse it.
     retained: Spent,
 }
 
-/// The environment a link to `ws`'s remote runs git in ([`sync_env`], with `GIT_DIR` its
-/// `sync.git`), starting at the top of the checkout when there is one: bead reads a relative remote
-/// path from there wherever it runs, and git reads one it makes of a rewritten URL (`insteadOf`,
-/// `pushInsteadOf`) from where it starts.
 fn link_env(ws: &Workspace) -> Result<Env, Error> {
     let settings = &ws.settings;
     let carried = transport_config(&transport_settings(&settings.git)?);
-    let int = |text: &str| beadroll_core::text::parse_integer(text).map(|n| n.as_i128());
-    let rules = CountRules {
-        is_digit: &beadroll_core::text::is_digits,
-        int: &int,
-    };
-    let env = sync_env(
-        &settings.git,
-        &ws.dir.join(layout::SYNC_GIT),
-        &carried,
-        &rules,
-    )?;
+    let env = sync_env(&settings.git, &ws.dir.join(layout::SYNC_GIT), &carried)?;
     Ok(if let Some(top) = settings.toplevel()? {
         env.with_dir(top)
     } else {
@@ -131,14 +73,12 @@ fn link_env(ws: &Workspace) -> Result<Env, Error> {
     })
 }
 
-/// `env` with `name` a remote at `url` ([`with_settings`]), with `url` as its push URL too when it
-/// is a remote's own push URL: git, given `name`, reads `url` as a remote's URL, never as the name
-/// of another remote, which a URL spelled like one would be as an argument (one of the checkout's
-/// remotes, or one the configuration it inherits defines), and rewrites it as it does that
-/// remote's (`insteadOf`, and for a push `pushInsteadOf` unless it is the remote's own push URL),
-/// as for `git fetch NAME` and `git push NAME`. `name` is made for the link, so that no
-/// configuration defines that remote already: its URLs would be added to.
-pub(crate) fn defining_remote(env: &Env, name: &str, url: &OsStr, own_push_url: PushUrl) -> Env {
+pub(crate) fn defining_remote(
+    env: &Env,
+    name: &str,
+    url: &OsStr,
+    own_push_url: PushUrl,
+) -> Result<Env, Error> {
     let keys: &[&str] = match own_push_url {
         PushUrl::Explicit => &["url", "pushurl"],
         PushUrl::Rewrite => &["url"],
@@ -147,15 +87,9 @@ pub(crate) fn defining_remote(env: &Env, name: &str, url: &OsStr, own_push_url: 
         .iter()
         .map(|key| (format!("remote.{name}.{key}"), url.to_owned()))
         .collect();
-    with_settings(env, &settings)
+    Ok(with_settings(env, &settings)?)
 }
 
-/// `Ok` unless git would fetch `remote` from one repository and push it to another: a
-/// `url.<base>.pushInsteadOf` rule that rewrites its URL for a push alone, when the remote has no
-/// push URL of its own. bead reads back what it publishes, so that each fetch would miss what the
-/// push wrote, and every sync would end `SYNC_CONFLICT` after its rounds; this is `CONFIG`, at
-/// once. The rules are the checkout's, which every link carries in `env`, applied as git applies
-/// them ([`rewrite`]), for this check alone: bead hands git the URL as written.
 fn one_repository(ws: &Workspace, env: &Env, remote: &Endpoint) -> Result<(), Error> {
     if remote.own_push_url {
         return Ok(());
@@ -190,17 +124,15 @@ fn one_repository(ws: &Workspace, env: &Env, remote: &Endpoint) -> Result<(), Er
     let fetched = rewrite(&fetch_rules, url).unwrap_or_else(|| url.to_vec());
     let (fetched, pushed) = (OsString::from_vec(fetched), OsString::from_vec(pushed));
     let cwd = &ws.settings.cwd;
-    // one repository whatever port each reaches it on (https on 443, ssh on 2222, as a forge serves
-    // them): only a host or a path that differs is another place
     let place = |url: &OsStr| place(url, cwd);
     if place(&fetched) == place(&pushed) {
         return Ok(());
     }
-    let shown = |url: &OsStr| url.to_string_lossy().into_owned();
-    let named = remote
-        .name
-        .as_deref()
-        .map_or_else(|| shown(&remote.url), shown);
+    let shown = beadroll_git::display_remote_text;
+    let named = remote.name.as_deref().map_or_else(
+        || shown(&remote.url),
+        |name| name.to_string_lossy().into_owned(),
+    );
     Err(Error::Store(beadroll_store::Error::Config(format!(
         "{named} fetches from {} and pushes to {} (a url.*.pushInsteadOf rule): bead reads back \
          what it publishes, so it needs one repository: set remote.{named}.pushurl, or drop the rule",
@@ -209,49 +141,82 @@ fn one_repository(ws: &Workspace, env: &Env, remote: &Endpoint) -> Result<(), Er
     ))))
 }
 
-/// Where `url` reaches, as [`one_repository`] compares places: normalised as the URL-derived id
-/// reads a remote, without a URL's port (`ssh://host:2222/…`). Scp syntax has no port
-/// (`host:2222/r` is the path `2222/r`), so its normalised form is kept whole.
 fn place(url: &OsStr, cwd: &std::path::Path) -> Vec<u8> {
     let normalized = normalize_remote(url, cwd);
     if url.as_bytes().windows(3).any(|w| w == b"://") {
-        return without_port(&normalized);
+        let portless = without_port(url.as_bytes());
+        return home_as_root(normalize_remote(OsStr::from_bytes(&portless), cwd).as_bytes());
     }
     if beadroll_git::is_local_path(url) {
         return normalized.into_vec();
     }
-    // scp's `host:PATH` is `ssh://host/PATH`: its colon read as the slash, whatever follows it
-    let bytes = normalized.as_bytes();
-    match bytes.iter().position(|b| *b == b':') {
-        Some(colon) if !bytes[..colon].contains(&b'/') => {
-            let path = bytes[colon + 1..]
-                .strip_prefix(b"/")
-                .unwrap_or(&bytes[colon + 1..]);
-            [&bytes[..colon], b"/", path].concat()
-        }
-        _ => bytes.to_vec(),
+    match scp_as_ssh(beadroll_git::strip_text_bytes(url.as_bytes())) {
+        Some(ssh) => place(OsStr::from_bytes(&ssh), cwd),
+        None => normalized.into_vec(),
     }
 }
 
-/// `normalized`, a remote as `normalize_remote` gives it, without a port after its host
-/// (`host:2222/o/r` is `host/o/r`); a local path as it is.
-fn without_port(normalized: &OsStr) -> Vec<u8> {
-    let bytes = normalized.as_bytes();
-    if bytes.starts_with(b"/") {
-        return bytes.to_vec();
+fn home_as_root(place: &[u8]) -> Vec<u8> {
+    if place.starts_with(b"/") {
+        return place.to_vec();
     }
-    let host_end = bytes.iter().position(|b| *b == b'/').unwrap_or(bytes.len());
-    let (host, rest) = bytes.split_at(host_end);
-    match host.iter().rposition(|b| *b == b':') {
-        Some(colon) if host[colon + 1..].iter().all(u8::is_ascii_digit) => {
-            [&host[..colon], rest].concat()
-        }
-        _ => bytes.to_vec(),
+    let host_end = place.iter().position(|b| *b == b'/').unwrap_or(place.len());
+    match place[host_end..].strip_prefix(b"/~/") {
+        Some(path) => [&place[..host_end], b"/", path].concat(),
+        None => place.to_vec(),
     }
 }
 
-/// `url` rewritten by the one of `rules` (`(base, prefix)`, as `url.<base>.insteadOf = prefix`)
-/// whose prefix is the longest that begins it, as git chooses; `None` when none does.
+fn scp_as_ssh(url: &[u8]) -> Option<Vec<u8>> {
+    let user_end = (url.iter())
+        .position(|b| matches!(b, b'@' | b':' | b'/' | b'['))
+        .filter(|at| url[*at] == b'@')
+        .map_or(0, |at| at + 1);
+    let (user, rest) = url.split_at(user_end);
+    let host_end = if rest.starts_with(b"[") {
+        rest.iter().position(|b| *b == b']')? + 1
+    } else {
+        rest.iter().position(|b| matches!(b, b':' | b'/'))?
+    };
+    let (host, path) = rest.split_at(host_end);
+    let path = path.strip_prefix(b":")?;
+    if host.is_empty() {
+        return None;
+    }
+    let slash: &[u8] = if path.starts_with(b"/") { b"" } else { b"/" };
+    Some([b"ssh://", user, host, slash, path].concat())
+}
+
+fn without_port(url: &[u8]) -> Vec<u8> {
+    let Some(start) = url.windows(3).position(|w| w == b"://").map(|at| at + 3) else {
+        return url.to_vec();
+    };
+    let end = (url[start..].iter())
+        .position(|b| *b == b'/')
+        .map_or(url.len(), |at| start + at);
+    let authority = &url[start..end];
+    let host_start = authority
+        .iter()
+        .rposition(|b| *b == b'@')
+        .map_or(0, |at| at + 1);
+    let host = &authority[host_start..];
+    let after_host = if host.starts_with(b"[") {
+        host.iter()
+            .position(|b| *b == b']')
+            .map_or(host.len(), |at| at + 1)
+    } else {
+        host.iter().position(|b| *b == b':').unwrap_or(host.len())
+    };
+    let port = &host[after_host..];
+    match port.strip_prefix(b":") {
+        Some(digits) if digits.iter().all(u8::is_ascii_digit) => {
+            let cut = start + host_start + after_host;
+            [&url[..cut], &url[end..]].concat()
+        }
+        _ => url.to_vec(),
+    }
+}
+
 fn rewrite(rules: &[(&[u8], &[u8])], url: &[u8]) -> Option<Vec<u8>> {
     let (base, prefix) = (rules.iter())
         .filter(|(_, prefix)| !prefix.is_empty() && url.starts_with(prefix))
@@ -260,20 +225,16 @@ fn rewrite(rules: &[(&[u8], &[u8])], url: &[u8]) -> Option<Vec<u8>> {
 }
 
 impl<'a> Link<'a> {
-    /// Builds a link to the remote after checking its ref, using checkout transport settings
-    /// queried afresh at link creation, and that git fetches and pushes it at one repository.
     pub fn new(ws: &'a Workspace, remote: &Endpoint) -> Result<Link<'a>, Error> {
         let ref_name = ws.ref_name()?;
-        private_dir(&ws.dir)?;
+        private_dir(&ws.dir, &ws.settings.failpoints)?;
         let git_dir = ws.dir.join(layout::SYNC_GIT);
         let env = link_env(ws)?;
         one_repository(ws, &env, remote)?;
         Ok(Link {
             ws,
-            url: remote.url.clone(),
-            own_push_url: remote.own_push_url,
+            endpoint: remote.clone(),
             remote_name: format!("bead-{}", hex_token(12)),
-            name: remote.name.clone(),
             ref_name,
             git_dir,
             helpers: Helpers::new(&env),
@@ -282,32 +243,37 @@ impl<'a> Link<'a> {
             last_error: String::new(),
             remote_counts: HashMap::new(),
             forks: Vec::new(),
-            confirmed: Vec::new(),
-            confirmed_events: Vec::new(),
             rebuilt: None,
             last_commit: None,
             memo: None,
             known: KnownObjects::default(),
             hashed: Vec::new(),
             reused_trees: Vec::new(),
-            renames_before: None,
             retained: Spent::default(),
         })
     }
 
-    /// The remote, for messages.
-    pub fn url_text(&self) -> String {
-        self.url.to_string_lossy().into_owned()
+    pub(crate) fn url_text(&self) -> String {
+        beadroll_git::display_remote_text(&self.endpoint.url)
     }
 
-    /// This link's environment with its remote defined ([`defining_remote`]), for the gits that
-    /// reach it.
-    fn remote_env(&self) -> Env {
+    pub(crate) fn redact_output(&self, text: &str) -> String {
+        let raw = self.endpoint.url.to_string_lossy();
+        let safe = self.url_text();
+        let replaced = if raw.as_ref() != safe.as_str() {
+            text.replace(raw.as_ref(), &safe)
+        } else {
+            text.to_owned()
+        };
+        beadroll_git::redact_urls_in_text(&replaced)
+    }
+
+    fn remote_env(&self) -> Result<Env, Error> {
         defining_remote(
             &self.env,
             &self.remote_name,
-            &self.url,
-            if self.own_push_url {
+            &self.endpoint.url,
+            if self.endpoint.own_push_url {
                 PushUrl::Explicit
             } else {
                 PushUrl::Rewrite
@@ -315,17 +281,18 @@ impl<'a> Link<'a> {
         )
     }
 
-    /// The endpoint this link reaches, as it was chosen.
-    pub fn endpoint(&self) -> Endpoint {
-        Endpoint {
-            url: self.url.clone(),
-            own_push_url: self.own_push_url,
-            name: self.name.clone(),
-        }
+    pub(crate) fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
     }
 
-    /// `git ARGS` in `sync.git`, its output stripped; a failure that is damage to `sync.git`'s own
-    /// objects is [`Error::SyncRepoDamaged`].
+    fn git_oid(&self, args: &[&OsStr], input: Option<Vec<u8>>) -> Result<Oid, Error> {
+        Self::parse_oid(&self.git(args, input)?)
+    }
+
+    fn parse_oid(text: &str) -> Result<Oid, Error> {
+        Oid::parse(text).ok_or_else(|| Error::GitError("git returned an invalid object ID".into()))
+    }
+
     fn git(&self, args: &[&OsStr], input: Option<Vec<u8>>) -> Result<String, Error> {
         let mut git = self.env.git(args);
         if let Some(data) = input {
@@ -344,9 +311,12 @@ impl<'a> Link<'a> {
         }
     }
 
-    /// `git ARGS` in `sync.git`, whatever its exit status.
     fn run(&self, args: &[&OsStr]) -> Result<beadroll_git::Output, Error> {
         Ok(self.env.git(args).run()?)
+    }
+
+    fn run_input(&self, args: &[&OsStr], input: Vec<u8>) -> Result<beadroll_git::Output, Error> {
+        Ok(self.env.git(args).input(input).run()?)
     }
 
     fn damage(&self, said: &str) -> Error {
@@ -359,35 +329,28 @@ impl<'a> Link<'a> {
         ))
     }
 
-    /// Ends the gits this link keeps in `sync.git`, and forgets which blobs it holds and the memo
-    /// kept there: it is being set aside.
     fn before_replacement(&mut self) {
         self.helpers.stop();
         self.memo = None;
         self.known.before_replacement();
     }
 
-    /// What is remembered of the store's journal files, read when first needed.
     fn memo(&mut self) -> &mut Memo {
         let ws = self.ws;
         self.memo.get_or_insert_with(|| Memo::load(ws))
     }
 
-    /// Forgets every blob remembered and made: each file is hashed again when next needed.
     fn forget_blobs(&mut self) {
         self.memo().forget_blobs();
         self.known.forget_made();
     }
 
-    /// Writes the memo back if it changed. Lock held.
     fn save_memo(&mut self) {
         if let Some(memo) = &mut self.memo {
             memo.save(self.ws);
         }
     }
 
-    /// `sync.git` is a cache of what the remote holds and of `events/`: a damaged one is set aside,
-    /// kept for a look, and made again by the next fetch. Lock held.
     pub fn rebuild(&mut self) -> Result<(), Error> {
         self.before_replacement();
         let aside = self.git_dir.with_file_name(format!(
@@ -396,7 +359,7 @@ impl<'a> Link<'a> {
         ));
         match std::fs::rename(&self.git_dir, &aside) {
             Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {} // set aside already
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(IoError::at(&error, &aside).into()),
         }
         self.rebuilt = Some(aside.display().to_string());
@@ -405,11 +368,6 @@ impl<'a> Link<'a> {
         Ok(())
     }
 
-    /// Repacks `sync.git` when loose objects or packs have piled up: one pack, loose copies of
-    /// packed objects gone, unreachable loose objects older than an hour gone (an in-flight fetch's
-    /// are younger). Lock held, so no bead process of this store is writing; git's own maintenance
-    /// is off. A blob this link wrote may be gone afterwards, unless a tree it published holds it.
-    /// Whether it repacked: a repack git refused is no repack, and nothing is pruned after it.
     pub fn maintain(&mut self) -> Result<bool, Error> {
         let objects = self.git_dir.join("objects");
         let mut loose = 0usize;
@@ -424,14 +382,13 @@ impl<'a> Link<'a> {
         if (loose as i128) < settings.repack_loose && (packs as i128) < settings.repack_packs {
             return Ok(false);
         }
+        self.helpers.stop();
         let repacked = self.run(&[
             OsStr::new("repack"),
             "-a".as_ref(),
             "-d".as_ref(),
             "-q".as_ref(),
         ])?;
-        // the objects the repack moved are gone from where this link last made them, whether it
-        // finished or not
         self.known.forget_made();
         if !repacked.success() {
             return Ok(false);
@@ -440,69 +397,28 @@ impl<'a> Link<'a> {
         Ok(true)
     }
 
-    /// Events of this store the remote does not have, as of the last merge: each segment's lines
-    /// less the remote's, and each attempt file the remote lacks. A segment's lines are counted
-    /// only when the memo does not know them.
-    pub fn unpublished(&mut self) -> Result<i64, Error> {
+    #[cfg(test)]
+    pub(crate) fn unpublished(&mut self) -> Result<i64, Error> {
         let ws = self.ws;
         let memo = self.memo.get_or_insert_with(|| Memo::load(ws));
-        count_unpublished(ws, memo, &self.remote_counts)
+        counts::unpublished_with_remote(ws, memo, &self.remote_counts)
     }
 
-    pub(crate) fn unpublished_after(&mut self, merged: &Merged) -> Result<i64, Error> {
+    pub(crate) fn unpublished_after(&mut self, merged: &Merged<'_>) -> Result<i64, Error> {
         let ws = self.ws;
-        count_unpublished(ws, self.memo(), &merged.facts.remote_counts)
+        counts::unpublished_with_remote(ws, self.memo(), &merged.facts.remote_counts)
     }
 
-    /// Published counts by path: lines per segment and one per attempt. Use memoized line counts
-    /// where available and save counts in meta.json so unpublished state can be reported offline.
-    /// Call after successful publication while still holding the store lock: these count the
-    /// local files, which must not have changed since publication.
-    pub fn published_counts(&mut self) -> Result<Object, Error> {
+    pub(crate) fn published_counts(&mut self) -> Result<Object, Error> {
         let ws = self.ws;
-        let mut counts = Object::new();
-        for path in segment_files(ws)? {
-            let name = relative(ws, &path);
-            let lines = self.memo().lines(&name, &path)? as i64;
-            counts.insert(name, Value::from(lines));
-        }
-        for path in claim_files(ws)?.iter() {
-            counts.insert(relative(ws, path), Value::from(1));
-        }
-        Ok(counts)
+        counts::published_counts(ws, self.memo())
     }
-}
-
-/// Counts local records against the remote observed by a particular merge.
-fn count_unpublished(
-    ws: &Workspace,
-    memo: &mut Memo,
-    remote_counts: &HashMap<String, usize>,
-) -> Result<i64, Error> {
-    let mut count: i64 = 0;
-    for path in segment_files(ws)? {
-        let name = relative(ws, &path);
-        let lines = memo.lines(&name, &path)?;
-        let known = remote_counts.get(&name).copied().unwrap_or(0);
-        // a segment the remote holds more of has nothing unpublished, as
-        // `synchronise::unpublished_count` counts it: it does not cancel another's
-        count += (lines as i64 - known as i64).max(0);
-    }
-    for path in claim_files(ws)?.iter() {
-        // its path in the store, as `relative` gives it, without a copy of each
-        if !remote_counts.contains_key(&*relative_name(ws, path)) {
-            count += 1;
-        }
-    }
-    Ok(count)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// One repository whatever port each URL reaches it on, a forge's https and its ssh on 2222;
-    /// another host or path is another place.
     #[test]
     fn a_port_does_not_make_another_place() {
         let cwd = std::path::Path::new("/");
@@ -513,9 +429,14 @@ mod tests {
         assert_ne!(place("ssh://git@other.example:2222/o/r.git"), https);
         assert_ne!(place("https://forge.example/o/other.git"), https);
         assert_eq!(place("/srv/git/r.git"), place("/srv/git/r.git/"));
-        // scp syntax has no port: `2222/o/r` is its path, another repository, the same one as
-        // `https://forge.example/2222/o/r`; an absolute scp path is the ssh URL's
         assert_ne!(place("git@forge.example:2222/o/r.git"), https);
+        assert_eq!(place("forge.example:r"), place("ssh://forge.example/~/r"));
+        assert_eq!(place("forge.example:~/r"), place("ssh://forge.example/r"));
+        assert_ne!(place("forge.example:~u/r"), place("ssh://forge.example/r"));
+        let v6 = place("ssh://git@[fd00::1]/srv/r.git");
+        assert_eq!(place("git@[fd00::1]:/srv/r.git"), v6);
+        assert_eq!(place("ssh://git@[fd00::1]:22/srv/r.git"), v6);
+        assert_ne!(place("git@[fd00::2]:/srv/r.git"), v6);
         assert_eq!(
             place("git@forge.example:2222/o/r.git"),
             place("https://forge.example/2222/o/r")

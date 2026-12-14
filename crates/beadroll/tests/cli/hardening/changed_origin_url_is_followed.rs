@@ -1,59 +1,36 @@
-//! G25: remembering origin's resolved URL must not pin an obsolete remote after `git remote
-//! set-url origin`. Both sync and ownership commands must follow the changed URL. Resolution of
-//! older stored spellings is checked in beadroll-store's `tests/store/hardening.rs`.
-
 use crate::hardening::reclone;
-use beadroll_test_support::{Machine, code, git, path_text, printed_id};
+use beadroll_test_support::{Machine, git, path_text};
 
-/// `init --tracked` (prefix `fz`), committed and pushed, so every clone shares
-/// the workspace id whatever its URL.
 fn track(machine: &Machine) {
     machine.bead(["init", "--prefix", "fz", "--tracked"]);
-    let checkout = machine.checkout();
-    git(["add", ".beadroll.json"], Some(checkout));
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
-    let commit = ["commit", "-q", "-m", "track bead"];
-    git(identity.into_iter().chain(commit), Some(checkout));
-    git(["push", "-q", "origin", "HEAD:main"], Some(checkout));
+    crate::fixtures::commit_tracked_file(machine, "track bead");
 }
 
-/// G25: after the repository moves and origin is re-pointed, git fetch works and bead sync and
-/// claim fail against the URL the first sync used.
 #[test]
 fn set_url_is_followed() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     track(&a);
-    let issue = printed_id(a.bead(["create", "one"]));
-    a.bead(["sync"]);
+    let issue = a.create("one");
+    a.sync();
     let moved = sandbox.root().join("moved.git");
     std::fs::rename(sandbox.origin(), &moved).expect("the repository moves");
-    git(
-        ["remote", "set-url", "origin", path_text(&moved)],
-        Some(a.checkout()),
-    );
-    // git follows the change
+    a.set_origin(&moved);
     git(["fetch", "-q", "origin"], Some(a.checkout()));
-    let sync = a.run(["sync", "--json"]);
-    assert_eq!(sync.returncode(), 0, "{}", sync.stderr);
-    let info = a.bead(["info"]).expect("bead info prints a record");
+    let sync = a.run_json(["sync"]);
+    sync.assert_ok();
+    let info = a.info();
     assert_eq!(info["remote"].as_str(), Some(path_text(&moved)));
-    let claim = a.run(["claim", &issue, "--json"]);
-    assert_eq!(claim.returncode(), 0, "{}", claim.stderr);
+    let claim = a.run_json(["claim", &issue]);
+    claim.assert_ok();
 }
 
-/// G25: the repository migrates and the old one stays writable. The machine that re-pointed
-/// origin keeps coordinating through the old URL, fresh clones use the new one, and both claims
-/// of one issue are confirmed.
 #[test]
 fn moved_repository_does_not_split_the_crew() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
+    let (sandbox, a) = crate::fresh_machine("a");
     track(&a);
-    let issue = printed_id(a.bead(["create", "contested"]));
-    a.bead(["sync"]);
+    let issue = a.create("contested");
+    a.sync();
     let new_home = sandbox.root().join("new-home.git");
-    // tracker included
     git(
         [
             "clone",
@@ -64,21 +41,17 @@ fn moved_repository_does_not_split_the_crew() {
         ],
         None,
     );
-    git(
-        ["remote", "set-url", "origin", path_text(&new_home)],
-        Some(a.checkout()),
-    );
-    // a fresh clone of the new home
+    a.set_origin(&new_home);
     let b = Machine::new(&sandbox, "b");
     reclone(&b, &new_home);
-    b.bead(["sync"]);
+    b.sync();
     b.bead(["claim", &issue]);
-    let claim = a.run(["claim", &issue, "--json"]);
+    let claim = a.run_json(["claim", &issue]);
     let printed: String = claim.stdout.chars().take(120).collect();
     assert_ne!(
         claim.returncode(),
         0,
         "two exclusive claims of one issue were both confirmed: {printed}"
     );
-    assert_eq!(code(&claim), "ALREADY_CLAIMED");
+    claim.assert_error_code("ALREADY_CLAIMED");
 }

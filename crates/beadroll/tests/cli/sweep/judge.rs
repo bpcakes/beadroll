@@ -1,14 +1,9 @@
-//! Checks that each command's answer matches the remote state immediately afterward. Refusal may
-//! also reflect the acting machine's unpublished writes; a concurrent follow-up may use the
-//! remote state before either operation.
-
 use beadroll_test_support::Json;
 
 use super::UNCERTAIN;
 use super::call::{Rc, Step};
 use super::run::{Earlier, OBS, Remote, Run};
 
-/// The refusals a command may answer with, when the remote agrees.
 const REFUSALS: [&str; 4] = [
     "NOT_OWNER",
     "ALREADY_CLAIMED",
@@ -16,44 +11,37 @@ const REFUSALS: [&str; 4] = [
     "VALIDATION",
 ];
 
-/// What the judge knows of a step: the owner label of whoever ran it, the issue it named, that
-/// issue on the remote and as the acting machine sees it.
 struct Facts<'a> {
     step: &'a Step,
     me: String,
-    /// `X` or `Z`, when the command names one of them.
     key: Option<char>,
-    /// The issue as the remote holds it.
     issue: Option<&'a Json>,
-    /// The remote's confirmed claim of it.
     held: Option<&'a Json>,
-    /// The remote's status of it.
     status: Option<&'a str>,
-    /// The issue as the acting machine sees it, including the remote state before a concurrent
-    /// follow-up.
     seen: Json,
 }
 
 impl Facts<'_> {
-    /// Whether the command line holds `word`.
     fn has(&self, word: &str) -> bool {
         self.step.argv.iter().any(|arg| arg == word)
     }
 
-    /// The owner of the remote claim, or its empty-state representation.
     fn holder(&self) -> String {
         self.held
             .map_or_else(|| "None".to_owned(), |held| text(&held["owner"]))
     }
 
-    /// Whether the remote's claim is held by someone other than the one who ran the step.
     fn held_by_other(&self) -> bool {
         self.held
             .is_some_and(|held| held["owner"].as_str() != Some(&self.me))
     }
+
+    fn seen_held_by_other(&self) -> bool {
+        let local = &self.seen["claim"];
+        local.truthy() && local["owner"].as_str() != Some(&self.me)
+    }
 }
 
-/// A member rendered as text, using `None` for an absent value.
 fn text(value: &Json) -> String {
     match value {
         Json::Null => "None".to_owned(),
@@ -62,16 +50,11 @@ fn text(value: &Json) -> String {
     }
 }
 
-/// Whether a status says the issue is done: closed, or deleted.
 fn done(status: Option<&str>) -> bool {
     matches!(status, Some("closed" | "tombstone"))
 }
 
 impl Run {
-    /// Judges `step`, run by `who` (machine, thread), against `remote`, what the observer read
-    /// right after it. Exits 98, 99 and -9 (the fault itself) and the uncertain codes are excused,
-    /// and nothing is judged when the remote could not be read. `earlier`: the step ran beside
-    /// another, and its answer may rest on the remote before both.
     pub(super) fn judge(
         &self,
         step: &Step,
@@ -95,9 +78,7 @@ impl Run {
             self.judge_claimed(&facts);
         } else if claims && code == Some("ALREADY_CLAIMED") {
             let mine = facts.held.is_none() || !facts.held_by_other();
-            let local = &facts.seen["claim"];
-            let local_other = local.truthy() && local["owner"].as_str() != Some(&facts.me);
-            if mine && !local_other {
+            if mine && !facts.seen_held_by_other() {
                 let why = format!(
                     "refused as already claimed but the remote owner is {}",
                     facts.holder()
@@ -118,6 +99,10 @@ impl Run {
             }
         } else if matches!(verb, "close" | "delete") && succeeded {
             self.judge_ended(&facts, verb);
+        } else if matches!(verb, "close" | "delete") {
+            if let Some(why) = refused_end(&facts) {
+                self.bad(&facts, &why);
+            }
         } else if verb == "sync" && succeeded {
             self.judge_synced(&facts, earlier);
         } else if !succeeded && !code.is_some_and(|code| REFUSALS.contains(&code)) {
@@ -125,7 +110,6 @@ impl Run {
         }
     }
 
-    /// What the judge knows of `step`.
     fn facts<'a>(
         &self,
         step: &'a Step,
@@ -164,9 +148,6 @@ impl Run {
         facts
     }
 
-    /// A claim (or a takeover, or an update with `--claim`) reported done: the remote must hold
-    /// this actor's claim, or the issue closed when the update closed it, with everything the
-    /// update bundled.
     fn judge_claimed(&self, facts: &Facts<'_>) {
         if facts.has("--status") && facts.has("closed") {
             if facts.status != Some("closed") {
@@ -199,7 +180,6 @@ impl Run {
         }
     }
 
-    /// A close or a delete reported done, with no warning in its JSON: the remote must have it.
     fn judge_ended(&self, facts: &Facts<'_>, verb: &str) {
         let want = if verb == "close" {
             "closed"
@@ -218,26 +198,17 @@ impl Run {
         }
     }
 
-    /// A sync reported success: this machine's export must be the remote's (or, beside another
-    /// command, the remote's before both).
     fn judge_synced(&self, facts: &Facts<'_>, earlier: Option<&Earlier>) {
-        let (step, machine) = (facts.step, self.machine(&facts.step.machine));
-        let mine = self.call(
-            machine,
-            &["export"],
-            &step.thread,
-            None,
-            "export after sync",
-        );
-        let theirs = self.call(&self.obs, &["export"], OBS, None, "observer export");
-        let before = earlier.is_some_and(|earlier| mine.raw == earlier.export);
-        if mine.raw != theirs.raw && !before {
+        let step = facts.step;
+        let mine = Self::export(self.machine(&step.machine), &step.thread);
+        let theirs = Self::export(&self.obs, OBS);
+        let before = earlier.is_some_and(|earlier| mine == earlier.export);
+        if mine != theirs && !before {
             let why = "sync reported success but this machine's export differs from the remote's";
             self.bad(facts, why);
         }
     }
 
-    /// Records the step's answer as inconsistent with the remote, and why.
     fn bad(&self, facts: &Facts<'_>, why: &str) {
         let step = facts.step;
         let code = step.code.as_deref().unwrap_or("");
@@ -249,9 +220,17 @@ impl Run {
     }
 }
 
-/// The issue as the actor sees it, for a step run beside another: a claim someone else held on the
-/// remote before both, which this actor does not hold now, counts as seen; so does an issue that
-/// was already closed or deleted.
+fn refused_end(facts: &Facts<'_>) -> Option<String> {
+    match facts.step.code.as_deref() {
+        Some("CLAIMED_BY_OTHER") if facts.held_by_other() || facts.seen_held_by_other() => None,
+        Some("CLAIMED_BY_OTHER") => Some(format!(
+            "refused as claimed by another but the remote owner is {}",
+            facts.holder()
+        )),
+        _ => Some("unexpected failure".to_owned()),
+    }
+}
+
 fn before_both(facts: &Facts<'_>, earlier: &Earlier) -> Json {
     let mut seen = facts.seen.clone();
     let before = facts.key.and_then(|key| earlier.remote.get(&key));
@@ -272,4 +251,52 @@ fn before_both(facts: &Facts<'_>, earlier: &Earlier) -> Json {
         members.insert("status".to_owned(), status.clone());
     }
     seen
+}
+
+#[test]
+fn a_refused_close_is_checked_against_the_remote() {
+    use beadroll_test_support::json;
+
+    let me = "codex:m1-a1@aaaa0001";
+    let step = |code: &str| Step {
+        step: "R".to_owned(),
+        machine: "m1".to_owned(),
+        thread: "m1-a1".to_owned(),
+        argv: ["close", "sw-x", "--reason", "done"]
+            .map(str::to_owned)
+            .to_vec(),
+        rc: Rc::Exit(1),
+        code: Some(code.to_owned()),
+        ms: 1,
+        out: None,
+        err: String::new(),
+    };
+    let other = json!({"owner": "codex:m1-a2@aaaa0001"});
+    let mine = json!({"owner": (me)});
+    let free = json!({});
+    let judged = |step: &Step, held: Option<&Json>, seen: &Json| {
+        refused_end(&Facts {
+            step,
+            me: me.to_owned(),
+            key: Some('X'),
+            issue: None,
+            held,
+            status: Some("open"),
+            seen: json!({"claim": (seen.clone())}),
+        })
+    };
+    let refused = step("CLAIMED_BY_OTHER");
+    assert_eq!(judged(&refused, Some(&other), &free), None);
+    assert_eq!(judged(&refused, None, &other), None, "the actor's own view");
+    let lie = judged(&refused, None, &free).expect("no one else holds it");
+    assert!(lie.contains("remote owner is None"), "{lie}");
+    let own = judged(&refused, Some(&mine), &mine).expect("the actor holds it");
+    assert!(own.contains(me), "{own}");
+    for code in ["NOT_OWNER", "ALREADY_CLAIMED", "VALIDATION"] {
+        assert_eq!(
+            judged(&step(code), Some(&other), &other).as_deref(),
+            Some("unexpected failure"),
+            "{code}"
+        );
+    }
 }

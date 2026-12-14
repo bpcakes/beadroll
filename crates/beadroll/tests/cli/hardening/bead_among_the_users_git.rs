@@ -1,13 +1,9 @@
-//! V9: bead among the user's git: global settings, checkout hooks, the git environment a hook or an
-//! alias runs in, every shape of checkout, and the transport and URL settings git honours. The
-//! shared helpers are here, with test scenarios grouped in the modules below.
-
-use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
-use crate::hardening::scratch_git_config;
+use beadroll_test_support::{Machine, Sandbox};
+
+use super::{Env, git_with_exact_env as sh, scratch_git_config};
 
 mod caller_git_environment;
 mod checkout_hooks_do_not_run_on_beads_push;
@@ -15,11 +11,6 @@ mod every_checkout_shape_is_one_workspace;
 mod harmless_global_git_settings;
 mod transport_and_url_settings;
 
-/// An environment: variables and their values.
-type Env = BTreeMap<OsString, OsString>;
-
-/// The test process's environment without `GIT_*` variables, plus the scratch git
-/// config.
 fn git_env(genv: &Env) -> Env {
     let mut env: Env = std::env::vars_os()
         .filter(|(key, _)| !key.as_encoded_bytes().starts_with(b"GIT_"))
@@ -28,34 +19,23 @@ fn git_env(genv: &Env) -> Env {
     env
 }
 
-/// Git ARGS with a fixed identity, in `cwd` (the test's own directory when `None`) with
-/// exactly `env`; what it printed, stripped, or the test fails with git's standard error.
-fn sh<S: AsRef<OsStr>>(args: &[S], cwd: Option<&Path>, env: &Env) -> String {
-    let mut command = Command::new("git");
-    command
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-        .args(args)
-        .env_clear()
-        .envs(env)
-        .stdin(Stdio::null());
-    if let Some(dir) = cwd {
-        command.current_dir(dir);
-    }
-    let output = command.output().expect("git starts");
-    let shown: Vec<_> = args.iter().map(|a| a.as_ref().to_string_lossy()).collect();
-    assert!(
-        output.status.success(),
-        "git {}: {}",
-        shown.join(" "),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout)
-        .expect("git's output is UTF-8")
-        .trim()
-        .to_owned()
+fn publish_one(a: &Machine) -> String {
+    a.bead(["init"]);
+    let issue = a.create("one");
+    a.sync();
+    issue
 }
 
-/// Whether the repository at `git_dir` has `reference`.
+fn checkout(sandbox: &Sandbox, env: Env) -> (Machine, String, String) {
+    let mut a = Machine::new(sandbox, "a");
+    a.extra.extend(env);
+    let issue = publish_one(&a);
+    let info = a.info();
+    let workspace = info["workspace"].as_str().expect("a workspace").to_owned();
+    std::fs::create_dir(a.checkout().join("src")).unwrap();
+    (a, issue, workspace)
+}
+
 fn has_ref(git_dir: &Path, reference: &str) -> bool {
     beadroll_test_support::git_command()
         .arg("--git-dir")

@@ -1,37 +1,27 @@
-//! Path existence and lenient canonicalization, as Python's `os.path.realpath`
-//! (`docs/REVIEWING.md` §2). Missing or inaccessible components remain in the result, unlike libc
-//! realpath, which fails on missing components.
-
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 
-/// Whether `path` (relative to `cwd`) names something, symlinks followed.
-/// The empty path, a path with a NUL byte and one the system cannot look at all answer no.
 pub fn exists(path: &OsStr, cwd: &Path) -> bool {
     !path.is_empty() && std::fs::metadata(cwd.join(path)).is_ok()
 }
 
-/// Makes `path` absolute from `cwd` and resolves symbolic links component by component. Missing
-/// or inaccessible components and their remaining suffix are retained; loops remain unresolved.
-/// `cwd` must be absolute and free of symlinks.
+fn push_parts(stack: &mut Vec<Option<Vec<u8>>>, path: &[u8]) -> usize {
+    let before = stack.len();
+    stack.extend(path.rsplit(|b| *b == b'/').map(|part| Some(part.to_vec())));
+    stack.len() - before
+}
+
 pub fn realpath(path: &OsStr, cwd: &Path) -> PathBuf {
     let filename = path.as_bytes();
-    // The stack of unresolved parts, last part first. `None` marks a symlink whose target has been
-    // pushed after it: popping it records the target's resolution under the link's path.
-    let mut rest: Vec<Option<Vec<u8>>> = filename
-        .split(|b| *b == b'/')
-        .rev()
-        .map(|part| Some(part.to_vec()))
-        .collect();
-    let mut part_count = rest.len();
+    let mut rest = Vec::new();
+    let mut part_count = push_parts(&mut rest, filename);
     let mut resolved: Vec<u8> = if filename.starts_with(b"/") {
         b"/".to_vec()
     } else {
         cwd.as_os_str().as_bytes().to_vec()
     };
-    // A link's path to its fully resolved target, or None while it is being resolved (a loop).
     let mut seen: HashMap<Vec<u8>, Option<Vec<u8>>> = HashMap::new();
     while part_count > 0 {
         let Some(name) = rest.pop() else { break };
@@ -60,14 +50,13 @@ pub fn realpath(path: &OsStr, cwd: &Path) -> PathBuf {
         let as_path = Path::new(OsStr::from_bytes(&newpath));
         let is_link = match std::fs::symlink_metadata(as_path) {
             Ok(meta) => meta.file_type().is_symlink(),
-            Err(_) => false, // an error, ignored: the component stays as it is
+            Err(_) => false,
         };
         if !is_link {
             resolved = newpath;
             continue;
         }
         if let Some(known) = seen.get(&newpath) {
-            // Already seen: its resolution, or a loop, left unresolved.
             resolved = known.clone().unwrap_or(newpath);
             continue;
         }
@@ -82,13 +71,7 @@ pub fn realpath(path: &OsStr, cwd: &Path) -> PathBuf {
         seen.insert(newpath.clone(), None);
         rest.push(Some(newpath));
         rest.push(None);
-        let parts: Vec<Option<Vec<u8>>> = target
-            .split(|b| *b == b'/')
-            .rev()
-            .map(|part| Some(part.to_vec()))
-            .collect();
-        part_count += parts.len();
-        rest.extend(parts);
+        part_count += push_parts(&mut rest, &target);
     }
     PathBuf::from(OsString::from_vec(resolved))
 }
@@ -98,13 +81,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn repeated_relative_links_preserve_the_remaining_path_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::os::unix::fs::symlink("dir//../target", root.join("link")).unwrap();
+        std::os::unix::fs::symlink("./link/", root.join("alias")).unwrap();
+        let tail = OsStr::from_bytes(b"\xff");
+        let path = OsStr::from_bytes(b"alias/../link/./\xff");
+        assert_eq!(realpath(path, root), root.join("target").join(tail));
+    }
+
+    #[test]
     fn missing_parts_are_kept_and_links_resolved() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         std::fs::create_dir(root.join("real")).unwrap();
         std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
         std::os::unix::fs::symlink("loop", root.join("loop")).unwrap();
-        // Keep missing components, but still apply `..`: missing is removed again and x remains.
         assert_eq!(
             realpath(OsStr::new("link/missing/../x"), &root),
             root.join("real/x")

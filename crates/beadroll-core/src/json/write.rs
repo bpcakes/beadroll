@@ -1,65 +1,52 @@
-//! JSON writing in bead's established dialects, with shortest round-tripping float
-//! representations.
+mod rows;
 
+use std::borrow::Borrow;
 use std::fmt::Write as _;
+
+pub use rows::SpacedRows;
 
 use super::Value;
 
-/// How members and items are separated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
-    /// `separators=(",", ":")`.
     Compact,
-    /// Spaced separators: `, ` and `: `.
     Spaced,
-    /// `indent=1`: one item per line, one space of indent per level, `","` and `": "`.
     Indented,
 }
 
-/// A JSON output dialect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Format {
-    /// The separators and line layout.
     pub style: Style,
-    /// `ensure_ascii`: everything outside printable ASCII escaped.
     pub ascii: bool,
-    /// `sort_keys`: object members in key order instead of insertion order.
     pub sorted: bool,
 }
 
 impl Format {
-    /// Journal lines, attempt files and Beads export: compact, raw UTF-8.
     pub const COMPACT: Format = Format {
         style: Style::Compact,
         ascii: false,
         sorted: false,
     };
-    /// `--json` results: spaced, raw UTF-8.
     pub const SPACED: Format = Format {
         style: Style::Spaced,
         ascii: false,
         sorted: false,
     };
-    /// Errors, `--version` and `replica.json`: spaced, ASCII-escaped.
     pub const ASCII: Format = Format {
         style: Style::Spaced,
         ascii: true,
         sorted: false,
     };
-    /// `meta.json`, `aliases.json`, `moved.json` and `.beadroll.json`: `indent=1`, ASCII-escaped.
     pub const INDENTED: Format = Format {
         style: Style::Indented,
         ascii: true,
         sorted: false,
     };
-    /// Sorted keys, compact, raw UTF-8: `journal::canonical`'s, for comparing values whatever the
-    /// order of their members. Quarantine compares digests of compact lines instead.
     pub const CANONICAL: Format = Format {
         style: Style::Compact,
         ascii: false,
         sorted: true,
     };
-    /// The published manifest and command receipts: sorted keys, spaced, ASCII-escaped.
     pub const SORTED_ASCII: Format = Format {
         style: Style::Spaced,
         ascii: true,
@@ -67,37 +54,70 @@ impl Format {
     };
 }
 
-/// Why a value cannot be written as JSON.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum WriteError {
-    /// A float that is not finite, built in memory: no reader would take it back.
     #[error("Out of range float values are not JSON compliant: {0}")]
     NotFinite(&'static str),
-    /// Nesting beyond what any reader takes back.
     #[error("nested deeper than any reader takes back")]
     TooDeep,
 }
 
-/// The deepest a value may nest to be written: twice what is read, so that a value read and wrapped
-/// a few levels deeper is still written, and nothing built in memory recurses without bound.
 const WRITE_DEPTH: usize = 2 * super::MAX_DEPTH;
 
-/// Serializes value using format.
 pub fn write(value: &Value, format: Format) -> Result<String, WriteError> {
+    encode(value, format, &|_, _| Ok(()))
+}
+
+pub fn write_lines(
+    values: impl IntoIterator<Item = impl Borrow<Value>>,
+) -> Result<String, WriteError> {
     let mut out = String::new();
-    write_value(&mut out, value, format, 0)?;
+    for value in values {
+        write_value::<WriteError>(&mut out, value.borrow(), Format::COMPACT, 0, &|_, _| Ok(()))?;
+        out.push('\n');
+    }
     Ok(out)
 }
 
-fn write_value(
+pub(crate) fn record_line(value: &Value) -> Option<String> {
+    struct Inexact;
+    impl From<WriteError> for Inexact {
+        fn from(_: WriteError) -> Self {
+            Self
+        }
+    }
+    encode(value, Format::COMPACT, &|value, level| {
+        let exact = match value {
+            Value::Object(_) | Value::Array(_) => level < super::MAX_DEPTH,
+            Value::Int(i) => (i128::from(i64::MIN)..=i128::from(u64::MAX)).contains(&i.as_i128()),
+            _ => true,
+        };
+        exact.then_some(()).ok_or(Inexact)
+    })
+    .ok()
+}
+
+fn encode<E: From<WriteError>>(
+    value: &Value,
+    format: Format,
+    check: &impl Fn(&Value, usize) -> Result<(), E>,
+) -> Result<String, E> {
+    let mut out = String::new();
+    write_value(&mut out, value, format, 0, check)?;
+    Ok(out)
+}
+
+fn write_value<E: From<WriteError>>(
     out: &mut String,
     value: &Value,
     format: Format,
     level: usize,
-) -> Result<(), WriteError> {
+    check: &impl Fn(&Value, usize) -> Result<(), E>,
+) -> Result<(), E> {
     if level > WRITE_DEPTH {
-        return Err(WriteError::TooDeep);
+        return Err(WriteError::TooDeep.into());
     }
+    check(value, level)?;
     match value {
         Value::Null => out.push_str("null"),
         Value::Bool(true) => out.push_str("true"),
@@ -115,7 +135,7 @@ fn write_value(
             out.push('[');
             for (index, item) in items.iter().enumerate() {
                 separate(out, format.style, index, level + 1);
-                write_value(out, item, format, level + 1)?;
+                write_value(out, item, format, level + 1, check)?;
             }
             close(out, format.style, level, ']');
         }
@@ -125,11 +145,7 @@ fn write_value(
                 return Ok(());
             }
             out.push('{');
-            let mut entries: Vec<(&String, &Value)> = members.iter().collect();
-            if format.sorted {
-                entries.sort_by(|a, b| a.0.cmp(b.0));
-            }
-            for (index, (key, item)) in entries.into_iter().enumerate() {
+            let mut member = |index, key: &str, item: &Value| {
                 separate(out, format.style, index, level + 1);
                 write_str(out, key, format);
                 out.push_str(if format.style == Style::Compact {
@@ -137,7 +153,18 @@ fn write_value(
                 } else {
                     ": "
                 });
-                write_value(out, item, format, level + 1)?;
+                write_value(out, item, format, level + 1, check)
+            };
+            if format.sorted {
+                let mut entries: Vec<_> = members.iter().collect();
+                entries.sort_by(|a, b| a.0.cmp(b.0));
+                for (index, (key, item)) in entries.into_iter().enumerate() {
+                    member(index, key, item)?;
+                }
+            } else {
+                for (index, (key, item)) in members.iter().enumerate() {
+                    member(index, key, item)?;
+                }
             }
             close(out, format.style, level, '}');
         }
@@ -145,7 +172,6 @@ fn write_value(
     Ok(())
 }
 
-/// Before item `index` of a container at `level`: the item separator, and the line and indent.
 fn separate(out: &mut String, style: Style, index: usize, level: usize) {
     match style {
         Style::Compact if index > 0 => out.push(','),
@@ -169,33 +195,59 @@ fn close(out: &mut String, style: Style, level: usize, bracket: char) {
     out.push(bracket);
 }
 
-/// Quotes a JSON string, escaping delimiters, backslashes and control characters. ASCII mode also
-/// escapes all characters outside space through tilde, using surrogate pairs beyond the BMP.
-pub(crate) fn write_str(out: &mut String, text: &str, format: Format) {
+fn needs_escape(c: char, format: Format) -> bool {
+    matches!(c, '\0'..='\u{1f}' | '"' | '\\') || (format.ascii && c > '~')
+}
+
+pub(crate) fn write_str(out: &mut String, mut text: &str, format: Format) {
     out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            c if c < ' ' || (format.ascii && c > '~') => {
-                let mut units = [0u16; 2];
-                for unit in c.encode_utf16(&mut units) {
-                    let _ = write!(out, "\\u{unit:04x}");
-                }
-            }
-            c => out.push(c),
+    while let Some(at) = text
+        .bytes()
+        .position(|b| needs_escape(char::from(b), format))
+    {
+        // A match is ASCII or the first byte of a non-ASCII character in ASCII output.
+        let (plain, rest) = text.split_at(at);
+        out.push_str(plain);
+        let mut chars = rest.chars();
+        if let Some(c) = chars.next() {
+            escape(out, c);
+        }
+        text = chars.as_str();
+    }
+    out.push_str(text);
+    out.push('"');
+}
+
+pub(crate) fn write_chars(out: &mut String, chars: impl Iterator<Item = char>, format: Format) {
+    out.push('"');
+    for c in chars {
+        if needs_escape(c, format) {
+            escape(out, c);
+        } else {
+            out.push(c);
         }
     }
     out.push('"');
 }
 
-/// Shortest digits that round-trip to the same float. Use positional notation from 1e-4 up to
-/// 1e16, adding `.0` without a fraction; otherwise use `d.ddde±XX`.
+fn escape(out: &mut String, c: char) {
+    match c {
+        '"' => out.push_str("\\\""),
+        '\\' => out.push_str("\\\\"),
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        '\u{8}' => out.push_str("\\b"),
+        '\u{c}' => out.push_str("\\f"),
+        _ => {
+            let mut units = [0u16; 2];
+            for unit in c.encode_utf16(&mut units) {
+                let _ = write!(out, "\\u{unit:04x}");
+            }
+        }
+    }
+}
+
 pub fn float_repr(value: f64) -> Result<String, WriteError> {
     if value.is_nan() {
         return Err(WriteError::NotFinite("nan"));
@@ -256,9 +308,6 @@ pub fn float_repr(value: f64) -> Result<String, WriteError> {
     Ok(out)
 }
 
-/// Shortest round-tripping digits for positive finite `value`, and the exponent of the first
-/// digit. Among shortest representations choose the closest, breaking equal-distance ties toward
-/// an even last digit (David Gay's dtoa, mode 0). Rust's `{:e}` breaks that tie upward instead.
 fn shortest_digits(value: f64) -> (String, i32) {
     let split = |text: &str| -> (String, i32) {
         let (mantissa, exponent) = text.split_once('e').unwrap_or((text, "0"));
@@ -267,42 +316,14 @@ fn shortest_digits(value: f64) -> (String, i32) {
             exponent.parse().unwrap_or(0),
         )
     };
-    let (digits, exponent) = split(&format!("{value:e}"));
-    let n = digits.len();
-    // The exact value, well past those digits: a tie leaves exactly one 5 after the last.
-    let (exact, exact_exponent) = split(&format!("{:.*e}", n + 20, value));
-    let tail = exact.as_bytes().get(n..).unwrap_or_default();
-    let tie = exact_exponent == exponent
-        && tail.first() == Some(&b'5')
-        && tail.iter().skip(1).all(|d| *d == b'0');
-    if !tie {
-        return (digits, exponent);
+    let shortest = format!("{value:e}");
+    let (digits, exponent) = split(&shortest);
+    let even = format!("{:.*e}", digits.len() - 1, value);
+    if even != shortest && even.parse::<f64>() == Ok(value) {
+        split(&even)
+    } else {
+        (digits, exponent)
     }
-    let low = exact.get(..n).unwrap_or_default();
-    if low
-        .bytes()
-        .last()
-        .is_some_and(|d| (d - b'0').is_multiple_of(2))
-    {
-        return (low.to_owned(), exponent);
-    }
-    // The upper candidate, one more in the last place; it is even.
-    let mut up: Vec<u8> = low.bytes().collect();
-    let mut at = up.len();
-    while at > 0 {
-        at -= 1;
-        match up.get_mut(at) {
-            Some(digit) if *digit == b'9' => *digit = b'0',
-            Some(digit) => {
-                *digit += 1;
-                return (String::from_utf8(up).unwrap_or_default(), exponent);
-            }
-            None => break,
-        }
-    }
-    up.insert(0, b'1');
-    up.pop();
-    (String::from_utf8(up).unwrap_or_default(), exponent + 1)
 }
 
 #[cfg(test)]
@@ -323,6 +344,25 @@ mod tests {
             ("4503599627370497.5", "4503599627370498.0"),
         ] {
             assert_eq!(float_repr(text.parse().unwrap()).unwrap(), repr, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_shortest_float_at_an_exponent_boundary_reads_back_exactly() {
+        let exact = 2.0_f64.powi(-24);
+        assert_eq!(float_repr(exact).unwrap(), "5.960464477539063e-08");
+        for exponent in 1_u64..2047 {
+            let power = exponent << 52;
+            for bits in [power - 1, power, power + 1] {
+                let value = f64::from_bits(bits);
+                for signed in [value, -value] {
+                    let text = float_repr(signed).unwrap();
+                    let Value::Float(read) = parse(text.as_bytes()).unwrap().value else {
+                        panic!("float {text}");
+                    };
+                    assert_eq!(read.to_bits(), signed.to_bits(), "{text}");
+                }
+            }
         }
     }
 
@@ -352,6 +392,33 @@ mod tests {
             float_repr(f64::NEG_INFINITY),
             Err(WriteError::NotFinite("-inf"))
         );
+    }
+
+    #[test]
+    fn copied_string_runs_escape_exactly_like_individual_characters() {
+        let controls: String = (0_u8..=127).map(char::from).collect();
+        for text in [
+            "",
+            "plain",
+            "é漢😀",
+            "\n\r\t\"\\",
+            "\0é\\漢\n😀\"",
+            "é😀\u{7f}\u{2028}\u{2029}",
+            &controls,
+        ] {
+            for format in [
+                Format::COMPACT,
+                Format::SPACED,
+                Format::CANONICAL,
+                Format::ASCII,
+            ] {
+                let mut expected = String::from("prefix");
+                write_chars(&mut expected, text.chars(), format);
+                let mut actual = String::from("prefix");
+                write_str(&mut actual, text, format);
+                assert_eq!(actual, expected);
+            }
+        }
     }
 
     #[test]
@@ -402,7 +469,6 @@ mod tests {
             write(&Value::from(members), Format::COMPACT),
             Err(WriteError::NotFinite("inf"))
         );
-        // every integer is written: the widest there is
         let widest = Int::from_i128(i128::MAX);
         assert_eq!(
             write(&Value::Int(widest), Format::COMPACT).as_deref(),

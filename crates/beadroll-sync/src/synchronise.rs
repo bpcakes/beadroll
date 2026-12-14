@@ -1,58 +1,46 @@
-//! Journal exchange, published-tracker adoption, immediate publication and unpublished counts.
-
-use std::collections::HashSet;
-use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::ffi::OsStr;
 use std::time::Duration;
 
-use beadroll_core::json::{self, Format, Int, Object, Value};
-use beadroll_core::metadata::Counts;
+use beadroll_core::json::{self, Format, Value};
+use beadroll_core::recap::encode_cursor;
 use beadroll_core::text::shell_quote;
 use beadroll_store::{
-    Endpoint, Failpoints, FileMode, Fired, Memo, MetadataRead, PublicationState, RemoteSource,
-    Workspace, claim_files, layout, moved_workspaces, pending_files, published_to, relative,
-    relative_name, segment_files, workspaces_named, write_atomic,
+    Endpoint, Failpoints, FileMode, Fired, PublicationState, RemoteSource, Workspace, claim_files,
+    layout, moved_workspaces, pending_files, segment_files, workspaces_named, write_atomic,
 };
 
 use crate::error::Error;
-use crate::link::Link;
+use crate::link::{Link, MergeProgress};
 use crate::tx::locked;
 
-use self::round::{AfterError, Outcome, Rebuild, sync_round};
+pub(crate) use self::renamed::RenameBaseline;
+use self::report::ExchangeFacts;
+pub use self::report::{ExchangeOutcome, SyncAttempt, SyncFailureKind, SyncSideEffects, Synced};
+pub(crate) use self::round::Rebuild;
+use self::round::{AfterError, Outcome, Remedies, sync_round};
 
+mod renamed;
+mod report;
 mod round;
 
-/// Whether a command may reach its coordination remote.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NetworkMode {
-    /// The remote is reached: fetched from and published to; the default, unless `--offline`.
     #[default]
     Online,
-    /// `--offline`: nothing is fetched or published, and a claim is provisional.
     Offline,
 }
 
-/// Whether a synchronization collects counts for its report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SyncReport {
-    /// No counts: a sync nobody reports on.
     Skip,
-    /// The counts a sync's report gives: events pulled and issues renamed.
     Collect,
 }
 
-/// Maximum sync or ownership rounds before giving up, allowing retries under concurrent writers
-/// (roll-lqjj.7).
 pub const ROUNDS: u32 = 24;
 
-/// The longest wait between two rounds, in seconds.
 const LONGEST_PAUSE: f64 = 2.0;
 
-/// Random backoff outside the store lock, from zero up to `0.1 × 2^(attempt - 1)` seconds, capped
-/// at [`LONGEST_PAUSE`]. Jitter separates competing writers. The backoff failpoint can skip the
-/// wait. Nothing follows the last round, so nothing is waited for after it: the command reports
-/// its conflict at once.
-pub fn pause(attempt: u32, failpoints: &Failpoints) {
+pub(crate) fn pause(attempt: u32, failpoints: &Failpoints) {
     if attempt >= ROUNDS {
         return;
     }
@@ -63,7 +51,6 @@ pub fn pause(attempt: u32, failpoints: &Failpoints) {
     std::thread::sleep(Duration::from_secs_f64(seconds));
 }
 
-/// The bound is separate from sampling and sleeping so its schedule can be checked without waits.
 fn longest_pause(attempt: u32) -> f64 {
     let doubled = f64::from(1u32 << attempt.saturating_sub(1).min(8));
     (0.1 * doubled).min(LONGEST_PAUSE)
@@ -72,7 +59,6 @@ fn longest_pause(attempt: u32) -> f64 {
 #[cfg(test)]
 mod tests;
 
-/// What the remote last answered, when it was not the plain race the message names.
 pub(crate) fn conflict_detail(link: &Link<'_>) -> String {
     if link.last_error.contains("[remote rejected]") {
         format!(" (the remote last answered: {})", link.last_error)
@@ -81,8 +67,7 @@ pub(crate) fn conflict_detail(link: &Link<'_>) -> String {
     }
 }
 
-/// The remote refuses bead's update of its ref: retrying will not help.
-pub fn refused(link: &Link<'_>) -> Error {
+pub(crate) fn refused(link: &Link<'_>) -> Error {
     Error::RemoteRefused(format!(
         "the remote refuses bead's update of {}; nothing was lost, and retrying will not help \
          until the remote allows it: {}",
@@ -90,9 +75,6 @@ pub fn refused(link: &Link<'_>) -> Error {
     ))
 }
 
-/// The remote refused a coordinated command's own attempt: its claim, release or takeover, and
-/// the edits made with it, which land together or not at all, were not recorded. Where `refused`
-/// says nothing was lost, of a sync's local writes that stay, this says what the command must do.
 pub(crate) fn refused_attempt(link: &Link<'_>) -> Error {
     Error::RemoteRefused(format!(
         "the remote refuses bead's update of {}, so this command was not recorded, nor the edits \
@@ -101,119 +83,165 @@ pub(crate) fn refused_attempt(link: &Link<'_>) -> Error {
     ))
 }
 
-/// What a sync did, in the order `bead sync --json` reports it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Synced {
-    /// Events that came in.
-    pub pulled: i64,
-    /// Events the remote lacked before the push.
-    pub pushed: i64,
-    /// Rounds it took.
-    pub attempts: u32,
-    /// The commit the remote holds now.
-    pub tip: Option<String>,
-    /// The remote.
-    pub remote: OsString,
-    /// Where a damaged `sync.git` was set aside.
-    pub sync_repo_rebuilt: Option<String>,
-    /// Whether `sync.git` was repacked.
-    pub repacked: bool,
-    /// Issues now.
-    pub issues: usize,
-    /// Keys renamed since the sync began.
-    pub renamed: Vec<Value>,
-    /// Journal files whose local copy differed from the published one.
-    pub forked_journals: Vec<String>,
-    /// This machine's pending attempts found accepted.
-    pub confirmed: Vec<String>,
-    /// Events waiting for a cause.
-    pub waiting_events: usize,
-    /// Integrity problems.
-    pub integrity: usize,
+struct ExchangeResult {
+    outcome: Result<Option<Synced>, Error>,
+    adopted: Option<Workspace>,
+    progress: MergeProgress,
+    failure_kind: SyncFailureKind,
+    side_effects: SyncSideEffects,
 }
 
-impl Synced {
-    /// The result as `bead sync --json` prints it.
-    pub fn to_value(&self) -> Value {
-        let mut out = Object::new();
-        out.insert("pulled".into(), Value::from(self.pulled));
-        out.insert("pushed".into(), Value::from(self.pushed));
-        out.insert("attempts".into(), Value::from(i64::from(self.attempts)));
-        out.insert("tip".into(), Value::from(self.tip.clone()));
-        out.insert(
-            "remote".into(),
-            Value::from(self.remote.to_string_lossy().into_owned()),
-        );
-        if let Some(rebuilt) = &self.sync_repo_rebuilt {
-            out.insert("sync_repo_rebuilt".into(), Value::from(rebuilt.as_str()));
+impl ExchangeResult {
+    fn err(
+        error: Error,
+        progress: MergeProgress,
+        failure_kind: SyncFailureKind,
+        side_effects: SyncSideEffects,
+    ) -> Self {
+        Self {
+            outcome: Err(error),
+            adopted: None,
+            progress,
+            failure_kind,
+            side_effects,
         }
-        if self.repacked {
-            out.insert("repacked".into(), Value::Bool(true));
-        }
-        out.insert("issues".into(), Value::from(self.issues as i64));
-        out.insert("renamed".into(), Value::Array(self.renamed.clone()));
-        let texts = |items: &[String]| {
-            Value::Array(items.iter().map(|s| Value::from(s.as_str())).collect())
-        };
-        out.insert("forked_journals".into(), texts(&self.forked_journals));
-        out.insert("confirmed".into(), texts(&self.confirmed));
-        out.insert(
-            "waiting_events".into(),
-            Value::from(self.waiting_events as i64),
-        );
-        out.insert("integrity".into(), Value::from(self.integrity as i64));
-        Value::from(out)
     }
 }
 
-/// Exchanges journals with `remote`: fetch, merge, publish, in up to [`ROUNDS`] rounds while the
-/// remote keeps moving. Pending attempts of this machine are settled on the way: a merge confirms
-/// any the remote holds, and a fence commit on the head makes sure the rest can no longer land
-/// before they are dropped. A damaged `sync.git` is rebuilt once. A URL-derived workspace that finds
-/// this checkout's origin holding a tracker under another id adopts it (`moved.json`).
 pub fn synchronise(ws: &Workspace, remote: &Endpoint) -> Result<Synced, Error> {
-    exchange(ws, remote, SyncReport::Collect)?
-        .ok_or_else(|| Error::Validation("no report".to_owned()))
+    synchronise_into(ws, remote).outcome
 }
 
-/// [`synchronise`], and what it did when `sync_report` asks for it: a write published at once is
-/// not told. The store's state is read once per round, by its merge, and the report is made of the
-/// state the last merge left (roll-lqjj.29); the keys renamed before the sync are counted by the
-/// first merge, from the projection it reads before it merges, which is the one it goes on with
-/// when nothing comes in.
-fn exchange(
-    ws: &Workspace,
-    remote: &Endpoint,
-    sync_report: SyncReport,
-) -> Result<Option<Synced>, Error> {
-    let mut link = Link::new(ws, remote)?;
+pub fn synchronise_into(ws: &Workspace, remote: &Endpoint) -> SyncAttempt {
+    let result = exchange(ws, remote, SyncReport::Collect);
+    let outcome = result
+        .outcome
+        .and_then(|synced| synced.ok_or_else(|| Error::Validation("no report".to_owned())));
+    SyncAttempt {
+        outcome,
+        adopted: result.adopted,
+        failure_kind: result.failure_kind,
+        side_effects: result.side_effects,
+    }
+}
+
+fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> ExchangeResult {
+    let mut link = match Link::new(ws, remote) {
+        Ok(link) => link,
+        Err(error) => {
+            return ExchangeResult::err(
+                error,
+                MergeProgress::Untouched,
+                SyncFailureKind::BeforeMerge,
+                SyncSideEffects::default(),
+            );
+        }
+    };
+    let mut baseline = RenameBaseline::for_report(sync_report);
+    let mut facts = ExchangeFacts::default();
     let mut pulled = 0;
-    let mut rebuild = Rebuild::Available;
+    let mut progress = MergeProgress::Untouched;
+    let mut failure_kind = SyncFailureKind::BeforeMerge;
+    let mut remedies = Remedies::untried();
     let mut rounds = 1..=ROUNDS;
+    let fail = |error: Error,
+                progress: MergeProgress,
+                failure_kind: SyncFailureKind,
+                facts: &ExchangeFacts| {
+        ExchangeResult::err(error, progress, failure_kind, facts.side_effects(progress))
+    };
     let (attempts, published) = loop {
         let Some(attempt) = rounds.next() else {
-            return Err(Error::SyncConflict(format!(
+            let error = Error::SyncConflict(format!(
                 "the remote journal kept moving; run sync again{}",
                 conflict_detail(&link)
-            )));
+            ));
+            return fail(error, progress, failure_kind, &facts);
         };
-        let round = sync_round(ws, &mut link, sync_report);
+        let round = sync_round(ws, &mut link, &mut baseline);
         pulled += round.pulled;
+        progress = progress.merge(round.progress);
+        failure_kind = failure_kind.merge(round.failure_kind);
+        facts.extend_forks(round.forks);
         match round.outcome {
             Ok(Outcome::Published(published)) => break (attempt, published),
-            Ok(Outcome::Contended) => pause(attempt, &ws.settings.failpoints),
-            Err(error) => match rebuild.after_error(attempt, &error) {
-                AfterError::Rebuild => locked(ws, || link.rebuild())?,
-                AfterError::ConsiderAdoption => {
-                    let Some(adopted) = adopt_published(ws, remote, &error)? else {
-                        return Err(error);
-                    };
-                    return exchange(&adopted, remote, sync_report);
+            Ok(Outcome::Contended(state)) => {
+                remedies.after_exchange();
+                facts.keep_for_retry(ws, &mut baseline, attempt, ROUNDS, Some(state));
+                if attempt < ROUNDS {
+                    pause(attempt, &ws.settings.failpoints);
                 }
-                AfterError::Stop => return Err(error),
+            }
+            Err(error) => match remedies.after_error(&error) {
+                AfterError::Rebuild => {
+                    if let Err(rebuild_err) = locked(ws, || link.rebuild()) {
+                        facts.record_state_opt(&baseline, round.unwritten);
+                        return fail(rebuild_err, progress, failure_kind, &facts);
+                    }
+                    facts.keep_for_retry(ws, &mut baseline, attempt, ROUNDS, round.unwritten);
+                }
+                AfterError::ConsiderAdoption => {
+                    facts.record_state_opt(&baseline, round.unwritten);
+                    let adopted = match adopt_published(ws, remote, &error) {
+                        Ok(Some(adopted)) => adopted,
+                        Ok(None) => return fail(error, progress, failure_kind, &facts),
+                        Err(adopt_err) => {
+                            return fail(adopt_err, progress, failure_kind, &facts);
+                        }
+                    };
+                    let inner = exchange(&adopted, remote, sync_report);
+                    return ExchangeResult {
+                        outcome: inner.outcome,
+                        adopted: inner.adopted.or(Some(adopted)),
+                        progress: progress.merge(inner.progress),
+                        failure_kind: failure_kind.merge(inner.failure_kind),
+                        side_effects: inner.side_effects,
+                    };
+                }
+                AfterError::Stop => {
+                    facts.record_state_opt(&baseline, round.unwritten);
+                    return fail(error, progress, failure_kind, &facts);
+                }
             },
         }
     };
+    finish_exchange(
+        ws,
+        remote,
+        &link,
+        &baseline,
+        CompletedExchange {
+            sync_report,
+            pulled,
+            attempts,
+            published,
+            facts,
+        },
+    )
+}
+
+struct CompletedExchange {
+    sync_report: SyncReport,
+    pulled: i64,
+    attempts: u32,
+    published: round::Published,
+    facts: ExchangeFacts,
+}
+
+fn finish_exchange(
+    ws: &Workspace,
+    remote: &Endpoint,
+    link: &Link<'_>,
+    baseline: &RenameBaseline,
+    done: CompletedExchange,
+) -> ExchangeResult {
+    let CompletedExchange {
+        sync_report,
+        pulled,
+        attempts,
+        published,
+        facts,
+    } = done;
     ws.settings.failpoints.hit("sync.after-round");
     let mut values = Vec::new();
     if let Some(name) = &ws.name {
@@ -223,41 +251,45 @@ fn exchange(
     ws.note_sync(remote, &values);
     ws.set_wrote(PublicationState::Published);
     if sync_report == SyncReport::Skip {
-        return Ok(None);
+        return ExchangeResult {
+            outcome: Ok(None),
+            adopted: None,
+            progress: MergeProgress::Merged,
+            failure_kind: SyncFailureKind::BeforeMerge,
+            side_effects: SyncSideEffects::default(),
+        };
     }
-    let state = published.merged.state.state();
-    Ok(Some(Synced {
-        pulled,
-        pushed: published.pushed,
-        attempts,
-        tip: link.last_commit.clone(),
-        remote: remote.url.clone(),
-        sync_repo_rebuilt: link.rebuilt.clone(),
-        repacked: published.repacked,
-        issues: state.issues().count(),
-        renamed: state
-            .renames()
-            .iter()
-            .skip(link.renames_before.unwrap_or_default())
-            .map(|r| Value::from(r.to_value()))
-            .collect(),
-        forked_journals: published.merged.facts.forks,
-        confirmed: published.merged.facts.confirmed,
-        waiting_events: state.pending().len(),
-        integrity: state.integrity().len(),
-    }))
+    let state = published.state.state();
+    ExchangeResult {
+        outcome: Ok(Some(Synced {
+            pulled,
+            pushed: published.pushed,
+            attempts,
+            tip: link.last_commit.clone(),
+            remote: remote.url.clone(),
+            ref_name: link.ref_name.clone(),
+            sync_repo_rebuilt: link.rebuilt.clone(),
+            repacked: published.repacked,
+            issues: state.issues().count(),
+            renamed: baseline.renamed(state),
+            forked_journals: facts.forks,
+            confirmed: published.confirmed,
+            waiting_events: state.pending().len(),
+            integrity: state.integrity().len(),
+            cursor: encode_cursor(published.state.projection().placed_heads()),
+        })),
+        adopted: None,
+        progress: MergeProgress::Merged,
+        failure_kind: SyncFailureKind::BeforeMerge,
+        side_effects: SyncSideEffects::default(),
+    }
 }
 
-/// `NOT_INITIALIZED` when neither this store nor `remote` has a tracker: `bead init` starts one, and
-/// a repository that moved without its tracker gets it back from a machine that has it, published
-/// under its own id to `remote` given on the command line as it was chosen ([`Endpoint::chosen`]),
-/// where that tracker would not otherwise go: this machine, when it holds a workspace of the same
-/// name.
 fn nothing_published(ws: &Workspace, remote: &Endpoint) -> Error {
-    let shown = remote.url.to_string_lossy();
+    let shown = beadroll_git::display_remote_text(&remote.url);
     let sync = format!(
         "bead sync --remote {}",
-        shell_quote(&remote.chosen().to_string_lossy())
+        shell_quote(&beadroll_git::display_remote_text(remote.chosen()))
     );
     let mut message = format!(
         "no tracker here and none published on {shown}: run `bead init` to start one. If this \
@@ -282,11 +314,7 @@ fn nothing_published(ws: &Workspace, remote: &Endpoint) -> Error {
     Error::NotInitialized(message)
 }
 
-/// A URL-derived id that finds this checkout's own origin already holding a tracker under another
-/// id (the repository was renamed, or its URL is spelled differently here) adopts that tracker,
-/// once, while nothing has been written under the derived id. A remote named any other way is
-/// never adopted.
-pub fn adopt_published(
+fn adopt_published(
     ws: &Workspace,
     remote: &Endpoint,
     error: &Error,
@@ -304,7 +332,6 @@ pub fn adopt_published(
     if ws.id != *derived {
         return Ok(None);
     }
-    // this checkout's origin, chosen by its name or given as its very URL
     let origin = match &remote.name {
         Some(name) => name == "origin",
         None => ws.is_origin_url(&remote.url, RemoteSource::Remembered),
@@ -314,7 +341,7 @@ pub fn adopt_published(
     }
     if !segment_files(ws)?.is_empty()
         || !claim_files(ws)?.is_empty()
-        || !pending_files(ws).is_empty()
+        || !pending_files(ws)?.is_empty()
     {
         return Ok(None);
     }
@@ -341,92 +368,14 @@ pub fn adopt_published(
     Ok(Some(adopted))
 }
 
-/// Events not covered by the last successful publication. Returns None without a remote or
-/// without saved counts after publication; before the first publication, all events are
-/// unpublished. Arithmetic is checked: nonnumeric counts or subtraction, addition or increment
-/// beyond an i128 return IO. Memoized line counts avoid rereading unchanged segments on each command.
-pub fn unpublished_count(ws: &Workspace) -> Result<Option<Int>, Error> {
-    let endpoint = match ws.endpoint(None) {
-        Ok(Some(endpoint)) if !endpoint.url.is_empty() => endpoint,
-        _ => return Ok(None),
-    };
-    let meta = ws.metadata(MetadataRead::Lenient)?;
-    let none = Counts::default();
-    // counts published to another remote than the one chosen now say nothing of it: everything is
-    // unpublished there until a sync, as before a first publication (a count that errs high)
-    let elsewhere = meta
-        .value("published_to")
-        .is_some_and(|to| *to != published_to(ws, &endpoint));
-    let published = match meta.published() {
-        Some(_) if elsewhere => &none,
-        Some(published) => published,
-        _ if meta.value("last_sync").is_some_and(Value::truthy) => return Ok(None),
-        _ => &none,
-    };
-    let unreadable = |what: String| {
-        Error::Store(beadroll_store::Error::io_message(format!(
-            "{}: {what}; repair it, or run `bead sync`",
-            ws.dir.join(layout::META).display()
-        )))
-    };
-    let zero = Int::from(0);
-    let mut count = Int::from(0);
-    let segments: Vec<(PathBuf, String)> = (segment_files(ws)?.into_iter())
-        .map(|path| {
-            let name = relative(ws, &path);
-            (path, name)
-        })
-        .collect();
-    // the segments' lines alone: what the memo says of each attempt file is not needed here, and
-    // a segment's name ends as no attempt file's does, so that the lookup is for those alone
-    let names: HashSet<&str> = segments.iter().map(|(_, name)| name.as_str()).collect();
-    let mut memo = Memo::load_only(ws, &|name| name.ends_with(".jsonl") && names.contains(name));
-    for (path, name) in &segments {
-        let lines = Int::from(memo.lines(name, path)? as i64);
-        let known = published
-            .count(name)
-            .ok_or_else(|| unreadable(format!("the published count of {name} is not a number")))?;
-        let beyond = || {
-            unreadable(
-                "the published counts put the unpublished count beyond what bead counts".to_owned(),
-            )
-        };
-        let behind = lines.sub(&known).ok_or_else(beyond)?;
-        count = count
-            .add(if behind > zero { &behind } else { &zero })
-            .ok_or_else(beyond)?;
-    }
-    for path in claim_files(ws)?.iter() {
-        // its path in the store, as `relative` gives it, without a copy of each
-        if !published.contains_key(&relative_name(ws, path)) {
-            count = count.add(&Int::from(1)).ok_or_else(|| {
-                unreadable(
-                    "the attempt files put the unpublished count beyond what bead counts"
-                        .to_owned(),
-                )
-            })?;
-        }
-    }
-    Ok(Some(count))
-}
-
-/// Ownership ended or a local write happened: tell the other machines now rather than at the next
-/// routine sync. A failure leaves the local write standing, and says so.
 pub fn publish_soon(
     ws: &Workspace,
     network_mode: NetworkMode,
     remote: Option<&OsStr>,
 ) -> Option<String> {
-    publish_soon_at(ws, destination(ws, network_mode, remote))
+    publish_exchange_at(ws, destination(ws, network_mode, remote)).into_warning()
 }
 
-/// Where [`publish_soon`] would publish: nowhere (`None`) when `network` is offline, or when the
-/// tracker has no remote to publish to; else the remote, or why it could not be chosen. A command
-/// line chooses it before it lets go of what a write held, so that a write with nowhere to go keeps
-/// that to the end of the process as an offline write does (roll-lqjj.50). Choosing asks git what
-/// choosing asked it when the publish chose: a remote's URL by its name, the rules that rewrite a
-/// local path, the top of the checkout for a relative one, how an older version saved a remembered
-/// remote; nothing more.
 pub fn destination(
     ws: &Workspace,
     network: NetworkMode,
@@ -435,44 +384,51 @@ pub fn destination(
     if network == NetworkMode::Offline {
         return None;
     }
-    match ws.endpoint(remote) {
-        Ok(Some(remote)) if !remote.url.is_empty() => Some(Ok(remote)),
-        Ok(_) => None,
-        Err(error) => Some(Err(error.into())),
-    }
+    ws.endpoint(remote).map_err(Error::from).transpose()
 }
 
-/// [`publish_soon`] to the [`destination`] chosen already.
 pub fn publish_soon_at(
     ws: &Workspace,
     destination: Option<Result<Endpoint, Error>>,
 ) -> Option<String> {
-    let outcome = match destination {
-        None => Ok(()),
-        Some(Ok(remote)) => publish_to(ws, &remote),
-        Some(Err(error)) => Err(error),
-    };
-    not_yet_published(outcome)
+    publish_exchange_at(ws, destination).into_warning()
 }
 
-/// [`publish_soon`] to `remote`, chosen already.
 pub fn publish_soon_to(ws: &Workspace, remote: &Endpoint) -> Option<String> {
-    not_yet_published(publish_to(ws, remote))
+    publish_exchange_to(ws, remote).into_warning()
 }
 
-/// A sync with `remote`, when there is one to publish to.
-fn publish_to(ws: &Workspace, remote: &Endpoint) -> Result<(), Error> {
-    if remote.url.is_empty() {
-        return Ok(());
+pub fn publish_exchange_at(
+    ws: &Workspace,
+    destination: Option<Result<Endpoint, Error>>,
+) -> ExchangeOutcome {
+    match destination {
+        None => ExchangeOutcome::Skipped,
+        Some(Ok(remote)) => publish_exchange_to(ws, &remote),
+        Some(Err(error)) => ExchangeOutcome::Unexchanged {
+            warning: warning_for(&error),
+        },
     }
-    exchange(ws, remote, SyncReport::Skip).map(drop)
 }
 
-/// What a failed publish says: the local write stands, not yet published.
-fn not_yet_published(outcome: Result<(), Error>) -> Option<String> {
-    let error = outcome.err()?;
-    Some(match error.os_error() {
+pub fn publish_exchange_to(ws: &Workspace, remote: &Endpoint) -> ExchangeOutcome {
+    let result = exchange(ws, remote, SyncReport::Skip);
+    match result.outcome {
+        Ok(_) => ExchangeOutcome::Synchronized,
+        Err(error) => {
+            let warning = warning_for(&error);
+            if result.progress == MergeProgress::Merged {
+                ExchangeOutcome::MergedPushFailed { warning }
+            } else {
+                ExchangeOutcome::Unexchanged { warning }
+            }
+        }
+    }
+}
+
+fn warning_for(error: &Error) -> String {
+    match error.os_error() {
         Some(said) => format!("recorded locally, not yet published (IO: {said})"),
         None => format!("recorded locally, not yet published ({})", error.code()),
-    })
+    }
 }

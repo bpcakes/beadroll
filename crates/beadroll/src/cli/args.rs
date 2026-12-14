@@ -1,15 +1,24 @@
-//! The arguments each command takes, built from what the command line parsed.
-
 use std::ffi::{OsStr, OsString};
 
-use beadroll_core::json::Int;
+use beadroll_core::json::{Int, WriteError};
 use beadroll_sync::NetworkMode;
 
 use super::parse::Namespace;
 use crate::commands;
 
-/// `list`'s arguments.
 pub(super) fn list_args(ns: &Namespace) -> commands::ListArgs {
+    let claim = if ns.flag("mine") {
+        commands::ClaimScope::Mine
+    } else if ns.flag("unclaimed") {
+        commands::ClaimScope::Unclaimed
+    } else {
+        commands::ClaimScope::Any
+    };
+    let conflicted = if ns.flag("conflicted") {
+        commands::ConflictedMode::Only
+    } else {
+        commands::ConflictedMode::Any
+    };
     commands::ListArgs {
         status: ns.texts("status").to_vec(),
         all: ns.flag("all"),
@@ -17,11 +26,163 @@ pub(super) fn list_args(ns: &Namespace) -> commands::ListArgs {
         title_contains: owned(ns, "title_contains"),
         id: ns.texts("id").to_vec(),
         parent: owned(ns, "parent"),
+        subtree: owned(ns, "subtree"),
+        claim,
+        conflicted,
+        offset: ns.int("offset").cloned().unwrap_or_else(|| Int::from(0)),
         filters: filters(ns),
+        lookup: lookup(ns),
     }
 }
 
-/// `create`'s arguments.
+pub(super) fn show_args(ns: &Namespace) -> commands::ShowArgs {
+    let comments = if ns.flag("no_comments") {
+        commands::CommentsView::None
+    } else {
+        commands::CommentsView::All
+    };
+    commands::ShowArgs {
+        ids: ns.texts("ids").to_vec(),
+        lookup: lookup(ns),
+        last_comments: ns.int("last_comments").cloned(),
+        comments,
+        fields: ns.texts("fields").to_vec(),
+    }
+}
+
+pub(super) fn blocked_args(ns: &Namespace) -> commands::BlockedArgs {
+    let view = if ns.flag("bottlenecks") {
+        commands::BlockedView::Bottlenecks
+    } else {
+        commands::BlockedView::Issues
+    };
+    commands::BlockedArgs {
+        root: owned(ns, "root"),
+        view,
+        lookup: lookup(ns),
+    }
+}
+
+pub(super) fn search_args(ns: &Namespace) -> commands::SearchArgs {
+    let scope = if ns.flag("all") {
+        commands::SearchScope::All
+    } else {
+        commands::SearchScope::Open
+    };
+    let snippets = if ns.flag("snippets") {
+        commands::SnippetMode::Show
+    } else {
+        commands::SnippetMode::Hide
+    };
+    commands::SearchArgs {
+        query: owned(ns, "query").unwrap_or_default(),
+        scope,
+        status: ns.texts("status").to_vec(),
+        filters: filters(ns),
+        epic: owned(ns, "epic"),
+        parent: owned(ns, "parent"),
+        snippets,
+        lookup: lookup(ns),
+    }
+}
+
+pub(super) fn log_args(ns: &Namespace) -> commands::LogArgs {
+    let detail = if ns.flag("verbose") {
+        commands::LogDetail::Verbose
+    } else {
+        commands::LogDetail::Compact
+    };
+    commands::LogArgs {
+        key: owned(ns, "key"),
+        limit: ns.int("limit").cloned(),
+        detail,
+        since: owned(ns, "since"),
+        actor: owned(ns, "by"),
+        op: ns.texts("op").to_vec(),
+        lookup: lookup(ns),
+    }
+}
+
+pub(super) fn claim_args(ns: &Namespace) -> Result<commands::ClaimNextArgs, WriteError> {
+    let bundle = if ns.flag("context") {
+        commands::ContextBundle::WithContext
+    } else {
+        commands::ContextBundle::IssueOnly
+    };
+    Ok(commands::ClaimNextArgs {
+        ownership: ownership_args(ns)?,
+        parent: owned(ns, "parent"),
+        filters: filters(ns),
+        bundle,
+    })
+}
+
+pub(super) fn tree_args(ns: &Namespace) -> commands::TreeArgs {
+    let scope = if ns.flag("all") {
+        commands::TreeScope::All
+    } else {
+        commands::TreeScope::Open
+    };
+    commands::TreeArgs {
+        root: owned(ns, "root"),
+        scope,
+        depth: ns.int("depth").cloned(),
+        fields: ns.texts("fields").to_vec(),
+        lookup: lookup(ns),
+    }
+}
+
+pub(super) fn stats_args(ns: &Namespace) -> commands::StatsArgs {
+    commands::StatsArgs {
+        root: owned(ns, "root"),
+        lookup: lookup(ns),
+    }
+}
+
+pub(super) fn resolve_args(ns: &Namespace) -> commands::ResolveArgs {
+    commands::ResolveArgs {
+        id: owned(ns, "id").unwrap_or_default(),
+        field: owned(ns, "field"),
+        take: owned(ns, "take"),
+        value: owned(ns, "value"),
+        reason: owned(ns, "reason"),
+        force: ns.flag("force"),
+        network: network(ns),
+        remote: remote(ns),
+        lookup: lookup(ns),
+    }
+}
+
+pub(super) fn context_args(ns: &Namespace) -> commands::ContextArgs {
+    let git = if ns.flag("no_git") {
+        commands::GitContextMode::Skip
+    } else {
+        commands::GitContextMode::Include
+    };
+    commands::ContextArgs {
+        id: owned(ns, "id").unwrap_or_default(),
+        git,
+        fields: ns.texts("fields").to_vec(),
+        lookup: lookup(ns),
+    }
+}
+
+pub(super) fn diff_args(ns: &Namespace) -> commands::DiffArgs {
+    let sync = if ns.flag("sync") {
+        commands::SyncBefore::Sync
+    } else {
+        commands::SyncBefore::Local
+    };
+    commands::DiffArgs {
+        since: owned(ns, "since"),
+        epic: owned(ns, "epic"),
+        sync,
+        remote: remote(ns),
+        limit: ns.int("limit").cloned(),
+        lookup: lookup(ns),
+    }
+}
+
 pub(super) fn create_args(ns: &Namespace) -> commands::CreateArgs {
     commands::CreateArgs {
         title_pos: owned(ns, "title_pos"),
@@ -31,11 +192,10 @@ pub(super) fn create_args(ns: &Namespace) -> commands::CreateArgs {
         deps: ns.texts("deps").to_vec(),
         silent: ns.flag("silent"),
         network: network(ns),
-        remote: remote(ns),
+        lookup: lookup(ns),
     }
 }
 
-/// The arguments `close`, `reopen` and `delete` share, the network and remote among them.
 pub(super) fn transition_args(ns: &Namespace) -> commands::TransitionArgs {
     commands::TransitionArgs {
         ids: ns.texts("ids").to_vec(),
@@ -44,12 +204,12 @@ pub(super) fn transition_args(ns: &Namespace) -> commands::TransitionArgs {
         force: ns.flag("force"),
         network: network(ns),
         remote: remote(ns),
+        lookup: lookup(ns),
     }
 }
 
-/// `update`'s arguments, with the command line as its receipt names it.
-pub(super) fn update_args(ns: &Namespace) -> commands::UpdateArgs {
-    commands::UpdateArgs {
+pub(super) fn update_args(ns: &Namespace) -> Result<commands::UpdateArgs, WriteError> {
+    Ok(commands::UpdateArgs {
         ids: ns.texts("ids").to_vec(),
         title: owned(ns, "title"),
         fields: content(ns),
@@ -60,16 +220,15 @@ pub(super) fn update_args(ns: &Namespace) -> commands::UpdateArgs {
         set_labels: owned(ns, "set_labels"),
         network: network(ns),
         remote: remote(ns),
-        asked: ns.asked(),
-    }
+        asked: ns.asked()?,
+        lookup: lookup(ns),
+    })
 }
 
-/// The coordination remote `--remote` names, when the command was given one.
 pub(super) fn remote(ns: &Namespace) -> Option<OsString> {
     owned(ns, "remote")
 }
 
-/// Whether `--dry-run` previews an import (`init --import` or `import`) rather than applying it.
 pub(super) fn import_mode(ns: &Namespace) -> commands::ImportMode {
     if ns.flag("dry_run") {
         commands::ImportMode::DryRun
@@ -78,7 +237,6 @@ pub(super) fn import_mode(ns: &Namespace) -> commands::ImportMode {
     }
 }
 
-/// `init`'s arguments.
 pub(super) fn init_args(ns: &Namespace) -> commands::InitArgs {
     commands::InitArgs {
         prefix: owned(ns, "prefix"),
@@ -90,39 +248,45 @@ pub(super) fn init_args(ns: &Namespace) -> commands::InitArgs {
     }
 }
 
-/// `ready`'s arguments: one scope at most, which the parser has seen to.
 pub(super) fn ready_args(ns: &Namespace) -> commands::ReadyArgs {
     commands::ReadyArgs {
         root: owned(ns, "root"),
         epic: owned(ns, "epic"),
         parent: owned(ns, "parent"),
         filters: filters(ns),
+        lookup: lookup(ns),
     }
 }
 
-/// `comments`' arguments: its words, and what `add` writes.
 pub(super) fn comment_args(ns: &Namespace) -> commands::CommentArgs {
     commands::CommentArgs {
         words: ns.texts("words").to_vec(),
         message: owned(ns, "message"),
         file: owned(ns, "file"),
         author: owned(ns, "author"),
+        lookup: lookup(ns),
     }
 }
 
-/// The arguments `claim`, `takeover` and `release` share, with the command line as its receipt
-/// names it.
-pub(super) fn ownership_args(ns: &Namespace) -> commands::OwnershipArgs {
-    commands::OwnershipArgs {
+pub(super) fn ownership_args(ns: &Namespace) -> Result<commands::OwnershipArgs, WriteError> {
+    Ok(commands::OwnershipArgs {
         ids: ns.texts("ids").to_vec(),
         reason: owned(ns, "reason"),
         network: network(ns),
         remote: remote(ns),
-        asked: ns.asked(),
+        asked: ns.asked()?,
+        lookup: lookup(ns),
+    })
+}
+
+pub(super) fn lookup(ns: &Namespace) -> commands::Lookup {
+    if ns.flag("by_uid") {
+        commands::Lookup::Uid
+    } else {
+        commands::Lookup::Key
     }
 }
 
-/// Whether the command may reach its coordination remote: not with `--offline`.
 pub(super) fn network(ns: &Namespace) -> NetworkMode {
     if ns.flag("offline") {
         NetworkMode::Offline
@@ -131,12 +295,10 @@ pub(super) fn network(ns: &Namespace) -> NetworkMode {
     }
 }
 
-/// A text argument, owned.
 pub(super) fn owned(ns: &Namespace, dest: &str) -> Option<OsString> {
     ns.text(dest).map(OsStr::to_os_string)
 }
 
-/// The fields `create` and `update` both set.
 pub(super) fn content(ns: &Namespace) -> commands::ContentArgs {
     commands::ContentArgs {
         description: owned(ns, "description"),
@@ -154,13 +316,29 @@ pub(super) fn content(ns: &Namespace) -> commands::ContentArgs {
     }
 }
 
-/// The filters `list` and `ready` share.
 pub(super) fn filters(ns: &Namespace) -> commands::FilterArgs {
+    let uncontested = if ns.flag("uncontested") {
+        commands::UncontestedMode::Uncontested
+    } else {
+        commands::UncontestedMode::All
+    };
     commands::FilterArgs {
         issue_type: ns.texts("type").to_vec(),
         label: ns.texts("label").to_vec(),
+        exclude_label: ns.texts("exclude_label").to_vec(),
         priority: owned(ns, "priority"),
+        max_priority: owned(ns, "max_priority"),
         assignee: owned(ns, "assignee"),
         limit: ns.int("limit").cloned().unwrap_or_else(|| Int::from(0)),
+        sort: owned(ns, "sort"),
+        uncontested,
+        fields: ns.texts("fields").to_vec(),
+    }
+}
+
+pub(super) fn sync_expected(ns: &Namespace) -> commands::Expected<'_> {
+    commands::Expected {
+        remote: ns.text("expect_remote"),
+        ref_name: ns.text("expect_ref"),
     }
 }

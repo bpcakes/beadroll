@@ -1,103 +1,64 @@
-//! G10 (`docs/FINDINGS.md`): a recognised retry reported "Claimed (confirmed)" or "Updated" while
-//! another agent held the issue, and a takeover retry crashed with `KeyError`. The first attempt
-//! stops on the crash hook `BEAD_TEST_CRASH_AFTER_PUSH`, which any bead under test implements: exit
-//! status 99 once the remote has taken the push.
-//!
-//! A recognised retry (settle_commands -> done) returns the original mode without looking at the
-//! claim as it is now: `claim X` answers "Claimed X (confirmed)", exit 0, while another agent holds
-//! X; `update X --claim` answers "Updated"; `takeover X` crashes with KeyError when the claim has
-//! since ended.
+use beadroll_test_support::{PublishedPair, Run, json_member, reported_code};
 
-use beadroll_test_support::{Invocation, Json, Machine, printed_id, reported_code};
+use crate::fixtures::crash_after_push;
 
-use crate::hardening::{TrackerSetup, tracker_machine};
-
-/// `bead ARGS` from `machine`, stopped by the crash hook right after its push was accepted.
-fn crashing_after_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'m> {
-    machine.cmd(args).env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
+fn retry_after_takeover(pair: &PublishedPair, args: &[&str]) -> (Run, String) {
+    crash_after_push(&pair.a, args);
+    pair.b
+        .run(["takeover", &pair.key, "--reason", "a looked dead"])
+        .assert_ok();
+    let retry = pair.a.run(args);
+    let issue = pair.a.show(&pair.key);
+    let owner = json_member(json_member(&issue, "claim"), "owner")
+        .as_str()
+        .expect("an owner");
+    (retry, owner.to_owned())
 }
 
-/// Who holds the claim on `issue`, as `show` prints it: `issue["claim"]["owner"]`, which must
-/// be there.
-fn owner(issue: &Json) -> String {
-    let claim = issue
-        .get("claim")
-        .unwrap_or_else(|| panic!("no claim in {issue:?}"));
-    let owner = claim
-        .get("owner")
-        .unwrap_or_else(|| panic!("no owner in {claim:?}"));
-    owner.as_str().expect("an owner").to_owned()
-}
-
-/// G10: a retried `claim X` whose accepted claim was since taken over by B does not answer
-/// "Claimed X (confirmed)" with exit 0.
 #[test]
 fn claim_retry_after_a_takeover_does_not_say_claimed() {
-    let sandbox = crate::sandbox();
-    let a = tracker_machine(&sandbox, "g10-moved", TrackerSetup::Init);
-    let x = printed_id(a.bead(["create", "X"]));
-    a.bead(["sync"]);
-    let b = tracker_machine(&sandbox, "g10-moved-b", TrackerSetup::Sync);
-    let crashed = crashing_after_push(&a, &["claim", &x]).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
-    let taken = b.run(["takeover", &x, "--reason", "a looked dead"]);
-    assert_eq!(taken.returncode(), 0, "{}", taken.stderr);
-    let retry = a.run(["claim", &x]);
-    let owner = owner(&a.show(&x));
-    assert!(owner.starts_with("codex:g10-moved-b-thread"), "{owner}");
+    let pair = PublishedPair::new(crate::sandbox(), ["moved", "moved-b"], "X");
+    let (retry, owner) = retry_after_takeover(&pair, &["claim", &pair.key]);
+    assert!(owner.starts_with("codex:moved-b-thread"), "{owner}");
     let said: String = retry.stdout.trim().chars().take(7).collect();
     assert_ne!(
         (retry.returncode(), said.as_str()),
         (0, "Claimed"),
         "told the agent it holds {x}, which {owner} holds: {}",
-        retry.stdout.trim()
+        retry.stdout.trim(),
+        x = pair.key
     );
 }
 
-/// G10: a retried `update X --claim --add-label mine` whose claim was since taken over by B
-/// does not exit 0 as if A held X.
 #[test]
 fn claiming_update_retry_after_a_takeover_does_not_succeed() {
-    let sandbox = crate::sandbox();
-    let a = tracker_machine(&sandbox, "g10-update", TrackerSetup::Init);
-    let x = printed_id(a.bead(["create", "X"]));
-    a.bead(["sync"]);
-    let b = tracker_machine(&sandbox, "g10-update-b", TrackerSetup::Sync);
-    let label = ["update", &x, "--claim", "--add-label", "mine"];
-    let crashed = crashing_after_push(&a, &label).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
-    let taken = b.run(["takeover", &x, "--reason", "a looked dead"]);
-    assert_eq!(taken.returncode(), 0, "{}", taken.stderr);
-    let retry = a.run(label);
-    let owner = owner(&a.show(&x));
-    assert!(owner.starts_with("codex:g10-update-b-thread"), "{owner}");
+    let pair = PublishedPair::new(crate::sandbox(), ["update", "update-b"], "X");
+    let (retry, owner) = retry_after_takeover(
+        &pair,
+        &["update", &pair.key, "--claim", "--add-label", "mine"],
+    );
+    assert!(owner.starts_with("codex:update-b-thread"), "{owner}");
     assert_ne!(
         retry.returncode(),
         0,
         "claiming update exited 0 while {owner} holds {x}: {}",
-        retry.stdout.trim()
+        retry.stdout.trim(),
+        x = pair.key
     );
 }
 
-/// G10: a retried `takeover X` whose accepted takeover has since ended (B closed X with
-/// --force) answers with an error, not a KeyError traceback.
 #[test]
-fn takeover_retry_after_the_claim_ended_is_not_a_traceback() {
-    let sandbox = crate::sandbox();
-    let a = tracker_machine(&sandbox, "g10-ended", TrackerSetup::Init);
-    let x = printed_id(a.bead(["create", "X"]));
-    a.bead(["sync"]);
-    let b = tracker_machine(&sandbox, "g10-ended-b", TrackerSetup::Sync);
-    b.bead(["claim", &x]);
-    a.bead(["sync"]);
-    let crashed = crashing_after_push(&a, &["takeover", &x, "--reason", "idle"]).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
-    b.bead(["sync"]);
-    let closed = b.run(["close", &x, "--force"]);
-    assert_eq!(closed.returncode(), 0, "{}", closed.stderr);
-    let retry = a.run(["takeover", &x, "--reason", "idle", "--json"]);
+fn takeover_retry_after_the_claim_ended_does_not_crash() {
+    let pair = PublishedPair::new(crate::sandbox(), ["ended", "ended-b"], "X");
+    let (a, b, x) = (&pair.a, &pair.b, pair.key.as_str());
+    b.bead(["claim", x]);
+    a.sync();
+    crash_after_push(a, &["takeover", x, "--reason", "idle"]);
+    b.sync();
+    let closed = b.run(["close", x, "--force"]);
+    closed.assert_ok();
+    let retry = a.run_json(["takeover", x, "--reason", "idle"]);
     assert!(!retry.crashed(), "{}", retry.stderr);
     assert_ne!(retry.returncode(), 0, "{}", retry.stdout);
-    // refused with a code of bead's, not any failure that happens not to be a crash
     assert!(reported_code(&retry).is_some(), "{}", retry.stderr);
 }

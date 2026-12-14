@@ -1,18 +1,11 @@
-//! G06 (`docs/FINDINGS.md`): `https://TOKEN:x-oauth-basic@host` kept the token in
-//! `.beadroll.json` and `meta.json` while claiming the password was dropped.
-
 use std::net::TcpListener;
 
-use beadroll_test_support::{Machine, git, json_member, parse_json};
+use beadroll_test_support::{Machine, json_member, parse_json};
 
-use crate::commands::fixtures::metas;
+use crate::fixtures::{meta_path, metas, read_json};
 
-/// A token in the shape of a GitHub one.
-const TOKEN: &str = "ghp_G06TESTTOKEN0123";
+const TOKEN: &str = "ghp_SECRETTOKEN0123";
 
-/// G06: https://TOKEN:x-oauth-basic@host and https://TOKEN:@host carry the token as the user
-/// part; bead must not write it to .beadroll.json or meta.json (it says the password was
-/// dropped), and the value it stores must be the value it uses.
 #[test]
 fn token_user_part_is_not_written_to_tracked_config_or_meta() {
     let sandbox = crate::sandbox();
@@ -28,15 +21,7 @@ fn token_user_part_is_not_written_to_tracked_config_or_meta() {
     ];
     for (shape, url) in shapes {
         let tracked = Machine::new(&sandbox, &format!("{shape}-tracked"));
-        let made = tracked.run([
-            "init",
-            "--prefix",
-            "ex",
-            "--tracked",
-            "--remote",
-            &url,
-            "--json",
-        ]);
+        let made = tracked.run_json(["init", "--prefix", "ex", "--tracked", "--remote", &url]);
         assert_eq!(made.returncode(), 0, "shape={shape}: {}", made.stderr);
         let config = std::fs::read_to_string(tracked.checkout().join(".beadroll.json")).unwrap();
         assert!(
@@ -44,20 +29,15 @@ fn token_user_part_is_not_written_to_tracked_config_or_meta() {
             "shape={shape}: the token is in .beadroll.json, which bead says to commit"
         );
         let plain = Machine::new(&sandbox, &format!("{shape}-meta"));
-        let made = plain.run(["init", "--prefix", "ex", "--remote", &url, "--json"]);
+        let made = plain.run_json(["init", "--prefix", "ex", "--remote", &url]);
         assert_eq!(made.returncode(), 0, "shape={shape}: {}", made.stderr);
-        let first = metas(&plain)
-            .into_iter()
-            .next()
-            .expect("a store's meta.json");
-        let stored = std::fs::read_to_string(&first).unwrap();
-        let meta = parse_json(&stored).unwrap_or_else(|error| panic!("{error}: {stored}"));
+        let meta = read_json(&meta_path(&plain));
         let remote = json_member(&meta, "remote").as_str().expect("a remote");
         assert!(
             !remote.contains(TOKEN),
             "shape={shape}: the token is stored in meta.json"
         );
-        let info = plain.run(["info", "--json"]);
+        let info = plain.run_json(["info"]);
         assert_eq!(info.returncode(), 0, "shape={shape}: {}", info.stderr);
         assert!(
             !info.stdout.contains(TOKEN),
@@ -73,33 +53,25 @@ fn token_user_part_is_not_written_to_tracked_config_or_meta() {
     }
 }
 
-/// G06: a checkout whose origin is http://TOKEN:x-oauth-basic@host must not have bead print
-/// the token in info or in a sync error (git itself redacts it), nor store it in meta.json.
 #[test]
 fn token_user_part_of_origin_is_not_shown() {
     let port = {
         let probe = TcpListener::bind("127.0.0.1:0").unwrap();
         probe.local_addr().unwrap().port()
-    }; // closed again: connections are refused, nothing leaves the host
-    let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "origin-token");
+    };
+    let (_sandbox, machine) = crate::fresh_machine("origin-token");
     let url = format!("http://{TOKEN}:x-oauth-basic@127.0.0.1:{port}/org/repo.git");
-    git(
-        ["remote", "set-url", "origin", &url],
-        Some(machine.checkout()),
-    );
-    let made = machine.run(["init", "--prefix", "ex", "--json"]);
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
-    let info = machine.run(["info", "--json"]);
-    assert_eq!(info.returncode(), 0, "{}", info.stderr);
+    machine.set_origin(&url);
+    let made = machine.run_json(["init", "--prefix", "ex"]);
+    made.assert_ok();
+    let info = machine.run_json(["info"]);
+    info.assert_ok();
     let synced = machine
-        .cmd(["sync", "--json"])
+        .cmd(["sync"])
         .env("GIT_TERMINAL_PROMPT", "0")
-        .run();
-    // nothing answers; only what bead prints matters
+        .run_json();
     assert_ne!(synced.returncode(), 0, "{}", synced.stdout);
     let stored = metas(&machine);
-    // a store without its meta.json would hide the token as well as one that never kept it
     assert!(!stored.is_empty(), "no store's meta.json to look in");
     let metas: String = (stored.iter())
         .map(|path| std::fs::read_to_string(path).unwrap())

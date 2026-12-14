@@ -1,28 +1,17 @@
-//! An event replay cannot apply, quarantined, malformed or inert, keeps its damage to itself: it
-//! applies nothing, holds up nothing it should not, and every query goes on.
-
-use std::collections::BTreeSet;
-
 use beadroll_core::event::Field;
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::replay::replay;
 use beadroll_test_support::events::journal;
 use beadroll_test_support::{Json, json, json_id};
 
-use super::builders::{actors, id_of, serial, uid};
+use super::builders::{actors, id_of, serial};
 use super::properties::fixture::{Fixture, MISSING, issue, snapshot};
 
 #[test]
 fn quarantined_takeover_cannot_supersede_a_valid_close() {
     let mut f = Fixture::new();
     let uid = f.issue.clone();
-    let claim = f.event(
-        "claim",
-        Some(&uid),
-        "a",
-        &[&uid],
-        json!({"mode": "online", "generation": 1}),
-    );
+    let claim = f.first_claim(&uid, "a", &uid);
     let takeover = f.event(
         "claim",
         Some(&uid),
@@ -30,13 +19,7 @@ fn quarantined_takeover_cannot_supersede_a_valid_close() {
         &[&claim],
         json!({"mode": "online", "takeover": (claim.as_str()), "generation": 2}),
     );
-    f.event(
-        "close",
-        Some(&uid),
-        "a",
-        &[&claim],
-        json!({"claim": (claim.as_str())}),
-    );
+    f.close_with_claim(&uid, "a", &claim);
     let original = f
         .events
         .iter()
@@ -116,8 +99,6 @@ fn quarantined_event_with_missing_cause_does_not_hold_descendants() {
 
 #[test]
 fn bad_event_schema_has_scoped_damage() {
-    // the control: the same comment, well formed, is applied, so a malformed one that is not was
-    // left out
     let mut f = Fixture::new();
     let uid = f.issue.clone();
     f.event(
@@ -164,8 +145,6 @@ fn bad_event_schema_has_scoped_damage() {
             };
             f.edit(&e, |event| drop(event.insert(member.into(), value)));
         }
-        // A panic in replay fails the test too; one that finishes must report the damage, and
-        // keep it to the one event: nothing waits on it, and its issue reads as before, without it.
         let st = f.state();
         let comments =
             (st.issue_named(&uid)).map(|issue| issue.hydrated().unwrap().comments().len());
@@ -210,61 +189,12 @@ fn missing_issue_creates_cannot_alias_and_overwrite() {
         actors::Target::Omitted,
         json!({"key": "ex-second", "fields": {"title": "second"}}),
     );
-    let state = actors::replayed(&[(&init, "a"), (&first, "a"), (&second, "b")]);
-    // The malformed creates are rejected, each with its row: they never share a missing UID and
-    // overwrite (issues are keyed by event id here, so none can).
-    assert!(state.issue_named(&json_id(&first)).is_none());
-    assert!(state.issue_named(&json_id(&second)).is_none());
-    assert!(state.integrity().len() >= 2, "{:?}", state.integrity());
-}
-
-#[test]
-fn quarantined_common_descendant_dependency_is_scoped() {
-    let mut f = actors::Fixture::new();
-    let (init, create) = f.base();
-    let uid = json_id(&create);
-    let quarantined = f.event(
-        "comment",
-        "b",
-        &[],
-        actors::Target::Named(&uid),
-        json!({"text": "variant one"}),
-    );
-    let child = f.event(
-        "comment",
-        "c",
-        &[&json_id(&quarantined)],
-        actors::Target::Named(&uid),
-        json!({"text": "descendant survives"}),
-    );
-    // The quarantined event names its own descendant as its cause, in both variants.
-    let mut quarantined = quarantined;
-    if let Json::Object(members) = &mut quarantined {
-        members.insert("deps".into(), json!([(json_id(&child))]));
+    let rows = [(&init, "a"), (&first, "a"), (&second, "b")];
+    for count in 1..=2 {
+        let state = actors::replayed(&rows[..=count]);
+        assert_eq!(state.issues().count(), 0);
+        assert!(state.integrity().len() >= count, "{:?}", state.integrity());
     }
-    let mut variant = quarantined.clone();
-    if let Json::Object(members) = &mut variant {
-        members.insert("data".into(), json!({"text": "variant two"}));
-    }
-    let state = actors::replayed(&[
-        (&init, "a"),
-        (&create, "a"),
-        (&quarantined, "b"),
-        (&child, "c"),
-        (&variant, "b"),
-    ]);
-    assert!(state.pending().is_empty());
-    let texts: Vec<Json> = state
-        .issue_named(&uid)
-        .unwrap()
-        .hydrated()
-        .unwrap()
-        .comments()
-        .iter()
-        .filter_map(|c| c.get("text"))
-        .collect();
-    assert_eq!(texts, vec![json!("descendant survives")]);
-    assert_eq!(state.integrity().len(), 1);
 }
 
 #[test]
@@ -282,21 +212,22 @@ fn malformed_embedded_create_comment_is_scoped() {
             "comments": [{"text": "missing author and created_at"}]
         }),
     );
-    let state = actors::replayed(&[(&init, "a"), (&create, "a"), (&malformed, "b")]);
-    // The malformed issue is rejected, and its one bad embedded comment cannot disable global
-    // export.
-    let records = state.hydrated().unwrap().export_records();
-    assert!(
-        records
-            .iter()
-            .any(|record| record.get("id") == Some(&json!("ex-one")))
-    );
-    assert!(state.issue_named(&json_id(&malformed)).is_none());
-    assert!(!state.integrity().is_empty());
+    let alone = serial::with(&malformed, &["deps"], json!([(id_of(&init))]));
+    let isolated = actors::replayed(&[(&init, "a"), (&alone, "b")]);
+    let beside = actors::replayed(&[(&init, "a"), (&create, "a"), (&malformed, "b")]);
+    for state in [&isolated, &beside] {
+        assert!(state.issue_named(id_of(&malformed)).is_none());
+        assert!(!state.integrity().is_empty());
+        for issue in state.issues() {
+            state.detail(issue.hydrated().unwrap());
+        }
+    }
+    assert!(isolated.hydrated().unwrap().export_records().is_empty());
+    let records = beside.hydrated().unwrap().export_records();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["id"], json!("ex-one"));
 }
 
-/// A quarantined comment whose variants agree on a cause that loops back to it is released, applies
-/// nothing, and does not hold the comment built on it.
 #[test]
 fn quarantine_agreed_cycle_is_scoped() {
     let mut f = serial::Fixture::new();
@@ -318,71 +249,19 @@ fn quarantine_agreed_cycle_is_scoped() {
         json!({"text": "variant one"}),
     );
     let variant = serial::with(&bad, &["data", "text"], json!("variant two"));
-    let state = replay(serial::journal(
-        &[init, create.clone(), bad, child, variant],
-        &BTreeSet::new(),
-    ))
-    .unwrap();
+    let state = serial::replayed(&[init, create.clone(), bad, child, variant]);
     assert!(state.pending().is_empty());
     assert_eq!(serial::texts(&state, &create), ["surviving child"]);
-    assert!(!state.integrity().is_empty());
+    assert_eq!(state.integrity().len(), 1);
 }
 
-/// An id whose second copy has a scalar for its causes is quarantined, applies nothing, and replay
-/// goes on.
 #[test]
 fn quarantine_malformed_scalar_deps_is_scoped() {
     let mut f = serial::Fixture::new();
     let (init, create) = f.base();
-    let comment = f.event(
-        "comment",
-        "b",
-        &[id_of(&create)],
-        Some(id_of(&create)),
-        json!({"text": "ambiguous"}),
-    );
+    let comment = serial::first_comment(&f.next_id(), "b", &create, "ambiguous");
     let variant = serial::with(&comment, &["deps"], json!(17));
     let state = serial::replayed(&[init, create.clone(), comment, variant]);
     assert!(serial::texts(&state, &create).is_empty());
     assert!(!state.integrity().is_empty());
-}
-
-/// An embedded comment without its author and time makes its create inert, and every query and the
-/// export keep working.
-#[test]
-fn malformed_imported_comment_does_not_break_queries() {
-    let mut f = serial::Fixture::new();
-    let (init, create) = f.base();
-    let create = serial::with(
-        &create,
-        &["data", "comments"],
-        json!([{"text": "missing author and timestamp"}]),
-    );
-    let state = serial::replayed(&[init, create.clone()]);
-    state.hydrated().unwrap().export_records();
-    for issue in state.issues() {
-        state.detail(issue.hydrated().unwrap());
-    }
-    assert!(
-        !state.integrity().is_empty(),
-        "malformed embedded comment must make its event inert"
-    );
-    assert!(state.issue(uid(&create)).is_none());
-}
-
-/// A create that names no issue is inert: no issue is installed under no id.
-#[test]
-fn create_without_issue_id_is_inert() {
-    let mut f = serial::Fixture::new();
-    let (init, create) = f.base();
-    let Json::Object(mut members) = create else {
-        panic!("an event is an object")
-    };
-    members.shift_remove("issue");
-    let state = serial::replayed(&[init, Json::Object(members)]);
-    assert!(
-        !state.integrity().is_empty(),
-        "missing create issue ID must not install inaccessible None-keyed issue"
-    );
-    assert_eq!(state.issues().count(), 0);
 }

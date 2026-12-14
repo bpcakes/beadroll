@@ -1,28 +1,10 @@
-//! A sync repository containing empty loose objects must be rebuilt instead of reporting the
-//! healthy remote as unreachable. It is a cache of the remote and `events/`, so both sync and
-//! claim set it aside and rebuild once per command. The classifier checks are in beadroll-git's
-//! `commands::sync_repo_damage`.
-
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
-use beadroll_test_support::{Json, Machine, Sandbox, git, parse_json};
+use beadroll_test_support::{Json, Machine, PublishedPair, git};
 
-/// Machine a's tracker holds issue x and is published; machine b has synced it. Also x's
-/// key.
-fn set_up(sandbox: &Sandbox) -> (Machine, Machine, String) {
-    let a = Machine::new(sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let created = a.bead(["create", "x"]).unwrap();
-    let key = created["id"].as_str().unwrap().to_owned();
-    a.bead(["sync"]);
-    let b = Machine::new(sandbox, "b");
-    b.bead(["sync"]);
-    (a, b, key)
-}
+use crate::fixtures::synced_pair;
 
-/// Empties the loose object of the commit machine a's sync.git remembers as the remote's head:
-/// fetch cannot even negotiate ('cannot read existing object info').
 fn damage(a: &Machine) -> PathBuf {
     let sync_git = a.store().join("sync.git");
     let head = git(
@@ -47,14 +29,16 @@ fn damage(a: &Machine) -> PathBuf {
 
 #[test]
 fn sync_rebuilds_a_damaged_sync_repo_once_and_info_lists_the_copy() {
-    let sandbox = crate::sandbox();
-    let (a, b, _) = set_up(&sandbox);
+    let PublishedPair {
+        sandbox: _sandbox,
+        a,
+        b,
+        ..
+    } = synced_pair();
     b.bead(["create", "from b"]);
-    b.bead(["sync"]);
+    b.sync();
     let sync_git = damage(&a);
-    let synced = a.run(["sync", "--json"]);
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
-    let result = parse_json(&synced.stdout).unwrap();
+    let result = a.expect_json(["sync"]);
     let rebuilt = result.get("sync_repo_rebuilt").and_then(Json::as_str);
     let aside = format!("{}.damaged-", sync_git.to_str().unwrap());
     assert!(
@@ -62,7 +46,7 @@ fn sync_rebuilds_a_damaged_sync_repo_once_and_info_lists_the_copy() {
         "{result:?}"
     );
     assert_eq!(result["pulled"].as_i64(), Some(1));
-    let listed = a.bead(["list"]).unwrap();
+    let listed = a.list(&[]);
     let mut titles: Vec<&str> = listed["issues"]
         .as_array()
         .unwrap()
@@ -71,11 +55,8 @@ fn sync_rebuilds_a_damaged_sync_repo_once_and_info_lists_the_copy() {
         .collect();
     titles.sort_unstable();
     assert_eq!(titles, ["from b", "x"]);
-    assert_eq!(
-        a.bead(["info"]).unwrap()["integrity"],
-        Json::Array(Vec::new())
-    );
-    let info = a.bead(["info"]).unwrap();
+    assert_eq!(a.info()["integrity"], Json::Array(Vec::new()));
+    let info = a.info();
     let copies = info["damaged_sync_repos"].as_array().unwrap();
     assert_eq!(copies.len(), 1);
     assert!(
@@ -85,29 +66,30 @@ fn sync_rebuilds_a_damaged_sync_repo_once_and_info_lists_the_copy() {
             .exists(),
         "the damaged repository is kept for a look"
     );
-    // the rebuilt one is a normal sync.git
-    assert_eq!(a.run(["sync", "--json"]).returncode(), 0);
-    let again = parse_json(&a.run(["sync", "--json"]).stdout).unwrap();
+    a.run_json(["sync"]).assert_ok();
+    let again = a.expect_json(["sync"]);
     assert!(again.get("sync_repo_rebuilt").is_none(), "{again:?}");
 }
 
-/// A claim rebuilds a damaged sync repository and succeeds through the replacement; `info` lists
-/// the one copy set aside.
 #[test]
 fn a_claim_rebuilds_a_damaged_sync_repo_and_goes_through_it() {
-    let sandbox = crate::sandbox();
-    let (a, b, key) = set_up(&sandbox);
+    let PublishedPair {
+        sandbox: _sandbox,
+        a,
+        b,
+        key,
+    } = synced_pair();
     damage(&a);
-    let claimed = a.run(["claim", &key, "--json"]);
-    assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
-    b.bead(["sync"]);
+    let claimed = a.run_json(["claim", &key]);
+    claimed.assert_ok();
+    b.sync();
     let shown = b.show(&key);
     let owner = shown["claim"]["owner"].as_str().unwrap_or_default();
     assert!(
         owner.contains("codex:"),
         "the claim went through the rebuilt sync.git: {shown:?}"
     );
-    let info = a.bead(["info"]).unwrap();
+    let info = a.info();
     assert_eq!(
         info["damaged_sync_repos"].as_array().map(<[Json]>::len),
         Some(1)

@@ -1,109 +1,101 @@
-//! The command argument table: option strings in display order, destination, metavar, value
-//! count, action, value type and help text. clap's command line, its help pages and receipt
-//! signatures are all built from it (`parse`).
-
 use super::layout::Block;
 use super::texts;
+use crate::commands::{
+    BRIEF_FIELDS, CONTEXT_FIELDS, DETAIL_FIELDS, ProjectionSpec, ProjectionVariant, READY_FIELDS,
+    SEARCH_FIELDS, TREE_FIELDS,
+};
 use args::{
-    CLAIM, CLOSE, COMMENTS, CREATE, DEP, EXPORT, HELP, IMPORT, INIT, LIST, LOG, MACHINES, READY,
-    RECAP, RELEASE, SEARCH, SHOW, SYNC, TAKEOVER, TRANSITION, UPDATE,
+    BLOCKED, CLAIM, CLOSE, COMMENTS, CONTEXT, CREATE, DEP, DIFF, EXPORT, HELP, IMPORT, INIT, LIST,
+    LOG, MACHINES, PRIME, READY, RECAP, RELEASE, RESOLVE, SCHEMA, SEARCH, SHOW, STATS, SYNC,
+    TAKEOVER, TRANSITION, TREE, UPDATE,
 };
 
 mod args;
+mod command;
+pub(crate) use command::{CommandId, FreeCommand, WorkspaceCommand};
 
-/// The number of values an argument takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Nargs {
-    /// A flag: no value.
     Zero,
-    /// Exactly one value.
     One,
-    /// `?`: a positional that may be absent.
     Optional,
-    /// `*`: any number of positionals.
     ZeroOrMore,
-    /// `+`: at least one positional.
     OneOrMore,
 }
 
-/// The action taken when an argument is supplied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
-    /// `store`: the last value wins.
     Store,
-    /// `store_true`.
     StoreTrue,
-    /// `append`: every value is kept.
     Append,
-    /// bead's `Once`: an option that names a scope; a second one is a usage error.
     Once,
 }
 
-/// The type a value is read as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
-    /// Text, kept as the OS gave it until it is used.
+pub(crate) enum ArgValue {
+    Flag,
     Text,
-    /// An integer parsed by `beadroll_core::text::parse_integer`.
-    Int,
+    IssueRef,
+    FieldList,
+    Int { min: Option<i64>, max: Option<i64> },
+    Choice(&'static [&'static str]),
 }
 
-/// One argument of one command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Signed {
+    Always,
+    Given,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArgRole {
+    Semantic(Signed),
+    Presentation,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ArgSpec {
-    /// Its option strings, in declaration order; none for a positional.
     pub(crate) flags: &'static [&'static str],
-    /// Its destination in the namespace.
+    pub(crate) aliases: &'static [&'static str],
     pub(crate) dest: &'static str,
-    /// Its metavar, when it is not the destination (upper-cased for an option).
     pub(crate) metavar: Option<&'static str>,
     pub(crate) nargs: Nargs,
     pub(crate) action: Action,
-    pub(crate) kind: Kind,
-    /// The default when not given: `None` means no value, or false for a flag.
+    pub(crate) value: ArgValue,
     pub(crate) default: Option<&'static str>,
     pub(crate) help: Option<&'static str>,
-    /// Whether it belongs to the command's one mutually exclusive group (`ready`'s scope, `recap`'s
-    /// `--advance` and `--no-advance`).
-    pub(crate) exclusive: bool,
+    pub(crate) exclusive_group: Option<&'static str>,
+    pub(crate) requires: Option<&'static str>,
+    pub(crate) scope_with: Option<&'static str>,
+    pub(crate) required: bool,
+    pub(crate) role: ArgRole,
 }
 
-/// One command: its name, its line in `bead -h`'s list (its page's description too), its
-/// arguments, in declaration order, and what its page says after them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CommandSpec {
-    pub(crate) name: &'static str,
+    pub(crate) id: CommandId,
     pub(crate) help: &'static str,
     pub(crate) args: &'static [ArgSpec],
-    /// What it runs on: the checkout's tracker, that tracker when there is one, or every tracker
-    /// under `BEAD_HOME`.
-    pub(crate) scope: Scope,
-    /// The forms and rules its options do not tell, after them.
-    pub(crate) epilog: Option<&'static [Block]>,
-}
-
-/// What a command runs on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Scope {
-    /// The tracker of the repository it runs in.
-    Workspace,
-    /// That tracker when there is one, or none: help, prime and onboard work anywhere.
-    Free,
-    /// Every tracker under `BEAD_HOME` and no checkout, so no git either: recap.
-    Home,
+    pub(crate) epilog: Option<&'static [Block<'static>]>,
+    pub(crate) project_target: Option<ProjectionSpec>,
 }
 
 const fn opt(flags: &'static [&'static str], dest: &'static str) -> ArgSpec {
     ArgSpec {
         flags,
+        aliases: &[],
         dest,
         metavar: None,
         nargs: Nargs::One,
         action: Action::Store,
-        kind: Kind::Text,
+        value: ArgValue::Text,
         default: None,
         help: None,
-        exclusive: false,
+        exclusive_group: None,
+        requires: None,
+        scope_with: None,
+        required: false,
+        role: ArgRole::Semantic(Signed::Always),
     }
 }
 
@@ -111,6 +103,7 @@ const fn flag(flags: &'static [&'static str], dest: &'static str) -> ArgSpec {
     ArgSpec {
         nargs: Nargs::Zero,
         action: Action::StoreTrue,
+        value: ArgValue::Flag,
         ..opt(flags, dest)
     }
 }
@@ -123,6 +116,11 @@ const fn positional(dest: &'static str, nargs: Nargs) -> ArgSpec {
 }
 
 impl ArgSpec {
+    const fn aliases(mut self, names: &'static [&'static str]) -> ArgSpec {
+        self.aliases = names;
+        self
+    }
+
     const fn help(mut self, text: &'static str) -> ArgSpec {
         self.help = Some(text);
         self
@@ -143,140 +141,320 @@ impl ArgSpec {
         self
     }
 
-    const fn int(mut self, default: Option<&'static str>) -> ArgSpec {
-        self.kind = Kind::Int;
+    const fn issue_ref(mut self) -> ArgSpec {
+        self.value = ArgValue::IssueRef;
+        self
+    }
+
+    const fn field_list(mut self) -> ArgSpec {
+        self.value = ArgValue::FieldList;
+        self
+    }
+
+    const fn int(self, default: Option<&'static str>) -> ArgSpec {
+        self.int_range(default, None, None)
+    }
+
+    const fn int_range(
+        mut self,
+        default: Option<&'static str>,
+        min: Option<i64>,
+        max: Option<i64>,
+    ) -> ArgSpec {
+        self.value = ArgValue::Int { min, max };
         self.default = default;
         self
     }
 
-    const fn exclusive(mut self) -> ArgSpec {
-        self.exclusive = true;
+    const fn non_negative_int(self, default: Option<&'static str>) -> ArgSpec {
+        self.int_range(default, Some(0), None)
+    }
+
+    const fn choices(mut self, values: &'static [&'static str]) -> ArgSpec {
+        self.value = ArgValue::Choice(values);
         self
     }
 
-    /// Whether it is a positional.
-    pub(crate) fn is_positional(&self) -> bool {
+    const fn default_text(mut self, value: &'static str) -> ArgSpec {
+        self.default = Some(value);
+        self
+    }
+
+    const fn exclusive_group(mut self, group: &'static str) -> ArgSpec {
+        self.exclusive_group = Some(group);
+        self
+    }
+
+    const fn requires(mut self, other: &'static str) -> ArgSpec {
+        self.requires = Some(other);
+        self
+    }
+
+    const fn scope_with(mut self, flag: &'static str) -> ArgSpec {
+        self.scope_with = Some(flag);
+        self
+    }
+
+    const fn required(mut self) -> ArgSpec {
+        self.required = true;
+        self
+    }
+
+    const fn signed_when_given(mut self) -> ArgSpec {
+        self.role = ArgRole::Semantic(Signed::Given);
+        self
+    }
+
+    const fn presentation(mut self) -> ArgSpec {
+        self.role = ArgRole::Presentation;
+        self
+    }
+
+    pub(crate) const fn is_positional(&self) -> bool {
         self.flags.is_empty()
+    }
+
+    pub(crate) const fn is_required(&self) -> bool {
+        self.required
+            || (self.is_positional() && matches!(self.nargs, Nargs::One | Nargs::OneOrMore))
+    }
+
+    pub(crate) const fn is_int(&self) -> bool {
+        matches!(self.value, ArgValue::Int { .. })
+    }
+
+    pub(crate) const fn is_issue_ref(&self) -> bool {
+        matches!(self.value, ArgValue::IssueRef)
+    }
+
+    pub(crate) const fn allows_hyphen_values(&self) -> bool {
+        !self.is_positional()
+            && !matches!(self.nargs, Nargs::Zero)
+            && !matches!(self.value, ArgValue::FieldList)
+    }
+
+    pub(crate) fn primary_flag(&self) -> &'static str {
+        self.flags
+            .iter()
+            .copied()
+            .find(|flag| flag.starts_with("--"))
+            .or_else(|| self.flags.first().copied())
+            .unwrap_or(self.dest)
     }
 }
 
-/// What `bead`'s own clap command says of itself.
 pub(crate) const DESCRIPTION: &str = "bead: a Beads-compatible issue tracker for agent crews \
      working across worktrees and machines. `bead help` gives the overview, `bead help COMMAND` \
      one command's page.";
 
-const fn command(name: &'static str, help: &'static str, args: &'static [ArgSpec]) -> CommandSpec {
+const fn workspace(
+    id: WorkspaceCommand,
+    help: &'static str,
+    args: &'static [ArgSpec],
+) -> CommandSpec {
+    command(CommandId::Workspace(id), help, args)
+}
+
+const fn command(id: CommandId, help: &'static str, args: &'static [ArgSpec]) -> CommandSpec {
     CommandSpec {
-        name,
+        id,
         help,
         args,
-        scope: Scope::Workspace,
         epilog: None,
-    }
-}
-
-const fn free(name: &'static str, help: &'static str, args: &'static [ArgSpec]) -> CommandSpec {
-    CommandSpec {
-        scope: Scope::Free,
-        ..command(name, help, args)
-    }
-}
-
-const fn home(name: &'static str, help: &'static str, args: &'static [ArgSpec]) -> CommandSpec {
-    CommandSpec {
-        scope: Scope::Home,
-        ..command(name, help, args)
+        project_target: None,
     }
 }
 
 impl CommandSpec {
-    const fn epilog(mut self, text: &'static [Block]) -> CommandSpec {
+    const fn epilog(mut self, text: &'static [Block<'static>]) -> CommandSpec {
         self.epilog = Some(text);
+        self
+    }
+
+    const fn project_target(mut self, target: ProjectionSpec) -> CommandSpec {
+        self.project_target = Some(target);
         self
     }
 }
 
-/// Every command, in help display order.
-pub(crate) const COMMANDS: [CommandSpec; 28] = [
-    command("init", "create the tracker for this repository", INIT),
-    command("import", "import a Beads JSONL export", IMPORT),
-    command("export", "write Beads-compatible JSONL", EXPORT),
-    command("create", "create an issue", CREATE).epilog(texts::CREATE_EPILOG),
-    command(
-        "update",
+pub(crate) const COMMANDS: [CommandSpec; 36] = [
+    workspace(
+        WorkspaceCommand::Init,
+        "create the tracker for this repository",
+        INIT,
+    ),
+    workspace(
+        WorkspaceCommand::Import,
+        "import a Beads JSONL export",
+        IMPORT,
+    ),
+    workspace(
+        WorkspaceCommand::Export,
+        "write Beads-compatible JSONL",
+        EXPORT,
+    ),
+    workspace(WorkspaceCommand::Create, "create an issue", CREATE).epilog(texts::CREATE_EPILOG),
+    workspace(
+        WorkspaceCommand::Update,
         "change fields, labels or parent; --claim or --status in_progress claims",
         UPDATE,
     ),
-    command(
-        "claim",
+    workspace(
+        WorkspaceCommand::Claim,
         "take ownership; it lasts until release, close or takeover",
         CLAIM,
+    )
+    .project_target(
+        ProjectionSpec::root(DETAIL_FIELDS)
+            .variants(&[ProjectionVariant::root("context", CONTEXT_FIELDS)]),
     ),
-    command("release", "give up your claim", RELEASE),
-    command(
-        "takeover",
+    workspace(WorkspaceCommand::Release, "give up your claim", RELEASE),
+    workspace(
+        WorkspaceCommand::Takeover,
         "replace the current owner after investigating; needs --reason",
         TAKEOVER,
     ),
-    command(
-        "claims",
+    workspace(
+        WorkspaceCommand::Claims,
         "who holds what, and when each owner was last active",
         &[],
     ),
-    command("close", "close issues", CLOSE),
-    command("reopen", "reopen issues", TRANSITION),
-    command("delete", "delete issues", TRANSITION),
-    command("show", "full detail for one or more issues", SHOW),
-    command("list", "list issues (open ones by default)", LIST),
-    command("ready", "open issues with nothing blocking them", READY),
-    command("blocked", "issues waiting on something", &[]),
-    command(
-        "search",
+    workspace(WorkspaceCommand::Close, "close issues", CLOSE),
+    workspace(WorkspaceCommand::Reopen, "reopen issues", TRANSITION),
+    workspace(WorkspaceCommand::Delete, "delete issues", TRANSITION),
+    workspace(
+        WorkspaceCommand::Show,
+        "full detail for one or more issues",
+        SHOW,
+    )
+    .project_target(ProjectionSpec::root(DETAIL_FIELDS)),
+    workspace(
+        WorkspaceCommand::Context,
+        "one-shot briefing: issue, ancestors, predecessors, dependents, git",
+        CONTEXT,
+    )
+    .project_target(ProjectionSpec::root(CONTEXT_FIELDS)),
+    workspace(
+        WorkspaceCommand::List,
+        "list issues (open ones by default)",
+        LIST,
+    )
+    .project_target(ProjectionSpec::array_key("issues", BRIEF_FIELDS)),
+    workspace(
+        WorkspaceCommand::Ready,
+        "open issues with nothing blocking them",
+        READY,
+    )
+    .project_target(ProjectionSpec::root(READY_FIELDS)),
+    workspace(
+        WorkspaceCommand::Blocked,
+        "issues waiting on something (or --bottlenecks)",
+        BLOCKED,
+    ),
+    workspace(
+        WorkspaceCommand::Tree,
+        "top-down parent-child hierarchy with progress",
+        TREE,
+    )
+    .project_target(ProjectionSpec::array_key("nodes", TREE_FIELDS)),
+    workspace(
+        WorkspaceCommand::Stats,
+        "tracker or subtree counts, priorities and health",
+        STATS,
+    ),
+    workspace(
+        WorkspaceCommand::Search,
         "text search over ids, titles, bodies and comments",
         SEARCH,
-    ),
-    command(
-        "dep",
+    )
+    .project_target(ProjectionSpec::root(SEARCH_FIELDS)),
+    workspace(
+        WorkspaceCommand::Dep,
         "dependencies between issues: add, remove, list, tree, cycles",
         DEP,
     )
     .epilog(texts::DEP_EPILOG),
-    command(
-        "comments",
+    workspace(
+        WorkspaceCommand::Comments,
         "read an issue's comments, or `comments add ID TEXT` to record one",
         COMMENTS,
     )
     .epilog(texts::COMMENTS_EPILOG),
-    command("lint", "open work items without acceptance criteria", &[]),
-    command(
-        "sync",
+    workspace(
+        WorkspaceCommand::Conflicts,
+        "list unresolved concurrent field conflicts",
+        &[],
+    ),
+    workspace(
+        WorkspaceCommand::Resolve,
+        "settle a concurrent field conflict",
+        RESOLVE,
+    ),
+    workspace(
+        WorkspaceCommand::Lint,
+        "open work items without acceptance criteria",
+        &[],
+    ),
+    workspace(
+        WorkspaceCommand::Sync,
         "exchange the journal with other machines through the coordination ref",
         SYNC,
     ),
-    command(
-        "log",
+    workspace(
+        WorkspaceCommand::Diff,
+        "events and touched issues since a causal cursor",
+        DIFF,
+    ),
+    workspace(
+        WorkspaceCommand::Log,
         "who did what: time, machine, actor (its name, else agent and thread), operation",
         LOG,
     ),
-    command("info", "where the tracker lives and who you are", &[]),
-    command("machines", "machines seen in the journal", MACHINES),
-    home("recap", "new activity across every local tracker", RECAP).epilog(texts::RECAP_EPILOG),
-    free(
-        "help",
+    workspace(
+        WorkspaceCommand::Info,
+        "where the tracker lives and who you are",
+        &[],
+    ),
+    workspace(
+        WorkspaceCommand::Snapshot,
+        "the whole tracker at once, for programs: info, the journal's frontier, every issue in full",
+        &[],
+    ),
+    workspace(
+        WorkspaceCommand::Machines,
+        "machines seen in the journal",
+        MACHINES,
+    ),
+    command(
+        CommandId::Recap,
+        "new activity across every local tracker",
+        RECAP,
+    )
+    .epilog(texts::RECAP_EPILOG),
+    command(
+        CommandId::Free(FreeCommand::Help),
         "this overview, or `help COMMAND` for one command's usage",
         HELP,
     ),
-    free(
-        "prime",
-        "the workflow an agent should load at the start of a session",
+    command(
+        CommandId::Free(FreeCommand::Prime),
+        "the workflow and live standing an agent should load at session start",
+        PRIME,
+    ),
+    command(
+        CommandId::Free(FreeCommand::Onboard),
+        "a snippet for CLAUDE.md / AGENTS.md",
         &[],
     ),
-    free("onboard", "a snippet for CLAUDE.md / AGENTS.md", &[]),
+    command(
+        CommandId::Schema,
+        "machine-readable CLI commands, flags, and error codes",
+        SCHEMA,
+    ),
 ];
 
-/// The command named `name`.
 pub(crate) fn find(name: &str) -> Option<&'static CommandSpec> {
-    COMMANDS.iter().find(|c| c.name == name)
+    COMMANDS.iter().find(|c| c.id.as_str() == name)
 }
 
 #[cfg(test)]

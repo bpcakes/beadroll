@@ -1,10 +1,5 @@
-//! Normalises transcript ids, keys, machines, commits, times, idle minutes and sandbox paths into
-//! placeholders numbered by first appearance, so equivalent outputs compare equally across runs,
-//! however long a loaded machine takes over them.
-
 use std::collections::BTreeMap;
 
-/// Placeholders, numbered per kind in the order values first appear.
 #[derive(Default)]
 pub(crate) struct Normaliser {
     roots: Vec<String>,
@@ -13,11 +8,8 @@ pub(crate) struct Normaliser {
 }
 
 impl Normaliser {
-    /// A normaliser that writes each of `roots` (the sandbox's directory, as given and resolved)
-    /// as `<ROOT>`.
     pub(crate) fn new(roots: Vec<String>) -> Normaliser {
         let mut roots = roots;
-        // the longest first, so a resolved path is not half replaced by a shorter spelling
         roots.sort_by_key(|root| std::cmp::Reverse(root.len()));
         Normaliser {
             roots,
@@ -37,13 +29,13 @@ impl Normaliser {
         format!("<{kind}{number}>")
     }
 
-    /// `text` with every varying value replaced.
     pub(crate) fn apply(&mut self, text: &str) -> String {
         let mut text = text.to_owned();
-        for root in self.roots.clone() {
-            text = text.replace(&root, "<ROOT>");
+        for root in &self.roots {
+            text = text.replace(root, "<ROOT>");
         }
-        text = minutes_replaced(&text);
+        text = minutes_replaced(&text, "\"idle_minutes\": ", "");
+        text = minutes_replaced(&text, "idle ", "m");
         let bytes = text.as_bytes();
         let mut out = String::with_capacity(text.len());
         let mut at = 0;
@@ -51,17 +43,10 @@ impl Normaliser {
             let starts = at == 0 || !is_word(bytes[at - 1]);
             if starts && let Some((kind, len)) = token_at(bytes, at) {
                 let value = &text[at..at + len];
-                match kind {
-                    "TIME" => out.push_str("<TIME>"),
-                    "KEY" => {
-                        // a minted key: its prefix stays, its digest does not
-                        let shown = self.placeholder("KEY", value);
-                        out.push_str(&shown);
-                    }
-                    _ => {
-                        let shown = self.placeholder(kind, value);
-                        out.push_str(&shown);
-                    }
+                if kind == "TIME" {
+                    out.push_str("<TIME>");
+                } else {
+                    out.push_str(&self.placeholder(kind, value));
                 }
                 at += len;
                 continue;
@@ -74,19 +59,19 @@ impl Normaliser {
     }
 }
 
-/// `text` with every `"idle_minutes": N` as `"idle_minutes": <MINUTES>`: how long a claim has
-/// gone idle moves with the clock, as a time does, so that a run a loaded machine stretches past a
-/// minute answers as a quick one.
-fn minutes_replaced(text: &str) -> String {
-    const FIELD: &str = "\"idle_minutes\": ";
+fn minutes_replaced(text: &str, prefix: &str, suffix: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find(FIELD) {
-        let (before, after) = rest.split_at(at + FIELD.len());
+    while let Some((before, after)) = rest.split_once(prefix) {
         out.push_str(before);
+        out.push_str(prefix);
         let digits = after.bytes().take_while(u8::is_ascii_digit).count();
-        out.push_str(if digits > 0 { "<MINUTES>" } else { "" });
-        rest = &after[digits..];
+        if digits > 0 && after[digits..].starts_with(suffix) {
+            out.push_str("<MINUTES>");
+            rest = &after[digits..];
+        } else {
+            rest = after;
+        }
     }
     out.push_str(rest);
     out
@@ -100,12 +85,9 @@ fn is_hex(b: u8) -> bool {
     b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
 }
 
-/// The kind and length of the varying value at `at`, if one starts there and ends at a word
-/// boundary.
 fn token_at(bytes: &[u8], at: usize) -> Option<(&'static str, usize)> {
     let rest = &bytes[at..];
     let ends = |len: usize| rest.get(len).is_none_or(|b| !is_word(*b));
-    // an event id, a UUIDv7: 8-4-4-4-12
     let groups = [8, 4, 4, 4, 12];
     let mut len = 0;
     let mut uuid = true;
@@ -142,7 +124,6 @@ fn token_at(bytes: &[u8], at: usize) -> Option<(&'static str, usize)> {
             _ => {}
         }
     }
-    // a minted key: the prefix, then four or more base-36 digits
     if let Some(digest) = rest.strip_prefix(b"ex-") {
         let run = digest
             .iter()
@@ -155,8 +136,6 @@ fn token_at(bytes: &[u8], at: usize) -> Option<(&'static str, usize)> {
     None
 }
 
-/// The length of an ISO date or time at the start of `rest`: `YYYY-MM-DD`, then perhaps `THH:MM`,
-/// `:SS`, a fraction and `Z`.
 fn time_at(rest: &[u8]) -> Option<usize> {
     let date = b"dddd-dd-dd";
     let fits = |at: usize, wanted: u8| {
@@ -191,16 +170,27 @@ fn time_at(rest: &[u8]) -> Option<usize> {
     Some(len)
 }
 
-/// How long a claim has gone idle is a placeholder, whatever its number; the rest of the line stays.
 #[test]
 fn idle_minutes_become_a_placeholder() {
+    let mut normal = Normaliser::default();
     for minutes in ["0", "1", "187"] {
         let line = format!("{{\"id\": \"ex-1\", \"idle_minutes\": {minutes}}}");
         assert_eq!(
-            minutes_replaced(&line),
+            normal.apply(&line),
             "{\"id\": \"ex-1\", \"idle_minutes\": <MINUTES>}"
         );
+        let peer = format!("ow-2 (codex:a@m, main, idle {minutes}m)");
+        assert_eq!(
+            normal.apply(&peer),
+            "ow-2 (codex:a@m, main, idle <MINUTES>m)"
+        );
     }
+    let incomplete = r#"idle 4s, idle m, idle -1m, "idle_minutes": x, idle 5"#;
+    assert_eq!(normal.apply(incomplete), incomplete);
+    assert_eq!(
+        normal.apply(r#"idle x, idle 2midle 3m, "idle_minutes": 27"#),
+        r#"idle x, idle <MINUTES>midle <MINUTES>m, "idle_minutes": <MINUTES>"#
+    );
 }
 
 #[test]
