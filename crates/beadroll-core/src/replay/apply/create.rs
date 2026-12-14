@@ -7,7 +7,7 @@ use crate::json::{Fields, Int, Object, Value};
 use crate::key::child_number;
 use crate::op::Create;
 use crate::state::{
-    Comment, Dangling, DanglingList, DepTags, Edge, HolderWork, IdMap, IdSet, Issue, KeySpace,
+    Comment, Dangling, DanglingList, DepTags, Edge, IdMap, IdSet, Issue, IssueWork, KeySpace,
     Knowledge, LabelTags, Meta, Origin, Registers, Rename, Stamps, State, StatusEntry, Target,
     ValueField, awaited,
 };
@@ -151,7 +151,7 @@ fn new_issue(event: &Doing<'_>, create: &Create, key: String, who: &str, when: &
         origin,
         where_: place,
         closed_on: None,
-        holder_work: HolderWork::default(),
+        work: IssueWork::default(),
         texts: crate::state::Texts::Here,
     }
 }

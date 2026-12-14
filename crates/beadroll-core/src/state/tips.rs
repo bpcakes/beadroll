@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use super::{Comment, HydratedIssue, Issue};
+use super::{Comment, HydratedIssue, Issue, Provisional};
+use crate::id::EventId;
 use crate::json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,57 +16,204 @@ pub struct WorkTip<'a> {
     pub commit: &'a str,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct HolderWork {
-    pub(crate) tip: Option<Arc<Value>>,
-    pub(crate) holders: Vec<Arc<str>>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimLocation<'a> {
+    Branched {
+        branch: &'a str,
+        commit: Option<&'a str>,
+    },
+    Detached {
+        commit: &'a str,
+    },
+    Unplaced,
 }
 
-impl HolderWork {
-    pub(crate) fn is_holder(&self, who: &str) -> bool {
-        self.holders.iter().any(|holder| **holder == *who)
-    }
-
-    pub(crate) fn add_holder(&mut self, who: Arc<str>) {
-        if !self.is_holder(&who) {
-            self.holders.push(who);
+impl<'a> ClaimLocation<'a> {
+    pub fn of_place(place: &'a Value) -> Self {
+        let text = |key: &str| {
+            place
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+        };
+        match (text("branch"), text("commit")) {
+            (Some(branch), commit) => ClaimLocation::Branched { branch, commit },
+            (None, Some(commit)) => ClaimLocation::Detached { commit },
+            (None, None) => ClaimLocation::Unplaced,
         }
     }
 
-    pub(crate) fn set_holders(&mut self, who: Arc<str>, others: impl Iterator<Item = Arc<str>>) {
-        self.holders.clear();
-        self.holders.push(who);
-        for other in others {
-            self.add_holder(other);
+    pub fn branch(self) -> Option<&'a str> {
+        match self {
+            ClaimLocation::Branched { branch, .. } => Some(branch),
+            ClaimLocation::Detached { .. } | ClaimLocation::Unplaced => None,
         }
     }
 
-    pub(crate) fn record_tip(&mut self, place: Option<&Arc<Value>>) {
-        if let Some(place) = place.filter(|place| WorkTip::of(place).is_some()) {
-            self.tip = Some(Arc::clone(place));
+    pub fn commit(self) -> Option<&'a str> {
+        match self {
+            ClaimLocation::Branched { commit, .. } => commit,
+            ClaimLocation::Detached { commit } => Some(commit),
+            ClaimLocation::Unplaced => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ReleasedWork {
+    pub(crate) owner: Arc<str>,
+    pub(crate) tip: Arc<Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct IssueWork {
+    pub(crate) confirmed: Option<Arc<Value>>,
+    pub(crate) provisional: Vec<(EventId, Arc<Value>)>,
+    pub(crate) released: Option<ReleasedWork>,
+}
+
+fn valid_work_tip(place: Option<&Arc<Value>>) -> Option<Arc<Value>> {
+    place
+        .filter(|place| WorkTip::of(place).is_some())
+        .map(Arc::clone)
+}
+
+fn advance_if_same_branch(slot: &mut Option<Arc<Value>>, place: Option<&Arc<Value>>) {
+    let Some(current) = slot
+        .as_deref()
+        .and_then(WorkTip::of)
+        .and_then(|tip| tip.branch)
+    else {
+        return;
+    };
+    let Some(place) = valid_work_tip(place) else {
+        return;
+    };
+    if WorkTip::of(&place).and_then(|tip| tip.branch) == Some(current) {
+        *slot = Some(place);
+    }
+}
+
+impl IssueWork {
+    pub(crate) fn start_confirmed(&mut self, place: Option<&Arc<Value>>) {
+        self.confirmed = valid_work_tip(place);
+        self.released = None;
+    }
+
+    pub(crate) fn record_confirmed(&mut self, place: Option<&Arc<Value>>) {
+        if let Some(tip) = valid_work_tip(place) {
+            self.confirmed = Some(tip);
         }
     }
 
-    pub(crate) fn advance_same_branch(&mut self, place: Option<&Arc<Value>>) {
-        let Some(current) = self
-            .tip
-            .as_deref()
-            .and_then(WorkTip::of)
-            .and_then(|tip| tip.branch)
+    pub(crate) fn advance_confirmed_same_branch(&mut self, place: Option<&Arc<Value>>) {
+        advance_if_same_branch(&mut self.confirmed, place);
+    }
+
+    pub(crate) fn take_confirmed(&mut self) -> Option<Arc<Value>> {
+        self.confirmed.take()
+    }
+
+    pub(crate) fn clear_confirmed(&mut self) {
+        self.confirmed = None;
+    }
+
+    pub(crate) fn record_provisional(&mut self, claim_id: EventId, place: Option<&Arc<Value>>) {
+        let Some(tip) = valid_work_tip(place) else {
+            return;
+        };
+        match self
+            .provisional
+            .binary_search_by_key(&claim_id, |(id, _)| *id)
+        {
+            Ok(at) => {
+                if let Some((_, existing)) = self.provisional.get_mut(at) {
+                    *existing = tip;
+                }
+            }
+            Err(at) => self.provisional.insert(at, (claim_id, tip)),
+        }
+    }
+
+    pub(crate) fn advance_provisional_same_branch(
+        &mut self,
+        claim_id: EventId,
+        place: Option<&Arc<Value>>,
+    ) {
+        let Ok(at) = self
+            .provisional
+            .binary_search_by_key(&claim_id, |(id, _)| *id)
         else {
             return;
         };
-        let Some(place) = place else {
+        let Some((_, existing)) = self.provisional.get_mut(at) else {
             return;
         };
-        if WorkTip::of(place).and_then(|tip| tip.branch) == Some(current) {
-            self.tip = Some(Arc::clone(place));
+        let mut slot = Some(Arc::clone(existing));
+        advance_if_same_branch(&mut slot, place);
+        if let Some(updated) = slot {
+            *existing = updated;
         }
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.tip = None;
-        self.holders.clear();
+    pub(crate) fn take_provisional(&mut self, claim_id: EventId) -> Option<Arc<Value>> {
+        let Ok(at) = self
+            .provisional
+            .binary_search_by_key(&claim_id, |(id, _)| *id)
+        else {
+            return None;
+        };
+        Some(self.provisional.remove(at).1)
+    }
+
+    pub(crate) fn retain_provisional(&mut self, active: &[Provisional]) {
+        self.provisional
+            .retain(|(id, _)| active.iter().any(|claim| claim.id == *id));
+    }
+
+    pub(crate) fn clear_provisional_where(&mut self, mut drop_if: impl FnMut(EventId) -> bool) {
+        self.provisional.retain(|(id, _)| !drop_if(*id));
+    }
+
+    pub(crate) fn set_released(&mut self, owner: Arc<str>, tip: Option<Arc<Value>>) {
+        self.released = tip.map(|tip| ReleasedWork { owner, tip });
+    }
+
+    pub(crate) fn record_released_if_owner(&mut self, who: &str, place: Option<&Arc<Value>>) {
+        let Some(released) = &mut self.released else {
+            return;
+        };
+        if *released.owner == *who
+            && let Some(tip) = valid_work_tip(place)
+        {
+            released.tip = tip;
+        }
+    }
+
+    pub(crate) fn advance_released_same_branch(&mut self, who: &str, place: Option<&Arc<Value>>) {
+        let Some(released) = &mut self.released else {
+            return;
+        };
+        if *released.owner != *who {
+            return;
+        }
+        let mut slot = Some(Arc::clone(&released.tip));
+        advance_if_same_branch(&mut slot, place);
+        if let Some(updated) = slot {
+            released.tip = updated;
+        }
+    }
+
+    pub(crate) fn clear_released(&mut self) {
+        self.released = None;
+    }
+
+    pub(crate) fn provisional_place(&self, claim_id: EventId) -> Option<&Value> {
+        let at = self
+            .provisional
+            .binary_search_by_key(&claim_id, |(id, _)| *id)
+            .ok()?;
+        self.provisional.get(at).map(|(_, tip)| tip.as_ref())
     }
 }
 
@@ -106,18 +254,81 @@ impl Issue {
         (created != Some(last)).then_some(last)
     }
 
+    fn since_created<'a>(&'a self, tip: Option<WorkTip<'a>>) -> Option<WorkTip<'a>> {
+        let tip = tip?;
+        let created = self.origin.place.as_deref().and_then(WorkTip::of);
+        (created != Some(tip)).then_some(tip)
+    }
+
+    pub fn confirmed_location(&self) -> Option<ClaimLocation<'_>> {
+        let held = self.claim.as_deref()?;
+        if let Some(place) = self.work.confirmed.as_deref() {
+            return Some(ClaimLocation::of_place(place));
+        }
+        Some(
+            held.where_
+                .as_deref()
+                .filter(|place| place.truthy())
+                .map_or(ClaimLocation::Unplaced, ClaimLocation::of_place),
+        )
+    }
+
+    pub fn confirmed_work_tip(&self) -> Option<WorkTip<'_>> {
+        self.claim.as_deref()?;
+        self.work.confirmed.as_deref().and_then(WorkTip::of)
+    }
+
+    pub fn confirmed_work_tip_since_created(&self) -> Option<WorkTip<'_>> {
+        self.since_created(self.confirmed_work_tip())
+    }
+
+    pub fn provisional_work_tip(&self, claim_id: EventId) -> Option<WorkTip<'_>> {
+        self.work.provisional_place(claim_id).and_then(WorkTip::of)
+    }
+
+    pub fn provisional_work_tip_since_created(&self, claim_id: EventId) -> Option<WorkTip<'_>> {
+        self.since_created(self.provisional_work_tip(claim_id))
+    }
+
+    pub fn provisional_location(&self, claim_id: EventId) -> Option<ClaimLocation<'_>> {
+        let _claim = self
+            .provisional_claims
+            .iter()
+            .find(|claim| claim.id == claim_id)?;
+        Some(
+            self.work
+                .provisional_place(claim_id)
+                .map_or(ClaimLocation::Unplaced, ClaimLocation::of_place),
+        )
+    }
+
+    pub fn released_work_tip(&self) -> Option<WorkTip<'_>> {
+        self.work
+            .released
+            .as_ref()
+            .and_then(|released| WorkTip::of(&released.tip))
+    }
+
+    pub fn released_work_tip_since_created(&self) -> Option<WorkTip<'_>> {
+        self.since_created(self.released_work_tip())
+    }
+
     pub fn holder_work_tip(&self) -> Option<WorkTip<'_>> {
-        self.holder_work.tip.as_deref().and_then(WorkTip::of)
+        if self.claim.is_some() {
+            return self.confirmed_work_tip();
+        }
+        if !self.provisional_claims.is_empty() {
+            return self
+                .provisional_claims
+                .iter()
+                .rev()
+                .find_map(|claim| self.provisional_work_tip(claim.id));
+        }
+        self.released_work_tip()
     }
 
     pub fn holder_work_tip_since_created(&self) -> Option<WorkTip<'_>> {
-        let last = self.holder_work_tip()?;
-        let created = self.origin.place.as_deref().and_then(WorkTip::of);
-        (created != Some(last)).then_some(last)
-    }
-
-    pub fn holder_work_branch(&self) -> Option<&str> {
-        self.holder_work_tip().and_then(|tip| tip.branch)
+        self.since_created(self.holder_work_tip())
     }
 }
 

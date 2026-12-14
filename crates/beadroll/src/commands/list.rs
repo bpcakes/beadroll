@@ -12,7 +12,7 @@ use beadroll_core::query::{IssueLeverage, Readiness, SortOrder, Subtree};
 use beadroll_core::state::{Issue, State};
 use beadroll_store::{Label, replica_id};
 
-pub(crate) use landed::{LandedReadySet, detect_landed_ready};
+pub(crate) use landed::{LandedReadySet, LandedResolution, detect_landed_ready};
 pub(crate) use render::leverage_tag;
 
 use super::args::{TextValidity, parse_priority_arg};
@@ -315,7 +315,7 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Reply, Failur
             .is_none_or(|names| names.iter().any(|name| name == "landed")),
     };
     let landed = if need_landed {
-        detect_landed_ready(&ctx.ws.settings, &items)
+        detect_landed_ready(&ctx.ws.settings, &items, LandedResolution::WithMergeCommit)
     } else {
         LandedReadySet::default()
     };

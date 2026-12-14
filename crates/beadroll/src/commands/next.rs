@@ -8,7 +8,9 @@ use beadroll_store::{view_after_write, view_written_selecting};
 use beadroll_sync::{Coordinated, NetworkMode, Tx, coordinated_until_answered_with_state};
 
 use super::bundle::{GitContext, build_context, context_uids, issue_commit};
-use super::list::{FilterArgs, ReadyScope, detect_landed_ready, ready_in, validate_ready_filters};
+use super::list::{
+    FilterArgs, LandedResolution, ReadyScope, detect_landed_ready, ready_in, validate_ready_filters,
+};
 use super::ownership::{ClaimStep, claim_note, claimed_line, command_signature, still_holds};
 use super::show::ShownItem;
 use super::{
@@ -214,7 +216,11 @@ fn choose(
         .with_hint("retry the same claim --next command to pick the next ready issue"));
     }
     let ready = ready_in(st, scope, filters, Some(&me))?;
-    let landed = detect_landed_ready(&ctx.ws.settings, &ready.items);
+    let landed = detect_landed_ready(
+        &ctx.ws.settings,
+        &ready.items,
+        LandedResolution::MembershipOnly,
+    );
     let next = ready
         .items
         .iter()

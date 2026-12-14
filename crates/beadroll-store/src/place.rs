@@ -145,7 +145,11 @@ pub(crate) fn bounded_history(
     starts: &[impl ToString],
     bound: usize,
 ) -> Result<Output, Error> {
-    let mut walk = vec!["rev-list".to_owned(), format!("--max-count={bound}")];
+    let mut walk = vec![
+        "rev-list".to_owned(),
+        format!("--max-count={bound}"),
+        "--missing=print".to_owned(),
+    ];
     walk.extend(starts.iter().map(ToString::to_string));
     walk.push("--".to_owned());
     Ok(git.git(walk).run()?)
@@ -207,11 +211,21 @@ fn screened<'c>(
     if !history.success() {
         return Ok(unsure.into_iter().map(|(name, _)| name).collect());
     }
-    let walked: HashSet<&[u8]> = lines(&history.stdout).collect();
+    let mut walked: HashSet<&[u8]> = HashSet::new();
+    let mut complete = true;
+    for line in lines(&history.stdout) {
+        if line.starts_with(b"?") {
+            complete = false;
+        } else {
+            walked.insert(line);
+        }
+    }
     let mut alone = Vec::new();
     for (name, commit) in unsure {
-        if let Some(answer) = history_contains(&walked, bound, &commit) {
+        if complete && let Some(answer) = history_contains(&walked, bound, &commit) {
             answers.insert(name, Some(answer));
+        } else if walked.contains(commit.as_str().as_bytes()) {
+            answers.insert(name, Some(true));
         } else {
             alone.push(name);
         }

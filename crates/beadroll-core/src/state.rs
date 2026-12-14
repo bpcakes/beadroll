@@ -50,8 +50,8 @@ pub(crate) use seen::{Arena, ChainId, ChainPos, EventIndex, Knowledge, Place, ra
 pub(crate) use small::IdSet;
 pub use small::{IdMap, VecMap};
 pub use texts::{ContentSum, Stored, TextPlace, Texts, TextsGeneration, is_text};
-pub(crate) use tips::HolderWork;
-pub use tips::{Tip, WorkTip};
+pub use tips::{ClaimLocation, Tip, WorkTip};
+pub(crate) use tips::{IssueWork, ReleasedWork};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Integrity {

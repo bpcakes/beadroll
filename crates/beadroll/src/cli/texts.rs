@@ -44,7 +44,7 @@ const COMMANDS: &[Row<'static>] = &[
     row(
         "",
         "claim --next [ID]",
-        "take the first ready issue and print it in full; ID: only its subtree",
+        "take the first unmerged ready issue and print it in full; ID: only its subtree",
     ),
     row("", "comments add ID TEXT", "record progress and decisions"),
     row(
@@ -196,7 +196,7 @@ const STEPS: &[Row<'static>] = &[
     row(
         "2. Take it",
         "bead claim --next [ID] [--sort leverage] [--context]",
-        "claim the first ready issue as the remote has it now and print it in full",
+        "claim the first unmerged ready issue as the remote has it now and print it in full",
     ),
     row(
         "",

@@ -1,5 +1,5 @@
 use beadroll_core::json::{Fields, Value};
-use beadroll_store::{ClaimGitStatus, DefaultRefInfo};
+use beadroll_store::{ClaimGitStatus, DefaultRefInfo, RefLocation};
 
 use crate::commands::{Line, Tone};
 
@@ -20,10 +20,19 @@ impl ClaimGitView {
             ClaimGitStatus::Landed {
                 merge_commit,
                 ahead,
-            } => Fields::new()
-                .with("status", "landed")
-                .with_some("merge_commit", merge_commit)
-                .with_some("ahead", ahead.map(u64_to_i64)),
+                observed_ref,
+                observed_commit,
+            } => {
+                let ahead_commits = ahead.as_ref().map(|post| u64_to_i64(post.commits));
+                let ahead_ref = ahead.map(|post| post.ref_name);
+                Fields::new()
+                    .with("status", "landed")
+                    .with_some("merge_commit", merge_commit)
+                    .with_some("ahead", ahead_commits)
+                    .with_some("ahead_ref", ahead_ref)
+                    .with_some("ref", observed_ref)
+                    .with_some("observed_commit", observed_commit)
+            }
             ClaimGitStatus::Ahead { commits, ref_name } => Fields::new()
                 .with("status", "ahead")
                 .with("commits", u64_to_i64(commits))
@@ -44,13 +53,25 @@ impl ClaimGitView {
             ClaimGitStatus::Landed {
                 merge_commit,
                 ahead,
+                ..
             } => {
                 let mut text = match merge_commit {
                     Some(sha) => format!("  landed ({})", short_sha(sha)),
                     None => "  landed".to_owned(),
                 };
-                if let Some(count) = ahead {
-                    text.push_str(&format!(", +{count} local"));
+                if let Some(post) = ahead {
+                    match post.location {
+                        RefLocation::Local => {
+                            text.push_str(&format!(", +{} local", post.commits));
+                        }
+                        RefLocation::RemoteTracking => {
+                            text.push_str(&format!(
+                                ", +{} on {}",
+                                post.commits,
+                                crate::cli::visible(&post.ref_name)
+                            ));
+                        }
+                    }
                 }
                 line.push(Tone::Warning, text);
             }
@@ -75,23 +96,45 @@ impl ClaimGitView {
     }
 }
 
-pub(super) fn git_info_value(info: DefaultRefInfo) -> Value {
-    Fields::new()
-        .with("default_branch", info.default_branch)
-        .with("ref", info.ref_name)
-        .with("commit", info.commit)
-        .into_value()
+pub(super) fn git_info_value(bases: &[DefaultRefInfo]) -> Option<Value> {
+    let primary = bases.first()?;
+    let mut fields = Fields::new()
+        .with("default_branch", primary.default_branch.as_str())
+        .with("ref", primary.ref_name.as_str())
+        .with("commit", primary.commit.as_str());
+    if bases.len() > 1 {
+        let listed: Vec<Value> = bases
+            .iter()
+            .map(|info| {
+                Fields::new()
+                    .with("ref", info.ref_name.as_str())
+                    .with("commit", info.commit.as_str())
+                    .into_value()
+            })
+            .collect();
+        fields.set("bases", Value::Array(listed));
+    }
+    Some(fields.into_value())
 }
 
-pub(super) fn git_footer_line(info: &DefaultRefInfo) -> Line {
-    Line::toned(
+pub(super) fn git_footer_line(bases: &[DefaultRefInfo]) -> Option<Line> {
+    if bases.is_empty() {
+        return None;
+    }
+    let shown: Vec<String> = bases
+        .iter()
+        .map(|info| {
+            format!(
+                "{} {}",
+                crate::cli::visible(&info.ref_name),
+                short_sha(&info.commit)
+            )
+        })
+        .collect();
+    Some(Line::toned(
         Tone::Dim,
-        format!(
-            "(git: {} {}, local refs only)",
-            crate::cli::visible(&info.ref_name),
-            short_sha(&info.commit)
-        ),
-    )
+        format!("(git: {}, local refs only)", shown.join(", ")),
+    ))
 }
 
 pub(super) fn short_sha(sha: &str) -> &str {

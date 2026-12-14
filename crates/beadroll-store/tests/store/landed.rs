@@ -5,24 +5,22 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 
-use beadroll_store::{
-    ClaimGitStatus, ClaimQuery, DefaultBranch, DefaultRefInfo, LandedCommit, Settings,
-};
+use beadroll_store::{DefaultBranch, DefaultRefInfo, LandedCommit, Settings};
 use beadroll_test_support::{git, git_command};
 
-use crate::settings_in;
+use crate::{scrubbed_env, settings_in};
 
-const EARLY_DATE: i64 = 978_307_200;
-const LATE_DATE: i64 = 3_786_912_000;
+pub(crate) const EARLY_DATE: i64 = 978_307_200;
+pub(crate) const LATE_DATE: i64 = 3_786_912_000;
 
 #[derive(Default)]
-struct History {
+pub(crate) struct History {
     stream: String,
     commits: usize,
 }
 
 impl History {
-    fn commit(&mut self, branch: &str, parents: &[usize], date: i64) -> usize {
+    pub(crate) fn commit(&mut self, branch: &str, parents: &[usize], date: i64) -> usize {
         self.commits += 1;
         let mark = self.commits;
         self.stream.push_str(&format!(
@@ -37,13 +35,13 @@ impl History {
         mark
     }
 
-    fn chain(&mut self, branch: &str, from: usize, count: usize, date: i64) -> usize {
+    pub(crate) fn chain(&mut self, branch: &str, from: usize, count: usize, date: i64) -> usize {
         (0..count).fold(from, |parent, step| {
             self.commit(branch, &[parent], date + step as i64)
         })
     }
 
-    fn import(&self, dir: &Path) -> (Arc<Settings>, BTreeMap<usize, String>) {
+    pub(crate) fn import(&self, dir: &Path) -> (Arc<Settings>, BTreeMap<usize, String>) {
         let repo = dir.join("repo");
         git(["init", "-q", repo.to_str().unwrap()], None);
         let marks = dir.join("marks");
@@ -72,19 +70,23 @@ impl History {
     }
 }
 
-fn merged(settings: &Settings, names: &BTreeMap<usize, String>, numbers: &[usize]) -> Vec<bool> {
+pub(crate) fn merged(
+    settings: &Settings,
+    names: &BTreeMap<usize, String>,
+    numbers: &[usize],
+) -> Vec<bool> {
     let default = DefaultBranch::find(settings).unwrap().unwrap();
     let asked: Vec<&str> = numbers.iter().map(|n| names[n].as_str()).collect();
     default.merged(&asked).unwrap()
 }
 
-struct SideBranch {
-    settings: Arc<Settings>,
-    names: BTreeMap<usize, String>,
-    all: [usize; 8],
+pub(crate) struct SideBranch {
+    pub(crate) settings: Arc<Settings>,
+    pub(crate) names: BTreeMap<usize, String>,
+    pub(crate) all: [usize; 8],
 }
 
-fn merged_side_branch(dir: &Path) -> SideBranch {
+pub(crate) fn merged_side_branch(dir: &Path) -> SideBranch {
     let mut history = History::default();
     let root = history.commit("main", &[], 1_700_000_000);
     let m1 = history.commit("main", &[root], 1_700_000_010);
@@ -100,6 +102,57 @@ fn merged_side_branch(dir: &Path) -> SideBranch {
         names,
         all: [root, m1, s1, s2, m2, merge, m3, unmerged],
     }
+}
+
+pub(crate) fn cloned(dir: &Path, how: &[&str]) -> Arc<Settings> {
+    let (repo, clone) = (dir.join("repo"), dir.join("clone"));
+    for setting in ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"] {
+        git(["config", setting, "true"], Some(&repo));
+    }
+    let from = format!("file://{}", repo.to_str().unwrap());
+    let mut made = vec!["clone", "-q", "--branch=main"];
+    made.extend(how);
+    made.extend([from.as_str(), clone.to_str().unwrap()]);
+    git(made, None);
+    settings_in(dir, clone)
+}
+
+pub(crate) fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(files_under(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files.sort();
+    files
+}
+
+pub(crate) fn remove_loose_object(repo: &Path, sha: &str) {
+    let path = repo.join(".git/objects").join(&sha[..2]).join(&sha[2..]);
+    std::fs::remove_file(&path).unwrap_or_else(|e| panic!("remove {}: {e}", path.display()));
+}
+
+pub(crate) fn settings_with_trace(home: &Path, cwd: PathBuf, trace: &Path) -> Arc<Settings> {
+    let mut vars = scrubbed_env();
+    let config = home.join("gitconfig");
+    std::fs::write(&config, "").unwrap();
+    vars.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+    vars.insert("GIT_CONFIG_GLOBAL".into(), config.into());
+    vars.insert("GIT_TRACE".into(), trace.as_os_str().to_owned());
+    Arc::new(
+        Settings::from_process(
+            vars,
+            Some(cwd),
+            home.as_os_str().to_owned(),
+            std::env::temp_dir(),
+            &|_| None,
+        )
+        .unwrap(),
+    )
 }
 
 #[test]
@@ -180,7 +233,7 @@ fn commit_dates_do_not_decide_what_is_merged() {
 }
 
 #[test]
-fn a_long_history_names_recent_merges_and_guesses_none() {
+fn a_long_history_is_batch_invariant_and_guesses_none() {
     let dir = tempfile::tempdir().unwrap();
     let mut history = History::default();
     let root = history.commit("main", &[], 1_700_000_000);
@@ -189,23 +242,27 @@ fn a_long_history_names_recent_merges_and_guesses_none() {
     let old_merge = history.commit("main", &[early, old_side], 1_700_000_101);
     let old_main = history.chain("main", old_merge, 10, 1_700_000_102);
     let middle = history.chain("main", old_main, 2_200, 1_700_001_000);
-    let new_side = history.commit("new", &[middle], 1_700_010_000);
-    let new_merge = history.commit("main", &[middle, new_side], 1_700_010_001);
-    let new_main = history.chain("main", new_merge, 10, 1_700_010_002);
-    history.chain("main", new_main, 40, 1_700_010_100);
+    let mid_side = history.commit("mid", &[middle], 1_700_009_000);
+    let mid_merge = history.commit("main", &[middle, mid_side], 1_700_009_001);
+    let mid_after = history.chain("main", mid_merge, 1_150, 1_700_009_002);
+    let new_side = history.commit("new", &[mid_after], 1_700_020_000);
+    let new_merge = history.commit("main", &[mid_after, new_side], 1_700_020_001);
+    let new_main = history.chain("main", new_merge, 10, 1_700_020_002);
+    history.chain("main", new_main, 40, 1_700_020_100);
     let (settings, names) = history.import(dir.path());
-    let all = [old_side, old_main, new_side, new_main];
-    assert_eq!(merged(&settings, &names, &all), [true, false, true, false]);
+
+    // Commits beyond the fixed first-parent window stay false regardless of batch size.
     assert_eq!(
-        merged(&settings, &names, &[new_side, new_main]),
-        [true, false]
-    );
-    assert_eq!(merged(&settings, &names, &[new_side]), [true]);
-    assert_eq!(
-        merged(&settings, &names, &[old_side, old_main]),
-        [false, false]
+        merged(&settings, &names, &[old_side, old_main, new_side, new_main]),
+        [false, false, true, false]
     );
     assert_eq!(merged(&settings, &names, &[old_side]), [false]);
+    // Commits inside the fixed window (1,150+ commits back) stay true even when queried alone.
+    assert_eq!(merged(&settings, &names, &[mid_side]), [true]);
+    assert_eq!(
+        merged(&settings, &names, &[mid_side, new_side]),
+        [true, true]
+    );
 }
 
 #[test]
@@ -243,12 +300,14 @@ fn a_merged_commit_dated_ahead_is_merged_whatever_the_walk_lists() {
     history.chain("main", merge, 20, EARLY_DATE + 20);
     let (settings, names) = history.import(dir.path());
     let repo = dir.path().join("repo");
-    let base = [
-        "update-ref",
-        "refs/remotes/origin/main",
-        names[&root].as_str(),
-    ];
-    git(base, Some(&repo));
+    git(
+        [
+            "update-ref",
+            "refs/remotes/origin/main",
+            names[&root].as_str(),
+        ],
+        Some(&repo),
+    );
     assert_eq!(merged(&settings, &names, &[side, root]), [true, false]);
     assert_eq!(merged(&settings, &names, &[side]), [true]);
 }
@@ -264,33 +323,6 @@ fn no_default_branch_is_found_where_there_is_none() {
     std::fs::create_dir(&outside).unwrap();
     let settings = settings_in(dir.path(), outside);
     assert!(DefaultBranch::find(&settings).unwrap().is_none());
-}
-
-fn cloned(dir: &Path, how: &[&str]) -> Arc<Settings> {
-    let (repo, clone) = (dir.join("repo"), dir.join("clone"));
-    for setting in ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"] {
-        git(["config", setting, "true"], Some(&repo));
-    }
-    let from = format!("file://{}", repo.to_str().unwrap());
-    let mut made = vec!["clone", "-q", "--branch=main"];
-    made.extend(how);
-    made.extend([from.as_str(), clone.to_str().unwrap()]);
-    git(made, None);
-    settings_in(dir, clone)
-}
-
-fn files_under(dir: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            files.extend(files_under(&path));
-        } else {
-            files.push(path);
-        }
-    }
-    files.sort();
-    files
 }
 
 #[test]
@@ -322,43 +354,20 @@ fn a_partial_clone_is_not_made_to_fetch_a_commit_it_lacks() {
 }
 
 #[test]
-fn a_shallow_clone_calls_nothing_merged() {
+fn missing_first_parent_keeps_mainline_commit_unknown_not_landed() {
     let dir = tempfile::tempdir().unwrap();
-    let mut history = History::default();
-    let root = history.commit("main", &[], 1_700_000_000);
-    let side = history.commit("side", &[root], 1_700_000_010);
-    let main = history.chain("main", root, 4, 1_700_000_020);
-    history.commit("main", &[main, side], 1_700_000_030);
-    let (whole, names) = history.import(dir.path());
-    assert_eq!(merged(&whole, &names, &[root, side]), [false, true]);
-    let shallow = cloned(dir.path(), &["--depth=3"]);
-    assert_eq!(merged(&shallow, &names, &[root, side]), [false, false]);
-    assert_eq!(merged(&shallow, &names, &[root]), [false]);
-    let default = DefaultBranch::find(&shallow).unwrap().unwrap();
-    let statuses = default
-        .claim_statuses(&[
-            ClaimQuery {
-                branch: Some("main"),
-                commit: Some(names[&main].as_str()),
-            },
-            ClaimQuery {
-                branch: Some("side"),
-                commit: Some(names[&side].as_str()),
-            },
-            ClaimQuery {
-                branch: None,
-                commit: Some(names[&side].as_str()),
-            },
-        ])
-        .unwrap();
-    assert_eq!(
-        statuses,
-        [
-            ClaimGitStatus::DefaultBranch,
-            ClaimGitStatus::Unknown,
-            ClaimGitStatus::Unknown,
-        ]
-    );
+    let SideBranch {
+        settings,
+        names,
+        all,
+    } = merged_side_branch(dir.path());
+    // all = [root, m1, s1, s2, m2, merge, m3, unmerged]
+    // Delete m2 (first parent of merge); m1 remains reachable from merge via second parent s2 -> s1 -> m1.
+    let repo = dir.path().join("repo");
+    remove_loose_object(&repo, &names[&all[4]]);
+    let default = DefaultBranch::find(&settings).unwrap().unwrap();
+    assert_eq!(default.merged(&[names[&all[1]].as_str()]).unwrap(), [false]);
+    assert_eq!(default.landed(&[names[&all[1]].as_str()]).unwrap(), [None]);
 }
 
 #[test]
@@ -410,169 +419,35 @@ fn landed_returns_first_parent_merge_commit_across_skewed_dates_and_nested_merge
     );
 }
 
-struct ClaimMatrix {
-    settings: Arc<Settings>,
-    names: BTreeMap<usize, String>,
-    merged_tip: usize,
-    merge_one: usize,
-    ahead_2: usize,
-    remote_only_1: usize,
-    detached_wip: usize,
-}
-
-fn build_claim_matrix(dir: &Path) -> ClaimMatrix {
+#[test]
+fn merged_membership_skips_per_commit_merge_attribution_walks() {
+    let dir = tempfile::tempdir().unwrap();
     let mut history = History::default();
-    let root = history.commit("main", &[], 1_700_000_000);
-    let merged_tip = history.commit("feat/merged", &[root], 1_700_000_010);
-    let merge_one = history.commit("main", &[root, merged_tip], 1_700_000_020);
-    let local_extra_1 = history.commit("feat/reused", &[merged_tip], 1_700_000_030);
-    let _local_extra_2 = history.commit("feat/reused", &[local_extra_1], 1_700_000_040);
-    let ahead_1 = history.commit("feat/wip", &[merge_one], 1_700_000_050);
-    let ahead_2 = history.commit("feat/wip", &[ahead_1], 1_700_000_060);
-    let remote_only_1 = history.commit("feat/peer", &[merge_one], 1_700_000_070);
-    let remote_only_2 = history.commit("feat/peer", &[remote_only_1], 1_700_000_080);
-    let _fresh = history.commit("main", &[merge_one], 1_700_000_090);
-    let detached_wip = history.commit("tmp/detached", &[merge_one], 1_700_000_100);
-    let (settings, names) = history.import(dir);
-    let repo = dir.join("repo");
-    git(["branch", "-D", "feat/merged"], Some(&repo));
-    git(
-        [
-            "update-ref",
-            "refs/remotes/origin/feat/peer",
-            names[&remote_only_2].as_str(),
-        ],
-        Some(&repo),
-    );
-    git(["branch", "-D", "feat/peer"], Some(&repo));
-    git(["branch", "feat/fresh", "main"], Some(&repo));
-    git(["branch", "-D", "tmp/detached"], Some(&repo));
-    git(
-        ["update-ref", "refs/remotes/origin/main", "main"],
-        Some(&repo),
-    );
-    ClaimMatrix {
-        settings,
-        names,
-        merged_tip,
-        merge_one,
-        ahead_2,
-        remote_only_1,
-        detached_wip,
+    let mut main = history.commit("main", &[], 1_700_000_000);
+    let mut sides = Vec::new();
+    for at in 0..25 {
+        let date = 1_700_001_000 + at * 10;
+        let side = history.commit(&format!("side-{at}"), &[main], date);
+        main = history.commit("main", &[main, side], date + 1);
+        sides.push(side);
     }
-}
-
-#[test]
-fn claim_statuses_reports_landed_ahead_on_base_detached_and_not_local() {
-    let dir = tempfile::tempdir().unwrap();
-    let m = build_claim_matrix(dir.path());
-    let default = DefaultBranch::find(&m.settings).unwrap().unwrap();
-    assert_eq!(
-        default.head_info().unwrap().map(|info| info.ref_name),
-        Some("origin/main".to_owned())
+    let (_settings, names) = history.import(dir.path());
+    let trace_path = dir.path().join("merged-trace");
+    let traced = settings_with_trace(dir.path(), dir.path().join("repo"), &trace_path);
+    let default = DefaultBranch::find(&traced).unwrap().unwrap();
+    let asked: Vec<&str> = sides.iter().map(|n| names[n].as_str()).collect();
+    assert_eq!(default.merged(&asked).unwrap(), [true; 25]);
+    let trace = std::fs::read_to_string(&trace_path).unwrap();
+    let rev_list_calls = trace
+        .lines()
+        .filter(|line| line.contains(" git rev-list "))
+        .count();
+    assert!(
+        !trace.contains("--merges"),
+        "merged() must not run per-commit merge walks: {trace}"
     );
-    let missing = "1111111111111111111111111111111111111111";
-    let query = |branch, commit| ClaimQuery { branch, commit };
-    let queries = [
-        query(Some("main"), Some(m.names[&m.merge_one].as_str())),
-        query(Some("feat/merged"), Some(m.names[&m.merged_tip].as_str())),
-        query(Some("feat/reused"), Some(m.names[&m.merged_tip].as_str())),
-        query(Some("feat/wip"), Some(m.names[&m.ahead_2].as_str())),
-        query(Some("feat/peer"), Some(m.names[&m.remote_only_1].as_str())),
-        query(Some("feat/fresh"), Some(m.names[&m.merge_one].as_str())),
-        query(Some("feat/elsewhere"), Some(missing)),
-        query(None, Some(m.names[&m.merged_tip].as_str())),
-        query(None, Some(m.names[&m.detached_wip].as_str())),
-        query(None, Some(missing)),
-        query(None, None),
-    ];
-    let merge = Some(m.names[&m.merge_one].clone());
-    assert_eq!(
-        default.claim_statuses(&queries).unwrap(),
-        [
-            ClaimGitStatus::DefaultBranch,
-            ClaimGitStatus::Landed {
-                merge_commit: merge.clone(),
-                ahead: None,
-            },
-            ClaimGitStatus::Landed {
-                merge_commit: merge.clone(),
-                ahead: Some(2),
-            },
-            ClaimGitStatus::Ahead {
-                commits: 2,
-                ref_name: Some("feat/wip".to_owned()),
-            },
-            ClaimGitStatus::Ahead {
-                commits: 2,
-                ref_name: Some("origin/feat/peer".to_owned()),
-            },
-            ClaimGitStatus::OnBase {
-                ref_name: Some("feat/fresh".to_owned()),
-            },
-            ClaimGitStatus::NotLocal,
-            ClaimGitStatus::Landed {
-                merge_commit: merge,
-                ahead: None,
-            },
-            ClaimGitStatus::Ahead {
-                commits: 1,
-                ref_name: None,
-            },
-            ClaimGitStatus::NotLocal,
-            ClaimGitStatus::Unknown,
-        ]
+    assert!(
+        rev_list_calls <= 6,
+        "expected O(1) rev-list calls for 25 landed commits, got {rev_list_calls}:\n{trace}"
     );
-}
-
-#[test]
-fn partial_clone_claim_statuses_does_not_fetch_missing_commits() {
-    let dir = tempfile::tempdir().unwrap();
-    let SideBranch { names, all, .. } = merged_side_branch(dir.path());
-    let settings = cloned(dir.path(), &["--filter=blob:none"]);
-    let repo = dir.path().join("repo");
-    let made = [
-        "-c",
-        "user.name=t",
-        "-c",
-        "user.email=t@example.invalid",
-        "commit-tree",
-        "-m",
-        "never fetched",
-        "-p",
-        names[&all[6]].as_str(),
-        "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
-    ];
-    let lacked = git(made, Some(&repo)).trim().to_owned();
-    let objects = dir.path().join("clone/.git/objects");
-    let before = files_under(&objects);
-    let default = DefaultBranch::find(&settings).unwrap().unwrap();
-    let statuses = default
-        .claim_statuses(&[
-            ClaimQuery {
-                branch: Some("feat/other"),
-                commit: Some(lacked.as_str()),
-            },
-            ClaimQuery {
-                branch: None,
-                commit: Some(lacked.as_str()),
-            },
-            ClaimQuery {
-                branch: Some("side"),
-                commit: Some(names[&all[2]].as_str()),
-            },
-        ])
-        .unwrap();
-    assert_eq!(
-        statuses,
-        [
-            ClaimGitStatus::NotLocal,
-            ClaimGitStatus::NotLocal,
-            ClaimGitStatus::Landed {
-                merge_commit: Some(names[&all[5]].clone()),
-                ahead: None,
-            },
-        ]
-    );
-    assert_eq!(files_under(&objects), before);
 }

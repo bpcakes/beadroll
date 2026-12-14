@@ -3,7 +3,7 @@ mod git;
 use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Value};
-use beadroll_core::state::{Claim, Issue, State, ThreadKey, WorkTip};
+use beadroll_core::state::{Claim, ClaimLocation, Issue, State, ThreadKey};
 use beadroll_core::text::str_of;
 use beadroll_core::time::event_time;
 use beadroll_store::{
@@ -26,9 +26,9 @@ impl<'a> IssueOwners<'a> {
             Some(held) => (
                 Some(held.owner.as_ref()),
                 issue
-                    .holder_work_branch()
-                    .map(str::to_owned)
-                    .or_else(|| held.branch()),
+                    .confirmed_location()
+                    .and_then(ClaimLocation::branch)
+                    .map(str::to_owned),
             ),
             None => (None, issue.where_branch()),
         };
@@ -193,7 +193,7 @@ impl From<ClaimEntry> for Value {
 struct ClaimsResult {
     claims: Vec<Value>,
     last_sync: Value,
-    git: Option<DefaultRefInfo>,
+    git: Option<Vec<DefaultRefInfo>>,
 }
 
 impl From<ClaimsResult> for Value {
@@ -201,7 +201,7 @@ impl From<ClaimsResult> for Value {
         Fields::new()
             .with("claims", Value::Array(result.claims))
             .with("last_sync", result.last_sync)
-            .with_some("git", result.git.map(git_info_value))
+            .with_some("git", result.git.as_deref().and_then(git_info_value))
             .into_value()
     }
 }
@@ -224,7 +224,7 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Reply, Failure> {
                 held.id,
             );
             let machine = machine_name(&aliases, &held.machine);
-            let (branch, commit) = effective_place(issue, held);
+            let (branch, commit) = effective_place(issue);
             entries.push(ClaimEntry::Confirmed(Box::new(ConfirmedClaim {
                 id: issue.key().to_owned(),
                 title: title.clone(),
@@ -279,8 +279,10 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Reply, Failure> {
         Tone::Dim,
         format!("(as of this machine's last sync: {shown})"),
     ));
-    if let Some(info) = &git_info {
-        lines.push(git_footer_line(info));
+    if let Some(bases) = &git_info
+        && let Some(footer) = git_footer_line(bases)
+    {
+        lines.push(footer);
     }
     let result = ClaimsResult {
         claims: rows,
@@ -290,30 +292,23 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Reply, Failure> {
     Ok(Reply::new(result, lines).answered_from(st))
 }
 
-fn effective_place(issue: &Issue, held: &Claim) -> (Value, Option<String>) {
-    if let Some(tip) = issue.holder_work_tip() {
-        let branch = tip.branch.map_or(Value::Null, Value::from);
-        return (branch, Some(tip.commit.to_owned()));
+fn effective_place(issue: &Issue) -> (Value, Option<String>) {
+    match issue
+        .confirmed_location()
+        .unwrap_or(ClaimLocation::Unplaced)
+    {
+        ClaimLocation::Branched { branch, commit } => {
+            (Value::from(branch), commit.map(str::to_owned))
+        }
+        ClaimLocation::Detached { commit } => (Value::Null, Some(commit.to_owned())),
+        ClaimLocation::Unplaced => (Value::Null, None),
     }
-    let branch = held
-        .where_
-        .as_ref()
-        .filter(|place| place.truthy())
-        .and_then(|place| place.get("branch"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let commit = held
-        .where_
-        .as_deref()
-        .and_then(WorkTip::of)
-        .map(|tip| tip.commit.to_owned());
-    (branch, commit)
 }
 
 fn attach_git_status(
     settings: &beadroll_store::Settings,
     entries: &mut [ClaimEntry],
-) -> Option<DefaultRefInfo> {
+) -> Option<Vec<DefaultRefInfo>> {
     let any_placed = entries.iter().any(|entry| match entry {
         ClaimEntry::Confirmed(row) => row.branch.truthy() || row.commit.is_some(),
         ClaimEntry::Pending(_) => false,
@@ -337,9 +332,9 @@ fn attach_git_status(
             ClaimEntry::Pending(_) => None,
         })
         .collect();
-    let statuses = default.claim_statuses(&queries).ok()?;
+    let report = default.claim_status_report(&queries).ok()?;
     let mut reported_any = false;
-    for (idx, status) in confirmed_indices.into_iter().zip(statuses) {
+    for (idx, status) in confirmed_indices.into_iter().zip(report.statuses) {
         let Some(ClaimEntry::Confirmed(row)) = entries.get_mut(idx) else {
             continue;
         };
@@ -356,10 +351,10 @@ fn attach_git_status(
             }
         }
     }
-    if !reported_any {
+    if !reported_any || report.bases.is_empty() {
         return None;
     }
-    default.head_info().ok().flatten()
+    Some(report.bases)
 }
 
 fn head(text: &str) -> String {

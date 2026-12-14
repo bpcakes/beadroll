@@ -46,8 +46,11 @@ pub(super) fn claim(
 ) -> Result<bool, &'static str> {
     let who = c.who;
     if claiming.provisional() {
-        if !c.claim.is_some_and(|held| held.mine) {
+        if c.claim.is_some_and(|held| held.mine) {
+            issue.work.record_confirmed(c.place);
+        } else {
             issue.provisional_claims.retain(|p| *p.owner != *who);
+            issue.work.retain_provisional(&issue.provisional_claims);
             issue.provisional_claims.push(Provisional {
                 id: c.eid,
                 owner: c.name(who),
@@ -56,12 +59,11 @@ pub(super) fn claim(
                 thread: actor_name(c, "thread"),
                 where_: c.place.cloned(),
             });
+            issue.work.record_provisional(c.eid, c.place);
             if c.claim.is_none() {
                 c.write_status(issue, "in_progress", None, &[]);
             }
         }
-        issue.holder_work.add_holder(c.name(who));
-        issue.holder_work.record_tip(c.place);
     } else if c.claim.is_none() || takes_over(c.claim, claiming) {
         let next = issue
             .claim_generation
@@ -93,15 +95,8 @@ pub(super) fn claim(
             assignee_before,
         }));
         issue.provisional_claims.retain(|p| *p.owner != *who);
-        let others: Vec<Arc<str>> = issue
-            .provisional_claims
-            .iter()
-            .map(|p| Arc::clone(&p.owner))
-            .collect();
-        issue
-            .holder_work
-            .set_holders(c.name(who), others.into_iter());
-        issue.holder_work.record_tip(c.place);
+        issue.work.retain_provisional(&issue.provisional_claims);
+        issue.work.start_confirmed(c.place);
         c.write_status(issue, "in_progress", None, &[]);
         c.write(issue, ValueField::ASSIGNEE, Value::from(who), &[]);
     } else if c.claim.is_some_and(|held| !held.mine) {
@@ -114,8 +109,7 @@ pub(super) fn claim(
         });
         return Ok(false);
     } else {
-        issue.holder_work.add_holder(c.name(who));
-        issue.holder_work.record_tip(c.place);
+        issue.work.record_confirmed(c.place);
     }
     Ok(true)
 }
@@ -128,7 +122,16 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
     }
     if let Some(held) = c.claim.filter(|held| Some(held.id) == named_id) {
         let before = assignee_before(issue);
+        let owner = issue
+            .claim
+            .as_ref()
+            .map_or_else(|| c.name(c.who), |claim| Arc::clone(&claim.owner));
+        if held.mine {
+            issue.work.record_confirmed(c.place);
+        }
+        let tip = issue.work.take_confirmed();
         end_claim(c, issue, ClaimEnding::Release, ending.reason.as_deref());
+        issue.work.set_released(owner, tip);
         c.write_status(issue, "open", None, &[held.id]);
         c.write(issue, ValueField::ASSIGNEE, before, &[held.id]);
     } else if issue.provisional_claims.iter().any(|p| *p.owner == *c.who) {
@@ -141,7 +144,11 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
             .as_deref()
             .filter(|reason| !reason.is_empty())
             .map(str::to_owned);
+        let mut last_tip = None;
         for offline in released {
+            if let Some(tip) = issue.work.take_provisional(offline.id) {
+                last_tip = Some(tip);
+            }
             issue.released(ReleasedOffline {
                 claim: offline,
                 ending: c.eid,
@@ -149,16 +156,15 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
                 reason: reason.clone(),
             });
         }
+        if let Some(place) = c.place.filter(|p| crate::state::WorkTip::of(p).is_some()) {
+            last_tip = Some(Arc::clone(place));
+        }
         if c.claim.is_none() && issue.provisional_claims.is_empty() {
+            issue.work.set_released(c.name(c.who), last_tip);
             c.write_status(issue, "open", None, &[]);
         }
     } else {
         return c.stale(issue, OpName::Release, named.cloned());
-    }
-    if issue.holder_work.is_holder(c.who) {
-        issue.holder_work.record_tip(c.place);
-    } else {
-        issue.holder_work.advance_same_branch(c.place);
     }
     true
 }
@@ -194,6 +200,7 @@ pub(super) fn close(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending, kind: Endin
     }
     if kind == EndingKind::Close {
         issue.provisional_claims.retain(|p| !c.k.saw_at(c.at, p.id));
+        issue.work.retain_provisional(&issue.provisional_claims);
         if let Some(place) = c.place {
             issue.closed_on = Some(std::sync::Arc::clone(place));
         }
@@ -204,7 +211,10 @@ pub(super) fn close(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending, kind: Endin
 pub(super) fn reopen(c: &Ctx<'_>, issue: &mut Issue, reason: Option<&str>) -> bool {
     c.write_status(issue, "open", None, &[]);
     issue.closed_on = None;
-    issue.holder_work.clear();
+    issue.work.clear_released();
+    issue
+        .work
+        .clear_provisional_where(|id| c.k.saw_at(c.at, id));
     if let Some(text) = reason.filter(|text| !text.is_empty()) {
         issue.note_reopen(ReopenNote {
             event: c.eid,
@@ -240,6 +250,7 @@ fn actor_name(c: &Ctx<'_>, key: &str) -> Option<Arc<str>> {
 
 fn end_claim(c: &Ctx<'_>, issue: &mut Issue, how: ClaimEnding, reason: Option<&str>) {
     if let Some(claim) = issue.claim.take() {
+        issue.work.clear_confirmed();
         issue.ended(EndedClaim {
             claim: *claim,
             ending: c.eid,

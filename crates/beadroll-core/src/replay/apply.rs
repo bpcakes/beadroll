@@ -191,6 +191,54 @@ impl Ctx<'_> {
     }
 }
 
+fn record_holder_comment_tip(issue: &mut Issue, who: &str, place: Option<&Arc<Value>>) {
+    if let Some(held) = issue.claim.as_deref()
+        && *held.owner == *who
+    {
+        issue.work.record_confirmed(place);
+        return;
+    }
+    let provisional_ids: Vec<EventId> = issue
+        .provisional_claims
+        .iter()
+        .filter(|claim| *claim.owner == *who)
+        .map(|claim| claim.id)
+        .collect();
+    if !provisional_ids.is_empty() {
+        for id in provisional_ids {
+            issue.work.record_provisional(id, place);
+        }
+        return;
+    }
+    if issue.claim.is_none() && issue.provisional_claims.is_empty() {
+        issue.work.record_released_if_owner(who, place);
+    }
+}
+
+fn advance_holder_same_branch(issue: &mut Issue, who: &str, place: Option<&Arc<Value>>) {
+    if let Some(held) = issue.claim.as_deref()
+        && *held.owner == *who
+    {
+        issue.work.advance_confirmed_same_branch(place);
+        return;
+    }
+    let provisional_ids: Vec<EventId> = issue
+        .provisional_claims
+        .iter()
+        .filter(|claim| *claim.owner == *who)
+        .map(|claim| claim.id)
+        .collect();
+    if !provisional_ids.is_empty() {
+        for id in provisional_ids {
+            issue.work.advance_provisional_same_branch(id, place);
+        }
+        return;
+    }
+    if issue.claim.is_none() && issue.provisional_claims.is_empty() {
+        issue.work.advance_released_same_branch(who, place);
+    }
+}
+
 fn set(c: &Ctx<'_>, issue: &mut Issue, fields: &[(Field, Value)]) -> bool {
     for (field, value) in fields {
         if *field == Field::Status {
@@ -199,7 +247,7 @@ fn set(c: &Ctx<'_>, issue: &mut Issue, fields: &[(Field, Value)]) -> bool {
             c.write(issue, field, value.clone(), &[]);
         }
     }
-    issue.holder_work.advance_same_branch(c.place);
+    advance_holder_same_branch(issue, c.who, c.place);
     true
 }
 
@@ -213,11 +261,7 @@ fn comment(c: &Ctx<'_>, issue: &mut Issue, seq: u64, text: &str, author: Option<
         text: text.to_owned(),
         where_: c.place.cloned(),
     });
-    if issue.holder_work.is_holder(c.who) {
-        issue.holder_work.record_tip(c.place);
-    } else {
-        issue.holder_work.advance_same_branch(c.place);
-    }
+    record_holder_comment_tip(issue, c.who, c.place);
     true
 }
 
@@ -237,7 +281,7 @@ fn dep_add(c: &Ctx<'_>, issue: &mut Issue, to: &Target, kind: Option<&str>, meta
         .dep_tags
         .added(edge)
         .insert(c.eid, Meta::of(stamp.into_object()));
-    issue.holder_work.advance_same_branch(c.place);
+    advance_holder_same_branch(issue, c.who, c.place);
     true
 }
 
@@ -280,7 +324,7 @@ fn dep_remove(
         }
         DepRemoval::MissingTarget => return false,
     }
-    issue.holder_work.advance_same_branch(c.place);
+    advance_holder_same_branch(issue, c.who, c.place);
     true
 }
 
@@ -313,7 +357,7 @@ fn label(c: &Ctx<'_>, issue: &mut Issue, labels: &[String], how: Labels) -> bool
                 .insert(c.eid);
         }
     }
-    issue.holder_work.advance_same_branch(c.place);
+    advance_holder_same_branch(issue, c.who, c.place);
     true
 }
 

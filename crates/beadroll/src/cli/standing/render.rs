@@ -5,6 +5,7 @@ use beadroll_core::view::Brief;
 use beadroll_store::OtherThreads;
 
 use super::super::output::visible;
+use super::landed::LandedTip;
 use super::{Elsewhere, SyncStatus};
 use crate::commands::{ActivityView, idle_span, leverage_tag};
 
@@ -121,6 +122,7 @@ impl From<Anomalies> for Value {
 pub(crate) struct ReadyPreview {
     pub(crate) brief: Brief,
     pub(crate) leverage: IssueLeverage,
+    pub(crate) landed: bool,
 }
 
 impl From<ReadyPreview> for Value {
@@ -128,8 +130,67 @@ impl From<ReadyPreview> for Value {
         item.brief
             .into_fields()
             .with("leverage", Value::from(&item.leverage))
+            .with_some("landed", item.landed.then_some(Value::Bool(true)))
             .into_value()
     }
+}
+
+pub(super) struct StandingLines<'a> {
+    pub(super) summary_line: String,
+    pub(super) branch_now: Option<&'a str>,
+    pub(super) branch_matches: &'a [BranchMatch],
+    pub(super) others: Option<&'a OtherThreads>,
+    pub(super) elsewhere: &'a [Elsewhere<'a>],
+    pub(super) active_peers: &'a [PeerClaim],
+    pub(super) merged: &'a [(&'a Issue, &'a LandedTip)],
+    pub(super) anomalies: &'a Anomalies,
+    pub(super) epics: &'a [EpicProgress],
+    pub(super) top_ready_issues: &'a [&'a Issue],
+    pub(super) top_ready: &'a [ReadyPreview],
+    pub(super) now: f64,
+}
+
+pub(super) fn build_lines(info: &StandingLines<'_>) -> Vec<String> {
+    let mut lines = vec![info.summary_line.clone()];
+    if let Some(branch) = info.branch_now
+        && !info.branch_matches.is_empty()
+    {
+        lines.push(branch_match_line(branch, info.branch_matches));
+    }
+    if let Some(others) = info.others.filter(|_| !info.elsewhere.is_empty()) {
+        lines.push(elsewhere_line(
+            others,
+            info.elsewhere,
+            info.merged,
+            info.now,
+        ));
+    }
+    if !info.active_peers.is_empty() {
+        lines.push(peers_line(info.active_peers));
+    }
+    let unsaid: Vec<(&Issue, Option<&str>)> = info
+        .merged
+        .iter()
+        .filter(|(issue, _)| {
+            info.elsewhere
+                .iter()
+                .all(|held| held.issue.uid() != issue.uid())
+        })
+        .map(|(issue, entry)| (*issue, entry.branch.as_deref()))
+        .collect();
+    if !unsaid.is_empty() {
+        lines.push(merged_line(&unsaid));
+    }
+    if let Some(note) = anomalies_line(info.anomalies) {
+        lines.push(note);
+    }
+    if !info.epics.is_empty() {
+        lines.push(epics_line(info.epics));
+    }
+    if !info.top_ready.is_empty() {
+        lines.push(top_ready_line(info.top_ready_issues, info.top_ready));
+    }
+    lines
 }
 
 pub(super) struct TrackerLine<'a> {
@@ -272,8 +333,9 @@ pub(super) fn top_ready_line(issues: &[&Issue], previews: &[ReadyPreview]) -> St
             let tag = leverage_tag(issue, &preview.leverage)
                 .map(|t| format!(" [{t}]"))
                 .unwrap_or_default();
+            let landed = if preview.landed { " [landed]" } else { "" };
             format!(
-                "{} [P{}] {}{tag}",
+                "{} [P{}] {}{tag}{landed}",
                 preview.brief.id,
                 issue.priority(),
                 preview.brief.title_text()
@@ -301,7 +363,7 @@ fn listed(names: Vec<String>, command: &str) -> String {
 pub(super) fn elsewhere_line(
     others: &OtherThreads,
     elsewhere: &[Elsewhere<'_>],
-    merged: &[&Issue],
+    merged: &[(&Issue, &LandedTip)],
     now: f64,
 ) -> String {
     let names: Vec<String> = (elsewhere.iter())
@@ -320,9 +382,9 @@ pub(super) fn elsewhere_line(
     )
 }
 
-pub(super) fn merged_line(merged: &[&Issue]) -> String {
+pub(super) fn merged_line(merged: &[(&Issue, Option<&str>)]) -> String {
     let names: Vec<String> = (merged.iter())
-        .map(|issue| match issue.holder_work_branch() {
+        .map(|(issue, branch)| match branch {
             Some(branch) => format!("{} ({})", issue.key(), visible(branch)),
             None => issue.key().to_owned(),
         })

@@ -5,6 +5,12 @@ use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::{Issue, WorkTip};
 use beadroll_store::{DefaultBranch, Settings};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LandedResolution {
+    MembershipOnly,
+    WithMergeCommit,
+}
+
 pub(crate) struct LandedReady {
     pub(crate) branch: Option<String>,
     pub(crate) commit: String,
@@ -53,11 +59,15 @@ impl LandedReadySet {
     }
 }
 
-pub(crate) fn detect_landed_ready(settings: &Settings, items: &[&Issue]) -> LandedReadySet {
+pub(crate) fn detect_landed_ready(
+    settings: &Settings,
+    items: &[&Issue],
+    resolution: LandedResolution,
+) -> LandedReadySet {
     let candidates: Vec<(&Issue, WorkTip<'_>)> = items
         .iter()
         .copied()
-        .filter_map(|issue| Some((issue, issue.holder_work_tip_since_created()?)))
+        .filter_map(|issue| Some((issue, issue.released_work_tip_since_created()?)))
         .collect();
     if candidates.is_empty() {
         return LandedReadySet::default();
@@ -73,21 +83,43 @@ pub(crate) fn detect_landed_ready(settings: &Settings, items: &[&Issue]) -> Land
         return LandedReadySet::default();
     }
     let commits: Vec<&str> = worked.iter().map(|(_, tip)| tip.commit).collect();
-    let Ok(landed) = default.landed(&commits) else {
-        return LandedReadySet::default();
-    };
     let mut entries = HashMap::new();
-    for ((issue, tip), entry) in worked.into_iter().zip(landed) {
-        if let Some(entry) = entry {
-            entries.insert(
-                issue.uid(),
-                LandedReady {
-                    branch: tip.branch.map(str::to_owned),
-                    commit: tip.commit.to_owned(),
-                    merge_commit: entry.merge_commit,
-                    default_branch: default.name().to_owned(),
-                },
-            );
+    match resolution {
+        LandedResolution::MembershipOnly => {
+            let Ok(merged) = default.merged(&commits) else {
+                return LandedReadySet::default();
+            };
+            for ((issue, tip), is_merged) in worked.into_iter().zip(merged) {
+                if is_merged {
+                    entries.insert(
+                        issue.uid(),
+                        LandedReady {
+                            branch: tip.branch.map(str::to_owned),
+                            commit: tip.commit.to_owned(),
+                            merge_commit: None,
+                            default_branch: default.name().to_owned(),
+                        },
+                    );
+                }
+            }
+        }
+        LandedResolution::WithMergeCommit => {
+            let Ok(landed) = default.landed(&commits) else {
+                return LandedReadySet::default();
+            };
+            for ((issue, tip), entry) in worked.into_iter().zip(landed) {
+                if let Some(entry) = entry {
+                    entries.insert(
+                        issue.uid(),
+                        LandedReady {
+                            branch: tip.branch.map(str::to_owned),
+                            commit: tip.commit.to_owned(),
+                            merge_commit: entry.merge_commit,
+                            default_branch: default.name().to_owned(),
+                        },
+                    );
+                }
+            }
         }
     }
     LandedReadySet {

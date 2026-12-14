@@ -1,14 +1,14 @@
-use beadroll_test_support::{Json, Machine, git, json_find, json_ids, path_text};
+use beadroll_test_support::{Json, Machine, git, json_find, path_text};
 
 use super::fixtures::empty_commit;
 
-fn merge_no_ff(machine: &Machine, branch: &str) -> String {
+pub(super) fn merge_no_ff(machine: &Machine, branch: &str) -> String {
     machine.git(&["checkout", "-q", "main"]);
     machine.git(&["merge", "-q", "--no-ff", "-m", "merge", branch]);
     machine.git(&["rev-parse", "HEAD"])
 }
 
-fn work_on_branch(machine: &Machine, thread: &str, key: &str, branch: &str) -> String {
+pub(super) fn work_on_branch(machine: &Machine, thread: &str, key: &str, branch: &str) -> String {
     machine.git(&["checkout", "-q", "-b", branch, "main"]);
     machine.cmd(["claim", key]).thread(thread).expect_json();
     empty_commit(machine.checkout(), branch);
@@ -103,6 +103,7 @@ fn assert_claim_matrix_json(doc: &Json, s: &SeededClaims) {
         Some(s.merge_reused.as_str())
     );
     assert_eq!(row_reused["git"]["ahead"].as_i64(), Some(2));
+    assert_eq!(row_reused["git"]["ahead_ref"].as_str(), Some("feat/reused"));
 
     let row_wip = json_find(rows, "id", &s.wip);
     assert_eq!(row_wip["git"]["status"].as_str(), Some("ahead"));
@@ -183,12 +184,10 @@ fn claims_follows_holder_branch_survives_non_holder_comments_and_handles_detache
         .thread("holder")
         .expect_json();
     a.git(&["checkout", "-q", "main"]);
-    // Non-holder hygiene comment from main must not clobber holder branch.
     a.cmd(["comments", "add", &moved, "triage note"])
         .thread("reviewer")
         .expect_json();
 
-    // Detached HEAD work merged into main.
     a.git(&["checkout", "-q", "--detach", "main"]);
     empty_commit(a.checkout(), "detached commit");
     let detached_commit = a.git(&["rev-parse", "HEAD"]);
@@ -246,7 +245,6 @@ fn claims_in_shallow_clone_reports_unknown_and_outside_checkout_omits_git() {
     merge_no_ff(&a, "feat/merged");
     a.git(&["push", "-q", "origin", "main"]);
 
-    // Outside any checkout with BEAD_WORKSPACE: git status is omitted cleanly.
     let workspace = a.store().file_name().unwrap().to_owned();
     let outside = a
         .cmd(["claims"])
@@ -256,7 +254,6 @@ fn claims_in_shallow_clone_reports_unknown_and_outside_checkout_omits_git() {
     assert!(outside.get("git").is_none(), "{outside:?}");
     assert!(outside["claims"][0].get("git").is_none(), "{outside:?}");
 
-    // Shallow clone: git status must report unknown, never guess landed.
     let shallow_dir = sandbox.root().join("shallow");
     let origin = format!("file://{}", path_text(sandbox.origin()));
     git(
@@ -293,239 +290,173 @@ fn claims_in_shallow_clone_reports_unknown_and_outside_checkout_omits_git() {
     );
 }
 
-fn seed_landed_ready(a: &Machine) -> (String, String, String, String, String) {
-    let landed_p1 = a.create_with("Already merged task", &["-p", "1"]);
-    let real_p2 = a.create_with("Unstarted task", &["-p", "2"]);
-
-    // Follow-up created on the feature branch (never claimed) must not be flagged landed.
-    a.git(&["checkout", "-q", "-b", "feat/done", "main"]);
-    a.cmd(["claim", &landed_p1]).thread("worker").expect_json();
-    empty_commit(a.checkout(), "landed work");
-    let commit = a.git(&["rev-parse", "HEAD"]);
-    let followup = a.create_with("Follow-up filed on branch", &["-p", "3"]);
-    a.cmd(["comments", "add", &landed_p1, "ready to merge"])
-        .thread("worker")
-        .expect_json();
-    a.cmd(["release", &landed_p1])
-        .thread("worker")
-        .expect_json();
-    let merge_sha = merge_no_ff(a, "feat/done");
-    (landed_p1, real_p2, followup, commit, merge_sha)
-}
-
 #[test]
-fn ready_flags_landed_issues_and_supports_fields_and_schema() {
+fn claims_reports_diverged_bases_and_origin_post_merge_ref_name() {
     let (_sandbox, a) = crate::rust_only_tracker("a");
-    let (landed_p1, real_p2, followup, commit, merge_sha) = seed_landed_ready(&a);
-
-    let ready_human = a.run(["ready"]);
-    ready_human.assert_ok();
-    assert!(
-        ready_human
-            .stdout
-            .contains(&format!("[landed: {}]", &merge_sha[..7])),
-        "{}",
-        ready_human.stdout
-    );
-    assert!(
-        ready_human.stdout.contains(
-            "1 issue above already merged into main; verify and close: bead close ID -r \"what \
-             was done\""
-        ),
-        "{}",
-        ready_human.stdout
-    );
-    for line in ready_human.stdout.lines() {
-        if line.contains(&real_p2) || line.contains(&followup) {
-            assert!(!line.contains("[landed"), "false positive on {line}");
-        }
-    }
-
-    let ready_json = a.expect_json(["ready"]);
-    let landed_row = json_find(&ready_json, "id", &landed_p1);
-    assert_eq!(landed_row["landed"]["branch"].as_str(), Some("feat/done"));
-    assert_eq!(
-        landed_row["landed"]["commit"].as_str(),
-        Some(commit.as_str())
-    );
-    assert_eq!(
-        landed_row["landed"]["merge_commit"].as_str(),
-        Some(merge_sha.as_str())
-    );
-    assert_eq!(
-        landed_row["landed"]["default_branch"].as_str(),
-        Some("main")
-    );
-    assert!(
-        json_find(&ready_json, "id", &real_p2)
-            .get("landed")
-            .is_none()
-    );
-    assert!(
-        json_find(&ready_json, "id", &followup)
-            .get("landed")
-            .is_none()
-    );
-
-    let projected = a.expect_json(["ready", "--fields", "id,landed"]);
-    assert_eq!(
-        json_find(&projected, "id", &landed_p1)["landed"]["merge_commit"].as_str(),
-        Some(merge_sha.as_str())
-    );
-    let schema_ready = a.expect_json(["schema", "ready"]);
-    let ready_fields: Vec<&str> = schema_ready["commands"][0]["project_target"]["fields"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Json::as_str)
-        .collect();
-    assert!(ready_fields.contains(&"landed"), "{ready_fields:?}");
-}
-
-#[test]
-fn claim_next_skips_landed_issues_reopen_clears_landed_and_unclaimed_ready_skips_git() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
-    let (landed_p1, real_p2, followup, _, _) = seed_landed_ready(&a);
-
-    // claim --next must skip P1 landed_p1 and pick P2 real_p2 instead.
-    let first = a.expect_json(["claim", "--next"]);
-    assert_eq!(json_ids(&first), [real_p2.as_str()]);
-
-    // Claim followup so only landed_p1 remains ready.
-    a.bead(["claim", &followup]);
-    let skipped_human = a.run(["claim", "--next"]);
-    skipped_human.assert_ok();
-    assert_eq!(
-        skipped_human.stdout,
-        "Nothing is ready: 1 already merged into main (bead ready)\n"
-    );
-    assert_eq!(a.expect_json(["claim", "--next"]), Json::Array(Vec::new()));
-    assert!(a.show(&landed_p1).get("claim").is_none());
-
-    // Closing and reopening landed_p1 clears its landed work tip so ready & claim --next pick it.
-    a.bead(["close", &landed_p1, "-r", "landed first pass"]);
-    a.bead(["reopen", &landed_p1, "-r", "follow-up needed"]);
-    let after_reopen = a.expect_json(["ready"]);
-    assert!(
-        json_find(&after_reopen, "id", &landed_p1)
-            .get("landed")
-            .is_none(),
-        "{after_reopen:?}"
-    );
-    let claimed_reopened = a.expect_json(["claim", "--next"]);
-    assert_eq!(json_ids(&claimed_reopened), [landed_p1.as_str()]);
-
-    // Fresh never-claimed ready issues must not run git rev-list at all.
-    let _fresh = a.create("Never claimed task");
-    let trace = sandbox.root().join("ready-no-git-trace");
-    let fast = a.cmd(["ready"]).env("GIT_TRACE", &trace).run();
-    fast.assert_ok();
-    let trace = std::fs::read_to_string(trace).unwrap_or_default();
-    assert!(
-        !trace.contains(" git rev-list "),
-        "ready ran rev-list when no ready issue had a holder work tip: {trace}"
-    );
-}
-
-#[test]
-fn prime_reports_peer_merged_detached_head_merge_commit_and_needs_no_texts_cache() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
-    let b = crate::rust_only(&sandbox, "b").synced();
-
-    let peer_issue = a.create("Peer merged work");
-    let detached_issue = a.create("Own detached merged work");
-    b.sync();
-
-    b.git(&["checkout", "-q", "-b", "feat/peer-done", "main"]);
-    b.cmd(["claim", &peer_issue]).thread("peer-t").expect_json();
-    empty_commit(b.checkout(), "peer work");
-    b.cmd(["comments", "add", &peer_issue, "pushed"])
-        .thread("peer-t")
-        .expect_json();
-    b.git(&["push", "-q", "origin", "feat/peer-done"]);
-    b.git(&["checkout", "-q", "main"]);
-    a.sync();
-    a.git(&["fetch", "-q", "origin", "feat/peer-done"]);
-    let peer_merge = merge_no_ff(&a, "origin/feat/peer-done");
-
-    a.git(&["checkout", "-q", "--detach", "main"]);
-    empty_commit(a.checkout(), "detached work");
-    let detached_commit = a.git(&["rev-parse", "HEAD"]);
-    a.cmd(["claim", &detached_issue])
-        .thread("old-t")
-        .expect_json();
-    a.cmd(["release", &detached_issue])
-        .thread("old-t")
-        .expect_json();
+    let key = a.create("Origin-only post-merge branch");
+    let merged_tip = work_on_branch(&a, "t-post", &key, "feat/peer");
+    let merge = merge_no_ff(&a, "feat/peer");
+    a.git(&["checkout", "-q", "feat/peer"]);
+    empty_commit(a.checkout(), "post-merge origin commit");
+    let post = a.git(&["rev-parse", "HEAD"]);
     a.git(&["checkout", "-q", "main"]);
-    a.git(&[
-        "merge",
-        "-q",
-        "--no-ff",
-        "-m",
-        "merge detached",
-        &detached_commit,
-    ]);
-    let detached_merge = a.git(&["rev-parse", "HEAD"]);
+    a.git(&["update-ref", "refs/remotes/origin/feat/peer", &post]);
+    a.git(&["branch", "-D", "feat/peer"]);
+    // Diverge origin/main (older) from local main (at merge).
+    let older = a.git(&["rev-parse", "HEAD^1"]);
+    a.git(&["update-ref", "refs/remotes/origin/main", &older]);
 
-    // Warm the projection, then remove projection-texts and forbid projection-index reads.
-    let _ = a.expect_json(["prime", "--compact"]);
-    let texts_cache = a.store().join("projection-texts");
-    if texts_cache.exists() {
-        std::fs::remove_file(&texts_cache).unwrap();
-    }
-
-    let primed_json = a
-        .cmd(["prime", "--compact"])
-        .thread("new-t")
-        .failpoints("projection.read-index=exit(97)")
-        .expect_json();
-
-    let peer_row = json_find(&primed_json["active_peers"], "id", &peer_issue);
-    assert_eq!(peer_row["merged"].as_bool(), Some(true), "{peer_row:?}");
-    assert_eq!(
-        peer_row["merge_commit"].as_str(),
-        Some(peer_merge.as_str()),
-        "{peer_row:?}"
-    );
-    assert_eq!(
-        peer_row["branch"].as_str(),
-        Some("feat/peer-done"),
-        "{peer_row:?}"
-    );
-
-    let merged_ids = json_ids(&primed_json["merged_not_closed"]);
-    assert_eq!(merged_ids, [detached_issue.as_str()]);
-    let merged_row = json_find(&primed_json["merged_not_closed"], "id", &detached_issue);
-    assert_eq!(merged_row["branch"], Json::Null);
-    assert_eq!(
-        merged_row["commit"].as_str(),
-        Some(detached_commit.as_str())
-    );
-    assert_eq!(
-        merged_row["merge_commit"].as_str(),
-        Some(detached_merge.as_str())
-    );
-
-    let primed_human = a
-        .cmd(["prime", "--compact"])
-        .thread("new-t")
-        .failpoints("projection.read-index=exit(97)")
-        .run();
-    primed_human.assert_ok();
+    let human = a.run(["claims"]);
+    human.assert_ok();
     assert!(
-        primed_human.stdout.contains(&format!("{peer_issue} ("))
-            && primed_human
-                .stdout
-                .contains(", feat/peer-done, merged, idle "),
+        human
+            .stdout
+            .contains(&format!("landed ({}), +1 on origin/feat/peer", &merge[..7])),
         "{}",
-        primed_human.stdout
+        human.stdout
     );
     assert!(
-        primed_human.stdout.contains(&format!(
-            "Merged into the default branch, not closed: {detached_issue}."
+        !human.stdout.contains("+1 local"),
+        "must not label origin-only commits as local:\n{}",
+        human.stdout
+    );
+    assert!(
+        human.stdout.contains(&format!(
+            "(git: origin/main {}, main {}, local refs only)",
+            &older[..7],
+            &merge[..7]
         )),
         "{}",
-        primed_human.stdout
+        human.stdout
     );
+
+    let doc = a.expect_json(["claims"]);
+    let row = json_find(&doc["claims"], "id", &key);
+    assert_eq!(row["git"]["commit"].as_str(), Some(merged_tip.as_str()));
+    assert_eq!(row["git"]["ahead"].as_i64(), Some(1));
+    assert_eq!(row["git"]["ahead_ref"].as_str(), Some("origin/feat/peer"));
+    let bases = doc["git"]["bases"].as_array().unwrap();
+    assert_eq!(bases.len(), 2);
+    assert_eq!(bases[0]["ref"].as_str(), Some("origin/main"));
+    assert_eq!(bases[1]["ref"].as_str(), Some("main"));
+}
+
+#[test]
+fn detached_work_after_branched_claim_clears_branch_in_claims_tree_and_context() {
+    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let pred = a.create("Predecessor task");
+    let child = a.create_with("Dependent task", &["--deps", &format!("blocks:{pred}")]);
+
+    a.git(&["checkout", "-q", "-b", "feat/wip", "main"]);
+    a.cmd(["claim", &pred]).thread("worker").expect_json();
+    a.git(&["checkout", "-q", "--detach", "HEAD"]);
+    empty_commit(a.checkout(), "detached step");
+    a.cmd(["comments", "add", &pred, "switched to detached"])
+        .thread("worker")
+        .expect_json();
+    a.git(&["checkout", "-q", "main"]);
+
+    let claims_doc = a.expect_json(["claims"]);
+    assert_eq!(
+        json_find(&claims_doc["claims"], "id", &pred)["branch"],
+        Json::Null
+    );
+
+    let tree_doc = a.expect_json(["tree"]);
+    assert!(
+        json_find(&tree_doc["nodes"], "id", &pred)
+            .get("branch")
+            .is_none(),
+        "{tree_doc:?}"
+    );
+    let tree_human = a.run(["tree"]);
+    tree_human.assert_ok();
+    assert!(
+        !tree_human.stdout.contains("(feat/wip)"),
+        "tree revived old branch:\n{}",
+        tree_human.stdout
+    );
+
+    let ctx_doc = a.expect_json(["context", &child]);
+    assert!(
+        json_find(&ctx_doc["predecessors"], "id", &pred)
+            .get("branch")
+            .is_none(),
+        "{ctx_doc:?}"
+    );
+}
+
+#[test]
+fn claims_and_prime_isolate_confirmed_owner_from_provisional_peer_and_unplaced_takeover() {
+    let (sandbox, a) = crate::rust_only_tracker("a");
+    let b = crate::rust_only(&sandbox, "b").synced();
+    let task_provisional = a.create("Concurrent provisional vs confirmed");
+    let task_takeover = a.create("Takeover without location");
+    b.sync();
+
+    // Create a merged side branch `feat/old` on both machines.
+    a.git(&["checkout", "-q", "-b", "feat/old", "main"]);
+    empty_commit(a.checkout(), "old merged work");
+    a.git(&["push", "-q", "origin", "feat/old"]);
+    merge_no_ff(&a, "feat/old");
+    a.git(&["push", "-q", "origin", "main"]);
+    b.git(&["fetch", "-q", "origin"]);
+    b.git(&["checkout", "-q", "-b", "feat/old", "origin/feat/old"]);
+
+    // A claims online on unmerged `feat/wip`; B claims offline concurrently on merged `feat/old`.
+    a.git(&["checkout", "-q", "-b", "feat/wip", "main"]);
+    empty_commit(a.checkout(), "active wip");
+    a.cmd(["claim", &task_provisional])
+        .thread("owner-a")
+        .expect_json();
+    b.cmd(["claim", &task_provisional, "--offline"])
+        .thread("peer-p")
+        .expect_json();
+    b.sync();
+    a.sync();
+    a.git(&["checkout", "-q", "main"]);
+
+    let claims_doc = a.expect_json(["claims"]);
+    let row = json_find(&claims_doc["claims"], "id", &task_provisional);
+    assert_eq!(row["state"].as_str(), Some("confirmed"));
+    assert_eq!(row["branch"].as_str(), Some("feat/wip"));
+    assert_eq!(row["git"]["status"].as_str(), Some("ahead"));
+
+    let prime_a = a
+        .cmd(["prime", "--compact"])
+        .thread("observer")
+        .expect_json();
+    let elsewhere = json_find(&prime_a["held_by_other_threads"], "id", &task_provisional);
+    assert_eq!(elsewhere["branch"].as_str(), Some("feat/wip"));
+    assert_eq!(elsewhere["merged"].as_bool(), Some(false));
+    assert!(
+        prime_a["merged_not_closed"].as_array().unwrap().is_empty(),
+        "provisional merged commit must not trigger merged warning: {prime_a:?}"
+    );
+
+    let prime_b = b
+        .cmd(["prime", "--compact"])
+        .thread("observer")
+        .expect_json();
+    let peer = json_find(&prime_b["active_peers"], "id", &task_provisional);
+    assert_eq!(peer["branch"].as_str(), Some("feat/wip"));
+    assert_eq!(peer["merged"].as_bool(), Some(false));
+
+    // A claims task_takeover on merged `feat/old`, then B takes over outside any checkout (no where).
+    a.git(&["checkout", "-q", "feat/old"]);
+    a.cmd(["claim", &task_takeover])
+        .thread("owner-a")
+        .expect_json();
+    a.git(&["checkout", "-q", "main"]);
+    let workspace = a.store().file_name().unwrap().to_owned();
+    a.cmd(["takeover", &task_takeover, "-r", "new owner"])
+        .thread("owner-b")
+        .cwd(sandbox.root())
+        .env("BEAD_WORKSPACE", &workspace)
+        .expect_json();
+
+    let after_takeover = a.expect_json(["claims"]);
+    let taken_row = json_find(&after_takeover["claims"], "id", &task_takeover);
+    assert_eq!(taken_row["branch"], Json::Null);
+    assert!(taken_row.get("git").is_none(), "{taken_row:?}");
 }

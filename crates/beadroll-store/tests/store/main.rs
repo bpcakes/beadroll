@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod claim_status;
 mod commands;
 mod compat;
 mod hardening;
