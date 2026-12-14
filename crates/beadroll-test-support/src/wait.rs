@@ -84,6 +84,20 @@ impl Sandbox {
     }
 
     pub fn hold_pushes(&self, later: LaterPushes, limit: Duration) -> HeldPush {
+        self.hold_receive("pre-receive", "", later, limit)
+    }
+
+    pub fn hold_first_receive(&self, hook: &str, before_wait: &str) -> HeldPush {
+        self.hold_receive(hook, before_wait, LaterPushes::Proceed, REMOTE_SETTLES)
+    }
+
+    fn hold_receive(
+        &self,
+        hook: &str,
+        before_wait: &str,
+        later: LaterPushes,
+        limit: Duration,
+    ) -> HeldPush {
         let signals = tempfile::tempdir_in(self.root())
             .expect("push signals")
             .keep();
@@ -111,6 +125,7 @@ impl Sandbox {
   while [ ! -f "$1" ] && [ "$n" -lt {} ]; do sleep 0.05; n=$((n+1)); done
 }}
 if {enter}; then
+  {before_wait}
   : > {}
   wait_for {}
   : > {}
@@ -124,7 +139,7 @@ exit 0
             shell_quoted(&release),
             shell_quoted(&finished)
         );
-        hooks.push(self.timed_hook("pre-receive", &script));
+        hooks.push(self.timed_hook(hook, &script));
         HeldPush {
             hooks,
             started,
