@@ -215,17 +215,23 @@ fn deep_valid_unrelated_subtree_syncs_in_both_readers() {
     let existing = set_up(&sandbox);
     let tip = sandbox.journal_tip();
     let leaf = sandbox.origin_blob(b"deep\n");
-    let mut nested = sandbox.origin_tree(&format!("100644 blob {leaf}\tleaf.txt\n"));
-    for _ in 0..300 {
-        nested = sandbox.origin_tree(&format!("040000 tree {nested}\td\n"));
-    }
-    let events = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:events")], None);
-    let manifest = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:manifest.json")], None);
-    let root_rows = format!(
-        "040000 tree {events}\tevents\n040000 tree {nested}\textra\n100644 blob {manifest}\tmanifest.json\n"
+    let path = format!("extra/{}leaf.txt", "d/".repeat(300));
+    sandbox.origin_plumbing(&["read-tree", &tip], None);
+    sandbox.origin_plumbing(
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{leaf},{path}"),
+        ],
+        None,
     );
-    let root = sandbox.origin_tree(&root_rows);
+    let root = sandbox.origin_plumbing(&["write-tree"], None);
     let deep_tip = publish_root_tree_on(&sandbox, "refs/beads/journal", &tip, &root);
+    assert_eq!(
+        sandbox.origin_bytes(&["show", &format!("{deep_tip}:{path}")]),
+        b"deep\n"
+    );
 
     let expected = PublishedJournal::new(&existing);
     both_readers(&sandbox, "deep", |suffix, shim_path| {
