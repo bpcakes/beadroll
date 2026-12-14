@@ -115,8 +115,8 @@ impl<'a> Leverage<'a> {
             .iter()
             .filter_map(|issue| self.active_by_uid.get(&issue.uid()).copied())
             .collect();
-        let transitive = self.transitive_for_nodes(&nodes);
-        let trans_by_node: HashMap<usize, usize> = nodes.into_iter().zip(transitive).collect();
+        // Only active issues have counts, in the same order as the input.
+        let mut transitive = self.transitive_for_nodes(&nodes).into_iter();
         let epic_rem = (epic_mode == EpicMetricMode::Include).then(|| self.epic_remaining_vec());
         items
             .iter()
@@ -124,7 +124,7 @@ impl<'a> Leverage<'a> {
                 let info = match self.active_by_uid.get(&issue.uid()).copied() {
                     None => inactive_leverage(issue),
                     Some(at) => {
-                        let trans = trans_by_node.get(&at).copied().unwrap_or(0);
+                        let trans = transitive.next().unwrap_or(0);
                         let rem = epic_rem.and_then(|list| list.get(at).copied().flatten());
                         self.leverage_at(issue, at, trans, rem)
                     }
@@ -172,7 +172,7 @@ impl<'a> Leverage<'a> {
             SortOrder::Recent => sort_recent(items),
             SortOrder::Leverage => {
                 let metrics = self.collect_metrics(items, EpicMetricMode::Skip);
-                items.sort_by(|a, b| compare_leverage(a, b, &metrics));
+                sort_by_metrics(items, order, &metrics);
             }
             SortOrder::EpicFinish => {
                 let _ = self.sort_with_metrics(items, SortOrder::EpicFinish);
@@ -194,22 +194,9 @@ impl<'a> Leverage<'a> {
                 sort_recent(items);
                 HashMap::new()
             }
-            SortOrder::Leverage => {
+            SortOrder::Leverage | SortOrder::EpicFinish => {
                 let metrics = self.metrics_for(items);
-                items.sort_by(|a, b| compare_leverage(a, b, &metrics));
-                metrics
-            }
-            SortOrder::EpicFinish => {
-                let metrics = self.metrics_for(items);
-                items.sort_by(|a, b| {
-                    let la = metrics.get(&a.uid());
-                    let lb = metrics.get(&b.uid());
-                    let rem_a = la.and_then(|l| l.epic_remaining).unwrap_or(usize::MAX);
-                    let rem_b = lb.and_then(|l| l.epic_remaining).unwrap_or(usize::MAX);
-                    rem_a
-                        .cmp(&rem_b)
-                        .then_with(|| compare_leverage(a, b, &metrics))
-                });
+                sort_by_metrics(items, order, &metrics);
                 metrics
             }
         }
@@ -253,23 +240,29 @@ pub fn sort_recent(items: &mut [&Issue]) {
     }
 }
 
-fn compare_leverage(
-    a: &Issue,
-    b: &Issue,
+fn sort_by_metrics(
+    items: &mut [&Issue],
+    order: SortOrder,
     metrics: &HashMap<EventId, IssueLeverage>,
-) -> std::cmp::Ordering {
-    let rank = |issue: &Issue| {
+) {
+    items.sort_by_cached_key(|&issue| {
         let leverage = metrics.get(&issue.uid());
+        let remaining = match order {
+            SortOrder::EpicFinish => leverage.and_then(|l| l.epic_remaining),
+            _ => None,
+        };
         (
-            leverage.map_or_else(|| issue.priority(), |l| l.effective_priority.clone()),
+            remaining.unwrap_or(usize::MAX),
+            leverage.map_or_else(
+                || issue.priority().number(),
+                |l| l.effective_priority.number(),
+            ),
             Reverse(leverage.map_or(0, |l| l.unblocks_now)),
             Reverse(leverage.map_or(0, |l| l.unblocks_transitive)),
             Reverse(leverage.map_or(0, |l| l.downstream_depth)),
+            super::listing_key(issue),
         )
-    };
-    rank(a)
-        .cmp(&rank(b))
-        .then_with(|| super::listing_order(a, b))
+    });
 }
 
 impl State {
