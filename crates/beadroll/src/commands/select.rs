@@ -84,12 +84,12 @@ impl Criteria<'_> {
             return Ok(false);
         }
         if let Some(labels) = &self.labels
-            && !labels.iter().all(|l| issue.labels().contains(l))
+            && !labels.iter().all(|l| issue.has_label(l))
         {
             return Ok(false);
         }
         if let Some(excluded) = &self.exclude_labels
-            && excluded.iter().any(|l| issue.labels().contains(l))
+            && excluded.iter().any(|l| issue.has_label(l))
         {
             return Ok(false);
         }

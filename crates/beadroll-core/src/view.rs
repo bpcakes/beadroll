@@ -34,10 +34,6 @@ fn assignee(issue: &Issue) -> Option<Value> {
     issue.get(Field::Assignee).filter(|a| a.truthy()).cloned()
 }
 
-fn labels(issue: &Issue) -> Vec<String> {
-    issue.labels().iter().cloned().collect()
-}
-
 fn branch(issue: &Issue) -> Option<Value> {
     issue.where_().and_then(branch_value).cloned()
 }
@@ -60,7 +56,7 @@ impl State {
             priority: field(issue, Field::Priority),
             issue_type: field(issue, Field::IssueType),
             assignee: assignee(issue),
-            labels: labels(issue),
+            labels: issue.label_names(),
             branch: branch(issue),
             conflicted: disputed(self, issue),
             created_at: field(issue, Field::CreatedAt),
@@ -74,7 +70,7 @@ impl State {
             "id" => Some(Value::from(issue.key())),
             "uid" => Some(Value::from(issue.uid().to_string())),
             "assignee" => assignee(issue),
-            "labels" => non_empty(labels(issue)),
+            "labels" => non_empty(issue.label_names()),
             "branch" => branch(issue),
             "conflicted" => non_empty(disputed(self, issue)),
             _ if Brief::FIELD_NAMES.contains(&name) => Some(field(issue, Field::from_name(name)?)),
@@ -130,7 +126,7 @@ impl State {
             id: issue.key().to_owned(),
             uid: issue.uid(),
             fields,
-            labels: issue.labels().iter().cloned().collect(),
+            labels: issue.label_names(),
             parents,
             dependencies: self.dependencies_shown(issue),
             unresolved_dependencies: unresolved(issue),
