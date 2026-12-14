@@ -1,5 +1,6 @@
 mod cleanup;
 mod origin;
+mod repositories;
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -121,26 +122,6 @@ impl Sandbox {
         SandboxInvocation::new(self, args)
     }
 
-    pub fn bare(&self, name: impl AsRef<Path>) -> PathBuf {
-        let path = self.root.join(name);
-        let args: [&OsStr; 5] = [
-            "init".as_ref(),
-            "-q".as_ref(),
-            "--bare".as_ref(),
-            "-b".as_ref(),
-            "main".as_ref(),
-        ];
-        git(args.into_iter().chain([path.as_os_str()]), None);
-        let config: [&OsStr; 4] = [
-            "--git-dir".as_ref(),
-            path.as_os_str(),
-            "config".as_ref(),
-            "receive.autogc".as_ref(),
-        ];
-        git(config.into_iter().chain(["false".as_ref()]), None);
-        path
-    }
-
     pub fn with_machine(self, name: &str) -> (Self, Machine) {
         let machine = Machine::new(&self, name);
         (self, machine)
@@ -165,17 +146,6 @@ impl Sandbox {
     pub fn initialized_pair(&self, prefix: &str) -> (Machine, Machine) {
         let [a, b] = self.machines(["a", "b"]);
         (a.initialized(prefix), b)
-    }
-
-    pub fn clone(&self, name: &str, origin: Option<&Path>) -> PathBuf {
-        let path = self.root.join(name);
-        let from = origin.unwrap_or(&self.origin);
-        let args: [&OsStr; 2] = ["clone".as_ref(), "-q".as_ref()];
-        git(
-            args.into_iter().chain([from.as_os_str(), path.as_os_str()]),
-            None,
-        );
-        path
     }
 }
 
