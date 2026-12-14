@@ -66,6 +66,8 @@ undocumented_unsafe_blocks = "deny"
 debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
+[profile.dev.package.sha2]
+opt-level = 2
 [profile.dev.package.beadroll-core]
 opt-level = 2
 [profile.dev.package.regex-lite]
