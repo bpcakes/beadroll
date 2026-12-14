@@ -1,6 +1,6 @@
 use beadroll_test_support::{Json, Machine, git, json_find, json_ids};
 
-use super::fixtures::claim_then_comment_on_main;
+use super::fixtures::{claim_then_comment_on_main, local_tracker};
 use crate::fixtures::crash_after_push;
 
 fn keys_of(doc: &Json) -> Vec<&str> {
@@ -13,7 +13,7 @@ fn keys_of(doc: &Json) -> Vec<&str> {
 
 #[test]
 fn context_reports_progress_for_nested_closed_epic_ancestors() {
-    let (_sandbox, m) = crate::tracker("ctx");
+    let (_sandbox, m) = local_tracker("ctx");
     let e0 = m.create_with("Closed epic 0", &["-t", "epic"]);
     let e1 = m.create_with("Closed epic 1", &["-t", "epic", "--parent", &e0]);
     let e2 = m.create_with("Closed epic 2", &["-t", "epic", "--parent", &e1]);
@@ -45,7 +45,7 @@ fn inherited_prerequisite(a: &Machine) -> (String, String, String) {
 
 #[test]
 fn context_includes_inherited_parent_blockers() {
-    let (_sandbox, a) = crate::tracker("a");
+    let (_sandbox, a) = local_tracker("a");
     let (gate, _, child) = inherited_prerequisite(&a);
     let bundle = a.expect_json(["context", &child]);
     assert_eq!(bundle["issue"]["blocked"], Json::Bool(true));
@@ -72,7 +72,7 @@ fn context_recent_commits_ignores_log_show_signature() {
 
 #[test]
 fn context_marks_closed_epic_ancestor_not_ready_to_close() {
-    let (_sandbox, a) = crate::tracker("a");
+    let (_sandbox, a) = local_tracker("a");
     let epic = a.create_with("Done epic", &["--type", "epic"]);
     let task = a.create_with("Done task", &["--parent", &epic]);
     a.bead(["close", &task]);

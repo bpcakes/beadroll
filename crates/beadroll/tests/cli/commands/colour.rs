@@ -1,9 +1,11 @@
-use beadroll_test_support::{Machine, Run, parse_json, uncoloured};
+use beadroll_test_support::{Machine, Run, Sandbox, parse_json, uncoloured};
 
-fn set_up(sandbox: &beadroll_test_support::Sandbox) -> (Machine, String) {
-    let a = Machine::new(sandbox, "a").initialized("ex");
+use super::fixtures::local_tracker;
+
+fn set_up() -> (Sandbox, Machine, String) {
+    let (sandbox, a) = local_tracker("a");
     let key = a.create("esc\u{1b}[31mRED");
-    (a, key)
+    (sandbox, a, key)
 }
 
 fn coloured(text: &str) -> bool {
@@ -22,8 +24,7 @@ fn ok(a: &Machine, args: &[&str], vars: &[(&str, &str)]) -> Run {
 
 #[test]
 fn a_pipe_is_plain_unless_colour_is_asked_for() {
-    let sandbox = crate::sandbox();
-    let (a, _) = set_up(&sandbox);
+    let (_sandbox, a, _) = set_up();
     assert!(!coloured(&ok(&a, &["list"], &[]).stdout));
     assert!(coloured(
         &ok(&a, &["list"], &[("CLICOLOR_FORCE", "1")]).stdout
@@ -56,8 +57,7 @@ fn a_pipe_is_plain_unless_colour_is_asked_for() {
 
 #[test]
 fn colour_never_stands_in_for_escaping() {
-    let sandbox = crate::sandbox();
-    let (a, key) = set_up(&sandbox);
+    let (_sandbox, a, key) = set_up();
     for args in [&["show", key.as_str()][..], &["list"], &["log"]] {
         let all: Vec<&str> = ["--color=always"].iter().chain(args).copied().collect();
         let shown = ok(&a, &all, &[]).stdout;

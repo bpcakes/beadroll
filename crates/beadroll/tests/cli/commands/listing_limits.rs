@@ -1,6 +1,6 @@
 use beadroll_test_support::{Machine, Sandbox, json, json_record};
 
-use super::fixtures::{lines, machine, record};
+use super::fixtures::{lines, local_tracker, record};
 
 fn not_shown(count: usize, kind: &str) -> String {
     let (plural, pronoun) = if count == 1 {
@@ -11,8 +11,8 @@ fn not_shown(count: usize, kind: &str) -> String {
     format!("{count} {kind}{plural} not shown (--limit 0 shows {pronoun})")
 }
 
-fn with_open_issues(sandbox: &Sandbox, count: usize) -> Machine {
-    let a = machine(sandbox, "a");
+fn with_open_issues(count: usize) -> (Sandbox, Machine) {
+    let (sandbox, a) = local_tracker("a");
     let records: String = (1..=count)
         .map(|n| {
             json_record(&record(
@@ -25,13 +25,12 @@ fn with_open_issues(sandbox: &Sandbox, count: usize) -> Machine {
     let src = sandbox.root().join("issues.jsonl");
     std::fs::write(&src, records).unwrap();
     a.bead(["import", src.to_str().expect("a path")]);
-    a
+    (sandbox, a)
 }
 
 #[test]
 fn a_list_cut_short_by_its_limit_says_how_many_it_left_out() {
-    let sandbox = crate::sandbox();
-    let a = with_open_issues(&sandbox, 52);
+    let (_sandbox, a) = with_open_issues(52);
     let page = lines(&a, &["list"]);
     assert_eq!(page.len(), 51, "{page:#?}");
     assert_eq!(page.last(), Some(&not_shown(2, "issue")));
@@ -61,8 +60,7 @@ fn a_list_cut_short_by_its_limit_says_how_many_it_left_out() {
 
 #[test]
 fn ready_and_log_cut_short_by_their_limit_say_how_many_they_left_out() {
-    let sandbox = crate::sandbox();
-    let a = with_open_issues(&sandbox, 3);
+    let (_sandbox, a) = with_open_issues(3);
     let ready = lines(&a, &["ready", "--limit", "1"]);
     assert_eq!(ready.len(), 2, "{ready:#?}");
     assert_eq!(ready.last(), Some(&not_shown(2, "issue")));
