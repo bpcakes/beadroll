@@ -83,12 +83,14 @@ impl World {
                 valid(written)
                     && str_of(written.value.get("replica")) == self.folders[written.machine]
             });
-            let contents: HashSet<String> = (records.iter())
-                .map(|written| canonical(&written.value))
-                .collect();
+            let disagree = || {
+                records
+                    .windows(2)
+                    .any(|pair| canonical(&pair[0].value) != canonical(&pair[1].value))
+            };
             let builds_on = match (own, records.first()) {
                 (Some(own), _) => Some(own),
-                (None, _) if contents.len() > 1 => None,
+                (None, _) if disagree() => None,
                 (None, Some(first)) if !valid(&first) => Some(first),
                 _ => continue,
             };
