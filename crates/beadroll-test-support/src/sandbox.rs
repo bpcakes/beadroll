@@ -76,16 +76,7 @@ impl Sandbox {
             _dir: dir,
         };
         sandbox.bare("origin.git");
-        let seed = sandbox.clone("seed", None);
-        std::fs::write(seed.join("README.md"), "example project\n").expect("the seed's README");
-        git(["add", "-A"], Some(&seed));
-        git(
-            crate::GIT_IDENTITY
-                .into_iter()
-                .chain(["commit", "-q", "-m", "init"]),
-            Some(&seed),
-        );
-        git(["push", "-q", "origin", "HEAD:main"], Some(&seed));
+        sandbox.seed_origin();
         sandbox
     }
 

@@ -199,7 +199,7 @@ mod tests {
         for signal in ["first", "started", "release", "finished", "updated"] {
             assert!(!held.started.with_file_name(signal).exists(), "{signal}");
         }
-        let seed = sandbox.root().join("seed");
+        let seed = sandbox.clone("seed", None);
         crate::git(
             crate::GIT_IDENTITY
                 .into_iter()
