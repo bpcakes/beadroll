@@ -2,22 +2,31 @@
 
 [![CI](https://github.com/bpcakes/beadroll/actions/workflows/rust.yml/badge.svg)](https://github.com/bpcakes/beadroll/actions/workflows/rust.yml)
 
-An issue tracker for coding agents working across Git worktrees, clones, and
-machines. beadroll provides the `bead` command: a shared tracker with exclusive
-task claims, dependency tracking, and Beads JSONL import and export.
+An event-sourced issue tracker for coding agents working across Git worktrees,
+clones, and machines. beadroll provides the `bead` command: a shared tracker
+with remote-confirmed exclusive claims, causal conflict tracking, dependency
+graphs, and Beads JSONL import and export.
 
-- Every worktree and clone of a repository uses the same tracker.
-- Claims are confirmed by the remote, so two agents cannot hold the same task.
-- [Append-only event journals](#how-it-works) are the source of truth.
-  beadroll can replay them to rebuild the current state of every issue.
-- Tracker data lives outside your checkout and syncs through a dedicated Git
-  ref. Your code branches stay free of tracker commits.
-- One Rust binary uses your existing Git remote and credentials. No server,
-  daemon, or database to set up.
+- Claims are settled by a conditional fast-forward push on your Git remote, so
+  two agents across worktrees or machines cannot hold the same task. Offline
+  claims stay provisional until synced, and unanswered attempts are confirmed or
+  fenced off on the next sync.
+- Each machine appends to its own [causal event journal](#how-it-works). Every
+  event records which earlier changes its writer had seen, so concurrent edits
+  to the same field or status are both kept and flagged until settled, rather
+  than overwritten by a machine clock.
+- Tracker state lives outside your checkout and syncs through one dedicated Git
+  ref (`refs/beads/journal`) using Git plumbing. Every worktree and clone shares
+  one store, while your code branches stay free of tracker files, merge
+  conflicts, and commits.
+- One Rust binary uses your existing Git remote and credentials, with no server,
+  background daemon, or database. Local query caches are checksummed and
+  disposable, rebuilding from the journals on any mismatch.
 
 [Install](#install) · [Quick start](#quick-start) · [For agents](#for-agents) ·
 [Coming from Beads](#coming-from-beads) · [Performance](#performance) ·
-[Configuration](#configuration) · [Contributing](#contributing)
+[How it works](#how-it-works) · [Configuration](#configuration) ·
+[Contributing](#contributing)
 
 ## Install
 
@@ -235,6 +244,13 @@ beadroll reads and writes [Beads](https://github.com/steveyegge/beads) JSONL,
 including issue IDs, parent-child keys, dependencies, comments, labels,
 statuses, and timestamps.
 
+It uses per-machine event journals rather than SQLite or Dolt. Tracker data
+moves out of `.beads/` on your code branches into an external store synced on
+`refs/beads/journal`, shared across every worktree and clone without a database
+or background daemon. Claims become exclusive once confirmed by your Git remote,
+and concurrent edits surface as explicit conflicts rather than being resolved by
+wall clock or file merges.
+
 1. If changes live only in `br` or `bd`'s database, flush them first (`br sync
    --flush-only` or `bd export`), and merge any branches or worktrees with
    unmerged `.beads/issues.jsonl` edits.
@@ -298,31 +314,53 @@ while publishing each write to a local Git remote.
 
 ## How it works
 
-Each machine keeps its own append-only event journal under
-`~/.local/state/beadroll/<workspace>/`. Closing an issue adds an event.
-Reopening it adds another. You can see both changes with `bead log ID`.
+### Per-machine causal journals
 
-Worktrees and clones on the same machine share the store. Sync exchanges
-journals through `refs/beads/journal` on the coordination remote, which
-defaults to `origin`. Each event records which earlier changes its writer
-had seen, so machines with the same events reconstruct the same issue state.
+Each machine appends only to its own event journal under
+`~/.local/state/beadroll/<workspace>/events/<machine>/`, fsynced in place and
+rotated into numbered segments. Because machines never write to one another's
+journal files, syncing journals never produces a text merge conflict. Closing an
+issue adds an event; reopening it adds another. `bead log ID` reads the full
+history.
 
-beadroll caches that state locally and can apply new events incrementally.
-`bead ready` uses an outline of the issues, and `bead show ID` loads the
-description and comments for the selected issue. If the cache is missing
-or invalid, beadroll rebuilds it from the journals.
+Every event records which earlier events its writer had seen. Replay uses that
+causal graph rather than wall-clock timestamps, so any two machines with the
+same events reconstruct the same issue state, and concurrent edits to the same
+field or status are preserved as explicit conflicts instead of being dropped by
+last-write-wins.
 
-Claims use a conditional fast-forward push of the remote ref. A claim is
-exclusive only after the remote accepts it; an offline or unanswered claim is
-provisional, and unanswered attempts are confirmed or fenced off on the next
-sync. Publishing is serialized on that ref, so heavy contention and network
-latency can delay writes. Interrupted journal tails (`*.torn-*`), foreign
-journal forks (`*.fork-*`), and damaged local `sync.git` caches self-heal
-automatically while preserving set-aside copies for inspection (`bead info`).
+### Sync and remote-confirmed claims
 
-The stored and published format is frozen at version 1, with additive changes
-only. Machines can upgrade in any order; older versions quarantine unfamiliar
-events under `integrity` without losing them and apply them once upgraded.
+Worktrees and clones on the same machine share one store, coordinated with
+`flock(2)` and no background daemon. Across machines, beadroll syncs through a
+private bare repository (`sync.git`) using Git plumbing (`commit-tree` and
+conditional fast-forward pushes to `refs/beads/journal` on the coordination
+remote, which defaults to `origin`), leaving your checkout's index, branches,
+and working tree untouched.
+
+The remote ref acts as a single coordination point for task ownership. A claim
+is exclusive only after the remote accepts the fast-forward push; an offline
+claim is provisional. Before pushing a claim or ownership change, beadroll
+records a local pending attempt and command receipt. If the process crashes or
+the network drops before an answer arrives, the next sync or retry checks the
+remote tip and either confirms the landed attempt or publishes a fence commit so
+a stale in-flight push cannot land later. Publishing is serialized on that ref,
+so heavy contention and network latency can delay writes.
+
+### Disposable caches, recovery, and Format 1
+
+The journals are the only source of truth. beadroll maintains checksummed local
+caches for the issue outline, full text, and history, applying new events
+incrementally: `bead ready` reads only the outline, and `bead show ID` loads the
+description and comments for the selected issue. Any missing or invalid cache is
+discarded and rebuilt from the journals.
+
+Interrupted journal tails (`*.torn-*`), foreign journal forks (`*.fork-*`), and
+damaged local `sync.git` caches self-heal while preserving set-aside copies for
+inspection (`bead info`). The stored and published format is frozen at version
+1, with additive changes only. Machines can upgrade in any order; older versions
+quarantine unfamiliar events under `integrity` without losing them and apply
+them once upgraded.
 
 ### When two machines edit the same thing
 
