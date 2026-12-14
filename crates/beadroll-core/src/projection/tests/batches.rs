@@ -3,6 +3,7 @@ use super::{
     TextFile, World, WriteBack, answers_alike, equal, load, owned, read_back, read_in, records,
     same, whole,
 };
+use crate::journal::Journal;
 use crate::replay::replay;
 use crate::state::State;
 
@@ -112,7 +113,7 @@ impl Schedule {
             let batch = self.next(&mut world, act);
             let reading_back = world.rng.chance(50);
             held.extend(&batch);
-            let full = world.checked_projection(&held, seed);
+            let full = checked_projection(load(&world, &held), seed);
             observe(n, full.state());
             let records = Appended::from(records(&world, &batch));
             tracks = tracks.map(|(mut projection, mut file, back, mut read)| {
@@ -154,20 +155,20 @@ impl Schedule {
     }
 }
 
+pub(super) fn checked_projection(journal: Journal, seed: u64) -> Projection {
+    let full = project(journal.clone()).unwrap();
+    let replayed = replay(journal).unwrap();
+    assert!(same(full.state(), &replayed), "seed {seed}");
+    assert!(answers_alike(&full, &replayed), "seed {seed}");
+    full
+}
+
 impl World {
     pub(super) fn start_projection(&mut self) -> (Vec<usize>, Projection) {
         self.init();
         let held = vec![0];
         let first = project(load(self, &held)).unwrap();
         (held, first)
-    }
-
-    pub(super) fn checked_projection(&self, held: &[usize], seed: u64) -> Projection {
-        let full = project(load(self, held)).unwrap();
-        let replayed = replay(load(self, held)).unwrap();
-        assert!(same(full.state(), &replayed), "seed {seed}");
-        assert!(answers_alike(&full, &replayed), "seed {seed}");
-        full
     }
 
     pub(super) fn next_batch(&mut self) -> Vec<usize> {

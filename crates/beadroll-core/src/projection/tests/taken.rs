@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 use super::super::{Extended, Projection, Record, retained};
 use super::awaiting::fnv;
+use super::batches::checked_projection;
 use super::marked::{self, Records};
 use super::{
     MACHINES, Rng, TextFile, World, WriteBack, edges, equal, flawed, load, owned, read_back,
@@ -69,8 +70,9 @@ pub(super) fn differential(seeds: impl IntoIterator<Item = u64>, flawed: History
             let batch = world.next_batch();
             let reading_back = world.rng.chance(50);
             held.extend(&batch);
-            let full = world.checked_projection(&held, seed);
-            shown::agree(&load(&world, &held), full.state());
+            let journal = load(&world, &held);
+            let full = checked_projection(journal.clone(), seed);
+            shown::agree(journal, full.state());
             answers = edges::fold(
                 answers,
                 full.state(),

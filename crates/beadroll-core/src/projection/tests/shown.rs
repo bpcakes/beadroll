@@ -18,10 +18,8 @@ enum Shown {
     OneOf(Vec<Value>),
 }
 
-pub(super) fn agree(journal: &Journal, state: &State) {
-    let mut journal = journal.clone();
-    journal.settle();
-    let (ordered, _) = causal_order(journal.settled().unwrap());
+pub(super) fn agree(mut journal: Journal, state: &State) {
+    let (ordered, _) = causal_order(journal.settled_view());
     let place: HashMap<EventId, usize> = (ordered.iter().enumerate())
         .map(|(at, id)| (*id, at))
         .collect();
@@ -192,9 +190,10 @@ fn fields(state: &State) -> String {
 #[test]
 fn every_field_of_the_stores_bead_built_shows_what_it_showed_and_the_model_says() {
     for (name, journal, recorded) in FIXTURES {
-        let state = replay(fixture(journal)).unwrap();
+        let journal = fixture(journal);
+        let state = replay(journal.clone()).unwrap();
         assert!(state.issues().count() > 5, "{name}");
-        agree(&fixture(journal), &state);
+        agree(journal, &state);
         let shown = fields(&state);
         assert!(
             shown == recorded,
@@ -204,7 +203,8 @@ fn every_field_of_the_stores_bead_built_shows_what_it_showed_and_the_model_says(
 }
 
 pub(super) fn replayed(records: &[Record]) -> State {
-    let state = replay(journal(records)).unwrap();
-    agree(&journal(records), &state);
+    let journal = journal(records);
+    let state = replay(journal.clone()).unwrap();
+    agree(journal, &state);
     state
 }
