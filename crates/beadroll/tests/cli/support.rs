@@ -4,6 +4,19 @@ use std::path::{Path, PathBuf};
 use beadroll_test_support::{Machine, Sandbox, UNDER_TEST};
 
 #[test]
+fn a_published_issue_reaches_a_fresh_peer_in_one_journal_commit() {
+    let sandbox = crate::sandbox();
+    let (writer, key) =
+        crate::fixtures::published_issue(&sandbox, Machine::new, "writer", "work", "first");
+    let count = sandbox.origin_git(["rev-list", "--count", "refs/beads/journal"]);
+    assert_eq!(count.trim(), "1");
+    assert!(writer.info().get("unpublished").is_none());
+    let peer = sandbox.peer_with_same_export("peer", &writer);
+    assert!(key.starts_with("work-"));
+    assert_eq!(peer.show(&key)["title"].as_str(), Some("first"));
+}
+
+#[test]
 fn machines_run_bead_under_test_or_else_the_binary_cargo_built() {
     let expected = std::env::var_os(UNDER_TEST)
         .filter(|value| !value.is_empty())

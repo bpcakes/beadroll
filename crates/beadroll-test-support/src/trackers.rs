@@ -7,8 +7,9 @@ pub fn published_issue(
     prefix: &str,
     title: &str,
 ) -> (Machine, String) {
-    let a = make(sandbox, name).initialized(prefix);
-    let key = a.create(title);
+    let a = make(sandbox, name);
+    a.bead(["init", "--prefix", prefix, "--offline"]);
+    let key = a.create_with(title, &["--offline"]);
     (a.synced(), key)
 }
 

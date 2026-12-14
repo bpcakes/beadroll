@@ -29,9 +29,10 @@ struct TwoMachines {
 
 fn two_machines_with(make: fn(&Sandbox, &str) -> Machine) -> (Sandbox, TwoMachines) {
     let sandbox = crate::sandbox();
-    let a = make(&sandbox, "a").initialized("ex");
-    let x = a.create_with("Issue X", &["-d", "original"]);
-    let y = a.create("Issue Y");
+    let a = make(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex", "--offline"]);
+    let x = a.create_with("Issue X", &["-d", "original", "--offline"]);
+    let y = a.create_with("Issue Y", &["--offline"]);
     a.sync();
     let b = make(&sandbox, "b").synced();
     (sandbox, TwoMachines { a, b, x, y })
