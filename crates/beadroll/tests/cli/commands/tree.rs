@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use beadroll_test_support::events::Event;
 use beadroll_test_support::{Json, Machine, json, json_find, json_ids};
 
-use super::fixtures::{claim_then_comment_on_main, progress_of, workspace_dir, write_segment};
+use super::fixtures::{
+    claim_then_comment_on_main, local_tracker, progress_of, workspace_dir, write_segment,
+};
 
 fn tree_with_cycles(machine: &Machine, replica: &str, edges: &[(&str, &str)]) -> Json {
     let mut uids = BTreeMap::new();
@@ -64,7 +66,7 @@ fn assert_primary_progress(tree: &Json, key: &str, expected: (i64, i64)) {
 
 #[test]
 fn tree_depth_zero_reuses_shared_sole_child_progress_across_roots() {
-    let (_sandbox, m) = crate::tracker("tree");
+    let (_sandbox, m) = local_tracker("tree");
     let shared = m.create("Shared child");
     let mut prev = shared.clone();
     let mut chain = Vec::new();
@@ -89,7 +91,7 @@ fn tree_depth_zero_reuses_shared_sole_child_progress_across_roots() {
 
 #[test]
 fn tree_depth_zero_scopes_blockers_to_rooted_node() {
-    let (_sandbox, m) = crate::tracker("tree-root");
+    let (_sandbox, m) = local_tracker("tree-root");
     let blocker = m.create("Direct blocker");
     let isolated = m.create("Isolated root");
     m.expect_json(["dep", "add", &isolated, &blocker]);
@@ -110,7 +112,7 @@ fn tree_depth_zero_scopes_blockers_to_rooted_node() {
 
 #[test]
 fn human_tree_shows_external_epic_blockers_and_omits_direct_children() {
-    let (_sandbox, m) = crate::tracker("tree-epic");
+    let (_sandbox, m) = local_tracker("tree-epic");
     let epic = m.create_with("Blocked epic", &["-t", "epic"]);
     let done_child = m.create_with("Done epic child", &["--parent", &epic]);
     let open_child = m.create_with("Open epic child", &["--parent", &epic]);
@@ -142,7 +144,7 @@ fn human_tree_shows_external_epic_blockers_and_omits_direct_children() {
 
 #[test]
 fn tree_reexpands_shared_node_when_later_reached_at_shallower_depth() {
-    let (_sandbox, a) = crate::tracker("a");
+    let (_sandbox, a) = local_tracker("a");
     let root = a.create_with("Root", &["-t", "epic", "-p", "1"]);
     let branch = a.create_with("Branch A", &["--parent", &root, "-p", "1"]);
     let shared = a.create_with("Shared X", &["--parent", &branch, "-p", "2"]);
@@ -160,7 +162,7 @@ fn tree_reexpands_shared_node_when_later_reached_at_shallower_depth() {
 
 #[test]
 fn tree_diamond_chain_reports_exact_primary_progress() {
-    let (_sandbox, m) = crate::tracker("diam");
+    let (_sandbox, m) = local_tracker("diam");
     let d0 = m.create("Diamond 0");
     let diamond = |root: &str, level: usize| {
         let left = m.create_with(&format!("Left {level}"), &["--parent", root]);
@@ -189,7 +191,7 @@ fn tree_diamond_chain_reports_exact_primary_progress() {
 
 #[test]
 fn tree_connected_cycles_pick_only_upstream_source_scc_as_root() {
-    let (_sandbox, m) = crate::tracker("cycles");
+    let (_sandbox, m) = local_tracker("cycles");
     let cyc_a = m.create_with("Upstream A", &["-p", "2"]);
     let cyc_b = m.create_with("Upstream B", &["-p", "2"]);
     let cyc_c = m.create_with("Downstream C", &["-p", "0"]);
@@ -210,7 +212,7 @@ fn tree_connected_cycles_pick_only_upstream_source_scc_as_root() {
 
 #[test]
 fn tree_independent_parent_cycles_with_leaves_keep_both_roots_and_progress() {
-    let (_sandbox, m) = crate::tracker("cyc");
+    let (_sandbox, m) = local_tracker("cyc");
     let a1 = m.create_with("Cycle 1 A", &["-p", "1"]);
     let a2 = m.create_with("Cycle 1 B", &["-p", "1"]);
     let leaf1 = m.create_with("Cycle 1 leaf", &["-p", "2"]);
@@ -248,7 +250,7 @@ fn tree_independent_parent_cycles_with_leaves_keep_both_roots_and_progress() {
 
 #[test]
 fn rooted_and_unscoped_tree_keep_open_descendants_under_closed_parent() {
-    let (_sandbox, m) = crate::tracker("bridge");
+    let (_sandbox, m) = local_tracker("bridge");
     let epic = m.create_with("Root epic", &["-t", "epic"]);
     let closed_parent = m.create_with("Closed phase", &["--parent", &epic]);
     let open_child = m.create_with("Open follow-up", &["--parent", &closed_parent]);
@@ -271,7 +273,7 @@ fn rooted_and_unscoped_tree_keep_open_descendants_under_closed_parent() {
 
 #[test]
 fn tree_marks_shared_leaves_and_depth_capped_nodes_shared() {
-    let (_sandbox, m) = crate::tracker("shared");
+    let (_sandbox, m) = local_tracker("shared");
     let root = m.create_with("Root", &["-t", "epic"]);
     let left = m.create_with("Left", &["--parent", &root, "-p", "1"]);
     let right = m.create_with("Right", &["--parent", &root, "-p", "2"]);

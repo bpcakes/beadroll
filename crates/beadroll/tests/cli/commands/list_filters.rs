@@ -1,6 +1,6 @@
 use beadroll_test_support::{Machine, json, json_ids, parse_json};
 
-use super::fixtures::{record, validation_errors};
+use super::fixtures::{local_tracker, record, validation_errors};
 
 const TAKEN: &str = "open, in_progress, blocked, deferred, closed or tombstone";
 
@@ -23,7 +23,7 @@ fn listed(machine: &Machine, args: &[&str]) -> Vec<String> {
 
 #[test]
 fn parent_filter_matches_every_direct_parent() {
-    let (_sandbox, machine) = crate::tracker("parents");
+    let (_sandbox, machine) = local_tracker("parents");
     let first = machine.create("parent one");
     let second = machine.create("parent two");
     let child = machine.create("child");
@@ -37,7 +37,7 @@ fn parent_filter_matches_every_direct_parent() {
 
 #[test]
 fn a_status_named_beside_all_still_filters() {
-    let (_sandbox, a) = crate::tracker("a");
+    let (_sandbox, a) = local_tracker("a");
     let open = a.create("open one");
     let closed = a.create("closed one");
     a.bead(["close", &closed, "--reason", "done"]);
@@ -50,7 +50,7 @@ fn a_status_named_beside_all_still_filters() {
 
 #[test]
 fn a_status_no_issue_can_have_is_refused_with_the_statuses_there_are() {
-    let (_sandbox, a) = crate::tracker("a");
+    let (_sandbox, a) = local_tracker("a");
     a.bead(["create", "open one"]);
     for flag in ["-s", "--status"] {
         assert_eq!(
@@ -62,7 +62,7 @@ fn a_status_no_issue_can_have_is_refused_with_the_statuses_there_are() {
 
 #[test]
 fn one_unknown_status_among_those_given_is_refused() {
-    let (_sandbox, a) = crate::tracker("a");
+    let (_sandbox, a) = local_tracker("a");
     a.bead(["create", "open one"]);
     for args in [
         &["list", "-s", "open,bogus"][..],
@@ -82,7 +82,7 @@ fn one_unknown_status_among_those_given_is_refused() {
 
 #[test]
 fn a_near_miss_of_a_status_is_answered_with_the_one_it_meant() {
-    let (_sandbox, a) = crate::tracker("a");
+    let (_sandbox, a) = local_tracker("a");
     for (given, meant) in [
         ("in-progress", "in_progress"),
         ("Open", "open"),
@@ -143,7 +143,7 @@ fn every_status_bead_sets_and_all_still_filter() {
 
 #[test]
 fn a_status_of_another_tool_filters_while_an_issue_has_it() {
-    let (sandbox, a) = crate::tracker("a");
+    let (sandbox, a) = local_tracker("a");
     a.bead(["create", "open one"]);
     assert_eq!(
         refused(&a, &["list", "-s", "pinned"]),
@@ -170,7 +170,7 @@ fn a_status_of_another_tool_filters_while_an_issue_has_it() {
 
 #[test]
 fn a_blank_status_is_no_filter() {
-    let (_sandbox, a) = crate::tracker("a");
+    let (_sandbox, a) = local_tracker("a");
     let open = a.create("open one");
     let (blocked, closed) = blocked_and_closed(&a);
     let shown = sorted(vec![open.clone(), blocked.clone()]);
@@ -191,7 +191,7 @@ fn a_blank_status_is_no_filter() {
 
 #[test]
 fn a_status_of_deferred_lists_deferred_issues() {
-    let (_sandbox, a) = crate::tracker("a");
+    let (_sandbox, a) = local_tracker("a");
     let open = a.create("open one");
     let deferred = a.create("deferred one");
     a.bead(["update", &deferred, "--status", "deferred"]);
