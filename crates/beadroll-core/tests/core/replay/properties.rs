@@ -13,19 +13,29 @@ use fixture::{Fixture, MISSING, conflict, fields, issue, snapshot};
 
 use beadroll_test_support::values::Rng;
 
-fn permutations(n: usize) -> Vec<Vec<usize>> {
-    if n == 0 {
-        return vec![Vec::new()];
-    }
-    let mut out = Vec::new();
-    for shorter in permutations(n - 1) {
-        for at in 0..=shorter.len() {
-            let mut order = shorter.clone();
-            order.insert(at, n - 1);
-            out.push(order);
+fn check_orders(
+    mut journal: Journal,
+    order: &mut [usize],
+    fixed: usize,
+    add: &impl Fn(&mut Journal, usize),
+    expected: &str,
+) -> usize {
+    if fixed == order.len() {
+        for &replica in order.iter().rev() {
+            add(&mut journal, replica);
         }
+        assert_eq!(snapshot(journal), expected, "{order:?}");
+        return 1;
     }
-    out
+    let mut checked = 0;
+    for next in fixed..order.len() {
+        order.swap(fixed, next);
+        let mut branch = journal.clone();
+        add(&mut branch, order[fixed]);
+        checked += check_orders(branch, order, fixed + 1, add, expected);
+        order.swap(fixed, next);
+    }
+    checked
 }
 
 #[test]
@@ -90,15 +100,16 @@ fn six_machine_3000_event_replay_all_720_enumerations() {
         })
         .collect();
     let expected = snapshot(f.journal());
-    for order in permutations(replicas.len()) {
-        let mut j = Journal::new();
-        for &replica in order.iter().chain(order.iter().rev()) {
-            for event in &grouped[replica] {
-                j.add((*event).clone(), replicas[replica], "", Sequenced);
-            }
+    let add = |j: &mut Journal, replica: usize| {
+        for event in &grouped[replica] {
+            j.add((*event).clone(), replicas[replica], "", Sequenced);
         }
-        assert_eq!(snapshot(j), expected, "{order:?}");
-    }
+    };
+    let mut order: Vec<_> = (0..replicas.len()).collect();
+    assert_eq!(
+        check_orders(Journal::new(), &mut order, 0, &add, &expected),
+        720
+    );
     for _ in 0..16 {
         let mut j = Journal::new();
         let mut remaining: Vec<(usize, usize)> = (0..replicas.len()).map(|r| (r, 0)).collect();
