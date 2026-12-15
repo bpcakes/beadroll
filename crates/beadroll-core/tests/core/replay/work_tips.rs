@@ -350,3 +350,95 @@ fn reopen_clears_prior_evidence_while_preserving_surviving_claim_identities() {
         })
     );
 }
+
+#[test]
+fn provisional_work_in_place_removal_and_close_preserve_sorted_tips() {
+    let mut events = base_events();
+    let mut next_id = 2u64;
+    let mut claim_ids = Vec::new();
+    for idx in 0..40u64 {
+        let thread = format!("t{idx}");
+        let replica = format!("r{idx:02}");
+        events.push(placed(
+            event(next_id, &replica, &thread, &[1], "claim", claim_offline(1)),
+            Some(at(&format!("feat/off-{idx}"), &format!("c{idx}"))),
+        ));
+        claim_ids.push(next_id);
+        next_id += 1;
+    }
+
+    // Replace 5 owners' offline claims (3 placed, 2 unplaced).
+    let mut replaced_new_ids = Vec::new();
+    for (idx, &old_id) in claim_ids.iter().enumerate().take(5) {
+        let thread = format!("t{idx}");
+        let replica = format!("r{idx:02}");
+        let place = (idx < 3).then(|| at(&format!("feat/new-{idx}"), &format!("n{idx}")));
+        events.push(placed(
+            event(
+                next_id,
+                &replica,
+                &thread,
+                &[old_id],
+                "claim",
+                claim_offline(1),
+            ),
+            place,
+        ));
+        replaced_new_ids.push((old_id, next_id));
+        next_id += 1;
+    }
+
+    // Promote owner t5 to a confirmed claim; only t5's provisional claim is removed.
+    let promoted_old = claim_ids[5];
+    let promoted_id = next_id;
+    events.push(placed(
+        event(
+            promoted_id,
+            "r05",
+            "t5",
+            &[promoted_old],
+            "claim",
+            claim_online(1),
+        ),
+        Some(at("feat/confirmed", "cf1")),
+    ));
+    next_id += 1;
+
+    // Close seeing the first 25 provisional claims (plus replacements and confirmed claim),
+    // leaving claims 25..40 unseen and surviving.
+    let mut close_deps: Vec<u64> = claim_ids[6..25].to_vec();
+    close_deps.extend(replaced_new_ids.iter().map(|(_, new_id)| *new_id));
+    close_deps.push(promoted_id);
+    events.push(placed(
+        event(
+            next_id,
+            "r05",
+            "t5",
+            &close_deps,
+            "close",
+            json!({"claim": (id(promoted_id)), "reason": "done"}),
+        ),
+        Some(at("main", "m2")),
+    ));
+
+    let proj = project(journal(&events)).unwrap();
+    let (encoded, _) = proj.encode(0);
+    let decoded = decode_state(&encoded.state).unwrap();
+    let issue = decoded.issue(uid(1)).unwrap();
+
+    for (old_id, new_id) in replaced_new_ids {
+        assert_eq!(issue.provisional_work_tip(uid(old_id)), None);
+        assert_eq!(issue.provisional_work_tip(uid(new_id)), None);
+    }
+    assert_eq!(issue.provisional_work_tip(uid(promoted_old)), None);
+    for (offset, &cid) in claim_ids[25..40].iter().enumerate() {
+        let idx = 25 + offset;
+        assert_eq!(
+            issue.provisional_work_tip(uid(cid)),
+            Some(WorkTip {
+                branch: Some(&format!("feat/off-{idx}")),
+                commit: &format!("c{idx}"),
+            })
+        );
+    }
+}

@@ -49,8 +49,7 @@ pub(super) fn claim(
         if c.claim.is_some_and(|held| held.mine) {
             issue.work.record_confirmed(c.place);
         } else {
-            issue.provisional_claims.retain(|p| *p.owner != *who);
-            issue.work.retain_provisional(&issue.provisional_claims);
+            remove_provisional_for_owner(issue, who);
             issue.provisional_claims.push(Provisional {
                 id: c.eid,
                 owner: c.name(who),
@@ -94,9 +93,8 @@ pub(super) fn claim(
             where_: c.place.cloned(),
             assignee_before,
         }));
-        issue.provisional_claims.retain(|p| *p.owner != *who);
-        issue.work.retain_provisional(&issue.provisional_claims);
-        issue.work.start_confirmed(c.place);
+        remove_provisional_for_owner(issue, who);
+        issue.work.start_confirmed(c.eid, c.place);
         c.write_status(issue, "in_progress", None, &[]);
         c.write(issue, ValueField::ASSIGNEE, Value::from(who), &[]);
     } else if c.claim.is_some_and(|held| !held.mine) {
@@ -131,7 +129,7 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
         }
         let tip = issue.work.take_confirmed();
         end_claim(c, issue, ClaimEnding::Release, ending.reason.as_deref());
-        issue.work.set_released(owner, tip);
+        issue.work.release_confirmed(c.eid, owner, tip);
         c.write_status(issue, "open", None, &[held.id]);
         c.write(issue, ValueField::ASSIGNEE, before, &[held.id]);
     } else if issue.provisional_claims.iter().any(|p| *p.owner == *c.who) {
@@ -145,7 +143,9 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
             .filter(|reason| !reason.is_empty())
             .map(str::to_owned);
         let mut last_tip = None;
+        let mut claim_ids = Vec::with_capacity(released.len());
         for offline in released {
+            claim_ids.push(offline.id);
             if let Some(tip) = issue.work.take_provisional(offline.id) {
                 last_tip = Some(tip);
             }
@@ -159,9 +159,13 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
         if let Some(place) = c.place.filter(|p| crate::state::WorkTip::of(p).is_some()) {
             last_tip = Some(Arc::clone(place));
         }
-        if c.claim.is_none() && issue.provisional_claims.is_empty() {
-            issue.work.set_released(c.name(c.who), last_tip);
-            c.write_status(issue, "open", None, &[]);
+        if c.claim.is_none() {
+            issue
+                .work
+                .release_provisional(c.eid, &claim_ids, c.name(c.who), last_tip, c.k);
+            if issue.provisional_claims.is_empty() {
+                c.write_status(issue, "open", None, &[]);
+            }
         }
     } else {
         return c.stale(issue, OpName::Release, named.cloned());
@@ -200,7 +204,9 @@ pub(super) fn close(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending, kind: Endin
     }
     if kind == EndingKind::Close {
         issue.provisional_claims.retain(|p| !c.k.saw_at(c.at, p.id));
-        issue.work.retain_provisional(&issue.provisional_claims);
+        issue
+            .work
+            .clear_provisional_where(|id| c.k.saw_at(c.at, id));
         if let Some(place) = c.place {
             issue.closed_on = Some(std::sync::Arc::clone(place));
         }
@@ -211,7 +217,7 @@ pub(super) fn close(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending, kind: Endin
 pub(super) fn reopen(c: &Ctx<'_>, issue: &mut Issue, reason: Option<&str>) -> bool {
     c.write_status(issue, "open", None, &[]);
     issue.closed_on = None;
-    issue.work.clear_released();
+    issue.work.clear_released_seen(|id| c.k.saw_at(c.at, id));
     issue
         .work
         .clear_provisional_where(|id| c.k.saw_at(c.at, id));
@@ -246,6 +252,17 @@ fn actor_name(c: &Ctx<'_>, key: &str) -> Option<Arc<str>> {
         .get(key)?
         .as_str()
         .map(|name| c.name(name))
+}
+
+fn remove_provisional_for_owner(issue: &mut Issue, who: &str) {
+    issue.provisional_claims.retain(|p| {
+        if *p.owner == *who {
+            issue.work.take_provisional(p.id);
+            false
+        } else {
+            true
+        }
+    });
 }
 
 fn end_claim(c: &Ctx<'_>, issue: &mut Issue, how: ClaimEnding, reason: Option<&str>) {

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::{Comment, HydratedIssue, Issue, Provisional};
+use super::{Comment, HydratedIssue, Issue, Knowledge};
 use crate::id::EventId;
 use crate::json::Value;
 
@@ -61,15 +61,17 @@ impl<'a> ClaimLocation<'a> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ReleasedWork {
+    pub(crate) event: EventId,
     pub(crate) owner: Arc<str>,
-    pub(crate) tip: Arc<Value>,
+    pub(crate) tip: Option<Arc<Value>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct IssueWork {
     pub(crate) confirmed: Option<Arc<Value>>,
     pub(crate) provisional: Vec<(EventId, Arc<Value>)>,
-    pub(crate) released: Option<ReleasedWork>,
+    pub(crate) confirmed_epoch: Option<EventId>,
+    pub(crate) released: Vec<ReleasedWork>,
 }
 
 fn valid_work_tip(place: Option<&Arc<Value>>) -> Option<Arc<Value>> {
@@ -95,9 +97,10 @@ fn advance_if_same_branch(slot: &mut Option<Arc<Value>>, place: Option<&Arc<Valu
 }
 
 impl IssueWork {
-    pub(crate) fn start_confirmed(&mut self, place: Option<&Arc<Value>>) {
+    pub(crate) fn start_confirmed(&mut self, claim_id: EventId, place: Option<&Arc<Value>>) {
         self.confirmed = valid_work_tip(place);
-        self.released = None;
+        self.confirmed_epoch = Some(claim_id);
+        self.released.clear();
     }
 
     pub(crate) fn record_confirmed(&mut self, place: Option<&Arc<Value>>) {
@@ -166,46 +169,92 @@ impl IssueWork {
         Some(self.provisional.remove(at).1)
     }
 
-    pub(crate) fn retain_provisional(&mut self, active: &[Provisional]) {
-        self.provisional
-            .retain(|(id, _)| active.iter().any(|claim| claim.id == *id));
-    }
-
     pub(crate) fn clear_provisional_where(&mut self, mut drop_if: impl FnMut(EventId) -> bool) {
         self.provisional.retain(|(id, _)| !drop_if(*id));
     }
 
-    pub(crate) fn set_released(&mut self, owner: Arc<str>, tip: Option<Arc<Value>>) {
-        self.released = tip.map(|tip| ReleasedWork { owner, tip });
+    pub(crate) fn release_confirmed(
+        &mut self,
+        release_id: EventId,
+        owner: Arc<str>,
+        tip: Option<Arc<Value>>,
+    ) {
+        self.confirmed_epoch = Some(release_id);
+        self.released.clear();
+        self.released.push(ReleasedWork {
+            event: release_id,
+            owner,
+            tip,
+        });
     }
 
-    pub(crate) fn record_released_if_owner(&mut self, who: &str, place: Option<&Arc<Value>>) {
-        let Some(released) = &mut self.released else {
-            return;
-        };
-        if *released.owner == *who
-            && let Some(tip) = valid_work_tip(place)
+    pub(crate) fn release_provisional(
+        &mut self,
+        release_id: EventId,
+        claim_ids: &[EventId],
+        owner: Arc<str>,
+        tip: Option<Arc<Value>>,
+        k: &Knowledge,
+    ) {
+        if let Some(epoch) = self.confirmed_epoch
+            && !claim_ids.iter().any(|id| k.saw(*id, epoch))
         {
-            released.tip = tip;
+            return;
+        }
+        self.released
+            .retain(|old| !claim_ids.iter().any(|id| k.saw(*id, old.event)));
+        let entry = ReleasedWork {
+            event: release_id,
+            owner,
+            tip,
+        };
+        match self
+            .released
+            .binary_search_by_key(&release_id, |item| item.event)
+        {
+            Ok(at) => {
+                if let Some(slot) = self.released.get_mut(at) {
+                    *slot = entry;
+                }
+            }
+            Err(at) => self.released.insert(at, entry),
         }
     }
 
-    pub(crate) fn advance_released_same_branch(&mut self, who: &str, place: Option<&Arc<Value>>) {
-        let Some(released) = &mut self.released else {
+    pub(crate) fn record_released_if_owner(
+        &mut self,
+        who: &str,
+        place: Option<&Arc<Value>>,
+        mut seen: impl FnMut(EventId) -> bool,
+    ) {
+        let Some(tip) = valid_work_tip(place) else {
             return;
         };
-        if *released.owner != *who {
-            return;
-        }
-        let mut slot = Some(Arc::clone(&released.tip));
-        advance_if_same_branch(&mut slot, place);
-        if let Some(updated) = slot {
-            released.tip = updated;
+        for released in &mut self.released {
+            if *released.owner == *who && seen(released.event) {
+                released.tip = Some(Arc::clone(&tip));
+            }
         }
     }
 
-    pub(crate) fn clear_released(&mut self) {
-        self.released = None;
+    pub(crate) fn advance_released_same_branch(
+        &mut self,
+        who: &str,
+        place: Option<&Arc<Value>>,
+        mut seen: impl FnMut(EventId) -> bool,
+    ) {
+        for released in &mut self.released {
+            if *released.owner == *who && seen(released.event) {
+                advance_if_same_branch(&mut released.tip, place);
+            }
+        }
+    }
+
+    pub(crate) fn clear_released_seen(&mut self, mut seen: impl FnMut(EventId) -> bool) {
+        self.released.retain(|released| !seen(released.event));
+        if self.confirmed_epoch.is_some_and(&mut seen) {
+            self.confirmed_epoch = None;
+        }
     }
 
     pub(crate) fn provisional_place(&self, claim_id: EventId) -> Option<&Value> {
@@ -303,10 +352,10 @@ impl Issue {
     }
 
     pub fn released_work_tip(&self) -> Option<WorkTip<'_>> {
-        self.work
-            .released
-            .as_ref()
-            .and_then(|released| WorkTip::of(&released.tip))
+        match self.work.released.as_slice() {
+            [only] => only.tip.as_deref().and_then(WorkTip::of),
+            _ => None,
+        }
     }
 
     pub fn released_work_tip_since_created(&self) -> Option<WorkTip<'_>> {

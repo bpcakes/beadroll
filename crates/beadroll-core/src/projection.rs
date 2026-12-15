@@ -27,7 +27,7 @@ pub use extension::Extension;
 pub use parts::decode_state;
 pub use writeback::Writeback;
 
-pub const ENCODING: u32 = 27;
+pub const ENCODING: u32 = 28;
 
 pub const COMPACTED: usize = 8;
 
@@ -298,7 +298,9 @@ fn names(state: &State) -> impl Iterator<Item = EventId> + '_ {
                     .flat_map(|removals| removals.iter().copied()),
             )
             .chain(issue.claim.as_ref().map(|claim| claim.id))
-            .chain(issue.provisional_claims.iter().map(|offline| offline.id));
+            .chain(issue.provisional_claims.iter().map(|offline| offline.id))
+            .chain(issue.work.confirmed_epoch)
+            .chain(issue.work.released.iter().map(|released| released.event));
         // A create can be the writer of every field, label and imported edge.
         std::iter::once(issue.uid).chain(writers.filter(move |id| *id != issue.uid))
     })

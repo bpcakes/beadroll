@@ -1,13 +1,13 @@
 mod landed;
 mod render;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::json::{Int, Value};
 use beadroll_core::query::{Edges, EpicProgress, SortOrder};
 use beadroll_core::recap::encode_cursor;
-use beadroll_core::state::{ClaimLocation, Issue, State};
+use beadroll_core::state::{ClaimLocation, Issue, State, WorkTip};
 use beadroll_core::text::{repr, str_of};
 use beadroll_core::view::Brief;
 use beadroll_git::redact_urls_in_text;
@@ -17,7 +17,10 @@ use beadroll_store::{
 };
 use beadroll_sync::unpublished_count_strict;
 
-use self::landed::{LandedTip, detect_standing_landed, examined_candidates, issue_matches_branch};
+use self::landed::{
+    LandedIndex, LandedTip, MergedEntry, detect_standing_landed, examined_candidates,
+    issue_matches_branch, select_merged_entries,
+};
 pub(crate) use self::render::{
     Anomalies, BranchMatch, ElsewhereClaim, MergedIssue, PeerClaim, ReadyPreview,
 };
@@ -72,26 +75,15 @@ pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, 
     let ready_count = ready_issues.len();
     let metrics = leverage.sort_with_metrics(&mut ready_issues, SortOrder::Leverage);
     let top_ready_issues: &[&Issue] = &ready_issues[..ready_issues.len().min(TOP_READY)];
-
-    let examined = examined_candidates(&st, reader.me, others.as_ref());
     let peer_issues = peer_claim_issues(&st, reader.me, others.as_ref());
-    let landed = detect_standing_landed(
-        &examined,
+    let (elsewhere, merged, landed) = resolve_standing_landed(
+        &st,
+        reader.me,
+        others.as_ref(),
         &peer_issues,
         top_ready_issues,
         default_branch.as_ref(),
     );
-    let merged: Vec<(&Issue, &LandedTip)> = examined
-        .iter()
-        .filter_map(|candidate| {
-            let entry = landed.get(&candidate.issue.uid())?;
-            Some((candidate.issue, entry))
-        })
-        .collect();
-    let elsewhere = match &others {
-        Some(others) => held_elsewhere(&st, others),
-        None => Vec::new(),
-    };
     let branch_now = current_branch(&ws.settings);
     let branch_matches = matching_branch(&st, branch_now.as_deref(), default_branch.as_ref());
     let aliases = machine_aliases(&ws.settings);
@@ -104,7 +96,10 @@ pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, 
                 .get(&issue.uid())
                 .cloned()
                 .unwrap_or_else(|| leverage.of(issue)),
-            landed: landed.contains_key(&issue.uid()),
+            landed: issue
+                .released_work_tip_since_created()
+                .and_then(|tip| landed.of(tip))
+                .is_some(),
         })
         .collect();
     let epics: Vec<EpicProgress> = leverage.epics().to_vec();
@@ -125,12 +120,9 @@ pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, 
         now: reader.now,
     });
     let elsewhere = (elsewhere.iter())
-        .map(|held| held.to_claim(&merged, &landed, reader.now))
+        .map(|held| held.to_claim(reader.now))
         .collect();
-    let merged = merged
-        .iter()
-        .map(|(issue, info)| merged_issue(issue, info))
-        .collect();
+    let merged = merged.iter().map(merged_issue).collect();
     let prefix = st.prefix().filter(|v| v.truthy()).map(str_of);
     Ok(Standing {
         lines,
@@ -279,7 +271,7 @@ fn peer_claim_issues<'s>(
 fn peer_claims(
     st: &State,
     peer_issues: &[&Issue],
-    landed: &HashMap<EventId, LandedTip>,
+    landed: &LandedIndex,
     aliases: &std::collections::BTreeMap<String, String>,
     now: f64,
 ) -> Vec<PeerClaim> {
@@ -292,7 +284,9 @@ fn peer_claims(
             .confirmed_location()
             .and_then(ClaimLocation::branch)
             .map(str::to_owned);
-        let entry = landed.get(&issue.uid());
+        let entry = issue
+            .confirmed_work_tip_since_created()
+            .and_then(|tip| landed.of(tip));
         peers.push(PeerClaim {
             id: issue.key().to_owned(),
             title: issue.title().to_owned(),
@@ -301,7 +295,7 @@ fn peer_claims(
             branch,
             activity: ClaimActivity::for_owner(st, held).view(now),
             merged: entry.is_some(),
-            merge_commit: entry.and_then(|info| info.merge_commit.clone()),
+            merge_commit: entry.and_then(|info| info.merge_commit),
         });
     }
     peers
@@ -350,6 +344,7 @@ struct Elsewhere<'s> {
     owner: &'s str,
     kind: ElsewhereKind,
     activity: ClaimActivity,
+    landed: Option<LandedTip>,
 }
 
 fn held_elsewhere<'s>(st: &'s State, others: &OtherThreads) -> Vec<Elsewhere<'s>> {
@@ -370,6 +365,7 @@ fn held_elsewhere<'s>(st: &'s State, others: &OtherThreads) -> Vec<Elsewhere<'s>
                 owner: holder.owner,
                 kind,
                 activity,
+                landed: None,
             })
         };
         let other = match issue.claim() {
@@ -390,8 +386,8 @@ fn held_elsewhere<'s>(st: &'s State, others: &OtherThreads) -> Vec<Elsewhere<'s>
     found
 }
 
-impl Elsewhere<'_> {
-    fn branch(&self) -> Option<&str> {
+impl<'s> Elsewhere<'s> {
+    fn branch(&self) -> Option<&'s str> {
         match self.kind {
             ElsewhereKind::Confirmed => self
                 .issue
@@ -404,11 +400,20 @@ impl Elsewhere<'_> {
         }
     }
 
-    fn merged(&self, merged: &[(&Issue, &LandedTip)]) -> bool {
-        (merged.iter()).any(|(issue, _)| issue.uid() == self.issue.uid())
+    fn work_tip_since_created(&self) -> Option<WorkTip<'s>> {
+        match self.kind {
+            ElsewhereKind::Confirmed => self.issue.confirmed_work_tip_since_created(),
+            ElsewhereKind::Provisional => {
+                self.issue.provisional_work_tip_since_created(self.claim_id)
+            }
+        }
     }
 
-    fn named(&self, merged: &[(&Issue, &LandedTip)], now: f64) -> String {
+    fn is_merged(&self) -> bool {
+        self.landed.is_some()
+    }
+
+    fn named(&self, now: f64) -> String {
         let mut parts = Vec::new();
         if self.kind == ElsewhereKind::Provisional {
             parts.push("provisional".to_owned());
@@ -416,40 +421,74 @@ impl Elsewhere<'_> {
         if let Some(branch) = self.branch() {
             parts.push(visible(branch));
         }
-        if self.merged(merged) {
+        if self.is_merged() {
             parts.push("merged".to_owned());
         }
         parts.push(format!("idle {}", span(self.activity.idle_minutes(now))));
         format!("{} ({})", self.issue.key(), parts.join(", "))
     }
 
-    fn to_claim(
-        &self,
-        merged: &[(&Issue, &LandedTip)],
-        landed: &HashMap<EventId, LandedTip>,
-        now: f64,
-    ) -> ElsewhereClaim {
-        let is_merged = self.merged(merged);
+    fn to_claim(&self, now: f64) -> ElsewhereClaim {
         ElsewhereClaim {
             id: self.issue.key().to_owned(),
             owner: self.owner.to_owned(),
             state: self.kind.as_str(),
             branch: self.branch().map(str::to_owned),
             activity: self.activity.view(now),
-            merged: is_merged,
-            merge_commit: is_merged
-                .then(|| landed.get(&self.issue.uid()))
-                .flatten()
+            merged: self.is_merged(),
+            merge_commit: self
+                .landed
+                .as_ref()
                 .and_then(|entry| entry.merge_commit.clone()),
         }
     }
 }
 
-fn merged_issue(issue: &Issue, entry: &LandedTip) -> MergedIssue {
+fn resolve_standing_landed<'s>(
+    st: &'s State,
+    me: &Label,
+    others: Option<&OtherThreads>,
+    peer_issues: &[&'s Issue],
+    top_ready_issues: &[&'s Issue],
+    default_branch: Option<&DefaultBranch>,
+) -> (Vec<Elsewhere<'s>>, Vec<MergedEntry<'s>>, LandedIndex) {
+    let examined = examined_candidates(st, me, others);
+    let mut elsewhere = match others {
+        Some(others) => held_elsewhere(st, others),
+        None => Vec::new(),
+    };
+    let elsewhere_tips: Vec<WorkTip<'_>> = elsewhere
+        .iter()
+        .filter_map(Elsewhere::work_tip_since_created)
+        .collect();
+    let landed = detect_standing_landed(
+        &examined,
+        &elsewhere_tips,
+        peer_issues,
+        top_ready_issues,
+        default_branch,
+    );
+    for held in &mut elsewhere {
+        held.landed = held.work_tip_since_created().and_then(|tip| landed.of(tip));
+    }
+    let merged = select_merged_entries(
+        &examined,
+        |uid| {
+            elsewhere
+                .iter()
+                .find(|held| held.issue.uid() == uid && held.is_merged())
+                .map(|held| held.claim_id)
+        },
+        &landed,
+    );
+    (elsewhere, merged, landed)
+}
+
+fn merged_issue(entry: &MergedEntry<'_>) -> MergedIssue {
     MergedIssue {
-        id: issue.key().to_owned(),
-        branch: entry.branch.clone(),
-        commit: Some(entry.commit.clone()),
-        merge_commit: entry.merge_commit.clone(),
+        id: entry.issue.key().to_owned(),
+        branch: entry.tip.branch.clone(),
+        commit: Some(entry.tip.commit.clone()),
+        merge_commit: entry.tip.merge_commit.clone(),
     }
 }

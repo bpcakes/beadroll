@@ -1,7 +1,9 @@
 use super::super::codec::{Reader, Unreadable, Writer};
 use super::super::text_codec::{read_offline, write_offline};
 use crate::json::{Int, Value};
-use crate::state::{Claim, ClaimEnding, Ended, Issue, Provisional, Unconfirmed};
+use crate::state::{
+    Claim, ClaimEnding, Ended, Issue, IssueWork, Provisional, ReleasedWork, Unconfirmed,
+};
 
 pub(super) struct Ownership {
     pub(super) claim: Option<Box<Claim>>,
@@ -47,6 +49,50 @@ pub(super) fn read_unconfirmed(r: &mut Reader<'_>) -> Result<Vec<Unconfirmed>, U
             by: r.text()?,
             where_: r.optional_value()?,
         })
+    })
+}
+
+pub(super) fn write_work(w: &mut Writer, work: &IssueWork) {
+    w.optional_shared(work.confirmed.as_ref());
+    w.count(work.provisional.len());
+    for (claim_id, tip) in &work.provisional {
+        w.id(*claim_id);
+        w.shared(tip);
+    }
+    w.optional_id(work.confirmed_epoch);
+    w.count(work.released.len());
+    for released in &work.released {
+        w.id(released.event);
+        w.name(&released.owner);
+        w.optional_shared(released.tip.as_ref());
+    }
+}
+
+pub(super) fn read_work(r: &mut Reader<'_>) -> Result<IssueWork, Unreadable> {
+    let confirmed = r.optional_shared()?;
+    let provisional = r.list(|r| Ok((r.id()?, r.shared()?)))?;
+    if !provisional.windows(2).all(|pair| pair[0].0 < pair[1].0) {
+        return Err(Unreadable("provisional work"));
+    }
+    let confirmed_epoch = r.optional_id()?;
+    let released = r.list(|r| {
+        Ok(ReleasedWork {
+            event: r.id()?,
+            owner: r.name()?,
+            tip: r.optional_shared()?,
+        })
+    })?;
+    if !released
+        .windows(2)
+        .all(|pair| pair[0].event < pair[1].event)
+    {
+        return Err(Unreadable("released work"));
+    }
+    Ok(IssueWork {
+        confirmed,
+        provisional,
+        confirmed_epoch,
+        released,
     })
 }
 

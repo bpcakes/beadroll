@@ -5,7 +5,7 @@ use beadroll_core::view::Brief;
 use beadroll_store::OtherThreads;
 
 use super::super::output::visible;
-use super::landed::LandedTip;
+use super::landed::MergedEntry;
 use super::{Elsewhere, SyncStatus};
 use crate::commands::{ActivityView, idle_span, leverage_tag};
 
@@ -142,7 +142,7 @@ pub(super) struct StandingLines<'a> {
     pub(super) others: Option<&'a OtherThreads>,
     pub(super) elsewhere: &'a [Elsewhere<'a>],
     pub(super) active_peers: &'a [PeerClaim],
-    pub(super) merged: &'a [(&'a Issue, &'a LandedTip)],
+    pub(super) merged: &'a [MergedEntry<'a>],
     pub(super) anomalies: &'a Anomalies,
     pub(super) epics: &'a [EpicProgress],
     pub(super) top_ready_issues: &'a [&'a Issue],
@@ -158,12 +158,7 @@ pub(super) fn build_lines(info: &StandingLines<'_>) -> Vec<String> {
         lines.push(branch_match_line(branch, info.branch_matches));
     }
     if let Some(others) = info.others.filter(|_| !info.elsewhere.is_empty()) {
-        lines.push(elsewhere_line(
-            others,
-            info.elsewhere,
-            info.merged,
-            info.now,
-        ));
+        lines.push(elsewhere_line(others, info.elsewhere, info.now));
     }
     if !info.active_peers.is_empty() {
         lines.push(peers_line(info.active_peers));
@@ -171,12 +166,14 @@ pub(super) fn build_lines(info: &StandingLines<'_>) -> Vec<String> {
     let unsaid: Vec<(&Issue, Option<&str>)> = info
         .merged
         .iter()
-        .filter(|(issue, _)| {
-            info.elsewhere
-                .iter()
-                .all(|held| held.issue.uid() != issue.uid())
+        .filter(|entry| {
+            !info.elsewhere.iter().any(|held| {
+                held.issue.uid() == entry.issue.uid()
+                    && held.is_merged()
+                    && Some(held.claim_id) == entry.claim_id
+            })
         })
-        .map(|(issue, entry)| (*issue, entry.branch.as_deref()))
+        .map(|entry| (entry.issue, entry.tip.branch.as_deref()))
         .collect();
     if !unsaid.is_empty() {
         lines.push(merged_line(&unsaid));
@@ -363,13 +360,10 @@ fn listed(names: Vec<String>, command: &str) -> String {
 pub(super) fn elsewhere_line(
     others: &OtherThreads,
     elsewhere: &[Elsewhere<'_>],
-    merged: &[(&Issue, &LandedTip)],
     now: f64,
 ) -> String {
-    let names: Vec<String> = (elsewhere.iter())
-        .map(|held| held.named(merged, now))
-        .collect();
-    let closing = if elsewhere.iter().any(|held| held.merged(merged)) {
+    let names: Vec<String> = (elsewhere.iter()).map(|held| held.named(now)).collect();
+    let closing = if elsewhere.iter().any(Elsewhere::is_merged) {
         " One marked merged has its work in the default branch: take it over, verify, close."
     } else {
         ""
