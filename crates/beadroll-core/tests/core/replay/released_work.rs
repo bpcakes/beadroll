@@ -1,3 +1,4 @@
+use beadroll_core::event::Field;
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::projection::{Extended, Projection, Record, decode_state, project};
 use beadroll_core::state::WorkTip;
@@ -85,11 +86,12 @@ fn concurrent_offline_release_cannot_replace_confirmed_release_across_orders_and
         commit: "wip",
     };
 
-    // Every interleaving of concurrent confirmed {cA -> rA} and offline {p -> rP}.
+    // All six interleavings of concurrent confirmed {cA -> rA} and offline {p -> rP}.
     for (ca, ra, p, rp) in [
         (2u64, 4u64, 3u64, 5u64),
         (2, 5, 3, 4),
         (3, 4, 2, 5),
+        (3, 5, 2, 4),
         (4, 5, 2, 3),
         (2, 3, 4, 5),
     ] {
@@ -112,7 +114,11 @@ fn concurrent_offline_release_cannot_replace_confirmed_release_across_orders_and
         ));
         let st = state(&events);
         let issue = st.issue(uid(1)).unwrap();
+        let readiness = st.readiness();
+        let status_disputed = (ca, ra, p, rp) == (3, 5, 2, 4);
         assert_eq!(issue.status(), "open", "order ({ca},{ra},{p},{rp})");
+        assert_eq!(st.disputed(issue, Field::Status), status_disputed);
+        assert_eq!(st.is_ready(&readiness, issue), !status_disputed);
         assert!(issue.claim().is_none());
         assert!(issue.provisional_claims().is_empty());
         assert_eq!(

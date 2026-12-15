@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::{Comment, HydratedIssue, Issue, Knowledge};
+use super::{ClaimKind, Comment, HydratedIssue, Issue, Knowledge};
 use crate::id::EventId;
 use crate::json::Value;
 
@@ -60,16 +60,33 @@ impl<'a> ClaimLocation<'a> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PlacedTip {
+    pub(crate) event: EventId,
+    pub(crate) place: Arc<Value>,
+}
+
+impl PlacedTip {
+    pub(crate) fn new(event: EventId, place: Option<&Arc<Value>>) -> Option<Self> {
+        Some(Self {
+            event,
+            place: valid_work_tip(place)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ReleasedWork {
     pub(crate) event: EventId,
+    pub(crate) claim: EventId,
+    pub(crate) kind: ClaimKind,
     pub(crate) owner: Arc<str>,
-    pub(crate) tip: Option<Arc<Value>>,
+    pub(crate) tip: Option<PlacedTip>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct IssueWork {
-    pub(crate) confirmed: Option<Arc<Value>>,
-    pub(crate) provisional: Vec<(EventId, Arc<Value>)>,
+    pub(crate) confirmed: Option<PlacedTip>,
+    pub(crate) provisional: Vec<(EventId, PlacedTip)>,
     pub(crate) confirmed_epoch: Option<EventId>,
     pub(crate) released: Vec<ReleasedWork>,
 }
@@ -80,49 +97,74 @@ fn valid_work_tip(place: Option<&Arc<Value>>) -> Option<Arc<Value>> {
         .map(Arc::clone)
 }
 
-fn advance_if_same_branch(slot: &mut Option<Arc<Value>>, place: Option<&Arc<Value>>) {
-    let Some(current) = slot
-        .as_deref()
-        .and_then(WorkTip::of)
-        .and_then(|tip| tip.branch)
-    else {
+fn advance_placed_same_branch(existing: &mut PlacedTip, place: Option<&Arc<Value>>) {
+    let Some(current) = WorkTip::of(&existing.place).and_then(|tip| tip.branch) else {
         return;
     };
-    let Some(place) = valid_work_tip(place) else {
+    let Some(next) = valid_work_tip(place) else {
         return;
     };
-    if WorkTip::of(&place).and_then(|tip| tip.branch) == Some(current) {
-        *slot = Some(place);
+    if WorkTip::of(&next).and_then(|tip| tip.branch) == Some(current) {
+        existing.place = next;
     }
 }
 
 impl IssueWork {
+    pub(crate) fn causal_events(&self) -> impl Iterator<Item = EventId> + '_ {
+        self.confirmed
+            .iter()
+            .map(|tip| tip.event)
+            .chain(
+                self.provisional
+                    .iter()
+                    .flat_map(|(claim_id, tip)| [*claim_id, tip.event]),
+            )
+            .chain(self.confirmed_epoch)
+            .chain(self.released.iter().flat_map(|released| {
+                [
+                    Some(released.event),
+                    Some(released.claim),
+                    released.tip.as_ref().map(|tip| tip.event),
+                ]
+                .into_iter()
+                .flatten()
+            }))
+    }
+
     pub(crate) fn start_confirmed(&mut self, claim_id: EventId, place: Option<&Arc<Value>>) {
-        self.confirmed = valid_work_tip(place);
+        self.confirmed = PlacedTip::new(claim_id, place);
         self.confirmed_epoch = Some(claim_id);
         self.released.clear();
     }
 
-    pub(crate) fn record_confirmed(&mut self, place: Option<&Arc<Value>>) {
-        if let Some(tip) = valid_work_tip(place) {
+    pub(crate) fn record_confirmed(&mut self, event: EventId, place: Option<&Arc<Value>>) {
+        if let Some(tip) = PlacedTip::new(event, place) {
             self.confirmed = Some(tip);
         }
     }
 
     pub(crate) fn advance_confirmed_same_branch(&mut self, place: Option<&Arc<Value>>) {
-        advance_if_same_branch(&mut self.confirmed, place);
+        if let Some(existing) = &mut self.confirmed {
+            advance_placed_same_branch(existing, place);
+        }
     }
 
-    pub(crate) fn take_confirmed(&mut self) -> Option<Arc<Value>> {
+    pub(crate) fn take_confirmed(&mut self) -> Option<PlacedTip> {
         self.confirmed.take()
     }
 
-    pub(crate) fn clear_confirmed(&mut self) {
+    pub(crate) fn end_confirmed(&mut self, ending_id: EventId) {
         self.confirmed = None;
+        self.confirmed_epoch = Some(ending_id);
     }
 
-    pub(crate) fn record_provisional(&mut self, claim_id: EventId, place: Option<&Arc<Value>>) {
-        let Some(tip) = valid_work_tip(place) else {
+    pub(crate) fn record_provisional(
+        &mut self,
+        claim_id: EventId,
+        event: EventId,
+        place: Option<&Arc<Value>>,
+    ) {
+        let Some(tip) = PlacedTip::new(event, place) else {
             return;
         };
         match self
@@ -149,17 +191,12 @@ impl IssueWork {
         else {
             return;
         };
-        let Some((_, existing)) = self.provisional.get_mut(at) else {
-            return;
-        };
-        let mut slot = Some(Arc::clone(existing));
-        advance_if_same_branch(&mut slot, place);
-        if let Some(updated) = slot {
-            *existing = updated;
+        if let Some((_, existing)) = self.provisional.get_mut(at) {
+            advance_placed_same_branch(existing, place);
         }
     }
 
-    pub(crate) fn take_provisional(&mut self, claim_id: EventId) -> Option<Arc<Value>> {
+    pub(crate) fn take_provisional(&mut self, claim_id: EventId) -> Option<PlacedTip> {
         let Ok(at) = self
             .provisional
             .binary_search_by_key(&claim_id, |(id, _)| *id)
@@ -176,13 +213,16 @@ impl IssueWork {
     pub(crate) fn release_confirmed(
         &mut self,
         release_id: EventId,
+        claim_id: EventId,
         owner: Arc<str>,
-        tip: Option<Arc<Value>>,
+        tip: Option<PlacedTip>,
     ) {
         self.confirmed_epoch = Some(release_id);
         self.released.clear();
         self.released.push(ReleasedWork {
             event: release_id,
+            claim: claim_id,
+            kind: ClaimKind::Confirmed,
             owner,
             tip,
         });
@@ -191,9 +231,10 @@ impl IssueWork {
     pub(crate) fn release_provisional(
         &mut self,
         release_id: EventId,
+        claim_id: EventId,
         claim_ids: &[EventId],
         owner: Arc<str>,
-        tip: Option<Arc<Value>>,
+        tip: Option<PlacedTip>,
         k: &Knowledge,
     ) {
         if let Some(epoch) = self.confirmed_epoch
@@ -205,6 +246,8 @@ impl IssueWork {
             .retain(|old| !claim_ids.iter().any(|id| k.saw(*id, old.event)));
         let entry = ReleasedWork {
             event: release_id,
+            claim: claim_id,
+            kind: ClaimKind::Provisional,
             owner,
             tip,
         };
@@ -223,16 +266,17 @@ impl IssueWork {
 
     pub(crate) fn record_released_if_owner(
         &mut self,
+        event: EventId,
         who: &str,
         place: Option<&Arc<Value>>,
         mut seen: impl FnMut(EventId) -> bool,
     ) {
-        let Some(tip) = valid_work_tip(place) else {
+        let Some(tip) = PlacedTip::new(event, place) else {
             return;
         };
         for released in &mut self.released {
             if *released.owner == *who && seen(released.event) {
-                released.tip = Some(Arc::clone(&tip));
+                released.tip = Some(tip.clone());
             }
         }
     }
@@ -244,16 +288,33 @@ impl IssueWork {
         mut seen: impl FnMut(EventId) -> bool,
     ) {
         for released in &mut self.released {
-            if *released.owner == *who && seen(released.event) {
-                advance_if_same_branch(&mut released.tip, place);
+            if *released.owner == *who
+                && seen(released.event)
+                && let Some(existing) = &mut released.tip
+            {
+                advance_placed_same_branch(existing, place);
             }
         }
     }
 
-    pub(crate) fn clear_released_seen(&mut self, mut seen: impl FnMut(EventId) -> bool) {
-        self.released.retain(|released| !seen(released.event));
-        if self.confirmed_epoch.is_some_and(&mut seen) {
-            self.confirmed_epoch = None;
+    pub(crate) fn clear_released_on_close(&mut self, mut seen: impl FnMut(EventId) -> bool) {
+        self.released
+            .retain(|released| !seen(released.event) && !seen(released.claim));
+    }
+
+    pub(crate) fn clear_on_reopen(&mut self, mut seen: impl FnMut(EventId) -> bool) {
+        if self.confirmed.as_ref().is_some_and(|tip| seen(tip.event)) {
+            self.confirmed = None;
+        }
+        self.provisional.retain(|(_, tip)| !seen(tip.event));
+        self.released.retain(|released| {
+            !seen(released.event)
+                && !(released.kind == ClaimKind::Confirmed && seen(released.claim))
+        });
+        for released in &mut self.released {
+            if released.tip.as_ref().is_some_and(|tip| seen(tip.event)) {
+                released.tip = None;
+            }
         }
     }
 
@@ -262,7 +323,7 @@ impl IssueWork {
             .provisional
             .binary_search_by_key(&claim_id, |(id, _)| *id)
             .ok()?;
-        self.provisional.get(at).map(|(_, tip)| tip.as_ref())
+        self.provisional.get(at).map(|(_, tip)| tip.place.as_ref())
     }
 }
 
@@ -311,8 +372,8 @@ impl Issue {
 
     pub fn confirmed_location(&self) -> Option<ClaimLocation<'_>> {
         let held = self.claim.as_deref()?;
-        if let Some(place) = self.work.confirmed.as_deref() {
-            return Some(ClaimLocation::of_place(place));
+        if let Some(tip) = self.work.confirmed.as_ref() {
+            return Some(ClaimLocation::of_place(tip.place.as_ref()));
         }
         Some(
             held.where_
@@ -324,7 +385,10 @@ impl Issue {
 
     pub fn confirmed_work_tip(&self) -> Option<WorkTip<'_>> {
         self.claim.as_deref()?;
-        self.work.confirmed.as_deref().and_then(WorkTip::of)
+        self.work
+            .confirmed
+            .as_ref()
+            .and_then(|tip| WorkTip::of(tip.place.as_ref()))
     }
 
     pub fn confirmed_work_tip_since_created(&self) -> Option<WorkTip<'_>> {
@@ -353,7 +417,10 @@ impl Issue {
 
     pub fn released_work_tip(&self) -> Option<WorkTip<'_>> {
         match self.work.released.as_slice() {
-            [only] => only.tip.as_deref().and_then(WorkTip::of),
+            [only] => only
+                .tip
+                .as_ref()
+                .and_then(|tip| WorkTip::of(tip.place.as_ref())),
             _ => None,
         }
     }

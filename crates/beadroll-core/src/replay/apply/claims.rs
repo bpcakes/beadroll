@@ -6,8 +6,8 @@ use crate::id::EventId;
 use crate::json::Value;
 use crate::op::{Claiming, Ending, IntegerField, OpName};
 use crate::state::{
-    Claim, ClaimEnding, EndedClaim, Issue, LostClaim, Provisional, ReleasedOffline, ReopenNote,
-    Target, ValueField,
+    Claim, ClaimEnding, EndedClaim, Issue, LostClaim, PlacedTip, Provisional, ReleasedOffline,
+    ReopenNote, Target, ValueField,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,7 +47,7 @@ pub(super) fn claim(
     let who = c.who;
     if claiming.provisional() {
         if c.claim.is_some_and(|held| held.mine) {
-            issue.work.record_confirmed(c.place);
+            issue.work.record_confirmed(c.eid, c.place);
         } else {
             remove_provisional_for_owner(issue, who);
             issue.provisional_claims.push(Provisional {
@@ -58,7 +58,7 @@ pub(super) fn claim(
                 thread: actor_name(c, "thread"),
                 where_: c.place.cloned(),
             });
-            issue.work.record_provisional(c.eid, c.place);
+            issue.work.record_provisional(c.eid, c.eid, c.place);
             if c.claim.is_none() {
                 c.write_status(issue, "in_progress", None, &[]);
             }
@@ -107,7 +107,7 @@ pub(super) fn claim(
         });
         return Ok(false);
     } else {
-        issue.work.record_confirmed(c.place);
+        issue.work.record_confirmed(c.eid, c.place);
     }
     Ok(true)
 }
@@ -125,11 +125,11 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
             .as_ref()
             .map_or_else(|| c.name(c.who), |claim| Arc::clone(&claim.owner));
         if held.mine {
-            issue.work.record_confirmed(c.place);
+            issue.work.record_confirmed(c.eid, c.place);
         }
         let tip = issue.work.take_confirmed();
         end_claim(c, issue, ClaimEnding::Release, ending.reason.as_deref());
-        issue.work.release_confirmed(c.eid, owner, tip);
+        issue.work.release_confirmed(c.eid, held.id, owner, tip);
         c.write_status(issue, "open", None, &[held.id]);
         c.write(issue, ValueField::ASSIGNEE, before, &[held.id]);
     } else if issue.provisional_claims.iter().any(|p| *p.owner == *c.who) {
@@ -156,13 +156,20 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
                 reason: reason.clone(),
             });
         }
-        if let Some(place) = c.place.filter(|p| crate::state::WorkTip::of(p).is_some()) {
-            last_tip = Some(Arc::clone(place));
+        if let Some(tip) = PlacedTip::new(c.eid, c.place) {
+            last_tip = Some(tip);
         }
-        if c.claim.is_none() {
-            issue
-                .work
-                .release_provisional(c.eid, &claim_ids, c.name(c.who), last_tip, c.k);
+        if c.claim.is_none()
+            && let Some(&claim_id) = claim_ids.last()
+        {
+            issue.work.release_provisional(
+                c.eid,
+                claim_id,
+                &claim_ids,
+                c.name(c.who),
+                last_tip,
+                c.k,
+            );
             if issue.provisional_claims.is_empty() {
                 c.write_status(issue, "open", None, &[]);
             }
@@ -207,6 +214,9 @@ pub(super) fn close(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending, kind: Endin
         issue
             .work
             .clear_provisional_where(|id| c.k.saw_at(c.at, id));
+        issue
+            .work
+            .clear_released_on_close(|id| c.k.saw_at(c.at, id));
         if let Some(place) = c.place {
             issue.closed_on = Some(std::sync::Arc::clone(place));
         }
@@ -217,10 +227,7 @@ pub(super) fn close(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending, kind: Endin
 pub(super) fn reopen(c: &Ctx<'_>, issue: &mut Issue, reason: Option<&str>) -> bool {
     c.write_status(issue, "open", None, &[]);
     issue.closed_on = None;
-    issue.work.clear_released_seen(|id| c.k.saw_at(c.at, id));
-    issue
-        .work
-        .clear_provisional_where(|id| c.k.saw_at(c.at, id));
+    issue.work.clear_on_reopen(|id| c.k.saw_at(c.at, id));
     if let Some(text) = reason.filter(|text| !text.is_empty()) {
         issue.note_reopen(ReopenNote {
             event: c.eid,
@@ -267,7 +274,7 @@ fn remove_provisional_for_owner(issue: &mut Issue, who: &str) {
 
 fn end_claim(c: &Ctx<'_>, issue: &mut Issue, how: ClaimEnding, reason: Option<&str>) {
     if let Some(claim) = issue.claim.take() {
-        issue.work.clear_confirmed();
+        issue.work.end_confirmed(c.eid);
         issue.ended(EndedClaim {
             claim: *claim,
             ending: c.eid,

@@ -2,7 +2,8 @@ use super::super::codec::{Reader, Unreadable, Writer};
 use super::super::text_codec::{read_offline, write_offline};
 use crate::json::{Int, Value};
 use crate::state::{
-    Claim, ClaimEnding, Ended, Issue, IssueWork, Provisional, ReleasedWork, Unconfirmed,
+    Claim, ClaimEnding, ClaimKind, Ended, Issue, IssueWork, PlacedTip, Provisional, ReleasedWork,
+    Unconfirmed,
 };
 
 pub(super) struct Ownership {
@@ -52,25 +53,54 @@ pub(super) fn read_unconfirmed(r: &mut Reader<'_>) -> Result<Vec<Unconfirmed>, U
     })
 }
 
+fn write_placed_tip(w: &mut Writer, tip: &PlacedTip) {
+    w.id(tip.event);
+    w.shared(&tip.place);
+}
+
+fn read_placed_tip(r: &mut Reader<'_>) -> Result<PlacedTip, Unreadable> {
+    Ok(PlacedTip {
+        event: r.id()?,
+        place: r.shared()?,
+    })
+}
+
+fn write_claim_kind(w: &mut Writer, kind: ClaimKind) {
+    w.byte(match kind {
+        ClaimKind::Confirmed => 0,
+        ClaimKind::Provisional => 1,
+    });
+}
+
+fn read_claim_kind(r: &mut Reader<'_>) -> Result<ClaimKind, Unreadable> {
+    match r.byte()? {
+        0 => Ok(ClaimKind::Confirmed),
+        1 => Ok(ClaimKind::Provisional),
+        _ => Err(Unreadable("a claim kind")),
+    }
+}
+
 pub(super) fn write_work(w: &mut Writer, work: &IssueWork) {
-    w.optional_shared(work.confirmed.as_ref());
+    w.optional(work.confirmed.as_ref(), write_placed_tip);
     w.count(work.provisional.len());
     for (claim_id, tip) in &work.provisional {
         w.id(*claim_id);
-        w.shared(tip);
+        write_placed_tip(w, tip);
     }
     w.optional_id(work.confirmed_epoch);
     w.count(work.released.len());
     for released in &work.released {
         w.id(released.event);
+        w.id(released.claim);
+        write_claim_kind(w, released.kind);
         w.name(&released.owner);
-        w.optional_shared(released.tip.as_ref());
+        w.optional(released.tip.as_ref(), write_placed_tip);
     }
 }
 
 pub(super) fn read_work(r: &mut Reader<'_>) -> Result<IssueWork, Unreadable> {
-    let confirmed = r.optional_shared()?;
-    let provisional = r.list(|r| Ok((r.id()?, r.shared()?)))?;
+    let confirmed = r.optional(read_placed_tip)?;
+    let provisional = r.list(|r| Ok((r.id()?, read_placed_tip(r)?)))?;
     if !provisional.windows(2).all(|pair| pair[0].0 < pair[1].0) {
         return Err(Unreadable("provisional work"));
     }
@@ -78,8 +108,10 @@ pub(super) fn read_work(r: &mut Reader<'_>) -> Result<IssueWork, Unreadable> {
     let released = r.list(|r| {
         Ok(ReleasedWork {
             event: r.id()?,
+            claim: r.id()?,
+            kind: read_claim_kind(r)?,
             owner: r.name()?,
-            tip: r.optional_shared()?,
+            tip: r.optional(read_placed_tip)?,
         })
     })?;
     if !released

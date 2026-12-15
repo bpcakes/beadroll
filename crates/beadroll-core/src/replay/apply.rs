@@ -195,7 +195,7 @@ fn record_holder_comment_tip(c: &Ctx<'_>, issue: &mut Issue) {
     if let Some(held) = issue.claim.as_deref()
         && *held.owner == *c.who
     {
-        issue.work.record_confirmed(c.place);
+        issue.work.record_confirmed(c.eid, c.place);
         return;
     }
     let provisional_ids: Vec<EventId> = issue
@@ -206,14 +206,14 @@ fn record_holder_comment_tip(c: &Ctx<'_>, issue: &mut Issue) {
         .collect();
     if !provisional_ids.is_empty() {
         for id in provisional_ids {
-            issue.work.record_provisional(id, c.place);
+            issue.work.record_provisional(id, c.eid, c.place);
         }
         return;
     }
     if issue.claim.is_none() {
         issue
             .work
-            .record_released_if_owner(c.who, c.place, |event| c.k.saw_at(c.at, event));
+            .record_released_if_owner(c.eid, c.who, c.place, |event| c.k.saw_at(c.at, event));
     }
 }
 
