@@ -87,7 +87,8 @@ pub(super) fn write_work(w: &mut Writer, work: &IssueWork) {
         w.id(*claim_id);
         write_placed_tip(w, tip);
     }
-    w.optional_id(work.confirmed_epoch);
+    w.optional_id(work.confirmed_claim);
+    w.ids(work.confirmed_endings.iter());
     w.count(work.released.len());
     for released in &work.released {
         w.id(released.event);
@@ -104,7 +105,13 @@ pub(super) fn read_work(r: &mut Reader<'_>) -> Result<IssueWork, Unreadable> {
     if !provisional.windows(2).all(|pair| pair[0].0 < pair[1].0) {
         return Err(Unreadable("provisional work"));
     }
-    let confirmed_epoch = r.optional_id()?;
+    let confirmed_claim = r.optional_id()?;
+    let confirmed_endings = r.ids()?;
+    if !confirmed_endings.windows(2).all(|pair| pair[0] < pair[1])
+        || (confirmed_claim.is_none() && !confirmed_endings.is_empty())
+    {
+        return Err(Unreadable("confirmed endings"));
+    }
     let released = r.list(|r| {
         Ok(ReleasedWork {
             event: r.id()?,
@@ -123,7 +130,8 @@ pub(super) fn read_work(r: &mut Reader<'_>) -> Result<IssueWork, Unreadable> {
     Ok(IssueWork {
         confirmed,
         provisional,
-        confirmed_epoch,
+        confirmed_claim,
+        confirmed_endings,
         released,
     })
 }
@@ -173,5 +181,56 @@ fn read_int(r: &mut Reader<'_>) -> Result<Int, Unreadable> {
     match r.value()? {
         Value::Int(n) => Ok(n),
         _ => Err(Unreadable("an integer")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{read_work, write_work};
+    use crate::id::EventId;
+    use crate::projection::codec::{Reader, Unreadable, Writer};
+    use crate::state::IssueWork;
+
+    fn id(n: u128) -> EventId {
+        EventId::from_u128(n)
+    }
+
+    fn roundtrip(work: &IssueWork) -> Result<IssueWork, Unreadable> {
+        let mut w = Writer::default();
+        write_work(&mut w, work);
+        let bytes = w.finish();
+        let mut r = Reader::new(&bytes);
+        read_work(&mut r)
+    }
+
+    #[test]
+    fn work_codec_roundtrips_and_validates_confirmed_endings() {
+        let valid = IssueWork {
+            confirmed_claim: Some(id(2)),
+            confirmed_endings: vec![id(3), id(4)],
+            ..IssueWork::default()
+        };
+        assert_eq!(roundtrip(&valid), Ok(valid));
+
+        let duplicate = IssueWork {
+            confirmed_claim: Some(id(2)),
+            confirmed_endings: vec![id(3), id(3)],
+            ..IssueWork::default()
+        };
+        assert_eq!(roundtrip(&duplicate), Err(Unreadable("confirmed endings")));
+
+        let descending = IssueWork {
+            confirmed_claim: Some(id(2)),
+            confirmed_endings: vec![id(4), id(3)],
+            ..IssueWork::default()
+        };
+        assert_eq!(roundtrip(&descending), Err(Unreadable("confirmed endings")));
+
+        let orphan = IssueWork {
+            confirmed_claim: None,
+            confirmed_endings: vec![id(3)],
+            ..IssueWork::default()
+        };
+        assert_eq!(roundtrip(&orphan), Err(Unreadable("confirmed endings")));
     }
 }

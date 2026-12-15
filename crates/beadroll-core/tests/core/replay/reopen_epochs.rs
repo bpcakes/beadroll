@@ -305,3 +305,176 @@ fn confirmed_close_and_reopen_endings_block_concurrent_offline_claims_that_obser
         );
     }
 }
+
+fn assert_compacted_conflict(mut before: Vec<Json>, r2: Json, retained: &[u64]) {
+    let old = Some(WorkTip {
+        branch: Some("feat/old"),
+        commit: "old",
+    });
+    let proj = project(journal(&before)).unwrap();
+    for &event in retained {
+        assert!(proj.retains(uid(event)));
+    }
+    assert_eq!(proj.state().issue(uid(1)).unwrap().released_work_tip(), old);
+    let (encoded, _) = proj.encode(0);
+    let texts = encoded.texts.clone();
+    let warm = extend_with(
+        Projection::decode(encoded).unwrap(),
+        &texts,
+        &[("r2", r2.clone())],
+    );
+    let warm_issue = warm.state().issue(uid(1)).unwrap();
+    assert_eq!(warm_issue.status(), "open");
+    assert!(!warm.state().disputed(warm_issue, Field::Status));
+    assert!(warm_issue.claim().is_none());
+    assert_eq!(warm_issue.released_work_tip(), None);
+
+    before.push(r2);
+    let cold = state(&before);
+    let cold_issue = cold.issue(uid(1)).unwrap();
+    assert_eq!(cold_issue.status(), "open");
+    assert!(!cold.disputed(cold_issue, Field::Status));
+    assert!(cold_issue.claim().is_none());
+    assert_eq!(cold_issue.released_work_tip(), None);
+}
+
+#[test]
+fn concurrent_reopens_preserve_both_endings_and_conflict_on_independent_releases() {
+    for (o1, o2) in [(3u64, 4u64), (4, 3)] {
+        let mut before = base_events();
+        before.extend([
+            placed(
+                ev(2, "r1", "a", &[1], "claim", online()),
+                Some(at("feat/a", "a1")),
+            ),
+            placed(ev(o1, "r1", "a", &[2], "reopen", json!({})), None),
+            placed(ev(o2, "r2", "b", &[2], "reopen", json!({})), None),
+            placed(
+                ev(5, "r1", "p1", &[o1], "claim", offline()),
+                Some(at("feat/old", "old")),
+            ),
+            placed(
+                ev(6, "r2", "p2", &[o2], "claim", offline()),
+                Some(at("feat/wip", "wip")),
+            ),
+            placed(ev(7, "r1", "p1", &[5], "release", json!({})), None),
+        ]);
+        let r2 = placed(ev(8, "r2", "p2", &[6, 7], "release", json!({})), None);
+        assert_compacted_conflict(before, r2, &[2, o1, o2]);
+
+        let mut stale_events = base_events();
+        stale_events.extend([
+            placed(
+                ev(2, "r1", "a", &[1], "claim", online()),
+                Some(at("feat/a", "a1")),
+            ),
+            placed(ev(o1, "r1", "a", &[2], "reopen", json!({})), None),
+            placed(ev(o2, "r2", "b", &[2], "reopen", json!({})), None),
+            placed(
+                ev(5, "r3", "p0", &[2], "claim", offline()),
+                Some(at("feat/stale", "stale")),
+            ),
+            placed(ev(6, "r3", "p0", &[5, o1, o2], "release", json!({})), None),
+        ]);
+        assert_eq!(
+            state(&stale_events)
+                .issue(uid(1))
+                .unwrap()
+                .released_work_tip(),
+            None
+        );
+    }
+}
+
+#[test]
+fn concurrent_release_and_reopen_preserve_both_endings_across_orders() {
+    for (ra, o) in [(3u64, 4u64), (4, 3)] {
+        let mut before = base_events();
+        before.extend([
+            placed(
+                ev(2, "r1", "a", &[1], "claim", online()),
+                Some(at("feat/a", "a1")),
+            ),
+            placed(
+                ev(ra, "r1", "a", &[2], "release", json!({"claim": (id(2))})),
+                Some(at("feat/a", "a2")),
+            ),
+            placed(ev(o, "r2", "b", &[2], "reopen", json!({})), None),
+            placed(
+                ev(5, "r1", "p1", &[ra], "claim", offline()),
+                Some(at("feat/old", "old")),
+            ),
+            placed(
+                ev(6, "r2", "p2", &[o], "claim", offline()),
+                Some(at("feat/wip", "wip")),
+            ),
+            placed(ev(7, "r1", "p1", &[5], "release", json!({})), None),
+        ]);
+        let r2 = placed(ev(8, "r2", "p2", &[6, 7], "release", json!({})), None);
+        assert_compacted_conflict(before, r2, &[2, ra, o]);
+    }
+
+    for (x, o1, o2) in [(3u64, 5u64, 4u64), (4, 5, 3)] {
+        let mut before = base_events();
+        before.extend([
+            placed(
+                ev(2, "r1", "a", &[1], "claim", online()),
+                Some(at("feat/a", "a1")),
+            ),
+            placed(
+                ev(
+                    x,
+                    "r1",
+                    "a",
+                    &[2],
+                    "close",
+                    json!({"claim": (id(2)), "reason": "done"}),
+                ),
+                Some(at("main", "m1")),
+            ),
+            placed(ev(o1, "r1", "a", &[x], "reopen", json!({})), None),
+            placed(ev(o2, "r2", "b", &[2], "reopen", json!({})), None),
+            placed(
+                ev(6, "r1", "p1", &[o1], "claim", offline()),
+                Some(at("feat/old", "old")),
+            ),
+            placed(
+                ev(7, "r2", "p2", &[o2], "claim", offline()),
+                Some(at("feat/wip", "wip")),
+            ),
+            placed(ev(8, "r1", "p1", &[6], "release", json!({})), None),
+        ]);
+        let r2 = placed(ev(9, "r2", "p2", &[7, 8], "release", json!({})), None);
+        assert_compacted_conflict(before, r2, &[2, x, o2]);
+    }
+
+    for (o1, b, ob, o2, p2, r2) in [
+        (3u64, 4u64, 5u64, 6u64, 7u64, 8u64),
+        (6, 7, 8, 3, 4, 5),
+        (3, 5, 7, 4, 6, 8),
+    ] {
+        let mut events = base_events();
+        events.extend([
+            placed(
+                ev(2, "r1", "a", &[1], "claim", online()),
+                Some(at("feat/a", "a1")),
+            ),
+            placed(ev(o1, "r1", "a", &[2], "reopen", json!({})), None),
+            placed(
+                ev(b, "r1", "b", &[o1], "claim", online()),
+                Some(at("feat/b", "b1")),
+            ),
+            placed(ev(ob, "r1", "b", &[b], "reopen", json!({})), None),
+            placed(ev(o2, "r2", "c", &[2], "reopen", json!({})), None),
+            placed(
+                ev(p2, "r2", "p2", &[o2], "claim", offline()),
+                Some(at("feat/old", "old")),
+            ),
+            placed(ev(r2, "r2", "p2", &[p2], "release", json!({})), None),
+        ]);
+        assert_eq!(
+            state(&events).issue(uid(1)).unwrap().released_work_tip(),
+            None
+        );
+    }
+}

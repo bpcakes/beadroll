@@ -118,6 +118,11 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
     if named_id.is_some_and(|named| c.superseded.contains(&named)) {
         return c.stale(issue, OpName::Release, named.cloned());
     }
+    if named_id.is_some_and(|named| Some(named) == issue.work.confirmed_claim) {
+        issue
+            .work
+            .record_confirmed_ending(c.eid, |id| c.k.saw_at(c.at, id));
+    }
     if let Some(held) = c.claim.filter(|held| Some(held.id) == named_id) {
         let before = assignee_before(issue);
         let owner = issue
@@ -183,9 +188,16 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
 pub(super) fn close(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending, kind: EndingKind) -> bool {
     let named = ending.claim.as_ref().filter(|named| !named.is_empty());
     let named_id = named.and_then(Target::id);
-    let current = c.claim.is_some_and(|held| Some(held.id) == named_id);
-    if named.is_some() && (named_id.is_some_and(|named| c.superseded.contains(&named)) || !current)
+    let superseded = named_id.is_some_and(|named| c.superseded.contains(&named));
+    if !superseded
+        && (named.is_none() || named_id.is_some_and(|id| Some(id) == issue.work.confirmed_claim))
     {
+        issue
+            .work
+            .record_confirmed_ending(c.eid, |id| c.k.saw_at(c.at, id));
+    }
+    let current = c.claim.is_some_and(|held| Some(held.id) == named_id);
+    if named.is_some() && (superseded || !current) {
         return c.stale(issue, kind.op(), named.cloned());
     }
     let supersede: Vec<EventId> = named_id.into_iter().collect();
@@ -228,6 +240,9 @@ pub(super) fn reopen(c: &Ctx<'_>, issue: &mut Issue, reason: Option<&str>) -> bo
     c.write_status(issue, "open", None, &[]);
     issue.closed_on = None;
     issue.work.clear_on_reopen(|id| c.k.saw_at(c.at, id));
+    issue
+        .work
+        .record_confirmed_ending(c.eid, |id| c.k.saw_at(c.at, id));
     if let Some(text) = reason.filter(|text| !text.is_empty()) {
         issue.note_reopen(ReopenNote {
             event: c.eid,
@@ -274,7 +289,10 @@ fn remove_provisional_for_owner(issue: &mut Issue, who: &str) {
 
 fn end_claim(c: &Ctx<'_>, issue: &mut Issue, how: ClaimEnding, reason: Option<&str>) {
     if let Some(claim) = issue.claim.take() {
-        issue.work.end_confirmed(c.eid);
+        issue.work.clear_confirmed();
+        issue
+            .work
+            .record_confirmed_ending(c.eid, |id| c.k.saw_at(c.at, id));
         issue.ended(EndedClaim {
             claim: *claim,
             ending: c.eid,
