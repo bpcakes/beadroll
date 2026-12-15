@@ -8,12 +8,14 @@ use beadroll_store::{view_after_write, view_written_selecting};
 use beadroll_sync::{Coordinated, NetworkMode, Tx, coordinated_until_answered_with_state};
 
 use super::bundle::{GitContext, build_context, context_uids, issue_commit};
-use super::list::{FilterArgs, ReadyScope, ready_in, validate_ready_filters};
+use super::list::{
+    FilterArgs, LandedResolution, ReadyScope, detect_landed_ready, ready_in, validate_ready_filters,
+};
 use super::ownership::{ClaimStep, claim_note, claimed_line, command_signature, still_holds};
 use super::show::ShownItem;
 use super::{
-    CONTEXT_FIELDS, Context, DETAIL_FIELDS, Failure, IssueRef, OwnershipArgs, Reply, Retryability,
-    need_tracker, parse_fields, recognized_claim_next,
+    CONTEXT_FIELDS, Context, DETAIL_FIELDS, Failure, IssueRef, OutputMode, OwnershipArgs, Reply,
+    Retryability, need_tracker, parse_fields, recognized_claim_next,
 };
 
 const NEXT_ATTEMPTS: usize = 5;
@@ -214,7 +216,17 @@ fn choose(
         .with_hint("retry the same claim --next command to pick the next ready issue"));
     }
     let ready = ready_in(st, scope, filters, Some(&me))?;
-    match ready.items.first() {
+    let landed = detect_landed_ready(
+        &ctx.ws.settings,
+        &ready.items,
+        LandedResolution::MembershipOnly,
+    );
+    let next = ready
+        .items
+        .iter()
+        .copied()
+        .find(|issue| !landed.contains(issue.uid()));
+    match next {
         Some(issue) => {
             let uid = issue.uid();
             *previous = Some((uid, issue.key().to_owned()));
@@ -222,6 +234,17 @@ fn choose(
                 uid,
                 prior_commit: issue_commit(issue),
             })
+        }
+        None if !ready.items.is_empty() => {
+            let note = match ctx.output {
+                OutputMode::Json => String::new(),
+                OutputMode::Human => format!(
+                    "Nothing is ready: {} already merged into {} (bead ready)",
+                    ready.items.len(),
+                    landed.default_branch(),
+                ),
+            };
+            Ok(Choice::Nothing(note))
         }
         None => Ok(Choice::Nothing(ready.otherwise.line(ctx.output)?)),
     }

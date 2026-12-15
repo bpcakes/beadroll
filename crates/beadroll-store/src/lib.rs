@@ -44,7 +44,10 @@ pub use journal::{
     receipt_files, remove, repair_tail, segment_files, sweep_pending, validated_attempt_path,
     write_attempt_file,
 };
-pub use landed::DefaultBranch;
+pub use landed::{
+    ClaimGitStatus, ClaimQuery, ClaimStatusReport, DefaultBranch, DefaultRefInfo, LandedCommit,
+    PostMergeAhead, RefLocation,
+};
 pub use memo::{FileKey, Memo, memo_path};
 pub use place::{
     capture_where, current_branch, merged_into_default, object_format, recent_commits,

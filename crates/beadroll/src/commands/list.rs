@@ -1,3 +1,4 @@
+mod landed;
 mod render;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -11,6 +12,7 @@ use beadroll_core::query::{IssueLeverage, Readiness, SortOrder, Subtree};
 use beadroll_core::state::{Issue, State};
 use beadroll_store::{Label, replica_id};
 
+pub(crate) use landed::{LandedReadySet, LandedResolution, detect_landed_ready};
 pub(crate) use render::leverage_tag;
 
 use super::args::{TextValidity, parse_priority_arg};
@@ -274,7 +276,7 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Reply, Failure>
     let limit = &args.filters.limit;
     let (shown, left_out, offset) = slice_window(items, &args.offset, limit);
     let reply = match ctx.output {
-        OutputMode::Human => render::human(&st, &shown, left_out, "No issues", None),
+        OutputMode::Human => render::human(&st, &shown, left_out, "No issues", None, None),
         OutputMode::Json => {
             let has_more = (offset as usize).saturating_add(shown.len()) < total;
             let page = Fields::new()
@@ -283,7 +285,7 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Reply, Failure>
                 .with("offset", offset)
                 .with("has_more", has_more)
                 .into_object();
-            render::json(&st, &shown, projected.as_deref(), None, Some(page))?
+            render::json(&st, &shown, projected.as_deref(), None, None, Some(page))?
         }
     };
     Ok(reply.answered_from(st))
@@ -306,6 +308,17 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Reply, Failur
     } = ready_in(&st, &scope, &args.filters, me.as_ref())?;
     let had_items = !items.is_empty();
     let (items, left_out) = first(items, &args.filters.limit);
+    let need_landed = match ctx.output {
+        OutputMode::Human => true,
+        OutputMode::Json => projected
+            .as_deref()
+            .is_none_or(|names| names.iter().any(|name| name == "landed")),
+    };
+    let landed = if need_landed {
+        detect_landed_ready(&ctx.ws.settings, &items, LandedResolution::WithMergeCommit)
+    } else {
+        LandedReadySet::default()
+    };
     let reply = match ctx.output {
         OutputMode::Human => {
             let nothing = if had_items {
@@ -313,7 +326,14 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Reply, Failur
             } else {
                 otherwise.line(ctx.output)?
             };
-            render::human(&st, &items, left_out, &nothing, metrics.as_ref())
+            render::human(
+                &st,
+                &items,
+                left_out,
+                &nothing,
+                metrics.as_ref(),
+                Some(&landed),
+            )
         }
         OutputMode::Json => {
             let metrics = match projected.as_deref() {
@@ -323,7 +343,14 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Reply, Failur
                 }
                 _ => metrics,
             };
-            render::json(&st, &items, projected.as_deref(), metrics.as_ref(), None)?
+            render::json(
+                &st,
+                &items,
+                projected.as_deref(),
+                metrics.as_ref(),
+                Some(&landed),
+                None,
+            )?
         }
     };
     Ok(reply.answered_from(st))

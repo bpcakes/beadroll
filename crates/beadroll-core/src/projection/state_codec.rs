@@ -17,7 +17,10 @@ use crate::state::{
 
 use dangling::{read_dangling, write_dangling};
 pub(super) use ownership::{read_claim, read_how, write_claim, write_how};
-use ownership::{read_ended, read_ownership, read_unconfirmed, write_ownership, write_unconfirmed};
+use ownership::{
+    read_ended, read_ownership, read_unconfirmed, read_work, write_ownership, write_unconfirmed,
+    write_work,
+};
 
 const NOWHERE: TextPlace = TextPlace {
     at: 0,
@@ -249,6 +252,7 @@ pub(super) fn write_issue(w: &mut Writer, issue: &Issue, place: TextPlace, knowl
     w.optional_shared(issue.origin.place.as_ref());
     w.optional_shared(issue.where_.as_ref());
     w.optional_shared(issue.closed_on.as_ref());
+    write_work(w, &issue.work);
     let stored = match &issue.texts {
         Texts::There(stored) => (**stored).clone(),
         Texts::Read(place) => summary(issue, *place),
@@ -316,6 +320,7 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
     };
     let where_ = r.optional_shared()?;
     let closed_on = r.optional_shared()?;
+    let work = read_work(r)?;
     let place = TextPlace {
         at: r.number()?,
         len: r.small()?,
@@ -353,6 +358,7 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
         origin,
         where_,
         closed_on,
+        work,
         texts: Texts::There(Box::new(Stored {
             place,
             tags,

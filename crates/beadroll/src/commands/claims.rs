@@ -1,12 +1,18 @@
+mod git;
+
 use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Value};
-use beadroll_core::state::{Claim, Issue, State, ThreadKey};
+use beadroll_core::state::{Claim, ClaimLocation, Issue, State, ThreadKey};
 use beadroll_core::text::str_of;
 use beadroll_core::time::event_time;
-use beadroll_store::{MetadataRead, machine_aliases};
+use beadroll_store::{
+    ClaimGitStatus, ClaimQuery, DefaultBranch, DefaultRefInfo, MetadataRead, machine_aliases,
+};
 
+use self::git::{ClaimGitView, ClaimPlace, git_footer_line, git_info_value};
 use super::{Context, Failure, Line, Reply, Tone, machine_name};
+use crate::cli::visible;
 
 pub(super) struct IssueOwners<'a> {
     pub(super) confirmed: Option<&'a str>,
@@ -17,7 +23,13 @@ pub(super) struct IssueOwners<'a> {
 impl<'a> IssueOwners<'a> {
     pub(super) fn of(issue: &'a Issue) -> Self {
         let (confirmed, branch) = match issue.claim() {
-            Some(held) => (Some(held.owner.as_ref()), held.branch()),
+            Some(held) => (
+                Some(held.owner.as_ref()),
+                issue
+                    .confirmed_location()
+                    .and_then(ClaimLocation::branch)
+                    .map(str::to_owned),
+            ),
             None => (None, issue.where_branch()),
         };
         let mut provisional: Vec<_> = issue
@@ -109,6 +121,16 @@ impl ActivityView {
     }
 }
 
+pub(crate) fn idle_span(minutes: f64) -> String {
+    if minutes < 60.0 {
+        format!("{minutes:.0}m")
+    } else if minutes < 2880.0 {
+        format!("{:.0}h", (minutes / 60.0).trunc())
+    } else {
+        format!("{:.0}d", (minutes / 1440.0).trunc())
+    }
+}
+
 struct ConfirmedClaim {
     id: String,
     title: Value,
@@ -119,7 +141,9 @@ struct ConfirmedClaim {
     generation: Int,
     since: String,
     branch: Value,
+    commit: Option<String>,
     activity: ActivityView,
+    git: Option<ClaimGitView>,
 }
 
 struct PendingClaim {
@@ -131,7 +155,7 @@ struct PendingClaim {
 }
 
 enum ClaimEntry {
-    Confirmed(ConfirmedClaim),
+    Confirmed(Box<ConfirmedClaim>),
     Pending(PendingClaim),
 }
 
@@ -150,7 +174,10 @@ impl From<ClaimEntry> for Value {
                     .with("since", row.since)
                     .with("branch", row.branch)
                     .with("state", "confirmed");
-                row.activity.append_to(fields).into_value()
+                row.activity
+                    .append_to(fields)
+                    .with_some("git", row.git.map(ClaimGitView::into_value))
+                    .into_value()
             }
             ClaimEntry::Pending(row) => Fields::new()
                 .with("id", row.id)
@@ -166,6 +193,7 @@ impl From<ClaimEntry> for Value {
 struct ClaimsResult {
     claims: Vec<Value>,
     last_sync: Value,
+    git: Option<Vec<DefaultRefInfo>>,
 }
 
 impl From<ClaimsResult> for Value {
@@ -173,6 +201,7 @@ impl From<ClaimsResult> for Value {
         Fields::new()
             .with("claims", Value::Array(result.claims))
             .with("last_sync", result.last_sync)
+            .with_some("git", result.git.as_deref().and_then(git_info_value))
             .into_value()
     }
 }
@@ -180,12 +209,7 @@ impl From<ClaimsResult> for Value {
 pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Reply, Failure> {
     let st = ctx.tracker_outline()?;
     let aliases = machine_aliases(&ctx.ws.settings);
-    let mut rows: Vec<Value> = Vec::new();
-    let mut lines: Vec<Line> = Vec::new();
-    let mut push = |entry: ClaimEntry| {
-        lines.push(line(&entry));
-        rows.push(Value::from(entry));
-    };
+    let mut entries: Vec<ClaimEntry> = Vec::new();
     for issue in st.issues_by_key() {
         let title = issue
             .read_field(Field::Title)?
@@ -200,14 +224,8 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Reply, Failure> {
                 held.id,
             );
             let machine = machine_name(&aliases, &held.machine);
-            let branch = held
-                .where_
-                .as_ref()
-                .filter(|place| place.truthy())
-                .and_then(|place| place.get("branch"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            push(ClaimEntry::Confirmed(ConfirmedClaim {
+            let (branch, commit) = effective_place(issue);
+            entries.push(ClaimEntry::Confirmed(Box::new(ConfirmedClaim {
                 id: issue.key().to_owned(),
                 title: title.clone(),
                 owner: held.owner.to_string(),
@@ -217,11 +235,13 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Reply, Failure> {
                 generation: held.generation.clone(),
                 since: held.since(),
                 branch,
+                commit,
                 activity: activity.view(now),
-            }));
+                git: None,
+            })));
         }
         for attempt in issue.provisional_claims() {
-            push(ClaimEntry::Pending(PendingClaim {
+            entries.push(ClaimEntry::Pending(PendingClaim {
                 id: issue.key().to_owned(),
                 title: title.clone(),
                 owner: Value::from(&*attempt.owner),
@@ -230,7 +250,7 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Reply, Failure> {
             }));
         }
         for pending in issue.unconfirmed() {
-            push(ClaimEntry::Pending(PendingClaim {
+            entries.push(ClaimEntry::Pending(PendingClaim {
                 id: issue.key().to_owned(),
                 title: title.clone(),
                 owner: Value::from(pending.by.as_str()),
@@ -238,6 +258,13 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Reply, Failure> {
                 state: format!("unconfirmed {}", pending.op),
             }));
         }
+    }
+    let git_info = attach_git_status(&ctx.ws.settings, &mut entries);
+    let mut lines: Vec<Line> = Vec::with_capacity(entries.len() + 2);
+    let mut rows: Vec<Value> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        lines.push(line(&entry));
+        rows.push(Value::from(entry));
     }
     let last_sync = ctx.ws.metadata(MetadataRead::Lenient)?.last_sync();
     if lines.is_empty() {
@@ -252,11 +279,82 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Reply, Failure> {
         Tone::Dim,
         format!("(as of this machine's last sync: {shown})"),
     ));
+    if let Some(bases) = &git_info
+        && let Some(footer) = git_footer_line(bases)
+    {
+        lines.push(footer);
+    }
     let result = ClaimsResult {
         claims: rows,
         last_sync,
+        git: git_info,
     };
     Ok(Reply::new(result, lines).answered_from(st))
+}
+
+fn effective_place(issue: &Issue) -> (Value, Option<String>) {
+    match issue
+        .confirmed_location()
+        .unwrap_or(ClaimLocation::Unplaced)
+    {
+        ClaimLocation::Branched { branch, commit } => {
+            (Value::from(branch), commit.map(str::to_owned))
+        }
+        ClaimLocation::Detached { commit } => (Value::Null, Some(commit.to_owned())),
+        ClaimLocation::Unplaced => (Value::Null, None),
+    }
+}
+
+fn attach_git_status(
+    settings: &beadroll_store::Settings,
+    entries: &mut [ClaimEntry],
+) -> Option<Vec<DefaultRefInfo>> {
+    let any_placed = entries.iter().any(|entry| match entry {
+        ClaimEntry::Confirmed(row) => row.branch.truthy() || row.commit.is_some(),
+        ClaimEntry::Pending(_) => false,
+    });
+    if !any_placed {
+        return None;
+    }
+    let default = DefaultBranch::find(settings).ok().flatten()?;
+    let confirmed_indices: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, entry)| matches!(entry, ClaimEntry::Confirmed(_)).then_some(idx))
+        .collect();
+    let queries: Vec<ClaimQuery<'_>> = confirmed_indices
+        .iter()
+        .filter_map(|&idx| match entries.get(idx)? {
+            ClaimEntry::Confirmed(row) => Some(ClaimQuery {
+                branch: row.branch.as_str().filter(|b| !b.is_empty()),
+                commit: row.commit.as_deref(),
+            }),
+            ClaimEntry::Pending(_) => None,
+        })
+        .collect();
+    let report = default.claim_status_report(&queries).ok()?;
+    let mut reported_any = false;
+    for (idx, status) in confirmed_indices.into_iter().zip(report.statuses) {
+        let Some(ClaimEntry::Confirmed(row)) = entries.get_mut(idx) else {
+            continue;
+        };
+        let has_place = row.branch.truthy() || row.commit.is_some();
+        match status {
+            ClaimGitStatus::DefaultBranch => {}
+            ClaimGitStatus::Unknown if !has_place => {}
+            other => {
+                reported_any = true;
+                row.git = Some(ClaimGitView {
+                    status: other,
+                    commit: row.commit.clone(),
+                });
+            }
+        }
+    }
+    if !reported_any || report.bases.is_empty() {
+        return None;
+    }
+    Some(report.bases)
 }
 
 fn head(text: &str) -> String {
@@ -282,7 +380,23 @@ fn line(row: &ClaimEntry) -> Line {
                 ),
             );
             if row.branch.truthy() {
-                out.push(Tone::Dim, format!("  on {}", str_of(&row.branch)));
+                out.push(Tone::Dim, format!("  on {}", visible(&str_of(&row.branch))));
+            }
+            if let Some(git) = &row.git {
+                let place = if row.branch.truthy() {
+                    ClaimPlace::Branched
+                } else {
+                    ClaimPlace::Detached
+                };
+                git.append_human(&mut out, place);
+            }
+            if let Some(idle) = &row.activity.idle_minutes
+                && idle.as_i128() >= 60
+            {
+                out.push(
+                    Tone::Dim,
+                    format!("  idle {}", idle_span(idle.as_i128() as f64)),
+                );
             }
             out
         }
@@ -300,78 +414,4 @@ fn line(row: &ClaimEntry) -> Line {
 }
 
 #[cfg(test)]
-mod tests {
-    use beadroll_core::id::EventId;
-    use beadroll_core::json::{Int, Value};
-    use beadroll_core::replay::replay;
-    use beadroll_test_support::events::{Event, id_at, journal};
-    use beadroll_test_support::json;
-
-    use super::{ClaimActivity, claims};
-    use crate::commands::{Context, OutputMode};
-    use crate::testing::{actor, tracker, workspace};
-
-    #[test]
-    fn thread_activity_clamps_future_timestamps_and_tracks_last_event() {
-        let init_id = id_at(1_790_000_000_000, 1);
-        let create_id = id_at(1_790_000_060_000, 2);
-        let later_id = id_at(1_790_000_180_000, 3);
-        let st = replay(journal(&[
-            Event::new(&init_id, "init").replica("0000aa01").json(),
-            Event::new(&create_id, "create")
-                .replica("0000aa01")
-                .deps(&[&init_id])
-                .data(json!({"key": "ex-1", "fields": {"title": "Task"}}))
-                .json(),
-            Event::new(&later_id, "comment")
-                .replica("0000aa01")
-                .actor(json!({"agent": "codex", "thread": "t-1"}))
-                .deps(&[&create_id])
-                .issue(&create_id)
-                .data(json!({"text": "note"}))
-                .json(),
-        ]))
-        .unwrap();
-        let fallback = EventId::parse(&create_id).unwrap();
-        let expected_last = EventId::parse(&later_id).unwrap();
-
-        let recorded =
-            ClaimActivity::for_thread(&st, "0000aa01", Some("codex"), Some("t-1"), fallback);
-        assert_eq!(recorded.millis(), expected_last.millis());
-        assert_eq!(recorded.idle_minutes(1_790_000_000.0), 0.0);
-        assert_eq!(
-            recorded.view(1_790_000_000.0).idle_minutes,
-            Some(Int::from(0))
-        );
-        assert_eq!(recorded.idle_minutes(1_790_000_330.0), 2.0);
-        assert_eq!(
-            recorded.view(1_790_000_330.0).idle_minutes,
-            Some(Int::from(2))
-        );
-
-        let unseen =
-            ClaimActivity::for_thread(&st, "0000aa01", Some("codex"), Some("other"), fallback);
-        assert_eq!(unseen.millis(), fallback.millis());
-    }
-
-    #[test]
-    fn claims_clamps_idle_minutes_to_zero_under_clock_skew() {
-        let (sandbox, machine) = tracker();
-        let created = machine.expect_json(["create", "Skewed claim"]);
-        let key = created
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap()
-            .to_owned();
-        machine.bead(["claim", &key]);
-
-        let ws = workspace(&machine, sandbox.origin(), &[]);
-        let who = actor(&machine);
-        let ctx = Context::new(&ws, &who, OutputMode::Json);
-        let outcome = claims(&ctx, 0.0).expect("claims succeeds");
-        let result = outcome.result();
-        let listed = result.get("claims").and_then(Value::as_array).unwrap();
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].get("idle_minutes"), Some(&Value::from(0)));
-    }
-}
+mod tests;

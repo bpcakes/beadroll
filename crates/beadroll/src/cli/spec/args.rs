@@ -158,7 +158,7 @@ const CLAIM_IDS: ArgSpec = positional("ids", Nargs::OneOrMore)
 pub(super) const CLAIM: &[ArgSpec] = &[
     CLAIM_IDS,
     flag(&["--next"], "next")
-        .help("claim the first issue `bead ready [ID]` would list, judged on what the remote has now, and print it in full")
+        .help("claim the first unmerged issue `bead ready [ID]` would list, judged on what the remote has now, and print it in full")
         .signed_when_given(),
     opt(&["-t", "--type"], "type")
         .append()

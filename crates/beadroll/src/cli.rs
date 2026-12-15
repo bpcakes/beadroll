@@ -31,6 +31,7 @@ use beadroll_core::query::Edges;
 use beadroll_store::{Actor, Clock, Settings, detect_actor, find_workspace, nearest_harness};
 use beadroll_sync::{NetworkMode, publish_soon_at};
 use env::{colors_for, run_ps, settings};
+pub(crate) use output::visible;
 use output::{Stream, Unwritten, emit};
 use paint::Colors;
 use parse::{Globals, Namespace, Page, Parsed};

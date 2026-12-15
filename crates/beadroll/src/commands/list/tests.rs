@@ -14,7 +14,7 @@ fn unpublished_counts_follow_list_metadata_and_leave_ready_as_an_array() {
     let issues: Vec<_> = state.issues().collect();
     let names = ["title".to_owned()];
     let render = |page| {
-        render::json(&state, &issues, Some(&names), None, page)
+        render::json(&state, &issues, Some(&names), None, None, page)
             .unwrap()
             .with_unpublished(Some(Int::from(3)))
             .json

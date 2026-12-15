@@ -68,7 +68,7 @@ pub(crate) use args::{
     rpartition, split_args, split_comma_operands,
 };
 pub(crate) use bundle::{ContextArgs, GitContextMode, context};
-pub(crate) use claims::{ActivityView, ClaimActivity, claims};
+pub(crate) use claims::{ActivityView, ClaimActivity, claims, idle_span};
 pub(crate) use comments::{CommentArgs, comments};
 pub(crate) use conflicts::{ResolveArgs, conflicts, resolve as resolve_conflict};
 pub(crate) use context::{Context, OutputMode};

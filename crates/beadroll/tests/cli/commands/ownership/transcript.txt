@@ -335,7 +335,7 @@ Top ready: ow-5 [P2] Offline claim settled.
               bead tree [ID]   bead stats [ID]   bead claims
                                           hierarchy, health counts, and who holds what
 2. Take it    bead claim --next [ID] [--sort leverage] [--context]
-                                          claim the first ready issue as the remote has it now and print it in full
+                                          claim the first unmerged ready issue as the remote has it now and print it in full
               bead claim ID               exclusive once the remote accepts it; ALREADY_CLAIMED: pick another
 3. Work       bead comments add ID "..."  progress and decisions, for the next session and other agents
               bead update ID --notes "..." | --add-label L | --parent P
@@ -535,7 +535,7 @@ Top ready: ow-1 [P1] Released, ow-5 [P2] Offline claim settled, ow-7 [P2] Reopen
               bead tree [ID]   bead stats [ID]   bead claims
                                           hierarchy, health counts, and who holds what
 2. Take it    bead claim --next [ID] [--sort leverage] [--context]
-                                          claim the first ready issue as the remote has it now and print it in full
+                                          claim the first unmerged ready issue as the remote has it now and print it in full
               bead claim ID               exclusive once the remote accepts it; ALREADY_CLAIMED: pick another
 3. Work       bead comments add ID "..."  progress and decisions, for the next session and other agents
               bead update ID --notes "..." | --add-label L | --parent P
