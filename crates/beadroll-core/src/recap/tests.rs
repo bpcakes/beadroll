@@ -286,3 +286,52 @@ fn placed_frontier_omits_events_waiting_for_a_missing_cause() {
     let after = unseen(complete.settled().unwrap(), Window::After(&placed));
     assert_eq!((after.events, after.frontier), (vec![b, c], vec![c]));
 }
+
+#[test]
+fn reverse_rows_give_sorted_heads_for_every_small_dependency_graph() {
+    // All DAGs on four ordered vertices, stored out of order and with non-monotone IDs.
+    for edges in 0..64 {
+        let mut ids = Vec::new();
+        let mut records = Vec::new();
+        let mut bits = edges;
+        for offset in [2, 0, 3, 1] {
+            let mut deps = Vec::new();
+            for &id in &ids {
+                if bits & 1 != 0 {
+                    deps.push(id);
+                }
+                bits >>= 1;
+            }
+            let (id, value) = event(offset, T + offset, "0000aa", &deps, "event");
+            ids.push(id);
+            records.push(value);
+        }
+        let attempts = [&records[2], &records[0], &records[3], &records[1]];
+        let journal = journal(&[], &attempts);
+        let view = journal.settled().unwrap();
+        let (ordered, pending) = causal_order(view);
+        assert!(pending.is_empty());
+        assert_eq!(ordered.len(), ids.len());
+        let heads = super::placed_frontier(view);
+        check_frontiers(&journal, &ids.into_iter().collect(), &heads);
+        let projection = crate::projection::project(journal).unwrap();
+        assert_eq!(projection.heads(), heads);
+        assert_eq!(projection.placed_heads(), heads);
+    }
+}
+
+#[test]
+fn projections_keep_separate_heads_for_pending_and_quarantined_dependents() {
+    let ([a, _, c], partial, _) = missing_cause();
+    let pending = crate::projection::project(partial).unwrap();
+    assert_eq!(pending.heads(), [c]);
+    assert_eq!(pending.placed_heads(), [a]);
+    let (a, ea) = event(1, T, "0000aa", &[], "cause");
+    let (b, eb) = event(2, T + 1, "0000bb", &[a], "one");
+    let (_, other) = event(2, T + 1, "0000bb", &[a], "another");
+    let conflict = journal(&[&ea, &eb], &[&other]);
+    assert!(conflict.quarantined().contains_key(&b));
+    let quarantined = crate::projection::project(conflict).unwrap();
+    assert_eq!(quarantined.heads(), [b]);
+    assert_eq!(quarantined.placed_heads(), [a, b]);
+}

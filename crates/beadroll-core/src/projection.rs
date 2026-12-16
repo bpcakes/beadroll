@@ -75,7 +75,6 @@ pub struct Causes {
 
 pub fn project(mut journal: Journal) -> Result<Projection, KeySpace> {
     let settled = journal.settled_view();
-    let heads = settled.frontier();
     let ids: BTreeSet<EventId> = settled.events().keys().copied().collect();
     let lengths = (settled.order().iter())
         .map(|(machine, ids)| (machine.clone(), position(ids.len())))
@@ -83,7 +82,7 @@ pub fn project(mut journal: Journal) -> Result<Projection, KeySpace> {
     let lasts = (settled.order().iter())
         .filter_map(|(machine, ids)| Some((machine.clone(), *ids.iter().max()?)))
         .collect();
-    let (mut state, replayed) = replayed(journal)?;
+    let (mut state, replayed, heads) = replayed(journal)?;
     let tails = state.knowledge.predecessors();
     let open = state.pending.is_empty() && !replayed.unsettled;
     state.knowledge = state.knowledge.kept(&retained(&state, &heads, &tails));
