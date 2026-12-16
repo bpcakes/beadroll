@@ -10,6 +10,7 @@ on:
       - crates/beadroll-core/src/recap.rs
       - crates/beadroll-core/src/replay.rs
       - crates/beadroll-core/src/projection.rs
+      - crates/beadroll-core/src/time.rs
   workflow_dispatch:
 
 permissions:
