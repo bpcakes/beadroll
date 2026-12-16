@@ -12,6 +12,7 @@ use std::sync::Arc;
 use content::Digest;
 use event::{Admitted, Shared, Source};
 use indexmap::IndexMap;
+use indexmap::map::Entry;
 
 use crate::event::Envelope;
 use crate::id::EventId;
@@ -152,14 +153,18 @@ impl Journal {
     fn add_read(&mut self, record: Admitted, digest: Digest, replica: &str, origin: &str) {
         self.counter += 1;
         let source = self.source(replica, origin, record.order);
-        let record = Event::read(record, digest, &source, self.counter, &mut self.shared);
+        let record = Event::read(record, digest, source, self.counter, &mut self.shared);
         let id = record.id();
-        let first = !self.events.contains_key(&id) && !self.unplaced.contains_key(&id);
-        let fresh = first && record.own();
-        self.raw.push(record.clone());
-        if self.settled && fresh {
-            self.install(record);
+        if self.settled
+            && record.own()
+            && !self.unplaced.contains_key(&id)
+            && let Entry::Vacant(slot) = self.events.entry(id)
+        {
+            self.raw.push(record.clone());
+            Self::sequence(&mut self.order, &record);
+            slot.insert(record);
         } else {
+            self.raw.push(record);
             self.settled = false;
         }
     }
@@ -181,18 +186,21 @@ impl Journal {
         source
     }
 
-    fn install(&mut self, event: Event) {
-        let id = event.id();
-        let source = Arc::clone(event.source());
+    fn sequence(order: &mut IndexMap<String, Vec<EventId>>, event: &Event) {
+        let source = event.source();
         if source.order == JournalOrder::Sequenced {
-            match self.order.get_mut(&*source.replica) {
-                Some(ids) => ids.push(id),
+            match order.get_mut(&*source.replica) {
+                Some(ids) => ids.push(event.id()),
                 None => {
-                    self.order.insert(source.replica.to_string(), vec![id]);
+                    order.insert(source.replica.to_string(), vec![event.id()]);
                 }
             }
         }
-        self.events.insert(id, event);
+    }
+
+    fn install(&mut self, event: Event) {
+        Self::sequence(&mut self.order, &event);
+        self.events.insert(event.id(), event);
     }
 
     pub fn settle(&mut self) {

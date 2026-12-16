@@ -180,7 +180,7 @@ impl Event {
     pub(super) fn read(
         admitted: Admitted,
         digest: Digest,
-        source: &Arc<Source>,
+        source: Arc<Source>,
         counter: u64,
         shared: &mut Shared,
     ) -> Event {
@@ -196,6 +196,11 @@ impl Event {
             trouble,
             ..
         } = admitted;
+        let replica = if *source.replica == replica {
+            Arc::clone(&source.replica)
+        } else {
+            shared.text(&replica)
+        };
         let rest = Rest {
             imported: data.get("imported").is_some_and(Value::truthy),
             op: Op::read(&op, data),
@@ -203,13 +208,13 @@ impl Event {
             place: place.as_ref().map(|place| shared.value(place)),
             trouble: trouble.map(|problem| Box::new(problem.report())),
             digest,
-            source: Arc::clone(source),
+            source,
             counter,
         };
         Event(Arc::new(Read {
             id,
             deps: deps.into_boxed_slice(),
-            replica: shared.text(&replica),
+            replica,
             actor: actor.as_ref().map(|actor| shared.value(actor)),
             rest: Some(Box::new(rest)),
         }))

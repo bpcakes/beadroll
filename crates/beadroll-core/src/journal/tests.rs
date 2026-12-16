@@ -1,3 +1,5 @@
+mod admission;
+
 use std::collections::BTreeSet;
 
 use super::*;
