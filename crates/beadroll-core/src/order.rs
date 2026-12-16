@@ -35,7 +35,7 @@ fn settled_deps(journal: SettledJournal<'_>, event: &Event) -> Vec<EventId> {
 }
 
 pub fn causal_order(journal: SettledJournal<'_>) -> (Vec<EventId>, Vec<EventId>) {
-    let order = Order::of(journal);
+    let (order, _) = Order::of(journal);
     let ids = |at: &[usize]| -> Vec<EventId> {
         at.iter()
             .filter_map(|at| journal.events().get_index(*at))
@@ -110,7 +110,33 @@ impl Order {
         self.causes.get(at)
     }
 
-    pub(crate) fn of(journal: SettledJournal<'_>) -> Order {
+    pub(crate) fn shared_frontier(&self, journal: SettledJournal<'_>) -> bool {
+        self.pending.is_empty()
+            && journal.quarantined().is_empty()
+            && u32::try_from(journal.events().len()).is_ok()
+    }
+
+    pub(crate) fn with_frontier(journal: SettledJournal<'_>) -> (Self, Vec<EventId>) {
+        let (order, dependents) = Self::of(journal);
+        let events = journal.events();
+        if !order.shared_frontier(journal) {
+            drop(dependents);
+            let heads = journal.placed_frontier(&order.ordered);
+            return (order, heads);
+        }
+        // Every dependent counts. Equal offsets delimit an empty reverse row.
+        let mut heads: Vec<_> = dependents
+            .starts
+            .windows(2)
+            .enumerate()
+            .filter(|(_, row)| row[0] == row[1])
+            .filter_map(|(at, _)| events.get_index(at).map(|(id, _)| *id))
+            .collect();
+        heads.sort_unstable();
+        (order, heads)
+    }
+
+    fn of(journal: SettledJournal<'_>) -> (Self, Lists) {
         let events = journal.events();
         let count = events.len();
         let mut waiting = vec![0i64; count];
@@ -196,11 +222,12 @@ impl Order {
         let pending = (0..count)
             .filter(|at| !applied.get(*at).copied().unwrap_or(false))
             .collect();
-        Order {
+        let order = Order {
             ordered,
             pending,
             loose,
             causes,
-        }
+        };
+        (order, dependents)
     }
 }

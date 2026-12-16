@@ -22,11 +22,11 @@ pub struct Unseen {
 }
 
 pub fn placed_frontier(journal: SettledJournal<'_>) -> Vec<EventId> {
-    journal.placed_frontier(&Order::of(journal).ordered)
+    Order::with_frontier(journal).1
 }
 
 pub fn unseen(journal: SettledJournal<'_>, window: Window<'_>) -> Unseen {
-    let ordered = Order::of(journal).ordered;
+    let (Order { ordered, .. }, heads) = Order::with_frontier(journal);
     let seen = match window {
         Window::After(frontier) => below(journal, frontier),
         Window::Since(_) | Window::All => Vec::new(),
@@ -47,7 +47,6 @@ pub fn unseen(journal: SettledJournal<'_>, window: Window<'_>) -> Unseen {
             _ => events.push(*id),
         }
     }
-    let heads = journal.placed_frontier(&ordered);
     placed.sort_unstable();
     Unseen {
         events,

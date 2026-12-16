@@ -1,0 +1,37 @@
+name: Lean
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/lean.yml
+      - proofs/**
+      - crates/beadroll-core/src/order.rs
+      - crates/beadroll-core/src/journal/settled.rs
+      - crates/beadroll-core/src/recap.rs
+      - crates/beadroll-core/src/replay.rs
+      - crates/beadroll-core/src/projection.rs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          persist-credentials: false
+      - name: Check equivalence proofs
+        working-directory: proofs
+        run: |
+          version=$(cut -d: -f2 lean-toolchain)
+          archive="lean-${version#v}-linux.tar.zst"
+          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/$version/$archive" -o "$RUNNER_TEMP/lean.tar.zst"
+          echo "7b808df6098591a7f3ce1d473e7a6d55043683fc9fb35242db744ce871f25a43  $RUNNER_TEMP/lean.tar.zst" | sha256sum --check
+          mkdir "$RUNNER_TEMP/lean"
+          tar --zstd -xf "$RUNNER_TEMP/lean.tar.zst" --strip-components=1 -C "$RUNNER_TEMP/lean"
+          for file in *.lean; do
+            "$RUNNER_TEMP/lean/bin/lean" -t0 -DwarningAsError=true "$file"
+          done

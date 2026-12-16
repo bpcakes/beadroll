@@ -1,5 +1,6 @@
 use std::ffi::OsStr;
 
+use beadroll_core::recap::placed_frontier;
 use beadroll_core::replay::replay;
 
 use super::history::{Shape, history};
@@ -23,6 +24,12 @@ pub(crate) fn measure(count: usize, shape: Shape, label: Option<&str>) -> Result
     )?;
     let issues = state.issues().count();
     drop(state);
+    let settled = parsed.settled_view();
+    let (frontier, _) = super::fastest_of(
+        RUNS,
+        || settled,
+        |journal| Ok::<_, Failure>(placed_frontier(journal)),
+    )?;
     drop(parsed);
     let exe = crate::workspace::executable()?;
     let load = [OsStr::new("timing"), OsStr::new("--load"), dir.as_os_str()];
@@ -33,9 +40,9 @@ pub(crate) fn measure(count: usize, shape: Shape, label: Option<&str>) -> Result
     let label = shape.label("replay", count, label);
     Ok(format!(
         "{{\"label\": {}, \"shape\": {}, \"events\": {events}, \"attempted\": {attempted}, \
-         \"issues\": {issues}, \"profile\": {}, \"runs\": {RUNS}, \"seconds\": {best:.4}, \
-         \"peak_bytes\": {}, \"journal_peak_bytes\": {}, \"heap_peak_bytes\": {}, \
-         \"journal_heap_peak_bytes\": {}, ",
+         \"issues\": {issues}, \"profile\": {}, \"runs\": {RUNS}, \"seconds\": {best:.9}, \
+         \"placed_frontier_seconds\": {frontier:.9}, \"peak_bytes\": {}, \"journal_peak_bytes\": {}, \
+         \"heap_peak_bytes\": {}, \"journal_heap_peak_bytes\": {}, ",
         json_string(&label),
         json_string(shape.name()),
         json_string(profile()),

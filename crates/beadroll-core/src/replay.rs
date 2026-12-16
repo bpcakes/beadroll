@@ -49,8 +49,16 @@ struct Takeovers {
     awaiting: bool,
 }
 
-pub(crate) fn replayed(journal: Journal) -> Result<(State, Replayed), KeySpace> {
-    replay_with(journal, Event::take_rest, &mut ())
+pub(crate) fn replayed(mut journal: Journal) -> Result<(State, Replayed, Vec<EventId>), KeySpace> {
+    let settled = journal.settled_view();
+    let (order, placed_heads) = Order::with_frontier(settled);
+    let heads = if order.shared_frontier(settled) {
+        placed_heads.clone()
+    } else {
+        settled.frontier()
+    };
+    let (state, details) = replay_ordered(journal, order, placed_heads, Event::take_rest, &mut ())?;
+    Ok((state, details, heads))
 }
 
 fn replay_with<O: StepObserver>(
@@ -58,8 +66,17 @@ fn replay_with<O: StepObserver>(
     operation: fn(&mut Event) -> Box<Rest>,
     observer: &mut O,
 ) -> Result<(State, Replayed), KeySpace> {
-    let mut order = Order::of(journal.settled_view());
-    let placed_heads = journal.settled_view().placed_frontier(&order.ordered);
+    let (order, placed_heads) = Order::with_frontier(journal.settled_view());
+    replay_ordered(journal, order, placed_heads, operation, observer)
+}
+
+fn replay_ordered<O: StepObserver>(
+    journal: Journal,
+    mut order: Order,
+    placed_heads: Vec<EventId>,
+    operation: fn(&mut Event) -> Box<Rest>,
+    observer: &mut O,
+) -> Result<(State, Replayed), KeySpace> {
     let Parts {
         mut events,
         order: chains,
