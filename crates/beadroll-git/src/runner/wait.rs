@@ -17,6 +17,7 @@ pub(crate) struct Running<'a> {
     stdout: File,
     stderr: File,
     waiter_pipe: Option<(OwnedFd, OwnedFd)>,
+    reaped: bool,
 }
 
 impl<'a> Running<'a> {
@@ -43,12 +44,14 @@ impl<'a> Running<'a> {
             stdout,
             stderr,
             waiter_pipe,
+            reaped: false,
         })
     }
 
     pub(crate) fn finish(mut self) -> Result<Output, Error> {
         let waiter_pipe = self.waiter_pipe.take();
         let status = wait_for(&mut self.child, self.git, waiter_pipe)?;
+        self.reaped = true;
         finished(
             status,
             &self.stdout,
@@ -61,10 +64,24 @@ impl<'a> Running<'a> {
 
 impl Drop for Running<'_> {
     fn drop(&mut self) {
-        if let Ok(None) = self.child.try_wait() {
-            kill(self.child.id(), self.git.kill_scope);
-            let _ = self.child.wait();
+        if self.reaped {
+            return;
         }
+        match self.git.kill_scope {
+            // Signal the process group before reaping the leader so its PGID remains
+            // reserved and surviving descendants are terminated even if the leader exited.
+            KillScope::ProcessGroup => {
+                kill(self.child.id(), KillScope::ProcessGroup);
+                let _ = self.child.wait();
+            }
+            KillScope::Client => {
+                if let Ok(None) = self.child.try_wait() {
+                    kill(self.child.id(), KillScope::Client);
+                    let _ = self.child.wait();
+                }
+            }
+        }
+        self.reaped = true;
     }
 }
 
@@ -80,6 +97,7 @@ fn wait_for(
         return child.wait().map_err(io);
     }
 
+    git.limits.check_cancel()?;
     if let Some(status) = child.try_wait().map_err(io)? {
         return Ok(status);
     }
@@ -155,7 +173,8 @@ mod tests {
     use std::time::Duration;
 
     use beadroll_test_support::{alongside, wait_until};
-    use rustix::process::{Signal, kill_process};
+    use rustix::io::Errno;
+    use rustix::process::{Signal, kill_process, test_kill_process};
 
     use super::*;
     use crate::Cancel;
@@ -208,16 +227,22 @@ mod tests {
             let resumed = home.path().join("resumed");
             match scope {
                 KillScope::Client => {
-                    kill_process(pid, Signal::CONT).unwrap();
                     wait_until(
                         "the surviving helper to resume",
                         Duration::from_secs(10),
-                        || resumed.exists(),
+                        || {
+                            // Re-send SIGCONT in case the helper had not yet reached SIGSTOP.
+                            let _ = kill_process(pid, Signal::CONT);
+                            resumed.exists()
+                        },
                     );
                 }
                 KillScope::ProcessGroup => {
-                    let _ = kill_process(pid, Signal::CONT);
-                    std::thread::sleep(Duration::from_millis(50));
+                    wait_until(
+                        "the helper to be reaped by process-group kill",
+                        Duration::from_secs(10),
+                        || test_kill_process(pid) == Err(Errno::SRCH),
+                    );
                     assert!(
                         !resumed.exists(),
                         "process-group kill should terminate helper"
@@ -227,6 +252,42 @@ mod tests {
             assert_eq!(starts, 1);
             assert_eq!(answer, Err(Error::Cancelled));
         }
+    }
+
+    #[test]
+    fn dropping_an_abandoned_group_kills_surviving_helpers_after_leader_exit() {
+        let home = tempfile::tempdir().unwrap();
+        let env = git_script(
+            home.path(),
+            r#"
+            /bin/sh -c 'echo $$ > helper; kill -STOP $$; : > resumed' &
+            while [ ! -f helper ]; do :; done
+            exit 0
+        "#,
+        );
+        let helper = || {
+            std::fs::read_to_string(home.path().join("helper"))
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+                .and_then(Pid::from_raw)
+        };
+        let git = env.git(["probe"]).reap(KillScope::ProcessGroup);
+        let running = git.start().unwrap();
+        wait_until("leader to spawn helper", Duration::from_secs(10), || {
+            helper().is_some()
+        });
+        let pid = helper().unwrap();
+        let _cleanup = KillOnDrop(Some(pid));
+        // Wait for the group leader itself to exit (becoming a zombie) before abandoning Running.
+        let mut polls = 0;
+        wait_for_exit_counted(Pid::from_child(&running.child), &mut polls).unwrap();
+        drop(running);
+        wait_until(
+            "the orphaned helper to be killed with its group",
+            Duration::from_secs(10),
+            || test_kill_process(pid) == Err(Errno::SRCH),
+        );
+        assert!(!home.path().join("resumed").exists());
     }
 
     #[test]
@@ -270,6 +331,25 @@ mod tests {
         let git = env.git(["--version"]).timeout(Duration::ZERO);
         let status = wait_for(&mut child, &git, Some(pipe().unwrap())).unwrap();
         assert!(status.success());
+
+        // Explicit cancellation still wins over an already-exited child on the fast path.
+        let mut command = env.command(["--version"]);
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut child = command.spawn().unwrap();
+        let mut polls = 0;
+        wait_for_exit_counted(Pid::from_child(&child), &mut polls).unwrap();
+        let cancel = Arc::new(Cancel::new().unwrap());
+        cancel.cancel();
+        let cancelled = env.with_deadline(Deadline::Never, cancel);
+        let git = cancelled.git(["--version"]);
+        assert_eq!(
+            wait_for(&mut child, &git, Some(pipe().unwrap())),
+            Err(Error::Cancelled)
+        );
+        let _ = child.wait();
     }
 
     #[test]

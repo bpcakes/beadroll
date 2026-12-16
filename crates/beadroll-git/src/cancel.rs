@@ -1,7 +1,7 @@
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Arc;
 #[cfg(target_vendor = "apple")]
-use std::sync::{RwLock, RwLockReadGuard};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -257,20 +257,26 @@ impl Env {
     }
 }
 
-// On Apple targets pipe() + fcntl(FD_CLOEXEC) is not atomic; hold a write lock while
-// creating pipes and a read lock around git spawns so no spawned child inherits a pipe fd.
+// On Apple targets pipe() + fcntl(FD_CLOEXEC) is not atomic, and std::process::Command
+// with pre_exec also creates an internal exec-status pipe via non-atomic pipe() + fcntl.
+// Serialize explicit pipe creation and Git spawns under one mutex so no child inherits an
+// unrelated pipe descriptor across fork/exec.
 #[cfg(target_vendor = "apple")]
-static APPLE_PIPE_SPAWN: RwLock<()> = RwLock::new(());
+static APPLE_PIPE_SPAWN: Mutex<()> = Mutex::new(());
 
-#[cfg(target_vendor = "apple")]
-pub(crate) fn spawn_guard() -> RwLockReadGuard<'static, ()> {
-    APPLE_PIPE_SPAWN
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+pub(crate) struct SpawnGuard {
+    #[cfg(target_vendor = "apple")]
+    _lock: MutexGuard<'static, ()>,
 }
 
-#[cfg(not(target_vendor = "apple"))]
-pub(crate) fn spawn_guard() {}
+pub(crate) fn spawn_guard() -> SpawnGuard {
+    SpawnGuard {
+        #[cfg(target_vendor = "apple")]
+        _lock: APPLE_PIPE_SPAWN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    }
+}
 
 pub(crate) fn pipe() -> rustix::io::Result<(OwnedFd, OwnedFd)> {
     cfg_select! {
@@ -279,7 +285,7 @@ pub(crate) fn pipe() -> rustix::io::Result<(OwnedFd, OwnedFd)> {
             use rustix::io::{FdFlags, fcntl_setfd};
 
             let _guard = APPLE_PIPE_SPAWN
-                .write()
+                .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let (reader, writer) = rustix::pipe::pipe()?;
             for fd in [&reader, &writer] {

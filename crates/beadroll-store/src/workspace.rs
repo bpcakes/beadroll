@@ -101,6 +101,12 @@ pub struct Workspace {
 
 type MetaRead = Result<Arc<Metadata>, String>;
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct SyncMeta {
+    published_to: Value,
+    remembered_remote: Option<Value>,
+}
+
 impl Workspace {
     pub fn new(
         settings: Arc<Settings>,
@@ -266,6 +272,51 @@ impl Workspace {
             *self.meta_read.borrow_mut() = Some((key, Ok(Arc::new(Metadata::from_object(*meta)))));
         }
         Ok(())
+    }
+
+    pub fn resolve_sync_meta(&self, remote: &Endpoint) -> Result<SyncMeta, Error> {
+        let is_origin = self.is_origin_chosen(remote.chosen())?;
+        Ok(SyncMeta {
+            published_to: published_to(self, remote),
+            remembered_remote: (!is_origin).then(|| remembered(remote)),
+        })
+    }
+
+    pub fn record_sync_meta(&self, sync_meta: &SyncMeta, values: &[(&str, Value)]) {
+        let mut meta = match self.metadata(MetadataRead::Strict) {
+            Ok(meta) => {
+                self.meta_read.replace(None);
+                Arc::unwrap_or_clone(meta).into_object()
+            }
+            Err(_) => Object::new(),
+        };
+        let mut wrote_published = false;
+        for (key, value) in values {
+            if *key == "published" {
+                wrote_published = true;
+            }
+            if value.truthy() || (*key == "published" && matches!(value, Value::Object(_))) {
+                meta.insert((*key).to_owned(), value.clone());
+            } else if matches!(value, Value::Null) {
+                meta.shift_remove(*key);
+            }
+        }
+        if wrote_published && !values.iter().any(|(key, _)| *key == "published_to") {
+            meta.insert("published_to".to_owned(), sync_meta.published_to.clone());
+        }
+        match &sync_meta.remembered_remote {
+            Some(remote) if remote.truthy() => {
+                meta.insert("remote".to_owned(), remote.clone());
+            }
+            _ => {
+                meta.shift_remove("remote");
+            }
+        }
+        meta.insert(
+            "last_sync".to_owned(),
+            Value::from(stamp(&self.settings.clock)),
+        );
+        let _ = self.write_meta_object(meta);
     }
 
     pub fn note_sync(&self, remote: &Endpoint, values: &[(&str, Value)]) {

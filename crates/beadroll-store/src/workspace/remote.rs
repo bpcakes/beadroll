@@ -192,6 +192,7 @@ impl Workspace {
         let tracked = self.config.remote().map(OsString::from);
         let used = match remembered {
             Ok(used) => used.filter(|used| !used.is_empty()),
+            Err(error @ (Error::Cancelled | Error::Timeout)) => return Err(error),
             Err(error) if tracked.is_none() => return Err(error),
             Err(_) => None,
         };

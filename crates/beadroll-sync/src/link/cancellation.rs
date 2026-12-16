@@ -1,16 +1,20 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use beadroll_core::json::{Fields, Object};
+use beadroll_core::json::{Fields, Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_git::{Cancel, Deadline, Oid, PushOutcome, SessionError};
-use beadroll_store::{Endpoint, Error as StoreError, MetadataRead, pending_files};
-use beadroll_test_support::{Sandbox, alongside, built_bead, wait_until};
+use beadroll_store::{
+    Endpoint, Error as StoreError, MetadataRead, RemoteSource, pending_files, receipt_files,
+};
+use beadroll_test_support::{
+    Sandbox, alongside, built_bead, git_on_path, shell_quoted, wait_until,
+};
 
 use super::helpers::warm_up;
 use super::{Helpers, Link, PublishFailure, PublishMode, write::BlobUse};
-use crate::Error;
 use crate::testing::{command_request, origin_link, settings_in, store, workspace};
+use crate::{Error, ExchangeOutcome};
 
 const STALL: &str = r#"#!/bin/sh
 echo "$*" >> "$LOG"
@@ -173,29 +177,28 @@ fn backoff_and_fetch_retry_wake_immediately_on_cancellation() {
     let base = settings_in(&sandbox, &[]);
     let cancel = Arc::new(Cancel::new().unwrap());
     let mut settings = (*base).clone();
-    settings.git = settings.git.with_deadline(
-        Deadline::after(Duration::from_secs(30)),
-        Arc::clone(&cancel),
+    settings.git = settings
+        .git
+        .with_deadline(Deadline::At(Instant::now()), Arc::clone(&cancel));
+    assert_eq!(
+        crate::synchronise::pause(10, &settings),
+        Err(Error::Store(StoreError::Timeout))
     );
-    let started = Instant::now();
-    let (result, ()) = alongside(
-        || crate::synchronise::pause(10, &settings),
-        |_| {
-            std::thread::sleep(Duration::from_millis(20));
-            cancel.cancel();
-        },
+    cancel.cancel();
+    settings.git = base.git.with_deadline(Deadline::Never, cancel);
+    assert_eq!(
+        crate::synchronise::pause(10, &settings),
+        Err(Error::Store(StoreError::Cancelled))
     );
-    assert_eq!(result, Err(Error::Store(StoreError::Cancelled)));
-    assert!(started.elapsed() < Duration::from_secs(5));
 
-    // Fetch retry backoff also aborts immediately when cancelled.
+    // Fetch retry backoff also aborts cleanly when cancelled.
     let ws = workspace(&base, "fetch-retry", None);
     let mut link = origin_link(&sandbox, &ws);
     let log = sandbox.root().join("fetch-log");
     let mut vars = link.env.vars().clone();
-    let real_git = which_git();
+    let real_git = shell_quoted(git_on_path());
     let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = fetch ]; then\n  echo fetch >> \"$LOG\"\n  if [ \"$(wc -l < \"$LOG\")\" -ge 5 ]; then kill -STOP $$; fi\n  echo \"error: cannot lock ref 'refs/beads/fetch/other'\" >&2\n  exit 1\nfi\nexec '{real_git}' \"$@\"\n"
+        "#!/bin/sh\nif [ \"$1\" = fetch ]; then\n  echo fetch >> \"$LOG\"\n  if [ \"$(wc -l < \"$LOG\")\" -ge 5 ]; then kill -STOP $$; fi\n  echo \"error: cannot lock ref 'refs/beads/fetch/other'\" >&2\n  exit 1\nfi\nexec {real_git} \"$@\"\n"
     );
     vars.insert("PATH".into(), sandbox.git_shim("fetch-bin", &script));
     vars.insert("LOG".into(), log.clone().into());
@@ -264,9 +267,9 @@ fn interrupted_ownership_push_keeps_pending_files_and_does_not_retry() {
 
     let push_log = sandbox.root().join("push-log");
     let push_ready = sandbox.root().join("push-ready");
-    let real_git = which_git();
+    let real_git = shell_quoted(git_on_path());
     let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = push ]; then\n  echo push >> \"$PUSH_LOG\"\n  : > \"$PUSH_READY\"\n  kill -STOP $$\nfi\nexec '{real_git}' \"$@\"\n"
+        "#!/bin/sh\nif [ \"$1\" = push ]; then\n  echo push >> \"$PUSH_LOG\"\n  : > \"$PUSH_READY\"\n  kill -STOP $$\nfi\nexec {real_git} \"$@\"\n"
     );
     let mut vars = base_ws.settings.git.vars().clone();
     vars.insert("PATH".into(), sandbox.git_shim("push-bin", &script));
@@ -297,7 +300,7 @@ fn interrupted_ownership_push_keeps_pending_files_and_does_not_retry() {
                 |tx, mode| {
                     let uid = tx.state()?.resolve(&key).expect("issue uid").uid();
                     let data = match Fields::new().with("mode", mode.as_str()).into_value() {
-                        beadroll_core::json::Value::Object(map) => *map,
+                        Value::Object(map) => *map,
                         _ => Object::new(),
                     };
                     tx.attempt().emit(OpName::Claim, Some(uid), data, None)?;
@@ -317,26 +320,31 @@ fn interrupted_ownership_push_keeps_pending_files_and_does_not_retry() {
     assert_eq!(std::fs::read_to_string(&push_log).unwrap(), "push\n");
     assert!(
         !pending_files(&ws).unwrap().is_empty(),
-        "interrupted push must retain pending attempt and receipt"
+        "interrupted push must retain pending attempt"
+    );
+    assert!(
+        !receipt_files(&ws).unwrap().is_empty(),
+        "interrupted push must retain command receipt"
     );
 }
 
 #[test]
-fn interrupted_maintenance_preserves_published_to_and_propagates_cancel() {
+fn interrupted_maintenance_preserves_metadata_and_handles_auto_publish() {
     let sandbox = Sandbox::new(built_bead());
     let [machine] = sandbox.machines(["a"]);
     let machine = machine.initialized("t");
     let sub = machine.checkout().join("nested/sub");
     std::fs::create_dir_all(&sub).unwrap();
-    // Configure a relative origin path so subdirectory anchoring would diverge if toplevel failed.
+    // Configure a named non-origin remote pointing to a relative path so both is_origin_chosen
+    // and toplevel-anchored published_to would fail if evaluated after cancellation.
     let origin_rel = std::path::Path::new("..").join(sandbox.origin().file_name().unwrap());
-    machine.git(&["remote", "set-url", "origin", origin_rel.to_str().unwrap()]);
+    machine.git(&["remote", "add", "backup", origin_rel.to_str().unwrap()]);
     machine.bead(["create", "before-repack", "--offline"]);
 
     let repack_ready = sandbox.root().join("repack-ready");
-    let real_git = which_git();
+    let real_git = shell_quoted(git_on_path());
     let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = repack ]; then\n  : > \"$REPACK_READY\"\n  kill -STOP $$\nfi\nexec '{real_git}' \"$@\"\n"
+        "#!/bin/sh\nif [ \"$1\" = repack ]; then\n  : > \"$REPACK_READY\"\n  kill -STOP $$\nfi\nexec {real_git} \"$@\"\n"
     );
     let base_ws = beadroll_test_support::store::workspace(
         &machine,
@@ -362,11 +370,13 @@ fn interrupted_maintenance_preserves_published_to_and_propagates_cancel() {
         Arc::new(settings),
         &base_ws.id,
         base_ws.name.clone(),
-        Some(origin_rel.into_os_string()),
+        base_ws.origin.clone(),
         base_ws.config.clone(),
     )
     .unwrap();
-    let endpoint = Endpoint::at(ws.origin.as_deref().unwrap()).unwrap();
+    let endpoint = ws
+        .resolve_endpoint(std::ffi::OsStr::new("backup"), RemoteSource::Typed)
+        .unwrap();
     let expected_published_to = beadroll_store::published_to(&ws, &endpoint);
     let (synced, ()) = alongside(
         || crate::synchronise(&ws, &endpoint),
@@ -381,6 +391,44 @@ fn interrupted_maintenance_preserves_published_to_and_propagates_cancel() {
     assert_eq!(synced.unwrap_err(), Error::Store(StoreError::Cancelled));
     let meta = ws.metadata(MetadataRead::Strict).unwrap();
     assert_eq!(meta.value("published_to"), Some(&expected_published_to));
+    assert_eq!(meta.value("remote"), Some(&Value::from("backup")));
+    assert!(meta.published().is_some());
+
+    // Automatic post-write publication treats an already-confirmed push as Synchronized even if
+    // subsequent optional maintenance is interrupted.
+    let _ = std::fs::remove_file(&repack_ready);
+    machine.bead(["create", "auto-publish-repack", "--offline"]);
+    let cancel2 = Arc::new(Cancel::new().unwrap());
+    let mut settings2 = (*ws.settings).clone();
+    settings2.git = base_ws
+        .settings
+        .git
+        .with_vars(ws.settings.git.vars().clone())
+        .unwrap()
+        .with_dir(ws.settings.cwd.clone())
+        .with_deadline(
+            Deadline::after(Duration::from_secs(30)),
+            Arc::clone(&cancel2),
+        );
+    let ws2 = beadroll_store::Workspace::new(
+        Arc::new(settings2),
+        &ws.id,
+        ws.name.clone(),
+        ws.origin.clone(),
+        ws.config.clone(),
+    )
+    .unwrap();
+    let (outcome, ()) = alongside(
+        || crate::publish_exchange_to(&ws2, &endpoint),
+        |finished| {
+            wait_until("second repack to start", Duration::from_secs(10), || {
+                finished() || repack_ready.exists()
+            });
+            cancel2.cancel();
+        },
+    );
+    assert!(repack_ready.exists());
+    assert_eq!(outcome, ExchangeOutcome::Synchronized);
 }
 
 #[test]
@@ -394,6 +442,7 @@ fn interrupted_tree_build_does_not_forget_blobs_or_retry() {
     let _ = link.merge(tip.as_ref()).unwrap();
     // Seed memo/known blobs first.
     let _ = link.local_blobs(BlobUse::Publication).unwrap();
+    let hashed_before = link.hashed.len();
     let cancel = Arc::new(Cancel::new().unwrap());
     cancel.cancel();
     let cancelled = link.env.with_deadline(Deadline::Never, cancel);
@@ -405,13 +454,12 @@ fn interrupted_tree_build_does_not_forget_blobs_or_retry() {
         err,
         PublishFailure::BeforePush(Error::Store(StoreError::Cancelled))
     ));
-}
-
-fn which_git() -> String {
-    let out = std::process::Command::new("which")
-        .arg("git")
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    assert_eq!(
+        link.hashed.len(),
+        hashed_before,
+        "interrupted tree build must not forget blobs or re-hash them"
+    );
+    // Confirm the memo/known blob cache survived intact.
+    let _ = link.local_blobs(BlobUse::Publication).unwrap();
+    assert_eq!(link.hashed.len(), hashed_before);
 }

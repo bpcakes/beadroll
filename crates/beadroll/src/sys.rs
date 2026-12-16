@@ -197,6 +197,7 @@ mod tests {
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
             child.env(CHILD, "1").args([
                 "--exact",
+                "--test-threads=1",
                 "sys::tests::interrupts_wake_the_self_pipe_and_restore_the_previous_handlers",
             ]);
             let run = beadroll_test_support::run_within(child, Duration::from_secs(30));
@@ -204,6 +205,13 @@ mod tests {
             return;
         }
 
+        // Start from known default dispositions so an inherited SIG_IGN from a backgrounded
+        // test runner does not suppress the active-handler assertions below.
+        // SAFETY: SIG_DFL installs no handler in this isolated single-threaded child process.
+        unsafe {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::signal(libc::SIGTERM, libc::SIG_DFL);
+        }
         let handlers = || [libc::SIGINT, libc::SIGTERM].map(disposition);
         let previous = handlers();
         for signal in [Signal::INT, Signal::TERM] {

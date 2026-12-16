@@ -134,7 +134,6 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
             );
         }
     };
-    let published_to = beadroll_store::published_to(ws, remote);
     let mut baseline = RenameBaseline::for_report(sync_report);
     let mut facts = ExchangeFacts::default();
     let mut pulled = 0;
@@ -213,7 +212,6 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
             pulled,
             attempts,
             published,
-            published_to,
             facts,
         },
     )
@@ -224,7 +222,6 @@ struct CompletedExchange {
     pulled: i64,
     attempts: u32,
     published: round::Published,
-    published_to: Value,
     facts: ExchangeFacts,
 }
 
@@ -240,7 +237,6 @@ fn finish_exchange(
         pulled,
         attempts,
         published,
-        published_to,
         mut facts,
     } = done;
     ws.settings.failpoints.hit("sync.after-round");
@@ -249,18 +245,8 @@ fn finish_exchange(
         values.push(("name", Value::from(name.to_string_lossy().into_owned())));
     }
     values.push(("published", Value::from(published.counts)));
-    values.push(("published_to", published_to));
-    ws.note_sync(remote, &values);
+    ws.record_sync_meta(link.sync_meta(), &values);
     ws.set_wrote(PublicationState::Published);
-    if let Some(error) = published.interrupted {
-        facts.record_state_opt(baseline, Some(published.state));
-        return ExchangeResult::err(
-            error,
-            MergeProgress::Merged,
-            SyncFailureKind::AfterMerge,
-            facts.side_effects(MergeProgress::Merged),
-        );
-    }
     if sync_report == SyncReport::Skip {
         return ExchangeResult {
             outcome: Ok(None),
@@ -269,6 +255,15 @@ fn finish_exchange(
             failure_kind: SyncFailureKind::BeforeMerge,
             side_effects: SyncSideEffects::default(),
         };
+    }
+    if let Some(error) = published.interrupted {
+        facts.record_state_opt(baseline, Some(published.state));
+        return ExchangeResult::err(
+            error,
+            MergeProgress::Merged,
+            SyncFailureKind::AfterMerge,
+            facts.side_effects(MergeProgress::Merged),
+        );
     }
     let state = published.state.state();
     ExchangeResult {

@@ -8,7 +8,7 @@ use beadroll_core::projection::Projection;
 use beadroll_core::state::State;
 use beadroll_git::{Oid, PushOutcome};
 use beadroll_store::{
-    Actor, Endpoint, MetadataRead, PublicationState, Sourced, Workspace, WorkspaceLock,
+    Actor, Endpoint, MetadataRead, PublicationState, Sourced, SyncMeta, Workspace, WorkspaceLock,
     ensure_replica_id, published_to, remove, sweep_pending,
 };
 
@@ -163,7 +163,6 @@ fn coordinate<T, E: From<Error>>(
     let mut link = Link::new(ws, &remote).map_err(E::from)?;
     let replica = ensure_replica_id(&ws.settings).map_err(|e| E::from(e.into()))?;
     let request = RequestContext {
-        remote: &remote,
         replica,
         actor,
         signature,
@@ -252,7 +251,6 @@ fn coordinate<T, E: From<Error>>(
 }
 
 struct RequestContext<'a> {
-    remote: &'a Endpoint,
     replica: ReplicaId,
     actor: &'a Actor,
     signature: &'a str,
@@ -271,9 +269,10 @@ fn settle_before_build<T>(
     let ws = lock.workspace();
     let facts = &merged.facts;
     let projection = merged.state.as_ref().map(Sourced::projection);
+    let sync_meta = link.sync_meta().clone();
     let record_confirmation = || {
         ws.record_commit();
-        note_remote_published(ws, request.remote, &facts.remote_counts);
+        note_remote_published_with(ws, &sync_meta, &facts.remote_counts);
         drop_confirmed_pending(&facts.confirmed_pending)
     };
     if let Some(recovered) = recovery.take_if(|attempt| attempt.files.confirmed()) {
@@ -358,11 +357,22 @@ impl<E> From<Error> for Round<E> {
 
 fn published(ws: &Workspace, link: &mut Link<'_>) -> Result<(), Error> {
     let counts = link.published_counts()?;
-    ws.note_sync(link.endpoint(), &[("published", Value::from(counts))]);
+    ws.record_sync_meta(link.sync_meta(), &[("published", Value::from(counts))]);
     ws.set_wrote(PublicationState::Published);
     Ok(())
 }
 
+fn note_remote_published_with(
+    ws: &Workspace,
+    sync_meta: &SyncMeta,
+    counts: &HashMap<String, usize>,
+) {
+    let published = crate::counts::remote_published_counts(counts);
+    ws.record_sync_meta(sync_meta, &[("published", Value::from(published))]);
+    ws.set_wrote(PublicationState::Published);
+}
+
+#[cfg(test)]
 fn note_remote_published(ws: &Workspace, remote: &Endpoint, counts: &HashMap<String, usize>) {
     let published = crate::counts::remote_published_counts(counts);
     ws.note_sync(remote, &[("published", Value::from(published))]);
