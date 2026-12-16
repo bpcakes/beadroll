@@ -11,6 +11,8 @@ on:
       - crates/beadroll-core/src/journal/settled.rs
       - crates/beadroll-core/src/recap.rs
       - crates/beadroll-core/src/replay.rs
+      - crates/beadroll-core/src/replay/activity.rs
+      - crates/beadroll-core/src/replay/batch.rs
       - crates/beadroll-core/src/projection.rs
   workflow_dispatch:
 
