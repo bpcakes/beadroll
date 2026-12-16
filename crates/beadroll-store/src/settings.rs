@@ -171,7 +171,12 @@ impl Settings {
             })
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
-        for key in ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "XDG_CONFIG_HOME"] {
+        for key in [
+            "HOME",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_SYSTEM",
+            "XDG_CONFIG_HOME",
+        ] {
             if let Some(value) = vars.get_mut(OsStr::new(key))
                 && !value.is_empty()
                 && !value.as_bytes().starts_with(b"/")

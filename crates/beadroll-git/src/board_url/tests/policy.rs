@@ -112,8 +112,12 @@ fn hasconfig_remote_url_sweeps_abandoned_probes_and_honors_ssh_override() {
     let probe = real_root.join("probe.git");
     init_bare(&probe);
 
-    // Pre-seed a stale crashed probe remote that would activate a different hasconfig include.
-    let seed = crate::testing::clean_env(None, &probe, &[]);
+    // Pre-seed a stale crashed probe remote directly in the fixture's probe.git/config.
+    let seed = crate::testing::clean_env(
+        Some(&probe),
+        &probe,
+        &[("GIT_DIR", &probe.as_os_str().to_owned())],
+    );
     seed.git([
         "config",
         "--local",
@@ -122,6 +126,11 @@ fn hasconfig_remote_url_sweeps_abandoned_probes_and_honors_ssh_override() {
     ])
     .check()
     .unwrap();
+    assert!(
+        std::fs::read_to_string(probe.join("config"))
+            .unwrap()
+            .contains("bead-probe-stale0001")
+    );
 
     let old_inc = real_root.join("old.gitconfig");
     std::fs::write(&old_inc, "[core]\n\tsshCommand = ssh -i /stale_key\n").unwrap();
@@ -295,8 +304,27 @@ fn pinned_checks_block_git_suffix_fallback_symlink_swap_and_network_drift() {
         "{non_repo_err:?}"
     );
 
-    // Swapping /team to a symlink pointing at repo_b reports rebind, not insteadOf.
+    // A bare repo with corrupt/empty HEAD must also reject rather than falling back to /team.git.
     std::fs::remove_dir(&team).unwrap();
+    init_bare(&team);
+    std::fs::write(team.join("HEAD"), b"").unwrap();
+    let corrupt_err = verify_detached_endpoint(
+        &env,
+        &probe,
+        team.as_os_str(),
+        EndpointCheck::Pinned {
+            expected_endpoint: team.to_str().unwrap(),
+        },
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(corrupt_err, EndpointError::Rejected(ref msg) if msg.contains("not a Git repository")),
+        "{corrupt_err:?}"
+    );
+
+    // Swapping /team to a symlink pointing at repo_b reports rebind, not insteadOf.
+    std::fs::remove_dir_all(&team).unwrap();
     std::os::unix::fs::symlink(&repo_b, &team).unwrap();
     let swap_err = verify_detached_endpoint(
         &env,

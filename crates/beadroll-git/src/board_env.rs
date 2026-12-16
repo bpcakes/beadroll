@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::Path;
 
 use crate::env::{DEFAULT_SSH_COMMAND, REPO_LOCATION_ENV, SYNC_REPO_CONFIG, append_config};
@@ -13,12 +13,6 @@ pub const BOARD_ALLOWED_PROTOCOLS: [&str; 5] = ["file", "git", "http", "https", 
 pub enum SshDefault {
     Inject,
     PreserveConfig,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ProtocolOrigin {
-    User,
-    Untrusted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,102 +50,9 @@ pub fn intersect_allow_protocol(raw: &OsStr) -> OsString {
     OsString::from(kept.join(":"))
 }
 
-fn intersect_lists(a: &OsStr, b: &OsStr) -> OsString {
-    let left = intersect_allow_protocol(a);
-    let right = intersect_allow_protocol(b);
-    let right_items: Vec<&str> = right
-        .to_str()
-        .map(|text| text.split(':').filter(|s| !s.is_empty()).collect())
-        .unwrap_or_default();
-    let kept: Vec<&str> = left
-        .to_str()
-        .map(|text| {
-            text.split(':')
-                .filter(|s| !s.is_empty() && right_items.contains(s))
-                .collect()
-        })
-        .unwrap_or_default();
-    OsString::from(kept.join(":"))
-}
-
-fn parse_git_int_unit(text: &str) -> Option<(&str, i128)> {
-    let last = text.as_bytes().last().copied()?;
-    let (digits, mult) = match last {
-        b'k' | b'K' => (&text[..text.len() - 1], 1024i128),
-        b'm' | b'M' => (&text[..text.len() - 1], 1024i128 * 1024),
-        b'g' | b'G' => (&text[..text.len() - 1], 1024i128 * 1024 * 1024),
-        _ => (text, 1i128),
-    };
-    (!digits.is_empty()).then_some((digits, mult))
-}
-
-fn parse_git_env_bool(raw: &OsStr) -> Option<bool> {
-    let text = raw.to_str()?;
-    if text.is_empty()
-        || text.eq_ignore_ascii_case("false")
-        || text.eq_ignore_ascii_case("no")
-        || text.eq_ignore_ascii_case("off")
-    {
-        return Some(false);
-    }
-    if text.eq_ignore_ascii_case("true")
-        || text.eq_ignore_ascii_case("yes")
-        || text.eq_ignore_ascii_case("on")
-    {
-        return Some(true);
-    }
-    let (sign, rest) = if let Some(rest) = text.strip_prefix('-') {
-        (-1i128, rest)
-    } else if let Some(rest) = text.strip_prefix('+') {
-        (1i128, rest)
-    } else {
-        (1i128, text)
-    };
-    let (digits, mult) = parse_git_int_unit(rest)?;
-    let magnitude = if let Some(hex) = digits
-        .strip_prefix("0x")
-        .or_else(|| digits.strip_prefix("0X"))
-    {
-        if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
-        i128::from_str_radix(hex, 16).ok()?
-    } else if digits.starts_with('0') && digits.len() > 1 {
-        if !digits.bytes().all(|b| matches!(b, b'0'..=b'7')) {
-            return None;
-        }
-        i128::from_str_radix(digits, 8).ok()?
-    } else {
-        if !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        digits.parse::<i128>().ok()?
-    };
-    let value = magnitude.checked_mul(mult)?.checked_mul(sign)?;
-    if value < i128::from(i64::MIN) || value > i128::from(i64::MAX) {
-        return None;
-    }
-    Some(value != 0)
-}
-
-fn git_protocol_origin(env: &Env) -> ProtocolOrigin {
-    let Some(raw) = env.var("GIT_PROTOCOL_FROM_USER") else {
-        return ProtocolOrigin::User;
-    };
-    match parse_git_env_bool(raw) {
-        Some(true) => ProtocolOrigin::User,
-        Some(false) | None => ProtocolOrigin::Untrusted,
-    }
-}
-
-pub fn effective_protocol_allow(
-    detached: &Env,
+pub fn protocol_config_overrides(
     config_rows: &[(OsString, OsString)],
-    endpoint_protocol: Option<&str>,
-) -> Option<OsString> {
-    if let Some(ambient) = detached.var("GIT_ALLOW_PROTOCOL") {
-        return Some(intersect_allow_protocol(ambient));
-    }
+) -> Vec<(OsString, OsString)> {
     let mut default_rule: Option<ProtocolRule> = None;
     let mut per_proto: BTreeMap<String, ProtocolRule> = BTreeMap::new();
     for (key, value) in config_rows {
@@ -173,40 +74,54 @@ pub fn effective_protocol_allow(
             per_proto.insert(proto.to_owned(), ProtocolRule::parse(value));
         }
     }
-    // Only synthesize GIT_ALLOW_PROTOCOL when config enables a non-board protocol with `always`;
-    // otherwise leave it unset so Git enforces `user`/`never` and HTTP redirect rules natively.
-    let non_board_always = default_rule == Some(ProtocolRule::Always)
-        || per_proto.iter().any(|(proto, rule)| {
-            !BOARD_ALLOWED_PROTOCOLS.contains(&proto.as_str()) && *rule == ProtocolRule::Always
-        });
-    if !non_board_always {
-        return None;
-    }
-    let origin = git_protocol_origin(detached);
-    let mut kept = Vec::new();
-    for proto in BOARD_ALLOWED_PROTOCOLS {
-        let builtin = if proto == "file" {
-            ProtocolRule::User
-        } else {
-            ProtocolRule::Always
-        };
-        let rule = per_proto
-            .get(proto)
-            .copied()
-            .or(default_rule)
-            .unwrap_or(builtin);
-        let allowed = match rule {
-            ProtocolRule::Always => true,
-            ProtocolRule::User => {
-                origin == ProtocolOrigin::User && endpoint_protocol == Some(proto)
+
+    // Override only non-board `always` rules via Git config, keeping GIT_ALLOW_PROTOCOL unset
+    // so Git preserves exact `user`/`never` redirect guards and native GIT_PROTOCOL_FROM_USER.
+    let mut overrides = Vec::new();
+    if default_rule == Some(ProtocolRule::Always) {
+        overrides.push((OsString::from("protocol.allow"), OsString::from("never")));
+        for proto in BOARD_ALLOWED_PROTOCOLS {
+            if !per_proto.contains_key(proto) {
+                overrides.push((
+                    OsString::from(format!("protocol.{proto}.allow")),
+                    OsString::from("always"),
+                ));
             }
-            ProtocolRule::Never => false,
-        };
-        if allowed {
-            kept.push(proto);
         }
     }
-    Some(OsString::from(kept.join(":")))
+    for (proto, rule) in &per_proto {
+        if !BOARD_ALLOWED_PROTOCOLS.contains(&proto.as_str()) && *rule == ProtocolRule::Always {
+            overrides.push((
+                OsString::from(format!("protocol.{proto}.allow")),
+                OsString::from("never"),
+            ));
+        }
+    }
+    overrides
+}
+
+fn append_git_config_parameters(existing: &OsStr, overrides: &[(OsString, OsString)]) -> OsString {
+    let mut bytes = existing.as_bytes().to_vec();
+    for (key, value) in overrides {
+        if !bytes.is_empty() {
+            bytes.push(b' ');
+        }
+        bytes.push(b'\'');
+        for &b in key
+            .as_bytes()
+            .iter()
+            .chain(std::iter::once(&b'='))
+            .chain(value.as_bytes())
+        {
+            if b == b'\'' {
+                bytes.extend_from_slice(b"'\\''");
+            } else {
+                bytes.push(b);
+            }
+        }
+        bytes.push(b'\'');
+    }
+    OsString::from_vec(bytes)
 }
 
 pub fn board_sync_env(
@@ -214,7 +129,7 @@ pub fn board_sync_env(
     git_dir: &Path,
     ssh_override: Option<&OsStr>,
     ssh_default: SshDefault,
-    protocol_allow: Option<&OsStr>,
+    protocol_overrides: &[(OsString, OsString)],
 ) -> Result<Env, Error> {
     let mut env: BTreeMap<OsString, OsString> = detached
         .vars()
@@ -250,31 +165,30 @@ pub fn board_sync_env(
     {
         env.insert("GIT_SSH_COMMAND".into(), DEFAULT_SSH_COMMAND.into());
     }
-    match (
-        env.get(OsStr::new("GIT_ALLOW_PROTOCOL")).cloned(),
-        protocol_allow,
-    ) {
-        (Some(ambient), Some(filtered)) => {
-            env.insert(
-                "GIT_ALLOW_PROTOCOL".into(),
-                intersect_lists(&ambient, filtered),
-            );
-        }
-        (Some(ambient), None) => {
-            env.insert(
-                "GIT_ALLOW_PROTOCOL".into(),
-                intersect_allow_protocol(&ambient),
-            );
-        }
-        (None, Some(filtered)) => {
-            env.insert(
-                "GIT_ALLOW_PROTOCOL".into(),
-                intersect_allow_protocol(filtered),
-            );
-        }
-        (None, None) => {}
+    if let Some(ambient) = env.get(OsStr::new("GIT_ALLOW_PROTOCOL")).cloned() {
+        env.insert(
+            "GIT_ALLOW_PROTOCOL".into(),
+            intersect_allow_protocol(&ambient),
+        );
     }
-    let entries = SYNC_REPO_CONFIG.map(|(k, v)| (OsStr::new(k), OsStr::new(v)));
+    // GIT_CONFIG_PARAMETERS is parsed after GIT_CONFIG_COUNT, so mirror overrides there too.
+    if !protocol_overrides.is_empty()
+        && let Some(params) = env.get(OsStr::new("GIT_CONFIG_PARAMETERS")).cloned()
+        && !params.is_empty()
+    {
+        env.insert(
+            "GIT_CONFIG_PARAMETERS".into(),
+            append_git_config_parameters(&params, protocol_overrides),
+        );
+    }
+    let entries = SYNC_REPO_CONFIG
+        .iter()
+        .map(|(k, v)| (OsStr::new(k), OsStr::new(v)))
+        .chain(
+            protocol_overrides
+                .iter()
+                .map(|(k, v)| (k.as_os_str(), v.as_os_str())),
+        );
     detached.with_vars(append_config(env, entries)?)
 }
 
@@ -301,6 +215,7 @@ mod tests {
         let base = env_with(&[
             ("GIT_DIR", "/checkout/.git"),
             ("GIT_WORK_TREE", "/checkout"),
+            ("GIT_CONFIG", "/dev/null"),
             ("GIT_CONFIG_GLOBAL", "/etc/custom.gitconfig"),
             ("GIT_SSH", "/usr/bin/custom-ssh"),
         ]);
@@ -309,11 +224,12 @@ mod tests {
             Path::new("/boards/s/sync.git"),
             Some(OsStr::new("ssh -i /key")),
             SshDefault::Inject,
-            None,
+            &[],
         )
         .unwrap();
         assert_eq!(get(&overridden, "GIT_DIR"), Some("/boards/s/sync.git"));
         assert_eq!(get(&overridden, "GIT_WORK_TREE"), None);
+        assert_eq!(get(&overridden, "GIT_CONFIG"), None);
         assert_eq!(
             get(&overridden, "GIT_CONFIG_GLOBAL"),
             Some("/etc/custom.gitconfig")
@@ -327,7 +243,7 @@ mod tests {
             Path::new("/boards/s/sync.git"),
             None,
             SshDefault::PreserveConfig,
-            None,
+            &[],
         )
         .unwrap();
         assert_eq!(get(&preserved, "GIT_SSH_COMMAND"), None);
@@ -338,7 +254,7 @@ mod tests {
             Path::new("/boards/s/sync.git"),
             None,
             SshDefault::Inject,
-            None,
+            &[],
         )
         .unwrap();
         assert_eq!(get(&injected, "GIT_SSH_COMMAND"), Some(DEFAULT_SSH_COMMAND));
@@ -346,14 +262,14 @@ mod tests {
     }
 
     #[test]
-    fn protocol_policy_preserves_never_rules_and_intersects_ambient_allowlist() {
+    fn protocol_policy_intersects_ambient_and_caps_only_non_board_always_rules() {
         let ambient = env_with(&[("GIT_ALLOW_PROTOCOL", "ext:https:fd:ssh:https")]);
         let env = board_sync_env(
             &ambient,
             Path::new("/s"),
             None,
             SshDefault::PreserveConfig,
-            None,
+            &[],
         )
         .unwrap();
         assert_eq!(get(&env, "GIT_ALLOW_PROTOCOL"), Some("https:ssh"));
@@ -364,34 +280,30 @@ mod tests {
             Path::new("/s"),
             None,
             SshDefault::PreserveConfig,
-            None,
+            &[],
         )
         .unwrap();
         assert_eq!(get(&env, "GIT_ALLOW_PROTOCOL"), Some(""));
 
-        let clean = env_with(&[]);
-        // Without a non-board `always` rule, GIT_ALLOW_PROTOCOL stays unset so Git enforces
-        // `never` and `user` (including HTTP redirect downgrade guards) natively.
+        // Without non-board `always` rules, no config overrides are emitted.
         let native_only = vec![
             (
                 OsString::from("protocol.file.allow"),
                 OsString::from("never"),
             ),
             (
-                OsString::from("protocol.http.allow"),
+                OsString::from("protocol.https.allow"),
                 OsString::from("user"),
             ),
         ];
-        assert_eq!(
-            effective_protocol_allow(&clean, &native_only, Some("https")),
-            None
-        );
+        assert!(protocol_config_overrides(&native_only).is_empty());
 
-        // A non-board `always` rule triggers synthesis without promoting `user`-only protocols.
-        let non_board_always = vec![
+        // Non-board `always` rules are capped to `never` without flattening `user` board rules.
+        let rows = vec![
+            (OsString::from("protocol.allow"), OsString::from("always")),
             (
-                OsString::from("protocol.file.allow"),
-                OsString::from("never"),
+                OsString::from("protocol.https.allow"),
+                OsString::from("user"),
             ),
             (
                 OsString::from("protocol.FILE.allow"),
@@ -401,73 +313,53 @@ mod tests {
                 OsString::from("protocol.ext.allow"),
                 OsString::from("always"),
             ),
-            (
-                OsString::from("protocol.http.allow"),
-                OsString::from("user"),
-            ),
         ];
+        let overrides = protocol_config_overrides(&rows);
         assert_eq!(
-            effective_protocol_allow(&clean, &non_board_always, Some("https")),
-            Some(OsString::from("git:https:ssh"))
+            overrides,
+            vec![
+                (OsString::from("protocol.allow"), OsString::from("never")),
+                (
+                    OsString::from("protocol.file.allow"),
+                    OsString::from("always"),
+                ),
+                (
+                    OsString::from("protocol.git.allow"),
+                    OsString::from("always"),
+                ),
+                (
+                    OsString::from("protocol.http.allow"),
+                    OsString::from("always"),
+                ),
+                (
+                    OsString::from("protocol.ssh.allow"),
+                    OsString::from("always"),
+                ),
+                (
+                    OsString::from("protocol.FILE.allow"),
+                    OsString::from("never"),
+                ),
+                (
+                    OsString::from("protocol.ext.allow"),
+                    OsString::from("never"),
+                ),
+            ]
         );
-        let upper_only = vec![
-            (OsString::from("protocol.allow"), OsString::from("never")),
-            (
-                OsString::from("protocol.FILE.allow"),
-                OsString::from("always"),
-            ),
-        ];
-        assert_eq!(
-            effective_protocol_allow(&clean, &upper_only, Some("file")),
-            Some(OsString::new())
-        );
-
-        let with_legacy = env_with(&[("GIT_CONFIG", "/dev/null")]);
-        let stripped = board_sync_env(
-            &with_legacy,
+        // Overrides also beat GIT_CONFIG_PARAMETERS when present.
+        let with_params = env_with(&[("GIT_CONFIG_PARAMETERS", "'protocol.ext.allow=always'")]);
+        let built = board_sync_env(
+            &with_params,
             Path::new("/s"),
             None,
             SshDefault::PreserveConfig,
-            None,
+            &overrides,
         )
         .unwrap();
-        assert_eq!(get(&stripped, "GIT_CONFIG"), None);
-    }
-
-    #[test]
-    fn synthesized_user_protocol_follows_git_protocol_from_user_grammar() {
-        let clean = env_with(&[]);
-        // Synthesized `user` endpoint protocol follows Git's exact GIT_PROTOCOL_FROM_USER grammar.
-        let file_user_with_ext_always = vec![
-            (
-                OsString::from("protocol.ext.allow"),
-                OsString::from("always"),
-            ),
-            (
-                OsString::from("protocol.file.allow"),
-                OsString::from("user"),
-            ),
-        ];
-        for truthy in ["1", "true", "0x1", "1k"] {
-            let env = env_with(&[("GIT_PROTOCOL_FROM_USER", truthy)]);
-            assert_eq!(
-                effective_protocol_allow(&env, &file_user_with_ext_always, Some("file")),
-                Some(OsString::from("file:git:http:https:ssh")),
-                "{truthy}"
-            );
-        }
-        for falsy_or_invalid in ["0", "false", "", "08", " true "] {
-            let env = env_with(&[("GIT_PROTOCOL_FROM_USER", falsy_or_invalid)]);
-            assert_eq!(
-                effective_protocol_allow(&env, &file_user_with_ext_always, Some("file")),
-                Some(OsString::from("git:http:https:ssh")),
-                "{falsy_or_invalid:?}"
-            );
-        }
-        // Even with GIT_PROTOCOL_FROM_USER=1, a `user` protocol is not promoted for another scheme.
-        assert_eq!(
-            effective_protocol_allow(&clean, &file_user_with_ext_always, Some("https")),
-            Some(OsString::from("git:http:https:ssh"))
+        assert_eq!(get(&built, "GIT_ALLOW_PROTOCOL"), None);
+        assert!(
+            get(&built, "GIT_CONFIG_PARAMETERS")
+                .unwrap()
+                .ends_with("'protocol.ext.allow=never'")
         );
     }
 }

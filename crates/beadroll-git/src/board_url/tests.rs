@@ -9,7 +9,7 @@ use crate::env::DEFAULT_SSH_COMMAND;
 
 pub(super) fn init_bare(dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
-    let env = crate::testing::clean_env(None, dir, &[]);
+    let env = crate::testing::clean_env(Some(dir), dir, &[]);
     env.git(["init", "--bare", "-q", dir.to_str().unwrap()])
         .check()
         .unwrap();
@@ -35,7 +35,11 @@ fn git_fetch_pack_diag_url_matches_validated_hosts_ports_and_paths() {
     let root = tempfile::tempdir().unwrap();
     let probe = root.path().join("probe.git");
     init_bare(&probe);
-    let env = crate::testing::clean_env(None, &probe, &[]);
+    let env = crate::testing::clean_env(
+        Some(&probe),
+        &probe,
+        &[("GIT_DIR", &probe.as_os_str().to_owned())],
+    );
     for (url, expected) in [
         (
             "ssh://git@github.com/org/board.git",
@@ -211,6 +215,56 @@ fn relative_local_join_under_symlinked_cwd_and_file_url_percent_decoding_canonic
 }
 
 #[test]
+fn absolute_local_and_file_urls_work_without_absolute_caller_cwd() {
+    let root = tempfile::tempdir().unwrap();
+    let real_root = root.path().canonicalize().unwrap();
+    let target = real_root.join("space repo.git");
+    init_bare(&target);
+    let probe = real_root.join("probe.git");
+    init_bare(&probe);
+    let env = detached_env(&real_root, &[]);
+    let file_url = format!("file://{}", encode_file_url_path(target.to_str().unwrap()));
+
+    let abs_no_cwd = verify_detached_endpoint(
+        &env,
+        &probe,
+        target.as_os_str(),
+        EndpointCheck::Initial {
+            caller_cwd: Path::new("."),
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(abs_no_cwd.endpoint, target.to_str().unwrap());
+    abs_no_cwd.finish().unwrap();
+
+    let file_no_cwd = verify_detached_endpoint(
+        &env,
+        &probe,
+        OsStr::new(&file_url),
+        EndpointCheck::Initial {
+            caller_cwd: Path::new("."),
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(file_no_cwd.endpoint, file_url);
+    file_no_cwd.finish().unwrap();
+
+    let rel_no_cwd = verify_detached_endpoint(
+        &env,
+        &probe,
+        OsStr::new("../space repo.git"),
+        EndpointCheck::Initial {
+            caller_cwd: Path::new("."),
+        },
+        None,
+    )
+    .unwrap_err();
+    assert!(matches!(rel_no_cwd, EndpointError::Rejected(_)));
+}
+
+#[test]
 fn local_path_insteadof_hijack_and_push_instead_of_split_are_rejected() {
     let root = tempfile::tempdir().unwrap();
     let real_root = root.path().canonicalize().unwrap();
@@ -275,4 +329,90 @@ fn local_path_insteadof_hijack_and_push_instead_of_split_are_rejected() {
         matches!(err, EndpointError::Rejected(ref msg) if msg.contains("pushInsteadOf")),
         "{err:?}"
     );
+}
+
+#[test]
+fn non_bare_and_worktree_gitfile_targets_and_native_protocol_overrides_work() {
+    let root = tempfile::tempdir().unwrap();
+    let real_root = root.path().canonicalize().unwrap();
+    let probe = real_root.join("probe.git");
+    init_bare(&probe);
+
+    // Non-bare checkout, linked worktree, and direct worktree `.git` gitfile all validate.
+    let work = real_root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let setup = crate::testing::clean_env(Some(&work), &real_root, &[]);
+    setup.git(["init", "-q", "-b", "main"]).check().unwrap();
+    setup
+        .git(crate::testing::IDENTITY.into_iter().chain([
+            "commit",
+            "--allow-empty",
+            "-q",
+            "-m",
+            "init",
+        ]))
+        .check()
+        .unwrap();
+    let wt = real_root.join("wt");
+    setup
+        .git(["worktree", "add", "-q", wt.to_str().unwrap()])
+        .check()
+        .unwrap();
+    let env = detached_env(&real_root, &[]);
+    for target in [work.as_path(), wt.as_path(), &wt.join(".git")] {
+        let verified = verify_detached_endpoint(
+            &env,
+            &probe,
+            target.as_os_str(),
+            EndpointCheck::Initial {
+                caller_cwd: &real_root,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(verified.endpoint, target.to_str().unwrap());
+        verified.finish().unwrap();
+    }
+
+    // protocol.allow=always + protocol.ext.allow=always is capped via Git config without
+    // setting GIT_ALLOW_PROTOCOL, keeping native GIT_PROTOCOL_FROM_USER=0 denial on `file`.
+    let cfg = real_root.join("wide.gitconfig");
+    std::fs::write(
+        &cfg,
+        "[protocol]\n\tallow = always\n[protocol \"ext\"]\n\tallow = always\n[protocol \"file\"]\n\tallow = user\n",
+    )
+    .unwrap();
+    let capped_env = detached_env(
+        &real_root,
+        &[
+            ("GIT_CONFIG_GLOBAL", cfg.to_str().unwrap()),
+            ("GIT_PROTOCOL_FROM_USER", "0"),
+        ],
+    );
+    let verified = verify_detached_endpoint(
+        &capped_env,
+        &probe,
+        OsStr::new("https://example.com/org/board.git"),
+        EndpointCheck::Initial {
+            caller_cwd: &real_root,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(verified.env.var("GIT_ALLOW_PROTOCOL"), None);
+    let ext_denied = verified
+        .env
+        .git(["ls-remote", "ext::sh -c echo"])
+        .run()
+        .unwrap();
+    assert!(!ext_denied.success());
+    assert!(String::from_utf8_lossy(&ext_denied.stderr).contains("not allowed"));
+    let file_denied = verified
+        .env
+        .git(["ls-remote", "--", probe.to_str().unwrap()])
+        .run()
+        .unwrap();
+    assert!(!file_denied.success());
+    assert!(String::from_utf8_lossy(&file_denied.stderr).contains("not allowed"));
+    verified.finish().unwrap();
 }

@@ -21,8 +21,8 @@ mod url;
 mod writers;
 
 pub use board_env::{
-    BOARD_ALLOWED_PROTOCOLS, SshDefault, board_sync_env, effective_protocol_allow,
-    intersect_allow_protocol,
+    BOARD_ALLOWED_PROTOCOLS, SshDefault, board_sync_env, intersect_allow_protocol,
+    protocol_config_overrides,
 };
 pub use board_url::{
     EndpointCheck, EndpointError, ParsedBoardUrl, VerifiedEndpoint, decode_file_url_path,

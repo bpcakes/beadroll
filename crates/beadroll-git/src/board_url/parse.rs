@@ -14,23 +14,6 @@ impl ParsedBoardUrl {
     pub(super) fn is_local_or_file(&self) -> bool {
         matches!(self, Self::FileUrl { .. } | Self::Local(_))
     }
-
-    pub(super) fn protocol_name(&self) -> &'static str {
-        match self {
-            Self::FileUrl { .. } | Self::Local(_) => "file",
-            Self::Network(url) => {
-                if url.starts_with("https://") {
-                    "https"
-                } else if url.starts_with("http://") {
-                    "http"
-                } else if url.starts_with("git://") {
-                    "git"
-                } else {
-                    "ssh"
-                }
-            }
-        }
-    }
 }
 
 pub(super) fn has_control_char(text: &str) -> bool {
@@ -74,7 +57,10 @@ fn validate_git_decoded_path(path: &str, label: &str) -> Result<(), EndpointErro
             "{label} board remote path decodes to ambiguous `@[` host syntax"
         )));
     }
-    if std::str::from_utf8(&decoded).is_ok_and(has_control_char) {
+    if decoded
+        .utf8_chunks()
+        .any(|chunk| has_control_char(chunk.valid()))
+    {
         return Err(reject(format!(
             "{label} board remote path decodes to a control character"
         )));
@@ -108,7 +94,11 @@ fn validate_host_port(host_port: &str, label: &str) -> Result<(), EndpointError>
             return Err(reject(format!("board remote {label} host is invalid")));
         };
         let inner = &rest[..close];
-        if inner.is_empty() || inner.contains(['[', ']']) {
+        if inner.is_empty()
+            || (inner.starts_with(':') && !inner.starts_with("::"))
+            || inner.contains(":-")
+            || inner.contains(['[', ']'])
+        {
             return Err(reject(format!("board remote {label} host is invalid")));
         }
         let after = &rest[close + 1..];
@@ -164,6 +154,7 @@ fn validate_scp_host(host: &str) -> Result<(), EndpointError> {
         if inner.is_empty()
             || inner.starts_with('-')
             || (inner.starts_with(':') && !inner.starts_with("::"))
+            || inner.contains(":-")
             || inner.contains(['[', ']', '/', '@', '%'])
             || inner.bytes().any(|b| b.is_ascii_whitespace())
         {
@@ -439,6 +430,10 @@ mod tests {
             "ssh://git@github.com/acme/x%40%5Bevil.example%5D/board.git",
             "ssh://git@github.com/acme/x@%5Bevil.example%5D/board.git",
             "ssh://git@github.com/acme/bad%0apath/board.git",
+            "ssh://git@github.com/org/%ff%c2%85/board.git",
+            "ssh://[:22]/org/board.git",
+            "ssh://git@[:22]/org/board.git",
+            "ssh://git@[host:-0]/org/board.git",
             "git://%2dhost/org/board.git",
             "git://example.com/acme/x@[evil.example]/board.git",
             "git://example.com/acme/x%40%5Bevil.example%5D/board.git",
@@ -451,6 +446,7 @@ mod tests {
             "git@github.com:acme/x@[evil.example]:board.git",
             "[:22]:org/board.git",
             "git@[:22]:org/board.git",
+            "git@[host:-0]:org/board.git",
             "SSH://git@github.com/org/board.git",
             "HTTPS://github.com/org/board.git",
             "FILE:///tmp/board.git",

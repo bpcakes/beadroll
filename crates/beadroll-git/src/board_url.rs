@@ -4,12 +4,14 @@ use std::collections::BTreeSet;
 use std::collections::hash_map::RandomState;
 use std::ffi::{OsStr, OsString};
 use std::hash::{BuildHasher as _, Hasher as _};
-use std::io::{self, Read as _};
+use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::board_env::{SshDefault, board_sync_env, effective_protocol_allow};
+use crate::board_env::{
+    SshDefault, board_sync_env, intersect_allow_protocol, protocol_config_overrides,
+};
 use crate::error::{Error, strerror};
 use crate::runner::{Ended, Env, Output};
 use crate::url::redact_urls_in_text;
@@ -21,7 +23,6 @@ static PROBE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const POLICY_KEYS: &str = r"^(core\.sshcommand|protocol\.(.+\.)?allow)$";
 const PROBE_SECTION_PATTERN: &str = r"^remote\.bead-probe-";
-const MAX_GITFILE_BYTES: u64 = 4096;
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EndpointError {
@@ -77,48 +78,47 @@ fn redacted_git_failure(output: &Output, args: &[&str]) -> Error {
     }
 }
 
-fn is_git_dir(dir: &Path) -> bool {
-    let has_head = dir.join("HEAD").is_file();
-    let has_commondir = dir.join("commondir").is_file();
-    let has_objects = dir.join("objects").is_dir() || has_commondir;
-    let has_refs = dir.join("refs").is_dir() || dir.join("reftable").is_dir() || has_commondir;
-    has_head && has_objects && has_refs
+fn resolves_as_git_dir(detached: &Env, candidate: &Path) -> Result<bool, EndpointError> {
+    let output = detached
+        .git([
+            OsStr::new("rev-parse"),
+            OsStr::new("--resolve-git-dir"),
+            candidate.as_os_str(),
+        ])
+        .run()?;
+    Ok(output.success())
 }
 
-fn is_local_git_repo(canonical: &Path) -> bool {
-    if is_git_dir(canonical) {
-        return true;
-    }
-    let dot_git = canonical.join(".git");
-    if dot_git.is_dir() {
-        return is_git_dir(&dot_git);
-    }
-    if let Ok(fd) = rustix::fs::open(
-        &dot_git,
-        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NONBLOCK,
-        rustix::fs::Mode::empty(),
-    ) {
-        let file = std::fs::File::from(fd);
-        if file.metadata().is_ok_and(|meta| meta.file_type().is_file()) {
-            let mut raw = Vec::new();
-            if file
-                .take(MAX_GITFILE_BYTES + 1)
-                .read_to_end(&mut raw)
-                .is_ok()
-                && raw.len() as u64 <= MAX_GITFILE_BYTES
-                && let Some(rest) = raw.strip_prefix(b"gitdir: ")
+fn is_local_git_repo(detached: &Env, canonical: &Path) -> Result<bool, EndpointError> {
+    let meta = std::fs::symlink_metadata(canonical).map_err(|err| {
+        reject(format!(
+            "cannot inspect local board remote path: {}",
+            strerror(&err)
+        ))
+    })?;
+    if meta.file_type().is_dir() {
+        let dot_git = canonical.join(".git");
+        if let Ok(dot_meta) = std::fs::symlink_metadata(&dot_git) {
+            let ft = dot_meta.file_type();
+            if (ft.is_dir() || ft.is_file() || ft.is_symlink())
+                && resolves_as_git_dir(detached, &dot_git)?
             {
-                let trimmed = rest.strip_suffix(b"\n").unwrap_or(rest);
-                let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
-                let target = canonical.join(OsStr::from_bytes(trimmed));
-                return is_git_dir(&target);
+                return Ok(true);
             }
         }
+        return resolves_as_git_dir(detached, canonical);
     }
-    false
+    if meta.file_type().is_file() {
+        return resolves_as_git_dir(detached, canonical);
+    }
+    Ok(false)
 }
 
-fn canonicalize_local_repo(raw_path: &str, base_dir: &Path) -> Result<String, EndpointError> {
+fn canonicalize_local_repo(
+    detached: &Env,
+    raw_path: &str,
+    base_dir: &Path,
+) -> Result<String, EndpointError> {
     if !base_dir.is_absolute() {
         return Err(reject("caller working directory must be absolute"));
     }
@@ -146,13 +146,16 @@ fn canonicalize_local_repo(raw_path: &str, base_dir: &Path) -> Result<String, En
             "resolved local board remote path uses ambiguous `@[` host syntax",
         ));
     }
-    if !is_local_git_repo(&canonical) {
+    if !is_local_git_repo(detached, &canonical)? {
         return Err(reject("local board remote path is not a Git repository"));
     }
     Ok(text.to_owned())
 }
 
-fn canonical_effective_spelling(parsed: ParsedBoardUrl) -> Result<String, EndpointError> {
+fn canonical_effective_spelling(
+    detached: &Env,
+    parsed: ParsedBoardUrl,
+) -> Result<String, EndpointError> {
     match parsed {
         ParsedBoardUrl::Network(url) => Ok(url),
         ParsedBoardUrl::Local(path) => {
@@ -161,10 +164,10 @@ fn canonical_effective_spelling(parsed: ParsedBoardUrl) -> Result<String, Endpoi
                     "effective local board remote rewrite must be an absolute path",
                 ));
             }
-            canonicalize_local_repo(&path, Path::new("/"))
+            canonicalize_local_repo(detached, &path, Path::new("/"))
         }
         ParsedBoardUrl::FileUrl { decoded_path } => {
-            let canonical = canonicalize_local_repo(&decoded_path, Path::new("/"))?;
+            let canonical = canonicalize_local_repo(detached, &decoded_path, Path::new("/"))?;
             Ok(format!("file://{}", encode_file_url_path(&canonical)))
         }
     }
@@ -326,19 +329,22 @@ fn inspect_probe_policy(
 }
 
 fn resolve_persisted_remote(
+    detached: &Env,
     parsed_input: ParsedBoardUrl,
     check: EndpointCheck<'_>,
 ) -> Result<String, EndpointError> {
     match (parsed_input, check) {
         (ParsedBoardUrl::Network(url), _) => Ok(url),
         (ParsedBoardUrl::Local(path), EndpointCheck::Initial { caller_cwd }) => {
-            canonicalize_local_repo(&path, caller_cwd)
+            let base = if path.starts_with('/') {
+                Path::new("/")
+            } else {
+                caller_cwd
+            };
+            canonicalize_local_repo(detached, &path, base)
         }
-        (ParsedBoardUrl::FileUrl { decoded_path }, EndpointCheck::Initial { caller_cwd }) => {
-            if !caller_cwd.is_absolute() {
-                return Err(reject("caller working directory must be absolute"));
-            }
-            let canonical = canonicalize_local_repo(&decoded_path, Path::new("/"))?;
+        (ParsedBoardUrl::FileUrl { decoded_path }, EndpointCheck::Initial { .. }) => {
+            let canonical = canonicalize_local_repo(detached, &decoded_path, Path::new("/"))?;
             Ok(format!("file://{}", encode_file_url_path(&canonical)))
         }
         (ParsedBoardUrl::Local(path), EndpointCheck::Pinned { .. }) => {
@@ -399,14 +405,14 @@ pub fn verify_detached_endpoint(
     detached.check()?;
     let parsed_input = parse_board_url(remote)?;
     let input_was_local = parsed_input.is_local_or_file();
-    let persisted_remote = resolve_persisted_remote(parsed_input, check)?;
+    let persisted_remote = resolve_persisted_remote(detached, parsed_input, check)?;
 
     let probe_env = board_sync_env(
         detached,
         git_dir,
         ssh_override,
         SshDefault::PreserveConfig,
-        None,
+        &[],
     )?;
     let (private_name, guard) = install_probe_remote(detached, &probe_env, &persisted_remote)?;
 
@@ -424,9 +430,8 @@ pub fn verify_detached_endpoint(
     )?;
     let parsed_fetch = parse_board_url(OsStr::new(&fetch_raw))?;
     let parsed_push = parse_board_url(OsStr::new(&push_raw))?;
-    let endpoint_protocol = parsed_fetch.protocol_name();
-    let effective_fetch = canonical_effective_spelling(parsed_fetch)?;
-    let effective_push = canonical_effective_spelling(parsed_push)?;
+    let effective_fetch = canonical_effective_spelling(detached, parsed_fetch)?;
+    let effective_push = canonical_effective_spelling(detached, parsed_push)?;
 
     if effective_fetch != effective_push {
         return Err(reject(
@@ -451,13 +456,20 @@ pub fn verify_detached_endpoint(
         ));
     }
 
-    let protocol_allow = effective_protocol_allow(detached, &policy_rows, Some(endpoint_protocol));
+    let protocol_allow = detached
+        .var("GIT_ALLOW_PROTOCOL")
+        .map(intersect_allow_protocol);
+    let protocol_overrides = if protocol_allow.is_some() {
+        Vec::new()
+    } else {
+        protocol_config_overrides(&policy_rows)
+    };
     let final_env = board_sync_env(
         detached,
         git_dir,
         ssh_override,
         ssh_default,
-        protocol_allow.as_deref(),
+        &protocol_overrides,
     )?;
     detached.check()?;
 

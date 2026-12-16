@@ -115,6 +115,7 @@ fn detached_settings_strip_repo_env_keep_git_config_and_isolate_sha256_checkouts
         ("GIT_DIR", "/bad/git"),
         ("GIT_WORK_TREE", "/bad/wt"),
         ("GIT_CONFIG", "/legacy/config"),
+        ("HOME", "rel-home"),
         ("GIT_CONFIG_GLOBAL", "configs/global.gitconfig"),
         ("GIT_CONFIG_SYSTEM", "./system.gitconfig"),
         ("XDG_CONFIG_HOME", "xdg/config"),
@@ -171,6 +172,7 @@ fn detached_settings_strip_repo_env_keep_git_config_and_isolate_sha256_checkouts
     }
     assert_eq!(detached.git.var("GIT_CONFIG"), None);
     for (key, expected) in [
+        ("HOME", sha256_repo.join("rel-home").into_os_string()),
         (
             "GIT_CONFIG_GLOBAL",
             sha256_repo
@@ -230,7 +232,7 @@ fn detached_board_sync_env_uses_sha1_bare_repo_from_inside_sha256_checkout() {
         &sha1_bare,
         None,
         beadroll_git::SshDefault::PreserveConfig,
-        None,
+        &[],
     )
     .unwrap();
     assert_eq!(
@@ -255,7 +257,12 @@ fn detached_settings_preserve_empty_config_vars_and_reject_relative_without_abso
         empty_detached.git.var("XDG_CONFIG_HOME"),
         Some(OsStr::new(""))
     );
-    for key in ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "XDG_CONFIG_HOME"] {
+    for key in [
+        "HOME",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "XDG_CONFIG_HOME",
+    ] {
         let no_cwd = Settings::from_process(
             BTreeMap::from([(OsString::from(key), OsString::from("rel/cfg"))]),
             None,
