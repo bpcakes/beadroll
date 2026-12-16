@@ -1,70 +1,138 @@
+use std::fs::File;
 use std::io;
+use std::os::fd::OwnedFd;
 use std::process::{Child, Command, ExitStatus};
-use std::sync::mpsc;
-use std::time::Duration;
 
-use super::{KillScope, spawn_error};
+use rustix::event::PollFlags;
+use rustix::io::{retry_on_intr, write};
+use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+
+use super::{Git, KillScope, Output, finished, seconds, spawn_error};
+use crate::cancel::{Deadline, pipe, spawn_guard};
 use crate::error::{Error, IoError};
 
-fn spawn(mut command: Command, started: impl FnOnce()) -> Result<Child, Error> {
-    let child = command.spawn().map_err(|e| spawn_error(&command, &e))?;
-    started();
-    Ok(child)
+pub(crate) struct Running<'a> {
+    git: &'a Git<'a>,
+    child: Child,
+    stdout: File,
+    stderr: File,
+    waiter_pipe: Option<(OwnedFd, OwnedFd)>,
 }
 
-pub(super) fn wait_for(
-    command: Command,
-    timeout: Option<Duration>,
-    kill_scope: KillScope,
-    started: impl FnOnce(),
-) -> Result<Option<ExitStatus>, Error> {
-    let Some(limit) = timeout else {
-        return spawn(command, started)?
-            .wait()
-            .map(Some)
-            .map_err(|e| Error::Io(IoError::bare(&e)));
+impl<'a> Running<'a> {
+    pub(super) fn start(
+        git: &'a Git<'a>,
+        mut command: Command,
+        stdout: File,
+        stderr: File,
+    ) -> Result<Self, Error> {
+        git.limits.check()?;
+        let waiter_pipe = if git.timeout.is_some() || !git.limits.is_unbounded() {
+            Some(pipe()?)
+        } else {
+            None
+        };
+        let child = {
+            let _spawn = spawn_guard();
+            git.limits.check()?;
+            command.spawn().map_err(|e| spawn_error(&command, &e))?
+        };
+        Ok(Self {
+            git,
+            child,
+            stdout,
+            stderr,
+            waiter_pipe,
+        })
+    }
+
+    pub(crate) fn finish(mut self) -> Result<Output, Error> {
+        let waiter_pipe = self.waiter_pipe.take();
+        let status = wait_for(&mut self.child, self.git, waiter_pipe)?;
+        finished(
+            status,
+            &self.stdout,
+            &self.stderr,
+            self.git.env.tmp(),
+            &self.git.limits,
+        )
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        if let Ok(None) = self.child.try_wait() {
+            kill(self.child.id(), self.git.kill_scope);
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn wait_for(
+    child: &mut Child,
+    git: &Git<'_>,
+    waiter_pipe: Option<(OwnedFd, OwnedFd)>,
+) -> Result<ExitStatus, Error> {
+    let io = |error| Error::Io(IoError::bare(&error));
+    let local = git.timeout.map_or(Deadline::Never, Deadline::after);
+    let deadline = local.min(git.limits.deadline);
+    if deadline == Deadline::Never && git.limits.is_unbounded() {
+        return child.wait().map_err(io);
+    }
+
+    if let Some(status) = child.try_wait().map_err(io)? {
+        return Ok(status);
+    }
+    git.limits.check()?;
+    let (wake, notify) = match waiter_pipe {
+        Some(pair) => pair,
+        None => pipe()?,
     };
-    let (give, child_slot) = mpsc::channel::<Child>();
-    let (tell, done) = mpsc::channel::<io::Result<ExitStatus>>();
+    let pid = Pid::from_child(child);
     let waiter = std::thread::Builder::new()
         .name("git-waiter".into())
         .spawn(move || {
-            if let Ok(mut child) = child_slot.recv() {
-                let _ = tell.send(child.wait());
-            }
+            let mut polls = 0usize;
+            let result = wait_for_exit_counted(pid, &mut polls);
+            let _ = retry_on_intr(|| write(&notify, &[1]));
+            result
         })
-        .map_err(|e| Error::Io(IoError::bare(&e)))?;
-    let child = match spawn(command, started) {
-        Ok(child) => child,
-        Err(error) => {
-            drop(give);
-            let _ = waiter.join();
-            return Err(error);
-        }
-    };
-    let pid = child.id();
-    if give.send(child).is_err() {
-        return Err(Error::Io(IoError::bare(&io::Error::other(
-            "the git waiter thread is gone",
-        ))));
+        .map_err(io)?;
+    let ready = git.limits.wait_until(deadline, &wake, PollFlags::IN);
+    if ready.is_err() {
+        kill(child.id(), git.kill_scope);
     }
-    let status = match done.recv_timeout(limit) {
-        Ok(status) => Ok(status),
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err(mpsc::RecvError),
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            kill(pid, kill_scope);
-            let _ = done.recv();
-            let _ = waiter.join();
-            return Ok(None);
+    let waited = waiter
+        .join()
+        .map_err(|_| io(io::Error::other("the git waiter thread is gone")))?;
+    if let Err(Error::DeadlineExceeded) = ready
+        && local < git.limits.deadline
+        && let Some(timeout) = git.timeout
+    {
+        let first = git.args.first().map(|a| a.to_string_lossy());
+        return Err(Error::Timeout {
+            command: first.unwrap_or_default().into_owned(),
+            seconds: seconds(timeout),
+        });
+    }
+    ready?;
+    waited?;
+    child.wait().map_err(io)
+}
+
+fn wait_for_exit_counted(pid: Pid, iterations: &mut usize) -> rustix::io::Result<()> {
+    // Keep the pid reserved until the caller has ruled out a racing kill.
+    let wait = |flags| retry_on_intr(|| waitid(WaitId::Pid(pid), flags));
+    loop {
+        *iterations += 1;
+        let status = wait(WaitIdOptions::EXITED | WaitIdOptions::NOWAIT)?;
+        if status.is_some_and(|s| s.exited() || s.killed() || s.dumped()) {
+            return Ok(());
         }
-    };
-    let _ = waiter.join();
-    let status = status.map_err(|_| {
-        Error::Io(IoError::bare(&io::Error::other(
-            "the git waiter thread is gone",
-        )))
-    })?;
-    status.map(Some).map_err(|e| Error::Io(IoError::bare(&e)))
+        // Darwin can report a stop even with WEXITED alone. Consume only
+        // nonterminal changes, leaving a concurrent exit for Child::wait.
+        wait(WaitIdOptions::STOPPED | WaitIdOptions::CONTINUED | WaitIdOptions::NOHANG)?;
+    }
 }
 
 pub(crate) fn kill(pid: u32, scope: KillScope) {
@@ -83,7 +151,152 @@ pub(crate) fn kill(pid: u32, scope: KillScope) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use beadroll_test_support::{alongside, wait_until};
+    use rustix::process::{Signal, kill_process};
+
     use super::*;
+    use crate::Cancel;
+    use crate::testing::git_script;
+
+    struct KillOnDrop(Option<Pid>);
+
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            if let Some(pid) = self.0.take() {
+                let _ = kill_process(pid, Signal::KILL);
+            }
+        }
+    }
+
+    #[test]
+    fn cancellation_without_a_timeout_honors_the_selected_kill_scope() {
+        for scope in [KillScope::Client, KillScope::ProcessGroup] {
+            let home = tempfile::tempdir().unwrap();
+            let env = git_script(
+                home.path(),
+                r#"
+                /bin/sh -c 'echo $$ > helper; kill -STOP $$; : > resumed' &
+                wait
+            "#,
+            );
+            let cancel = Arc::new(Cancel::new().unwrap());
+            let env = env.with_deadline(
+                Deadline::after(Duration::from_secs(30)),
+                Arc::clone(&cancel),
+            );
+            let helper = || {
+                std::fs::read_to_string(home.path().join("helper"))
+                    .ok()
+                    .and_then(|text| text.trim().parse().ok())
+                    .and_then(Pid::from_raw)
+            };
+            let mut starts = 0;
+            let (answer, ()) = alongside(
+                || env.git(["push"]).reap(scope).run_on_start(|| starts += 1),
+                |finished| {
+                    wait_until("git's helper", Duration::from_secs(10), || {
+                        finished() || helper().is_some()
+                    });
+                    cancel.cancel();
+                },
+            );
+            let pid = helper().unwrap();
+            let _cleanup = KillOnDrop(Some(pid));
+            let resumed = home.path().join("resumed");
+            match scope {
+                KillScope::Client => {
+                    kill_process(pid, Signal::CONT).unwrap();
+                    wait_until(
+                        "the surviving helper to resume",
+                        Duration::from_secs(10),
+                        || resumed.exists(),
+                    );
+                }
+                KillScope::ProcessGroup => {
+                    let _ = kill_process(pid, Signal::CONT);
+                    std::thread::sleep(Duration::from_millis(50));
+                    assert!(
+                        !resumed.exists(),
+                        "process-group kill should terminate helper"
+                    );
+                }
+            }
+            assert_eq!(starts, 1);
+            assert_eq!(answer, Err(Error::Cancelled));
+        }
+    }
+
+    #[test]
+    fn the_earlier_of_the_command_and_shared_deadlines_wins() {
+        let home = tempfile::tempdir().unwrap();
+        let env = git_script(home.path(), "kill -STOP $$");
+        let short = Duration::from_secs(1);
+        let long = Duration::from_secs(60 * 86400);
+        let cancel = Arc::new(Cancel::new().unwrap());
+        let shared = env.with_deadline(Deadline::after(short), Arc::clone(&cancel));
+        let mut starts = 0;
+        let error = shared
+            .git(["fetch"])
+            .timeout(long)
+            .run_on_start(|| starts += 1);
+        assert_eq!(error, Err(Error::DeadlineExceeded));
+        let local = env.with_deadline(Deadline::after(long), cancel);
+        let error = local
+            .git(["fetch"])
+            .timeout(short)
+            .run_on_start(|| starts += 1);
+        assert!(matches!(error, Err(Error::Timeout { .. })));
+        assert_eq!(starts, 2);
+    }
+
+    #[test]
+    fn an_already_exited_command_succeeds_even_with_a_zero_timeout() {
+        let home = tempfile::tempdir().unwrap();
+        let env = git_script(home.path(), "printf 'ok\\n'");
+        let mut command = env.command(["--version"]);
+        let stdout = tempfile::tempfile_in(home.path()).unwrap();
+        let stderr = tempfile::tempfile_in(home.path()).unwrap();
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(stdout.try_clone().unwrap())
+            .stderr(stderr.try_clone().unwrap());
+        let mut child = command.spawn().unwrap();
+        let pid = Pid::from_child(&child);
+        let mut polls = 0;
+        wait_for_exit_counted(pid, &mut polls).unwrap();
+        let git = env.git(["--version"]).timeout(Duration::ZERO);
+        let status = wait_for(&mut child, &git, Some(pipe().unwrap())).unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn waiting_on_a_stopped_child_does_not_busy_spin() {
+        let home = tempfile::tempdir().unwrap();
+        let ready = home.path().join("ready");
+        let mut child = Command::new("/bin/sh")
+            .current_dir(home.path())
+            .args(["-c", ": > ready; kill -STOP $$"])
+            .spawn()
+            .unwrap();
+        let pid = Pid::from_child(&child);
+        let mut iterations = 0usize;
+        std::thread::scope(|scope| {
+            let watcher = scope.spawn(|| {
+                let mut polls = 0usize;
+                wait_for_exit_counted(pid, &mut polls).unwrap();
+                polls
+            });
+            wait_until("child to stop", Duration::from_secs(10), || ready.exists());
+            std::thread::sleep(Duration::from_millis(100));
+            kill(child.id(), KillScope::Client);
+            iterations = watcher.join().unwrap();
+        });
+        let _ = child.wait();
+        assert!(iterations <= 4, "wait_for_exit spun {iterations} times");
+    }
 
     #[test]
     fn the_start_callback_follows_spawn_even_when_git_returns_an_error() {

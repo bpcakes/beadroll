@@ -97,6 +97,7 @@ impl Link<'_> {
         let events = match self.events_tree(&blobs) {
             Err(error)
                 if (remembered || self.reused_trees.len() > reused)
+                    && !error.interrupted()
                     && !matches!(error, Error::SyncRepoDamaged(_) | Error::Validation(_)) =>
             {
                 self.forget_blobs();
@@ -232,7 +233,7 @@ impl Link<'_> {
         if let Some(tip) = tip {
             self.check_legacy_predecessors(tip, pending.as_ref(), projection, deferred)?;
         }
-        let _ = self.helpers.refs.start();
+        super::helpers::warm_up(self.helpers.refs.start())?;
         let subject = format!("bead {note} {}", hex_token(12));
         let mut args: Vec<&OsStr> = vec![OsStr::new("commit-tree"), OsStr::new(&tree)];
         if let Some(tip) = tip {
@@ -274,7 +275,8 @@ impl Link<'_> {
         }
         let (outcome, said) = judged;
         if outcome == PushOutcome::Ok {
-            self.keep_published(&commit);
+            // The push already succeeded on the remote; keep local ref bookkeeping best-effort.
+            let _ = self.keep_published(&commit);
             self.last_commit = Some(commit);
             failpoints.hit("push.after-ok");
             return Ok(PushOutcome::Ok);

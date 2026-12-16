@@ -7,7 +7,7 @@ pub use header::{ObjectHeader, ObjectKind};
 #[cfg(test)]
 use crate::hash::hex;
 use crate::hash::object_id;
-use crate::session::{BrokenSession, Process, git_client};
+use crate::session::{Process, SessionError, git_client};
 
 pub use walk::{
     MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, MAX_TREE_RAW_BYTES, REGULAR_BLOB,
@@ -40,6 +40,20 @@ pub enum ReadError {
     Rejected,
     #[error("the git object reader could not start or gave an invalid reply")]
     BrokenSession,
+    #[error("operation deadline expired")]
+    Timeout,
+    #[error("operation cancelled")]
+    Cancelled,
+}
+
+impl From<SessionError> for ReadError {
+    fn from(error: SessionError) -> Self {
+        match error {
+            SessionError::Broken => Self::BrokenSession,
+            SessionError::Timeout => Self::Timeout,
+            SessionError::Cancelled => Self::Cancelled,
+        }
+    }
 }
 
 git_client!(Objects, "cat-file", "--batch-command");
@@ -80,31 +94,34 @@ impl Objects {
         &mut self,
         command: &str,
         name: &str,
-        read: impl FnOnce(&mut Process, ObjectHeader) -> Result<T, BrokenSession>,
+        read: impl FnOnce(&mut Process, ObjectHeader) -> Result<T, SessionError>,
     ) -> Result<T, ReadError> {
+        self.session.check()?;
         if name.is_empty() || name.contains(['\n', '\r', '\0']) {
             return Err(ReadError::Rejected);
         }
-        self.session
-            .request(|process| {
-                process.send(format!("{command} {name}\n").as_bytes())?;
-                let line = process.line()?;
-                let header = std::str::from_utf8(&line).map_err(|_| BrokenSession)?;
-                match header.strip_prefix(name) {
-                    Some(" missing") => return Ok(Err(ReadError::Missing)),
-                    Some(" ambiguous") => return Ok(Err(ReadError::Rejected)),
-                    _ => {}
-                }
-                read(process, ObjectHeader::parse(header).ok_or(BrokenSession)?).map(Ok)
-            })
-            .map_err(|BrokenSession| ReadError::BrokenSession)?
+        self.session.request(|process| {
+            process.send(format!("{command} {name}\n").as_bytes())?;
+            let line = process.line()?;
+            let header = std::str::from_utf8(&line).map_err(|_| SessionError::Broken)?;
+            match header.strip_prefix(name) {
+                Some(" missing") => return Ok(Err(ReadError::Missing)),
+                Some(" ambiguous") => return Ok(Err(ReadError::Rejected)),
+                _ => {}
+            }
+            read(
+                process,
+                ObjectHeader::parse(header).ok_or(SessionError::Broken)?,
+            )
+            .map(Ok)
+        })?
     }
 }
 
-fn contents(process: &mut Process, header: ObjectHeader) -> Result<Object, BrokenSession> {
-    let data = process.exact(header.size.ok_or(BrokenSession)?)?;
+fn contents(process: &mut Process, header: ObjectHeader) -> Result<Object, SessionError> {
+    let data = process.exact(header.size.ok_or(SessionError::Broken)?)?;
     if process.exact(1)? != b"\n" {
-        return Err(BrokenSession);
+        return Err(SessionError::Broken);
     }
     Ok(Object {
         oid: header.oid,

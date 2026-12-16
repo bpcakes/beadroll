@@ -1,4 +1,5 @@
 mod alongside;
+mod cancel;
 mod checkout;
 mod classify;
 mod env;
@@ -17,6 +18,7 @@ mod tree;
 mod url;
 mod writers;
 
+pub use cancel::{Cancel, Deadline};
 pub use checkout::{Checkout, Fact, HeadAnswers, head_and_branch};
 pub use classify::{
     PushOutcome, local_damage, lost_to_other_fetch, push_outcome, remote_lacks_objects,
@@ -36,7 +38,7 @@ pub use objects::{
 };
 pub use path::{exists, realpath};
 pub use runner::{Ended, Env, Git, KillScope, Output};
-pub use session::BrokenSession;
+pub use session::SessionError;
 pub use tree::blob_tree_id;
 pub use url::{
     Redaction, SafeRemote, display_remote_text, is_local_path, normalize_remote,

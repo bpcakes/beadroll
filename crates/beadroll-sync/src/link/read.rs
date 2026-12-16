@@ -4,9 +4,9 @@ use beadroll_core::published::MANIFEST;
 use beadroll_core::text::{shell_quote, strip};
 use beadroll_git::{
     MAX_PEEL_OBJECT_BYTES, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES,
-    MAX_TREE_RAW_BYTES, Object, ObjectHeader, ObjectKind, Oid, Output, TreeEntry, TreeListing,
-    WalkError, commit_tree, list_tree_with_subtrees, local_damage, peel_commit, root_tree,
-    walk_tree_with_subtrees,
+    MAX_TREE_RAW_BYTES, Object, ObjectHeader, ObjectKind, Oid, Output, ReadError, TreeEntry,
+    TreeListing, WalkError, commit_tree, list_tree_with_subtrees, local_damage, peel_commit,
+    root_tree, walk_tree_with_subtrees,
 };
 
 use super::Link;
@@ -17,20 +17,31 @@ pub(super) enum BoundedBlob {
     TooLarge,
 }
 
+fn allow_fallback(error: ReadError) -> Result<(), Error> {
+    match error {
+        ReadError::Missing | ReadError::Rejected | ReadError::BrokenSession => Ok(()),
+        ReadError::Cancelled => Err(beadroll_store::Error::Cancelled.into()),
+        ReadError::Timeout => Err(beadroll_store::Error::Timeout.into()),
+    }
+}
+
 impl Link<'_> {
     pub(super) fn fetched_tip(&mut self, mine: &str) -> Result<Oid, Error> {
         match self.helpers.objects.name(mine) {
             Ok(tip) => Ok(tip),
-            Err(_) => self.git_oid(&[OsStr::new("rev-parse"), mine.as_ref()], None),
+            Err(error) => {
+                allow_fallback(error)?;
+                self.git_oid(&[OsStr::new("rev-parse"), mine.as_ref()], None)
+            }
         }
     }
 
     pub(super) fn manifest(&mut self, tip: &Oid) -> Result<Option<Vec<u8>>, Error> {
         let name = format!("{tip}:{MANIFEST}");
-        if let Ok(object) = self.helpers.objects.get(&name)
-            && object.kind == ObjectKind::Blob
-        {
-            return Ok(Some(object.data));
+        match self.helpers.objects.get(&name) {
+            Ok(object) if object.kind == ObjectKind::Blob => return Ok(Some(object.data)),
+            Ok(_) => {}
+            Err(error) => allow_fallback(error)?,
         }
         let manifest = self.run(&[OsStr::new("cat-file"), "blob".as_ref(), name.as_ref()])?;
         if manifest.success() {
@@ -182,7 +193,8 @@ impl Link<'_> {
     pub(super) fn walk_tip(&mut self, tip: &Oid) -> Result<TreeListing, Error> {
         match list_tree_with_subtrees(&mut self.helpers.objects, tip) {
             Ok(listing) => return Ok(listing),
-            Err(WalkError::Read(_) | WalkError::MalformedCommit) => {}
+            Err(WalkError::Read(error)) => allow_fallback(error)?,
+            Err(WalkError::MalformedCommit) => {}
             Err(error) => {
                 return Err(self.walk_error(
                     tip,
@@ -370,10 +382,13 @@ impl Link<'_> {
     }
 
     pub(super) fn blob(&mut self, tip: &Oid, sha: &Oid) -> Result<Vec<u8>, Error> {
-        if let Ok(object) = self.helpers.objects.get(sha.as_str())
-            && let Some(data) = self.accept_blob_object(tip, sha, object)?
-        {
-            return Ok(data);
+        match self.helpers.objects.get(sha.as_str()) {
+            Ok(object) => {
+                if let Some(data) = self.accept_blob_object(tip, sha, object)? {
+                    return Ok(data);
+                }
+            }
+            Err(error) => allow_fallback(error)?,
         }
         let args = ["cat-file", "blob", sha.as_str()].map(OsStr::new);
         let blob = self.run(&args)?;
@@ -408,6 +423,7 @@ impl Link<'_> {
                 }
             }
             Err(WalkError::TooLarge) => return Ok(BoundedBlob::TooLarge),
+            Err(WalkError::Read(error)) => allow_fallback(error)?,
             Err(_) => {}
         }
         match self.read_object_bounded(tip, sha, max_bytes) {
@@ -428,8 +444,10 @@ impl Link<'_> {
     }
 
     pub(super) fn tip_tree(&mut self, tip: &Oid) -> Result<Oid, Error> {
-        if let Ok(tree) = root_tree(&mut self.helpers.objects, tip) {
-            return Ok(tree.oid);
+        match root_tree(&mut self.helpers.objects, tip) {
+            Ok(tree) => return Ok(tree.oid),
+            Err(WalkError::Read(error)) => allow_fallback(error)?,
+            Err(_) => {}
         }
         let current = format!("{tip}^{{tree}}");
         self.git_oid(&[OsStr::new("rev-parse"), current.as_ref()], None)

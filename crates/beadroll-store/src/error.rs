@@ -3,6 +3,10 @@ use beadroll_git::IoError;
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
+    #[error("operation cancelled")]
+    Cancelled,
+    #[error("operation deadline expired")]
+    Timeout,
     #[error("{0}")]
     Config(String),
     #[error("{0}")]
@@ -14,7 +18,17 @@ pub enum Error {
     #[error("{0}")]
     Validation(String),
     #[error("{0}")]
-    Git(#[from] beadroll_git::Error),
+    Git(#[source] beadroll_git::Error),
+}
+
+impl From<beadroll_git::Error> for Error {
+    fn from(error: beadroll_git::Error) -> Self {
+        match error {
+            beadroll_git::Error::Cancelled => Self::Cancelled,
+            beadroll_git::Error::DeadlineExceeded => Self::Timeout,
+            other => Self::Git(other),
+        }
+    }
 }
 
 impl From<beadroll_core::json::WriteError> for Error {
@@ -26,6 +40,7 @@ impl From<beadroll_core::json::WriteError> for Error {
 impl Error {
     pub fn code(&self) -> Code {
         match self {
+            Error::Cancelled | Error::Timeout => Code::GitError,
             Error::Config(_) => Code::Config,
             Error::Io(_) => Code::Io,
             Error::Identity(_) => Code::Identity,
@@ -47,7 +62,9 @@ impl Error {
 pub fn git_code(error: &beadroll_git::Error) -> Code {
     match error {
         beadroll_git::Error::Timeout { .. } => Code::RemoteUnreachable,
-        beadroll_git::Error::Failed { .. } => Code::GitError,
+        beadroll_git::Error::Cancelled
+        | beadroll_git::Error::DeadlineExceeded
+        | beadroll_git::Error::Failed { .. } => Code::GitError,
         beadroll_git::Error::Io(_) => Code::Io,
         beadroll_git::Error::ConfigCount(_) => Code::Config,
     }
@@ -66,9 +83,11 @@ mod tests {
 
     use super::Error;
 
-    fn six_store_variants(error: &Error) {
+    fn store_variants(error: &Error) {
         match error {
-            Error::Config(_)
+            Error::Cancelled
+            | Error::Timeout
+            | Error::Config(_)
             | Error::Io(_)
             | Error::Identity(_)
             | Error::NoWorkspace(_)
@@ -81,7 +100,25 @@ mod tests {
     fn a_value_that_cannot_be_written_is_a_validation_error() {
         let unwritable = Value::Float(f64::NAN);
         let error: Error = write(&unwritable, Format::COMPACT).unwrap_err().into();
-        six_store_variants(&error);
+        store_variants(&error);
         assert_eq!(error.code(), Code::Validation, "{error}");
+    }
+
+    #[test]
+    fn only_a_transport_timeout_is_remote_unavailability() {
+        use beadroll_git::Error as GitError;
+        for (git, expected) in [
+            (GitError::Cancelled, Error::Cancelled),
+            (GitError::DeadlineExceeded, Error::Timeout),
+        ] {
+            assert_ne!(super::git_code(&git), Code::RemoteUnreachable);
+            assert_eq!(Error::from(git), expected);
+            assert_ne!(expected.code(), Code::RemoteUnreachable);
+        }
+        let transport = GitError::Timeout {
+            command: "fetch".into(),
+            seconds: "2".into(),
+        };
+        assert_eq!(Error::from(transport).code(), Code::RemoteUnreachable);
     }
 }

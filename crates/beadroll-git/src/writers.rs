@@ -3,7 +3,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use crate::Oid;
-use crate::session::{BrokenSession, Process, git_client};
+use crate::session::{Process, SessionError, git_client};
 
 const PATHS_AT_A_TIME: usize = 32;
 
@@ -13,11 +13,19 @@ pub enum WriteError {
     Rejected,
     #[error("the git writer could not start or gave an invalid reply")]
     BrokenSession,
+    #[error("operation deadline expired")]
+    Timeout,
+    #[error("operation cancelled")]
+    Cancelled,
 }
 
-impl From<BrokenSession> for WriteError {
-    fn from(_: BrokenSession) -> Self {
-        Self::BrokenSession
+impl From<SessionError> for WriteError {
+    fn from(error: SessionError) -> Self {
+        match error {
+            SessionError::Broken => Self::BrokenSession,
+            SessionError::Timeout => Self::Timeout,
+            SessionError::Cancelled => Self::Cancelled,
+        }
     }
 }
 
@@ -35,6 +43,7 @@ impl Hasher {
     }
 
     pub fn hash(&mut self, paths: &[&Path]) -> Result<Vec<Oid>, WriteError> {
+        self.session.check()?;
         for path in paths {
             let bytes = path.as_os_str().as_bytes();
             if bytes.is_empty()
@@ -63,6 +72,7 @@ impl Hasher {
     }
 
     pub fn hash_data(&mut self, data: &[u8]) -> Result<Oid, WriteError> {
+        self.session.check()?;
         let mut file = tempfile::NamedTempFile::new_in(self.session.tmp())
             .map_err(|_| WriteError::Rejected)?;
         file.write_all(data)
@@ -77,6 +87,7 @@ git_client!(Trees, "mktree", "--batch");
 
 impl Trees {
     pub fn make(&mut self, entries: &[u8]) -> Result<Oid, WriteError> {
+        self.session.check()?;
         let blank = entries.starts_with(b"\n") || entries.windows(2).any(|w| w == b"\n\n");
         if blank || entries.contains(&0) || !(entries.is_empty() || entries.ends_with(b"\n")) {
             return Err(WriteError::Rejected);
@@ -96,6 +107,7 @@ git_client!(Refs, "update-ref", "--stdin");
 
 impl Refs {
     pub fn apply(&mut self, commands: &[String]) -> Result<(), WriteError> {
+        self.session.check()?;
         let mut request = String::from("start\n");
         for command in commands {
             if command.is_empty() || command.contains(['\n', '\r', '\0']) {
@@ -110,7 +122,7 @@ impl Refs {
                 process.send(request.as_bytes())?;
                 for expected in [&b"start: ok"[..], b"commit: ok"] {
                     if process.line()? != expected {
-                        return Err(BrokenSession);
+                        return Err(SessionError::Broken);
                     }
                 }
                 Ok(())
@@ -119,9 +131,9 @@ impl Refs {
     }
 }
 
-fn read_object_name(process: &mut Process) -> Result<Oid, BrokenSession> {
+fn read_object_name(process: &mut Process) -> Result<Oid, SessionError> {
     let line = process.line()?;
-    Oid::from_bytes(&line).ok_or(BrokenSession)
+    Oid::from_bytes(&line).ok_or(SessionError::Broken)
 }
 
 #[cfg(test)]

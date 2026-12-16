@@ -1,5 +1,16 @@
 use super::*;
 
+#[test]
+fn ordinary_commands_and_embedded_callers_do_not_install_signal_handlers() {
+    let env = beadroll_git::Env::new([], None, std::env::temp_dir()).unwrap();
+    assert!(RunLifetime::Process.signals(&env).unwrap().is_none());
+    let env = env.with_deadline(
+        beadroll_git::Deadline::Never,
+        Arc::new(beadroll_git::Cancel::new().unwrap()),
+    );
+    assert!(RunLifetime::Embedded.signals(&env).unwrap().is_none());
+}
+
 fn state() -> Option<Box<dyn Held>> {
     let journal = beadroll_core::journal::Journal::new();
     let state = beadroll_core::replay::replay(journal).expect("an empty journal replays");

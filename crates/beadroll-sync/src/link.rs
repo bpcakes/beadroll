@@ -1,4 +1,6 @@
 mod asked;
+#[cfg(test)]
+mod cancellation;
 mod fetch;
 mod helpers;
 mod known;
@@ -47,7 +49,7 @@ pub struct Link<'a> {
     remote_name: String,
     pub ref_name: String,
     pub git_dir: PathBuf,
-    pub env: Env,
+    env: Env,
     object_format: Option<ObjectFormat>,
     pub(crate) last_error: String,
     pub(crate) remote_counts: HashMap<String, usize>,
@@ -251,6 +253,10 @@ impl<'a> Link<'a> {
             reused_trees: Vec::new(),
             retained: Spent::default(),
         })
+    }
+
+    pub fn env(&self) -> &Env {
+        &self.env
     }
 
     pub(crate) fn url_text(&self) -> String {

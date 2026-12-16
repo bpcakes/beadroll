@@ -57,7 +57,7 @@ fn the_gits_a_link_keeps_end_with_it() {
 
 fn assert_fetch_refs_removed(link: &Link<'_>) {
     let temporary = link
-        .env
+        .env()
         .git(["for-each-ref", "refs/beads/fetch/"])
         .string()
         .expect("temporary refs");
@@ -73,7 +73,7 @@ fn fetched_heads_are_kept_temporary_refs_removed_and_failed_bookkeeping_fails_no
         a.bead(["create", &format!("issue {n}")]);
         let tip = link.fetch().expect("a fetch").expect("a head");
         let kept = link
-            .env
+            .env()
             .git(["rev-parse", REMOTE_REF])
             .string()
             .expect("kept");

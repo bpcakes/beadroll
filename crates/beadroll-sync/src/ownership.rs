@@ -246,7 +246,7 @@ fn coordinate<T, E: From<Error>>(
             Err(Round::Sync(error)) => return Err(error.into()),
             Err(Round::Build(error)) => return Err(error),
         }
-        pause(attempt, &ws.settings.failpoints);
+        pause(attempt, &ws.settings).map_err(E::from)?;
     }
     Err(contended(&link).into())
 }

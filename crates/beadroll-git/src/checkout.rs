@@ -42,6 +42,9 @@ impl Checkout {
         env: &Env,
         also: Option<Git<'_>>,
     ) -> (Result<Output, Error>, Option<Result<Output, Error>>) {
+        if let Err(error) = env.check() {
+            return (Err(error.clone()), also.map(|_| Err(error)));
+        }
         let origin = env.git(ORIGIN_ARGS);
         if self.combined.get().is_some() {
             return match also {
@@ -63,23 +66,42 @@ impl Checkout {
                 (rev_parse, origin, Some(also))
             }
         };
+        if let Err(error) = env.check() {
+            return (Err(error.clone()), also.map(|_| Err(error)));
+        }
         let _ = self.combined.set(combined_rev_parse(rev_parse));
         (origin, also)
     }
 
     pub fn fact(&self, env: &Env, fact: Fact) -> Result<Output, Error> {
-        let combined = self
-            .combined
-            .get_or_init(|| combined_rev_parse(env.git(rev_parse_args()).run()));
+        let combined = cached(&self.combined, env, || {
+            combined_rev_parse(env.git(rev_parse_args()).run())
+        })?;
         if let Some(line) = combined.as_ref().and_then(|lines| lines.get(fact.index())) {
             let mut stdout = line.clone();
             stdout.push(b'\n');
             return Ok(success(stdout));
         }
-        self.single[fact.index()]
-            .get_or_init(|| env.git(fact.args()).run())
-            .clone()
+        cached(&self.single[fact.index()], env, || {
+            env.git(fact.args()).run()
+        })?
+        .clone()
     }
+}
+
+fn cached<'a, T>(
+    slot: &'a OnceLock<T>,
+    env: &Env,
+    probe: impl FnOnce() -> T,
+) -> Result<&'a T, Error> {
+    env.check()?;
+    if let Some(answer) = slot.get() {
+        return Ok(answer);
+    }
+    // Probe outside OnceLock so an unlimited slow caller never blocks a limited one.
+    let answer = probe();
+    env.check()?;
+    Ok(slot.get_or_init(|| answer))
 }
 
 fn rev_parse_args() -> Vec<&'static str> {
@@ -149,8 +171,14 @@ fn combined_head(output: Output) -> Option<HeadAnswers> {
 }
 
 pub fn head_and_branch(env: &Env) -> Result<HeadAnswers, Error> {
-    if let Some(answers) = env.git(HEAD_ARGS).run().ok().and_then(combined_head) {
-        return Ok(answers);
+    match env.git(HEAD_ARGS).run() {
+        Ok(output) => {
+            if let Some(answers) = combined_head(output) {
+                return Ok(answers);
+            }
+        }
+        Err(error @ (Error::Cancelled | Error::DeadlineExceeded)) => return Err(error),
+        Err(_) => {}
     }
     let head = env.git(["rev-parse", "HEAD"]).run()?;
     let branch = if head.success() {
@@ -163,7 +191,105 @@ pub fn head_and_branch(env: &Env) -> Result<HeadAnswers, Error> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use beadroll_test_support::{alongside, wait_until};
+
     use super::*;
+    use crate::{Cancel, Deadline};
+
+    #[test]
+    fn a_cancelled_checkout_skips_cached_answers_fallbacks_and_additional_probes() {
+        let home = tempfile::tempdir().unwrap();
+        let env = crate::testing::git_script(home.path(), "echo started >> spawns");
+        let cancel = Arc::new(Cancel::new().unwrap());
+        cancel.cancel();
+        let stopped = env.with_deadline(Deadline::Never, cancel);
+        for cached in [None, Some(None), Some(Some(vec![b"/cached".to_vec()]))] {
+            let probe = Checkout::default();
+            if let Some(value) = cached {
+                probe.combined.set(value).unwrap();
+            }
+            assert_eq!(probe.fact(&stopped, Fact::Toplevel), Err(Error::Cancelled));
+            let answers = probe.origin_urls(&stopped, Some(env.git(["extra"])));
+            assert_eq!(
+                answers,
+                (Err(Error::Cancelled), Some(Err(Error::Cancelled)))
+            );
+            assert!(probe.single[0].get().is_none());
+            assert!(!home.path().join("spawns").exists());
+        }
+    }
+
+    #[test]
+    fn interrupting_rev_parse_neither_falls_back_nor_poisons_the_cache() {
+        let home = tempfile::tempdir().unwrap();
+        let env = crate::testing::git_script(
+            home.path(),
+            r#"
+            echo "$*" >> spawns
+            if [ ! -f resume ]; then kill -STOP $$; fi
+            printf '/top\n/common\nsha1\n'
+        "#,
+        );
+        let cancel = Arc::new(Cancel::new().unwrap());
+        let limited = env.with_deadline(
+            Deadline::after(Duration::from_secs(30)),
+            Arc::clone(&cancel),
+        );
+        let checkout = Checkout::default();
+        let log = home.path().join("spawns");
+        let (answer, ()) = alongside(
+            || checkout.fact(&limited, Fact::Toplevel),
+            |finished| {
+                wait_until("rev-parse", Duration::from_secs(10), || {
+                    finished() || log.metadata().is_ok_and(|meta| meta.len() > 0)
+                });
+                cancel.cancel();
+            },
+        );
+        assert_eq!(answer, Err(Error::Cancelled));
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+        assert!(checkout.combined.get().is_none());
+        assert!(checkout.single[0].get().is_none());
+        std::fs::write(home.path().join("resume"), b"").unwrap();
+        assert_eq!(
+            checkout.fact(&env, Fact::Toplevel).unwrap().stdout,
+            b"/top\n"
+        );
+    }
+
+    #[test]
+    fn a_slow_unlimited_probe_does_not_block_a_limited_caller_on_the_same_checkout() {
+        let home = tempfile::tempdir().unwrap();
+        let blocked = home.path().join("blocked");
+        let release = home.path().join("release");
+        let slow = crate::testing::git_script(
+            home.path(),
+            r#"
+            : > blocked
+            while [ ! -f release ]; do sleep 0.02; done
+            printf '/slow\n/common\nsha1\n'
+        "#,
+        );
+        let fast_dir = tempfile::tempdir().unwrap();
+        let fast =
+            crate::testing::git_script(fast_dir.path(), "printf '/fast\\n/common\\nsha1\\n'");
+        let cancel = Arc::new(Cancel::new().unwrap());
+        let limited = fast.with_deadline(Deadline::after(Duration::from_secs(5)), cancel);
+        let checkout = Checkout::default();
+        std::thread::scope(|scope| {
+            let slow_thread = scope.spawn(|| checkout.fact(&slow, Fact::Toplevel));
+            wait_until("slow probe to block", Duration::from_secs(10), || {
+                blocked.exists()
+            });
+            let answer = checkout.fact(&limited, Fact::Toplevel).unwrap();
+            assert_eq!(answer.stdout, b"/fast\n");
+            std::fs::write(&release, b"").unwrap();
+            assert_eq!(slow_thread.join().unwrap().unwrap().stdout, b"/fast\n");
+        });
+    }
 
     fn git(env: &Env, args: &[&str]) {
         env.git(args).check().unwrap();

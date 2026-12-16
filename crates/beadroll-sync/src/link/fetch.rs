@@ -8,7 +8,7 @@ use beadroll_git::{
     IoError, ObjectFormat, Oid, Output, StoredFormat, local_damage, lost_to_other_fetch,
     remote_lacks_objects, stored_format,
 };
-use beadroll_store::{Failpoints, Fired, hex_token, object_format};
+use beadroll_store::{Fired, hex_token, object_format};
 
 use super::Link;
 use crate::error::Error;
@@ -24,7 +24,7 @@ impl Link<'_> {
         }
         self.helpers.before_fetch();
         self.prepare_repository()?;
-        let _ = self.helpers.objects.start();
+        super::helpers::warm_up(self.helpers.objects.start())?;
         let mut attempt = 1;
         let (proc, mine) = loop {
             let mine = format!("{FETCH_REFS}{}-{}", std::process::id(), hex_token(8));
@@ -36,12 +36,15 @@ impl Link<'_> {
             {
                 break (proc, mine);
             }
-            wait_to_fetch_again(attempt, &self.ws.settings.failpoints);
+            if self.ws.settings.failpoints.hit("fetch.retry") != Some(Fired::Skip) {
+                let seconds = (0.01 + fastrand::f64() * 0.04) * f64::from(attempt);
+                self.env.sleep_for(Duration::from_secs_f64(seconds))?;
+            }
             attempt += 1;
         };
         let nothing = !proc.success() && found_nothing(&proc.stderr);
         if proc.success() || nothing {
-            self.helpers.after_fetch();
+            self.helpers.after_fetch()?;
         }
         if !proc.success() {
             return self.fetch_failed(&proc.stderr);
@@ -181,14 +184,6 @@ impl Link<'_> {
             )),
         })
     }
-}
-
-fn wait_to_fetch_again(attempt: u32, failpoints: &Failpoints) {
-    if failpoints.hit("fetch.retry") == Some(Fired::Skip) {
-        return;
-    }
-    let seconds = (0.01 + fastrand::f64() * 0.04) * f64::from(attempt);
-    std::thread::sleep(Duration::from_secs_f64(seconds));
 }
 
 fn found_nothing(stderr: &[u8]) -> bool {

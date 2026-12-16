@@ -5,7 +5,7 @@ use beadroll_core::json::{self, Format, Value};
 use beadroll_core::recap::encode_cursor;
 use beadroll_core::text::shell_quote;
 use beadroll_store::{
-    Endpoint, Failpoints, FileMode, Fired, PublicationState, RemoteSource, Workspace, claim_files,
+    Endpoint, FileMode, Fired, PublicationState, RemoteSource, Settings, Workspace, claim_files,
     layout, moved_workspaces, pending_files, segment_files, workspaces_named, write_atomic,
 };
 
@@ -40,15 +40,12 @@ pub const ROUNDS: u32 = 24;
 
 const LONGEST_PAUSE: f64 = 2.0;
 
-pub(crate) fn pause(attempt: u32, failpoints: &Failpoints) {
-    if attempt >= ROUNDS {
-        return;
-    }
-    if failpoints.hit("backoff") == Some(Fired::Skip) {
-        return;
+pub(crate) fn pause(attempt: u32, settings: &Settings) -> Result<(), Error> {
+    if attempt >= ROUNDS || settings.failpoints.hit("backoff") == Some(Fired::Skip) {
+        return Ok(());
     }
     let seconds = fastrand::f64() * longest_pause(attempt);
-    std::thread::sleep(Duration::from_secs_f64(seconds));
+    Ok(settings.git.sleep_for(Duration::from_secs_f64(seconds))?)
 }
 
 fn longest_pause(attempt: u32) -> f64 {
@@ -137,6 +134,7 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
             );
         }
     };
+    let published_to = beadroll_store::published_to(ws, remote);
     let mut baseline = RenameBaseline::for_report(sync_report);
     let mut facts = ExchangeFacts::default();
     let mut pulled = 0;
@@ -168,8 +166,8 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
             Ok(Outcome::Contended(state)) => {
                 remedies.after_exchange();
                 facts.keep_for_retry(ws, &mut baseline, attempt, ROUNDS, Some(state));
-                if attempt < ROUNDS {
-                    pause(attempt, &ws.settings.failpoints);
+                if let Err(error) = pause(attempt, &ws.settings) {
+                    return fail(error, progress, failure_kind, &facts);
                 }
             }
             Err(error) => match remedies.after_error(&error) {
@@ -215,6 +213,7 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
             pulled,
             attempts,
             published,
+            published_to,
             facts,
         },
     )
@@ -225,6 +224,7 @@ struct CompletedExchange {
     pulled: i64,
     attempts: u32,
     published: round::Published,
+    published_to: Value,
     facts: ExchangeFacts,
 }
 
@@ -240,7 +240,8 @@ fn finish_exchange(
         pulled,
         attempts,
         published,
-        facts,
+        published_to,
+        mut facts,
     } = done;
     ws.settings.failpoints.hit("sync.after-round");
     let mut values = Vec::new();
@@ -248,8 +249,18 @@ fn finish_exchange(
         values.push(("name", Value::from(name.to_string_lossy().into_owned())));
     }
     values.push(("published", Value::from(published.counts)));
+    values.push(("published_to", published_to));
     ws.note_sync(remote, &values);
     ws.set_wrote(PublicationState::Published);
+    if let Some(error) = published.interrupted {
+        facts.record_state_opt(baseline, Some(published.state));
+        return ExchangeResult::err(
+            error,
+            MergeProgress::Merged,
+            SyncFailureKind::AfterMerge,
+            facts.side_effects(MergeProgress::Merged),
+        );
+    }
     if sync_report == SyncReport::Skip {
         return ExchangeResult {
             outcome: Ok(None),

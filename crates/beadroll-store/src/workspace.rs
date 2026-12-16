@@ -270,7 +270,9 @@ impl Workspace {
 
     pub fn note_sync(&self, remote: &Endpoint, values: &[(&str, Value)]) {
         let mut all: Vec<(&str, Value)> = values.to_vec();
-        if values.iter().any(|(key, _)| *key == "published") {
+        if values.iter().any(|(key, _)| *key == "published")
+            && !values.iter().any(|(key, _)| *key == "published_to")
+        {
             all.push(("published_to", published_to(self, remote)));
         }
         all.push(("remote", remembered(remote)));
