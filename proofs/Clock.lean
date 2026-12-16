@@ -20,6 +20,36 @@ def read (data : Array Nat) (r : Row) :=
 def previous (applicable : List Nat) (n : Nat) :=
   (applicable.takeWhile (· < n)).getLast?
 
+-- No applicable position precedes zero. With no cause there are no
+-- observed chains, so raising the first one yields a singleton.
+def firstReference {α : Type} (store : List (Nat × Nat) → α)
+    (chain : Nat) (applicable : List Nat) :=
+  let clock : List (Nat × Nat) := []
+  if (previous applicable 0).isSome then none
+  else some (store ((chain, 0) :: clock))
+
+theorem first {α : Type} (store : List (Nat × Nat) → α)
+    (chain : Nat) (applicable : List Nat) :
+    some (store [(chain, 0)]) = firstReference store chain applicable := by
+  cases applicable <;> simp [firstReference, previous]
+
+-- Interning the set of chains also returns its stable index.
+def emit {α : Type} (intern : Array Nat → α × Nat) (data : Array Nat)
+    (entries : List (Nat × Nat)) :=
+  let (sets, id) := intern (entries.map Prod.fst).toArray
+  (sets, Result.mk false ⟨id, data.size, entries.length⟩ (data ++ (entries.map Prod.snd).toArray))
+
+def singleton {α : Type} (intern : Array Nat → α × Nat) (data : Array Nat) (chain : Nat) :=
+  let (sets, id) := intern #[chain]
+  (sets, Result.mk false ⟨id, data.size, 1⟩ (data.push 0))
+
+theorem singleton_eq {α : Type} (intern : Array Nat → α × Nat) (data : Array Nat)
+    (chain : Nat) (applicable : List Nat) :
+    some (singleton intern data chain) =
+      firstReference (emit intern data) chain applicable := by
+  rw [← first]
+  simp [singleton, emit]
+
 def broken (applicable : List Nat) (n seen : Nat) :=
   (previous applicable n).any (fun p => decide (seen < p))
 
@@ -61,17 +91,30 @@ theorem copyFirst (data values : Array Nat) (slot n : Nat) :
   rw [Array.setIfInBounds_append_right (by omega)]
   simp
 
+def write (data values : Array Nat) (slot n : Nat) :=
+  if values.size = 1 then data.push n
+  else (data ++ values).setIfInBounds (data.size + slot) n
+
+theorem write_eq (data values : Array Nat) (slot n : Nat) (lt : slot < values.size) :
+    write data values slot n = data ++ values.setIfInBounds slot n := by
+  unfold write
+  split
+  · next one =>
+      have zero : slot = 0 := by omega
+      obtain ⟨p, rfl⟩ := Array.size_eq_one_iff.mp one
+      subst slot
+      simp [Array.setIfInBounds]
+  · exact copyFirst data values slot n
+
 def advance (data : Array Nat) (parent : Row) (slot n : Nat) : Result :=
-  let copy := data ++ read data parent
-  ⟨false, {parent with start := data.size}, copy.setIfInBounds (data.size + slot) n⟩
+  ⟨false, {parent with start := data.size}, write data (read data parent) slot n⟩
 
 theorem next (data : Array Nat) (parent : Row) (applicable : List Nat)
     (slot seen : Nat) (held : (read data parent)[slot]? = some seen) :
     some (advance data parent slot (seen + 1)) =
       reference data parent applicable slot (seen + 1) := by
   unfold advance
-  dsimp only
-  rw [copyFirst]
+  rw [write_eq _ _ _ _ (Array.getElem?_eq_some_iff.mp held).1]
   simp [reference, held, covered, record, changed _ _ _ held]
 
 def fast (data : Array Nat) (parent : Row) (applicable : List Nat)
