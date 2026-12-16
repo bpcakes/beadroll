@@ -1,11 +1,21 @@
-use super::{Ancestry, Clock, EventIndex, Place};
+use super::{Ancestry, ChainPos, Clock, EventIndex, Place, SetId};
 
 impl Ancestry {
     pub(crate) fn advance(&mut self, at: usize, causes: &[EventIndex]) -> Option<()> {
-        let [cause] = causes else { return None };
         let Place::Sequenced(chain, number) = self.place(at) else {
             return None;
         };
+        if causes.is_empty() && number == ChainPos::ZERO {
+            let slot = self.clocks.get_mut(at)?;
+            let (set, _) = self.sets.insert_full(Box::new([chain]));
+            *slot = Clock {
+                set: SetId::from_index(set),
+                start: self.positions.len(),
+            };
+            self.positions.push(number);
+            return Some(());
+        }
+        let [cause] = causes else { return None };
         let cause = cause.index();
         if !matches!(self.place(cause), Place::Sequenced(..)) {
             return None;
@@ -25,9 +35,13 @@ impl Ancestry {
             start,
         };
         self.reserve_positions(width);
-        self.positions
-            .extend_from_within(parent.start..parent.start + width);
-        self.positions[start + slot] = number;
+        if width == 1 {
+            self.positions.push(number);
+        } else {
+            self.positions
+                .extend_from_within(parent.start..parent.start + width);
+            self.positions[start + slot] = number;
+        }
         Some(())
     }
 }
@@ -35,7 +49,7 @@ impl Ancestry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::seen::{ChainId, ChainPos, UNOBSERVED, raise};
+    use crate::state::seen::{ChainId, UNOBSERVED, raise};
 
     fn observed(clock: &[(ChainId, ChainPos)], child: Place) -> Ancestry {
         let placed = Place::Sequenced(ChainId::ZERO, ChainPos::ZERO);
@@ -56,6 +70,20 @@ mod tests {
         assert_eq!(a.positions, b.positions);
         assert!(a.sets.iter().eq(b.sets.iter()));
         assert_eq!(a.places, b.places);
+    }
+
+    #[test]
+    fn a_first_event_without_causes_records_just_its_own_chain() {
+        for chain in [ChainId::ZERO, ChainId::from_index(7)] {
+            let mut fast = observed(&[], Place::Sequenced(chain, ChainPos::ZERO));
+            let mut slow = fast.clone();
+            let mut clock = vec![(ChainId::from_index(5), ChainPos::from_index(9))];
+            slow.gather(&[], &mut clock, &mut Vec::new());
+            raise(&mut clock, chain, ChainPos::ZERO);
+            slow.record(3, &clock, &[], "a");
+            assert_eq!(fast.advance(3, &[]), Some(()));
+            same(&fast, &slow);
+        }
     }
 
     #[test]

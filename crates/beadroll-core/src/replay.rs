@@ -244,11 +244,12 @@ pub(crate) fn observe_one(
                     .or_default()
                     .push(number.index());
                 ancestry.record(at, clock, causes, replica);
-                return (!matches!(what.op, Op::Quarantined | Op::Invalid)).then(|| {
-                format!(
-                    "journal chain broken at position {number} of machine {name} (copied machine identity?)"
-                )
-            });
+                let placeholder = matches!(what.op, Op::Quarantined | Op::Invalid);
+                return (!placeholder).then(|| {
+                    format!(
+                        "journal chain broken at position {number} of machine {name} (copied machine identity?)"
+                    )
+                });
             }
             raise(clock, chain, number);
         }
