@@ -2,7 +2,7 @@ mod claims;
 mod create;
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use indexmap::IndexMap;
@@ -25,6 +25,13 @@ pub(super) struct Doing<'a> {
     pub(super) id: EventId,
     pub(super) trace: &'a Event,
     pub(super) what: &'a Rest,
+    pub(super) reclaims: Option<&'a HashMap<EventId, EventId>>,
+}
+
+impl Doing<'_> {
+    fn reclaimed(&self, takeover: EventId) -> Option<EventId> {
+        self.reclaims?.get(&takeover).copied()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -85,6 +92,7 @@ pub(super) fn apply_event(
         claim: issue.claim.as_ref().map(|held| Held {
             id: held.id,
             mine: *held.owner == *who,
+            reclaimed_from: event.reclaimed(held.id),
         }),
         superseded,
     };
@@ -156,6 +164,13 @@ struct Ctx<'a> {
 struct Held {
     id: EventId,
     mine: bool,
+    reclaimed_from: Option<EventId>,
+}
+
+impl Held {
+    fn owns_work(self) -> bool {
+        self.mine && self.reclaimed_from.is_none()
+    }
 }
 
 impl Ctx<'_> {
@@ -197,9 +212,7 @@ impl Ctx<'_> {
 }
 
 fn record_holder_comment_tip(c: &Ctx<'_>, issue: &mut Issue) {
-    if let Some(held) = issue.claim.as_deref()
-        && *held.owner == *c.who
-    {
+    if c.claim.is_some_and(Held::owns_work) {
         issue.work.record_confirmed(c.eid, c.place);
         return;
     }
@@ -223,9 +236,7 @@ fn record_holder_comment_tip(c: &Ctx<'_>, issue: &mut Issue) {
 }
 
 fn advance_holder_same_branch(c: &Ctx<'_>, issue: &mut Issue) {
-    if let Some(held) = issue.claim.as_deref()
-        && *held.owner == *c.who
-    {
+    if c.claim.is_some_and(Held::owns_work) {
         issue.work.advance_confirmed_same_branch(c.place);
         return;
     }

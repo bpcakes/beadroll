@@ -2,6 +2,7 @@ mod activity;
 mod apply;
 mod batch;
 mod epic;
+mod reclaim;
 
 pub(crate) use batch::Batch;
 pub(crate) use epic::{StepObserver, StepStage, epic_events};
@@ -45,6 +46,7 @@ pub(crate) struct Replayed {
 
 struct Takeovers {
     superseded: HashSet<EventId>,
+    reclaims: HashMap<EventId, EventId>,
     awaiting: bool,
 }
 
@@ -126,7 +128,7 @@ fn replay_ordered<O: StepObserver>(
             &order.ordered,
             &mut applying,
             &inert,
-            &takeovers.superseded,
+            &takeovers,
             observer,
         )?;
         let Some((initial, events)) = &saved else {
@@ -269,12 +271,19 @@ fn settle_takeovers(
 ) -> Takeovers {
     let what = |at: usize| applying.get(at).and_then(Option::as_deref);
     let mut superseded = HashSet::new();
+    let mut reclaims = HashMap::new();
     let mut awaiting = false;
     for &at in ordered {
         let Some(event) = what(at) else {
             continue;
         };
         if inert.contains_key(&at) {
+            continue;
+        }
+        if let Op::Release(ending) = &event.op {
+            if let Some((takeover, prior)) = reclaim::pair(k, at, event, ending, what) {
+                reclaims.insert(takeover, prior);
+            }
             continue;
         }
         let Op::Claim(claiming) = &event.op else {
@@ -321,6 +330,7 @@ fn settle_takeovers(
     }
     Takeovers {
         superseded,
+        reclaims,
         awaiting,
     }
 }
@@ -331,6 +341,7 @@ pub(super) struct ApplyStep<'k, 'a> {
     pub(super) event: &'a Rest,
     pub(super) inert: Option<&'a String>,
     pub(super) superseded: &'a HashSet<EventId>,
+    pub(super) reclaims: Option<&'a HashMap<EventId, EventId>>,
     pub(super) names: &'a Names,
 }
 
@@ -340,7 +351,7 @@ fn apply_all<O: StepObserver>(
     ordered: &[usize],
     applying: &mut [Option<Box<Rest>>],
     inert: &HashMap<usize, String>,
-    superseded: &HashSet<EventId>,
+    takeovers: &Takeovers,
     observer: &mut O,
 ) -> Result<(), KeySpace> {
     let names = Names::default();
@@ -355,7 +366,8 @@ fn apply_all<O: StepObserver>(
                 at,
                 event: &event,
                 inert: inert.get(&at),
-                superseded,
+                superseded: &takeovers.superseded,
+                reclaims: Some(&takeovers.reclaims),
                 names: &names,
             },
             observer,
@@ -377,6 +389,7 @@ fn apply_one<'k, O: StepObserver>(
         event,
         inert,
         superseded,
+        reclaims,
         names,
     } = step;
     let Some((&id, trace)) = k.events.get_index(at) else {
@@ -406,6 +419,7 @@ fn apply_one<'k, O: StepObserver>(
         id,
         trace,
         what: event,
+        reclaims,
     };
     let applied = apply::apply_event(st, k, &doing, names, who, when, superseded)?;
     let stage = if applied || matches!(event.op, Op::Create(_)) {

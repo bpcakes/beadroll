@@ -168,13 +168,6 @@ impl Run {
         for (machine, thread) in self.machines() {
             self.ok(machine, &["sync"], thread);
         }
-        let replica = [m1, m2, m3].map(|machine| {
-            let info = self
-                .ok(machine, &["info"], A1)
-                .expect("info prints a record");
-            let id = info["machine"].as_str().unwrap_or("None");
-            (machine.name().to_owned(), id.to_owned())
-        });
         let keys = Keys(keys);
         let (x, y) = (keys.of('X'), keys.of('Y'));
         match self.op().pre {
@@ -194,6 +187,14 @@ impl Run {
                 self.ok(m2, &["claim", y], B1);
             }
         }
+        // A machine gets its replica ID on its first write.
+        let replica = [m1, m2, m3].map(|machine| {
+            let info = self
+                .ok(machine, &["info"], A1)
+                .expect("info prints a record");
+            let id = info["machine"].as_str().unwrap_or("None");
+            (machine.name().to_owned(), id.to_owned())
+        });
         self.keys = keys;
         self.replica = BTreeMap::from(replica);
     }
@@ -318,6 +319,37 @@ impl Run {
             .collect();
         (lock(&self.violations).clone(), steps)
     }
+}
+
+#[test]
+fn a_second_reclaim_requires_a_delivered_first_answer_and_the_successors_claim_id() {
+    let variant = Variant {
+        gc: false,
+        concurrent: false,
+    };
+    let mut run = Run::new(super::schedule("reclaim", "timeout-fenced", "OR"), variant);
+    run.prepare();
+    let argv = (run.op().argv)(&run.keys);
+    assert!(run.call(&run.m1, &argv, A1, None, "op").rc.is(0));
+    assert!(run.follow('O', &argv).0.rc.is(0));
+    assert!(run.follow('R', &argv).0.rc.is(0));
+    let remote = run.observe("R");
+    let issue = &remote[&'X'];
+    assert!(run.report().0.is_empty());
+    assert!(run.reclaimed_successor(issue));
+    let history = &issue["claim_history"];
+    let different = beadroll_test_support::json!({"claim_history": [
+        (history[0].clone()), (history[1].clone()),
+        {"owner": (history[2]["owner"].clone()), "id": "different"}, (history[3].clone())
+    ]});
+    assert!(!run.reclaimed_successor(&different));
+
+    let mut steps = lock(&run.steps);
+    let first = steps.iter_mut().find(|step| step.step == "op").unwrap();
+    first.rc = super::call::Rc::Exit(99);
+    first.out = None;
+    drop(steps);
+    assert!(!run.reclaimed_successor(issue));
 }
 
 #[test]

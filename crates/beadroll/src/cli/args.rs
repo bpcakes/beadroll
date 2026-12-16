@@ -196,16 +196,18 @@ pub(super) fn create_args(ns: &Namespace) -> commands::CreateArgs {
     }
 }
 
-pub(super) fn transition_args(ns: &Namespace) -> commands::TransitionArgs {
-    commands::TransitionArgs {
+pub(super) fn transition_args(ns: &Namespace) -> Result<commands::TransitionArgs, WriteError> {
+    Ok(commands::TransitionArgs {
         ids: ns.texts("ids").to_vec(),
         reason: owned(ns, "reason"),
+        expect_owner: owned(ns, "expect_owner"),
+        asked: ns.asked()?,
         recursive: ns.flag("recursive"),
         force: ns.flag("force"),
         network: network(ns),
         remote: remote(ns),
         lookup: lookup(ns),
-    }
+    })
 }
 
 pub(super) fn update_args(ns: &Namespace) -> Result<commands::UpdateArgs, WriteError> {
@@ -272,10 +274,27 @@ pub(super) fn ownership_args(ns: &Namespace) -> Result<commands::OwnershipArgs, 
     Ok(commands::OwnershipArgs {
         ids: ns.texts("ids").to_vec(),
         reason: owned(ns, "reason"),
+        expect_owner: owned(ns, "expect_owner"),
         network: network(ns),
         remote: remote(ns),
         asked: ns.asked()?,
         lookup: lookup(ns),
+    })
+}
+
+pub(super) fn reclaim_args(ns: &Namespace) -> Result<commands::ReclaimArgs, WriteError> {
+    let ownership = ownership_args(ns)?;
+    let mode = if ns.flag("dry_run") || (ownership.ids.is_empty() && !ns.flag("apply")) {
+        commands::ReclaimMode::Preview
+    } else {
+        commands::ReclaimMode::Apply
+    };
+    Ok(commands::ReclaimArgs {
+        ownership,
+        mode,
+        landed: ns.flag("landed"),
+        not_local: ns.flag("not_local"),
+        idle: owned(ns, "idle"),
     })
 }
 

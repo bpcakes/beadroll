@@ -35,6 +35,14 @@ pub(crate) struct Rest {
     counter: u64,
 }
 
+impl Rest {
+    pub(crate) fn follows_in_attempt(&self, first: &Self) -> bool {
+        self.source.order == JournalOrder::Attempt
+            && self.source == first.source
+            && first.counter.checked_add(1) == Some(self.counter)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Source {
     pub(crate) replica: Arc<str>,
