@@ -217,6 +217,9 @@ leaves that work tip intact.
   changes during the push. With `--offline`, status changes check only the
   locally known owner. Takeover and reclaim refuse `--offline`.
 
+After a successful reclaim, repeating the command by ID acts on whoever now
+holds the issue. Use `--expect-owner` to protect a new holder from a repeat.
+
 ### Scripting
 
 For automation, use `--json` (with optional `--fields` projection) and inspect

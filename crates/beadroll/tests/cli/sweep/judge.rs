@@ -75,6 +75,14 @@ impl Run {
             matches!(verb, "claim" | "takeover") || (verb == "update" && facts.has("--claim"));
         let (succeeded, code) = (step.rc.is(0), step.code.as_deref());
         if claims && succeeded {
+            if earlier.is_some()
+                && step.step == "O"
+                && facts
+                    .issue
+                    .is_some_and(|issue| self.reclaimed_successor(issue))
+            {
+                return;
+            }
             self.judge_claimed(&facts);
         } else if claims && code == Some("ALREADY_CLAIMED") {
             let mine = facts.held.is_none() || !facts.held_by_other();

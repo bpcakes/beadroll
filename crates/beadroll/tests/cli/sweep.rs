@@ -175,12 +175,13 @@ const fn schedule(op: &'static str, fault: &'static str, pair: &'static str) -> 
     Schedule { op, fault, pair }
 }
 
-const SLICE: [Schedule; 15] = [
+const SLICE: [Schedule; 16] = [
     schedule("claim", "crash-after-push", "RO"),
     schedule("release", "crash-after-push", "OR"),
     schedule("takeover", "timeout-landed", "SR"),
     schedule("reclaim", "crash-after-push", "OR"),
     schedule("reclaim", "crash-before-push", "DR"),
+    schedule("reclaim", "timeout-fenced", "OR"),
     schedule("close", "crash-before-push", "DR"),
     schedule("delete", "crash-after-push", "SO"),
     schedule("update-edits", "kill-confirm", "RO"),

@@ -322,6 +322,37 @@ impl Run {
 }
 
 #[test]
+fn a_second_reclaim_requires_a_delivered_first_answer_and_the_successors_claim_id() {
+    let variant = Variant {
+        gc: false,
+        concurrent: false,
+    };
+    let mut run = Run::new(super::schedule("reclaim", "timeout-fenced", "OR"), variant);
+    run.prepare();
+    let argv = (run.op().argv)(&run.keys);
+    assert!(run.call(&run.m1, &argv, A1, None, "op").rc.is(0));
+    assert!(run.follow('O', &argv).0.rc.is(0));
+    assert!(run.follow('R', &argv).0.rc.is(0));
+    let remote = run.observe("R");
+    let issue = &remote[&'X'];
+    assert!(run.report().0.is_empty());
+    assert!(run.reclaimed_successor(issue));
+    let history = &issue["claim_history"];
+    let different = beadroll_test_support::json!({"claim_history": [
+        (history[0].clone()), (history[1].clone()),
+        {"owner": (history[2]["owner"].clone()), "id": "different"}, (history[3].clone())
+    ]});
+    assert!(!run.reclaimed_successor(&different));
+
+    let mut steps = lock(&run.steps);
+    let first = steps.iter_mut().find(|step| step.step == "op").unwrap();
+    first.rc = super::call::Rc::Exit(99);
+    first.out = None;
+    drop(steps);
+    assert!(!run.reclaimed_successor(issue));
+}
+
+#[test]
 fn a_successful_sync_is_checked_against_the_observers_actual_export() {
     let variant = Variant {
         gc: false,
