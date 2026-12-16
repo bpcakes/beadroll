@@ -4,6 +4,7 @@ mod io;
 mod leave;
 mod meta;
 mod preflight;
+mod reattach;
 mod registry;
 mod staging;
 mod sweep;
@@ -21,14 +22,12 @@ pub use leave::{
     list_retained_stores,
 };
 pub use meta::{BoardMeta, PublishedPin, PublishedState, SegmentDigest, UncertainPush};
+pub use reattach::{ReattachOutcome, ReattachRebind, ReattachRequest, reattach_retained_store};
 pub use registry::{
     BoardRegistry, BoardRegistryLock, RegistryEntry, SetDefault, default_alias_for_remote,
     parse_store_dir_name,
 };
-pub use staging::{
-    InstallOutcome, InstallRequest, ReattachOutcome, ReattachRebind, ReattachRequest,
-    StagedBoardDir, reattach_retained_store,
-};
+pub use staging::{InstallOutcome, InstallRequest, StagedBoardDir};
 
 use crate::error::Error;
 use crate::fs::{LockCreate, LockIdentity, LockedFile};
@@ -94,17 +93,17 @@ impl<'a> BoardWsLock<'a> {
         &self.binding
     }
 
-    pub fn replace_binding(
-        &mut self,
-        transport: &mut BoardTransportLock<'_>,
-        next: BoardBinding,
-    ) -> Result<(), Error> {
+    fn prepare_binding_replacement(
+        &self,
+        transport: &BoardTransportLock<'_>,
+        next: &BoardBinding,
+    ) -> Result<io::PreparedBoardFile, Error> {
         if !std::ptr::eq(transport.store, self.store) {
             return Err(Error::Config(
                 "board transport lock does not belong to this board store".to_owned(),
             ));
         }
-        if !self.binding.same_immutable_identity(&next) {
+        if !self.binding.same_immutable_identity(next) {
             return Err(Error::Config(
                 "cannot change immutable board binding identity fields in place".to_owned(),
             ));
@@ -114,10 +113,30 @@ impl<'a> BoardWsLock<'a> {
                 "board binding_epoch must strictly increase on binding replacement".to_owned(),
             ));
         }
-        next.write_existing(self.store.dir(), &self.store.workspace.settings.failpoints)?;
+        next.prepare_existing(self.store.dir(), &self.store.workspace.settings.failpoints)
+    }
+
+    fn commit_binding_replacement(
+        &mut self,
+        transport: &mut BoardTransportLock<'_>,
+        prepared: io::PreparedBoardFile,
+        next: BoardBinding,
+    ) -> Result<(), Error> {
+        let failpoints = &self.store.workspace.settings.failpoints;
+        let committed = prepared.commit_rename(failpoints)?;
+        // Update both guard snapshots immediately once rename succeeds, before parent dir flush.
         transport.binding = next.clone();
         self.binding = next;
-        Ok(())
+        committed.flush(failpoints)
+    }
+
+    pub fn replace_binding(
+        &mut self,
+        transport: &mut BoardTransportLock<'_>,
+        next: BoardBinding,
+    ) -> Result<(), Error> {
+        let prepared = self.prepare_binding_replacement(transport, &next)?;
+        self.commit_binding_replacement(transport, prepared, next)
     }
 
     pub fn write_meta(&self, meta: &BoardMeta) -> Result<(), Error> {
@@ -315,3 +334,5 @@ fn load_verified_binding(
 mod tests;
 #[cfg(test)]
 mod tests_leave;
+#[cfg(test)]
+mod tests_reattach;

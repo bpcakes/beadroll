@@ -9,8 +9,8 @@ use rustix::fs::AtFlags;
 
 use super::binding::BoardBinding;
 use super::io::{
-    MAX_BOARD_META_BYTES, encode_u64, has_control, open_existing_dir_nofollow, optional_str,
-    read_regular_json, require_str, require_u64, write_existing_atomic,
+    MAX_BOARD_META_BYTES, PreparedBoardFile, encode_u64, has_control, open_existing_dir_nofollow,
+    optional_str, read_regular_json, require_str, require_u64, write_existing_atomic,
 };
 use crate::error::Error;
 use crate::failpoint::Failpoints;
@@ -184,11 +184,11 @@ impl BoardMeta {
         })
     }
 
-    pub(super) fn write_existing(
+    pub(super) fn prepare_existing(
         &self,
         store_dir: &Path,
         failpoints: &Failpoints,
-    ) -> Result<(), Error> {
+    ) -> Result<PreparedBoardFile, Error> {
         let mut obj = Object::new();
         obj.insert(
             "last_sync".to_owned(),
@@ -205,13 +205,23 @@ impl BoardMeta {
             },
         );
         let text = json::write(&Value::from(obj), Format::COMPACT)?;
-        write_existing_atomic(
+        PreparedBoardFile::prepare(
             store_dir,
             layout::META,
             text.as_bytes(),
             MAX_BOARD_META_BYTES,
             failpoints,
         )
+    }
+
+    pub(super) fn write_existing(
+        &self,
+        store_dir: &Path,
+        failpoints: &Failpoints,
+    ) -> Result<(), Error> {
+        let prepared = self.prepare_existing(store_dir, failpoints)?;
+        let committed = prepared.commit_rename(failpoints)?;
+        committed.flush(failpoints)
     }
 }
 

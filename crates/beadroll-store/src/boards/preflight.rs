@@ -28,14 +28,22 @@ pub(super) fn ensure_no_recovery_artifacts(store_dir: &Path) -> Result<(), Error
         Err(err) => return Err(IoError::at(&err, &uncertain).into()),
     }
     for entry in dir_entries(store_dir)? {
-        if let Some(name) = entry.file_name()
-            && name
-                .as_bytes()
-                .starts_with(layout::BOARD_REKEY_PREFIX.as_bytes())
+        let Some(name) = entry.file_name() else {
+            continue;
+        };
+        if name
+            .as_bytes()
+            .starts_with(layout::BOARD_REKEY_PREFIX.as_bytes())
         {
             return Err(Error::Config(format!(
                 "board has an unfinished rekey staging directory ({}); complete recovery or pass `--force`",
                 name.to_string_lossy()
+            )));
+        }
+        let lossy = name.to_string_lossy();
+        if lossy.contains(".fork-") || lossy.contains(".torn-") {
+            return Err(Error::Config(format!(
+                "board has recovery artifact {lossy:?}; inspect it or pass `--force`"
             )));
         }
     }

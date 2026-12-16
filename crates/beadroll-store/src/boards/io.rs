@@ -6,6 +6,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use beadroll_core::board::is_valid_board_handle;
 use beadroll_core::json::{self, Int, Object, Value};
 use beadroll_git::IoError;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
@@ -30,9 +31,9 @@ pub(super) fn has_control(text: &str) -> bool {
 }
 
 pub(super) fn validate_handle_text(handle: &str, context: &str) -> Result<(), Error> {
-    if handle.is_empty() || has_control(handle) {
+    if !is_valid_board_handle(handle) {
         return Err(Error::Config(format!(
-            "{context}: handle must be non-empty without control characters"
+            "{context}: invalid board handle {handle:?}"
         )));
     }
     Ok(())

@@ -9,8 +9,8 @@ use beadroll_core::json::{self, Format, Object, Value};
 use beadroll_git::ObjectFormat;
 
 use super::io::{
-    MAX_BOARD_BINDING_BYTES, encode_u64, has_control, is_hex16, optional_str, read_regular_json,
-    require_str, require_u64, write_existing_atomic,
+    MAX_BOARD_BINDING_BYTES, PreparedBoardFile, encode_u64, has_control, is_hex16, optional_str,
+    read_regular_json, require_str, require_u64,
 };
 use crate::error::Error;
 use crate::failpoint::Failpoints;
@@ -174,11 +174,11 @@ impl BoardBinding {
         Ok(Some(binding))
     }
 
-    pub(super) fn write_existing(
+    pub(super) fn prepare_existing(
         &self,
         store_dir: &Path,
         failpoints: &Failpoints,
-    ) -> Result<(), Error> {
+    ) -> Result<PreparedBoardFile, Error> {
         self.validate()?;
         let mut obj = Object::new();
         obj.insert("format".to_owned(), Value::from(self.format));
@@ -207,12 +207,22 @@ impl BoardBinding {
             },
         );
         let text = json::write(&Value::from(obj), Format::INDENTED)?;
-        write_existing_atomic(
+        PreparedBoardFile::prepare(
             store_dir,
             layout::BOARD_BINDING,
             text.as_bytes(),
             MAX_BOARD_BINDING_BYTES,
             failpoints,
         )
+    }
+
+    pub(super) fn write_existing(
+        &self,
+        store_dir: &Path,
+        failpoints: &Failpoints,
+    ) -> Result<(), Error> {
+        let prepared = self.prepare_existing(store_dir, failpoints)?;
+        let committed = prepared.commit_rename(failpoints)?;
+        committed.flush(failpoints)
     }
 }

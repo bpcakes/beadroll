@@ -78,6 +78,7 @@ pub fn list_retained_stores(settings: &Settings) -> Result<Vec<RetainedStore>, E
                 "retained board store path is not a directory: {}",
                 path.display()
             ))),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
             Err(err) => Err(IoError::at(&err, &path).into()),
         };
         retained.push(RetainedStore {
@@ -219,9 +220,21 @@ fn retire_and_unregister(
     let retired_dir = reg_lock
         .boards_dir()
         .join(format!("{}{dir_name}", layout::BOARD_RETIRED_PREFIX));
-    if std::fs::symlink_metadata(&retired_dir).is_ok() {
-        reject_symlink_dir(&retired_dir)?;
-        std::fs::remove_dir_all(&retired_dir).map_err(|err| IoError::at(&err, &retired_dir))?;
+    match std::fs::symlink_metadata(&retired_dir) {
+        Ok(meta) if meta.file_type().is_dir() => {
+            std::fs::remove_dir_all(&retired_dir).map_err(|err| IoError::at(&err, &retired_dir))?;
+        }
+        Ok(meta) if meta.file_type().is_file() => {
+            std::fs::remove_file(&retired_dir).map_err(|err| IoError::at(&err, &retired_dir))?;
+        }
+        Ok(_) => {
+            return Err(Error::io_message(format!(
+                "refusing to overwrite non-directory retired path: {}",
+                retired_dir.display()
+            )));
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(IoError::at(&err, &retired_dir).into()),
     }
 
     // Prepare the updated registry BEFORE renaming store_dir so pre-commit errors never mutate disk.

@@ -24,6 +24,7 @@ enum TailState {
 }
 
 pub fn repair_tail(ws: &Workspace, path: &Path) -> Result<(), Error> {
+    ws.ensure_tracker("repair_tail")?;
     paths::reject_symlink_segment(path)?;
     let mut file = match inspect_tail(path)? {
         TailState::Whole => return Ok(()),

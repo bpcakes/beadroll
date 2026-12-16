@@ -7,9 +7,10 @@ use beadroll_core::json::{self, Format, Object, Value};
 use beadroll_git::{Cancel, Deadline, IoError};
 
 use super::io::{
-    MAX_REGISTRY_BYTES, PreparedBoardFile, is_hex16, read_regular_json, validate_handle_text,
+    MAX_REGISTRY_BYTES, PreparedBoardFile, is_hex16, read_regular_json, require_u64,
+    validate_handle_text,
 };
-use super::sweep::{sweep_abandoned_staging_dirs, sweep_retired_dirs};
+use super::sweep::{has_retired_dirs, sweep_abandoned_staging_dirs, sweep_retired_dirs};
 use crate::error::Error;
 use crate::failpoint::Failpoints;
 use crate::fs::{LockCreate, LockIdentity, LockedFile, OwnerLock, private_dir, reject_symlink_dir};
@@ -223,11 +224,7 @@ impl BoardRegistry {
         let Some(obj) = read_regular_json(&path, MAX_REGISTRY_BYTES)? else {
             return Ok(Self::default());
         };
-        let version = obj
-            .get("version")
-            .and_then(Value::as_i64)
-            .and_then(|v| u64::try_from(v).ok())
-            .ok_or_else(|| Error::Config(format!("{}: missing `version`", path.display())))?;
+        let version = require_u64(&obj, "version", &path)?;
         if version != REGISTRY_VERSION {
             return Err(Error::Config(format!(
                 "{}: unsupported registry version {version}",
@@ -278,12 +275,14 @@ impl BoardRegistry {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(err) => return Err(IoError::at(&err, &boards_dir).into()),
         }
-        let lock_path = boards_dir.join(layout::BOARD_REGISTRY_LOCK);
-        if let Ok(OwnerLock::Acquired(guard)) = LockedFile::try_open_existing(&lock_path) {
-            if guard.verify_path(&lock_path).ok() == Some(LockIdentity::Valid) {
-                sweep_retired_dirs(&boards_dir, &settings.failpoints);
+        if has_retired_dirs(&boards_dir) {
+            let lock_path = boards_dir.join(layout::BOARD_REGISTRY_LOCK);
+            if let Ok(OwnerLock::Acquired(guard)) = LockedFile::try_open_existing(&lock_path) {
+                if guard.verify_path(&lock_path).ok() == Some(LockIdentity::Valid) {
+                    sweep_retired_dirs(&boards_dir, &settings.failpoints);
+                }
+                drop(guard);
             }
-            drop(guard);
         }
         Self::read(&boards_dir)
     }
@@ -368,6 +367,12 @@ impl BoardRegistryLock {
         deadline: Deadline,
         cancel: Option<&Cancel>,
     ) -> Result<Self, Error> {
+        if let Some(cancel) = cancel {
+            cancel.check()?;
+        }
+        if deadline.expired() {
+            return Err(Error::Timeout);
+        }
         let home = settings.home()?;
         let boards_dir = home.join(layout::BOARDS);
         reject_symlink_dir(&boards_dir)?;

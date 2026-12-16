@@ -226,6 +226,27 @@ pub fn is_valid_board_alias(alias: &str) -> bool {
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+pub fn is_valid_board_handle(handle: &str) -> bool {
+    let bytes = handle.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 || handle == "all" {
+        return false;
+    }
+    let first = bytes[0];
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return false;
+    }
+    if bytes.len() == 1 {
+        return true;
+    }
+    let last = bytes[bytes.len() - 1];
+    if !(last.is_ascii_lowercase() || last.is_ascii_digit() || last == b'_') {
+        return false;
+    }
+    bytes[1..bytes.len() - 1]
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 pub fn board_store_id(ref_name: &str, workspace: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(ref_name.as_bytes());
@@ -394,5 +415,32 @@ mod tests {
         assert!(id1.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
         assert_eq!(id1, id2);
         assert_ne!(id1, id3);
+
+        for ok_handle in [
+            "a",
+            "0",
+            "georg",
+            "claude-beadroll",
+            "user.name_1",
+            "trailing_",
+            &"a".repeat(64),
+        ] {
+            assert!(is_valid_board_handle(ok_handle), "{ok_handle}");
+        }
+        for bad_handle in [
+            "",
+            "all",
+            "Georg",
+            "bad handle",
+            "name-",
+            "name.",
+            "-lead",
+            ".lead",
+            "_lead",
+            "a\nb",
+            &"a".repeat(65),
+        ] {
+            assert!(!is_valid_board_handle(bad_handle), "{bad_handle}");
+        }
     }
 }

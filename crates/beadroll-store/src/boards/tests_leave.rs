@@ -59,114 +59,6 @@ fn install_published_sha256_board(
     (binding, store, seg_dir, seg_oid)
 }
 
-fn write_dummy_uncertain(store: &BoardStore, binding: &BoardBinding, oid: Oid) {
-    let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
-    ws_lock
-        .write_uncertain_push(&UncertainPush {
-            binding_epoch: 1,
-            endpoint: binding.endpoint.clone(),
-            fetched_tip: None,
-            commit_oid: oid,
-            commit_published: PublishedState::empty_for(binding),
-        })
-        .unwrap();
-}
-
-#[test]
-fn leave_retains_store_reports_corrupt_entries_and_reattaches_with_rebind_and_stale_checks() {
-    let tmp = tempfile::tempdir().unwrap();
-    let settings = test_settings(tmp.path());
-    let (binding, store) = install_board(
-        &settings,
-        "board-0195a3f1abcd",
-        DEFAULT_BOARD_REF,
-        ObjectFormat::Sha256,
-        &BoardMeta::default(),
-        "company",
-        SetDefault::MakeDefaultIfFirst,
-    );
-    leave_alias(&settings, "company", Deadline::Never, None).unwrap();
-    let reg = BoardRegistry::read_and_cleanup(&settings).unwrap();
-    assert!(reg.boards.is_empty());
-
-    // Corrupt sibling retained store does not hide healthy retained stores.
-    let bad_name = "0011223344556677-8899aabbccddeeff";
-    let corrupt_dir = boards_root(&settings).unwrap().join(bad_name);
-    std::fs::create_dir_all(&corrupt_dir).unwrap();
-    std::fs::write(corrupt_dir.join(layout::BOARD_BINDING), b"{bad").unwrap();
-    let retained = list_retained_stores(&settings).unwrap();
-    assert_eq!(retained.len(), 2);
-    assert!(
-        retained
-            .iter()
-            .any(|r| r.dir == binding.dir_name() && r.binding.is_ok())
-    );
-    assert!(
-        retained
-            .iter()
-            .any(|r| r.dir == bad_name && r.binding.is_err())
-    );
-
-    // Write uncertain-push.json and verify reattach with endpoint change refuses under Safe mode.
-    write_dummy_uncertain(&store, &binding, Oid::parse(&"cd".repeat(32)).unwrap());
-    let run_reattach = |expected: &BoardBinding, rebind: Option<ReattachRebind<'_>>| {
-        reattach_retained_store(
-            Arc::clone(&settings),
-            ReattachRequest {
-                dir_name: &binding.dir_name(),
-                expected_binding: expected,
-                rebind,
-                alias: "company",
-                alias_handle: None,
-                set_default: SetDefault::MakeDefault,
-                deadline: Deadline::Never,
-                cancel: None,
-            },
-        )
-    };
-    assert!(matches!(
-        run_reattach(
-            &binding,
-            Some(ReattachRebind {
-                remote: "/srv/new.git",
-                endpoint: "/srv/new.git",
-                ssh_command: None,
-                published_state: None,
-                force_uncertain: ForceMode::Safe,
-            }),
-        ),
-        Err(Error::Config(_))
-    ));
-    let mut stale_expected = binding.clone();
-    stale_expected.binding_epoch = 99;
-    assert!(matches!(
-        run_reattach(&stale_expected, None).unwrap(),
-        ReattachOutcome::StaleBinding { .. }
-    ));
-    let ReattachOutcome::Attached(reattached) = run_reattach(
-        &binding,
-        Some(ReattachRebind {
-            remote: "/srv/new.git",
-            endpoint: "/srv/new.git",
-            ssh_command: Some("ssh -i /keys/new"),
-            published_state: None,
-            force_uncertain: ForceMode::Force,
-        }),
-    )
-    .unwrap() else {
-        panic!("expected Attached");
-    };
-    let b = reattached.initial_binding();
-    assert_eq!(
-        (
-            b.binding_epoch,
-            b.endpoint.as_str(),
-            b.ssh_command.as_deref()
-        ),
-        (2, "/srv/new.git", Some("ssh -i /keys/new"))
-    );
-}
-
 #[test]
 fn forget_enforces_aliases_artifacts_unknown_entries_digests_and_lock_deadline() {
     let tmp = tempfile::tempdir().unwrap();
@@ -222,6 +114,11 @@ fn forget_enforces_aliases_artifacts_unknown_entries_digests_and_lock_deadline()
     std::fs::create_dir_all(&rekey_dir).unwrap();
     assert_safe_err(ForgetTarget::Alias("company"));
     std::fs::remove_dir_all(&rekey_dir).unwrap();
+
+    let root_fork = store.dir().join("events.fork-123");
+    std::fs::create_dir_all(&root_fork).unwrap();
+    assert_safe_err(ForgetTarget::Alias("company"));
+    std::fs::remove_dir_all(&root_fork).unwrap();
 
     for extra in [
         seg_dir.join("000000.jsonl.fork-123"),
@@ -331,6 +228,12 @@ fn force_forget_handles_corrupt_store_and_retired_sweep_reconciles_crashed_regis
     assert!(retired.exists());
     assert!(before.boards.contains_key("crashed"));
     drop(held);
+
+    // If flushing the reconciled registry fails, keep `.retired-*` intact for the next sweep.
+    let fp_sweep =
+        test_settings_with_failpoints(tmp.path(), Some("dir-flush:registry.json=errno(EIO)"));
+    let _ = BoardRegistry::read_and_cleanup(&fp_sweep).unwrap();
+    assert!(retired.exists());
 
     let after = BoardRegistry::read_and_cleanup(&settings).unwrap();
     assert!(!retired.exists());

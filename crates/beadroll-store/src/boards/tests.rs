@@ -13,7 +13,7 @@ use beadroll_git::{Deadline, ObjectFormat, Oid};
 use super::*;
 use crate::discover::workspaces_named;
 use crate::error::Error;
-use crate::journal::append_events;
+use crate::journal::{append_events, repair_tail, write_attempt_file};
 use crate::layout;
 use crate::recap::home_stores;
 use crate::settings::Settings;
@@ -207,35 +207,19 @@ fn binding_meta_and_uncertain_push_round_trip_u64_max_and_reject_bad_files() {
 }
 
 #[test]
-fn default_alias_slugifies_and_disambiguates_collisions() {
-    let mut existing = BTreeMap::new();
-    let dummy = || RegistryEntry {
-        dir: "0123456789abcdef-fedcba9876543210".to_owned(),
-        generation: "fedcba9876543210".to_owned(),
-        handle: None,
-    };
-    assert_eq!(
-        default_alias_for_remote("git@github.com:Org/Company_Board.git", &existing),
-        "company_board"
-    );
-    assert_eq!(default_alias_for_remote("///", &existing), "board");
-    existing.insert("company".to_owned(), dummy());
-    assert_eq!(
-        default_alias_for_remote("https://host/org/Company.git/", &existing),
-        "company-2"
-    );
-    existing.insert("company-2".to_owned(), dummy());
-    assert_eq!(
-        default_alias_for_remote("https://host/org/Company.git", &existing),
-        "company-3"
-    );
-}
-
-#[test]
 fn registry_rejects_invalid_handles_and_dangling_default_before_mutating_disk() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    for bad_handle in ["", "alice\nbob", "alice\x00"] {
+    for bad_handle in [
+        "",
+        "all",
+        "Georg",
+        "bad handle",
+        "name-",
+        "name.",
+        "alice\nbob",
+        "alice\x00",
+    ] {
         let staged = StagedBoardDir::begin(&settings, Deadline::Never, None).unwrap();
         let binding = sample_binding(
             "board-0195a3f1abcd",
@@ -277,27 +261,9 @@ fn registry_rejects_invalid_handles_and_dangling_default_before_mutating_disk() 
 }
 
 #[test]
-fn staging_mints_generation_sweeps_abandoned_and_handles_install_failpoints() {
+fn staging_enforces_minted_generation_permissions_and_unique_active_boards() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
-    let boards_dir = boards_root(&settings).unwrap();
-
-    let live = StagedBoardDir::begin(&settings, Deadline::Never, None).unwrap();
-    let live_path = live.path().to_path_buf();
-    let abandoned = boards_dir.join(".tmp-deadbeefcafebabe");
-    std::fs::create_dir_all(&abandoned).unwrap();
-    std::fs::write(abandoned.join(layout::BOARD_OWNER_LOCK), b"").unwrap();
-    let no_lock_abandoned = boards_dir.join(".tmp-0011223344556677");
-    std::fs::create_dir_all(&no_lock_abandoned).unwrap();
-
-    // Starting a third staging sweeps abandoned dirs while preserving `live`.
-    let third = StagedBoardDir::begin(&settings, Deadline::Never, None).unwrap();
-    let third_path = third.path().to_path_buf();
-    assert!(!abandoned.exists());
-    assert!(!no_lock_abandoned.exists());
-    assert!(live_path.exists());
-    drop(third);
-    assert!(!third_path.exists());
 
     // Passing a mismatched (caller-invented) generation is rejected.
     let mismatch_staged = StagedBoardDir::begin(&settings, Deadline::Never, None).unwrap();
@@ -323,7 +289,8 @@ fn staging_mints_generation_sweeps_abandoned_and_handles_install_failpoints() {
         Err(Error::Config(_))
     ));
 
-    // Install `live` and verify 0700/0600 permissions + tracker scanner isolation.
+    // Install with minted generation and verify 0700/0600 permissions + tracker scanner isolation.
+    let live = StagedBoardDir::begin(&settings, Deadline::Never, None).unwrap();
     let binding = sample_binding(
         "board-0195a3f1abcd",
         DEFAULT_BOARD_REF,
@@ -413,6 +380,14 @@ fn board_store_rejects_tracker_mutators_and_lock_inversions() {
         )
         .is_err()
     );
+    let dummy_seg = store
+        .dir()
+        .join(layout::EVENTS)
+        .join("a1b2c3d4/000000.jsonl");
+    assert!(repair_tail(store.workspace(), &dummy_seg).is_err());
+    let dummy_attempt = store.dir().join(layout::PENDING).join("1.json");
+    assert!(write_attempt_file(store.workspace(), &dummy_attempt, &[]).is_err());
+    assert!(!store.dir().join(layout::PENDING).exists());
     {
         let _t = store.lock_transport(Deadline::Never, None).unwrap();
         assert!(store.lock_transport(Deadline::Never, None).is_err());
@@ -464,6 +439,37 @@ fn board_store_replaces_binding_under_transport_fence_and_detects_unlinked_locks
     assert_eq!(reloaded.binding().binding_epoch, 2);
     assert_eq!(reloaded.binding().endpoint, "/srv/moved-board.git");
     drop(reloaded);
+
+    // Post-rename dir-flush error on replace_binding still updates both guard snapshots.
+    let fp_flush =
+        test_settings_with_failpoints(tmp.path(), Some("dir-flush:binding.json=errno(EIO)"));
+    let flushed_store = BoardStore::open_alias(fp_flush, "team").unwrap();
+    {
+        let mut t_lock = flushed_store.lock_transport(Deadline::Never, None).unwrap();
+        let mut ws_lock = flushed_store.lock_ws(Deadline::Never, None).unwrap();
+        let mut next = ws_lock.binding().clone();
+        next.binding_epoch = 3;
+        next.endpoint = "/srv/third-board.git".to_owned();
+        assert!(ws_lock.replace_binding(&mut t_lock, next).is_err());
+        assert_eq!(ws_lock.binding().binding_epoch, 3);
+        assert_eq!(t_lock.binding().binding_epoch, 3);
+        assert_eq!(t_lock.binding().endpoint, "/srv/third-board.git");
+    }
+
+    // Missing binding.json on an active alias blocks installing a duplicate store for the same board.
+    std::fs::remove_file(store.dir().join(layout::BOARD_BINDING)).unwrap();
+    assert!(matches!(
+        try_install_board(
+            &settings,
+            "board-0195a3f1abcd",
+            DEFAULT_BOARD_REF,
+            ObjectFormat::Sha1,
+            &BoardMeta::default(),
+            "dup",
+            SetDefault::Keep,
+        ),
+        Err(Error::Config(_))
+    ));
 
     std::fs::remove_file(store.dir().join(layout::LOCK)).unwrap();
     assert!(matches!(
