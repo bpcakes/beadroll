@@ -6,18 +6,17 @@ use beadroll_core::board::is_valid_board_alias;
 use beadroll_core::json::{self, Format, Object, Value};
 use beadroll_git::{Cancel, Deadline, IoError};
 
-use super::binding::{has_control, is_hex16, read_regular_json};
+use super::io::{
+    MAX_REGISTRY_BYTES, PreparedBoardFile, is_hex16, read_regular_json, validate_handle_text,
+};
+use super::sweep::{sweep_abandoned_staging_dirs, sweep_retired_dirs};
 use crate::error::Error;
 use crate::failpoint::Failpoints;
-use crate::fs::{
-    FileMode, LockCreate, LockIdentity, LockedFile, OwnerLock, dir_entries, flush_parent,
-    private_dir, reject_symlink_dir, write_atomic,
-};
+use crate::fs::{LockCreate, LockIdentity, LockedFile, OwnerLock, private_dir, reject_symlink_dir};
 use crate::layout;
 use crate::settings::Settings;
 
 const REGISTRY_VERSION: u64 = 1;
-const MAX_REGISTRY_BYTES: u64 = 1024 * 1024;
 const MAX_ALIAS_BYTES: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,12 +115,7 @@ fn parse_optional_handle(obj: &Object, key: &str, path: &Path) -> Result<Option<
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Str(s)) => {
-            if s.is_empty() || has_control(s) {
-                return Err(Error::Config(format!(
-                    "{}: invalid `{key}`",
-                    path.display()
-                )));
-            }
+            validate_handle_text(s, &path.display().to_string())?;
             Ok(Some(s.clone()))
         }
         Some(_) => Err(Error::Config(format!(
@@ -180,6 +174,50 @@ fn parse_registry_entry(alias: &str, value: &Value, path: &Path) -> Result<Regis
 }
 
 impl BoardRegistry {
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.version != REGISTRY_VERSION {
+            return Err(Error::Config(format!(
+                "unsupported board registry version {}",
+                self.version
+            )));
+        }
+        if let Some(ref handle) = self.handle {
+            validate_handle_text(handle, "board registry")?;
+        }
+        for (alias, entry) in &self.boards {
+            if !is_valid_board_alias(alias) {
+                return Err(Error::Config(format!("invalid board alias {alias:?}")));
+            }
+            let Some((_, dir_gen)) = parse_store_dir_name(&entry.dir) else {
+                return Err(Error::Config(format!(
+                    "invalid board store directory {:?}",
+                    entry.dir
+                )));
+            };
+            if dir_gen != entry.generation {
+                return Err(Error::Config(format!(
+                    "registry generation mismatch for {alias:?}"
+                )));
+            }
+            if let Some(ref handle) = entry.handle {
+                validate_handle_text(handle, &format!("board alias {alias:?}"))?;
+            }
+        }
+        if let Some(ref default_alias) = self.default {
+            if !is_valid_board_alias(default_alias) {
+                return Err(Error::Config(format!(
+                    "invalid default board alias {default_alias:?}"
+                )));
+            }
+            if !self.boards.contains_key(default_alias) {
+                return Err(Error::Config(format!(
+                    "default board alias {default_alias:?} is not registered"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub fn read(boards_dir: &Path) -> Result<Self, Error> {
         let path = boards_dir.join(layout::BOARD_REGISTRY);
         let Some(obj) = read_regular_json(&path, MAX_REGISTRY_BYTES)? else {
@@ -199,15 +237,7 @@ impl BoardRegistry {
         let handle = parse_optional_handle(&obj, "handle", &path)?;
         let default = match obj.get("default") {
             None | Some(Value::Null) => None,
-            Some(Value::Str(s)) => {
-                if !is_valid_board_alias(s) {
-                    return Err(Error::Config(format!(
-                        "{}: invalid default alias {s:?}",
-                        path.display()
-                    )));
-                }
-                Some(s.clone())
-            }
+            Some(Value::Str(s)) => Some(s.clone()),
             Some(_) => {
                 return Err(Error::Config(format!(
                     "{}: `default` must be a string or null",
@@ -225,12 +255,14 @@ impl BoardRegistry {
         for (alias, value) in boards_obj.iter() {
             boards.insert(alias.clone(), parse_registry_entry(alias, value, &path)?);
         }
-        Ok(Self {
+        let registry = Self {
             version,
             handle,
             default,
             boards,
-        })
+        };
+        registry.validate()?;
+        Ok(registry)
     }
 
     pub fn read_and_cleanup(settings: &Settings) -> Result<Self, Error> {
@@ -249,30 +281,17 @@ impl BoardRegistry {
         let lock_path = boards_dir.join(layout::BOARD_REGISTRY_LOCK);
         if let Ok(OwnerLock::Acquired(guard)) = LockedFile::try_open_existing(&lock_path) {
             if guard.verify_path(&lock_path).ok() == Some(LockIdentity::Valid) {
-                let _ = sweep_retired_dirs(&boards_dir, &settings.failpoints);
+                sweep_retired_dirs(&boards_dir, &settings.failpoints);
             }
             drop(guard);
         }
         Self::read(&boards_dir)
     }
 
-    pub fn write(&self, boards_dir: &Path, failpoints: &Failpoints) -> Result<(), Error> {
+    fn encode(&self) -> Result<Vec<u8>, Error> {
+        self.validate()?;
         let mut boards_obj = Object::new();
         for (alias, entry) in &self.boards {
-            if !is_valid_board_alias(alias) {
-                return Err(Error::Config(format!("invalid board alias {alias:?}")));
-            }
-            let Some((_, dir_gen)) = parse_store_dir_name(&entry.dir) else {
-                return Err(Error::Config(format!(
-                    "invalid board store directory {:?}",
-                    entry.dir
-                )));
-            };
-            if dir_gen != entry.generation {
-                return Err(Error::Config(format!(
-                    "registry generation mismatch for {alias:?}"
-                )));
-            }
             let mut row = Object::new();
             row.insert("dir".to_owned(), Value::from(entry.dir.as_str()));
             row.insert(
@@ -305,9 +324,22 @@ impl BoardRegistry {
             },
         );
         obj.insert("boards".to_owned(), Value::from(boards_obj));
-        let text = json::write(&Value::from(obj), Format::INDENTED)?;
-        let path = boards_dir.join(layout::BOARD_REGISTRY);
-        write_atomic(&path, text.as_bytes(), FileMode::Private, failpoints)
+        Ok(json::write(&Value::from(obj), Format::INDENTED)?.into_bytes())
+    }
+
+    pub(super) fn prepare_write(
+        &self,
+        boards_dir: &Path,
+        failpoints: &Failpoints,
+    ) -> Result<PreparedBoardFile, Error> {
+        let bytes = self.encode()?;
+        PreparedBoardFile::prepare(
+            boards_dir,
+            layout::BOARD_REGISTRY,
+            &bytes,
+            MAX_REGISTRY_BYTES,
+            failpoints,
+        )
     }
 
     pub fn apply_default(&mut self, alias: &str, mode: SetDefault) {
@@ -321,31 +353,6 @@ impl BoardRegistry {
             }
         }
     }
-}
-
-pub(crate) fn sweep_retired_dirs(boards_dir: &Path, failpoints: &Failpoints) -> Result<(), Error> {
-    let mut removed_any = false;
-    for path in dir_entries(boards_dir)? {
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if !name.starts_with(layout::BOARD_RETIRED_PREFIX) {
-            continue;
-        }
-        let meta = match std::fs::symlink_metadata(&path) {
-            Ok(meta) => meta,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(IoError::at(&err, &path).into()),
-        };
-        if meta.file_type().is_dir() {
-            std::fs::remove_dir_all(&path).map_err(|err| IoError::at(&err, &path))?;
-            removed_any = true;
-        }
-    }
-    if removed_any {
-        flush_parent(&boards_dir.join(layout::BOARD_REGISTRY), failpoints)?;
-    }
-    Ok(())
 }
 
 #[derive(Debug)]
@@ -374,7 +381,7 @@ impl BoardRegistryLock {
                 lock_path.display()
             )));
         }
-        sweep_retired_dirs(&boards_dir, &settings.failpoints)?;
+        sweep_retired_dirs(&boards_dir, &settings.failpoints);
         Ok(Self {
             boards_dir,
             _file: file,
@@ -389,46 +396,21 @@ impl BoardRegistryLock {
         BoardRegistry::read(&self.boards_dir)
     }
 
-    pub fn save(&self, registry: &BoardRegistry, failpoints: &Failpoints) -> Result<(), Error> {
-        registry.write(&self.boards_dir, failpoints)
+    pub(super) fn prepare_save(
+        &self,
+        registry: &BoardRegistry,
+        failpoints: &Failpoints,
+    ) -> Result<PreparedBoardFile, Error> {
+        registry.prepare_write(&self.boards_dir, failpoints)
     }
 
-    pub fn sweep_abandoned_staging(&self, failpoints: &Failpoints) -> Result<(), Error> {
-        let mut removed_any = false;
-        for path in dir_entries(&self.boards_dir)? {
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if !name.starts_with(layout::BOARD_TMP_PREFIX) {
-                continue;
-            }
-            let meta = match std::fs::symlink_metadata(&path) {
-                Ok(meta) => meta,
-                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-                Err(err) => return Err(IoError::at(&err, &path).into()),
-            };
-            if !meta.file_type().is_dir() {
-                continue;
-            }
-            let owner_lock = path.join(layout::BOARD_OWNER_LOCK);
-            match LockedFile::try_open_existing(&owner_lock)? {
-                OwnerLock::Busy => continue,
-                OwnerLock::Acquired(guard) => {
-                    drop(guard);
-                    std::fs::remove_dir_all(&path).map_err(|err| IoError::at(&err, &path))?;
-                    removed_any = true;
-                }
-                OwnerLock::Missing => {
-                    // Safe under registry.lock: live staging creates `.tmp-*` and `.owner.lock`
-                    // together while holding registry.lock.
-                    std::fs::remove_dir_all(&path).map_err(|err| IoError::at(&err, &path))?;
-                    removed_any = true;
-                }
-            }
-        }
-        if removed_any {
-            flush_parent(&self.boards_dir.join(layout::BOARD_REGISTRY), failpoints)?;
-        }
-        Ok(())
+    pub fn save(&self, registry: &BoardRegistry, failpoints: &Failpoints) -> Result<(), Error> {
+        let prepared = self.prepare_save(registry, failpoints)?;
+        let committed = prepared.commit_rename(failpoints)?;
+        committed.flush(failpoints)
+    }
+
+    pub fn sweep_abandoned_staging(&self, failpoints: &Failpoints) {
+        sweep_abandoned_staging_dirs(&self.boards_dir, failpoints);
     }
 }

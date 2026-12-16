@@ -5,14 +5,16 @@ use std::path::Path;
 use beadroll_core::board::{is_valid_board_ref, is_valid_board_workspace};
 use beadroll_core::json::{self, Format, Object, Value};
 use beadroll_git::{IoError, Oid};
+use rustix::fs::AtFlags;
 
-use super::binding::{
-    BoardBinding, MAX_BOARD_META_BYTES, has_control, optional_str, read_regular_json, require_str,
-    require_u64,
+use super::binding::BoardBinding;
+use super::io::{
+    MAX_BOARD_META_BYTES, encode_u64, has_control, open_existing_dir_nofollow, optional_str,
+    read_regular_json, require_str, require_u64, write_existing_atomic,
 };
 use crate::error::Error;
 use crate::failpoint::Failpoints;
-use crate::fs::{FileMode, flush_parent, write_atomic};
+use crate::fs::flush_dir;
 use crate::layout;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,17 +86,12 @@ impl PublishedState {
         self.pin == PublishedPin::from_binding(binding)
     }
 
-    pub(super) fn to_value(&self) -> Result<Value, Error> {
+    fn to_value(&self) -> Result<Value, Error> {
         self.pin.validate(None)?;
         let mut segs = Object::new();
         for (rel_path, digest) in &self.segments {
             let mut entry = Object::new();
-            entry.insert(
-                "len".to_owned(),
-                Value::from(i64::try_from(digest.len).map_err(|_| {
-                    Error::Config("segment length exceeds JSON integer range".to_owned())
-                })?),
-            );
+            entry.insert("len".to_owned(), encode_u64(digest.len));
             entry.insert("oid".to_owned(), Value::from(digest.oid.as_str()));
             segs.insert(rel_path.clone(), Value::from(entry));
         }
@@ -122,7 +119,7 @@ impl PublishedState {
         Ok(Value::from(obj))
     }
 
-    pub(super) fn from_object(obj: &Object, path: &Path) -> Result<Self, Error> {
+    fn from_object(obj: &Object, path: &Path) -> Result<Self, Error> {
         let pin = PublishedPin {
             endpoint: require_str(obj, "endpoint", path)?.to_owned(),
             ssh_command: optional_str(obj, "ssh_command", path)?,
@@ -187,7 +184,11 @@ impl BoardMeta {
         })
     }
 
-    pub fn write(&self, store_dir: &Path, failpoints: &Failpoints) -> Result<(), Error> {
+    pub(super) fn write_existing(
+        &self,
+        store_dir: &Path,
+        failpoints: &Failpoints,
+    ) -> Result<(), Error> {
         let mut obj = Object::new();
         obj.insert(
             "last_sync".to_owned(),
@@ -203,9 +204,14 @@ impl BoardMeta {
                 None => Value::Null,
             },
         );
-        let text = json::write(&Value::from(obj), Format::INDENTED)?;
-        let path = store_dir.join(layout::META);
-        write_atomic(&path, text.as_bytes(), FileMode::Private, failpoints)
+        let text = json::write(&Value::from(obj), Format::COMPACT)?;
+        write_existing_atomic(
+            store_dir,
+            layout::META,
+            text.as_bytes(),
+            MAX_BOARD_META_BYTES,
+            failpoints,
+        )
     }
 }
 
@@ -267,7 +273,11 @@ impl UncertainPush {
         }))
     }
 
-    pub fn write(&self, store_dir: &Path, failpoints: &Failpoints) -> Result<(), Error> {
+    pub(super) fn write_existing(
+        &self,
+        store_dir: &Path,
+        failpoints: &Failpoints,
+    ) -> Result<(), Error> {
         if self.binding_epoch == 0 {
             return Err(Error::Config(
                 "uncertain-push binding_epoch must be at least 1".to_owned(),
@@ -279,12 +289,7 @@ impl UncertainPush {
             ));
         }
         let mut obj = Object::new();
-        obj.insert(
-            "binding_epoch".to_owned(),
-            Value::from(i64::try_from(self.binding_epoch).map_err(|_| {
-                Error::Config("uncertain-push binding_epoch exceeds JSON range".to_owned())
-            })?),
-        );
+        obj.insert("binding_epoch".to_owned(), encode_u64(self.binding_epoch));
         obj.insert("endpoint".to_owned(), Value::from(self.endpoint.as_str()));
         obj.insert(
             "fetched_tip".to_owned(),
@@ -301,17 +306,23 @@ impl UncertainPush {
             "commit_published".to_owned(),
             self.commit_published.to_value()?,
         );
-        let text = json::write(&Value::from(obj), Format::INDENTED)?;
-        let path = store_dir.join(layout::BOARD_UNCERTAIN_PUSH);
-        write_atomic(&path, text.as_bytes(), FileMode::Private, failpoints)
+        let text = json::write(&Value::from(obj), Format::COMPACT)?;
+        write_existing_atomic(
+            store_dir,
+            layout::BOARD_UNCERTAIN_PUSH,
+            text.as_bytes(),
+            MAX_BOARD_META_BYTES,
+            failpoints,
+        )
     }
 
-    pub fn clear(store_dir: &Path, failpoints: &Failpoints) -> Result<(), Error> {
+    pub(super) fn clear_existing(store_dir: &Path, failpoints: &Failpoints) -> Result<(), Error> {
+        let dir_fd = open_existing_dir_nofollow(store_dir)?;
         let path = store_dir.join(layout::BOARD_UNCERTAIN_PUSH);
-        match std::fs::remove_file(&path) {
-            Ok(()) => flush_parent(&path, failpoints),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(IoError::at(&err, &path).into()),
+        match rustix::fs::unlinkat(&dir_fd, layout::BOARD_UNCERTAIN_PUSH, AtFlags::empty()) {
+            Ok(()) => flush_dir(store_dir, Some(&dir_fd), &path, failpoints),
+            Err(rustix::io::Errno::NOENT) => Ok(()),
+            Err(err) => Err(IoError::at(&io::Error::from(err), &path).into()),
         }
     }
 }

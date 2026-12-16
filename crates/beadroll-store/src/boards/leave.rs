@@ -1,17 +1,13 @@
-use std::fs::File;
-use std::io::{self, Read as _, Seek as _, SeekFrom};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
-use beadroll_core::id::ReplicaId;
-use beadroll_core::published::is_segment_file;
 use beadroll_git::{Cancel, Deadline, IoError};
-use rustix::fs::{Mode, OFlags};
 
 use super::BoardStore;
 use super::binding::BoardBinding;
-use super::hash::git_blob_oid_from_file;
-use super::meta::{BoardMeta, PublishedState};
+use super::preflight::{ensure_all_segments_published, ensure_no_recovery_artifacts};
 use super::registry::{BoardRegistry, BoardRegistryLock, parse_store_dir_name};
 use crate::error::Error;
 use crate::fs::{
@@ -20,6 +16,8 @@ use crate::fs::{
 };
 use crate::layout;
 use crate::settings::Settings;
+
+const FORGET_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ForgetTarget<'a> {
@@ -39,7 +37,13 @@ pub struct LeaveOutcome {
     pub alias: Option<String>,
 }
 
-pub fn list_retained_stores(settings: &Settings) -> Result<Vec<(String, BoardBinding)>, Error> {
+#[derive(Debug)]
+pub struct RetainedStore {
+    pub dir: String,
+    pub binding: Result<BoardBinding, Error>,
+}
+
+pub fn list_retained_stores(settings: &Settings) -> Result<Vec<RetainedStore>, Error> {
     let registry = BoardRegistry::read_and_cleanup(settings)?;
     let boards_dir = settings.home()?.join(layout::BOARDS);
     if !matches!(
@@ -59,14 +63,27 @@ pub fn list_retained_stores(settings: &Settings) -> Result<Vec<(String, BoardBin
         if registry.boards.values().any(|entry| entry.dir == name) {
             continue;
         }
-        if !is_real_directory(&path)? {
-            continue;
-        }
-        if let Some(binding) = BoardBinding::read(&path)?
-            && binding.generation == gen_token
-        {
-            retained.push((name.to_owned(), binding));
-        }
+        let binding = match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_dir() => match BoardBinding::read(&path) {
+                Ok(Some(b)) if b.generation == gen_token && b.dir_name() == name => Ok(b),
+                Ok(Some(_)) => Err(Error::Config(format!(
+                    "retained board store {name:?} has mismatched binding identity"
+                ))),
+                Ok(None) => Err(Error::NotJoined(format!(
+                    "retained board store {name:?} is missing binding.json"
+                ))),
+                Err(err) => Err(err),
+            },
+            Ok(_) => Err(Error::io_message(format!(
+                "retained board store path is not a directory: {}",
+                path.display()
+            ))),
+            Err(err) => Err(IoError::at(&err, &path).into()),
+        };
+        retained.push(RetainedStore {
+            dir: name.to_owned(),
+            binding,
+        });
     }
     Ok(retained)
 }
@@ -155,146 +172,29 @@ fn resolve_forget_target(
     }
 }
 
-fn ensure_no_recovery_artifacts(store_dir: &Path) -> Result<(), Error> {
-    let uncertain = store_dir.join(layout::BOARD_UNCERTAIN_PUSH);
-    match std::fs::symlink_metadata(&uncertain) {
-        Ok(_) => {
-            return Err(Error::Config(
-                "board has an unreconciled uncertain push (uncertain-push.json); run `bead board sync` or pass `--force`"
-                    .to_owned(),
-            ));
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(IoError::at(&err, &uncertain).into()),
-    }
-    for entry in dir_entries(store_dir)? {
-        if let Some(name) = entry.file_name().and_then(|n| n.to_str())
-            && name.starts_with(layout::BOARD_REKEY_PREFIX)
-        {
-            return Err(Error::Config(format!(
-                "board has an unfinished rekey staging directory ({name}); complete recovery or pass `--force`"
-            )));
-        }
-    }
-    let events_dir = store_dir.join(layout::EVENTS);
-    if std::fs::symlink_metadata(&events_dir).is_ok() {
-        reject_symlink_dir(&events_dir)?;
-        for entry in dir_entries(&events_dir)? {
-            let name = entry.file_name().unwrap_or_default().to_string_lossy();
-            if name.contains(".fork-") || name.contains(".torn-") {
-                return Err(Error::Config(format!(
-                    "board has recovery artifact {name:?}; inspect it or pass `--force`"
-                )));
-            }
-            reject_symlink_dir(&entry)?;
-            if is_real_directory(&entry)? {
-                for file in dir_entries(&entry)? {
-                    let fname = file.file_name().unwrap_or_default().to_string_lossy();
-                    if fname.contains(".fork-") || fname.contains(".torn-") {
-                        return Err(Error::Config(format!(
-                            "board has recovery artifact {fname:?}; inspect it or pass `--force`"
-                        )));
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn ensure_all_segments_published(store_dir: &Path, binding: &BoardBinding) -> Result<(), Error> {
-    let events_dir = store_dir.join(layout::EVENTS);
-    if matches!(
-        std::fs::symlink_metadata(&events_dir),
-        Err(err) if err.kind() == io::ErrorKind::NotFound
-    ) {
-        return Ok(());
-    }
-    reject_symlink_dir(&events_dir)?;
-    let meta = BoardMeta::read(store_dir)?;
-    let confirmed: Option<&PublishedState> = meta
-        .published_state
-        .as_ref()
-        .filter(|state| state.matches_binding(binding));
-
-    for folder in dir_entries(&events_dir)? {
-        let Some(replica_name) = folder.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if ReplicaId::parse(replica_name).is_none() {
-            continue;
-        }
-        reject_symlink_dir(&folder)?;
-        if !is_real_directory(&folder)? {
-            continue;
-        }
-        for file_path in dir_entries(&folder)? {
-            let Some(file_name) = file_path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if !is_segment_file(file_name) {
-                continue;
-            }
-            let mut file = rustix::fs::open(
-                &file_path,
-                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-                Mode::empty(),
-            )
-            .map(File::from)
-            .map_err(|err| IoError::at(&io::Error::from(err), &file_path))?;
-            let fmeta = file
-                .metadata()
-                .map_err(|err| IoError::at(&err, &file_path))?;
-            if !fmeta.file_type().is_file() {
-                return Err(IoError::at(
-                    &io::Error::new(io::ErrorKind::InvalidInput, "segment is not a regular file"),
-                    &file_path,
-                )
-                .into());
-            }
-            let len = fmeta.len();
-            if len > 0 {
-                let mut last = [0u8];
-                file.seek(SeekFrom::Start(len - 1))
-                    .and_then(|_| file.read_exact(&mut last))
-                    .map_err(|err| IoError::at(&err, &file_path))?;
-                if last != *b"\n" {
-                    return Err(Error::Config(format!(
-                        "board segment events/{replica_name}/{file_name} has an unrepaired tail; run `bead board sync` or pass `--force`"
-                    )));
-                }
-            }
-            let rel_path = format!("events/{replica_name}/{file_name}");
-            let Some(expected) = confirmed.and_then(|state| state.segments.get(&rel_path)) else {
-                return Err(Error::Config(format!(
-                    "board has unpublished local segment {rel_path}; run `bead board sync` or pass `--force`"
-                )));
-            };
-            if expected.len != len {
-                return Err(Error::Config(format!(
-                    "board has unpublished local writes in {rel_path}; run `bead board sync` or pass `--force`"
-                )));
-            }
-            let actual_oid =
-                git_blob_oid_from_file(binding.object_format, &mut file, &file_path, len)?;
-            if actual_oid != expected.oid {
-                return Err(Error::Config(format!(
-                    "board segment {rel_path} differs from last published digest; run `bead board sync` or pass `--force`"
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn lock_existing_if_present(
+fn lock_existing_for_force(
     lock_path: &Path,
     deadline: Deadline,
     cancel: Option<&Cancel>,
 ) -> Result<Option<LockedFile>, Error> {
+    // Under --force, treat missing, symlink, or non-regular lock files as absent so damaged stores
+    // remain removable while still waiting (bounded) on genuine live lock holders.
+    match std::fs::symlink_metadata(lock_path) {
+        Ok(meta) if meta.file_type().is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(IoError::at(&err, lock_path).into()),
+    }
     let file = match LockedFile::open_until(lock_path, LockCreate::ExistingOnly, deadline, cancel) {
         Ok(file) => file,
-        Err(Error::Io(io)) if io.errno == Some(rustix::io::Errno::NOENT.raw_os_error()) => {
+        Err(Error::Io(io))
+            if matches!(
+                io.errno,
+                Some(code)
+                    if code == rustix::io::Errno::NOENT.raw_os_error()
+                        || code == rustix::io::Errno::LOOP.raw_os_error()
+            ) =>
+        {
             return Ok(None);
         }
         Err(error) => return Err(error),
@@ -323,22 +223,43 @@ fn retire_and_unregister(
         reject_symlink_dir(&retired_dir)?;
         std::fs::remove_dir_all(&retired_dir).map_err(|err| IoError::at(&err, &retired_dir))?;
     }
-    std::fs::rename(store_dir, &retired_dir).map_err(|err| IoError::at(&err, &retired_dir))?;
-    let committed = flush_parent(&retired_dir, failpoints).and_then(|()| {
-        if let Some(alias_name) = alias {
-            registry.boards.remove(alias_name);
-            if registry.default.as_deref() == Some(alias_name) {
-                registry.default = None;
-            }
-            reg_lock.save(registry, failpoints)?;
+
+    // Prepare the updated registry BEFORE renaming store_dir so pre-commit errors never mutate disk.
+    let prepared_reg = if let Some(alias_name) = alias {
+        let mut next = registry.clone();
+        next.boards.remove(alias_name);
+        if next.default.as_deref() == Some(alias_name) {
+            next.default = None;
         }
-        Ok(())
-    });
-    if let Err(err) = committed {
+        let prepared = reg_lock.prepare_save(&next, failpoints)?;
+        Some((next, prepared))
+    } else {
+        None
+    };
+
+    std::fs::rename(store_dir, &retired_dir).map_err(|err| IoError::at(&err, &retired_dir))?;
+
+    // Roll back rename ONLY if failure occurs BEFORE registry.json's rename lands.
+    if let Err(err) = flush_parent(&retired_dir, failpoints) {
         if std::fs::rename(&retired_dir, store_dir).is_ok() {
             let _ = flush_parent(store_dir, failpoints);
         }
         return Err(err);
+    }
+
+    if let Some((next, prepared)) = prepared_reg {
+        let committed = match prepared.commit_rename(failpoints) {
+            Ok(committed) => committed,
+            Err(err) => {
+                if std::fs::rename(&retired_dir, store_dir).is_ok() {
+                    let _ = flush_parent(store_dir, failpoints);
+                }
+                return Err(err);
+            }
+        };
+        *registry = next;
+        // registry.json no longer references store_dir: never resurrect it if flush fails.
+        committed.flush(failpoints)?;
     }
     Ok(retired_dir)
 }
@@ -356,7 +277,7 @@ pub fn forget_board(
         resolve_forget_target(reg_lock.boards_dir(), &registry, target)?;
     let store_dir = reg_lock.boards_dir().join(&dir_name);
 
-    // If a prior crash happened between retiring the dir and updating registry.json, finish cleanup.
+    // If a prior crash left a dangling alias after store_dir disappeared, clean up registry.json.
     if matches!(
         std::fs::symlink_metadata(&store_dir),
         Err(err) if err.kind() == io::ErrorKind::NotFound
@@ -384,12 +305,16 @@ pub fn forget_board(
         )));
     }
 
-    // Locks stay held through rename + registry update, then unlock before deleting retired_dir.
+    // Clamp store lock acquisition while holding registry.lock so a stalled transport cannot
+    // block unrelated board registry mutations indefinitely.
+    let lock_deadline = deadline.min(Deadline::after(FORGET_LOCK_TIMEOUT));
+
+    // Locks stay held through rename + registry commit, then unlock before deleting retired_dir.
     let retired_dir = match force {
         ForceMode::Safe => {
             let store = BoardStore::open(Arc::clone(settings), &dir_name, &expected_generation)?;
-            let transport_lock = store.lock_transport(deadline, cancel)?;
-            let ws_lock = store.lock_ws(deadline, cancel)?;
+            let transport_lock = store.lock_transport(lock_deadline, cancel)?;
+            let ws_lock = store.lock_ws(lock_deadline, cancel)?;
             ensure_no_recovery_artifacts(&store_dir)?;
             ensure_all_segments_published(&store_dir, ws_lock.binding())?;
             let retired = retire_and_unregister(
@@ -405,13 +330,13 @@ pub fn forget_board(
             retired
         }
         ForceMode::Force => {
-            let transport_lock = lock_existing_if_present(
+            let transport_lock = lock_existing_for_force(
                 &store_dir.join(layout::BOARD_TRANSPORT_LOCK),
-                deadline,
+                lock_deadline,
                 cancel,
             )?;
             let ws_lock =
-                lock_existing_if_present(&store_dir.join(layout::LOCK), deadline, cancel)?;
+                lock_existing_for_force(&store_dir.join(layout::LOCK), lock_deadline, cancel)?;
             let retired = retire_and_unregister(
                 &reg_lock,
                 &mut registry,
@@ -426,8 +351,11 @@ pub fn forget_board(
         }
     };
 
-    std::fs::remove_dir_all(&retired_dir).map_err(|err| IoError::at(&err, &retired_dir))?;
-    flush_parent(&retired_dir, &settings.failpoints)?;
+    // Retirement and registry update are already committed: final cleanup is best-effort because
+    // sweep_retired_dirs reclaims any leftover `.retired-*` directory on the next read or write.
+    if std::fs::remove_dir_all(&retired_dir).is_ok() {
+        let _ = flush_parent(&retired_dir, &settings.failpoints);
+    }
     Ok(LeaveOutcome {
         dir: dir_name,
         alias,

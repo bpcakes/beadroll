@@ -143,6 +143,7 @@ pub fn append_events(
     replica: ReplicaId,
     events: impl IntoIterator<Item = impl Borrow<Value>>,
 ) -> Result<(), Error> {
+    ws.ensure_tracker("append_events")?;
     let folder = paths::validated_replica_folder(ws, replica)?;
     let segments = paths::replica_segments(ws, &folder)?;
     for segment in &segments {

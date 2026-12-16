@@ -1,5 +1,3 @@
-use std::fs::File;
-use std::io::{self, Read as _};
 use std::path::Path;
 
 use beadroll_core::board::{
@@ -8,100 +6,15 @@ use beadroll_core::board::{
 };
 use beadroll_core::id::ReplicaId;
 use beadroll_core::json::{self, Format, Object, Value};
-use beadroll_git::{IoError, ObjectFormat};
-use rustix::fs::{Mode, OFlags};
+use beadroll_git::ObjectFormat;
 
+use super::io::{
+    MAX_BOARD_BINDING_BYTES, encode_u64, has_control, is_hex16, optional_str, read_regular_json,
+    require_str, require_u64, write_existing_atomic,
+};
 use crate::error::Error;
 use crate::failpoint::Failpoints;
-use crate::fs::{FileMode, write_atomic};
 use crate::layout;
-
-pub(super) const MAX_BOARD_META_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_BOARD_BINDING_BYTES: u64 = 65_536;
-
-pub(super) fn is_hex16(text: &str) -> bool {
-    text.len() == 16 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-pub(super) fn has_control(text: &str) -> bool {
-    text.chars()
-        .any(|ch| ch.is_control() || matches!(ch, '\u{80}'..='\u{9f}'))
-}
-
-pub(super) fn read_regular_json(path: &Path, max_bytes: u64) -> Result<Option<Object>, Error> {
-    let file = match rustix::fs::open(
-        path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-    ) {
-        Ok(fd) => File::from(fd),
-        Err(rustix::io::Errno::NOENT) => return Ok(None),
-        Err(error) => return Err(IoError::at(&io::Error::from(error), path).into()),
-    };
-    let meta = file.metadata().map_err(|err| IoError::at(&err, path))?;
-    if !meta.file_type().is_file() {
-        return Err(IoError::at(
-            &io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"),
-            path,
-        )
-        .into());
-    }
-    if meta.len() > max_bytes {
-        return Err(Error::Config(format!(
-            "{} exceeds maximum size of {max_bytes} bytes",
-            path.display()
-        )));
-    }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|err| IoError::at(&err, path))?;
-    if bytes.len() as u64 > max_bytes {
-        return Err(Error::Config(format!(
-            "{} exceeds maximum size of {max_bytes} bytes",
-            path.display()
-        )));
-    }
-    if std::str::from_utf8(&bytes).is_err() {
-        return Err(Error::Config(format!(
-            "{} is not valid UTF-8",
-            path.display()
-        )));
-    }
-    let parsed = json::parse_strict(&bytes)
-        .map_err(|err| Error::Config(format!("{}: {err}", path.display())))?;
-    match parsed.value {
-        Value::Object(obj) => Ok(Some(*obj)),
-        _ => Err(Error::Config(format!(
-            "{} must hold a JSON object",
-            path.display()
-        ))),
-    }
-}
-
-pub(super) fn require_str<'a>(obj: &'a Object, key: &str, path: &Path) -> Result<&'a str, Error> {
-    obj.get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::Config(format!("{}: missing or invalid `{key}`", path.display())))
-}
-
-pub(super) fn optional_str(obj: &Object, key: &str, path: &Path) -> Result<Option<String>, Error> {
-    match obj.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Str(text)) => Ok(Some(text.clone())),
-        Some(_) => Err(Error::Config(format!(
-            "{}: `{key}` must be a string or null",
-            path.display()
-        ))),
-    }
-}
-
-pub(super) fn require_u64(obj: &Object, key: &str, path: &Path) -> Result<u64, Error> {
-    obj.get(key)
-        .and_then(Value::as_i64)
-        .and_then(|v| u64::try_from(v).ok())
-        .ok_or_else(|| Error::Config(format!("{}: missing or invalid `{key}`", path.display())))
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoardBinding {
@@ -123,6 +36,17 @@ pub struct BoardBinding {
 impl BoardBinding {
     pub fn dir_name(&self) -> String {
         format!("{}-{}", self.store_id, self.generation)
+    }
+
+    pub(super) fn same_immutable_identity(&self, other: &Self) -> bool {
+        self.format == other.format
+            && self.kind == other.kind
+            && self.store_id == other.store_id
+            && self.generation == other.generation
+            && self.workspace == other.workspace
+            && self.ref_name == other.ref_name
+            && self.prefix == other.prefix
+            && self.object_format == other.object_format
     }
 
     pub fn validate(&self) -> Result<(), Error> {
@@ -250,7 +174,11 @@ impl BoardBinding {
         Ok(Some(binding))
     }
 
-    pub fn write(&self, store_dir: &Path, failpoints: &Failpoints) -> Result<(), Error> {
+    pub(super) fn write_existing(
+        &self,
+        store_dir: &Path,
+        failpoints: &Failpoints,
+    ) -> Result<(), Error> {
         self.validate()?;
         let mut obj = Object::new();
         obj.insert("format".to_owned(), Value::from(self.format));
@@ -260,12 +188,7 @@ impl BoardBinding {
             "generation".to_owned(),
             Value::from(self.generation.as_str()),
         );
-        obj.insert(
-            "binding_epoch".to_owned(),
-            Value::from(i64::try_from(self.binding_epoch).map_err(|_| {
-                Error::Config("board binding_epoch exceeds JSON integer range".to_owned())
-            })?),
-        );
+        obj.insert("binding_epoch".to_owned(), encode_u64(self.binding_epoch));
         obj.insert("replica".to_owned(), Value::from(self.replica.as_str()));
         obj.insert("workspace".to_owned(), Value::from(self.workspace.as_str()));
         obj.insert("prefix".to_owned(), Value::from(self.prefix.as_str()));
@@ -284,7 +207,12 @@ impl BoardBinding {
             },
         );
         let text = json::write(&Value::from(obj), Format::INDENTED)?;
-        let path = store_dir.join(layout::BOARD_BINDING);
-        write_atomic(&path, text.as_bytes(), FileMode::Private, failpoints)
+        write_existing_atomic(
+            store_dir,
+            layout::BOARD_BINDING,
+            text.as_bytes(),
+            MAX_BOARD_BINDING_BYTES,
+            failpoints,
+        )
     }
 }

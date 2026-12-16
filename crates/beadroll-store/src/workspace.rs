@@ -1,3 +1,4 @@
+mod board;
 mod lock;
 mod remote;
 
@@ -9,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::layout;
-use beadroll_core::board::is_valid_board_workspace;
 use beadroll_core::configuration::Configuration;
 use beadroll_core::json::{self, Format, Object, Value};
 use beadroll_core::metadata::Metadata;
@@ -155,52 +155,6 @@ impl Workspace {
         })
     }
 
-    pub fn open_board(
-        settings: Arc<Settings>,
-        workspace_id: &str,
-        store_dir: PathBuf,
-    ) -> Result<Workspace, Error> {
-        if !is_valid_board_workspace(workspace_id) {
-            return Err(Error::Config(format!(
-                "invalid board workspace id: {}",
-                repr_str(workspace_id)
-            )));
-        }
-        match std::fs::symlink_metadata(&store_dir) {
-            Ok(meta) if meta.file_type().is_dir() => {}
-            Ok(_) => {
-                return Err(Error::io_message(format!(
-                    "board store path is not a directory: {}",
-                    store_dir.display()
-                )));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(Error::NotJoined(format!(
-                    "board store does not exist: {}",
-                    store_dir.display()
-                )));
-            }
-            Err(error) => return Err(beadroll_git::IoError::at(&error, &store_dir).into()),
-        }
-        Ok(Workspace {
-            id: workspace_id.to_owned(),
-            name: None,
-            origin: None,
-            origin_push: false,
-            config: Configuration::default(),
-            derived: None,
-            events_dir: store_dir.join(layout::EVENTS),
-            dir: store_dir,
-            settings,
-            kind: WorkspaceKind::Board,
-            holding: Cell::new(LockState::Unlocked),
-            command: Cell::new(CommandState::NEW),
-            claims: RefCell::new(Claims::default()),
-            unrelated_segments: RefCell::new(UnrelatedFiles::default()),
-            meta_read: RefCell::new(None),
-        })
-    }
-
     pub(crate) fn holding(&self) -> bool {
         self.holding.get() == LockState::Locked
     }
@@ -280,6 +234,7 @@ impl Workspace {
     }
 
     pub fn save_meta(&self, values: &[(&str, Value)]) -> Result<(), Error> {
+        self.ensure_tracker("Workspace::save_meta")?;
         let mut meta = match self.metadata(MetadataRead::Strict) {
             Ok(meta) => {
                 self.meta_read.replace(None);
@@ -309,6 +264,7 @@ impl Workspace {
     }
 
     pub fn drop_remembered_origin(&self) -> Result<(), Error> {
+        self.ensure_tracker("Workspace::drop_remembered_origin")?;
         let Ok(meta) = self.metadata(MetadataRead::Strict) else {
             return Ok(());
         };
@@ -344,6 +300,9 @@ impl Workspace {
     }
 
     pub fn record_sync_meta(&self, sync_meta: &SyncMeta, values: &[(&str, Value)]) {
+        if self.is_board() {
+            return;
+        }
         let mut meta = match self.metadata(MetadataRead::Strict) {
             Ok(meta) => {
                 self.meta_read.replace(None);
@@ -381,6 +340,7 @@ impl Workspace {
     }
 
     pub fn ref_name(&self) -> Result<String, Error> {
+        self.ensure_tracker("Workspace::ref_name")?;
         let name = self.config.ref_name().unwrap_or(DEFAULT_REF).to_owned();
         let bad = !name.starts_with("refs/")
             || ["refs/heads/", "refs/tags/", "refs/remotes/"]

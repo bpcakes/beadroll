@@ -1,10 +1,14 @@
 mod binding;
 mod hash;
+mod io;
 mod leave;
 mod meta;
+mod preflight;
 mod registry;
 mod staging;
+mod sweep;
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -13,7 +17,8 @@ use beadroll_git::{Cancel, Deadline};
 pub use binding::BoardBinding;
 pub use hash::git_blob_oid;
 pub use leave::{
-    ForceMode, ForgetTarget, LeaveOutcome, forget_board, leave_alias, list_retained_stores,
+    ForceMode, ForgetTarget, LeaveOutcome, RetainedStore, forget_board, leave_alias,
+    list_retained_stores,
 };
 pub use meta::{BoardMeta, PublishedPin, PublishedState, SegmentDigest, UncertainPush};
 pub use registry::{
@@ -21,14 +26,15 @@ pub use registry::{
     parse_store_dir_name,
 };
 pub use staging::{
-    InstallOutcome, InstallRequest, ReattachRequest, StagedBoardDir, reattach_retained_store,
+    InstallOutcome, InstallRequest, ReattachOutcome, ReattachRebind, ReattachRequest,
+    StagedBoardDir, reattach_retained_store,
 };
 
 use crate::error::Error;
 use crate::fs::{LockCreate, LockIdentity, LockedFile};
 use crate::layout;
 use crate::settings::Settings;
-use crate::workspace::{Workspace, WorkspaceLock};
+use crate::workspace::{LockState, Workspace, WorkspaceLock};
 
 pub fn boards_root(settings: &Settings) -> Result<PathBuf, Error> {
     Ok(settings.home()?.join(layout::BOARDS))
@@ -40,6 +46,7 @@ pub struct BoardStore {
     expected_generation: String,
     binding: BoardBinding,
     workspace: Workspace,
+    transport_holding: Cell<LockState>,
 }
 
 #[derive(Debug)]
@@ -58,6 +65,12 @@ pub struct BoardWsLock<'a> {
     ws_lock: WorkspaceLock<'a>,
 }
 
+impl Drop for BoardTransportLock<'_> {
+    fn drop(&mut self) {
+        self.store.transport_holding.set(LockState::Unlocked);
+    }
+}
+
 impl BoardTransportLock<'_> {
     pub fn store(&self) -> &BoardStore {
         self.store
@@ -69,7 +82,7 @@ impl BoardTransportLock<'_> {
 }
 
 impl<'a> BoardWsLock<'a> {
-    pub fn store(&self) -> &'a BoardStore {
+    pub fn store(&self) -> &BoardStore {
         self.store
     }
 
@@ -81,10 +94,19 @@ impl<'a> BoardWsLock<'a> {
         &self.binding
     }
 
-    pub fn replace_binding(&mut self, next: BoardBinding) -> Result<(), Error> {
-        if next.store_id != self.binding.store_id || next.generation != self.binding.generation {
+    pub fn replace_binding(
+        &mut self,
+        transport: &mut BoardTransportLock<'_>,
+        next: BoardBinding,
+    ) -> Result<(), Error> {
+        if !std::ptr::eq(transport.store, self.store) {
             return Err(Error::Config(
-                "cannot change board store_id or generation in place".to_owned(),
+                "board transport lock does not belong to this board store".to_owned(),
+            ));
+        }
+        if !self.binding.same_immutable_identity(&next) {
+            return Err(Error::Config(
+                "cannot change immutable board binding identity fields in place".to_owned(),
             ));
         }
         if next.binding_epoch <= self.binding.binding_epoch {
@@ -92,9 +114,22 @@ impl<'a> BoardWsLock<'a> {
                 "board binding_epoch must strictly increase on binding replacement".to_owned(),
             ));
         }
-        next.write(self.store.dir(), &self.store.workspace.settings.failpoints)?;
+        next.write_existing(self.store.dir(), &self.store.workspace.settings.failpoints)?;
+        transport.binding = next.clone();
         self.binding = next;
         Ok(())
+    }
+
+    pub fn write_meta(&self, meta: &BoardMeta) -> Result<(), Error> {
+        meta.write_existing(self.store.dir(), &self.store.workspace.settings.failpoints)
+    }
+
+    pub fn write_uncertain_push(&self, push: &UncertainPush) -> Result<(), Error> {
+        push.write_existing(self.store.dir(), &self.store.workspace.settings.failpoints)
+    }
+
+    pub fn clear_uncertain_push(&self) -> Result<(), Error> {
+        UncertainPush::clear_existing(self.store.dir(), &self.store.workspace.settings.failpoints)
     }
 }
 
@@ -114,7 +149,24 @@ impl BoardStore {
                 "board store generation mismatch for {dir_name:?}"
             )));
         }
-        let store_dir = boards_root(&settings)?.join(dir_name);
+        let root = boards_root(&settings)?;
+        match std::fs::symlink_metadata(&root) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => {
+                return Err(Error::io_message(format!(
+                    "boards directory path is not a directory: {}",
+                    root.display()
+                )));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Error::NotJoined(format!(
+                    "boards directory does not exist: {}",
+                    root.display()
+                )));
+            }
+            Err(error) => return Err(beadroll_git::IoError::at(&error, &root).into()),
+        }
+        let store_dir = root.join(dir_name);
         match std::fs::symlink_metadata(&store_dir) {
             Ok(meta) if meta.file_type().is_dir() => {}
             Ok(_) => {
@@ -138,6 +190,7 @@ impl BoardStore {
             expected_generation: expected_generation.to_owned(),
             binding,
             workspace,
+            transport_holding: Cell::new(LockState::Unlocked),
         })
     }
 
@@ -177,6 +230,18 @@ impl BoardStore {
         cancel: Option<&Cancel>,
     ) -> Result<BoardTransportLock<'_>, Error> {
         let lock_path = self.workspace.dir.join(layout::BOARD_TRANSPORT_LOCK);
+        if self.transport_holding.get() == LockState::Locked {
+            return Err(Error::io_message(format!(
+                "board transport lock is already held by this store handle: {}",
+                lock_path.display()
+            )));
+        }
+        if self.workspace.holding() {
+            return Err(Error::io_message(format!(
+                "board transport lock cannot be acquired while ws.lock is held: {}",
+                lock_path.display()
+            )));
+        }
         let file =
             match LockedFile::open_until(&lock_path, LockCreate::ExistingOnly, deadline, cancel) {
                 Ok(file) => file,
@@ -199,6 +264,7 @@ impl BoardStore {
             &self.dir_name,
             &self.expected_generation,
         )?;
+        self.transport_holding.set(LockState::Locked);
         Ok(BoardTransportLock {
             store: self,
             binding,
@@ -247,3 +313,5 @@ fn load_verified_binding(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_leave;

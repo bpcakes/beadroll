@@ -180,10 +180,14 @@ pub(crate) fn git_blob_oid_from_file(
     let mut buf = vec![0u8; CHUNK_BYTES];
     let mut remaining = len;
     while remaining > 0 {
-        let want = (remaining as usize).min(buf.len());
-        let read = file
-            .read(&mut buf[..want])
-            .map_err(|err| IoError::at(&err, path))?;
+        let want = remaining.min(buf.len() as u64) as usize;
+        let read = loop {
+            match file.read(&mut buf[..want]) {
+                Ok(n) => break n,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(IoError::at(&err, path).into()),
+            }
+        };
         if read == 0 {
             return Err(IoError::at(&io::Error::from(io::ErrorKind::UnexpectedEof), path).into());
         }
@@ -191,11 +195,14 @@ pub(crate) fn git_blob_oid_from_file(
         remaining -= read as u64;
     }
     let mut extra = [0u8; 1];
-    if file
-        .read(&mut extra)
-        .map_err(|err| IoError::at(&err, path))?
-        != 0
-    {
+    let trailing = loop {
+        match file.read(&mut extra) {
+            Ok(n) => break n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(IoError::at(&err, path).into()),
+        }
+    };
+    if trailing != 0 {
         return Err(IoError::at(
             &io::Error::new(io::ErrorKind::InvalidData, "file grew during hashing"),
             path,
