@@ -1,4 +1,5 @@
 use std::ffi::OsStr;
+use std::time::Instant;
 
 use beadroll_core::recap::placed_frontier;
 use beadroll_core::replay::replay;
@@ -13,7 +14,9 @@ const RUNS: usize = 7;
 pub(crate) fn measure(count: usize, shape: Shape, label: Option<&str>) -> Result<String, Failure> {
     let dir = super::scratch(&format!("replay-{}-{count}", shape.name()))?;
     memory::write_files(&dir, &history(count, shape))?;
+    let start = Instant::now();
     let mut parsed = memory::load(&dir)?;
+    let journal_seconds = start.elapsed().as_secs_f64();
     let settled = parsed.settled_view();
     let events = settled.events().len();
     let attempted = events.saturating_sub(settled.order().values().map(Vec::len).sum());
@@ -41,7 +44,8 @@ pub(crate) fn measure(count: usize, shape: Shape, label: Option<&str>) -> Result
     Ok(format!(
         "{{\"label\": {}, \"shape\": {}, \"events\": {events}, \"attempted\": {attempted}, \
          \"issues\": {issues}, \"profile\": {}, \"runs\": {RUNS}, \"seconds\": {best:.9}, \
-         \"placed_frontier_seconds\": {frontier:.9}, \"peak_bytes\": {}, \"journal_peak_bytes\": {}, \
+         \"journal_load_seconds\": {journal_seconds:.9}, \"placed_frontier_seconds\": {frontier:.9}, \
+         \"peak_bytes\": {}, \"journal_peak_bytes\": {}, \
          \"heap_peak_bytes\": {}, \"journal_heap_peak_bytes\": {}, ",
         json_string(&label),
         json_string(shape.name()),
