@@ -7,7 +7,7 @@ use crate::fs::{LockedFile, abandoned, write_cache_parts};
 use crate::workspace::Workspace;
 
 pub(super) fn save(ws: &Workspace, made: Made, projection: &mut Projection) {
-    if made.files.is_empty() || !ws.events_dir.is_dir() {
+    if ws.is_board() || made.files.is_empty() || !ws.events_dir.is_dir() {
         return;
     }
     abandoned::remove(&[&projection_path(ws), &texts_path(ws)]);

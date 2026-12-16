@@ -221,19 +221,13 @@ fn retire_and_unregister(
         .boards_dir()
         .join(format!("{}{dir_name}", layout::BOARD_RETIRED_PREFIX));
     match std::fs::symlink_metadata(&retired_dir) {
-        Ok(meta) if meta.file_type().is_dir() => {
-            std::fs::remove_dir_all(&retired_dir).map_err(|err| IoError::at(&err, &retired_dir))?;
-        }
-        Ok(meta) if meta.file_type().is_file() => {
-            std::fs::remove_file(&retired_dir).map_err(|err| IoError::at(&err, &retired_dir))?;
-        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Ok(_) => {
             return Err(Error::io_message(format!(
-                "refusing to overwrite non-directory retired path: {}",
+                "retired destination already exists: {}",
                 retired_dir.display()
             )));
         }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => return Err(IoError::at(&err, &retired_dir).into()),
     }
 

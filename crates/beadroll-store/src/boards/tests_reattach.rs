@@ -35,6 +35,9 @@ fn staging_sweeps_generated_abandoned_dirs_and_preserves_live_and_user_dirs() {
     std::fs::write(abandoned.join(layout::BOARD_OWNER_LOCK), b"").unwrap();
     let no_lock_abandoned = boards_dir.join(".tmp-0011223344556677");
     std::fs::create_dir_all(&no_lock_abandoned).unwrap();
+    let populated_lockless = boards_dir.join(".tmp-8899aabbccddeeff");
+    std::fs::create_dir_all(&populated_lockless).unwrap();
+    std::fs::write(populated_lockless.join("keep"), b"data").unwrap();
     let user_tmp = boards_dir.join(".tmp-recovery");
     let user_retired = boards_dir.join(".retired-backup");
     std::fs::create_dir_all(&user_tmp).unwrap();
@@ -44,6 +47,7 @@ fn staging_sweeps_generated_abandoned_dirs_and_preserves_live_and_user_dirs() {
     let third_path = third.path().to_path_buf();
     assert!(!abandoned.exists());
     assert!(!no_lock_abandoned.exists());
+    assert!(populated_lockless.join("keep").exists());
     assert!(live_path.exists());
     assert!(user_tmp.exists());
     assert!(user_retired.exists());
@@ -221,6 +225,88 @@ fn reattach_validates_before_mutating_and_updates_published_state_without_endpoi
         1
     );
     std::fs::write(&meta_path, prev_meta).unwrap();
+}
+
+#[test]
+fn reattach_preflights_uncertain_push_and_updates_published_state_on_same_endpoint() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = test_settings(tmp.path());
+    let (binding, store) = install_board(
+        &settings,
+        "board-0195a3f1abcd",
+        DEFAULT_BOARD_REF,
+        ObjectFormat::Sha256,
+        &BoardMeta::default(),
+        "company",
+        SetDefault::MakeDefaultIfFirst,
+    );
+    leave_alias(&settings, "company", Deadline::Never, None).unwrap();
+    let run = |rebind: ReattachRebind<'_>| {
+        reattach_retained_store(
+            Arc::clone(&settings),
+            ReattachRequest {
+                dir_name: &binding.dir_name(),
+                expected_binding: &binding,
+                rebind: Some(rebind),
+                alias: "company",
+                alias_handle: None,
+                set_default: SetDefault::MakeDefault,
+                deadline: Deadline::Never,
+                cancel: None,
+            },
+        )
+    };
+
+    // Non-regular uncertain-push.json (directory) fails BEFORE mutating binding.json.
+    let bad_marker = store.dir().join(layout::BOARD_UNCERTAIN_PUSH);
+    std::fs::create_dir_all(&bad_marker).unwrap();
+    assert!(
+        run(ReattachRebind {
+            remote: "/srv/new.git",
+            endpoint: "/srv/new.git",
+            ssh_command: None,
+            published_state: None,
+            force_uncertain: ForceMode::Force,
+        })
+        .is_err()
+    );
+    assert_eq!(
+        BoardBinding::read(store.dir())
+            .unwrap()
+            .unwrap()
+            .binding_epoch,
+        1
+    );
+    std::fs::remove_dir(&bad_marker).unwrap();
+
+    // Stale-epoch uncertain-push.json fails Safe reattach even when endpoint is unchanged.
+    {
+        let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
+        ws_lock
+            .write_uncertain_push(&UncertainPush {
+                binding_epoch: 99,
+                endpoint: binding.endpoint.clone(),
+                fetched_tip: None,
+                commit_oid: Oid::parse(&"ef".repeat(32)).unwrap(),
+                commit_published: PublishedState::empty_for(&binding),
+            })
+            .unwrap();
+    }
+    assert!(matches!(
+        run(ReattachRebind {
+            remote: &binding.remote,
+            endpoint: &binding.endpoint,
+            ssh_command: binding.ssh_command.as_deref(),
+            published_state: None,
+            force_uncertain: ForceMode::Safe,
+        }),
+        Err(Error::Config(_))
+    ));
+    store
+        .lock_ws(Deadline::Never, None)
+        .unwrap()
+        .clear_uncertain_push()
+        .unwrap();
 
     let fresh_pin = PublishedState::empty_for(&binding);
     let ReattachOutcome::Attached(reattached) = run(ReattachRebind {

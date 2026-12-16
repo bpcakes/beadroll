@@ -24,8 +24,11 @@ pub(super) fn has_retired_dirs(boards_dir: &Path) -> bool {
         return false;
     };
     entries.into_iter().any(|path| {
-        path.file_name().and_then(retired_store_dir_name).is_some()
-            && matches!(std::fs::symlink_metadata(&path), Ok(meta) if meta.file_type().is_dir())
+        let Some(orig) = path.file_name().and_then(retired_store_dir_name) else {
+            return false;
+        };
+        matches!(std::fs::symlink_metadata(&path), Ok(meta) if meta.file_type().is_dir())
+            && std::fs::symlink_metadata(boards_dir.join(orig)).is_err()
     })
 }
 
@@ -43,6 +46,10 @@ pub(super) fn sweep_retired_dirs(boards_dir: &Path, failpoints: &Failpoints) {
             continue;
         };
         if !meta.file_type().is_dir() {
+            continue;
+        }
+        // Never reconcile or delete a retired marker if its live directory still coexists.
+        if std::fs::symlink_metadata(boards_dir.join(orig)).is_ok() {
             continue;
         }
         retired_dirs.insert(orig.to_owned());
@@ -133,8 +140,9 @@ pub(super) fn sweep_abandoned_staging_dirs(boards_dir: &Path, failpoints: &Failp
                 drop(guard);
             }
             Ok(OwnerLock::Missing) => {
-                // Best-effort: tolerate concurrent Drop finishing unlink(.owner.lock) -> rmdir.
-                if std::fs::remove_dir_all(&path).is_ok() {
+                // Non-recursive: StagedBoardDir::drop removes all siblings BEFORE unlinking
+                // `.owner.lock`, so only an empty dir is safe to clean without owning the lock.
+                if std::fs::remove_dir(&path).is_ok() {
                     removed_any = true;
                 }
             }

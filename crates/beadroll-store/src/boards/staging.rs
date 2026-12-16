@@ -226,6 +226,13 @@ impl StagedBoardDir {
             ));
         }
         req.binding.validate()?;
+        if let Some(ref ps) = req.meta.published_state
+            && !ps.matches_binding(req.binding)
+        {
+            return Err(Error::Config(
+                "install published_state pin does not match board binding".to_owned(),
+            ));
+        }
         req.binding
             .write_existing(&self.path, &settings.failpoints)?;
         req.meta.write_existing(&self.path, &settings.failpoints)?;
@@ -284,12 +291,9 @@ impl StagedBoardDir {
         registry.apply_default(req.alias, req.set_default);
         let prepared_reg = reg_lock.prepare_save(&registry, &settings.failpoints)?;
         self.commit_staged_dir(&reg_lock, &dir_name, &final_dir, prepared_reg, &settings)?;
+        let opened = BoardStore::open(settings, &dir_name, &req.binding.generation)?;
         drop(reg_lock);
-        Ok(InstallOutcome::Installed(Box::new(BoardStore::open(
-            settings,
-            &dir_name,
-            &req.binding.generation,
-        )?)))
+        Ok(InstallOutcome::Installed(Box::new(opened)))
     }
 
     fn commit_staged_dir(
@@ -325,8 +329,9 @@ impl StagedBoardDir {
                 let retired = reg_lock
                     .boards_dir()
                     .join(format!("{}{dir_name}", layout::BOARD_RETIRED_PREFIX));
-                if std::fs::rename(final_dir, &retired).is_ok() {
-                    let _ = flush_parent(&retired, &settings.failpoints);
+                if std::fs::rename(final_dir, &retired).is_ok()
+                    && flush_parent(&retired, &settings.failpoints).is_ok()
+                {
                     let _ = std::fs::remove_dir_all(&retired);
                 }
                 return Err(err);

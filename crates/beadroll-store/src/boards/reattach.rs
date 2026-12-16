@@ -9,12 +9,11 @@ use beadroll_git::{Cancel, Deadline, IoError};
 use super::binding::BoardBinding;
 use super::io::{PreparedBoardFile, validate_handle_text};
 use super::leave::ForceMode;
-use super::meta::{BoardMeta, PublishedState};
+use super::meta::{BoardMeta, PublishedState, UncertainPush};
 use super::registry::{BoardRegistryLock, RegistryEntry, SetDefault};
 use super::staging::active_alias_for_board;
 use super::{BoardStore, BoardTransportLock, BoardWsLock};
 use crate::error::Error;
-use crate::fs::{is_real_directory, reject_symlink_dir};
 use crate::layout;
 use crate::settings::Settings;
 
@@ -53,15 +52,51 @@ struct PreparedRebind {
     clear_uncertain: bool,
 }
 
-fn ensure_uncertain_push_absent(store_dir: &Path) -> Result<(), Error> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EndpointChange {
+    Same,
+    Changed,
+}
+
+fn preflight_uncertain_push(
+    store_dir: &Path,
+    force: ForceMode,
+    cur: &BoardBinding,
+    change: EndpointChange,
+) -> Result<(), Error> {
     let uncertain = store_dir.join(layout::BOARD_UNCERTAIN_PUSH);
     match std::fs::symlink_metadata(&uncertain) {
-        Ok(_) => Err(Error::Config(
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(IoError::at(&err, &uncertain).into()),
+        Ok(meta) if !meta.file_type().is_file() => {
+            return Err(IoError::at(
+                &io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "uncertain-push.json is not a regular file",
+                ),
+                &uncertain,
+            )
+            .into());
+        }
+        Ok(_) => {}
+    }
+    if force == ForceMode::Force {
+        return Ok(());
+    }
+    if change == EndpointChange::Changed {
+        return Err(Error::Config(
             "retained board store has an unreconciled uncertain push (uncertain-push.json); pass `--force` to rebind"
                 .to_owned(),
+        ));
+    }
+    match UncertainPush::read(store_dir) {
+        Ok(Some(up)) if up.binding_epoch == cur.binding_epoch && up.endpoint == cur.endpoint => {
+            Ok(())
+        }
+        _ => Err(Error::Config(
+            "retained board store has a stale uncertain-push.json from a prior binding; pass `--force` to clear it"
+                .to_owned(),
         )),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(IoError::at(&err, &uncertain).into()),
     }
 }
 
@@ -73,13 +108,16 @@ fn prepare_rebind(
     settings: &Settings,
 ) -> Result<PreparedRebind, Error> {
     let cur = ws_lock.binding();
-    let endpoint_changed = cur.remote != rebind.remote
+    let change = if cur.remote != rebind.remote
         || cur.endpoint != rebind.endpoint
-        || cur.ssh_command.as_deref() != rebind.ssh_command;
-    let updated_binding = if endpoint_changed {
-        if rebind.force_uncertain == ForceMode::Safe {
-            ensure_uncertain_push_absent(store.dir())?;
-        }
+        || cur.ssh_command.as_deref() != rebind.ssh_command
+    {
+        EndpointChange::Changed
+    } else {
+        EndpointChange::Same
+    };
+    preflight_uncertain_push(store.dir(), rebind.force_uncertain, cur, change)?;
+    let updated_binding = if change == EndpointChange::Changed {
         let next_epoch = cur
             .binding_epoch
             .checked_add(1)
@@ -161,15 +199,6 @@ pub fn reattach_retained_store(
         )));
     }
 
-    let store_dir = reg_lock.boards_dir().join(req.dir_name);
-    reject_symlink_dir(&store_dir)?;
-    if !is_real_directory(&store_dir)? {
-        return Err(Error::NotJoined(format!(
-            "retained board store no longer exists: {}",
-            store_dir.display()
-        )));
-    }
-
     let lock_deadline = req.deadline.min(Deadline::after(REATTACH_LOCK_TIMEOUT));
     let store = BoardStore::open(
         Arc::clone(&settings),
@@ -206,16 +235,16 @@ pub fn reattach_retained_store(
     registry.apply_default(req.alias, req.set_default);
     let prepared_reg = reg_lock.prepare_save(&registry, &settings.failpoints)?;
 
-    // Commit meta.json BEFORE binding.json so an interrupted rebind never leaves an obsolete
-    // published_state matching the newly committed binding.
+    // Commit meta.json and clear acknowledged uncertain-push.json BEFORE committing binding.json
+    // so interrupted forced rebinds never leave stale-epoch markers or obsolete pins behind.
     if let Some(rebind) = prepared_rebind {
         let committed_meta = rebind.meta.commit_rename(&settings.failpoints)?;
         committed_meta.flush(&settings.failpoints)?;
-        if let Some((prep_binding, updated)) = rebind.binding {
-            ws_lock.commit_binding_replacement(&mut transport_lock, prep_binding, updated)?;
-        }
         if rebind.clear_uncertain {
             ws_lock.clear_uncertain_push()?;
+        }
+        if let Some((prep_binding, updated)) = rebind.binding {
+            ws_lock.commit_binding_replacement(&mut transport_lock, prep_binding, updated)?;
         }
     }
     let committed_reg = prepared_reg.commit_rename(&settings.failpoints)?;
@@ -223,10 +252,7 @@ pub fn reattach_retained_store(
 
     drop(ws_lock);
     drop(transport_lock);
+    let reopened = BoardStore::open(settings, req.dir_name, &req.expected_binding.generation)?;
     drop(reg_lock);
-    Ok(ReattachOutcome::Attached(Box::new(BoardStore::open(
-        settings,
-        req.dir_name,
-        &req.expected_binding.generation,
-    )?)))
+    Ok(ReattachOutcome::Attached(Box::new(reopened)))
 }

@@ -13,8 +13,10 @@ use beadroll_git::{Deadline, ObjectFormat, Oid};
 use super::*;
 use crate::discover::workspaces_named;
 use crate::error::Error;
+use crate::history::history;
 use crate::journal::{append_events, repair_tail, write_attempt_file};
 use crate::layout;
+use crate::projection::{projection, projection_replayed};
 use crate::recap::home_stores;
 use crate::settings::Settings;
 use crate::testing::failpoints;
@@ -380,14 +382,19 @@ fn board_store_rejects_tracker_mutators_and_lock_inversions() {
         )
         .is_err()
     );
-    let dummy_seg = store
-        .dir()
-        .join(layout::EVENTS)
-        .join("a1b2c3d4/000000.jsonl");
-    assert!(repair_tail(store.workspace(), &dummy_seg).is_err());
+    // Write a real torn segment so repair_tail's guard is exercised (not ENOENT).
+    let seg_dir = store.dir().join(layout::EVENTS).join("a1b2c3d4");
+    std::fs::create_dir_all(&seg_dir).unwrap();
+    let torn_seg = seg_dir.join("000000.jsonl");
+    std::fs::write(&torn_seg, b"{\"v\":2").unwrap();
+    assert!(repair_tail(store.workspace(), &torn_seg).is_err());
+    assert_eq!(std::fs::read(&torn_seg).unwrap(), b"{\"v\":2");
     let dummy_attempt = store.dir().join(layout::PENDING).join("1.json");
     assert!(write_attempt_file(store.workspace(), &dummy_attempt, &[]).is_err());
     assert!(!store.dir().join(layout::PENDING).exists());
+    assert!(projection(store.workspace()).is_err());
+    assert!(projection_replayed(store.workspace()).is_err());
+    assert!(history(store.workspace()).is_err());
     {
         let _t = store.lock_transport(Deadline::Never, None).unwrap();
         assert!(store.lock_transport(Deadline::Never, None).is_err());

@@ -40,20 +40,10 @@ fn targets_by_dir<'a>(paths: &[&'a Path]) -> Vec<(&'a Path, Vec<&'a OsStr>)> {
 }
 
 fn writer_of(name: &OsStr, target: &OsStr) -> Option<Pid> {
-    let rest = (name.as_bytes().strip_prefix(b".")?)
+    let digits = (name.as_bytes().strip_prefix(b".")?)
         .strip_prefix(target.as_bytes())?
         .strip_prefix(b".")?
         .strip_suffix(b".tmp")?;
-    let digits = match rest.iter().position(|b| *b == b'-') {
-        Some(dash) => {
-            let seq = &rest[dash + 1..];
-            if seq.is_empty() || !seq.iter().all(u8::is_ascii_digit) {
-                return None;
-            }
-            &rest[..dash]
-        }
-        None => rest,
-    };
     let pid: u32 = std::str::from_utf8(digits).ok()?.parse().ok()?;
     if pid.to_string().as_bytes() != digits {
         return None;
@@ -152,16 +142,10 @@ mod tests {
             of(b".projection.1.tmp", b"projection").map(i32::from),
             Some(1)
         );
-        assert_eq!(
-            of(b".projection.1-42.tmp", b"projection").map(i32::from),
-            Some(1)
-        );
         for name in [
             &b".projection.01.tmp"[..],
             b".projection.+1.tmp",
             b".projection.-1.tmp",
-            b".projection.1-.tmp",
-            b".projection.1-a.tmp",
             b".projection.0.tmp",
             b".projection.1.tmp.old",
             b".projection.2147483648.tmp",
