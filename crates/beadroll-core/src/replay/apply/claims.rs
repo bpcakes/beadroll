@@ -138,7 +138,14 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
                 .as_ref()
                 .map_or_else(|| c.name(c.who), |claim| Arc::clone(&claim.owner)),
         };
-        if held.mine {
+        // Preserve an unseen concurrent tip from the original holder across reclaim.
+        let keeps_unseen_tip = held.reclaimed_from.is_some()
+            && issue
+                .work
+                .confirmed
+                .as_ref()
+                .is_some_and(|tip| !c.k.saw_at(c.at, tip.event));
+        if held.mine && !keeps_unseen_tip {
             issue.work.record_confirmed(c.eid, c.place);
         }
         let tip = issue.work.take_confirmed();

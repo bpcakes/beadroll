@@ -1,8 +1,10 @@
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
 
 use beadroll_test_support::{Gate, Json, Machine, Sandbox, json_ids};
 
-use super::fixtures::{count, non_retryable_error, ops};
+use super::fixtures::{count, local_tracker, non_retryable_error, ops};
 use crate::fixtures::{confirmed_attempts, crash_after_push, pending_attempts, pending_receipts};
 
 const GUARDED: [&str; 5] = ["takeover", "close", "reopen", "delete", "reclaim"];
@@ -264,4 +266,65 @@ fn offline_status_changes_still_check_the_last_confirmed_owner() {
         .expect_json();
     assert_eq!(a.show(&key)["status"].as_str(), Some("closed"));
     assert_eq!(sandbox.journal_tip(), tip);
+}
+
+#[test]
+fn owner_guards_validate_utf8_upfront_and_handle_local_and_unreachable_remotes() {
+    let (sandbox, a) = local_tracker("local-guard");
+    let key = a.create("local held");
+    let owner = hold(&a, &key);
+    let bad = OsStr::from_bytes(b"bad\xffowner");
+    let missing = sandbox.root().join("missing.git");
+
+    for argv in [
+        vec![
+            OsStr::new("reclaim"),
+            OsStr::new("--idle"),
+            OsStr::new("999d"),
+            OsStr::new("--expect-owner"),
+            bad,
+            OsStr::new("-r"),
+            OsStr::new("left"),
+            OsStr::new("--remote"),
+            missing.as_os_str(),
+        ],
+        vec![
+            OsStr::new("takeover"),
+            OsStr::new(&key),
+            OsStr::new("--expect-owner"),
+            bad,
+            OsStr::new("-r"),
+            OsStr::new("taking"),
+            OsStr::new("--remote"),
+            missing.as_os_str(),
+        ],
+        vec![
+            OsStr::new("close"),
+            OsStr::new(&key),
+            OsStr::new("--force"),
+            OsStr::new("--expect-owner"),
+            bad,
+            OsStr::new("--remote"),
+            missing.as_os_str(),
+        ],
+    ] {
+        a.cmd(argv).run_json().assert_error_code("VALIDATION");
+    }
+
+    for verb in ["close", "reopen", "delete"] {
+        let mut args = guarded(verb, &key, &owner);
+        args.extend(["--remote", missing.to_str().unwrap()]);
+        a.run_json(args).assert_error_code("REMOTE_UNREACHABLE");
+        assert_eq!(a.show(&key)["status"].as_str(), Some("in_progress"));
+        assert_eq!(
+            a.show(&key)["claim"]["owner"].as_str(),
+            Some(owner.as_str())
+        );
+        assert!(pending_attempts(&a).is_empty());
+        assert!(pending_receipts(&a).is_empty());
+    }
+
+    a.expect_json(guarded("close", &key, &owner));
+    assert_eq!(a.show(&key)["status"].as_str(), Some("closed"));
+    assert!(a.show(&key).get("claim").is_none());
 }

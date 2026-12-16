@@ -194,3 +194,89 @@ fn only_an_atomic_reclaim_preserves_the_original_work_owner_through_replay_and_c
         }
     }
 }
+
+#[test]
+fn reclaim_release_place_keeps_an_unseen_holders_comment_tip_and_accepts_a_seen_update() {
+    let first = at("feat/old", "first");
+    let later = at("feat/old", "later");
+    let landed = at("feat/old", "landed");
+
+    let mut events = base_events();
+    events.push(placed(
+        event(2, "a", "holder", &[1], "claim", claim_online(1)),
+        Some(first.clone()),
+    ));
+    events.push(placed(
+        event(
+            3,
+            "a",
+            "holder",
+            &[2],
+            "comment",
+            json!({"text": "progress"}),
+        ),
+        Some(later.clone()),
+    ));
+    let mut concurrent = journal(&events);
+    concurrent.add(
+        event(4, "b", "operator", &[2], "claim", takeover(&id(2), 2)).json(),
+        "b",
+        "reclaim",
+        JournalOrder::Attempt,
+    );
+    concurrent.add(
+        placed(
+            event(
+                5,
+                "b",
+                "operator",
+                &[4],
+                "release",
+                json!({"claim": (id(4)), "reason": "continuing"}),
+            ),
+            Some(first.clone()),
+        ),
+        "b",
+        "reclaim",
+        JournalOrder::Attempt,
+    );
+    let st = beadroll_core::replay::replay(concurrent).unwrap();
+    assert_eq!(
+        st.issue(uid(1)).unwrap().released_work_tip(),
+        WorkTip::of(&later)
+    );
+
+    let mut seen_events = base_events();
+    seen_events.push(placed(
+        event(2, "a", "holder", &[1], "claim", claim_online(1)),
+        Some(first),
+    ));
+    let mut seen = journal(&seen_events);
+    seen.add(
+        event(4, "b", "operator", &[2], "claim", takeover(&id(2), 2)).json(),
+        "b",
+        "reclaim",
+        JournalOrder::Attempt,
+    );
+    seen.add(
+        placed(
+            event(
+                5,
+                "b",
+                "operator",
+                &[4],
+                "release",
+                json!({"claim": (id(4)), "reason": "continuing"}),
+            ),
+            Some(landed.clone()),
+        ),
+        "b",
+        "reclaim",
+        JournalOrder::Attempt,
+    );
+    let st = beadroll_core::replay::replay(seen).unwrap();
+    assert_eq!(
+        st.issue(uid(1)).unwrap().released_work_tip(),
+        WorkTip::of(&landed)
+    );
+}

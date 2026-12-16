@@ -311,6 +311,18 @@ fn git_report(settings: &Settings, queries: &[ClaimQuery<'_>]) -> Option<ClaimSt
     default.claim_status_report(queries).ok()
 }
 
+fn git_view(query: ClaimQuery<'_>, status: ClaimGitStatus) -> Option<ClaimGitView> {
+    let has_place = query.branch.is_some() || query.commit.is_some();
+    match status {
+        ClaimGitStatus::DefaultBranch => None,
+        ClaimGitStatus::Unknown if !has_place => None,
+        other => Some(ClaimGitView {
+            status: other,
+            commit: query.commit.map(str::to_owned),
+        }),
+    }
+}
+
 fn attach_git_status(
     settings: &beadroll_store::Settings,
     entries: &mut [ClaimEntry],
@@ -336,17 +348,13 @@ fn attach_git_status(
         let Some(ClaimEntry::Confirmed(row)) = entries.get_mut(idx) else {
             continue;
         };
-        let has_place = row.branch.truthy() || row.commit.is_some();
-        match status {
-            ClaimGitStatus::DefaultBranch => {}
-            ClaimGitStatus::Unknown if !has_place => {}
-            other => {
-                reported_any = true;
-                row.git = Some(ClaimGitView {
-                    status: other,
-                    commit: row.commit.clone(),
-                });
-            }
+        let query = ClaimQuery {
+            branch: row.branch.as_str().filter(|b| !b.is_empty()),
+            commit: row.commit.as_deref(),
+        };
+        if let Some(view) = git_view(query, status) {
+            reported_any = true;
+            row.git = Some(view);
         }
     }
     if !reported_any || report.bases.is_empty() {

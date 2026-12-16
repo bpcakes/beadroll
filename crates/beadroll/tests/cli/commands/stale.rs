@@ -54,6 +54,21 @@ fn stale_uses_issue_updates_and_only_lists_open_or_in_progress_work_oldest_first
 }
 
 #[test]
+fn stale_clamps_future_timestamps_to_zero_idle_days() {
+    let (_sandbox, a) = crate::rust_only_tracker("skewed");
+    let ahead = json_id(
+        &a.cmd(["create", "ahead of local clock"])
+            .failpoints("clock@always=offset(+10m)")
+            .expect_json(),
+    );
+    let zero = a.expect_json(["stale", "--days", "0"]);
+    assert_eq!(json_ids(&zero["issues"]), [ahead.as_str()]);
+    assert_eq!(zero["issues"][0]["idle_days"].as_i64(), Some(0));
+    let one = a.expect_json(["stale", "--days", "1"]);
+    assert_eq!(one["count"].as_i64(), Some(0));
+}
+
+#[test]
 fn stale_requires_a_nonnegative_integer_day_count() {
     let (_sandbox, a) = crate::rust_only_tracker("days");
     a.run_json(["stale"])

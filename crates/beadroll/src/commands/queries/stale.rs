@@ -15,7 +15,7 @@ pub(crate) fn stale(ctx: &Context<'_>, days: Option<&Int>, now: i128) -> Result<
         .filter(|issue| matches!(issue.status(), status::OPEN | status::IN_PROGRESS))
         .filter_map(|issue| {
             let updated = parse_timestamp_nanos(issue.updated_at())?;
-            let age = now.saturating_sub(updated).div_euclid(DAY_NS);
+            let age = now.saturating_sub(updated).max(0) / DAY_NS;
             (age >= days.as_i128()).then_some((updated, issue, age))
         })
         .collect();

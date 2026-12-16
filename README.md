@@ -207,6 +207,7 @@ enabled, it can record a later branch tip that Git verifies has landed.
 A handoff comment by the operator leaves that work tip intact.
 
 - `--landed` and `--not-local` use the local Git checks from `bead claims`.
+  `--landed` skips branches with unmerged commits ahead of the default branch.
   Giving both matches either status. A branch missing here may still be
   active on another machine.
 - `--idle 30m`, `--idle 12h`, or `--idle 7d` requires at least that much time

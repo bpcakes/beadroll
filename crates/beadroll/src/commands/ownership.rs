@@ -24,7 +24,7 @@ use super::next::{ClaimNextArgs, ContextBundle, render_claimed};
 use super::show::ShownItem;
 use super::{
     AnswerPolicy, AnswerTargets, Context, Failure, IssueRef, Line, Lookup, Payload, Reply, Tone,
-    encodable, issue_line, need_tracker, parse_fields,
+    encodable, issue_line, need_tracker, parse_fields, text,
 };
 
 pub(crate) struct OwnershipArgs {
@@ -135,6 +135,7 @@ pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply,
         return Err(Failure::new(Code::Validation, "a takeover needs --reason"));
     };
     let targets = args.lookup.parse_all(&args.ids)?;
+    let expected = args.expect_owner.as_deref().map(text).transpose()?;
     let step = ClaimStep {
         actor: ctx.actor,
         targets: &targets,
@@ -147,7 +148,7 @@ pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply,
         args.remote.as_deref(),
         &signature,
         |tx, mode| {
-            if let Some(owner) = &args.expect_owner {
+            if let Some(owner) = expected.as_deref() {
                 let st = tx.state()?;
                 need_tracker(st)?;
                 for target in &targets {

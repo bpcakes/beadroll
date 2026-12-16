@@ -26,7 +26,7 @@ use super::publish::{
 };
 use super::{
     Context, Failure, IssueRef, Line, Lookup, Payload, Reply, Retryability, encodable, ended_by,
-    foreign_claim_details, need_tracker, refuse_foreign_claim, resolve_uid,
+    foreign_claim_details, need_tracker, refuse_foreign_claim, resolve_uid, text,
 };
 
 pub(crate) struct TransitionArgs {
@@ -126,14 +126,15 @@ pub(crate) fn transition(
     args: &TransitionArgs,
 ) -> Result<Reply, Failure> {
     let targets = args.lookup.parse_all(&args.ids)?;
+    let expected = args.expect_owner.as_deref().map(text).transpose()?;
     let words = op.words();
-    if let Some(owner) = &args.expect_owner
+    if let Some(owner) = expected.as_deref()
         && args.network == NetworkMode::Online
     {
         return guarded::transition(ctx, op, args, &targets, owner);
     }
     let (mut written, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
-        write_transition(tx, ctx, op, words, args, &targets)
+        write_transition(tx, ctx, op, words, args, &targets, expected.as_deref())
     })?;
     let should_publish = written.ended
         || !written.changed.is_empty()
@@ -264,13 +265,14 @@ fn write_transition(
     words: TransitionWords,
     args: &TransitionArgs,
     targets: &[IssueRef],
+    expected: Option<&str>,
 ) -> Result<WrittenTransition, Failure> {
     let kind = op.op();
     let me = ctx.actor.label(tx.replica());
     let st = tx.state()?;
     need_tracker(st)?;
     let mut plan = plan(st, targets, args)?;
-    if let Some(owner) = &args.expect_owner {
+    if let Some(owner) = expected {
         guarded::check_owners(st, &plan, owner)?;
     }
     let before_close = if op == Transition::Close {

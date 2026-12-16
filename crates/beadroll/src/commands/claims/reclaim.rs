@@ -14,7 +14,7 @@ use beadroll_sync::{
 
 use super::{
     ClaimActivity, ClaimGitView, ClaimPlace, Context, Failure, Line, Reply, Tone, claim_query,
-    git_report, idle_span,
+    git_report, git_view, idle_span,
 };
 use crate::cli::visible;
 use crate::commands::ownership::{
@@ -42,6 +42,7 @@ pub(crate) struct ReclaimArgs {
 struct Selection<'a> {
     args: &'a ReclaimArgs,
     targets: Vec<IssueRef>,
+    expect_owner: Option<String>,
     idle: Option<u64>,
     now: f64,
 }
@@ -129,7 +130,7 @@ impl Selection<'_> {
         let mut seen = HashSet::new();
         let mut candidates = Vec::new();
         let mut queries = Vec::new();
-        let expected = self.args.ownership.expect_owner.as_deref();
+        let expected = self.expect_owner.as_deref();
         for issue in issues {
             if explicit {
                 if !seen.insert(issue.uid()) {
@@ -181,14 +182,12 @@ impl Selection<'_> {
             for ((candidate, query), status) in
                 candidates.iter_mut().zip(queries).zip(report.statuses)
             {
-                if !filter_git
-                    || matches!(status, ClaimGitStatus::Landed { .. }) && self.args.landed
-                    || status == ClaimGitStatus::NotLocal && self.args.not_local
-                {
-                    candidate.git = Some(ClaimGitView {
-                        status,
-                        commit: query.commit.map(str::to_owned),
-                    });
+                let matched = !filter_git
+                    || (self.args.landed
+                        && matches!(status, ClaimGitStatus::Landed { ahead: None, .. }))
+                    || (self.args.not_local && status == ClaimGitStatus::NotLocal);
+                if matched {
+                    candidate.git = git_view(query, status);
                 }
             }
         }
@@ -257,15 +256,13 @@ impl Selection<'_> {
     }
 
     fn answer(&self, st: State, candidates: Vec<Candidate>) -> Result<Reply, Failure> {
-        let preview = self.args.mode == ReclaimMode::Preview;
         let mut lines = Vec::new();
         let mut issues = Vec::new();
         for candidate in candidates {
             let issue = resolve_uid(&st, candidate.uid)?;
-            let verb = if preview {
-                "Would reclaim"
-            } else {
-                "Reclaimed"
+            let verb = match self.args.mode {
+                ReclaimMode::Preview => "Would reclaim",
+                ReclaimMode::Apply => "Reclaimed",
             };
             let mut line = Line::from(format!("{verb} {} from {}", issue.key(), candidate.owner));
             let place = if let Some(branch) = &candidate.branch {
@@ -279,7 +276,9 @@ impl Selection<'_> {
             }
             let idle = idle_span(candidate.activity.idle_minutes(self.now));
             line.push(Tone::Dim, format!("  idle {idle}"));
-            if !preview && let Some(held) = issue.claim() {
+            if self.args.mode == ReclaimMode::Apply
+                && let Some(held) = issue.claim()
+            {
                 line.push(Tone::Warning, format!("  now held by {}", held.owner));
             }
             lines.push(line);
@@ -299,14 +298,14 @@ impl Selection<'_> {
         }
         if issues.is_empty() {
             lines.push("No matching claims".into());
-        } else if preview {
+        } else if self.args.mode == ReclaimMode::Preview {
             lines.push(Line::toned(
                 Tone::Dim,
                 "Dry run. Use --apply to reclaim matching claims.",
             ));
         }
         let result = Fields::new()
-            .with("dry_run", preview)
+            .with("dry_run", self.args.mode == ReclaimMode::Preview)
             .with("count", issues.len() as i64)
             .with("issues", issues)
             .into_value();
@@ -330,9 +329,11 @@ pub(crate) fn reclaim(ctx: &Context<'_>, args: &ReclaimArgs, now: f64) -> Result
         return Err(Failure::new(Code::Validation, "reclaim needs --reason"));
     };
     text(reason)?;
+    let expect_owner = own.expect_owner.as_deref().map(text).transpose()?;
     let selection = Selection {
         args,
         targets: own.lookup.parse_all(&own.ids)?,
+        expect_owner,
         idle: args.idle.as_deref().map(duration_minutes).transpose()?,
         now,
     };

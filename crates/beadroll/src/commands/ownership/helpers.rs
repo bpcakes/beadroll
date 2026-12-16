@@ -36,10 +36,9 @@ pub(crate) fn command_signature(actor: &Actor, asked: &str, request: Option<&Val
     )
 }
 
-pub(crate) fn expect_owner(issue: &Issue, expected: &OsStr) -> Result<(), Failure> {
-    let expected = super::super::text(expected)?;
+pub(crate) fn expect_owner(issue: &Issue, expected: &str) -> Result<(), Failure> {
     let actual = issue.claim().map(|held| held.owner.as_ref());
-    if actual == Some(&expected) {
+    if actual == Some(expected) {
         return Ok(());
     }
     let details = Fields::new()

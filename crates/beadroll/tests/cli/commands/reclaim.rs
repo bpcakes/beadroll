@@ -1,3 +1,5 @@
+mod git;
+
 use std::fs;
 
 use beadroll_test_support::{Json, Machine, json, json_find, json_ids, json_line, parse_json};

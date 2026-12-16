@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::ffi::OsStr;
 
 use beadroll_core::state::State;
 use beadroll_store::view_after_write;
@@ -13,7 +12,7 @@ use super::{
 use crate::commands::ownership::{command_signature, expect_owner};
 use crate::commands::targets::{state_before_attempt, unresolved_attempt_targets};
 
-pub(super) fn check_owners(st: &State, plan: &Plan, owner: &OsStr) -> Result<(), Failure> {
+pub(super) fn check_owners(st: &State, plan: &Plan, owner: &str) -> Result<(), Failure> {
     for &uid in &plan.issues {
         expect_owner(resolve_uid(st, uid)?, owner)?;
     }
@@ -25,7 +24,7 @@ fn prepare(
     op: Transition,
     args: &TransitionArgs,
     targets: &[IssueRef],
-    owner: &OsStr,
+    owner: &str,
 ) -> Result<WrittenTransition, Failure> {
     need_tracker(st)?;
     let mut plan = plan(st, targets, args)?;
@@ -64,7 +63,7 @@ pub(super) fn transition(
     op: Transition,
     args: &TransitionArgs,
     targets: &[IssueRef],
-    owner: &OsStr,
+    owner: &str,
 ) -> Result<Reply, Failure> {
     let signature = command_signature(ctx.actor, &args.asked, None);
     let (done, written) = coordinated_until_answered_with_state(
