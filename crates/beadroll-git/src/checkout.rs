@@ -67,7 +67,14 @@ impl Checkout {
                 stdout: Vec::new(),
                 stderr: Vec::new(),
             };
-            return (Ok(empty), also.map(Git::run));
+            let also = also.map(|mut cmd| {
+                cmd.limits.tighten(&env.limits);
+                cmd.run()
+            });
+            if let Err(error) = env.check() {
+                return (Err(error.clone()), also.map(|_| Err(error)));
+            }
+            return (Ok(empty), also);
         }
         let origin = env.git(ORIGIN_ARGS);
         if self.combined.get().is_some() {

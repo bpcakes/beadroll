@@ -126,13 +126,15 @@ pub fn effective_protocol_allow(
         let Some(key_str) = key.to_str() else {
             continue;
         };
-        let lower = key_str.to_ascii_lowercase();
-        if lower == "protocol.allow" {
+        if key_str.eq_ignore_ascii_case("protocol.allow") {
             default_rule = Some(ProtocolRule::parse(value));
-        } else if let Some(rest) = lower.strip_prefix("protocol.")
-            && let Some(proto) = rest.strip_suffix(".allow")
+        } else if let Some((section, rest)) = key_str.split_once('.')
+            && section.eq_ignore_ascii_case("protocol")
+            && let Some((proto, var)) = rest.rsplit_once('.')
+            && var.eq_ignore_ascii_case("allow")
             && !proto.contains('.')
         {
+            // Git subsection names are case-sensitive: never fold `FILE` into `file`.
             per_proto.insert(proto.to_owned(), ProtocolRule::parse(value));
         }
     }
@@ -166,9 +168,10 @@ pub fn board_sync_env(
         .vars()
         .iter()
         .filter(|(name, _)| {
-            !REPO_LOCATION_ENV
-                .iter()
-                .any(|gone| OsStr::new(gone) == *name)
+            *name != OsStr::new("GIT_CONFIG")
+                && !REPO_LOCATION_ENV
+                    .iter()
+                    .any(|gone| OsStr::new(gone) == *name)
         })
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
@@ -321,6 +324,10 @@ mod tests {
                 OsString::from("never"),
             ),
             (
+                OsString::from("protocol.FILE.allow"),
+                OsString::from("always"),
+            ),
+            (
                 OsString::from("protocol.ext.allow"),
                 OsString::from("always"),
             ),
@@ -329,6 +336,28 @@ mod tests {
             effective_protocol_allow(&clean, &rows),
             Some(OsString::from("git:http:https:ssh"))
         );
+        let upper_only = vec![
+            (OsString::from("protocol.allow"), OsString::from("never")),
+            (
+                OsString::from("protocol.FILE.allow"),
+                OsString::from("always"),
+            ),
+        ];
+        assert_eq!(
+            effective_protocol_allow(&clean, &upper_only),
+            Some(OsString::new())
+        );
+
+        let with_legacy = env_with(&[("GIT_CONFIG", "/dev/null")]);
+        let stripped = board_sync_env(
+            &with_legacy,
+            Path::new("/s"),
+            None,
+            SshDefault::PreserveConfig,
+            None,
+        )
+        .unwrap();
+        assert_eq!(get(&stripped, "GIT_CONFIG"), None);
 
         let user_disabled = env_with(&[("GIT_PROTOCOL_FROM_USER", "0")]);
         let user_rows = vec![

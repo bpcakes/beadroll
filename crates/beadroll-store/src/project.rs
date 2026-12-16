@@ -1,16 +1,39 @@
 use std::ffi::OsStr;
+use std::fs::File;
+use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use beadroll_core::configuration::Configuration;
 use beadroll_git::{Cancel, Checkout, Deadline, Fact};
+use rustix::fs::{Mode, OFlags};
 
 use crate::discover::origin_name;
 use crate::settings::{Settings, normalize_path};
 use crate::workspace::configured_url;
 
 pub const MAX_HANDLE_BYTES: usize = 64;
+const MAX_CONFIG_BYTES: usize = 65_536;
+
+fn read_bounded_regular_file(path: &Path) -> Option<Vec<u8>> {
+    let file = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .ok()
+    .map(File::from)?;
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_file() || meta.len() > MAX_CONFIG_BYTES as u64 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity((meta.len() as usize).min(MAX_CONFIG_BYTES));
+    file.take(MAX_CONFIG_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() <= MAX_CONFIG_BYTES).then_some(bytes)
+}
 
 pub fn slugify_project(raw: &str, max_bytes: usize) -> Option<String> {
     if max_bytes == 0 {
@@ -45,6 +68,10 @@ pub fn current_project_for_agent(
     deadline: Deadline,
     agent: Option<&str>,
 ) -> Option<String> {
+    let effective_deadline = original_settings.git.deadline().min(deadline);
+    if effective_deadline.expired() || original_settings.git.check().is_err() {
+        return None;
+    }
     let max_slug = match agent {
         Some(agent) => MAX_HANDLE_BYTES.saturating_sub(agent.len().saturating_add(1)),
         None => MAX_HANDLE_BYTES,
@@ -59,29 +86,37 @@ pub fn current_project_for_agent(
     {
         return Some(slug);
     }
-    if deadline.expired() || original_settings.git.check().is_err() {
-        return None;
-    }
     let cancel = match original_settings.git.cancellation() {
         Some(existing) => Arc::clone(existing),
         None => Arc::new(Cancel::new().ok()?),
     };
-    let bounded = original_settings.git.with_deadline(deadline, cancel);
+    let bounded = original_settings
+        .git
+        .with_deadline(effective_deadline, cancel);
     let checkout = Checkout::default();
     let (origin_urls, _) = checkout.origin_urls(&bounded, None);
     let top = checkout.fact(&bounded, Fact::Toplevel).ok()?;
-    if !top.success() {
+    if !top.success() || bounded.check().is_err() {
         return None;
     }
     let line = top.stdout.strip_suffix(b"\n").unwrap_or(&top.stdout);
+    if line.is_empty() {
+        return None;
+    }
     let root = normalize_path(OsStr::from_bytes(line));
+    if !root.is_absolute() {
+        return None;
+    }
     let config_path: PathBuf = root.join(".beadroll.json");
-    if let Ok(bytes) = std::fs::read(&config_path)
+    if let Some(bytes) = read_bounded_regular_file(&config_path)
         && let Ok(config) = Configuration::read(&bytes)
         && let Some(project) = config.project()
         && let Some(slug) = slugify_project(project, max_slug)
     {
-        return Some(slug);
+        return bounded.check().ok().map(|()| slug);
+    }
+    if bounded.check().is_err() {
+        return None;
     }
     if let Ok(output) = origin_urls
         && let Some(remote) = configured_url(&output, b"origin")
@@ -205,19 +240,107 @@ mod tests {
             Some("core-api")
         );
 
-        // 5. BEAD_PROJECT beats .beadroll.json.
+        // 5. BEAD_PROJECT beats .beadroll.json, and agent budget truncates to MAX_HANDLE_BYTES.
         let with_env = settings_for(&repo, dir.path(), &[("BEAD_PROJECT", "Override_1")]);
         assert_eq!(
             current_project(&with_env, Deadline::after(Duration::from_secs(10))).as_deref(),
             Some("override_1")
         );
+        let long_env = settings_for(&repo, dir.path(), &[("BEAD_PROJECT", &"x".repeat(80))]);
+        let agent_slug = current_project_for_agent(
+            &long_env,
+            Deadline::after(Duration::from_secs(10)),
+            Some("claude"),
+        )
+        .unwrap();
+        assert_eq!("claude-".len() + agent_slug.len(), MAX_HANDLE_BYTES);
+        assert_eq!(
+            current_project_for_agent(
+                &long_env,
+                Deadline::after(Duration::from_secs(10)),
+                Some(&"a".repeat(MAX_HANDLE_BYTES)),
+            ),
+            None
+        );
 
-        // 6. Expired deadline leaves project context absent without failing.
+        // 6. Expired deadline, cancelled env, and tighter inherited deadline all short-circuit.
         let expired = Deadline::At(Instant::now() - Duration::from_secs(1));
         assert_eq!(current_project(&s, expired), None);
+        assert_eq!(current_project(&with_env, expired), None);
+        let cancel = Arc::new(Cancel::new().unwrap());
+        cancel.cancel();
+        let mut cancelled_env = with_env;
+        cancelled_env.git = cancelled_env
+            .git
+            .with_deadline(Deadline::Never, Arc::clone(&cancel));
+        assert_eq!(
+            current_project(&cancelled_env, Deadline::after(Duration::from_secs(10))),
+            None
+        );
+        let mut tighter_expired = s;
+        tighter_expired.git = tighter_expired
+            .git
+            .with_deadline(expired, Arc::new(Cancel::new().unwrap()));
+        assert_eq!(
+            current_project(&tighter_expired, Deadline::after(Duration::from_secs(10))),
+            None
+        );
+    }
 
-        // 7. Never invokes cat-file even when .beadroll.json is missing on disk.
-        std::fs::remove_file(repo.join(".beadroll.json")).unwrap();
+    #[test]
+    fn current_project_ignores_unsafe_config_files_and_never_invokes_cat_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, dir.path(), &["init", "-q", "-b", "main"]);
+        git(
+            &repo,
+            dir.path(),
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://example.com/org/BeadRoll.git",
+            ],
+        );
+        let s = settings_for(&repo, dir.path(), &[]);
+        let cfg_path = repo.join(".beadroll.json");
+
+        // Symlink, oversized, and FIFO .beadroll.json all fall through safely without blocking.
+        let outside = dir.path().join("outside.json");
+        std::fs::write(&outside, br#"{"workspace":"w","project":"Outside"}"#).unwrap();
+        std::os::unix::fs::symlink(&outside, &cfg_path).unwrap();
+        assert_eq!(
+            current_project(&s, Deadline::after(Duration::from_secs(10))).as_deref(),
+            Some("beadroll")
+        );
+        std::fs::remove_file(&cfg_path).unwrap();
+
+        let big = format!(
+            "{{\"workspace\":\"w\",\"project\":\"Big\",\"pad\":\"{}\"}}",
+            "p".repeat(MAX_CONFIG_BYTES + 64)
+        );
+        std::fs::write(&cfg_path, big).unwrap();
+        assert_eq!(
+            current_project(&s, Deadline::after(Duration::from_secs(10))).as_deref(),
+            Some("beadroll")
+        );
+        std::fs::remove_file(&cfg_path).unwrap();
+
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&cfg_path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(
+            current_project(&s, Deadline::after(Duration::from_secs(10))).as_deref(),
+            Some("beadroll")
+        );
+        std::fs::remove_file(&cfg_path).unwrap();
+
+        // Never invokes cat-file even when .beadroll.json is missing on disk.
         let log = dir.path().join("git.log");
         let bin = dir.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();

@@ -47,7 +47,7 @@ fn validate_host_port(host_port: &str, label: &str) -> Result<(), EndpointError>
             return Err(reject(format!("board remote {label} host is invalid")));
         };
         let inner = &rest[..close];
-        if inner.is_empty() || inner.contains('[') {
+        if inner.is_empty() || inner.contains(['[', ']']) {
             return Err(reject(format!("board remote {label} host is invalid")));
         }
         let after = &rest[close + 1..];
@@ -59,6 +59,8 @@ fn validate_host_port(host_port: &str, label: &str) -> Result<(), EndpointError>
             return Err(reject(format!("board remote {label} port is invalid")));
         };
         (inner, port)
+    } else if host_port.contains(['[', ']']) {
+        return Err(reject(format!("board remote {label} host is invalid")));
     } else if let Some((h, p)) = host_port.split_once(':') {
         (h, Some(p))
     } else {
@@ -67,7 +69,7 @@ fn validate_host_port(host_port: &str, label: &str) -> Result<(), EndpointError>
     if host.is_empty()
         || host.starts_with('-')
         || host.bytes().any(|b| b.is_ascii_whitespace())
-        || host.contains(['/', '@'])
+        || host.contains(['/', '@', '%'])
     {
         return Err(reject(format!("board remote {label} host is invalid")));
     }
@@ -83,7 +85,7 @@ fn validate_ssh_user(user: &str) -> Result<(), EndpointError> {
     if user.is_empty()
         || user.starts_with('-')
         || user.bytes().any(|b| b.is_ascii_whitespace())
-        || user.contains([':', '/'])
+        || user.contains([':', '/', '@', '%', '[', ']'])
     {
         return Err(reject("board remote SSH user is invalid"));
     }
@@ -100,14 +102,14 @@ fn validate_scp_host(host: &str) -> Result<(), EndpointError> {
         };
         if inner.is_empty()
             || inner.starts_with('-')
-            || inner.contains(['[', ']', '/'])
+            || inner.contains(['[', ']', '/', '@', '%'])
             || inner.bytes().any(|b| b.is_ascii_whitespace())
         {
             return Err(reject("board remote SSH host is invalid"));
         }
         return Ok(());
     }
-    if host.starts_with('-') || host.contains([':', '/', '[', ']']) {
+    if host.starts_with('-') || host.contains([':', '/', '[', ']', '@', '%']) {
         return Err(reject("board remote SSH host is invalid"));
     }
     Ok(())
@@ -189,64 +191,67 @@ fn hex_nibble(byte: u8) -> Option<u8> {
 fn parse_scheme_url(text: &str, scheme_end: usize) -> Result<ParsedBoardUrl, EndpointError> {
     let scheme = &text[..scheme_end];
     let rest = &text[scheme_end + 3..];
-    if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http") {
-        if rest.contains(['?', '#']) {
-            return Err(reject(
-                "board remote must not contain query or fragment components",
-            ));
+    // Git treats non-lowercase schemes (e.g. `SSH://`, `FILE:///`) as external remote helpers.
+    match scheme {
+        "https" | "http" => {
+            if rest.contains(['?', '#']) {
+                return Err(reject(
+                    "board remote must not contain query or fragment components",
+                ));
+            }
+            let authority = rest.split('/').next().unwrap_or_default();
+            validate_host_port(authority, "HTTP")?;
+            Ok(ParsedBoardUrl::Network(text.to_owned()))
         }
-        let authority = rest.split('/').next().unwrap_or_default();
-        validate_host_port(authority, "HTTP")?;
-        return Ok(ParsedBoardUrl::Network(text.to_owned()));
+        "ssh" => {
+            if rest.contains(['?', '#']) {
+                return Err(reject(
+                    "board remote must not contain query or fragment components",
+                ));
+            }
+            let Some((authority, path)) = rest.split_once('/') else {
+                return Err(reject("ssh:// board remote must include a repository path"));
+            };
+            if path.is_empty() {
+                return Err(reject("ssh:// board remote must include a repository path"));
+            }
+            let host_port = if let Some((user, host_port)) = authority.rsplit_once('@') {
+                validate_ssh_user(user)?;
+                host_port
+            } else {
+                authority
+            };
+            validate_host_port(host_port, "SSH")?;
+            Ok(ParsedBoardUrl::Network(text.to_owned()))
+        }
+        "git" => {
+            if rest.contains(['?', '#']) {
+                return Err(reject(
+                    "board remote must not contain query or fragment components",
+                ));
+            }
+            let Some((authority, path)) = rest.split_once('/') else {
+                return Err(reject("git:// board remote must include a repository path"));
+            };
+            if path.is_empty() || authority.contains('@') {
+                return Err(reject("git:// board remote authority or path is invalid"));
+            }
+            validate_host_port(authority, "git://")?;
+            Ok(ParsedBoardUrl::Network(text.to_owned()))
+        }
+        "file" => {
+            if !rest.starts_with('/') {
+                return Err(reject(
+                    "file:// board remotes must use an empty host (file:///...)",
+                ));
+            }
+            let decoded_path = decode_file_url_path(rest)?;
+            Ok(ParsedBoardUrl::FileUrl { decoded_path })
+        }
+        _ => Err(reject(
+            "board remote scheme is not allowed (use lowercase https://, http://, ssh://, git://, file:///, SCP, or a local path)",
+        )),
     }
-    if scheme.eq_ignore_ascii_case("ssh") {
-        if rest.contains(['?', '#']) {
-            return Err(reject(
-                "board remote must not contain query or fragment components",
-            ));
-        }
-        let Some((authority, path)) = rest.split_once('/') else {
-            return Err(reject("ssh:// board remote must include a repository path"));
-        };
-        if path.is_empty() {
-            return Err(reject("ssh:// board remote must include a repository path"));
-        }
-        let host_port = if let Some((user, host_port)) = authority.rsplit_once('@') {
-            validate_ssh_user(user)?;
-            host_port
-        } else {
-            authority
-        };
-        validate_host_port(host_port, "SSH")?;
-        return Ok(ParsedBoardUrl::Network(text.to_owned()));
-    }
-    if scheme.eq_ignore_ascii_case("git") {
-        if rest.contains(['?', '#']) {
-            return Err(reject(
-                "board remote must not contain query or fragment components",
-            ));
-        }
-        let Some((authority, path)) = rest.split_once('/') else {
-            return Err(reject("git:// board remote must include a repository path"));
-        };
-        if path.is_empty() || authority.contains('@') {
-            return Err(reject("git:// board remote authority or path is invalid"));
-        }
-        validate_host_port(authority, "git://")?;
-        return Ok(ParsedBoardUrl::Network(text.to_owned()));
-    }
-    if scheme.eq_ignore_ascii_case("file") {
-        if !rest.starts_with('/') {
-            return Err(reject(
-                "file:// board remotes must use an empty host (file:///...)",
-            ));
-        }
-        let decoded_path = decode_file_url_path(rest)?;
-        return Ok(ParsedBoardUrl::FileUrl { decoded_path });
-    }
-    Err(reject(
-        "board remote scheme is not allowed (use https://, http://, ssh://, git://, file:///, SCP, or a local path)",
-    ))
 }
 
 pub fn parse_board_url(raw: &OsStr) -> Result<ParsedBoardUrl, EndpointError> {

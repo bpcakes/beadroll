@@ -27,6 +27,47 @@ pub enum LockIdentity {
 }
 
 #[derive(Debug)]
+#[must_use = "handle Acquired, Busy, and Missing owner-lock states explicitly"]
+pub enum OwnerLock {
+    Acquired(LockedFile),
+    Busy,
+    Missing,
+}
+
+fn check_limits(deadline: Deadline, cancel: Option<&Cancel>) -> Result<(), Error> {
+    if let Some(cancel) = cancel {
+        cancel.check()?;
+    }
+    if deadline.expired() {
+        return Err(Error::Timeout);
+    }
+    Ok(())
+}
+
+fn ensure_regular_file(file: &File, path: &Path) -> Result<std::fs::Metadata, Error> {
+    let meta = file.metadata().map_err(|error| IoError::at(&error, path))?;
+    if !meta.file_type().is_file() {
+        return Err(IoError::at(
+            &io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "lock path is not a regular file",
+            ),
+            path,
+        )
+        .into());
+    }
+    Ok(meta)
+}
+
+fn enforce_private_mode(file: &File, meta: &std::fs::Metadata, path: &Path) -> Result<(), Error> {
+    if (meta.mode() & 0o777) != 0o600 {
+        rustix::fs::fchmod(file, Mode::RUSR | Mode::WUSR)
+            .map_err(|error| IoError::at(&io::Error::from(error), path))?;
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
 #[must_use = "dropping the guard unlocks the file"]
 pub struct LockedFile(File);
 
@@ -65,30 +106,41 @@ impl LockedFile {
         deadline: Deadline,
         cancel: Option<&Cancel>,
     ) -> Result<Self, Error> {
-        if let Some(cancel) = cancel {
-            cancel.check()?;
-        }
-        if deadline.expired() {
-            return Err(Error::Timeout);
-        }
-        let mut flags = OFlags::RDWR | OFlags::APPEND | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+        Self::open_until_with(path, create, deadline, cancel, || {})
+    }
+
+    fn open_until_with(
+        path: &Path,
+        create: LockCreate,
+        deadline: Deadline,
+        cancel: Option<&Cancel>,
+        mut on_would_block: impl FnMut(),
+    ) -> Result<Self, Error> {
+        check_limits(deadline, cancel)?;
+        let mut flags =
+            OFlags::RDWR | OFlags::APPEND | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
         if create == LockCreate::Create {
             flags |= OFlags::CREATE;
         }
         let file = rustix::fs::open(path, flags, Mode::RUSR | Mode::WUSR)
             .map(File::from)
             .map_err(|error| IoError::at(&io::Error::from(error), path))?;
+        let meta = ensure_regular_file(&file, path)?;
+        if create == LockCreate::Create {
+            enforce_private_mode(&file, &meta, path)?;
+        }
         let mut backoff = INITIAL_LOCK_BACKOFF;
         loop {
+            check_limits(deadline, cancel)?;
             match file.try_lock() {
-                Ok(()) => return Ok(Self(file)),
+                Ok(()) => {
+                    let guard = Self(file);
+                    check_limits(deadline, cancel)?;
+                    return Ok(guard);
+                }
                 Err(TryLockError::WouldBlock) => {
-                    if let Some(cancel) = cancel {
-                        cancel.check()?;
-                    }
-                    if deadline.expired() {
-                        return Err(Error::Timeout);
-                    }
+                    on_would_block();
+                    check_limits(deadline, cancel)?;
                     let wake = Deadline::after(backoff).min(deadline);
                     if let Some(cancel) = cancel {
                         cancel.sleep_until(wake)?;
@@ -103,11 +155,17 @@ impl LockedFile {
     }
 
     pub fn create_new_locked(path: &Path) -> Result<Self, Error> {
-        let flags =
-            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+        let flags = OFlags::RDWR
+            | OFlags::CREATE
+            | OFlags::EXCL
+            | OFlags::CLOEXEC
+            | OFlags::NOFOLLOW
+            | OFlags::NONBLOCK;
         let file = rustix::fs::open(path, flags, Mode::RUSR | Mode::WUSR)
             .map(File::from)
             .map_err(|error| IoError::at(&io::Error::from(error), path))?;
+        let meta = ensure_regular_file(&file, path)?;
+        enforce_private_mode(&file, &meta, path)?;
         match file.try_lock() {
             Ok(()) => Ok(Self(file)),
             Err(TryLockError::WouldBlock) => {
@@ -117,16 +175,17 @@ impl LockedFile {
         }
     }
 
-    pub fn try_open_existing(path: &Path) -> Result<Option<Self>, Error> {
-        let flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    pub fn try_open_existing(path: &Path) -> Result<OwnerLock, Error> {
+        let flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
         let file = match rustix::fs::open(path, flags, Mode::empty()) {
             Ok(fd) => File::from(fd),
-            Err(rustix::io::Errno::NOENT) => return Ok(None),
+            Err(rustix::io::Errno::NOENT) => return Ok(OwnerLock::Missing),
             Err(error) => return Err(IoError::at(&io::Error::from(error), path).into()),
         };
+        ensure_regular_file(&file, path)?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(Self(file))),
-            Err(TryLockError::WouldBlock) => Ok(None),
+            Ok(()) => Ok(OwnerLock::Acquired(Self(file))),
+            Err(TryLockError::WouldBlock) => Ok(OwnerLock::Busy),
             Err(TryLockError::Error(error)) => Err(IoError::at(&error, path).into()),
         }
     }
@@ -257,21 +316,29 @@ mod tests {
         );
         assert_eq!(timed.unwrap_err(), Error::Timeout);
 
-        // Cancellation wakes open_until immediately while held.
+        // Cancellation wakes open_until immediately after observing WouldBlock.
         let cancel = Arc::new(Cancel::new().unwrap());
         let cancel_bg = Arc::clone(&cancel);
         let path_bg = path.clone();
-        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (blocked_tx, blocked_rx) = std::sync::mpsc::channel();
         let waiter = std::thread::spawn(move || {
-            entered_tx.send(()).unwrap();
-            LockedFile::open_until(
+            let mut notified = false;
+            LockedFile::open_until_with(
                 &path_bg,
                 LockCreate::ExistingOnly,
                 Deadline::after(Duration::from_secs(30)),
                 Some(&cancel_bg),
+                || {
+                    if !notified {
+                        notified = true;
+                        blocked_tx.send(()).unwrap();
+                    }
+                },
             )
         });
-        entered_rx.recv().unwrap();
+        blocked_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("waiter observed WouldBlock");
         cancel.cancel();
         assert_eq!(waiter.join().unwrap().unwrap_err(), Error::Cancelled);
 
@@ -290,17 +357,74 @@ mod tests {
     }
 
     #[test]
-    fn staging_owner_lock_prevents_sweeping_live_dirs_and_yields_when_released() {
+    fn board_locks_reject_symlinks_and_fifos_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.lock");
+        std::fs::write(&real, b"").unwrap();
+        let symlink = dir.path().join("link.lock");
+        std::os::unix::fs::symlink(&real, &symlink).unwrap();
+        assert!(matches!(
+            LockedFile::open_until(
+                &symlink,
+                LockCreate::ExistingOnly,
+                Deadline::after(Duration::from_secs(5)),
+                None,
+            ),
+            Err(Error::Io(_))
+        ));
+        assert!(matches!(
+            LockedFile::create_new_locked(&symlink),
+            Err(Error::Io(_))
+        ));
+        assert!(matches!(
+            LockedFile::try_open_existing(&symlink),
+            Err(Error::Io(_))
+        ));
+
+        let fifo = dir.path().join("fifo.lock");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(matches!(
+            LockedFile::open_until(
+                &fifo,
+                LockCreate::ExistingOnly,
+                Deadline::after(Duration::from_secs(5)),
+                None,
+            ),
+            Err(Error::Io(_))
+        ));
+        assert!(matches!(
+            LockedFile::try_open_existing(&fifo),
+            Err(Error::Io(_))
+        ));
+    }
+
+    #[test]
+    fn staging_owner_lock_distinguishes_missing_busy_and_acquired() {
         let dir = tempfile::tempdir().unwrap();
         let owner = dir.path().join(".owner.lock");
-        assert!(LockedFile::try_open_existing(&owner).unwrap().is_none());
+        assert!(matches!(
+            LockedFile::try_open_existing(&owner).unwrap(),
+            OwnerLock::Missing
+        ));
 
         let live = LockedFile::create_new_locked(&owner).unwrap();
+        assert_eq!(std::fs::metadata(&owner).unwrap().mode() & 0o777, 0o600);
         assert!(LockedFile::create_new_locked(&owner).is_err());
-        assert!(LockedFile::try_open_existing(&owner).unwrap().is_none());
+        assert!(matches!(
+            LockedFile::try_open_existing(&owner).unwrap(),
+            OwnerLock::Busy
+        ));
         drop(live);
 
-        let swept = LockedFile::try_open_existing(&owner).unwrap();
-        assert!(swept.is_some());
+        assert!(matches!(
+            LockedFile::try_open_existing(&owner).unwrap(),
+            OwnerLock::Acquired(_)
+        ));
     }
 }

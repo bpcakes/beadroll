@@ -62,28 +62,39 @@ fn another_users_home_comes_from_the_password_database() {
 }
 
 #[test]
-fn os_login_prefers_logname_then_user_then_uid_lookup() {
+fn os_login_prefers_logname_then_user_then_lazy_uid_lookup() {
     use std::collections::BTreeMap;
 
-    let both = BTreeMap::from([
-        (OsString::from("LOGNAME"), OsString::from("from-logname")),
-        (OsString::from("USER"), OsString::from("from-user")),
-    ]);
-    assert_eq!(env::os_login(&both).as_deref(), Some("from-logname"));
+    let build = |pairs: &[(&str, &str)]| {
+        let vars: BTreeMap<OsString, OsString> = pairs
+            .iter()
+            .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+            .collect();
+        Settings::from_process(
+            vars,
+            None,
+            OsString::new(),
+            std::env::temp_dir(),
+            &env::home_of,
+        )
+        .unwrap()
+        .with_os_login_lookup(env::uid_login)
+    };
 
-    let user_only = BTreeMap::from([
-        (OsString::from("LOGNAME"), OsString::new()),
-        (OsString::from("USER"), OsString::from("from-user")),
-    ]);
-    assert_eq!(env::os_login(&user_only).as_deref(), Some("from-user"));
+    let both = build(&[("LOGNAME", "from-logname"), ("USER", "from-user")]);
+    assert_eq!(both.os_login, None, "lookup stays lazy during startup");
+    assert_eq!(both.resolve_os_login().as_deref(), Some("from-logname"));
 
-    let empty = BTreeMap::new();
+    let user_only = build(&[("LOGNAME", ""), ("USER", "from-user")]);
+    assert_eq!(user_only.resolve_os_login().as_deref(), Some("from-user"));
+
+    let empty = build(&[]);
     let expected = nix::unistd::User::from_uid(nix::unistd::getuid())
         .ok()
         .flatten()
         .map(|u| u.name)
         .filter(|n| !n.is_empty());
-    assert_eq!(env::os_login(&empty), expected);
+    assert_eq!(empty.resolve_os_login(), expected);
 }
 
 #[test]

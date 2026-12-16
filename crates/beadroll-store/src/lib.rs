@@ -31,9 +31,9 @@ pub use elsewhere::{Elsewhere, elsewhere};
 pub use error::{Error, git_code};
 pub use failpoint::{Failpoints, Fired};
 pub use fs::{
-    FileMode, LockCreate, LockIdentity, LockedFile, PreparedAtomic, Unflushed, Unreadable,
-    dir_entries, flush_parent, glob_ending, has_suffix, json_text, prepare_atomic, private_dir,
-    private_dirs, read, read_json_text, write_atomic, write_atomic_unflushed,
+    FileMode, LockCreate, LockIdentity, LockedFile, OwnerLock, PreparedAtomic, Unflushed,
+    Unreadable, dir_entries, flush_parent, glob_ending, has_suffix, json_text, prepare_atomic,
+    private_dir, private_dirs, read, read_json_text, write_atomic, write_atomic_unflushed,
 };
 pub use history::history;
 pub use identity::{ensure_replica_id, hex_token, machine_aliases, replica_id, uuid7};

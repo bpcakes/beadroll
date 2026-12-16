@@ -114,23 +114,80 @@ fn raw_trees_preserve_special_and_non_utf8_names_across_batch_and_one_shot() {
     assert_eq!(raw_trees.make(b"\0"), Err(WriteError::Rejected));
     assert_eq!(raw_trees.make(b"x\0\0y\0"), Err(WriteError::Rejected));
     assert_eq!(raw_trees.make(b"missing-nul"), Err(WriteError::Rejected));
-    assert_eq!(
-        mktree_z_entry("100644", ObjectKind::Blob, &blob, b""),
-        Err(WriteError::Rejected)
-    );
-    assert_eq!(
-        mktree_z_entry("100644", ObjectKind::Blob, &blob, b"a/b"),
-        Err(WriteError::Rejected)
-    );
-    assert_eq!(
-        mktree_z_entry("100644", ObjectKind::Blob, &blob, b"a\0b"),
-        Err(WriteError::Rejected)
-    );
-    assert_eq!(
-        mktree_z_entry("bad", ObjectKind::Blob, &blob, b"ok"),
-        Err(WriteError::Rejected)
-    );
     assert!(matches!(mktree_z(&env, b"\0"), Err(Error::Failed { .. })));
+
+    // Cancelled env fails fast in mktree_z even with invalid input.
+    let cancel = std::sync::Arc::new(crate::Cancel::new().unwrap());
+    cancel.cancel();
+    let cancelled = env.with_deadline(crate::Deadline::Never, cancel);
+    assert_eq!(mktree_z(&cancelled, b"\0"), Err(Error::Cancelled));
+}
+
+#[test]
+fn mktree_z_entry_validates_modes_names_and_round_trips_sha1_and_sha256() {
+    let (_dir, env) = repository();
+    let blob = Hasher::new(&env).hash_data(b"x\n").unwrap();
+    for bad_name in [
+        b"".as_slice(),
+        b"a/b",
+        b"a\0b",
+        b".",
+        b"..",
+        b".git",
+        b".GIT",
+    ] {
+        assert_eq!(
+            mktree_z_entry("100644", ObjectKind::Blob, &blob, bad_name),
+            Err(WriteError::Rejected)
+        );
+    }
+    for (mode, kind) in [
+        ("bad", ObjectKind::Blob),
+        ("100644", ObjectKind::Tree),
+        ("040000", ObjectKind::Blob),
+        ("100644", ObjectKind::Tag),
+    ] {
+        assert_eq!(
+            mktree_z_entry(mode, kind, &blob, b"ok"),
+            Err(WriteError::Rejected)
+        );
+    }
+
+    for format in ["sha1", "sha256"] {
+        let (_dir, env) = crate::testing::bare(format);
+        let mut hasher = Hasher::new(&env);
+        let file_oid = hasher.hash_data(b"exec\n").unwrap();
+        let link_oid = hasher.hash_data(b"target").unwrap();
+        let mut raw = RawTrees::new(&env);
+        let sub_oid = raw.make(b"").unwrap();
+        let commit_oid = env
+            .git(crate::testing::IDENTITY.into_iter().chain([
+                "commit-tree",
+                sub_oid.as_str(),
+                "-m",
+                "sub",
+            ]))
+            .string()
+            .unwrap();
+        let commit_oid = Oid::parse(&commit_oid).unwrap();
+        let mut mixed = Vec::new();
+        for (mode, kind, oid, name) in [
+            ("040000", ObjectKind::Tree, &sub_oid, b"a-dir" as &[u8]),
+            ("100644", ObjectKind::Blob, &file_oid, b"b-file"),
+            ("100755", ObjectKind::Blob, &file_oid, b"c-exec"),
+            ("120000", ObjectKind::Blob, &link_oid, b"d-link"),
+            ("160000", ObjectKind::Commit, &commit_oid, b"e-sub"),
+        ] {
+            mixed.extend_from_slice(&mktree_z_entry(mode, kind, oid, name).unwrap());
+        }
+        let oid = raw.make(&mixed).unwrap();
+        assert_eq!(oid, mktree_z(&env, &mixed).unwrap());
+        let listed = env.git(["ls-tree", "-z", oid.as_str()]).check().unwrap();
+        assert_eq!(
+            listed.stdout, mixed,
+            "exact mode/oid/name round-trip ({format})"
+        );
+    }
 }
 
 #[test]

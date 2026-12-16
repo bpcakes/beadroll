@@ -130,9 +130,19 @@ pub fn mktree_z_entry(
     oid: &Oid,
     name: &[u8],
 ) -> Result<Vec<u8>, WriteError> {
-    let valid_mode =
-        !mode.is_empty() && mode.len() <= 6 && mode.bytes().all(|b| matches!(b, b'0'..=b'7'));
-    if !valid_mode || name.is_empty() || name.contains(&0) || name.contains(&b'/') {
+    let valid_mode = match kind {
+        ObjectKind::Tree => matches!(mode, "040000" | "40000"),
+        ObjectKind::Blob => matches!(mode, "100644" | "100755" | "120000"),
+        ObjectKind::Commit => mode == "160000",
+        ObjectKind::Tag => false,
+    };
+    let forbidden_name = name.is_empty()
+        || name == b"."
+        || name == b".."
+        || name.eq_ignore_ascii_case(b".git")
+        || name.contains(&0)
+        || name.contains(&b'/');
+    if !valid_mode || forbidden_name {
         return Err(WriteError::Rejected);
     }
     let header = format!("{mode} {} {oid}\t", kind.as_str());
@@ -144,6 +154,7 @@ pub fn mktree_z_entry(
 }
 
 pub fn mktree_z(env: &Env, entries: &[u8]) -> Result<Oid, Error> {
+    env.check()?;
     if validate_raw_tree_entries(entries).is_err() {
         return Err(Error::Failed {
             command: "mktree".to_owned(),

@@ -249,6 +249,27 @@ fn detached_checkout_never_spawns_for_facts_and_preserves_also_in_origin_urls() 
     assert_eq!(origin, Err(Error::Cancelled));
     assert_eq!(also, Some(Err(Error::Cancelled)));
     assert_eq!(std::fs::read_to_string(&log).unwrap(), "extra-probe\n");
+
+    // Cancelling the caller env mid-flight terminates an unlimited also command.
+    let stall_dir = tempfile::tempdir().unwrap();
+    let started = stall_dir.path().join("started");
+    let stall_env = crate::testing::git_script(stall_dir.path(), ": > started; kill -STOP $$");
+    let live_cancel = Arc::new(Cancel::new().unwrap());
+    let caller_env = stall_env.with_deadline(
+        Deadline::after(Duration::from_secs(30)),
+        Arc::clone(&live_cancel),
+    );
+    let ((origin, also), ()) = alongside(
+        || detached.origin_urls(&caller_env, Some(stall_env.git(["stalled-also"]))),
+        |finished| {
+            wait_until("detached also to start", Duration::from_secs(10), || {
+                finished() || started.exists()
+            });
+            live_cancel.cancel();
+        },
+    );
+    assert_eq!(origin, Err(Error::Cancelled));
+    assert_eq!(also, Some(Err(Error::Cancelled)));
 }
 
 fn git(env: &Env, args: &[&str]) {

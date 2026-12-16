@@ -73,6 +73,23 @@ fn parse_board_url_enforces_scheme_allowlist_and_rejects_helpers_and_credentials
         "git@bad host:org/board.git",
         "ssh://github.com",
         "git://git@example.com/org/board.git",
+        "ssh://%2doProxyCommand=id@github.com/org/board.git",
+        "ssh://git@%2doProxyCommand=id/org/board.git",
+        "ssh://git@host%20name/org/board.git",
+        "ssh://git@host%0aname/org/board.git",
+        "ssh://git@host%3a22/org/board.git",
+        "ssh://git@host%2fdir/org/board.git",
+        "git://%2dhost/org/board.git",
+        "ssh://a@b@github.com/org/board.git",
+        "ssh://git@[::1/org/board.git",
+        "ssh://git@host]/org/board.git",
+        "git@host]name:org/board.git",
+        "git@a@b:org/board.git",
+        "git@%2dhost:org/board.git",
+        "SSH://git@github.com/org/board.git",
+        "HTTPS://github.com/org/board.git",
+        "FILE:///tmp/board.git",
+        "GIT://example.com/org/board.git",
     ] {
         let err = parse_board_url(OsStr::new(rejected)).unwrap_err();
         assert!(
@@ -90,11 +107,14 @@ fn parse_board_url_enforces_scheme_allowlist_and_rejects_helpers_and_credentials
 fn relative_local_join_under_symlinked_cwd_and_file_url_percent_decoding_canonicalize() {
     let root = tempfile::tempdir().unwrap();
     let real_root = root.path().canonicalize().unwrap();
-    let target = real_root.join("space repo.git");
+    let actual_parent = real_root.join("actual-parent");
+    let other_parent = real_root.join("other-parent");
+    std::fs::create_dir_all(&other_parent).unwrap();
+    let target = actual_parent.join("space repo.git");
     init_bare(&target);
-    let work = real_root.join("real-work");
+    let work = actual_parent.join("real-work");
     std::fs::create_dir_all(&work).unwrap();
-    let symlink_cwd = real_root.join("link-work");
+    let symlink_cwd = other_parent.join("link-work");
     std::os::unix::fs::symlink(&work, &symlink_cwd).unwrap();
     let probe = real_root.join("probe.git");
     init_bare(&probe);
@@ -117,23 +137,54 @@ fn relative_local_join_under_symlinked_cwd_and_file_url_percent_decoding_canonic
         verified.env.var("GIT_SSH_COMMAND"),
         Some(OsStr::new(DEFAULT_SSH_COMMAND))
     );
+    let remote = verified.remote.clone();
+    let endpoint = verified.endpoint.clone();
+    // Probe remote remains live until finish()/drop so transport can address it by name.
+    assert!(
+        verified
+            .env
+            .git(["ls-remote", verified.remote_name()])
+            .run()
+            .unwrap()
+            .success()
+    );
+    verified.finish().unwrap();
+    let cfg = std::fs::read_to_string(probe.join("config")).unwrap();
+    assert!(
+        !cfg.contains("bead-probe-"),
+        "finish() must clean up probe remote: {cfg}"
+    );
 
-    // Subsequent pinned verification succeeds and RAII guard left no probe remote behind.
+    // Non-existent intermediate component before `..` must be rejected under MustExist.
+    let dotdot_err = verify_detached_endpoint(
+        &env,
+        &probe,
+        OsStr::new("../space repo.git/missing/.."),
+        EndpointCheck::Initial {
+            caller_cwd: &symlink_cwd,
+        },
+        None,
+    )
+    .unwrap_err();
+    assert!(matches!(dotdot_err, EndpointError::Rejected(_)));
+
+    // Subsequent pinned verification succeeds and Drop cleans up the probe remote.
     let pinned = verify_detached_endpoint(
         &env,
         &probe,
-        OsStr::new(&verified.remote),
+        OsStr::new(&remote),
         EndpointCheck::Pinned {
-            expected_endpoint: &verified.endpoint,
+            expected_endpoint: &endpoint,
         },
         None,
     )
     .unwrap();
-    assert_eq!(pinned.endpoint, verified.endpoint);
+    assert_eq!(pinned.endpoint, endpoint);
+    drop(pinned);
     let cfg = std::fs::read_to_string(probe.join("config")).unwrap();
     assert!(
         !cfg.contains("bead-probe-"),
-        "RAII guard must clean up config: {cfg}"
+        "Drop must clean up probe remote: {cfg}"
     );
 
     // file:/// URL with percent-encoded space resolves symlink and re-encodes canonically.
@@ -156,6 +207,7 @@ fn relative_local_join_under_symlinked_cwd_and_file_url_percent_decoding_canonic
     let expected_file = format!("file://{}", encode_file_url_path(target.to_str().unwrap()));
     assert_eq!(verified_file.remote, expected_file);
     assert_eq!(verified_file.endpoint, expected_file);
+    verified_file.finish().unwrap();
 }
 
 #[test]
@@ -281,10 +333,75 @@ fn include_if_core_ssh_command_and_protocol_file_never_are_preserved() {
         String::from_utf8_lossy(&denied.stderr).contains("not allowed"),
         "{denied:?}"
     );
+    verified.finish().unwrap();
 }
 
 #[test]
-fn insteadof_rewriting_to_helper_credentials_or_relative_local_path_is_rejected() {
+fn hasconfig_remote_url_stays_active_while_verified_and_ssh_override_wins() {
+    let root = tempfile::tempdir().unwrap();
+    let real_root = root.path().canonicalize().unwrap();
+    let probe = real_root.join("probe.git");
+    init_bare(&probe);
+
+    let hascfg_inc = real_root.join("hascfg.gitconfig");
+    std::fs::write(
+        &hascfg_inc,
+        "[core]\n\tsshCommand = ssh -i /from_hasconfig\n[beadtest]\n\tmatched = yes\n",
+    )
+    .unwrap();
+    let hascfg_global = real_root.join("hascfg-global.gitconfig");
+    std::fs::write(
+        &hascfg_global,
+        format!(
+            "[includeIf \"hasconfig:remote.*.url:https://corp.example/**\"]\n\tpath = {}\n",
+            hascfg_inc.display()
+        ),
+    )
+    .unwrap();
+    let hascfg_env = detached_env(
+        &real_root,
+        &[("GIT_CONFIG_GLOBAL", hascfg_global.to_str().unwrap())],
+    );
+    let live = verify_detached_endpoint(
+        &hascfg_env,
+        &probe,
+        OsStr::new("https://corp.example/org/board.git"),
+        EndpointCheck::Initial {
+            caller_cwd: &real_root,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(live.ssh_default, SshDefault::PreserveConfig);
+    assert_eq!(
+        live.env
+            .git(["config", "beadtest.matched"])
+            .check()
+            .unwrap()
+            .stdout_text(),
+        "yes"
+    );
+    live.finish().unwrap();
+
+    let with_override = verify_detached_endpoint(
+        &hascfg_env,
+        &probe,
+        OsStr::new("https://corp.example/org/board.git"),
+        EndpointCheck::Initial {
+            caller_cwd: &real_root,
+        },
+        Some(OsStr::new("ssh -i /explicit_override")),
+    )
+    .unwrap();
+    assert_eq!(
+        with_override.env.var("GIT_SSH_COMMAND"),
+        Some(OsStr::new("ssh -i /explicit_override"))
+    );
+    with_override.finish().unwrap();
+}
+
+#[test]
+fn insteadof_rewriting_to_helper_credentials_cr_or_relative_local_path_is_rejected() {
     let root = tempfile::tempdir().unwrap();
     let real_root = root.path().canonicalize().unwrap();
     let probe = real_root.join("probe.git");
@@ -294,13 +411,16 @@ fn insteadof_rewriting_to_helper_credentials_or_relative_local_path_is_rejected(
         ("helper", "ext::sh -c evil "),
         ("creds", "https://user:secret@evil.example/"),
         ("relative", "../relative-evil/"),
+        ("cr", "https://evil.example/org/board.git\r"),
     ] {
         let cfg = real_root.join(format!("{name}.gitconfig"));
-        std::fs::write(
-            &cfg,
-            format!("[url \"{rewrite}\"]\n\tinsteadOf = https://alias.example/\n"),
-        )
-        .unwrap();
+        let content = if name == "cr" {
+            "[url \"https://evil.example/org/board.git\r\"]\n\tinsteadOf = https://alias.example/org/board.git\n"
+                .to_owned()
+        } else {
+            format!("[url \"{rewrite}\"]\n\tinsteadOf = https://alias.example/\n")
+        };
+        std::fs::write(&cfg, content).unwrap();
         let env = detached_env(&real_root, &[("GIT_CONFIG_GLOBAL", cfg.to_str().unwrap())]);
         let err = verify_detached_endpoint(
             &env,
@@ -314,9 +434,50 @@ fn insteadof_rewriting_to_helper_credentials_or_relative_local_path_is_rejected(
         .unwrap_err();
         assert!(matches!(err, EndpointError::Rejected(_)), "{name}: {err:?}");
         assert!(!err.to_string().contains("secret"), "{name}: {err}");
+        let probe_cfg = std::fs::read_to_string(probe.join("config")).unwrap();
+        assert!(
+            !probe_cfg.contains("bead-probe-"),
+            "{name}: error must clean up probe remote: {probe_cfg}"
+        );
     }
+}
 
-    // Cancelled detached env propagates EndpointError::Git(Error::Cancelled).
+#[test]
+fn pinned_mismatch_and_symlink_swap_direct_to_rebind_and_cancelled_env_leaves_no_probe() {
+    let root = tempfile::tempdir().unwrap();
+    let real_root = root.path().canonicalize().unwrap();
+    let probe = real_root.join("probe.git");
+    let repo_a = real_root.join("a.git");
+    let repo_b = real_root.join("b.git");
+    init_bare(&probe);
+    init_bare(&repo_a);
+    init_bare(&repo_b);
+    let env = detached_env(&real_root, &[]);
+
+    // Replace pinned local path with a symlink to repo_b: must report rebind, not insteadOf.
+    std::fs::remove_dir_all(&repo_a).unwrap();
+    std::os::unix::fs::symlink(&repo_b, &repo_a).unwrap();
+    let swap_err = verify_detached_endpoint(
+        &env,
+        &probe,
+        repo_a.as_os_str(),
+        EndpointCheck::Pinned {
+            expected_endpoint: repo_a.to_str().unwrap(),
+        },
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(swap_err, EndpointError::Rejected(ref msg) if msg.contains("bead board rebind")),
+        "{swap_err:?}"
+    );
+    assert!(
+        !std::fs::read_to_string(probe.join("config"))
+            .unwrap()
+            .contains("bead-probe-")
+    );
+
+    // Cancelled detached env propagates EndpointError::Git(Error::Cancelled) without writing config.
     let cancel = std::sync::Arc::new(crate::Cancel::new().unwrap());
     cancel.cancel();
     let cancelled = detached_env(&real_root, &[]).with_deadline(crate::Deadline::Never, cancel);
@@ -331,4 +492,10 @@ fn insteadof_rewriting_to_helper_credentials_or_relative_local_path_is_rejected(
     )
     .unwrap_err();
     assert_eq!(err, EndpointError::Git(Error::Cancelled));
+    assert!(!probe.join("config.lock").exists());
+    assert!(
+        !std::fs::read_to_string(probe.join("config"))
+            .unwrap()
+            .contains("bead-probe-")
+    );
 }
