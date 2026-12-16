@@ -8,11 +8,10 @@ use super::text_codec::summary;
 use crate::event::Field;
 use crate::id::EventId;
 use crate::json::Value;
-use crate::replay::Batch;
 use crate::state::{
-    Awaiting, ContentSum, DepTags, Edge, IdMap, IdSet, Integrity, Issue, Knowledge, LabelTags,
-    Meta, Origin, Register, Registers, Rename, Stamps, State, StatusEntry, Stored, TextPlace,
-    Texts, ThreadKey, ValueField, VecMap, is_text,
+    ContentSum, DepTags, Edge, IdMap, IdSet, Integrity, Issue, Knowledge, LabelTags, Meta, Origin,
+    Register, Registers, Rename, Stamps, State, StatusEntry, Stored, TextPlace, Texts, ThreadKey,
+    ValueField, VecMap, index_child, is_text,
 };
 
 use dangling::{read_dangling, write_dangling};
@@ -131,6 +130,8 @@ pub(crate) fn read_state(
             starts.push(u32::try_from(r.at()).map_err(|_| Unreadable("an issue"))?);
         }
         let issue = read_issue(r, &mut st.knowledge)?;
+        st.awaiting.wait(&issue);
+        index_child(&mut st.children, &issue);
         if !issue.unconfirmed.is_empty() {
             st.unconfirmed_issues.insert(issue.uid);
         }
@@ -192,9 +193,6 @@ pub(crate) fn read_state(
             .collect::<Result<_, _>>()?;
         st.knowledge.chain_breaks.insert(replica, positions);
     }
-    st.awaiting = Awaiting::of(st.issues.values().map(|issue| &**issue));
-    let knowledge = std::mem::take(&mut st.knowledge);
-    let mut st = Batch::new(st).finish(knowledge);
     st.issues.hold_as_read();
     Ok((st, keys))
 }

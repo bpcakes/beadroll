@@ -15,6 +15,8 @@ mod small;
 mod texts;
 mod tips;
 
+use std::collections::HashMap;
+
 use indexmap::IndexMap;
 
 use crate::event::PARENT_CHILD;
@@ -137,7 +139,7 @@ pub struct State {
     pub(crate) comment_count: u64,
     pub(crate) last_by_thread: IndexMap<ThreadKey, EventId>,
     pub(crate) last_by_owner: IndexMap<String, EventId>,
-    pub(crate) children: std::collections::HashMap<EventId, Vec<EventId>>,
+    pub(crate) children: HashMap<EventId, Vec<EventId>>,
     pub(crate) awaiting: Awaiting,
     pub(crate) runs: Runs,
     pub(crate) texts_file: Option<TextsGeneration>,
@@ -161,7 +163,7 @@ impl State {
             comment_count: 0,
             last_by_thread: IndexMap::new(),
             last_by_owner: IndexMap::new(),
-            children: std::collections::HashMap::new(),
+            children: HashMap::new(),
             awaiting: Awaiting::default(),
             runs: Runs::default(),
             texts_file: None,
@@ -419,17 +421,9 @@ impl State {
     }
 
     pub(crate) fn index_children(&mut self) {
-        let mut children: std::collections::HashMap<EventId, Vec<EventId>> =
-            std::collections::HashMap::new();
-        tally(Work::Index, self.issues.len());
+        let mut children = HashMap::new();
         for child in self.issues.values() {
-            for edge in child.deps().keys() {
-                if edge.kind() == PARENT_CHILD
-                    && let Some(target) = edge.to().id()
-                {
-                    children.entry(target).or_default().push(child.uid);
-                }
-            }
+            index_child(&mut children, child);
         }
         self.children = children;
     }
@@ -446,6 +440,17 @@ impl State {
             .collect();
         found.extend(self.children(uid).iter().copied());
         found.into_iter().collect()
+    }
+}
+
+pub(crate) fn index_child(children: &mut HashMap<EventId, Vec<EventId>>, child: &Issue) {
+    tally(Work::Index, 1);
+    for edge in child.deps().keys() {
+        if edge.kind() == PARENT_CHILD
+            && let Some(target) = edge.to().id()
+        {
+            children.entry(target).or_default().push(child.uid);
+        }
     }
 }
 

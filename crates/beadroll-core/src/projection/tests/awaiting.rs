@@ -1,4 +1,4 @@
-use super::super::{Extended, Record, project};
+use super::super::{Extended, Record, decode_state, project};
 use super::fixture::{HERE, THERE, at, event_id, id, journal};
 use super::shown::replayed;
 use super::{TextFile, WriteBack, answers_alike, edges, read_back, same, whole};
@@ -254,6 +254,28 @@ fn what_an_import_names_of_its_own_key_waits_until_it_is_taken_back() {
     let state = chained(&rest);
     assert!(waiting(&state, 4).is_empty(), "taken back by its key");
     assert_eq!(edges(&state, 4), [edge("pr-t", "blocks", stamp(4, &[]))]);
+}
+
+#[test]
+fn restored_children_keep_insertion_order_and_each_unresolved_key_keeps_its_slot() {
+    let mut records = base();
+    for (n, after, key) in [(7, 2, "pr-z"), (5, 7, "pr-b"), (9, 5, "pr-a")] {
+        let deps = vec![
+            on("pr-later", Some("blocks"), &[]),
+            on("pr-base", Some("parent-child"), &[]),
+            on("pr-later", Some("related"), &[]),
+        ];
+        records.push(at(n, HERE, &[after], "create", n, creating(key, deps)));
+    }
+    let projection = project(journal(&records)).unwrap();
+    let (encoded, _) = projection.encode(0);
+    let restored = decode_state(&encoded.state).unwrap();
+    let original = projection.state();
+    assert_eq!(restored.children(event_id(2)), [7, 5, 9].map(event_id));
+    assert_eq!(restored.children, original.children);
+    let waiting = restored.awaiting.listed(&restored.issues);
+    assert_eq!(waiting.len(), 6);
+    assert_eq!(waiting, original.awaiting.listed(&original.issues));
 }
 
 fn waiting_for_siblings() -> Record {

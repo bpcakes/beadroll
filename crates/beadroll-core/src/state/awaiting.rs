@@ -37,14 +37,6 @@ fn place(numbers: &BTreeMap<EventId, Vec<usize>>, uid: EventId, number: usize) -
 }
 
 impl Awaiting {
-    pub(crate) fn of<'a>(issues: impl Iterator<Item = &'a Issue>) -> Awaiting {
-        let mut awaiting = Awaiting::default();
-        for issue in issues {
-            awaiting.wait(issue);
-        }
-        awaiting
-    }
-
     pub(crate) fn wait(&mut self, issue: &Issue) {
         if issue.dangling.is_empty() {
             return;
