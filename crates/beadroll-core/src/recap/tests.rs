@@ -335,3 +335,26 @@ fn projections_keep_separate_heads_for_pending_and_quarantined_dependents() {
     assert_eq!(quarantined.heads(), [b]);
     assert_eq!(quarantined.placed_heads(), [a, b]);
 }
+
+#[test]
+fn independent_events_keep_the_ready_order_and_each_has_an_empty_row() {
+    for size in [0, 1, 2, 5, 37] {
+        let records: Vec<_> = (0..size)
+            .map(|n| event(n, T + (n * 17 % 37), "0000aa", &[], "root").1)
+            .collect();
+        let entries: Vec<_> = records.iter().rev().collect();
+        let journal = journal(&entries, &[]);
+        let settled = journal.settled().unwrap();
+        let (expected, pending) = crate::order::causal_order(settled);
+        assert!(pending.is_empty());
+        assert_eq!(expected.len(), entries.len());
+        let (order, heads) = crate::order::Order::with_frontier(settled);
+        assert_eq!(heads, expected);
+        assert!(!order.loose && order.pending.is_empty());
+        assert_eq!(order.ordered.len(), entries.len());
+        for (at, id) in order.ordered.iter().zip(expected) {
+            assert_eq!(settled.events().get_index(*at).unwrap().0, &id);
+            assert!(order.causes(*at).is_empty());
+        }
+    }
+}

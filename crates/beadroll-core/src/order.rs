@@ -54,6 +54,7 @@ pub(crate) struct Order {
     causes: Lists,
 }
 
+#[derive(Default)]
 struct Lists {
     starts: Vec<usize>,
     items: Vec<EventIndex>,
@@ -148,10 +149,7 @@ impl Lists {
 
 impl Order {
     pub(crate) fn forget_causes(&mut self) {
-        self.causes = Lists {
-            starts: Vec::new(),
-            items: Vec::new(),
-        };
+        self.causes = Lists::default();
     }
 
     pub(crate) fn causes(&self, at: usize) -> &[EventIndex] {
@@ -165,8 +163,21 @@ impl Order {
     }
 
     pub(crate) fn with_frontier(journal: SettledJournal<'_>) -> (Self, Vec<EventId>) {
-        let (order, dependents) = Self::of(journal);
         let events = journal.events();
+        if journal.quarantined().is_empty() && events.values().all(|e| e.deps().is_empty()) {
+            // With no edges the ready queue and both frontiers contain every event.
+            let mut ready: Vec<_> = events.keys().copied().zip(0..).collect();
+            ready.sort_unstable();
+            let (heads, ordered) = ready.into_iter().unzip();
+            let order = Order {
+                ordered,
+                pending: Vec::new(),
+                loose: false,
+                causes: Lists::default(),
+            };
+            return (order, heads);
+        }
+        let (order, dependents) = Self::of(journal);
         if !order.shared_frontier(journal) {
             drop(dependents);
             let heads = journal.placed_frontier(&order.ordered);

@@ -397,9 +397,15 @@ impl Knowledge {
         let replicas: Vec<String> = order.keys().cloned().collect();
         let mut places = vec![Place::Nowhere; events.len()];
         let mut applicable = Vec::with_capacity(replicas.len());
+        let mut start = 0usize;
         for (replica, ids) in order.values().enumerate() {
             let mut positions = Vec::new();
-            let mut cursor = ChainCursor::default();
+            let mut cursor = ChainCursor {
+                previous: start,
+                next: start,
+                misses: 0,
+            };
+            start = start.saturating_add(ids.len());
             for (number, id) in ids.iter().enumerate() {
                 let Some(at) = cursor.find(&events, id) else {
                     continue;
