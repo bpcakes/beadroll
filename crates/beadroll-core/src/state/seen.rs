@@ -276,12 +276,17 @@ impl Ancestry {
         known.unwrap_or_else(|| SetId::from_index(self.sets.insert_full(chains.collect()).0))
     }
 
-    fn append(&mut self, clock: &[(ChainId, ChainPos)]) -> usize {
+    fn reserve_positions(&mut self, width: usize) {
         let start = self.positions.len();
-        if self.positions.capacity() - start < clock.len() {
-            let more = clock.len().max(start / 8).max(GROWTH);
+        if self.positions.capacity() - start < width {
+            let more = width.max(start / 8).max(GROWTH);
             self.positions.reserve_exact(more);
         }
+    }
+
+    fn append(&mut self, clock: &[(ChainId, ChainPos)]) -> usize {
+        let start = self.positions.len();
+        self.reserve_positions(clock.len());
         self.positions
             .extend(clock.iter().map(|(_, position)| *position));
         start
@@ -430,6 +435,7 @@ impl Knowledge {
     }
 }
 
+mod advance;
 mod chain;
 mod codec;
 mod compact;

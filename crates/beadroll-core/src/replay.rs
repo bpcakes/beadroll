@@ -223,35 +223,37 @@ pub(crate) fn observe_one(
         chain_breaks,
     } = k;
     let replica = events.get_index(at).map(|(_, event)| event.replica())?;
-    let Room { clock, spare } = room;
-    ancestry.gather(causes, clock, spare);
-    if let Place::Sequenced(chain, number) = ancestry.place(at) {
-        let positions = applicable
-            .get(chain.index())
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let before = positions.partition_point(|position| *position < number);
-        let broke = (before.checked_sub(1))
-            .and_then(|before| positions.get(before))
-            .is_some_and(|&predecessor| {
-                reached(clock, chain).is_none_or(|seen| seen < predecessor)
-            });
-        if broke {
-            let name = replicas.get(chain.index()).cloned().unwrap_or_default();
-            chain_breaks
-                .entry(name.clone())
-                .or_default()
-                .push(number.index());
-            ancestry.record(at, clock, causes, replica);
-            return (!matches!(what.op, Op::Quarantined | Op::Invalid)).then(|| {
+    if ancestry.advance(at, causes).is_none() {
+        let Room { clock, spare } = room;
+        ancestry.gather(causes, clock, spare);
+        if let Place::Sequenced(chain, number) = ancestry.place(at) {
+            let positions = applicable
+                .get(chain.index())
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let before = positions.partition_point(|position| *position < number);
+            let broke = (before.checked_sub(1))
+                .and_then(|before| positions.get(before))
+                .is_some_and(|&predecessor| {
+                    reached(clock, chain).is_none_or(|seen| seen < predecessor)
+                });
+            if broke {
+                let name = replicas.get(chain.index()).cloned().unwrap_or_default();
+                chain_breaks
+                    .entry(name.clone())
+                    .or_default()
+                    .push(number.index());
+                ancestry.record(at, clock, causes, replica);
+                return (!matches!(what.op, Op::Quarantined | Op::Invalid)).then(|| {
                 format!(
                     "journal chain broken at position {number} of machine {name} (copied machine identity?)"
                 )
             });
+            }
+            raise(clock, chain, number);
         }
-        raise(clock, chain, number);
+        ancestry.record(at, clock, causes, replica);
     }
-    ancestry.record(at, clock, causes, replica);
     if doubled == Contents::Doubled {
         Some("one event id with different contents".to_owned())
     } else if matches!(what.op, Op::Invalid) {
