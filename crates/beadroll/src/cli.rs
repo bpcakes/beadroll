@@ -170,7 +170,11 @@ fn run_command(
                 ));
             }
             let settings = with_tempdir(settings)?;
-            let ws = find_workspace(&settings)?;
+            let mut ws = find_workspace(&settings)?;
+            // Skipping an unreadable release could make a departed owner look current.
+            if command == WorkspaceCommand::Reclaim || ns.text("expect_owner").is_some() {
+                ws.require_readable_attempts();
+            }
             let actor = actor(&settings, globals.actor.as_deref(), ns.spec.id)?;
             let dispatched = dispatch(command, &Context::new(&ws, &actor, output_mode), ns)?;
             (Some(ws), dispatched)

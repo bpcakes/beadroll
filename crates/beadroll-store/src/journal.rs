@@ -121,7 +121,7 @@ pub fn complete_prefix(data: &[u8]) -> Vec<u8> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AttemptReads {
+pub(crate) enum AttemptReads {
     Lenient,
     Strict,
 }
@@ -133,7 +133,7 @@ pub fn load_journal(ws: &Workspace) -> Result<Journal, Error> {
         ws,
         &segments,
         ContentSums::Skip,
-        AttemptReads::Lenient,
+        ws.attempt_reads,
         &mut journal,
     )?;
     Ok(journal)
@@ -188,7 +188,7 @@ pub(crate) fn load_listed(
     summed: ContentSums,
 ) -> Result<Loaded, Error> {
     let mut journal = Journal::new();
-    let meta = load_listed_into(ws, segments, summed, AttemptReads::Lenient, &mut journal)?;
+    let meta = load_listed_into(ws, segments, summed, ws.attempt_reads, &mut journal)?;
     Ok(Loaded {
         journal,
         whole: meta.whole,

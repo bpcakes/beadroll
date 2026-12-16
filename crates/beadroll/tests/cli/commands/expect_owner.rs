@@ -1,9 +1,12 @@
-use beadroll_test_support::{Gate, Json, Machine, json_ids};
+use std::path::PathBuf;
+
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, json_ids};
 
 use super::fixtures::{count, non_retryable_error, ops};
-use crate::fixtures::{crash_after_push, pending_attempts, pending_receipts};
+use crate::fixtures::{confirmed_attempts, crash_after_push, pending_attempts, pending_receipts};
 
 const GUARDED: [&str; 5] = ["takeover", "close", "reopen", "delete", "reclaim"];
+const UNREADABLE_RELEASE: &str = "journal.read-attempt@nth(2)=errno(EIO)";
 
 fn guarded<'a>(verb: &'a str, key: &'a str, owner: &'a str) -> Vec<&'a str> {
     let mut args = vec![verb, key, "--expect-owner", owner, "-r", "session ended"];
@@ -16,6 +19,97 @@ fn guarded<'a>(verb: &'a str, key: &'a str, owner: &'a str) -> Vec<&'a str> {
 fn hold(a: &Machine, key: &str) -> String {
     let claimed = a.cmd(["claim", key]).thread("original").expect_json();
     claimed[0]["claim"]["owner"].as_str().unwrap().to_owned()
+}
+
+fn released_issue() -> (Sandbox, Machine, String, PathBuf) {
+    let (sandbox, a) = crate::rust_only_tracker("released");
+    let key = a.create("handed back");
+    a.bead(["claim", &key, "--actor", "alice"]);
+    a.bead(["release", &key, "--actor", "alice"]);
+    let mut files = confirmed_attempts(&a);
+    files.sort();
+    assert_eq!(files.len(), 2);
+    let release = files.pop().unwrap();
+    assert!(
+        std::fs::read_to_string(&release)
+            .unwrap()
+            .contains("\"op\":\"release\"")
+    );
+    (sandbox, a, key, release)
+}
+
+fn forget_projection(a: &Machine) {
+    let projection = a.store().join("projection");
+    if projection.exists() {
+        std::fs::remove_file(projection).unwrap();
+    }
+}
+
+#[test]
+fn owner_guards_refuse_to_write_when_an_accepted_release_cannot_be_read() {
+    let (sandbox, a, key, release) = released_issue();
+    let tip = sandbox.journal_tip();
+    let before = a.show(&key);
+    for (verb, network) in [
+        ("close", Some("--offline")),
+        ("reopen", Some("--offline")),
+        ("delete", Some("--offline")),
+        ("close", None),
+        ("takeover", None),
+        ("reclaim", None),
+    ] {
+        forget_projection(&a);
+        let mut args = guarded(verb, &key, "alice");
+        args.extend(network);
+        let error = a.cmd(&args).failpoints(UNREADABLE_RELEASE).run_json();
+        error.assert_exit(1).assert_error_code("IO");
+        assert!(
+            error.stderr.contains(&release.display().to_string()),
+            "{}",
+            error.stderr
+        );
+        assert_eq!(a.show(&key), before);
+        assert_eq!(sandbox.journal_tip(), tip);
+        a.run_json(args).assert_error_code("EXPECTATION_MISMATCH");
+    }
+}
+
+#[test]
+fn reclaim_previews_and_filter_writes_refuse_an_incomplete_journal() {
+    let (sandbox, a, key, release) = released_issue();
+    let tip = sandbox.journal_tip();
+    forget_projection(&a);
+    a.cmd(["show", &key])
+        .failpoints(UNREADABLE_RELEASE)
+        .run_json()
+        .assert_ok();
+    for args in [
+        vec![
+            "reclaim",
+            &key,
+            "-r",
+            "left",
+            "--dry-run",
+            "--expect-owner",
+            "alice",
+        ],
+        vec!["reclaim", "--idle", "0m", "-r", "left"],
+        vec!["reclaim", "--idle", "0m", "-r", "left", "--apply"],
+    ] {
+        forget_projection(&a);
+        let error = a.cmd(args).failpoints(UNREADABLE_RELEASE).run_json();
+        error.assert_exit(1).assert_error_code("IO");
+        assert!(
+            error.stderr.contains(&release.display().to_string()),
+            "{}",
+            error.stderr
+        );
+        assert_eq!(sandbox.journal_tip(), tip);
+        assert!(pending_attempts(&a).is_empty());
+        assert!(pending_receipts(&a).is_empty());
+    }
+    let preview = a.expect_json(["reclaim", "--idle", "0m", "-r", "left"]);
+    assert_eq!(preview["count"].as_i64(), Some(0));
 }
 
 #[test]
