@@ -111,38 +111,30 @@ fn detached_settings_strip_repo_env_keep_git_config_and_isolate_sha256_checkouts
     let dir = tempfile::tempdir().unwrap();
     let sha256_repo = dir.path().join("sha256");
     std::fs::create_dir_all(&sha256_repo).unwrap();
-    let base_vars = BTreeMap::from([
-        (
-            OsString::from("PATH"),
-            std::env::var_os("PATH").unwrap_or_default(),
-        ),
-        (
-            OsString::from("BEAD_HOME"),
-            dir.path().join("home").into_os_string(),
-        ),
-        (OsString::from("GIT_DIR"), OsString::from("/bad/git")),
-        (OsString::from("GIT_WORK_TREE"), OsString::from("/bad/wt")),
-        (
-            OsString::from("GIT_CONFIG"),
-            OsString::from("/legacy/config"),
-        ),
-        (
-            OsString::from("GIT_CONFIG_GLOBAL"),
-            OsString::from("configs/global.gitconfig"),
-        ),
-        (
-            OsString::from("GIT_CONFIG_SYSTEM"),
-            OsString::from("./system.gitconfig"),
-        ),
-        (OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1")),
-        (
-            OsString::from("GIT_CONFIG_PARAMETERS"),
-            OsString::from("'user.name=alice'"),
-        ),
-        (OsString::from("GIT_CONFIG_COUNT"), OsString::from("1")),
-        (OsString::from("GIT_CONFIG_KEY_0"), OsString::from("x.y")),
-        (OsString::from("GIT_CONFIG_VALUE_0"), OsString::from("z")),
-    ]);
+    let mut base_vars: BTreeMap<OsString, OsString> = [
+        ("GIT_DIR", "/bad/git"),
+        ("GIT_WORK_TREE", "/bad/wt"),
+        ("GIT_CONFIG", "/legacy/config"),
+        ("GIT_CONFIG_GLOBAL", "configs/global.gitconfig"),
+        ("GIT_CONFIG_SYSTEM", "./system.gitconfig"),
+        ("XDG_CONFIG_HOME", "xdg/config"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_CONFIG_PARAMETERS", "'user.name=alice'"),
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "x.y"),
+        ("GIT_CONFIG_VALUE_0", "z"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+    .collect();
+    base_vars.insert(
+        OsString::from("PATH"),
+        std::env::var_os("PATH").unwrap_or_default(),
+    );
+    base_vars.insert(
+        OsString::from("BEAD_HOME"),
+        dir.path().join("home").into_os_string(),
+    );
     let mut orig = Settings::from_process(
         base_vars,
         Some(sha256_repo.clone()),
@@ -153,7 +145,6 @@ fn detached_settings_strip_repo_env_keep_git_config_and_isolate_sha256_checkouts
     .unwrap();
     orig.os_login = Some("georg".to_owned());
 
-    // Initialize a real SHA-256 checkout at sha256_repo.
     let init_env = Env::new(
         [
             (
@@ -179,38 +170,103 @@ fn detached_settings_strip_repo_env_keep_git_config_and_isolate_sha256_checkouts
         assert_eq!(detached.git.var(stripped), None, "{stripped}");
     }
     assert_eq!(detached.git.var("GIT_CONFIG"), None);
-    let expected_global = sha256_repo.join("configs/global.gitconfig");
-    let expected_system = sha256_repo.join("system.gitconfig");
-    assert_eq!(
-        detached.git.var("GIT_CONFIG_GLOBAL"),
-        Some(expected_global.as_os_str())
-    );
-    assert_eq!(
-        detached.git.var("GIT_CONFIG_SYSTEM"),
-        Some(expected_system.as_os_str())
-    );
-    assert_eq!(
-        detached.git.var("GIT_CONFIG_NOSYSTEM"),
-        Some(OsStr::new("1"))
-    );
-    assert_eq!(
-        detached.git.var("GIT_CONFIG_PARAMETERS"),
-        Some(OsStr::new("'user.name=alice'"))
-    );
-    assert_eq!(detached.git.var("GIT_CONFIG_COUNT"), Some(OsStr::new("1")));
+    for (key, expected) in [
+        (
+            "GIT_CONFIG_GLOBAL",
+            sha256_repo
+                .join("configs/global.gitconfig")
+                .into_os_string(),
+        ),
+        (
+            "GIT_CONFIG_SYSTEM",
+            sha256_repo.join("system.gitconfig").into_os_string(),
+        ),
+        (
+            "XDG_CONFIG_HOME",
+            sha256_repo.join("xdg/config").into_os_string(),
+        ),
+        ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
+        ("GIT_CONFIG_PARAMETERS", OsString::from("'user.name=alice'")),
+        ("GIT_CONFIG_COUNT", OsString::from("1")),
+    ] {
+        assert_eq!(detached.git.var(key), Some(expected.as_os_str()), "{key}");
+    }
     assert_eq!(detached.toplevel().unwrap(), None);
     assert_eq!(crate::place::object_format(&detached).unwrap(), None);
+}
 
-    // Empty GIT_CONFIG_GLOBAL disables global config in Git and must stay empty.
-    let empty_global = settings(&[("GIT_CONFIG_GLOBAL", "")]).unwrap();
+#[test]
+fn detached_board_sync_env_uses_sha1_bare_repo_from_inside_sha256_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let sha256_repo = dir.path().join("sha256");
+    std::fs::create_dir_all(&sha256_repo).unwrap();
+    let vars = BTreeMap::from([
+        (
+            OsString::from("PATH"),
+            std::env::var_os("PATH").unwrap_or_default(),
+        ),
+        (OsString::from("HOME"), dir.path().as_os_str().to_owned()),
+    ]);
+    let orig = Settings::from_process(
+        vars,
+        Some(sha256_repo),
+        dir.path().as_os_str().to_owned(),
+        dir.path().to_path_buf(),
+        &|_| None,
+    )
+    .unwrap();
+    orig.git
+        .git(["init", "-q", "-b", "main", "--object-format=sha256"])
+        .check()
+        .unwrap();
+    let sha1_bare = dir.path().join("board-sha1.git");
+    orig.git
+        .git(["init", "-q", "--bare", sha1_bare.to_str().unwrap()])
+        .check()
+        .unwrap();
+    let detached = orig.detached().unwrap();
+    let sync_env = beadroll_git::board_sync_env(
+        &detached.git,
+        &sha1_bare,
+        None,
+        beadroll_git::SshDefault::PreserveConfig,
+        None,
+    )
+    .unwrap();
     assert_eq!(
-        empty_global
-            .detached()
+        sync_env
+            .git(["rev-parse", "--show-object-format"])
+            .check()
             .unwrap()
-            .git
-            .var("GIT_CONFIG_GLOBAL"),
+            .stdout_text(),
+        "sha1"
+    );
+}
+
+#[test]
+fn detached_settings_preserve_empty_config_vars_and_reject_relative_without_absolute_cwd() {
+    let empty_global = settings(&[("GIT_CONFIG_GLOBAL", ""), ("XDG_CONFIG_HOME", "")]).unwrap();
+    let empty_detached = empty_global.detached().unwrap();
+    assert_eq!(
+        empty_detached.git.var("GIT_CONFIG_GLOBAL"),
         Some(OsStr::new(""))
     );
+    assert_eq!(
+        empty_detached.git.var("XDG_CONFIG_HOME"),
+        Some(OsStr::new(""))
+    );
+    for key in ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "XDG_CONFIG_HOME"] {
+        let no_cwd = Settings::from_process(
+            BTreeMap::from([(OsString::from(key), OsString::from("rel/cfg"))]),
+            None,
+            OsString::from("/srv/u"),
+            PathBuf::from("/tmp"),
+            &|_| None,
+        )
+        .unwrap();
+        let err = no_cwd.detached().unwrap_err();
+        assert_eq!(err.code().as_str(), "CONFIG", "{key}: {err}");
+    }
 }
 
 #[test]

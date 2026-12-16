@@ -41,14 +41,6 @@ impl ProtocolRule {
             Self::Never
         }
     }
-
-    fn allows(self, origin: ProtocolOrigin) -> bool {
-        match self {
-            Self::Always => true,
-            Self::User => origin == ProtocolOrigin::User,
-            Self::Never => false,
-        }
-    }
 }
 
 pub fn intersect_allow_protocol(raw: &OsStr) -> OsString {
@@ -82,44 +74,84 @@ fn intersect_lists(a: &OsStr, b: &OsStr) -> OsString {
     OsString::from(kept.join(":"))
 }
 
+fn parse_git_int_unit(text: &str) -> Option<(&str, i128)> {
+    let last = text.as_bytes().last().copied()?;
+    let (digits, mult) = match last {
+        b'k' | b'K' => (&text[..text.len() - 1], 1024i128),
+        b'm' | b'M' => (&text[..text.len() - 1], 1024i128 * 1024),
+        b'g' | b'G' => (&text[..text.len() - 1], 1024i128 * 1024 * 1024),
+        _ => (text, 1i128),
+    };
+    (!digits.is_empty()).then_some((digits, mult))
+}
+
+fn parse_git_env_bool(raw: &OsStr) -> Option<bool> {
+    let text = raw.to_str()?;
+    if text.is_empty()
+        || text.eq_ignore_ascii_case("false")
+        || text.eq_ignore_ascii_case("no")
+        || text.eq_ignore_ascii_case("off")
+    {
+        return Some(false);
+    }
+    if text.eq_ignore_ascii_case("true")
+        || text.eq_ignore_ascii_case("yes")
+        || text.eq_ignore_ascii_case("on")
+    {
+        return Some(true);
+    }
+    let (sign, rest) = if let Some(rest) = text.strip_prefix('-') {
+        (-1i128, rest)
+    } else if let Some(rest) = text.strip_prefix('+') {
+        (1i128, rest)
+    } else {
+        (1i128, text)
+    };
+    let (digits, mult) = parse_git_int_unit(rest)?;
+    let magnitude = if let Some(hex) = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
+        if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        i128::from_str_radix(hex, 16).ok()?
+    } else if digits.starts_with('0') && digits.len() > 1 {
+        if !digits.bytes().all(|b| matches!(b, b'0'..=b'7')) {
+            return None;
+        }
+        i128::from_str_radix(digits, 8).ok()?
+    } else {
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse::<i128>().ok()?
+    };
+    let value = magnitude.checked_mul(mult)?.checked_mul(sign)?;
+    if value < i128::from(i64::MIN) || value > i128::from(i64::MAX) {
+        return None;
+    }
+    Some(value != 0)
+}
+
 fn git_protocol_origin(env: &Env) -> ProtocolOrigin {
     let Some(raw) = env.var("GIT_PROTOCOL_FROM_USER") else {
         return ProtocolOrigin::User;
     };
-    let Some(text) = raw.to_str() else {
-        return ProtocolOrigin::Untrusted;
-    };
-    let trimmed = text.trim();
-    if trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case("0")
-        || trimmed.eq_ignore_ascii_case("false")
-        || trimmed.eq_ignore_ascii_case("no")
-        || trimmed.eq_ignore_ascii_case("off")
-    {
-        return ProtocolOrigin::Untrusted;
-    }
-    if trimmed.eq_ignore_ascii_case("1")
-        || trimmed.eq_ignore_ascii_case("true")
-        || trimmed.eq_ignore_ascii_case("yes")
-        || trimmed.eq_ignore_ascii_case("on")
-    {
-        return ProtocolOrigin::User;
-    }
-    if trimmed.parse::<i64>().is_ok_and(|n| n != 0) {
-        ProtocolOrigin::User
-    } else {
-        ProtocolOrigin::Untrusted
+    match parse_git_env_bool(raw) {
+        Some(true) => ProtocolOrigin::User,
+        Some(false) | None => ProtocolOrigin::Untrusted,
     }
 }
 
 pub fn effective_protocol_allow(
     detached: &Env,
     config_rows: &[(OsString, OsString)],
+    endpoint_protocol: Option<&str>,
 ) -> Option<OsString> {
     if let Some(ambient) = detached.var("GIT_ALLOW_PROTOCOL") {
         return Some(intersect_allow_protocol(ambient));
     }
-    let origin = git_protocol_origin(detached);
     let mut default_rule: Option<ProtocolRule> = None;
     let mut per_proto: BTreeMap<String, ProtocolRule> = BTreeMap::new();
     for (key, value) in config_rows {
@@ -128,16 +160,29 @@ pub fn effective_protocol_allow(
         };
         if key_str.eq_ignore_ascii_case("protocol.allow") {
             default_rule = Some(ProtocolRule::parse(value));
-        } else if let Some((section, rest)) = key_str.split_once('.')
-            && section.eq_ignore_ascii_case("protocol")
-            && let Some((proto, var)) = rest.rsplit_once('.')
-            && var.eq_ignore_ascii_case("allow")
-            && !proto.contains('.')
+        } else if key_str.len() > "protocol..allow".len()
+            && key_str
+                .get(..9)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("protocol."))
+            && key_str
+                .get(key_str.len() - 6..)
+                .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".allow"))
         {
             // Git subsection names are case-sensitive: never fold `FILE` into `file`.
+            let proto = &key_str[9..key_str.len() - 6];
             per_proto.insert(proto.to_owned(), ProtocolRule::parse(value));
         }
     }
+    // Only synthesize GIT_ALLOW_PROTOCOL when config enables a non-board protocol with `always`;
+    // otherwise leave it unset so Git enforces `user`/`never` and HTTP redirect rules natively.
+    let non_board_always = default_rule == Some(ProtocolRule::Always)
+        || per_proto.iter().any(|(proto, rule)| {
+            !BOARD_ALLOWED_PROTOCOLS.contains(&proto.as_str()) && *rule == ProtocolRule::Always
+        });
+    if !non_board_always {
+        return None;
+    }
+    let origin = git_protocol_origin(detached);
     let mut kept = Vec::new();
     for proto in BOARD_ALLOWED_PROTOCOLS {
         let builtin = if proto == "file" {
@@ -150,7 +195,14 @@ pub fn effective_protocol_allow(
             .copied()
             .or(default_rule)
             .unwrap_or(builtin);
-        if rule.allows(origin) {
+        let allowed = match rule {
+            ProtocolRule::Always => true,
+            ProtocolRule::User => {
+                origin == ProtocolOrigin::User && endpoint_protocol == Some(proto)
+            }
+            ProtocolRule::Never => false,
+        };
+        if allowed {
             kept.push(proto);
         }
     }
@@ -318,7 +370,25 @@ mod tests {
         assert_eq!(get(&env, "GIT_ALLOW_PROTOCOL"), Some(""));
 
         let clean = env_with(&[]);
-        let rows = vec![
+        // Without a non-board `always` rule, GIT_ALLOW_PROTOCOL stays unset so Git enforces
+        // `never` and `user` (including HTTP redirect downgrade guards) natively.
+        let native_only = vec![
+            (
+                OsString::from("protocol.file.allow"),
+                OsString::from("never"),
+            ),
+            (
+                OsString::from("protocol.http.allow"),
+                OsString::from("user"),
+            ),
+        ];
+        assert_eq!(
+            effective_protocol_allow(&clean, &native_only, Some("https")),
+            None
+        );
+
+        // A non-board `always` rule triggers synthesis without promoting `user`-only protocols.
+        let non_board_always = vec![
             (
                 OsString::from("protocol.file.allow"),
                 OsString::from("never"),
@@ -331,10 +401,14 @@ mod tests {
                 OsString::from("protocol.ext.allow"),
                 OsString::from("always"),
             ),
+            (
+                OsString::from("protocol.http.allow"),
+                OsString::from("user"),
+            ),
         ];
         assert_eq!(
-            effective_protocol_allow(&clean, &rows),
-            Some(OsString::from("git:http:https:ssh"))
+            effective_protocol_allow(&clean, &non_board_always, Some("https")),
+            Some(OsString::from("git:https:ssh"))
         );
         let upper_only = vec![
             (OsString::from("protocol.allow"), OsString::from("never")),
@@ -344,7 +418,7 @@ mod tests {
             ),
         ];
         assert_eq!(
-            effective_protocol_allow(&clean, &upper_only),
+            effective_protocol_allow(&clean, &upper_only, Some("file")),
             Some(OsString::new())
         );
 
@@ -358,25 +432,41 @@ mod tests {
         )
         .unwrap();
         assert_eq!(get(&stripped, "GIT_CONFIG"), None);
+    }
 
-        let user_disabled = env_with(&[("GIT_PROTOCOL_FROM_USER", "0")]);
-        let user_rows = vec![
-            (OsString::from("protocol.allow"), OsString::from("user")),
+    #[test]
+    fn synthesized_user_protocol_follows_git_protocol_from_user_grammar() {
+        let clean = env_with(&[]);
+        // Synthesized `user` endpoint protocol follows Git's exact GIT_PROTOCOL_FROM_USER grammar.
+        let file_user_with_ext_always = vec![
             (
-                OsString::from("protocol.https.allow"),
+                OsString::from("protocol.ext.allow"),
                 OsString::from("always"),
             ),
+            (
+                OsString::from("protocol.file.allow"),
+                OsString::from("user"),
+            ),
         ];
+        for truthy in ["1", "true", "0x1", "1k"] {
+            let env = env_with(&[("GIT_PROTOCOL_FROM_USER", truthy)]);
+            assert_eq!(
+                effective_protocol_allow(&env, &file_user_with_ext_always, Some("file")),
+                Some(OsString::from("file:git:http:https:ssh")),
+                "{truthy}"
+            );
+        }
+        for falsy_or_invalid in ["0", "false", "", "08", " true "] {
+            let env = env_with(&[("GIT_PROTOCOL_FROM_USER", falsy_or_invalid)]);
+            assert_eq!(
+                effective_protocol_allow(&env, &file_user_with_ext_always, Some("file")),
+                Some(OsString::from("git:http:https:ssh")),
+                "{falsy_or_invalid:?}"
+            );
+        }
+        // Even with GIT_PROTOCOL_FROM_USER=1, a `user` protocol is not promoted for another scheme.
         assert_eq!(
-            effective_protocol_allow(&user_disabled, &user_rows),
-            Some(OsString::from("https"))
-        );
-        assert_eq!(
-            effective_protocol_allow(&clean, &user_rows),
-            Some(OsString::from("file:git:http:https:ssh"))
-        );
-        assert_eq!(
-            effective_protocol_allow(&user_disabled, &[]),
+            effective_protocol_allow(&clean, &file_user_with_ext_always, Some("https")),
             Some(OsString::from("git:http:https:ssh"))
         );
     }

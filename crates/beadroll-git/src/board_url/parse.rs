@@ -14,11 +14,72 @@ impl ParsedBoardUrl {
     pub(super) fn is_local_or_file(&self) -> bool {
         matches!(self, Self::FileUrl { .. } | Self::Local(_))
     }
+
+    pub(super) fn protocol_name(&self) -> &'static str {
+        match self {
+            Self::FileUrl { .. } | Self::Local(_) => "file",
+            Self::Network(url) => {
+                if url.starts_with("https://") {
+                    "https"
+                } else if url.starts_with("http://") {
+                    "http"
+                } else if url.starts_with("git://") {
+                    "git"
+                } else {
+                    "ssh"
+                }
+            }
+        }
+    }
 }
 
 pub(super) fn has_control_char(text: &str) -> bool {
     text.chars()
         .any(|ch| ch.is_control() || matches!(ch, '\u{80}'..='\u{9f}'))
+}
+
+pub(super) fn has_connect_bracket_ambiguity(text: &str) -> bool {
+    text.contains("@[")
+}
+
+fn validate_git_decoded_path(path: &str, label: &str) -> Result<(), EndpointError> {
+    if has_connect_bracket_ambiguity(path) {
+        return Err(reject(format!(
+            "{label} board remote path must not contain `@[`"
+        )));
+    }
+    let bytes = path.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%'
+            && let (Some(&hi), Some(&lo)) = (bytes.get(idx + 1), bytes.get(idx + 2))
+            && let (Some(hi), Some(lo)) = (hex_nibble(hi), hex_nibble(lo))
+        {
+            let byte = (hi << 4) | lo;
+            if byte <= 0x1f || byte == 0x7f {
+                return Err(reject(format!(
+                    "{label} board remote path decodes to a control character"
+                )));
+            }
+            decoded.push(byte);
+            idx += 3;
+        } else {
+            decoded.push(bytes[idx]);
+            idx += 1;
+        }
+    }
+    if decoded.windows(2).any(|pair| pair == b"@[") {
+        return Err(reject(format!(
+            "{label} board remote path decodes to ambiguous `@[` host syntax"
+        )));
+    }
+    if std::str::from_utf8(&decoded).is_ok_and(has_control_char) {
+        return Err(reject(format!(
+            "{label} board remote path decodes to a control character"
+        )));
+    }
+    Ok(())
 }
 
 fn has_helper_prefix(text: &str) -> bool {
@@ -102,6 +163,7 @@ fn validate_scp_host(host: &str) -> Result<(), EndpointError> {
         };
         if inner.is_empty()
             || inner.starts_with('-')
+            || (inner.starts_with(':') && !inner.starts_with("::"))
             || inner.contains(['[', ']', '/', '@', '%'])
             || inner.bytes().any(|b| b.is_ascii_whitespace())
         {
@@ -222,6 +284,7 @@ fn parse_scheme_url(text: &str, scheme_end: usize) -> Result<ParsedBoardUrl, End
                 authority
             };
             validate_host_port(host_port, "SSH")?;
+            validate_git_decoded_path(path, "ssh://")?;
             Ok(ParsedBoardUrl::Network(text.to_owned()))
         }
         "git" => {
@@ -237,6 +300,7 @@ fn parse_scheme_url(text: &str, scheme_end: usize) -> Result<ParsedBoardUrl, End
                 return Err(reject("git:// board remote authority or path is invalid"));
             }
             validate_host_port(authority, "git://")?;
+            validate_git_decoded_path(path, "git://")?;
             Ok(ParsedBoardUrl::Network(text.to_owned()))
         }
         "file" => {
@@ -246,6 +310,11 @@ fn parse_scheme_url(text: &str, scheme_end: usize) -> Result<ParsedBoardUrl, End
                 ));
             }
             let decoded_path = decode_file_url_path(rest)?;
+            if has_connect_bracket_ambiguity(&decoded_path) {
+                return Err(reject(
+                    "file:/// board remote path must not contain `@[` host syntax",
+                ));
+            }
             Ok(ParsedBoardUrl::FileUrl { decoded_path })
         }
         _ => Err(reject(
@@ -283,12 +352,17 @@ pub fn parse_board_url(raw: &OsStr) -> Result<ParsedBoardUrl, EndpointError> {
         return parse_scheme_url(text, scheme_end);
     }
     if is_local_path(raw) {
+        if text.starts_with('[') || has_connect_bracket_ambiguity(text) {
+            return Err(reject(
+                "local board remote path uses ambiguous bracketed host syntax",
+            ));
+        }
         return Ok(ParsedBoardUrl::Local(text.to_owned()));
     }
     let Some((user_host, path)) = split_scp(text) else {
         return Err(reject("board remote is not a supported URL or local path"));
     };
-    if path.is_empty() || text.contains(['?', '#']) {
+    if path.is_empty() || text.contains(['?', '#']) || has_connect_bracket_ambiguity(path) {
         return Err(reject("SCP board remote path is invalid"));
     }
     let host = if let Some((user, host)) = user_host.rsplit_once('@') {
@@ -299,4 +373,98 @@ pub fn parse_board_url(raw: &OsStr) -> Result<ParsedBoardUrl, EndpointError> {
     };
     validate_scp_host(host)?;
     Ok(ParsedBoardUrl::Network(text.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_board_url_enforces_scheme_allowlist_and_rejects_helpers_credentials_and_ambiguities() {
+        for valid in [
+            "https://github.com/org/board.git",
+            "http://127.0.0.1:8080/board.git",
+            "ssh://git@github.com/org/board.git",
+            "ssh://git@[::1]:2222/org/board.git",
+            "ssh://git@github.com/org/space%20repo/board.git",
+            "git://example.com/org/board.git",
+            "git@github.com:org/board.git",
+            "git@[::1]:org/board.git",
+            "file:///tmp/board%20repo.git",
+            "/tmp/board.git",
+            "../board.git",
+        ] {
+            assert!(parse_board_url(OsStr::new(valid)).is_ok(), "{valid}");
+        }
+
+        for rejected in [
+            "",
+            "  https://github.com/org/board.git",
+            "https://github.com/org/board.git\n",
+            "ext::sh -c id",
+            "fd::17/repo",
+            "foo::https://github.com/org/board.git",
+            "ftp://example.com/board.git",
+            "file://localhost/tmp/board.git",
+            "file://evil/tmp/board.git",
+            "file://",
+            "file:///tmp/bad%00path",
+            "file:///tmp/bad%ZZpath",
+            "file:///team/%40%5Bnotes%5D/board.git",
+            "file:///team/@[notes]/board.git",
+            "/team/@[notes]/board.git",
+            "[notes]/board.git",
+            "https://user:secret@github.com/org/board.git",
+            "https://token@github.com/org/board.git",
+            "https://github.com/org/board.git?token=secret",
+            "ssh://user:secret@github.com/org/board.git",
+            "user:secret@github.com:org/board.git",
+            "ssh://-oProxyCommand=id@github.com/org/board.git",
+            "ssh://git@-oProxyCommand=id/org/board.git",
+            "ssh://bad user@github.com/org/board.git",
+            "ssh://git@bad host/org/board.git",
+            "-oProxyCommand=id@github.com:org/board.git",
+            "git@-oProxyCommand=id:org/board.git",
+            "bad user@github.com:org/board.git",
+            "git@bad host:org/board.git",
+            "ssh://github.com",
+            "git://git@example.com/org/board.git",
+            "ssh://%2doProxyCommand=id@github.com/org/board.git",
+            "ssh://git@%2doProxyCommand=id/org/board.git",
+            "ssh://git@host%20name/org/board.git",
+            "ssh://git@host%0aname/org/board.git",
+            "ssh://git@host%3a22/org/board.git",
+            "ssh://git@host%2fdir/org/board.git",
+            "ssh://git@github.com/acme/x@[evil.example]/board.git",
+            "ssh://git@github.com/acme/x%40%5Bevil.example%5D/board.git",
+            "ssh://git@github.com/acme/x@%5Bevil.example%5D/board.git",
+            "ssh://git@github.com/acme/bad%0apath/board.git",
+            "git://%2dhost/org/board.git",
+            "git://example.com/acme/x@[evil.example]/board.git",
+            "git://example.com/acme/x%40%5Bevil.example%5D/board.git",
+            "ssh://a@b@github.com/org/board.git",
+            "ssh://git@[::1/org/board.git",
+            "ssh://git@host]/org/board.git",
+            "git@host]name:org/board.git",
+            "git@a@b:org/board.git",
+            "git@%2dhost:org/board.git",
+            "git@github.com:acme/x@[evil.example]:board.git",
+            "[:22]:org/board.git",
+            "git@[:22]:org/board.git",
+            "SSH://git@github.com/org/board.git",
+            "HTTPS://github.com/org/board.git",
+            "FILE:///tmp/board.git",
+            "GIT://example.com/org/board.git",
+        ] {
+            let err = parse_board_url(OsStr::new(rejected)).unwrap_err();
+            assert!(
+                matches!(err, EndpointError::Rejected(_)),
+                "{rejected}: {err:?}"
+            );
+            assert!(
+                !err.to_string().contains("secret"),
+                "rejected error must not leak credentials: {err}"
+            );
+        }
+    }
 }

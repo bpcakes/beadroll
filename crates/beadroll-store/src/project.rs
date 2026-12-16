@@ -68,6 +68,15 @@ pub fn current_project_for_agent(
     deadline: Deadline,
     agent: Option<&str>,
 ) -> Option<String> {
+    current_project_with(original_settings, deadline, agent, || {})
+}
+
+fn current_project_with(
+    original_settings: &Settings,
+    deadline: Deadline,
+    agent: Option<&str>,
+    after_resolve: impl FnOnce(),
+) -> Option<String> {
     let effective_deadline = original_settings.git.deadline().min(deadline);
     if effective_deadline.expired() || original_settings.git.check().is_err() {
         return None;
@@ -79,6 +88,19 @@ pub fn current_project_for_agent(
     if max_slug == 0 {
         return None;
     }
+    let found = resolve_project(original_settings, effective_deadline, max_slug)?;
+    after_resolve();
+    if effective_deadline.expired() || original_settings.git.check().is_err() {
+        return None;
+    }
+    Some(found)
+}
+
+fn resolve_project(
+    original_settings: &Settings,
+    effective_deadline: Deadline,
+    max_slug: usize,
+) -> Option<String> {
     if let Some(overridden) = original_settings
         .var("BEAD_PROJECT")
         .and_then(OsStr::to_str)
@@ -113,7 +135,7 @@ pub fn current_project_for_agent(
         && let Some(project) = config.project()
         && let Some(slug) = slugify_project(project, max_slug)
     {
-        return bounded.check().ok().map(|()| slug);
+        return Some(slug);
     }
     if bounded.check().is_err() {
         return None;
@@ -277,12 +299,28 @@ mod tests {
             current_project(&cancelled_env, Deadline::after(Duration::from_secs(10))),
             None
         );
-        let mut tighter_expired = s;
+        let mut tighter_expired = s.clone();
         tighter_expired.git = tighter_expired
             .git
             .with_deadline(expired, Arc::new(Cancel::new().unwrap()));
         assert_eq!(
             current_project(&tighter_expired, Deadline::after(Duration::from_secs(10))),
+            None
+        );
+
+        // Cancellation after git returns still discards origin/basename results at the final gate.
+        let late_cancel = Arc::new(Cancel::new().unwrap());
+        let mut cancellable = s;
+        cancellable.git = cancellable
+            .git
+            .with_deadline(Deadline::Never, Arc::clone(&late_cancel));
+        assert_eq!(
+            current_project_with(
+                &cancellable,
+                Deadline::after(Duration::from_secs(10)),
+                None,
+                || late_cancel.cancel(),
+            ),
             None
         );
     }

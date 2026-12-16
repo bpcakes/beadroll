@@ -171,14 +171,17 @@ impl Settings {
             })
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
-        if self.cwd.is_absolute() {
-            for key in ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"] {
-                if let Some(value) = vars.get_mut(OsStr::new(key))
-                    && !value.is_empty()
-                    && !value.as_bytes().starts_with(b"/")
-                {
-                    *value = join_path(&self.cwd, value).into_os_string();
+        for key in ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "XDG_CONFIG_HOME"] {
+            if let Some(value) = vars.get_mut(OsStr::new(key))
+                && !value.is_empty()
+                && !value.as_bytes().starts_with(b"/")
+            {
+                if !self.cwd.is_absolute() {
+                    return Err(Error::Config(format!(
+                        "{key} must be an absolute path when the working directory is unavailable"
+                    )));
                 }
+                *value = join_path(&self.cwd, value).into_os_string();
             }
         }
         let root = PathBuf::from("/");
