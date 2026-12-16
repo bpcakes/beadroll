@@ -1,4 +1,5 @@
 mod actor;
+pub mod boards;
 mod discover;
 mod elsewhere;
 mod error;
@@ -23,6 +24,13 @@ mod workspace;
 
 pub use actor::{Actor, Holder, Label, OtherThreads, detect_actor, nearest_harness};
 pub use beadroll_core::configuration::Configuration;
+pub use boards::{
+    BoardBinding, BoardMeta, BoardRegistry, BoardRegistryLock, BoardStore, BoardTransportLock,
+    BoardWsLock, ForceMode, ForgetTarget, InstallOutcome, InstallRequest, LeaveOutcome,
+    PublishedPin, PublishedState, ReattachRequest, RegistryEntry, SegmentDigest, SetDefault,
+    StagedBoardDir, UncertainPush, boards_root, default_alias_for_remote, forget_board,
+    git_blob_oid, leave_alias, list_retained_stores, parse_store_dir_name, reattach_retained_store,
+};
 pub use discover::{
     derived_shaped, find_workspace, moved_workspaces, origin_name, tracked_config_warning,
     workspaces_named,

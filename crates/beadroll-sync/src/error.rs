@@ -26,7 +26,11 @@ pub enum Error {
     #[error("{0}")]
     ManifestMissing(String),
     #[error("{message}")]
-    WorkspaceMismatch { message: String, found: Value },
+    WorkspaceMismatch {
+        message: String,
+        found: Value,
+        adopt_eligible: bool,
+    },
     #[error("{0}")]
     FormatUnsupported(String),
     #[error("{0}")]

@@ -1,5 +1,7 @@
-use super::Workspace;
-use crate::fs::LockedFile;
+use beadroll_git::{Cancel, Deadline};
+
+use super::{Workspace, WorkspaceKind};
+use crate::fs::{LockCreate, LockIdentity, LockedFile};
 use crate::{Error, layout, private_dir, private_dirs};
 
 #[derive(Debug)]
@@ -25,6 +27,12 @@ impl Workspace {
     /// ```
     pub fn lock(&self) -> Result<WorkspaceLock<'_>, Error> {
         let lock_path = self.dir.join(layout::LOCK);
+        if self.kind == WorkspaceKind::Board {
+            return Err(Error::io_message(format!(
+                "board store lock must be opened non-creating via BoardStore::lock_ws: {}",
+                lock_path.display()
+            )));
+        }
         if self.holding() {
             return Err(Error::io_message(format!(
                 "store lock is already held by this workspace handle: {}",
@@ -44,6 +52,52 @@ impl Workspace {
             _file: file,
         })
     }
+
+    pub(crate) fn lock_board_existing(
+        &self,
+        deadline: Deadline,
+        cancel: Option<&Cancel>,
+    ) -> Result<WorkspaceLock<'_>, Error> {
+        let lock_path = self.dir.join(layout::LOCK);
+        if self.kind != WorkspaceKind::Board {
+            return Err(Error::io_message(format!(
+                "non-creating board lock requires a board workspace: {}",
+                lock_path.display()
+            )));
+        }
+        if self.holding() {
+            return Err(Error::io_message(format!(
+                "store lock is already held by this workspace handle: {}",
+                lock_path.display()
+            )));
+        }
+        let file =
+            match LockedFile::open_until(&lock_path, LockCreate::ExistingOnly, deadline, cancel) {
+                Ok(file) => file,
+                Err(Error::Io(io)) if io.errno == Some(libc_enoent()) => {
+                    return Err(Error::NotJoined(format!(
+                        "board store lock is gone: {}",
+                        lock_path.display()
+                    )));
+                }
+                Err(error) => return Err(error),
+            };
+        if file.verify_path(&lock_path)? == LockIdentity::UnlinkedOrReplaced {
+            return Err(Error::NotJoined(format!(
+                "board store lock was unlinked or replaced: {}",
+                lock_path.display()
+            )));
+        }
+        self.enter_guarded_lock();
+        Ok(WorkspaceLock {
+            workspace: self,
+            _file: file,
+        })
+    }
+}
+
+fn libc_enoent() -> i32 {
+    rustix::io::Errno::NOENT.raw_os_error()
 }
 
 impl Drop for WorkspaceLock<'_> {

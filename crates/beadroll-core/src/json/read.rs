@@ -19,6 +19,10 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed, ParseError> {
     deserialize(bytes).map(|value| Parsed { value })
 }
 
+pub fn parse_strict(bytes: &[u8]) -> Result<Parsed, ParseError> {
+    deserialize::<StrictValue>(bytes).map(|StrictValue(value)| Parsed { value })
+}
+
 pub(crate) fn deserialize<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, ParseError> {
     serde_json::from_slice(bytes).map_err(|error| ParseError(error.to_string()))
 }
@@ -81,6 +85,77 @@ impl<'de> Visitor<'de> for ValueVisitor {
     fn visit_map<A: MapAccess<'de>>(self, mut members: A) -> Result<Value, A::Error> {
         let mut out = Object::with_capacity(members.size_hint().unwrap_or(0));
         while let Some((key, value)) = members.next_entry::<String, Value>()? {
+            out.insert(key, value);
+        }
+        Ok(Value::Object(Box::new(out)))
+    }
+}
+
+struct StrictValue(Value);
+
+impl<'de> Deserialize<'de> for StrictValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<StrictValue, D::Error> {
+        deserializer
+            .deserialize_any(StrictValueVisitor)
+            .map(StrictValue)
+    }
+}
+
+struct StrictValueVisitor;
+
+impl<'de> Visitor<'de> for StrictValueVisitor {
+    type Value = Value;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON value without duplicate object keys")
+    }
+
+    fn visit_bool<E>(self, flag: bool) -> Result<Value, E> {
+        Ok(Value::Bool(flag))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
+        Ok(Value::Int(Int::from(value)))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
+        Ok(Value::Int(Int::from_u64(value)))
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Value, E> {
+        if value.is_finite() {
+            Ok(Value::Float(value))
+        } else {
+            Err(E::custom("a number beyond a float"))
+        }
+    }
+
+    fn visit_str<E>(self, text: &str) -> Result<Value, E> {
+        Ok(Value::Str(text.to_owned()))
+    }
+
+    fn visit_string<E>(self, text: String) -> Result<Value, E> {
+        Ok(Value::Str(text))
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Value, A::Error> {
+        let mut out = Vec::with_capacity(items.size_hint().unwrap_or(0));
+        while let Some(StrictValue(item)) = items.next_element()? {
+            out.push(item);
+        }
+        Ok(Value::Array(out))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut members: A) -> Result<Value, A::Error> {
+        let mut out = Object::with_capacity(members.size_hint().unwrap_or(0));
+        while let Some((key, StrictValue(value))) = members.next_entry::<String, StrictValue>()? {
+            if out.contains_key(&key) {
+                return Err(serde::de::Error::custom(format!("duplicate key `{key}`")));
+            }
             out.insert(key, value);
         }
         Ok(Value::Object(Box::new(out)))
@@ -193,5 +268,13 @@ mod tests {
         assert_eq!(message(b""), "EOF while parsing a value at line 1 column 0");
         assert_eq!(message(b"[1,]"), "trailing comma at line 1 column 4");
         assert_eq!(message(b"\n\n  ]"), "expected value at line 3 column 3");
+    }
+
+    #[test]
+    fn parse_strict_rejects_duplicate_keys_at_any_depth() {
+        assert!(parse_strict(b"{\"a\":1,\"b\":[{\"c\":2}]}").is_ok());
+        assert!(parse_strict(b"{\"a\":1,\"a\":2}").is_err());
+        assert!(parse_strict(b"{\"a\":{\"x\":1,\"x\":2}}").is_err());
+        assert!(parse_strict(b"[{\"k\":1,\"k\":2}]").is_err());
     }
 }

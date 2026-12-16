@@ -327,6 +327,7 @@ fn adopt_published(
 ) -> Result<Option<Workspace>, Error> {
     let Error::WorkspaceMismatch {
         found: Value::Str(found),
+        adopt_eligible: true,
         ..
     } = error
     else {
