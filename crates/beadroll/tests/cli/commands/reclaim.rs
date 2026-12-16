@@ -3,7 +3,7 @@ use std::fs;
 use beadroll_test_support::{Json, Machine, json_find, json_ids, parse_json};
 
 use super::claims_git::{merge_no_ff, work_on_branch};
-use super::fixtures::{count, local_tracker, ops, validation_errors};
+use super::fixtures::{count, empty_commit, local_tracker, ops, validation_errors};
 use crate::fixtures::{
     confirmed_attempts, crash_after_push, pending_attempts, pending_receipts, remote_kinds,
 };
@@ -235,6 +235,91 @@ fn git_filters_intersect_ids_and_idle_time_and_keep_the_previous_work_tip() {
 }
 
 #[test]
+fn reclaim_retains_a_verified_merge_after_the_last_tracker_write() {
+    let (_sandbox, a) = crate::rust_only_tracker("observed");
+    let key = a.create("work after claiming");
+    a.git(&["checkout", "-q", "-b", "feat/late"]);
+    hold(&a, &key, "builder");
+    empty_commit(a.checkout(), "work completed");
+    let commit = a.git(&["rev-parse", "HEAD"]);
+    let merge = merge_no_ff(&a, "feat/late");
+    let result = a.expect_json(["reclaim", "--landed", "--apply", "-r", "merged"]);
+    assert_eq!(
+        result["issues"][0]["git"]["observed_commit"].as_str(),
+        Some(commit.as_str())
+    );
+    a.git(&["branch", "-D", "feat/late"]);
+    let ready = a.expect_json(["ready"]);
+    let work = &json_find(&ready, "id", &key)["landed"];
+    assert_eq!(work["commit"].as_str(), Some(commit.as_str()));
+    assert_eq!(work["merge_commit"].as_str(), Some(merge.as_str()));
+    assert_eq!(a.expect_json(["claim", "--next"]), Json::Array(Vec::new()));
+}
+
+#[test]
+fn a_reclaimers_comment_does_not_replace_the_released_work() {
+    let (sandbox, a) = crate::rust_only_tracker("handoff");
+    let key = a.create("finished");
+    let commit = work_on_branch(&a, "builder", &key, "feat/merged");
+    merge_no_ff(&a, "feat/merged");
+    a.git(&["branch", "-D", "feat/merged"]);
+    a.bead(["reclaim", &key, "-r", "finished"]);
+    a.bead(["comments", "add", &key, "checking the handoff"]);
+    let b = crate::rust_only(&sandbox, "reader").synced();
+    assert_eq!(b.show(&key), a.show(&key));
+    let ready = a.expect_json(["ready"]);
+    let work = &json_find(&ready, "id", &key)["landed"];
+    assert_eq!(work["commit"].as_str(), Some(commit.as_str()));
+    assert_eq!(a.expect_json(["claim", "--next"]), Json::Array(Vec::new()));
+}
+
+#[test]
+fn idle_follows_a_named_owner_across_threads_and_machines() {
+    let (sandbox, a) = crate::rust_only_tracker("names");
+    let active = a.create("active elsewhere");
+    let idle = a.create("no recent activity");
+    let other = a.create("unrelated");
+    for (key, name) in [(&active, "alice"), (&idle, "bob")] {
+        a.cmd(["claim", key, "--actor", name])
+            .thread(name)
+            .failpoints("clock@always=offset(-3d)")
+            .expect_json();
+    }
+    a.cmd([
+        "comments",
+        "add",
+        &other,
+        "different owner",
+        "--actor",
+        "carol",
+    ])
+    .thread("bob")
+    .expect_json();
+    let b = crate::rust_only(&sandbox, "elsewhere").synced();
+    b.cmd(["comments", "add", &other, "working", "--actor", "alice"])
+        .thread("another")
+        .expect_json();
+    let args = ["reclaim", "--idle", "1d", "-r", "inactive", "--apply"];
+    let preview = a.expect_json(&args[..5]);
+    assert_eq!(json_ids(&preview["issues"]), [idle.as_str()]);
+    let claims = a.expect_json(["claims"]);
+    let rows = &claims["claims"];
+    assert_eq!(
+        json_find(rows, "id", &idle)["last_activity"],
+        preview["issues"][0]["last_activity"]
+    );
+    assert!(
+        json_find(rows, "id", &active)["idle_minutes"]
+            .as_i64()
+            .unwrap()
+            < 1440
+    );
+    let selected = a.expect_json(args);
+    assert_eq!(json_ids(&selected["issues"]), [idle.as_str()]);
+    assert_eq!(a.show(&active)["claim"]["owner"].as_str(), Some("alice"));
+}
+
+#[test]
 fn idle_uses_the_holders_latest_activity_anywhere_and_retry_keeps_the_accepted_selection() {
     let (sandbox, a) = crate::rust_only_tracker("idle");
     let old = a.create("abandoned");
@@ -264,6 +349,8 @@ fn idle_uses_the_holders_latest_activity_anywhere_and_retry_keeps_the_accepted_s
     let tip = sandbox.journal_tip();
     let preview = a.expect_json(&args[..5]);
     assert_eq!(json_ids(&preview["issues"]), [later.as_str()]);
+    assert!(pending_attempts(&a).is_empty());
+    assert!(a.show(&old).get("unconfirmed").is_none());
     assert_eq!(pending_receipts(&a).len(), 1);
     let retried = a.expect_json(args);
     assert_eq!(json_ids(&retried["issues"]), [old.as_str()]);

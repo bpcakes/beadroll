@@ -4,7 +4,7 @@ use std::ffi::{OsStr, OsString};
 use beadroll_core::code::Code;
 use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
-use beadroll_core::json::Fields;
+use beadroll_core::json::{Fields, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::state::{Claim, Issue, State};
 use beadroll_store::{ClaimGitStatus, Label, Settings, replica_id, view_after_write};
@@ -61,10 +61,27 @@ impl Candidate {
             uid: issue.uid(),
             claim: held.id,
             owner: held.owner.to_string(),
-            activity: ClaimActivity::for_claim(st, held),
+            activity: ClaimActivity::for_owner(st, held),
             branch: claim_query(issue).branch.map(str::to_owned),
             git: None,
         }
+    }
+
+    fn release_place(&self, issue: &Issue) -> Option<Value> {
+        // A branch can land after the holder's last tracker write.
+        let commit = match self.git.as_ref().map(|git| &git.status) {
+            Some(ClaimGitStatus::Landed {
+                observed_commit: Some(tip),
+                ..
+            }) => tip.as_str(),
+            _ => issue.confirmed_work_tip()?.commit,
+        };
+        Some(
+            Fields::new()
+                .with("branch", self.branch.as_deref())
+                .with("commit", commit)
+                .into_value(),
+        )
     }
 }
 
@@ -147,19 +164,16 @@ impl Selection<'_> {
             {
                 continue;
             }
-            if self.args.landed || self.args.not_local {
-                queries.push(claim_query(issue));
-            }
+            queries.push(claim_query(issue));
             candidates.push(candidate);
         }
-        if !queries.is_empty() {
-            let Some(report) = git_report(settings, &queries) else {
-                return Ok(Vec::new());
-            };
+        let filter_git = self.args.landed || self.args.not_local;
+        if let Some(report) = git_report(settings, &queries) {
             for ((candidate, query), status) in
                 candidates.iter_mut().zip(queries).zip(report.statuses)
             {
-                if matches!(status, ClaimGitStatus::Landed { .. }) && self.args.landed
+                if !filter_git
+                    || matches!(status, ClaimGitStatus::Landed { .. }) && self.args.landed
                     || status == ClaimGitStatus::NotLocal && self.args.not_local
                 {
                     candidate.git = Some(ClaimGitView {
@@ -168,6 +182,8 @@ impl Selection<'_> {
                     });
                 }
             }
+        }
+        if filter_git {
             candidates.retain(|candidate| candidate.git.is_some());
         }
         for candidate in &candidates {
@@ -356,12 +372,7 @@ pub(crate) fn reclaim(ctx: &Context<'_>, args: &ReclaimArgs, now: f64) -> Result
                 let claim = emitter.emit_at(OpName::Claim, Some(uid), data.values, None, None)?;
                 let release = Payload::ending(Some(reason), Some(claim));
                 // Carry the holder's last work through the pair, never the operator's checkout.
-                let place = issue.confirmed_work_tip().map(|tip| {
-                    Fields::new()
-                        .with("branch", tip.branch)
-                        .with("commit", tip.commit)
-                        .into_value()
-                });
+                let place = candidate.release_place(issue);
                 emitter.emit_at(OpName::Release, Some(uid), release.values, None, place)?;
             }
             Ok(candidates)

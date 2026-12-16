@@ -7,7 +7,7 @@ use crate::json::Value;
 use crate::op::{Claiming, Ending, IntegerField, OpName};
 use crate::state::{
     Claim, ClaimEnding, EndedClaim, Issue, LostClaim, PlacedTip, Provisional, ReleasedOffline,
-    ReopenNote, Target, ValueField,
+    ReopenNote, Target, ValueField, actor_of,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,10 +125,13 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
     }
     if let Some(held) = c.claim.filter(|held| Some(held.id) == named_id) {
         let before = assignee_before(issue);
-        let owner = issue
-            .claim
-            .as_ref()
-            .map_or_else(|| c.name(c.who), |claim| Arc::clone(&claim.owner));
+        let owner = match c.event.reclaimed.and_then(|id| c.k.events.get(&id)) {
+            Some(prior) => c.name(&actor_of(prior)),
+            None => issue
+                .claim
+                .as_ref()
+                .map_or_else(|| c.name(c.who), |claim| Arc::clone(&claim.owner)),
+        };
         if held.mine {
             issue.work.record_confirmed(c.eid, c.place);
         }

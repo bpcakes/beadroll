@@ -30,6 +30,7 @@ impl Batch {
                 event,
                 inert,
                 superseded,
+                reclaimed: None,
                 names,
             },
             &mut (),

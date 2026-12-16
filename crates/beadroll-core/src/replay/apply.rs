@@ -25,6 +25,7 @@ pub(super) struct Doing<'a> {
     pub(super) id: EventId,
     pub(super) trace: &'a Event,
     pub(super) what: &'a Rest,
+    pub(super) reclaimed: Option<EventId>,
 }
 
 #[derive(Debug, Default)]

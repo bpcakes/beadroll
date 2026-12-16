@@ -197,15 +197,19 @@ bead reclaim app-zs43 --expect-owner "$owner" -r "confirmed the session ended"
 IDs, supply a filter. Filter-only commands preview the selection unless you
 add `--apply`. Every invocation needs a reason and a reachable coordination
 remote. Previews fetch the journal without publishing. Applying a selection
-returns all matching issues to the queue in one conditional push, restoring
-their previous assignees and retaining the holders' recorded work tips.
+returns all matching issues to the queue in one conditional push and restores
+their previous assignees. It keeps the holder's recorded work tip or a later
+branch tip that Git verifies has landed. A handoff comment by the operator
+leaves that work tip intact.
 
 - `--landed` and `--not-local` use the local Git checks from `bead claims`.
   Giving both matches either status. A branch missing here may still be
   active on another machine.
 - `--idle 30m`, `--idle 12h`, or `--idle 7d` requires at least that much time
-  since the holder's last activity anywhere in this tracker. Filters narrow
-  any IDs you supply. JSON reports `dry_run`, `count`, and `issues`.
+  since the holder's last activity anywhere in this tracker. Both `claims`
+  and `reclaim` count activity under the same explicit `--actor` name across
+  machines and threads. Filters narrow any IDs you supply. JSON reports
+  `dry_run`, `count`, and `issues`.
 - `--expect-owner OWNER` works with `takeover`, `reclaim`, `close`, `reopen`,
   and `delete`. An absent or different confirmed owner fails the batch with
   `EXPECTATION_MISMATCH`, even with `--force`. Matching the owner leaves the

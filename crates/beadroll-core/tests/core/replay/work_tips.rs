@@ -1,3 +1,5 @@
+mod reclaim;
+
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::projection::{Extended, Projection, Record, decode_state, project};
 use beadroll_core::state::{ClaimLocation, WorkTip};
@@ -440,55 +442,5 @@ fn provisional_work_in_place_removal_and_close_preserve_sorted_tips() {
                 commit: &format!("c{idx}"),
             })
         );
-    }
-}
-
-#[test]
-fn reclaim_supersedes_an_offline_ending_on_either_side_of_the_pair() {
-    for ending in ["close", "release"] {
-        for (old, take, release) in [(3, 4, 5), (4, 3, 5), (5, 3, 4)] {
-            let mut events = base_events();
-            let place = at("feat/old", "worked");
-            events.push(placed(
-                event(2, "a", "holder", &[1], "claim", claim_online(1)),
-                Some(place.clone()),
-            ));
-            events.push(event(old, "a", "holder", &[2], ending, json!({"claim": (id(2))})).json());
-            let mut input = journal(&events);
-            input.add(
-                event(take, "b", "operator", &[2], "claim", takeover(&id(2), 2)).json(),
-                "b",
-                "reclaim",
-                JournalOrder::Attempt,
-            );
-            input.add(
-                placed(
-                    event(
-                        release,
-                        "b",
-                        "operator",
-                        &[take],
-                        "release",
-                        json!({"claim": (id(take))}),
-                    ),
-                    Some(place),
-                ),
-                "b",
-                "reclaim",
-                JournalOrder::Attempt,
-            );
-            let st = beadroll_core::replay::replay(input).unwrap();
-            let issue = st.issue(uid(1)).unwrap();
-            assert!(issue.hydrated().unwrap().is_stale(uid(old)));
-            assert_eq!(issue.status(), "open");
-            assert!(issue.claim().is_none());
-            assert_eq!(
-                issue.released_work_tip(),
-                Some(WorkTip {
-                    branch: Some("feat/old"),
-                    commit: "worked"
-                })
-            );
-        }
     }
 }

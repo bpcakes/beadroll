@@ -142,6 +142,7 @@ pub fn preview_ownership(ws: &Workspace, named: Option<&OsStr>) -> Result<Option
         let result = with_lock_deferred(ws, |_, deferred| {
             let tip = link.fetch()?;
             let merged = link.merge_from(tip.as_ref(), deferred)?;
+            drop_confirmed_pending(&merged.facts.confirmed_pending)?;
             note_fetched(ws, &remote, named, &merged.facts.remote_counts);
             merged.state.release_for_replacement().ok_or_else(|| {
                 Error::Validation("missing projection after fetching claims".to_owned())

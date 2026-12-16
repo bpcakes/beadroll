@@ -69,16 +69,6 @@ pub(crate) struct ClaimActivity {
 }
 
 impl ClaimActivity {
-    fn for_claim(st: &State, held: &Claim) -> Self {
-        Self::for_thread(
-            st,
-            &held.machine,
-            held.agent.as_deref(),
-            held.thread.as_deref(),
-            held.id,
-        )
-    }
-
     pub(crate) fn for_thread(
         st: &State,
         machine: &str,
@@ -230,7 +220,7 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Reply, Failure> {
             .cloned()
             .unwrap_or(Value::Null);
         if let Some(held) = issue.claim() {
-            let activity = ClaimActivity::for_claim(&st, held);
+            let activity = ClaimActivity::for_owner(&st, held);
             let machine = machine_name(&aliases, &held.machine);
             let place = claim_query(issue);
             entries.push(ClaimEntry::Confirmed(Box::new(ConfirmedClaim {
