@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/lean.yml
+      - crates/beadroll-core/src/journal.rs
+      - crates/beadroll-core/src/journal/event.rs
       - proofs/**
       - crates/beadroll-core/src/order.rs
       - crates/beadroll-core/src/journal/settled.rs
