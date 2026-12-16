@@ -1,7 +1,94 @@
 use super::{
-    JournalOrder, Projection, WorkTip, at, base_events, claim_online, event, extend_with, id,
-    journal, json, placed, project, takeover, uid,
+    JournalOrder, Json, Projection, WorkTip, at, base_events, claim_offline, claim_online, event,
+    extend_with, id, journal, json, placed, project, takeover, uid,
 };
+
+fn operator() -> Json {
+    json!({"agent": "test", "name": "operator"})
+}
+
+fn unplaced_reclaim(events: &[Json], take: u64, release: u64) -> beadroll_core::state::State {
+    let mut input = journal(events);
+    for action in [
+        event(take, "b", "op", &[2], "claim", takeover(&id(2), 2)),
+        event(
+            release,
+            "b",
+            "op",
+            &[take],
+            "release",
+            json!({"claim": (id(take)), "reason": "continuing"}),
+        ),
+    ] {
+        input.add(
+            action.actor(operator()).json(),
+            "b",
+            "reclaim",
+            JournalOrder::Attempt,
+        );
+    }
+    beadroll_core::replay::replay(input).unwrap()
+}
+
+#[test]
+fn operator_activity_during_an_unplaced_reclaim_never_becomes_the_holders_work() {
+    for prior in [None, Some(at("feat/old", "worked"))] {
+        let mut events = base_events();
+        events.push(placed(
+            event(2, "a", "holder", &[1], "claim", claim_online(1)),
+            prior.clone(),
+        ));
+        events.push(placed(
+            event(4, "c", "op", &[2], "comment", json!({"text": "note"})).actor(operator()),
+            Some(at("main", "operator")),
+        ));
+        events.push(placed(
+            event(
+                5,
+                "c",
+                "op",
+                &[4],
+                "set",
+                json!({"fields": {"title": "updated"}}),
+            )
+            .actor(operator()),
+            Some(at("feat/old", "operator")),
+        ));
+        let st = unplaced_reclaim(&events, 3, 6);
+        let issue = st.issue(uid(1)).unwrap();
+        assert!(st.integrity().is_empty());
+        assert_eq!(issue.hydrated().unwrap().comments().len(), 1);
+        assert_eq!(issue.title(), "updated");
+        assert_eq!(issue.status(), "open");
+        assert_eq!(
+            issue.released_work_tip(),
+            prior.as_ref().and_then(WorkTip::of)
+        );
+    }
+}
+
+#[test]
+fn concurrent_offline_work_by_the_operator_survives_the_reclaim_pair() {
+    for (offline, take, release) in [(3, 4, 5), (4, 3, 5), (5, 3, 4)] {
+        let mut events = base_events();
+        events.push(event(2, "a", "holder", &[1], "claim", claim_online(1)).json());
+        events.push(placed(
+            event(offline, "c", "op", &[1], "claim", claim_offline(1)).actor(operator()),
+            Some(at("feat/offline", "provisional")),
+        ));
+        let st = unplaced_reclaim(&events, take, release);
+        let issue = st.issue(uid(1)).unwrap();
+        assert!(st.integrity().is_empty());
+        assert!(issue.claim().is_none());
+        assert_eq!(issue.provisional_claims().len(), 1);
+        assert_eq!(issue.provisional_claims()[0].id, uid(offline));
+        assert_eq!(
+            issue.provisional_work_tip(uid(offline)).unwrap().commit,
+            "provisional"
+        );
+        assert!(issue.released_work_tip().is_none());
+    }
+}
 
 #[test]
 fn reclaim_supersedes_an_offline_ending_on_either_side_of_the_pair() {

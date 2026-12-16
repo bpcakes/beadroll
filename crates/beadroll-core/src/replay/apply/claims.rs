@@ -46,7 +46,7 @@ pub(super) fn claim(
 ) -> Result<bool, &'static str> {
     let who = c.who;
     if claiming.provisional() {
-        if c.claim.is_some_and(|held| held.mine) {
+        if c.claim.is_some_and(Held::owns_work) {
             issue.work.record_confirmed(c.eid, c.place);
         } else {
             remove_provisional_for_owner(issue, who);
@@ -72,6 +72,13 @@ pub(super) fn claim(
             Some(held) => held.assignee_before.clone(),
             None => issue.get(Field::Assignee).cloned().unwrap_or(Value::Null),
         };
+        // The temporary takeover never promotes the operator's offline work.
+        let tip = if c.event.reclaimed(c.eid).is_some() {
+            issue.work.take_confirmed()
+        } else {
+            remove_provisional_for_owner(issue, who);
+            PlacedTip::new(c.eid, c.place)
+        };
         end_claim(c, issue, ClaimEnding::Takeover, claiming.reason.as_deref());
         let given = claiming
             .generation
@@ -93,11 +100,10 @@ pub(super) fn claim(
             where_: c.place.cloned(),
             assignee_before,
         }));
-        remove_provisional_for_owner(issue, who);
-        issue.work.start_confirmed(c.eid, c.place);
+        issue.work.start_confirmed(c.eid, tip);
         c.write_status(issue, "in_progress", None, &[]);
         c.write(issue, ValueField::ASSIGNEE, Value::from(who), &[]);
-    } else if c.claim.is_some_and(|held| !held.mine) {
+    } else if c.claim.is_some_and(|held| !held.owns_work()) {
         let held_by =
             (issue.claim.as_ref()).map_or_else(|| c.name(""), |held| Arc::clone(&held.owner));
         issue.lost(LostClaim {
@@ -125,7 +131,7 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
     }
     if let Some(held) = c.claim.filter(|held| Some(held.id) == named_id) {
         let before = assignee_before(issue);
-        let owner = match c.event.reclaimed.and_then(|id| c.k.events.get(&id)) {
+        let owner = match held.reclaimed_from.and_then(|id| c.k.events.get(&id)) {
             Some(prior) => c.name(&actor_of(prior)),
             None => issue
                 .claim

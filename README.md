@@ -198,9 +198,13 @@ IDs, supply a filter. Filter-only commands preview the selection unless you
 add `--apply`. Every invocation needs a reason and a reachable coordination
 remote. Previews fetch the journal without publishing. Applying a selection
 returns all matching issues to the queue in one conditional push and restores
-their previous assignees. It keeps the holder's recorded work tip or a later
-branch tip that Git verifies has landed. A handoff comment by the operator
-leaves that work tip intact.
+their previous assignees. If you also hold a provisional claim on an issue,
+filters skip it and an explicit ID requires you to release your provisional
+claim first.
+
+Reclaim keeps the holder's recorded work tip. When location capture is
+enabled, it can record a later branch tip that Git verifies has landed.
+A handoff comment by the operator leaves that work tip intact.
 
 - `--landed` and `--not-local` use the local Git checks from `bead claims`.
   Giving both matches either status. A branch missing here may still be

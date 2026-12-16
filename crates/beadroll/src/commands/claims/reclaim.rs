@@ -157,6 +157,15 @@ impl Selection<'_> {
                 }
                 continue;
             }
+            if me.holds_provisionally(issue) {
+                if explicit {
+                    return Err(Failure::new(
+                        Code::Validation,
+                        format!("release your provisional claim on {} first", issue.key()),
+                    ));
+                }
+                continue;
+            }
             let candidate = Candidate::new(st, issue, held);
             if self
                 .idle

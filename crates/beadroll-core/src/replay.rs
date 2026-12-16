@@ -47,7 +47,7 @@ pub(crate) struct Replayed {
 
 struct Takeovers {
     superseded: HashSet<EventId>,
-    reclaimed: HashMap<usize, EventId>,
+    reclaims: HashMap<EventId, EventId>,
     awaiting: bool,
 }
 
@@ -255,7 +255,7 @@ fn settle_takeovers(
 ) -> Takeovers {
     let what = |at: usize| applying.get(at).and_then(Option::as_deref);
     let mut superseded = HashSet::new();
-    let mut reclaimed = HashMap::new();
+    let mut reclaims = HashMap::new();
     let mut awaiting = false;
     for &at in ordered {
         let Some(event) = what(at) else {
@@ -265,8 +265,8 @@ fn settle_takeovers(
             continue;
         }
         if let Op::Release(ending) = &event.op {
-            if let Some(old) = reclaim::prior_claim(k, at, event, ending, what) {
-                reclaimed.insert(at, old);
+            if let Some((takeover, prior)) = reclaim::pair(k, at, event, ending, what) {
+                reclaims.insert(takeover, prior);
             }
             continue;
         }
@@ -314,7 +314,7 @@ fn settle_takeovers(
     }
     Takeovers {
         superseded,
-        reclaimed,
+        reclaims,
         awaiting,
     }
 }
@@ -325,7 +325,7 @@ pub(super) struct ApplyStep<'a> {
     pub(super) event: &'a Rest,
     pub(super) inert: Option<&'a String>,
     pub(super) superseded: &'a HashSet<EventId>,
-    pub(super) reclaimed: Option<EventId>,
+    pub(super) reclaims: Option<&'a HashMap<EventId, EventId>>,
     pub(super) names: &'a Names,
 }
 
@@ -350,7 +350,7 @@ fn apply_all<O: StepObserver>(
                 event: &event,
                 inert: inert.get(&at),
                 superseded: &takeovers.superseded,
-                reclaimed: takeovers.reclaimed.get(&at).copied(),
+                reclaims: Some(&takeovers.reclaims),
                 names: &names,
             },
             observer,
@@ -370,7 +370,7 @@ fn apply_one<O: StepObserver>(
         event,
         inert,
         superseded,
-        reclaimed,
+        reclaims,
         names,
     } = step;
     let Some((&id, trace)) = k.events.get_index(at) else {
@@ -414,7 +414,7 @@ fn apply_one<O: StepObserver>(
         id,
         trace,
         what: event,
-        reclaimed,
+        reclaims,
     };
     let applied = apply::apply_event(st, k, &doing, names, &who, &when, superseded)?;
     let target = uid.and_then(Target::id);

@@ -1,6 +1,6 @@
 use std::fs;
 
-use beadroll_test_support::{Json, Machine, json_find, json_ids, parse_json};
+use beadroll_test_support::{Json, Machine, json, json_find, json_ids, json_line, parse_json};
 
 use super::claims_git::{merge_no_ff, work_on_branch};
 use super::fixtures::{count, empty_commit, local_tracker, ops, validation_errors};
@@ -118,6 +118,36 @@ fn selection_requires_a_reason_and_an_online_foreign_confirmed_claim() {
     let preview = a.expect_json(["reclaim", "--idle", "0m", "-r", "gone"]);
     assert_eq!(json_ids(&preview["issues"]), [foreign.as_str()]);
     assert_eq!(sandbox.journal_tip(), tip);
+}
+
+#[test]
+fn reclaim_protects_the_operators_provisional_claim_alongside_a_confirmed_holder() {
+    let (sandbox, a) = crate::rust_only_tracker("holder");
+    let key = a.create("two claims");
+    let b = crate::rust_only(&sandbox, "offline").synced();
+    a.bead(["claim", &key]);
+    b.bead(["claim", &key, "--offline"]);
+    b.sync();
+    let before = b.show(&key);
+    assert!(before.get("claim").is_some());
+    assert!(before["provisional_claims"][0].get("id").is_some());
+    let tip = sandbox.journal_tip();
+    for mode in ["--dry-run", "--apply"] {
+        let (human, _) = validation_errors(&b, &["reclaim", &key, mode, "-r", "left"]);
+        assert!(human.stderr.contains("provisional"));
+        let filtered = b.expect_json(["reclaim", "--idle", "0m", mode, "-r", "left"]);
+        assert_eq!(filtered["count"].as_i64(), Some(0));
+        assert_eq!(sandbox.journal_tip(), tip);
+        assert_eq!(b.show(&key), before);
+    }
+    let other = b
+        .cmd(["reclaim", "--idle", "0m", "-r", "left"])
+        .thread("independent")
+        .expect_json();
+    assert_eq!(json_ids(&other["issues"]), [key.as_str()]);
+    b.bead(["release", &key, "-r", "finished offline work"]);
+    b.bead(["reclaim", &key, "-r", "left"]);
+    assert_eq!(b.show(&key)["status"].as_str(), Some("open"));
 }
 
 #[test]
@@ -254,6 +284,47 @@ fn reclaim_retains_a_verified_merge_after_the_last_tracker_write() {
     assert_eq!(work["commit"].as_str(), Some(commit.as_str()));
     assert_eq!(work["merge_commit"].as_str(), Some(merge.as_str()));
     assert_eq!(a.expect_json(["claim", "--next"]), Json::Array(Vec::new()));
+}
+
+#[test]
+fn disabled_location_capture_omits_the_later_merge_and_keeps_recorded_work() {
+    let (sandbox, a) = crate::rust_only_tracker("private");
+    let key = a.create("recorded progress");
+    let late = a.create("unrecorded progress");
+    let recorded = work_on_branch(&a, "builder", &key, "feat/recorded");
+    merge_no_ff(&a, "feat/recorded");
+    a.git(&["branch", "-D", "feat/recorded"]);
+    a.git(&["checkout", "-q", "-b", "feat/private"]);
+    hold(&a, &late, "builder");
+    empty_commit(a.checkout(), "work since last tracker event");
+    let later = a.git(&["rev-parse", "HEAD"]);
+    merge_no_ff(&a, "feat/private");
+    let store = a.store();
+    let workspace = store.file_name().unwrap().to_str().unwrap();
+    fs::write(
+        a.checkout().join(".beadroll.json"),
+        json_line(&json!({"workspace": workspace, "where": false})),
+    )
+    .unwrap();
+    let result = a.expect_json(["reclaim", "--landed", "--apply", "-r", "merged"]);
+    assert_eq!(
+        json_find(&result["issues"], "id", &late)["git"]["observed_commit"].as_str(),
+        Some(later.as_str())
+    );
+    let attempt = confirmed_attempts(&a)
+        .into_iter()
+        .find(|p| fs::read_to_string(p).unwrap().lines().count() == 4)
+        .unwrap();
+    let bytes = sandbox.published_bytes(&a, &attempt);
+    let published = std::str::from_utf8(&bytes).unwrap();
+    assert!(!published.contains(&later));
+    for line in published.lines() {
+        assert!(parse_json(line).unwrap().get("where").is_none());
+    }
+    a.git(&["branch", "-D", "feat/private"]);
+    let ready = a.expect_json(["ready"]);
+    let work = &json_find(&ready, "id", &key)["landed"];
+    assert_eq!(work["commit"].as_str(), Some(recorded.as_str()));
 }
 
 #[test]
