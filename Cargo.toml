@@ -22,6 +22,7 @@ fastrand = "2"
 hashbrown = { version = "0.17", default-features = false }
 indexmap = "2"
 libc = "0.2"
+memchr = "2"
 nix = { version = "0.31", default-features = false, features = ["user"] }
 regex-lite = "0.1"
 serde = { version = "1", default-features = false, features = ["std"] }

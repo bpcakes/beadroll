@@ -77,6 +77,7 @@ dependencies = [
  "beadroll-test-support",
  "hashbrown",
  "indexmap",
+ "memchr",
  "serde",
  "serde_json",
  "sha2",

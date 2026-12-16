@@ -14,6 +14,7 @@ version = "0.2.0"
 dependencies = [
  "hashbrown",
  "indexmap",
+ "memchr",
  "serde",
  "serde_json",
  "sha2",

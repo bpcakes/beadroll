@@ -12,30 +12,36 @@ fn loads_line(line: &[u8]) -> Result<Value, ParseError> {
     json::parse(line).map(|parsed| parsed.value)
 }
 
-fn segment_lines<T>(
+fn lines(data: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut start = 0;
+    memchr::memchr_iter(b'\n', data)
+        .chain(std::iter::once(data.len()))
+        .map(move |end| {
+            let line = &data[start..end];
+            start = end + 1;
+            line
+        })
+}
+
+fn segment_lines(
     data: &[u8],
     origin: &str,
     mut problems: Option<&mut Vec<Problem>>,
-    mut read: impl FnMut(&[u8]) -> Result<T, ParseError>,
-) -> Vec<T> {
-    let lines: Vec<&[u8]> = data.split(|b| *b == b'\n').collect();
-    let mut out = Vec::new();
-    for (number, line) in lines.iter().enumerate() {
-        if strip_bytes(line).is_empty() {
+    mut read: impl FnMut(&[u8]) -> Result<(), ParseError>,
+) {
+    let mut lines = lines(data).enumerate().peekable();
+    while let Some((number, line)) = lines.next() {
+        if strip_bytes(line).is_empty() || read(line).is_ok() {
             continue;
         }
-        match read(line) {
-            Ok(record) => out.push(record),
-            Err(_) if number + 1 == lines.len() => break,
-            Err(_) => {
-                if let Some(problems) = problems.as_deref_mut() {
-                    let origin = format!("{origin}:{}", number + 1);
-                    problems.push(Problem::new(None, origin, "line is not valid JSON"));
-                }
-            }
+        if lines.peek().is_none() {
+            break;
+        }
+        if let Some(problems) = problems.as_deref_mut() {
+            let origin = format!("{origin}:{}", number + 1);
+            problems.push(Problem::new(None, origin, "line is not valid JSON"));
         }
     }
-    out
 }
 
 pub(crate) struct BadAttempt {
@@ -54,7 +60,7 @@ impl BadAttempt {
 }
 
 fn nonblank_lines(data: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
-    data.split(|b| *b == b'\n')
+    lines(data)
         .enumerate()
         .filter(|(_, line)| !strip_bytes(line).is_empty())
 }
@@ -79,7 +85,12 @@ fn invalid_json(_: ParseError) -> String {
 }
 
 pub fn read_segment(data: &[u8], origin: &str, problems: Option<&mut Vec<Problem>>) -> Vec<Value> {
-    segment_lines(data, origin, problems, loads_line)
+    let mut records = Vec::new();
+    segment_lines(data, origin, problems, |line| {
+        records.push(loads_line(line)?);
+        Ok(())
+    });
+    records
 }
 
 pub fn is_retained_segment_line(line: &[u8]) -> bool {
@@ -130,7 +141,7 @@ pub struct AttemptEnvelopes {
 }
 
 fn envelopes_with_id(data: &[u8]) -> impl Iterator<Item = (EventId, Vec<EventId>)> {
-    data.split(|b| *b == b'\n')
+    lines(data)
         .filter(|line| strip_bytes(line).starts_with(b"{"))
         .filter_map(|line| {
             let envelope = json::deserialize::<Envelope>(line).ok()?;
@@ -298,15 +309,16 @@ impl Journal {
     }
 
     pub fn add_segment(&mut self, data: &[u8], replica: &str, origin: &str) {
+        let start = self.invalid.len();
         let mut problems = Vec::new();
-        let lines = segment_lines(data, origin, Some(&mut problems), |line| {
-            self.read_line(line)
-        });
-        for problem in problems {
-            self.report(problem);
-        }
-        for (envelope, digest) in lines {
+        segment_lines(data, origin, Some(&mut problems), |line| {
+            let (envelope, digest) = self.read_line(line)?;
             self.add_for_replay(envelope, digest, replica, origin, JournalOrder::Sequenced);
+            Ok(())
+        });
+        // Syntax errors precede all admission errors from the same segment.
+        if !problems.is_empty() {
+            self.invalid.splice(start..start, problems);
         }
     }
 
@@ -385,3 +397,6 @@ impl Journal {
         true
     }
 }
+
+#[cfg(test)]
+mod tests;
