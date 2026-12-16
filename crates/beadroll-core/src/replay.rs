@@ -10,12 +10,10 @@ use std::collections::{HashMap, HashSet};
 
 use crate::id::EventId;
 use crate::journal::{Event, Journal, Parts, Rest};
-use crate::json::Value;
 use crate::op::Op;
 use crate::order::Order;
 use crate::state::{
-    ChainId, ChainPos, EventIndex, Integrity, KeySpace, Knowledge, Place, State, Target, raise,
-    reached,
+    ChainId, ChainPos, EventIndex, Integrity, KeySpace, Knowledge, Place, State, raise, reached,
 };
 use crate::time::event_time;
 
@@ -385,10 +383,12 @@ fn apply_one<'k, O: StepObserver>(
         return Ok(());
     };
     observer.on_step(st, id, event, StepStage::Before);
-    let uid = event.issue.as_ref();
     if let Some(reason) = inert {
         if !reason.is_empty() {
-            let issue = uid.map(|to| st.target_key(to).into_owned());
+            let issue = event
+                .issue
+                .as_ref()
+                .map(|to| st.target_key(to).into_owned());
             st.integrity.push(Integrity {
                 event: Some(id),
                 issue,
@@ -407,19 +407,7 @@ fn apply_one<'k, O: StepObserver>(
         trace,
         what: event,
     };
-    let applied = apply::apply_event(st, k, &doing, names, who, &when, superseded)?;
-    let target = uid.and_then(Target::id);
-    if let Some(issue) = target
-        .filter(|_| applied)
-        .and_then(|uid| st.issues.get_mut(&uid))
-    {
-        if !event.imported {
-            issue.stamps.updated_at = Value::from(when.as_str());
-        }
-        if let Some(place) = event.place.as_ref().filter(|place| place.truthy()) {
-            issue.where_ = Some(std::sync::Arc::clone(place));
-        }
-    }
+    let applied = apply::apply_event(st, k, &doing, names, who, when, superseded)?;
     let stage = if applied || matches!(event.op, Op::Create(_)) {
         StepStage::AfterApplied
     } else {
