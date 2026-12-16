@@ -1,3 +1,4 @@
+mod activity;
 mod apply;
 mod batch;
 mod epic;
@@ -13,8 +14,8 @@ use crate::json::Value;
 use crate::op::Op;
 use crate::order::Order;
 use crate::state::{
-    ChainId, ChainPos, EventIndex, Integrity, KeySpace, Knowledge, Place, State, Target,
-    actor_label, raise, reached,
+    ChainId, ChainPos, EventIndex, Integrity, KeySpace, Knowledge, Place, State, Target, raise,
+    reached,
 };
 use crate::time::event_time;
 
@@ -326,8 +327,8 @@ fn settle_takeovers(
     }
 }
 
-pub(super) struct ApplyStep<'a> {
-    pub(super) k: &'a Knowledge,
+pub(super) struct ApplyStep<'k, 'a> {
+    pub(super) k: &'k Knowledge,
     pub(super) at: usize,
     pub(super) event: &'a Rest,
     pub(super) inert: Option<&'a String>,
@@ -345,6 +346,7 @@ fn apply_all<O: StepObserver>(
     observer: &mut O,
 ) -> Result<(), KeySpace> {
     let names = Names::default();
+    let mut activity = activity::Activity::default();
     for &at in ordered {
         let Some(event) = applying.get_mut(at).and_then(Option::take) else {
             continue;
@@ -359,14 +361,16 @@ fn apply_all<O: StepObserver>(
                 names: &names,
             },
             observer,
+            &mut activity,
         )?;
     }
     Ok(())
 }
 
-fn apply_one<O: StepObserver>(
+fn apply_one<'k, O: StepObserver>(
     st: &mut State,
-    step: ApplyStep<'_>,
+    activity: &mut activity::Activity<'k>,
+    step: ApplyStep<'k, '_>,
     observer: &mut O,
 ) -> Result<(), KeySpace> {
     let ApplyStep {
@@ -395,31 +399,15 @@ fn apply_one<O: StepObserver>(
         observer.on_step(st, id, event, StepStage::AfterIgnored);
         return Ok(());
     }
-    let actor = trace.actor();
-    let who = actor_label(actor, trace.replica());
+    let who = activity.record(st, trace, id, k.ancestry.place(at));
     let when = event_time(id.millis());
-    let named = |key: &str| {
-        (actor.and_then(|actor| actor.get(key)))
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    };
-    let key = crate::state::ThreadKey {
-        machine: trace.replica().to_owned(),
-        agent: named("agent"),
-        thread: named("thread"),
-    };
-    st.last_by_thread.insert(key, id);
-    st.last_by_owner
-        .entry(who.clone())
-        .and_modify(|prev| *prev = (*prev).max(id))
-        .or_insert(id);
     let doing = apply::Doing {
         at,
         id,
         trace,
         what: event,
     };
-    let applied = apply::apply_event(st, k, &doing, names, &who, &when, superseded)?;
+    let applied = apply::apply_event(st, k, &doing, names, who, &when, superseded)?;
     let target = uid.and_then(Target::id);
     if let Some(issue) = target
         .filter(|_| applied)
