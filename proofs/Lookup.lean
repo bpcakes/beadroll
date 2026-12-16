@@ -129,8 +129,8 @@ theorem positions_eq (limit : Nat) (c : Cursor) (out : Array (Option Nat)) (xs :
     rw [positions, find_eq, ih]
     rfl
 
-theorem chain_eq (limit : Nat) (xs : List Id) :
-    positions keys idx limit ⟨0, 0, 0⟩ #[] xs = xs.foldl (collect keys idx) #[] :=
+theorem chain_eq (limit start : Nat) (xs : List Id) :
+    positions keys idx limit ⟨start, start, 0⟩ #[] xs = xs.foldl (collect keys idx) #[] :=
   positions_eq keys idx limit _ _ xs
 
 end Lookup
