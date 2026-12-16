@@ -269,77 +269,51 @@ fn pinned_checks_block_git_suffix_fallback_symlink_swap_and_network_drift() {
     init_bare(&team_dot_git);
     init_bare(&repo_b);
     let env = detached_env(&real_root, &[]);
+    let assert_team_rejected = |needle: &str| {
+        let err = verify_detached_endpoint(
+            &env,
+            &probe,
+            team.as_os_str(),
+            EndpointCheck::Pinned {
+                expected_endpoint: team.to_str().unwrap(),
+            },
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, EndpointError::Rejected(ref msg) if msg.contains(needle)),
+            "expected {needle:?} in {err:?}"
+        );
+    };
 
     // Deleting /team when /team.git exists must reject rather than falling back to /team.git.
     std::fs::remove_dir_all(&team).unwrap();
-    let missing_err = verify_detached_endpoint(
-        &env,
-        &probe,
-        team.as_os_str(),
-        EndpointCheck::Pinned {
-            expected_endpoint: team.to_str().unwrap(),
-        },
-        None,
-    )
-    .unwrap_err();
-    assert!(
-        matches!(missing_err, EndpointError::Rejected(ref msg) if msg.contains("does not exist")),
-        "{missing_err:?}"
-    );
+    assert_team_rejected("does not exist");
 
     // Replacing /team with a non-repo directory must also reject before Git falls back to /team.git.
     std::fs::create_dir(&team).unwrap();
-    let non_repo_err = verify_detached_endpoint(
-        &env,
-        &probe,
-        team.as_os_str(),
-        EndpointCheck::Pinned {
-            expected_endpoint: team.to_str().unwrap(),
-        },
-        None,
-    )
-    .unwrap_err();
-    assert!(
-        matches!(non_repo_err, EndpointError::Rejected(ref msg) if msg.contains("not a Git repository")),
-        "{non_repo_err:?}"
-    );
+    assert_team_rejected("not a Git repository");
 
-    // A bare repo with corrupt/empty HEAD must also reject rather than falling back to /team.git.
+    // A bare repo with corrupt/empty HEAD or FIFO HEAD must reject immediately without blocking.
     std::fs::remove_dir(&team).unwrap();
     init_bare(&team);
     std::fs::write(team.join("HEAD"), b"").unwrap();
-    let corrupt_err = verify_detached_endpoint(
-        &env,
-        &probe,
-        team.as_os_str(),
-        EndpointCheck::Pinned {
-            expected_endpoint: team.to_str().unwrap(),
-        },
-        None,
-    )
-    .unwrap_err();
+    assert_team_rejected("not a Git repository");
+
+    std::fs::remove_file(team.join("HEAD")).unwrap();
     assert!(
-        matches!(corrupt_err, EndpointError::Rejected(ref msg) if msg.contains("not a Git repository")),
-        "{corrupt_err:?}"
+        std::process::Command::new("mkfifo")
+            .arg(team.join("HEAD"))
+            .status()
+            .unwrap()
+            .success()
     );
+    assert_team_rejected("not a Git repository");
 
     // Swapping /team to a symlink pointing at repo_b reports rebind, not insteadOf.
     std::fs::remove_dir_all(&team).unwrap();
     std::os::unix::fs::symlink(&repo_b, &team).unwrap();
-    let swap_err = verify_detached_endpoint(
-        &env,
-        &probe,
-        team.as_os_str(),
-        EndpointCheck::Pinned {
-            expected_endpoint: team.to_str().unwrap(),
-        },
-        None,
-    )
-    .unwrap_err();
-    assert!(
-        matches!(swap_err, EndpointError::Rejected(ref msg) if msg.contains("bead board rebind")),
-        "{swap_err:?}"
-    );
+    assert_team_rejected("bead board rebind");
 
     // Pinned network endpoint drift also directs to rebind.
     let net_err = verify_detached_endpoint(

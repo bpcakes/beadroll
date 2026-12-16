@@ -189,11 +189,23 @@ impl Settings {
                 *value = join_path(&self.cwd, value).into_os_string();
             }
         }
+        let user_home =
+            if !self.user_home.is_empty() && !self.user_home.as_bytes().starts_with(b"/") {
+                if !self.cwd.is_absolute() {
+                    return Err(Error::Config(
+                        "HOME must be an absolute path when the working directory is unavailable"
+                            .to_owned(),
+                    ));
+                }
+                join_path(&self.cwd, &self.user_home).into_os_string()
+            } else {
+                self.user_home.clone()
+            };
         let root = PathBuf::from("/");
         let git = self.git.with_vars(vars)?.with_dir(root.clone());
         Ok(Settings {
             bead_home: self.bead_home.clone(),
-            user_home: self.user_home.clone(),
+            user_home,
             rotate_bytes: self.rotate_bytes,
             net_timeout: self.net_timeout,
             repack_loose: self.repack_loose,

@@ -274,6 +274,21 @@ fn detached_settings_preserve_empty_config_vars_and_reject_relative_without_abso
         let err = no_cwd.detached().unwrap_err();
         assert_eq!(err.code().as_str(), "CONFIG", "{key}: {err}");
     }
+
+    // Relative user_home without BEAD_HOME is also anchored so detached.home() stays absolute.
+    let rel_home = Settings::from_process(
+        BTreeMap::from([(OsString::from("HOME"), OsString::from("rel-home"))]),
+        Some(PathBuf::from("/w")),
+        OsString::from("rel-home"),
+        PathBuf::from("/tmp"),
+        &|_| None,
+    )
+    .unwrap();
+    let detached_rel_home = rel_home.detached().unwrap();
+    assert_eq!(
+        detached_rel_home.home().unwrap(),
+        Path::new("/w/rel-home/.local/state/beadroll")
+    );
 }
 
 #[test]

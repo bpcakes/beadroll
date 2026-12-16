@@ -103,6 +103,10 @@ pub fn protocol_config_overrides(
 fn append_git_config_parameters(existing: &OsStr, overrides: &[(OsString, OsString)]) -> OsString {
     let mut bytes = existing.as_bytes().to_vec();
     for (key, value) in overrides {
+        // GIT_CONFIG_PARAMETERS splits on the first `=`, so keys containing `=` cannot appear there.
+        if key.as_bytes().contains(&b'=') {
+            continue;
+        }
         if !bytes.is_empty() {
             bytes.push(b' ');
         }

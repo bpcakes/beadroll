@@ -8,10 +8,9 @@ use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
-use crate::board_env::{
-    SshDefault, board_sync_env, intersect_allow_protocol, protocol_config_overrides,
-};
+use crate::board_env::{SshDefault, board_sync_env, protocol_config_overrides};
 use crate::error::{Error, strerror};
 use crate::runner::{Ended, Env, Output};
 use crate::url::redact_urls_in_text;
@@ -44,7 +43,7 @@ pub struct VerifiedEndpoint {
     pub remote: String,
     pub endpoint: String,
     pub ssh_default: SshDefault,
-    pub protocol_allow: Option<OsString>,
+    pub protocol_overrides: Vec<(OsString, OsString)>,
     pub env: Env,
     remote_name: String,
     guard: Option<PrivateRemoteGuard>,
@@ -79,13 +78,29 @@ fn redacted_git_failure(output: &Output, args: &[&str]) -> Error {
 }
 
 fn resolves_as_git_dir(detached: &Env, candidate: &Path) -> Result<bool, EndpointError> {
+    if std::fs::symlink_metadata(candidate).is_ok_and(|meta| meta.file_type().is_dir()) {
+        // Pre-check HEAD/commondir before spawning Git: validate_headref opens HEAD blocking.
+        if !std::fs::metadata(candidate.join("HEAD")).is_ok_and(|meta| meta.file_type().is_file()) {
+            return Ok(false);
+        }
+        let commondir = candidate.join("commondir");
+        if std::fs::symlink_metadata(&commondir).is_ok()
+            && !std::fs::metadata(&commondir).is_ok_and(|meta| meta.file_type().is_file())
+        {
+            return Ok(false);
+        }
+    }
     let output = detached
         .git([
             OsStr::new("rev-parse"),
             OsStr::new("--resolve-git-dir"),
             candidate.as_os_str(),
         ])
+        .timeout(Duration::from_secs(5))
         .run()?;
+    if output.killed() {
+        return Err(redacted_git_failure(&output, &["rev-parse", "--resolve-git-dir"]).into());
+    }
     Ok(output.success())
 }
 
@@ -456,10 +471,7 @@ pub fn verify_detached_endpoint(
         ));
     }
 
-    let protocol_allow = detached
-        .var("GIT_ALLOW_PROTOCOL")
-        .map(intersect_allow_protocol);
-    let protocol_overrides = if protocol_allow.is_some() {
+    let protocol_overrides = if detached.var("GIT_ALLOW_PROTOCOL").is_some() {
         Vec::new()
     } else {
         protocol_config_overrides(&policy_rows)
@@ -477,7 +489,7 @@ pub fn verify_detached_endpoint(
         remote: persisted_remote,
         endpoint: effective_fetch,
         ssh_default,
-        protocol_allow,
+        protocol_overrides,
         env: final_env,
         remote_name: private_name,
         guard: Some(guard),
