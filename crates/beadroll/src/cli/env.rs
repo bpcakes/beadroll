@@ -20,10 +20,29 @@ pub(super) fn settings() -> Result<Settings, Failure> {
         None => std::env::home_dir().map(OsString::from).unwrap_or_default(),
     };
     let cwd = std::env::current_dir().ok();
+    let login = os_login(&vars);
     let mut settings =
         Settings::from_process(vars, cwd, user_home, std::env::temp_dir(), &home_of)?;
     settings.build = build();
+    settings.os_login = login;
     Ok(settings)
+}
+
+pub(super) fn os_login(vars: &BTreeMap<OsString, OsString>) -> Option<String> {
+    for key in ["LOGNAME", "USER"] {
+        if let Some(value) = vars
+            .get(std::ffi::OsStr::new(key))
+            .and_then(|value| value.to_str())
+            .filter(|value| !value.is_empty())
+        {
+            return Some(value.to_owned());
+        }
+    }
+    nix::unistd::User::from_uid(nix::unistd::getuid())
+        .ok()
+        .flatten()
+        .map(|user| user.name)
+        .filter(|name| !name.is_empty())
 }
 
 fn build() -> Option<String> {

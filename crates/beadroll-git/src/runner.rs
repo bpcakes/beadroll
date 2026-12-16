@@ -93,6 +93,10 @@ impl Env {
         }
     }
 
+    pub fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
     pub fn deadline(&self) -> Deadline {
         self.limits.deadline
     }

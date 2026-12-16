@@ -104,7 +104,7 @@ impl ConfigCount {
     }
 }
 
-fn append_config<'a>(
+pub(crate) fn append_config<'a>(
     mut vars: BTreeMap<OsString, OsString>,
     entries: impl IntoIterator<Item = (&'a OsStr, &'a OsStr)>,
 ) -> Result<BTreeMap<OsString, OsString>, Error> {

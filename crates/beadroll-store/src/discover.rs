@@ -289,7 +289,7 @@ pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
     Ok(ws)
 }
 
-fn origin_name(origin: &OsStr, root: Option<&Path>, cwd: &Path) -> Option<OsString> {
+pub fn origin_name(origin: &OsStr, root: Option<&Path>, cwd: &Path) -> Option<OsString> {
     let raw = strip_text_bytes(origin.as_bytes());
     let anchored_origin = anchored(origin, root);
     let normalized = if exists(OsStr::from_bytes(raw), cwd) || exists(&anchored_origin, cwd) {

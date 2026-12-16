@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use beadroll_core::text::{parse_float, parse_integer, repr_str};
-use beadroll_git::{Checkout, Env, Fact, Output};
+use beadroll_git::{Checkout, Env, Fact, Output, REPO_LOCATION_ENV};
 
 use crate::error::Error;
 use crate::failpoint::{CrashHooks, Failpoints, Fired};
@@ -73,6 +73,7 @@ pub struct Settings {
     pub clock: Clock,
     pub failpoints: Arc<Failpoints>,
     pub build: Option<String>,
+    pub os_login: Option<String>,
 }
 
 impl Settings {
@@ -128,6 +129,38 @@ impl Settings {
             clock: Clock::with_failpoints(Arc::clone(&failpoints)),
             failpoints,
             build: None,
+            os_login: None,
+        })
+    }
+
+    pub fn detached(&self) -> Result<Settings, Error> {
+        let vars: BTreeMap<OsString, OsString> = self
+            .git
+            .vars()
+            .iter()
+            .filter(|(name, _)| {
+                !REPO_LOCATION_ENV
+                    .iter()
+                    .any(|gone| OsStr::new(gone) == *name)
+            })
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        let root = PathBuf::from("/");
+        let git = self.git.with_vars(vars)?.with_dir(root.clone());
+        Ok(Settings {
+            bead_home: self.bead_home.clone(),
+            user_home: self.user_home.clone(),
+            rotate_bytes: self.rotate_bytes,
+            net_timeout: self.net_timeout,
+            repack_loose: self.repack_loose,
+            repack_packs: self.repack_packs,
+            git,
+            checkout: Checkout::detached(),
+            cwd: root,
+            clock: self.clock.clone(),
+            failpoints: Arc::clone(&self.failpoints),
+            build: self.build.clone(),
+            os_login: self.os_login.clone(),
         })
     }
 
@@ -358,5 +391,86 @@ mod tests {
             Path::new("/abs")
         );
         assert_eq!(expand_user(OsStr::new("~"), OsStr::new(""), &|_| None), "/");
+    }
+
+    #[test]
+    fn detached_settings_strip_repo_env_keep_git_config_and_isolate_sha256_checkouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let sha256_repo = dir.path().join("sha256");
+        std::fs::create_dir_all(&sha256_repo).unwrap();
+        let base_vars = BTreeMap::from([
+            (
+                OsString::from("PATH"),
+                std::env::var_os("PATH").unwrap_or_default(),
+            ),
+            (
+                OsString::from("BEAD_HOME"),
+                dir.path().join("home").into_os_string(),
+            ),
+            (OsString::from("GIT_DIR"), OsString::from("/bad/git")),
+            (OsString::from("GIT_WORK_TREE"), OsString::from("/bad/wt")),
+            (
+                OsString::from("GIT_CONFIG_GLOBAL"),
+                OsString::from("/kept/global.gitconfig"),
+            ),
+            (OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1")),
+            (
+                OsString::from("GIT_CONFIG_PARAMETERS"),
+                OsString::from("'user.name=alice'"),
+            ),
+            (OsString::from("GIT_CONFIG_COUNT"), OsString::from("1")),
+            (OsString::from("GIT_CONFIG_KEY_0"), OsString::from("x.y")),
+            (OsString::from("GIT_CONFIG_VALUE_0"), OsString::from("z")),
+        ]);
+        let mut orig = Settings::from_process(
+            base_vars,
+            Some(sha256_repo.clone()),
+            dir.path().as_os_str().to_owned(),
+            dir.path().to_path_buf(),
+            &|_| None,
+        )
+        .unwrap();
+        orig.os_login = Some("georg".to_owned());
+
+        // Initialize a real SHA-256 checkout at sha256_repo.
+        let init_env = Env::new(
+            [
+                (
+                    OsString::from("PATH"),
+                    std::env::var_os("PATH").unwrap_or_default(),
+                ),
+                (OsString::from("HOME"), dir.path().as_os_str().to_owned()),
+            ],
+            Some(sha256_repo),
+            dir.path().to_path_buf(),
+        )
+        .unwrap();
+        init_env
+            .git(["init", "-q", "-b", "main", "--object-format=sha256"])
+            .check()
+            .unwrap();
+
+        let detached = orig.detached().unwrap();
+        assert_eq!(detached.cwd, Path::new("/"));
+        assert_eq!(detached.git.dir(), Some(Path::new("/")));
+        assert_eq!(detached.os_login.as_deref(), Some("georg"));
+        for stripped in REPO_LOCATION_ENV {
+            assert_eq!(detached.git.var(stripped), None, "{stripped}");
+        }
+        assert_eq!(
+            detached.git.var("GIT_CONFIG_GLOBAL"),
+            Some(OsStr::new("/kept/global.gitconfig"))
+        );
+        assert_eq!(
+            detached.git.var("GIT_CONFIG_NOSYSTEM"),
+            Some(OsStr::new("1"))
+        );
+        assert_eq!(
+            detached.git.var("GIT_CONFIG_PARAMETERS"),
+            Some(OsStr::new("'user.name=alice'"))
+        );
+        assert_eq!(detached.git.var("GIT_CONFIG_COUNT"), Some(OsStr::new("1")));
+        assert_eq!(detached.toplevel().unwrap(), None);
+        assert_eq!(crate::place::object_format(&detached).unwrap(), None);
     }
 }

@@ -7,7 +7,7 @@ mod prepared;
 
 pub(crate) use directory::flush_up_to;
 pub use directory::{Unflushed, flush_parent};
-pub(crate) use locked::LockedFile;
+pub use locked::{LockCreate, LockIdentity, LockedFile};
 pub(crate) use names::{
     EntryPresence, ExactEntryCache, check_exact_directory, check_exact_entry, check_exact_leaf,
     check_real_directory, is_real_directory, reject_symlink_dir,

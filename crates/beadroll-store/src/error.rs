@@ -31,6 +31,15 @@ impl From<beadroll_git::Error> for Error {
     }
 }
 
+impl From<beadroll_git::EndpointError> for Error {
+    fn from(error: beadroll_git::EndpointError) -> Self {
+        match error {
+            beadroll_git::EndpointError::Rejected(message) => Self::Config(message),
+            beadroll_git::EndpointError::Git(error) => Self::from(error),
+        }
+    }
+}
+
 impl From<beadroll_core::json::WriteError> for Error {
     fn from(error: beadroll_core::json::WriteError) -> Error {
         Error::Validation(error.to_string())
