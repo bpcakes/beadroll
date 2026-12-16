@@ -9,7 +9,7 @@ use beadroll_core::state::State;
 use beadroll_git::{Oid, PushOutcome};
 use beadroll_store::{
     Actor, Endpoint, MetadataRead, PublicationState, Sourced, SyncMeta, Workspace, WorkspaceLock,
-    ensure_replica_id, published_to, remove, sweep_pending,
+    ensure_replica_id, remove, sweep_pending,
 };
 
 use crate::error::Error;
@@ -193,7 +193,7 @@ fn coordinate<T, E: From<Error>>(
             let answer = match build(&mut tx, Mode::Online) {
                 Ok(answer) => answer,
                 Err(error) => {
-                    note_fetched(ws, &remote, named, &remote_counts);
+                    note_fetched_for(ws, link.sync_meta(), named, &remote_counts);
                     return Err(Round::Build(error));
                 }
             };
@@ -203,7 +203,7 @@ fn coordinate<T, E: From<Error>>(
                 ws.set_wrote(PublicationState::Unpublished);
             }
             if prepared.ownership.is_empty() {
-                note_fetched(ws, &remote, named, &remote_counts);
+                note_fetched_for(ws, link.sync_meta(), named, &remote_counts);
                 stale.retire()?;
                 return Ok(RoundOutcome::Done(Coordinated::Built {
                     mode: Mode::Online,
@@ -372,16 +372,33 @@ fn note_remote_published_with(
     ws.set_wrote(PublicationState::Published);
 }
 
-#[cfg(test)]
-fn note_remote_published(ws: &Workspace, remote: &Endpoint, counts: &HashMap<String, usize>) {
-    let published = crate::counts::remote_published_counts(counts);
-    ws.note_sync(remote, &[("published", Value::from(published))]);
-    ws.set_wrote(PublicationState::Published);
+fn note_fetched_for(
+    ws: &Workspace,
+    sync_meta: &SyncMeta,
+    named: Option<&OsStr>,
+    remote: &HashMap<String, usize>,
+) {
+    note_fetched_with(ws, || sync_meta.published_to().clone(), named, remote);
 }
 
+#[cfg(test)]
 fn note_fetched(
     ws: &Workspace,
     endpoint: &Endpoint,
+    named: Option<&OsStr>,
+    remote: &HashMap<String, usize>,
+) {
+    note_fetched_with(
+        ws,
+        || beadroll_store::published_to(ws, endpoint),
+        named,
+        remote,
+    );
+}
+
+fn note_fetched_with(
+    ws: &Workspace,
+    destination: impl Fn() -> Value,
     named: Option<&OsStr>,
     remote: &HashMap<String, usize>,
 ) {
@@ -389,7 +406,7 @@ fn note_fetched(
         return;
     };
     let theirs = match meta.value("published_to") {
-        Some(to) => *to == published_to(ws, endpoint),
+        Some(to) => *to == destination(),
         None => named.is_none(),
     };
     if !theirs {
@@ -411,7 +428,9 @@ fn note_fetched(
     }
     if updated.is_empty() && added.is_empty() {
         drop(meta);
-        let _ = ws.drop_remembered_origin();
+        if ws.settings.git.check().is_ok() {
+            let _ = ws.drop_remembered_origin();
+        }
         return;
     }
     added.sort_unstable_by_key(|&(name, _)| name);
@@ -423,7 +442,7 @@ fn note_fetched(
     for (name, held) in updated.into_iter().chain(added) {
         published.insert(name.to_owned(), Value::Int(held));
     }
-    let place = ("published_to", published_to(ws, endpoint));
+    let place = ("published_to", destination());
     let _ = ws.save_meta(&[("published", Value::from(published)), place]);
 }
 

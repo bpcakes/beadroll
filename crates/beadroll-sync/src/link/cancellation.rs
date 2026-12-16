@@ -378,8 +378,8 @@ fn interrupted_maintenance_preserves_metadata_and_handles_auto_publish() {
         .resolve_endpoint(std::ffi::OsStr::new("backup"), RemoteSource::Typed)
         .unwrap();
     let expected_published_to = beadroll_store::published_to(&ws, &endpoint);
-    let (synced, ()) = alongside(
-        || crate::synchronise(&ws, &endpoint),
+    let (attempt, ()) = alongside(
+        || crate::synchronise_into(&ws, &endpoint),
         |finished| {
             wait_until("repack to start", Duration::from_secs(10), || {
                 finished() || repack_ready.exists()
@@ -388,7 +388,11 @@ fn interrupted_maintenance_preserves_metadata_and_handles_auto_publish() {
         },
     );
     assert!(repack_ready.exists());
-    assert_eq!(synced.unwrap_err(), Error::Store(StoreError::Cancelled));
+    assert_eq!(
+        attempt.outcome.unwrap_err(),
+        Error::Store(StoreError::Cancelled)
+    );
+    assert_eq!(attempt.failure_kind, crate::SyncFailureKind::AfterPublish);
     let meta = ws.metadata(MetadataRead::Strict).unwrap();
     assert_eq!(meta.value("published_to"), Some(&expected_published_to));
     assert_eq!(meta.value("remote"), Some(&Value::from("backup")));

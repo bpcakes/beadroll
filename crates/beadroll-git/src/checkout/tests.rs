@@ -136,6 +136,76 @@ fn a_cancelled_additional_probe_does_not_poison_the_combined_cache() {
     );
 }
 
+#[test]
+fn late_cancellation_of_a_serial_additional_probe_does_not_populate_the_combined_cache() {
+    let home = tempfile::tempdir().unwrap();
+    let extra_started = home.path().join("extra-started");
+    let env = crate::testing::git_script(
+        home.path(),
+        r#"
+            case "$1" in
+                rev-parse) printf '/top\n/common\nsha1\n' ;;
+                config) printf 'remote.origin.url /origin\n' ;;
+                extra) : > extra-started; kill -STOP $$ ;;
+            esac
+        "#,
+    );
+    let cancel = Arc::new(Cancel::new().unwrap());
+    let limited_also = env.with_deadline(
+        Deadline::after(Duration::from_secs(30)),
+        Arc::clone(&cancel),
+    );
+    let checkout = Checkout::default();
+    let ((origin, also), ()) = alongside(
+        || {
+            checkout.origin_urls(
+                &env,
+                Some(limited_also.git(["extra"]).timeout(Duration::from_secs(30))),
+            )
+        },
+        |finished| {
+            wait_until(
+                "serial extra probe to start",
+                Duration::from_secs(10),
+                || finished() || extra_started.exists(),
+            );
+            cancel.cancel();
+        },
+    );
+    assert!(origin.unwrap().success());
+    assert_eq!(also, Some(Err(Error::Cancelled)));
+    assert!(checkout.combined.get().is_none());
+}
+
+#[test]
+fn head_and_branch_does_not_fall_back_on_cancellation_or_deadline() {
+    let home = tempfile::tempdir().unwrap();
+    let log = home.path().join("spawns");
+    let env = crate::testing::git_script(
+        home.path(),
+        r#"
+            echo "$*" >> spawns
+            kill -STOP $$
+        "#,
+    );
+    let cancel = Arc::new(Cancel::new().unwrap());
+    let limited = env.with_deadline(
+        Deadline::after(Duration::from_secs(30)),
+        Arc::clone(&cancel),
+    );
+    let (answer, ()) = alongside(
+        || head_and_branch(&limited),
+        |finished| {
+            wait_until("head_and_branch probe", Duration::from_secs(10), || {
+                finished() || log.metadata().is_ok_and(|meta| meta.len() > 0)
+            });
+            cancel.cancel();
+        },
+    );
+    assert_eq!(answer, Err(Error::Cancelled));
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+}
+
 fn git(env: &Env, args: &[&str]) {
     env.git(args).check().unwrap();
 }

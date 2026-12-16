@@ -69,7 +69,13 @@ impl Checkout {
         if let Err(error) = env.check() {
             return (Err(error.clone()), also.map(|_| Err(error)));
         }
-        if !matches!(rev_parse, Err(Error::Cancelled | Error::DeadlineExceeded)) {
+        let interrupted = |result: &Result<Output, Error>| {
+            matches!(result, Err(Error::Cancelled | Error::DeadlineExceeded))
+        };
+        if !interrupted(&rev_parse)
+            && !interrupted(&origin)
+            && !also.as_ref().is_some_and(interrupted)
+        {
             let _ = self.combined.set(combined_rev_parse(rev_parse));
         }
         (origin, also)

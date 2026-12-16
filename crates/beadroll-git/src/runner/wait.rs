@@ -2,9 +2,10 @@ use std::fs::File;
 use std::io;
 use std::os::fd::OwnedFd;
 use std::process::{Child, Command, ExitStatus};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rustix::event::PollFlags;
-use rustix::io::{retry_on_intr, write};
+use rustix::io::{Errno, retry_on_intr, write};
 use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
 
 use super::{Git, KillScope, Output, finished, seconds, spawn_error};
@@ -50,8 +51,7 @@ impl<'a> Running<'a> {
 
     pub(crate) fn finish(mut self) -> Result<Output, Error> {
         let waiter_pipe = self.waiter_pipe.take();
-        let status = wait_for(&mut self.child, self.git, waiter_pipe)?;
-        self.reaped = true;
+        let status = wait_for(&mut self.child, &mut self.reaped, self.git, waiter_pipe)?;
         finished(
             status,
             &self.stdout,
@@ -85,8 +85,28 @@ impl Drop for Running<'_> {
     }
 }
 
+fn is_echild(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(libc::ECHILD)
+}
+
+fn reap_blocking(child: &mut Child, reaped: &mut bool) -> Result<ExitStatus, Error> {
+    match child.wait() {
+        Ok(status) => {
+            *reaped = true;
+            Ok(status)
+        }
+        Err(error) => {
+            if is_echild(&error) {
+                *reaped = true;
+            }
+            Err(Error::Io(IoError::bare(&error)))
+        }
+    }
+}
+
 fn wait_for(
     child: &mut Child,
+    reaped: &mut bool,
     git: &Git<'_>,
     waiter_pipe: Option<(OwnedFd, OwnedFd)>,
 ) -> Result<ExitStatus, Error> {
@@ -94,12 +114,22 @@ fn wait_for(
     let local = git.timeout.map_or(Deadline::Never, Deadline::after);
     let deadline = local.min(git.limits.deadline);
     if deadline == Deadline::Never && git.limits.is_unbounded() {
-        return child.wait().map_err(io);
+        return reap_blocking(child, reaped);
     }
 
     git.limits.check_cancel()?;
-    if let Some(status) = child.try_wait().map_err(io)? {
-        return Ok(status);
+    match child.try_wait() {
+        Ok(Some(status)) => {
+            *reaped = true;
+            return Ok(status);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            if is_echild(&error) {
+                *reaped = true;
+            }
+            return Err(io(error));
+        }
     }
     git.limits.check()?;
     let (wake, notify) = match waiter_pipe {
@@ -110,8 +140,8 @@ fn wait_for(
     let waiter = std::thread::Builder::new()
         .name("git-waiter".into())
         .spawn(move || {
-            let mut polls = 0usize;
-            let result = wait_for_exit_counted(pid, &mut polls);
+            let polls = AtomicUsize::new(0);
+            let result = wait_for_exit_counted(pid, &polls);
             let _ = retry_on_intr(|| write(&notify, &[1]));
             result
         })
@@ -123,6 +153,9 @@ fn wait_for(
     let waited = waiter
         .join()
         .map_err(|_| io(io::Error::other("the git waiter thread is gone")))?;
+    if waited == Err(Errno::CHILD) {
+        *reaped = true;
+    }
     if let Err(Error::DeadlineExceeded) = ready
         && local < git.limits.deadline
         && let Some(timeout) = git.timeout
@@ -135,14 +168,14 @@ fn wait_for(
     }
     ready?;
     waited?;
-    child.wait().map_err(io)
+    reap_blocking(child, reaped)
 }
 
-fn wait_for_exit_counted(pid: Pid, iterations: &mut usize) -> rustix::io::Result<()> {
+fn wait_for_exit_counted(pid: Pid, iterations: &AtomicUsize) -> rustix::io::Result<()> {
     // Keep the pid reserved until the caller has ruled out a racing kill.
     let wait = |flags| retry_on_intr(|| waitid(WaitId::Pid(pid), flags));
     loop {
-        *iterations += 1;
+        iterations.fetch_add(1, Ordering::Release);
         let status = wait(WaitIdOptions::EXITED | WaitIdOptions::NOWAIT)?;
         if status.is_some_and(|s| s.exited() || s.killed() || s.dumped()) {
             return Ok(());
@@ -173,7 +206,6 @@ mod tests {
     use std::time::Duration;
 
     use beadroll_test_support::{alongside, wait_until};
-    use rustix::io::Errno;
     use rustix::process::{Signal, kill_process, test_kill_process};
 
     use super::*;
@@ -188,6 +220,28 @@ mod tests {
                 let _ = kill_process(pid, Signal::KILL);
             }
         }
+    }
+
+    fn is_linux_zombie(pid: Pid) -> bool {
+        cfg_select! {
+            target_os = "linux" => {
+                let Ok(stat) = std::fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero()))
+                else {
+                    return true;
+                };
+                stat.rsplit_once(") ")
+                    .and_then(|(_, rest)| rest.as_bytes().first())
+                    == Some(&b'Z')
+            }
+            _ => {
+                let _ = pid;
+                false
+            }
+        }
+    }
+
+    fn is_gone_or_zombie(pid: Pid) -> bool {
+        test_kill_process(pid) == Err(Errno::SRCH) || is_linux_zombie(pid)
     }
 
     #[test]
@@ -241,7 +295,7 @@ mod tests {
                     wait_until(
                         "the helper to be reaped by process-group kill",
                         Duration::from_secs(10),
-                        || test_kill_process(pid) == Err(Errno::SRCH),
+                        || is_gone_or_zombie(pid),
                     );
                     assert!(
                         !resumed.exists(),
@@ -279,13 +333,13 @@ mod tests {
         let pid = helper().unwrap();
         let _cleanup = KillOnDrop(Some(pid));
         // Wait for the group leader itself to exit (becoming a zombie) before abandoning Running.
-        let mut polls = 0;
-        wait_for_exit_counted(Pid::from_child(&running.child), &mut polls).unwrap();
+        let polls = AtomicUsize::new(0);
+        wait_for_exit_counted(Pid::from_child(&running.child), &polls).unwrap();
         drop(running);
         wait_until(
             "the orphaned helper to be killed with its group",
             Duration::from_secs(10),
-            || test_kill_process(pid) == Err(Errno::SRCH),
+            || is_gone_or_zombie(pid),
         );
         assert!(!home.path().join("resumed").exists());
     }
@@ -326,11 +380,13 @@ mod tests {
             .stderr(stderr.try_clone().unwrap());
         let mut child = command.spawn().unwrap();
         let pid = Pid::from_child(&child);
-        let mut polls = 0;
-        wait_for_exit_counted(pid, &mut polls).unwrap();
+        let polls = AtomicUsize::new(0);
+        wait_for_exit_counted(pid, &polls).unwrap();
         let git = env.git(["--version"]).timeout(Duration::ZERO);
-        let status = wait_for(&mut child, &git, Some(pipe().unwrap())).unwrap();
+        let mut reaped = false;
+        let status = wait_for(&mut child, &mut reaped, &git, Some(pipe().unwrap())).unwrap();
         assert!(status.success());
+        assert!(reaped);
 
         // Explicit cancellation still wins over an already-exited child on the fast path.
         let mut command = env.command(["--version"]);
@@ -339,43 +395,79 @@ mod tests {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         let mut child = command.spawn().unwrap();
-        let mut polls = 0;
-        wait_for_exit_counted(Pid::from_child(&child), &mut polls).unwrap();
+        let polls = AtomicUsize::new(0);
+        wait_for_exit_counted(Pid::from_child(&child), &polls).unwrap();
         let cancel = Arc::new(Cancel::new().unwrap());
         cancel.cancel();
         let cancelled = env.with_deadline(Deadline::Never, cancel);
         let git = cancelled.git(["--version"]);
+        let mut reaped = false;
         assert_eq!(
-            wait_for(&mut child, &git, Some(pipe().unwrap())),
+            wait_for(&mut child, &mut reaped, &git, Some(pipe().unwrap())),
             Err(Error::Cancelled)
         );
+        assert!(!reaped);
         let _ = child.wait();
     }
 
     #[test]
     fn waiting_on_a_stopped_child_does_not_busy_spin() {
         let home = tempfile::tempdir().unwrap();
-        let ready = home.path().join("ready");
+        let second = home.path().join("second");
         let mut child = Command::new("/bin/sh")
             .current_dir(home.path())
-            .args(["-c", ": > ready; kill -STOP $$"])
+            .args(["-c", "kill -STOP $$; : > second; kill -STOP $$"])
             .spawn()
             .unwrap();
         let pid = Pid::from_child(&child);
-        let mut iterations = 0usize;
+        let mut cleanup = KillOnDrop(Some(pid));
+        retry_on_intr(|| {
+            waitid(
+                WaitId::Pid(pid),
+                WaitIdOptions::STOPPED | WaitIdOptions::NOWAIT,
+            )
+        })
+        .unwrap();
+        let polls = AtomicUsize::new(0);
         std::thread::scope(|scope| {
-            let watcher = scope.spawn(|| {
-                let mut polls = 0usize;
-                wait_for_exit_counted(pid, &mut polls).unwrap();
-                polls
+            let watcher = scope.spawn(|| wait_for_exit_counted(pid, &polls).unwrap());
+            wait_until("watcher to enter waitid", Duration::from_secs(10), || {
+                polls.load(Ordering::Acquire) >= 1
             });
-            wait_until("child to stop", Duration::from_secs(10), || ready.exists());
-            std::thread::sleep(Duration::from_millis(100));
+            kill_process(pid, Signal::CONT).unwrap();
+            wait_until(
+                "child to reach second stop",
+                Duration::from_secs(10),
+                || second.exists(),
+            );
             kill(child.id(), KillScope::Client);
-            iterations = watcher.join().unwrap();
+            watcher.join().unwrap();
         });
         let _ = child.wait();
-        assert!(iterations <= 4, "wait_for_exit spun {iterations} times");
+        cleanup.0 = None;
+        let iterations = polls.load(Ordering::Acquire);
+        assert!(iterations <= 8, "wait_for_exit spun {iterations} times");
+    }
+
+    #[test]
+    fn echild_disarms_drop_cleanup_for_an_externally_reaped_child() {
+        let (home, env) = crate::testing::scratch();
+        let git = env.git(["--version"]);
+        let mut running = git.start().unwrap();
+        // Simulate an external reaper consuming the child outside Running.
+        let _ = retry_on_intr(|| {
+            waitid(
+                WaitId::Pid(Pid::from_child(&running.child)),
+                WaitIdOptions::EXITED,
+            )
+        })
+        .unwrap();
+        let mut reaped = false;
+        let result = wait_for(&mut running.child, &mut reaped, &git, None);
+        assert!(matches!(result, Err(Error::Io(_))));
+        assert!(reaped, "ECHILD must disarm Drop cleanup");
+        running.reaped = true;
+        let _ = home;
     }
 
     #[test]

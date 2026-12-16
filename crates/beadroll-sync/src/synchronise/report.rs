@@ -55,11 +55,13 @@ pub enum SyncFailureKind {
     BeforeMerge,
     AfterMerge,
     PushUncertain,
+    AfterPublish,
 }
 
 impl SyncFailureKind {
     pub(crate) fn merge(self, other: Self) -> Self {
         match (self, other) {
+            (Self::AfterPublish, _) | (_, Self::AfterPublish) => Self::AfterPublish,
             (Self::PushUncertain, _) | (_, Self::PushUncertain) => Self::PushUncertain,
             (Self::AfterMerge, _) | (_, Self::AfterMerge) => Self::AfterMerge,
             (Self::BeforeMerge, Self::BeforeMerge) => Self::BeforeMerge,

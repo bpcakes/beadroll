@@ -345,6 +345,9 @@ fn read_whole(file: &File, tmp: &Path, limits: &Limits) -> Result<Vec<u8>, Error
     const CHUNK: usize = 1024 * 1024;
     let io = |e: io::Error| Error::Io(IoError::at(&e, tmp));
     let size = usize::try_from(file.metadata().map_err(io)?.len()).unwrap_or(usize::MAX);
+    if size > CHUNK {
+        limits.check()?;
+    }
     let mut data = vec![0; size];
     let mut offset = 0usize;
     while offset < size {

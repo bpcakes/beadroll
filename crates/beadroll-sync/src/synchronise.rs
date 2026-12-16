@@ -261,7 +261,7 @@ fn finish_exchange(
         return ExchangeResult::err(
             error,
             MergeProgress::Merged,
-            SyncFailureKind::AfterMerge,
+            SyncFailureKind::AfterPublish,
             facts.side_effects(MergeProgress::Merged),
         );
     }
