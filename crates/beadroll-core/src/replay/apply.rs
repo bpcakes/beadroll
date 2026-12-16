@@ -48,7 +48,7 @@ pub(super) fn apply_event(
     event: &Doing<'_>,
     names: &Names,
     who: &str,
-    when: &str,
+    when: String,
     superseded: &HashSet<EventId>,
 ) -> Result<bool, KeySpace> {
     let op = match &event.what.op {
@@ -60,19 +60,16 @@ pub(super) fn apply_event(
             return Ok(false);
         }
         Op::Create(making) => {
-            create::create(st, k, event, making, (who, when), names)?;
+            create::create(st, k, event, making, (who, &when), names)?;
             return Ok(false);
         }
         other => other,
     };
-    let Some(uid) = (event.what.issue.as_ref())
+    let Some((uid, issue)) = (event.what.issue.as_ref())
         .and_then(Target::id)
-        .filter(|uid| st.issues.contains_key(uid))
+        .and_then(|uid| st.issues.get_mut(&uid).map(|issue| (uid, issue)))
     else {
         st.orphans += 1;
-        return Ok(false);
-    };
-    let Some(issue) = st.issues.get_mut(&uid) else {
         return Ok(false);
     };
     let c = Ctx {
@@ -83,7 +80,7 @@ pub(super) fn apply_event(
         eid: event.id,
         uid,
         who,
-        when,
+        when: &when,
         place: event.what.place.as_ref().filter(|place| place.truthy()),
         claim: issue.claim.as_ref().map(|held| Held {
             id: held.id,
@@ -130,6 +127,14 @@ pub(super) fn apply_event(
         Op::LabelSet(labels) => label(&c, issue, labels, Labels::Set),
         Op::Init { .. } | Op::Create(_) | Op::Quarantined | Op::Invalid | Op::Unknown(_) => true,
     };
+    if applied {
+        if let Some(place) = c.place {
+            issue.where_ = Some(Arc::clone(place));
+        }
+        if !event.what.imported {
+            issue.stamps.updated_at = Value::from(when);
+        }
+    }
     Ok(applied)
 }
 
