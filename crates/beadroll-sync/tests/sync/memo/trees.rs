@@ -5,7 +5,7 @@ use super::*;
 
 fn published_tree(link: &Link<'_>) -> String {
     let commit = link.last_commit.as_ref().expect("the published commit");
-    link.env
+    link.env()
         .git(["rev-parse", &format!("{commit}^{{tree}}")])
         .string()
         .unwrap()
@@ -17,7 +17,7 @@ fn claims_tree(ws: &Workspace, link: &Link<'_>, tip: Option<&Oid>) -> String {
         tip.expect("a published tip"),
         own_machine(ws)
     );
-    link.env.git(["rev-parse", &spec]).string().unwrap()
+    link.env().git(["rev-parse", &spec]).string().unwrap()
 }
 
 fn rebuilt_tree(ws: &Workspace, origin: &Path) -> String {
@@ -84,10 +84,10 @@ fn a_pending_attempt_changes_the_tree_even_when_all_accepted_files_are_unchanged
     });
     assert!(link.reused_trees.is_empty());
     assert_ne!(published_tree(&link), before.tree);
-    let commit = link.last_commit.unwrap();
+    let commit = link.last_commit.as_ref().unwrap();
     let path = relative(&ws, validated_attempt_path(&ws, &pending).unwrap().path());
     let bytes = link
-        .env
+        .env()
         .git(["show", &format!("{commit}:{path}")])
         .run()
         .unwrap()
@@ -116,13 +116,13 @@ fn a_new_merge_forgets_subtrees_no_longer_reachable_from_its_tip() {
         None,
     );
     merge_then(&ws, &mut link, |link, tip| {
-        link.env
+        link.env()
             .git(["gc", "--prune=now", "--quiet"])
             .check()
             .unwrap();
         assert!(
             !link
-                .env
+                .env()
                 .git(["cat-file", "-e", &forgotten])
                 .run()
                 .unwrap()

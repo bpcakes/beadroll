@@ -4,10 +4,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use beadroll_core::json::{Fields, Format, Int, Object, Value, write};
-use beadroll_store::{Endpoint, MetadataRead, Settings, Workspace, layout, published_to};
+use beadroll_store::{
+    Endpoint, MetadataRead, NonEmptyUrl, Settings, Workspace, layout, published_to,
+};
 use beadroll_test_support::{Sandbox, built_bead, executable};
 
-use super::{Mode, note_fetched, note_remote_published};
+use super::{Mode, note_fetched, note_fetched_for, note_remote_published_with};
 use crate::Link;
 use crate::testing::{settings_in, store, workspace};
 
@@ -292,7 +294,7 @@ fn note_remote_published_matches_published_counts_key_order() {
             (format!("events/aaaa0001/claims/{claim_1}"), 1usize),
             ("events/aaaa0001/000001.jsonl".to_owned(), 2usize),
         ]);
-        note_remote_published(&ws, &remote, &remote_counts);
+        note_remote_published_with(&ws, link.sync_meta(), &remote_counts);
 
         let actual = published_entries(&ws);
         let keys: Vec<&str> = actual.keys().map(String::as_str).collect();
@@ -312,4 +314,49 @@ fn note_remote_published_matches_published_counts_key_order() {
             write(&Value::from(expected), Format::INDENTED).unwrap(),
         );
     }
+}
+
+#[test]
+fn note_fetched_with_preserves_precomputed_destination_after_cancellation() {
+    use beadroll_git::{Cancel, Deadline};
+
+    let sandbox = Sandbox::new(built_bead());
+    let [machine] = sandbox.machines(["a"]);
+    let machine = machine.initialized("t");
+    let sub = machine.checkout().join("nested").join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let base_ws = crate::testing::machine_workspace(&sandbox, &machine, "backoff@always=skip");
+    let cancel = Arc::new(Cancel::new().unwrap());
+    let mut settings = (*base_ws.settings).clone();
+    settings.cwd = sub.clone();
+    settings.git = settings
+        .git
+        .with_dir(sub)
+        .with_deadline(Deadline::Never, Arc::clone(&cancel));
+    let ws = Workspace::new(
+        Arc::new(settings),
+        &base_ws.id,
+        base_ws.name.clone(),
+        Some(OsString::from("../origin.git")),
+        base_ws.config.clone(),
+    )
+    .unwrap();
+    let endpoint = Endpoint {
+        url: NonEmptyUrl::new("../origin.git").unwrap(),
+        own_push_url: false,
+        name: Some(OsString::from("origin")),
+    };
+    let sync_meta = ws.resolve_sync_meta(&endpoint).unwrap();
+    let expected = sync_meta.published_to().clone();
+    ws.save_meta(&[("published", published(1))]).unwrap();
+
+    cancel.cancel();
+    let remote = HashMap::from([(SEGMENT.to_owned(), 5usize)]);
+    note_fetched_for(&ws, &sync_meta, None, &remote);
+    let meta = ws.metadata(MetadataRead::Strict).unwrap();
+    assert_eq!(meta.value("published_to"), Some(&expected));
+    assert_eq!(
+        meta.published().and_then(|counts| counts.count(SEGMENT)),
+        Some(Int::from(5))
+    );
 }

@@ -55,6 +55,20 @@ pub(crate) enum RunLifetime {
     Process,
 }
 
+impl RunLifetime {
+    pub(crate) fn signals(
+        self,
+        git: &beadroll_git::Env,
+    ) -> Result<Option<crate::sys::SignalGuard>, Failure> {
+        match (self, git.cancellation()) {
+            (Self::Process, Some(cancel)) => crate::sys::cancel_on_signal(cancel)
+                .map(Some)
+                .map_err(|error| beadroll_git::IoError::bare(&error).into()),
+            _ => Ok(None),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -147,6 +161,7 @@ fn run_command(
     colors: Colors,
     run_lifetime: RunLifetime,
 ) -> Result<Option<Printed>, Failure> {
+    let _signals = run_lifetime.signals(&settings.git)?;
     let output_mode = globals.output;
     let (ws, dispatched) = match ns.spec.id {
         CommandId::Schema => {

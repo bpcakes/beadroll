@@ -13,9 +13,10 @@ use std::time::Duration;
 
 mod wait;
 
+use wait::Running;
 pub(crate) use wait::kill;
-use wait::wait_for;
 
+use crate::cancel::{Cancel, Deadline, Limits};
 use crate::env::ConfigCount;
 use crate::error::{Error, IoError};
 use crate::signal::signal_name;
@@ -32,6 +33,7 @@ pub struct Env {
     vars: Arc<BTreeMap<OsString, OsString>>,
     dir: Option<PathBuf>,
     tmp: PathBuf,
+    pub(crate) limits: Limits,
 }
 
 impl Env {
@@ -46,6 +48,7 @@ impl Env {
             vars: Arc::new(vars),
             dir,
             tmp,
+            limits: Limits::default(),
         })
     }
 
@@ -61,24 +64,41 @@ impl Env {
         &self.tmp
     }
 
-    pub fn with_vars(&self, vars: BTreeMap<OsString, OsString>) -> Result<Env, Error> {
-        Self::new(vars, self.dir.clone(), self.tmp.clone())
+    pub fn with_vars(&self, mut vars: BTreeMap<OsString, OsString>) -> Result<Env, Error> {
+        ConfigCount::normalize(&mut vars)?;
+        Ok(Env {
+            vars: Arc::new(vars),
+            ..self.clone()
+        })
     }
 
     pub fn with_tmp(&self, tmp: PathBuf) -> Env {
         Env {
-            vars: Arc::clone(&self.vars),
-            dir: self.dir.clone(),
             tmp,
+            ..self.clone()
         }
     }
 
     pub fn with_dir(&self, dir: PathBuf) -> Env {
         Env {
-            vars: Arc::clone(&self.vars),
             dir: Some(dir),
-            tmp: self.tmp.clone(),
+            ..self.clone()
         }
+    }
+
+    pub fn with_deadline(&self, deadline: Deadline, cancel: Arc<Cancel>) -> Env {
+        Env {
+            limits: Limits::with_deadline(deadline, cancel),
+            ..self.clone()
+        }
+    }
+
+    pub fn deadline(&self) -> Deadline {
+        self.limits.deadline
+    }
+
+    pub fn cancellation(&self) -> Option<&Arc<Cancel>> {
+        self.limits.cancel.as_ref()
     }
 
     pub(crate) fn command<I, S>(&self, args: I) -> Command
@@ -102,6 +122,7 @@ impl Env {
     {
         Git {
             env: self,
+            limits: self.limits.clone(),
             args: args.into_iter().map(|a| a.as_ref().to_owned()).collect(),
             input: None,
             timeout: None,
@@ -113,6 +134,7 @@ impl Env {
 #[derive(Debug)]
 pub struct Git<'a> {
     env: &'a Env,
+    pub(crate) limits: Limits,
     args: Vec<OsString>,
     input: Option<Vec<u8>>,
     timeout: Option<Duration>,
@@ -140,16 +162,15 @@ impl Git<'_> {
     }
 
     pub fn run_on_start(self, started: impl FnOnce()) -> Result<Output, Error> {
-        let (output, _) = self.execute(started)?;
-        Ok(output)
+        self.execute(started)
     }
 
     pub fn check(self) -> Result<Output, Error> {
-        let (output, args) = self.execute(|| {})?;
+        let output = self.execute(|| {})?;
         if output.success() {
             return Ok(output);
         }
-        Err(failure(&args, &output))
+        Err(failure(&self.args, &output))
     }
 
     fn text(self) -> Result<OsString, Error> {
@@ -165,27 +186,14 @@ impl Git<'_> {
         self.timeout.is_some()
     }
 
-    pub(crate) fn tmp(&self) -> &Path {
-        &self.env.tmp
+    fn execute(&self, started: impl FnOnce()) -> Result<Output, Error> {
+        let running = self.start()?;
+        started();
+        running.finish()
     }
 
-    fn execute(self, started: impl FnOnce()) -> Result<(Output, Vec<OsString>), Error> {
-        let prepared = self.prepare()?;
-        let waited = wait_for(prepared.command, self.timeout, self.kill_scope, started)?;
-        let Some(status) = waited else {
-            let first = self.args.first().map(|a| a.to_string_lossy());
-            return Err(Error::Timeout {
-                command: first.unwrap_or_default().into_owned(),
-                seconds: seconds(self.timeout.unwrap_or_default()),
-            });
-        };
-        Ok((
-            finished(status, &prepared.stdout, &prepared.stderr, &self.env.tmp)?,
-            self.args,
-        ))
-    }
-
-    pub(crate) fn prepare(&self) -> Result<PreparedCommand, Error> {
+    pub(crate) fn start(&self) -> Result<Running<'_>, Error> {
+        self.limits.check()?;
         let tmp = &self.env.tmp;
         let unlinked = || tempfile::tempfile_in(tmp).map_err(|e| Error::Io(IoError::at(&e, tmp)));
         let stdout = unlinked()?;
@@ -207,18 +215,8 @@ impl Git<'_> {
             .stdin(stdin)
             .stdout(clone(&stdout)?)
             .stderr(clone(&stderr)?);
-        Ok(PreparedCommand {
-            command,
-            stdout,
-            stderr,
-        })
+        Running::start(self, command, stdout, stderr)
     }
-}
-
-pub(crate) struct PreparedCommand {
-    pub(crate) command: Command,
-    pub(crate) stdout: File,
-    pub(crate) stderr: File,
 }
 
 fn seconds(timeout: Duration) -> String {
@@ -232,15 +230,21 @@ pub(crate) fn finished(
     out: &File,
     err: &File,
     tmp: &Path,
+    limits: &Limits,
 ) -> Result<Output, Error> {
     let ended = match status.code() {
         Some(code) => Ended::Exit(code),
         None => Ended::Signal(status.signal().unwrap_or_default()),
     };
+    let stdout = read_whole(out, tmp, limits)?;
+    let stderr = read_whole(err, tmp, limits)?;
+    if ended != Ended::Exit(0) {
+        limits.check()?;
+    }
     Ok(Output {
         ended,
-        stdout: read_whole(out, tmp)?,
-        stderr: read_whole(err, tmp)?,
+        stdout,
+        stderr,
     })
 }
 
@@ -337,154 +341,26 @@ pub(crate) fn spawn_error(command: &Command, error: &io::Error) -> Error {
     Error::Io(IoError::at(error, missing.unwrap_or(Path::new("git"))))
 }
 
-fn read_whole(file: &File, tmp: &Path) -> Result<Vec<u8>, Error> {
+fn read_whole(file: &File, tmp: &Path, limits: &Limits) -> Result<Vec<u8>, Error> {
+    const CHUNK: usize = 1024 * 1024;
     let io = |e: io::Error| Error::Io(IoError::at(&e, tmp));
-    let size = file.metadata().map_err(io)?.len();
-    let mut data = vec![0; usize::try_from(size).unwrap_or(usize::MAX)];
-    file.read_exact_at(&mut data, 0).map_err(io)?;
+    let size = usize::try_from(file.metadata().map_err(io)?.len()).unwrap_or(usize::MAX);
+    if size > CHUNK {
+        limits.check()?;
+    }
+    let mut data = vec![0; size];
+    let mut offset = 0usize;
+    while offset < size {
+        if offset > 0 {
+            limits.check()?;
+        }
+        let end = size.min(offset + CHUNK);
+        file.read_exact_at(&mut data[offset..end], offset as u64)
+            .map_err(io)?;
+        offset = end;
+    }
     Ok(data)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn env_at(dir: Option<PathBuf>, tmp: PathBuf) -> Env {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        Env::new([(OsString::from("PATH"), path)], dir, tmp).unwrap()
-    }
-
-    #[test]
-    fn a_start_directory_that_is_gone_is_named() {
-        let (scratch, _) = crate::testing::scratch();
-        let gone = scratch.path().join("deleted-worktree");
-        let error = env_at(Some(gone), scratch.path().to_path_buf())
-            .git(["--version"])
-            .run()
-            .unwrap_err();
-        assert!(error.to_string().contains("deleted-worktree"), "{error}");
-    }
-
-    #[test]
-    fn a_temporary_directory_that_is_missing_is_named() {
-        let (scratch, _) = crate::testing::scratch();
-        let missing = scratch.path().join("no-tmp-here");
-        let error = env_at(None, missing).git(["--version"]).run().unwrap_err();
-        assert!(error.to_string().contains("no-tmp-here"), "{error}");
-    }
-
-    #[test]
-    fn a_failure_names_the_command_and_what_git_said() {
-        let (_dir, scratch) = crate::testing::scratch();
-        let error = scratch
-            .git(["rev-parse", "--verify", "refs/nothing/here"])
-            .check()
-            .unwrap_err();
-        match error {
-            Error::Failed { command, said } => {
-                assert_eq!(command, "rev-parse --verify");
-                assert!(said.contains("fatal") || said.contains("Needed"), "{said}");
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn input_reaches_git_and_output_comes_back_whole() {
-        let (_dir, scratch) = crate::testing::scratch();
-        let sha = scratch
-            .git(["hash-object", "--stdin"])
-            .input(b"hello\n".to_vec())
-            .string()
-            .unwrap();
-        assert_eq!(sha, "ce013625030ba8dba906f756967f9e9ca394464a");
-    }
-
-    #[test]
-    fn a_signal_death_reads_killed_by_its_name() {
-        let shell = Env::new(
-            [(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))],
-            None,
-            std::env::temp_dir(),
-        )
-        .unwrap();
-        let error = shell
-            .git(["-c", "alias.die=!kill -9 $$", "die"])
-            .check()
-            .unwrap_err();
-        let Error::Failed { said, .. } = error else {
-            panic!("{error:?}");
-        };
-        assert!(
-            said.contains("SIGKILL") || said.contains("signal"),
-            "{said}"
-        );
-    }
-
-    #[test]
-    fn a_signal_ends_git_killed_and_its_own_exit_does_not() {
-        let tmp = std::env::temp_dir();
-        let (out, err) = (
-            tempfile::tempfile_in(&tmp).unwrap(),
-            tempfile::tempfile_in(&tmp).unwrap(),
-        );
-        let killed = finished(ExitStatus::from_raw(libc::SIGKILL), &out, &err, &tmp).unwrap();
-        assert!(killed.killed() && !killed.success());
-        let exited = finished(ExitStatus::from_raw(128 << 8), &out, &err, &tmp).unwrap();
-        assert!(!exited.killed() && !exited.success());
-        assert_eq!(exited.ended, Ended::Exit(128));
-        assert_eq!(killed.ended, Ended::Signal(libc::SIGKILL));
-        let error = killed.failed(&[OsStr::new("cat-file"), OsStr::new("blob")]);
-        assert_eq!(error.to_string(), "git cat-file blob: killed by SIGKILL");
-    }
-
-    #[test]
-    fn a_timeout_reads_in_seconds_to_the_millisecond() {
-        let read = [
-            (45.0, "45"),
-            (10.0, "10"),
-            (100.0, "100"),
-            (1.0, "1"),
-            (2.5, "2.5"),
-            (0.2, "0.2"),
-            (0.25, "0.25"),
-            (0.1234, "0.123"),
-            (0.0, "0"),
-        ];
-        for (timeout, shown) in read {
-            assert_eq!(
-                seconds(Duration::from_secs_f64(timeout)),
-                shown,
-                "{timeout}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_missing_git_is_an_io_error_naming_git() {
-        let empty = Env::new(
-            [(OsString::from("PATH"), OsString::from("/nonexistent"))],
-            None,
-            std::env::temp_dir(),
-        )
-        .unwrap();
-        let error = empty.git(["--version"]).run().unwrap_err();
-        assert_eq!(error.to_string(), "No such file or directory: git");
-    }
-
-    #[test]
-    fn a_failed_output_read_names_the_capture_directory() {
-        let (scratch, _) = crate::testing::scratch();
-        let tmp = scratch.path().join("capture-tmp");
-        std::fs::create_dir(&tmp).unwrap();
-        let path = scratch.path().join("write-only-out");
-        std::fs::write(&path, b"stdout").unwrap();
-        let write_only = File::options().write(true).open(&path).unwrap();
-        let err = tempfile::tempfile_in(&tmp).unwrap();
-        let error = finished(ExitStatus::from_raw(0), &write_only, &err, &tmp).unwrap_err();
-        let Error::Io(io_error) = error else {
-            panic!("{error:?}");
-        };
-        assert_eq!(io_error.path.as_deref(), Some(tmp.as_path()));
-    }
-}
+mod tests;

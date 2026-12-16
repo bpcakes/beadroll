@@ -5,8 +5,8 @@ use beadroll_core::json::{Int, Object, Value};
 use beadroll_core::metadata::{Counts, Metadata};
 use beadroll_core::published::JournalPath;
 use beadroll_store::{
-    Endpoint, Memo, MetadataRead, Workspace, claim_files, layout, published_to, relative,
-    relative_name, segment_files,
+    Endpoint, Error as StoreError, Memo, MetadataRead, Workspace, claim_files, layout,
+    published_to_checked, relative, relative_name, segment_files,
 };
 
 use crate::error::Error;
@@ -155,8 +155,11 @@ pub(crate) fn remote_published_counts(counts: &HashMap<String, usize>) -> Object
 }
 
 pub fn unpublished_count(ws: &Workspace) -> Result<Option<Int>, Error> {
-    let Ok(Some(endpoint)) = ws.endpoint(None) else {
-        return Ok(None);
+    let endpoint = match ws.endpoint(None) {
+        Ok(Some(endpoint)) => endpoint,
+        Ok(None) => return Ok(None),
+        Err(error @ (StoreError::Cancelled | StoreError::Timeout)) => return Err(error.into()),
+        Err(_) => return Ok(None),
     };
     let meta = ws.metadata(MetadataRead::Lenient)?;
     unpublished_count_from(ws, &endpoint, &meta)
@@ -176,9 +179,10 @@ pub fn unpublished_count_from(
     meta: &Metadata,
 ) -> Result<Option<Int>, Error> {
     let none = Counts::default();
-    let elsewhere = meta
-        .value("published_to")
-        .is_some_and(|to| *to != published_to(ws, endpoint));
+    let elsewhere = match meta.value("published_to") {
+        Some(to) => *to != published_to_checked(ws, endpoint)?,
+        None => false,
+    };
     let published = match meta.published() {
         Some(_) if elsewhere => &none,
         Some(published) => published,
@@ -200,14 +204,18 @@ pub fn unpublished_count_from(
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::ffi::OsString;
+    use std::sync::Arc;
 
     use beadroll_core::json::{Int, Object, Value};
     use beadroll_core::metadata::Metadata;
-    use beadroll_store::{Memo, layout};
+    use beadroll_git::{Cancel, Deadline};
+    use beadroll_store::{Endpoint, Memo, MetadataRead, NonEmptyUrl, Workspace, layout};
     use beadroll_test_support::{Sandbox, built_bead};
 
     use super::{
-        Stored, published_counts, segment_stream, unpublished_against, unpublished_with_remote,
+        Error, StoreError, Stored, published_counts, segment_stream, unpublished_against,
+        unpublished_count, unpublished_count_from, unpublished_with_remote,
     };
     use crate::testing::store;
 
@@ -293,6 +301,43 @@ mod tests {
                 "events/aaaa0001/000001.jsonl",
                 "events/aaaa0001/claims/0190a8a2-5e9a-7000-8000-000000000001.json",
             ]
+        );
+    }
+
+    #[test]
+    fn unpublished_count_propagates_cancellation_instead_of_misanchoring_destination() {
+        let sandbox = Sandbox::new(built_bead());
+        let ws = store(&sandbox, "counts-cancel");
+        ws.save_meta(&[
+            ("published", Value::from(Object::new())),
+            ("published_to", Value::from("/repo/origin.git")),
+        ])
+        .unwrap();
+        let meta = ws.metadata(MetadataRead::Strict).unwrap();
+        let cancel = Arc::new(Cancel::new().unwrap());
+        cancel.cancel();
+        let mut settings = (*ws.settings).clone();
+        settings.git = settings.git.with_deadline(Deadline::Never, cancel);
+        let cancelled_ws = Workspace::new(
+            Arc::new(settings),
+            &ws.id,
+            ws.name.clone(),
+            Some(OsString::from("../origin.git")),
+            ws.config.clone(),
+        )
+        .unwrap();
+        let endpoint = Endpoint {
+            url: NonEmptyUrl::new("../origin.git").unwrap(),
+            own_push_url: false,
+            name: Some(OsString::from("origin")),
+        };
+        assert_eq!(
+            unpublished_count_from(&cancelled_ws, &endpoint, &meta),
+            Err(Error::Store(StoreError::Cancelled))
+        );
+        assert_eq!(
+            unpublished_count(&cancelled_ws),
+            Err(Error::Store(StoreError::Cancelled))
         );
     }
 }

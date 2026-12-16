@@ -1,15 +1,44 @@
 use std::ffi::OsStr;
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
+use std::os::fd::AsFd;
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+#[cfg(test)]
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
-use crate::KillScope;
+use rustix::event::PollFlags;
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+
+use crate::cancel::{Limits, spawn_guard};
 use crate::runner::{Env, kill};
+use crate::{Error, KillScope};
 
-const LINE_LIMIT: u64 = 4096;
+const LINE_LIMIT: usize = 4096;
+const READ_CHUNK: usize = 64 * 1024;
+const PREALLOC_LIMIT: usize = 1024 * 1024;
+const WRITE_CHUNK: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the git helper could not start or its reply was incomplete or malformed")]
-pub struct BrokenSession;
+pub enum SessionError {
+    #[error("the git helper could not start or its reply was incomplete or malformed")]
+    Broken,
+    #[error("operation deadline expired")]
+    Timeout,
+    #[error("operation cancelled")]
+    Cancelled,
+}
+
+impl From<Error> for SessionError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Cancelled => Self::Cancelled,
+            Error::DeadlineExceeded | Error::Timeout { .. } => Self::Timeout,
+            _ => Self::Broken,
+        }
+    }
+}
 
 macro_rules! git_client {
     ($name:ident, $($arg:literal),+ $(,)?) => {
@@ -25,7 +54,7 @@ macro_rules! git_client {
                 }
             }
 
-            pub fn start(&mut self) -> Result<(), $crate::BrokenSession> {
+            pub fn start(&mut self) -> Result<(), $crate::SessionError> {
                 self.session.start()
             }
 
@@ -54,14 +83,29 @@ impl Session {
         }
     }
 
-    fn process(&mut self) -> Result<&mut Process, BrokenSession> {
-        match &mut self.process {
-            Some(process) => Ok(process),
-            slot @ None => Ok(slot.insert(Process::start(&self.env, self.args)?)),
+    pub(crate) fn check(&mut self) -> Result<(), SessionError> {
+        if let Err(error) = self.env.check() {
+            self.stop();
+            return Err(error.into());
         }
+        Ok(())
     }
 
-    pub(crate) fn start(&mut self) -> Result<(), BrokenSession> {
+    fn process(&mut self) -> Result<&mut Process, SessionError> {
+        self.check()?;
+        if self.process.is_none() {
+            match Process::start(&self.env, self.args) {
+                Ok(process) => self.process = Some(process),
+                Err(error) => {
+                    self.check()?;
+                    return Err(error);
+                }
+            }
+        }
+        self.process.as_mut().ok_or(SessionError::Broken)
+    }
+
+    pub(crate) fn start(&mut self) -> Result<(), SessionError> {
         self.process().map(|_| ())
     }
 
@@ -75,11 +119,12 @@ impl Session {
 
     pub(crate) fn request<T>(
         &mut self,
-        ask: impl FnOnce(&mut Process) -> Result<T, BrokenSession>,
-    ) -> Result<T, BrokenSession> {
-        let reply = ask(self.process()?);
+        ask: impl FnOnce(&mut Process) -> Result<T, SessionError>,
+    ) -> Result<T, SessionError> {
+        let reply = self.process().and_then(ask);
         if reply.is_err() {
             self.stop();
+            self.check()?;
         }
         reply
     }
@@ -99,64 +144,122 @@ impl Session {
 
 #[derive(Debug)]
 pub(crate) struct Process {
+    limits: Limits,
     child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
+    #[cfg(test)]
+    blocked_writes: Option<Arc<AtomicUsize>>,
+}
+
+fn nonblocking(fd: &impl AsFd) -> Result<(), SessionError> {
+    let flags = fcntl_getfl(fd).map_err(|_| SessionError::Broken)?;
+    fcntl_setfl(fd, flags | OFlags::NONBLOCK).map_err(|_| SessionError::Broken)
 }
 
 impl Process {
-    pub(crate) fn start<I, S>(env: &Env, args: I) -> Result<Self, BrokenSession>
+    pub(crate) fn start<I, S>(env: &Env, args: I) -> Result<Self, SessionError>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        let errors = tempfile::tempfile_in(env.tmp()).map_err(|_| BrokenSession)?;
+        env.check()?;
+        let errors = tempfile::tempfile_in(env.tmp()).map_err(|_| SessionError::Broken)?;
         let mut command = env.command(args);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(errors);
-        let mut child = command.spawn().map_err(|_| BrokenSession)?;
-        match (child.stdin.take(), child.stdout.take()) {
-            (Some(input), Some(output)) => Ok(Self {
-                child,
-                input,
-                output: BufReader::new(output),
-            }),
-            _ => {
-                end(&mut child);
-                Err(BrokenSession)
+        let mut child = {
+            let _spawn = spawn_guard();
+            env.check()?;
+            command.spawn().map_err(|_| SessionError::Broken)?
+        };
+        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+            end(&mut child);
+            return Err(SessionError::Broken);
+        };
+        let process = Self {
+            limits: env.limits.clone(),
+            child,
+            input,
+            output: BufReader::new(output),
+            #[cfg(test)]
+            blocked_writes: None,
+        };
+        if !process.limits.is_unbounded() {
+            nonblocking(&process.input)?;
+            nonblocking(process.output.get_ref())?;
+        }
+        Ok(process)
+    }
+
+    pub(crate) fn send(&mut self, mut data: &[u8]) -> Result<(), SessionError> {
+        while !data.is_empty() {
+            self.limits.check()?;
+            match self.input.write(&data[..data.len().min(WRITE_CHUNK)]) {
+                Ok(0) => return Err(SessionError::Broken),
+                Ok(written) => data = &data[written..],
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    #[cfg(test)]
+                    if let Some(counter) = &self.blocked_writes {
+                        counter.fetch_add(1, Ordering::Release);
+                    }
+                    self.limits.wait(&self.input, PollFlags::OUT)?;
+                }
+                Err(_) => return Err(SessionError::Broken),
             }
         }
+        Ok(())
     }
 
-    pub(crate) fn send(&mut self, data: &[u8]) -> Result<(), BrokenSession> {
-        self.input
-            .write_all(data)
-            .and_then(|()| self.input.flush())
-            .map_err(|_| BrokenSession)
-    }
-
-    pub(crate) fn line(&mut self) -> Result<Vec<u8>, BrokenSession> {
-        let mut line = Vec::new();
-        (&mut self.output)
-            .take(LINE_LIMIT)
-            .read_until(b'\n', &mut line)
-            .map_err(|_| BrokenSession)?;
-        if line.pop() != Some(b'\n') {
-            return Err(BrokenSession);
-        }
-        Ok(line)
-    }
-
-    pub(crate) fn exact(&mut self, size: u64) -> Result<Vec<u8>, BrokenSession> {
+    pub(crate) fn line(&mut self) -> Result<Vec<u8>, SessionError> {
         let mut data = Vec::new();
-        (&mut self.output)
-            .take(size)
-            .read_to_end(&mut data)
-            .map_err(|_| BrokenSession)?;
-        if data.len() as u64 != size {
-            return Err(BrokenSession);
+        while data.len() < LINE_LIMIT {
+            self.limits.check()?;
+            let buffer = match self.output.fill_buf() {
+                Ok([]) => return Err(SessionError::Broken),
+                Ok(buffer) => buffer,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    self.limits.wait(self.output.get_ref(), PollFlags::IN)?;
+                    continue;
+                }
+                Err(_) => return Err(SessionError::Broken),
+            };
+            let count = buffer.len().min(LINE_LIMIT - data.len());
+            let part = &buffer[..count];
+            if let Some(at) = part.iter().position(|byte| *byte == b'\n') {
+                data.extend_from_slice(&part[..at]);
+                self.output.consume(at + 1);
+                return Ok(data);
+            }
+            data.extend_from_slice(part);
+            self.output.consume(count);
+        }
+        Err(SessionError::Broken)
+    }
+
+    pub(crate) fn exact(&mut self, size: u64) -> Result<Vec<u8>, SessionError> {
+        let size: usize = size.try_into().map_err(|_| SessionError::Broken)?;
+        let mut data = Vec::with_capacity(size.min(PREALLOC_LIMIT));
+        let mut filled = 0;
+        while filled < size {
+            self.limits.check()?;
+            let target = (filled + READ_CHUNK).min(size);
+            if data.len() < target {
+                data.resize(target, 0);
+            }
+            match self.output.read(&mut data[filled..target]) {
+                Ok(0) => return Err(SessionError::Broken),
+                Ok(read) => filled += read,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    self.limits.wait(self.output.get_ref(), PollFlags::IN)?;
+                }
+                Err(_) => return Err(SessionError::Broken),
+            }
         }
         Ok(data)
     }
@@ -174,81 +277,4 @@ fn end(child: &mut Child) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_session_answers_question_after_question_and_is_reaped_when_dropped() {
-        let (_dir, scratch) = crate::testing::scratch();
-        let mut session = Session::new(&scratch, &["hash-object", "--stdin-paths"]);
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("hello");
-        std::fs::write(&file, b"hello\n").unwrap();
-        let mut request = file.as_os_str().as_encoded_bytes().to_vec();
-        request.push(b'\n');
-        for _ in 0..3 {
-            let reply = session.request(|process| {
-                process.send(&request)?;
-                process.line()
-            });
-            assert_eq!(reply.unwrap(), b"ce013625030ba8dba906f756967f9e9ca394464a");
-        }
-        let pid = session.pid().unwrap();
-        drop(session);
-        crate::testing::assert_reaped(pid);
-    }
-
-    #[test]
-    fn a_git_that_dies_answers_nothing() {
-        let (_dir, scratch) = crate::testing::scratch();
-        let mut session = Session::new(&scratch, &["hash-object", "--stdin-paths"]);
-        session.start().unwrap();
-        let pid = session.pid().unwrap();
-        let reply = session.request(|process| {
-            process.send(b"/nonexistent/bead/file\n")?;
-            process.line()
-        });
-        assert_eq!(reply, Err(BrokenSession));
-        assert!(session.pid().is_none());
-        crate::testing::assert_reaped(pid);
-        session.start().unwrap();
-        assert!(session.pid().is_some());
-    }
-
-    #[test]
-    fn an_oversized_line_poisons_and_reaps_the_session() {
-        let (_dir, scratch) = crate::testing::scratch();
-        let long = "a".repeat(usize::try_from(LINE_LIMIT).unwrap() + 128);
-        let mut session = Session::new(&scratch, &["--version"]);
-        session.use_process(
-            Process::start(&scratch, ["rev-parse", "--sq-quote", long.as_str()]).unwrap(),
-        );
-        let pid = session.pid().unwrap();
-        assert_eq!(session.request(Process::line), Err(BrokenSession));
-        assert!(session.pid().is_none());
-        crate::testing::assert_reaped(pid);
-        assert!(
-            session
-                .request(Process::line)
-                .unwrap()
-                .starts_with(b"git version ")
-        );
-    }
-
-    #[test]
-    fn a_git_that_cannot_start_is_a_broken_session() {
-        let empty = Env::new(
-            [(
-                std::ffi::OsString::from("PATH"),
-                std::ffi::OsString::from("/nonexistent"),
-            )],
-            None,
-            std::env::temp_dir(),
-        )
-        .unwrap();
-        let mut session = Session::new(&empty, &["cat-file", "--batch"]);
-        assert_eq!(session.start(), Err(BrokenSession));
-        assert_eq!(session.request(Process::line), Err(BrokenSession));
-        assert!(session.pid().is_none());
-    }
-}
+mod tests;

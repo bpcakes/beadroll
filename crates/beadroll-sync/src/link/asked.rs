@@ -35,6 +35,11 @@ impl Link<'_> {
         .run();
         Ok(match listed {
             Ok(listed) if listed.success() => Some(!listed.stdout.is_empty()),
+            Err(
+                error @ (beadroll_git::Error::Cancelled | beadroll_git::Error::DeadlineExceeded),
+            ) => {
+                return Err(error.into());
+            }
             _ => None,
         })
     }

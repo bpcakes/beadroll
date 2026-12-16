@@ -101,6 +101,18 @@ pub struct Workspace {
 
 type MetaRead = Result<Arc<Metadata>, String>;
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct SyncMeta {
+    published_to: Value,
+    remembered_remote: Option<Value>,
+}
+
+impl SyncMeta {
+    pub fn published_to(&self) -> &Value {
+        &self.published_to
+    }
+}
+
 impl Workspace {
     pub fn new(
         settings: Arc<Settings>,
@@ -268,14 +280,49 @@ impl Workspace {
         Ok(())
     }
 
-    pub fn note_sync(&self, remote: &Endpoint, values: &[(&str, Value)]) {
-        let mut all: Vec<(&str, Value)> = values.to_vec();
-        if values.iter().any(|(key, _)| *key == "published") {
-            all.push(("published_to", published_to(self, remote)));
+    pub fn resolve_sync_meta(&self, remote: &Endpoint) -> Result<SyncMeta, Error> {
+        let is_origin = self.is_origin_chosen(remote.chosen())?;
+        Ok(SyncMeta {
+            published_to: published_to_checked(self, remote)?,
+            remembered_remote: (!is_origin).then(|| remembered(remote)),
+        })
+    }
+
+    pub fn record_sync_meta(&self, sync_meta: &SyncMeta, values: &[(&str, Value)]) {
+        let mut meta = match self.metadata(MetadataRead::Strict) {
+            Ok(meta) => {
+                self.meta_read.replace(None);
+                Arc::unwrap_or_clone(meta).into_object()
+            }
+            Err(_) => Object::new(),
+        };
+        let mut wrote_published = false;
+        for (key, value) in values {
+            if *key == "published" {
+                wrote_published = true;
+            }
+            if value.truthy() || (*key == "published" && matches!(value, Value::Object(_))) {
+                meta.insert((*key).to_owned(), value.clone());
+            } else if matches!(value, Value::Null) {
+                meta.shift_remove(*key);
+            }
         }
-        all.push(("remote", remembered(remote)));
-        all.push(("last_sync", Value::from(stamp(&self.settings.clock))));
-        let _ = self.save_meta(&all);
+        if wrote_published && !values.iter().any(|(key, _)| *key == "published_to") {
+            meta.insert("published_to".to_owned(), sync_meta.published_to.clone());
+        }
+        match &sync_meta.remembered_remote {
+            Some(remote) if remote.truthy() => {
+                meta.insert("remote".to_owned(), remote.clone());
+            }
+            _ => {
+                meta.shift_remove("remote");
+            }
+        }
+        meta.insert(
+            "last_sync".to_owned(),
+            Value::from(stamp(&self.settings.clock)),
+        );
+        let _ = self.write_meta_object(meta);
     }
 
     pub fn ref_name(&self) -> Result<String, Error> {
@@ -305,10 +352,25 @@ pub fn remembered(remote: &Endpoint) -> Value {
     Value::from(remote.chosen().to_string_lossy().into_owned())
 }
 
-pub fn published_to(ws: &Workspace, remote: &Endpoint) -> Value {
-    let top = (ws.settings.toplevel().ok().flatten()).map(|top| normalize_path(top.as_os_str()));
+fn published_to_with_top(ws: &Workspace, remote: &Endpoint, top: Option<PathBuf>) -> Value {
+    let top = top.map(|top| normalize_path(top.as_os_str()));
     let place = normalize_remote(&anchored(&remote.url, top.as_deref()), &ws.settings.cwd);
     Value::from(place.to_string_lossy().into_owned())
+}
+
+pub fn published_to_checked(ws: &Workspace, remote: &Endpoint) -> Result<Value, Error> {
+    let top = match ws.settings.toplevel() {
+        Ok(top) => top,
+        Err(error @ (beadroll_git::Error::Cancelled | beadroll_git::Error::DeadlineExceeded)) => {
+            return Err(error.into());
+        }
+        Err(_) => None,
+    };
+    Ok(published_to_with_top(ws, remote, top))
+}
+
+pub fn published_to(ws: &Workspace, remote: &Endpoint) -> Value {
+    published_to_with_top(ws, remote, ws.settings.toplevel().ok().flatten())
 }
 
 fn opaque_token(id: &str) -> bool {
@@ -348,4 +410,68 @@ pub fn relative_name<'a>(ws: &Workspace, path: &'a Path) -> Cow<'a, str> {
         return Cow::Borrowed(name);
     }
     path.strip_prefix(&ws.dir).unwrap_or(path).to_string_lossy()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::time::{Duration, Instant};
+
+    use beadroll_git::{Cancel, Deadline};
+
+    use super::*;
+
+    #[test]
+    fn resolve_sync_meta_propagates_cancellation_and_deadline_for_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let vars = BTreeMap::from([(
+            OsString::from("BEAD_HOME"),
+            dir.path().join("home").into_os_string(),
+        )]);
+        let base = Settings::from_process(
+            vars,
+            Some(dir.path().to_path_buf()),
+            dir.path().as_os_str().to_owned(),
+            dir.path().to_path_buf(),
+            &|_| None,
+        )
+        .unwrap();
+        let origin = Endpoint {
+            url: NonEmptyUrl::new("../origin.git").unwrap(),
+            own_push_url: false,
+            name: Some(OsString::from("origin")),
+        };
+
+        let cancel = Arc::new(Cancel::new().unwrap());
+        cancel.cancel();
+        let mut cancelled = base.clone();
+        cancelled.git = cancelled.git.with_deadline(Deadline::Never, cancel);
+        let ws = Workspace::new(
+            Arc::new(cancelled),
+            "ws-cancel",
+            None,
+            Some(OsString::from("../origin.git")),
+            Configuration::default(),
+        )
+        .unwrap();
+        assert!(matches!(
+            ws.resolve_sync_meta(&origin),
+            Err(Error::Cancelled)
+        ));
+
+        let mut expired = base;
+        expired.git = expired.git.with_deadline(
+            Deadline::At(Instant::now() - Duration::from_secs(1)),
+            Arc::new(Cancel::new().unwrap()),
+        );
+        let ws = Workspace::new(
+            Arc::new(expired),
+            "ws-expired",
+            None,
+            Some(OsString::from("../origin.git")),
+            Configuration::default(),
+        )
+        .unwrap();
+        assert!(matches!(ws.resolve_sync_meta(&origin), Err(Error::Timeout)));
+    }
 }

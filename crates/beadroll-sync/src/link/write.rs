@@ -15,6 +15,14 @@ pub(crate) enum BlobUse {
     Publication,
 }
 
+fn allow_fallback(error: WriteError) -> Result<(), Error> {
+    match error {
+        WriteError::Rejected | WriteError::BrokenSession => Ok(()),
+        WriteError::Cancelled => Err(beadroll_store::Error::Cancelled.into()),
+        WriteError::Timeout => Err(beadroll_store::Error::Timeout.into()),
+    }
+}
+
 impl Link<'_> {
     pub(super) fn local_blobs(
         &mut self,
@@ -98,7 +106,8 @@ impl Link<'_> {
                     )
                 })
                 .collect(),
-            Err(WriteError::BrokenSession) => {
+            Err(error) => {
+                allow_fallback(error)?;
                 let args = ["hash-object", "-w", "--no-filters", "--stdin-paths"].map(OsStr::new);
                 let printed = self.git(&args, Some(Hasher::path_lines(paths)))?;
                 parse_hashes(&printed, paths.len())
@@ -109,7 +118,8 @@ impl Link<'_> {
     pub(super) fn blob_of(&mut self, data: Vec<u8>) -> Result<Oid, Error> {
         match self.helpers.hasher.hash_data(&data) {
             Ok(sha) => Ok(sha),
-            Err(WriteError::Rejected | WriteError::BrokenSession) => {
+            Err(error) => {
+                allow_fallback(error)?;
                 let args = ["hash-object", "-w", "--stdin"].map(OsStr::new);
                 self.git_oid(&args, Some(data))
             }
@@ -120,43 +130,43 @@ impl Link<'_> {
         match self.helpers.trees.make(entries.as_bytes()) {
             Ok(tree) => Ok(tree),
             Err(WriteError::Rejected) => Err(Error::GitError("invalid mktree input".into())),
-            Err(WriteError::BrokenSession) => {
+            Err(error) => {
+                allow_fallback(error)?;
                 self.git_oid(&[OsStr::new("mktree")], Some(entries.into_bytes()))
             }
         }
     }
 
     pub(super) fn keep_fetched(&mut self, tip: &Oid, mine: &str) -> Result<(), Error> {
-        if self
-            .helpers
-            .refs
-            .apply(&[
-                format!("update {REMOTE_REF} {tip}"),
-                format!("delete {mine}"),
-            ])
-            .is_ok()
-        {
-            return Ok(());
+        match self.helpers.refs.apply(&[
+            format!("update {REMOTE_REF} {tip}"),
+            format!("delete {mine}"),
+        ]) {
+            Ok(()) => return Ok(()),
+            Err(error) => allow_fallback(error)?,
         }
         self.run(&[OsStr::new("update-ref"), REMOTE_REF.as_ref(), tip.as_ref()])?;
         self.run(&[OsStr::new("update-ref"), "-d".as_ref(), mine.as_ref()])?;
         Ok(())
     }
 
-    pub(super) fn keep_published(&mut self, commit: &Oid) {
-        if self
+    pub(super) fn keep_published(&mut self, commit: &Oid) -> Result<(), Error> {
+        match self
             .helpers
             .refs
             .apply(&[format!("update {REMOTE_REF} {commit}")])
-            .is_ok()
         {
-            return;
+            Ok(()) => return Ok(()),
+            Err(error) => allow_fallback(error)?,
         }
-        let _ = self.run(&[
+        match self.run(&[
             OsStr::new("update-ref"),
             REMOTE_REF.as_ref(),
             commit.as_ref(),
-        ]);
+        ]) {
+            Err(error) if error.interrupted() => Err(error),
+            _ => Ok(()),
+        }
     }
 }
 

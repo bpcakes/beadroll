@@ -53,6 +53,13 @@ pub(crate) const OWN_CHAIN: &str = "this machine's journal no longer forms one c
                                     identity has written from two places. Give one of them a new identity.";
 
 impl Error {
+    pub(crate) fn interrupted(&self) -> bool {
+        matches!(
+            self,
+            Self::Store(beadroll_store::Error::Cancelled | beadroll_store::Error::Timeout)
+        )
+    }
+
     pub fn code(&self) -> Code {
         match self {
             Error::Store(error) => error.code(),
@@ -103,7 +110,7 @@ impl From<beadroll_core::json::WriteError> for Error {
 
 impl From<beadroll_git::Error> for Error {
     fn from(error: beadroll_git::Error) -> Error {
-        Error::Store(beadroll_store::Error::Git(error))
+        Error::Store(error.into())
     }
 }
 

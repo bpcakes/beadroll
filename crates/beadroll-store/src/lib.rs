@@ -64,5 +64,6 @@ pub use view::{
 };
 pub use workspace::{
     Endpoint, LockState, MetadataRead, NonEmptyUrl, PublicationState, REMOTE_REF, RemoteSource,
-    Workspace, WorkspaceLock, published_to, relative, relative_name, remembered,
+    SyncMeta, Workspace, WorkspaceLock, published_to, published_to_checked, relative,
+    relative_name, remembered,
 };

@@ -192,6 +192,7 @@ impl Workspace {
         let tracked = self.config.remote().map(OsString::from);
         let used = match remembered {
             Ok(used) => used.filter(|used| !used.is_empty()),
+            Err(error @ (Error::Cancelled | Error::Timeout)) => return Err(error),
             Err(error) if tracked.is_none() => return Err(error),
             Err(_) => None,
         };
@@ -439,5 +440,42 @@ mod tests {
         };
         assert_eq!(named.chosen(), "tracker");
         assert_eq!(Endpoint::at("/srv/r.git").unwrap().chosen(), "/srv/r.git");
+    }
+
+    #[test]
+    fn endpoint_with_remembered_propagates_cancellation_and_timeout_even_when_tracked() {
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        use beadroll_core::configuration::Configuration;
+        use beadroll_core::json::Fields;
+
+        let dir = tempfile::tempdir().unwrap();
+        let vars = BTreeMap::from([(
+            OsString::from("BEAD_HOME"),
+            dir.path().join("home").into_os_string(),
+        )]);
+        let settings = Arc::new(
+            crate::Settings::from_process(
+                vars,
+                Some(dir.path().to_path_buf()),
+                dir.path().as_os_str().to_owned(),
+                dir.path().to_path_buf(),
+                &|_| None,
+            )
+            .unwrap(),
+        );
+        let config =
+            Configuration::from_value(Fields::new().with("remote", "tracked").into_value())
+                .unwrap();
+        let ws = Workspace::new(settings, "ws-tracked", None, None, config).unwrap();
+        assert!(matches!(
+            ws.endpoint_with_remembered(Err(Error::Cancelled)),
+            Err(Error::Cancelled)
+        ));
+        assert!(matches!(
+            ws.endpoint_with_remembered(Err(Error::Timeout)),
+            Err(Error::Timeout)
+        ));
     }
 }

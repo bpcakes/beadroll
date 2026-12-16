@@ -48,6 +48,10 @@ pub fn strerror(error: &io::Error) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
+    #[error("operation cancelled")]
+    Cancelled,
+    #[error("operation deadline expired")]
+    DeadlineExceeded,
     #[error("git {command} gave no answer within {seconds}s")]
     Timeout { command: String, seconds: String },
     #[error("git {command}: {said}")]
@@ -56,6 +60,12 @@ pub enum Error {
     Io(IoError),
     #[error("GIT_CONFIG_COUNT is {0:?}, not a number of configuration settings")]
     ConfigCount(String),
+}
+
+impl From<rustix::io::Errno> for Error {
+    fn from(error: rustix::io::Errno) -> Self {
+        Self::Io(IoError::bare(&error.into()))
+    }
 }
 
 #[cfg(test)]

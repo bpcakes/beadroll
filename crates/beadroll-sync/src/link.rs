@@ -1,4 +1,6 @@
 mod asked;
+#[cfg(test)]
+mod cancellation;
 mod fetch;
 mod helpers;
 mod known;
@@ -24,7 +26,7 @@ use beadroll_git::{
     transport_settings, with_settings,
 };
 use beadroll_store::{
-    Endpoint, Memo, Workspace, dir_entries, has_suffix, hex_token, layout, private_dir,
+    Endpoint, Memo, SyncMeta, Workspace, dir_entries, has_suffix, hex_token, layout, private_dir,
 };
 
 use crate::counts;
@@ -44,10 +46,11 @@ pub(crate) enum PushUrl {
 pub struct Link<'a> {
     ws: &'a Workspace,
     endpoint: Endpoint,
+    sync_meta: SyncMeta,
     remote_name: String,
     pub ref_name: String,
     pub git_dir: PathBuf,
-    pub env: Env,
+    env: Env,
     object_format: Option<ObjectFormat>,
     pub(crate) last_error: String,
     pub(crate) remote_counts: HashMap<String, usize>,
@@ -231,9 +234,11 @@ impl<'a> Link<'a> {
         let git_dir = ws.dir.join(layout::SYNC_GIT);
         let env = link_env(ws)?;
         one_repository(ws, &env, remote)?;
+        let sync_meta = ws.resolve_sync_meta(remote)?;
         Ok(Link {
             ws,
             endpoint: remote.clone(),
+            sync_meta,
             remote_name: format!("bead-{}", hex_token(12)),
             ref_name,
             git_dir,
@@ -251,6 +256,14 @@ impl<'a> Link<'a> {
             reused_trees: Vec::new(),
             retained: Spent::default(),
         })
+    }
+
+    pub fn env(&self) -> &Env {
+        &self.env
+    }
+
+    pub(crate) fn sync_meta(&self) -> &SyncMeta {
+        &self.sync_meta
     }
 
     pub(crate) fn url_text(&self) -> String {

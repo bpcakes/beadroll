@@ -1,4 +1,14 @@
-use beadroll_git::{Env, Hasher, Objects, Refs, Trees};
+use beadroll_git::{Env, Hasher, Objects, Refs, SessionError, Trees};
+
+use crate::Error;
+
+pub(super) fn warm_up(start: Result<(), SessionError>) -> Result<(), Error> {
+    match start {
+        Ok(()) | Err(SessionError::Broken) => Ok(()),
+        Err(SessionError::Cancelled) => Err(beadroll_store::Error::Cancelled.into()),
+        Err(SessionError::Timeout) => Err(beadroll_store::Error::Timeout.into()),
+    }
+}
 
 #[derive(Debug)]
 pub(super) struct Helpers {
@@ -23,9 +33,9 @@ impl Helpers {
         self.trees.stop();
     }
 
-    pub(super) fn after_fetch(&mut self) {
-        let _ = self.hasher.start();
-        let _ = self.trees.start();
+    pub(super) fn after_fetch(&mut self) -> Result<(), Error> {
+        warm_up(self.hasher.start())?;
+        warm_up(self.trees.start())
     }
 
     pub(super) fn stop(&mut self) {
