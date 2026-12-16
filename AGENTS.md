@@ -7,7 +7,8 @@ beadroll` builds `target/debug/bead`; `cargo install --locked --force --path cra
 
 ## Documentation policy
 
-Only three markdown documents exist in this repository (`xtask` enforces this):
+Only three markdown documents exist in this repository (`xtask` enforces this, alongside the
+temporary `BOARD_DESIGN.md` on the `boards` branch):
 
 - `README.md` — user guide, CLI quick start, Beads migration, and configuration.
 - `AGENTS.md` (`CLAUDE.md` includes `@AGENTS.md`) — contributor rules, crate boundaries, Format 1,

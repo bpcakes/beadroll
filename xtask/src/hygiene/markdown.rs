@@ -2,7 +2,13 @@ use regex_lite::Regex;
 
 use crate::workspace;
 
-const ALLOWED_MARKDOWN: [&str; 4] = ["AGENTS.md", "CHANGELOG.md", "CLAUDE.md", "README.md"];
+const ALLOWED_MARKDOWN: [&str; 5] = [
+    "AGENTS.md",
+    "BOARD_DESIGN.md",
+    "CHANGELOG.md",
+    "CLAUDE.md",
+    "README.md",
+];
 
 fn unexpected_markdown<'n>(names: impl IntoIterator<Item = &'n str>) -> Vec<String> {
     (names.into_iter())
