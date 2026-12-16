@@ -6,67 +6,28 @@ pub fn event_time(millis: u64) -> String {
     let (days, rest) = (seconds / 86_400, seconds % 86_400);
     let date = civil(days);
     let mut out = String::with_capacity(24);
-    let parts = [
-        TimePart {
-            value: date.year,
-            width: 4,
-            after: '-',
-        },
-        TimePart {
-            value: date.month,
-            width: 2,
-            after: '-',
-        },
-        TimePart {
-            value: date.day,
-            width: 2,
-            after: 'T',
-        },
-        TimePart {
-            value: rest / 3600,
-            width: 2,
-            after: ':',
-        },
-        TimePart {
-            value: rest % 3600 / 60,
-            width: 2,
-            after: ':',
-        },
-        TimePart {
-            value: rest % 60,
-            width: 2,
-            after: '.',
-        },
-        TimePart {
-            value: fraction,
-            width: 3,
-            after: 'Z',
-        },
-    ];
-    for part in parts {
-        padded(&mut out, part.value, part.width);
-        out.push(part.after);
-    }
+    pair(&mut out, date.year / 100);
+    pair(&mut out, date.year % 100);
+    out.push('-');
+    pair(&mut out, date.month);
+    out.push('-');
+    pair(&mut out, date.day);
+    out.push('T');
+    pair(&mut out, rest / 3600);
+    out.push(':');
+    pair(&mut out, rest % 3600 / 60);
+    out.push(':');
+    pair(&mut out, rest % 60);
+    out.push('.');
+    out.push(char::from(b'0' + (fraction / 100) as u8));
+    pair(&mut out, fraction % 100);
+    out.push('Z');
     out
 }
 
-fn padded(out: &mut String, value: u64, width: usize) {
-    let mut digits = [0u8; 20];
-    let (mut rest, mut count) = (value, 0);
-    for slot in &mut digits {
-        *slot = b'0' + (rest % 10) as u8;
-        rest /= 10;
-        count += 1;
-        if rest == 0 {
-            break;
-        }
-    }
-    for _ in count..width {
-        out.push('0');
-    }
-    for digit in digits.iter().take(count).rev() {
-        out.push(char::from(*digit));
-    }
+fn pair(out: &mut String, n: u64) {
+    out.push(char::from(b'0' + (n / 10) as u8));
+    out.push(char::from(b'0' + (n % 10) as u8));
 }
 
 pub fn utc_stamp(seconds: u64) -> String {
@@ -78,13 +39,6 @@ pub fn utc_stamp(seconds: u64) -> String {
         rest % 3600 / 60,
         rest % 60
     )
-}
-
-#[derive(Clone, Copy)]
-struct TimePart {
-    value: u64,
-    width: usize,
-    after: char,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,11 +248,10 @@ mod tests {
         ] {
             assert_eq!(event_time(millis), formatted(millis), "{millis}");
         }
-        let mut padded_text = String::new();
-        padded(&mut padded_text, 12_345, 3);
-        padded(&mut padded_text, 7, 3);
-        padded(&mut padded_text, 0, 0);
-        assert_eq!(padded_text, "123450070");
+        for day in 0..=MAX_MILLIS / 86_400_000 {
+            let millis = day * 86_400_000 + (day * 3_661_001) % 86_400_000;
+            assert_eq!(event_time(millis), formatted(millis), "{millis}");
+        }
     }
 
     #[test]
