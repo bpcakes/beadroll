@@ -16,20 +16,21 @@ use beadroll_sync::{
 };
 
 pub(crate) use self::helpers::{
-    ClaimStep, blocked_notes, claim_note, command_signature, map_details, map_details_of,
-    still_held_or_retire, still_holds,
+    ClaimStep, blocked_notes, claim_note, claim_payload, command_signature, expect_owner,
+    map_details, map_details_of, status_conflict_failure, still_held_or_retire, still_holds,
 };
 use self::helpers::{Claimed, write_each_issue};
 use super::next::{ClaimNextArgs, ContextBundle, render_claimed};
 use super::show::ShownItem;
 use super::{
     AnswerPolicy, AnswerTargets, Context, Failure, IssueRef, Line, Lookup, Payload, Reply, Tone,
-    encodable, issue_line, parse_fields,
+    encodable, issue_line, need_tracker, parse_fields,
 };
 
 pub(crate) struct OwnershipArgs {
     pub(crate) ids: Vec<OsString>,
     pub(crate) reason: Option<OsString>,
+    pub(crate) expect_owner: Option<OsString>,
     pub(crate) network: NetworkMode,
     pub(crate) remote: Option<OsString>,
     pub(crate) asked: String,
@@ -145,7 +146,16 @@ pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply,
         ctx.actor,
         args.remote.as_deref(),
         &signature,
-        |tx, mode| step.run_claiming(tx, mode),
+        |tx, mode| {
+            if let Some(owner) = &args.expect_owner {
+                let st = tx.state()?;
+                need_tracker(st)?;
+                for target in &targets {
+                    expect_owner(target.resolve(st)?, owner)?;
+                }
+            }
+            step.run_claiming(tx, mode)
+        },
     )?;
     let (after, st) = step.answer_view(ctx, &done, written, ContextBundle::IssueOnly)?;
     let (written, mut accepted) = match done {

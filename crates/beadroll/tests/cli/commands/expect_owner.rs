@@ -1,0 +1,173 @@
+use beadroll_test_support::{Gate, Json, Machine, json_ids};
+
+use super::fixtures::{count, non_retryable_error, ops};
+use crate::fixtures::{crash_after_push, pending_attempts, pending_receipts};
+
+const GUARDED: [&str; 5] = ["takeover", "close", "reopen", "delete", "reclaim"];
+
+fn guarded<'a>(verb: &'a str, key: &'a str, owner: &'a str) -> Vec<&'a str> {
+    let mut args = vec![verb, key, "--expect-owner", owner, "-r", "session ended"];
+    if matches!(verb, "close" | "reopen" | "delete") {
+        args.push("--force");
+    }
+    args
+}
+
+fn hold(a: &Machine, key: &str) -> String {
+    let claimed = a.cmd(["claim", key]).thread("original").expect_json();
+    claimed[0]["claim"]["owner"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn the_guard_checks_every_target_before_writing_and_force_never_overrides_it() {
+    let (sandbox, a) = crate::rust_only_tracker("guard");
+    let held = a.create("confirmed");
+    let free = a.create("unclaimed");
+    let pending = a.create("provisional");
+    let owner = hold(&a, &held);
+    a.cmd(["claim", &pending, "--offline"])
+        .thread("original")
+        .expect_json();
+    let tip = sandbox.journal_tip();
+    let before = a.show(&held);
+    for verb in GUARDED {
+        let wrong = a.run_json(guarded(verb, &held, "stale"));
+        let error = non_retryable_error(&wrong, "EXPECTATION_MISMATCH");
+        assert_eq!(error["details"]["issue"].as_str(), Some(held.as_str()));
+        assert_eq!(error["details"]["expected_owner"].as_str(), Some("stale"));
+        assert_eq!(
+            error["details"]["actual_owner"].as_str(),
+            Some(owner.as_str())
+        );
+        for other in [&free, &pending] {
+            let mut args = guarded(verb, &held, &owner);
+            args.insert(2, other);
+            let error = non_retryable_error(&a.run_json(args), "EXPECTATION_MISMATCH");
+            assert_eq!(error["details"]["issue"].as_str(), Some(other.as_str()));
+            assert_eq!(error["details"].get("actual_owner"), Some(&Json::Null));
+        }
+    }
+    assert_eq!(sandbox.journal_tip(), tip);
+    assert_eq!(a.show(&held), before);
+    assert!(pending_attempts(&a).is_empty());
+    assert!(pending_receipts(&a).is_empty());
+}
+
+#[test]
+fn a_new_owner_winning_the_push_race_invalidates_each_guard_without_a_local_write() {
+    let (sandbox, a) = crate::rust_only_tracker("writer");
+    let b = crate::rust_only(&sandbox, "operator").synced();
+    for verb in GUARDED {
+        let key = a.create(verb);
+        let owner = hold(&a, &key);
+        let mut args = guarded(verb, &key, &owner);
+        args.push("--json");
+        let gate = Gate::new(&sandbox, verb);
+        let (failed, (new_owner, tip)) =
+            gate.run_at("ownership.before-publish@nth(1)", b.cmd(args), || {
+                let taken = a
+                    .cmd(["takeover", &key, "-r", "resuming"])
+                    .thread("live")
+                    .expect_json();
+                (taken[0]["claim"]["owner"].clone(), sandbox.journal_tip())
+            });
+        let error = non_retryable_error(&failed, "EXPECTATION_MISMATCH");
+        assert_eq!(error["details"]["actual_owner"], new_owner);
+        assert_eq!(sandbox.journal_tip(), tip);
+        let shown = b.show(&key);
+        assert_eq!(shown["claim"]["owner"], new_owner);
+        assert_eq!(shown["status"].as_str(), Some("in_progress"));
+        assert_eq!(shown["claim_history"].as_array().unwrap().len(), 1);
+        assert!(pending_attempts(&b).is_empty());
+        assert!(pending_receipts(&b).is_empty());
+    }
+}
+
+#[test]
+fn matching_an_owner_does_not_grant_permission_and_successful_retries_are_idempotent() {
+    let (sandbox, a) = crate::rust_only_tracker("holder");
+    let b = crate::rust_only(&sandbox, "operator").synced();
+    for verb in GUARDED {
+        let key = a.create(verb);
+        let owner = hold(&a, &key);
+        if matches!(verb, "close" | "reopen" | "delete") {
+            b.run_json([verb, &key, "--expect-owner", &owner])
+                .assert_error_code("CLAIMED_BY_OTHER");
+        }
+        let args = guarded(verb, &key, &owner);
+        crash_after_push(&b, &args);
+        let tip = sandbox.journal_tip();
+        let reply = b.expect_json(&args);
+        let rows = if verb == "reclaim" {
+            &reply["issues"]
+        } else {
+            &reply
+        };
+        assert_eq!(json_ids(rows), [key.as_str()]);
+        assert_eq!(sandbox.journal_tip(), tip);
+        assert!(pending_receipts(&b).is_empty());
+        a.sync();
+        let actual = a.show(&key);
+        assert_eq!(actual["status"], rows[0]["status"]);
+        let expected = match verb {
+            "takeover" => "in_progress",
+            "close" => "closed",
+            "delete" => "tombstone",
+            _ => "open",
+        };
+        assert_eq!(actual["status"].as_str(), Some(expected));
+        if verb == "takeover" {
+            assert_ne!(actual["claim"]["owner"].as_str(), Some(owner.as_str()));
+        } else {
+            assert!(actual.get("claim").is_none());
+        }
+    }
+}
+
+#[test]
+fn guarded_subtrees_check_descendants_and_report_close_feedback() {
+    let (sandbox, a) = crate::rust_only_tracker("recursive");
+    let parent = a.create_with("epic", &["-t", "epic"]);
+    let child = a.create_with("child", &["--parent", &parent]);
+    let waiting = a.create_with("waiting", &["--deps", &parent]);
+    let held = a.expect_json(["claim", &parent]);
+    let owner = held[0]["claim"]["owner"].as_str().unwrap();
+    let args = ["close", &parent, "--recursive", "--expect-owner", owner];
+    let error = non_retryable_error(&a.run_json(args), "EXPECTATION_MISMATCH");
+    assert_eq!(error["details"]["issue"].as_str(), Some(child.as_str()));
+    assert_eq!(count(&ops(&a, &parent), "close"), 0);
+    a.bead(["claim", &child]);
+    crash_after_push(&a, &args);
+    let tip = sandbox.journal_tip();
+    let closed = a.expect_json(args);
+    assert_eq!(json_ids(&closed), [child.as_str(), parent.as_str()]);
+    assert_eq!(json_ids(&closed[1]["unblocked"]), [waiting.as_str()]);
+    assert_eq!(sandbox.journal_tip(), tip);
+    for key in [&parent, &child] {
+        assert_eq!(count(&ops(&a, key), "close"), 1);
+    }
+}
+
+#[test]
+fn offline_status_changes_still_check_the_last_confirmed_owner() {
+    let (sandbox, a) = crate::rust_only_tracker("offline");
+    let key = a.create("held");
+    let owner = hold(&a, &key);
+    let tip = sandbox.journal_tip();
+    for verb in ["close", "delete", "reopen"] {
+        a.run_json([
+            verb,
+            &key,
+            "--force",
+            "--offline",
+            "--expect-owner",
+            "someone",
+        ])
+        .assert_error_code("EXPECTATION_MISMATCH");
+    }
+    a.cmd(["close", &key, "--offline", "--expect-owner", &owner])
+        .thread("original")
+        .expect_json();
+    assert_eq!(a.show(&key)["status"].as_str(), Some("closed"));
+    assert_eq!(sandbox.journal_tip(), tip);
+}

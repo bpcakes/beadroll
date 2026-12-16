@@ -168,13 +168,6 @@ impl Run {
         for (machine, thread) in self.machines() {
             self.ok(machine, &["sync"], thread);
         }
-        let replica = [m1, m2, m3].map(|machine| {
-            let info = self
-                .ok(machine, &["info"], A1)
-                .expect("info prints a record");
-            let id = info["machine"].as_str().unwrap_or("None");
-            (machine.name().to_owned(), id.to_owned())
-        });
         let keys = Keys(keys);
         let (x, y) = (keys.of('X'), keys.of('Y'));
         match self.op().pre {
@@ -194,6 +187,14 @@ impl Run {
                 self.ok(m2, &["claim", y], B1);
             }
         }
+        // A machine gets its replica ID on its first write.
+        let replica = [m1, m2, m3].map(|machine| {
+            let info = self
+                .ok(machine, &["info"], A1)
+                .expect("info prints a record");
+            let id = info["machine"].as_str().unwrap_or("None");
+            (machine.name().to_owned(), id.to_owned())
+        });
         self.keys = keys;
         self.replica = BTreeMap::from(replica);
     }

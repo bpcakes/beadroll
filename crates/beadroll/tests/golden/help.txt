@@ -14,6 +14,8 @@ Find work   ready [ID]                  unblocked open issues nobody holds;
                                         (ancestors, blockers, dependents)
             tree [ID]   stats [ID]   search TEXT   blocked [--bottlenecks]
             dep tree ID   dep cycles   conflicts   resolve ID
+            stale --days N              open or in progress and inactive for at
+                                        least N days
 Do work     claim ID...                 take ownership (or: update ID --status
                                         in_progress)
             claim --next [ID]           take the first unmerged ready issue and
@@ -31,6 +33,8 @@ Coordinate  sync                        exchange journals with the other
                                         machines
             claims                      who holds what, on which branch, since
                                         when
+            reclaim [ID...] -r REASON   return abandoned claims to open, preview
+                                        with --dry-run
             diff --since CURSOR         changes since a prior cursor from prime,
                                         sync or diff
             log ID [-v]   info   snapshot   machines
@@ -86,6 +90,9 @@ Find work
     blocked [--bottlenecks]
   dep tree ID   dep cycles   conflicts
     resolve ID
+  stale --days N
+    open or in progress and inactive for
+    at least N days
 Do work
   claim ID...
     take ownership (or: update ID
@@ -118,6 +125,9 @@ Coordinate
   claims
     who holds what, on which branch,
     since when
+  reclaim [ID...] -r REASON
+    return abandoned claims to open,
+    preview with --dry-run
   diff --since CURSOR
     changes since a prior cursor from
     prime, sync or diff
@@ -177,6 +187,7 @@ Find work   ready [ID]                  unblocked open issues nobody holds; --so
             show ID...   context ID     full detail, or full causal bundle (ancestors, blockers, dependents)
             tree [ID]   stats [ID]   search TEXT   blocked [--bottlenecks]
             dep tree ID   dep cycles   conflicts   resolve ID
+            stale --days N              open or in progress and inactive for at least N days
 Do work     claim ID...                 take ownership (or: update ID --status in_progress)
             claim --next [ID]           take the first unmerged ready issue and print it in full; ID: only its subtree
             comments add ID TEXT        record progress and decisions
@@ -187,6 +198,7 @@ Shape work  create TITLE [-t TYPE] [-p 0-4] [--parent P] [--deps blocks:ID] [-l 
             dep add A B [--type blocks|parent-child]   dep remove A B   lint
 Coordinate  sync                        exchange journals with the other machines
             claims                      who holds what, on which branch, since when
+            reclaim [ID...] -r REASON   return abandoned claims to open, preview with --dry-run
             diff --since CURSOR         changes since a prior cursor from prime, sync or diff
             log ID [-v]   info   snapshot   machines
             recap                       new activity across every local tracker
@@ -575,11 +587,52 @@ Arguments:
   <ID>...  issue ids, in full or without the prefix
 
 Options:
-  -r, --reason <REASON>  required: why, and what you checked first
-      --by-uid           resolve every issue argument by UID rather than key
-      --offline          refused: a takeover is only ever coordinated online
-      --remote <REMOTE>  coordination remote (name or URL) for this call
-  -h, --help             Print help
+  -r, --reason <REASON>       required: why, and what you checked first
+      --expect-owner <OWNER>  require this exact confirmed owner from `bead
+                              claims` on every target
+      --by-uid                resolve every issue argument by UID rather than
+                              key
+      --offline               refused: a takeover is only ever coordinated
+                              online
+      --remote <REMOTE>       coordination remote (name or URL) for this call
+  -h, --help                  Print help
+
+Global options:
+      --json          machine output: one JSON document; an error as {"error":
+                      {"code", "message", "retryable", "hint"}} on stderr
+      --actor <NAME>  the name to record and hold claims as
+      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
+                      or never
+exit 0
+
+$ bead reclaim --help
+return abandoned claims held by others to open in one online operation
+
+Usage: bead reclaim [OPTIONS] [ID]...
+
+Arguments:
+  [ID]...  apply to these IDs unless --dry-run is given. Without IDs, give a
+           filter
+
+Options:
+      --landed                match work landed in the local default branch
+                              history
+      --not-local             match branches or commits missing locally (either
+                              Git filter may match)
+      --idle <DURATION>       also require owner inactivity of at least this
+                              long (e.g. 30m, 12h, 7d)
+  -r, --reason <REASON>       required even for previews. Explain why the claim
+                              is abandoned
+      --expect-owner <OWNER>  require this exact confirmed owner from `bead
+                              claims` on every target
+      --apply                 apply the selection, required when using filters
+                              without IDs
+      --dry-run               preview without publishing (default without IDs)
+      --by-uid                resolve every issue argument by UID rather than
+                              key
+      --offline               refused, including for previews
+      --remote <REMOTE>       coordination remote (name or URL) for this call
+  -h, --help                  Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
@@ -614,14 +667,18 @@ Arguments:
   <ID>...  issue ids, in full or without the prefix
 
 Options:
-  -r, --reason <REASON>  recorded with it: what was done, or why
-      --recursive        close everything beneath each ID too, children first
-      --force            act on an issue someone else has claimed
-      --by-uid           resolve every issue argument by UID rather than key
-      --offline          do not contact the remote; a claim made this way is
-                         provisional
-      --remote <REMOTE>  coordination remote (name or URL) for this call
-  -h, --help             Print help
+  -r, --reason <REASON>       recorded with it: what was done, or why
+      --recursive             close everything beneath each ID too, children
+                              first
+      --force                 act on an issue someone else has claimed
+      --expect-owner <OWNER>  require this exact confirmed owner from `bead
+                              claims` on every target
+      --by-uid                resolve every issue argument by UID rather than
+                              key
+      --offline               do not contact the remote; a claim made this way
+                              is provisional
+      --remote <REMOTE>       coordination remote (name or URL) for this call
+  -h, --help                  Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
@@ -640,13 +697,16 @@ Arguments:
   <ID>...  issue ids, in full or without the prefix
 
 Options:
-  -r, --reason <REASON>  recorded with it: what was done, or why
-      --force            act on an issue someone else has claimed
-      --by-uid           resolve every issue argument by UID rather than key
-      --offline          do not contact the remote; a claim made this way is
-                         provisional
-      --remote <REMOTE>  coordination remote (name or URL) for this call
-  -h, --help             Print help
+  -r, --reason <REASON>       recorded with it: what was done, or why
+      --force                 act on an issue someone else has claimed
+      --expect-owner <OWNER>  require this exact confirmed owner from `bead
+                              claims` on every target
+      --by-uid                resolve every issue argument by UID rather than
+                              key
+      --offline               do not contact the remote; a claim made this way
+                              is provisional
+      --remote <REMOTE>       coordination remote (name or URL) for this call
+  -h, --help                  Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
@@ -665,13 +725,16 @@ Arguments:
   <ID>...  issue ids, in full or without the prefix
 
 Options:
-  -r, --reason <REASON>  recorded with it: what was done, or why
-      --force            act on an issue someone else has claimed
-      --by-uid           resolve every issue argument by UID rather than key
-      --offline          do not contact the remote; a claim made this way is
-                         provisional
-      --remote <REMOTE>  coordination remote (name or URL) for this call
-  -h, --help             Print help
+  -r, --reason <REASON>       recorded with it: what was done, or why
+      --force                 act on an issue someone else has claimed
+      --expect-owner <OWNER>  require this exact confirmed owner from `bead
+                              claims` on every target
+      --by-uid                resolve every issue argument by UID rather than
+                              key
+      --offline               do not contact the remote; a claim made this way
+                              is provisional
+      --remote <REMOTE>       coordination remote (name or URL) for this call
+  -h, --help                  Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
@@ -761,6 +824,23 @@ Options:
       --by-uid                 resolve every issue argument by UID rather than
                                key
   -h, --help                   Print help
+
+Global options:
+      --json          machine output: one JSON document; an error as {"error":
+                      {"code", "message", "retryable", "hint"}} on stderr
+      --actor <NAME>  the name to record and hold claims as
+      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
+                      or never
+exit 0
+
+$ bead stale --help
+list open and in_progress issues by last update, oldest first
+
+Usage: bead stale [OPTIONS]
+
+Options:
+      --days <N>  required minimum number of full days since the last update
+  -h, --help      Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":

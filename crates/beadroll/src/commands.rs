@@ -68,7 +68,9 @@ pub(crate) use args::{
     rpartition, split_args, split_comma_operands,
 };
 pub(crate) use bundle::{ContextArgs, GitContextMode, context};
-pub(crate) use claims::{ActivityView, ClaimActivity, claims, idle_span};
+pub(crate) use claims::{
+    ActivityView, ClaimActivity, ReclaimArgs, ReclaimMode, claims, idle_span, reclaim,
+};
 pub(crate) use comments::{CommentArgs, comments};
 pub(crate) use conflicts::{ResolveArgs, conflicts, resolve as resolve_conflict};
 pub(crate) use context::{Context, OutputMode};
@@ -97,7 +99,7 @@ pub(crate) use next::{ClaimNextArgs, ContextBundle, claim_next};
 pub(crate) use outcome::{Held, Notes, Outcome, Publication, Reply};
 pub(crate) use ownership::{OwnershipArgs, claim, release, takeover};
 pub(crate) use queries::{
-    BlockedArgs, BlockedView, SearchArgs, SnippetMode, blocked, lint, search,
+    BlockedArgs, BlockedView, SearchArgs, SnippetMode, blocked, lint, search, stale,
 };
 pub(crate) use recap::{Layout, RecapArgs, recap};
 pub(crate) use select::{Filters, first, row};

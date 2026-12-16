@@ -174,7 +174,10 @@ fn accepted_issues(events: &[AttemptEvent]) -> AcceptedIssues<'_> {
     }
 }
 
-fn state_before_attempt(ws: &Workspace, event: EventId) -> Result<Option<State>, Failure> {
+pub(super) fn state_before_attempt(
+    ws: &Workspace,
+    event: EventId,
+) -> Result<Option<State>, Failure> {
     let journal = load_journal(ws)?;
     let Some(past) = journal.causal_past_of(event) else {
         return Ok(None);
@@ -190,7 +193,7 @@ fn unresolved_targets() -> Failure {
     )
 }
 
-fn unresolved_attempt_targets() -> Failure {
+pub(super) fn unresolved_attempt_targets() -> Failure {
     Failure::unresolved(
         UnresolvedKind::TargetsMismatch,
         "the ownership change went through, but the accepted attempt does not match the \

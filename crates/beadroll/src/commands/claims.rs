@@ -1,4 +1,7 @@
 mod git;
+mod reclaim;
+
+pub(crate) use reclaim::{ReclaimArgs, ReclaimMode, reclaim};
 
 use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
@@ -7,7 +10,8 @@ use beadroll_core::state::{Claim, ClaimLocation, Issue, State, ThreadKey};
 use beadroll_core::text::str_of;
 use beadroll_core::time::event_time;
 use beadroll_store::{
-    ClaimGitStatus, ClaimQuery, DefaultBranch, DefaultRefInfo, MetadataRead, machine_aliases,
+    ClaimGitStatus, ClaimQuery, ClaimStatusReport, DefaultBranch, DefaultRefInfo, MetadataRead,
+    Settings, machine_aliases,
 };
 
 use self::git::{ClaimGitView, ClaimPlace, git_footer_line, git_info_value};
@@ -65,6 +69,16 @@ pub(crate) struct ClaimActivity {
 }
 
 impl ClaimActivity {
+    fn for_claim(st: &State, held: &Claim) -> Self {
+        Self::for_thread(
+            st,
+            &held.machine,
+            held.agent.as_deref(),
+            held.thread.as_deref(),
+            held.id,
+        )
+    }
+
     pub(crate) fn for_thread(
         st: &State,
         machine: &str,
@@ -216,15 +230,9 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Reply, Failure> {
             .cloned()
             .unwrap_or(Value::Null);
         if let Some(held) = issue.claim() {
-            let activity = ClaimActivity::for_thread(
-                &st,
-                &held.machine,
-                held.agent.as_deref(),
-                held.thread.as_deref(),
-                held.id,
-            );
+            let activity = ClaimActivity::for_claim(&st, held);
             let machine = machine_name(&aliases, &held.machine);
-            let (branch, commit) = effective_place(issue);
+            let place = claim_query(issue);
             entries.push(ClaimEntry::Confirmed(Box::new(ConfirmedClaim {
                 id: issue.key().to_owned(),
                 title: title.clone(),
@@ -234,8 +242,8 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Reply, Failure> {
                 thread: held.thread.as_deref().map(str::to_owned),
                 generation: held.generation.clone(),
                 since: held.since(),
-                branch,
-                commit,
+                branch: Value::from(place.branch),
+                commit: place.commit.map(str::to_owned),
                 activity: activity.view(now),
                 git: None,
             })));
@@ -292,31 +300,31 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Reply, Failure> {
     Ok(Reply::new(result, lines).answered_from(st))
 }
 
-fn effective_place(issue: &Issue) -> (Value, Option<String>) {
-    match issue
+fn claim_query(issue: &Issue) -> ClaimQuery<'_> {
+    let place = issue
         .confirmed_location()
-        .unwrap_or(ClaimLocation::Unplaced)
-    {
-        ClaimLocation::Branched { branch, commit } => {
-            (Value::from(branch), commit.map(str::to_owned))
-        }
-        ClaimLocation::Detached { commit } => (Value::Null, Some(commit.to_owned())),
-        ClaimLocation::Unplaced => (Value::Null, None),
+        .unwrap_or(ClaimLocation::Unplaced);
+    ClaimQuery {
+        branch: place.branch(),
+        commit: place.commit(),
     }
+}
+
+fn git_report(settings: &Settings, queries: &[ClaimQuery<'_>]) -> Option<ClaimStatusReport> {
+    if !queries
+        .iter()
+        .any(|q| q.branch.is_some() || q.commit.is_some())
+    {
+        return None;
+    }
+    let default = DefaultBranch::find(settings).ok().flatten()?;
+    default.claim_status_report(queries).ok()
 }
 
 fn attach_git_status(
     settings: &beadroll_store::Settings,
     entries: &mut [ClaimEntry],
 ) -> Option<Vec<DefaultRefInfo>> {
-    let any_placed = entries.iter().any(|entry| match entry {
-        ClaimEntry::Confirmed(row) => row.branch.truthy() || row.commit.is_some(),
-        ClaimEntry::Pending(_) => false,
-    });
-    if !any_placed {
-        return None;
-    }
-    let default = DefaultBranch::find(settings).ok().flatten()?;
     let confirmed_indices: Vec<usize> = entries
         .iter()
         .enumerate()
@@ -332,7 +340,7 @@ fn attach_git_status(
             ClaimEntry::Pending(_) => None,
         })
         .collect();
-    let report = default.claim_status_report(&queries).ok()?;
+    let report = git_report(settings, &queries)?;
     let mut reported_any = false;
     for (idx, status) in confirmed_indices.into_iter().zip(report.statuses) {
         let Some(ClaimEntry::Confirmed(row)) = entries.get_mut(idx) else {

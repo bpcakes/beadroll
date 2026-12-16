@@ -86,7 +86,7 @@ bead close app-zs43 -r "The counter now survives a restart."
 bead show app-zs43
 ```
 
-A confirmed claim belongs to its owner until release, close, or takeover.
+A confirmed claim belongs to its owner until release, close, takeover, or explicit reclaim.
 Other agents cannot claim it, and `bead ready` excludes it while held.
 
 `bead claim --next` does `ready`, `claim`, and `show` in one command: it claims
@@ -117,6 +117,8 @@ sync first when you need the latest changes.
 | View hierarchy, health, and blockers | `bead tree [ID]`, `bead stats [ID]`, `bead blocked [ID] [--bottlenecks]`, `bead dep tree ID` |
 | List or search issues | `bead list` (`--mine`, `--unclaimed`, `--subtree`, `--conflicted`, `--offset`, `--sort`), `bead search "query" [--snippets]` |
 | See who is working on what | `bead claims` |
+| Find inactive issues | `bead stale --days 14` |
+| Preview abandoned claims | `bead reclaim --landed --idle 7d -r "merged and inactive"` |
 | Hand back or settle conflicts | `bead release ID -r "why"`, `bead conflicts`, `bead resolve ID`, `bead close --recursive ID` |
 | Create a child task | `bead create "Title" --parent ID` |
 | Catch up on changes | `bead sync`, `bead diff --since CURSOR`, `bead recap` |
@@ -170,7 +172,48 @@ fast-forwarded, rebased, or squashed, which cannot be told apart from the
 default branch's own commits.
 
 Use `--actor NAME` or `BEAD_ACTOR` for an explicit identity. Verify who owns a
-task before taking it over; claims never expire automatically.
+task before taking it over. Claims never expire automatically.
+
+### Returning abandoned claims to the queue
+
+`bead stale --days N` lists local `open` and `in_progress` issues whose last
+update was at least N full days ago, oldest first. It reads the local issue
+outline. Its JSON result includes `count` and `issues`, with `updated_at` and
+`idle_days` on each issue. A holder can be active elsewhere even when an issue
+is stale.
+
+After verifying that a session has ended, use `bead reclaim` to return its
+confirmed claims to `open`. Use `bead release` for your own claims. For the
+last command below, set `owner` to the exact `owner` string for the issue
+from `bead claims --json`.
+
+```sh
+bead claims --json
+bead reclaim --landed --idle 7d -r "merged and inactive"
+bead reclaim app-zs43 --expect-owner "$owner" -r "confirmed the session ended"
+```
+
+**IDs apply immediately** unless you pass `--dry-run`. Without
+IDs, supply a filter. Filter-only commands preview the selection unless you
+add `--apply`. Every invocation needs a reason and a reachable coordination
+remote. Previews fetch the journal without publishing. Applying a selection
+returns all matching issues to the queue in one conditional push, restoring
+their previous assignees and retaining the holders' recorded work tips.
+
+- `--landed` and `--not-local` use the local Git checks from `bead claims`.
+  Giving both matches either status. A branch missing here may still be
+  active on another machine.
+- `--idle 30m`, `--idle 12h`, or `--idle 7d` requires at least that much time
+  since the holder's last activity anywhere in this tracker. Filters narrow
+  any IDs you supply. JSON reports `dry_run`, `count`, and `issues`.
+- `--expect-owner OWNER` works with `takeover`, `reclaim`, `close`, `reopen`,
+  and `delete`. An absent or different confirmed owner fails the batch with
+  `EXPECTATION_MISMATCH`, even with `--force`. Matching the owner leaves the
+  usual permission checks in place. Online commands check again if the remote
+  changes during the push. With `--offline`, status changes check only the
+  locally known owner. Takeover and reclaim refuse `--offline`.
+
+### Scripting
 
 For automation, use `--json` (with optional `--fields` projection) and inspect
 structured error codes such as `ALREADY_CLAIMED`; error documents include `code`,
@@ -231,8 +274,8 @@ when Git connects.)
   reached from it. A write such as `bead create` or `bead comments add` is
   recorded locally and reported as not yet published (`REMOTE_UNREACHABLE`);
   run `bead sync` outside the sandbox to publish it. A command that changes who
-  holds an issue (`claim`, `claim --next`, `takeover`, `release`, or an
-  `update` that claims) needs the remote: it fails with `REMOTE_UNREACHABLE`
+  holds an issue (`claim`, `claim --next`, `takeover`, `reclaim`, `release`, or an
+  `update` that claims) needs the remote. It fails with `REMOTE_UNREACHABLE`
   and records nothing, and an `--offline` claim is provisional, never
   exclusive. Take and hand back issues from outside the sandbox.
 

@@ -131,6 +131,30 @@ pub fn coordinated_until_answered_with_state<T, E: From<Error>>(
     coordinate(ws, actor, online, remote, signature, policy, build)
 }
 
+// A preview may fetch but must never fence an in-flight push or retire an unanswered receipt.
+pub fn preview_ownership(ws: &Workspace, named: Option<&OsStr>) -> Result<Option<State>, Error> {
+    let Some(remote) = ws.endpoint(named)? else {
+        return Ok(None);
+    };
+    let mut link = Link::new(ws, &remote)?;
+    let mut rebuild = Rebuild::Available;
+    loop {
+        let result = with_lock_deferred(ws, |_, deferred| {
+            let tip = link.fetch()?;
+            let merged = link.merge_from(tip.as_ref(), deferred)?;
+            note_fetched(ws, &remote, named, &merged.facts.remote_counts);
+            merged.state.release_for_replacement().ok_or_else(|| {
+                Error::Validation("missing projection after fetching claims".to_owned())
+            })
+        });
+        match result {
+            Ok(sourced) => return Ok(Some(sourced.into_projection().into_state())),
+            Err(error) if rebuild.consume_for_damage(&error) => locked(ws, || link.rebuild())?,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn local_answer<T, E: From<Error>>(
     ws: &Workspace,
     actor: &Actor,

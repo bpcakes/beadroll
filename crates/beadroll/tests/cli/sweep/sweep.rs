@@ -138,8 +138,8 @@ fn sweep() {
     let every = schedules();
     assert_eq!(
         every.len(),
-        660,
-        "the sweep enumerates 55 cells of 12 pairs"
+        744,
+        "the sweep enumerates 62 cells of 12 pairs"
     );
     assert!(
         SLICE.iter().all(|slice| every.contains(slice)),

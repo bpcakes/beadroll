@@ -22,9 +22,9 @@ use std::sync::Arc;
 
 use args::{
     blocked_args, claim_args, comment_args, context_args, create_args, diff_args, import_mode,
-    init_args, list_args, log_args, lookup, network, ownership_args, ready_args, remote,
-    resolve_args, search_args, show_args, stats_args, sync_expected, transition_args, tree_args,
-    update_args,
+    init_args, list_args, log_args, lookup, network, ownership_args, ready_args, reclaim_args,
+    remote, resolve_args, search_args, show_args, stats_args, sync_expected, transition_args,
+    tree_args, update_args,
 };
 use beadroll_core::code::Code;
 use beadroll_core::query::Edges;
@@ -345,17 +345,20 @@ fn dispatch(
         WorkspaceCommand::Create => commands::create(ctx, &create_args(ns))?,
         WorkspaceCommand::Update => commands::update(ctx, &update_args(ns)?)?,
         WorkspaceCommand::Close => {
-            commands::transition(ctx, Transition::Close, &transition_args(ns))?
+            commands::transition(ctx, Transition::Close, &transition_args(ns)?)?
         }
         WorkspaceCommand::Reopen => {
-            commands::transition(ctx, Transition::Reopen, &transition_args(ns))?
+            commands::transition(ctx, Transition::Reopen, &transition_args(ns)?)?
         }
         WorkspaceCommand::Delete => {
-            commands::transition(ctx, Transition::Delete, &transition_args(ns))?
+            commands::transition(ctx, Transition::Delete, &transition_args(ns)?)?
         }
         WorkspaceCommand::Show => commands::show(ctx, &show_args(ns))?,
         WorkspaceCommand::Context => commands::context(ctx, &context_args(ns))?,
         WorkspaceCommand::List => commands::list(ctx, &list_args(ns))?,
+        WorkspaceCommand::Stale => {
+            commands::stale(ctx, ns.int("days"), ctx.ws.settings.clock.real_ns())?
+        }
         WorkspaceCommand::Ready => commands::ready(ctx, &ready_args(ns))?,
         WorkspaceCommand::Blocked => commands::blocked(ctx, &blocked_args(ns))?,
         WorkspaceCommand::Tree => commands::tree(ctx, &tree_args(ns))?,
@@ -386,6 +389,11 @@ fn dispatch(
         WorkspaceCommand::Claim if ns.flag("next") => commands::claim_next(ctx, &claim_args(ns)?)?,
         WorkspaceCommand::Claim => commands::claim(ctx, &claim_args(ns)?)?,
         WorkspaceCommand::Takeover => commands::takeover(ctx, &ownership_args(ns)?)?,
+        WorkspaceCommand::Reclaim => commands::reclaim(
+            ctx,
+            &reclaim_args(ns)?,
+            real_seconds(&ctx.ws.settings.clock),
+        )?,
         WorkspaceCommand::Release => commands::release(ctx, &ownership_args(ns)?)?,
     };
     Ok(Dispatched {

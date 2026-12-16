@@ -14,6 +14,11 @@ impl Run {
             (machine.name(), step.first())
         });
         let remote = self.remote();
+        if self.schedule.op == "reclaim"
+            && let Some(issue) = remote.get(&'X')
+        {
+            self.check_reclaim(after, issue);
+        }
         let accepted = self.accepted_ids();
         for (name, view) in views {
             let claim = &view["claim"];
@@ -44,6 +49,32 @@ impl Run {
             }
         }
         remote
+    }
+
+    fn check_reclaim(&self, after: &str, issue: &Json) {
+        let original = self.label("m2", super::B1);
+        let operator = self.label("m1", super::A1);
+        let successor = self.label("m1", super::A2);
+        let held = issue["claim"]["owner"].as_str();
+        let history = issue["claim_history"].as_array().unwrap_or_default();
+        let complete = match history {
+            [] => held == Some(&original),
+            [takeover, release] => {
+                takeover["how"].as_str() == Some("takeover")
+                    && takeover["owner"].as_str() == Some(&original)
+                    && release["how"].as_str() == Some("release")
+                    && release["owner"].as_str() == Some(&operator)
+                    && (held == Some(&successor)
+                        || held.is_none() && issue["status"].as_str() == Some("open"))
+            }
+            _ => false,
+        };
+        if !complete {
+            self.violation(format!(
+                "after {after}: invalid reclaim history {}",
+                shown(issue)
+            ));
+        }
     }
 
     fn remote(&self) -> Remote {

@@ -37,6 +37,11 @@ const COMMANDS: &[Row<'static>] = &[
     ),
     row("", "dep tree ID   dep cycles   conflicts   resolve ID", ""),
     row(
+        "",
+        "stale --days N",
+        "open or in progress and inactive for at least N days",
+    ),
+    row(
         "Do work",
         "claim ID...",
         "take ownership (or: update ID --status in_progress)",
@@ -78,6 +83,11 @@ const COMMANDS: &[Row<'static>] = &[
         "exchange journals with the other machines",
     ),
     row("", "claims", "who holds what, on which branch, since when"),
+    row(
+        "",
+        "reclaim [ID...] -r REASON",
+        "return abandoned claims to open, preview with --dry-run",
+    ),
     row(
         "",
         "diff --since CURSOR",

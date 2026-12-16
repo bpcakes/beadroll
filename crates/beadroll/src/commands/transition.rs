@@ -1,4 +1,5 @@
 mod feedback;
+mod guarded;
 mod render;
 
 use std::collections::{HashMap, HashSet};
@@ -31,6 +32,8 @@ use super::{
 pub(crate) struct TransitionArgs {
     pub(crate) ids: Vec<OsString>,
     pub(crate) reason: Option<OsString>,
+    pub(crate) expect_owner: Option<OsString>,
+    pub(crate) asked: String,
     pub(crate) recursive: bool,
     pub(crate) force: bool,
     pub(crate) network: NetworkMode,
@@ -124,6 +127,11 @@ pub(crate) fn transition(
 ) -> Result<Reply, Failure> {
     let targets = args.lookup.parse_all(&args.ids)?;
     let words = op.words();
+    if let Some(owner) = &args.expect_owner
+        && args.network == NetworkMode::Online
+    {
+        return guarded::transition(ctx, op, args, &targets, owner);
+    }
     let (mut written, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
         write_transition(tx, ctx, op, words, args, &targets)
     })?;
@@ -168,10 +176,24 @@ pub(crate) fn transition(
             item.unpublished = Some(warning.clone());
         }
     }
+    let outcome = render(op, args, written, notes);
+    let outcome = match spent {
+        Some(spent) => outcome.wrote_in(spent),
+        None => outcome,
+    };
+    outcome.after_its_publish(ctx.ws, warning.as_deref())
+}
+
+fn render(
+    op: Transition,
+    args: &TransitionArgs,
+    mut written: WrittenTransition,
+    notes: Vec<String>,
+) -> Reply {
     let mut lines = answer(
         &mut written.items,
         &written.rows,
-        words,
+        op.words(),
         args.reason.as_deref(),
         notes,
     );
@@ -184,12 +206,7 @@ pub(crate) fn transition(
     if op == Transition::Close {
         append_close_feedback(&mut lines, &written.unblocked, &written.epic_progress);
     }
-    let outcome = Reply::new(written.items, lines);
-    let outcome = match spent {
-        Some(spent) => outcome.wrote_in(spent),
-        None => outcome,
-    };
-    outcome.after_its_publish(ctx.ws, warning.as_deref())
+    Reply::new(written.items, lines)
 }
 
 fn refresh_rows(st: &State, written: &mut WrittenTransition, target_status: &str) {
@@ -253,6 +270,9 @@ fn write_transition(
     let st = tx.state()?;
     need_tracker(st)?;
     let mut plan = plan(st, targets, args)?;
+    if let Some(owner) = &args.expect_owner {
+        guarded::check_owners(st, &plan, owner)?;
+    }
     let before_close = if op == Transition::Close {
         let closing: Vec<EventId> = plan
             .issues

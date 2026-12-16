@@ -25,6 +25,11 @@ const BY_UID: ArgSpec = flag(&["--by-uid"], "by_uid")
     .help("resolve every issue argument by UID rather than key")
     .signed_when_given();
 const REASON: ArgSpec = opt(&["-r", "--reason"], "reason");
+const EXPECT_OWNER: ArgSpec = opt(&["--expect-owner"], "expect_owner")
+    .once()
+    .metavar("OWNER")
+    .signed_when_given()
+    .help("require this exact confirmed owner from `bead claims` on every target");
 const FIELDS: ArgSpec = opt(&["--fields"], "fields")
     .append()
     .field_list()
@@ -211,10 +216,46 @@ pub(super) const TAKEOVER: &[ArgSpec] = &[
     REASON
         .required()
         .help("required: why, and what you checked first"),
+    EXPECT_OWNER,
     BY_UID,
     OFFLINE_REFUSED,
     REMOTE_COORDINATED,
 ];
+
+pub(super) const RECLAIM: &[ArgSpec] = &[
+    positional("ids", Nargs::ZeroOrMore)
+        .issue_ref()
+        .metavar("ID")
+        .help("apply to these IDs unless --dry-run is given. Without IDs, give a filter"),
+    flag(&["--landed"], "landed").help("match work landed in the local default branch history"),
+    flag(&["--not-local"], "not_local")
+        .help("match branches or commits missing locally (either Git filter may match)"),
+    opt(&["--idle"], "idle")
+        .no_hyphen_values()
+        .once()
+        .metavar("DURATION")
+        .help("also require owner inactivity of at least this long (e.g. 30m, 12h, 7d)"),
+    REASON
+        .required()
+        .no_hyphen_values()
+        .help("required even for previews. Explain why the claim is abandoned"),
+    EXPECT_OWNER.no_hyphen_values(),
+    flag(&["--apply"], "apply")
+        .exclusive_group("action")
+        .help("apply the selection, required when using filters without IDs"),
+    flag(&["--dry-run"], "dry_run")
+        .exclusive_group("action")
+        .help("preview without publishing (default without IDs)"),
+    BY_UID,
+    flag(&["--offline"], "offline").help("refused, including for previews"),
+    REMOTE_COORDINATED.no_hyphen_values(),
+];
+
+pub(super) const STALE: &[ArgSpec] = &[opt(&["--days"], "days")
+    .required()
+    .non_negative_int(None)
+    .metavar("N")
+    .help("required minimum number of full days since the last update")];
 
 macro_rules! transition_args {
     ($($extra:expr),* $(,)?) => {
@@ -223,6 +264,7 @@ macro_rules! transition_args {
             REASON.help("recorded with it: what was done, or why"),
             $($extra,)*
             flag(&["--force"], "force").help("act on an issue someone else has claimed"),
+            EXPECT_OWNER,
             BY_UID,
             OFFLINE_COORDINATED,
             REMOTE_COORDINATED,

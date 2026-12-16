@@ -134,6 +134,42 @@ fn schema_resolve_marks_take_and_value_exclusive_and_cli_rejects_both() {
 }
 
 #[test]
+fn schema_exposes_owner_guards_reclaim_modes_and_stale_threshold() {
+    let sandbox = crate::sandbox();
+    let schema = sandbox.cmd(["schema"]).expect_json();
+    let args = |command: &str| &json_find(&schema["commands"], "name", command)["args"];
+    for name in ["takeover", "reclaim", "close", "reopen", "delete"] {
+        let guard = json_find(args(name), "name", "expect_owner");
+        assert_eq!(guard["type"].as_str(), Some("string"));
+        assert_eq!(guard["required"], Json::Bool(false));
+    }
+    let reclaim = args("reclaim");
+    assert_eq!(
+        json_find(reclaim, "name", "reason")["required"],
+        Json::Bool(true)
+    );
+    for name in ["apply", "dry_run"] {
+        assert_eq!(
+            json_find(reclaim, "name", name)["exclusive"],
+            Json::Bool(true)
+        );
+    }
+    for name in ["landed", "not_local"] {
+        assert_eq!(
+            json_find(reclaim, "name", name)["type"].as_str(),
+            Some("boolean")
+        );
+    }
+    assert_eq!(
+        json_find(reclaim, "name", "idle")["type"].as_str(),
+        Some("string")
+    );
+    let days = json_find(args("stale"), "name", "days");
+    assert_eq!(days["required"], Json::Bool(true));
+    assert_eq!(days["minimum"].as_i64(), Some(0));
+}
+
+#[test]
 fn schema_takeover_marks_reason_required_while_missing_reason_returns_validation() {
     let (_sandbox, a) = crate::tracker("a");
     let key = a.create("Takeover target");
