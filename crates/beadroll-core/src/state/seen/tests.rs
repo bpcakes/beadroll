@@ -305,3 +305,26 @@ fn typed_chain_ids_positions_and_cause_indices_round_trip_through_projection_and
         assert!(!state.saw(id1, id3) && !state.saw(id2, id3));
     }
 }
+
+#[test]
+fn chain_positions_match_the_index_across_runs_gaps_and_missing_events() {
+    let events: indexmap::IndexMap<_, _> = (0..96)
+        .map(|n| {
+            let id = crate::id::EventId::from_u128(n);
+            (
+                id,
+                crate::journal::Event::applied(id, Box::default(), "a".into(), None),
+            )
+        })
+        .collect();
+    for step in [1, 2, 6, 39, 101] {
+        let mut cursor = super::ChainCursor::default();
+        for n in (0..128)
+            .map(|k| (k * step) % 103)
+            .chain([0, 1, 4, 3, 5, 6, 9])
+        {
+            let id = crate::id::EventId::from_u128(n);
+            assert_eq!(cursor.find(&events, &id), events.get_index_of(&id));
+        }
+    }
+}

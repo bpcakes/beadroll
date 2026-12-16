@@ -1,6 +1,8 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap};
 
+use indexmap::IndexMap;
+
 use crate::id::EventId;
 use crate::journal::{Event, SettledJournal};
 use crate::state::EventIndex;
@@ -59,6 +61,52 @@ struct Lists {
 
 pub(crate) fn position(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+#[derive(Default)]
+struct Recent([usize; 32]);
+
+impl Recent {
+    fn slot(&self, id: EventId) -> usize {
+        id.as_u128() as usize % self.0.len()
+    }
+
+    fn remember(&mut self, id: EventId, at: usize) {
+        self.0[self.slot(id)] = at;
+    }
+
+    fn extend(
+        &self,
+        events: &IndexMap<EventId, Event>,
+        deps: &[EventId],
+        out: &mut Vec<EventIndex>,
+    ) {
+        if let [dep] = deps {
+            if let Some(at) = self.resolve(events, dep) {
+                out.push(EventIndex::from_index(at));
+            }
+        } else {
+            let held = deps.iter().filter_map(|dep| events.get_index_of(dep));
+            out.extend(held.map(EventIndex::from_index));
+        }
+    }
+
+    fn resolve(&self, events: &IndexMap<EventId, Event>, id: &EventId) -> Option<usize> {
+        let at = self.0[self.slot(*id)];
+        resolve_at(events, id, at)
+    }
+}
+
+// The map stays fixed during ordering and clock construction. Only a full key match counts.
+pub(crate) fn resolve_at(
+    events: &IndexMap<EventId, Event>,
+    id: &EventId,
+    at: usize,
+) -> Option<usize> {
+    match events.get_index(at) {
+        Some((key, _)) if key == id => Some(at),
+        _ => events.get_index_of(id),
+    }
 }
 
 impl Lists {
@@ -158,6 +206,7 @@ impl Order {
                     .any(|dep| variants.iter().all(|variant| variant.deps().contains(dep))),
             }
         });
+        let mut recent = Recent::default();
         for (index, event) in events.values().enumerate() {
             causes.starts.push(causes.items.len());
             let listed = journal.quarantined().contains_key(&event.id());
@@ -170,11 +219,12 @@ impl Order {
             if let Some(count) = waiting.get_mut(index) {
                 *count = i64::try_from(deps.len()).unwrap_or(i64::MAX);
             }
-            let held = deps.iter().filter_map(|dep| events.get_index_of(dep));
-            causes.items.extend(held.map(EventIndex::from_index));
             if deps.is_empty() {
                 ready.push(Reverse((event.id(), index)));
+            } else {
+                recent.extend(events, deps, &mut causes.items);
             }
+            recent.remember(event.id(), index);
         }
         causes.starts.push(causes.items.len());
         let dependents = causes.reversed();
@@ -229,5 +279,27 @@ impl Order {
             causes,
         };
         (order, dependents)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_positions_resolve_exactly_even_before_a_visit_or_after_a_collision() {
+        let mut events = IndexMap::new();
+        for n in 0..96 {
+            let id = EventId::from_u128(n * 7 % 96);
+            events.insert(id, Event::applied(id, Box::default(), "a".into(), None));
+        }
+        let mut recent = Recent::default();
+        for (at, id) in events.keys().enumerate() {
+            for n in 0..128 {
+                let key = EventId::from_u128(n);
+                assert_eq!(recent.resolve(&events, &key), events.get_index_of(&key));
+            }
+            recent.remember(*id, at);
+        }
     }
 }
