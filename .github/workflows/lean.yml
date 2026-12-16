@@ -8,6 +8,9 @@ on:
       - crates/beadroll-core/src/order.rs
       - crates/beadroll-core/src/journal/settled.rs
       - crates/beadroll-core/src/recap.rs
+      - crates/beadroll-core/src/projection/state_codec.rs
+      - crates/beadroll-core/src/state.rs
+      - crates/beadroll-core/src/state/awaiting.rs
       - crates/beadroll-core/src/replay.rs
       - crates/beadroll-core/src/projection.rs
   workflow_dispatch:
