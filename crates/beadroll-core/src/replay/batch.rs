@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use super::activity::Activity;
 use super::{ApplyStep, Names, StepObserver, apply_one, finish, finish_some};
 use crate::id::EventId;
 use crate::journal::Rest;
@@ -33,15 +34,17 @@ impl Batch {
                 names,
             },
             &mut (),
+            &mut Activity::default(),
         )
     }
 
-    pub(super) fn apply_observed<O: StepObserver>(
+    pub(super) fn apply_observed<'k, O: StepObserver>(
         &mut self,
-        step: ApplyStep<'_>,
+        step: ApplyStep<'k, '_>,
         observer: &mut O,
+        activity: &mut Activity<'k>,
     ) -> Result<(), KeySpace> {
-        apply_one(&mut self.state, step, observer)
+        apply_one(&mut self.state, activity, step, observer)
     }
 
     pub(super) fn integrity(&self) -> &[Integrity] {
