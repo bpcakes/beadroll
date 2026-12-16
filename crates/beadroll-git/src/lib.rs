@@ -1,4 +1,6 @@
 mod alongside;
+mod board_env;
+mod board_url;
 mod cancel;
 mod checkout;
 mod classify;
@@ -18,6 +20,14 @@ mod tree;
 mod url;
 mod writers;
 
+pub use board_env::{
+    BOARD_ALLOWED_PROTOCOLS, SshDefault, board_sync_env, intersect_allow_protocol,
+    protocol_config_overrides,
+};
+pub use board_url::{
+    EndpointCheck, EndpointError, ParsedBoardUrl, VerifiedEndpoint, decode_file_url_path,
+    encode_file_url_path, parse_board_url, verify_detached_endpoint,
+};
 pub use cancel::{Cancel, Deadline};
 pub use checkout::{Checkout, Fact, HeadAnswers, head_and_branch};
 pub use classify::{
@@ -44,4 +54,4 @@ pub use url::{
     Redaction, SafeRemote, display_remote_text, is_local_path, normalize_remote,
     redact_urls_in_text, safe_display_remote, strip_text_bytes, without_password,
 };
-pub use writers::{Hasher, Refs, Trees, WriteError};
+pub use writers::{Hasher, RawTrees, Refs, Trees, WriteError, mktree_z, mktree_z_entry};

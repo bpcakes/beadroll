@@ -7,7 +7,7 @@ mod prepared;
 
 pub(crate) use directory::flush_up_to;
 pub use directory::{Unflushed, flush_parent};
-pub(crate) use locked::LockedFile;
+pub use locked::{LockCreate, LockIdentity, LockedFile, OwnerLock};
 pub(crate) use names::{
     EntryPresence, ExactEntryCache, check_exact_directory, check_exact_entry, check_exact_leaf,
     check_real_directory, is_real_directory, reject_symlink_dir,
@@ -177,7 +177,11 @@ fn temporary(path: &Path) -> PathBuf {
     path.with_file_name(OsStr::from_bytes(&raw))
 }
 
-fn flush_atomic(file: &File, path: &Path, failpoints: &Failpoints) -> Result<(), IoError> {
+pub(crate) fn flush_atomic(
+    file: &File,
+    path: &Path,
+    failpoints: &Failpoints,
+) -> Result<(), IoError> {
     if let Some(Fired::Errno(errno)) = failpoints.hit_path("atomic-flush", path) {
         return Err(IoError::at(&io::Error::from_raw_os_error(errno), path));
     }
@@ -186,7 +190,7 @@ fn flush_atomic(file: &File, path: &Path, failpoints: &Failpoints) -> Result<(),
     Ok(())
 }
 
-fn rename_atomic(
+pub(crate) fn rename_atomic(
     target: &Path,
     failpoints: &Failpoints,
     rename: impl FnOnce() -> io::Result<()>,

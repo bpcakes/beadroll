@@ -206,6 +206,72 @@ fn head_and_branch_does_not_fall_back_on_cancellation_or_deadline() {
     assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
 }
 
+#[test]
+fn detached_checkout_never_spawns_for_facts_and_preserves_also_in_origin_urls() {
+    let home = tempfile::tempdir().unwrap();
+    let log = home.path().join("spawns");
+    let env = crate::testing::git_script(
+        home.path(),
+        r#"
+            echo "$*" >> spawns
+            printf 'also-ok\n'
+        "#,
+    );
+    let detached = Checkout::detached();
+    for fact in Fact::ALL {
+        let out = detached.fact(&env, fact).unwrap();
+        assert_eq!(out.ended, Ended::Exit(128), "{fact:?}");
+        assert!(out.stdout.is_empty());
+    }
+    assert!(!log.exists(), "detached fact must not spawn git");
+
+    let (origin, also) = detached.origin_urls(&env, None);
+    assert_eq!(origin.unwrap().ended, Ended::Exit(1));
+    assert!(also.is_none());
+    assert!(
+        !log.exists(),
+        "detached origin_urls without also must not spawn"
+    );
+
+    let (origin, also) = detached.origin_urls(&env, Some(env.git(["extra-probe"])));
+    assert_eq!(origin.unwrap().ended, Ended::Exit(1));
+    assert_eq!(also.unwrap().unwrap().stdout, b"also-ok\n");
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "extra-probe\n");
+
+    let cancel = Arc::new(Cancel::new().unwrap());
+    cancel.cancel();
+    let cancelled = env.with_deadline(Deadline::Never, cancel);
+    assert_eq!(
+        detached.fact(&cancelled, Fact::ObjectFormat),
+        Err(Error::Cancelled)
+    );
+    let (origin, also) = detached.origin_urls(&cancelled, Some(env.git(["after-cancel"])));
+    assert_eq!(origin, Err(Error::Cancelled));
+    assert_eq!(also, Some(Err(Error::Cancelled)));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "extra-probe\n");
+
+    // Cancelling the caller env mid-flight terminates an unlimited also command.
+    let stall_dir = tempfile::tempdir().unwrap();
+    let started = stall_dir.path().join("started");
+    let stall_env = crate::testing::git_script(stall_dir.path(), ": > started; kill -STOP $$");
+    let live_cancel = Arc::new(Cancel::new().unwrap());
+    let caller_env = stall_env.with_deadline(
+        Deadline::after(Duration::from_secs(30)),
+        Arc::clone(&live_cancel),
+    );
+    let ((origin, also), ()) = alongside(
+        || detached.origin_urls(&caller_env, Some(stall_env.git(["stalled-also"]))),
+        |finished| {
+            wait_until("detached also to start", Duration::from_secs(10), || {
+                finished() || started.exists()
+            });
+            live_cancel.cancel();
+        },
+    );
+    assert_eq!(origin, Err(Error::Cancelled));
+    assert_eq!(also, Some(Err(Error::Cancelled)));
+}
+
 fn git(env: &Env, args: &[&str]) {
     env.git(args).check().unwrap();
 }

@@ -12,6 +12,7 @@ pub mod layout;
 mod listing;
 mod memo;
 mod place;
+mod project;
 mod projection;
 mod recap;
 mod settings;
@@ -23,25 +24,27 @@ mod workspace;
 pub use actor::{Actor, Holder, Label, OtherThreads, detect_actor, nearest_harness};
 pub use beadroll_core::configuration::Configuration;
 pub use discover::{
-    derived_shaped, find_workspace, moved_workspaces, tracked_config_warning, workspaces_named,
+    derived_shaped, find_workspace, moved_workspaces, origin_name, tracked_config_warning,
+    workspaces_named,
 };
 pub use elsewhere::{Elsewhere, elsewhere};
 pub use error::{Error, git_code};
 pub use failpoint::{Failpoints, Fired};
 pub use fs::{
-    FileMode, PreparedAtomic, Unflushed, Unreadable, dir_entries, flush_parent, glob_ending,
-    has_suffix, json_text, prepare_atomic, private_dir, private_dirs, read, read_json_text,
-    write_atomic, write_atomic_unflushed,
+    FileMode, LockCreate, LockIdentity, LockedFile, OwnerLock, PreparedAtomic, Unflushed,
+    Unreadable, dir_entries, flush_parent, glob_ending, has_suffix, json_text, prepare_atomic,
+    private_dir, private_dirs, read, read_json_text, write_atomic, write_atomic_unflushed,
 };
 pub use history::history;
 pub use identity::{ensure_replica_id, hex_token, machine_aliases, replica_id, uuid7};
 pub use journal::{
-    AttemptPayload, AttemptTarget, CheckedAttemptTarget, PendingLoaded, active_segment,
-    append_events, check_attempt_target, check_journal_destinations, claim_files, claim_keys,
-    complete_prefix, drop_unlanded, encode_events, ensure_pending_writable, extend_segment,
-    load_journal, load_journal_strict_into, load_pending, load_pending_files,
-    load_pending_files_into, pending_dir, pending_files, pending_paths, read_attempt,
-    receipt_files, remove, repair_tail, segment_files, sweep_pending, validated_attempt_path,
+    AttemptPayload, AttemptTarget, BOARD_MAX_EVENT_BYTES, BoardTail, CheckedAttemptTarget,
+    PendingLoaded, active_segment, append_events, check_attempt_target, check_journal_destinations,
+    claim_files, claim_keys, classify_board_tail, complete_board_prefix, complete_prefix,
+    drop_unlanded, encode_events, ensure_pending_writable, extend_segment, load_journal,
+    load_journal_strict_into, load_pending, load_pending_files, load_pending_files_into,
+    pending_dir, pending_files, pending_paths, read_attempt, receipt_files, remove,
+    repair_board_tail, repair_tail, segment_files, sweep_pending, validated_attempt_path,
     write_attempt_file,
 };
 pub use landed::{
@@ -52,6 +55,7 @@ pub use memo::{FileKey, Memo, memo_path};
 pub use place::{
     capture_where, current_branch, merged_into_default, object_format, recent_commits,
 };
+pub use project::{MAX_HANDLE_BYTES, current_project, current_project_for_agent, slugify_project};
 pub use projection::{
     Sourced, extend_appended, projection, projection_hydrated, projection_replayed,
     projection_sourced, read_texts,

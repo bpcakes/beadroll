@@ -30,13 +30,29 @@ impl Fact {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CheckoutMode {
+    #[default]
+    Active,
+    Detached,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Checkout {
+    mode: CheckoutMode,
     combined: OnceLock<Option<Vec<Vec<u8>>>>,
     single: [OnceLock<Result<Output, Error>>; 3],
 }
 
 impl Checkout {
+    pub fn detached() -> Self {
+        Self {
+            mode: CheckoutMode::Detached,
+            combined: OnceLock::new(),
+            single: Default::default(),
+        }
+    }
+
     pub fn origin_urls(
         &self,
         env: &Env,
@@ -44,6 +60,21 @@ impl Checkout {
     ) -> (Result<Output, Error>, Option<Result<Output, Error>>) {
         if let Err(error) = env.check() {
             return (Err(error.clone()), also.map(|_| Err(error)));
+        }
+        if self.mode == CheckoutMode::Detached {
+            let empty = Output {
+                ended: Ended::Exit(1),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            };
+            let also = also.map(|mut cmd| {
+                cmd.limits.tighten(&env.limits);
+                cmd.run()
+            });
+            if let Err(error) = env.check() {
+                return (Err(error.clone()), also.map(|_| Err(error)));
+            }
+            return (Ok(empty), also);
         }
         let origin = env.git(ORIGIN_ARGS);
         if self.combined.get().is_some() {
@@ -82,6 +113,14 @@ impl Checkout {
     }
 
     pub fn fact(&self, env: &Env, fact: Fact) -> Result<Output, Error> {
+        env.check()?;
+        if self.mode == CheckoutMode::Detached {
+            return Ok(Output {
+                ended: Ended::Exit(128),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            });
+        }
         let combined = cached(&self.combined, env, || {
             combined_rev_parse(env.git(rev_parse_args()).run())
         })?;

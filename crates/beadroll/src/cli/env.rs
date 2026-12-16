@@ -21,9 +21,18 @@ pub(super) fn settings() -> Result<Settings, Failure> {
     };
     let cwd = std::env::current_dir().ok();
     let mut settings =
-        Settings::from_process(vars, cwd, user_home, std::env::temp_dir(), &home_of)?;
+        Settings::from_process(vars, cwd, user_home, std::env::temp_dir(), &home_of)?
+            .with_os_login_lookup(uid_login);
     settings.build = build();
     Ok(settings)
+}
+
+pub(super) fn uid_login() -> Option<String> {
+    nix::unistd::User::from_uid(nix::unistd::getuid())
+        .ok()
+        .flatten()
+        .map(|user| user.name)
+        .filter(|name| !name.is_empty())
 }
 
 fn build() -> Option<String> {

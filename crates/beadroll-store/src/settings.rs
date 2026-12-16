@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use beadroll_core::text::{parse_float, parse_integer, repr_str};
-use beadroll_git::{Checkout, Env, Fact, Output};
+use beadroll_git::{Checkout, Env, Fact, Output, REPO_LOCATION_ENV};
 
 use crate::error::Error;
 use crate::failpoint::{CrashHooks, Failpoints, Fired};
@@ -73,6 +73,8 @@ pub struct Settings {
     pub clock: Clock,
     pub failpoints: Arc<Failpoints>,
     pub build: Option<String>,
+    pub os_login: Option<String>,
+    os_login_lookup: Option<fn() -> Option<String>>,
 }
 
 impl Settings {
@@ -128,6 +130,94 @@ impl Settings {
             clock: Clock::with_failpoints(Arc::clone(&failpoints)),
             failpoints,
             build: None,
+            os_login: None,
+            os_login_lookup: None,
+        })
+    }
+
+    pub fn with_os_login_lookup(mut self, lookup: fn() -> Option<String>) -> Self {
+        self.os_login_lookup = Some(lookup);
+        self
+    }
+
+    pub fn resolve_os_login(&self) -> Option<String> {
+        if let Some(login) = self.os_login.as_deref().filter(|value| !value.is_empty()) {
+            return Some(login.to_owned());
+        }
+        for key in ["LOGNAME", "USER"] {
+            if let Some(value) = self
+                .var(key)
+                .and_then(OsStr::to_str)
+                .filter(|value| !value.is_empty())
+            {
+                return Some(value.to_owned());
+            }
+        }
+        self.os_login_lookup
+            .and_then(|lookup| lookup())
+            .filter(|name| !name.is_empty())
+    }
+
+    pub fn detached(&self) -> Result<Settings, Error> {
+        let mut vars: BTreeMap<OsString, OsString> = self
+            .git
+            .vars()
+            .iter()
+            .filter(|(name, _)| {
+                *name != OsStr::new("GIT_CONFIG")
+                    && !REPO_LOCATION_ENV
+                        .iter()
+                        .any(|gone| OsStr::new(gone) == *name)
+            })
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        for key in [
+            "HOME",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_SYSTEM",
+            "XDG_CONFIG_HOME",
+        ] {
+            if let Some(value) = vars.get_mut(OsStr::new(key))
+                && !value.is_empty()
+                && !value.as_bytes().starts_with(b"/")
+            {
+                if !self.cwd.is_absolute() {
+                    return Err(Error::Config(format!(
+                        "{key} must be an absolute path when the working directory is unavailable"
+                    )));
+                }
+                *value = join_path(&self.cwd, value).into_os_string();
+            }
+        }
+        let user_home =
+            if !self.user_home.is_empty() && !self.user_home.as_bytes().starts_with(b"/") {
+                if !self.cwd.is_absolute() {
+                    return Err(Error::Config(
+                        "HOME must be an absolute path when the working directory is unavailable"
+                            .to_owned(),
+                    ));
+                }
+                join_path(&self.cwd, &self.user_home).into_os_string()
+            } else {
+                self.user_home.clone()
+            };
+        let root = PathBuf::from("/");
+        let git = self.git.with_vars(vars)?.with_dir(root.clone());
+        Ok(Settings {
+            bead_home: self.bead_home.clone(),
+            user_home,
+            rotate_bytes: self.rotate_bytes,
+            net_timeout: self.net_timeout,
+            repack_loose: self.repack_loose,
+            repack_packs: self.repack_packs,
+            git,
+            checkout: Checkout::detached(),
+            cwd: root,
+            clock: self.clock.clone(),
+            failpoints: Arc::clone(&self.failpoints),
+            build: self.build.clone(),
+            os_login: self.os_login.clone(),
+            os_login_lookup: self.os_login_lookup,
         })
     }
 
@@ -251,112 +341,4 @@ impl Settings {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn settings(vars: &[(&str, &str)]) -> Result<Settings, Error> {
-        Settings::from_process(
-            vars.iter()
-                .map(|(k, v)| (OsString::from(k), OsString::from(v)))
-                .collect(),
-            Some(PathBuf::from("/w")),
-            OsString::from("/srv/u/"),
-            PathBuf::from("/tmp"),
-            &|name| (name == "alice").then(|| OsString::from("/srv/alice//")),
-        )
-    }
-
-    #[test]
-    fn the_store_root_follows_bead_home_rules() {
-        let home = |vars: &[(&str, &str)]| settings(vars).unwrap().home();
-        assert_eq!(
-            home(&[]).unwrap(),
-            Path::new("/srv/u/.local/state/beadroll")
-        );
-        assert_eq!(
-            home(&[("BEAD_HOME", "")]).unwrap(),
-            Path::new("/srv/u/.local/state/beadroll")
-        );
-        assert_eq!(
-            home(&[("BEAD_HOME", "~/s//x/./")]).unwrap(),
-            Path::new("/srv/u/s/x")
-        );
-        let refused = home(&[("BEAD_HOME", "rel")]).unwrap_err();
-        assert_eq!(
-            refused.to_string(),
-            "BEAD_HOME must be an absolute path, not 'rel': the store never lives in a checkout"
-        );
-        assert_eq!(
-            home(&[("BEAD_HOME", "~x/y")]).unwrap_err().code().as_str(),
-            "CONFIG"
-        );
-    }
-
-    #[test]
-    fn a_clock_shifted_past_its_range_saturates() {
-        assert_eq!(Clock::shifted(i128::MAX).now_ns(), i128::MAX);
-    }
-
-    #[test]
-    fn numeric_settings_default_as_documented() {
-        let s = settings(&[]).unwrap();
-        assert_eq!(
-            (
-                s.rotate_bytes,
-                s.net_timeout,
-                s.repack_loose,
-                s.repack_packs
-            ),
-            (262_144, Some(Duration::from_secs(45)), 1000, 40)
-        );
-    }
-
-    #[test]
-    fn numeric_settings_accept_supported_syntax_and_refuse_the_rest() {
-        let s = settings(&[
-            ("BEAD_ROTATE_BYTES", " 10 "),
-            ("BEAD_NET_TIMEOUT", "0.25"),
-            ("BEAD_REPACK_LOOSE", ""),
-        ])
-        .unwrap();
-        assert_eq!(
-            (s.rotate_bytes, s.net_timeout, s.repack_loose),
-            (10, Some(Duration::from_millis(250)), 1000)
-        );
-        let unlimited = settings(&[("BEAD_NET_TIMEOUT", "inf")]).unwrap();
-        assert_eq!(unlimited.net_timeout, None);
-        let none = settings(&[("BEAD_NET_TIMEOUT", "-1")]).unwrap();
-        assert_eq!(none.net_timeout, Some(Duration::ZERO));
-        let bad = settings(&[("BEAD_NET_TIMEOUT", "soon")]).unwrap_err();
-        assert_eq!(bad.code().as_str(), "CONFIG");
-        assert!(settings(&[("BEAD_REPACK_PACKS", "1.5")]).is_err());
-        let wide = "9".repeat(60);
-        let refused = settings(&[("BEAD_ROTATE_BYTES", wide.as_str())]).unwrap_err();
-        assert_eq!(refused.code().as_str(), "CONFIG");
-        let most = i128::MAX.to_string();
-        let read = settings(&[("BEAD_ROTATE_BYTES", most.as_str())]).unwrap();
-        assert_eq!(read.rotate_bytes, i128::MAX);
-        assert!(settings(&[("BEAD_ROTATE_BYTES", " 1_0 ")]).is_err());
-        assert_eq!(
-            settings(&[("BEAD_ROTATE_BYTES", " +10 ")])
-                .unwrap()
-                .rotate_bytes,
-            10
-        );
-    }
-
-    #[test]
-    fn paths_normalize_separators_and_current_directory_components() {
-        assert_eq!(normalize_path(OsStr::new("//a/./b//")), Path::new("//a/b"));
-        assert_eq!(normalize_path(OsStr::new("///a")), Path::new("/a"));
-        assert_eq!(
-            join_path(Path::new("/r"), OsStr::new("./x/")),
-            Path::new("/r/x")
-        );
-        assert_eq!(
-            join_path(Path::new("/r"), OsStr::new("/abs")),
-            Path::new("/abs")
-        );
-        assert_eq!(expand_user(OsStr::new("~"), OsStr::new(""), &|_| None), "/");
-    }
-}
+mod tests;
