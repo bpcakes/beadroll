@@ -1,8 +1,9 @@
 use std::fs::File;
 use std::io::Read as _;
 use std::path::Path;
+use std::thread;
 
-use beadroll_core::projection::{ContentSum, ENCODING, Encoded, Projection, TextsGeneration, sum};
+use beadroll_core::projection::{ContentSum, ENCODING, Encoded, Projection, TextsGeneration};
 
 use crate::memo::FileKey;
 use beadroll_core::journal::JournalOrder;
@@ -80,6 +81,23 @@ impl Stored {
             texts: Vec::new(),
         })
     }
+}
+
+fn sum(bytes: &[u8]) -> ContentSum {
+    const PARALLEL_BYTES: usize = 1024 * 1024;
+    if bytes.len() < PARALLEL_BYTES || !thread::available_parallelism().is_ok_and(|n| n.get() > 1) {
+        return ContentSum::of(bytes);
+    }
+    let [first, second] = ContentSum::passes(bytes);
+    thread::scope(|scope| {
+        let job = thread::Builder::new().spawn_scoped(scope, first);
+        let high = second();
+        let low = job
+            .ok()
+            .and_then(|job| job.join().ok())
+            .unwrap_or_else(first);
+        ContentSum::from_passes(low, high)
+    })
 }
 
 fn read_part(file: &mut File, len: u64, expected: ContentSum) -> Option<Vec<u8>> {
@@ -238,5 +256,33 @@ impl Fields<'_> {
             .to_owned();
         self.1 = end;
         Some(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_parts_use_the_same_checksum_and_reject_a_changed_byte_in_either_half() {
+        let mut bytes: Vec<_> = (0..=255).cycle().take(2 * 1024 * 1024 + 1).collect();
+        for n in [
+            0,
+            1,
+            1024 * 1024 - 1,
+            1024 * 1024,
+            1024 * 1024 + 1,
+            bytes.len(),
+        ] {
+            assert_eq!(sum(&bytes[..n]), ContentSum::of(&bytes[..n]));
+        }
+        let expected = sum(&bytes);
+        for at in [0, 7, 8, 15] {
+            let mut changed = expected.into_bytes();
+            changed[at] ^= 1;
+            assert_ne!(sum(&bytes), ContentSum::from_bytes(changed));
+        }
+        bytes[1234] ^= 1;
+        assert_ne!(sum(&bytes), expected);
     }
 }
