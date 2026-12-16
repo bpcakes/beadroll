@@ -268,6 +268,76 @@ fn force_forget_handles_corrupt_store_and_retired_sweep_reconciles_crashed_regis
 }
 
 #[test]
+fn install_pin_mismatch_coexisting_retired_sweep_and_existing_retired_destination_are_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = test_settings(tmp.path());
+    let boards_dir = boards_root(&settings).unwrap();
+
+    // Install rejects a mismatched published_state pin before writing binding or registering.
+    let staged = StagedBoardDir::begin(&settings, Deadline::Never, None).unwrap();
+    let binding = sample_binding(
+        "board-pin",
+        DEFAULT_BOARD_REF,
+        staged.generation(),
+        ObjectFormat::Sha1,
+    );
+    let mut wrong_pin = PublishedState::empty_for(&binding);
+    wrong_pin.pin.endpoint = "/srv/other.git".to_owned();
+    let bad_meta = BoardMeta {
+        last_sync: None,
+        published_state: Some(wrong_pin),
+    };
+    assert!(matches!(
+        staged.install(
+            Arc::clone(&settings),
+            InstallRequest {
+                binding: &binding,
+                meta: &bad_meta,
+                alias: "badpin",
+                alias_handle: None,
+                set_default: SetDefault::Keep,
+                deadline: Deadline::Never,
+                cancel: None,
+            }
+        ),
+        Err(Error::Config(_))
+    ));
+
+    // Coexisting `.retired-<dir>` alongside live `<dir>` is neither swept nor overwritten by forget.
+    let (live_bind, live_store) = install_board(
+        &settings,
+        "board-live",
+        DEFAULT_BOARD_REF,
+        ObjectFormat::Sha1,
+        &BoardMeta::default(),
+        "live",
+        SetDefault::MakeDefaultIfFirst,
+    );
+    let stray_retired = boards_dir.join(format!(
+        "{}{}",
+        layout::BOARD_RETIRED_PREFIX,
+        live_bind.dir_name()
+    ));
+    std::fs::create_dir_all(&stray_retired).unwrap();
+    let reg = BoardRegistry::read_and_cleanup(&settings).unwrap();
+    assert!(reg.boards.contains_key("live"));
+    assert!(live_store.dir().exists());
+    assert!(stray_retired.exists());
+    assert!(
+        forget_board(
+            &settings,
+            ForgetTarget::Alias("live"),
+            ForceMode::Force,
+            Deadline::Never,
+            None,
+        )
+        .is_err()
+    );
+    assert!(stray_retired.exists());
+    assert!(live_store.dir().exists());
+}
+
+#[test]
 fn install_rolls_back_before_registry_rename_and_preserves_after_rename() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());

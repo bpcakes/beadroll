@@ -304,24 +304,29 @@ impl StagedBoardDir {
         prepared_reg: super::io::PreparedBoardFile,
         settings: &Settings,
     ) -> Result<(), Error> {
-        let owner_path = self.path.join(layout::BOARD_OWNER_LOCK);
-        if let Err(err) = std::fs::remove_file(&owner_path)
-            && err.kind() != io::ErrorKind::NotFound
-        {
-            return Err(IoError::at(&err, &owner_path).into());
-        }
+        // Keep `.owner.lock` linked across rename so a crash before rename never strands a
+        // populated, lockless `.tmp-*` directory.
         if let Err(err) = std::fs::rename(&self.path, final_dir) {
-            remove_children_except(&self.path, OsStr::new(layout::BOARD_OWNER_LOCK));
+            let owner_name = OsStr::new(layout::BOARD_OWNER_LOCK);
+            remove_children_except(&self.path, owner_name);
+            let _ = std::fs::remove_file(self.path.join(owner_name));
             let _ = std::fs::remove_dir(&self.path);
             self.installed = true;
             drop(self.owner_lock.take());
             return Err(IoError::at(&err, final_dir).into());
         }
         self.installed = true;
+        let final_owner = final_dir.join(layout::BOARD_OWNER_LOCK);
+        let owner_removed = match std::fs::remove_file(&final_owner) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(Error::from(IoError::at(&err, &final_owner))),
+        };
         drop(self.owner_lock.take());
 
         // Only roll back final_dir if failure occurs BEFORE registry.json's rename lands.
-        let committed_reg = match flush_parent(final_dir, &settings.failpoints)
+        let committed_reg = match owner_removed
+            .and_then(|()| flush_parent(final_dir, &settings.failpoints))
             .and_then(|()| prepared_reg.commit_rename(&settings.failpoints))
         {
             Ok(committed) => committed,

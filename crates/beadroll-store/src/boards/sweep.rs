@@ -19,6 +19,13 @@ fn is_generated_staging_name(name: &OsStr) -> bool {
         .is_some_and(is_hex16)
 }
 
+fn live_dir_absent(boards_dir: &Path, orig: &str) -> bool {
+    matches!(
+        std::fs::symlink_metadata(boards_dir.join(orig)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
 pub(super) fn has_retired_dirs(boards_dir: &Path) -> bool {
     let Ok(entries) = dir_entries(boards_dir) else {
         return false;
@@ -28,7 +35,7 @@ pub(super) fn has_retired_dirs(boards_dir: &Path) -> bool {
             return false;
         };
         matches!(std::fs::symlink_metadata(&path), Ok(meta) if meta.file_type().is_dir())
-            && std::fs::symlink_metadata(boards_dir.join(orig)).is_err()
+            && live_dir_absent(boards_dir, orig)
     })
 }
 
@@ -48,8 +55,8 @@ pub(super) fn sweep_retired_dirs(boards_dir: &Path, failpoints: &Failpoints) {
         if !meta.file_type().is_dir() {
             continue;
         }
-        // Never reconcile or delete a retired marker if its live directory still coexists.
-        if std::fs::symlink_metadata(boards_dir.join(orig)).is_ok() {
+        // Only reconcile or delete a retired marker when its live directory is provably absent.
+        if !live_dir_absent(boards_dir, orig) {
             continue;
         }
         retired_dirs.insert(orig.to_owned());

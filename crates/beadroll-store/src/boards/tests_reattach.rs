@@ -241,13 +241,13 @@ fn reattach_preflights_uncertain_push_and_updates_published_state_on_same_endpoi
         SetDefault::MakeDefaultIfFirst,
     );
     leave_alias(&settings, "company", Deadline::Never, None).unwrap();
-    let run = |rebind: ReattachRebind<'_>| {
+    let run = |rebind: Option<ReattachRebind<'_>>| {
         reattach_retained_store(
             Arc::clone(&settings),
             ReattachRequest {
                 dir_name: &binding.dir_name(),
                 expected_binding: &binding,
-                rebind: Some(rebind),
+                rebind,
                 alias: "company",
                 alias_handle: None,
                 set_default: SetDefault::MakeDefault,
@@ -257,19 +257,23 @@ fn reattach_preflights_uncertain_push_and_updates_published_state_on_same_endpoi
         )
     };
 
-    // Non-regular uncertain-push.json (directory) fails BEFORE mutating binding.json.
+    // Non-regular uncertain-push.json (directory) fails with Io error BEFORE mutating meta.json or binding.json.
     let bad_marker = store.dir().join(layout::BOARD_UNCERTAIN_PUSH);
     std::fs::create_dir_all(&bad_marker).unwrap();
+    let before_meta = BoardMeta::read(store.dir()).unwrap();
+    let bad_err = run(Some(ReattachRebind {
+        remote: "/srv/new.git",
+        endpoint: "/srv/new.git",
+        ssh_command: None,
+        published_state: None,
+        force_uncertain: ForceMode::Force,
+    }))
+    .unwrap_err();
     assert!(
-        run(ReattachRebind {
-            remote: "/srv/new.git",
-            endpoint: "/srv/new.git",
-            ssh_command: None,
-            published_state: None,
-            force_uncertain: ForceMode::Force,
-        })
-        .is_err()
+        bad_err.to_string().contains("not a regular file"),
+        "{bad_err}"
     );
+    assert_eq!(BoardMeta::read(store.dir()).unwrap(), before_meta);
     assert_eq!(
         BoardBinding::read(store.dir())
             .unwrap()
@@ -279,7 +283,7 @@ fn reattach_preflights_uncertain_push_and_updates_published_state_on_same_endpoi
     );
     std::fs::remove_dir(&bad_marker).unwrap();
 
-    // Stale-epoch uncertain-push.json fails Safe reattach even when endpoint is unchanged.
+    // Stale-epoch uncertain-push.json fails Safe reattach with BOTH rebind: Some(same) and rebind: None.
     {
         let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
         ws_lock
@@ -293,15 +297,16 @@ fn reattach_preflights_uncertain_push_and_updates_published_state_on_same_endpoi
             .unwrap();
     }
     assert!(matches!(
-        run(ReattachRebind {
+        run(Some(ReattachRebind {
             remote: &binding.remote,
             endpoint: &binding.endpoint,
             ssh_command: binding.ssh_command.as_deref(),
             published_state: None,
             force_uncertain: ForceMode::Safe,
-        }),
+        })),
         Err(Error::Config(_))
     ));
+    assert!(matches!(run(None), Err(Error::Config(_))));
     store
         .lock_ws(Deadline::Never, None)
         .unwrap()
@@ -309,13 +314,13 @@ fn reattach_preflights_uncertain_push_and_updates_published_state_on_same_endpoi
         .unwrap();
 
     let fresh_pin = PublishedState::empty_for(&binding);
-    let ReattachOutcome::Attached(reattached) = run(ReattachRebind {
+    let ReattachOutcome::Attached(reattached) = run(Some(ReattachRebind {
         remote: &binding.remote,
         endpoint: &binding.endpoint,
         ssh_command: binding.ssh_command.as_deref(),
         published_state: Some(fresh_pin.clone()),
         force_uncertain: ForceMode::Safe,
-    })
+    }))
     .unwrap() else {
         panic!("expected Attached");
     };

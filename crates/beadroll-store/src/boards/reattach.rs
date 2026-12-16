@@ -93,10 +93,12 @@ fn preflight_uncertain_push(
         Ok(Some(up)) if up.binding_epoch == cur.binding_epoch && up.endpoint == cur.endpoint => {
             Ok(())
         }
-        _ => Err(Error::Config(
+        Ok(Some(_)) | Err(Error::Config(_)) => Err(Error::Config(
             "retained board store has a stale uncertain-push.json from a prior binding; pass `--force` to clear it"
                 .to_owned(),
         )),
+        Ok(None) => Ok(()),
+        Err(err) => Err(err),
     }
 }
 
@@ -222,7 +224,15 @@ pub fn reattach_retained_store(
             rebind,
             &settings,
         )?),
-        None => None,
+        None => {
+            preflight_uncertain_push(
+                store.dir(),
+                ForceMode::Safe,
+                ws_lock.binding(),
+                EndpointChange::Same,
+            )?;
+            None
+        }
     };
     registry.boards.insert(
         req.alias.to_owned(),
