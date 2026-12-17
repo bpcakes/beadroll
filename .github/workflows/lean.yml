@@ -12,6 +12,8 @@ on:
       - crates/beadroll-core/src/journal/content.rs
       - crates/beadroll-core/src/journal/event.rs
       - crates/beadroll-core/src/journal/read.rs
+      - crates/beadroll-store/src/listing.rs
+      - crates/beadroll-store/src/listing/file_keys.rs
       - crates/beadroll-core/src/journal/read/prepared.rs
       - crates/beadroll-core/src/journal/settled.rs
       - crates/beadroll-core/src/recap.rs

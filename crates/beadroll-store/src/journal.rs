@@ -95,7 +95,9 @@ pub(crate) fn claim_files_afresh(ws: &Workspace) -> Result<(Arc<[PathBuf]>, Opti
 }
 
 pub fn claim_keys(ws: &Workspace, files: &Arc<[PathBuf]>) -> Arc<[Option<FileKey>]> {
-    ws.claims.borrow_mut().keys(files, ws.lock_state())
+    ws.claims
+        .borrow_mut()
+        .keys(files, ws.lock_state(), ws.settings.prepare_workers)
 }
 
 pub fn encode_events(

@@ -173,14 +173,17 @@ fn identities_are_kept_across_listings_but_for_what_bead_writes() {
     std::fs::write(&two, b"two").unwrap();
     let mut claims = Claims::default();
     let files = claims.files(home.path()).unwrap();
-    let first = claims.keys(&files, LockState::Locked);
+    let first = claims.keys(&files, LockState::Locked, 0);
     assert_eq!(&*first, &[FileKey::of(&one), FileKey::of(&two)]);
     for path in [&one, &two] {
         set_modified(path, SystemTime::now() - Duration::from_secs(60));
     }
-    assert!(Arc::ptr_eq(&first, &claims.keys(&files, LockState::Locked)));
+    assert!(Arc::ptr_eq(
+        &first,
+        &claims.keys(&files, LockState::Locked, 0)
+    ));
     assert_ne!(
-        claims.keys(&files, LockState::Unlocked)[0],
+        claims.keys(&files, LockState::Unlocked, 0)[0],
         first[0],
         "stat-ed outside the lock"
     );
@@ -189,7 +192,7 @@ fn identities_are_kept_across_listings_but_for_what_bead_writes() {
     std::fs::write(&three, b"three").unwrap();
     claims.forget(&three);
     let files = claims.files(home.path()).unwrap();
-    let keys = claims.keys(&files, LockState::Locked);
+    let keys = claims.keys(&files, LockState::Locked, 0);
     assert_eq!(
         &*keys,
         &[FileKey::of(&one), first[1], FileKey::of(&three)],
@@ -351,7 +354,7 @@ fn bootstrap_writes_keep_no_invalidations_for_an_empty_locked_listing() {
     let events = tempfile::tempdir().unwrap();
     let mut claims = Claims::default();
     let empty = claims.files(events.path()).unwrap();
-    assert!(claims.keys(&empty, LockState::Locked).is_empty());
+    assert!(claims.keys(&empty, LockState::Locked, 0).is_empty());
 
     let folder = claim_folder(events.path(), "0000aa01");
     for name in ["1.json", "2.json", "3.json"] {
@@ -361,7 +364,7 @@ fn bootstrap_writes_keep_no_invalidations_for_an_empty_locked_listing() {
     }
     assert!(claims.written.is_empty());
     let listed = claims.files(events.path()).unwrap();
-    let keys = claims.keys(&listed, LockState::Locked);
+    let keys = claims.keys(&listed, LockState::Locked, 0);
     assert_eq!(keys.len(), 3);
     assert!(keys.iter().all(Option::is_some));
 }
@@ -376,7 +379,7 @@ fn keys_re_stats_forgotten_file_for_a_retained_listing_arc() {
     std::fs::write(&two, b"two").unwrap();
     let mut claims = Claims::default();
     let listed = claims.files(home.path()).unwrap();
-    let before = claims.keys(&listed, LockState::Locked);
+    let before = claims.keys(&listed, LockState::Locked, 0);
 
     set_modified(&two, SystemTime::now() - Duration::from_secs(60));
     std::fs::write(&one, b"rewritten-longer").unwrap();
@@ -389,7 +392,7 @@ fn keys_re_stats_forgotten_file_for_a_retained_listing_arc() {
     claims.forget(&one);
     claims.forget(&one);
     assert_eq!(claims.identities(), 1);
-    let after = claims.keys(&listed, LockState::Locked);
+    let after = claims.keys(&listed, LockState::Locked, 0);
     assert_eq!(after[0], FileKey::of(&one), "forgotten file re-statted");
     assert_ne!(after[0], before[0]);
     assert_eq!(after[1], before[1], "unwritten file kept its locked key");
