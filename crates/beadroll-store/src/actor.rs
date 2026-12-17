@@ -10,7 +10,10 @@ use beadroll_core::text::{is_space, parse_ascii_integer, printed_text, repr_str,
 
 use crate::settings::Settings;
 
-pub use bounded::{BoundedPs, nearest_harness_bounded, run_ps_bounded};
+pub use bounded::{
+    BoundedPs, EnvPs, nearest_harness_bounded, nearest_harness_in_env, run_ps_bounded,
+    run_ps_in_env,
+};
 
 pub(crate) type Ps<'a> = dyn Fn(u32) -> Option<(i32, String)> + 'a;
 

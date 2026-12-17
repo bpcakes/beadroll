@@ -4,6 +4,7 @@ use std::sync::Arc;
 use beadroll_core::board::{ActorMeta, BoardEvent, BoardOp, DEFAULT_BOARD_REF, encode_board_event};
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_git::{Deadline, ObjectFormat};
+use rustix::fs::AtFlags;
 
 use super::tests::{install_board, test_settings_with_failpoints};
 use super::*;
@@ -46,7 +47,7 @@ fn write_segment(store: &BoardStore, replica: ReplicaId, name: &str, bytes: &[u8
 }
 
 #[test]
-fn board_projection_cache_writes_without_fsync_validates_sources_and_readonly_never_writes() {
+fn board_projection_cache_hits_writes_without_fsync_and_validates_same_tick_content_sum() {
     let tmp = tempfile::tempdir().unwrap();
     let (settings, store) = setup_store(
         &tmp,
@@ -70,6 +71,24 @@ fn board_projection_cache_writes_without_fsync_validates_sources_and_readonly_ne
     let line1 = encode_board_event(&ev1).unwrap();
     write_segment(&store, r, "000001.jsonl", &line1);
 
+    // Backdate segment mtime so the cache file written next is strictly newer (settled).
+    let seg_path = store
+        .workspace()
+        .events_dir
+        .join(r.as_str())
+        .join("000001.jsonl");
+    let past = rustix::fs::Timestamps {
+        last_access: rustix::fs::Timespec {
+            tv_sec: 1_700_000_000,
+            tv_nsec: 0,
+        },
+        last_modification: rustix::fs::Timespec {
+            tv_sec: 1_700_000_000,
+            tv_nsec: 0,
+        },
+    };
+    rustix::fs::utimensat(rustix::fs::CWD, &seg_path, &past, AtFlags::empty()).unwrap();
+
     // 1. Readonly path replays without creating board-projection or temp files.
     let ro = load_board_projection_readonly(&store).unwrap();
     assert_eq!(ro.threads().len(), 1);
@@ -80,6 +99,7 @@ fn board_projection_cache_writes_without_fsync_validates_sources_and_readonly_ne
     let lock = store.lock_ws(Deadline::Never, None).unwrap();
     let locked = load_board_projection_locked(&lock).unwrap();
     assert_eq!(locked, ro);
+    assert_eq!(settings.failpoints.hits("journal.before-read"), 2);
     assert!(board_projection_path(&store).exists());
     assert_eq!(
         std::fs::metadata(board_projection_path(&store))
@@ -94,7 +114,16 @@ fn board_projection_cache_writes_without_fsync_validates_sources_and_readonly_ne
         0
     );
 
-    // 3. Same-length in-place mutation within same timestamp tick is caught by ContentSum!
+    // 3. Subsequent readonly and locked loads HIT the cache (zero journal reads!).
+    let ro_hit = load_board_projection_readonly(&store).unwrap();
+    assert_eq!(ro_hit, ro);
+    assert_eq!(settings.failpoints.hits("journal.before-read"), 2);
+    let locked_hit = load_board_projection_locked(&lock).unwrap();
+    assert_eq!(locked_hit, ro);
+    assert_eq!(settings.failpoints.hits("journal.before-read"), 2);
+
+    // 4. Force same-tick (!settled_before) by aligning cache mtime with segment mtime, then
+    // overwrite with same-length mutated bytes and restore mtime -> ContentSum catches it.
     let ev1_mut = BoardEvent {
         id: t1,
         replica: r,
@@ -110,32 +139,101 @@ fn board_projection_cache_writes_without_fsync_validates_sources_and_readonly_ne
     let line1_mut = encode_board_event(&ev1_mut).unwrap();
     assert_eq!(line1.len(), line1_mut.len());
     write_segment(&store, r, "000001.jsonl", &line1_mut);
-    let refreshed = load_board_projection_locked(&lock).unwrap();
-    assert_eq!(refreshed.message(t1).unwrap().body, "FIRST");
-
-    // 4. Corrupt cache falls back cleanly to journal replay.
-    std::fs::write(board_projection_path(&store), b"corrupt cache bytes").unwrap();
-    let recovered = load_board_projection_readonly(&store).unwrap();
-    assert_eq!(recovered.message(t1).unwrap().body, "FIRST");
-    // Readonly did NOT overwrite the corrupt cache file.
-    assert_eq!(
-        std::fs::read(board_projection_path(&store)).unwrap(),
-        b"corrupt cache bytes"
-    );
-
-    // 5. Build mismatch invalidates cache and regenerates on locked load.
-    drop(lock);
-    let mut settings_v2 = Settings::at_home(tmp.path(), None);
-    settings_v2.build = Some("build-v2".to_owned());
-    let store_v2 = BoardStore::open(
-        Arc::new(settings_v2),
-        store.dir_name(),
-        &store.initial_binding().generation,
+    rustix::fs::utimensat(rustix::fs::CWD, &seg_path, &past, AtFlags::empty()).unwrap();
+    rustix::fs::utimensat(
+        rustix::fs::CWD,
+        board_projection_path(&store),
+        &past,
+        AtFlags::empty(),
     )
     .unwrap();
-    let lock_v2 = store_v2.lock_ws(Deadline::Never, None).unwrap();
-    let rebuilt = load_board_projection_locked(&lock_v2).unwrap();
-    assert_eq!(rebuilt.message(t1).unwrap().body, "FIRST");
+    let refreshed = load_board_projection_locked(&lock).unwrap();
+    assert_eq!(refreshed.message(t1).unwrap().body, "FIRST");
+    assert_eq!(settings.failpoints.hits("journal.before-read"), 3);
+}
+
+#[test]
+fn board_projection_recovers_from_corrupt_cache_and_invalidates_valid_cache_on_build_mismatch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (settings_v1, store_v1) = setup_store(
+        &tmp,
+        Some("build-v1"),
+        Some("journal.before-read@always=sleep(0)"),
+    );
+    let r = ReplicaId::parse("aaaaaaaa").unwrap();
+    let t1 = id_at(15_000, 1);
+    let line1 = encode_board_event(&BoardEvent {
+        id: t1,
+        replica: r,
+        deps: vec![],
+        actor: ActorMeta::named("alice"),
+        op: BoardOp::ThreadOpen {
+            channel: "general".to_owned(),
+            body: "hello".to_owned(),
+            kind: "fyi".to_owned(),
+            awaiting: vec![],
+        },
+    })
+    .unwrap();
+    write_segment(&store_v1, r, "000001.jsonl", &line1);
+
+    // Seed a VALID build-v1 cache and confirm build-v1 hits it cleanly.
+    let seg_path = store_v1
+        .workspace()
+        .events_dir
+        .join(r.as_str())
+        .join("000001.jsonl");
+    let past = rustix::fs::Timestamps {
+        last_access: rustix::fs::Timespec {
+            tv_sec: 1_700_000_000,
+            tv_nsec: 0,
+        },
+        last_modification: rustix::fs::Timespec {
+            tv_sec: 1_700_000_000,
+            tv_nsec: 0,
+        },
+    };
+    rustix::fs::utimensat(rustix::fs::CWD, &seg_path, &past, AtFlags::empty()).unwrap();
+    {
+        let lock_v1 = store_v1.lock_ws(Deadline::Never, None).unwrap();
+        let _ = load_board_projection_locked(&lock_v1).unwrap();
+        assert_eq!(settings_v1.failpoints.hits("journal.before-read"), 1);
+        let _ = load_board_projection_locked(&lock_v1).unwrap();
+        assert_eq!(settings_v1.failpoints.hits("journal.before-read"), 1);
+    }
+
+    // Starting from that VALID build-v1 cache, build-v2 MUST miss and replay from the journal.
+    let base_v2 =
+        test_settings_with_failpoints(tmp.path(), Some("journal.before-read@always=sleep(0)"));
+    let mut owned_v2 = (*base_v2).clone();
+    owned_v2.build = Some("build-v2".to_owned());
+    let settings_v2 = Arc::new(owned_v2);
+    let store_v2 = BoardStore::open(
+        Arc::clone(&settings_v2),
+        store_v1.dir_name(),
+        &store_v1.initial_binding().generation,
+    )
+    .unwrap();
+    {
+        let lock_v2 = store_v2.lock_ws(Deadline::Never, None).unwrap();
+        let rebuilt = load_board_projection_locked(&lock_v2).unwrap();
+        assert_eq!(rebuilt.message(t1).unwrap().body, "hello");
+        assert_eq!(settings_v2.failpoints.hits("journal.before-read"), 1);
+        // Once rebuilt for build-v2, subsequent build-v2 loads hit the cache!
+        let hit_v2 = load_board_projection_locked(&lock_v2).unwrap();
+        assert_eq!(hit_v2.message(t1).unwrap().body, "hello");
+        assert_eq!(settings_v2.failpoints.hits("journal.before-read"), 1);
+    }
+
+    // Independent corrupt-cache fallback: readonly falls back without overwriting the corrupt file.
+    std::fs::write(board_projection_path(&store_v2), b"corrupt cache bytes").unwrap();
+    let recovered = load_board_projection_readonly(&store_v2).unwrap();
+    assert_eq!(recovered.message(t1).unwrap().body, "hello");
+    assert_eq!(settings_v2.failpoints.hits("journal.before-read"), 2);
+    assert_eq!(
+        std::fs::read(board_projection_path(&store_v2)).unwrap(),
+        b"corrupt cache bytes"
+    );
 }
 
 #[test]

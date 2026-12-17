@@ -3,8 +3,9 @@ use std::collections::BTreeMap;
 use super::baseline::{ValidatedCoverage, head_refs_from_ids, maximal_ids};
 use super::commit::{BoardInboxDelta, ThreadDeliveryDelta};
 use super::{
-    BoardCaller, BoardCursor, BoardInboxInput, InboxItem, InboxItemKind, InboxOptions, InboxPlan,
-    InboxPriority, truncate_utf8_preview,
+    BoardCaller, BoardCursor, BoardInboxInput, ChannelScope, InboxItem, InboxItemKind,
+    InboxOptions, InboxPlan, InboxPriority, Participation, ThreadAwaitingState, ThreadContext,
+    truncate_utf8_preview,
 };
 use crate::board::ancestry::BoardAncestry;
 use crate::board::awaiting::{AwaitOpKind, AwaitOpRecord};
@@ -26,29 +27,14 @@ struct PlannedEvent {
     body_bytes: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ThreadAwaitingState {
-    AwaitingCaller,
-    NotAwaitingCaller,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Participation {
-    Participated,
-    Observer,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ChannelScope {
-    CurrentProject,
-    Other,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ThreadContext {
-    pub(super) awaiting: ThreadAwaitingState,
-    pub(super) participation: Participation,
-    pub(super) channel_scope: ChannelScope,
+struct ThreadScan<'a> {
+    board_alias: &'a str,
+    projection: &'a BoardProjection,
+    cursor: &'a BoardCursor,
+    coverage: &'a ValidatedCoverage,
+    caller: &'a BoardCaller,
+    thread: &'a BoardThread,
+    ctx: ThreadContext,
 }
 
 pub fn plan_board_inbox(
@@ -64,8 +50,8 @@ pub fn plan_board_inbox(
             board_alias,
             projection,
             cursor,
+            caller,
         }],
-        caller,
         current_project,
         options,
     )
@@ -73,7 +59,6 @@ pub fn plan_board_inbox(
 
 pub fn plan_multi_board_inbox(
     inputs: &[BoardInboxInput<'_>],
-    caller: &BoardCaller,
     current_project: Option<&str>,
     options: InboxOptions,
 ) -> InboxPlan {
@@ -81,21 +66,17 @@ pub fn plan_multi_board_inbox(
     let mut total_unseen = 0usize;
 
     for input in inputs {
-        let ancestry = input.projection.ancestry();
-        let coverage = ValidatedCoverage::validate(input.cursor, ancestry);
+        let coverage = ValidatedCoverage::validate_with_projection(
+            input.cursor,
+            input.projection,
+            input.caller,
+        );
         for (&thread_uid, thread) in input.projection.threads() {
             if input.projection.root_retracted(thread_uid) {
                 continue;
             }
-            let Some(group) = collect_thread_unseen(
-                input.board_alias,
-                input.projection,
-                input.cursor,
-                &coverage,
-                caller,
-                current_project,
-                thread,
-            ) else {
+            let Some(group) = collect_thread_unseen(input, &coverage, current_project, thread)
+            else {
                 continue;
             };
             total_unseen = total_unseen.saturating_add(group.ordered_events.len());
@@ -111,6 +92,14 @@ pub fn plan_multi_board_inbox(
             .then_with(|| a.thread_uid.cmp(&b.thread_uid))
     });
 
+    deliver_ranked(ranked, total_unseen, options)
+}
+
+fn deliver_ranked(
+    ranked: Vec<RankedThread<'_>>,
+    total_unseen: usize,
+    options: InboxOptions,
+) -> InboxPlan {
     let mut items = Vec::new();
     let mut deltas: BTreeMap<String, BoardInboxDelta> = BTreeMap::new();
     let mut used_bytes = 0usize;
@@ -119,7 +108,7 @@ pub fn plan_multi_board_inbox(
     'outer: for group in ranked {
         let mut delivered_in_thread: Vec<EventId> = Vec::new();
         for mut planned in group.ordered_events {
-            if items.len() >= options.limit {
+            if options.limit.reached(items.len()) {
                 stopped_early = true;
                 break;
             }
@@ -135,11 +124,10 @@ pub fn plan_multi_board_inbox(
                 } else {
                     used_bytes = used_bytes.saturating_add(planned.body_bytes);
                 }
+                let truncated_first = planned.item.truncated;
                 delivered_in_thread.push(planned.item.event_id);
                 items.push(planned.item);
-                if used_bytes >= options.body_budget_bytes
-                    && items.last().is_some_and(|it| it.truncated)
-                {
+                if truncated_first {
                     stopped_early = total_unseen > items.len();
                     record_thread_delta(
                         &mut deltas,
@@ -207,53 +195,20 @@ fn record_thread_delta(
         );
 }
 
-struct ThreadScan<'a> {
-    board_alias: &'a str,
-    projection: &'a BoardProjection,
-    cursor: &'a BoardCursor,
-    coverage: &'a ValidatedCoverage,
-    caller: &'a BoardCaller,
-    thread: &'a BoardThread,
-    ctx: ThreadContext,
-}
-
 fn collect_thread_unseen<'a>(
-    board_alias: &'a str,
-    projection: &'a BoardProjection,
-    cursor: &BoardCursor,
+    input: &BoardInboxInput<'a>,
     coverage: &ValidatedCoverage,
-    caller: &BoardCaller,
     current_project: Option<&str>,
     thread: &BoardThread,
 ) -> Option<RankedThread<'a>> {
-    let ancestry = projection.ancestry();
-    let ctx = ThreadContext {
-        awaiting: if thread
-            .awaiting
-            .actionable_for(caller.handle())
-            .is_actionable()
-        {
-            ThreadAwaitingState::AwaitingCaller
-        } else {
-            ThreadAwaitingState::NotAwaitingCaller
-        },
-        participation: if caller_participated(projection, thread, caller) {
-            Participation::Participated
-        } else {
-            Participation::Observer
-        },
-        channel_scope: if channel_matches_project(&thread.channel, current_project) {
-            ChannelScope::CurrentProject
-        } else {
-            ChannelScope::Other
-        },
-    };
+    let ancestry = input.projection.ancestry();
+    let ctx = ThreadContext::for_thread(input.projection, thread, input.caller, current_project);
     let scan = ThreadScan {
-        board_alias,
-        projection,
-        cursor,
+        board_alias: input.board_alias,
+        projection: input.projection,
+        cursor: input.cursor,
         coverage,
-        caller,
+        caller: input.caller,
         thread,
         ctx,
     };
@@ -262,10 +217,6 @@ fn collect_thread_unseen<'a>(
     collect_unseen_messages(&scan, &mut by_id);
     collect_unseen_awaits(&scan, &mut by_id);
 
-    if by_id.is_empty() {
-        return None;
-    }
-
     let earliest_unseen = *by_id.keys().next()?;
     let highest_priority = by_id
         .values()
@@ -273,15 +224,15 @@ fn collect_thread_unseen<'a>(
         .min()
         .unwrap_or(InboxPriority::Elsewhere);
     let ids: Vec<EventId> = by_id.keys().copied().collect();
-    let ordered_ids = ancestry.poset_order(&ids);
-    let ordered_events: Vec<PlannedEvent> = ordered_ids
+    let ordered_events: Vec<PlannedEvent> = ancestry
+        .poset_order(&ids)
         .into_iter()
         .filter_map(|id| by_id.remove(&id))
         .collect();
 
     Some(RankedThread {
-        board_alias,
-        projection,
+        board_alias: input.board_alias,
+        projection: input.projection,
         thread_uid: thread.uid,
         highest_priority,
         earliest_unseen,
@@ -415,7 +366,7 @@ pub(super) fn caller_participated(
         .any(|op| matches!(op.kind, AwaitOpKind::ThreadAwait { .. }) && caller.owns(&op.actor))
 }
 
-fn channel_matches_project(channel: &str, current_project: Option<&str>) -> bool {
+pub(super) fn channel_matches_project(channel: &str, current_project: Option<&str>) -> bool {
     let Some(project) = current_project else {
         return false;
     };
@@ -498,14 +449,11 @@ pub(super) fn classify_standalone_await_op(
             InboxPriority::AwaitingYou,
         )),
         (false, true, Some(kind)) => {
-            let priority = if ctx.awaiting == ThreadAwaitingState::AwaitingCaller {
-                InboxPriority::AwaitingYou
-            } else if ctx.participation == Participation::Participated {
-                InboxPriority::Participated
-            } else if ctx.channel_scope == ChannelScope::CurrentProject {
-                InboxPriority::ProjectChannel
-            } else {
-                InboxPriority::Elsewhere
+            let priority = match (ctx.awaiting, ctx.participation, ctx.channel_scope) {
+                (ThreadAwaitingState::AwaitingCaller, _, _) => InboxPriority::AwaitingYou,
+                (_, Participation::Participated, _) => InboxPriority::Participated,
+                (_, _, ChannelScope::CurrentProject) => InboxPriority::ProjectChannel,
+                _ => InboxPriority::Elsewhere,
             };
             Some((InboxItemKind::Escalated { kind: kind.clone() }, priority))
         }

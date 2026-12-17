@@ -1,9 +1,10 @@
 use std::ffi::OsStr;
+use std::sync::Arc;
 
 use beadroll_core::board::{ActorMeta, BoardCaller, is_valid_board_handle};
 use beadroll_core::id::ReplicaId;
 use beadroll_core::text::strip;
-use beadroll_git::{Cancel, Deadline};
+use beadroll_git::{Cancel, Deadline, Env};
 
 use crate::actor::detect_harness_env;
 use crate::error::Error;
@@ -59,6 +60,8 @@ enum ExplicitSource {
     BeadActorEnv,
 }
 
+pub type HarnessLookup<'a> = dyn Fn(&Env) -> Result<Option<&'static str>, Error> + 'a;
+
 pub fn slugify_board_handle(raw: &str, max_bytes: usize) -> Option<String> {
     let limit = max_bytes.min(MAX_HANDLE_BYTES);
     let slug = slugify_project(raw, limit)?;
@@ -71,31 +74,32 @@ pub fn slugify_board_handle(raw: &str, max_bytes: usize) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
-pub type HarnessLookup<'a> =
-    dyn Fn(Deadline, Option<&Cancel>) -> Result<Option<&'static str>, Error> + 'a;
-
 pub fn derive_board_actor(
     settings: &Settings,
     options: BoardActorOptions<'_>,
     deadline: Deadline,
-    cancel: Option<&Cancel>,
+    cancel: Option<&Arc<Cancel>>,
     nearest: &HarnessLookup<'_>,
 ) -> Result<BoardIdentity, Error> {
-    let effective_deadline = settings.git.deadline().min(deadline);
-    check_limits(settings, effective_deadline, cancel)?;
+    let mut effective_settings = settings.clone();
+    effective_settings.git = settings.git.tighten_limits(deadline, cancel);
+    effective_settings.git.check()?;
 
+    let explicit = explicit_handle_input(&effective_settings, options);
+    let probe = if explicit.is_some() {
+        // Explicit handles never fall back to the human registry default; still inspect
+        // BEAD_AGENT and harness env vars without spawning a 12-step ps walk.
+        HarnessProbe::Skip
+    } else {
+        options.harness_probe
+    };
     let (detected_agent, detected_thread) =
-        detect_board_agent(settings, options, effective_deadline, cancel, nearest)?;
+        detect_board_agent(&effective_settings, options.mode, probe, nearest)?;
 
-    if let Some((source, raw_explicit)) = explicit_handle_input(settings, options) {
+    if let Some((source, raw_explicit)) = explicit {
         let handle = resolve_explicit_handle(source, raw_explicit, options.mode)?;
-        let project = resolve_best_effort_project(
-            settings,
-            options.explicit_project,
-            None,
-            effective_deadline,
-            cancel,
-        )?;
+        let project =
+            resolve_best_effort_project(&effective_settings, options.explicit_project, None)?;
         let caller = BoardCaller::by_handle(handle.clone()).ok_or_else(|| {
             Error::Config(format!("invalid board handle {handle:?}; pass --as HANDLE"))
         })?;
@@ -112,14 +116,7 @@ pub fn derive_board_actor(
     }
 
     if let Some(agent) = detected_agent {
-        return derive_agent_identity(
-            settings,
-            options,
-            agent,
-            detected_thread,
-            effective_deadline,
-            cancel,
-        );
+        return derive_agent_identity(&effective_settings, options, agent, detected_thread);
     }
 
     // Human caller (no BEAD_AGENT, no harness env var, and nearest_harness found no harness).
@@ -130,14 +127,8 @@ pub fn derive_board_actor(
         ));
     }
 
-    let handle = resolve_human_default_handle(settings, options)?;
-    let project = resolve_best_effort_project(
-        settings,
-        options.explicit_project,
-        None,
-        effective_deadline,
-        cancel,
-    )?;
+    let handle = resolve_human_default_handle(&effective_settings, options)?;
+    let project = resolve_best_effort_project(&effective_settings, options.explicit_project, None)?;
     let caller = BoardCaller::by_handle(handle.clone()).ok_or_else(|| {
         Error::Config(format!("invalid board handle {handle:?}; pass --as HANDLE"))
     })?;
@@ -158,16 +149,8 @@ fn derive_agent_identity(
     options: BoardActorOptions<'_>,
     agent: String,
     detected_thread: Option<String>,
-    deadline: Deadline,
-    cancel: Option<&Cancel>,
 ) -> Result<BoardIdentity, Error> {
-    let project = resolve_best_effort_project(
-        settings,
-        options.explicit_project,
-        Some(&agent),
-        deadline,
-        cancel,
-    )?;
+    let project = resolve_best_effort_project(settings, options.explicit_project, Some(&agent))?;
     let handle = match project.as_deref() {
         Some(slug) => {
             let candidate = format!("{agent}-{slug}");
@@ -209,15 +192,13 @@ fn derive_agent_identity(
 
 fn detect_board_agent(
     settings: &Settings,
-    options: BoardActorOptions<'_>,
-    deadline: Deadline,
-    cancel: Option<&Cancel>,
+    mode: BoardIdentityMode,
+    probe: HarnessProbe,
     nearest: &HarnessLookup<'_>,
 ) -> Result<(Option<String>, Option<String>), Error> {
     if let Some(raw_agent) = settings.var("BEAD_AGENT") {
-        let agent = validate_bead_agent(raw_agent)?;
-        let thread =
-            parse_optional_thread(settings.var("BEAD_THREAD"), options.mode, "BEAD_THREAD")?;
+        let agent = validate_bead_agent(raw_agent, mode)?;
+        let thread = parse_optional_thread(settings.var("BEAD_THREAD"), mode, "BEAD_THREAD")?;
         return Ok((Some(agent), thread));
     }
 
@@ -225,21 +206,18 @@ fn detect_board_agent(
 
     match detected.as_slice() {
         [] => {
-            if options.harness_probe == HarnessProbe::Allow
-                && let Some(harness) = nearest(deadline, cancel)?
+            if probe == HarnessProbe::Allow
+                && let Some(harness) = nearest(&settings.git)?
             {
-                let thread = parse_optional_thread(
-                    settings.var("BEAD_THREAD"),
-                    options.mode,
-                    "BEAD_THREAD",
-                )?;
+                let thread =
+                    parse_optional_thread(settings.var("BEAD_THREAD"), mode, "BEAD_THREAD")?;
                 return Ok((Some(harness.to_owned()), thread));
             }
             Ok((None, None))
         }
         [(harness, env_thread)] => {
             let bead_thread =
-                parse_optional_thread(settings.var("BEAD_THREAD"), options.mode, "BEAD_THREAD")?;
+                parse_optional_thread(settings.var("BEAD_THREAD"), mode, "BEAD_THREAD")?;
             let thread = match bead_thread {
                 Some(t) => Some(t),
                 None => parse_optional_thread(
@@ -251,8 +229,8 @@ fn detect_board_agent(
             Ok((Some((*harness).to_owned()), thread))
         }
         many => {
-            let picked = if options.harness_probe == HarnessProbe::Allow {
-                nearest(deadline, cancel)?
+            let picked = if probe == HarnessProbe::Allow {
+                nearest(&settings.git)?
                     .and_then(|name| many.iter().position(|(kind, _)| *kind == name))
                     .unwrap_or(0)
             } else {
@@ -260,7 +238,7 @@ fn detect_board_agent(
             };
             let (harness, env_thread) = &many[picked];
             let bead_thread =
-                parse_optional_thread(settings.var("BEAD_THREAD"), options.mode, "BEAD_THREAD")?;
+                parse_optional_thread(settings.var("BEAD_THREAD"), mode, "BEAD_THREAD")?;
             let thread = match bead_thread {
                 Some(t) => Some(t),
                 None => parse_optional_thread(
@@ -274,7 +252,7 @@ fn detect_board_agent(
     }
 }
 
-fn validate_bead_agent(raw: &OsStr) -> Result<String, Error> {
+fn validate_bead_agent(raw: &OsStr, mode: BoardIdentityMode) -> Result<String, Error> {
     let Some(text) = raw.to_str() else {
         return Err(Error::Config("BEAD_AGENT must be valid UTF-8".to_owned()));
     };
@@ -286,7 +264,7 @@ fn validate_bead_agent(raw: &OsStr) -> Result<String, Error> {
     }
     if trimmed.eq_ignore_ascii_case("human") {
         return Err(Error::Config(
-            "BEAD_AGENT=human is not valid for board commands; unset BEAD_AGENT or pass --as HANDLE"
+            "BEAD_AGENT=human is not valid for board commands; unset BEAD_AGENT to act as a human"
                 .to_owned(),
         ));
     }
@@ -295,12 +273,18 @@ fn validate_bead_agent(raw: &OsStr) -> Result<String, Error> {
             "BEAD_AGENT {text:?} must not contain ':' or '@'"
         )));
     }
-    if !is_valid_board_handle(text) || text.len() > MAX_AGENT_PREFIX_BYTES {
-        return Err(Error::Config(format!(
-            "BEAD_AGENT {text:?} is not a valid lowercase board agent prefix (max {MAX_AGENT_PREFIX_BYTES} bytes)"
-        )));
+    if is_valid_board_handle(text) && text.len() <= MAX_AGENT_PREFIX_BYTES {
+        return Ok(text.to_owned());
     }
-    Ok(text.to_owned())
+    if mode == BoardIdentityMode::Read
+        && let Some(slug) = slugify_board_handle(trimmed, MAX_AGENT_PREFIX_BYTES)
+        && slug != "human"
+    {
+        return Ok(slug);
+    }
+    Err(Error::Config(format!(
+        "BEAD_AGENT {text:?} is not a valid lowercase board agent prefix (max {MAX_AGENT_PREFIX_BYTES} bytes)"
+    )))
 }
 
 fn parse_optional_thread(
@@ -340,10 +324,12 @@ fn explicit_handle_input<'a>(
     settings: &'a Settings,
     options: BoardActorOptions<'a>,
 ) -> Option<(ExplicitSource, &'a OsStr)> {
-    if let Some(value) = options.as_handle.filter(|v| !v.is_empty()) {
+    // Preserve explicitly passed empty flags (--as "" / --actor "") so validation rejects them
+    // instead of silently falling through to another identity.
+    if let Some(value) = options.as_handle {
         return Some((ExplicitSource::AsFlag, value));
     }
-    if let Some(value) = options.actor_flag.filter(|v| !v.is_empty()) {
+    if let Some(value) = options.actor_flag {
         return Some((ExplicitSource::ActorFlag, value));
     }
     settings
@@ -414,10 +400,8 @@ fn resolve_best_effort_project(
     settings: &Settings,
     explicit_project: Option<&str>,
     agent: Option<&str>,
-    deadline: Deadline,
-    cancel: Option<&Cancel>,
 ) -> Result<Option<String>, Error> {
-    check_limits(settings, deadline, cancel)?;
+    settings.git.check_cancel()?;
     let max_slug = match agent {
         Some(agent) => MAX_HANDLE_BYTES.saturating_sub(agent.len().saturating_add(1)),
         None => MAX_HANDLE_BYTES,
@@ -425,27 +409,11 @@ fn resolve_best_effort_project(
     if let Some(explicit) = explicit_project {
         return Ok(slugify_project(explicit, max_slug));
     }
+    let deadline = settings.git.deadline();
     let found = match agent {
         Some(agent) => current_project_for_agent(settings, deadline, Some(agent)),
         None => current_project(settings, deadline),
     };
-    check_limits(settings, deadline, cancel)?;
+    settings.git.check_cancel()?;
     Ok(found)
-}
-
-fn check_limits(
-    settings: &Settings,
-    deadline: Deadline,
-    cancel: Option<&Cancel>,
-) -> Result<(), Error> {
-    if let Some(cancel) = cancel {
-        cancel.check()?;
-    }
-    if let Some(env_cancel) = settings.git.cancellation() {
-        env_cancel.check()?;
-    }
-    if deadline.expired() {
-        return Err(Error::Timeout);
-    }
-    Ok(())
 }

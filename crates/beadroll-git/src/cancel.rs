@@ -252,6 +252,23 @@ impl Env {
         self.limits.check()
     }
 
+    pub fn check_cancel(&self) -> Result<(), Error> {
+        self.limits.check_cancel()
+    }
+
+    pub fn tighten_limits(&self, deadline: Deadline, cancel: Option<&Arc<Cancel>>) -> Env {
+        let mut out = self.clone();
+        out.limits.deadline = out.limits.deadline.min(deadline);
+        if let Some(cancel) = cancel {
+            out.limits.add_cancel(cancel);
+        }
+        out
+    }
+
+    pub fn wait_fd(&self, fd: &impl AsFd, interest: PollFlags) -> Result<(), Error> {
+        self.limits.wait(fd, interest)
+    }
+
     pub fn sleep_for(&self, duration: Duration) -> Result<(), Error> {
         if let Some(cancel) = self.cancellation() {
             cancel.sleep_until(self.deadline().min(Deadline::after(duration)))?;
@@ -288,6 +305,13 @@ pub(crate) fn spawn_guard() -> SpawnGuard {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner),
     }
+}
+
+/// Serialize subprocess spawns with internal pipe creation on Apple targets so no spawned helper
+/// inherits an unrelated pipe descriptor across fork/exec.
+pub fn with_spawn_guard<T>(f: impl FnOnce() -> T) -> T {
+    let _guard = spawn_guard();
+    f()
 }
 
 pub(crate) fn pipe() -> rustix::io::Result<(OwnedFd, OwnedFd)> {

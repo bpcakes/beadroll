@@ -68,10 +68,30 @@ fn bead_agent_human_rejected_strictly_on_boards_while_format1_detect_actor_uncha
         let mut opts = default_opts(replica);
         opts.mode = mode;
         opts.as_handle = Some(OsStr::new("georg"));
-        let err =
-            derive_board_actor(&s, opts, Deadline::Never, None, &|_, _| Ok(None)).unwrap_err();
+        let err = derive_board_actor(&s, opts, Deadline::Never, None, &|_| Ok(None)).unwrap_err();
         assert!(matches!(err, Error::Config(_)), "{err:?}");
+        assert!(!err.to_string().contains("--as"), "{err}");
     }
+
+    // Mixed-case BEAD_AGENT is slugified on reads but rejected on writes.
+    let mixed_agent = settings_with(tmp.path(), tmp.path(), &[("BEAD_AGENT", "Codex")]);
+    let mut read_opts = default_opts(replica);
+    read_opts.mode = BoardIdentityMode::Read;
+    let read_id = derive_board_actor(&mixed_agent, read_opts, Deadline::Never, None, &|_| {
+        Ok(None)
+    })
+    .unwrap();
+    assert_eq!(read_id.actor.agent.as_deref(), Some("codex"));
+    assert!(
+        derive_board_actor(
+            &mixed_agent,
+            default_opts(replica),
+            Deadline::Never,
+            None,
+            &|_| Ok(None)
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -88,13 +108,24 @@ fn handle_precedence_read_vs_write_validation_and_headless_human_guard() {
     let mut opts = default_opts(replica);
     opts.as_handle = Some(OsStr::new("as_user"));
     opts.actor_flag = Some(OsStr::new("flag_user"));
-    let id = derive_board_actor(&s, opts, Deadline::Never, None, &|_, _| Ok(None)).unwrap();
+    // Explicit handles skip nearest_harness ps probing.
+    let id = derive_board_actor(&s, opts, Deadline::Never, None, &|_| {
+        panic!("nearest_harness must not run when an explicit handle is provided")
+    })
+    .unwrap();
     assert_eq!(id.actor.name, "as_user");
     assert_eq!(id.caller.key(), "handle:as_user");
 
     opts.as_handle = None;
-    let id = derive_board_actor(&s, opts, Deadline::Never, None, &|_, _| Ok(None)).unwrap();
+    let id = derive_board_actor(&s, opts, Deadline::Never, None, &|_| Ok(None)).unwrap();
     assert_eq!(id.actor.name, "flag_user");
+
+    // Empty explicit --as "" or --actor "" MUST fail instead of falling through to BEAD_ACTOR.
+    opts.as_handle = Some(OsStr::new(""));
+    assert!(derive_board_actor(&s, opts, Deadline::Never, None, &|_| Ok(None)).is_err());
+    opts.as_handle = None;
+    opts.actor_flag = Some(OsStr::new(""));
+    assert!(derive_board_actor(&s, opts, Deadline::Never, None, &|_| Ok(None)).is_err());
 
     // Mixed-case Format 1 BEAD_ACTOR: rejected on Write with --as hint, slugified on Read.
     let mixed = settings_with(tmp.path(), tmp.path(), &[("BEAD_ACTOR", "Georg Seibt")]);
@@ -103,7 +134,7 @@ fn handle_precedence_read_vs_write_validation_and_headless_human_guard() {
         default_opts(replica),
         Deadline::Never,
         None,
-        &|_, _| Ok(None),
+        &|_| Ok(None),
     )
     .unwrap_err();
     assert!(write_err.to_string().contains("--as"), "{write_err}");
@@ -111,21 +142,19 @@ fn handle_precedence_read_vs_write_validation_and_headless_human_guard() {
     let mut read_opts = default_opts(replica);
     read_opts.mode = BoardIdentityMode::Read;
     let read_id =
-        derive_board_actor(&mixed, read_opts, Deadline::Never, None, &|_, _| Ok(None)).unwrap();
+        derive_board_actor(&mixed, read_opts, Deadline::Never, None, &|_| Ok(None)).unwrap();
     assert_eq!(read_id.actor.name, "georg-seibt");
 
     // Reserved "all" rejected on both read and write.
     let all_env = settings_with(tmp.path(), tmp.path(), &[("BEAD_ACTOR", "all")]);
-    assert!(
-        derive_board_actor(&all_env, read_opts, Deadline::Never, None, &|_, _| Ok(None)).is_err()
-    );
+    assert!(derive_board_actor(&all_env, read_opts, Deadline::Never, None, &|_| Ok(None)).is_err());
     assert!(
         derive_board_actor(
             &all_env,
             default_opts(replica),
             Deadline::Never,
             None,
-            &|_, _| Ok(None)
+            &|_| Ok(None)
         )
         .is_err()
     );
@@ -135,36 +164,29 @@ fn handle_precedence_read_vs_write_validation_and_headless_human_guard() {
     let mut h_opts = default_opts(replica);
     h_opts.board_handle = Some("board_boss");
     h_opts.machine_handle = Some("machine_boss");
-    let h1 =
-        derive_board_actor(&human_env, h_opts, Deadline::Never, None, &|_, _| Ok(None)).unwrap();
+    let h1 = derive_board_actor(&human_env, h_opts, Deadline::Never, None, &|_| Ok(None)).unwrap();
     assert_eq!(h1.actor.name, "board_boss");
 
     h_opts.board_handle = None;
-    let h2 =
-        derive_board_actor(&human_env, h_opts, Deadline::Never, None, &|_, _| Ok(None)).unwrap();
+    let h2 = derive_board_actor(&human_env, h_opts, Deadline::Never, None, &|_| Ok(None)).unwrap();
     assert_eq!(h2.actor.name, "machine_boss");
 
     h_opts.machine_handle = None;
-    let h3 =
-        derive_board_actor(&human_env, h_opts, Deadline::Never, None, &|_, _| Ok(None)).unwrap();
+    let h3 = derive_board_actor(&human_env, h_opts, Deadline::Never, None, &|_| Ok(None)).unwrap();
     assert_eq!(h3.actor.name, "georg_local");
 
     // Headless human writers rejected without explicit override or BEAD_AGENT; headless reads allowed.
     let mut headless_write = h_opts;
     headless_write.terminal = TerminalPresence::Headless;
     assert!(
-        derive_board_actor(
-            &human_env,
-            headless_write,
-            Deadline::Never,
-            None,
-            &|_, _| Ok(None)
-        )
+        derive_board_actor(&human_env, headless_write, Deadline::Never, None, &|_| Ok(
+            None
+        ))
         .is_err()
     );
     let mut headless_read = headless_write;
     headless_read.mode = BoardIdentityMode::Read;
-    let hr = derive_board_actor(&human_env, headless_read, Deadline::Never, None, &|_, _| {
+    let hr = derive_board_actor(&human_env, headless_read, Deadline::Never, None, &|_| {
         Ok(None)
     })
     .unwrap();
@@ -190,8 +212,7 @@ fn agents_never_use_human_registry_handles_and_probe_nearest_harness_outside_hoo
     opts.board_handle = Some("georg");
     opts.machine_handle = Some("georg");
     opts.terminal = TerminalPresence::Headless;
-    let id =
-        derive_board_actor(&claude_env, opts, Deadline::Never, None, &|_, _| Ok(None)).unwrap();
+    let id = derive_board_actor(&claude_env, opts, Deadline::Never, None, &|_| Ok(None)).unwrap();
     assert_eq!(id.actor.name, "claude-beadroll");
     assert_eq!(id.actor.agent.as_deref(), Some("claude"));
     assert_eq!(id.actor.thread.as_deref(), Some("sess-42"));
@@ -201,7 +222,7 @@ fn agents_never_use_human_registry_handles_and_probe_nearest_harness_outside_hoo
     let no_proj_env = settings_with(tmp.path(), tmp.path(), &[("CLAUDECODE", "1")]);
     let detached = no_proj_env.detached().unwrap();
     let id_outside =
-        derive_board_actor(&detached, opts, Deadline::Never, None, &|_, _| Ok(None)).unwrap();
+        derive_board_actor(&detached, opts, Deadline::Never, None, &|_| Ok(None)).unwrap();
     assert_eq!(id_outside.actor.name, "claude-deadbeef");
     assert_eq!(id_outside.caller.key(), "handle:claude-deadbeef");
 
@@ -211,7 +232,7 @@ fn agents_never_use_human_registry_handles_and_probe_nearest_harness_outside_hoo
     let pty_detached = pty_env.detached().unwrap();
     let mut allow_opts = default_opts(replica);
     allow_opts.machine_handle = Some("georg");
-    let probed = derive_board_actor(&pty_detached, allow_opts, Deadline::Never, None, &|_, _| {
+    let probed = derive_board_actor(&pty_detached, allow_opts, Deadline::Never, None, &|_| {
         Ok(Some("codex"))
     })
     .unwrap();
@@ -219,11 +240,68 @@ fn agents_never_use_human_registry_handles_and_probe_nearest_harness_outside_hoo
 
     let mut skip_opts = allow_opts;
     skip_opts.harness_probe = HarnessProbe::Skip;
-    let skipped = derive_board_actor(&pty_detached, skip_opts, Deadline::Never, None, &|_, _| {
+    let skipped = derive_board_actor(&pty_detached, skip_opts, Deadline::Never, None, &|_| {
         panic!("nearest_harness must not be called when HarnessProbe::Skip")
     })
     .unwrap();
     assert_eq!(skipped.actor.name, "georg");
+
+    // Cancellation attached to settings.git flows into nearest_harness Env.
+    let env_cancel = Arc::new(Cancel::new().unwrap());
+    let mut cancelled_settings = pty_detached;
+    cancelled_settings.git = cancelled_settings
+        .git
+        .tighten_limits(Deadline::Never, Some(&env_cancel));
+    let cancel_err = derive_board_actor(
+        &cancelled_settings,
+        allow_opts,
+        Deadline::Never,
+        None,
+        &|env| {
+            assert!(env.cancellation().is_some());
+            env_cancel.cancel();
+            env.check_cancel()?;
+            Ok(None)
+        },
+    )
+    .unwrap_err();
+    assert_eq!(cancel_err, Error::Cancelled);
+
+    // Explicit Cancel parameter also flows into best-effort git project discovery.
+    let git_bin = tmp.path().join("slow_git_bin");
+    std::fs::create_dir_all(&git_bin).unwrap();
+    let git_started = tmp.path().join("git_started");
+    beadroll_test_support::executable(
+        git_bin.join("git"),
+        format!(
+            "#!/bin/sh\n: > {}\nkill -STOP $$\n",
+            beadroll_test_support::shell_quoted(&git_started)
+        ),
+    );
+    let slow_git_settings = settings_with(
+        tmp.path(),
+        tmp.path(),
+        &[("PATH", git_bin.to_str().unwrap()), ("CLAUDECODE", "1")],
+    );
+    let explicit_cancel = Arc::new(Cancel::new().unwrap());
+    let (proj_res, ()) = alongside(
+        || {
+            derive_board_actor(
+                &slow_git_settings,
+                opts,
+                Deadline::after(Duration::from_secs(15)),
+                Some(&explicit_cancel),
+                &|_| Ok(None),
+            )
+        },
+        |finished| {
+            wait_until("stub git to start", Duration::from_secs(5), || {
+                finished() || git_started.exists()
+            });
+            explicit_cancel.cancel();
+        },
+    );
+    assert_eq!(proj_res, Err(Error::Cancelled));
 }
 
 #[test]
@@ -298,4 +376,22 @@ fn nearest_harness_bounded_and_run_ps_bounded_honor_cancellation_and_deadlines()
     );
     assert_eq!(res, Err(Error::Timeout));
     assert!(started.elapsed() < Duration::from_secs(5));
+
+    // 6. Continuously chatty `ps` stdout is terminated promptly when exceeding the 16 KiB cap
+    // (or deadline) instead of bypassing deadline.wait_fd on an always-readable pipe.
+    let chatty_bin = dir.path().join("chatty_bin");
+    std::fs::create_dir_all(&chatty_bin).unwrap();
+    beadroll_test_support::executable(
+        chatty_bin.join("ps"),
+        "#!/bin/sh\nline='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'\nwhile true; do printf '%s\\n' \"$line\"; done\n",
+    );
+    let chatty_started = Instant::now();
+    let chatty_res = run_ps_bounded(
+        1234,
+        Some(chatty_bin.as_os_str()),
+        Deadline::after(Duration::from_secs(5)),
+        None,
+    );
+    assert_eq!(chatty_res, Ok(None));
+    assert!(chatty_started.elapsed() < Duration::from_secs(3));
 }

@@ -1,22 +1,28 @@
-use std::ffi::OsStr;
-use std::io;
+use std::fs::File;
+use std::io::{self, Read as _};
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
 use beadroll_core::board::{
     BoardCaller, BoardCursor, BoardInboxDelta, BoardProjection, DeliveryCaps,
 };
 use beadroll_git::IoError;
-use rustix::fs::AtFlags;
+use rustix::fs::{AtFlags, Mode, OFlags};
 
-use super::BoardStore;
-use super::BoardWsLock;
-use super::io::{open_existing_dir_nofollow, read_regular_json, write_existing_atomic};
+use super::io::{
+    dir_entry_names_at, open_existing_subdir_nofollow, open_or_create_private_subdir_nofollow,
+    read_regular_json_at, write_existing_atomic_in_dir, write_existing_cache_parts_in_dir,
+};
+use super::{BoardStore, BoardWsLock};
 use crate::error::Error;
-use crate::fs::{dir_entries, flush_dir, private_dir, reject_symlink_dir};
+use crate::fs::flush_dir;
 use crate::layout;
 
 pub const SESSION_CURSOR_MAX_AGE_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
+const PRUNE_INTERVAL_MS: u64 = 24 * 60 * 60 * 1_000;
+const LAST_PRUNE_FILE: &str = ".last-prune";
 const MAX_BOARD_CURSOR_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_PRUNE_STAMP_BYTES: u64 = 64;
 
 pub fn cursor_file_name(caller: &BoardCaller) -> String {
     format!("{}.json", caller.hash())
@@ -32,7 +38,7 @@ pub fn load_board_cursor_readonly(
     caller: &BoardCaller,
     now_ms: u64,
 ) -> Result<BoardCursor, Error> {
-    load_cursor_from_dir(&cursors_dir(store), projection, caller, now_ms)
+    load_cursor_from_store(store, projection, caller, now_ms, DeliveryCaps::default())
 }
 
 pub fn load_board_cursor_locked(
@@ -41,28 +47,59 @@ pub fn load_board_cursor_locked(
     caller: &BoardCaller,
     now_ms: u64,
 ) -> Result<BoardCursor, Error> {
-    load_cursor_from_dir(&cursors_dir(lock.store()), projection, caller, now_ms)
+    load_cursor_from_store(
+        lock.store(),
+        projection,
+        caller,
+        now_ms,
+        DeliveryCaps::default(),
+    )
 }
 
 pub fn save_board_cursor_locked(lock: &BoardWsLock<'_>, cursor: &BoardCursor) -> Result<(), Error> {
-    cursor
-        .validate()
-        .map_err(|err| Error::Config(format!("invalid board cursor: {err}")))?;
-    let bytes = cursor
-        .encode()
-        .map_err(|err| Error::Config(format!("failed to encode board cursor: {err}")))?;
-    let dir = cursors_dir(lock.store());
-    reject_symlink_dir(&dir)?;
-    let failpoints = &lock.workspace().settings.failpoints;
-    private_dir(&dir, failpoints)?;
     let file_name = format!("{}.json", beadroll_core::board::caller_hash(&cursor.caller));
-    write_existing_atomic(&dir, &file_name, &bytes, MAX_BOARD_CURSOR_BYTES, failpoints)
+    let target_hint = cursors_dir(lock.store()).join(&file_name);
+    cursor.validate().map_err(|err| {
+        Error::Config(format!(
+            "{}: invalid board cursor ({err})",
+            target_hint.display()
+        ))
+    })?;
+    let bytes = cursor
+        .encode_bounded(MAX_BOARD_CURSOR_BYTES as usize)
+        .map_err(|err| {
+            Error::Config(format!(
+                "{}: failed to encode board cursor ({err})",
+                target_hint.display()
+            ))
+        })?;
+    let failpoints = &lock.workspace().settings.failpoints;
+    let (dir_fd, dir_path) = open_or_create_private_subdir_nofollow(
+        lock.store().dir(),
+        layout::BOARD_CURSORS,
+        failpoints,
+    )?;
+    write_existing_atomic_in_dir(
+        dir_fd,
+        &dir_path,
+        &file_name,
+        &bytes,
+        MAX_BOARD_CURSOR_BYTES,
+        failpoints,
+    )
 }
 
+/// Commit a planned inbox delivery under `ws.lock`.
+///
+/// Pass the caller's plan-time `seed_cursor` so a first-ever commit preserves its once-only
+/// creation baseline rather than re-seeding against history that arrived during rendering.
+/// If another process already persisted a cursor file for this caller, the on-disk cursor is
+/// reloaded and merged instead.
 pub fn commit_board_inbox_delivery_locked(
     lock: &BoardWsLock<'_>,
     projection: &BoardProjection,
     caller: &BoardCaller,
+    seed_cursor: &BoardCursor,
     delta: &BoardInboxDelta,
     now_ms: u64,
 ) -> Result<BoardCursor, Error> {
@@ -70,6 +107,7 @@ pub fn commit_board_inbox_delivery_locked(
         lock,
         projection,
         caller,
+        seed_cursor,
         delta,
         now_ms,
         DeliveryCaps::default(),
@@ -80,47 +118,84 @@ pub fn commit_board_inbox_delivery_with_caps_locked(
     lock: &BoardWsLock<'_>,
     projection: &BoardProjection,
     caller: &BoardCaller,
+    seed_cursor: &BoardCursor,
     delta: &BoardInboxDelta,
     now_ms: u64,
     caps: DeliveryCaps,
 ) -> Result<BoardCursor, Error> {
-    let mut cursor = load_board_cursor_locked(lock, projection, caller, now_ms)?;
+    if !seed_cursor.matches_caller(caller) {
+        return Err(Error::Config(format!(
+            "plan-time cursor caller {:?} does not match {:?}",
+            seed_cursor.caller,
+            caller.key()
+        )));
+    }
+    let mut cursor = match read_existing_cursor_from_store(lock.store(), caller)? {
+        Some(existing) => existing,
+        None => seed_cursor.clone(),
+    };
     cursor.apply_delivery_delta_with_caps(projection, caller, delta, now_ms, caps);
     save_board_cursor_locked(lock, &cursor)?;
-    prune_stale_session_cursors_locked(lock, now_ms)?;
+    // Throttled best-effort pruning: never fail an already-committed delivery or parse all
+    // cursor files on every commit.
+    let _ = maybe_prune_stale_session_cursors_locked(lock, now_ms);
     Ok(cursor)
+}
+
+fn maybe_prune_stale_session_cursors_locked(
+    lock: &BoardWsLock<'_>,
+    now_ms: u64,
+) -> Result<usize, Error> {
+    let Some((dir_fd, dir_path)) =
+        open_existing_subdir_nofollow(lock.store().dir(), layout::BOARD_CURSORS)?
+    else {
+        return Ok(0);
+    };
+    if let Some(last_ms) = read_last_prune_ms(&dir_fd, &dir_path)
+        && now_ms.saturating_sub(last_ms) < PRUNE_INTERVAL_MS
+    {
+        return Ok(0);
+    }
+    let removed = prune_in_pinned_dir(lock, &dir_fd, &dir_path, now_ms)?;
+    let stamp = now_ms.to_string();
+    let _ = write_existing_cache_parts_in_dir(
+        &dir_fd,
+        &dir_path,
+        LAST_PRUNE_FILE,
+        &[stamp.as_bytes()],
+        &lock.workspace().settings.failpoints,
+    );
+    Ok(removed)
 }
 
 pub fn prune_stale_session_cursors_locked(
     lock: &BoardWsLock<'_>,
     now_ms: u64,
 ) -> Result<usize, Error> {
-    let dir = cursors_dir(lock.store());
-    match std::fs::symlink_metadata(&dir) {
-        Ok(meta) if meta.file_type().is_dir() => {}
-        Ok(_) => {
-            return Err(Error::io_message(format!(
-                "refusing to use non-directory cursor path: {}",
-                dir.display()
-            )));
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
-        Err(err) => return Err(IoError::at(&err, &dir).into()),
-    }
+    let Some((dir_fd, dir_path)) =
+        open_existing_subdir_nofollow(lock.store().dir(), layout::BOARD_CURSORS)?
+    else {
+        return Ok(0);
+    };
+    prune_in_pinned_dir(lock, &dir_fd, &dir_path, now_ms)
+}
 
-    let dir_fd = open_existing_dir_nofollow(&dir)?;
-    let entries = dir_entries(&dir)?;
+fn prune_in_pinned_dir(
+    lock: &BoardWsLock<'_>,
+    dir_fd: &OwnedFd,
+    dir_path: &Path,
+    now_ms: u64,
+) -> Result<usize, Error> {
+    let entries = dir_entry_names_at(dir_fd, dir_path)?;
     let mut removed = 0usize;
     let mut last_removed: Option<PathBuf> = None;
 
-    for path in entries {
-        let Some(name) = path.file_name().and_then(OsStr::to_str) else {
-            continue;
-        };
+    for name in entries {
         if name.starts_with('.') || !name.ends_with(".json") {
             continue;
         }
-        let Ok(Some(obj)) = read_regular_json(&path, MAX_BOARD_CURSOR_BYTES) else {
+        let Ok(Some(obj)) = read_regular_json_at(dir_fd, dir_path, &name, MAX_BOARD_CURSOR_BYTES)
+        else {
             continue;
         };
         let Ok(cursor) = BoardCursor::decode_object(&obj) else {
@@ -132,20 +207,22 @@ pub fn prune_stale_session_cursors_locked(
         if now_ms.saturating_sub(cursor.last_used_ms) <= SESSION_CURSOR_MAX_AGE_MS {
             continue;
         }
-        match rustix::fs::unlinkat(&dir_fd, name, AtFlags::empty()) {
+        match rustix::fs::unlinkat(dir_fd, &name, AtFlags::empty()) {
             Ok(()) => {
                 removed += 1;
-                last_removed = Some(path);
+                last_removed = Some(dir_path.join(&name));
             }
             Err(rustix::io::Errno::NOENT) => {}
-            Err(err) => return Err(IoError::at(&io::Error::from(err), &path).into()),
+            Err(err) => {
+                return Err(IoError::at(&io::Error::from(err), dir_path.join(&name)).into());
+            }
         }
     }
 
     if let Some(target) = last_removed {
         flush_dir(
-            &dir,
-            Some(&dir_fd),
+            dir_path,
+            Some(dir_fd),
             &target,
             &lock.workspace().settings.failpoints,
         )?;
@@ -154,27 +231,55 @@ pub fn prune_stale_session_cursors_locked(
     Ok(removed)
 }
 
-fn load_cursor_from_dir(
-    dir: &Path,
+fn read_last_prune_ms(dir_fd: &OwnedFd, dir_path: &Path) -> Option<u64> {
+    let fd = rustix::fs::openat(
+        dir_fd,
+        LAST_PRUNE_FILE,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .ok()?;
+    let file = File::from(fd);
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_file() || meta.len() > MAX_PRUNE_STAMP_BYTES {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(MAX_PRUNE_STAMP_BYTES)
+        .read_to_string(&mut text)
+        .ok()?;
+    let _ = dir_path;
+    text.trim().parse::<u64>().ok()
+}
+
+fn read_existing_cursor_from_store(
+    store: &BoardStore,
+    caller: &BoardCaller,
+) -> Result<Option<BoardCursor>, Error> {
+    let Some((dir_fd, dir_path)) =
+        open_existing_subdir_nofollow(store.dir(), layout::BOARD_CURSORS)?
+    else {
+        return Ok(None);
+    };
+    read_cursor_at(&dir_fd, &dir_path, caller)
+}
+
+fn load_cursor_from_store(
+    store: &BoardStore,
     projection: &BoardProjection,
     caller: &BoardCaller,
     now_ms: u64,
+    caps: DeliveryCaps,
 ) -> Result<BoardCursor, Error> {
-    match std::fs::symlink_metadata(dir) {
-        Ok(meta) if meta.file_type().is_dir() => {}
-        Ok(_) => {
-            return Err(Error::io_message(format!(
-                "refusing to use non-directory cursor path: {}",
-                dir.display()
-            )));
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return Ok(BoardCursor::seed_initial(projection, caller, now_ms));
-        }
-        Err(err) => return Err(IoError::at(&err, dir).into()),
-    }
+    let Some((dir_fd, dir_path)) =
+        open_existing_subdir_nofollow(store.dir(), layout::BOARD_CURSORS)?
+    else {
+        return Ok(BoardCursor::seed_initial_with_caps(
+            projection, caller, now_ms, caps,
+        ));
+    };
 
-    if let Some(cursor) = read_cursor_for(dir, caller)? {
+    if let Some(cursor) = read_cursor_at(&dir_fd, &dir_path, caller)? {
         return Ok(cursor);
     }
 
@@ -182,7 +287,7 @@ fn load_cursor_from_dir(
     // or a fresh creation baseline, never from sibling session:* cursors.
     if caller.is_session()
         && let Some(handle_caller) = caller.handle_caller()
-        && let Some(handle_cursor) = read_cursor_for(dir, &handle_caller)?
+        && let Some(handle_cursor) = read_cursor_at(&dir_fd, &dir_path, &handle_caller)?
     {
         return Ok(BoardCursor::seeded_from_handle(
             &handle_cursor,
@@ -191,12 +296,19 @@ fn load_cursor_from_dir(
         ));
     }
 
-    Ok(BoardCursor::seed_initial(projection, caller, now_ms))
+    Ok(BoardCursor::seed_initial_with_caps(
+        projection, caller, now_ms, caps,
+    ))
 }
 
-fn read_cursor_for(dir: &Path, caller: &BoardCaller) -> Result<Option<BoardCursor>, Error> {
-    let path = dir.join(cursor_file_name(caller));
-    let Some(obj) = read_regular_json(&path, MAX_BOARD_CURSOR_BYTES)? else {
+fn read_cursor_at(
+    dir_fd: &OwnedFd,
+    dir_path: &Path,
+    caller: &BoardCaller,
+) -> Result<Option<BoardCursor>, Error> {
+    let name = cursor_file_name(caller);
+    let path = dir_path.join(&name);
+    let Some(obj) = read_regular_json_at(dir_fd, dir_path, &name, MAX_BOARD_CURSOR_BYTES)? else {
         return Ok(None);
     };
     let cursor = BoardCursor::decode_object(&obj).map_err(|err| {

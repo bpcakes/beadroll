@@ -9,9 +9,12 @@ mod tests;
 mod tests_deferred;
 #[cfg(test)]
 mod tests_inbox;
+#[cfg(test)]
+mod tests_overflow;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::num::NonZeroUsize;
 
 use sha2::{Digest as _, Sha256};
 
@@ -19,7 +22,9 @@ use super::ancestry::BoardAncestry;
 use super::digest::Digest128;
 use super::event::ActorMeta;
 use super::manifest::is_valid_board_handle;
+use super::state::{BoardProjection, BoardThread};
 use crate::id::EventId;
+use inbox::{caller_participated, channel_matches_project};
 
 pub use baseline::{ValidatedCoverage, resolve_flaw_thread};
 pub use codec::CursorError;
@@ -92,15 +97,44 @@ pub struct InboxItem {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InboxLimit {
+    Unlimited,
+    Max(NonZeroUsize),
+}
+
+impl InboxLimit {
+    /// Follow the CLI convention where `0` means unlimited and any positive count caps items.
+    pub const fn from_cli(value: usize) -> Self {
+        match NonZeroUsize::new(value) {
+            Some(max) => Self::Max(max),
+            None => Self::Unlimited,
+        }
+    }
+
+    pub const fn reached(self, count: usize) -> bool {
+        match self {
+            Self::Unlimited => false,
+            Self::Max(max) => count >= max.get(),
+        }
+    }
+}
+
+impl Default for InboxLimit {
+    fn default() -> Self {
+        Self::from_cli(DEFAULT_INBOX_LIMIT)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InboxOptions {
-    pub limit: usize,
+    pub limit: InboxLimit,
     pub body_budget_bytes: usize,
 }
 
 impl Default for InboxOptions {
     fn default() -> Self {
         Self {
-            limit: DEFAULT_INBOX_LIMIT,
+            limit: InboxLimit::default(),
             body_budget_bytes: INBOX_BODY_BUDGET_BYTES,
         }
     }
@@ -111,6 +145,7 @@ pub struct BoardInboxInput<'a> {
     pub board_alias: &'a str,
     pub projection: &'a super::state::BoardProjection,
     pub cursor: &'a BoardCursor,
+    pub caller: &'a BoardCaller,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -254,6 +289,8 @@ pub struct ThreadCursor {
     pub heads: Vec<HeadRef>,
     pub deferred_retracted: BTreeSet<EventId>,
     pub deferred_unknown: BTreeSet<EventId>,
+    pub retracted_overflow_digest: Option<Digest128>,
+    pub unknown_overflow_digest: Option<Digest128>,
 }
 
 impl ThreadCursor {
@@ -261,6 +298,8 @@ impl ThreadCursor {
         self.heads.is_empty()
             && self.deferred_retracted.is_empty()
             && self.deferred_unknown.is_empty()
+            && self.retracted_overflow_digest.is_none()
+            && self.unknown_overflow_digest.is_none()
     }
 }
 
@@ -272,6 +311,7 @@ pub struct BoardCursor {
     pub last_used_ms: u64,
     pub baseline_heads: Vec<HeadRef>,
     pub unassigned_unknown: BTreeSet<EventId>,
+    pub unassigned_unknown_overflow_digest: Option<Digest128>,
     pub threads: BTreeMap<EventId, ThreadCursor>,
 }
 
@@ -284,6 +324,7 @@ impl BoardCursor {
             last_used_ms: now_ms,
             baseline_heads: Vec::new(),
             unassigned_unknown: BTreeSet::new(),
+            unassigned_unknown_overflow_digest: None,
             threads: BTreeMap::new(),
         }
     }
@@ -296,6 +337,7 @@ impl BoardCursor {
             last_used_ms: now_ms,
             baseline_heads: handle_cursor.baseline_heads.clone(),
             unassigned_unknown: handle_cursor.unassigned_unknown.clone(),
+            unassigned_unknown_overflow_digest: handle_cursor.unassigned_unknown_overflow_digest,
             threads: handle_cursor.threads.clone(),
         }
     }
@@ -315,4 +357,60 @@ pub fn truncate_utf8_preview(body: &str, max_bytes: usize) -> (&str, bool) {
         end -= 1;
     }
     (&body[..end], true)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ThreadAwaitingState {
+    AwaitingCaller,
+    NotAwaitingCaller,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Participation {
+    Participated,
+    Observer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ChannelScope {
+    CurrentProject,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ThreadContext {
+    pub(super) awaiting: ThreadAwaitingState,
+    pub(super) participation: Participation,
+    pub(super) channel_scope: ChannelScope,
+}
+
+impl ThreadContext {
+    pub(super) fn for_thread(
+        projection: &BoardProjection,
+        thread: &BoardThread,
+        caller: &BoardCaller,
+        current_project: Option<&str>,
+    ) -> Self {
+        Self {
+            awaiting: if thread
+                .awaiting
+                .actionable_for(caller.handle())
+                .is_actionable()
+            {
+                ThreadAwaitingState::AwaitingCaller
+            } else {
+                ThreadAwaitingState::NotAwaitingCaller
+            },
+            participation: if caller_participated(projection, thread, caller) {
+                Participation::Participated
+            } else {
+                Participation::Observer
+            },
+            channel_scope: if channel_matches_project(&thread.channel, current_project) {
+                ChannelScope::CurrentProject
+            } else {
+                ChannelScope::Other
+            },
+        }
+    }
 }

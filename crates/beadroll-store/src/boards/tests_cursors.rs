@@ -2,8 +2,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 
 use beadroll_core::board::{
-    ActorMeta, BoardCaller, BoardEvent, BoardOp, DEFAULT_BOARD_REF, InboxOptions,
-    encode_board_event, plan_board_inbox,
+    ActorMeta, BoardCaller, BoardEvent, BoardOp, DEFAULT_BOARD_REF, InboxLimit, InboxOptions,
+    ThreadStatus, encode_board_event, plan_board_inbox,
 };
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_git::{Deadline, ObjectFormat};
@@ -98,7 +98,7 @@ fn session_cursor_seeds_strictly_from_handle_and_never_from_sibling_sessions() {
     let lock = store.lock_ws(Deadline::Never, None).unwrap();
     let plan_a = plan_board_inbox("team", &proj, &ro, &sess_a, None, InboxOptions::default());
     assert_eq!(plan_a.items.len(), 2);
-    commit_board_inbox_delivery_locked(&lock, &proj, &sess_a, &plan_a.deltas["team"], base_ms)
+    commit_board_inbox_delivery_locked(&lock, &proj, &sess_a, &ro, &plan_a.deltas["team"], base_ms)
         .unwrap();
 
     // Verify 0700 dir and 0600 file permissions.
@@ -141,7 +141,7 @@ fn session_cursor_seeds_strictly_from_handle_and_never_from_sibling_sessions() {
         &handle_caller,
         None,
         InboxOptions {
-            limit: 1,
+            limit: InboxLimit::from_cli(1),
             body_budget_bytes: 32 * 1024,
         },
     );
@@ -150,6 +150,7 @@ fn session_cursor_seeds_strictly_from_handle_and_never_from_sibling_sessions() {
         &lock,
         &proj,
         &handle_caller,
+        &cur_h,
         &plan_h.deltas["team"],
         base_ms,
     )
@@ -253,4 +254,144 @@ fn cursor_store_rejects_symlink_dir_and_corrupt_cursor_json() {
     let lock = store.lock_ws(Deadline::Never, None).unwrap();
     let empty = beadroll_core::board::BoardCursor::empty(&georg, 10 * DAY_MS);
     assert!(save_board_cursor_locked(&lock, &empty).is_err());
+}
+
+#[test]
+fn first_ever_commit_preserves_plan_time_baseline_across_concurrent_offline_post_and_resolve() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_settings, store) = setup_board_store(&tmp);
+    let base_ms = 100 * DAY_MS;
+    let (t1, t2) = append_two_threads(&store, base_ms);
+    let proj_at_plan = load_board_projection_readonly(&store).unwrap();
+    let georg = BoardCaller::by_handle("georg").unwrap();
+
+    // First-ever load creates an in-memory seed cursor without writing to disk.
+    let seed = load_board_cursor_readonly(&store, &proj_at_plan, &georg, base_ms).unwrap();
+    let plan = plan_board_inbox(
+        "team",
+        &proj_at_plan,
+        &seed,
+        &georg,
+        None,
+        InboxOptions {
+            limit: InboxLimit::from_cli(1),
+            body_budget_bytes: 32 * 1024,
+        },
+    );
+    assert_eq!(
+        plan.items.iter().map(|i| i.event_id).collect::<Vec<_>>(),
+        vec![t1]
+    );
+
+    // Before commit: (1) a 2-day-old offline post from another replica syncs in, and
+    // (2) unrendered thread t2 is resolved concurrently.
+    let r2 = ReplicaId::parse("bbbbbbbb").unwrap();
+    let offline_old = id_at(base_ms - 2 * DAY_MS, 9);
+    let resolve_t2 = id_at(base_ms - 1_000, 10);
+    append_board_event(
+        &store,
+        &BoardEvent {
+            id: offline_old,
+            replica: r2,
+            deps: vec![],
+            actor: ActorMeta::named("carol"),
+            op: BoardOp::ThreadOpen {
+                channel: "ops".to_owned(),
+                body: "late offline post".to_owned(),
+                kind: "fyi".to_owned(),
+                awaiting: vec![],
+            },
+        },
+    );
+    append_board_event(
+        &store,
+        &BoardEvent {
+            id: resolve_t2,
+            replica: r2,
+            deps: vec![t2],
+            actor: ActorMeta::named("bob"),
+            op: BoardOp::ThreadStatus {
+                thread_uid: t2,
+                status: ThreadStatus::Resolved,
+                reason: None,
+            },
+        },
+    );
+
+    let lock = store.lock_ws(Deadline::Never, None).unwrap();
+    let fresh_proj = load_board_projection_locked(&lock).unwrap();
+    let committed = commit_board_inbox_delivery_locked(
+        &lock,
+        &fresh_proj,
+        &georg,
+        &seed,
+        &plan.deltas["team"],
+        base_ms,
+    )
+    .unwrap();
+    // Preserving the plan-time seed prevents both offline_old and t2 from being swallowed.
+    let next = plan_board_inbox(
+        "team",
+        &fresh_proj,
+        &committed,
+        &georg,
+        None,
+        InboxOptions::default(),
+    );
+    let next_ids: Vec<EventId> = next.items.iter().map(|i| i.event_id).collect();
+    assert!(next_ids.contains(&offline_old), "{next_ids:?}");
+    assert!(next_ids.contains(&t2), "{next_ids:?}");
+}
+
+#[test]
+fn automatic_session_cursor_pruning_throttles_to_once_per_day() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_settings, store) = setup_board_store(&tmp);
+    let base_ms = 100 * DAY_MS;
+    let (_t1, _t2) = append_two_threads(&store, base_ms);
+    let lock = store.lock_ws(Deadline::Never, None).unwrap();
+    let proj = load_board_projection_locked(&lock).unwrap();
+
+    let georg = BoardCaller::by_handle("georg").unwrap();
+    let sess_stale_1 = BoardCaller::by_session("claude", "old-1", "claude-beadroll").unwrap();
+    let sess_stale_2 = BoardCaller::by_session("claude", "old-2", "claude-beadroll").unwrap();
+    save_board_cursor_locked(
+        &lock,
+        &beadroll_core::board::BoardCursor::empty(&sess_stale_1, base_ms),
+    )
+    .unwrap();
+
+    // Commit at day +31 triggers the first automatic prune -> removes old-1 and stamps .last-prune.
+    let day31 = base_ms + SESSION_CURSOR_MAX_AGE_MS + DAY_MS;
+    let seed = load_board_cursor_locked(&lock, &proj, &georg, day31).unwrap();
+    let delta = beadroll_core::board::BoardInboxDelta::default();
+    commit_board_inbox_delivery_locked(&lock, &proj, &georg, &seed, &delta, day31).unwrap();
+    assert!(
+        !cursors_dir(&store)
+            .join(cursor_file_name(&sess_stale_1))
+            .exists()
+    );
+
+    // Plant another stale session cursor and commit 1 hour later: throttled, so old-2 stays.
+    save_board_cursor_locked(
+        &lock,
+        &beadroll_core::board::BoardCursor::empty(&sess_stale_2, base_ms),
+    )
+    .unwrap();
+    let plus_1h = day31 + 3_600_000;
+    commit_board_inbox_delivery_locked(&lock, &proj, &georg, &seed, &delta, plus_1h).unwrap();
+    assert!(
+        cursors_dir(&store)
+            .join(cursor_file_name(&sess_stale_2))
+            .exists()
+    );
+
+    // Commit 24 hours later -> throttle elapsed, old-2 is now pruned automatically.
+    let plus_24h = day31 + DAY_MS;
+    commit_board_inbox_delivery_locked(&lock, &proj, &georg, &seed, &delta, plus_24h).unwrap();
+    assert!(
+        !cursors_dir(&store)
+            .join(cursor_file_name(&sess_stale_2))
+            .exists()
+    );
 }

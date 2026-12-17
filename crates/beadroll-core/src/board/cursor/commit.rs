@@ -1,15 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::baseline::{ValidatedCoverage, head_refs_from_ids, maximal_ids, resolve_flaw_thread};
-use super::inbox::{
-    ChannelScope, Participation, ThreadAwaitingState, ThreadContext, caller_participated,
-    classify_standalone_await_op,
+use super::baseline::{
+    ValidatedCoverage, digest_thread_flaws, digest_thread_retracted, digest_unassigned_flaws,
+    head_refs_from_ids, maximal_ids, resolve_flaw_thread,
 };
+use super::inbox::classify_standalone_await_op;
 use super::{
     BoardCaller, BoardCursor, DEFAULT_MAX_DEFERRED_PER_THREAD, DEFAULT_MAX_UNASSIGNED_UNKNOWN,
-    HeadRef,
+    HeadRef, ThreadContext,
 };
-use crate::board::ancestry::{BoardAncestry, PlacedKind};
+use crate::board::ancestry::PlacedKind;
 use crate::board::awaiting::AwaitOpKind;
 use crate::board::digest::Digest128;
 use crate::board::state::BoardProjection;
@@ -74,8 +74,38 @@ impl BoardCursor {
     ) {
         let ancestry = fresh_proj.ancestry();
         self.last_used_ms = self.last_used_ms.max(now_ms);
-        let pre = ValidatedCoverage::validate(self, ancestry);
+        let pre = ValidatedCoverage::validate_with_projection(self, fresh_proj, caller);
         self.baseline_heads = head_refs_from_ids(ancestry, &pre.baseline);
+        clear_invalidated_overflows(self, fresh_proj, &pre);
+
+        // Reclassify upgraded unknown entries BEFORE applying delivery removals so an event
+        // moved across threads by a fork cannot be reinserted after delivery removes it.
+        reclassify_upgraded_unknowns(self, fresh_proj, caller);
+
+        let verified_by_thread: BTreeMap<EventId, BTreeSet<EventId>> = delta
+            .threads
+            .iter()
+            .map(|(&thread_uid, tdelta)| {
+                let verified = tdelta
+                    .delivered_events
+                    .iter()
+                    .filter_map(|&(id, dig)| {
+                        (ancestry.ancestry_digest(id) == Some(dig)).then_some(id)
+                    })
+                    .collect();
+                (thread_uid, verified)
+            })
+            .collect();
+
+        for verified in verified_by_thread.values() {
+            for &id in verified {
+                self.unassigned_unknown.remove(&id);
+                for tc in self.threads.values_mut() {
+                    tc.deferred_retracted.remove(&id);
+                    tc.deferred_unknown.remove(&id);
+                }
+            }
+        }
 
         let flaws: Vec<(EventId, Option<EventId>)> = ancestry
             .placed_events()
@@ -85,32 +115,16 @@ impl BoardCursor {
             })
             .collect();
 
-        for (&thread_uid, tdelta) in &delta.threads {
-            let surviving_delivered: Vec<EventId> = tdelta
-                .delivered_heads
-                .iter()
-                .filter_map(|head| {
-                    (ancestry.ancestry_digest(head.id) == Some(head.ancestry_digest))
-                        .then_some(head.id)
-                })
-                .collect();
-            let verified_delivered: BTreeSet<EventId> = tdelta
-                .delivered_events
-                .iter()
-                .filter_map(|&(id, dig)| (ancestry.ancestry_digest(id) == Some(dig)).then_some(id))
-                .collect();
-
-            let tc = self.threads.entry(thread_uid).or_default();
-            for &id in &verified_delivered {
-                tc.deferred_retracted.remove(&id);
-                tc.deferred_unknown.remove(&id);
-                self.unassigned_unknown.remove(&id);
-            }
-
+        for (&thread_uid, verified_delivered) in &verified_by_thread {
+            // Recompute maximal surviving heads directly from verified_delivered: because
+            // ancestry_digest is transitive, verified_delivered is always a downward-closed
+            // prefix, so trimming a leaf preserves unchanged delivered ancestors cleanly.
+            let surviving_delivered = maximal_ids(ancestry, verified_delivered.iter().copied());
             if surviving_delivered.is_empty() {
                 continue;
             }
 
+            let tc = self.threads.entry(thread_uid).or_default();
             let merged_ids = maximal_ids(
                 ancestry,
                 pre.thread_heads(thread_uid)
@@ -120,47 +134,141 @@ impl BoardCursor {
             );
             tc.heads = head_refs_from_ids(ancestry, &merged_ids);
 
-            if let Some(thread) = fresh_proj.thread(thread_uid) {
-                for &msg_uid in &thread.message_order {
-                    if verified_delivered.contains(&msg_uid) {
-                        continue;
-                    }
-                    if let Some(msg) = fresh_proj.message(msg_uid)
-                        && msg.is_retracted()
-                        && !caller.owns(&msg.actor)
-                        && !pre.covers(ancestry, thread_uid, msg_uid)
-                        && surviving_delivered
-                            .iter()
-                            .any(|&h| ancestry.reaches_or_eq(h, msg_uid))
-                    {
-                        tc.deferred_retracted.insert(msg_uid);
-                    }
-                }
-            }
+            record_passed_over_events(
+                self,
+                &CommitContext {
+                    proj: fresh_proj,
+                    caller,
+                    pre: &pre,
+                    flaws: &flaws,
+                },
+                thread_uid,
+                verified_delivered,
+                &surviving_delivered,
+            );
+        }
 
-            for &(flaw_id, flaw_target) in &flaws {
-                if verified_delivered.contains(&flaw_id)
-                    || pre.covers(ancestry, thread_uid, flaw_id)
+        enforce_caps(self, fresh_proj, caller, caps);
+    }
+}
+
+struct CommitContext<'a> {
+    proj: &'a BoardProjection,
+    caller: &'a BoardCaller,
+    pre: &'a ValidatedCoverage,
+    flaws: &'a [(EventId, Option<EventId>)],
+}
+
+fn record_passed_over_events(
+    cursor: &mut BoardCursor,
+    ctx: &CommitContext<'_>,
+    thread_uid: EventId,
+    verified_delivered: &BTreeSet<EventId>,
+    surviving_delivered: &[EventId],
+) {
+    let ancestry = ctx.proj.ancestry();
+    let tc = cursor.threads.entry(thread_uid).or_default();
+    if let Some(thread) = ctx.proj.thread(thread_uid) {
+        for &msg_uid in &thread.message_order {
+            if verified_delivered.contains(&msg_uid) {
+                continue;
+            }
+            if let Some(msg) = ctx.proj.message(msg_uid)
+                && !ctx.caller.owns(&msg.actor)
+                && !ctx.pre.covers(ancestry, thread_uid, msg_uid)
+                && surviving_delivered
+                    .iter()
+                    .any(|&h| ancestry.reaches_or_eq(h, msg_uid))
+                && (tc.retracted_overflow_digest.is_none() || !msg.is_retracted())
+            {
+                tc.deferred_retracted.insert(msg_uid);
+            }
+        }
+        if ctx.pre.unassigned_overflow_invalidated
+            || ctx.pre.unknown_overflow_invalidated.contains(&thread_uid)
+        {
+            let tctx = ThreadContext::for_thread(ctx.proj, thread, ctx.caller, None);
+            for op in &thread.await_ops {
+                if verified_delivered.contains(&op.event_id)
+                    || ctx.pre.covers(ancestry, thread_uid, op.event_id)
                     || !surviving_delivered
                         .iter()
-                        .any(|&h| ancestry.reaches_or_eq(h, flaw_id))
+                        .any(|&h| ancestry.reaches_or_eq(h, op.event_id))
                 {
                     continue;
                 }
-                match resolve_flaw_thread(fresh_proj, flaw_target) {
-                    Some(tid) if tid == thread_uid => {
-                        tc.deferred_unknown.insert(flaw_id);
-                    }
-                    None => {
-                        self.unassigned_unknown.insert(flaw_id);
-                    }
-                    Some(_) => {}
+                if classify_standalone_await_op(thread, op, ctx.caller, tctx).is_some() {
+                    tc.deferred_unknown.insert(op.event_id);
                 }
             }
         }
+    }
 
-        reclassify_upgraded_unknowns(self, fresh_proj, caller);
-        enforce_caps(self, ancestry, caps);
+    for &(flaw_id, flaw_target) in ctx.flaws {
+        if verified_delivered.contains(&flaw_id)
+            || ctx.pre.covers(ancestry, thread_uid, flaw_id)
+            || !surviving_delivered
+                .iter()
+                .any(|&h| ancestry.reaches_or_eq(h, flaw_id))
+        {
+            continue;
+        }
+        match resolve_flaw_thread(ctx.proj, flaw_target) {
+            Some(tid) if tid == thread_uid => {
+                if tc.unknown_overflow_digest.is_none() {
+                    tc.deferred_unknown.insert(flaw_id);
+                }
+            }
+            None => {
+                if cursor.unassigned_unknown_overflow_digest.is_none() {
+                    cursor.unassigned_unknown.insert(flaw_id);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+}
+
+fn clear_invalidated_overflows(
+    cursor: &mut BoardCursor,
+    fresh_proj: &BoardProjection,
+    pre: &ValidatedCoverage,
+) {
+    let ancestry = fresh_proj.ancestry();
+    if pre.unassigned_overflow_invalidated {
+        cursor.unassigned_unknown_overflow_digest = None;
+        for tc in cursor.threads.values_mut() {
+            tc.heads.clear();
+            tc.retracted_overflow_digest = None;
+            tc.unknown_overflow_digest = None;
+        }
+        return;
+    }
+    let mut strip_baseline_reaching = BTreeSet::new();
+    for &tid in &pre.retracted_overflow_invalidated {
+        if let Some(tc) = cursor.threads.get_mut(&tid) {
+            tc.heads.clear();
+            tc.retracted_overflow_digest = None;
+        }
+        if let Some(thread) = fresh_proj.thread(tid) {
+            strip_baseline_reaching.extend(thread.message_order.iter().copied());
+        }
+    }
+    for &tid in &pre.unknown_overflow_invalidated {
+        if let Some(tc) = cursor.threads.get_mut(&tid) {
+            tc.heads.clear();
+            tc.unknown_overflow_digest = None;
+        }
+        if let Some(thread) = fresh_proj.thread(tid) {
+            strip_baseline_reaching.extend(thread.message_order.iter().copied());
+        }
+    }
+    if !strip_baseline_reaching.is_empty() {
+        cursor.baseline_heads.retain(|head| {
+            !strip_baseline_reaching
+                .iter()
+                .any(|&id| ancestry.reaches_or_eq(head.id, id))
+        });
     }
 }
 
@@ -177,7 +285,12 @@ fn classify_upgraded_id(
     event_id: EventId,
 ) -> UpgradedAction {
     let Some(node) = fresh_proj.ancestry().get(event_id) else {
-        return UpgradedAction::KeepInPlace;
+        // Vanished from ancestry (e.g. foreign fork dropped it); prune unless still pending.
+        return if fresh_proj.pending().binary_search(&event_id).is_ok() {
+            UpgradedAction::KeepInPlace
+        } else {
+            UpgradedAction::Prune
+        };
     };
     if matches!(node.kind, PlacedKind::Flaw { .. }) {
         return UpgradedAction::KeepInPlace;
@@ -206,23 +319,7 @@ fn classify_upgraded_id(
         if fresh_proj.root_retracted(thread_uid) {
             return UpgradedAction::MoveToThreadUnknown(thread_uid);
         }
-        let ctx = ThreadContext {
-            awaiting: if thread
-                .awaiting
-                .actionable_for(caller.handle())
-                .is_actionable()
-            {
-                ThreadAwaitingState::AwaitingCaller
-            } else {
-                ThreadAwaitingState::NotAwaitingCaller
-            },
-            participation: if caller_participated(fresh_proj, thread, caller) {
-                Participation::Participated
-            } else {
-                Participation::Observer
-            },
-            channel_scope: ChannelScope::Other,
-        };
+        let ctx = ThreadContext::for_thread(fresh_proj, thread, caller, None);
         if classify_standalone_await_op(thread, op, caller, ctx).is_some() {
             return UpgradedAction::MoveToThreadUnknown(thread_uid);
         }
@@ -308,33 +405,57 @@ fn reclassify_upgraded_unknowns(
     }
 }
 
-pub(super) fn enforce_caps(cursor: &mut BoardCursor, ancestry: &BoardAncestry, caps: DeliveryCaps) {
-    let mut strip_baseline_reaching: BTreeSet<EventId> = BTreeSet::new();
-    for tc in cursor.threads.values_mut() {
-        if tc.deferred_retracted.len() > caps.max_deferred_per_thread {
-            let overflow = std::mem::take(&mut tc.deferred_retracted);
-            tc.heads.clear();
-            strip_baseline_reaching.extend(overflow);
+pub(super) fn enforce_caps(
+    cursor: &mut BoardCursor,
+    projection: &BoardProjection,
+    caller: &BoardCaller,
+    caps: DeliveryCaps,
+) {
+    let post = ValidatedCoverage::validate(cursor, projection.ancestry());
+    for (&thread_uid, tc) in &mut cursor.threads {
+        if tc.retracted_overflow_digest.is_some()
+            || tc.deferred_retracted.len() > caps.max_deferred_per_thread
+        {
+            tc.deferred_retracted.retain(|&id| {
+                projection
+                    .message(id)
+                    .is_some_and(|msg| !msg.is_retracted())
+            });
+            if tc.deferred_retracted.len() > caps.max_deferred_per_thread {
+                tc.deferred_retracted.clear();
+                tc.heads.clear();
+                tc.retracted_overflow_digest = None;
+            } else {
+                tc.retracted_overflow_digest = Some(digest_thread_retracted(
+                    &post, projection, caller, thread_uid,
+                ));
+            }
         }
-        if tc.deferred_unknown.len() > caps.max_deferred_per_thread {
-            let overflow = std::mem::take(&mut tc.deferred_unknown);
-            tc.heads.clear();
-            strip_baseline_reaching.extend(overflow);
+        if tc.unknown_overflow_digest.is_some()
+            || tc.deferred_unknown.len() > caps.max_deferred_per_thread
+        {
+            tc.deferred_unknown.retain(|&id| {
+                projection
+                    .ancestry()
+                    .get(id)
+                    .is_some_and(|node| !matches!(node.kind, PlacedKind::Flaw { .. }))
+            });
+            if tc.deferred_unknown.len() > caps.max_deferred_per_thread {
+                tc.deferred_unknown.clear();
+                tc.heads.clear();
+                tc.unknown_overflow_digest = None;
+            } else {
+                tc.unknown_overflow_digest =
+                    Some(digest_thread_flaws(&post, projection, thread_uid));
+            }
         }
     }
-    if !strip_baseline_reaching.is_empty() {
-        cursor.baseline_heads.retain(|head| {
-            !strip_baseline_reaching
-                .iter()
-                .any(|&u| ancestry.reaches_or_eq(head.id, u))
-        });
-    }
-    if cursor.unassigned_unknown.len() > caps.max_unassigned_unknown {
+    if cursor.unassigned_unknown_overflow_digest.is_some()
+        || cursor.unassigned_unknown.len() > caps.max_unassigned_unknown
+    {
         cursor.unassigned_unknown.clear();
-        cursor.baseline_heads.clear();
-        for tc in cursor.threads.values_mut() {
-            tc.heads.clear();
-        }
+        cursor.unassigned_unknown_overflow_digest =
+            Some(digest_unassigned_flaws(&post, projection));
     }
     cursor.threads.retain(|_, tc| !tc.is_empty());
 }

@@ -86,7 +86,7 @@ pub(super) fn reply_ev(
     }
 }
 
-fn status_ev(
+pub(super) fn status_ev(
     id: EventId,
     replica: ReplicaId,
     deps: Vec<EventId>,
@@ -159,8 +159,11 @@ fn cursor_codec_round_trips_and_rejects_malformed_inputs() {
             heads: vec![HeadRef::from_ancestry(proj.ancestry(), m1).unwrap()],
             deferred_retracted: BTreeSet::from([m1]),
             deferred_unknown: BTreeSet::from([id_at(10_500, 3)]),
+            retracted_overflow_digest: Some(proj.ancestry().ancestry_digest(t1).unwrap()),
+            unknown_overflow_digest: Some(proj.ancestry().ancestry_digest(m1).unwrap()),
         },
     );
+    cursor.unassigned_unknown_overflow_digest = Some(proj.ancestry().ancestry_digest(t1).unwrap());
 
     let encoded = cursor.encode().unwrap();
     let decoded = BoardCursor::decode(&encoded).unwrap();
@@ -336,6 +339,57 @@ fn monday_offline_post_delivers_against_tuesday_baseline_and_future_stamp_defens
     assert!(!unseen.contains(&old_root));
     assert!(!unseen.contains(&skewed_future_old_parent));
     assert!(!unseen.contains(&old_child_of_future));
+}
+
+#[test]
+fn honest_in_window_reply_stops_slow_clock_grandchild_from_swallowing_future_ancestor() {
+    let r = rep("aaaaaaaa");
+    let now_ms = 12 * DAY_MS;
+    let fast_clock_recent = id_at(now_ms + 6 * HOUR_MS, 7);
+    let honest_in_window = id_at(now_ms - HOUR_MS, 8);
+    let slow_clock_grandchild = id_at(now_ms - 3 * DAY_MS, 10);
+
+    let proj = replay_events(&[
+        open_ev(
+            fast_clock_recent,
+            r,
+            vec![],
+            actor("alice"),
+            "general",
+            "fast clock recent root",
+        ),
+        reply_ev(
+            honest_in_window,
+            r,
+            vec![fast_clock_recent],
+            actor("bob"),
+            fast_clock_recent,
+            "honest recent reply",
+        ),
+        reply_ev(
+            slow_clock_grandchild,
+            r,
+            vec![honest_in_window],
+            actor("carol"),
+            fast_clock_recent,
+            "slow vm grandchild",
+        ),
+    ]);
+    let georg = BoardCaller::by_handle("georg").unwrap();
+    let cursor = BoardCursor::seed_initial(&proj, &georg, now_ms);
+    assert!(cursor.baseline_heads.is_empty());
+    let plan = plan_board_inbox(
+        "main",
+        &proj,
+        &cursor,
+        &georg,
+        None,
+        InboxOptions::default(),
+    );
+    let unseen: BTreeSet<EventId> = plan.items.iter().map(|it| it.event_id).collect();
+    assert!(unseen.contains(&fast_clock_recent));
+    assert!(unseen.contains(&honest_in_window));
+    assert!(unseen.contains(&slow_clock_grandchild));
 }
 
 #[test]

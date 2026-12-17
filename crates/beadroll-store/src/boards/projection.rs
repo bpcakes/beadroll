@@ -9,7 +9,7 @@ use beadroll_core::id::ReplicaId;
 use beadroll_core::projection::{ContentSum, sum};
 use beadroll_core::published::is_segment_file;
 use beadroll_git::IoError;
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 
 use super::io::{open_existing_dir_nofollow, write_existing_cache_parts};
 use super::{BoardStore, BoardWsLock};
@@ -21,7 +21,6 @@ use crate::journal::complete_board_prefix;
 use crate::layout;
 use crate::memo::FileKey;
 use crate::workspace::Workspace;
-use rustix::fs::AtFlags;
 
 const MAGIC: &[u8; 16] = b"bead board proj\n";
 const LAYOUT: u32 = 1;
@@ -241,8 +240,8 @@ fn sweep_stale_cache_temps(dir: &Path) {
         if !name.starts_with(&prefix) || !name.ends_with(".tmp") {
             continue;
         }
-        if let Ok(meta) = std::fs::symlink_metadata(&entry)
-            && meta.file_type().is_file()
+        if let Ok(stat) = rustix::fs::statat(&dir_fd, name, AtFlags::SYMLINK_NOFOLLOW)
+            && FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
         {
             let _ = rustix::fs::unlinkat(&dir_fd, name, AtFlags::empty());
         }

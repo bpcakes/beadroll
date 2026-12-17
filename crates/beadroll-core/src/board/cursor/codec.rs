@@ -17,6 +17,8 @@ pub enum CursorError {
     InvalidField { field: &'static str, reason: String },
     #[error("unsupported cursor version {0}")]
     UnsupportedVersion(u64),
+    #[error("cursor exceeds maximum serialized size of {max_bytes} bytes")]
+    TooLarge { max_bytes: usize },
     #[error("cursor JSON encode error: {0}")]
     Encode(#[from] WriteError),
 }
@@ -59,8 +61,61 @@ impl BoardCursor {
             "unassigned_unknown".to_owned(),
             encode_id_set(&self.unassigned_unknown),
         );
+        if let Some(digest) = self.unassigned_unknown_overflow_digest {
+            obj.insert(
+                "unassigned_unknown_overflow_digest".to_owned(),
+                Value::from(digest.to_hex()),
+            );
+        }
         obj.insert("threads".to_owned(), Value::from(threads_obj));
         Ok(json::write(&Value::from(obj), Format::INDENTED)?.into_bytes())
+    }
+
+    /// Encode this cursor within `max_bytes`. If the full representation exceeds `max_bytes`
+    /// (for example due to wide-fanout dep lists), shed optional `HeadRef::deps` first (preserving
+    /// transitive `ancestry_digest` fork detection), and only if still oversized conservatively
+    /// drop oldest thread entries (never forgetting unread content) so persistence can always
+    /// make forward progress.
+    pub fn encode_bounded(&self, max_bytes: usize) -> Result<Vec<u8>, CursorError> {
+        let bytes = self.encode()?;
+        if bytes.len() <= max_bytes {
+            return Ok(bytes);
+        }
+        let mut compact = self.clone();
+        for head in &mut compact.baseline_heads {
+            head.deps.clear();
+        }
+        for tc in compact.threads.values_mut() {
+            for head in &mut tc.heads {
+                head.deps.clear();
+            }
+        }
+        let bytes = compact.encode()?;
+        if bytes.len() <= max_bytes {
+            return Ok(bytes);
+        }
+        // Clear global baseline_heads BEFORE dropping any thread entries so baseline_heads
+        // can never silently cover a dropped thread's deferred sets.
+        if !compact.baseline_heads.is_empty() {
+            compact.baseline_heads.clear();
+            let bytes = compact.encode()?;
+            if bytes.len() <= max_bytes {
+                return Ok(bytes);
+            }
+        }
+        // Pathological thread count: shed oldest thread coverage in halves until it fits.
+        while !compact.threads.is_empty() {
+            let drop_count = compact.threads.len().div_ceil(2);
+            let to_drop: Vec<EventId> = compact.threads.keys().take(drop_count).copied().collect();
+            for uid in to_drop {
+                compact.threads.remove(&uid);
+            }
+            let bytes = compact.encode()?;
+            if bytes.len() <= max_bytes {
+                return Ok(bytes);
+            }
+        }
+        Err(CursorError::TooLarge { max_bytes })
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, CursorError> {
@@ -90,6 +145,10 @@ impl BoardCursor {
         let baseline_heads = decode_head_list(obj.get("baseline_heads"), "baseline_heads")?;
         let unassigned_unknown =
             decode_id_set(obj.get("unassigned_unknown"), "unassigned_unknown")?;
+        let unassigned_unknown_overflow_digest = optional_digest(
+            obj.get("unassigned_unknown_overflow_digest"),
+            "unassigned_unknown_overflow_digest",
+        )?;
         let threads = decode_threads(obj.get("threads"))?;
         Ok(Self {
             version,
@@ -98,6 +157,7 @@ impl BoardCursor {
             last_used_ms,
             baseline_heads,
             unassigned_unknown,
+            unassigned_unknown_overflow_digest,
             threads,
         })
     }
@@ -228,6 +288,18 @@ fn encode_thread_cursor(tc: &ThreadCursor) -> Value {
         "deferred_unknown".to_owned(),
         encode_id_set(&tc.deferred_unknown),
     );
+    if let Some(digest) = tc.retracted_overflow_digest {
+        obj.insert(
+            "retracted_overflow_digest".to_owned(),
+            Value::from(digest.to_hex()),
+        );
+    }
+    if let Some(digest) = tc.unknown_overflow_digest {
+        obj.insert(
+            "unknown_overflow_digest".to_owned(),
+            Value::from(digest.to_hex()),
+        );
+    }
     Value::from(obj)
 }
 
@@ -267,6 +339,20 @@ fn parse_digest(text: &str, field: &'static str) -> Result<Digest128, CursorErro
         field,
         reason: format!("invalid 32-hex ancestry digest {text:?}"),
     })
+}
+
+fn optional_digest(
+    value: Option<&Value>,
+    field: &'static str,
+) -> Result<Option<Digest128>, CursorError> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Str(text)) => Ok(Some(parse_digest(text, field)?)),
+        Some(_) => Err(CursorError::InvalidField {
+            field,
+            reason: "must be a 32-hex string or null".to_owned(),
+        }),
+    }
 }
 
 fn decode_head_list(
@@ -371,12 +457,22 @@ fn decode_threads(value: Option<&Value>) -> Result<BTreeMap<EventId, ThreadCurso
         let deferred_retracted =
             decode_id_set(tc_obj.get("deferred_retracted"), "deferred_retracted")?;
         let deferred_unknown = decode_id_set(tc_obj.get("deferred_unknown"), "deferred_unknown")?;
+        let retracted_overflow_digest = optional_digest(
+            tc_obj.get("retracted_overflow_digest"),
+            "retracted_overflow_digest",
+        )?;
+        let unknown_overflow_digest = optional_digest(
+            tc_obj.get("unknown_overflow_digest"),
+            "unknown_overflow_digest",
+        )?;
         threads.insert(
             thread_uid,
             ThreadCursor {
                 heads,
                 deferred_retracted,
                 deferred_unknown,
+                retracted_overflow_digest,
+                unknown_overflow_digest,
             },
         );
     }

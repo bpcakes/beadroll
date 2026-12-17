@@ -293,36 +293,65 @@ fn deferred_unknown_and_unassigned_unknown_deliver_once_after_upgrade() {
 }
 
 #[test]
-fn deferred_cap_overflow_conservatively_invalidates_coverage() {
-    let now_ms = 40 * DAY_MS;
+fn concurrent_undo_between_plan_and_commit_delivers_message_without_loss() {
+    let r = rep("aaaaaaaa");
+    let now_ms = 35 * DAY_MS;
     let georg = BoardCaller::by_handle("georg").unwrap();
-    let fx = build_upgrade_fixture(now_ms);
+    let t1 = id_at(now_ms - 5 * HOUR_MS, 1);
+    let m1 = id_at(now_ms - 4 * HOUR_MS, 2);
+    let ret1 = id_at(now_ms - 3 * HOUR_MS, 3);
+    let m2 = id_at(now_ms - 2 * HOUR_MS, 4);
+    let undo1 = id_at(now_ms - HOUR_MS, 5);
 
+    let at_plan = replay_events(&[
+        open_ev(t1, r, vec![], actor("alice"), "general", "root"),
+        reply_ev(m1, r, vec![t1], actor("bob"), t1, "temporarily hidden"),
+        retract_ev(ret1, r, vec![m1], actor("bob"), m1, RetractState::Retracted),
+        reply_ev(m2, r, vec![ret1], actor("carol"), t1, "after hidden"),
+    ]);
     let mut cursor = BoardCursor::empty(&georg, now_ms);
-    let p1 = plan_board_inbox(
+    let plan = plan_board_inbox(
         "main",
-        &fx.pre_proj,
+        &at_plan,
         &cursor,
         &georg,
         None,
         InboxOptions::default(),
     );
-    cursor.apply_delivery_delta(&fx.pre_proj, &georg, &p1.deltas["main"], now_ms);
+    assert_eq!(ids_of(&plan), vec![t1, m2]);
 
-    cursor.apply_delivery_delta_with_caps(
-        &fx.pre_proj,
+    // Between plan and commit, m1 is restored (undo1 comes after m2 so m2's digest is unchanged).
+    let at_commit = replay_events(&[
+        open_ev(t1, r, vec![], actor("alice"), "general", "root"),
+        reply_ev(m1, r, vec![t1], actor("bob"), t1, "temporarily hidden"),
+        retract_ev(ret1, r, vec![m1], actor("bob"), m1, RetractState::Retracted),
+        reply_ev(m2, r, vec![ret1], actor("carol"), t1, "after hidden"),
+        retract_ev(undo1, r, vec![m2], actor("bob"), m1, RetractState::Active),
+    ]);
+    cursor.apply_delivery_delta(&at_commit, &georg, &plan.deltas["main"], now_ms);
+    assert!(cursor.threads[&t1].deferred_retracted.contains(&m1));
+
+    let follow_up = plan_board_inbox(
+        "main",
+        &at_commit,
+        &cursor,
         &georg,
-        &BoardInboxDelta::default(),
-        now_ms,
-        DeliveryCaps {
-            max_deferred_per_thread: 1,
-            max_unassigned_unknown: 1,
-        },
+        None,
+        InboxOptions::default(),
     );
+    assert_eq!(ids_of(&follow_up), vec![m1]);
+    cursor.apply_delivery_delta(&at_commit, &georg, &follow_up.deltas["main"], now_ms);
+    assert!(cursor.threads[&t1].deferred_retracted.is_empty());
     assert!(
-        cursor
-            .threads
-            .get(&fx.t1)
-            .is_none_or(|tc| tc.heads.is_empty() && tc.deferred_unknown.is_empty())
+        plan_board_inbox(
+            "main",
+            &at_commit,
+            &cursor,
+            &georg,
+            None,
+            InboxOptions::default()
+        )
+        .items
+        .is_empty()
     );
 }

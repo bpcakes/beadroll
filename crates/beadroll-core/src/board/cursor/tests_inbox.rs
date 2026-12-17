@@ -1,40 +1,10 @@
+use super::tests::{DAY_MS, HOUR_MS, actor, id_at, rep, replay_events as replay};
 use super::*;
 use crate::board::event::{
-    ActorMeta, BoardEvent, BoardOp, ClearAwaiting, MessageAwaitDelta, RetractState,
-    ThreadAwaitDelta, encode_board_event,
+    BoardEvent, BoardOp, ClearAwaiting, MessageAwaitDelta, RetractState, ThreadAwaitDelta,
 };
-use crate::board::journal::BoardJournal;
 use crate::board::state::BoardProjection;
 use crate::id::{EventId, ReplicaId};
-
-const HOUR_MS: u64 = 60 * 60 * 1_000;
-const DAY_MS: u64 = 24 * HOUR_MS;
-
-fn rep(hex: &str) -> ReplicaId {
-    ReplicaId::parse(hex).unwrap()
-}
-
-fn id_at(ms: u64, seq: u16) -> EventId {
-    let raw: u128 = (u128::from(ms) << 80)
-        | (0x7u128 << 76)
-        | (u128::from(seq & 0x0fff) << 64)
-        | (0b10u128 << 62)
-        | u128::from(seq.wrapping_add(1));
-    EventId::from_u128(raw)
-}
-
-fn actor(name: &str) -> ActorMeta {
-    ActorMeta::named(name)
-}
-
-fn replay(events: &[BoardEvent]) -> BoardProjection {
-    let mut journal = BoardJournal::new();
-    for ev in events {
-        let bytes = encode_board_event(ev).unwrap();
-        journal.add_segment(&bytes, ev.replica, "seg");
-    }
-    journal.replay()
-}
 
 fn open_ev(
     id: EventId,
@@ -294,57 +264,6 @@ fn priority_ranking_orders_all_tiers_and_renders_standalone_await() {
 }
 
 #[test]
-fn multi_board_tie_breaks_by_board_alias() {
-    let r = rep("aaaaaaaa");
-    let now_ms = 12 * DAY_MS;
-    let georg = BoardCaller::by_handle("georg").unwrap();
-    let same_id = id_at(now_ms - 30 * 60 * 1_000, 1);
-    let proj_a = replay(&[open_ev(
-        same_id,
-        r,
-        vec![],
-        "alice",
-        "ops",
-        "from alpha",
-        vec![],
-    )]);
-    let proj_b = replay(&[open_ev(
-        same_id,
-        r,
-        vec![],
-        "alice",
-        "ops",
-        "from beta",
-        vec![],
-    )]);
-    let cur_a = BoardCursor::empty(&georg, now_ms);
-    let cur_b = BoardCursor::empty(&georg, now_ms);
-    let multi = plan_multi_board_inbox(
-        &[
-            BoardInboxInput {
-                board_alias: "beta",
-                projection: &proj_b,
-                cursor: &cur_b,
-            },
-            BoardInboxInput {
-                board_alias: "alpha",
-                projection: &proj_a,
-                cursor: &cur_a,
-            },
-        ],
-        &georg,
-        None,
-        InboxOptions::default(),
-    );
-    let aliases: Vec<&str> = multi
-        .items
-        .iter()
-        .map(|it| it.board_alias.as_str())
-        .collect();
-    assert_eq!(aliases, vec!["alpha", "beta"]);
-}
-
-#[test]
 fn causal_prefix_limit_cross_thread_path_and_active_thread_append_revalidation() {
     let r = rep("aaaaaaaa");
     let now_ms = 15 * DAY_MS;
@@ -380,7 +299,7 @@ fn causal_prefix_limit_cross_thread_path_and_active_thread_append_revalidation()
         &georg,
         None,
         InboxOptions {
-            limit: 2,
+            limit: InboxLimit::from_cli(2),
             body_budget_bytes: INBOX_BODY_BUDGET_BYTES,
         },
     );
@@ -454,13 +373,53 @@ fn causal_prefix_limit_cross_thread_path_and_active_thread_append_revalidation()
 }
 
 #[test]
+fn trimmed_delivered_leaf_preserves_verified_delivered_ancestors() {
+    let r = rep("aaaaaaaa");
+    let now_ms = 15 * DAY_MS;
+    let georg = BoardCaller::by_handle("georg").unwrap();
+    let t1 = id_at(now_ms - 5 * HOUR_MS, 1);
+    let m1 = id_at(now_ms - 4 * HOUR_MS, 2);
+
+    let full_proj = replay(&[
+        open_ev(t1, r, vec![], "alice", "dev", "t1 root", vec![]),
+        reply_ev(m1, r, vec![t1], "bob", t1, None, "leaf m1"),
+    ]);
+    let mut cursor = BoardCursor::empty(&georg, now_ms);
+    let plan = plan_board_inbox(
+        "main",
+        &full_proj,
+        &cursor,
+        &georg,
+        None,
+        InboxOptions::default(),
+    );
+    assert_eq!(plan.items.len(), 2);
+
+    // Before commit, a foreign fork trims leaf m1 while preserving root t1 unchanged.
+    let trimmed_proj = replay(&[open_ev(t1, r, vec![], "alice", "dev", "t1 root", vec![])]);
+    cursor.apply_delivery_delta(&trimmed_proj, &georg, &plan.deltas["main"], now_ms);
+    assert!(
+        plan_board_inbox(
+            "main",
+            &trimmed_proj,
+            &cursor,
+            &georg,
+            None,
+            InboxOptions::default()
+        )
+        .items
+        .is_empty()
+    );
+}
+
+#[test]
 fn body_budget_stops_at_32k_and_oversized_first_item_makes_utf8_safe_progress() {
     let r = rep("aaaaaaaa");
     let now_ms = 18 * DAY_MS;
     let georg = BoardCaller::by_handle("georg").unwrap();
 
-    // 4-byte emoji repeated past 32 KiB (40_000 bytes) to verify UTF-8 char-boundary truncation.
-    let huge_body = "🚀".repeat(10_000);
+    // 1 ASCII prefix + 4-byte emojis ensures byte offset 32,768 lands mid-codepoint.
+    let huge_body = format!("a{}", "🚀".repeat(10_000));
     assert!(huge_body.len() > INBOX_BODY_BUDGET_BYTES);
     let small_body = "small follow-up";
 
@@ -475,26 +434,28 @@ fn body_budget_stops_at_32k_and_oversized_first_item_makes_utf8_safe_progress() 
     ]);
 
     let mut cursor = BoardCursor::empty(&georg, now_ms);
-
-    // Pass 1: oversized first item always makes progress with UTF-8-safe truncated preview.
+    // CLI limit 0 means Unlimited, not zero-progress.
     let p1 = plan_board_inbox(
         "main",
         &proj,
         &cursor,
         &georg,
         None,
-        InboxOptions::default(),
+        InboxOptions {
+            limit: InboxLimit::from_cli(0),
+            body_budget_bytes: INBOX_BODY_BUDGET_BYTES,
+        },
     );
     assert_eq!(p1.items.len(), 1);
     assert_eq!(p1.items[0].event_id, t1);
     assert!(p1.items[0].truncated);
     assert!(p1.has_more);
     let preview = p1.items[0].body_preview.as_deref().unwrap();
-    assert!(preview.len() <= INBOX_BODY_BUDGET_BYTES);
-    assert!(preview.chars().all(|c| c == '🚀'));
+    assert_eq!(preview.len(), INBOX_BODY_BUDGET_BYTES - 3);
+    assert!(preview.starts_with('a'));
+    assert!(preview[1..].chars().all(|c| c == '🚀'));
     cursor.apply_delivery_delta(&proj, &georg, &p1.deltas["main"], now_ms);
 
-    // Pass 2: 20 KiB + small_body fits under 32 KiB -> delivers both m1 and m2 cleanly.
     let p2 = plan_board_inbox(
         "main",
         &proj,
@@ -511,7 +472,6 @@ fn body_budget_stops_at_32k_and_oversized_first_item_makes_utf8_safe_progress() 
     assert!(!p2.has_more);
     cursor.apply_delivery_delta(&proj, &georg, &p2.deltas["main"], now_ms);
 
-    // Pass 3: 20 KiB + 20 KiB exceeds 32 KiB -> delivers first 20 KiB, stops before second.
     let m3 = id_at(now_ms - 30 * 60 * 1_000, 4);
     let m4 = id_at(now_ms - 20 * 60 * 1_000, 5);
     let proj_two_medium = replay(&[
