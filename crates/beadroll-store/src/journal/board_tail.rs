@@ -14,7 +14,7 @@ pub use beadroll_core::board::BOARD_MAX_EVENT_BYTES;
 use super::paths;
 use crate::error::Error;
 use crate::failpoint::Failpoints;
-use crate::fs::{flush_atomic, flush_parent, rename_atomic};
+use crate::fs::{entry_type, flush_atomic, flush_parent, rename_atomic};
 use crate::settings::Clock;
 
 const SCAN_CHUNK: usize = 65_536;
@@ -143,7 +143,7 @@ fn copy_exact_range(
     let mut remaining = len;
     let mut buf = vec![0u8; SCAN_CHUNK];
     while remaining > 0 {
-        let want = (remaining as usize).min(buf.len());
+        let want = remaining.min(buf.len() as u64) as usize;
         let read = src
             .read(&mut buf[..want])
             .map_err(|e| IoError::at(&e, src_path))?;
@@ -167,6 +167,12 @@ fn torn_candidate_path(src_path: &Path, name_text: &str, stamp: i128, suffix: u3
     }
 }
 
+fn parent_or_dot(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
 fn write_torn_exclusive(
     src: &mut File,
     src_path: &Path,
@@ -175,19 +181,26 @@ fn write_torn_exclusive(
     stamp: i128,
     failpoints: &Failpoints,
 ) -> Result<PathBuf, Error> {
-    let parent = src_path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = parent_or_dot(src_path);
     let name = src_path.file_name().unwrap_or_default();
     let name_text = name.to_string_lossy();
-    let start_suffix = (0..MAX_TORN_SUFFIX_TRIES)
-        .find(|&suffix| !torn_candidate_path(src_path, &name_text, stamp, suffix).exists())
-        .ok_or_else(|| {
-            Error::io_message(format!(
-                "too many torn quarantine files for {}",
-                src_path.display()
-            ))
-        })?;
+    let mut start_suffix = None;
+    for suffix in 0..MAX_TORN_SUFFIX_TRIES {
+        let candidate = torn_candidate_path(src_path, &name_text, stamp, suffix);
+        if entry_type(&candidate)?.is_none() {
+            start_suffix = Some(suffix);
+            break;
+        }
+    }
+    let start_suffix = start_suffix.ok_or_else(|| {
+        Error::io_message(format!(
+            "too many torn quarantine files for {}",
+            src_path.display()
+        ))
+    })?;
     let target_hint = torn_candidate_path(src_path, &name_text, stamp, start_suffix);
-    let (mut dst, tmp) = create_private_temp(parent, name)?;
+    let torn_stem = target_hint.file_name().unwrap_or(name);
+    let (mut dst, tmp) = create_private_temp(parent, torn_stem)?;
     copy_exact_range(src, src_path, offset, len, &mut dst, &tmp.path)?;
     flush_atomic(&dst, &target_hint, failpoints)?;
     drop(dst);
@@ -216,7 +229,7 @@ fn rewrite_segment_prefix(
     newline: TrailingNewline,
     failpoints: &Failpoints,
 ) -> Result<(), Error> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = parent_or_dot(path);
     let name = path.file_name().unwrap_or_default();
     let (mut dst, mut tmp) = create_private_temp(parent, name)?;
     copy_exact_range(src, path, 0, prefix_len, &mut dst, &tmp.path)?;

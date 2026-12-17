@@ -5,7 +5,7 @@ mod validate;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::ancestry::BoardAncestry;
+use super::ancestry::{BoardAncestry, PlacedKind};
 use super::digest::Digest128;
 use super::event::{BoardDiagnostic, TroubleKind};
 use super::state::BoardProjection;
@@ -205,6 +205,9 @@ fn read_replica_metadata(
             return Err(Unreadable("missing board replica last"));
         };
         if !chain_breaks.contains_key(&rep) {
+            if node.kind == PlacedKind::StandIn {
+                return Err(Unreadable("board stand-in requires chain break"));
+            }
             if let Some(prev_id) = prev_by_replica.insert(rep, ev_id)
                 && !ancestry.reaches(ev_id, prev_id)
             {

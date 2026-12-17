@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use super::super::ancestry::{BoardAncestry, BoardChainId, BoardSetId, StrictPastClock};
-use super::index::{AwaitIndex, ExplicitAddGroup, index_live_ops};
+use super::index::{AwaitIndex, ExplicitAddGroup, ExplicitPastCache, index_live_ops};
 use super::{AwaitOpRecord, AwaitTag, ThreadAwaiting};
 use crate::id::EventId;
 use crate::state::IdMap;
@@ -15,7 +16,7 @@ enum RemoverScope {
 const MINIMAL_CACHE_ENTRY_CAP: usize = 65_536;
 
 type TagAccumulator = BTreeMap<String, BTreeMap<EventId, AwaitTag>>;
-type HandleMinimalCache<'a> = BTreeMap<Box<[(BoardChainId, u32)]>, Box<[&'a AwaitOpRecord]>>;
+type HandleMinimalCache<'a> = BTreeMap<Box<[(BoardChainId, u32)]>, Rc<[&'a AwaitOpRecord]>>;
 
 struct AutoSink<'a> {
     auto_acc: TagAccumulator,
@@ -26,6 +27,7 @@ struct AutoSink<'a> {
     base_reaches_memo: BTreeMap<(BoardSetId, usize), bool>,
     minimal_cache: BTreeMap<&'a str, HandleMinimalCache<'a>>,
     minimal_cache_entries: usize,
+    explicit_past: ExplicitPastCache<'a>,
 }
 
 struct GroupScratch<'a> {
@@ -57,6 +59,7 @@ fn evaluate_all<'a>(index: &AwaitIndex<'a>, ancestry: &BoardAncestry) -> ThreadA
         base_reaches_memo: BTreeMap::new(),
         minimal_cache: BTreeMap::new(),
         minimal_cache_entries: 0,
+        explicit_past: ExplicitPastCache::default(),
     };
     let mut scratch = GroupScratch {
         earliest_by_chain: BTreeMap::new(),
@@ -64,8 +67,8 @@ fn evaluate_all<'a>(index: &AwaitIndex<'a>, ancestry: &BoardAncestry) -> ThreadA
         group_replace_k0: Vec::new(),
     };
 
-    // Group additions by requester so per-requester discharge tracking is discarded
-    // between requesters instead of accumulating O(requesters * answers) memory.
+    // Group additions by requester so per-requester discharge tracking and auto-answer
+    // coverage clocks are discarded immediately between requesters.
     let mut by_requester: BTreeMap<&'a str, Vec<usize>> = BTreeMap::new();
     for (idx, group) in index.explicit_add_groups.iter().enumerate() {
         by_requester.entry(group.by).or_default().push(idx);
@@ -74,12 +77,15 @@ fn evaluate_all<'a>(index: &AwaitIndex<'a>, ancestry: &BoardAncestry) -> ThreadA
     for (requester, group_indices) in by_requester {
         sink.emitted_counts.clear();
         sink.auto_cleared.clear();
-        let requester_auto_past = index.auto_answer_past.get(requester);
+        let requester_auto_past = index
+            .auto_answer_tips
+            .get(requester)
+            .map(|tips| ancestry.strict_past_clock(tips.iter().copied()));
         for group_idx in group_indices {
             evaluate_group(
                 &index.explicit_add_groups[group_idx],
                 index,
-                requester_auto_past,
+                requester_auto_past.as_ref(),
                 ancestry,
                 &mut explicit_acc,
                 &mut scratch,
@@ -149,10 +155,13 @@ fn evaluate_group<'a>(
         if !may_emit_auto {
             let removed = globally_removed
                 || is_removed_by_replace(handle_str, &scratch.group_replace_k0, index)
-                || index
-                    .explicit_answer_past
-                    .get(handle_str)
-                    .is_some_and(|past| past.reaches_node(ancestry, add_node));
+                || sink.explicit_past.reaches_add(
+                    handle_str,
+                    group.event_id,
+                    add_node,
+                    index,
+                    ancestry,
+                );
             if !removed {
                 insert_explicit_tag(explicit_acc, handle_str, group);
             }
@@ -330,12 +339,12 @@ fn emit_surviving_auto<'a>(
             .iter()
             .map(|(&chain, &(pos, _))| (chain, pos)),
     );
-    let minimal: Box<[&'a AwaitOpRecord]> = if let Some(cached) = sink
+    let minimal: Rc<[&'a AwaitOpRecord]> = if let Some(cached) = sink
         .minimal_cache
         .get(handle)
         .and_then(|by_removers| by_removers.get(sink.removers_key.as_slice()))
     {
-        cached.clone()
+        Rc::clone(cached)
     } else {
         let computed = compute_minimal_answers(earliest_by_chain, index, ancestry, sink);
         if sink.minimal_cache_entries + sink.removers_key.len() <= MINIMAL_CACHE_ENTRY_CAP {
@@ -344,12 +353,12 @@ fn emit_surviving_auto<'a>(
             sink.minimal_cache
                 .entry(handle)
                 .or_default()
-                .insert(owned_key, computed.clone());
+                .insert(owned_key, Rc::clone(&computed));
         }
         computed
     };
 
-    for &ans_op in &minimal {
+    for &ans_op in minimal.iter() {
         if group.by == ans_op.actor.name
             || sink
                 .auto_acc
@@ -392,7 +401,7 @@ fn compute_minimal_answers<'a>(
     index: &AwaitIndex<'a>,
     ancestry: &BoardAncestry,
     sink: &mut AutoSink<'a>,
-) -> Box<[&'a AwaitOpRecord]> {
+) -> Rc<[&'a AwaitOpRecord]> {
     sink.min_pos_by_chain.clear();
     sink.base_reaches_memo.clear();
     let mut blockers: Vec<(BoardChainId, u32)> = Vec::new();
@@ -443,7 +452,7 @@ fn compute_minimal_answers<'a>(
             out.push(ans_op);
         }
     }
-    out.into_boxed_slice()
+    Rc::from(out)
 }
 
 fn record_earliest_remover<'a>(

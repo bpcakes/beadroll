@@ -107,13 +107,21 @@ pub(super) fn validate_thread_messages(
             }
         }
     }
-    for &frontier_id in ancestry.placed_frontier() {
-        if matches!(
-            ancestry.get(frontier_id).map(|ev| ev.kind),
-            Some(PlacedKind::Applied)
-        ) && !roles.contains_key(&frontier_id)
-        {
+    // Every Applied event with no Applied descendant (even under inert checkpoints/flaws)
+    // cannot be dominated in any register and must appear in a concrete state role.
+    let total = ancestry.events.len();
+    let mut reaches_applied_desc = vec![false; total];
+    for (idx, (&id, node)) in ancestry.events.iter().enumerate().rev() {
+        let is_applied = node.kind == PlacedKind::Applied;
+        if is_applied && !reaches_applied_desc[idx] && !roles.contains_key(&id) {
             return Err(Unreadable("board unrepresented applied frontier event"));
+        }
+        if is_applied || reaches_applied_desc[idx] {
+            for dep in &node.deps {
+                if let Some(dep_idx) = ancestry.events.get_index_of(dep) {
+                    reaches_applied_desc[dep_idx] = true;
+                }
+            }
         }
     }
     Ok(())

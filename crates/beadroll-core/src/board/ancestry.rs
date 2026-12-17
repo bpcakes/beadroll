@@ -11,8 +11,8 @@ use super::digest::Digest128;
 use crate::id::{EventId, ReplicaId};
 use crate::order::position;
 pub(crate) use clock::{
-    BaseView, ClockScratch, ClockView, MAX_PATCH_LEN, StrictPastClock, merge_iter,
-    normalize_overlay, raise_clock, reached_in_clock, reached_layered,
+    BaseView, ClockScratch, ClockView, MAX_PATCH_LEN, PATCH_MIN_BASE_LEN, StrictPastClock,
+    merge_iter, normalize_overlay, raise_clock, reached_in_clock, reached_layered,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]

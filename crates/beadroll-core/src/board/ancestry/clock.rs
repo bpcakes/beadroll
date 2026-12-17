@@ -4,7 +4,7 @@ use super::{BoardAncestry, BoardChainId, BoardSetId, PlacedEvent};
 use crate::id::{EventId, ReplicaId};
 
 pub(crate) const MAX_PATCH_LEN: usize = 16;
-pub(super) const PATCH_MIN_BASE_LEN: usize = 16;
+pub(crate) const PATCH_MIN_BASE_LEN: usize = 16;
 const LAZY_PAST_BASE_LIMIT: usize = 8;
 
 #[derive(Clone, Copy)]
@@ -215,6 +215,14 @@ impl StrictPastClock {
         self.reaches_chain_pos(ancestry, node.chain, node.pos)
     }
 
+    pub(crate) fn retained_entries(&self) -> usize {
+        let base_entries = match &self.bases {
+            BaseCover::Lazy(list) => list.len(),
+            BaseCover::Flattened(seen) => seen.len(),
+        };
+        self.overlay.len() + base_entries
+    }
+
     pub(crate) fn union_with(&self, ancestry: &BoardAncestry, other: &Self) -> Self {
         let mut merged = self.clone();
         for (&chain, &pos) in &other.overlay {
@@ -244,13 +252,15 @@ pub(super) struct ChainBook {
     pub(super) join_cache: BTreeMap<Box<[EventId]>, CachedJoin>,
 }
 
+pub(crate) type DecodeJoinReps = BTreeMap<(BoardSetId, usize), EventId>;
+
 #[derive(Default)]
 pub(crate) struct ClockScratch {
     pub(crate) clock: Vec<(BoardChainId, u32)>,
     pub(crate) patch: Vec<(BoardChainId, u32)>,
     pub(crate) spare: Vec<(BoardChainId, u32)>,
     pub(super) chains: ChainBook,
-    pub(crate) decode_join_cache: BTreeMap<Box<[EventId]>, Vec<EventId>>,
+    pub(crate) decode_join_cache: BTreeMap<Box<[EventId]>, DecodeJoinReps>,
 }
 
 pub(crate) fn normalize_overlay(base: BaseView<'_>, patch: &mut Vec<(BoardChainId, u32)>) {

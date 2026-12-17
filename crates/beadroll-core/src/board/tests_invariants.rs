@@ -136,12 +136,12 @@ fn nine_wide_bases_and_layered_to_flattened_siblings_stay_fast() {
         );
         roots_b.push(id);
     }
-    let merge_b = merge_in_chunks(
-        &mut journal,
-        roots_b,
+    // Single 130-dep merge gives merge_b a 130-entry base with 0 patch entries.
+    let merge_b = ev_id(1_700_000_010_000, 10_000);
+    journal.add_segment(
+        &encode_board_event(&checkpoint_ev(merge_b, rep("20000001"), roots_b)).unwrap(),
         rep("20000001"),
-        1_700_000_010_000,
-        10_000,
+        "mb",
     );
 
     let mut roots_d = Vec::new();
@@ -155,15 +155,15 @@ fn nine_wide_bases_and_layered_to_flattened_siblings_stay_fast() {
         );
         roots_d.push(id);
     }
-    let merge_d = merge_in_chunks(
-        &mut journal,
-        roots_d,
+    let merge_d = ev_id(1_700_000_030_000, 30_000);
+    journal.add_segment(
+        &encode_board_event(&checkpoint_ev(merge_d, rep("20000002"), roots_d)).unwrap(),
         rep("20000002"),
-        1_700_000_030_000,
-        30_000,
+        "md",
     );
 
     // Siblings on [merge_b, merge_d] transition from layered (17 -> 16 stripped) to flattened.
+    let mut sib_ids = Vec::new();
     for i in 0u64..64 {
         let r = rep(&format!("{:08x}", 0x4000_0000 + i));
         let id = ev_id(1_700_000_040_000 + i, u128::from(40_000 + i));
@@ -172,16 +172,123 @@ fn nine_wide_bases_and_layered_to_flattened_siblings_stay_fast() {
             r,
             "sib",
         );
+        sib_ids.push(id);
     }
 
-    // 9 distinct wide bases feeding 90 concurrent status heads (tests StrictPastClock dedup).
+    // 1,000 narrow [a, b] siblings verify in linear time without quadratic representative scans.
+    let (na, nb) = (
+        ev_id(1_700_000_045_000, 45_000),
+        ev_id(1_700_000_045_001, 45_001),
+    );
+    journal.add_segment(
+        &encode_board_event(&checkpoint_ev(na, rep("45000001"), vec![])).unwrap(),
+        rep("45000001"),
+        "na",
+    );
+    journal.add_segment(
+        &encode_board_event(&checkpoint_ev(nb, rep("45000002"), vec![])).unwrap(),
+        rep("45000002"),
+        "nb",
+    );
+    for i in 0u64..1_000 {
+        let r = rep(&format!("{:08x}", 0x4600_0000 + i));
+        let id = ev_id(1_700_000_046_000 + i, u128::from(46_000 + i));
+        journal.add_segment(
+            &encode_board_event(&checkpoint_ev(id, r, vec![na, nb])).unwrap(),
+            r,
+            "nsib",
+        );
+    }
+
+    let proj = journal.replay();
+    let mb_node = proj.ancestry().get(merge_b).unwrap();
+    let layered_count = sib_ids
+        .iter()
+        .filter(|&&id| {
+            let ev = proj.ancestry().get(id).unwrap();
+            ev.clock_set == mb_node.clock_set
+                && ev.clock_start == mb_node.clock_start
+                && ev.patch_len > 0
+        })
+        .count();
+    let flattened_count = sib_ids
+        .iter()
+        .filter(|&&id| {
+            let ev = proj.ancestry().get(id).unwrap();
+            (ev.clock_set != mb_node.clock_set || ev.clock_start != mb_node.clock_start)
+                && ev.patch_len == 0
+        })
+        .count();
+    assert!(layered_count > 0 && flattened_count > 0);
+    assert_eq!(BoardProjection::decode(&proj.encode()).unwrap(), proj);
+}
+
+fn add_multi_requester_auto_clears(journal: &mut BoardJournal, t: EventId, bases: &[EventId]) {
+    for i in 0u64..32 {
+        let req = format!("rq{i}");
+        let r = rep(&format!("{:08x}", 0x5400_0000 + i));
+        let ask = ev_id(1_700_000_061_000 + i, u128::from(61_000 + i));
+        let ans = ev_id(1_700_000_062_000 + i, u128::from(62_000 + i));
+        let mut s = encode_board_event(&ask_ev(ask, r, vec![t], &req, t, None, &["a"])).unwrap();
+        s.extend_from_slice(
+            &encode_board_event(&msg_ev(
+                ans,
+                (r, "a"),
+                vec![ask],
+                t,
+                "ans",
+                None,
+                ans_delta(AwaitAnswerKind::Explicit, &[]),
+            ))
+            .unwrap(),
+        );
+        for (b, &base_id) in bases.iter().enumerate() {
+            let ack_r = rep(&format!("{:08x}", 0x5500_0000 + i * 16 + b as u64));
+            let ack = ev_id(
+                1_700_000_063_000 + i * 16 + b as u64,
+                u128::from(63_000 + i * 16 + b as u64),
+            );
+            journal.add_segment(
+                &encode_board_event(&msg_ev(
+                    ack,
+                    (ack_r, &req),
+                    vec![ans, base_id],
+                    t,
+                    "ack",
+                    None,
+                    ans_delta(AwaitAnswerKind::Auto, &[]),
+                ))
+                .unwrap(),
+                ack_r,
+                "ack",
+            );
+        }
+        journal.add_segment(&s, r, "req");
+    }
+}
+
+#[test]
+fn nine_wide_bases_in_registers_and_multi_requester_auto_clears_stay_bounded() {
+    let mut journal = BoardJournal::new();
+    let mut base_roots = Vec::new();
+    for i in 0u64..32 {
+        let r = rep(&format!("{:08x}", 0x1000_0000 + i));
+        let id = ev_id(1_700_000_000_000 + i, u128::from(i + 1));
+        journal.add_segment(
+            &encode_board_event(&checkpoint_ev(id, r, vec![])).unwrap(),
+            r,
+            "br",
+        );
+        base_roots.push(id);
+    }
     let r_t = rep("50000000");
     let t = ev_id(1_700_000_050_000, 50_000);
     journal.add_segment(
-        &encode_board_event(&open_ev(t, (r_t, "q"), vec![merge_b], "s", "r", "fyi", &[])).unwrap(),
+        &encode_board_event(&open_ev(t, (r_t, "q"), base_roots, "s", "r", "fyi", &[])).unwrap(),
         r_t,
         "t",
     );
+
     let mut bases = Vec::new();
     for b in 0u64..9 {
         let mut extras = vec![t];
@@ -227,19 +334,23 @@ fn nine_wide_bases_and_layered_to_flattened_siblings_stay_fast() {
         );
     }
 
+    add_multi_requester_auto_clears(&mut journal, t, &bases);
+
     let proj = journal.replay();
     assert_eq!(proj.thread(t).unwrap().status_heads.len(), 90);
+    assert!(proj.thread(t).unwrap().awaiting.is_empty());
     assert_eq!(BoardProjection::decode(&proj.encode()).unwrap(), proj);
 }
 
 #[test]
 fn snapshot_rejects_merged_fork_missing_frontier_retract_and_pending_max_millis() {
     let rf = rep("60000000");
-    let (fa, fb, fc, ret) = (
+    let (fa, fb, fc, ret, ck_after) = (
         ev_id(1_700_000_070_000, 70_000),
         ev_id(1_700_000_070_001, 70_001),
         ev_id(1_700_000_070_002, 70_002),
         ev_id(1_700_000_070_003, 70_003),
+        ev_id(1_700_000_070_004, 70_004),
     );
     let mut fseg =
         encode_board_event(&open_ev(fa, (rf, "q"), vec![], "s", "r", "fyi", &[])).unwrap();
@@ -259,6 +370,8 @@ fn snapshot_rejects_merged_fork_missing_frontier_retract_and_pending_max_millis(
         })
         .unwrap(),
     );
+    // Inert checkpoint after retract ensures applied-frontier check walks past inert nodes.
+    fseg.extend_from_slice(&encode_board_event(&checkpoint_ev(ck_after, rf, vec![ret])).unwrap());
     let mut fj = BoardJournal::new();
     fj.add_segment(&fseg, rf, "fork");
     let fproj = fj.replay();
@@ -266,11 +379,21 @@ fn snapshot_rejects_merged_fork_missing_frontier_retract_and_pending_max_millis(
 
     let mut cleared_break = fproj.clone();
     cleared_break.chain_breaks.clear();
-    assert!(BoardProjection::decode(&cleared_break.encode()).is_err());
+    assert_eq!(
+        BoardProjection::decode(&cleared_break.encode())
+            .unwrap_err()
+            .0,
+        "board replica chain broken"
+    );
 
     let mut dropped_retract = fproj.clone();
     dropped_retract.messages.get_mut(&fa).unwrap().retract_heads = IdMap::default();
-    assert!(BoardProjection::decode(&dropped_retract.encode()).is_err());
+    assert_eq!(
+        BoardProjection::decode(&dropped_retract.encode())
+            .unwrap_err()
+            .0,
+        "board unrepresented applied frontier event"
+    );
 
     let mut bad_pending = fproj;
     let over_max = ev_id(MAX_MILLIS + 1, 99_999);
@@ -278,5 +401,28 @@ fn snapshot_rejects_merged_fork_missing_frontier_retract_and_pending_max_millis(
     bad_pending.history_digest = bad_pending
         .ancestry
         .compute_history_digest(&bad_pending.pending);
-    assert!(BoardProjection::decode(&bad_pending.encode()).is_err());
+    assert_eq!(
+        BoardProjection::decode(&bad_pending.encode())
+            .unwrap_err()
+            .0,
+        "board pending"
+    );
+
+    // Single-replica StandIn on an unbroken replica must be rejected.
+    let rs = rep("70000000");
+    let sid = ev_id(1_700_000_080_000, 80_000);
+    let mut sseg =
+        encode_board_event(&open_ev(sid, (rs, "q"), vec![], "s", "v1", "fyi", &[])).unwrap();
+    sseg.extend_from_slice(
+        &encode_board_event(&open_ev(sid, (rs, "q"), vec![], "s", "v2", "fyi", &[])).unwrap(),
+    );
+    let mut sj = BoardJournal::new();
+    sj.add_segment(&sseg, rs, "standin");
+    let mut sproj = sj.replay();
+    assert_eq!(BoardProjection::decode(&sproj.encode()).unwrap(), sproj);
+    sproj.chain_breaks.clear();
+    assert_eq!(
+        BoardProjection::decode(&sproj.encode()).unwrap_err().0,
+        "board stand-in requires chain break"
+    );
 }

@@ -2,8 +2,8 @@ use indexmap::{IndexMap, IndexSet};
 
 use super::super::ancestry::{
     BaseView, BoardAncestry, BoardChainId, BoardSetId, ClockScratch, ClockView, MAX_PATCH_LEN,
-    PlacedEvent, PlacedKind, merge_iter, normalize_overlay, raise_clock, reached_in_clock,
-    reached_layered,
+    PATCH_MIN_BASE_LEN, PlacedEvent, PlacedKind, merge_iter, normalize_overlay, raise_clock,
+    reached_in_clock, reached_layered,
 };
 use super::super::grammar::BOARD_MAX_DEPS;
 use super::{read_digest128, read_replica, strictly_ascending, write_digest128, write_replica};
@@ -217,14 +217,15 @@ fn read_and_verify_events(
             *slot = slot.saturating_add(1);
         }
         let boxed_deps = deps.into_boxed_slice();
-        if boxed_deps.len() >= 2 {
-            record_decode_join(
-                ancestry,
-                &boxed_deps,
-                id,
-                (clock_set, clock_start),
-                &mut scratch,
-            );
+        if boxed_deps.len() >= 2
+            && ancestry.base_view(clock_set, clock_start).len() >= PATCH_MIN_BASE_LEN
+        {
+            scratch
+                .decode_join_cache
+                .entry(boxed_deps.clone())
+                .or_default()
+                .entry((clock_set, clock_start))
+                .or_insert(id);
         }
         ancestry.events.insert(
             id,
@@ -247,28 +248,6 @@ fn read_and_verify_events(
         return Err(Unreadable("board chain lengths"));
     }
     Ok(())
-}
-
-fn record_decode_join(
-    ancestry: &BoardAncestry,
-    deps: &[EventId],
-    id: EventId,
-    base_ref: (BoardSetId, usize),
-    scratch: &mut ClockScratch,
-) {
-    let reps = scratch
-        .decode_join_cache
-        .entry(deps.to_vec().into_boxed_slice())
-        .or_default();
-    let has_same_base = reps.iter().any(|rep_id| {
-        ancestry
-            .events
-            .get(rep_id)
-            .is_some_and(|ev| (ev.clock_set, ev.clock_start) == base_ref)
-    });
-    if !has_same_base {
-        reps.push(id);
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -336,13 +315,12 @@ fn verify_event_clock(
         positions: patch_positions,
     };
     if deps.len() >= 2
-        && let Some(reps) = scratch.decode_join_cache.get(deps)
-        && let Some(first) = reps.iter().find_map(|rep_id| {
-            ancestry
-                .events
-                .get(rep_id)
-                .filter(|ev| ev.clock_set == spec.clock_set && ev.clock_start == spec.clock_start)
-        })
+        && base.len() >= PATCH_MIN_BASE_LEN
+        && let Some(&rep_id) = scratch
+            .decode_join_cache
+            .get(deps)
+            .and_then(|by_base| by_base.get(&(spec.clock_set, spec.clock_start)))
+        && let Some(first) = ancestry.events.get(&rep_id)
     {
         return verify_cached_join_clock(ancestry, first, spec, base, patch, scratch);
     }

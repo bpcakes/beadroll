@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::ancestry::{BoardAncestry, BoardChainId, StrictPastClock};
+use super::super::ancestry::{BoardAncestry, BoardChainId, PlacedEvent, StrictPastClock};
 use super::{AwaitOpKind, AwaitOpRecord};
 use crate::id::EventId;
+
+const EXPLICIT_PAST_BUDGET: usize = 65_536;
 
 pub(super) struct ExplicitAddGroup<'a> {
     pub(super) event_id: EventId,
@@ -34,10 +36,59 @@ pub(super) struct AwaitIndex<'a> {
     pub(super) global_past: StrictPastClock,
     pub(super) replace_past: StrictPastClock,
     pub(super) global_or_replace_past: StrictPastClock,
-    pub(super) explicit_answer_past: BTreeMap<&'a str, StrictPastClock>,
-    pub(super) auto_answer_past: BTreeMap<&'a str, StrictPastClock>,
+    pub(super) auto_answer_tips: BTreeMap<&'a str, Vec<EventId>>,
     pub(super) surviving_answer_count: BTreeMap<&'a str, usize>,
     pub(super) explicit_add_groups: Vec<ExplicitAddGroup<'a>>,
+}
+
+#[derive(Default)]
+pub(super) struct ExplicitPastCache<'a> {
+    cached: BTreeMap<&'a str, StrictPastClock>,
+    budget_used: usize,
+    last: Option<(&'a str, StrictPastClock)>,
+}
+
+impl<'a> ExplicitPastCache<'a> {
+    pub(super) fn reaches_add(
+        &mut self,
+        handle: &'a str,
+        add_id: EventId,
+        add_node: &PlacedEvent,
+        index: &AwaitIndex<'a>,
+        ancestry: &BoardAncestry,
+    ) -> bool {
+        let Some(by_chain) = index.explicit_answers.get(handle) else {
+            return false;
+        };
+        if by_chain.len() <= 8 {
+            return by_chain.values().any(|list| {
+                list.last()
+                    .is_some_and(|&(_, op)| ancestry.reaches(op.event_id, add_id))
+            });
+        }
+        if let Some(clock) = self.cached.get(handle) {
+            return clock.reaches_node(ancestry, add_node);
+        }
+        if let Some((last_handle, clock)) = &self.last
+            && *last_handle == handle
+        {
+            return clock.reaches_node(ancestry, add_node);
+        }
+        let clock = ancestry.strict_past_clock(
+            by_chain
+                .values()
+                .filter_map(|list| list.last().map(|&(_, op)| op.event_id)),
+        );
+        let reached = clock.reaches_node(ancestry, add_node);
+        let weight = clock.retained_entries();
+        if self.budget_used + weight <= EXPLICIT_PAST_BUDGET {
+            self.budget_used += weight;
+            self.cached.insert(handle, clock);
+        } else {
+            self.last = Some((handle, clock));
+        }
+        reached
+    }
 }
 
 pub(super) fn index_live_ops<'a>(
@@ -205,15 +256,10 @@ fn finalize_await_index<'a>(
     let global_or_replace_past = global_past.union_with(ancestry, &replace_past);
 
     let mut surviving_answer_count: BTreeMap<&'a str, usize> = BTreeMap::new();
-    let mut explicit_answer_past: BTreeMap<&'a str, StrictPastClock> = BTreeMap::new();
     for (&handle, by_chain) in &mut explicit_answers {
         let mut live_count = 0usize;
-        let mut tips = Vec::with_capacity(by_chain.len());
         for (&chain, list) in by_chain.iter_mut() {
             list.sort_unstable_by_key(|&(pos, _)| pos);
-            if let Some(&(_, last_op)) = list.last() {
-                tips.push(last_op.event_id);
-            }
             live_count += list
                 .iter()
                 .filter(|&&(pos, _)| {
@@ -221,18 +267,14 @@ fn finalize_await_index<'a>(
                 })
                 .count();
         }
-        explicit_answer_past.insert(handle, ancestry.strict_past_clock(tips));
         if live_count > 0 {
             surviving_answer_count.insert(handle, live_count);
         }
     }
 
-    let auto_answer_past = auto_answers
+    let auto_answer_tips = auto_answers
         .into_iter()
-        .map(|(handle, tips)| {
-            let clock = ancestry.strict_past_clock(tips.into_values().map(|(_, id)| id));
-            (handle, clock)
-        })
+        .map(|(handle, tips)| (handle, tips.into_values().map(|(_, id)| id).collect()))
         .collect();
 
     AwaitIndex {
@@ -243,8 +285,7 @@ fn finalize_await_index<'a>(
         global_past,
         replace_past,
         global_or_replace_past,
-        explicit_answer_past,
-        auto_answer_past,
+        auto_answer_tips,
         surviving_answer_count,
         explicit_add_groups,
     }
