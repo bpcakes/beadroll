@@ -24,6 +24,18 @@ enum FetchEnded {
     Signalled,
 }
 
+pub(super) fn is_local_fs_error(said: &str) -> bool {
+    said.split(['\n', '\r']).any(|line| {
+        let line = line.trim_start();
+        !line.starts_with("remote:")
+            && !line.contains("upload-pack:")
+            && (line.contains("No space left on device")
+                || line.contains("Read-only file system")
+                || line.contains("Permission denied")
+                || line.contains("Disk quota exceeded"))
+    })
+}
+
 impl Link<'_> {
     pub fn fetch(&mut self) -> Result<Option<Oid>, Error> {
         if let Some(Fired::Error(code)) = self.ws.settings.failpoints.hit("fetch.result") {
@@ -48,7 +60,8 @@ impl Link<'_> {
             let proc = self.fetch_into(&mine)?;
             let said = String::from_utf8_lossy(&proc.stderr);
             if proc.success()
-                || (self.format() == JournalFormat::Board && proc.killed())
+                || (self.format() == JournalFormat::Board
+                    && (proc.killed() || is_local_fs_error(&said)))
                 || attempt == FETCH_ATTEMPTS
                 || !lost_to_other_fetch(&said, FETCH_REFS)
             {
@@ -207,14 +220,13 @@ impl Link<'_> {
                 "remote {url} uses a different Git object format than this bound board: {said}"
             ))));
         }
-        if self.format() == JournalFormat::Board
-            && ended == FetchEnded::Exited
-            && lost_to_other_fetch(said, FETCH_REFS)
-        {
-            if said.contains("No space left on device")
-                || said.contains("Read-only file system")
-                || said.contains("Permission denied")
-            {
+        if self.format() == JournalFormat::Board && ended == FetchEnded::Signalled {
+            return Err(Error::RemoteUnreachable(format!(
+                "cannot reach the coordination remote {url}: {said}"
+            )));
+        }
+        if self.format() == JournalFormat::Board && lost_to_other_fetch(said, FETCH_REFS) {
+            if is_local_fs_error(said) {
                 return Err(Error::GitError(format!(
                     "cannot update local board fetch ref in {}: {said}",
                     self.git_dir.display()

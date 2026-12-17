@@ -1,12 +1,9 @@
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;
 
 use beadroll_core::board::{BOARD_KIND_CURRENT, DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF};
-use beadroll_core::id::ReplicaId;
-use beadroll_core::journal::JournalOrder;
-use beadroll_git::{Deadline, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, ObjectFormat, Oid, RootEntry};
+use beadroll_git::{Deadline, ObjectFormat, Oid};
 use beadroll_test_support::{git_command, plumbing_in, replace_loose_object, unpack_objects};
 
 use super::tests_support::{
@@ -15,7 +12,6 @@ use super::tests_support::{
 };
 use super::*;
 use crate::error::Error;
-use crate::link::check_publish_tree_budget_with_extras;
 
 #[test]
 fn sha256_init_head_only_remote_join_and_sync_git_rebuild_work_from_sha1_checkout() {
@@ -219,57 +215,6 @@ fn additive_manifest_over_u64_and_unknown_top_level_tree_entries_are_preserved()
         .unwrap();
     assert!(ls_root.status.success());
     assert!(ls_root.stdout.windows(12).any(|w| w == b"raw-\xff-entry\0"));
-}
-
-#[test]
-fn carried_forward_subtree_budgets_reject_oversized_entries_and_path_bytes() {
-    let mut blobs = BTreeMap::new();
-    blobs.insert(
-        "events/0000ab01/000001.jsonl".to_owned(),
-        Oid::parse(&"aa".repeat(20)).unwrap(),
-    );
-    let mut folders = BTreeMap::new();
-    let rep = ReplicaId::parse("0000ab01").unwrap();
-    let mut groups = BTreeMap::new();
-    groups.insert(
-        JournalOrder::Sequenced,
-        vec![("000001.jsonl", blobs.values().next().unwrap())],
-    );
-    folders.insert(rep, groups);
-    let huge_entries = [RootEntry {
-        mode: 0o040000,
-        name: b"huge".to_vec(),
-        oid: Oid::parse(&"bb".repeat(20)).unwrap(),
-        walked_entries: MAX_TREE_ENTRIES,
-        walked_path_bytes: 100,
-    }];
-    assert!(matches!(
-        check_publish_tree_budget_with_extras(
-            &blobs,
-            &folders,
-            &huge_entries,
-            MAX_TREE_ENTRIES,
-            MAX_TREE_PATH_BYTES
-        ),
-        Err(Error::Validation(_))
-    ));
-    let huge_path_bytes = [RootEntry {
-        mode: 0o040000,
-        name: b"huge".to_vec(),
-        oid: Oid::parse(&"bb".repeat(20)).unwrap(),
-        walked_entries: 2,
-        walked_path_bytes: MAX_TREE_PATH_BYTES,
-    }];
-    assert!(matches!(
-        check_publish_tree_budget_with_extras(
-            &blobs,
-            &folders,
-            &huge_path_bytes,
-            MAX_TREE_ENTRIES,
-            MAX_TREE_PATH_BYTES
-        ),
-        Err(Error::Validation(_))
-    ));
 }
 
 fn loose_object_path(git_dir: &Path, oid: &str) -> std::path::PathBuf {

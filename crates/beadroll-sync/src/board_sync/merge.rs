@@ -40,7 +40,7 @@ struct MergeWork<'a> {
     local_by_replica: BTreeMap<ReplicaId, BTreeMap<String, String>>,
 }
 
-fn path_absent(path: &Path) -> Result<bool, Error> {
+pub(super) fn path_absent(path: &Path) -> Result<bool, Error> {
     match std::fs::symlink_metadata(path) {
         Ok(_) => Ok(false),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(true),
@@ -48,7 +48,7 @@ fn path_absent(path: &Path) -> Result<bool, Error> {
     }
 }
 
-fn regular_file_present(path: &Path) -> Result<bool, Error> {
+pub(super) fn regular_file_present(path: &Path) -> Result<bool, Error> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_file() => Ok(true),
         Ok(_) => Err(IoError::at(
@@ -64,7 +64,7 @@ fn regular_file_present(path: &Path) -> Result<bool, Error> {
     }
 }
 
-fn read_if_present(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+pub(super) fn read_if_present(path: &Path) -> Result<Option<Vec<u8>>, Error> {
     if !regular_file_present(path)? {
         return Ok(None);
     }

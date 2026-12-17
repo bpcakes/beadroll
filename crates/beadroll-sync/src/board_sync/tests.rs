@@ -384,7 +384,8 @@ fn signalled_fetch_observes_pre_fetch_dirty_and_preserves_marker_across_offline_
         format!(
             "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = fetch ]; then\n    \
              if [ -f {} ]; then\n      : > {}\n      echo 'connection refused' >&2\n      exit 1\n    \
-             fi\n    [ -f {} ] && : > {}\n    echo \"error: cannot lock ref 'refs/beads/fetch/race'\" >&2\n    \
+             fi\n    [ -f {} ] && : > {}\n    echo \"fatal: bad object refs/beads/fetch/race\" >&2\n    \
+             echo \"error: cannot lock ref 'refs/beads/fetch/race'\" >&2\n    \
              kill -TERM $$\n  fi\ndone\nexec {} \"$@\"\n",
             shell_quoted(&saw_dirty),
             shell_quoted(&retried),

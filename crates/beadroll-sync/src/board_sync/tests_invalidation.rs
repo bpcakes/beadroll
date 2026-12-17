@@ -1,4 +1,3 @@
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -6,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_core::id::ReplicaId;
 use beadroll_git::{Deadline, ObjectFormat};
-use beadroll_store::{BoardMeta, ForceMode, ForgetTarget, forget_board, layout, leave_alias};
+use beadroll_store::{BoardMeta, ForceMode, ForgetTarget, forget_board, leave_alias};
 use beadroll_test_support::{
     Gate, plumbing_in, raw_tree_entry_literal, replace_loose_object, unpack_objects,
 };
@@ -419,51 +418,4 @@ fn packed_refs_config_lock_fetch_ref_oversized_commit_and_symlink_cache_self_hea
         sentinel_cfg_before
     );
     assert!(!sentinel.join("refs/beads/remote").exists());
-}
-
-#[test]
-fn segment_metadata_error_never_overwrites_and_unwritable_fetch_ref_preserves_dirty() {
-    let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
-    append_line(&init.store, r#"{"v":2,"id":"base-a"}"#);
-    exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
-    append_line(&init.store, r#"{"v":2,"id":"local-x"}"#);
-
-    // 1. Make events/<own> unreadable (EACCES on symlink_metadata): merge must return Io and
-    // NEVER treat the segment as missing or overwrite local A+X with remote A.
-    let own_dir = init
-        .store
-        .dir()
-        .join("events")
-        .join(init.binding.replica.as_str());
-    let seg_path = own_dir.join("000001.jsonl");
-    let before = std::fs::read(&seg_path).unwrap();
-    std::fs::set_permissions(&own_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let merge_res = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never);
-    std::fs::set_permissions(&own_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let merge_err = merge_res.unwrap_err();
-    assert!(
-        matches!(merge_err, Error::Store(beadroll_store::Error::Io(_))),
-        "{merge_err}"
-    );
-    assert_eq!(std::fs::read(&seg_path).unwrap(), before);
-
-    // 2. Make sync.git/refs/beads/fetch unwritable: fetch must fail with GitError (not
-    // RemoteUnreachable) and preserve publication-dirty on disk.
-    let fetch_dir = init.store.sync_git_dir().join("refs/beads/fetch");
-    std::fs::create_dir_all(&fetch_dir).unwrap();
-    let dirty_path = init.store.dir().join(layout::BOARD_PUBLICATION_DIRTY);
-    let _ = std::fs::remove_file(&dirty_path);
-    std::fs::set_permissions(&fetch_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
-    let fetch_res = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never);
-    std::fs::set_permissions(&fetch_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let fetch_err = fetch_res.unwrap_err();
-    assert!(matches!(fetch_err, Error::GitError(_)), "{fetch_err}");
-    assert!(dirty_path.exists());
 }

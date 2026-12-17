@@ -64,6 +64,8 @@ mod tests_invalidation;
 #[cfg(test)]
 mod tests_oversized;
 #[cfg(test)]
+mod tests_permissions;
+#[cfg(test)]
 mod tests_races;
 #[cfg(test)]
 mod tests_recovery;

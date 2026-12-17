@@ -41,6 +41,7 @@ pub struct RootEntry {
     pub oid: Oid,
     pub walked_entries: usize,
     pub walked_path_bytes: usize,
+    pub walked_raw_bytes: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -183,6 +184,7 @@ pub(super) fn walk_tree_with_limits<E>(
         entries: 0,
         path_bytes: 0,
         raw_bytes: 0,
+        next_root_index: 1,
         non_canonical: false,
     };
     listing.walk(root.data, limits)?;
@@ -200,8 +202,11 @@ struct PendingRoot {
     mode: u32,
     name: Vec<u8>,
     oid: Oid,
+    root_index: usize,
     start_entries: usize,
     start_path_bytes: usize,
+    start_raw_bytes: usize,
+    shared_raw_bytes: usize,
 }
 
 struct Frame {
@@ -213,7 +218,7 @@ struct Frame {
 struct Listing<F> {
     read_tree: F,
     format: ObjectFormat,
-    trees: HashMap<Oid, Rc<ParsedTree>>,
+    trees: HashMap<Oid, (Rc<ParsedTree>, usize)>,
     rows: Vec<TreeEntry>,
     subtrees: HashMap<Vec<u8>, Oid>,
     duplicate_subtrees: Vec<Vec<u8>>,
@@ -222,6 +227,7 @@ struct Listing<F> {
     entries: usize,
     path_bytes: usize,
     raw_bytes: usize,
+    next_root_index: usize,
     non_canonical: bool,
 }
 
@@ -285,6 +291,8 @@ impl<E, F: FnMut(&Oid, usize) -> Result<Object, WalkError<E>>> Listing<F> {
                 walked_entries: 1usize.saturating_add(self.entries - root.start_entries),
                 walked_path_bytes: dir_bytes
                     .saturating_add(self.path_bytes - root.start_path_bytes),
+                walked_raw_bytes: (self.raw_bytes - root.start_raw_bytes)
+                    .saturating_add(root.shared_raw_bytes),
             });
         }
     }
@@ -295,9 +303,16 @@ impl<E, F: FnMut(&Oid, usize) -> Result<Object, WalkError<E>>> Listing<F> {
         prefix_len: usize,
         depth: usize,
         limits: TreeWalkLimits,
+        active_root: Option<&mut PendingRoot>,
     ) -> Result<Rc<ParsedTree>, WalkError<E>> {
-        if let Some(cached) = self.trees.get(&oid) {
+        if let Some((cached, last_root)) = self.trees.get_mut(&oid) {
             let cached = Rc::clone(cached);
+            if let Some(root) = active_root
+                && *last_root != root.root_index
+            {
+                *last_root = root.root_index;
+                root.shared_raw_bytes = root.shared_raw_bytes.saturating_add(cached.raw.len());
+            }
             self.charge_frame(&cached, prefix_len, depth, limits)?;
             return Ok(cached);
         }
@@ -323,7 +338,8 @@ impl<E, F: FnMut(&Oid, usize) -> Result<Object, WalkError<E>>> Listing<F> {
         let parsed = Rc::new(parse_tree(object.data, self.format, child_budget)?);
         self.non_canonical |= parsed.non_canonical;
         self.charge_frame(&parsed, prefix_len, depth, limits)?;
-        self.trees.insert(oid, Rc::clone(&parsed));
+        let root_index = active_root.map_or(0, |root| root.root_index);
+        self.trees.insert(oid, (Rc::clone(&parsed), root_index));
         Ok(parsed)
     }
 
@@ -376,18 +392,24 @@ impl<E, F: FnMut(&Oid, usize) -> Result<Object, WalkError<E>>> Listing<F> {
                         oid: oid.clone(),
                         walked_entries: 1,
                         walked_path_bytes: name.len(),
+                        walked_raw_bytes: 0,
                     });
                 }
                 self.rows.push(TreeEntry { mode, path, oid });
                 continue;
             }
             if depth == 1 {
+                let root_index = self.next_root_index;
+                self.next_root_index += 1;
                 active_root = Some(PendingRoot {
                     mode,
                     name: name.to_vec(),
                     oid: oid.clone(),
+                    root_index,
                     start_entries: self.entries,
                     start_path_bytes: self.path_bytes,
+                    start_raw_bytes: self.raw_bytes,
+                    shared_raw_bytes: 0,
                 });
             }
             let mut subtree_non_canonical = zero_padded;
@@ -401,7 +423,8 @@ impl<E, F: FnMut(&Oid, usize) -> Result<Object, WalkError<E>>> Listing<F> {
             }
             let subtree_path = path.clone();
             path.push(b'/');
-            let tree = self.load_subtree(oid, path.len(), depth + 1, limits)?;
+            let tree =
+                self.load_subtree(oid, path.len(), depth + 1, limits, active_root.as_mut())?;
             if subtree_non_canonical || tree.non_canonical {
                 self.non_canonical_subtrees.push(subtree_path);
             }
