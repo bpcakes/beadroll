@@ -191,6 +191,7 @@ pub(super) fn create_args(ns: &Namespace) -> commands::CreateArgs {
         labels: ns.texts("labels").to_vec(),
         deps: ns.texts("deps").to_vec(),
         silent: ns.flag("silent"),
+        if_absent: ns.flag("if_absent"),
         network: network(ns),
         lookup: lookup(ns),
     }
@@ -198,7 +199,13 @@ pub(super) fn create_args(ns: &Namespace) -> commands::CreateArgs {
 
 pub(super) fn transition_args(ns: &Namespace) -> Result<commands::TransitionArgs, WriteError> {
     Ok(commands::TransitionArgs {
-        ids: ns.texts("ids").to_vec(),
+        ids: owned(ns, "id")
+            .into_iter()
+            .chain(ns.texts("ids").iter().cloned())
+            .collect(),
+        link: owned(ns, "of")
+            .map(commands::CloseLink::DuplicateOf)
+            .or_else(|| owned(ns, "with").map(commands::CloseLink::SupersededBy)),
         reason: owned(ns, "reason"),
         expect_owner: owned(ns, "expect_owner"),
         asked: ns.asked()?,

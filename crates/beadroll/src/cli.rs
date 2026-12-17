@@ -363,7 +363,7 @@ fn dispatch(
         WorkspaceCommand::Create => commands::create(ctx, &create_args(ns))?,
         WorkspaceCommand::Update => commands::update(ctx, &update_args(ns)?)?,
         WorkspaceCommand::SetState => commands::set_state(ctx, &set_state_args(ns))?,
-        WorkspaceCommand::Close => {
+        WorkspaceCommand::Close | WorkspaceCommand::Duplicate | WorkspaceCommand::Supersede => {
             commands::transition(ctx, Transition::Close, &transition_args(ns)?)?
         }
         WorkspaceCommand::Reopen => {

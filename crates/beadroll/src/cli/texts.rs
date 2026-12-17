@@ -67,6 +67,7 @@ const COMMANDS: &[Row<'static>] = &[
         "close ID -r REASON",
         "finish: ends your claim and publishes at once",
     ),
+    row("", "duplicate ID --of CANON   supersede OLD --with NEW", ""),
     row(
         "",
         "release ID   takeover ID -r REASON   reopen ID   delete ID -r REASON",
@@ -77,6 +78,7 @@ const COMMANDS: &[Row<'static>] = &[
         "create TITLE [-t TYPE] [-p 0-4] [--parent P] [--deps blocks:ID] [-l LABEL]",
         "",
     ),
+    row("", "create TITLE --external-ref KEY --if-absent", ""),
     row(
         "",
         "dep add A B [--type blocks|parent-child]   dep remove A B   lint",
@@ -297,6 +299,10 @@ clone and machine of this repository, stored outside the working tree, never on 
 
 pub(crate) const CREATE_EPILOG: &[Block<'static>] = &[
     Block::Text("A new issue is an open task at priority 2 unless -s, -t or -p say otherwise."),
+    Block::Text(
+        "--if-absent checks the local tracker for an exact external reference match. It returns \
+         the smallest live ID without writing. After syncing, use bead lint to find duplicates.",
+    ),
     Block::Text(
         "--deps names the issues the new one depends on. ISSUE (or blocks:ISSUE) keeps it from \
          being ready until ISSUE is done: closed or deleted. Another type, such as \

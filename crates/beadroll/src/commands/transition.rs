@@ -1,5 +1,6 @@
 mod feedback;
 mod guarded;
+mod plan;
 mod render;
 
 use std::collections::{HashMap, HashSet};
@@ -20,6 +21,8 @@ use beadroll_sync::{NetworkMode, Tx, writing_spent};
 use self::feedback::{
     append_close_feedback, apply_close_feedback, finalize_close_feedback, has_close_candidates,
 };
+pub(crate) use self::plan::CloseLink;
+use self::plan::{Plan, plan};
 use self::render::{RowState, TransitionItem, TransitionWords, answer, items_of, left_as_they_are};
 use super::publish::{
     TrackedEmit, Verification, VerifySpec, publish_and_verify, stale_note, status_conflict_note,
@@ -32,6 +35,7 @@ use super::{
 pub(crate) struct TransitionArgs {
     pub(crate) ids: Vec<OsString>,
     pub(crate) reason: Option<OsString>,
+    pub(crate) link: Option<CloseLink>,
     pub(crate) expect_owner: Option<OsString>,
     pub(crate) asked: String,
     pub(crate) recursive: bool,
@@ -39,12 +43,6 @@ pub(crate) struct TransitionArgs {
     pub(crate) network: NetworkMode,
     pub(crate) remote: Option<OsString>,
     pub(crate) lookup: Lookup,
-}
-
-struct Plan {
-    issues: Vec<EventId>,
-    left: Vec<EventId>,
-    unknown: Option<Failure>,
 }
 
 struct WrittenTransition {
@@ -134,7 +132,7 @@ pub(crate) fn transition(
         return guarded::transition(ctx, op, args, &targets, owner);
     }
     let (mut written, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
-        write_transition(tx, ctx, op, words, args, &targets, expected.as_deref())
+        write_transition(tx, ctx, op, args, &targets, expected.as_deref())
     })?;
     let should_publish = written.ended
         || !written.changed.is_empty()
@@ -150,7 +148,7 @@ pub(crate) fn transition(
             publish_and_verify(ctx.ws, args.network, args.remote.as_deref(), spent, &spec)?;
         let warning = verified.warning().map(str::to_owned);
         if let Some(st) = &verified.reloaded {
-            written.items = items_of(st, &written.plan.issues)?;
+            written.items = items_of(st, &written.plan)?;
             refresh_rows(st, &mut written, words.status);
         }
         collect_verify_notes(op, words, &mut written, &verified.checks, &mut notes);
@@ -262,7 +260,6 @@ fn write_transition(
     tx: &mut Tx<'_>,
     ctx: &Context<'_>,
     op: Transition,
-    words: TransitionWords,
     args: &TransitionArgs,
     targets: &[IssueRef],
     expected: Option<&str>,
@@ -287,6 +284,11 @@ fn write_transition(
     } else {
         None
     };
+    if !args.force
+        && let Some(link) = &plan.link
+    {
+        refuse_foreign_claim(resolve_uid(st, link.other)?, &me)?;
+    }
     if args.recursive && !args.force {
         let subtree: Vec<EventId> = plan.issues.iter().chain(&plan.left).copied().collect();
         refuse_claimed(st, &subtree, &me)?;
@@ -310,8 +312,11 @@ fn write_transition(
             }
             unwritten.clear();
         }
-        match decide(tx.state()?, uid, op, words.status, args, &me, &mut decided) {
+        match decide(tx.state()?, uid, op, &plan, args, &me, &mut decided) {
             Ok(Some(data)) => {
+                if let Some(link) = &plan.link {
+                    tx.emit(OpName::DepAdd, Some(link.from), link.data(), None)?;
+                }
                 unwritten.insert(uid);
                 events.push((uid, data));
             }
@@ -338,7 +343,7 @@ fn write_transition(
         .filter_map(|(uid, &row)| (row == RowState::Changed).then_some(uid))
         .collect();
     let tracked = decided.tracked();
-    let items = items_of(after_st, &plan.issues)?;
+    let items = items_of(after_st, &plan)?;
     Ok(WrittenTransition {
         items,
         ended: decided.ended,
@@ -393,7 +398,7 @@ fn decide(
     st: &State,
     uid: EventId,
     op: Transition,
-    status: &str,
+    plan: &Plan,
     args: &TransitionArgs,
     me: &Label,
     decided: &mut Decided,
@@ -403,13 +408,13 @@ fn decide(
         refuse_foreign_claim(issue, me)?;
     }
     let claim = op.claim_id(issue, me);
-    let data = Payload::ending(args.reason.as_deref(), claim);
+    let data = plan.ending(args, claim);
     if claim.is_some() {
         decided.record_named(uid);
     }
     decided.ended =
         decided.ended || issue.claim().is_some() || (op.names_claim() && ended_by(issue, me));
-    let settled = already(st, issue, status);
+    let settled = already(st, issue, op.words().status);
     decided.rows.push(if settled {
         RowState::Already
     } else {
@@ -420,39 +425,6 @@ fn decide(
     }
     encodable(data.valid)?;
     Ok(Some(data.values))
-}
-
-fn plan(st: &State, targets: &[IssueRef], args: &TransitionArgs) -> Result<Plan, Failure> {
-    let mut plan = Plan {
-        issues: Vec::new(),
-        left: Vec::new(),
-        unknown: None,
-    };
-    if !args.recursive {
-        for target in targets {
-            match target.resolve(st) {
-                Ok(issue) => plan.issues.push(issue.uid()),
-                Err(unknown) => {
-                    plan.unknown = Some(unknown);
-                    break;
-                }
-            }
-        }
-        return Ok(plan);
-    }
-    let named = IssueRef::resolve_uids(targets, st)?;
-    for uid in st.subtrees_leaf_up(&named) {
-        let beneath = !named.contains(&uid);
-        let done = st.issue(uid).is_none_or(|issue| {
-            issue.status() == status::TOMBSTONE || already(st, issue, status::CLOSED)
-        });
-        if beneath && done {
-            plan.left.push(uid);
-        } else {
-            plan.issues.push(uid);
-        }
-    }
-    Ok(plan)
 }
 
 fn refuse_claimed(st: &State, issues: &[EventId], me: &Label) -> Result<(), Failure> {

@@ -144,6 +144,13 @@ impl Criteria<'_> {
     }
 }
 
+pub(super) fn external_ref(issue: &Issue) -> Result<Option<&str>, Failure> {
+    Ok(issue
+        .read_field(Field::ExternalRef)?
+        .and_then(Value::as_str)
+        .filter(|key| !beadroll_core::text::strip(key).is_empty()))
+}
+
 pub(super) fn acceptance_candidates(st: &State, scope: Option<&BTreeSet<EventId>>) -> Vec<EventId> {
     st.issues()
         .filter(|issue| {

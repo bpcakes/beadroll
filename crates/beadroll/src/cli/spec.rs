@@ -5,9 +5,9 @@ use crate::commands::{
     SEARCH_FIELDS, TREE_FIELDS,
 };
 use args::{
-    BLOCKED, CLAIM, CLOSE, COMMENTS, CONTEXT, CREATE, DEP, DIFF, EXPORT, HELP, IMPORT, INIT, LIST,
-    LOG, MACHINES, PRIME, READY, RECAP, RECLAIM, RELEASE, RESOLVE, SCHEMA, SEARCH, SET_STATE, SHOW,
-    STALE, STATS, SYNC, TAKEOVER, TRANSITION, TREE, UPDATE,
+    BLOCKED, CLAIM, CLOSE, COMMENTS, CONTEXT, CREATE, DEP, DIFF, DUPLICATE, EXPORT, HELP, IMPORT,
+    INIT, LIST, LOG, MACHINES, PRIME, READY, RECAP, RECLAIM, RELEASE, RESOLVE, SCHEMA, SEARCH,
+    SET_STATE, SHOW, STALE, STATS, SUPERSEDE, SYNC, TAKEOVER, TRANSITION, TREE, UPDATE,
 };
 
 mod args;
@@ -282,7 +282,7 @@ impl CommandSpec {
     }
 }
 
-pub(crate) const COMMANDS: [CommandSpec; 39] = [
+pub(crate) const COMMANDS: [CommandSpec; 41] = [
     workspace(
         WorkspaceCommand::Init,
         "create the tracker for this repository",
@@ -335,6 +335,16 @@ pub(crate) const COMMANDS: [CommandSpec; 39] = [
         &[],
     ),
     workspace(WorkspaceCommand::Close, "close issues", CLOSE),
+    workspace(
+        WorkspaceCommand::Duplicate,
+        "link a duplicate to its canonical issue and close it",
+        DUPLICATE,
+    ),
+    workspace(
+        WorkspaceCommand::Supersede,
+        "link a replacement to the old issue and close the old issue",
+        SUPERSEDE,
+    ),
     workspace(WorkspaceCommand::Reopen, "reopen issues", TRANSITION),
     workspace(WorkspaceCommand::Delete, "delete issues", TRANSITION),
     workspace(
@@ -412,7 +422,7 @@ pub(crate) const COMMANDS: [CommandSpec; 39] = [
     ),
     workspace(
         WorkspaceCommand::Lint,
-        "open work without acceptance criteria, and dimension label checks",
+        "check acceptance criteria, dimension labels, and duplicate external references",
         &[],
     ),
     workspace(

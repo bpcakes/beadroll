@@ -1,7 +1,6 @@
 use std::ffi::OsStr;
 
-use beadroll_core::id::EventId;
-use beadroll_core::json::Value;
+use beadroll_core::json::{Fields, Value};
 use beadroll_core::query::EpicProgress;
 use beadroll_core::state::State;
 use beadroll_core::view::Brief;
@@ -22,8 +21,25 @@ pub(super) struct TransitionWords {
     pub(super) past: &'static str,
 }
 
+struct Link {
+    from: String,
+    to: String,
+    kind: &'static str,
+}
+
+impl From<Link> for Value {
+    fn from(link: Link) -> Value {
+        Fields::new()
+            .with("issue_id", link.from)
+            .with("depends_on_id", link.to)
+            .with("type", link.kind)
+            .into_value()
+    }
+}
+
 pub(super) struct TransitionItem {
     pub(super) brief: Brief,
+    link: Option<Link>,
     pub(super) unpublished: Option<String>,
     pub(super) superseded: Option<String>,
     pub(super) unchanged: Option<String>,
@@ -35,6 +51,7 @@ impl From<TransitionItem> for Value {
     fn from(item: TransitionItem) -> Value {
         item.brief
             .into_fields()
+            .with_some("link", item.link)
             .with_some("unpublished", item.unpublished)
             .with_some("superseded", item.superseded)
             .with_some("unchanged", item.unchanged)
@@ -44,12 +61,20 @@ impl From<TransitionItem> for Value {
     }
 }
 
-pub(super) fn items_of(st: &State, issues: &[EventId]) -> Result<Vec<TransitionItem>, Failure> {
-    issues
+pub(super) fn items_of(st: &State, plan: &super::Plan) -> Result<Vec<TransitionItem>, Failure> {
+    plan.issues
         .iter()
         .map(|uid| {
             Ok(TransitionItem {
                 brief: st.brief(resolve_uid(st, *uid)?),
+                link: match &plan.link {
+                    Some(link) => Some(Link {
+                        from: resolve_uid(st, link.from)?.key().to_owned(),
+                        to: resolve_uid(st, link.to)?.key().to_owned(),
+                        kind: link.kind,
+                    }),
+                    None => None,
+                },
                 unpublished: None,
                 superseded: None,
                 unchanged: None,
@@ -117,6 +142,12 @@ pub(super) fn answer(
             ))
         })
         .collect();
+    if let Some(link) = items.first().and_then(|item| item.link.as_ref()) {
+        lines.push(Line::from(format!(
+            "{} {} {}",
+            link.from, link.kind, link.to
+        )));
+    }
     lines.extend(
         notes
             .into_iter()

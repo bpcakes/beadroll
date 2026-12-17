@@ -11,10 +11,11 @@ use beadroll_core::view::Detail;
 use beadroll_sync::{NetworkMode, Tx, writing_spent};
 
 use super::publish::{VerifySpec, publish_and_verify};
+use super::select::external_ref;
 use super::{
-    ContentArgs, Context, Failure, IssueRef, Line, Lookup, Payload, Reply, StatusOf, TextValidity,
-    Tone, arg_text, arg_texts, edge_data, encodable, field_args, holds_nothing, need_tracker,
-    rpartition, split_args, split_comma_operands,
+    ContentArgs, Context, Failure, IssueRef, Line, Lookup, OutputMode, Payload, Reply, StatusOf,
+    TextValidity, Tone, arg_text, arg_texts, edge_data, encodable, field_args, holds_nothing,
+    need_tracker, rpartition, split_args, split_comma_operands,
 };
 
 #[derive(Default)]
@@ -25,6 +26,7 @@ pub(crate) struct CreateArgs {
     pub(crate) labels: Vec<OsString>,
     pub(crate) deps: Vec<OsString>,
     pub(crate) silent: bool,
+    pub(crate) if_absent: bool,
     pub(crate) network: NetworkMode,
     pub(crate) lookup: Lookup,
 }
@@ -33,6 +35,11 @@ struct CreatedDetail {
     key: String,
     title: String,
     detail: Detail,
+}
+
+enum Creation {
+    New(Box<WrittenIssue>),
+    Existing(Reply),
 }
 
 struct WrittenIssue {
@@ -91,6 +98,22 @@ impl From<CreatedResult> for Value {
 }
 
 pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Reply, Failure> {
+    let reference = if args.if_absent {
+        let key = args
+            .fields
+            .external_ref
+            .as_deref()
+            .filter(|key| !holds_nothing(key))
+            .ok_or_else(|| {
+                Failure::new(
+                    Code::Usage,
+                    "--if-absent requires a non-empty --external-ref",
+                )
+            })?;
+        Some(super::text(key)?)
+    } else {
+        None
+    };
     let title = [&args.title, &args.title_pos]
         .into_iter()
         .flatten()
@@ -112,9 +135,20 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Reply, Fail
         ));
     }
     let refs = parse_refs(args)?;
-    let (written, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
+    let (creation, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
+        if let Some(key) = reference.as_deref()
+            && let Some(reply) = existing(tx, key, args, ctx.output)?
+        {
+            return Ok(Creation::Existing(reply));
+        }
         write_issue(tx, args, &refs, &fields)
+            .map(Box::new)
+            .map(Creation::New)
     })?;
+    let written = match creation {
+        Creation::New(written) => *written,
+        Creation::Existing(reply) => return Ok(reply.wrote_in(spent).settled()),
+    };
     if refs.parent.is_none() {
         return Ok(answer(args, written.shown, None).wrote_in(spent));
     }
@@ -138,6 +172,42 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Reply, Fail
             .push(Line::toned(Tone::Warning, warning.clone()));
     }
     outcome.after_its_publish(ctx.ws, warning.as_deref())
+}
+
+fn existing(
+    tx: &mut Tx<'_>,
+    key: &str,
+    args: &CreateArgs,
+    output: OutputMode,
+) -> Result<Option<Reply>, Failure> {
+    let st = tx.state()?;
+    need_tracker(st)?;
+    let mut found: Option<&Issue> = None;
+    for issue in st.issues() {
+        if external_ref(issue)? == Some(key)
+            && !st.is_done(issue)
+            && found.is_none_or(|other| issue.key() < other.key())
+        {
+            found = Some(issue);
+        }
+    }
+    let Some(issue) = found else {
+        return Ok(None);
+    };
+    let id = issue.key().to_owned();
+    let line = if args.silent {
+        id.clone()
+    } else {
+        format!("Returning existing issue {id}: {}", issue.title())
+    };
+    let fields = if output == OutputMode::Json && !args.silent {
+        let uid = issue.uid();
+        shown(tx.hydrate([uid])?, uid)?.detail.into_fields()
+    } else {
+        Fields::new().with("id", id)
+    };
+    let result = fields.with("existing", true).into_value();
+    Ok(Some(Reply::new(result, vec![line])))
 }
 
 fn answer(args: &CreateArgs, shown: CreatedDetail, warning: Option<String>) -> Reply {

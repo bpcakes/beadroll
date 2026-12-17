@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 
+use beadroll_core::op::OpName;
 use beadroll_core::state::State;
 use beadroll_store::view_after_write;
 use beadroll_sync::{Coordinated, coordinated_until_answered_with_state};
 
 use super::{
-    Context, Failure, IssueRef, Payload, Plan, Reply, RowState, Transition, TransitionArgs,
+    Context, Failure, IssueRef, Plan, Reply, RowState, Transition, TransitionArgs,
     WrittenTransition, apply_close_feedback, encodable, items_of, need_tracker, plan,
     refuse_claimed, render, resolve_uid,
 };
@@ -79,10 +80,16 @@ pub(super) fn transition(
             if !args.force {
                 refuse_claimed(st, &prepared.changed, &me)?;
                 refuse_claimed(st, &prepared.plan.left, &me)?;
+                if let Some(link) = &prepared.plan.link {
+                    super::refuse_foreign_claim(resolve_uid(st, link.other)?, &me)?;
+                }
+            }
+            if let Some(link) = &prepared.plan.link {
+                emitter.emit(OpName::DepAdd, Some(link.from), link.data(), None)?;
             }
             for &uid in &prepared.changed {
                 let claim = op.claim_id(resolve_uid(st, uid)?, &me);
-                let data = Payload::ending(args.reason.as_deref(), claim);
+                let data = prepared.plan.ending(args, claim);
                 encodable(data.valid)?;
                 emitter.emit(op.op(), Some(uid), data.values, None)?;
             }
@@ -99,10 +106,18 @@ pub(super) fn transition(
                 state_before_attempt(ctx.ws, first.id)?.ok_or_else(unresolved_attempt_targets)?;
             let prepared = prepare(&past, op, args, targets, owner)
                 .map_err(|_| unresolved_attempt_targets())?;
+            let link = prepared
+                .plan
+                .link
+                .as_ref()
+                .map(|link| (link.from, OpName::DepAdd));
+            let expected = link
+                .into_iter()
+                .chain(prepared.changed.iter().map(|&uid| (uid, op.op())));
             if !events
                 .iter()
                 .map(|event| (event.issue, event.op))
-                .eq(prepared.changed.iter().map(|&uid| (uid, op.op())))
+                .eq(expected)
             {
                 return Err(unresolved_attempt_targets());
             }
@@ -110,7 +125,7 @@ pub(super) fn transition(
         }
     };
     let st = view_after_write(ctx.ws, written, &[])?;
-    result.items = items_of(&st, &result.plan.issues)?;
+    result.items = items_of(&st, &result.plan)?;
     apply_close_feedback(&st, &mut result, &HashSet::new());
     Ok(render(op, args, result, Vec::new())
         .answered_from(st)

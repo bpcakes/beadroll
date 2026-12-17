@@ -271,6 +271,9 @@ fn argument(spec: &ArgSpec, all_longs: Option<&[(LongOwner, &'static str)]>) -> 
         (_, Nargs::One) if positional => arg.action(ArgAction::Set).required(true),
         _ => arg.action(ArgAction::Set),
     };
+    if spec.required && spec.is_issue_ref() {
+        arg = arg.required(true);
+    }
     if spec.allows_hyphen_values() {
         arg = arg.allow_hyphen_values(true);
     }
