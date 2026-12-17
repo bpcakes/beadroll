@@ -10,8 +10,8 @@ use beadroll_core::json::{self, Fields, Format};
 use beadroll_core::projection::Projection;
 use beadroll_core::published::{JournalPath, MANIFEST};
 use beadroll_git::{
-    Ended, KillScope, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, Oid, PushOutcome, blob_tree_id,
-    push_outcome,
+    Ended, KillScope, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, Oid, PushOutcome, RootEntry,
+    blob_tree_id, push_outcome,
 };
 use beadroll_store::{
     AttemptPayload, Fired, encode_events, hex_token, layout, relative, repair_tail, segment_files,
@@ -184,6 +184,47 @@ impl Link<'_> {
         self.make_tree(rows)
     }
 
+    pub(super) fn events_tree_for_board(
+        &mut self,
+        blobs: &BTreeMap<String, Oid>,
+        extras: &[RootEntry],
+    ) -> Result<Oid, Error> {
+        let mut folders: Folders<'_> = BTreeMap::new();
+        for (path, sha) in blobs {
+            let Some(parsed) = JournalPath::canonical(path)
+                .filter(|parsed| parsed.kind == JournalOrder::Sequenced)
+            else {
+                return Err(Error::Validation(format!(
+                    "{path} is not a canonical board segment"
+                )));
+            };
+            folders
+                .entry(parsed.replica)
+                .or_default()
+                .entry(parsed.kind)
+                .or_default()
+                .push((parsed.file, sha));
+        }
+        check_publish_tree_budget_with_extras(
+            blobs,
+            &folders,
+            extras,
+            MAX_TREE_ENTRIES,
+            MAX_TREE_PATH_BYTES,
+        )?;
+        let mut rows = String::new();
+        for (replica, groups) in &folders {
+            let entries = blob_entries(
+                groups
+                    .get(&JournalOrder::Sequenced)
+                    .map_or(&[], Vec::as_slice),
+            );
+            let tree = self.make_tree(entries)?;
+            rows.push_str(&format!("040000 tree {tree}\t{replica}\n"));
+        }
+        self.make_tree(rows)
+    }
+
     pub fn publish(
         &mut self,
         tip: Option<&Oid>,
@@ -286,9 +327,18 @@ impl Link<'_> {
     }
 }
 
+#[cfg(test)]
 fn published_tree_size(
     blobs: &BTreeMap<String, Oid>,
     folders: &Folders<'_>,
+) -> Option<(usize, usize)> {
+    published_tree_size_with_extras(blobs, folders, &[])
+}
+
+pub(crate) fn published_tree_size_with_extras(
+    blobs: &BTreeMap<String, Oid>,
+    folders: &Folders<'_>,
+    extras: &[RootEntry],
 ) -> Option<(usize, usize)> {
     // Top-level entries: "events/" directory + "manifest.json" blob.
     let mut entries = 2usize;
@@ -313,6 +363,10 @@ fn published_tree_size(
         entries = entries.checked_add(1)?;
         path_bytes = path_bytes.checked_add(path.len())?;
     }
+    for extra in extras {
+        entries = entries.checked_add(extra.walked_entries)?;
+        path_bytes = path_bytes.checked_add(extra.walked_path_bytes)?;
+    }
     Some((entries, path_bytes))
 }
 
@@ -322,7 +376,17 @@ fn check_publish_tree_budget(
     max_entries: usize,
     max_path_bytes: usize,
 ) -> Result<(), Error> {
-    let over_budget = match published_tree_size(blobs, folders) {
+    check_publish_tree_budget_with_extras(blobs, folders, &[], max_entries, max_path_bytes)
+}
+
+pub(crate) fn check_publish_tree_budget_with_extras(
+    blobs: &BTreeMap<String, Oid>,
+    folders: &Folders<'_>,
+    extras: &[RootEntry],
+    max_entries: usize,
+    max_path_bytes: usize,
+) -> Result<(), Error> {
+    let over_budget = match published_tree_size_with_extras(blobs, folders, extras) {
         Some((entries, path_bytes)) => entries > max_entries || path_bytes > max_path_bytes,
         None => true,
     };

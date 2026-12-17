@@ -3,8 +3,11 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use beadroll_core::published::JournalPath;
-use beadroll_git::{Hasher, Oid, WriteError};
-use beadroll_store::{FileKey, Memo, REMOTE_REF, claim_files, claim_keys, relative, segment_files};
+use beadroll_git::{Hasher, IoError, ObjectFormat, Oid, WriteError};
+use beadroll_store::{
+    FileKey, Memo, REMOTE_REF, claim_files, claim_keys, git_blob_oid_of_path, relative,
+    segment_files,
+};
 
 use super::Link;
 use crate::error::Error;
@@ -88,6 +91,72 @@ impl Link<'_> {
         Ok(blobs)
     }
 
+    pub(crate) fn local_board_blobs(
+        &mut self,
+        for_tree: BlobUse,
+        object_format: ObjectFormat,
+    ) -> Result<BTreeMap<String, (Oid, u64)>, Error> {
+        let ws = self.ws;
+        let segments = segment_files(ws)?;
+        let entries: Vec<(&Path, String, Option<FileKey>)> = segments
+            .iter()
+            .filter_map(|file| {
+                let name = relative(ws, file);
+                JournalPath::is_canonical_segment(&name)
+                    .then(|| (file.as_path(), name, FileKey::of(file)))
+            })
+            .collect();
+        let present: BTreeSet<&str> = entries.iter().map(|(_, name, _)| name.as_str()).collect();
+        let memo = self.memo.get_or_insert_with(|| Memo::load(ws));
+        memo.retain(|name| present.contains(name));
+        let mut blobs = BTreeMap::new();
+        let mut unknown = Vec::new();
+        for (file, name, key) in entries {
+            let remembered = key.as_ref().and_then(|key| {
+                let blob = memo.blob(&name, key)?;
+                (for_tree == BlobUse::Comparison || self.known.contains_blob(&name, blob))
+                    .then(|| (blob.to_owned(), key.byte_len()))
+            });
+            match remembered {
+                Some(entry) => {
+                    blobs.insert(name, entry);
+                }
+                None => unknown.push((file, name, key)),
+            }
+        }
+        if unknown.is_empty() {
+            return Ok(blobs);
+        }
+        if for_tree == BlobUse::Comparison {
+            for (file, name, key) in unknown {
+                let (len, sha) = git_blob_oid_of_path(object_format, file)?;
+                if let Some(key) = key.filter(|key| key.byte_len() == len) {
+                    self.memo().hashed(&name, key, &sha);
+                }
+                blobs.insert(name, (sha, len));
+            }
+            return Ok(blobs);
+        }
+        let paths: Vec<&Path> = unknown.iter().map(|(file, ..)| *file).collect();
+        let shas = self.hash_files(&paths)?;
+        for ((file, name, _), sha) in unknown.into_iter().zip(shas) {
+            let key = FileKey::of(file);
+            let len = match key {
+                Some(key) => {
+                    self.memo().hashed(&name, key, &sha);
+                    key.byte_len()
+                }
+                None => std::fs::metadata(file)
+                    .map_err(|err| IoError::at(&err, file))?
+                    .len(),
+            };
+            self.hashed.push(name.clone());
+            self.known.made_blob(sha.clone());
+            blobs.insert(name, (sha, len));
+        }
+        Ok(blobs)
+    }
+
     fn hash_files(&mut self, paths: &[&Path]) -> Result<Vec<Oid>, Error> {
         match self.helpers.hasher.hash(paths) {
             Ok(shas) => Ok(shas),
@@ -137,6 +206,17 @@ impl Link<'_> {
         }
     }
 
+    pub(super) fn make_tree_z(&mut self, entries: Vec<u8>) -> Result<Oid, Error> {
+        match self.helpers.raw_trees.make(&entries) {
+            Ok(tree) => Ok(tree),
+            Err(WriteError::Rejected) => Err(Error::GitError("invalid mktree -z input".into())),
+            Err(error) => {
+                allow_fallback(error)?;
+                self.git_oid(&[OsStr::new("mktree"), OsStr::new("-z")], Some(entries))
+            }
+        }
+    }
+
     pub(super) fn keep_fetched(&mut self, tip: &Oid, mine: &str) -> Result<(), Error> {
         match self.helpers.refs.apply(&[
             format!("update {REMOTE_REF} {tip}"),
@@ -150,7 +230,7 @@ impl Link<'_> {
         Ok(())
     }
 
-    pub(super) fn keep_published(&mut self, commit: &Oid) -> Result<(), Error> {
+    pub(crate) fn keep_published(&mut self, commit: &Oid) -> Result<(), Error> {
         match self
             .helpers
             .refs

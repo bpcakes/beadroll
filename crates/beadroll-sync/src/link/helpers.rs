@@ -1,4 +1,4 @@
-use beadroll_git::{Env, Hasher, Objects, Refs, SessionError, Trees};
+use beadroll_git::{Env, Hasher, Objects, RawTrees, Refs, SessionError, Trees};
 
 use crate::Error;
 
@@ -15,6 +15,7 @@ pub(super) struct Helpers {
     pub objects: Objects,
     pub hasher: Hasher,
     pub trees: Trees,
+    pub raw_trees: RawTrees,
     pub refs: Refs,
 }
 
@@ -24,6 +25,7 @@ impl Helpers {
             objects: Objects::new(env),
             hasher: Hasher::new(env),
             trees: Trees::new(env),
+            raw_trees: RawTrees::new(env),
             refs: Refs::new(env),
         }
     }
@@ -31,6 +33,7 @@ impl Helpers {
     pub(super) fn before_fetch(&mut self) {
         self.hasher.stop();
         self.trees.stop();
+        self.raw_trees.stop();
     }
 
     pub(super) fn after_fetch(&mut self) -> Result<(), Error> {

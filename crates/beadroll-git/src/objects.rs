@@ -11,7 +11,8 @@ use crate::session::{Process, SessionError, git_client};
 
 pub use walk::{
     MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, MAX_TREE_RAW_BYTES, REGULAR_BLOB,
-    TreeEntry, TreeListing, WalkError, list_tree_with_subtrees, walk_tree_with_subtrees,
+    RootEntry, TreeEntry, TreeListing, WalkError, list_tree_with_subtrees, tree_mode_to_mktree,
+    walk_tree_with_subtrees,
 };
 #[cfg(test)]
 use walk::{TreeWalkLimits, list_tree, parse_tree_entries, walk_tree_with_limits};
@@ -61,6 +62,10 @@ git_client!(Objects, "cat-file", "--batch-command");
 impl Objects {
     pub fn name(&mut self, name: &str) -> Result<Oid, ReadError> {
         self.ask("info", name, |_, header| Ok(header.oid))
+    }
+
+    pub fn header(&mut self, name: &str) -> Result<ObjectHeader, ReadError> {
+        self.ask("info", name, |_, header| Ok(header))
     }
 
     pub fn get(&mut self, name: &str) -> Result<Object, ReadError> {

@@ -1,0 +1,292 @@
+use std::collections::{BTreeMap, HashSet};
+use std::ffi::OsStr;
+
+use beadroll_core::board::BoardManifest;
+use beadroll_core::published::{JournalPath, MANIFEST};
+use beadroll_git::{
+    Ended, KillScope, ObjectFormat, ObjectKind, Oid, PushOutcome, RootEntry, mktree_z_entry,
+    push_outcome, tree_mode_to_mktree,
+};
+use beadroll_store::{
+    Fired, SegmentDigest, hex_token, layout, relative, repair_board_tail, segment_files,
+};
+
+use super::Link;
+use super::write::BlobUse;
+use crate::error::Error;
+
+#[derive(Debug)]
+pub(crate) enum BoardBuiltTree {
+    Unchanged,
+    Changed {
+        tree: Oid,
+        digests: BTreeMap<String, SegmentDigest>,
+    },
+}
+
+#[derive(Debug)]
+pub(crate) enum BoardPushResult {
+    Ok,
+    Rejected,
+    Refused {
+        message: String,
+    },
+    Uncertain {
+        message: String,
+        error: Option<Error>,
+    },
+    FailedBeforeStart(Error),
+}
+
+impl Link<'_> {
+    pub(crate) fn build_initial_board_tree(
+        &mut self,
+        manifest: &BoardManifest,
+    ) -> Result<Oid, Error> {
+        let manifest_oid = self.blob_of(manifest.encode()?)?;
+        let empty_events = self.make_tree(String::new())?;
+        self.build_board_root_tree(&empty_events, &manifest_oid, &[])
+    }
+
+    pub(crate) fn build_board_tree(&mut self, tip: &Oid) -> Result<BoardBuiltTree, Error> {
+        let object_format = self.pinned_object_format().ok_or_else(|| {
+            Error::Validation("build_board_tree requires a board link".to_owned())
+        })?;
+        for path in segment_files(self.ws)? {
+            if JournalPath::is_canonical_segment(&relative(self.ws, &path)) {
+                repair_board_tail(&path, &self.ws.settings.clock, &self.ws.settings.failpoints)?;
+            }
+        }
+        let hashed_before = self.hashed.len();
+        let mut local = self.local_board_blobs(BlobUse::Publication, object_format)?;
+        self.save_memo();
+        let remembered = self.hashed.len() - hashed_before < local.len();
+        let mut blobs: BTreeMap<String, Oid> = local
+            .iter()
+            .map(|(path, (oid, _))| (path.clone(), oid.clone()))
+            .collect();
+        let extras = self.known.board_extras().to_vec();
+        let manifest_oid = self.known.manifest_oid().cloned().ok_or_else(|| {
+            Error::ManifestMissing(format!(
+                "{} on {} at {tip} has no manifest",
+                self.ref_name,
+                self.url_text()
+            ))
+        })?;
+        let digests_of = |map: &BTreeMap<String, (Oid, u64)>| -> BTreeMap<String, SegmentDigest> {
+            map.iter()
+                .map(|(path, (oid, len))| {
+                    (
+                        path.clone(),
+                        SegmentDigest {
+                            len: *len,
+                            oid: oid.clone(),
+                        },
+                    )
+                })
+                .collect()
+        };
+        if self
+            .known
+            .matches_listed_for_board(tip, &manifest_oid, &blobs, &extras)
+        {
+            return Ok(BoardBuiltTree::Unchanged);
+        }
+        let reused = self.reused_trees.len();
+        let events = match self.events_tree_for_board(&blobs, &extras) {
+            Err(error)
+                if (remembered || self.reused_trees.len() > reused)
+                    && !error.interrupted()
+                    && !matches!(error, Error::SyncRepoDamaged(_) | Error::Validation(_)) =>
+            {
+                self.forget_blobs();
+                self.known.forget_trees();
+                local = self.local_board_blobs(BlobUse::Publication, object_format)?;
+                blobs = local
+                    .iter()
+                    .map(|(path, (oid, _))| (path.clone(), oid.clone()))
+                    .collect();
+                self.events_tree_for_board(&blobs, &extras)?
+            }
+            built => built?,
+        };
+        let tree = self.build_board_root_tree(&events, &manifest_oid, &extras)?;
+        let digests = digests_of(&local);
+        if self.tip_tree(tip)? == tree {
+            Ok(BoardBuiltTree::Unchanged)
+        } else {
+            Ok(BoardBuiltTree::Changed { tree, digests })
+        }
+    }
+
+    fn build_board_root_tree(
+        &mut self,
+        events_oid: &Oid,
+        manifest_oid: &Oid,
+        extras: &[RootEntry],
+    ) -> Result<Oid, Error> {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(
+            &mktree_z_entry(
+                "040000",
+                ObjectKind::Tree,
+                events_oid,
+                layout::EVENTS.as_bytes(),
+            )
+            .map_err(|_| Error::GitError("invalid board events tree entry".into()))?,
+        );
+        raw.extend_from_slice(
+            &mktree_z_entry(
+                "100644",
+                ObjectKind::Blob,
+                manifest_oid,
+                MANIFEST.as_bytes(),
+            )
+            .map_err(|_| Error::GitError("invalid board manifest tree entry".into()))?,
+        );
+        let mut seen = HashSet::new();
+        seen.insert(layout::EVENTS.as_bytes());
+        seen.insert(MANIFEST.as_bytes());
+        for extra in extras {
+            if !seen.insert(extra.name.as_slice()) {
+                return Err(Error::RemoteDamaged(format!(
+                    "{} on {} contains duplicate top-level tree entry names",
+                    self.ref_name,
+                    self.url_text()
+                )));
+            }
+            let Some((mode_str, kind)) = tree_mode_to_mktree(extra.mode) else {
+                return Err(Error::RemoteDamaged(format!(
+                    "{} on {} contains top-level entry with unsupported Git tree mode {:o}",
+                    self.ref_name,
+                    self.url_text(),
+                    extra.mode
+                )));
+            };
+            let entry = mktree_z_entry(mode_str, kind, &extra.oid, &extra.name).map_err(|_| {
+                Error::RemoteDamaged(format!(
+                    "{} on {} contains an unsafe top-level tree entry name",
+                    self.ref_name,
+                    self.url_text()
+                ))
+            })?;
+            raw.extend_from_slice(&entry);
+        }
+        self.make_tree_z(raw)
+    }
+
+    pub(crate) fn build_board_commit(
+        &mut self,
+        parent: Option<&Oid>,
+        tree: &Oid,
+        note: &str,
+    ) -> Result<Oid, Error> {
+        let subject = format!("bead {note} {}", hex_token(12));
+        let mut args: Vec<&OsStr> = vec![OsStr::new("commit-tree"), OsStr::new(tree)];
+        if let Some(parent) = parent {
+            args.extend([OsStr::new("-p"), OsStr::new(parent)]);
+        }
+        args.extend([OsStr::new("-m"), OsStr::new(&subject)]);
+        self.git_oid(&args, None)
+    }
+
+    pub(crate) fn push_board_commit(
+        &mut self,
+        commit: &Oid,
+        lease_expected: Option<&Oid>,
+    ) -> BoardPushResult {
+        let failpoints = std::sync::Arc::clone(&self.ws.settings.failpoints);
+        failpoints.hit("publish.before");
+        if let Some(Fired::Error(code)) = failpoints.hit("publish.result") {
+            let error = Error::injected(code, "publish.result");
+            return match code {
+                beadroll_core::code::Code::RemoteUnreachable => BoardPushResult::Uncertain {
+                    message: error.to_string(),
+                    error: Some(error),
+                },
+                _ => BoardPushResult::FailedBeforeStart(error),
+            };
+        }
+        let refspec = format!("{commit}:{}", self.ref_name);
+        let lease = match lease_expected {
+            Some(expected) => format!("--force-with-lease={}:{expected}", self.ref_name),
+            None => format!("--force-with-lease={}:", self.ref_name),
+        };
+        failpoints.hit("push.before");
+        let mut started = false;
+        let pushed = self
+            .env
+            .git([
+                OsStr::new("push"),
+                OsStr::new("--porcelain"),
+                OsStr::new("--no-verify"),
+                OsStr::new(&lease),
+                OsStr::new("--"),
+                OsStr::new(&self.remote_name),
+                OsStr::new(&refspec),
+            ])
+            .timeout(self.ws.settings.net_timeout)
+            .reap(KillScope::ProcessGroup)
+            .run_on_start(|| started = true);
+        let mut push = match pushed {
+            Ok(push) => push,
+            Err(error @ beadroll_git::Error::Timeout { .. }) => {
+                let msg = self.redact_output(&error.to_string());
+                self.last_error = msg.clone();
+                return BoardPushResult::Uncertain {
+                    message: msg,
+                    error: Some(error.into()),
+                };
+            }
+            Err(error) if started => {
+                let msg = self.redact_output(&error.to_string());
+                self.last_error = msg.clone();
+                return BoardPushResult::Uncertain {
+                    message: msg,
+                    error: Some(error.into()),
+                };
+            }
+            Err(error) => return BoardPushResult::FailedBeforeStart(error.into()),
+        };
+        let mut judged = push_outcome(push.ended, &push.stdout, &push.stderr, &refspec);
+        if failpoints.hit("push.reply") == Some(Fired::FailReply) && judged.0 == PushOutcome::Ok {
+            push.ended = Ended::Exit(1);
+            push.stdout.clear();
+            push.stderr = b"connection closed after remote accepted".to_vec();
+            judged = push_outcome(push.ended, &push.stdout, &push.stderr, &refspec);
+        }
+        let (outcome, said) = judged;
+        if outcome == PushOutcome::Ok {
+            self.last_commit = Some(commit.to_owned());
+            failpoints.hit("push.after-ok");
+            return BoardPushResult::Ok;
+        }
+        let redacted = self.redact_output(&said);
+        self.last_error = redacted.clone();
+        match outcome {
+            PushOutcome::Ok => BoardPushResult::Ok,
+            PushOutcome::Rejected => BoardPushResult::Rejected,
+            PushOutcome::Refused => BoardPushResult::Refused { message: redacted },
+            PushOutcome::Uncertain => BoardPushResult::Uncertain {
+                message: redacted,
+                error: None,
+            },
+        }
+    }
+
+    pub(crate) fn format_mismatch_hint(&self) -> Option<String> {
+        let lower = self.last_error.to_ascii_lowercase();
+        if lower.contains("object format") || lower.contains("hash algorithm") {
+            let suggested = match self.pinned_object_format() {
+                Some(ObjectFormat::Sha1) => "sha256",
+                Some(ObjectFormat::Sha256) => "sha1",
+                None => return None,
+            };
+            Some(format!(
+                "remote object format does not match; re-run with `--object-format {suggested}`"
+            ))
+        } else {
+            None
+        }
+    }
+}

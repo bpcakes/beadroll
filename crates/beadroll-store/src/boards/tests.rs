@@ -80,7 +80,7 @@ pub(super) fn try_install_board(
         InstallRequest {
             binding: &binding,
             meta,
-            alias,
+            alias: AliasChoice::Explicit(alias),
             alias_handle: None,
             set_default,
             deadline: Deadline::Never,
@@ -109,7 +109,7 @@ pub(super) fn install_board(
         set_default,
     )
     .unwrap();
-    let InstallOutcome::Installed(store) = outcome else {
+    let InstallOutcome::Installed { store, .. } = outcome else {
         panic!("expected Installed");
     };
     (binding, store)
@@ -234,7 +234,7 @@ fn registry_rejects_invalid_handles_and_dangling_default_before_mutating_disk() 
             InstallRequest {
                 binding: &binding,
                 meta: &BoardMeta::default(),
-                alias: "company",
+                alias: AliasChoice::Explicit("company"),
                 alias_handle: Some(bad_handle.to_owned()),
                 set_default: SetDefault::MakeDefaultIfFirst,
                 deadline: Deadline::Never,
@@ -281,7 +281,7 @@ fn staging_enforces_minted_generation_permissions_and_unique_active_boards() {
             InstallRequest {
                 binding: &wrong_gen,
                 meta: &BoardMeta::default(),
-                alias: "bad",
+                alias: AliasChoice::Explicit("bad"),
                 alias_handle: None,
                 set_default: SetDefault::Keep,
                 deadline: Deadline::Never,
@@ -303,13 +303,13 @@ fn staging_enforces_minted_generation_permissions_and_unique_active_boards() {
         last_sync: None,
         published_state: Some(PublishedState::empty_for(&binding)),
     };
-    let InstallOutcome::Installed(store) = live
+    let InstallOutcome::Installed { store, .. } = live
         .install(
             Arc::clone(&settings),
             InstallRequest {
                 binding: &binding,
                 meta: &meta,
-                alias: "company",
+                alias: AliasChoice::Explicit("company"),
                 alias_handle: Some("georg".to_owned()),
                 set_default: SetDefault::MakeDefaultIfFirst,
                 deadline: Deadline::Never,

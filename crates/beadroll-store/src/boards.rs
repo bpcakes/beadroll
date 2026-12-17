@@ -16,7 +16,7 @@ use std::sync::Arc;
 use beadroll_git::{Cancel, Deadline};
 
 pub use binding::BoardBinding;
-pub use hash::git_blob_oid;
+pub use hash::{git_blob_oid, git_blob_oid_of_path};
 pub use leave::{
     ForceMode, ForgetTarget, LeaveOutcome, RetainedStore, forget_board, leave_alias,
     list_retained_stores,
@@ -24,8 +24,8 @@ pub use leave::{
 pub use meta::{BoardMeta, PublishedPin, PublishedState, SegmentDigest, UncertainPush};
 pub use reattach::{ReattachOutcome, ReattachRebind, ReattachRequest, reattach_retained_store};
 pub use registry::{
-    BoardRegistry, BoardRegistryLock, RegistryEntry, SetDefault, default_alias_for_remote,
-    parse_store_dir_name,
+    AliasChoice, BoardRegistry, BoardRegistryLock, RegistryEntry, SetDefault,
+    default_alias_for_remote, parse_store_dir_name,
 };
 pub use staging::{InstallOutcome, InstallRequest, StagedBoardDir};
 
@@ -137,6 +137,53 @@ impl<'a> BoardWsLock<'a> {
     ) -> Result<(), Error> {
         let prepared = self.prepare_binding_replacement(transport, &next)?;
         self.commit_binding_replacement(transport, prepared, next)
+    }
+
+    pub fn commit_rebind(
+        &mut self,
+        transport: &mut BoardTransportLock<'_>,
+        next: BoardBinding,
+        meta: &BoardMeta,
+        force: ForceMode,
+    ) -> Result<(), Error> {
+        if let Some(ref ps) = meta.published_state
+            && !ps.matches_binding(&next)
+        {
+            return Err(Error::Config(
+                "rebind published_state pin does not match target board binding".to_owned(),
+            ));
+        }
+        let uncertain = self.store.dir().join(layout::BOARD_UNCERTAIN_PUSH);
+        let has_uncertain = match std::fs::symlink_metadata(&uncertain) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            Err(err) => return Err(beadroll_git::IoError::at(&err, &uncertain).into()),
+            Ok(st) if !st.file_type().is_file() => {
+                return Err(beadroll_git::IoError::at(
+                    &std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "uncertain-push.json is not a regular file",
+                    ),
+                    &uncertain,
+                )
+                .into());
+            }
+            Ok(_) => true,
+        };
+        if has_uncertain && force == ForceMode::Safe {
+            return Err(Error::Config(
+                "board has an unreconciled uncertain push (uncertain-push.json); run `bead board sync` or pass `--force` to rebind"
+                    .to_owned(),
+            ));
+        }
+        let failpoints = &self.store.workspace.settings.failpoints;
+        let prep_meta = meta.prepare_existing(self.store.dir(), failpoints)?;
+        let prep_binding = self.prepare_binding_replacement(transport, &next)?;
+        let committed_meta = prep_meta.commit_rename(failpoints)?;
+        committed_meta.flush(failpoints)?;
+        if has_uncertain && force == ForceMode::Force {
+            self.clear_uncertain_push()?;
+        }
+        self.commit_binding_replacement(transport, prep_binding, next)
     }
 
     pub fn write_meta(&self, meta: &BoardMeta) -> Result<(), Error> {

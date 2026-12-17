@@ -17,7 +17,7 @@ pub(super) enum BoundedBlob {
     TooLarge,
 }
 
-fn allow_fallback(error: ReadError) -> Result<(), Error> {
+pub(super) fn allow_fallback(error: ReadError) -> Result<(), Error> {
     match error {
         ReadError::Missing | ReadError::Rejected | ReadError::BrokenSession => Ok(()),
         ReadError::Cancelled => Err(beadroll_store::Error::Cancelled.into()),
@@ -185,9 +185,10 @@ impl Link<'_> {
         }
     }
 
-    pub(super) fn listing(&mut self, tip: &Oid) -> Result<Vec<TreeEntry>, Error> {
+    pub(crate) fn listing(&mut self, tip: &Oid) -> Result<Vec<TreeEntry>, Error> {
         let listing = self.walk_tip(tip)?;
-        Ok(self.known.record_listing(tip, listing))
+        let format = self.format();
+        Ok(self.known.record_listing_for(tip, listing, format))
     }
 
     pub(super) fn walk_tip(&mut self, tip: &Oid) -> Result<TreeListing, Error> {
@@ -317,7 +318,7 @@ impl Link<'_> {
         })
     }
 
-    fn object_header(
+    pub(super) fn object_header(
         &self,
         oid: &Oid,
         required_at: Option<&Oid>,
@@ -381,7 +382,7 @@ impl Link<'_> {
         Ok(())
     }
 
-    pub(super) fn blob(&mut self, tip: &Oid, sha: &Oid) -> Result<Vec<u8>, Error> {
+    pub(crate) fn blob(&mut self, tip: &Oid, sha: &Oid) -> Result<Vec<u8>, Error> {
         match self.helpers.objects.get(sha.as_str()) {
             Ok(object) => {
                 if let Some(data) = self.accept_blob_object(tip, sha, object)? {

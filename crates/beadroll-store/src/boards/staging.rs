@@ -14,7 +14,7 @@ use super::binding::BoardBinding;
 use super::io::{remove_children_except, validate_handle_text};
 use super::meta::BoardMeta;
 use super::registry::{
-    BoardRegistry, BoardRegistryLock, RegistryEntry, SetDefault, parse_store_dir_name,
+    AliasChoice, BoardRegistry, BoardRegistryLock, RegistryEntry, SetDefault, parse_store_dir_name,
 };
 use crate::error::Error;
 use crate::fs::{
@@ -28,7 +28,7 @@ use crate::settings::Settings;
 pub struct InstallRequest<'a> {
     pub binding: &'a BoardBinding,
     pub meta: &'a BoardMeta,
-    pub alias: &'a str,
+    pub alias: AliasChoice<'a>,
     pub alias_handle: Option<String>,
     pub set_default: SetDefault,
     pub deadline: Deadline,
@@ -37,7 +37,10 @@ pub struct InstallRequest<'a> {
 
 #[derive(Debug)]
 pub enum InstallOutcome {
-    Installed(Box<BoardStore>),
+    Installed {
+        store: Box<BoardStore>,
+        alias: String,
+    },
     RetainedStoreExists {
         dir: String,
         binding: Box<BoardBinding>,
@@ -210,14 +213,13 @@ impl StagedBoardDir {
         settings: Arc<Settings>,
         req: InstallRequest<'_>,
     ) -> Result<InstallOutcome, Error> {
-        if !is_valid_board_alias(req.alias) {
-            return Err(Error::Config(format!(
-                "invalid board alias {:?}",
-                req.alias
-            )));
+        if let AliasChoice::Explicit(alias) = req.alias
+            && !is_valid_board_alias(alias)
+        {
+            return Err(Error::Config(format!("invalid board alias {alias:?}")));
         }
         if let Some(ref handle) = req.alias_handle {
-            validate_handle_text(handle, &format!("board alias {:?}", req.alias))?;
+            validate_handle_text(handle, "board alias handle")?;
         }
         if req.binding.generation != self.generation {
             return Err(Error::Config(
@@ -239,12 +241,7 @@ impl StagedBoardDir {
 
         let reg_lock = BoardRegistryLock::acquire(&settings, req.deadline, req.cancel)?;
         let mut registry = reg_lock.load()?;
-        if registry.boards.contains_key(req.alias) {
-            return Err(Error::Config(format!(
-                "board alias {:?} is already registered",
-                req.alias
-            )));
-        }
+        let alias = registry.resolve_alias(req.alias)?;
         if let Some(existing_alias) = active_alias_for_board(
             reg_lock.boards_dir(),
             &registry,
@@ -281,19 +278,22 @@ impl StagedBoardDir {
         // Prepare and fsync the updated registry BEFORE renaming the staged directory so
         // pre-commit validation/flush errors never mutate disk state.
         registry.boards.insert(
-            req.alias.to_owned(),
+            alias.clone(),
             RegistryEntry {
                 dir: dir_name.clone(),
                 generation: req.binding.generation.clone(),
                 handle: req.alias_handle,
             },
         );
-        registry.apply_default(req.alias, req.set_default);
+        registry.apply_default(&alias, req.set_default);
         let prepared_reg = reg_lock.prepare_save(&registry, &settings.failpoints)?;
         self.commit_staged_dir(&reg_lock, &dir_name, &final_dir, prepared_reg, &settings)?;
         let opened = BoardStore::open(settings, &dir_name, &req.binding.generation)?;
         drop(reg_lock);
-        Ok(InstallOutcome::Installed(Box::new(opened)))
+        Ok(InstallOutcome::Installed {
+            store: Box::new(opened),
+            alias,
+        })
     }
 
     fn commit_staged_dir(

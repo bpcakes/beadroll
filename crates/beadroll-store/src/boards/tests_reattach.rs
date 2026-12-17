@@ -103,7 +103,7 @@ fn leave_retains_store_reports_corrupt_entries_and_reattaches_with_rebind_and_st
                 dir_name: &binding.dir_name(),
                 expected_binding: expected,
                 rebind,
-                alias: "company",
+                alias: AliasChoice::Explicit("company"),
                 alias_handle: None,
                 set_default: SetDefault::MakeDefault,
                 deadline: Deadline::Never,
@@ -130,7 +130,9 @@ fn leave_retains_store_reports_corrupt_entries_and_reattaches_with_rebind_and_st
         run_reattach(&stale_expected, None).unwrap(),
         ReattachOutcome::StaleBinding { .. }
     ));
-    let ReattachOutcome::Attached(reattached) = run_reattach(
+    let ReattachOutcome::Attached {
+        store: reattached, ..
+    } = run_reattach(
         &binding,
         Some(ReattachRebind {
             remote: "/srv/new.git",
@@ -140,7 +142,8 @@ fn leave_retains_store_reports_corrupt_entries_and_reattaches_with_rebind_and_st
             force_uncertain: ForceMode::Force,
         }),
     )
-    .unwrap() else {
+    .unwrap()
+    else {
         panic!("expected Attached");
     };
     let b = reattached.initial_binding();
@@ -178,7 +181,7 @@ fn reattach_validates_before_mutating_and_updates_published_state_without_endpoi
                 dir_name: &binding.dir_name(),
                 expected_binding: &binding,
                 rebind: Some(rebind),
-                alias: "company",
+                alias: AliasChoice::Explicit("company"),
                 alias_handle: None,
                 set_default: SetDefault::MakeDefault,
                 deadline: Deadline::Never,
@@ -248,7 +251,7 @@ fn reattach_preflights_uncertain_push_and_updates_published_state_on_same_endpoi
                 dir_name: &binding.dir_name(),
                 expected_binding: &binding,
                 rebind,
-                alias: "company",
+                alias: AliasChoice::Explicit("company"),
                 alias_handle: None,
                 set_default: SetDefault::MakeDefault,
                 deadline: Deadline::Never,
@@ -314,14 +317,17 @@ fn reattach_preflights_uncertain_push_and_updates_published_state_on_same_endpoi
         .unwrap();
 
     let fresh_pin = PublishedState::empty_for(&binding);
-    let ReattachOutcome::Attached(reattached) = run(Some(ReattachRebind {
+    let ReattachOutcome::Attached {
+        store: reattached, ..
+    } = run(Some(ReattachRebind {
         remote: &binding.remote,
         endpoint: &binding.endpoint,
         ssh_command: binding.ssh_command.as_deref(),
         published_state: Some(fresh_pin.clone()),
         force_uncertain: ForceMode::Safe,
     }))
-    .unwrap() else {
+    .unwrap()
+    else {
         panic!("expected Attached");
     };
     assert_eq!(

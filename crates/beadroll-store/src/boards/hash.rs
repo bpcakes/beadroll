@@ -4,6 +4,7 @@ use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 
 use beadroll_git::{IoError, ObjectFormat, Oid};
+use rustix::fs::{Mode, OFlags};
 use sha2::{Digest as _, Sha256};
 
 use crate::error::Error;
@@ -166,6 +167,30 @@ pub fn git_blob_oid(format: ObjectFormat, data: &[u8]) -> Result<Oid, Error> {
     let mut hasher = BlobHasher::new(format, data.len() as u64);
     hasher.update(data);
     hasher.finish()
+}
+
+pub fn git_blob_oid_of_path(format: ObjectFormat, path: &Path) -> Result<(u64, Oid), Error> {
+    let mut file = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map(File::from)
+    .map_err(|err| IoError::at(&io::Error::from(err), path))?;
+    let meta = file.metadata().map_err(|err| IoError::at(&err, path))?;
+    if !meta.file_type().is_file() {
+        return Err(IoError::at(
+            &io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "board segment is not a regular file",
+            ),
+            path,
+        )
+        .into());
+    }
+    let len = meta.len();
+    let oid = git_blob_oid_from_file(format, &mut file, path, len)?;
+    Ok((len, oid))
 }
 
 pub(crate) fn git_blob_oid_from_file(

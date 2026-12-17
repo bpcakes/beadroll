@@ -3,8 +3,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use beadroll_core::id::ReplicaId;
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::published::{JournalEntryPath, JournalPath, MANIFEST};
-use beadroll_git::{Oid, REGULAR_BLOB, TreeEntry, TreeListing};
+use beadroll_git::{Oid, REGULAR_BLOB, RootEntry, TreeEntry, TreeListing};
 use beadroll_store::layout;
+
+use super::JournalFormat;
 
 #[derive(Debug)]
 struct ListedEntry {
@@ -71,6 +73,7 @@ pub(super) struct KnownObjects {
     non_canonical_listed: bool,
     legacy: Vec<LegacyBlob>,
     trees: HashMap<Vec<u8>, Oid>,
+    board_extras: Vec<RootEntry>,
 }
 
 impl KnownObjects {
@@ -86,17 +89,39 @@ impl KnownObjects {
         self.made.insert(blob);
     }
 
-    pub(super) fn record_listing(&mut self, tip: &Oid, listing: TreeListing) -> Vec<TreeEntry> {
+    pub(super) fn record_listing_for(
+        &mut self,
+        tip: &Oid,
+        listing: TreeListing,
+        format: JournalFormat,
+    ) -> Vec<TreeEntry> {
         self.before_merge();
         let missing_events = !listing.subtrees.contains_key(layout::EVENTS.as_bytes());
         let collides_with_journal_file = listing.subtrees.keys().any(|path| {
             std::str::from_utf8(path)
                 .is_ok_and(|path| path == MANIFEST || JournalPath::canonical(path).is_some())
         });
-        let mut non_canonical =
-            listing.non_canonical || missing_events || collides_with_journal_file;
+        let board_extra_events_subtree = format == JournalFormat::Board
+            && listing.subtrees.keys().any(|path| {
+                let Some(rest) = path.strip_prefix(b"events/") else {
+                    return false;
+                };
+                std::str::from_utf8(rest)
+                    .ok()
+                    .and_then(ReplicaId::parse)
+                    .is_none()
+            });
+        let mut non_canonical = listing.non_canonical
+            || missing_events
+            || collides_with_journal_file
+            || board_extra_events_subtree;
         for entry in &listing.files {
             let Ok(path) = std::str::from_utf8(&entry.path) else {
+                if format == JournalFormat::Board
+                    && (entry.path == b"events" || entry.path.starts_with(b"events/"))
+                {
+                    non_canonical = true;
+                }
                 continue;
             };
             if path == MANIFEST {
@@ -106,6 +131,27 @@ impl KnownObjects {
                 };
                 if self.manifest.replace(listed).is_some() {
                     non_canonical = true;
+                }
+                continue;
+            }
+            if format == JournalFormat::Board {
+                if path == layout::EVENTS || path.starts_with("events/") {
+                    match JournalPath::parse(path) {
+                        Some(JournalPath::Canonical(parsed))
+                            if parsed.kind == JournalOrder::Sequenced =>
+                        {
+                            let listed = ListedEntry {
+                                oid: entry.oid.clone(),
+                                mode: entry.mode,
+                            };
+                            if self.listed.insert(path.to_owned(), listed).is_some() {
+                                non_canonical = true;
+                            }
+                        }
+                        _ => {
+                            non_canonical = true;
+                        }
+                    }
                 }
                 continue;
             }
@@ -129,11 +175,41 @@ impl KnownObjects {
                 None => {}
             }
         }
+        if format == JournalFormat::Board {
+            let mut seen_extra = HashSet::new();
+            for entry in listing.root_entries {
+                if entry.name == layout::EVENTS.as_bytes() || entry.name == MANIFEST.as_bytes() {
+                    continue;
+                }
+                if !seen_extra.insert(entry.name.clone()) {
+                    non_canonical = true;
+                }
+                self.board_extras.push(entry);
+            }
+        }
         sort_legacy_blobs(&mut self.legacy);
         self.trees = listing.subtrees;
         self.non_canonical_listed = non_canonical;
         self.listed_tip = Some(tip.to_owned());
         listing.files
+    }
+
+    pub(super) fn manifest_oid(&self) -> Option<&Oid> {
+        self.manifest.as_ref().map(|entry| &entry.oid)
+    }
+
+    pub(super) fn board_extras(&self) -> &[RootEntry] {
+        &self.board_extras
+    }
+
+    pub(super) fn matches_listed_for_board(
+        &self,
+        tip: &Oid,
+        manifest_sha: &Oid,
+        blobs: &BTreeMap<String, Oid>,
+        extras: &[RootEntry],
+    ) -> bool {
+        self.matches_listed(tip, manifest_sha, blobs) && self.board_extras == extras
     }
 
     pub(super) fn listed_tip(&self) -> Option<&Oid> {
@@ -173,6 +249,7 @@ impl KnownObjects {
         self.manifest = None;
         self.non_canonical_listed = false;
         self.legacy.clear();
+        self.board_extras.clear();
         self.forget_trees();
     }
 

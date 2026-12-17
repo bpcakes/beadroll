@@ -10,6 +10,7 @@ static LOCAL_DAMAGE: LazyLock<Option<Regex>> = LazyLock::new(|| {
         r"object file .* is empty|corrupt or missing|cannot read existing object info|",
         r"invalid index-pack output|unable to mmap|object .* is corrupt|bad object header|",
         r"unable to read [0-9a-f]{40,64}|missing object [0-9a-f]{40,64} for refs/|",
+        r"hash mismatch [0-9a-f]{40,64}|trying to write ref .* with nonexistent object [0-9a-f]{40,64}|",
         r"packfile .* (?:cannot be accessed|is corrupt)|bad packed object|corrupted pack|",
         r"index file .* is corrupt",
     ))
@@ -135,6 +136,14 @@ mod tests {
     fn local_and_relayed_damage_are_classified_line_by_line() {
         let local = "remote: progress\r\nfatal: object file abc is empty";
         assert!(local_damage(local));
+        assert!(local_damage(&format!(
+            "error: hash mismatch {}",
+            "a".repeat(40)
+        )));
+        assert!(!local_damage(&format!(
+            "remote: error: hash mismatch {}",
+            "a".repeat(40)
+        )));
         assert!(!local_damage("error: object file abc\n is empty"));
         assert!(!local_damage("remote: object file abc is empty"));
         assert!(!local_damage("fatal: upload-pack: bad object header"));

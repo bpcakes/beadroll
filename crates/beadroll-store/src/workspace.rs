@@ -116,6 +116,13 @@ pub struct SyncMeta {
 }
 
 impl SyncMeta {
+    pub const fn empty() -> Self {
+        Self {
+            published_to: Value::Null,
+            remembered_remote: None,
+        }
+    }
+
     pub fn published_to(&self) -> &Value {
         &self.published_to
     }

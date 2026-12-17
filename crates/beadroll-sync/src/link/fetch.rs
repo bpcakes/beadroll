@@ -10,7 +10,7 @@ use beadroll_git::{
 };
 use beadroll_store::{Fired, hex_token, object_format};
 
-use super::Link;
+use super::{JournalFormat, Link, SyncDirection};
 use crate::error::Error;
 
 const FETCH_REFS: &str = "refs/beads/fetch/";
@@ -43,7 +43,7 @@ impl Link<'_> {
             attempt += 1;
         };
         let nothing = !proc.success() && found_nothing(&proc.stderr);
-        if proc.success() || nothing {
+        if (proc.success() || nothing) && self.direction == SyncDirection::Exchange {
             self.helpers.after_fetch()?;
         }
         if !proc.success() {
@@ -52,7 +52,10 @@ impl Link<'_> {
         self.ws.settings.failpoints.hit("fetch.fetched");
         let tip = self.fetched_tip(&mine)?;
         self.keep_fetched(&tip, &mine)?;
-        self.check_manifest(&tip)?;
+        match self.format() {
+            JournalFormat::Tracker => self.check_manifest(&tip)?,
+            JournalFormat::Board => self.check_board_manifest(&tip)?,
+        }
         Ok(Some(tip))
     }
 
@@ -73,7 +76,7 @@ impl Link<'_> {
             .run()?)
     }
 
-    fn stored_format_differs(&self, wanted: ObjectFormat) -> Result<bool, Error> {
+    pub(super) fn stored_format_differs(&self, wanted: ObjectFormat) -> Result<bool, Error> {
         match stored_format(&self.git_dir) {
             StoredFormat::Absent => Ok(false),
             StoredFormat::Named(have) if have == wanted => Ok(false),
@@ -85,6 +88,9 @@ impl Link<'_> {
     }
 
     fn prepare_repository(&mut self) -> Result<(), Error> {
+        if self.format() == JournalFormat::Board {
+            return self.prepare_board_repository();
+        }
         if self.object_format.is_none() {
             let wanted = object_format(&self.ws.settings)?;
             if let Some(format) = wanted
@@ -139,12 +145,21 @@ impl Link<'_> {
         let said = said.as_str();
         let (shown_ref, url) = (&self.ref_name, self.url_text());
         if remote_lacks_objects(said) {
-            return Err(Error::RemoteDamaged(format!(
-                "{shown_ref} on {url} names objects that remote no longer has; retrying will not \
-                 help. Every machine keeps its own journal: delete the ref there (`git update-ref -d \
-                 {shown_ref}` in that repository), then run `bead sync` on every machine to publish \
-                 again. git said: {said}"
-            )));
+            let message = match self.format() {
+                JournalFormat::Tracker => format!(
+                    "{shown_ref} on {url} names objects that remote no longer has; retrying will \
+                     not help. Every machine keeps its own journal: delete the ref there (`git \
+                     update-ref -d {shown_ref}` in that repository), then run `bead sync` on every \
+                     machine to publish again. git said: {said}"
+                ),
+                JournalFormat::Board => format!(
+                    "{shown_ref} on {url} names objects that remote no longer has; retrying will \
+                     not help. Every joined machine keeps its own board journal: inspect or repair \
+                     {shown_ref} in that repository, then run `bead board sync` once the ref is \
+                     healthy. git said: {said}"
+                ),
+            };
+            return Err(Error::RemoteDamaged(message));
         }
         if local_damage(said) {
             return Err(self.damage(said));

@@ -36,13 +36,13 @@ fn install_published_sha256_board(
         last_sync: Some("2026-12-16T20:00:00Z".to_owned()),
         published_state: Some(published),
     };
-    let InstallOutcome::Installed(store) = staged
+    let InstallOutcome::Installed { store, .. } = staged
         .install(
             Arc::clone(settings),
             InstallRequest {
                 binding: &binding,
                 meta: &meta,
-                alias: "company",
+                alias: AliasChoice::Explicit("company"),
                 alias_handle: None,
                 set_default: SetDefault::MakeDefaultIfFirst,
                 deadline: Deadline::Never,
@@ -293,7 +293,7 @@ fn install_pin_mismatch_coexisting_retired_sweep_and_existing_retired_destinatio
             InstallRequest {
                 binding: &binding,
                 meta: &bad_meta,
-                alias: "badpin",
+                alias: AliasChoice::Explicit("badpin"),
                 alias_handle: None,
                 set_default: SetDefault::Keep,
                 deadline: Deadline::Never,
@@ -359,7 +359,7 @@ fn install_rolls_back_before_registry_rename_and_preserves_after_rename() {
                 InstallRequest {
                     binding: &bind_pre,
                     meta: &BoardMeta::default(),
-                    alias: "pre",
+                    alias: AliasChoice::Explicit("pre"),
                     alias_handle: None,
                     set_default: SetDefault::Keep,
                     deadline: Deadline::Never,
@@ -392,7 +392,7 @@ fn install_rolls_back_before_registry_rename_and_preserves_after_rename() {
                 InstallRequest {
                     binding: &bind_post,
                     meta: &BoardMeta::default(),
-                    alias: "post",
+                    alias: AliasChoice::Explicit("post"),
                     alias_handle: None,
                     set_default: SetDefault::Keep,
                     deadline: Deadline::Never,
