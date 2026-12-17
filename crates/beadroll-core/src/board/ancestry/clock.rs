@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 
-use super::{BoardChainId, PlacedEvent};
-use crate::id::ReplicaId;
+use super::{BoardAncestry, BoardChainId, BoardSetId, PlacedEvent};
+use crate::id::{EventId, ReplicaId};
 
 pub(crate) const MAX_PATCH_LEN: usize = 16;
 pub(super) const PATCH_MIN_BASE_LEN: usize = 16;
+const LAZY_PAST_BASE_LIMIT: usize = 8;
 
 #[derive(Clone, Copy)]
 pub(crate) struct BaseView<'a> {
@@ -72,10 +73,6 @@ impl<'a> ClockView<'a> {
             own_chain: self.own_chain,
         }
     }
-
-    pub(crate) fn len_upper_bound(self) -> usize {
-        self.base.len() + self.patch_chains.len()
-    }
 }
 
 pub(crate) struct ClockEntries<'a> {
@@ -130,40 +127,88 @@ impl Iterator for ClockEntries<'_> {
     }
 }
 
+/// Lazy strict-past coverage clock that retains up to `LAZY_PAST_BASE_LIMIT` deduplicated
+/// shared base references without duplicating their entries, flattening into `overlay`
+/// only when more than `LAZY_PAST_BASE_LIMIT` distinct bases contribute.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct StrictPastClock {
-    max_pos: BTreeMap<BoardChainId, u32>,
+    bases: Vec<(BoardSetId, usize)>,
+    overlay: BTreeMap<BoardChainId, u32>,
 }
 
 impl StrictPastClock {
-    pub(crate) fn raise(&mut self, chain: BoardChainId, pos: u32) {
-        self.max_pos
+    pub(crate) fn raise_overlay(&mut self, chain: BoardChainId, pos: u32) {
+        self.overlay
             .entry(chain)
             .and_modify(|slot| *slot = (*slot).max(pos))
             .or_insert(pos);
     }
 
-    pub(crate) fn reaches_chain_pos(&self, chain: BoardChainId, pos: u32) -> bool {
-        self.max_pos.get(&chain).is_some_and(|&seen| seen >= pos)
+    pub(crate) fn add_base(&mut self, ancestry: &BoardAncestry, base_ref: (BoardSetId, usize)) {
+        if ancestry.base_view(base_ref.0, base_ref.1).len() == 0 {
+            return;
+        }
+        if self.bases.contains(&base_ref) {
+            return;
+        }
+        if self.bases.len() < LAZY_PAST_BASE_LIMIT {
+            self.bases.push(base_ref);
+            return;
+        }
+        let existing = std::mem::take(&mut self.bases);
+        for (set_id, start) in existing.into_iter().chain(std::iter::once(base_ref)) {
+            for (chain, pos) in ancestry.base_view(set_id, start).entries() {
+                self.raise_overlay(chain, pos);
+            }
+        }
     }
 
-    pub(crate) fn reaches_node(&self, node: &PlacedEvent) -> bool {
-        self.reaches_chain_pos(node.chain, node.pos)
+    pub(crate) fn reaches_chain_pos(
+        &self,
+        ancestry: &BoardAncestry,
+        chain: BoardChainId,
+        pos: u32,
+    ) -> bool {
+        if self.overlay.get(&chain).is_some_and(|&seen| seen >= pos) {
+            return true;
+        }
+        self.bases.iter().any(|&(set_id, start)| {
+            ancestry
+                .base_view(set_id, start)
+                .reached(chain)
+                .is_some_and(|seen| seen >= pos)
+        })
     }
 
-    pub(crate) fn union_with(&self, other: &Self) -> Self {
+    pub(crate) fn reaches_node(&self, ancestry: &BoardAncestry, node: &PlacedEvent) -> bool {
+        self.reaches_chain_pos(ancestry, node.chain, node.pos)
+    }
+
+    pub(crate) fn union_with(&self, ancestry: &BoardAncestry, other: &Self) -> Self {
         let mut merged = self.clone();
-        for (&chain, &pos) in &other.max_pos {
-            merged.raise(chain, pos);
+        for (&chain, &pos) in &other.overlay {
+            merged.raise_overlay(chain, pos);
+        }
+        for &base_ref in &other.bases {
+            merged.add_base(ancestry, base_ref);
         }
         merged
     }
+}
+
+#[derive(Clone)]
+pub(super) struct CachedJoin {
+    pub(super) base_ref: (BoardSetId, usize),
+    pub(super) patch: Box<[(BoardChainId, u32)]>,
+    pub(super) stored_patch: Option<(usize, u16)>,
 }
 
 #[derive(Default)]
 pub(super) struct ChainBook {
     pub(super) last_chain: BTreeMap<ReplicaId, BoardChainId>,
     pub(super) chain_owners: Vec<Option<ReplicaId>>,
+    pub(super) full_bases: BTreeMap<u64, Vec<(BoardSetId, usize)>>,
+    pub(super) join_cache: BTreeMap<Box<[EventId]>, CachedJoin>,
 }
 
 #[derive(Default)]
@@ -172,6 +217,19 @@ pub(crate) struct ClockScratch {
     pub(crate) patch: Vec<(BoardChainId, u32)>,
     pub(crate) spare: Vec<(BoardChainId, u32)>,
     pub(super) chains: ChainBook,
+    pub(crate) decode_join_cache: BTreeMap<Box<[EventId]>, EventId>,
+}
+
+pub(crate) fn normalize_overlay(base: BaseView<'_>, patch: &mut Vec<(BoardChainId, u32)>) {
+    patch.retain(|&(c, p)| base.reached(c).is_none_or(|bp| p > bp));
+}
+
+pub(crate) fn reached_layered(
+    base: BaseView<'_>,
+    overlay: &[(BoardChainId, u32)],
+    chain: BoardChainId,
+) -> Option<u32> {
+    reached_in_clock(overlay, chain).max(base.reached(chain))
 }
 
 pub(crate) fn reached_in_clock(clock: &[(BoardChainId, u32)], chain: BoardChainId) -> Option<u32> {
@@ -228,4 +286,15 @@ pub(crate) fn raise_clock(clock: &mut Vec<(BoardChainId, u32)>, chain: BoardChai
         }
         Err(idx) => clock.insert(idx, (chain, pos)),
     }
+}
+
+pub(super) fn hash_clock_slice(clock: &[(BoardChainId, u32)]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &(chain, pos) in clock {
+        hash ^= u64::from(chain.as_u32());
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+        hash ^= u64::from(pos);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
 }

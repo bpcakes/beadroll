@@ -14,17 +14,29 @@ pub(super) struct ExplicitAddGroup<'a> {
 
 pub(super) type ChainList<T> = BTreeMap<BoardChainId, Vec<(u32, T)>>;
 
+#[derive(Default)]
+pub(super) struct ReplaceKeptHandle {
+    pub(super) full_chains: BTreeSet<BoardChainId>,
+    pub(super) partial_chains: BTreeMap<BoardChainId, Vec<usize>>,
+}
+
+impl ReplaceKeptHandle {
+    pub(super) fn total_kept_chains(&self) -> usize {
+        self.full_chains.len() + self.partial_chains.len()
+    }
+}
+
 pub(super) struct AwaitIndex<'a> {
     pub(super) global_by_chain: ChainList<EventId>,
     pub(super) replace_by_chain: ChainList<(EventId, &'a [String])>,
-    pub(super) replace_kept: BTreeMap<&'a str, BTreeMap<BoardChainId, Vec<usize>>>,
+    pub(super) replace_kept: BTreeMap<&'a str, ReplaceKeptHandle>,
     pub(super) explicit_answers: BTreeMap<&'a str, ChainList<&'a AwaitOpRecord>>,
     pub(super) global_past: StrictPastClock,
     pub(super) replace_past: StrictPastClock,
     pub(super) global_or_replace_past: StrictPastClock,
     pub(super) explicit_answer_past: BTreeMap<&'a str, StrictPastClock>,
     pub(super) auto_answer_past: BTreeMap<&'a str, StrictPastClock>,
-    pub(super) has_surviving_answer: BTreeSet<&'a str>,
+    pub(super) surviving_answer_count: BTreeMap<&'a str, usize>,
     pub(super) explicit_add_groups: Vec<ExplicitAddGroup<'a>>,
 }
 
@@ -155,7 +167,7 @@ fn finalize_await_index<'a>(
     }
 
     let mut replace_tips = Vec::with_capacity(replace_by_chain.len());
-    let mut replace_kept: BTreeMap<&'a str, BTreeMap<BoardChainId, Vec<usize>>> = BTreeMap::new();
+    let mut raw_kept: BTreeMap<&'a str, BTreeMap<BoardChainId, Vec<usize>>> = BTreeMap::new();
     for (&chain, list) in &mut replace_by_chain {
         list.sort_unstable_by_key(|&(pos, _)| pos);
         if let Some(&(_, (id, _))) = list.last() {
@@ -163,7 +175,7 @@ fn finalize_await_index<'a>(
         }
         for (idx, &(_, (_, keep))) in list.iter().enumerate() {
             for handle in keep {
-                let kept_idxs = replace_kept
+                let kept_idxs = raw_kept
                     .entry(handle.as_str())
                     .or_default()
                     .entry(chain)
@@ -174,32 +186,44 @@ fn finalize_await_index<'a>(
             }
         }
     }
+    let mut replace_kept: BTreeMap<&'a str, ReplaceKeptHandle> = BTreeMap::new();
+    for (handle, by_chain) in raw_kept {
+        let mut entry = ReplaceKeptHandle::default();
+        for (chain, idxs) in by_chain {
+            let chain_len = replace_by_chain.get(&chain).map_or(0, Vec::len);
+            if idxs.len() == chain_len {
+                entry.full_chains.insert(chain);
+            } else {
+                entry.partial_chains.insert(chain, idxs);
+            }
+        }
+        replace_kept.insert(handle, entry);
+    }
 
     let global_past = ancestry.strict_past_clock(global_tips);
     let replace_past = ancestry.strict_past_clock(replace_tips);
-    let global_or_replace_past = global_past.union_with(&replace_past);
+    let global_or_replace_past = global_past.union_with(ancestry, &replace_past);
 
-    let mut has_surviving_answer: BTreeSet<&'a str> = BTreeSet::new();
+    let mut surviving_answer_count: BTreeMap<&'a str, usize> = BTreeMap::new();
     let mut explicit_answer_past: BTreeMap<&'a str, StrictPastClock> = BTreeMap::new();
     for (&handle, by_chain) in &mut explicit_answers {
-        let mut any_live = false;
+        let mut live_count = 0usize;
         let mut tips = Vec::with_capacity(by_chain.len());
         for (&chain, list) in by_chain.iter_mut() {
             list.sort_unstable_by_key(|&(pos, _)| pos);
             if let Some(&(_, last_op)) = list.last() {
                 tips.push(last_op.event_id);
             }
-            if !any_live
-                && list
-                    .iter()
-                    .any(|&(pos, _)| !global_or_replace_past.reaches_chain_pos(chain, pos))
-            {
-                any_live = true;
-            }
+            live_count += list
+                .iter()
+                .filter(|&&(pos, _)| {
+                    !global_or_replace_past.reaches_chain_pos(ancestry, chain, pos)
+                })
+                .count();
         }
         explicit_answer_past.insert(handle, ancestry.strict_past_clock(tips));
-        if any_live {
-            has_surviving_answer.insert(handle);
+        if live_count > 0 {
+            surviving_answer_count.insert(handle, live_count);
         }
     }
 
@@ -221,7 +245,7 @@ fn finalize_await_index<'a>(
         global_or_replace_past,
         explicit_answer_past,
         auto_answer_past,
-        has_surviving_answer,
+        surviving_answer_count,
         explicit_add_groups,
     }
 }

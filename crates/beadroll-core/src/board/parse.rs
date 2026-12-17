@@ -1,3 +1,5 @@
+mod version;
+
 use std::collections::BTreeSet;
 
 use super::event::{
@@ -5,11 +7,12 @@ use super::event::{
     RetractState, ThreadAwaitDelta, ThreadStatus,
 };
 use super::grammar::{BOARD_MAX_DEPS, BOARD_MAX_EVENT_BYTES, is_valid_board_channel};
-use super::manifest::{BOARD_FORMAT, is_valid_board_handle};
+use super::manifest::is_valid_board_handle;
 use crate::id::{EventId, ReplicaId};
 use crate::json::{self, Object, Value};
 use crate::text::strip_bytes;
 use crate::time::MAX_MILLIS;
+use version::{EnvelopeVersion, parse_envelope_version};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ParsedPayload {
@@ -64,7 +67,7 @@ pub(crate) fn parse_board_line(raw_line: &[u8], segment_replica: ReplicaId) -> P
     let Value::Object(obj) = parsed.value else {
         return invalid(None, "board event line is not a JSON object");
     };
-    let Some(Value::Int(version)) = obj.get("v") else {
+    let Some(version) = parse_envelope_version(obj.get("v"), raw_line) else {
         return invalid(None, "board event is missing integer version v");
     };
     let Some(id) = parse_uuid(obj.get("id")) else {
@@ -99,13 +102,12 @@ pub(crate) fn parse_board_line(raw_line: &[u8], segment_replica: ReplicaId) -> P
     };
 
     let raw_target = parse_uuid(obj.get("target"));
-    let payload = if version.as_i64() != Some(BOARD_FORMAT) {
-        ParsedPayload::Flaw {
+    let payload = match version {
+        EnvelopeVersion::Other(label) => ParsedPayload::Flaw {
             target: raw_target,
-            reason: format!("unsupported board event version {version}"),
-        }
-    } else {
-        match parse_v2_payload(id, &obj) {
+            reason: format!("unsupported board event version {label}"),
+        },
+        EnvelopeVersion::V2 => match parse_v2_payload(id, &obj) {
             Ok((actor, op, degraded_await)) => ParsedPayload::Op {
                 actor,
                 op,
@@ -115,7 +117,7 @@ pub(crate) fn parse_board_line(raw_line: &[u8], segment_replica: ReplicaId) -> P
                 target: raw_target,
                 reason,
             },
-        }
+        },
     };
 
     ParsedLine::Home(Box::new(ParsedHomeRecord {

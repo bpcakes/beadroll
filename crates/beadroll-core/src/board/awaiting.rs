@@ -149,13 +149,16 @@ impl ThreadAwaiting {
         let mut handles = BTreeSet::new();
         let mut active_requesters = BTreeSet::new();
         for (handle, tags) in &self.explicit {
+            if tags.is_empty() {
+                continue;
+            }
             handles.insert(handle.clone());
             for tag in tags.values() {
                 active_requesters.insert(tag.by.as_str());
             }
         }
-        for handle in self.auto.keys() {
-            if !active_requesters.contains(handle.as_str()) {
+        for (handle, tags) in &self.auto {
+            if !tags.is_empty() && !active_requesters.contains(handle.as_str()) {
                 handles.insert(handle.clone());
             }
         }

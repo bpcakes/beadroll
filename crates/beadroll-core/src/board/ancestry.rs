@@ -11,8 +11,8 @@ use super::digest::Digest128;
 use crate::id::{EventId, ReplicaId};
 use crate::order::position;
 pub(crate) use clock::{
-    BaseView, ClockScratch, ClockView, MAX_PATCH_LEN, StrictPastClock, merge_iter, raise_clock,
-    reached_in_clock,
+    BaseView, ClockScratch, ClockView, MAX_PATCH_LEN, StrictPastClock, merge_iter,
+    normalize_overlay, raise_clock, reached_in_clock, reached_layered,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -150,23 +150,13 @@ impl BoardAncestry {
         self.reaches(descendant, ancestor)
     }
 
-    pub(crate) fn reaches_any_chain_pos(
+    pub(crate) fn base_reaches_any_chain_pos(
         &self,
-        descendant: EventId,
+        base: BaseView<'_>,
         min_by_chain: &BTreeMap<BoardChainId, u32>,
     ) -> bool {
-        let Some(desc) = self.events.get(&descendant) else {
-            return false;
-        };
-        if min_by_chain
-            .get(&desc.chain)
-            .is_some_and(|&min_pos| desc.pos > min_pos)
-        {
-            return true;
-        }
-        let view = self.clock_view(desc);
-        if view.len_upper_bound() <= min_by_chain.len() {
-            view.entries().any(|(chain, seen)| {
+        if base.len() <= min_by_chain.len() {
+            base.entries().any(|(chain, seen)| {
                 min_by_chain
                     .get(&chain)
                     .is_some_and(|&min_pos| seen >= min_pos)
@@ -174,7 +164,7 @@ impl BoardAncestry {
         } else {
             min_by_chain
                 .iter()
-                .any(|(&chain, &min_pos)| view.reached(chain).is_some_and(|seen| seen >= min_pos))
+                .any(|(&chain, &min_pos)| base.reached(chain).is_some_and(|seen| seen >= min_pos))
         }
     }
 
@@ -183,23 +173,18 @@ impl BoardAncestry {
         tips: impl IntoIterator<Item = EventId>,
     ) -> StrictPastClock {
         let mut cover = StrictPastClock::default();
-        let mut seen_bases: BTreeSet<(BoardSetId, usize)> = BTreeSet::new();
         for tip_id in tips {
             let Some(tip) = self.events.get(&tip_id) else {
                 continue;
             };
             if let Some(prev_pos) = tip.pos.checked_sub(1) {
-                cover.raise(tip.chain, prev_pos);
+                cover.raise_overlay(tip.chain, prev_pos);
             }
             let view = self.clock_view(tip);
             for (chain, pos) in view.patch_entries() {
-                cover.raise(chain, pos);
+                cover.raise_overlay(chain, pos);
             }
-            if seen_bases.insert((tip.clock_set, tip.clock_start)) {
-                for (chain, pos) in view.base.entries() {
-                    cover.raise(chain, pos);
-                }
-            }
+            cover.add_base(self, (tip.clock_set, tip.clock_start));
         }
         cover
     }

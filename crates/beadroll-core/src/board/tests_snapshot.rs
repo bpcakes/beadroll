@@ -367,3 +367,110 @@ fn snapshot_rejects_op_role_aliasing_and_unsorted_duplicate_handles() {
     }
     assert!(BoardProjection::decode(&dup_keep.encode()).is_err());
 }
+
+#[test]
+fn snapshot_rejects_contradictory_register_values_and_stale_unbroken_replica_last() {
+    let r = rep("11111111");
+    let (t1, st_close, k_change, ck_after) = (
+        ev_id(1_700_000_000_000, 1),
+        ev_id(1_700_000_000_100, 2),
+        ev_id(1_700_000_000_200, 3),
+        ev_id(1_700_000_000_300, 4),
+    );
+    let seg = encode_all(&[
+        open_ev(t1, (r, "georg"), vec![], "general", "root", "fyi", &[]),
+        BoardEvent {
+            id: st_close,
+            replica: r,
+            deps: vec![t1],
+            actor: ActorMeta::named("georg"),
+            op: BoardOp::ThreadStatus {
+                thread_uid: t1,
+                status: ThreadStatus::Resolved,
+                reason: Some("done".to_owned()),
+            },
+        },
+        BoardEvent {
+            id: k_change,
+            replica: r,
+            deps: vec![st_close],
+            actor: ActorMeta::named("anna"),
+            op: BoardOp::ThreadAwait {
+                thread_uid: t1,
+                delta: ThreadAwaitDelta {
+                    await_replace: None,
+                    await_add: vec![],
+                    await_clear: ClearAwaiting::Keep,
+                    kind: Some("blocker".to_owned()),
+                },
+            },
+        },
+        super::tests_scale::checkpoint_ev(ck_after, r, vec![k_change]),
+    ]);
+    let mut journal = BoardJournal::new();
+    journal.add_segment(&seg, r, "seg");
+    let proj = journal.replay();
+    assert_eq!(BoardProjection::decode(&proj.encode()).unwrap(), proj);
+
+    // 1. Open status head sharing ID with a ThreadClose op.
+    let mut open_close_conflict = proj.clone();
+    open_close_conflict
+        .threads
+        .get_mut(&t1)
+        .unwrap()
+        .status_heads = IdMap::of(
+        st_close,
+        StatusHead {
+            status: ThreadStatus::Open,
+            reason: None,
+            by: "georg".to_owned(),
+            at_ms: st_close.millis(),
+        },
+    );
+    assert!(BoardProjection::decode(&open_close_conflict.encode()).is_err());
+
+    // 2. Kind head disagreeing with its ThreadAwait op's kind string.
+    let mut bad_kind = proj.clone();
+    bad_kind.threads.get_mut(&t1).unwrap().kind_heads = IdMap::of(
+        k_change,
+        KindHead {
+            kind: "changed".to_owned(),
+            by: "anna".to_owned(),
+            at_ms: k_change.millis(),
+        },
+    );
+    assert!(BoardProjection::decode(&bad_kind.encode()).is_err());
+
+    // 3. Stale replica_last on an unbroken replica.
+    let mut stale_tip = proj;
+    stale_tip.replica_last.insert(r, t1);
+    assert!(BoardProjection::decode(&stale_tip.encode()).is_err());
+
+    // 4. Root status head mutated from Open to Resolved with no ThreadClose op.
+    let mut open_only = BoardJournal::new();
+    open_only.add_segment(
+        &encode_board_event(&open_ev(
+            t1,
+            (r, "georg"),
+            vec![],
+            "general",
+            "root",
+            "fyi",
+            &[],
+        ))
+        .unwrap(),
+        r,
+        "seg",
+    );
+    let mut bad_root_status = open_only.replay();
+    bad_root_status.threads.get_mut(&t1).unwrap().status_heads = IdMap::of(
+        t1,
+        StatusHead {
+            status: ThreadStatus::Resolved,
+            reason: None,
+            by: "georg".to_owned(),
+            at_ms: t1.millis(),
+        },
+    );
+    assert!(BoardProjection::decode(&bad_root_status.encode()).is_err());
+}

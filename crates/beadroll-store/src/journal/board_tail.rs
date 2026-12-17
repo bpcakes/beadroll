@@ -157,7 +157,8 @@ fn write_torn_exclusive(
     let name_text = name.to_string_lossy();
     let (mut dst, tmp) = create_private_temp(parent, name)?;
     copy_exact_range(src, src_path, offset, len, &mut dst, &tmp.path)?;
-    flush_atomic(&dst, &tmp.path, failpoints)?;
+    let torn_hint = src_path.with_file_name(format!("{name_text}.torn-{stamp}"));
+    flush_atomic(&dst, &torn_hint, failpoints)?;
     drop(dst);
     for suffix in 0..MAX_TORN_SUFFIX_TRIES {
         let candidate = if suffix == 0 {

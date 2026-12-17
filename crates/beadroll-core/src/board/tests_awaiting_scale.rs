@@ -434,3 +434,56 @@ fn concurrent_answers_with_independent_clears_and_wide_clears_stay_fast() {
     let thread = proj.thread(t).unwrap();
     assert!(thread.awaiting.is_empty());
 }
+
+#[test]
+fn kept_replaces_and_empty_awaiting_maps_stay_exact() {
+    let r_rep = rep("40000000");
+    let t_keep = ev_id(1_700_000_200_000, 200_000);
+    let mut keep_seg =
+        encode_board_event(&open_ev(t_keep, (r_rep, "q"), vec![], "s", "r", "fyi", &[])).unwrap();
+    let mut kprev = t_keep;
+    let kept_handles: Vec<String> = (0..128).map(|i| format!("k{i}")).collect();
+    for (i, h) in kept_handles.iter().enumerate() {
+        let id = ev_id(1_700_000_201_000 + i as u64, 201_000 + i as u128);
+        keep_seg.extend_from_slice(
+            &encode_board_event(&ask_ev(id, r_rep, vec![kprev], "q", t_keep, None, &[h])).unwrap(),
+        );
+        kprev = id;
+    }
+    let mut journal = BoardJournal::new();
+    journal.add_segment(&keep_seg, r_rep, "keep");
+    for i in 0u64..128 {
+        let r = rep(&format!("{:08x}", 0x4100_0000u64 + i));
+        let id = ev_id(1_700_000_210_000 + i, u128::from(210_000 + i));
+        journal.add_segment(
+            &encode_board_event(&BoardEvent {
+                id,
+                replica: r,
+                deps: vec![kprev],
+                actor: ActorMeta::named("q"),
+                op: BoardOp::ThreadAwait {
+                    thread_uid: t_keep,
+                    delta: ThreadAwaitDelta {
+                        await_replace: Some(kept_handles.clone()),
+                        await_add: vec![],
+                        await_clear: ClearAwaiting::Keep,
+                        kind: None,
+                    },
+                },
+            })
+            .unwrap(),
+            r,
+            "rep",
+        );
+    }
+
+    let proj = journal.replay();
+    assert_eq!(proj.thread(t_keep).unwrap().awaiting.explicit.len(), 128);
+    assert_eq!(BoardProjection::decode(&proj.encode()).unwrap(), proj);
+
+    let mut manual = super::ThreadAwaiting::default();
+    manual
+        .explicit
+        .insert("ghost".to_owned(), crate::state::IdMap::default());
+    assert!(manual.actionable_handles().is_empty());
+}

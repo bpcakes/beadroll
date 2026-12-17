@@ -86,13 +86,24 @@ pub(crate) fn finalize_register<H>(
             None => IdMap::default(),
         };
     }
-    let cover = ancestry.strict_past_clock(candidates.values().map(|&(_, id, _)| id));
-    let mut survivors: Vec<(EventId, H)> = candidates
-        .into_iter()
-        .filter_map(|(chain, (pos, id, head))| {
-            (!cover.reaches_chain_pos(chain, pos)).then_some((id, head))
-        })
-        .collect();
+    let mut survivors: Vec<(EventId, H)> = if candidates.len() <= 8 {
+        let ids: Vec<EventId> = candidates.values().map(|&(_, id, _)| id).collect();
+        candidates
+            .into_iter()
+            .filter_map(|(_, (_, id, head))| {
+                let dominated = ids.iter().any(|&other| ancestry.reaches(other, id));
+                (!dominated).then_some((id, head))
+            })
+            .collect()
+    } else {
+        let cover = ancestry.strict_past_clock(candidates.values().map(|&(_, id, _)| id));
+        candidates
+            .into_iter()
+            .filter_map(|(chain, (pos, id, head))| {
+                (!cover.reaches_chain_pos(ancestry, chain, pos)).then_some((id, head))
+            })
+            .collect()
+    };
     survivors.sort_unstable_by_key(|(id, _)| *id);
     IdMap::from_ascending(survivors).unwrap_or_default()
 }

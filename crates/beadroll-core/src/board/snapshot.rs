@@ -1,33 +1,25 @@
 mod ancestry;
 mod message;
 mod state;
+mod validate;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::ancestry::BoardAncestry;
-use super::awaiting::{AwaitOpKind, recompute_awaiting};
 use super::digest::Digest128;
 use super::event::{BoardDiagnostic, TroubleKind};
-use super::state::{BoardMessage, BoardProjection, BoardThread};
+use super::state::BoardProjection;
 use crate::id::{EventId, ReplicaId};
 use crate::projection::codec::{Reader, Unreadable, Writer};
 use crate::state::ContentSum;
 use ancestry::{read_ancestry, write_ancestry};
 use message::{read_message, write_message};
 use state::{read_thread, write_thread};
+use validate::validate_thread_messages;
 
 const MAGIC: &[u8; 4] = b"BRBD";
 pub const BOARD_PROJECTION_ENCODING: u32 = 1;
 const HEADER_LEN: usize = 4 + 4 + 16;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AppliedRole {
-    ThreadOpen(EventId),
-    MessageAdd(EventId),
-    ThreadStatus(EventId),
-    ThreadAwait(EventId),
-    MessageRetract(EventId),
-}
 
 struct ReplicaMetadata {
     replica_last: BTreeMap<ReplicaId, EventId>,
@@ -175,14 +167,6 @@ fn read_replica_metadata(
             return Err(Unreadable("duplicate board replica"));
         }
     }
-    for (_, node) in ancestry.placed_events() {
-        if let Some(rep) = node.replica
-            && !replica_last.contains_key(&rep)
-        {
-            return Err(Unreadable("missing board replica last"));
-        }
-    }
-
     let chain_break_count = r.count()?;
     let mut chain_breaks = BTreeMap::new();
     for _ in 0..chain_break_count {
@@ -207,152 +191,24 @@ fn read_replica_metadata(
             return Err(Unreadable("duplicate board chain break"));
         }
     }
+    for (ev_id, node) in ancestry.placed_events() {
+        let Some(rep) = node.replica else {
+            continue;
+        };
+        let Some(&last_id) = replica_last.get(&rep) else {
+            return Err(Unreadable("missing board replica last"));
+        };
+        if !chain_breaks.contains_key(&rep)
+            && ancestry.contains(last_id)
+            && !ancestry.reaches_or_eq(last_id, ev_id)
+        {
+            return Err(Unreadable("board replica last stale"));
+        }
+    }
     Ok(ReplicaMetadata {
         replica_last,
         chain_breaks,
     })
-}
-
-fn bind_role(
-    roles: &mut BTreeMap<EventId, AppliedRole>,
-    id: EventId,
-    role: AppliedRole,
-) -> Result<(), Unreadable> {
-    match roles.get(&id).copied() {
-        Some(existing) if existing != role => Err(Unreadable("board op role conflict")),
-        Some(_) => Ok(()),
-        None => {
-            roles.insert(id, role);
-            Ok(())
-        }
-    }
-}
-
-fn validate_thread_messages(
-    ancestry: &BoardAncestry,
-    threads: &BTreeMap<EventId, BoardThread>,
-    messages: &BTreeMap<EventId, BoardMessage>,
-) -> Result<(), Unreadable> {
-    let mut referenced_messages = BTreeSet::new();
-    let mut roles: BTreeMap<EventId, AppliedRole> = BTreeMap::new();
-
-    for (&uid, msg) in messages {
-        let role = if msg.is_root() {
-            AppliedRole::ThreadOpen(uid)
-        } else {
-            AppliedRole::MessageAdd(msg.thread_uid)
-        };
-        bind_role(&mut roles, uid, role)?;
-        for (&head_id, _) in &msg.retract_heads {
-            bind_role(&mut roles, head_id, AppliedRole::MessageRetract(uid))?;
-        }
-    }
-
-    for (&uid, thread) in threads {
-        let Some(root_msg) = messages.get(&uid) else {
-            return Err(Unreadable("board thread root missing"));
-        };
-        for &msg_uid in &thread.message_order {
-            if !referenced_messages.insert(msg_uid) {
-                return Err(Unreadable("duplicate board thread message"));
-            }
-            let Some(msg) = messages.get(&msg_uid) else {
-                return Err(Unreadable("board thread message missing"));
-            };
-            if msg.thread_uid != uid {
-                return Err(Unreadable("board thread message mismatch"));
-            }
-        }
-        if !thread.had_branch {
-            let linear = thread
-                .message_order
-                .windows(2)
-                .all(|pair| matches!(pair, [prev, next] if ancestry.reaches(*next, *prev)));
-            if !linear {
-                return Err(Unreadable("board linear message order"));
-            }
-        } else if ancestry.poset_order(&thread.message_order) != thread.message_order {
-            return Err(Unreadable("board branched message order"));
-        }
-
-        validate_thread_roles(uid, thread, root_msg, messages, &mut roles)?;
-        let retracted: BTreeSet<EventId> = thread
-            .message_order
-            .iter()
-            .copied()
-            .filter(|id| messages.get(id).is_some_and(BoardMessage::is_retracted))
-            .collect();
-        if recompute_awaiting(&thread.await_ops, &retracted, ancestry) != thread.awaiting {
-            return Err(Unreadable("board awaiting mismatch"));
-        }
-    }
-    if referenced_messages.len() != messages.len() {
-        return Err(Unreadable("orphan board message"));
-    }
-    for msg in messages.values() {
-        if let Some(reply_to) = msg.reply_to {
-            let valid = reply_to != msg.uid
-                && messages
-                    .get(&reply_to)
-                    .is_some_and(|parent| parent.thread_uid == msg.thread_uid)
-                && ancestry.reaches(msg.uid, reply_to);
-            if !valid {
-                return Err(Unreadable("board reply_to mismatch"));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn validate_thread_roles(
-    uid: EventId,
-    thread: &BoardThread,
-    root_msg: &BoardMessage,
-    messages: &BTreeMap<EventId, BoardMessage>,
-    roles: &mut BTreeMap<EventId, AppliedRole>,
-) -> Result<(), Unreadable> {
-    for (&head_id, _) in &thread.status_heads {
-        let role = if head_id == uid {
-            AppliedRole::ThreadOpen(uid)
-        } else {
-            AppliedRole::ThreadStatus(uid)
-        };
-        bind_role(roles, head_id, role)?;
-    }
-    for (&head_id, _) in &thread.kind_heads {
-        let role = if head_id == uid {
-            AppliedRole::ThreadOpen(uid)
-        } else {
-            AppliedRole::ThreadAwait(uid)
-        };
-        bind_role(roles, head_id, role)?;
-    }
-    for op in &thread.await_ops {
-        match &op.kind {
-            AwaitOpKind::ThreadOpen { .. } => {
-                bind_role(roles, op.event_id, AppliedRole::ThreadOpen(uid))?;
-                if op.actor != root_msg.actor {
-                    return Err(Unreadable("board thread_open actor mismatch"));
-                }
-            }
-            AwaitOpKind::MessageAdd { .. } => {
-                bind_role(roles, op.event_id, AppliedRole::MessageAdd(uid))?;
-                let Some(msg) = messages.get(&op.event_id) else {
-                    return Err(Unreadable("board await op message missing"));
-                };
-                if msg.thread_uid != uid || msg.is_root() || op.actor != msg.actor {
-                    return Err(Unreadable("board await op message mismatch"));
-                }
-            }
-            AwaitOpKind::ThreadAwait { .. } => {
-                bind_role(roles, op.event_id, AppliedRole::ThreadAwait(uid))?;
-            }
-            AwaitOpKind::ThreadClose => {
-                bind_role(roles, op.event_id, AppliedRole::ThreadStatus(uid))?;
-            }
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn strictly_ascending(ids: &[EventId]) -> bool {

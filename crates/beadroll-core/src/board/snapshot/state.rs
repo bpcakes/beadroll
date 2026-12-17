@@ -359,20 +359,28 @@ pub(super) fn read_register_heads<V>(
         }
         entries.push((id, read_val(r, id)?));
     }
-    let mut seen_chains = BTreeMap::new();
-    for &(id, _) in &entries {
-        let Some(node) = ancestry.get(id) else {
-            return Err(Unreadable("board head event"));
-        };
-        if seen_chains.insert(node.chain, node.pos).is_some() {
-            return Err(Unreadable("board register heads not maximal"));
+    if entries.len() > 1 && entries.len() <= 8 {
+        for (i, &(id_a, _)) in entries.iter().enumerate() {
+            for &(id_b, _) in &entries[i + 1..] {
+                if ancestry.reaches(id_a, id_b) || ancestry.reaches(id_b, id_a) {
+                    return Err(Unreadable("board register heads not maximal"));
+                }
+            }
         }
-    }
-    if entries.len() > 1 {
+    } else if entries.len() > 8 {
+        let mut seen_chains = BTreeMap::new();
+        for &(id, _) in &entries {
+            let Some(node) = ancestry.get(id) else {
+                return Err(Unreadable("board head event"));
+            };
+            if seen_chains.insert(node.chain, node.pos).is_some() {
+                return Err(Unreadable("board register heads not maximal"));
+            }
+        }
         let cover = ancestry.strict_past_clock(entries.iter().map(|&(id, _)| id));
         if seen_chains
             .iter()
-            .any(|(&chain, &pos)| cover.reaches_chain_pos(chain, pos))
+            .any(|(&chain, &pos)| cover.reaches_chain_pos(ancestry, chain, pos))
         {
             return Err(Unreadable("board register heads not maximal"));
         }

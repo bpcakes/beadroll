@@ -1,7 +1,7 @@
 use super::super::digest::{StandInFlag, compute_ancestry_digest};
 use super::clock::{
-    ChainBook, ClockScratch, MAX_PATCH_LEN, PATCH_MIN_BASE_LEN, merge_iter, raise_clock,
-    reached_in_clock,
+    CachedJoin, ChainBook, ClockScratch, MAX_PATCH_LEN, PATCH_MIN_BASE_LEN, hash_clock_slice,
+    merge_iter, normalize_overlay, raise_clock, reached_in_clock, reached_layered,
 };
 use super::{BoardAncestry, BoardChainId, BoardSetId, PlacedEvent, PlacedKind};
 use crate::id::{EventId, ReplicaId};
@@ -32,12 +32,17 @@ impl BoardAncestry {
         };
         let ancestry_digest = compute_ancestry_digest(&content_digest, &dep_digests, stand_in_flag);
 
-        let (chain, pos, clock_set, clock_start, patch_start, patch_len) =
-            if let Some(base_ref) = self.pick_shared_base(&deps) {
-                self.place_layered(base_ref, &deps, replica, scratch)
-            } else {
-                self.place_full(&deps, replica, scratch)
-            };
+        let (chain, pos, clock_set, clock_start, patch_start, patch_len) = if let Some(cached) =
+            (deps.len() >= 2)
+                .then(|| scratch.chains.join_cache.get(deps.as_ref()).cloned())
+                .flatten()
+        {
+            self.place_from_cached_join(&cached, &deps, replica, scratch)
+        } else if let Some(placed) = self.try_place_layered(&deps, replica, scratch) {
+            placed
+        } else {
+            self.place_full(&deps, replica, scratch)
+        };
 
         self.events.insert(
             id,
@@ -56,69 +61,20 @@ impl BoardAncestry {
         );
     }
 
-    fn pick_shared_base(&self, deps: &[EventId]) -> Option<(BoardSetId, usize)> {
-        let mut best: Option<(BoardSetId, usize, usize)> = None;
-        for &dep_id in deps {
-            let Some(dep) = self.events.get(&dep_id) else {
-                continue;
-            };
-            let len = self.base_view(dep.clock_set, dep.clock_start).len();
-            if best.is_none_or(|(_, _, best_len)| len > best_len) {
-                best = Some((dep.clock_set, dep.clock_start, len));
-            }
-        }
-        let (b_set, b_start, b_len) = best?;
-        if b_len < PATCH_MIN_BASE_LEN {
-            return None;
-        }
-        for &dep_id in deps {
-            let Some(dep) = self.events.get(&dep_id) else {
-                continue;
-            };
-            if (dep.clock_set, dep.clock_start) == (b_set, b_start) {
-                continue;
-            }
-            let total =
-                self.base_view(dep.clock_set, dep.clock_start).len() + usize::from(dep.patch_len);
-            if total > MAX_PATCH_LEN {
-                return None;
-            }
-        }
-        Some((b_set, b_start))
-    }
-
-    fn place_layered(
+    fn place_from_cached_join(
         &mut self,
-        (b_set, b_start): (BoardSetId, usize),
+        cached: &CachedJoin,
         deps: &[EventId],
         replica: Option<ReplicaId>,
         scratch: &mut ClockScratch,
     ) -> (BoardChainId, u32, BoardSetId, usize, usize, u16) {
+        let (b_set, b_start) = cached.base_ref;
         scratch.patch.clear();
-        let mut dep_chains = Vec::with_capacity(deps.len());
-        let mut same_base_patches = Vec::new();
-        for &dep_id in deps {
-            let Some(dep) = self.events.get(&dep_id) else {
-                continue;
-            };
-            dep_chains.push(dep.chain);
-            let view = self.clock_view(dep);
-            if (dep.clock_set, dep.clock_start) == (b_set, b_start) {
-                if dep.patch_len > 0 {
-                    same_base_patches.push((dep.patch_start, dep.patch_len));
-                    merge_iter(&mut scratch.patch, view.patch_entries(), &mut scratch.spare);
-                }
-            } else {
-                merge_iter(&mut scratch.patch, view.entries(), &mut scratch.spare);
-            }
-            raise_clock(&mut scratch.patch, dep.chain, dep.pos);
-        }
-
-        let base = self.base_view(b_set, b_start);
-        scratch
-            .patch
-            .retain(|&(c, p)| base.reached(c).is_none_or(|bp| p > bp));
-
+        scratch.patch.extend_from_slice(&cached.patch);
+        let dep_chains: Vec<BoardChainId> = deps
+            .iter()
+            .filter_map(|id| self.events.get(id).map(|dep| dep.chain))
+            .collect();
         let (chain, pos) = self.assign_chain(
             Some((b_set, b_start)),
             &scratch.patch,
@@ -129,28 +85,134 @@ impl BoardAncestry {
         if let Ok(idx) = scratch.patch.binary_search_by_key(&chain, |(c, _)| *c) {
             scratch.patch.remove(idx);
         }
+        let hints: &[(usize, u16)] = match &cached.stored_patch {
+            Some(pair) => std::slice::from_ref(pair),
+            None => &[],
+        };
+        let (patch_start, patch_len) = self.store_patch(&scratch.patch, hints);
+        (chain, pos, b_set, b_start, patch_start, patch_len)
+    }
 
-        let base_len = self.base_view(b_set, b_start).len();
-        if scratch.patch.len() <= MAX_PATCH_LEN && scratch.patch.len().saturating_mul(8) <= base_len
+    fn try_place_layered(
+        &mut self,
+        deps: &[EventId],
+        replica: Option<ReplicaId>,
+        scratch: &mut ClockScratch,
+    ) -> Option<(BoardChainId, u32, BoardSetId, usize, usize, u16)> {
+        let (best_id, b_set, b_start, b_len) = self.pick_best_base_dep(deps)?;
+        let base = self.base_view(b_set, b_start);
+
+        scratch.patch.clear();
+        let mut dep_chains = Vec::with_capacity(deps.len());
+        let mut same_base_patches = Vec::new();
+        for &dep_id in deps {
+            let Some(dep) = self.events.get(&dep_id) else {
+                continue;
+            };
+            dep_chains.push(dep.chain);
+            if dep_id != best_id && self.reaches(best_id, dep_id) {
+                continue;
+            }
+            let view = self.clock_view(dep);
+            if (dep.clock_set, dep.clock_start) == (b_set, b_start) {
+                if dep.patch_len > 0 {
+                    same_base_patches.push((dep.patch_start, dep.patch_len));
+                    merge_iter(&mut scratch.patch, view.patch_entries(), &mut scratch.spare);
+                }
+            } else {
+                for (c, p) in view.entries() {
+                    if base.reached(c).is_none_or(|bp| p > bp) {
+                        raise_clock(&mut scratch.patch, c, p);
+                        if scratch.patch.len() > MAX_PATCH_LEN + 1 {
+                            return None;
+                        }
+                    }
+                }
+            }
+            if base.reached(dep.chain).is_none_or(|bp| dep.pos > bp) {
+                raise_clock(&mut scratch.patch, dep.chain, dep.pos);
+            }
+        }
+
+        normalize_overlay(base, &mut scratch.patch);
+        let max_before_strip = MAX_PATCH_LEN + 1;
+        if scratch.patch.len() > max_before_strip
+            || scratch.patch.len().saturating_sub(1).saturating_mul(8) > b_len
         {
+            return None;
+        }
+        let unstripped: Option<Box<[(BoardChainId, u32)]>> =
+            (deps.len() >= 2).then(|| scratch.patch.as_slice().into());
+        let (chain, pos) = self.assign_chain(
+            Some((b_set, b_start)),
+            &scratch.patch,
+            &dep_chains,
+            replica,
+            &mut scratch.chains,
+        );
+        if let Ok(idx) = scratch.patch.binary_search_by_key(&chain, |(c, _)| *c) {
+            scratch.patch.remove(idx);
+        }
+        if scratch.patch.len() <= MAX_PATCH_LEN && scratch.patch.len().saturating_mul(8) <= b_len {
             let (patch_start, patch_len) = self.store_patch(&scratch.patch, &same_base_patches);
-            (chain, pos, b_set, b_start, patch_start, patch_len)
+            if let Some(raw_patch) = unstripped
+                && raw_patch.len() <= MAX_PATCH_LEN
+                && raw_patch.len().saturating_mul(8) <= b_len
+            {
+                let stored_patch =
+                    (raw_patch.len() == scratch.patch.len()).then_some((patch_start, patch_len));
+                scratch.chains.join_cache.insert(
+                    deps.to_vec().into_boxed_slice(),
+                    CachedJoin {
+                        base_ref: (b_set, b_start),
+                        patch: raw_patch,
+                        stored_patch,
+                    },
+                );
+            }
+            Some((chain, pos, b_set, b_start, patch_start, patch_len))
         } else {
+            // Exceeded threshold because `chain` was not in `scratch.patch`; flatten directly
+            // using the already-assigned `(chain, pos)` without re-entering `assign_chain`.
             scratch.clock.clear();
-            scratch.clock.extend(
-                self.base_view(b_set, b_start)
-                    .entries()
-                    .filter(|&(c, _)| c != chain),
-            );
+            scratch
+                .clock
+                .extend(self.base_view(b_set, b_start).entries());
+            let overlay = unstripped.as_deref().unwrap_or(&scratch.patch);
             merge_iter(
                 &mut scratch.clock,
-                scratch.patch.iter().copied(),
+                overlay.iter().copied(),
                 &mut scratch.spare,
             );
             let (clock_set, clock_start) =
-                self.store_full_clock(&scratch.clock, &[(b_set, b_start)]);
-            (chain, pos, clock_set, clock_start, 0, 0)
+                self.store_full_clock(&scratch.clock, &[(b_set, b_start)], &mut scratch.chains);
+            if deps.len() >= 2 {
+                scratch.chains.join_cache.insert(
+                    deps.to_vec().into_boxed_slice(),
+                    CachedJoin {
+                        base_ref: (clock_set, clock_start),
+                        patch: Box::new([]),
+                        stored_patch: None,
+                    },
+                );
+            }
+            Some((chain, pos, clock_set, clock_start, 0, 0))
         }
+    }
+
+    fn pick_best_base_dep(&self, deps: &[EventId]) -> Option<(EventId, BoardSetId, usize, usize)> {
+        let mut best: Option<(EventId, BoardSetId, usize, usize)> = None;
+        for &dep_id in deps {
+            let Some(dep) = self.events.get(&dep_id) else {
+                continue;
+            };
+            let len = self.base_view(dep.clock_set, dep.clock_start).len();
+            if best.is_none_or(|(_, _, _, best_len)| len > best_len) {
+                best = Some((dep_id, dep.clock_set, dep.clock_start, len));
+            }
+        }
+        let found = best?;
+        (found.3 >= PATCH_MIN_BASE_LEN).then_some(found)
     }
 
     fn place_full(
@@ -177,10 +239,27 @@ impl BoardAncestry {
             replica,
             &mut scratch.chains,
         );
-        if let Ok(idx) = scratch.clock.binary_search_by_key(&chain, |(c, _)| *c) {
+        // Strip own_chain only for small clocks so linear 1-chain runs allocate 0 positions.
+        // Wide bases keep own_chain (strictly < pos, masked by ClockView) so concurrent
+        // siblings and ladders with identical dep joins share the exact same base slice.
+        let keep_for_sharing = scratch.clock.len() >= PATCH_MIN_BASE_LEN;
+        if !keep_for_sharing
+            && let Ok(idx) = scratch.clock.binary_search_by_key(&chain, |(c, _)| *c)
+        {
             scratch.clock.remove(idx);
         }
-        let (clock_set, clock_start) = self.store_full_clock(&scratch.clock, &dep_full_clocks);
+        let (clock_set, clock_start) =
+            self.store_full_clock(&scratch.clock, &dep_full_clocks, &mut scratch.chains);
+        if keep_for_sharing && deps.len() >= 2 {
+            scratch.chains.join_cache.insert(
+                deps.to_vec().into_boxed_slice(),
+                CachedJoin {
+                    base_ref: (clock_set, clock_start),
+                    patch: Box::new([]),
+                    stored_patch: None,
+                },
+            );
+        }
         (chain, pos, clock_set, clock_start, 0, 0)
     }
 
@@ -219,16 +298,31 @@ impl BoardAncestry {
         &mut self,
         clock: &[(BoardChainId, u32)],
         dep_clocks: &[(BoardSetId, usize)],
+        book: &mut ChainBook,
     ) -> (BoardSetId, usize) {
         if clock.is_empty() {
             let (idx, _) = self.sets.insert_full(Box::new([]));
             return (BoardSetId::from_index(idx), 0);
         }
         for &(set_id, start) in dep_clocks {
-            let base = self.base_view(set_id, start);
-            if base.entries().eq(clock.iter().copied()) {
+            if self
+                .base_view(set_id, start)
+                .entries()
+                .eq(clock.iter().copied())
+            {
                 return (set_id, start);
             }
+        }
+        let hash = (clock.len() >= PATCH_MIN_BASE_LEN).then(|| hash_clock_slice(clock));
+        if let Some(h) = hash
+            && let Some(bucket) = book.full_bases.get(&h)
+            && let Some(&existing) = bucket.iter().find(|&&(set_id, start)| {
+                self.base_view(set_id, start)
+                    .entries()
+                    .eq(clock.iter().copied())
+            })
+        {
+            return existing;
         }
         let chains_iter = clock.iter().map(|(c, _)| *c);
         let reused_set = dep_clocks.iter().map(|&(set_id, _)| set_id).find(|set_id| {
@@ -246,6 +340,9 @@ impl BoardAncestry {
             self.positions.reserve_exact(more);
         }
         self.positions.extend(clock.iter().map(|(_, pos)| *pos));
+        if let Some(h) = hash {
+            book.full_bases.entry(h).or_default().push((set_id, start));
+        }
         (set_id, start)
     }
 
@@ -263,7 +360,10 @@ impl BoardAncestry {
             if len == 0 {
                 return false;
             }
-            let reached = reached_in_clock(overlay, c).or_else(|| base.and_then(|b| b.reached(c)));
+            let reached = match base {
+                Some(b) => reached_layered(b, overlay, c),
+                None => reached_in_clock(overlay, c),
+            };
             reached == Some(len - 1)
         };
 
