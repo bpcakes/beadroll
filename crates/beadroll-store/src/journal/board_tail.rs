@@ -62,7 +62,7 @@ fn is_valid_board_tail_line(tail: &[u8]) -> bool {
         return false;
     }
     matches!(
-        json::parse(tail),
+        json::parse_strict(tail),
         Ok(parsed) if matches!(parsed.value, Value::Object(_))
     )
 }
@@ -346,6 +346,7 @@ mod tests {
             b"[]",
             b"\"hello\"",
             b"true",
+            b"{\"v\":2,\"v\":2}",
             b"\xff\xfe",
         ] {
             assert_eq!(

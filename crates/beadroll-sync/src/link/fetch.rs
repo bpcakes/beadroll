@@ -2,7 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::time::Duration;
 
 use beadroll_core::event::FORMAT;
-use beadroll_core::published::{ManifestError, validate_manifest};
+use beadroll_core::published::{ManifestError, manifest_is_format_one, validate_manifest};
 use beadroll_core::text::{str_of, strip};
 use beadroll_git::{
     IoError, ObjectFormat, Oid, Output, StoredFormat, local_damage, lost_to_other_fetch,
@@ -176,6 +176,7 @@ impl Link<'_> {
                         self.ws.id
                     ),
                     found,
+                    adopt_eligible: manifest_is_format_one(&manifest),
                 }
             }
             ManifestError::Format(version) => Error::FormatUnsupported(format!(

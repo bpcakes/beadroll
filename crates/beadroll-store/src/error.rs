@@ -16,6 +16,8 @@ pub enum Error {
     #[error("{0}")]
     NoWorkspace(String),
     #[error("{0}")]
+    NotJoined(String),
+    #[error("{0}")]
     Validation(String),
     #[error("{0}")]
     Git(#[source] beadroll_git::Error),
@@ -53,7 +55,7 @@ impl Error {
             Error::Config(_) => Code::Config,
             Error::Io(_) => Code::Io,
             Error::Identity(_) => Code::Identity,
-            Error::NoWorkspace(_) => Code::NoWorkspace,
+            Error::NoWorkspace(_) | Error::NotJoined(_) => Code::NoWorkspace,
             Error::Validation(_) => Code::Validation,
             Error::Git(error) => git_code(error),
         }
@@ -100,6 +102,7 @@ mod tests {
             | Error::Io(_)
             | Error::Identity(_)
             | Error::NoWorkspace(_)
+            | Error::NotJoined(_)
             | Error::Validation(_)
             | Error::Git(_) => {}
         }

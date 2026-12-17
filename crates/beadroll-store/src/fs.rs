@@ -5,8 +5,8 @@ mod names;
 mod pinned;
 mod prepared;
 
-pub(crate) use directory::flush_up_to;
 pub use directory::{Unflushed, flush_parent};
+pub(crate) use directory::{flush_dir, flush_up_to};
 pub use locked::{LockCreate, LockIdentity, LockedFile, OwnerLock};
 pub(crate) use names::{
     EntryPresence, ExactEntryCache, check_exact_directory, check_exact_entry, check_exact_leaf,

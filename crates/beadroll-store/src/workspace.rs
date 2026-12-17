@@ -1,3 +1,4 @@
+mod board;
 mod lock;
 mod remote;
 
@@ -78,6 +79,12 @@ pub enum LockState {
     Locked,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkspaceKind {
+    Tracker,
+    Board,
+}
+
 pub(crate) const DEFAULT_REF: &str = "refs/beads/journal";
 pub const REMOTE_REF: &str = "refs/beads/remote";
 
@@ -92,6 +99,7 @@ pub struct Workspace {
     pub dir: PathBuf,
     pub events_dir: PathBuf,
     pub settings: Arc<Settings>,
+    pub(crate) kind: WorkspaceKind,
     holding: Cell<LockState>,
     command: Cell<CommandState>,
     pub(crate) claims: RefCell<Claims>,
@@ -138,6 +146,7 @@ impl Workspace {
             events_dir: dir.join(layout::EVENTS),
             dir,
             settings,
+            kind: WorkspaceKind::Tracker,
             holding: Cell::new(LockState::Unlocked),
             command: Cell::new(CommandState::NEW),
             claims: RefCell::new(Claims::default()),
@@ -225,6 +234,7 @@ impl Workspace {
     }
 
     pub fn save_meta(&self, values: &[(&str, Value)]) -> Result<(), Error> {
+        self.ensure_tracker("Workspace::save_meta")?;
         let mut meta = match self.metadata(MetadataRead::Strict) {
             Ok(meta) => {
                 self.meta_read.replace(None);
@@ -254,6 +264,7 @@ impl Workspace {
     }
 
     pub fn drop_remembered_origin(&self) -> Result<(), Error> {
+        self.ensure_tracker("Workspace::drop_remembered_origin")?;
         let Ok(meta) = self.metadata(MetadataRead::Strict) else {
             return Ok(());
         };
@@ -289,6 +300,9 @@ impl Workspace {
     }
 
     pub fn record_sync_meta(&self, sync_meta: &SyncMeta, values: &[(&str, Value)]) {
+        if self.is_board() {
+            return;
+        }
         let mut meta = match self.metadata(MetadataRead::Strict) {
             Ok(meta) => {
                 self.meta_read.replace(None);
@@ -326,6 +340,7 @@ impl Workspace {
     }
 
     pub fn ref_name(&self) -> Result<String, Error> {
+        self.ensure_tracker("Workspace::ref_name")?;
         let name = self.config.ref_name().unwrap_or(DEFAULT_REF).to_owned();
         let bad = !name.starts_with("refs/")
             || ["refs/heads/", "refs/tags/", "refs/remotes/"]

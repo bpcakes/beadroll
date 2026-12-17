@@ -33,6 +33,16 @@ pub fn validate_manifest(bytes: &[u8], expected: &str) -> Result<(), ManifestErr
     Ok(())
 }
 
+pub fn manifest_is_format_one(bytes: &[u8]) -> bool {
+    let Ok(parsed) = json::parse(bytes) else {
+        return false;
+    };
+    let Value::Object(members) = parsed.value else {
+        return false;
+    };
+    members.get("format").and_then(Value::as_i64) == Some(FORMAT)
+}
+
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum TreeError {
     #[error("the published journal has no manifest; refusing to adopt it")]
