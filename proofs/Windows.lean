@@ -176,12 +176,16 @@ theorem loop_eq (b : Buffer State File Data) (xs : List (Except Error File)) :
       rfl
 
 def fast (s : State) (xs : List (Except Error File)) :=
-  loop decode install prepare eligible capacity fits ⟨s, [], false⟩ xs
+  if capacity = 0 then reference decode install s xs
+  else loop decode install prepare eligible capacity fits ⟨s, [], false⟩ xs
 
 include sound in
 theorem fast_eq_reference (s : State) (xs : List (Except Error File)) :
-    fast decode install prepare eligible capacity fits s xs = reference decode install s xs :=
-  loop_eq decode install prepare sound eligible capacity fits _ _
+    fast decode install prepare eligible capacity fits s xs = reference decode install s xs := by
+  unfold fast
+  split
+  · rfl
+  · exact loop_eq decode install prepare sound eligible capacity fits _ _
 
 namespace Queue
 
