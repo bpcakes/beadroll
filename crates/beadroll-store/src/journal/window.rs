@@ -6,6 +6,9 @@ use beadroll_core::journal::{Journal, PreparedSegment, SegmentParser, SegmentRea
 
 const WORKERS: usize = 3;
 const MIN_FILES: usize = 8;
+const WINDOW: usize = WORKERS * 2;
+const MIN_BYTES: usize = 32 * 1024;
+const MAX_BYTES: usize = 512 * 1024;
 
 struct Worker {
     input: mpsc::Sender<Arc<Vec<u8>>>,
@@ -36,15 +39,32 @@ impl Worker {
 }
 
 struct Pending {
-    slot: usize,
+    slot: Option<usize>,
     bytes: Arc<Vec<u8>>,
     replica: String,
     origin: String,
 }
 
+impl Pending {
+    fn eligible(&self) -> bool {
+        self.bytes.len() >= MIN_BYTES
+    }
+
+    fn send(&mut self, workers: &[Worker], next: &mut usize) {
+        if self.eligible()
+            && let Some(worker) = workers.get(*next)
+        {
+            if worker.input.send(self.bytes.clone()).is_ok() {
+                self.slot = Some(*next);
+            }
+            *next = (*next + 1) % workers.len();
+        }
+    }
+}
+
 pub(super) struct Window<'a> {
     reader: SegmentReader<'a>,
-    limit: usize,
+    enabled: bool,
     workers: Vec<Worker>,
     next: usize,
     pending: VecDeque<Pending>,
@@ -52,55 +72,62 @@ pub(super) struct Window<'a> {
 
 impl<'a> Window<'a> {
     pub(super) fn new(journal: &'a mut Journal, count: usize) -> Self {
-        let limit = if count < MIN_FILES {
-            0
-        } else {
-            thread::available_parallelism().map_or(0, |n| n.get().saturating_sub(1).min(WORKERS))
-        };
         Self {
             reader: journal.segment_reader(),
-            limit,
+            enabled: count >= MIN_FILES,
             workers: Vec::new(),
             next: 0,
             pending: VecDeque::new(),
         }
     }
 
-    pub(super) fn push(&mut self, bytes: Vec<u8>, replica: String, origin: String) {
-        if self.limit > 0 && (32 * 1024..=512 * 1024).contains(&bytes.len()) {
-            if self.workers.is_empty() {
-                self.workers = (0..self.limit)
-                    .filter_map(|_| Worker::start(self.reader.parser()))
-                    .collect();
-                self.limit = self.workers.len();
-            }
-            if let Some(worker) = self.workers.get(self.next) {
-                let bytes = Arc::new(bytes);
-                // Each worker replies in order. A disconnect leaves the original bytes queued.
-                let _ = worker.input.send(bytes.clone());
-                self.pending.push_back(Pending {
-                    slot: self.next,
-                    bytes,
-                    replica,
-                    origin,
-                });
-                self.next = (self.next + 1) % self.limit;
-                if self.pending.len() >= 2 * self.limit {
-                    self.install_first();
-                }
-                return;
-            }
+    fn start(&mut self) {
+        let count =
+            thread::available_parallelism().map_or(0, |n| n.get().saturating_sub(1).min(WORKERS));
+        self.workers = (0..count)
+            .filter_map(|_| Worker::start(self.reader.parser()))
+            .collect();
+        self.enabled = !self.workers.is_empty();
+        for file in &mut self.pending {
+            file.send(&self.workers, &mut self.next);
         }
-        self.install();
-        self.reader.add_segment(&bytes, &replica, &origin);
+    }
+
+    pub(super) fn push(&mut self, bytes: Vec<u8>, replica: String, origin: String) {
+        if !self.enabled
+            || bytes.len() > MAX_BYTES
+            || (bytes.len() < MIN_BYTES && self.pending.is_empty())
+        {
+            self.install();
+            self.reader.add_segment(&bytes, &replica, &origin);
+            return;
+        }
+        let mut file = Pending {
+            slot: None,
+            bytes: Arc::new(bytes),
+            replica,
+            origin,
+        };
+        // One eligible file alone cannot overlap another parse.
+        if self.workers.is_empty() && file.eligible() && self.pending.iter().any(Pending::eligible)
+        {
+            self.start();
+        }
+        file.send(&self.workers, &mut self.next);
+        self.pending.push_back(file);
+        if self.pending.len() >= WINDOW {
+            self.install_first();
+        }
     }
 
     fn install_first(&mut self) {
         let Some(file) = self.pending.pop_front() else {
             return;
         };
-        let worker = &self.workers[file.slot];
-        if let Ok(Some(parsed)) = worker.output.recv() {
+        // Replies on each worker follow submission order.
+        if let Some(slot) = file.slot
+            && let Ok(Some(parsed)) = self.workers[slot].output.recv()
+        {
             parsed.install(&mut self.reader, &file.replica, &file.origin);
         } else {
             self.reader
@@ -146,7 +173,7 @@ mod tests {
         let active = Worker::start(reader.parser()).unwrap();
         let mut window = Window {
             reader,
-            limit: 2,
+            enabled: true,
             workers: vec![stopped, active],
             next: 0,
             pending: VecDeque::new(),
@@ -158,7 +185,7 @@ mod tests {
             data.resize(32 * 1024, b' ');
             expected.add_segment(&data, "a", &origin);
             window.push(data, "a".into(), origin);
-            assert!(window.pending.len() < 4);
+            assert!(window.pending.len() < WINDOW);
         }
         window.install();
         drop(window);
@@ -167,6 +194,20 @@ mod tests {
         assert!(a.records().eq(b.records()));
         assert!(a.order().iter().eq(b.order().iter()));
         assert_eq!(a.invalid(), b.invalid());
+    }
+
+    #[test]
+    fn isolated_eligible_files_start_no_workers() {
+        let mut journal = Journal::new();
+        let mut window = Window::new(&mut journal, MIN_FILES);
+        for n in 0..2 * WINDOW {
+            let size = if n % WINDOW == 0 { MIN_BYTES } else { 12 };
+            window.push(vec![b' '; size], "a".into(), "empty".into());
+            assert!(window.workers.is_empty());
+            assert!(window.pending.len() < WINDOW);
+        }
+        window.install();
+        assert!(window.pending.is_empty());
     }
 
     #[test]
