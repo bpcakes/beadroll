@@ -132,6 +132,24 @@ theorem scan_eq (words : Words) :
   simp only [Function.comp_apply, marked, show (i * 64 + j) / 64 = i by omega,
     show (i * 64 + j) % 64 = j by omega]
 
+theorem slots_length (w : Word) : (slots w).length = w.cpop.toNat := by
+  have count (n : Nat) :
+      ((List.range n).filter w.getLsbD).length = w.cpopNatRec n 0 := by
+    induction n with
+    | zero => rfl
+    | succ n ih =>
+      rw [List.range_succ, List.filter_append, List.length_append, ih,
+        BitVec.cpopNatRec_succ, BitVec.cpopNatRec_eq (x := w) (n := n)
+          (0 + (w.getLsbD n).toNat)]
+      cases h : w.getLsbD n <;> simp [h]
+  rw [slots, BitVec.toNat_cpop, count]
+
+-- The sum used to reserve the position vector is the exact number of pushes.
+theorem scan_length (words : Words) :
+    (scan words).length =
+      ((List.range words.size).map fun i => (word words i).cpop.toNat).sum := by
+  simp only [scan, List.length_flatMap, List.length_map, emit_eq, slots_length]
+
 def mark (words : Words) (x : Id) :=
   match index.locate x with
   | none => words
