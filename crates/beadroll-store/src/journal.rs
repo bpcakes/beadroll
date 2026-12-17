@@ -223,7 +223,7 @@ fn load_listed_into(
             replica: folder_name(path, 1),
         })
     });
-    window::read(journal, files)?;
+    window::read(journal, ws.settings.prepare_workers, files)?;
     let mut attempts = Vec::new();
     let listing = claim_files_afresh(ws)?;
     for path in listing.0.iter() {

@@ -45,6 +45,18 @@ fn segment_bytes(n: usize) -> Vec<u8> {
             data.extend_from_slice(line.as_bytes());
             data.push(b'\n');
         }
+        6 | 7 => {
+            let depth = if n == 6 {
+                json::MAX_DEPTH - 1
+            } else {
+                json::MAX_DEPTH
+            };
+            let id = ordered_id(200 + n);
+            let nest = format!("{}0{}", "{\"a\":".repeat(depth), "}".repeat(depth));
+            let line = format!(r#"{{"id":"{id}","data":{nest}}}"#);
+            data.extend_from_slice(line.as_bytes());
+            data.push(b'\n');
+        }
         13 => data.extend_from_slice(b"{"),
         14 => data.extend_from_slice(b"{}\n"),
         _ => {}
@@ -52,9 +64,11 @@ fn segment_bytes(n: usize) -> Vec<u8> {
     data
 }
 
-fn segment_fixture() -> (tempfile::TempDir, Workspace, Vec<PathBuf>) {
+fn segment_fixture(prepare_workers: usize) -> (tempfile::TempDir, Workspace, Vec<PathBuf>) {
     let home = tempfile::tempdir().unwrap();
-    let ws = crate::testing::workspace(crate::Settings::at_home(home.path(), None), "store");
+    let mut settings = crate::Settings::at_home(home.path(), None);
+    settings.prepare_workers = prepare_workers;
+    let ws = crate::testing::workspace(settings, "store");
     let dir = ws.events_dir.join("1234abcd");
     std::fs::create_dir_all(&dir).unwrap();
     let files = (0..35)
@@ -86,7 +100,7 @@ fn same_records(expected: &mut Journal, actual: &mut Journal) {
 
 #[test]
 fn listed_segments_preserve_records_problems_and_file_keys_across_windows() {
-    let (_home, ws, files) = segment_fixture();
+    let (_home, ws, files) = segment_fixture(3);
     let mut actual = Journal::new();
     let mut expected = actual.clone();
     let meta = load_listed_into(
@@ -97,6 +111,9 @@ fn listed_segments_preserve_records_problems_and_file_keys_across_windows() {
         &mut actual,
     )
     .unwrap();
+    let stats = window::last_run_stats();
+    assert_eq!(stats.workers_started, 3);
+    assert!(stats.prepared_installs >= 25, "{stats:?}");
     assert!(!meta.whole);
     assert!(actual.settled().is_some());
     assert_eq!(meta.segments.len(), files.len());
@@ -106,11 +123,26 @@ fn listed_segments_preserve_records_problems_and_file_keys_across_windows() {
     }
     serial(&mut expected, &files);
     same_records(&mut expected, &mut actual);
+
+    let (_serial_home, serial_ws, serial_files) = segment_fixture(0);
+    let mut direct = Journal::new();
+    let mut serial_expected = direct.clone();
+    load_listed_into(
+        &serial_ws,
+        &serial_files,
+        ContentSums::Skip,
+        AttemptReads::Strict,
+        &mut direct,
+    )
+    .unwrap();
+    assert_eq!(window::last_run_stats(), window::RunStats::default());
+    serial(&mut serial_expected, &serial_files);
+    same_records(&mut serial_expected, &mut direct);
 }
 
 #[test]
 fn unreadable_segment_leaves_exactly_the_successful_prefix_in_the_journal() {
-    let (_home, ws, files) = segment_fixture();
+    let (_home, ws, files) = segment_fixture(3);
     for stop in [0, 1, 7, 10, 31, 34] {
         let mut listed = files.clone();
         let missing = ws.events_dir.join("1234abcd/absent.jsonl");
@@ -127,6 +159,11 @@ fn unreadable_segment_leaves_exactly_the_successful_prefix_in_the_journal() {
         .err()
         .unwrap();
         assert!(error.to_string().contains(&missing.display().to_string()));
+        if stop >= 10 {
+            let stats = window::last_run_stats();
+            assert_eq!(stats.workers_started, 3);
+            assert!(stats.prepared_installs > 0, "{stats:?}");
+        }
         serial(&mut expected, &files[..stop]);
         assert_eq!(actual.settled().is_some(), expected.settled().is_some());
         same_records(&mut expected, &mut actual);

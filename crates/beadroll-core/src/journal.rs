@@ -10,7 +10,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use content::Digest;
-use event::{Admitted, Shared, Source};
+use event::{Admitted, PreparedRecord, Shared, Source};
 use indexmap::IndexMap;
 
 use crate::event::Envelope;
@@ -151,9 +151,19 @@ impl Journal {
     }
 
     fn add_read(&mut self, record: Admitted, digest: Digest, replica: &str, origin: &str) {
+        self.add_prepared(record.into_prepared(), digest, replica, origin);
+    }
+
+    fn add_prepared(
+        &mut self,
+        record: PreparedRecord,
+        digest: Digest,
+        replica: &str,
+        origin: &str,
+    ) {
         self.counter += 1;
         let source = self.source(replica, origin, record.order);
-        let record = Event::read(record, digest, &source, self.counter, &mut self.shared);
+        let record = Event::from_prepared(record, digest, &source, self.counter, &mut self.shared);
         let id = record.id();
         let first = !self.events.contains_key(&id) && !self.unplaced.contains_key(&id);
         let fresh = first && record.own();

@@ -5,7 +5,7 @@ pub use prepared::{PreparedSegment, SegmentParser, SegmentReader};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::content::{Digest, Digester};
-use super::{Admitted, Journal, Problem};
+use super::{Admitted, Journal, PreparedRecord, Problem};
 use crate::event::{Envelope, checked_attempt};
 use crate::id::EventId;
 use crate::journal::JournalOrder;

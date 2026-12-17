@@ -1,4 +1,5 @@
 use super::*;
+use crate::work::{Work, counted};
 
 fn matches(a: &Journal, b: &Journal) {
     assert_eq!(a.counter, b.counter);
@@ -13,8 +14,8 @@ fn matches(a: &Journal, b: &Journal) {
 
 #[test]
 fn preparation_preserves_digest_order_conflicts_and_misplaced_records() {
-    let first = line(1, "init", None, "{}");
-    let second = line(2, "unknown", None, "{}");
+    let first = line(1, "init", None, r#"{"prefix":"ex","unused":[[1],[2]]}"#);
+    let second = line(2, "unknown", None, r#"{"imported":true,"unused":{"a":1}}"#);
     let third = line(3, "comment", None, "[]");
     let conflict = line(1, "init", None, r#"{"x":1}"#);
     let mut actual = Journal::new();
@@ -27,17 +28,18 @@ fn preparation_preserves_digest_order_conflicts_and_misplaced_records() {
         ("a", "conflict", conflict),
     ] {
         expected.add_segment(data.as_bytes(), replica, origin);
+        let bytes = Arc::new(data.into_bytes());
         let mut reader = actual.segment_reader();
-        reader
-            .parser()
-            .parse(Arc::new(data.into_bytes()))
-            .unwrap()
-            .install(&mut reader, replica, origin);
+        let prepared = reader.parser().parse(Arc::clone(&bytes)).unwrap();
+        assert!(prepared.is_for(&bytes));
+        let ((), work) = counted(|| prepared.install(&mut reader, &bytes, replica, origin));
+        assert_eq!(work.of(Work::JournalLine), 0);
         matches(&actual, &expected);
         actual.settle();
         expected.settle();
         matches(&actual, &expected);
     }
+    assert!(actual.event(eid(2)).unwrap().imported());
 }
 
 #[test]
@@ -64,11 +66,28 @@ fn a_different_journal_recomputes_digests_using_its_own_keys() {
     let _ = reader.parser();
     let bytes = Arc::new(segment(&[&line(1, "init", None, "{}")]));
     expected.add_segment(&bytes, "a", "first");
-    source
+    let prepared = source
         .segment_reader()
         .parser()
-        .parse(bytes)
-        .unwrap()
-        .install(&mut reader, "a", "first");
+        .parse(Arc::clone(&bytes))
+        .unwrap();
+    let ((), work) = counted(|| prepared.install(&mut reader, &bytes, "a", "first"));
+    assert_eq!(work.of(Work::JournalLine), 1);
+    matches(&actual, &expected);
+}
+
+#[test]
+fn mismatched_input_bytes_fall_back_to_expected_segment_bytes() {
+    let mut actual = Journal::new();
+    let mut expected = actual.clone();
+    let first = Arc::new(segment(&[&line(1, "init", None, "{}")]));
+    let second = Arc::new(segment(&[&line(2, "init", None, r#"{"prefix":"ex"}"#)]));
+    expected.add_segment(&second, "a", "second");
+    let mut reader = actual.segment_reader();
+    let prepared = reader.parser().parse(Arc::clone(&first)).unwrap();
+    assert!(prepared.is_for(&first));
+    assert!(!prepared.is_for(&second));
+    let ((), work) = counted(|| prepared.install(&mut reader, &second, "a", "second"));
+    assert_eq!(work.of(Work::JournalLine), 1);
     matches(&actual, &expected);
 }

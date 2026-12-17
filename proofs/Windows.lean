@@ -78,76 +78,119 @@ theorem submit_all (s : State) (jobs : List (Job File Data)) :
     rw [List.map_cons, List.foldl_cons, join_submit decode install prepare sound, ih]
     rfl
 
+inductive Pool where
+  | waiting
+  | active
+  | serial
+
+def Pool.isSerial : Pool → Bool
+  | .serial => true
+  | _ => false
+
 -- Draining gives the sequential state of all files received so far.
 structure Buffer (State File Data : Type) where
   state : State
   pending : List (Job File Data)
-  active : Bool
+  pool : Pool
 
 def drain (b : Buffer State File Data) := b.pending.foldl (join decode install) b.state
 
 def first (b : Buffer State File Data) : Buffer State File Data :=
   match b.pending with
   | [] => b
-  | job :: rest => ⟨join decode install b.state job, rest, b.active⟩
+  | job :: rest => ⟨join decode install b.state job, rest, b.pool⟩
 
 theorem drain_first (b : Buffer State File Data) :
     drain decode install (first decode install b) = drain decode install b := by
-  obtain ⟨s, _ | ⟨j, js⟩, a⟩ := b <;> rfl
+  obtain ⟨s, _ | ⟨j, js⟩, p⟩ := b <;> rfl
 
 theorem length_first (b : Buffer State File Data) :
     (first decode install b).pending.length = b.pending.length - 1 := by
-  obtain ⟨s, _ | ⟨j, js⟩, a⟩ := b <;> rfl
+  obtain ⟨s, _ | ⟨j, js⟩, p⟩ := b <;> rfl
+
+-- `started` models whether lazy worker creation spawned at least one thread.
+variable (started : Bool)
 
 def enqueue (b : Buffer State File Data) (f : File) : Buffer State File Data :=
   let j : Job File Data := ⟨f, none⟩
-  if b.active then
-    ⟨b.state, b.pending ++ [submit prepare eligible j], true⟩
-  else if eligible f && b.pending.any (fun p => eligible p.file) then
-    ⟨b.state, (b.pending ++ [j]).map (submit prepare eligible), true⟩
-  else
-    ⟨b.state, b.pending ++ [j], false⟩
+  match b.pool with
+  | .active =>
+    ⟨b.state, b.pending ++ [submit prepare eligible j], .active⟩
+  | .waiting =>
+    if eligible f && b.pending.any (fun p => eligible p.file) then
+      if started then
+        ⟨b.state, (b.pending ++ [j]).map (submit prepare eligible), .active⟩
+      else
+        ⟨step decode install (drain decode install b) f, [], .serial⟩
+    else
+      ⟨b.state, b.pending ++ [j], .waiting⟩
+  | .serial =>
+    ⟨step decode install (drain decode install b) f, [], .serial⟩
 
 theorem length_enqueue (b : Buffer State File Data) (f : File) :
-    (enqueue prepare eligible b f).pending.length = b.pending.length + 1 := by
-  unfold enqueue
-  dsimp only
-  split <;> (try split) <;> simp
+    (enqueue decode install prepare eligible started b f).pending.length ≤ b.pending.length + 1 := by
+  obtain ⟨_, ps, p⟩ := b
+  cases p with
+  | active => simp [enqueue]
+  | serial => simp [enqueue]
+  | waiting =>
+    unfold enqueue
+    dsimp only
+    split
+    · split <;> simp
+    · simp
 
 include sound in
 theorem drain_enqueue (b : Buffer State File Data) (f : File) :
-    drain decode install (enqueue prepare eligible b f) =
+    drain decode install (enqueue decode install prepare eligible started b f) =
       step decode install (drain decode install b) f := by
-  unfold enqueue
-  dsimp only
-  split <;> (try split) <;> simp only [drain, submit_all decode install prepare sound,
-    List.foldl_append, List.foldl_cons, List.foldl_nil, join_submit decode install prepare sound] <;> rfl
+  obtain ⟨_, ps, p⟩ := b
+  cases p with
+  | active =>
+    simp only [enqueue, drain, List.foldl_append, List.foldl_cons, List.foldl_nil,
+      join_submit decode install prepare sound]
+    rfl
+  | serial => rfl
+  | waiting =>
+    unfold enqueue
+    dsimp only
+    split
+    · split
+      · simp only [drain, submit_all decode install prepare sound,
+          List.foldl_append, List.foldl_cons, List.foldl_nil]
+        rfl
+      · rfl
+    · simp only [drain, List.foldl_append, List.foldl_cons, List.foldl_nil]
+      rfl
 
 variable (capacity : Nat) (fits : File → Bool)
 
 def push (b : Buffer State File Data) (f : File) : Buffer State File Data :=
-  if capacity = 0 ∨ fits f = false ∨ (eligible f = false ∧ b.pending.isEmpty) then
-    ⟨step decode install (drain decode install b) f, [], b.active⟩
+  if capacity = 0 ∨ b.pool.isSerial = true ∨ fits f = false ∨
+      (eligible f = false ∧ b.pending.isEmpty) then
+    ⟨step decode install (drain decode install b) f, [], b.pool⟩
   else
-    let next := enqueue prepare eligible b f
+    let next := enqueue decode install prepare eligible started b f
     if next.pending.length ≥ capacity then first decode install next else next
 
 theorem space (b : Buffer State File Data) (f : File)
     (room : b.pending.length < max capacity 1) :
-    (push decode install prepare eligible capacity fits b f).pending.length < max capacity 1 := by
+    (push decode install prepare eligible started capacity fits b f).pending.length <
+      max capacity 1 := by
   unfold push
   split
   · simp only [List.length_nil]
     omega
   · dsimp only
     split
-    · rw [length_first, length_enqueue]
-      simpa using room
+    · have bound := length_enqueue decode install prepare eligible started b f
+      rw [length_first]
+      omega
     · omega
 
 include sound in
 theorem drain_push (b : Buffer State File Data) (f : File) :
-    drain decode install (push decode install prepare eligible capacity fits b f) =
+    drain decode install (push decode install prepare eligible started capacity fits b f) =
       step decode install (drain decode install b) f := by
   unfold push
   split
@@ -160,11 +203,11 @@ theorem drain_push (b : Buffer State File Data) (f : File) :
 def loop (b : Buffer State File Data) : List (Except Error File) → Readout State Error
   | [] => ⟨drain decode install b, none⟩
   | .error e :: _ => ⟨drain decode install b, some e⟩
-  | .ok f :: xs => loop (push decode install prepare eligible capacity fits b f) xs
+  | .ok f :: xs => loop (push decode install prepare eligible started capacity fits b f) xs
 
 include sound in
 theorem loop_eq (b : Buffer State File Data) (xs : List (Except Error File)) :
-    loop decode install prepare eligible capacity fits b xs =
+    loop decode install prepare eligible started capacity fits b xs =
       reference decode install (drain decode install b) xs := by
   induction xs generalizing b with
   | nil => rfl
@@ -175,22 +218,27 @@ theorem loop_eq (b : Buffer State File Data) (xs : List (Except Error File)) :
       rw [loop, ih, drain_push decode install prepare sound, reference]
       rfl
 
+-- `capacity = 0` stands for the direct serial bypass when fewer than
+-- `MIN_FILES` segments are listed or `prepare_workers = 0`.
 def fast (s : State) (xs : List (Except Error File)) :=
   if capacity = 0 then reference decode install s xs
-  else loop decode install prepare eligible capacity fits ⟨s, [], false⟩ xs
+  else loop decode install prepare eligible started capacity fits ⟨s, [], .waiting⟩ xs
 
 include sound in
 theorem fast_eq_reference (s : State) (xs : List (Except Error File)) :
-    fast decode install prepare eligible capacity fits s xs = reference decode install s xs := by
+    fast decode install prepare eligible started capacity fits s xs =
+      reference decode install s xs := by
   unfold fast
   split
   · rfl
-  · exact loop_eq decode install prepare sound eligible capacity fits _ _
+  · exact loop_eq decode install prepare sound eligible started capacity fits _ _
 
 namespace Queue
 
--- A channel contains the pending submissions to its worker in order.
--- Unsubmitted files have no slot and do not consume a reply.
+-- Per-worker FIFO channel accounting for the fast path: enqueueing, peeking
+-- the front slotted entry, and popping preserve per-worker submission order.
+-- Soundness does not rely solely on channel order because `Segment.checked`
+-- independently verifies both digest-key and input-bytes identity.
 variable {Job : Type} (slot : Job → Option Nat)
 
 def contents (files : List Job) (i : Nat) := files.filter (fun f => slot f == some i)
@@ -258,9 +306,10 @@ theorem valid (f : File) (data : List (Line × Except Problem Record))
 theorem segments_eq_reference
     (admit : State → File → List (Line × Except Problem Record) → State)
     (s : State) (xs : List (Except Error File)) :
-    fast (outcomes read ∘ lines) admit (attempt read lines completed) eligible capacity fits s xs =
+    fast (outcomes read ∘ lines) admit (attempt read lines completed)
+        eligible started capacity fits s xs =
       reference (outcomes read ∘ lines) admit s xs :=
-  fast_eq_reference _ _ _ (valid read lines completed) _ _ _ _ _
+  fast_eq_reference _ _ _ (valid read lines completed) _ _ _ _ _ _
 
 variable {Key Digest : Type} (hash : Key → Line → Digest)
 
@@ -270,36 +319,49 @@ def withDigest (key : Key) (line : Line) :=
 def records (key : Key) (file : File) :=
   (outcomes (withDigest read hash key) (lines file)).map Prod.snd
 
--- A prepared segment can supply its digests only to a journal sharing
--- the same keys. A mismatch falls back to decoding the original bytes.
-variable (key : Key) (worker : File → Key) (shared : File → Bool)
+-- A prepared segment can supply its records only when both its digest keys
+-- and its input bytes share identity with the reader and queued file.
+-- Any mismatch (including a misaligned worker reply) falls back to decoding
+-- the queued file's original bytes.
+variable (key : Key) (worker : File → Key) (replied : File → File)
+variable (shared sameFile : File → Bool)
 variable (trusted : ∀ f, shared f = true → worker f = key)
+variable (matched : ∀ f, sameFile f = true → replied f = f)
 
 def checked (f : File) :=
   if shared f then
-    (attempt (withDigest read hash (worker f)) lines completed f).map (List.map Prod.snd)
+    if sameFile f then
+      (attempt (withDigest read hash (worker f)) lines completed (replied f)).map (List.map Prod.snd)
+    else none
   else none
 
-include trusted in
+include trusted matched in
 theorem checked_eq (f : File) (data : List (Except Problem (Digest × Record)))
-    (ok : checked read lines completed hash worker shared f = some data) :
+    (ok : checked read lines completed hash worker replied shared sameFile f = some data) :
     data = records read lines hash key f := by
   unfold checked at ok
   split at ok
-  · next same =>
-    rw [trusted f same] at ok
-    obtain ⟨rows, done, rfl⟩ := Option.map_eq_some_iff.mp ok
-    rw [valid _ _ _ _ _ done]
-    rfl
+  · next sameKey =>
+    split at ok
+    · next sameBytes =>
+      rw [trusted f sameKey, matched f sameBytes] at ok
+      obtain ⟨rows, done, rfl⟩ := Option.map_eq_some_iff.mp ok
+      rw [valid _ _ _ _ _ done]
+      rfl
+    · contradiction
   · contradiction
 
-include trusted in
+include trusted matched in
 theorem digests_eq_reference
     (admit : State → File → List (Except Problem (Digest × Record)) → State)
     (s : State) (xs : List (Except Error File)) :
-    fast (records read lines hash key) admit (checked read lines completed hash worker shared)
-        eligible capacity fits s xs = reference (records read lines hash key) admit s xs :=
-  fast_eq_reference _ _ _ (checked_eq read lines completed hash key worker shared trusted) _ _ _ _ _
+    fast (records read lines hash key) admit
+        (checked read lines completed hash worker replied shared sameFile)
+        eligible started capacity fits s xs =
+      reference (records read lines hash key) admit s xs :=
+  fast_eq_reference _ _ _
+    (checked_eq read lines completed hash key worker replied shared sameFile trusted matched)
+    _ _ _ _ _ _
 
 end Segment
 end Windows
