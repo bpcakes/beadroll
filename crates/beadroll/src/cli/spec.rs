@@ -6,8 +6,8 @@ use crate::commands::{
 };
 use args::{
     BLOCKED, CLAIM, CLOSE, COMMENTS, CONTEXT, CREATE, DEP, DIFF, EXPORT, HELP, IMPORT, INIT, LIST,
-    LOG, MACHINES, PRIME, READY, RECAP, RECLAIM, RELEASE, RESOLVE, SCHEMA, SEARCH, SHOW, STALE,
-    STATS, SYNC, TAKEOVER, TRANSITION, TREE, UPDATE,
+    LOG, MACHINES, PRIME, READY, RECAP, RECLAIM, RELEASE, RESOLVE, SCHEMA, SEARCH, SET_STATE, SHOW,
+    STALE, STATS, SYNC, TAKEOVER, TRANSITION, TREE, UPDATE,
 };
 
 mod args;
@@ -282,7 +282,7 @@ impl CommandSpec {
     }
 }
 
-pub(crate) const COMMANDS: [CommandSpec; 38] = [
+pub(crate) const COMMANDS: [CommandSpec; 39] = [
     workspace(
         WorkspaceCommand::Init,
         "create the tracker for this repository",
@@ -303,6 +303,11 @@ pub(crate) const COMMANDS: [CommandSpec; 38] = [
         WorkspaceCommand::Update,
         "change fields, labels or parent; --claim or --status in_progress claims",
         UPDATE,
+    ),
+    workspace(
+        WorkspaceCommand::SetState,
+        "atomically set or clear an exclusive dimension label (dim=value)",
+        SET_STATE,
     ),
     workspace(
         WorkspaceCommand::Claim,
@@ -407,7 +412,7 @@ pub(crate) const COMMANDS: [CommandSpec; 38] = [
     ),
     workspace(
         WorkspaceCommand::Lint,
-        "open work items without acceptance criteria",
+        "open work without acceptance criteria, and dimension label checks",
         &[],
     ),
     workspace(

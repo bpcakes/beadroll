@@ -59,6 +59,11 @@ const COMMANDS: &[Row<'static>] = &[
     ),
     row(
         "",
+        "set-state ID DIM=VALUE [-r REASON]",
+        "set or clear an exclusive dimension label (dim:value)",
+    ),
+    row(
+        "",
         "close ID -r REASON",
         "finish: ends your claim and publishes at once",
     ),

@@ -1,3 +1,4 @@
+mod elsewhere;
 mod landed;
 mod render;
 
@@ -17,16 +18,16 @@ use beadroll_store::{
 };
 use beadroll_sync::unpublished_count_strict;
 
+use self::elsewhere::{Elsewhere, held_elsewhere};
 use self::landed::{
-    LandedIndex, LandedTip, MergedEntry, detect_standing_landed, examined_candidates,
-    issue_matches_branch, select_merged_entries,
+    LandedIndex, MergedEntry, detect_standing_landed, examined_candidates, issue_matches_branch,
+    select_merged_entries,
 };
 pub(crate) use self::render::{
     Anomalies, BranchMatch, ElsewhereClaim, MergedIssue, PeerClaim, ReadyPreview,
 };
-use self::render::{StandingLines, TrackerLine, build_lines, span, tracker_line};
-use super::output::visible;
-use crate::commands::{ClaimActivity, Failure, machine_name, need_tracker};
+use self::render::{StandingLines, TrackerLine, build_lines, tracker_line};
+use crate::commands::{ClaimActivity, ExcludePolicy, Failure, machine_name, need_tracker};
 
 const TOP_READY: usize = 3;
 
@@ -48,6 +49,8 @@ pub(crate) struct Standing {
     pub(crate) active_peers: Vec<PeerClaim>,
     pub(crate) merged: Vec<MergedIssue>,
     pub(crate) ready_count: usize,
+    pub(crate) ready_excluded_count: Option<usize>,
+    pub(crate) ready_exclude_labels: Option<Vec<String>>,
     pub(crate) unpublished: Option<Int>,
     pub(crate) unpublished_error: Option<String>,
     pub(crate) last_sync: Value,
@@ -58,7 +61,11 @@ pub(crate) struct Standing {
     pub(crate) state: State,
 }
 
-pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, Failure> {
+pub(crate) fn standing(
+    ws: &Workspace,
+    reader: &Reader<'_>,
+    exclude_policy: ExcludePolicy,
+) -> Result<Standing, Failure> {
     let others = (reader.replica).and_then(|replica| reader.actor.other_threads(replica));
     let (view, ()) = projection_selecting(ws, |st| {
         need_tracker(st)?;
@@ -70,8 +77,8 @@ pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, 
     let default_branch = DefaultBranch::find(&ws.settings).ok().flatten();
     let readiness = st.readiness();
     let leverage = st.leverage_with(&readiness);
-    let mut ready_issues: Vec<&Issue> =
-        st.issues().filter(|i| st.is_ready(&readiness, i)).collect();
+    let (mut ready_issues, excluded_count, ready_excluded_count, ready_exclude_labels) =
+        partition_ready(ws, &st, &readiness, exclude_policy);
     let ready_count = ready_issues.len();
     let metrics = leverage.sort_with_metrics(&mut ready_issues, SortOrder::Leverage);
     let top_ready_issues: &[&Issue] = &ready_issues[..ready_issues.len().min(TOP_READY)];
@@ -104,7 +111,14 @@ pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, 
         .collect();
     let epics: Vec<EpicProgress> = leverage.epics().to_vec();
     let anomalies = collect_anomalies(&st, waiting_attempts);
-    let summary = tracker_summary(ws, &st, reader.me, ready_count, waiting_attempts);
+    let summary = tracker_summary(
+        ws,
+        &st,
+        reader.me,
+        ready_count,
+        excluded_count,
+        waiting_attempts,
+    );
     let lines = build_lines(&StandingLines {
         summary_line: summary.line,
         branch_now: branch_now.as_deref(),
@@ -135,6 +149,8 @@ pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, 
         active_peers,
         merged,
         ready_count,
+        ready_excluded_count,
+        ready_exclude_labels,
         unpublished: summary.unpublished,
         unpublished_error: summary.unpublished_error,
         last_sync: summary.last_sync,
@@ -144,6 +160,41 @@ pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, 
         top_ready,
         state: st,
     })
+}
+
+fn partition_ready<'s>(
+    ws: &Workspace,
+    st: &'s State,
+    readiness: &beadroll_core::query::Readiness<'_>,
+    exclude_policy: ExcludePolicy,
+) -> (Vec<&'s Issue>, usize, Option<usize>, Option<Vec<String>>) {
+    let configured = ws.config.ready_exclude_labels();
+    let apply = exclude_policy == ExcludePolicy::ApplyConfig && !configured.is_empty();
+    let mut ready_issues = Vec::new();
+    let mut excluded_count = 0_usize;
+    for issue in st.issues().filter(|i| st.is_ready(readiness, i)) {
+        if apply && issue.matches_any_label(&configured) {
+            excluded_count += 1;
+        } else {
+            ready_issues.push(issue);
+        }
+    }
+    let (reported_count, reported_labels) = if configured.is_empty() {
+        (None, None)
+    } else {
+        let active = if apply {
+            configured.iter().map(|label| (*label).to_owned()).collect()
+        } else {
+            Vec::new()
+        };
+        (Some(excluded_count), Some(active))
+    };
+    (
+        ready_issues,
+        excluded_count,
+        reported_count,
+        reported_labels,
+    )
 }
 
 struct TrackerSummary {
@@ -166,6 +217,7 @@ fn tracker_summary(
     st: &State,
     me: &Label,
     ready: usize,
+    ready_excluded: usize,
     waiting: usize,
 ) -> TrackerSummary {
     let mut held_by_me = Vec::new();
@@ -196,6 +248,7 @@ fn tracker_summary(
     let line = tracker_line(&TrackerLine {
         prefix: &prefix,
         ready,
+        ready_excluded,
         held: &held_by_me,
         provisional: &provisional_by_me,
         waiting,
@@ -320,127 +373,6 @@ fn collect_anomalies(st: &State, waiting_attempts: usize) -> Anomalies {
         cycles,
         integrity,
         waiting_attempts,
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ElsewhereKind {
-    Confirmed,
-    Provisional,
-}
-
-impl ElsewhereKind {
-    fn as_str(self) -> &'static str {
-        match self {
-            ElsewhereKind::Confirmed => "confirmed",
-            ElsewhereKind::Provisional => "provisional",
-        }
-    }
-}
-
-struct Elsewhere<'s> {
-    issue: &'s Issue,
-    claim_id: EventId,
-    owner: &'s str,
-    kind: ElsewhereKind,
-    activity: ClaimActivity,
-    landed: Option<LandedTip>,
-}
-
-fn held_elsewhere<'s>(st: &'s State, others: &OtherThreads) -> Vec<Elsewhere<'s>> {
-    let mut found = Vec::new();
-    for issue in st.issues().filter(|issue| !st.is_done(issue)) {
-        let elsewhere = |holder: Holder<'s>, claim_id, kind| {
-            let thread = others.thread_of(&holder)?;
-            let activity = ClaimActivity::for_thread(
-                st,
-                holder.machine,
-                holder.agent,
-                (!thread.is_empty()).then_some(thread),
-                claim_id,
-            );
-            Some(Elsewhere {
-                issue,
-                claim_id,
-                owner: holder.owner,
-                kind,
-                activity,
-                landed: None,
-            })
-        };
-        let other = match issue.claim() {
-            Some(claim) => elsewhere(claim.into(), claim.id, ElsewhereKind::Confirmed),
-            None => issue
-                .provisional_claims()
-                .iter()
-                .find_map(|claim| elsewhere(claim.into(), claim.id, ElsewhereKind::Provisional)),
-        };
-        if let Some(other) = other {
-            found.push(other);
-        }
-    }
-    found.sort_by(|a, b| {
-        (b.activity.millis().cmp(&a.activity.millis()))
-            .then_with(|| a.issue.key().cmp(b.issue.key()))
-    });
-    found
-}
-
-impl<'s> Elsewhere<'s> {
-    fn branch(&self) -> Option<&'s str> {
-        match self.kind {
-            ElsewhereKind::Confirmed => self
-                .issue
-                .confirmed_location()
-                .and_then(ClaimLocation::branch),
-            ElsewhereKind::Provisional => self
-                .issue
-                .provisional_location(self.claim_id)
-                .and_then(ClaimLocation::branch),
-        }
-    }
-
-    fn work_tip_since_created(&self) -> Option<WorkTip<'s>> {
-        match self.kind {
-            ElsewhereKind::Confirmed => self.issue.confirmed_work_tip_since_created(),
-            ElsewhereKind::Provisional => {
-                self.issue.provisional_work_tip_since_created(self.claim_id)
-            }
-        }
-    }
-
-    fn is_merged(&self) -> bool {
-        self.landed.is_some()
-    }
-
-    fn named(&self, now: f64) -> String {
-        let mut parts = Vec::new();
-        if self.kind == ElsewhereKind::Provisional {
-            parts.push("provisional".to_owned());
-        }
-        if let Some(branch) = self.branch() {
-            parts.push(visible(branch));
-        }
-        if self.is_merged() {
-            parts.push("merged".to_owned());
-        }
-        parts.push(format!("idle {}", span(self.activity.idle_minutes(now))));
-        format!("{} ({})", self.issue.key(), parts.join(", "))
-    }
-
-    fn to_claim(&self, now: f64) -> ElsewhereClaim {
-        ElsewhereClaim {
-            id: self.issue.key().to_owned(),
-            owner: self.owner.to_owned(),
-            state: self.kind.as_str(),
-            branch: self.branch().map(str::to_owned),
-            activity: self.activity.view(now),
-            merged: self.is_merged(),
-            merge_commit: self
-                .landed
-                .as_ref()
-                .and_then(|entry| entry.merge_commit.clone()),
-        }
     }
 }
 

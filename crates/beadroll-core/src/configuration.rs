@@ -1,5 +1,6 @@
 use crate::json::{self, Object, ParseError, Value};
-use crate::text::repr_str;
+use crate::label::is_valid_dimension;
+use crate::text::{repr_str, strip};
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigurationError {
@@ -14,13 +15,24 @@ pub enum ConfigurationError {
     },
     #[error("{} must not be empty", repr_str(key))]
     Empty { key: &'static str },
+    #[error("{} entries must not be empty", repr_str(key))]
+    EmptyItem { key: &'static str },
+    #[error(
+        "{} entry {} is not a valid dimension name",
+        repr_str(key),
+        repr_str(value)
+    )]
+    InvalidDimension { key: &'static str, value: String },
 }
 
 impl ConfigurationError {
     pub fn message(&self, origin: &str) -> String {
         match self {
             Self::InvalidJson(_) | Self::NotObject => format!("{origin} {self}"),
-            Self::WrongType { .. } | Self::Empty { .. } => format!("{origin}: {self}"),
+            Self::WrongType { .. }
+            | Self::Empty { .. }
+            | Self::EmptyItem { .. }
+            | Self::InvalidDimension { .. } => format!("{origin}: {self}"),
         }
     }
 }
@@ -53,6 +65,61 @@ fn nonempty(key: &'static str, text: &str) -> Result<(), ConfigurationError> {
         return Err(ConfigurationError::Empty { key });
     }
     Ok(())
+}
+
+fn validate_label_list(key: &'static str, value: &Value) -> Result<(), ConfigurationError> {
+    let Value::Array(items) = value else {
+        return Err(ConfigurationError::WrongType {
+            key,
+            expected: "list of str",
+        });
+    };
+    for item in items {
+        let Value::Str(text) = item else {
+            return Err(ConfigurationError::WrongType {
+                key,
+                expected: "list of str",
+            });
+        };
+        if strip(text).is_empty() {
+            return Err(ConfigurationError::EmptyItem { key });
+        }
+    }
+    Ok(())
+}
+
+fn validate_dimension_list(key: &'static str, value: &Value) -> Result<(), ConfigurationError> {
+    let Value::Array(items) = value else {
+        return Err(ConfigurationError::WrongType {
+            key,
+            expected: "list of str",
+        });
+    };
+    for item in items {
+        let Value::Str(text) = item else {
+            return Err(ConfigurationError::WrongType {
+                key,
+                expected: "list of str",
+            });
+        };
+        if strip(text).is_empty() {
+            return Err(ConfigurationError::EmptyItem { key });
+        }
+        if !is_valid_dimension(text) {
+            return Err(ConfigurationError::InvalidDimension {
+                key,
+                value: text.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn string_list<'a>(members: &'a Object, key: &str) -> Vec<&'a str> {
+    let Some(Value::Array(items)) = json::member(members, key) else {
+        return Vec::new();
+    };
+    items.iter().filter_map(Value::as_str).collect()
 }
 
 pub fn read(bytes: &[u8]) -> Result<Configuration, ConfigurationError> {
@@ -91,6 +158,12 @@ impl Configuration {
                 expected: "bool",
             });
         }
+        if let Some(value) = members.get("ready_exclude_labels") {
+            validate_label_list("ready_exclude_labels", value)?;
+        }
+        if let Some(value) = members.get("lint_closed_dimensions") {
+            validate_dimension_list("lint_closed_dimensions", value)?;
+        }
         Ok(Self { members })
     }
 
@@ -122,6 +195,14 @@ impl Configuration {
             })
     }
 
+    pub fn ready_exclude_labels(&self) -> Vec<&str> {
+        string_list(&self.members, "ready_exclude_labels")
+    }
+
+    pub fn lint_closed_dimensions(&self) -> Vec<&str> {
+        string_list(&self.members, "lint_closed_dimensions")
+    }
+
     fn set_text(&mut self, key: &'static str, text: String) -> Result<(), ConfigurationError> {
         nonempty(key, &text)?;
         self.members.insert(key.to_owned(), Value::Str(text));
@@ -146,6 +227,26 @@ impl Configuration {
     pub fn set_where_capture(&mut self, capture: WhereCapture) {
         self.members
             .insert("where".into(), Value::Bool(capture.is_enabled()));
+    }
+
+    pub fn set_ready_exclude_labels(
+        &mut self,
+        labels: Vec<String>,
+    ) -> Result<(), ConfigurationError> {
+        let value = Value::from(labels);
+        validate_label_list("ready_exclude_labels", &value)?;
+        self.members.insert("ready_exclude_labels".into(), value);
+        Ok(())
+    }
+
+    pub fn set_lint_closed_dimensions(
+        &mut self,
+        dimensions: Vec<String>,
+    ) -> Result<(), ConfigurationError> {
+        let value = Value::from(dimensions);
+        validate_dimension_list("lint_closed_dimensions", &value)?;
+        self.members.insert("lint_closed_dimensions".into(), value);
+        Ok(())
     }
 
     pub fn with_ref_name(
@@ -277,5 +378,52 @@ mod tests {
         let parsed = read(large.as_bytes()).unwrap();
         assert_eq!(parsed.workspace(), Some("many"));
         assert_eq!(write(&Value::from(parsed), Format::COMPACT).unwrap(), large);
+    }
+
+    #[test]
+    fn ready_exclude_labels_and_lint_closed_dimensions_validate_and_roundtrip() {
+        let config = read(
+            br#"{"ready_exclude_labels":["waiting:*","blocked-external"],"lint_closed_dimensions":["waiting","review"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.ready_exclude_labels(),
+            ["waiting:*", "blocked-external"]
+        );
+        assert_eq!(config.lint_closed_dimensions(), ["waiting", "review"]);
+
+        let empty = read(br#"{"ready_exclude_labels":[],"lint_closed_dimensions":[]}"#).unwrap();
+        assert!(empty.ready_exclude_labels().is_empty());
+        assert!(empty.lint_closed_dimensions().is_empty());
+
+        let error = |text: &str| read(text.as_bytes()).unwrap_err().message("p");
+        assert_eq!(
+            error(r#"{"ready_exclude_labels":"waiting:*"}"#),
+            "p: 'ready_exclude_labels' must be a list of str"
+        );
+        assert_eq!(
+            error(r#"{"ready_exclude_labels":[1]}"#),
+            "p: 'ready_exclude_labels' must be a list of str"
+        );
+        assert_eq!(
+            error(r#"{"ready_exclude_labels":["waiting:*","  "]}"#),
+            "p: 'ready_exclude_labels' entries must not be empty"
+        );
+        assert_eq!(
+            error(r#"{"lint_closed_dimensions":"waiting"}"#),
+            "p: 'lint_closed_dimensions' must be a list of str"
+        );
+        assert_eq!(
+            error(r#"{"lint_closed_dimensions":["waiting:owner"]}"#),
+            "p: 'lint_closed_dimensions' entry 'waiting:owner' is not a valid dimension name"
+        );
+        assert_eq!(
+            error(r#"{"lint_closed_dimensions":["waiting*"]}"#),
+            "p: 'lint_closed_dimensions' entry 'waiting*' is not a valid dimension name"
+        );
+        assert_eq!(
+            error(r#"{"lint_closed_dimensions":[""]}"#),
+            "p: 'lint_closed_dimensions' entries must not be empty"
+        );
     }
 }

@@ -23,6 +23,9 @@ Do work     claim ID...                 take ownership (or: update ID --status
             comments add ID TEXT        record progress and decisions
             update ID [--title T] [--notes N] [--add-label L] [--parent P]
               [--status S]
+            set-state ID DIM=VALUE [-r REASON]
+                                        set or clear an exclusive dimension
+                                        label (dim:value)
             close ID -r REASON          finish: ends your claim and publishes at
                                         once
             release ID   takeover ID -r REASON   reopen ID   delete ID -r REASON
@@ -106,6 +109,9 @@ Do work
   update ID [--title T] [--notes N]
     [--add-label L] [--parent P]
     [--status S]
+  set-state ID DIM=VALUE [-r REASON]
+    set or clear an exclusive dimension
+    label (dim:value)
   close ID -r REASON
     finish: ends your claim and
     publishes at once
@@ -192,6 +198,8 @@ Do work     claim ID...                 take ownership (or: update ID --status i
             claim --next [ID]           take the first unmerged ready issue and print it in full; ID: only its subtree
             comments add ID TEXT        record progress and decisions
             update ID [--title T] [--notes N] [--add-label L] [--parent P] [--status S]
+            set-state ID DIM=VALUE [-r REASON]
+                                        set or clear an exclusive dimension label (dim:value)
             close ID -r REASON          finish: ends your claim and publishes at once
             release ID   takeover ID -r REASON   reopen ID   delete ID -r REASON
 Shape work  create TITLE [-t TYPE] [-p 0-4] [--parent P] [--deps blocks:ID] [-l LABEL]
@@ -508,6 +516,30 @@ Global options:
                       or never
 exit 0
 
+$ bead set-state --help
+atomically set or clear an exclusive dimension label (dim=value)
+
+Usage: bead set-state [OPTIONS] <ID> <DIM=VALUE>
+
+Arguments:
+  <ID>         the issue to update
+  <DIM=VALUE>  exclusive dimension label to set (dim:value), or DIM= to clear
+
+Options:
+  -r, --reason <REASON>  record a comment explaining the state change
+      --by-uid           resolve every issue argument by UID rather than key
+      --offline          record locally only; the next sync or online command
+                         publishes it
+  -h, --help             Print help
+
+Global options:
+      --json          machine output: one JSON document; an error as {"error":
+                      {"code", "message", "retryable", "hint"}} on stderr
+      --actor <NAME>  the name to record and hold claims as
+      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
+                      or never
+exit 0
+
 $ bead claim --help
 take ownership; it lasts until release, close or takeover
 
@@ -523,10 +555,13 @@ Options:
                                and print it in full
   -t, --type <TYPE>            with --next: only these types (repeat it or use
                                commas)
-  -l, --label <LABEL>          with --next: only issues with all these labels
-                               (repeat it or use commas)
-      --exclude-label <LABEL>  skip issues with any of these labels (repeat or
-                               use commas)
+  -l, --label <LABEL>          with --next: only issues matching all these
+                               labels (repeat it or use commas; * and ?
+                               wildcards)
+      --label-any <LABEL>      only issues matching any of these labels (repeat
+                               or use commas; * and ? wildcards)
+      --exclude-label <LABEL>  skip issues matching any of these labels (repeat
+                               or use commas; * and ? wildcards)
   -p, --priority <PRIORITY>    with --next: only this priority, 0 to 4
       --max-priority <P>       at most this priority (0 is highest; 2 means
                                P0-P2)
@@ -535,6 +570,8 @@ Options:
       --sort <ORDER>           priority (default), leverage, epic-finish, or
                                recent
       --uncontested            skip epics where someone else holds an open issue
+      --include-excluded       include ready issues excluded by .beadroll.json
+                               ready_exclude_labels
       --context                return the full context bundle (ancestors,
                                predecessors, dependents, git)
       --fields <FIELDS>        keep only these JSON fields (repeat or use
@@ -807,10 +844,12 @@ Options:
       --unclaimed              only issues nobody holds
       --conflicted             only issues with unresolved field conflicts
   -t, --type <TYPE>            only these types (repeat it or use commas)
-  -l, --label <LABEL>          only issues with all these labels (repeat it or
-                               use commas)
-      --exclude-label <LABEL>  skip issues with any of these labels (repeat or
-                               use commas)
+  -l, --label <LABEL>          only issues matching all these labels (repeat it
+                               or use commas; * and ? wildcards)
+      --label-any <LABEL>      only issues matching any of these labels (repeat
+                               or use commas; * and ? wildcards)
+      --exclude-label <LABEL>  skip issues matching any of these labels (repeat
+                               or use commas; * and ? wildcards)
   -p, --priority <PRIORITY>    only this priority, 0 to 4
       --max-priority <P>       at most this priority (0 is highest; 2 means
                                P0-P2)
@@ -862,10 +901,12 @@ Options:
       --epic <ID>              the same as ID, as in br
       --parent <ID>            only ID's direct children
   -t, --type <TYPE>            only these types (repeat it or use commas)
-  -l, --label <LABEL>          only issues with all these labels (repeat it or
-                               use commas)
-      --exclude-label <LABEL>  skip issues with any of these labels (repeat or
-                               use commas)
+  -l, --label <LABEL>          only issues matching all these labels (repeat it
+                               or use commas; * and ? wildcards)
+      --label-any <LABEL>      only issues matching any of these labels (repeat
+                               or use commas; * and ? wildcards)
+      --exclude-label <LABEL>  skip issues matching any of these labels (repeat
+                               or use commas; * and ? wildcards)
   -p, --priority <PRIORITY>    only this priority, 0 to 4
       --max-priority <P>       at most this priority (0 is highest; 2 means
                                P0-P2)
@@ -874,6 +915,8 @@ Options:
       --sort <ORDER>           priority (default), leverage, epic-finish, or
                                recent
       --uncontested            skip epics where someone else holds an open issue
+      --include-excluded       include ready issues excluded by .beadroll.json
+                               ready_exclude_labels
       --fields <FIELDS>        keep only these JSON fields (repeat or use
                                commas)
       --by-uid                 resolve every issue argument by UID rather than
@@ -964,10 +1007,12 @@ Options:
   -a, --all                    closed and deleted issues too
   -s, --status <STATUS>        only these statuses (repeat it or use commas)
   -t, --type <TYPE>            only these types (repeat it or use commas)
-  -l, --label <LABEL>          only issues with all these labels (repeat it or
-                               use commas)
-      --exclude-label <LABEL>  skip issues with any of these labels (repeat or
-                               use commas)
+  -l, --label <LABEL>          only issues matching all these labels (repeat it
+                               or use commas; * and ? wildcards)
+      --label-any <LABEL>      only issues matching any of these labels (repeat
+                               or use commas; * and ? wildcards)
+      --exclude-label <LABEL>  skip issues matching any of these labels (repeat
+                               or use commas; * and ? wildcards)
   -p, --priority <PRIORITY>    only this priority, 0 to 4
       --max-priority <P>       at most this priority (0 is highest; 2 means
                                P0-P2)
@@ -1100,7 +1145,7 @@ Global options:
 exit 0
 
 $ bead lint --help
-open work items without acceptance criteria
+open work without acceptance criteria, and dimension label checks
 
 Usage: bead lint [OPTIONS]
 
@@ -1299,10 +1344,13 @@ the workflow and live standing an agent should load at session start
 Usage: bead prime [OPTIONS]
 
 Options:
-      --sync             sync with the remote before summarizing standing
-      --remote <REMOTE>  coordination remote (name or URL) for this call
-      --compact          print live standing only, omitting the static reference
-  -h, --help             Print help
+      --sync              sync with the remote before summarizing standing
+      --remote <REMOTE>   coordination remote (name or URL) for this call
+      --compact           print live standing only, omitting the static
+                          reference
+      --include-excluded  include ready issues excluded by .beadroll.json
+                          ready_exclude_labels
+  -h, --help              Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
@@ -1453,12 +1501,17 @@ Options:
           only these types (repeat it or
           use commas)
   -l, --label <LABEL>
-          only issues with all these
+          only issues matching all these
           labels (repeat it or use
-          commas)
+          commas; * and ? wildcards)
+      --label-any <LABEL>
+          only issues matching any of
+          these labels (repeat or use
+          commas; * and ? wildcards)
       --exclude-label <LABEL>
-          skip issues with any of these
-          labels (repeat or use commas)
+          skip issues matching any of
+          these labels (repeat or use
+          commas; * and ? wildcards)
   -p, --priority <PRIORITY>
           only this priority, 0 to 4
       --max-priority <P>
@@ -1476,6 +1529,10 @@ Options:
       --uncontested
           skip epics where someone else
           holds an open issue
+      --include-excluded
+          include ready issues excluded
+          by .beadroll.json
+          ready_exclude_labels
       --fields <FIELDS>
           keep only these JSON fields
           (repeat or use commas)

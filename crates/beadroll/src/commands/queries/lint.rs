@@ -1,13 +1,24 @@
-use beadroll_core::event::Field;
+use beadroll_core::event::{Field, status};
 use beadroll_core::json::{Fields, Value};
+use beadroll_core::label::{labels_for_dimensions, multi_value_dimensions};
 
 use super::super::select::{acceptance_candidates, lacks_acceptance};
 use super::super::{Context, Failure, Reply};
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FindingKind {
+    MissingAcceptance,
+    MultiValueDimension,
+    ClosedDimension,
+}
+
 struct LintFinding {
     id: String,
     title: Value,
-    problem: &'static str,
+    kind: FindingKind,
+    problem: String,
+    dimension: Option<String>,
+    labels: Vec<String>,
 }
 
 impl From<LintFinding> for Value {
@@ -16,32 +27,76 @@ impl From<LintFinding> for Value {
             .with("id", finding.id)
             .with("title", finding.title)
             .with("problem", finding.problem)
+            .with_some("dimension", finding.dimension)
+            .with_non_empty("labels", finding.labels)
             .into_value()
     }
 }
 
 pub(crate) fn lint(ctx: &Context<'_>) -> Result<Reply, Failure> {
+    let closed_dims = ctx.ws.config.lint_closed_dimensions();
     let (st, candidate_uids) = ctx.select_issues(|st| Ok(acceptance_candidates(st, None)))?;
-    let mut missing = Vec::new();
+    let mut findings = Vec::new();
     for uid in candidate_uids {
         let Some(issue) = st.issue(uid) else {
             continue;
         };
         let issue = issue.hydrated()?;
         if lacks_acceptance(issue) {
-            missing.push(issue);
+            findings.push(LintFinding {
+                id: issue.key().to_owned(),
+                title: issue.get(Field::Title).cloned().unwrap_or(Value::Null),
+                kind: FindingKind::MissingAcceptance,
+                problem: "missing acceptance criteria".to_owned(),
+                dimension: None,
+                labels: Vec::new(),
+            });
         }
     }
-    missing.sort_by(|a, b| a.key().cmp(b.key()));
-    let problem = "missing acceptance criteria";
-    let findings: Vec<LintFinding> = missing
-        .iter()
-        .map(|issue| LintFinding {
-            id: issue.key().to_owned(),
-            title: issue.get(Field::Title).cloned().unwrap_or(Value::Null),
-            problem,
-        })
-        .collect();
+    for issue in st.issues() {
+        let title = Value::from(issue.title());
+        if !st.is_done(issue) {
+            for (dimension, labels) in
+                multi_value_dimensions(issue.labels().iter().map(String::as_str))
+            {
+                let problem = format!(
+                    "multiple values for dimension '{dimension}': {}",
+                    labels.join(", ")
+                );
+                findings.push(LintFinding {
+                    id: issue.key().to_owned(),
+                    title: title.clone(),
+                    kind: FindingKind::MultiValueDimension,
+                    problem,
+                    dimension: Some(dimension),
+                    labels,
+                });
+            }
+        } else if issue.status() == status::CLOSED && !closed_dims.is_empty() {
+            for (dimension, labels) in
+                labels_for_dimensions(issue.labels().iter().map(String::as_str), &closed_dims)
+            {
+                let noun = if labels.len() == 1 { "label" } else { "labels" };
+                let problem = format!(
+                    "closed issue still has dimension '{dimension}' {noun}: {}",
+                    labels.join(", ")
+                );
+                findings.push(LintFinding {
+                    id: issue.key().to_owned(),
+                    title: title.clone(),
+                    kind: FindingKind::ClosedDimension,
+                    problem,
+                    dimension: Some(dimension),
+                    labels,
+                });
+            }
+        }
+    }
+    findings.sort_by(|a, b| {
+        a.id.cmp(&b.id)
+            .then_with(|| a.kind.cmp(&b.kind))
+            .then_with(|| a.problem.cmp(&b.problem))
+    });
     let lines: Vec<String> = findings
         .iter()
         .map(|finding| format!("{}: {}", finding.id, finding.problem))

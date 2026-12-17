@@ -37,6 +37,7 @@ pub(crate) struct Filters {
     pub(crate) deferred: bool,
     pub(crate) issue_type: Vec<String>,
     pub(crate) label: Vec<String>,
+    pub(crate) label_any: Vec<String>,
     pub(crate) exclude_label: Vec<String>,
     pub(crate) priority: Option<OsString>,
     pub(crate) max_priority: Option<OsString>,
@@ -55,6 +56,7 @@ struct Criteria<'a> {
     deferred: bool,
     types: Option<&'a [String]>,
     labels: Option<&'a [String]>,
+    label_any: Option<&'a [String]>,
     exclude_labels: Option<&'a [String]>,
     priority: Option<IntegerField>,
     max_priority: Option<IntegerField>,
@@ -84,12 +86,17 @@ impl Criteria<'_> {
             return Ok(false);
         }
         if let Some(labels) = &self.labels
-            && !labels.iter().all(|l| issue.has_label(l))
+            && !labels.iter().all(|l| issue.matches_label(l))
+        {
+            return Ok(false);
+        }
+        if let Some(label_any) = &self.label_any
+            && !label_any.iter().any(|l| issue.matches_label(l))
         {
             return Ok(false);
         }
         if let Some(excluded) = &self.exclude_labels
-            && excluded.iter().any(|l| issue.has_label(l))
+            && excluded.iter().any(|l| issue.matches_label(l))
         {
             return Ok(false);
         }
@@ -179,6 +186,7 @@ pub(super) fn matching<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s I
     };
     let types = (!filters.issue_type.is_empty()).then_some(filters.issue_type.as_slice());
     let labels = (!filters.label.is_empty()).then_some(filters.label.as_slice());
+    let label_any = (!filters.label_any.is_empty()).then_some(filters.label_any.as_slice());
     let exclude_labels =
         (!filters.exclude_label.is_empty()).then_some(filters.exclude_label.as_slice());
     let keys = match &filters.id {
@@ -208,6 +216,7 @@ pub(super) fn matching<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s I
         deferred: filters.deferred,
         types,
         labels,
+        label_any,
         exclude_labels,
         priority,
         max_priority,
@@ -268,26 +277,34 @@ pub(crate) fn nothing_ready<'a>(
     st: &State,
     held: &Readiness<'_>,
     contested: &HashSet<EventId>,
+    config_excluded: &HashSet<EventId>,
     open: impl Iterator<Item = &'a Issue>,
 ) -> String {
     let mut blocked = 0_usize;
     let mut claimed = 0_usize;
     let mut in_contested = 0_usize;
+    let mut excluded_by_config = 0_usize;
     let mut neither = 0_usize;
     for issue in open {
         let waits = held.is_blocked(issue);
         let owned = issue.is_held();
-        let excluded =
-            !waits && !owned && contested.contains(&issue.uid()) && st.is_ready(held, issue);
+        let ready = !waits && !owned && st.is_ready(held, issue);
+        let in_contested_epic = ready && contested.contains(&issue.uid());
+        let hidden = ready && !in_contested_epic && config_excluded.contains(&issue.uid());
         blocked += usize::from(waits);
         claimed += usize::from(owned);
-        in_contested += usize::from(excluded);
-        neither += usize::from(!waits && !owned && !excluded);
+        in_contested += usize::from(in_contested_epic);
+        excluded_by_config += usize::from(hidden);
+        neither += usize::from(!waits && !owned && !in_contested_epic && !hidden);
     }
     let reasons = [
         (blocked, "blocked (bead blocked)"),
         (claimed, "held (bead claims)"),
         (in_contested, "in contested epics (--uncontested)"),
+        (
+            excluded_by_config,
+            "excluded by config (--include-excluded)",
+        ),
         (neither, "not open or disputed (bead list)"),
     ];
     let reasons: Vec<String> = (reasons.iter())

@@ -227,6 +227,15 @@ pub(super) fn update_args(ns: &Namespace) -> Result<commands::UpdateArgs, WriteE
     })
 }
 
+pub(super) fn set_state_args(ns: &Namespace) -> commands::SetStateArgs {
+    commands::SetStateArgs {
+        id: owned(ns, "id").unwrap_or_default(),
+        state: owned(ns, "state").unwrap_or_default(),
+        reason: owned(ns, "reason"),
+        lookup: lookup(ns),
+    }
+}
+
 pub(super) fn remote(ns: &Namespace) -> Option<OsString> {
     owned(ns, "remote")
 }
@@ -341,9 +350,15 @@ pub(super) fn filters(ns: &Namespace) -> commands::FilterArgs {
     } else {
         commands::UncontestedMode::All
     };
+    let exclude_policy = if ns.flag("include_excluded") {
+        commands::ExcludePolicy::IncludeAll
+    } else {
+        commands::ExcludePolicy::ApplyConfig
+    };
     commands::FilterArgs {
         issue_type: ns.texts("type").to_vec(),
         label: ns.texts("label").to_vec(),
+        label_any: ns.texts("label_any").to_vec(),
         exclude_label: ns.texts("exclude_label").to_vec(),
         priority: owned(ns, "priority"),
         max_priority: owned(ns, "max_priority"),
@@ -351,6 +366,7 @@ pub(super) fn filters(ns: &Namespace) -> commands::FilterArgs {
         limit: ns.int("limit").cloned().unwrap_or_else(|| Int::from(0)),
         sort: owned(ns, "sort"),
         uncontested,
+        exclude_policy,
         fields: ns.texts("fields").to_vec(),
     }
 }

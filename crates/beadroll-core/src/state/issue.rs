@@ -1,5 +1,9 @@
+mod comment;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock, OnceLock};
+
+pub use comment::Comment;
 
 use super::claim::{
     ActiveHolder, Claim, ClaimKind, Ended, EndedClaim, LostClaim, Provisional, ReleasedOffline,
@@ -15,7 +19,6 @@ use crate::event::Field;
 use crate::id::EventId;
 use crate::json::{Fields, Int, Object, Value};
 use crate::op::IntegerField;
-use crate::time::event_time;
 use crate::work::{Work, tally};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -229,6 +232,25 @@ impl Issue {
         }
     }
 
+    pub fn matches_label(&self, pattern: &str) -> bool {
+        if !crate::label::has_wildcard(pattern) {
+            return self.has_label(pattern);
+        }
+        if self.labels.small_uncached() {
+            self.labels
+                .names()
+                .any(|name| crate::label::matches_pattern(pattern, name))
+        } else {
+            self.labels()
+                .iter()
+                .any(|name| crate::label::matches_pattern(pattern, name))
+        }
+    }
+
+    pub fn matches_any_label(&self, patterns: &[&str]) -> bool {
+        patterns.iter().any(|pattern| self.matches_label(pattern))
+    }
+
     pub(crate) fn label_names(&self) -> Vec<String> {
         if !self.labels.small_uncached() {
             return self.labels().iter().cloned().collect();
@@ -410,77 +432,6 @@ impl Issue {
 
     pub fn texts(&self) -> &Texts {
         &self.texts
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Comment {
-    Native {
-        uid: EventId,
-        seq: u64,
-        author: Arc<str>,
-        by: Option<Arc<str>>,
-        text: String,
-        where_: Option<Arc<Value>>,
-    },
-    Imported(Object),
-}
-
-impl Comment {
-    pub fn to_value(&self) -> Object {
-        match self {
-            Comment::Native { .. } => {
-                let mut out = Object::new();
-                for key in Comment::NATIVE {
-                    if let Some(value) = self.get(key) {
-                        out.insert(key.into(), value);
-                    }
-                }
-                out
-            }
-            Comment::Imported(members) => members.clone(),
-        }
-    }
-
-    pub(crate) fn writer(&self) -> Option<&Arc<str>> {
-        match self {
-            Comment::Native { author, by, .. } => Some(by.as_ref().unwrap_or(author)),
-            Comment::Imported(_) => None,
-        }
-    }
-
-    pub(crate) fn uid(&self) -> Option<EventId> {
-        match self {
-            Comment::Native { uid, .. } => Some(*uid),
-            Comment::Imported(_) => None,
-        }
-    }
-
-    const NATIVE: [&'static str; 6] = ["uid", "seq", "author", "text", "created_at", "where"];
-
-    pub fn get(&self, key: &str) -> Option<Value> {
-        let (uid, seq, author, text, where_) = match self {
-            Comment::Native {
-                uid,
-                seq,
-                author,
-                text,
-                where_,
-                ..
-            } => (uid, seq, author, text, where_),
-            Comment::Imported(members) => return members.get(key).cloned(),
-        };
-        match key {
-            "uid" => Some(Value::from(uid.to_string())),
-            "seq" => Some(Value::Int(Int::from(
-                i64::try_from(*seq).unwrap_or(i64::MAX),
-            ))),
-            "author" => Some(Value::from(&**author)),
-            "text" => Some(Value::from(text.as_str())),
-            "created_at" => Some(Value::from(event_time(uid.millis()))),
-            "where" => where_.as_ref().map(|place| Value::clone(place)),
-            _ => None,
-        }
     }
 }
 

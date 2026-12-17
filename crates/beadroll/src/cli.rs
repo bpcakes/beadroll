@@ -23,8 +23,8 @@ use std::sync::Arc;
 use args::{
     blocked_args, claim_args, comment_args, context_args, create_args, diff_args, import_mode,
     init_args, list_args, log_args, lookup, network, ownership_args, ready_args, reclaim_args,
-    remote, resolve_args, search_args, show_args, stats_args, sync_expected, transition_args,
-    tree_args, update_args,
+    remote, resolve_args, search_args, set_state_args, show_args, stats_args, sync_expected,
+    transition_args, tree_args, update_args,
 };
 use beadroll_core::code::Code;
 use beadroll_core::query::Edges;
@@ -348,6 +348,7 @@ fn dispatch(
         }
         WorkspaceCommand::Create => commands::create(ctx, &create_args(ns))?,
         WorkspaceCommand::Update => commands::update(ctx, &update_args(ns)?)?,
+        WorkspaceCommand::SetState => commands::set_state(ctx, &set_state_args(ns))?,
         WorkspaceCommand::Close => {
             commands::transition(ctx, Transition::Close, &transition_args(ns)?)?
         }

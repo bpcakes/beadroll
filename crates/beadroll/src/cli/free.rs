@@ -19,7 +19,7 @@ use super::standing::{
 };
 use super::texts::{ONBOARD, OVERVIEW, PRIME_TITLE, prime_lines, prime_text};
 use crate::cli::paint::Color;
-use crate::commands::{Failure, Line, ReadSync, Reply, Tone, sync_for_read};
+use crate::commands::{ExcludePolicy, Failure, Line, ReadSync, Reply, Tone, sync_for_read};
 
 struct TextResult {
     key: &'static str,
@@ -44,6 +44,8 @@ struct PrimeResult {
     active_peers: Vec<PeerClaim>,
     merged_not_closed: Vec<MergedIssue>,
     ready_count: usize,
+    ready_excluded_count: Option<usize>,
+    ready_exclude_labels: Option<Vec<String>>,
     unpublished: Option<Int>,
     unpublished_error: Option<String>,
     last_sync: Value,
@@ -70,6 +72,11 @@ impl From<PrimeResult> for Value {
             .with("active_peers", result.active_peers)
             .with("merged_not_closed", result.merged_not_closed)
             .with("ready_count", result.ready_count as i64)
+            .with_some(
+                "ready_excluded_count",
+                result.ready_excluded_count.map(|n| n as i64),
+            )
+            .with_some("ready_exclude_labels", result.ready_exclude_labels)
             .with(
                 "unpublished",
                 result.unpublished.map_or(Value::Null, Value::Int),
@@ -177,8 +184,13 @@ fn prime(
         replica,
         now: super::real_seconds(&settings.clock),
     };
+    let exclude_policy = if ns.flag("include_excluded") {
+        ExcludePolicy::IncludeAll
+    } else {
+        ExcludePolicy::ApplyConfig
+    };
     match active_ws {
-        Some(ws) => match standing(ws, &reader) {
+        Some(ws) => match standing(ws, &reader, exclude_policy) {
             Ok(mut found) => {
                 context.append(&mut found.lines);
                 stands = Some(found);
@@ -251,6 +263,8 @@ fn prime_result(
                 active_peers: found.active_peers,
                 merged_not_closed: found.merged,
                 ready_count: found.ready_count,
+                ready_excluded_count: found.ready_excluded_count,
+                ready_exclude_labels: found.ready_exclude_labels,
                 unpublished: found.unpublished,
                 unpublished_error: found.unpublished_error,
                 last_sync: found.last_sync,
@@ -277,6 +291,8 @@ fn prime_result(
                 active_peers: Vec::new(),
                 merged_not_closed: Vec::new(),
                 ready_count: 0,
+                ready_excluded_count: None,
+                ready_exclude_labels: None,
                 unpublished: None,
                 unpublished_error: None,
                 last_sync: Value::Null,

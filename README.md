@@ -111,11 +111,12 @@ sync first when you need the latest changes.
 
 | Task | Command |
 |---|---|
-| Find available work | `bead ready`, `bead ready EPIC --sort leverage`, `--uncontested` |
-| Take the next available issue | `bead claim --next [EPIC]`, with `--sort leverage`, `--context`, or filters (`-t`, `-l`, `--exclude-label`, `-p`, `--max-priority`) |
+| Find available work | `bead ready`, `bead ready EPIC --sort leverage`, `--uncontested`, `--include-excluded` |
+| Take the next available issue | `bead claim --next [EPIC]`, with `--sort leverage`, `--context`, or filters (`-t`, `-l`, `--label-any`, `--exclude-label`, `-p`, `--max-priority`, `--include-excluded`) |
 | Inspect an issue and its context | `bead show ID`, `bead context ID`, `bead log ID [-v]` |
 | View hierarchy, health, and blockers | `bead tree [ID]`, `bead stats [ID]`, `bead blocked [ID] [--bottlenecks]`, `bead dep tree ID` |
-| List or search issues | `bead list` (`--mine`, `--unclaimed`, `--subtree`, `--conflicted`, `--offset`, `--sort`), `bead search "query" [--snippets]` |
+| List or search issues | `bead list` (`--mine`, `--unclaimed`, `--subtree`, `--conflicted`, `--offset`, `--sort`, `-l`, `--label-any`, `--exclude-label`), `bead search "query" [--snippets]` |
+| Manage exclusive dimension labels | `bead set-state ID dim=value [-r REASON]`, `bead set-state ID dim=`, `bead lint` |
 | See who is working on what | `bead claims` |
 | Find inactive issues | `bead stale --days 14` |
 | Preview abandoned claims | `bead reclaim --landed --idle 7d -r "merged and inactive"` |
@@ -132,6 +133,20 @@ and `bead schema --json` for machine-readable command and error schemas. Add
 `bead comments ID` and `bead dep ID` list what is recorded. To write, use
 `bead comments add ID "a note"` or `bead dep add A B` (A depends on B).
 Extra text or issue IDs without `add` are errors.
+
+Label filters (`-l` / `--label` for AND, `--label-any` for OR, and
+`--exclude-label` to skip) work across `list`, `ready`, `search`, and
+`claim --next`. Each accepts comma-separated or repeated values and supports
+`*` and `?` wildcards (for example, `--exclude-label 'waiting:*'`).
+
+Use `bead set-state ID dim=value [-r REASON]` to manage exclusive `dim:value`
+labels (or `dim=` to clear the dimension): it emits `label_remove` for seen
+`dim:*` labels, `label_add` for `dim:value`, and an optional comment in one
+transaction and one publish without overwriting concurrent unrelated labels.
+Concurrent `set-state` writes to different values of the same dimension keep
+both labels on replay; `bead lint` surfaces multi-value dimension drift (and,
+when `lint_closed_dimensions` is set in `.beadroll.json`, configured dimension
+labels left on closed issues).
 
 `bead recap` works from any directory and reads all local trackers without
 syncing. The first recap shows the last 24 hours. Terminal output marks
@@ -453,12 +468,23 @@ adopts the published tracker automatically (`moved.json`). If refs were not
 copied during a move, republish from a machine that holds the store with
 `BEAD_WORKSPACE=ID bead sync --remote origin`.
 
-For a coordination remote other than `origin` (or `"where": false`), create a
-tracked configuration and commit `.beadroll.json` on the default branch:
+For a coordination remote other than `origin` (or `"where": false`,
+`"ready_exclude_labels"`, or `"lint_closed_dimensions"`), create a tracked
+configuration and commit `.beadroll.json` on the default branch:
 
 ```sh
 bead init --tracked --remote NAME_OR_URL
 ```
+
+Optional `.beadroll.json` policy keys:
+
+- `"ready_exclude_labels"`: list of label patterns (supporting `*` and `?`,
+  for example `["waiting:*"]`) excluded by default from `ready`, `claim --next`,
+  and `prime`. Pass `--include-excluded` to override. `ready`, `prime`, and
+  `claim --next` (when no unexcluded ready work remains) visibly report how many
+  ready issues were hidden in both human and `--json` output.
+- `"lint_closed_dimensions"`: list of dimension names (for example
+  `["waiting"]`) that `bead lint` flags when still present on closed issues.
 
 bead uses your checkout's Git transport settings, including credential helpers
 and SSH configuration. All environment variables are optional:

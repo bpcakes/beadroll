@@ -1,0 +1,230 @@
+use beadroll_test_support::{Json, Machine, git, json, json_line, sync_in_order};
+
+use super::fixtures::{local_tracker, ops, validation_errors};
+
+fn write_config(machine: &Machine, body: &Json) {
+    let path = machine.checkout().join(".beadroll.json");
+    std::fs::write(&path, format!("{}\n", json_line(body))).expect("write .beadroll.json");
+}
+
+fn remote_commit_count(origin: &std::path::Path) -> usize {
+    git(["rev-list", "--count", "refs/beads/journal"], Some(origin))
+        .trim()
+        .parse()
+        .expect("commit count")
+}
+
+#[test]
+fn set_state_atomically_replaces_dimension_adds_comment_and_publishes_once() {
+    let (sandbox, a) = crate::tracker("set-state-atomic");
+    let id = a.create_with(
+        "Deploy release",
+        &[
+            "--acceptance",
+            "verified in prod",
+            "-l",
+            "area:ops,waiting:owner,waiting:legacy",
+        ],
+    );
+    let commits_before = remote_commit_count(sandbox.origin());
+
+    let updated = a.expect_json([
+        "set-state",
+        &id,
+        "waiting=client",
+        "-r",
+        "awaiting client sign-off",
+    ]);
+    let commits_after = remote_commit_count(sandbox.origin());
+    assert_eq!(
+        commits_after,
+        commits_before + 1,
+        "set-state must publish label_remove + label_add + comment in one publish"
+    );
+    assert_eq!(updated["dimension"].as_str(), Some("waiting"));
+    assert_eq!(updated["value"].as_str(), Some("client"));
+    assert_eq!(
+        updated["removed"],
+        json!(["waiting:legacy", "waiting:owner"])
+    );
+    assert_eq!(updated["added"].as_str(), Some("waiting:client"));
+    assert_eq!(updated["labels"], json!(["area:ops", "waiting:client"]));
+    let comments = updated["comments"].as_array().expect("comments");
+    assert_eq!(comments.len(), 1);
+    assert_eq!(
+        comments[0]["text"].as_str(),
+        Some("awaiting client sign-off")
+    );
+
+    let history = ops(&a, &id);
+    assert!(!history.iter().any(|op| op == "label_set"), "{history:?}");
+    assert_eq!(
+        &history[history.len() - 3..],
+        ["label_remove", "label_add", "comment"]
+    );
+}
+
+#[test]
+fn set_state_is_idempotent_and_clears_dimension_on_empty_value() {
+    let (sandbox, a) = crate::tracker("set-state-clear");
+    let id = a.create_with(
+        "Deploy release",
+        &["--acceptance", "verified", "-l", "area:ops,waiting:client"],
+    );
+    let unchanged_commits = remote_commit_count(sandbox.origin());
+    let unchanged = a.expect_json(["set-state", &id, "waiting=client"]);
+    assert_eq!(remote_commit_count(sandbox.origin()), unchanged_commits);
+    assert!(unchanged["unchanged"].as_str().is_some(), "{unchanged:?}");
+    assert_eq!(unchanged["removed"], json!([]));
+    assert!(unchanged.get("added").is_none(), "{unchanged:?}");
+
+    let cleared = a.expect_json(["set-state", &id, "waiting=", "-r", "client signed off"]);
+    assert_eq!(cleared["dimension"].as_str(), Some("waiting"));
+    assert_eq!(cleared["value"], Json::Null);
+    assert_eq!(cleared["removed"], json!(["waiting:client"]));
+    assert!(cleared.get("added").is_none(), "{cleared:?}");
+    assert_eq!(cleared["labels"], json!(["area:ops"]));
+    assert_eq!(cleared["comments"].as_array().map(<[_]>::len), Some(1));
+}
+
+#[test]
+fn set_state_preserves_concurrent_unrelated_labels_and_keeps_conflicting_dimension_values() {
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
+    let id = a.create_with(
+        "Shared issue",
+        &["--acceptance", "done", "-l", "waiting:owner,core"],
+    );
+    sync_in_order(&[&a, &b]);
+
+    a.bead(["set-state", &id, "waiting=client", "--offline"]);
+    b.bead(["update", &id, "--add-label", "urgent", "--offline"]);
+    b.bead(["set-state", &id, "waiting=release", "--offline"]);
+    crate::fixtures::exchange(&a, &b);
+
+    let labels_a = a.show(&id)["labels"].clone();
+    let labels_b = b.show(&id)["labels"].clone();
+    assert_eq!(labels_a, labels_b);
+    assert_eq!(
+        labels_a,
+        json!(["core", "urgent", "waiting:client", "waiting:release"]),
+        "concurrent unrelated label and both conflicting dimension values must be kept"
+    );
+
+    let lint = a.expect_json(["lint"]);
+    assert_eq!(lint["count"].as_i64(), Some(1), "{lint:?}");
+    let finding = &lint["findings"][0];
+    assert_eq!(finding["id"].as_str(), Some(id.as_str()));
+    assert_eq!(finding["dimension"].as_str(), Some("waiting"));
+    assert_eq!(
+        finding["labels"],
+        json!(["waiting:client", "waiting:release"])
+    );
+    assert!(
+        finding["problem"]
+            .as_str()
+            .is_some_and(|p| p.contains("multiple values for dimension 'waiting'")),
+        "{finding:?}"
+    );
+
+    a.bead(["set-state", &id, "waiting=release"]);
+    assert_eq!(
+        a.show(&id)["labels"],
+        json!(["core", "urgent", "waiting:release"])
+    );
+    let clean = a.expect_json(["lint"]);
+    assert_eq!(clean["count"].as_i64(), Some(0), "{clean:?}");
+}
+
+#[test]
+fn lint_reports_closed_issue_dimensions_when_configured_and_clears_after_set_state() {
+    let (_sandbox, a) = local_tracker("lint-closed");
+    let open_missing = a.create("Needs acceptance");
+    let closed_waiting = a.create_with(
+        "Closed with waiting label",
+        &["--acceptance", "done", "-l", "waiting:owner,area:cli"],
+    );
+    a.bead(["close", &closed_waiting, "-r", "done"]);
+    let deleted_waiting = a.create_with(
+        "Deleted with waiting label",
+        &["--acceptance", "done", "-l", "waiting:owner"],
+    );
+    a.bead(["delete", &deleted_waiting, "-r", "duplicate"]);
+
+    let before_config = a.expect_json(["lint"]);
+    assert_eq!(before_config["count"].as_i64(), Some(1));
+    assert_eq!(
+        before_config["findings"][0]["id"].as_str(),
+        Some(open_missing.as_str())
+    );
+
+    write_config(&a, &json!({ "lint_closed_dimensions": ["waiting"] }));
+
+    let with_config = a.expect_json(["lint"]);
+    assert_eq!(with_config["count"].as_i64(), Some(2), "{with_config:?}");
+    let findings = with_config["findings"].as_array().expect("findings");
+    let closed_finding = findings
+        .iter()
+        .find(|f| f["id"].as_str() == Some(closed_waiting.as_str()))
+        .expect("closed waiting finding");
+    assert_eq!(closed_finding["dimension"].as_str(), Some("waiting"));
+    assert_eq!(closed_finding["labels"], json!(["waiting:owner"]));
+    assert!(
+        closed_finding["problem"]
+            .as_str()
+            .is_some_and(|p| p.contains("closed issue still has dimension 'waiting' label")),
+        "{closed_finding:?}"
+    );
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f["id"].as_str() == Some(deleted_waiting.as_str())),
+        "tombstoned issues must not be flagged as closed-dimension lint findings: {findings:?}"
+    );
+
+    let human = a.run(["lint"]);
+    human.assert_ok();
+    assert!(
+        human.stdout.contains(&format!(
+            "{closed_waiting}: closed issue still has dimension 'waiting'"
+        )),
+        "{}",
+        human.stdout
+    );
+
+    a.bead(["set-state", &closed_waiting, "waiting="]);
+    let after_clear = a.expect_json(["lint"]);
+    assert_eq!(after_clear["count"].as_i64(), Some(1), "{after_clear:?}");
+    assert_eq!(
+        after_clear["findings"][0]["id"].as_str(),
+        Some(open_missing.as_str())
+    );
+}
+
+#[test]
+fn set_state_supports_by_uid_offline_and_validates_inputs() {
+    let (_sandbox, a) = crate::tracker("set-state-validate");
+    let created = a.expect_json(["create", "Target", "--acceptance", "ok"]);
+    let id = created["id"].as_str().expect("id").to_owned();
+    let uid = created["uid"].as_str().expect("uid").to_owned();
+
+    let offline = a.expect_json(["set-state", "--by-uid", &uid, "stage=review", "--offline"]);
+    assert_eq!(offline["id"].as_str(), Some(id.as_str()));
+    assert_eq!(offline["labels"], json!(["stage:review"]));
+    assert_eq!(offline["unpublished"].as_i64(), Some(1));
+
+    for bad in [
+        &["set-state", &id, "no-equals"][..],
+        &["set-state", &id, "=value"],
+        &["set-state", &id, "bad:dim=val"],
+        &["set-state", &id, "stage=bad value"],
+        &["set-state", &id, "stage=bad*"],
+        &["set-state", &id, "stage=ok", "-r", "   "],
+    ] {
+        let (human, json) = validation_errors(&a, bad);
+        assert!(human.stderr.starts_with("Error: "), "{bad:?}: {human:?}");
+        assert!(json.stderr.contains("VALIDATION"), "{bad:?}: {json:?}");
+    }
+
+    let missing = a.run_json(["set-state", "ex-missing", "stage=review"]);
+    missing.assert_exit(1).assert_error_code("ISSUE_NOT_FOUND");
+}
