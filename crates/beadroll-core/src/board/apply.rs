@@ -6,7 +6,10 @@ use super::event::{
     ActorMeta, BoardOp, MessageAwaitDelta, RetractState, ThreadAwaitDelta, ThreadStatus,
 };
 use super::grammar::extract_mentions;
-use super::state::{BoardMessage, BoardThread, KindHead, RetractHead, StatusHead, apply_register};
+use super::state::{
+    BoardMessage, BoardThread, KindHead, RegisterCandidates, RetractHead, StatusHead,
+    record_register_candidate,
+};
 use crate::id::EventId;
 use crate::state::IdMap;
 
@@ -26,6 +29,9 @@ pub(crate) struct ApplyContext<'a> {
     pub(crate) threads: &'a mut BTreeMap<EventId, BoardThread>,
     pub(crate) linear_tip: &'a mut BTreeMap<EventId, EventId>,
     pub(crate) messages: &'a mut BTreeMap<EventId, BoardMessage>,
+    pub(crate) status_candidates: &'a mut BTreeMap<EventId, RegisterCandidates<StatusHead>>,
+    pub(crate) kind_candidates: &'a mut BTreeMap<EventId, RegisterCandidates<KindHead>>,
+    pub(crate) retract_candidates: &'a mut BTreeMap<EventId, RegisterCandidates<RetractHead>>,
 }
 
 pub(crate) fn apply_op(
@@ -93,26 +99,32 @@ fn apply_thread_open(
         channel: channel.to_owned(),
         message_order: vec![id],
         had_branch: false,
-        status_heads: IdMap::of(
-            id,
-            StatusHead {
-                status: ThreadStatus::Open,
-                reason: None,
-                by: actor.name.clone(),
-                at_ms,
-            },
-        ),
-        kind_heads: IdMap::of(
-            id,
-            KindHead {
-                kind: kind.to_owned(),
-                by: actor.name.clone(),
-                at_ms,
-            },
-        ),
+        status_heads: IdMap::default(),
+        kind_heads: IdMap::default(),
         awaiting: ThreadAwaiting::default(),
         await_ops,
     };
+    record_register_candidate(
+        ctx.status_candidates.entry(id).or_default(),
+        id,
+        StatusHead {
+            status: ThreadStatus::Open,
+            reason: None,
+            by: actor.name.clone(),
+            at_ms,
+        },
+        ctx.ancestry,
+    );
+    record_register_candidate(
+        ctx.kind_candidates.entry(id).or_default(),
+        id,
+        KindHead {
+            kind: kind.to_owned(),
+            by: actor.name.clone(),
+            at_ms,
+        },
+        ctx.ancestry,
+    );
     let root = BoardMessage {
         uid: id,
         thread_uid: id,
@@ -216,8 +228,8 @@ fn apply_thread_status(
         return Err(format!("thread_status target {thread_uid} is not a thread"));
     };
     let at_ms = id.millis();
-    apply_register(
-        &mut thread.status_heads,
+    record_register_candidate(
+        ctx.status_candidates.entry(thread_uid).or_default(),
         id,
         StatusHead {
             status,
@@ -255,8 +267,8 @@ fn apply_thread_await(
     };
     let at_ms = id.millis();
     if let Some(kind) = &delta.kind {
-        apply_register(
-            &mut thread.kind_heads,
+        record_register_candidate(
+            ctx.kind_candidates.entry(thread_uid).or_default(),
             id,
             KindHead {
                 kind: kind.clone(),
@@ -293,13 +305,13 @@ fn apply_message_retract(
             "message_retract target {message_uid} is not causally visible"
         ));
     }
-    let Some(msg) = ctx.messages.get_mut(&message_uid) else {
+    if !ctx.messages.contains_key(&message_uid) {
         return Err(format!(
             "message_retract target {message_uid} is not a message"
         ));
-    };
-    apply_register(
-        &mut msg.retract_heads,
+    }
+    record_register_candidate(
+        ctx.retract_candidates.entry(message_uid).or_default(),
         id,
         RetractHead {
             state,

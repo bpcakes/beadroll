@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use super::super::ancestry::BoardAncestry;
 use super::super::event::RetractState;
-use super::super::grammar::is_valid_board_mention;
+use super::super::grammar::extract_mentions;
 use super::super::state::{BoardMessage, BoardThread, RetractHead};
 use super::state::{
     TargetRelation, is_applied, read_actor, read_handle, read_register_heads, read_strings,
@@ -50,16 +50,19 @@ pub(super) fn read_message(
     }
     let actor = read_actor(r)?;
     let at_ms = r.number()?;
+    if at_ms != uid.millis() {
+        return Err(Unreadable("board message at_ms"));
+    }
     let body = r.text()?;
     if body.is_empty() {
         return Err(Unreadable("empty board message body"));
     }
     let mentions = read_strings(r)?;
-    if mentions.iter().any(|m| !is_valid_board_mention(m)) {
-        return Err(Unreadable("board message mention"));
+    if mentions != extract_mentions(&body) {
+        return Err(Unreadable("board message mentions"));
     }
     let retract_heads =
-        read_register_heads(r, ancestry, uid, TargetRelation::StrictlyAfter, |r| {
+        read_register_heads(r, ancestry, uid, TargetRelation::StrictlyAfter, |r, id| {
             let state = if r.flag()? {
                 RetractState::Retracted
             } else {
@@ -68,6 +71,9 @@ pub(super) fn read_message(
             let reason = r.optional_text()?;
             let by = read_handle(r)?;
             let at_ms = r.number()?;
+            if at_ms != id.millis() {
+                return Err(Unreadable("board retract at_ms"));
+            }
             Ok(RetractHead {
                 state,
                 reason,

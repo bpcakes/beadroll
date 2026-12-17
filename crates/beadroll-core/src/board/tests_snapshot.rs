@@ -256,3 +256,114 @@ fn snapshot_rejects_tampered_valid_checksum_state_awaiting_registers_and_causali
         .swap(1, 2);
     assert!(BoardProjection::decode(&bad_order.encode()).is_err());
 }
+
+#[test]
+fn snapshot_rejects_forged_mentions_timestamps_actor_fields_and_missing_replica_last() {
+    let (proj, t1, m1, _, _, _) = build_complex_snapshot_projection();
+
+    let mut bad_mentions = proj.clone();
+    bad_mentions.messages.get_mut(&t1).unwrap().mentions.clear();
+    assert!(BoardProjection::decode(&bad_mentions.encode()).is_err());
+
+    let mut bad_at_ms = proj.clone();
+    bad_at_ms.messages.get_mut(&m1).unwrap().at_ms = 0;
+    assert!(BoardProjection::decode(&bad_at_ms.encode()).is_err());
+
+    let mut bad_actor_field = proj.clone();
+    bad_actor_field.messages.get_mut(&t1).unwrap().actor.agent = Some(String::new());
+    assert!(BoardProjection::decode(&bad_actor_field.encode()).is_err());
+
+    let mut missing_rep_last = proj;
+    missing_rep_last.replica_last.remove(&rep("11111111"));
+    assert!(BoardProjection::decode(&missing_rep_last.encode()).is_err());
+}
+
+#[test]
+fn snapshot_rejects_op_role_aliasing_and_unsorted_duplicate_handles() {
+    let r = rep("11111111");
+    let (t1, m1, ask1) = (
+        ev_id(1_700_000_000_000, 1),
+        ev_id(1_700_000_000_100, 2),
+        ev_id(1_700_000_000_200, 3),
+    );
+    let seg = encode_all(&[
+        open_ev(
+            t1,
+            (r, "q"),
+            vec![],
+            "general",
+            "root",
+            "approval",
+            &["anna"],
+        ),
+        msg_ev(
+            m1,
+            (r, "anna"),
+            vec![t1],
+            t1,
+            "ordinary reply",
+            None,
+            MessageAwaitDelta::default(),
+        ),
+        BoardEvent {
+            id: ask1,
+            replica: r,
+            deps: vec![m1],
+            actor: ActorMeta::named("q"),
+            op: BoardOp::ThreadAwait {
+                thread_uid: t1,
+                delta: ThreadAwaitDelta {
+                    await_replace: Some(vec!["anna".to_owned()]),
+                    await_add: vec![],
+                    await_clear: ClearAwaiting::Keep,
+                    kind: None,
+                },
+            },
+        },
+    ]);
+    let mut journal = BoardJournal::new();
+    journal.add_segment(&seg, r, "seg");
+    let proj = journal.replay();
+    assert_eq!(BoardProjection::decode(&proj.encode()).unwrap(), proj);
+
+    // 1. Reply m1 forged as a retraction head on root t1.
+    let mut alias_retract = proj.clone();
+    alias_retract
+        .messages
+        .get_mut(&t1)
+        .unwrap()
+        .retract_heads
+        .insert(
+            m1,
+            RetractHead {
+                state: RetractState::Retracted,
+                reason: None,
+                by: "anna".to_owned(),
+                at_ms: m1.millis(),
+            },
+        );
+    assert!(BoardProjection::decode(&alias_retract.encode()).is_err());
+
+    // 2. Reply m1 forged as a ThreadClose op in await_ops.
+    let mut alias_close = proj.clone();
+    alias_close.threads.get_mut(&t1).unwrap().await_ops.insert(
+        1,
+        AwaitOpRecord {
+            event_id: m1,
+            actor: ActorMeta::named("anna"),
+            at_ms: m1.millis(),
+            kind: AwaitOpKind::ThreadClose,
+        },
+    );
+    alias_close.threads.get_mut(&t1).unwrap().awaiting = ThreadAwaiting::default();
+    assert!(BoardProjection::decode(&alias_close.encode()).is_err());
+
+    // 3. Duplicate handle in await_replace.
+    let mut dup_keep = proj;
+    if let AwaitOpKind::ThreadAwait { await_replace, .. } =
+        &mut dup_keep.threads.get_mut(&t1).unwrap().await_ops[1].kind
+    {
+        *await_replace = Some(vec!["anna".to_owned(), "anna".to_owned()]);
+    }
+    assert!(BoardProjection::decode(&dup_keep.encode()).is_err());
+}

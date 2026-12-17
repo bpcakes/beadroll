@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::ancestry::BoardAncestry;
+use super::ancestry::{BoardAncestry, BoardChainId};
 use super::awaiting::{ActionableSummary, AwaitOpRecord, ThreadAwaiting, recompute_awaiting};
 use super::digest::Digest128;
 use super::event::{ActorMeta, BoardDiagnostic, DEFAULT_THREAD_KIND, RetractState, ThreadStatus};
@@ -50,20 +50,51 @@ pub fn kind_rank(kind: &str) -> u8 {
     }
 }
 
-pub(crate) fn apply_register<H>(
-    heads: &mut IdMap<H>,
-    new_id: EventId,
+pub(crate) type RegisterCandidates<H> = BTreeMap<BoardChainId, (u32, EventId, H)>;
+
+pub(crate) fn record_register_candidate<H>(
+    candidates: &mut RegisterCandidates<H>,
+    id: EventId,
     head: H,
     ancestry: &BoardAncestry,
 ) {
-    if heads
-        .iter()
-        .any(|(&existing, _)| ancestry.reaches_or_eq(existing, new_id))
-    {
+    let Some(node) = ancestry.get(id) else {
         return;
+    };
+    match candidates.entry(node.chain) {
+        std::collections::btree_map::Entry::Vacant(slot) => {
+            slot.insert((node.pos, id, head));
+        }
+        std::collections::btree_map::Entry::Occupied(mut slot) => {
+            if node.pos > slot.get().0 {
+                slot.insert((node.pos, id, head));
+            }
+        }
     }
-    heads.retain(|&existing, _| !ancestry.reaches(new_id, existing));
-    heads.insert(new_id, head);
+}
+
+pub(crate) fn finalize_register<H>(
+    candidates: RegisterCandidates<H>,
+    ancestry: &BoardAncestry,
+) -> IdMap<H> {
+    if candidates.is_empty() {
+        return IdMap::default();
+    }
+    if candidates.len() == 1 {
+        return match candidates.into_iter().next() {
+            Some((_, (_, id, head))) => IdMap::of(id, head),
+            None => IdMap::default(),
+        };
+    }
+    let cover = ancestry.strict_past_clock(candidates.values().map(|&(_, id, _)| id));
+    let mut survivors: Vec<(EventId, H)> = candidates
+        .into_iter()
+        .filter_map(|(chain, (pos, id, head))| {
+            (!cover.reaches_chain_pos(chain, pos)).then_some((id, head))
+        })
+        .collect();
+    survivors.sort_unstable_by_key(|(id, _)| *id);
+    IdMap::from_ascending(survivors).unwrap_or_default()
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -103,34 +103,41 @@ pub(super) fn read_thread(
     }
     let had_branch = r.flag()?;
 
-    let status_heads = read_register_heads(r, ancestry, uid, TargetRelation::AtOrAfter, |r| {
-        let status = match r.byte()? {
-            0 => ThreadStatus::Open,
-            1 => ThreadStatus::Resolved,
-            2 => ThreadStatus::Archived,
-            _ => return Err(Unreadable("board thread status")),
-        };
-        let reason = r.optional_text()?;
-        let by = read_handle(r)?;
-        let at_ms = r.number()?;
-        Ok(StatusHead {
-            status,
-            reason,
-            by,
-            at_ms,
-        })
-    })?;
+    let status_heads =
+        read_register_heads(r, ancestry, uid, TargetRelation::AtOrAfter, |r, id| {
+            let status = match r.byte()? {
+                0 => ThreadStatus::Open,
+                1 => ThreadStatus::Resolved,
+                2 => ThreadStatus::Archived,
+                _ => return Err(Unreadable("board thread status")),
+            };
+            let reason = r.optional_text()?;
+            let by = read_handle(r)?;
+            let at_ms = r.number()?;
+            if at_ms != id.millis() {
+                return Err(Unreadable("board status at_ms"));
+            }
+            Ok(StatusHead {
+                status,
+                reason,
+                by,
+                at_ms,
+            })
+        })?;
     if status_heads.is_empty() {
         return Err(Unreadable("empty board status heads"));
     }
 
-    let kind_heads = read_register_heads(r, ancestry, uid, TargetRelation::AtOrAfter, |r| {
+    let kind_heads = read_register_heads(r, ancestry, uid, TargetRelation::AtOrAfter, |r, id| {
         let kind = r.text()?;
         if kind.is_empty() {
             return Err(Unreadable("empty board thread kind"));
         }
         let by = read_handle(r)?;
         let at_ms = r.number()?;
+        if at_ms != id.millis() {
+            return Err(Unreadable("board kind at_ms"));
+        }
         Ok(KindHead { kind, by, at_ms })
     })?;
     if kind_heads.is_empty() {
@@ -174,6 +181,9 @@ fn read_await_ops(
         prev_op = Some(event_id);
         let actor = read_actor(r)?;
         let at_ms = r.number()?;
+        if at_ms != event_id.millis() {
+            return Err(Unreadable("board await op at_ms"));
+        }
         let kind = match r.byte()? {
             0 => {
                 if event_id != thread_uid {
@@ -261,12 +271,23 @@ pub(super) fn write_actor(w: &mut Writer, actor: &ActorMeta) {
 
 pub(super) fn read_actor(r: &mut Reader<'_>) -> Result<ActorMeta, Unreadable> {
     let name = read_handle(r)?;
+    let agent = read_optional_non_empty(r)?;
+    let thread = read_optional_non_empty(r)?;
+    let project = read_optional_non_empty(r)?;
     Ok(ActorMeta {
         name,
-        agent: r.optional_text()?,
-        thread: r.optional_text()?,
-        project: r.optional_text()?,
+        agent,
+        thread,
+        project,
     })
+}
+
+fn read_optional_non_empty(r: &mut Reader<'_>) -> Result<Option<String>, Unreadable> {
+    let val = r.optional_text()?;
+    if val.as_ref().is_some_and(String::is_empty) {
+        return Err(Unreadable("empty board actor field"));
+    }
+    Ok(val)
 }
 
 pub(super) fn read_handle(r: &mut Reader<'_>) -> Result<String, Unreadable> {
@@ -281,7 +302,11 @@ fn read_handles(r: &mut Reader<'_>) -> Result<Vec<String>, Unreadable> {
     let count = r.count()?;
     let mut out = Vec::with_capacity(count.min(8));
     for _ in 0..count {
-        out.push(read_handle(r)?);
+        let handle = read_handle(r)?;
+        if out.last().is_some_and(|prev| prev >= &handle) {
+            return Err(Unreadable("unsorted board handles"));
+        }
+        out.push(handle);
     }
     Ok(out)
 }
@@ -319,7 +344,7 @@ pub(super) fn read_register_heads<V>(
     ancestry: &BoardAncestry,
     target_uid: EventId,
     relation: TargetRelation,
-    mut read_val: impl FnMut(&mut Reader<'_>) -> Result<V, Unreadable>,
+    mut read_val: impl FnMut(&mut Reader<'_>, EventId) -> Result<V, Unreadable>,
 ) -> Result<IdMap<V>, Unreadable> {
     let count = r.count()?;
     let mut entries = Vec::with_capacity(count.min(8));
@@ -332,22 +357,25 @@ pub(super) fn read_register_heads<V>(
         if !is_applied(ancestry, id) || !causal {
             return Err(Unreadable("board head event"));
         }
-        entries.push((id, read_val(r)?));
+        entries.push((id, read_val(r, id)?));
     }
-    let mut by_chain = BTreeMap::new();
+    let mut seen_chains = BTreeMap::new();
     for &(id, _) in &entries {
         let Some(node) = ancestry.get(id) else {
             return Err(Unreadable("board head event"));
         };
-        if by_chain.insert(node.chain, node.pos).is_some() {
+        if seen_chains.insert(node.chain, node.pos).is_some() {
             return Err(Unreadable("board register heads not maximal"));
         }
     }
-    if entries
-        .iter()
-        .any(|&(id, _)| ancestry.reaches_any_chain_pos(id, &by_chain))
-    {
-        return Err(Unreadable("board register heads not maximal"));
+    if entries.len() > 1 {
+        let cover = ancestry.strict_past_clock(entries.iter().map(|&(id, _)| id));
+        if seen_chains
+            .iter()
+            .any(|(&chain, &pos)| cover.reaches_chain_pos(chain, pos))
+        {
+            return Err(Unreadable("board register heads not maximal"));
+        }
     }
     IdMap::from_ascending(entries).ok_or(Unreadable("unsorted board id map"))
 }

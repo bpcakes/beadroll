@@ -299,19 +299,75 @@ fn cyclic_stand_in_scc_clears_only_cyclic_stand_ins_and_preserves_unplaced_ances
 }
 
 #[test]
+fn mixed_scc_with_unique_sub_cycle_keeps_stand_ins_and_dependents_pending() {
+    let (r1, r2) = (rep("11111111"), rep("22222222"));
+    let cp = |id, replica, deps, who| BoardEvent {
+        id,
+        replica,
+        deps,
+        actor: ActorMeta::named(who),
+        op: BoardOp::Checkpoint,
+    };
+
+    // A <-> B (Unique), B -> S2, S1 -> [S2, A], S2 -> [S1], M -> [S1].
+    // All four cyclic nodes form one SCC, but clearing S1/S2 leaves A <-> B stuck.
+    let (a, b, s1, s2, m) = (
+        ev_id(4_000, 1),
+        ev_id(4_000, 2),
+        ev_id(4_000, 3),
+        ev_id(4_000, 4),
+        ev_id(4_000, 5),
+    );
+    let mut j = BoardJournal::new();
+    j.add_segment(
+        &encode_all(&[
+            cp(a, r1, vec![b], "georg"),
+            cp(b, r1, vec![a, s2], "georg"),
+            cp(s1, r1, vec![a, s2], "georg"),
+            cp(s2, r1, vec![s1], "georg"),
+            open_ev(
+                m,
+                (r1, "georg"),
+                vec![s1],
+                "general",
+                "must stay pending",
+                "fyi",
+                &[],
+            ),
+        ]),
+        r1,
+        "r1",
+    );
+    j.add_segment(
+        &encode_all(&[
+            cp(s1, r2, vec![a, s2], "anna"),
+            cp(s2, r2, vec![s1], "anna"),
+        ]),
+        r2,
+        "r2",
+    );
+    let p = j.replay();
+    assert!(p.ancestry().is_empty());
+    assert_eq!(p.pending(), &[a, b, s1, s2, m]);
+}
+
+#[test]
 fn conflicting_trailing_home_variant_detects_own_replica_chain_break() {
     let r = rep("11111111");
     let (a, b) = (ev_id(1_700_000_000_000, 1), ev_id(1_700_000_000_100, 2));
-    let a1 = encode_board_event(&open_ev(
-        a,
-        (r, "georg"),
-        vec![],
-        "general",
-        "first",
-        "fyi",
-        &[],
-    ))
-    .unwrap();
+    let variant = |body| {
+        encode_board_event(&open_ev(
+            a,
+            (r, "georg"),
+            vec![],
+            "general",
+            body,
+            "fyi",
+            &[],
+        ))
+        .unwrap()
+    };
+    let a1 = variant("first");
     let b_line = encode_board_event(&BoardEvent {
         id: b,
         replica: r,
@@ -320,23 +376,14 @@ fn conflicting_trailing_home_variant_detects_own_replica_chain_break() {
         op: BoardOp::Checkpoint,
     })
     .unwrap();
-    let a2 = encode_board_event(&open_ev(
-        a,
-        (r, "georg"),
-        vec![],
-        "general",
-        "conflict",
-        "fyi",
-        &[],
-    ))
-    .unwrap();
+    let (a2, a3) = (variant("conflict"), variant("conflict-3"));
 
-    // Byte-identical duplicate of A before B does not cause a break, but trailing conflicting A' does.
+    // Byte-identical duplicate of A before B does not cause a break, while trailing
+    // conflicting variants A' and A'' report a single deduplicated chain break at A.
     let mut seg = Vec::new();
-    seg.extend_from_slice(&a1);
-    seg.extend_from_slice(&a1);
-    seg.extend_from_slice(&b_line);
-    seg.extend_from_slice(&a2);
+    for part in [&a1, &a1, &b_line, &a2, &a3] {
+        seg.extend_from_slice(part);
+    }
 
     let mut journal = BoardJournal::new();
     journal.add_segment(&seg, r, "r1/000001.jsonl");

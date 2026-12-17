@@ -22,6 +22,8 @@ mod tests_awaiting_scale;
 #[cfg(test)]
 mod tests_replay;
 #[cfg(test)]
+mod tests_replay_scale;
+#[cfg(test)]
 mod tests_snapshot;
 
 pub use ancestry::{BoardAncestry, BoardChainId, PlacedEvent, PlacedKind};

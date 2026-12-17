@@ -181,14 +181,12 @@ fn classify_scc(
         return;
     }
 
-    // Clear every stand-in in this non-blocked cyclic SCC and verify which nodes
-    // inside `comp` become placeable vs remain stuck in a Unique-only sub-cycle.
+    // Provisionally clear stand-ins inside this non-blocked cyclic SCC. Only commit
+    // if local Kahn places every node in `comp`; any residual Unique-only sub-cycle
+    // leaves every node in this strongly connected component blocked.
     let mut local_idx: BTreeMap<usize, usize> = BTreeMap::new();
     for (i, &u) in comp.iter().enumerate() {
         local_idx.insert(u, i);
-        if graph.is_stand_in[u] {
-            breakable.push(graph.unplaced_ids[u]);
-        }
     }
     let m = comp.len();
     let mut in_deg = vec![0usize; m];
@@ -219,8 +217,14 @@ fn classify_scc(
             }
         }
     }
-    for (i, &u) in comp.iter().enumerate() {
-        if !local_placed[i] {
+    if local_placed.iter().all(|&placed| placed) {
+        for &u in comp {
+            if graph.is_stand_in[u] {
+                breakable.push(graph.unplaced_ids[u]);
+            }
+        }
+    } else {
+        for &u in comp {
             node_blocked[u] = true;
         }
     }

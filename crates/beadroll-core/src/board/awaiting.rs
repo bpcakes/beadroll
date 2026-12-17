@@ -1,4 +1,5 @@
 mod eval;
+mod index;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -146,11 +147,15 @@ impl ThreadAwaiting {
 
     pub fn actionable_handles(&self) -> Vec<String> {
         let mut handles = BTreeSet::new();
-        for handle in self.explicit.keys() {
+        let mut active_requesters = BTreeSet::new();
+        for (handle, tags) in &self.explicit {
             handles.insert(handle.clone());
+            for tag in tags.values() {
+                active_requesters.insert(tag.by.as_str());
+            }
         }
         for handle in self.auto.keys() {
-            if !self.has_explicit_by(handle) {
+            if !active_requesters.contains(handle.as_str()) {
                 handles.insert(handle.clone());
             }
         }

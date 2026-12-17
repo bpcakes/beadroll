@@ -6,7 +6,10 @@ use super::digest::{normal_content_digest, stand_in_content_digest};
 use super::event::{BoardDiagnostic, BoardOp, TroubleKind};
 use super::order::order_settled;
 use super::parse::{ParsedHomeRecord, ParsedLine, ParsedPayload, parse_board_line};
-use super::state::{BoardMessage, BoardProjection, BoardThread};
+use super::state::{
+    BoardMessage, BoardProjection, BoardThread, KindHead, RegisterCandidates, RetractHead,
+    StatusHead, finalize_register,
+};
 use crate::id::{EventId, ReplicaId};
 
 #[derive(Clone, Debug, Default)]
@@ -44,6 +47,9 @@ struct ReplayState {
     threads: BTreeMap<EventId, BoardThread>,
     linear_tip: BTreeMap<EventId, EventId>,
     messages: BTreeMap<EventId, BoardMessage>,
+    status_candidates: BTreeMap<EventId, RegisterCandidates<StatusHead>>,
+    kind_candidates: BTreeMap<EventId, RegisterCandidates<KindHead>>,
+    retract_candidates: BTreeMap<EventId, RegisterCandidates<RetractHead>>,
     diagnostics: Vec<BoardDiagnostic>,
 }
 
@@ -52,6 +58,9 @@ impl BoardJournal {
         Self::default()
     }
 
+    /// Feed raw bytes for one segment of `segment_replica`.
+    /// Callers must pass each replica's segments in ascending segment-number order
+    /// so `replica_last` and `chain_breaks` reflect physical append order.
     pub fn add_segment(&mut self, data: &[u8], segment_replica: ReplicaId, origin: &str) {
         for (line_idx, raw_line) in data.split(|b| *b == b'\n').enumerate() {
             let line_origin = format!("{origin}:{}", line_idx + 1);
@@ -111,6 +120,9 @@ impl BoardJournal {
             threads: BTreeMap::new(),
             linear_tip: BTreeMap::new(),
             messages: BTreeMap::new(),
+            status_candidates: BTreeMap::new(),
+            kind_candidates: BTreeMap::new(),
+            retract_candidates: BTreeMap::new(),
             diagnostics,
         };
 
@@ -121,7 +133,18 @@ impl BoardJournal {
         }
 
         state.ancestry.finalize_frontier();
-        for thread in state.threads.values_mut() {
+        for (msg_uid, candidates) in state.retract_candidates {
+            if let Some(msg) = state.messages.get_mut(&msg_uid) {
+                msg.retract_heads = finalize_register(candidates, &state.ancestry);
+            }
+        }
+        for (&thread_uid, thread) in &mut state.threads {
+            if let Some(candidates) = state.status_candidates.remove(&thread_uid) {
+                thread.status_heads = finalize_register(candidates, &state.ancestry);
+            }
+            if let Some(candidates) = state.kind_candidates.remove(&thread_uid) {
+                thread.kind_heads = finalize_register(candidates, &state.ancestry);
+            }
             if thread.had_branch {
                 thread.message_order = state.ancestry.poset_order(&thread.message_order);
             }
@@ -221,6 +244,9 @@ fn place_and_apply_record(id: EventId, item: &SettledRecord<'_>, state: &mut Rep
                         threads: &mut state.threads,
                         linear_tip: &mut state.linear_tip,
                         messages: &mut state.messages,
+                        status_candidates: &mut state.status_candidates,
+                        kind_candidates: &mut state.kind_candidates,
+                        retract_candidates: &mut state.retract_candidates,
                     };
                     if let Err(problem) = apply_op(id, actor, op, &mut ctx) {
                         let target = op_target(id, op);
@@ -253,12 +279,14 @@ fn detect_chain_breaks(
         if let Some(&last) = ids.last() {
             replica_last.insert(replica, last);
         }
+        let mut seen_breaks = BTreeSet::new();
         for pair in ids.windows(2) {
             let [prev, curr] = pair else {
                 continue;
             };
             if ancestry.contains(*curr)
                 && (!ancestry.contains(*prev) || !ancestry.reaches(*curr, *prev))
+                && seen_breaks.insert(*curr)
             {
                 chain_breaks.entry(replica).or_default().push(*curr);
                 diagnostics.push(BoardDiagnostic {

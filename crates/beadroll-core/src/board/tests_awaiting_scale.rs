@@ -303,3 +303,134 @@ fn pending_ranks_by_kind_then_earliest_actionable_ms_then_uid() {
         ]
     );
 }
+
+#[test]
+fn recompute_awaiting_deduplicates_duplicate_keep_handles_and_actionable_handles_stays_exact() {
+    let r = rep("dddddddd");
+    let (e0, e1, e2) = (ev_id(1_000, 1), ev_id(2_000, 2), ev_id(3_000, 3));
+    let mut seg = encode_board_event(&open_ev(
+        e0,
+        (r, "q"),
+        vec![],
+        "general",
+        "root",
+        "approval",
+        &["anna"],
+    ))
+    .unwrap();
+    seg.extend_from_slice(
+        &encode_board_event(&ask_ev(e1, r, vec![e0], "q", e0, Some(&["anna"]), &[])).unwrap(),
+    );
+    seg.extend_from_slice(
+        &encode_board_event(&ask_ev(e2, r, vec![e1], "q", e0, Some(&["anna"]), &[])).unwrap(),
+    );
+    let mut journal = BoardJournal::new();
+    journal.add_segment(&seg, r, "seg");
+    let proj = journal.replay();
+
+    // Direct call to pub fn recompute_awaiting with duplicate "anna" in await_replace.
+    let ops = vec![
+        AwaitOpRecord {
+            event_id: e0,
+            actor: ActorMeta::named("q"),
+            at_ms: e0.millis(),
+            kind: AwaitOpKind::ThreadOpen {
+                awaiting: vec!["anna".to_owned()],
+            },
+        },
+        AwaitOpRecord {
+            event_id: e1,
+            actor: ActorMeta::named("q"),
+            at_ms: e1.millis(),
+            kind: AwaitOpKind::ThreadAwait {
+                await_replace: Some(vec!["anna".to_owned(), "anna".to_owned()]),
+                await_add: vec![],
+                await_clear: ClearAwaiting::Keep,
+                kind: None,
+            },
+        },
+        AwaitOpRecord {
+            event_id: e2,
+            actor: ActorMeta::named("q"),
+            at_ms: e2.millis(),
+            kind: AwaitOpKind::ThreadAwait {
+                await_replace: Some(vec!["anna".to_owned()]),
+                await_add: vec![],
+                await_clear: ClearAwaiting::Keep,
+                kind: None,
+            },
+        },
+    ];
+    let awaiting = recompute_awaiting(&ops, &Default::default(), proj.ancestry());
+    assert!(awaiting.explicit.contains_key("anna"));
+    assert_eq!(awaiting.actionable_handles(), vec!["anna".to_owned()]);
+}
+
+#[test]
+fn concurrent_answers_with_independent_clears_and_wide_clears_stay_fast() {
+    let r_base = rep("11111111");
+    let t = ev_id(1_700_000_000_000, 1);
+    let mut seg = encode_board_event(&open_ev(
+        t,
+        (r_base, "q-000"),
+        vec![],
+        "scale",
+        "root",
+        "approval",
+        &["georg"],
+    ))
+    .unwrap();
+    let mut prev = t;
+    for i in 1u64..400 {
+        let id = ev_id(1_700_000_000_000 + i, u128::from(i + 1));
+        let req = format!("q-{i:03}");
+        seg.extend_from_slice(
+            &encode_board_event(&ask_ev(id, r_base, vec![prev], &req, t, None, &["georg"]))
+                .unwrap(),
+        );
+        prev = id;
+    }
+
+    let mut journal = BoardJournal::new();
+    journal.add_segment(&seg, r_base, "base");
+
+    // 400 concurrent explicit answers each followed by its own clear on a distinct replica.
+    for i in 0u64..400 {
+        let rep_i = rep(&format!("{:08x}", 0x2000_0000u64 + i));
+        let ans_id = ev_id(1_700_000_010_000 + i, u128::from(10_000 + i));
+        let clr_id = ev_id(1_700_000_020_000 + i, u128::from(20_000 + i));
+        let mut s = encode_board_event(&msg_ev(
+            ans_id,
+            (rep_i, "georg"),
+            vec![prev],
+            t,
+            "ans",
+            None,
+            ans_delta(AwaitAnswerKind::Explicit, &[]),
+        ))
+        .unwrap();
+        s.extend_from_slice(
+            &encode_board_event(&BoardEvent {
+                id: clr_id,
+                replica: rep_i,
+                deps: vec![ans_id],
+                actor: ActorMeta::named("georg"),
+                op: BoardOp::ThreadAwait {
+                    thread_uid: t,
+                    delta: ThreadAwaitDelta {
+                        await_replace: None,
+                        await_add: vec![],
+                        await_clear: ClearAwaiting::Clear,
+                        kind: None,
+                    },
+                },
+            })
+            .unwrap(),
+        );
+        journal.add_segment(&s, rep_i, "ans");
+    }
+
+    let proj = journal.replay();
+    let thread = proj.thread(t).unwrap();
+    assert!(thread.awaiting.is_empty());
+}

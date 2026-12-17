@@ -14,7 +14,7 @@ pub use beadroll_core::board::BOARD_MAX_EVENT_BYTES;
 use super::paths;
 use crate::error::Error;
 use crate::failpoint::Failpoints;
-use crate::fs::{flush_atomic, flush_parent, fsync, rename_atomic};
+use crate::fs::{flush_atomic, flush_parent, rename_atomic};
 use crate::settings::Clock;
 
 const SCAN_CHUNK: usize = 65_536;
@@ -157,7 +157,7 @@ fn write_torn_exclusive(
     let name_text = name.to_string_lossy();
     let (mut dst, tmp) = create_private_temp(parent, name)?;
     copy_exact_range(src, src_path, offset, len, &mut dst, &tmp.path)?;
-    fsync(&dst, &tmp.path)?;
+    flush_atomic(&dst, &tmp.path, failpoints)?;
     drop(dst);
     for suffix in 0..MAX_TORN_SUFFIX_TRIES {
         let candidate = if suffix == 0 {
