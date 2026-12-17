@@ -5,8 +5,8 @@ fn reference(journal: &mut Journal, value: Value, replica: &str, order: JournalO
     let admitted = Admitted::for_replay(Envelope::from_value(value), order).unwrap();
     journal.counter += 1;
     let source = journal.source(replica, "segment", order);
-    let event = Event::read(
-        admitted,
+    let event = Event::from_prepared(
+        admitted.into_prepared(),
         digest,
         source,
         journal.counter,
