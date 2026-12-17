@@ -61,6 +61,11 @@ impl Link<'_> {
     ) -> Result<Option<String>, Error> {
         let said = String::from_utf8_lossy(&read.stderr);
         let said = strip(&said);
+        if self.format() == JournalFormat::Board
+            && super::board::is_board_local_fs_error(&self.git_dir, said)
+        {
+            return Ok(None);
+        }
         if self.is_local_damage(said) {
             return Ok(Some(said.to_owned()));
         }

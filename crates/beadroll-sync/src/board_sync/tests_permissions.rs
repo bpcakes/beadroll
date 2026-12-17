@@ -172,3 +172,75 @@ fn local_fs_fetch_errors_skip_retry_and_rebuild_while_ssh_auth_stays_unreachable
     let ssh_err = pull_board(&ssh_store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
     assert!(matches!(ssh_err, Error::RemoteUnreachable(_)), "{ssh_err}");
 }
+
+#[test]
+fn ssh_client_warnings_stay_transport_errors_and_readonly_sync_git_skips_rebuild() {
+    if skipped_as_root("chmod 500 permission checks") {
+        return;
+    }
+    let dir = TestDir::new();
+    let root = dir.path();
+    let checkout = init_sha1_checkout(root);
+    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
+    let home = root.join("home");
+    let settings = detached_settings(&home, &checkout, None);
+
+    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
+
+    // 1. Read-only sync.git (git config --local Permission denied on sync.git/config) must return
+    // GitError without quarantining or rebuilding sync.git.
+    let sync_git = init.store.sync_git_dir();
+    std::fs::set_permissions(&sync_git, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let ro_res = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never);
+    std::fs::set_permissions(&sync_git, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let ro_err = ro_res.unwrap_err();
+    assert_eq!(
+        ro_err.code(),
+        beadroll_core::code::Code::GitError,
+        "{ro_err}"
+    );
+    assert!(!matches!(ro_err, Error::SyncRepoDamaged(_)), "{ro_err}");
+    let damaged_count = std::fs::read_dir(init.store.dir())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("sync.git.damaged-")
+        })
+        .count();
+    assert_eq!(damaged_count, 0, "read-only sync.git must not rebuild");
+
+    // 2. SSH client lines (`ssh: connect ...: Permission denied` and `update_known_hosts: ...:
+    // Read-only file system`) stay RemoteUnreachable and never masquerade as local disk errors.
+    for body in [
+        "    echo 'ssh: connect to host git.example.com port 22: Permission denied' >&2\n    exit 128",
+        "    echo 'update_known_hosts: hostfile_replace_entries failed for /etc/ssh/known_hosts: Read-only file system' >&2\n    \
+         echo 'fatal: the remote end hung up unexpectedly' >&2\n    exit 128",
+    ] {
+        let ssh_settings =
+            settings_with_git_shim(&home, &checkout, &root.join("ssh-lines-bin"), body);
+        let ssh_store = BoardStore::open_alias(ssh_settings, "company").unwrap();
+        let err = pull_board(&ssh_store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
+        assert!(matches!(err, Error::RemoteUnreachable(_)), "{err}");
+    }
+
+    // 3. An SSH known_hosts Read-only warning on stderr must NOT suppress real sync.git damage.
+    let seen = root.join("kh-damage-seen");
+    let kh_settings = settings_with_git_shim(
+        &home,
+        &checkout,
+        &root.join("kh-damage-bin"),
+        &format!(
+            "    if [ ! -f {} ]; then\n      : > {}\n      \
+             echo 'update_known_hosts: hostfile_replace_entries failed for /etc/ssh/known_hosts: Read-only file system' >&2\n      \
+             echo 'fatal: fetch-pack: invalid index-pack output' >&2\n      exit 128\n    fi",
+            shell_quoted(&seen),
+            shell_quoted(&seen),
+        ),
+    );
+    let kh_store = BoardStore::open_alias(kh_settings, "company").unwrap();
+    let healed = pull_board(&kh_store, &mut NoopBoardValidator, Deadline::Never).unwrap();
+    assert!(healed.rebuilt.is_some());
+}

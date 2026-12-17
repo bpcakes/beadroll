@@ -147,6 +147,11 @@ impl Link<'_> {
             _ => {
                 let said = String::from_utf8_lossy(&out.stderr);
                 let said = strip(&said);
+                if super::board::is_board_local_fs_error(&self.git_dir, said) {
+                    return Err(Error::GitError(format!(
+                        "git merge-base --is-ancestor failed: {said}"
+                    )));
+                }
                 if self.is_local_damage(said) {
                     return Err(self.damage(said));
                 }
@@ -156,6 +161,15 @@ impl Link<'_> {
                     descendant.as_ref(),
                 ])?;
                 if !desc_ok.success() {
+                    let desc_said = String::from_utf8_lossy(&desc_ok.stderr);
+                    let desc_said = strip(&desc_said);
+                    if desc_ok.killed()
+                        || super::board::is_board_local_fs_error(&self.git_dir, desc_said)
+                    {
+                        return Err(Error::GitError(format!(
+                            "git merge-base --is-ancestor failed: {said}"
+                        )));
+                    }
                     return Err(self.damage(&format!(
                         "fetched commit {descendant} is missing from sync.git"
                     )));
@@ -163,8 +177,14 @@ impl Link<'_> {
                 let anc_check =
                     self.run(&[OsStr::new("cat-file"), OsStr::new("-e"), ancestor.as_ref()])?;
                 let anc_said = String::from_utf8_lossy(&anc_check.stderr);
-                if self.is_local_damage(strip(&anc_said)) {
-                    return Err(self.damage(strip(&anc_said)));
+                let anc_said = strip(&anc_said);
+                if super::board::is_board_local_fs_error(&self.git_dir, anc_said) {
+                    return Err(Error::GitError(format!(
+                        "git merge-base --is-ancestor failed: {anc_said}"
+                    )));
+                }
+                if self.is_local_damage(anc_said) {
+                    return Err(self.damage(anc_said));
                 }
                 if !anc_check.success() && !anc_check.killed() {
                     return Ok(false);

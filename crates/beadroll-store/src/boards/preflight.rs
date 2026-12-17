@@ -31,7 +31,7 @@ pub(super) fn ensure_no_recovery_artifacts(store_dir: &Path) -> Result<(), Error
     match std::fs::symlink_metadata(&dirty) {
         Ok(_) => {
             return Err(Error::Config(
-                "board publication state has not been reconciled after a remote change (publication-dirty); run `bead board sync` or pass `--force`"
+                "board publication state has not been reconciled after an incomplete or failed fetch (publication-dirty); run `bead board sync` or pass `--force`"
                     .to_owned(),
             ));
         }

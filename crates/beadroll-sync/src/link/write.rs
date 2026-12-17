@@ -248,7 +248,7 @@ impl Link<'_> {
         if !out.killed() {
             let said = String::from_utf8_lossy(&out.stderr);
             let said = strip(&said);
-            if super::board::is_local_fs_error(said) {
+            if super::board::is_board_local_fs_error(&self.git_dir, said) {
                 return Ok(out.failed(args).into());
             }
             if self.is_local_damage(said)

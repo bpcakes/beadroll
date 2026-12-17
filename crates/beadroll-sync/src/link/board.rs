@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
+use std::path::Path;
 
 use beadroll_core::board::{BoardManifest, is_valid_board_ref};
 use beadroll_core::id::ReplicaId;
@@ -35,20 +36,34 @@ pub(crate) enum BoardTransportWitness<'a> {
     Staged(&'a StagedBoardDir),
 }
 
-pub(super) fn is_local_fs_error(said: &str) -> bool {
+pub(super) fn is_board_local_fs_error(git_dir: &Path, said: &str) -> bool {
+    let git_dir_s = git_dir.to_string_lossy();
     said.split(['\n', '\r']).any(|line| {
         let line = line.trim_start();
         if line.starts_with("remote:") || line.contains("upload-pack:") {
             return false;
         }
-        line.contains("No space left on device")
+        // Only classify Git's own diagnostics (direct stderr or wrapped `git ... failed:`),
+        // never SSH client output such as `ssh:` or `update_known_hosts:`.
+        let is_git_line = line.starts_with("fatal:")
+            || line.starts_with("error:")
+            || line.contains(": fatal:")
+            || line.contains(": error:");
+        if !is_git_line {
+            return false;
+        }
+        if line.contains("No space left on device")
             || line.contains("Read-only file system")
             || line.contains("Disk quota exceeded")
             || line.contains("Disc quota exceeded")
-            || (line.contains("Permission denied")
-                && !line.contains("Permission denied (")
-                && !line.contains("publickey")
-                && !line.contains("keyboard-interactive"))
+        {
+            return true;
+        }
+        line.contains("Permission denied")
+            && (line.contains(git_dir_s.as_ref())
+                || line.contains("refs/beads/")
+                || line.contains("objects/")
+                || line.contains("packed-refs"))
     })
 }
 
@@ -212,7 +227,7 @@ impl<'a> Link<'a> {
         match self.format() {
             JournalFormat::Tracker => local_damage(said),
             JournalFormat::Board => {
-                if is_local_fs_error(said) {
+                if is_board_local_fs_error(&self.git_dir, said) {
                     return false;
                 }
                 if board_local_damage(said) {

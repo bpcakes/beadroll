@@ -147,6 +147,9 @@ pub(super) fn map_board_endpoint_error(git_dir: &Path, error: EndpointError) -> 
     match error {
         EndpointError::Git(git_err) => {
             let msg = git_err.to_string();
+            if super::board::is_board_local_fs_error(git_dir, &msg) {
+                return map_endpoint_error(EndpointError::Git(git_err));
+            }
             let sync_config = git_dir.join("config");
             let sync_packed = git_dir.join("packed-refs");
             if board_local_damage(&msg)

@@ -10,7 +10,7 @@ use beadroll_git::{
 };
 use beadroll_store::{Fired, hex_token, object_format};
 
-use super::board::is_local_fs_error;
+use super::board::is_board_local_fs_error;
 use super::{BoardFetchDirtyState, JournalFormat, Link, LinkKind, SyncDirection};
 use crate::error::Error;
 
@@ -43,7 +43,7 @@ impl Link<'_> {
             let said = String::from_utf8_lossy(&proc.stderr);
             if proc.success()
                 || (self.format() == JournalFormat::Board
-                    && (proc.killed() || is_local_fs_error(&said)))
+                    && (proc.killed() || is_board_local_fs_error(&self.git_dir, &said)))
                 || attempt == FETCH_ATTEMPTS
                 || !lost_to_other_fetch(&said, FETCH_REFS)
             {
@@ -200,7 +200,7 @@ impl Link<'_> {
                 "remote {url} uses a different Git object format than this bound board: {said}"
             ))));
         }
-        if self.format() == JournalFormat::Board && is_local_fs_error(said) {
+        if self.format() == JournalFormat::Board && is_board_local_fs_error(&self.git_dir, said) {
             return Err(Error::GitError(format!(
                 "cannot update local board sync cache in {}: {said}",
                 self.git_dir.display()
