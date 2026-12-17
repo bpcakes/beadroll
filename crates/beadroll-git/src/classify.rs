@@ -17,9 +17,12 @@ static LOCAL_DAMAGE: LazyLock<Option<Regex>> = LazyLock::new(|| {
 });
 
 static BOARD_EXTRA_LOCAL_DAMAGE: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(
-        r"hash mismatch [0-9a-f]{40,64}|trying to write ref .* with nonexistent object [0-9a-f]{40,64}",
-    )
+    Regex::new(concat!(
+        r"hash mismatch [0-9a-f]{40,64}|",
+        r"trying to write ref .* with nonexistent object [0-9a-f]{40,64}|",
+        r"bad object refs/beads/remote\b|",
+        r"unable to resolve reference 'refs/beads/remote'|reference broken",
+    ))
     .ok()
 });
 

@@ -101,6 +101,7 @@ impl<E> WalkError<E> {
 pub struct TreeListing {
     pub files: Vec<TreeEntry>,
     pub subtrees: HashMap<Vec<u8>, Oid>,
+    pub duplicate_subtrees: Vec<Vec<u8>>,
     pub root_entries: Vec<RootEntry>,
     pub non_canonical: bool,
 }
@@ -175,6 +176,7 @@ pub(super) fn walk_tree_with_limits<E>(
         trees: HashMap::new(),
         rows: Vec::new(),
         subtrees: HashMap::new(),
+        duplicate_subtrees: Vec::new(),
         root_entries: Vec::new(),
         entries: 0,
         path_bytes: 0,
@@ -185,6 +187,7 @@ pub(super) fn walk_tree_with_limits<E>(
     Ok(TreeListing {
         files: listing.rows,
         subtrees: listing.subtrees,
+        duplicate_subtrees: listing.duplicate_subtrees,
         root_entries: listing.root_entries,
         non_canonical: listing.non_canonical,
     })
@@ -210,6 +213,7 @@ struct Listing<F> {
     trees: HashMap<Oid, Rc<ParsedTree>>,
     rows: Vec<TreeEntry>,
     subtrees: HashMap<Vec<u8>, Oid>,
+    duplicate_subtrees: Vec<Vec<u8>>,
     root_entries: Vec<RootEntry>,
     entries: usize,
     path_bytes: usize,
@@ -384,6 +388,7 @@ impl<E, F: FnMut(&Oid, usize) -> Result<Object, WalkError<E>>> Listing<F> {
                 self.non_canonical = true;
             }
             if self.subtrees.insert(path.clone(), oid.clone()).is_some() {
+                self.duplicate_subtrees.push(path.clone());
                 self.non_canonical = true;
             }
             path.push(b'/');

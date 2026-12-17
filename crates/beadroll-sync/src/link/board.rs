@@ -4,9 +4,10 @@ use std::ffi::OsStr;
 use beadroll_core::board::{BoardManifest, BoardManifestError, is_valid_board_ref};
 use beadroll_core::json::Value;
 use beadroll_core::published::MANIFEST;
+use beadroll_core::text::strip;
 use beadroll_git::{
-    EndpointCheck, EndpointError, IoError, MAX_TREE_RAW_BYTES, ObjectFormat, ObjectKind, Oid,
-    SshDefault, VerifiedEndpoint, board_local_damage, board_sync_env, local_damage,
+    EndpointCheck, EndpointError, IoError, ObjectFormat, ObjectKind, Oid, SshDefault,
+    VerifiedEndpoint, WalkError, board_local_damage, board_sync_env, local_damage, root_tree,
     verify_detached_endpoint,
 };
 use beadroll_store::{BoardTransportLock, Endpoint, StagedBoardDir, Workspace, hex_token, layout};
@@ -294,11 +295,9 @@ impl<'a> Link<'a> {
             LinkKind::Board(board) => board.policy.clone(),
             LinkKind::Tracker { .. } => return Ok(()),
         };
+        self.verify_board_root_objects(tip)?;
         let (shown_ref, url) = (self.ref_name.clone(), self.url_text());
         let Some((manifest_oid, bytes)) = self.read_board_manifest(tip)? else {
-            if let Some(mismatch) = self.mismatched_root(tip)? {
-                return Err(self.damage(&mismatch));
-            }
             return Err(Error::ManifestMissing(format!(
                 "{shown_ref} on {url} has no manifest; refusing to adopt it"
             )));
@@ -321,9 +320,6 @@ impl<'a> Link<'a> {
         let manifest = match validated {
             Ok(manifest) => manifest,
             Err(err) => {
-                if let Some(mismatch) = self.mismatched_root(tip)? {
-                    return Err(self.damage(&mismatch));
-                }
                 return Err(map_board_manifest_error(err, &shown_ref, &url));
             }
         };
@@ -333,19 +329,69 @@ impl<'a> Link<'a> {
         Ok(())
     }
 
+    fn verify_board_root_objects(&mut self, tip: &Oid) -> Result<(), Error> {
+        match root_tree(&mut self.helpers.objects, tip) {
+            Ok(_) => return Ok(()),
+            Err(WalkError::Read(error)) => allow_fallback(error)?,
+            Err(WalkError::MalformedCommit) => {}
+            Err(error) => {
+                return Err(self.walk_error(
+                    tip,
+                    error.map_read(|error| Error::GitError(error.to_string())),
+                ));
+            }
+        }
+        let root = self
+            .fallback_root_tree(tip)
+            .map_err(|error| self.walk_error(tip, error))?;
+        if !root.matches_name() {
+            return Err(self.damage(&format!(
+                "{} {} does not hash to its name",
+                root.kind, root.oid
+            )));
+        }
+        if root.kind != ObjectKind::Tree {
+            return Err(self.walk_error(
+                tip,
+                WalkError::NotTree {
+                    kind: root.kind,
+                    oid: root.oid,
+                },
+            ));
+        }
+        Ok(())
+    }
+
+    fn verify_board_sync_fsck(&self, oid: &Oid) -> Result<(), Error> {
+        let fsck = self.run(&[
+            OsStr::new("fsck"),
+            OsStr::new("--no-dangling"),
+            OsStr::new("--no-reflogs"),
+            OsStr::new("--no-progress"),
+        ])?;
+        if !fsck.success() && !fsck.killed() {
+            let said = String::from_utf8_lossy(&fsck.stderr);
+            let detail = strip(&said);
+            let detail = if detail.is_empty() {
+                format!("git fsck failed while verifying manifest blob {oid}")
+            } else {
+                detail.to_owned()
+            };
+            return Err(self.damage(&detail));
+        }
+        Ok(())
+    }
+
     fn read_board_manifest(&mut self, tip: &Oid) -> Result<Option<(Oid, Vec<u8>)>, Error> {
         let name = format!("{tip}:{MANIFEST}");
         let oid = match self.helpers.objects.header(&name) {
             Ok(header) if header.kind == ObjectKind::Blob => Some(header.oid),
             Ok(header) => {
-                if !header.exceeds(MAX_TREE_RAW_BYTES) {
-                    let actual = self.read_object(tip, &header.oid)?;
-                    if !actual.matches_name() {
-                        return Err(self.damage(&format!(
-                            "{} {} does not hash to its name",
-                            actual.kind, header.oid
-                        )));
-                    }
+                if let Some(expected_oid) = self.fallback_manifest_blob_oid(tip, &name)? {
+                    return Err(self.damage(&format!(
+                        "{MANIFEST} is a blob ({expected_oid}) in tree {tip}, but {} is {}",
+                        header.oid, header.kind
+                    )));
                 }
                 None
             }
@@ -360,9 +406,7 @@ impl<'a> Link<'a> {
         match self.blob_bounded(tip, &oid, MAX_BOARD_MANIFEST_BYTES)? {
             BoundedBlob::Bytes(bytes) => Ok(Some((oid, bytes))),
             BoundedBlob::TooLarge => {
-                if let Some(mismatch) = self.mismatched_root(tip)? {
-                    return Err(self.damage(&mismatch));
-                }
+                self.verify_board_sync_fsck(&oid)?;
                 Err(Error::ManifestMissing(format!(
                     "{} on {} has an oversized manifest",
                     self.ref_name,
@@ -388,10 +432,7 @@ impl<'a> Link<'a> {
             };
         }
         if ls.stdout.is_empty() {
-            return match self.mismatched_root(tip)? {
-                Some(mismatch) => Err(self.damage(&mismatch)),
-                None => Ok(None),
-            };
+            return Ok(None);
         }
         let first = ls.stdout.split(|&b| b == 0).next().unwrap_or_default();
         let Some(tab) = first.iter().position(|&b| b == b'\t') else {

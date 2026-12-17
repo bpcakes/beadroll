@@ -8,7 +8,10 @@ use super::ack::{
     AckCtx, TipChange, build_published_state, clear_push_uncertain, finish_push_ok,
     finish_unchanged,
 };
-use super::merge::{BoardMergeAcc, count_newly_pushed_lines, merge_board_segments};
+use super::merge::{
+    BoardMergeAcc, count_newly_pushed_lines, merge_board_segments,
+    prune_contradicted_published_state,
+};
 use super::probe::utc_now;
 use super::pull::{
     BoardPublication, ReconciledUncertain, SeededTip, clear_matching_uncertain,
@@ -388,6 +391,9 @@ fn prepare_round<V: BoardValidator>(
     // commit, pre-write uncertain-push.json.
     let ws_lock = store.lock_ws(effective_deadline, cancel)?;
     verify_binding_unchanged(ws_lock.binding(), binding)?;
+    if matches!(round_tip, RoundTip::Fetched(_)) {
+        prune_contradicted_published_state(store.dir(), &ws_lock, ws_lock.binding(), &listing)?;
+    }
     let merge = merge_board_segments(link, &tip, ws_lock.binding(), &listing, &mut acc.merge)?;
     if matches!(round_tip, RoundTip::Fetched(_)) {
         // Persist fetched publication digests BEFORE validation or push so a refused/failed push

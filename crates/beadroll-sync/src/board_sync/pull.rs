@@ -5,7 +5,7 @@ use beadroll_git::{Deadline, Oid};
 use beadroll_store::{BoardBinding, BoardMeta, BoardStore, BoardWsLock, UncertainPush};
 
 use super::BoardValidator;
-use super::merge::{BoardMergeAcc, merge_board_segments};
+use super::merge::{BoardMergeAcc, merge_board_segments, prune_contradicted_published_state};
 use super::probe::utc_now;
 use crate::error::Error;
 use crate::link::{Link, MergeProgress, SyncDirection};
@@ -245,6 +245,7 @@ fn pull_board_once<V: BoardValidator>(
     {
         let ws_lock = store.lock_ws(effective_deadline, cancel)?;
         verify_binding_unchanged(ws_lock.binding(), binding)?;
+        prune_contradicted_published_state(store.dir(), &ws_lock, ws_lock.binding(), &listing)?;
         let merge = merge_board_segments(link, &tip, ws_lock.binding(), &listing, acc)?;
         match &reconciled {
             ReconciledUncertain::AcceptedClear(up) | ReconciledUncertain::DisplacedClear(up) => {

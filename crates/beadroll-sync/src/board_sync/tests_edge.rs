@@ -10,7 +10,8 @@ use beadroll_store::{
 use beadroll_test_support::{plumbing_in, replace_loose_object, unpack_objects};
 
 use super::tests_support::{
-    TestDir, append_line, default_init_req, detached_settings, init_remote, init_sha1_checkout,
+    TestDir, append_line, default_init_req, default_join_req, detached_settings, init_remote,
+    init_sha1_checkout,
 };
 use super::*;
 use crate::error::Error;
@@ -256,4 +257,223 @@ fn disjoint_rotated_filenames_and_directory_at_segment_path_are_handled() {
     );
     let dir_err = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
     assert!(matches!(dir_err, Error::RemoteDamaged(_)), "{dir_err}");
+}
+
+fn commit_divergent_own_segment(remote: &Path, base_tip: &Oid, rep: ReplicaId, line: &[u8]) {
+    let manifest_oid = plumbing_in(
+        remote,
+        &["rev-parse", &format!("{base_tip}:manifest.json")],
+        None,
+    );
+    let blob = plumbing_in(remote, &["hash-object", "-w", "--stdin"], Some(line));
+    let rt = plumbing_in(
+        remote,
+        &["mktree"],
+        Some(format!("100644 blob {}\t000001.jsonl\n", blob.trim()).as_bytes()),
+    );
+    commit_replica_tree(
+        remote,
+        base_tip.as_str(),
+        manifest_oid.trim(),
+        rep,
+        rt.trim(),
+        "divergent own",
+    );
+}
+
+#[test]
+fn own_fork_after_rollback_blocks_safe_forget_in_pull_and_exchange() {
+    let dir = TestDir::new();
+    let root = dir.path();
+    let checkout = init_sha1_checkout(root);
+    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
+    let home_a = root.join("home-a");
+    let home_b = root.join("home-b");
+    let settings_a = detached_settings(&home_a, &checkout, None);
+    let settings_b = detached_settings(&home_b, &checkout, None);
+
+    let init = init_board(
+        Arc::clone(&settings_a),
+        default_init_req(&remote, &checkout),
+    )
+    .unwrap();
+    let join_b = join_board(
+        Arc::clone(&settings_b),
+        default_join_req(&remote, &checkout),
+    )
+    .unwrap();
+    let pre_a = init.tip.clone();
+    append_line(&init.store, r#"{"v":2,"id":"a-only-copy"}"#);
+    exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
+    append_line(&join_b.store, r#"{"v":2,"id":"b-only-copy"}"#);
+    exchange_board(
+        &join_b.store,
+        &mut NoopBoardValidator,
+        None,
+        Deadline::Never,
+    )
+    .unwrap();
+
+    // Roll remote back and publish a divergent segment under A's own replica: pull_board hits
+    // JournalFork, yet must already have invalidated A's stale published_state digest.
+    plumbing_in(
+        &remote,
+        &["update-ref", DEFAULT_BOARD_REF, pre_a.as_str()],
+        None,
+    );
+    commit_divergent_own_segment(
+        &remote,
+        &pre_a,
+        init.binding.replica,
+        b"{\"v\":2,\"id\":\"a-div\"}\n",
+    );
+    let pull_err = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
+    assert!(matches!(pull_err, Error::JournalFork(_)), "{pull_err}");
+    assert!(
+        forget_board(
+            &settings_a,
+            ForgetTarget::Alias("company"),
+            ForceMode::Safe,
+            Deadline::Never,
+            None,
+        )
+        .is_err()
+    );
+
+    // Same for exchange_board on B's own-replica fork after rollback.
+    plumbing_in(
+        &remote,
+        &["update-ref", DEFAULT_BOARD_REF, pre_a.as_str()],
+        None,
+    );
+    commit_divergent_own_segment(
+        &remote,
+        &pre_a,
+        join_b.binding.replica,
+        b"{\"v\":2,\"id\":\"b-div\"}\n",
+    );
+    let ex_err = exchange_board(
+        &join_b.store,
+        &mut NoopBoardValidator,
+        None,
+        Deadline::Never,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(ex_err.error, Error::JournalFork(_)),
+        "{}",
+        ex_err.error
+    );
+    assert!(
+        forget_board(
+            &settings_b,
+            ForgetTarget::Alias("company"),
+            ForceMode::Safe,
+            Deadline::Never,
+            None,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn noncanonical_events_leaves_and_missing_lower_segment_are_remote_damaged() {
+    let dir = TestDir::new();
+    let root = dir.path();
+    let checkout = init_sha1_checkout(root);
+    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
+    let settings = detached_settings(&root.join("home"), &checkout, None);
+
+    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let pre_a = init.tip.clone();
+    let manifest_oid = plumbing_in(
+        &remote,
+        &["rev-parse", &format!("{pre_a}:manifest.json")],
+        None,
+    );
+    let blob = plumbing_in(
+        &remote,
+        &["hash-object", "-w", "--stdin"],
+        Some(b"{\"v\":2,\"id\":\"x\"}\n"),
+    );
+    let foreign = ReplicaId::parse("deadbeef").unwrap();
+    let bad_leaf = plumbing_in(
+        &remote,
+        &["mktree"],
+        Some(format!("100644 blob {}\trecovered.jsonl\n", blob.trim()).as_bytes()),
+    );
+    let c_leaf = commit_replica_tree(
+        &remote,
+        pre_a.as_str(),
+        manifest_oid.trim(),
+        foreign,
+        bad_leaf.trim(),
+        "noncanonical leaf",
+    );
+    let leaf_err = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
+    assert!(matches!(leaf_err, Error::RemoteDamaged(_)), "{leaf_err}");
+
+    let bad_events = plumbing_in(
+        &remote,
+        &["mktree"],
+        Some(format!("100644 blob {}\tdeadbeef\n", blob.trim()).as_bytes()),
+    );
+    let bad_root = plumbing_in(
+        &remote,
+        &["mktree"],
+        Some(
+            format!(
+                "040000 tree {}\tevents\n100644 blob {}\tmanifest.json\n",
+                bad_events.trim(),
+                manifest_oid.trim()
+            )
+            .as_bytes(),
+        ),
+    );
+    let c_blob_rep = plumbing_in(
+        &remote,
+        &[
+            "commit-tree",
+            bad_root.trim(),
+            "-p",
+            &c_leaf,
+            "-m",
+            "blob at replica",
+        ],
+        None,
+    );
+    plumbing_in(
+        &remote,
+        &["update-ref", DEFAULT_BOARD_REF, c_blob_rep.trim()],
+        None,
+    );
+    let blob_rep_err =
+        pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
+    assert!(
+        matches!(blob_rep_err, Error::RemoteDamaged(_)),
+        "{blob_rep_err}"
+    );
+
+    // Remote missing lower segment 000001.jsonl while containing 000002.jsonl must return
+    // RemoteDamaged and leave local 000001.jsonl intact.
+    let fdir = init.store.dir().join("events").join(foreign.as_str());
+    std::fs::create_dir_all(&fdir).unwrap();
+    std::fs::write(fdir.join("000001.jsonl"), "{\"v\":2,\"id\":\"x\"}\n").unwrap();
+    std::fs::write(fdir.join("000002.jsonl"), "{\"v\":2,\"id\":\"x\"}\n").unwrap();
+    let missing_lower = plumbing_in(
+        &remote,
+        &["mktree"],
+        Some(format!("100644 blob {}\t000002.jsonl\n", blob.trim()).as_bytes()),
+    );
+    commit_replica_tree(
+        &remote,
+        c_blob_rep.trim(),
+        manifest_oid.trim(),
+        foreign,
+        missing_lower.trim(),
+        "missing lower",
+    );
+    let hole_err = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
+    assert!(matches!(hole_err, Error::RemoteDamaged(_)), "{hole_err}");
+    assert!(fdir.join("000001.jsonl").exists());
 }

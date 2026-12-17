@@ -51,6 +51,12 @@ pub enum Error {
     InvalidAcceptedAttempt(String),
     #[error("{} injected by the {point} failpoint", .code.as_str())]
     Injected { code: Code, point: &'static str },
+    #[error("{source} ({hint})")]
+    WithHint {
+        #[source]
+        source: Box<Error>,
+        hint: String,
+    },
 }
 
 pub(crate) const OWN_CHAIN: &str = "this machine's journal no longer forms one chain: the same machine \
@@ -58,10 +64,11 @@ pub(crate) const OWN_CHAIN: &str = "this machine's journal no longer forms one c
 
 impl Error {
     pub(crate) fn interrupted(&self) -> bool {
-        matches!(
-            self,
-            Self::Store(beadroll_store::Error::Cancelled | beadroll_store::Error::Timeout)
-        )
+        match self {
+            Self::Store(beadroll_store::Error::Cancelled | beadroll_store::Error::Timeout) => true,
+            Self::WithHint { source, .. } => source.interrupted(),
+            _ => false,
+        }
     }
 
     pub fn code(&self) -> Code {
@@ -84,6 +91,7 @@ impl Error {
             Error::GitError(_) => Code::GitError,
             Error::Unresolved(_) | Error::InvalidAcceptedAttempt(_) => Code::Unresolved,
             Error::Injected { code, .. } => *code,
+            Error::WithHint { source, .. } => source.code(),
         }
     }
 
@@ -100,6 +108,7 @@ impl Error {
             Error::IoContext { source: io, .. }
             | Error::Store(beadroll_store::Error::Io(io))
             | Error::Store(beadroll_store::Error::Git(beadroll_git::Error::Io(io))) => io,
+            Error::WithHint { source, .. } => return source.os_error(),
             _ => return None,
         };
         io.errno.map(|_| io.strerror.as_str())

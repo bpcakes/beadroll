@@ -3,7 +3,8 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use beadroll_core::published::JournalPath;
-use beadroll_git::{Hasher, IoError, ObjectFormat, Oid, WriteError};
+use beadroll_core::text::strip;
+use beadroll_git::{Hasher, IoError, ObjectFormat, Oid, Output, WriteError};
 use beadroll_store::{
     FileKey, Memo, REMOTE_REF, claim_files, claim_keys, git_blob_oid_of_path, relative,
     segment_files,
@@ -228,10 +229,41 @@ impl Link<'_> {
         let update_args = [OsStr::new("update-ref"), REMOTE_REF.as_ref(), tip.as_ref()];
         let updated = self.run(&update_args)?;
         if self.format() == super::JournalFormat::Board && !updated.success() {
-            return Err(updated.failed(&update_args).into());
+            return Err(self.classify_board_ref_update_error(Some(tip), &update_args, &updated)?);
         }
-        self.run(&[OsStr::new("update-ref"), "-d".as_ref(), mine.as_ref()])?;
+        let delete_args = [OsStr::new("update-ref"), "-d".as_ref(), mine.as_ref()];
+        let deleted = self.run(&delete_args)?;
+        if self.format() == super::JournalFormat::Board && !deleted.success() {
+            return Err(self.classify_board_ref_update_error(None, &delete_args, &deleted)?);
+        }
         Ok(())
+    }
+
+    fn classify_board_ref_update_error(
+        &self,
+        tip: Option<&Oid>,
+        args: &[&OsStr],
+        out: &Output,
+    ) -> Result<Error, Error> {
+        if !out.killed() {
+            let said = String::from_utf8_lossy(&out.stderr);
+            let said = strip(&said);
+            if self.is_local_damage(said)
+                || said.contains("cannot lock ref")
+                || said.contains("reference broken")
+                || said.contains("unable to resolve reference")
+                || said.contains("File exists")
+                || said.contains("packed-refs")
+            {
+                return Ok(self.damage(said));
+            }
+            if let Some(tip) = tip
+                && let Some(lost) = self.lost(tip, Some(tip.as_str()), out)?
+            {
+                return Ok(self.damage(&lost));
+            }
+        }
+        Ok(out.failed(args).into())
     }
 
     pub(crate) fn keep_published(&mut self, commit: &Oid) -> Result<(), Error> {

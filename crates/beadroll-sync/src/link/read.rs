@@ -216,7 +216,7 @@ impl Link<'_> {
         .map_err(|error| self.walk_error(tip, error))
     }
 
-    fn fallback_root_tree(&self, tip: &Oid) -> Result<Object, WalkError<Error>> {
+    pub(super) fn fallback_root_tree(&self, tip: &Oid) -> Result<Object, WalkError<Error>> {
         let commit = peel_commit(tip, |oid, max_bytes| {
             self.read_object_bounded(tip, oid, max_bytes)
         })?;
@@ -238,7 +238,7 @@ impl Link<'_> {
         self.read_object_bounded(tip, &root_oid, MAX_TREE_RAW_BYTES)
     }
 
-    fn walk_error(&self, tip: &Oid, error: WalkError<Error>) -> Error {
+    pub(super) fn walk_error(&self, tip: &Oid, error: WalkError<Error>) -> Error {
         match error {
             WalkError::Read(error) => error,
             WalkError::Mismatched { kind, oid } => {

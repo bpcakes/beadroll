@@ -107,20 +107,39 @@ pub(super) fn finish_push_ok<S>(
             "push was accepted by remote, but updating local board metadata failed: {err}"
         ));
     }
-    // `acknowledge_push_ok` has already released `ws.lock`; `maintain_board()` runs solely under `transport.lock`.
-    let repacked = if link.env().check().is_ok() {
-        match link.maintain_board() {
-            Ok(repacked) => repacked,
-            Err(err) => {
-                acc.warnings.push(format!(
-                    "push was accepted by remote, but local sync.git maintenance failed: {err}"
-                ));
-                false
-            }
+    // `acknowledge_push_ok` has already released `ws.lock`; check interruption and run
+    // `maintain_board()` solely under `transport.lock`, propagating cancellation with
+    // `BoardPublication::Confirmed` just like `finish_unchanged`.
+    if let Err(err) = link.env().check() {
+        return Err(std::mem::take(acc).fail(
+            err.into(),
+            BoardPublication::Confirmed,
+            link.rebuilt.clone(),
+        ));
+    }
+    let repacked = match link.maintain_board() {
+        Ok(repacked) => repacked,
+        Err(err) if err.interrupted() => {
+            return Err(std::mem::take(acc).fail(
+                err,
+                BoardPublication::Confirmed,
+                link.rebuilt.clone(),
+            ));
         }
-    } else {
-        false
+        Err(err) => {
+            acc.warnings.push(format!(
+                "push was accepted by remote, but local sync.git maintenance failed: {err}"
+            ));
+            false
+        }
     };
+    if let Err(err) = link.env().check() {
+        return Err(std::mem::take(acc).fail(
+            err.into(),
+            BoardPublication::Confirmed,
+            link.rebuilt.clone(),
+        ));
+    }
     let Some(state) = round_state else {
         return Err(std::mem::take(acc).fail(
             Error::Validation("missing board validation state".to_owned()),

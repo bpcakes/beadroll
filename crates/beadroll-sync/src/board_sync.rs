@@ -48,6 +48,8 @@ impl BoardValidator for NoopBoardValidator {
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_damage;
+#[cfg(test)]
 mod tests_edge;
 #[cfg(test)]
 mod tests_formats;

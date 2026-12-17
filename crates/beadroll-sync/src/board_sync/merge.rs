@@ -9,9 +9,10 @@ use beadroll_core::published::JournalPath;
 use beadroll_core::text::newlines;
 use beadroll_git::{IoError, Oid, TreeEntry};
 use beadroll_store::{
-    BoardBinding, BoardTail, FileMode, PublishedPin, PublishedState, SegmentDigest, Unflushed,
-    check_journal_destinations, complete_board_prefix, extend_segment, flush_parent, read,
-    relative, repair_board_tail, segment_files, write_atomic, write_atomic_unflushed,
+    BoardBinding, BoardMeta, BoardTail, BoardWsLock, FileMode, PublishedPin, PublishedState,
+    SegmentDigest, Unflushed, check_journal_destinations, complete_board_prefix, extend_segment,
+    flush_parent, read, relative, repair_board_tail, segment_files, write_atomic,
+    write_atomic_unflushed,
 };
 
 use crate::error::Error;
@@ -68,10 +69,95 @@ fn has_higher_segment(map: &BTreeMap<String, String>, file: &str) -> bool {
         .is_some()
 }
 
+pub(super) fn prune_contradicted_published_state(
+    store_dir: &Path,
+    ws_lock: &BoardWsLock<'_>,
+    binding: &BoardBinding,
+    listing: &[TreeEntry],
+) -> Result<(), Error> {
+    let mut meta = match BoardMeta::read(store_dir) {
+        Ok(meta) => meta,
+        Err(beadroll_store::Error::Config(_)) => return Ok(()),
+        Err(err) => return Err(err.into()),
+    };
+    let Some(published) = meta.published_state.as_mut() else {
+        return Ok(());
+    };
+    if published.pin != PublishedPin::from_binding(binding) {
+        meta.published_state = None;
+        ws_lock.write_meta(&meta)?;
+        return Ok(());
+    }
+    let remote_oids: BTreeMap<&str, &Oid> = listing
+        .iter()
+        .filter_map(|entry| {
+            let path = std::str::from_utf8(&entry.path).ok()?;
+            let parsed = JournalPath::canonical(path)?;
+            (parsed.kind == JournalOrder::Sequenced).then_some((path, &entry.oid))
+        })
+        .collect();
+    let before = published.segments.len();
+    published
+        .segments
+        .retain(|path, digest| remote_oids.get(path.as_str()) == Some(&&digest.oid));
+    if published.segments.len() != before {
+        ws_lock.write_meta(&meta)?;
+    }
+    Ok(())
+}
+
+fn classify_replica_filename_relation(
+    tip: &Oid,
+    replica: ReplicaId,
+    local_files: &BTreeMap<String, String>,
+    remote_segments: &BTreeMap<String, (&str, &Oid)>,
+) -> Result<Option<String>, Error> {
+    let local_only: Vec<&String> = local_files
+        .keys()
+        .filter(|file| !remote_segments.contains_key(*file))
+        .collect();
+    let remote_only: Vec<&String> = remote_segments
+        .keys()
+        .filter(|file| !local_files.contains_key(*file))
+        .collect();
+    if local_only.is_empty() {
+        return Ok(None);
+    }
+    let has_shared_between = |a: &str, b: &str| {
+        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+        local_files
+            .range::<str, _>((Bound::Excluded(lo), Bound::Excluded(hi)))
+            .any(|(shared, _)| remote_segments.contains_key(shared))
+    };
+    if !remote_only.is_empty()
+        && let Some(from_file) = local_only.iter().copied().find(|local_file| {
+            remote_only
+                .iter()
+                .copied()
+                .any(|remote_file| !has_shared_between(local_file, remote_file))
+        })
+    {
+        return Ok(Some(from_file.clone()));
+    }
+    if let Some(missing_local) = local_only.iter().copied().find(|local_file| {
+        remote_segments
+            .range::<str, _>((Bound::Excluded(local_file.as_str()), Bound::Unbounded))
+            .any(|(remote_file, _)| local_files.contains_key(remote_file))
+    }) {
+        return Err(Error::RemoteDamaged(format!(
+            "board tree at {tip} for replica {replica} is missing lower segment \
+             {missing_local} while containing higher segments"
+        )));
+    }
+    Ok(None)
+}
+
 fn archive_foreign_from(
     link: &Link<'_>,
     replica: ReplicaId,
     lower: Bound<&str>,
+    local: &BTreeMap<String, (Oid, u64)>,
+    remote_segments: &BTreeMap<String, (&str, &Oid)>,
     work: &mut MergeWork<'_>,
 ) -> Result<(), Error> {
     let ws = link.workspace();
@@ -80,6 +166,13 @@ fn archive_foreign_from(
     };
     let higher: Vec<(String, String)> = files
         .range::<str, _>((lower, Bound::Unbounded))
+        .filter(|(file, rel)| {
+            !remote_segments.get(*file).is_some_and(|(_, remote_oid)| {
+                local
+                    .get(*rel)
+                    .is_some_and(|(local_oid, _)| local_oid == *remote_oid)
+            })
+        })
         .map(|(file, rel)| (file.clone(), rel.clone()))
         .collect();
     if higher.is_empty() {
@@ -116,12 +209,45 @@ struct SegmentEntry<'a> {
     remote_has_higher: bool,
 }
 
+fn extend_local_segment(
+    link: &mut Link<'_>,
+    path: &str,
+    ours: &[u8],
+    theirs: &[u8],
+    written_oid: Option<&Oid>,
+    their_lines: usize,
+    work: &mut MergeWork<'_>,
+) -> Result<(), Error> {
+    let ws = link.workspace();
+    let target = ws.dir.join(path);
+    let added = their_lines as i64 - newlines(ours) as i64;
+    work.acc.progress = MergeProgress::Merged;
+    match theirs.get(ours.len()..).filter(|_| !ours.is_empty()) {
+        Some(more) => {
+            extend_segment(&target, more)?;
+            link.memo().wrote(path, &target, theirs, written_oid);
+        }
+        None => {
+            write_atomic_unflushed(
+                &target,
+                theirs,
+                &mut work.unflushed,
+                &ws.settings.failpoints,
+            )?;
+            link.memo().wrote(path, &target, theirs, written_oid);
+        }
+    }
+    work.acc.pulled += added;
+    Ok(())
+}
+
 fn merge_one_segment(
     link: &mut Link<'_>,
     tip: &Oid,
     binding: &BoardBinding,
     seg: SegmentEntry<'_>,
     local: &BTreeMap<String, (Oid, u64)>,
+    remote_segments: &BTreeMap<String, (&str, &Oid)>,
     work: &mut MergeWork<'_>,
 ) -> Result<(), Error> {
     let SegmentEntry {
@@ -189,30 +315,19 @@ fn merge_one_segment(
         return Ok(());
     }
     if theirs.starts_with(&ours) && !local_has_higher {
-        let added = their_lines as i64 - newlines(&ours) as i64;
-        work.acc.progress = MergeProgress::Merged;
-        match theirs.get(ours.len()..).filter(|_| !ours.is_empty()) {
-            Some(more) => {
-                extend_segment(&target, more)?;
-                link.memo().wrote(path, &target, &theirs, written_oid);
-            }
-            None => {
-                write_atomic_unflushed(
-                    &target,
-                    &theirs,
-                    &mut work.unflushed,
-                    &ws.settings.failpoints,
-                )?;
-                link.memo().wrote(path, &target, &theirs, written_oid);
-            }
-        }
-        work.acc.pulled += added;
-        return Ok(());
+        return extend_local_segment(link, path, &ours, &theirs, written_oid, their_lines, work);
     }
     if replica == binding.replica {
         return Err(Error::JournalFork(OWN_BOARD_FORK.to_owned()));
     }
-    archive_foreign_from(link, replica, Bound::Excluded(file), work)?;
+    archive_foreign_from(
+        link,
+        replica,
+        Bound::Excluded(file),
+        local,
+        remote_segments,
+        work,
+    )?;
     let archive = fork_archive_path(ws.settings.clock.real_ns(), &target)?;
     work.acc.progress = MergeProgress::Merged;
     write_atomic(&archive, &ours, FileMode::Private, &ws.settings.failpoints)?;
@@ -305,22 +420,27 @@ pub(super) fn merge_board_segments(
     };
     for (replica, segments) in remote_by_replica {
         ws.settings.git.check()?;
-        let divergent_file = work.local_by_replica.get(&replica).and_then(|local_files| {
-            local_files
-                .keys()
-                .zip(segments.keys())
-                .find_map(|(local_file, remote_file)| {
-                    (local_file != remote_file).then(|| local_file.clone())
-                })
-        });
+        let divergent_file = match work.local_by_replica.get(&replica) {
+            Some(local_files) => {
+                classify_replica_filename_relation(tip, replica, local_files, &segments)?
+            }
+            None => None,
+        };
         if let Some(from_file) = divergent_file {
             if replica == binding.replica {
                 return Err(Error::JournalFork(OWN_BOARD_FORK.to_owned()));
             }
-            archive_foreign_from(link, replica, Bound::Included(&from_file), &mut work)?;
+            archive_foreign_from(
+                link,
+                replica,
+                Bound::Included(&from_file),
+                &local,
+                &segments,
+                &mut work,
+            )?;
         }
-        let mut iter = segments.into_iter().peekable();
-        while let Some((file, (path, remote_oid))) = iter.next() {
+        let mut iter = segments.iter().peekable();
+        while let Some((file, &(path, remote_oid))) = iter.next() {
             let remote_has_higher = iter.peek().is_some();
             merge_one_segment(
                 link,
@@ -328,12 +448,13 @@ pub(super) fn merge_board_segments(
                 binding,
                 SegmentEntry {
                     path,
-                    file: &file,
+                    file,
                     replica,
                     remote_oid,
                     remote_has_higher,
                 },
                 &local,
+                &segments,
                 &mut work,
             )?;
         }

@@ -115,20 +115,29 @@ impl KnownObjects {
                     .and_then(ReplicaId::parse)
                     .is_none()
             });
+        let board_duplicate_events_subtree = format == JournalFormat::Board
+            && listing
+                .duplicate_subtrees
+                .iter()
+                .any(|path| path == b"events" || path.starts_with(b"events/"));
         if format == JournalFormat::Board
-            && (board_extra_events_subtree || collides_with_journal_file)
+            && (board_extra_events_subtree
+                || board_duplicate_events_subtree
+                || collides_with_journal_file)
         {
             self.board_events_invalid = true;
         }
         let mut non_canonical = listing.non_canonical
             || missing_events
             || collides_with_journal_file
-            || board_extra_events_subtree;
+            || board_extra_events_subtree
+            || board_duplicate_events_subtree;
         for entry in &listing.files {
             let Ok(path) = std::str::from_utf8(&entry.path) else {
                 if format == JournalFormat::Board
                     && (entry.path == b"events" || entry.path.starts_with(b"events/"))
                 {
+                    self.board_events_invalid = true;
                     non_canonical = true;
                 }
                 continue;
@@ -144,27 +153,8 @@ impl KnownObjects {
                 continue;
             }
             if format == JournalFormat::Board {
-                if path == layout::EVENTS || path.starts_with("events/") {
-                    match JournalPath::parse(path) {
-                        Some(JournalPath::Canonical(parsed))
-                            if parsed.kind == JournalOrder::Sequenced =>
-                        {
-                            if !matches!(entry.mode, REGULAR_BLOB | 0o100755) {
-                                self.board_events_invalid = true;
-                            }
-                            let listed = ListedEntry {
-                                oid: entry.oid.clone(),
-                                mode: entry.mode,
-                            };
-                            if self.listed.insert(path.to_owned(), listed).is_some() {
-                                self.board_events_invalid = true;
-                                non_canonical = true;
-                            }
-                        }
-                        _ => {
-                            non_canonical = true;
-                        }
-                    }
+                if self.record_board_events_entry(path, entry) {
+                    non_canonical = true;
                 }
                 continue;
             }
@@ -196,6 +186,32 @@ impl KnownObjects {
         self.non_canonical_listed = non_canonical;
         self.listed_tip = Some(tip.to_owned());
         listing.files
+    }
+
+    fn record_board_events_entry(&mut self, path: &str, entry: &TreeEntry) -> bool {
+        if path != layout::EVENTS && !path.starts_with("events/") {
+            return false;
+        }
+        match JournalPath::parse(path) {
+            Some(JournalPath::Canonical(parsed)) if parsed.kind == JournalOrder::Sequenced => {
+                if !matches!(entry.mode, REGULAR_BLOB | 0o100755) {
+                    self.board_events_invalid = true;
+                }
+                let listed = ListedEntry {
+                    oid: entry.oid.clone(),
+                    mode: entry.mode,
+                };
+                if self.listed.insert(path.to_owned(), listed).is_some() {
+                    self.board_events_invalid = true;
+                    return true;
+                }
+                false
+            }
+            _ => {
+                self.board_events_invalid = true;
+                true
+            }
+        }
     }
 
     fn record_board_root_entries(&mut self, root_entries: Vec<RootEntry>) -> bool {
