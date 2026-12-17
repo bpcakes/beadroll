@@ -48,6 +48,29 @@ impl Knowledge {
 }
 
 impl Ancestry {
+    fn distinct_clocks(&self, at: &[usize]) -> bool {
+        let words = self.positions.len().div_ceil(64);
+        if words > at.len() {
+            return false;
+        }
+        let mut seen = vec![0u64; words];
+        for &pos in at {
+            let clock = self.clocks.get(pos).copied().unwrap_or(UNOBSERVED);
+            if clock == UNOBSERVED {
+                continue;
+            }
+            let Some(word) = seen.get_mut(clock.start / 64) else {
+                return false;
+            };
+            let bit = 1u64 << (clock.start % 64);
+            if *word & bit != 0 {
+                return false;
+            }
+            *word |= bit;
+        }
+        true
+    }
+
     fn kept(&self, at: &[usize]) -> Ancestry {
         let mut out = Ancestry {
             places: Vec::with_capacity(at.len()),
@@ -58,7 +81,9 @@ impl Ancestry {
             lengths: self.lengths.clone(),
             last: self.last.clone(),
         };
-        let mut moved: HashMap<Clock, Clock> = HashMap::new();
+        // Distinct offsets rule out a repeated clock. A shared offset can
+        // still name different sets, so the fallback uses the full key.
+        let mut moved = (!self.distinct_clocks(at)).then(HashMap::new);
         for &at in at {
             out.places.push(self.place(at));
             let clock = self.clocks.get(at).copied().unwrap_or(UNOBSERVED);
@@ -66,7 +91,7 @@ impl Ancestry {
                 out.clocks.push(UNOBSERVED);
                 continue;
             }
-            let kept = *moved.entry(clock).or_insert_with(|| {
+            let mut copy = || {
                 let seen = self.read(clock);
                 let set = out.sets.insert_full(seen.chains.into()).0;
                 let start = out.positions.len();
@@ -75,9 +100,97 @@ impl Ancestry {
                     set: SetId::from_index(set),
                     start,
                 }
-            });
+            };
+            let kept = match &mut moved {
+                Some(table) => *table.entry(clock).or_insert_with(copy),
+                None => copy(),
+            };
             out.clocks.push(kept);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    fn clock(start: usize, set: usize) -> Clock {
+        Clock {
+            set: SetId::from_index(set),
+            start,
+        }
+    }
+
+    #[test]
+    fn distinct_offsets_are_checked_only_for_selected_observed_rows() {
+        let mut ancestry = Ancestry {
+            positions: vec![ChainPos::ZERO; 128],
+            clocks: vec![
+                clock(0, 0),
+                clock(63, 0),
+                clock(64, 0),
+                clock(127, 0),
+                clock(64, 1),
+                UNOBSERVED,
+                clock(128, 0),
+                clock(usize::MAX, 0),
+            ],
+            ..Ancestry::default()
+        };
+        assert!(ancestry.distinct_clocks(&[0, 1, 2, 3, 5, 5, 99]));
+        assert!(!ancestry.distinct_clocks(&[0, 0]));
+        assert!(!ancestry.distinct_clocks(&[2, 4]));
+        assert!(!ancestry.distinct_clocks(&[1, 6]));
+        assert!(!ancestry.distinct_clocks(&[1, 7]));
+        ancestry.positions.resize(129, ChainPos::ZERO);
+        assert!(!ancestry.distinct_clocks(&[1, 3]));
+    }
+
+    #[test]
+    fn shared_clocks_reuse_the_first_copy_and_distinct_sets_keep_their_order() {
+        let a = ChainId::from_index(1);
+        let b = ChainId::from_index(2);
+        let c = ChainId::from_index(3);
+        let source = Ancestry {
+            clocks: vec![
+                clock(1, 1),
+                UNOBSERVED,
+                clock(0, 0),
+                clock(1, 1),
+                clock(1, 0),
+                clock(2, 1),
+            ],
+            sets: [Box::from([a, b]), Box::from([c])].into_iter().collect(),
+            positions: (0..3).map(ChainPos::from_index).collect(),
+            ..Ancestry::default()
+        };
+        for mask in 0..1 << source.clocks.len() {
+            let at: Vec<_> = (0..source.clocks.len())
+                .filter(|i| mask & (1 << i) != 0)
+                .collect();
+            let kept = source.kept(&at);
+            assert_eq!(kept.places, vec![Place::Nowhere; at.len()]);
+            let mut offsets = HashMap::new();
+            let mut sets = IndexSet::new();
+            let mut positions = Vec::new();
+            for (i, &old) in at.iter().enumerate() {
+                let key = source.clocks[old];
+                if key == UNOBSERVED {
+                    assert_eq!(kept.clocks[i], UNOBSERVED);
+                    continue;
+                }
+                let seen = source.read(key);
+                let set = sets.insert_full(Box::<[ChainId]>::from(seen.chains)).0;
+                let start = *offsets.entry(key).or_insert_with(|| {
+                    let start = positions.len();
+                    positions.extend_from_slice(seen.positions);
+                    start
+                });
+                assert_eq!(kept.clocks[i], clock(start, set));
+            }
+            assert!(kept.sets.iter().eq(sets.iter()));
+            assert_eq!(kept.positions, positions);
+        }
     }
 }
