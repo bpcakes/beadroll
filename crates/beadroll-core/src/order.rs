@@ -65,15 +65,28 @@ pub(crate) fn position(n: usize) -> u32 {
 }
 
 const RECENT_WRITERS: usize = 8;
+const MISS_LIMIT: usize = 8;
 
 #[derive(Default)]
 struct Recent {
     writers: [usize; RECENT_WRITERS],
     positions: [usize; RECENT_WRITERS],
     next: usize,
+    misses: usize,
 }
 
 impl Recent {
+    fn new(writers: usize) -> Self {
+        Self {
+            misses: if writers > RECENT_WRITERS {
+                MISS_LIMIT
+            } else {
+                0
+            },
+            ..Self::default()
+        }
+    }
+
     fn remember(&mut self, replica: &str, at: usize) -> usize {
         // Interned strings make the address a cheap hint. The event ID still decides.
         let key = replica.as_ptr().addr();
@@ -86,21 +99,37 @@ impl Recent {
         self.next = (slot + 1) % self.writers.len();
         at.saturating_sub(1)
     }
-}
 
-fn extend(
-    events: &IndexMap<EventId, Event>,
-    deps: &[EventId],
-    prior: Option<usize>,
-    out: &mut Vec<EventIndex>,
-) {
-    if let ([dep], Some(prior)) = (deps, prior) {
-        if let Some(at) = resolve_at(events, dep, prior) {
-            out.push(EventIndex::from_index(at));
+    fn extend(
+        &mut self,
+        events: &IndexMap<EventId, Event>,
+        deps: &[EventId],
+        prior: Option<usize>,
+        out: &mut Vec<EventIndex>,
+    ) {
+        if let [dep] = deps {
+            let found = if let Some(at) = prior {
+                let found = resolve_at(events, dep, at);
+                if found == Some(at) {
+                    self.misses = self.misses.saturating_sub(1);
+                } else {
+                    self.misses += 1;
+                }
+                found
+            } else {
+                events.get_index_of(dep)
+            };
+            if let Some(at) = found {
+                out.push(EventIndex::from_index(at));
+            }
+        } else {
+            let held = deps.iter().filter_map(|dep| events.get_index_of(dep));
+            out.extend(held.map(EventIndex::from_index));
         }
-    } else {
-        let held = deps.iter().filter_map(|dep| events.get_index_of(dep));
-        out.extend(held.map(EventIndex::from_index));
+    }
+
+    fn prior(&mut self, event: &Event, at: usize) -> Option<usize> {
+        (self.misses < MISS_LIMIT).then(|| self.remember(event.replica(), at))
     }
 }
 
@@ -223,7 +252,7 @@ impl Order {
                     .any(|dep| variants.iter().all(|variant| variant.deps().contains(dep))),
             }
         });
-        let mut recent = (journal.order().len() <= RECENT_WRITERS).then(Recent::default);
+        let mut recent = Recent::new(journal.order().len());
         for (index, event) in events.values().enumerate() {
             causes.starts.push(causes.items.len());
             let listed = journal.quarantined().contains_key(&event.id());
@@ -236,11 +265,11 @@ impl Order {
             if let Some(count) = waiting.get_mut(index) {
                 *count = i64::try_from(deps.len()).unwrap_or(i64::MAX);
             }
-            let prior = recent.as_mut().map(|r| r.remember(event.replica(), index));
+            let prior = recent.prior(event, index);
             if deps.is_empty() {
                 ready.push(Reverse((event.id(), index)));
             } else {
-                extend(events, deps, prior, &mut causes.items);
+                recent.extend(events, deps, prior, &mut causes.items);
             }
         }
         causes.starts.push(causes.items.len());
@@ -302,6 +331,31 @@ impl Order {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frequent_cross_writer_dependencies_stop_using_predictions() {
+        let mut events = IndexMap::new();
+        for n in 0..64 {
+            let id = EventId::from_u128(n);
+            events.insert(id, Event::applied(id, Box::default(), "a".into(), None));
+        }
+        let mut recent = Recent::new(1);
+        let mut actual = Vec::new();
+        let mut expected = Vec::new();
+        for (i, event) in events.values().enumerate() {
+            let dep = EventId::from_u128(if i % 4 == 1 { i as u128 - 1 } else { 63 });
+            let prior = recent.prior(event, i);
+            if i >= 32 {
+                assert!(prior.is_none());
+            }
+            recent.extend(&events, &[dep], prior, &mut actual);
+            expected.push(EventIndex::from_index(events.get_index_of(&dep).unwrap()));
+            assert_eq!(actual, expected);
+        }
+        assert_eq!(recent.misses, MISS_LIMIT);
+        let mut wide = Recent::new(RECENT_WRITERS + 1);
+        assert!(wide.prior(events.values().next().unwrap(), 0).is_none());
+    }
 
     #[test]
     fn recent_positions_resolve_exactly_after_eviction_and_on_missing_or_mismatched_ids() {
