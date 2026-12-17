@@ -3,6 +3,7 @@ use beadroll_core::projection::Record;
 use beadroll_core::projection::{Appended, Extended, Extension, Projection};
 use beadroll_core::state::KeySpace;
 
+use super::file::Stored;
 use super::texts::{self, TextFileAccess};
 use crate::workspace::Workspace;
 
@@ -13,6 +14,22 @@ pub(crate) fn extend_projection(
     records: Vec<Record>,
 ) -> Result<Extended, KeySpace> {
     apply(ws, projection.prepare_extension(records))
+}
+
+pub(super) fn restore(
+    ws: &Workspace,
+    stored: Stored,
+    records: Option<Appended>,
+) -> Result<Extended, KeySpace> {
+    let file = Some(stored.made.texts);
+    let Some(mut projection) = stored.decode(&ws.settings) else {
+        return Ok(Extended::Replay);
+    };
+    projection.state_mut().set_texts_file(file);
+    match records {
+        Some(records) => extend_appended(ws, projection, records),
+        None => Ok(Extended::Applied(Box::new(projection))),
+    }
 }
 
 pub fn extend_appended(

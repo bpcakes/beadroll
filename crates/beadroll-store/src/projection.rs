@@ -186,7 +186,6 @@ fn from_stored(
     tails: &[Tail],
     want: Want,
 ) -> Result<Option<Now>, ViewError> {
-    let file = Some(stored.made.texts);
     let settled = stored.written;
     let size = stored.size;
     let listed = if tails.is_empty() {
@@ -218,17 +217,8 @@ fn from_stored(
     let tail = now
         .journal_bytes()
         .saturating_sub(stored.made.journal_bytes());
-    let Some(mut projection) = stored.decode(&ws.settings) else {
+    let Extended::Applied(mut projection) = extension::restore(ws, stored, records)? else {
         return Ok(None);
-    };
-    projection.state_mut().set_texts_file(file);
-    let mut projection = if let Some(records) = records {
-        let Extended::Applied(projection) = extend_appended(ws, projection, records)? else {
-            return Ok(None);
-        };
-        projection
-    } else {
-        Box::new(projection)
     };
     if kept_for(want, tail, size) {
         save(ws, now, &mut projection);

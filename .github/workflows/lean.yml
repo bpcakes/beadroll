@@ -27,6 +27,7 @@ on:
       - crates/beadroll-store/src/journal/window.rs
       - crates/beadroll-core/src/projection/parts.rs
       - crates/beadroll-store/src/projection.rs
+      - crates/beadroll-store/src/projection/extension.rs
       - crates/beadroll-store/src/projection/file/restore.rs
   workflow_dispatch:
 
