@@ -12,7 +12,7 @@ use super::ack::{
 use super::merge::{BoardMergeAcc, merge_board_segments};
 use super::probe::utc_now;
 use crate::error::Error;
-use crate::link::{Link, MergeProgress, SyncDirection};
+use crate::link::{BoardFetchDirtyState, Link, MergeProgress, SyncDirection};
 use crate::synchronise::Rebuild;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -260,39 +260,40 @@ pub(super) fn fetch_and_list_round(
             }
         }
     }
-    let prev_tip = link.remote_ref_tip().ok().flatten();
     let tip = match link.fetch() {
         Ok(Some(tip)) => tip,
         Ok(None) => {
+            let dirty = link.take_board_fetch_dirty();
             let err = Error::ManifestMissing(format!(
                 "bound board ref {} is missing on {}",
                 binding.ref_name,
                 link.url_text()
             ));
             return Err(invalidate_published_state_or_annotate(
-                store, link, binding, err,
+                store, link, binding, dirty, err,
             ));
         }
         Err(err) => {
-            if link.take_board_format_mismatch() || should_invalidate_published_state(&err) {
+            let format_mismatch = link.take_board_format_mismatch();
+            let dirty = link.take_board_fetch_dirty();
+            if format_mismatch
+                || dirty == BoardFetchDirtyState::MarkFailed
+                || should_invalidate_published_state(&err)
+            {
                 return Err(invalidate_published_state_or_annotate(
-                    store, link, binding, err,
+                    store, link, binding, dirty, err,
                 ));
             }
             return Err(err);
         }
     };
-    if prev_tip.as_ref() != Some(&tip)
-        && let Some(lock) = link.board_transport_lock()
-    {
-        lock.mark_publication_dirty()?;
-    }
+    let dirty = link.take_board_fetch_dirty();
     let listing = match link.listing(&tip) {
         Ok(listing) => listing,
         Err(err) => {
             if should_invalidate_published_state(&err) {
                 return Err(invalidate_published_state_or_annotate(
-                    store, link, binding, err,
+                    store, link, binding, dirty, err,
                 ));
             }
             return Err(err);

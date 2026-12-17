@@ -13,7 +13,7 @@ use beadroll_store::{
     Fired, REMOTE_REF, SegmentDigest, hex_token, layout, relative, repair_board_tail, segment_files,
 };
 
-use super::board::check_sync_git_real_dir;
+use super::board_cache::check_sync_git_real_dir;
 use super::read::allow_fallback;
 use super::write::BlobUse;
 use super::{Link, LinkKind};

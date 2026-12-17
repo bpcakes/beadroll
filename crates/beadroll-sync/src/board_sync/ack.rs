@@ -16,7 +16,7 @@ use super::exchange::{
 use super::probe::utc_now;
 use super::pull::{BoardPublication, verify_binding_unchanged};
 use crate::error::Error;
-use crate::link::Link;
+use crate::link::{BoardFetchDirtyState, Link};
 
 const STEP4_CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -238,15 +238,20 @@ pub(super) fn invalidate_published_state_or_annotate(
     store: &BoardStore,
     link: &Link<'_>,
     binding: &BoardBinding,
+    dirty: BoardFetchDirtyState,
     primary: Error,
 ) -> Error {
-    let dirty_marked = match link.board_transport_lock() {
-        Some(lock) => lock.mark_publication_dirty().is_ok(),
-        None => true,
+    let dirty_marked = match dirty {
+        BoardFetchDirtyState::Marked => true,
+        BoardFetchDirtyState::MarkFailed => false,
+        BoardFetchDirtyState::Untouched => match link.board_transport_lock() {
+            Some(lock) => lock.mark_publication_dirty().is_ok(),
+            None => true,
+        },
     };
     let cleared = invalidate_published_state(store, binding).is_ok();
     if cleared {
-        if let Some(lock) = link.board_transport_lock() {
+        if dirty_marked && let Some(lock) = link.board_transport_lock() {
             let _ = lock.clear_publication_dirty();
         }
         return primary;
@@ -256,8 +261,9 @@ pub(super) fn invalidate_published_state_or_annotate(
     }
     Error::WithHint {
         source: Box::new(primary),
-        hint: "local publication state could not be cleared; do not run `bead board forget` \
-               without `--force` until `bead board sync` reconciles it"
+        hint: "local publication state could not be invalidated; run `bead board sync` \
+               successfully before `bead board leave --forget` (forced deletion may lose \
+               unpublished data)"
             .to_owned(),
     }
 }

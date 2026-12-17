@@ -328,7 +328,12 @@ mod tests {
     fn streaming_object_hasher_matches_independent_oracles_across_padding_boundaries() {
         for len in 0usize..=200 {
             let data: Vec<u8> = (0u8..=255).cycle().take(len).collect();
-            for kind in [ObjectKind::Blob, ObjectKind::Commit, ObjectKind::Tree] {
+            for kind in [
+                ObjectKind::Blob,
+                ObjectKind::Commit,
+                ObjectKind::Tree,
+                ObjectKind::Tag,
+            ] {
                 let header = format!("{kind} {len}\0");
                 let expected_sha1 = hex(&sha1([header.as_bytes(), &data]));
                 let mut sha256_oracle = Sha256::new();

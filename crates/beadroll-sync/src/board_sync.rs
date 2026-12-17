@@ -52,6 +52,8 @@ mod tests_boundary;
 #[cfg(test)]
 mod tests_damage;
 #[cfg(test)]
+mod tests_dirty;
+#[cfg(test)]
 mod tests_edge;
 #[cfg(test)]
 mod tests_formats;

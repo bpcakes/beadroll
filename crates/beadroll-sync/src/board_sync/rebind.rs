@@ -221,7 +221,7 @@ fn verify_and_commit_rebind(
         &next_meta,
         req.force,
     )?;
-    transport_lock.clear_publication_dirty()?;
+    let _ = transport_lock.clear_publication_dirty();
     Ok(RebindStep::Committed(BoardRebindOutcome {
         binding: next_binding,
         tip: probe.tip,

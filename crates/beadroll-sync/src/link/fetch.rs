@@ -10,7 +10,7 @@ use beadroll_git::{
 };
 use beadroll_store::{Fired, hex_token, object_format};
 
-use super::{JournalFormat, Link, LinkKind, SyncDirection};
+use super::{BoardFetchDirtyState, JournalFormat, Link, LinkKind, SyncDirection};
 use crate::error::Error;
 
 const FETCH_REFS: &str = "refs/beads/fetch/";
@@ -24,6 +24,7 @@ impl Link<'_> {
         }
         if let LinkKind::Board(board) = &mut self.kind {
             board.last_fetch_format_mismatch = false;
+            board.last_fetch_dirty = BoardFetchDirtyState::Untouched;
         }
         self.helpers.before_fetch();
         self.prepare_repository()?;
@@ -56,6 +57,7 @@ impl Link<'_> {
             return self.fetch_failed(&proc.stderr);
         }
         self.ws.settings.failpoints.hit("fetch.fetched");
+        self.mark_board_fetched_dirty()?;
         let tip = self.fetched_tip(&mine)?;
         self.keep_fetched(&tip, &mine)?;
         match self.format() {
