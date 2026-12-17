@@ -4,10 +4,18 @@ use std::thread;
 use super::Keys;
 use crate::memo::FileKey;
 
-const PER_LANE: usize = 128;
+const FIRST_HELPER: usize = 256;
+const SECOND_HELPER: usize = 2048;
 
 fn lanes(n: usize, spare: usize) -> usize {
-    spare.saturating_add(1).min(n / PER_LANE).min(3)
+    let helpers = if n < FIRST_HELPER {
+        0
+    } else if n < SECOND_HELPER {
+        1
+    } else {
+        2
+    };
+    spare.min(helpers) + 1
 }
 
 fn read(files: &[PathBuf]) -> impl Iterator<Item = Option<FileKey>> {
@@ -46,7 +54,7 @@ pub(super) fn snapshot(files: &[PathBuf], spare: usize) -> Keys {
 
 #[cfg(test)]
 mod tests {
-    use super::{PER_LANE, lanes, read, snapshot};
+    use super::{FIRST_HELPER, SECOND_HELPER, lanes, read, snapshot};
     use crate::{LockState, listing::Claims};
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -54,9 +62,10 @@ mod tests {
     #[test]
     fn caller_and_helpers_are_bounded_by_work_and_processor_budget() {
         for spare in [0, 1, 2, 3, 10, usize::MAX] {
-            assert!(lanes(2 * PER_LANE - 1, spare) < 2);
-            assert_eq!(lanes(2 * PER_LANE, spare), spare.min(1) + 1);
-            assert_eq!(lanes(3 * PER_LANE, spare), spare.min(2) + 1);
+            assert!(lanes(FIRST_HELPER - 1, spare) < 2);
+            assert_eq!(lanes(FIRST_HELPER, spare), spare.min(1) + 1);
+            assert_eq!(lanes(SECOND_HELPER - 1, spare), spare.min(1) + 1);
+            assert_eq!(lanes(SECOND_HELPER, spare), spare.min(2) + 1);
             assert_eq!(lanes(usize::MAX, spare), spare.min(2) + 1);
         }
     }
@@ -67,8 +76,8 @@ mod tests {
         let names = ["left", "missing", "right"].map(|file| home.path().join(file));
         std::fs::write(&names[0], b"a").unwrap();
         std::fs::write(&names[2], b"ab").unwrap();
-        let files: Vec<_> = names.into_iter().cycle().take(3 * PER_LANE + 5).collect();
-        for n in [0, 1, 2 * PER_LANE - 1, 2 * PER_LANE, files.len()] {
+        let files: Vec<_> = names.into_iter().cycle().take(SECOND_HELPER + 5).collect();
+        for n in [0, 1, FIRST_HELPER - 1, FIRST_HELPER, files.len()] {
             let subset = &files[..n];
             let expected: Vec<_> = read(subset).collect();
             for spare in [0, 1, 2, usize::MAX] {
@@ -80,7 +89,7 @@ mod tests {
     #[test]
     fn unlocked_reads_leave_pending_writes_and_locked_keys_alone() {
         let home = tempfile::tempdir().unwrap();
-        let files: Arc<[PathBuf]> = (0..3 * PER_LANE + 1)
+        let files: Arc<[PathBuf]> = (0..FIRST_HELPER + 1)
             .map(|i| home.path().join(format!("{i:06}")))
             .collect();
         let mut claims = Claims::default();
@@ -91,7 +100,7 @@ mod tests {
             &claims.keys(&files, LockState::Locked, 2)
         ));
 
-        let index = PER_LANE + 1;
+        let index = FIRST_HELPER / 2 + 1;
         std::fs::write(&files[index], b"new").unwrap();
         claims.forget(&files[index]);
         let outside = claims.keys(&files, LockState::Unlocked, 2);

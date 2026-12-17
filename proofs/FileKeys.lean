@@ -111,19 +111,31 @@ theorem cache_eq (merge : Cache Path Key → List Path → Result Path Key)
       keys merge (reference read) c files lock := by
   rw [funext (fast_eq_reference read ran width spare)]
 
-def lanes (n spare : Nat) := min (min (spare + 1) (n / 128)) 3
+def lanes (n spare : Nat) :=
+  min spare (if n < 256 then 0 else if n < 2048 then 1 else 2) + 1
 
 def helpers (n spare : Nat) := lanes n spare - 1
 
 theorem reserved (n spare : Nat) :
     helpers n spare ≤ spare ∧ helpers n spare ≤ 2 := by
   unfold helpers lanes
-  omega
+  split
+  · omega
+  · split <;> omega
 
 theorem serial (n spare : Nat) (small : spare = 0 ∨ n < 256) :
     helpers n spare = 0 := by
   unfold helpers lanes
-  omega
+  split
+  · omega
+  · split <;> omega
+
+theorem second (n spare : Nat) :
+    helpers n spare = 2 ↔ 2048 ≤ n ∧ 2 ≤ spare := by
+  unfold helpers lanes
+  split
+  · omega
+  · split <;> omega
 
 def snapshot (spare : Nat) (files : List Path) : List (Option Key) :=
   let count := lanes files.length spare
