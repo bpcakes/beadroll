@@ -378,6 +378,16 @@ fn dispatch(
         WorkspaceCommand::Stale => {
             commands::stale(ctx, ns.int("days"), ctx.ws.settings.clock.real_ns())?
         }
+        WorkspaceCommand::Landed => commands::landed(
+            ctx,
+            ns.text("since"),
+            ns.int("limit"),
+            if ns.flag("match_short") {
+                commands::KeyMatch::IncludeShort
+            } else {
+                commands::KeyMatch::FullOnly
+            },
+        )?,
         WorkspaceCommand::Ready => commands::ready(ctx, &ready_args(ns))?,
         WorkspaceCommand::Blocked => commands::blocked(ctx, &blocked_args(ns))?,
         WorkspaceCommand::Tree => commands::tree(ctx, &tree_args(ns))?,

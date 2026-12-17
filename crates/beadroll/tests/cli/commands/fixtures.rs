@@ -13,7 +13,7 @@ use beadroll_test_support::{
     json_line, parse_json, path_text, run_within,
 };
 
-pub(crate) const HELP_COMMANDS: [&str; 39] = [
+pub(crate) const HELP_COMMANDS: [&str; 40] = [
     "init",
     "import",
     "export",
@@ -32,6 +32,7 @@ pub(crate) const HELP_COMMANDS: [&str; 39] = [
     "context",
     "list",
     "stale",
+    "landed",
     "ready",
     "blocked",
     "tree",

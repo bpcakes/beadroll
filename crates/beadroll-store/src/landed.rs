@@ -1,4 +1,5 @@
 mod claims;
+mod messages;
 mod plumbing;
 
 use std::collections::{HashMap, HashSet};
@@ -6,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use beadroll_git::{Env, Oid};
 
 pub use claims::{ClaimGitStatus, ClaimQuery, ClaimStatusReport, PostMergeAhead, RefLocation};
+pub use messages::{CommitMessage, FirstParentHistory};
 
 use crate::error::Error;
 use crate::place::{bounded_history, default_refs, lines, revision_input};
