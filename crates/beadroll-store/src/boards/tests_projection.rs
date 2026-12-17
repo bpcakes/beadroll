@@ -121,25 +121,65 @@ fn board_projection_cache_hits_writes_without_fsync_and_validates_same_tick_cont
     let locked_hit = load_board_projection_locked(&lock).unwrap();
     assert_eq!(locked_hit, ro);
     assert_eq!(settings.failpoints.hits("journal.before-read"), 2);
+}
 
-    // 4. Force same-tick (!settled_before) by aligning cache mtime with segment mtime, then
-    // overwrite with same-length mutated bytes and restore mtime -> ContentSum catches it.
-    let ev1_mut = BoardEvent {
+#[test]
+fn board_projection_unsettled_cache_runs_content_sum_while_settled_trusts_file_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (settings, store) = setup_store(
+        &tmp,
+        Some("build-v1"),
+        Some("journal.before-read@always=sleep(0)"),
+    );
+    let r = ReplicaId::parse("aaaaaaaa").unwrap();
+    let t1 = id_at(12_000, 1);
+    let line1 = encode_board_event(&BoardEvent {
         id: t1,
         replica: r,
         deps: vec![],
         actor: ActorMeta::named("alice"),
         op: BoardOp::ThreadOpen {
             channel: "general".to_owned(),
-            body: "FIRST".to_owned(),
+            body: "first".to_owned(),
             kind: "fyi".to_owned(),
             awaiting: vec![],
         },
+    })
+    .unwrap();
+    write_segment(&store, r, "000001.jsonl", &line1);
+    let seg_path = store
+        .workspace()
+        .events_dir
+        .join(r.as_str())
+        .join("000001.jsonl");
+    let past = rustix::fs::Timestamps {
+        last_access: rustix::fs::Timespec {
+            tv_sec: 1_700_000_000,
+            tv_nsec: 0,
+        },
+        last_modification: rustix::fs::Timespec {
+            tv_sec: 1_700_000_000,
+            tv_nsec: 0,
+        },
     };
-    let line1_mut = encode_board_event(&ev1_mut).unwrap();
-    assert_eq!(line1.len(), line1_mut.len());
-    write_segment(&store, r, "000001.jsonl", &line1_mut);
     rustix::fs::utimensat(rustix::fs::CWD, &seg_path, &past, AtFlags::empty()).unwrap();
+    let lock = store.lock_ws(Deadline::Never, None).unwrap();
+    let locked = load_board_projection_locked(&lock).unwrap();
+    assert_eq!(settings.failpoints.hits("journal.before-read"), 1);
+
+    // Construct a cache whose FileKey is IDENTICAL to the untouched segment on disk but whose
+    // stored ContentSum is deliberately wrong: settled cache (mtime > seg) hits by FileKey, while
+    // unsettled same-tick cache (mtime == seg) runs ContentSum and catches the mismatch!
+    let key = crate::memo::FileKey::of(&seg_path).unwrap();
+    let bad_sum = beadroll_core::projection::sum(b"definitely-wrong-content");
+    let forged = super::projection::encode_forged_cache_for_test(
+        "build-v1",
+        &format!("{}/000001.jsonl", r.as_str()),
+        key,
+        bad_sum,
+        &locked,
+    );
+    std::fs::write(board_projection_path(&store), &forged).unwrap();
     rustix::fs::utimensat(
         rustix::fs::CWD,
         board_projection_path(&store),
@@ -147,9 +187,34 @@ fn board_projection_cache_hits_writes_without_fsync_and_validates_same_tick_cont
         AtFlags::empty(),
     )
     .unwrap();
-    let refreshed = load_board_projection_locked(&lock).unwrap();
-    assert_eq!(refreshed.message(t1).unwrap().body, "FIRST");
-    assert_eq!(settings.failpoints.hits("journal.before-read"), 3);
+    let replayed = load_board_projection_readonly(&store).unwrap();
+    assert_eq!(replayed.message(t1).unwrap().body, "first");
+    assert_eq!(settings.failpoints.hits("journal.before-read"), 2);
+
+    let seg_meta = std::fs::metadata(&seg_path).unwrap();
+    let settled_sec = std::os::unix::fs::MetadataExt::ctime(&seg_meta)
+        .max(std::os::unix::fs::MetadataExt::mtime(&seg_meta))
+        + 10;
+    let newer = rustix::fs::Timestamps {
+        last_access: rustix::fs::Timespec {
+            tv_sec: settled_sec,
+            tv_nsec: 0,
+        },
+        last_modification: rustix::fs::Timespec {
+            tv_sec: settled_sec,
+            tv_nsec: 0,
+        },
+    };
+    rustix::fs::utimensat(
+        rustix::fs::CWD,
+        board_projection_path(&store),
+        &newer,
+        AtFlags::empty(),
+    )
+    .unwrap();
+    let hit_settled = load_board_projection_readonly(&store).unwrap();
+    assert_eq!(hit_settled.message(t1).unwrap().body, "first");
+    assert_eq!(settings.failpoints.hits("journal.before-read"), 2);
 }
 
 #[test]
@@ -270,5 +335,13 @@ fn board_projection_strips_torn_tail_and_rejects_symlink_segments() {
     std::fs::write(&outside, b"").unwrap();
     let seg_dir = store.workspace().events_dir.join(r.as_str());
     std::os::unix::fs::symlink(&outside, seg_dir.join("000002.jsonl")).unwrap();
+    assert!(load_board_projection_readonly(&store).is_err());
+    std::fs::remove_file(seg_dir.join("000002.jsonl")).unwrap();
+
+    // Symlink replica directory is also rejected consistently.
+    let outside_dir = tmp.path().join("outside_replica");
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    std::os::unix::fs::symlink(&outside_dir, store.workspace().events_dir.join("bbbbbbbb"))
+        .unwrap();
     assert!(load_board_projection_readonly(&store).is_err());
 }

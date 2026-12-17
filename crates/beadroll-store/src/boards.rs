@@ -1,6 +1,7 @@
 mod actor;
 mod binding;
 mod cursors;
+mod dir_io;
 mod hash;
 mod io;
 mod leave;

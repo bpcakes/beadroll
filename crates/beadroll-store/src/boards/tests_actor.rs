@@ -5,11 +5,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use beadroll_core::id::ReplicaId;
-use beadroll_git::{Cancel, Deadline};
+use beadroll_git::{Cancel, Deadline, Env};
 use beadroll_test_support::{alongside, wait_until};
 
 use super::*;
-use crate::actor::{detect_actor, nearest_harness_bounded, run_ps_bounded};
+use crate::actor::{detect_actor, nearest_harness_in_env, run_ps_in_env};
 use crate::error::Error;
 use crate::settings::Settings;
 
@@ -266,8 +266,17 @@ fn agents_never_use_human_registry_handles_and_probe_nearest_harness_outside_hoo
     )
     .unwrap_err();
     assert_eq!(cancel_err, Error::Cancelled);
+}
 
-    // Explicit Cancel parameter also flows into best-effort git project discovery.
+#[test]
+fn agent_project_discovery_honors_secondary_cancel_and_surfaces_timeout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let replica = ReplicaId::parse("deadbeef").unwrap();
+    let mut opts = default_opts(replica);
+    opts.terminal = TerminalPresence::Headless;
+
+    // Explicit Cancel parameter flows into best-effort git project discovery EVEN when
+    // settings.git already carries a distinct primary Cancel handle.
     let git_bin = tmp.path().join("slow_git_bin");
     std::fs::create_dir_all(&git_bin).unwrap();
     let git_started = tmp.path().join("git_started");
@@ -278,19 +287,23 @@ fn agents_never_use_human_registry_handles_and_probe_nearest_harness_outside_hoo
             beadroll_test_support::shell_quoted(&git_started)
         ),
     );
-    let slow_git_settings = settings_with(
+    let mut slow_git_settings = settings_with(
         tmp.path(),
         tmp.path(),
         &[("PATH", git_bin.to_str().unwrap()), ("CLAUDECODE", "1")],
     );
-    let explicit_cancel = Arc::new(Cancel::new().unwrap());
+    let primary_cancel = Arc::new(Cancel::new().unwrap());
+    slow_git_settings.git = slow_git_settings
+        .git
+        .tighten_limits(Deadline::Never, Some(&primary_cancel));
+    let secondary_cancel = Arc::new(Cancel::new().unwrap());
     let (proj_res, ()) = alongside(
         || {
             derive_board_actor(
                 &slow_git_settings,
                 opts,
                 Deadline::after(Duration::from_secs(15)),
-                Some(&explicit_cancel),
+                Some(&secondary_cancel),
                 &|_| Ok(None),
             )
         },
@@ -298,45 +311,100 @@ fn agents_never_use_human_registry_handles_and_probe_nearest_harness_outside_hoo
             wait_until("stub git to start", Duration::from_secs(5), || {
                 finished() || git_started.exists()
             });
-            explicit_cancel.cancel();
+            secondary_cancel.cancel();
         },
     );
     assert_eq!(proj_res, Err(Error::Cancelled));
+
+    // Agent project lookup timeout MUST return Error::Timeout instead of silently mutating
+    // the agent's handle to <agent>-<store_replica>.
+    let timeout_res = derive_board_actor(
+        &slow_git_settings,
+        opts,
+        Deadline::after(Duration::from_millis(80)),
+        None,
+        &|_| Ok(None),
+    );
+    assert_eq!(timeout_res, Err(Error::Timeout));
 }
 
 #[test]
-fn nearest_harness_bounded_and_run_ps_bounded_honor_cancellation_and_deadlines() {
+fn nearest_harness_in_env_and_run_ps_in_env_honor_limits_dir_and_multi_cancel() {
+    let dir = tempfile::tempdir().unwrap();
+    let base_env = Env::new(
+        [(OsString::from("HOME"), dir.path().as_os_str().to_owned())],
+        Some(dir.path().to_path_buf()),
+        dir.path().to_path_buf(),
+    )
+    .unwrap();
+
     // 1. Pre-cancelled walk stops before calling ps.
-    let cancel = Cancel::new().unwrap();
+    let cancel = Arc::new(Cancel::new().unwrap());
     cancel.cancel();
-    let err = nearest_harness_bounded(10, Deadline::Never, Some(&cancel), &|_, _, _| {
+    let cancelled_env = base_env.tighten_limits(Deadline::Never, Some(&cancel));
+    let err = nearest_harness_in_env(10, &cancelled_env, &|_, _| {
         panic!("ps must not be called when already cancelled")
     })
     .unwrap_err();
     assert_eq!(err, Error::Cancelled);
 
     // 2. Expired deadline stops before calling ps.
-    let expired = Deadline::At(Instant::now() - Duration::from_secs(1));
-    let err = nearest_harness_bounded(10, expired, None, &|_, _, _| {
+    let expired_env =
+        base_env.tighten_limits(Deadline::At(Instant::now() - Duration::from_secs(1)), None);
+    let err = nearest_harness_in_env(10, &expired_env, &|_, _| {
         panic!("ps must not be called when deadline expired")
     })
     .unwrap_err();
     assert_eq!(err, Error::Timeout);
 
-    // 3. Cancellation mid-walk aborts cleanly.
-    let mid_cancel = Cancel::new().unwrap();
-    let err = nearest_harness_bounded(10, Deadline::Never, Some(&mid_cancel), &|pid, _, _| {
-        if pid == 10 {
-            mid_cancel.cancel();
-            Ok(Some((0, "20 /bin/zsh\n".to_owned())))
-        } else {
-            panic!("second step must observe cancellation")
-        }
+    // 3. Callback cancelling token while returning a terminal harness still fails Cancelled.
+    let mid_cancel = Arc::new(Cancel::new().unwrap());
+    let mid_env = base_env.tighten_limits(Deadline::Never, Some(&mid_cancel));
+    let err = nearest_harness_in_env(10, &mid_env, &|_, _| {
+        mid_cancel.cancel();
+        Ok(Some((0, "1 /usr/local/bin/codex\n".to_owned())))
     })
     .unwrap_err();
     assert_eq!(err, Error::Cancelled);
 
-    // 4. Real hung `ps` script is terminated promptly on Cancel.
+    // 4. Env::sleep_for wakes promptly when a secondary Cancel handle fires.
+    let c1 = Arc::new(Cancel::new().unwrap());
+    let c2 = Arc::new(Cancel::new().unwrap());
+    let dual_env = base_env
+        .tighten_limits(Deadline::Never, Some(&c1))
+        .tighten_limits(Deadline::Never, Some(&c2));
+    let entered = std::sync::atomic::AtomicBool::new(false);
+    let (sleep_res, ()) = alongside(
+        || {
+            entered.store(true, std::sync::atomic::Ordering::Release);
+            dual_env.sleep_for(Duration::from_secs(15))
+        },
+        |finished| {
+            wait_until("sleep thread to enter", Duration::from_secs(5), || {
+                finished() || entered.load(std::sync::atomic::Ordering::Acquire)
+            });
+            c2.cancel();
+        },
+    );
+    assert!(matches!(sleep_res, Err(beadroll_git::Error::Cancelled)));
+
+    // 5. run_ps_in_env resolves relative PATH=./bin against env.dir(), not ambient cwd.
+    let rel_root = dir.path().join("rel_root");
+    let rel_bin = rel_root.join("bin");
+    std::fs::create_dir_all(&rel_bin).unwrap();
+    beadroll_test_support::executable(rel_bin.join("ps"), "#!/bin/sh\necho '1 /usr/bin/codex'\n");
+    let rel_env = Env::new(
+        [(OsString::from("PATH"), OsString::from("./bin"))],
+        Some(rel_root),
+        dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let found = nearest_harness_in_env(1234, &rel_env, &run_ps_in_env).unwrap();
+    assert_eq!(found, Some("codex"));
+}
+
+#[test]
+fn run_ps_in_env_terminates_hung_and_chatty_children_on_cancel_timeout_and_cap() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -346,17 +414,18 @@ fn nearest_harness_bounded_and_run_ps_bounded_honor_cancellation_and_deadlines()
         beadroll_test_support::shell_quoted(&started_flag)
     );
     beadroll_test_support::executable(bin.join("ps"), script);
-    let path_env = OsString::from(bin.as_os_str());
+    let ps_env = Env::new(
+        [(OsString::from("PATH"), bin.as_os_str().to_owned())],
+        Some(dir.path().to_path_buf()),
+        dir.path().to_path_buf(),
+    )
+    .unwrap();
+
     let live_cancel = Arc::new(Cancel::new().unwrap());
+    let cancel_env =
+        ps_env.tighten_limits(Deadline::after(Duration::from_secs(15)), Some(&live_cancel));
     let (res, ()) = alongside(
-        || {
-            run_ps_bounded(
-                1234,
-                Some(path_env.as_os_str()),
-                Deadline::after(Duration::from_secs(15)),
-                Some(live_cancel.as_ref()),
-            )
-        },
+        || run_ps_in_env(1234, &cancel_env),
         |finished| {
             wait_until("stub ps to start", Duration::from_secs(5), || {
                 finished() || started_flag.exists()
@@ -366,32 +435,25 @@ fn nearest_harness_bounded_and_run_ps_bounded_honor_cancellation_and_deadlines()
     );
     assert_eq!(res, Err(Error::Cancelled));
 
-    // 5. Real hung `ps` script times out promptly at short deadline.
     let started = Instant::now();
-    let res = run_ps_bounded(
-        1234,
-        Some(path_env.as_os_str()),
-        Deadline::after(Duration::from_millis(80)),
-        None,
-    );
-    assert_eq!(res, Err(Error::Timeout));
+    let timeout_env = ps_env.tighten_limits(Deadline::after(Duration::from_millis(80)), None);
+    assert_eq!(run_ps_in_env(1234, &timeout_env), Err(Error::Timeout));
     assert!(started.elapsed() < Duration::from_secs(5));
 
-    // 6. Continuously chatty `ps` stdout is terminated promptly when exceeding the 16 KiB cap
-    // (or deadline) instead of bypassing deadline.wait_fd on an always-readable pipe.
     let chatty_bin = dir.path().join("chatty_bin");
     std::fs::create_dir_all(&chatty_bin).unwrap();
     beadroll_test_support::executable(
         chatty_bin.join("ps"),
         "#!/bin/sh\nline='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'\nwhile true; do printf '%s\\n' \"$line\"; done\n",
     );
+    let chatty_env = Env::new(
+        [(OsString::from("PATH"), chatty_bin.as_os_str().to_owned())],
+        Some(dir.path().to_path_buf()),
+        dir.path().to_path_buf(),
+    )
+    .unwrap()
+    .tighten_limits(Deadline::after(Duration::from_secs(5)), None);
     let chatty_started = Instant::now();
-    let chatty_res = run_ps_bounded(
-        1234,
-        Some(chatty_bin.as_os_str()),
-        Deadline::after(Duration::from_secs(5)),
-        None,
-    );
-    assert_eq!(chatty_res, Ok(None));
+    assert_eq!(run_ps_in_env(1234, &chatty_env), Ok(None));
     assert!(chatty_started.elapsed() < Duration::from_secs(3));
 }

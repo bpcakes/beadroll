@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::baseline::{ValidatedCoverage, head_refs_from_ids, maximal_ids};
+use super::baseline::ValidatedCoverage;
 use super::commit::{BoardInboxDelta, ThreadDeliveryDelta};
 use super::{
     BoardCaller, BoardCursor, BoardInboxInput, ChannelScope, InboxItem, InboxItemKind,
@@ -16,19 +16,25 @@ use crate::id::EventId;
 struct RankedThread<'a> {
     board_alias: &'a str,
     projection: &'a BoardProjection,
-    thread_uid: EventId,
+    thread: &'a BoardThread,
     highest_priority: InboxPriority,
     earliest_unseen: EventId,
-    ordered_events: Vec<PlannedEvent>,
+    ordered_events: Vec<CandidateEvent>,
 }
 
-struct PlannedEvent {
-    item: InboxItem,
+enum CandidateSource {
+    Message,
+    Await { op_idx: usize, kind: InboxItemKind },
+}
+
+struct CandidateEvent {
+    event_id: EventId,
+    priority: InboxPriority,
     body_bytes: usize,
+    source: CandidateSource,
 }
 
 struct ThreadScan<'a> {
-    board_alias: &'a str,
     projection: &'a BoardProjection,
     cursor: &'a BoardCursor,
     coverage: &'a ValidatedCoverage,
@@ -57,20 +63,22 @@ pub fn plan_board_inbox(
     )
 }
 
+/// Plan inbox delivery across one or more boards.
+///
+/// Every planned board receives an entry in `InboxPlan::deltas` (even when 0 items were delivered
+/// for that board) so callers committing all planned boards persist newly seeded initial baselines.
 pub fn plan_multi_board_inbox(
     inputs: &[BoardInboxInput<'_>],
     current_project: Option<&str>,
     options: InboxOptions,
 ) -> InboxPlan {
     let mut ranked: Vec<RankedThread<'_>> = Vec::new();
+    let mut deltas: BTreeMap<String, BoardInboxDelta> = BTreeMap::new();
     let mut total_unseen = 0usize;
 
     for input in inputs {
-        let coverage = ValidatedCoverage::validate_with_projection(
-            input.cursor,
-            input.projection,
-            input.caller,
-        );
+        deltas.entry(input.board_alias.to_owned()).or_default();
+        let coverage = ValidatedCoverage::validate_with_projection(input.cursor, input.projection);
         for (&thread_uid, thread) in input.projection.threads() {
             if input.projection.root_retracted(thread_uid) {
                 continue;
@@ -89,70 +97,76 @@ pub fn plan_multi_board_inbox(
             .cmp(&b.highest_priority)
             .then_with(|| a.earliest_unseen.cmp(&b.earliest_unseen))
             .then_with(|| a.board_alias.cmp(b.board_alias))
-            .then_with(|| a.thread_uid.cmp(&b.thread_uid))
+            .then_with(|| a.thread.uid.cmp(&b.thread.uid))
     });
 
-    deliver_ranked(ranked, total_unseen, options)
+    deliver_ranked(ranked, deltas, total_unseen, options)
 }
 
 fn deliver_ranked(
     ranked: Vec<RankedThread<'_>>,
+    mut deltas: BTreeMap<String, BoardInboxDelta>,
     total_unseen: usize,
     options: InboxOptions,
 ) -> InboxPlan {
     let mut items = Vec::new();
-    let mut deltas: BTreeMap<String, BoardInboxDelta> = BTreeMap::new();
     let mut used_bytes = 0usize;
     let mut stopped_early = false;
 
-    'outer: for group in ranked {
+    for group in ranked {
+        let RankedThread {
+            board_alias,
+            projection,
+            thread,
+            ordered_events,
+            ..
+        } = group;
         let mut delivered_in_thread: Vec<EventId> = Vec::new();
-        for mut planned in group.ordered_events {
+        for candidate in ordered_events {
             if options.limit.reached(items.len()) {
                 stopped_early = true;
                 break;
             }
             if items.is_empty() {
-                if planned.body_bytes > options.body_budget_bytes
-                    && let Some(body) = planned.item.body_preview.as_deref()
-                {
-                    let (preview, truncated) =
-                        truncate_utf8_preview(body, options.body_budget_bytes);
-                    planned.item.body_preview = Some(preview.to_owned());
-                    planned.item.truncated = truncated;
-                    used_bytes = options.body_budget_bytes;
+                let max_body = (candidate.body_bytes > options.body_budget_bytes)
+                    .then_some(options.body_budget_bytes);
+                let Some(item) =
+                    materialize_item(board_alias, projection, thread, candidate, max_body)
+                else {
+                    continue;
+                };
+                used_bytes = if item.truncated {
+                    options.body_budget_bytes
                 } else {
-                    used_bytes = used_bytes.saturating_add(planned.body_bytes);
-                }
-                let truncated_first = planned.item.truncated;
-                delivered_in_thread.push(planned.item.event_id);
-                items.push(planned.item);
+                    used_bytes.saturating_add(item.body_preview.as_deref().map_or(0, str::len))
+                };
+                let truncated_first = item.truncated;
+                delivered_in_thread.push(item.event_id);
+                items.push(item);
                 if truncated_first {
                     stopped_early = total_unseen > items.len();
-                    record_thread_delta(
-                        &mut deltas,
-                        group.board_alias,
-                        group.thread_uid,
-                        group.projection.ancestry(),
-                        &delivered_in_thread,
-                    );
-                    break 'outer;
+                    break;
                 }
-            } else if used_bytes.saturating_add(planned.body_bytes) > options.body_budget_bytes {
+            } else if used_bytes.saturating_add(candidate.body_bytes) > options.body_budget_bytes {
                 stopped_early = true;
                 break;
             } else {
-                used_bytes = used_bytes.saturating_add(planned.body_bytes);
-                delivered_in_thread.push(planned.item.event_id);
-                items.push(planned.item);
+                let body_bytes = candidate.body_bytes;
+                let Some(item) = materialize_item(board_alias, projection, thread, candidate, None)
+                else {
+                    continue;
+                };
+                used_bytes = used_bytes.saturating_add(body_bytes);
+                delivered_in_thread.push(item.event_id);
+                items.push(item);
             }
         }
         if !delivered_in_thread.is_empty() {
             record_thread_delta(
                 &mut deltas,
-                group.board_alias,
-                group.thread_uid,
-                group.projection.ancestry(),
+                board_alias,
+                thread.uid,
+                projection.ancestry(),
                 &delivered_in_thread,
             );
         }
@@ -169,6 +183,64 @@ fn deliver_ranked(
     }
 }
 
+fn materialize_item(
+    board_alias: &str,
+    projection: &BoardProjection,
+    thread: &BoardThread,
+    candidate: CandidateEvent,
+    truncate_to: Option<usize>,
+) -> Option<InboxItem> {
+    match candidate.source {
+        CandidateSource::Message => {
+            let msg = projection.message(candidate.event_id)?;
+            let kind = if msg.is_root() {
+                InboxItemKind::ThreadOpen {
+                    channel: thread.channel.clone(),
+                    kind: thread.kind().to_owned(),
+                }
+            } else {
+                InboxItemKind::Reply {
+                    reply_to: msg.reply_to,
+                }
+            };
+            let (body_preview, truncated) = match truncate_to {
+                Some(limit) => {
+                    let (preview, truncated) = truncate_utf8_preview(&msg.body, limit);
+                    (Some(preview.to_owned()), truncated)
+                }
+                None => (Some(msg.body.clone()), false),
+            };
+            Some(InboxItem {
+                board_alias: board_alias.to_owned(),
+                thread_uid: thread.uid,
+                event_id: candidate.event_id,
+                channel: thread.channel.clone(),
+                actor: msg.actor.clone(),
+                at_ms: msg.at_ms,
+                priority: candidate.priority,
+                kind,
+                body_preview,
+                truncated,
+            })
+        }
+        CandidateSource::Await { op_idx, kind } => {
+            let op = thread.await_ops.get(op_idx)?;
+            Some(InboxItem {
+                board_alias: board_alias.to_owned(),
+                thread_uid: thread.uid,
+                event_id: op.event_id,
+                channel: thread.channel.clone(),
+                actor: op.actor.clone(),
+                at_ms: op.at_ms,
+                priority: candidate.priority,
+                kind,
+                body_preview: None,
+                truncated: false,
+            })
+        }
+    }
+}
+
 fn record_thread_delta(
     deltas: &mut BTreeMap<String, BoardInboxDelta>,
     board_alias: &str,
@@ -176,8 +248,6 @@ fn record_thread_delta(
     ancestry: &BoardAncestry,
     delivered_ids: &[EventId],
 ) {
-    let maximal = maximal_ids(ancestry, delivered_ids.iter().copied());
-    let delivered_heads = head_refs_from_ids(ancestry, &maximal);
     let delivered_events: Vec<(EventId, Digest128)> = delivered_ids
         .iter()
         .filter_map(|&id| Some((id, ancestry.ancestry_digest(id)?)))
@@ -186,25 +256,18 @@ fn record_thread_delta(
         .entry(board_alias.to_owned())
         .or_default()
         .threads
-        .insert(
-            thread_uid,
-            ThreadDeliveryDelta {
-                delivered_heads,
-                delivered_events,
-            },
-        );
+        .insert(thread_uid, ThreadDeliveryDelta { delivered_events });
 }
 
 fn collect_thread_unseen<'a>(
     input: &BoardInboxInput<'a>,
     coverage: &ValidatedCoverage,
     current_project: Option<&str>,
-    thread: &BoardThread,
+    thread: &'a BoardThread,
 ) -> Option<RankedThread<'a>> {
     let ancestry = input.projection.ancestry();
     let ctx = ThreadContext::for_thread(input.projection, thread, input.caller, current_project);
     let scan = ThreadScan {
-        board_alias: input.board_alias,
         projection: input.projection,
         cursor: input.cursor,
         coverage,
@@ -213,18 +276,18 @@ fn collect_thread_unseen<'a>(
         ctx,
     };
 
-    let mut by_id: BTreeMap<EventId, PlannedEvent> = BTreeMap::new();
+    let mut by_id: BTreeMap<EventId, CandidateEvent> = BTreeMap::new();
     collect_unseen_messages(&scan, &mut by_id);
     collect_unseen_awaits(&scan, &mut by_id);
 
     let earliest_unseen = *by_id.keys().next()?;
     let highest_priority = by_id
         .values()
-        .map(|ev| ev.item.priority)
+        .map(|ev| ev.priority)
         .min()
         .unwrap_or(InboxPriority::Elsewhere);
     let ids: Vec<EventId> = by_id.keys().copied().collect();
-    let ordered_events: Vec<PlannedEvent> = ancestry
+    let ordered_events: Vec<CandidateEvent> = ancestry
         .poset_order(&ids)
         .into_iter()
         .filter_map(|id| by_id.remove(&id))
@@ -233,14 +296,14 @@ fn collect_thread_unseen<'a>(
     Some(RankedThread {
         board_alias: input.board_alias,
         projection: input.projection,
-        thread_uid: thread.uid,
+        thread,
         highest_priority,
         earliest_unseen,
         ordered_events,
     })
 }
 
-fn collect_unseen_messages(scan: &ThreadScan<'_>, by_id: &mut BTreeMap<EventId, PlannedEvent>) {
+fn collect_unseen_messages(scan: &ThreadScan<'_>, by_id: &mut BTreeMap<EventId, CandidateEvent>) {
     let ancestry = scan.projection.ancestry();
     for &msg_uid in &scan.thread.message_order {
         let Some(msg) = scan.projection.message(msg_uid) else {
@@ -259,41 +322,21 @@ fn collect_unseen_messages(scan: &ThreadScan<'_>, by_id: &mut BTreeMap<EventId, 
             continue;
         }
         let priority = message_priority(scan.projection, scan.caller, msg, scan.ctx);
-        let kind = if msg.is_root() {
-            InboxItemKind::ThreadOpen {
-                channel: scan.thread.channel.clone(),
-                kind: scan.thread.kind().to_owned(),
-            }
-        } else {
-            InboxItemKind::Reply {
-                reply_to: msg.reply_to,
-            }
-        };
-        let body_bytes = msg.body.len();
         by_id.insert(
             msg_uid,
-            PlannedEvent {
-                item: InboxItem {
-                    board_alias: scan.board_alias.to_owned(),
-                    thread_uid: scan.thread.uid,
-                    event_id: msg_uid,
-                    channel: scan.thread.channel.clone(),
-                    actor: msg.actor.clone(),
-                    at_ms: msg.at_ms,
-                    priority,
-                    kind,
-                    body_preview: Some(msg.body.clone()),
-                    truncated: false,
-                },
-                body_bytes,
+            CandidateEvent {
+                event_id: msg_uid,
+                priority,
+                body_bytes: msg.body.len(),
+                source: CandidateSource::Message,
             },
         );
     }
 }
 
-fn collect_unseen_awaits(scan: &ThreadScan<'_>, by_id: &mut BTreeMap<EventId, PlannedEvent>) {
+fn collect_unseen_awaits(scan: &ThreadScan<'_>, by_id: &mut BTreeMap<EventId, CandidateEvent>) {
     let ancestry = scan.projection.ancestry();
-    for op in &scan.thread.await_ops {
+    for (op_idx, op) in scan.thread.await_ops.iter().enumerate() {
         let Some((kind, priority)) =
             classify_standalone_await_op(scan.thread, op, scan.caller, scan.ctx)
         else {
@@ -310,20 +353,11 @@ fn collect_unseen_awaits(scan: &ThreadScan<'_>, by_id: &mut BTreeMap<EventId, Pl
         }
         by_id.insert(
             op.event_id,
-            PlannedEvent {
-                item: InboxItem {
-                    board_alias: scan.board_alias.to_owned(),
-                    thread_uid: scan.thread.uid,
-                    event_id: op.event_id,
-                    channel: scan.thread.channel.clone(),
-                    actor: op.actor.clone(),
-                    at_ms: op.at_ms,
-                    priority,
-                    kind,
-                    body_preview: None,
-                    truncated: false,
-                },
+            CandidateEvent {
+                event_id: op.event_id,
+                priority,
                 body_bytes: 0,
+                source: CandidateSource::Await { op_idx, kind },
             },
         );
     }

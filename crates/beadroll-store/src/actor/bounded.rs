@@ -1,8 +1,7 @@
-use std::ffi::OsStr;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use beadroll_git::{Cancel, Deadline, Env, with_spawn_guard};
+use beadroll_git::{Env, with_spawn_guard};
 use rustix::event::PollFlags;
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::{Errno, read};
@@ -14,31 +13,7 @@ const MAX_PS_STDOUT_BYTES: usize = 16 * 1024;
 const INITIAL_EXIT_POLL: Duration = Duration::from_millis(1);
 const MAX_EXIT_POLL: Duration = Duration::from_millis(10);
 
-pub type BoundedPs<'a> =
-    dyn Fn(u32, Deadline, Option<&Cancel>) -> Result<Option<(i32, String)>, Error> + 'a;
-
 pub type EnvPs<'a> = dyn Fn(u32, &Env) -> Result<Option<(i32, String)>, Error> + 'a;
-
-pub fn nearest_harness_bounded(
-    parent: u32,
-    deadline: Deadline,
-    cancel: Option<&Cancel>,
-    ps: &BoundedPs<'_>,
-) -> Result<Option<&'static str>, Error> {
-    let mut pid = parent;
-    for _ in 0..12 {
-        check_limits(deadline, cancel)?;
-        let Some((status, stdout)) = ps(pid, deadline, cancel)? else {
-            return Ok(None);
-        };
-        match classify_ps_line(status, &stdout) {
-            PsStep::Found(harness) => return Ok(Some(harness)),
-            PsStep::Parent(next) => pid = next,
-            PsStep::Stop => return Ok(None),
-        }
-    }
-    Ok(None)
-}
 
 pub fn nearest_harness_in_env(
     parent: u32,
@@ -49,8 +24,10 @@ pub fn nearest_harness_in_env(
     for _ in 0..12 {
         env.check()?;
         let Some((status, stdout)) = ps(pid, env)? else {
+            env.check()?;
             return Ok(None);
         };
+        env.check()?;
         match classify_ps_line(status, &stdout) {
             PsStep::Found(harness) => return Ok(Some(harness)),
             PsStep::Parent(next) => pid = next,
@@ -81,83 +58,31 @@ impl Drop for ChildGuard {
     }
 }
 
-enum PsLimits<'a> {
-    Explicit {
-        deadline: Deadline,
-        cancel: Option<&'a Cancel>,
-    },
-    Env(&'a Env),
-}
-
-impl PsLimits<'_> {
-    fn check(&self) -> Result<(), Error> {
-        match *self {
-            Self::Explicit { deadline, cancel } => check_limits(deadline, cancel),
-            Self::Env(env) => Ok(env.check()?),
-        }
-    }
-
-    fn wait_fd(&self, fd: &impl std::os::fd::AsFd, interest: PollFlags) -> Result<(), Error> {
-        match *self {
-            Self::Explicit { deadline, cancel } => Ok(deadline.wait_fd(cancel, fd, interest)?),
-            Self::Env(env) => Ok(env.wait_fd(fd, interest)?),
-        }
-    }
-
-    fn sleep_step(&self, step: Duration) -> Result<(), Error> {
-        match *self {
-            Self::Explicit { deadline, cancel } => {
-                let wake = deadline.min(Deadline::after(step));
-                if let Some(cancel) = cancel {
-                    cancel.sleep_until(wake)?;
-                } else if let Some(remaining) = wake.remaining()
-                    && !remaining.is_zero()
-                {
-                    std::thread::sleep(remaining);
-                }
-                check_limits(deadline, cancel)
-            }
-            Self::Env(env) => Ok(env.sleep_for(step)?),
-        }
-    }
-}
-
-/// Run `ps -o ppid=,args= -p <pid>` using `env`'s explicit `PATH`, `Deadline`, and `Cancel`
-/// handles. Any cancellation, deadline expiry, or runaway output terminates and reaps the child.
+/// Run `ps -o ppid=,args= -p <pid>` using `env`'s explicit `PATH`, working directory, `Deadline`,
+/// and `Cancel` handles. Any cancellation, deadline expiry, or runaway output terminates and
+/// reaps the child.
 pub fn run_ps_in_env(pid: u32, env: &Env) -> Result<Option<(i32, String)>, Error> {
-    run_ps_with(pid, env.var("PATH"), PsLimits::Env(env))
-}
-
-/// Run `ps -o ppid=,args= -p <pid>` using an explicit `PATH` while honoring `deadline` and
-/// `cancel`. Any cancellation, deadline expiry, or runaway output terminates and reaps the child.
-pub fn run_ps_bounded(
-    pid: u32,
-    path_env: Option<&OsStr>,
-    deadline: Deadline,
-    cancel: Option<&Cancel>,
-) -> Result<Option<(i32, String)>, Error> {
-    run_ps_with(pid, path_env, PsLimits::Explicit { deadline, cancel })
-}
-
-fn run_ps_with(
-    pid: u32,
-    path_env: Option<&OsStr>,
-    limits: PsLimits<'_>,
-) -> Result<Option<(i32, String)>, Error> {
-    limits.check()?;
+    env.check()?;
 
     let mut command = Command::new("ps");
     command
         .args(["-o", "ppid=,args=", "-p", &pid.to_string()])
         .env_clear()
+        .current_dir(env.dir().unwrap_or_else(|| std::path::Path::new("/")))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    if let Some(path) = path_env {
+    if let Some(path) = env.var("PATH") {
         command.env("PATH", path);
     }
 
-    let Ok(child) = with_spawn_guard(|| command.spawn()) else {
+    let spawned: Result<Option<Child>, Error> = with_spawn_guard(|| {
+        // Recheck limits inside the spawn guard so cancellation/expiry while waiting for the
+        // mutex never spawns a post-cancellation child.
+        env.check()?;
+        Ok(command.spawn().ok())
+    });
+    let Some(child) = spawned? else {
         return Ok(None);
     };
     let mut guard = ChildGuard(Some(child));
@@ -178,8 +103,8 @@ fn run_ps_with(
     loop {
         // Check deadline and cancellation before every read so a continuously readable pipe
         // cannot defeat the absolute deadline.
-        limits.check()?;
-        limits.wait_fd(&stdout, PollFlags::IN)?;
+        env.check()?;
+        env.wait_fd(&stdout, PollFlags::IN)?;
         match read(&stdout, &mut buf) {
             Ok(0) => break,
             Ok(n) => {
@@ -195,14 +120,14 @@ fn run_ps_with(
     }
     drop(stdout);
 
-    let status = wait_child_bounded(&mut guard, &limits)?;
+    let status = wait_child_bounded(&mut guard, env)?;
     let code = status.code().unwrap_or(-1);
     Ok(Some((code, String::from_utf8_lossy(&output).into_owned())))
 }
 
 fn wait_child_bounded(
     guard: &mut ChildGuard,
-    limits: &PsLimits<'_>,
+    env: &Env,
 ) -> Result<std::process::ExitStatus, Error> {
     let mut step = INITIAL_EXIT_POLL;
     loop {
@@ -218,18 +143,8 @@ fn wait_child_bounded(
                 }
             }
         }
-        limits.check()?;
-        limits.sleep_step(step)?;
+        env.check()?;
+        env.sleep_for(step)?;
         step = (step * 2).min(MAX_EXIT_POLL);
     }
-}
-
-fn check_limits(deadline: Deadline, cancel: Option<&Cancel>) -> Result<(), Error> {
-    if let Some(cancel) = cancel {
-        cancel.check()?;
-    }
-    if deadline.expired() {
-        return Err(Error::Timeout);
-    }
-    Ok(())
 }

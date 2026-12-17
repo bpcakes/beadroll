@@ -37,6 +37,10 @@ impl BoardCursor {
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, CursorError> {
+        self.encode_with_format(Format::INDENTED)
+    }
+
+    fn encode_with_format(&self, format: Format) -> Result<Vec<u8>, CursorError> {
         self.validate()?;
         let mut threads_obj = Object::new();
         for (&thread_uid, tc) in &self.threads {
@@ -68,18 +72,18 @@ impl BoardCursor {
             );
         }
         obj.insert("threads".to_owned(), Value::from(threads_obj));
-        Ok(json::write(&Value::from(obj), Format::INDENTED)?.into_bytes())
+        Ok(json::write(&Value::from(obj), format)?.into_bytes())
     }
 
-    /// Encode this cursor within `max_bytes`. If the full representation exceeds `max_bytes`
-    /// (for example due to wide-fanout dep lists), shed optional `HeadRef::deps` first (preserving
-    /// transitive `ancestry_digest` fork detection), and only if still oversized conservatively
-    /// drop oldest thread entries (never forgetting unread content) so persistence can always
-    /// make forward progress.
-    pub fn encode_bounded(&self, max_bytes: usize) -> Result<Vec<u8>, CursorError> {
-        let bytes = self.encode()?;
+    /// Encode this cursor within `max_bytes` using only coverage-preserving compaction (never
+    /// evicting thread or baseline coverage, which would cause delivery starvation): first shed
+    /// optional `HeadRef::deps` (preserving transitive `ancestry_digest` fork detection), then
+    /// switch to compact JSON formatting. Returns the exact persisted cursor alongside its bytes,
+    /// or `CursorError::TooLarge` if safe compaction still cannot fit.
+    pub fn encode_bounded(&self, max_bytes: usize) -> Result<(Self, Vec<u8>), CursorError> {
+        let bytes = self.encode_with_format(Format::INDENTED)?;
         if bytes.len() <= max_bytes {
-            return Ok(bytes);
+            return Ok((self.clone(), bytes));
         }
         let mut compact = self.clone();
         for head in &mut compact.baseline_heads {
@@ -90,30 +94,13 @@ impl BoardCursor {
                 head.deps.clear();
             }
         }
-        let bytes = compact.encode()?;
-        if bytes.len() <= max_bytes {
-            return Ok(bytes);
+        let indented = compact.encode_with_format(Format::INDENTED)?;
+        if indented.len() <= max_bytes {
+            return Ok((compact, indented));
         }
-        // Clear global baseline_heads BEFORE dropping any thread entries so baseline_heads
-        // can never silently cover a dropped thread's deferred sets.
-        if !compact.baseline_heads.is_empty() {
-            compact.baseline_heads.clear();
-            let bytes = compact.encode()?;
-            if bytes.len() <= max_bytes {
-                return Ok(bytes);
-            }
-        }
-        // Pathological thread count: shed oldest thread coverage in halves until it fits.
-        while !compact.threads.is_empty() {
-            let drop_count = compact.threads.len().div_ceil(2);
-            let to_drop: Vec<EventId> = compact.threads.keys().take(drop_count).copied().collect();
-            for uid in to_drop {
-                compact.threads.remove(&uid);
-            }
-            let bytes = compact.encode()?;
-            if bytes.len() <= max_bytes {
-                return Ok(bytes);
-            }
+        let tight = compact.encode_with_format(Format::COMPACT)?;
+        if tight.len() <= max_bytes {
+            return Ok((compact, tight));
         }
         Err(CursorError::TooLarge { max_bytes })
     }

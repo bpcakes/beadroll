@@ -11,7 +11,7 @@ use beadroll_core::published::is_segment_file;
 use beadroll_git::IoError;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 
-use super::io::{open_existing_dir_nofollow, write_existing_cache_parts};
+use super::io::{dir_entry_names_at, open_existing_dir_nofollow, write_existing_cache_parts};
 use super::{BoardStore, BoardWsLock};
 use crate::error::Error;
 use crate::fs::{
@@ -70,6 +70,7 @@ pub fn board_segment_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
         if ReplicaId::parse(replica).is_none() {
             continue;
         }
+        reject_symlink_dir(&folder)?;
         if !is_real_directory(&folder)? {
             continue;
         }
@@ -229,21 +230,18 @@ fn sweep_stale_cache_temps(dir: &Path) {
     let Ok(dir_fd) = open_existing_dir_nofollow(dir) else {
         return;
     };
-    let Ok(entries) = dir_entries(dir) else {
+    let Ok(entries) = dir_entry_names_at(&dir_fd, dir) else {
         return;
     };
     let prefix = format!(".{}.", layout::BOARD_PROJECTION);
-    for entry in entries {
-        let Some(name) = entry.file_name().and_then(OsStr::to_str) else {
-            continue;
-        };
+    for name in entries {
         if !name.starts_with(&prefix) || !name.ends_with(".tmp") {
             continue;
         }
-        if let Ok(stat) = rustix::fs::statat(&dir_fd, name, AtFlags::SYMLINK_NOFOLLOW)
+        if let Ok(stat) = rustix::fs::statat(&dir_fd, &name, AtFlags::SYMLINK_NOFOLLOW)
             && FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
         {
-            let _ = rustix::fs::unlinkat(&dir_fd, name, AtFlags::empty());
+            let _ = rustix::fs::unlinkat(&dir_fd, &name, AtFlags::empty());
         }
     }
 }
@@ -403,4 +401,30 @@ impl Fields<'_> {
         self.1 = end;
         Some(text)
     }
+}
+
+#[cfg(test)]
+pub(super) fn encode_forged_cache_for_test(
+    build: &str,
+    rel_path: &str,
+    key: FileKey,
+    sum: ContentSum,
+    projection: &BoardProjection,
+) -> Vec<u8> {
+    let made = BoardMade {
+        build: build.to_owned(),
+        files: vec![HeldSegment {
+            rel_path: rel_path.to_owned(),
+            key,
+            sum,
+        }],
+    };
+    let made_bytes = encode_made(&made);
+    let payload = projection.encode();
+    let header = encode_header(&made_bytes, &payload);
+    let mut out = Vec::with_capacity(header.len() + made_bytes.len() + payload.len());
+    out.extend_from_slice(&header);
+    out.extend_from_slice(&made_bytes);
+    out.extend_from_slice(&payload);
+    out
 }

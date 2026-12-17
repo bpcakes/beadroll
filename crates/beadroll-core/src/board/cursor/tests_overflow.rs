@@ -79,8 +79,9 @@ fn closed_thread_seeding_preserves_retracted_messages_and_encode_bounded_sheds_d
     }
     let compact_len = deps_only.encode().unwrap().len();
     assert!(compact_len < full_len);
-    let bounded = cursor.encode_bounded(compact_len).unwrap();
+    let (persisted, bounded) = cursor.encode_bounded(compact_len).unwrap();
     let decoded = BoardCursor::decode(&bounded).unwrap();
+    assert_eq!(decoded, persisted);
     assert!(decoded.threads.contains_key(&t1));
     assert!(decoded.threads[&t1].heads[0].deps.is_empty());
     assert!(decoded.threads[&t1].deferred_retracted.contains(&m1));

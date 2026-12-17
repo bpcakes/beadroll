@@ -34,16 +34,27 @@ impl Deadline {
         self.remaining() == Some(Duration::ZERO)
     }
 
-    pub fn wait_fd(
-        self,
-        cancel: Option<&Cancel>,
-        fd: &impl AsFd,
-        interest: PollFlags,
-    ) -> Result<(), Error> {
-        match cancel {
-            Some(cancel) => self.wait(&[cancel], fd, interest),
-            None => self.wait(&[], fd, interest),
+    pub(crate) fn sleep_cancels(self, cancels: &[&Cancel]) -> Result<(), Error> {
+        let ready = match cancels {
+            [] => {
+                if let Some(remaining) = self.remaining()
+                    && !remaining.is_zero()
+                {
+                    std::thread::sleep(remaining);
+                }
+                return Ok(());
+            }
+            [first] => self.poll(&mut [first.poll_fd()])?,
+            [first, second] => self.poll(&mut [first.poll_fd(), second.poll_fd()])?,
+            many => {
+                let mut fds: Vec<PollFd<'_>> = many.iter().map(|c| c.poll_fd()).collect();
+                self.poll(&mut fds)?
+            }
+        };
+        if ready > 0 {
+            return Err(Error::Cancelled);
         }
+        Ok(())
     }
 
     fn poll(self, fds: &mut [PollFd<'_>]) -> Result<usize, Error> {
@@ -245,6 +256,22 @@ impl Limits {
             }
         }
     }
+    pub(crate) fn sleep_until(&self, deadline: Deadline) -> Result<(), Error> {
+        match (self.cancel.as_deref(), self.extra_cancels.as_slice()) {
+            (None, []) => deadline.sleep_cancels(&[]),
+            (Some(first), []) => deadline.sleep_cancels(&[first]),
+            (Some(first), [second]) => deadline.sleep_cancels(&[first, second]),
+            _ => {
+                let cancels: Vec<&Cancel> = self
+                    .cancel
+                    .iter()
+                    .chain(&self.extra_cancels)
+                    .map(Arc::as_ref)
+                    .collect();
+                deadline.sleep_cancels(&cancels)
+            }
+        }
+    }
 }
 
 impl Env {
@@ -270,19 +297,10 @@ impl Env {
     }
 
     pub fn sleep_for(&self, duration: Duration) -> Result<(), Error> {
-        if let Some(cancel) = self.cancellation() {
-            cancel.sleep_until(self.deadline().min(Deadline::after(duration)))?;
-            self.check()
-        } else if let Some(remaining) = self.deadline().remaining() {
-            if remaining == Duration::ZERO {
-                return Err(Error::DeadlineExceeded);
-            }
-            std::thread::sleep(duration.min(remaining));
-            self.check()
-        } else {
-            std::thread::sleep(duration);
-            Ok(())
-        }
+        self.check()?;
+        let wake = self.deadline().min(Deadline::after(duration));
+        self.limits.sleep_until(wake)?;
+        self.check()
     }
 }
 

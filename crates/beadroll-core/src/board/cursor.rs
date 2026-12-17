@@ -10,6 +10,8 @@ mod tests_deferred;
 #[cfg(test)]
 mod tests_inbox;
 #[cfg(test)]
+mod tests_invariants;
+#[cfg(test)]
 mod tests_overflow;
 
 use std::collections::{BTreeMap, BTreeSet};

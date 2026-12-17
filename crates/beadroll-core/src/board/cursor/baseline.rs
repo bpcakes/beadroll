@@ -81,7 +81,6 @@ pub(super) fn digest_sorted_ids(tag: &[u8], ids: &[EventId]) -> Digest128 {
 pub(super) fn digest_thread_retracted(
     coverage: &ValidatedCoverage,
     projection: &BoardProjection,
-    caller: &BoardCaller,
     thread_uid: EventId,
 ) -> Digest128 {
     let ancestry = projection.ancestry();
@@ -90,8 +89,7 @@ pub(super) fn digest_thread_retracted(
         for &msg_uid in &thread.message_order {
             if let Some(msg) = projection.message(msg_uid)
                 && msg.is_retracted()
-                && !caller.owns(&msg.actor)
-                && coverage.covers(ancestry, thread_uid, msg_uid)
+                && coverage.covers_by_thread_only(ancestry, thread_uid, msg_uid)
             {
                 ids.push(msg_uid);
             }
@@ -112,7 +110,7 @@ pub(super) fn digest_thread_flaws(
         .filter_map(|(id, ev)| match ev.kind {
             PlacedKind::Flaw { target }
                 if resolve_flaw_thread(projection, target) == Some(thread_uid)
-                    && coverage.covers(ancestry, thread_uid, id) =>
+                    && coverage.covers_by_thread_only(ancestry, thread_uid, id) =>
             {
                 Some(id)
             }
@@ -133,7 +131,7 @@ pub(super) fn digest_unassigned_flaws(
         .filter_map(|(id, ev)| match ev.kind {
             PlacedKind::Flaw { target }
                 if resolve_flaw_thread(projection, target).is_none()
-                    && coverage.any_head_covers(ancestry, id) =>
+                    && coverage.any_thread_head_covers_only(ancestry, id) =>
             {
                 Some(id)
             }
@@ -150,7 +148,6 @@ pub struct ValidatedCoverage {
     pub baseline_mismatched: BTreeSet<EventId>,
     pub threads: BTreeMap<EventId, Vec<EventId>>,
     pub thread_mismatched: BTreeMap<EventId, BTreeSet<EventId>>,
-    pub baseline_excluded_threads: BTreeSet<EventId>,
     pub unassigned_overflow_invalidated: bool,
     pub retracted_overflow_invalidated: BTreeSet<EventId>,
     pub unknown_overflow_invalidated: BTreeSet<EventId>,
@@ -182,23 +179,17 @@ impl ValidatedCoverage {
             baseline_mismatched,
             threads,
             thread_mismatched,
-            baseline_excluded_threads: BTreeSet::new(),
             unassigned_overflow_invalidated: false,
             retracted_overflow_invalidated: BTreeSet::new(),
             unknown_overflow_invalidated: BTreeSet::new(),
         }
     }
 
-    pub fn validate_with_projection(
-        cursor: &BoardCursor,
-        projection: &BoardProjection,
-        caller: &BoardCaller,
-    ) -> Self {
+    pub fn validate_with_projection(cursor: &BoardCursor, projection: &BoardProjection) -> Self {
         let mut cov = Self::validate(cursor, projection.ancestry());
         if let Some(expected) = cursor.unassigned_unknown_overflow_digest
             && digest_unassigned_flaws(&cov, projection) != expected
         {
-            cov.baseline.clear();
             cov.threads.clear();
             cov.unassigned_overflow_invalidated = true;
             return cov;
@@ -206,7 +197,7 @@ impl ValidatedCoverage {
         for (&thread_uid, tc) in &cursor.threads {
             let mut invalidated = false;
             if let Some(expected) = tc.retracted_overflow_digest
-                && digest_thread_retracted(&cov, projection, caller, thread_uid) != expected
+                && digest_thread_retracted(&cov, projection, thread_uid) != expected
             {
                 cov.retracted_overflow_invalidated.insert(thread_uid);
                 invalidated = true;
@@ -219,40 +210,59 @@ impl ValidatedCoverage {
             }
             if invalidated {
                 cov.threads.remove(&thread_uid);
-                cov.baseline_excluded_threads.insert(thread_uid);
             }
         }
         cov
     }
 
-    pub fn any_head_covers(&self, ancestry: &BoardAncestry, event_id: EventId) -> bool {
-        self.baseline
+    pub fn any_thread_head_covers_only(&self, ancestry: &BoardAncestry, event_id: EventId) -> bool {
+        if self
+            .baseline
             .iter()
             .any(|&h| ancestry.reaches_or_eq(h, event_id))
-            || self
-                .threads
-                .values()
-                .any(|heads| heads.iter().any(|&h| ancestry.reaches_or_eq(h, event_id)))
+        {
+            return false;
+        }
+        self.threads
+            .values()
+            .any(|heads| heads.iter().any(|&h| ancestry.reaches_or_eq(h, event_id)))
     }
 
     pub fn thread_heads(&self, thread_uid: EventId) -> &[EventId] {
         self.threads.get(&thread_uid).map_or(&[], Vec::as_slice)
     }
 
+    pub fn covers_by_baseline(
+        &self,
+        ancestry: &BoardAncestry,
+        thread_uid: EventId,
+        event_id: EventId,
+    ) -> bool {
+        let mismatched = self.thread_mismatched.get(&thread_uid);
+        self.baseline.iter().any(|&head| {
+            let invalidated = mismatched.is_some_and(|bad| {
+                bad.iter()
+                    .any(|&bad_id| ancestry.reaches_or_eq(head, bad_id))
+            });
+            !invalidated && ancestry.reaches_or_eq(head, event_id)
+        })
+    }
+
+    pub fn covers_by_thread_only(
+        &self,
+        ancestry: &BoardAncestry,
+        thread_uid: EventId,
+        event_id: EventId,
+    ) -> bool {
+        !self.covers_by_baseline(ancestry, thread_uid, event_id)
+            && self
+                .thread_heads(thread_uid)
+                .iter()
+                .any(|&head| ancestry.reaches_or_eq(head, event_id))
+    }
+
     pub fn covers(&self, ancestry: &BoardAncestry, thread_uid: EventId, event_id: EventId) -> bool {
-        let baseline_hit = if self.baseline_excluded_threads.contains(&thread_uid) {
-            false
-        } else {
-            let mismatched = self.thread_mismatched.get(&thread_uid);
-            self.baseline.iter().any(|&head| {
-                let invalidated = mismatched.is_some_and(|bad| {
-                    bad.iter()
-                        .any(|&bad_id| ancestry.reaches_or_eq(head, bad_id))
-                });
-                !invalidated && ancestry.reaches_or_eq(head, event_id)
-            })
-        };
-        baseline_hit
+        self.covers_by_baseline(ancestry, thread_uid, event_id)
             || self
                 .thread_heads(thread_uid)
                 .iter()
@@ -335,7 +345,7 @@ impl BoardCursor {
         let mut cursor = Self::empty(caller, now_ms);
         cursor.baseline_heads = baseline_heads;
         seed_closed_threads(&mut cursor, projection, caller, &old, &recent_flaws);
-        enforce_caps(&mut cursor, projection, caller, caps);
+        enforce_caps(&mut cursor, projection, caps);
         cursor
     }
 }

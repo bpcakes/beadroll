@@ -2,7 +2,9 @@ use super::tests::{
     DAY_MS, HOUR_MS, actor, encode, id_at, open_ev, rep, replay_events, reply_ev, retract_ev,
 };
 use super::*;
-use crate::board::event::{BoardEvent, BoardOp, ClearAwaiting, MessageAwaitDelta, RetractState};
+use crate::board::event::{
+    ActorMeta, BoardEvent, BoardOp, ClearAwaiting, MessageAwaitDelta, RetractState,
+};
 use crate::board::journal::BoardJournal;
 use crate::board::state::BoardProjection;
 use crate::id::EventId;
@@ -354,4 +356,57 @@ fn concurrent_undo_between_plan_and_commit_delivers_message_without_loss() {
         .items
         .is_empty()
     );
+}
+
+#[test]
+fn seeded_from_handle_retracted_overflow_digest_stays_valid_for_session_cursor() {
+    let r = rep("aaaaaaaa");
+    let now_ms = 65 * DAY_MS;
+    let handle = BoardCaller::by_handle("claude-beadroll").unwrap();
+    let sess_b = BoardCaller::by_session("claude", "s2", "claude-beadroll").unwrap();
+    let sibling_actor = ActorMeta {
+        name: "claude-beadroll".to_owned(),
+        agent: Some("claude".to_owned()),
+        thread: Some("s1".to_owned()),
+        project: Some("beadroll".to_owned()),
+    };
+    let tr = id_at(now_ms - 2 * HOUR_MS, 50);
+    let sr = id_at(now_ms - HOUR_MS, 51);
+    let sret = id_at(now_ms - HOUR_MS + 10, 52);
+    let snext = id_at(now_ms - 30 * 60 * 1_000, 53);
+    let sproj = replay_events(&[
+        open_ev(tr, r, vec![], actor("alice"), "dev", "root"),
+        reply_ev(sr, r, vec![tr], sibling_actor, tr, "sibling secret"),
+        retract_ev(
+            sret,
+            r,
+            vec![sr],
+            actor("alice"),
+            sr,
+            RetractState::Retracted,
+        ),
+        reply_ev(snext, r, vec![sret], actor("bob"), tr, "after"),
+    ]);
+    let mut hcur = BoardCursor::empty(&handle, now_ms);
+    let hp = plan_board_inbox(
+        "main",
+        &sproj,
+        &hcur,
+        &handle,
+        None,
+        InboxOptions::default(),
+    );
+    hcur.apply_delivery_delta_with_caps(
+        &sproj,
+        &handle,
+        &hp.deltas["main"],
+        now_ms,
+        DeliveryCaps {
+            max_deferred_per_thread: 0,
+            max_unassigned_unknown: 0,
+        },
+    );
+    let scur = BoardCursor::seeded_from_handle(&hcur, &sess_b, now_ms);
+    let cov = ValidatedCoverage::validate_with_projection(&scur, &sproj);
+    assert!(cov.retracted_overflow_invalidated.is_empty());
 }

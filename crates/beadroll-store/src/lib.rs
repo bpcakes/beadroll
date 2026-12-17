@@ -23,8 +23,8 @@ mod view;
 mod workspace;
 
 pub use actor::{
-    Actor, BoundedPs, EnvPs, Holder, Label, OtherThreads, detect_actor, nearest_harness,
-    nearest_harness_bounded, nearest_harness_in_env, run_ps_bounded, run_ps_in_env,
+    Actor, EnvPs, Holder, Label, OtherThreads, detect_actor, nearest_harness,
+    nearest_harness_in_env, run_ps_in_env,
 };
 pub use beadroll_core::configuration::Configuration;
 pub use boards::{

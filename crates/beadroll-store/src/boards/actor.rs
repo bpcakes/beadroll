@@ -8,9 +8,7 @@ use beadroll_git::{Cancel, Deadline, Env};
 
 use crate::actor::detect_harness_env;
 use crate::error::Error;
-use crate::project::{
-    MAX_HANDLE_BYTES, current_project, current_project_for_agent, slugify_project,
-};
+use crate::project::{MAX_HANDLE_BYTES, slugify_project, try_current_project_for_agent};
 use crate::settings::Settings;
 
 const MAX_AGENT_PREFIX_BYTES: usize = MAX_HANDLE_BYTES - 9;
@@ -150,7 +148,7 @@ fn derive_agent_identity(
     agent: String,
     detected_thread: Option<String>,
 ) -> Result<BoardIdentity, Error> {
-    let project = resolve_best_effort_project(settings, options.explicit_project, Some(&agent))?;
+    let project = resolve_agent_project(settings, options.explicit_project, &agent)?;
     let handle = match project.as_deref() {
         Some(slug) => {
             let candidate = format!("{agent}-{slug}");
@@ -396,6 +394,21 @@ fn resolve_human_default_handle(
     ))
 }
 
+fn resolve_agent_project(
+    settings: &Settings,
+    explicit_project: Option<&str>,
+    agent: &str,
+) -> Result<Option<String>, Error> {
+    settings.git.check()?;
+    let max_slug = MAX_HANDLE_BYTES.saturating_sub(agent.len().saturating_add(1));
+    if let Some(explicit) = explicit_project {
+        return Ok(slugify_project(explicit, max_slug));
+    }
+    // Agent handle derivation depends on the project slug: propagate both cancellation and
+    // deadline expiry rather than silently falling back to <agent>-<store_replica>.
+    try_current_project_for_agent(settings, settings.git.deadline(), Some(agent))
+}
+
 fn resolve_best_effort_project(
     settings: &Settings,
     explicit_project: Option<&str>,
@@ -409,11 +422,10 @@ fn resolve_best_effort_project(
     if let Some(explicit) = explicit_project {
         return Ok(slugify_project(explicit, max_slug));
     }
-    let deadline = settings.git.deadline();
-    let found = match agent {
-        Some(agent) => current_project_for_agent(settings, deadline, Some(agent)),
-        None => current_project(settings, deadline),
-    };
-    settings.git.check_cancel()?;
-    Ok(found)
+    match try_current_project_for_agent(settings, settings.git.deadline(), agent) {
+        Ok(found) => Ok(found),
+        Err(Error::Cancelled) => Err(Error::Cancelled),
+        Err(Error::Timeout) => Ok(None),
+        Err(err) => Err(err),
+    }
 }

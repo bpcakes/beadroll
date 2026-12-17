@@ -56,7 +56,10 @@ pub fn load_board_cursor_locked(
     )
 }
 
-pub fn save_board_cursor_locked(lock: &BoardWsLock<'_>, cursor: &BoardCursor) -> Result<(), Error> {
+pub fn save_board_cursor_locked(
+    lock: &BoardWsLock<'_>,
+    cursor: &BoardCursor,
+) -> Result<BoardCursor, Error> {
     let file_name = format!("{}.json", beadroll_core::board::caller_hash(&cursor.caller));
     let target_hint = cursors_dir(lock.store()).join(&file_name);
     cursor.validate().map_err(|err| {
@@ -65,7 +68,7 @@ pub fn save_board_cursor_locked(lock: &BoardWsLock<'_>, cursor: &BoardCursor) ->
             target_hint.display()
         ))
     })?;
-    let bytes = cursor
+    let (persisted, bytes) = cursor
         .encode_bounded(MAX_BOARD_CURSOR_BYTES as usize)
         .map_err(|err| {
             Error::Config(format!(
@@ -86,7 +89,8 @@ pub fn save_board_cursor_locked(lock: &BoardWsLock<'_>, cursor: &BoardCursor) ->
         &bytes,
         MAX_BOARD_CURSOR_BYTES,
         failpoints,
-    )
+    )?;
+    Ok(persisted)
 }
 
 /// Commit a planned inbox delivery under `ws.lock`.
@@ -135,11 +139,11 @@ pub fn commit_board_inbox_delivery_with_caps_locked(
         None => seed_cursor.clone(),
     };
     cursor.apply_delivery_delta_with_caps(projection, caller, delta, now_ms, caps);
-    save_board_cursor_locked(lock, &cursor)?;
+    let persisted = save_board_cursor_locked(lock, &cursor)?;
     // Throttled best-effort pruning: never fail an already-committed delivery or parse all
     // cursor files on every commit.
     let _ = maybe_prune_stale_session_cursors_locked(lock, now_ms);
-    Ok(cursor)
+    Ok(persisted)
 }
 
 fn maybe_prune_stale_session_cursors_locked(
@@ -151,8 +155,10 @@ fn maybe_prune_stale_session_cursors_locked(
     else {
         return Ok(0);
     };
-    if let Some(last_ms) = read_last_prune_ms(&dir_fd, &dir_path)
-        && now_ms.saturating_sub(last_ms) < PRUNE_INTERVAL_MS
+    // Clock-backward safe throttle: treat a future-dated stamp (last_ms > now_ms) as stale.
+    if let Some(last_ms) = read_last_prune_ms(&dir_fd)
+        && last_ms <= now_ms
+        && now_ms - last_ms < PRUNE_INTERVAL_MS
     {
         return Ok(0);
     }
@@ -204,6 +210,10 @@ fn prune_in_pinned_dir(
         if !cursor.caller.starts_with("session:") {
             continue;
         }
+        let expected_name = format!("{}.json", beadroll_core::board::caller_hash(&cursor.caller));
+        if name != expected_name {
+            continue;
+        }
         if now_ms.saturating_sub(cursor.last_used_ms) <= SESSION_CURSOR_MAX_AGE_MS {
             continue;
         }
@@ -231,7 +241,7 @@ fn prune_in_pinned_dir(
     Ok(removed)
 }
 
-fn read_last_prune_ms(dir_fd: &OwnedFd, dir_path: &Path) -> Option<u64> {
+fn read_last_prune_ms(dir_fd: &OwnedFd) -> Option<u64> {
     let fd = rustix::fs::openat(
         dir_fd,
         LAST_PRUNE_FILE,
@@ -248,7 +258,6 @@ fn read_last_prune_ms(dir_fd: &OwnedFd, dir_path: &Path) -> Option<u64> {
     file.take(MAX_PRUNE_STAMP_BYTES)
         .read_to_string(&mut text)
         .ok()?;
-    let _ = dir_path;
     text.trim().parse::<u64>().ok()
 }
 

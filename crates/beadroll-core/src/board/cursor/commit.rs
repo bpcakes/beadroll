@@ -7,7 +7,7 @@ use super::baseline::{
 use super::inbox::classify_standalone_await_op;
 use super::{
     BoardCaller, BoardCursor, DEFAULT_MAX_DEFERRED_PER_THREAD, DEFAULT_MAX_UNASSIGNED_UNKNOWN,
-    HeadRef, ThreadContext,
+    ThreadContext,
 };
 use crate::board::ancestry::PlacedKind;
 use crate::board::awaiting::AwaitOpKind;
@@ -32,7 +32,6 @@ impl Default for DeliveryCaps {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ThreadDeliveryDelta {
-    pub delivered_heads: Vec<HeadRef>,
     pub delivered_events: Vec<(EventId, Digest128)>,
 }
 
@@ -74,12 +73,23 @@ impl BoardCursor {
     ) {
         let ancestry = fresh_proj.ancestry();
         self.last_used_ms = self.last_used_ms.max(now_ms);
-        let pre = ValidatedCoverage::validate_with_projection(self, fresh_proj, caller);
+        let pre = ValidatedCoverage::validate_with_projection(self, fresh_proj);
         self.baseline_heads = head_refs_from_ids(ancestry, &pre.baseline);
-        clear_invalidated_overflows(self, fresh_proj, &pre);
+        clear_invalidated_overflows(self, &pre);
 
-        // Reclassify upgraded unknown entries BEFORE applying delivery removals so an event
-        // moved across threads by a fork cannot be reinserted after delivery removes it.
+        // Normalize every existing thread's heads to its validated coverage BEFORE removing
+        // cross-thread deferred exceptions, so a temporarily invalid head in another thread can
+        // never survive and later resurrect to swallow an event whose exception was removed.
+        for (&tid, tc) in &mut self.threads {
+            tc.heads = head_refs_from_ids(ancestry, pre.thread_heads(tid));
+            if tc.heads.is_empty() {
+                tc.retracted_overflow_digest = None;
+                tc.unknown_overflow_digest = None;
+            }
+        }
+
+        // Reclassify upgraded or newly-targeted unknown entries BEFORE applying delivery removals
+        // so an event moved across threads by a fork cannot be reinserted after delivery removes it.
         reclassify_upgraded_unknowns(self, fresh_proj, caller);
 
         let verified_by_thread: BTreeMap<EventId, BTreeSet<EventId>> = delta
@@ -117,8 +127,8 @@ impl BoardCursor {
 
         for (&thread_uid, verified_delivered) in &verified_by_thread {
             // Recompute maximal surviving heads directly from verified_delivered: because
-            // ancestry_digest is transitive, verified_delivered is always a downward-closed
-            // prefix, so trimming a leaf preserves unchanged delivered ancestors cleanly.
+            // ancestry_digest is transitive, verified_delivered is downward-closed within the
+            // delivered prefix, so trimming a leaf preserves unchanged delivered ancestors.
             let surviving_delivered = maximal_ids(ancestry, verified_delivered.iter().copied());
             if surviving_delivered.is_empty() {
                 continue;
@@ -148,7 +158,7 @@ impl BoardCursor {
             );
         }
 
-        enforce_caps(self, fresh_proj, caller, caps);
+        enforce_caps(self, fresh_proj, caps);
     }
 }
 
@@ -184,22 +194,20 @@ fn record_passed_over_events(
                 tc.deferred_retracted.insert(msg_uid);
             }
         }
-        if ctx.pre.unassigned_overflow_invalidated
-            || ctx.pre.unknown_overflow_invalidated.contains(&thread_uid)
-        {
-            let tctx = ThreadContext::for_thread(ctx.proj, thread, ctx.caller, None);
-            for op in &thread.await_ops {
-                if verified_delivered.contains(&op.event_id)
-                    || ctx.pre.covers(ancestry, thread_uid, op.event_id)
-                    || !surviving_delivered
-                        .iter()
-                        .any(|&h| ancestry.reaches_or_eq(h, op.event_id))
-                {
-                    continue;
-                }
-                if classify_standalone_await_op(thread, op, ctx.caller, tctx).is_some() {
-                    tc.deferred_unknown.insert(op.event_id);
-                }
+        // Unconditionally capture any newly passed-over standalone thread_await op that became
+        // actionable between plan and commit (e.g. via concurrent answer retraction or ask).
+        let tctx = ThreadContext::for_thread(ctx.proj, thread, ctx.caller, None);
+        for op in &thread.await_ops {
+            if verified_delivered.contains(&op.event_id)
+                || ctx.pre.covers(ancestry, thread_uid, op.event_id)
+                || !surviving_delivered
+                    .iter()
+                    .any(|&h| ancestry.reaches_or_eq(h, op.event_id))
+            {
+                continue;
+            }
+            if classify_standalone_await_op(thread, op, ctx.caller, tctx).is_some() {
+                tc.deferred_unknown.insert(op.event_id);
             }
         }
     }
@@ -229,12 +237,7 @@ fn record_passed_over_events(
     }
 }
 
-fn clear_invalidated_overflows(
-    cursor: &mut BoardCursor,
-    fresh_proj: &BoardProjection,
-    pre: &ValidatedCoverage,
-) {
-    let ancestry = fresh_proj.ancestry();
+fn clear_invalidated_overflows(cursor: &mut BoardCursor, pre: &ValidatedCoverage) {
     if pre.unassigned_overflow_invalidated {
         cursor.unassigned_unknown_overflow_digest = None;
         for tc in cursor.threads.values_mut() {
@@ -244,36 +247,25 @@ fn clear_invalidated_overflows(
         }
         return;
     }
-    let mut strip_baseline_reaching = BTreeSet::new();
     for &tid in &pre.retracted_overflow_invalidated {
         if let Some(tc) = cursor.threads.get_mut(&tid) {
             tc.heads.clear();
             tc.retracted_overflow_digest = None;
-        }
-        if let Some(thread) = fresh_proj.thread(tid) {
-            strip_baseline_reaching.extend(thread.message_order.iter().copied());
+            tc.unknown_overflow_digest = None;
         }
     }
     for &tid in &pre.unknown_overflow_invalidated {
         if let Some(tc) = cursor.threads.get_mut(&tid) {
             tc.heads.clear();
+            tc.retracted_overflow_digest = None;
             tc.unknown_overflow_digest = None;
         }
-        if let Some(thread) = fresh_proj.thread(tid) {
-            strip_baseline_reaching.extend(thread.message_order.iter().copied());
-        }
-    }
-    if !strip_baseline_reaching.is_empty() {
-        cursor.baseline_heads.retain(|head| {
-            !strip_baseline_reaching
-                .iter()
-                .any(|&id| ancestry.reaches_or_eq(head.id, id))
-        });
     }
 }
 
 enum UpgradedAction {
     KeepInPlace,
+    MoveToUnassigned,
     MoveToThreadUnknown(EventId),
     MoveToThreadRetracted(EventId),
     Prune,
@@ -292,8 +284,11 @@ fn classify_upgraded_id(
             UpgradedAction::Prune
         };
     };
-    if matches!(node.kind, PlacedKind::Flaw { .. }) {
-        return UpgradedAction::KeepInPlace;
+    if let PlacedKind::Flaw { target } = node.kind {
+        return match resolve_flaw_thread(fresh_proj, target) {
+            Some(tid) => UpgradedAction::MoveToThreadUnknown(tid),
+            None => UpgradedAction::MoveToUnassigned,
+        };
     }
     if let Some(msg) = fresh_proj.message(event_id) {
         if caller.owns(&msg.actor) {
@@ -336,7 +331,7 @@ fn reclassify_upgraded_unknowns(
     let unassigned: Vec<EventId> = cursor.unassigned_unknown.iter().copied().collect();
     for id in unassigned {
         match classify_upgraded_id(fresh_proj, caller, id) {
-            UpgradedAction::KeepInPlace => {}
+            UpgradedAction::KeepInPlace | UpgradedAction::MoveToUnassigned => {}
             UpgradedAction::MoveToThreadUnknown(tid) => {
                 cursor.unassigned_unknown.remove(&id);
                 cursor
@@ -371,6 +366,12 @@ fn reclassify_upgraded_unknowns(
         for id in unknowns {
             match classify_upgraded_id(fresh_proj, caller, id) {
                 UpgradedAction::KeepInPlace => {}
+                UpgradedAction::MoveToUnassigned => {
+                    if let Some(tc) = cursor.threads.get_mut(&thread_uid) {
+                        tc.deferred_unknown.remove(&id);
+                    }
+                    cursor.unassigned_unknown.insert(id);
+                }
                 UpgradedAction::MoveToThreadUnknown(tid) => {
                     if tid != thread_uid {
                         if let Some(tc) = cursor.threads.get_mut(&thread_uid) {
@@ -408,10 +409,12 @@ fn reclassify_upgraded_unknowns(
 pub(super) fn enforce_caps(
     cursor: &mut BoardCursor,
     projection: &BoardProjection,
-    caller: &BoardCaller,
     caps: DeliveryCaps,
 ) {
-    let post = ValidatedCoverage::validate(cursor, projection.ancestry());
+    // Pass 1: apply per-thread cap reductions and clear heads/digests cleanly before recomputing
+    // any digests, so Pass 2 always hashes against final post-mutation coverage.
+    let mut need_ret_digest = BTreeSet::new();
+    let mut need_unk_digest = BTreeSet::new();
     for (&thread_uid, tc) in &mut cursor.threads {
         if tc.retracted_overflow_digest.is_some()
             || tc.deferred_retracted.len() > caps.max_deferred_per_thread
@@ -425,14 +428,14 @@ pub(super) fn enforce_caps(
                 tc.deferred_retracted.clear();
                 tc.heads.clear();
                 tc.retracted_overflow_digest = None;
-            } else {
-                tc.retracted_overflow_digest = Some(digest_thread_retracted(
-                    &post, projection, caller, thread_uid,
-                ));
+                tc.unknown_overflow_digest = None;
+            } else if !tc.heads.is_empty() {
+                need_ret_digest.insert(thread_uid);
             }
         }
-        if tc.unknown_overflow_digest.is_some()
-            || tc.deferred_unknown.len() > caps.max_deferred_per_thread
+        if !tc.heads.is_empty()
+            && (tc.unknown_overflow_digest.is_some()
+                || tc.deferred_unknown.len() > caps.max_deferred_per_thread)
         {
             tc.deferred_unknown.retain(|&id| {
                 projection
@@ -443,19 +446,41 @@ pub(super) fn enforce_caps(
             if tc.deferred_unknown.len() > caps.max_deferred_per_thread {
                 tc.deferred_unknown.clear();
                 tc.heads.clear();
+                tc.retracted_overflow_digest = None;
                 tc.unknown_overflow_digest = None;
+                need_ret_digest.remove(&thread_uid);
             } else {
-                tc.unknown_overflow_digest =
-                    Some(digest_thread_flaws(&post, projection, thread_uid));
+                need_unk_digest.insert(thread_uid);
             }
         }
+        if tc.heads.is_empty() {
+            tc.retracted_overflow_digest = None;
+            tc.unknown_overflow_digest = None;
+            need_ret_digest.remove(&thread_uid);
+            need_unk_digest.remove(&thread_uid);
+        }
     }
-    if cursor.unassigned_unknown_overflow_digest.is_some()
+    cursor.threads.retain(|_, tc| !tc.is_empty());
+
+    // Pass 2: compute fresh post-mutation coverage once and update all active overflow digests.
+    let post = ValidatedCoverage::validate(cursor, projection.ancestry());
+    for (&thread_uid, tc) in &mut cursor.threads {
+        if need_ret_digest.contains(&thread_uid) {
+            tc.retracted_overflow_digest =
+                Some(digest_thread_retracted(&post, projection, thread_uid));
+        }
+        if need_unk_digest.contains(&thread_uid) {
+            tc.unknown_overflow_digest = Some(digest_thread_flaws(&post, projection, thread_uid));
+        }
+    }
+    if cursor.threads.values().all(|tc| tc.heads.is_empty()) {
+        cursor.unassigned_unknown.clear();
+        cursor.unassigned_unknown_overflow_digest = None;
+    } else if cursor.unassigned_unknown_overflow_digest.is_some()
         || cursor.unassigned_unknown.len() > caps.max_unassigned_unknown
     {
         cursor.unassigned_unknown.clear();
         cursor.unassigned_unknown_overflow_digest =
             Some(digest_unassigned_flaws(&post, projection));
     }
-    cursor.threads.retain(|_, tc| !tc.is_empty());
 }

@@ -394,4 +394,69 @@ fn automatic_session_cursor_pruning_throttles_to_once_per_day() {
             .join(cursor_file_name(&sess_stale_2))
             .exists()
     );
+
+    // Non-canonical JSON filename (backup.json) MUST NOT be deleted by pruning, and a future-dated
+    // .last-prune stamp MUST NOT suppress pruning after clock rollback.
+    let backup = cursors_dir(&store).join("backup.json");
+    let stale_bytes = beadroll_core::board::BoardCursor::empty(&sess_stale_1, base_ms)
+        .encode()
+        .unwrap();
+    std::fs::write(&backup, stale_bytes).unwrap();
+    save_board_cursor_locked(
+        &lock,
+        &beadroll_core::board::BoardCursor::empty(&sess_stale_2, base_ms),
+    )
+    .unwrap();
+    let future_stamp = (plus_24h + 365 * DAY_MS).to_string();
+    std::fs::write(cursors_dir(&store).join(".last-prune"), future_stamp).unwrap();
+    commit_board_inbox_delivery_locked(&lock, &proj, &georg, &seed, &delta, plus_24h).unwrap();
+    assert!(backup.exists(), "unrelated JSON file must never be pruned");
+    assert!(
+        !cursors_dir(&store)
+            .join(cursor_file_name(&sess_stale_2))
+            .exists(),
+        "future-dated .last-prune must be treated as stale"
+    );
+}
+
+#[test]
+fn empty_delta_commit_persists_seeded_baseline_for_unrendered_board() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_settings, store) = setup_board_store(&tmp);
+    let t0 = 100 * DAY_MS;
+    let (t1, _t2) = append_two_threads(&store, t0);
+    let proj = load_board_projection_readonly(&store).unwrap();
+    let georg = BoardCaller::by_handle("georg").unwrap();
+
+    // Multi-board plan where "team" gets an empty delta (e.g. another board filled --limit),
+    // yet plan.deltas still contains "team" so committing it persists the t0 creation baseline.
+    let seed = load_board_cursor_readonly(&store, &proj, &georg, t0).unwrap();
+    let plan = beadroll_core::board::plan_multi_board_inbox(
+        &[beadroll_core::board::BoardInboxInput {
+            board_alias: "team",
+            projection: &proj,
+            cursor: &seed,
+            caller: &georg,
+        }],
+        None,
+        InboxOptions::default(),
+    );
+    assert!(plan.deltas.contains_key("team"));
+
+    let lock = store.lock_ws(Deadline::Never, None).unwrap();
+    let empty_delta = beadroll_core::board::BoardInboxDelta::default();
+    commit_board_inbox_delivery_locked(&lock, &proj, &georg, &seed, &empty_delta, t0).unwrap();
+
+    // Two days later, t1 (from t0 - 1h) MUST still be unseen instead of re-seeded into baseline!
+    let t0_plus_2d = t0 + 2 * DAY_MS;
+    let reloaded = load_board_cursor_locked(&lock, &proj, &georg, t0_plus_2d).unwrap();
+    let later = plan_board_inbox(
+        "team",
+        &proj,
+        &reloaded,
+        &georg,
+        None,
+        InboxOptions::default(),
+    );
+    assert!(later.items.iter().any(|i| i.event_id == t1));
 }
