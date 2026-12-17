@@ -1,6 +1,8 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap};
 
+use indexmap::IndexMap;
+
 use crate::id::EventId;
 use crate::journal::{Event, SettledJournal};
 use crate::state::EventIndex;
@@ -52,6 +54,7 @@ pub(crate) struct Order {
     causes: Lists,
 }
 
+#[derive(Default)]
 struct Lists {
     starts: Vec<usize>,
     items: Vec<EventIndex>,
@@ -59,6 +62,88 @@ struct Lists {
 
 pub(crate) fn position(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+const RECENT_WRITERS: usize = 8;
+const MISS_LIMIT: usize = 8;
+
+#[derive(Default)]
+struct Recent {
+    writers: [usize; RECENT_WRITERS],
+    positions: [usize; RECENT_WRITERS],
+    next: usize,
+    misses: usize,
+}
+
+impl Recent {
+    fn new(writers: usize) -> Self {
+        Self {
+            misses: if writers > RECENT_WRITERS {
+                MISS_LIMIT
+            } else {
+                0
+            },
+            ..Self::default()
+        }
+    }
+
+    fn remember(&mut self, replica: &str, at: usize) -> usize {
+        // Interned strings make the address a cheap hint. The event ID still decides.
+        let key = replica.as_ptr().addr();
+        if let Some(slot) = self.writers.iter().position(|&writer| writer == key)
+            && let Some(prior) = self.positions.get_mut(slot)
+        {
+            return std::mem::replace(prior, at);
+        }
+        let slot = self.next % self.writers.len();
+        if let (Some(writer), Some(prior)) =
+            (self.writers.get_mut(slot), self.positions.get_mut(slot))
+        {
+            *writer = key;
+            *prior = at;
+        }
+        self.next = (slot + 1) % self.writers.len();
+        at.saturating_sub(1)
+    }
+
+    fn extend(
+        &mut self,
+        events: &IndexMap<EventId, Event>,
+        deps: &[EventId],
+        prior: Option<usize>,
+        out: &mut Vec<EventIndex>,
+    ) {
+        if let (Some(at), [dep]) = (prior, deps) {
+            let found = resolve_at(events, dep, at);
+            if found == Some(at) {
+                self.misses = self.misses.saturating_sub(1);
+            } else {
+                self.misses += 1;
+            }
+            if let Some(at) = found {
+                out.push(EventIndex::from_index(at));
+            }
+        } else {
+            let held = deps.iter().filter_map(|dep| events.get_index_of(dep));
+            out.extend(held.map(EventIndex::from_index));
+        }
+    }
+
+    fn prior(&mut self, event: &Event, at: usize) -> Option<usize> {
+        (self.misses < MISS_LIMIT).then(|| self.remember(event.replica(), at))
+    }
+}
+
+// The map stays fixed during ordering and clock construction. Only a full key match counts.
+pub(crate) fn resolve_at(
+    events: &IndexMap<EventId, Event>,
+    id: &EventId,
+    at: usize,
+) -> Option<usize> {
+    match events.get_index(at) {
+        Some((key, _)) if key == id => Some(at),
+        _ => events.get_index_of(id),
+    }
 }
 
 impl Lists {
@@ -100,10 +185,7 @@ impl Lists {
 
 impl Order {
     pub(crate) fn forget_causes(&mut self) {
-        self.causes = Lists {
-            starts: Vec::new(),
-            items: Vec::new(),
-        };
+        self.causes = Lists::default();
     }
 
     pub(crate) fn causes(&self, at: usize) -> &[EventIndex] {
@@ -117,8 +199,21 @@ impl Order {
     }
 
     pub(crate) fn with_frontier(journal: SettledJournal<'_>) -> (Self, Vec<EventId>) {
-        let (order, dependents) = Self::of(journal);
         let events = journal.events();
+        if journal.quarantined().is_empty() && events.values().all(|e| e.deps().is_empty()) {
+            // With no edges the ready queue and both frontiers contain every event.
+            let mut ready: Vec<_> = events.keys().copied().zip(0..).collect();
+            ready.sort_unstable();
+            let (heads, ordered) = ready.into_iter().unzip();
+            let order = Order {
+                ordered,
+                pending: Vec::new(),
+                loose: false,
+                causes: Lists::default(),
+            };
+            return (order, heads);
+        }
+        let (order, dependents) = Self::of(journal);
         if !order.shared_frontier(journal) {
             drop(dependents);
             let heads = journal.placed_frontier(&order.ordered);
@@ -158,22 +253,25 @@ impl Order {
                     .any(|dep| variants.iter().all(|variant| variant.deps().contains(dep))),
             }
         });
+        let mut recent = Recent::new(journal.order().len());
+        let quarantined = journal.quarantined();
         for (index, event) in events.values().enumerate() {
             causes.starts.push(causes.items.len());
-            let listed = journal.quarantined().contains_key(&event.id());
-            let deps = if listed {
-                settled_deps(journal, event)
+            let settled;
+            let deps = if !quarantined.is_empty() && quarantined.contains_key(&event.id()) {
+                settled = settled_deps(journal, event);
+                &settled[..]
             } else {
-                Vec::new()
+                event.deps()
             };
-            let deps = if listed { &deps[..] } else { event.deps() };
             if let Some(count) = waiting.get_mut(index) {
                 *count = i64::try_from(deps.len()).unwrap_or(i64::MAX);
             }
-            let held = deps.iter().filter_map(|dep| events.get_index_of(dep));
-            causes.items.extend(held.map(EventIndex::from_index));
+            let prior = recent.prior(event, index);
             if deps.is_empty() {
                 ready.push(Reverse((event.id(), index)));
+            } else {
+                recent.extend(events, deps, prior, &mut causes.items);
             }
         }
         causes.starts.push(causes.items.len());
@@ -229,5 +327,108 @@ impl Order {
             causes,
         };
         (order, dependents)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    #[test]
+    fn interned_writers_reuse_slots_across_interleaved_events() {
+        let writers: [Arc<str>; 2] = [Arc::from("0000000a"), Arc::from("0000000b")];
+        let mut events = IndexMap::new();
+        for n in 0..64 {
+            let id = EventId::from_u128(n);
+            let writer = Arc::clone(&writers[n as usize % writers.len()]);
+            events.insert(id, Event::applied(id, Box::default(), writer, None));
+        }
+        let mut steady = Recent::new(writers.len());
+        let mut steady_out = Vec::new();
+        for (i, event) in events.values().enumerate() {
+            let prior = steady.prior(event, i);
+            if i < writers.len() {
+                assert_eq!(prior, Some(i.saturating_sub(1)));
+            } else {
+                let own_prev = i - writers.len();
+                assert_eq!(prior, Some(own_prev));
+                let dep = EventId::from_u128(own_prev as u128);
+                steady.extend(&events, &[dep], prior, &mut steady_out);
+                assert_eq!(steady_out.last(), Some(&EventIndex::from_index(own_prev)));
+                assert_eq!(steady.misses, 0);
+            }
+        }
+        assert_eq!(steady.next, writers.len());
+    }
+
+    #[test]
+    fn frequent_cross_writer_dependencies_recover_on_hits_and_stop_at_limit() {
+        let writer: Arc<str> = Arc::from("0000000a");
+        let events: IndexMap<_, _> = (0..64)
+            .map(|n| {
+                let id = EventId::from_u128(n);
+                (
+                    id,
+                    Event::applied(id, Box::default(), Arc::clone(&writer), None),
+                )
+            })
+            .collect();
+        let mut recent = Recent::new(1);
+        let mut actual = Vec::new();
+        let mut expected = Vec::new();
+        let mut saw_decay = false;
+        let mut cutoff = None;
+        for (i, event) in events.values().enumerate() {
+            let dep = EventId::from_u128(if i % 4 == 1 { i as u128 - 1 } else { 63 });
+            let before = recent.misses;
+            let prior = recent.prior(event, i);
+            if prior.is_none() {
+                cutoff.get_or_insert(i);
+            } else if i > 0 {
+                assert_eq!(prior, Some(i - 1));
+                assert_eq!(recent.next, 1);
+            }
+            recent.extend(&events, &[dep], prior, &mut actual);
+            if prior.is_some() && i % 4 == 1 && before > 0 {
+                assert_eq!(recent.misses, before - 1);
+                saw_decay = true;
+            }
+            expected.push(EventIndex::from_index(events.get_index_of(&dep).unwrap()));
+            assert_eq!(actual, expected);
+        }
+        assert!(saw_decay);
+        assert_eq!(cutoff, Some(16));
+        assert_eq!(recent.misses, MISS_LIMIT);
+        let mut wide = Recent::new(RECENT_WRITERS + 1);
+        assert!(wide.prior(events.values().next().unwrap(), 0).is_none());
+    }
+
+    #[test]
+    fn recent_positions_resolve_exactly_after_eviction_and_on_missing_or_mismatched_ids() {
+        let mut events = IndexMap::new();
+        for n in 0..96 {
+            let id = EventId::from_u128(n * 7 % 96);
+            events.insert(id, Event::applied(id, Box::default(), "a".into(), None));
+        }
+        let mut recent = Recent::default();
+        for n in 0..96 {
+            let id = EventId::from_u128(n << 64 | n);
+            events.insert(id, Event::applied(id, Box::default(), "a".into(), None));
+        }
+        let writers: Vec<_> = (0..13).map(|i| format!("{i:08x}")).collect();
+        for (i, writer) in writers.iter().enumerate() {
+            recent.remember(writer, i);
+            assert_eq!(recent.remember(writer, i + 1), i);
+        }
+        for at in 0..events.len() {
+            let prior = recent.remember(&writers[at % writers.len()], at);
+            for n in 0..128 {
+                for key in [EventId::from_u128(n), EventId::from_u128(n << 64 | n)] {
+                    assert_eq!(resolve_at(&events, &key, prior), events.get_index_of(&key));
+                }
+            }
+        }
     }
 }
