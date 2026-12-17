@@ -5,6 +5,10 @@ on:
     paths:
       - .github/workflows/lean.yml
       - proofs/**
+      - crates/beadroll-core/src/query.rs
+      - crates/beadroll/src/commands/list.rs
+      - crates/beadroll/src/commands/select.rs
+      - crates/beadroll/src/commands/next.rs
       - crates/beadroll-core/src/event/envelope.rs
       - crates/beadroll-core/src/id.rs
       - crates/beadroll-core/src/order.rs
