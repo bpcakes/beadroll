@@ -144,9 +144,9 @@ labels (or `dim=` to clear the dimension): it emits `label_remove` for seen
 `dim:*` labels, `label_add` for `dim:value`, and an optional comment in one
 transaction and one publish without overwriting concurrent unrelated labels.
 Concurrent `set-state` writes to different values of the same dimension keep
-both labels on replay; `bead lint` surfaces multi-value dimension drift (and,
-when `lint_closed_dimensions` is set in `.beadroll.json`, configured dimension
-labels left on closed issues).
+both labels on replay; `bead lint` surfaces multi-value dimension drift (scoped
+by `exclusive_dimensions` when configured in `.beadroll.json`) and, when
+`lint_closed_dimensions` is configured, dimension labels left on closed issues.
 
 `bead recap` works from any directory and reads all local trackers without
 syncing. The first recap shows the last 24 hours. Terminal output marks
@@ -468,21 +468,30 @@ adopts the published tracker automatically (`moved.json`). If refs were not
 copied during a move, republish from a machine that holds the store with
 `BEAD_WORKSPACE=ID bead sync --remote origin`.
 
-For a coordination remote other than `origin` (or `"where": false`,
-`"ready_exclude_labels"`, or `"lint_closed_dimensions"`), create a tracked
-configuration and commit `.beadroll.json` on the default branch:
+For a coordination remote other than `origin` (or `"where": false`), create a
+tracked configuration and commit `.beadroll.json` on the default branch:
 
 ```sh
 bead init --tracked --remote NAME_OR_URL
 ```
 
-Optional `.beadroll.json` policy keys:
+You can also add optional policy keys directly to `.beadroll.json` (and commit
+the file on the default branch so all worktrees and clones share it):
 
 - `"ready_exclude_labels"`: list of label patterns (supporting `*` and `?`,
   for example `["waiting:*"]`) excluded by default from `ready`, `claim --next`,
   and `prime`. Pass `--include-excluded` to override. `ready`, `prime`, and
   `claim --next` (when no unexcluded ready work remains) visibly report how many
-  ready issues were hidden in both human and `--json` output.
+  ready issues were hidden: human output notes the excluded count on stdout,
+  `prime --json` includes `ready_excluded_count` and `ready_exclude_labels`,
+  and `ready --json` / `claim --next --json` keep their array stdout contract
+  while emitting a structured `{"warning": {"code": "READY_EXCLUDED",
+  "message", "ready_excluded_count", "ready_exclude_labels", "hint"}}` document
+  on stderr whenever ready issues are hidden.
+- `"exclusive_dimensions"`: optional list of dimension names (for example
+  `["waiting", "stage"]`) that `bead lint` checks for multi-value drift on
+  active issues. When omitted, `bead lint` checks all `dim:value` namespaces
+  (excluding `scheme://...` URLs); pass `[]` to disable multi-value checks.
 - `"lint_closed_dimensions"`: list of dimension names (for example
   `["waiting"]`) that `bead lint` flags when still present on closed issues.
 

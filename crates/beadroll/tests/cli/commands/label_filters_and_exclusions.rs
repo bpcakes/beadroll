@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, git, json, json_find, json_ids, json_line};
+use beadroll_test_support::{Json, Machine, git, json, json_find, json_ids, json_line, parse_json};
 
 use super::fixtures::local_tracker;
 
@@ -14,6 +14,10 @@ fn sorted_refs(ids: &[&str]) -> Vec<String> {
 fn write_config(machine: &Machine, body: &Json) {
     let path = machine.checkout().join(".beadroll.json");
     std::fs::write(&path, format!("{}\n", json_line(body))).expect("write .beadroll.json");
+}
+
+fn excluded_warning(stderr: &str) -> Json {
+    parse_json(stderr).expect("structured READY_EXCLUDED warning JSON on stderr")
 }
 
 #[test]
@@ -109,6 +113,7 @@ fn wildcard_and_label_any_filters_work_consistently_across_list_ready_search_and
 }
 
 struct ExcludedFixture {
+    epic: String,
     waiting_one: String,
     waiting_two: String,
     active: String,
@@ -116,7 +121,11 @@ struct ExcludedFixture {
 }
 
 fn setup_ready_exclusions(machine: &Machine) -> ExcludedFixture {
-    let waiting_one = machine.create_with("Waiting on owner", &["-p", "0", "-l", "waiting:owner"]);
+    let epic = machine.create_with("Tracked epic", &["-t", "epic", "-p", "1"]);
+    let waiting_one = machine.create_with(
+        "Waiting on owner",
+        &["-p", "0", "-l", "waiting:owner", "--parent", &epic],
+    );
     let waiting_two =
         machine.create_with("Waiting on client", &["-p", "1", "-l", "waiting:client"]);
     let active = machine.create_with("Actionable task", &["-p", "2", "-l", "backend"]);
@@ -135,6 +144,7 @@ fn setup_ready_exclusions(machine: &Machine) -> ExcludedFixture {
     machine.bead(["close", &closed_waiting, "-r", "finished"]);
     write_config(machine, &json!({ "ready_exclude_labels": ["waiting:*"] }));
     ExcludedFixture {
+        epic,
         waiting_one,
         waiting_two,
         active,
@@ -143,29 +153,37 @@ fn setup_ready_exclusions(machine: &Machine) -> ExcludedFixture {
 }
 
 #[test]
-fn ready_exclude_labels_visibly_reports_hidden_work_and_honors_include_excluded() {
+fn ready_exclude_labels_keeps_array_json_and_emits_structured_stderr_warning() {
     let (_sandbox, a) = crate::tracker("ready-exclude");
     let fx = setup_ready_exclusions(&a);
 
-    let ready_json = a.expect_json(["ready"]);
-    assert_eq!(json_ids(&ready_json["issues"]), [fx.active.as_str()]);
-    assert_eq!(ready_json["excluded_count"].as_i64(), Some(2));
-    assert_eq!(ready_json["excluded_labels"], json!(["waiting:*"]));
+    let ready_run = a.run_json(["ready"]);
+    let ready_json = ready_run.assert_json();
+    assert_eq!(json_ids(&ready_json), [fx.active.as_str()]);
+    let warn = excluded_warning(&ready_run.stderr);
+    assert_eq!(warn["warning"]["code"].as_str(), Some("READY_EXCLUDED"));
+    assert_eq!(warn["warning"]["ready_excluded_count"].as_i64(), Some(2));
+    assert_eq!(
+        warn["warning"]["ready_exclude_labels"],
+        json!(["waiting:*"])
+    );
 
-    let projected = a.expect_json(["ready", "--fields", "id,title"]);
-    assert_eq!(projected["excluded_count"].as_i64(), Some(2));
-    assert_eq!(projected["excluded_labels"], json!(["waiting:*"]));
-    let row = projected["issues"][0].as_object().expect("projected row");
+    let projected_run = a.run_json(["ready", "--fields", "id,title"]);
+    let projected = projected_run.assert_json();
+    let row = projected[0].as_object().expect("projected row");
     assert_eq!(
         row.keys().map(String::as_str).collect::<Vec<_>>(),
         ["id", "title"]
+    );
+    assert_eq!(
+        excluded_warning(&projected_run.stderr)["warning"]["ready_excluded_count"].as_i64(),
+        Some(2)
     );
 
     let ready_human = a.run(["ready"]);
     ready_human.assert_ok();
     assert!(ready_human.stdout.contains(&fx.active));
     assert!(!ready_human.stdout.contains(&fx.waiting_one));
-    assert!(!ready_human.stdout.contains(&fx.waiting_two));
     assert!(
         ready_human
             .stdout
@@ -174,13 +192,13 @@ fn ready_exclude_labels_visibly_reports_hidden_work_and_honors_include_excluded(
         ready_human.stdout
     );
 
-    let ready_override = a.expect_json(["ready", "--include-excluded"]);
+    let override_run = a.run_json(["ready", "--include-excluded"]);
+    let ready_override = override_run.assert_json();
+    assert_eq!(override_run.stderr, "");
     assert_eq!(
-        sorted(json_ids(&ready_override["issues"])),
+        sorted(json_ids(&ready_override)),
         sorted_refs(&[&fx.waiting_one, &fx.waiting_two, &fx.active])
     );
-    assert_eq!(ready_override["excluded_count"].as_i64(), Some(0));
-    assert_eq!(ready_override["excluded_labels"], json!([]));
 
     let override_with_cli_exclude = a.expect_json([
         "ready",
@@ -189,13 +207,13 @@ fn ready_exclude_labels_visibly_reports_hidden_work_and_honors_include_excluded(
         "waiting:client",
     ]);
     assert_eq!(
-        sorted(json_ids(&override_with_cli_exclude["issues"])),
+        sorted(json_ids(&override_with_cli_exclude)),
         sorted_refs(&[&fx.waiting_one, &fx.active])
     );
 }
 
 #[test]
-fn prime_and_claim_next_honor_ready_exclude_labels_and_report_hidden_counts() {
+fn prime_and_claim_next_honor_ready_exclude_labels_and_align_epic_readiness() {
     let (_sandbox, a) = crate::tracker("prime-next-exclude");
     let fx = setup_ready_exclusions(&a);
 
@@ -204,6 +222,12 @@ fn prime_and_claim_next_honor_ready_exclude_labels_and_report_hidden_counts() {
     assert_eq!(prime_json["ready_excluded_count"].as_i64(), Some(2));
     assert_eq!(prime_json["ready_exclude_labels"], json!(["waiting:*"]));
     assert_eq!(json_ids(&prime_json["top_ready"]), [fx.active.as_str()]);
+    let epic_row = json_find(&prime_json["epics"], "id", &fx.epic);
+    assert_eq!(
+        epic_row["ready"].as_i64(),
+        Some(0),
+        "epic readiness must exclude config-hidden children: {epic_row:?}"
+    );
 
     let prime_human = a.run(["prime", "--compact"]);
     prime_human.assert_ok();
@@ -219,32 +243,64 @@ fn prime_and_claim_next_honor_ready_exclude_labels_and_report_hidden_counts() {
     assert_eq!(prime_override["ready_count"].as_i64(), Some(3));
     assert_eq!(prime_override["ready_excluded_count"].as_i64(), Some(0));
     assert_eq!(prime_override["ready_exclude_labels"], json!([]));
+    assert_eq!(
+        json_find(&prime_override["epics"], "id", &fx.epic)["ready"].as_i64(),
+        Some(1)
+    );
 
-    let next_claimed = a.expect_json(["claim", "--next"]);
-    assert_eq!(json_ids(&next_claimed), [fx.active.as_str()]);
+    let next_claimed = a.run_json(["claim", "--next"]);
+    assert_eq!(json_ids(&next_claimed.assert_json()), [fx.active.as_str()]);
+    assert_eq!(next_claimed.stderr, "");
 
     let ready_none_human = a.run(["ready"]);
     ready_none_human.assert_ok();
     assert_eq!(
         ready_none_human.stdout.trim_end(),
-        "Nothing is ready: 1 blocked (bead blocked), 1 held (bead claims), 2 excluded by config \
+        "Nothing is ready: 2 blocked (bead blocked), 1 held (bead claims), 2 excluded by config \
          (--include-excluded)"
     );
-    let ready_none_json = a.expect_json(["ready"]);
-    assert_eq!(ready_none_json["issues"], json!([]));
-    assert_eq!(ready_none_json["excluded_count"].as_i64(), Some(2));
-
     let next_none_human = a.run(["claim", "--next"]);
     next_none_human.assert_ok();
     assert_eq!(next_none_human.stdout, ready_none_human.stdout);
-    let next_none_json = a.expect_json(["claim", "--next"]);
-    assert_eq!(next_none_json["issues"], json!([]));
-    assert_eq!(next_none_json["excluded_count"].as_i64(), Some(2));
-    assert_eq!(next_none_json["excluded_labels"], json!(["waiting:*"]));
+
+    let next_none_run = a.run_json(["claim", "--next"]);
+    assert_eq!(next_none_run.assert_json(), json!([]));
+    let warn = excluded_warning(&next_none_run.stderr);
+    assert_eq!(warn["warning"]["code"].as_str(), Some("READY_EXCLUDED"));
+    assert_eq!(warn["warning"]["ready_excluded_count"].as_i64(), Some(2));
 
     let next_override = a.expect_json(["claim", "--next", "--include-excluded"]);
     assert_eq!(json_ids(&next_override), [fx.waiting_one.as_str()]);
     assert!(a.show(&fx.blocked_waiting).get("claim").is_none());
+}
+
+#[test]
+fn ready_and_claim_next_agree_on_excluded_reopened_issue_with_provisional_claim() {
+    let (_sandbox, a) = crate::rust_only_tracker("provisional-excluded");
+    let key = a.create_with("Reopened waiting item", &["-l", "waiting:owner"]);
+    a.cmd(["claim", &key, "--offline"])
+        .thread("worker")
+        .expect_json();
+    a.cmd(["reopen", &key]).thread("worker").expect_json();
+    write_config(&a, &json!({ "ready_exclude_labels": ["waiting:*"] }));
+
+    let ready_human = a.run(["ready"]);
+    ready_human.assert_ok();
+    assert!(
+        ready_human
+            .stdout
+            .contains("1 excluded by config (--include-excluded)"),
+        "{}",
+        ready_human.stdout
+    );
+    let ready_json = a.run_json(["ready"]);
+    assert_eq!(ready_json.assert_json(), json!([]));
+    assert_eq!(
+        excluded_warning(&ready_json.stderr)["warning"]["ready_excluded_count"].as_i64(),
+        Some(1)
+    );
+    let override_json = a.expect_json(["ready", "--include-excluded"]);
+    assert_eq!(json_ids(&override_json), [key.as_str()]);
 }
 
 #[test]
@@ -282,10 +338,14 @@ fn claim_next_reports_both_landed_and_config_excluded_when_nothing_unexcluded_is
         "{}",
         next_human.stdout
     );
-    let next_json = a.expect_json(["claim", "--next"]);
-    assert_eq!(next_json["issues"], json!([]));
-    assert_eq!(next_json["excluded_count"].as_i64(), Some(1));
-    assert_eq!(next_json["excluded_labels"], json!(["waiting:*"]));
+    let next_run = a.run_json(["claim", "--next"]);
+    assert_eq!(next_run.assert_json(), json!([]));
+    let warn = excluded_warning(&next_run.stderr);
+    assert_eq!(warn["warning"]["ready_excluded_count"].as_i64(), Some(1));
+    assert_eq!(
+        warn["warning"]["ready_exclude_labels"],
+        json!(["waiting:*"])
+    );
     assert!(a.show(&waiting).get("claim").is_none());
 }
 
@@ -295,6 +355,9 @@ fn invalid_ready_exclude_and_lint_dimension_config_fails_with_config_error() {
     for bad in [
         json!({ "ready_exclude_labels": "waiting:*" }),
         json!({ "ready_exclude_labels": [""] }),
+        json!({ "ready_exclude_labels": [" waiting:* "] }),
+        json!({ "ready_exclude_labels": ["waiting:*,review:*"] }),
+        json!({ "exclusive_dimensions": ["waiting:owner"] }),
         json!({ "lint_closed_dimensions": ["waiting:owner"] }),
         json!({ "lint_closed_dimensions": [123] }),
     ] {

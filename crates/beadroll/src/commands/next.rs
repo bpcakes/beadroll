@@ -2,14 +2,15 @@ use std::ffi::OsString;
 
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
-use beadroll_core::json::{Fields, Value};
+use beadroll_core::json::Value;
 use beadroll_core::state::{Issue, State};
 use beadroll_store::{view_after_write, view_written_selecting};
 use beadroll_sync::{Coordinated, NetworkMode, Tx, coordinated_until_answered_with_state};
 
 use super::bundle::{GitContext, build_context, context_uids, issue_commit};
 use super::list::{
-    FilterArgs, LandedResolution, ReadyScope, detect_landed_ready, ready_in, validate_ready_filters,
+    FilterArgs, LandedResolution, ReadyScope, detect_landed_ready, ready_excluded_warning,
+    ready_in, validate_ready_filters,
 };
 use super::ownership::{ClaimStep, claim_note, claimed_line, command_signature, still_holds};
 use super::show::ShownItem;
@@ -130,17 +131,10 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Repl
             ..
         } => {
             let st = view_after_write(ctx.ws, written, &[])?;
-            let json = if *excluded_count > 0 {
-                let configured = ctx.ws.config.ready_exclude_labels();
-                Fields::new()
-                    .with("issues", Vec::<Value>::new())
-                    .with("excluded_count", *excluded_count as i64)
-                    .with("excluded_labels", configured)
-                    .into_value()
-            } else {
-                Value::Array(Vec::new())
-            };
-            return Ok(Reply::new(json, vec![nothing.as_str()]).answered_from(st));
+            let configured = ctx.ws.config.ready_exclude_labels();
+            return Ok(Reply::new(Value::Array(Vec::new()), vec![nothing.as_str()])
+                .with_json_warning(ready_excluded_warning(*excluded_count, &configured))
+                .answered_from(st));
         }
         Coordinated::Built {
             answer: Choice::Issue { uid, prior_commit },

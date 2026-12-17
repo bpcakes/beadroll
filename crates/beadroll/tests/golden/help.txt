@@ -517,7 +517,7 @@ Global options:
 exit 0
 
 $ bead set-state --help
-atomically set or clear an exclusive dimension label (dim=value)
+set or clear an exclusive dimension label (dim=value) in one transaction
 
 Usage: bead set-state [OPTIONS] <ID> <DIM=VALUE>
 

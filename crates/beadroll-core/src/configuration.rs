@@ -18,6 +18,12 @@ pub enum ConfigurationError {
     #[error("{} entries must not be empty", repr_str(key))]
     EmptyItem { key: &'static str },
     #[error(
+        "{} entry {} must not contain commas, control characters, or surrounding whitespace",
+        repr_str(key),
+        repr_str(value)
+    )]
+    InvalidLabelPattern { key: &'static str, value: String },
+    #[error(
         "{} entry {} is not a valid dimension name",
         repr_str(key),
         repr_str(value)
@@ -32,6 +38,7 @@ impl ConfigurationError {
             Self::WrongType { .. }
             | Self::Empty { .. }
             | Self::EmptyItem { .. }
+            | Self::InvalidLabelPattern { .. }
             | Self::InvalidDimension { .. } => format!("{origin}: {self}"),
         }
     }
@@ -84,6 +91,12 @@ fn validate_label_list(key: &'static str, value: &Value) -> Result<(), Configura
         if strip(text).is_empty() {
             return Err(ConfigurationError::EmptyItem { key });
         }
+        if strip(text) != text || text.contains(',') || text.chars().any(char::is_control) {
+            return Err(ConfigurationError::InvalidLabelPattern {
+                key,
+                value: text.clone(),
+            });
+        }
     }
     Ok(())
 }
@@ -104,6 +117,12 @@ fn validate_dimension_list(key: &'static str, value: &Value) -> Result<(), Confi
         };
         if strip(text).is_empty() {
             return Err(ConfigurationError::EmptyItem { key });
+        }
+        if strip(text) != text || text.contains(',') || text.chars().any(char::is_control) {
+            return Err(ConfigurationError::InvalidLabelPattern {
+                key,
+                value: text.clone(),
+            });
         }
         if !is_valid_dimension(text) {
             return Err(ConfigurationError::InvalidDimension {
@@ -161,6 +180,9 @@ impl Configuration {
         if let Some(value) = members.get("ready_exclude_labels") {
             validate_label_list("ready_exclude_labels", value)?;
         }
+        if let Some(value) = members.get("exclusive_dimensions") {
+            validate_dimension_list("exclusive_dimensions", value)?;
+        }
         if let Some(value) = members.get("lint_closed_dimensions") {
             validate_dimension_list("lint_closed_dimensions", value)?;
         }
@@ -199,6 +221,13 @@ impl Configuration {
         string_list(&self.members, "ready_exclude_labels")
     }
 
+    pub fn exclusive_dimensions(&self) -> Option<Vec<&str>> {
+        let Value::Array(items) = json::member(&self.members, "exclusive_dimensions")? else {
+            return None;
+        };
+        Some(items.iter().filter_map(Value::as_str).collect())
+    }
+
     pub fn lint_closed_dimensions(&self) -> Vec<&str> {
         string_list(&self.members, "lint_closed_dimensions")
     }
@@ -227,26 +256,6 @@ impl Configuration {
     pub fn set_where_capture(&mut self, capture: WhereCapture) {
         self.members
             .insert("where".into(), Value::Bool(capture.is_enabled()));
-    }
-
-    pub fn set_ready_exclude_labels(
-        &mut self,
-        labels: Vec<String>,
-    ) -> Result<(), ConfigurationError> {
-        let value = Value::from(labels);
-        validate_label_list("ready_exclude_labels", &value)?;
-        self.members.insert("ready_exclude_labels".into(), value);
-        Ok(())
-    }
-
-    pub fn set_lint_closed_dimensions(
-        &mut self,
-        dimensions: Vec<String>,
-    ) -> Result<(), ConfigurationError> {
-        let value = Value::from(dimensions);
-        validate_dimension_list("lint_closed_dimensions", &value)?;
-        self.members.insert("lint_closed_dimensions".into(), value);
-        Ok(())
     }
 
     pub fn with_ref_name(
@@ -383,18 +392,24 @@ mod tests {
     #[test]
     fn ready_exclude_labels_and_lint_closed_dimensions_validate_and_roundtrip() {
         let config = read(
-            br#"{"ready_exclude_labels":["waiting:*","blocked-external"],"lint_closed_dimensions":["waiting","review"]}"#,
+            br#"{"ready_exclude_labels":["waiting:*","blocked-external"],"exclusive_dimensions":["waiting"],"lint_closed_dimensions":["waiting","review"]}"#,
         )
         .unwrap();
         assert_eq!(
             config.ready_exclude_labels(),
             ["waiting:*", "blocked-external"]
         );
+        assert_eq!(config.exclusive_dimensions(), Some(vec!["waiting"]));
         assert_eq!(config.lint_closed_dimensions(), ["waiting", "review"]);
 
-        let empty = read(br#"{"ready_exclude_labels":[],"lint_closed_dimensions":[]}"#).unwrap();
+        let empty = read(
+            br#"{"ready_exclude_labels":[],"exclusive_dimensions":[],"lint_closed_dimensions":[]}"#,
+        )
+        .unwrap();
         assert!(empty.ready_exclude_labels().is_empty());
+        assert_eq!(empty.exclusive_dimensions(), Some(Vec::new()));
         assert!(empty.lint_closed_dimensions().is_empty());
+        assert_eq!(read(br#"{}"#).unwrap().exclusive_dimensions(), None);
 
         let error = |text: &str| read(text.as_bytes()).unwrap_err().message("p");
         assert_eq!(
@@ -408,6 +423,18 @@ mod tests {
         assert_eq!(
             error(r#"{"ready_exclude_labels":["waiting:*","  "]}"#),
             "p: 'ready_exclude_labels' entries must not be empty"
+        );
+        assert_eq!(
+            error(r#"{"ready_exclude_labels":[" waiting:* "]}"#),
+            "p: 'ready_exclude_labels' entry ' waiting:* ' must not contain commas, control characters, or surrounding whitespace"
+        );
+        assert_eq!(
+            error(r#"{"ready_exclude_labels":["waiting:*,review:*"]}"#),
+            "p: 'ready_exclude_labels' entry 'waiting:*,review:*' must not contain commas, control characters, or surrounding whitespace"
+        );
+        assert_eq!(
+            error(r#"{"exclusive_dimensions":["waiting:owner"]}"#),
+            "p: 'exclusive_dimensions' entry 'waiting:owner' is not a valid dimension name"
         );
         assert_eq!(
             error(r#"{"lint_closed_dimensions":"waiting"}"#),

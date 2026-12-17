@@ -1,13 +1,15 @@
+use std::collections::HashSet;
 use std::ffi::OsString;
 
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
-use beadroll_core::json::Int;
+use beadroll_core::json::{Fields, Int, Value};
+use beadroll_core::state::Issue;
 
 use super::super::args::{TextValidity, parse_priority_arg};
 use super::super::select::{Filters, IdFilter};
 use super::super::{
-    Failure, IssueRef, Lookup, holds_nothing, parse_sort, parse_uid_arg, split_args,
+    Failure, IssueRef, Lookup, counted, holds_nothing, parse_sort, parse_uid_arg, split_args,
     split_comma_operands,
 };
 
@@ -194,6 +196,42 @@ pub(crate) fn build_filters(
             || no_title,
         ..Filters::default()
     })
+}
+
+pub(crate) fn partition_excluded<'s>(
+    candidates: impl IntoIterator<Item = &'s Issue>,
+    configured: &[&str],
+    policy: ExcludePolicy,
+) -> (Vec<&'s Issue>, HashSet<EventId>) {
+    let apply = policy == ExcludePolicy::ApplyConfig && !configured.is_empty();
+    let mut kept = Vec::new();
+    let mut excluded = HashSet::new();
+    for issue in candidates {
+        if apply && issue.matches_any_label(configured) {
+            excluded.insert(issue.uid());
+        } else {
+            kept.push(issue);
+        }
+    }
+    (kept, excluded)
+}
+
+pub(crate) fn ready_excluded_warning(excluded_count: usize, configured: &[&str]) -> Option<Value> {
+    if excluded_count == 0 {
+        return None;
+    }
+    let pronoun = if excluded_count == 1 { "it" } else { "them" };
+    let message = format!(
+        "{} excluded by config (--include-excluded shows {pronoun})",
+        counted(excluded_count, "ready issue", "ready issues"),
+    );
+    let warning = Fields::new()
+        .with("code", "READY_EXCLUDED")
+        .with("message", message)
+        .with("ready_excluded_count", excluded_count as i64)
+        .with("ready_exclude_labels", configured.to_vec())
+        .with("hint", "pass --include-excluded to include them");
+    Some(Fields::new().with("warning", warning).into_value())
 }
 
 pub(crate) fn validate_ready_filters(args: &FilterArgs) -> Result<(), Failure> {

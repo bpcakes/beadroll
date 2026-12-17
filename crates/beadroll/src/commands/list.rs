@@ -13,7 +13,8 @@ use beadroll_store::{Label, replica_id};
 
 pub(crate) use filters::{
     ClaimScope, ConflictedMode, ExcludePolicy, FilterArgs, ListArgs, ReadyArgs, ReadyScope,
-    UncontestedMode, build_filters, validate_ready_filters,
+    UncontestedMode, build_filters, partition_excluded, ready_excluded_warning,
+    validate_ready_filters,
 };
 pub(crate) use landed::{LandedReadySet, LandedResolution, detect_landed_ready};
 pub(crate) use render::leverage_tag;
@@ -180,25 +181,15 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Reply, Failur
                 }
                 _ => metrics,
             };
-            let page = (!configured.is_empty()).then(|| {
-                let active = if args.filters.exclude_policy == ExcludePolicy::IncludeAll {
-                    Vec::new()
-                } else {
-                    configured.clone()
-                };
-                Fields::new()
-                    .with("excluded_count", excluded_count as i64)
-                    .with("excluded_labels", active)
-                    .into_object()
-            });
             render::json(
                 &st,
                 &items,
                 projected.as_deref(),
                 metrics.as_ref(),
                 Some(&landed),
-                page,
+                None,
             )?
+            .with_json_warning(ready_excluded_warning(excluded_count, &configured))
         }
     };
     Ok(reply.answered_from(st))
@@ -227,21 +218,12 @@ pub(crate) fn ready_in<'s>(
         HashSet::new()
     };
     let held = st.readiness();
-    let apply_exclusions =
-        args.exclude_policy == ExcludePolicy::ApplyConfig && !config_exclusions.is_empty();
-    let mut config_excluded = HashSet::new();
-    let mut items = Vec::new();
     let within = |uid| beneath.as_ref().is_none_or(|b| b.contains(&uid));
-    for issue in matching(st, &filters)? {
-        if !within(issue.uid()) || !st.is_ready(&held, issue) || contested.contains(&issue.uid()) {
-            continue;
-        }
-        if apply_exclusions && issue.matches_any_label(config_exclusions) {
-            config_excluded.insert(issue.uid());
-        } else {
-            items.push(issue);
-        }
-    }
+    let candidates = matching(st, &filters)?.into_iter().filter(|issue| {
+        within(issue.uid()) && st.is_ready(&held, issue) && !contested.contains(&issue.uid())
+    });
+    let (mut items, config_excluded) =
+        partition_excluded(candidates, config_exclusions, args.exclude_policy);
     let excluded_count = config_excluded.len();
     let metrics = sort_items(st, Some(&held), &mut items, sort);
     let otherwise = NothingReady {

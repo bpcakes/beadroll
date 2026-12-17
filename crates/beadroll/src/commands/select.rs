@@ -286,13 +286,16 @@ pub(crate) fn nothing_ready<'a>(
     let mut excluded_by_config = 0_usize;
     let mut neither = 0_usize;
     for issue in open {
+        let hidden = config_excluded.contains(&issue.uid());
         let waits = held.is_blocked(issue);
         let owned = issue.is_held();
-        let ready = !waits && !owned && st.is_ready(held, issue);
-        let in_contested_epic = ready && contested.contains(&issue.uid());
-        let hidden = ready && !in_contested_epic && config_excluded.contains(&issue.uid());
+        let in_contested_epic = !hidden
+            && !waits
+            && !owned
+            && contested.contains(&issue.uid())
+            && st.is_ready(held, issue);
         blocked += usize::from(waits);
-        claimed += usize::from(owned);
+        claimed += usize::from(owned && !hidden);
         in_contested += usize::from(in_contested_epic);
         excluded_by_config += usize::from(hidden);
         neither += usize::from(!waits && !owned && !in_contested_epic && !hidden);

@@ -114,6 +114,7 @@ fn set_state_preserves_concurrent_unrelated_labels_and_keeps_conflicting_dimensi
     assert_eq!(lint["count"].as_i64(), Some(1), "{lint:?}");
     let finding = &lint["findings"][0];
     assert_eq!(finding["id"].as_str(), Some(id.as_str()));
+    assert_eq!(finding["kind"].as_str(), Some("multi_value_dimension"));
     assert_eq!(finding["dimension"].as_str(), Some("waiting"));
     assert_eq!(
         finding["labels"],
@@ -133,6 +134,87 @@ fn set_state_preserves_concurrent_unrelated_labels_and_keeps_conflicting_dimensi
     );
     let clean = a.expect_json(["lint"]);
     assert_eq!(clean["count"].as_i64(), Some(0), "{clean:?}");
+}
+
+#[test]
+fn concurrent_resolution_of_dimension_drift_preserves_both_choices() {
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
+    let id = a.create_with(
+        "Drifted issue",
+        &["--acceptance", "done", "-l", "waiting:client,waiting:owner"],
+    );
+    sync_in_order(&[&a, &b]);
+
+    a.bead(["set-state", &id, "waiting=client", "--offline"]);
+    b.bead(["set-state", &id, "waiting=owner", "--offline"]);
+    crate::fixtures::exchange(&a, &b);
+
+    assert_eq!(
+        a.show(&id)["labels"],
+        json!(["waiting:client", "waiting:owner"]),
+        "concurrent resolution of drift must keep both chosen values rather than erasing both"
+    );
+    assert_eq!(a.show(&id)["labels"], b.show(&id)["labels"]);
+}
+
+#[test]
+fn online_set_state_reloads_post_sync_state_and_reports_concurrent_peer_drift() {
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
+    let id = a.create_with(
+        "Race target",
+        &["--acceptance", "done", "-l", "waiting:owner"],
+    );
+    sync_in_order(&[&a, &b]);
+
+    b.bead(["set-state", &id, "waiting=vendor"]);
+    let reply = a.expect_json(["set-state", &id, "waiting=client"]);
+    assert_eq!(
+        reply["labels"],
+        json!(["waiting:client", "waiting:vendor"]),
+        "online set-state must return the post-sync merged labels: {reply:?}"
+    );
+    assert_eq!(
+        reply["conflict_values"],
+        json!(["waiting:client", "waiting:vendor"]),
+        "{reply:?}"
+    );
+}
+
+#[test]
+fn lint_exclusive_dimensions_scopes_multi_value_checks_and_ignores_urls() {
+    let (_sandbox, a) = local_tracker("lint-scope");
+    let id = a.create_with(
+        "Multi-tag issue",
+        &[
+            "--acceptance",
+            "done",
+            "-l",
+            "area:cli,area:core,waiting:owner,waiting:client,https://a.invalid,https://b.invalid",
+        ],
+    );
+
+    let unscoped = a.expect_json(["lint"]);
+    let dims: Vec<&str> = unscoped["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .filter_map(|f| f["dimension"].as_str())
+        .collect();
+    assert_eq!(
+        dims,
+        ["area", "waiting"],
+        "URLs must be ignored: {unscoped:?}"
+    );
+
+    write_config(&a, &json!({ "exclusive_dimensions": ["waiting"] }));
+    let scoped = a.expect_json(["lint"]);
+    assert_eq!(scoped["count"].as_i64(), Some(1), "{scoped:?}");
+    assert_eq!(scoped["findings"][0]["id"].as_str(), Some(id.as_str()));
+    assert_eq!(scoped["findings"][0]["dimension"].as_str(), Some("waiting"));
+
+    write_config(&a, &json!({ "exclusive_dimensions": [] }));
+    let disabled = a.expect_json(["lint"]);
+    assert_eq!(disabled["count"].as_i64(), Some(0), "{disabled:?}");
 }
 
 #[test]
@@ -166,6 +248,7 @@ fn lint_reports_closed_issue_dimensions_when_configured_and_clears_after_set_sta
         .iter()
         .find(|f| f["id"].as_str() == Some(closed_waiting.as_str()))
         .expect("closed waiting finding");
+    assert_eq!(closed_finding["kind"].as_str(), Some("closed_dimension"));
     assert_eq!(closed_finding["dimension"].as_str(), Some("waiting"));
     assert_eq!(closed_finding["labels"], json!(["waiting:owner"]));
     assert!(

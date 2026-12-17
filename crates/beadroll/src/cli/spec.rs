@@ -306,7 +306,7 @@ pub(crate) const COMMANDS: [CommandSpec; 39] = [
     ),
     workspace(
         WorkspaceCommand::SetState,
-        "atomically set or clear an exclusive dimension label (dim=value)",
+        "set or clear an exclusive dimension label (dim=value) in one transaction",
         SET_STATE,
     ),
     workspace(

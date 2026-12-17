@@ -7,16 +7,24 @@ use beadroll_core::label::{StateAssignment, belongs_to_dimension};
 use beadroll_core::op::OpName;
 use beadroll_core::text::strip;
 use beadroll_store::view_after_write;
-use beadroll_sync::writing_state;
+use beadroll_sync::{NetworkMode, writing_state};
 
+use super::publish::{VerifySpec, publish_and_verify};
 use super::show::ShownItem;
-use super::{Context, Failure, Line, Lookup, Reply, need_tracker, resolve_uid, text};
+use super::{Context, Failure, Line, Lookup, Reply, Tone, need_tracker, resolve_uid, text};
 
 pub(crate) struct SetStateArgs {
     pub(crate) id: OsString,
     pub(crate) state: OsString,
     pub(crate) reason: Option<OsString>,
+    pub(crate) network: NetworkMode,
     pub(crate) lookup: Lookup,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Placement {
+    Placed,
+    Waiting,
 }
 
 struct AppliedState {
@@ -24,6 +32,7 @@ struct AppliedState {
     removed: Vec<String>,
     added: Option<String>,
     commented: bool,
+    emitted: Vec<EventId>,
 }
 
 struct SetStateResult {
@@ -32,7 +41,10 @@ struct SetStateResult {
     value: Option<String>,
     removed: Vec<String>,
     added: Option<String>,
+    conflict_values: Vec<String>,
+    waiting: Option<bool>,
     unchanged: Option<&'static str>,
+    publish_warning: Option<String>,
 }
 
 impl From<SetStateResult> for Value {
@@ -44,7 +56,10 @@ impl From<SetStateResult> for Value {
             .with("value", result.value)
             .with("removed", result.removed)
             .with_some("added", result.added)
+            .with_non_empty("conflict_values", result.conflict_values)
+            .with_some("waiting", result.waiting)
             .with_some("unchanged", result.unchanged)
+            .with_some("publish_warning", result.publish_warning)
             .into_value()
     }
 }
@@ -64,8 +79,39 @@ pub(crate) fn set_state(ctx: &Context<'_>, args: &SetStateArgs) -> Result<Reply,
         }
         None => None,
     };
+    let (applied, written) = write_state(ctx, &target, &assignment, reason.as_deref())?;
+    let (st, warning, published_itself) = if applied.emitted.is_empty() {
+        (
+            view_after_write(ctx.ws, written, &[applied.uid])?,
+            None,
+            false,
+        )
+    } else {
+        let spec = VerifySpec {
+            hydrate: &[applied.uid],
+            ..VerifySpec::default()
+        };
+        let mut verified = publish_and_verify(ctx.ws, args.network, None, written, &spec)?;
+        let warning = verified.warning().map(str::to_owned);
+        let st = verified.state_for(ctx.ws, &[applied.uid])?;
+        (st, warning, true)
+    };
+    let outcome = build_reply(st, assignment, applied, warning)?;
+    if published_itself {
+        outcome.published_itself(ctx.ws)
+    } else {
+        Ok(outcome)
+    }
+}
+
+fn write_state(
+    ctx: &Context<'_>,
+    target: &super::IssueRef,
+    assignment: &StateAssignment,
+    reason: Option<&str>,
+) -> Result<(AppliedState, Option<beadroll_core::state::State>), Failure> {
     let target_label = assignment.target_label();
-    let (applied, written) = writing_state(ctx.ws, ctx.actor, |tx| {
+    writing_state(ctx.ws, ctx.actor, |tx| {
         let (uid, existing) = {
             let st = tx.state()?;
             need_tracker(st)?;
@@ -85,26 +131,30 @@ pub(crate) fn set_state(ctx: &Context<'_>, args: &SetStateArgs) -> Result<Reply,
                     .filter(|label| *label != wanted)
                     .cloned()
                     .collect();
-                let added = (!existing.iter().any(|label| label == wanted)).then(|| wanted.clone());
+                // Emit a fresh LabelAdd whenever settling drift or switching values so
+                // concurrent resolutions on another replica cannot retract both tags.
+                let already_sole = removed.is_empty() && existing.iter().any(|l| l == wanted);
+                let added = (!already_sole).then(|| wanted.clone());
                 (removed, added)
             }
             None => (existing, None),
         };
+        let mut emitted = Vec::new();
         if !to_remove.is_empty() {
             let data = Fields::new()
                 .with("labels", to_remove.clone())
                 .into_object();
-            tx.emit(OpName::LabelRemove, Some(uid), data, None)?;
+            emitted.push(tx.emit(OpName::LabelRemove, Some(uid), data, None)?);
         }
         if let Some(label) = &to_add {
             let data = Fields::new()
                 .with("labels", vec![label.clone()])
                 .into_object();
-            tx.emit(OpName::LabelAdd, Some(uid), data, None)?;
+            emitted.push(tx.emit(OpName::LabelAdd, Some(uid), data, None)?);
         }
-        let commented = if let Some(message) = &reason {
-            let data = Fields::new().with("text", message.as_str()).into_object();
-            tx.emit(OpName::Comment, Some(uid), data, None)?;
+        let commented = if let Some(message) = reason {
+            let data = Fields::new().with("text", message).into_object();
+            emitted.push(tx.emit(OpName::Comment, Some(uid), data, None)?);
             true
         } else {
             false
@@ -114,29 +164,86 @@ pub(crate) fn set_state(ctx: &Context<'_>, args: &SetStateArgs) -> Result<Reply,
             removed: to_remove,
             added: to_add,
             commented,
+            emitted,
         })
-    })?;
-    let st = view_after_write(ctx.ws, written, &[applied.uid])?;
+    })
+}
+
+fn build_reply(
+    st: beadroll_core::state::State,
+    assignment: StateAssignment,
+    applied: AppliedState,
+    warning: Option<String>,
+) -> Result<Reply, Failure> {
     let issue = resolve_uid(&st, applied.uid)?;
     let hydrated = issue.hydrated()?;
     let shown = ShownItem::from_hydrated(st.detail(hydrated), hydrated);
     let key = shown.detail.id.clone();
     let title = shown.detail.title_text();
+    let placement = if applied.emitted.iter().any(|id| st.pending().contains(id)) {
+        Placement::Waiting
+    } else {
+        Placement::Placed
+    };
+    let current_dim: Vec<String> = issue
+        .labels()
+        .iter()
+        .filter(|label| belongs_to_dimension(label, &assignment.dimension))
+        .cloned()
+        .collect();
+    let conflict_values = if current_dim.len() > 1 {
+        current_dim
+    } else {
+        Vec::new()
+    };
     let changed = !applied.removed.is_empty() || applied.added.is_some();
     let unchanged = (!changed && !applied.commented).then_some(match &assignment.value {
         Some(_) => "dimension already set to this value",
         None => "dimension is not set",
     });
-    let line = human_line(&key, &title, &assignment, &applied);
+    let mut lines = vec![Line::from(human_line(
+        &key,
+        &title,
+        &assignment,
+        &applied,
+        placement,
+    ))];
+    if placement == Placement::Waiting {
+        lines.push(Line::toned(
+            Tone::Warning,
+            format!(
+                "! {key}: change recorded but waiting for missing causal dependencies (see `bead \
+                 info`)"
+            ),
+        ));
+    }
+    if !conflict_values.is_empty() {
+        lines.push(Line::toned(
+            Tone::Warning,
+            format!(
+                "! {key}: dimension '{}' has concurrent values after sync ({}); run `bead \
+                 set-state {key} {}=VALUE` to settle",
+                assignment.dimension,
+                conflict_values.join(", "),
+                assignment.dimension,
+            ),
+        ));
+    }
+    if let Some(warning) = &warning {
+        lines.push(Line::toned(Tone::Warning, warning.clone()));
+    }
     let result = SetStateResult {
         shown,
         dimension: assignment.dimension,
         value: assignment.value,
         removed: applied.removed,
         added: applied.added,
+        conflict_values,
+        waiting: (placement == Placement::Waiting).then_some(true),
         unchanged,
+        publish_warning: warning,
     };
-    Ok(Reply::new(result, vec![Line::from(line)]).answered_from(st))
+    Ok(Reply::new(result, lines).answered_from(st))
 }
 
 fn human_line(
@@ -144,8 +251,15 @@ fn human_line(
     title: &str,
     assignment: &StateAssignment,
     applied: &AppliedState,
+    placement: Placement,
 ) -> String {
     let dim = &assignment.dimension;
+    if placement == Placement::Waiting {
+        return match &assignment.value {
+            Some(value) => format!("Recorded {dim}={value} on {key}: {title} (waiting)"),
+            None => format!("Recorded clearing {dim} on {key}: {title} (waiting)"),
+        };
+    }
     match &assignment.value {
         Some(value) => {
             if !applied.removed.is_empty() {

@@ -2,7 +2,7 @@ mod elsewhere;
 mod landed;
 mod render;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::json::{Int, Value};
@@ -27,7 +27,9 @@ pub(crate) use self::render::{
     Anomalies, BranchMatch, ElsewhereClaim, MergedIssue, PeerClaim, ReadyPreview,
 };
 use self::render::{StandingLines, TrackerLine, build_lines, tracker_line};
-use crate::commands::{ClaimActivity, ExcludePolicy, Failure, machine_name, need_tracker};
+use crate::commands::{
+    ClaimActivity, ExcludePolicy, Failure, machine_name, need_tracker, partition_excluded,
+};
 
 const TOP_READY: usize = 3;
 
@@ -77,9 +79,13 @@ pub(crate) fn standing(
     let default_branch = DefaultBranch::find(&ws.settings).ok().flatten();
     let readiness = st.readiness();
     let leverage = st.leverage_with(&readiness);
-    let (mut ready_issues, excluded_count, ready_excluded_count, ready_exclude_labels) =
-        partition_ready(ws, &st, &readiness, exclude_policy);
+    let partition = partition_ready(ws, &st, &readiness, exclude_policy);
+    let mut ready_issues = partition.issues;
+    let excluded_uids = partition.excluded;
+    let excluded_count = excluded_uids.len();
     let ready_count = ready_issues.len();
+    let ready_excluded_count = partition.reported_count;
+    let ready_exclude_labels = partition.reported_labels;
     let metrics = leverage.sort_with_metrics(&mut ready_issues, SortOrder::Leverage);
     let top_ready_issues: &[&Issue] = &ready_issues[..ready_issues.len().min(TOP_READY)];
     let peer_issues = peer_claim_issues(&st, reader.me, others.as_ref());
@@ -109,7 +115,7 @@ pub(crate) fn standing(
                 .is_some(),
         })
         .collect();
-    let epics: Vec<EpicProgress> = leverage.epics().to_vec();
+    let epics: Vec<EpicProgress> = leverage.epics_excluding(&excluded_uids);
     let anomalies = collect_anomalies(&st, waiting_attempts);
     let summary = tracker_summary(
         ws,
@@ -162,39 +168,41 @@ pub(crate) fn standing(
     })
 }
 
+struct ReadyPartition<'s> {
+    issues: Vec<&'s Issue>,
+    excluded: HashSet<EventId>,
+    reported_count: Option<usize>,
+    reported_labels: Option<Vec<String>>,
+}
+
 fn partition_ready<'s>(
     ws: &Workspace,
     st: &'s State,
     readiness: &beadroll_core::query::Readiness<'_>,
     exclude_policy: ExcludePolicy,
-) -> (Vec<&'s Issue>, usize, Option<usize>, Option<Vec<String>>) {
+) -> ReadyPartition<'s> {
     let configured = ws.config.ready_exclude_labels();
-    let apply = exclude_policy == ExcludePolicy::ApplyConfig && !configured.is_empty();
-    let mut ready_issues = Vec::new();
-    let mut excluded_count = 0_usize;
-    for issue in st.issues().filter(|i| st.is_ready(readiness, i)) {
-        if apply && issue.matches_any_label(&configured) {
-            excluded_count += 1;
-        } else {
-            ready_issues.push(issue);
-        }
-    }
+    let (issues, excluded) = partition_excluded(
+        st.issues().filter(|i| st.is_ready(readiness, i)),
+        &configured,
+        exclude_policy,
+    );
     let (reported_count, reported_labels) = if configured.is_empty() {
         (None, None)
     } else {
-        let active = if apply {
+        let active = if exclude_policy == ExcludePolicy::ApplyConfig {
             configured.iter().map(|label| (*label).to_owned()).collect()
         } else {
             Vec::new()
         };
-        (Some(excluded_count), Some(active))
+        (Some(excluded.len()), Some(active))
     };
-    (
-        ready_issues,
-        excluded_count,
+    ReadyPartition {
+        issues,
+        excluded,
         reported_count,
         reported_labels,
-    )
+    }
 }
 
 struct TrackerSummary {

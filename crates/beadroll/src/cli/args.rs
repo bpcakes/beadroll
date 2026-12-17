@@ -232,6 +232,7 @@ pub(super) fn set_state_args(ns: &Namespace) -> commands::SetStateArgs {
         id: owned(ns, "id").unwrap_or_default(),
         state: owned(ns, "state").unwrap_or_default(),
         reason: owned(ns, "reason"),
+        network: network(ns),
         lookup: lookup(ns),
     }
 }

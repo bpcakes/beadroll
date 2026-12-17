@@ -107,22 +107,32 @@ pub fn is_valid_dimension_value(value: &str) -> bool {
 
 pub fn split_dimension(label: &str) -> Option<(&str, &str)> {
     let (dim, value) = label.split_once(':')?;
-    is_valid_dimension(dim).then_some((dim, value))
+    (is_valid_dimension(dim) && !value.starts_with("//")).then_some((dim, value))
 }
 
 pub fn belongs_to_dimension(label: &str, dimension: &str) -> bool {
-    label
-        .strip_prefix(dimension)
-        .and_then(|rest| rest.strip_prefix(':'))
-        .is_some()
+    split_dimension(label).is_some_and(|(dim, _)| dim == dimension)
 }
 
 pub fn multi_value_dimensions<'a>(
     labels: impl IntoIterator<Item = &'a str>,
 ) -> Vec<(String, Vec<String>)> {
+    multi_value_dimensions_scoped(labels, None)
+}
+
+pub fn multi_value_dimensions_scoped<'a>(
+    labels: impl IntoIterator<Item = &'a str>,
+    dimensions: Option<&[&str]>,
+) -> Vec<(String, Vec<String>)> {
+    let watched: Option<BTreeSet<&str>> = dimensions.map(|dims| dims.iter().copied().collect());
+    if watched.as_ref().is_some_and(BTreeSet::is_empty) {
+        return Vec::new();
+    }
     let mut grouped: BTreeMap<&'a str, BTreeSet<&'a str>> = BTreeMap::new();
     for label in labels {
-        if let Some((dim, _)) = split_dimension(label) {
+        if let Some((dim, _)) = split_dimension(label)
+            && watched.as_ref().is_none_or(|set| set.contains(dim))
+        {
             grouped.entry(dim).or_default().insert(label);
         }
     }
@@ -258,9 +268,15 @@ mod tests {
             "stage:qa",
             "waiting:client",
             ":leading-colon",
+            "https://example.invalid/a",
+            "https://example.invalid/b",
             "area:cli",
             "area:core",
         ];
+        assert!(!belongs_to_dimension(":foo", ""));
+        assert!(!belongs_to_dimension("a:b:c", "a:b"));
+        assert!(!belongs_to_dimension("https://example.invalid/a", "https"));
+        assert!(belongs_to_dimension("waiting:owner", "waiting"));
         assert_eq!(
             multi_value_dimensions(labels),
             vec![
@@ -273,6 +289,17 @@ mod tests {
                     vec!["waiting:client".to_owned(), "waiting:owner".to_owned()]
                 ),
             ]
+        );
+        assert_eq!(
+            multi_value_dimensions_scoped(labels, Some(&["waiting"])),
+            vec![(
+                "waiting".to_owned(),
+                vec!["waiting:client".to_owned(), "waiting:owner".to_owned()]
+            )]
+        );
+        assert_eq!(
+            multi_value_dimensions_scoped(labels, Some(&[])),
+            Vec::<(String, Vec<String>)>::new()
         );
         assert_eq!(
             labels_for_dimensions(labels, &["waiting", "stage", "absent"]),

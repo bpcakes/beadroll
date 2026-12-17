@@ -1,6 +1,6 @@
 use beadroll_core::event::{Field, status};
 use beadroll_core::json::{Fields, Value};
-use beadroll_core::label::{labels_for_dimensions, multi_value_dimensions};
+use beadroll_core::label::{labels_for_dimensions, multi_value_dimensions_scoped};
 
 use super::super::select::{acceptance_candidates, lacks_acceptance};
 use super::super::{Context, Failure, Reply};
@@ -10,6 +10,16 @@ enum FindingKind {
     MissingAcceptance,
     MultiValueDimension,
     ClosedDimension,
+}
+
+impl FindingKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            FindingKind::MissingAcceptance => "missing_acceptance_criteria",
+            FindingKind::MultiValueDimension => "multi_value_dimension",
+            FindingKind::ClosedDimension => "closed_dimension",
+        }
+    }
 }
 
 struct LintFinding {
@@ -26,6 +36,7 @@ impl From<LintFinding> for Value {
         Fields::new()
             .with("id", finding.id)
             .with("title", finding.title)
+            .with("kind", finding.kind.as_str())
             .with("problem", finding.problem)
             .with_some("dimension", finding.dimension)
             .with_non_empty("labels", finding.labels)
@@ -34,6 +45,7 @@ impl From<LintFinding> for Value {
 }
 
 pub(crate) fn lint(ctx: &Context<'_>) -> Result<Reply, Failure> {
+    let exclusive_dims = ctx.ws.config.exclusive_dimensions();
     let closed_dims = ctx.ws.config.lint_closed_dimensions();
     let (st, candidate_uids) = ctx.select_issues(|st| Ok(acceptance_candidates(st, None)))?;
     let mut findings = Vec::new();
@@ -56,9 +68,10 @@ pub(crate) fn lint(ctx: &Context<'_>) -> Result<Reply, Failure> {
     for issue in st.issues() {
         let title = Value::from(issue.title());
         if !st.is_done(issue) {
-            for (dimension, labels) in
-                multi_value_dimensions(issue.labels().iter().map(String::as_str))
-            {
+            for (dimension, labels) in multi_value_dimensions_scoped(
+                issue.labels().iter().map(String::as_str),
+                exclusive_dims.as_deref(),
+            ) {
                 let problem = format!(
                     "multiple values for dimension '{dimension}': {}",
                     labels.join(", ")
