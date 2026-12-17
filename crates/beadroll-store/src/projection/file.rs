@@ -85,8 +85,15 @@ impl Stored {
 
 fn sum(bytes: &[u8]) -> ContentSum {
     const PARALLEL_BYTES: usize = 1024 * 1024;
-    if bytes.len() < PARALLEL_BYTES || !thread::available_parallelism().is_ok_and(|n| n.get() > 1) {
-        return ContentSum::of(bytes);
+    if bytes.len() < PARALLEL_BYTES {
+        return beadroll_core::projection::sum(bytes);
+    }
+    parallel_sum(bytes)
+}
+
+fn parallel_sum(bytes: &[u8]) -> ContentSum {
+    if !thread::available_parallelism().is_ok_and(|n| n.get() > 1) {
+        return beadroll_core::projection::sum(bytes);
     }
     let [first, second] = ContentSum::passes(bytes);
     thread::scope(|scope| {
