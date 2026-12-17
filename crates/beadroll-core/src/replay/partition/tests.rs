@@ -1,11 +1,12 @@
 use super::{EVENTS_PER_GROUP, Group, MAX_GROUPS, Schedule, distributed, partition};
-use crate::journal::Event;
+use crate::journal::{Event, Journal};
 use crate::json::{Fields, Object, Value};
 use crate::order::Order;
 use crate::projection::Record;
 use crate::projection::tests::fixture::{HERE, THERE, at, fields, id, journal};
 use crate::projection::tests::same;
-use crate::replay::{finish, replay, settle_takeovers};
+use crate::replay::{Batch, replay, settle_takeovers};
+use crate::state::{Knowledge, State};
 use crate::testing::{creation, dependency, imported, labels};
 
 fn mixed() -> Vec<Record> {
@@ -105,10 +106,14 @@ fn mixed() -> Vec<Record> {
 }
 
 fn checked(records: &[Record], count: usize, prepare: fn(&[Group<'_>])) -> Option<()> {
-    let mut j = journal(records);
+    let j = journal(records);
     let expected = replay(j.clone()).unwrap();
     assert!(expected.integrity.is_empty(), "{:?}", expected.integrity);
     assert!(expected.pending.is_empty());
+    compare(j, expected, count, prepare)
+}
+
+fn compare(mut j: Journal, expected: State, count: usize, prepare: fn(&[Group<'_>])) -> Option<()> {
     let (order, heads) = Order::with_frontier(j.settled_view());
     let mut events = j.into_parts().events;
     let applying: Vec<_> = events
@@ -119,7 +124,7 @@ fn checked(records: &[Record], count: usize, prepare: fn(&[Group<'_>])) -> Optio
     let takeovers = settle_takeovers(&expected.knowledge, &order.ordered, &applying, &mut inert);
     assert!(inert.is_empty());
     assert!(distributed(&order.ordered, &applying, count));
-    let mut actual = partition(
+    let grouped = partition(
         count,
         prepare,
         &expected.knowledge,
@@ -127,9 +132,13 @@ fn checked(records: &[Record], count: usize, prepare: fn(&[Group<'_>])) -> Optio
         &applying,
         &takeovers,
     )?;
-    actual.knowledge = expected.knowledge.clone();
-    actual.placed_heads = heads;
-    finish(&mut actual);
+    let mut initial = State::new(Knowledge::default());
+    initial.placed_heads = heads;
+    initial.pending.clone_from(&expected.pending);
+    initial.integrity.clone_from(&expected.integrity);
+    let mut batch = Batch::new(initial);
+    batch.install(grouped);
+    let actual = batch.finish(expected.knowledge.clone());
     assert!(same(&expected, &actual));
     Some(())
 }
@@ -150,12 +159,37 @@ fn independent_issues_keep_creation_actor_and_comment_order_with_missing_or_repe
 }
 
 #[test]
-fn key_collisions_dangling_links_parent_renames_and_orphans_decline_the_fast_path() {
+fn duplicate_issue_keys_are_reserved_in_creation_order_before_workers_run() {
+    let mut records = mixed();
+    for n in 222..=258 {
+        records.push(at(n, HERE, &[n - 1], "create", n, creation("pr-3")));
+    }
+    records.push(at(259, HERE, &[258], "set", 228, fields("a renamed issue")));
+    let expected = replay(journal(&records)).unwrap();
+    assert_eq!(expected.renames.len(), 37);
+    for count in 2..=MAX_GROUPS {
+        checked(&records, count, |groups| {
+            for group in groups.iter().rev() {
+                group.apply();
+            }
+        })
+        .expect("reservations cross worker boundaries");
+    }
+
+    let mut child = creation("pr-3.1");
+    child.insert("parent".into(), Value::from(id(222)));
+    records.push(at(260, HERE, &[259, 222], "create", 260, child));
+    for count in 2..=MAX_GROUPS {
+        assert!(checked(&records, count, |_| {}).is_none());
+    }
+}
+
+#[test]
+fn dangling_links_parent_renames_and_orphans_decline_the_fast_path() {
     let mut renamed = creation("pr-other.2");
     renamed.insert("parent".into(), Value::from(id(2)));
     let linked = imported("pr-extra", &[], vec![Value::from(dependency("pr-2", None))]);
     for record in [
-        at(222, HERE, &[221], "create", 222, creation("pr-3")),
         at(222, HERE, &[221], "create", 222, linked),
         at(222, HERE, &[221, 2], "create", 222, renamed),
         at(
@@ -211,4 +245,46 @@ fn the_group_budget_reserves_the_caller_and_skips_a_single_busy_issue() {
     for count in 2..=MAX_GROUPS {
         assert!(!distributed(&order, &applying, count));
     }
+}
+
+#[test]
+fn competing_edits_and_comments_keep_their_causal_order_across_replicas() {
+    let mut records = mixed();
+    let comment = |text| Fields::new().with("text", text).into_object();
+    records.extend([
+        at(223, THERE, &[221], "set", 2, fields("theirs")),
+        at(225, THERE, &[223], "comment", 3, comment("there")),
+        at(222, HERE, &[221], "set", 2, fields("ours")),
+        at(224, HERE, &[222], "comment", 4, comment("here")),
+        at(226, HERE, &[224, 225], "comment", 2, comment("joined")),
+    ]);
+    let expected = replay(journal(&records)).unwrap();
+    let first = expected.issues().next().unwrap();
+    assert_eq!(
+        expected.disputed_fields(first),
+        [crate::event::Field::Title]
+    );
+    for count in 2..=MAX_GROUPS {
+        checked(&records, count, |groups| {
+            groups.iter().rev().for_each(Group::apply);
+        })
+        .expect("the workers use the full causal history");
+    }
+}
+
+#[test]
+fn installing_the_groups_preserves_pending_events_and_journal_errors() {
+    let mut records = mixed();
+    records.push(at(222, HERE, &[221, 999], "set", 3, fields("waiting")));
+    let mut invalid = at(223, THERE, &[], "set", 3, fields("invalid"));
+    invalid.value = Value::Null;
+    records.push(invalid);
+    let j = journal(&records);
+    let expected = replay(j.clone()).unwrap();
+    assert_eq!(expected.pending.len(), 1);
+    assert_eq!(expected.integrity.len(), 1);
+    compare(j, expected, 3, |groups| {
+        groups.iter().rev().for_each(Group::apply);
+    })
+    .expect("only the ordered events are replayed");
 }

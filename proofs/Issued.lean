@@ -331,11 +331,123 @@ theorem verified_eq_reference (accept : Bool) (s : Snapshot Global Key Local) (e
 
 end Owners
 
-def lanes (spare events : Nat) := min (min (spare + 1) (events / 32768)) 8
+-- Reserve names in the shared scan. A worker receives the assigned names
+-- for its creations in a second queue, with each issue identity checked.
+namespace Reservations
+
+variable {Name Owner : Type}
+
+abbrev Planned (Key Name Change : Type) := Edit Key (Nat × Option Name × Change)
+
+structure Request (Key Change : Type) where
+  key : Key
+  slot : Nat
+  needsName : Bool
+  change : Change
+
+def request (e : Planned Key Name Change) : Request Key Change :=
+  ⟨e.key, e.change.1, e.change.2.1.isSome, e.change.2.2⟩
+
+def names (xs : List (Planned Key Name Change)) :=
+  xs.filterMap fun e => e.change.2.1.map fun name => (e.key, name)
+
+def supply : List (Request Key Change) → List (Key × Name) → Option (List (Planned Key Name Change))
+  | [], [] => some []
+  | [], _ :: _ => none
+  | ⟨k, a, false, c⟩ :: rest, pending =>
+    (supply rest pending).map (⟨k, a, none, c⟩ :: ·)
+  | ⟨_, _, true, _⟩ :: _, [] => none
+  | ⟨k, a, true, c⟩ :: rest, (issued, name) :: pending =>
+    if k = issued then (supply rest pending).map (⟨k, a, some name, c⟩ :: ·)
+    else none
+
+theorem supply_names (xs : List (Planned Key Name Change)) :
+    supply (xs.map request) (names xs) = some xs := by
+  induction xs with
+  | nil => rfl
+  | cons e xs ih =>
+    obtain ⟨k, a, key, c⟩ := e
+    cases key <;> simp [names, request, supply] at ih ⊢ <;> exact ih
+
+omit [DecidableEq Key] in
+theorem routed_names (xs : List (Planned Key Name Change)) (i : Fin n) :
+    (names xs).filter (fun pair => assigned route i pair.1) = names (editsFor route i xs) := by
+  induction xs with
+  | nil => rfl
+  | cons e xs ih =>
+    obtain ⟨k, a, key, c⟩ := e
+    cases test : assigned route i k <;> cases key <;> simp [names, editsFor, test] at ih ⊢ <;> exact ih
+
+def delivered (xs : List (Planned Key Name Change)) (i : Fin n) :=
+  supply ((scatter route xs i).toList.map request)
+    ((names xs).filter fun pair => assigned route i pair.1)
+
+theorem delivered_eq (xs : List (Planned Key Name Change)) (i : Fin n) :
+    delivered route xs i = some (scatter route xs i).toList := by
+  rw [delivered, scatter_eq, routed_names, supply_names]
+
+variable (owner : Global → Nat → Option Owner)
+variable (apply : Option Owner × Option Name × Change → Local → Local)
+
+def schedule (g : Global) (xs : List (Planned Key Name Change)) (s : Store Key Local) :=
+  let work := fun i =>
+    let edits := (delivered route xs i).getD [] |>.map (Owners.resolve owner g)
+    queues route (order g) (edits.foldl (write apply) s) i
+  let jobs := Vector.ofFn (submit started work)
+  gather route (order g) (finish work jobs)
+
+theorem schedule_eq (g : Global) (xs : List (Planned Key Name Change)) (s : Store Key Local) :
+    schedule route started order owner apply g xs s =
+      Owners.schedule route started order owner apply g xs s := by
+  simp only [schedule, delivered_eq, Option.getD_some, Owners.schedule]
+
+variable (draft : Global → Event → Global × Option (Planned Key Name Change))
+variable (stable : ∀ g e i a, owner g i = some a → owner (draft g e).1 i = some a)
+variable (found : ∀ g e row, (draft g e).2 = some row →
+  ∃ a, owner (draft g e).1 row.change.1 = some a)
+
+def run (s : Snapshot Global Key Local) (es : List Event) := do
+  let (last, xs) := scan draft s.1 es
+  let issues ← schedule route started order owner apply last xs s.2
+  return (last, issues)
+
+include stable found in
+theorem run_eq_reference (s : Snapshot Global Key Local) (es : List Event) :
+    run route started order owner apply draft s es =
+      some (output order (reference (Owners.immediate draft owner) apply s es)) := by
+  rw [← Owners.run_eq_reference route started order draft owner stable found apply]
+  simp only [run, Owners.run, schedule_eq]
+
+def verified (accept : Bool) (s : Snapshot Global Key Local) (es : List Event) :=
+  let fallback := fun _ : Unit => output order (es.foldl fullStep s)
+  if accept then
+    match run route started order owner apply draft s es with
+    | some result => result
+    | none => fallback ()
+  else fallback ()
+
+include stable found in
+theorem verified_eq_reference (accept : Bool) (s : Snapshot Global Key Local) (es : List Event)
+    (valid : accept = true → eligible (Owners.immediate draft owner) apply fullStep s es) :
+    verified route started order fullStep owner apply draft accept s es =
+      output order (es.foldl fullStep s) := by
+  rw [← Owners.verified_eq_reference route started order fullStep draft owner stable found apply accept s es valid]
+  simp only [verified, Owners.verified,
+    run_eq_reference route started order owner apply draft stable found,
+    Owners.run_eq_reference route started order draft owner stable found apply]
+
+end Reservations
+
+def lanes (spare events : Nat) := min (min (spare + 1) (events / 5120)) 8
 
 theorem bounded (spare events : Nat) :
     lanes spare events ≤ spare + 1 ∧ lanes spare events ≤ 8 ∧
-    32768 * lanes spare events ≤ events := by
+    5120 * lanes spare events ≤ events := by
+  unfold lanes
+  omega
+
+theorem activates (spare events : Nat) :
+    2 ≤ lanes spare events ↔ 0 < spare ∧ 2 * 5120 ≤ events := by
   unfold lanes
   omega
 

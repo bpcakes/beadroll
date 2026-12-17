@@ -10,7 +10,7 @@ use crate::state::Target;
 use crate::time::event_time;
 
 const MAX_GROUPS: usize = 8;
-const EVENTS_PER_GROUP: usize = 32_768;
+const EVENTS_PER_GROUP: usize = 5_120;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Schedule {
@@ -37,6 +37,7 @@ struct Step<'a> {
 pub struct Group<'a> {
     steps: Vec<Step<'a>>,
     owners: &'a IndexMap<String, EventId>,
+    keys: Vec<(&'a str, EventId)>,
     knowledge: &'a Knowledge,
     takeovers: &'a Takeovers,
     ready: OnceLock<Option<State>>,
@@ -46,6 +47,8 @@ impl Group<'_> {
     fn compute(&self) -> Option<State> {
         let mut st = State::new(Knowledge::default());
         let names = Names::default();
+        let mut keys = self.keys.iter();
+        st.issues.reserve(keys.len());
         for step in &self.steps {
             let at = step.at;
             let (&id, trace) = self.knowledge.events.get_index(at)?;
@@ -57,6 +60,16 @@ impl Group<'_> {
                 reclaims: Some(&self.takeovers.reclaims),
             };
             let (who, _) = self.owners.get_index(step.owner)?;
+            let when = event_time(id.millis());
+            if let Op::Create(row) = &step.what.op {
+                let &(key, uid) = keys.next()?;
+                if id != uid {
+                    return None;
+                }
+                let issue = apply::create::new_issue(&event, row, key.to_owned(), who, &when);
+                st.issues.insert(id, Box::new(issue));
+                continue;
+            }
             st.comment_count = step.comments;
             apply::apply_event(
                 &mut st,
@@ -64,7 +77,7 @@ impl Group<'_> {
                 &event,
                 &names,
                 who,
-                event_time(id.millis()),
+                when,
                 &self.takeovers.superseded,
             )
             .ok()?;
@@ -143,7 +156,6 @@ fn partition(
     let mut routes: Vec<Vec<_>> = (0..count)
         .map(|_| Vec::with_capacity(ordered.len().div_ceil(count)))
         .collect();
-    let mut created = Vec::new();
     let mut st = State::new(Knowledge::default());
     let mut activity = Activity::default();
     for &at in ordered {
@@ -162,22 +174,16 @@ fn partition(
                 if !row.dangling.is_empty() {
                     return None;
                 }
-                // A child can follow a renamed parent across groups. Only accept
-                // the original stem, and reject any rename in either pass.
+                // The caller has reserved keys but has not built the parent issues.
                 if let Some(parent) = row.parent
                     && !row.imported
                     && trace.deps().contains(&parent)
                     && let Some((stem, _)) = child_number(&row.key)
+                    && st.by_key.get(stem) != Some(&parent)
                 {
-                    let parent_at = k.events.get_index_of(&parent)?;
-                    let Op::Create(under) = &applying.get(parent_at)?.as_deref()?.op else {
-                        return None;
-                    };
-                    if under.key != stem {
-                        return None;
-                    }
+                    return None;
                 }
-                created.push(id);
+                apply::create::reserve(&mut st, id, trace, row).ok()?;
                 id
             }
             Op::DepRemove {
@@ -213,29 +219,32 @@ fn partition(
     if routes.iter().filter(|steps| !steps.is_empty()).count() < 2 {
         return None;
     }
-    let jobs: Vec<_> = routes
+    let mut jobs: Vec<_> = routes
         .into_iter()
         .map(|steps| Group {
             steps,
             owners: &st.last_by_owner,
+            keys: Vec::with_capacity(st.by_key.len().div_ceil(count)),
             knowledge: k,
             takeovers,
             ready: OnceLock::new(),
         })
         .collect();
+    for (key, &id) in &st.by_key {
+        jobs.get_mut(lane(id, count))?.keys.push((key, id));
+    }
     prepare(&jobs);
     let mut decoded = jobs
         .into_iter()
         .map(|job| {
             let state = job.finish()?;
-            Some(state.by_key.into_iter().zip(state.issues.into_values()))
+            Some(state.issues.into_values())
         })
         .collect::<Option<Vec<_>>>()?;
-    st.issues.reserve(created.len());
-    st.by_key.reserve(created.len());
-    for id in created {
-        let ((key, uid), issue) = decoded.get_mut(lane(id, count))?.next()?;
-        if uid != id || issue.uid != uid || st.by_key.insert(key, uid).is_some() {
+    st.issues.reserve(st.by_key.len());
+    for &uid in st.by_key.values() {
+        let issue = decoded.get_mut(lane(uid, count))?.next()?;
+        if issue.uid != uid {
             return None;
         }
         st.issues.insert(uid, issue);
