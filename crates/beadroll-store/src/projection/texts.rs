@@ -23,6 +23,20 @@ pub(crate) fn texts_path(ws: &Workspace) -> PathBuf {
     ws.dir.join(layout::PROJECTION_TEXTS)
 }
 
+pub(super) fn read_wanted(
+    ws: &Workspace,
+    state: &mut State,
+    wanted: &[(EventId, TextPlace)],
+) -> bool {
+    if wanted.is_empty() {
+        return true;
+    }
+    let file = state
+        .texts_file()
+        .and_then(|generation| open(ws, generation, TextFileAccess::Read));
+    file.is_some_and(|file| read_in(&file, state, wanted))
+}
+
 pub(super) fn open(
     ws: &Workspace,
     generation: TextsGeneration,
