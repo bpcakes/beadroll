@@ -157,10 +157,7 @@ fn a_sync_flushes_each_directory_it_brought_files_into_once() {
 fn a_pending_attempt_stays_until_the_copy_that_confirms_it_is_flushed() {
     let (_sandbox, m) = crate::this_build_tracker("m");
     let key = m.create("claimed");
-    let lost = (m.cmd(["claim", &key, "--json"]))
-        .failpoints("ownership.after-publish-ok=exit(99)")
-        .run();
-    lost.assert_exit(99);
+    crate::fixtures::crash_after_push(&m, &["claim", &key, "--json"]);
     let pending = m.store().join("pending");
     assert_eq!(ending(&pending, ".json").len(), 1, "the attempt pending");
     let claims = m.store().join("events").join(m.id()).join("claims");

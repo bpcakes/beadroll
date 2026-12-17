@@ -10,7 +10,9 @@ use beadroll_test_support::{
     Gate, Invocation, Json, Machine, ProcessGroup, PublishedPair, Run, Sandbox, Spawned,
     files_ending, git, git_on_path, json, json_member, parse_json, segments_in, shell_quoted,
 };
-pub(crate) use beadroll_test_support::{append_bytes, published_issue};
+pub(crate) use beadroll_test_support::{
+    append_bytes, crash_after_push, crash_before_push, crashing_after_push, published_issue,
+};
 
 pub(crate) const COMPACT_ASCII: Format = Format {
     ascii: true,
@@ -248,9 +250,7 @@ pub(crate) fn replace_foreign_key(
 }
 
 pub(crate) fn exchange(a: &Machine, b: &Machine) {
-    for machine in [a, b, a] {
-        machine.expect_json(["sync"]);
-    }
+    beadroll_test_support::converge(&[a, b]);
 }
 
 pub(crate) fn synced_pair() -> PublishedPair {
@@ -346,12 +346,6 @@ pub(crate) fn assert_claim_recovered(a: &Machine, b: &Machine, key: &str, recove
 }
 
 #[track_caller]
-pub(crate) fn crash_before_push(command: Invocation<'_>) {
-    let run = command.env("BEAD_TEST_CRASH_BEFORE_PUSH", "1").run();
-    run.assert_exit(98);
-}
-
-#[track_caller]
 pub(crate) fn crash_after_confirm(command: Invocation<'_>) {
     let run = command.failpoints("ownership.after-confirm=exit(97)").run();
     run.assert_exit(97);
@@ -359,16 +353,6 @@ pub(crate) fn crash_after_confirm(command: Invocation<'_>) {
 
 pub(crate) fn in_locale<'m>(command: Invocation<'m>, locale: &str) -> Invocation<'m> {
     command.env("LC_ALL", locale).env("LANG", locale)
-}
-
-pub(crate) fn crashing_after_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'m> {
-    machine.cmd(args).env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-}
-
-#[track_caller]
-pub(crate) fn crash_after_push(machine: &Machine, args: &[&str]) {
-    let run = crashing_after_push(machine, args).run();
-    assert_eq!(run.returncode(), 99, "{args:?}: {}", run.stderr);
 }
 
 pub(crate) fn pause_at(command: Invocation<'_>, gate: &Gate, point: &str) -> Spawned {

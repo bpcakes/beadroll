@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use super::{Claims, DirectoryKey, DirectoryStability, directory_stability};
 use crate::LockState;
 use crate::memo::FileKey;
-use crate::testing::set_modified;
+use beadroll_test_support::set_modified;
 
 fn aged(dir: &Path) {
     aged_by(dir, 60);

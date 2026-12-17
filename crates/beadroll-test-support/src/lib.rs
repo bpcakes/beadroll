@@ -28,7 +28,7 @@ mod wait;
 pub use beadroll_core::json::Value as Json;
 pub use files::{
     RestoreMode, append_bytes, backdate, copy_tree, descendants, files_ending, segments,
-    segments_in, temporary_names,
+    segments_in, set_modified, temporary_names,
 };
 pub use gate::{Gate, Open, alongside, beside};
 pub use invocation::{Invocation, SandboxInvocation, os_args};
@@ -45,7 +45,9 @@ pub use shell::{git_on_path, shell_quoted, timed_script, ulimit_block};
 pub use spawned::{
     Drained, InputMode, ProcessGroup, Spawned, drain, output_with_input, run_within,
 };
-pub use trackers::{PublishedPair, published_issue};
+pub use trackers::{
+    PublishedPair, crash_after_push, crash_before_push, crashing_after_push, published_issue,
+};
 pub use wait::{HeldPush, LaterPushes, REMOTE_SETTLES, exited_within, wait_until, within};
 
 pub fn parse_json(text: &str) -> Result<Json, String> {

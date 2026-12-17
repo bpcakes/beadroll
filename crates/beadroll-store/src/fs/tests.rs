@@ -137,7 +137,7 @@ fn a_cache_is_written_whole_or_not_at_all_and_passes_the_failpoints() {
     assert_eq!(std::fs::read(&target).unwrap(), b"headtexts\n");
     let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
-    let spec = "atomic-write:-texts=errno(ENOSPC);atomic-written:-texts@always=sleep(0)";
+    let spec = "atomic-write:-texts=errno(ENOSPC);atomic-written:-texts=count";
     let failpoints = crate::testing::failpoints(spec);
     let error = write_cache_parts(&target, &[b"other"], &failpoints).unwrap_err();
     assert_eq!(error.code().as_str(), "IO");

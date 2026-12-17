@@ -440,10 +440,7 @@ fn preview_neither_fences_a_pending_push_nor_publishes_local_edits() {
     hold(&a, &key, "other");
     a.bead(["comments", "add", &key, "local edit", "--offline"]);
     let args = ["reclaim", &key, "-r", "gone"];
-    a.cmd(args)
-        .failpoints("ownership.before-publish=exit(98)")
-        .run()
-        .assert_exit(98);
+    crate::fixtures::crash_before_push(a.cmd(args));
     let pending = pending_attempts(&a);
     assert_eq!(pending.len(), 1);
     let tip = sandbox.journal_tip();

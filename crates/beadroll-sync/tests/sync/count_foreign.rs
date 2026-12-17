@@ -1,5 +1,5 @@
 use beadroll_store::memo_path;
-use beadroll_test_support::{Machine, Sandbox};
+use beadroll_test_support::{Machine, Sandbox, crash_after_push, crash_before_push};
 
 use crate::count::{HOUR, away_from, counts};
 use crate::memo::MemoChange;
@@ -24,9 +24,7 @@ impl Pair<'_> {
     }
 
     fn sync_all(&self) {
-        for machine in [self.a, self.b, self.a] {
-            machine.sync();
-        }
+        beadroll_test_support::converge(&[self.a, self.b]);
         self.nothing_waits("synced");
     }
 
@@ -55,20 +53,12 @@ impl Pair<'_> {
 
     fn lost_acknowledgements(&self) {
         let (a, b, key) = (self.a, self.b, self.key);
-        let lost = b
-            .cmd(["claim", key])
-            .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-            .run();
-        lost.assert_exit(99);
+        crash_after_push(b, &["claim", key]);
         self.count("b lost an acknowledgement");
         b.sync();
         assert_eq!(counts(b, self.sandbox, "b synced"), Some("0".into()));
 
-        let died = a
-            .cmd(["takeover", key, "-r", "again"])
-            .env("BEAD_TEST_CRASH_BEFORE_PUSH", "1")
-            .run();
-        died.assert_exit(98);
+        crash_before_push(a.cmd(["takeover", key, "-r", "again"]));
         self.count("a died before its push");
         self.sync_all();
     }

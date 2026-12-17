@@ -107,11 +107,7 @@ pub(crate) fn plant_accepted_attempt(
     claim: &[&str],
     event: impl FnOnce(&str) -> Json,
 ) -> PathBuf {
-    let crashed = machine
-        .cmd(claim)
-        .failpoints("ownership.before-publish=exit(98)")
-        .run();
-    crashed.assert_exit(98);
+    crate::fixtures::crash_before_push(machine.cmd(claim));
 
     let [receipt]: [PathBuf; 1] = crate::fixtures::pending_receipts(machine)
         .try_into()

@@ -1,7 +1,7 @@
-use beadroll_test_support::{Json, Machine, Sandbox};
+use beadroll_test_support::{Json, Machine, Sandbox, crashing_after_push};
 
 use super::json;
-use super::receipts::{CRASH_AFTER, call, receipts, tracker};
+use super::receipts::{call, receipts, tracker};
 use crate::fixtures::{error_document, error_message};
 
 const INPUT: &str = "from stdin\n";
@@ -17,7 +17,7 @@ const RETRIED: [&str; 7] = [
 
 fn crash_after_push(sandbox: &Sandbox, a: &Machine, args: &[&str], input: &str) {
     tracker(sandbox, a);
-    let stopped = call(a, args, input, &[CRASH_AFTER]);
+    let stopped = crashing_after_push(a, args).stdin(input).run();
     stopped.assert_exit(99);
 }
 

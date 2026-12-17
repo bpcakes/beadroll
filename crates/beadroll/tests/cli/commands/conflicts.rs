@@ -288,11 +288,7 @@ fn assert_retry_conflict(title: &str, options: &[&str]) {
 
     let mut args = vec!["update", key.as_str()];
     args.extend_from_slice(options);
-    let crashed = a
-        .cmd(&args)
-        .failpoints("ownership.after-publish-ok=exit(99)")
-        .run();
-    crashed.assert_exit(99);
+    crate::fixtures::crash_after_push(&a, &args);
 
     b.expect_json(["sync"]);
 

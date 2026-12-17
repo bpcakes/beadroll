@@ -5,7 +5,7 @@ use crate::commands::fixtures::machine_settings;
 use beadroll_core::json::{Format, write};
 use beadroll_core::replay::replay;
 use beadroll_store::{find_workspace, load_journal};
-use beadroll_test_support::{Json, Machine, git, json_id};
+use beadroll_test_support::{Json, Machine, converge, git, json_id};
 
 mod actors;
 mod inputs;
@@ -31,7 +31,7 @@ fn integrity(machine: &Machine) -> usize {
 
 #[test]
 fn two_machines_converge() {
-    let (sandbox, p) = crate::fresh_this_build_machine("p");
+    let (sandbox, p) = crate::fresh_machine("p");
     let r = crate::this_build(&sandbox, "r");
     json(&p, &["init", "--prefix", "ex"]);
     let x = json_id(&json(&p, &["create", "from p", "-p", "1", "-l", "a,b"]));
@@ -42,9 +42,7 @@ fn two_machines_converge() {
     json(&p, &["sync"]);
     let description = "née\u{2028}line";
     json(&p, &["create", "p two", "--parent", &y, "-d", description]);
-    for machine in [&p, &r, &p, &r] {
-        json(machine, &["sync"]);
-    }
+    converge(&[&p, &r]);
     let seen = everything(&p);
     assert_eq!(everything(&r), seen, "the machines did not converge");
     assert!(seen.contains("p two") && seen.contains("r two"), "{seen}");
@@ -161,9 +159,7 @@ fn common_writes_export_the_same_on_both_machines() {
     let later = r#"{"id":"ex-later","title":"Arrived later","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-04T00:00:00Z","updated_at":"2026-01-04T00:00:00Z","created_by":"seed"}"#;
     std::fs::write(&more, later).unwrap();
     json(&r, &["import", &more.display().to_string()]);
-    for machine in [&r, &p, &r] {
-        json(machine, &["sync"]);
-    }
+    converge(&[&r, &p]);
     let expected = export(&p);
     assert!(!expected.is_empty());
     assert_eq!(export(&r), expected, "the machines did not converge");

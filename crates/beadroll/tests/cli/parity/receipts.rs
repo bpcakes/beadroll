@@ -1,11 +1,9 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use beadroll_test_support::{Machine, Run, Sandbox};
+use beadroll_test_support::{Machine, Run, Sandbox, crashing_after_push};
 
 use super::json;
-
-pub(super) const CRASH_AFTER: (&str, &str) = ("BEAD_TEST_CRASH_AFTER_PUSH", "1");
 
 fn issues() -> String {
     ('a'..='l')
@@ -199,7 +197,7 @@ fn run_cases(spelling: fn(&Case) -> &'static [&'static str]) -> Vec<Option<Strin
         }
         let known = receipts(&m);
         let args = spelling(case);
-        let out = call(&m, args, case.stdin, &[CRASH_AFTER]);
+        let out = crashing_after_push(&m, args).stdin(case.stdin).run();
         let status = if case.coordinated { 99 } else { 0 };
         assert_eq!(out.returncode(), status, "{args:?}: {}", out.stderr);
         let new: Vec<PathBuf> = receipts(&m).difference(&known).cloned().collect();

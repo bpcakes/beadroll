@@ -1,5 +1,4 @@
 use beadroll_test_support::{Gate, alongside};
-use std::ffi::OsStr;
 
 use super::*;
 
@@ -36,8 +35,8 @@ fn every_action_reads_as_its_point_takes_it() {
     let fp = points(
         " push.reply@always=fail-reply ; publish.result=error(REMOTE_UNREACHABLE);\
          atomic-write:pending/=errno(ENOSPC);append.mid=torn-sigkill;clock@always=offset(-48h);\
-         push.before=sleep(0);ownership.after-confirm=error(IO);\
-         atomic-flush:pending/=errno(ENOSPC);atomic-flushed:pending/=sleep(0);\
+         push.before=sleep(1);ownership.after-confirm=error(IO);\
+         atomic-flush:pending/=errno(ENOSPC);atomic-flushed:pending/=count;\
          dir-flush:claims/=errno(EIO)",
     )
     .unwrap();
@@ -94,6 +93,7 @@ fn what_cannot_fire_as_written_is_refused() {
         "backoff",
         "nonsense=skip",
         "backoff=explode",
+        "backoff=count(2)",
         "backoff@nth(0)=skip",
         "backoff@sometimes=skip",
         "backoff=skip;backoff@always=skip",
@@ -103,7 +103,7 @@ fn what_cannot_fire_as_written_is_refused() {
         "atomic-written:x=errno(ENOSPC)",
         "atomic-flush:=sigkill",
         "atomic-flushed:x=errno(ENOSPC)",
-        "dir-flush:=sleep(0)",
+        "dir-flush:=count",
         "dir-flush:x=skip",
         "publish.result=error(NO_SUCH_CODE)",
         "push.before=error(IO)",
@@ -117,26 +117,21 @@ fn what_cannot_fire_as_written_is_refused() {
 }
 
 #[test]
-fn the_crash_hooks_are_failpoints() {
-    let fp = Failpoints::from_env(
-        None,
-        CrashHooks {
-            before_push: true,
-            after_push: true,
-        },
-    )
-    .unwrap();
-    assert_eq!(fp.specs.len(), 2);
-    assert_eq!(fp.specs[0].action, Action::Exit(98));
-    assert_eq!(fp.specs[1].point, "ownership.after-publish-ok");
-    let both = Failpoints::from_env(
-        Some(OsStr::new("ownership.before-publish=sigkill")),
-        CrashHooks {
-            before_push: true,
-            after_push: false,
-        },
+fn count_records_every_matching_hit_without_firing() {
+    let fp = points("push.before=count;atomic-write:pending/@always=count").unwrap();
+    let pending = Path::new("/s/ws/pending/x.json");
+    for _ in 0..3 {
+        assert_eq!(fp.hit("push.before"), None);
+        assert_eq!(fp.hit_path("atomic-write", pending), None);
+    }
+    assert_eq!(fp.hit_path("atomic-written", pending), None);
+    assert_eq!(
+        fp.hit_path("atomic-write", Path::new("/s/ws/meta.json")),
+        None
     );
-    assert!(matches!(both, Err(Error::Config(_))));
+    assert_eq!(fp.hits("push.before"), 3);
+    assert_eq!(fp.hits("atomic-write:pending/"), 3);
+    assert_eq!(fp.hits("push.after-ok"), 0);
 }
 
 #[test]

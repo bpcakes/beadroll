@@ -168,8 +168,7 @@ mod tests {
     #[test]
     fn durable_preparation_flushes_before_installation_and_caches_do_not() {
         let (_dir, target) = existing_file();
-        let faults =
-            failpoints("atomic-flushed:file@always=sleep(0);atomic-write:file@always=sleep(0)");
+        let faults = failpoints("atomic-flushed:file=count;atomic-write:file=count");
         let prepared = prepare_atomic(&target, b"new", &faults).unwrap();
         assert_eq!(faults.hits("atomic-flushed:file"), 1);
         assert_eq!(faults.hits("atomic-write:file"), 0);
@@ -194,7 +193,7 @@ mod tests {
     #[test]
     fn failed_preparation_flush_preserves_the_target_and_discards_the_temporary() {
         let (_dir, target) = existing_file();
-        let faults = failpoints("atomic-flush:file=errno(ENOSPC);atomic-flushed:file=sleep(0)");
+        let faults = failpoints("atomic-flush:file=errno(ENOSPC);atomic-flushed:file=count");
         let Err(error) = prepare_atomic(&target, b"new", &faults) else {
             panic!("the flush must fail");
         };

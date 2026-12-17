@@ -59,9 +59,10 @@ fn a_failed_walk_is_damage_unless_a_signal_ended_it() {
 fn mismatched_root_bounded_rejects_oversized_root_tree_before_reading() {
     use beadroll_test_support::{Sandbox, built_bead};
 
-    use crate::testing::{machine_workspace, origin_link};
+    use crate::testing::{machine_workspace, origin_link, this_build};
 
-    let (sandbox, a) = Sandbox::new(built_bead()).with_tracker("a", "ex");
+    let sandbox = Sandbox::new(built_bead());
+    let a = this_build(&sandbox, "a").initialized("ex");
     a.bead(["create", "canonical"]);
     a.sync();
 

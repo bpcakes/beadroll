@@ -158,11 +158,7 @@ fn an_unreadable_receipt_is_kept_and_reported() {
     let other = owner.create("claimed after");
     owner.sync();
     let claim = ["claim", key.as_str(), "--json"];
-    let crashed = owner
-        .cmd(claim)
-        .failpoints("ownership.after-publish-ok=exit(99)")
-        .run();
-    crashed.assert_exit(99);
+    crash_after_push(&owner, &claim);
     let receipt = pending_receipts(&owner).pop().expect("the claim's receipt");
     let mode = |m: u32| std::fs::set_permissions(&receipt, std::fs::Permissions::from_mode(m));
     mode(0o000).expect("an unreadable receipt");

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use beadroll_store::{Actor, Configuration, Endpoint, Settings, Workspace};
 use beadroll_test_support::store::command_signature;
-use beadroll_test_support::{Machine, Sandbox, json};
+use beadroll_test_support::{Machine, Sandbox, built_bead, json};
 
 pub(crate) fn command_request(thread: &str, command: &str) -> (Actor, String) {
     let actor = Actor::writable(json!({"agent": "codex", "thread": thread}));
@@ -44,6 +44,10 @@ pub(crate) fn workspace(settings: &Arc<Settings>, name: &str, origin: Option<&st
         Configuration::default(),
     )
     .expect("the scratch workspace")
+}
+
+pub(crate) fn this_build(sandbox: &Sandbox, name: &str) -> Machine {
+    Machine::new(sandbox, name).with_bead(built_bead())
 }
 
 pub(crate) fn machine_workspace(sandbox: &Sandbox, machine: &Machine, faults: &str) -> Workspace {

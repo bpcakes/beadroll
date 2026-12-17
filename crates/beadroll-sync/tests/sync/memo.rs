@@ -12,7 +12,7 @@ use beadroll_core::op::OpName;
 use beadroll_git::Oid;
 use beadroll_store::{Workspace, claim_files, memo_path, relative, replica_id, segment_files};
 use beadroll_sync::{Error, Link, PublishMode, PushOutcome, locked, writing};
-use beadroll_test_support::{Machine, Sandbox, git, loose_object};
+use beadroll_test_support::{Machine, Sandbox, git, loose_object, set_modified};
 
 use crate::support::{actor, claim_command, open_link, tracker, workspace};
 
@@ -30,18 +30,10 @@ pub(crate) enum MemoChange {
 impl MemoChange {
     pub(crate) fn apply(self, ws: &Workspace) {
         let memo = memo_path(ws);
-        let set_time = |time| {
-            OpenOptions::new()
-                .write(true)
-                .open(&memo)
-                .expect("a memo")
-                .set_modified(time)
-                .expect("the memo's time");
-        };
         match self {
             Self::Remove => std::fs::remove_file(&memo).expect("a memo"),
-            Self::Older(age) => set_time(SystemTime::now() - age),
-            Self::Newer(ahead) => set_time(SystemTime::now() + ahead),
+            Self::Older(age) => set_modified(&memo, SystemTime::now() - age),
+            Self::Newer(ahead) => set_modified(&memo, SystemTime::now() + ahead),
             Self::Corrupt => {
                 std::fs::write(&memo, b"bead journal memo 1\nnot a record").expect("a memo")
             }

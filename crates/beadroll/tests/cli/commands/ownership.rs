@@ -201,10 +201,7 @@ fn a_retried_takeover_answers_with_the_issue_whole() {
     a.bead(["claim", "ow-2"]);
     b.sync();
     b.bead(["list"]);
-    let first = (b.cmd(["takeover", "ow-2", "-r", "a looked dead", "--json"]))
-        .env("BEAD_FAILPOINTS", "ownership.after-publish-ok=exit(99)")
-        .run();
-    first.assert_exit(99);
+    crate::fixtures::crash_after_push(&b, &["takeover", "ow-2", "-r", "a looked dead", "--json"]);
     let answer = b.expect_json(["takeover", "ow-2", "-r", "a looked dead"]);
     let item = &answer[0];
     assert_eq!(

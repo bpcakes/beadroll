@@ -309,7 +309,7 @@ fn check_cache<T: Inspection + std::fmt::Debug>(name: &str, replacement: Vec<u8>
     let notes = dir.path().join(name);
     std::fs::write(&notes, "unrelated log\n").unwrap();
     std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o600)).unwrap();
-    crate::testing::set_modified(&notes, SystemTime::now() - Duration::from_secs(60));
+    beadroll_test_support::set_modified(&notes, SystemTime::now() - Duration::from_secs(60));
     let settled_after = || {
         FileStamp::of_meta(&std::fs::metadata(&notes).unwrap())
             .unwrap()

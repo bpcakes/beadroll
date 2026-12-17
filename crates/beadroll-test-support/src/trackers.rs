@@ -1,4 +1,25 @@
-use crate::{Json, Machine, Sandbox, converge};
+use crate::{Invocation, Json, Machine, Sandbox, converge};
+
+// Both crash points are portable across releases tested via BEAD_UNDER_TEST.
+#[track_caller]
+pub fn crash_before_push(command: Invocation<'_>) {
+    let run = command
+        .env("BEAD_FAILPOINTS", "ownership.before-publish=exit(98)")
+        .run();
+    run.assert_exit(98);
+}
+
+pub fn crashing_after_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'m> {
+    machine
+        .cmd(args)
+        .env("BEAD_FAILPOINTS", "ownership.after-publish-ok=exit(99)")
+}
+
+#[track_caller]
+pub fn crash_after_push(machine: &Machine, args: &[&str]) {
+    let run = crashing_after_push(machine, args).run();
+    assert_eq!(run.returncode(), 99, "{args:?}: {}", run.stderr);
+}
 
 pub fn published_issue(
     sandbox: &Sandbox,

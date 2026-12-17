@@ -162,11 +162,7 @@ fn prime_counts_batch_pending_attempt_once() {
     let p2 = m.create("Pending two");
     m.expect_json(["sync"]);
 
-    let stopped = m
-        .cmd(["claim", &p1, &p2])
-        .failpoints("ownership.before-publish=exit(98)")
-        .run_json();
-    stopped.assert_exit(98);
+    crate::fixtures::crash_before_push(m.cmd(["claim", &p1, &p2, "--json"]));
 
     let prime = m.expect_json(["prime"]);
     assert_eq!(

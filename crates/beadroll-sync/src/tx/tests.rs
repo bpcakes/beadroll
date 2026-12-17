@@ -14,7 +14,7 @@ use beadroll_test_support::{Machine, Sandbox, built_bead, json};
 use super::materialized::Materialized;
 use super::{Spent, Tx, locked};
 use crate::Error;
-use crate::testing::machine_workspace;
+use crate::testing::{machine_workspace, this_build};
 
 #[derive(Debug)]
 pub(crate) struct DropProbe {
@@ -71,9 +71,7 @@ impl Spent {
 
 pub(super) fn machine_with_issue() -> (Sandbox, Machine, String) {
     let sandbox = Sandbox::new(built_bead());
-    let machine = Machine::new(&sandbox, "a")
-        .with_bead(built_bead())
-        .initialized("ex");
+    let machine = this_build(&sandbox, "a").initialized("ex");
     let key = machine.create("x");
     (sandbox, machine, key)
 }
@@ -147,7 +145,7 @@ fn the_minted_create_id_is_its_issue_and_the_target_of_following_events() {
 fn a_projection_waiting_for_a_cause_is_set_aside_before_batch_preparation() {
     use beadroll_core::projection::Record;
 
-    let fixture = Fixture::new("journal.after-enumerate@always=sleep(0)");
+    let fixture = Fixture::new("journal.after-enumerate=count");
     let ws = &fixture.ws;
     append_waiting_event(ws);
     let projection = beadroll_store::projection(ws).unwrap();
