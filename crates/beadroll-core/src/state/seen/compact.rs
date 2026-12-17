@@ -93,13 +93,19 @@ impl Ancestry {
             }
             let mut copy = || {
                 let seen = self.read(clock);
-                let set = out.sets.insert_full(seen.chains.into()).0;
+                let set = if let Some(previous) = out.clocks.last()
+                    && out
+                        .sets
+                        .get_index(previous.set.index())
+                        .is_some_and(|chains| chains.as_ref() == seen.chains)
+                {
+                    previous.set
+                } else {
+                    SetId::from_index(out.sets.insert_full(seen.chains.into()).0)
+                };
                 let start = out.positions.len();
                 out.positions.extend_from_slice(seen.positions);
-                Clock {
-                    set: SetId::from_index(set),
-                    start,
-                }
+                Clock { set, start }
             };
             let kept = match &mut moved {
                 Some(table) => *table.entry(clock).or_insert_with(copy),
@@ -145,6 +151,40 @@ mod clock_tests {
         assert!(!ancestry.distinct_clocks(&[1, 7]));
         ancestry.positions.resize(129, ChainPos::ZERO);
         assert!(!ancestry.distinct_clocks(&[1, 3]));
+    }
+
+    #[test]
+    fn consecutive_clocks_reuse_the_set_only_when_all_chains_match() {
+        let a = ChainId::from_index(1);
+        let b = ChainId::from_index(2);
+        let c = ChainId::from_index(3);
+        let source = Ancestry {
+            clocks: vec![
+                clock(0, 1),
+                clock(2, 1),
+                clock(4, 0),
+                clock(6, 1),
+                clock(8, 1),
+            ],
+            sets: [Box::<[ChainId]>::from([a, b]), Box::from([a, c])]
+                .into_iter()
+                .collect(),
+            positions: (0..10).map(ChainPos::from_index).collect(),
+            ..Ancestry::default()
+        };
+        let kept = source.kept(&[0, 1, 2, 3, 4]);
+        assert_eq!(
+            kept.clocks,
+            [
+                clock(0, 0),
+                clock(2, 0),
+                clock(4, 1),
+                clock(6, 0),
+                clock(8, 0)
+            ]
+        );
+        assert!(kept.sets.iter().eq(source.sets.iter().rev()));
+        assert_eq!(kept.positions, source.positions);
     }
 
     #[test]
