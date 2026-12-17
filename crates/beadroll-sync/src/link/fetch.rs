@@ -176,7 +176,9 @@ impl Link<'_> {
                 "remote {url} uses a different Git object format than this bound board: {said}"
             ))));
         }
-        if self.is_local_damage(said) {
+        if self.is_local_damage(said)
+            || (self.format() == JournalFormat::Board && lost_to_other_fetch(said, FETCH_REFS))
+        {
             return Err(self.damage(said));
         }
         Err(Error::RemoteUnreachable(format!(

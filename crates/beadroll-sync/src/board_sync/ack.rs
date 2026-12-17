@@ -1,9 +1,13 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::Duration;
 
-use beadroll_git::{Deadline, Oid};
+use beadroll_core::journal::JournalOrder;
+use beadroll_core::published::JournalPath;
+use beadroll_git::{Deadline, Oid, TreeEntry};
 use beadroll_store::{
-    BoardBinding, BoardMeta, BoardStore, PublishedPin, PublishedState, SegmentDigest, UncertainPush,
+    BoardBinding, BoardMeta, BoardStore, BoardWsLock, PublishedPin, PublishedState, SegmentDigest,
+    UncertainPush,
 };
 
 use super::exchange::{
@@ -45,6 +49,13 @@ pub(super) fn finish_unchanged<S>(
             link.rebuilt.clone(),
         ));
     };
+    if let Err(err) = link.env().check() {
+        return Err(acc.fail(
+            err.into(),
+            BoardPublication::Confirmed,
+            link.rebuilt.clone(),
+        ));
+    }
     let repacked = if acc.merge.progress == crate::link::MergeProgress::Merged
         || tip_change == TipChange::Advanced
     {
@@ -97,7 +108,9 @@ pub(super) fn finish_push_ok<S>(
         ready,
         attempt,
     } = ctx;
-    if let Err(err) = link.keep_published_board(&ready.commit_oid) {
+    if link.env().check().is_ok()
+        && let Err(err) = link.keep_published_board(&ready.commit_oid)
+    {
         acc.warnings.push(format!(
             "push was accepted by remote, but updating local refs/beads/remote failed: {err}"
         ));
@@ -172,6 +185,69 @@ pub(super) fn build_published_state(
         pin: PublishedPin::from_binding(binding),
         segments,
     }
+}
+
+pub(super) fn prune_contradicted_published_state(
+    store_dir: &Path,
+    ws_lock: &BoardWsLock<'_>,
+    binding: &BoardBinding,
+    listing: &[TreeEntry],
+) -> Result<(), Error> {
+    let mut meta = match BoardMeta::read(store_dir) {
+        Ok(meta) => meta,
+        Err(beadroll_store::Error::Config(_)) => return Ok(()),
+        Err(err) => return Err(err.into()),
+    };
+    let Some(published) = meta.published_state.as_mut() else {
+        return Ok(());
+    };
+    if published.pin != PublishedPin::from_binding(binding) {
+        meta.published_state = None;
+        ws_lock.write_meta(&meta)?;
+        return Ok(());
+    }
+    let remote_oids: BTreeMap<&str, &Oid> = listing
+        .iter()
+        .filter_map(|entry| {
+            let path = std::str::from_utf8(&entry.path).ok()?;
+            let parsed = JournalPath::canonical(path)?;
+            (parsed.kind == JournalOrder::Sequenced).then_some((path, &entry.oid))
+        })
+        .collect();
+    let before = published.segments.len();
+    published
+        .segments
+        .retain(|path, digest| remote_oids.get(path.as_str()) == Some(&&digest.oid));
+    if published.segments.len() != before {
+        ws_lock.write_meta(&meta)?;
+    }
+    Ok(())
+}
+
+pub(super) fn should_invalidate_published_state(err: &Error) -> bool {
+    matches!(
+        err,
+        Error::ManifestMissing(_)
+            | Error::WorkspaceMismatch { .. }
+            | Error::FormatUnsupported(_)
+            | Error::RemoteDamaged(_)
+    )
+}
+
+pub(super) fn invalidate_published_state(store: &BoardStore, binding: &BoardBinding) {
+    let cleanup_deadline = Deadline::after(STEP4_CLEANUP_TIMEOUT);
+    let Ok(ws_lock) = store.lock_ws(cleanup_deadline, None) else {
+        return;
+    };
+    if verify_binding_unchanged(ws_lock.binding(), binding).is_err() {
+        return;
+    }
+    let last_sync = BoardMeta::read(store.dir()).ok().and_then(|m| m.last_sync);
+    let meta = BoardMeta {
+        last_sync,
+        published_state: Some(PublishedState::empty_for(ws_lock.binding())),
+    };
+    let _ = ws_lock.write_meta(&meta);
 }
 
 pub(super) fn acknowledge_push_ok(

@@ -102,6 +102,7 @@ pub struct TreeListing {
     pub files: Vec<TreeEntry>,
     pub subtrees: HashMap<Vec<u8>, Oid>,
     pub duplicate_subtrees: Vec<Vec<u8>>,
+    pub non_canonical_subtrees: Vec<Vec<u8>>,
     pub root_entries: Vec<RootEntry>,
     pub non_canonical: bool,
 }
@@ -177,6 +178,7 @@ pub(super) fn walk_tree_with_limits<E>(
         rows: Vec::new(),
         subtrees: HashMap::new(),
         duplicate_subtrees: Vec::new(),
+        non_canonical_subtrees: Vec::new(),
         root_entries: Vec::new(),
         entries: 0,
         path_bytes: 0,
@@ -188,6 +190,7 @@ pub(super) fn walk_tree_with_limits<E>(
         files: listing.rows,
         subtrees: listing.subtrees,
         duplicate_subtrees: listing.duplicate_subtrees,
+        non_canonical_subtrees: listing.non_canonical_subtrees,
         root_entries: listing.root_entries,
         non_canonical: listing.non_canonical,
     })
@@ -214,6 +217,7 @@ struct Listing<F> {
     rows: Vec<TreeEntry>,
     subtrees: HashMap<Vec<u8>, Oid>,
     duplicate_subtrees: Vec<Vec<u8>>,
+    non_canonical_subtrees: Vec<Vec<u8>>,
     root_entries: Vec<RootEntry>,
     entries: usize,
     path_bytes: usize,
@@ -384,15 +388,21 @@ impl<E, F: FnMut(&Oid, usize) -> Result<Object, WalkError<E>>> Listing<F> {
                     start_path_bytes: self.path_bytes,
                 });
             }
+            let mut subtree_non_canonical = false;
             if mode != TREE_MODE {
                 self.non_canonical = true;
+                subtree_non_canonical = true;
             }
             if self.subtrees.insert(path.clone(), oid.clone()).is_some() {
                 self.duplicate_subtrees.push(path.clone());
                 self.non_canonical = true;
             }
+            let subtree_path = path.clone();
             path.push(b'/');
             let tree = self.load_subtree(oid, path.len(), depth + 1, limits)?;
+            if subtree_non_canonical || tree.non_canonical {
+                self.non_canonical_subtrees.push(subtree_path);
+            }
             stack.push(Frame {
                 prefix: path,
                 tree,

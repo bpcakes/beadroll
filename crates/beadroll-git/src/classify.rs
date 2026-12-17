@@ -20,8 +20,9 @@ static BOARD_EXTRA_LOCAL_DAMAGE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(concat!(
         r"hash mismatch [0-9a-f]{40,64}|",
         r"trying to write ref .* with nonexistent object [0-9a-f]{40,64}|",
-        r"bad object refs/beads/remote\b|",
-        r"unable to resolve reference 'refs/beads/remote'|reference broken",
+        r"bad object refs/beads/(?:remote\b|fetch/\S+)|",
+        r"unable to resolve reference 'refs/beads/|reference broken|",
+        r"packed-refs|not a git repository|--local can only be used inside a git repository",
     ))
     .ok()
 });

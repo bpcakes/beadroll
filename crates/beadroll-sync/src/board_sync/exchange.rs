@@ -6,16 +6,13 @@ use beadroll_store::{BoardBinding, BoardMeta, BoardStore, PublishedState, Uncert
 use super::BoardValidator;
 use super::ack::{
     AckCtx, TipChange, build_published_state, clear_push_uncertain, finish_push_ok,
-    finish_unchanged,
+    finish_unchanged, prune_contradicted_published_state,
 };
-use super::merge::{
-    BoardMergeAcc, count_newly_pushed_lines, merge_board_segments,
-    prune_contradicted_published_state,
-};
+use super::merge::{BoardMergeAcc, count_newly_pushed_lines, merge_board_segments};
 use super::probe::utc_now;
 use super::pull::{
-    BoardPublication, ReconciledUncertain, SeededTip, clear_matching_uncertain,
-    reconcile_uncertain_push, verify_binding_unchanged,
+    BoardPublication, ReconciledUncertain, RoundTip, SeededTip, clear_matching_uncertain,
+    fetch_and_list_round, reconcile_uncertain_push, verify_binding_unchanged,
 };
 use crate::error::Error;
 use crate::link::{BoardBuiltTree, BoardPushResult, Link, MergeProgress, SyncDirection};
@@ -80,25 +77,6 @@ pub(super) struct ReadyPush {
     pub(super) new_uncertain: UncertainPush,
     pub(super) prior_in_flight: Option<UncertainPush>,
     pub(super) pushed: i64,
-}
-
-enum RoundTip {
-    Fetched(Oid),
-    Seeded(Oid),
-}
-
-impl RoundTip {
-    fn oid(&self) -> &Oid {
-        match self {
-            Self::Fetched(oid) | Self::Seeded(oid) => oid,
-        }
-    }
-
-    fn into_oid(self) -> Oid {
-        match self {
-            Self::Fetched(oid) | Self::Seeded(oid) => oid,
-        }
-    }
 }
 
 enum Step2Plan {
@@ -365,9 +343,8 @@ fn prepare_round<V: BoardValidator>(
         Ok(None) => seeded,
         Ok(Some(_)) | Err(_) => None,
     };
-    let round_tip = fetch_or_use_seeded(link, binding, usable_seed)?;
+    let (round_tip, listing) = fetch_and_list_round(store, link, binding, usable_seed)?;
     let tip = round_tip.oid().clone();
-    let listing = link.listing(&tip)?;
     let reconciled = reconcile_uncertain_push(link, binding, &tip, store.dir())?;
     if matches!(reconciled, ReconciledUncertain::Stale) {
         return Err(Error::Store(beadroll_store::Error::Config(
@@ -424,7 +401,6 @@ fn prepare_round<V: BoardValidator>(
             if matches!(round_tip, RoundTip::Seeded(_)) {
                 return Ok(Step2Plan::VerifySeededNoop);
             }
-            store.workspace().settings.git.check()?;
             Ok(Step2Plan::NothingToPublish {
                 tip: round_tip.into_oid(),
             })
@@ -451,32 +427,4 @@ fn prepare_round<V: BoardValidator>(
             })))
         }
     }
-}
-
-fn fetch_or_use_seeded(
-    link: &mut Link<'_>,
-    binding: &BoardBinding,
-    seeded: Option<SeededTip>,
-) -> Result<RoundTip, Error> {
-    if let Some(seed) = seeded {
-        link.prepare_board_repository()?;
-        let seed_tip = seed.tip().clone();
-        if link.remote_ref_tip()? == Some(seed_tip.clone()) && link.has_commit(&seed_tip)? {
-            match link.check_board_manifest(&seed_tip) {
-                Ok(()) => return Ok(RoundTip::Seeded(seed_tip)),
-                Err(err) if matches!(err, Error::SyncRepoDamaged(_)) || err.interrupted() => {
-                    return Err(err);
-                }
-                Err(_) => {}
-            }
-        }
-    }
-    let Some(tip) = link.fetch()? else {
-        return Err(Error::ManifestMissing(format!(
-            "bound board ref {} is missing on {}",
-            binding.ref_name,
-            link.url_text()
-        )));
-    };
-    Ok(RoundTip::Fetched(tip))
 }

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -8,17 +9,15 @@ use beadroll_git::{
     Deadline, EndpointCheck, ObjectFormat, Oid, display_remote_text, verify_detached_endpoint,
 };
 use beadroll_store::{
-    BoardBinding, BoardMeta, BoardStore, ForceMode, InstallOutcome, InstallRequest,
-    ReattachOutcome, ReattachRebind, ReattachRequest, SetDefault, Settings, StagedBoardDir,
-    Workspace,
+    BoardBinding, BoardMeta, BoardStore, ForceMode, InstallOutcome, InstallRequest, PublishedPin,
+    PublishedState, ReattachOutcome, ReattachRebind, ReattachRequest, SetDefault, Settings,
+    StagedBoardDir, Workspace,
 };
 
 use super::NoopBoardValidator;
 use super::init::{alias_choice, preflight_board_args};
 use super::merge::{BoardMergeAcc, merge_board_segments};
-use super::probe::{
-    mint_board_replica, probe_ls_remote, remote_replicas_in_listing, reset_bare_repo, utc_now,
-};
+use super::probe::{mint_board_replica, probe_ls_remote, reset_bare_repo, utc_now};
 use super::pull::pull_board;
 use crate::error::Error;
 use crate::link::{
@@ -135,7 +134,7 @@ fn fetch_and_merge_staged(
         ))
     })?;
     let listing = link.listing(&tip)?;
-    let replica = mint_board_replica(&remote_replicas_in_listing(&listing))?;
+    let replica = mint_board_replica(&link.listed_board_replicas())?;
     let binding = BoardBinding {
         format: BOARD_FORMAT,
         kind: manifest.kind.clone(),
@@ -227,13 +226,23 @@ fn reattach_on_join(
             retained = updated;
             continue;
         }
-        // Always refresh published_state from the verified staged remote snapshot even on
-        // same-endpoint reattachment (e.g. if the remote was restored from an older backup).
+        // Install an empty PublishedState for the target pin so unlocked staged fetch output can
+        // never override a newer rollback observation; the serialized pull_board immediately below
+        // populates confirmed digests under transport.lock -> ws.lock.
+        let empty_published = PublishedState {
+            pin: PublishedPin {
+                endpoint: fetched.verified_endpoint.clone(),
+                ssh_command: req.ssh_command.clone(),
+                ref_name: retained.ref_name.clone(),
+                workspace: retained.workspace.clone(),
+            },
+            segments: BTreeMap::new(),
+        };
         let rebind = Some(ReattachRebind {
             remote: &fetched.verified_remote,
             endpoint: &fetched.verified_endpoint,
             ssh_command: req.ssh_command.as_deref(),
-            published_state: fetched.meta.published_state.clone(),
+            published_state: Some(empty_published),
             force_uncertain: req.force,
         });
         match beadroll_store::reattach_retained_store(

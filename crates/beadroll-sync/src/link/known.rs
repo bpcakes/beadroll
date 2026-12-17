@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use beadroll_core::id::ReplicaId;
 use beadroll_core::journal::JournalOrder;
@@ -120,9 +120,15 @@ impl KnownObjects {
                 .duplicate_subtrees
                 .iter()
                 .any(|path| path == b"events" || path.starts_with(b"events/"));
+        let board_non_canonical_events_subtree = format == JournalFormat::Board
+            && listing
+                .non_canonical_subtrees
+                .iter()
+                .any(|path| path == b"events" || path.starts_with(b"events/"));
         if format == JournalFormat::Board
             && (board_extra_events_subtree
                 || board_duplicate_events_subtree
+                || board_non_canonical_events_subtree
                 || collides_with_journal_file)
         {
             self.board_events_invalid = true;
@@ -131,7 +137,8 @@ impl KnownObjects {
             || missing_events
             || collides_with_journal_file
             || board_extra_events_subtree
-            || board_duplicate_events_subtree;
+            || board_duplicate_events_subtree
+            || board_non_canonical_events_subtree;
         for entry in &listing.files {
             let Ok(path) = std::str::from_utf8(&entry.path) else {
                 if format == JournalFormat::Board
@@ -253,6 +260,26 @@ impl KnownObjects {
 
     pub(super) fn board_extras(&self) -> &[RootEntry] {
         &self.board_extras
+    }
+
+    pub(super) fn board_replica_dirs(&self) -> BTreeSet<ReplicaId> {
+        let mut replicas = BTreeSet::new();
+        for path in self.listed.keys() {
+            if let Some(parsed) = JournalPath::canonical(path)
+                && parsed.kind == JournalOrder::Sequenced
+            {
+                replicas.insert(parsed.replica);
+            }
+        }
+        for path in self.trees.keys() {
+            if let Some(rest) = path.strip_prefix(b"events/")
+                && let Ok(name) = std::str::from_utf8(rest)
+                && let Some(id) = ReplicaId::parse(name)
+            {
+                replicas.insert(id);
+            }
+        }
+        replicas
     }
 
     pub(super) fn matches_listed_for_board(

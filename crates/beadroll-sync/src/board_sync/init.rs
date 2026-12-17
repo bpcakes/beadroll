@@ -310,16 +310,10 @@ pub fn init_board(
 }
 
 pub(super) fn attach_created_board_hint(err: beadroll_store::Error, ref_name: &str) -> Error {
-    let hint =
-        format!("{ref_name} was already created on the remote; run `bead board join` to attach it");
-    match err {
-        beadroll_store::Error::Io(mut io) => {
-            io.strerror = format!("{} ({hint})", io.strerror);
-            Error::Store(beadroll_store::Error::Io(io))
-        }
-        other => Error::WithHint {
-            source: Box::new(other.into()),
-            hint,
-        },
+    Error::WithHint {
+        source: Box::new(err.into()),
+        hint: format!(
+            "{ref_name} was already created on the remote; run `bead board join` to attach it"
+        ),
     }
 }

@@ -9,10 +9,9 @@ use beadroll_core::published::JournalPath;
 use beadroll_core::text::newlines;
 use beadroll_git::{IoError, Oid, TreeEntry};
 use beadroll_store::{
-    BoardBinding, BoardMeta, BoardTail, BoardWsLock, FileMode, PublishedPin, PublishedState,
-    SegmentDigest, Unflushed, check_journal_destinations, complete_board_prefix, extend_segment,
-    flush_parent, read, relative, repair_board_tail, segment_files, write_atomic,
-    write_atomic_unflushed,
+    BoardBinding, BoardTail, FileMode, PublishedPin, PublishedState, SegmentDigest, Unflushed,
+    check_journal_destinations, complete_board_prefix, extend_segment, flush_parent, read,
+    relative, repair_board_tail, segment_files, write_atomic, write_atomic_unflushed,
 };
 
 use crate::error::Error;
@@ -69,87 +68,67 @@ fn has_higher_segment(map: &BTreeMap<String, String>, file: &str) -> bool {
         .is_some()
 }
 
-pub(super) fn prune_contradicted_published_state(
-    store_dir: &Path,
-    ws_lock: &BoardWsLock<'_>,
-    binding: &BoardBinding,
-    listing: &[TreeEntry],
-) -> Result<(), Error> {
-    let mut meta = match BoardMeta::read(store_dir) {
-        Ok(meta) => meta,
-        Err(beadroll_store::Error::Config(_)) => return Ok(()),
-        Err(err) => return Err(err.into()),
-    };
-    let Some(published) = meta.published_state.as_mut() else {
-        return Ok(());
-    };
-    if published.pin != PublishedPin::from_binding(binding) {
-        meta.published_state = None;
-        ws_lock.write_meta(&meta)?;
-        return Ok(());
-    }
-    let remote_oids: BTreeMap<&str, &Oid> = listing
-        .iter()
-        .filter_map(|entry| {
-            let path = std::str::from_utf8(&entry.path).ok()?;
-            let parsed = JournalPath::canonical(path)?;
-            (parsed.kind == JournalOrder::Sequenced).then_some((path, &entry.oid))
-        })
-        .collect();
-    let before = published.segments.len();
-    published
-        .segments
-        .retain(|path, digest| remote_oids.get(path.as_str()) == Some(&&digest.oid));
-    if published.segments.len() != before {
-        ws_lock.write_meta(&meta)?;
-    }
-    Ok(())
-}
-
 fn classify_replica_filename_relation(
     tip: &Oid,
     replica: ReplicaId,
     local_files: &BTreeMap<String, String>,
     remote_segments: &BTreeMap<String, (&str, &Oid)>,
 ) -> Result<Option<String>, Error> {
-    let local_only: Vec<&String> = local_files
-        .keys()
-        .filter(|file| !remote_segments.contains_key(*file))
-        .collect();
-    let remote_only: Vec<&String> = remote_segments
-        .keys()
-        .filter(|file| !local_files.contains_key(*file))
-        .collect();
-    if local_only.is_empty() {
-        return Ok(None);
+    let mut l_iter = local_files.keys().peekable();
+    let mut r_iter = remote_segments.keys().peekable();
+    let mut interval_local_first: Option<&str> = None;
+    let mut interval_has_remote = false;
+    let mut first_missing_lower: Option<&str> = None;
+    let mut first_divergent: Option<&str> = None;
+
+    loop {
+        match (l_iter.peek().copied(), r_iter.peek().copied()) {
+            (Some(l), Some(r)) => match l.cmp(r) {
+                std::cmp::Ordering::Equal => {
+                    if let Some(local_first) = interval_local_first {
+                        if interval_has_remote {
+                            first_divergent.get_or_insert(local_first);
+                        } else {
+                            first_missing_lower.get_or_insert(local_first);
+                        }
+                    }
+                    interval_local_first = None;
+                    interval_has_remote = false;
+                    l_iter.next();
+                    r_iter.next();
+                }
+                std::cmp::Ordering::Less => {
+                    interval_local_first.get_or_insert(l.as_str());
+                    l_iter.next();
+                }
+                std::cmp::Ordering::Greater => {
+                    interval_has_remote = true;
+                    r_iter.next();
+                }
+            },
+            (Some(l), None) => {
+                interval_local_first.get_or_insert(l.as_str());
+                l_iter.next();
+            }
+            (None, Some(_)) => {
+                interval_has_remote = true;
+                r_iter.next();
+            }
+            (None, None) => break,
+        }
     }
-    let has_shared_between = |a: &str, b: &str| {
-        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-        local_files
-            .range::<str, _>((Bound::Excluded(lo), Bound::Excluded(hi)))
-            .any(|(shared, _)| remote_segments.contains_key(shared))
-    };
-    if !remote_only.is_empty()
-        && let Some(from_file) = local_only.iter().copied().find(|local_file| {
-            remote_only
-                .iter()
-                .copied()
-                .any(|remote_file| !has_shared_between(local_file, remote_file))
-        })
+    if let Some(local_first) = interval_local_first
+        && interval_has_remote
     {
-        return Ok(Some(from_file.clone()));
+        first_divergent.get_or_insert(local_first);
     }
-    if let Some(missing_local) = local_only.iter().copied().find(|local_file| {
-        remote_segments
-            .range::<str, _>((Bound::Excluded(local_file.as_str()), Bound::Unbounded))
-            .any(|(remote_file, _)| local_files.contains_key(remote_file))
-    }) {
+    if let Some(missing_local) = first_missing_lower {
         return Err(Error::RemoteDamaged(format!(
             "board tree at {tip} for replica {replica} is missing lower segment \
              {missing_local} while containing higher segments"
         )));
     }
-    Ok(None)
+    Ok(first_divergent.map(str::to_owned))
 }
 
 fn archive_foreign_from(

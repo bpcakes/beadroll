@@ -1,5 +1,6 @@
 mod asked;
 mod board;
+mod board_manifest;
 mod board_publish;
 #[cfg(test)]
 mod cancellation;
@@ -348,6 +349,7 @@ impl<'a> Link<'a> {
     }
 
     pub(crate) fn maintain_board(&mut self) -> Result<bool, Error> {
+        board_publish::check_sync_git_real_dir(&self.git_dir)?;
         let objects = self.git_dir.join("objects");
         let mut loose = 0usize;
         for n in 0..256 {

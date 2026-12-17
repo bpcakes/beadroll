@@ -5,16 +5,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use beadroll_core::id::ReplicaId;
-use beadroll_core::journal::JournalOrder;
-use beadroll_core::published::JournalPath;
 use beadroll_core::text::strip;
-use beadroll_git::{
-    Env, IoError, ObjectFormat, Oid, TreeEntry, display_remote_text, redact_urls_in_text,
-};
-use beadroll_store::{Clock, PublishedPin, PublishedState, SegmentDigest, hex_token};
+use beadroll_git::{Env, IoError, ObjectFormat, Oid, display_remote_text, redact_urls_in_text};
+use beadroll_store::{Clock, hex_token};
 
 use crate::error::Error;
-use crate::link::{Link, init_bare_repo};
+use crate::link::init_bare_repo;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RemoteProbe {
@@ -124,21 +120,6 @@ pub(super) fn parse_ls_remote(stdout: &[u8]) -> Result<RemoteProbe, Error> {
     })
 }
 
-pub(super) fn remote_replicas_in_listing(listing: &[TreeEntry]) -> BTreeSet<ReplicaId> {
-    let mut replicas = BTreeSet::new();
-    for entry in listing {
-        let Ok(path) = std::str::from_utf8(&entry.path) else {
-            continue;
-        };
-        if let Some(parsed) = JournalPath::canonical(path)
-            && parsed.kind == JournalOrder::Sequenced
-        {
-            replicas.insert(parsed.replica);
-        }
-    }
-    replicas
-}
-
 pub(super) fn mint_board_replica(avoid: &BTreeSet<ReplicaId>) -> Result<ReplicaId, Error> {
     for _ in 0..1024 {
         let candidate = hex_token(8);
@@ -151,33 +132,6 @@ pub(super) fn mint_board_replica(avoid: &BTreeSet<ReplicaId>) -> Result<ReplicaI
     Err(Error::Validation(
         "could not mint a distinct board replica identifier".to_owned(),
     ))
-}
-
-pub(super) fn published_state_from_listing(
-    link: &mut Link<'_>,
-    tip: &Oid,
-    listing: &[TreeEntry],
-    pin: PublishedPin,
-) -> Result<PublishedState, Error> {
-    let mut segments = BTreeMap::new();
-    for entry in listing {
-        let Ok(path) = std::str::from_utf8(&entry.path) else {
-            continue;
-        };
-        if let Some(parsed) = JournalPath::canonical(path)
-            && parsed.kind == JournalOrder::Sequenced
-        {
-            let len = link.object_size(tip, &entry.oid)?;
-            segments.insert(
-                path.to_owned(),
-                SegmentDigest {
-                    len,
-                    oid: entry.oid.clone(),
-                },
-            );
-        }
-    }
-    Ok(PublishedState { pin, segments })
 }
 
 #[cfg(test)]

@@ -40,11 +40,41 @@ pub(crate) fn init_bare_repo(
     Ok(())
 }
 
+pub(crate) fn check_sync_git_real_dir(git_dir: &Path) -> Result<(), Error> {
+    match std::fs::symlink_metadata(git_dir) {
+        Ok(meta) if meta.file_type().is_dir() => {}
+        Ok(_) => {
+            return Err(Error::SyncRepoDamaged(format!(
+                "board sync cache {} is not a real directory",
+                git_dir.display()
+            )));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(beadroll_git::IoError::at(&err, git_dir).into()),
+    }
+    for part in ["HEAD", "config", "objects", "refs"] {
+        let child = git_dir.join(part);
+        match std::fs::symlink_metadata(&child) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(Error::SyncRepoDamaged(format!(
+                    "board sync cache entry {} is a symlink",
+                    child.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(beadroll_git::IoError::at(&err, &child).into()),
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn ensure_bare_repo(
     detached: &Env,
     git_dir: &Path,
     format: ObjectFormat,
 ) -> Result<(), Error> {
+    check_sync_git_real_dir(git_dir)?;
     let complete = ["HEAD", "config", "objects", "refs"]
         .iter()
         .all(|part| git_dir.join(part).exists());
@@ -96,6 +126,9 @@ impl Link<'_> {
     }
 
     pub(crate) fn remote_ref_tip(&self) -> Result<Option<Oid>, Error> {
+        if matches!(self.kind, LinkKind::Board(_)) {
+            check_sync_git_real_dir(&self.git_dir)?;
+        }
         let out = self.run(&[
             OsStr::new("rev-parse"),
             OsStr::new("--verify"),
@@ -147,45 +180,6 @@ impl Link<'_> {
                     "git merge-base --is-ancestor failed: {said}"
                 )))
             }
-        }
-    }
-
-    pub(crate) fn object_size(&mut self, tip: &Oid, oid: &Oid) -> Result<u64, Error> {
-        match self.helpers.objects.header(oid.as_str()) {
-            Ok(header) if header.oid != *oid => {
-                return Err(self.damage(&format!("header OID mismatch for blob {oid}")));
-            }
-            Ok(header) if header.kind == ObjectKind::Blob => {
-                if let Some(size) = header.size {
-                    return Ok(size);
-                }
-                return Ok(self.blob(tip, oid)?.len() as u64);
-            }
-            Ok(header) => {
-                return Err(Error::RemoteDamaged(format!(
-                    "{} on {} at {tip} references {} object {oid} as a blob",
-                    self.ref_name,
-                    self.url_text(),
-                    header.kind
-                )));
-            }
-            Err(error) => allow_fallback(error)?,
-        }
-        match self.object_header(oid, Some(tip))? {
-            Some(header) if header.oid != *oid => {
-                Err(self.damage(&format!("header OID mismatch for blob {oid}")))
-            }
-            Some(header) if header.kind == ObjectKind::Blob => match header.size {
-                Some(size) => Ok(size),
-                None => Ok(self.blob(tip, oid)?.len() as u64),
-            },
-            Some(header) => Err(Error::RemoteDamaged(format!(
-                "{} on {} at {tip} references {} object {oid} as a blob",
-                self.ref_name,
-                self.url_text(),
-                header.kind
-            ))),
-            None => Err(self.damage(&format!("blob {oid} is missing from sync.git"))),
         }
     }
 

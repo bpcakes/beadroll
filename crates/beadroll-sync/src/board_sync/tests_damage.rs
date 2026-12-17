@@ -120,7 +120,10 @@ fn concurrent_rebind_during_rollback_pull_reprobes_instead_of_restoring_stale_pu
     .expect("rebind thread missed fetch.fetched gate");
 
     let rebind = handle.join().unwrap().unwrap();
-    assert_eq!(rebind.tip, pre_a);
+    let meta = BoardMeta::read(init.store.dir()).unwrap();
+    let published = meta.published_state.unwrap();
+    assert!(published.matches_binding(&rebind.binding));
+    assert!(published.segments.is_empty());
     assert!(
         forget_board(
             &settings,

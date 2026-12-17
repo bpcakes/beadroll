@@ -6,7 +6,7 @@ pub use header::{ObjectHeader, ObjectKind};
 
 #[cfg(test)]
 use crate::hash::hex;
-use crate::hash::object_id;
+use crate::hash::{ObjectHasher, object_id};
 use crate::session::{Process, SessionError, git_client};
 
 pub use walk::{
@@ -93,6 +93,18 @@ impl Objects {
                 Err(WalkError::TooLarge)
             }
         }
+    }
+
+    pub fn verify_object_hash(&mut self, expected: &Oid) -> Result<bool, ReadError> {
+        self.ask("contents", expected.as_str(), |process, header| {
+            let size = header.size.ok_or(SessionError::Broken)?;
+            let mut hasher = ObjectHasher::new(header.kind, size, expected.format());
+            process.stream_exact(size, |chunk| hasher.update(chunk))?;
+            if process.exact(1)? != b"\n" {
+                return Err(SessionError::Broken);
+            }
+            Ok(header.oid == *expected && hasher.finish() == *expected)
+        })
     }
 
     fn ask<T>(

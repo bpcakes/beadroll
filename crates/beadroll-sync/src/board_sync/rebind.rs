@@ -3,15 +3,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use beadroll_git::{
-    Deadline, EndpointCheck, IoError, Oid, display_remote_text, verify_detached_endpoint,
-};
+use beadroll_git::{Deadline, EndpointCheck, Oid, display_remote_text, verify_detached_endpoint};
 use beadroll_store::{
-    BoardBinding, BoardMeta, BoardRegistryLock, BoardStore, FileKey, ForceMode, PublishedPin,
-    PublishedState, Settings, StagedBoardDir, Workspace, layout, validate_board_ssh_command,
+    BoardBinding, BoardMeta, BoardRegistryLock, BoardStore, ForceMode, PublishedState, Settings,
+    StagedBoardDir, Workspace, validate_board_ssh_command,
 };
 
-use super::probe::{probe_ls_remote, published_state_from_listing, utc_now};
+use super::probe::{probe_ls_remote, utc_now};
 use crate::error::Error;
 use crate::link::{
     BoardManifestPolicy, Link, StagedBoardLinkSpec, SyncDirection, ensure_bare_repo,
@@ -49,7 +47,6 @@ struct RebindProbe {
     verified_endpoint: String,
     target_ssh: Option<String>,
     tip: Oid,
-    published_state: PublishedState,
 }
 
 fn probe_rebind_target(
@@ -127,14 +124,7 @@ fn probe_rebind_target(
             link.url_text()
         )));
     };
-    let listing = link.listing(&tip)?;
-    let pin = PublishedPin {
-        endpoint: verified_endpoint.clone(),
-        ssh_command: target_ssh.clone(),
-        ref_name: observed.ref_name.clone(),
-        workspace: observed.workspace.clone(),
-    };
-    let published_state = published_state_from_listing(&mut link, &tip, &listing, pin)?;
+    let _ = link.listing(&tip)?;
     drop(link);
     drop(staged);
     Ok(RebindProbe {
@@ -142,7 +132,6 @@ fn probe_rebind_target(
         verified_endpoint,
         target_ssh,
         tip,
-        published_state,
     })
 }
 
@@ -153,29 +142,9 @@ fn binding_drifted(current: &BoardBinding, observed: &BoardBinding) -> bool {
         || current.ssh_command != observed.ssh_command
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct MetaSnapshot {
-    key: Option<FileKey>,
-    bytes: Option<Vec<u8>>,
-}
-
-fn read_meta_snapshot(store_dir: &Path) -> Result<MetaSnapshot, Error> {
-    let path = store_dir.join(layout::META);
-    let key = FileKey::of(&path);
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => Some(bytes),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(err) => return Err(IoError::at(&err, &path).into()),
-    };
-    Ok(MetaSnapshot { key, bytes })
-}
-
 enum RebindStep {
     Committed(BoardRebindOutcome),
-    Retry {
-        binding: BoardBinding,
-        meta: MetaSnapshot,
-    },
+    Retry(BoardBinding),
 }
 
 fn verify_and_commit_rebind(
@@ -183,7 +152,6 @@ fn verify_and_commit_rebind(
     req: &BoardRebindRequest,
     store: &BoardStore,
     observed: &BoardBinding,
-    observed_meta: &MetaSnapshot,
     probe: RebindProbe,
     effective_deadline: Deadline,
 ) -> Result<RebindStep, Error> {
@@ -208,10 +176,7 @@ fn verify_and_commit_rebind(
     let mut transport_lock = store.lock_transport(store_deadline, cancel)?;
     let current = transport_lock.binding().clone();
     if binding_drifted(&current, observed) {
-        return Ok(RebindStep::Retry {
-            binding: current,
-            meta: read_meta_snapshot(store.dir())?,
-        });
+        return Ok(RebindStep::Retry(current));
     }
 
     // Verify inside the store's actual sync.git under transport.lock BEFORE acquiring ws.lock.
@@ -231,12 +196,8 @@ fn verify_and_commit_rebind(
 
     let mut ws_lock = store.lock_ws(store_deadline, cancel)?;
     let ws_current = ws_lock.binding().clone();
-    let current_meta = read_meta_snapshot(store.dir())?;
-    if binding_drifted(&ws_current, observed) || current_meta != *observed_meta {
-        return Ok(RebindStep::Retry {
-            binding: ws_current,
-            meta: current_meta,
-        });
+    if binding_drifted(&ws_current, observed) {
+        return Ok(RebindStep::Retry(ws_current));
     }
 
     let next_epoch = ws_current.binding_epoch.checked_add(1).ok_or_else(|| {
@@ -250,9 +211,12 @@ fn verify_and_commit_rebind(
     next_binding.endpoint = probe.verified_endpoint;
     next_binding.ssh_command = probe.target_ssh;
     next_binding.validate_serialized()?;
+    // Never grant publication authority from an unlocked staged probe: record an empty
+    // PublishedState for the target pin so only a subsequent serialized pull/exchange under
+    // transport.lock can authorize safe forget.
     let next_meta = BoardMeta {
         last_sync: Some(utc_now(&settings.clock)),
-        published_state: Some(probe.published_state),
+        published_state: Some(PublishedState::empty_for(&next_binding)),
     };
     ws_lock.commit_rebind(
         &mut transport_lock,
@@ -276,7 +240,6 @@ pub fn rebind_board(
     let effective_deadline = req.lock_deadline.min(settings.git.deadline());
     let store = BoardStore::open_alias(Arc::clone(&settings), &req.alias)?;
     let mut observed = store.initial_binding().clone();
-    let mut observed_meta = read_meta_snapshot(store.dir())?;
 
     for _ in 0..MAX_REBIND_RETRIES {
         let target_ssh = match &req.ssh_command {
@@ -297,15 +260,11 @@ pub fn rebind_board(
             &req,
             &store,
             &observed,
-            &observed_meta,
             probe,
             effective_deadline,
         )? {
             RebindStep::Committed(outcome) => return Ok(outcome),
-            RebindStep::Retry { binding, meta } => {
-                observed = binding;
-                observed_meta = meta;
-            }
+            RebindStep::Retry(next) => observed = next,
         }
     }
 

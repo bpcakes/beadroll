@@ -1,11 +1,15 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use beadroll_git::{Deadline, Oid};
+use beadroll_git::{Deadline, Oid, TreeEntry};
 use beadroll_store::{BoardBinding, BoardMeta, BoardStore, BoardWsLock, UncertainPush};
 
 use super::BoardValidator;
-use super::merge::{BoardMergeAcc, merge_board_segments, prune_contradicted_published_state};
+use super::ack::{
+    invalidate_published_state, prune_contradicted_published_state,
+    should_invalidate_published_state,
+};
+use super::merge::{BoardMergeAcc, merge_board_segments};
 use super::probe::utc_now;
 use crate::error::Error;
 use crate::link::{Link, MergeProgress, SyncDirection};
@@ -215,6 +219,76 @@ pub fn pull_board<V: BoardValidator>(
     }
 }
 
+pub(super) enum RoundTip {
+    Seeded(Oid),
+    Fetched(Oid),
+}
+
+impl RoundTip {
+    pub(super) fn oid(&self) -> &Oid {
+        match self {
+            Self::Seeded(oid) | Self::Fetched(oid) => oid,
+        }
+    }
+
+    pub(super) fn into_oid(self) -> Oid {
+        match self {
+            Self::Seeded(oid) | Self::Fetched(oid) => oid,
+        }
+    }
+}
+
+pub(super) fn fetch_and_list_round(
+    store: &BoardStore,
+    link: &mut Link<'_>,
+    binding: &BoardBinding,
+    seeded: Option<SeededTip>,
+) -> Result<(RoundTip, Vec<TreeEntry>), Error> {
+    if let Some(seed) = seeded {
+        link.prepare_board_repository()?;
+        let seed_tip = seed.tip().clone();
+        if link.remote_ref_tip()? == Some(seed_tip.clone()) && link.has_commit(&seed_tip)? {
+            match link.check_board_manifest(&seed_tip) {
+                Ok(()) => {
+                    let listing = link.listing(&seed_tip)?;
+                    return Ok((RoundTip::Seeded(seed_tip), listing));
+                }
+                Err(err) if matches!(err, Error::SyncRepoDamaged(_)) || err.interrupted() => {
+                    return Err(err);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    let tip = match link.fetch() {
+        Ok(Some(tip)) => tip,
+        Ok(None) => {
+            invalidate_published_state(store, binding);
+            return Err(Error::ManifestMissing(format!(
+                "bound board ref {} is missing on {}",
+                binding.ref_name,
+                link.url_text()
+            )));
+        }
+        Err(err) => {
+            if should_invalidate_published_state(&err) {
+                invalidate_published_state(store, binding);
+            }
+            return Err(err);
+        }
+    };
+    let listing = match link.listing(&tip) {
+        Ok(listing) => listing,
+        Err(err) => {
+            if should_invalidate_published_state(&err) {
+                invalidate_published_state(store, binding);
+            }
+            return Err(err);
+        }
+    };
+    Ok((RoundTip::Fetched(tip), listing))
+}
+
 fn pull_board_once<V: BoardValidator>(
     store: &BoardStore,
     link: &mut Link<'_>,
@@ -223,14 +297,8 @@ fn pull_board_once<V: BoardValidator>(
     effective_deadline: Deadline,
     acc: &mut BoardMergeAcc,
 ) -> Result<(Oid, UncertainResolution, V::State), Error> {
-    let Some(tip) = link.fetch()? else {
-        return Err(Error::ManifestMissing(format!(
-            "bound board ref {} is missing on {}",
-            binding.ref_name,
-            link.url_text()
-        )));
-    };
-    let listing = link.listing(&tip)?;
+    let (round_tip, listing) = fetch_and_list_round(store, link, binding, None)?;
+    let tip = round_tip.into_oid();
     let reconciled = reconcile_uncertain_push(link, binding, &tip, store.dir())?;
     let uncertain = reconciled.summary();
     let cancel = store
