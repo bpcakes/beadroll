@@ -23,8 +23,8 @@ use std::sync::Arc;
 use args::{
     blocked_args, claim_args, comment_args, context_args, create_args, diff_args, import_mode,
     init_args, list_args, log_args, lookup, network, ownership_args, ready_args, reclaim_args,
-    remote, resolve_args, search_args, show_args, stats_args, sync_expected, transition_args,
-    tree_args, update_args,
+    remote, resolve_args, search_args, set_state_args, show_args, stats_args, sync_expected,
+    transition_args, tree_args, update_args,
 };
 use beadroll_core::code::Code;
 use beadroll_core::query::Edges;
@@ -78,7 +78,12 @@ fn run(argv: Vec<OsString>, run_lifetime: RunLifetime) -> u8 {
         Ok(None) => 0,
         Ok(Some(printed)) => match emit(&printed.text, Stream::Stdout) {
             Ok(()) => match printed.delivered.map_or(Ok(()), Delivered::done) {
-                Ok(()) => 0,
+                Ok(()) => {
+                    if let Some(warning) = &printed.stderr_warning {
+                        let _ = emit(warning, Stream::Stderr);
+                    }
+                    0
+                }
                 Err(failure) => report(&failure, output, colors.stderr),
             },
             Err(Unwritten::Gone) => 0,
@@ -100,6 +105,7 @@ struct Dispatched {
 
 struct Printed {
     text: String,
+    stderr_warning: Option<String>,
     delivered: Option<Delivered>,
 }
 
@@ -107,6 +113,7 @@ impl From<String> for Printed {
     fn from(text: String) -> Printed {
         Printed {
             text,
+            stderr_warning: None,
             delivered: None,
         }
     }
@@ -239,8 +246,14 @@ fn actor(settings: &Settings, name: Option<&OsStr>, id: CommandId) -> Result<Act
 }
 
 fn rendered(mut reply: Reply, output: OutputMode, colors: Colors) -> Result<Printed, Failure> {
-    let text = match output {
-        OutputMode::Json => reply.json.encode()?,
+    let (text, stderr_warning) = match output {
+        OutputMode::Json => {
+            let text = reply.json.encode()?;
+            let warning = reply.json_warning.take().and_then(|warning| {
+                beadroll_core::json::write(&warning, beadroll_core::json::Format::ASCII).ok()
+            });
+            (text, warning)
+        }
         OutputMode::Human => {
             if reply.notes == commands::Notes::OnStderr && reply.lines.len() > 1 {
                 let said = reply.lines.split_off(1);
@@ -249,11 +262,12 @@ fn rendered(mut reply: Reply, output: OutputMode, colors: Colors) -> Result<Prin
                     output::Stream::Stderr,
                 );
             }
-            paint::render_all(&reply.lines, colors.stdout)
+            (paint::render_all(&reply.lines, colors.stdout), None)
         }
     };
     Ok(Printed {
         text,
+        stderr_warning,
         delivered: reply.delivered,
     })
 }
@@ -348,6 +362,7 @@ fn dispatch(
         }
         WorkspaceCommand::Create => commands::create(ctx, &create_args(ns))?,
         WorkspaceCommand::Update => commands::update(ctx, &update_args(ns)?)?,
+        WorkspaceCommand::SetState => commands::set_state(ctx, &set_state_args(ns))?,
         WorkspaceCommand::Close => {
             commands::transition(ctx, Transition::Close, &transition_args(ns)?)?
         }

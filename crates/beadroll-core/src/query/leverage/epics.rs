@@ -37,7 +37,12 @@ impl SubtreeTally {
     }
 }
 
-fn own_tally(state: &State, readiness: &Readiness<'_>, issue: &Issue) -> SubtreeTally {
+fn own_tally(
+    state: &State,
+    readiness: &Readiness<'_>,
+    issue: &Issue,
+    excluded: &HashSet<EventId>,
+) -> SubtreeTally {
     let mut own = SubtreeTally {
         total: 1,
         ..SubtreeTally::default()
@@ -46,7 +51,7 @@ fn own_tally(state: &State, readiness: &Readiness<'_>, issue: &Issue) -> Subtree
         own.done = 1;
     } else if issue.is_held() {
         own.held = 1;
-    } else if state.is_ready(readiness, issue) {
+    } else if state.is_ready(readiness, issue) && !excluded.contains(&issue.uid()) {
         own.ready = 1;
     }
     own
@@ -57,6 +62,15 @@ pub(super) fn compute_epics_for(
     targets: &[&Issue],
     readiness: &Readiness<'_>,
 ) -> Vec<EpicProgress> {
+    compute_epics_for_excluding(state, targets, readiness, &HashSet::new())
+}
+
+fn compute_epics_for_excluding(
+    state: &State,
+    targets: &[&Issue],
+    readiness: &Readiness<'_>,
+    excluded: &HashSet<EventId>,
+) -> Vec<EpicProgress> {
     if targets.is_empty() {
         return Vec::new();
     }
@@ -64,7 +78,7 @@ pub(super) fn compute_epics_for(
     let tallies = descendant_sums(
         state,
         &uids,
-        |issue| own_tally(state, readiness, issue),
+        |issue| own_tally(state, readiness, issue, excluded),
         SubtreeTally::is_zero,
         SubtreeTally::add_assign,
         SubtreeTally::sub_saturating,
@@ -94,6 +108,16 @@ pub(super) fn compute_epics(
     readiness: &Readiness<'_>,
     scope: Option<&BTreeSet<EventId>>,
 ) -> Vec<EpicProgress> {
+    compute_epics_excluding(state, active, readiness, scope, &HashSet::new())
+}
+
+pub(super) fn compute_epics_excluding(
+    state: &State,
+    active: &[&Issue],
+    readiness: &Readiness<'_>,
+    scope: Option<&BTreeSet<EventId>>,
+    excluded: &HashSet<EventId>,
+) -> Vec<EpicProgress> {
     let active_epics: Vec<&Issue> = active
         .iter()
         .copied()
@@ -102,7 +126,7 @@ pub(super) fn compute_epics(
                 && scope.is_none_or(|allowed| allowed.contains(&issue.uid()))
         })
         .collect();
-    let mut epics = compute_epics_for(state, &active_epics, readiness);
+    let mut epics = compute_epics_for_excluding(state, &active_epics, readiness, excluded);
     epics.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
     epics
 }

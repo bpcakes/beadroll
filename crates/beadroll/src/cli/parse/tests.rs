@@ -283,6 +283,7 @@ fn by_uid_is_accepted_on_every_issue_command_and_refused_elsewhere() {
         &["context", "--by-uid", uid],
         &["diff", "--by-uid", "--epic", uid],
         &["dep", "--by-uid", "add", uid, uid],
+        &["set-state", "--by-uid", uid, "waiting=owner"],
         &["comments", "--by-uid", "add", "--", uid, "decision"],
         &["log", "--by-uid", uid],
     ] {

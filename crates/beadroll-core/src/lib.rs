@@ -8,6 +8,7 @@ pub mod import;
 pub mod journal;
 pub mod json;
 pub mod key;
+pub mod label;
 pub mod metadata;
 pub mod op;
 pub mod order;

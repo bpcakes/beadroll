@@ -67,6 +67,7 @@ pub(crate) struct Reply {
     pub(crate) notes: Notes,
     pub(crate) delivered: Option<Delivered>,
     pub(crate) active_workspace: Option<Box<Workspace>>,
+    pub(crate) json_warning: Option<Box<Value>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -106,6 +107,7 @@ impl Reply {
             notes: Notes::WithAnswer,
             delivered: None,
             active_workspace: None,
+            json_warning: None,
         }
     }
 
@@ -130,6 +132,13 @@ impl Reply {
     pub(crate) fn in_workspace(self, active_workspace: Option<Workspace>) -> Reply {
         Reply {
             active_workspace: active_workspace.map(Box::new),
+            ..self
+        }
+    }
+
+    pub(crate) fn with_json_warning(self, json_warning: Option<Value>) -> Reply {
+        Reply {
+            json_warning: json_warning.map(Box::new),
             ..self
         }
     }

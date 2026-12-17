@@ -13,7 +13,7 @@ use crate::time::parse_timestamp_nanos;
 
 use super::Readiness;
 use super::dag::CondensedDag;
-use epics::{compute_epic_remaining, compute_epics, compute_epics_for};
+use epics::{compute_epic_remaining, compute_epics, compute_epics_excluding, compute_epics_for};
 use graph::{
     build_relay_edges, build_relay_graph, compute_dag_metrics, compute_effective_priority,
     find_bottlenecks,
@@ -153,6 +153,13 @@ impl<'a> Leverage<'a> {
     pub fn epics(&self) -> &[EpicProgress] {
         self.epics
             .get_or_init(|| compute_epics(self.state, &self.active, self.readiness, None))
+    }
+
+    pub fn epics_excluding(&self, excluded: &HashSet<EventId>) -> Vec<EpicProgress> {
+        if excluded.is_empty() {
+            return self.epics().to_vec();
+        }
+        compute_epics_excluding(self.state, &self.active, self.readiness, None, excluded)
     }
 
     fn epic_remaining_vec(&self) -> &[Option<usize>] {

@@ -43,10 +43,16 @@ const SORT: ArgSpec = opt(&["--sort"], "sort")
 const MAX_PRIORITY: ArgSpec = opt(&["--max-priority"], "max_priority")
     .metavar("P")
     .help("at most this priority (0 is highest; 2 means P0-P2)");
+const LABEL_ANY: ArgSpec = opt(&["--label-any"], "label_any")
+    .append()
+    .metavar("LABEL")
+    .help("only issues matching any of these labels (repeat or use commas; * and ? wildcards)");
 const EXCLUDE_LABEL: ArgSpec = opt(&["--exclude-label"], "exclude_label")
     .append()
     .metavar("LABEL")
-    .help("skip issues with any of these labels (repeat or use commas)");
+    .help("skip issues matching any of these labels (repeat or use commas; * and ? wildcards)");
+const INCLUDE_EXCLUDED: ArgSpec = flag(&["--include-excluded"], "include_excluded")
+    .help("include ready issues excluded by .beadroll.json ready_exclude_labels");
 const UNCONTESTED: ArgSpec = flag(&["--uncontested"], "uncontested")
     .help("skip epics where someone else holds an open issue");
 
@@ -154,6 +160,19 @@ pub(super) const UPDATE: &[ArgSpec] = content_args!(
     REMOTE_COORDINATED,
 );
 
+pub(super) const SET_STATE: &[ArgSpec] = &[
+    positional("id", Nargs::One)
+        .issue_ref()
+        .metavar("ID")
+        .help("the issue to update"),
+    positional("state", Nargs::One)
+        .metavar("DIM=VALUE")
+        .help("exclusive dimension label to set (dim:value), or DIM= to clear"),
+    REASON.help("record a comment explaining the state change"),
+    BY_UID,
+    OFFLINE_LOCAL,
+];
+
 const CLAIM_IDS: ArgSpec = positional("ids", Nargs::OneOrMore)
     .issue_ref()
     .metavar("ID")
@@ -173,8 +192,9 @@ pub(super) const CLAIM: &[ArgSpec] = &[
     opt(&["-l", "--label"], "label")
         .append()
         .requires("next")
-        .help("with --next: only issues with all these labels (repeat it or use commas)")
+        .help("with --next: only issues matching all these labels (repeat it or use commas; * and ? wildcards)")
         .signed_when_given(),
+    LABEL_ANY.requires("next").signed_when_given(),
     EXCLUDE_LABEL.requires("next").signed_when_given(),
     opt(&["-p", "--priority"], "priority")
         .requires("next")
@@ -194,6 +214,7 @@ pub(super) const CLAIM: &[ArgSpec] = &[
         .signed_when_given(),
     SORT.requires("next").signed_when_given(),
     UNCONTESTED.requires("next").signed_when_given(),
+    INCLUDE_EXCLUDED.requires("next").signed_when_given(),
     flag(&["--context"], "context")
         .help("return the full context bundle (ancestors, predecessors, dependents, git)")
         .presentation(),
