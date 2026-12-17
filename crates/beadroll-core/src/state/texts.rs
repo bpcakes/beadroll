@@ -5,13 +5,15 @@ use crate::id::EventId;
 
 use super::claim::Ended;
 
+fn pass(bytes: &[u8], start: u8) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hasher.write_u8(start);
+    hasher.write(bytes);
+    hasher.finish()
+}
+
 fn sum_bytes(bytes: &[u8]) -> [u8; 16] {
-    let half = |start: u8| {
-        let mut hasher = DefaultHasher::new();
-        hasher.write_u8(start);
-        hasher.write(bytes);
-        hasher.finish()
-    };
+    let half = |start: u8| pass(bytes, start);
     let mut out = [0; 16];
     let halves = (half(0).to_le_bytes().into_iter()).chain(half(1).to_le_bytes());
     for (slot, byte) in out.iter_mut().zip(halves) {
@@ -30,6 +32,16 @@ fn sum_bytes(bytes: &[u8]) -> [u8; 16] {
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ContentSum([u8; 16]);
+
+impl ContentSum {
+    pub fn passes(bytes: &[u8]) -> [impl Fn() -> u64 + Copy + Send + Sync + '_; 2] {
+        [0, 1].map(|start| move || pass(bytes, start))
+    }
+
+    pub fn from_passes(low: u64, high: u64) -> Self {
+        Self((u128::from(low) | (u128::from(high) << 64)).to_le_bytes())
+    }
+}
 
 /// ```compile_fail,E0308
 /// use beadroll_core::{projection::sum, state::State};

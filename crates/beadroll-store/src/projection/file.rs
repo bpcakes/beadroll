@@ -1,8 +1,10 @@
 use std::fs::File;
 use std::io::Read as _;
 use std::path::Path;
+use std::sync::OnceLock;
+use std::thread;
 
-use beadroll_core::projection::{ContentSum, ENCODING, Encoded, Projection, TextsGeneration, sum};
+use beadroll_core::projection::{ContentSum, ENCODING, Encoded, Projection, TextsGeneration};
 
 use crate::memo::FileKey;
 use beadroll_core::journal::JournalOrder;
@@ -75,6 +77,57 @@ impl Stored {
             read_part(&mut self.file, self.index_len, self.index_sum)
         })
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SumMode {
+    Serial,
+    Parallel,
+}
+
+fn parallel_mode() -> SumMode {
+    static MODE: OnceLock<SumMode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        if thread::available_parallelism().is_ok_and(|n| n.get() > 1) {
+            SumMode::Parallel
+        } else {
+            SumMode::Serial
+        }
+    })
+}
+
+fn sum(bytes: &[u8]) -> ContentSum {
+    const PARALLEL_BYTES: usize = 1024 * 1024;
+    if bytes.len() < PARALLEL_BYTES {
+        return beadroll_core::projection::sum(bytes);
+    }
+    sum_in(bytes, parallel_mode())
+}
+
+fn sum_in(bytes: &[u8], mode: SumMode) -> ContentSum {
+    match mode {
+        SumMode::Serial => beadroll_core::projection::sum(bytes),
+        SumMode::Parallel => parallel_sum(bytes),
+    }
+}
+
+fn parallel_sum(bytes: &[u8]) -> ContentSum {
+    let [first, second] = ContentSum::passes(bytes);
+    thread::scope(|scope| {
+        let job = thread::Builder::new().spawn_scoped(scope, first);
+        let high = second();
+        let low = finish_pass(job, first);
+        ContentSum::from_passes(low, high)
+    })
+}
+
+fn finish_pass(
+    job: std::io::Result<thread::ScopedJoinHandle<'_, u64>>,
+    fallback: impl FnOnce() -> u64,
+) -> u64 {
+    job.ok()
+        .and_then(|job| job.join().ok())
+        .unwrap_or_else(fallback)
 }
 
 fn read_part(file: &mut File, len: u64, expected: ContentSum) -> Option<Vec<u8>> {
@@ -233,5 +286,80 @@ impl Fields<'_> {
             .to_owned();
         self.1 = end;
         Some(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Seek as _, SeekFrom, Write as _};
+
+    use super::*;
+
+    #[test]
+    fn large_parts_use_the_same_checksum_and_reject_a_changed_byte_in_either_half()
+    -> std::io::Result<()> {
+        let bytes: Vec<_> = (0..=255).cycle().take(2 * 1024 * 1024 + 1).collect();
+        for n in [
+            0,
+            1,
+            1024 * 1024 - 1,
+            1024 * 1024,
+            1024 * 1024 + 1,
+            bytes.len(),
+        ] {
+            let reference = ContentSum::of(&bytes[..n]);
+            assert_eq!(sum(&bytes[..n]), reference);
+            assert_eq!(sum_in(&bytes[..n], SumMode::Serial), reference);
+            assert_eq!(sum_in(&bytes[..n], SumMode::Parallel), reference);
+        }
+
+        let expected = ContentSum::of(&bytes);
+        let len = bytes.len() as u64;
+        let mut file = tempfile::tempfile()?;
+        file.write_all(&bytes)?;
+        file.seek(SeekFrom::Start(0))?;
+        assert_eq!(read_part(&mut file, len, expected), Some(bytes.clone()));
+
+        for at in [0, 7, 8, 15] {
+            let mut changed = expected.into_bytes();
+            changed[at] ^= 1;
+            file.seek(SeekFrom::Start(0))?;
+            assert_eq!(
+                read_part(&mut file, len, ContentSum::from_bytes(changed)),
+                None
+            );
+        }
+
+        for at in [1234, 1024 * 1024 + 1234] {
+            file.seek(SeekFrom::Start(at as u64))?;
+            file.write_all(&[bytes[at] ^ 1])?;
+            file.seek(SeekFrom::Start(0))?;
+            assert_eq!(read_part(&mut file, len, expected), None);
+            file.seek(SeekFrom::Start(at as u64))?;
+            file.write_all(&[bytes[at]])?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn parallel_checksum_recovers_from_failed_worker_start_and_join() {
+        let bytes: Vec<_> = (0..=255).cycle().take(1024 * 1024 + 17).collect();
+        let expected = ContentSum::of(&bytes);
+        let [first, second] = ContentSum::passes(&bytes);
+
+        let high = second();
+        let low = finish_pass(Err(std::io::Error::other("worker start failed")), first);
+        assert_eq!(ContentSum::from_passes(low, high), expected);
+
+        let recovered = thread::scope(|scope| {
+            let failed = thread::Builder::new().spawn_scoped(scope, || -> u64 {
+                std::panic::resume_unwind(Box::new(()));
+            });
+            assert!(failed.is_ok());
+            let high = second();
+            let low = finish_pass(failed, first);
+            ContentSum::from_passes(low, high)
+        });
+        assert_eq!(recovered, expected);
     }
 }

@@ -17,6 +17,8 @@ on:
       - crates/beadroll-core/src/recap.rs
       - crates/beadroll-core/src/replay.rs
       - crates/beadroll-core/src/replay/activity.rs
+      - crates/beadroll-core/src/state/texts.rs
+      - crates/beadroll-store/src/projection/file.rs
       - crates/beadroll-core/src/replay/apply.rs
       - crates/beadroll-core/src/state/issues.rs
       - crates/beadroll-core/src/replay/batch.rs
@@ -25,7 +27,6 @@ on:
       - crates/beadroll-store/src/journal/window.rs
       - crates/beadroll-core/src/projection/parts.rs
       - crates/beadroll-store/src/projection.rs
-      - crates/beadroll-store/src/projection/file.rs
       - crates/beadroll-store/src/projection/file/restore.rs
   workflow_dispatch:
 

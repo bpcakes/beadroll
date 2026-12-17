@@ -148,3 +148,28 @@ fn a_text_place_requires_the_whole_range_in_the_file() {
     place.len = 0;
     assert_eq!(place.bytes_in(b"abc"), Some(&b""[..]));
 }
+
+#[test]
+fn each_checksum_pass_hashes_the_whole_input_with_its_own_prefix_in_order() {
+    use super::{ContentSum, TextsGeneration};
+    use std::hash::{DefaultHasher, Hasher as _};
+    let bytes: Vec<_> = (0..=255).collect();
+    for end in 0..=bytes.len() {
+        let bytes = &bytes[..end];
+        let reference: Vec<_> = [0, 1]
+            .into_iter()
+            .flat_map(|start| {
+                let mut hasher = DefaultHasher::new();
+                hasher.write_u8(start);
+                hasher.write(bytes);
+                hasher.finish().to_le_bytes()
+            })
+            .collect();
+        let [first, second] = ContentSum::passes(bytes);
+        let high = second();
+        let sum = ContentSum::from_passes(first(), high);
+        assert_eq!(sum.as_bytes().as_slice(), reference);
+        assert_eq!(sum, ContentSum::of(bytes));
+        assert_eq!(sum.as_bytes(), TextsGeneration::of(bytes).as_bytes());
+    }
+}
