@@ -12,7 +12,10 @@ structure Index (keys : Array Id) where
   exactAt : ∀ i id, keys[i]? = some id → ∀ x, resolve x = some i ↔ x = id
 
 abbrev Row := Id × List Id
-abbrev Slots := Array Nat
+structure Slots where
+  writers : Array Nat := Array.replicate 8 0
+  positions : Array Nat := Array.replicate 8 0
+  next : Nat := 0
 
 -- Each row starts at the old length of the flat edge table.
 structure Edges where
@@ -48,21 +51,34 @@ theorem resolve_eq (hint : Nat) (id : Id) : resolve keys idx hint id = idx.resol
       · rfl
   · rfl
 
-@[inline] def slot (id : Id) := (id.low % 32).toNat
+-- Writer tags are hints. They can alias, change or be evicted.
+def remember (recent : Slots) (key atIndex : Nat) : Nat × Slots :=
+  match recent.writers.idxOf? key with
+  | some i =>
+    (recent.positions[i]?.getD 0,
+      {recent with positions := recent.positions.setIfInBounds i atIndex})
+  | none =>
+    let i := recent.next
+    (atIndex - 1, ⟨recent.writers.setIfInBounds i key,
+      recent.positions.setIfInBounds i atIndex, (i + 1) % 8⟩)
 
-theorem slot_eq (id : Id) : slot id = id.low.toNat % 32 := by
-  simp [slot, UInt64.toNat_mod]
+theorem slot_lt (recent : Slots) (key atIndex : Nat) (bound : recent.next < 8) :
+    (remember recent key atIndex).2.next < 8 := by
+  unfold remember
+  split
+  · exact bound
+  · exact Nat.mod_lt _ (by decide)
 
-@[inline] def row (recent : Slots) (items : Array Nat) (deps : List Id) : Array Nat :=
+@[inline] def row (prior : Nat) (items : Array Nat) (deps : List Id) : Array Nat :=
   match deps with
   | [dep] =>
-    match resolve keys idx (recent[slot dep]?.getD 0) dep with
+    match resolve keys idx prior dep with
     | none => items
     | some i => items.push i
   | _ => extend keys idx items deps
 
-theorem edges (recent : Slots) (items : Array Nat) (deps : List Id) :
-    row keys idx recent items deps = extend keys idx items deps := by
+theorem edges (prior : Nat) (items : Array Nat) (deps : List Id) :
+    row keys idx prior items deps = extend keys idx items deps := by
   unfold row
   split
   · rw [resolve_eq]
@@ -70,27 +86,37 @@ theorem edges (recent : Slots) (items : Array Nat) (deps : List Id) :
     cases h : idx.resolve dep <;> simp [extend, List.filterMap, h]
   · rfl
 
+variable (writer : Id → Nat)
+
 def scan (recent : Slots) (starts items : Array Nat) : List Row → Edges
   | [] => ⟨starts, items⟩
   | (id, deps) :: rest =>
     let size := items.size
-    let next := row keys idx recent items deps
-    scan (recent.setIfInBounds (slot id) starts.size) (starts.push size) next rest
+    let hint := remember recent (writer id) starts.size
+    let next := row keys idx hint.1 items deps
+    scan hint.2 (starts.push size) next rest
 
 theorem scan_eq (recent : Slots) (starts items : Array Nat) (xs : List Row) :
-    scan keys idx recent starts items xs =
+    scan keys idx writer recent starts items xs =
       xs.foldl (append keys idx) ⟨starts, items⟩ := by
   induction xs generalizing recent starts items with
   | nil => rfl
   | cons event xs ih =>
     obtain ⟨id, deps⟩ := event
-    rw [scan, edges, ih]
+    rw [scan]
+    dsimp only
+    rw [edges, ih]
     rfl
 
-def fast (xs : List Row) := scan keys idx (Array.replicate 32 0) #[] #[] xs
+def fast (writers : Nat) (xs : List Row) :=
+  if writers ≤ 8 then scan keys idx writer {} #[] #[] xs else reference keys idx xs
 
-theorem fast_eq_reference (xs : List Row) : fast keys idx xs = reference keys idx xs :=
-  scan_eq keys idx _ _ _ xs
+theorem fast_eq_reference (writers : Nat) (xs : List Row) :
+    fast keys idx writer writers xs = reference keys idx xs := by
+  unfold fast
+  split
+  · exact scan_eq keys idx writer _ _ _ xs
+  · rfl
 
 structure Cursor where
   previous : Nat
