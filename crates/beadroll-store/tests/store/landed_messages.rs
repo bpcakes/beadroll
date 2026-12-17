@@ -99,3 +99,25 @@ fn wrong_object_type_parent_propagates_git_error_even_if_rev_list_exits_zero() {
     let err = default.first_parent_history().unwrap_err();
     assert_eq!(err.code().as_str(), "GIT_ERROR", "{err}");
 }
+
+#[test]
+fn non_commit_default_branch_tip_propagates_git_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut history = History::default();
+    let root = history.commit("main", &[], EARLY_DATE);
+    let (settings, _) = history.import(dir.path());
+    let repo = dir.path().join("repo");
+    let blob_path = repo.join("blob.txt");
+    std::fs::write(&blob_path, "blob tip\n").unwrap();
+    let blob = git(["hash-object", "-w", "blob.txt"], Some(&repo))
+        .trim()
+        .to_owned();
+    git(
+        ["update-ref", "refs/remotes/origin/main", &blob],
+        Some(&repo),
+    );
+    let _ = root;
+    let default = DefaultBranch::find_checked(&settings).unwrap().unwrap();
+    let err = default.first_parent_history().unwrap_err();
+    assert_eq!(err.code().as_str(), "GIT_ERROR", "{err}");
+}

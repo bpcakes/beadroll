@@ -48,10 +48,12 @@ fn case_collisions_flag_ambiguity_for_full_keys_and_synthesized_short_keys() {
     let full = a.expect_json(["landed"]);
     assert_eq!(json_ids(&full["issues"]), ["EX-ab12", "ex-ab12"]);
     for row in full["issues"].as_array().unwrap() {
+        assert_eq!(row["matched_key"].as_str(), Some("EX-AB12"));
         assert_eq!(row["ambiguous"], Json::Bool(true));
     }
     let human = a.run(["landed"]);
     human.assert_ok();
+    assert!(human.stdout.contains("EX-AB12"));
     assert!(human.stdout.contains("differing only by case"));
 
     empty_commit(a.checkout(), "Merge branch 'fix/cd34-retry'");
@@ -62,6 +64,7 @@ fn case_collisions_flag_ambiguity_for_full_keys_and_synthesized_short_keys() {
     );
     for row in &short["issues"].as_array().unwrap()[..2] {
         assert_eq!(row["match_kind"].as_str(), Some("branch_name"));
+        assert_eq!(row["matched_key"].as_str(), Some("cd34"));
         assert_eq!(row["ambiguous"], Json::Bool(true));
     }
 }
@@ -200,4 +203,26 @@ fn missing_head_config_blob_does_not_fall_through_to_origin_head() {
         .run_json();
     run.assert_error_code("CONFIG");
     assert!(run.stderr.contains("HEAD:.beadroll.json"), "{}", run.stderr);
+
+    let sub = a.checkout().join("src");
+    std::fs::create_dir(&sub).unwrap();
+    let workspace = a.store().file_name().unwrap().to_owned();
+    let overridden = a
+        .cmd(["landed"])
+        .cwd(&sub)
+        .env("BEAD_WORKSPACE", workspace)
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "remote.origin.promisor")
+        .env("GIT_CONFIG_VALUE_0", "true")
+        .expect_json();
+    assert_eq!(overridden["default_branch"].as_str(), Some("main"));
+}
+
+#[test]
+fn git_trace_on_stderr_does_not_break_absent_ref_probes_or_healthy_walks() {
+    let (_sandbox, a) = crate::commands::fixtures::local_tracker("trace-check");
+    let key = a.create("Traced issue");
+    empty_commit(a.checkout(), &format!("Fix {key}"));
+    let doc = a.cmd(["landed"]).env("GIT_TRACE", "1").expect_json();
+    assert_eq!(json_ids(&doc["issues"]), [key.as_str()]);
 }

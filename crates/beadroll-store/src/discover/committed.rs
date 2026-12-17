@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::ffi::OsStr;
 
 use beadroll_core::configuration::Configuration;
@@ -37,16 +36,9 @@ pub(super) fn committed_config(
     settings: &Settings,
     answer: Result<Output, beadroll_git::Error>,
 ) -> Result<Configuration, Error> {
-    let mut proc = answer?;
-    if no_lazy_fetch(settings) && proc.ended == Ended::Exit(129) {
-        if has_promisor_remote(settings)? {
-            return offline_committed_config(settings);
-        }
-        proc = settings
-            .git
-            .git(["cat-file", "--batch"])
-            .input(committed_input())
-            .run()?;
+    let proc = answer?;
+    if no_lazy_fetch(settings) && !proc.success() {
+        return offline_committed_config(settings);
     }
     let out: &[u8] = if proc.success() { &proc.stdout } else { b"" };
     let answers = batch_answers(out, COMMITTED_REFS.len());
@@ -60,7 +52,7 @@ pub(super) fn committed_config(
             }
             continue;
         }
-        if no_lazy_fetch(settings) && settings.var("BEAD_WORKSPACE").is_none() {
+        if no_lazy_fetch(settings) {
             let is_promisor = match promisor {
                 Some(known) => known,
                 None => {
@@ -69,17 +61,32 @@ pub(super) fn committed_config(
                     known
                 }
             };
-            if is_promisor {
-                let spec = format!("{name}:.beadroll.json");
-                let present = settings
-                    .git
-                    .git(["--no-lazy-fetch", "rev-parse", "--verify", "-q", &spec])
-                    .run()?;
-                if present.success() {
-                    return Err(missing_blob_error(&spec));
-                }
+            if is_promisor && committed_blob_present_in_tree(settings, name)? {
+                return unavailable_blob_outcome(settings, name);
             }
         }
+    }
+    Ok(Configuration::default())
+}
+
+fn committed_blob_present_in_tree(settings: &Settings, name: &str) -> Result<bool, Error> {
+    let ls = settings
+        .git
+        .git([
+            "--no-lazy-fetch",
+            "ls-tree",
+            "--full-tree",
+            name,
+            "--",
+            ".beadroll.json",
+        ])
+        .run()?;
+    Ok(ls.success() && parse_ls_tree_blob(&ls.stdout).is_some())
+}
+
+fn unavailable_blob_outcome(settings: &Settings, name: &str) -> Result<Configuration, Error> {
+    if settings.var("BEAD_WORKSPACE").is_none() {
+        return Err(missing_blob_error(&format!("{name}:.beadroll.json")));
     }
     Ok(Configuration::default())
 }
@@ -87,7 +94,7 @@ pub(super) fn committed_config(
 fn has_promisor_remote(settings: &Settings) -> Result<bool, Error> {
     let out = settings
         .git
-        .git(["config", "--get-regexp", PROMISOR_KEYS])
+        .git(["config", "--null", "--get-regexp", PROMISOR_KEYS])
         .run()?;
     if out.ended == Ended::Exit(1) {
         return Ok(false);
@@ -95,39 +102,50 @@ fn has_promisor_remote(settings: &Settings) -> Result<bool, Error> {
     if !out.success() {
         return Err(Error::Git(out.failed(&[OsStr::new("config")])));
     }
-    Ok(parse_promisor_config(&out.stdout))
+    Ok(parse_promisor_config_null(&out.stdout))
 }
 
-fn parse_promisor_config(stdout: &[u8]) -> bool {
-    let mut enabled: BTreeMap<String, bool> = BTreeMap::new();
-    for line in stdout.split(|&b| b == b'\n') {
-        let line = strip_text_bytes(line);
-        if line.is_empty() {
+fn parse_promisor_config_null(stdout: &[u8]) -> bool {
+    // Git registers promisor remotes additively and never removes them on a later `false`.
+    for entry in stdout.split(|&b| b == 0) {
+        if entry.is_empty() {
             continue;
         }
-        let Ok(text) = std::str::from_utf8(line) else {
-            continue;
+        let (key, value) = match entry.iter().position(|&b| b == b'\n') {
+            Some(nl) => (&entry[..nl], Some(&entry[nl + 1..])),
+            None => (entry, None),
         };
-        let (key, value) = match text.split_once(' ') {
-            Some((k, v)) => (k, Some(v.trim())),
-            None => (text, None),
-        };
-        let key_lower = key.to_ascii_lowercase();
-        let active = if key_lower.ends_with(".promisor") {
-            value.is_none_or(is_git_truthy)
-        } else {
-            value.is_some_and(|v| !v.is_empty())
-        };
-        enabled.insert(key_lower, active);
+        let last_dot = key.iter().rposition(|&b| b == b'.');
+        let var_name = last_dot.map_or(key, |pos| &key[pos + 1..]);
+        if var_name.eq_ignore_ascii_case(b"promisor") {
+            let truthy = match value {
+                None => true,
+                Some(raw) => is_git_truthy(raw),
+            };
+            if truthy {
+                return true;
+            }
+        } else if var_name.eq_ignore_ascii_case(b"partialclonefilter")
+            || (key.eq_ignore_ascii_case(b"extensions.partialclone")
+                && value.is_some_and(|raw| !strip_text_bytes(raw).is_empty()))
+        {
+            return true;
+        }
     }
-    enabled.values().any(|&v| v)
+    false
 }
 
-fn is_git_truthy(value: &str) -> bool {
-    matches!(
-        value.to_ascii_lowercase().as_str(),
-        "true" | "yes" | "on" | "1"
-    )
+fn is_git_truthy(raw: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(strip_text_bytes(raw)) else {
+        return true;
+    };
+    if text.is_empty() {
+        return false;
+    }
+    if let Ok(number) = text.parse::<i64>() {
+        return number != 0;
+    }
+    !matches!(text.to_ascii_lowercase().as_str(), "false" | "no" | "off")
 }
 
 fn offline_committed_config(settings: &Settings) -> Result<Configuration, Error> {
@@ -156,29 +174,33 @@ fn offline_committed_config(settings: &Settings) -> Result<Configuration, Error>
         }
         let ls = settings
             .git
-            .git(["ls-tree", tree_oid.as_str(), "--", ".beadroll.json"])
+            .git([
+                "ls-tree",
+                "--full-tree",
+                tree_oid.as_str(),
+                "--",
+                ".beadroll.json",
+            ])
             .run()?;
         if !ls.success() {
-            continue;
+            return Err(Error::Git(ls.failed(&[OsStr::new("ls-tree")])));
         }
         let Some(blob_oid) = parse_ls_tree_blob(&ls.stdout) else {
             continue;
         };
         if !object_present_locally(settings, &blob_oid)? {
-            if settings.var("BEAD_WORKSPACE").is_none() {
-                return Err(missing_blob_error(&format!("{name}:.beadroll.json")));
-            }
-            return Ok(Configuration::default());
+            return unavailable_blob_outcome(settings, name);
         }
         let blob = settings
             .git
             .git(["cat-file", "blob", blob_oid.as_str()])
             .run()?;
-        if blob.success() {
-            let origin = format!("{name}:.beadroll.json");
-            return Configuration::read(&blob.stdout)
-                .map_err(|error| Error::Config(error.message(&origin)));
+        if !blob.success() {
+            return Err(Error::Git(blob.failed(&[OsStr::new("cat-file")])));
         }
+        let origin = format!("{name}:.beadroll.json");
+        return Configuration::read(&blob.stdout)
+            .map_err(|error| Error::Config(error.message(&origin)));
     }
     Ok(Configuration::default())
 }
@@ -222,16 +244,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn promisor_config_parser_handles_false_overrides_and_partial_clone_filter() {
-        assert!(!parse_promisor_config(b"remote.origin.promisor false\n"));
-        assert!(!parse_promisor_config(
-            b"remote.origin.promisor true\nremote.origin.promisor false\n"
+    fn promisor_config_parser_matches_git_additive_and_numeric_boolean_rules() {
+        assert!(!parse_promisor_config_null(
+            b"remote.origin.promisor\nfalse\0"
         ));
-        assert!(parse_promisor_config(b"remote.origin.promisor true\n"));
-        assert!(parse_promisor_config(b"remote.origin.promisor\n"));
-        assert!(parse_promisor_config(
-            b"remote.origin.partialclonefilter blob:none\n"
+        assert!(!parse_promisor_config_null(b"remote.origin.promisor\n\0"));
+        assert!(!parse_promisor_config_null(b"remote.origin.promisor\n0\0"));
+        assert!(parse_promisor_config_null(
+            b"remote.origin.promisor\ntrue\0remote.origin.promisor\nfalse\0"
         ));
-        assert!(parse_promisor_config(b"extensions.partialclone origin\n"));
+        assert!(parse_promisor_config_null(
+            b"remote.Origin.promisor\ntrue\0remote.origin.promisor\nfalse\0"
+        ));
+        assert!(parse_promisor_config_null(b"remote.origin.promisor\n2\0"));
+        assert!(parse_promisor_config_null(b"remote.origin.promisor\0"));
+        assert!(parse_promisor_config_null(
+            b"remote.my origin.partialclonefilter\n\0"
+        ));
+        assert!(parse_promisor_config_null(
+            b"extensions.partialclone\norigin\0"
+        ));
     }
 }

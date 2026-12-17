@@ -1,3 +1,4 @@
+mod branch;
 mod match_keys;
 
 use std::collections::BTreeMap;
@@ -150,7 +151,7 @@ fn render_matches(st: &State, shown: Vec<Reference<'_>>) -> (Vec<Line>, Vec<Valu
                         issue.key()
                     ),
                 ));
-                (Some(matched_key), None)
+                (Some(matched_key.to_owned()), None)
             }
             KeyResolution::AmbiguousRename { matched_key } => {
                 lines.push(Line::toned(
@@ -160,7 +161,7 @@ fn render_matches(st: &State, shown: Vec<Reference<'_>>) -> (Vec<Line>, Vec<Valu
                          commit refers to"
                     ),
                 ));
-                (Some(matched_key), Some(true))
+                (Some(matched_key.to_owned()), Some(true))
             }
             KeyResolution::AmbiguousCase { matched_key } => {
                 lines.push(Line::toned(
@@ -170,7 +171,7 @@ fn render_matches(st: &State, shown: Vec<Reference<'_>>) -> (Vec<Line>, Vec<Valu
                          which issue this commit refers to"
                     ),
                 ));
-                (Some(matched_key), Some(true))
+                (Some(matched_key.into_owned()), Some(true))
             }
         };
         rows.push(

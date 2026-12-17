@@ -23,22 +23,29 @@ pub(super) fn with_c_locale(git: &Env) -> Result<Env, Error> {
 }
 
 pub(super) fn is_corruption_stderr(stderr: &[u8]) -> bool {
-    let lower = String::from_utf8_lossy(stderr).to_ascii_lowercase();
-    lower.contains("corrupt")
-        || lower.contains("inflate")
-        || lower.contains("checksum")
-        || lower.contains("packfile")
-        || lower.contains("sha1 mismatch")
-        || lower.contains("sha256 mismatch")
-        || lower.contains("hash mismatch")
-        || lower.contains("wrong type")
-        || lower.contains("not a commit")
-        || lower.contains("unknown object type")
-        || lower.contains("object file")
-        || lower.contains("permission denied")
-        || lower.contains("i/o error")
-        || lower.contains("input/output error")
-        || lower.contains("operation not permitted")
+    let text = String::from_utf8_lossy(stderr);
+    text.lines().any(|line| {
+        let lower = line.trim_start().to_ascii_lowercase();
+        (lower.starts_with("error:") || lower.starts_with("fatal:"))
+            && (lower.contains("corrupt")
+                || lower.contains("inflate")
+                || lower.contains("checksum")
+                || lower.contains("packfile")
+                || lower.contains("sha1 mismatch")
+                || lower.contains("sha256 mismatch")
+                || lower.contains("hash mismatch")
+                || lower.contains("wrong type")
+                || lower.contains("not a commit")
+                || lower.contains("unknown object type")
+                || lower.contains("object file")
+                || lower.contains("bogus commit object")
+                || lower.contains("bad tree pointer")
+                || lower.contains("bad parents in commit")
+                || lower.contains("permission denied")
+                || lower.contains("i/o error")
+                || lower.contains("input/output error")
+                || lower.contains("operation not permitted"))
+    })
 }
 
 pub(super) fn is_missing_object_stderr(stderr: &[u8]) -> bool {
@@ -158,7 +165,11 @@ fn known_local_commits_with(
             return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
         }
         let parsed = parse_walk(&out.stdout);
-        return Ok(Some(parsed.lines.into_iter().map(<[u8]>::to_vec).collect()));
+        let known: HashSet<Vec<u8>> = parsed.lines.into_iter().map(<[u8]>::to_vec).collect();
+        if policy == ProbePolicy::PropagateErrors {
+            reject_local_non_commit_tips(git, asked, &known)?;
+        }
+        return Ok(Some(known));
     }
     if policy == ProbePolicy::BestEffort {
         return Ok(None);
@@ -195,7 +206,33 @@ fn known_local_commits_with(
             return Err(Error::Git(single.failed(&[OsStr::new("rev-list")])));
         }
     }
+    reject_local_non_commit_tips(git, asked, &known)?;
     Ok(Some(known))
+}
+
+fn reject_local_non_commit_tips(
+    git: &Env,
+    asked: &[&Oid],
+    known: &HashSet<Vec<u8>>,
+) -> Result<(), Error> {
+    for oid in asked {
+        if known.contains(oid.as_str().as_bytes()) {
+            continue;
+        }
+        let check = git
+            .git(["rev-list", "--no-walk", NO_FETCH_PRINT, oid.as_str()])
+            .run()?;
+        if check.killed() || is_corruption_stderr(&check.stderr) {
+            return Err(Error::Git(check.failed(&[OsStr::new("rev-list")])));
+        }
+        if check.success() && !lines(&check.stdout).any(|line| line.starts_with(b"?")) {
+            return Err(Error::Git(beadroll_git::Error::Failed {
+                command: "rev-list".to_owned(),
+                said: format!("default branch ref points to non-commit object {oid}"),
+            }));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

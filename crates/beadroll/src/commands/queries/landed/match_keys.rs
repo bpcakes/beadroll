@@ -1,19 +1,21 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use beadroll_core::id::EventId;
 use beadroll_core::state::State;
-use beadroll_core::text::is_ascii_digits;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+use super::branch::{merge_branch_leaf, short_id_from_leaf};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum KeyResolution<'a> {
     Direct,
     Renamed { matched_key: &'a str },
     AmbiguousRename { matched_key: &'a str },
-    AmbiguousCase { matched_key: &'a str },
+    AmbiguousCase { matched_key: Cow<'a, str> },
 }
 
 impl KeyResolution<'_> {
-    pub(super) fn rank(self) -> u8 {
+    pub(super) fn rank(&self) -> u8 {
         match self {
             Self::Direct => 0,
             Self::Renamed { .. } => 1,
@@ -22,7 +24,7 @@ impl KeyResolution<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct KeyHit<'a> {
     pub(super) uid: EventId,
     pub(super) resolution: KeyResolution<'a>,
@@ -78,10 +80,13 @@ impl KeyBucket {
             };
             return vec![KeyHit { uid, resolution }];
         }
-        seen.into_iter()
-            .map(|(uid, (matched_key, _))| KeyHit {
+        let referenced = raw_token.to_owned();
+        seen.into_keys()
+            .map(|uid| KeyHit {
                 uid,
-                resolution: KeyResolution::AmbiguousCase { matched_key },
+                resolution: KeyResolution::AmbiguousCase {
+                    matched_key: Cow::Owned(referenced.clone()),
+                },
             })
             .collect()
     }
@@ -147,11 +152,12 @@ impl KeyIndex {
         }
         let mut has_unhyphenated = false;
         for lower_key in entries.keys() {
-            if let Some((head, _)) = lower_key.split_once('-') {
-                if !head.is_empty() {
-                    known_prefixes.insert(format!("{head}-"));
+            let root = lower_key.split('.').next().unwrap_or(lower_key);
+            if let Some((prefix, _)) = root.rsplit_once('-') {
+                if !prefix.is_empty() {
+                    known_prefixes.insert(format!("{prefix}-"));
                 }
-            } else {
+            } else if !lower_key.contains('-') {
                 has_unhyphenated = true;
             }
         }
@@ -196,7 +202,7 @@ impl KeyIndex {
         let candidate = format!("{}-{short}", self.default_prefix);
         let lower = candidate.to_ascii_lowercase();
         self.entries.get(&lower).map_or_else(Vec::new, |bucket| {
-            bucket.resolve(&candidate, CaseMatch::CaseFolded)
+            bucket.resolve(short, CaseMatch::CaseFolded)
         })
     }
 
@@ -319,87 +325,6 @@ fn atom_chains(message: &str) -> AtomChains<'_> {
     }
 }
 
-pub(super) fn merge_branch_leaf(subject: &str) -> Option<&str> {
-    let branch = if let Some(rest) = subject.strip_prefix("Merge pull request #") {
-        let (number, source) = rest.split_once(" from ")?;
-        let (owner, branch) = source.split_once('/')?;
-        if !is_ascii_digits(number)
-            || owner.is_empty()
-            || owner.contains(char::is_whitespace)
-            || owner.contains("..")
-        {
-            return None;
-        }
-        branch
-    } else {
-        let rest = subject
-            .strip_prefix("Merge branch '")
-            .or_else(|| subject.strip_prefix("Merge remote-tracking branch '"))?;
-        let (branch, mut tail) = rest.split_once('\'')?;
-        if let Some(after_of) = tail.strip_prefix(" of ") {
-            let (remote, rest) = match after_of.find(' ') {
-                Some(space) => (&after_of[..space], &after_of[space..]),
-                None => (after_of, ""),
-            };
-            if remote.is_empty() || remote.contains(char::is_whitespace) {
-                return None;
-            }
-            tail = rest;
-        }
-        if !tail.is_empty() {
-            let target = tail.strip_prefix(" into ")?;
-            let target = target
-                .strip_prefix('\'')
-                .and_then(|inner| inner.strip_suffix('\''))
-                .unwrap_or(target);
-            if !is_valid_git_ref_name(target) {
-                return None;
-            }
-        }
-        branch
-    };
-    if !is_valid_git_ref_name(branch) {
-        return None;
-    }
-    branch.rsplit('/').next().filter(|leaf| !leaf.is_empty())
-}
-
-fn is_valid_git_ref_name(name: &str) -> bool {
-    if name.is_empty()
-        || name == "@"
-        || name.starts_with('/')
-        || name.ends_with('/')
-        || name.contains("//")
-        || name.contains("..")
-        || name.contains("@{")
-    {
-        return false;
-    }
-    if name.chars().any(|c| {
-        c.is_whitespace() || c.is_control() || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
-    }) {
-        return false;
-    }
-    name.split('/').all(|part| {
-        !part.is_empty()
-            && !part.starts_with('.')
-            && !part.ends_with('.')
-            && !part.ends_with(".lock")
-    })
-}
-
-pub(super) fn short_id_from_leaf(leaf: &str) -> Option<&str> {
-    let (short, slug) = leaf.split_once('-')?;
-    let mut parts = short.split('.');
-    let root = parts.next()?;
-    (root.len() >= 4
-        && root.bytes().all(|b| b.is_ascii_alphanumeric())
-        && root.bytes().any(|b| b.is_ascii_alphabetic())
-        && parts.all(is_ascii_digits)
-        && slug.bytes().any(|b| b.is_ascii_alphanumeric()))
-    .then_some(short)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,49 +350,6 @@ mod tests {
                 "ex-ab12",
             ]
         );
-    }
-
-    #[test]
-    fn short_ids_require_structured_merge_subject_letter_and_slug() {
-        let short = |subject| merge_branch_leaf(subject).and_then(short_id_from_leaf);
-        assert_eq!(
-            short("Merge branch 'fix/ab12.1-task' into main"),
-            Some("ab12.1")
-        );
-        assert_eq!(
-            short("Merge branch 'fix/ab12-task' of github.com:org/repo into 'main'"),
-            Some("ab12")
-        );
-        assert_eq!(
-            short("Merge remote-tracking branch 'origin/feat/ab12-task' into main"),
-            Some("ab12")
-        );
-        assert_eq!(
-            short("Merge pull request #15 from org/feat/AB12-task"),
-            Some("AB12")
-        );
-        for subject in [
-            "ab12-task",
-            "Merge branch 'fix/ab12'",
-            "Merge branch 'ab12-'",
-            "Merge branch 'ab1-task'",
-            "Merge branch '1234-github-issue'",
-            "Merge pull request #9 from org/1234-fix-login",
-            "Merge pull request #17 from org//ab12-retry",
-            "Merge branch 'fix/ab12-...'",
-            "Merge branch 'fix/ab12---'",
-            "Merge branch 'fix/ab12-retry.lock'",
-            "Merge branch 'fix/ab12-bad:ref'",
-            "Merge branch 'ab12-task/other'",
-            "Merge branch 'ab12-task' and more",
-            "Merge branch 'ab12-task' into ",
-            "Merge branch 'ab12-task' into main and more",
-            "Merge branch 'nope' into ab12-task",
-            "Merge pull request #abc from org/ab12-task",
-            "Merge pull request #1 from org/ab12-task extra",
-        ] {
-            assert_eq!(short(subject), None, "{subject}");
-        }
     }
 
     #[test]

@@ -104,10 +104,13 @@ fn check_ref_probe(out: &Output, command: &str, mode: DefaultRefProbe) -> Result
     if out.killed() {
         return Err(Error::Git(out.failed(&[OsStr::new(command)])));
     }
-    let stderr = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
-    let benign_absence = out.ended == Ended::Exit(1) && stderr.trim().is_empty()
-        || stderr.contains("not a git repository");
-    if benign_absence {
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let has_error_diag = stderr.lines().any(|line| {
+        let lower = line.trim_start().to_ascii_lowercase();
+        lower.starts_with("error:") || lower.starts_with("fatal:")
+    });
+    let not_a_repo = stderr.to_ascii_lowercase().contains("not a git repository");
+    if (out.ended == Ended::Exit(1) && !has_error_diag) || not_a_repo {
         Ok(())
     } else {
         Err(Error::Git(out.failed(&[OsStr::new(command)])))

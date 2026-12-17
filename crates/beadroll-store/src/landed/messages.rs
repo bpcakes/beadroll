@@ -229,8 +229,7 @@ fn failed_traversal_commit(stderr: &[u8]) -> Option<Oid> {
         let needle = "failed to traverse parents of commit ";
         if let Some(pos) = lower.find(needle) {
             let tail = line[pos + needle.len()..].trim();
-            let token = tail.split_whitespace().next()?;
-            if let Some(oid) = Oid::parse(token) {
+            if let Some(oid) = tail.split_whitespace().next().and_then(Oid::parse) {
                 return Some(oid);
             }
         }
@@ -242,12 +241,29 @@ fn merge_tip_streams(mut streams: Vec<VecDeque<CommitMessage>>) -> Vec<CommitMes
     let mut merged = Vec::new();
     let mut seen: HashSet<Oid> = HashSet::new();
     loop {
+        let ready = |idx: usize, oid: &Oid| {
+            !streams.iter().enumerate().any(|(other_idx, stream)| {
+                other_idx != idx && stream.iter().skip(1).any(|later| later.commit == *oid)
+            })
+        };
         let best = streams
             .iter()
             .enumerate()
-            .filter_map(|(idx, stream)| stream.front().map(|commit| (idx, commit.seconds)))
+            .filter_map(|(idx, stream)| {
+                let front = stream.front()?;
+                ready(idx, &front.commit).then_some((idx, front.seconds))
+            })
             .max_by(|(a_idx, a_sec), (b_idx, b_sec)| {
                 a_sec.cmp(b_sec).then_with(|| b_idx.cmp(a_idx))
+            })
+            .or_else(|| {
+                streams
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, stream)| stream.front().map(|c| (idx, c.seconds)))
+                    .max_by(|(a_idx, a_sec), (b_idx, b_sec)| {
+                        a_sec.cmp(b_sec).then_with(|| b_idx.cmp(a_idx))
+                    })
             });
         let Some((idx, _)) = best else {
             break;
@@ -379,5 +395,11 @@ mod tests {
         let merged = merge_tip_streams(vec![stream_a, stream_b]);
         let subjects: Vec<_> = merged.iter().map(CommitMessage::subject).collect();
         assert_eq!(subjects, ["c", "a", "b"]);
+
+        let overlapping_child = VecDeque::from([make("a", 100), make("b", 500)]);
+        let overlapping_parent = VecDeque::from([make("b", 500)]);
+        let merged = merge_tip_streams(vec![overlapping_parent, overlapping_child]);
+        let subjects: Vec<_> = merged.iter().map(CommitMessage::subject).collect();
+        assert_eq!(subjects, ["a", "b"]);
     }
 }
