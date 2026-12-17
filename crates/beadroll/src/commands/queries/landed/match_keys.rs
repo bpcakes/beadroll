@@ -224,10 +224,13 @@ impl KeyIndex {
         if let Some(exact) = self.resolve_exact_chain(leaf) {
             return Some(exact);
         }
+        let lower = leaf.to_ascii_lowercase();
+        if self.has_dotted_ancestor(&lower) {
+            return None;
+        }
         if !leaf.contains('-') {
             return None;
         }
-        let lower = leaf.to_ascii_lowercase();
         for (pos, _) in leaf.rmatch_indices('-') {
             let prefix_lower = &lower[..pos];
             if !prefix_lower.contains('-') {
@@ -244,7 +247,9 @@ impl KeyIndex {
     }
 
     fn has_dotted_ancestor(&self, lower_stem: &str) -> bool {
-        for (dot, _) in lower_stem.rmatch_indices('.') {
+        let tail_start = lower_stem.rfind('-').map_or(0, |pos| pos + 1);
+        for (rel_dot, _) in lower_stem[tail_start..].rmatch_indices('.') {
+            let dot = tail_start + rel_dot;
             if self.entries.contains_key(&lower_stem[..dot]) {
                 return true;
             }
@@ -330,25 +335,57 @@ pub(super) fn merge_branch_leaf(subject: &str) -> Option<&str> {
         let rest = subject
             .strip_prefix("Merge branch '")
             .or_else(|| subject.strip_prefix("Merge remote-tracking branch '"))?;
-        let (branch, tail) = rest.split_once('\'')?;
+        let (branch, mut tail) = rest.split_once('\'')?;
+        if let Some(after_of) = tail.strip_prefix(" of ") {
+            let (remote, rest) = match after_of.find(' ') {
+                Some(space) => (&after_of[..space], &after_of[space..]),
+                None => (after_of, ""),
+            };
+            if remote.is_empty() || remote.contains(char::is_whitespace) {
+                return None;
+            }
+            tail = rest;
+        }
         if !tail.is_empty() {
             let target = tail.strip_prefix(" into ")?;
-            if target.is_empty() || target.contains(char::is_whitespace) {
+            let target = target
+                .strip_prefix('\'')
+                .and_then(|inner| inner.strip_suffix('\''))
+                .unwrap_or(target);
+            if !is_valid_git_ref_name(target) {
                 return None;
             }
         }
         branch
     };
-    if branch.is_empty()
-        || branch.contains(char::is_whitespace)
-        || branch.starts_with('/')
-        || branch.ends_with('/')
-        || branch.contains("//")
-        || branch.contains("..")
-    {
+    if !is_valid_git_ref_name(branch) {
         return None;
     }
     branch.rsplit('/').next().filter(|leaf| !leaf.is_empty())
+}
+
+fn is_valid_git_ref_name(name: &str) -> bool {
+    if name.is_empty()
+        || name == "@"
+        || name.starts_with('/')
+        || name.ends_with('/')
+        || name.contains("//")
+        || name.contains("..")
+        || name.contains("@{")
+    {
+        return false;
+    }
+    if name.chars().any(|c| {
+        c.is_whitespace() || c.is_control() || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+    }) {
+        return false;
+    }
+    name.split('/').all(|part| {
+        !part.is_empty()
+            && !part.starts_with('.')
+            && !part.ends_with('.')
+            && !part.ends_with(".lock")
+    })
 }
 
 pub(super) fn short_id_from_leaf(leaf: &str) -> Option<&str> {
@@ -398,6 +435,10 @@ mod tests {
             Some("ab12.1")
         );
         assert_eq!(
+            short("Merge branch 'fix/ab12-task' of github.com:org/repo into 'main'"),
+            Some("ab12")
+        );
+        assert_eq!(
             short("Merge remote-tracking branch 'origin/feat/ab12-task' into main"),
             Some("ab12")
         );
@@ -415,6 +456,8 @@ mod tests {
             "Merge pull request #17 from org//ab12-retry",
             "Merge branch 'fix/ab12-...'",
             "Merge branch 'fix/ab12---'",
+            "Merge branch 'fix/ab12-retry.lock'",
+            "Merge branch 'fix/ab12-bad:ref'",
             "Merge branch 'ab12-task/other'",
             "Merge branch 'ab12-task' and more",
             "Merge branch 'ab12-task' into ",

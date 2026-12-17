@@ -16,21 +16,29 @@ fn prose_hyphen_suffixes_and_unsynced_children_never_fall_back_to_shorter_keys()
             json!({"status": "closed"}),
         ),
         record("ex-ab12", "Standard key", json!({})),
+        record("ex-ab12.1", "Dotted child", json!({})),
     ];
     let path = sandbox.records("boundaries.jsonl", &records);
     a.bead(["import", path_text(&path)]);
     for msg in [
         "Fix br-account-research-fap.2, br-account-billing, and ex-ab12-v2",
+        "Merge branch 'fix/br-account-research-fap.2'",
         "Merge branch 'fix/br-account-research-fap.2-retry'",
         "Merge branch 'fix/ex-ab12.99-retry'",
+        "Merge branch 'fix/ex-ab12.99-add-retry'",
     ] {
         empty_commit(a.checkout(), msg);
     }
     assert_eq!(a.expect_json(["landed"])["count"].as_i64(), Some(0));
-    empty_commit(a.checkout(), "Merge branch 'fix/ex-ab12-retry'");
+    empty_commit(a.checkout(), "Merge branch 'fix/ex-ab12.1-add-retry'");
+    empty_commit(
+        a.checkout(),
+        "Merge branch 'fix/ex-ab12-retry' of github.com:org/repo",
+    );
     let doc = a.expect_json(["landed"]);
-    assert_eq!(json_ids(&doc["issues"]), ["ex-ab12"]);
+    assert_eq!(json_ids(&doc["issues"]), ["ex-ab12", "ex-ab12.1"]);
     assert_eq!(doc["issues"][0]["match_kind"].as_str(), Some("full_key"));
+    assert_eq!(doc["issues"][1]["match_kind"].as_str(), Some("full_key"));
 }
 
 #[test]
@@ -130,11 +138,6 @@ fn missing_committed_config_blob_in_promisor_repo_reports_config_error() {
         .join(&blob[2..]);
     std::fs::remove_file(&blob_obj).unwrap();
     let trace = sandbox.root().join("config-blob-trace");
-    let supports_no_lazy_fetch = beadroll_test_support::git_command()
-        .args(["--no-lazy-fetch", "rev-parse", "--git-dir"])
-        .current_dir(a.checkout())
-        .output()
-        .is_ok_and(|out| out.status.success());
     let run = a
         .cmd(["landed"])
         .env("GIT_CONFIG_COUNT", "1")
@@ -143,14 +146,58 @@ fn missing_committed_config_blob_in_promisor_repo_reports_config_error() {
         .env("GIT_NO_LAZY_FETCH", "0")
         .env("GIT_TRACE", &trace)
         .run_json();
-    if supports_no_lazy_fetch {
-        run.assert_error_code("CONFIG");
-        assert!(run.stderr.contains(".beadroll.json"), "{}", run.stderr);
-    } else {
-        run.assert_ok();
-    }
+    run.assert_error_code("CONFIG");
+    assert!(run.stderr.contains(".beadroll.json"), "{}", run.stderr);
     let trace = std::fs::read_to_string(trace).unwrap();
     for command in ["git fetch", "git push", "git ls-remote", "git-upload-pack"] {
         assert!(!trace.contains(command), "{trace}");
     }
+}
+
+#[test]
+fn missing_head_config_blob_does_not_fall_through_to_origin_head() {
+    let (_sandbox, a) = with_keys(&["ex-ab12"]);
+    let cfg = a.checkout().join(".beadroll.json");
+    std::fs::write(&cfg, "{\"workspace\": \"origin-ws\"}\n").unwrap();
+    a.git(&["add", ".beadroll.json"]);
+    a.git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "Origin config",
+    ]);
+    let origin_commit = a.git(&["rev-parse", "HEAD"]);
+    a.git(&["update-ref", "refs/remotes/origin/HEAD", &origin_commit]);
+    std::fs::write(&cfg, "{\"workspace\": \"head-ws\"}\n").unwrap();
+    a.git(&["add", ".beadroll.json"]);
+    a.git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "Head config",
+    ]);
+    let head_blob = a.git(&["rev-parse", "HEAD:.beadroll.json"]);
+    std::fs::remove_file(&cfg).unwrap();
+    let blob_obj = a
+        .checkout()
+        .join(".git/objects")
+        .join(&head_blob[..2])
+        .join(&head_blob[2..]);
+    std::fs::remove_file(&blob_obj).unwrap();
+    let run = a
+        .cmd(["landed"])
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "remote.origin.promisor")
+        .env("GIT_CONFIG_VALUE_0", "true")
+        .run_json();
+    run.assert_error_code("CONFIG");
+    assert!(run.stderr.contains("HEAD:.beadroll.json"), "{}", run.stderr);
 }

@@ -10,11 +10,11 @@ pub use claims::{ClaimGitStatus, ClaimQuery, ClaimStatusReport, PostMergeAhead, 
 pub use messages::{CommitMessage, FirstParentHistory, HistoryBound, HistoryCompleteness};
 
 use crate::error::Error;
-use crate::place::{bounded_history, default_refs, lines, revision_input};
+use crate::place::{bounded_history, default_refs, default_refs_checked, lines, revision_input};
 use crate::settings::Settings;
 use plumbing::{
     NO_FETCH_PRINT, ProbePolicy, TipResolution, UNKNOWN_PASSED_OVER, WalkCompleteness,
-    known_local_commits, parse_walk, resolve_ref_commits, resolve_ref_tips,
+    known_local_commits, parse_walk, resolve_ref_commits, resolve_ref_tips, with_c_locale,
 };
 
 pub const FIRST_PARENT_WINDOW: usize = 2_000;
@@ -65,14 +65,13 @@ impl DefaultBranch {
     pub fn find(settings: &Settings) -> Result<Option<DefaultBranch>, Error> {
         let git = settings.git_without_lazy_fetch()?;
         let refs = default_refs(&git)?;
-        let Some(first) = refs.first() else {
-            return Ok(None);
-        };
-        let name = (first.strip_prefix("refs/remotes/origin/"))
-            .or_else(|| first.strip_prefix("refs/heads/"))
-            .unwrap_or(first)
-            .to_owned();
-        Ok(Some(DefaultBranch { name, refs, git }))
+        Ok(from_refs(git, refs))
+    }
+
+    pub fn find_checked(settings: &Settings) -> Result<Option<DefaultBranch>, Error> {
+        let git = with_c_locale(&settings.git_without_lazy_fetch()?)?;
+        let refs = default_refs_checked(&git)?;
+        Ok(from_refs(git, refs))
     }
 
     pub fn name(&self) -> &str {
@@ -366,4 +365,13 @@ pub(super) fn short_ref(full: &str) -> &str {
     full.strip_prefix("refs/remotes/")
         .or_else(|| full.strip_prefix("refs/heads/"))
         .unwrap_or(full)
+}
+
+fn from_refs(git: Env, refs: Vec<String>) -> Option<DefaultBranch> {
+    let first = refs.first()?;
+    let name = (first.strip_prefix("refs/remotes/origin/"))
+        .or_else(|| first.strip_prefix("refs/heads/"))
+        .unwrap_or(first)
+        .to_owned();
+    Some(DefaultBranch { name, refs, git })
 }

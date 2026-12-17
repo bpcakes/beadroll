@@ -66,7 +66,7 @@ pub(crate) fn landed(
 ) -> Result<Reply, Failure> {
     let since = since.map(parse_since).transpose()?;
     let st = ctx.tracker_outline()?;
-    let default = DefaultBranch::find(&ctx.ws.settings)?;
+    let default = DefaultBranch::find_checked(&ctx.ws.settings)?;
     let history = default
         .as_ref()
         .map(DefaultBranch::first_parent_history)

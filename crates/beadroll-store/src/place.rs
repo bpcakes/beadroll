@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
 
 use beadroll_core::configuration::WhereCapture;
 use beadroll_core::json::{Fields, Value};
@@ -82,11 +83,43 @@ pub fn merged_into_default(
         .collect())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DefaultRefProbe {
+    BestEffort,
+    PropagateErrors,
+}
+
 pub(crate) fn default_refs(git: &Env) -> Result<Vec<String>, Error> {
+    default_refs_with(git, DefaultRefProbe::BestEffort)
+}
+
+pub(crate) fn default_refs_checked(git: &Env) -> Result<Vec<String>, Error> {
+    default_refs_with(git, DefaultRefProbe::PropagateErrors)
+}
+
+fn check_ref_probe(out: &Output, command: &str, mode: DefaultRefProbe) -> Result<(), Error> {
+    if mode == DefaultRefProbe::BestEffort || out.success() {
+        return Ok(());
+    }
+    if out.killed() {
+        return Err(Error::Git(out.failed(&[OsStr::new(command)])));
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
+    let benign_absence = out.ended == Ended::Exit(1) && stderr.trim().is_empty()
+        || stderr.contains("not a git repository");
+    if benign_absence {
+        Ok(())
+    } else {
+        Err(Error::Git(out.failed(&[OsStr::new(command)])))
+    }
+}
+
+fn default_refs_with(git: &Env, mode: DefaultRefProbe) -> Result<Vec<String>, Error> {
     let mut names: Vec<String> = Vec::new();
     let head = git
         .git(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])
         .run()?;
+    check_ref_probe(&head, "symbolic-ref", mode)?;
     if head.success() {
         let full =
             String::from_utf8_lossy(beadroll_core::text::strip_bytes(&head.stdout)).into_owned();
@@ -106,11 +139,11 @@ pub(crate) fn default_refs(git: &Env) -> Result<Vec<String>, Error> {
             format!("refs/remotes/origin/{name}"),
             format!("refs/heads/{name}"),
         ] {
-            if git
+            let probe = git
                 .git(["rev-parse", "--verify", "-q", candidate.as_str()])
-                .run()?
-                .success()
-            {
+                .run()?;
+            check_ref_probe(&probe, "rev-parse", mode)?;
+            if probe.success() {
                 refs.push(candidate);
             }
         }

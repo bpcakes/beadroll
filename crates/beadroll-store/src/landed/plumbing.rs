@@ -35,6 +35,10 @@ pub(super) fn is_corruption_stderr(stderr: &[u8]) -> bool {
         || lower.contains("not a commit")
         || lower.contains("unknown object type")
         || lower.contains("object file")
+        || lower.contains("permission denied")
+        || lower.contains("i/o error")
+        || lower.contains("input/output error")
+        || lower.contains("operation not permitted")
 }
 
 pub(super) fn is_missing_object_stderr(stderr: &[u8]) -> bool {
@@ -150,20 +154,20 @@ fn known_local_commits_with(
     ];
     let out = git.git(ask).input(names).run()?;
     if out.success() {
+        if policy == ProbePolicy::PropagateErrors && is_corruption_stderr(&out.stderr) {
+            return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
+        }
         let parsed = parse_walk(&out.stdout);
         return Ok(Some(parsed.lines.into_iter().map(<[u8]>::to_vec).collect()));
     }
     if policy == ProbePolicy::BestEffort {
         return Ok(None);
     }
-    if out.killed() || is_corruption_stderr(&out.stderr) {
+    if out.killed() || !is_missing_object_stderr(&out.stderr) {
         return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
     }
     if asked.len() == 1 {
-        if is_missing_object_stderr(&out.stderr) {
-            return Ok(Some(HashSet::new()));
-        }
-        return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
+        return Ok(Some(HashSet::new()));
     }
     let mut known = HashSet::new();
     for oid in asked {
@@ -178,6 +182,9 @@ fn known_local_commits_with(
             ])
             .run()?;
         if single.success() {
+            if is_corruption_stderr(&single.stderr) {
+                return Err(Error::Git(single.failed(&[OsStr::new("rev-list")])));
+            }
             known.extend(
                 parse_walk(&single.stdout)
                     .lines

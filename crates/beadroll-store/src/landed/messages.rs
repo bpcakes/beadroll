@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::OsStr;
 
 use beadroll_git::{Env, Oid, Output};
@@ -72,6 +72,9 @@ impl DefaultBranch {
         };
         let out = run_first_parent(&git, &tips)?;
         let mut parsed = if out.success() {
+            if is_corruption_stderr(&out.stderr) {
+                return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
+            }
             parse_messages(&out.stdout)
         } else {
             salvage_or_fail(&git, &tips, &out)?
@@ -141,64 +144,121 @@ fn is_shallow_checked(git: &Env) -> Result<bool, Error> {
     Ok(!lines(&out.stdout).eq([b"false".as_slice()]))
 }
 
+fn is_missing_failure(out: &Output, parsed: &ParsedMessages) -> bool {
+    !out.killed()
+        && !is_corruption_stderr(&out.stderr)
+        && (parsed.missing == MissingEvidence::SawMissingMarker
+            || is_missing_object_stderr(&out.stderr))
+}
+
 fn salvage_or_fail(git: &Env, tips: &[Oid], out: &Output) -> Result<ParsedMessages, Error> {
-    if out.killed() || is_corruption_stderr(&out.stderr) {
-        return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
-    }
     let mut partial = parse_messages(&out.stdout);
-    let missing_cause = partial.missing == MissingEvidence::SawMissingMarker
-        || is_missing_object_stderr(&out.stderr);
-    if !missing_cause {
+    if !is_missing_failure(out, &partial) {
         return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
     }
-    if tips.len() > 1 || partial.commits.is_empty() {
-        return salvage_per_tip(git, tips);
+    if tips.len() == 1 {
+        recover_boundary_commit(git, &tips[0], out, &mut partial)?;
+        partial.missing = MissingEvidence::SawMissingMarker;
+        return Ok(partial);
     }
-    partial.missing = MissingEvidence::SawMissingMarker;
-    Ok(partial)
+    salvage_per_tip(git, tips)
 }
 
 fn salvage_per_tip(git: &Env, tips: &[Oid]) -> Result<ParsedMessages, Error> {
-    let mut combined: Vec<(usize, CommitMessage)> = Vec::new();
-    let mut seen: HashSet<Oid> = HashSet::new();
+    let mut streams: Vec<VecDeque<CommitMessage>> = Vec::with_capacity(tips.len());
     let mut integrity = RecordIntegrity::Clean;
-    for (tip_order, tip) in tips.iter().enumerate() {
+    for tip in tips {
         let out = run_first_parent(git, std::slice::from_ref(tip))?;
-        let parsed = if out.success() {
-            parse_messages(&out.stdout)
-        } else if out.killed() || !is_missing_object_stderr(&out.stderr) {
+        let mut parsed = parse_messages(&out.stdout);
+        if out.success() {
+            if is_corruption_stderr(&out.stderr) {
+                return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
+            }
+        } else if !is_missing_failure(&out, &parsed) {
             return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
         } else {
-            let partial = parse_messages(&out.stdout);
-            if partial.commits.is_empty() {
-                let single = run_no_walk(git, tip)?;
-                if single.success() {
-                    parse_messages(&single.stdout)
-                } else if single.killed() || !is_missing_object_stderr(&single.stderr) {
-                    return Err(Error::Git(single.failed(&[OsStr::new("rev-list")])));
-                } else {
-                    partial
-                }
-            } else {
-                partial
-            }
-        };
+            recover_boundary_commit(git, tip, &out, &mut parsed)?;
+        }
         if parsed.integrity == RecordIntegrity::MalformedRecord {
             integrity = RecordIntegrity::MalformedRecord;
         }
-        for commit in parsed.commits {
-            if seen.insert(commit.commit.clone()) {
-                combined.push((tip_order, commit));
-            }
-        }
+        streams.push(VecDeque::from(parsed.commits));
     }
-    combined
-        .sort_by(|(a_tip, a), (b_tip, b)| b.seconds.cmp(&a.seconds).then_with(|| a_tip.cmp(b_tip)));
     Ok(ParsedMessages {
-        commits: combined.into_iter().map(|(_, c)| c).collect(),
+        commits: merge_tip_streams(streams),
         missing: MissingEvidence::SawMissingMarker,
         integrity,
     })
+}
+
+fn recover_boundary_commit(
+    git: &Env,
+    tip: &Oid,
+    out: &Output,
+    partial: &mut ParsedMessages,
+) -> Result<(), Error> {
+    let target = if partial.commits.is_empty() {
+        Some(tip.clone())
+    } else {
+        failed_traversal_commit(&out.stderr)
+            .filter(|oid| partial.commits.iter().all(|seen| seen.commit != *oid))
+    };
+    let Some(oid) = target else {
+        return Ok(());
+    };
+    let single = run_no_walk(git, &oid)?;
+    let parsed = parse_messages(&single.stdout);
+    if single.success() {
+        if is_corruption_stderr(&single.stderr) {
+            return Err(Error::Git(single.failed(&[OsStr::new("rev-list")])));
+        }
+        if parsed.integrity == RecordIntegrity::MalformedRecord {
+            partial.integrity = RecordIntegrity::MalformedRecord;
+        }
+        partial.commits.extend(parsed.commits);
+    } else if !is_missing_failure(&single, &parsed) {
+        return Err(Error::Git(single.failed(&[OsStr::new("rev-list")])));
+    }
+    Ok(())
+}
+
+fn failed_traversal_commit(stderr: &[u8]) -> Option<Oid> {
+    let text = String::from_utf8_lossy(stderr);
+    for line in text.lines() {
+        let lower = line.to_ascii_lowercase();
+        let needle = "failed to traverse parents of commit ";
+        if let Some(pos) = lower.find(needle) {
+            let tail = line[pos + needle.len()..].trim();
+            let token = tail.split_whitespace().next()?;
+            if let Some(oid) = Oid::parse(token) {
+                return Some(oid);
+            }
+        }
+    }
+    None
+}
+
+fn merge_tip_streams(mut streams: Vec<VecDeque<CommitMessage>>) -> Vec<CommitMessage> {
+    let mut merged = Vec::new();
+    let mut seen: HashSet<Oid> = HashSet::new();
+    loop {
+        let best = streams
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, stream)| stream.front().map(|commit| (idx, commit.seconds)))
+            .max_by(|(a_idx, a_sec), (b_idx, b_sec)| {
+                a_sec.cmp(b_sec).then_with(|| b_idx.cmp(a_idx))
+            });
+        let Some((idx, _)) = best else {
+            break;
+        };
+        if let Some(commit) = streams[idx].pop_front()
+            && seen.insert(commit.commit.clone())
+        {
+            merged.push(commit);
+        }
+    }
+    merged
 }
 
 fn parse_messages(output: &[u8]) -> ParsedMessages {
@@ -305,5 +365,19 @@ mod tests {
         assert_eq!(parsed.commits[1].subject(), "No date");
         assert_eq!(parsed.commits[2].seconds, Some(5));
         assert_eq!(parsed.commits[2].subject(), "Valid");
+    }
+
+    #[test]
+    fn tip_stream_merge_preserves_ancestry_order_under_clock_skew() {
+        let make = |ch: &str, seconds: i64| CommitMessage {
+            commit: Oid::parse(&ch.repeat(40)).unwrap(),
+            seconds: Some(seconds),
+            message: ch.to_owned(),
+        };
+        let stream_a = VecDeque::from([make("a", 100), make("b", 500)]);
+        let stream_b = VecDeque::from([make("c", 200)]);
+        let merged = merge_tip_streams(vec![stream_a, stream_b]);
+        let subjects: Vec<_> = merged.iter().map(CommitMessage::subject).collect();
+        assert_eq!(subjects, ["c", "a", "b"]);
     }
 }
