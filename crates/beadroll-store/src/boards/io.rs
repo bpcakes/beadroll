@@ -1,16 +1,21 @@
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Write as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use beadroll_core::board::is_valid_board_handle;
-use beadroll_core::json::{self, Int, Object, Value};
+use beadroll_core::json::{Int, Object, Value};
 use beadroll_git::IoError;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 
+pub(super) use super::dir_io::{
+    dir_entry_names_at, open_existing_dir_if_present, open_existing_dir_nofollow,
+    open_existing_subdir_at, open_existing_subdir_nofollow, open_or_create_private_subdir_nofollow,
+    open_pinned_regular_at, open_verified_subdir_at, read_regular_json, read_regular_json_at,
+};
 use crate::error::Error;
 use crate::failpoint::Failpoints;
 use crate::fs::{dir_entries, flush_atomic, flush_dir, rename_atomic};
@@ -71,81 +76,6 @@ pub(super) fn require_u64(obj: &Object, key: &str, path: &Path) -> Result<u64, E
     }
 }
 
-pub(super) fn open_existing_dir_nofollow(dir: &Path) -> Result<OwnedFd, Error> {
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    rustix::fs::open(dir, flags, Mode::empty()).map_err(|err| match err {
-        rustix::io::Errno::LOOP => Error::io_message(format!(
-            "refusing to follow symlink directory: {}",
-            dir.display()
-        )),
-        rustix::io::Errno::NOTDIR => {
-            if matches!(
-                std::fs::symlink_metadata(dir),
-                Ok(meta) if meta.file_type().is_symlink()
-            ) {
-                Error::io_message(format!(
-                    "refusing to follow symlink directory: {}",
-                    dir.display()
-                ))
-            } else {
-                IoError::at(&io::Error::from(err), dir).into()
-            }
-        }
-        other => IoError::at(&io::Error::from(other), dir).into(),
-    })
-}
-
-pub(super) fn read_regular_json(path: &Path, max_bytes: u64) -> Result<Option<Object>, Error> {
-    let file = match rustix::fs::open(
-        path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-    ) {
-        Ok(fd) => File::from(fd),
-        Err(rustix::io::Errno::NOENT) => return Ok(None),
-        Err(error) => return Err(IoError::at(&io::Error::from(error), path).into()),
-    };
-    let meta = file.metadata().map_err(|err| IoError::at(&err, path))?;
-    if !meta.file_type().is_file() {
-        return Err(IoError::at(
-            &io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"),
-            path,
-        )
-        .into());
-    }
-    if meta.len() > max_bytes {
-        return Err(Error::Config(format!(
-            "{} exceeds maximum size of {max_bytes} bytes",
-            path.display()
-        )));
-    }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|err| IoError::at(&err, path))?;
-    if bytes.len() as u64 > max_bytes {
-        return Err(Error::Config(format!(
-            "{} exceeds maximum size of {max_bytes} bytes",
-            path.display()
-        )));
-    }
-    if std::str::from_utf8(&bytes).is_err() {
-        return Err(Error::Config(format!(
-            "{} is not valid UTF-8",
-            path.display()
-        )));
-    }
-    let parsed = json::parse_strict(&bytes)
-        .map_err(|err| Error::Config(format!("{}: {err}", path.display())))?;
-    match parsed.value {
-        Value::Object(obj) => Ok(Some(*obj)),
-        _ => Err(Error::Config(format!(
-            "{} must hold a JSON object",
-            path.display()
-        ))),
-    }
-}
-
 #[derive(Debug)]
 #[must_use = "commit or drop PreparedBoardFile"]
 pub(super) struct PreparedBoardFile {
@@ -164,6 +94,12 @@ pub(super) struct CommittedBoardFile {
     target_path: PathBuf,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoardWriteDurability {
+    Durable,
+    Cache,
+}
+
 impl PreparedBoardFile {
     pub(super) fn prepare(
         dir: &Path,
@@ -172,14 +108,39 @@ impl PreparedBoardFile {
         max_bytes: u64,
         failpoints: &Failpoints,
     ) -> Result<Self, Error> {
-        let target_path = dir.join(file_name);
-        if data.len() as u64 > max_bytes {
-            return Err(Error::Config(format!(
-                "{} exceeds maximum size of {max_bytes} bytes",
-                target_path.display()
-            )));
-        }
         let dir_fd = open_existing_dir_nofollow(dir)?;
+        Self::prepare_in_dir(
+            dir_fd,
+            dir,
+            file_name,
+            &[data],
+            Some(max_bytes),
+            BoardWriteDurability::Durable,
+            failpoints,
+        )
+    }
+
+    fn prepare_in_dir(
+        dir_fd: OwnedFd,
+        dir: &Path,
+        file_name: &str,
+        parts: &[&[u8]],
+        max_bytes: Option<u64>,
+        durability: BoardWriteDurability,
+        failpoints: &Failpoints,
+    ) -> Result<Self, Error> {
+        let target_path = dir.join(file_name);
+        if let Some(limit) = max_bytes {
+            let total: u64 = parts
+                .iter()
+                .fold(0u64, |acc, part| acc.saturating_add(part.len() as u64));
+            if total > limit {
+                return Err(Error::Config(format!(
+                    "{} exceeds maximum size of {limit} bytes",
+                    target_path.display()
+                )));
+            }
+        }
         match rustix::fs::statat(&dir_fd, file_name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {}
             Ok(_) => {
@@ -231,10 +192,14 @@ impl PreparedBoardFile {
             rustix::fs::fchmod(&tmp_file, Mode::RUSR | Mode::WUSR)
                 .map_err(|err| IoError::at(&io::Error::from(err), &prepared.target_path))?;
         }
-        tmp_file
-            .write_all(data)
-            .map_err(|err| IoError::at(&err, &prepared.target_path))?;
-        flush_atomic(&tmp_file, &prepared.target_path, failpoints)?;
+        for part in parts {
+            tmp_file
+                .write_all(part)
+                .map_err(|err| IoError::at(&err, &prepared.target_path))?;
+        }
+        if durability == BoardWriteDurability::Durable {
+            flush_atomic(&tmp_file, &prepared.target_path, failpoints)?;
+        }
         drop(tmp_file);
         Ok(prepared)
     }
@@ -298,6 +263,66 @@ pub(super) fn write_existing_atomic(
     let prepared = PreparedBoardFile::prepare(dir, file_name, data, max_bytes, failpoints)?;
     let committed = prepared.commit_rename(failpoints)?;
     committed.flush(failpoints)
+}
+
+pub(super) fn write_existing_atomic_in_dir(
+    dir_fd: OwnedFd,
+    dir: &Path,
+    file_name: &str,
+    data: &[u8],
+    max_bytes: u64,
+    failpoints: &Failpoints,
+) -> Result<(), Error> {
+    let prepared = PreparedBoardFile::prepare_in_dir(
+        dir_fd,
+        dir,
+        file_name,
+        &[data],
+        Some(max_bytes),
+        BoardWriteDurability::Durable,
+        failpoints,
+    )?;
+    let committed = prepared.commit_rename(failpoints)?;
+    committed.flush(failpoints)
+}
+
+pub(super) fn write_existing_cache_parts_in_dir(
+    dir_fd: &OwnedFd,
+    dir: &Path,
+    file_name: &str,
+    parts: &[&[u8]],
+    failpoints: &Failpoints,
+) -> Result<(), Error> {
+    let dup_fd = rustix::fs::openat(
+        dir_fd,
+        ".",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|err| IoError::at(&io::Error::from(err), dir))?;
+    let prepared = PreparedBoardFile::prepare_in_dir(
+        dup_fd,
+        dir,
+        file_name,
+        parts,
+        None,
+        BoardWriteDurability::Cache,
+        failpoints,
+    )?;
+    let _committed = prepared.commit_rename(failpoints)?;
+    Ok(())
+}
+
+/// Atomically replace a disposable board cache file without fsyncing the file or directory.
+/// Rejects symlink directories and non-regular targets.
+pub(super) fn write_existing_cache_parts(
+    dir: &Path,
+    file_name: &str,
+    parts: &[&[u8]],
+    failpoints: &Failpoints,
+) -> Result<(), Error> {
+    let dir_fd = open_existing_dir_nofollow(dir)?;
+    write_existing_cache_parts_in_dir(&dir_fd, dir, file_name, parts, failpoints)
 }
 
 pub(super) fn regular_file_exists(dir: &Path, file_name: &str) -> Result<bool, Error> {

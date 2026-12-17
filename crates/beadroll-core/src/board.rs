@@ -1,6 +1,7 @@
 pub mod ancestry;
 mod apply;
 pub mod awaiting;
+pub mod cursor;
 pub mod digest;
 pub mod event;
 pub mod grammar;
@@ -36,6 +37,14 @@ pub use ancestry::{BoardAncestry, BoardChainId, PlacedEvent, PlacedKind};
 pub use awaiting::{
     ActionableSummary, ActionableTag, AwaitOpKind, AwaitOpRecord, AwaitTag, HandoffKind,
     ThreadAwaiting, recompute_awaiting,
+};
+pub use cursor::{
+    BASELINE_WINDOW_MS, BOARD_CURSOR_VERSION, BoardCaller, BoardCursor, BoardInboxDelta,
+    BoardInboxInput, CallerOwnership, CursorError, DEFAULT_INBOX_LIMIT,
+    DEFAULT_MAX_DEFERRED_PER_THREAD, DEFAULT_MAX_UNASSIGNED_UNKNOWN, DeliveryCaps, DepDigest,
+    HeadRef, INBOX_BODY_BUDGET_BYTES, InboxItem, InboxItemKind, InboxLimit, InboxOptions,
+    InboxPlan, InboxPriority, ThreadCursor, ThreadDeliveryDelta, ValidatedCoverage, caller_hash,
+    plan_board_inbox, plan_multi_board_inbox, resolve_flaw_thread, truncate_utf8_preview,
 };
 pub use digest::Digest128;
 pub use event::{

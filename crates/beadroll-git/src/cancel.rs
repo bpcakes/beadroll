@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Arc;
 #[cfg(target_vendor = "apple")]
@@ -32,6 +35,29 @@ impl Deadline {
 
     pub fn expired(self) -> bool {
         self.remaining() == Some(Duration::ZERO)
+    }
+
+    pub(crate) fn sleep_cancels(self, cancels: &[&Cancel]) -> Result<(), Error> {
+        let ready = match cancels {
+            [] => {
+                if let Some(remaining) = self.remaining()
+                    && !remaining.is_zero()
+                {
+                    std::thread::sleep(remaining);
+                }
+                return Ok(());
+            }
+            [first] => self.poll(&mut [first.poll_fd()])?,
+            [first, second] => self.poll(&mut [first.poll_fd(), second.poll_fd()])?,
+            many => {
+                let mut fds: Vec<PollFd<'_>> = many.iter().map(|c| c.poll_fd()).collect();
+                self.poll(&mut fds)?
+            }
+        };
+        if ready > 0 {
+            return Err(Error::Cancelled);
+        }
+        Ok(())
     }
 
     fn poll(self, fds: &mut [PollFd<'_>]) -> Result<usize, Error> {
@@ -233,6 +259,22 @@ impl Limits {
             }
         }
     }
+    pub(crate) fn sleep_until(&self, deadline: Deadline) -> Result<(), Error> {
+        match (self.cancel.as_deref(), self.extra_cancels.as_slice()) {
+            (None, []) => deadline.sleep_cancels(&[]),
+            (Some(first), []) => deadline.sleep_cancels(&[first]),
+            (Some(first), [second]) => deadline.sleep_cancels(&[first, second]),
+            _ => {
+                let cancels: Vec<&Cancel> = self
+                    .cancel
+                    .iter()
+                    .chain(&self.extra_cancels)
+                    .map(Arc::as_ref)
+                    .collect();
+                deadline.sleep_cancels(&cancels)
+            }
+        }
+    }
 }
 
 impl Env {
@@ -240,20 +282,28 @@ impl Env {
         self.limits.check()
     }
 
-    pub fn sleep_for(&self, duration: Duration) -> Result<(), Error> {
-        if let Some(cancel) = self.cancellation() {
-            cancel.sleep_until(self.deadline().min(Deadline::after(duration)))?;
-            self.check()
-        } else if let Some(remaining) = self.deadline().remaining() {
-            if remaining == Duration::ZERO {
-                return Err(Error::DeadlineExceeded);
-            }
-            std::thread::sleep(duration.min(remaining));
-            self.check()
-        } else {
-            std::thread::sleep(duration);
-            Ok(())
+    pub fn check_cancel(&self) -> Result<(), Error> {
+        self.limits.check_cancel()
+    }
+
+    pub fn tighten_limits(&self, deadline: Deadline, cancel: Option<&Arc<Cancel>>) -> Env {
+        let mut out = self.clone();
+        out.limits.deadline = out.limits.deadline.min(deadline);
+        if let Some(cancel) = cancel {
+            out.limits.add_cancel(cancel);
         }
+        out
+    }
+
+    pub fn wait_fd(&self, fd: &impl AsFd, interest: PollFlags) -> Result<(), Error> {
+        self.limits.wait(fd, interest)
+    }
+
+    pub fn sleep_for(&self, duration: Duration) -> Result<(), Error> {
+        self.check()?;
+        let wake = self.deadline().min(Deadline::after(duration));
+        self.limits.sleep_until(wake)?;
+        self.check()
     }
 }
 
@@ -278,6 +328,13 @@ pub(crate) fn spawn_guard() -> SpawnGuard {
     }
 }
 
+/// Serialize subprocess spawns with internal pipe creation on Apple targets so no spawned helper
+/// inherits an unrelated pipe descriptor across fork/exec.
+pub fn with_spawn_guard<T>(f: impl FnOnce() -> T) -> T {
+    let _guard = spawn_guard();
+    f()
+}
+
 pub(crate) fn pipe() -> rustix::io::Result<(OwnedFd, OwnedFd)> {
     cfg_select! {
         target_vendor = "apple" => {
@@ -300,164 +357,5 @@ pub(crate) fn pipe() -> rustix::io::Result<(OwnedFd, OwnedFd)> {
 
             pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::{Arc, Barrier};
-
-    use rustix::fs::{OFlags, fcntl_getfl};
-    use rustix::io::{FdFlags, fcntl_getfd};
-
-    use super::*;
-    use crate::{Hasher, Objects, Refs, SessionError, Trees, sync_env, with_settings};
-
-    #[test]
-    fn both_pipe_ends_are_nonblocking_and_close_on_exec() {
-        let cancel = Cancel::new().unwrap();
-        for fd in [&cancel.reader, &cancel.writer] {
-            assert!(fcntl_getfd(fd).unwrap().contains(FdFlags::CLOEXEC));
-            assert!(fcntl_getfl(fd).unwrap().contains(OFlags::NONBLOCK));
-        }
-    }
-
-    #[test]
-    fn long_polls_are_sliced_at_the_signed_millisecond_limit() {
-        let max = Duration::from_millis(i32::MAX as u64);
-        let weeks = Duration::from_secs(8 * 7 * 86400);
-        for duration in [
-            Duration::from_nanos(1),
-            max,
-            max + Duration::from_nanos(1),
-            weeks,
-        ] {
-            assert_eq!(
-                Duration::try_from(poll_slice(duration)).unwrap(),
-                duration.min(max)
-            );
-        }
-        let cancel = Cancel::new().unwrap();
-        cancel.cancel();
-        assert_eq!(
-            cancel.sleep_until(Deadline::after(weeks)),
-            Err(Error::Cancelled)
-        );
-    }
-
-    #[test]
-    fn a_single_cancellation_wakes_all_waiters_and_stays_set() {
-        let cancel = Cancel::new().unwrap();
-        let wake = Deadline::after(Duration::from_millis(1));
-        assert_eq!(cancel.sleep_until(wake), Ok(()));
-        assert!(wake.expired());
-        let barrier = Barrier::new(4);
-        std::thread::scope(|scope| {
-            let callers = [(); 3].map(|_| {
-                scope.spawn(|| {
-                    barrier.wait();
-                    cancel.sleep_until(Deadline::after(Duration::from_secs(10)))
-                })
-            });
-            barrier.wait();
-            cancel.cancel();
-            for caller in callers {
-                assert_eq!(caller.join().unwrap(), Err(Error::Cancelled));
-            }
-        });
-        cancel.cancel();
-        assert_eq!(cancel.check(), Err(Error::Cancelled));
-        assert_eq!(cancel.sleep_until(wake), Err(Error::Cancelled));
-    }
-
-    #[test]
-    fn every_environment_derivation_preserves_the_original_limit_and_cancel_pipe() {
-        let (home, env) = crate::testing::scratch();
-        let cancel = Arc::new(Cancel::new().unwrap());
-        let deadline = Deadline::after(Duration::from_secs(60));
-        let base = env.with_deadline(deadline, Arc::clone(&cancel));
-        let changed = base.with_vars(base.vars().clone()).unwrap();
-        let sync = sync_env(&changed, home.path(), &[]).unwrap();
-        let configured = with_settings(&sync, &[("user.name".into(), "test".into())]).unwrap();
-        let derived = configured
-            .with_tmp(home.path().to_owned())
-            .with_dir(home.path().to_owned());
-        cancel.cancel();
-        for env in [&base, &changed, &sync, &configured, &derived] {
-            assert_eq!(env.deadline(), deadline);
-            assert!(Arc::ptr_eq(env.cancellation().unwrap(), &cancel));
-            assert_eq!(
-                env.sleep_for(Duration::from_secs(10)),
-                Err(Error::Cancelled)
-            );
-            assert_eq!(env.git(["--version"]).run(), Err(Error::Cancelled));
-        }
-        assert_eq!(env.check(), Ok(()));
-    }
-
-    #[test]
-    fn cancellation_and_expiry_prevent_spawns_even_before_temporary_files_are_opened() {
-        let (home, env) = crate::testing::scratch();
-        let env = env.with_tmp(home.path().join("missing"));
-        let cancel = Arc::new(Cancel::new().unwrap());
-        let expired = env.with_deadline(Deadline::At(Instant::now()), Arc::clone(&cancel));
-        let expired = expired.with_vars(expired.vars().clone()).unwrap();
-        let mut started = 0;
-        assert_eq!(
-            expired.git(["fetch"]).run_on_start(|| started += 1),
-            Err(Error::DeadlineExceeded)
-        );
-        assert_eq!(Objects::new(&expired).start(), Err(SessionError::Timeout));
-        assert_eq!(
-            expired.sleep_for(Duration::from_secs(10)),
-            Err(Error::DeadlineExceeded)
-        );
-        cancel.cancel();
-        let stopped = env.with_deadline(Deadline::Never, cancel);
-        assert_eq!(
-            stopped.git(["push"]).run_on_start(|| started += 1),
-            Err(Error::Cancelled)
-        );
-        assert_eq!(started, 0);
-        for result in [
-            Objects::new(&stopped).start(),
-            Hasher::new(&stopped).start(),
-            Trees::new(&stopped).start(),
-            Refs::new(&stopped).start(),
-        ] {
-            assert_eq!(result, Err(SessionError::Cancelled));
-        }
-    }
-
-    #[test]
-    fn ready_descriptor_wins_over_expired_deadline_unless_cancelled() {
-        let (reader, writer) = pipe().unwrap();
-        let cancel = Cancel::new().unwrap();
-        let expired = Deadline::At(Instant::now());
-        assert_eq!(
-            expired.wait(&[&cancel], &reader, PollFlags::IN),
-            Err(Error::DeadlineExceeded)
-        );
-        retry_on_intr(|| write(&writer, &[1])).unwrap();
-        assert_eq!(expired.wait(&[], &reader, PollFlags::IN), Ok(()));
-        assert_eq!(expired.wait(&[&cancel], &reader, PollFlags::IN), Ok(()));
-        cancel.cancel();
-        assert_eq!(
-            expired.wait(&[&cancel], &reader, PollFlags::IN),
-            Err(Error::Cancelled)
-        );
-    }
-
-    #[test]
-    fn sleep_for_wakes_at_a_shorter_shared_deadline() {
-        let (_home, env) = crate::testing::scratch();
-        let cancel = Arc::new(Cancel::new().unwrap());
-        let limited = env.with_deadline(Deadline::after(Duration::from_millis(50)), cancel);
-        let started = Instant::now();
-        assert_eq!(
-            limited.sleep_for(Duration::from_secs(30)),
-            Err(Error::DeadlineExceeded)
-        );
-        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

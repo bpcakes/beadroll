@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use beadroll_core::configuration::Configuration;
-use beadroll_git::{Cancel, Checkout, Deadline, Fact};
+use beadroll_git::{Cancel, Deadline, Fact};
 use rustix::fs::{Mode, OFlags};
 
 use crate::discover::origin_name;
+use crate::error::Error;
 use crate::settings::{Settings, normalize_path};
 use crate::workspace::configured_url;
 
@@ -71,63 +72,93 @@ pub fn current_project_for_agent(
     current_project_with(original_settings, deadline, agent, || {})
 }
 
+/// Resolve the current checkout's project slug, propagating cancellation and deadline expiry
+/// (`Err(Error::Cancelled | Error::Timeout)`) separately from being outside a checkout (`Ok(None)`).
+pub(crate) fn try_current_project_for_agent(
+    original_settings: &Settings,
+    deadline: Deadline,
+    agent: Option<&str>,
+) -> Result<Option<String>, Error> {
+    try_current_project_with(original_settings, deadline, agent, || {})
+}
+
 fn current_project_with(
     original_settings: &Settings,
     deadline: Deadline,
     agent: Option<&str>,
     after_resolve: impl FnOnce(),
 ) -> Option<String> {
-    let effective_deadline = original_settings.git.deadline().min(deadline);
-    if effective_deadline.expired() || original_settings.git.check().is_err() {
-        return None;
-    }
+    try_current_project_with(original_settings, deadline, agent, after_resolve)
+        .ok()
+        .flatten()
+}
+
+fn try_current_project_with(
+    original_settings: &Settings,
+    deadline: Deadline,
+    agent: Option<&str>,
+    after_resolve: impl FnOnce(),
+) -> Result<Option<String>, Error> {
+    let bounded_env = original_settings.git.tighten_limits(deadline, None);
+    bounded_env.check()?;
     let max_slug = match agent {
         Some(agent) => MAX_HANDLE_BYTES.saturating_sub(agent.len().saturating_add(1)),
         None => MAX_HANDLE_BYTES,
     };
     if max_slug == 0 {
-        return None;
+        return Ok(None);
     }
-    let found = resolve_project(original_settings, effective_deadline, max_slug)?;
+    let found = resolve_project(original_settings, &bounded_env, max_slug)?;
     after_resolve();
-    if effective_deadline.expired() || original_settings.git.check().is_err() {
-        return None;
-    }
-    Some(found)
+    bounded_env.check()?;
+    Ok(found)
 }
 
 fn resolve_project(
     original_settings: &Settings,
-    effective_deadline: Deadline,
+    bounded_env: &beadroll_git::Env,
     max_slug: usize,
-) -> Option<String> {
+) -> Result<Option<String>, Error> {
     if let Some(overridden) = original_settings
         .var("BEAD_PROJECT")
         .and_then(OsStr::to_str)
         && let Some(slug) = slugify_project(overridden, max_slug)
     {
-        return Some(slug);
+        return Ok(Some(slug));
     }
-    let cancel = match original_settings.git.cancellation() {
-        Some(existing) => Arc::clone(existing),
-        None => Arc::new(Cancel::new().ok()?),
+    let fallback = match bounded_env.cancellation() {
+        Some(_) => None,
+        None => Some(Arc::new(Cancel::new()?)),
     };
-    let bounded = original_settings
-        .git
-        .with_deadline(effective_deadline, cancel);
-    let checkout = Checkout::default();
+    let bounded = bounded_env.tighten_limits(Deadline::Never, fallback.as_ref());
+    let checkout = &original_settings.checkout;
     let (origin_urls, _) = checkout.origin_urls(&bounded, None);
-    let top = checkout.fact(&bounded, Fact::Toplevel).ok()?;
-    if !top.success() || bounded.check().is_err() {
-        return None;
+    let top = match checkout.fact(&bounded, Fact::Toplevel) {
+        Ok(out) => out,
+        Err(err)
+            if matches!(
+                err,
+                beadroll_git::Error::Cancelled | beadroll_git::Error::DeadlineExceeded
+            ) =>
+        {
+            return Err(err.into());
+        }
+        Err(_) => {
+            bounded.check()?;
+            return Ok(None);
+        }
+    };
+    bounded.check()?;
+    if !top.success() {
+        return Ok(None);
     }
     let line = top.stdout.strip_suffix(b"\n").unwrap_or(&top.stdout);
     if line.is_empty() {
-        return None;
+        return Ok(None);
     }
     let root = normalize_path(OsStr::from_bytes(line));
     if !root.is_absolute() {
-        return None;
+        return Ok(None);
     }
     let config_path: PathBuf = root.join(".beadroll.json");
     if let Some(bytes) = read_bounded_regular_file(&config_path)
@@ -135,20 +166,27 @@ fn resolve_project(
         && let Some(project) = config.project()
         && let Some(slug) = slugify_project(project, max_slug)
     {
-        return Some(slug);
+        return Ok(Some(slug));
     }
-    if bounded.check().is_err() {
-        return None;
-    }
-    if let Ok(output) = origin_urls
-        && let Some(remote) = configured_url(&output, b"origin")
+    bounded.check()?;
+    if let Ok(ref output) = origin_urls
+        && let Some(remote) = configured_url(output, b"origin")
         && let Some(name) = origin_name(&remote.url, Some(&root), &original_settings.cwd)
         && let Some(slug) = slugify_project(&name.to_string_lossy(), max_slug)
     {
-        return Some(slug);
+        return Ok(Some(slug));
     }
-    root.file_name()
-        .and_then(|name| slugify_project(&name.to_string_lossy(), max_slug))
+    if let Err(err) = origin_urls
+        && matches!(
+            err,
+            beadroll_git::Error::Cancelled | beadroll_git::Error::DeadlineExceeded
+        )
+    {
+        return Err(err.into());
+    }
+    Ok(root
+        .file_name()
+        .and_then(|name| slugify_project(&name.to_string_lossy(), max_slug)))
 }
 
 #[cfg(test)]
