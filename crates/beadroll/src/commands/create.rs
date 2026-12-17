@@ -13,6 +13,7 @@ use beadroll_sync::{NetworkMode, Tx, writing_spent};
 
 use super::publish::{VerifySpec, publish_and_verify};
 use super::select::external_ref;
+use super::show::ShownItem;
 use super::{
     ContentArgs, Context, Failure, IssueRef, Line, Lookup, OutputMode, Payload, Reply, StatusOf,
     TextValidity, Tone, arg_text, arg_texts, edge_data, encodable, field_args, holds_nothing,
@@ -194,9 +195,7 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Reply, Fail
     outcome.after_its_publish(ctx.ws, warning.as_deref())
 }
 
-fn existing(tx: &mut Tx<'_>, key: &str) -> Result<Option<ExistingIssue>, Failure> {
-    let st = tx.state()?;
-    need_tracker(st)?;
+fn find_live_reference<'s>(st: &'s State, key: &str) -> Result<Option<&'s Issue>, Failure> {
     let mut found: Option<&Issue> = None;
     for issue in st.issues() {
         if external_ref(issue)? == Some(key)
@@ -206,7 +205,13 @@ fn existing(tx: &mut Tx<'_>, key: &str) -> Result<Option<ExistingIssue>, Failure
             found = Some(issue);
         }
     }
-    Ok(found.map(|issue| ExistingIssue {
+    Ok(found)
+}
+
+fn existing(tx: &mut Tx<'_>, key: &str) -> Result<Option<ExistingIssue>, Failure> {
+    let st = tx.state()?;
+    need_tracker(st)?;
+    Ok(find_live_reference(st, key)?.map(|issue| ExistingIssue {
         uid: issue.uid(),
         id: issue.key().to_owned(),
         title: issue.title().to_owned(),
@@ -228,15 +233,12 @@ fn existing_reply(
     if ctx.output == OutputMode::Json && !args.silent {
         drop(spent);
         let st = view_after_write(ctx.ws, None, &[found.uid])?;
-        let still_live_match = match st.issue(found.uid) {
-            Some(issue) if !st.is_done(issue) => external_ref(issue)? == Some(key),
-            _ => false,
-        };
-        if !still_live_match {
+        let Some(issue) = find_live_reference(&st, key)?.filter(|issue| issue.uid() == found.uid)
+        else {
             return Ok(None);
-        }
-        let result = shown(&st, found.uid)?
-            .detail
+        };
+        let hydrated = issue.hydrated()?;
+        let result = ShownItem::from_hydrated(st.detail(hydrated), hydrated)
             .into_fields()
             .with("existing", true)
             .into_value();

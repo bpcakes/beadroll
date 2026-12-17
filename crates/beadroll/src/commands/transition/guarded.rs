@@ -2,12 +2,13 @@ use std::collections::HashSet;
 
 use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
+use beadroll_core::json::Int;
 use beadroll_core::op::OpName;
 use beadroll_core::state::State;
 use beadroll_store::{ensure_replica_id, view_after_write};
 use beadroll_sync::{
-    AttemptDep, Coordinated, NetworkMode, coordinated_for_answer_with_state,
-    coordinated_until_answered_with_state,
+    AttemptDep, Coordinated, Mode, NetworkMode, coordinated_for_answer_with_state,
+    coordinated_until_answered_with_state, destination, publish_soon_at, unpublished_count,
 };
 
 use super::feedback::excluded_from;
@@ -16,7 +17,8 @@ use super::render::LinkDisplay;
 use super::{
     Context, Failure, IssueRef, Plan, Reply, RowState, TrackedEmit, Transition, TransitionArgs,
     Verification, WrittenTransition, already, apply_close_feedback, collect_verify_notes,
-    encodable, items_of, need_tracker, plan, refresh_rows, refuse_claimed, render, resolve_uid,
+    encodable, ended_by, items_of, need_tracker, plan, refresh_rows, refuse_claimed, render,
+    resolve_uid,
 };
 use crate::commands::ownership::{command_signature, expect_owner};
 use crate::commands::targets::{state_before_attempt, unresolved_attempt_targets};
@@ -139,7 +141,6 @@ fn recognize(
 }
 
 fn verify_final(
-    ctx: &Context<'_>,
     st: &State,
     op: Transition,
     result: &mut WrittenTransition,
@@ -147,13 +148,9 @@ fn verify_final(
 ) -> Result<HashSet<EventId>, Failure> {
     refresh_rows(st, result, op.words().status);
     let mut checks = Verification::default();
-    if !result.tracked.is_empty() {
-        let need: Vec<EventId> = result.tracked.iter().map(|entry| entry.issue).collect();
-        let hydrated = view_after_write(ctx.ws, None, &need)?;
-        for entry in &result.tracked {
-            if let Some(issue) = hydrated.issue(entry.issue) {
-                checks.check_event(issue, entry.emitted)?;
-            }
+    for entry in &result.tracked {
+        if let Some(issue) = st.issue(entry.issue) {
+            checks.check_event(issue, entry.emitted)?;
         }
     }
     for &uid in &result.changed {
@@ -165,6 +162,55 @@ fn verify_final(
     Ok(excluded_from(&checks))
 }
 
+fn build_attempt(
+    tx: &mut beadroll_sync::Tx<'_>,
+    ctx: &Context<'_>,
+    op: Transition,
+    args: &TransitionArgs,
+    targets: &[IssueRef],
+    link: Option<&ParsedLink>,
+    owner: Option<&str>,
+) -> Result<WrittenTransition, Failure> {
+    let me = ctx.actor.label(tx.replica());
+    let mut attempt = tx.attempt();
+    let (st, mut emitter) = attempt.lend()?;
+    let mut prepared = prepare(st, op, args, targets, link, owner)?;
+    if !args.force {
+        refuse_claimed(st, &prepared.changed, &me)?;
+        refuse_claimed(st, &prepared.plan.left, &me)?;
+    }
+    if op.names_claim()
+        && prepared
+            .plan
+            .issues
+            .iter()
+            .filter_map(|uid| st.issue(*uid))
+            .any(|issue| ended_by(issue, &me))
+    {
+        prepared.ended = true;
+    }
+    if let Some(link) = &prepared.plan.link
+        && link.emit == LinkWrite::Emit
+    {
+        let id = emitter.emit(OpName::DepAdd, Some(link.from), link.data(), None)?;
+        prepared.emitted_events.push(id);
+    }
+    for &uid in &prepared.changed {
+        let claim = op.claim_id(resolve_uid(st, uid)?, &me);
+        let data = prepared.plan.ending(args, claim);
+        encodable(data.valid)?;
+        let id = emitter.emit(op.op(), Some(uid), data.values, None)?;
+        if claim.is_some() {
+            prepared.tracked.push(TrackedEmit {
+                issue: uid,
+                emitted: id,
+            });
+        }
+        prepared.emitted_events.push(id);
+    }
+    Ok(prepared)
+}
+
 pub(super) fn transition(
     ctx: &Context<'_>,
     op: Transition,
@@ -174,36 +220,8 @@ pub(super) fn transition(
     owner: Option<&str>,
 ) -> Result<Reply, Failure> {
     let signature = command_signature(ctx.actor, &args.asked, None);
-    let build = |tx: &mut beadroll_sync::Tx<'_>, _| -> Result<_, Failure> {
-        let me = ctx.actor.label(tx.replica());
-        let mut attempt = tx.attempt();
-        let (st, mut emitter) = attempt.lend()?;
-        let mut prepared = prepare(st, op, args, targets, link, owner)?;
-        if !args.force {
-            refuse_claimed(st, &prepared.changed, &me)?;
-            refuse_claimed(st, &prepared.plan.left, &me)?;
-        }
-        if let Some(link) = &prepared.plan.link
-            && link.emit == LinkWrite::Emit
-        {
-            let id = emitter.emit(OpName::DepAdd, Some(link.from), link.data(), None)?;
-            prepared.emitted_events.push(id);
-        }
-        for &uid in &prepared.changed {
-            let claim = op.claim_id(resolve_uid(st, uid)?, &me);
-            let data = prepared.plan.ending(args, claim);
-            encodable(data.valid)?;
-            let id = emitter.emit(op.op(), Some(uid), data.values, None)?;
-            if claim.is_some() {
-                prepared.tracked.push(TrackedEmit {
-                    issue: uid,
-                    emitted: id,
-                });
-            }
-            prepared.emitted_events.push(id);
-        }
-        Ok(prepared)
-    };
+    let build =
+        |tx: &mut beadroll_sync::Tx<'_>, _| build_attempt(tx, ctx, op, args, targets, link, owner);
     let (done, written) = if args.network == NetworkMode::Online {
         coordinated_until_answered_with_state(
             ctx.ws,
@@ -222,6 +240,13 @@ pub(super) fn transition(
             build,
         )?
     };
+    let online_noop = matches!(
+        &done,
+        Coordinated::Built {
+            mode: Mode::Online,
+            ..
+        }
+    );
     let (mut result, accepted) = match done {
         Coordinated::Built { answer, .. } => (answer, None),
         Coordinated::Confirmed { answer, accepted } => (answer, Some(accepted)),
@@ -229,7 +254,18 @@ pub(super) fn transition(
             recognize(ctx, op, args, targets, link, owner, accepted)?
         }
     };
-    let st = view_after_write(ctx.ws, written, &[])?;
+    let mut notes = Vec::new();
+    let mut publish_warning = None;
+    if online_noop
+        && result.emitted_events.is_empty()
+        && result.ended
+        && unpublished_count(ctx.ws)?.is_some_and(|behind| behind != Int::from(0))
+    {
+        let dest = destination(ctx.ws, args.network, args.remote.as_deref());
+        publish_warning = publish_soon_at(ctx.ws, dest);
+    }
+    let need: Vec<EventId> = result.tracked.iter().map(|entry| entry.issue).collect();
+    let st = view_after_write(ctx.ws, written, &need)?;
     let waiting = result
         .emitted_events
         .iter()
@@ -243,9 +279,14 @@ pub(super) fn transition(
         LinkDisplay::Omit
     };
     result.items = items_of(&st, &result.plan, display)?;
-    let mut notes = Vec::new();
+    if let Some(warning) = &publish_warning {
+        notes.push(warning.clone());
+        for item in &mut result.items {
+            item.unpublished = Some(warning.clone());
+        }
+    }
     if !waiting {
-        let excluded = verify_final(ctx, &st, op, &mut result, &mut notes)?;
+        let excluded = verify_final(&st, op, &mut result, &mut notes)?;
         apply_close_feedback(&st, &mut result, &excluded);
     }
     Ok(render(op, args, result, notes)

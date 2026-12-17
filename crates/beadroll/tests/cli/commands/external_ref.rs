@@ -241,15 +241,23 @@ fn conditional_create_and_lint_fail_when_an_accepted_attempt_cannot_be_read() {
 }
 
 #[test]
-fn existing_reference_json_includes_unconfirmed_pending_attempts() {
+fn existing_reference_json_includes_unconfirmed_claim_history_and_reopen_reason() {
     let (_sandbox, a) = crate::rust_only_tracker("unconfirmed-hit");
     let id = a.create_with("held", &["--external-ref", "ci:pending", "--if-absent"]);
+    a.bead(["claim", &id]);
+    a.bead(["close", &id, "-r", "first pass"]);
+    a.bead(["reopen", &id, "-r", "still failing"]);
     a.cmd(["claim", &id])
         .failpoints("ownership.before-publish=exit(98)")
         .run()
         .assert_exit(98);
     let shown = a.show(&id);
     assert_eq!(shown["unconfirmed"].as_array().map(<[_]>::len), Some(1));
+    assert_eq!(shown["claim_history"].as_array().map(<[_]>::len), Some(1));
+    assert_eq!(
+        shown["reopen_reason"]["reason"].as_str(),
+        Some("still failing")
+    );
     let hit = a.expect_json([
         "create",
         "again",
@@ -259,6 +267,8 @@ fn existing_reference_json_includes_unconfirmed_pending_attempts() {
     ]);
     assert_eq!(hit["existing"], json!(true));
     assert_eq!(hit["unconfirmed"], shown["unconfirmed"]);
+    assert_eq!(hit["claim_history"], shown["claim_history"]);
+    assert_eq!(hit["reopen_reason"], shown["reopen_reason"]);
 }
 
 #[test]

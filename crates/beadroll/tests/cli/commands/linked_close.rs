@@ -421,3 +421,30 @@ fn offline_linked_close_is_atomic_strict_and_reports_waiting_or_superseded() {
     assert!(result[0].get("link").is_none());
     assert_eq!(result[0]["status"].as_str(), Some("open"));
 }
+
+#[test]
+fn online_retry_of_offline_claim_ending_linked_close_publishes_without_new_events() {
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
+    b.sync();
+    for (command, option, _) in COMMANDS {
+        let old = a.create("old");
+        let other = a.create("other");
+        a.bead(["claim", &old, "--actor", "alice"]);
+        a.bead([
+            command,
+            &old,
+            option,
+            &other,
+            "--actor",
+            "alice",
+            "--offline",
+        ]);
+        let before = a.info()["events"].as_i64().unwrap();
+        let retried = a.expect_json([command, &old, option, &other, "--actor", "alice"]);
+        assert_eq!(retried[0]["unchanged"].as_str(), Some("already closed"));
+        assert_eq!(a.info()["events"].as_i64(), Some(before));
+        b.sync();
+        assert_eq!(b.show(&old)["status"].as_str(), Some("closed"));
+        assert!(b.show(&old).get("claim").is_none());
+    }
+}
