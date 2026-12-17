@@ -86,11 +86,7 @@ fn classify_replica_filename_relation(
             (Some(l), Some(r)) => match l.cmp(r) {
                 std::cmp::Ordering::Equal => {
                     if let Some(local_first) = interval_local_first {
-                        if interval_has_remote {
-                            first_divergent.get_or_insert(local_first);
-                        } else {
-                            first_missing_lower.get_or_insert(local_first);
-                        }
+                        first_missing_lower.get_or_insert(local_first);
                     }
                     interval_local_first = None;
                     interval_has_remote = false;

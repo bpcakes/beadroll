@@ -3,7 +3,9 @@ use std::ffi::OsStr;
 use beadroll_core::board::{BoardManifest, BoardManifestError};
 use beadroll_core::json::Value;
 use beadroll_core::published::MANIFEST;
-use beadroll_git::{ObjectKind, Oid, ReadError, WalkError, root_tree};
+use beadroll_git::{
+    MAX_TAG_DEPTH, ObjectKind, Oid, ReadError, VerifiedObject, WalkError, root_tree,
+};
 
 use super::board::BoardManifestPolicy;
 use super::read::{BoundedBlob, allow_fallback};
@@ -94,10 +96,10 @@ impl Link<'_> {
         Ok(())
     }
 
-    fn verify_board_oversized_object(&mut self, oid: &Oid) -> Result<(), Error> {
+    fn verify_board_oversized_object(&mut self, oid: &Oid) -> Result<VerifiedObject, Error> {
         match self.helpers.objects.verify_object_hash(oid) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(self.damage(&format!("object {oid} does not hash to its name"))),
+            Ok(verified) if verified.matches => Ok(verified),
+            Ok(_) => Err(self.damage(&format!("object {oid} does not hash to its name"))),
             Err(ReadError::Cancelled) => Err(beadroll_store::Error::Cancelled.into()),
             Err(ReadError::Timeout) => Err(beadroll_store::Error::Timeout.into()),
             Err(ReadError::Missing | ReadError::Rejected | ReadError::BrokenSession) => {
@@ -107,24 +109,32 @@ impl Link<'_> {
     }
 
     fn verify_board_oversized_root(&mut self, tip: &Oid) -> Result<(), Error> {
-        self.verify_board_oversized_object(tip)?;
-        for suffix in ["^{commit}", ":"] {
-            let spec = format!("{tip}{suffix}");
-            let args = [
-                OsStr::new("rev-parse"),
-                OsStr::new("--verify"),
-                spec.as_ref(),
-            ];
-            let out = self.run(&args)?;
-            if out.success() {
-                let oid = Self::parse_oid(&out.stdout_text())?;
-                if oid != *tip {
-                    self.verify_board_oversized_object(&oid)?;
+        let mut current = tip.clone();
+        for _ in 0..=MAX_TAG_DEPTH {
+            let verified = self.verify_board_oversized_object(&current)?;
+            let first = std::str::from_utf8(&verified.first_line).ok();
+            match verified.kind {
+                ObjectKind::Tag => {
+                    let Some(next) = first
+                        .and_then(|line| line.strip_prefix("object "))
+                        .and_then(Oid::parse)
+                        .filter(|oid| oid.format() == current.format())
+                    else {
+                        return Ok(());
+                    };
+                    current = next;
                 }
-            } else if out.killed() {
-                return Err(out.failed(&args).into());
-            } else if let Some(lost) = self.lost(tip, Some(&spec), &out)? {
-                return Err(self.damage(&lost));
+                ObjectKind::Commit => {
+                    if let Some(tree_oid) = first
+                        .and_then(|line| line.strip_prefix("tree "))
+                        .and_then(Oid::parse)
+                        .filter(|oid| oid.format() == current.format())
+                    {
+                        let _ = self.verify_board_oversized_object(&tree_oid)?;
+                    }
+                    return Ok(());
+                }
+                ObjectKind::Tree | ObjectKind::Blob => return Ok(()),
             }
         }
         Ok(())
@@ -136,6 +146,16 @@ impl Link<'_> {
             Ok(header) if header.kind == ObjectKind::Blob => Some(header.oid),
             Ok(header) => {
                 if let Some(expected_oid) = self.fallback_manifest_blob_oid(tip, &name)? {
+                    if expected_oid == header.oid {
+                        let _ = self.verify_board_oversized_object(&expected_oid)?;
+                        return Err(self.remote_tree_damaged(
+                            tip,
+                            &format!(
+                                "references {} object {expected_oid} as {MANIFEST} blob",
+                                header.kind
+                            ),
+                        ));
+                    }
                     return Err(self.damage(&format!(
                         "{MANIFEST} is a blob ({expected_oid}) in tree {tip}, but {} is {}",
                         header.oid, header.kind
@@ -154,7 +174,7 @@ impl Link<'_> {
         match self.blob_bounded(tip, &oid, MAX_BOARD_MANIFEST_BYTES)? {
             BoundedBlob::Bytes(bytes) => Ok(Some((oid, bytes))),
             BoundedBlob::TooLarge => {
-                self.verify_board_oversized_object(&oid)?;
+                let _ = self.verify_board_oversized_object(&oid)?;
                 Err(Error::ManifestMissing(format!(
                     "{} on {} has an oversized manifest",
                     self.ref_name,
@@ -180,7 +200,7 @@ impl Link<'_> {
             }
             return match self.lost(tip, Some(name), &ls)? {
                 Some(lost) => Err(self.damage(&lost)),
-                None => Ok(None),
+                None => Err(ls.failed(&args).into()),
             };
         }
         if ls.stdout.is_empty() {

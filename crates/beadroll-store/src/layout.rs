@@ -22,7 +22,7 @@ pub(crate) const PROJECTION: &str = "projection";
 
 pub(crate) const PROJECTION_TEXTS: &str = "projection-texts";
 
-pub(crate) const JOURNAL_MEMO: &str = "journal-memo";
+pub const JOURNAL_MEMO: &str = "journal-memo";
 
 pub const BOARDS: &str = ".boards";
 
@@ -35,6 +35,8 @@ pub const BOARD_BINDING: &str = "binding.json";
 pub const BOARD_TRANSPORT_LOCK: &str = "transport.lock";
 
 pub const BOARD_UNCERTAIN_PUSH: &str = "uncertain-push.json";
+
+pub const BOARD_PUBLICATION_DIRTY: &str = "publication-dirty";
 
 pub const BOARD_OWNER_LOCK: &str = ".owner.lock";
 

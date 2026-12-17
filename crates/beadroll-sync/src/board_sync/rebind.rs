@@ -12,8 +12,8 @@ use beadroll_store::{
 use super::probe::{probe_ls_remote, utc_now};
 use crate::error::Error;
 use crate::link::{
-    BoardManifestPolicy, Link, StagedBoardLinkSpec, SyncDirection, ensure_bare_repo,
-    init_bare_repo, map_endpoint_error,
+    BoardManifestPolicy, Link, StagedBoardLinkSpec, SyncDirection, init_bare_repo,
+    map_endpoint_error, verify_or_rebuild_board_sync_git,
 };
 
 const MAX_REBIND_RETRIES: usize = 4;
@@ -179,20 +179,17 @@ fn verify_and_commit_rebind(
         return Ok(RebindStep::Retry(current));
     }
 
-    // Verify inside the store's actual sync.git under transport.lock BEFORE acquiring ws.lock.
+    // Verify inside the store's actual sync.git under transport.lock BEFORE acquiring ws.lock,
+    // rebuilding sync.git once if the local cache is damaged or stranded.
     let sync_git = store.sync_git_dir();
-    ensure_bare_repo(&settings.git, &sync_git, current.object_format)?;
-    let verified_actual = verify_detached_endpoint(
-        &settings.git,
+    verify_or_rebuild_board_sync_git(
+        settings,
         &sync_git,
-        OsStr::new(&probe.verified_remote),
-        EndpointCheck::Pinned {
-            expected_endpoint: &probe.verified_endpoint,
-        },
-        probe.target_ssh.as_deref().map(OsStr::new),
-    )
-    .map_err(map_endpoint_error)?;
-    let _ = verified_actual.finish();
+        current.object_format,
+        &probe.verified_remote,
+        &probe.verified_endpoint,
+        probe.target_ssh.as_deref(),
+    )?;
 
     let mut ws_lock = store.lock_ws(store_deadline, cancel)?;
     let ws_current = ws_lock.binding().clone();
@@ -224,6 +221,7 @@ fn verify_and_commit_rebind(
         &next_meta,
         req.force,
     )?;
+    transport_lock.clear_publication_dirty()?;
     Ok(RebindStep::Committed(BoardRebindOutcome {
         binding: next_binding,
         tip: probe.tip,

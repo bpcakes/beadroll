@@ -21,6 +21,13 @@ pub const MAX_TAG_DEPTH: usize = 16;
 pub const MAX_PEEL_OBJECT_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedObject {
+    pub matches: bool,
+    pub kind: ObjectKind,
+    pub first_line: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Object {
     pub oid: Oid,
     pub kind: ObjectKind,
@@ -95,15 +102,34 @@ impl Objects {
         }
     }
 
-    pub fn verify_object_hash(&mut self, expected: &Oid) -> Result<bool, ReadError> {
+    pub fn verify_object_hash(&mut self, expected: &Oid) -> Result<VerifiedObject, ReadError> {
         self.ask("contents", expected.as_str(), |process, header| {
             let size = header.size.ok_or(SessionError::Broken)?;
             let mut hasher = ObjectHasher::new(header.kind, size, expected.format());
-            process.stream_exact(size, |chunk| hasher.update(chunk))?;
+            let mut first_line = Vec::new();
+            let mut saw_newline = false;
+            process.stream_exact(size, |chunk| {
+                hasher.update(chunk);
+                if !saw_newline && first_line.len() < 128 {
+                    let take = match chunk.iter().position(|&b| b == b'\n') {
+                        Some(pos) => {
+                            saw_newline = true;
+                            pos
+                        }
+                        None => chunk.len(),
+                    };
+                    let room = 128 - first_line.len();
+                    first_line.extend_from_slice(&chunk[..take.min(room)]);
+                }
+            })?;
             if process.exact(1)? != b"\n" {
                 return Err(SessionError::Broken);
             }
-            Ok(header.oid == *expected && hasher.finish() == *expected)
+            Ok(VerifiedObject {
+                matches: header.oid == *expected && hasher.finish() == *expected,
+                kind: header.kind,
+                first_line,
+            })
         })
     }
 

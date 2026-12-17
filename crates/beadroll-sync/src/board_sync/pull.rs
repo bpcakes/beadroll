@@ -6,7 +6,7 @@ use beadroll_store::{BoardBinding, BoardMeta, BoardStore, BoardWsLock, Uncertain
 
 use super::BoardValidator;
 use super::ack::{
-    invalidate_published_state, prune_contradicted_published_state,
+    invalidate_published_state_or_annotate, prune_contradicted_published_state,
     should_invalidate_published_state,
 };
 use super::merge::{BoardMergeAcc, merge_board_segments};
@@ -260,28 +260,40 @@ pub(super) fn fetch_and_list_round(
             }
         }
     }
+    let prev_tip = link.remote_ref_tip().ok().flatten();
     let tip = match link.fetch() {
         Ok(Some(tip)) => tip,
         Ok(None) => {
-            invalidate_published_state(store, binding);
-            return Err(Error::ManifestMissing(format!(
+            let err = Error::ManifestMissing(format!(
                 "bound board ref {} is missing on {}",
                 binding.ref_name,
                 link.url_text()
-            )));
+            ));
+            return Err(invalidate_published_state_or_annotate(
+                store, link, binding, err,
+            ));
         }
         Err(err) => {
-            if should_invalidate_published_state(&err) {
-                invalidate_published_state(store, binding);
+            if link.take_board_format_mismatch() || should_invalidate_published_state(&err) {
+                return Err(invalidate_published_state_or_annotate(
+                    store, link, binding, err,
+                ));
             }
             return Err(err);
         }
     };
+    if prev_tip.as_ref() != Some(&tip)
+        && let Some(lock) = link.board_transport_lock()
+    {
+        lock.mark_publication_dirty()?;
+    }
     let listing = match link.listing(&tip) {
         Ok(listing) => listing,
         Err(err) => {
             if should_invalidate_published_state(&err) {
-                invalidate_published_state(store, binding);
+                return Err(invalidate_published_state_or_annotate(
+                    store, link, binding, err,
+                ));
             }
             return Err(err);
         }
@@ -328,6 +340,9 @@ fn pull_board_once<V: BoardValidator>(
             published_state: Some(merge.published_state),
         };
         ws_lock.write_meta(&meta)?;
+        if let Some(lock) = link.board_transport_lock() {
+            lock.clear_publication_dirty()?;
+        }
         validated_state =
             validator.validate_after_merge(&ws_lock, SyncDirection::PullOnly, acc.progress)?;
     }

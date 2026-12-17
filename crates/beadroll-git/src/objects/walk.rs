@@ -347,7 +347,9 @@ impl<E, F: FnMut(&Oid, usize) -> Result<Object, WalkError<E>>> Listing<F> {
             let Some(frame) = stack.last_mut() else {
                 break;
             };
-            let Some((mode, name, raw_oid)) = frame.tree.entry(frame.index, self.format) else {
+            let Some((mode, zero_padded, name, raw_oid)) =
+                frame.tree.entry(frame.index, self.format)
+            else {
                 stack.pop();
                 continue;
             };
@@ -388,7 +390,7 @@ impl<E, F: FnMut(&Oid, usize) -> Result<Object, WalkError<E>>> Listing<F> {
                     start_path_bytes: self.path_bytes,
                 });
             }
-            let mut subtree_non_canonical = false;
+            let mut subtree_non_canonical = zero_padded;
             if mode != TREE_MODE {
                 self.non_canonical = true;
                 subtree_non_canonical = true;

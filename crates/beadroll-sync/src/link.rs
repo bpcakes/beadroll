@@ -13,8 +13,10 @@ mod publish;
 mod read;
 mod write;
 
-pub(crate) use board::{BoardManifestPolicy, StagedBoardLinkSpec, map_endpoint_error};
-pub(crate) use board_publish::{BoardBuiltTree, BoardPushResult, ensure_bare_repo, init_bare_repo};
+pub(crate) use board::{
+    BoardManifestPolicy, StagedBoardLinkSpec, map_endpoint_error, verify_or_rebuild_board_sync_git,
+};
+pub(crate) use board_publish::{BoardBuiltTree, BoardPushResult, init_bare_repo};
 pub(crate) use merge::MergeFacts;
 pub use merge::MergeProgress;
 pub(crate) use merge::Merged;
@@ -270,6 +272,7 @@ impl<'a> Link<'a> {
             let _ = board.verified.take();
             board.validated_manifest = None;
             board.last_push_format_mismatch = false;
+            board.last_fetch_format_mismatch = false;
         }
     }
 
@@ -349,7 +352,7 @@ impl<'a> Link<'a> {
     }
 
     pub(crate) fn maintain_board(&mut self) -> Result<bool, Error> {
-        board_publish::check_sync_git_real_dir(&self.git_dir)?;
+        board::check_sync_git_real_dir(&self.git_dir)?;
         let objects = self.git_dir.join("objects");
         let mut loose = 0usize;
         for n in 0..256 {

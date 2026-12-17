@@ -193,7 +193,9 @@ fn push_initial_commit(
     let commit = link.build_board_commit(None, &tree, "init")?;
     match link.push_board_commit(&commit, None) {
         BoardPushResult::Ok => {
-            let _ = link.keep_published_board(&commit);
+            if link.env().check().is_ok() {
+                let _ = link.keep_published_board(&commit);
+            }
             Ok(commit)
         }
         BoardPushResult::Rejected => Err(Error::SyncConflict(format!(

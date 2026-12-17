@@ -13,6 +13,7 @@ use beadroll_store::{
     Fired, REMOTE_REF, SegmentDigest, hex_token, layout, relative, repair_board_tail, segment_files,
 };
 
+use super::board::check_sync_git_real_dir;
 use super::read::allow_fallback;
 use super::write::BlobUse;
 use super::{Link, LinkKind};
@@ -40,35 +41,6 @@ pub(crate) fn init_bare_repo(
     Ok(())
 }
 
-pub(crate) fn check_sync_git_real_dir(git_dir: &Path) -> Result<(), Error> {
-    match std::fs::symlink_metadata(git_dir) {
-        Ok(meta) if meta.file_type().is_dir() => {}
-        Ok(_) => {
-            return Err(Error::SyncRepoDamaged(format!(
-                "board sync cache {} is not a real directory",
-                git_dir.display()
-            )));
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(beadroll_git::IoError::at(&err, git_dir).into()),
-    }
-    for part in ["HEAD", "config", "objects", "refs"] {
-        let child = git_dir.join(part);
-        match std::fs::symlink_metadata(&child) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(Error::SyncRepoDamaged(format!(
-                    "board sync cache entry {} is a symlink",
-                    child.display()
-                )));
-            }
-            Ok(_) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(beadroll_git::IoError::at(&err, &child).into()),
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn ensure_bare_repo(
     detached: &Env,
     git_dir: &Path,
@@ -80,6 +52,12 @@ pub(crate) fn ensure_bare_repo(
         .all(|part| git_dir.join(part).exists());
     if complete {
         return Ok(());
+    }
+    if std::fs::symlink_metadata(git_dir).is_ok() {
+        return Err(Error::SyncRepoDamaged(format!(
+            "board sync cache {} is incomplete",
+            git_dir.display()
+        )));
     }
     init_bare_repo(detached, git_dir, format)
 }

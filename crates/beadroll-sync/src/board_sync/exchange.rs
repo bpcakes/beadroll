@@ -81,6 +81,7 @@ pub(super) struct ReadyPush {
 
 enum Step2Plan {
     NothingToPublish { tip: Oid },
+    InterruptedConfirmed(Error),
     VerifySeededNoop,
     ReadyToPush(Box<ReadyPush>),
 }
@@ -176,6 +177,10 @@ pub fn exchange_board<V: BoardValidator>(
                     acc,
                     tip_change,
                 );
+            }
+            Step2Plan::InterruptedConfirmed(err) => {
+                drop(round_state);
+                return Err(acc.fail(err, BoardPublication::Confirmed, link.rebuilt.clone()));
             }
             Step2Plan::VerifySeededNoop => {
                 drop(round_state);
@@ -380,21 +385,28 @@ fn prepare_round<V: BoardValidator>(
             published_state: Some(merge.published_state.clone()),
         };
         ws_lock.write_meta(&meta)?;
-    }
-    *state_out = Some(validator.validate_after_merge(
-        &ws_lock,
-        SyncDirection::Exchange,
-        acc.merge.progress,
-    )?);
-    match &reconciled {
-        ReconciledUncertain::AcceptedClear(up) | ReconciledUncertain::DisplacedClear(up) => {
-            clear_matching_uncertain(store, &ws_lock, up)?;
+        if let Some(lock) = link.board_transport_lock() {
+            lock.clear_publication_dirty()?;
         }
-        ReconciledUncertain::None
-        | ReconciledUncertain::StillInFlight(_)
-        | ReconciledUncertain::Stale => {}
     }
-    match link.build_board_tree(&tip)? {
+    let built = link.build_board_tree(&tip)?;
+    let validated =
+        match validator.validate_after_merge(&ws_lock, SyncDirection::Exchange, acc.merge.progress)
+        {
+            Ok(state) => state,
+            Err(err)
+                if err.interrupted()
+                    && matches!(round_tip, RoundTip::Fetched(_))
+                    && matches!(built, BoardBuiltTree::Unchanged) =>
+            {
+                let _ = clear_reconciled_uncertain(store, &ws_lock, &reconciled);
+                return Ok(Step2Plan::InterruptedConfirmed(err));
+            }
+            Err(err) => return Err(err),
+        };
+    *state_out = Some(validated);
+    clear_reconciled_uncertain(store, &ws_lock, &reconciled)?;
+    match built {
         BoardBuiltTree::Unchanged => {
             // A seeded no-op cannot prove the remote tip did not advance or get deleted since
             // PullOnly; force a fresh fetch before returning Confirmed.
@@ -427,4 +439,17 @@ fn prepare_round<V: BoardValidator>(
             })))
         }
     }
+}
+
+fn clear_reconciled_uncertain(
+    store: &BoardStore,
+    ws_lock: &beadroll_store::BoardWsLock<'_>,
+    reconciled: &ReconciledUncertain,
+) -> Result<(), Error> {
+    if let ReconciledUncertain::AcceptedClear(up) | ReconciledUncertain::DisplacedClear(up) =
+        reconciled
+    {
+        clear_matching_uncertain(store, ws_lock, up)?;
+    }
+    Ok(())
 }

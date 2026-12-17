@@ -21,8 +21,8 @@ use super::probe::{mint_board_replica, probe_ls_remote, reset_bare_repo, utc_now
 use super::pull::pull_board;
 use crate::error::Error;
 use crate::link::{
-    BoardManifestPolicy, Link, StagedBoardLinkSpec, SyncDirection, ensure_bare_repo,
-    init_bare_repo, map_endpoint_error,
+    BoardManifestPolicy, Link, StagedBoardLinkSpec, SyncDirection, init_bare_repo,
+    map_endpoint_error, verify_or_rebuild_board_sync_git,
 };
 
 const MAX_REATTACH_RETRIES: usize = 4;
@@ -184,18 +184,14 @@ fn verify_endpoint_in_retained_store(
         return Ok(Some(Box::new(transport_lock.binding().clone())));
     }
     let sync_git = store.sync_git_dir();
-    ensure_bare_repo(&settings.git, &sync_git, expected.object_format)?;
-    let verified = verify_detached_endpoint(
-        &settings.git,
+    verify_or_rebuild_board_sync_git(
+        settings,
         &sync_git,
-        OsStr::new(&fetched.verified_remote),
-        EndpointCheck::Pinned {
-            expected_endpoint: &fetched.verified_endpoint,
-        },
-        ssh_command.map(OsStr::new),
-    )
-    .map_err(map_endpoint_error)?;
-    let _ = verified.finish();
+        expected.object_format,
+        &fetched.verified_remote,
+        &fetched.verified_endpoint,
+        ssh_command,
+    )?;
     Ok(None)
 }
 

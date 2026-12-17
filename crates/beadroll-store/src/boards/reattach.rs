@@ -249,6 +249,7 @@ pub fn reattach_retained_store(
     if let Some(rebind) = prepared_rebind {
         let committed_meta = rebind.meta.commit_rename(&settings.failpoints)?;
         committed_meta.flush(&settings.failpoints)?;
+        transport_lock.clear_publication_dirty()?;
         if rebind.clear_uncertain {
             ws_lock.clear_uncertain_push()?;
         }

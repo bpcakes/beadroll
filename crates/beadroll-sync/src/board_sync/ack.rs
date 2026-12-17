@@ -115,7 +115,7 @@ pub(super) fn finish_push_ok<S>(
             "push was accepted by remote, but updating local refs/beads/remote failed: {err}"
         ));
     }
-    if let Err(err) = acknowledge_push_ok(store, binding, &ready.commit_published) {
+    if let Err(err) = acknowledge_push_ok(store, link, binding, &ready.commit_published) {
         acc.warnings.push(format!(
             "push was accepted by remote, but updating local board metadata failed: {err}"
         ));
@@ -234,24 +234,50 @@ pub(super) fn should_invalidate_published_state(err: &Error) -> bool {
     )
 }
 
-pub(super) fn invalidate_published_state(store: &BoardStore, binding: &BoardBinding) {
-    let cleanup_deadline = Deadline::after(STEP4_CLEANUP_TIMEOUT);
-    let Ok(ws_lock) = store.lock_ws(cleanup_deadline, None) else {
-        return;
+pub(super) fn invalidate_published_state_or_annotate(
+    store: &BoardStore,
+    link: &Link<'_>,
+    binding: &BoardBinding,
+    primary: Error,
+) -> Error {
+    let dirty_marked = match link.board_transport_lock() {
+        Some(lock) => lock.mark_publication_dirty().is_ok(),
+        None => true,
     };
-    if verify_binding_unchanged(ws_lock.binding(), binding).is_err() {
-        return;
+    let cleared = invalidate_published_state(store, binding).is_ok();
+    if cleared {
+        if let Some(lock) = link.board_transport_lock() {
+            let _ = lock.clear_publication_dirty();
+        }
+        return primary;
     }
+    if dirty_marked {
+        return primary;
+    }
+    Error::WithHint {
+        source: Box::new(primary),
+        hint: "local publication state could not be cleared; do not run `bead board forget` \
+               without `--force` until `bead board sync` reconciles it"
+            .to_owned(),
+    }
+}
+
+fn invalidate_published_state(store: &BoardStore, binding: &BoardBinding) -> Result<(), Error> {
+    let cleanup_deadline = Deadline::after(STEP4_CLEANUP_TIMEOUT);
+    let ws_lock = store.lock_ws(cleanup_deadline, None)?;
+    verify_binding_unchanged(ws_lock.binding(), binding)?;
     let last_sync = BoardMeta::read(store.dir()).ok().and_then(|m| m.last_sync);
     let meta = BoardMeta {
         last_sync,
         published_state: Some(PublishedState::empty_for(ws_lock.binding())),
     };
-    let _ = ws_lock.write_meta(&meta);
+    ws_lock.write_meta(&meta)?;
+    Ok(())
 }
 
 pub(super) fn acknowledge_push_ok(
     store: &BoardStore,
+    link: &Link<'_>,
     binding: &BoardBinding,
     commit_published: &PublishedState,
 ) -> Result<(), Error> {
@@ -264,6 +290,9 @@ pub(super) fn acknowledge_push_ok(
         published_state: Some(commit_published.clone()),
     };
     ws_lock.write_meta(&meta)?;
+    if let Some(lock) = link.board_transport_lock() {
+        let _ = lock.clear_publication_dirty();
+    }
     Ok(())
 }
 

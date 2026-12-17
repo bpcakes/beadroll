@@ -325,17 +325,28 @@ mod tests {
     }
 
     #[test]
-    fn streaming_object_hasher_matches_one_shot_across_chunk_boundaries() {
-        let data: Vec<u8> = (0u8..=255).cycle().take(700).collect();
-        for format in [ObjectFormat::Sha1, ObjectFormat::Sha256] {
+    fn streaming_object_hasher_matches_independent_oracles_across_padding_boundaries() {
+        for len in 0usize..=200 {
+            let data: Vec<u8> = (0u8..=255).cycle().take(len).collect();
             for kind in [ObjectKind::Blob, ObjectKind::Commit, ObjectKind::Tree] {
-                let expected = object_id(kind, &data, format);
-                for chunk_size in [1, 7, 63, 64, 65, 199] {
-                    let mut hasher = ObjectHasher::new(kind, data.len() as u64, format);
-                    for chunk in data.chunks(chunk_size) {
-                        hasher.update(chunk);
+                let header = format!("{kind} {len}\0");
+                let expected_sha1 = hex(&sha1([header.as_bytes(), &data]));
+                let mut sha256_oracle = Sha256::new();
+                sha256_oracle.update(header.as_bytes());
+                sha256_oracle.update(&data);
+                let expected_sha256 = hex(&sha256_oracle.finalize());
+
+                for (format, expected) in [
+                    (ObjectFormat::Sha1, expected_sha1),
+                    (ObjectFormat::Sha256, expected_sha256),
+                ] {
+                    for chunk_size in [1, 7, 63, 64, 65] {
+                        let mut hasher = ObjectHasher::new(kind, len as u64, format);
+                        for chunk in data.chunks(chunk_size) {
+                            hasher.update(chunk);
+                        }
+                        assert_eq!(hasher.finish().as_str(), expected);
                     }
-                    assert_eq!(hasher.finish(), expected);
                 }
             }
         }

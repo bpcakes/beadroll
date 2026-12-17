@@ -177,7 +177,7 @@ fn keep_fetched_damage_decoy_commit_and_corrupt_oversized_manifest_rebuild_while
     assert!(p_commit.rebuilt.is_some());
 
     // 4. Local loose manifest blob replaced with a >256 KiB corrupt blob while root tree stays
-    // intact must be caught by fsck and self-heal via rebuild.
+    // intact must be caught by streaming hash verification and self-heal via rebuild.
     unpack_objects(&sync_git);
     let manifest_oid = plumbing_in(
         &remote,

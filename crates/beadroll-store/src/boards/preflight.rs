@@ -27,6 +27,17 @@ pub(super) fn ensure_no_recovery_artifacts(store_dir: &Path) -> Result<(), Error
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => return Err(IoError::at(&err, &uncertain).into()),
     }
+    let dirty = store_dir.join(layout::BOARD_PUBLICATION_DIRTY);
+    match std::fs::symlink_metadata(&dirty) {
+        Ok(_) => {
+            return Err(Error::Config(
+                "board publication state has not been reconciled after a remote change (publication-dirty); run `bead board sync` or pass `--force`"
+                    .to_owned(),
+            ));
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(IoError::at(&err, &dirty).into()),
+    }
     for entry in dir_entries(store_dir)? {
         let Some(name) = entry.file_name() else {
             continue;

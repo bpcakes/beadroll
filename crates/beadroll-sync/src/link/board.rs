@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
+use std::path::Path;
 
 use beadroll_core::board::{BoardManifest, is_valid_board_ref};
 use beadroll_core::id::ReplicaId;
@@ -7,9 +8,11 @@ use beadroll_git::{
     EndpointCheck, EndpointError, IoError, ObjectFormat, Oid, SshDefault, VerifiedEndpoint,
     board_local_damage, board_sync_env, local_damage, verify_detached_endpoint,
 };
-use beadroll_store::{BoardTransportLock, Endpoint, StagedBoardDir, Workspace, hex_token, layout};
+use beadroll_store::{
+    BoardTransportLock, Endpoint, Settings, StagedBoardDir, Workspace, hex_token, layout,
+};
 
-use super::board_publish::{check_sync_git_real_dir, ensure_bare_repo};
+use super::board_publish::ensure_bare_repo;
 use super::helpers::Helpers;
 use super::known::KnownObjects;
 use super::{JournalFormat, Link, LinkKind, SyncDirection};
@@ -45,6 +48,7 @@ pub(crate) struct BoardLinkState<'a> {
     pub(crate) verified: Option<VerifiedEndpoint>,
     pub(crate) validated_manifest: Option<(Oid, Oid, BoardManifest)>,
     pub(crate) last_push_format_mismatch: bool,
+    pub(crate) last_fetch_format_mismatch: bool,
 }
 
 pub(crate) struct StagedBoardLinkSpec<'a> {
@@ -71,10 +75,151 @@ struct BoardLinkSpec<'a> {
     policy: BoardManifestPolicy,
 }
 
+pub(crate) fn check_sync_git_real_dir(git_dir: &Path) -> Result<(), Error> {
+    let existed = match std::fs::symlink_metadata(git_dir) {
+        Ok(meta) if meta.file_type().is_dir() => true,
+        Ok(_) => {
+            return Err(Error::SyncRepoDamaged(format!(
+                "board sync cache {} is not a real directory",
+                git_dir.display()
+            )));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => return Err(IoError::at(&err, git_dir).into()),
+    };
+    if !existed {
+        return Ok(());
+    }
+    for forbidden in ["commondir", "gitdir"] {
+        let entry = git_dir.join(forbidden);
+        match std::fs::symlink_metadata(&entry) {
+            Ok(_) => {
+                return Err(Error::SyncRepoDamaged(format!(
+                    "board sync cache contains unexpected redirect file {}",
+                    entry.display()
+                )));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(IoError::at(&err, &entry).into()),
+        }
+    }
+    for file_part in [
+        "HEAD",
+        "config",
+        "packed-refs",
+        layout::JOURNAL_MEMO,
+        "refs/beads/remote",
+    ] {
+        let child = git_dir.join(file_part);
+        match std::fs::symlink_metadata(&child) {
+            Ok(meta) if meta.file_type().is_file() => {}
+            Ok(_) => {
+                return Err(Error::SyncRepoDamaged(format!(
+                    "board sync cache entry {} is not a regular file",
+                    child.display()
+                )));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(IoError::at(&err, &child).into()),
+        }
+    }
+    for dir_part in [
+        "objects",
+        "refs",
+        "objects/pack",
+        "refs/beads",
+        "refs/beads/fetch",
+    ] {
+        let child = git_dir.join(dir_part);
+        match std::fs::symlink_metadata(&child) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => {
+                return Err(Error::SyncRepoDamaged(format!(
+                    "board sync cache entry {} is not a real directory",
+                    child.display()
+                )));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(IoError::at(&err, &child).into()),
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn map_endpoint_error(error: EndpointError) -> Error {
     match error {
         EndpointError::Rejected(message) => Error::Store(beadroll_store::Error::Config(message)),
         EndpointError::Git(error) => error.into(),
+    }
+}
+
+fn map_board_endpoint_error(git_dir: &Path, error: EndpointError) -> Error {
+    match error {
+        EndpointError::Git(git_err) => {
+            let msg = git_err.to_string();
+            let sync_config = git_dir.join("config");
+            let sync_packed = git_dir.join("packed-refs");
+            if board_local_damage(&msg)
+                || msg.contains(sync_config.to_string_lossy().as_ref())
+                || msg.contains(sync_packed.to_string_lossy().as_ref())
+                || msg.contains("--local can only be used inside a git repository")
+                || msg.contains("not a git repository")
+            {
+                Error::SyncRepoDamaged(format!(
+                    "this machine's sync repository {} is damaged; it holds nothing that is not \
+                     also in events/ or on the remote, so bead makes it again (the damaged one is \
+                     kept beside it as sync.git.damaged-<time>); if this persists, delete it and \
+                     run the command again. git said: {msg}",
+                    git_dir.display()
+                ))
+            } else {
+                map_endpoint_error(EndpointError::Git(git_err))
+            }
+        }
+        other => map_endpoint_error(other),
+    }
+}
+
+fn quarantine_board_sync_git(git_dir: &Path, stamp_ns: i128) -> Result<(), Error> {
+    let aside = git_dir.with_file_name(format!("sync.git.damaged-{stamp_ns}"));
+    match std::fs::rename(git_dir, &aside) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(IoError::at(&err, &aside).into()),
+    }
+}
+
+pub(crate) fn verify_or_rebuild_board_sync_git(
+    settings: &Settings,
+    sync_git: &Path,
+    object_format: ObjectFormat,
+    remote_raw: &str,
+    expected_endpoint: &str,
+    ssh_command: Option<&str>,
+) -> Result<(), Error> {
+    let mut rebuilt = false;
+    loop {
+        let attempt = ensure_bare_repo(&settings.git, sync_git, object_format).and_then(|()| {
+            verify_detached_endpoint(
+                &settings.git,
+                sync_git,
+                OsStr::new(remote_raw),
+                EndpointCheck::Pinned { expected_endpoint },
+                ssh_command.map(OsStr::new),
+            )
+            .map(|verified| {
+                let _ = verified.finish();
+            })
+            .map_err(|error| map_board_endpoint_error(sync_git, error))
+        });
+        match attempt {
+            Ok(()) => return Ok(()),
+            Err(Error::SyncRepoDamaged(_)) if !rebuilt => {
+                rebuilt = true;
+                quarantine_board_sync_git(sync_git, settings.clock.real_ns())?;
+            }
+            Err(err) => return Err(err),
+        }
     }
 }
 
@@ -146,6 +291,7 @@ impl<'a> Link<'a> {
                 verified: None,
                 validated_manifest: None,
                 last_push_format_mismatch: false,
+                last_fetch_format_mismatch: false,
             })),
             direction: spec.direction,
             remote_name: String::new(),
@@ -188,7 +334,38 @@ impl<'a> Link<'a> {
     pub(super) fn is_local_damage(&self, said: &str) -> bool {
         match self.format() {
             JournalFormat::Tracker => local_damage(said),
-            JournalFormat::Board => board_local_damage(said),
+            JournalFormat::Board => {
+                if board_local_damage(said) {
+                    return true;
+                }
+                let packed = self.git_dir.join("packed-refs");
+                let packed_s = packed.to_string_lossy();
+                let config = self.git_dir.join("config");
+                let config_s = config.to_string_lossy();
+                said.lines().any(|line| {
+                    let line = line.trim_start();
+                    !line.starts_with("remote:")
+                        && !line.contains("upload-pack:")
+                        && (line.contains(packed_s.as_ref()) || line.contains(config_s.as_ref()))
+                })
+            }
+        }
+    }
+
+    pub(crate) fn take_board_format_mismatch(&mut self) -> bool {
+        match &mut self.kind {
+            LinkKind::Board(board) => std::mem::take(&mut board.last_fetch_format_mismatch),
+            LinkKind::Tracker { .. } => false,
+        }
+    }
+
+    pub(crate) fn board_transport_lock(&self) -> Option<&BoardTransportLock<'a>> {
+        match &self.kind {
+            LinkKind::Board(board) => match board.witness {
+                BoardTransportWitness::Installed(lock) => Some(lock),
+                BoardTransportWitness::Staged(_) => None,
+            },
+            LinkKind::Tracker { .. } => None,
         }
     }
 
@@ -271,19 +448,7 @@ impl<'a> Link<'a> {
             },
             ssh_command.as_deref().map(OsStr::new),
         )
-        .map_err(|error| match error {
-            EndpointError::Git(git_err) => {
-                let msg = git_err.to_string();
-                let sync_config = self.git_dir.join("config");
-                if board_local_damage(&msg) || msg.contains(sync_config.to_string_lossy().as_ref())
-                {
-                    self.damage(&msg)
-                } else {
-                    map_endpoint_error(EndpointError::Git(git_err))
-                }
-            }
-            other => map_endpoint_error(other),
-        })?;
+        .map_err(|error| map_board_endpoint_error(&self.git_dir, error))?;
         if self.env != verified.env {
             self.helpers.stop();
             self.env = verified.env.clone();

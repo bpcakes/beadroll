@@ -8,7 +8,7 @@ use beadroll_git::{IoError, Oid};
 use crate::boards::{BoardTransportLock, StagedBoardDir};
 use crate::error::Error;
 use crate::failpoint::Failpoints;
-use crate::fs::{read_keyed, write_cache_whole};
+use crate::fs::{read_keyed, read_keyed_regular, write_cache_whole};
 use crate::layout;
 use crate::workspace::Workspace;
 
@@ -163,7 +163,7 @@ impl Memo {
     }
 
     fn load_of(ws: &Workspace, wanted: &dyn Fn(&str) -> bool, partial: MemoRead) -> Memo {
-        let (data, key) = read_keyed(&memo_path(ws)).unwrap_or_default();
+        let (data, key) = read_keyed_regular(&memo_path(ws)).unwrap_or_default();
         let mut files = parse(&data, wanted).unwrap_or_default();
         settled(&mut files, key.map(|memo| memo.written()));
         Memo {

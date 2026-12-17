@@ -10,7 +10,7 @@ use beadroll_git::{
 };
 use beadroll_store::{Fired, hex_token, object_format};
 
-use super::{JournalFormat, Link, SyncDirection};
+use super::{JournalFormat, Link, LinkKind, SyncDirection};
 use crate::error::Error;
 
 const FETCH_REFS: &str = "refs/beads/fetch/";
@@ -21,6 +21,9 @@ impl Link<'_> {
     pub fn fetch(&mut self) -> Result<Option<Oid>, Error> {
         if let Some(Fired::Error(code)) = self.ws.settings.failpoints.hit("fetch.result") {
             return Err(Error::injected(code, "fetch.result"));
+        }
+        if let LinkKind::Board(board) = &mut self.kind {
+            board.last_fetch_format_mismatch = false;
         }
         self.helpers.before_fetch();
         self.prepare_repository()?;
@@ -146,7 +149,7 @@ impl Link<'_> {
         Ok(())
     }
 
-    fn fetch_failed(&self, stderr: &[u8]) -> Result<Option<Oid>, Error> {
+    fn fetch_failed(&mut self, stderr: &[u8]) -> Result<Option<Oid>, Error> {
         if found_nothing(stderr) {
             return Ok(None);
         }
@@ -172,13 +175,19 @@ impl Link<'_> {
             return Err(Error::RemoteDamaged(message));
         }
         if self.format() == JournalFormat::Board && board_object_format_mismatch(said) {
+            if let LinkKind::Board(board) = &mut self.kind {
+                board.last_fetch_format_mismatch = true;
+            }
             return Err(Error::Store(beadroll_store::Error::Config(format!(
                 "remote {url} uses a different Git object format than this bound board: {said}"
             ))));
         }
-        if self.is_local_damage(said)
-            || (self.format() == JournalFormat::Board && lost_to_other_fetch(said, FETCH_REFS))
-        {
+        let persistent_fetch_ref_damage = self.format() == JournalFormat::Board
+            && lost_to_other_fetch(said, FETCH_REFS)
+            && !said.contains("No space left on device")
+            && !said.contains("Read-only file system")
+            && !said.contains("Permission denied");
+        if self.is_local_damage(said) || persistent_fetch_ref_damage {
             return Err(self.damage(said));
         }
         Err(Error::RemoteUnreachable(format!(

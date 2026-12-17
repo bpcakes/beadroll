@@ -1,25 +1,21 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use beadroll_core::board::DEFAULT_BOARD_REF;
-use beadroll_core::code::Code;
 use beadroll_core::id::ReplicaId;
-use beadroll_git::{Cancel, Deadline, IoError, ObjectFormat};
-use beadroll_store::{BoardStore, BoardWsLock, ForceMode, ForgetTarget, forget_board, leave_alias};
+use beadroll_git::{Deadline, ObjectFormat};
+use beadroll_store::{BoardMeta, ForceMode, ForgetTarget, forget_board, leave_alias};
 use beadroll_test_support::{
     Gate, plumbing_in, raw_tree_entry_literal, replace_loose_object, unpack_objects,
 };
 
-use super::init::attach_created_board_hint;
 use super::tests_support::{
     TestDir, append_line, default_init_req, default_join_req, detached_settings, init_remote,
     init_sha1_checkout,
 };
 use super::*;
 use crate::error::Error;
-use crate::link::{MergeProgress, SyncDirection};
 
 fn commit_replica_segments(
     remote: &Path,
@@ -242,6 +238,13 @@ fn rebind_and_reattach_never_restore_obsolete_published_state_across_rollback_ra
     )
     .unwrap();
     assert!(reattached.reattached);
+    assert!(!reattached.warnings.is_empty());
+    let reattached_pub = BoardMeta::read(reattached.store.dir())
+        .unwrap()
+        .published_state
+        .unwrap();
+    assert!(reattached_pub.matches_binding(&reattached.binding));
+    assert!(reattached_pub.segments.is_empty());
     assert!(
         forget_board(
             &settings,
@@ -415,56 +418,4 @@ fn packed_refs_config_lock_fetch_ref_oversized_commit_and_symlink_cache_self_hea
         sentinel_cfg_before
     );
     assert!(!sentinel.join("refs/beads/remote").exists());
-}
-
-struct CancellingValidator(Arc<Cancel>);
-
-impl BoardValidator for CancellingValidator {
-    type State = ();
-
-    fn validate_after_merge(
-        &mut self,
-        _ws_lock: &BoardWsLock<'_>,
-        _direction: SyncDirection,
-        _progress: MergeProgress,
-    ) -> Result<(), Error> {
-        self.0.cancel();
-        Ok(())
-    }
-}
-
-#[test]
-fn unchanged_exchange_cancelled_during_validation_reports_confirmed_and_io_hint_keeps_strerror() {
-    let dir = TestDir::new();
-    let root = dir.path();
-    let checkout = init_sha1_checkout(root);
-    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
-    let home = root.join("home");
-    let settings = detached_settings(&home, &checkout, None);
-
-    init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
-    let cancel = Arc::new(Cancel::new().unwrap());
-    let mut c_settings = (*settings).clone();
-    c_settings.git = c_settings.git.with_deadline(
-        Deadline::after(Duration::from_secs(30)),
-        Arc::clone(&cancel),
-    );
-    let store = BoardStore::open_alias(Arc::new(c_settings), "company").unwrap();
-    let err = exchange_board(
-        &store,
-        &mut CancellingValidator(cancel),
-        None,
-        Deadline::Never,
-    )
-    .unwrap_err();
-    assert_eq!(err.publication, BoardPublication::Confirmed);
-    assert!(err.error.interrupted(), "{}", err.error);
-
-    let raw_io = std::io::Error::from_raw_os_error(13);
-    let expected = IoError::at(&raw_io, Path::new("/tmp/reg"));
-    let expected_strerror = expected.strerror.clone();
-    let hinted = attach_created_board_hint(beadroll_store::Error::Io(expected), DEFAULT_BOARD_REF);
-    assert_eq!(hinted.code(), Code::Io);
-    assert_eq!(hinted.os_error(), Some(expected_strerror.as_str()));
-    assert!(hinted.to_string().contains("bead board join"), "{hinted}");
 }
