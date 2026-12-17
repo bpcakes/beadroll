@@ -386,7 +386,7 @@ fn prepare_round<V: BoardValidator>(
         };
         ws_lock.write_meta(&meta)?;
         if let Some(lock) = link.board_transport_lock() {
-            lock.clear_publication_dirty()?;
+            let _ = lock.clear_publication_dirty();
         }
     }
     let built = link.build_board_tree(&tip)?;

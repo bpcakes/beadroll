@@ -8,7 +8,9 @@ use std::time::Duration;
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_git::{Cancel, Deadline, ObjectFormat};
 use beadroll_store::{BoardMeta, BoardStore, ForceMode, ForgetTarget, forget_board, layout};
-use beadroll_test_support::{Gate, plumbing_in, raw_tree_entry_literal};
+use beadroll_test_support::{
+    Gate, plumbing_in, raw_tree_entry_literal, replace_loose_object, unpack_objects,
+};
 
 use super::tests_support::{
     TestDir, append_line, default_init_req, detached_settings, init_remote, init_sha1_checkout,
@@ -70,15 +72,17 @@ fn oversized_replacement_commit_marks_publication_dirty_and_blocks_safe_forget()
             "publication-dirty must persist across failed pulls of oversized replacement commits"
         );
     }
+    let forget_err = forget_board(
+        &settings,
+        ForgetTarget::Alias("company"),
+        ForceMode::Safe,
+        Deadline::Never,
+        None,
+    )
+    .unwrap_err();
     assert!(
-        forget_board(
-            &settings,
-            ForgetTarget::Alias("company"),
-            ForceMode::Safe,
-            Deadline::Never,
-            None,
-        )
-        .is_err()
+        forget_err.to_string().contains("publication-dirty"),
+        "{forget_err}"
     );
 }
 
@@ -133,7 +137,7 @@ fn cancelled_push_ack_rollback_to_cached_ref_with_ws_lock_timeout_blocks_safe_fo
     let err = pull_board(
         &store_pull,
         &mut NoopBoardValidator,
-        Deadline::after(Duration::from_millis(50)),
+        Deadline::after(Duration::from_millis(250)),
     )
     .unwrap_err();
     assert!(err.interrupted(), "{err}");
@@ -145,15 +149,17 @@ fn cancelled_push_ack_rollback_to_cached_ref_with_ws_lock_timeout_blocks_safe_fo
             .exists(),
         "fresh fetch must mark publication-dirty even when tip equals cached refs/beads/remote"
     );
+    let forget_err = forget_board(
+        &settings,
+        ForgetTarget::Alias("company"),
+        ForceMode::Safe,
+        Deadline::Never,
+        None,
+    )
+    .unwrap_err();
     assert!(
-        forget_board(
-            &settings,
-            ForgetTarget::Alias("company"),
-            ForceMode::Safe,
-            Deadline::Never,
-            None,
-        )
-        .is_err()
+        forget_err.to_string().contains("publication-dirty"),
+        "{forget_err}"
     );
 }
 
@@ -195,20 +201,45 @@ fn dirty_marker_eio_falls_back_to_meta_invalidation_and_annotates_double_failure
             .is_some_and(|p| p.segments.is_empty()),
         "meta.json published_state must be cleared on publication-dirty EIO fallback"
     );
+    let forget_err = forget_board(
+        &settings,
+        ForgetTarget::Alias("company"),
+        ForceMode::Safe,
+        Deadline::Never,
+        None,
+    )
+    .unwrap_err();
     assert!(
-        forget_board(
-            &settings,
-            ForgetTarget::Alias("company"),
-            ForceMode::Safe,
-            Deadline::Never,
-            None,
-        )
-        .is_err()
+        forget_err.to_string().contains("unpublished"),
+        "{forget_err}"
     );
 
-    // 2. When both publication-dirty and meta.json fail with EIO, attach safe recovery guidance.
+    // 2. Isolate double EIO on a fresh store whose meta.json still has populated published_state.
+    let remote2 = init_remote(root, "origin2", ObjectFormat::Sha1);
+    let home2 = root.join("home2");
+    let settings2 = detached_settings(&home2, &checkout, None);
+    let init2 = init_board(
+        Arc::clone(&settings2),
+        default_init_req(&remote2, &checkout),
+    )
+    .unwrap();
+    append_line(&init2.store, r#"{"v":2,"id":"double-eio-populated"}"#);
+    exchange_board(&init2.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
+    assert!(
+        !BoardMeta::read(init2.store.dir())
+            .unwrap()
+            .published_state
+            .unwrap()
+            .segments
+            .is_empty()
+    );
+    plumbing_in(
+        &remote2,
+        &["update-ref", DEFAULT_BOARD_REF, init2.tip.as_str()],
+        None,
+    );
     let both_settings = detached_settings(
-        &home,
+        &home2,
         &checkout,
         Some("atomic-write:publication-dirty=errno(EIO);atomic-write:meta.json=errno(EIO)"),
     );
@@ -225,6 +256,14 @@ fn dirty_marker_eio_falls_back_to_meta_invalidation_and_annotates_double_failure
         }
         other => panic!("expected Error::WithHint, got {other}"),
     }
+    assert!(
+        !BoardMeta::read(init2.store.dir())
+            .unwrap()
+            .published_state
+            .unwrap()
+            .segments
+            .is_empty()
+    );
 }
 
 #[test]
@@ -273,6 +312,18 @@ fn non_directory_refs_parents_and_object_store_redirects_self_heal_via_rebuild()
     make_fifo(&sync_git.join("shallow"));
     let p_shallow = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
     assert!(p_shallow.rebuilt.is_some());
+
+    std::fs::create_dir_all(sync_git.join("info")).unwrap();
+    std::fs::write(sync_git.join("info/grafts"), b"0000\n").unwrap();
+    let p_grafts = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
+    assert!(p_grafts.rebuilt.is_some());
+
+    // 5. mark_publication_dirty never recreates a retired store directory.
+    let tlock = init.store.lock_transport(Deadline::Never, None).unwrap();
+    let store_dir = init.store.dir().to_path_buf();
+    std::fs::remove_dir_all(&store_dir).unwrap();
+    assert!(tlock.mark_publication_dirty().is_err());
+    assert!(!store_dir.exists());
 }
 
 #[test]
@@ -340,14 +391,105 @@ fn type_confused_non_blob_manifest_returns_remote_damaged_and_blocks_safe_forget
 
     let err = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
     assert!(matches!(err, Error::RemoteDamaged(_)), "{err}");
+    let forget_err = forget_board(
+        &settings,
+        ForgetTarget::Alias("company"),
+        ForceMode::Safe,
+        Deadline::Never,
+        None,
+    )
+    .unwrap_err();
     assert!(
-        forget_board(
-            &settings,
-            ForgetTarget::Alias("company"),
-            ForceMode::Safe,
-            Deadline::Never,
+        forget_err.to_string().contains("unpublished"),
+        "{forget_err}"
+    );
+}
+
+#[test]
+fn exchange_cancel_after_fetch_marks_dirty_and_oversized_corrupt_subtree_self_heals() {
+    let dir = TestDir::new();
+    let root = dir.path();
+    let checkout = init_sha1_checkout(root);
+    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
+    let home = root.join("home");
+    let settings = detached_settings(&home, &checkout, None);
+
+    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    append_line(&init.store, r#"{"v":2,"id":"before-after-fetch-cancel"}"#);
+    let ex = exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
+
+    // 1. Corrupt a cached replica subtree loose object in sync.git with a mismatched >96 MiB
+    // blob so walk_board_tip must stream-verify and self-heal instead of returning GitError.
+    let sync_git = init.store.sync_git_dir();
+    unpack_objects(&sync_git);
+    let rep_tree = plumbing_in(
+        &sync_git,
+        &[
+            "rev-parse",
+            &format!("{}:events/{}", ex.tip, init.binding.replica),
+        ],
+        None,
+    );
+    let oversized = vec![0u8; 97 * 1024 * 1024];
+    let big_oid = plumbing_in(
+        &sync_git,
+        &["hash-object", "-w", "-t", "blob", "--stdin"],
+        Some(&oversized),
+    );
+    replace_loose_object(&sync_git, rep_tree.trim(), big_oid.trim());
+    let healed = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
+    assert!(healed.rebuilt.is_some());
+
+    // 2. Roll back remote, then cancel Exchange right after fetch succeeds (fetch.fetched gate):
+    // publication-dirty must already be on disk BEFORE after_fetch / fetch.fetched.
+    plumbing_in(
+        &remote,
+        &["update-ref", DEFAULT_BOARD_REF, init.tip.as_str()],
+        None,
+    );
+    let cancel = Arc::new(Cancel::new().unwrap());
+    let gate = Gate::from_path(root.join("fetch-fetched-cancel"));
+    let fp = gate.at("fetch.fetched");
+    let mut settings_mut = (*detached_settings(&home, &checkout, Some(&fp))).clone();
+    settings_mut.git = settings_mut.git.with_deadline(
+        Deadline::after(Duration::from_secs(30)),
+        Arc::clone(&cancel),
+    );
+    let cancel_store = BoardStore::open_alias(Arc::new(settings_mut), "company").unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let done_bg = Arc::clone(&done);
+    let handle = std::thread::spawn(move || {
+        let res = exchange_board(
+            &cancel_store,
+            &mut NoopBoardValidator,
             None,
-        )
-        .is_err()
+            Deadline::Never,
+        );
+        done_bg.store(true, Ordering::SeqCst);
+        res
+    });
+    gate.meet(&|| done.load(Ordering::SeqCst), || {
+        cancel.cancel();
+    })
+    .expect("exchange missed fetch.fetched gate");
+    let fail = handle.join().unwrap().unwrap_err();
+    assert!(fail.error.interrupted(), "{}", fail.error);
+    assert!(
+        init.store
+            .dir()
+            .join(layout::BOARD_PUBLICATION_DIRTY)
+            .exists()
+    );
+    let forget_err = forget_board(
+        &settings,
+        ForgetTarget::Alias("company"),
+        ForceMode::Safe,
+        Deadline::Never,
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        forget_err.to_string().contains("publication-dirty"),
+        "{forget_err}"
     );
 }

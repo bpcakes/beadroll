@@ -1,20 +1,17 @@
 use std::collections::BTreeMap;
-use std::io;
 use std::path::Path;
 
 use beadroll_core::board::{is_valid_board_ref, is_valid_board_workspace};
 use beadroll_core::json::{self, Format, Object, Value};
-use beadroll_git::{IoError, Oid};
-use rustix::fs::AtFlags;
+use beadroll_git::Oid;
 
 use super::binding::BoardBinding;
 use super::io::{
-    MAX_BOARD_META_BYTES, PreparedBoardFile, encode_u64, has_control, open_existing_dir_nofollow,
-    optional_str, read_regular_json, require_str, require_u64, write_existing_atomic,
+    MAX_BOARD_META_BYTES, PreparedBoardFile, encode_u64, has_control, optional_str,
+    read_regular_json, remove_existing_atomic, require_str, require_u64, write_existing_atomic,
 };
 use crate::error::Error;
 use crate::failpoint::Failpoints;
-use crate::fs::flush_dir;
 use crate::layout;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -327,12 +324,6 @@ impl UncertainPush {
     }
 
     pub(super) fn clear_existing(store_dir: &Path, failpoints: &Failpoints) -> Result<(), Error> {
-        let dir_fd = open_existing_dir_nofollow(store_dir)?;
-        let path = store_dir.join(layout::BOARD_UNCERTAIN_PUSH);
-        match rustix::fs::unlinkat(&dir_fd, layout::BOARD_UNCERTAIN_PUSH, AtFlags::empty()) {
-            Ok(()) => flush_dir(store_dir, Some(&dir_fd), &path, failpoints),
-            Err(rustix::io::Errno::NOENT) => Ok(()),
-            Err(err) => Err(IoError::at(&io::Error::from(err), &path).into()),
-        }
+        remove_existing_atomic(store_dir, layout::BOARD_UNCERTAIN_PUSH, failpoints)
     }
 }

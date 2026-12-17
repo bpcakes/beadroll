@@ -80,24 +80,21 @@ impl BoardTransportLock<'_> {
     }
 
     pub fn mark_publication_dirty(&self) -> Result<(), Error> {
-        let path = self.store.dir().join(layout::BOARD_PUBLICATION_DIRTY);
-        crate::fs::write_atomic(
-            &path,
+        io::write_existing_atomic(
+            self.store.dir(),
+            layout::BOARD_PUBLICATION_DIRTY,
             b"",
-            crate::fs::FileMode::Private,
+            64,
             &self.store.workspace().settings.failpoints,
-        )?;
-        Ok(())
+        )
     }
 
     pub fn clear_publication_dirty(&self) -> Result<(), Error> {
-        let path = self.store.dir().join(layout::BOARD_PUBLICATION_DIRTY);
-        match std::fs::remove_file(&path) {
-            Ok(()) => crate::fs::flush_parent(&path, &self.store.workspace().settings.failpoints)?,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(beadroll_git::IoError::at(&err, &path).into()),
-        }
-        Ok(())
+        io::remove_existing_atomic(
+            self.store.dir(),
+            layout::BOARD_PUBLICATION_DIRTY,
+            &self.store.workspace().settings.failpoints,
+        )
     }
 }
 

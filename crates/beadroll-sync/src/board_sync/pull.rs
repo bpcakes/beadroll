@@ -342,7 +342,7 @@ fn pull_board_once<V: BoardValidator>(
         };
         ws_lock.write_meta(&meta)?;
         if let Some(lock) = link.board_transport_lock() {
-            lock.clear_publication_dirty()?;
+            let _ = lock.clear_publication_dirty();
         }
         validated_state =
             validator.validate_after_merge(&ws_lock, SyncDirection::PullOnly, acc.progress)?;

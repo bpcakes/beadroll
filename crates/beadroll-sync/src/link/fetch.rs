@@ -50,14 +50,19 @@ impl Link<'_> {
             attempt += 1;
         };
         let nothing = !proc.success() && found_nothing(&proc.stderr);
+        if proc.success() {
+            self.mark_board_fetched_dirty()?;
+        }
         if (proc.success() || nothing) && self.direction == SyncDirection::Exchange {
+            if nothing && self.format() == JournalFormat::Board {
+                return Ok(None);
+            }
             self.helpers.after_fetch()?;
         }
         if !proc.success() {
             return self.fetch_failed(&proc.stderr);
         }
         self.ws.settings.failpoints.hit("fetch.fetched");
-        self.mark_board_fetched_dirty()?;
         let tip = self.fetched_tip(&mine)?;
         self.keep_fetched(&tip, &mine)?;
         match self.format() {

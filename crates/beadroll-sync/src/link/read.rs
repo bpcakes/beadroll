@@ -196,6 +196,9 @@ impl Link<'_> {
     }
 
     pub(super) fn walk_tip(&mut self, tip: &Oid) -> Result<TreeListing, Error> {
+        if self.format() == JournalFormat::Board {
+            return self.walk_board_tip(tip);
+        }
         match list_tree_with_subtrees(&mut self.helpers.objects, tip) {
             Ok(listing) => return Ok(listing),
             Err(WalkError::Read(error)) => allow_fallback(error)?,
@@ -347,7 +350,7 @@ impl Link<'_> {
         }
     }
 
-    fn read_object_bounded(
+    pub(super) fn read_object_bounded(
         &self,
         tip: &Oid,
         sha: &Oid,

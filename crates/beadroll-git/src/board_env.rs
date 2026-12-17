@@ -152,6 +152,7 @@ pub fn board_sync_env(
     set("GIT_DIR", git_dir.as_os_str());
     for (name, value) in [
         ("GIT_TERMINAL_PROMPT", "0"),
+        ("GIT_NO_REPLACE_OBJECTS", "1"),
         ("LC_ALL", "C"),
         ("GIT_AUTHOR_NAME", "bead"),
         ("GIT_AUTHOR_EMAIL", "bead@localhost"),

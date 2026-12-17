@@ -273,6 +273,7 @@ impl<'a> Link<'a> {
             board.validated_manifest = None;
             board.last_push_format_mismatch = false;
             board.last_fetch_format_mismatch = false;
+            board.last_fetch_dirty = BoardFetchDirtyState::Untouched;
         }
     }
 

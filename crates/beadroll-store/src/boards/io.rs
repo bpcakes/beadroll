@@ -300,6 +300,20 @@ pub(super) fn write_existing_atomic(
     committed.flush(failpoints)
 }
 
+pub(super) fn remove_existing_atomic(
+    dir: &Path,
+    file_name: &str,
+    failpoints: &Failpoints,
+) -> Result<(), Error> {
+    let dir_fd = open_existing_dir_nofollow(dir)?;
+    let path = dir.join(file_name);
+    match rustix::fs::unlinkat(&dir_fd, file_name, AtFlags::empty()) {
+        Ok(()) => flush_dir(dir, Some(&dir_fd), &path, failpoints),
+        Err(rustix::io::Errno::NOENT) => Ok(()),
+        Err(err) => Err(IoError::at(&io::Error::from(err), &path).into()),
+    }
+}
+
 pub(super) fn remove_children_except(dir: &Path, keep_name: &OsStr) {
     let Ok(entries) = dir_entries(dir) else {
         return;

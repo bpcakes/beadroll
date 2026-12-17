@@ -28,6 +28,7 @@ pub(crate) fn check_sync_git_real_dir(git_dir: &Path) -> Result<(), Error> {
     // Check directories strictly parent-before-child so a regular file at a parent path (e.g.
     // `refs` or `refs/beads`) reports SyncRepoDamaged instead of ENOTDIR on nested children.
     for dir_part in [
+        "info",
         "objects",
         "objects/pack",
         "objects/info",
@@ -58,6 +59,7 @@ pub(crate) fn check_sync_git_real_dir(git_dir: &Path) -> Result<(), Error> {
         "commondir",
         "gitdir",
         "shallow",
+        "info/grafts",
         "objects/info/alternates",
         "objects/info/http-alternates",
     ] {
