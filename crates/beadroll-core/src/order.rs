@@ -107,18 +107,13 @@ impl Recent {
         prior: Option<usize>,
         out: &mut Vec<EventIndex>,
     ) {
-        if let [dep] = deps {
-            let found = if let Some(at) = prior {
-                let found = resolve_at(events, dep, at);
-                if found == Some(at) {
-                    self.misses = self.misses.saturating_sub(1);
-                } else {
-                    self.misses += 1;
-                }
-                found
+        if let (Some(at), [dep]) = (prior, deps) {
+            let found = resolve_at(events, dep, at);
+            if found == Some(at) {
+                self.misses = self.misses.saturating_sub(1);
             } else {
-                events.get_index_of(dep)
-            };
+                self.misses += 1;
+            }
             if let Some(at) = found {
                 out.push(EventIndex::from_index(at));
             }
@@ -253,15 +248,16 @@ impl Order {
             }
         });
         let mut recent = Recent::new(journal.order().len());
+        let quarantined = journal.quarantined();
         for (index, event) in events.values().enumerate() {
             causes.starts.push(causes.items.len());
-            let listed = journal.quarantined().contains_key(&event.id());
-            let deps = if listed {
-                settled_deps(journal, event)
+            let settled;
+            let deps = if !quarantined.is_empty() && quarantined.contains_key(&event.id()) {
+                settled = settled_deps(journal, event);
+                &settled[..]
             } else {
-                Vec::new()
+                event.deps()
             };
-            let deps = if listed { &deps[..] } else { event.deps() };
             if let Some(count) = waiting.get_mut(index) {
                 *count = i64::try_from(deps.len()).unwrap_or(i64::MAX);
             }
