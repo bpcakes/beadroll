@@ -59,13 +59,11 @@ impl Link<'_> {
         object: Option<&str>,
         read: &Output,
     ) -> Result<Option<String>, Error> {
-        let said = String::from_utf8_lossy(&read.stderr);
-        let said = strip(&said);
-        if self.format() == JournalFormat::Board
-            && super::board::is_board_local_fs_error(&self.git_dir, said)
-        {
+        if self.is_board_local_fs_output(read) {
             return Ok(None);
         }
+        let said = String::from_utf8_lossy(&read.stderr);
+        let said = strip(&said);
         if self.is_local_damage(said) {
             return Ok(Some(said.to_owned()));
         }
@@ -75,6 +73,9 @@ impl Link<'_> {
             return Ok(Some(unreadable));
         }
         let present = self.run(&[OsStr::new("cat-file"), "-e".as_ref(), tip.as_ref()])?;
+        if !present.success() && self.is_board_local_fs_output(&present) {
+            return Ok(None);
+        }
         if tip_missing(&present) {
             return Ok(Some(format!("the fetched commit {tip} is missing")));
         }
@@ -96,6 +97,9 @@ impl Link<'_> {
         .map(OsStr::new);
         let listed = self.run(&args)?;
         if !listed.success() {
+            if self.is_board_local_fs_output(&listed) {
+                return Ok(None);
+            }
             return Ok(walk_failed(&listed));
         }
         let listed = String::from_utf8_lossy(&listed.stdout);

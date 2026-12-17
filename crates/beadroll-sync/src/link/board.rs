@@ -43,7 +43,7 @@ pub(super) fn is_board_local_fs_error(git_dir: &Path, said: &str) -> bool {
         if line.starts_with("remote:") || line.contains("upload-pack:") {
             return false;
         }
-        // Only classify Git's own diagnostics (direct stderr or wrapped `git ... failed:`),
+        // Only classify Git's own diagnostics (direct stderr or wrapped `git <cmd>:`),
         // never SSH client output such as `ssh:` or `update_known_hosts:`.
         let is_git_line = line.starts_with("fatal:")
             || line.starts_with("error:")
@@ -221,6 +221,14 @@ impl<'a> Link<'a> {
                 .map(|(_, oid, _)| oid),
             LinkKind::Tracker { .. } => None,
         }
+    }
+
+    pub(super) fn is_board_local_fs_output(&self, out: &beadroll_git::Output) -> bool {
+        if self.format() != JournalFormat::Board {
+            return false;
+        }
+        let said = String::from_utf8_lossy(&out.stderr);
+        is_board_local_fs_error(&self.git_dir, beadroll_core::text::strip(&said))
     }
 
     pub(super) fn is_local_damage(&self, said: &str) -> bool {

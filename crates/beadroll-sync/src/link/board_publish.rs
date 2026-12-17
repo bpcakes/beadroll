@@ -166,8 +166,13 @@ impl Link<'_> {
                     if desc_ok.killed()
                         || super::board::is_board_local_fs_error(&self.git_dir, desc_said)
                     {
+                        let detail = if desc_said.is_empty() {
+                            said
+                        } else {
+                            desc_said
+                        };
                         return Err(Error::GitError(format!(
-                            "git merge-base --is-ancestor failed: {said}"
+                            "git merge-base --is-ancestor failed: {detail}"
                         )));
                     }
                     return Err(self.damage(&format!(
