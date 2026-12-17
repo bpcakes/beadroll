@@ -1,0 +1,252 @@
+use std::os::unix::fs::MetadataExt as _;
+
+use beadroll_core::board::{BOARD_MAX_EVENT_BYTES, DEFAULT_BOARD_REF, OldSegmentTruncate};
+use beadroll_core::id::ReplicaId;
+use beadroll_git::{Deadline, ObjectFormat};
+
+use super::tests::{install_board, test_settings, test_settings_with_failpoints};
+use super::*;
+use crate::error::Error;
+use crate::layout;
+
+#[test]
+fn board_append_validates_repairs_bounded_tail_and_rotates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut base = (*test_settings(tmp.path())).clone();
+    base.rotate_bytes = 24;
+    let settings = std::sync::Arc::new(base);
+    let (binding, store) = install_board(
+        &settings,
+        "board-0195a3f1abcd",
+        DEFAULT_BOARD_REF,
+        ObjectFormat::Sha1,
+        &BoardMeta::default(),
+        "team",
+        SetDefault::MakeDefaultIfFirst,
+    );
+
+    let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
+    // Reject missing LF, embedded LF, and oversized lines before touching disk.
+    assert!(matches!(
+        append_board_events_locked(&ws_lock, &[b"{}".to_vec()]),
+        Err(Error::Validation(_))
+    ));
+    assert!(matches!(
+        append_board_events_locked(&ws_lock, &[b"{}\n{}\n".to_vec()]),
+        Err(Error::Validation(_))
+    ));
+    let mut oversized = vec![b'a'; BOARD_MAX_EVENT_BYTES];
+    oversized.push(b'\n');
+    assert!(matches!(
+        append_board_events_locked(&ws_lock, &[oversized]),
+        Err(Error::Validation(_))
+    ));
+
+    let seg1 = append_board_events_locked(&ws_lock, &[b"{\"k\":1}\n".to_vec()]).unwrap();
+    assert!(seg1.ends_with("000001.jsonl"));
+    assert_eq!(std::fs::metadata(&seg1).unwrap().mode() & 0o777, 0o600);
+
+    // Inject a torn tail; next board append repairs via bounded classifier and keeps valid prefix.
+    std::fs::write(&seg1, b"{\"k\":1}\n{\"broken\":").unwrap();
+    let seg_after =
+        append_board_events_locked(&ws_lock, &[b"{\"k\":2,\"pad\":\"0123456789\"}\n".to_vec()])
+            .unwrap();
+    assert_eq!(seg_after, seg1);
+    let content = std::fs::read(&seg1).unwrap();
+    assert_eq!(content, b"{\"k\":1}\n{\"k\":2,\"pad\":\"0123456789\"}\n");
+    let seg_dir = store
+        .dir()
+        .join(layout::EVENTS)
+        .join(binding.replica.as_str());
+    let has_torn = std::fs::read_dir(&seg_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().contains(".torn-"));
+    assert!(has_torn, "torn tail should be archived");
+
+    // Next append rotates because seg1 >= rotate_bytes (24).
+    let seg2 = append_board_events_locked(&ws_lock, &[b"{\"k\":3}\n".to_vec()]).unwrap();
+    assert!(seg2.ends_with("000002.jsonl"));
+}
+
+#[test]
+fn uncommitted_rekey_staging_is_cleaned_on_next_ws_lock_without_mutating_events() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = test_settings(tmp.path());
+    let (binding, store) = install_board(
+        &settings,
+        "board-0195a3f1abcd",
+        DEFAULT_BOARD_REF,
+        ObjectFormat::Sha1,
+        &BoardMeta::default(),
+        "team",
+        SetDefault::MakeDefaultIfFirst,
+    );
+    let new_replica = ReplicaId::parse("11223344").unwrap();
+    let line = b"{\"v\":2}\n".to_vec();
+
+    let stage_dir = {
+        let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
+        stage_rekey_locked(
+            &ws_lock,
+            &RekeyStageSpec {
+                new_replica,
+                next_binding_epoch: binding.binding_epoch + 1,
+                archive_stamp: 1_700_000_000_000_000_000,
+                clear_uncertain_push: RekeyClearUncertain::Keep,
+                reemitted_lines: std::slice::from_ref(&line),
+                quarantine: &[],
+                truncate_old: &[],
+                remove_old: &[],
+            },
+        )
+        .unwrap()
+        .expect("staged dir")
+    };
+    assert!(stage_dir.is_dir());
+
+    // Simulate crash BEFORE binding.json swap: next lock_ws cleans uncommitted staging dir.
+    let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
+    assert_eq!(ws_lock.binding().replica, binding.replica);
+    assert!(!stage_dir.exists());
+    assert!(
+        !store
+            .dir()
+            .join(layout::EVENTS)
+            .join(new_replica.as_str())
+            .exists()
+    );
+}
+
+#[test]
+fn committed_rekey_resumes_idempotently_after_mid_promotion_and_before_cleanup_crashes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = test_settings_with_failpoints(
+        tmp.path(),
+        Some("rekey.after-promote-segments@nth(1)=error(IO);rekey.before-cleanup@nth(1)=error(IO)"),
+    );
+    let (binding, store) = install_board(
+        &settings,
+        "board-0195a3f1abcd",
+        DEFAULT_BOARD_REF,
+        ObjectFormat::Sha1,
+        &BoardMeta::default(),
+        "team",
+        SetDefault::MakeDefaultIfFirst,
+    );
+    let old_replica = binding.replica;
+    let new_replica = ReplicaId::parse("22334455").unwrap();
+    let old_dir = store.dir().join(layout::EVENTS).join(old_replica.as_str());
+    std::fs::create_dir_all(&old_dir).unwrap();
+    let kept_prefix = b"{\"keep\":1}\n";
+    let dropped_suffix = b"{\"drop\":2}\n";
+    let mut seg1_bytes = kept_prefix.to_vec();
+    seg1_bytes.extend_from_slice(dropped_suffix);
+    std::fs::write(old_dir.join("000001.jsonl"), &seg1_bytes).unwrap();
+    std::fs::write(old_dir.join("000002.jsonl"), b"{\"drop\":3}\n").unwrap();
+
+    let reemitted = b"{\"reemitted\":1}\n".to_vec();
+    let quarantine = StagedQuarantineFile {
+        file_name: "000001.jsonl.fork-99-quarantined".to_owned(),
+        bytes: b"{\"vanished\":1}\n".to_vec(),
+    };
+    let stage_dir = {
+        let mut tlock = store.lock_transport(Deadline::Never, None).unwrap();
+        let mut ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
+        let staged = stage_rekey_locked(
+            &ws_lock,
+            &RekeyStageSpec {
+                new_replica,
+                next_binding_epoch: binding.binding_epoch + 1,
+                archive_stamp: 99,
+                clear_uncertain_push: RekeyClearUncertain::Keep,
+                reemitted_lines: std::slice::from_ref(&reemitted),
+                quarantine: std::slice::from_ref(&quarantine),
+                truncate_old: &[OldSegmentTruncate {
+                    file: "000001.jsonl".to_owned(),
+                    keep_len: kept_prefix.len() as u64,
+                    orig_len: seg1_bytes.len() as u64,
+                }],
+                remove_old: &["000002.jsonl".to_owned()],
+            },
+        )
+        .unwrap()
+        .expect("staged dir");
+
+        let mut next = binding;
+        next.replica = new_replica;
+        next.binding_epoch += 1;
+        ws_lock.replace_binding(&mut tlock, next).unwrap();
+        staged
+    };
+
+    // Crash 1: fails right after promoting segments/.
+    assert!(store.lock_ws(Deadline::Never, None).is_err());
+    assert!(stage_dir.is_dir());
+    let new_seg = store
+        .dir()
+        .join(layout::EVENTS)
+        .join(new_replica.as_str())
+        .join("000001.jsonl");
+    assert_eq!(std::fs::read(&new_seg).unwrap(), reemitted);
+
+    // Crash 2: resumes past already-promoted segments, applies quarantine + truncate/remove, fails before cleanup.
+    assert!(store.lock_ws(Deadline::Never, None).is_err());
+    assert!(stage_dir.is_dir());
+    assert_eq!(
+        std::fs::read(old_dir.join("000001.jsonl")).unwrap(),
+        kept_prefix
+    );
+    assert_eq!(
+        std::fs::read(old_dir.join("000001.jsonl.fork-99")).unwrap(),
+        dropped_suffix
+    );
+    assert!(!old_dir.join("000002.jsonl").exists());
+    assert_eq!(
+        std::fs::read(old_dir.join("000002.jsonl.fork-99")).unwrap(),
+        b"{\"drop\":3}\n"
+    );
+    assert_eq!(
+        std::fs::read(old_dir.join(&quarantine.file_name)).unwrap(),
+        quarantine.bytes
+    );
+
+    // Final open completes cleanup idempotently.
+    let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
+    assert_eq!(ws_lock.binding().replica, new_replica);
+    assert!(!stage_dir.exists());
+    assert_eq!(std::fs::read(&new_seg).unwrap(), reemitted);
+}
+
+#[test]
+fn load_board_projection_locked_report_surfaces_cache_write_failure_without_losing_projection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut base = (*test_settings(tmp.path())).clone();
+    base.build = Some("test-build".to_owned());
+    let settings = std::sync::Arc::new(base);
+    let (_binding, store) = install_board(
+        &settings,
+        "board-0195a3f1abcd",
+        DEFAULT_BOARD_REF,
+        ObjectFormat::Sha1,
+        &BoardMeta::default(),
+        "team",
+        SetDefault::MakeDefaultIfFirst,
+    );
+
+    // Replace board-projection with a directory so cache write fails cleanly.
+    std::fs::create_dir(board_projection_path(&store)).unwrap();
+    let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
+    append_board_events_locked(
+        &ws_lock,
+        &[b"{\"v\":2,\"id\":\"01950000-0001-7000-8000-000000000001\",\"replica\":\"a1b2c3d4\",\"deps\":[],\"actor\":{\"name\":\"alice\"},\"op\":\"thread_open\",\"target\":\"01950000-0001-7000-8000-000000000001\",\"data\":{\"channel\":\"alpha\",\"body\":\"hi\",\"kind\":\"fyi\"}}\n".to_vec()],
+    )
+    .unwrap();
+
+    let (proj, cache_err) = load_board_projection_locked_report(&ws_lock).unwrap();
+    assert_eq!(proj.threads().len(), 1);
+    assert!(
+        cache_err.is_some(),
+        "expected cache save error to be reported"
+    );
+}

@@ -227,7 +227,7 @@ pub(super) fn seed_contradicts_published_state(
         .any(|(path, digest)| remote_oids.get(path.as_str()) != Some(&&digest.oid)))
 }
 
-pub(super) fn prune_contradicted_published_state(
+pub(crate) fn prune_contradicted_published_state(
     store_dir: &Path,
     ws_lock: &BoardWsLock<'_>,
     binding: &BoardBinding,

@@ -21,14 +21,14 @@ const OWN_BOARD_FORK: &str = "this machine's board journal differs from the publ
                               run `bead board rekey` to mint a fresh store replica identity.";
 
 #[derive(Default)]
-pub(super) struct BoardMergeAcc {
-    pub(super) pulled: i64,
-    pub(super) progress: MergeProgress,
-    pub(super) forks: Vec<String>,
+pub(crate) struct BoardMergeAcc {
+    pub(crate) pulled: i64,
+    pub(crate) progress: MergeProgress,
+    pub(crate) forks: Vec<String>,
 }
 
-pub(super) struct BoardMergeResult {
-    pub(super) published_state: PublishedState,
+pub(crate) struct BoardMergeResult {
+    pub(crate) published_state: PublishedState,
     pub(super) remote_lines: BTreeMap<String, usize>,
 }
 
@@ -372,7 +372,7 @@ fn collect_remote_segments<'a>(
     Ok(remote_by_replica)
 }
 
-pub(super) fn merge_board_segments(
+pub(crate) fn merge_board_segments(
     link: &mut Link<'_>,
     tip: &Oid,
     binding: &BoardBinding,

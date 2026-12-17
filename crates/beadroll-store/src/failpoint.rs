@@ -8,7 +8,7 @@ use beadroll_core::code::Code;
 
 use crate::error::Error;
 
-pub(crate) const POINTS: [&str; 30] = [
+pub(crate) const POINTS: [&str; 35] = [
     "ownership.before-publish",
     "ownership.before-transaction",
     "ownership.after-publish-ok",
@@ -39,6 +39,11 @@ pub(crate) const POINTS: [&str; 30] = [
     "recap.before-save",
     "lock.wait",
     "clock",
+    "rekey.before-commit",
+    "rekey.after-commit",
+    "rekey.after-promote-segments",
+    "rekey.before-cleanup",
+    "board.after-append",
 ];
 
 const PAUSE_LIMIT: Duration = Duration::from_secs(300);
@@ -300,7 +305,14 @@ fn allowed(point: &str, action: &Action) -> Result<(), String> {
         Action::FailReply => point == "push.reply",
         Action::Error(_) => matches!(
             point,
-            "publish.result" | "fetch.result" | "ownership.after-confirm"
+            "publish.result"
+                | "fetch.result"
+                | "ownership.after-confirm"
+                | "rekey.before-commit"
+                | "rekey.after-commit"
+                | "rekey.after-promote-segments"
+                | "rekey.before-cleanup"
+                | "board.after-append"
         ),
         Action::Skip => matches!(point, "backoff" | "fetch.retry"),
         Action::Offset(_) | Action::At(_) => point == "clock",

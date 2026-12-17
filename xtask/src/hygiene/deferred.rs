@@ -4,10 +4,12 @@ const SYNC_SRC: &str = "crates/beadroll-sync/src/";
 const ALLOWED: &str = "crates/beadroll-sync/src/tx/deferred.rs";
 
 fn is_checked(name: &str) -> bool {
+    let base = name.rsplit('/').next().unwrap_or(name);
     name.starts_with(SYNC_SRC)
         && name != ALLOWED
         && !name.ends_with("/tests.rs")
         && !name.ends_with("_tests.rs")
+        && !base.starts_with("tests_")
         && !name.contains("/tests/")
 }
 
@@ -60,11 +62,19 @@ fn direct_projection_reads(name: &str, text: &str) -> Vec<String> {
         return Vec::new();
     }
     let scanned = without_inline_test_modules(text);
-    let import = regex!(
-        r"(?s)\buse\s+(?:::)?beadroll_store(?:\s+as\b|::[^;]*(?:\bprojection(?:_sourced)?\b|\*|\bself\s+as\b))",
+    let store_import = regex!(
+        r"(?s)\buse\s+(?:::)?beadroll_store(?:\s+as\b|::[^;]*(?:\bprojection(?:_sourced)?\b|\bload_board_projection_[a-z_]+\b|\bboards\b|\*|\bself\s+as\b))",
     );
-    let qualified = regex!(r"\bbeadroll_store::projection(?:_sourced)?\b");
-    let imports: Vec<_> = import.find_iter(&scanned).collect();
+    let core_board_alias = regex!(
+        r"(?s)\buse\s+(?:::)?beadroll_core::board\b[^;]*\b(?:BoardProjection|BoardJournal)\s+as\b",
+    );
+    let qualified = regex!(
+        r"\bbeadroll_store::(?:boards::)?(?:projection(?:_sourced)?|load_board_projection_[a-z_]+)\b|\bBoardProjection::decode\b|\bBoardJournal::replay\b|\.replay\s*\(",
+    );
+    let imports: Vec<_> = store_import
+        .find_iter(&scanned)
+        .chain(core_board_alias.find_iter(&scanned))
+        .collect();
     let direct = qualified.find_iter(&scanned).filter(|matched| {
         !imports
             .iter()
@@ -84,7 +94,7 @@ fn direct_projection_reads(name: &str, text: &str) -> Vec<String> {
 #[test]
 fn sync_loads_projections_only_through_deferred() {
     super::check_rust_sources(
-        "load projections in beadroll-sync through tx::Deferred:",
+        "load tracker and board projections in beadroll-sync through tx::Deferred:",
         direct_projection_reads,
     );
 }
@@ -156,5 +166,49 @@ fn direct_projection_reads_are_caught_outside_deferred() {
     assert_eq!(
         direct_projection_reads("crates/beadroll-sync/src/tx/writes.rs", after_inline),
         ["crates/beadroll-sync/src/tx/writes.rs:9: beadroll_store::projection"]
+    );
+}
+
+#[test]
+fn direct_board_projection_reads_and_replays_are_caught_outside_deferred() {
+    let bad_board = "use beadroll_store::load_board_projection_locked;\n\
+                     use beadroll_store::{BoardStore, load_board_projection_readonly};\n\
+                     use beadroll_store::load_board_projection_locked_report;\n\
+                     use beadroll_store::boards as board_mod;\n\
+                     use beadroll_core::board::BoardProjection as BP;\n\
+                     use beadroll_core::board::BoardJournal as BJ;\n\
+                     fn f(lock: &BoardWsLock<'_>, store: &BoardStore, j: &BoardJournal, raw: &[u8]) {\n\
+                         let _ = beadroll_store::load_board_projection_locked(lock);\n\
+                         let _ = beadroll_store::boards::load_board_projection_readonly(store);\n\
+                         let _ = ::beadroll_store::load_board_projection_locked_report(lock);\n\
+                         let _ = BoardProjection::decode(raw);\n\
+                         let _ = BoardJournal::replay(j);\n\
+                         let _ = j.replay();\n\
+                     }\n";
+    assert_eq!(
+        direct_projection_reads("crates/beadroll-sync/src/board_tx/write.rs", bad_board).len(),
+        12
+    );
+    assert!(direct_projection_reads(ALLOWED, bad_board).is_empty());
+    assert!(
+        direct_projection_reads(
+            "crates/beadroll-sync/src/board_tx/tests_drops.rs",
+            bad_board
+        )
+        .is_empty()
+    );
+
+    let ok_board = "use beadroll_core::board::{BoardJournal, BoardProjection};\n\
+                    use beadroll_store::{BoardStore, BoardWsLock};\n\
+                    // beadroll_store::load_board_projection_locked(lock)\n\
+                    fn f(lock: &BoardWsLock<'_>, store: &BoardStore, deferred: &Deferred) {\n\
+                        let _ = \"BoardProjection::decode(raw) j.replay()\";\n\
+                        let _ = deferred.board_projection_locked(lock);\n\
+                        let _ = deferred.board_projection_locked_report(lock);\n\
+                        let held = deferred.hold_board_journal(BoardJournal::new());\n\
+                        let _ = deferred.replay_board_journal(held, store);\n\
+                    }\n";
+    assert!(
+        direct_projection_reads("crates/beadroll-sync/src/board_tx/rekey.rs", ok_board).is_empty()
     );
 }

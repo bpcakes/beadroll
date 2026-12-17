@@ -25,6 +25,7 @@ pub use board_tail::{
     BOARD_MAX_EVENT_BYTES, BoardTail, classify_board_tail, complete_board_prefix, repair_board_tail,
 };
 pub use paths::{check_attempt_target, check_journal_destinations};
+pub(crate) use segments::active_segment_in;
 pub use segments::{active_segment, append_events, extend_segment, repair_tail};
 
 use attempts::unreadable_attempt;

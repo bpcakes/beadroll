@@ -11,7 +11,7 @@ use super::ack::{
 use super::merge::{BoardMergeAcc, count_newly_pushed_lines, merge_board_segments};
 use super::probe::utc_now;
 use super::pull::{
-    BoardPublication, ReconciledUncertain, RoundTip, SeededTip, clear_matching_uncertain,
+    BoardPublication, ReconciledUncertain, RoundTip, SeededTip, clear_reconciled_uncertain,
     fetch_and_list_round, reconcile_uncertain_push, verify_binding_unchanged,
 };
 use crate::error::Error;
@@ -369,8 +369,50 @@ fn prepare_round<V: BoardValidator>(
         .cancellation()
         .map(Arc::as_ref);
 
-    // Step 2 (under ws.lock): merge, refresh fetched publication snapshot, validate, build
-    // commit, pre-write uncertain-push.json.
+    let ws_ctx = PrepareWsCtx {
+        store,
+        binding,
+        round_tip,
+        listing,
+        reconciled,
+        prior_in_flight,
+        effective_deadline,
+        cancel,
+    };
+    let step2_result = prepare_under_ws_lock(ws_ctx, link, validator, acc, state_out);
+    validator.after_unlock();
+    step2_result
+}
+
+struct PrepareWsCtx<'a> {
+    store: &'a BoardStore,
+    binding: &'a BoardBinding,
+    round_tip: RoundTip,
+    listing: Vec<beadroll_git::TreeEntry>,
+    reconciled: ReconciledUncertain,
+    prior_in_flight: Option<UncertainPush>,
+    effective_deadline: Deadline,
+    cancel: Option<&'a beadroll_git::Cancel>,
+}
+
+fn prepare_under_ws_lock<V: BoardValidator>(
+    ctx: PrepareWsCtx<'_>,
+    link: &mut Link<'_>,
+    validator: &mut V,
+    acc: &mut ExchangeAccum,
+    state_out: &mut Option<V::State>,
+) -> Result<Step2Plan, Error> {
+    let PrepareWsCtx {
+        store,
+        binding,
+        round_tip,
+        listing,
+        reconciled,
+        prior_in_flight,
+        effective_deadline,
+        cancel,
+    } = ctx;
+    let tip = round_tip.oid().clone();
     let ws_lock = store.lock_ws(effective_deadline, cancel)?;
     verify_binding_unchanged(ws_lock.binding(), binding)?;
     if matches!(round_tip, RoundTip::Seeded(_))
@@ -444,17 +486,4 @@ fn prepare_round<V: BoardValidator>(
             })))
         }
     }
-}
-
-fn clear_reconciled_uncertain(
-    store: &BoardStore,
-    ws_lock: &beadroll_store::BoardWsLock<'_>,
-    reconciled: &ReconciledUncertain,
-) -> Result<(), Error> {
-    if let ReconciledUncertain::AcceptedClear(up) | ReconciledUncertain::DisplacedClear(up) =
-        reconciled
-    {
-        clear_matching_uncertain(store, ws_lock, up)?;
-    }
-    Ok(())
 }

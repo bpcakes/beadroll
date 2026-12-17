@@ -93,7 +93,7 @@ pub fn active_segment(ws: &Workspace, replica: ReplicaId) -> Result<PathBuf, Err
     active_segment_in(ws, &folder, &segments)
 }
 
-fn active_segment_in(
+pub(crate) fn active_segment_in(
     ws: &Workspace,
     folder: &Path,
     segments: &[PathBuf],

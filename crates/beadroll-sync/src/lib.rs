@@ -1,4 +1,5 @@
 pub mod board_sync;
+pub mod board_tx;
 mod counts;
 mod error;
 mod link;
@@ -16,6 +17,12 @@ pub use board_sync::{
     BoardRebindRequest, BoardValidator, NoopBoardValidator, SeededTip, SshCommandUpdate,
     UncertainResolution, exchange_board, init_board, join_board, pull_board, rebind_board,
 };
+pub use board_tx::{
+    BoardEmitOutcome, BoardRekeyOutcome, BoardStateValidator, BoardTxPlan, BoardWriteMode,
+    BoardWriteOutcome, BoardWriteWarning, EncodedBoardBatch, ReplyAwaitMode,
+    build_board_event_batch, emit_board_event, mutate_board, plan_ask_await_delta,
+    plan_reply_await_delta, plan_thread_status, rekey_board,
+};
 pub use counts::{unpublished_count, unpublished_count_from, unpublished_count_strict};
 pub use error::Error;
 pub use link::{JournalFormat, Link, MergeProgress, PublishMode, SyncDirection};
@@ -30,6 +37,6 @@ pub use synchronise::{
     publish_soon_to, synchronise, synchronise_into,
 };
 pub use tx::{
-    Attempt, Emitter, Minted, OwnershipAttempt, Spent, Tx, locked, writing, writing_spent,
-    writing_state,
+    Attempt, BoardValidated, Emitter, Minted, OwnershipAttempt, Spent, Tx, locked, writing,
+    writing_spent, writing_state,
 };

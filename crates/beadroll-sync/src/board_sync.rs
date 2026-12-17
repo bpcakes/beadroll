@@ -1,10 +1,10 @@
-mod ack;
+pub(crate) mod ack;
 mod exchange;
 mod init;
 mod join;
-mod merge;
-mod probe;
-mod pull;
+pub(crate) mod merge;
+pub(crate) mod probe;
+pub(crate) mod pull;
 mod rebind;
 
 pub use exchange::{BoardExchangeFailure, BoardExchangeOutcome, exchange_board};
@@ -27,6 +27,8 @@ pub trait BoardValidator {
         direction: SyncDirection,
         progress: MergeProgress,
     ) -> Result<Self::State, Error>;
+
+    fn after_unlock(&mut self) {}
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -70,4 +72,4 @@ mod tests_races;
 #[cfg(test)]
 mod tests_recovery;
 #[cfg(test)]
-mod tests_support;
+pub(crate) mod tests_support;

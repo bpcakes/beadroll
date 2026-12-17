@@ -1,4 +1,5 @@
 mod actor;
+mod append;
 mod binding;
 mod cursors;
 mod dir_io;
@@ -10,6 +11,7 @@ mod preflight;
 mod projection;
 mod reattach;
 mod registry;
+mod rekey;
 mod staging;
 mod sweep;
 
@@ -23,6 +25,7 @@ pub use actor::{
     BoardActorOptions, BoardIdentity, BoardIdentityMode, HarnessLookup, HarnessProbe,
     TerminalPresence, derive_board_actor, slugify_board_handle,
 };
+pub use append::append_board_events_locked;
 pub use binding::{BoardBinding, validate_board_ssh_command};
 pub use cursors::{
     SESSION_CURSOR_MAX_AGE_MS, commit_board_inbox_delivery_locked,
@@ -38,12 +41,16 @@ pub use leave::{
 pub use meta::{BoardMeta, PublishedPin, PublishedState, SegmentDigest, UncertainPush};
 pub use projection::{
     board_projection_path, board_segment_files, load_board_projection_locked,
-    load_board_projection_readonly,
+    load_board_projection_locked_report, load_board_projection_readonly,
 };
 pub use reattach::{ReattachOutcome, ReattachRebind, ReattachRequest, reattach_retained_store};
 pub use registry::{
     AliasChoice, BoardRegistry, BoardRegistryLock, RegistryEntry, SetDefault,
     default_alias_for_remote, parse_store_dir_name,
+};
+pub use rekey::{
+    RekeyClearUncertain, RekeyRecoveryReport, RekeyStageSpec, StagedQuarantineFile,
+    read_board_fork_history_files, recover_rekey_locked, rekey_stage_dir_name, stage_rekey_locked,
 };
 pub use staging::{InstallOutcome, InstallRequest, StagedBoardDir};
 
@@ -386,7 +393,7 @@ impl BoardStore {
         })
     }
 
-    pub fn lock_ws(
+    pub(super) fn lock_ws_raw(
         &self,
         deadline: Deadline,
         cancel: Option<&Cancel>,
@@ -402,6 +409,16 @@ impl BoardStore {
             binding,
             ws_lock,
         })
+    }
+
+    pub fn lock_ws(
+        &self,
+        deadline: Deadline,
+        cancel: Option<&Cancel>,
+    ) -> Result<BoardWsLock<'_>, Error> {
+        let lock = self.lock_ws_raw(deadline, cancel)?;
+        let _ = recover_rekey_locked(&lock)?;
+        Ok(lock)
     }
 }
 
@@ -437,3 +454,5 @@ mod tests_leave;
 mod tests_projection;
 #[cfg(test)]
 mod tests_reattach;
+#[cfg(test)]
+mod tests_rekey;

@@ -14,11 +14,11 @@ use beadroll_store::{
     StagedBoardDir, Workspace,
 };
 
-use super::NoopBoardValidator;
 use super::init::{alias_choice, preflight_board_args};
 use super::merge::{BoardMergeAcc, merge_board_segments};
 use super::probe::{mint_board_replica, probe_ls_remote, reset_bare_repo, utc_now};
 use super::pull::pull_board;
+use crate::board_tx::BoardStateValidator;
 use crate::error::Error;
 use crate::link::{
     BoardManifestPolicy, Link, StagedBoardLinkSpec, SyncDirection, init_bare_repo,
@@ -255,7 +255,8 @@ fn reattach_on_join(
             },
         )? {
             ReattachOutcome::Attached { store, alias } => {
-                return match pull_board(&store, &mut NoopBoardValidator, req.lock_deadline) {
+                return match pull_board(&store, &mut BoardStateValidator::new(), req.lock_deadline)
+                {
                     Ok(pulled) => Ok(BoardJoinOutcome {
                         store,
                         alias,

@@ -14,10 +14,10 @@ use super::{BoardInitRequest, BoardJoinRequest};
 
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
-pub(super) struct TestDir(PathBuf);
+pub(crate) struct TestDir(PathBuf);
 
 impl TestDir {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
             "beadroll-board-sync-{}-{seq}-{}",
@@ -29,7 +29,7 @@ impl TestDir {
         Self(path)
     }
 
-    pub(super) fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -40,7 +40,7 @@ impl Drop for TestDir {
     }
 }
 
-pub(super) fn detached_settings(
+pub(crate) fn detached_settings(
     home: &Path,
     checkout: &Path,
     failpoints: Option<&str>,
@@ -71,7 +71,7 @@ pub(super) fn detached_settings(
     Arc::new(base.detached().unwrap())
 }
 
-pub(super) fn init_remote(dir: &Path, name: &str, format: ObjectFormat) -> PathBuf {
+pub(crate) fn init_remote(dir: &Path, name: &str, format: ObjectFormat) -> PathBuf {
     let remote = dir.join(format!("{name}-{}.git", format.as_str()));
     let env = Env::new(
         [
@@ -108,7 +108,7 @@ pub(super) fn init_remote(dir: &Path, name: &str, format: ObjectFormat) -> PathB
     remote
 }
 
-pub(super) fn init_sha1_checkout(dir: &Path) -> PathBuf {
+pub(crate) fn init_sha1_checkout(dir: &Path) -> PathBuf {
     let checkout = dir.join("sha1-checkout");
     std::fs::create_dir_all(&checkout).unwrap();
     let env = Env::new(
@@ -158,7 +158,7 @@ pub(super) fn append_line(store: &BoardStore, line: &str) -> PathBuf {
     seg
 }
 
-pub(super) fn default_init_req(remote: &Path, cwd: &Path) -> BoardInitRequest {
+pub(crate) fn default_init_req(remote: &Path, cwd: &Path) -> BoardInitRequest {
     BoardInitRequest {
         remote: remote.to_str().unwrap().to_owned(),
         caller_cwd: cwd.to_path_buf(),
@@ -174,7 +174,7 @@ pub(super) fn default_init_req(remote: &Path, cwd: &Path) -> BoardInitRequest {
     }
 }
 
-pub(super) fn default_join_req(remote: &Path, cwd: &Path) -> BoardJoinRequest {
+pub(crate) fn default_join_req(remote: &Path, cwd: &Path) -> BoardJoinRequest {
     BoardJoinRequest {
         remote: remote.to_str().unwrap().to_owned(),
         caller_cwd: cwd.to_path_buf(),
@@ -189,7 +189,7 @@ pub(super) fn default_join_req(remote: &Path, cwd: &Path) -> BoardJoinRequest {
     }
 }
 
-pub(super) fn remote_tip(remote: &Path, ref_name: &str) -> Option<Oid> {
+pub(crate) fn remote_tip(remote: &Path, ref_name: &str) -> Option<Oid> {
     let out = git_command()
         .arg("--git-dir")
         .arg(remote)

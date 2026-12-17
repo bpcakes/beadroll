@@ -38,7 +38,7 @@ pub(crate) fn is_excluded_attempt_name(path: &Path) -> bool {
     ends_with_ascii_ci(path, b".json")
 }
 
-pub(super) fn replica_segments(ws: &Workspace, folder: &Path) -> Result<Vec<PathBuf>, Error> {
+pub(crate) fn replica_segments(ws: &Workspace, folder: &Path) -> Result<Vec<PathBuf>, Error> {
     let settled_before = ws.settings.clock.real_ns().saturating_sub(SETTLE_MARGIN_NS);
     let all_entries = dir_entries(folder)?;
     let mut numbered = Vec::new();
@@ -129,7 +129,7 @@ pub(crate) fn check_excluded_attempt(
     Err(Error::io_message(message))
 }
 
-pub(super) fn validated_replica_folder(
+pub(crate) fn validated_replica_folder(
     ws: &Workspace,
     replica: ReplicaId,
 ) -> Result<PathBuf, Error> {

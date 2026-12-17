@@ -24,7 +24,7 @@ impl RemoteProbe {
     }
 }
 
-pub(super) fn utc_now(clock: &Clock) -> String {
+pub(crate) fn utc_now(clock: &Clock) -> String {
     let seconds = u64::try_from(clock.real_ns() / 1_000_000_000).unwrap_or(0);
     beadroll_core::time::utc_stamp(seconds)
 }
@@ -120,7 +120,7 @@ pub(super) fn parse_ls_remote(stdout: &[u8]) -> Result<RemoteProbe, Error> {
     })
 }
 
-pub(super) fn mint_board_replica(avoid: &BTreeSet<ReplicaId>) -> Result<ReplicaId, Error> {
+pub(crate) fn mint_board_replica(avoid: &BTreeSet<ReplicaId>) -> Result<ReplicaId, Error> {
     for _ in 0..1024 {
         let candidate = hex_token(8);
         if let Some(id) = ReplicaId::parse(&candidate)
