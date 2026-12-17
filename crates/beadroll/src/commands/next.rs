@@ -215,7 +215,7 @@ fn choose(
         .with_retryable(Retryability::Retryable)
         .with_hint("retry the same claim --next command to pick the next ready issue"));
     }
-    let ready = ready_in(st, scope, filters, Some(&me))?;
+    let ready = ready_in(st, scope, filters, Some(&me), None)?;
     let landed = detect_landed_ready(
         &ctx.ws.settings,
         &ready.items,

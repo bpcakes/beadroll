@@ -245,8 +245,17 @@ fn claim_matches(issue: &Issue, filter: &ClaimFilter) -> bool {
     }
 }
 
+fn skip_rows(offset: &Int) -> usize {
+    usize::try_from(offset.as_i128().max(0)).unwrap_or(usize::MAX)
+}
+
+pub(super) fn page_end(offset: Option<&Int>, limit: &Int) -> Option<usize> {
+    let width = usize::try_from(limit.as_i128()).ok().filter(|&n| n > 0)?;
+    offset.map_or(0, skip_rows).checked_add(width)
+}
+
 pub(crate) fn slice_window<T>(items: Vec<T>, offset: &Int, limit: &Int) -> (Vec<T>, usize, i64) {
-    let skip = usize::try_from(offset.as_i128().max(0)).unwrap_or(usize::MAX);
+    let skip = skip_rows(offset);
     let after_skip: Vec<T> = items.into_iter().skip(skip).collect();
     let (shown, left_out) = first(after_skip, limit);
     let shown_offset = i64::try_from(skip).unwrap_or(i64::MAX);

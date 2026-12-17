@@ -16,7 +16,7 @@ pub(crate) use landed::{LandedReadySet, LandedResolution, detect_landed_ready};
 pub(crate) use render::leverage_tag;
 
 use super::args::{TextValidity, parse_priority_arg};
-use super::select::{ClaimFilter, IdFilter, matching, nothing_ready, slice_window};
+use super::select::{ClaimFilter, IdFilter, matching, nothing_ready, page_end, slice_window};
 use super::statuses::filterable;
 use super::{
     BRIEF_FIELDS, Context, Failure, Filters, IssueRef, Lookup, OutputMode, READY_FIELDS, Reply,
@@ -271,9 +271,10 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Reply, Failure>
         .filter(|i| beneath.as_ref().is_none_or(|set| set.contains(&i.uid())))
         .filter(|i| args.conflicted == ConflictedMode::Any || !st.disputed_fields(i).is_empty())
         .collect();
-    sort_items(&st, None, &mut items, sort);
-    let total = items.len();
     let limit = &args.filters.limit;
+    let end = page_end(Some(&args.offset), limit);
+    sort_items(&st, None, &mut items, sort, end);
+    let total = items.len();
     let (shown, left_out, offset) = slice_window(items, &args.offset, limit);
     let reply = match ctx.output {
         OutputMode::Human => render::human(&st, &shown, left_out, "No issues", None, None),
@@ -305,7 +306,13 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Reply, Failur
         items,
         otherwise,
         metrics,
-    } = ready_in(&st, &scope, &args.filters, me.as_ref())?;
+    } = ready_in(
+        &st,
+        &scope,
+        &args.filters,
+        me.as_ref(),
+        page_end(None, &args.filters.limit),
+    )?;
     let had_items = !items.is_empty();
     let (items, left_out) = first(items, &args.filters.limit);
     let need_landed = match ctx.output {
@@ -380,6 +387,7 @@ pub(crate) fn ready_in<'s>(
     scope: &ReadyScope,
     args: &FilterArgs,
     me: Option<&Label>,
+    end: Option<usize>,
 ) -> Result<Ready<'s>, Failure> {
     let sort = parse_sort(args.sort.as_deref())?;
     let beneath = match &scope.root {
@@ -406,7 +414,7 @@ pub(crate) fn ready_in<'s>(
             .filter(|i| !contested.contains(&i.uid()))
             .collect()
     };
-    let metrics = sort_items(st, Some(&held), &mut items, sort);
+    let metrics = sort_items(st, Some(&held), &mut items, sort, end);
     let otherwise = NothingReady {
         st,
         held,
@@ -426,10 +434,14 @@ fn sort_items(
     readiness: Option<&Readiness<'_>>,
     items: &mut [&Issue],
     sort: SortOrder,
+    end: Option<usize>,
 ) -> Option<HashMap<EventId, IssueLeverage>> {
     match sort {
         SortOrder::Priority => {
-            beadroll_core::query::sort_for_listing(items);
+            match end {
+                Some(n) => beadroll_core::query::sort_for_listing_prefix(items, n),
+                None => beadroll_core::query::sort_for_listing(items),
+            }
             None
         }
         SortOrder::Recent => {

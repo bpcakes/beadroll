@@ -7,6 +7,8 @@ mod dag;
 mod fixture;
 mod hierarchy;
 mod leverage;
+#[cfg(test)]
+mod listing;
 mod loops;
 mod readiness;
 
@@ -361,15 +363,50 @@ pub fn sort_for_listing(items: &mut [&Issue]) {
     }
 }
 
+/// Sort the requested prefix as in [`sort_for_listing`]. The remaining items
+/// stay in the slice in unspecified order.
+#[inline]
+pub fn sort_for_listing_prefix(items: &mut [&Issue], end: usize) {
+    if items.len() < 2 || end == 0 {
+        return;
+    }
+    if items.len() < 256 || end > items.len() / 8 {
+        sort_for_listing(items);
+        return;
+    }
+    select_prefix(items, end);
+}
+
+fn select_prefix(items: &mut [&Issue], end: usize) {
+    let mut ranked: Vec<_> = items
+        .iter()
+        .enumerate()
+        .map(|(i, &issue)| (listing_key(issue), i, issue))
+        .collect();
+    if ranked.is_sorted_by(|a, b| a.0 <= b.0) {
+        return;
+    }
+    if ranked.is_sorted_by(|a, b| a.0 > b.0) {
+        items.reverse();
+        return;
+    }
+    // The original position breaks ties just as a stable sort would.
+    fn compare<K: Ord, T>(a: &(K, usize, T), b: &(K, usize, T)) -> std::cmp::Ordering {
+        a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1))
+    }
+    let (page, _, _) = ranked.select_nth_unstable_by(end, compare);
+    page.sort_unstable_by(compare);
+    for (slot, (_, _, issue)) in items.iter_mut().zip(ranked) {
+        *slot = issue;
+    }
+}
+
 fn listing_key(issue: &Issue) -> (Int, (&str, &str)) {
     (issue.priority().number(), creation_and_key(issue))
 }
 
 fn creation_and_key(issue: &Issue) -> (&str, &str) {
-    let created = issue
-        .get(Field::CreatedAt)
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let created = issue.stamps.created_at.as_str().unwrap_or_default();
     (created, issue.key())
 }
 

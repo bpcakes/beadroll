@@ -102,3 +102,27 @@ fn listings_build_only_the_requested_output_even_with_leverage() {
     assert!(ready.lines.is_empty());
     assert!(ready.result()[0].get("leverage").is_some());
 }
+
+#[test]
+fn requested_prefix_covers_the_window_even_when_limits_or_offsets_are_extreme() {
+    let rows: Vec<_> = (0..1000).collect();
+    for skip in [i128::MIN, -1, 0, 1, 19, 1000, usize::MAX as i128, i128::MAX] {
+        let offset = Int::from_i128(skip);
+        for size in [i128::MIN, -2, 0, 1, 20, 1000, i128::MAX] {
+            let limit = Int::from_i128(size);
+            let mut partial = rows.clone();
+            if let Some(end) = page_end(Some(&offset), &limit) {
+                if let Some(tail) = partial.get_mut(end..) {
+                    tail.reverse();
+                }
+            } else {
+                assert!(size <= 0 || size > usize::MAX as i128 || skip >= usize::MAX as i128);
+            }
+            assert_eq!(
+                slice_window(partial, &offset, &limit),
+                slice_window(rows.clone(), &offset, &limit)
+            );
+        }
+    }
+    assert_eq!(page_end(None, &Int::from(20)), Some(20));
+}
