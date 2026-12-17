@@ -12,6 +12,7 @@ mod close_recursive;
 mod colour;
 mod conflicts;
 mod context;
+mod count;
 mod deep_tree;
 mod diff;
 mod end_to_end;

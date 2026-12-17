@@ -56,6 +56,7 @@ fn a_list_cut_short_by_its_limit_says_how_many_it_left_out() {
     );
     assert_eq!(listed["total"].as_i64(), Some(52));
     assert_eq!(listed["has_more"].as_bool(), Some(true));
+    assert_eq!(a.expect_json(["count"]), json!({"count": 52}));
 }
 
 #[test]

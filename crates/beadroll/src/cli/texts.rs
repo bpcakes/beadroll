@@ -27,6 +27,11 @@ const COMMANDS: &[Row<'static>] = &[
     ),
     row(
         "",
+        "count [--by FIELD]",
+        "count issues matching list filters",
+    ),
+    row(
+        "",
         "show ID...   context ID",
         "full detail, or full causal bundle (ancestors, blockers, dependents)",
     ),
@@ -294,6 +299,22 @@ clone and machine of this repository, stored outside the working tree, never on 
 <!-- Project specifics go here: the issue prefix and the epics to start from, what "done" means
      (tests, docs, merged where), and the branch or PR conventions a close reason should name. -->
 "#;
+
+pub(crate) const COUNT_EPILOG: &[Block<'static>] = &[
+    Block::Text(
+        "Counts every matching issue once, with no page limit. By default, list and count \
+         skip deferred, closed and deleted issues. Use --all to include them.",
+    ),
+    Block::Text(
+        "--by adds groups in key order. Priorities use P0 through P4. Each issue counts \
+         toward every label it has, so label counts can add up to more than the total.",
+    ),
+    Block::Text(
+        "With --json the result has count and, with --by, a groups array of {key, count} \
+         objects. Missing labels or assignees come first as (unlabeled) or (unassigned), \
+         with a null key in JSON.",
+    ),
+];
 
 pub(crate) const CREATE_EPILOG: &[Block<'static>] = &[
     Block::Text("A new issue is an open task at priority 2 unless -s, -t or -p say otherwise."),
