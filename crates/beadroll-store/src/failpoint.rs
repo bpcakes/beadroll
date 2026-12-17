@@ -8,7 +8,7 @@ use beadroll_core::code::Code;
 
 use crate::error::Error;
 
-pub(crate) const POINTS: [&str; 35] = [
+pub(crate) const POINTS: [&str; 37] = [
     "ownership.before-publish",
     "ownership.before-transaction",
     "ownership.after-publish-ok",
@@ -43,6 +43,8 @@ pub(crate) const POINTS: [&str; 35] = [
     "rekey.after-commit",
     "rekey.after-promote-segments",
     "rekey.before-cleanup",
+    "rekey.after-retire-stage",
+    "rekey.mid-cleanup",
     "board.after-append",
 ];
 
@@ -312,6 +314,8 @@ fn allowed(point: &str, action: &Action) -> Result<(), String> {
                 | "rekey.after-commit"
                 | "rekey.after-promote-segments"
                 | "rekey.before-cleanup"
+                | "rekey.after-retire-stage"
+                | "rekey.mid-cleanup"
                 | "board.after-append"
         ),
         Action::Skip => matches!(point, "backoff" | "fetch.retry"),

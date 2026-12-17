@@ -6,7 +6,7 @@ use std::io::{self, Read as _};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
-use beadroll_core::board::{BoardJournal, BoardProjection};
+use beadroll_core::board::{BoardJournal, BoardProjection, SegmentData};
 use beadroll_core::id::ReplicaId;
 use beadroll_core::published::is_segment_file;
 use beadroll_git::IoError;
@@ -23,7 +23,7 @@ use super::io::{
 use super::{BoardStore, BoardWsLock};
 use crate::error::Error;
 use crate::fs::content_sum;
-use crate::journal::complete_board_prefix;
+use crate::journal::{complete_board_prefix, repair_board_tail};
 use crate::layout;
 use crate::memo::FileKey;
 use crate::workspace::Workspace;
@@ -129,6 +129,45 @@ pub(super) fn pin_board_events(ws: &Workspace) -> Result<PinnedBoardEvents, Erro
     })
 }
 
+/// Read and repair all canonical `events/<replica>/NNNNNN.jsonl` board segments using pinned
+/// `NOFOLLOW | NONBLOCK` directory-relative opens, rejecting symlinks and non-regular files.
+pub fn read_board_segments_with_repair_nofollow(
+    ws: &Workspace,
+) -> Result<BTreeMap<ReplicaId, Vec<SegmentData>>, Error> {
+    let events = pin_board_events(ws)?;
+    let mut by_replica: BTreeMap<ReplicaId, Vec<SegmentData>> = BTreeMap::new();
+    let Some(events_fd) = events.events_fd.as_ref() else {
+        return Ok(by_replica);
+    };
+    for rep in &events.replicas {
+        let replica_fd = open_verified_subdir_at(
+            events_fd,
+            &ws.events_dir,
+            &rep.name,
+            rep.dir_dev,
+            rep.dir_ino,
+        )?;
+        let mut segments = Vec::with_capacity(rep.files.len());
+        for file_name in &rep.files {
+            ws.settings.git.check()?;
+            let path = rep.folder.join(file_name);
+            repair_board_tail(&path, &ws.settings.clock, &ws.settings.failpoints)?;
+            let mut file = open_pinned_regular_at(&replica_fd, file_name)
+                .map_err(|err| IoError::at(&err, &path))?;
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)
+                .map_err(|err| IoError::at(&err, &path))?;
+            segments.push(SegmentData {
+                file: file_name.clone(),
+                bytes,
+            });
+        }
+        segments.sort_unstable_by(|a, b| a.file.cmp(&b.file));
+        by_replica.insert(rep.replica, segments);
+    }
+    Ok(by_replica)
+}
+
 /// Load a board projection strictly read-only: uses a validated `board-projection` snapshot cache
 /// when current, otherwise replays segments in memory without ever writing to disk.
 pub fn load_board_projection_readonly(store: &BoardStore) -> Result<BoardProjection, Error> {
@@ -139,16 +178,23 @@ pub fn load_board_projection_readonly(store: &BoardStore) -> Result<BoardProject
     {
         return Ok(hit);
     }
-    let (projection, _) = replay_segments(ws, &events)?;
+    let (projection, _journal, _) = replay_segments(ws, &events)?;
     Ok(projection)
+}
+
+#[derive(Debug)]
+pub struct LoadedBoardProjection {
+    pub projection: BoardProjection,
+    pub journal: Option<BoardJournal>,
+    pub cache_error: Option<Error>,
 }
 
 /// Load a board projection while holding `ws.lock`: uses a validated `board-projection` snapshot
 /// cache when current, otherwise replays segments and atomically refreshes `board-projection`
 /// without fsync.
 pub fn load_board_projection_locked(lock: &BoardWsLock<'_>) -> Result<BoardProjection, Error> {
-    let (projection, _) = load_board_projection_locked_report(lock)?;
-    Ok(projection)
+    let loaded = load_board_projection_locked_with_journal(lock)?;
+    Ok(loaded.projection)
 }
 
 /// Same as [`load_board_projection_locked`], additionally reporting any non-fatal cache save
@@ -156,17 +202,34 @@ pub fn load_board_projection_locked(lock: &BoardWsLock<'_>) -> Result<BoardProje
 pub fn load_board_projection_locked_report(
     lock: &BoardWsLock<'_>,
 ) -> Result<(BoardProjection, Option<Error>), Error> {
+    let loaded = load_board_projection_locked_with_journal(lock)?;
+    Ok((loaded.projection, loaded.cache_error))
+}
+
+/// Same as [`load_board_projection_locked_report`], additionally returning any [`BoardJournal`]
+/// constructed during replay so callers can defer dropping it until after `ws.lock` releases.
+pub fn load_board_projection_locked_with_journal(
+    lock: &BoardWsLock<'_>,
+) -> Result<LoadedBoardProjection, Error> {
     let store = lock.store();
     let ws = lock.workspace();
     let events = pin_board_events(ws)?;
     let Some(build) = ws.settings.build.as_deref() else {
-        let (projection, _) = replay_segments(ws, &events)?;
-        return Ok((projection, None));
+        let (projection, journal, _) = replay_segments(ws, &events)?;
+        return Ok(LoadedBoardProjection {
+            projection,
+            journal: Some(journal),
+            cache_error: None,
+        });
     };
     if let Some(hit) = try_read_cache(store, ws, &events, build) {
-        return Ok((hit, None));
+        return Ok(LoadedBoardProjection {
+            projection: hit,
+            journal: None,
+            cache_error: None,
+        });
     }
-    let (projection, replayed) = replay_segments(ws, &events)?;
+    let (projection, journal, replayed) = replay_segments(ws, &events)?;
     let cache_error = if replayed.whole && !replayed.files.is_empty() && ws.events_dir.is_dir() {
         let made = BoardMade {
             build: build.to_owned(),
@@ -176,7 +239,11 @@ pub fn load_board_projection_locked_report(
     } else {
         None
     };
-    Ok((projection, cache_error))
+    Ok(LoadedBoardProjection {
+        projection,
+        journal: Some(journal),
+        cache_error,
+    })
 }
 
 struct ReplayedSegments {
@@ -187,12 +254,13 @@ struct ReplayedSegments {
 fn replay_segments(
     ws: &Workspace,
     events: &PinnedBoardEvents,
-) -> Result<(BoardProjection, ReplayedSegments), Error> {
+) -> Result<(BoardProjection, BoardJournal, ReplayedSegments), Error> {
     let mut journal = BoardJournal::new();
     let mut whole = true;
     let mut files = Vec::with_capacity(events.segment_count);
     let Some(events_fd) = events.events_fd.as_ref() else {
-        return Ok((journal.replay(), ReplayedSegments { whole, files }));
+        let projection = journal.replay();
+        return Ok((projection, journal, ReplayedSegments { whole, files }));
     };
 
     for rep in &events.replicas {
@@ -237,7 +305,8 @@ fn replay_segments(
     }
 
     files.sort_unstable_by(|a, b| a.rel_path.cmp(&b.rel_path));
-    Ok((journal.replay(), ReplayedSegments { whole, files }))
+    let projection = journal.replay();
+    Ok((projection, journal, ReplayedSegments { whole, files }))
 }
 
 fn try_read_cache(

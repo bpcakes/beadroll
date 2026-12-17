@@ -1,19 +1,22 @@
+mod chain;
 mod diff;
+mod history;
 mod remap;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::ancestry::BoardAncestry;
-use super::event::{ActorMeta, BoardEvent, BoardOp, encode_board_event};
+use super::event::{BoardEvent, BoardOp, EncodeError, encode_board_event};
 use super::grammar::BOARD_MAX_DEPS;
-use super::parse::{ParsedLine, ParsedPayload, parse_board_line};
 use super::state::BoardProjection;
 use crate::id::{EventId, ReplicaId};
+use chain::{SettledCandidate, settle_and_select_chain};
 
 pub use diff::{
     CandidateLine, CandidateOrigin, OldSegmentTruncate, ReplicaSegmentDiff, ReplicaSegmentRelation,
     SegmentData, diff_replica_segments,
 };
+pub use history::BoardHistoricalGraph;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuarantinedLine {
@@ -27,6 +30,7 @@ pub struct QuarantinedLine {
 pub struct RekeyedEvent {
     pub old_id: EventId,
     pub new_id: EventId,
+    pub origin: CandidateOrigin,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,40 +40,40 @@ pub struct BoardRekeyPlan {
     pub reemitted: Vec<RekeyedEvent>,
     pub checkpoints: Vec<EventId>,
     pub quarantined: Vec<QuarantinedLine>,
+    pub degraded_await_stripped: usize,
 }
 
 impl BoardRekeyPlan {
     pub fn has_staged_work(&self) -> bool {
         !self.reemitted_lines.is_empty() || !self.quarantined.is_empty()
     }
-}
 
-pub fn collect_historical_deps(
-    replica: ReplicaId,
-    bytes: &[u8],
-    out: &mut BTreeMap<EventId, Box<[EventId]>>,
-) {
-    for raw_line in bytes.split(|&byte| byte == b'\n') {
-        if let ParsedLine::Home(record) = parse_board_line(raw_line, replica) {
-            out.entry(record.id).or_insert(record.deps);
-        }
+    pub fn reemitted_published_count(&self) -> usize {
+        self.reemitted
+            .iter()
+            .filter(|ev| ev.origin == CandidateOrigin::PublishedPrefix)
+            .count()
     }
 }
 
 pub(super) struct RekeyContext<'a> {
     pub(super) surviving: &'a BoardProjection,
+    pub(super) history: &'a mut BoardHistoricalGraph,
     new_replica: ReplicaId,
-    historical_deps: BTreeMap<EventId, Box<[EventId]>>,
     remapped: BTreeMap<EventId, EventId>,
     pub(super) remapped_threads: BTreeMap<EventId, EventId>,
     pub(super) remapped_messages: BTreeMap<EventId, (EventId, EventId)>,
+    pending_ids: BTreeSet<EventId>,
+    candidate_ids: BTreeSet<EventId>,
     used_ids: BTreeSet<EventId>,
+    last_old_id: Option<EventId>,
     last_new_id: Option<EventId>,
     last_new_base_frontier: Vec<EventId>,
     reemitted_lines: Vec<Vec<u8>>,
     reemitted: Vec<RekeyedEvent>,
     checkpoints: Vec<EventId>,
     quarantined: Vec<QuarantinedLine>,
+    degraded_await_stripped: usize,
 }
 
 pub fn plan_board_rekey(
@@ -77,47 +81,34 @@ pub fn plan_board_rekey(
     old_replica: ReplicaId,
     new_replica: ReplicaId,
     diff: &ReplicaSegmentDiff,
-    mut historical_deps: BTreeMap<EventId, Box<[EventId]>>,
-    mut mint_id: impl FnMut() -> EventId,
+    history: &mut BoardHistoricalGraph,
+    mut mint_id: impl FnMut(u64) -> EventId,
 ) -> BoardRekeyPlan {
-    let mut candidates: Vec<&CandidateLine> = Vec::new();
-    for line in &diff.published_lines {
-        if let ParsedLine::Home(record) = parse_board_line(&line.raw, old_replica) {
-            historical_deps
-                .entry(record.id)
-                .or_insert_with(|| record.deps.clone());
-            if !surviving.ancestry().contains(record.id) {
-                candidates.push(line);
-            }
-        }
-    }
-    for line in &diff.suffix_lines {
-        if let ParsedLine::Home(record) = parse_board_line(&line.raw, old_replica) {
-            historical_deps
-                .entry(record.id)
-                .or_insert_with(|| record.deps.clone());
-        }
-        candidates.push(line);
-    }
+    let settled = settle_and_select_chain(surviving, old_replica, diff, history);
+    let pending_ids: BTreeSet<EventId> = surviving.pending().iter().copied().collect();
 
     let mut ctx = RekeyContext {
         surviving,
+        history,
         new_replica,
-        historical_deps,
         remapped: BTreeMap::new(),
         remapped_threads: BTreeMap::new(),
         remapped_messages: BTreeMap::new(),
+        pending_ids,
+        candidate_ids: settled.candidate_ids,
         used_ids: BTreeSet::new(),
+        last_old_id: None,
         last_new_id: None,
         last_new_base_frontier: Vec::new(),
         reemitted_lines: Vec::new(),
         reemitted: Vec::new(),
         checkpoints: Vec::new(),
-        quarantined: Vec::new(),
+        quarantined: settled.quarantined,
+        degraded_await_stripped: 0,
     };
 
-    for candidate in candidates {
-        process_candidate(candidate, old_replica, &mut ctx, &mut mint_id);
+    for candidate in settled.chain {
+        emit_recovered_event(candidate, &mut ctx, &mut mint_id);
     }
 
     BoardRekeyPlan {
@@ -126,114 +117,89 @@ pub fn plan_board_rekey(
         reemitted: ctx.reemitted,
         checkpoints: ctx.checkpoints,
         quarantined: ctx.quarantined,
+        degraded_await_stripped: ctx.degraded_await_stripped,
     }
 }
 
-fn process_candidate(
-    candidate: &CandidateLine,
-    old_replica: ReplicaId,
-    ctx: &mut RekeyContext<'_>,
-    mint_id: &mut impl FnMut() -> EventId,
-) {
-    let record = match parse_board_line(&candidate.raw, old_replica) {
-        ParsedLine::Blank => return,
-        ParsedLine::Invalid { event, problem } => {
-            ctx.quarantined.push(QuarantinedLine {
-                file: candidate.file.clone(),
-                event_id: event,
-                raw: candidate.raw.clone(),
-                reason: problem,
-            });
-            return;
-        }
-        ParsedLine::Home(record) => record,
-    };
-
-    if ctx.remapped.contains_key(&record.id) {
-        return;
-    }
-
-    let (actor, op) = match record.payload {
-        ParsedPayload::Flaw { reason, .. } => {
-            ctx.quarantined.push(QuarantinedLine {
-                file: candidate.file.clone(),
-                event_id: Some(record.id),
-                raw: candidate.raw.clone(),
-                reason,
-            });
-            return;
-        }
-        ParsedPayload::Op {
-            degraded_await: Some(reason),
-            ..
-        } => {
-            ctx.quarantined.push(QuarantinedLine {
-                file: candidate.file.clone(),
-                event_id: Some(record.id),
-                raw: candidate.raw.clone(),
-                reason,
-            });
-            return;
-        }
-        ParsedPayload::Op {
-            op: BoardOp::Checkpoint,
-            ..
-        } => return,
-        ParsedPayload::Op {
-            actor,
-            op,
-            degraded_await: None,
-        } => (actor, op),
-    };
-
-    let (remapped_op, required_targets) = match remap::remap_op(&op, ctx) {
-        Ok(mapped) => mapped,
-        Err(reason) => {
-            ctx.quarantined.push(QuarantinedLine {
-                file: candidate.file.clone(),
-                event_id: Some(record.id),
-                raw: candidate.raw.clone(),
-                reason,
-            });
-            return;
-        }
-    };
-
-    let recovered = RecoveredEvent {
-        old_id: record.id,
-        original_deps: &record.deps,
-        actor,
-        op: remapped_op,
-        required_targets,
-        candidate,
-    };
-    emit_recovered_event(recovered, ctx, mint_id);
-}
-
-struct RecoveredEvent<'a> {
-    old_id: EventId,
-    original_deps: &'a [EventId],
-    actor: ActorMeta,
-    op: BoardOp,
-    required_targets: Vec<EventId>,
-    candidate: &'a CandidateLine,
+fn quarantine_candidate(ctx: &mut RekeyContext<'_>, cand: SettledCandidate, reason: String) {
+    ctx.quarantined.push(QuarantinedLine {
+        file: cand.file,
+        event_id: Some(cand.id),
+        raw: cand.raw,
+        reason,
+    });
 }
 
 fn emit_recovered_event(
-    recovered: RecoveredEvent<'_>,
+    cand: SettledCandidate,
     ctx: &mut RekeyContext<'_>,
-    mint_id: &mut impl FnMut() -> EventId,
+    mint_id: &mut impl FnMut(u64) -> EventId,
 ) {
-    let RecoveredEvent {
-        old_id,
-        original_deps,
-        actor,
-        op,
-        required_targets,
-        candidate,
-    } = recovered;
-    let base_deps = maximal_surviving_base_deps(original_deps, &required_targets, ctx);
-    let mut remaining = base_deps.clone();
+    let original_past = ctx.history.collect_reachable_past(&cand.deps);
+    if let Some(prev_old) = ctx.last_old_id
+        && !original_past.contains(&prev_old)
+    {
+        quarantine_candidate(
+            ctx,
+            cand,
+            "candidate does not causally descend from prior recovered event".to_owned(),
+        );
+        return;
+    }
+
+    let remapped = match remap::remap_op(&cand.op, &original_past, ctx) {
+        Ok(mapped) => mapped,
+        Err(reason) => {
+            quarantine_candidate(ctx, cand, reason);
+            return;
+        }
+    };
+
+    let base_deps = maximal_surviving_base_deps(&cand.deps, ctx);
+    let ancestry = ctx.surviving.ancestry();
+    for target in &remapped.surviving_targets {
+        let reached = base_deps
+            .iter()
+            .chain(&ctx.last_new_base_frontier)
+            .any(|&base| ancestry.reaches_or_eq(base, *target));
+        if !reached {
+            quarantine_candidate(
+                ctx,
+                cand,
+                format!("surviving target {target} is not causally reached by surviving past"),
+            );
+            return;
+        }
+    }
+
+    let orig_ms = cand.id.millis();
+    let encoded_batch =
+        match encode_recovered_batch(orig_ms, &base_deps, &cand.actor, remapped.op, ctx, mint_id) {
+            Ok(batch) => batch,
+            Err(reason) => {
+                quarantine_candidate(ctx, cand, reason);
+                return;
+            }
+        };
+    record_emitted_event(cand, base_deps, encoded_batch, ctx);
+}
+
+struct EncodedRecovered {
+    event: BoardEvent,
+    encoded: Vec<u8>,
+    staged_lines: Vec<Vec<u8>>,
+    staged_checkpoints: Vec<EventId>,
+}
+
+fn encode_recovered_batch(
+    orig_ms: u64,
+    base_deps: &[EventId],
+    actor: &super::event::ActorMeta,
+    op: BoardOp,
+    ctx: &RekeyContext<'_>,
+    mint_id: &mut impl FnMut(u64) -> EventId,
+) -> Result<EncodedRecovered, String> {
+    let mut remaining = base_deps.to_vec();
     let mut staged_lines: Vec<Vec<u8>> = Vec::new();
     let mut staged_checkpoints: Vec<EventId> = Vec::new();
     let mut current_pred = ctx.last_new_id;
@@ -249,30 +215,18 @@ fn emit_recovered_event(
             cp_deps.push(pred);
         }
         cp_deps.sort_unstable();
-        let cp_id = mint_unique_id(ctx, &staged_checkpoints, mint_id);
-        let cp_event = BoardEvent {
-            id: cp_id,
-            replica: ctx.new_replica,
-            deps: cp_deps,
-            actor: actor.clone(),
-            op: BoardOp::Checkpoint,
-        };
-        match encode_board_event(&cp_event) {
-            Ok(bytes) => {
-                staged_lines.push(bytes);
-                staged_checkpoints.push(cp_id);
-                current_pred = Some(cp_id);
-            }
-            Err(err) => {
-                ctx.quarantined.push(QuarantinedLine {
-                    file: candidate.file.clone(),
-                    event_id: Some(old_id),
-                    raw: candidate.raw.clone(),
-                    reason: format!("could not encode rekey checkpoint: {err}"),
-                });
-                return;
-            }
-        }
+        cp_deps.dedup();
+        let cp_id = emit_rekey_checkpoint(
+            orig_ms,
+            cp_deps,
+            actor,
+            ctx,
+            &mut staged_lines,
+            &mut staged_checkpoints,
+            mint_id,
+        )
+        .ok_or_else(|| "could not mint or encode rekey checkpoint".to_owned())?;
+        current_pred = Some(cp_id);
     }
 
     let mut final_deps = remaining;
@@ -282,58 +236,112 @@ fn emit_recovered_event(
     final_deps.sort_unstable();
     final_deps.dedup();
 
-    let new_id = mint_unique_id(ctx, &staged_checkpoints, mint_id);
-    let event = BoardEvent {
-        id: new_id,
+    let mut event = BoardEvent {
+        id: mint_unique_id(orig_ms, ctx, &staged_checkpoints, mint_id)?,
         replica: ctx.new_replica,
         deps: final_deps,
-        actor,
+        actor: actor.clone(),
         op,
     };
     let encoded = match encode_board_event(&event) {
         Ok(bytes) => bytes,
-        Err(err) => {
-            ctx.quarantined.push(QuarantinedLine {
-                file: candidate.file.clone(),
-                event_id: Some(old_id),
-                raw: candidate.raw.clone(),
-                reason: format!("could not re-encode recovered event: {err}"),
-            });
-            return;
+        Err(EncodeError::LineTooLarge { .. }) if event.deps.len() > 1 => {
+            let compact_deps = std::mem::take(&mut event.deps);
+            let cp_id = emit_rekey_checkpoint(
+                orig_ms,
+                compact_deps,
+                actor,
+                ctx,
+                &mut staged_lines,
+                &mut staged_checkpoints,
+                mint_id,
+            )
+            .ok_or_else(|| {
+                "could not mint or encode size-compaction rekey checkpoint".to_owned()
+            })?;
+            event.deps = vec![cp_id];
+            event.id = mint_unique_id(orig_ms, ctx, &staged_checkpoints, mint_id)?;
+            encode_board_event(&event)
+                .map_err(|err| format!("could not re-encode recovered event: {err}"))?
         }
+        Err(err) => return Err(format!("could not re-encode recovered event: {err}")),
     };
 
-    for &cp_id in &staged_checkpoints {
+    Ok(EncodedRecovered {
+        event,
+        encoded,
+        staged_lines,
+        staged_checkpoints,
+    })
+}
+
+fn record_emitted_event(
+    cand: SettledCandidate,
+    base_deps: Vec<EventId>,
+    batch: EncodedRecovered,
+    ctx: &mut RekeyContext<'_>,
+) {
+    let new_id = batch.event.id;
+    for &cp_id in &batch.staged_checkpoints {
         ctx.used_ids.insert(cp_id);
     }
     ctx.used_ids.insert(new_id);
-    ctx.reemitted_lines.extend(staged_lines);
-    ctx.reemitted_lines.push(encoded);
-    ctx.checkpoints.extend(staged_checkpoints);
-    ctx.reemitted.push(RekeyedEvent { old_id, new_id });
-    ctx.remapped.insert(old_id, new_id);
-    match &event.op {
+    ctx.reemitted_lines.extend(batch.staged_lines);
+    ctx.reemitted_lines.push(batch.encoded);
+    ctx.checkpoints.extend(batch.staged_checkpoints);
+    ctx.reemitted.push(RekeyedEvent {
+        old_id: cand.id,
+        new_id,
+        origin: cand.origin,
+    });
+    if cand.degraded_await.is_some() {
+        ctx.degraded_await_stripped += 1;
+    }
+    ctx.remapped.insert(cand.id, new_id);
+    match &batch.event.op {
         BoardOp::ThreadOpen { .. } => {
-            ctx.remapped_threads.insert(old_id, new_id);
-            ctx.remapped_messages.insert(old_id, (new_id, new_id));
+            ctx.remapped_threads.insert(cand.id, new_id);
+            ctx.remapped_messages.insert(cand.id, (new_id, new_id));
         }
         BoardOp::MessageAdd { thread_uid, .. } => {
-            ctx.remapped_messages.insert(old_id, (new_id, *thread_uid));
+            ctx.remapped_messages.insert(cand.id, (new_id, *thread_uid));
         }
         _ => {}
     }
+    ctx.last_old_id = Some(cand.id);
     ctx.last_new_id = Some(new_id);
     let mut combined_base = std::mem::take(&mut ctx.last_new_base_frontier);
     combined_base.extend(base_deps);
     ctx.last_new_base_frontier = reduce_maximal_base(ctx.surviving.ancestry(), combined_base);
 }
 
+fn emit_rekey_checkpoint(
+    orig_ms: u64,
+    cp_deps: Vec<EventId>,
+    actor: &super::event::ActorMeta,
+    ctx: &RekeyContext<'_>,
+    staged_lines: &mut Vec<Vec<u8>>,
+    staged_checkpoints: &mut Vec<EventId>,
+    mint_id: &mut impl FnMut(u64) -> EventId,
+) -> Option<EventId> {
+    let cp_id = mint_unique_id(orig_ms, ctx, staged_checkpoints, mint_id).ok()?;
+    let cp_event = BoardEvent {
+        id: cp_id,
+        replica: ctx.new_replica,
+        deps: cp_deps,
+        actor: actor.clone(),
+        op: BoardOp::Checkpoint,
+    };
+    let bytes = encode_board_event(&cp_event).ok()?;
+    staged_lines.push(bytes);
+    staged_checkpoints.push(cp_id);
+    Some(cp_id)
+}
+
 fn maximal_surviving_base_deps(
     original_deps: &[EventId],
-    required_targets: &[EventId],
-    ctx: &RekeyContext<'_>,
+    ctx: &mut RekeyContext<'_>,
 ) -> Vec<EventId> {
-    let ancestry = ctx.surviving.ancestry();
     let mut visited: BTreeSet<EventId> = BTreeSet::new();
     let mut queue: VecDeque<EventId> = VecDeque::new();
     let mut base_candidates: Vec<EventId> = Vec::new();
@@ -347,24 +355,18 @@ fn maximal_surviving_base_deps(
         if ctx.remapped.contains_key(&id) {
             continue;
         }
-        if ancestry.contains(id) {
+        if ctx.history.is_verified_surviving(id, ctx.surviving) {
             base_candidates.push(id);
             continue;
         }
-        if let Some(parents) = ctx.historical_deps.get(&id) {
-            for &parent in parents {
-                if visited.insert(parent) {
-                    queue.push_back(parent);
-                }
+        for parent in ctx.history.deps_of(id) {
+            if visited.insert(parent) {
+                queue.push_back(parent);
             }
         }
     }
-    for &target in required_targets {
-        if ancestry.contains(target) {
-            base_candidates.push(target);
-        }
-    }
 
+    let ancestry = ctx.surviving.ancestry();
     let maximal = reduce_maximal_base(ancestry, base_candidates);
     maximal
         .into_iter()
@@ -393,21 +395,27 @@ fn reduce_maximal_base(ancestry: &BoardAncestry, mut ids: Vec<EventId>) -> Vec<E
 }
 
 fn mint_unique_id(
+    orig_ms: u64,
     ctx: &RekeyContext<'_>,
     staged_checkpoints: &[EventId],
-    mint_id: &mut impl FnMut() -> EventId,
-) -> EventId {
+    mint_id: &mut impl FnMut(u64) -> EventId,
+) -> Result<EventId, String> {
     for _ in 0..64 {
-        let id = mint_id();
+        let id = mint_id(orig_ms);
         if !ctx.surviving.ancestry().contains(id)
+            && !ctx.pending_ids.contains(&id)
+            && !ctx.history.contains_id(id)
+            && !ctx.candidate_ids.contains(&id)
             && !ctx.used_ids.contains(&id)
             && !staged_checkpoints.contains(&id)
         {
-            return id;
+            return Ok(id);
         }
     }
-    mint_id()
+    Err("could not mint a unique event id after 64 attempts".to_owned())
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_causal;

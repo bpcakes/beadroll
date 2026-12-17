@@ -3,14 +3,41 @@ use super::scan::{TokenKind, code_only, scan};
 const SYNC_SRC: &str = "crates/beadroll-sync/src/";
 const ALLOWED: &str = "crates/beadroll-sync/src/tx/deferred.rs";
 
-fn is_checked(name: &str) -> bool {
-    let base = name.rsplit('/').next().unwrap_or(name);
+fn is_checked_path(name: &str) -> bool {
     name.starts_with(SYNC_SRC)
         && name != ALLOWED
         && !name.ends_with("/tests.rs")
         && !name.ends_with("_tests.rs")
-        && !base.starts_with("tests_")
         && !name.contains("/tests/")
+}
+
+fn parent_module_path(name: &str) -> Option<(String, &str)> {
+    let (dir, file) = name.rsplit_once('/')?;
+    let stem = file.strip_suffix(".rs")?;
+    Some((format!("{dir}.rs"), stem))
+}
+
+fn declared_cfg_test_in_parent(parent_text: &str, stem: &str) -> bool {
+    let code = code_only(parent_text);
+    let mod_decl = regex!(r"#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;");
+    mod_decl
+        .captures_iter(&code)
+        .any(|cap| cap.get(1).is_some_and(|m| m.as_str() == stem))
+}
+
+fn is_cfg_test_only_file(name: &str) -> bool {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    if !base.starts_with("tests_") {
+        return false;
+    }
+    let Some((parent_rel, stem)) = parent_module_path(name) else {
+        return false;
+    };
+    let parent_abs = crate::workspace::root().join(parent_rel);
+    let Ok(parent_text) = std::fs::read_to_string(parent_abs) else {
+        return false;
+    };
+    declared_cfg_test_in_parent(&parent_text, stem)
 }
 
 fn without_inline_test_modules(text: &str) -> String {
@@ -57,23 +84,23 @@ fn inline_module_end(text: &str, open: usize) -> usize {
     text.len()
 }
 
-fn direct_projection_reads(name: &str, text: &str) -> Vec<String> {
-    if !is_checked(name) {
-        return Vec::new();
-    }
+fn direct_projection_reads_raw(name: &str, text: &str) -> Vec<String> {
     let scanned = without_inline_test_modules(text);
     let store_import = regex!(
-        r"(?s)\buse\s+(?:::)?beadroll_store(?:\s+as\b|::[^;]*(?:\bprojection(?:_sourced)?\b|\bload_board_projection_[a-z_]+\b|\bboards\b|\*|\bself\s+as\b))",
+        r"(?s)\buse\s+(?:::\s*)?beadroll_store(?:\s+as\b|\s*::\s*[^;]*(?:\bprojection(?:_sourced)?\b|\bload_board_projection_[a-z_]+\b|\bboards(?:\s+as\b|\s*::\s*(?:\*|\bself\s+as\b))|\*|\bself\s+as\b))",
     );
     let core_board_alias = regex!(
-        r"(?s)\buse\s+(?:::)?beadroll_core::board\b[^;]*\b(?:BoardProjection|BoardJournal)\s+as\b",
+        r"(?s)\buse\s+(?:::\s*)?beadroll_core(?:\s+as\b|\s*::\s*[^;]*(?:\b(?:BoardProjection|BoardJournal)\s+as\b|\bboard\s+as\b|\bboard\s*::\s*\*))",
     );
+    let type_alias =
+        regex!(r"(?s)\btype\s+\w+(?:\s*<[^>]*>)?\s*=\s*[^;]*\b(?:BoardProjection|BoardJournal)\b",);
     let qualified = regex!(
-        r"\bbeadroll_store::(?:boards::)?(?:projection(?:_sourced)?|load_board_projection_[a-z_]+)\b|\bBoardProjection::decode\b|\bBoardJournal::replay\b|\.replay\s*\(",
+        r"(?s)\bbeadroll_store\s*::\s*(?:boards\s*::\s*)?(?:projection(?:_sourced)?|load_board_projection_[a-z_]+)\b|(?:<\s*[^>;]*\b)?BoardProjection\s*(?:>\s*)?::\s*decode\b|(?:<\s*[^>;]*\b)?BoardJournal\s*(?:>\s*)?::\s*replay\b|\bBoardValidated\s*::\s*into_projection\b|\.\s*replay\s*\(",
     );
     let imports: Vec<_> = store_import
         .find_iter(&scanned)
         .chain(core_board_alias.find_iter(&scanned))
+        .chain(type_alias.find_iter(&scanned))
         .collect();
     let direct = qualified.find_iter(&scanned).filter(|matched| {
         !imports
@@ -89,6 +116,13 @@ fn direct_projection_reads(name: &str, text: &str) -> Vec<String> {
     found.sort();
     found.dedup();
     found
+}
+
+fn direct_projection_reads(name: &str, text: &str) -> Vec<String> {
+    if !is_checked_path(name) || is_cfg_test_only_file(name) {
+        return Vec::new();
+    }
+    direct_projection_reads_raw(name, text)
 }
 
 #[test]
@@ -173,23 +207,27 @@ fn direct_projection_reads_are_caught_outside_deferred() {
 fn direct_board_projection_reads_and_replays_are_caught_outside_deferred() {
     let bad_board = "use beadroll_store::load_board_projection_locked;\n\
                      use beadroll_store::{BoardStore, load_board_projection_readonly};\n\
-                     use beadroll_store::load_board_projection_locked_report;\n\
+                     use beadroll_store::load_board_projection_locked_with_journal;\n\
                      use beadroll_store::boards as board_mod;\n\
-                     use beadroll_core::board::BoardProjection as BP;\n\
-                     use beadroll_core::board::BoardJournal as BJ;\n\
+                     use beadroll_core::{board::BoardProjection as BP};\n\
+                     use beadroll_core as bc;\n\
+                     type P = beadroll_core::board::BoardProjection;\n\
+                     type J = BoardJournal;\n\
                      fn f(lock: &BoardWsLock<'_>, store: &BoardStore, j: &BoardJournal, raw: &[u8]) {\n\
-                         let _ = beadroll_store::load_board_projection_locked(lock);\n\
+                         let _ = beadroll_store :: load_board_projection_locked(lock);\n\
                          let _ = beadroll_store::boards::load_board_projection_readonly(store);\n\
-                         let _ = ::beadroll_store::load_board_projection_locked_report(lock);\n\
-                         let _ = BoardProjection::decode(raw);\n\
-                         let _ = BoardJournal::replay(j);\n\
-                         let _ = j.replay();\n\
+                         let _ = ::beadroll_store::load_board_projection_locked_with_journal(lock);\n\
+                         let _ = BoardProjection :: decode(raw);\n\
+                         let _ = <BoardJournal>::replay(j);\n\
+                         let _ = j . replay();\n\
+                         let _ = BoardValidated::into_projection;\n\
                      }\n";
     assert_eq!(
         direct_projection_reads("crates/beadroll-sync/src/board_tx/write.rs", bad_board).len(),
-        12
+        15
     );
     assert!(direct_projection_reads(ALLOWED, bad_board).is_empty());
+    // Real #[cfg(test)] mod tests_drops; is exempted, while an undeclared tests_sneaky.rs is NOT.
     assert!(
         direct_projection_reads(
             "crates/beadroll-sync/src/board_tx/tests_drops.rs",
@@ -197,15 +235,23 @@ fn direct_board_projection_reads_and_replays_are_caught_outside_deferred() {
         )
         .is_empty()
     );
+    assert!(
+        !direct_projection_reads(
+            "crates/beadroll-sync/src/board_tx/tests_sneaky.rs",
+            bad_board
+        )
+        .is_empty()
+    );
 
     let ok_board = "use beadroll_core::board::{BoardJournal, BoardProjection};\n\
+                    use beadroll_store::boards::BoardBinding;\n\
                     use beadroll_store::{BoardStore, BoardWsLock};\n\
                     // beadroll_store::load_board_projection_locked(lock)\n\
                     fn f(lock: &BoardWsLock<'_>, store: &BoardStore, deferred: &Deferred) {\n\
                         let _ = \"BoardProjection::decode(raw) j.replay()\";\n\
                         let _ = deferred.board_projection_locked(lock);\n\
                         let _ = deferred.board_projection_locked_report(lock);\n\
-                        let held = deferred.hold_board_journal(BoardJournal::new());\n\
+                        let held = deferred.hold_board_journal(BoardJournal::new(), store);\n\
                         let _ = deferred.replay_board_journal(held, store);\n\
                     }\n";
     assert!(

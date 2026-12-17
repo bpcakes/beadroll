@@ -3,6 +3,7 @@ use std::ops::{Deref, DerefMut};
 
 use beadroll_core::board::{BoardJournal, BoardProjection};
 use beadroll_core::projection::Projection;
+use beadroll_store::Sourced;
 
 use super::{Deferrable, Deferred};
 use crate::error::Error;
@@ -87,8 +88,10 @@ impl<'d, T: Deferrable> DeferredGuard<'d, T> {
             .map(convert)
             .ok_or_else(|| Error::Validation("deferred projection already taken".to_owned()))
     }
+}
 
-    pub(crate) fn release_for_replacement(mut self) -> Option<T> {
+impl DeferredGuard<'_, Sourced> {
+    pub(crate) fn release_for_replacement(mut self) -> Option<Sourced> {
         self.probe.disarm();
         self.value.take()
     }
@@ -174,13 +177,15 @@ impl Drop for HeldJournal<'_> {
 pub(crate) struct HeldBoardJournal<'d> {
     journal: Option<BoardJournal>,
     deferred: &'d Deferred,
+    probe: Probe,
 }
 
 impl<'d> HeldBoardJournal<'d> {
-    pub(super) fn new(journal: BoardJournal, deferred: &'d Deferred) -> Self {
+    pub(super) fn new(journal: BoardJournal, deferred: &'d Deferred, probe: Probe) -> Self {
         Self {
             journal: Some(journal),
             deferred,
+            probe,
         }
     }
 
@@ -195,15 +200,17 @@ impl<'d> HeldBoardJournal<'d> {
         }
     }
 
-    pub(super) fn take_for_replay(mut self) -> BoardJournal {
-        self.journal.take().unwrap_or_default()
+    pub(super) fn take_for_replay(mut self) -> (BoardJournal, Probe) {
+        let probe = self.probe.take();
+        (self.journal.take().unwrap_or_default(), probe)
     }
 }
 
 impl Drop for HeldBoardJournal<'_> {
     fn drop(&mut self) {
         if let Some(journal) = self.journal.take() {
-            self.deferred.defer_board_journal(journal);
+            let probe = self.probe.take();
+            self.deferred.defer_board_journal_with_probe(journal, probe);
         }
     }
 }

@@ -68,8 +68,8 @@ pub use manifest::{
     is_valid_board_ref, is_valid_board_workspace,
 };
 pub use rekey::{
-    BoardRekeyPlan, CandidateLine, CandidateOrigin, OldSegmentTruncate, QuarantinedLine,
-    RekeyedEvent, ReplicaSegmentDiff, ReplicaSegmentRelation, SegmentData, collect_historical_deps,
+    BoardHistoricalGraph, BoardRekeyPlan, CandidateLine, CandidateOrigin, OldSegmentTruncate,
+    QuarantinedLine, RekeyedEvent, ReplicaSegmentDiff, ReplicaSegmentRelation, SegmentData,
     diff_replica_segments, plan_board_rekey,
 };
 pub use snapshot::BOARD_PROJECTION_ENCODING;

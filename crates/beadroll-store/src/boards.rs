@@ -40,8 +40,10 @@ pub use leave::{
 };
 pub use meta::{BoardMeta, PublishedPin, PublishedState, SegmentDigest, UncertainPush};
 pub use projection::{
-    board_projection_path, board_segment_files, load_board_projection_locked,
-    load_board_projection_locked_report, load_board_projection_readonly,
+    LoadedBoardProjection, board_projection_path, board_segment_files,
+    load_board_projection_locked, load_board_projection_locked_report,
+    load_board_projection_locked_with_journal, load_board_projection_readonly,
+    read_board_segments_with_repair_nofollow,
 };
 pub use reattach::{ReattachOutcome, ReattachRebind, ReattachRequest, reattach_retained_store};
 pub use registry::{
@@ -49,8 +51,9 @@ pub use registry::{
     default_alias_for_remote, parse_store_dir_name,
 };
 pub use rekey::{
-    RekeyClearUncertain, RekeyRecoveryReport, RekeyStageSpec, StagedQuarantineFile,
-    read_board_fork_history_files, recover_rekey_locked, rekey_stage_dir_name, stage_rekey_locked,
+    BoardForkHistoryScan, RekeyClearUncertain, RekeyRecoveryReport, RekeyStageSpec,
+    StagedQuarantineFile, has_pending_rekey_in_dir, recover_rekey_locked, rekey_cleanup_dir_name,
+    rekey_stage_dir_name, stage_rekey_locked, stream_board_fork_history,
 };
 pub use staging::{InstallOutcome, InstallRequest, StagedBoardDir};
 
@@ -252,6 +255,10 @@ impl<'a> BoardWsLock<'a> {
     pub fn clear_uncertain_push(&self) -> Result<(), Error> {
         UncertainPush::clear_existing(self.store.dir(), &self.store.workspace.settings.failpoints)
     }
+
+    pub fn has_unpublished_local_state(&self) -> Result<bool, Error> {
+        preflight::has_unpublished_local_state(self.store.dir(), &self.binding)
+    }
 }
 
 impl BoardStore {
@@ -343,6 +350,10 @@ impl BoardStore {
 
     pub fn workspace(&self) -> &Workspace {
         &self.workspace
+    }
+
+    pub fn has_pending_rekey(&self) -> Result<bool, Error> {
+        has_pending_rekey_in_dir(self.dir())
     }
 
     pub fn lock_transport(

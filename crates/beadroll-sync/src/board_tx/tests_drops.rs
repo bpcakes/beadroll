@@ -22,7 +22,8 @@ use crate::tx::{DropProbe, with_board_lock_deferred};
 
 struct BoardObservation {
     lock: PathBuf,
-    states: Arc<Mutex<Vec<LockState>>>,
+    projection_states: Arc<Mutex<Vec<LockState>>>,
+    journal_states: Arc<Mutex<Vec<LockState>>>,
 }
 
 thread_local! {
@@ -33,7 +34,15 @@ pub(crate) fn board_drop_probe(store: &BoardStore) -> Option<DropProbe> {
     BOARD_OBSERVATION.with_borrow(|slot| {
         slot.as_ref()
             .filter(|obs| obs.lock == store.dir().join("lock"))
-            .map(|obs| DropProbe::new(obs.lock.clone(), Arc::clone(&obs.states)))
+            .map(|obs| DropProbe::new(obs.lock.clone(), Arc::clone(&obs.projection_states)))
+    })
+}
+
+pub(crate) fn board_journal_drop_probe(store: &BoardStore) -> Option<DropProbe> {
+    BOARD_OBSERVATION.with_borrow(|slot| {
+        slot.as_ref()
+            .filter(|obs| obs.lock == store.dir().join("lock"))
+            .map(|obs| DropProbe::new(obs.lock.clone(), Arc::clone(&obs.journal_states)))
     })
 }
 
@@ -45,22 +54,49 @@ impl Drop for Observing {
     }
 }
 
-pub(super) fn observe_board<T>(
+pub(super) struct ObservedBoardDrops {
+    pub(super) projections: Vec<LockState>,
+    pub(super) journals: Vec<LockState>,
+}
+
+pub(super) fn observe_board_all<T>(
     store: &BoardStore,
     body: impl FnOnce() -> T,
-) -> (T, Vec<LockState>) {
-    let states = Arc::new(Mutex::new(Vec::new()));
+) -> (T, ObservedBoardDrops) {
+    let projection_states = Arc::new(Mutex::new(Vec::new()));
+    let journal_states = Arc::new(Mutex::new(Vec::new()));
     BOARD_OBSERVATION.with_borrow_mut(|slot| {
         assert!(slot.is_none(), "board drop observations must not nest");
         *slot = Some(BoardObservation {
             lock: store.dir().join("lock"),
-            states: Arc::clone(&states),
+            projection_states: Arc::clone(&projection_states),
+            journal_states: Arc::clone(&journal_states),
         });
     });
     let _guard = Observing;
     let result = body();
-    let observed = states.lock().unwrap().clone();
-    (result, observed)
+    let projections = projection_states.lock().unwrap().clone();
+    let journals = journal_states.lock().unwrap().clone();
+    (
+        result,
+        ObservedBoardDrops {
+            projections,
+            journals,
+        },
+    )
+}
+
+pub(super) fn observe_board<T>(
+    store: &BoardStore,
+    body: impl FnOnce() -> T,
+) -> (T, Vec<LockState>) {
+    let (result, drops) = observe_board_all(store, body);
+    assert!(
+        drops.journals.iter().all(|s| *s == LockState::Unlocked),
+        "board journal dropped under ws.lock: {:?}",
+        drops.journals
+    );
+    (result, drops.projections)
 }
 
 fn setup_board(failpoints: Option<&str>) -> (TestDir, Box<BoardStore>) {
@@ -96,9 +132,9 @@ fn board_drop_probe_detects_direct_projection_drop_inside_ws_lock() {
 }
 
 #[test]
-fn deferred_board_lock_drops_projection_strictly_after_ws_lock_release() {
+fn deferred_board_lock_drops_projection_and_replay_journal_strictly_after_ws_lock_release() {
     let (_dir, store) = setup_board(None);
-    let (res, states) = observe_board(&store, || {
+    let (res, drops) = observe_board_all(&store, || {
         with_board_lock_deferred(&store, Deadline::Never, None, |ws_lock, deferred| {
             let guard = deferred.board_projection_locked(ws_lock)?;
             drop(guard);
@@ -106,7 +142,8 @@ fn deferred_board_lock_drops_projection_strictly_after_ws_lock_release() {
         })
     });
     res.unwrap();
-    assert_eq!(states, [LockState::Unlocked]);
+    assert_eq!(drops.projections, [LockState::Unlocked]);
+    assert_eq!(drops.journals, [LockState::Unlocked]);
 }
 
 #[test]
@@ -243,13 +280,20 @@ fn rekey_drops_surviving_and_refreshed_board_projections_after_unlocking() {
     )
     .unwrap();
 
-    let (rekeyed, states) = observe_board(&store, || {
+    let (rekeyed, drops) = observe_board_all(&store, || {
         rekey_board(&store, ForceMode::Safe, Deadline::Never)
     });
     rekeyed.unwrap();
-    assert!(!states.is_empty());
+    assert!(!drops.projections.is_empty());
+    assert!(!drops.journals.is_empty());
     assert!(
-        states.iter().all(|s| *s == LockState::Unlocked),
-        "rekey dropped a projection under ws.lock: {states:?}"
+        drops.projections.iter().all(|s| *s == LockState::Unlocked),
+        "rekey dropped a projection under ws.lock: {:?}",
+        drops.projections
+    );
+    assert!(
+        drops.journals.iter().all(|s| *s == LockState::Unlocked),
+        "rekey dropped a board journal under ws.lock: {:?}",
+        drops.journals
     );
 }

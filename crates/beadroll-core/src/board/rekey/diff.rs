@@ -213,16 +213,28 @@ fn build_diverged_diff(
 ) -> ReplicaSegmentDiff {
     let mut published_lines = Vec::new();
     let mut suffix_lines = Vec::new();
+    let mut truncate_old = Vec::new();
+    let mut remove_old = Vec::new();
     let mut diverged = false;
 
     for lseg in local {
         if diverged {
-            push_lines(
-                &mut suffix_lines,
-                &lseg.file,
-                &lseg.bytes,
-                CandidateOrigin::UnpublishedSuffix,
-            );
+            if remote_map.get(lseg.file.as_str()) == Some(&lseg.bytes.as_slice()) {
+                push_lines(
+                    &mut published_lines,
+                    &lseg.file,
+                    &lseg.bytes,
+                    CandidateOrigin::PublishedPrefix,
+                );
+            } else {
+                push_lines(
+                    &mut suffix_lines,
+                    &lseg.file,
+                    &lseg.bytes,
+                    CandidateOrigin::UnpublishedSuffix,
+                );
+                remove_old.push(lseg.file.clone());
+            }
             continue;
         }
         match remote_map.get(lseg.file.as_str()) {
@@ -248,6 +260,17 @@ fn build_diverged_diff(
                     &lseg.bytes[common..],
                     CandidateOrigin::UnpublishedSuffix,
                 );
+                if common < lseg.bytes.len() {
+                    if common > 0 {
+                        truncate_old.push(OldSegmentTruncate {
+                            file: lseg.file.clone(),
+                            keep_len: common as u64,
+                            orig_len: lseg.bytes.len() as u64,
+                        });
+                    } else {
+                        remove_old.push(lseg.file.clone());
+                    }
+                }
                 diverged = true;
             }
             None => {
@@ -257,6 +280,7 @@ fn build_diverged_diff(
                     &lseg.bytes,
                     CandidateOrigin::UnpublishedSuffix,
                 );
+                remove_old.push(lseg.file.clone());
                 diverged = true;
             }
         }
@@ -266,8 +290,8 @@ fn build_diverged_diff(
         relation: ReplicaSegmentRelation::Diverged,
         suffix_lines,
         published_lines,
-        truncate_old: Vec::new(),
-        remove_old: Vec::new(),
+        truncate_old,
+        remove_old,
     }
 }
 

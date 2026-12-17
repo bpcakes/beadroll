@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use beadroll_core::board::{
     ActorMeta, BOARD_MAX_DEPS, BOARD_MAX_REQUESTED_HANDLES, BoardEvent, BoardOp, BoardProjection,
-    ClearAwaiting, MessageAwaitDelta, ThreadAwaitDelta, ThreadStatus, encode_board_event,
-    is_valid_board_handle,
+    ClearAwaiting, EncodeError, MessageAwaitDelta, ThreadAwaitDelta, ThreadStatus,
+    encode_board_event, is_valid_board_handle,
 };
 use beadroll_core::id::{EventId, ReplicaId};
 
@@ -36,14 +36,43 @@ fn mint_unique_event_id(
     projection: &BoardProjection,
     checkpoints: &[EventId],
     mint_id: &mut impl FnMut() -> EventId,
-) -> EventId {
+) -> Result<EventId, Error> {
     for _ in 0..64 {
         let id = mint_id();
-        if !projection.ancestry().contains(id) && !checkpoints.contains(&id) {
-            return id;
+        if !projection.ancestry().contains(id)
+            && projection.pending().binary_search(&id).is_err()
+            && !checkpoints.contains(&id)
+        {
+            return Ok(id);
         }
     }
-    mint_id()
+    Err(Error::Validation(
+        "could not mint a unique board event id after 64 attempts".to_owned(),
+    ))
+}
+
+fn push_checkpoint(
+    projection: &BoardProjection,
+    replica: ReplicaId,
+    actor: &ActorMeta,
+    cp_deps: Vec<EventId>,
+    checkpoints: &mut Vec<EventId>,
+    lines: &mut Vec<Vec<u8>>,
+    mint_id: &mut impl FnMut() -> EventId,
+) -> Result<EventId, Error> {
+    let cp_id = mint_unique_event_id(projection, checkpoints, mint_id)?;
+    let cp_event = BoardEvent {
+        id: cp_id,
+        replica,
+        deps: cp_deps,
+        actor: actor.clone(),
+        op: BoardOp::Checkpoint,
+    };
+    let encoded = encode_board_event(&cp_event)
+        .map_err(|err| Error::Validation(format!("cannot encode board checkpoint: {err}")))?;
+    checkpoints.push(cp_id);
+    lines.push(encoded);
+    Ok(cp_id)
 }
 
 /// Build and pre-validate a Format 2 event batch in memory, emitting automatic inert `checkpoint`
@@ -82,18 +111,15 @@ pub fn build_board_event_batch(
         cp_deps.sort_unstable();
         cp_deps.dedup();
 
-        let cp_id = mint_unique_event_id(projection, &checkpoints, &mut mint_id);
-        let cp_event = BoardEvent {
-            id: cp_id,
+        let cp_id = push_checkpoint(
+            projection,
             replica,
-            deps: cp_deps,
-            actor: actor.clone(),
-            op: BoardOp::Checkpoint,
-        };
-        let encoded = encode_board_event(&cp_event)
-            .map_err(|err| Error::Validation(format!("cannot encode board checkpoint: {err}")))?;
-        checkpoints.push(cp_id);
-        lines.push(encoded);
+            actor,
+            cp_deps,
+            &mut checkpoints,
+            &mut lines,
+            &mut mint_id,
+        )?;
         current_pred = Some(cp_id);
 
         let pos = remaining_frontier.partition_point(|&id| id < cp_id);
@@ -109,20 +135,37 @@ pub fn build_board_event_batch(
     final_deps.sort_unstable();
     final_deps.dedup();
 
-    let event_id = mint_unique_event_id(projection, &checkpoints, &mut mint_id);
-    let event = BoardEvent {
-        id: event_id,
+    let mut event = BoardEvent {
+        id: mint_unique_event_id(projection, &checkpoints, &mut mint_id)?,
         replica,
         deps: final_deps,
         actor: actor.clone(),
         op,
     };
-    let encoded = encode_board_event(&event).map_err(|err| Error::Validation(err.to_string()))?;
+    let encoded = match encode_board_event(&event) {
+        Ok(bytes) => bytes,
+        Err(EncodeError::LineTooLarge { .. }) if event.deps.len() > 1 => {
+            let compact_deps = std::mem::take(&mut event.deps);
+            let cp_id = push_checkpoint(
+                projection,
+                replica,
+                actor,
+                compact_deps,
+                &mut checkpoints,
+                &mut lines,
+                &mut mint_id,
+            )?;
+            event.deps = vec![cp_id];
+            event.id = mint_unique_event_id(projection, &checkpoints, &mut mint_id)?;
+            encode_board_event(&event).map_err(|err| Error::Validation(err.to_string()))?
+        }
+        Err(err) => return Err(Error::Validation(err.to_string())),
+    };
     lines.push(encoded);
 
     Ok(EncodedBoardBatch {
         checkpoints,
-        event_id,
+        event_id: event.id,
         lines,
     })
 }
@@ -212,7 +255,7 @@ pub fn plan_ask_await_delta(
     let mut add = Vec::new();
     for handle in handles {
         match thread.awaiting.explicit.get(&handle) {
-            Some(tags) if !tags.is_empty() => {
+            Some(tags) if tags.values().any(|tag| tag.by != caller_handle) => {
                 keep.push(handle.clone());
                 if !tags.values().any(|tag| tag.by == caller_handle) {
                     add.push(handle);

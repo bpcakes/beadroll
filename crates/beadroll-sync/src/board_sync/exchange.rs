@@ -12,7 +12,8 @@ use super::merge::{BoardMergeAcc, count_newly_pushed_lines, merge_board_segments
 use super::probe::utc_now;
 use super::pull::{
     BoardPublication, ReconciledUncertain, RoundTip, SeededTip, clear_reconciled_uncertain,
-    fetch_and_list_round, reconcile_uncertain_push, verify_binding_unchanged,
+    fetch_and_list_round, reconcile_uncertain_push, recover_pending_rekey_under_transport,
+    verify_binding_unchanged,
 };
 use crate::error::Error;
 use crate::link::{BoardBuiltTree, BoardPushResult, Link, MergeProgress, SyncDirection};
@@ -99,6 +100,17 @@ pub(super) enum RoundControl<S> {
     RebuildAndRetry,
 }
 
+fn exchange_conflict_error(link: &Link<'_>) -> Error {
+    let detail = if link.last_error.contains("[remote rejected]") {
+        format!(" (the remote last answered: {})", link.last_error)
+    } else {
+        String::new()
+    };
+    Error::SyncConflict(format!(
+        "the remote board kept moving; run `bead board sync` again{detail}"
+    ))
+}
+
 pub fn exchange_board<V: BoardValidator>(
     store: &BoardStore,
     validator: &mut V,
@@ -113,6 +125,11 @@ pub fn exchange_board<V: BoardValidator>(
         Ok(lock) => lock,
         Err(err) => return Err(acc.fail(err.into(), BoardPublication::Unconfirmed, None)),
     };
+    if let Err(err) =
+        recover_pending_rekey_under_transport(store, &transport_lock, effective_deadline, cancel)
+    {
+        return Err(acc.fail(err, BoardPublication::Unconfirmed, None));
+    }
     let binding = transport_lock.binding().clone();
     let mut link = match Link::new_board(&transport_lock, SyncDirection::Exchange) {
         Ok(link) => link,
@@ -124,15 +141,11 @@ pub fn exchange_board<V: BoardValidator>(
 
     loop {
         if attempt > ROUNDS {
-            let detail = if link.last_error.contains("[remote rejected]") {
-                format!(" (the remote last answered: {})", link.last_error)
-            } else {
-                String::new()
-            };
-            let error = Error::SyncConflict(format!(
-                "the remote board kept moving; run `bead board sync` again{detail}"
+            return Err(acc.fail(
+                exchange_conflict_error(&link),
+                BoardPublication::Unconfirmed,
+                link.rebuilt.clone(),
             ));
-            return Err(acc.fail(error, BoardPublication::Unconfirmed, link.rebuilt.clone()));
         }
         let round_seed = seeded.take().filter(|seed| seed.matches(&binding));
         let mut round_state: Option<V::State> = None;

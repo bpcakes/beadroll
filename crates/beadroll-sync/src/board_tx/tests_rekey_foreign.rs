@@ -38,7 +38,13 @@ fn reply_op(thread_uid: EventId, body: &str, reply_to: Option<EventId>) -> Board
 
 fn run_remote_git(remote: &Path, args: &[&str], input: Option<&[u8]>) -> String {
     let mut cmd = git_command();
-    cmd.arg("--git-dir").arg(remote).args(args);
+    cmd.arg("--git-dir")
+        .arg(remote)
+        .env("GIT_AUTHOR_NAME", "bead")
+        .env("GIT_AUTHOR_EMAIL", "bead@localhost")
+        .env("GIT_COMMITTER_NAME", "bead")
+        .env("GIT_COMMITTER_EMAIL", "bead@localhost")
+        .args(args);
     let out = if let Some(bytes) = input {
         cmd.stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped());
@@ -48,7 +54,11 @@ fn run_remote_git(remote: &Path, args: &[&str], input: Option<&[u8]>) -> String 
     } else {
         cmd.output().unwrap()
     };
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 

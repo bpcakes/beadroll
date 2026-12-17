@@ -12,9 +12,10 @@ use super::super::io::{
     open_or_create_private_subdir_nofollow, open_pinned_regular_at,
 };
 use super::manifest::{
-    REKEY_QUARANTINE_DIR, REKEY_SEGMENTS_DIR, RekeyClearUncertain, RekeyManifest,
+    REKEY_QUARANTINE_DIR, REKEY_SEGMENTS_DIR, RekeyClearUncertain, RekeyManifest, StagedFileDigest,
+    sha256_hex,
 };
-use super::{RekeyRecoveryReport, remove_stage_dir_nofollow};
+use super::{RekeyRecoveryReport, rekey_cleanup_dir_name, remove_stage_dir_nofollow};
 use crate::error::Error;
 use crate::failpoint::{Failpoints, Fired};
 use crate::fs::flush_dir;
@@ -29,9 +30,10 @@ fn check_rekey_failpoint(failpoints: &Failpoints, point: &'static str) -> Result
     Ok(())
 }
 
-/// Complete or abort any leftover `.rekey-<replica>/` staging directories under `ws.lock`.
-/// Promotes staged work when `binding.replica == <replica>` and deletes uncommitted staging dirs
-/// when `binding.replica != <replica>`.
+/// Complete or abort any leftover `.rekey-<replica>/` and `.rekey-done-<replica>/` staging
+/// directories under `ws.lock`. Sweeps retired `.rekey-done-*` directories first without reading
+/// manifests, then promotes active `.rekey-<R>` when `binding.replica == R` or retires uncommitted
+/// staging dirs when `binding.replica != R`.
 pub fn recover_rekey_locked(ws_lock: &BoardWsLock<'_>) -> Result<RekeyRecoveryReport, Error> {
     let store_dir = ws_lock.store().dir();
     let store_fd = open_existing_dir_nofollow(store_dir)?;
@@ -39,19 +41,29 @@ pub fn recover_rekey_locked(ws_lock: &BoardWsLock<'_>) -> Result<RekeyRecoveryRe
     let failpoints = &ws_lock.workspace().settings.failpoints;
     let mut report = RekeyRecoveryReport::default();
 
-    for name in entries {
+    // Pass 1: sweep any already-retired tombstone directories (restartable even if manifest.json
+    // was already deleted before a crash).
+    for name in &entries {
+        let Some(_) = name.strip_prefix(layout::BOARD_REKEY_CLEANUP_PREFIX) else {
+            continue;
+        };
+        let done_path = store_dir.join(name);
+        ensure_real_directory(&store_fd, name, &done_path)?;
+        remove_stage_dir_nofollow(&store_fd, store_dir, name, failpoints)?;
+        flush_dir(store_dir, Some(&store_fd), &done_path, failpoints)?;
+        report.swept_retired += 1;
+    }
+
+    // Pass 2: promote committed active stages or retire uncommitted ones.
+    for name in &entries {
+        if name.starts_with(layout::BOARD_REKEY_CLEANUP_PREFIX) {
+            continue;
+        }
         let Some(suffix) = name.strip_prefix(layout::BOARD_REKEY_PREFIX) else {
             continue;
         };
-        let stage_path = store_dir.join(&name);
-        let stat = rustix::fs::statat(&store_fd, &name, AtFlags::SYMLINK_NOFOLLOW)
-            .map_err(|err| IoError::at(&io::Error::from(err), &stage_path))?;
-        if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
-            return Err(Error::io_message(format!(
-                "rekey staging path is not a real directory: {}",
-                stage_path.display()
-            )));
-        }
+        let stage_path = store_dir.join(name);
+        ensure_real_directory(&store_fd, name, &stage_path)?;
         let Some(dir_replica) = ReplicaId::parse(suffix) else {
             return Err(Error::Config(format!(
                 "invalid rekey staging directory name {name:?} in {}",
@@ -60,11 +72,17 @@ pub fn recover_rekey_locked(ws_lock: &BoardWsLock<'_>) -> Result<RekeyRecoveryRe
         };
 
         if dir_replica == ws_lock.binding().replica {
-            promote_committed_rekey(ws_lock, &store_fd, &name, &stage_path, failpoints)?;
+            promote_committed_rekey(
+                ws_lock,
+                &store_fd,
+                name,
+                &stage_path,
+                dir_replica,
+                failpoints,
+            )?;
             report.promoted += 1;
         } else {
-            remove_stage_dir_nofollow(&store_fd, store_dir, &name)?;
-            flush_dir(store_dir, Some(&store_fd), &stage_path, failpoints)?;
+            retire_and_remove_stage(&store_fd, store_dir, name, dir_replica, failpoints)?;
             report.cleaned_uncommitted += 1;
         }
     }
@@ -72,14 +90,50 @@ pub fn recover_rekey_locked(ws_lock: &BoardWsLock<'_>) -> Result<RekeyRecoveryRe
     Ok(report)
 }
 
+fn ensure_real_directory(store_fd: &OwnedFd, name: &str, path: &Path) -> Result<(), Error> {
+    let stat = rustix::fs::statat(store_fd, name, AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(|err| IoError::at(&io::Error::from(err), path))?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+        return Err(Error::io_message(format!(
+            "rekey staging path is not a real directory: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn retire_and_remove_stage(
+    store_fd: &OwnedFd,
+    store_dir: &Path,
+    stage_name: &str,
+    replica: ReplicaId,
+    failpoints: &Failpoints,
+) -> Result<(), Error> {
+    let done_name = rekey_cleanup_dir_name(replica);
+    let done_path = store_dir.join(&done_name);
+    // Atomically move out of `.rekey-<R>` into `.rekey-done-<R>` BEFORE deleting any contents so
+    // a crash mid-cleanup can never re-enter manifest promotion on the next open.
+    rustix::fs::renameat(store_fd, stage_name, store_fd, &done_name)
+        .map_err(|err| IoError::at(&io::Error::from(err), &done_path))?;
+    flush_dir(store_dir, Some(store_fd), &done_path, failpoints)?;
+    check_rekey_failpoint(failpoints, "rekey.after-retire-stage")?;
+    remove_stage_dir_nofollow(store_fd, store_dir, &done_name, failpoints)?;
+    flush_dir(store_dir, Some(store_fd), &done_path, failpoints)
+}
+
 fn promote_committed_rekey(
     ws_lock: &BoardWsLock<'_>,
     store_fd: &OwnedFd,
     stage_name: &str,
     stage_dir: &Path,
+    dir_replica: ReplicaId,
     failpoints: &Failpoints,
 ) -> Result<(), Error> {
-    let manifest = RekeyManifest::read(stage_dir)?;
+    let Some((stage_fd, _)) = open_existing_subdir_at(store_fd, ws_lock.store().dir(), stage_name)?
+    else {
+        return Ok(());
+    };
+    let manifest = RekeyManifest::read_at(&stage_fd, stage_dir)?;
     let binding = ws_lock.binding();
     if manifest.new_replica != binding.replica || manifest.binding_epoch != binding.binding_epoch {
         return Err(Error::Config(format!(
@@ -89,8 +143,15 @@ fn promote_committed_rekey(
             binding.binding_epoch
         )));
     }
-    let stage_fd = open_existing_dir_nofollow(stage_dir)?;
     let store_dir = ws_lock.store().dir();
+
+    // Establish binding.json durability before performing any destructive promotion on restart.
+    flush_dir(
+        store_dir,
+        Some(store_fd),
+        &store_dir.join(layout::BOARD_BINDING),
+        failpoints,
+    )?;
 
     if !manifest.segments.is_empty() {
         let (events_fd, events_path) =
@@ -145,8 +206,30 @@ fn promote_committed_rekey(
     check_rekey_failpoint(failpoints, "rekey.before-cleanup")?;
 
     drop(stage_fd);
-    remove_stage_dir_nofollow(store_fd, store_dir, stage_name)?;
-    flush_dir(store_dir, Some(store_fd), stage_dir, failpoints)
+    retire_and_remove_stage(store_fd, store_dir, stage_name, dir_replica, failpoints)
+}
+
+fn verify_file_matches_digest(
+    dir_fd: &OwnedFd,
+    dir: &Path,
+    name: &str,
+    expected_len: u64,
+    expected_sha256: &str,
+) -> Result<(), Error> {
+    let path = dir.join(name);
+    let mut file = open_pinned_regular_at(dir_fd, name).map_err(|err| IoError::at(&err, &path))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|err| IoError::at(&err, &path))?;
+    if bytes.len() as u64 != expected_len || sha256_hex(&bytes) != expected_sha256 {
+        return Err(Error::Config(format!(
+            "existing rekey destination {} does not match manifest digest (expected {} bytes, sha256 {}); refusing to overwrite or discard",
+            path.display(),
+            expected_len,
+            expected_sha256
+        )));
+    }
+    Ok(())
 }
 
 fn promote_file_list(
@@ -155,14 +238,17 @@ fn promote_file_list(
     sub_name: &str,
     dst_fd: &OwnedFd,
     dst_dir: &Path,
-    files: &[String],
+    files: &[StagedFileDigest],
     failpoints: &Failpoints,
 ) -> Result<(), Error> {
     let src_opt = open_existing_subdir_at(stage_fd, stage_dir, sub_name)?;
-    for name in files {
-        let dst_path = dst_dir.join(name);
-        let dst_present = match rustix::fs::statat(dst_fd, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => true,
+    for item in files {
+        let dst_path = dst_dir.join(&item.file);
+        let dst_present = match rustix::fs::statat(dst_fd, &item.file, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => {
+                verify_file_matches_digest(dst_fd, dst_dir, &item.file, item.len, &item.sha256)?;
+                true
+            }
             Ok(_) => {
                 return Err(Error::io_message(format!(
                     "rekey destination is not a regular file: {}",
@@ -179,17 +265,17 @@ fn promote_file_list(
             }
             return Err(Error::Config(format!(
                 "committed rekey is missing staged file {}",
-                stage_dir.join(sub_name).join(name).display()
+                stage_dir.join(sub_name).join(&item.file).display()
             )));
         };
-        let src_path = src_dir.join(name);
-        match rustix::fs::statat(src_fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+        let src_path = src_dir.join(&item.file);
+        match rustix::fs::statat(src_fd, &item.file, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => {
                 if !dst_present {
-                    rustix::fs::renameat(src_fd, name, dst_fd, name)
+                    rustix::fs::renameat(src_fd, &item.file, dst_fd, &item.file)
                         .map_err(|err| IoError::at(&io::Error::from(err), &dst_path))?;
                 } else {
-                    rustix::fs::unlinkat(src_fd, name, AtFlags::empty())
+                    rustix::fs::unlinkat(src_fd, &item.file, AtFlags::empty())
                         .map_err(|err| IoError::at(&io::Error::from(err), &src_path))?;
                 }
             }
@@ -223,97 +309,142 @@ fn apply_old_replica_cleanup(
         .events_dir
         .join(manifest.old_replica.as_str());
     let old_fd = open_existing_dir_nofollow(&old_dir)?;
-    let stamp = &manifest.archive_stamp;
 
-    for file_name in manifest.remove_old.iter().rev() {
-        let file_path = old_dir.join(file_name);
-        let archive_name = format!("{file_name}.fork-{stamp}");
-        match open_pinned_regular_at(&old_fd, file_name) {
+    for rem in manifest.remove_old.iter().rev() {
+        let file_path = old_dir.join(&rem.file);
+        match open_pinned_regular_at(&old_fd, &rem.file) {
             Ok(mut file) => {
                 let mut bytes = Vec::new();
                 file.read_to_end(&mut bytes)
                     .map_err(|err| IoError::at(&err, &file_path))?;
                 drop(file);
-                ensure_archive_file(&old_fd, &old_dir, &archive_name, &bytes, failpoints)?;
-                rustix::fs::unlinkat(&old_fd, file_name, AtFlags::empty())
+                if bytes.len() as u64 != rem.orig_len || sha256_hex(&bytes) != rem.archive_sha256 {
+                    return Err(Error::Config(format!(
+                        "rekey segment {} changed before archival (expected {} bytes, sha256 {})",
+                        file_path.display(),
+                        rem.orig_len,
+                        rem.archive_sha256
+                    )));
+                }
+                ensure_archive_file_verified(
+                    &old_fd,
+                    &old_dir,
+                    &rem.archive_name,
+                    &bytes,
+                    rem.orig_len,
+                    &rem.archive_sha256,
+                    failpoints,
+                )?;
+                rustix::fs::unlinkat(&old_fd, &rem.file, AtFlags::empty())
                     .map_err(|err| IoError::at(&io::Error::from(err), &file_path))?;
-                flush_dir(&old_dir, Some(&old_fd), &file_path, failpoints)?;
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                verify_regular_present(&old_fd, &old_dir, &archive_name)?;
+                verify_file_matches_digest(
+                    &old_fd,
+                    &old_dir,
+                    &rem.archive_name,
+                    rem.orig_len,
+                    &rem.archive_sha256,
+                )?;
             }
             Err(err) => return Err(IoError::at(&err, &file_path).into()),
         }
     }
 
     for trunc in &manifest.truncate_old {
-        let file_path = old_dir.join(&trunc.file);
-        let archive_name = format!("{}.fork-{stamp}", trunc.file);
-        let mut file = open_pinned_regular_at(&old_fd, &trunc.file)
-            .map_err(|err| IoError::at(&err, &file_path))?;
-        let len = file
-            .metadata()
-            .map_err(|err| IoError::at(&err, &file_path))?
-            .len();
-        if len == trunc.keep_len {
-            continue;
-        }
-        if len != trunc.orig_len {
+        apply_truncate_old_entry(&old_fd, &old_dir, trunc, failpoints)?;
+    }
+
+    // Always re-establish parent directory durability even when restarting after already-finished
+    // unlink/truncate branches so staging retirement never outruns directory persistence.
+    flush_dir(&old_dir, Some(&old_fd), &old_dir, failpoints)
+}
+
+fn apply_truncate_old_entry(
+    old_fd: &OwnedFd,
+    old_dir: &Path,
+    trunc: &super::manifest::TruncateOldSpec,
+    failpoints: &Failpoints,
+) -> Result<(), Error> {
+    let file_path = old_dir.join(&trunc.file);
+    let expected_archived_len = trunc.orig_len.saturating_sub(trunc.keep_len);
+    let mut file =
+        open_pinned_regular_at(old_fd, &trunc.file).map_err(|err| IoError::at(&err, &file_path))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|err| IoError::at(&err, &file_path))?;
+    drop(file);
+    if bytes.len() as u64 == trunc.keep_len {
+        if sha256_hex(&bytes) != trunc.keep_sha256 {
             return Err(Error::Config(format!(
-                "rekey recovery found unexpected length {len} for {} (expected {} or {})",
-                file_path.display(),
-                trunc.orig_len,
-                trunc.keep_len
+                "rekey truncated segment {} does not match manifest keep digest",
+                file_path.display()
             )));
         }
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)
-            .map_err(|err| IoError::at(&err, &file_path))?;
-        drop(file);
-        let keep = usize::try_from(trunc.keep_len).map_err(|_| {
-            Error::io_message(format!(
-                "rekey keep_len exceeds addressable size: {}",
-                file_path.display()
-            ))
-        })?;
-        ensure_archive_file(&old_fd, &old_dir, &archive_name, &bytes[keep..], failpoints)?;
-        let prepared = PreparedBoardFile::prepare(
-            &old_dir,
-            &trunc.file,
-            &bytes[..keep],
-            u64::MAX,
-            failpoints,
-        )?;
-        let committed = prepared.commit_rename(failpoints)?;
-        committed.flush(failpoints)?;
+        return verify_file_matches_digest(
+            old_fd,
+            old_dir,
+            &trunc.archive_name,
+            expected_archived_len,
+            &trunc.archive_sha256,
+        );
     }
-
-    Ok(())
-}
-
-fn verify_regular_present(dir_fd: &OwnedFd, dir: &Path, name: &str) -> Result<(), Error> {
-    let path = dir.join(name);
-    let stat = rustix::fs::statat(dir_fd, name, AtFlags::SYMLINK_NOFOLLOW)
-        .map_err(|err| IoError::at(&io::Error::from(err), &path))?;
-    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
-        return Err(Error::io_message(format!(
-            "rekey archive entry is not a regular file: {}",
-            path.display()
+    if bytes.len() as u64 != trunc.orig_len {
+        return Err(Error::Config(format!(
+            "rekey recovery found unexpected length {} for {} (expected {} or {})",
+            bytes.len(),
+            file_path.display(),
+            trunc.orig_len,
+            trunc.keep_len
         )));
     }
-    Ok(())
+    let keep = usize::try_from(trunc.keep_len).map_err(|_| {
+        Error::io_message(format!(
+            "rekey keep_len exceeds addressable size: {}",
+            file_path.display()
+        ))
+    })?;
+    let Some((kept, archived)) = bytes.split_at_checked(keep) else {
+        return Err(Error::Config(format!(
+            "rekey segment {} shorter than keep_len {}",
+            file_path.display(),
+            trunc.keep_len
+        )));
+    };
+    if sha256_hex(kept) != trunc.keep_sha256 || sha256_hex(archived) != trunc.archive_sha256 {
+        return Err(Error::Config(format!(
+            "rekey segment {} content does not match manifest digests",
+            file_path.display()
+        )));
+    }
+    ensure_archive_file_verified(
+        old_fd,
+        old_dir,
+        &trunc.archive_name,
+        archived,
+        expected_archived_len,
+        &trunc.archive_sha256,
+        failpoints,
+    )?;
+    let prepared = PreparedBoardFile::prepare(old_dir, &trunc.file, kept, u64::MAX, failpoints)?;
+    let committed = prepared.commit_rename(failpoints)?;
+    committed.flush(failpoints)
 }
 
-fn ensure_archive_file(
+fn ensure_archive_file_verified(
     dir_fd: &OwnedFd,
     dir: &Path,
     archive_name: &str,
     bytes: &[u8],
+    expected_len: u64,
+    expected_sha256: &str,
     failpoints: &Failpoints,
 ) -> Result<(), Error> {
     let archive_path = dir.join(archive_name);
     match rustix::fs::statat(dir_fd, archive_name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => Ok(()),
+        Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => {
+            verify_file_matches_digest(dir_fd, dir, archive_name, expected_len, expected_sha256)
+        }
         Ok(_) => Err(Error::io_message(format!(
             "rekey archive path is not a regular file: {}",
             archive_path.display()

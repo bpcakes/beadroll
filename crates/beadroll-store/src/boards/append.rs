@@ -40,7 +40,12 @@ fn validate_encoded_lines(encoded_lines: &[Vec<u8>]) -> Result<usize, Error> {
 fn open_board_segment_append(path: &Path) -> Result<File, Error> {
     let fd = rustix::fs::open(
         path,
-        OFlags::WRONLY | OFlags::APPEND | OFlags::CREATE | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        OFlags::WRONLY
+            | OFlags::APPEND
+            | OFlags::CREATE
+            | OFlags::CLOEXEC
+            | OFlags::NOFOLLOW
+            | OFlags::NONBLOCK,
         Mode::RUSR | Mode::WUSR,
     )
     .map_err(|err| IoError::at(&io::Error::from(err), path))?;

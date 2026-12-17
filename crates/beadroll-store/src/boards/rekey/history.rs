@@ -1,5 +1,7 @@
-use std::io::Read as _;
+use std::io::{BufRead as _, BufReader};
+use std::path::Path;
 
+use beadroll_core::board::BOARD_MAX_EVENT_BYTES;
 use beadroll_core::id::ReplicaId;
 
 use super::super::io::{
@@ -8,51 +10,145 @@ use super::super::io::{
 };
 use crate::workspace::Workspace;
 
-/// Read bounded regular `events/<replica>/*.fork-*` archive bytes safely using `NOFOLLOW` and
-/// `NONBLOCK` opens, skipping symlinks, non-regular files, and unreadable/oversized entries.
-pub fn read_board_fork_history_files(
+#[derive(Debug, Default)]
+pub struct BoardForkHistoryScan {
+    pub replicas: Vec<ReplicaId>,
+    pub warnings: Vec<String>,
+}
+
+/// Stream bounded lines from `events/<replica>/*.fork-*` regular archives using `NOFOLLOW` and
+/// `NONBLOCK` opens, supporting arbitrarily large segments without loading whole files into memory
+/// and surfacing unreadable or oversized entries as diagnostics rather than silently dropping them.
+pub fn stream_board_fork_history(
     ws: &Workspace,
-    max_bytes_per_file: u64,
-) -> (Vec<(ReplicaId, Vec<u8>)>, Vec<ReplicaId>) {
-    let mut files = Vec::new();
-    let mut replicas = Vec::new();
-    let Ok(Some(events_fd)) = open_existing_dir_if_present(&ws.events_dir) else {
-        return (files, replicas);
+    mut on_line: impl FnMut(ReplicaId, &[u8]),
+) -> BoardForkHistoryScan {
+    let mut scan = BoardForkHistoryScan::default();
+    let events_fd = match open_existing_dir_if_present(&ws.events_dir) {
+        Ok(Some(fd)) => fd,
+        Ok(None) => return scan,
+        Err(err) => {
+            scan.warnings.push(format!(
+                "could not open board events directory {} for fork history: {err}",
+                ws.events_dir.display()
+            ));
+            return scan;
+        }
     };
-    let Ok(replica_names) = dir_entry_names_at(&events_fd, &ws.events_dir) else {
-        return (files, replicas);
+    let replica_names = match dir_entry_names_at(&events_fd, &ws.events_dir) {
+        Ok(names) => names,
+        Err(err) => {
+            scan.warnings.push(format!(
+                "could not list board events directory {} for fork history: {err}",
+                ws.events_dir.display()
+            ));
+            return scan;
+        }
     };
     for name in replica_names {
         let Some(replica) = ReplicaId::parse(&name) else {
             continue;
         };
-        let Ok(Some((replica_fd, folder))) =
-            open_existing_subdir_at(&events_fd, &ws.events_dir, &name)
-        else {
-            continue;
+        let (replica_fd, folder) = match open_existing_subdir_at(&events_fd, &ws.events_dir, &name)
+        {
+            Ok(Some(pair)) => pair,
+            Ok(None) => continue,
+            Err(err) => {
+                scan.warnings.push(format!(
+                    "could not inspect fork history for replica {replica}: {err}"
+                ));
+                continue;
+            }
         };
-        replicas.push(replica);
-        let Ok(entries) = dir_entry_names_at(&replica_fd, &folder) else {
-            continue;
+        scan.replicas.push(replica);
+        let entries = match dir_entry_names_at(&replica_fd, &folder) {
+            Ok(entries) => entries,
+            Err(err) => {
+                scan.warnings.push(format!(
+                    "could not list fork history directory {}: {err}",
+                    folder.display()
+                ));
+                continue;
+            }
         };
         for fname in entries {
             if !fname.contains(".fork-") {
                 continue;
             }
-            let Ok(file) = open_pinned_regular_at(&replica_fd, &fname) else {
-                continue;
+            let path = folder.join(&fname);
+            let file = match open_pinned_regular_at(&replica_fd, &fname) {
+                Ok(file) => file,
+                Err(err) => {
+                    scan.warnings.push(format!(
+                        "could not read fork archive {}: {err}",
+                        path.display()
+                    ));
+                    continue;
+                }
             };
-            let Ok(meta) = file.metadata() else {
-                continue;
-            };
-            if meta.len() > max_bytes_per_file {
-                continue;
-            }
-            let mut buf = Vec::new();
-            if file.take(max_bytes_per_file).read_to_end(&mut buf).is_ok() {
-                files.push((replica, buf));
-            }
+            stream_bounded_lines(file, &path, replica, &mut on_line, &mut scan.warnings);
         }
     }
-    (files, replicas)
+    scan
+}
+
+fn stream_bounded_lines(
+    file: std::fs::File,
+    path: &Path,
+    replica: ReplicaId,
+    on_line: &mut impl FnMut(ReplicaId, &[u8]),
+    warnings: &mut Vec<String>,
+) {
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    let mut oversized = false;
+    let mut skipped_oversized = 0usize;
+
+    loop {
+        let chunk = match reader.fill_buf() {
+            Ok([]) => break,
+            Ok(buf) => buf,
+            Err(err) => {
+                warnings.push(format!(
+                    "truncated read while scanning fork archive {}: {err}",
+                    path.display()
+                ));
+                break;
+            }
+        };
+        let consumed = if let Some(nl_pos) = chunk.iter().position(|&b| b == b'\n') {
+            let part = &chunk[..nl_pos];
+            if !oversized && line.len() + part.len() <= BOARD_MAX_EVENT_BYTES {
+                line.extend_from_slice(part);
+                on_line(replica, &line);
+            } else {
+                skipped_oversized += 1;
+            }
+            line.clear();
+            oversized = false;
+            nl_pos + 1
+        } else {
+            if !oversized {
+                if line.len() + chunk.len() <= BOARD_MAX_EVENT_BYTES {
+                    line.extend_from_slice(chunk);
+                } else {
+                    line.clear();
+                    oversized = true;
+                }
+            }
+            chunk.len()
+        };
+        reader.consume(consumed);
+    }
+    if !oversized && !line.is_empty() {
+        on_line(replica, &line);
+    } else if oversized {
+        skipped_oversized += 1;
+    }
+    if skipped_oversized > 0 {
+        warnings.push(format!(
+            "skipped {skipped_oversized} oversized line(s) while scanning fork archive {}",
+            path.display()
+        ));
+    }
 }

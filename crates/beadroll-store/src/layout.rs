@@ -49,3 +49,5 @@ pub const BOARD_TMP_PREFIX: &str = ".tmp-";
 pub const BOARD_RETIRED_PREFIX: &str = ".retired-";
 
 pub const BOARD_REKEY_PREFIX: &str = ".rekey-";
+
+pub const BOARD_REKEY_CLEANUP_PREFIX: &str = ".rekey-done-";

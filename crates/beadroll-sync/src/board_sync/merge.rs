@@ -1,3 +1,5 @@
+mod preflight;
+
 use std::collections::BTreeMap;
 use std::io;
 use std::ops::Bound;
@@ -14,8 +16,11 @@ use beadroll_store::{
     relative, repair_board_tail, segment_files, write_atomic, write_atomic_unflushed,
 };
 
+pub(crate) use preflight::preflight_board_merge;
+
 use crate::error::Error;
 use crate::link::{BlobUse, Link, MergeProgress};
+use preflight::{classify_replica_filename_relation, collect_remote_segments};
 
 const OWN_BOARD_FORK: &str = "this machine's board journal differs from the published one: \
                               run `bead board rekey` to mint a fresh store replica identity.";
@@ -97,65 +102,6 @@ fn has_higher_segment(map: &BTreeMap<String, String>, file: &str) -> bool {
     map.range::<str, _>((Bound::Excluded(file), Bound::Unbounded))
         .next()
         .is_some()
-}
-
-fn classify_replica_filename_relation(
-    tip: &Oid,
-    replica: ReplicaId,
-    local_files: &BTreeMap<String, String>,
-    remote_segments: &BTreeMap<String, (&str, &Oid)>,
-) -> Result<Option<String>, Error> {
-    let mut l_iter = local_files.keys().peekable();
-    let mut r_iter = remote_segments.keys().peekable();
-    let mut interval_local_first: Option<&str> = None;
-    let mut interval_has_remote = false;
-    let mut first_missing_lower: Option<&str> = None;
-    let mut first_divergent: Option<&str> = None;
-
-    loop {
-        match (l_iter.peek().copied(), r_iter.peek().copied()) {
-            (Some(l), Some(r)) => match l.cmp(r) {
-                std::cmp::Ordering::Equal => {
-                    if let Some(local_first) = interval_local_first {
-                        first_missing_lower.get_or_insert(local_first);
-                    }
-                    interval_local_first = None;
-                    interval_has_remote = false;
-                    l_iter.next();
-                    r_iter.next();
-                }
-                std::cmp::Ordering::Less => {
-                    interval_local_first.get_or_insert(l.as_str());
-                    l_iter.next();
-                }
-                std::cmp::Ordering::Greater => {
-                    interval_has_remote = true;
-                    r_iter.next();
-                }
-            },
-            (Some(l), None) => {
-                interval_local_first.get_or_insert(l.as_str());
-                l_iter.next();
-            }
-            (None, Some(_)) => {
-                interval_has_remote = true;
-                r_iter.next();
-            }
-            (None, None) => break,
-        }
-    }
-    if let Some(local_first) = interval_local_first
-        && interval_has_remote
-    {
-        first_divergent.get_or_insert(local_first);
-    }
-    if let Some(missing_local) = first_missing_lower {
-        return Err(Error::RemoteDamaged(format!(
-            "board tree at {tip} for replica {replica} is missing lower segment \
-             {missing_local} while containing higher segments"
-        )));
-    }
-    Ok(first_divergent.map(str::to_owned))
 }
 
 fn archive_foreign_from(
@@ -341,35 +287,6 @@ fn merge_one_segment(
     link.memo().wrote(path, &target, &theirs, written_oid);
     work.acc.forks.push(path.to_owned());
     Ok(())
-}
-
-type RemoteReplicaMap<'a> = BTreeMap<ReplicaId, BTreeMap<String, (&'a str, &'a Oid)>>;
-
-fn collect_remote_segments<'a>(
-    tip: &Oid,
-    listing: &'a [TreeEntry],
-) -> Result<RemoteReplicaMap<'a>, Error> {
-    let mut remote_by_replica: RemoteReplicaMap<'a> = BTreeMap::new();
-    for entry in listing {
-        let Ok(path) = std::str::from_utf8(&entry.path) else {
-            continue;
-        };
-        let Some(parsed) = JournalPath::canonical(path) else {
-            continue;
-        };
-        if parsed.kind == JournalOrder::Sequenced
-            && remote_by_replica
-                .entry(parsed.replica)
-                .or_default()
-                .insert(parsed.file.to_owned(), (path, &entry.oid))
-                .is_some()
-        {
-            return Err(Error::RemoteDamaged(format!(
-                "duplicate canonical segment entry {path:?} in board tree at {tip}"
-            )));
-        }
-    }
-    Ok(remote_by_replica)
 }
 
 pub(crate) fn merge_board_segments(

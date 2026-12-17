@@ -18,8 +18,8 @@ pub use board_sync::{
     UncertainResolution, exchange_board, init_board, join_board, pull_board, rebind_board,
 };
 pub use board_tx::{
-    BoardEmitOutcome, BoardRekeyOutcome, BoardStateValidator, BoardTxPlan, BoardWriteMode,
-    BoardWriteOutcome, BoardWriteWarning, EncodedBoardBatch, ReplyAwaitMode,
+    BoardEmitOutcome, BoardRekeyCompletion, BoardRekeyOutcome, BoardStateValidator, BoardTxPlan,
+    BoardWriteMode, BoardWriteOutcome, BoardWriteWarning, EncodedBoardBatch, ReplyAwaitMode,
     build_board_event_batch, emit_board_event, mutate_board, plan_ask_await_delta,
     plan_reply_await_delta, plan_thread_status, rekey_board,
 };

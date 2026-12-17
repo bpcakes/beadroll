@@ -1,18 +1,19 @@
+use std::os::fd::OwnedFd;
 use std::path::Path;
 
-use beadroll_core::board::OldSegmentTruncate;
 use beadroll_core::id::ReplicaId;
 use beadroll_core::json::{self, Format, Object, Value};
 use beadroll_core::published::is_segment_file;
+use sha2::{Digest as _, Sha256};
 
-use super::super::io::{encode_u64, read_regular_json, require_str, require_u64};
+use super::super::io::{encode_u64, read_regular_json_at, require_str, require_u64};
 use crate::error::Error;
 
 pub(super) const REKEY_MANIFEST_FILE: &str = "manifest.json";
 pub(super) const REKEY_SEGMENTS_DIR: &str = "segments";
 pub(super) const REKEY_QUARANTINE_DIR: &str = "quarantine";
 pub(super) const MAX_REKEY_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
-const REKEY_MANIFEST_VERSION: i64 = 1;
+const REKEY_MANIFEST_VERSION: i64 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RekeyClearUncertain {
@@ -21,19 +22,57 @@ pub enum RekeyClearUncertain {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct StagedFileDigest {
+    pub(super) file: String,
+    pub(super) len: u64,
+    pub(super) sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct TruncateOldSpec {
+    pub(super) file: String,
+    pub(super) archive_name: String,
+    pub(super) keep_len: u64,
+    pub(super) orig_len: u64,
+    pub(super) keep_sha256: String,
+    pub(super) archive_sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RemoveOldSpec {
+    pub(super) file: String,
+    pub(super) archive_name: String,
+    pub(super) orig_len: u64,
+    pub(super) archive_sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RekeyManifest {
     pub(super) old_replica: ReplicaId,
     pub(super) new_replica: ReplicaId,
     pub(super) binding_epoch: u64,
-    pub(super) archive_stamp: String,
     pub(super) clear_uncertain_push: RekeyClearUncertain,
-    pub(super) segments: Vec<String>,
-    pub(super) quarantine: Vec<String>,
-    pub(super) truncate_old: Vec<OldSegmentTruncate>,
-    pub(super) remove_old: Vec<String>,
+    pub(super) segments: Vec<StagedFileDigest>,
+    pub(super) quarantine: Vec<StagedFileDigest>,
+    pub(super) truncate_old: Vec<TruncateOldSpec>,
+    pub(super) remove_old: Vec<RemoveOldSpec>,
 }
 
-pub(super) fn is_valid_quarantine_name(name: &str) -> bool {
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        out.push(char::from(b"0123456789abcdef"[(byte >> 4) as usize]));
+        out.push(char::from(b"0123456789abcdef"[(byte & 0x0f) as usize]));
+    }
+    out
+}
+
+pub(super) fn is_valid_sha256_hex(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub(super) fn is_valid_archive_name(name: &str) -> bool {
     !name.is_empty()
         && !name.contains('/')
         && !name.contains('\\')
@@ -41,11 +80,6 @@ pub(super) fn is_valid_quarantine_name(name: &str) -> bool {
         && name != "."
         && name != ".."
         && name.contains(".fork-")
-}
-
-fn is_valid_archive_stamp(stamp: &str) -> bool {
-    let digits = stamp.strip_prefix('-').unwrap_or(stamp);
-    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
 impl RekeyManifest {
@@ -62,31 +96,31 @@ impl RekeyManifest {
                 path.display()
             )));
         }
-        if !is_valid_archive_stamp(&self.archive_stamp) {
-            return Err(Error::Config(format!(
-                "{}: invalid rekey archive_stamp {:?}",
-                path.display(),
-                self.archive_stamp
-            )));
-        }
         for seg in &self.segments {
-            if !is_segment_file(seg) {
+            if !is_segment_file(&seg.file) || !is_valid_sha256_hex(&seg.sha256) {
                 return Err(Error::Config(format!(
-                    "{}: invalid staged segment name {seg:?}",
-                    path.display()
+                    "{}: invalid staged segment entry {:?}",
+                    path.display(),
+                    seg.file
                 )));
             }
         }
         for q in &self.quarantine {
-            if !is_valid_quarantine_name(q) {
+            if !is_valid_archive_name(&q.file) || !is_valid_sha256_hex(&q.sha256) {
                 return Err(Error::Config(format!(
-                    "{}: invalid staged quarantine name {q:?}",
-                    path.display()
+                    "{}: invalid staged quarantine entry {:?}",
+                    path.display(),
+                    q.file
                 )));
             }
         }
         for trunc in &self.truncate_old {
-            if !is_segment_file(&trunc.file) || trunc.keep_len > trunc.orig_len {
+            if !is_segment_file(&trunc.file)
+                || !is_valid_archive_name(&trunc.archive_name)
+                || trunc.keep_len >= trunc.orig_len
+                || !is_valid_sha256_hex(&trunc.keep_sha256)
+                || !is_valid_sha256_hex(&trunc.archive_sha256)
+            {
                 return Err(Error::Config(format!(
                     "{}: invalid truncate_old entry {:?}",
                     path.display(),
@@ -95,10 +129,14 @@ impl RekeyManifest {
             }
         }
         for rem in &self.remove_old {
-            if !is_segment_file(rem) {
+            if !is_segment_file(&rem.file)
+                || !is_valid_archive_name(&rem.archive_name)
+                || !is_valid_sha256_hex(&rem.archive_sha256)
+            {
                 return Err(Error::Config(format!(
-                    "{}: invalid remove_old segment name {rem:?}",
-                    path.display()
+                    "{}: invalid remove_old entry {:?}",
+                    path.display(),
+                    rem.file
                 )));
             }
         }
@@ -119,33 +157,65 @@ impl RekeyManifest {
         );
         obj.insert("binding_epoch".to_owned(), encode_u64(self.binding_epoch));
         obj.insert(
-            "archive_stamp".to_owned(),
-            Value::from(self.archive_stamp.as_str()),
-        );
-        obj.insert(
             "clear_uncertain_push".to_owned(),
             Value::Bool(self.clear_uncertain_push == RekeyClearUncertain::Clear),
         );
-        obj.insert("segments".to_owned(), Value::from(self.segments.clone()));
+        obj.insert(
+            "segments".to_owned(),
+            Value::Array(self.segments.iter().map(encode_file_digest).collect()),
+        );
         obj.insert(
             "quarantine".to_owned(),
-            Value::from(self.quarantine.clone()),
+            Value::Array(self.quarantine.iter().map(encode_file_digest).collect()),
         );
-        let trunc_values: Vec<Value> = self
-            .truncate_old
-            .iter()
-            .map(|entry| {
-                let mut item = Object::new();
-                item.insert("file".to_owned(), Value::from(entry.file.as_str()));
-                item.insert("keep_len".to_owned(), encode_u64(entry.keep_len));
-                item.insert("orig_len".to_owned(), encode_u64(entry.orig_len));
-                Value::from(item)
-            })
-            .collect();
-        obj.insert("truncate_old".to_owned(), Value::Array(trunc_values));
+        obj.insert(
+            "truncate_old".to_owned(),
+            Value::Array(
+                self.truncate_old
+                    .iter()
+                    .map(|entry| {
+                        let mut item = Object::new();
+                        item.insert("file".to_owned(), Value::from(entry.file.as_str()));
+                        item.insert(
+                            "archive_name".to_owned(),
+                            Value::from(entry.archive_name.as_str()),
+                        );
+                        item.insert("keep_len".to_owned(), encode_u64(entry.keep_len));
+                        item.insert("orig_len".to_owned(), encode_u64(entry.orig_len));
+                        item.insert(
+                            "keep_sha256".to_owned(),
+                            Value::from(entry.keep_sha256.as_str()),
+                        );
+                        item.insert(
+                            "archive_sha256".to_owned(),
+                            Value::from(entry.archive_sha256.as_str()),
+                        );
+                        Value::from(item)
+                    })
+                    .collect(),
+            ),
+        );
         obj.insert(
             "remove_old".to_owned(),
-            Value::from(self.remove_old.clone()),
+            Value::Array(
+                self.remove_old
+                    .iter()
+                    .map(|entry| {
+                        let mut item = Object::new();
+                        item.insert("file".to_owned(), Value::from(entry.file.as_str()));
+                        item.insert(
+                            "archive_name".to_owned(),
+                            Value::from(entry.archive_name.as_str()),
+                        );
+                        item.insert("orig_len".to_owned(), encode_u64(entry.orig_len));
+                        item.insert(
+                            "archive_sha256".to_owned(),
+                            Value::from(entry.archive_sha256.as_str()),
+                        );
+                        Value::from(item)
+                    })
+                    .collect(),
+            ),
         );
         let text = json::write(&Value::from(obj), Format::INDENTED)?;
         if text.len() as u64 > MAX_REKEY_MANIFEST_BYTES {
@@ -157,9 +227,15 @@ impl RekeyManifest {
         Ok(text)
     }
 
-    pub(super) fn read(stage_dir: &Path) -> Result<Self, Error> {
+    pub(super) fn read_at(stage_fd: &OwnedFd, stage_dir: &Path) -> Result<Self, Error> {
         let path = stage_dir.join(REKEY_MANIFEST_FILE);
-        let Some(obj) = read_regular_json(&path, MAX_REKEY_MANIFEST_BYTES)? else {
+        let Some(obj) = read_regular_json_at(
+            stage_fd,
+            stage_dir,
+            REKEY_MANIFEST_FILE,
+            MAX_REKEY_MANIFEST_BYTES,
+        )?
+        else {
             return Err(Error::Config(format!(
                 "missing rekey manifest {}",
                 path.display()
@@ -190,7 +266,6 @@ impl RekeyManifest {
             ))
         })?;
         let binding_epoch = require_u64(&obj, "binding_epoch", &path)?;
-        let archive_stamp = require_str(&obj, "archive_stamp", &path)?.to_owned();
         let clear_uncertain_push = match obj.get("clear_uncertain_push") {
             Some(Value::Bool(true)) => RekeyClearUncertain::Clear,
             Some(Value::Bool(false)) => RekeyClearUncertain::Keep,
@@ -201,15 +276,14 @@ impl RekeyManifest {
                 )));
             }
         };
-        let segments = require_str_array(&obj, "segments", &path)?;
-        let quarantine = require_str_array(&obj, "quarantine", &path)?;
+        let segments = require_digest_array(&obj, "segments", &path)?;
+        let quarantine = require_digest_array(&obj, "quarantine", &path)?;
         let truncate_old = require_truncate_array(&obj, &path)?;
-        let remove_old = require_str_array(&obj, "remove_old", &path)?;
+        let remove_old = require_remove_array(&obj, &path)?;
         let manifest = Self {
             old_replica,
             new_replica,
             binding_epoch,
-            archive_stamp,
             clear_uncertain_push,
             segments,
             quarantine,
@@ -221,25 +295,40 @@ impl RekeyManifest {
     }
 }
 
-fn require_str_array(obj: &Object, key: &str, path: &Path) -> Result<Vec<String>, Error> {
+fn encode_file_digest(item: &StagedFileDigest) -> Value {
+    let mut obj = Object::new();
+    obj.insert("file".to_owned(), Value::from(item.file.as_str()));
+    obj.insert("len".to_owned(), encode_u64(item.len));
+    obj.insert("sha256".to_owned(), Value::from(item.sha256.as_str()));
+    Value::from(obj)
+}
+
+fn require_digest_array(
+    obj: &Object,
+    key: &str,
+    path: &Path,
+) -> Result<Vec<StagedFileDigest>, Error> {
     let items = obj
         .get(key)
         .and_then(Value::as_array)
         .ok_or_else(|| Error::Config(format!("{}: missing or invalid `{key}`", path.display())))?;
     let mut out = Vec::with_capacity(items.len());
     for item in items {
-        let text = item.as_str().ok_or_else(|| {
+        let entry = item.as_object().ok_or_else(|| {
             Error::Config(format!(
-                "{}: `{key}` entries must be strings",
+                "{}: `{key}` entries must be objects",
                 path.display()
             ))
         })?;
-        out.push(text.to_owned());
+        let file = require_str(entry, "file", path)?.to_owned();
+        let len = require_u64(entry, "len", path)?;
+        let sha256 = require_str(entry, "sha256", path)?.to_owned();
+        out.push(StagedFileDigest { file, len, sha256 });
     }
     Ok(out)
 }
 
-fn require_truncate_array(obj: &Object, path: &Path) -> Result<Vec<OldSegmentTruncate>, Error> {
+fn require_truncate_array(obj: &Object, path: &Path) -> Result<Vec<TruncateOldSpec>, Error> {
     let items = obj
         .get("truncate_old")
         .and_then(Value::as_array)
@@ -257,13 +346,41 @@ fn require_truncate_array(obj: &Object, path: &Path) -> Result<Vec<OldSegmentTru
                 path.display()
             ))
         })?;
-        let file = require_str(entry, "file", path)?.to_owned();
-        let keep_len = require_u64(entry, "keep_len", path)?;
-        let orig_len = require_u64(entry, "orig_len", path)?;
-        out.push(OldSegmentTruncate {
-            file,
-            keep_len,
-            orig_len,
+        out.push(TruncateOldSpec {
+            file: require_str(entry, "file", path)?.to_owned(),
+            archive_name: require_str(entry, "archive_name", path)?.to_owned(),
+            keep_len: require_u64(entry, "keep_len", path)?,
+            orig_len: require_u64(entry, "orig_len", path)?,
+            keep_sha256: require_str(entry, "keep_sha256", path)?.to_owned(),
+            archive_sha256: require_str(entry, "archive_sha256", path)?.to_owned(),
+        });
+    }
+    Ok(out)
+}
+
+fn require_remove_array(obj: &Object, path: &Path) -> Result<Vec<RemoveOldSpec>, Error> {
+    let items = obj
+        .get("remove_old")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            Error::Config(format!(
+                "{}: missing or invalid `remove_old`",
+                path.display()
+            ))
+        })?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let entry = item.as_object().ok_or_else(|| {
+            Error::Config(format!(
+                "{}: `remove_old` entries must be objects",
+                path.display()
+            ))
+        })?;
+        out.push(RemoveOldSpec {
+            file: require_str(entry, "file", path)?.to_owned(),
+            archive_name: require_str(entry, "archive_name", path)?.to_owned(),
+            orig_len: require_u64(entry, "orig_len", path)?,
+            archive_sha256: require_str(entry, "archive_sha256", path)?.to_owned(),
         });
     }
     Ok(out)

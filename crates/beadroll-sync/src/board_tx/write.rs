@@ -52,14 +52,40 @@ pub struct BoardEmitOutcome<T> {
     pub publish_error: Option<Error>,
 }
 
-fn is_pre_write_pull_fallback(error: &Error) -> bool {
-    !error.interrupted() && error.code() == Code::RemoteUnreachable
+/// Permit pre-write pull offline fallback strictly for genuine transport unavailability during
+/// fetch after successful endpoint validation; never swallow endpoint-validation timeouts,
+/// cancellations, deadline expirations, lock busyness, manifest/workspace mismatches, or forks.
+#[cfg(test)]
+pub(super) fn is_pre_write_pull_fallback(error: &Error) -> bool {
+    is_pre_write_pull_fallback_inner(error)
+}
+
+fn is_pre_write_pull_fallback_inner(error: &Error) -> bool {
+    match error {
+        Error::RemoteUnreachable(_) => true,
+        Error::Injected {
+            code: Code::RemoteUnreachable,
+            ..
+        } => true,
+        Error::Store(beadroll_store::Error::Git(beadroll_git::Error::Timeout {
+            command, ..
+        })) => command == "fetch" || command == "ls-remote",
+        Error::WithHint { source, .. } => is_pre_write_pull_fallback_inner(source),
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalSyncNeed {
+    UpToDate,
+    HasUnpublished,
 }
 
 enum LocalAppendStep<T> {
     NoOp {
         output: T,
         binding: BoardBinding,
+        sync_need: LocalSyncNeed,
     },
     Appended {
         output: T,
@@ -122,28 +148,30 @@ pub fn mutate_board<T>(
     let effective_deadline = lock_deadline.min(git_env.deadline());
     let cancel = git_env.cancellation().map(Arc::as_ref);
 
-    let mut warnings: Vec<BoardWriteWarning> = Vec::new();
-    let (seeded, pull_fallback_error) =
-        pre_write_pull(store, mode, effective_deadline, &mut warnings)?;
+    let (seeded, pull_fallback_error) = pre_write_pull(store, mode, effective_deadline)?;
 
     git_env.check()?;
     let local_step = append_under_ws_lock(store, actor, effective_deadline, cancel, build)?;
 
+    let mut warnings: Vec<BoardWriteWarning> = Vec::new();
     let (output, appended) = match local_step {
-        LocalAppendStep::NoOp { output, binding } => {
-            let publication = match (mode, pull_fallback_error.is_some()) {
-                (BoardWriteMode::Online, false) => BoardPublication::Confirmed,
-                _ => BoardPublication::Unconfirmed,
-            };
-            return Ok(BoardWriteOutcome {
-                value: output,
-                event_id: None,
-                checkpoints: Vec::new(),
-                publication,
+        LocalAppendStep::NoOp {
+            output,
+            binding,
+            sync_need,
+        } => {
+            return Ok(finish_noop(
+                store,
+                PublishRequest {
+                    mode,
+                    effective_deadline,
+                    seeded,
+                    pull_fallback_error,
+                },
+                output,
                 binding,
-                warnings,
-                publish_error: pull_fallback_error,
-            });
+                sync_need,
+            ));
         }
         LocalAppendStep::Appended {
             output,
@@ -152,6 +180,14 @@ pub fn mutate_board<T>(
             binding,
             warnings: post_warnings,
         } => {
+            if let Some(err) = &pull_fallback_error {
+                warnings.push(BoardWriteWarning {
+                    code: err.code(),
+                    message: format!(
+                        "could not pull before writing ({err}); saved locally — run `bead board sync`"
+                    ),
+                });
+            }
             warnings.extend(post_warnings);
             (
                 output,
@@ -182,7 +218,6 @@ fn pre_write_pull(
     store: &BoardStore,
     mode: BoardWriteMode,
     effective_deadline: Deadline,
-    warnings: &mut Vec<BoardWriteWarning>,
 ) -> Result<(Option<SeededTip>, Option<Error>), Error> {
     if mode != BoardWriteMode::Online {
         return Ok((None, None));
@@ -190,16 +225,97 @@ fn pre_write_pull(
     let mut pull_validator = BoardStateValidator::new();
     match pull_board(store, &mut pull_validator, effective_deadline) {
         Ok(pulled) => Ok((Some(pulled.seeded_tip()), None)),
-        Err(err) if is_pre_write_pull_fallback(&err) => {
-            warnings.push(BoardWriteWarning {
-                code: err.code(),
-                message: format!(
-                    "could not pull before writing ({err}); saved locally — run `bead board sync`"
-                ),
-            });
-            Ok((None, Some(err)))
-        }
+        Err(err) if is_pre_write_pull_fallback_inner(&err) => Ok((None, Some(err))),
         Err(err) => Err(err),
+    }
+}
+
+fn finish_noop<T>(
+    store: &BoardStore,
+    req: PublishRequest,
+    output: T,
+    binding: BoardBinding,
+    sync_need: LocalSyncNeed,
+) -> BoardWriteOutcome<T> {
+    let PublishRequest {
+        mode,
+        effective_deadline,
+        seeded,
+        pull_fallback_error,
+    } = req;
+    let mut warnings = Vec::new();
+    if let Some(pull_err) = pull_fallback_error {
+        warnings.push(BoardWriteWarning {
+            code: pull_err.code(),
+            message: format!(
+                "could not pull before checking board state ({pull_err}); run `bead board sync`"
+            ),
+        });
+        return BoardWriteOutcome {
+            value: output,
+            event_id: None,
+            checkpoints: Vec::new(),
+            publication: BoardPublication::Unconfirmed,
+            binding,
+            warnings,
+            publish_error: Some(pull_err),
+        };
+    }
+    if sync_need == LocalSyncNeed::UpToDate {
+        return BoardWriteOutcome {
+            value: output,
+            event_id: None,
+            checkpoints: Vec::new(),
+            publication: BoardPublication::Confirmed,
+            binding,
+            warnings,
+            publish_error: None,
+        };
+    }
+    if mode == BoardWriteMode::Offline {
+        return BoardWriteOutcome {
+            value: output,
+            event_id: None,
+            checkpoints: Vec::new(),
+            publication: BoardPublication::Unconfirmed,
+            binding,
+            warnings,
+            publish_error: None,
+        };
+    }
+    // Online no-op with unpublished local state (e.g., prior --offline write): run Exchange so
+    // publication reflects actual remote state instead of claiming Confirmed prematurely.
+    let mut ex_validator = BoardStateValidator::new();
+    match exchange_board(store, &mut ex_validator, seeded, effective_deadline) {
+        Ok(ex) => {
+            push_exchange_warnings(&mut warnings, ex.warnings, Code::Io);
+            BoardWriteOutcome {
+                value: output,
+                event_id: None,
+                checkpoints: Vec::new(),
+                publication: ex.publication,
+                binding: ex.binding,
+                warnings,
+                publish_error: None,
+            }
+        }
+        Err(fail) => {
+            push_exchange_warnings(&mut warnings, fail.warnings, fail.error.code());
+            warnings.push(format_exchange_failure_warning(
+                fail.publication,
+                &fail.error,
+                "existing local board writes",
+            ));
+            BoardWriteOutcome {
+                value: output,
+                event_id: None,
+                checkpoints: Vec::new(),
+                publication: fail.publication,
+                binding,
+                warnings,
+                publish_error: Some(fail.error),
+            }
+        }
     }
 }
 
@@ -222,7 +338,16 @@ fn append_under_ws_lock<T>(
 
         let (op, output) = match build(projection, &binding)? {
             BoardTxPlan::NoOp { output } => {
-                return Ok(LocalAppendStep::NoOp { output, binding });
+                let sync_need = if ws_lock.has_unpublished_local_state()? {
+                    LocalSyncNeed::HasUnpublished
+                } else {
+                    LocalSyncNeed::UpToDate
+                };
+                return Ok(LocalAppendStep::NoOp {
+                    output,
+                    binding,
+                    sync_need,
+                });
             }
             BoardTxPlan::Emit { op, output } => (op, output),
         };
@@ -340,37 +465,38 @@ fn publish_after_append<T>(
     let mut ex_validator = BoardStateValidator::new();
     match exchange_board(store, &mut ex_validator, seeded, effective_deadline) {
         Ok(ex) => {
-            for msg in ex.warnings {
+            push_exchange_warnings(&mut warnings, ex.warnings, Code::Io);
+            let event_confirmed = ex.binding.replica == appended.binding.replica
+                && ex.state.projection().ancestry().contains(appended.event_id);
+            let publication = if ex.publication == BoardPublication::Confirmed && !event_confirmed {
                 warnings.push(BoardWriteWarning {
-                    code: Code::Io,
-                    message: msg,
+                    code: Code::SyncConflict,
+                    message: format!(
+                        "event {} was appended on replica {}, which was concurrently rekeyed to {} before publish; it may have been re-emitted under a new id or quarantined",
+                        appended.event_id, appended.binding.replica, ex.binding.replica
+                    ),
                 });
-            }
+                BoardPublication::Unknown
+            } else {
+                ex.publication
+            };
             BoardWriteOutcome {
                 value: output,
                 event_id: Some(appended.event_id),
                 checkpoints: appended.checkpoints,
-                publication: ex.publication,
+                publication,
                 binding: ex.binding,
                 warnings,
                 publish_error: None,
             }
         }
         Err(fail) => {
-            for msg in fail.warnings {
-                warnings.push(BoardWriteWarning {
-                    code: Code::Io,
-                    message: msg,
-                });
-            }
-            warnings.push(BoardWriteWarning {
-                code: fail.error.code(),
-                message: format!(
-                    "saved locally (publication: {}); run `bead board sync`: {}",
-                    publication_label(fail.publication),
-                    fail.error
-                ),
-            });
+            push_exchange_warnings(&mut warnings, fail.warnings, fail.error.code());
+            warnings.push(format_exchange_failure_warning(
+                fail.publication,
+                &fail.error,
+                "saved locally",
+            ));
             BoardWriteOutcome {
                 value: output,
                 event_id: Some(appended.event_id),
@@ -384,10 +510,55 @@ fn publish_after_append<T>(
     }
 }
 
-fn publication_label(publication: BoardPublication) -> &'static str {
-    match publication {
-        BoardPublication::Confirmed => "confirmed",
-        BoardPublication::Unconfirmed => "unconfirmed",
-        BoardPublication::Unknown => "unknown",
+fn push_exchange_warnings(out: &mut Vec<BoardWriteWarning>, messages: Vec<String>, code: Code) {
+    for message in messages {
+        out.push(BoardWriteWarning { code, message });
+    }
+}
+
+#[cfg(test)]
+pub(super) fn publish_after_append_for_test<T>(
+    store: &BoardStore,
+    appended_event_id: EventId,
+    appended_binding: BoardBinding,
+    output: T,
+) -> BoardWriteOutcome<T> {
+    publish_after_append(
+        store,
+        PublishRequest {
+            mode: BoardWriteMode::Online,
+            effective_deadline: Deadline::Never,
+            seeded: None,
+            pull_fallback_error: None,
+        },
+        output,
+        AppendedMeta {
+            event_id: appended_event_id,
+            checkpoints: Vec::new(),
+            binding: appended_binding,
+        },
+        Vec::new(),
+    )
+}
+
+fn format_exchange_failure_warning(
+    publication: BoardPublication,
+    error: &Error,
+    prefix: &str,
+) -> BoardWriteWarning {
+    let message = match publication {
+        BoardPublication::Confirmed => {
+            format!("published to remote, but post-push follow-up failed: {error}")
+        }
+        BoardPublication::Unconfirmed => {
+            format!("{prefix} (publication: unconfirmed); run `bead board sync`: {error}")
+        }
+        BoardPublication::Unknown => {
+            format!("{prefix} (publication: unknown); run `bead board sync`: {error}")
+        }
+    };
+    BoardWriteWarning {
+        code: error.code(),
+        message,
     }
 }

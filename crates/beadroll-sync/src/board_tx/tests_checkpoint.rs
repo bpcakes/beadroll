@@ -356,6 +356,23 @@ fn request_and_status_helpers_follow_reply_ask_and_idempotency_rules() {
         vec!["anna".to_owned(), "georg".to_owned()]
     );
 
+    // When only the caller (`orch`) holds an explicit tag for `anna` (no other requester),
+    // `ask` omits `anna` from `await_replace` and re-emits it in `await_add` so prior
+    // suppressed/retracted asks by `orch` cannot resurrect on undo.
+    let self_ask_delta = plan_ask_await_delta(&proj, t_id, "orch", &["anna".to_owned()]).unwrap();
+    assert_eq!(self_ask_delta.await_replace, Some(Vec::new()));
+    assert_eq!(self_ask_delta.await_add, vec!["anna".to_owned()]);
+
+    // Exhausted unique-ID minter returning an existing ID fails explicitly instead of colliding.
+    let exhausted = build_board_event_batch(
+        &proj,
+        r1,
+        &ActorMeta::named("orch"),
+        thread_open("alpha", "dup", vec![]),
+        || t_id,
+    );
+    assert!(matches!(exhausted, Err(Error::Validation(_))));
+
     // Resolving an open thread emits ThreadStatus; reopening an already open thread is a NoOp.
     assert!(
         plan_thread_status(&proj, t_id, ThreadStatus::Open, None)

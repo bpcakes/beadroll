@@ -45,6 +45,9 @@ pub(super) fn ensure_no_recovery_artifacts(store_dir: &Path) -> Result<(), Error
         if name
             .as_bytes()
             .starts_with(layout::BOARD_REKEY_PREFIX.as_bytes())
+            && !name
+                .as_bytes()
+                .starts_with(layout::BOARD_REKEY_CLEANUP_PREFIX.as_bytes())
         {
             return Err(Error::Config(format!(
                 "board has an unfinished rekey staging directory ({}); complete recovery or pass `--force`",
@@ -189,4 +192,57 @@ pub(super) fn ensure_all_segments_published(
         }
     }
     Ok(())
+}
+
+pub(super) fn has_unpublished_local_state(
+    store_dir: &Path,
+    binding: &BoardBinding,
+) -> Result<bool, Error> {
+    for marker in [
+        layout::BOARD_UNCERTAIN_PUSH,
+        layout::BOARD_PUBLICATION_DIRTY,
+    ] {
+        let path = store_dir.join(marker);
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => return Ok(true),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(IoError::at(&err, &path).into()),
+        }
+    }
+    let events_dir = store_dir.join(layout::EVENTS);
+    match std::fs::symlink_metadata(&events_dir) {
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(IoError::at(&err, &events_dir).into()),
+    }
+    reject_symlink_dir(&events_dir)?;
+    let meta = BoardMeta::read(store_dir)?;
+    let confirmed: Option<&PublishedState> = meta
+        .published_state
+        .as_ref()
+        .filter(|state| state.matches_binding(binding));
+
+    for folder in dir_entries(&events_dir)? {
+        reject_symlink_dir(&folder)?;
+        let Some(replica_name) = folder.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if ReplicaId::parse(replica_name).is_none() || !is_real_directory(&folder)? {
+            continue;
+        }
+        for file_path in dir_entries(&folder)? {
+            let Some(file_name) = file_path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !is_segment_file(file_name) {
+                continue;
+            }
+            match verify_segment_file(&file_path, replica_name, file_name, binding, confirmed) {
+                Ok(()) => {}
+                Err(Error::Config(_)) => return Ok(true),
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    Ok(false)
 }

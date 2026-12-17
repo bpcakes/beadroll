@@ -123,7 +123,9 @@ fn committed_rekey_resumes_idempotently_after_mid_promotion_and_before_cleanup_c
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings_with_failpoints(
         tmp.path(),
-        Some("rekey.after-promote-segments@nth(1)=error(IO);rekey.before-cleanup@nth(1)=error(IO)"),
+        Some(
+            "rekey.after-promote-segments@nth(1)=error(IO);rekey.before-cleanup@nth(1)=error(IO);rekey.after-retire-stage@nth(1)=error(IO);rekey.mid-cleanup@nth(1)=error(IO)",
+        ),
     );
     let (binding, store) = install_board(
         &settings,
@@ -147,7 +149,7 @@ fn committed_rekey_resumes_idempotently_after_mid_promotion_and_before_cleanup_c
 
     let reemitted = b"{\"reemitted\":1}\n".to_vec();
     let quarantine = StagedQuarantineFile {
-        file_name: "000001.jsonl.fork-99-quarantined".to_owned(),
+        source_segment: "000001.jsonl".to_owned(),
         bytes: b"{\"vanished\":1}\n".to_vec(),
     };
     let stage_dir = {
@@ -193,6 +195,34 @@ fn committed_rekey_resumes_idempotently_after_mid_promotion_and_before_cleanup_c
     // Crash 2: resumes past already-promoted segments, applies quarantine + truncate/remove, fails before cleanup.
     assert!(store.lock_ws(Deadline::Never, None).is_err());
     assert!(stage_dir.is_dir());
+    assert_old_cleanup_complete(&old_dir, kept_prefix, dropped_suffix, &quarantine.bytes);
+
+    // Crash 3: fails right after renaming `.rekey-<new>` -> `.rekey-done-<new>`.
+    let done_dir = store.dir().join(rekey_cleanup_dir_name(new_replica));
+    assert!(store.lock_ws(Deadline::Never, None).is_err());
+    assert!(!stage_dir.exists());
+    assert!(done_dir.is_dir());
+
+    // Crash 4: fails mid-cleanup after manifest.json inside `.rekey-done-<new>` has been deleted
+    // and before rmdir — store must NOT brick on next open.
+    assert!(store.lock_ws(Deadline::Never, None).is_err());
+    assert!(done_dir.is_dir());
+    assert!(!done_dir.join("manifest.json").exists());
+
+    // Final open completes cleanup idempotently.
+    let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
+    assert_eq!(ws_lock.binding().replica, new_replica);
+    assert!(!stage_dir.exists());
+    assert!(!done_dir.exists());
+    assert_eq!(std::fs::read(&new_seg).unwrap(), reemitted);
+}
+
+fn assert_old_cleanup_complete(
+    old_dir: &std::path::Path,
+    kept_prefix: &[u8],
+    dropped_suffix: &[u8],
+    quarantine_bytes: &[u8],
+) {
     assert_eq!(
         std::fs::read(old_dir.join("000001.jsonl")).unwrap(),
         kept_prefix
@@ -207,15 +237,9 @@ fn committed_rekey_resumes_idempotently_after_mid_promotion_and_before_cleanup_c
         b"{\"drop\":3}\n"
     );
     assert_eq!(
-        std::fs::read(old_dir.join(&quarantine.file_name)).unwrap(),
-        quarantine.bytes
+        std::fs::read(old_dir.join("000001.jsonl.fork-99-quarantined")).unwrap(),
+        quarantine_bytes
     );
-
-    // Final open completes cleanup idempotently.
-    let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
-    assert_eq!(ws_lock.binding().replica, new_replica);
-    assert!(!stage_dir.exists());
-    assert_eq!(std::fs::read(&new_seg).unwrap(), reemitted);
 }
 
 #[test]
@@ -248,5 +272,158 @@ fn load_board_projection_locked_report_surfaces_cache_write_failure_without_losi
     assert!(
         cache_err.is_some(),
         "expected cache save error to be reported"
+    );
+}
+
+#[test]
+fn rekey_staging_avoids_colliding_archive_names_and_refuses_mismatched_destination() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = test_settings(tmp.path());
+    let (binding, store) = install_board(
+        &settings,
+        "board-0195a3f1abcd",
+        DEFAULT_BOARD_REF,
+        ObjectFormat::Sha1,
+        &BoardMeta::default(),
+        "team",
+        SetDefault::MakeDefaultIfFirst,
+    );
+    let old_replica = binding.replica;
+    let new_replica = ReplicaId::parse("33445566").unwrap();
+    let old_dir = store.dir().join(layout::EVENTS).join(old_replica.as_str());
+    std::fs::create_dir_all(&old_dir).unwrap();
+    let kept = b"{\"keep\":1}\n";
+    let suff = b"{\"suff\":2}\n";
+    let mut full = kept.to_vec();
+    full.extend_from_slice(suff);
+    std::fs::write(old_dir.join("000001.jsonl"), &full).unwrap();
+    // Pre-existing archive with the exact same timestamp must NOT be overwritten or accepted.
+    let existing_archive = b"{\"older_fork\":true}\n";
+    std::fs::write(old_dir.join("000001.jsonl.fork-77"), existing_archive).unwrap();
+
+    let reemitted = b"{\"new\":1}\n".to_vec();
+    let quarantine = StagedQuarantineFile {
+        source_segment: "000001.jsonl".to_owned(),
+        bytes: b"{\"bad\":1}\n".to_vec(),
+    };
+    {
+        let mut tlock = store.lock_transport(Deadline::Never, None).unwrap();
+        let mut ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
+        let _ = stage_rekey_locked(
+            &ws_lock,
+            &RekeyStageSpec {
+                new_replica,
+                next_binding_epoch: binding.binding_epoch + 1,
+                archive_stamp: 77,
+                clear_uncertain_push: RekeyClearUncertain::Keep,
+                reemitted_lines: std::slice::from_ref(&reemitted),
+                quarantine: std::slice::from_ref(&quarantine),
+                truncate_old: &[OldSegmentTruncate {
+                    file: "000001.jsonl".to_owned(),
+                    keep_len: kept.len() as u64,
+                    orig_len: full.len() as u64,
+                }],
+                remove_old: &[],
+            },
+        )
+        .unwrap();
+        let mut next = binding;
+        next.replica = new_replica;
+        next.binding_epoch += 1;
+        ws_lock.replace_binding(&mut tlock, next).unwrap();
+    }
+
+    // Inject a mismatched destination segment before recovery: recovery must refuse without
+    // deleting either the staged file or the existing destination file.
+    let new_dir = store.dir().join(layout::EVENTS).join(new_replica.as_str());
+    std::fs::create_dir_all(&new_dir).unwrap();
+    let foreign_dst = new_dir.join("000001.jsonl");
+    std::fs::write(&foreign_dst, b"{\"unrelated\":9}\n").unwrap();
+    let err = store.lock_ws(Deadline::Never, None).unwrap_err();
+    assert!(err.to_string().contains("does not match manifest digest"));
+    assert_eq!(std::fs::read(&foreign_dst).unwrap(), b"{\"unrelated\":9}\n");
+    assert!(
+        store
+            .dir()
+            .join(rekey_stage_dir_name(new_replica))
+            .join("segments")
+            .join("000001.jsonl")
+            .is_file()
+    );
+
+    // Once the foreign obstacle is removed, recovery completes and preserves both archives.
+    std::fs::remove_file(&foreign_dst).unwrap();
+    let _ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
+    assert_eq!(
+        std::fs::read(old_dir.join("000001.jsonl.fork-77")).unwrap(),
+        existing_archive
+    );
+    assert_eq!(
+        std::fs::read(old_dir.join("000001.jsonl.fork-77-1")).unwrap(),
+        suff
+    );
+}
+
+#[test]
+fn board_append_rejects_fifo_without_blocking_and_fork_history_streams_with_warnings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = test_settings(tmp.path());
+    let (binding, store) = install_board(
+        &settings,
+        "board-0195a3f1abcd",
+        DEFAULT_BOARD_REF,
+        ObjectFormat::Sha1,
+        &BoardMeta::default(),
+        "team",
+        SetDefault::MakeDefaultIfFirst,
+    );
+    let rep_dir = store
+        .dir()
+        .join(layout::EVENTS)
+        .join(binding.replica.as_str());
+    std::fs::create_dir_all(&rep_dir).unwrap();
+    let fifo_path = rep_dir.join("000001.jsonl");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo_path)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // Opening a readerless FIFO must fail immediately (O_NONBLOCK) rather than hanging.
+    let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
+    let err = append_board_events_locked(&ws_lock, &[b"{\"k\":1}\n".to_vec()]).unwrap_err();
+    assert!(!err.to_string().is_empty());
+
+    // Fork history scanner streams valid lines and reports oversized lines + non-regular archives.
+    let fork_ok = rep_dir.join("000001.jsonl.fork-1");
+    let mut content = b"{\"line\":1}\n".to_vec();
+    content.extend(std::iter::repeat_n(b'x', BOARD_MAX_EVENT_BYTES + 16));
+    content.push(b'\n');
+    content.extend_from_slice(b"{\"line\":2}\n");
+    std::fs::write(&fork_ok, &content).unwrap();
+    let fork_fifo = rep_dir.join("000002.jsonl.fork-2");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fork_fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let mut seen = Vec::new();
+    let scan = stream_board_fork_history(store.workspace(), |_rep, line| {
+        seen.push(line.to_vec());
+    });
+    assert_eq!(
+        seen,
+        vec![b"{\"line\":1}".to_vec(), b"{\"line\":2}".to_vec()]
+    );
+    assert!(scan.warnings.iter().any(|w| w.contains("oversized")));
+    assert!(
+        scan.warnings
+            .iter()
+            .any(|w| w.contains("000002.jsonl.fork-2"))
     );
 }

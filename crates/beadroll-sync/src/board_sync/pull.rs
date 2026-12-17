@@ -1,8 +1,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use beadroll_git::{Deadline, Oid, TreeEntry};
-use beadroll_store::{BoardBinding, BoardMeta, BoardStore, BoardWsLock, UncertainPush};
+use beadroll_git::{Cancel, Deadline, Oid, TreeEntry};
+use beadroll_store::{
+    BoardBinding, BoardMeta, BoardStore, BoardTransportLock, BoardWsLock, UncertainPush,
+};
 
 use super::BoardValidator;
 use super::ack::{
@@ -178,6 +180,19 @@ pub(crate) fn verify_binding_unchanged(
     Ok(())
 }
 
+pub(crate) fn recover_pending_rekey_under_transport(
+    store: &BoardStore,
+    _transport_lock: &BoardTransportLock<'_>,
+    deadline: Deadline,
+    cancel: Option<&Cancel>,
+) -> Result<(), Error> {
+    if store.has_pending_rekey()? {
+        let ws_lock = store.lock_ws(deadline, cancel)?;
+        drop(ws_lock);
+    }
+    Ok(())
+}
+
 pub fn pull_board<V: BoardValidator>(
     store: &BoardStore,
     validator: &mut V,
@@ -187,6 +202,7 @@ pub fn pull_board<V: BoardValidator>(
     let effective_deadline = lock_deadline.min(git_env.deadline());
     let cancel = git_env.cancellation().map(Arc::as_ref);
     let transport_lock = store.lock_transport(effective_deadline, cancel)?;
+    recover_pending_rekey_under_transport(store, &transport_lock, effective_deadline, cancel)?;
     let binding = transport_lock.binding().clone();
     let mut link = Link::new_board(&transport_lock, SyncDirection::PullOnly)?;
     let mut rebuild = Rebuild::Available;

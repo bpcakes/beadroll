@@ -1,5 +1,6 @@
 mod guards;
 
+use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -8,8 +9,8 @@ use beadroll_core::id::EventId;
 use beadroll_core::projection::{Projection, Record};
 use beadroll_git::{Cancel, Deadline};
 use beadroll_store::{
-    BoardStore, BoardWsLock, Sourced, Workspace, WorkspaceLock, load_board_projection_locked,
-    load_board_projection_locked_report, projection, projection_sourced,
+    BoardStore, BoardWsLock, Sourced, Workspace, WorkspaceLock,
+    load_board_projection_locked_with_journal, projection, projection_sourced,
 };
 
 pub use guards::BoardValidated;
@@ -36,6 +37,10 @@ enum DeferredItem {
     },
     BoardJournal {
         _value: Box<BoardJournal>,
+        _probe: Probe,
+    },
+    Opaque {
+        _value: Box<dyn Any>,
     },
     Facts {
         _value: MergeFacts,
@@ -142,7 +147,14 @@ impl Deferred {
     }
 
     pub(crate) fn clear(&self) {
-        self.items.borrow_mut().clear();
+        let dropped = std::mem::take(&mut *self.items.borrow_mut());
+        drop(dropped);
+    }
+
+    pub(crate) fn defer_any<T: 'static>(&self, value: T) {
+        self.push(DeferredItem::Opaque {
+            _value: Box::new(value),
+        });
     }
 
     pub(crate) fn projection(
@@ -168,10 +180,13 @@ impl Deferred {
         &self,
         lock: &BoardWsLock<'_>,
     ) -> Result<DeferredGuard<'_, BoardProjection>, Error> {
-        let proj = load_board_projection_locked(lock)?;
+        let loaded = load_board_projection_locked_with_journal(lock)?;
+        if let Some(journal) = loaded.journal {
+            self.defer_board_journal_with_probe(journal, board_journal_probe_for(lock.store()));
+        }
         Ok(DeferredGuard::new(
             self,
-            proj,
+            loaded.projection,
             board_probe_for(lock.store()),
         ))
     }
@@ -186,13 +201,20 @@ impl Deferred {
         ),
         Error,
     > {
-        let (proj, cache_err) = load_board_projection_locked_report(lock)?;
-        let guard = DeferredGuard::new(self, proj, board_probe_for(lock.store()));
-        Ok((guard, cache_err))
+        let loaded = load_board_projection_locked_with_journal(lock)?;
+        if let Some(journal) = loaded.journal {
+            self.defer_board_journal_with_probe(journal, board_journal_probe_for(lock.store()));
+        }
+        let guard = DeferredGuard::new(self, loaded.projection, board_probe_for(lock.store()));
+        Ok((guard, loaded.cache_error))
     }
 
-    pub(crate) fn hold_board_journal(&self, journal: BoardJournal) -> HeldBoardJournal<'_> {
-        HeldBoardJournal::new(journal, self)
+    pub(crate) fn hold_board_journal(
+        &self,
+        journal: BoardJournal,
+        store: &BoardStore,
+    ) -> HeldBoardJournal<'_> {
+        HeldBoardJournal::new(journal, self, board_journal_probe_for(store))
     }
 
     pub(crate) fn replay_board_journal(
@@ -200,9 +222,9 @@ impl Deferred {
         held: HeldBoardJournal<'_>,
         store: &BoardStore,
     ) -> DeferredGuard<'_, BoardProjection> {
-        let journal = held.take_for_replay();
+        let (journal, probe) = held.take_for_replay();
         let proj = journal.replay();
-        self.defer_board_journal(journal);
+        self.defer_board_journal_with_probe(journal, probe);
         DeferredGuard::new(self, proj, board_probe_for(store))
     }
 
@@ -246,9 +268,10 @@ impl Deferred {
         });
     }
 
-    pub(crate) fn defer_board_journal(&self, journal: BoardJournal) {
+    pub(super) fn defer_board_journal_with_probe(&self, journal: BoardJournal, probe: Probe) {
         self.push(DeferredItem::BoardJournal {
             _value: Box::new(journal),
+            _probe: probe,
         });
     }
 
@@ -280,6 +303,18 @@ fn board_probe_for(store: &BoardStore) -> Probe {
     #[cfg(test)]
     {
         Probe::of(crate::board_tx::board_drop_probe(store))
+    }
+    #[cfg(not(test))]
+    {
+        let _ = store;
+        Probe::none()
+    }
+}
+
+fn board_journal_probe_for(store: &BoardStore) -> Probe {
+    #[cfg(test)]
+    {
+        Probe::of(crate::board_tx::board_journal_drop_probe(store))
     }
     #[cfg(not(test))]
     {

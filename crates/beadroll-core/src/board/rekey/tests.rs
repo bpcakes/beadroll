@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use super::super::event::{
     ActorMeta, BoardEvent, BoardOp, DEFAULT_THREAD_KIND, MessageAwaitDelta, RetractState,
     ThreadStatus, encode_board_event,
@@ -121,7 +119,14 @@ fn diff_classifies_matches_extends_and_diverged_segments() {
     assert_eq!(diverged.published_lines.len(), 1);
     assert_eq!(diverged.suffix_lines.len(), 1);
     assert_eq!(diverged.suffix_lines[0].raw, b"{\"b\":2}");
-    assert!(diverged.truncate_old.is_empty());
+    assert_eq!(
+        diverged.truncate_old,
+        vec![OldSegmentTruncate {
+            file: "000001.jsonl".to_owned(),
+            keep_len: a.len() as u64,
+            orig_len: (a.len() + b.len()) as u64,
+        }]
+    );
     assert!(diverged.remove_old.is_empty());
 }
 
@@ -167,8 +172,10 @@ fn foreign_fork_recovers_maximal_surviving_past_without_widening_onto_concurrent
     surviving_journal.add_segment(&g1_bytes, foreign_g, "g");
     let surviving = surviving_journal.replay();
 
-    let mut historical = BTreeMap::new();
-    collect_historical_deps(foreign_f, &f2_vanished_bytes, &mut historical);
+    let mut historical = BoardHistoricalGraph::new();
+    historical.record_local_segment(foreign_f, &f_surviving);
+    historical.record_local_segment(foreign_g, &g1_bytes);
+    historical.record_fork_segment(foreign_f, &f2_vanished_bytes);
 
     let diff = diff_replica_segments(
         &[SegmentData {
@@ -178,14 +185,22 @@ fn foreign_fork_recovers_maximal_surviving_past_without_widening_onto_concurrent
         &[],
     );
     let mut next_seq = 100u64;
-    let plan = plan_board_rekey(&surviving, old_r, new_r, &diff, historical, || {
-        next_seq += 1;
-        minted_id(1_700_000_100_000, next_seq)
-    });
+    let plan = plan_board_rekey(
+        &surviving,
+        old_r,
+        new_r,
+        &diff,
+        &mut historical,
+        |orig_ms| {
+            next_seq += 1;
+            minted_id(orig_ms, next_seq)
+        },
+    );
 
     assert_eq!(plan.reemitted.len(), 1);
     assert!(plan.quarantined.is_empty());
     let new_l1 = plan.reemitted[0].new_id;
+    assert_eq!(new_l1.millis(), l1_reply.millis());
 
     let mut combined = surviving_journal.clone();
     let merged_new: Vec<u8> = plan.reemitted_lines.iter().flatten().copied().collect();
@@ -297,11 +312,20 @@ fn vanished_thread_open_and_reply_to_targets_are_quarantined_while_remapped_chai
         }],
         &[],
     );
+    let mut historical = BoardHistoricalGraph::new();
+    historical.record_local_segment(foreign_f, &root_bytes);
     let mut seq = 500u64;
-    let plan = plan_board_rekey(&surviving, old_r, new_r, &diff, BTreeMap::new(), || {
-        seq += 1;
-        minted_id(1_700_000_200_000, seq)
-    });
+    let plan = plan_board_rekey(
+        &surviving,
+        old_r,
+        new_r,
+        &diff,
+        &mut historical,
+        |orig_ms| {
+            seq += 1;
+            minted_id(orig_ms, seq)
+        },
+    );
 
     assert_eq!(plan.reemitted.len(), 4);
     assert_eq!(plan.quarantined.len(), 2);
@@ -350,11 +374,29 @@ fn rekey_inserts_checkpoints_when_surviving_deps_exceed_limit() {
     let surviving = surviving_journal.replay();
 
     // Two synthetic vanished bridge events whose union reaches all 1,025 roots.
+    let bridge_rep = rep(0xaaaa_9999);
     let bridge_a = minted_id(1_700_000_050_000, 1);
     let bridge_b = minted_id(1_700_000_050_000, 2);
-    let mut historical = BTreeMap::new();
-    historical.insert(bridge_a, base_ids[..600].to_vec().into_boxed_slice());
-    historical.insert(bridge_b, base_ids[600..].to_vec().into_boxed_slice());
+    let mut historical = BoardHistoricalGraph::new();
+    for (idx, &id) in base_ids.iter().enumerate() {
+        let r = rep(0x1000_0000 + idx as u32);
+        let bytes = enc(id, r, vec![], thread_open("scale", "root"));
+        historical.record_local_segment(r, &bytes);
+    }
+    let bridge_a_bytes = enc(
+        bridge_a,
+        bridge_rep,
+        base_ids[..600].to_vec(),
+        BoardOp::Checkpoint,
+    );
+    let bridge_b_bytes = enc(
+        bridge_b,
+        bridge_rep,
+        base_ids[600..].to_vec(),
+        BoardOp::Checkpoint,
+    );
+    historical.record_fork_segment(bridge_rep, &bridge_a_bytes);
+    historical.record_fork_segment(bridge_rep, &bridge_b_bytes);
 
     let local_open = minted_id(1_700_000_060_000, 1);
     let local_bytes = enc(
@@ -371,10 +413,17 @@ fn rekey_inserts_checkpoints_when_surviving_deps_exceed_limit() {
         &[],
     );
     let mut seq = 1u64;
-    let plan = plan_board_rekey(&surviving, old_r, new_r, &diff, historical, || {
-        seq += 1;
-        minted_id(1_700_000_300_000, seq)
-    });
+    let plan = plan_board_rekey(
+        &surviving,
+        old_r,
+        new_r,
+        &diff,
+        &mut historical,
+        |orig_ms| {
+            seq += 1;
+            minted_id(orig_ms, seq)
+        },
+    );
 
     assert_eq!(plan.checkpoints.len(), 1);
     assert_eq!(plan.reemitted.len(), 1);

@@ -9,18 +9,20 @@ mod tests_checkpoint;
 #[cfg(test)]
 mod tests_drops;
 #[cfg(test)]
+mod tests_races;
+#[cfg(test)]
 mod tests_rekey;
 #[cfg(test)]
 mod tests_rekey_foreign;
 
 #[cfg(test)]
-pub(crate) use tests_drops::board_drop_probe;
+pub(crate) use tests_drops::{board_drop_probe, board_journal_drop_probe};
 
 pub use batch::{
     EncodedBoardBatch, ReplyAwaitMode, build_board_event_batch, plan_ask_await_delta,
     plan_reply_await_delta, plan_thread_status,
 };
-pub use rekey::{BoardRekeyOutcome, rekey_board};
+pub use rekey::{BoardRekeyCompletion, BoardRekeyOutcome, rekey_board};
 pub use write::{
     BoardEmitOutcome, BoardTxPlan, BoardWriteMode, BoardWriteOutcome, BoardWriteWarning,
     emit_board_event, mutate_board,

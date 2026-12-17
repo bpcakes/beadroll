@@ -10,7 +10,9 @@ use beadroll_store::{
     rekey_stage_dir_name, uuid7,
 };
 
-use super::{BoardStateValidator, BoardWriteMode, emit_board_event, rekey_board};
+use super::{
+    BoardRekeyCompletion, BoardStateValidator, BoardWriteMode, emit_board_event, rekey_board,
+};
 use crate::Error;
 use crate::board_sync::tests_support::{
     TestDir, default_init_req, default_join_req, detached_settings, init_remote, init_sha1_checkout,
@@ -193,19 +195,52 @@ fn rekey_recovers_own_segment_fork_and_survives_before_and_after_commit_crashes(
         "uncommitted .rekey-* must be swept on lock_ws"
     );
 
-    // 2. Crash AFTER binding.json commit leaves `.rekey-<new>/` on disk; next lock_ws promotes it!
+    // 2. Crash AFTER binding.json commit returns structured committed outcome with PendingRecovery
+    //    and leaves `.rekey-<new>/` on disk; an immediate offline write resumes recovery, strips
+    //    the diverged old suffix so no duplicate events remain, and subsequent exchange succeeds!
     let post_crash_store = reopen_with_failpoints(
         &f.home_a,
         &f.checkout,
         &f.store_a,
         Some("rekey.after-commit@nth(1)=error(IO)"),
     );
-    assert!(rekey_board(&post_crash_store, ForceMode::Safe, Deadline::Never).is_err());
-    let promoted_replica = {
-        let ws_lock = f.store_a.lock_ws(Deadline::Never, None).unwrap();
-        ws_lock.binding().replica
-    };
+    let committed_partial =
+        rekey_board(&post_crash_store, ForceMode::Safe, Deadline::Never).unwrap();
+    assert_eq!(
+        committed_partial.completion,
+        BoardRekeyCompletion::PendingRecovery
+    );
+    assert!(!committed_partial.warnings.is_empty());
+    assert_eq!(committed_partial.reemitted.len(), 2);
+    let promoted_replica = committed_partial.new_replica;
     assert_ne!(promoted_replica, f.shared_replica);
+    assert!(
+        f.store_a
+            .dir()
+            .join(rekey_stage_dir_name(promoted_replica))
+            .is_dir(),
+        "staging dir must remain on disk until next recovery"
+    );
+
+    // Offline write immediately after crash promotes new_replica AND truncates old_replica's
+    // diverged suffix so the offline write never depends on vanished local_thread/local_reply.
+    let offline_after_crash = emit_board_event(
+        &f.store_a,
+        &ActorMeta::named("alice"),
+        BoardWriteMode::Offline,
+        Deadline::Never,
+        |proj, binding| {
+            assert_eq!(binding.replica, promoted_replica);
+            assert!(
+                proj.message(f.local_thread).is_none(),
+                "diverged old suffix must be removed during recovery before offline append"
+            );
+            assert!(proj.message(f.local_reply).is_none());
+            Ok((open_op("gamma", "offline after crash"), ()))
+        },
+    )
+    .unwrap();
+    assert_eq!(offline_after_crash.binding.replica, promoted_replica);
     assert!(
         !f.store_a
             .dir()
@@ -222,10 +257,24 @@ fn rekey_recovers_own_segment_fork_and_survives_before_and_after_commit_crashes(
     )
     .unwrap();
     assert_eq!(ex.publication, BoardPublication::Confirmed);
-    let proj = ex.state.projection();
+    assert_rekeyed_projection(
+        ex.state.projection(),
+        &f,
+        promoted_replica,
+        offline_after_crash.event_id,
+    );
+}
+
+fn assert_rekeyed_projection(
+    proj: &beadroll_core::board::BoardProjection,
+    f: &ForkedOwnFixture,
+    promoted_replica: beadroll_core::id::ReplicaId,
+    offline_after_crash_id: EventId,
+) {
     assert!(proj.message(f.remote_div_id).is_some());
     assert!(proj.message(f.local_thread).is_none());
     assert!(proj.message(f.local_reply).is_none());
+    assert!(proj.message(offline_after_crash_id).is_some());
     assert!(
         proj.messages()
             .values()
@@ -237,6 +286,52 @@ fn rekey_recovers_own_segment_fork_and_survives_before_and_after_commit_crashes(
             .any(|m| m.body == "local offline reply")
     );
     assert!(!proj.has_chain_break(promoted_replica));
+}
+
+fn inject_remote_chain_break_and_inflight_uncertain(
+    store: &BoardStore,
+    remote: &Path,
+    actor: &ActorMeta,
+    binding: &beadroll_store::BoardBinding,
+) {
+    let broken_id = uuid7(&store.workspace().settings.clock);
+    let broken_line = encode_board_event(&BoardEvent {
+        id: broken_id,
+        replica: binding.replica,
+        deps: Vec::new(),
+        actor: actor.clone(),
+        op: open_op("alpha", "remote own chain break"),
+    })
+    .unwrap();
+    {
+        let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
+        append_board_events_locked(&ws_lock, &[broken_line]).unwrap();
+    }
+    exchange_board(store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
+    assert!(matches!(
+        exchange_board(
+            store,
+            &mut BoardStateValidator::new(),
+            None,
+            Deadline::Never,
+        ),
+        Err(ref fail) if matches!(fail.error, Error::JournalFork(_))
+    ));
+    let tip = crate::board_sync::tests_support::remote_tip(
+        remote,
+        beadroll_core::board::DEFAULT_BOARD_REF,
+    )
+    .unwrap();
+    let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
+    ws_lock
+        .write_uncertain_push(&UncertainPush {
+            binding_epoch: binding.binding_epoch,
+            endpoint: binding.endpoint.clone(),
+            fetched_tip: Some(tip),
+            commit_oid: Oid::parse(&"f".repeat(40)).unwrap(),
+            commit_published: PublishedState::empty_for(binding),
+        })
+        .unwrap();
 }
 
 #[test]
@@ -259,60 +354,44 @@ fn rekey_handles_uncertain_push_guard_and_remote_own_chain_break_without_segment
         |_, _| Ok((open_op("alpha", "first"), ())),
     )
     .unwrap();
-    let broken_id = uuid7(&init.store.workspace().settings.clock);
-    let broken_line = encode_board_event(&BoardEvent {
-        id: broken_id,
-        replica: old_replica,
-        deps: Vec::new(),
-        actor: actor.clone(),
-        op: open_op("alpha", "remote own chain break"),
-    })
-    .unwrap();
-    {
-        let ws_lock = init.store.lock_ws(Deadline::Never, None).unwrap();
-        append_board_events_locked(&ws_lock, &[broken_line]).unwrap();
-    }
-    exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
-    assert!(matches!(
-        exchange_board(
-            &init.store,
-            &mut BoardStateValidator::new(),
-            None,
-            Deadline::Never,
-        ),
-        Err(ref fail) if matches!(fail.error, Error::JournalFork(_))
-    ));
-
-    // Inject an in-flight uncertain-push.json matching current remote tip: Safe rekey refuses, Force succeeds.
-    let tip = crate::board_sync::tests_support::remote_tip(
-        &remote,
-        beadroll_core::board::DEFAULT_BOARD_REF,
-    )
-    .unwrap();
-    {
-        let ws_lock = init.store.lock_ws(Deadline::Never, None).unwrap();
-        ws_lock
-            .write_uncertain_push(&UncertainPush {
-                binding_epoch: first.binding.binding_epoch,
-                endpoint: first.binding.endpoint.clone(),
-                fetched_tip: Some(tip),
-                commit_oid: Oid::parse(&"f".repeat(40)).unwrap(),
-                commit_published: PublishedState::empty_for(&first.binding),
-            })
-            .unwrap();
-    }
+    inject_remote_chain_break_and_inflight_uncertain(&init.store, &remote, &actor, &first.binding);
     let refused = rekey_board(&init.store, ForceMode::Safe, Deadline::Never).unwrap_err();
     assert!(matches!(
         refused,
         Error::Store(beadroll_store::Error::Config(_))
     ));
 
-    let forced = rekey_board(&init.store, ForceMode::Force, Deadline::Never).unwrap();
+    // Crash right after Force rekey commits binding.json while previous-epoch uncertain-push.json
+    // is still on disk: subsequent exchange_board MUST complete pending recovery first instead of
+    // aborting on a stale uncertain-push marker!
+    let crash_store = reopen_with_failpoints(
+        &home,
+        &checkout,
+        &init.store,
+        Some("rekey.after-commit@nth(1)=error(IO)"),
+    );
+    let forced = rekey_board(&crash_store, ForceMode::Force, Deadline::Never).unwrap();
+    assert_eq!(forced.completion, BoardRekeyCompletion::PendingRecovery);
     assert_ne!(forced.new_replica, old_replica);
     assert!(forced.reemitted.is_empty());
     assert!(
+        UncertainPush::read(init.store.dir()).unwrap().is_some(),
+        "previous-epoch uncertain-push.json is still on disk right after simulated crash"
+    );
+
+    // Direct exchange_board recovers pending rekey, clears the prior-epoch marker, and succeeds.
+    let synced = exchange_board(
+        &init.store,
+        &mut BoardStateValidator::new(),
+        None,
+        Deadline::Never,
+    )
+    .unwrap();
+    assert_eq!(synced.publication, BoardPublication::Confirmed);
+    assert_eq!(synced.binding.replica, forced.new_replica);
+    assert!(
         UncertainPush::read(init.store.dir()).unwrap().is_none(),
-        "Force rekey must clear uncertain-push.json"
+        "exchange recovery must clear prior-epoch uncertain-push.json"
     );
     assert!(
         !init
