@@ -122,6 +122,15 @@ fn count_filters_on_the_actor_and_unresolved_conflicts() {
     check_count(&a, &["--unclaimed"], 2);
     check_count(&a, &["--conflicted"], 1);
     check_count(&a, &["--conflicted", "--id", &disputed], 1);
+
+    a.list(&[]);
+    let texts = a.store().join("projection-texts");
+    std::fs::remove_file(&texts).unwrap();
+    assert_eq!(
+        a.expect_json(["count", "--conflicted"]),
+        json!({"count": 1})
+    );
+    assert!(!texts.exists(), "count --conflicted needed issue texts");
 }
 
 #[test]
@@ -196,6 +205,125 @@ fn every_grouping_uses_sorted_outline_values_and_counts_distinct_issues() {
         );
         assert!(!texts.exists(), "count --by {field} needed issue texts");
     }
+    assert_eq!(
+        a.expect_json(["count", "--assignee", "zoe", "--by", "assignee"]),
+        json!({"count": 1, "groups": [{"key": "zoe", "count": 1}]})
+    );
+    assert!(!texts.exists(), "count --assignee needed issue texts");
+}
+
+#[test]
+fn cleared_assignee_removed_labels_and_all_subtree_statuses_group_accurately() {
+    let (_sandbox, a) = local_tracker("cleared");
+    let epic = a.create_with("Root", &["-t", "epic"]);
+    let edited = a.create_with(
+        "Edited",
+        &["--parent", &epic, "--assignee", "zoe", "-l", "temp"],
+    );
+    a.bead([
+        "update",
+        &edited,
+        "--assignee",
+        "",
+        "--remove-label",
+        "temp",
+    ]);
+    a.create_with("Deferred", &["--parent", &epic, "-s", "deferred"]);
+    let done = a.create_with("Done", &["--parent", &epic]);
+    a.bead(["close", &done, "-r", "shipped"]);
+    let deleted = a.create_with("Dropped", &["--parent", &epic]);
+    a.bead(["delete", &deleted, "-r", "duplicate"]);
+
+    assert_eq!(
+        a.expect_json(["count", "--subtree", &epic, "--all", "--by", "status"]),
+        json!({
+            "count": 5,
+            "groups": [
+                {"key": "closed", "count": 1},
+                {"key": "deferred", "count": 1},
+                {"key": "open", "count": 2},
+                {"key": "tombstone", "count": 1}
+            ]
+        })
+    );
+    assert_eq!(
+        lines(&a, &["count", "--id", &edited, "--by", "assignee"]),
+        ["1 total", "  1  (unassigned)"]
+    );
+    assert_eq!(
+        a.expect_json(["count", "--id", &edited, "--by", "assignee"]),
+        json!({"count": 1, "groups": [{"key": null, "count": 1}]})
+    );
+    assert_eq!(
+        lines(&a, &["count", "--id", &edited, "--by", "label"]),
+        ["1 total", "  1  (unlabeled)"]
+    );
+    assert_eq!(
+        a.expect_json(["count", "--id", &edited, "--by", "label"]),
+        json!({"count": 1, "groups": [{"key": null, "count": 1}]})
+    );
+}
+
+#[test]
+fn sentinel_quoted_and_whitespace_keys_stay_distinct_in_human_and_json_output() {
+    let (_sandbox, a) = local_tracker("distinct");
+    a.create_with("Missing", &["-t", "(unassigned)"]);
+    a.create_with(
+        "Literal",
+        &["-l", "(unlabeled)", "--assignee", "(unassigned)"],
+    );
+    a.create_with(
+        "Quoted",
+        &["-l", "'(unlabeled)'", "--assignee", "'(unassigned)'"],
+    );
+    a.create_with("Blank assignee", &["--assignee", " "]);
+
+    assert_eq!(
+        lines(&a, &["count", "--by", "label"]),
+        [
+            "4 total",
+            "  2  (unlabeled)",
+            "  1  \"'(unlabeled)'\"",
+            "  1  '(unlabeled)'",
+        ]
+    );
+    assert_eq!(
+        a.expect_json(["count", "--by", "label"]),
+        json!({
+            "count": 4,
+            "groups": [
+                {"key": null, "count": 2},
+                {"key": "'(unlabeled)'", "count": 1},
+                {"key": "(unlabeled)", "count": 1}
+            ]
+        })
+    );
+    assert_eq!(
+        lines(&a, &["count", "--by", "assignee"]),
+        [
+            "4 total",
+            "  1  (unassigned)",
+            "  1  ' '",
+            "  1  \"'(unassigned)'\"",
+            "  1  '(unassigned)'",
+        ]
+    );
+    assert_eq!(
+        a.expect_json(["count", "--by", "assignee"]),
+        json!({
+            "count": 4,
+            "groups": [
+                {"key": null, "count": 1},
+                {"key": " ", "count": 1},
+                {"key": "'(unassigned)'", "count": 1},
+                {"key": "(unassigned)", "count": 1}
+            ]
+        })
+    );
+    assert_eq!(
+        lines(&a, &["count", "--by", "type"]),
+        ["4 total", "  1  (unassigned)", "  3  task"]
+    );
 }
 
 #[test]
@@ -227,4 +355,9 @@ fn count_rejects_unknown_grouping_and_invalid_filters() {
     ] {
         a.run_json(args).assert_exit(2).assert_error_code("USAGE");
     }
+    let missing_before_json = a.run(["count", "--by", "--json"]);
+    missing_before_json
+        .assert_exit(2)
+        .assert_error_code("USAGE");
+    assert!(missing_before_json.stdout.is_empty());
 }
