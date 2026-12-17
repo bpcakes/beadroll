@@ -358,3 +358,45 @@ fn independent_events_keep_the_ready_order_and_each_has_an_empty_row() {
         }
     }
 }
+
+#[test]
+fn interleaved_writers_keep_the_exact_known_dependencies_on_both_sides_of_the_slot_limit() {
+    for writers in [1, 6, 8, 9, 24] {
+        let missing = event(1000, T, "missing", &[], "unseen").0;
+        let mut heads = vec![None; writers];
+        let mut records = Vec::new();
+        for n in 0..writers * 6 {
+            let at = n % writers;
+            let own = heads[at];
+            let next = heads[(at + 1) % writers];
+            let deps = match n / writers {
+                2 => next.into_iter().collect::<Vec<_>>(),
+                4 if at == 0 => vec![missing],
+                _ => own.into_iter().collect(),
+            };
+            let (id, value) = event(
+                n as u64,
+                T + n as u64,
+                &format!("{at:08x}"),
+                &deps,
+                "change",
+            );
+            heads[at] = Some(id);
+            records.push(value);
+        }
+        let journal = journal(&records.iter().collect::<Vec<_>>(), &[]);
+        let settled = journal.settled().unwrap();
+        assert_eq!(settled.order().len(), writers);
+        let events = settled.events();
+        assert_eq!(events.len(), records.len());
+        let (order, _) = crate::order::Order::with_frontier(settled);
+        assert!(!order.pending.is_empty());
+        for (i, event) in events.values().enumerate() {
+            let expected = event
+                .deps()
+                .iter()
+                .filter_map(|dep| events.get_index_of(dep));
+            assert!(order.causes(i).iter().map(|pos| pos.index()).eq(expected));
+        }
+    }
+}

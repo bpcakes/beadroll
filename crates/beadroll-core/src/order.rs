@@ -64,37 +64,43 @@ pub(crate) fn position(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+const RECENT_WRITERS: usize = 8;
+
 #[derive(Default)]
-struct Recent([usize; 32]);
+struct Recent {
+    writers: [usize; RECENT_WRITERS],
+    positions: [usize; RECENT_WRITERS],
+    next: usize,
+}
 
 impl Recent {
-    fn slot(&self, id: EventId) -> usize {
-        id.as_u128() as usize % self.0.len()
-    }
-
-    fn remember(&mut self, id: EventId, at: usize) {
-        self.0[self.slot(id)] = at;
-    }
-
-    fn extend(
-        &self,
-        events: &IndexMap<EventId, Event>,
-        deps: &[EventId],
-        out: &mut Vec<EventIndex>,
-    ) {
-        if let [dep] = deps {
-            if let Some(at) = self.resolve(events, dep) {
-                out.push(EventIndex::from_index(at));
-            }
-        } else {
-            let held = deps.iter().filter_map(|dep| events.get_index_of(dep));
-            out.extend(held.map(EventIndex::from_index));
+    fn remember(&mut self, replica: &str, at: usize) -> usize {
+        // Interned strings make the address a cheap hint. The event ID still decides.
+        let key = replica.as_ptr().addr();
+        if let Some(slot) = self.writers.iter().position(|&writer| writer == key) {
+            return std::mem::replace(&mut self.positions[slot], at);
         }
+        let slot = self.next;
+        self.writers[slot] = key;
+        self.positions[slot] = at;
+        self.next = (slot + 1) % self.writers.len();
+        at.saturating_sub(1)
     }
+}
 
-    fn resolve(&self, events: &IndexMap<EventId, Event>, id: &EventId) -> Option<usize> {
-        let at = self.0[self.slot(*id)];
-        resolve_at(events, id, at)
+fn extend(
+    events: &IndexMap<EventId, Event>,
+    deps: &[EventId],
+    prior: Option<usize>,
+    out: &mut Vec<EventIndex>,
+) {
+    if let ([dep], Some(prior)) = (deps, prior) {
+        if let Some(at) = resolve_at(events, dep, prior) {
+            out.push(EventIndex::from_index(at));
+        }
+    } else {
+        let held = deps.iter().filter_map(|dep| events.get_index_of(dep));
+        out.extend(held.map(EventIndex::from_index));
     }
 }
 
@@ -217,7 +223,7 @@ impl Order {
                     .any(|dep| variants.iter().all(|variant| variant.deps().contains(dep))),
             }
         });
-        let mut recent = Recent::default();
+        let mut recent = (journal.order().len() <= RECENT_WRITERS).then(Recent::default);
         for (index, event) in events.values().enumerate() {
             causes.starts.push(causes.items.len());
             let listed = journal.quarantined().contains_key(&event.id());
@@ -230,12 +236,12 @@ impl Order {
             if let Some(count) = waiting.get_mut(index) {
                 *count = i64::try_from(deps.len()).unwrap_or(i64::MAX);
             }
+            let prior = recent.as_mut().map(|r| r.remember(event.replica(), index));
             if deps.is_empty() {
                 ready.push(Reverse((event.id(), index)));
             } else {
-                recent.extend(events, deps, &mut causes.items);
+                extend(events, deps, prior, &mut causes.items);
             }
-            recent.remember(event.id(), index);
         }
         causes.starts.push(causes.items.len());
         let dependents = causes.reversed();
@@ -298,19 +304,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recent_positions_resolve_exactly_even_before_a_visit_or_after_a_collision() {
+    fn recent_positions_resolve_exactly_after_eviction_and_on_missing_or_mismatched_ids() {
         let mut events = IndexMap::new();
         for n in 0..96 {
             let id = EventId::from_u128(n * 7 % 96);
             events.insert(id, Event::applied(id, Box::default(), "a".into(), None));
         }
         let mut recent = Recent::default();
-        for (at, id) in events.keys().enumerate() {
+        for n in 0..96 {
+            let id = EventId::from_u128(n << 64 | n);
+            events.insert(id, Event::applied(id, Box::default(), "a".into(), None));
+        }
+        let writers: Vec<_> = (0..13).map(|i| format!("{i:08x}")).collect();
+        for (i, writer) in writers.iter().enumerate() {
+            recent.remember(writer, i);
+            assert_eq!(recent.remember(writer, i + 1), i);
+        }
+        for at in 0..events.len() {
+            let prior = recent.remember(&writers[at % writers.len()], at);
             for n in 0..128 {
-                let key = EventId::from_u128(n);
-                assert_eq!(recent.resolve(&events, &key), events.get_index_of(&key));
+                for key in [EventId::from_u128(n), EventId::from_u128(n << 64 | n)] {
+                    assert_eq!(resolve_at(&events, &key, prior), events.get_index_of(&key));
+                }
             }
-            recent.remember(*id, at);
         }
     }
 }
