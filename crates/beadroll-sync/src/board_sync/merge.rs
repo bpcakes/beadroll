@@ -40,15 +40,46 @@ struct MergeWork<'a> {
     local_by_replica: BTreeMap<ReplicaId, BTreeMap<String, String>>,
 }
 
+fn path_absent(path: &Path) -> Result<bool, Error> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(err) => Err(IoError::at(&err, path).into()),
+    }
+}
+
+fn regular_file_present(path: &Path) -> Result<bool, Error> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => Ok(true),
+        Ok(_) => Err(IoError::at(
+            &io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "segment path is not a regular file",
+            ),
+            path,
+        )
+        .into()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(IoError::at(&err, path).into()),
+    }
+}
+
+fn read_if_present(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    if !regular_file_present(path)? {
+        return Ok(None);
+    }
+    Ok(Some(read(path)?))
+}
+
 fn fork_archive_path(stamp_ns: i128, target: &Path) -> Result<PathBuf, Error> {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let first = target.with_file_name(format!("{name}.fork-{stamp_ns}"));
-    if !first.exists() {
+    if path_absent(&first)? {
         return Ok(first);
     }
     for seq in 1u32..=1024 {
         let candidate = target.with_file_name(format!("{name}.fork-{stamp_ns}-{seq}"));
-        if !candidate.exists() {
+        if path_absent(&candidate)? {
             return Ok(candidate);
         }
     }
@@ -159,8 +190,7 @@ fn archive_foreign_from(
     let mut last_removed: Option<PathBuf> = None;
     for (file, rel) in higher.into_iter().rev() {
         let path = ws.dir.join(&rel);
-        if path.exists() {
-            let bytes = read(&path)?;
+        if let Some(bytes) = read_if_present(&path)? {
             let archive = fork_archive_path(stamp, &path)?;
             work.acc.progress = MergeProgress::Merged;
             write_atomic(&archive, &bytes, FileMode::Private, &ws.settings.failpoints)?;
@@ -236,7 +266,7 @@ fn merge_one_segment(
     let target = ws.dir.join(path);
     if let Some((local_oid, local_len)) = local.get(path)
         && local_oid == remote_oid
-        && target.exists()
+        && regular_file_present(&target)?
     {
         let lines = link.memo().lines(path, &target)?;
         work.remote_lines.insert(path.to_owned(), lines);
@@ -249,11 +279,7 @@ fn merge_one_segment(
         );
         return Ok(());
     }
-    let ours_opt = if target.exists() {
-        Some(read(&target)?)
-    } else {
-        None
-    };
+    let ours_opt = read_if_present(&target)?;
     let blob = link.blob(tip, remote_oid)?;
     work.published_segments.insert(
         path.to_owned(),

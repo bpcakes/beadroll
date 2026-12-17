@@ -207,11 +207,27 @@ impl Link<'_> {
                         .and_then(Oid::parse)
                         .filter(|oid| oid.format() == current.format())
                     {
-                        let _ = self.verify_board_oversized_object(&tree_oid)?;
+                        let tree_verified = self.verify_board_oversized_object(&tree_oid)?;
+                        if tree_verified.kind != ObjectKind::Tree {
+                            return Err(self.walk_error(
+                                tip,
+                                WalkError::NotTree {
+                                    kind: tree_verified.kind,
+                                    oid: tree_oid,
+                                },
+                            ));
+                        }
                     }
                     return Ok(());
                 }
-                ObjectKind::Tree | ObjectKind::Blob => return Ok(()),
+                ObjectKind::Tree | ObjectKind::Blob => {
+                    return Err(self.walk_error(
+                        tip,
+                        WalkError::NotCommit {
+                            kind: verified.kind,
+                        },
+                    ));
+                }
             }
         }
         Ok(())

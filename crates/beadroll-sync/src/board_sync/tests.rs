@@ -369,11 +369,13 @@ fn signalled_fetch_observes_pre_fetch_dirty_and_preserves_marker_across_offline_
     append_line(&init.store, r#"{"v":2,"id":"signalled-fetch-seg"}"#);
     exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
 
-    // Wrap git so any `fetch` asserts publication-dirty is ALREADY present before terminating
-    // itself with SIGTERM (without cancelling the parent bead process).
+    // Wrap git so attempt 1 of `fetch` asserts publication-dirty is ALREADY present, prints a
+    // retryable fetch-ref lock error, and terminates itself with SIGTERM. If bead retried a
+    // signalled fetch, attempt 2 would exit 1 cleanly and clear the fresh marker.
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let saw_dirty = root.join("saw-dirty-during-fetch");
+    let retried = root.join("signalled-fetch-retried");
     let dirty_path = init.store.dir().join(layout::BOARD_PUBLICATION_DIRTY);
     let real_git = git_on_path();
     let shim = bin.join("git");
@@ -381,7 +383,11 @@ fn signalled_fetch_observes_pre_fetch_dirty_and_preserves_marker_across_offline_
         &shim,
         format!(
             "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = fetch ]; then\n    \
-             [ -f {} ] && : > {}\n    kill -TERM $$\n  fi\ndone\nexec {} \"$@\"\n",
+             if [ -f {} ]; then\n      : > {}\n      echo 'connection refused' >&2\n      exit 1\n    \
+             fi\n    [ -f {} ] && : > {}\n    echo \"error: cannot lock ref 'refs/beads/fetch/race'\" >&2\n    \
+             kill -TERM $$\n  fi\ndone\nexec {} \"$@\"\n",
+            shell_quoted(&saw_dirty),
+            shell_quoted(&retried),
             shell_quoted(&dirty_path),
             shell_quoted(&saw_dirty),
             shell_quoted(&real_git),
@@ -407,17 +413,44 @@ fn signalled_fetch_observes_pre_fetch_dirty_and_preserves_marker_across_offline_
         "publication-dirty must exist before git fetch runs"
     );
     assert!(
+        !retried.exists(),
+        "signalled board fetch must not be retried"
+    );
+    assert!(
         dirty_path.exists(),
         "signalled git fetch must not clear publication-dirty"
     );
 
-    // Subsequent clean-exit RemoteUnreachable pull sees AlreadyDirty (flushes dir) and keeps it.
+    // Subsequent clean-exit RemoteUnreachable pull sees AlreadyDirty and keeps the marker.
     std::fs::write(remote.join("packed-refs"), b"corrupt-remote-packed-refs\n").unwrap();
     let off_err = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
     assert!(matches!(off_err, Error::RemoteUnreachable(_)), "{off_err}");
     assert!(
         dirty_path.exists(),
         "AlreadyDirty marker must survive RemoteUnreachable"
+    );
+
+    // If flushing the AlreadyDirty store dir fails with EIO, return EIO, empty published_state,
+    // and retain the marker on disk.
+    let flush_settings = detached_settings(
+        &home,
+        &checkout,
+        Some("dir-flush:publication-dirty=errno(EIO)"),
+    );
+    let flush_store = BoardStore::open_alias(flush_settings, "company").unwrap();
+    let flush_err = pull_board(&flush_store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
+    assert!(
+        matches!(flush_err, Error::Store(beadroll_store::Error::Io(_))),
+        "{flush_err}"
+    );
+    assert!(dirty_path.exists());
+    assert!(
+        BoardMeta::read(init.store.dir())
+            .unwrap()
+            .published_state
+            .unwrap()
+            .segments
+            .is_empty()
     );
     let forget_err = forget_board(
         &settings,

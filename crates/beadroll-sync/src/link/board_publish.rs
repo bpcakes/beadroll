@@ -49,7 +49,7 @@ pub(crate) fn ensure_bare_repo(
     check_sync_git_real_dir(git_dir)?;
     let complete = ["HEAD", "config", "objects", "refs"]
         .iter()
-        .all(|part| git_dir.join(part).exists());
+        .all(|part| std::fs::symlink_metadata(git_dir.join(part)).is_ok());
     if complete {
         return Ok(());
     }

@@ -48,6 +48,7 @@ impl Link<'_> {
             let proc = self.fetch_into(&mine)?;
             let said = String::from_utf8_lossy(&proc.stderr);
             if proc.success()
+                || (self.format() == JournalFormat::Board && proc.killed())
                 || attempt == FETCH_ATTEMPTS
                 || !lost_to_other_fetch(&said, FETCH_REFS)
             {
@@ -206,12 +207,22 @@ impl Link<'_> {
                 "remote {url} uses a different Git object format than this bound board: {said}"
             ))));
         }
-        let persistent_fetch_ref_damage = self.format() == JournalFormat::Board
+        if self.format() == JournalFormat::Board
+            && ended == FetchEnded::Exited
             && lost_to_other_fetch(said, FETCH_REFS)
-            && !said.contains("No space left on device")
-            && !said.contains("Read-only file system")
-            && !said.contains("Permission denied");
-        if self.is_local_damage(said) || persistent_fetch_ref_damage {
+        {
+            if said.contains("No space left on device")
+                || said.contains("Read-only file system")
+                || said.contains("Permission denied")
+            {
+                return Err(Error::GitError(format!(
+                    "cannot update local board fetch ref in {}: {said}",
+                    self.git_dir.display()
+                )));
+            }
+            return Err(self.damage(said));
+        }
+        if self.is_local_damage(said) {
             return Err(self.damage(said));
         }
         if pre_dirty == PreFetchDirty::FreshlyMarked && ended == FetchEnded::Exited {
