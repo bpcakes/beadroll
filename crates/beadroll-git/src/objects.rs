@@ -6,18 +6,26 @@ pub use header::{ObjectHeader, ObjectKind};
 
 #[cfg(test)]
 use crate::hash::hex;
-use crate::hash::object_id;
+use crate::hash::{ObjectHasher, object_id};
 use crate::session::{Process, SessionError, git_client};
 
 pub use walk::{
     MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, MAX_TREE_RAW_BYTES, REGULAR_BLOB,
-    TreeEntry, TreeListing, WalkError, list_tree_with_subtrees, walk_tree_with_subtrees,
+    RootEntry, TreeEntry, TreeListing, WalkError, list_tree_with_subtrees, tree_mode_to_mktree,
+    walk_tree_with_subtrees,
 };
 #[cfg(test)]
 use walk::{TreeWalkLimits, list_tree, parse_tree_entries, walk_tree_with_limits};
 
 pub const MAX_TAG_DEPTH: usize = 16;
 pub const MAX_PEEL_OBJECT_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedObject {
+    pub matches: bool,
+    pub kind: ObjectKind,
+    pub first_line: Vec<u8>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Object {
@@ -63,6 +71,10 @@ impl Objects {
         self.ask("info", name, |_, header| Ok(header.oid))
     }
 
+    pub fn header(&mut self, name: &str) -> Result<ObjectHeader, ReadError> {
+        self.ask("info", name, |_, header| Ok(header))
+    }
+
     pub fn get(&mut self, name: &str) -> Result<Object, ReadError> {
         self.ask("contents", name, contents)
     }
@@ -88,6 +100,37 @@ impl Objects {
                 Err(WalkError::TooLarge)
             }
         }
+    }
+
+    pub fn verify_object_hash(&mut self, expected: &Oid) -> Result<VerifiedObject, ReadError> {
+        self.ask("contents", expected.as_str(), |process, header| {
+            let size = header.size.ok_or(SessionError::Broken)?;
+            let mut hasher = ObjectHasher::new(header.kind, size, expected.format());
+            let mut first_line = Vec::new();
+            let mut saw_newline = false;
+            process.stream_exact(size, |chunk| {
+                hasher.update(chunk);
+                if !saw_newline && first_line.len() < 128 {
+                    let take = match chunk.iter().position(|&b| b == b'\n') {
+                        Some(pos) => {
+                            saw_newline = true;
+                            pos
+                        }
+                        None => chunk.len(),
+                    };
+                    let room = 128 - first_line.len();
+                    first_line.extend_from_slice(&chunk[..take.min(room)]);
+                }
+            })?;
+            if process.exact(1)? != b"\n" {
+                return Err(SessionError::Broken);
+            }
+            Ok(VerifiedObject {
+                matches: header.oid == *expected && hasher.finish() == *expected,
+                kind: header.kind,
+                first_line,
+            })
+        })
     }
 
     fn ask<T>(

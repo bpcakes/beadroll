@@ -276,6 +276,29 @@ pub(crate) fn read_keyed(path: &Path) -> io::Result<(Vec<u8>, Option<FileKey>)> 
     Ok((data, key))
 }
 
+pub(crate) fn read_keyed_regular(path: &Path) -> io::Result<(Vec<u8>, Option<FileKey>)> {
+    let fd = rustix::fs::open(
+        path,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::CLOEXEC
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::NONBLOCK,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(io::Error::from)?;
+    let file = File::from(fd);
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "cache entry is not a regular file",
+        ));
+    }
+    let data = read_up_to(file, meta.len())?;
+    let key = FileKey::of_meta(&meta).map(|key| key.up_to(data.len() as u64));
+    Ok((data, key))
+}
+
 fn read_up_to(from: impl Read, len: u64) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
     usize::try_from(len)

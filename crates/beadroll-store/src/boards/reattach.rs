@@ -10,7 +10,7 @@ use super::binding::BoardBinding;
 use super::io::{PreparedBoardFile, validate_handle_text};
 use super::leave::ForceMode;
 use super::meta::{BoardMeta, PublishedState, UncertainPush};
-use super::registry::{BoardRegistryLock, RegistryEntry, SetDefault};
+use super::registry::{AliasChoice, BoardRegistryLock, RegistryEntry, SetDefault};
 use super::staging::active_alias_for_board;
 use super::{BoardStore, BoardTransportLock, BoardWsLock};
 use crate::error::Error;
@@ -33,7 +33,7 @@ pub struct ReattachRequest<'a> {
     pub dir_name: &'a str,
     pub expected_binding: &'a BoardBinding,
     pub rebind: Option<ReattachRebind<'a>>,
-    pub alias: &'a str,
+    pub alias: AliasChoice<'a>,
     pub alias_handle: Option<String>,
     pub set_default: SetDefault,
     pub deadline: Deadline,
@@ -42,8 +42,13 @@ pub struct ReattachRequest<'a> {
 
 #[derive(Debug)]
 pub enum ReattachOutcome {
-    Attached(Box<BoardStore>),
-    StaleBinding { observed: Box<BoardBinding> },
+    Attached {
+        store: Box<BoardStore>,
+        alias: String,
+    },
+    StaleBinding {
+        observed: Box<BoardBinding>,
+    },
 }
 
 struct PreparedRebind {
@@ -163,14 +168,13 @@ pub fn reattach_retained_store(
     settings: Arc<Settings>,
     req: ReattachRequest<'_>,
 ) -> Result<ReattachOutcome, Error> {
-    if !is_valid_board_alias(req.alias) {
-        return Err(Error::Config(format!(
-            "invalid board alias {:?}",
-            req.alias
-        )));
+    if let AliasChoice::Explicit(alias) = req.alias
+        && !is_valid_board_alias(alias)
+    {
+        return Err(Error::Config(format!("invalid board alias {alias:?}")));
     }
     if let Some(ref handle) = req.alias_handle {
-        validate_handle_text(handle, &format!("board alias {:?}", req.alias))?;
+        validate_handle_text(handle, "board alias handle")?;
     }
     req.expected_binding.validate()?;
     if req.expected_binding.dir_name() != req.dir_name {
@@ -182,12 +186,7 @@ pub fn reattach_retained_store(
 
     let reg_lock = BoardRegistryLock::acquire(&settings, req.deadline, req.cancel)?;
     let mut registry = reg_lock.load()?;
-    if registry.boards.contains_key(req.alias) {
-        return Err(Error::Config(format!(
-            "board alias {:?} is already registered",
-            req.alias
-        )));
-    }
+    let alias = registry.resolve_alias(req.alias)?;
     // Check active board conflicts BEFORE opening or waiting on store locks.
     if let Some(existing_alias) = active_alias_for_board(
         reg_lock.boards_dir(),
@@ -235,14 +234,14 @@ pub fn reattach_retained_store(
         }
     };
     registry.boards.insert(
-        req.alias.to_owned(),
+        alias.clone(),
         RegistryEntry {
             dir: req.dir_name.to_owned(),
             generation: req.expected_binding.generation.clone(),
             handle: req.alias_handle,
         },
     );
-    registry.apply_default(req.alias, req.set_default);
+    registry.apply_default(&alias, req.set_default);
     let prepared_reg = reg_lock.prepare_save(&registry, &settings.failpoints)?;
 
     // Commit meta.json and clear acknowledged uncertain-push.json BEFORE committing binding.json
@@ -250,6 +249,7 @@ pub fn reattach_retained_store(
     if let Some(rebind) = prepared_rebind {
         let committed_meta = rebind.meta.commit_rename(&settings.failpoints)?;
         committed_meta.flush(&settings.failpoints)?;
+        let _ = transport_lock.clear_publication_dirty();
         if rebind.clear_uncertain {
             ws_lock.clear_uncertain_push()?;
         }
@@ -264,5 +264,8 @@ pub fn reattach_retained_store(
     drop(transport_lock);
     let reopened = BoardStore::open(settings, req.dir_name, &req.expected_binding.generation)?;
     drop(reg_lock);
-    Ok(ReattachOutcome::Attached(Box::new(reopened)))
+    Ok(ReattachOutcome::Attached {
+        store: Box::new(reopened),
+        alias,
+    })
 }

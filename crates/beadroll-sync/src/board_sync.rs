@@ -1,0 +1,73 @@
+mod ack;
+mod exchange;
+mod init;
+mod join;
+mod merge;
+mod probe;
+mod pull;
+mod rebind;
+
+pub use exchange::{BoardExchangeFailure, BoardExchangeOutcome, exchange_board};
+pub use init::{BoardInitOutcome, BoardInitRequest, init_board};
+pub use join::{BoardJoinOutcome, BoardJoinRequest, join_board};
+pub use pull::{BoardPublication, BoardPullOutcome, SeededTip, UncertainResolution, pull_board};
+pub use rebind::{BoardRebindOutcome, BoardRebindRequest, SshCommandUpdate, rebind_board};
+
+use beadroll_store::BoardWsLock;
+
+use crate::error::Error;
+use crate::link::{MergeProgress, SyncDirection};
+
+pub trait BoardValidator {
+    type State;
+
+    fn validate_after_merge(
+        &mut self,
+        ws_lock: &BoardWsLock<'_>,
+        direction: SyncDirection,
+        progress: MergeProgress,
+    ) -> Result<Self::State, Error>;
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoopBoardValidator;
+
+impl BoardValidator for NoopBoardValidator {
+    type State = ();
+
+    fn validate_after_merge(
+        &mut self,
+        _ws_lock: &BoardWsLock<'_>,
+        _direction: SyncDirection,
+        _progress: MergeProgress,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod tests_boundary;
+#[cfg(test)]
+mod tests_damage;
+#[cfg(test)]
+mod tests_dirty;
+#[cfg(test)]
+mod tests_edge;
+#[cfg(test)]
+mod tests_formats;
+#[cfg(test)]
+mod tests_hardening;
+#[cfg(test)]
+mod tests_invalidation;
+#[cfg(test)]
+mod tests_oversized;
+#[cfg(test)]
+mod tests_permissions;
+#[cfg(test)]
+mod tests_races;
+#[cfg(test)]
+mod tests_recovery;
+#[cfg(test)]
+mod tests_support;

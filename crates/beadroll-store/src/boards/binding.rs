@@ -33,6 +33,15 @@ pub struct BoardBinding {
     pub ssh_command: Option<String>,
 }
 
+pub fn validate_board_ssh_command(cmd: &str) -> Result<(), Error> {
+    if cmd.is_empty() || has_control(cmd) {
+        return Err(Error::Config(
+            "board binding ssh_command must be non-empty without control characters".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 impl BoardBinding {
     pub fn dir_name(&self) -> String {
         format!("{}-{}", self.store_id, self.generation)
@@ -108,14 +117,51 @@ impl BoardBinding {
                     .to_owned(),
             ));
         }
-        if let Some(cmd) = &self.ssh_command
-            && (cmd.is_empty() || has_control(cmd))
-        {
-            return Err(Error::Config(
-                "board binding ssh_command must be non-empty without control characters".to_owned(),
-            ));
+        if let Some(cmd) = &self.ssh_command {
+            validate_board_ssh_command(cmd)?;
         }
         Ok(())
+    }
+
+    fn serialize_json(&self) -> Result<String, Error> {
+        self.validate()?;
+        let mut obj = Object::new();
+        obj.insert("format".to_owned(), Value::from(self.format));
+        obj.insert("kind".to_owned(), Value::from(self.kind.as_str()));
+        obj.insert("store_id".to_owned(), Value::from(self.store_id.as_str()));
+        obj.insert(
+            "generation".to_owned(),
+            Value::from(self.generation.as_str()),
+        );
+        obj.insert("binding_epoch".to_owned(), encode_u64(self.binding_epoch));
+        obj.insert("replica".to_owned(), Value::from(self.replica.as_str()));
+        obj.insert("workspace".to_owned(), Value::from(self.workspace.as_str()));
+        obj.insert("prefix".to_owned(), Value::from(self.prefix.as_str()));
+        obj.insert(
+            "object_format".to_owned(),
+            Value::from(self.object_format.as_str()),
+        );
+        obj.insert("ref_name".to_owned(), Value::from(self.ref_name.as_str()));
+        obj.insert("remote".to_owned(), Value::from(self.remote.as_str()));
+        obj.insert("endpoint".to_owned(), Value::from(self.endpoint.as_str()));
+        obj.insert(
+            "ssh_command".to_owned(),
+            match &self.ssh_command {
+                Some(cmd) => Value::from(cmd.as_str()),
+                None => Value::Null,
+            },
+        );
+        let text = json::write(&Value::from(obj), Format::INDENTED)?;
+        if text.len() as u64 > MAX_BOARD_BINDING_BYTES {
+            return Err(Error::Config(format!(
+                "board binding exceeds maximum size ({MAX_BOARD_BINDING_BYTES} bytes)"
+            )));
+        }
+        Ok(text)
+    }
+
+    pub fn validate_serialized(&self) -> Result<(), Error> {
+        self.serialize_json().map(|_| ())
     }
 
     pub fn read(store_dir: &Path) -> Result<Option<Self>, Error> {
@@ -179,34 +225,7 @@ impl BoardBinding {
         store_dir: &Path,
         failpoints: &Failpoints,
     ) -> Result<PreparedBoardFile, Error> {
-        self.validate()?;
-        let mut obj = Object::new();
-        obj.insert("format".to_owned(), Value::from(self.format));
-        obj.insert("kind".to_owned(), Value::from(self.kind.as_str()));
-        obj.insert("store_id".to_owned(), Value::from(self.store_id.as_str()));
-        obj.insert(
-            "generation".to_owned(),
-            Value::from(self.generation.as_str()),
-        );
-        obj.insert("binding_epoch".to_owned(), encode_u64(self.binding_epoch));
-        obj.insert("replica".to_owned(), Value::from(self.replica.as_str()));
-        obj.insert("workspace".to_owned(), Value::from(self.workspace.as_str()));
-        obj.insert("prefix".to_owned(), Value::from(self.prefix.as_str()));
-        obj.insert(
-            "object_format".to_owned(),
-            Value::from(self.object_format.as_str()),
-        );
-        obj.insert("ref_name".to_owned(), Value::from(self.ref_name.as_str()));
-        obj.insert("remote".to_owned(), Value::from(self.remote.as_str()));
-        obj.insert("endpoint".to_owned(), Value::from(self.endpoint.as_str()));
-        obj.insert(
-            "ssh_command".to_owned(),
-            match &self.ssh_command {
-                Some(cmd) => Value::from(cmd.as_str()),
-                None => Value::Null,
-            },
-        );
-        let text = json::write(&Value::from(obj), Format::INDENTED)?;
+        let text = self.serialize_json()?;
         PreparedBoardFile::prepare(
             store_dir,
             layout::BOARD_BINDING,

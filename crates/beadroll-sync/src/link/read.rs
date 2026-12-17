@@ -5,11 +5,11 @@ use beadroll_core::text::{shell_quote, strip};
 use beadroll_git::{
     MAX_PEEL_OBJECT_BYTES, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES,
     MAX_TREE_RAW_BYTES, Object, ObjectHeader, ObjectKind, Oid, Output, ReadError, TreeEntry,
-    TreeListing, WalkError, commit_tree, list_tree_with_subtrees, local_damage, peel_commit,
-    root_tree, walk_tree_with_subtrees,
+    TreeListing, WalkError, commit_tree, list_tree_with_subtrees, peel_commit, root_tree,
+    walk_tree_with_subtrees,
 };
 
-use super::Link;
+use super::{JournalFormat, Link};
 use crate::error::Error;
 
 pub(super) enum BoundedBlob {
@@ -17,7 +17,7 @@ pub(super) enum BoundedBlob {
     TooLarge,
 }
 
-fn allow_fallback(error: ReadError) -> Result<(), Error> {
+pub(super) fn allow_fallback(error: ReadError) -> Result<(), Error> {
     match error {
         ReadError::Missing | ReadError::Rejected | ReadError::BrokenSession => Ok(()),
         ReadError::Cancelled => Err(beadroll_store::Error::Cancelled.into()),
@@ -59,9 +59,12 @@ impl Link<'_> {
         object: Option<&str>,
         read: &Output,
     ) -> Result<Option<String>, Error> {
+        if self.is_board_local_fs_output(read) {
+            return Ok(None);
+        }
         let said = String::from_utf8_lossy(&read.stderr);
         let said = strip(&said);
-        if local_damage(said) {
+        if self.is_local_damage(said) {
             return Ok(Some(said.to_owned()));
         }
         if let Some(object) = object
@@ -70,6 +73,9 @@ impl Link<'_> {
             return Ok(Some(unreadable));
         }
         let present = self.run(&[OsStr::new("cat-file"), "-e".as_ref(), tip.as_ref()])?;
+        if !present.success() && self.is_board_local_fs_output(&present) {
+            return Ok(None);
+        }
         if tip_missing(&present) {
             return Ok(Some(format!("the fetched commit {tip} is missing")));
         }
@@ -91,6 +97,9 @@ impl Link<'_> {
         .map(OsStr::new);
         let listed = self.run(&args)?;
         if !listed.success() {
+            if self.is_board_local_fs_output(&listed) {
+                return Ok(None);
+            }
             return Ok(walk_failed(&listed));
         }
         let listed = String::from_utf8_lossy(&listed.stdout);
@@ -107,7 +116,7 @@ impl Link<'_> {
         )))
     }
 
-    fn mismatched_root(&self, tip: &Oid) -> Result<Option<String>, Error> {
+    pub(super) fn mismatched_root(&self, tip: &Oid) -> Result<Option<String>, Error> {
         self.mismatched_root_bounded(tip, MAX_TREE_RAW_BYTES)
     }
 
@@ -185,12 +194,20 @@ impl Link<'_> {
         }
     }
 
-    pub(super) fn listing(&mut self, tip: &Oid) -> Result<Vec<TreeEntry>, Error> {
+    pub(crate) fn listing(&mut self, tip: &Oid) -> Result<Vec<TreeEntry>, Error> {
         let listing = self.walk_tip(tip)?;
-        Ok(self.known.record_listing(tip, listing))
+        let format = self.format();
+        let files = self.known.record_listing_for(tip, listing, format);
+        if format == JournalFormat::Board {
+            self.verify_board_root_listing(tip)?;
+        }
+        Ok(files)
     }
 
     pub(super) fn walk_tip(&mut self, tip: &Oid) -> Result<TreeListing, Error> {
+        if self.format() == JournalFormat::Board {
+            return self.walk_board_tip(tip);
+        }
         match list_tree_with_subtrees(&mut self.helpers.objects, tip) {
             Ok(listing) => return Ok(listing),
             Err(WalkError::Read(error)) => allow_fallback(error)?,
@@ -211,7 +228,7 @@ impl Link<'_> {
         .map_err(|error| self.walk_error(tip, error))
     }
 
-    fn fallback_root_tree(&self, tip: &Oid) -> Result<Object, WalkError<Error>> {
+    pub(super) fn fallback_root_tree(&self, tip: &Oid) -> Result<Object, WalkError<Error>> {
         let commit = peel_commit(tip, |oid, max_bytes| {
             self.read_object_bounded(tip, oid, max_bytes)
         })?;
@@ -233,7 +250,7 @@ impl Link<'_> {
         self.read_object_bounded(tip, &root_oid, MAX_TREE_RAW_BYTES)
     }
 
-    fn walk_error(&self, tip: &Oid, error: WalkError<Error>) -> Error {
+    pub(super) fn walk_error(&self, tip: &Oid, error: WalkError<Error>) -> Error {
         match error {
             WalkError::Read(error) => error,
             WalkError::Mismatched { kind, oid } => {
@@ -285,20 +302,28 @@ impl Link<'_> {
         ))
     }
 
-    fn remote_tree_damaged(&self, tip: &Oid, reason: &str) -> Error {
+    pub(super) fn remote_tree_damaged(&self, tip: &Oid, reason: &str) -> Error {
         let (shown_ref, url) = (&self.ref_name, self.url_text());
         let quoted_ref = shell_quote(shown_ref);
         let quoted_tip = shell_quote(tip.as_str());
-        Error::RemoteDamaged(format!(
-            "{shown_ref} on {url} at {tip} {reason}; retrying will not help. Inspect and preserve \
-             {tip} in that repository before replacing {shown_ref} with a verified clean commit \
-             (`git update-ref {quoted_ref} <clean-commit> {quoted_tip}`), or conditionally delete \
-             that tip once every contributing machine's journal is accounted for (`git update-ref \
-             -d {quoted_ref} {quoted_tip}`)"
-        ))
+        let message = match self.format() {
+            JournalFormat::Tracker => format!(
+                "{shown_ref} on {url} at {tip} {reason}; retrying will not help. Inspect and \
+                 preserve {tip} in that repository before replacing {shown_ref} with a verified \
+                 clean commit (`git update-ref {quoted_ref} <clean-commit> {quoted_tip}`), or \
+                 conditionally delete that tip once every contributing machine's journal is \
+                 accounted for (`git update-ref -d {quoted_ref} {quoted_tip}`)"
+            ),
+            JournalFormat::Board => format!(
+                "{shown_ref} on {url} at {tip} {reason}; retrying will not help. Inspect and \
+                 preserve {tip} in that repository before replacing {shown_ref} with a verified \
+                 clean commit (`git update-ref {quoted_ref} <clean-commit> {quoted_tip}`)"
+            ),
+        };
+        Error::RemoteDamaged(message)
     }
 
-    fn read_object(&self, tip: &Oid, oid: &Oid) -> Result<Object, Error> {
+    pub(super) fn read_object(&self, tip: &Oid, oid: &Oid) -> Result<Object, Error> {
         let kind_args = [OsStr::new("cat-file"), OsStr::new("-t"), oid.as_ref()];
         let kind_out = self.read_from_tip(tip, Some(oid), &kind_args)?;
         let kind = ObjectKind::parse(&kind_out.stdout_text()).ok_or_else(|| {
@@ -317,7 +342,7 @@ impl Link<'_> {
         })
     }
 
-    fn object_header(
+    pub(super) fn object_header(
         &self,
         oid: &Oid,
         required_at: Option<&Oid>,
@@ -334,7 +359,7 @@ impl Link<'_> {
         }
     }
 
-    fn read_object_bounded(
+    pub(super) fn read_object_bounded(
         &self,
         tip: &Oid,
         sha: &Oid,
@@ -381,7 +406,7 @@ impl Link<'_> {
         Ok(())
     }
 
-    pub(super) fn blob(&mut self, tip: &Oid, sha: &Oid) -> Result<Vec<u8>, Error> {
+    pub(crate) fn blob(&mut self, tip: &Oid, sha: &Oid) -> Result<Vec<u8>, Error> {
         match self.helpers.objects.get(sha.as_str()) {
             Ok(object) => {
                 if let Some(data) = self.accept_blob_object(tip, sha, object)? {

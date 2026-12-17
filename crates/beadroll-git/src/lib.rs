@@ -31,7 +31,8 @@ pub use board_url::{
 pub use cancel::{Cancel, Deadline};
 pub use checkout::{Checkout, Fact, HeadAnswers, head_and_branch};
 pub use classify::{
-    PushOutcome, local_damage, lost_to_other_fetch, push_outcome, remote_lacks_objects,
+    PushOutcome, board_local_damage, board_object_format_mismatch, local_damage,
+    lost_to_other_fetch, push_outcome, remote_lacks_objects,
 };
 pub use env::{
     REPO_LOCATION_ENV, SYNC_REPO_CONFIG, sync_env, transport_config, transport_settings,
@@ -43,8 +44,9 @@ pub use hash::{Oid, local_remote_digest, remote_digest};
 pub use objects::{
     MAX_PEEL_OBJECT_BYTES, MAX_TAG_DEPTH, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES,
     MAX_TREE_RAW_BYTES, Object, ObjectHeader, ObjectKind, Objects, REGULAR_BLOB, ReadError,
-    TreeEntry, TreeListing, WalkError, batch_answers, commit_tree, list_tree_with_subtrees,
-    peel_commit, peel_root_tree, root_tree, walk_tree_with_subtrees,
+    RootEntry, TreeEntry, TreeListing, VerifiedObject, WalkError, batch_answers, commit_tree,
+    list_tree_with_subtrees, peel_commit, peel_root_tree, root_tree, tree_mode_to_mktree,
+    walk_tree_with_subtrees,
 };
 pub use path::{exists, realpath};
 pub use runner::{Ended, Env, Git, KillScope, Output};

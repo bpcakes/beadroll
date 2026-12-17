@@ -21,6 +21,12 @@ const REGISTRY_VERSION: u64 = 1;
 const MAX_ALIAS_BYTES: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AliasChoice<'a> {
+    Explicit(&'a str),
+    AutoFromRemote(&'a str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SetDefault {
     Keep,
     MakeDefault,
@@ -175,6 +181,25 @@ fn parse_registry_entry(alias: &str, value: &Value, path: &Path) -> Result<Regis
 }
 
 impl BoardRegistry {
+    pub fn resolve_alias(&self, choice: AliasChoice<'_>) -> Result<String, Error> {
+        match choice {
+            AliasChoice::Explicit(alias) => {
+                if !is_valid_board_alias(alias) {
+                    return Err(Error::Config(format!("invalid board alias {alias:?}")));
+                }
+                if self.boards.contains_key(alias) {
+                    return Err(Error::Config(format!(
+                        "board alias {alias:?} is already registered"
+                    )));
+                }
+                Ok(alias.to_owned())
+            }
+            AliasChoice::AutoFromRemote(remote) => {
+                Ok(default_alias_for_remote(remote, &self.boards))
+            }
+        }
+    }
+
     pub fn validate(&self) -> Result<(), Error> {
         if self.version != REGISTRY_VERSION {
             return Err(Error::Config(format!(

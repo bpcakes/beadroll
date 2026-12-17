@@ -263,6 +263,31 @@ impl Process {
         }
         Ok(data)
     }
+
+    pub(crate) fn stream_exact(
+        &mut self,
+        mut remaining: u64,
+        mut sink: impl FnMut(&[u8]),
+    ) -> Result<(), SessionError> {
+        let mut buf = vec![0u8; READ_CHUNK];
+        while remaining > 0 {
+            self.limits.check()?;
+            let want = usize::try_from(remaining.min(READ_CHUNK as u64)).unwrap_or(READ_CHUNK);
+            match self.output.read(&mut buf[..want]) {
+                Ok(0) => return Err(SessionError::Broken),
+                Ok(read) => {
+                    sink(&buf[..read]);
+                    remaining -= read as u64;
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    self.limits.wait(self.output.get_ref(), PollFlags::IN)?;
+                }
+                Err(_) => return Err(SessionError::Broken),
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Process {

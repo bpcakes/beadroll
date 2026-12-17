@@ -160,9 +160,8 @@ fn wait_for(
         && local < git.limits.deadline
         && let Some(timeout) = git.timeout
     {
-        let first = git.args.first().map(|a| a.to_string_lossy());
         return Err(Error::Timeout {
-            command: first.unwrap_or_default().into_owned(),
+            command: super::timeout_command(&git.args),
             seconds: seconds(timeout),
         });
     }

@@ -15,7 +15,8 @@ use beadroll_store::{
     write_atomic, write_atomic_unflushed,
 };
 
-pub(crate) use self::types::{MergeError, MergeFacts, MergeProgress, Merged};
+pub use self::types::MergeProgress;
+pub(crate) use self::types::{MergeError, MergeFacts, Merged};
 use super::Link;
 use crate::error::{Error, OWN_CHAIN};
 use crate::link::write::BlobUse;

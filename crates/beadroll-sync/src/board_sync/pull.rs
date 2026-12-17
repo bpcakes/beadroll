@@ -1,0 +1,352 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use beadroll_git::{Deadline, Oid, TreeEntry};
+use beadroll_store::{BoardBinding, BoardMeta, BoardStore, BoardWsLock, UncertainPush};
+
+use super::BoardValidator;
+use super::ack::{
+    invalidate_published_state_or_annotate, prune_contradicted_published_state,
+    should_invalidate_published_state,
+};
+use super::merge::{BoardMergeAcc, merge_board_segments};
+use super::probe::utc_now;
+use crate::error::Error;
+use crate::link::{BoardFetchDirtyState, Link, MergeProgress, SyncDirection};
+use crate::synchronise::Rebuild;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoardPublication {
+    Confirmed,
+    Unconfirmed,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UncertainResolution {
+    None,
+    AcceptedCleared,
+    DisplacedCleared,
+    StillInFlight,
+    StaleLeftUntouched,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeededTip {
+    generation: String,
+    binding_epoch: u64,
+    endpoint: String,
+    ssh_command: Option<String>,
+    tip: Oid,
+}
+
+impl SeededTip {
+    pub(super) fn from_binding(binding: &BoardBinding, tip: Oid) -> Self {
+        Self {
+            generation: binding.generation.clone(),
+            binding_epoch: binding.binding_epoch,
+            endpoint: binding.endpoint.clone(),
+            ssh_command: binding.ssh_command.clone(),
+            tip,
+        }
+    }
+
+    pub(super) fn matches(&self, binding: &BoardBinding) -> bool {
+        self.generation == binding.generation
+            && self.binding_epoch == binding.binding_epoch
+            && self.endpoint == binding.endpoint
+            && self.ssh_command == binding.ssh_command
+    }
+
+    pub(super) fn tip(&self) -> &Oid {
+        &self.tip
+    }
+}
+
+#[derive(Debug)]
+pub struct BoardPullOutcome<S> {
+    pub tip: Oid,
+    pub pulled: i64,
+    pub progress: MergeProgress,
+    pub forks: Vec<String>,
+    pub uncertain: UncertainResolution,
+    pub rebuilt: Option<String>,
+    pub binding: BoardBinding,
+    pub state: S,
+    seeded: SeededTip,
+}
+
+impl<S> BoardPullOutcome<S> {
+    pub fn seeded_tip(&self) -> SeededTip {
+        self.seeded.clone()
+    }
+}
+
+pub(super) enum ReconciledUncertain {
+    None,
+    AcceptedClear(UncertainPush),
+    DisplacedClear(UncertainPush),
+    StillInFlight(UncertainPush),
+    Stale,
+}
+
+impl ReconciledUncertain {
+    pub(super) fn summary(&self) -> UncertainResolution {
+        match self {
+            Self::None => UncertainResolution::None,
+            Self::AcceptedClear(_) => UncertainResolution::AcceptedCleared,
+            Self::DisplacedClear(_) => UncertainResolution::DisplacedCleared,
+            Self::StillInFlight(_) => UncertainResolution::StillInFlight,
+            Self::Stale => UncertainResolution::StaleLeftUntouched,
+        }
+    }
+}
+
+fn is_null_oid(oid: &Oid) -> bool {
+    oid.as_str().bytes().all(|b| b == b'0')
+}
+
+pub(super) fn reconcile_uncertain_push(
+    link: &mut Link<'_>,
+    binding: &BoardBinding,
+    tip: &Oid,
+    store_dir: &Path,
+) -> Result<ReconciledUncertain, Error> {
+    let existing = match UncertainPush::read(store_dir) {
+        Ok(Some(up)) => up,
+        Ok(None) => return Ok(ReconciledUncertain::None),
+        Err(beadroll_store::Error::Config(_)) => return Ok(ReconciledUncertain::Stale),
+        Err(err) => return Err(err.into()),
+    };
+    let valid_lease = existing
+        .fetched_tip
+        .as_ref()
+        .is_some_and(|lease| lease.format() == binding.object_format && !is_null_oid(lease));
+    if existing.binding_epoch != binding.binding_epoch
+        || existing.endpoint != binding.endpoint
+        || existing.commit_oid.format() != binding.object_format
+        || is_null_oid(&existing.commit_oid)
+        || !valid_lease
+        || !existing.commit_published.matches_binding(binding)
+    {
+        return Ok(ReconciledUncertain::Stale);
+    }
+    if link.is_ancestor(&existing.commit_oid, tip)? {
+        return Ok(ReconciledUncertain::AcceptedClear(existing));
+    }
+    if existing.fetched_tip.as_ref() != Some(tip) {
+        return Ok(ReconciledUncertain::DisplacedClear(existing));
+    }
+    Ok(ReconciledUncertain::StillInFlight(existing))
+}
+
+pub(super) fn clear_matching_uncertain(
+    store: &BoardStore,
+    ws_lock: &BoardWsLock<'_>,
+    expected: &UncertainPush,
+) -> Result<(), Error> {
+    if let Some(current) = UncertainPush::read(store.dir())?
+        && current == *expected
+    {
+        ws_lock.clear_uncertain_push()?;
+    }
+    Ok(())
+}
+
+pub(super) fn verify_binding_unchanged(
+    reloaded: &BoardBinding,
+    expected: &BoardBinding,
+) -> Result<(), Error> {
+    if reloaded.binding_epoch != expected.binding_epoch || reloaded.endpoint != expected.endpoint {
+        return Err(Error::SyncConflict(
+            "board binding changed concurrently; retry the command".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn pull_board<V: BoardValidator>(
+    store: &BoardStore,
+    validator: &mut V,
+    lock_deadline: Deadline,
+) -> Result<BoardPullOutcome<V::State>, Error> {
+    let git_env = &store.workspace().settings.git;
+    let effective_deadline = lock_deadline.min(git_env.deadline());
+    let cancel = git_env.cancellation().map(Arc::as_ref);
+    let transport_lock = store.lock_transport(effective_deadline, cancel)?;
+    let binding = transport_lock.binding().clone();
+    let mut link = Link::new_board(&transport_lock, SyncDirection::PullOnly)?;
+    let mut rebuild = Rebuild::Available;
+    let mut acc = BoardMergeAcc::default();
+    let prior_tip = link.remote_ref_tip().ok().flatten();
+    loop {
+        match pull_board_once(
+            store,
+            &mut link,
+            &binding,
+            validator,
+            effective_deadline,
+            &mut acc,
+        ) {
+            Ok((tip, uncertain, state)) => {
+                // Keep packfiles bounded on read-only machines once ws.lock is released.
+                let tip_changed = prior_tip.as_ref() != Some(&tip);
+                if (acc.progress == MergeProgress::Merged || tip_changed)
+                    && let Err(err) = link.maintain_board()
+                    && err.interrupted()
+                {
+                    return Err(err);
+                }
+                store.workspace().settings.git.check()?;
+                let seeded = SeededTip::from_binding(&binding, tip.clone());
+                return Ok(BoardPullOutcome {
+                    tip,
+                    pulled: acc.pulled,
+                    progress: acc.progress,
+                    forks: acc.forks,
+                    uncertain,
+                    rebuilt: link.rebuilt.clone(),
+                    binding,
+                    state,
+                    seeded,
+                });
+            }
+            Err(error) if rebuild.consume_for_damage(&error) => {
+                link.rebuild()?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+pub(super) enum RoundTip {
+    Seeded(Oid),
+    Fetched(Oid),
+}
+
+impl RoundTip {
+    pub(super) fn oid(&self) -> &Oid {
+        match self {
+            Self::Seeded(oid) | Self::Fetched(oid) => oid,
+        }
+    }
+
+    pub(super) fn into_oid(self) -> Oid {
+        match self {
+            Self::Seeded(oid) | Self::Fetched(oid) => oid,
+        }
+    }
+}
+
+pub(super) fn fetch_and_list_round(
+    store: &BoardStore,
+    link: &mut Link<'_>,
+    binding: &BoardBinding,
+    seeded: Option<SeededTip>,
+) -> Result<(RoundTip, Vec<TreeEntry>), Error> {
+    if let Some(seed) = seeded {
+        link.prepare_board_repository()?;
+        let seed_tip = seed.tip().clone();
+        if link.remote_ref_tip()? == Some(seed_tip.clone()) && link.has_commit(&seed_tip)? {
+            match link.check_board_manifest(&seed_tip) {
+                Ok(()) => {
+                    let listing = link.listing(&seed_tip)?;
+                    return Ok((RoundTip::Seeded(seed_tip), listing));
+                }
+                Err(err) if matches!(err, Error::SyncRepoDamaged(_)) || err.interrupted() => {
+                    return Err(err);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    let tip = match link.fetch() {
+        Ok(Some(tip)) => tip,
+        Ok(None) => {
+            let dirty = link.take_board_fetch_dirty();
+            let err = Error::ManifestMissing(format!(
+                "bound board ref {} is missing on {}",
+                binding.ref_name,
+                link.url_text()
+            ));
+            return Err(invalidate_published_state_or_annotate(
+                store, link, binding, dirty, err,
+            ));
+        }
+        Err(err) => {
+            let format_mismatch = link.take_board_format_mismatch();
+            let dirty = link.take_board_fetch_dirty();
+            if format_mismatch
+                || dirty == BoardFetchDirtyState::MarkFailed
+                || should_invalidate_published_state(&err)
+            {
+                return Err(invalidate_published_state_or_annotate(
+                    store, link, binding, dirty, err,
+                ));
+            }
+            return Err(err);
+        }
+    };
+    let dirty = link.take_board_fetch_dirty();
+    let listing = match link.listing(&tip) {
+        Ok(listing) => listing,
+        Err(err) => {
+            if should_invalidate_published_state(&err) {
+                return Err(invalidate_published_state_or_annotate(
+                    store, link, binding, dirty, err,
+                ));
+            }
+            return Err(err);
+        }
+    };
+    Ok((RoundTip::Fetched(tip), listing))
+}
+
+fn pull_board_once<V: BoardValidator>(
+    store: &BoardStore,
+    link: &mut Link<'_>,
+    binding: &BoardBinding,
+    validator: &mut V,
+    effective_deadline: Deadline,
+    acc: &mut BoardMergeAcc,
+) -> Result<(Oid, UncertainResolution, V::State), Error> {
+    let (round_tip, listing) = fetch_and_list_round(store, link, binding, None)?;
+    let tip = round_tip.into_oid();
+    let reconciled = reconcile_uncertain_push(link, binding, &tip, store.dir())?;
+    let uncertain = reconciled.summary();
+    let cancel = store
+        .workspace()
+        .settings
+        .git
+        .cancellation()
+        .map(Arc::as_ref);
+
+    // Declare validated state OUTSIDE ws_lock so ws_lock always drops first.
+    let validated_state: V::State;
+    {
+        let ws_lock = store.lock_ws(effective_deadline, cancel)?;
+        verify_binding_unchanged(ws_lock.binding(), binding)?;
+        prune_contradicted_published_state(store.dir(), &ws_lock, ws_lock.binding(), &listing)?;
+        let merge = merge_board_segments(link, &tip, ws_lock.binding(), &listing, acc)?;
+        match &reconciled {
+            ReconciledUncertain::AcceptedClear(up) | ReconciledUncertain::DisplacedClear(up) => {
+                clear_matching_uncertain(store, &ws_lock, up)?;
+            }
+            ReconciledUncertain::None
+            | ReconciledUncertain::StillInFlight(_)
+            | ReconciledUncertain::Stale => {}
+        }
+        let meta = BoardMeta {
+            last_sync: Some(utc_now(&store.workspace().settings.clock)),
+            published_state: Some(merge.published_state),
+        };
+        ws_lock.write_meta(&meta)?;
+        if let Some(lock) = link.board_transport_lock() {
+            let _ = lock.clear_publication_dirty();
+        }
+        validated_state =
+            validator.validate_after_merge(&ws_lock, SyncDirection::PullOnly, acc.progress)?;
+    }
+    store.workspace().settings.git.check()?;
+    Ok((tip, uncertain, validated_state))
+}

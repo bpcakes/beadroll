@@ -1,0 +1,203 @@
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use beadroll_core::board::{BOARD_KIND_CURRENT, DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF};
+use beadroll_git::{Deadline, Env, ObjectFormat, Oid};
+use beadroll_store::{BoardStore, ForceMode, SetDefault, Settings, hex_token};
+use beadroll_test_support::git_command;
+
+use super::{BoardInitRequest, BoardJoinRequest};
+
+static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
+
+pub(super) struct TestDir(PathBuf);
+
+impl TestDir {
+    pub(super) fn new() -> Self {
+        let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "beadroll-board-sync-{}-{seq}-{}",
+            std::process::id(),
+            hex_token(8)
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(super) fn detached_settings(
+    home: &Path,
+    checkout: &Path,
+    failpoints: Option<&str>,
+) -> Arc<Settings> {
+    let mut vars: BTreeMap<OsString, OsString> = std::env::vars_os()
+        .filter(|(k, _)| {
+            !k.to_str()
+                .is_some_and(|name| name.starts_with("GIT_") || name.starts_with("BEAD_"))
+        })
+        .collect();
+    vars.insert(OsString::from("BEAD_HOME"), home.as_os_str().to_owned());
+    vars.insert(
+        OsString::from("GIT_CONFIG_GLOBAL"),
+        OsString::from("/dev/null"),
+    );
+    vars.insert(OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1"));
+    if let Some(fp) = failpoints {
+        vars.insert(OsString::from("BEAD_FAILPOINTS"), OsString::from(fp));
+    }
+    let base = Settings::from_process(
+        vars,
+        Some(checkout.to_path_buf()),
+        home.as_os_str().to_owned(),
+        std::env::temp_dir(),
+        &|_| None,
+    )
+    .unwrap();
+    Arc::new(base.detached().unwrap())
+}
+
+pub(super) fn init_remote(dir: &Path, name: &str, format: ObjectFormat) -> PathBuf {
+    let remote = dir.join(format!("{name}-{}.git", format.as_str()));
+    let env = Env::new(
+        [
+            (
+                OsString::from("PATH"),
+                std::env::var_os("PATH").unwrap_or_default(),
+            ),
+            (
+                OsString::from("GIT_CONFIG_GLOBAL"),
+                OsString::from("/dev/null"),
+            ),
+            (OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1")),
+        ],
+        Some(PathBuf::from("/")),
+        std::env::temp_dir(),
+    )
+    .unwrap();
+    let out = env
+        .git([
+            "init",
+            "--quiet",
+            "--bare",
+            "--template=",
+            &format!("--object-format={format}"),
+            remote.to_str().unwrap(),
+        ])
+        .run()
+        .unwrap();
+    assert!(
+        out.success(),
+        "git init failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    remote
+}
+
+pub(super) fn init_sha1_checkout(dir: &Path) -> PathBuf {
+    let checkout = dir.join("sha1-checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    let env = Env::new(
+        [
+            (
+                OsString::from("PATH"),
+                std::env::var_os("PATH").unwrap_or_default(),
+            ),
+            (
+                OsString::from("GIT_CONFIG_GLOBAL"),
+                OsString::from("/dev/null"),
+            ),
+            (OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1")),
+        ],
+        Some(checkout.clone()),
+        std::env::temp_dir(),
+    )
+    .unwrap();
+    let out = env
+        .git([
+            "init",
+            "--quiet",
+            "--object-format=sha1",
+            checkout.to_str().unwrap(),
+        ])
+        .run()
+        .unwrap();
+    assert!(out.success());
+    checkout
+}
+
+pub(super) fn append_line(store: &BoardStore, line: &str) -> PathBuf {
+    let replica = store.initial_binding().replica;
+    let seg = store
+        .dir()
+        .join("events")
+        .join(replica.as_str())
+        .join("000001.jsonl");
+    std::fs::create_dir_all(seg.parent().unwrap()).unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&seg)
+        .unwrap();
+    file.write_all(line.as_bytes()).unwrap();
+    file.write_all(b"\n").unwrap();
+    seg
+}
+
+pub(super) fn default_init_req(remote: &Path, cwd: &Path) -> BoardInitRequest {
+    BoardInitRequest {
+        remote: remote.to_str().unwrap().to_owned(),
+        caller_cwd: cwd.to_path_buf(),
+        alias: Some("company".to_owned()),
+        alias_handle: Some("georg".to_owned()),
+        prefix: DEFAULT_BOARD_PREFIX.to_owned(),
+        ref_name: DEFAULT_BOARD_REF.to_owned(),
+        kind: BOARD_KIND_CURRENT.to_owned(),
+        object_format: None,
+        ssh_command: None,
+        set_default: SetDefault::MakeDefaultIfFirst,
+        lock_deadline: Deadline::Never,
+    }
+}
+
+pub(super) fn default_join_req(remote: &Path, cwd: &Path) -> BoardJoinRequest {
+    BoardJoinRequest {
+        remote: remote.to_str().unwrap().to_owned(),
+        caller_cwd: cwd.to_path_buf(),
+        alias: Some("company".to_owned()),
+        alias_handle: None,
+        ref_name: DEFAULT_BOARD_REF.to_owned(),
+        expected_kind: BOARD_KIND_CURRENT.to_owned(),
+        ssh_command: None,
+        set_default: SetDefault::MakeDefaultIfFirst,
+        force: ForceMode::Safe,
+        lock_deadline: Deadline::Never,
+    }
+}
+
+pub(super) fn remote_tip(remote: &Path, ref_name: &str) -> Option<Oid> {
+    let out = git_command()
+        .arg("--git-dir")
+        .arg(remote)
+        .args(["rev-parse", "--verify", "--quiet", ref_name])
+        .output()
+        .unwrap();
+    if !out.status.success() {
+        return None;
+    }
+    Oid::parse(String::from_utf8_lossy(&out.stdout).trim())
+}

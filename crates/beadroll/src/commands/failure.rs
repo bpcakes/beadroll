@@ -242,6 +242,9 @@ impl From<beadroll_sync::Error> for Failure {
             beadroll_sync::Error::IoContext { context, source } => {
                 os_failure(Some(context), &source)
             }
+            beadroll_sync::Error::WithHint { source, hint } => {
+                Failure::from(*source).with_hint(hint)
+            }
             error => {
                 let code = error.code();
                 match &error {
