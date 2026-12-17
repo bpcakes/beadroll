@@ -400,3 +400,68 @@ fn interleaved_writers_keep_the_exact_known_dependencies_on_both_sides_of_the_sl
         }
     }
 }
+
+#[test]
+fn quarantined_placeholders_with_empty_declared_deps_keep_settled_order_and_causes() {
+    // Unowned conflicting variants install a quarantined stand-in with empty declared deps, so
+    // only the quarantine guard prevents the independent-roots shortcut from running.
+    let (a, ea) = event(2, T + 1, "0000aa", &[], "root");
+    let (q, v1) = event(1, T, "0000bb", &[a], "first");
+    let (_, v2) = event(1, T, "0000bb", &[a], "second");
+    assert!(q < a);
+
+    let mut held = Journal::new();
+    held.add(
+        ea.clone(),
+        "0000aa",
+        "000001.jsonl",
+        JournalOrder::Sequenced,
+    );
+    held.add(v1, "0000cc", "000001.jsonl", JournalOrder::Sequenced);
+    held.add(v2, "0000dd", "000001.jsonl", JournalOrder::Sequenced);
+    held.settle();
+    let settled = held.settled().unwrap();
+    assert!(settled.quarantined().contains_key(&q));
+    assert!(settled.events().values().all(|e| e.deps().is_empty()));
+
+    let (expected, pending) = causal_order(settled);
+    assert!(pending.is_empty());
+    assert_eq!(expected, [a, q]);
+    let (order, heads) = crate::order::Order::with_frontier(settled);
+    assert!(!order.loose && order.pending.is_empty());
+    let actual: Vec<_> = order
+        .ordered
+        .iter()
+        .map(|at| *settled.events().get_index(*at).unwrap().0)
+        .collect();
+    assert_eq!(actual, expected);
+    assert_eq!(heads, [q, a]);
+    let a_at = settled.events().get_index_of(&a).unwrap();
+    let q_at = settled.events().get_index_of(&q).unwrap();
+    assert!(order.causes(a_at).is_empty());
+    assert_eq!(
+        order
+            .causes(q_at)
+            .iter()
+            .map(|pos| pos.index())
+            .collect::<Vec<_>>(),
+        [a_at]
+    );
+
+    // An agreed missing dependency behind an empty stand-in must still mark the order loose.
+    let (missing, _) = event(3, T + 2, "0000ee", &[], "unseen");
+    let (qm, m1) = event(4, T, "0000bb", &[missing], "missing one");
+    let (_, m2) = event(4, T, "0000bb", &[missing], "missing two");
+    let mut loose = Journal::new();
+    loose.add(ea, "0000aa", "000001.jsonl", JournalOrder::Sequenced);
+    loose.add(m1, "0000cc", "000001.jsonl", JournalOrder::Sequenced);
+    loose.add(m2, "0000dd", "000001.jsonl", JournalOrder::Sequenced);
+    loose.settle();
+    let settled_loose = loose.settled().unwrap();
+    assert!(settled_loose.quarantined().contains_key(&qm));
+    assert!(settled_loose.events().values().all(|e| e.deps().is_empty()));
+    let (loose_order, loose_heads) = crate::order::Order::with_frontier(settled_loose);
+    assert!(loose_order.loose);
+    assert!(loose_order.pending.is_empty());
+    assert_eq!(loose_heads, [qm, a]);
+}

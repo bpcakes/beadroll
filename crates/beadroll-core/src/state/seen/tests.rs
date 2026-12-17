@@ -327,4 +327,34 @@ fn chain_positions_match_the_index_across_runs_gaps_and_missing_events() {
             assert_eq!(cursor.find(&events, &id), events.get_index_of(&id));
         }
     }
+
+    // Constant stride (6) learns the stride after one adjustment, resets misses to zero, and
+    // predicts every subsequent position exactly.
+    let mut strided = super::ChainCursor::default();
+    for k in 0..10u128 {
+        let pos = (k * 6) as usize;
+        let id = crate::id::EventId::from_u128(k * 6);
+        assert_eq!(strided.find(&events, &id), Some(pos));
+        if k == 0 {
+            assert_eq!((strided.misses, strided.next), (0, 1));
+        } else if k == 1 {
+            assert_eq!((strided.misses, strided.next), (1, 12));
+        } else {
+            assert_eq!((strided.misses, strided.next), (0, pos + 6));
+        }
+    }
+
+    // Four consecutive misses disable prediction permanently while still resolving via the index.
+    let mut irregular = super::ChainCursor::default();
+    for (step, n) in [50u128, 10, 80, 20].into_iter().enumerate() {
+        let id = crate::id::EventId::from_u128(n);
+        assert_eq!(irregular.find(&events, &id), Some(n as usize));
+        assert_eq!(irregular.misses as usize, step + 1);
+    }
+    let frozen_next = irregular.next;
+    for n in [0u128, 1, 95, 120] {
+        let id = crate::id::EventId::from_u128(n);
+        assert_eq!(irregular.find(&events, &id), events.get_index_of(&id));
+        assert_eq!((irregular.misses, irregular.next), (4, frozen_next));
+    }
 }

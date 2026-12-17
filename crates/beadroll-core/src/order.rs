@@ -90,12 +90,18 @@ impl Recent {
     fn remember(&mut self, replica: &str, at: usize) -> usize {
         // Interned strings make the address a cheap hint. The event ID still decides.
         let key = replica.as_ptr().addr();
-        if let Some(slot) = self.writers.iter().position(|&writer| writer == key) {
-            return std::mem::replace(&mut self.positions[slot], at);
+        if let Some(slot) = self.writers.iter().position(|&writer| writer == key)
+            && let Some(prior) = self.positions.get_mut(slot)
+        {
+            return std::mem::replace(prior, at);
         }
-        let slot = self.next;
-        self.writers[slot] = key;
-        self.positions[slot] = at;
+        let slot = self.next % self.writers.len();
+        if let (Some(writer), Some(prior)) =
+            (self.writers.get_mut(slot), self.positions.get_mut(slot))
+        {
+            *writer = key;
+            *prior = at;
+        }
         self.next = (slot + 1) % self.writers.len();
         at.saturating_sub(1)
     }
@@ -326,28 +332,74 @@ impl Order {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     #[test]
-    fn frequent_cross_writer_dependencies_stop_using_predictions() {
+    fn interned_writers_reuse_slots_across_interleaved_events() {
+        let writers: [Arc<str>; 2] = [Arc::from("0000000a"), Arc::from("0000000b")];
         let mut events = IndexMap::new();
         for n in 0..64 {
             let id = EventId::from_u128(n);
-            events.insert(id, Event::applied(id, Box::default(), "a".into(), None));
+            let writer = Arc::clone(&writers[n as usize % writers.len()]);
+            events.insert(id, Event::applied(id, Box::default(), writer, None));
         }
+        let mut steady = Recent::new(writers.len());
+        let mut steady_out = Vec::new();
+        for (i, event) in events.values().enumerate() {
+            let prior = steady.prior(event, i);
+            if i < writers.len() {
+                assert_eq!(prior, Some(i.saturating_sub(1)));
+            } else {
+                let own_prev = i - writers.len();
+                assert_eq!(prior, Some(own_prev));
+                let dep = EventId::from_u128(own_prev as u128);
+                steady.extend(&events, &[dep], prior, &mut steady_out);
+                assert_eq!(steady_out.last(), Some(&EventIndex::from_index(own_prev)));
+                assert_eq!(steady.misses, 0);
+            }
+        }
+        assert_eq!(steady.next, writers.len());
+    }
+
+    #[test]
+    fn frequent_cross_writer_dependencies_recover_on_hits_and_stop_at_limit() {
+        let writer: Arc<str> = Arc::from("0000000a");
+        let events: IndexMap<_, _> = (0..64)
+            .map(|n| {
+                let id = EventId::from_u128(n);
+                (
+                    id,
+                    Event::applied(id, Box::default(), Arc::clone(&writer), None),
+                )
+            })
+            .collect();
         let mut recent = Recent::new(1);
         let mut actual = Vec::new();
         let mut expected = Vec::new();
+        let mut saw_decay = false;
+        let mut cutoff = None;
         for (i, event) in events.values().enumerate() {
             let dep = EventId::from_u128(if i % 4 == 1 { i as u128 - 1 } else { 63 });
+            let before = recent.misses;
             let prior = recent.prior(event, i);
-            if i >= 32 {
-                assert!(prior.is_none());
+            if prior.is_none() {
+                cutoff.get_or_insert(i);
+            } else if i > 0 {
+                assert_eq!(prior, Some(i - 1));
+                assert_eq!(recent.next, 1);
             }
             recent.extend(&events, &[dep], prior, &mut actual);
+            if prior.is_some() && i % 4 == 1 && before > 0 {
+                assert_eq!(recent.misses, before - 1);
+                saw_decay = true;
+            }
             expected.push(EventIndex::from_index(events.get_index_of(&dep).unwrap()));
             assert_eq!(actual, expected);
         }
+        assert!(saw_decay);
+        assert_eq!(cutoff, Some(16));
         assert_eq!(recent.misses, MISS_LIMIT);
         let mut wide = Recent::new(RECENT_WRITERS + 1);
         assert!(wide.prior(events.values().next().unwrap(), 0).is_none());
