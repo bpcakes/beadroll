@@ -1,17 +1,6 @@
 use super::*;
 use crate::work::{Work, counted};
 
-fn matches(a: &Journal, b: &Journal) {
-    assert_eq!(a.counter, b.counter);
-    assert_eq!(a.raw, b.raw);
-    assert_eq!(a.settled, b.settled);
-    assert!(a.events.iter().eq(b.events.iter()));
-    assert!(a.order.iter().eq(b.order.iter()));
-    assert_eq!(a.unplaced, b.unplaced);
-    assert_eq!(a.invalid, b.invalid);
-    assert_eq!(a.quarantined, b.quarantined);
-}
-
 #[test]
 fn preparation_preserves_digest_order_conflicts_and_misplaced_records() {
     let first = line(1, "init", None, r#"{"prefix":"ex","unused":[[1],[2]]}"#);
@@ -34,10 +23,10 @@ fn preparation_preserves_digest_order_conflicts_and_misplaced_records() {
         assert!(prepared.is_for(&bytes));
         let ((), work) = counted(|| prepared.install(&mut reader, &bytes, replica, origin));
         assert_eq!(work.of(Work::JournalLine), 0);
-        matches(&actual, &expected);
+        same_journal(&actual, &expected);
         actual.settle();
         expected.settle();
-        matches(&actual, &expected);
+        same_journal(&actual, &expected);
     }
     assert!(actual.event(eid(2)).unwrap().imported());
 }
@@ -73,7 +62,7 @@ fn a_different_journal_recomputes_digests_using_its_own_keys() {
         .unwrap();
     let ((), work) = counted(|| prepared.install(&mut reader, &bytes, "a", "first"));
     assert_eq!(work.of(Work::JournalLine), 1);
-    matches(&actual, &expected);
+    same_journal(&actual, &expected);
 }
 
 #[test]
@@ -89,5 +78,5 @@ fn mismatched_input_bytes_fall_back_to_expected_segment_bytes() {
     assert!(!prepared.is_for(&second));
     let ((), work) = counted(|| prepared.install(&mut reader, &second, "a", "second"));
     assert_eq!(work.of(Work::JournalLine), 1);
-    matches(&actual, &expected);
+    same_journal(&actual, &expected);
 }
