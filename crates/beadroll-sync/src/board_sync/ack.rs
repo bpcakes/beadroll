@@ -23,13 +23,20 @@ pub(super) struct AckCtx<'a> {
     pub(super) attempt: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TipChange {
+    Same,
+    Advanced,
+}
+
 pub(super) fn finish_unchanged<S>(
     tip: Oid,
     attempt: u32,
     binding: BoardBinding,
     round_state: Option<S>,
-    link: &Link<'_>,
-    acc: ExchangeAccum,
+    link: &mut Link<'_>,
+    mut acc: ExchangeAccum,
+    tip_change: TipChange,
 ) -> Result<BoardExchangeOutcome<S>, Box<BoardExchangeFailure>> {
     let Some(state) = round_state else {
         return Err(acc.fail(
@@ -38,6 +45,30 @@ pub(super) fn finish_unchanged<S>(
             link.rebuilt.clone(),
         ));
     };
+    let repacked = if acc.merge.progress == crate::link::MergeProgress::Merged
+        || tip_change == TipChange::Advanced
+    {
+        match link.maintain_board() {
+            Ok(repacked) => repacked,
+            Err(err) if err.interrupted() => {
+                return Err(acc.fail(err, BoardPublication::Confirmed, link.rebuilt.clone()));
+            }
+            Err(err) => {
+                acc.warnings
+                    .push(format!("local sync.git maintenance failed: {err}"));
+                false
+            }
+        }
+    } else {
+        false
+    };
+    if let Err(err) = link.env().check() {
+        return Err(acc.fail(
+            err.into(),
+            BoardPublication::Confirmed,
+            link.rebuilt.clone(),
+        ));
+    }
     Ok(BoardExchangeOutcome {
         publication: BoardPublication::Confirmed,
         tip,
@@ -46,7 +77,7 @@ pub(super) fn finish_unchanged<S>(
         attempts: attempt,
         progress: acc.merge.progress,
         forks: acc.merge.forks,
-        repacked: false,
+        repacked,
         rebuilt: link.rebuilt.clone(),
         binding,
         warnings: acc.warnings,
@@ -76,9 +107,9 @@ pub(super) fn finish_push_ok<S>(
             "push was accepted by remote, but updating local board metadata failed: {err}"
         ));
     }
-    // `acknowledge_push_ok` has already released `ws.lock`; `maintain()` runs solely under `transport.lock`.
+    // `acknowledge_push_ok` has already released `ws.lock`; `maintain_board()` runs solely under `transport.lock`.
     let repacked = if link.env().check().is_ok() {
-        match link.maintain() {
+        match link.maintain_board() {
             Ok(repacked) => repacked,
             Err(err) => {
                 acc.warnings.push(format!(

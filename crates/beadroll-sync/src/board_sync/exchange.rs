@@ -5,7 +5,8 @@ use beadroll_store::{BoardBinding, BoardMeta, BoardStore, PublishedState, Uncert
 
 use super::BoardValidator;
 use super::ack::{
-    AckCtx, build_published_state, clear_push_uncertain, finish_push_ok, finish_unchanged,
+    AckCtx, TipChange, build_published_state, clear_push_uncertain, finish_push_ok,
+    finish_unchanged,
 };
 use super::merge::{BoardMergeAcc, count_newly_pushed_lines, merge_board_segments};
 use super::probe::utc_now;
@@ -137,6 +138,7 @@ pub fn exchange_board<V: BoardValidator>(
     };
     let mut rebuild = Rebuild::Available;
     let mut attempt: u32 = 1;
+    let initial_remote_tip = link.remote_ref_tip().ok().flatten();
 
     loop {
         if attempt > ROUNDS {
@@ -179,7 +181,20 @@ pub fn exchange_board<V: BoardValidator>(
         };
         let ready = match step2 {
             Step2Plan::NothingToPublish { tip } => {
-                return finish_unchanged(tip, attempt, binding, round_state, &link, acc);
+                let tip_change = if initial_remote_tip.as_ref() == Some(&tip) {
+                    TipChange::Same
+                } else {
+                    TipChange::Advanced
+                };
+                return finish_unchanged(
+                    tip,
+                    attempt,
+                    binding,
+                    round_state,
+                    &mut link,
+                    acc,
+                    tip_change,
+                );
             }
             Step2Plan::VerifySeededNoop => {
                 drop(round_state);
@@ -369,10 +384,20 @@ fn prepare_round<V: BoardValidator>(
         .cancellation()
         .map(Arc::as_ref);
 
-    // Step 2 (under ws.lock): merge, validate, build commit, pre-write uncertain-push.json.
+    // Step 2 (under ws.lock): merge, refresh fetched publication snapshot, validate, build
+    // commit, pre-write uncertain-push.json.
     let ws_lock = store.lock_ws(effective_deadline, cancel)?;
     verify_binding_unchanged(ws_lock.binding(), binding)?;
     let merge = merge_board_segments(link, &tip, ws_lock.binding(), &listing, &mut acc.merge)?;
+    if matches!(round_tip, RoundTip::Fetched(_)) {
+        // Persist fetched publication digests BEFORE validation or push so a refused/failed push
+        // after a remote backup rollback never leaves obsolete digests authorizing safe forget.
+        let meta = BoardMeta {
+            last_sync: Some(utc_now(&store.workspace().settings.clock)),
+            published_state: Some(merge.published_state.clone()),
+        };
+        ws_lock.write_meta(&meta)?;
+    }
     *state_out = Some(validator.validate_after_merge(
         &ws_lock,
         SyncDirection::Exchange,
@@ -393,11 +418,6 @@ fn prepare_round<V: BoardValidator>(
             if matches!(round_tip, RoundTip::Seeded(_)) {
                 return Ok(Step2Plan::VerifySeededNoop);
             }
-            let meta = BoardMeta {
-                last_sync: Some(utc_now(&store.workspace().settings.clock)),
-                published_state: Some(merge.published_state),
-            };
-            ws_lock.write_meta(&meta)?;
             store.workspace().settings.git.check()?;
             Ok(Step2Plan::NothingToPublish {
                 tip: round_tip.into_oid(),

@@ -317,6 +317,12 @@ fn attach_created_board_hint(err: beadroll_store::Error, ref_name: &str) -> Erro
         beadroll_store::Error::Config(msg) => {
             Error::Store(beadroll_store::Error::Config(format!("{msg}{hint}")))
         }
+        beadroll_store::Error::Validation(msg) => {
+            Error::Store(beadroll_store::Error::Validation(format!("{msg}{hint}")))
+        }
+        beadroll_store::Error::Io(io) => {
+            Error::Store(beadroll_store::Error::io_message(format!("{io}{hint}")))
+        }
         other => other.into(),
     }
 }

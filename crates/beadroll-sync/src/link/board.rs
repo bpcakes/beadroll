@@ -5,8 +5,9 @@ use beadroll_core::board::{BoardManifest, BoardManifestError, is_valid_board_ref
 use beadroll_core::json::Value;
 use beadroll_core::published::MANIFEST;
 use beadroll_git::{
-    EndpointCheck, EndpointError, IoError, ObjectFormat, ObjectKind, Oid, SshDefault,
-    VerifiedEndpoint, board_local_damage, board_sync_env, local_damage, verify_detached_endpoint,
+    EndpointCheck, EndpointError, IoError, MAX_TREE_RAW_BYTES, ObjectFormat, ObjectKind, Oid,
+    SshDefault, VerifiedEndpoint, board_local_damage, board_sync_env, local_damage,
+    verify_detached_endpoint,
 };
 use beadroll_store::{BoardTransportLock, Endpoint, StagedBoardDir, Workspace, hex_token, layout};
 
@@ -48,6 +49,7 @@ pub(crate) struct BoardLinkState<'a> {
     pub(crate) ssh_command: Option<String>,
     pub(crate) verified: Option<VerifiedEndpoint>,
     pub(crate) validated_manifest: Option<(Oid, Oid, BoardManifest)>,
+    pub(crate) last_push_format_mismatch: bool,
 }
 
 pub(crate) struct StagedBoardLinkSpec<'a> {
@@ -148,6 +150,7 @@ impl<'a> Link<'a> {
                 ssh_command: spec.ssh_command.map(str::to_owned),
                 verified: None,
                 validated_manifest: None,
+                last_push_format_mismatch: false,
             })),
             direction: spec.direction,
             remote_name: String::new(),
@@ -198,7 +201,7 @@ impl<'a> Link<'a> {
         if !self.known.board_root_structure_ok() {
             return Err(self.remote_tree_damaged(
                 tip,
-                "contains duplicate or invalid reserved top-level entries",
+                "contains duplicate or invalid reserved or journal segment entries",
             ));
         }
         let Some(validated_oid) = self.validated_manifest_oid(tip) else {
@@ -293,6 +296,9 @@ impl<'a> Link<'a> {
         };
         let (shown_ref, url) = (self.ref_name.clone(), self.url_text());
         let Some((manifest_oid, bytes)) = self.read_board_manifest(tip)? else {
+            if let Some(mismatch) = self.mismatched_root(tip)? {
+                return Err(self.damage(&mismatch));
+            }
             return Err(Error::ManifestMissing(format!(
                 "{shown_ref} on {url} has no manifest; refusing to adopt it"
             )));
@@ -332,12 +338,14 @@ impl<'a> Link<'a> {
         let oid = match self.helpers.objects.header(&name) {
             Ok(header) if header.kind == ObjectKind::Blob => Some(header.oid),
             Ok(header) => {
-                let actual = self.read_object(tip, &header.oid)?;
-                if !actual.matches_name() {
-                    return Err(self.damage(&format!(
-                        "{} {} does not hash to its name",
-                        actual.kind, header.oid
-                    )));
+                if !header.exceeds(MAX_TREE_RAW_BYTES) {
+                    let actual = self.read_object(tip, &header.oid)?;
+                    if !actual.matches_name() {
+                        return Err(self.damage(&format!(
+                            "{} {} does not hash to its name",
+                            actual.kind, header.oid
+                        )));
+                    }
                 }
                 None
             }
@@ -351,11 +359,16 @@ impl<'a> Link<'a> {
         };
         match self.blob_bounded(tip, &oid, MAX_BOARD_MANIFEST_BYTES)? {
             BoundedBlob::Bytes(bytes) => Ok(Some((oid, bytes))),
-            BoundedBlob::TooLarge => Err(Error::ManifestMissing(format!(
-                "{} on {} has an oversized manifest",
-                self.ref_name,
-                self.url_text()
-            ))),
+            BoundedBlob::TooLarge => {
+                if let Some(mismatch) = self.mismatched_root(tip)? {
+                    return Err(self.damage(&mismatch));
+                }
+                Err(Error::ManifestMissing(format!(
+                    "{} on {} has an oversized manifest",
+                    self.ref_name,
+                    self.url_text()
+                )))
+            }
         }
     }
 

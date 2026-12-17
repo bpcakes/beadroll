@@ -115,6 +115,11 @@ impl KnownObjects {
                     .and_then(ReplicaId::parse)
                     .is_none()
             });
+        if format == JournalFormat::Board
+            && (board_extra_events_subtree || collides_with_journal_file)
+        {
+            self.board_events_invalid = true;
+        }
         let mut non_canonical = listing.non_canonical
             || missing_events
             || collides_with_journal_file

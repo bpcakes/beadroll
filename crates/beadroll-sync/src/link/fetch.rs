@@ -27,6 +27,9 @@ impl Link<'_> {
         super::helpers::warm_up(self.helpers.objects.start())?;
         let mut attempt = 1;
         let (proc, mine) = loop {
+            if attempt > 1 && self.format() == JournalFormat::Board {
+                self.verify_board_endpoint()?;
+            }
             let mine = format!("{FETCH_REFS}{}-{}", std::process::id(), hex_token(8));
             let proc = self.fetch_into(&mine)?;
             let said = String::from_utf8_lossy(&proc.stderr);

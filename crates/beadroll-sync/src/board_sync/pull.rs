@@ -98,6 +98,10 @@ impl ReconciledUncertain {
     }
 }
 
+fn is_null_oid(oid: &Oid) -> bool {
+    oid.as_str().bytes().all(|b| b == b'0')
+}
+
 pub(super) fn reconcile_uncertain_push(
     link: &mut Link<'_>,
     binding: &BoardBinding,
@@ -113,10 +117,11 @@ pub(super) fn reconcile_uncertain_push(
     let valid_lease = existing
         .fetched_tip
         .as_ref()
-        .is_some_and(|lease| lease.format() == binding.object_format);
+        .is_some_and(|lease| lease.format() == binding.object_format && !is_null_oid(lease));
     if existing.binding_epoch != binding.binding_epoch
         || existing.endpoint != binding.endpoint
         || existing.commit_oid.format() != binding.object_format
+        || is_null_oid(&existing.commit_oid)
         || !valid_lease
         || !existing.commit_published.matches_binding(binding)
     {
@@ -169,6 +174,7 @@ pub fn pull_board<V: BoardValidator>(
     let mut link = Link::new_board(&transport_lock, SyncDirection::PullOnly)?;
     let mut rebuild = Rebuild::Available;
     let mut acc = BoardMergeAcc::default();
+    let prior_tip = link.remote_ref_tip().ok().flatten();
     loop {
         match pull_board_once(
             store,
@@ -180,9 +186,14 @@ pub fn pull_board<V: BoardValidator>(
         ) {
             Ok((tip, uncertain, state)) => {
                 // Keep packfiles bounded on read-only machines once ws.lock is released.
-                if acc.progress == MergeProgress::Merged && link.env().check().is_ok() {
-                    let _ = link.maintain();
+                let tip_changed = prior_tip.as_ref() != Some(&tip);
+                if (acc.progress == MergeProgress::Merged || tip_changed)
+                    && let Err(err) = link.maintain_board()
+                    && err.interrupted()
+                {
+                    return Err(err);
                 }
+                store.workspace().settings.git.check()?;
                 let seeded = SeededTip::from_binding(&binding, tip.clone());
                 return Ok(BoardPullOutcome {
                     tip,

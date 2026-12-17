@@ -268,6 +268,7 @@ impl<'a> Link<'a> {
             // Release the private remote guard BEFORE renaming sync.git aside.
             let _ = board.verified.take();
             board.validated_manifest = None;
+            board.last_push_format_mismatch = false;
         }
     }
 
@@ -343,6 +344,40 @@ impl<'a> Link<'a> {
             return Ok(false);
         }
         self.run(&[OsStr::new("prune"), "--expire=1.hour.ago".as_ref()])?;
+        Ok(true)
+    }
+
+    pub(crate) fn maintain_board(&mut self) -> Result<bool, Error> {
+        let objects = self.git_dir.join("objects");
+        let mut loose = 0usize;
+        for n in 0..256 {
+            loose += dir_entries(&objects.join(format!("{n:02x}")))?.len();
+        }
+        let packs = dir_entries(&objects.join("pack"))?
+            .iter()
+            .filter(|p| has_suffix(p, ".pack"))
+            .count();
+        let settings = &self.ws.settings;
+        if (loose as i128) < settings.repack_loose && (packs as i128) < settings.repack_packs {
+            return Ok(false);
+        }
+        self.helpers.stop();
+        let repack_args = [
+            OsStr::new("repack"),
+            OsStr::new("-a"),
+            OsStr::new("-d"),
+            OsStr::new("-q"),
+        ];
+        let repacked = self.run(&repack_args)?;
+        self.known.forget_made();
+        if !repacked.success() {
+            return Err(repacked.failed(&repack_args).into());
+        }
+        let prune_args = [OsStr::new("prune"), OsStr::new("--expire=1.hour.ago")];
+        let pruned = self.run(&prune_args)?;
+        if !pruned.success() {
+            return Err(pruned.failed(&prune_args).into());
+        }
         Ok(true)
     }
 

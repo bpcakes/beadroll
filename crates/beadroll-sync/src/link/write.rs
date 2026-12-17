@@ -225,7 +225,11 @@ impl Link<'_> {
             Ok(()) => return Ok(()),
             Err(error) => allow_fallback(error)?,
         }
-        self.run(&[OsStr::new("update-ref"), REMOTE_REF.as_ref(), tip.as_ref()])?;
+        let update_args = [OsStr::new("update-ref"), REMOTE_REF.as_ref(), tip.as_ref()];
+        let updated = self.run(&update_args)?;
+        if self.format() == super::JournalFormat::Board && !updated.success() {
+            return Err(updated.failed(&update_args).into());
+        }
         self.run(&[OsStr::new("update-ref"), "-d".as_ref(), mine.as_ref()])?;
         Ok(())
     }

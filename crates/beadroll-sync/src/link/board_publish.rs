@@ -13,9 +13,9 @@ use beadroll_store::{
     Fired, REMOTE_REF, SegmentDigest, hex_token, layout, relative, repair_board_tail, segment_files,
 };
 
-use super::Link;
 use super::read::allow_fallback;
 use super::write::BlobUse;
+use super::{Link, LinkKind};
 use crate::error::Error;
 
 pub(crate) fn init_bare_repo(
@@ -346,6 +346,9 @@ impl Link<'_> {
         commit: &Oid,
         lease_expected: Option<&Oid>,
     ) -> BoardPushResult {
+        if let LinkKind::Board(board) = &mut self.kind {
+            board.last_push_format_mismatch = false;
+        }
         let failpoints = std::sync::Arc::clone(&self.ws.settings.failpoints);
         failpoints.hit("publish.before");
         if let Some(Fired::Error(code)) = failpoints.hit("publish.result") {
@@ -402,6 +405,8 @@ impl Link<'_> {
             }
             Err(error) => return BoardPushResult::FailedBeforeStart(error.into()),
         };
+        let raw_push_stderr = String::from_utf8_lossy(&push.stderr);
+        let push_format_mismatch = board_object_format_mismatch(&raw_push_stderr);
         let mut judged = push_outcome(push.ended, &push.stdout, &push.stderr, &refspec);
         if failpoints.hit("push.reply") == Some(Fired::FailReply) && judged.0 == PushOutcome::Ok {
             push.ended = Ended::Exit(1);
@@ -414,6 +419,9 @@ impl Link<'_> {
             self.last_commit = Some(commit.to_owned());
             failpoints.hit("push.after-ok");
             return BoardPushResult::Ok;
+        }
+        if let LinkKind::Board(board) = &mut self.kind {
+            board.last_push_format_mismatch = push_format_mismatch;
         }
         let redacted = self.redact_output(&said);
         self.last_error = redacted.clone();
@@ -429,7 +437,11 @@ impl Link<'_> {
     }
 
     pub(crate) fn format_mismatch_hint(&self) -> Option<String> {
-        if board_object_format_mismatch(&self.last_error) {
+        let matched = match &self.kind {
+            LinkKind::Board(board) => board.last_push_format_mismatch,
+            LinkKind::Tracker { .. } => false,
+        };
+        if matched {
             let suggested = match self.pinned_object_format() {
                 Some(ObjectFormat::Sha1) => "sha256",
                 Some(ObjectFormat::Sha256) => "sha1",
