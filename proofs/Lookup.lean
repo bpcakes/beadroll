@@ -69,16 +69,28 @@ theorem slot_lt (recent : Slots) (key atIndex : Nat) (bound : recent.next < 8) :
   · exact bound
   · exact Nat.mod_lt _ (by decide)
 
-@[inline] def row (prior : Nat) (items : Array Nat) (deps : List Id) : Array Nat :=
+-- Stop predicting positions when misses outnumber hits by eight.
+-- Whether or when a prediction is tried has no effect on row contents.
+def adjust (misses prior : Nat) (found : Option Nat) : Nat :=
+  if found == some prior then misses - 1 else misses + 1
+
+theorem adjust_bound (m i : Nat) (r : Option Nat) (h : m < 8) :
+    adjust m i r ≤ 8 := by
+  unfold adjust
+  split <;> omega
+
+@[inline] def row (misses prior : Nat) (items : Array Nat) (deps : List Id) : Array Nat × Nat :=
   match deps with
   | [dep] =>
-    match resolve keys idx prior dep with
-    | none => items
-    | some i => items.push i
-  | _ => extend keys idx items deps
+    let found := resolve keys idx prior dep
+    let out := match found with
+      | none => items
+      | some i => items.push i
+    (out, adjust misses prior found)
+  | _ => (extend keys idx items deps, misses)
 
-theorem edges (prior : Nat) (items : Array Nat) (deps : List Id) :
-    row keys idx prior items deps = extend keys idx items deps := by
+theorem edges (misses prior : Nat) (items : Array Nat) (deps : List Id) :
+    (row keys idx misses prior items deps).1 = extend keys idx items deps := by
   unfold row
   split
   · rw [resolve_eq]
@@ -88,34 +100,38 @@ theorem edges (prior : Nat) (items : Array Nat) (deps : List Id) :
 
 variable (writer : Id → Nat)
 
-def scan (recent : Slots) (starts items : Array Nat) : List Row → Edges
+def scan (recent : Slots) (misses : Nat) (starts items : Array Nat) : List Row → Edges
   | [] => ⟨starts, items⟩
   | (id, deps) :: rest =>
-    let size := items.size
-    let hint := remember recent (writer id) starts.size
-    let next := row keys idx hint.1 items deps
-    scan hint.2 (starts.push size) next rest
+    if misses < 8 then
+      let hint := remember recent (writer id) starts.size
+      let next := row keys idx misses hint.1 items deps
+      scan hint.2 next.2 (starts.push items.size) next.1 rest
+    else
+      ((id, deps) :: rest).foldl (append keys idx) ⟨starts, items⟩
 
-theorem scan_eq (recent : Slots) (starts items : Array Nat) (xs : List Row) :
-    scan keys idx writer recent starts items xs =
+theorem scan_eq (recent : Slots) (misses : Nat) (starts items : Array Nat) (xs : List Row) :
+    scan keys idx writer recent misses starts items xs =
       xs.foldl (append keys idx) ⟨starts, items⟩ := by
-  induction xs generalizing recent starts items with
+  induction xs generalizing recent misses starts items with
   | nil => rfl
   | cons event xs ih =>
     obtain ⟨id, deps⟩ := event
     rw [scan]
-    dsimp only
-    rw [edges, ih]
-    rfl
+    split
+    · dsimp only
+      rw [ih, edges]
+      rfl
+    · rfl
 
 def fast (writers : Nat) (xs : List Row) :=
-  if writers ≤ 8 then scan keys idx writer {} #[] #[] xs else reference keys idx xs
+  if writers ≤ 8 then scan keys idx writer {} 0 #[] #[] xs else reference keys idx xs
 
 theorem fast_eq_reference (writers : Nat) (xs : List Row) :
     fast keys idx writer writers xs = reference keys idx xs := by
   unfold fast
   split
-  · exact scan_eq keys idx writer _ _ _ xs
+  · exact scan_eq keys idx writer _ _ _ _ xs
   · rfl
 
 structure Cursor where
