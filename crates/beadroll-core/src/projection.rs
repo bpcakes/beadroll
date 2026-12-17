@@ -85,7 +85,7 @@ pub fn project(mut journal: Journal) -> Result<Projection, KeySpace> {
     let (mut state, replayed, heads) = replayed(journal)?;
     let tails = state.knowledge.predecessors();
     let open = state.pending.is_empty() && !replayed.unsettled;
-    state.knowledge = state.knowledge.kept(&retained(&state, &heads, &tails));
+    state.knowledge = state.knowledge.kept(retained(&state, &heads, &tails));
     state.knowledge_scope = crate::state::KnowledgeScope::Retained;
     let compacted = state.knowledge.events.len();
     Ok(Projection {
@@ -250,17 +250,17 @@ impl State {
     }
 }
 
-fn retained(
-    state: &State,
-    heads: &[EventId],
-    tails: &HashMap<String, EventId>,
-) -> HashSet<EventId> {
-    let mut kept = named(state);
-    kept.extend(heads.iter().copied());
-    kept.extend(tails.values().copied());
-    kept
+fn retained<'a>(
+    state: &'a State,
+    heads: &'a [EventId],
+    tails: &'a HashMap<String, EventId>,
+) -> impl Iterator<Item = EventId> + 'a {
+    names(state)
+        .chain(heads.iter().copied())
+        .chain(tails.values().copied())
 }
 
+#[cfg(test)]
 fn named(state: &State) -> HashSet<EventId> {
     names(state).collect()
 }

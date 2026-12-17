@@ -17,7 +17,8 @@ pub(super) fn knows_alike(
 ) -> bool {
     let read = &decoded.state.knowledge.events;
     let held = &projection.state.knowledge.events;
-    let kept = retained(projection.state(), &projection.heads, &projection.tails);
+    let kept: HashSet<_> =
+        retained(projection.state(), &projection.heads, &projection.tails).collect();
     let order = held
         .keys()
         .filter(|id| compacted != Compaction::Compact || kept.contains(*id));

@@ -1,5 +1,5 @@
 use crate::projection::Appended;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use super::super::{Extended, Projection, Record, retained};
 use super::awaiting::fnv;
@@ -37,7 +37,7 @@ pub(super) struct Tally {
 
 impl Tally {
     fn read_back(&mut self, written: &Projection, read: &Projection, back: WriteBack) {
-        let kept = retained(read.state(), &read.heads, &read.tails);
+        let kept: HashSet<_> = retained(read.state(), &read.heads, &read.tails).collect();
         let events = read.state.knowledge.events.keys();
         let unnamed = events.filter(|id| !kept.contains(*id)).count();
         match back {

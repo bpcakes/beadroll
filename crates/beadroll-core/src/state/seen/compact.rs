@@ -1,6 +1,8 @@
-use std::collections::{HashMap, HashSet};
+mod retained;
 
-use indexmap::{IndexMap, IndexSet};
+use std::collections::HashMap;
+
+use indexmap::IndexSet;
 
 use crate::id::EventId;
 use crate::journal::Event;
@@ -8,15 +10,9 @@ use crate::journal::Event;
 use super::{Ancestry, ChainId, ChainPos, Clock, Knowledge, Place, SetId, UNOBSERVED};
 
 impl Knowledge {
-    pub(crate) fn kept(&self, keep: &HashSet<EventId>) -> Knowledge {
-        let at: Vec<usize> = (self.events.keys().enumerate())
-            .filter(|(_, id)| keep.contains(id))
-            .map(|(at, _)| at)
-            .collect();
-        let events: IndexMap<EventId, Event> = (at.iter())
-            .filter_map(|at| self.events.get_index(*at))
-            .map(|(id, event)| (*id, event.clone()))
-            .collect();
+    pub(crate) fn kept(&self, keep: impl Iterator<Item = EventId>) -> Knowledge {
+        let at = retained::positions(&self.events, keep);
+        let events = retained::selected(&self.events, &at);
         let applicable = (self.applicable.iter())
             .map(|positions| positions.last().copied().into_iter().collect())
             .collect();

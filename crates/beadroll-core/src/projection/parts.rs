@@ -128,7 +128,7 @@ impl Projection {
                 let cut;
                 let knowledge = if compact == Compaction::Compact {
                     let kept = retained(&self.state, &self.heads, &self.tails);
-                    cut = self.state.knowledge.kept(&kept);
+                    cut = self.state.knowledge.kept(kept);
                     &cut
                 } else {
                     &self.state.knowledge
