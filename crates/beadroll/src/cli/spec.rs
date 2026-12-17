@@ -6,8 +6,8 @@ use crate::commands::{
 };
 use args::{
     BLOCKED, CLAIM, CLOSE, COMMENTS, CONTEXT, CREATE, DEP, DIFF, EXPORT, HELP, IMPORT, INIT, LIST,
-    LOG, MACHINES, PRIME, READY, RECAP, RELEASE, RESOLVE, SCHEMA, SEARCH, SHOW, STATS, SYNC,
-    TAKEOVER, TRANSITION, TREE, UPDATE,
+    LOG, MACHINES, PRIME, READY, RECAP, RECLAIM, RELEASE, RESOLVE, SCHEMA, SEARCH, SHOW, STALE,
+    STATS, SYNC, TAKEOVER, TRANSITION, TREE, UPDATE,
 };
 
 mod args;
@@ -69,6 +69,7 @@ pub(crate) struct ArgSpec {
     pub(crate) scope_with: Option<&'static str>,
     pub(crate) required: bool,
     pub(crate) role: ArgRole,
+    hyphen_values: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -96,6 +97,7 @@ const fn opt(flags: &'static [&'static str], dest: &'static str) -> ArgSpec {
         scope_with: None,
         required: false,
         role: ArgRole::Semantic(Signed::Always),
+        hyphen_values: true,
     }
 }
 
@@ -148,6 +150,11 @@ impl ArgSpec {
 
     const fn field_list(mut self) -> ArgSpec {
         self.value = ArgValue::FieldList;
+        self.no_hyphen_values()
+    }
+
+    const fn no_hyphen_values(mut self) -> ArgSpec {
+        self.hyphen_values = false;
         self
     }
 
@@ -228,9 +235,7 @@ impl ArgSpec {
     }
 
     pub(crate) const fn allows_hyphen_values(&self) -> bool {
-        !self.is_positional()
-            && !matches!(self.nargs, Nargs::Zero)
-            && !matches!(self.value, ArgValue::FieldList)
+        !self.is_positional() && !matches!(self.nargs, Nargs::Zero) && self.hyphen_values
     }
 
     pub(crate) fn primary_flag(&self) -> &'static str {
@@ -277,7 +282,7 @@ impl CommandSpec {
     }
 }
 
-pub(crate) const COMMANDS: [CommandSpec; 36] = [
+pub(crate) const COMMANDS: [CommandSpec; 38] = [
     workspace(
         WorkspaceCommand::Init,
         "create the tracker for this repository",
@@ -315,6 +320,11 @@ pub(crate) const COMMANDS: [CommandSpec; 36] = [
         TAKEOVER,
     ),
     workspace(
+        WorkspaceCommand::Reclaim,
+        "return abandoned claims held by others to open in one online operation",
+        RECLAIM,
+    ),
+    workspace(
         WorkspaceCommand::Claims,
         "who holds what, and when each owner was last active",
         &[],
@@ -340,6 +350,11 @@ pub(crate) const COMMANDS: [CommandSpec; 36] = [
         LIST,
     )
     .project_target(ProjectionSpec::array_key("issues", BRIEF_FIELDS)),
+    workspace(
+        WorkspaceCommand::Stale,
+        "list open and in_progress issues by last update, oldest first",
+        STALE,
+    ),
     workspace(
         WorkspaceCommand::Ready,
         "open issues with nothing blocking them",

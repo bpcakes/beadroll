@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use beadroll_core::configuration::WhereCapture;
 use beadroll_core::event::{FORMAT, MAX_NESTING, event_problem, payload_problem, write_problem};
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::journal::JournalOrder;
@@ -73,6 +74,17 @@ impl Emitter<'_> {
         data: Object,
         event_id: Option<Minted>,
     ) -> Result<EventId, Error> {
+        self.emit_at(op, issue, data, event_id, self.place.clone())
+    }
+
+    pub fn emit_at(
+        &mut self,
+        op: OpName,
+        issue: Option<EventId>,
+        data: Object,
+        event_id: Option<Minted>,
+        place: Option<Value>,
+    ) -> Result<EventId, Error> {
         let parent = named_parent(op, &data)
             .map(|parent| {
                 checked_parent(
@@ -110,6 +122,8 @@ impl Emitter<'_> {
             .map(Value::from)
             .collect();
         let issue = issue.unwrap_or(emitted);
+        let place =
+            place.filter(|_| self.ws.config.where_capture() != Some(WhereCapture::Disabled));
         let event = Fields::new()
             .with("v", FORMAT)
             .with("id", emitted)
@@ -119,7 +133,7 @@ impl Emitter<'_> {
             .with("op", op.as_str())
             .with("issue", issue)
             .with("data", data)
-            .with_some("where", self.place.clone())
+            .with_some("where", place)
             .into_value();
         if let Some(problem) = event_problem(&event)
             .or_else(|| payload_problem(&event))

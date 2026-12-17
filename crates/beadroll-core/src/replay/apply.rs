@@ -2,7 +2,7 @@ mod claims;
 mod create;
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use indexmap::IndexMap;
@@ -25,6 +25,13 @@ pub(super) struct Doing<'a> {
     pub(super) id: EventId,
     pub(super) trace: &'a Event,
     pub(super) what: &'a Rest,
+    pub(super) reclaims: Option<&'a HashMap<EventId, EventId>>,
+}
+
+impl Doing<'_> {
+    fn reclaimed(&self, takeover: EventId) -> Option<EventId> {
+        self.reclaims?.get(&takeover).copied()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -48,7 +55,7 @@ pub(super) fn apply_event(
     event: &Doing<'_>,
     names: &Names,
     who: &str,
-    when: &str,
+    when: String,
     superseded: &HashSet<EventId>,
 ) -> Result<bool, KeySpace> {
     let op = match &event.what.op {
@@ -60,19 +67,16 @@ pub(super) fn apply_event(
             return Ok(false);
         }
         Op::Create(making) => {
-            create::create(st, k, event, making, (who, when), names)?;
+            create::create(st, k, event, making, (who, &when), names)?;
             return Ok(false);
         }
         other => other,
     };
-    let Some(uid) = (event.what.issue.as_ref())
+    let Some((uid, issue)) = (event.what.issue.as_ref())
         .and_then(Target::id)
-        .filter(|uid| st.issues.contains_key(uid))
+        .and_then(|uid| st.issues.get_mut(&uid).map(|issue| (uid, issue)))
     else {
         st.orphans += 1;
-        return Ok(false);
-    };
-    let Some(issue) = st.issues.get_mut(&uid) else {
         return Ok(false);
     };
     let c = Ctx {
@@ -83,11 +87,12 @@ pub(super) fn apply_event(
         eid: event.id,
         uid,
         who,
-        when,
+        when: &when,
         place: event.what.place.as_ref().filter(|place| place.truthy()),
         claim: issue.claim.as_ref().map(|held| Held {
             id: held.id,
             mine: *held.owner == *who,
+            reclaimed_from: event.reclaimed(held.id),
         }),
         superseded,
     };
@@ -130,6 +135,14 @@ pub(super) fn apply_event(
         Op::LabelSet(labels) => label(&c, issue, labels, Labels::Set),
         Op::Init { .. } | Op::Create(_) | Op::Quarantined | Op::Invalid | Op::Unknown(_) => true,
     };
+    if applied {
+        if let Some(place) = c.place {
+            issue.where_ = Some(Arc::clone(place));
+        }
+        if !event.what.imported {
+            issue.stamps.updated_at = Value::from(when);
+        }
+    }
     Ok(applied)
 }
 
@@ -151,6 +164,13 @@ struct Ctx<'a> {
 struct Held {
     id: EventId,
     mine: bool,
+    reclaimed_from: Option<EventId>,
+}
+
+impl Held {
+    fn owns_work(self) -> bool {
+        self.mine && self.reclaimed_from.is_none()
+    }
 }
 
 impl Ctx<'_> {
@@ -192,9 +212,7 @@ impl Ctx<'_> {
 }
 
 fn record_holder_comment_tip(c: &Ctx<'_>, issue: &mut Issue) {
-    if let Some(held) = issue.claim.as_deref()
-        && *held.owner == *c.who
-    {
+    if c.claim.is_some_and(Held::owns_work) {
         issue.work.record_confirmed(c.eid, c.place);
         return;
     }
@@ -218,9 +236,7 @@ fn record_holder_comment_tip(c: &Ctx<'_>, issue: &mut Issue) {
 }
 
 fn advance_holder_same_branch(c: &Ctx<'_>, issue: &mut Issue) {
-    if let Some(held) = issue.claim.as_deref()
-        && *held.owner == *c.who
-    {
+    if c.claim.is_some_and(Held::owns_work) {
         issue.work.advance_confirmed_same_branch(c.place);
         return;
     }

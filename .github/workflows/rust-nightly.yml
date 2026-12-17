@@ -107,7 +107,7 @@ jobs:
           git config --global user.email check@example.invalid
       - name: The stress models
         run: cargo nextest run --locked --package beadroll --run-ignored only -E 'test(/^stress::/)'
-      - name: The full ownership sweep, all 660 schedules
+      - name: The full ownership sweep, all 744 schedules
         if: ${{ !cancelled() }}
         env:
           BEAD_SWEEP: full

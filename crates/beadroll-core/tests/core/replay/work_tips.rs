@@ -1,3 +1,5 @@
+mod reclaim;
+
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::projection::{Extended, Projection, Record, decode_state, project};
 use beadroll_core::state::{ClaimLocation, WorkTip};

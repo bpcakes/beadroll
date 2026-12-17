@@ -190,3 +190,67 @@ fn peer_keeps_working_after_a_deep_import_elsewhere() {
     assert_eq!(ids(&seen), ids(&a.list_all()));
     assert_eq!(ids(&seen).len(), 2, "{seen:?}");
 }
+
+#[test]
+fn deep_nested_objects_in_eligible_segments_survive_small_min_stack() {
+    use beadroll_test_support::events::{Event, ordered_id};
+
+    let sandbox = crate::sandbox();
+    let m = set_up(&sandbox);
+    let folder = m.store().join("events").join("fffffff0");
+    std::fs::create_dir_all(&folder).expect("a foreign replica's folder");
+    let nested_object = |depth: usize| format!("{}0{}", "{\"a\":".repeat(depth), "}".repeat(depth));
+    for n in 1..=10usize {
+        let base = Event::new(&ordered_id(n), "init")
+            .replica("fffffff0")
+            .json();
+        let mut data = json_line(&base).into_bytes();
+        data.resize(32 * 1024, b' ');
+        data.push(b'\n');
+        match n {
+            4 => {
+                let id = ordered_id(300 + n);
+                let line = format!(
+                    r#"{{"id":"{id}","replica":"fffffff0","op":"init","data":{}}}"#,
+                    nested_object(beadroll_core::json::MAX_DEPTH - 1)
+                );
+                data.extend_from_slice(line.as_bytes());
+                data.push(b'\n');
+            }
+            5 => {
+                let id = ordered_id(300 + n);
+                let line = format!(
+                    r#"{{"id":"{id}","replica":"fffffff0","op":"init","data":{}}}"#,
+                    nested_object(beadroll_core::json::MAX_DEPTH)
+                );
+                data.extend_from_slice(line.as_bytes());
+                data.push(b'\n');
+            }
+            _ => {}
+        }
+        std::fs::write(folder.join(format!("{n:06}.jsonl")), data).expect("an eligible segment");
+    }
+    let listed = m.cmd(["list"]).env("RUST_MIN_STACK", "65536").run_json();
+    assert_works(
+        &listed,
+        "bead list with deep nested objects and small RUST_MIN_STACK",
+    );
+    let info_run = m.cmd(["info"]).env("RUST_MIN_STACK", "65536").run_json();
+    assert_works(
+        &info_run,
+        "bead info with deep nested objects and small RUST_MIN_STACK",
+    );
+    let info = parse_json(&info_run.stdout).expect("bead info prints a record");
+    let integrity = info
+        .get("integrity")
+        .and_then(Json::as_array)
+        .expect("info's integrity rows");
+    assert!(
+        integrity.iter().any(|row| {
+            row.get("origin")
+                .and_then(Json::as_str)
+                .is_some_and(|origin| origin.ends_with("000005.jsonl:2"))
+        }),
+        "{integrity:?}"
+    );
+}

@@ -14,7 +14,7 @@ pub use error::Error;
 pub use link::{Link, PublishMode};
 pub use ownership::{
     Coordinated, Mode, coordinated_for_answer, coordinated_for_answer_with_state,
-    coordinated_until_answered, coordinated_until_answered_with_state,
+    coordinated_until_answered, coordinated_until_answered_with_state, preview_ownership,
 };
 pub use receipts::{Accepted, AttemptEvent};
 pub use synchronise::{
