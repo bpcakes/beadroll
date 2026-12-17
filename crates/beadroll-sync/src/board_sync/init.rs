@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use beadroll_core::board::{
     BOARD_FORMAT, BOARD_KIND_CURRENT, BoardManifest, board_store_id, is_valid_board_alias,
@@ -74,13 +75,13 @@ pub(super) fn preflight_board_args(
             "invalid board alias handle {handle:?}"
         ))));
     }
+    let registry = BoardRegistry::read_and_cleanup(settings)?;
     if let Some(alias) = alias {
         if !is_valid_board_alias(alias) {
             return Err(Error::Store(beadroll_store::Error::Config(format!(
                 "invalid board alias {alias:?}"
             ))));
         }
-        let registry = BoardRegistry::read_and_cleanup(settings)?;
         if registry.boards.contains_key(alias) {
             return Err(Error::Store(beadroll_store::Error::Config(format!(
                 "board alias {alias:?} is already registered"
@@ -192,7 +193,7 @@ fn push_initial_commit(
     let commit = link.build_board_commit(None, &tree, "init")?;
     match link.push_board_commit(&commit, None) {
         BoardPushResult::Ok => {
-            let _ = link.keep_published(&commit);
+            let _ = link.keep_published_board(&commit);
             Ok(commit)
         }
         BoardPushResult::Rejected => Err(Error::SyncConflict(format!(
@@ -278,18 +279,23 @@ pub fn init_board(
         last_sync: Some(utc_now(&settings.clock)),
         published_state: Some(PublishedState::empty_for(&binding)),
     };
-    let outcome = staged.install(
-        Arc::clone(&settings),
-        InstallRequest {
-            binding: &binding,
-            meta: &meta,
-            alias: alias_choice(req.alias.as_deref(), &probe.verified_remote),
-            alias_handle: req.alias_handle,
-            set_default: req.set_default,
-            deadline: effective_deadline,
-            cancel: settings.git.cancellation().map(Arc::as_ref),
-        },
-    )?;
+    // Once the remote board ref has been created, use a short uncancelled install budget so
+    // late interruption finishes local registration instead of leaving an unattached board.
+    let install_deadline = Deadline::after(Duration::from_secs(5));
+    let outcome = staged
+        .install(
+            Arc::clone(&settings),
+            InstallRequest {
+                binding: &binding,
+                meta: &meta,
+                alias: alias_choice(req.alias.as_deref(), &probe.verified_remote),
+                alias_handle: req.alias_handle,
+                set_default: req.set_default,
+                deadline: install_deadline,
+                cancel: None,
+            },
+        )
+        .map_err(|err| attach_created_board_hint(err, &binding.ref_name))?;
     match outcome {
         InstallOutcome::Installed { store, alias } => Ok(BoardInitOutcome {
             store,
@@ -300,5 +306,17 @@ pub fn init_board(
         InstallOutcome::RetainedStoreExists { dir, .. } => Err(Error::SyncConflict(format!(
             "unexpected retained board store {dir:?} matched freshly minted workspace"
         ))),
+    }
+}
+
+fn attach_created_board_hint(err: beadroll_store::Error, ref_name: &str) -> Error {
+    let hint = format!(
+        " ({ref_name} was already created on the remote; run `bead board join` to attach it)"
+    );
+    match err {
+        beadroll_store::Error::Config(msg) => {
+            Error::Store(beadroll_store::Error::Config(format!("{msg}{hint}")))
+        }
+        other => other.into(),
     }
 }

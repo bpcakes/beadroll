@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::io;
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 use beadroll_core::id::ReplicaId;
@@ -36,15 +37,7 @@ struct MergeWork<'a> {
     unflushed: Unflushed,
     remote_lines: BTreeMap<String, usize>,
     published_segments: BTreeMap<String, SegmentDigest>,
-    local_by_replica: BTreeMap<ReplicaId, BTreeMap<u32, String>>,
-}
-
-fn segment_sequence(path: &str) -> Option<u32> {
-    path.rsplit('/')
-        .next()?
-        .strip_suffix(".jsonl")?
-        .parse::<u32>()
-        .ok()
+    local_by_replica: BTreeMap<ReplicaId, BTreeMap<String, String>>,
 }
 
 fn fork_archive_path(stamp_ns: i128, target: &Path) -> Result<PathBuf, Error> {
@@ -69,51 +62,58 @@ fn fork_archive_path(stamp_ns: i128, target: &Path) -> Result<PathBuf, Error> {
     .into())
 }
 
+fn has_higher_segment(map: &BTreeMap<String, String>, file: &str) -> bool {
+    map.range::<str, _>((Bound::Excluded(file), Bound::Unbounded))
+        .next()
+        .is_some()
+}
+
 fn archive_foreign_suffix(
     link: &Link<'_>,
     replica: ReplicaId,
-    from_seq: u32,
+    from_file: &str,
     work: &mut MergeWork<'_>,
 ) -> Result<(), Error> {
     let ws = link.workspace();
-    let Some(seqs) = work.local_by_replica.get_mut(&replica) else {
+    let Some(files) = work.local_by_replica.get_mut(&replica) else {
         return Ok(());
     };
-    let higher: Vec<(u32, String)> = seqs
-        .range((from_seq.saturating_add(1))..)
-        .map(|(&seq, rel)| (seq, rel.clone()))
+    let higher: Vec<(String, String)> = files
+        .range::<str, _>((Bound::Excluded(from_file), Bound::Unbounded))
+        .map(|(file, rel)| (file.clone(), rel.clone()))
         .collect();
     if higher.is_empty() {
         return Ok(());
     }
     let stamp = ws.settings.clock.real_ns();
     // Archive and remove higher-numbered local segments in descending order BEFORE replacing
-    // `from_seq` so an interrupted fork merge stays restart-safe.
-    let mut parent_dir = None;
-    for (seq, rel) in higher.into_iter().rev() {
+    // `from_file` so an interrupted fork merge stays restart-safe.
+    let mut last_removed: Option<PathBuf> = None;
+    for (file, rel) in higher.into_iter().rev() {
         let path = ws.dir.join(&rel);
         if path.exists() {
             let bytes = read(&path)?;
             let archive = fork_archive_path(stamp, &path)?;
             write_atomic(&archive, &bytes, FileMode::Private, &ws.settings.failpoints)?;
-            std::fs::remove_file(&path).map_err(|err| IoError::at(&err, &path))?;
-            parent_dir = path.parent().map(Path::to_path_buf);
             work.acc.progress = MergeProgress::Merged;
+            std::fs::remove_file(&path).map_err(|err| IoError::at(&err, &path))?;
+            last_removed = Some(path);
             work.acc.forks.push(rel);
         }
-        seqs.remove(&seq);
+        files.remove(&file);
     }
-    if let Some(dir) = parent_dir {
-        flush_parent(&dir, &ws.settings.failpoints)?;
+    if let Some(removed_path) = last_removed {
+        flush_parent(&removed_path, &ws.settings.failpoints)?;
     }
     Ok(())
 }
 
 struct SegmentEntry<'a> {
     path: &'a str,
+    file: &'a str,
     replica: ReplicaId,
-    seq: u32,
     remote_oid: &'a Oid,
+    remote_has_higher: bool,
 }
 
 fn merge_one_segment(
@@ -126,9 +126,10 @@ fn merge_one_segment(
 ) -> Result<(), Error> {
     let SegmentEntry {
         path,
+        file,
         replica,
-        seq,
         remote_oid,
+        remote_has_higher,
     } = seg;
     let ws = link.workspace();
     let target = ws.dir.join(path);
@@ -166,6 +167,7 @@ fn merge_one_segment(
     work.remote_lines.insert(path.to_owned(), their_lines);
 
     let Some(ours) = ours_opt else {
+        work.acc.progress = MergeProgress::Merged;
         write_atomic_unflushed(
             &target,
             &theirs,
@@ -174,14 +176,21 @@ fn merge_one_segment(
         )?;
         link.memo().wrote(path, &target, &theirs, written_oid);
         work.acc.pulled += their_lines as i64;
-        work.acc.progress = MergeProgress::Merged;
         return Ok(());
     };
-    if theirs == ours || ours.starts_with(&theirs) {
+    if theirs == ours {
         return Ok(());
     }
-    if theirs.starts_with(&ours) {
+    let local_has_higher = work
+        .local_by_replica
+        .get(&replica)
+        .is_some_and(|files| has_higher_segment(files, file));
+    if ours.starts_with(&theirs) && !remote_has_higher {
+        return Ok(());
+    }
+    if theirs.starts_with(&ours) && !local_has_higher {
         let added = their_lines as i64 - newlines(&ours) as i64;
+        work.acc.progress = MergeProgress::Merged;
         match theirs.get(ours.len()..).filter(|_| !ours.is_empty()) {
             Some(more) => {
                 extend_segment(&target, more)?;
@@ -198,15 +207,15 @@ fn merge_one_segment(
             }
         }
         work.acc.pulled += added;
-        work.acc.progress = MergeProgress::Merged;
         return Ok(());
     }
     if replica == binding.replica {
         return Err(Error::JournalFork(OWN_BOARD_FORK.to_owned()));
     }
-    archive_foreign_suffix(link, replica, seq, work)?;
+    archive_foreign_suffix(link, replica, file, work)?;
     let archive = fork_archive_path(ws.settings.clock.real_ns(), &target)?;
     write_atomic(&archive, &ours, FileMode::Private, &ws.settings.failpoints)?;
+    work.acc.progress = MergeProgress::Merged;
     write_atomic_unflushed(
         &target,
         &theirs,
@@ -214,7 +223,6 @@ fn merge_one_segment(
         &ws.settings.failpoints,
     )?;
     link.memo().wrote(path, &target, &theirs, written_oid);
-    work.acc.progress = MergeProgress::Merged;
     work.acc.forks.push(path.to_owned());
     Ok(())
 }
@@ -228,23 +236,25 @@ pub(super) fn merge_board_segments(
 ) -> Result<BoardMergeResult, Error> {
     let ws = link.workspace();
     link.reload_memo();
-    let mut local_by_replica: BTreeMap<ReplicaId, BTreeMap<u32, String>> = BTreeMap::new();
+    let mut local_by_replica: BTreeMap<ReplicaId, BTreeMap<String, String>> = BTreeMap::new();
     for path in segment_files(ws)? {
+        ws.settings.git.check()?;
         let rel = relative(ws, &path);
         if let Some(parsed) = JournalPath::canonical(&rel)
             && parsed.kind == JournalOrder::Sequenced
         {
-            if repair_board_tail(&path, &ws.settings.clock, &ws.settings.failpoints)?
-                != BoardTail::Whole
-            {
-                acc.progress = MergeProgress::Merged;
+            match repair_board_tail(&path, &ws.settings.clock, &ws.settings.failpoints) {
+                Ok(BoardTail::Whole) => {}
+                Ok(_) => acc.progress = MergeProgress::Merged,
+                Err(err) => {
+                    acc.progress = MergeProgress::Merged;
+                    return Err(err.into());
+                }
             }
-            if let Some(seq) = segment_sequence(&rel) {
-                local_by_replica
-                    .entry(parsed.replica)
-                    .or_default()
-                    .insert(seq, rel);
-            }
+            local_by_replica
+                .entry(parsed.replica)
+                .or_default()
+                .insert(parsed.file.to_owned(), rel);
         }
     }
     let local = link.local_board_blobs(BlobUse::Comparison, binding.object_format)?;
@@ -256,7 +266,8 @@ pub(super) fn merge_board_segments(
             .filter_map(JournalPath::canonical)
             .filter(|parsed| parsed.kind == JournalOrder::Sequenced),
     )?;
-    let mut remote_by_replica: BTreeMap<ReplicaId, BTreeMap<u32, (&str, &Oid)>> = BTreeMap::new();
+    let mut remote_by_replica: BTreeMap<ReplicaId, BTreeMap<String, (&str, &Oid)>> =
+        BTreeMap::new();
     for entry in listing {
         let Ok(path) = std::str::from_utf8(&entry.path) else {
             continue;
@@ -265,12 +276,15 @@ pub(super) fn merge_board_segments(
             continue;
         };
         if parsed.kind == JournalOrder::Sequenced
-            && let Some(seq) = segment_sequence(path)
-        {
-            remote_by_replica
+            && remote_by_replica
                 .entry(parsed.replica)
                 .or_default()
-                .insert(seq, (path, &entry.oid));
+                .insert(parsed.file.to_owned(), (path, &entry.oid))
+                .is_some()
+        {
+            return Err(Error::RemoteDamaged(format!(
+                "duplicate canonical segment entry {path:?} in board tree at {tip}"
+            )));
         }
     }
     let mut work = MergeWork {
@@ -281,16 +295,20 @@ pub(super) fn merge_board_segments(
         local_by_replica,
     };
     for (replica, segments) in remote_by_replica {
-        for (seq, (path, remote_oid)) in segments {
+        ws.settings.git.check()?;
+        let mut iter = segments.into_iter().peekable();
+        while let Some((file, (path, remote_oid))) = iter.next() {
+            let remote_has_higher = iter.peek().is_some();
             merge_one_segment(
                 link,
                 tip,
                 binding,
                 SegmentEntry {
                     path,
+                    file: &file,
                     replica,
-                    seq,
                     remote_oid,
+                    remote_has_higher,
                 },
                 &local,
                 &mut work,

@@ -244,40 +244,44 @@ impl<'a> Link<'a> {
         }
         self.object_format = Some(wanted);
         ensure_bare_repo(&self.ws.settings.git, &self.git_dir, wanted)?;
-        let needs_verify = match &self.kind {
-            LinkKind::Board(board) => board.verified.is_none(),
-            LinkKind::Tracker { .. } => false,
-        };
-        if needs_verify {
-            let (remote_raw, expected_endpoint, ssh_command) = match &self.kind {
-                LinkKind::Board(board) => (
+        self.verify_board_endpoint()
+    }
+
+    pub(crate) fn verify_board_endpoint(&mut self) -> Result<(), Error> {
+        let (remote_raw, expected_endpoint, ssh_command) = match &mut self.kind {
+            LinkKind::Board(board) => {
+                let _ = board.verified.take();
+                (
                     board.remote_raw.clone(),
                     board.expected_endpoint.clone(),
                     board.ssh_command.clone(),
-                ),
-                LinkKind::Tracker { .. } => return Ok(()),
-            };
-            let verified = verify_detached_endpoint(
-                &self.ws.settings.git,
-                &self.git_dir,
-                OsStr::new(&remote_raw),
-                EndpointCheck::Pinned {
-                    expected_endpoint: &expected_endpoint,
-                },
-                ssh_command.as_deref().map(OsStr::new),
-            )
-            .map_err(|error| match error {
-                EndpointError::Git(git_err) if board_local_damage(&git_err.to_string()) => {
-                    self.damage(&git_err.to_string())
-                }
-                other => map_endpoint_error(other),
-            })?;
-            self.env = verified.env.clone();
-            self.remote_name = verified.remote_name().to_owned();
-            self.helpers = Helpers::new(&self.env);
-            if let LinkKind::Board(board) = &mut self.kind {
-                board.verified = Some(verified);
+                )
             }
+            LinkKind::Tracker { .. } => return Ok(()),
+        };
+        let verified = verify_detached_endpoint(
+            &self.ws.settings.git,
+            &self.git_dir,
+            OsStr::new(&remote_raw),
+            EndpointCheck::Pinned {
+                expected_endpoint: &expected_endpoint,
+            },
+            ssh_command.as_deref().map(OsStr::new),
+        )
+        .map_err(|error| match error {
+            EndpointError::Git(git_err) if board_local_damage(&git_err.to_string()) => {
+                self.damage(&git_err.to_string())
+            }
+            other => map_endpoint_error(other),
+        })?;
+        if self.env != verified.env {
+            self.helpers.stop();
+            self.env = verified.env.clone();
+            self.helpers = Helpers::new(&self.env);
+        }
+        self.remote_name = verified.remote_name().to_owned();
+        if let LinkKind::Board(board) = &mut self.kind {
+            board.verified = Some(verified);
         }
         Ok(())
     }
@@ -293,24 +297,30 @@ impl<'a> Link<'a> {
                 "{shown_ref} on {url} has no manifest; refusing to adopt it"
             )));
         };
-        let manifest = BoardManifest::parse(&bytes)
-            .map_err(|err| map_board_manifest_error(err, &shown_ref, &url))?;
-        match &policy {
-            BoardManifestPolicy::Discover { expected_kind } => {
-                manifest
-                    .validate_against(expected_kind, None, None)
-                    .map_err(|err| map_board_manifest_error(err, &shown_ref, &url))?;
+        let validated = BoardManifest::parse(&bytes).and_then(|manifest| {
+            match &policy {
+                BoardManifestPolicy::Discover { expected_kind } => {
+                    manifest.validate_against(expected_kind, None, None)?;
+                }
+                BoardManifestPolicy::Pinned {
+                    kind,
+                    workspace,
+                    prefix,
+                } => {
+                    manifest.validate_against(kind, Some(workspace), Some(prefix))?;
+                }
             }
-            BoardManifestPolicy::Pinned {
-                kind,
-                workspace,
-                prefix,
-            } => {
-                manifest
-                    .validate_against(kind, Some(workspace), Some(prefix))
-                    .map_err(|err| map_board_manifest_error(err, &shown_ref, &url))?;
+            Ok(manifest)
+        });
+        let manifest = match validated {
+            Ok(manifest) => manifest,
+            Err(err) => {
+                if let Some(mismatch) = self.mismatched_root(tip)? {
+                    return Err(self.damage(&mismatch));
+                }
+                return Err(map_board_manifest_error(err, &shown_ref, &url));
             }
-        }
+        };
         if let LinkKind::Board(board) = &mut self.kind {
             board.validated_manifest = Some((tip.clone(), manifest_oid, manifest));
         }
@@ -321,27 +331,19 @@ impl<'a> Link<'a> {
         let name = format!("{tip}:{MANIFEST}");
         let oid = match self.helpers.objects.header(&name) {
             Ok(header) if header.kind == ObjectKind::Blob => Some(header.oid),
-            Ok(_) => None,
+            Ok(header) => {
+                let actual = self.read_object(tip, &header.oid)?;
+                if !actual.matches_name() {
+                    return Err(self.damage(&format!(
+                        "{} {} does not hash to its name",
+                        actual.kind, header.oid
+                    )));
+                }
+                None
+            }
             Err(error) => {
                 allow_fallback(error)?;
-                let rev =
-                    self.run(&[OsStr::new("rev-parse"), "--verify".as_ref(), name.as_ref()])?;
-                if rev.success() {
-                    let oid = Self::parse_oid(&rev.stdout_text())?;
-                    match self.object_header(&oid, Some(tip))? {
-                        Some(header) if header.kind == ObjectKind::Blob => Some(oid),
-                        Some(_) => None,
-                        None => {
-                            return Err(self
-                                .damage(&format!("manifest blob {oid} is missing from sync.git")));
-                        }
-                    }
-                } else {
-                    match self.lost(tip, Some(&name), &rev)? {
-                        Some(lost) => return Err(self.damage(&lost)),
-                        None => None,
-                    }
-                }
+                self.fallback_manifest_blob_oid(tip, &name)?
             }
         };
         let Some(oid) = oid else {
@@ -355,6 +357,43 @@ impl<'a> Link<'a> {
                 self.url_text()
             ))),
         }
+    }
+
+    fn fallback_manifest_blob_oid(&self, tip: &Oid, name: &str) -> Result<Option<Oid>, Error> {
+        let ls = self.run(&[
+            OsStr::new("ls-tree"),
+            OsStr::new("-z"),
+            OsStr::new("--full-tree"),
+            tip.as_ref(),
+            OsStr::new("--"),
+            OsStr::new(MANIFEST),
+        ])?;
+        if !ls.success() {
+            return match self.lost(tip, Some(name), &ls)? {
+                Some(lost) => Err(self.damage(&lost)),
+                None => Ok(None),
+            };
+        }
+        if ls.stdout.is_empty() {
+            return match self.mismatched_root(tip)? {
+                Some(mismatch) => Err(self.damage(&mismatch)),
+                None => Ok(None),
+            };
+        }
+        let first = ls.stdout.split(|&b| b == 0).next().unwrap_or_default();
+        let Some(tab) = first.iter().position(|&b| b == b'\t') else {
+            return Err(self.damage("git ls-tree returned a malformed entry for manifest.json"));
+        };
+        let meta = std::str::from_utf8(&first[..tab])
+            .map_err(|_| self.damage("git ls-tree returned non-UTF-8 metadata"))?;
+        let mut parts = meta.split(' ');
+        let _mode = parts.next();
+        let kind = parts.next().unwrap_or_default();
+        let oid_str = parts.next().unwrap_or_default();
+        if kind != "blob" {
+            return Ok(None);
+        }
+        Ok(Some(Self::parse_oid(oid_str)?))
     }
 }
 

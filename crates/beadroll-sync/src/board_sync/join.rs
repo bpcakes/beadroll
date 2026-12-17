@@ -227,10 +227,9 @@ fn reattach_on_join(
             retained = updated;
             continue;
         }
-        let endpoint_changed = retained.remote != fetched.verified_remote
-            || retained.endpoint != fetched.verified_endpoint
-            || retained.ssh_command != req.ssh_command;
-        let rebind = (endpoint_changed || req.force == ForceMode::Force).then(|| ReattachRebind {
+        // Always refresh published_state from the verified staged remote snapshot even on
+        // same-endpoint reattachment (e.g. if the remote was restored from an older backup).
+        let rebind = Some(ReattachRebind {
             remote: &fetched.verified_remote,
             endpoint: &fetched.verified_endpoint,
             ssh_command: req.ssh_command.as_deref(),
@@ -261,6 +260,7 @@ fn reattach_on_join(
                         tip: pulled.tip,
                         warnings: Vec::new(),
                     }),
+                    Err(err) if err.interrupted() => Err(err),
                     Err(err) => {
                         let binding = store.initial_binding().clone();
                         Ok(BoardJoinOutcome {

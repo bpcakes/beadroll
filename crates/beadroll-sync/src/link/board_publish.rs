@@ -6,11 +6,11 @@ use beadroll_core::board::BoardManifest;
 use beadroll_core::published::{JournalPath, MANIFEST};
 use beadroll_core::text::strip;
 use beadroll_git::{
-    Ended, Env, KillScope, ObjectFormat, ObjectKind, Oid, PushOutcome, RootEntry, mktree_z_entry,
-    push_outcome, tree_mode_to_mktree,
+    Ended, Env, KillScope, ObjectFormat, ObjectKind, Oid, PushOutcome, RootEntry,
+    board_object_format_mismatch, mktree_z_entry, push_outcome, tree_mode_to_mktree,
 };
 use beadroll_store::{
-    Fired, SegmentDigest, hex_token, layout, relative, repair_board_tail, segment_files,
+    Fired, REMOTE_REF, SegmentDigest, hex_token, layout, relative, repair_board_tail, segment_files,
 };
 
 use super::Link;
@@ -80,15 +80,32 @@ pub(crate) enum BoardPushResult {
 impl Link<'_> {
     pub(crate) fn has_commit(&mut self, oid: &Oid) -> Result<bool, Error> {
         match self.helpers.objects.header(oid.as_str()) {
-            Ok(header) => Ok(header.kind == ObjectKind::Commit),
-            Err(error) => {
-                allow_fallback(error)?;
-                match self.object_header(oid, None)? {
-                    Some(header) => Ok(header.kind == ObjectKind::Commit),
-                    None => Ok(false),
-                }
+            Ok(header) if header.oid != *oid => {
+                return Err(self.damage(&format!("header OID mismatch for commit {oid}")));
             }
+            Ok(header) => return Ok(header.kind == ObjectKind::Commit),
+            Err(error) => allow_fallback(error)?,
         }
+        match self.object_header(oid, None)? {
+            Some(header) if header.oid != *oid => {
+                Err(self.damage(&format!("header OID mismatch for commit {oid}")))
+            }
+            Some(header) => Ok(header.kind == ObjectKind::Commit),
+            None => Ok(false),
+        }
+    }
+
+    pub(crate) fn remote_ref_tip(&self) -> Result<Option<Oid>, Error> {
+        let out = self.run(&[
+            OsStr::new("rev-parse"),
+            OsStr::new("--verify"),
+            OsStr::new("--quiet"),
+            OsStr::new(REMOTE_REF),
+        ])?;
+        if !out.success() {
+            return Ok(None);
+        }
+        Ok(Some(Self::parse_oid(&out.stdout_text())?))
     }
 
     pub(crate) fn is_ancestor(&mut self, ancestor: &Oid, descendant: &Oid) -> Result<bool, Error> {
@@ -347,6 +364,9 @@ impl Link<'_> {
             None => format!("--force-with-lease={}:", self.ref_name),
         };
         failpoints.hit("push.before");
+        if let Err(err) = self.verify_board_endpoint() {
+            return BoardPushResult::FailedBeforeStart(err);
+        }
         let mut started = false;
         let pushed = self
             .env
@@ -409,8 +429,7 @@ impl Link<'_> {
     }
 
     pub(crate) fn format_mismatch_hint(&self) -> Option<String> {
-        let lower = self.last_error.to_ascii_lowercase();
-        if lower.contains("object format") || lower.contains("hash algorithm") {
+        if board_object_format_mismatch(&self.last_error) {
             let suggested = match self.pinned_object_format() {
                 Some(ObjectFormat::Sha1) => "sha256",
                 Some(ObjectFormat::Sha256) => "sha1",

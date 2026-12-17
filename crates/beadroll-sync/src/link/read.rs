@@ -107,7 +107,7 @@ impl Link<'_> {
         )))
     }
 
-    fn mismatched_root(&self, tip: &Oid) -> Result<Option<String>, Error> {
+    pub(super) fn mismatched_root(&self, tip: &Oid) -> Result<Option<String>, Error> {
         self.mismatched_root_bounded(tip, MAX_TREE_RAW_BYTES)
     }
 
@@ -311,7 +311,7 @@ impl Link<'_> {
         Error::RemoteDamaged(message)
     }
 
-    fn read_object(&self, tip: &Oid, oid: &Oid) -> Result<Object, Error> {
+    pub(super) fn read_object(&self, tip: &Oid, oid: &Oid) -> Result<Object, Error> {
         let kind_args = [OsStr::new("cat-file"), OsStr::new("-t"), oid.as_ref()];
         let kind_out = self.read_from_tip(tip, Some(oid), &kind_args)?;
         let kind = ObjectKind::parse(&kind_out.stdout_text()).ok_or_else(|| {

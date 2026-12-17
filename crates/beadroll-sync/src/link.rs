@@ -267,6 +267,7 @@ impl<'a> Link<'a> {
         if let LinkKind::Board(board) = &mut self.kind {
             // Release the private remote guard BEFORE renaming sync.git aside.
             let _ = board.verified.take();
+            board.validated_manifest = None;
         }
     }
 

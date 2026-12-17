@@ -77,6 +77,7 @@ pub(super) struct KnownObjects {
     board_manifest_count: usize,
     board_events_count: usize,
     board_reserved_invalid: bool,
+    board_events_invalid: bool,
 }
 
 impl KnownObjects {
@@ -143,11 +144,15 @@ impl KnownObjects {
                         Some(JournalPath::Canonical(parsed))
                             if parsed.kind == JournalOrder::Sequenced =>
                         {
+                            if !matches!(entry.mode, REGULAR_BLOB | 0o100755) {
+                                self.board_events_invalid = true;
+                            }
                             let listed = ListedEntry {
                                 oid: entry.oid.clone(),
                                 mode: entry.mode,
                             };
                             if self.listed.insert(path.to_owned(), listed).is_some() {
+                                self.board_events_invalid = true;
                                 non_canonical = true;
                             }
                         }
@@ -222,6 +227,7 @@ impl KnownObjects {
         self.board_manifest_count == 1
             && self.board_events_count <= 1
             && !self.board_reserved_invalid
+            && !self.board_events_invalid
     }
 
     pub(super) fn board_extras(&self) -> &[RootEntry] {
@@ -279,6 +285,7 @@ impl KnownObjects {
         self.board_manifest_count = 0;
         self.board_events_count = 0;
         self.board_reserved_invalid = false;
+        self.board_events_invalid = false;
         self.forget_trees();
     }
 

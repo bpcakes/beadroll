@@ -153,10 +153,7 @@ fn binding_drifted(current: &BoardBinding, observed: &BoardBinding) -> bool {
 
 enum RebindStep {
     Committed(BoardRebindOutcome),
-    Retry {
-        store: Option<Box<BoardStore>>,
-        observed: BoardBinding,
-    },
+    Retry(BoardBinding),
 }
 
 fn verify_and_commit_rebind(
@@ -178,24 +175,17 @@ fn verify_and_commit_rebind(
         ))));
     };
     if entry.dir != store.dir_name() || entry.generation != observed.generation {
-        let (new_dir, new_gen) = (entry.dir.clone(), entry.generation.clone());
-        drop(reg_lock);
-        let reopened = BoardStore::open(Arc::clone(settings), &new_dir, &new_gen)?;
-        let next_observed = reopened.initial_binding().clone();
-        return Ok(RebindStep::Retry {
-            store: Some(Box::new(reopened)),
-            observed: next_observed,
-        });
+        return Err(Error::Store(beadroll_store::Error::NotJoined(format!(
+            "board alias {:?} now refers to a different board store",
+            req.alias
+        ))));
     }
 
     let store_deadline = effective_deadline.min(Deadline::after(REBIND_STORE_LOCK_TIMEOUT));
     let mut transport_lock = store.lock_transport(store_deadline, cancel)?;
     let current = transport_lock.binding().clone();
     if binding_drifted(&current, observed) {
-        return Ok(RebindStep::Retry {
-            store: None,
-            observed: current,
-        });
+        return Ok(RebindStep::Retry(current));
     }
 
     // Verify inside the store's actual sync.git under transport.lock BEFORE acquiring ws.lock.
@@ -216,10 +206,7 @@ fn verify_and_commit_rebind(
     let mut ws_lock = store.lock_ws(store_deadline, cancel)?;
     let ws_current = ws_lock.binding().clone();
     if binding_drifted(&ws_current, observed) {
-        return Ok(RebindStep::Retry {
-            store: None,
-            observed: ws_current,
-        });
+        return Ok(RebindStep::Retry(ws_current));
     }
 
     let next_epoch = ws_current.binding_epoch.checked_add(1).ok_or_else(|| {
@@ -257,7 +244,7 @@ pub fn rebind_board(
         validate_board_ssh_command(cmd)?;
     }
     let effective_deadline = req.lock_deadline.min(settings.git.deadline());
-    let mut store = BoardStore::open_alias(Arc::clone(&settings), &req.alias)?;
+    let store = BoardStore::open_alias(Arc::clone(&settings), &req.alias)?;
     let mut observed = store.initial_binding().clone();
 
     for _ in 0..MAX_REBIND_RETRIES {
@@ -283,15 +270,7 @@ pub fn rebind_board(
             effective_deadline,
         )? {
             RebindStep::Committed(outcome) => return Ok(outcome),
-            RebindStep::Retry {
-                store: reopened,
-                observed: next,
-            } => {
-                if let Some(next_store) = reopened {
-                    store = *next_store;
-                }
-                observed = next;
-            }
+            RebindStep::Retry(next) => observed = next,
         }
     }
 

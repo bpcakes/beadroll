@@ -69,11 +69,12 @@ pub struct BoardPullOutcome<S> {
     pub rebuilt: Option<String>,
     pub binding: BoardBinding,
     pub state: S,
+    seeded: SeededTip,
 }
 
 impl<S> BoardPullOutcome<S> {
     pub fn seeded_tip(&self) -> SeededTip {
-        SeededTip::from_binding(&self.binding, self.tip.clone())
+        self.seeded.clone()
     }
 }
 
@@ -109,8 +110,14 @@ pub(super) fn reconcile_uncertain_push(
         Err(beadroll_store::Error::Config(_)) => return Ok(ReconciledUncertain::Stale),
         Err(err) => return Err(err.into()),
     };
+    let valid_lease = existing
+        .fetched_tip
+        .as_ref()
+        .is_some_and(|lease| lease.format() == binding.object_format);
     if existing.binding_epoch != binding.binding_epoch
         || existing.endpoint != binding.endpoint
+        || existing.commit_oid.format() != binding.object_format
+        || !valid_lease
         || !existing.commit_published.matches_binding(binding)
     {
         return Ok(ReconciledUncertain::Stale);
@@ -172,6 +179,11 @@ pub fn pull_board<V: BoardValidator>(
             &mut acc,
         ) {
             Ok((tip, uncertain, state)) => {
+                // Keep packfiles bounded on read-only machines once ws.lock is released.
+                if acc.progress == MergeProgress::Merged && link.env().check().is_ok() {
+                    let _ = link.maintain();
+                }
+                let seeded = SeededTip::from_binding(&binding, tip.clone());
                 return Ok(BoardPullOutcome {
                     tip,
                     pulled: acc.pulled,
@@ -181,6 +193,7 @@ pub fn pull_board<V: BoardValidator>(
                     rebuilt: link.rebuilt.clone(),
                     binding,
                     state,
+                    seeded,
                 });
             }
             Err(error) if rebuild.consume_for_damage(&error) => {
@@ -238,5 +251,6 @@ fn pull_board_once<V: BoardValidator>(
         validated_state =
             validator.validate_after_merge(&ws_lock, SyncDirection::PullOnly, acc.progress)?;
     }
+    store.workspace().settings.git.check()?;
     Ok((tip, uncertain, validated_state))
 }

@@ -50,6 +50,8 @@ mod tests;
 #[cfg(test)]
 mod tests_formats;
 #[cfg(test)]
+mod tests_hardening;
+#[cfg(test)]
 mod tests_races;
 #[cfg(test)]
 mod tests_recovery;

@@ -248,6 +248,28 @@ impl Link<'_> {
             _ => Ok(()),
         }
     }
+
+    pub(crate) fn keep_published_board(&mut self, commit: &Oid) -> Result<(), Error> {
+        match self
+            .helpers
+            .refs
+            .apply(&[format!("update {REMOTE_REF} {commit}")])
+        {
+            Ok(()) => return Ok(()),
+            Err(error) => allow_fallback(error)?,
+        }
+        let args = [
+            OsStr::new("update-ref"),
+            REMOTE_REF.as_ref(),
+            commit.as_ref(),
+        ];
+        let out = self.run(&args)?;
+        if out.success() {
+            Ok(())
+        } else {
+            Err(out.failed(&args).into())
+        }
+    }
 }
 
 fn parse_hashes(printed: &str, paths: usize) -> Result<Vec<Oid>, Error> {

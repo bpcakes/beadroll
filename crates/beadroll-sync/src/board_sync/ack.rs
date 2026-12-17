@@ -66,7 +66,11 @@ pub(super) fn finish_push_ok<S>(
         ready,
         attempt,
     } = ctx;
-    let _ = link.keep_published(&ready.commit_oid);
+    if let Err(err) = link.keep_published_board(&ready.commit_oid) {
+        acc.warnings.push(format!(
+            "push was accepted by remote, but updating local refs/beads/remote failed: {err}"
+        ));
+    }
     if let Err(err) = acknowledge_push_ok(store, binding, &ready.commit_published) {
         acc.warnings.push(format!(
             "push was accepted by remote, but updating local board metadata failed: {err}"
@@ -74,7 +78,15 @@ pub(super) fn finish_push_ok<S>(
     }
     // `acknowledge_push_ok` has already released `ws.lock`; `maintain()` runs solely under `transport.lock`.
     let repacked = if link.env().check().is_ok() {
-        link.maintain().unwrap_or(false)
+        match link.maintain() {
+            Ok(repacked) => repacked,
+            Err(err) => {
+                acc.warnings.push(format!(
+                    "push was accepted by remote, but local sync.git maintenance failed: {err}"
+                ));
+                false
+            }
+        }
     } else {
         false
     };

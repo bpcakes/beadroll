@@ -398,6 +398,7 @@ fn prepare_round<V: BoardValidator>(
                 published_state: Some(merge.published_state),
             };
             ws_lock.write_meta(&meta)?;
+            store.workspace().settings.git.check()?;
             Ok(Step2Plan::NothingToPublish {
                 tip: round_tip.into_oid(),
             })
@@ -434,7 +435,7 @@ fn fetch_or_use_seeded(
     if let Some(seed) = seeded {
         link.prepare_board_repository()?;
         let seed_tip = seed.tip().clone();
-        if link.has_commit(&seed_tip)? {
+        if link.remote_ref_tip()? == Some(seed_tip.clone()) && link.has_commit(&seed_tip)? {
             match link.check_board_manifest(&seed_tip) {
                 Ok(()) => return Ok(RoundTip::Seeded(seed_tip)),
                 Err(err) if matches!(err, Error::SyncRepoDamaged(_)) || err.interrupted() => {

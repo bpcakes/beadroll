@@ -366,5 +366,16 @@ fn read_whole(file: &File, tmp: &Path, limits: &Limits) -> Result<Vec<u8>, Error
     Ok(data)
 }
 
+pub(super) fn timeout_command(args: &[OsString]) -> String {
+    let mut i = 0;
+    while args.get(i).is_some_and(|a| a == "-c") {
+        i += 2;
+    }
+    args.get(i)
+        .or_else(|| args.first())
+        .map(|a| a.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests;
