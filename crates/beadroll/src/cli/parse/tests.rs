@@ -51,7 +51,7 @@ fn texts(namespace: &Namespace, dest: &str) -> Vec<String> {
 fn the_table_builds_a_command_line_clap_accepts() {
     command(None).debug_assert();
     command(Some(40)).debug_assert();
-    strict_command().debug_assert();
+    strict_command(&[]).debug_assert();
     for spec in &COMMANDS {
         for arg in spec.args {
             let list = matches!(arg.nargs, Nargs::ZeroOrMore | Nargs::OneOrMore)
@@ -62,6 +62,39 @@ fn the_table_builds_a_command_line_clap_accepts() {
                 arg.dest
             );
         }
+    }
+}
+
+#[test]
+fn an_exact_leading_name_builds_only_its_command_and_keeps_the_same_matches() {
+    let mut full = strict_command(&[]);
+    for spec in &COMMANDS {
+        let name = spec.id.as_str();
+        let args = os_args(&[name, "--json"]);
+        let mut selected = strict_command(&args);
+        assert_eq!(selected.get_subcommands().count(), 1);
+        let parse = |root: &mut Command| {
+            root.try_get_matches_from_mut(["bead", name, "--json"])
+                .map(|mut matches| (globals_from(&matches), matches.remove_subcommand()))
+                .map_err(|error| error.to_string())
+        };
+        assert_eq!(parse(&mut selected), parse(&mut full), "{name}");
+    }
+}
+
+#[test]
+fn leading_options_and_unknown_names_keep_all_commands_for_root_diagnostics() {
+    for args in [
+        Vec::new(),
+        os_args(&["--json", "show"]),
+        os_args(&["--actor", "list", "show"]),
+        os_args(&["sho"]),
+        vec![OsString::from_vec(vec![0xff])],
+    ] {
+        assert_eq!(
+            strict_command(&args).get_subcommands().count(),
+            COMMANDS.len()
+        );
     }
 }
 

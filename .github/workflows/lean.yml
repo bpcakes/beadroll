@@ -3,6 +3,8 @@ name: Lean
 on:
   pull_request:
     paths:
+      - crates/beadroll/src/cli/parse.rs
+      - crates/beadroll/src/cli/spec.rs
       - .github/workflows/lean.yml
       - proofs/**
       - crates/beadroll-core/src/event/envelope.rs

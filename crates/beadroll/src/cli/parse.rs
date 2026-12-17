@@ -144,17 +144,22 @@ enum Matching {
 }
 
 pub(crate) fn command(width: Option<usize>) -> Command {
-    build_command(width, Matching::Native)
+    build_command(width, Matching::Native, &COMMANDS)
 }
 
-fn strict_command() -> Command {
-    build_command(None, Matching::ExactGlobals)
+fn strict_command(args: &[OsString]) -> Command {
+    // Only an exact leading name rules out sibling commands and root suggestions.
+    let selected = args.first().and_then(|word| find(word.to_str()?));
+    let specs = selected.map_or(&COMMANDS[..], std::slice::from_ref);
+    build_command(None, Matching::ExactGlobals, specs)
 }
 
-fn build_command(width: Option<usize>, matching: Matching) -> Command {
-    let subcommands = COMMANDS
-        .iter()
-        .map(|spec| subcommand(spec, width, matching));
+fn build_command(
+    width: Option<usize>,
+    matching: Matching,
+    specs: &'static [CommandSpec],
+) -> Command {
+    let subcommands = specs.iter().map(|spec| subcommand(spec, width, matching));
     let globals = GLOBAL.iter().map(global_arg);
     let mut command = settings(Command::new("bead"), width, matching)
         .about(DESCRIPTION)
@@ -329,7 +334,7 @@ fn default(spec: &ArgSpec) -> Value {
 }
 
 pub(crate) fn parse(args: &[OsString]) -> Parsed {
-    let mut root = strict_command();
+    let mut root = strict_command(args);
     let argv: Vec<OsString> = std::iter::once(OsString::from("bead"))
         .chain(args.iter().cloned())
         .collect();
