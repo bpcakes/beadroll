@@ -5,7 +5,6 @@ use crate::id::EventId;
 
 use super::claim::Ended;
 
-#[inline]
 fn pass(bytes: &[u8], start: u8) -> u64 {
     let mut hasher = DefaultHasher::new();
     hasher.write_u8(start);
@@ -35,7 +34,7 @@ fn sum_bytes(bytes: &[u8]) -> [u8; 16] {
 pub struct ContentSum([u8; 16]);
 
 impl ContentSum {
-    pub fn passes(bytes: &[u8]) -> [impl Fn() -> u64 + Copy + '_; 2] {
+    pub fn passes(bytes: &[u8]) -> [impl Fn() -> u64 + Copy + Send + Sync + '_; 2] {
         [0, 1].map(|start| move || pass(bytes, start))
     }
 
