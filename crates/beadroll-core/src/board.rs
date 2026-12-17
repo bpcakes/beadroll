@@ -1,8 +1,49 @@
+pub mod ancestry;
+mod apply;
+pub mod awaiting;
+pub mod digest;
+pub mod event;
+pub mod grammar;
+pub mod journal;
 pub mod manifest;
+mod parse;
+pub mod snapshot;
+pub mod state;
 
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod tests_awaiting;
+#[cfg(test)]
+mod tests_replay;
+
+pub use ancestry::{BoardAncestry, BoardChainId, PlacedEvent, PlacedKind};
+pub use awaiting::{
+    ActionableSummary, ActionableTag, AwaitOpKind, AwaitOpRecord, AwaitTag, HandoffKind,
+    ThreadAwaiting, recompute_awaiting,
+};
+pub use digest::Digest128;
+pub use event::{
+    ActorMeta, AwaitAnswerKind, BoardDiagnostic, BoardEvent, BoardOp, ClearAwaiting,
+    DEFAULT_THREAD_KIND, EncodeError, MessageAwaitDelta, RetractState, ThreadAwaitDelta,
+    ThreadStatus, TroubleKind, encode_board_event,
+};
+pub use grammar::{
+    BOARD_MAX_BODY_BYTES, BOARD_MAX_CHANNEL_BYTES, BOARD_MAX_DEPS, BOARD_MAX_EVENT_BYTES,
+    BOARD_MAX_REASON_BYTES, BOARD_MAX_REQUESTED_HANDLES, IdLookupError, REPLY_SHORT_ID_MIN_LEN,
+    ShortIdTable, THREAD_SHORT_ID_MIN_LEN, TargetError, TargetMatch, extract_mentions,
+    is_lower_b36, is_valid_board_channel, is_valid_board_mention, looks_like_reply_id,
+    looks_like_thread_id, short_id_digest,
+};
+pub use journal::BoardJournal;
 pub use manifest::{
     BOARD_FORMAT, BOARD_KIND_CURRENT, BOARD_KIND_DRAFT, BOARD_KIND_FROZEN, BoardManifest,
     BoardManifestError, DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF, board_store_id,
     is_valid_board_alias, is_valid_board_handle, is_valid_board_kind, is_valid_board_prefix,
     is_valid_board_ref, is_valid_board_workspace,
+};
+pub use snapshot::BOARD_PROJECTION_ENCODING;
+pub use state::{
+    BoardCauses, BoardMessage, BoardProjection, BoardThread, KindHead, PendingItem, RetractHead,
+    StatusHead, kind_rank,
 };

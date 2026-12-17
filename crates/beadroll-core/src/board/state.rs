@@ -1,0 +1,394 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::ancestry::BoardAncestry;
+use super::awaiting::{ActionableSummary, AwaitOpRecord, ThreadAwaiting, recompute_awaiting};
+use super::digest::Digest128;
+use super::event::{ActorMeta, BoardDiagnostic, DEFAULT_THREAD_KIND, RetractState, ThreadStatus};
+use super::grammar::{
+    IdLookupError, REPLY_SHORT_ID_MIN_LEN, ShortIdTable, THREAD_SHORT_ID_MIN_LEN, TargetError,
+    TargetMatch, is_valid_board_channel, looks_like_reply_id, looks_like_thread_id,
+};
+use crate::id::{EventId, ReplicaId};
+use crate::state::IdMap;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusHead {
+    pub status: ThreadStatus,
+    pub reason: Option<String>,
+    pub by: String,
+    pub at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KindHead {
+    pub kind: String,
+    pub by: String,
+    pub at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetractHead {
+    pub state: RetractState,
+    pub reason: Option<String>,
+    pub by: String,
+    pub at_ms: u64,
+}
+
+impl RetractHead {
+    pub const fn is_retracted(&self) -> bool {
+        self.state.is_retracted()
+    }
+}
+
+pub fn kind_rank(kind: &str) -> u8 {
+    match kind {
+        "blocker" => 0,
+        "approval" => 1,
+        "decision" => 2,
+        "question" => 3,
+        _ => 4,
+    }
+}
+
+pub(crate) fn apply_register<H>(
+    heads: &mut IdMap<H>,
+    new_id: EventId,
+    head: H,
+    ancestry: &BoardAncestry,
+) {
+    if heads
+        .iter()
+        .any(|(&existing, _)| ancestry.reaches_or_eq(existing, new_id))
+    {
+        return;
+    }
+    heads.retain(|&existing, _| !ancestry.reaches(new_id, existing));
+    heads.insert(new_id, head);
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoardMessage {
+    pub uid: EventId,
+    pub thread_uid: EventId,
+    pub reply_to: Option<EventId>,
+    pub actor: ActorMeta,
+    pub at_ms: u64,
+    pub body: String,
+    pub mentions: Vec<String>,
+    pub retract_heads: IdMap<RetractHead>,
+}
+
+impl BoardMessage {
+    pub fn is_root(&self) -> bool {
+        self.uid == self.thread_uid
+    }
+
+    pub fn retract_winner(&self) -> Option<(EventId, &RetractHead)> {
+        self.retract_heads.last().map(|(&id, head)| (id, head))
+    }
+
+    pub fn is_retracted(&self) -> bool {
+        self.retract_winner()
+            .is_some_and(|(_, head)| head.is_retracted())
+    }
+
+    pub fn visible_body(&self) -> Option<&str> {
+        (!self.is_retracted()).then_some(self.body.as_str())
+    }
+
+    pub fn visible_mentions(&self) -> &[String] {
+        if self.is_retracted() {
+            &[]
+        } else {
+            &self.mentions
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoardThread {
+    pub uid: EventId,
+    pub channel: String,
+    pub message_order: Vec<EventId>,
+    pub had_branch: bool,
+    pub status_heads: IdMap<StatusHead>,
+    pub kind_heads: IdMap<KindHead>,
+    pub awaiting: ThreadAwaiting,
+    pub await_ops: Vec<AwaitOpRecord>,
+}
+
+impl BoardThread {
+    pub fn status_winner(&self) -> Option<(EventId, &StatusHead)> {
+        self.status_heads.last().map(|(&id, head)| (id, head))
+    }
+
+    pub fn status(&self) -> ThreadStatus {
+        self.status_winner()
+            .map_or(ThreadStatus::Open, |(_, head)| head.status)
+    }
+
+    pub fn kind_winner(&self) -> Option<(EventId, &KindHead)> {
+        self.kind_heads.last().map(|(&id, head)| (id, head))
+    }
+
+    pub fn kind(&self) -> &str {
+        self.kind_winner()
+            .map_or(DEFAULT_THREAD_KIND, |(_, head)| head.kind.as_str())
+    }
+
+    pub fn kind_rank(&self) -> u8 {
+        kind_rank(self.kind())
+    }
+
+    pub fn recompute_awaiting(
+        &mut self,
+        messages: &BTreeMap<EventId, BoardMessage>,
+        ancestry: &BoardAncestry,
+    ) {
+        let retracted: BTreeSet<EventId> = self
+            .message_order
+            .iter()
+            .copied()
+            .filter(|uid| messages.get(uid).is_some_and(BoardMessage::is_retracted))
+            .collect();
+        self.awaiting = recompute_awaiting(&self.await_ops, &retracted, ancestry);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoardCauses {
+    pub frontier: Vec<EventId>,
+    pub predecessor: Option<EventId>,
+    pub predecessor_placed: bool,
+    pub has_chain_break: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingItem {
+    pub thread_uid: EventId,
+    pub kind: String,
+    pub kind_rank: u8,
+    pub earliest_at_ms: u64,
+    pub actionable: ActionableSummary,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoardProjection {
+    pub(crate) ancestry: BoardAncestry,
+    pub(crate) history_digest: Digest128,
+    pub(crate) pending: Vec<EventId>,
+    pub(crate) replica_last: BTreeMap<ReplicaId, EventId>,
+    pub(crate) chain_breaks: BTreeMap<ReplicaId, Vec<EventId>>,
+    pub(crate) threads: BTreeMap<EventId, BoardThread>,
+    pub(crate) messages: BTreeMap<EventId, BoardMessage>,
+    pub(crate) diagnostics: Vec<BoardDiagnostic>,
+    pub(crate) thread_ids: ShortIdTable,
+    pub(crate) reply_ids: ShortIdTable,
+}
+
+impl BoardProjection {
+    pub fn ancestry(&self) -> &BoardAncestry {
+        &self.ancestry
+    }
+
+    pub fn history_digest(&self) -> Digest128 {
+        self.history_digest
+    }
+
+    pub fn placed_frontier(&self) -> &[EventId] {
+        self.ancestry.placed_frontier()
+    }
+
+    pub fn pending(&self) -> &[EventId] {
+        &self.pending
+    }
+
+    pub fn replica_last(&self) -> &BTreeMap<ReplicaId, EventId> {
+        &self.replica_last
+    }
+
+    pub fn chain_breaks(&self) -> &BTreeMap<ReplicaId, Vec<EventId>> {
+        &self.chain_breaks
+    }
+
+    pub fn has_chain_break(&self, replica: ReplicaId) -> bool {
+        self.chain_breaks
+            .get(&replica)
+            .is_some_and(|breaks| !breaks.is_empty())
+    }
+
+    pub fn causes_for(&self, replica: ReplicaId) -> BoardCauses {
+        let predecessor = self.replica_last.get(&replica).copied();
+        let predecessor_placed = predecessor.is_none_or(|id| self.ancestry.contains(id));
+        BoardCauses {
+            frontier: self.ancestry.placed_frontier().to_vec(),
+            predecessor,
+            predecessor_placed,
+            has_chain_break: self.has_chain_break(replica),
+        }
+    }
+
+    pub fn threads(&self) -> &BTreeMap<EventId, BoardThread> {
+        &self.threads
+    }
+
+    pub fn thread(&self, uid: EventId) -> Option<&BoardThread> {
+        self.threads.get(&uid)
+    }
+
+    pub fn messages(&self) -> &BTreeMap<EventId, BoardMessage> {
+        &self.messages
+    }
+
+    pub fn message(&self, uid: EventId) -> Option<&BoardMessage> {
+        self.messages.get(&uid)
+    }
+
+    pub fn diagnostics(&self) -> &[BoardDiagnostic] {
+        &self.diagnostics
+    }
+
+    pub fn root_retracted(&self, thread_uid: EventId) -> bool {
+        self.messages
+            .get(&thread_uid)
+            .is_some_and(BoardMessage::is_retracted)
+    }
+
+    pub fn actionable_for(&self, thread_uid: EventId, handle: &str) -> ActionableSummary {
+        if self.root_retracted(thread_uid) {
+            return ActionableSummary::default();
+        }
+        self.threads
+            .get(&thread_uid)
+            .map_or_else(ActionableSummary::default, |thread| {
+                thread.awaiting.actionable_for(handle)
+            })
+    }
+
+    pub fn pending_for(&self, handle: &str) -> Vec<PendingItem> {
+        let mut items = Vec::new();
+        for (&thread_uid, thread) in &self.threads {
+            if self.root_retracted(thread_uid) {
+                continue;
+            }
+            let actionable = thread.awaiting.actionable_for(handle);
+            let Some(earliest_at_ms) = actionable.earliest_at_ms else {
+                continue;
+            };
+            items.push(PendingItem {
+                thread_uid,
+                kind: thread.kind().to_owned(),
+                kind_rank: thread.kind_rank(),
+                earliest_at_ms,
+                actionable,
+            });
+        }
+        items.sort_unstable_by(|a, b| {
+            a.kind_rank
+                .cmp(&b.kind_rank)
+                .then_with(|| a.earliest_at_ms.cmp(&b.earliest_at_ms))
+                .then_with(|| a.thread_uid.cmp(&b.thread_uid))
+        });
+        items
+    }
+
+    pub fn thread_short_id(&self, prefix: &str, uid: EventId) -> Option<String> {
+        self.thread_ids.format_with(prefix, uid)
+    }
+
+    pub fn reply_short_id(&self, uid: EventId) -> Option<String> {
+        self.reply_ids.format_with("m", uid)
+    }
+
+    pub fn message_short_id(&self, prefix: &str, uid: EventId) -> Option<String> {
+        let msg = self.messages.get(&uid)?;
+        if msg.is_root() {
+            self.thread_short_id(prefix, uid)
+        } else {
+            self.reply_short_id(uid)
+        }
+    }
+
+    pub fn resolve_thread_id(&self, prefix: &str, input: &str) -> Result<EventId, IdLookupError> {
+        self.thread_ids.resolve_prefixed(prefix, input)
+    }
+
+    pub fn resolve_message_id(&self, prefix: &str, input: &str) -> Result<EventId, IdLookupError> {
+        if let Some(uid) = EventId::parse(input) {
+            return self
+                .messages
+                .contains_key(&uid)
+                .then_some(uid)
+                .ok_or(IdLookupError::NotFound);
+        }
+        if looks_like_reply_id(input) {
+            return self.reply_ids.resolve_prefixed("m", input);
+        }
+        self.thread_ids.resolve_prefixed(prefix, input)
+    }
+
+    pub fn known_channels(&self) -> BTreeSet<&str> {
+        self.threads
+            .values()
+            .map(|thread| thread.channel.as_str())
+            .collect()
+    }
+
+    pub fn visible_channels(&self) -> BTreeSet<&str> {
+        self.threads
+            .values()
+            .filter(|thread| !self.root_retracted(thread.uid))
+            .map(|thread| thread.channel.as_str())
+            .collect()
+    }
+
+    pub fn resolve_target(&self, prefix: &str, input: &str) -> Result<TargetMatch, TargetError> {
+        if input.contains('/') {
+            return if is_valid_board_channel(input) {
+                Ok(TargetMatch::Channel(input.to_owned()))
+            } else {
+                Err(TargetError::InvalidChannel)
+            };
+        }
+        let thread_match = match self.resolve_thread_id(prefix, input) {
+            Ok(uid) => Some(uid),
+            Err(IdLookupError::NotFound) => None,
+            Err(IdLookupError::Ambiguous(ids)) => return Err(TargetError::AmbiguousId(ids)),
+        };
+        let is_known_channel = self.threads.values().any(|thread| thread.channel == input);
+        match (thread_match, is_known_channel) {
+            (Some(thread), true) => Err(TargetError::AmbiguousTarget {
+                thread,
+                channel: input.to_owned(),
+            }),
+            (Some(thread), false) => Ok(TargetMatch::Thread(thread)),
+            (None, true) => Ok(TargetMatch::Channel(input.to_owned())),
+            (None, false) => {
+                if looks_like_thread_id(prefix, input) {
+                    Err(TargetError::ThreadNotFound)
+                } else if is_valid_board_channel(input) {
+                    Ok(TargetMatch::Channel(input.to_owned()))
+                } else {
+                    Err(TargetError::InvalidChannel)
+                }
+            }
+        }
+    }
+
+    pub(crate) fn rebuild_short_ids(&mut self) {
+        self.thread_ids =
+            ShortIdTable::build(self.threads.keys().copied(), THREAD_SHORT_ID_MIN_LEN);
+        self.reply_ids = ShortIdTable::build(
+            self.messages
+                .values()
+                .filter(|msg| !msg.is_root())
+                .map(|msg| msg.uid),
+            REPLY_SHORT_ID_MIN_LEN,
+        );
+    }
+}
+
+const _: () = {
+    const fn shareable<T: Send + Sync>() {}
+    shareable::<BoardProjection>();
+};

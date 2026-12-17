@@ -9,13 +9,14 @@ use beadroll_core::json::{self, Value};
 use beadroll_git::IoError;
 use rustix::fs::{Mode, OFlags};
 
+pub use beadroll_core::board::BOARD_MAX_EVENT_BYTES;
+
 use super::paths;
 use crate::error::Error;
 use crate::failpoint::Failpoints;
 use crate::fs::{flush_atomic, flush_parent, fsync, rename_atomic};
 use crate::settings::Clock;
 
-pub const BOARD_MAX_EVENT_BYTES: usize = 262_144;
 const SCAN_CHUNK: usize = 65_536;
 const MAX_TORN_SUFFIX_TRIES: u32 = 1024;
 
