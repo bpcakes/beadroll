@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use content::Digest;
+use content::{Digest, Digester};
 use event::{Admitted, Shared, Source};
 use indexmap::IndexMap;
 
@@ -28,7 +28,8 @@ pub use event::Event;
 pub(crate) use event::Rest;
 pub use read::{
     AttemptEnvelopes, AttemptLine, LegacyDigester, LegacyRecordKind, LegacyRecordMatch,
-    attempt_envelopes, classify_attempt_line, is_retained_segment_line, read_attempt, read_segment,
+    PreparedSegment, SegmentParser, attempt_envelopes, classify_attempt_line,
+    is_retained_segment_line, read_attempt, read_segment,
 };
 pub use settled::SettledJournal;
 
@@ -67,6 +68,7 @@ pub struct Journal {
     counter: u64,
     settled: bool,
     shared: Shared,
+    segment_keys: Option<Arc<Digester>>,
     last_source: Option<Arc<Source>>,
 }
 
@@ -116,6 +118,7 @@ impl Journal {
             counter: 0,
             settled: true,
             shared: Shared::default(),
+            segment_keys: None,
             last_source: None,
         }
     }

@@ -1,3 +1,7 @@
+mod prepared;
+
+pub use prepared::{PreparedSegment, SegmentParser};
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::content::{Digest, Digester};
