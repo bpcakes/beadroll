@@ -27,11 +27,12 @@ fn preparation_preserves_digest_order_conflicts_and_misplaced_records() {
         ("a", "conflict", conflict),
     ] {
         expected.add_segment(data.as_bytes(), replica, origin);
-        actual
-            .segment_parser()
+        let mut reader = actual.segment_reader();
+        reader
+            .parser()
             .parse(Arc::new(data.into_bytes()))
             .unwrap()
-            .install(&mut actual, replica, origin);
+            .install(&mut reader, replica, origin);
         matches(&actual, &expected);
         actual.settle();
         expected.settle();
@@ -46,7 +47,8 @@ fn damaged_or_unidentified_lines_leave_the_entire_segment_to_the_reader() {
         let data = format!("{first}\n{tail}");
         assert!(
             Journal::new()
-                .segment_parser()
+                .segment_reader()
+                .parser()
                 .parse(Arc::new(data.into_bytes()))
                 .is_none()
         );
@@ -58,13 +60,15 @@ fn a_different_journal_recomputes_digests_using_its_own_keys() {
     let mut source = Journal::new();
     let mut actual = Journal::new();
     let mut expected = actual.clone();
-    let _ = actual.segment_parser();
+    let mut reader = actual.segment_reader();
+    let _ = reader.parser();
     let bytes = Arc::new(segment(&[&line(1, "init", None, "{}")]));
     expected.add_segment(&bytes, "a", "first");
     source
-        .segment_parser()
+        .segment_reader()
+        .parser()
         .parse(bytes)
         .unwrap()
-        .install(&mut actual, "a", "first");
+        .install(&mut reader, "a", "first");
     matches(&actual, &expected);
 }

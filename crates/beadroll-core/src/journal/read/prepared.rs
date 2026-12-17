@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::{Admitted, Digest, Digester, Journal, JournalOrder, json, nonblank_lines};
+use super::{Admitted, Digest, Digester, Journal, JournalOrder, nonblank_lines};
 
 pub struct SegmentParser(Arc<Digester>);
 
@@ -10,12 +10,30 @@ pub struct PreparedSegment {
     records: Vec<(Digest, Admitted)>,
 }
 
+pub struct SegmentReader<'a> {
+    journal: &'a mut Journal,
+    keys: Option<Arc<Digester>>,
+}
+
 impl Journal {
-    pub fn segment_parser(&mut self) -> SegmentParser {
+    pub fn segment_reader(&mut self) -> SegmentReader<'_> {
+        SegmentReader {
+            journal: self,
+            keys: None,
+        }
+    }
+}
+
+impl SegmentReader<'_> {
+    pub fn parser(&mut self) -> SegmentParser {
         let keys = self
-            .segment_keys
-            .get_or_insert_with(|| Arc::new(self.shared.digester.clone()));
+            .keys
+            .get_or_insert_with(|| Arc::new(self.journal.shared.digester.clone()));
         SegmentParser(Arc::clone(keys))
+    }
+
+    pub fn add_segment(&mut self, data: &[u8], replica: &str, origin: &str) {
+        self.journal.add_segment(data, replica, origin);
     }
 }
 
@@ -24,10 +42,9 @@ impl SegmentParser {
     pub fn parse(&self, bytes: Arc<Vec<u8>>) -> Option<PreparedSegment> {
         let mut records = Vec::new();
         for (_, line) in nonblank_lines(&bytes) {
-            crate::work::tally(crate::work::Work::JournalLine, 1);
-            let envelope = json::deserialize(line).ok()?;
+            let (envelope, digest) = self.0.read_line(line).ok()?;
             let record = Admitted::for_replay(envelope, JournalOrder::Sequenced).ok()?;
-            records.push((self.0.digest(line), record));
+            records.push((digest, record));
         }
         Some(PreparedSegment {
             bytes,
@@ -38,17 +55,17 @@ impl SegmentParser {
 }
 
 impl PreparedSegment {
-    pub fn install(self, journal: &mut Journal, replica: &str, origin: &str) {
-        if !journal
-            .segment_keys
+    pub fn install(self, reader: &mut SegmentReader<'_>, replica: &str, origin: &str) {
+        if !reader
+            .keys
             .as_ref()
             .is_some_and(|keys| Arc::ptr_eq(&self.digester, keys))
         {
-            journal.add_segment(&self.bytes, replica, origin);
+            reader.add_segment(&self.bytes, replica, origin);
             return;
         }
         for (digest, record) in self.records {
-            journal.add_read(record, digest, replica, origin);
+            reader.journal.add_read(record, digest, replica, origin);
         }
     }
 }

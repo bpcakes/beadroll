@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, mpsc};
 use std::thread;
 
-use beadroll_core::journal::{Journal, PreparedSegment, SegmentParser};
+use beadroll_core::journal::{Journal, PreparedSegment, SegmentParser, SegmentReader};
 
 const WORKERS: usize = 3;
 const MIN_FILES: usize = 8;
@@ -42,21 +42,23 @@ struct Pending {
     origin: String,
 }
 
-pub(super) struct Window {
+pub(super) struct Window<'a> {
+    reader: SegmentReader<'a>,
     limit: usize,
     workers: Vec<Worker>,
     next: usize,
     pending: VecDeque<Pending>,
 }
 
-impl Window {
-    pub(super) fn new(count: usize) -> Self {
+impl<'a> Window<'a> {
+    pub(super) fn new(journal: &'a mut Journal, count: usize) -> Self {
         let limit = if count < MIN_FILES {
             0
         } else {
             thread::available_parallelism().map_or(0, |n| n.get().saturating_sub(1).min(WORKERS))
         };
         Self {
+            reader: journal.segment_reader(),
             limit,
             workers: Vec::new(),
             next: 0,
@@ -64,17 +66,11 @@ impl Window {
         }
     }
 
-    pub(super) fn push(
-        &mut self,
-        journal: &mut Journal,
-        bytes: Vec<u8>,
-        replica: String,
-        origin: String,
-    ) {
+    pub(super) fn push(&mut self, bytes: Vec<u8>, replica: String, origin: String) {
         if self.limit > 0 && (32 * 1024..=512 * 1024).contains(&bytes.len()) {
             if self.workers.is_empty() {
                 self.workers = (0..self.limit)
-                    .filter_map(|_| Worker::start(journal.segment_parser()))
+                    .filter_map(|_| Worker::start(self.reader.parser()))
                     .collect();
                 self.limit = self.workers.len();
             }
@@ -90,35 +86,36 @@ impl Window {
                 });
                 self.next = (self.next + 1) % self.limit;
                 if self.pending.len() >= 2 * self.limit {
-                    self.install_first(journal);
+                    self.install_first();
                 }
                 return;
             }
         }
-        self.install(journal);
-        journal.add_segment(&bytes, &replica, &origin);
+        self.install();
+        self.reader.add_segment(&bytes, &replica, &origin);
     }
 
-    fn install_first(&mut self, journal: &mut Journal) {
+    fn install_first(&mut self) {
         let Some(file) = self.pending.pop_front() else {
             return;
         };
         let worker = &self.workers[file.slot];
         if let Ok(Some(parsed)) = worker.output.recv() {
-            parsed.install(journal, &file.replica, &file.origin);
+            parsed.install(&mut self.reader, &file.replica, &file.origin);
         } else {
-            journal.add_segment(&file.bytes, &file.replica, &file.origin);
+            self.reader
+                .add_segment(&file.bytes, &file.replica, &file.origin);
         }
     }
 
-    pub(super) fn install(&mut self, journal: &mut Journal) {
+    pub(super) fn install(&mut self) {
         while !self.pending.is_empty() {
-            self.install_first(journal);
+            self.install_first();
         }
     }
 }
 
-impl Drop for Window {
+impl Drop for Window<'_> {
     fn drop(&mut self) {
         for worker in self.workers.drain(..) {
             drop(worker.input);
@@ -145,8 +142,10 @@ mod tests {
             output,
             task: thread::spawn(|| ()),
         };
-        let active = Worker::start(actual.segment_parser()).unwrap();
+        let mut reader = actual.segment_reader();
+        let active = Worker::start(reader.parser()).unwrap();
         let mut window = Window {
+            reader,
             limit: 2,
             workers: vec![stopped, active],
             next: 0,
@@ -158,10 +157,11 @@ mod tests {
             let mut data = crate::journal::encode_events([event]).unwrap();
             data.resize(32 * 1024, b' ');
             expected.add_segment(&data, "a", &origin);
-            window.push(&mut actual, data, "a".into(), origin);
+            window.push(data, "a".into(), origin);
             assert!(window.pending.len() < 4);
         }
-        window.install(&mut actual);
+        window.install();
+        drop(window);
         let a = actual.settled_view();
         let b = expected.settled_view();
         assert!(a.records().eq(b.records()));
@@ -177,8 +177,8 @@ mod tests {
             (MIN_FILES, 32 * 1024 - 1),
             (MIN_FILES, 512 * 1024 + 1),
         ] {
-            let mut window = Window::new(files);
-            window.push(&mut journal, vec![b' '; bytes], "a".into(), "empty".into());
+            let mut window = Window::new(&mut journal, files);
+            window.push(vec![b' '; bytes], "a".into(), "empty".into());
             assert!(window.workers.is_empty());
             assert!(window.pending.is_empty());
         }

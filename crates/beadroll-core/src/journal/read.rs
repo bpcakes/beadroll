@@ -1,6 +1,6 @@
 mod prepared;
 
-pub use prepared::{PreparedSegment, SegmentParser};
+pub use prepared::{PreparedSegment, SegmentParser, SegmentReader};
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -294,11 +294,17 @@ pub fn read_attempt(data: &[u8], origin: &str, problems: Option<&mut Vec<Problem
 
 type Line = (Envelope, Digest);
 
-impl Journal {
+impl Digester {
     fn read_line(&self, line: &[u8]) -> Result<Line, ParseError> {
         crate::work::tally(crate::work::Work::JournalLine, 1);
         let envelope = json::deserialize(line)?;
-        Ok((envelope, self.shared.digester.digest(line)))
+        Ok((envelope, self.digest(line)))
+    }
+}
+
+impl Journal {
+    fn read_line(&self, line: &[u8]) -> Result<Line, ParseError> {
+        self.shared.digester.read_line(line)
     }
 
     pub fn add_segment(&mut self, data: &[u8], replica: &str, origin: &str) {
