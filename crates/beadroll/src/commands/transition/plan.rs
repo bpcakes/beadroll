@@ -7,7 +7,7 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::Object;
 use beadroll_core::state::{Issue, State, Target};
 
-use super::{Failure, IssueRef, Lookup, Payload, TransitionArgs, already};
+use super::{Failure, IssueRef, Lookup, Payload, Retryability, TransitionArgs, already};
 use crate::commands::{edge_data, holds_nothing};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,19 +83,20 @@ impl ParsedLink {
             LinkKind::Duplicate => (closing, other, "duplicates", "Duplicate of"),
             LinkKind::Supersede => (other, closing, "supersedes", "Superseded by"),
         };
-        if reaches_by_kind(st, to.uid(), from.uid(), kind) {
-            return Err(Failure::new(
-                Code::Validation,
-                format!(
-                    "linking {} {kind} {} would create a cycle",
-                    from.key(),
-                    to.key()
-                ),
-            ));
-        }
         let emit = if from.deps().contains(&Target::Id(to.uid()), kind) {
             LinkWrite::AlreadyLinked
         } else {
+            if reaches_by_kind(st, to.uid(), from.uid(), kind) {
+                return Err(Failure::new(
+                    Code::Cycle,
+                    format!(
+                        "linking {} {kind} {} would create a cycle",
+                        from.key(),
+                        to.key()
+                    ),
+                )
+                .with_retryable(Retryability::NotRetryable));
+            }
             LinkWrite::Emit
         };
         Ok(PlannedLink {

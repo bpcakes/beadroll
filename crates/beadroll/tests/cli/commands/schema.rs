@@ -154,6 +154,14 @@ fn schema_exposes_owner_guards_reclaim_modes_and_stale_threshold() {
     let if_absent = json_find(args("create"), "name", "if_absent");
     assert_eq!(if_absent["type"].as_str(), Some("boolean"));
     assert_eq!(if_absent["requires"].as_str(), Some("external_ref"));
+    assert_eq!(
+        json_find(args("duplicate"), "name", "id")["metavar"].as_str(),
+        Some("ID")
+    );
+    assert_eq!(
+        json_find(args("supersede"), "name", "id")["metavar"].as_str(),
+        Some("OLD")
+    );
     let reclaim = args("reclaim");
     assert_eq!(
         json_find(reclaim, "name", "reason")["required"],

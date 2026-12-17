@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
 use beadroll_core::op::OpName;
 use beadroll_core::state::State;
@@ -15,7 +16,7 @@ use super::render::LinkDisplay;
 use super::{
     Context, Failure, IssueRef, Plan, Reply, RowState, TrackedEmit, Transition, TransitionArgs,
     Verification, WrittenTransition, already, apply_close_feedback, collect_verify_notes,
-    encodable, items_of, need_tracker, plan, refuse_claimed, render, resolve_uid,
+    encodable, items_of, need_tracker, plan, refresh_rows, refuse_claimed, render, resolve_uid,
 };
 use crate::commands::ownership::{command_signature, expect_owner};
 use crate::commands::targets::{state_before_attempt, unresolved_attempt_targets};
@@ -137,33 +138,27 @@ fn recognize(
     Ok((prepared, Some(accepted)))
 }
 
-fn check_superseded(
+fn verify_final(
     ctx: &Context<'_>,
     st: &State,
     op: Transition,
     result: &mut WrittenTransition,
     notes: &mut Vec<String>,
 ) -> Result<HashSet<EventId>, Failure> {
-    let target_status = op.words().status;
-    let need: Vec<EventId> = result
-        .tracked
-        .iter()
-        .map(|entry| entry.issue)
-        .filter(|&uid| {
-            st.issue(uid)
-                .is_some_and(|issue| issue.status() != target_status)
-        })
-        .collect();
-    if need.is_empty() {
-        return Ok(HashSet::new());
-    }
-    let hydrated = view_after_write(ctx.ws, None, &need)?;
+    refresh_rows(st, result, op.words().status);
     let mut checks = Verification::default();
-    for entry in &result.tracked {
-        if need.contains(&entry.issue)
-            && let Some(issue) = hydrated.issue(entry.issue)
-        {
-            checks.check_event(issue, entry.emitted)?;
+    if !result.tracked.is_empty() {
+        let need: Vec<EventId> = result.tracked.iter().map(|entry| entry.issue).collect();
+        let hydrated = view_after_write(ctx.ws, None, &need)?;
+        for entry in &result.tracked {
+            if let Some(issue) = hydrated.issue(entry.issue) {
+                checks.check_event(issue, entry.emitted)?;
+            }
+        }
+    }
+    for &uid in &result.changed {
+        if let Some(issue) = st.issue(uid) {
+            checks.check_field(st, issue, Field::Status);
         }
     }
     collect_verify_notes(op, op.words(), result, &checks, notes);
@@ -250,7 +245,7 @@ pub(super) fn transition(
     result.items = items_of(&st, &result.plan, display)?;
     let mut notes = Vec::new();
     if !waiting {
-        let excluded = check_superseded(ctx, &st, op, &mut result, &mut notes)?;
+        let excluded = verify_final(ctx, &st, op, &mut result, &mut notes)?;
         apply_close_feedback(&st, &mut result, &excluded);
     }
     Ok(render(op, args, result, notes)

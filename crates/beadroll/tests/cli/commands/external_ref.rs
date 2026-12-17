@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use beadroll_test_support::{ProcessGroup, json, json_id};
+use beadroll_test_support::{Gate, ProcessGroup, json, json_id};
 
 use super::fixtures::local_tracker;
 use crate::fixtures::exchange;
@@ -259,4 +259,27 @@ fn existing_reference_json_includes_unconfirmed_pending_attempts() {
     ]);
     assert_eq!(hit["existing"], json!(true));
     assert_eq!(hit["unconfirmed"], shown["unconfirmed"]);
+}
+
+#[test]
+fn existing_reference_retries_if_matched_issue_closes_before_json_hydration() {
+    let (sandbox, a) = crate::rust_only_tracker("hydration-race");
+    let first = a.create_with("first", &["--external-ref", "ci:race", "--if-absent"]);
+    let gate = Gate::new(&sandbox, "before-hydrate");
+    let (run, _) = gate.run_paused(
+        a.cmd([
+            "create",
+            "second",
+            "--external-ref",
+            "ci:race",
+            "--if-absent",
+            "--json",
+        ])
+        .failpoints(&format!("projection.read@nth(2)={}", gate.action())),
+        || a.bead(["close", &first]),
+    );
+    let created = run.assert_json();
+    assert!(created.get("existing").is_none(), "{created:?}");
+    assert_eq!(created["status"].as_str(), Some("open"));
+    assert_ne!(json_id(&created), first);
 }

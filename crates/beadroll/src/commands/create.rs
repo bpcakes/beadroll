@@ -148,19 +148,26 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Reply, Fail
         ));
     }
     let refs = parse_refs(args)?;
-    let (creation, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
-        if let Some(key) = reference.as_deref()
-            && let Some(found) = existing(tx, key)?
-        {
-            return Ok(Creation::Existing(found));
+    let (written, spent) = loop {
+        let (creation, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
+            if let Some(key) = reference.as_deref()
+                && let Some(found) = existing(tx, key)?
+            {
+                return Ok(Creation::Existing(found));
+            }
+            write_issue(tx, args, &refs, &fields)
+                .map(Box::new)
+                .map(Creation::New)
+        })?;
+        match creation {
+            Creation::New(written) => break (*written, spent),
+            Creation::Existing(found) => {
+                let key = reference.as_deref().unwrap_or_default();
+                if let Some(reply) = existing_reply(ctx, args, key, found, spent)? {
+                    return Ok(reply);
+                }
+            }
         }
-        write_issue(tx, args, &refs, &fields)
-            .map(Box::new)
-            .map(Creation::New)
-    })?;
-    let written = match creation {
-        Creation::New(written) => *written,
-        Creation::Existing(found) => return existing_reply(ctx, args, found, spent),
     };
     if refs.parent.is_none() {
         return Ok(answer(args, written.shown, None).wrote_in(spent));
@@ -209,9 +216,10 @@ fn existing(tx: &mut Tx<'_>, key: &str) -> Result<Option<ExistingIssue>, Failure
 fn existing_reply(
     ctx: &Context<'_>,
     args: &CreateArgs,
+    key: &str,
     found: ExistingIssue,
     spent: beadroll_sync::Spent,
-) -> Result<Reply, Failure> {
+) -> Result<Option<Reply>, Failure> {
     let line = if args.silent {
         found.id.clone()
     } else {
@@ -220,23 +228,30 @@ fn existing_reply(
     if ctx.output == OutputMode::Json && !args.silent {
         drop(spent);
         let st = view_after_write(ctx.ws, None, &[found.uid])?;
+        let still_live_match = match st.issue(found.uid) {
+            Some(issue) if !st.is_done(issue) => external_ref(issue)? == Some(key),
+            _ => false,
+        };
+        if !still_live_match {
+            return Ok(None);
+        }
         let result = shown(&st, found.uid)?
             .detail
             .into_fields()
             .with("existing", true)
             .into_value();
-        return Ok(Reply::new(result, vec![line]).answered_from(st));
+        return Ok(Some(Reply::new(result, vec![line]).answered_from(st)));
     }
     let result = Fields::new()
         .with("id", found.id)
         .with("existing", true)
         .into_value();
     let reply = Reply::new(result, vec![line]).wrote_in(spent);
-    Ok(if args.silent {
+    Ok(Some(if args.silent {
         reply.first_line_alone()
     } else {
         reply
-    })
+    }))
 }
 
 fn answer(args: &CreateArgs, shown: CreatedDetail, warning: Option<String>) -> Reply {

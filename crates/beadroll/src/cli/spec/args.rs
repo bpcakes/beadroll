@@ -307,6 +307,7 @@ pub(super) const CLOSE: &[ArgSpec] = transition_args!(
 
 const CLOSING: ArgSpec = positional("id", Nargs::One)
     .issue_ref()
+    .metavar("ID")
     .help("the issue to close");
 
 const CLOSING_OWNER: ArgSpec =

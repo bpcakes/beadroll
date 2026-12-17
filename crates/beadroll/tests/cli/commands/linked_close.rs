@@ -140,11 +140,11 @@ fn already_closed_prelinked_closed_target_blank_reason_and_cycles_behave_cleanly
         assert_eq!(a.info()["events"].as_i64(), Some(before + 1));
         a.run_json([command, &canon, option, &closed_first])
             .assert_exit(1)
-            .assert_error_code("VALIDATION");
+            .assert_error_code("CYCLE");
         a.bead([command, &canon, option, &third]);
         a.run_json([command, &third, option, &closed_first])
             .assert_exit(1)
-            .assert_error_code("VALIDATION");
+            .assert_error_code("CYCLE");
 
         let prelinked = a.create("prelinked");
         let closed_target = a.create("closed target");
@@ -178,6 +178,13 @@ fn already_closed_prelinked_closed_target_blank_reason_and_cycles_behave_cleanly
             a.show(&ws)["close_reason"].as_str(),
             Some(default_reason.as_str())
         );
+
+        let cyc_a = a.create("cyc a");
+        let cyc_b = a.create("cyc b");
+        a.bead(["dep", "add", &cyc_a, &cyc_b, "--type", kind]);
+        a.bead(["dep", "add", &cyc_b, &cyc_a, "--type", kind]);
+        let cyc_closed = a.expect_json([command, &cyc_a, option, &cyc_b]);
+        assert_eq!(cyc_closed[0]["status"].as_str(), Some("closed"));
     }
 }
 
