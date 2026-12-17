@@ -239,6 +239,53 @@ fn online_set_state_clear_and_comment_reassert_report_concurrent_peer_divergence
         "{}",
         dropped_human.stdout
     );
+
+    let multi_comment_id = a.create_with(
+        "Comment multi race",
+        &["--acceptance", "done", "-l", "waiting:owner"],
+    );
+    let multi_clear_id = a.create_with(
+        "Clear multi race",
+        &["--acceptance", "done", "-l", "waiting:owner"],
+    );
+    sync_in_order(&[&a, &b]);
+
+    b.bead(["update", &multi_comment_id, "--add-label", "waiting:vendor"]);
+    let multi_comment_human = a.run([
+        "set-state",
+        &multi_comment_id,
+        "waiting=owner",
+        "-r",
+        "still waiting",
+    ]);
+    multi_comment_human.assert_ok();
+    assert!(
+        !multi_comment_human.stdout.contains("already set")
+            && multi_comment_human
+                .stdout
+                .contains("has concurrent values after sync"),
+        "{}",
+        multi_comment_human.stdout
+    );
+
+    b.bead([
+        "update",
+        &multi_clear_id,
+        "--add-label",
+        "waiting:client,waiting:vendor",
+    ]);
+    let multi_clear_human = a.run(["set-state", &multi_clear_id, "waiting="]);
+    multi_clear_human.assert_ok();
+    assert!(
+        multi_clear_human
+            .stdout
+            .contains("still has values after sync (waiting:client, waiting:vendor)")
+            && multi_clear_human
+                .stdout
+                .contains(&format!("bead set-state {multi_clear_id} waiting=")),
+        "{}",
+        multi_clear_human.stdout
+    );
 }
 
 #[test]

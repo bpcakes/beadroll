@@ -43,12 +43,11 @@ impl PostSync {
         if placement == Placement::Waiting {
             return Self::Matched;
         }
-        if current_dim.len() > 1 {
-            return Self::MultiValue(current_dim);
-        }
         match assignment.target_label() {
             Some(wanted) => {
-                if current_dim.as_slice() == [wanted] {
+                if current_dim.len() > 1 {
+                    Self::MultiValue(current_dim)
+                } else if current_dim.as_slice() == [wanted] {
                     Self::Matched
                 } else {
                     Self::ChangedConcurrently(current_dim)
@@ -355,17 +354,25 @@ fn human_line(
                 format!("Set {dim}={value} on {key}: {title}")
             } else if applied.commented {
                 match post_sync {
+                    PostSync::Matched => {
+                        format!(
+                            "Set {dim}={value} on {key}: {title} (already set; comment recorded)"
+                        )
+                    }
+                    PostSync::MultiValue(values) => format!(
+                        "Recorded comment on {key}: {title} ({dim} has concurrent values after \
+                         sync: {})",
+                        values.join(", ")
+                    ),
                     PostSync::ChangedConcurrently(values) if values.is_empty() => format!(
                         "Recorded comment on {key}: {title} ({dim} cleared concurrently during \
                          sync)"
                     ),
-                    PostSync::ChangedConcurrently(values) => format!(
-                        "Recorded comment on {key}: {title} ({dim} changed concurrently to {})",
-                        values.join(", ")
-                    ),
-                    _ => {
+                    PostSync::ChangedConcurrently(values)
+                    | PostSync::StillSetAfterClear(values) => {
                         format!(
-                            "Set {dim}={value} on {key}: {title} (already set; comment recorded)"
+                            "Recorded comment on {key}: {title} ({dim} changed concurrently to {})",
+                            values.join(", ")
                         )
                     }
                 }
@@ -381,13 +388,17 @@ fn human_line(
                 )
             } else if applied.commented {
                 match post_sync {
-                    PostSync::StillSetAfterClear(values) | PostSync::MultiValue(values) => {
+                    PostSync::Matched => {
+                        format!("Cleared {dim} on {key}: {title} (not set; comment recorded)")
+                    }
+                    PostSync::StillSetAfterClear(values)
+                    | PostSync::MultiValue(values)
+                    | PostSync::ChangedConcurrently(values) => {
                         format!(
                             "Recorded comment on {key}: {title} ({dim} set concurrently to {})",
                             values.join(", ")
                         )
                     }
-                    _ => format!("Cleared {dim} on {key}: {title} (not set; comment recorded)"),
                 }
             } else {
                 format!("Unchanged {key}: {dim} is not set")

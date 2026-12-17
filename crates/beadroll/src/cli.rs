@@ -78,7 +78,12 @@ fn run(argv: Vec<OsString>, run_lifetime: RunLifetime) -> u8 {
         Ok(None) => 0,
         Ok(Some(printed)) => match emit(&printed.text, Stream::Stdout) {
             Ok(()) => match printed.delivered.map_or(Ok(()), Delivered::done) {
-                Ok(()) => 0,
+                Ok(()) => {
+                    if let Some(warning) = &printed.stderr_warning {
+                        let _ = emit(warning, Stream::Stderr);
+                    }
+                    0
+                }
                 Err(failure) => report(&failure, output, colors.stderr),
             },
             Err(Unwritten::Gone) => 0,
@@ -100,6 +105,7 @@ struct Dispatched {
 
 struct Printed {
     text: String,
+    stderr_warning: Option<String>,
     delivered: Option<Delivered>,
 }
 
@@ -107,6 +113,7 @@ impl From<String> for Printed {
     fn from(text: String) -> Printed {
         Printed {
             text,
+            stderr_warning: None,
             delivered: None,
         }
     }
@@ -239,16 +246,13 @@ fn actor(settings: &Settings, name: Option<&OsStr>, id: CommandId) -> Result<Act
 }
 
 fn rendered(mut reply: Reply, output: OutputMode, colors: Colors) -> Result<Printed, Failure> {
-    let text = match output {
+    let (text, stderr_warning) = match output {
         OutputMode::Json => {
             let text = reply.json.encode()?;
-            if let Some(warning) = reply.json_warning.take()
-                && let Ok(encoded) =
-                    beadroll_core::json::write(&warning, beadroll_core::json::Format::ASCII)
-            {
-                let _ = output::emit(&encoded, output::Stream::Stderr);
-            }
-            text
+            let warning = reply.json_warning.take().and_then(|warning| {
+                beadroll_core::json::write(&warning, beadroll_core::json::Format::ASCII).ok()
+            });
+            (text, warning)
         }
         OutputMode::Human => {
             if reply.notes == commands::Notes::OnStderr && reply.lines.len() > 1 {
@@ -258,11 +262,12 @@ fn rendered(mut reply: Reply, output: OutputMode, colors: Colors) -> Result<Prin
                     output::Stream::Stderr,
                 );
             }
-            paint::render_all(&reply.lines, colors.stdout)
+            (paint::render_all(&reply.lines, colors.stdout), None)
         }
     };
     Ok(Printed {
         text,
+        stderr_warning,
         delivered: reply.delivered,
     })
 }

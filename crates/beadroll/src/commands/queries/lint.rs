@@ -66,7 +66,6 @@ pub(crate) fn lint(ctx: &Context<'_>) -> Result<Reply, Failure> {
         }
     }
     for issue in st.issues() {
-        let title = st.brief_field(issue, "title").unwrap_or(Value::Null);
         if !st.is_done(issue) {
             for (dimension, labels) in multi_value_dimensions_scoped(
                 issue.labels().iter().map(String::as_str),
@@ -78,14 +77,14 @@ pub(crate) fn lint(ctx: &Context<'_>) -> Result<Reply, Failure> {
                 );
                 findings.push(LintFinding {
                     id: issue.key().to_owned(),
-                    title: title.clone(),
+                    title: st.brief_field(issue, "title").unwrap_or(Value::Null),
                     kind: FindingKind::MultiValueDimension,
                     problem,
                     dimension: Some(dimension),
                     labels,
                 });
             }
-        } else if issue.status() == status::CLOSED && !closed_dims.is_empty() {
+        } else if !closed_dims.is_empty() && issue.status() == status::CLOSED {
             for (dimension, labels) in
                 labels_for_dimensions(issue.labels().iter().map(String::as_str), &closed_dims)
             {
@@ -96,7 +95,7 @@ pub(crate) fn lint(ctx: &Context<'_>) -> Result<Reply, Failure> {
                 );
                 findings.push(LintFinding {
                     id: issue.key().to_owned(),
-                    title: title.clone(),
+                    title: st.brief_field(issue, "title").unwrap_or(Value::Null),
                     kind: FindingKind::ClosedDimension,
                     problem,
                     dimension: Some(dimension),
