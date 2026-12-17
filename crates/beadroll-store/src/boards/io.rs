@@ -315,6 +315,16 @@ pub(super) fn regular_file_exists(dir: &Path, file_name: &str) -> Result<bool, E
     }
 }
 
+pub(super) fn flush_existing_dir(
+    dir: &Path,
+    file_name: &str,
+    failpoints: &Failpoints,
+) -> Result<(), Error> {
+    let dir_fd = open_existing_dir_nofollow(dir)?;
+    let path = dir.join(file_name);
+    flush_dir(dir, Some(&dir_fd), &path, failpoints)
+}
+
 pub(super) fn remove_existing_atomic(
     dir: &Path,
     file_name: &str,

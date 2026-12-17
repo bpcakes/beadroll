@@ -1,3 +1,5 @@
+use std::ffi::OsString;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -6,9 +8,11 @@ use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_git::{Deadline, ObjectFormat, Oid};
 use beadroll_store::{
     BoardBinding, BoardMeta, BoardStore, ForceMode, ForgetTarget, PublishedState, Settings,
-    UncertainPush, forget_board, git_blob_oid_of_path, leave_alias,
+    UncertainPush, forget_board, git_blob_oid_of_path, layout, leave_alias,
 };
-use beadroll_test_support::{git_command, plumbing_in, replace_loose_object, unpack_objects};
+use beadroll_test_support::{
+    git_command, git_on_path, plumbing_in, replace_loose_object, shell_quoted, unpack_objects,
+};
 
 use super::tests_support::{
     TestDir, append_line, default_init_req, default_join_req, detached_settings, init_remote,
@@ -349,5 +353,82 @@ fn uncertain_push_three_way_reconciliation_and_rebind_force_work_across_sync_git
         &remote,
         &remote2,
         &checkout,
+    );
+}
+
+#[test]
+fn signalled_fetch_observes_pre_fetch_dirty_and_preserves_marker_across_offline_retry() {
+    let dir = TestDir::new();
+    let root = dir.path();
+    let checkout = init_sha1_checkout(root);
+    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
+    let home = root.join("home");
+    let settings = detached_settings(&home, &checkout, None);
+
+    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    append_line(&init.store, r#"{"v":2,"id":"signalled-fetch-seg"}"#);
+    exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
+
+    // Wrap git so any `fetch` asserts publication-dirty is ALREADY present before terminating
+    // itself with SIGTERM (without cancelling the parent bead process).
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let saw_dirty = root.join("saw-dirty-during-fetch");
+    let dirty_path = init.store.dir().join(layout::BOARD_PUBLICATION_DIRTY);
+    let real_git = git_on_path();
+    let shim = bin.join("git");
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = fetch ]; then\n    \
+             [ -f {} ] && : > {}\n    kill -TERM $$\n  fi\ndone\nexec {} \"$@\"\n",
+            shell_quoted(&dirty_path),
+            shell_quoted(&saw_dirty),
+            shell_quoted(&real_git),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut shim_settings = (*detached_settings(&home, &checkout, None)).clone();
+    let mut vars = shim_settings.git.vars().clone();
+    let mut path_val = OsString::from(bin.as_os_str());
+    path_val.push(":");
+    if let Some(cur) = vars.get(std::ffi::OsStr::new("PATH")) {
+        path_val.push(cur);
+    }
+    vars.insert(OsString::from("PATH"), path_val);
+    shim_settings.git = shim_settings.git.with_vars(vars).unwrap();
+    let shim_store = BoardStore::open_alias(Arc::new(shim_settings), "company").unwrap();
+    let sig_err = pull_board(&shim_store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
+    assert!(matches!(sig_err, Error::RemoteUnreachable(_)), "{sig_err}");
+    assert!(
+        saw_dirty.exists(),
+        "publication-dirty must exist before git fetch runs"
+    );
+    assert!(
+        dirty_path.exists(),
+        "signalled git fetch must not clear publication-dirty"
+    );
+
+    // Subsequent clean-exit RemoteUnreachable pull sees AlreadyDirty (flushes dir) and keeps it.
+    std::fs::write(remote.join("packed-refs"), b"corrupt-remote-packed-refs\n").unwrap();
+    let off_err = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
+    assert!(matches!(off_err, Error::RemoteUnreachable(_)), "{off_err}");
+    assert!(
+        dirty_path.exists(),
+        "AlreadyDirty marker must survive RemoteUnreachable"
+    );
+    let forget_err = forget_board(
+        &settings,
+        ForgetTarget::Alias("company"),
+        ForceMode::Safe,
+        Deadline::Never,
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        forget_err.to_string().contains("publication-dirty"),
+        "{forget_err}"
     );
 }

@@ -83,6 +83,14 @@ impl BoardTransportLock<'_> {
         io::regular_file_exists(self.store.dir(), layout::BOARD_PUBLICATION_DIRTY)
     }
 
+    pub fn flush_publication_dirty_dir(&self) -> Result<(), Error> {
+        io::flush_existing_dir(
+            self.store.dir(),
+            layout::BOARD_PUBLICATION_DIRTY,
+            &self.store.workspace().settings.failpoints,
+        )
+    }
+
     pub fn mark_publication_dirty(&self) -> Result<(), Error> {
         io::write_existing_atomic(
             self.store.dir(),

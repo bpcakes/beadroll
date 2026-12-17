@@ -235,6 +235,10 @@ impl<'a> Link<'a> {
         };
         match lock.is_publication_dirty() {
             Ok(true) => {
+                if let Err(err) = lock.flush_publication_dirty_dir() {
+                    board.last_fetch_dirty = BoardFetchDirtyState::MarkFailed;
+                    return Err(err.into());
+                }
                 board.last_fetch_dirty = BoardFetchDirtyState::Marked;
                 return Ok(PreFetchDirty::AlreadyDirty);
             }

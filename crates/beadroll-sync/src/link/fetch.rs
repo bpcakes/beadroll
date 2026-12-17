@@ -18,6 +18,12 @@ const FETCH_REFS: &str = "refs/beads/fetch/";
 
 const FETCH_ATTEMPTS: u32 = 5;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FetchEnded {
+    Exited,
+    Signalled,
+}
+
 impl Link<'_> {
     pub fn fetch(&mut self) -> Result<Option<Oid>, Error> {
         if let Some(Fired::Error(code)) = self.ws.settings.failpoints.hit("fetch.result") {
@@ -61,7 +67,12 @@ impl Link<'_> {
             self.helpers.after_fetch()?;
         }
         if !proc.success() {
-            return self.fetch_failed(&proc.stderr, pre_dirty);
+            let ended = if proc.killed() {
+                FetchEnded::Signalled
+            } else {
+                FetchEnded::Exited
+            };
+            return self.fetch_failed(&proc.stderr, pre_dirty, ended);
         }
         self.ws.settings.failpoints.hit("fetch.fetched");
         let tip = self.fetched_tip(&mine)?;
@@ -161,6 +172,7 @@ impl Link<'_> {
         &mut self,
         stderr: &[u8],
         pre_dirty: PreFetchDirty,
+        ended: FetchEnded,
     ) -> Result<Option<Oid>, Error> {
         if found_nothing(stderr) {
             return Ok(None);
@@ -202,7 +214,7 @@ impl Link<'_> {
         if self.is_local_damage(said) || persistent_fetch_ref_damage {
             return Err(self.damage(said));
         }
-        if pre_dirty == PreFetchDirty::FreshlyMarked {
+        if pre_dirty == PreFetchDirty::FreshlyMarked && ended == FetchEnded::Exited {
             self.clear_board_pre_fetch_dirty();
         }
         Err(Error::RemoteUnreachable(format!(
