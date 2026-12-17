@@ -209,24 +209,21 @@ fn load_listed_into(
     let mut ignored_attempt_deps = BTreeSet::new();
     let mut whole = true;
     let mut held = Vec::with_capacity(segments.len());
-    let mut window = window::Window::new(journal, segments.len());
-    for path in segments {
+    let files = segments.iter().map(|path| {
         ws.settings.failpoints.hit("journal.before-read");
-        let (data, key) = read_keyed(path).map_err(|e| {
-            window.install();
-            IoError::at(&e, path)
-        })?;
+        let (data, key) = read_keyed(path).map_err(|e| IoError::at(&e, path))?;
         whole &= data.last().is_none_or(|last| *last == b'\n');
         held.push((
             key,
             (summed == ContentSums::Compute).then(|| content_sum(&data)),
         ));
-        let origin = path.display().to_string();
-        let replica = folder_name(path, 1);
-        window.push(data, replica, origin);
-    }
-    window.install();
-    drop(window);
+        Ok(window::Segment {
+            bytes: data,
+            origin: path.display().to_string(),
+            replica: folder_name(path, 1),
+        })
+    });
+    window::read(journal, files)?;
     let mut attempts = Vec::new();
     let listing = claim_files_afresh(ws)?;
     for path in listing.0.iter() {

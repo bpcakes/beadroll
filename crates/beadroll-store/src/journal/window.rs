@@ -3,6 +3,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 
 use beadroll_core::journal::{Journal, PreparedSegment, SegmentParser, SegmentReader};
+use beadroll_git::IoError;
 
 const WORKERS: usize = 3;
 const MIN_FILES: usize = 8;
@@ -62,7 +63,32 @@ impl Pending {
     }
 }
 
-pub(super) struct Window<'a> {
+pub(super) struct Segment {
+    pub(super) bytes: Vec<u8>,
+    pub(super) replica: String,
+    pub(super) origin: String,
+}
+
+pub(super) fn read(
+    journal: &mut Journal,
+    files: impl ExactSizeIterator<Item = Result<Segment, IoError>>,
+) -> Result<(), IoError> {
+    let Some(mut window) = Window::new(journal, files.len()) else {
+        for file in files {
+            let file = file?;
+            journal.add_segment(&file.bytes, &file.replica, &file.origin);
+        }
+        return Ok(());
+    };
+    for file in files {
+        let file = file.inspect_err(|_| window.install())?;
+        window.push(file.bytes, file.replica, file.origin);
+    }
+    window.install();
+    Ok(())
+}
+
+struct Window<'a> {
     reader: SegmentReader<'a>,
     enabled: bool,
     workers: Vec<Worker>,
@@ -71,14 +97,14 @@ pub(super) struct Window<'a> {
 }
 
 impl<'a> Window<'a> {
-    pub(super) fn new(journal: &'a mut Journal, count: usize) -> Self {
-        Self {
+    fn new(journal: &'a mut Journal, count: usize) -> Option<Self> {
+        (count >= MIN_FILES).then(|| Self {
             reader: journal.segment_reader(),
-            enabled: count >= MIN_FILES,
+            enabled: true,
             workers: Vec::new(),
             next: 0,
             pending: VecDeque::new(),
-        }
+        })
     }
 
     fn start(&mut self) {
@@ -93,7 +119,7 @@ impl<'a> Window<'a> {
         }
     }
 
-    pub(super) fn push(&mut self, bytes: Vec<u8>, replica: String, origin: String) {
+    fn push(&mut self, bytes: Vec<u8>, replica: String, origin: String) {
         if !self.enabled
             || bytes.len() > MAX_BYTES
             || (bytes.len() < MIN_BYTES && self.pending.is_empty())
@@ -135,7 +161,7 @@ impl<'a> Window<'a> {
         }
     }
 
-    pub(super) fn install(&mut self) {
+    fn install(&mut self) {
         while !self.pending.is_empty() {
             self.install_first();
         }
@@ -199,7 +225,7 @@ mod tests {
     #[test]
     fn isolated_eligible_files_start_no_workers() {
         let mut journal = Journal::new();
-        let mut window = Window::new(&mut journal, MIN_FILES);
+        let mut window = Window::new(&mut journal, MIN_FILES).unwrap();
         for n in 0..2 * WINDOW {
             let size = if n % WINDOW == 0 { MIN_BYTES } else { 12 };
             window.push(vec![b' '; size], "a".into(), "empty".into());
@@ -213,12 +239,9 @@ mod tests {
     #[test]
     fn short_histories_and_unusual_segment_sizes_start_no_workers() {
         let mut journal = Journal::new();
-        for (files, bytes) in [
-            (MIN_FILES - 1, 256 * 1024),
-            (MIN_FILES, 32 * 1024 - 1),
-            (MIN_FILES, 512 * 1024 + 1),
-        ] {
-            let mut window = Window::new(&mut journal, files);
+        assert!(Window::new(&mut journal, MIN_FILES - 1).is_none());
+        for bytes in [32 * 1024 - 1, 512 * 1024 + 1] {
+            let mut window = Window::new(&mut journal, MIN_FILES).unwrap();
             window.push(vec![b' '; bytes], "a".into(), "empty".into());
             assert!(window.workers.is_empty());
             assert!(window.pending.is_empty());
