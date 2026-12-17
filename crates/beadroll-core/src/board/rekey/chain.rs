@@ -1,11 +1,12 @@
-use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet};
 
+use super::super::ancestry::PlacedKind;
 use super::super::digest::normal_content_digest;
 use super::super::event::{ActorMeta, BoardOp};
 use super::super::parse::{ParsedHomeRecord, ParsedLine, ParsedPayload, parse_board_line};
 use super::super::state::BoardProjection;
 use super::QuarantinedLine;
+use super::dag::select_causal_chain;
 use super::diff::{CandidateLine, CandidateOrigin, ReplicaSegmentDiff};
 use super::history::BoardHistoricalGraph;
 use crate::id::{EventId, ReplicaId};
@@ -63,70 +64,123 @@ pub(super) fn settle_and_select_chain(
         let Some(variants) = home_by_id.remove(&id) else {
             continue;
         };
-        if variants.len() > 1 {
-            if !history.is_verified_surviving(id, surviving) {
-                let in_surviving = surviving.ancestry().contains(id);
-                for variant in variants {
-                    if variant.origin == CandidateOrigin::UnpublishedSuffix || !in_surviving {
-                        quarantined.push(QuarantinedLine {
-                            file: variant.file,
-                            event_id: Some(id),
-                            raw: variant.raw,
-                            reason: "conflicting home records share event id".to_owned(),
-                        });
-                    }
-                }
-            }
+        let is_stand_in = surviving
+            .ancestry()
+            .get(id)
+            .is_some_and(|placed| placed.kind == PlacedKind::StandIn);
+        if variants.len() > 1 || history.has_local_conflict(id) || is_stand_in {
+            quarantine_conflicting_variants(id, variants, surviving, history, &mut quarantined);
             continue;
         }
         let Some(variant) = variants.into_iter().next() else {
             continue;
         };
-        if history.is_verified_surviving(id, surviving) {
+        // Separate publication dedup from ancestry verification: already-placed published events
+        // remain on `old_replica` and must never be re-emitted; unpublished suffix events are
+        // skipped only when verified identical in `surviving` (e.g., rotated segment boundary).
+        let already_present = match variant.origin {
+            CandidateOrigin::PublishedPrefix => surviving.ancestry().contains(id),
+            CandidateOrigin::UnpublishedSuffix => history.is_verified_surviving(id, surviving),
+        };
+        if already_present {
             continue;
         }
         candidate_ids.insert(id);
-        match variant.record.payload {
-            ParsedPayload::Flaw { reason, .. } => {
-                if variant.origin == CandidateOrigin::UnpublishedSuffix
-                    || !surviving.ancestry().contains(id)
-                {
-                    quarantined.push(QuarantinedLine {
-                        file: variant.file,
-                        event_id: Some(id),
-                        raw: variant.raw,
-                        reason,
-                    });
-                }
-            }
-            ParsedPayload::Op {
-                op: BoardOp::Checkpoint,
-                ..
-            } => {}
-            ParsedPayload::Op {
-                actor,
-                op,
-                degraded_await,
-            } => {
-                recoverable.push(SettledCandidate {
-                    id,
-                    deps: variant.record.deps,
-                    actor,
-                    op,
-                    degraded_await,
-                    file: variant.file,
-                    raw: variant.raw,
-                    origin: variant.origin,
-                });
-            }
-        }
+        admit_unique_variant(
+            id,
+            variant,
+            surviving,
+            history,
+            &mut recoverable,
+            &mut quarantined,
+        );
     }
 
-    let chain = select_causal_chain(recoverable, history, &mut quarantined);
+    let chain = select_causal_chain(recoverable, surviving, history, &mut quarantined);
     SettledCandidates {
         chain,
         candidate_ids,
         quarantined,
+    }
+}
+
+fn quarantine_conflicting_variants(
+    id: EventId,
+    variants: Vec<HomeVariant>,
+    surviving: &BoardProjection,
+    history: &mut BoardHistoricalGraph,
+    quarantined: &mut Vec<QuarantinedLine>,
+) {
+    if history.is_verified_surviving(id, surviving) {
+        return;
+    }
+    let in_surviving = surviving.ancestry().contains(id);
+    for variant in variants {
+        if variant.origin == CandidateOrigin::UnpublishedSuffix || !in_surviving {
+            quarantined.push(QuarantinedLine {
+                file: variant.file,
+                event_id: Some(id),
+                raw: variant.raw,
+                reason: "conflicting home records share event id".to_owned(),
+            });
+        }
+    }
+}
+
+fn admit_unique_variant(
+    id: EventId,
+    variant: HomeVariant,
+    surviving: &BoardProjection,
+    history: &mut BoardHistoricalGraph,
+    recoverable: &mut Vec<SettledCandidate>,
+    quarantined: &mut Vec<QuarantinedLine>,
+) {
+    if history.reaches(id, id) {
+        if variant.origin == CandidateOrigin::UnpublishedSuffix
+            || !surviving.ancestry().contains(id)
+        {
+            quarantined.push(QuarantinedLine {
+                file: variant.file,
+                event_id: Some(id),
+                raw: variant.raw,
+                reason: "event has a causal dependency cycle".to_owned(),
+            });
+        }
+        return;
+    }
+    match variant.record.payload {
+        ParsedPayload::Flaw { reason, .. } => {
+            if variant.origin == CandidateOrigin::UnpublishedSuffix
+                || !surviving.ancestry().contains(id)
+            {
+                quarantined.push(QuarantinedLine {
+                    file: variant.file,
+                    event_id: Some(id),
+                    raw: variant.raw,
+                    reason,
+                });
+            }
+        }
+        ParsedPayload::Op {
+            op: BoardOp::Checkpoint,
+            ..
+        } => {}
+        ParsedPayload::Op {
+            actor,
+            op,
+            degraded_await,
+        } => {
+            recoverable.push(SettledCandidate {
+                id,
+                deps: variant.record.deps,
+                actor,
+                op,
+                degraded_await,
+                file: variant.file,
+                raw: variant.raw,
+                origin: variant.origin,
+            });
+        }
     }
 }
 
@@ -177,137 +231,4 @@ fn record_candidate_line(
             });
         }
     }
-}
-
-fn select_causal_chain(
-    mut candidates: Vec<SettledCandidate>,
-    history: &mut BoardHistoricalGraph,
-    quarantined: &mut Vec<QuarantinedLine>,
-) -> Vec<SettledCandidate> {
-    if candidates.len() <= 1 || is_strictly_linear(&candidates, history) {
-        return candidates;
-    }
-
-    // Broken own chain: compute induced causal DAG on candidates, pick the longest causal chain
-    // (tie-breaking by larger tip EventId), and quarantine concurrent off-chain branches so rekey
-    // never fabricates causal edges between concurrent operations.
-    let dag = build_candidate_dag(&candidates, history);
-    let chosen_indices = longest_chain_indices(&candidates, &dag);
-    let chosen_set: BTreeSet<usize> = chosen_indices.iter().copied().collect();
-
-    let mut slots: Vec<Option<SettledCandidate>> = candidates.drain(..).map(Some).collect();
-    for (idx, slot) in slots.iter_mut().enumerate() {
-        if !chosen_set.contains(&idx)
-            && let Some(cand) = slot.take()
-        {
-            quarantined.push(QuarantinedLine {
-                file: cand.file,
-                event_id: Some(cand.id),
-                raw: cand.raw,
-                reason: "concurrent broken own-chain branch quarantined to preserve causal partial order"
-                    .to_owned(),
-            });
-        }
-    }
-
-    chosen_indices
-        .into_iter()
-        .filter_map(|idx| slots[idx].take())
-        .collect()
-}
-
-fn is_strictly_linear(candidates: &[SettledCandidate], history: &mut BoardHistoricalGraph) -> bool {
-    (1..candidates.len()).all(|idx| history.reaches(candidates[idx].id, candidates[idx - 1].id))
-}
-
-struct CandidateDag {
-    parents: Vec<Vec<usize>>,
-    topo: Vec<usize>,
-}
-
-fn build_candidate_dag(
-    candidates: &[SettledCandidate],
-    history: &mut BoardHistoricalGraph,
-) -> CandidateDag {
-    let n = candidates.len();
-    let mut parents: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut indegree: Vec<usize> = vec![0; n];
-
-    for (j, cand_j) in candidates.iter().enumerate() {
-        let past = history.collect_reachable_past(&cand_j.deps);
-        for (i, cand_i) in candidates.iter().enumerate() {
-            if i != j && past.contains(&cand_i.id) {
-                parents[j].push(i);
-                children[i].push(j);
-                indegree[j] += 1;
-            }
-        }
-    }
-
-    let mut ready: BinaryHeap<Reverse<(EventId, usize)>> = BinaryHeap::new();
-    for (idx, &deg) in indegree.iter().enumerate() {
-        if deg == 0 {
-            ready.push(Reverse((candidates[idx].id, idx)));
-        }
-    }
-    let mut topo = Vec::with_capacity(n);
-    while let Some(Reverse((_, u))) = ready.pop() {
-        topo.push(u);
-        for &v in &children[u] {
-            indegree[v] -= 1;
-            if indegree[v] == 0 {
-                ready.push(Reverse((candidates[v].id, v)));
-            }
-        }
-    }
-    CandidateDag { parents, topo }
-}
-
-fn longest_chain_indices(candidates: &[SettledCandidate], dag: &CandidateDag) -> Vec<usize> {
-    let n = candidates.len();
-    let mut best_len: Vec<usize> = vec![0; n];
-    let mut best_prev: Vec<Option<usize>> = vec![None; n];
-    let mut best_tip: Option<usize> = None;
-
-    for &u in &dag.topo {
-        let (len, prev) = best_parent_for(&dag.parents[u], &best_len, candidates);
-        best_len[u] = len;
-        best_prev[u] = prev;
-        let tip_better = best_tip.is_none_or(|cur| {
-            len > best_len[cur] || (len == best_len[cur] && candidates[u].id > candidates[cur].id)
-        });
-        if tip_better {
-            best_tip = Some(u);
-        }
-    }
-
-    let mut chosen = Vec::new();
-    let mut cursor = best_tip;
-    while let Some(idx) = cursor {
-        chosen.push(idx);
-        cursor = best_prev[idx];
-    }
-    chosen.reverse();
-    chosen
-}
-
-fn best_parent_for(
-    parents: &[usize],
-    best_len: &[usize],
-    candidates: &[SettledCandidate],
-) -> (usize, Option<usize>) {
-    let mut len = 1usize;
-    let mut prev: Option<usize> = None;
-    for &p in parents {
-        let cand_len = best_len[p] + 1;
-        let better = prev.is_none_or(|cur_p| {
-            cand_len > len || (cand_len == len && candidates[p].id > candidates[cur_p].id)
-        });
-        if better {
-            len = cand_len;
-            prev = Some(p);
-        }
-    }
-    (len, prev)
 }

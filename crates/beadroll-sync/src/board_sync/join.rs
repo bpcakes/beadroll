@@ -15,7 +15,7 @@ use beadroll_store::{
 };
 
 use super::init::{alias_choice, preflight_board_args};
-use super::merge::{BoardMergeAcc, merge_board_segments};
+use super::merge::{BoardMergeAcc, BoardMergeScope, merge_board_segments};
 use super::probe::{mint_board_replica, probe_ls_remote, reset_bare_repo, utc_now};
 use super::pull::pull_board;
 use crate::board_tx::BoardStateValidator;
@@ -135,23 +135,24 @@ fn fetch_and_merge_staged(
     })?;
     let listing = link.listing(&tip)?;
     let replica = mint_board_replica(&link.listed_board_replicas())?;
-    let binding = BoardBinding {
-        format: BOARD_FORMAT,
-        kind: manifest.kind.clone(),
-        store_id: board_store_id(&req.ref_name, &manifest.workspace),
-        generation: staged.generation().to_owned(),
-        binding_epoch: 1,
+    let binding = build_joined_binding(
+        req,
+        &manifest,
+        staged.generation(),
         replica,
-        workspace: manifest.workspace.clone(),
-        prefix: manifest.prefix.clone(),
-        object_format: detected_format,
-        ref_name: req.ref_name.clone(),
-        remote: verified_remote.clone(),
-        endpoint: verified_endpoint.clone(),
-        ssh_command: req.ssh_command.clone(),
-    };
+        detected_format,
+        &verified_remote,
+        &verified_endpoint,
+    );
     let mut merge_acc = BoardMergeAcc::default();
-    let merge = merge_board_segments(&mut link, &tip, &binding, &listing, &mut merge_acc)?;
+    let merge = merge_board_segments(
+        &mut link,
+        &tip,
+        &binding,
+        &listing,
+        BoardMergeScope::AllReplicas,
+        &mut merge_acc,
+    )?;
     let meta = BoardMeta {
         last_sync: Some(utc_now(&settings.clock)),
         published_state: Some(merge.published_state),
@@ -166,6 +167,32 @@ fn fetch_and_merge_staged(
         verified_remote,
         verified_endpoint,
     })
+}
+
+fn build_joined_binding(
+    req: &BoardJoinRequest,
+    manifest: &BoardManifest,
+    generation: &str,
+    replica: beadroll_core::id::ReplicaId,
+    object_format: ObjectFormat,
+    verified_remote: &str,
+    verified_endpoint: &str,
+) -> BoardBinding {
+    BoardBinding {
+        format: BOARD_FORMAT,
+        kind: manifest.kind.clone(),
+        store_id: board_store_id(&req.ref_name, &manifest.workspace),
+        generation: generation.to_owned(),
+        binding_epoch: 1,
+        replica,
+        workspace: manifest.workspace.clone(),
+        prefix: manifest.prefix.clone(),
+        object_format,
+        ref_name: req.ref_name.clone(),
+        remote: verified_remote.to_owned(),
+        endpoint: verified_endpoint.to_owned(),
+        ssh_command: req.ssh_command.clone(),
+    }
 }
 
 fn verify_endpoint_in_retained_store(

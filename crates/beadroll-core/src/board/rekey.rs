@@ -1,4 +1,5 @@
 mod chain;
+mod dag;
 mod diff;
 mod history;
 mod remap;
@@ -136,6 +137,10 @@ fn emit_recovered_event(
     mint_id: &mut impl FnMut(u64) -> EventId,
 ) {
     let original_past = ctx.history.collect_reachable_past(&cand.deps);
+    if original_past.contains(&cand.id) {
+        quarantine_candidate(ctx, cand, "event has a causal dependency cycle".to_owned());
+        return;
+    }
     if let Some(prev_old) = ctx.last_old_id
         && !original_past.contains(&prev_old)
     {
@@ -419,3 +424,5 @@ fn mint_unique_id(
 mod tests;
 #[cfg(test)]
 mod tests_causal;
+#[cfg(test)]
+mod tests_causal_hardening;

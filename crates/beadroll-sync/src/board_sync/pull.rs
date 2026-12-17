@@ -11,7 +11,7 @@ use super::ack::{
     invalidate_published_state_or_annotate, prune_contradicted_published_state,
     should_invalidate_published_state,
 };
-use super::merge::{BoardMergeAcc, merge_board_segments};
+use super::merge::{BoardMergeAcc, BoardMergeScope, merge_board_segments};
 use super::probe::utc_now;
 use crate::error::Error;
 use crate::link::{BoardFetchDirtyState, Link, MergeProgress, SyncDirection};
@@ -355,7 +355,14 @@ fn pull_board_once<V: BoardValidator>(
         let ws_lock = store.lock_ws(effective_deadline, cancel)?;
         verify_binding_unchanged(ws_lock.binding(), binding)?;
         prune_contradicted_published_state(store.dir(), &ws_lock, ws_lock.binding(), &listing)?;
-        let merge = merge_board_segments(link, &tip, ws_lock.binding(), &listing, acc)?;
+        let merge = merge_board_segments(
+            link,
+            &tip,
+            ws_lock.binding(),
+            &listing,
+            BoardMergeScope::AllReplicas,
+            acc,
+        )?;
         match &reconciled {
             ReconciledUncertain::AcceptedClear(up) | ReconciledUncertain::DisplacedClear(up) => {
                 clear_matching_uncertain(store, &ws_lock, up)?;

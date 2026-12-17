@@ -178,7 +178,8 @@ pub fn load_board_projection_readonly(store: &BoardStore) -> Result<BoardProject
     {
         return Ok(hit);
     }
-    let (projection, _journal, _) = replay_segments(ws, &events)?;
+    let mut journal = BoardJournal::new();
+    let (projection, _) = replay_segments_into(ws, &events, &mut journal)?;
     Ok(projection)
 }
 
@@ -206,30 +207,24 @@ pub fn load_board_projection_locked_report(
     Ok((loaded.projection, loaded.cache_error))
 }
 
-/// Same as [`load_board_projection_locked_report`], additionally returning any [`BoardJournal`]
-/// constructed during replay so callers can defer dropping it until after `ws.lock` releases.
-pub fn load_board_projection_locked_with_journal(
+/// Same as [`load_board_projection_locked_report`], populating the caller-provided `journal`
+/// in place on cache miss so a deferred owner retains all partially read segments even if reading
+/// a later segment fails under `ws.lock`.
+pub fn load_board_projection_locked_into(
     lock: &BoardWsLock<'_>,
-) -> Result<LoadedBoardProjection, Error> {
+    journal: &mut BoardJournal,
+) -> Result<(BoardProjection, Option<Error>), Error> {
     let store = lock.store();
     let ws = lock.workspace();
     let events = pin_board_events(ws)?;
     let Some(build) = ws.settings.build.as_deref() else {
-        let (projection, journal, _) = replay_segments(ws, &events)?;
-        return Ok(LoadedBoardProjection {
-            projection,
-            journal: Some(journal),
-            cache_error: None,
-        });
+        let (projection, _) = replay_segments_into(ws, &events, journal)?;
+        return Ok((projection, None));
     };
     if let Some(hit) = try_read_cache(store, ws, &events, build) {
-        return Ok(LoadedBoardProjection {
-            projection: hit,
-            journal: None,
-            cache_error: None,
-        });
+        return Ok((hit, None));
     }
-    let (projection, journal, replayed) = replay_segments(ws, &events)?;
+    let (projection, replayed) = replay_segments_into(ws, &events, journal)?;
     let cache_error = if replayed.whole && !replayed.files.is_empty() && ws.events_dir.is_dir() {
         let made = BoardMade {
             build: build.to_owned(),
@@ -239,6 +234,16 @@ pub fn load_board_projection_locked_with_journal(
     } else {
         None
     };
+    Ok((projection, cache_error))
+}
+
+/// Same as [`load_board_projection_locked_report`], additionally returning any [`BoardJournal`]
+/// constructed during replay so callers can defer dropping it until after `ws.lock` releases.
+pub fn load_board_projection_locked_with_journal(
+    lock: &BoardWsLock<'_>,
+) -> Result<LoadedBoardProjection, Error> {
+    let mut journal = BoardJournal::new();
+    let (projection, cache_error) = load_board_projection_locked_into(lock, &mut journal)?;
     Ok(LoadedBoardProjection {
         projection,
         journal: Some(journal),
@@ -251,16 +256,16 @@ struct ReplayedSegments {
     files: Vec<HeldSegment>,
 }
 
-fn replay_segments(
+fn replay_segments_into(
     ws: &Workspace,
     events: &PinnedBoardEvents,
-) -> Result<(BoardProjection, BoardJournal, ReplayedSegments), Error> {
-    let mut journal = BoardJournal::new();
+    journal: &mut BoardJournal,
+) -> Result<(BoardProjection, ReplayedSegments), Error> {
     let mut whole = true;
     let mut files = Vec::with_capacity(events.segment_count);
     let Some(events_fd) = events.events_fd.as_ref() else {
         let projection = journal.replay();
-        return Ok((projection, journal, ReplayedSegments { whole, files }));
+        return Ok((projection, ReplayedSegments { whole, files }));
     };
 
     for rep in &events.replicas {
@@ -306,7 +311,7 @@ fn replay_segments(
 
     files.sort_unstable_by(|a, b| a.rel_path.cmp(&b.rel_path));
     let projection = journal.replay();
-    Ok((projection, journal, ReplayedSegments { whole, files }))
+    Ok((projection, ReplayedSegments { whole, files }))
 }
 
 fn try_read_cache(

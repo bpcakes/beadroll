@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use beadroll_core::board::{
     ActorMeta, BoardEvent, BoardOp, DEFAULT_THREAD_KIND, encode_board_event,
@@ -8,9 +9,10 @@ use beadroll_core::board::{
 use beadroll_core::id::EventId;
 use beadroll_git::{Deadline, ObjectFormat};
 use beadroll_store::{
-    BoardStore, ForceMode, LockState, append_board_events_locked, load_board_projection_locked,
-    uuid7,
+    BoardStore, ForceMode, LockState, append_board_events_locked, layout,
+    load_board_projection_locked, uuid7,
 };
+use beadroll_test_support::{Gate, wait_until};
 
 use super::{BoardStateValidator, BoardWriteMode, emit_board_event, rekey_board};
 use crate::Error;
@@ -296,4 +298,68 @@ fn rekey_drops_surviving_and_refreshed_board_projections_after_unlocking() {
         "rekey dropped a board journal under ws.lock: {:?}",
         drops.journals
     );
+}
+
+#[test]
+fn mid_replay_segment_read_error_still_drops_partial_board_journal_outside_ws_lock() {
+    let dir = TestDir::new();
+    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
+    let checkout = init_sha1_checkout(dir.path());
+    let home = dir.path().join("home");
+    let init = init_board(
+        detached_settings(&home, &checkout, None),
+        default_init_req(&remote, &checkout),
+    )
+    .unwrap();
+    let rep_dir = init
+        .store
+        .dir()
+        .join(layout::EVENTS)
+        .join(init.store.initial_binding().replica.as_str());
+    std::fs::create_dir_all(&rep_dir).unwrap();
+    let id1 = uuid7(&init.store.workspace().settings.clock);
+    let line1 = encode_board_event(&BoardEvent {
+        id: id1,
+        replica: init.store.initial_binding().replica,
+        deps: Vec::new(),
+        actor: ActorMeta::named("alice"),
+        op: open_op("seg1"),
+    })
+    .unwrap();
+    let seg2 = rep_dir.join("000002.jsonl");
+    std::fs::write(rep_dir.join("000001.jsonl"), &line1).unwrap();
+    std::fs::write(&seg2, b"{\"v\":2}\n").unwrap();
+
+    // Pause right before reading segment #2 and unlink it so open fails AFTER segment #1 has
+    // already been populated into `BoardJournal`: the partial journal MUST still drop Unlocked!
+    let gate = Gate::from_path(dir.path().join("mid-read-gate"));
+    let fp = format!("journal.before-read@nth(2)={}", gate.action());
+    let gated_store = BoardStore::open(
+        detached_settings(&home, &checkout, Some(&fp)),
+        init.store.dir_name(),
+        &init.store.initial_binding().generation,
+    )
+    .unwrap();
+
+    let gate_ready = gate.ready();
+    let gate_go = dir.path().join("mid-read-gate.go");
+    let seg2_bg = seg2;
+    let remover = std::thread::spawn(move || {
+        wait_until("mid-read gate", Duration::from_secs(10), || {
+            gate_ready.exists()
+        });
+        std::fs::remove_file(&seg2_bg).unwrap();
+        std::fs::write(&gate_go, b"").unwrap();
+    });
+
+    let (res, drops) = observe_board_all(&gated_store, || {
+        with_board_lock_deferred(&gated_store, Deadline::Never, None, |ws_lock, deferred| {
+            let _ = deferred.board_projection_locked(ws_lock)?;
+            Ok::<(), Error>(())
+        })
+    });
+    remover.join().unwrap();
+
+    assert!(res.is_err(), "expected missing second segment read error");
+    assert_eq!(drops.journals, [LockState::Unlocked]);
 }

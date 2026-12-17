@@ -10,15 +10,83 @@ use beadroll_store::{
     UncertainPush,
 };
 
-use super::exchange::{
-    BoardExchangeFailure, BoardExchangeOutcome, ExchangeAccum, ReadyPush, RoundControl,
-};
+use super::merge::BoardMergeAcc;
 use super::probe::utc_now;
 use super::pull::{BoardPublication, verify_binding_unchanged};
 use crate::error::Error;
-use crate::link::{BoardFetchDirtyState, Link};
+use crate::link::{BoardFetchDirtyState, Link, MergeProgress};
 
 const STEP4_CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug)]
+pub struct BoardExchangeOutcome<S> {
+    pub publication: BoardPublication,
+    pub tip: Oid,
+    pub pulled: i64,
+    pub pushed: i64,
+    pub attempts: u32,
+    pub progress: MergeProgress,
+    pub forks: Vec<String>,
+    pub repacked: bool,
+    pub rebuilt: Option<String>,
+    pub binding: BoardBinding,
+    pub warnings: Vec<String>,
+    pub state: S,
+}
+
+#[derive(Debug)]
+pub struct BoardExchangeFailure {
+    pub error: Error,
+    pub publication: BoardPublication,
+    pub pulled: i64,
+    pub progress: MergeProgress,
+    pub forks: Vec<String>,
+    pub rebuilt: Option<String>,
+    pub binding: Option<BoardBinding>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Default)]
+pub(super) struct ExchangeAccum {
+    pub(super) merge: BoardMergeAcc,
+    pub(super) binding: Option<BoardBinding>,
+    pub(super) warnings: Vec<String>,
+}
+
+impl ExchangeAccum {
+    pub(super) fn fail(
+        self,
+        error: Error,
+        publication: BoardPublication,
+        rebuilt: Option<String>,
+    ) -> Box<BoardExchangeFailure> {
+        Box::new(BoardExchangeFailure {
+            error,
+            publication,
+            pulled: self.merge.pulled,
+            progress: self.merge.progress,
+            forks: self.merge.forks,
+            rebuilt,
+            binding: self.binding,
+            warnings: self.warnings,
+        })
+    }
+}
+
+pub(super) struct ReadyPush {
+    pub(super) fetched_tip: Oid,
+    pub(super) commit_oid: Oid,
+    pub(super) commit_published: PublishedState,
+    pub(super) new_uncertain: UncertainPush,
+    pub(super) prior_in_flight: Option<UncertainPush>,
+    pub(super) pushed: i64,
+}
+
+pub(super) enum RoundControl<S> {
+    Done(Box<BoardExchangeOutcome<S>>),
+    NextAttempt,
+    RebuildAndRetry,
+}
 
 pub(super) struct AckCtx<'a> {
     pub(super) store: &'a BoardStore,

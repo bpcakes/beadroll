@@ -41,9 +41,9 @@ pub use leave::{
 pub use meta::{BoardMeta, PublishedPin, PublishedState, SegmentDigest, UncertainPush};
 pub use projection::{
     LoadedBoardProjection, board_projection_path, board_segment_files,
-    load_board_projection_locked, load_board_projection_locked_report,
-    load_board_projection_locked_with_journal, load_board_projection_readonly,
-    read_board_segments_with_repair_nofollow,
+    load_board_projection_locked, load_board_projection_locked_into,
+    load_board_projection_locked_report, load_board_projection_locked_with_journal,
+    load_board_projection_readonly, read_board_segments_with_repair_nofollow,
 };
 pub use reattach::{ReattachOutcome, ReattachRebind, ReattachRequest, reattach_retained_store};
 pub use registry::{
@@ -467,3 +467,5 @@ mod tests_projection;
 mod tests_reattach;
 #[cfg(test)]
 mod tests_rekey;
+#[cfg(test)]
+mod tests_rekey_hardening;

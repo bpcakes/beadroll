@@ -13,6 +13,7 @@ pub(super) const REKEY_MANIFEST_FILE: &str = "manifest.json";
 pub(super) const REKEY_SEGMENTS_DIR: &str = "segments";
 pub(super) const REKEY_QUARANTINE_DIR: &str = "quarantine";
 pub(super) const MAX_REKEY_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+pub(super) const MAX_ARCHIVE_NAME_BYTES: usize = 255;
 const REKEY_MANIFEST_VERSION: i64 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +75,7 @@ pub(super) fn is_valid_sha256_hex(text: &str) -> bool {
 
 pub(super) fn is_valid_archive_name(name: &str) -> bool {
     !name.is_empty()
+        && name.len() <= MAX_ARCHIVE_NAME_BYTES
         && !name.contains('/')
         && !name.contains('\\')
         && !name.contains('\0')
@@ -97,7 +99,10 @@ impl RekeyManifest {
             )));
         }
         for seg in &self.segments {
-            if !is_segment_file(&seg.file) || !is_valid_sha256_hex(&seg.sha256) {
+            if !is_segment_file(&seg.file)
+                || seg.file.len() > MAX_ARCHIVE_NAME_BYTES
+                || !is_valid_sha256_hex(&seg.sha256)
+            {
                 return Err(Error::Config(format!(
                     "{}: invalid staged segment entry {:?}",
                     path.display(),

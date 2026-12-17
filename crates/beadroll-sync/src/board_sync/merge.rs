@@ -25,6 +25,21 @@ use preflight::{classify_replica_filename_relation, collect_remote_segments};
 const OWN_BOARD_FORK: &str = "this machine's board journal differs from the published one: \
                               run `bead board rekey` to mint a fresh store replica identity.";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BoardMergeScope {
+    AllReplicas,
+    ForeignOnly(ReplicaId),
+}
+
+impl BoardMergeScope {
+    fn includes(self, replica: ReplicaId) -> bool {
+        match self {
+            Self::AllReplicas => true,
+            Self::ForeignOnly(excluded) => replica != excluded,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct BoardMergeAcc {
     pub(crate) pulled: i64,
@@ -294,6 +309,7 @@ pub(crate) fn merge_board_segments(
     tip: &Oid,
     binding: &BoardBinding,
     listing: &[TreeEntry],
+    scope: BoardMergeScope,
     acc: &mut BoardMergeAcc,
 ) -> Result<BoardMergeResult, Error> {
     let ws = link.workspace();
@@ -304,6 +320,7 @@ pub(crate) fn merge_board_segments(
         let rel = relative(ws, &path);
         if let Some(parsed) = JournalPath::canonical(&rel)
             && parsed.kind == JournalOrder::Sequenced
+            && scope.includes(parsed.replica)
         {
             match repair_board_tail(&path, &ws.settings.clock, &ws.settings.failpoints) {
                 Ok(BoardTail::Whole) => {}
@@ -326,7 +343,9 @@ pub(crate) fn merge_board_segments(
             .iter()
             .filter_map(|entry| std::str::from_utf8(&entry.path).ok())
             .filter_map(JournalPath::canonical)
-            .filter(|parsed| parsed.kind == JournalOrder::Sequenced),
+            .filter(|parsed| {
+                parsed.kind == JournalOrder::Sequenced && scope.includes(parsed.replica)
+            }),
     )?;
     let remote_by_replica = collect_remote_segments(tip, listing)?;
     let mut work = MergeWork {
@@ -337,6 +356,9 @@ pub(crate) fn merge_board_segments(
         local_by_replica,
     };
     for (replica, segments) in remote_by_replica {
+        if !scope.includes(replica) {
+            continue;
+        }
         ws.settings.git.check()?;
         let divergent_file = match work.local_by_replica.get(&replica) {
             Some(local_files) => {

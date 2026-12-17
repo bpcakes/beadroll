@@ -15,7 +15,9 @@ use beadroll_store::{
 };
 
 use crate::board_sync::ack::prune_contradicted_published_state;
-use crate::board_sync::merge::{BoardMergeAcc, merge_board_segments, preflight_board_merge};
+use crate::board_sync::merge::{
+    BoardMergeAcc, BoardMergeScope, merge_board_segments, preflight_board_merge,
+};
 use crate::board_sync::probe::{mint_board_replica, utc_now};
 use crate::board_sync::pull::{recover_pending_rekey_under_transport, verify_binding_unchanged};
 use crate::error::Error;
@@ -148,10 +150,14 @@ fn plan_under_ws_lock(
     let old_replica = ws_lock.binding().replica;
     let LocalSegmentsAndHistory {
         local_by_replica,
-        mut history,
+        history,
         local_replicas,
         mut warnings,
     } = read_local_segments_and_history(store)?;
+    // Wrap large local buffers and historical graph in RAII defer guards immediately so even early
+    // `?` returns never drop them under `ws.lock`.
+    let local_by_replica = deferred.hold_any(local_by_replica);
+    let mut history = deferred.hold_any(history);
 
     let mut held = deferred.hold_board_journal(BoardJournal::new(), store);
     for (&rep, r_segs) in &fetched.remote_segments {
@@ -173,7 +179,7 @@ fn plan_under_ws_lock(
             held.add_segment(&seg.bytes, rep, &seg.file);
         }
     }
-    for (&rep, l_segs) in &local_by_replica {
+    for (&rep, l_segs) in local_by_replica.iter() {
         if rep != old_replica && !fetched.remote_segments.contains_key(&rep) {
             for seg in l_segs {
                 held.add_segment(&seg.bytes, rep, &seg.file);
@@ -183,8 +189,6 @@ fn plan_under_ws_lock(
 
     let surviving_guard = deferred.replay_board_journal(held, store);
     let Some(surviving) = surviving_guard.as_ref() else {
-        deferred.defer_any(local_by_replica);
-        deferred.defer_any(history);
         return Err(Error::Validation(
             "missing surviving board projection during rekey".to_owned(),
         ));
@@ -197,18 +201,23 @@ fn plan_under_ws_lock(
         .remote_segments
         .get(&old_replica)
         .map_or(&[][..], Vec::as_slice);
-    let old_diff = diff_replica_segments(local_old, remote_old);
+    let old_diff = deferred.hold_slot(diff_replica_segments(local_old, remote_old));
 
     let mut avoid = local_replicas;
     avoid.insert(old_replica);
     avoid.extend(fetched.remote_segments.keys().copied());
     let new_replica = mint_board_replica(&avoid)?;
 
+    let Some(old_diff_ref) = old_diff.as_ref() else {
+        return Err(Error::Validation(
+            "missing own-replica segment diff during rekey".to_owned(),
+        ));
+    };
     let plan = plan_board_rekey(
         surviving,
         old_replica,
         new_replica,
-        &old_diff,
+        old_diff_ref,
         &mut history,
         uuid7_at_millis,
     );
@@ -226,10 +235,11 @@ fn plan_under_ws_lock(
         ));
     }
 
-    // Defer large local segment buffers and historical graph outside ws.lock.
-    deferred.defer_any(local_by_replica);
-    deferred.defer_any(history);
-
+    let Some(old_diff) = old_diff.into_inner() else {
+        return Err(Error::Validation(
+            "missing own-replica segment diff during rekey".to_owned(),
+        ));
+    };
     Ok(PlannedRekey {
         old_replica,
         plan,
@@ -260,9 +270,13 @@ fn commit_and_merge_rekey(
     } = inputs.planned;
     warnings.extend(plan_warnings);
 
+    // Defer large copy/staging buffers across every return path (including early errors).
+    let old_diff = deferred.hold_slot(old_diff);
+    let reemitted_lines = deferred.hold_any(plan.reemitted_lines);
+    let quarantine_files = deferred.hold_any(group_quarantined_files(&plan.quarantined));
+
     let new_replica = plan.new_replica;
     let archive_stamp = ws_lock.workspace().settings.clock.real_ns();
-    let quarantine_files = group_quarantined_files(&plan.quarantined);
     let next_epoch = ws_lock
         .binding()
         .binding_epoch
@@ -278,14 +292,31 @@ fn commit_and_merge_rekey(
     next_binding.binding_epoch = next_epoch;
     next_binding.validate_serialized()?;
 
-    // Preflight remote segment contiguity and destination paths BEFORE staging or swapping.
-    let removed_old_set: BTreeSet<String> = old_diff.remove_old.iter().cloned().collect();
+    let Some(old_diff_ref) = old_diff.as_ref() else {
+        return Err(Error::Validation(
+            "missing own-replica segment diff during rekey commit".to_owned(),
+        ));
+    };
+
+    // Preflight remote segment contiguity and destination paths BEFORE mutating disk.
+    let removed_old_set: BTreeSet<String> = old_diff_ref.remove_old.iter().cloned().collect();
     preflight_board_merge(
         inputs.store,
         &inputs.fetched.tip,
         &inputs.fetched.listing,
         old_replica,
         &removed_old_set,
+    )?;
+
+    // Merge foreign replicas BEFORE committing binding.json so a crash after `replace_binding`
+    // never leaves displaced foreign segments canonical for an immediate offline write.
+    merge_foreign_before_commit(
+        inputs.store,
+        inputs.fetched,
+        old_replica,
+        transport_lock,
+        ws_lock,
+        merge_acc,
     )?;
 
     ws_lock.workspace().settings.git.check()?;
@@ -296,10 +327,10 @@ fn commit_and_merge_rekey(
             next_binding_epoch: next_epoch,
             archive_stamp,
             clear_uncertain_push: inputs.fetched.clear_uncertain,
-            reemitted_lines: &plan.reemitted_lines,
+            reemitted_lines: &reemitted_lines,
             quarantine: &quarantine_files,
-            truncate_old: &old_diff.truncate_old,
-            remove_old: &old_diff.remove_old,
+            truncate_old: &old_diff_ref.truncate_old,
+            remove_old: &old_diff_ref.remove_old,
         },
     )?;
 
@@ -312,20 +343,30 @@ fn commit_and_merge_rekey(
         return Err(Error::injected(code, "rekey.before-commit"));
     }
 
-    // Single commit point: atomically swap binding.json.
-    ws_lock.replace_binding(transport_lock, next_binding.clone())?;
-
-    // Commit point passed: never discard `new_replica` or `plan.reemitted`; downgrade any
-    // post-commit failure to warnings + explicit completion state.
-    let completion = finish_post_commit_under_ws_lock(
-        inputs.store,
-        inputs.fetched,
-        transport_lock,
-        ws_lock,
-        deferred,
-        merge_acc,
-        warnings,
-    );
+    // Single commit point: atomically swap binding.json. If the post-rename directory flush fails,
+    // `ws_lock.binding()` already reflects the committed `new_replica`/`next_epoch`, so we MUST
+    // preserve the committed outcome as PendingRecovery rather than returning Err.
+    let completion = match ws_lock.replace_binding(transport_lock, next_binding.clone()) {
+        Ok(()) => finish_post_commit_under_ws_lock(
+            inputs.store,
+            inputs.fetched,
+            transport_lock,
+            ws_lock,
+            deferred,
+            merge_acc,
+            warnings,
+        ),
+        Err(err)
+            if ws_lock.binding().replica == new_replica
+                && ws_lock.binding().binding_epoch == next_epoch =>
+        {
+            warnings.push(format!(
+                "rekey committed new replica {new_replica}, but flushing binding.json failed ({err}); run `bead board sync` to finish recovery"
+            ));
+            BoardRekeyCompletion::PendingRecovery
+        }
+        Err(err) => return Err(err.into()),
+    };
 
     Ok(CommittedRekey {
         old_replica,
@@ -336,6 +377,27 @@ fn commit_and_merge_rekey(
         quarantined: plan.quarantined,
         completion,
     })
+}
+
+fn merge_foreign_before_commit(
+    store: &BoardStore,
+    fetched: &FetchedForRekey,
+    old_replica: ReplicaId,
+    transport_lock: &BoardTransportLock<'_>,
+    ws_lock: &BoardWsLock<'_>,
+    merge_acc: &mut BoardMergeAcc,
+) -> Result<(), Error> {
+    prune_contradicted_published_state(store.dir(), ws_lock, ws_lock.binding(), &fetched.listing)?;
+    let mut pre_merge_link = Link::new_board(transport_lock, SyncDirection::PullOnly)?;
+    let _ = merge_board_segments(
+        &mut pre_merge_link,
+        &fetched.tip,
+        ws_lock.binding(),
+        &fetched.listing,
+        BoardMergeScope::ForeignOnly(old_replica),
+        merge_acc,
+    )?;
+    Ok(())
 }
 
 fn finish_post_commit_under_ws_lock(
@@ -382,6 +444,7 @@ fn finish_post_commit_under_ws_lock(
             &fetched.tip,
             ws_lock.binding(),
             &fetched.listing,
+            BoardMergeScope::AllReplicas,
             merge_acc,
         )?;
         let meta = BoardMeta {
@@ -390,7 +453,7 @@ fn finish_post_commit_under_ws_lock(
         };
         ws_lock.write_meta(&meta)?;
         if let Some(lock) = merge_link.board_transport_lock() {
-            let _ = lock.clear_publication_dirty();
+            lock.clear_publication_dirty()?;
         }
         Ok(())
     })();

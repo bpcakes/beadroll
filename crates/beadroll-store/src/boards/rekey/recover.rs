@@ -42,11 +42,15 @@ pub fn recover_rekey_locked(ws_lock: &BoardWsLock<'_>) -> Result<RekeyRecoveryRe
     let mut report = RekeyRecoveryReport::default();
 
     // Pass 1: sweep any already-retired tombstone directories (restartable even if manifest.json
-    // was already deleted before a crash).
+    // was already deleted before a crash). Only match strict `.rekey-done-<ReplicaId>` names so
+    // unrelated operator directories are never touched.
     for name in &entries {
-        let Some(_) = name.strip_prefix(layout::BOARD_REKEY_CLEANUP_PREFIX) else {
+        let Some(suffix) = name.strip_prefix(layout::BOARD_REKEY_CLEANUP_PREFIX) else {
             continue;
         };
+        if ReplicaId::parse(suffix).is_none() {
+            continue;
+        }
         let done_path = store_dir.join(name);
         ensure_real_directory(&store_fd, name, &done_path)?;
         remove_stage_dir_nofollow(&store_fd, store_dir, name, failpoints)?;
@@ -215,6 +219,7 @@ fn verify_file_matches_digest(
     name: &str,
     expected_len: u64,
     expected_sha256: &str,
+    label: &str,
 ) -> Result<(), Error> {
     let path = dir.join(name);
     let mut file = open_pinned_regular_at(dir_fd, name).map_err(|err| IoError::at(&err, &path))?;
@@ -223,7 +228,7 @@ fn verify_file_matches_digest(
         .map_err(|err| IoError::at(&err, &path))?;
     if bytes.len() as u64 != expected_len || sha256_hex(&bytes) != expected_sha256 {
         return Err(Error::Config(format!(
-            "existing rekey destination {} does not match manifest digest (expected {} bytes, sha256 {}); refusing to overwrite or discard",
+            "{label} {} does not match manifest digest (expected {} bytes, sha256 {}); refusing to promote, overwrite, or discard",
             path.display(),
             expected_len,
             expected_sha256
@@ -246,7 +251,14 @@ fn promote_file_list(
         let dst_path = dst_dir.join(&item.file);
         let dst_present = match rustix::fs::statat(dst_fd, &item.file, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => {
-                verify_file_matches_digest(dst_fd, dst_dir, &item.file, item.len, &item.sha256)?;
+                verify_file_matches_digest(
+                    dst_fd,
+                    dst_dir,
+                    &item.file,
+                    item.len,
+                    &item.sha256,
+                    "existing rekey destination",
+                )?;
                 true
             }
             Ok(_) => {
@@ -272,6 +284,14 @@ fn promote_file_list(
         match rustix::fs::statat(src_fd, &item.file, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => {
                 if !dst_present {
+                    verify_file_matches_digest(
+                        src_fd,
+                        src_dir,
+                        &item.file,
+                        item.len,
+                        &item.sha256,
+                        "staged rekey file",
+                    )?;
                     rustix::fs::renameat(src_fd, &item.file, dst_fd, &item.file)
                         .map_err(|err| IoError::at(&io::Error::from(err), &dst_path))?;
                 } else {
@@ -345,6 +365,7 @@ fn apply_old_replica_cleanup(
                     &rem.archive_name,
                     rem.orig_len,
                     &rem.archive_sha256,
+                    "rekey archive",
                 )?;
             }
             Err(err) => return Err(IoError::at(&err, &file_path).into()),
@@ -387,6 +408,7 @@ fn apply_truncate_old_entry(
             &trunc.archive_name,
             expected_archived_len,
             &trunc.archive_sha256,
+            "rekey archive",
         );
     }
     if bytes.len() as u64 != trunc.orig_len {
@@ -443,7 +465,14 @@ fn ensure_archive_file_verified(
     let archive_path = dir.join(archive_name);
     match rustix::fs::statat(dir_fd, archive_name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => {
-            verify_file_matches_digest(dir_fd, dir, archive_name, expected_len, expected_sha256)
+            verify_file_matches_digest(
+                dir_fd,
+                dir,
+                archive_name,
+                expected_len,
+                expected_sha256,
+                "rekey archive",
+            )
         }
         Ok(_) => Err(Error::io_message(format!(
             "rekey archive path is not a regular file: {}",

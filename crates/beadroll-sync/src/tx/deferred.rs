@@ -9,13 +9,14 @@ use beadroll_core::id::EventId;
 use beadroll_core::projection::{Projection, Record};
 use beadroll_git::{Cancel, Deadline};
 use beadroll_store::{
-    BoardStore, BoardWsLock, Sourced, Workspace, WorkspaceLock,
-    load_board_projection_locked_with_journal, projection, projection_sourced,
+    BoardStore, BoardWsLock, Sourced, Workspace, WorkspaceLock, load_board_projection_locked_into,
+    projection, projection_sourced,
 };
 
 pub use guards::BoardValidated;
 pub(crate) use guards::{
-    DeferredGuard, DeferredOwned, HeldBoardJournal, HeldJournal, KeepSlot, Kept, Probe,
+    DeferredAny, DeferredGuard, DeferredOwned, DeferredSlot, HeldBoardJournal, HeldJournal,
+    KeepSlot, Kept, Probe,
 };
 
 use super::materialized::Materialized;
@@ -157,6 +158,14 @@ impl Deferred {
         });
     }
 
+    pub(crate) fn hold_any<T: Default + 'static>(&self, value: T) -> DeferredAny<'_, T> {
+        DeferredAny::new(self, value)
+    }
+
+    pub(crate) fn hold_slot<T: 'static>(&self, value: T) -> DeferredSlot<'_, T> {
+        DeferredSlot::new(self, value)
+    }
+
     pub(crate) fn projection(
         &self,
         ws: &Workspace,
@@ -180,15 +189,8 @@ impl Deferred {
         &self,
         lock: &BoardWsLock<'_>,
     ) -> Result<DeferredGuard<'_, BoardProjection>, Error> {
-        let loaded = load_board_projection_locked_with_journal(lock)?;
-        if let Some(journal) = loaded.journal {
-            self.defer_board_journal_with_probe(journal, board_journal_probe_for(lock.store()));
-        }
-        Ok(DeferredGuard::new(
-            self,
-            loaded.projection,
-            board_probe_for(lock.store()),
-        ))
+        let (guard, _cache_err) = self.board_projection_locked_report(lock)?;
+        Ok(guard)
     }
 
     pub(crate) fn board_projection_locked_report(
@@ -201,12 +203,16 @@ impl Deferred {
         ),
         Error,
     > {
-        let loaded = load_board_projection_locked_with_journal(lock)?;
-        if let Some(journal) = loaded.journal {
-            self.defer_board_journal_with_probe(journal, board_journal_probe_for(lock.store()));
-        }
-        let guard = DeferredGuard::new(self, loaded.projection, board_probe_for(lock.store()));
-        Ok((guard, loaded.cache_error))
+        let mut held = self.hold_board_journal(BoardJournal::new(), lock.store());
+        let Some(journal) = held.as_mut() else {
+            return Err(Error::Validation(
+                "missing deferred board journal".to_owned(),
+            ));
+        };
+        let (projection, cache_error) = load_board_projection_locked_into(lock, journal)?;
+        drop(held);
+        let guard = DeferredGuard::new(self, projection, board_probe_for(lock.store()));
+        Ok((guard, cache_error))
     }
 
     pub(crate) fn hold_board_journal(

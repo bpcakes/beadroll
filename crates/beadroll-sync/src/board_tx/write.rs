@@ -1,3 +1,5 @@
+mod publish;
+
 use std::sync::Arc;
 
 use beadroll_core::board::{ActorMeta, BoardOp, BoardProjection};
@@ -6,11 +8,15 @@ use beadroll_core::id::EventId;
 use beadroll_git::{Cancel, Deadline};
 use beadroll_store::{BoardBinding, BoardStore, Fired, append_board_events_locked, uuid7};
 
+#[cfg(test)]
+pub(super) use publish::publish_after_append_for_test;
+
 use super::batch::build_board_event_batch;
 use super::{BoardStateValidator, check_own_board_chain};
-use crate::board_sync::{BoardPublication, SeededTip, exchange_board, pull_board};
+use crate::board_sync::{BoardPublication, SeededTip, pull_board};
 use crate::error::Error;
 use crate::tx::with_board_lock_deferred;
+use publish::{finish_noop, publish_after_append};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoardWriteMode {
@@ -76,7 +82,7 @@ fn is_pre_write_pull_fallback_inner(error: &Error) -> bool {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum LocalSyncNeed {
+pub(super) enum LocalSyncNeed {
     UpToDate,
     HasUnpublished,
 }
@@ -96,17 +102,17 @@ enum LocalAppendStep<T> {
     },
 }
 
-struct PublishRequest {
-    mode: BoardWriteMode,
-    effective_deadline: Deadline,
-    seeded: Option<SeededTip>,
-    pull_fallback_error: Option<Error>,
+pub(super) struct PublishRequest {
+    pub(super) mode: BoardWriteMode,
+    pub(super) effective_deadline: Deadline,
+    pub(super) seeded: Option<SeededTip>,
+    pub(super) pull_fallback_error: Option<Error>,
 }
 
-struct AppendedMeta {
-    event_id: EventId,
-    checkpoints: Vec<EventId>,
-    binding: BoardBinding,
+pub(super) struct AppendedMeta {
+    pub(super) event_id: EventId,
+    pub(super) checkpoints: Vec<EventId>,
+    pub(super) binding: BoardBinding,
 }
 
 pub fn emit_board_event<T>(
@@ -230,95 +236,6 @@ fn pre_write_pull(
     }
 }
 
-fn finish_noop<T>(
-    store: &BoardStore,
-    req: PublishRequest,
-    output: T,
-    binding: BoardBinding,
-    sync_need: LocalSyncNeed,
-) -> BoardWriteOutcome<T> {
-    let PublishRequest {
-        mode,
-        effective_deadline,
-        seeded,
-        pull_fallback_error,
-    } = req;
-    let mut warnings = Vec::new();
-    if let Some(pull_err) = pull_fallback_error {
-        warnings.push(BoardWriteWarning {
-            code: pull_err.code(),
-            message: format!(
-                "could not pull before checking board state ({pull_err}); run `bead board sync`"
-            ),
-        });
-        return BoardWriteOutcome {
-            value: output,
-            event_id: None,
-            checkpoints: Vec::new(),
-            publication: BoardPublication::Unconfirmed,
-            binding,
-            warnings,
-            publish_error: Some(pull_err),
-        };
-    }
-    if sync_need == LocalSyncNeed::UpToDate {
-        return BoardWriteOutcome {
-            value: output,
-            event_id: None,
-            checkpoints: Vec::new(),
-            publication: BoardPublication::Confirmed,
-            binding,
-            warnings,
-            publish_error: None,
-        };
-    }
-    if mode == BoardWriteMode::Offline {
-        return BoardWriteOutcome {
-            value: output,
-            event_id: None,
-            checkpoints: Vec::new(),
-            publication: BoardPublication::Unconfirmed,
-            binding,
-            warnings,
-            publish_error: None,
-        };
-    }
-    // Online no-op with unpublished local state (e.g., prior --offline write): run Exchange so
-    // publication reflects actual remote state instead of claiming Confirmed prematurely.
-    let mut ex_validator = BoardStateValidator::new();
-    match exchange_board(store, &mut ex_validator, seeded, effective_deadline) {
-        Ok(ex) => {
-            push_exchange_warnings(&mut warnings, ex.warnings, Code::Io);
-            BoardWriteOutcome {
-                value: output,
-                event_id: None,
-                checkpoints: Vec::new(),
-                publication: ex.publication,
-                binding: ex.binding,
-                warnings,
-                publish_error: None,
-            }
-        }
-        Err(fail) => {
-            push_exchange_warnings(&mut warnings, fail.warnings, fail.error.code());
-            warnings.push(format_exchange_failure_warning(
-                fail.publication,
-                &fail.error,
-                "existing local board writes",
-            ));
-            BoardWriteOutcome {
-                value: output,
-                event_id: None,
-                checkpoints: Vec::new(),
-                publication: fail.publication,
-                binding,
-                warnings,
-                publish_error: Some(fail.error),
-            }
-        }
-    }
-}
-
 fn append_under_ws_lock<T>(
     store: &BoardStore,
     actor: &ActorMeta,
@@ -406,159 +323,4 @@ fn append_under_ws_lock<T>(
             warnings: post_warnings,
         })
     })
-}
-
-fn publish_after_append<T>(
-    store: &BoardStore,
-    req: PublishRequest,
-    output: T,
-    appended: AppendedMeta,
-    mut warnings: Vec<BoardWriteWarning>,
-) -> BoardWriteOutcome<T> {
-    let PublishRequest {
-        mode,
-        effective_deadline,
-        seeded,
-        pull_fallback_error,
-    } = req;
-    if mode == BoardWriteMode::Offline {
-        return BoardWriteOutcome {
-            value: output,
-            event_id: Some(appended.event_id),
-            checkpoints: appended.checkpoints,
-            publication: BoardPublication::Unconfirmed,
-            binding: appended.binding,
-            warnings,
-            publish_error: None,
-        };
-    }
-    if let Some(pull_err) = pull_fallback_error {
-        return BoardWriteOutcome {
-            value: output,
-            event_id: Some(appended.event_id),
-            checkpoints: appended.checkpoints,
-            publication: BoardPublication::Unconfirmed,
-            binding: appended.binding,
-            warnings,
-            publish_error: Some(pull_err),
-        };
-    }
-    if let Err(interrupted) = store.workspace().settings.git.check() {
-        let err: Error = interrupted.into();
-        warnings.push(BoardWriteWarning {
-            code: err.code(),
-            message: format!(
-                "saved locally before publish started, but operation was interrupted ({err}); run `bead board sync`"
-            ),
-        });
-        return BoardWriteOutcome {
-            value: output,
-            event_id: Some(appended.event_id),
-            checkpoints: appended.checkpoints,
-            publication: BoardPublication::Unconfirmed,
-            binding: appended.binding,
-            warnings,
-            publish_error: Some(err),
-        };
-    }
-
-    let mut ex_validator = BoardStateValidator::new();
-    match exchange_board(store, &mut ex_validator, seeded, effective_deadline) {
-        Ok(ex) => {
-            push_exchange_warnings(&mut warnings, ex.warnings, Code::Io);
-            let event_confirmed = ex.binding.replica == appended.binding.replica
-                && ex.state.projection().ancestry().contains(appended.event_id);
-            let publication = if ex.publication == BoardPublication::Confirmed && !event_confirmed {
-                warnings.push(BoardWriteWarning {
-                    code: Code::SyncConflict,
-                    message: format!(
-                        "event {} was appended on replica {}, which was concurrently rekeyed to {} before publish; it may have been re-emitted under a new id or quarantined",
-                        appended.event_id, appended.binding.replica, ex.binding.replica
-                    ),
-                });
-                BoardPublication::Unknown
-            } else {
-                ex.publication
-            };
-            BoardWriteOutcome {
-                value: output,
-                event_id: Some(appended.event_id),
-                checkpoints: appended.checkpoints,
-                publication,
-                binding: ex.binding,
-                warnings,
-                publish_error: None,
-            }
-        }
-        Err(fail) => {
-            push_exchange_warnings(&mut warnings, fail.warnings, fail.error.code());
-            warnings.push(format_exchange_failure_warning(
-                fail.publication,
-                &fail.error,
-                "saved locally",
-            ));
-            BoardWriteOutcome {
-                value: output,
-                event_id: Some(appended.event_id),
-                checkpoints: appended.checkpoints,
-                publication: fail.publication,
-                binding: appended.binding,
-                warnings,
-                publish_error: Some(fail.error),
-            }
-        }
-    }
-}
-
-fn push_exchange_warnings(out: &mut Vec<BoardWriteWarning>, messages: Vec<String>, code: Code) {
-    for message in messages {
-        out.push(BoardWriteWarning { code, message });
-    }
-}
-
-#[cfg(test)]
-pub(super) fn publish_after_append_for_test<T>(
-    store: &BoardStore,
-    appended_event_id: EventId,
-    appended_binding: BoardBinding,
-    output: T,
-) -> BoardWriteOutcome<T> {
-    publish_after_append(
-        store,
-        PublishRequest {
-            mode: BoardWriteMode::Online,
-            effective_deadline: Deadline::Never,
-            seeded: None,
-            pull_fallback_error: None,
-        },
-        output,
-        AppendedMeta {
-            event_id: appended_event_id,
-            checkpoints: Vec::new(),
-            binding: appended_binding,
-        },
-        Vec::new(),
-    )
-}
-
-fn format_exchange_failure_warning(
-    publication: BoardPublication,
-    error: &Error,
-    prefix: &str,
-) -> BoardWriteWarning {
-    let message = match publication {
-        BoardPublication::Confirmed => {
-            format!("published to remote, but post-push follow-up failed: {error}")
-        }
-        BoardPublication::Unconfirmed => {
-            format!("{prefix} (publication: unconfirmed); run `bead board sync`: {error}")
-        }
-        BoardPublication::Unknown => {
-            format!("{prefix} (publication: unknown); run `bead board sync`: {error}")
-        }
-    };
-    BoardWriteWarning {
-        code: error.code(),
-        message,
-    }
 }

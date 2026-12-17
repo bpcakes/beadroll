@@ -200,6 +200,10 @@ impl<'d> HeldBoardJournal<'d> {
         }
     }
 
+    pub(crate) fn as_mut(&mut self) -> Option<&mut BoardJournal> {
+        self.journal.as_mut()
+    }
+
     pub(super) fn take_for_replay(mut self) -> (BoardJournal, Probe) {
         let probe = self.probe.take();
         (self.journal.take().unwrap_or_default(), probe)
@@ -260,5 +264,66 @@ impl<'d, K: Deferrable> KeepSlot<'d, K> {
 
     pub(super) fn into_kept(self) -> Option<Kept<K>> {
         self.slot.into_inner()
+    }
+}
+
+pub(crate) struct DeferredAny<'d, T: Default + 'static> {
+    value: T,
+    deferred: &'d Deferred,
+}
+
+impl<'d, T: Default + 'static> DeferredAny<'d, T> {
+    pub(super) fn new(deferred: &'d Deferred, value: T) -> Self {
+        Self { value, deferred }
+    }
+}
+
+impl<T: Default + 'static> Deref for DeferredAny<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.value
+    }
+}
+
+impl<T: Default + 'static> DerefMut for DeferredAny<'_, T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.value
+    }
+}
+
+impl<T: Default + 'static> Drop for DeferredAny<'_, T> {
+    fn drop(&mut self) {
+        self.deferred.defer_any(std::mem::take(&mut self.value));
+    }
+}
+
+pub(crate) struct DeferredSlot<'d, T: 'static> {
+    value: Option<T>,
+    deferred: &'d Deferred,
+}
+
+impl<'d, T: 'static> DeferredSlot<'d, T> {
+    pub(super) fn new(deferred: &'d Deferred, value: T) -> Self {
+        Self {
+            value: Some(value),
+            deferred,
+        }
+    }
+
+    pub(crate) fn as_ref(&self) -> Option<&T> {
+        self.value.as_ref()
+    }
+
+    pub(crate) fn into_inner(mut self) -> Option<T> {
+        self.value.take()
+    }
+}
+
+impl<T: 'static> Drop for DeferredSlot<'_, T> {
+    fn drop(&mut self) {
+        if let Some(value) = self.value.take() {
+            self.deferred.defer_any(value);
+        }
     }
 }

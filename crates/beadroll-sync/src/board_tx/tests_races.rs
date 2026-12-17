@@ -9,8 +9,9 @@ use beadroll_core::board::{
 };
 use beadroll_core::code::Code;
 use beadroll_core::id::{EventId, ReplicaId};
-use beadroll_git::{Deadline, ObjectFormat};
+use beadroll_git::{Cancel, Deadline, ObjectFormat};
 use beadroll_store::{BoardStore, ForceMode, load_board_projection_readonly};
+use beadroll_test_support::{Gate, wait_until};
 
 use super::write::{is_pre_write_pull_fallback, publish_after_append_for_test};
 use super::{
@@ -78,6 +79,87 @@ fn concurrent_rekey_between_append_and_exchange_never_returns_confirmed_for_old_
 }
 
 #[test]
+fn interrupted_exchange_after_concurrent_rekey_downgrades_confirmed_to_unknown() {
+    let dir = TestDir::new();
+    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
+    let checkout = init_sha1_checkout(dir.path());
+    let home = dir.path().join("home");
+    let init = init_board(
+        detached_settings(&home, &checkout, None),
+        default_init_req(&remote, &checkout),
+    )
+    .unwrap();
+    let actor = ActorMeta::named("alice");
+
+    // Step 1: Durably append event E on replica R1 offline.
+    let appended = emit_board_event(
+        &init.store,
+        &actor,
+        BoardWriteMode::Offline,
+        Deadline::Never,
+        |_, _| Ok((open_op("concurrent write interrupted"), ())),
+    )
+    .unwrap();
+    let old_id = appended.event_id;
+    let old_binding = appended.binding;
+
+    // Step 2: Concurrent worker rekeys R1 -> R2 (re-emitting E as E' on R2, NOT yet pushed).
+    let rekeyed = rekey_board(&init.store, ForceMode::Safe, Deadline::Never).unwrap();
+    assert_ne!(rekeyed.new_replica, old_binding.replica);
+
+    // Step 3: Writer A resumes Exchange with a Cancel token triggered right at `push.after-ok`.
+    // Exchange pushes R2's commit and then fails with `BoardExchangeFailure { publication: Confirmed }`
+    // on cancellation; Writer A MUST downgrade Confirmed -> Unknown with SyncConflict warning!
+    let gate = Gate::from_path(dir.path().join("push-gate"));
+    let cancel = Arc::new(Cancel::new().unwrap());
+    let mut settings =
+        (*detached_settings(&home, &checkout, Some(&gate.at("push.after-ok")))).clone();
+    settings.git = settings
+        .git
+        .with_deadline(Deadline::Never, Arc::clone(&cancel));
+    let cancel_store = BoardStore::open(
+        Arc::new(settings),
+        init.store.dir_name(),
+        &init.store.initial_binding().generation,
+    )
+    .unwrap();
+
+    let gate_ready = gate.ready();
+    let gate_go = dir.path().join("push-gate.go");
+    let cancel_bg = Arc::clone(&cancel);
+    let stopper = std::thread::spawn(move || {
+        wait_until("push.after-ok gate", Duration::from_secs(10), || {
+            gate_ready.exists()
+        });
+        cancel_bg.cancel();
+        std::fs::write(&gate_go, b"").unwrap();
+    });
+
+    let outcome = publish_after_append_for_test(&cancel_store, old_id, old_binding, ());
+    stopper.join().unwrap();
+
+    assert_eq!(outcome.event_id, Some(old_id));
+    assert_eq!(outcome.binding.replica, rekeyed.new_replica);
+    assert_eq!(outcome.publication, BoardPublication::Unknown);
+    assert!(
+        outcome
+            .publish_error
+            .as_ref()
+            .is_some_and(Error::interrupted),
+        "expected cancellation publish_error, got {:?}",
+        outcome.publish_error
+    );
+    assert!(
+        outcome
+            .warnings
+            .iter()
+            .any(|w| w.code == Code::SyncConflict && w.message.contains("concurrently rekeyed")),
+        "expected concurrent rekey SyncConflict warning, got {:?}",
+        outcome.warnings
+    );
+}
+
+#[test]
 fn endpoint_validation_timeout_never_enables_offline_fallback() {
     let rev_parse_timeout =
         Error::Store(beadroll_store::Error::Git(beadroll_git::Error::Timeout {
@@ -92,8 +174,8 @@ fn endpoint_validation_timeout_never_enables_offline_fallback() {
     }));
     assert!(is_pre_write_pull_fallback(&fetch_timeout));
 
-    // Real end-to-end check: stall `git rev-parse --resolve-git-dir` via a wrapper git binary so
-    // endpoint validation times out before fetch; mutate_board must fail and append NOTHING.
+    // Real end-to-end check: block `git rev-parse --resolve-git-dir` on an unread FIFO until the
+    // short git deadline fires; mutate_board must fail and append NOTHING.
     let dir = TestDir::new();
     let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
     let checkout = init_sha1_checkout(dir.path());
@@ -104,6 +186,14 @@ fn endpoint_validation_timeout_never_enables_offline_fallback() {
     )
     .unwrap();
 
+    let stall_fifo = dir.path().join("stall.fifo");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&stall_fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
     let fake_bin = dir.path().join("fake-bin");
     std::fs::create_dir_all(&fake_bin).unwrap();
     let real_git = std::process::Command::new("which")
@@ -120,11 +210,13 @@ fn endpoint_validation_timeout_never_enables_offline_fallback() {
         "#!/bin/sh\n\
          for arg in \"$@\"; do\n\
            if [ \"$arg\" = \"--resolve-git-dir\" ]; then\n\
-             sleep 10\n\
+             exec 3<> \"{}\"\n\
+             read _ <&3\n\
              exit 1\n\
            fi\n\
          done\n\
-         exec \"{real_git_path}\" \"$@\"\n"
+         exec \"{real_git_path}\" \"$@\"\n",
+        stall_fifo.display()
     );
     std::fs::write(&wrapper, script).unwrap();
     let mut perms = std::fs::metadata(&wrapper).unwrap().permissions();
@@ -138,7 +230,10 @@ fn endpoint_validation_timeout_never_enables_offline_fallback() {
     let joined_path = std::env::join_paths(paths).unwrap();
     let mut vars = stalled_settings.git.vars().clone();
     vars.insert(OsString::from("PATH"), joined_path);
-    stalled_settings.git = stalled_settings.git.with_vars(vars).unwrap();
+    stalled_settings.git = stalled_settings.git.with_vars(vars).unwrap().with_deadline(
+        Deadline::after(Duration::from_millis(150)),
+        Arc::new(Cancel::new().unwrap()),
+    );
 
     let stalled_store = BoardStore::open(
         Arc::new(stalled_settings),
@@ -151,15 +246,15 @@ fn endpoint_validation_timeout_never_enables_offline_fallback() {
         &stalled_store,
         &ActorMeta::named("alice"),
         BoardWriteMode::Online,
-        Deadline::after(Duration::from_secs(15)),
+        Deadline::after(Duration::from_secs(5)),
         |_, _| Ok((open_op("must not append"), ())),
     )
     .unwrap_err();
-    assert_eq!(err.code(), Code::GitError, "unexpected error: {err:?}");
+    assert!(err.interrupted(), "unexpected error: {err:?}");
     let proj = load_board_projection_readonly(&init.store).unwrap();
     assert!(
         proj.threads().is_empty(),
-        "endpoint validation timeout must not fall back to local append"
+        "endpoint validation deadline must not fall back to local append"
     );
 }
 

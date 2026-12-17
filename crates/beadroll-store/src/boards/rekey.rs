@@ -29,8 +29,9 @@ use crate::failpoint::{Failpoints, Fired};
 use crate::fs::flush_dir;
 use crate::layout;
 use manifest::{
-    MAX_REKEY_MANIFEST_BYTES, REKEY_MANIFEST_FILE, REKEY_QUARANTINE_DIR, REKEY_SEGMENTS_DIR,
-    RekeyManifest, RemoveOldSpec, StagedFileDigest, TruncateOldSpec, sha256_hex,
+    MAX_ARCHIVE_NAME_BYTES, MAX_REKEY_MANIFEST_BYTES, REKEY_MANIFEST_FILE, REKEY_QUARANTINE_DIR,
+    REKEY_SEGMENTS_DIR, RekeyManifest, RemoveOldSpec, StagedFileDigest, TruncateOldSpec,
+    sha256_hex,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,8 +71,11 @@ pub fn has_pending_rekey_in_dir(store_dir: &Path) -> Result<bool, Error> {
     let store_fd = open_existing_dir_nofollow(store_dir)?;
     let entries = dir_entry_names_at(&store_fd, store_dir)?;
     Ok(entries.iter().any(|name| {
-        name.starts_with(layout::BOARD_REKEY_PREFIX)
-            || name.starts_with(layout::BOARD_REKEY_CLEANUP_PREFIX)
+        if let Some(suffix) = name.strip_prefix(layout::BOARD_REKEY_CLEANUP_PREFIX) {
+            ReplicaId::parse(suffix).is_some()
+        } else {
+            name.starts_with(layout::BOARD_REKEY_PREFIX)
+        }
     }))
 }
 
@@ -145,18 +149,32 @@ fn chunk_lines_for_segments(lines: &[Vec<u8>], rotate_bytes: i128) -> Vec<(Strin
     chunks
 }
 
+fn bounded_archive_base(source_file: &str, stamp_text: &str, suffix: &str) -> String {
+    // Leave 21 bytes headroom for `-<u64>` disambiguation within POSIX NAME_MAX (255).
+    const MAX_BASE_BYTES: usize = MAX_ARCHIVE_NAME_BYTES - 21;
+    let preferred = format!("{source_file}.fork-{stamp_text}{suffix}");
+    if preferred.len() <= MAX_BASE_BYTES {
+        return preferred;
+    }
+    let digest = sha256_hex(source_file.as_bytes());
+    format!("seg-{}.fork-{stamp_text}{suffix}", &digest[..16])
+}
+
 fn allocate_unique_name(used: &mut BTreeSet<String>, base: &str) -> Result<String, Error> {
-    if used.insert(base.to_owned()) {
+    if base.len() <= MAX_ARCHIVE_NAME_BYTES && used.insert(base.to_owned()) {
         return Ok(base.to_owned());
     }
     for seq in 1u64..=u64::MAX {
         let candidate = format!("{base}-{seq}");
+        if candidate.len() > MAX_ARCHIVE_NAME_BYTES {
+            break;
+        }
         if used.insert(candidate.clone()) {
             return Ok(candidate);
         }
     }
     Err(Error::Config(format!(
-        "exhausted unique archive names for {base:?}"
+        "exhausted unique archive names within {MAX_ARCHIVE_NAME_BYTES} bytes for {base:?}"
     )))
 }
 
@@ -240,8 +258,8 @@ fn build_old_cleanup_specs(
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)
             .map_err(|err| IoError::at(&err, &path))?;
-        let archive_name =
-            allocate_unique_name(used_old_names, &format!("{file_name}.fork-{stamp_text}"))?;
+        let base = bounded_archive_base(file_name, stamp_text, "");
+        let archive_name = allocate_unique_name(used_old_names, &base)?;
         remove_specs.push(RemoveOldSpec {
             file: file_name.clone(),
             archive_name,
@@ -280,8 +298,8 @@ fn build_old_cleanup_specs(
                 bytes.len()
             )));
         }
-        let archive_name =
-            allocate_unique_name(used_old_names, &format!("{}.fork-{stamp_text}", trunc.file))?;
+        let base = bounded_archive_base(&trunc.file, stamp_text, "");
+        let archive_name = allocate_unique_name(used_old_names, &base)?;
         trunc_specs.push(TruncateOldSpec {
             file: trunc.file.clone(),
             archive_name,
@@ -345,10 +363,8 @@ fn populate_stage_dir(
                     item.source_segment
                 )));
             }
-            let file_name = allocate_unique_name(
-                &mut used_old_names,
-                &format!("{}.fork-{stamp_text}-quarantined", item.source_segment),
-            )?;
+            let base = bounded_archive_base(&item.source_segment, &stamp_text, "-quarantined");
+            let file_name = allocate_unique_name(&mut used_old_names, &base)?;
             write_private_file_at(&q_fd, &q_dir, &file_name, &item.bytes, failpoints)?;
             quarantine_digests.push(StagedFileDigest {
                 file: file_name,

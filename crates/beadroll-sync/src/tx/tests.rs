@@ -48,7 +48,12 @@ impl Drop for DropProbe {
             .open(&self.lock)
             .expect("the existing store lock");
         let state = match file.try_lock() {
-            Ok(()) => LockState::Unlocked,
+            Ok(()) => {
+                // Explicitly unlock before close: a concurrently forked child inherits the fd
+                // until exec and would otherwise keep a subsequent DropProbe seeing Locked.
+                let _ = file.unlock();
+                LockState::Unlocked
+            }
             Err(TryLockError::WouldBlock) => LockState::Locked,
             Err(TryLockError::Error(error)) => panic!("probe the store lock: {error}"),
         };

@@ -7,10 +7,12 @@ use beadroll_core::board::{
 };
 use beadroll_core::id::EventId;
 use beadroll_git::{Deadline, ObjectFormat};
-use beadroll_store::{ForceMode, layout, load_board_projection_readonly, uuid7};
+use beadroll_store::{BoardStore, ForceMode, layout, load_board_projection_readonly, uuid7};
 use beadroll_test_support::git_command;
 
-use super::{BoardStateValidator, BoardWriteMode, emit_board_event, rekey_board};
+use super::{
+    BoardRekeyCompletion, BoardStateValidator, BoardWriteMode, emit_board_event, rekey_board,
+};
 use crate::Error;
 use crate::board_sync::tests_support::{
     TestDir, default_init_req, default_join_req, detached_settings, init_remote,
@@ -127,16 +129,19 @@ fn rewrite_remote_with_two_replicas(
 
 struct ForeignForkFixture {
     _dir: TestDir,
-    store_a: Box<beadroll_store::BoardStore>,
+    checkout: std::path::PathBuf,
+    home_a: std::path::PathBuf,
+    store_a: Box<BoardStore>,
     t1: EventId,
+    t_gone: EventId,
     f2_alt_id: EventId,
     c_unrelated: EventId,
 }
 
 fn seed_before_foreign_fork(
-    store_a: &beadroll_store::BoardStore,
-    store_b: &beadroll_store::BoardStore,
-) -> (EventId, Vec<u8>) {
+    store_a: &BoardStore,
+    store_b: &BoardStore,
+) -> (EventId, EventId, Vec<u8>) {
     let t1 = emit_board_event(
         store_b,
         &ActorMeta::named("bob"),
@@ -188,15 +193,16 @@ fn seed_before_foreign_fork(
         |_, _| Ok((reply_op(t_gone, "alice on doomed thread", None), ())),
     )
     .unwrap();
-    (t1, b_prefix_bytes)
+    (t1, t_gone, b_prefix_bytes)
 }
 
 fn setup_foreign_fork_fixture() -> ForeignForkFixture {
     let dir = TestDir::new();
     let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
     let checkout = init_sha1_checkout(dir.path());
+    let home_a = dir.path().join("home-a");
     let init_a = init_board(
-        detached_settings(&dir.path().join("home-a"), &checkout, None),
+        detached_settings(&home_a, &checkout, None),
         default_init_req(&remote, &checkout),
     )
     .unwrap();
@@ -211,7 +217,7 @@ fn setup_foreign_fork_fixture() -> ForeignForkFixture {
     )
     .unwrap();
 
-    let (t1, mut b_forked) = seed_before_foreign_fork(&init_a.store, &join_b.store);
+    let (t1, t_gone, mut b_forked) = seed_before_foreign_fork(&init_a.store, &join_b.store);
     let f2_alt_id = uuid7(&join_c.store.workspace().settings.clock);
     let f2_alt_line = encode_board_event(&BoardEvent {
         id: f2_alt_id,
@@ -249,8 +255,11 @@ fn setup_foreign_fork_fixture() -> ForeignForkFixture {
 
     ForeignForkFixture {
         _dir: dir,
+        checkout,
+        home_a,
         store_a: init_a.store,
         t1,
+        t_gone,
         f2_alt_id,
         c_unrelated,
     }
@@ -313,4 +322,101 @@ fn rekey_after_foreign_fork_preserves_maximal_past_and_quarantines_vanished_targ
     )
     .unwrap();
     assert_eq!(ex.publication, BoardPublication::Confirmed);
+}
+
+#[test]
+fn rekey_after_commit_crash_with_foreign_fork_leaves_no_stale_foreign_dep_for_offline_write() {
+    let f = setup_foreign_fork_fixture();
+    // Intentionally skip `pull_board`: local `events/<bob>/` still holds vanished `t_gone`!
+    let crash_store = BoardStore::open(
+        detached_settings(
+            &f.home_a,
+            &f.checkout,
+            Some("rekey.after-commit@nth(1)=error(IO)"),
+        ),
+        f.store_a.dir_name(),
+        &f.store_a.initial_binding().generation,
+    )
+    .unwrap();
+    let partial = rekey_board(&crash_store, ForceMode::Safe, Deadline::Never).unwrap();
+    assert_eq!(partial.completion, BoardRekeyCompletion::PendingRecovery);
+    assert_eq!(partial.reemitted.len(), 1);
+    assert_eq!(partial.quarantined.len(), 1);
+
+    // Immediate offline write after crash must see foreign segments already merged (no vanished
+    // `t_gone` in canonical events/frontier) so subsequent Exchange never hits JournalFork.
+    let offline = emit_board_event(
+        &f.store_a,
+        &ActorMeta::named("alice"),
+        BoardWriteMode::Offline,
+        Deadline::Never,
+        |proj, binding| {
+            assert_eq!(binding.replica, partial.new_replica);
+            assert!(
+                proj.thread(f.t_gone).is_none(),
+                "displaced foreign thread must not remain canonical after rekey commit"
+            );
+            assert!(proj.message(f.f2_alt_id).is_some());
+            Ok((open_op("delta", "offline after foreign fork crash"), ()))
+        },
+    )
+    .unwrap();
+    assert_eq!(offline.binding.replica, partial.new_replica);
+
+    let ex = exchange_board(
+        &f.store_a,
+        &mut BoardStateValidator::new(),
+        None,
+        Deadline::Never,
+    )
+    .unwrap();
+    assert_eq!(ex.publication, BoardPublication::Confirmed);
+    assert!(ex.state.projection().thread(offline.event_id).is_some());
+}
+
+#[test]
+fn rekey_post_rename_binding_flush_error_returns_pending_recovery_with_committed_state() {
+    let f = setup_foreign_fork_fixture();
+    let flush_fail_store = BoardStore::open(
+        detached_settings(
+            &f.home_a,
+            &f.checkout,
+            Some("dir-flush:binding.json@nth(1)=errno(EIO)"),
+        ),
+        f.store_a.dir_name(),
+        &f.store_a.initial_binding().generation,
+    )
+    .unwrap();
+
+    // `replace_binding` already renamed binding.json before dir-flush fails: rekey_board MUST
+    // return Ok(PendingRecovery) with the committed replica and reemitted IDs instead of Err.
+    let committed = rekey_board(&flush_fail_store, ForceMode::Safe, Deadline::Never).unwrap();
+    assert_eq!(committed.completion, BoardRekeyCompletion::PendingRecovery);
+    assert_ne!(committed.new_replica, committed.old_replica);
+    assert_eq!(committed.reemitted.len(), 1);
+    assert!(
+        committed
+            .warnings
+            .iter()
+            .any(|w| w.contains("flushing binding.json failed")),
+        "expected binding flush warning, got {:?}",
+        committed.warnings
+    );
+
+    // Subsequent normal exchange finishes staged recovery and publishes cleanly.
+    let ex = exchange_board(
+        &f.store_a,
+        &mut BoardStateValidator::new(),
+        None,
+        Deadline::Never,
+    )
+    .unwrap();
+    assert_eq!(ex.publication, BoardPublication::Confirmed);
+    assert_eq!(ex.binding.replica, committed.new_replica);
+    assert!(
+        ex.state
+            .projection()
+            .message(committed.reemitted[0].new_id)
+            .is_some()
+    );
 }
