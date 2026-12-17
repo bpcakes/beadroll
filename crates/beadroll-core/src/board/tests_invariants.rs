@@ -122,21 +122,31 @@ fn distinct_remover_sets_and_cleared_requesters_stay_fast() {
     assert_eq!(thread.awaiting.auto.len(), 1);
 }
 
-#[test]
-fn nine_wide_bases_and_layered_to_flattened_siblings_stay_fast() {
-    let mut journal = BoardJournal::new();
-    let mut roots_b = Vec::new();
-    for i in 0u64..130 {
-        let r = rep(&format!("{:08x}", 0x1000_0000 + i));
-        let id = ev_id(1_700_000_000_000 + i, u128::from(i + 1));
+fn add_root_checkpoints(
+    journal: &mut BoardJournal,
+    count: u64,
+    rep_base: u64,
+    ts_base: u64,
+    seq_base: u128,
+) -> Vec<EventId> {
+    let mut ids = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        let r = rep(&format!("{:08x}", rep_base + i));
+        let id = ev_id(ts_base + i, seq_base + u128::from(i));
         journal.add_segment(
             &encode_board_event(&checkpoint_ev(id, r, vec![])).unwrap(),
             r,
-            "b",
+            "r",
         );
-        roots_b.push(id);
+        ids.push(id);
     }
-    // Single 130-dep merge gives merge_b a 130-entry base with 0 patch entries.
+    ids
+}
+
+#[test]
+fn nine_wide_bases_and_layered_to_flattened_siblings_stay_fast() {
+    let mut journal = BoardJournal::new();
+    let roots_b = add_root_checkpoints(&mut journal, 130, 0x1000_0000, 1_700_000_000_000, 1);
     let merge_b = ev_id(1_700_000_010_000, 10_000);
     journal.add_segment(
         &encode_board_event(&checkpoint_ev(merge_b, rep("20000001"), roots_b)).unwrap(),
@@ -144,17 +154,7 @@ fn nine_wide_bases_and_layered_to_flattened_siblings_stay_fast() {
         "mb",
     );
 
-    let mut roots_d = Vec::new();
-    for i in 0u64..16 {
-        let r = rep(&format!("{:08x}", 0x3000_0000 + i));
-        let id = ev_id(1_700_000_020_000 + i, u128::from(20_000 + i));
-        journal.add_segment(
-            &encode_board_event(&checkpoint_ev(id, r, vec![])).unwrap(),
-            r,
-            "d",
-        );
-        roots_d.push(id);
-    }
+    let roots_d = add_root_checkpoints(&mut journal, 16, 0x3000_0000, 1_700_000_020_000, 20_000);
     let merge_d = ev_id(1_700_000_030_000, 30_000);
     journal.add_segment(
         &encode_board_event(&checkpoint_ev(merge_d, rep("20000002"), roots_d)).unwrap(),
@@ -221,6 +221,30 @@ fn nine_wide_bases_and_layered_to_flattened_siblings_stay_fast() {
         .count();
     assert!(layered_count > 0 && flattened_count > 0);
     assert_eq!(BoardProjection::decode(&proj.encode()).unwrap(), proj);
+
+    // Trimming a later layered sibling's patch hits rejection inside verify_cached_join_clock.
+    let second_layered = sib_ids
+        .iter()
+        .copied()
+        .filter(|id| {
+            let ev = proj.ancestry().get(*id).unwrap();
+            ev.clock_set == mb_node.clock_set
+                && ev.clock_start == mb_node.clock_start
+                && ev.patch_len > 0
+        })
+        .nth(1)
+        .unwrap();
+    let mut bad_sib = proj;
+    bad_sib
+        .ancestry
+        .events
+        .get_mut(&second_layered)
+        .unwrap()
+        .patch_len -= 1;
+    assert_eq!(
+        BoardProjection::decode(&bad_sib.encode()).unwrap_err().0,
+        "board clock patch mismatch"
+    );
 }
 
 fn add_multi_requester_auto_clears(journal: &mut BoardJournal, t: EventId, bases: &[EventId]) {
@@ -267,20 +291,69 @@ fn add_multi_requester_auto_clears(journal: &mut BoardJournal, t: EventId, bases
     }
 }
 
+fn add_alternating_handle_answers(journal: &mut BoardJournal, t: EventId, bases: &[EventId]) {
+    let (mut alt_seg, r_alt, mut alt_prev) = (Vec::new(), rep("56000000"), t);
+    let handles: Vec<String> = (0..32).map(|h| format!("ah{h}")).collect();
+    let refs: Vec<&str> = handles.iter().map(String::as_str).collect();
+    for step in 0u64..40 {
+        let id = ev_id(1_700_000_070_000 + step, u128::from(70_000 + step));
+        alt_seg.extend_from_slice(
+            &encode_board_event(&ask_ev(id, r_alt, vec![alt_prev], "alt", t, None, &refs)).unwrap(),
+        );
+        alt_prev = id;
+    }
+    journal.add_segment(&alt_seg, r_alt, "alt");
+    for (b, &base_id) in bases.iter().enumerate() {
+        let (rb, mut bseg, mut bprev) = (
+            rep(&format!("{:08x}", 0x5700_0000 + b as u64)),
+            Vec::new(),
+            base_id,
+        );
+        for (h_idx, h) in handles.iter().enumerate() {
+            let id = ev_id(
+                1_700_000_080_000 + b as u64 * 100 + h_idx as u64,
+                u128::from(80_000 + b as u64 * 100 + h_idx as u64),
+            );
+            let deps = if h_idx == 0 {
+                vec![bprev, alt_prev]
+            } else {
+                vec![bprev]
+            };
+            bseg.extend_from_slice(
+                &encode_board_event(&msg_ev(
+                    id,
+                    (rb, h),
+                    deps,
+                    t,
+                    "done",
+                    None,
+                    ans_delta(AwaitAnswerKind::Explicit, &[]),
+                ))
+                .unwrap(),
+            );
+            bprev = id;
+        }
+        let clr = ev_id(1_700_000_089_000 + b as u64, u128::from(89_000 + b as u64));
+        bseg.extend_from_slice(
+            &encode_board_event(&msg_ev(
+                clr,
+                (rb, "alt"),
+                vec![bprev],
+                t,
+                "ack",
+                None,
+                ans_delta(AwaitAnswerKind::Auto, &[]),
+            ))
+            .unwrap(),
+        );
+        journal.add_segment(&bseg, rb, "alt_ans");
+    }
+}
+
 #[test]
 fn nine_wide_bases_in_registers_and_multi_requester_auto_clears_stay_bounded() {
     let mut journal = BoardJournal::new();
-    let mut base_roots = Vec::new();
-    for i in 0u64..32 {
-        let r = rep(&format!("{:08x}", 0x1000_0000 + i));
-        let id = ev_id(1_700_000_000_000 + i, u128::from(i + 1));
-        journal.add_segment(
-            &encode_board_event(&checkpoint_ev(id, r, vec![])).unwrap(),
-            r,
-            "br",
-        );
-        base_roots.push(id);
-    }
+    let base_roots = add_root_checkpoints(&mut journal, 32, 0x1000_0000, 1_700_000_000_000, 1);
     let r_t = rep("50000000");
     let t = ev_id(1_700_000_050_000, 50_000);
     journal.add_segment(
@@ -291,20 +364,14 @@ fn nine_wide_bases_in_registers_and_multi_requester_auto_clears_stay_bounded() {
 
     let mut bases = Vec::new();
     for b in 0u64..9 {
-        let mut extras = vec![t];
-        for k in 0u64..18 {
-            let r = rep(&format!("{:08x}", 0x5100_0000 + b * 100 + k));
-            let id = ev_id(
-                1_700_000_051_000 + b * 100 + k,
-                u128::from(51_000 + b * 100 + k),
-            );
-            journal.add_segment(
-                &encode_board_event(&checkpoint_ev(id, r, vec![])).unwrap(),
-                r,
-                "e",
-            );
-            extras.push(id);
-        }
+        let mut extras = add_root_checkpoints(
+            &mut journal,
+            18,
+            0x5100_0000 + b * 100,
+            1_700_000_051_000 + b * 100,
+            u128::from(51_000 + b * 100),
+        );
+        extras.push(t);
         bases.push(merge_in_chunks(
             &mut journal,
             extras,
@@ -335,6 +402,7 @@ fn nine_wide_bases_in_registers_and_multi_requester_auto_clears_stay_bounded() {
     }
 
     add_multi_requester_auto_clears(&mut journal, t, &bases);
+    add_alternating_handle_answers(&mut journal, t, &bases);
 
     let proj = journal.replay();
     assert_eq!(proj.thread(t).unwrap().status_heads.len(), 90);

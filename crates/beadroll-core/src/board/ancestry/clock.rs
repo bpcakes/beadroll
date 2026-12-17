@@ -215,14 +215,6 @@ impl StrictPastClock {
         self.reaches_chain_pos(ancestry, node.chain, node.pos)
     }
 
-    pub(crate) fn retained_entries(&self) -> usize {
-        let base_entries = match &self.bases {
-            BaseCover::Lazy(list) => list.len(),
-            BaseCover::Flattened(seen) => seen.len(),
-        };
-        self.overlay.len() + base_entries
-    }
-
     pub(crate) fn union_with(&self, ancestry: &BoardAncestry, other: &Self) -> Self {
         let mut merged = self.clone();
         for (&chain, &pos) in &other.overlay {

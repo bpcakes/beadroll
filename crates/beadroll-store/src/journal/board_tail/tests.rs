@@ -67,7 +67,7 @@ fn board_tail_enforces_exact_262144_byte_bound_and_requires_json_object() {
 }
 
 #[test]
-fn repair_board_tail_streams_oversized_preserves_torn_collisions_and_rejects_non_regular() {
+fn repair_board_tail_streams_oversized_and_preserves_torn_collisions() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Clock::system();
     let no_faults = Failpoints::default();

@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::super::ancestry::{BoardAncestry, BoardChainId, BoardSetId, StrictPastClock};
-use super::index::{AwaitIndex, ExplicitAddGroup, ExplicitPastCache, index_live_ops};
+use super::index::{
+    AwaitIndex, ExplicitAddGroup, first_unkept_index, index_live_ops, is_removed_by_replace,
+};
 use super::{AwaitOpRecord, AwaitTag, ThreadAwaiting};
 use crate::id::EventId;
 use crate::state::IdMap;
@@ -27,7 +29,7 @@ struct AutoSink<'a> {
     base_reaches_memo: BTreeMap<(BoardSetId, usize), bool>,
     minimal_cache: BTreeMap<&'a str, HandleMinimalCache<'a>>,
     minimal_cache_entries: usize,
-    explicit_past: ExplicitPastCache<'a>,
+    deferred_explicit: BTreeMap<&'a str, Vec<usize>>,
 }
 
 struct GroupScratch<'a> {
@@ -59,7 +61,7 @@ fn evaluate_all<'a>(index: &AwaitIndex<'a>, ancestry: &BoardAncestry) -> ThreadA
         base_reaches_memo: BTreeMap::new(),
         minimal_cache: BTreeMap::new(),
         minimal_cache_entries: 0,
-        explicit_past: ExplicitPastCache::default(),
+        deferred_explicit: BTreeMap::new(),
     };
     let mut scratch = GroupScratch {
         earliest_by_chain: BTreeMap::new(),
@@ -83,7 +85,7 @@ fn evaluate_all<'a>(index: &AwaitIndex<'a>, ancestry: &BoardAncestry) -> ThreadA
             .map(|tips| ancestry.strict_past_clock(tips.iter().copied()));
         for group_idx in group_indices {
             evaluate_group(
-                &index.explicit_add_groups[group_idx],
+                group_idx,
                 index,
                 requester_auto_past.as_ref(),
                 ancestry,
@@ -94,6 +96,27 @@ fn evaluate_all<'a>(index: &AwaitIndex<'a>, ancestry: &BoardAncestry) -> ThreadA
         }
     }
 
+    // Resolve >8-chain explicit-answer survival checks batched by handle so each handle's
+    // strict-past clock is constructed at most once and dropped immediately afterward.
+    for (handle, group_indices) in sink.deferred_explicit {
+        let Some(by_chain) = index.explicit_answers.get(handle) else {
+            continue;
+        };
+        let clock = ancestry.strict_past_clock(
+            by_chain
+                .values()
+                .filter_map(|list| list.last().map(|&(_, op)| op.event_id)),
+        );
+        for group_idx in group_indices {
+            let group = &index.explicit_add_groups[group_idx];
+            if let Some(add_node) = ancestry.get(group.event_id)
+                && !clock.reaches_node(ancestry, add_node)
+            {
+                insert_explicit_tag(&mut explicit_acc, handle, group);
+            }
+        }
+    }
+
     ThreadAwaiting {
         explicit: finalize_tag_map(explicit_acc),
         auto: finalize_tag_map(sink.auto_acc),
@@ -101,7 +124,7 @@ fn evaluate_all<'a>(index: &AwaitIndex<'a>, ancestry: &BoardAncestry) -> ThreadA
 }
 
 fn evaluate_group<'a>(
-    group: &ExplicitAddGroup<'a>,
+    group_idx: usize,
     index: &AwaitIndex<'a>,
     requester_auto_past: Option<&StrictPastClock>,
     ancestry: &BoardAncestry,
@@ -109,6 +132,7 @@ fn evaluate_group<'a>(
     scratch: &mut GroupScratch<'a>,
     sink: &mut AutoSink<'a>,
 ) {
+    let group = &index.explicit_add_groups[group_idx];
     let Some(add_node) = ancestry.get(group.event_id) else {
         return;
     };
@@ -153,17 +177,28 @@ fn evaluate_group<'a>(
         let handle_str = handle.as_str();
         let may_emit_auto = handle_may_emit_new_auto(group.by, handle_str, index, sink);
         if !may_emit_auto {
-            let removed = globally_removed
+            if globally_removed
                 || is_removed_by_replace(handle_str, &scratch.group_replace_k0, index)
-                || sink.explicit_past.reaches_add(
-                    handle_str,
-                    group.event_id,
-                    add_node,
-                    index,
-                    ancestry,
-                );
-            if !removed {
-                insert_explicit_tag(explicit_acc, handle_str, group);
+            {
+                continue;
+            }
+            match index.explicit_answers.get(handle_str) {
+                None => insert_explicit_tag(explicit_acc, handle_str, group),
+                Some(by_chain) if by_chain.len() <= 8 => {
+                    let answered = by_chain.values().any(|list| {
+                        list.last()
+                            .is_some_and(|&(_, op)| ancestry.reaches(op.event_id, group.event_id))
+                    });
+                    if !answered {
+                        insert_explicit_tag(explicit_acc, handle_str, group);
+                    }
+                }
+                Some(_) => {
+                    sink.deferred_explicit
+                        .entry(handle_str)
+                        .or_default()
+                        .push(group_idx);
+                }
             }
             continue;
         }
@@ -259,29 +294,6 @@ fn collect_group_removers(
             }
         }
     }
-}
-
-fn is_removed_by_replace(
-    handle: &str,
-    group_replace_k0: &[(BoardChainId, usize, usize)],
-    index: &AwaitIndex<'_>,
-) -> bool {
-    if group_replace_k0.is_empty() {
-        return false;
-    }
-    let Some(kept) = index.replace_kept.get(handle) else {
-        return true;
-    };
-    if kept.full_chains.len() == index.replace_by_chain.len() {
-        return false;
-    }
-    if kept.total_kept_chains() < group_replace_k0.len() {
-        return true;
-    }
-    group_replace_k0.iter().any(|&(chain, k0, list_len)| {
-        !kept.full_chains.contains(&chain)
-            && first_unkept_index(k0, list_len, kept.partial_chains.get(&chain)).is_some()
-    })
 }
 
 fn collect_handle_earliest<'a>(
@@ -468,26 +480,4 @@ fn record_earliest_remover<'a>(
             }
         })
         .or_insert((pos, ans));
-}
-
-fn first_unkept_index(k0: usize, list_len: usize, kept: Option<&Vec<usize>>) -> Option<usize> {
-    if k0 >= list_len {
-        return None;
-    }
-    let Some(ks) = kept else {
-        return Some(k0);
-    };
-    let p = ks.partition_point(|&idx| idx < k0);
-    let tail = ks.get(p..).unwrap_or_default();
-    let (mut lo, mut hi) = (0usize, tail.len());
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        if tail[mid] == k0 + mid {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-    let candidate = k0 + lo;
-    (candidate < list_len).then_some(candidate)
 }

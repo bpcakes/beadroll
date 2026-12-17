@@ -1,10 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::ancestry::{BoardAncestry, BoardChainId, PlacedEvent, StrictPastClock};
+use super::super::ancestry::{BoardAncestry, BoardChainId, StrictPastClock};
 use super::{AwaitOpKind, AwaitOpRecord};
 use crate::id::EventId;
-
-const EXPLICIT_PAST_BUDGET: usize = 65_536;
 
 pub(super) struct ExplicitAddGroup<'a> {
     pub(super) event_id: EventId,
@@ -39,56 +37,6 @@ pub(super) struct AwaitIndex<'a> {
     pub(super) auto_answer_tips: BTreeMap<&'a str, Vec<EventId>>,
     pub(super) surviving_answer_count: BTreeMap<&'a str, usize>,
     pub(super) explicit_add_groups: Vec<ExplicitAddGroup<'a>>,
-}
-
-#[derive(Default)]
-pub(super) struct ExplicitPastCache<'a> {
-    cached: BTreeMap<&'a str, StrictPastClock>,
-    budget_used: usize,
-    last: Option<(&'a str, StrictPastClock)>,
-}
-
-impl<'a> ExplicitPastCache<'a> {
-    pub(super) fn reaches_add(
-        &mut self,
-        handle: &'a str,
-        add_id: EventId,
-        add_node: &PlacedEvent,
-        index: &AwaitIndex<'a>,
-        ancestry: &BoardAncestry,
-    ) -> bool {
-        let Some(by_chain) = index.explicit_answers.get(handle) else {
-            return false;
-        };
-        if by_chain.len() <= 8 {
-            return by_chain.values().any(|list| {
-                list.last()
-                    .is_some_and(|&(_, op)| ancestry.reaches(op.event_id, add_id))
-            });
-        }
-        if let Some(clock) = self.cached.get(handle) {
-            return clock.reaches_node(ancestry, add_node);
-        }
-        if let Some((last_handle, clock)) = &self.last
-            && *last_handle == handle
-        {
-            return clock.reaches_node(ancestry, add_node);
-        }
-        let clock = ancestry.strict_past_clock(
-            by_chain
-                .values()
-                .filter_map(|list| list.last().map(|&(_, op)| op.event_id)),
-        );
-        let reached = clock.reaches_node(ancestry, add_node);
-        let weight = clock.retained_entries();
-        if self.budget_used + weight <= EXPLICIT_PAST_BUDGET {
-            self.budget_used += weight;
-            self.cached.insert(handle, clock);
-        } else {
-            self.last = Some((handle, clock));
-        }
-        reached
-    }
 }
 
 pub(super) fn index_live_ops<'a>(
@@ -304,4 +252,53 @@ fn record_chain_tip(
             }
         })
         .or_insert((pos, id));
+}
+
+pub(super) fn is_removed_by_replace(
+    handle: &str,
+    group_replace_k0: &[(BoardChainId, usize, usize)],
+    index: &AwaitIndex<'_>,
+) -> bool {
+    if group_replace_k0.is_empty() {
+        return false;
+    }
+    let Some(kept) = index.replace_kept.get(handle) else {
+        return true;
+    };
+    if kept.full_chains.len() == index.replace_by_chain.len() {
+        return false;
+    }
+    if kept.total_kept_chains() < group_replace_k0.len() {
+        return true;
+    }
+    group_replace_k0.iter().any(|&(chain, k0, list_len)| {
+        !kept.full_chains.contains(&chain)
+            && first_unkept_index(k0, list_len, kept.partial_chains.get(&chain)).is_some()
+    })
+}
+
+pub(super) fn first_unkept_index(
+    k0: usize,
+    list_len: usize,
+    kept: Option<&Vec<usize>>,
+) -> Option<usize> {
+    if k0 >= list_len {
+        return None;
+    }
+    let Some(ks) = kept else {
+        return Some(k0);
+    };
+    let p = ks.partition_point(|&idx| idx < k0);
+    let tail = ks.get(p..).unwrap_or_default();
+    let (mut lo, mut hi) = (0usize, tail.len());
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if tail[mid] == k0 + mid {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    let candidate = k0 + lo;
+    (candidate < list_len).then_some(candidate)
 }
