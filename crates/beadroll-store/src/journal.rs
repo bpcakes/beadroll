@@ -208,6 +208,8 @@ fn load_listed_into(
 ) -> Result<LoadedMeta, Error> {
     let mut ignored_attempt_deps = BTreeSet::new();
     let mut whole = true;
+    let workers = ws.settings.prepare_workers;
+    let delegated = summed == ContentSums::Compute && window::delegate(segments.len(), workers);
     let mut held = Vec::with_capacity(segments.len());
     let files = segments.iter().map(|path| {
         ws.settings.failpoints.hit("journal.before-read");
@@ -215,7 +217,7 @@ fn load_listed_into(
         whole &= data.last().is_none_or(|last| *last == b'\n');
         held.push((
             key,
-            (summed == ContentSums::Compute).then(|| content_sum(&data)),
+            (summed == ContentSums::Compute && !delegated).then(|| content_sum(&data)),
         ));
         Ok(window::Segment {
             bytes: data,
@@ -223,7 +225,14 @@ fn load_listed_into(
             replica: folder_name(path, 1),
         })
     });
-    window::read(journal, ws.settings.prepare_workers, files)?;
+    if delegated {
+        let sums = window::read::<beadroll_core::projection::ContentSum>(journal, workers, files)?;
+        for ((_, sum), value) in held.iter_mut().zip(sums) {
+            *sum = Some(value);
+        }
+    } else {
+        window::read::<()>(journal, workers, files)?;
+    }
     let mut attempts = Vec::new();
     let listing = claim_files_afresh(ws)?;
     for path in listing.0.iter() {

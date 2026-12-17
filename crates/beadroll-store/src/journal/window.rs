@@ -2,12 +2,15 @@ use std::collections::VecDeque;
 use std::sync::{Arc, mpsc};
 use std::thread;
 
+use crate::fs::content_sum;
 use beadroll_core::journal::{Journal, PreparedSegment, SegmentParser, SegmentReader};
+use beadroll_core::projection::ContentSum;
 use beadroll_git::IoError;
 
 const WORKERS: usize = 3;
 const MIN_FILES: usize = 8;
-const WINDOW: usize = WORKERS * 2;
+const CHECKSUM_WORKERS: usize = 4;
+const MIN_CHECKSUM_FILES: usize = 16;
 const MIN_BYTES: usize = 32 * 1024;
 const MAX_BYTES: usize = 512 * 1024;
 const WORKER_STACK_BYTES: usize = 4 * 1024 * 1024;
@@ -53,22 +56,44 @@ fn record_prepared_install() {
     LAST_RUN.set(stats);
 }
 
-struct Worker {
+pub(super) fn delegate(count: usize, workers: usize) -> bool {
+    workers >= CHECKSUM_WORKERS && count >= MIN_CHECKSUM_FILES
+}
+
+pub(super) trait Fingerprint: Send + 'static {
+    const LIMIT: usize;
+    fn of(bytes: &[u8]) -> Self;
+}
+
+impl Fingerprint for () {
+    const LIMIT: usize = WORKERS;
+    fn of(_: &[u8]) {}
+}
+
+impl Fingerprint for ContentSum {
+    const LIMIT: usize = CHECKSUM_WORKERS;
+    fn of(bytes: &[u8]) -> Self {
+        content_sum(bytes)
+    }
+}
+
+struct Worker<S> {
     input: mpsc::Sender<Arc<Vec<u8>>>,
-    output: mpsc::Receiver<Option<PreparedSegment>>,
+    output: mpsc::Receiver<Option<(PreparedSegment, S)>>,
     task: thread::JoinHandle<()>,
 }
 
-impl Worker {
+impl<S: Fingerprint> Worker<S> {
     fn start(parser: SegmentParser) -> Option<Self> {
-        let (input, jobs) = mpsc::channel();
+        let (input, jobs) = mpsc::channel::<Arc<Vec<u8>>>();
         let (results, output) = mpsc::channel();
         let task = thread::Builder::new()
             .name("bead-prepare".into())
             .stack_size(WORKER_STACK_BYTES)
             .spawn(move || {
                 for bytes in jobs {
-                    if results.send(parser.parse(bytes)).is_err() {
+                    let sum = S::of(&bytes);
+                    if results.send(parser.parse(bytes).map(|p| (p, sum))).is_err() {
                         break;
                     }
                 }
@@ -94,7 +119,7 @@ impl Pending {
         self.bytes.len() >= MIN_BYTES
     }
 
-    fn send(&mut self, workers: &[Worker], next: &mut usize) {
+    fn send<S>(&mut self, workers: &[Worker<S>], next: &mut usize) {
         if self.slot.is_none()
             && self.eligible()
             && let Some(worker) = workers.get(*next)
@@ -113,58 +138,65 @@ pub(super) struct Segment {
     pub(super) origin: String,
 }
 
-pub(super) fn read(
+pub(super) fn read<S: Fingerprint>(
     journal: &mut Journal,
     max_workers: usize,
     files: impl ExactSizeIterator<Item = Result<Segment, IoError>>,
-) -> Result<(), IoError> {
+) -> Result<Vec<S>, IoError> {
     #[cfg(test)]
     reset_run_stats();
-    let Some(mut window) = Window::new(journal, files.len(), max_workers) else {
+    let Some(mut window) = Window::<S>::new(journal, files.len(), max_workers) else {
+        let mut sums = Vec::with_capacity(files.len());
         for file in files {
             let file = file?;
+            sums.push(S::of(&file.bytes));
             journal.add_segment(&file.bytes, &file.replica, &file.origin);
         }
-        return Ok(());
+        return Ok(sums);
     };
     for file in files {
         let file = file.inspect_err(|_| window.install())?;
         window.push(file.bytes, file.replica, file.origin);
     }
     window.install();
-    Ok(())
+    Ok(std::mem::take(&mut window.sums))
 }
 
-enum Pool {
+enum Pool<S> {
     Waiting,
-    Active { workers: Vec<Worker>, next: usize },
+    Active {
+        workers: Vec<Worker<S>>,
+        next: usize,
+    },
     Serial,
 }
 
-struct Window<'a> {
+struct Window<'a, S: Fingerprint> {
     reader: SegmentReader<'a>,
     max_workers: usize,
-    pool: Pool,
+    pool: Pool<S>,
+    sums: Vec<S>,
     pending: VecDeque<Pending>,
     #[cfg(test)]
     prepared_installs: usize,
 }
 
-impl<'a> Window<'a> {
+impl<'a, S: Fingerprint> Window<'a, S> {
     fn new(journal: &'a mut Journal, count: usize, max_workers: usize) -> Option<Self> {
-        let max_workers = max_workers.min(WORKERS);
+        let max_workers = max_workers.min(S::LIMIT);
         (count >= MIN_FILES && max_workers > 0).then(|| Self {
             reader: journal.segment_reader(),
             max_workers,
             pool: Pool::Waiting,
             pending: VecDeque::new(),
+            sums: Vec::with_capacity(count),
             #[cfg(test)]
             prepared_installs: 0,
         })
     }
 
-    fn start_with(&mut self, mut spawn: impl FnMut(SegmentParser) -> Option<Worker>) {
-        let workers: Vec<Worker> = (0..self.max_workers)
+    fn start_with(&mut self, mut spawn: impl FnMut(SegmentParser) -> Option<Worker<S>>) {
+        let workers: Vec<_> = (0..self.max_workers)
             .filter_map(|_| spawn(self.reader.parser()))
             .collect();
         if workers.is_empty() {
@@ -189,13 +221,14 @@ impl<'a> Window<'a> {
         bytes: Vec<u8>,
         replica: String,
         origin: String,
-        spawn: impl FnMut(SegmentParser) -> Option<Worker>,
+        spawn: impl FnMut(SegmentParser) -> Option<Worker<S>>,
     ) {
         if matches!(self.pool, Pool::Serial)
             || bytes.len() > MAX_BYTES
             || (bytes.len() < MIN_BYTES && self.pending.is_empty())
         {
             self.install();
+            self.sums.push(S::of(&bytes));
             self.reader.add_segment(&bytes, &replica, &origin);
             return;
         }
@@ -213,6 +246,7 @@ impl<'a> Window<'a> {
             self.start_with(spawn);
             if matches!(self.pool, Pool::Serial) {
                 self.install();
+                self.sums.push(S::of(&file.bytes));
                 self.reader
                     .add_segment(&file.bytes, &file.replica, &file.origin);
                 return;
@@ -222,7 +256,7 @@ impl<'a> Window<'a> {
             file.send(workers, next);
         }
         self.pending.push_back(file);
-        if self.pending.len() >= WINDOW {
+        if self.pending.len() >= S::LIMIT * 2 {
             self.install_first();
         }
     }
@@ -237,10 +271,11 @@ impl<'a> Window<'a> {
                 .get(slot)
                 .and_then(|worker| worker.output.recv().ok())
                 .flatten()
-                .filter(|parsed| parsed.is_for(&file.bytes)),
+                .filter(|(parsed, _)| parsed.is_for(&file.bytes)),
             _ => None,
         };
-        if let Some(parsed) = prepared {
+        if let Some((parsed, sum)) = prepared {
+            self.sums.push(sum);
             #[cfg(test)]
             {
                 self.prepared_installs += 1;
@@ -248,6 +283,7 @@ impl<'a> Window<'a> {
             }
             parsed.install(&mut self.reader, &file.bytes, &file.replica, &file.origin);
         } else {
+            self.sums.push(S::of(&file.bytes));
             self.reader
                 .add_segment(&file.bytes, &file.replica, &file.origin);
         }
@@ -260,7 +296,7 @@ impl<'a> Window<'a> {
     }
 }
 
-impl Drop for Window<'_> {
+impl<S: Fingerprint> Drop for Window<'_, S> {
     fn drop(&mut self) {
         let Pool::Active { workers, .. } = &mut self.pool else {
             return;

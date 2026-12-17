@@ -364,4 +364,149 @@ theorem digests_eq_reference
     _ _ _ _ _ _
 
 end Segment
+
+namespace Fingerprint
+
+def helpers (spare files : Nat) (requested : Bool) :=
+  min spare (if requested ∧ 16 ≤ files then 4 else 3)
+
+theorem reserved (cpus files : Nat) (requested : Bool) :
+    helpers (cpus - 1) files requested ≤ cpus - 1 :=
+  Nat.min_le_left _ _
+
+theorem delegated (spare files : Nat) (requested : Bool) :
+    3 < helpers spare files requested ↔ requested = true ∧ 16 ≤ files ∧ 4 ≤ spare := by
+  cases requested <;> simp [helpers]
+  · omega
+  split <;> omega
+
+variable {Key Sum : Type} (key : File → Key) (checksum : File → Option Sum)
+
+abbrev Tracked (State Key Sum : Type) := State × Array (Key × Option Sum)
+
+-- Before moving checksums off the reader, pair each file key with a
+-- checksum of the original bytes and admit the files in their input order.
+def serial (s : Tracked State Key Sum) (f : File) (d : Data) :=
+  (install s.1 f d, s.2.push (key f, checksum f))
+
+def reference (s : Tracked State Key Sum) (xs : List (Except Error File)) :=
+  Windows.reference decode (serial install key checksum) s xs
+
+def paired (f : File) := (decode f, checksum f)
+
+def commit (s : Tracked State Key Sum) (f : File) (result : Data × Option Sum) :=
+  (install s.1 f result.1, s.2.push (key f, result.2))
+
+theorem pair_inputs (s : Tracked State Key Sum) (xs : List (Except Error File)) :
+    Windows.reference (paired decode checksum) (commit install key) s xs =
+      reference decode install key checksum s xs := by
+  unfold reference
+  induction xs generalizing s with
+  | nil => rfl
+  | cons x xs ih =>
+    cases x with
+    | error => rfl
+    | ok f => exact ih _
+
+-- The identity check gates both the parsed records and their checksum.
+variable (replied : File → File) (sameFile : File → Bool)
+variable (matched : ∀ f, sameFile f = true → replied f = f)
+
+variable (count : Nat)
+
+def resolve (f actual : File) :=
+  let prepared := if 3 < count then checksum actual else none
+  prepared.orElse fun _ => checksum f
+
+theorem resolve_self (f : File) : resolve checksum count f f = checksum f := by
+  unfold resolve
+  split <;> cases checksum f <;> rfl
+
+def worker (f : File) :=
+  if sameFile f then
+    (prepare (replied f)).map fun d => (d, resolve checksum count f (replied f))
+  else none
+
+include sound matched in
+theorem worker_eq (f : File) (result : Data × Option Sum)
+    (ok : worker prepare checksum replied sameFile count f = some result) :
+    result = paired decode checksum f := by
+  unfold worker at ok
+  split at ok
+  · next valid =>
+    rw [matched f valid] at ok
+    obtain ⟨d, ready, rfl⟩ := Option.map_eq_some_iff.mp ok
+    rw [sound f d ready, resolve_self]
+    rfl
+  · contradiction
+
+def fast (s : Tracked State Key Sum) (xs : List (Except Error File)) :=
+  Windows.fast (paired decode checksum) (commit install key)
+    (worker prepare checksum replied sameFile count) eligible started capacity fits s xs
+
+include sound matched in
+theorem fast_eq_reference (s : Tracked State Key Sum) (xs : List (Except Error File)) :
+    fast decode install prepare eligible started capacity fits key checksum replied sameFile count s xs =
+      reference decode install key checksum s xs :=
+  calc
+    _ = Windows.reference (paired decode checksum) (commit install key) s xs :=
+      Windows.fast_eq_reference _ _ _ (worker_eq decode prepare sound checksum replied sameFile matched count)
+        _ _ _ _ _ _
+    _ = _ := pair_inputs decode install key checksum s xs
+
+-- When workers compute checksums, the reader records keys separately.
+-- Both streams have one entry per file in the installed prefix.
+abbrev Separate (State Key Sum : Type) := State × Array Key × Array (Option Sum)
+
+def append (s : Separate State Key Sum) (f : File) (d : Data × Option Sum) :=
+  (install s.1 f d.1, s.2.1.push (key f), s.2.2.push d.2)
+
+def combine (s : Separate State Key Sum) : Tracked State Key Sum :=
+  (s.1, s.2.1.zip s.2.2)
+
+def collect (r : Readout (Separate State Key Sum) Error) :
+    Readout (Tracked State Key Sum) Error :=
+  ⟨combine r.state, r.error⟩
+
+theorem zip_push (keys : Array Key) (sums : Array (Option Sum))
+    (h : keys.size = sums.size) (k : Key) (v : Option Sum) :
+    (keys.push k).zip (sums.push v) = (keys.zip sums).push (k, v) := by
+  apply Array.toList_inj.mp
+  have h' : keys.toList.length = sums.toList.length := by simpa using h
+  simp only [Array.toList_zip, Array.toList_push, List.zip_append h']
+  rfl
+
+theorem combine_append (s : Separate State Key Sum) (h : s.2.1.size = s.2.2.size)
+    (f : File) (d : Data × Option Sum) :
+    combine (append install key s f d) = commit install key (combine s) f d := by
+  simp only [combine, append, commit, zip_push _ _ h]
+
+theorem zip_read (s : Separate State Key Sum) (h : s.2.1.size = s.2.2.size)
+    (xs : List (Except Error File)) :
+    collect (Windows.reference (paired decode checksum) (append install key) s xs) =
+      Windows.reference (paired decode checksum) (commit install key) (combine s) xs := by
+  induction xs generalizing s with
+  | nil => rfl
+  | cons x xs ih =>
+    cases x with
+    | error => rfl
+    | ok f =>
+      rw [Windows.reference, Windows.reference, ih _ (by simp [append, h])]
+      rw [combine_append install key s h]
+
+def separate (s : Separate State Key Sum) (xs : List (Except Error File)) :=
+  collect (Windows.fast (paired decode checksum) (append install key)
+    (worker prepare checksum replied sameFile count) eligible started capacity fits s xs)
+
+include sound matched in
+theorem separate_eq_reference (s : Separate State Key Sum) (h : s.2.1.size = s.2.2.size)
+    (xs : List (Except Error File)) :
+    separate decode install prepare eligible started capacity fits key checksum replied sameFile count s xs =
+      reference decode install key checksum (combine s) xs := by
+  unfold separate
+  rw [Windows.fast_eq_reference _ _ _
+    (worker_eq decode prepare sound checksum replied sameFile matched count)]
+  rw [zip_read decode install key checksum s h, pair_inputs]
+
+end Fingerprint
 end Windows

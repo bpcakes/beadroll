@@ -5,6 +5,10 @@ use beadroll_test_support::events::{Event, ordered_id};
 
 use super::*;
 
+type Window<'a> = super::Window<'a, ()>;
+type Worker = super::Worker<()>;
+const WINDOW: usize = WORKERS * 2;
+
 fn eligible_segment(index: usize) -> Vec<u8> {
     let event = Event::new(&ordered_id(index), "init").json();
     let mut data = crate::journal::encode_events([event]).unwrap();
@@ -49,6 +53,7 @@ fn disconnected_workers_replay_the_original_bytes_in_input_order() {
             next: 0,
         },
         pending: VecDeque::new(),
+        sums: Vec::new(),
         prepared_installs: 0,
     };
     for i in 0..11 {
@@ -71,10 +76,10 @@ fn worker_exiting_after_accepting_jobs_falls_back_in_input_order() {
     let mut reader = actual.segment_reader();
     let dying_parser = reader.parser();
     let (input, jobs) = mpsc::channel::<Arc<Vec<u8>>>();
-    let (results, output) = mpsc::channel::<Option<PreparedSegment>>();
+    let (results, output) = mpsc::channel::<Option<(PreparedSegment, ())>>();
     let task = thread::spawn(move || {
         if let Ok(first) = jobs.recv() {
-            let _ = results.send(dying_parser.parse(first));
+            let _ = results.send(dying_parser.parse(first).map(|parsed| (parsed, ())));
         }
         // Accept a second submission so its slot is populated, then exit without replying.
         let _ = jobs.recv();
@@ -93,6 +98,7 @@ fn worker_exiting_after_accepting_jobs_falls_back_in_input_order() {
             next: 0,
         },
         pending: VecDeque::new(),
+        sums: Vec::new(),
         prepared_installs: 0,
     };
     for i in 0..10 {
@@ -117,19 +123,21 @@ fn mismatched_worker_reply_falls_back_to_queued_segment_bytes() {
     let mut reader = actual.segment_reader();
     let parser = reader.parser();
     let (input, jobs) = mpsc::channel::<Arc<Vec<u8>>>();
-    let (results, output) = mpsc::channel::<Option<PreparedSegment>>();
+    let (results, output) = mpsc::channel::<Option<(PreparedSegment, ContentSum)>>();
     let task = thread::spawn(move || {
         let first = jobs.recv().unwrap();
         let second = jobs.recv().unwrap();
-        let _ = results.send(parser.parse(second));
-        let _ = results.send(parser.parse(first));
+        for bytes in [second, first] {
+            let sum = content_sum(&bytes);
+            let _ = results.send(parser.parse(bytes).map(|p| (p, sum)));
+        }
     });
-    let swapped = Worker {
+    let swapped = super::Worker {
         input,
         output,
         task,
     };
-    let mut window = Window {
+    let mut window = super::Window {
         reader,
         max_workers: 1,
         pool: Pool::Active {
@@ -137,6 +145,7 @@ fn mismatched_worker_reply_falls_back_to_queued_segment_bytes() {
             next: 0,
         },
         pending: VecDeque::new(),
+        sums: Vec::new(),
         prepared_installs: 0,
     };
     for (i, replica) in [(0, "a"), (1, "b")] {
@@ -147,6 +156,10 @@ fn mismatched_worker_reply_falls_back_to_queued_segment_bytes() {
     }
     window.install();
     assert_eq!(window.prepared_installs, 0);
+    assert_eq!(
+        window.sums,
+        [0, 1].map(|i| content_sum(&eligible_segment(i)))
+    );
     drop(window);
     same_journal(&mut actual, &mut expected);
 }
@@ -191,9 +204,9 @@ fn dropping_window_disconnects_output_so_workers_stop_after_current_job() {
     let mut reader = journal.segment_reader();
     let parser = reader.parser();
     let (input0, jobs0) = mpsc::channel::<Arc<Vec<u8>>>();
-    let (results0, output0) = mpsc::channel::<Option<PreparedSegment>>();
+    let (results0, output0) = mpsc::channel::<Option<(PreparedSegment, ())>>();
     let (input1, jobs1) = mpsc::channel::<Arc<Vec<u8>>>();
-    let (_results1, output1) = mpsc::channel::<Option<PreparedSegment>>();
+    let (_results1, output1) = mpsc::channel::<Option<(PreparedSegment, ())>>();
     let (entered_tx, entered_rx) = mpsc::channel::<()>();
     let (release_tx, release_rx) = mpsc::channel::<()>();
     let parsed_count = Arc::new(AtomicUsize::new(0));
@@ -205,7 +218,10 @@ fn dropping_window_disconnects_output_so_workers_stop_after_current_job() {
                 let _ = entered_tx.send(());
                 let _ = release_rx.recv();
             }
-            if results0.send(parser.parse(bytes)).is_err() {
+            if results0
+                .send(parser.parse(bytes).map(|parsed| (parsed, ())))
+                .is_err()
+            {
                 break;
             }
         }
@@ -239,6 +255,7 @@ fn dropping_window_disconnects_output_so_workers_stop_after_current_job() {
             next: 0,
         },
         pending: VecDeque::new(),
+        sums: Vec::new(),
         prepared_installs: 0,
     };
     entered_rx.recv().unwrap();
@@ -307,4 +324,71 @@ fn short_histories_zero_workers_and_unusual_segment_sizes_start_no_workers() {
         assert!(matches!(window.pool, Pool::Waiting));
         assert!(window.pending.is_empty());
     }
+}
+
+#[test]
+fn checked_segments_keep_their_own_checksums_in_input_order() {
+    let mut chunks = vec![
+        eligible_segment(1),
+        Vec::new(),
+        eligible_segment(2),
+        b"bad\n".to_vec(),
+    ];
+    let mut invalid = eligible_segment(3);
+    invalid.extend_from_slice(b"broken\n");
+    chunks.push(invalid);
+    chunks.push(vec![b' '; MAX_BYTES + 1]);
+    chunks.extend((4..=13).map(eligible_segment));
+    assert_eq!(chunks.len(), MIN_CHECKSUM_FILES);
+
+    let empty = Journal::new();
+    let mut expected = empty.clone();
+    for (i, data) in chunks.iter().enumerate() {
+        expected.add_segment(data, "a", &i.to_string());
+    }
+    let checks: Vec<_> = chunks.iter().map(|bytes| content_sum(bytes)).collect();
+    for workers in [0, 1, WORKERS, CHECKSUM_WORKERS, usize::MAX] {
+        let files = chunks.iter().enumerate().map(|(i, data)| {
+            Ok(Segment {
+                bytes: data.clone(),
+                replica: "a".into(),
+                origin: i.to_string(),
+            })
+        });
+        let mut actual = empty.clone();
+        let held = read::<ContentSum>(&mut actual, workers, files).unwrap();
+        assert_eq!(held, checks);
+        let stats = last_run_stats();
+        assert!(stats.workers_started <= workers.min(CHECKSUM_WORKERS));
+        if workers > 0 {
+            assert!(stats.prepared_installs >= 4);
+        }
+        same_journal(&mut actual, &mut expected);
+    }
+}
+
+#[test]
+fn short_windows_and_small_cpu_budgets_leave_checksums_on_the_reader() {
+    for spare in [0, 1, 2, 3, 4, 5, usize::MAX] {
+        assert!(!delegate(MIN_CHECKSUM_FILES - 1, spare));
+        assert_eq!(delegate(MIN_CHECKSUM_FILES, spare), spare >= 4);
+        assert_eq!(delegate(usize::MAX, spare), spare >= 4);
+    }
+}
+
+#[test]
+fn a_failed_worker_launch_keeps_the_checksum_prefix_in_order() {
+    let mut journal = Journal::new();
+    let mut queued =
+        super::Window::<ContentSum>::new(&mut journal, MIN_CHECKSUM_FILES, CHECKSUM_WORKERS)
+            .unwrap();
+    let mut expected = Vec::new();
+    for i in 0..MIN_CHECKSUM_FILES {
+        let data = eligible_segment(i);
+        expected.push(content_sum(&data));
+        queued.push_with(data, "a".into(), i.to_string(), |_| None);
+    }
+    queued.install();
+    assert_eq!(queued.sums, expected);
+    assert_eq!(queued.prepared_installs, 0);
 }
