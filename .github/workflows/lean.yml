@@ -8,6 +8,11 @@ on:
       - crates/beadroll-core/src/event/envelope.rs
       - crates/beadroll-core/src/id.rs
       - crates/beadroll-core/src/order.rs
+      - crates/beadroll-core/src/journal.rs
+      - crates/beadroll-core/src/journal/content.rs
+      - crates/beadroll-core/src/journal/event.rs
+      - crates/beadroll-core/src/journal/read.rs
+      - crates/beadroll-core/src/journal/read/prepared.rs
       - crates/beadroll-core/src/journal/settled.rs
       - crates/beadroll-core/src/recap.rs
       - crates/beadroll-core/src/replay.rs
@@ -16,6 +21,8 @@ on:
       - crates/beadroll-core/src/state/issues.rs
       - crates/beadroll-core/src/replay/batch.rs
       - crates/beadroll-core/src/projection.rs
+      - crates/beadroll-store/src/journal.rs
+      - crates/beadroll-store/src/journal/window.rs
   workflow_dispatch:
 
 permissions:
