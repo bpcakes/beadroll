@@ -301,7 +301,7 @@ clone and machine of this repository, stored outside the working tree, never on 
 "#;
 
 pub(crate) const LANDED_EPILOG: &[Block<'static>] = &[Block::Text(
-    "Check full keys in the last 2,000 first-parent commit messages on the default branch. \
+    "Checks full keys in the last 2,000 first-parent commit messages on the default branch. \
      Uses local Git history only. Verify each issue's acceptance criteria before closing it. \
      This command never closes issues.",
 )];

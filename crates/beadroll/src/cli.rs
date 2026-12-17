@@ -176,6 +176,11 @@ fn run_command(
                      give -o FILE, and the answer is what was written there",
                 ));
             }
+            let settings = if command == WorkspaceCommand::Landed {
+                settings.without_lazy_fetch()?
+            } else {
+                settings
+            };
             let settings = with_tempdir(settings)?;
             let mut ws = find_workspace(&settings)?;
             // Skipping an unreadable release could make a departed owner look current.

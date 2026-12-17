@@ -96,8 +96,9 @@ pub(in super::super) const LANDED: &[ArgSpec] = &[
         .non_negative_int(Some("0"))
         .metavar("N")
         .help("show at most N matching issues (default 0 shows all)"),
-    flag(&["--match-short"], "match_short")
-        .help("also match short IDs at the start of branch names in merge subjects"),
+    flag(&["--match-short"], "match_short").help(
+        "also match short IDs before a hyphen in the last path segment of merged branch names",
+    ),
 ];
 
 pub(in super::super) const READY: &[ArgSpec] = &[

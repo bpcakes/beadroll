@@ -46,7 +46,8 @@ pub use journal::{
 };
 pub use landed::{
     ClaimGitStatus, ClaimQuery, ClaimStatusReport, CommitMessage, DefaultBranch, DefaultRefInfo,
-    FirstParentHistory, LandedCommit, PostMergeAhead, RefLocation,
+    FIRST_PARENT_WINDOW, FirstParentHistory, HistoryBound, HistoryCompleteness, LandedCommit,
+    PostMergeAhead, RefLocation,
 };
 pub use memo::{FileKey, Memo, memo_path};
 pub use place::{

@@ -1,4 +1,6 @@
-use beadroll_test_support::{Json, Machine, Sandbox, git, json, json_find, json_ids, path_text};
+use beadroll_test_support::{
+    Json, Machine, Sandbox, converge, git, json, json_find, json_ids, path_text,
+};
 
 use super::fixtures::{commit_at, empty_commit, record};
 
@@ -45,7 +47,10 @@ fn merge_references_find_a_default_branch_claim_without_reading_texts_or_writing
     assert!(!texts.exists());
     assert_eq!(doc["default_branch"].as_str(), Some("main"));
     assert_eq!(doc["history_incomplete"], Json::Bool(false));
+    assert_eq!(doc["history_truncated"], Json::Bool(false));
     assert_eq!(doc["count"].as_i64(), Some(2));
+    assert_eq!(doc["total"].as_i64(), Some(2));
+    assert_eq!(doc["has_more"], Json::Bool(false));
     let mut keys = [open.as_str(), held.as_str()];
     keys.sort();
     assert_eq!(json_ids(&doc["issues"]), keys);
@@ -58,18 +63,24 @@ fn merge_references_find_a_default_branch_claim_without_reading_texts_or_writing
     assert_eq!(issue["match_kind"].as_str(), Some("full_key"));
     assert_eq!(a.expect_json(["landed"]), doc);
 
-    let human = a.run(["landed"]);
-    human.assert_ok();
-    assert!(human.stdout.contains("referenced by a merged commit"));
-    assert!(
-        human
-            .stdout
-            .contains("Verify each issue's acceptance criteria")
-    );
-    assert!(human.stdout.contains(&sha) && human.stdout.contains(&subject));
-    assert!(human.stdout.contains("full_key") && human.stdout.contains("Held on main"));
+    assert_human_landed_report(&a, &sha, &subject);
     assert_eq!(sandbox.journal_tip(), tip);
     assert_eq!(a.expect_json(["snapshot"])["frontier"], before);
+}
+
+fn assert_human_landed_report(a: &Machine, sha: &str, subject: &str) {
+    let human = a.run(["landed"]);
+    human.assert_ok();
+    for needle in [
+        "referenced by a merged commit",
+        "Verify each issue's acceptance criteria",
+        sha,
+        subject,
+        "full_key",
+        "Held on main",
+    ] {
+        assert!(human.stdout.contains(needle), "{needle}: {}", human.stdout);
+    }
 }
 
 #[test]
@@ -77,12 +88,12 @@ fn dotted_children_and_longer_words_never_identify_a_parent() {
     let (_sandbox, a) = with_keys(&["ex-ab12", "ex-ab12.1", "ex-ab12.10", "ex-ab12.1.2"]);
     empty_commit(
         a.checkout(),
-        "xex-ab12 ex-ab123 ex-ab12_extra ex-ab12.17 ex-ab12.1.23",
+        "xex-ab12 other-ex-ab12 --ex-ab12 ex-ab123 ex-ab12_extra ex-ab12.17 ex-ab12.1.23",
     );
     assert_eq!(a.expect_json(["landed"])["count"].as_i64(), Some(0));
     empty_commit(
         a.checkout(),
-        "Fix [ex-ab12.1.2]\n\nSee ex-ab12.10, ex-ab12.1.",
+        "Fix [ex-ab12.1.2]\n\nSee ex-ab12.10..ex-ab12.1...done",
     );
     assert_eq!(
         json_ids(&a.expect_json(["landed"])["issues"]),
@@ -91,14 +102,51 @@ fn dotted_children_and_longer_words_never_identify_a_parent() {
 }
 
 #[test]
+fn imported_prefixes_hyphenated_keys_and_case_variants_resolve_longest_match() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "mixed");
+    a.bead(["init", "--prefix", "own"]);
+    let records = vec![
+        record("bd-ab12", "Imported prefix", json!({})),
+        record("own-ab12", "Tracker prefix", json!({})),
+        record("br-account", "Shorter prefix key", json!({})),
+        record(
+            "br-account-research-fap",
+            "Longer closed key",
+            json!({"status": "closed"}),
+        ),
+        record("br-account-research-fap.1", "Hyphenated child", json!({})),
+    ];
+    let path = sandbox.records("mixed.jsonl", &records);
+    a.bead(["import", path_text(&path)]);
+    empty_commit(
+        a.checkout(),
+        "other-own-ab12 --own-ab12 Fix br-account-research-fap",
+    );
+    assert_eq!(a.expect_json(["landed"])["count"].as_i64(), Some(0));
+    empty_commit(
+        a.checkout(),
+        "BD-AB12..Own-ab12 and br-account-research-fap.1...done",
+    );
+    assert_eq!(
+        json_ids(&a.expect_json(["landed"])["issues"]),
+        ["bd-ab12", "br-account-research-fap.1", "own-ab12"]
+    );
+}
+
+#[test]
 fn short_keys_only_match_the_source_branch_in_opted_in_merge_subjects() {
-    let (_sandbox, a) = with_keys(&["ex-ab12", "ex-cd34", "ex-xy", "ex-ef56", "ex-gh78"]);
+    let (_sandbox, a) = with_keys(&[
+        "ex-ab12", "ex-cd34", "ex-xy", "ex-ef56", "ex-gh78", "ex-1234",
+    ]);
     for msg in [
-        "Merge pull request #42 from org/feat/ab12-fix",
-        "Merge branch 'topic/cd34-test' into main",
+        "Merge pull request #42 from org/feat/ab12-fix  ",
+        "Merge remote-tracking branch 'origin/topic/CD34-test' into main",
         "Merge branch 'topic/xy-short'",
         "Merge branch 'topic/ef567-extra'",
         "Merge pull request #7 from org/feat/other-ef56",
+        "Merge pull request #9 from org/1234-github-issue",
+        "Merge branch 'ef56-task' into main extra",
         "Mention ef56-fix\n\nMerge branch 'feat/ef56-fix'",
         "Merge branch 'gh78-test'\n\nFixes ex-gh78",
     ] {
@@ -115,35 +163,87 @@ fn short_keys_only_match_the_source_branch_in_opted_in_merge_subjects() {
 }
 
 #[test]
+fn short_matching_does_not_reinterpret_a_full_key_branch_as_another_issue() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "team-prefix");
+    a.bead(["init", "--prefix", "team"]);
+    let records = vec![
+        record("team-ab12", "Real target", json!({})),
+        record("team-team", "Prefix-named issue", json!({})),
+    ];
+    let path = sandbox.records("team.jsonl", &records);
+    a.bead(["import", path_text(&path)]);
+    empty_commit(a.checkout(), "Merge branch 'fix/team-ab12-retry'");
+    let doc = a.expect_json(["landed", "--match-short"]);
+    assert_eq!(json_ids(&doc["issues"]), ["team-ab12"]);
+    assert_eq!(doc["issues"][0]["match_kind"].as_str(), Some("full_key"));
+}
+
+#[test]
+fn renumbered_keys_are_flagged_as_ambiguous_across_competing_issues() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex", "--offline"]);
+    let parent = a.create_with("Parent", &["--offline"]);
+    a.sync();
+    let b = Machine::new(&sandbox, "b").synced();
+    let child_a = a.create_with("Child A", &["--parent", &parent, "--offline"]);
+    let child_b = b.create_with("Child B", &["--parent", &parent, "--offline"]);
+    assert_eq!(child_a, child_b);
+    converge(&[&a, &b]);
+
+    empty_commit(a.checkout(), &format!("Fix {child_a}"));
+    let doc = a.expect_json(["landed"]);
+    assert_eq!(doc["count"].as_i64(), Some(2));
+    assert_eq!(
+        json_ids(&doc["issues"]),
+        [format!("{parent}.1"), format!("{parent}.2")]
+    );
+    for row in doc["issues"].as_array().unwrap() {
+        assert_eq!(row["matched_key"].as_str(), Some(child_a.as_str()));
+        assert_eq!(row["ambiguous"], Json::Bool(true));
+    }
+    let human = a.run(["landed"]);
+    human.assert_ok();
+    assert!(human.stdout.contains("was renumbered during sync"));
+}
+
+#[test]
 fn newest_reference_wins_with_an_inclusive_date_and_an_issue_limit() {
     let (_sandbox, a) = with_keys(&["ex-ab12", "ex-cd34", "ex-ef56"]);
     commit_at(
         a.checkout(),
         "Earlier ex-ab12 ex-ef56",
-        Some("2025-03-01T23:59:59Z"),
+        Some("2099-03-01T23:59:59Z"),
     );
     commit_at(
         a.checkout(),
         "Latest ex-cd34 ex-ab12",
-        Some("2025-03-02T01:00:00+01:00"),
+        Some("2099-03-02T01:00:00+01:00"),
     );
-    let doc = a.expect_json(["landed", "--since", "2025-03-02"]);
+    let doc = a.expect_json(["landed", "--since", "2099-03-02"]);
+    assert_eq!(doc["commits_scanned"].as_i64(), Some(1));
     assert_eq!(json_ids(&doc["issues"]), ["ex-ab12", "ex-cd34"]);
     assert_eq!(
         doc["issues"][0]["commit_date"].as_str(),
-        Some("2025-03-02T00:00:00Z")
+        Some("2099-03-02T00:00:00Z")
     );
     assert_eq!(
         doc["issues"][0]["subject"].as_str(),
         Some("Latest ex-cd34 ex-ab12")
     );
-    let after = a.expect_json(["landed", "--since", "2025-03-02T00:00:00.001Z"]);
+    let after = a.expect_json(["landed", "--since", "2099-03-02T00:00:00.001Z"]);
     assert_eq!(after["count"].as_i64(), Some(0));
+    assert_eq!(after["commits_scanned"].as_i64(), Some(0));
     let one = a.expect_json(["landed", "--limit", "1"]);
     assert_eq!(json_ids(&one["issues"]), ["ex-ab12"]);
     assert_eq!(one["count"].as_i64(), Some(1));
+    assert_eq!(one["total"].as_i64(), Some(3));
+    assert_eq!(one["has_more"], Json::Bool(true));
     let all = a.expect_json(["landed", "--limit", "0"]);
     assert_eq!(json_ids(&all["issues"]), ["ex-ab12", "ex-cd34", "ex-ef56"]);
+    assert_eq!(all["total"].as_i64(), Some(3));
+    assert_eq!(all["has_more"], Json::Bool(false));
     let human = a.run(["landed", "--limit", "1"]);
     human.assert_ok();
     assert!(human.stdout.contains("2 issues not shown"));
@@ -173,8 +273,9 @@ fn schema_and_validation_offer_no_write_mode() {
         .assert_error_code("USAGE");
     a.run_json(["landed", "--limit", "-1"])
         .assert_error_code("VALIDATION");
-    a.run_json(["landed", "--since", "2025-02-29"])
-        .assert_error_code("VALIDATION");
+    let bad_since = a.run_json(["landed", "--since", "2025-02-29"]);
+    bad_since.assert_error_code("VALIDATION");
+    assert!(bad_since.stderr.contains("'2025-02-29'"));
 }
 
 #[test]
@@ -222,17 +323,22 @@ fn shallow_history_reports_only_locally_available_messages() {
 }
 
 #[test]
-fn a_missing_parent_in_a_promisor_repository_never_triggers_a_fetch() {
+fn a_missing_parent_or_tree_in_a_promisor_repository_never_triggers_a_fetch() {
     let (sandbox, a) = with_keys(&["ex-ab12"]);
     empty_commit(a.checkout(), "Absent parent");
     let parent = a.git(&["rev-parse", "HEAD"]);
     empty_commit(a.checkout(), "Reference ex-ab12");
-    let object = a
-        .checkout()
-        .join(".git/objects")
-        .join(&parent[..2])
-        .join(&parent[2..]);
-    std::fs::remove_file(&object).unwrap();
+    let tree = a.git(&["rev-parse", "HEAD^{tree}"]);
+    let object_path = |oid: &str| {
+        a.checkout()
+            .join(".git/objects")
+            .join(&oid[..2])
+            .join(&oid[2..])
+    };
+    let parent_obj = object_path(&parent);
+    let tree_obj = object_path(&tree);
+    std::fs::remove_file(&parent_obj).unwrap();
+    std::fs::remove_file(&tree_obj).unwrap();
     let trace = sandbox.root().join("landed-trace");
     let doc = a
         .cmd(["landed"])
@@ -243,10 +349,35 @@ fn a_missing_parent_in_a_promisor_repository_never_triggers_a_fetch() {
         .env("GIT_TRACE", &trace)
         .expect_json();
     assert_eq!(doc["history_incomplete"], Json::Bool(true));
+    assert_eq!(doc["commits_scanned"].as_i64(), Some(2));
+    assert_eq!(json_ids(&doc["issues"]), ["ex-ab12"]);
     let trace = std::fs::read_to_string(trace).unwrap();
     assert!(trace.contains("--missing=print"), "{trace}");
     for command in ["git fetch", "git push", "git ls-remote", "git-upload-pack"] {
         assert!(!trace.contains(command), "{trace}");
     }
-    assert!(!object.exists());
+    assert!(!parent_obj.exists());
+    assert!(!tree_obj.exists());
+}
+
+#[test]
+fn corrupt_git_history_fails_with_git_error_instead_of_empty_success() {
+    let (_sandbox, a) = with_keys(&["ex-ab12"]);
+    empty_commit(a.checkout(), "First ex-ab12");
+    let parent = a.git(&["rev-parse", "HEAD"]);
+    empty_commit(a.checkout(), "Second");
+    let parent_obj = a
+        .checkout()
+        .join(".git/objects")
+        .join(&parent[..2])
+        .join(&parent[2..]);
+    let mut perms = std::fs::metadata(&parent_obj).unwrap().permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        perms.set_mode(0o600);
+        std::fs::set_permissions(&parent_obj, perms).unwrap();
+    }
+    std::fs::write(&parent_obj, b"corrupt-object-bytes").unwrap();
+    a.run_json(["landed"]).assert_error_code("GIT_ERROR");
 }

@@ -92,10 +92,29 @@ pub(super) fn known_local_commits(
     Ok(Some(parsed.lines.into_iter().map(<[u8]>::to_vec).collect()))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TipResolution {
+    RequireAll,
+    AvailableOnly,
+}
+
+pub(super) struct ResolvedRefs {
+    pub(super) refs: Vec<(String, Oid)>,
+    pub(super) completeness: WalkCompleteness,
+}
+
 pub(super) fn resolve_ref_commits(
     git: &Env,
     refs: &[String],
 ) -> Result<Option<Vec<(String, Oid)>>, Error> {
+    Ok(resolve_ref_tips(git, refs, TipResolution::RequireAll)?.map(|resolved| resolved.refs))
+}
+
+pub(super) fn resolve_ref_tips(
+    git: &Env,
+    refs: &[String],
+    mode: TipResolution,
+) -> Result<Option<ResolvedRefs>, Error> {
     if refs.is_empty() {
         return Ok(None);
     }
@@ -104,24 +123,36 @@ pub(super) fn resolve_ref_commits(
     else {
         return Ok(None);
     };
+    let mut completeness = WalkCompleteness::Complete;
     let mut resolved = Vec::with_capacity(refs.len());
     for target in refs {
-        let Some(oid) = scanned.get(target) else {
-            return Ok(None);
-        };
-        resolved.push((target.clone(), oid.clone()));
+        match scanned.get(target) {
+            Some(oid) => resolved.push((target.clone(), oid.clone())),
+            None if mode == TipResolution::RequireAll => return Ok(None),
+            None => completeness = WalkCompleteness::Incomplete,
+        }
+    }
+    if resolved.is_empty() {
+        return Ok(None);
     }
     let oids: Vec<&Oid> = resolved.iter().map(|(_, oid)| oid).collect();
     let Some(known) = known_local_commits(git, &oids)? else {
         return Ok(None);
     };
-    if resolved
-        .iter()
-        .any(|(_, oid)| !known.contains(oid.as_str().as_bytes()))
-    {
-        return Ok(None);
+    let mut available = Vec::with_capacity(resolved.len());
+    for (target, oid) in resolved {
+        if known.contains(oid.as_str().as_bytes()) {
+            available.push((target, oid));
+        } else if mode == TipResolution::RequireAll {
+            return Ok(None);
+        } else {
+            completeness = WalkCompleteness::Incomplete;
+        }
     }
-    Ok(Some(resolved))
+    Ok((!available.is_empty()).then_some(ResolvedRefs {
+        refs: available,
+        completeness,
+    }))
 }
 
 pub(super) fn count_ahead(git: &Env, tips: &[Oid], oid: &Oid) -> Result<Option<u64>, Error> {

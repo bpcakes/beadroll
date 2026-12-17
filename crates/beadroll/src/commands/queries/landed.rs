@@ -1,14 +1,20 @@
+mod match_keys;
+
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 
 use beadroll_core::code::Code;
 use beadroll_core::event::status;
-use beadroll_core::json::{Fields, Int};
+use beadroll_core::json::{Fields, Int, Value};
 use beadroll_core::state::{Issue, State};
-use beadroll_core::text::is_ascii_digits;
-use beadroll_core::time::{parse_timestamp_nanos, utc_stamp};
-use beadroll_store::{CommitMessage, DefaultBranch};
+use beadroll_core::text::repr_str;
+use beadroll_core::time::{parse_timestamp_nanos, utc_stamp_signed};
+use beadroll_store::{
+    CommitMessage, DefaultBranch, FIRST_PARENT_WINDOW, FirstParentHistory, HistoryBound,
+    HistoryCompleteness,
+};
 
+use self::match_keys::{KeyHit, KeyIndex, KeyResolution};
 use super::{Context, Failure, Line, Reply, Tone, first, row, say_not_shown};
 use crate::commands::text;
 
@@ -18,7 +24,7 @@ pub(crate) enum KeyMatch {
     IncludeShort,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum MatchKind {
     FullKey,
     BranchName,
@@ -31,12 +37,25 @@ impl MatchKind {
             Self::BranchName => "branch_name",
         }
     }
+
+    fn rank(self) -> u8 {
+        match self {
+            Self::FullKey => 0,
+            Self::BranchName => 1,
+        }
+    }
 }
 
 struct Reference<'a> {
     issue: &'a Issue,
     commit: &'a CommitMessage,
     kind: MatchKind,
+    resolution: KeyResolution<'a>,
+}
+
+struct ScanResult<'a> {
+    matches: Vec<Reference<'a>>,
+    commits_scanned: usize,
 }
 
 pub(crate) fn landed(
@@ -54,38 +73,15 @@ pub(crate) fn landed(
         .transpose()?
         .flatten();
     let commits = history.as_ref().map_or(&[][..], |h| h.commits.as_slice());
-    let incomplete = history.as_ref().is_none_or(|h| h.incomplete);
-    let matches = references(&st, commits, since, mode);
-    let (shown, omitted) = first(matches, limit.unwrap_or(&Int::from(0)));
-    let mut lines = Vec::new();
-    let mut rows = Vec::new();
-    for Reference {
-        issue,
-        commit,
-        kind,
-    } in shown
-    {
-        let date = utc_stamp(commit.seconds);
-        let subject = commit.subject();
-        lines.push(row(&st, issue));
-        lines.push(Line::toned(
-            Tone::Dim,
-            format!(
-                "  referenced by a merged commit {}  {date}  [{}]  {subject}",
-                commit.commit,
-                kind.as_str(),
-            ),
-        ));
-        rows.push(
-            st.brief(issue)
-                .into_fields()
-                .with("commit", commit.commit.as_str())
-                .with("commit_date", date)
-                .with("subject", subject)
-                .with("match_kind", kind.as_str())
-                .into_value(),
-        );
-    }
+    let incomplete = history
+        .as_ref()
+        .is_none_or(|h| h.completeness == HistoryCompleteness::Incomplete);
+    let window_truncated = is_window_truncated(history.as_ref(), since);
+    let index = KeyIndex::build(&st);
+    let scan = references(&st, &index, commits, since, mode);
+    let total = scan.matches.len();
+    let (shown, omitted) = first(scan.matches, limit.unwrap_or(&Int::from(0)));
+    let (mut lines, rows) = render_matches(&st, shown);
     say_not_shown(&mut lines, rows.len(), omitted, "issue", "issues");
     if history.is_none() {
         lines.push("No default branch history available locally.".into());
@@ -95,157 +91,219 @@ pub(crate) fn landed(
             "Local history is incomplete. Some references may be missing.",
         ));
     }
+    if window_truncated {
+        lines.push(Line::toned(
+            Tone::Warning,
+            format!(
+                "Reached the {FIRST_PARENT_WINDOW}-commit first-parent window. Older references \
+                 may not be shown."
+            ),
+        ));
+    }
     if !rows.is_empty() {
         lines.push("Verify each issue's acceptance criteria before closing it.".into());
-    } else if !incomplete {
+    } else if !incomplete && !window_truncated {
         lines.push("No open or in-progress issues referenced by merged commits.".into());
     }
     let report = Fields::new()
         .with_some("default_branch", default.as_ref().map(DefaultBranch::name))
-        .with("commits_scanned", commits.len() as i64)
+        .with("commits_scanned", scan.commits_scanned as i64)
         .with("history_incomplete", incomplete)
+        .with("history_truncated", window_truncated)
         .with("count", rows.len() as i64)
+        .with("total", total as i64)
+        .with("has_more", omitted > 0)
         .with("issues", rows)
         .into_value();
     Ok(Reply::new(report, lines).answered_from(st))
 }
 
+fn render_matches(st: &State, shown: Vec<Reference<'_>>) -> (Vec<Line>, Vec<Value>) {
+    let mut lines = Vec::new();
+    let mut rows = Vec::new();
+    for Reference {
+        issue,
+        commit,
+        kind,
+        resolution,
+    } in shown
+    {
+        let date = utc_stamp_signed(commit.seconds);
+        let subject = commit.subject();
+        lines.push(row(st, issue));
+        lines.push(Line::toned(
+            Tone::Dim,
+            format!(
+                "  referenced by a merged commit {}  {date}  [{}]  {subject}",
+                commit.commit,
+                kind.as_str(),
+            ),
+        ));
+        let (matched_key, ambiguous) = match resolution {
+            KeyResolution::Direct => (None, None),
+            KeyResolution::Renamed { matched_key } => {
+                lines.push(Line::toned(
+                    Tone::Dim,
+                    format!(
+                        "  matched historical key {matched_key}, renumbered to {}",
+                        issue.key()
+                    ),
+                ));
+                (Some(matched_key), None)
+            }
+            KeyResolution::AmbiguousRename { matched_key } => {
+                lines.push(Line::toned(
+                    Tone::Warning,
+                    format!(
+                        "  key {matched_key} was renumbered during sync; verify which issue this \
+                         commit refers to"
+                    ),
+                ));
+                (Some(matched_key), Some(true))
+            }
+            KeyResolution::AmbiguousCase { matched_key } => {
+                lines.push(Line::toned(
+                    Tone::Warning,
+                    format!(
+                        "  key {matched_key} matches multiple keys differing only by case; verify \
+                         which issue this commit refers to"
+                    ),
+                ));
+                (Some(matched_key), Some(true))
+            }
+        };
+        rows.push(
+            st.brief(issue)
+                .into_fields()
+                .with("commit", commit.commit.as_str())
+                .with("commit_date", date)
+                .with("subject", subject)
+                .with("match_kind", kind.as_str())
+                .with_some("matched_key", matched_key)
+                .with_some("ambiguous", ambiguous)
+                .into_value(),
+        );
+    }
+    (lines, rows)
+}
+
 fn parse_since(raw: &OsStr) -> Result<i128, Failure> {
-    parse_timestamp_nanos(&text(raw)?).ok_or_else(|| {
-        Failure::new(Code::Validation, "--since takes an ISO-8601 date or timestamp, such as 2026-10-09 or 2026-10-09T12:00:00Z")
+    let value = text(raw)?;
+    parse_timestamp_nanos(&value).ok_or_else(|| {
+        Failure::new(
+            Code::Validation,
+            format!(
+                "--since takes an ISO-8601 date or timestamp, such as 2026-10-09 or \
+                 2026-10-09T12:00:00Z, not {}",
+                repr_str(&value)
+            ),
+        )
     })
 }
 
 fn references<'a>(
     st: &'a State,
+    index: &'a KeyIndex,
     commits: &'a [CommitMessage],
     since: Option<i128>,
     mode: KeyMatch,
-) -> Vec<Reference<'a>> {
-    let prefix = format!("{}-", st.key_prefix());
-    let mut seen = BTreeMap::new();
+) -> ScanResult<'a> {
+    let mut seen: BTreeMap<&'a str, (usize, Reference<'a>)> = BTreeMap::new();
+    let mut commits_scanned = 0usize;
     for (position, commit) in commits.iter().enumerate() {
         if since.is_some_and(|cut| i128::from(commit.seconds) * 1_000_000_000 < cut) {
             continue;
         }
-        let mut record = |key: &str, kind| {
-            if let Some(uid) = st.keys().get(key)
-                && let Some(issue) = st.issue(*uid)
-                && matches!(issue.status(), status::OPEN | status::IN_PROGRESS)
-            {
-                seen.entry(issue.key()).or_insert((
-                    position,
-                    Reference {
-                        issue,
-                        commit,
-                        kind,
-                    },
-                ));
+        commits_scanned += 1;
+        let mut record = |hit: KeyHit<'a>, kind: MatchKind| {
+            let Some(issue) = st.issue(hit.uid) else {
+                return;
+            };
+            if !matches!(issue.status(), status::OPEN | status::IN_PROGRESS) {
+                return;
+            }
+            let candidate = Reference {
+                issue,
+                commit,
+                kind,
+                resolution: hit.resolution,
+            };
+            match seen.get_mut(issue.key()) {
+                None => {
+                    seen.insert(issue.key(), (position, candidate));
+                }
+                Some((existing_pos, existing)) if *existing_pos == position => {
+                    let better = (candidate.kind.rank(), candidate.resolution.rank())
+                        < (existing.kind.rank(), existing.resolution.rank());
+                    if better {
+                        *existing = candidate;
+                    }
+                }
+                Some(_) => {}
             }
         };
-        for key in full_keys(&commit.message, &prefix) {
-            record(key, MatchKind::FullKey);
+        for hit in index.full_key_hits(&commit.message) {
+            record(hit, MatchKind::FullKey);
         }
-        if mode == KeyMatch::IncludeShort
-            && let Some(short) = branch_key(commit.subject())
-        {
-            record(&format!("{prefix}{short}"), MatchKind::BranchName);
+        if mode == KeyMatch::IncludeShort {
+            for hit in index.branch_short_hits(commit.subject()) {
+                record(hit, MatchKind::BranchName);
+            }
         }
     }
     let mut matches: Vec<_> = seen.into_values().collect();
     matches.sort_by_key(|(position, _)| *position);
-    matches.into_iter().map(|(_, item)| item).collect()
-}
-
-fn word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-fn full_keys<'a>(message: &'a str, prefix: &str) -> impl Iterator<Item = &'a str> {
-    message.match_indices(prefix).filter_map(move |(start, _)| {
-        if message[..start].ends_with(word) {
-            return None;
-        }
-        let suffix = &message[start + prefix.len()..];
-        let end = suffix
-            .find(|c| !word(c) && c != '.')
-            .unwrap_or(suffix.len());
-        let id = suffix[..end].trim_end_matches('.');
-        (!id.is_empty()).then(|| &message[start..start + prefix.len() + id.len()])
-    })
-}
-
-fn branch_key(subject: &str) -> Option<&str> {
-    let branch = if let Some(rest) = subject.strip_prefix("Merge pull request #") {
-        let (number, source) = rest.split_once(" from ")?;
-        let (owner, branch) = source.split_once('/')?;
-        if !is_ascii_digits(number) || owner.is_empty() || owner.contains(char::is_whitespace) {
-            return None;
-        }
-        branch
-    } else {
-        let rest = subject.strip_prefix("Merge branch '")?;
-        let (branch, tail) = rest.split_once('\'')?;
-        if !tail.is_empty() && !tail.starts_with(" into ") {
-            return None;
-        }
-        branch
-    };
-    if branch.contains(char::is_whitespace) {
-        return None;
+    ScanResult {
+        matches: matches.into_iter().map(|(_, item)| item).collect(),
+        commits_scanned,
     }
-    let (short, slug) = branch.rsplit('/').next()?.split_once('-')?;
-    let mut parts = short.split('.');
-    let root = parts.next()?;
-    (root.len() >= 4
-        && root.bytes().all(|b| b.is_ascii_alphanumeric())
-        && parts.all(is_ascii_digits)
-        && !slug.is_empty())
-    .then_some(short)
+}
+
+fn is_window_truncated(history: Option<&FirstParentHistory>, since: Option<i128>) -> bool {
+    history.is_some_and(|h| {
+        h.bound == HistoryBound::ReachedWindowCap
+            && since.is_none_or(|cut| {
+                h.commits
+                    .last()
+                    .is_none_or(|oldest| i128::from(oldest.seconds) * 1_000_000_000 >= cut)
+            })
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use beadroll_git::Oid;
+
     use super::*;
 
     #[test]
-    fn full_keys_keep_dotted_children_and_respect_word_boundaries() {
-        let message =
-            "éex-ab12 _ex-ab12 xex-ab12 (ex-ab12.1), ex-ab123 ex-ab12_x ex-ab12.1.2.\nex-ab12!";
-        assert_eq!(
-            full_keys(message, "ex-").collect::<Vec<_>>(),
-            [
-                "ex-ab12.1",
-                "ex-ab123",
-                "ex-ab12_x",
-                "ex-ab12.1.2",
-                "ex-ab12"
-            ]
-        );
-    }
-
-    #[test]
-    fn short_keys_require_a_structured_source_branch_with_a_slug() {
-        assert_eq!(
-            branch_key("Merge branch 'fix/ab12.1-task' into main"),
-            Some("ab12.1")
-        );
-        assert_eq!(
-            branch_key("Merge pull request #15 from org/feat/ab12-task"),
-            Some("ab12")
-        );
-        for subject in [
-            "ab12-task",
-            "Merge branch 'fix/ab12'",
-            "Merge branch 'ab12-'",
-            "Merge branch 'ab1-task'",
-            "Merge branch 'ab12-task/other'",
-            "Merge branch 'ab12-task' and more",
-            "Merge branch 'nope' into ab12-task",
-            "Merge pull request #abc from org/ab12-task",
-            "Merge pull request #1 from org/ab12-task extra",
-        ] {
-            assert_eq!(branch_key(subject), None, "{subject}");
-        }
+    fn window_truncation_only_triggers_when_cap_cuts_the_requested_range() {
+        let oid = Oid::parse(&"a".repeat(40)).unwrap();
+        let make = |bound| FirstParentHistory {
+            commits: vec![CommitMessage {
+                commit: oid.clone(),
+                seconds: 1_000,
+                message: String::new(),
+            }],
+            completeness: HistoryCompleteness::Complete,
+            bound,
+        };
+        let within = make(HistoryBound::WithinWindow);
+        let capped = make(HistoryBound::ReachedWindowCap);
+        assert!(!is_window_truncated(None, None));
+        assert!(!is_window_truncated(Some(&within), None));
+        assert!(is_window_truncated(Some(&capped), None));
+        assert!(is_window_truncated(
+            Some(&capped),
+            Some(1_000 * 1_000_000_000)
+        ));
+        assert!(is_window_truncated(
+            Some(&capped),
+            Some(999 * 1_000_000_000)
+        ));
+        assert!(!is_window_truncated(
+            Some(&capped),
+            Some(1_001 * 1_000_000_000)
+        ));
     }
 }

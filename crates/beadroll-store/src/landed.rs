@@ -7,17 +7,17 @@ use std::collections::{HashMap, HashSet};
 use beadroll_git::{Env, Oid};
 
 pub use claims::{ClaimGitStatus, ClaimQuery, ClaimStatusReport, PostMergeAhead, RefLocation};
-pub use messages::{CommitMessage, FirstParentHistory};
+pub use messages::{CommitMessage, FirstParentHistory, HistoryBound, HistoryCompleteness};
 
 use crate::error::Error;
 use crate::place::{bounded_history, default_refs, lines, revision_input};
 use crate::settings::Settings;
 use plumbing::{
-    NO_FETCH_PRINT, UNKNOWN_PASSED_OVER, WalkCompleteness, known_local_commits, parse_walk,
-    resolve_ref_commits,
+    NO_FETCH_PRINT, TipResolution, UNKNOWN_PASSED_OVER, WalkCompleteness, known_local_commits,
+    parse_walk, resolve_ref_commits, resolve_ref_tips,
 };
 
-const FIRST_PARENT_WINDOW: usize = 2_000;
+pub const FIRST_PARENT_WINDOW: usize = 2_000;
 
 const HISTORY_WINDOW: usize = 2_000;
 
@@ -137,6 +137,21 @@ impl DefaultBranch {
             }
         }
         Ok((!tips.is_empty()).then_some(BaseSnapshot { tips, bases }))
+    }
+
+    fn available_tips(&self) -> Result<Option<(Vec<Oid>, WalkCompleteness)>, Error> {
+        let Some(resolved) = resolve_ref_tips(&self.git, &self.refs, TipResolution::AvailableOnly)?
+        else {
+            return Ok(None);
+        };
+        let mut tips = Vec::with_capacity(resolved.refs.len());
+        let mut seen = HashSet::with_capacity(resolved.refs.len());
+        for (_, oid) in resolved.refs {
+            if seen.insert(oid.clone()) {
+                tips.push(oid);
+            }
+        }
+        Ok((!tips.is_empty()).then_some((tips, resolved.completeness)))
     }
 
     pub(super) fn landed_among(

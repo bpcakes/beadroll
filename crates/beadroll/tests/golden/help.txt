@@ -903,8 +903,8 @@ Options:
       --since <DATE>  only commits at or after this ISO date or timestamp (UTC
                       by default)
       --limit <N>     show at most N matching issues (default 0 shows all)
-      --match-short   also match short IDs at the start of branch names in merge
-                      subjects
+      --match-short   also match short IDs before a hyphen in the last path
+                      segment of merged branch names
   -h, --help          Print help
 
 Global options:
@@ -914,7 +914,7 @@ Global options:
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
 
-Check full keys in the last 2,000 first-parent commit messages on the default
+Checks full keys in the last 2,000 first-parent commit messages on the default
 branch. Uses local Git history only. Verify each issue's acceptance criteria
 before closing it. This command never closes issues.
 exit 0
