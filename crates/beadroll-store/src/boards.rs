@@ -1,9 +1,12 @@
+mod actor;
 mod binding;
+mod cursors;
 mod hash;
 mod io;
 mod leave;
 mod meta;
 mod preflight;
+mod projection;
 mod reattach;
 mod registry;
 mod staging;
@@ -15,13 +18,27 @@ use std::sync::Arc;
 
 use beadroll_git::{Cancel, Deadline};
 
+pub use actor::{
+    BoardActorOptions, BoardIdentity, BoardIdentityMode, HarnessLookup, HarnessProbe,
+    TerminalPresence, derive_board_actor, slugify_board_handle,
+};
 pub use binding::{BoardBinding, validate_board_ssh_command};
+pub use cursors::{
+    SESSION_CURSOR_MAX_AGE_MS, commit_board_inbox_delivery_locked,
+    commit_board_inbox_delivery_with_caps_locked, cursor_file_name, cursors_dir,
+    load_board_cursor_locked, load_board_cursor_readonly, prune_stale_session_cursors_locked,
+    save_board_cursor_locked,
+};
 pub use hash::{git_blob_oid, git_blob_oid_of_path};
 pub use leave::{
     ForceMode, ForgetTarget, LeaveOutcome, RetainedStore, forget_board, leave_alias,
     list_retained_stores,
 };
 pub use meta::{BoardMeta, PublishedPin, PublishedState, SegmentDigest, UncertainPush};
+pub use projection::{
+    board_projection_path, board_segment_files, load_board_projection_locked,
+    load_board_projection_readonly,
+};
 pub use reattach::{ReattachOutcome, ReattachRebind, ReattachRequest, reattach_retained_store};
 pub use registry::{
     AliasChoice, BoardRegistry, BoardRegistryLock, RegistryEntry, SetDefault,
@@ -410,6 +427,12 @@ fn load_verified_binding(
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_actor;
+#[cfg(test)]
+mod tests_cursors;
+#[cfg(test)]
 mod tests_leave;
+#[cfg(test)]
+mod tests_projection;
 #[cfg(test)]
 mod tests_reattach;

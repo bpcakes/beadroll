@@ -22,15 +22,24 @@ mod testing;
 mod view;
 mod workspace;
 
-pub use actor::{Actor, Holder, Label, OtherThreads, detect_actor, nearest_harness};
+pub use actor::{
+    Actor, BoundedPs, Holder, Label, OtherThreads, detect_actor, nearest_harness,
+    nearest_harness_bounded, run_ps_bounded,
+};
 pub use beadroll_core::configuration::Configuration;
 pub use boards::{
-    AliasChoice, BoardBinding, BoardMeta, BoardRegistry, BoardRegistryLock, BoardStore,
-    BoardTransportLock, BoardWsLock, ForceMode, ForgetTarget, InstallOutcome, InstallRequest,
-    LeaveOutcome, PublishedPin, PublishedState, ReattachOutcome, ReattachRebind, ReattachRequest,
-    RegistryEntry, RetainedStore, SegmentDigest, SetDefault, StagedBoardDir, UncertainPush,
-    boards_root, default_alias_for_remote, forget_board, git_blob_oid, git_blob_oid_of_path,
-    leave_alias, list_retained_stores, parse_store_dir_name, reattach_retained_store,
+    AliasChoice, BoardActorOptions, BoardBinding, BoardIdentity, BoardIdentityMode, BoardMeta,
+    BoardRegistry, BoardRegistryLock, BoardStore, BoardTransportLock, BoardWsLock, ForceMode,
+    ForgetTarget, HarnessLookup, HarnessProbe, InstallOutcome, InstallRequest, LeaveOutcome,
+    PublishedPin, PublishedState, ReattachOutcome, ReattachRebind, ReattachRequest, RegistryEntry,
+    RetainedStore, SESSION_CURSOR_MAX_AGE_MS, SegmentDigest, SetDefault, StagedBoardDir,
+    TerminalPresence, UncertainPush, board_projection_path, board_segment_files, boards_root,
+    commit_board_inbox_delivery_locked, commit_board_inbox_delivery_with_caps_locked,
+    cursor_file_name, cursors_dir, default_alias_for_remote, derive_board_actor, forget_board,
+    git_blob_oid, git_blob_oid_of_path, leave_alias, list_retained_stores,
+    load_board_cursor_locked, load_board_cursor_readonly, load_board_projection_locked,
+    load_board_projection_readonly, parse_store_dir_name, prune_stale_session_cursors_locked,
+    reattach_retained_store, save_board_cursor_locked, slugify_board_handle,
     validate_board_ssh_command,
 };
 pub use discover::{

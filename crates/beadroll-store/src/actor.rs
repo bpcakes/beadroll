@@ -1,3 +1,5 @@
+mod bounded;
+
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 
@@ -8,38 +10,59 @@ use beadroll_core::text::{is_space, parse_ascii_integer, printed_text, repr_str,
 
 use crate::settings::Settings;
 
+pub use bounded::{BoundedPs, nearest_harness_bounded, run_ps_bounded};
+
 pub(crate) type Ps<'a> = dyn Fn(u32) -> Option<(i32, String)> + 'a;
+
+pub(crate) enum PsStep {
+    Found(&'static str),
+    Parent(u32),
+    Stop,
+}
+
+pub(crate) fn classify_ps_line(status: i32, stdout: &str) -> PsStep {
+    let line = strip(stdout);
+    if status != 0 || line.is_empty() {
+        return PsStep::Stop;
+    }
+    let (parent, args) = line.split_once(' ').unwrap_or((line, ""));
+    let Some(first) = args.split(is_space).find(|word| !word.is_empty()) else {
+        return PsStep::Stop;
+    };
+    let command = first.rsplit('/').next().unwrap_or_default();
+    if command.starts_with("codex") || first.contains("/codex") {
+        return PsStep::Found("codex");
+    }
+    if command == "claude" || (command == "node" && args.contains("claude")) {
+        return PsStep::Found("claude");
+    }
+    if command.starts_with("cursor")
+        || command == "Cursor"
+        || first.contains("/cursor")
+        || first.contains("/Cursor.app/")
+        || (command == "node" && args.contains("cursor"))
+    {
+        return PsStep::Found("cursor");
+    }
+    if command == "agy" {
+        return PsStep::Found("antigravity");
+    }
+    // pid 1 too: in a PID namespace, such as agy's sandbox, pid 1 is the harness itself
+    match parse_ascii_integer::<u32>(strip(parent)).filter(|&next| next > 0) {
+        Some(next) => PsStep::Parent(next),
+        None => PsStep::Stop,
+    }
+}
 
 pub fn nearest_harness(parent: u32, ps: &Ps<'_>) -> Option<&'static str> {
     let mut pid = parent;
     for _ in 0..12 {
         let (status, stdout) = ps(pid)?;
-        let line = strip(&stdout);
-        if status != 0 || line.is_empty() {
-            return None;
+        match classify_ps_line(status, &stdout) {
+            PsStep::Found(harness) => return Some(harness),
+            PsStep::Parent(next) => pid = next,
+            PsStep::Stop => return None,
         }
-        let (parent, args) = line.split_once(' ').unwrap_or((line, ""));
-        let first = args.split(is_space).find(|word| !word.is_empty())?;
-        let command = first.rsplit('/').next().unwrap_or_default();
-        if command.starts_with("codex") || first.contains("/codex") {
-            return Some("codex");
-        }
-        if command == "claude" || (command == "node" && args.contains("claude")) {
-            return Some("claude");
-        }
-        if command.starts_with("cursor")
-            || command == "Cursor"
-            || first.contains("/cursor")
-            || first.contains("/Cursor.app/")
-            || (command == "node" && args.contains("cursor"))
-        {
-            return Some("cursor");
-        }
-        if command == "agy" {
-            return Some("antigravity");
-        }
-        // pid 1 too: in a PID namespace, such as agy's sandbox, pid 1 is the harness itself
-        pid = parse_ascii_integer::<u32>(strip(parent)).filter(|&next| next > 0)?;
     }
     None
 }
@@ -256,6 +279,30 @@ impl Label {
     }
 }
 
+pub(crate) fn detect_harness_env(settings: &Settings) -> Vec<(&'static str, Option<OsString>)> {
+    let raw = |key: &str| settings.var(key).map(OsStr::to_os_string);
+    let claude_thread = raw("CLAUDE_CODE_SESSION_ID");
+    let codex_thread = raw("CODEX_THREAD_ID").or_else(|| raw("CODEX_SESSION_ID"));
+    let cursor_thread = raw("CURSOR_CONVERSATION_ID");
+    let antigravity_conversation = raw("ANTIGRAVITY_CONVERSATION_ID");
+
+    let mut detected: Vec<(&'static str, Option<OsString>)> = Vec::new();
+    if codex_thread.is_some() {
+        detected.push(("codex", codex_thread));
+    }
+    if claude_thread.is_some() || raw("CLAUDECODE").is_some() {
+        detected.push(("claude", claude_thread));
+    }
+    if cursor_thread.is_some() || raw("CURSOR_AGENT").is_some() {
+        detected.push(("cursor", cursor_thread));
+    }
+    if antigravity_conversation.is_some() || raw("ANTIGRAVITY_AGENT").is_some() {
+        let root = raw("ANTIGRAVITY_SOURCE_METADATA").and_then(|m| root_conversation(&m));
+        detected.push(("antigravity", root.or(antigravity_conversation)));
+    }
+    detected
+}
+
 /// With more than one harness's variables set, the nearest harness in the process tree decides
 /// when it is one of them; otherwise the first in the fallback order Codex, Claude, Cursor,
 /// Antigravity does. A harness learned later goes last, so every earlier pair keeps its answer.
@@ -270,27 +317,10 @@ pub fn detect_actor(
         printed_text(value.as_bytes())
     };
     let raw = |key: &str| settings.var(key).map(OsStr::to_os_string);
-    let claude_thread = raw("CLAUDE_CODE_SESSION_ID");
-    let codex_thread = raw("CODEX_THREAD_ID").or_else(|| raw("CODEX_SESSION_ID"));
-    let cursor_thread = raw("CURSOR_CONVERSATION_ID");
-    let antigravity_conversation = raw("ANTIGRAVITY_CONVERSATION_ID");
     let (agent, thread): (OsString, Option<OsString>) = if let Some(agent) = raw("BEAD_AGENT") {
         (agent, raw("BEAD_THREAD"))
     } else {
-        let mut detected: Vec<(&'static str, Option<OsString>)> = Vec::new();
-        if codex_thread.is_some() {
-            detected.push(("codex", codex_thread));
-        }
-        if claude_thread.is_some() || raw("CLAUDECODE").is_some() {
-            detected.push(("claude", claude_thread));
-        }
-        if cursor_thread.is_some() || raw("CURSOR_AGENT").is_some() {
-            detected.push(("cursor", cursor_thread));
-        }
-        if antigravity_conversation.is_some() || raw("ANTIGRAVITY_AGENT").is_some() {
-            let root = raw("ANTIGRAVITY_SOURCE_METADATA").and_then(|m| root_conversation(&m));
-            detected.push(("antigravity", root.or(antigravity_conversation)));
-        }
+        let detected = detect_harness_env(settings);
         let chosen = match detected.len() {
             0 => ("human", None),
             1 => detected.into_iter().next().unwrap_or(("human", None)),

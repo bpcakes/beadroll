@@ -34,6 +34,18 @@ impl Deadline {
         self.remaining() == Some(Duration::ZERO)
     }
 
+    pub fn wait_fd(
+        self,
+        cancel: Option<&Cancel>,
+        fd: &impl AsFd,
+        interest: PollFlags,
+    ) -> Result<(), Error> {
+        match cancel {
+            Some(cancel) => self.wait(&[cancel], fd, interest),
+            None => self.wait(&[], fd, interest),
+        }
+    }
+
     fn poll(self, fds: &mut [PollFd<'_>]) -> Result<usize, Error> {
         loop {
             let timeout = self.remaining().map(poll_slice);

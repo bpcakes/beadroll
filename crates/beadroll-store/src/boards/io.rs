@@ -300,6 +300,76 @@ pub(super) fn write_existing_atomic(
     committed.flush(failpoints)
 }
 
+/// Atomically replace a disposable board cache file without fsyncing the file or directory.
+/// Rejects symlink directories and non-regular targets.
+pub(super) fn write_existing_cache_parts(
+    dir: &Path,
+    file_name: &str,
+    parts: &[&[u8]],
+    failpoints: &Failpoints,
+) -> Result<(), Error> {
+    let target_path = dir.join(file_name);
+    let dir_fd = open_existing_dir_nofollow(dir)?;
+    match rustix::fs::statat(&dir_fd, file_name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {}
+        Ok(_) => {
+            return Err(IoError::at(
+                &io::Error::new(io::ErrorKind::InvalidInput, "target is not a regular file"),
+                &target_path,
+            )
+            .into());
+        }
+        Err(rustix::io::Errno::NOENT) => {}
+        Err(err) => return Err(IoError::at(&io::Error::from(err), &target_path).into()),
+    }
+    let pid = std::process::id();
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let (mut tmp_file, tmp_name) = {
+        let mut opened = None;
+        for _ in 0..64 {
+            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let candidate = format!(".{file_name}.{pid}-{seq}.tmp");
+            let tmp_path = dir.join(&candidate);
+            match rustix::fs::openat(&dir_fd, &candidate, flags, Mode::RUSR | Mode::WUSR) {
+                Ok(fd) => {
+                    opened = Some((File::from(fd), candidate));
+                    break;
+                }
+                Err(rustix::io::Errno::EXIST) => continue,
+                Err(err) => return Err(IoError::at(&io::Error::from(err), &tmp_path).into()),
+            }
+        }
+        opened.ok_or_else(|| {
+            Error::io_message(format!(
+                "could not allocate temporary cache file in {}",
+                dir.display()
+            ))
+        })?
+    };
+    let prepared = PreparedBoardFile {
+        dir_fd: Some(dir_fd),
+        dir_path: dir.to_path_buf(),
+        file_name: file_name.to_owned(),
+        target_path,
+        tmp_name,
+    };
+    let meta = tmp_file
+        .metadata()
+        .map_err(|err| IoError::at(&err, &prepared.target_path))?;
+    if (meta.mode() & 0o777) != 0o600 {
+        rustix::fs::fchmod(&tmp_file, Mode::RUSR | Mode::WUSR)
+            .map_err(|err| IoError::at(&io::Error::from(err), &prepared.target_path))?;
+    }
+    for part in parts {
+        tmp_file
+            .write_all(part)
+            .map_err(|err| IoError::at(&err, &prepared.target_path))?;
+    }
+    drop(tmp_file);
+    let _committed = prepared.commit_rename(failpoints)?;
+    Ok(())
+}
+
 pub(super) fn regular_file_exists(dir: &Path, file_name: &str) -> Result<bool, Error> {
     let dir_fd = open_existing_dir_nofollow(dir)?;
     let path = dir.join(file_name);

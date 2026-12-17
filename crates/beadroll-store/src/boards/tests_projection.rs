@@ -1,0 +1,176 @@
+use std::os::unix::fs::PermissionsExt as _;
+use std::sync::Arc;
+
+use beadroll_core::board::{ActorMeta, BoardEvent, BoardOp, DEFAULT_BOARD_REF, encode_board_event};
+use beadroll_core::id::{EventId, ReplicaId};
+use beadroll_git::{Deadline, ObjectFormat};
+
+use super::tests::{install_board, test_settings_with_failpoints};
+use super::*;
+use crate::settings::Settings;
+
+fn id_at(ms: u64, seq: u16) -> EventId {
+    let raw: u128 = (u128::from(ms) << 80)
+        | (0x7u128 << 76)
+        | (u128::from(seq & 0x0fff) << 64)
+        | (0b10u128 << 62)
+        | u128::from(seq.wrapping_add(1));
+    EventId::from_u128(raw)
+}
+
+fn setup_store(
+    tmp: &tempfile::TempDir,
+    build: Option<&str>,
+    failpoints: Option<&str>,
+) -> (Arc<Settings>, BoardStore) {
+    let base = test_settings_with_failpoints(tmp.path(), failpoints);
+    let mut owned = (*base).clone();
+    owned.build = build.map(str::to_owned);
+    let settings = Arc::new(owned);
+    let (_, store) = install_board(
+        &settings,
+        "board-0195a3f1abcd",
+        DEFAULT_BOARD_REF,
+        ObjectFormat::Sha1,
+        &BoardMeta::default(),
+        "team",
+        SetDefault::MakeDefault,
+    );
+    (settings, *store)
+}
+
+fn write_segment(store: &BoardStore, replica: ReplicaId, name: &str, bytes: &[u8]) {
+    let seg_dir = store.workspace().events_dir.join(replica.as_str());
+    std::fs::create_dir_all(&seg_dir).unwrap();
+    std::fs::write(seg_dir.join(name), bytes).unwrap();
+}
+
+#[test]
+fn board_projection_cache_writes_without_fsync_validates_sources_and_readonly_never_writes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (settings, store) = setup_store(
+        &tmp,
+        Some("build-v1"),
+        Some("atomic-flushed:board-projection@always=sleep(0);journal.before-read@always=sleep(0)"),
+    );
+    let r = ReplicaId::parse("aaaaaaaa").unwrap();
+    let t1 = id_at(10_000, 1);
+    let ev1 = BoardEvent {
+        id: t1,
+        replica: r,
+        deps: vec![],
+        actor: ActorMeta::named("alice"),
+        op: BoardOp::ThreadOpen {
+            channel: "general".to_owned(),
+            body: "first".to_owned(),
+            kind: "fyi".to_owned(),
+            awaiting: vec![],
+        },
+    };
+    let line1 = encode_board_event(&ev1).unwrap();
+    write_segment(&store, r, "000001.jsonl", &line1);
+
+    // 1. Readonly path replays without creating board-projection or temp files.
+    let ro = load_board_projection_readonly(&store).unwrap();
+    assert_eq!(ro.threads().len(), 1);
+    assert!(!board_projection_path(&store).exists());
+    assert_eq!(settings.failpoints.hits("journal.before-read"), 1);
+
+    // 2. Locked load replays and writes 0600 board-projection WITHOUT fsync.
+    let lock = store.lock_ws(Deadline::Never, None).unwrap();
+    let locked = load_board_projection_locked(&lock).unwrap();
+    assert_eq!(locked, ro);
+    assert!(board_projection_path(&store).exists());
+    assert_eq!(
+        std::fs::metadata(board_projection_path(&store))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    assert_eq!(
+        settings.failpoints.hits("atomic-flushed:board-projection"),
+        0
+    );
+
+    // 3. Same-length in-place mutation within same timestamp tick is caught by ContentSum!
+    let ev1_mut = BoardEvent {
+        id: t1,
+        replica: r,
+        deps: vec![],
+        actor: ActorMeta::named("alice"),
+        op: BoardOp::ThreadOpen {
+            channel: "general".to_owned(),
+            body: "FIRST".to_owned(),
+            kind: "fyi".to_owned(),
+            awaiting: vec![],
+        },
+    };
+    let line1_mut = encode_board_event(&ev1_mut).unwrap();
+    assert_eq!(line1.len(), line1_mut.len());
+    write_segment(&store, r, "000001.jsonl", &line1_mut);
+    let refreshed = load_board_projection_locked(&lock).unwrap();
+    assert_eq!(refreshed.message(t1).unwrap().body, "FIRST");
+
+    // 4. Corrupt cache falls back cleanly to journal replay.
+    std::fs::write(board_projection_path(&store), b"corrupt cache bytes").unwrap();
+    let recovered = load_board_projection_readonly(&store).unwrap();
+    assert_eq!(recovered.message(t1).unwrap().body, "FIRST");
+    // Readonly did NOT overwrite the corrupt cache file.
+    assert_eq!(
+        std::fs::read(board_projection_path(&store)).unwrap(),
+        b"corrupt cache bytes"
+    );
+
+    // 5. Build mismatch invalidates cache and regenerates on locked load.
+    drop(lock);
+    let mut settings_v2 = Settings::at_home(tmp.path(), None);
+    settings_v2.build = Some("build-v2".to_owned());
+    let store_v2 = BoardStore::open(
+        Arc::new(settings_v2),
+        store.dir_name(),
+        &store.initial_binding().generation,
+    )
+    .unwrap();
+    let lock_v2 = store_v2.lock_ws(Deadline::Never, None).unwrap();
+    let rebuilt = load_board_projection_locked(&lock_v2).unwrap();
+    assert_eq!(rebuilt.message(t1).unwrap().body, "FIRST");
+}
+
+#[test]
+fn board_projection_strips_torn_tail_and_rejects_symlink_segments() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_settings, store) = setup_store(&tmp, Some("build-v1"), None);
+    let r = ReplicaId::parse("aaaaaaaa").unwrap();
+    let t1 = id_at(20_000, 1);
+    let mut data = encode_board_event(&BoardEvent {
+        id: t1,
+        replica: r,
+        deps: vec![],
+        actor: ActorMeta::named("alice"),
+        op: BoardOp::ThreadOpen {
+            channel: "general".to_owned(),
+            body: "clean".to_owned(),
+            kind: "fyi".to_owned(),
+            awaiting: vec![],
+        },
+    })
+    .unwrap();
+    data.extend_from_slice(br#"{"v":2,"truncated":true"#);
+    write_segment(&store, r, "000001.jsonl", &data);
+
+    // Torn tail is stripped on replay and NOT cached until repaired.
+    let lock = store.lock_ws(Deadline::Never, None).unwrap();
+    let proj = load_board_projection_locked(&lock).unwrap();
+    assert_eq!(proj.threads().len(), 1);
+    assert!(proj.diagnostics().is_empty());
+    assert!(!board_projection_path(&store).exists());
+
+    // Symlink segment file is rejected.
+    let outside = tmp.path().join("outside.jsonl");
+    std::fs::write(&outside, b"").unwrap();
+    let seg_dir = store.workspace().events_dir.join(r.as_str());
+    std::os::unix::fs::symlink(&outside, seg_dir.join("000002.jsonl")).unwrap();
+    assert!(load_board_projection_readonly(&store).is_err());
+}

@@ -107,6 +107,10 @@ impl BoardAncestry {
         self.events.get(&id)
     }
 
+    pub(crate) fn index_of(&self, id: EventId) -> Option<usize> {
+        self.events.get_index_of(&id)
+    }
+
     pub fn placed_ids(&self) -> impl Iterator<Item = EventId> + '_ {
         self.events.keys().copied()
     }
