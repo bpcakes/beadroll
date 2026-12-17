@@ -472,16 +472,36 @@ fn root_entries_record_exact_walked_counts_for_leaves_empty_and_shared_subtrees(
     assert_eq!(listed.root_entries[0].name, b"events");
     assert_eq!(listed.root_entries[0].walked_entries, 1);
     assert_eq!(listed.root_entries[0].walked_path_bytes, "events/".len());
+    assert_eq!(listed.root_entries[0].walked_raw_bytes, 0);
     // extra/ (6) + extra/d1/ (9) + extra/d1/x (10) + extra/d2/ (9) + extra/d2/x (10) = 44 bytes, 5 entries.
+    // Raw bytes: extra tree has 2 dir entries ("40000 d1\0" + 20 = 29 each => 58), shared tree
+    // has 1 blob entry ("100644 x\0" + 20 = 29) charged once despite being referenced twice => 87.
     assert_eq!(listed.root_entries[1].name, b"extra");
     assert_eq!(listed.root_entries[1].walked_entries, 5);
     assert_eq!(listed.root_entries[1].walked_path_bytes, 44);
+    assert_eq!(listed.root_entries[1].walked_raw_bytes, 87);
     assert_eq!(listed.root_entries[2].name, b"manifest.json");
     assert_eq!(listed.root_entries[2].walked_entries, 1);
     assert_eq!(
         listed.root_entries[2].walked_path_bytes,
         "manifest.json".len()
     );
+    assert_eq!(listed.root_entries[2].walked_raw_bytes, 0);
+
+    // Cross-root sharing: when `events` and `extra` both point to `shared`, `extra` must still
+    // charge `shared`'s raw bytes (29) so replacing `events` never under-counts `extra`.
+    let cross_root = mktree(
+        &env,
+        format!(
+            "040000 tree {shared}\tevents\n\
+             040000 tree {extra}\textra\n\
+             100644 blob {blob}\tmanifest.json\n"
+        ),
+    );
+    let cross_commit = write_commit(&env, &cross_root, "cross-root shared");
+    let cross_listed = list_tree_with_subtrees(&mut objects, &cross_commit).unwrap();
+    assert_eq!(cross_listed.root_entries[0].walked_raw_bytes, 29);
+    assert_eq!(cross_listed.root_entries[1].walked_raw_bytes, 87);
     for (mode, expected) in [
         (0o040000, Some(("040000", ObjectKind::Tree))),
         (0o100644, Some(("100644", ObjectKind::Blob))),

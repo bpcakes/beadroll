@@ -248,13 +248,15 @@ impl Link<'_> {
         if !out.killed() {
             let said = String::from_utf8_lossy(&out.stderr);
             let said = strip(&said);
-            if !super::fetch::is_local_fs_error(said)
-                && (self.is_local_damage(said)
-                    || said.contains("cannot lock ref")
-                    || said.contains("reference broken")
-                    || said.contains("unable to resolve reference")
-                    || said.contains("File exists")
-                    || said.contains("packed-refs"))
+            if super::board::is_local_fs_error(said) {
+                return Ok(out.failed(args).into());
+            }
+            if self.is_local_damage(said)
+                || said.contains("cannot lock ref")
+                || said.contains("reference broken")
+                || said.contains("unable to resolve reference")
+                || said.contains("File exists")
+                || said.contains("packed-refs")
             {
                 return Ok(self.damage(said));
             }

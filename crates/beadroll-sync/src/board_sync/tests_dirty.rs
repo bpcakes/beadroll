@@ -21,6 +21,18 @@ fn make_fifo(path: &Path) {
     assert!(status.success(), "mkfifo failed for {}", path.display());
 }
 
+fn assert_safe_forget_contains(settings: &Arc<beadroll_store::Settings>, needle: &str) {
+    let err = forget_board(
+        settings,
+        ForgetTarget::Alias("company"),
+        ForceMode::Safe,
+        Deadline::Never,
+        None,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains(needle), "{err}");
+}
+
 #[test]
 fn oversized_replacement_commit_marks_publication_dirty_and_blocks_safe_forget() {
     let dir = TestDir::new();
@@ -70,18 +82,7 @@ fn oversized_replacement_commit_marks_publication_dirty_and_blocks_safe_forget()
             "publication-dirty must persist across failed pulls of oversized replacement commits"
         );
     }
-    let forget_err = forget_board(
-        &settings,
-        ForgetTarget::Alias("company"),
-        ForceMode::Safe,
-        Deadline::Never,
-        None,
-    )
-    .unwrap_err();
-    assert!(
-        forget_err.to_string().contains("publication-dirty"),
-        "{forget_err}"
-    );
+    assert_safe_forget_contains(&settings, "publication-dirty");
 }
 
 #[test]
@@ -147,18 +148,7 @@ fn cancelled_push_ack_rollback_to_cached_ref_with_ws_lock_timeout_blocks_safe_fo
             .exists(),
         "fresh fetch must mark publication-dirty even when tip equals cached refs/beads/remote"
     );
-    let forget_err = forget_board(
-        &settings,
-        ForgetTarget::Alias("company"),
-        ForceMode::Safe,
-        Deadline::Never,
-        None,
-    )
-    .unwrap_err();
-    assert!(
-        forget_err.to_string().contains("publication-dirty"),
-        "{forget_err}"
-    );
+    assert_safe_forget_contains(&settings, "publication-dirty");
 }
 
 #[test]
@@ -199,18 +189,7 @@ fn dirty_marker_eio_falls_back_to_meta_invalidation_and_annotates_double_failure
             .is_some_and(|p| p.segments.is_empty()),
         "meta.json published_state must be cleared on publication-dirty EIO fallback"
     );
-    let forget_err = forget_board(
-        &settings,
-        ForgetTarget::Alias("company"),
-        ForceMode::Safe,
-        Deadline::Never,
-        None,
-    )
-    .unwrap_err();
-    assert!(
-        forget_err.to_string().contains("unpublished"),
-        "{forget_err}"
-    );
+    assert_safe_forget_contains(&settings, "unpublished");
 
     // 2. Isolate double EIO on a fresh store whose meta.json still has populated published_state.
     let remote2 = init_remote(root, "origin2", ObjectFormat::Sha1);
@@ -389,22 +368,11 @@ fn type_confused_non_blob_manifest_returns_remote_damaged_and_blocks_safe_forget
 
     let err = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
     assert!(matches!(err, Error::RemoteDamaged(_)), "{err}");
-    let forget_err = forget_board(
-        &settings,
-        ForgetTarget::Alias("company"),
-        ForceMode::Safe,
-        Deadline::Never,
-        None,
-    )
-    .unwrap_err();
-    assert!(
-        forget_err.to_string().contains("unpublished"),
-        "{forget_err}"
-    );
+    assert_safe_forget_contains(&settings, "unpublished");
 }
 
 #[test]
-fn exchange_cancel_after_fetch_marks_dirty_before_cancel_and_unreachable_clears_fresh_marker() {
+fn exchange_cancel_after_fetch_and_offline_pull_both_keep_publication_dirty() {
     let dir = TestDir::new();
     let root = dir.path();
     let checkout = init_sha1_checkout(root);
@@ -416,8 +384,8 @@ fn exchange_cancel_after_fetch_marks_dirty_before_cancel_and_unreachable_clears_
     append_line(&init.store, r#"{"v":2,"id":"before-after-fetch-cancel"}"#);
     exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
 
-    // 1. Clean offline pull (RemoteUnreachable inside fetch_into) clears its fresh pre-fetch
-    // marker so safe forget still succeeds when everything local is already published.
+    // 1. Any failed fetch (including RemoteUnreachable) keeps publication-dirty until a healthy
+    // sync durably reconciles meta.json and clears it.
     let remote_packed = remote.join("packed-refs");
     let saved_packed = std::fs::read(&remote_packed).ok();
     std::fs::write(&remote_packed, b"not-a-valid-remote-packed-refs-line\n").unwrap();
@@ -427,17 +395,26 @@ fn exchange_cancel_after_fetch_marks_dirty_before_cancel_and_unreachable_clears_
         matches!(offline_err, Error::RemoteUnreachable(_)),
         "{offline_err}"
     );
+    let dirty_path = init.store.dir().join(layout::BOARD_PUBLICATION_DIRTY);
+    assert!(dirty_path.exists());
+    let offline_forget = forget_board(
+        &settings,
+        ForgetTarget::Alias("company"),
+        ForceMode::Safe,
+        Deadline::Never,
+        None,
+    )
+    .unwrap_err();
     assert!(
-        !init
-            .store
-            .dir()
-            .join(layout::BOARD_PUBLICATION_DIRTY)
-            .exists()
+        offline_forget.to_string().contains("publication-dirty"),
+        "{offline_forget}"
     );
     match saved_packed {
         Some(bytes) => std::fs::write(&remote_packed, bytes).unwrap(),
         None => std::fs::remove_file(&remote_packed).unwrap(),
     }
+    pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
+    assert!(!dirty_path.exists());
 
     // 2. Roll back remote, then cancel Exchange at fetch.fetched: assert publication-dirty is
     // ALREADY on disk inside the gate BEFORE cancellation runs.
@@ -467,7 +444,6 @@ fn exchange_cancel_after_fetch_marks_dirty_before_cancel_and_unreachable_clears_
         done_bg.store(true, Ordering::SeqCst);
         res
     });
-    let dirty_path = init.store.dir().join(layout::BOARD_PUBLICATION_DIRTY);
     gate.meet(&|| done.load(Ordering::SeqCst), || {
         assert!(
             dirty_path.exists(),
@@ -479,16 +455,5 @@ fn exchange_cancel_after_fetch_marks_dirty_before_cancel_and_unreachable_clears_
     let fail = handle.join().unwrap().unwrap_err();
     assert!(fail.error.interrupted(), "{}", fail.error);
     assert!(dirty_path.exists());
-    let forget_err = forget_board(
-        &settings,
-        ForgetTarget::Alias("company"),
-        ForceMode::Safe,
-        Deadline::Never,
-        None,
-    )
-    .unwrap_err();
-    assert!(
-        forget_err.to_string().contains("publication-dirty"),
-        "{forget_err}"
-    );
+    assert_safe_forget_contains(&settings, "publication-dirty");
 }

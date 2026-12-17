@@ -10,31 +10,13 @@ use beadroll_git::{
 };
 use beadroll_store::{Fired, hex_token, object_format};
 
-use super::board::PreFetchDirty;
+use super::board::is_local_fs_error;
 use super::{BoardFetchDirtyState, JournalFormat, Link, LinkKind, SyncDirection};
 use crate::error::Error;
 
 const FETCH_REFS: &str = "refs/beads/fetch/";
 
 const FETCH_ATTEMPTS: u32 = 5;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FetchEnded {
-    Exited,
-    Signalled,
-}
-
-pub(super) fn is_local_fs_error(said: &str) -> bool {
-    said.split(['\n', '\r']).any(|line| {
-        let line = line.trim_start();
-        !line.starts_with("remote:")
-            && !line.contains("upload-pack:")
-            && (line.contains("No space left on device")
-                || line.contains("Read-only file system")
-                || line.contains("Permission denied")
-                || line.contains("Disk quota exceeded"))
-    })
-}
 
 impl Link<'_> {
     pub fn fetch(&mut self) -> Result<Option<Oid>, Error> {
@@ -48,9 +30,9 @@ impl Link<'_> {
         self.helpers.before_fetch();
         self.prepare_repository()?;
         super::helpers::warm_up(self.helpers.objects.start())?;
-        // Persist publication-dirty BEFORE spawning `git fetch` so no crash or cancellation
-        // during or after transport fetch can leave stale publication digests authorizing forget.
-        let pre_dirty = self.mark_board_pre_fetch_dirty()?;
+        // Persist publication-dirty BEFORE spawning `git fetch` and never clear it on any fetch
+        // failure; only durable meta.json reconciliation under ws.lock clears the marker.
+        self.mark_board_pre_fetch_dirty()?;
         let mut attempt = 1;
         let (proc, mine) = loop {
             if attempt > 1 && self.format() == JournalFormat::Board {
@@ -81,12 +63,15 @@ impl Link<'_> {
             self.helpers.after_fetch()?;
         }
         if !proc.success() {
-            let ended = if proc.killed() {
-                FetchEnded::Signalled
-            } else {
-                FetchEnded::Exited
-            };
-            return self.fetch_failed(&proc.stderr, pre_dirty, ended);
+            if self.format() == JournalFormat::Board && proc.killed() {
+                let said = String::from_utf8_lossy(&proc.stderr);
+                let said = self.redact_output(strip(&said));
+                return Err(Error::RemoteUnreachable(format!(
+                    "cannot reach the coordination remote {}: {said}",
+                    self.url_text()
+                )));
+            }
+            return self.fetch_failed(&proc.stderr);
         }
         self.ws.settings.failpoints.hit("fetch.fetched");
         let tip = self.fetched_tip(&mine)?;
@@ -182,12 +167,7 @@ impl Link<'_> {
         Ok(())
     }
 
-    fn fetch_failed(
-        &mut self,
-        stderr: &[u8],
-        pre_dirty: PreFetchDirty,
-        ended: FetchEnded,
-    ) -> Result<Option<Oid>, Error> {
+    fn fetch_failed(&mut self, stderr: &[u8]) -> Result<Option<Oid>, Error> {
         if found_nothing(stderr) {
             return Ok(None);
         }
@@ -220,25 +200,16 @@ impl Link<'_> {
                 "remote {url} uses a different Git object format than this bound board: {said}"
             ))));
         }
-        if self.format() == JournalFormat::Board && ended == FetchEnded::Signalled {
-            return Err(Error::RemoteUnreachable(format!(
-                "cannot reach the coordination remote {url}: {said}"
+        if self.format() == JournalFormat::Board && is_local_fs_error(said) {
+            return Err(Error::GitError(format!(
+                "cannot update local board sync cache in {}: {said}",
+                self.git_dir.display()
             )));
         }
-        if self.format() == JournalFormat::Board && lost_to_other_fetch(said, FETCH_REFS) {
-            if is_local_fs_error(said) {
-                return Err(Error::GitError(format!(
-                    "cannot update local board fetch ref in {}: {said}",
-                    self.git_dir.display()
-                )));
-            }
+        if self.is_local_damage(said)
+            || (self.format() == JournalFormat::Board && lost_to_other_fetch(said, FETCH_REFS))
+        {
             return Err(self.damage(said));
-        }
-        if self.is_local_damage(said) {
-            return Err(self.damage(said));
-        }
-        if pre_dirty == PreFetchDirty::FreshlyMarked && ended == FetchEnded::Exited {
-            self.clear_board_pre_fetch_dirty();
         }
         Err(Error::RemoteUnreachable(format!(
             "cannot reach the coordination remote {url}: {said}"

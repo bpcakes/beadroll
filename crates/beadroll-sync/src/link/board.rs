@@ -35,11 +35,21 @@ pub(crate) enum BoardTransportWitness<'a> {
     Staged(&'a StagedBoardDir),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PreFetchDirty {
-    NotApplicable,
-    AlreadyDirty,
-    FreshlyMarked,
+pub(super) fn is_local_fs_error(said: &str) -> bool {
+    said.split(['\n', '\r']).any(|line| {
+        let line = line.trim_start();
+        if line.starts_with("remote:") || line.contains("upload-pack:") {
+            return false;
+        }
+        line.contains("No space left on device")
+            || line.contains("Read-only file system")
+            || line.contains("Disk quota exceeded")
+            || line.contains("Disc quota exceeded")
+            || (line.contains("Permission denied")
+                && !line.contains("Permission denied (")
+                && !line.contains("publickey")
+                && !line.contains("keyboard-interactive"))
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -202,6 +212,9 @@ impl<'a> Link<'a> {
         match self.format() {
             JournalFormat::Tracker => local_damage(said),
             JournalFormat::Board => {
+                if is_local_fs_error(said) {
+                    return false;
+                }
                 if board_local_damage(said) {
                     return true;
                 }
@@ -226,48 +239,28 @@ impl<'a> Link<'a> {
         }
     }
 
-    pub(super) fn mark_board_pre_fetch_dirty(&mut self) -> Result<PreFetchDirty, Error> {
+    pub(super) fn mark_board_pre_fetch_dirty(&mut self) -> Result<(), Error> {
         let LinkKind::Board(board) = &mut self.kind else {
-            return Ok(PreFetchDirty::NotApplicable);
+            return Ok(());
         };
         let BoardTransportWitness::Installed(lock) = board.witness else {
-            return Ok(PreFetchDirty::NotApplicable);
+            return Ok(());
         };
-        match lock.is_publication_dirty() {
-            Ok(true) => {
-                if let Err(err) = lock.flush_publication_dirty_dir() {
-                    board.last_fetch_dirty = BoardFetchDirtyState::MarkFailed;
-                    return Err(err.into());
-                }
-                board.last_fetch_dirty = BoardFetchDirtyState::Marked;
-                return Ok(PreFetchDirty::AlreadyDirty);
-            }
-            Ok(false) => {}
-            Err(err) => {
-                board.last_fetch_dirty = BoardFetchDirtyState::MarkFailed;
-                return Err(err.into());
-            }
-        }
-        match lock.mark_publication_dirty() {
+        let result = match lock.is_publication_dirty() {
+            Ok(true) => lock.flush_publication_dirty_dir(),
+            Ok(false) => lock.mark_publication_dirty(),
+            Err(err) => Err(err),
+        };
+        match result {
             Ok(()) => {
                 board.last_fetch_dirty = BoardFetchDirtyState::Marked;
-                Ok(PreFetchDirty::FreshlyMarked)
+                Ok(())
             }
             Err(err) => {
                 board.last_fetch_dirty = BoardFetchDirtyState::MarkFailed;
                 Err(err.into())
             }
         }
-    }
-
-    pub(super) fn clear_board_pre_fetch_dirty(&mut self) {
-        let LinkKind::Board(board) = &mut self.kind else {
-            return;
-        };
-        if let BoardTransportWitness::Installed(lock) = board.witness {
-            let _ = lock.clear_publication_dirty();
-        }
-        board.last_fetch_dirty = BoardFetchDirtyState::Untouched;
     }
 
     pub(crate) fn take_board_fetch_dirty(&mut self) -> BoardFetchDirtyState {

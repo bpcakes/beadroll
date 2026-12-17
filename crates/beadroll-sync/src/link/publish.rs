@@ -376,7 +376,17 @@ fn check_publish_tree_budget(
     max_entries: usize,
     max_path_bytes: usize,
 ) -> Result<(), Error> {
-    check_publish_tree_budget_with_extras(blobs, folders, &[], max_entries, max_path_bytes)
+    let over_budget = match published_tree_size_with_extras(blobs, folders, &[]) {
+        Some((entries, path_bytes)) => entries > max_entries || path_bytes > max_path_bytes,
+        None => true,
+    };
+    if over_budget {
+        return Err(Error::Validation(format!(
+            "refusing to publish: the journal tree exceeds the maximum tree listing size \
+             ({max_entries} entries or {max_path_bytes} path bytes) that bead readers accept"
+        )));
+    }
+    Ok(())
 }
 
 fn raw_tree_entry_bytes(mode_len: usize, name_len: usize, hash_bytes: usize) -> Option<usize> {
