@@ -8,18 +8,18 @@ use beadroll_core::board::{
     is_valid_board_handle, is_valid_board_kind, is_valid_board_prefix, is_valid_board_ref,
 };
 use beadroll_git::{
-    Cancel, Deadline, EndpointCheck, ObjectFormat, Oid, display_remote_text,
-    verify_detached_endpoint,
+    Deadline, EndpointCheck, ObjectFormat, Oid, display_remote_text, verify_detached_endpoint,
 };
 use beadroll_store::{
     AliasChoice, BoardBinding, BoardMeta, BoardRegistry, BoardStore, InstallOutcome,
     InstallRequest, PublishedState, SetDefault, Settings, StagedBoardDir, Workspace, hex_token,
+    validate_board_ssh_command,
 };
 
-use super::probe::{init_bare_repo, mint_board_replica, probe_ls_remote, reset_bare_repo, utc_now};
+use super::probe::{mint_board_replica, probe_ls_remote, reset_bare_repo, utc_now};
 use crate::error::Error;
 use crate::link::{
-    BoardManifestPolicy, BoardPushResult, Link, StagedBoardLinkSpec, SyncDirection,
+    BoardManifestPolicy, BoardPushResult, Link, StagedBoardLinkSpec, SyncDirection, init_bare_repo,
     map_endpoint_error,
 };
 
@@ -36,7 +36,6 @@ pub struct BoardInitRequest {
     pub ssh_command: Option<String>,
     pub set_default: SetDefault,
     pub lock_deadline: Deadline,
-    pub cancel: Option<Arc<Cancel>>,
 }
 
 #[derive(Debug)]
@@ -53,6 +52,7 @@ pub(super) fn preflight_board_args(
     kind: &str,
     alias: Option<&str>,
     alias_handle: Option<&str>,
+    ssh_command: Option<&str>,
 ) -> Result<(), Error> {
     if !is_valid_board_ref(ref_name) {
         return Err(Error::Store(beadroll_store::Error::Config(format!(
@@ -63,6 +63,9 @@ pub(super) fn preflight_board_args(
         return Err(Error::Store(beadroll_store::Error::Config(format!(
             "invalid board kind {kind:?}"
         ))));
+    }
+    if let Some(cmd) = ssh_command {
+        validate_board_ssh_command(cmd)?;
     }
     if let Some(handle) = alias_handle
         && !is_valid_board_handle(handle)
@@ -236,6 +239,7 @@ pub fn init_board(
         &kind,
         req.alias.as_deref(),
         req.alias_handle.as_deref(),
+        req.ssh_command.as_deref(),
     )?;
     if !is_valid_board_prefix(&req.prefix) {
         return Err(Error::Store(beadroll_store::Error::Config(format!(
@@ -243,14 +247,14 @@ pub fn init_board(
             req.prefix
         ))));
     }
-    let staged = StagedBoardDir::begin(&settings, req.lock_deadline, req.cancel.as_deref())?;
+    let effective_deadline = req.lock_deadline.min(settings.git.deadline());
+    let cancel = settings.git.cancellation().map(Arc::as_ref);
+    let staged = StagedBoardDir::begin(&settings, effective_deadline, cancel)?;
     let probe = probe_for_init(&settings, &staged, &req)?;
     let workspace_id = format!("board-{}", hex_token(12));
     let replica = mint_board_replica(&BTreeSet::new())?;
     let manifest = BoardManifest::with_kind(workspace_id.clone(), req.prefix.clone(), kind.clone())
         .map_err(|err| Error::Validation(err.to_string()))?;
-    let commit = push_initial_commit(&settings, &staged, &probe, &manifest, &req)?;
-
     let binding = BoardBinding {
         format: BOARD_FORMAT,
         kind,
@@ -259,27 +263,31 @@ pub fn init_board(
         binding_epoch: 1,
         replica,
         workspace: workspace_id,
-        prefix: req.prefix,
+        prefix: req.prefix.clone(),
         object_format: probe.chosen_format,
-        ref_name: req.ref_name,
+        ref_name: req.ref_name.clone(),
         remote: probe.verified_remote.clone(),
-        endpoint: probe.verified_endpoint,
-        ssh_command: req.ssh_command,
+        endpoint: probe.verified_endpoint.clone(),
+        ssh_command: req.ssh_command.clone(),
     };
+    // Validate the full binding (including serialized size) BEFORE creating the remote ref.
+    binding.validate_serialized()?;
+    let commit = push_initial_commit(&settings, &staged, &probe, &manifest, &req)?;
+
     let meta = BoardMeta {
         last_sync: Some(utc_now(&settings.clock)),
         published_state: Some(PublishedState::empty_for(&binding)),
     };
     let outcome = staged.install(
-        settings,
+        Arc::clone(&settings),
         InstallRequest {
             binding: &binding,
             meta: &meta,
             alias: alias_choice(req.alias.as_deref(), &probe.verified_remote),
             alias_handle: req.alias_handle,
             set_default: req.set_default,
-            deadline: req.lock_deadline,
-            cancel: req.cancel.as_deref(),
+            deadline: effective_deadline,
+            cancel: settings.git.cancellation().map(Arc::as_ref),
         },
     )?;
     match outcome {

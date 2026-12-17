@@ -73,11 +73,11 @@ fn assert_validator_pull_and_exchange(init: &BoardInitOutcome, remote: &Path, ti
         fail_exchange: false,
         ws_locked_on_drop: Arc::clone(&ws_locked_on_drop),
     };
-    let pulled = pull_board(&init.store, &mut validator, Deadline::Never, None).unwrap();
+    let pulled = pull_board(&init.store, &mut validator, Deadline::Never).unwrap();
+    let seed = pulled.seeded_tip();
     drop(pulled);
     assert!(!ws_locked_on_drop.load(Ordering::SeqCst));
     assert_eq!(remote_tip(remote, DEFAULT_BOARD_REF).unwrap(), *tip0);
-    // PullOnly computes comparison digests in pure Rust and must not write loose local blobs to sync.git.
     let has_local_blob = git_command()
         .arg("--git-dir")
         .arg(init.store.sync_git_dir())
@@ -88,23 +88,14 @@ fn assert_validator_pull_and_exchange(init: &BoardInitOutcome, remote: &Path, ti
     assert!(!has_local_blob);
 
     validator.fail_exchange = true;
-    let failed =
-        exchange_board(&init.store, &mut validator, None, Deadline::Never, None).unwrap_err();
+    let failed = exchange_board(&init.store, &mut validator, None, Deadline::Never).unwrap_err();
     assert!(matches!(failed.error, Error::JournalFork(_)));
     assert_eq!(failed.publication, BoardPublication::Unconfirmed);
     assert_eq!(UncertainPush::read(init.store.dir()).unwrap(), None);
     assert_eq!(remote_tip(remote, DEFAULT_BOARD_REF).unwrap(), *tip0);
 
     validator.fail_exchange = false;
-    let seed = SeededTip::from_binding(&init.binding, tip0.clone());
-    let ex = exchange_board(
-        &init.store,
-        &mut validator,
-        Some(seed),
-        Deadline::Never,
-        None,
-    )
-    .unwrap();
+    let ex = exchange_board(&init.store, &mut validator, Some(seed), Deadline::Never).unwrap();
     assert_eq!(ex.publication, BoardPublication::Confirmed);
     assert_eq!(ex.pushed, 1);
     assert_ne!(ex.tip, *tip0);
@@ -137,14 +128,7 @@ fn init_join_pull_only_and_exchange_preserve_invariants_and_drop_state_outside_w
     );
 
     let tip0 = remote_tip(&remote, DEFAULT_BOARD_REF).unwrap();
-    let noop = exchange_board(
-        &init.store,
-        &mut NoopBoardValidator,
-        None,
-        Deadline::Never,
-        None,
-    )
-    .unwrap();
+    let noop = exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
     assert_eq!(noop.tip, tip0);
     assert_eq!(noop.pushed, 0);
 
@@ -158,13 +142,7 @@ fn init_join_pull_only_and_exchange_preserve_invariants_and_drop_state_outside_w
 
     assert_validator_pull_and_exchange(&init, &remote, &tip0);
 
-    let pulled_b = pull_board(
-        &joined_b.store,
-        &mut NoopBoardValidator,
-        Deadline::Never,
-        None,
-    )
-    .unwrap();
+    let pulled_b = pull_board(&joined_b.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
     assert_eq!(pulled_b.pulled, 1);
     assert_eq!(pulled_b.progress, MergeProgress::Merged);
     assert_eq!(
@@ -192,34 +170,27 @@ fn deleted_bound_remote_ref_is_refused_in_pull_and_exchange_never_recreated() {
     let settings = detached_settings(&root.join("home"), &checkout, None);
 
     let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    let pre_delete = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
+    let stale_seed = pre_delete.seeded_tip();
     append_line(&init.store, r#"{"v":2,"id":"local-1"}"#);
 
     plumbing_in(&remote, &["update-ref", "-d", DEFAULT_BOARD_REF], None);
     assert_eq!(remote_tip(&remote, DEFAULT_BOARD_REF), None);
 
-    let pull_err =
-        pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never, None).unwrap_err();
+    let pull_err = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
     assert!(matches!(pull_err, Error::ManifestMissing(_)), "{pull_err}");
     assert_eq!(remote_tip(&remote, DEFAULT_BOARD_REF), None);
 
-    let ex_err = exchange_board(
-        &init.store,
-        &mut NoopBoardValidator,
-        None,
-        Deadline::Never,
-        None,
-    )
-    .unwrap_err();
+    let ex_err =
+        exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap_err();
     assert!(matches!(ex_err.error, Error::ManifestMissing(_)));
     assert_eq!(remote_tip(&remote, DEFAULT_BOARD_REF), None);
 
-    let stale_seed = SeededTip::from_binding(&init.binding, init.tip);
     let leased_err = exchange_board(
         &init.store,
         &mut NoopBoardValidator,
         Some(stale_seed),
         Deadline::Never,
-        None,
     )
     .unwrap_err();
     assert!(matches!(leased_err.error, Error::ManifestMissing(_)));
@@ -256,7 +227,7 @@ fn assert_inflight_displaced_and_rebind(
     let fake_commit = Oid::parse(&"11".repeat(20)).unwrap();
     write_synthetic_uncertain(&init.store, &init.binding, tip_before, fake_commit.clone());
 
-    let inflight = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never, None).unwrap();
+    let inflight = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
     assert_eq!(inflight.uncertain, UncertainResolution::StillInFlight);
     assert!(UncertainPush::read(init.store.dir()).unwrap().is_some());
 
@@ -278,7 +249,6 @@ fn assert_inflight_displaced_and_rebind(
             ssh_command: SshCommandUpdate::Keep,
             force: ForceMode::Safe,
             lock_deadline: Deadline::Never,
-            cancel: None,
         },
     );
     assert!(matches!(
@@ -292,10 +262,9 @@ fn assert_inflight_displaced_and_rebind(
         &mut NoopBoardValidator,
         None,
         Deadline::Never,
-        None,
     )
     .unwrap();
-    let disp = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never, None).unwrap();
+    let disp = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
     assert_eq!(disp.uncertain, UncertainResolution::DisplacedCleared);
     assert_eq!(UncertainPush::read(init.store.dir()).unwrap(), None);
 
@@ -309,7 +278,6 @@ fn assert_inflight_displaced_and_rebind(
             ssh_command: SshCommandUpdate::Keep,
             force: ForceMode::Force,
             lock_deadline: Deadline::Never,
-            cancel: None,
         },
     )
     .unwrap();
@@ -358,14 +326,8 @@ fn uncertain_push_three_way_reconciliation_and_rebind_force_work_across_sync_git
     let fp_reply = detached_settings(&home_a, &checkout, Some("push.reply=fail-reply"));
     let store_fp = BoardStore::open_alias(Arc::clone(&fp_reply), "company").unwrap();
     append_line(&store_fp, r#"{"v":2,"id":"accepted-1"}"#);
-    let unc = exchange_board(
-        &store_fp,
-        &mut NoopBoardValidator,
-        None,
-        Deadline::Never,
-        None,
-    )
-    .unwrap_err();
+    let unc =
+        exchange_board(&store_fp, &mut NoopBoardValidator, None, Deadline::Never).unwrap_err();
     assert_eq!(unc.publication, BoardPublication::Unknown);
     assert!(UncertainPush::read(store_fp.dir()).unwrap().is_some());
 
@@ -375,7 +337,7 @@ fn uncertain_push_three_way_reconciliation_and_rebind_force_work_across_sync_git
     let decoy = plumbing_in(&sync_git, &["hash-object", "-w", "--stdin"], Some(b"bad\n"));
     replace_loose_object(&sync_git, tip_oid.as_str(), &decoy);
 
-    let acc = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never, None).unwrap();
+    let acc = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
     assert_eq!(acc.uncertain, UncertainResolution::AcceptedCleared);
     assert!(acc.rebuilt.is_some());
     assert_eq!(UncertainPush::read(init.store.dir()).unwrap(), None);

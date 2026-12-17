@@ -31,6 +31,7 @@ pub use boards::{
     RegistryEntry, RetainedStore, SegmentDigest, SetDefault, StagedBoardDir, UncertainPush,
     boards_root, default_alias_for_remote, forget_board, git_blob_oid, git_blob_oid_of_path,
     leave_alias, list_retained_stores, parse_store_dir_name, reattach_retained_store,
+    validate_board_ssh_command,
 };
 pub use discover::{
     derived_shaped, find_workspace, moved_workspaces, origin_name, tracked_config_warning,

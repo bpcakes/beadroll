@@ -5,8 +5,8 @@ use beadroll_core::event::FORMAT;
 use beadroll_core::published::{ManifestError, manifest_is_format_one, validate_manifest};
 use beadroll_core::text::{str_of, strip};
 use beadroll_git::{
-    IoError, ObjectFormat, Oid, Output, StoredFormat, local_damage, lost_to_other_fetch,
-    remote_lacks_objects, stored_format,
+    IoError, ObjectFormat, Oid, Output, StoredFormat, board_object_format_mismatch,
+    lost_to_other_fetch, remote_lacks_objects, stored_format,
 };
 use beadroll_store::{Fired, hex_token, object_format};
 
@@ -61,17 +61,24 @@ impl Link<'_> {
 
     fn fetch_into(&self, mine: &str) -> Result<Output, Error> {
         let refspec = format!("+{}:{mine}", self.ref_name);
+        let mut args: Vec<&OsStr> = Vec::with_capacity(9);
+        if self.format() == JournalFormat::Board {
+            // CLI `-c` overrides inherited `GIT_CONFIG_PARAMETERS` so PullOnly keeps packfiles.
+            args.push(OsStr::new("-c"));
+            args.push(OsStr::new("fetch.unpackLimit=1"));
+        }
+        args.extend([
+            OsStr::new("fetch"),
+            OsStr::new("--quiet"),
+            OsStr::new("--no-tags"),
+            OsStr::new("--no-write-fetch-head"),
+            OsStr::new("--"),
+            OsStr::new(&self.remote_name),
+            OsStr::new(&refspec),
+        ]);
         Ok(self
             .remote_env()?
-            .git([
-                OsStr::new("fetch"),
-                "--quiet".as_ref(),
-                "--no-tags".as_ref(),
-                "--no-write-fetch-head".as_ref(),
-                "--".as_ref(),
-                self.remote_name.as_ref(),
-                refspec.as_ref(),
-            ])
+            .git(args)
             .timeout(self.ws.settings.net_timeout)
             .run()?)
     }
@@ -161,7 +168,12 @@ impl Link<'_> {
             };
             return Err(Error::RemoteDamaged(message));
         }
-        if local_damage(said) {
+        if self.format() == JournalFormat::Board && board_object_format_mismatch(said) {
+            return Err(Error::Store(beadroll_store::Error::Config(format!(
+                "remote {url} uses a different Git object format than this bound board: {said}"
+            ))));
+        }
+        if self.is_local_damage(said) {
             return Err(self.damage(said));
         }
         Err(Error::RemoteUnreachable(format!(

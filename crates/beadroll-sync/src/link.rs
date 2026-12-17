@@ -13,7 +13,7 @@ mod read;
 mod write;
 
 pub(crate) use board::{BoardManifestPolicy, StagedBoardLinkSpec, map_endpoint_error};
-pub(crate) use board_publish::{BoardBuiltTree, BoardPushResult};
+pub(crate) use board_publish::{BoardBuiltTree, BoardPushResult, ensure_bare_repo, init_bare_repo};
 pub(crate) use merge::MergeFacts;
 pub use merge::MergeProgress;
 pub(crate) use merge::Merged;
@@ -31,8 +31,7 @@ use std::path::PathBuf;
 
 use beadroll_core::json::Object;
 use beadroll_git::{
-    Env, IoError, ObjectFormat, Oid, local_damage, sync_env, transport_config, transport_settings,
-    with_settings,
+    Env, IoError, ObjectFormat, Oid, sync_env, transport_config, transport_settings, with_settings,
 };
 use beadroll_store::{
     Endpoint, Memo, SyncMeta, Workspace, dir_entries, has_suffix, hex_token, layout, private_dir,
@@ -234,7 +233,7 @@ impl<'a> Link<'a> {
             Ok(text) => Ok(text),
             Err(error @ beadroll_git::Error::Failed { .. }) => {
                 let said = error.to_string();
-                if local_damage(&said) {
+                if self.is_local_damage(&said) {
                     return Err(self.damage(&said));
                 }
                 Err(error.into())

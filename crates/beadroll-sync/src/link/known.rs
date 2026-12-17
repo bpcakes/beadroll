@@ -74,6 +74,9 @@ pub(super) struct KnownObjects {
     legacy: Vec<LegacyBlob>,
     trees: HashMap<Vec<u8>, Oid>,
     board_extras: Vec<RootEntry>,
+    board_manifest_count: usize,
+    board_events_count: usize,
+    board_reserved_invalid: bool,
 }
 
 impl KnownObjects {
@@ -175,17 +178,8 @@ impl KnownObjects {
                 None => {}
             }
         }
-        if format == JournalFormat::Board {
-            let mut seen_extra = HashSet::new();
-            for entry in listing.root_entries {
-                if entry.name == layout::EVENTS.as_bytes() || entry.name == MANIFEST.as_bytes() {
-                    continue;
-                }
-                if !seen_extra.insert(entry.name.clone()) {
-                    non_canonical = true;
-                }
-                self.board_extras.push(entry);
-            }
+        if format == JournalFormat::Board && self.record_board_root_entries(listing.root_entries) {
+            non_canonical = true;
         }
         sort_legacy_blobs(&mut self.legacy);
         self.trees = listing.subtrees;
@@ -194,8 +188,40 @@ impl KnownObjects {
         listing.files
     }
 
+    fn record_board_root_entries(&mut self, root_entries: Vec<RootEntry>) -> bool {
+        let mut non_canonical = false;
+        let mut seen_extra = HashSet::new();
+        for entry in root_entries {
+            if entry.name == MANIFEST.as_bytes() {
+                self.board_manifest_count += 1;
+                if !matches!(entry.mode, REGULAR_BLOB | 0o100755) {
+                    self.board_reserved_invalid = true;
+                }
+                continue;
+            }
+            if entry.name == layout::EVENTS.as_bytes() {
+                self.board_events_count += 1;
+                if entry.mode != 0o040000 {
+                    self.board_reserved_invalid = true;
+                }
+                continue;
+            }
+            if !seen_extra.insert(entry.name.clone()) {
+                non_canonical = true;
+            }
+            self.board_extras.push(entry);
+        }
+        non_canonical
+    }
+
     pub(super) fn manifest_oid(&self) -> Option<&Oid> {
         self.manifest.as_ref().map(|entry| &entry.oid)
+    }
+
+    pub(super) fn board_root_structure_ok(&self) -> bool {
+        self.board_manifest_count == 1
+            && self.board_events_count <= 1
+            && !self.board_reserved_invalid
     }
 
     pub(super) fn board_extras(&self) -> &[RootEntry] {
@@ -250,6 +276,9 @@ impl KnownObjects {
         self.non_canonical_listed = false;
         self.legacy.clear();
         self.board_extras.clear();
+        self.board_manifest_count = 0;
+        self.board_events_count = 0;
+        self.board_reserved_invalid = false;
         self.forget_trees();
     }
 

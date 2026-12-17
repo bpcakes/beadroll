@@ -1,22 +1,23 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
-use beadroll_git::{
-    Cancel, Deadline, EndpointCheck, Oid, display_remote_text, verify_detached_endpoint,
-};
+use beadroll_git::{Deadline, EndpointCheck, Oid, display_remote_text, verify_detached_endpoint};
 use beadroll_store::{
-    BoardBinding, BoardMeta, BoardStore, ForceMode, PublishedPin, PublishedState, Settings,
-    StagedBoardDir, Workspace,
+    BoardBinding, BoardMeta, BoardRegistryLock, BoardStore, ForceMode, PublishedPin,
+    PublishedState, Settings, StagedBoardDir, Workspace, validate_board_ssh_command,
 };
 
-use super::probe::{init_bare_repo, probe_ls_remote, published_state_from_listing, utc_now};
+use super::probe::{probe_ls_remote, published_state_from_listing, utc_now};
 use crate::error::Error;
 use crate::link::{
-    BoardManifestPolicy, Link, StagedBoardLinkSpec, SyncDirection, map_endpoint_error,
+    BoardManifestPolicy, Link, StagedBoardLinkSpec, SyncDirection, ensure_bare_repo,
+    init_bare_repo, map_endpoint_error,
 };
 
 const MAX_REBIND_RETRIES: usize = 4;
+const REBIND_STORE_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SshCommandUpdate {
@@ -33,7 +34,6 @@ pub struct BoardRebindRequest {
     pub ssh_command: SshCommandUpdate,
     pub force: ForceMode,
     pub lock_deadline: Deadline,
-    pub cancel: Option<Arc<Cancel>>,
 }
 
 #[derive(Debug)]
@@ -56,10 +56,10 @@ fn probe_rebind_target(
     new_remote: &str,
     caller_cwd: &Path,
     target_ssh: Option<String>,
-    lock_deadline: Deadline,
-    cancel: Option<&Cancel>,
+    effective_deadline: Deadline,
 ) -> Result<RebindProbe, Error> {
-    let staged = StagedBoardDir::begin(settings, lock_deadline, cancel)?;
+    let cancel = settings.git.cancellation().map(Arc::as_ref);
+    let staged = StagedBoardDir::begin(settings, effective_deadline, cancel)?;
     init_bare_repo(
         &settings.git,
         &staged.sync_git_dir(),
@@ -144,11 +144,120 @@ fn probe_rebind_target(
     })
 }
 
+fn binding_drifted(current: &BoardBinding, observed: &BoardBinding) -> bool {
+    current.generation != observed.generation
+        || current.binding_epoch != observed.binding_epoch
+        || current.endpoint != observed.endpoint
+        || current.ssh_command != observed.ssh_command
+}
+
+enum RebindStep {
+    Committed(BoardRebindOutcome),
+    Retry {
+        store: Option<Box<BoardStore>>,
+        observed: BoardBinding,
+    },
+}
+
+fn verify_and_commit_rebind(
+    settings: &Arc<Settings>,
+    req: &BoardRebindRequest,
+    store: &BoardStore,
+    observed: &BoardBinding,
+    probe: RebindProbe,
+    effective_deadline: Deadline,
+) -> Result<RebindStep, Error> {
+    let cancel = settings.git.cancellation().map(Arc::as_ref);
+    // Strict lock order: registry.lock -> bounded transport.lock -> ws.lock.
+    let reg_lock = BoardRegistryLock::acquire(settings, effective_deadline, cancel)?;
+    let registry = reg_lock.load()?;
+    let Some(entry) = registry.boards.get(&req.alias) else {
+        return Err(Error::Store(beadroll_store::Error::NotJoined(format!(
+            "board alias {:?} is no longer registered",
+            req.alias
+        ))));
+    };
+    if entry.dir != store.dir_name() || entry.generation != observed.generation {
+        let (new_dir, new_gen) = (entry.dir.clone(), entry.generation.clone());
+        drop(reg_lock);
+        let reopened = BoardStore::open(Arc::clone(settings), &new_dir, &new_gen)?;
+        let next_observed = reopened.initial_binding().clone();
+        return Ok(RebindStep::Retry {
+            store: Some(Box::new(reopened)),
+            observed: next_observed,
+        });
+    }
+
+    let store_deadline = effective_deadline.min(Deadline::after(REBIND_STORE_LOCK_TIMEOUT));
+    let mut transport_lock = store.lock_transport(store_deadline, cancel)?;
+    let current = transport_lock.binding().clone();
+    if binding_drifted(&current, observed) {
+        return Ok(RebindStep::Retry {
+            store: None,
+            observed: current,
+        });
+    }
+
+    // Verify inside the store's actual sync.git under transport.lock BEFORE acquiring ws.lock.
+    let sync_git = store.sync_git_dir();
+    ensure_bare_repo(&settings.git, &sync_git, current.object_format)?;
+    let verified_actual = verify_detached_endpoint(
+        &settings.git,
+        &sync_git,
+        OsStr::new(&probe.verified_remote),
+        EndpointCheck::Pinned {
+            expected_endpoint: &probe.verified_endpoint,
+        },
+        probe.target_ssh.as_deref().map(OsStr::new),
+    )
+    .map_err(map_endpoint_error)?;
+    let _ = verified_actual.finish();
+
+    let mut ws_lock = store.lock_ws(store_deadline, cancel)?;
+    let ws_current = ws_lock.binding().clone();
+    if binding_drifted(&ws_current, observed) {
+        return Ok(RebindStep::Retry {
+            store: None,
+            observed: ws_current,
+        });
+    }
+
+    let next_epoch = ws_current.binding_epoch.checked_add(1).ok_or_else(|| {
+        Error::Store(beadroll_store::Error::Config(
+            "board binding_epoch overflowed u64::MAX".to_owned(),
+        ))
+    })?;
+    let mut next_binding = ws_current;
+    next_binding.binding_epoch = next_epoch;
+    next_binding.remote = probe.verified_remote;
+    next_binding.endpoint = probe.verified_endpoint;
+    next_binding.ssh_command = probe.target_ssh;
+    next_binding.validate_serialized()?;
+    let next_meta = BoardMeta {
+        last_sync: Some(utc_now(&settings.clock)),
+        published_state: Some(probe.published_state),
+    };
+    ws_lock.commit_rebind(
+        &mut transport_lock,
+        next_binding.clone(),
+        &next_meta,
+        req.force,
+    )?;
+    Ok(RebindStep::Committed(BoardRebindOutcome {
+        binding: next_binding,
+        tip: probe.tip,
+    }))
+}
+
 pub fn rebind_board(
     settings: Arc<Settings>,
     req: BoardRebindRequest,
 ) -> Result<BoardRebindOutcome, Error> {
-    let store = BoardStore::open_alias(Arc::clone(&settings), &req.alias)?;
+    if let SshCommandUpdate::Set(cmd) = &req.ssh_command {
+        validate_board_ssh_command(cmd)?;
+    }
+    let effective_deadline = req.lock_deadline.min(settings.git.deadline());
+    let mut store = BoardStore::open_alias(Arc::clone(&settings), &req.alias)?;
     let mut observed = store.initial_binding().clone();
 
     for _ in 0..MAX_REBIND_RETRIES {
@@ -163,69 +272,27 @@ pub fn rebind_board(
             &req.new_remote,
             &req.caller_cwd,
             target_ssh,
-            req.lock_deadline,
-            req.cancel.as_deref(),
+            effective_deadline,
         )?;
-
-        let mut transport_lock = store.lock_transport(req.lock_deadline, req.cancel.as_deref())?;
-        let mut ws_lock = store.lock_ws(req.lock_deadline, req.cancel.as_deref())?;
-        let current = ws_lock.binding().clone();
-        if current.generation != observed.generation
-            || current.binding_epoch != observed.binding_epoch
-            || current.endpoint != observed.endpoint
-            || current.ssh_command != observed.ssh_command
-        {
-            observed = current;
-            drop(ws_lock);
-            drop(transport_lock);
-            continue;
+        match verify_and_commit_rebind(
+            &settings,
+            &req,
+            &store,
+            &observed,
+            probe,
+            effective_deadline,
+        )? {
+            RebindStep::Committed(outcome) => return Ok(outcome),
+            RebindStep::Retry {
+                store: reopened,
+                observed: next,
+            } => {
+                if let Some(next_store) = reopened {
+                    store = *next_store;
+                }
+                observed = next;
+            }
         }
-
-        // Verify the new endpoint inside the store's actual sync.git so final-dir includeIf
-        // rules are checked before replacing binding.json.
-        let sync_git = store.sync_git_dir();
-        if !["HEAD", "config", "objects", "refs"]
-            .iter()
-            .all(|part| sync_git.join(part).exists())
-        {
-            init_bare_repo(&settings.git, &sync_git, current.object_format)?;
-        }
-        let verified_actual = verify_detached_endpoint(
-            &settings.git,
-            &sync_git,
-            OsStr::new(&probe.verified_remote),
-            EndpointCheck::Pinned {
-                expected_endpoint: &probe.verified_endpoint,
-            },
-            probe.target_ssh.as_deref().map(OsStr::new),
-        )
-        .map_err(map_endpoint_error)?;
-        let _ = verified_actual.finish();
-
-        let next_epoch = current.binding_epoch.checked_add(1).ok_or_else(|| {
-            Error::Store(beadroll_store::Error::Config(
-                "board binding_epoch overflowed u64::MAX".to_owned(),
-            ))
-        })?;
-        let mut next_binding = current;
-        next_binding.binding_epoch = next_epoch;
-        next_binding.remote = probe.verified_remote;
-        next_binding.endpoint = probe.verified_endpoint;
-        next_binding.ssh_command = probe.target_ssh;
-        let next_meta = BoardMeta {
-            last_sync: Some(utc_now(&settings.clock)),
-            published_state: Some(probe.published_state),
-        };
-        ws_lock.commit_rebind(
-            &mut transport_lock,
-            next_binding.clone(),
-            &next_meta,
-            req.force,
-        )?;
-        return Ok(BoardRebindOutcome {
-            binding: next_binding,
-            tip: probe.tip,
-        });
     }
 
     Err(Error::SyncConflict(

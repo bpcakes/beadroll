@@ -10,10 +10,23 @@ static LOCAL_DAMAGE: LazyLock<Option<Regex>> = LazyLock::new(|| {
         r"object file .* is empty|corrupt or missing|cannot read existing object info|",
         r"invalid index-pack output|unable to mmap|object .* is corrupt|bad object header|",
         r"unable to read [0-9a-f]{40,64}|missing object [0-9a-f]{40,64} for refs/|",
-        r"hash mismatch [0-9a-f]{40,64}|trying to write ref .* with nonexistent object [0-9a-f]{40,64}|",
         r"packfile .* (?:cannot be accessed|is corrupt)|bad packed object|corrupted pack|",
         r"index file .* is corrupt",
     ))
+    .ok()
+});
+
+static BOARD_EXTRA_LOCAL_DAMAGE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r"hash mismatch [0-9a-f]{40,64}|trying to write ref .* with nonexistent object [0-9a-f]{40,64}",
+    )
+    .ok()
+});
+
+static BOARD_FORMAT_MISMATCH: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)mismatched algorithms|unknown object format|unsupported object format|incompatible object format",
+    )
     .ok()
 });
 
@@ -51,6 +64,14 @@ fn local_lines(said: &str) -> impl Iterator<Item = &str> {
 
 pub fn local_damage(said: &str) -> bool {
     local_lines(said).any(|line| search(&LOCAL_DAMAGE, line))
+}
+
+pub fn board_local_damage(said: &str) -> bool {
+    local_damage(said) || local_lines(said).any(|line| search(&BOARD_EXTRA_LOCAL_DAMAGE, line))
+}
+
+pub fn board_object_format_mismatch(said: &str) -> bool {
+    split_lines(said).any(|line| search(&BOARD_FORMAT_MISMATCH, line))
 }
 
 pub fn remote_lacks_objects(said: &str) -> bool {
@@ -136,14 +157,22 @@ mod tests {
     fn local_and_relayed_damage_are_classified_line_by_line() {
         let local = "remote: progress\r\nfatal: object file abc is empty";
         assert!(local_damage(local));
-        assert!(local_damage(&format!(
+        assert!(!local_damage(&format!(
             "error: hash mismatch {}",
             "a".repeat(40)
         )));
-        assert!(!local_damage(&format!(
+        assert!(board_local_damage(&format!(
+            "error: hash mismatch {}",
+            "a".repeat(40)
+        )));
+        assert!(!board_local_damage(&format!(
             "remote: error: hash mismatch {}",
             "a".repeat(40)
         )));
+        assert!(board_object_format_mismatch(
+            "fatal: mismatched algorithms: client sha1; server sha256"
+        ));
+        assert!(!board_object_format_mismatch("fatal: repository not found"));
         assert!(!local_damage("error: object file abc\n is empty"));
         assert!(!local_damage("remote: object file abc is empty"));
         assert!(!local_damage("fatal: upload-pack: bad object header"));

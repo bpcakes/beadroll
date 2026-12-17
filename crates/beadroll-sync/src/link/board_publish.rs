@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
 
 use beadroll_core::board::BoardManifest;
 use beadroll_core::published::{JournalPath, MANIFEST};
+use beadroll_core::text::strip;
 use beadroll_git::{
-    Ended, KillScope, ObjectFormat, ObjectKind, Oid, PushOutcome, RootEntry, mktree_z_entry,
+    Ended, Env, KillScope, ObjectFormat, ObjectKind, Oid, PushOutcome, RootEntry, mktree_z_entry,
     push_outcome, tree_mode_to_mktree,
 };
 use beadroll_store::{
@@ -12,8 +14,45 @@ use beadroll_store::{
 };
 
 use super::Link;
+use super::read::allow_fallback;
 use super::write::BlobUse;
 use crate::error::Error;
+
+pub(crate) fn init_bare_repo(
+    detached: &Env,
+    git_dir: &Path,
+    format: ObjectFormat,
+) -> Result<(), Error> {
+    let args: Vec<OsString> = vec![
+        OsString::from("init"),
+        OsString::from("--quiet"),
+        OsString::from("--bare"),
+        OsString::from("--template="),
+        OsString::from("--shared=0600"),
+        OsString::from(format!("--object-format={format}")),
+        git_dir.as_os_str().to_owned(),
+    ];
+    let out = detached.git(&args).run()?;
+    if !out.success() {
+        let said = String::from_utf8_lossy(&out.stderr);
+        return Err(Error::GitError(strip(&said).to_owned()));
+    }
+    Ok(())
+}
+
+pub(crate) fn ensure_bare_repo(
+    detached: &Env,
+    git_dir: &Path,
+    format: ObjectFormat,
+) -> Result<(), Error> {
+    let complete = ["HEAD", "config", "objects", "refs"]
+        .iter()
+        .all(|part| git_dir.join(part).exists());
+    if complete {
+        return Ok(());
+    }
+    init_bare_repo(detached, git_dir, format)
+}
 
 #[derive(Debug)]
 pub(crate) enum BoardBuiltTree {
@@ -39,6 +78,100 @@ pub(crate) enum BoardPushResult {
 }
 
 impl Link<'_> {
+    pub(crate) fn has_commit(&mut self, oid: &Oid) -> Result<bool, Error> {
+        match self.helpers.objects.header(oid.as_str()) {
+            Ok(header) => Ok(header.kind == ObjectKind::Commit),
+            Err(error) => {
+                allow_fallback(error)?;
+                match self.object_header(oid, None)? {
+                    Some(header) => Ok(header.kind == ObjectKind::Commit),
+                    None => Ok(false),
+                }
+            }
+        }
+    }
+
+    pub(crate) fn is_ancestor(&mut self, ancestor: &Oid, descendant: &Oid) -> Result<bool, Error> {
+        let out = self.run(&[
+            OsStr::new("merge-base"),
+            OsStr::new("--is-ancestor"),
+            ancestor.as_ref(),
+            descendant.as_ref(),
+        ])?;
+        match out.ended {
+            Ended::Exit(0) => Ok(true),
+            Ended::Exit(1) => Ok(false),
+            _ => {
+                let said = String::from_utf8_lossy(&out.stderr);
+                let said = strip(&said);
+                if self.is_local_damage(said) {
+                    return Err(self.damage(said));
+                }
+                let desc_ok = self.run(&[
+                    OsStr::new("cat-file"),
+                    OsStr::new("-e"),
+                    descendant.as_ref(),
+                ])?;
+                if !desc_ok.success() {
+                    return Err(self.damage(&format!(
+                        "fetched commit {descendant} is missing from sync.git"
+                    )));
+                }
+                let anc_check =
+                    self.run(&[OsStr::new("cat-file"), OsStr::new("-e"), ancestor.as_ref()])?;
+                let anc_said = String::from_utf8_lossy(&anc_check.stderr);
+                if self.is_local_damage(strip(&anc_said)) {
+                    return Err(self.damage(strip(&anc_said)));
+                }
+                if !anc_check.success() && !anc_check.killed() {
+                    return Ok(false);
+                }
+                Err(Error::GitError(format!(
+                    "git merge-base --is-ancestor failed: {said}"
+                )))
+            }
+        }
+    }
+
+    pub(crate) fn object_size(&mut self, tip: &Oid, oid: &Oid) -> Result<u64, Error> {
+        match self.helpers.objects.header(oid.as_str()) {
+            Ok(header) if header.oid != *oid => {
+                return Err(self.damage(&format!("header OID mismatch for blob {oid}")));
+            }
+            Ok(header) if header.kind == ObjectKind::Blob => {
+                if let Some(size) = header.size {
+                    return Ok(size);
+                }
+                return Ok(self.blob(tip, oid)?.len() as u64);
+            }
+            Ok(header) => {
+                return Err(Error::RemoteDamaged(format!(
+                    "{} on {} at {tip} references {} object {oid} as a blob",
+                    self.ref_name,
+                    self.url_text(),
+                    header.kind
+                )));
+            }
+            Err(error) => allow_fallback(error)?,
+        }
+        match self.object_header(oid, Some(tip))? {
+            Some(header) if header.oid != *oid => {
+                Err(self.damage(&format!("header OID mismatch for blob {oid}")))
+            }
+            Some(header) if header.kind == ObjectKind::Blob => match header.size {
+                Some(size) => Ok(size),
+                None => Ok(self.blob(tip, oid)?.len() as u64),
+            },
+            Some(header) => Err(Error::RemoteDamaged(format!(
+                "{} on {} at {tip} references {} object {oid} as a blob",
+                self.ref_name,
+                self.url_text(),
+                header.kind
+            ))),
+            None => Err(self.damage(&format!("blob {oid} is missing from sync.git"))),
+        }
+    }
+
     pub(crate) fn build_initial_board_tree(
         &mut self,
         manifest: &BoardManifest,
@@ -66,6 +199,7 @@ impl Link<'_> {
             .map(|(path, (oid, _))| (path.clone(), oid.clone()))
             .collect();
         let extras = self.known.board_extras().to_vec();
+        self.verify_board_root_listing(tip)?;
         let manifest_oid = self.known.manifest_oid().cloned().ok_or_else(|| {
             Error::ManifestMissing(format!(
                 "{} on {} at {tip} has no manifest",

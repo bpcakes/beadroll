@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use beadroll_git::{Cancel, Deadline};
 
-pub use binding::BoardBinding;
+pub use binding::{BoardBinding, validate_board_ssh_command};
 pub use hash::{git_blob_oid, git_blob_oid_of_path};
 pub use leave::{
     ForceMode, ForgetTarget, LeaveOutcome, RetainedStore, forget_board, leave_alias,

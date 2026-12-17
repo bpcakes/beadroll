@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
 use std::time::Duration;
@@ -14,7 +14,7 @@ use beadroll_git::{
 use beadroll_store::{Clock, PublishedPin, PublishedState, SegmentDigest, hex_token};
 
 use crate::error::Error;
-use crate::link::Link;
+use crate::link::{Link, init_bare_repo};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RemoteProbe {
@@ -31,28 +31,6 @@ impl RemoteProbe {
 pub(super) fn utc_now(clock: &Clock) -> String {
     let seconds = u64::try_from(clock.real_ns() / 1_000_000_000).unwrap_or(0);
     beadroll_core::time::utc_stamp(seconds)
-}
-
-pub(super) fn init_bare_repo(
-    detached: &Env,
-    git_dir: &Path,
-    format: ObjectFormat,
-) -> Result<(), Error> {
-    let args: Vec<OsString> = vec![
-        OsString::from("init"),
-        OsString::from("--quiet"),
-        OsString::from("--bare"),
-        OsString::from("--template="),
-        OsString::from("--shared=0600"),
-        OsString::from(format!("--object-format={format}")),
-        git_dir.as_os_str().to_owned(),
-    ];
-    let out = detached.git(&args).run()?;
-    if !out.success() && !git_dir.join("HEAD").exists() {
-        let said = String::from_utf8_lossy(&out.stderr);
-        return Err(Error::GitError(strip(&said).to_owned()));
-    }
-    Ok(())
 }
 
 pub(super) fn reset_bare_repo(
@@ -102,22 +80,26 @@ pub(super) fn probe_ls_remote(
 }
 
 pub(super) fn parse_ls_remote(stdout: &[u8]) -> Result<RemoteProbe, Error> {
-    let text = std::str::from_utf8(stdout)
-        .map_err(|_| Error::GitError("git ls-remote output was not valid UTF-8".to_owned()))?;
     let mut detected_format: Option<ObjectFormat> = None;
     let mut refs = BTreeMap::new();
-    for line in text.lines() {
+    for raw_line in stdout.split(|&byte| byte == b'\n') {
+        let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
         if line.is_empty() {
             continue;
         }
-        let Some((oid_str, ref_str)) = line.split_once('\t') else {
+        let Some(tab) = line.iter().position(|&byte| byte == b'\t') else {
             return Err(Error::GitError(
                 "git ls-remote output contained a malformed line".to_owned(),
             ));
         };
-        if ref_str.ends_with("^{}") {
+        let oid_bytes = &line[..tab];
+        let ref_bytes = &line[tab + 1..];
+        if ref_bytes.ends_with(b"^{}") {
             continue;
         }
+        let oid_str = std::str::from_utf8(oid_bytes).map_err(|_| {
+            Error::GitError("git ls-remote returned a non-UTF-8 object ID".to_owned())
+        })?;
         let oid = Oid::parse(oid_str).ok_or_else(|| {
             Error::GitError(format!(
                 "git ls-remote returned an invalid object ID {oid_str:?}"
@@ -132,7 +114,9 @@ pub(super) fn parse_ls_remote(stdout: &[u8]) -> Result<RemoteProbe, Error> {
             }
             Some(_) => {}
         }
-        refs.insert(ref_str.to_owned(), oid);
+        if let Ok(ref_str) = std::str::from_utf8(ref_bytes) {
+            refs.insert(ref_str.to_owned(), oid);
+        }
     }
     Ok(RemoteProbe {
         detected_format,
@@ -226,5 +210,19 @@ mod tests {
         let empty = parse_ls_remote(b"").unwrap();
         assert_eq!(empty.detected_format, None);
         assert!(empty.refs.is_empty());
+
+        let mut with_raw_ref = Vec::new();
+        with_raw_ref.extend_from_slice(sha256_head.as_bytes());
+        with_raw_ref.extend_from_slice(b"\trefs/heads/raw-\xff\n");
+        with_raw_ref.extend_from_slice(sha256_ref.as_bytes());
+        with_raw_ref.extend_from_slice(b"\trefs/beads/board-draft\n");
+        let parsed_raw = parse_ls_remote(&with_raw_ref).unwrap();
+        assert_eq!(parsed_raw.detected_format, Some(ObjectFormat::Sha256));
+        assert_eq!(
+            parsed_raw
+                .exact_ref("refs/beads/board-draft")
+                .map(Oid::as_str),
+            Some(sha256_ref.as_str())
+        );
     }
 }

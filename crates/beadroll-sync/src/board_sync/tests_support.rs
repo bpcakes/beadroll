@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use beadroll_core::board::{BOARD_KIND_CURRENT, DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF};
 use beadroll_git::{Deadline, Env, ObjectFormat, Oid};
-use beadroll_store::{BoardStore, ForceMode, SetDefault, Settings};
+use beadroll_store::{BoardStore, ForceMode, SetDefault, Settings, hex_token};
 use beadroll_test_support::git_command;
 
 use super::{BoardInitRequest, BoardJoinRequest};
@@ -20,8 +20,9 @@ impl TestDir {
     pub(super) fn new() -> Self {
         let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "beadroll-board-sync-test-{}-{seq}",
-            std::process::id()
+            "beadroll-board-sync-{}-{seq}-{}",
+            std::process::id(),
+            hex_token(8)
         ));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
@@ -170,7 +171,6 @@ pub(super) fn default_init_req(remote: &Path, cwd: &Path) -> BoardInitRequest {
         ssh_command: None,
         set_default: SetDefault::MakeDefaultIfFirst,
         lock_deadline: Deadline::Never,
-        cancel: None,
     }
 }
 
@@ -186,7 +186,6 @@ pub(super) fn default_join_req(remote: &Path, cwd: &Path) -> BoardJoinRequest {
         set_default: SetDefault::MakeDefaultIfFirst,
         force: ForceMode::Safe,
         lock_deadline: Deadline::Never,
-        cancel: None,
     }
 }
 

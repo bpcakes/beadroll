@@ -1,10 +1,11 @@
 use std::path::Path;
+use std::sync::Arc;
 
-use beadroll_git::{Cancel, Deadline, Oid};
+use beadroll_git::{Deadline, Oid};
 use beadroll_store::{BoardBinding, BoardMeta, BoardStore, BoardWsLock, UncertainPush};
 
 use super::BoardValidator;
-use super::merge::merge_board_segments;
+use super::merge::{BoardMergeAcc, merge_board_segments};
 use super::probe::utc_now;
 use crate::error::Error;
 use crate::link::{Link, MergeProgress, SyncDirection};
@@ -28,15 +29,15 @@ pub enum UncertainResolution {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeededTip {
-    pub generation: String,
-    pub binding_epoch: u64,
-    pub endpoint: String,
-    pub ssh_command: Option<String>,
-    pub tip: Oid,
+    generation: String,
+    binding_epoch: u64,
+    endpoint: String,
+    ssh_command: Option<String>,
+    tip: Oid,
 }
 
 impl SeededTip {
-    pub fn from_binding(binding: &BoardBinding, tip: Oid) -> Self {
+    pub(super) fn from_binding(binding: &BoardBinding, tip: Oid) -> Self {
         Self {
             generation: binding.generation.clone(),
             binding_epoch: binding.binding_epoch,
@@ -46,11 +47,15 @@ impl SeededTip {
         }
     }
 
-    pub fn matches(&self, binding: &BoardBinding) -> bool {
+    pub(super) fn matches(&self, binding: &BoardBinding) -> bool {
         self.generation == binding.generation
             && self.binding_epoch == binding.binding_epoch
             && self.endpoint == binding.endpoint
             && self.ssh_command == binding.ssh_command
+    }
+
+    pub(super) fn tip(&self) -> &Oid {
+        &self.tip
     }
 }
 
@@ -64,6 +69,12 @@ pub struct BoardPullOutcome<S> {
     pub rebuilt: Option<String>,
     pub binding: BoardBinding,
     pub state: S,
+}
+
+impl<S> BoardPullOutcome<S> {
+    pub fn seeded_tip(&self) -> SeededTip {
+        SeededTip::from_binding(&self.binding, self.tip.clone())
+    }
 }
 
 pub(super) enum ReconciledUncertain {
@@ -118,7 +129,7 @@ pub(super) fn clear_matching_uncertain(
     ws_lock: &BoardWsLock<'_>,
     expected: &UncertainPush,
 ) -> Result<(), Error> {
-    if let Ok(Some(current)) = UncertainPush::read(store.dir())
+    if let Some(current) = UncertainPush::read(store.dir())?
         && current == *expected
     {
         ws_lock.clear_uncertain_push()?;
@@ -142,15 +153,36 @@ pub fn pull_board<V: BoardValidator>(
     store: &BoardStore,
     validator: &mut V,
     lock_deadline: Deadline,
-    cancel: Option<&Cancel>,
 ) -> Result<BoardPullOutcome<V::State>, Error> {
-    let transport_lock = store.lock_transport(lock_deadline, cancel)?;
+    let git_env = &store.workspace().settings.git;
+    let effective_deadline = lock_deadline.min(git_env.deadline());
+    let cancel = git_env.cancellation().map(Arc::as_ref);
+    let transport_lock = store.lock_transport(effective_deadline, cancel)?;
     let binding = transport_lock.binding().clone();
     let mut link = Link::new_board(&transport_lock, SyncDirection::PullOnly)?;
     let mut rebuild = Rebuild::Available;
+    let mut acc = BoardMergeAcc::default();
     loop {
-        match pull_board_once(store, &mut link, &binding, validator, lock_deadline, cancel) {
-            Ok(outcome) => return Ok(outcome),
+        match pull_board_once(
+            store,
+            &mut link,
+            &binding,
+            validator,
+            effective_deadline,
+            &mut acc,
+        ) {
+            Ok((tip, uncertain, state)) => {
+                return Ok(BoardPullOutcome {
+                    tip,
+                    pulled: acc.pulled,
+                    progress: acc.progress,
+                    forks: acc.forks,
+                    uncertain,
+                    rebuilt: link.rebuilt.clone(),
+                    binding,
+                    state,
+                });
+            }
             Err(error) if rebuild.consume_for_damage(&error) => {
                 link.rebuild()?;
             }
@@ -164,9 +196,9 @@ fn pull_board_once<V: BoardValidator>(
     link: &mut Link<'_>,
     binding: &BoardBinding,
     validator: &mut V,
-    lock_deadline: Deadline,
-    cancel: Option<&Cancel>,
-) -> Result<BoardPullOutcome<V::State>, Error> {
+    effective_deadline: Deadline,
+    acc: &mut BoardMergeAcc,
+) -> Result<(Oid, UncertainResolution, V::State), Error> {
     let Some(tip) = link.fetch()? else {
         return Err(Error::ManifestMissing(format!(
             "bound board ref {} is missing on {}",
@@ -177,13 +209,19 @@ fn pull_board_once<V: BoardValidator>(
     let listing = link.listing(&tip)?;
     let reconciled = reconcile_uncertain_push(link, binding, &tip, store.dir())?;
     let uncertain = reconciled.summary();
+    let cancel = store
+        .workspace()
+        .settings
+        .git
+        .cancellation()
+        .map(Arc::as_ref);
 
     // Declare validated state OUTSIDE ws_lock so ws_lock always drops first.
     let validated_state: V::State;
-    let merge = {
-        let ws_lock = store.lock_ws(lock_deadline, cancel)?;
+    {
+        let ws_lock = store.lock_ws(effective_deadline, cancel)?;
         verify_binding_unchanged(ws_lock.binding(), binding)?;
-        let merge = merge_board_segments(link, &tip, ws_lock.binding(), &listing)?;
+        let merge = merge_board_segments(link, &tip, ws_lock.binding(), &listing, acc)?;
         match &reconciled {
             ReconciledUncertain::AcceptedClear(up) | ReconciledUncertain::DisplacedClear(up) => {
                 clear_matching_uncertain(store, &ws_lock, up)?;
@@ -194,21 +232,11 @@ fn pull_board_once<V: BoardValidator>(
         }
         let meta = BoardMeta {
             last_sync: Some(utc_now(&store.workspace().settings.clock)),
-            published_state: Some(merge.published_state.clone()),
+            published_state: Some(merge.published_state),
         };
         ws_lock.write_meta(&meta)?;
         validated_state =
-            validator.validate_after_merge(&ws_lock, SyncDirection::PullOnly, merge.progress)?;
-        merge
-    };
-    Ok(BoardPullOutcome {
-        tip,
-        pulled: merge.pulled,
-        progress: merge.progress,
-        forks: merge.forks,
-        uncertain,
-        rebuilt: link.rebuilt.clone(),
-        binding: binding.clone(),
-        state: validated_state,
-    })
+            validator.validate_after_merge(&ws_lock, SyncDirection::PullOnly, acc.progress)?;
+    }
+    Ok((tip, uncertain, validated_state))
 }

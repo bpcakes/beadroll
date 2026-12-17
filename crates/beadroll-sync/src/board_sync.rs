@@ -52,4 +52,6 @@ mod tests_formats;
 #[cfg(test)]
 mod tests_races;
 #[cfg(test)]
+mod tests_recovery;
+#[cfg(test)]
 mod tests_support;

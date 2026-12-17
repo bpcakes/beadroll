@@ -31,7 +31,8 @@ pub use board_url::{
 pub use cancel::{Cancel, Deadline};
 pub use checkout::{Checkout, Fact, HeadAnswers, head_and_branch};
 pub use classify::{
-    PushOutcome, local_damage, lost_to_other_fetch, push_outcome, remote_lacks_objects,
+    PushOutcome, board_local_damage, board_object_format_mismatch, local_damage,
+    lost_to_other_fetch, push_outcome, remote_lacks_objects,
 };
 pub use env::{
     REPO_LOCATION_ENV, SYNC_REPO_CONFIG, sync_env, transport_config, transport_settings,

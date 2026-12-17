@@ -36,23 +36,14 @@ fn unlocked_push_racing_offline_append_never_marks_appended_bytes_published() {
     let done_bg = Arc::clone(&done);
 
     let handle = std::thread::spawn(move || {
-        let res = exchange_board(
-            &store_push,
-            &mut NoopBoardValidator,
-            None,
-            Deadline::Never,
-            None,
-        );
+        let res = exchange_board(&store_push, &mut NoopBoardValidator, None, Deadline::Never);
         done_bg.store(true, Ordering::SeqCst);
         res
     });
 
-    // Wait until Step 3 (outside ws.lock, right before spawning git push).
     let offline_len = gate
         .meet(&|| done.load(Ordering::SeqCst), || {
-            // Verify uncertain-push.json was ALREADY written in Step 2 before push starts!
             assert!(UncertainPush::read(init.store.dir()).unwrap().is_some());
-            // Concurrently acquire ws.lock (must NOT block on Step 3!) and append an offline line!
             let ws_lock = init
                 .store
                 .lock_ws(Deadline::after(Duration::from_secs(2)), None)
@@ -66,7 +57,6 @@ fn unlocked_push_racing_offline_append_never_marks_appended_bytes_published() {
     assert_eq!(outcome.publication, BoardPublication::Confirmed);
     assert_eq!(UncertainPush::read(init.store.dir()).unwrap(), None);
 
-    // meta.json.published_state must record the PRE-append snapshot length, NOT offline_len!
     let meta = BoardMeta::read(init.store.dir()).unwrap();
     let rel = format!("events/{}/000001.jsonl", init.binding.replica);
     let published_len = meta
@@ -81,7 +71,6 @@ fn unlocked_push_racing_offline_append_never_marks_appended_bytes_published() {
         "concurrent offline append must never be marked published ({published_len} vs {offline_len})"
     );
 
-    // Safe forget_board must REFUSE because the raced offline append is still unpublished!
     assert!(
         forget_board(
             &settings,
@@ -93,15 +82,8 @@ fn unlocked_push_racing_offline_append_never_marks_appended_bytes_published() {
         .is_err()
     );
 
-    // Next Exchange publishes the raced offline append.
-    let second = exchange_board(
-        &init.store,
-        &mut NoopBoardValidator,
-        None,
-        Deadline::Never,
-        None,
-    )
-    .unwrap();
+    let second =
+        exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
     assert_eq!(second.pushed, 1);
     let meta2 = BoardMeta::read(init.store.dir()).unwrap();
     assert_eq!(
@@ -126,7 +108,7 @@ fn worker_and_seeded_exchange_racing_rebind_never_push_to_stale_endpoint() {
     let home = root.join("home");
     let settings = detached_settings(&home, &checkout, None);
 
-    let init = init_board(
+    init_board(
         Arc::clone(&settings),
         default_init_req(&remote_old, &checkout),
     )
@@ -141,12 +123,11 @@ fn worker_and_seeded_exchange_racing_rebind_never_push_to_stale_endpoint() {
         None,
     );
     let old_tip_before = remote_tip(&remote_old, DEFAULT_BOARD_REF).unwrap();
-
-    // Worker opens store and captures a SeededTip from binding_epoch 1 BEFORE rebind.
     let worker_store = BoardStore::open_alias(Arc::clone(&settings), "company").unwrap();
-    let stale_seed = SeededTip::from_binding(&init.binding, old_tip_before.clone());
+    let stale_seed = pull_board(&worker_store, &mut NoopBoardValidator, Deadline::Never)
+        .unwrap()
+        .seeded_tip();
 
-    // Rebind moves the board to remote_new (bumping binding_epoch to 2).
     let rebound = rebind_board(
         Arc::clone(&settings),
         BoardRebindRequest {
@@ -156,25 +137,21 @@ fn worker_and_seeded_exchange_racing_rebind_never_push_to_stale_endpoint() {
             ssh_command: SshCommandUpdate::Keep,
             force: ForceMode::Safe,
             lock_deadline: Deadline::Never,
-            cancel: None,
         },
     )
     .unwrap();
     assert_eq!(rebound.binding.binding_epoch, 2);
 
-    // Worker appends locally and calls exchange_board on its pre-rebind BoardStore + stale SeededTip.
     append_line(&worker_store, r#"{"v":2,"id":"after-rebind"}"#);
     let ex = exchange_board(
         &worker_store,
         &mut NoopBoardValidator,
         Some(stale_seed),
         Deadline::Never,
-        None,
     )
     .unwrap();
     assert_eq!(ex.binding.binding_epoch, 2);
     assert_eq!(ex.binding.endpoint, rebound.binding.endpoint);
-    // remote_old must remain UNTOUCHED; remote_new must have the new commit!
     assert_eq!(
         remote_tip(&remote_old, DEFAULT_BOARD_REF).unwrap(),
         old_tip_before
@@ -212,14 +189,7 @@ fn fetch_racing_forget_and_rejoin_creates_zero_zombie_dir_and_zero_aba_reuse() {
     assert_ne!(rejoined.binding.generation, old_gen);
     assert_ne!(rejoined.store.dir(), old_dir.as_path());
 
-    // Stale reader attempting pull or exchange must fail with NotJoined without creating old_dir!
-    let pull_err = pull_board(
-        &stale_reader,
-        &mut NoopBoardValidator,
-        Deadline::Never,
-        None,
-    )
-    .unwrap_err();
+    let pull_err = pull_board(&stale_reader, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
     assert!(
         matches!(pull_err, Error::Store(beadroll_store::Error::NotJoined(_))),
         "{pull_err}"
@@ -229,7 +199,6 @@ fn fetch_racing_forget_and_rejoin_creates_zero_zombie_dir_and_zero_aba_reuse() {
         &mut NoopBoardValidator,
         None,
         Deadline::Never,
-        None,
     )
     .unwrap_err();
     assert!(
@@ -288,15 +257,12 @@ fn cancel_before_push_start_clears_uncertain_push_via_uncancelled_step4_and_init
     let store_cancel = BoardStore::open_alias(Arc::clone(&settings_cancel), "company").unwrap();
     let done = Arc::new(AtomicBool::new(false));
     let done_bg = Arc::clone(&done);
-    let cancel_bg = Arc::clone(&cancel);
-
     let handle = std::thread::spawn(move || {
         let res = exchange_board(
             &store_cancel,
             &mut NoopBoardValidator,
             None,
             Deadline::Never,
-            Some(&cancel_bg),
         );
         done_bg.store(true, Ordering::SeqCst);
         res
@@ -315,13 +281,8 @@ fn cancel_before_push_start_clears_uncertain_push_via_uncancelled_step4_and_init
         "{:?}",
         failed.error
     );
-    assert_eq!(
-        UncertainPush::read(init.store.dir()).unwrap(),
-        None,
-        "uncancelled Step 4 must clear uncertain-push.json when cancelled before push started"
-    );
+    assert_eq!(UncertainPush::read(init.store.dir()).unwrap(), None);
 
-    // Rebind refuses a remote whose manifest belongs to a different board workspace.
     let home_other = root.join("home-other");
     let settings_other = detached_settings(&home_other, &checkout, None);
     init_board(
@@ -338,7 +299,6 @@ fn cancel_before_push_start_clears_uncertain_push_via_uncancelled_step4_and_init
             ssh_command: SshCommandUpdate::Keep,
             force: ForceMode::Safe,
             lock_deadline: Deadline::Never,
-            cancel: None,
         },
     )
     .unwrap_err();
@@ -401,7 +361,6 @@ fn concurrent_rebind_during_probe_reprobes_with_new_epoch_and_updates_ssh_comman
                 ssh_command: SshCommandUpdate::Keep,
                 force: ForceMode::Safe,
                 lock_deadline: Deadline::Never,
-                cancel: None,
             },
         );
         done_bg.store(true, Ordering::SeqCst);
@@ -418,7 +377,6 @@ fn concurrent_rebind_during_probe_reprobes_with_new_epoch_and_updates_ssh_comman
                 ssh_command: SshCommandUpdate::Set("ssh -F /dev/null".to_owned()),
                 force: ForceMode::Safe,
                 lock_deadline: Deadline::Never,
-                cancel: None,
             },
         )
         .unwrap();
@@ -429,7 +387,6 @@ fn concurrent_rebind_during_probe_reprobes_with_new_epoch_and_updates_ssh_comman
 
     let final_out = handle.join().unwrap().unwrap();
     assert_eq!(final_out.binding.binding_epoch, 3);
-    // Keep must have observed the re-probed binding's ssh_command from epoch 2.
     assert_eq!(
         final_out.binding.ssh_command.as_deref(),
         Some("ssh -F /dev/null")
@@ -443,7 +400,6 @@ fn concurrent_rebind_during_probe_reprobes_with_new_epoch_and_updates_ssh_comman
             ssh_command: SshCommandUpdate::Clear,
             force: ForceMode::Safe,
             lock_deadline: Deadline::Never,
-            cancel: None,
         },
     )
     .unwrap();

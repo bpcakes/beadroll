@@ -1,20 +1,20 @@
 use std::collections::HashMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 
 use beadroll_core::board::{BoardManifest, BoardManifestError, is_valid_board_ref};
 use beadroll_core::json::Value;
 use beadroll_core::published::MANIFEST;
-use beadroll_core::text::strip;
 use beadroll_git::{
-    Ended, EndpointCheck, EndpointError, IoError, ObjectFormat, ObjectKind, Oid, ReadError,
-    SshDefault, VerifiedEndpoint, board_sync_env, local_damage, verify_detached_endpoint,
+    EndpointCheck, EndpointError, IoError, ObjectFormat, ObjectKind, Oid, SshDefault,
+    VerifiedEndpoint, board_local_damage, board_sync_env, local_damage, verify_detached_endpoint,
 };
 use beadroll_store::{BoardTransportLock, Endpoint, StagedBoardDir, Workspace, hex_token, layout};
 
+use super::board_publish::ensure_bare_repo;
 use super::helpers::Helpers;
 use super::known::KnownObjects;
 use super::read::{BoundedBlob, allow_fallback};
-use super::{Link, LinkKind, SyncDirection};
+use super::{JournalFormat, Link, LinkKind, SyncDirection};
 use crate::error::Error;
 use crate::tx::Spent;
 
@@ -47,7 +47,7 @@ pub(crate) struct BoardLinkState<'a> {
     pub(crate) expected_endpoint: String,
     pub(crate) ssh_command: Option<String>,
     pub(crate) verified: Option<VerifiedEndpoint>,
-    pub(crate) last_manifest: Option<BoardManifest>,
+    pub(crate) validated_manifest: Option<(Oid, Oid, BoardManifest)>,
 }
 
 pub(crate) struct StagedBoardLinkSpec<'a> {
@@ -147,7 +147,7 @@ impl<'a> Link<'a> {
                 expected_endpoint: spec.expected_endpoint.to_owned(),
                 ssh_command: spec.ssh_command.map(str::to_owned),
                 verified: None,
-                last_manifest: None,
+                validated_manifest: None,
             })),
             direction: spec.direction,
             remote_name: String::new(),
@@ -171,9 +171,50 @@ impl<'a> Link<'a> {
 
     pub(crate) fn board_manifest(&self) -> Option<&BoardManifest> {
         match &self.kind {
-            LinkKind::Board(board) => board.last_manifest.as_ref(),
+            LinkKind::Board(board) => board.validated_manifest.as_ref().map(|(_, _, m)| m),
             LinkKind::Tracker { .. } => None,
         }
+    }
+
+    pub(crate) fn validated_manifest_oid(&self, tip: &Oid) -> Option<&Oid> {
+        match &self.kind {
+            LinkKind::Board(board) => board
+                .validated_manifest
+                .as_ref()
+                .filter(|(vtip, _, _)| vtip == tip)
+                .map(|(_, oid, _)| oid),
+            LinkKind::Tracker { .. } => None,
+        }
+    }
+
+    pub(super) fn is_local_damage(&self, said: &str) -> bool {
+        match self.format() {
+            JournalFormat::Tracker => local_damage(said),
+            JournalFormat::Board => board_local_damage(said),
+        }
+    }
+
+    pub(super) fn verify_board_root_listing(&self, tip: &Oid) -> Result<(), Error> {
+        if !self.known.board_root_structure_ok() {
+            return Err(self.remote_tree_damaged(
+                tip,
+                "contains duplicate or invalid reserved top-level entries",
+            ));
+        }
+        let Some(validated_oid) = self.validated_manifest_oid(tip) else {
+            return Err(Error::ManifestMissing(format!(
+                "{} on {} at {tip} has no validated manifest",
+                self.ref_name,
+                self.url_text()
+            )));
+        };
+        if self.known.manifest_oid() != Some(validated_oid) {
+            return Err(self.remote_tree_damaged(
+                tip,
+                "contains a manifest entry that does not match the validated manifest blob",
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn pinned_object_format(&self) -> Option<ObjectFormat> {
@@ -202,7 +243,7 @@ impl<'a> Link<'a> {
             let _ = std::fs::remove_dir_all(&stale);
         }
         self.object_format = Some(wanted);
-        self.ensure_board_repository(wanted)?;
+        ensure_bare_repo(&self.ws.settings.git, &self.git_dir, wanted)?;
         let needs_verify = match &self.kind {
             LinkKind::Board(board) => board.verified.is_none(),
             LinkKind::Tracker { .. } => false,
@@ -226,7 +267,7 @@ impl<'a> Link<'a> {
                 ssh_command.as_deref().map(OsStr::new),
             )
             .map_err(|error| match error {
-                EndpointError::Git(git_err) if local_damage(&git_err.to_string()) => {
+                EndpointError::Git(git_err) if board_local_damage(&git_err.to_string()) => {
                     self.damage(&git_err.to_string())
                 }
                 other => map_endpoint_error(other),
@@ -241,37 +282,13 @@ impl<'a> Link<'a> {
         Ok(())
     }
 
-    fn ensure_board_repository(&self, format: ObjectFormat) -> Result<(), Error> {
-        let complete = ["HEAD", "config", "objects", "refs"]
-            .iter()
-            .all(|part| self.git_dir.join(part).exists());
-        if complete {
-            return Ok(());
-        }
-        let args: Vec<OsString> = vec![
-            OsString::from("init"),
-            OsString::from("--quiet"),
-            OsString::from("--bare"),
-            OsString::from("--template="),
-            OsString::from("--shared=0600"),
-            OsString::from(format!("--object-format={format}")),
-            self.git_dir.clone().into_os_string(),
-        ];
-        let created = self.ws.settings.git.git(&args).run()?;
-        if !created.success() && !self.git_dir.join("HEAD").exists() {
-            let said = String::from_utf8_lossy(&created.stderr);
-            return Err(Error::GitError(strip(&said).to_owned()));
-        }
-        Ok(())
-    }
-
     pub(crate) fn check_board_manifest(&mut self, tip: &Oid) -> Result<(), Error> {
         let policy = match &self.kind {
             LinkKind::Board(board) => board.policy.clone(),
             LinkKind::Tracker { .. } => return Ok(()),
         };
         let (shown_ref, url) = (self.ref_name.clone(), self.url_text());
-        let Some(bytes) = self.read_board_manifest_bytes(tip)? else {
+        let Some((manifest_oid, bytes)) = self.read_board_manifest(tip)? else {
             return Err(Error::ManifestMissing(format!(
                 "{shown_ref} on {url} has no manifest; refusing to adopt it"
             )));
@@ -295,23 +312,30 @@ impl<'a> Link<'a> {
             }
         }
         if let LinkKind::Board(board) = &mut self.kind {
-            board.last_manifest = Some(manifest);
+            board.validated_manifest = Some((tip.clone(), manifest_oid, manifest));
         }
         Ok(())
     }
 
-    fn read_board_manifest_bytes(&mut self, tip: &Oid) -> Result<Option<Vec<u8>>, Error> {
+    fn read_board_manifest(&mut self, tip: &Oid) -> Result<Option<(Oid, Vec<u8>)>, Error> {
         let name = format!("{tip}:{MANIFEST}");
         let oid = match self.helpers.objects.header(&name) {
             Ok(header) if header.kind == ObjectKind::Blob => Some(header.oid),
             Ok(_) => None,
-            Err(ReadError::Missing) => None,
             Err(error) => {
                 allow_fallback(error)?;
                 let rev =
                     self.run(&[OsStr::new("rev-parse"), "--verify".as_ref(), name.as_ref()])?;
                 if rev.success() {
-                    Some(Self::parse_oid(&rev.stdout_text())?)
+                    let oid = Self::parse_oid(&rev.stdout_text())?;
+                    match self.object_header(&oid, Some(tip))? {
+                        Some(header) if header.kind == ObjectKind::Blob => Some(oid),
+                        Some(_) => None,
+                        None => {
+                            return Err(self
+                                .damage(&format!("manifest blob {oid} is missing from sync.git")));
+                        }
+                    }
                 } else {
                     match self.lost(tip, Some(&name), &rev)? {
                         Some(lost) => return Err(self.damage(&lost)),
@@ -324,101 +348,12 @@ impl<'a> Link<'a> {
             return Ok(None);
         };
         match self.blob_bounded(tip, &oid, MAX_BOARD_MANIFEST_BYTES)? {
-            BoundedBlob::Bytes(bytes) => Ok(Some(bytes)),
+            BoundedBlob::Bytes(bytes) => Ok(Some((oid, bytes))),
             BoundedBlob::TooLarge => Err(Error::ManifestMissing(format!(
                 "{} on {} has an oversized manifest",
                 self.ref_name,
                 self.url_text()
             ))),
-        }
-    }
-
-    pub(crate) fn has_commit(&mut self, oid: &Oid) -> Result<bool, Error> {
-        match self.helpers.objects.header(oid.as_str()) {
-            Ok(header) => Ok(header.kind == ObjectKind::Commit),
-            Err(ReadError::Missing) => Ok(false),
-            Err(error) => {
-                allow_fallback(error)?;
-                match self.object_header(oid, None)? {
-                    Some(header) => Ok(header.kind == ObjectKind::Commit),
-                    None => Ok(false),
-                }
-            }
-        }
-    }
-
-    pub(crate) fn is_ancestor(&mut self, ancestor: &Oid, descendant: &Oid) -> Result<bool, Error> {
-        let out = self.run(&[
-            OsStr::new("merge-base"),
-            OsStr::new("--is-ancestor"),
-            ancestor.as_ref(),
-            descendant.as_ref(),
-        ])?;
-        match out.ended {
-            Ended::Exit(0) => Ok(true),
-            Ended::Exit(1) => Ok(false),
-            _ => {
-                let said = String::from_utf8_lossy(&out.stderr);
-                let said = strip(&said);
-                if local_damage(said) {
-                    return Err(self.damage(said));
-                }
-                let desc_ok = self.run(&[
-                    OsStr::new("cat-file"),
-                    OsStr::new("-e"),
-                    descendant.as_ref(),
-                ])?;
-                if !desc_ok.success() {
-                    return Err(self.damage(&format!(
-                        "fetched commit {descendant} is missing from sync.git"
-                    )));
-                }
-                let anc_check =
-                    self.run(&[OsStr::new("cat-file"), OsStr::new("-e"), ancestor.as_ref()])?;
-                let anc_said = String::from_utf8_lossy(&anc_check.stderr);
-                if local_damage(strip(&anc_said)) {
-                    return Err(self.damage(strip(&anc_said)));
-                }
-                if !anc_check.success() {
-                    return Ok(false);
-                }
-                Err(Error::GitError(format!(
-                    "git merge-base --is-ancestor failed: {said}"
-                )))
-            }
-        }
-    }
-
-    pub(crate) fn object_size(&mut self, tip: &Oid, oid: &Oid) -> Result<u64, Error> {
-        match self.helpers.objects.header(oid.as_str()) {
-            Ok(header) if header.kind == ObjectKind::Blob => {
-                if let Some(size) = header.size {
-                    return Ok(size);
-                }
-                return Ok(self.blob(tip, oid)?.len() as u64);
-            }
-            Ok(header) => {
-                return Err(Error::RemoteDamaged(format!(
-                    "{} on {} at {tip} references {} object {oid} as a blob",
-                    self.ref_name,
-                    self.url_text(),
-                    header.kind
-                )));
-            }
-            Err(error) => allow_fallback(error)?,
-        }
-        match self.object_header(oid, Some(tip))? {
-            Some(header) if header.kind == ObjectKind::Blob => match header.size {
-                Some(size) => Ok(size),
-                None => Ok(self.blob(tip, oid)?.len() as u64),
-            },
-            Some(header) => Err(Error::RemoteDamaged(format!(
-                "{} on {} at {tip} references {} object {oid} as a blob",
-                self.ref_name,
-                self.url_text(),
-                header.kind
-            ))),
-            None => Err(self.damage(&format!("blob {oid} is missing from sync.git"))),
         }
     }
 }

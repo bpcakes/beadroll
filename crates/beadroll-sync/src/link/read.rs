@@ -5,11 +5,11 @@ use beadroll_core::text::{shell_quote, strip};
 use beadroll_git::{
     MAX_PEEL_OBJECT_BYTES, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES,
     MAX_TREE_RAW_BYTES, Object, ObjectHeader, ObjectKind, Oid, Output, ReadError, TreeEntry,
-    TreeListing, WalkError, commit_tree, list_tree_with_subtrees, local_damage, peel_commit,
-    root_tree, walk_tree_with_subtrees,
+    TreeListing, WalkError, commit_tree, list_tree_with_subtrees, peel_commit, root_tree,
+    walk_tree_with_subtrees,
 };
 
-use super::Link;
+use super::{JournalFormat, Link};
 use crate::error::Error;
 
 pub(super) enum BoundedBlob {
@@ -61,7 +61,7 @@ impl Link<'_> {
     ) -> Result<Option<String>, Error> {
         let said = String::from_utf8_lossy(&read.stderr);
         let said = strip(&said);
-        if local_damage(said) {
+        if self.is_local_damage(said) {
             return Ok(Some(said.to_owned()));
         }
         if let Some(object) = object
@@ -188,7 +188,11 @@ impl Link<'_> {
     pub(crate) fn listing(&mut self, tip: &Oid) -> Result<Vec<TreeEntry>, Error> {
         let listing = self.walk_tip(tip)?;
         let format = self.format();
-        Ok(self.known.record_listing_for(tip, listing, format))
+        let files = self.known.record_listing_for(tip, listing, format);
+        if format == JournalFormat::Board {
+            self.verify_board_root_listing(tip)?;
+        }
+        Ok(files)
     }
 
     pub(super) fn walk_tip(&mut self, tip: &Oid) -> Result<TreeListing, Error> {
@@ -286,17 +290,25 @@ impl Link<'_> {
         ))
     }
 
-    fn remote_tree_damaged(&self, tip: &Oid, reason: &str) -> Error {
+    pub(super) fn remote_tree_damaged(&self, tip: &Oid, reason: &str) -> Error {
         let (shown_ref, url) = (&self.ref_name, self.url_text());
         let quoted_ref = shell_quote(shown_ref);
         let quoted_tip = shell_quote(tip.as_str());
-        Error::RemoteDamaged(format!(
-            "{shown_ref} on {url} at {tip} {reason}; retrying will not help. Inspect and preserve \
-             {tip} in that repository before replacing {shown_ref} with a verified clean commit \
-             (`git update-ref {quoted_ref} <clean-commit> {quoted_tip}`), or conditionally delete \
-             that tip once every contributing machine's journal is accounted for (`git update-ref \
-             -d {quoted_ref} {quoted_tip}`)"
-        ))
+        let message = match self.format() {
+            JournalFormat::Tracker => format!(
+                "{shown_ref} on {url} at {tip} {reason}; retrying will not help. Inspect and \
+                 preserve {tip} in that repository before replacing {shown_ref} with a verified \
+                 clean commit (`git update-ref {quoted_ref} <clean-commit> {quoted_tip}`), or \
+                 conditionally delete that tip once every contributing machine's journal is \
+                 accounted for (`git update-ref -d {quoted_ref} {quoted_tip}`)"
+            ),
+            JournalFormat::Board => format!(
+                "{shown_ref} on {url} at {tip} {reason}; retrying will not help. Inspect and \
+                 preserve {tip} in that repository before replacing {shown_ref} with a verified \
+                 clean commit (`git update-ref {quoted_ref} <clean-commit> {quoted_tip}`)"
+            ),
+        };
+        Error::RemoteDamaged(message)
     }
 
     fn read_object(&self, tip: &Oid, oid: &Oid) -> Result<Object, Error> {

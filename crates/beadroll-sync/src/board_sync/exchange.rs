@@ -1,11 +1,13 @@
-use beadroll_git::{Cancel, Deadline, Oid};
+use std::sync::Arc;
+
+use beadroll_git::{Deadline, Oid};
 use beadroll_store::{BoardBinding, BoardMeta, BoardStore, PublishedState, UncertainPush};
 
 use super::BoardValidator;
 use super::ack::{
     AckCtx, build_published_state, clear_push_uncertain, finish_push_ok, finish_unchanged,
 };
-use super::merge::{count_newly_pushed_lines, merge_board_segments};
+use super::merge::{BoardMergeAcc, count_newly_pushed_lines, merge_board_segments};
 use super::probe::utc_now;
 use super::pull::{
     BoardPublication, ReconciledUncertain, SeededTip, clear_matching_uncertain,
@@ -39,22 +41,16 @@ pub struct BoardExchangeFailure {
     pub progress: MergeProgress,
     pub forks: Vec<String>,
     pub rebuilt: Option<String>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Default)]
 pub(super) struct ExchangeAccum {
-    pub(super) pulled: i64,
-    pub(super) progress: MergeProgress,
-    pub(super) forks: Vec<String>,
+    pub(super) merge: BoardMergeAcc,
+    pub(super) warnings: Vec<String>,
 }
 
 impl ExchangeAccum {
-    fn absorb(&mut self, pulled: i64, progress: MergeProgress, forks: Vec<String>) {
-        self.pulled += pulled;
-        self.progress = self.progress.merge(progress);
-        self.forks.extend(forks);
-    }
-
     pub(super) fn fail(
         self,
         error: Error,
@@ -64,10 +60,11 @@ impl ExchangeAccum {
         Box::new(BoardExchangeFailure {
             error,
             publication,
-            pulled: self.pulled,
-            progress: self.progress,
-            forks: self.forks,
+            pulled: self.merge.pulled,
+            progress: self.merge.progress,
+            forks: self.merge.forks,
             rebuilt,
+            warnings: self.warnings,
         })
     }
 }
@@ -78,19 +75,31 @@ pub(super) struct ReadyPush {
     pub(super) commit_published: PublishedState,
     pub(super) new_uncertain: UncertainPush,
     pub(super) prior_in_flight: Option<UncertainPush>,
-    pub(super) pulled: i64,
     pub(super) pushed: i64,
-    pub(super) progress: MergeProgress,
-    pub(super) forks: Vec<String>,
+}
+
+enum RoundTip {
+    Fetched(Oid),
+    Seeded(Oid),
+}
+
+impl RoundTip {
+    fn oid(&self) -> &Oid {
+        match self {
+            Self::Fetched(oid) | Self::Seeded(oid) => oid,
+        }
+    }
+
+    fn into_oid(self) -> Oid {
+        match self {
+            Self::Fetched(oid) | Self::Seeded(oid) => oid,
+        }
+    }
 }
 
 enum Step2Plan {
-    NothingToPublish {
-        tip: Oid,
-        pulled: i64,
-        progress: MergeProgress,
-        forks: Vec<String>,
-    },
+    NothingToPublish { tip: Oid },
+    VerifySeededNoop,
     ReadyToPush(Box<ReadyPush>),
 }
 
@@ -98,8 +107,7 @@ struct PrepareRound<'a> {
     store: &'a BoardStore,
     binding: &'a BoardBinding,
     seeded: Option<SeededTip>,
-    lock_deadline: Deadline,
-    cancel: Option<&'a Cancel>,
+    effective_deadline: Deadline,
 }
 
 pub(super) enum RoundControl<S> {
@@ -113,10 +121,12 @@ pub fn exchange_board<V: BoardValidator>(
     validator: &mut V,
     mut seeded: Option<SeededTip>,
     lock_deadline: Deadline,
-    cancel: Option<&Cancel>,
 ) -> Result<BoardExchangeOutcome<V::State>, Box<BoardExchangeFailure>> {
     let mut acc = ExchangeAccum::default();
-    let transport_lock = match store.lock_transport(lock_deadline, cancel) {
+    let git_env = &store.workspace().settings.git;
+    let effective_deadline = lock_deadline.min(git_env.deadline());
+    let cancel = git_env.cancellation().map(Arc::as_ref);
+    let transport_lock = match store.lock_transport(effective_deadline, cancel) {
         Ok(lock) => lock,
         Err(err) => return Err(acc.fail(err.into(), BoardPublication::Unconfirmed, None)),
     };
@@ -147,11 +157,11 @@ pub fn exchange_board<V: BoardValidator>(
                 store,
                 binding: &binding,
                 seeded: round_seed,
-                lock_deadline,
-                cancel,
+                effective_deadline,
             },
             &mut link,
             validator,
+            &mut acc,
             &mut round_state,
         ) {
             Ok(plan) => plan,
@@ -167,23 +177,16 @@ pub fn exchange_board<V: BoardValidator>(
                 return Err(acc.fail(error, BoardPublication::Unconfirmed, link.rebuilt.clone()));
             }
         };
-        let mut ready = match step2 {
-            Step2Plan::NothingToPublish {
-                tip,
-                pulled,
-                progress,
-                forks,
-            } => {
-                acc.absorb(pulled, progress, forks);
+        let ready = match step2 {
+            Step2Plan::NothingToPublish { tip } => {
                 return finish_unchanged(tip, attempt, binding, round_state, &link, acc);
+            }
+            Step2Plan::VerifySeededNoop => {
+                drop(round_state);
+                continue;
             }
             Step2Plan::ReadyToPush(ready) => ready,
         };
-        acc.absorb(
-            ready.pulled,
-            ready.progress,
-            std::mem::take(&mut ready.forks),
-        );
         match execute_and_acknowledge(
             AckCtx {
                 store,
@@ -200,6 +203,14 @@ pub fn exchange_board<V: BoardValidator>(
             RoundControl::NextAttempt => attempt += 1,
             RoundControl::RebuildAndRetry => {}
         }
+    }
+}
+
+fn record_cleanup_failure(acc: &mut ExchangeAccum, result: Result<(), Error>, context: &str) {
+    if let Err(err) = result {
+        acc.warnings.push(format!(
+            "failed to update uncertain-push.json after {context}: {err}"
+        ));
     }
 }
 
@@ -233,7 +244,15 @@ fn execute_and_acknowledge<S>(
             acc,
         ),
         BoardPushResult::Rejected => {
-            let _ = clear_push_uncertain(store, binding, &ready.new_uncertain, None);
+            // Restore any prior in-flight push marker: a transient `[remote rejected]` (e.g.
+            // ref lock contention or unpacker error) does not prove the remote tip moved past it.
+            let cleanup = clear_push_uncertain(
+                store,
+                binding,
+                &ready.new_uncertain,
+                ready.prior_in_flight.as_ref(),
+            );
+            record_cleanup_failure(acc, cleanup, "rejected push");
             drop(round_state);
             if let Err(err) = link.env().check() {
                 return Err(std::mem::take(acc).fail(
@@ -252,12 +271,13 @@ fn execute_and_acknowledge<S>(
             Ok(RoundControl::NextAttempt)
         }
         BoardPushResult::Refused { message } => {
-            let _ = clear_push_uncertain(
+            let cleanup = clear_push_uncertain(
                 store,
                 binding,
                 &ready.new_uncertain,
                 ready.prior_in_flight.as_ref(),
             );
+            record_cleanup_failure(acc, cleanup, "refused push");
             drop(round_state);
             let error = Error::RemoteRefused(format!(
                 "the remote refuses bead's update of {}; nothing was lost, and retrying will not \
@@ -271,7 +291,6 @@ fn execute_and_acknowledge<S>(
             ))
         }
         BoardPushResult::Uncertain { message, error } => {
-            // Retain uncertain-push.json on disk for 3-way reconciliation on next sync/pull.
             drop(round_state);
             let err = error.unwrap_or_else(|| {
                 Error::RemoteUnreachable(format!(
@@ -282,12 +301,13 @@ fn execute_and_acknowledge<S>(
             Err(std::mem::take(acc).fail(err, BoardPublication::Unknown, link.rebuilt.clone()))
         }
         BoardPushResult::FailedBeforeStart(error) => {
-            let _ = clear_push_uncertain(
+            let cleanup = clear_push_uncertain(
                 store,
                 binding,
                 &ready.new_uncertain,
                 ready.prior_in_flight.as_ref(),
             );
+            record_cleanup_failure(acc, cleanup, "failed push pre-start");
             drop(round_state);
             if rebuild.consume_for_damage(&error) {
                 if let Err(err) = link.rebuild() {
@@ -312,16 +332,23 @@ fn prepare_round<V: BoardValidator>(
     ctx: PrepareRound<'_>,
     link: &mut Link<'_>,
     validator: &mut V,
+    acc: &mut ExchangeAccum,
     state_out: &mut Option<V::State>,
 ) -> Result<Step2Plan, Error> {
     let PrepareRound {
         store,
         binding,
         seeded,
-        lock_deadline,
-        cancel,
+        effective_deadline,
     } = ctx;
-    let tip = fetch_or_use_seeded(link, binding, seeded)?;
+    // Never reconcile an active uncertain-push.json against an unrefetched seed: force a fresh
+    // fetch whenever any uncertain marker exists or cannot be read as absent.
+    let usable_seed = match UncertainPush::read(store.dir()) {
+        Ok(None) => seeded,
+        Ok(Some(_)) | Err(_) => None,
+    };
+    let round_tip = fetch_or_use_seeded(link, binding, usable_seed)?;
+    let tip = round_tip.oid().clone();
     let listing = link.listing(&tip)?;
     let reconciled = reconcile_uncertain_push(link, binding, &tip, store.dir())?;
     if matches!(reconciled, ReconciledUncertain::Stale) {
@@ -335,13 +362,22 @@ fn prepare_round<V: BoardValidator>(
         ReconciledUncertain::StillInFlight(up) => Some(up.clone()),
         _ => None,
     };
+    let cancel = store
+        .workspace()
+        .settings
+        .git
+        .cancellation()
+        .map(Arc::as_ref);
 
     // Step 2 (under ws.lock): merge, validate, build commit, pre-write uncertain-push.json.
-    let ws_lock = store.lock_ws(lock_deadline, cancel)?;
+    let ws_lock = store.lock_ws(effective_deadline, cancel)?;
     verify_binding_unchanged(ws_lock.binding(), binding)?;
-    let merge = merge_board_segments(link, &tip, ws_lock.binding(), &listing)?;
-    *state_out =
-        Some(validator.validate_after_merge(&ws_lock, SyncDirection::Exchange, merge.progress)?);
+    let merge = merge_board_segments(link, &tip, ws_lock.binding(), &listing, &mut acc.merge)?;
+    *state_out = Some(validator.validate_after_merge(
+        &ws_lock,
+        SyncDirection::Exchange,
+        acc.merge.progress,
+    )?);
     match &reconciled {
         ReconciledUncertain::AcceptedClear(up) | ReconciledUncertain::DisplacedClear(up) => {
             clear_matching_uncertain(store, &ws_lock, up)?;
@@ -352,16 +388,18 @@ fn prepare_round<V: BoardValidator>(
     }
     match link.build_board_tree(&tip)? {
         BoardBuiltTree::Unchanged => {
+            // A seeded no-op cannot prove the remote tip did not advance or get deleted since
+            // PullOnly; force a fresh fetch before returning Confirmed.
+            if matches!(round_tip, RoundTip::Seeded(_)) {
+                return Ok(Step2Plan::VerifySeededNoop);
+            }
             let meta = BoardMeta {
                 last_sync: Some(utc_now(&store.workspace().settings.clock)),
                 published_state: Some(merge.published_state),
             };
             ws_lock.write_meta(&meta)?;
             Ok(Step2Plan::NothingToPublish {
-                tip,
-                pulled: merge.pulled,
-                progress: merge.progress,
-                forks: merge.forks,
+                tip: round_tip.into_oid(),
             })
         }
         BoardBuiltTree::Changed { tree, digests } => {
@@ -382,10 +420,7 @@ fn prepare_round<V: BoardValidator>(
                 commit_published,
                 new_uncertain,
                 prior_in_flight,
-                pulled: merge.pulled,
                 pushed,
-                progress: merge.progress,
-                forks: merge.forks,
             })))
         }
     }
@@ -395,13 +430,16 @@ fn fetch_or_use_seeded(
     link: &mut Link<'_>,
     binding: &BoardBinding,
     seeded: Option<SeededTip>,
-) -> Result<Oid, Error> {
+) -> Result<RoundTip, Error> {
     if let Some(seed) = seeded {
         link.prepare_board_repository()?;
-        if link.has_commit(&seed.tip)? {
-            match link.check_board_manifest(&seed.tip) {
-                Ok(()) => return Ok(seed.tip),
-                Err(err @ Error::SyncRepoDamaged(_)) => return Err(err),
+        let seed_tip = seed.tip().clone();
+        if link.has_commit(&seed_tip)? {
+            match link.check_board_manifest(&seed_tip) {
+                Ok(()) => return Ok(RoundTip::Seeded(seed_tip)),
+                Err(err) if matches!(err, Error::SyncRepoDamaged(_)) || err.interrupted() => {
+                    return Err(err);
+                }
                 Err(_) => {}
             }
         }
@@ -413,5 +451,5 @@ fn fetch_or_use_seeded(
             link.url_text()
         )));
     };
-    Ok(tip)
+    Ok(RoundTip::Fetched(tip))
 }

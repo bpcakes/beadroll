@@ -1,11 +1,11 @@
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use beadroll_core::board::{BOARD_FORMAT, BOARD_KIND_CURRENT, BoardManifest, board_store_id};
 use beadroll_git::{
-    Cancel, Deadline, EndpointCheck, ObjectFormat, Oid, display_remote_text,
-    verify_detached_endpoint,
+    Deadline, EndpointCheck, ObjectFormat, Oid, display_remote_text, verify_detached_endpoint,
 };
 use beadroll_store::{
     BoardBinding, BoardMeta, BoardStore, ForceMode, InstallOutcome, InstallRequest,
@@ -15,18 +15,19 @@ use beadroll_store::{
 
 use super::NoopBoardValidator;
 use super::init::{alias_choice, preflight_board_args};
-use super::merge::merge_board_segments;
+use super::merge::{BoardMergeAcc, merge_board_segments};
 use super::probe::{
-    init_bare_repo, mint_board_replica, probe_ls_remote, remote_replicas_in_listing,
-    reset_bare_repo, utc_now,
+    mint_board_replica, probe_ls_remote, remote_replicas_in_listing, reset_bare_repo, utc_now,
 };
 use super::pull::pull_board;
 use crate::error::Error;
 use crate::link::{
-    BoardManifestPolicy, Link, StagedBoardLinkSpec, SyncDirection, map_endpoint_error,
+    BoardManifestPolicy, Link, StagedBoardLinkSpec, SyncDirection, ensure_bare_repo,
+    init_bare_repo, map_endpoint_error,
 };
 
 const MAX_REATTACH_RETRIES: usize = 4;
+const REATTACH_VERIFY_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub struct BoardJoinRequest {
@@ -40,7 +41,6 @@ pub struct BoardJoinRequest {
     pub set_default: SetDefault,
     pub force: ForceMode,
     pub lock_deadline: Deadline,
-    pub cancel: Option<Arc<Cancel>>,
 }
 
 #[derive(Debug)]
@@ -51,6 +51,7 @@ pub struct BoardJoinOutcome {
     pub reattached: bool,
     pub pulled: i64,
     pub tip: Oid,
+    pub warnings: Vec<String>,
 }
 
 struct StagedJoinFetch {
@@ -150,7 +151,8 @@ fn fetch_and_merge_staged(
         endpoint: verified_endpoint.clone(),
         ssh_command: req.ssh_command.clone(),
     };
-    let merge = merge_board_segments(&mut link, &tip, &binding, &listing)?;
+    let mut merge_acc = BoardMergeAcc::default();
+    let merge = merge_board_segments(&mut link, &tip, &binding, &listing, &mut merge_acc)?;
     let meta = BoardMeta {
         last_sync: Some(utc_now(&settings.clock)),
         published_state: Some(merge.published_state),
@@ -160,11 +162,42 @@ fn fetch_and_merge_staged(
         manifest,
         binding,
         meta,
-        pulled: merge.pulled,
+        pulled: merge_acc.pulled,
         detected_format,
         verified_remote,
         verified_endpoint,
     })
+}
+
+fn verify_endpoint_in_retained_store(
+    settings: &Arc<Settings>,
+    dir: &str,
+    expected: &BoardBinding,
+    fetched: &StagedJoinFetch,
+    ssh_command: Option<&str>,
+    effective_deadline: Deadline,
+) -> Result<Option<Box<BoardBinding>>, Error> {
+    let cancel = settings.git.cancellation().map(Arc::as_ref);
+    let store = BoardStore::open(Arc::clone(settings), dir, &expected.generation)?;
+    let lock_deadline = effective_deadline.min(Deadline::after(REATTACH_VERIFY_LOCK_TIMEOUT));
+    let transport_lock = store.lock_transport(lock_deadline, cancel)?;
+    if transport_lock.binding() != expected {
+        return Ok(Some(Box::new(transport_lock.binding().clone())));
+    }
+    let sync_git = store.sync_git_dir();
+    ensure_bare_repo(&settings.git, &sync_git, expected.object_format)?;
+    let verified = verify_detached_endpoint(
+        &settings.git,
+        &sync_git,
+        OsStr::new(&fetched.verified_remote),
+        EndpointCheck::Pinned {
+            expected_endpoint: &fetched.verified_endpoint,
+        },
+        ssh_command.map(OsStr::new),
+    )
+    .map_err(map_endpoint_error)?;
+    let _ = verified.finish();
+    Ok(None)
 }
 
 fn reattach_on_join(
@@ -173,7 +206,9 @@ fn reattach_on_join(
     mut retained: Box<BoardBinding>,
     fetched: &StagedJoinFetch,
     req: &BoardJoinRequest,
+    effective_deadline: Deadline,
 ) -> Result<BoardJoinOutcome, Error> {
+    let cancel = settings.git.cancellation().map(Arc::as_ref);
     for _ in 0..MAX_REATTACH_RETRIES {
         verify_retained_identity(
             &retained,
@@ -181,6 +216,17 @@ fn reattach_on_join(
             &req.ref_name,
             fetched.detected_format,
         )?;
+        if let Some(updated) = verify_endpoint_in_retained_store(
+            settings,
+            dir,
+            &retained,
+            fetched,
+            req.ssh_command.as_deref(),
+            effective_deadline,
+        )? {
+            retained = updated;
+            continue;
+        }
         let endpoint_changed = retained.remote != fetched.verified_remote
             || retained.endpoint != fetched.verified_endpoint
             || retained.ssh_command != req.ssh_command;
@@ -188,7 +234,7 @@ fn reattach_on_join(
             remote: &fetched.verified_remote,
             endpoint: &fetched.verified_endpoint,
             ssh_command: req.ssh_command.as_deref(),
-            published_state: None,
+            published_state: fetched.meta.published_state.clone(),
             force_uncertain: req.force,
         });
         match beadroll_store::reattach_retained_store(
@@ -200,25 +246,37 @@ fn reattach_on_join(
                 alias: alias_choice(req.alias.as_deref(), &fetched.verified_remote),
                 alias_handle: req.alias_handle.clone(),
                 set_default: req.set_default,
-                deadline: req.lock_deadline,
-                cancel: req.cancel.as_deref(),
+                deadline: effective_deadline,
+                cancel,
             },
         )? {
             ReattachOutcome::Attached { store, alias } => {
-                let pulled = pull_board(
-                    &store,
-                    &mut NoopBoardValidator,
-                    req.lock_deadline,
-                    req.cancel.as_deref(),
-                )?;
-                return Ok(BoardJoinOutcome {
-                    store,
-                    alias,
-                    binding: pulled.binding,
-                    reattached: true,
-                    pulled: pulled.pulled,
-                    tip: pulled.tip,
-                });
+                return match pull_board(&store, &mut NoopBoardValidator, req.lock_deadline) {
+                    Ok(pulled) => Ok(BoardJoinOutcome {
+                        store,
+                        alias,
+                        binding: pulled.binding,
+                        reattached: true,
+                        pulled: pulled.pulled,
+                        tip: pulled.tip,
+                        warnings: Vec::new(),
+                    }),
+                    Err(err) => {
+                        let binding = store.initial_binding().clone();
+                        Ok(BoardJoinOutcome {
+                            store,
+                            alias: alias.clone(),
+                            binding,
+                            reattached: true,
+                            pulled: 0,
+                            tip: fetched.tip.clone(),
+                            warnings: vec![format!(
+                                "reattached board store under alias {alias:?}, but refreshing \
+                                 from remote failed: {err}"
+                            )],
+                        })
+                    }
+                };
             }
             ReattachOutcome::StaleBinding { observed } => {
                 retained = observed;
@@ -245,8 +303,11 @@ pub fn join_board(
         &expected_kind,
         req.alias.as_deref(),
         req.alias_handle.as_deref(),
+        req.ssh_command.as_deref(),
     )?;
-    let staged = StagedBoardDir::begin(&settings, req.lock_deadline, req.cancel.as_deref())?;
+    let effective_deadline = req.lock_deadline.min(settings.git.deadline());
+    let cancel = settings.git.cancellation().map(Arc::as_ref);
+    let staged = StagedBoardDir::begin(&settings, effective_deadline, cancel)?;
     let fetched = fetch_and_merge_staged(&settings, &staged, &req, expected_kind)?;
     let install = staged.install(
         Arc::clone(&settings),
@@ -256,8 +317,8 @@ pub fn join_board(
             alias: alias_choice(req.alias.as_deref(), &fetched.verified_remote),
             alias_handle: req.alias_handle.clone(),
             set_default: req.set_default,
-            deadline: req.lock_deadline,
-            cancel: req.cancel.as_deref(),
+            deadline: effective_deadline,
+            cancel,
         },
     )?;
     match install {
@@ -268,9 +329,10 @@ pub fn join_board(
             reattached: false,
             pulled: fetched.pulled,
             tip: fetched.tip,
+            warnings: Vec::new(),
         }),
         InstallOutcome::RetainedStoreExists { dir, binding } => {
-            reattach_on_join(&settings, &dir, binding, &fetched, &req)
+            reattach_on_join(&settings, &dir, binding, &fetched, &req, effective_deadline)
         }
     }
 }

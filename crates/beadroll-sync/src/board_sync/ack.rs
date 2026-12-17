@@ -41,15 +41,15 @@ pub(super) fn finish_unchanged<S>(
     Ok(BoardExchangeOutcome {
         publication: BoardPublication::Confirmed,
         tip,
-        pulled: acc.pulled,
+        pulled: acc.merge.pulled,
         pushed: 0,
         attempts: attempt,
-        progress: acc.progress,
-        forks: acc.forks,
+        progress: acc.merge.progress,
+        forks: acc.merge.forks,
         repacked: false,
         rebuilt: link.rebuilt.clone(),
         binding,
-        warnings: Vec::new(),
+        warnings: acc.warnings,
         state,
     })
 }
@@ -67,9 +67,8 @@ pub(super) fn finish_push_ok<S>(
         attempt,
     } = ctx;
     let _ = link.keep_published(&ready.commit_oid);
-    let mut warnings = Vec::new();
     if let Err(err) = acknowledge_push_ok(store, binding, &ready.commit_published) {
-        warnings.push(format!(
+        acc.warnings.push(format!(
             "push was accepted by remote, but updating local board metadata failed: {err}"
         ));
     }
@@ -90,15 +89,15 @@ pub(super) fn finish_push_ok<S>(
     Ok(RoundControl::Done(Box::new(BoardExchangeOutcome {
         publication: BoardPublication::Confirmed,
         tip: ready.commit_oid.clone(),
-        pulled: taken.pulled,
+        pulled: taken.merge.pulled,
         pushed: ready.pushed,
         attempts: attempt,
-        progress: taken.progress,
-        forks: taken.forks,
+        progress: taken.merge.progress,
+        forks: taken.merge.forks,
         repacked,
         rebuilt: link.rebuilt.clone(),
         binding: binding.clone(),
-        warnings,
+        warnings: taken.warnings,
         state,
     })))
 }
@@ -139,7 +138,7 @@ pub(super) fn clear_push_uncertain(
     let cleanup_deadline = Deadline::after(STEP4_CLEANUP_TIMEOUT);
     let ws_lock = store.lock_ws(cleanup_deadline, None)?;
     verify_binding_unchanged(ws_lock.binding(), binding)?;
-    if let Ok(Some(current)) = UncertainPush::read(store.dir())
+    if let Some(current) = UncertainPush::read(store.dir())?
         && current == *written
     {
         match restore_prior {
