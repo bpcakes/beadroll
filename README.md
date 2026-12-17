@@ -139,9 +139,10 @@ Extra text or issue IDs without `add` are errors.
 For recurring reports, give each problem a stable reference. For example,
 `bead create "Repair failing build" --external-ref ci:build --if-absent`
 returns the live issue with that exact reference, leaving it unchanged.
-The check and creation share the local store lock. Closed and deleted issues
-free the reference for reuse. On a match, `--json` includes `"existing": true`
-and `--silent` prints just the ID. A match never triggers a push.
+The check and creation share the local store lock. Settled closed and deleted
+issues free the reference for reuse, and `--if-absent` cannot be combined with
+`--status closed`. On a match, `--json` includes `"existing": true` and
+`--silent` prints just the ID. A match never triggers a push.
 
 Sync first to include other machines' work. If two machines file the same
 reference before exchanging changes, both issues survive. Subsequent
@@ -152,12 +153,14 @@ ID (`kind` is `duplicate_external_ref` in JSON, with `external_ref` and
 
 Use `bead duplicate ID --of CANON` to close ID and record that it duplicates
 CANON. Use `bead supersede OLD --with NEW` to close OLD and record that NEW
-supersedes OLD. Each command coordinates and publishes the non-blocking link
-and closure atomically, reports newly unblocked work, and uses the other
-issue's ID in the close reason unless you supply `-r REASON`. A foreign claim
-on the issue being closed requires `--force`; a claim on CANON or NEW is left
-intact. Closed CANON or NEW issues are allowed, and running on an already-closed
-issue records the link if it is missing.
+supersedes OLD. Each command coordinates online (requiring a reachable remote
+unless `--offline`), publishes the non-blocking link and closure atomically,
+reports newly unblocked work, and uses the other issue's ID in the close reason
+unless you supply `-r REASON`. A foreign claim on the issue being closed
+requires `--force`; a claim on CANON or NEW is left intact. Closed CANON or NEW
+issues are allowed, running on an already-closed issue records the link if it is
+missing, and with `--offline` a concurrent remote takeover can leave the link
+active while replay ignores the close.
 
 Label filters (`-l` / `--label` for AND, `--label-any` for OR, and
 `--exclude-label` to skip) work across `list`, `ready`, `search`, and

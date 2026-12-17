@@ -31,7 +31,7 @@ use super::publish::{
 };
 use super::{
     Context, Failure, IssueRef, Line, Lookup, Payload, Reply, Retryability, encodable, ended_by,
-    foreign_claim_details, need_tracker, refuse_foreign_claim, resolve_uid, text,
+    foreign_claim_details, holds_nothing, need_tracker, refuse_foreign_claim, resolve_uid, text,
 };
 
 pub(crate) struct TransitionArgs {
@@ -195,13 +195,12 @@ fn render(
     mut written: WrittenTransition,
     notes: Vec<String>,
 ) -> Reply {
-    let mut lines = answer(
-        &mut written.items,
-        &written.rows,
-        op.words(),
-        args.reason.as_deref(),
-        notes,
-    );
+    let reason = if written.plan.link.is_some() {
+        args.reason.as_deref().filter(|r| !holds_nothing(r))
+    } else {
+        args.reason.as_deref()
+    };
+    let mut lines = answer(&mut written.items, &written.rows, op.words(), reason, notes);
     if !written.plan.left.is_empty() {
         lines.insert(
             written.items.len(),

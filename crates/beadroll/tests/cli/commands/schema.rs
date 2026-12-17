@@ -138,11 +138,22 @@ fn schema_exposes_owner_guards_reclaim_modes_and_stale_threshold() {
     let sandbox = crate::sandbox();
     let schema = sandbox.cmd(["schema"]).expect_json();
     let args = |command: &str| &json_find(&schema["commands"], "name", command)["args"];
-    for name in ["takeover", "reclaim", "close", "reopen", "delete"] {
+    for name in [
+        "takeover",
+        "reclaim",
+        "close",
+        "duplicate",
+        "supersede",
+        "reopen",
+        "delete",
+    ] {
         let guard = json_find(args(name), "name", "expect_owner");
         assert_eq!(guard["type"].as_str(), Some("string"));
         assert_eq!(guard["required"], Json::Bool(false));
     }
+    let if_absent = json_find(args("create"), "name", "if_absent");
+    assert_eq!(if_absent["type"].as_str(), Some("boolean"));
+    assert_eq!(if_absent["requires"].as_str(), Some("external_ref"));
     let reclaim = args("reclaim");
     assert_eq!(
         json_find(reclaim, "name", "reason")["required"],

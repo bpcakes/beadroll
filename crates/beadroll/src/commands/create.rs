@@ -8,6 +8,7 @@ use beadroll_core::op::OpName;
 use beadroll_core::query::blocking;
 use beadroll_core::state::{Issue, State, Target};
 use beadroll_core::view::Detail;
+use beadroll_store::view_after_write;
 use beadroll_sync::{NetworkMode, Tx, writing_spent};
 
 use super::publish::{VerifySpec, publish_and_verify};
@@ -39,7 +40,13 @@ struct CreatedDetail {
 
 enum Creation {
     New(Box<WrittenIssue>),
-    Existing(Reply),
+    Existing(ExistingIssue),
+}
+
+struct ExistingIssue {
+    uid: EventId,
+    id: String,
+    title: String,
 }
 
 struct WrittenIssue {
@@ -143,9 +150,9 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Reply, Fail
     let refs = parse_refs(args)?;
     let (creation, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
         if let Some(key) = reference.as_deref()
-            && let Some(reply) = existing(tx, key, args, ctx.output)?
+            && let Some(found) = existing(tx, key)?
         {
-            return Ok(Creation::Existing(reply));
+            return Ok(Creation::Existing(found));
         }
         write_issue(tx, args, &refs, &fields)
             .map(Box::new)
@@ -153,7 +160,7 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Reply, Fail
     })?;
     let written = match creation {
         Creation::New(written) => *written,
-        Creation::Existing(reply) => return Ok(reply.wrote_in(spent)),
+        Creation::Existing(found) => return existing_reply(ctx, args, found, spent),
     };
     if refs.parent.is_none() {
         return Ok(answer(args, written.shown, None).wrote_in(spent));
@@ -180,12 +187,7 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Reply, Fail
     outcome.after_its_publish(ctx.ws, warning.as_deref())
 }
 
-fn existing(
-    tx: &mut Tx<'_>,
-    key: &str,
-    args: &CreateArgs,
-    output: OutputMode,
-) -> Result<Option<Reply>, Failure> {
+fn existing(tx: &mut Tx<'_>, key: &str) -> Result<Option<ExistingIssue>, Failure> {
     let st = tx.state()?;
     need_tracker(st)?;
     let mut found: Option<&Issue> = None;
@@ -197,28 +199,44 @@ fn existing(
             found = Some(issue);
         }
     }
-    let Some(issue) = found else {
-        return Ok(None);
-    };
-    let id = issue.key().to_owned();
+    Ok(found.map(|issue| ExistingIssue {
+        uid: issue.uid(),
+        id: issue.key().to_owned(),
+        title: issue.title().to_owned(),
+    }))
+}
+
+fn existing_reply(
+    ctx: &Context<'_>,
+    args: &CreateArgs,
+    found: ExistingIssue,
+    spent: beadroll_sync::Spent,
+) -> Result<Reply, Failure> {
     let line = if args.silent {
-        id.clone()
+        found.id.clone()
     } else {
-        format!("Returning existing issue {id}: {}", issue.title())
+        format!("Returning existing issue {}: {}", found.id, found.title)
     };
-    let fields = if output == OutputMode::Json && !args.silent {
-        let uid = issue.uid();
-        shown(tx.hydrate([uid])?, uid)?.detail.into_fields()
-    } else {
-        Fields::new().with("id", id)
-    };
-    let result = fields.with("existing", true).into_value();
-    let reply = Reply::new(result, vec![line]);
-    Ok(Some(if args.silent {
+    if ctx.output == OutputMode::Json && !args.silent {
+        drop(spent);
+        let st = view_after_write(ctx.ws, None, &[found.uid])?;
+        let result = shown(&st, found.uid)?
+            .detail
+            .into_fields()
+            .with("existing", true)
+            .into_value();
+        return Ok(Reply::new(result, vec![line]).answered_from(st));
+    }
+    let result = Fields::new()
+        .with("id", found.id)
+        .with("existing", true)
+        .into_value();
+    let reply = Reply::new(result, vec![line]).wrote_in(spent);
+    Ok(if args.silent {
         reply.first_line_alone()
     } else {
         reply
-    }))
+    })
 }
 
 fn answer(args: &CreateArgs, shown: CreatedDetail, warning: Option<String>) -> Reply {

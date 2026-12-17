@@ -239,3 +239,24 @@ fn conditional_create_and_lint_fail_when_an_accepted_attempt_cannot_be_read() {
     }
     assert_eq!(a.info()["events"], before);
 }
+
+#[test]
+fn existing_reference_json_includes_unconfirmed_pending_attempts() {
+    let (_sandbox, a) = crate::rust_only_tracker("unconfirmed-hit");
+    let id = a.create_with("held", &["--external-ref", "ci:pending", "--if-absent"]);
+    a.cmd(["claim", &id])
+        .failpoints("ownership.before-publish=exit(98)")
+        .run()
+        .assert_exit(98);
+    let shown = a.show(&id);
+    assert_eq!(shown["unconfirmed"].as_array().map(<[_]>::len), Some(1));
+    let hit = a.expect_json([
+        "create",
+        "again",
+        "--external-ref",
+        "ci:pending",
+        "--if-absent",
+    ]);
+    assert_eq!(hit["existing"], json!(true));
+    assert_eq!(hit["unconfirmed"], shown["unconfirmed"]);
+}

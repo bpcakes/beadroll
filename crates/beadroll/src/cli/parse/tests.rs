@@ -284,6 +284,8 @@ fn by_uid_is_accepted_on_every_issue_command_and_refused_elsewhere() {
         &["release", "--by-uid", uid],
         &["takeover", "--by-uid", uid, "-r", "why"],
         &["close", "--by-uid", uid],
+        &["duplicate", "--by-uid", uid, "--of", uid],
+        &["supersede", "--by-uid", uid, "--with", uid],
         &["reopen", "--by-uid", uid],
         &["delete", "--by-uid", uid],
         &["show", "--by-uid", uid],

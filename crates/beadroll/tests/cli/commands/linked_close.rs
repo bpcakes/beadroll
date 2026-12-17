@@ -3,7 +3,9 @@ use beadroll_test_support::events::Event;
 use beadroll_test_support::{git, json, json_ids};
 
 use super::fixtures::{attempt_path, count, local_tracker, ops};
-use crate::fixtures::{crash_after_push, pending_receipts, plant_ascii_journal};
+use crate::fixtures::{
+    crash_after_push, pending_receipts, plant_ascii_journal, plant_comment_cycle,
+};
 
 const COMMANDS: [(&str, &str, &str); 2] = [
     ("duplicate", "--of", "duplicates"),
@@ -118,29 +120,32 @@ fn invalid_links_refuse_the_whole_transaction_and_parse_target_uid_upfront() {
 }
 
 #[test]
-fn already_closed_prelinked_closed_target_empty_reason_and_reverse_link_behave_cleanly() {
+fn already_closed_prelinked_closed_target_blank_reason_and_cycles_behave_cleanly() {
     let (_sandbox, a) = crate::tracker("edges");
+    let plain = a.create("plain");
+    a.bead(["close", &plain, "-r", "   "]);
+    assert_eq!(a.show(&plain)["close_reason"].as_str(), Some("   "));
     for (command, option, kind) in COMMANDS {
-        // Already closed without the link: records the missing link cleanly.
         let closed_first = a.create("closed first");
         let canon = a.create("canon");
+        let third = a.create("third");
         a.bead(["close", &closed_first]);
         let before = a.info()["events"].as_i64().unwrap();
         let linked = a.expect_json([command, &closed_first, option, &canon]);
         assert_eq!(linked[0]["unchanged"].as_str(), Some("already closed"));
         assert_eq!(linked[0]["link"]["type"].as_str(), Some(kind));
         assert_eq!(a.info()["events"].as_i64(), Some(before + 1));
-        // Second call is now a pure no-op.
-        let retry = a.expect_json([command, &closed_first, option, &canon]);
-        assert_eq!(retry[0]["unchanged"].as_str(), Some("already closed"));
-        assert!(retry[0].get("link").is_none());
+        let retry = a.run([command, &closed_first, option, &canon, "-r", "   "]);
+        assert!(!retry.assert_ok().stdout.contains("not recorded"));
         assert_eq!(a.info()["events"].as_i64(), Some(before + 1));
-        // Reverse same-kind link is rejected.
         a.run_json([command, &canon, option, &closed_first])
             .assert_exit(1)
             .assert_error_code("VALIDATION");
+        a.bead([command, &canon, option, &third]);
+        a.run_json([command, &third, option, &closed_first])
+            .assert_exit(1)
+            .assert_error_code("VALIDATION");
 
-        // Pre-existing link on an open issue skips redundant dep_add, and empty -r falls back.
         let prelinked = a.create("prelinked");
         let closed_target = a.create("closed target");
         a.bead(["close", &closed_target]);
@@ -167,7 +172,6 @@ fn already_closed_prelinked_closed_target_empty_reason_and_reverse_link_behave_c
             a.show(&prelinked)["close_reason"].as_str(),
             Some(default_reason.as_str())
         );
-        // Whitespace-only -r also falls back to default reason.
         let ws = a.create("ws");
         a.bead([command, &ws, option, &closed_target, "-r", "   "]);
         assert_eq!(
@@ -226,6 +230,30 @@ fn linked_close_guards_foreign_claims_and_recognizes_both_events_on_retry() {
 }
 
 #[test]
+fn unguarded_linked_close_keeps_receipt_until_answer_delivery() {
+    let (sandbox, a) = crate::rust_only_tracker("a");
+    let b = crate::rust_only(&sandbox, "b");
+    b.sync();
+    let old = a.create("old");
+    let canon = a.create("canon");
+    let args = ["duplicate", &old, "--of", &canon, "--force"];
+    a.cmd(args)
+        .failpoints("view.before-load-pending=exit(97)")
+        .run()
+        .assert_exit(97);
+    assert_eq!(pending_receipts(&a).len(), 1);
+    b.sync();
+    b.bead(["reopen", &old, "-r", "reopened"]);
+    b.bead(["claim", &old, "--actor", "bob"]);
+    let retry = a.expect_json(args);
+    assert!(retry[0].get("link").is_some());
+    assert!(pending_receipts(&a).is_empty());
+    assert_eq!(a.show(&old)["status"].as_str(), Some("in_progress"));
+    assert_eq!(a.show(&old)["claim"]["owner"].as_str(), Some("bob"));
+    assert_eq!(count(&ops(&a, &old), "close"), 1);
+}
+
+#[test]
 fn foreign_claim_on_the_other_issue_does_not_block_and_survives_the_link() {
     let (_sandbox, a) = crate::tracker("other");
     let other = a.create("other");
@@ -240,15 +268,14 @@ fn foreign_claim_on_the_other_issue_does_not_block_and_survives_the_link() {
 }
 
 #[test]
-fn remote_takeover_blocks_online_linked_close_without_leaving_an_orphaned_link() {
-    let (_sandbox, a, b) = crate::tracker_with_new_peer();
+fn remote_takeover_and_unreachable_remote_block_online_linked_close() {
+    let (sandbox, a, b) = crate::tracker_with_new_peer();
     b.sync();
     for (command, option, _) in COMMANDS {
         let old = a.create("old");
         let other = a.create("other");
         a.bead(["claim", &old, "--actor", "alice"]);
         b.bead(["takeover", &old, "-r", "resuming", "--actor", "bob"]);
-        // Machine A has not synced yet and runs online without --expect-owner.
         a.run_json([command, &old, option, &other, "--actor", "alice"])
             .assert_exit(1)
             .assert_error_code("CLAIMED_BY_OTHER");
@@ -257,84 +284,69 @@ fn remote_takeover_blocks_online_linked_close_without_leaving_an_orphaned_link()
         let from = if command == "duplicate" { &old } else { &other };
         assert_eq!(count(&ops(&a, from), "dep_add"), 0);
     }
+    let missing_remote = sandbox.root().join("missing.git");
+    let old = a.create("offline-target");
+    let other = a.create("other-target");
+    a.run_json([
+        "duplicate",
+        &old,
+        "--of",
+        &other,
+        "--remote",
+        missing_remote.to_str().unwrap(),
+    ])
+    .assert_exit(1)
+    .assert_error_code("REMOTE_UNREACHABLE");
+    assert_eq!(a.show(&old)["status"].as_str(), Some("open"));
 }
 
 #[test]
-fn receipt_recovery_rejects_mismatched_dep_target_or_type_and_keeps_receipt() {
+fn receipt_recovery_validates_dep_target_and_type_against_real_causal_past() {
     let (_sandbox, a) = crate::rust_only_tracker("mismatch");
     let old = a.create("old");
     let canon = a.create("canon");
     let wrong = a.create("wrong");
-    let old_uid = a.show(&old)["uid"].as_str().unwrap().to_owned();
     let canon_uid = a.show(&canon)["uid"].as_str().unwrap().to_owned();
     let wrong_uid = a.show(&wrong)["uid"].as_str().unwrap().to_owned();
     let args = ["duplicate", &old, "--of", &canon];
-    let crashed = a
-        .cmd(args)
+    a.cmd(args)
         .failpoints("ownership.before-publish=exit(98)")
-        .run();
-    crashed.assert_exit(98);
+        .run()
+        .assert_exit(98);
     let [receipt] = pending_receipts(&a).try_into().expect("one receipt");
+    let pending = receipt.with_extension("json");
+    let original = std::fs::read_to_string(&pending).unwrap();
+    let lines: Vec<&str> = original.lines().collect();
+    assert_eq!(lines.len(), 2);
     let first_id = receipt.file_stem().unwrap().to_str().unwrap().to_owned();
-    let second_id = uuid7(&Clock::system()).to_string();
-    std::fs::remove_file(receipt.with_extension("json")).unwrap();
+    std::fs::remove_file(&pending).unwrap();
     let attempt = attempt_path(&a, &first_id);
     std::fs::create_dir_all(attempt.parent().unwrap()).unwrap();
-    for (bad_to, bad_type) in [
-        (wrong_uid.as_str(), "duplicates"),
-        (canon_uid.as_str(), "blocks"),
+    for (from, to) in [
+        (canon_uid.as_str(), wrong_uid.as_str()),
+        ("\"duplicates\"", "\"blocks\""),
     ] {
-        let dep = Event::new(&first_id, "dep_add")
-            .issue(&old_uid)
-            .replica(&a.id())
-            .actor(json!({"agent": "codex", "thread": (a.default_thread())}))
-            .data(json!({"to": bad_to, "type": bad_type}))
-            .json();
-        let close = Event::new(&second_id, "close")
-            .issue(&old_uid)
-            .replica(&a.id())
-            .actor(json!({"agent": "codex", "thread": (a.default_thread())}))
-            .deps(&[first_id.as_str()])
-            .data(json!({"reason": "wrong"}))
-            .json();
-        std::fs::write(
-            &attempt,
-            beadroll_store::encode_events([dep, close]).unwrap(),
-        )
-        .unwrap();
+        assert!(lines[0].contains(from));
+        let mutated = format!("{}\n{}\n", lines[0].replacen(from, to, 1), lines[1]);
+        std::fs::write(&attempt, mutated).unwrap();
         a.run_json(args)
             .assert_exit(1)
             .assert_error_code("UNRESOLVED");
         assert!(receipt.exists());
     }
+    std::fs::write(&attempt, &original).unwrap();
+    let recovered = a.expect_json(args);
+    assert_eq!(recovered[0]["status"].as_str(), Some("closed"));
+    assert_eq!(
+        recovered[0]["link"]["depends_on_id"].as_str(),
+        Some(canon.as_str())
+    );
+    assert!(!receipt.exists());
 }
 
 #[test]
-fn offline_linked_close_writes_an_atomic_attempt_not_a_torn_segment_append() {
-    let (_sandbox, a) = crate::rust_only_tracker("atomic-attempt");
-    let old = a.create("old");
-    let other = a.create("other");
-    let long_reason = "x".repeat(400);
-    let closed = a
-        .cmd([
-            "duplicate",
-            &old,
-            "--of",
-            &other,
-            "-r",
-            &long_reason,
-            "--offline",
-        ])
-        .failpoints("append.mid=torn-sigkill")
-        .expect_json();
-    assert_eq!(closed[0]["status"].as_str(), Some("closed"));
-    assert_eq!(closed[0]["link"]["type"].as_str(), Some("duplicates"));
-    assert_eq!(a.show(&old)["status"].as_str(), Some("closed"));
-}
-
-#[test]
-fn offline_linked_close_fails_when_an_accepted_attempt_cannot_be_read() {
-    let (_sandbox, a) = crate::rust_only_tracker("strict-close");
+fn offline_linked_close_is_atomic_strict_and_reports_waiting_or_superseded() {
+    let (_sandbox, a) = crate::rust_only_tracker("offline-edges");
     let old = a.create("old");
     let other = a.create("other");
     a.bead(["claim", &old, "--actor", "holder"]);
@@ -350,13 +362,44 @@ fn offline_linked_close_fails_when_an_accepted_attempt_cannot_be_read() {
             .assert_error_code("IO");
     }
     assert_eq!(a.show(&old)["status"].as_str(), Some("in_progress"));
-}
 
-#[test]
-fn waiting_causal_head_reports_linked_close_as_waiting_without_claiming_an_active_link() {
-    let (_sandbox, a) = local_tracker("waiting");
-    let old = a.create("old");
-    let other = a.create("other");
+    let atomic = a.create("atomic");
+    let long_reason = "x".repeat(400);
+    let closed = a
+        .cmd([
+            "duplicate",
+            &atomic,
+            "--of",
+            &other,
+            "-r",
+            &long_reason,
+            "--offline",
+        ])
+        .failpoints("append.mid=torn-sigkill")
+        .expect_json();
+    assert_eq!(closed[0]["status"].as_str(), Some("closed"));
+    assert_eq!(closed[0]["link"]["type"].as_str(), Some("duplicates"));
+
+    let stale = a.create("stale");
+    a.bead(["claim", &stale]);
+    let claim_id = a.show(&stale)["claim"]["id"].as_str().unwrap().to_owned();
+    let stale_uid = a.show(&stale)["uid"].as_str().unwrap().to_owned();
+    plant_comment_cycle(&a, &stale_uid, &claim_id);
+    a.cmd(["comments", "add", &other, "anchor", "--offline"])
+        .failpoints("clock@always=offset(-2d)")
+        .run()
+        .assert_ok();
+    let ignored = a
+        .cmd(["duplicate", &stale, "--of", &other, "--offline", "--json"])
+        .failpoints("clock@always=offset(-1d)")
+        .run()
+        .assert_json();
+    assert_eq!(ignored[0]["status"].as_str(), Some("in_progress"));
+    assert!(ignored[0]["superseded"].as_str().is_some(), "{ignored:?}");
+
+    let (_wait_sandbox, w) = local_tracker("waiting");
+    let wait_old = w.create("old");
+    let wait_other = w.create("other");
     let id = uuid7(&Clock::system()).to_string();
     let missing = uuid7(&Clock::system()).to_string();
     let waiting = Event::new(&id, "create")
@@ -365,8 +408,8 @@ fn waiting_causal_head_reports_linked_close_as_waiting_without_claiming_an_activ
         .deps(&[missing.as_str()])
         .data(json!({"key": "ex-wait", "fields": {"title": "waiting"}}))
         .json();
-    plant_ascii_journal(&a, "feedface", &[waiting]);
-    let result = a.expect_json(["duplicate", &old, "--of", &other, "--offline"]);
+    plant_ascii_journal(&w, "feedface", &[waiting]);
+    let result = w.expect_json(["duplicate", &wait_old, "--of", &wait_other, "--offline"]);
     assert_eq!(result[0]["waiting"], json!(true));
     assert!(result[0].get("link").is_none());
     assert_eq!(result[0]["status"].as_str(), Some("open"));

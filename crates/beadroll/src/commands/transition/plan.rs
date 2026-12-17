@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ffi::OsString;
 
 use beadroll_core::code::Code;
@@ -82,10 +83,14 @@ impl ParsedLink {
             LinkKind::Duplicate => (closing, other, "duplicates", "Duplicate of"),
             LinkKind::Supersede => (other, closing, "supersedes", "Superseded by"),
         };
-        if to.deps().contains(&Target::Id(from.uid()), kind) {
+        if reaches_by_kind(st, to.uid(), from.uid(), kind) {
             return Err(Failure::new(
                 Code::Validation,
-                format!("{} already {kind} {}", to.key(), from.key()),
+                format!(
+                    "linking {} {kind} {} would create a cycle",
+                    from.key(),
+                    to.key()
+                ),
             ));
         }
         let emit = if from.deps().contains(&Target::Id(to.uid()), kind) {
@@ -105,13 +110,42 @@ impl ParsedLink {
 
 impl Plan {
     pub(super) fn ending(&self, args: &TransitionArgs, claim: Option<EventId>) -> Payload {
-        let reason = args
-            .reason
-            .as_deref()
-            .filter(|reason| !holds_nothing(reason))
-            .or_else(|| self.link.as_ref().map(|link| link.reason.as_os_str()));
+        let reason = match &self.link {
+            Some(link) => args
+                .reason
+                .as_deref()
+                .filter(|reason| !holds_nothing(reason))
+                .or(Some(link.reason.as_os_str())),
+            None => args.reason.as_deref(),
+        };
         Payload::ending(reason, claim)
     }
+}
+
+fn reaches_by_kind(st: &State, start: EventId, target: EventId, kind: &str) -> bool {
+    let mut seen = HashSet::new();
+    let mut stack = vec![start];
+    while let Some(uid) = stack.pop() {
+        if !seen.insert(uid) {
+            continue;
+        }
+        let Some(issue) = st.issue(uid) else {
+            continue;
+        };
+        for edge in issue.deps().keys() {
+            if edge.kind() != kind {
+                continue;
+            }
+            let Some(next) = edge.to().id() else {
+                continue;
+            };
+            if next == target {
+                return true;
+            }
+            stack.push(next);
+        }
+    }
+    false
 }
 
 pub(super) fn plan(
