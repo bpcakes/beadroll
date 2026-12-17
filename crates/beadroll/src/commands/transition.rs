@@ -21,9 +21,11 @@ use beadroll_sync::{NetworkMode, Tx, writing_spent};
 use self::feedback::{
     append_close_feedback, apply_close_feedback, finalize_close_feedback, has_close_candidates,
 };
-pub(crate) use self::plan::CloseLink;
+pub(crate) use self::plan::{CloseLink, LinkKind};
 use self::plan::{Plan, plan};
-use self::render::{RowState, TransitionItem, TransitionWords, answer, items_of, left_as_they_are};
+use self::render::{
+    LinkDisplay, RowState, TransitionItem, TransitionWords, answer, items_of, left_as_they_are,
+};
 use super::publish::{
     TrackedEmit, Verification, VerifySpec, publish_and_verify, stale_note, status_conflict_note,
 };
@@ -49,6 +51,7 @@ struct WrittenTransition {
     items: Vec<TransitionItem>,
     ended: bool,
     tracked: Vec<TrackedEmit>,
+    emitted_events: Vec<EventId>,
     changed: Vec<EventId>,
     rows: Vec<RowState>,
     plan: Plan,
@@ -124,12 +127,15 @@ pub(crate) fn transition(
     args: &TransitionArgs,
 ) -> Result<Reply, Failure> {
     let targets = args.lookup.parse_all(&args.ids)?;
+    let link = args
+        .link
+        .as_ref()
+        .map(|link| link.parse(args.lookup))
+        .transpose()?;
     let expected = args.expect_owner.as_deref().map(text).transpose()?;
     let words = op.words();
-    if let Some(owner) = expected.as_deref()
-        && args.network == NetworkMode::Online
-    {
-        return guarded::transition(ctx, op, args, &targets, owner);
+    if link.is_some() || (expected.is_some() && args.network == NetworkMode::Online) {
+        return guarded::transition(ctx, op, args, &targets, link.as_ref(), expected.as_deref());
     }
     let (mut written, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
         write_transition(tx, ctx, op, args, &targets, expected.as_deref())
@@ -148,7 +154,7 @@ pub(crate) fn transition(
             publish_and_verify(ctx.ws, args.network, args.remote.as_deref(), spent, &spec)?;
         let warning = verified.warning().map(str::to_owned);
         if let Some(st) = &verified.reloaded {
-            written.items = items_of(st, &written.plan)?;
+            written.items = items_of(st, &written.plan, LinkDisplay::Omit)?;
             refresh_rows(st, &mut written, words.status);
         }
         collect_verify_notes(op, words, &mut written, &verified.checks, &mut notes);
@@ -268,7 +274,7 @@ fn write_transition(
     let me = ctx.actor.label(tx.replica());
     let st = tx.state()?;
     need_tracker(st)?;
-    let mut plan = plan(st, targets, args)?;
+    let mut plan = plan(st, targets, None, args)?;
     if let Some(owner) = expected {
         guarded::check_owners(st, &plan, owner)?;
     }
@@ -284,11 +290,6 @@ fn write_transition(
     } else {
         None
     };
-    if !args.force
-        && let Some(link) = &plan.link
-    {
-        refuse_foreign_claim(resolve_uid(st, link.other)?, &me)?;
-    }
     if args.recursive && !args.force {
         let subtree: Vec<EventId> = plan.issues.iter().chain(&plan.left).copied().collect();
         refuse_claimed(st, &subtree, &me)?;
@@ -314,9 +315,6 @@ fn write_transition(
         }
         match decide(tx.state()?, uid, op, &plan, args, &me, &mut decided) {
             Ok(Some(data)) => {
-                if let Some(link) = &plan.link {
-                    tx.emit(OpName::DepAdd, Some(link.from), link.data(), None)?;
-                }
                 unwritten.insert(uid);
                 events.push((uid, data));
             }
@@ -343,11 +341,12 @@ fn write_transition(
         .filter_map(|(uid, &row)| (row == RowState::Changed).then_some(uid))
         .collect();
     let tracked = decided.tracked();
-    let items = items_of(after_st, &plan)?;
+    let items = items_of(after_st, &plan, LinkDisplay::Omit)?;
     Ok(WrittenTransition {
         items,
         ended: decided.ended,
         tracked,
+        emitted_events: Vec::new(),
         changed,
         rows: decided.rows,
         plan,

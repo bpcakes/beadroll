@@ -4,14 +4,40 @@ use beadroll_core::code::Code;
 use beadroll_core::event::status;
 use beadroll_core::id::EventId;
 use beadroll_core::json::Object;
-use beadroll_core::state::{Issue, State};
+use beadroll_core::state::{Issue, State, Target};
 
 use super::{Failure, IssueRef, Lookup, Payload, TransitionArgs, already};
-use crate::commands::edge_data;
+use crate::commands::{edge_data, holds_nothing};
 
-pub(crate) enum CloseLink {
-    DuplicateOf(OsString),
-    SupersededBy(OsString),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinkKind {
+    Duplicate,
+    Supersede,
+}
+
+pub(crate) struct CloseLink {
+    pub(crate) kind: LinkKind,
+    pub(crate) target: OsString,
+}
+
+impl CloseLink {
+    pub(super) fn parse(&self, lookup: Lookup) -> Result<ParsedLink, Failure> {
+        Ok(ParsedLink {
+            kind: self.kind,
+            target: lookup.parse(&self.target)?,
+        })
+    }
+}
+
+pub(super) struct ParsedLink {
+    kind: LinkKind,
+    target: IssueRef,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LinkWrite {
+    Emit,
+    AlreadyLinked,
 }
 
 pub(super) struct Plan {
@@ -22,10 +48,10 @@ pub(super) struct Plan {
 }
 
 pub(super) struct PlannedLink {
-    pub(super) other: EventId,
     pub(super) from: EventId,
     pub(super) to: EventId,
     pub(super) kind: &'static str,
+    pub(super) emit: LinkWrite,
     reason: OsString,
 }
 
@@ -35,12 +61,9 @@ impl PlannedLink {
     }
 }
 
-impl CloseLink {
-    fn resolve(&self, st: &State, closing: &Issue, lookup: Lookup) -> Result<PlannedLink, Failure> {
-        let raw = match self {
-            Self::DuplicateOf(id) | Self::SupersededBy(id) => id,
-        };
-        let other = lookup.parse(raw)?.resolve(st)?;
+impl ParsedLink {
+    fn resolve(&self, st: &State, closing: &Issue) -> Result<PlannedLink, Failure> {
+        let other = self.target.resolve(st)?;
         if closing.uid() == other.uid() {
             return Err(Failure::new(
                 Code::Validation,
@@ -55,15 +78,26 @@ impl CloseLink {
                 ));
             }
         }
-        let (from, to, kind, reason) = match self {
-            Self::DuplicateOf(_) => (closing, other, "duplicates", "Duplicate of"),
-            Self::SupersededBy(_) => (other, closing, "supersedes", "Superseded by"),
+        let (from, to, kind, reason) = match self.kind {
+            LinkKind::Duplicate => (closing, other, "duplicates", "Duplicate of"),
+            LinkKind::Supersede => (other, closing, "supersedes", "Superseded by"),
+        };
+        if to.deps().contains(&Target::Id(from.uid()), kind) {
+            return Err(Failure::new(
+                Code::Validation,
+                format!("{} already {kind} {}", to.key(), from.key()),
+            ));
+        }
+        let emit = if from.deps().contains(&Target::Id(to.uid()), kind) {
+            LinkWrite::AlreadyLinked
+        } else {
+            LinkWrite::Emit
         };
         Ok(PlannedLink {
-            other: other.uid(),
             from: from.uid(),
             to: to.uid(),
             kind,
+            emit,
             reason: format!("{reason} {}", other.key()).into(),
         })
     }
@@ -74,6 +108,7 @@ impl Plan {
         let reason = args
             .reason
             .as_deref()
+            .filter(|reason| !holds_nothing(reason))
             .or_else(|| self.link.as_ref().map(|link| link.reason.as_os_str()));
         Payload::ending(reason, claim)
     }
@@ -82,6 +117,7 @@ impl Plan {
 pub(super) fn plan(
     st: &State,
     targets: &[IssueRef],
+    link: Option<&ParsedLink>,
     args: &TransitionArgs,
 ) -> Result<Plan, Failure> {
     let mut plan = Plan {
@@ -90,16 +126,13 @@ pub(super) fn plan(
         unknown: None,
         link: None,
     };
-    if let Some(link) = &args.link {
+    if let Some(link) = link {
         let [target] = targets else {
             return Err(Failure::new(Code::Usage, "name one issue to close"));
         };
         let closing = target.resolve(st)?;
         plan.issues.push(closing.uid());
-        let edge = link.resolve(st, closing, args.lookup)?;
-        if !already(st, closing, status::CLOSED) {
-            plan.link = Some(edge);
-        }
+        plan.link = Some(link.resolve(st, closing)?);
         return Ok(plan);
     }
     if !args.recursive {

@@ -4,6 +4,7 @@ use beadroll_core::event::status;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::label::{labels_for_dimensions, multi_value_dimensions_scoped};
 use beadroll_core::state::Issue;
+use beadroll_core::text::repr_str;
 
 use super::super::select::{acceptance_candidates, external_ref, lacks_acceptance};
 use super::super::{Context, Failure, Reply};
@@ -123,7 +124,8 @@ pub(crate) fn lint(ctx: &Context<'_>) -> Result<Reply, Failure> {
         if let [first, rest @ ..] = issues.as_slice() {
             for issue in rest {
                 let problem = format!(
-                    "duplicate external_ref {key:?}, also used by {}",
+                    "duplicate external_ref {}, also used by {}",
+                    repr_str(key),
                     first.key()
                 );
                 findings.push(LintFinding {

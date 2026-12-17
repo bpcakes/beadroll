@@ -197,15 +197,26 @@ pub(super) fn create_args(ns: &Namespace) -> commands::CreateArgs {
     }
 }
 
-pub(super) fn transition_args(ns: &Namespace) -> Result<commands::TransitionArgs, WriteError> {
+pub(super) fn transition_args(
+    ns: &Namespace,
+    link_kind: Option<commands::LinkKind>,
+) -> Result<commands::TransitionArgs, WriteError> {
+    let (ids, link) = match link_kind {
+        Some(kind) => {
+            let opt = match kind {
+                commands::LinkKind::Duplicate => "of",
+                commands::LinkKind::Supersede => "with",
+            };
+            (
+                owned(ns, "id").into_iter().collect(),
+                owned(ns, opt).map(|target| commands::CloseLink { kind, target }),
+            )
+        }
+        None => (ns.texts("ids").to_vec(), None),
+    };
     Ok(commands::TransitionArgs {
-        ids: owned(ns, "id")
-            .into_iter()
-            .chain(ns.texts("ids").iter().cloned())
-            .collect(),
-        link: owned(ns, "of")
-            .map(commands::CloseLink::DuplicateOf)
-            .or_else(|| owned(ns, "with").map(commands::CloseLink::SupersededBy)),
+        ids,
+        link,
         reason: owned(ns, "reason"),
         expect_owner: owned(ns, "expect_owner"),
         asked: ns.asked()?,

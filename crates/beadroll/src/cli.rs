@@ -178,8 +178,16 @@ fn run_command(
             }
             let settings = with_tempdir(settings)?;
             let mut ws = find_workspace(&settings)?;
-            // Skipping an unreadable release could make a departed owner look current.
-            if command == WorkspaceCommand::Reclaim || ns.text("expect_owner").is_some() {
+            // Skipping an unreadable attempt could hide a departed owner, foreign claim, or external_ref.
+            if matches!(
+                command,
+                WorkspaceCommand::Reclaim
+                    | WorkspaceCommand::Duplicate
+                    | WorkspaceCommand::Supersede
+                    | WorkspaceCommand::Lint
+            ) || (command == WorkspaceCommand::Create && ns.flag("if_absent"))
+                || ns.text("expect_owner").is_some()
+            {
                 ws.require_readable_attempts();
             }
             let actor = actor(&settings, globals.actor.as_deref(), ns.spec.id)?;
@@ -363,14 +371,24 @@ fn dispatch(
         WorkspaceCommand::Create => commands::create(ctx, &create_args(ns))?,
         WorkspaceCommand::Update => commands::update(ctx, &update_args(ns)?)?,
         WorkspaceCommand::SetState => commands::set_state(ctx, &set_state_args(ns))?,
-        WorkspaceCommand::Close | WorkspaceCommand::Duplicate | WorkspaceCommand::Supersede => {
-            commands::transition(ctx, Transition::Close, &transition_args(ns)?)?
+        WorkspaceCommand::Close => {
+            commands::transition(ctx, Transition::Close, &transition_args(ns, None)?)?
         }
+        WorkspaceCommand::Duplicate => commands::transition(
+            ctx,
+            Transition::Close,
+            &transition_args(ns, Some(commands::LinkKind::Duplicate))?,
+        )?,
+        WorkspaceCommand::Supersede => commands::transition(
+            ctx,
+            Transition::Close,
+            &transition_args(ns, Some(commands::LinkKind::Supersede))?,
+        )?,
         WorkspaceCommand::Reopen => {
-            commands::transition(ctx, Transition::Reopen, &transition_args(ns)?)?
+            commands::transition(ctx, Transition::Reopen, &transition_args(ns, None)?)?
         }
         WorkspaceCommand::Delete => {
-            commands::transition(ctx, Transition::Delete, &transition_args(ns)?)?
+            commands::transition(ctx, Transition::Delete, &transition_args(ns, None)?)?
         }
         WorkspaceCommand::Show => commands::show(ctx, &show_args(ns))?,
         WorkspaceCommand::Context => commands::context(ctx, &context_args(ns))?,

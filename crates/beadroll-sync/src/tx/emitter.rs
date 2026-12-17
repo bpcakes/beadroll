@@ -16,6 +16,7 @@ use super::materialized::Materialized;
 use super::{Minted, OWNERSHIP, OwnershipAttempt};
 use crate::AttemptEvent;
 use crate::error::Error;
+use crate::receipts::attempt_dep;
 
 #[derive(Debug)]
 pub struct Emitter<'t> {
@@ -151,11 +152,13 @@ impl Emitter<'_> {
             return Err(Error::Validation("text is not valid UTF-8".to_owned()));
         }
         if order == JournalOrder::Attempt {
+            let dep = attempt_dep(op, event.get("data"));
             self.ownership.push(
                 AttemptEvent {
                     id: emitted,
                     op,
                     issue,
+                    dep,
                 },
                 event.clone(),
             );

@@ -317,7 +317,7 @@ pub(super) const DUPLICATE: &[ArgSpec] = transition_args!(
     CLOSING_OWNER,
     opt(&["--of"], "of")
         .issue_ref()
-        .required()
+        .required_by_parser()
         .once()
         .no_hyphen_values()
         .metavar("CANON")
@@ -329,7 +329,7 @@ pub(super) const SUPERSEDE: &[ArgSpec] = transition_args!(
     CLOSING_OWNER,
     opt(&["--with"], "with")
         .issue_ref()
-        .required()
+        .required_by_parser()
         .once()
         .no_hyphen_values()
         .metavar("NEW")

@@ -114,7 +114,7 @@ pub(crate) use targets::{
     AnswerPolicy, AnswerTargets, IssueRef, Lookup, parse_uid_arg, parse_uid_os,
     recognized_claim_next,
 };
-pub(crate) use transition::{CloseLink, Transition, TransitionArgs, transition};
+pub(crate) use transition::{CloseLink, LinkKind, Transition, TransitionArgs, transition};
 pub(crate) use tree::{TreeArgs, TreeScope, tree};
 pub(crate) use update::{UpdateArgs, update};
 

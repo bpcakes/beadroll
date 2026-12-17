@@ -12,7 +12,7 @@ use args::{
 
 mod args;
 mod command;
-pub(crate) use command::{CommandId, FreeCommand, WorkspaceCommand};
+pub(crate) use command::{CommandId, FreeCommand, Required, WorkspaceCommand};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Nargs {
@@ -67,7 +67,7 @@ pub(crate) struct ArgSpec {
     pub(crate) exclusive_group: Option<&'static str>,
     pub(crate) requires: Option<&'static str>,
     pub(crate) scope_with: Option<&'static str>,
-    pub(crate) required: bool,
+    pub(crate) required: Required,
     pub(crate) role: ArgRole,
     hyphen_values: bool,
 }
@@ -95,7 +95,7 @@ const fn opt(flags: &'static [&'static str], dest: &'static str) -> ArgSpec {
         exclusive_group: None,
         requires: None,
         scope_with: None,
-        required: false,
+        required: Required::No,
         role: ArgRole::Semantic(Signed::Always),
         hyphen_values: true,
     }
@@ -203,7 +203,12 @@ impl ArgSpec {
     }
 
     const fn required(mut self) -> ArgSpec {
-        self.required = true;
+        self.required = Required::ByCommand;
+        self
+    }
+
+    const fn required_by_parser(mut self) -> ArgSpec {
+        self.required = Required::ByParser;
         self
     }
 
@@ -222,7 +227,7 @@ impl ArgSpec {
     }
 
     pub(crate) const fn is_required(&self) -> bool {
-        self.required
+        !matches!(self.required, Required::No)
             || (self.is_positional() && matches!(self.nargs, Nargs::One | Nargs::OneOrMore))
     }
 

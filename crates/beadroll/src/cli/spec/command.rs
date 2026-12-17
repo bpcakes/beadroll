@@ -1,4 +1,11 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Required {
+    No,
+    ByCommand,
+    ByParser,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CommandId {
     Workspace(WorkspaceCommand),
     Free(FreeCommand),

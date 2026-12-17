@@ -2,7 +2,7 @@ use std::ffi::OsStr;
 
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::query::EpicProgress;
-use beadroll_core::state::State;
+use beadroll_core::state::{State, Target};
 use beadroll_core::view::Brief;
 
 use super::super::{Failure, Line, Tone, issue_line, resolve_uid};
@@ -12,6 +12,13 @@ pub(super) enum RowState {
     Changed,
     Already,
     ChangedDuringSync,
+    Waiting,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LinkDisplay {
+    Include,
+    Omit,
 }
 
 #[derive(Clone, Copy)]
@@ -43,6 +50,7 @@ pub(super) struct TransitionItem {
     pub(super) unpublished: Option<String>,
     pub(super) superseded: Option<String>,
     pub(super) unchanged: Option<String>,
+    pub(super) waiting: Option<bool>,
     pub(super) unblocked: Vec<Brief>,
     pub(super) epic_progress: Vec<EpicProgress>,
 }
@@ -55,29 +63,42 @@ impl From<TransitionItem> for Value {
             .with_some("unpublished", item.unpublished)
             .with_some("superseded", item.superseded)
             .with_some("unchanged", item.unchanged)
+            .with_some("waiting", item.waiting)
             .with_non_empty("unblocked", item.unblocked)
             .with_non_empty("epic_progress", item.epic_progress)
             .into_value()
     }
 }
 
-pub(super) fn items_of(st: &State, plan: &super::Plan) -> Result<Vec<TransitionItem>, Failure> {
+pub(super) fn items_of(
+    st: &State,
+    plan: &super::Plan,
+    display: LinkDisplay,
+) -> Result<Vec<TransitionItem>, Failure> {
     plan.issues
         .iter()
         .map(|uid| {
+            let link = match (display, &plan.link) {
+                (LinkDisplay::Include, Some(link)) => {
+                    let from = resolve_uid(st, link.from)?;
+                    let to = resolve_uid(st, link.to)?;
+                    from.deps()
+                        .contains(&Target::Id(link.to), link.kind)
+                        .then(|| Link {
+                            from: from.key().to_owned(),
+                            to: to.key().to_owned(),
+                            kind: link.kind,
+                        })
+                }
+                _ => None,
+            };
             Ok(TransitionItem {
                 brief: st.brief(resolve_uid(st, *uid)?),
-                link: match &plan.link {
-                    Some(link) => Some(Link {
-                        from: resolve_uid(st, link.from)?.key().to_owned(),
-                        to: resolve_uid(st, link.to)?.key().to_owned(),
-                        kind: link.kind,
-                    }),
-                    None => None,
-                },
+                link,
                 unpublished: None,
                 superseded: None,
                 unchanged: None,
+                waiting: None,
                 unblocked: Vec::new(),
                 epic_progress: Vec::new(),
             })
@@ -117,6 +138,14 @@ pub(super) fn answer(
             RowState::ChangedDuringSync => {
                 item.unchanged = Some("changed during sync".to_owned());
             }
+            RowState::Waiting => {
+                item.waiting = Some(true);
+                notes.push(format!(
+                    "! {}: change recorded but waiting for missing causal dependencies (see `bead \
+                     info`)",
+                    item.brief.id
+                ));
+            }
         }
     }
     let mut lines: Vec<Line> = items
@@ -131,6 +160,12 @@ pub(super) fn answer(
                         issue_line("Skipped", &item.brief.id, &item.brief.title_text())
                     ),
                 );
+            }
+            if row == RowState::Waiting {
+                return Line::from(format!(
+                    "{} (waiting)",
+                    issue_line("Recorded", &item.brief.id, &item.brief.title_text())
+                ));
             }
             let done = match item.unchanged {
                 Some(_) => format!("Already {}", words.past),

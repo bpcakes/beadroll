@@ -134,6 +134,12 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Reply, Fail
             "create the issue, then claim it: in_progress is reached only through a claim",
         ));
     }
+    if args.if_absent && fields.values.get("status") == Some(&Value::from(status::CLOSED)) {
+        return Err(Failure::new(
+            Code::Validation,
+            "--if-absent only matches live issues, so it cannot be combined with --status closed",
+        ));
+    }
     let refs = parse_refs(args)?;
     let (creation, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
         if let Some(key) = reference.as_deref()
@@ -147,7 +153,7 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Reply, Fail
     })?;
     let written = match creation {
         Creation::New(written) => *written,
-        Creation::Existing(reply) => return Ok(reply.wrote_in(spent).settled()),
+        Creation::Existing(reply) => return Ok(reply.wrote_in(spent)),
     };
     if refs.parent.is_none() {
         return Ok(answer(args, written.shown, None).wrote_in(spent));
@@ -207,7 +213,12 @@ fn existing(
         Fields::new().with("id", id)
     };
     let result = fields.with("existing", true).into_value();
-    Ok(Some(Reply::new(result, vec![line])))
+    let reply = Reply::new(result, vec![line]);
+    Ok(Some(if args.silent {
+        reply.first_line_alone()
+    } else {
+        reply
+    }))
 }
 
 fn answer(args: &CreateArgs, shown: CreatedDetail, warning: Option<String>) -> Reply {

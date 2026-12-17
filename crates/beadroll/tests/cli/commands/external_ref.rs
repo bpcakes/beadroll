@@ -40,25 +40,37 @@ fn existing_reference_returns_the_original_detail_without_writing_or_publishing(
     ];
     let existing = a.expect_json(args);
     assert_eq!(existing["existing"], json!(true));
+    assert_eq!(existing["unpublished"], json!(1));
     assert_eq!(existing["uid"], made["uid"]);
     assert_eq!(existing["title"], made["title"]);
     assert_eq!(existing["description"], made["description"]);
     assert_eq!(existing["comments"][0]["text"].as_str(), Some("pending"));
     let human = a.run(args);
-    assert!(
-        human
-            .assert_ok()
-            .stdout
-            .contains(&format!("existing issue {id}"))
-    );
+    let human_out = human.assert_ok();
+    assert!(human_out.stdout.contains(&format!("existing issue {id}")));
+    assert!(human_out.stdout.contains("not yet published"));
     let silent = args.into_iter().chain(["--silent"]);
-    assert_eq!(a.run(silent.clone()).assert_ok().stdout, format!("{id}\n"));
-    assert_eq!(a.expect_json(silent), json!({"id": id, "existing": true}));
+    let silent_human = a.run(silent.clone());
+    let silent_out = silent_human.assert_ok();
+    assert_eq!(silent_out.stdout, format!("{id}\n"));
+    assert!(silent_out.stderr.contains("not yet published"));
+    assert_eq!(
+        a.expect_json(silent.clone()),
+        json!({"id": (id.as_str()), "existing": true, "unpublished": 1})
+    );
     let after = a.info();
     for field in ["events", "frontier", "unpublished"] {
         assert_eq!(before[field], after[field]);
     }
     assert_eq!(sandbox.journal_tip(), tip);
+    a.sync();
+    let synced = a.expect_json(args);
+    assert_eq!(synced["existing"], json!(true));
+    assert!(synced.get("unpublished").is_none());
+    assert_eq!(
+        a.expect_json(silent),
+        json!({"id": (id.as_str()), "existing": true})
+    );
 }
 
 #[test]
@@ -86,9 +98,21 @@ fn reference_matches_all_live_states_and_can_be_reused_after_close_or_delete() {
     for args in [
         vec!["create", "bad", "--if-absent"],
         vec!["create", "bad", "--if-absent", "--external-ref", ""],
+        vec!["create", "bad", "--if-absent", "--external-ref", "   "],
     ] {
         a.run_json(args).assert_exit(2).assert_error_code("USAGE");
     }
+    a.run_json([
+        "create",
+        "already-done",
+        "--if-absent",
+        "--external-ref",
+        "done-ref",
+        "--status",
+        "closed",
+    ])
+    .assert_exit(1)
+    .assert_error_code("VALIDATION");
 }
 
 #[test]
@@ -133,32 +157,85 @@ fn offline_duplicate_references_converge_on_a_deterministic_choice_and_lint_find
         "-t",
         "chore",
     ];
-    let mut ids = [a.create_with("one", &opts), b.create_with("two", &opts)];
+    let mut ids = [
+        a.create_with("one", &opts),
+        b.create_with("two", &opts),
+        a.create_with("three", &["--external-ref", "run/42", "-t", "chore"]),
+    ];
     exchange(&a, &b);
     ids.sort();
-    let [first, second] = ids;
+    let [first, second, third] = ids;
     assert_ne!(first, second);
+    assert_ne!(second, third);
     let lint = a.expect_json(["lint"]);
     assert_eq!(lint, b.expect_json(["lint"]));
-    assert_eq!(lint["count"].as_i64(), Some(1));
-    let finding = &lint["findings"][0];
-    assert_eq!(finding["kind"].as_str(), Some("duplicate_external_ref"));
-    assert_eq!(finding["external_ref"].as_str(), Some("run/42"));
-    assert_eq!(json_id(finding), second);
-    assert_eq!(finding["duplicate_of"].as_str(), Some(first.as_str()));
+    assert_eq!(lint["count"].as_i64(), Some(2));
+    for (index, expected_id) in [(0, &second), (1, &third)] {
+        let finding = &lint["findings"][index];
+        assert_eq!(finding["kind"].as_str(), Some("duplicate_external_ref"));
+        assert_eq!(finding["external_ref"].as_str(), Some("run/42"));
+        assert_eq!(json_id(finding), *expected_id);
+        assert_eq!(finding["duplicate_of"].as_str(), Some(first.as_str()));
+        assert_eq!(
+            finding["problem"].as_str(),
+            Some(format!("duplicate external_ref 'run/42', also used by {first}").as_str())
+        );
+    }
     let human = a.run(["lint"]);
-    for part in [&first[..], &second, "duplicate external_ref", "run/42"] {
+    for part in [
+        &first[..],
+        &second,
+        &third,
+        "duplicate external_ref",
+        "'run/42'",
+    ] {
         assert!(human.assert_ok().stdout.contains(part));
     }
     for machine in [&a, &b] {
         assert_eq!(machine.create_with("retry", &opts), first);
     }
     a.bead(["close", &first]);
+    a.bead(["close", &third]);
     assert_eq!(a.create_with("retry", &opts), second);
     let extra = a.create_with("extra", &["--external-ref", "run/42", "-t", "chore"]);
     a.bead(["delete", &extra]);
-    for title in ["empty", "another empty"] {
-        a.create_with(title, &["--external-ref", "", "-t", "chore"]);
+    for (title, value) in [
+        ("empty", ""),
+        ("another empty", ""),
+        ("blank", "   "),
+        ("another blank", "\t "),
+    ] {
+        a.create_with(title, &["--external-ref", value, "-t", "chore"]);
     }
     assert_eq!(a.expect_json(["lint"])["count"].as_i64(), Some(0));
+}
+
+#[test]
+fn conditional_create_and_lint_fail_when_an_accepted_attempt_cannot_be_read() {
+    let (_sandbox, a) = crate::rust_only_tracker("strict");
+    let id = a.create_with("held", &["-t", "chore"]);
+    a.bead(["update", &id, "--claim", "--external-ref", "attempt:key"]);
+    let before = a.info()["events"].clone();
+    let projection = a.store().join("projection");
+    for args in [
+        vec![
+            "create",
+            "duplicate",
+            "--external-ref",
+            "attempt:key",
+            "--if-absent",
+            "--offline",
+        ],
+        vec!["lint"],
+    ] {
+        if projection.exists() {
+            std::fs::remove_file(&projection).unwrap();
+        }
+        a.cmd(args)
+            .failpoints("journal.read-attempt@always=errno(EIO)")
+            .run_json()
+            .assert_exit(1)
+            .assert_error_code("IO");
+    }
+    assert_eq!(a.info()["events"], before);
 }
