@@ -16,6 +16,8 @@ on:
       - crates/beadroll-core/src/state/issues.rs
       - crates/beadroll-core/src/state/seen/compact.rs
       - crates/beadroll-core/src/replay/batch.rs
+      - crates/beadroll-core/src/state/seen/compact/retained.rs
+      - crates/beadroll-core/src/projection/parts.rs
       - crates/beadroll-core/src/projection.rs
   workflow_dispatch:
 
