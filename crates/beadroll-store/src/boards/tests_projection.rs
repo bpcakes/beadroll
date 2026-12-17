@@ -345,3 +345,34 @@ fn board_projection_strips_torn_tail_and_rejects_symlink_segments() {
         .unwrap();
     assert!(load_board_projection_readonly(&store).is_err());
 }
+
+#[test]
+fn board_projection_loads_many_replicas_with_bounded_file_descriptors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_settings, store) = setup_store(&tmp, Some("build-v1"), None);
+    // 300 distinct replicas exceeds macOS's default RLIMIT_NOFILE=256 if replica fds stay open.
+    for i in 0..300u32 {
+        let replica = ReplicaId::parse(&format!("{i:08x}")).unwrap();
+        let tid = id_at(30_000 + u64::from(i), (i & 0x0fff) as u16);
+        let line = encode_board_event(&BoardEvent {
+            id: tid,
+            replica,
+            deps: vec![],
+            actor: ActorMeta::named("alice"),
+            op: BoardOp::ThreadOpen {
+                channel: "general".to_owned(),
+                body: format!("thread {i}"),
+                kind: "fyi".to_owned(),
+                awaiting: vec![],
+            },
+        })
+        .unwrap();
+        write_segment(&store, replica, "000001.jsonl", &line);
+    }
+
+    let lock = store.lock_ws(Deadline::Never, None).unwrap();
+    let loaded = load_board_projection_locked(&lock).unwrap();
+    assert_eq!(loaded.threads().len(), 300);
+    let cached = load_board_projection_readonly(&store).unwrap();
+    assert_eq!(cached.threads().len(), 300);
+}

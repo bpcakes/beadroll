@@ -127,6 +127,51 @@ fn read_regular_json_file(
     }
 }
 
+pub(super) fn open_pinned_regular_at(dir_fd: &OwnedFd, file_name: &str) -> Result<File, io::Error> {
+    let fd = rustix::fs::openat(
+        dir_fd,
+        file_name,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map_err(io::Error::from)?;
+    let file = File::from(fd);
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "file is not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+pub(super) fn open_verified_subdir_at(
+    parent_fd: &OwnedFd,
+    parent_path: &Path,
+    sub_name: &str,
+    expected_dev: u64,
+    expected_ino: u64,
+) -> Result<OwnedFd, Error> {
+    let sub_path = parent_path.join(sub_name);
+    let Some((fd, _)) = open_existing_subdir_at(parent_fd, parent_path, sub_name)? else {
+        return Err(IoError::at(
+            &io::Error::new(io::ErrorKind::NotFound, "directory disappeared"),
+            &sub_path,
+        )
+        .into());
+    };
+    let stat =
+        rustix::fs::fstat(&fd).map_err(|err| IoError::at(&io::Error::from(err), &sub_path))?;
+    if (stat.st_dev as u64, stat.st_ino as u64) != (expected_dev, expected_ino) {
+        return Err(Error::io_message(format!(
+            "directory replaced during read: {}",
+            sub_path.display()
+        )));
+    }
+    Ok(fd)
+}
+
 pub(super) fn open_existing_subdir_at(
     parent_fd: &OwnedFd,
     parent_path: &Path,
