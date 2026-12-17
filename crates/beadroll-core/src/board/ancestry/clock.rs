@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{BoardAncestry, BoardChainId, BoardSetId, PlacedEvent};
 use crate::id::{EventId, ReplicaId};
@@ -127,12 +127,25 @@ impl Iterator for ClockEntries<'_> {
     }
 }
 
+#[derive(Clone, Debug)]
+enum BaseCover {
+    Lazy(Vec<(BoardSetId, usize)>),
+    Flattened(BTreeSet<(BoardSetId, usize)>),
+}
+
+impl Default for BaseCover {
+    fn default() -> Self {
+        Self::Lazy(Vec::new())
+    }
+}
+
 /// Lazy strict-past coverage clock that retains up to `LAZY_PAST_BASE_LIMIT` deduplicated
 /// shared base references without duplicating their entries, flattening into `overlay`
-/// only when more than `LAZY_PAST_BASE_LIMIT` distinct bases contribute.
+/// once more than `LAZY_PAST_BASE_LIMIT` distinct bases contribute while preserving base
+/// deduplication so each distinct base is traversed at most once.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct StrictPastClock {
-    bases: Vec<(BoardSetId, usize)>,
+    bases: BaseCover,
     overlay: BTreeMap<BoardChainId, u32>,
 }
 
@@ -145,20 +158,35 @@ impl StrictPastClock {
     }
 
     pub(crate) fn add_base(&mut self, ancestry: &BoardAncestry, base_ref: (BoardSetId, usize)) {
-        if ancestry.base_view(base_ref.0, base_ref.1).len() == 0 {
+        let view = ancestry.base_view(base_ref.0, base_ref.1);
+        if view.len() == 0 {
             return;
         }
-        if self.bases.contains(&base_ref) {
-            return;
-        }
-        if self.bases.len() < LAZY_PAST_BASE_LIMIT {
-            self.bases.push(base_ref);
-            return;
-        }
-        let existing = std::mem::take(&mut self.bases);
-        for (set_id, start) in existing.into_iter().chain(std::iter::once(base_ref)) {
-            for (chain, pos) in ancestry.base_view(set_id, start).entries() {
-                self.raise_overlay(chain, pos);
+        match &mut self.bases {
+            BaseCover::Flattened(seen) => {
+                if seen.insert(base_ref) {
+                    for (chain, pos) in view.entries() {
+                        self.raise_overlay(chain, pos);
+                    }
+                }
+            }
+            BaseCover::Lazy(list) => {
+                if list.contains(&base_ref) {
+                    return;
+                }
+                if list.len() < LAZY_PAST_BASE_LIMIT {
+                    list.push(base_ref);
+                    return;
+                }
+                let mut seen: BTreeSet<(BoardSetId, usize)> = list.drain(..).collect();
+                seen.insert(base_ref);
+                let to_drain: Vec<(BoardSetId, usize)> = seen.iter().copied().collect();
+                self.bases = BaseCover::Flattened(seen);
+                for (set_id, start) in to_drain {
+                    for (chain, pos) in ancestry.base_view(set_id, start).entries() {
+                        self.raise_overlay(chain, pos);
+                    }
+                }
             }
         }
     }
@@ -172,7 +200,10 @@ impl StrictPastClock {
         if self.overlay.get(&chain).is_some_and(|&seen| seen >= pos) {
             return true;
         }
-        self.bases.iter().any(|&(set_id, start)| {
+        let BaseCover::Lazy(list) = &self.bases else {
+            return false;
+        };
+        list.iter().any(|&(set_id, start)| {
             ancestry
                 .base_view(set_id, start)
                 .reached(chain)
@@ -189,8 +220,10 @@ impl StrictPastClock {
         for (&chain, &pos) in &other.overlay {
             merged.raise_overlay(chain, pos);
         }
-        for &base_ref in &other.bases {
-            merged.add_base(ancestry, base_ref);
+        if let BaseCover::Lazy(list) = &other.bases {
+            for &base_ref in list {
+                merged.add_base(ancestry, base_ref);
+            }
         }
         merged
     }
@@ -217,7 +250,7 @@ pub(crate) struct ClockScratch {
     pub(crate) patch: Vec<(BoardChainId, u32)>,
     pub(crate) spare: Vec<(BoardChainId, u32)>,
     pub(super) chains: ChainBook,
-    pub(crate) decode_join_cache: BTreeMap<Box<[EventId]>, EventId>,
+    pub(crate) decode_join_cache: BTreeMap<Box<[EventId]>, Vec<EventId>>,
 }
 
 pub(crate) fn normalize_overlay(base: BaseView<'_>, patch: &mut Vec<(BoardChainId, u32)>) {

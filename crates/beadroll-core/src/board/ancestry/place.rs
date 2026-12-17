@@ -118,6 +118,9 @@ impl BoardAncestry {
                 if dep.patch_len > 0 {
                     same_base_patches.push((dep.patch_start, dep.patch_len));
                     merge_iter(&mut scratch.patch, view.patch_entries(), &mut scratch.spare);
+                    if scratch.patch.len() > MAX_PATCH_LEN + 1 {
+                        return None;
+                    }
                 }
             } else {
                 for (c, p) in view.entries() {
@@ -131,6 +134,9 @@ impl BoardAncestry {
             }
             if base.reached(dep.chain).is_none_or(|bp| dep.pos > bp) {
                 raise_clock(&mut scratch.patch, dep.chain, dep.pos);
+                if scratch.patch.len() > MAX_PATCH_LEN + 1 {
+                    return None;
+                }
             }
         }
 
@@ -172,32 +178,48 @@ impl BoardAncestry {
             }
             Some((chain, pos, b_set, b_start, patch_start, patch_len))
         } else {
-            // Exceeded threshold because `chain` was not in `scratch.patch`; flatten directly
-            // using the already-assigned `(chain, pos)` without re-entering `assign_chain`.
-            scratch.clock.clear();
-            scratch
-                .clock
-                .extend(self.base_view(b_set, b_start).entries());
-            let overlay = unstripped.as_deref().unwrap_or(&scratch.patch);
-            merge_iter(
-                &mut scratch.clock,
-                overlay.iter().copied(),
-                &mut scratch.spare,
+            let (clock_set, clock_start) = self.flatten_layered_overflow(
+                deps,
+                (b_set, b_start),
+                unstripped.as_deref(),
+                scratch,
             );
-            let (clock_set, clock_start) =
-                self.store_full_clock(&scratch.clock, &[(b_set, b_start)], &mut scratch.chains);
-            if deps.len() >= 2 {
-                scratch.chains.join_cache.insert(
-                    deps.to_vec().into_boxed_slice(),
-                    CachedJoin {
-                        base_ref: (clock_set, clock_start),
-                        patch: Box::new([]),
-                        stored_patch: None,
-                    },
-                );
-            }
             Some((chain, pos, clock_set, clock_start, 0, 0))
         }
+    }
+
+    fn flatten_layered_overflow(
+        &mut self,
+        deps: &[EventId],
+        base_ref: (BoardSetId, usize),
+        unstripped: Option<&[(BoardChainId, u32)]>,
+        scratch: &mut ClockScratch,
+    ) -> (BoardSetId, usize) {
+        // Exceeded threshold because `chain` was not in `scratch.patch`; flatten directly
+        // using the already-assigned `(chain, pos)` without re-entering `assign_chain`.
+        scratch.clock.clear();
+        scratch
+            .clock
+            .extend(self.base_view(base_ref.0, base_ref.1).entries());
+        let overlay = unstripped.unwrap_or(&scratch.patch);
+        merge_iter(
+            &mut scratch.clock,
+            overlay.iter().copied(),
+            &mut scratch.spare,
+        );
+        let (clock_set, clock_start) =
+            self.store_full_clock(&scratch.clock, &[base_ref], &mut scratch.chains);
+        if deps.len() >= 2 {
+            scratch.chains.join_cache.insert(
+                deps.to_vec().into_boxed_slice(),
+                CachedJoin {
+                    base_ref: (clock_set, clock_start),
+                    patch: Box::new([]),
+                    stored_patch: None,
+                },
+            );
+        }
+        (clock_set, clock_start)
     }
 
     fn pick_best_base_dep(&self, deps: &[EventId]) -> Option<(EventId, BoardSetId, usize, usize)> {

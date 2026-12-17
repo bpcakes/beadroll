@@ -43,7 +43,7 @@ pub(super) fn merge_in_chunks(
 }
 
 #[test]
-fn arbitrary_precision_integer_versions_admit_as_placed_flaws_and_quarantine_conflicts() {
+fn wide_finite_integer_versions_admit_as_placed_flaws_and_quarantine_conflicts() {
     let r = rep("aaaaaaaa");
     let mut seg = Vec::new();
     let mut prev: Option<EventId> = None;

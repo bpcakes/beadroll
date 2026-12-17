@@ -218,10 +218,13 @@ fn read_and_verify_events(
         }
         let boxed_deps = deps.into_boxed_slice();
         if boxed_deps.len() >= 2 {
-            scratch
-                .decode_join_cache
-                .entry(boxed_deps.clone())
-                .or_insert(id);
+            record_decode_join(
+                ancestry,
+                &boxed_deps,
+                id,
+                (clock_set, clock_start),
+                &mut scratch,
+            );
         }
         ancestry.events.insert(
             id,
@@ -244,6 +247,28 @@ fn read_and_verify_events(
         return Err(Unreadable("board chain lengths"));
     }
     Ok(())
+}
+
+fn record_decode_join(
+    ancestry: &BoardAncestry,
+    deps: &[EventId],
+    id: EventId,
+    base_ref: (BoardSetId, usize),
+    scratch: &mut ClockScratch,
+) {
+    let reps = scratch
+        .decode_join_cache
+        .entry(deps.to_vec().into_boxed_slice())
+        .or_default();
+    let has_same_base = reps.iter().any(|rep_id| {
+        ancestry
+            .events
+            .get(rep_id)
+            .is_some_and(|ev| (ev.clock_set, ev.clock_start) == base_ref)
+    });
+    if !has_same_base {
+        reps.push(id);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -311,10 +336,13 @@ fn verify_event_clock(
         positions: patch_positions,
     };
     if deps.len() >= 2
-        && let Some(&first_id) = scratch.decode_join_cache.get(deps)
-        && let Some(first) = ancestry.events.get(&first_id)
-        && first.clock_set == spec.clock_set
-        && first.clock_start == spec.clock_start
+        && let Some(reps) = scratch.decode_join_cache.get(deps)
+        && let Some(first) = reps.iter().find_map(|rep_id| {
+            ancestry
+                .events
+                .get(rep_id)
+                .filter(|ev| ev.clock_set == spec.clock_set && ev.clock_start == spec.clock_start)
+        })
     {
         return verify_cached_join_clock(ancestry, first, spec, base, patch, scratch);
     }
@@ -391,6 +419,9 @@ fn verify_layered_clock(
         if dep.clock_set == spec.clock_set && dep.clock_start == spec.clock_start {
             if dep.patch_len > 0 {
                 merge_iter(&mut scratch.patch, view.patch_entries(), &mut scratch.spare);
+                if scratch.patch.len() > MAX_PATCH_LEN + 1 {
+                    return Err(Unreadable("board clock patch mismatch"));
+                }
             }
         } else {
             for (c, p) in view.entries() {
@@ -404,6 +435,9 @@ fn verify_layered_clock(
         }
         if base.reached(dep.chain).is_none_or(|bp| dep.pos > bp) {
             raise_clock(&mut scratch.patch, dep.chain, dep.pos);
+            if scratch.patch.len() > MAX_PATCH_LEN + 1 {
+                return Err(Unreadable("board clock patch mismatch"));
+            }
         }
     }
     check_normalized_patch(base, spec, patch, &mut scratch.patch)

@@ -12,6 +12,7 @@ use super::state::BoardProjection;
 use crate::id::{EventId, ReplicaId};
 use crate::projection::codec::{Reader, Unreadable, Writer};
 use crate::state::ContentSum;
+use crate::time::MAX_MILLIS;
 use ancestry::{read_ancestry, write_ancestry};
 use message::{read_message, write_message};
 use state::{read_thread, write_thread};
@@ -93,7 +94,11 @@ impl BoardProjection {
         let ancestry = read_ancestry(&mut r)?;
         let history_digest = read_digest128(&mut r)?;
         let pending = r.ids()?;
-        if !strictly_ascending(&pending) || pending.iter().any(|id| ancestry.contains(*id)) {
+        if !strictly_ascending(&pending)
+            || pending
+                .iter()
+                .any(|id| id.millis() > MAX_MILLIS || ancestry.contains(*id))
+        {
             return Err(Unreadable("board pending"));
         }
         if history_digest != ancestry.compute_history_digest(&pending) {
@@ -191,6 +196,7 @@ fn read_replica_metadata(
             return Err(Unreadable("duplicate board chain break"));
         }
     }
+    let mut prev_by_replica: BTreeMap<ReplicaId, EventId> = BTreeMap::new();
     for (ev_id, node) in ancestry.placed_events() {
         let Some(rep) = node.replica else {
             continue;
@@ -198,11 +204,15 @@ fn read_replica_metadata(
         let Some(&last_id) = replica_last.get(&rep) else {
             return Err(Unreadable("missing board replica last"));
         };
-        if !chain_breaks.contains_key(&rep)
-            && ancestry.contains(last_id)
-            && !ancestry.reaches_or_eq(last_id, ev_id)
-        {
-            return Err(Unreadable("board replica last stale"));
+        if !chain_breaks.contains_key(&rep) {
+            if let Some(prev_id) = prev_by_replica.insert(rep, ev_id)
+                && !ancestry.reaches(ev_id, prev_id)
+            {
+                return Err(Unreadable("board replica chain broken"));
+            }
+            if ancestry.contains(last_id) && !ancestry.reaches_or_eq(last_id, ev_id) {
+                return Err(Unreadable("board replica last stale"));
+            }
         }
     }
     Ok(ReplicaMetadata {

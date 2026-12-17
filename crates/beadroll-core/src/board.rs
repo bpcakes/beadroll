@@ -20,6 +20,10 @@ mod tests_awaiting;
 #[cfg(test)]
 mod tests_awaiting_scale;
 #[cfg(test)]
+mod tests_differential;
+#[cfg(test)]
+mod tests_invariants;
+#[cfg(test)]
 mod tests_replay;
 #[cfg(test)]
 mod tests_replay_scale;

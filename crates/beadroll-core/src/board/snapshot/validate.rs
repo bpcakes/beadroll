@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::ancestry::BoardAncestry;
+use super::super::ancestry::{BoardAncestry, PlacedKind};
 use super::super::awaiting::{AwaitOpKind, recompute_awaiting};
 use super::super::event::ThreadStatus;
 use super::super::state::{
@@ -105,6 +105,15 @@ pub(super) fn validate_thread_messages(
             if !valid {
                 return Err(Unreadable("board reply_to mismatch"));
             }
+        }
+    }
+    for &frontier_id in ancestry.placed_frontier() {
+        if matches!(
+            ancestry.get(frontier_id).map(|ev| ev.kind),
+            Some(PlacedKind::Applied)
+        ) && !roles.contains_key(&frontier_id)
+        {
+            return Err(Unreadable("board unrepresented applied frontier event"));
         }
     }
     Ok(())
