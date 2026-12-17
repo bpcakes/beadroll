@@ -35,6 +35,14 @@ pub(crate) struct Rest {
     counter: u64,
 }
 
+impl Rest {
+    pub(crate) fn follows_in_attempt(&self, first: &Self) -> bool {
+        self.source.order == JournalOrder::Attempt
+            && self.source == first.source
+            && first.counter.checked_add(1) == Some(self.counter)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Source {
     pub(crate) replica: Arc<str>,
@@ -89,12 +97,53 @@ pub(super) struct Admitted {
     trouble: Option<PendingTrouble>,
 }
 
+pub(super) struct PreparedRecord {
+    pub(super) order: JournalOrder,
+    id: EventId,
+    deps: Box<[EventId]>,
+    op: Op,
+    imported: bool,
+    replica: String,
+    issue: Option<Target>,
+    actor: Option<Value>,
+    place: Option<Value>,
+    trouble: Option<Box<Trouble>>,
+}
+
 impl Admitted {
     pub(super) fn is_invalid(&self) -> bool {
         matches!(
             self.trouble,
             Some(PendingTrouble::Known(Trouble::Invalid(_)))
         )
+    }
+
+    pub(super) fn into_prepared(self) -> PreparedRecord {
+        let Self {
+            order,
+            id,
+            deps,
+            op,
+            replica,
+            data,
+            issue,
+            actor,
+            place,
+            trouble,
+        } = self;
+        let imported = data.get("imported").is_some_and(Value::truthy);
+        PreparedRecord {
+            order,
+            id,
+            deps: deps.into_boxed_slice(),
+            op: Op::read(&op, data),
+            imported,
+            replica,
+            issue: issue.map(Target::from_string),
+            actor,
+            place,
+            trouble: trouble.map(|problem| Box::new(problem.report())),
+        }
     }
 }
 
@@ -177,38 +226,38 @@ fn future_format(envelope: &mut Envelope) -> Option<PendingTrouble> {
 }
 
 impl Event {
-    pub(super) fn read(
-        admitted: Admitted,
+    pub(super) fn from_prepared(
+        prepared: PreparedRecord,
         digest: Digest,
         source: &Arc<Source>,
         counter: u64,
         shared: &mut Shared,
     ) -> Event {
-        let Admitted {
+        let PreparedRecord {
             id,
             deps,
             op,
+            imported,
             replica,
-            data,
             issue,
             actor,
             place,
             trouble,
             ..
-        } = admitted;
+        } = prepared;
         let rest = Rest {
-            imported: data.get("imported").is_some_and(Value::truthy),
-            op: Op::read(&op, data),
-            issue: issue.map(Target::from_string),
+            imported,
+            op,
+            issue,
             place: place.as_ref().map(|place| shared.value(place)),
-            trouble: trouble.map(|problem| Box::new(problem.report())),
+            trouble,
             digest,
             source: Arc::clone(source),
             counter,
         };
         Event(Arc::new(Read {
             id,
-            deps: deps.into_boxed_slice(),
+            deps,
             replica: shared.text(&replica),
             actor: actor.as_ref().map(|actor| shared.value(actor)),
             rest: Some(Box::new(rest)),

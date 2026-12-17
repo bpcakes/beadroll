@@ -298,3 +298,60 @@ fn replay_of_what_it_reports_answers_alike_in_any_order_that_keeps_each_journals
     assert!(tally.reported > 200, "{} reported", tally.reported);
     assert_eq!(tally.owned, owned::DELIVERED_FLAWED, "{:#x}", tally.owned);
 }
+
+#[test]
+fn stamps_follow_applied_edits_while_imports_keep_the_previous_time() {
+    use crate::journal::{Journal, JournalOrder};
+    use crate::json::{Fields, Object};
+    use crate::testing::{creation, ordered_event, ordered_event_id, title};
+    use crate::time::event_time;
+
+    let machine = "00000001";
+    let edit = || Fields::new().with("fields", title("changed"));
+    let imported = edit().with("imported", true).into_object();
+    let release = Fields::new()
+        .with("claim", ordered_event_id(1))
+        .into_object();
+    let mut journal = Journal::new();
+    for (mut event, branch) in [
+        (
+            ordered_event(1, machine, &[], "init", 1, Object::new()),
+            None,
+        ),
+        (
+            ordered_event(2, machine, &[1], "create", 2, creation("ex-1")),
+            None,
+        ),
+        (
+            ordered_event(3, machine, &[2], "set", 2, edit().into_object()),
+            Some("local"),
+        ),
+        (
+            ordered_event(4, machine, &[3], "set", 2, imported),
+            Some("import"),
+        ),
+        (
+            ordered_event(5, machine, &[4], "release", 2, release),
+            Some("stale"),
+        ),
+        (
+            ordered_event(6, machine, &[5], "set", 20, edit().into_object()),
+            Some("missing"),
+        ),
+    ] {
+        if let (Value::Object(fields), Some(branch)) = (&mut event, branch) {
+            fields.insert(
+                "where".into(),
+                Fields::new().with("branch", branch).into_value(),
+            );
+        }
+        journal.add(event, machine, "segment", JournalOrder::Sequenced);
+    }
+    let state = replay(journal).unwrap();
+    assert!(state.integrity().is_empty(), "{:?}", state.integrity());
+    assert_eq!(state.orphans(), 1);
+    let issue = state.issue(ordered_event_id(2)).unwrap();
+    assert_eq!(issue.stale().len(), 1);
+    assert_eq!(issue.updated_at(), event_time(ordered_event_id(3).millis()));
+    assert_eq!(issue.where_branch().as_deref(), Some("import"));
+}

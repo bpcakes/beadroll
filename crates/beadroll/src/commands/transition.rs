@@ -1,4 +1,5 @@
 mod feedback;
+mod guarded;
 mod render;
 
 use std::collections::{HashMap, HashSet};
@@ -25,12 +26,14 @@ use super::publish::{
 };
 use super::{
     Context, Failure, IssueRef, Line, Lookup, Payload, Reply, Retryability, encodable, ended_by,
-    foreign_claim_details, need_tracker, refuse_foreign_claim, resolve_uid,
+    foreign_claim_details, need_tracker, refuse_foreign_claim, resolve_uid, text,
 };
 
 pub(crate) struct TransitionArgs {
     pub(crate) ids: Vec<OsString>,
     pub(crate) reason: Option<OsString>,
+    pub(crate) expect_owner: Option<OsString>,
+    pub(crate) asked: String,
     pub(crate) recursive: bool,
     pub(crate) force: bool,
     pub(crate) network: NetworkMode,
@@ -123,9 +126,15 @@ pub(crate) fn transition(
     args: &TransitionArgs,
 ) -> Result<Reply, Failure> {
     let targets = args.lookup.parse_all(&args.ids)?;
+    let expected = args.expect_owner.as_deref().map(text).transpose()?;
     let words = op.words();
+    if let Some(owner) = expected.as_deref()
+        && args.network == NetworkMode::Online
+    {
+        return guarded::transition(ctx, op, args, &targets, owner);
+    }
     let (mut written, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
-        write_transition(tx, ctx, op, words, args, &targets)
+        write_transition(tx, ctx, op, words, args, &targets, expected.as_deref())
     })?;
     let should_publish = written.ended
         || !written.changed.is_empty()
@@ -168,10 +177,24 @@ pub(crate) fn transition(
             item.unpublished = Some(warning.clone());
         }
     }
+    let outcome = render(op, args, written, notes);
+    let outcome = match spent {
+        Some(spent) => outcome.wrote_in(spent),
+        None => outcome,
+    };
+    outcome.after_its_publish(ctx.ws, warning.as_deref())
+}
+
+fn render(
+    op: Transition,
+    args: &TransitionArgs,
+    mut written: WrittenTransition,
+    notes: Vec<String>,
+) -> Reply {
     let mut lines = answer(
         &mut written.items,
         &written.rows,
-        words,
+        op.words(),
         args.reason.as_deref(),
         notes,
     );
@@ -184,12 +207,7 @@ pub(crate) fn transition(
     if op == Transition::Close {
         append_close_feedback(&mut lines, &written.unblocked, &written.epic_progress);
     }
-    let outcome = Reply::new(written.items, lines);
-    let outcome = match spent {
-        Some(spent) => outcome.wrote_in(spent),
-        None => outcome,
-    };
-    outcome.after_its_publish(ctx.ws, warning.as_deref())
+    Reply::new(written.items, lines)
 }
 
 fn refresh_rows(st: &State, written: &mut WrittenTransition, target_status: &str) {
@@ -247,12 +265,16 @@ fn write_transition(
     words: TransitionWords,
     args: &TransitionArgs,
     targets: &[IssueRef],
+    expected: Option<&str>,
 ) -> Result<WrittenTransition, Failure> {
     let kind = op.op();
     let me = ctx.actor.label(tx.replica());
     let st = tx.state()?;
     need_tracker(st)?;
     let mut plan = plan(st, targets, args)?;
+    if let Some(owner) = expected {
+        guarded::check_owners(st, &plan, owner)?;
+    }
     let before_close = if op == Transition::Close {
         let closing: Vec<EventId> = plan
             .issues

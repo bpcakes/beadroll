@@ -7,7 +7,7 @@ use crate::json::Value;
 use crate::op::{Claiming, Ending, IntegerField, OpName};
 use crate::state::{
     Claim, ClaimEnding, EndedClaim, Issue, LostClaim, PlacedTip, Provisional, ReleasedOffline,
-    ReopenNote, Target, ValueField,
+    ReopenNote, Target, ValueField, actor_of,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +46,7 @@ pub(super) fn claim(
 ) -> Result<bool, &'static str> {
     let who = c.who;
     if claiming.provisional() {
-        if c.claim.is_some_and(|held| held.mine) {
+        if c.claim.is_some_and(Held::owns_work) {
             issue.work.record_confirmed(c.eid, c.place);
         } else {
             remove_provisional_for_owner(issue, who);
@@ -72,6 +72,13 @@ pub(super) fn claim(
             Some(held) => held.assignee_before.clone(),
             None => issue.get(Field::Assignee).cloned().unwrap_or(Value::Null),
         };
+        // The temporary takeover never promotes the operator's offline work.
+        let tip = if c.event.reclaimed(c.eid).is_some() {
+            issue.work.take_confirmed()
+        } else {
+            remove_provisional_for_owner(issue, who);
+            PlacedTip::new(c.eid, c.place)
+        };
         end_claim(c, issue, ClaimEnding::Takeover, claiming.reason.as_deref());
         let given = claiming
             .generation
@@ -93,11 +100,10 @@ pub(super) fn claim(
             where_: c.place.cloned(),
             assignee_before,
         }));
-        remove_provisional_for_owner(issue, who);
-        issue.work.start_confirmed(c.eid, c.place);
+        issue.work.start_confirmed(c.eid, tip);
         c.write_status(issue, "in_progress", None, &[]);
         c.write(issue, ValueField::ASSIGNEE, Value::from(who), &[]);
-    } else if c.claim.is_some_and(|held| !held.mine) {
+    } else if c.claim.is_some_and(|held| !held.owns_work()) {
         let held_by =
             (issue.claim.as_ref()).map_or_else(|| c.name(""), |held| Arc::clone(&held.owner));
         issue.lost(LostClaim {
@@ -125,11 +131,21 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
     }
     if let Some(held) = c.claim.filter(|held| Some(held.id) == named_id) {
         let before = assignee_before(issue);
-        let owner = issue
-            .claim
-            .as_ref()
-            .map_or_else(|| c.name(c.who), |claim| Arc::clone(&claim.owner));
-        if held.mine {
+        let owner = match held.reclaimed_from.and_then(|id| c.k.events.get(&id)) {
+            Some(prior) => c.name(&actor_of(prior)),
+            None => issue
+                .claim
+                .as_ref()
+                .map_or_else(|| c.name(c.who), |claim| Arc::clone(&claim.owner)),
+        };
+        // Preserve an unseen concurrent tip from the original holder across reclaim.
+        let keeps_unseen_tip = held.reclaimed_from.is_some()
+            && issue
+                .work
+                .confirmed
+                .as_ref()
+                .is_some_and(|tip| !c.k.saw_at(c.at, tip.event));
+        if held.mine && !keeps_unseen_tip {
             issue.work.record_confirmed(c.eid, c.place);
         }
         let tip = issue.work.take_confirmed();

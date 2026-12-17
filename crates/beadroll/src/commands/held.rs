@@ -36,6 +36,8 @@ fn transit(
     let args = TransitionArgs {
         ids: vec![key.clone()],
         reason: None,
+        expect_owner: None,
+        asked: "{}".to_owned(),
         recursive: false,
         force: false,
         network,
@@ -121,6 +123,7 @@ fn a_write_that_publishes_or_fails_hands_over_nothing() {
         ownership: OwnershipArgs {
             ids: vec![key.clone()],
             reason: None,
+            expect_owner: None,
             network: NetworkMode::Online,
             remote: None,
             asked: "{}".to_owned(),
