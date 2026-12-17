@@ -135,6 +135,20 @@ theorem fast_eq_reference (writers : Nat) (xs : List Row) :
   · exact scan_eq keys idx writer _ _ _ _ xs
   · rfl
 
+-- A quarantined row can have replacement dependencies. When the quarantine
+-- is empty, the scan can take the row directly without probing membership.
+def effective (quarantine : List Id) (settled : Id → List Id) (row : Row) : Row :=
+  if quarantine.contains row.1 then (row.1, settled row.1) else row
+
+def select (quarantine : List Id) (settled : Id → List Id) (row : Row) : Row :=
+  if !quarantine.isEmpty && quarantine.contains row.1 then (row.1, settled row.1) else row
+
+theorem selected_eq (writers : Nat) (quarantine : List Id) (settled : Id → List Id) (xs : List Row) :
+    fast keys idx writer writers (xs.map (select quarantine settled)) =
+      reference keys idx (xs.map (effective quarantine settled)) := by
+  rw [fast_eq_reference]
+  cases quarantine <;> rfl
+
 structure Cursor where
   previous : Nat
   next : Nat
