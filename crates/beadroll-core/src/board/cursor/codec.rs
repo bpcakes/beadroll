@@ -76,14 +76,18 @@ impl BoardCursor {
     }
 
     /// Encode this cursor within `max_bytes` using only coverage-preserving compaction (never
-    /// evicting thread or baseline coverage, which would cause delivery starvation): first shed
-    /// optional `HeadRef::deps` (preserving transitive `ancestry_digest` fork detection), then
-    /// switch to compact JSON formatting. Returns the exact persisted cursor alongside its bytes,
-    /// or `CursorError::TooLarge` if safe compaction still cannot fit.
+    /// evicting thread or baseline coverage, which would cause delivery starvation): first try
+    /// compact JSON with intact `HeadRef::deps` (preserving verified dependency degradation), then
+    /// shed optional `HeadRef::deps` (preserving transitive `ancestry_digest` fork detection).
+    /// Returns the exact persisted cursor alongside its bytes, or `CursorError::TooLarge`.
     pub fn encode_bounded(&self, max_bytes: usize) -> Result<(Self, Vec<u8>), CursorError> {
         let bytes = self.encode_with_format(Format::INDENTED)?;
         if bytes.len() <= max_bytes {
             return Ok((self.clone(), bytes));
+        }
+        let compact_intact = self.encode_with_format(Format::COMPACT)?;
+        if compact_intact.len() <= max_bytes {
+            return Ok((self.clone(), compact_intact));
         }
         let mut compact = self.clone();
         for head in &mut compact.baseline_heads {

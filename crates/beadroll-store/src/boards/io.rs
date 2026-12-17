@@ -12,8 +12,9 @@ use beadroll_git::IoError;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 
 pub(super) use super::dir_io::{
-    dir_entry_names_at, open_existing_dir_nofollow, open_existing_subdir_nofollow,
-    open_or_create_private_subdir_nofollow, read_regular_json, read_regular_json_at,
+    dir_entry_names_at, open_existing_dir_if_present, open_existing_dir_nofollow,
+    open_existing_subdir_at, open_existing_subdir_nofollow, open_or_create_private_subdir_nofollow,
+    read_regular_json, read_regular_json_at,
 };
 use crate::error::Error;
 use crate::failpoint::Failpoints;

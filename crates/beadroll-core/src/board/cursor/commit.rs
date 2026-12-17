@@ -4,7 +4,7 @@ use super::baseline::{
     ValidatedCoverage, digest_thread_flaws, digest_thread_retracted, digest_unassigned_flaws,
     head_refs_from_ids, maximal_ids, resolve_flaw_thread,
 };
-use super::inbox::classify_standalone_await_op;
+use super::inbox::classify_standalone_await_tag;
 use super::{
     BoardCaller, BoardCursor, DEFAULT_MAX_DEFERRED_PER_THREAD, DEFAULT_MAX_UNASSIGNED_UNKNOWN,
     ThreadContext,
@@ -183,8 +183,11 @@ fn record_passed_over_events(
             if verified_delivered.contains(&msg_uid) {
                 continue;
             }
+            // Record all passed-over retracted messages caller-agnostically (so handle->session
+            // seeding preserves retracted sibling-session messages), plus any active non-owned
+            // message restored between plan and commit.
             if let Some(msg) = ctx.proj.message(msg_uid)
-                && !ctx.caller.owns(&msg.actor)
+                && (msg.is_retracted() || !ctx.caller.owns(&msg.actor))
                 && !ctx.pre.covers(ancestry, thread_uid, msg_uid)
                 && surviving_delivered
                     .iter()
@@ -206,7 +209,7 @@ fn record_passed_over_events(
             {
                 continue;
             }
-            if classify_standalone_await_op(thread, op, ctx.caller, tctx).is_some() {
+            if classify_standalone_await_tag(thread, op, ctx.caller, tctx).is_some() {
                 tc.deferred_unknown.insert(op.event_id);
             }
         }
@@ -314,8 +317,13 @@ fn classify_upgraded_id(
         if fresh_proj.root_retracted(thread_uid) {
             return UpgradedAction::MoveToThreadUnknown(thread_uid);
         }
-        let ctx = ThreadContext::for_thread(fresh_proj, thread, caller, None);
-        if classify_standalone_await_op(thread, op, caller, ctx).is_some() {
+        if let AwaitOpKind::ThreadAwait {
+            await_add, kind, ..
+        } = &op.kind
+            && (await_add.iter().any(|h| h == caller.handle()) || kind.is_some())
+        {
+            // Preserve deferred asks/escalations even while temporarily inactive (e.g. an answer
+            // restored and later retracted again) until actually delivered.
             return UpgradedAction::MoveToThreadUnknown(thread_uid);
         }
         return UpgradedAction::Prune;
@@ -433,9 +441,8 @@ pub(super) fn enforce_caps(
                 need_ret_digest.insert(thread_uid);
             }
         }
-        if !tc.heads.is_empty()
-            && (tc.unknown_overflow_digest.is_some()
-                || tc.deferred_unknown.len() > caps.max_deferred_per_thread)
+        if tc.unknown_overflow_digest.is_some()
+            || tc.deferred_unknown.len() > caps.max_deferred_per_thread
         {
             tc.deferred_unknown.retain(|&id| {
                 projection
@@ -449,11 +456,15 @@ pub(super) fn enforce_caps(
                 tc.retracted_overflow_digest = None;
                 tc.unknown_overflow_digest = None;
                 need_ret_digest.remove(&thread_uid);
-            } else {
+            } else if !tc.heads.is_empty() {
                 need_unk_digest.insert(thread_uid);
             }
         }
         if tc.heads.is_empty() {
+            // Without thread heads nothing beyond baseline_heads is covered here, so drop any
+            // deferred entries and overflow digests rather than retaining unbounded headless state.
+            tc.deferred_retracted.clear();
+            tc.deferred_unknown.clear();
             tc.retracted_overflow_digest = None;
             tc.unknown_overflow_digest = None;
             need_ret_digest.remove(&thread_uid);

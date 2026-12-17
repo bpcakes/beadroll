@@ -344,7 +344,7 @@ impl BoardCursor {
 
         let mut cursor = Self::empty(caller, now_ms);
         cursor.baseline_heads = baseline_heads;
-        seed_closed_threads(&mut cursor, projection, caller, &old, &recent_flaws);
+        seed_closed_threads(&mut cursor, projection, &old, &recent_flaws);
         enforce_caps(&mut cursor, projection, caps);
         cursor
     }
@@ -420,7 +420,6 @@ fn compute_downward_closed_old(
 fn seed_closed_threads(
     cursor: &mut BoardCursor,
     projection: &BoardProjection,
-    caller: &BoardCaller,
     old: &[bool],
     recent_flaws: &[(EventId, Option<EventId>)],
 ) {
@@ -454,9 +453,10 @@ fn seed_closed_threads(
             if ancestry.index_of(msg_uid).is_some_and(|idx| old[idx]) {
                 continue;
             }
+            // Record all covered retracted messages (caller-agnostically) so handle->session
+            // seeding preserves retracted sibling-session messages until undone.
             if let Some(msg) = projection.message(msg_uid)
                 && msg.is_retracted()
-                && !caller.owns(&msg.actor)
                 && heads.iter().any(|&h| ancestry.reaches_or_eq(h, msg_uid))
             {
                 tc.deferred_retracted.insert(msg_uid);

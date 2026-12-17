@@ -22,9 +22,16 @@ struct RankedThread<'a> {
     ordered_events: Vec<CandidateEvent>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum AwaitKindTag {
+    AwaitAndEscalate,
+    AwaitAdded,
+    Escalated,
+}
+
 enum CandidateSource {
     Message,
-    Await { op_idx: usize, kind: InboxItemKind },
+    Await { op_idx: usize, tag: AwaitKindTag },
 }
 
 struct CandidateEvent {
@@ -223,8 +230,26 @@ fn materialize_item(
                 truncated,
             })
         }
-        CandidateSource::Await { op_idx, kind } => {
+        CandidateSource::Await { op_idx, tag } => {
             let op = thread.await_ops.get(op_idx)?;
+            let AwaitOpKind::ThreadAwait {
+                await_add, kind, ..
+            } = &op.kind
+            else {
+                return None;
+            };
+            let item_kind = match tag {
+                AwaitKindTag::AwaitAndEscalate => InboxItemKind::AwaitAndEscalate {
+                    added_handles: await_add.clone(),
+                    kind: kind.clone()?,
+                },
+                AwaitKindTag::AwaitAdded => InboxItemKind::AwaitAdded {
+                    added_handles: await_add.clone(),
+                },
+                AwaitKindTag::Escalated => InboxItemKind::Escalated {
+                    kind: kind.clone()?,
+                },
+            };
             Some(InboxItem {
                 board_alias: board_alias.to_owned(),
                 thread_uid: thread.uid,
@@ -233,7 +258,7 @@ fn materialize_item(
                 actor: op.actor.clone(),
                 at_ms: op.at_ms,
                 priority: candidate.priority,
-                kind,
+                kind: item_kind,
                 body_preview: None,
                 truncated: false,
             })
@@ -337,11 +362,6 @@ fn collect_unseen_messages(scan: &ThreadScan<'_>, by_id: &mut BTreeMap<EventId, 
 fn collect_unseen_awaits(scan: &ThreadScan<'_>, by_id: &mut BTreeMap<EventId, CandidateEvent>) {
     let ancestry = scan.projection.ancestry();
     for (op_idx, op) in scan.thread.await_ops.iter().enumerate() {
-        let Some((kind, priority)) =
-            classify_standalone_await_op(scan.thread, op, scan.caller, scan.ctx)
-        else {
-            continue;
-        };
         if !is_unseen_event(
             scan.cursor,
             scan.coverage,
@@ -351,13 +371,18 @@ fn collect_unseen_awaits(scan: &ThreadScan<'_>, by_id: &mut BTreeMap<EventId, Ca
         ) {
             continue;
         }
+        let Some((tag, priority)) =
+            classify_standalone_await_tag(scan.thread, op, scan.caller, scan.ctx)
+        else {
+            continue;
+        };
         by_id.insert(
             op.event_id,
             CandidateEvent {
                 event_id: op.event_id,
                 priority,
                 body_bytes: 0,
-                source: CandidateSource::Await { op_idx, kind },
+                source: CandidateSource::Await { op_idx, tag },
             },
         );
     }
@@ -379,35 +404,6 @@ fn is_unseen_event(
         return true;
     }
     !coverage.covers(ancestry, thread_uid, event_id)
-}
-
-pub(super) fn caller_participated(
-    projection: &BoardProjection,
-    thread: &BoardThread,
-    caller: &BoardCaller,
-) -> bool {
-    let in_messages = thread.message_order.iter().any(|&uid| {
-        projection
-            .message(uid)
-            .is_some_and(|msg| !msg.is_retracted() && caller.owns(&msg.actor))
-    });
-    if in_messages {
-        return true;
-    }
-    thread
-        .await_ops
-        .iter()
-        .any(|op| matches!(op.kind, AwaitOpKind::ThreadAwait { .. }) && caller.owns(&op.actor))
-}
-
-pub(super) fn channel_matches_project(channel: &str, current_project: Option<&str>) -> bool {
-    let Some(project) = current_project else {
-        return false;
-    };
-    channel == project
-        || channel
-            .strip_prefix(project)
-            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 fn message_priority(
@@ -442,12 +438,12 @@ fn message_priority(
     InboxPriority::Elsewhere
 }
 
-pub(super) fn classify_standalone_await_op(
+pub(super) fn classify_standalone_await_tag(
     thread: &BoardThread,
     op: &AwaitOpRecord,
     caller: &BoardCaller,
     ctx: ThreadContext,
-) -> Option<(InboxItemKind, InboxPriority)> {
+) -> Option<(AwaitKindTag, InboxPriority)> {
     if caller.owns(&op.actor) {
         return None;
     }
@@ -468,28 +464,17 @@ pub(super) fn classify_standalone_await_op(
         && (ctx.participation == Participation::Participated
             || ctx.awaiting == ThreadAwaitingState::AwaitingCaller);
 
-    match (newly_awaiting, escalating_callers_thread, kind.as_ref()) {
-        (true, true, Some(kind)) => Some((
-            InboxItemKind::AwaitAndEscalate {
-                added_handles: await_add.clone(),
-                kind: kind.clone(),
-            },
-            InboxPriority::AwaitingYou,
-        )),
-        (true, _, _) => Some((
-            InboxItemKind::AwaitAdded {
-                added_handles: await_add.clone(),
-            },
-            InboxPriority::AwaitingYou,
-        )),
-        (false, true, Some(kind)) => {
+    match (newly_awaiting, escalating_callers_thread, kind.is_some()) {
+        (true, true, true) => Some((AwaitKindTag::AwaitAndEscalate, InboxPriority::AwaitingYou)),
+        (true, _, _) => Some((AwaitKindTag::AwaitAdded, InboxPriority::AwaitingYou)),
+        (false, true, true) => {
             let priority = match (ctx.awaiting, ctx.participation, ctx.channel_scope) {
                 (ThreadAwaitingState::AwaitingCaller, _, _) => InboxPriority::AwaitingYou,
                 (_, Participation::Participated, _) => InboxPriority::Participated,
                 (_, _, ChannelScope::CurrentProject) => InboxPriority::ProjectChannel,
                 _ => InboxPriority::Elsewhere,
             };
-            Some((InboxItemKind::Escalated { kind: kind.clone() }, priority))
+            Some((AwaitKindTag::Escalated, priority))
         }
         _ => None,
     }

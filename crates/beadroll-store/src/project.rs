@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use beadroll_core::configuration::Configuration;
-use beadroll_git::{Cancel, Checkout, Deadline, Fact};
+use beadroll_git::{Cancel, Deadline, Fact};
 use rustix::fs::{Mode, OFlags};
 
 use crate::discover::origin_name;
@@ -131,7 +131,7 @@ fn resolve_project(
         None => Some(Arc::new(Cancel::new()?)),
     };
     let bounded = bounded_env.tighten_limits(Deadline::Never, fallback.as_ref());
-    let checkout = Checkout::default();
+    let checkout = &original_settings.checkout;
     let (origin_urls, _) = checkout.origin_urls(&bounded, None);
     let top = match checkout.fact(&bounded, Fact::Toplevel) {
         Ok(out) => out,

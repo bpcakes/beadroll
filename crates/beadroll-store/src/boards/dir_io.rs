@@ -11,9 +11,22 @@ use crate::error::Error;
 use crate::failpoint::Failpoints;
 use crate::fs::flush_dir;
 
+pub(super) fn open_existing_dir_if_present(dir: &Path) -> Result<Option<OwnedFd>, Error> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    match rustix::fs::open(dir, flags, Mode::empty()) {
+        Ok(fd) => Ok(Some(fd)),
+        Err(rustix::io::Errno::NOENT) => Ok(None),
+        Err(err) => Err(map_dir_open_error(dir, err)),
+    }
+}
+
 pub(super) fn open_existing_dir_nofollow(dir: &Path) -> Result<OwnedFd, Error> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    rustix::fs::open(dir, flags, Mode::empty()).map_err(|err| match err {
+    rustix::fs::open(dir, flags, Mode::empty()).map_err(|err| map_dir_open_error(dir, err))
+}
+
+fn map_dir_open_error(dir: &Path, err: rustix::io::Errno) -> Error {
+    match err {
         rustix::io::Errno::LOOP => Error::io_message(format!(
             "refusing to follow symlink directory: {}",
             dir.display()
@@ -32,7 +45,7 @@ pub(super) fn open_existing_dir_nofollow(dir: &Path) -> Result<OwnedFd, Error> {
             }
         }
         other => IoError::at(&io::Error::from(other), dir).into(),
-    })
+    }
 }
 
 pub(super) fn read_regular_json(path: &Path, max_bytes: u64) -> Result<Option<Object>, Error> {
@@ -114,18 +127,26 @@ fn read_regular_json_file(
     }
 }
 
+pub(super) fn open_existing_subdir_at(
+    parent_fd: &OwnedFd,
+    parent_path: &Path,
+    sub_name: &str,
+) -> Result<Option<(OwnedFd, PathBuf)>, Error> {
+    let sub_path = parent_path.join(sub_name);
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    match rustix::fs::openat(parent_fd, sub_name, flags, Mode::empty()) {
+        Ok(fd) => Ok(Some((fd, sub_path))),
+        Err(rustix::io::Errno::NOENT) => Ok(None),
+        Err(err) => Err(map_subdir_open_error(parent_fd, sub_name, err, &sub_path)),
+    }
+}
+
 pub(super) fn open_existing_subdir_nofollow(
     parent_dir: &Path,
     sub_name: &str,
 ) -> Result<Option<(OwnedFd, PathBuf)>, Error> {
     let parent_fd = open_existing_dir_nofollow(parent_dir)?;
-    let sub_path = parent_dir.join(sub_name);
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    match rustix::fs::openat(&parent_fd, sub_name, flags, Mode::empty()) {
-        Ok(fd) => Ok(Some((fd, sub_path))),
-        Err(rustix::io::Errno::NOENT) => Ok(None),
-        Err(err) => Err(map_subdir_open_error(&parent_fd, sub_name, err, &sub_path)),
-    }
+    open_existing_subdir_at(&parent_fd, parent_dir, sub_name)
 }
 
 pub(super) fn open_or_create_private_subdir_nofollow(

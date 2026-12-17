@@ -359,7 +359,7 @@ fn concurrent_undo_between_plan_and_commit_delivers_message_without_loss() {
 }
 
 #[test]
-fn seeded_from_handle_retracted_overflow_digest_stays_valid_for_session_cursor() {
+fn seeded_from_handle_preserves_retracted_sibling_messages_and_overflow_digests() {
     let r = rep("aaaaaaaa");
     let now_ms = 65 * DAY_MS;
     let handle = BoardCaller::by_handle("claude-beadroll").unwrap();
@@ -374,7 +374,8 @@ fn seeded_from_handle_retracted_overflow_digest_stays_valid_for_session_cursor()
     let sr = id_at(now_ms - HOUR_MS, 51);
     let sret = id_at(now_ms - HOUR_MS + 10, 52);
     let snext = id_at(now_ms - 30 * 60 * 1_000, 53);
-    let sproj = replay_events(&[
+    let sundo = id_at(now_ms - 10 * 60 * 1_000, 54);
+    let base_evs = vec![
         open_ev(tr, r, vec![], actor("alice"), "dev", "root"),
         reply_ev(sr, r, vec![tr], sibling_actor, tr, "sibling secret"),
         retract_ev(
@@ -386,7 +387,58 @@ fn seeded_from_handle_retracted_overflow_digest_stays_valid_for_session_cursor()
             RetractState::Retracted,
         ),
         reply_ev(snext, r, vec![sret], actor("bob"), tr, "after"),
-    ]);
+    ];
+    let sproj = replay_events(&base_evs);
+
+    // 1. Default caps: handle cursor records sibling's retracted message in deferred_retracted,
+    // so session s2 seeded from handle receives sr when undone (while handle still skips it).
+    let mut hcur_norm = BoardCursor::empty(&handle, now_ms);
+    let hp_norm = plan_board_inbox(
+        "main",
+        &sproj,
+        &hcur_norm,
+        &handle,
+        None,
+        InboxOptions::default(),
+    );
+    hcur_norm.apply_delivery_delta(&sproj, &handle, &hp_norm.deltas["main"], now_ms);
+    assert!(hcur_norm.threads[&tr].deferred_retracted.contains(&sr));
+
+    let scur_norm = BoardCursor::seeded_from_handle(&hcur_norm, &sess_b, now_ms);
+    let mut undone_evs = base_evs;
+    undone_evs.push(retract_ev(
+        sundo,
+        r,
+        vec![snext],
+        actor("alice"),
+        sr,
+        RetractState::Active,
+    ));
+    let undone_proj = replay_events(&undone_evs);
+    let s_plan = plan_board_inbox(
+        "main",
+        &undone_proj,
+        &scur_norm,
+        &sess_b,
+        None,
+        InboxOptions::default(),
+    );
+    assert_eq!(ids_of(&s_plan), vec![sr]);
+    assert!(
+        plan_board_inbox(
+            "main",
+            &undone_proj,
+            &hcur_norm,
+            &handle,
+            None,
+            InboxOptions::default(),
+        )
+        .items
+        .is_empty()
+    );
+
+    // 2. Overflow caps (cap 0): handle sets retracted_overflow_digest (non-vacuous!), and session
+    // seeded from handle validates cleanly without spurious invalidation before undo.
     let mut hcur = BoardCursor::empty(&handle, now_ms);
     let hp = plan_board_inbox(
         "main",
@@ -406,6 +458,7 @@ fn seeded_from_handle_retracted_overflow_digest_stays_valid_for_session_cursor()
             max_unassigned_unknown: 0,
         },
     );
+    assert!(hcur.threads[&tr].retracted_overflow_digest.is_some());
     let scur = BoardCursor::seeded_from_handle(&hcur, &sess_b, now_ms);
     let cov = ValidatedCoverage::validate_with_projection(&scur, &sproj);
     assert!(cov.retracted_overflow_invalidated.is_empty());

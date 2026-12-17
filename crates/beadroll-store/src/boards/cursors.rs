@@ -7,7 +7,8 @@ use beadroll_core::board::{
     BoardCaller, BoardCursor, BoardInboxDelta, BoardProjection, DeliveryCaps,
 };
 use beadroll_git::IoError;
-use rustix::fs::{AtFlags, Mode, OFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+use rustix::process::{Pid, test_kill_process};
 
 use super::io::{
     dir_entry_names_at, open_existing_subdir_nofollow, open_or_create_private_subdir_nofollow,
@@ -197,6 +198,15 @@ fn prune_in_pinned_dir(
     let mut last_removed: Option<PathBuf> = None;
 
     for name in entries {
+        if let Some(pid) = abandoned_cursor_temp_pid(&name) {
+            if test_kill_process(pid) == Err(rustix::io::Errno::SRCH)
+                && let Ok(stat) = rustix::fs::statat(dir_fd, &name, AtFlags::SYMLINK_NOFOLLOW)
+                && FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+            {
+                let _ = rustix::fs::unlinkat(dir_fd, &name, AtFlags::empty());
+            }
+            continue;
+        }
         if name.starts_with('.') || !name.ends_with(".json") {
             continue;
         }
@@ -239,6 +249,21 @@ fn prune_in_pinned_dir(
     }
 
     Ok(removed)
+}
+
+fn abandoned_cursor_temp_pid(name: &str) -> Option<Pid> {
+    // PreparedBoardFile temp names have the shape `.{target}.{pid}-{seq}.tmp`.
+    let inner = name.strip_prefix('.')?.strip_suffix(".tmp")?;
+    let (_, pid_seq) = inner.rsplit_once('.')?;
+    let (pid_str, seq_str) = pid_seq.split_once('-')?;
+    if seq_str.is_empty() || !seq_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let pid: u32 = pid_str.parse().ok()?;
+    if pid.to_string() != pid_str {
+        return None;
+    }
+    Pid::from_raw(i32::try_from(pid).ok()?)
 }
 
 fn read_last_prune_ms(dir_fd: &OwnedFd) -> Option<u64> {

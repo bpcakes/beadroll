@@ -1,6 +1,7 @@
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use beadroll_core::text::{is_space, strip};
 use beadroll_git::{Env, with_spawn_guard};
 use rustix::event::PollFlags;
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
@@ -100,6 +101,7 @@ pub fn run_ps_in_env(pid: u32, env: &Env) -> Result<Option<(i32, String)>, Error
 
     let mut output = Vec::new();
     let mut buf = [0u8; 1024];
+    let mut truncated = false;
     loop {
         // Check deadline and cancellation before every read so a continuously readable pipe
         // cannot defeat the absolute deadline.
@@ -109,8 +111,10 @@ pub fn run_ps_in_env(pid: u32, env: &Env) -> Result<Option<(i32, String)>, Error
             Ok(0) => break,
             Ok(n) => {
                 if output.len().saturating_add(n) > MAX_PS_STDOUT_BYTES {
-                    // Runaway output: drop guard to kill and reap immediately.
-                    return Ok(None);
+                    let take = MAX_PS_STDOUT_BYTES.saturating_sub(output.len());
+                    output.extend_from_slice(&buf[..take]);
+                    truncated = true;
+                    break;
                 }
                 output.extend_from_slice(&buf[..n]);
             }
@@ -120,9 +124,35 @@ pub fn run_ps_in_env(pid: u32, env: &Env) -> Result<Option<(i32, String)>, Error
     }
     drop(stdout);
 
+    if truncated {
+        // Kill and reap runaway/oversized ps immediately, then inspect the 16 KiB prefix so a
+        // harness with a huge argv is still recognized, while an inconclusive truncated probe
+        // (such as `node` with truncated args or runaway output) fails closed rather than
+        // silently falling back to a human handle.
+        drop(guard);
+        let prefix = String::from_utf8_lossy(&output).into_owned();
+        return match classify_ps_line(0, &prefix) {
+            PsStep::Found(_) => Ok(Some((0, prefix))),
+            PsStep::Parent(_) if !is_node_command(&prefix) => Ok(Some((0, prefix))),
+            PsStep::Parent(_) | PsStep::Stop => Err(Error::Config(
+                "process inspection output exceeded 16 KiB without identifying a harness; pass --as HANDLE or set BEAD_AGENT"
+                    .to_owned(),
+            )),
+        };
+    }
+
     let status = wait_child_bounded(&mut guard, env)?;
     let code = status.code().unwrap_or(-1);
     Ok(Some((code, String::from_utf8_lossy(&output).into_owned())))
+}
+
+fn is_node_command(stdout: &str) -> bool {
+    let line = strip(stdout);
+    let (_, args) = line.split_once(' ').unwrap_or((line, ""));
+    let Some(first) = args.split(is_space).find(|word| !word.is_empty()) else {
+        return false;
+    };
+    first.rsplit('/').next() == Some("node")
 }
 
 fn wait_child_bounded(

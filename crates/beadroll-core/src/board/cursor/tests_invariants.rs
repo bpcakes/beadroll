@@ -13,6 +13,10 @@ fn ids_of(plan: &InboxPlan) -> Vec<EventId> {
     plan.items.iter().map(|item| item.event_id).collect()
 }
 
+fn plan_default(proj: &BoardProjection, cursor: &BoardCursor, caller: &BoardCaller) -> InboxPlan {
+    plan_board_inbox("main", proj, cursor, caller, None, InboxOptions::default())
+}
+
 #[test]
 fn foreign_fork_replace_and_revert_does_not_erase_deferred_retracted_message() {
     let r = rep("aaaaaaaa");
@@ -131,49 +135,58 @@ fn concurrent_answer_retraction_between_plan_and_commit_preserves_standalone_awa
             },
         },
     };
-    let at_plan = replay_events(&[
-        open_ev(t, r, vec![], actor("alice"), "dev", "root"),
-        ask_ev.clone(),
-        ans_ev.clone(),
-        reply_ev(h, r, vec![ans], actor("bob"), t, "follow-up"),
-    ]);
-    let mut cursor = BoardCursor::empty(&alice, now_ms);
-    let plan = plan_board_inbox(
-        "main",
-        &at_plan,
-        &cursor,
-        &alice,
-        None,
-        InboxOptions::default(),
-    );
-    assert_eq!(ids_of(&plan), vec![h]);
-
-    // Between plan and commit, alice retracts her answer, restoring ask's explicit awaiting tag.
-    let at_commit = replay_events(&[
+    let mut evs = vec![
         open_ev(t, r, vec![], actor("alice"), "dev", "root"),
         ask_ev,
         ans_ev,
         reply_ev(h, r, vec![ans], actor("bob"), t, "follow-up"),
-        retract_ev(
-            ret_ans,
-            r,
-            vec![h],
-            actor("alice"),
-            ans,
-            RetractState::Retracted,
-        ),
-    ]);
+    ];
+    let at_plan = replay_events(&evs);
+    let mut cursor = BoardCursor::empty(&alice, now_ms);
+    let plan = plan_default(&at_plan, &cursor, &alice);
+    assert_eq!(ids_of(&plan), vec![h]);
+
+    // Between plan and commit, alice retracts her answer, restoring ask's explicit awaiting tag.
+    evs.push(retract_ev(
+        ret_ans,
+        r,
+        vec![h],
+        actor("alice"),
+        ans,
+        RetractState::Retracted,
+    ));
+    let at_commit = replay_events(&evs);
     cursor.apply_delivery_delta(&at_commit, &alice, &plan.deltas["main"], now_ms);
     assert!(cursor.threads[&t].deferred_unknown.contains(&ask));
 
-    let next = plan_board_inbox(
-        "main",
-        &at_commit,
-        &cursor,
-        &alice,
-        None,
-        InboxOptions::default(),
-    );
+    // Even if Alice restores her answer (making ask temporarily inactive) and commits an empty
+    // delta, ask MUST stay deferred so a second retraction still delivers it.
+    let restore_ans = id_at(now_ms - 30 * 60 * 1_000, 6);
+    let retract_again = id_at(now_ms - 10 * 60 * 1_000, 7);
+    evs.push(retract_ev(
+        restore_ans,
+        r,
+        vec![ret_ans],
+        actor("alice"),
+        ans,
+        RetractState::Active,
+    ));
+    let restored = replay_events(&evs);
+    let idle = plan_default(&restored, &cursor, &alice);
+    assert!(idle.items.is_empty());
+    cursor.apply_delivery_delta(&restored, &alice, &idle.deltas["main"], now_ms);
+    assert!(cursor.threads[&t].deferred_unknown.contains(&ask));
+
+    evs.push(retract_ev(
+        retract_again,
+        r,
+        vec![restore_ans],
+        actor("alice"),
+        ans,
+        RetractState::Retracted,
+    ));
+    let retracted_again = replay_events(&evs);
+    let next = plan_default(&retracted_again, &cursor, &alice);
     assert_eq!(ids_of(&next), vec![ask]);
 }
 
@@ -295,7 +308,12 @@ fn double_cap_overflow_uses_post_mutation_coverage_without_wiping_other_threads(
     let undo1 = id_at(now_ms - HOUR_MS, 29);
     let undo2 = id_at(now_ms - HOUR_MS + 1, 30);
 
-    let build_double = |with_undos: bool| {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum UndoState {
+        Without,
+        With,
+    }
+    let build_double = |undos: UndoState| {
         let mut dj = BoardJournal::new();
         for ev in [
             open_ev(t1, r, vec![], actor("alice"), "dev", "T1"),
@@ -318,7 +336,7 @@ fn double_cap_overflow_uses_post_mutation_coverage_without_wiping_other_threads(
             r,
             "seg",
         );
-        if with_undos {
+        if undos == UndoState::With {
             dj.add_segment(
                 &encode(&retract_ev(
                     undo1,
@@ -347,12 +365,13 @@ fn double_cap_overflow_uses_post_mutation_coverage_without_wiping_other_threads(
         dj.replay()
     };
 
-    let dp1 = build_double(false);
-    let dp2 = build_double(true);
+    let dp1 = build_double(UndoState::Without);
+    let dp2 = build_double(UndoState::With);
     let mut dcur = BoardCursor::empty(&georg, now_ms);
     let dplan = plan_board_inbox("main", &dp1, &dcur, &georg, None, InboxOptions::default());
     dcur.apply_delivery_delta_with_caps(&dp2, &georg, &dplan.deltas["main"], now_ms, caps);
-    // Next plan against unchanged dp2 must keep T2 covered (not wiped by stale unassigned digest!).
+    // Headless T1 must be pruned completely (no residual deferred entries), and T2 stays covered.
+    assert!(!dcur.threads.contains_key(&t1));
     let dnext = plan_board_inbox("main", &dp2, &dcur, &georg, None, InboxOptions::default());
     assert!(!ids_of(&dnext).contains(&t2));
 }

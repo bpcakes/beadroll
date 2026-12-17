@@ -409,6 +409,11 @@ fn automatic_session_cursor_pruning_throttles_to_once_per_day() {
     .unwrap();
     let future_stamp = (plus_24h + 365 * DAY_MS).to_string();
     std::fs::write(cursors_dir(&store).join(".last-prune"), future_stamp).unwrap();
+    let dead_pid = crate::fs::abandoned::testing::ended(crate::fs::abandoned::testing::process());
+    let dead_tmp = cursors_dir(&store).join(format!(".deadbeef.json.{dead_pid}-1.tmp"));
+    let live_tmp = cursors_dir(&store).join(format!(".live.json.{}-1.tmp", std::process::id()));
+    std::fs::write(&dead_tmp, b"partial").unwrap();
+    std::fs::write(&live_tmp, b"active").unwrap();
     commit_board_inbox_delivery_locked(&lock, &proj, &georg, &seed, &delta, plus_24h).unwrap();
     assert!(backup.exists(), "unrelated JSON file must never be pruned");
     assert!(
@@ -417,6 +422,8 @@ fn automatic_session_cursor_pruning_throttles_to_once_per_day() {
             .exists(),
         "future-dated .last-prune must be treated as stale"
     );
+    assert!(!dead_tmp.exists(), "abandoned dead-pid temp must be swept");
+    assert!(live_tmp.exists(), "live-pid temp must not be swept");
 }
 
 #[test]

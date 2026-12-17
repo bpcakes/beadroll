@@ -21,12 +21,12 @@ use std::num::NonZeroUsize;
 use sha2::{Digest as _, Sha256};
 
 use super::ancestry::BoardAncestry;
+use super::awaiting::AwaitOpKind;
 use super::digest::Digest128;
 use super::event::ActorMeta;
 use super::manifest::is_valid_board_handle;
 use super::state::{BoardProjection, BoardThread};
 use crate::id::EventId;
-use inbox::{caller_participated, channel_matches_project};
 
 pub use baseline::{ValidatedCoverage, resolve_flaw_thread};
 pub use codec::CursorError;
@@ -415,4 +415,33 @@ impl ThreadContext {
             },
         }
     }
+}
+
+fn caller_participated(
+    projection: &BoardProjection,
+    thread: &BoardThread,
+    caller: &BoardCaller,
+) -> bool {
+    let in_messages = thread.message_order.iter().any(|&uid| {
+        projection
+            .message(uid)
+            .is_some_and(|msg| !msg.is_retracted() && caller.owns(&msg.actor))
+    });
+    if in_messages {
+        return true;
+    }
+    thread
+        .await_ops
+        .iter()
+        .any(|op| matches!(op.kind, AwaitOpKind::ThreadAwait { .. }) && caller.owns(&op.actor))
+}
+
+fn channel_matches_project(channel: &str, current_project: Option<&str>) -> bool {
+    let Some(project) = current_project else {
+        return false;
+    };
+    channel == project
+        || channel
+            .strip_prefix(project)
+            .is_some_and(|rest| rest.starts_with('/'))
 }

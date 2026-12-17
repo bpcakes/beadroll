@@ -69,19 +69,19 @@ fn closed_thread_seeding_preserves_retracted_messages_and_encode_bounded_sheds_d
     );
     assert_eq!(ids_of(&plan), vec![m1]);
 
-    // encode_bounded sheds HeadRef::deps first before dropping baseline_heads or threads.
+    // encode_bounded tries Format::COMPACT with intact deps BEFORE shedding HeadRef::deps.
     let full_len = cursor.encode().unwrap().len();
-    let mut deps_only = cursor.clone();
-    for tc in deps_only.threads.values_mut() {
-        for head in &mut tc.heads {
-            head.deps.clear();
-        }
-    }
-    let compact_len = deps_only.encode().unwrap().len();
-    assert!(compact_len < full_len);
-    let (persisted, bounded) = cursor.encode_bounded(compact_len).unwrap();
-    let decoded = BoardCursor::decode(&bounded).unwrap();
-    assert_eq!(decoded, persisted);
+    let (compact_persisted, compact_bytes) = cursor.encode_bounded(full_len - 1).unwrap();
+    assert!(!compact_persisted.threads[&t1].heads[0].deps.is_empty());
+    assert_eq!(
+        BoardCursor::decode(&compact_bytes).unwrap(),
+        compact_persisted
+    );
+
+    // When even compact-with-deps does not fit, it sheds HeadRef::deps cleanly.
+    let (shed_persisted, shed_bytes) = cursor.encode_bounded(compact_bytes.len() - 1).unwrap();
+    let decoded = BoardCursor::decode(&shed_bytes).unwrap();
+    assert_eq!(decoded, shed_persisted);
     assert!(decoded.threads.contains_key(&t1));
     assert!(decoded.threads[&t1].heads[0].deps.is_empty());
     assert!(decoded.threads[&t1].deferred_retracted.contains(&m1));

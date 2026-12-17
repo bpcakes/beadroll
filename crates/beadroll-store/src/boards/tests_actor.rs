@@ -326,6 +326,18 @@ fn agent_project_discovery_honors_secondary_cancel_and_surfaces_timeout() {
         &|_| Ok(None),
     );
     assert_eq!(timeout_res, Err(Error::Timeout));
+
+    // Detached settings MUST bypass git completely (Checkout::detached) without spawning git.
+    let detached_slow = slow_git_settings.detached().unwrap();
+    let detached_id = derive_board_actor(
+        &detached_slow,
+        opts,
+        Deadline::after(Duration::from_millis(80)),
+        None,
+        &|_| Ok(None),
+    )
+    .unwrap();
+    assert_eq!(detached_id.actor.name, "claude-deadbeef");
 }
 
 #[test]
@@ -454,6 +466,32 @@ fn run_ps_in_env_terminates_hung_and_chatty_children_on_cancel_timeout_and_cap()
     .unwrap()
     .tighten_limits(Deadline::after(Duration::from_secs(5)), None);
     let chatty_started = Instant::now();
-    assert_eq!(run_ps_in_env(1234, &chatty_env), Ok(None));
+    // Runaway non-harness output fails closed instead of silently falling back to a human handle.
+    assert!(matches!(
+        run_ps_in_env(1234, &chatty_env),
+        Err(Error::Config(_))
+    ));
     assert!(chatty_started.elapsed() < Duration::from_secs(3));
+
+    // Oversized argv of a recognized harness (> 16 KiB) is still identified from the 16 KiB prefix.
+    let big_claude_bin = dir.path().join("big_claude_bin");
+    std::fs::create_dir_all(&big_claude_bin).unwrap();
+    beadroll_test_support::executable(
+        big_claude_bin.join("ps"),
+        "#!/bin/sh\nprintf '1 /usr/local/bin/claude --prompt '\nline='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'\nwhile true; do printf '%s' \"$line\"; done\n",
+    );
+    let big_claude_env = Env::new(
+        [(
+            OsString::from("PATH"),
+            big_claude_bin.as_os_str().to_owned(),
+        )],
+        Some(dir.path().to_path_buf()),
+        dir.path().to_path_buf(),
+    )
+    .unwrap()
+    .tighten_limits(Deadline::after(Duration::from_secs(5)), None);
+    assert_eq!(
+        nearest_harness_in_env(1234, &big_claude_env, &run_ps_in_env).unwrap(),
+        Some("claude")
+    );
 }
