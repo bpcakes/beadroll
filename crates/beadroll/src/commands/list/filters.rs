@@ -167,6 +167,7 @@ pub(crate) fn build_filters(
         }
     };
     let (label, labels_valid) = values(&args.label);
+    validate_label_any(&args.label_any)?;
     let (label_any, no_label_any) = any_of(&args.label_any);
     let (exclude_label, _) = values(&args.exclude_label);
     let single = |value: Option<&OsString>| match value.map(|v| v.to_str()) {
@@ -216,26 +217,44 @@ pub(crate) fn partition_excluded<'s>(
     (kept, excluded)
 }
 
+pub(crate) fn ready_excluded_notice(excluded_count: usize) -> String {
+    let pronoun = if excluded_count == 1 { "it" } else { "them" };
+    format!(
+        "{} excluded by config (--include-excluded shows {pronoun})",
+        counted(excluded_count, "ready issue", "ready issues"),
+    )
+}
+
 pub(crate) fn ready_excluded_warning(excluded_count: usize, configured: &[&str]) -> Option<Value> {
     if excluded_count == 0 {
         return None;
     }
     let pronoun = if excluded_count == 1 { "it" } else { "them" };
-    let message = format!(
-        "{} excluded by config (--include-excluded shows {pronoun})",
-        counted(excluded_count, "ready issue", "ready issues"),
-    );
     let warning = Fields::new()
         .with("code", "READY_EXCLUDED")
-        .with("message", message)
+        .with("message", ready_excluded_notice(excluded_count))
         .with("ready_excluded_count", excluded_count as i64)
         .with("ready_exclude_labels", configured.to_vec())
-        .with("hint", "pass --include-excluded to include them");
+        .with(
+            "hint",
+            format!("pass --include-excluded to include {pronoun}"),
+        );
     Some(Fields::new().with("warning", warning).into_value())
+}
+
+fn validate_label_any(given: &[OsString]) -> Result<(), Failure> {
+    if !given.is_empty() && split_args(given).is_empty() {
+        return Err(Failure::new(
+            Code::Validation,
+            "--label-any needs at least one label",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_ready_filters(args: &FilterArgs) -> Result<(), Failure> {
     parse_sort(args.sort.as_deref())?;
+    validate_label_any(&args.label_any)?;
     if let Some(priority) = &args.priority {
         parse_priority_arg(priority)?;
     }

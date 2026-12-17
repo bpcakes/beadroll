@@ -18,7 +18,7 @@ pub enum StateAssignmentError {
     )]
     InvalidDimension(String),
     #[error(
-        "invalid state value {}: must not contain ',', '*', '?', whitespace, or control characters",
+        "invalid state value {}: must not start with '//' or contain ',', '*', '?', whitespace, or control characters",
         repr_str(.0)
     )]
     InvalidValue(String),
@@ -100,6 +100,7 @@ pub fn is_valid_dimension(dim: &str) -> bool {
 
 pub fn is_valid_dimension_value(value: &str) -> bool {
     !value.is_empty()
+        && !value.starts_with("//")
         && !value
             .chars()
             .any(|c| matches!(c, ',' | '*' | '?') || is_space(c) || c.is_control())
@@ -114,19 +115,13 @@ pub fn belongs_to_dimension(label: &str, dimension: &str) -> bool {
     split_dimension(label).is_some_and(|(dim, _)| dim == dimension)
 }
 
-pub fn multi_value_dimensions<'a>(
-    labels: impl IntoIterator<Item = &'a str>,
-) -> Vec<(String, Vec<String>)> {
-    multi_value_dimensions_scoped(labels, None)
-}
-
-pub fn multi_value_dimensions_scoped<'a>(
+fn group_by_dimension<'a>(
     labels: impl IntoIterator<Item = &'a str>,
     dimensions: Option<&[&str]>,
-) -> Vec<(String, Vec<String>)> {
+) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
     let watched: Option<BTreeSet<&str>> = dimensions.map(|dims| dims.iter().copied().collect());
     if watched.as_ref().is_some_and(BTreeSet::is_empty) {
-        return Vec::new();
+        return BTreeMap::new();
     }
     let mut grouped: BTreeMap<&'a str, BTreeSet<&'a str>> = BTreeMap::new();
     for label in labels {
@@ -137,6 +132,13 @@ pub fn multi_value_dimensions_scoped<'a>(
         }
     }
     grouped
+}
+
+pub fn multi_value_dimensions_scoped<'a>(
+    labels: impl IntoIterator<Item = &'a str>,
+    dimensions: Option<&[&str]>,
+) -> Vec<(String, Vec<String>)> {
+    group_by_dimension(labels, dimensions)
         .into_iter()
         .filter(|(_, items)| items.len() > 1)
         .map(|(dim, items)| {
@@ -152,19 +154,7 @@ pub fn labels_for_dimensions<'a>(
     labels: impl IntoIterator<Item = &'a str>,
     dimensions: &[&str],
 ) -> Vec<(String, Vec<String>)> {
-    if dimensions.is_empty() {
-        return Vec::new();
-    }
-    let watched: BTreeSet<&str> = dimensions.iter().copied().collect();
-    let mut grouped: BTreeMap<&'a str, BTreeSet<&'a str>> = BTreeMap::new();
-    for label in labels {
-        if let Some((dim, _)) = split_dimension(label)
-            && watched.contains(dim)
-        {
-            grouped.entry(dim).or_default().insert(label);
-        }
-    }
-    grouped
+    group_by_dimension(labels, Some(dimensions))
         .into_iter()
         .map(|(dim, items)| {
             (
@@ -235,6 +225,17 @@ mod tests {
         let nested = StateAssignment::parse("waiting=team:alice").unwrap();
         assert_eq!(nested.target_label().as_deref(), Some("waiting:team:alice"));
 
+        for raw in ["waiting=owner", "waiting=team:alice", "stage=/slash"] {
+            let parsed = StateAssignment::parse(raw).unwrap();
+            let target = parsed.target_label().unwrap();
+            assert_eq!(
+                split_dimension(&target),
+                Some((parsed.dimension.as_str(), parsed.value.as_deref().unwrap())),
+                "parsed state assignment must round-trip through split_dimension: {raw:?}"
+            );
+            assert!(belongs_to_dimension(&target, &parsed.dimension));
+        }
+
         let cleared = StateAssignment::parse("waiting=").unwrap();
         assert_eq!(cleared.dimension, "waiting");
         assert_eq!(cleared.value, None);
@@ -255,6 +256,8 @@ mod tests {
             "waiting=a*",
             "waiting=a?",
             "waiting=a\nb",
+            "waiting=//vendor",
+            "https=//example.invalid",
         ] {
             assert!(StateAssignment::parse(bad).is_err(), "{bad:?}");
         }
@@ -278,7 +281,7 @@ mod tests {
         assert!(!belongs_to_dimension("https://example.invalid/a", "https"));
         assert!(belongs_to_dimension("waiting:owner", "waiting"));
         assert_eq!(
-            multi_value_dimensions(labels),
+            multi_value_dimensions_scoped(labels, None),
             vec![
                 (
                     "area".to_owned(),

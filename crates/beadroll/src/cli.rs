@@ -241,13 +241,14 @@ fn actor(settings: &Settings, name: Option<&OsStr>, id: CommandId) -> Result<Act
 fn rendered(mut reply: Reply, output: OutputMode, colors: Colors) -> Result<Printed, Failure> {
     let text = match output {
         OutputMode::Json => {
+            let text = reply.json.encode()?;
             if let Some(warning) = reply.json_warning.take()
                 && let Ok(encoded) =
                     beadroll_core::json::write(&warning, beadroll_core::json::Format::ASCII)
             {
                 let _ = output::emit(&encoded, output::Stream::Stderr);
             }
-            reply.json.encode()?
+            text
         }
         OutputMode::Human => {
             if reply.notes == commands::Notes::OnStderr && reply.lines.len() > 1 {

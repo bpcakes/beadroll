@@ -60,7 +60,7 @@ fn set_state_atomically_replaces_dimension_adds_comment_and_publishes_once() {
     assert!(!history.iter().any(|op| op == "label_set"), "{history:?}");
     assert_eq!(
         &history[history.len() - 3..],
-        ["label_remove", "label_add", "comment"]
+        ["label_add", "label_remove", "comment"]
     );
 }
 
@@ -178,6 +178,106 @@ fn online_set_state_reloads_post_sync_state_and_reports_concurrent_peer_drift() 
         json!(["waiting:client", "waiting:vendor"]),
         "{reply:?}"
     );
+    assert_eq!(reply["diverged"].as_bool(), Some(true), "{reply:?}");
+}
+
+#[test]
+fn online_set_state_clear_and_comment_reassert_report_concurrent_peer_divergence() {
+    let (_sandbox, a, b) = crate::tracker_with_new_peer();
+    let clear_id = a.create_with(
+        "Clear race",
+        &["--acceptance", "done", "-l", "waiting:owner"],
+    );
+    let switch_id = a.create_with(
+        "Comment switch race",
+        &["--acceptance", "done", "-l", "waiting:owner"],
+    );
+    let dropped_id = a.create_with(
+        "Comment clear race",
+        &["--acceptance", "done", "-l", "waiting:owner"],
+    );
+    sync_in_order(&[&a, &b]);
+
+    b.bead(["set-state", &clear_id, "waiting=vendor"]);
+    let clear_human = a.run(["set-state", &clear_id, "waiting="]);
+    clear_human.assert_ok();
+    assert!(
+        clear_human
+            .stdout
+            .contains("still has a value after sync (waiting:vendor)"),
+        "{}",
+        clear_human.stdout
+    );
+    assert_eq!(a.show(&clear_id)["labels"], json!(["waiting:vendor"]));
+
+    b.bead(["set-state", &switch_id, "waiting=vendor"]);
+    let switch_json = a.expect_json([
+        "set-state",
+        &switch_id,
+        "waiting=owner",
+        "-r",
+        "still waiting",
+    ]);
+    assert_eq!(switch_json["labels"], json!(["waiting:vendor"]));
+    assert_eq!(switch_json["conflict_values"], json!(["waiting:vendor"]));
+    assert_eq!(switch_json["diverged"].as_bool(), Some(true));
+
+    b.bead(["set-state", &dropped_id, "waiting="]);
+    let dropped_human = a.run([
+        "set-state",
+        &dropped_id,
+        "waiting=owner",
+        "-r",
+        "still waiting",
+    ]);
+    dropped_human.assert_ok();
+    assert!(
+        !dropped_human.stdout.contains("already set")
+            && dropped_human
+                .stdout
+                .contains("was cleared concurrently during sync"),
+        "{}",
+        dropped_human.stdout
+    );
+}
+
+#[test]
+fn interrupted_set_state_append_never_clears_dimension() {
+    let (_sandbox, a) = crate::rust_only_tracker("set-state-torn");
+    let id = a.create_with(
+        "Torn write target",
+        &["--acceptance", "done", "-l", "waiting:owner"],
+    );
+    write_config(&a, &json!({ "ready_exclude_labels": ["waiting:*"] }));
+
+    let killed = a
+        .cmd([
+            "set-state",
+            &id,
+            "waiting=client",
+            "-r",
+            "awaiting client sign-off",
+            "--offline",
+        ])
+        .env("BEAD_FAILPOINTS", "append.mid=torn-sigkill")
+        .run();
+    assert_eq!(killed.returncode(), -9, "{}", killed.stderr);
+
+    let labels = a.show(&id)["labels"]
+        .as_array()
+        .expect("labels")
+        .iter()
+        .filter_map(Json::as_str)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert!(
+        labels.iter().any(|label| label.starts_with("waiting:")),
+        "torn append must never silently clear the waiting dimension: {labels:?}"
+    );
+    assert_eq!(a.run_json(["ready"]).assert_json(), json!([]));
+
+    a.bead(["set-state", &id, "waiting=client"]);
+    assert_eq!(a.show(&id)["labels"], json!(["waiting:client"]));
 }
 
 #[test]
@@ -301,6 +401,7 @@ fn set_state_supports_by_uid_offline_and_validates_inputs() {
         &["set-state", &id, "bad:dim=val"],
         &["set-state", &id, "stage=bad value"],
         &["set-state", &id, "stage=bad*"],
+        &["set-state", &id, "stage=//vendor"],
         &["set-state", &id, "stage=ok", "-r", "   "],
     ] {
         let (human, json) = validation_errors(&a, bad);

@@ -27,6 +27,94 @@ enum Placement {
     Waiting,
 }
 
+enum PostSync {
+    Matched,
+    MultiValue(Vec<String>),
+    StillSetAfterClear(Vec<String>),
+    ChangedConcurrently(Vec<String>),
+}
+
+impl PostSync {
+    fn assess(
+        placement: Placement,
+        assignment: &StateAssignment,
+        current_dim: Vec<String>,
+    ) -> Self {
+        if placement == Placement::Waiting {
+            return Self::Matched;
+        }
+        if current_dim.len() > 1 {
+            return Self::MultiValue(current_dim);
+        }
+        match assignment.target_label() {
+            Some(wanted) => {
+                if current_dim.as_slice() == [wanted] {
+                    Self::Matched
+                } else {
+                    Self::ChangedConcurrently(current_dim)
+                }
+            }
+            None => {
+                if current_dim.is_empty() {
+                    Self::Matched
+                } else {
+                    Self::StillSetAfterClear(current_dim)
+                }
+            }
+        }
+    }
+
+    fn conflict_values(&self) -> Vec<String> {
+        match self {
+            Self::Matched => Vec::new(),
+            Self::MultiValue(values)
+            | Self::StillSetAfterClear(values)
+            | Self::ChangedConcurrently(values) => values.clone(),
+        }
+    }
+
+    fn diverged(&self) -> Option<bool> {
+        (!matches!(self, Self::Matched)).then_some(true)
+    }
+
+    fn warning_line(&self, key: &str, assignment: &StateAssignment) -> Option<String> {
+        let dim = &assignment.dimension;
+        match self {
+            Self::Matched => None,
+            Self::MultiValue(values) => Some(format!(
+                "! {key}: dimension '{dim}' has concurrent values after sync ({}); run `bead \
+                 set-state {key} {dim}=VALUE` to settle",
+                values.join(", "),
+            )),
+            Self::StillSetAfterClear(values) => Some(format!(
+                "! {key}: dimension '{dim}' still has {} after sync ({}) from a concurrent \
+                 update; run `bead set-state {key} {dim}=` to clear",
+                if values.len() == 1 {
+                    "a value"
+                } else {
+                    "values"
+                },
+                values.join(", "),
+            )),
+            Self::ChangedConcurrently(values) => {
+                let wanted = assignment.value.as_deref().unwrap_or_default();
+                if values.is_empty() {
+                    Some(format!(
+                        "! {key}: dimension '{dim}' was cleared concurrently during sync; run \
+                         `bead set-state {key} {dim}={wanted}` to re-apply"
+                    ))
+                } else {
+                    Some(format!(
+                        "! {key}: dimension '{dim}' changed concurrently during sync ({}); run \
+                         `bead set-state {key} {dim}={wanted}` to re-apply",
+                        values.join(", "),
+                    ))
+                }
+            }
+        }
+    }
+}
+
 struct AppliedState {
     uid: EventId,
     removed: Vec<String>,
@@ -42,6 +130,7 @@ struct SetStateResult {
     removed: Vec<String>,
     added: Option<String>,
     conflict_values: Vec<String>,
+    diverged: Option<bool>,
     waiting: Option<bool>,
     unchanged: Option<&'static str>,
     publish_warning: Option<String>,
@@ -57,6 +146,7 @@ impl From<SetStateResult> for Value {
             .with("removed", result.removed)
             .with_some("added", result.added)
             .with_non_empty("conflict_values", result.conflict_values)
+            .with_some("diverged", result.diverged)
             .with_some("waiting", result.waiting)
             .with_some("unchanged", result.unchanged)
             .with_some("publish_warning", result.publish_warning)
@@ -140,17 +230,19 @@ fn write_state(
             None => (existing, None),
         };
         let mut emitted = Vec::new();
-        if !to_remove.is_empty() {
-            let data = Fields::new()
-                .with("labels", to_remove.clone())
-                .into_object();
-            emitted.push(tx.emit(OpName::LabelRemove, Some(uid), data, None)?);
-        }
+        // Emit LabelAdd before LabelRemove so an interrupted append retains a visible
+        // multi-value conflict rather than silently clearing the dimension.
         if let Some(label) = &to_add {
             let data = Fields::new()
                 .with("labels", vec![label.clone()])
                 .into_object();
             emitted.push(tx.emit(OpName::LabelAdd, Some(uid), data, None)?);
+        }
+        if !to_remove.is_empty() {
+            let data = Fields::new()
+                .with("labels", to_remove.clone())
+                .into_object();
+            emitted.push(tx.emit(OpName::LabelRemove, Some(uid), data, None)?);
         }
         let commented = if let Some(message) = reason {
             let data = Fields::new().with("text", message).into_object();
@@ -191,11 +283,9 @@ fn build_reply(
         .filter(|label| belongs_to_dimension(label, &assignment.dimension))
         .cloned()
         .collect();
-    let conflict_values = if current_dim.len() > 1 {
-        current_dim
-    } else {
-        Vec::new()
-    };
+    let post_sync = PostSync::assess(placement, &assignment, current_dim);
+    let conflict_values = post_sync.conflict_values();
+    let diverged = post_sync.diverged();
     let changed = !applied.removed.is_empty() || applied.added.is_some();
     let unchanged = (!changed && !applied.commented).then_some(match &assignment.value {
         Some(_) => "dimension already set to this value",
@@ -207,6 +297,7 @@ fn build_reply(
         &assignment,
         &applied,
         placement,
+        &post_sync,
     ))];
     if placement == Placement::Waiting {
         lines.push(Line::toned(
@@ -217,17 +308,8 @@ fn build_reply(
             ),
         ));
     }
-    if !conflict_values.is_empty() {
-        lines.push(Line::toned(
-            Tone::Warning,
-            format!(
-                "! {key}: dimension '{}' has concurrent values after sync ({}); run `bead \
-                 set-state {key} {}=VALUE` to settle",
-                assignment.dimension,
-                conflict_values.join(", "),
-                assignment.dimension,
-            ),
-        ));
+    if let Some(note) = post_sync.warning_line(&key, &assignment) {
+        lines.push(Line::toned(Tone::Warning, note));
     }
     if let Some(warning) = &warning {
         lines.push(Line::toned(Tone::Warning, warning.clone()));
@@ -239,6 +321,7 @@ fn build_reply(
         removed: applied.removed,
         added: applied.added,
         conflict_values,
+        diverged,
         waiting: (placement == Placement::Waiting).then_some(true),
         unchanged,
         publish_warning: warning,
@@ -252,6 +335,7 @@ fn human_line(
     assignment: &StateAssignment,
     applied: &AppliedState,
     placement: Placement,
+    post_sync: &PostSync,
 ) -> String {
     let dim = &assignment.dimension;
     if placement == Placement::Waiting {
@@ -270,7 +354,21 @@ fn human_line(
             } else if applied.added.is_some() {
                 format!("Set {dim}={value} on {key}: {title}")
             } else if applied.commented {
-                format!("Set {dim}={value} on {key}: {title} (already set; comment recorded)")
+                match post_sync {
+                    PostSync::ChangedConcurrently(values) if values.is_empty() => format!(
+                        "Recorded comment on {key}: {title} ({dim} cleared concurrently during \
+                         sync)"
+                    ),
+                    PostSync::ChangedConcurrently(values) => format!(
+                        "Recorded comment on {key}: {title} ({dim} changed concurrently to {})",
+                        values.join(", ")
+                    ),
+                    _ => {
+                        format!(
+                            "Set {dim}={value} on {key}: {title} (already set; comment recorded)"
+                        )
+                    }
+                }
             } else {
                 format!("Unchanged {key}: {dim} is already {value}")
             }
@@ -282,7 +380,15 @@ fn human_line(
                     applied.removed.join(", ")
                 )
             } else if applied.commented {
-                format!("Cleared {dim} on {key}: {title} (not set; comment recorded)")
+                match post_sync {
+                    PostSync::StillSetAfterClear(values) | PostSync::MultiValue(values) => {
+                        format!(
+                            "Recorded comment on {key}: {title} ({dim} set concurrently to {})",
+                            values.join(", ")
+                        )
+                    }
+                    _ => format!("Cleared {dim} on {key}: {title} (not set; comment recorded)"),
+                }
             } else {
                 format!("Unchanged {key}: {dim} is not set")
             }

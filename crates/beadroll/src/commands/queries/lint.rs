@@ -1,4 +1,4 @@
-use beadroll_core::event::{Field, status};
+use beadroll_core::event::status;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::label::{labels_for_dimensions, multi_value_dimensions_scoped};
 
@@ -53,11 +53,11 @@ pub(crate) fn lint(ctx: &Context<'_>) -> Result<Reply, Failure> {
         let Some(issue) = st.issue(uid) else {
             continue;
         };
-        let issue = issue.hydrated()?;
-        if lacks_acceptance(issue) {
+        let hydrated = issue.hydrated()?;
+        if lacks_acceptance(hydrated) {
             findings.push(LintFinding {
                 id: issue.key().to_owned(),
-                title: issue.get(Field::Title).cloned().unwrap_or(Value::Null),
+                title: st.brief_field(issue, "title").unwrap_or(Value::Null),
                 kind: FindingKind::MissingAcceptance,
                 problem: "missing acceptance criteria".to_owned(),
                 dimension: None,
@@ -66,7 +66,7 @@ pub(crate) fn lint(ctx: &Context<'_>) -> Result<Reply, Failure> {
         }
     }
     for issue in st.issues() {
-        let title = Value::from(issue.title());
+        let title = st.brief_field(issue, "title").unwrap_or(Value::Null);
         if !st.is_done(issue) {
             for (dimension, labels) in multi_value_dimensions_scoped(
                 issue.labels().iter().map(String::as_str),

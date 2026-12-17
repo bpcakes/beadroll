@@ -6,6 +6,7 @@ use beadroll_core::query::IssueLeverage;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::view::Brief;
 
+use super::filters::ready_excluded_notice;
 use super::landed::{LandedReady, LandedReadySet};
 use crate::commands::{Failure, Line, Reply, Tone, counted, row, say_not_shown};
 
@@ -40,13 +41,9 @@ pub(super) fn human(
     }
     say_not_shown(&mut lines, items.len(), left_out, "issue", "issues");
     if excluded_count > 0 {
-        let pronoun = if excluded_count == 1 { "it" } else { "them" };
         lines.push(Line::toned(
             Tone::Dim,
-            format!(
-                "{} excluded by config (--include-excluded shows {pronoun})",
-                counted(excluded_count, "ready issue", "ready issues"),
-            ),
+            ready_excluded_notice(excluded_count),
         ));
     }
     if let Some(landed) = landed.filter(|all| !all.is_empty()) {

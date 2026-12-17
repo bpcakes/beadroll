@@ -295,12 +295,45 @@ fn ready_and_claim_next_agree_on_excluded_reopened_issue_with_provisional_claim(
     );
     let ready_json = a.run_json(["ready"]);
     assert_eq!(ready_json.assert_json(), json!([]));
+    let warn = excluded_warning(&ready_json.stderr);
+    assert_eq!(warn["warning"]["ready_excluded_count"].as_i64(), Some(1));
     assert_eq!(
-        excluded_warning(&ready_json.stderr)["warning"]["ready_excluded_count"].as_i64(),
-        Some(1)
+        warn["warning"]["hint"].as_str(),
+        Some("pass --include-excluded to include it")
+    );
+    let next_human = a.run(["claim", "--next"]);
+    next_human.assert_ok();
+    assert!(
+        next_human
+            .stdout
+            .contains("1 excluded by config (--include-excluded)"),
+        "{}",
+        next_human.stdout
     );
     let override_json = a.expect_json(["ready", "--include-excluded"]);
     assert_eq!(json_ids(&override_json), [key.as_str()]);
+}
+
+#[test]
+fn empty_label_any_is_rejected_without_claiming_unrelated_issues() {
+    let (_sandbox, a) = crate::tracker("empty-label-any");
+    let id = a.create("Unrelated issue");
+
+    for empty in ["", " , "] {
+        for args in [
+            vec!["list", "--label-any", empty],
+            vec!["ready", "--label-any", empty],
+            vec!["search", "Unrelated", "--label-any", empty],
+            vec!["claim", "--next", "--label-any", empty],
+        ] {
+            let run = a.run_json(&args);
+            run.assert_exit(1).assert_error_code("VALIDATION");
+        }
+    }
+    assert!(
+        a.show(&id).get("claim").is_none(),
+        "empty --label-any must never claim an unrelated issue"
+    );
 }
 
 #[test]

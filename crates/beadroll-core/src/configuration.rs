@@ -102,33 +102,17 @@ fn validate_label_list(key: &'static str, value: &Value) -> Result<(), Configura
 }
 
 fn validate_dimension_list(key: &'static str, value: &Value) -> Result<(), ConfigurationError> {
-    let Value::Array(items) = value else {
-        return Err(ConfigurationError::WrongType {
-            key,
-            expected: "list of str",
-        });
-    };
-    for item in items {
-        let Value::Str(text) = item else {
-            return Err(ConfigurationError::WrongType {
-                key,
-                expected: "list of str",
-            });
-        };
-        if strip(text).is_empty() {
-            return Err(ConfigurationError::EmptyItem { key });
-        }
-        if strip(text) != text || text.contains(',') || text.chars().any(char::is_control) {
-            return Err(ConfigurationError::InvalidLabelPattern {
-                key,
-                value: text.clone(),
-            });
-        }
-        if !is_valid_dimension(text) {
-            return Err(ConfigurationError::InvalidDimension {
-                key,
-                value: text.clone(),
-            });
+    validate_label_list(key, value)?;
+    if let Value::Array(items) = value {
+        for item in items {
+            if let Value::Str(text) = item
+                && !is_valid_dimension(text)
+            {
+                return Err(ConfigurationError::InvalidDimension {
+                    key,
+                    value: text.clone(),
+                });
+            }
         }
     }
     Ok(())
