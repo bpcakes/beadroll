@@ -28,6 +28,12 @@ pub(super) struct KeyHit<'a> {
     pub(super) resolution: KeyResolution<'a>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaseMatch {
+    PreferExact,
+    CaseFolded,
+}
+
 #[derive(Default)]
 struct KeyTarget {
     current: Option<EventId>,
@@ -40,8 +46,10 @@ struct KeyBucket {
 }
 
 impl KeyBucket {
-    fn resolve<'a>(&'a self, raw_token: &str) -> Vec<KeyHit<'a>> {
-        if let Some((canonical, target)) = self.exact.get_key_value(raw_token) {
+    fn resolve<'a>(&'a self, raw_token: &str, mode: CaseMatch) -> Vec<KeyHit<'a>> {
+        if mode == CaseMatch::PreferExact
+            && let Some((canonical, target)) = self.exact.get_key_value(raw_token)
+        {
             return resolve_target(canonical, target);
         }
         if self.exact.len() == 1
@@ -49,18 +57,29 @@ impl KeyBucket {
         {
             return resolve_target(canonical, target);
         }
-        let mut seen = BTreeMap::new();
+        let mut seen: BTreeMap<EventId, (&str, bool)> = BTreeMap::new();
         for (canonical, target) in &self.exact {
-            for uid in target
-                .current
-                .into_iter()
-                .chain(target.renamed.iter().copied())
-            {
-                seen.entry(uid).or_insert(canonical.as_str());
+            if let Some(uid) = target.current {
+                seen.entry(uid)
+                    .and_modify(|(_, current)| *current = true)
+                    .or_insert((canonical.as_str(), true));
+            }
+            for &uid in &target.renamed {
+                seen.entry(uid).or_insert((canonical.as_str(), false));
             }
         }
+        if seen.len() == 1
+            && let Some((&uid, &(matched_key, is_current))) = seen.iter().next()
+        {
+            let resolution = if is_current {
+                KeyResolution::Direct
+            } else {
+                KeyResolution::Renamed { matched_key }
+            };
+            return vec![KeyHit { uid, resolution }];
+        }
         seen.into_iter()
-            .map(|(uid, matched_key)| KeyHit {
+            .map(|(uid, (matched_key, _))| KeyHit {
                 uid,
                 resolution: KeyResolution::AmbiguousCase { matched_key },
             })
@@ -147,11 +166,18 @@ impl KeyIndex {
     pub(super) fn full_key_hits(&self, message: &str) -> Vec<KeyHit<'_>> {
         let mut hits = Vec::new();
         for chain in atom_chains(message) {
-            if let Some(matched) = self.resolve_chain(chain) {
+            if let Some(matched) = self.resolve_exact_chain(chain) {
                 hits.extend(matched);
             }
         }
         hits
+    }
+
+    pub(super) fn branch_full_key_hits(&self, subject: &str) -> Vec<KeyHit<'_>> {
+        let Some(leaf) = merge_branch_leaf(subject) else {
+            return Vec::new();
+        };
+        self.resolve_branch_leaf_full_key(leaf).unwrap_or_default()
     }
 
     pub(super) fn branch_short_hits(&self, subject: &str) -> Vec<KeyHit<'_>> {
@@ -169,13 +195,13 @@ impl KeyIndex {
         }
         let candidate = format!("{}-{short}", self.default_prefix);
         let lower = candidate.to_ascii_lowercase();
-        self.entries
-            .get(&lower)
-            .map_or_else(Vec::new, |bucket| bucket.resolve(&candidate))
+        self.entries.get(&lower).map_or_else(Vec::new, |bucket| {
+            bucket.resolve(&candidate, CaseMatch::CaseFolded)
+        })
     }
 
     fn leaf_is_full_key_or_prefixed(&self, leaf: &str) -> bool {
-        if self.resolve_chain(leaf).is_some() {
+        if self.resolve_branch_leaf_full_key(leaf).is_some() {
             return true;
         }
         let lower = leaf.to_ascii_lowercase();
@@ -184,24 +210,46 @@ impl KeyIndex {
             .any(|prefix| lower.starts_with(prefix))
     }
 
-    fn resolve_chain(&self, chain: &str) -> Option<Vec<KeyHit<'_>>> {
+    fn resolve_exact_chain(&self, chain: &str) -> Option<Vec<KeyHit<'_>>> {
         if !self.has_unhyphenated && !chain.contains('-') {
             return None;
         }
         let lower = chain.to_ascii_lowercase();
-        if let Some(bucket) = self.entries.get(&lower) {
-            return Some(bucket.resolve(chain));
+        self.entries
+            .get(&lower)
+            .map(|bucket| bucket.resolve(chain, CaseMatch::PreferExact))
+    }
+
+    fn resolve_branch_leaf_full_key(&self, leaf: &str) -> Option<Vec<KeyHit<'_>>> {
+        if let Some(exact) = self.resolve_exact_chain(leaf) {
+            return Some(exact);
         }
-        for (pos, _) in chain.rmatch_indices('-') {
+        if !leaf.contains('-') {
+            return None;
+        }
+        let lower = leaf.to_ascii_lowercase();
+        for (pos, _) in leaf.rmatch_indices('-') {
             let prefix_lower = &lower[..pos];
             if !prefix_lower.contains('-') {
                 break;
             }
             if let Some(bucket) = self.entries.get(prefix_lower) {
-                return Some(bucket.resolve(&chain[..pos]));
+                return Some(bucket.resolve(&leaf[..pos], CaseMatch::PreferExact));
+            }
+            if self.has_dotted_ancestor(prefix_lower) {
+                return None;
             }
         }
         None
+    }
+
+    fn has_dotted_ancestor(&self, lower_stem: &str) -> bool {
+        for (dot, _) in lower_stem.rmatch_indices('.') {
+            if self.entries.contains_key(&lower_stem[..dot]) {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -270,7 +318,11 @@ pub(super) fn merge_branch_leaf(subject: &str) -> Option<&str> {
     let branch = if let Some(rest) = subject.strip_prefix("Merge pull request #") {
         let (number, source) = rest.split_once(" from ")?;
         let (owner, branch) = source.split_once('/')?;
-        if !is_ascii_digits(number) || owner.is_empty() || owner.contains(char::is_whitespace) {
+        if !is_ascii_digits(number)
+            || owner.is_empty()
+            || owner.contains(char::is_whitespace)
+            || owner.contains("..")
+        {
             return None;
         }
         branch
@@ -287,7 +339,13 @@ pub(super) fn merge_branch_leaf(subject: &str) -> Option<&str> {
         }
         branch
     };
-    if branch.is_empty() || branch.contains(char::is_whitespace) {
+    if branch.is_empty()
+        || branch.contains(char::is_whitespace)
+        || branch.starts_with('/')
+        || branch.ends_with('/')
+        || branch.contains("//")
+        || branch.contains("..")
+    {
         return None;
     }
     branch.rsplit('/').next().filter(|leaf| !leaf.is_empty())
@@ -301,7 +359,7 @@ pub(super) fn short_id_from_leaf(leaf: &str) -> Option<&str> {
         && root.bytes().all(|b| b.is_ascii_alphanumeric())
         && root.bytes().any(|b| b.is_ascii_alphabetic())
         && parts.all(is_ascii_digits)
-        && !slug.is_empty())
+        && slug.bytes().any(|b| b.is_ascii_alphanumeric()))
     .then_some(short)
 }
 
@@ -354,6 +412,9 @@ mod tests {
             "Merge branch 'ab1-task'",
             "Merge branch '1234-github-issue'",
             "Merge pull request #9 from org/1234-fix-login",
+            "Merge pull request #17 from org//ab12-retry",
+            "Merge branch 'fix/ab12-...'",
+            "Merge branch 'fix/ab12---'",
             "Merge branch 'ab12-task/other'",
             "Merge branch 'ab12-task' and more",
             "Merge branch 'ab12-task' into ",
@@ -364,5 +425,32 @@ mod tests {
         ] {
             assert_eq!(short(subject), None, "{subject}");
         }
+    }
+
+    #[test]
+    fn case_bucket_with_one_uid_is_not_ambiguous() {
+        let uid = EventId::parse("01960000-0000-7000-8000-000000000001").unwrap();
+        let mut bucket = KeyBucket::default();
+        bucket.exact.insert(
+            "ex-ab12".to_owned(),
+            KeyTarget {
+                current: Some(uid),
+                renamed: BTreeSet::new(),
+            },
+        );
+        bucket.exact.insert(
+            "Ex-ab12".to_owned(),
+            KeyTarget {
+                current: None,
+                renamed: BTreeSet::from([uid]),
+            },
+        );
+        assert_eq!(
+            bucket.resolve("EX-AB12", CaseMatch::PreferExact),
+            vec![KeyHit {
+                uid,
+                resolution: KeyResolution::Direct,
+            }]
+        );
     }
 }

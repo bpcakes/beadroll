@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 
 use beadroll_git::{Env, Oid};
 
@@ -8,6 +9,47 @@ use crate::place::{lines, revision_input};
 pub(super) const UNKNOWN_PASSED_OVER: &str = "--ignore-missing";
 
 pub(super) const NO_FETCH_PRINT: &str = "--missing=print";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ProbePolicy {
+    BestEffort,
+    PropagateErrors,
+}
+
+pub(super) fn with_c_locale(git: &Env) -> Result<Env, Error> {
+    let mut vars = git.vars().clone();
+    vars.insert(OsString::from("LC_ALL"), OsString::from("C"));
+    Ok(git.with_vars(vars)?)
+}
+
+pub(super) fn is_corruption_stderr(stderr: &[u8]) -> bool {
+    let lower = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    lower.contains("corrupt")
+        || lower.contains("inflate")
+        || lower.contains("checksum")
+        || lower.contains("packfile")
+        || lower.contains("sha1 mismatch")
+        || lower.contains("sha256 mismatch")
+        || lower.contains("hash mismatch")
+        || lower.contains("wrong type")
+        || lower.contains("not a commit")
+        || lower.contains("unknown object type")
+        || lower.contains("object file")
+}
+
+pub(super) fn is_missing_object_stderr(stderr: &[u8]) -> bool {
+    if is_corruption_stderr(stderr) {
+        return false;
+    }
+    let lower = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    lower.contains("failed to traverse parents of commit")
+        || lower.contains("could not read ")
+        || lower.contains("missing commit")
+        || lower.contains("missing object")
+        || lower.contains("promisor remote")
+        || lower.contains("lazy fetch")
+        || lower.contains("failed to fetch")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WalkCompleteness {
@@ -46,11 +88,25 @@ pub(super) fn scan_refs(
     prefixes: &[&str],
     wanted: &HashSet<String>,
 ) -> Result<RefScan, Error> {
+    scan_refs_with(git, prefixes, wanted, ProbePolicy::BestEffort)
+}
+
+fn scan_refs_with(
+    git: &Env,
+    prefixes: &[&str],
+    wanted: &HashSet<String>,
+    policy: ProbePolicy,
+) -> Result<RefScan, Error> {
     let mut ask = vec!["for-each-ref", "--format=%(objectname) %(refname)"];
     ask.extend_from_slice(prefixes);
     let out = git.git(ask).run()?;
     if !out.success() {
-        return Ok(RefScan::Unavailable);
+        return match policy {
+            ProbePolicy::BestEffort => Ok(RefScan::Unavailable),
+            ProbePolicy::PropagateErrors => {
+                Err(Error::Git(out.failed(&[OsStr::new("for-each-ref")])))
+            }
+        };
     }
     let mut found = HashMap::new();
     for line in lines(&out.stdout) {
@@ -73,6 +129,14 @@ pub(super) fn known_local_commits(
     git: &Env,
     asked: &[&Oid],
 ) -> Result<Option<HashSet<Vec<u8>>>, Error> {
+    known_local_commits_with(git, asked, ProbePolicy::BestEffort)
+}
+
+fn known_local_commits_with(
+    git: &Env,
+    asked: &[&Oid],
+    policy: ProbePolicy,
+) -> Result<Option<HashSet<Vec<u8>>>, Error> {
     if asked.is_empty() {
         return Ok(Some(HashSet::new()));
     }
@@ -85,11 +149,46 @@ pub(super) fn known_local_commits(
         "--stdin",
     ];
     let out = git.git(ask).input(names).run()?;
-    if !out.success() {
+    if out.success() {
+        let parsed = parse_walk(&out.stdout);
+        return Ok(Some(parsed.lines.into_iter().map(<[u8]>::to_vec).collect()));
+    }
+    if policy == ProbePolicy::BestEffort {
         return Ok(None);
     }
-    let parsed = parse_walk(&out.stdout);
-    Ok(Some(parsed.lines.into_iter().map(<[u8]>::to_vec).collect()))
+    if out.killed() || is_corruption_stderr(&out.stderr) {
+        return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
+    }
+    if asked.len() == 1 {
+        if is_missing_object_stderr(&out.stderr) {
+            return Ok(Some(HashSet::new()));
+        }
+        return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
+    }
+    let mut known = HashSet::new();
+    for oid in asked {
+        let single = git
+            .git([
+                "rev-list",
+                "--no-walk",
+                UNKNOWN_PASSED_OVER,
+                NO_FETCH_PRINT,
+                oid.as_str(),
+                "--",
+            ])
+            .run()?;
+        if single.success() {
+            known.extend(
+                parse_walk(&single.stdout)
+                    .lines
+                    .into_iter()
+                    .map(<[u8]>::to_vec),
+            );
+        } else if single.killed() || !is_missing_object_stderr(&single.stderr) {
+            return Err(Error::Git(single.failed(&[OsStr::new("rev-list")])));
+        }
+    }
+    Ok(Some(known))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,19 +206,27 @@ pub(super) fn resolve_ref_commits(
     git: &Env,
     refs: &[String],
 ) -> Result<Option<Vec<(String, Oid)>>, Error> {
-    Ok(resolve_ref_tips(git, refs, TipResolution::RequireAll)?.map(|resolved| resolved.refs))
+    Ok(resolve_ref_tips(
+        git,
+        refs,
+        TipResolution::RequireAll,
+        ProbePolicy::BestEffort,
+    )?
+    .map(|resolved| resolved.refs))
 }
 
 pub(super) fn resolve_ref_tips(
     git: &Env,
     refs: &[String],
     mode: TipResolution,
+    policy: ProbePolicy,
 ) -> Result<Option<ResolvedRefs>, Error> {
     if refs.is_empty() {
         return Ok(None);
     }
     let wanted: HashSet<String> = refs.iter().cloned().collect();
-    let RefScan::Found(scanned) = scan_refs(git, &["refs/heads", "refs/remotes/origin"], &wanted)?
+    let RefScan::Found(scanned) =
+        scan_refs_with(git, &["refs/heads", "refs/remotes/origin"], &wanted, policy)?
     else {
         return Ok(None);
     };
@@ -136,7 +243,7 @@ pub(super) fn resolve_ref_tips(
         return Ok(None);
     }
     let oids: Vec<&Oid> = resolved.iter().map(|(_, oid)| oid).collect();
-    let Some(known) = known_local_commits(git, &oids)? else {
+    let Some(known) = known_local_commits_with(git, &oids, policy)? else {
         return Ok(None);
     };
     let mut available = Vec::with_capacity(resolved.len());

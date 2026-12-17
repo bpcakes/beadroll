@@ -1,10 +1,12 @@
+mod edge_cases;
+
 use beadroll_test_support::{
     Json, Machine, Sandbox, converge, git, json, json_find, json_ids, path_text,
 };
 
 use super::fixtures::{commit_at, empty_commit, record};
 
-fn with_keys(keys: &[&str]) -> (Sandbox, Machine) {
+pub(super) fn with_keys(keys: &[&str]) -> (Sandbox, Machine) {
     let (sandbox, machine) = crate::rust_only_tracker("audit");
     let records: Vec<_> = keys.iter().map(|key| record(key, key, json!({}))).collect();
     let path = sandbox.records("issues.jsonl", &records);

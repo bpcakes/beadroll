@@ -7,7 +7,7 @@ use crate::layout;
 use beadroll_core::configuration::Configuration;
 use beadroll_core::json::{Object, Value};
 use beadroll_git::{
-    Fact, Git, IoError, Object as GitObject, ObjectKind, Output, batch_answers, exists,
+    Ended, Fact, Git, IoError, Object as GitObject, ObjectKind, Output, batch_answers, exists,
     is_local_path, normalize_remote, realpath, safe_display_remote, strip_text_bytes,
 };
 use sha2::{Digest as _, Sha256};
@@ -19,19 +19,52 @@ use crate::workspace::{Workspace, configured_url};
 
 const COMMITTED_REFS: [&str; 2] = ["HEAD", "refs/remotes/origin/HEAD"];
 
-fn committed_query(settings: &Settings) -> Git<'_> {
-    let input: String = COMMITTED_REFS
-        .iter()
-        .map(|r| format!("{r}:.beadroll.json\n"))
-        .collect();
-    settings
-        .git
-        .git(["cat-file", "--batch"])
-        .input(input.into_bytes())
+const PROMISOR_KEYS: &str = r"^(extensions\.partialclone|remote\..+\.promisor)$";
+
+fn no_lazy_fetch(settings: &Settings) -> bool {
+    settings.git.var("GIT_NO_LAZY_FETCH") == Some(OsStr::new("1"))
 }
 
-fn committed_config(answer: Result<Output, beadroll_git::Error>) -> Result<Configuration, Error> {
-    let proc = answer?;
+fn committed_input() -> Vec<u8> {
+    COMMITTED_REFS
+        .iter()
+        .map(|r| format!("{r}:.beadroll.json\n"))
+        .collect::<String>()
+        .into_bytes()
+}
+
+fn committed_query(settings: &Settings) -> Git<'_> {
+    let args: &[&str] = if no_lazy_fetch(settings) {
+        &["--no-lazy-fetch", "cat-file", "--batch"]
+    } else {
+        &["cat-file", "--batch"]
+    };
+    settings.git.git(args).input(committed_input())
+}
+
+fn has_promisor_remote(settings: &Settings) -> Result<bool, Error> {
+    let out = settings
+        .git
+        .git(["config", "--get-regexp", PROMISOR_KEYS])
+        .run()?;
+    Ok(out.success() && !strip_text_bytes(&out.stdout).is_empty())
+}
+
+fn committed_config(
+    settings: &Settings,
+    answer: Result<Output, beadroll_git::Error>,
+) -> Result<Configuration, Error> {
+    let mut proc = answer?;
+    if no_lazy_fetch(settings) && proc.ended == Ended::Exit(129) {
+        if has_promisor_remote(settings)? {
+            return Ok(Configuration::default());
+        }
+        proc = settings
+            .git
+            .git(["cat-file", "--batch"])
+            .input(committed_input())
+            .run()?;
+    }
     let out: &[u8] = if proc.success() { &proc.stdout } else { b"" };
     let answers = batch_answers(out, COMMITTED_REFS.len());
     for (name, answer) in COMMITTED_REFS.iter().zip(answers) {
@@ -39,6 +72,24 @@ fn committed_config(answer: Result<Output, beadroll_git::Error>) -> Result<Confi
             let origin = format!("{name}:.beadroll.json");
             return Configuration::read(&object.data)
                 .map_err(|error| Error::Config(error.message(&origin)));
+        }
+    }
+    if no_lazy_fetch(settings)
+        && settings.var("BEAD_WORKSPACE").is_none()
+        && has_promisor_remote(settings)?
+    {
+        for name in COMMITTED_REFS {
+            let spec = format!("{name}:.beadroll.json");
+            let present = settings
+                .git
+                .git(["--no-lazy-fetch", "rev-parse", "--verify", "-q", &spec])
+                .run()?;
+            if present.success() {
+                return Err(Error::Config(format!(
+                    "{spec} is committed in this repository, but its blob is not available \
+                     locally in this partial clone; fetch it or set BEAD_WORKSPACE"
+                )));
+            }
         }
     }
     Ok(Configuration::default())
@@ -229,7 +280,10 @@ pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
             let bytes = std::fs::read(file).map_err(|error| IoError::at(&error, file))?;
             Configuration::read(&bytes).map_err(|error| Error::Config(error.message(&shown)))?
         }
-        _ => committed_config(committed.unwrap_or_else(|| committed_query(settings).run()))?,
+        _ => committed_config(
+            settings,
+            committed.unwrap_or_else(|| committed_query(settings).run()),
+        )?,
     };
     let (origin, origin_push) = configured_url(&origin_urls?, b"origin")
         .map(|remote| (remote.url, remote.push))

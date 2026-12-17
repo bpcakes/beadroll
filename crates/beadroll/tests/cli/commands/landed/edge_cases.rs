@@ -1,0 +1,156 @@
+use beadroll_test_support::{Json, Machine, converge, json, json_ids, path_text};
+
+use super::with_keys;
+use crate::commands::fixtures::{empty_commit, record};
+
+#[test]
+fn prose_hyphen_suffixes_and_unsynced_children_never_fall_back_to_shorter_keys() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "boundaries");
+    a.bead(["init", "--prefix", "ex"]);
+    let records = vec![
+        record("br-account", "Shorter key", json!({})),
+        record(
+            "br-account-research-fap",
+            "Longer closed key",
+            json!({"status": "closed"}),
+        ),
+        record("ex-ab12", "Standard key", json!({})),
+    ];
+    let path = sandbox.records("boundaries.jsonl", &records);
+    a.bead(["import", path_text(&path)]);
+    for msg in [
+        "Fix br-account-research-fap.2, br-account-billing, and ex-ab12-v2",
+        "Merge branch 'fix/br-account-research-fap.2-retry'",
+        "Merge branch 'fix/ex-ab12.99-retry'",
+    ] {
+        empty_commit(a.checkout(), msg);
+    }
+    assert_eq!(a.expect_json(["landed"])["count"].as_i64(), Some(0));
+    empty_commit(a.checkout(), "Merge branch 'fix/ex-ab12-retry'");
+    let doc = a.expect_json(["landed"]);
+    assert_eq!(json_ids(&doc["issues"]), ["ex-ab12"]);
+    assert_eq!(doc["issues"][0]["match_kind"].as_str(), Some("full_key"));
+}
+
+#[test]
+fn case_collisions_flag_ambiguity_for_full_keys_and_synthesized_short_keys() {
+    let (_sandbox, a) = with_keys(&["ex-ab12", "EX-ab12", "ex-cd34", "EX-cd34"]);
+    empty_commit(a.checkout(), "Fix EX-AB12");
+    let full = a.expect_json(["landed"]);
+    assert_eq!(json_ids(&full["issues"]), ["EX-ab12", "ex-ab12"]);
+    for row in full["issues"].as_array().unwrap() {
+        assert_eq!(row["ambiguous"], Json::Bool(true));
+    }
+    let human = a.run(["landed"]);
+    human.assert_ok();
+    assert!(human.stdout.contains("differing only by case"));
+
+    empty_commit(a.checkout(), "Merge branch 'fix/cd34-retry'");
+    let short = a.expect_json(["landed", "--match-short"]);
+    assert_eq!(
+        json_ids(&short["issues"]),
+        ["EX-cd34", "ex-cd34", "EX-ab12", "ex-ab12"]
+    );
+    for row in &short["issues"].as_array().unwrap()[..2] {
+        assert_eq!(row["match_kind"].as_str(), Some("branch_name"));
+        assert_eq!(row["ambiguous"], Json::Bool(true));
+    }
+}
+
+#[test]
+fn unambiguous_renamed_descendant_reports_matched_key_without_ambiguity() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex", "--offline"]);
+    let parent = a.create_with("Parent", &["--offline"]);
+    a.sync();
+    let b = Machine::new(&sandbox, "b").synced();
+    let child_a = a.create_with("Child A", &["--parent", &parent, "--offline"]);
+    let child_b = b.create_with("Child B", &["--parent", &parent, "--offline"]);
+    assert_eq!(child_a, child_b);
+    let grandchild = b.create_with("Grandchild B", &["--parent", &child_b, "--offline"]);
+    assert_eq!(grandchild, format!("{parent}.1.1"));
+    converge(&[&a, &b]);
+
+    empty_commit(a.checkout(), &format!("Fix {grandchild}"));
+    let doc = a.expect_json(["landed"]);
+    assert_eq!(json_ids(&doc["issues"]), [format!("{parent}.2.1")]);
+    let row = &doc["issues"][0];
+    assert_eq!(row["matched_key"].as_str(), Some(grandchild.as_str()));
+    assert!(row.get("ambiguous").is_none());
+    let human = a.run(["landed"]);
+    human.assert_ok();
+    assert!(human.stdout.contains("matched historical key"));
+}
+
+#[test]
+fn corrupt_default_branch_tip_fails_with_git_error() {
+    let (_sandbox, a) = with_keys(&["ex-ab12"]);
+    empty_commit(a.checkout(), "Tip ex-ab12");
+    let tip = a.git(&["rev-parse", "HEAD"]);
+    let tip_obj = a
+        .checkout()
+        .join(".git/objects")
+        .join(&tip[..2])
+        .join(&tip[2..]);
+    let mut perms = std::fs::metadata(&tip_obj).unwrap().permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        perms.set_mode(0o600);
+        std::fs::set_permissions(&tip_obj, perms).unwrap();
+    }
+    std::fs::write(&tip_obj, b"corrupt-tip-bytes").unwrap();
+    a.run_json(["landed"]).assert_error_code("GIT_ERROR");
+}
+
+#[test]
+fn missing_committed_config_blob_in_promisor_repo_reports_config_error() {
+    let (sandbox, a) = with_keys(&["ex-ab12"]);
+    let cfg = a.checkout().join(".beadroll.json");
+    std::fs::write(&cfg, "{\"workspace\": \"tracked-ws\"}\n").unwrap();
+    a.git(&["add", ".beadroll.json"]);
+    a.git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "Track config",
+    ]);
+    let blob = a.git(&["rev-parse", "HEAD:.beadroll.json"]);
+    std::fs::remove_file(&cfg).unwrap();
+    let blob_obj = a
+        .checkout()
+        .join(".git/objects")
+        .join(&blob[..2])
+        .join(&blob[2..]);
+    std::fs::remove_file(&blob_obj).unwrap();
+    let trace = sandbox.root().join("config-blob-trace");
+    let supports_no_lazy_fetch = beadroll_test_support::git_command()
+        .args(["--no-lazy-fetch", "rev-parse", "--git-dir"])
+        .current_dir(a.checkout())
+        .output()
+        .is_ok_and(|out| out.status.success());
+    let run = a
+        .cmd(["landed"])
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "remote.origin.promisor")
+        .env("GIT_CONFIG_VALUE_0", "true")
+        .env("GIT_NO_LAZY_FETCH", "0")
+        .env("GIT_TRACE", &trace)
+        .run_json();
+    if supports_no_lazy_fetch {
+        run.assert_error_code("CONFIG");
+        assert!(run.stderr.contains(".beadroll.json"), "{}", run.stderr);
+    } else {
+        run.assert_ok();
+    }
+    let trace = std::fs::read_to_string(trace).unwrap();
+    for command in ["git fetch", "git push", "git ls-remote", "git-upload-pack"] {
+        assert!(!trace.contains(command), "{trace}");
+    }
+}

@@ -219,12 +219,13 @@ Each issue appears once, with its first match walking back from the tips.
 Issues in the same commit are sorted by key. `--since` includes the given
 ISO date or timestamp (UTC by default). `--limit` caps the number of issues
 shown and defaults to 0 for all matches in the window. JSON includes
-`default_branch`, `commits_scanned`, `history_incomplete`,
-`history_truncated`, `count`, `total`, `has_more`, and `issues`, with
-`commit`, `commit_date`, `subject`, and `match_kind` (`full_key` or
-`branch_name`) on each issue, plus `matched_key` and `ambiguous` when a
-reference matches a key that was renumbered during sync or collided by case.
-`history_incomplete` flags shallow or missing local history, and
+`commits_scanned`, `history_incomplete`, `history_truncated`, `count`,
+`total`, `has_more`, and `issues` (plus `default_branch` when a local
+default branch exists), with `commit`, `commit_date`, `subject`, and
+`match_kind` (`full_key` or `branch_name`) on each issue. When a match
+resolves through a renumbered or case-colliding key, `matched_key` records
+the referenced key, and `ambiguous` is set when more than one issue could
+match. `history_incomplete` flags shallow or missing local history, and
 `history_truncated` flags when more than 2,000 first-parent commits exist
 within the requested range.
 

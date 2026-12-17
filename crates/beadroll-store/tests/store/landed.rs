@@ -167,7 +167,12 @@ fn first_parent_messages_stop_at_the_history_window() {
     let default = DefaultBranch::find(&settings).unwrap().unwrap();
     let window = default.first_parent_history().unwrap().unwrap();
     assert_eq!(window.commits.len(), 2_000);
-    assert_eq!(window.bound, HistoryBound::ReachedWindowCap);
+    assert_eq!(
+        window.bound,
+        HistoryBound::ReachedWindowCap {
+            next_seconds: Some(EARLY_DATE + 1)
+        }
+    );
     assert_eq!(window.completeness, HistoryCompleteness::Complete);
     assert_eq!(window.commits[0].commit.as_str(), names[&tip]);
     assert_eq!(window.commits[1_999].commit.as_str(), names[&(tip - 1_999)]);

@@ -13,8 +13,8 @@ use crate::error::Error;
 use crate::place::{bounded_history, default_refs, lines, revision_input};
 use crate::settings::Settings;
 use plumbing::{
-    NO_FETCH_PRINT, TipResolution, UNKNOWN_PASSED_OVER, WalkCompleteness, known_local_commits,
-    parse_walk, resolve_ref_commits, resolve_ref_tips,
+    NO_FETCH_PRINT, ProbePolicy, TipResolution, UNKNOWN_PASSED_OVER, WalkCompleteness,
+    known_local_commits, parse_walk, resolve_ref_commits, resolve_ref_tips,
 };
 
 pub const FIRST_PARENT_WINDOW: usize = 2_000;
@@ -139,8 +139,13 @@ impl DefaultBranch {
         Ok((!tips.is_empty()).then_some(BaseSnapshot { tips, bases }))
     }
 
-    fn available_tips(&self) -> Result<Option<(Vec<Oid>, WalkCompleteness)>, Error> {
-        let Some(resolved) = resolve_ref_tips(&self.git, &self.refs, TipResolution::AvailableOnly)?
+    fn available_tips(&self, git: &Env) -> Result<Option<(Vec<Oid>, WalkCompleteness)>, Error> {
+        let Some(resolved) = resolve_ref_tips(
+            git,
+            &self.refs,
+            TipResolution::AvailableOnly,
+            ProbePolicy::PropagateErrors,
+        )?
         else {
             return Ok(None);
         };

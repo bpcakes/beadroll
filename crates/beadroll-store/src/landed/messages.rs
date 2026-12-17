@@ -1,10 +1,14 @@
+use std::collections::HashSet;
 use std::ffi::OsStr;
 
-use beadroll_git::{Oid, Output};
+use beadroll_git::{Env, Oid, Output};
 
-use super::plumbing::WalkCompleteness;
+use super::plumbing::{
+    WalkCompleteness, is_corruption_stderr, is_missing_object_stderr, with_c_locale,
+};
 use super::{DefaultBranch, FIRST_PARENT_WINDOW, NO_FETCH_PRINT};
 use crate::error::Error;
+use crate::place::lines;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryCompleteness {
@@ -15,13 +19,13 @@ pub enum HistoryCompleteness {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryBound {
     WithinWindow,
-    ReachedWindowCap,
+    ReachedWindowCap { next_seconds: Option<i64> },
 }
 
 #[derive(Debug)]
 pub struct CommitMessage {
     pub commit: Oid,
-    pub seconds: i64,
+    pub seconds: Option<i64>,
     pub message: String,
 }
 
@@ -42,82 +46,180 @@ pub struct FirstParentHistory {
     pub bound: HistoryBound,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MissingEvidence {
+    None,
+    SawMissingMarker,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecordIntegrity {
+    Clean,
+    MalformedRecord,
+}
+
+struct ParsedMessages {
+    commits: Vec<CommitMessage>,
+    missing: MissingEvidence,
+    integrity: RecordIntegrity,
+}
+
 impl DefaultBranch {
     pub fn first_parent_history(&self) -> Result<Option<FirstParentHistory>, Error> {
-        let Some((tips, tip_completeness)) = self.available_tips()? else {
+        let git = with_c_locale(&self.git)?;
+        let Some((tips, tip_completeness)) = self.available_tips(&git)? else {
             return Ok(None);
         };
-        let limit = FIRST_PARENT_WINDOW.saturating_add(1);
-        let bound = format!("--max-count={limit}");
-        let mut walk = vec![
+        let out = run_first_parent(&git, &tips)?;
+        let mut parsed = if out.success() {
+            parse_messages(&out.stdout)
+        } else {
+            salvage_or_fail(&git, &tips, &out)?
+        };
+        let bound = if parsed.commits.len() > FIRST_PARENT_WINDOW {
+            let next_seconds = parsed.commits[FIRST_PARENT_WINDOW].seconds;
+            parsed.commits.truncate(FIRST_PARENT_WINDOW);
+            HistoryBound::ReachedWindowCap { next_seconds }
+        } else {
+            HistoryBound::WithinWindow
+        };
+        let shallow = is_shallow_checked(&git)?;
+        let completeness = if tip_completeness == WalkCompleteness::Incomplete
+            || parsed.missing == MissingEvidence::SawMissingMarker
+            || parsed.integrity == RecordIntegrity::MalformedRecord
+            || shallow
+        {
+            HistoryCompleteness::Incomplete
+        } else {
+            HistoryCompleteness::Complete
+        };
+        Ok(Some(FirstParentHistory {
+            commits: parsed.commits,
+            completeness,
+            bound,
+        }))
+    }
+}
+
+fn run_first_parent(git: &Env, tips: &[Oid]) -> Result<Output, Error> {
+    let limit = FIRST_PARENT_WINDOW.saturating_add(1);
+    let bound = format!("--max-count={limit}");
+    let mut walk = vec![
+        "rev-list",
+        "--first-parent",
+        &bound,
+        NO_FETCH_PRINT,
+        "--no-commit-header",
+        "--encoding=UTF-8",
+        "--format=%H %ct%x00%B%x00",
+    ];
+    walk.extend(tips.iter().map(Oid::as_str));
+    walk.push("--");
+    Ok(git.git(walk).run()?)
+}
+
+fn run_no_walk(git: &Env, tip: &Oid) -> Result<Output, Error> {
+    Ok(git
+        .git([
             "rev-list",
-            "--first-parent",
-            &bound,
+            "--no-walk",
             NO_FETCH_PRINT,
             "--no-commit-header",
             "--encoding=UTF-8",
             "--format=%H %ct%x00%B%x00",
-        ];
-        walk.extend(tips.iter().map(Oid::as_str));
-        walk.push("--");
-        let out = self.git.git(walk).run()?;
-        let mut history = if out.success() {
-            parse_messages(&out.stdout)
-        } else {
-            salvage_or_fail(&out)?
-        };
-        if history.commits.len() > FIRST_PARENT_WINDOW {
-            history.commits.truncate(FIRST_PARENT_WINDOW);
-            history.bound = HistoryBound::ReachedWindowCap;
-        }
-        if tip_completeness == WalkCompleteness::Incomplete || !self.whole_history()? {
-            history.completeness = HistoryCompleteness::Incomplete;
-        }
-        Ok(Some(history))
-    }
+            tip.as_str(),
+            "--",
+        ])
+        .run()?)
 }
 
-fn salvage_or_fail(out: &Output) -> Result<FirstParentHistory, Error> {
-    if out.killed() {
+fn is_shallow_checked(git: &Env) -> Result<bool, Error> {
+    let out = git.git(["rev-parse", "--is-shallow-repository"]).run()?;
+    if !out.success() {
+        return Err(Error::Git(out.failed(&[OsStr::new("rev-parse")])));
+    }
+    Ok(!lines(&out.stdout).eq([b"false".as_slice()]))
+}
+
+fn salvage_or_fail(git: &Env, tips: &[Oid], out: &Output) -> Result<ParsedMessages, Error> {
+    if out.killed() || is_corruption_stderr(&out.stderr) {
         return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
     }
     let mut partial = parse_messages(&out.stdout);
-    if partial.completeness == HistoryCompleteness::Incomplete
-        || is_missing_object_stderr(&out.stderr, partial.commits.len())
-    {
-        partial.completeness = HistoryCompleteness::Incomplete;
-        return Ok(partial);
+    let missing_cause = partial.missing == MissingEvidence::SawMissingMarker
+        || is_missing_object_stderr(&out.stderr);
+    if !missing_cause {
+        return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
     }
-    Err(Error::Git(out.failed(&[OsStr::new("rev-list")])))
+    if tips.len() > 1 || partial.commits.is_empty() {
+        return salvage_per_tip(git, tips);
+    }
+    partial.missing = MissingEvidence::SawMissingMarker;
+    Ok(partial)
 }
 
-fn is_missing_object_stderr(stderr: &[u8], parsed_commits: usize) -> bool {
-    let lower = String::from_utf8_lossy(stderr).to_ascii_lowercase();
-    lower.contains("promisor")
-        || lower.contains("lazy fetch")
-        || lower.contains("missing commit")
-        || lower.contains("missing object")
-        || (parsed_commits > 0 && lower.contains("bad object"))
+fn salvage_per_tip(git: &Env, tips: &[Oid]) -> Result<ParsedMessages, Error> {
+    let mut combined: Vec<(usize, CommitMessage)> = Vec::new();
+    let mut seen: HashSet<Oid> = HashSet::new();
+    let mut integrity = RecordIntegrity::Clean;
+    for (tip_order, tip) in tips.iter().enumerate() {
+        let out = run_first_parent(git, std::slice::from_ref(tip))?;
+        let parsed = if out.success() {
+            parse_messages(&out.stdout)
+        } else if out.killed() || !is_missing_object_stderr(&out.stderr) {
+            return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
+        } else {
+            let partial = parse_messages(&out.stdout);
+            if partial.commits.is_empty() {
+                let single = run_no_walk(git, tip)?;
+                if single.success() {
+                    parse_messages(&single.stdout)
+                } else if single.killed() || !is_missing_object_stderr(&single.stderr) {
+                    return Err(Error::Git(single.failed(&[OsStr::new("rev-list")])));
+                } else {
+                    partial
+                }
+            } else {
+                partial
+            }
+        };
+        if parsed.integrity == RecordIntegrity::MalformedRecord {
+            integrity = RecordIntegrity::MalformedRecord;
+        }
+        for commit in parsed.commits {
+            if seen.insert(commit.commit.clone()) {
+                combined.push((tip_order, commit));
+            }
+        }
+    }
+    combined
+        .sort_by(|(a_tip, a), (b_tip, b)| b.seconds.cmp(&a.seconds).then_with(|| a_tip.cmp(b_tip)));
+    Ok(ParsedMessages {
+        commits: combined.into_iter().map(|(_, c)| c).collect(),
+        missing: MissingEvidence::SawMissingMarker,
+        integrity,
+    })
 }
 
-fn parse_messages(output: &[u8]) -> FirstParentHistory {
+fn parse_messages(output: &[u8]) -> ParsedMessages {
     let mut commits = Vec::new();
     let mut fields = output.split(|&byte| byte == 0);
-    let mut completeness = HistoryCompleteness::Complete;
+    let mut missing = MissingEvidence::None;
+    let mut integrity = RecordIntegrity::Clean;
     while let Some(raw_header) = fields.next() {
         let (header, seen_missing) = strip_missing_lines(raw_header);
-        if seen_missing == HistoryCompleteness::Incomplete {
-            completeness = HistoryCompleteness::Incomplete;
+        if seen_missing == MissingEvidence::SawMissingMarker {
+            missing = MissingEvidence::SawMissingMarker;
         }
         if header.is_empty() {
             continue;
         }
         let Some(message) = fields.next() else {
-            completeness = HistoryCompleteness::Incomplete;
+            integrity = RecordIntegrity::MalformedRecord;
             break;
         };
         let Some((commit, seconds)) = parse_header(header) else {
-            completeness = HistoryCompleteness::Incomplete;
+            integrity = RecordIntegrity::MalformedRecord;
             continue;
         };
         commits.push(CommitMessage {
@@ -126,30 +228,34 @@ fn parse_messages(output: &[u8]) -> FirstParentHistory {
             message: String::from_utf8_lossy(message).into_owned(),
         });
     }
-    FirstParentHistory {
+    ParsedMessages {
         commits,
-        completeness,
-        bound: HistoryBound::WithinWindow,
+        missing,
+        integrity,
     }
 }
 
-fn strip_missing_lines(chunk: &[u8]) -> (&[u8], HistoryCompleteness) {
+fn strip_missing_lines(chunk: &[u8]) -> (&[u8], MissingEvidence) {
     let mut rest = chunk.trim_ascii_start();
-    let mut completeness = HistoryCompleteness::Complete;
+    let mut missing = MissingEvidence::None;
     // Git emits missing object IDs as ?<oid> lines without NUL terminators.
     while rest.starts_with(b"?") {
-        completeness = HistoryCompleteness::Incomplete;
+        missing = MissingEvidence::SawMissingMarker;
         match rest.iter().position(|&b| b == b'\n') {
             Some(nl) => rest = rest[nl + 1..].trim_ascii_start(),
-            None => return (&[], completeness),
+            None => return (&[], missing),
         }
     }
-    (rest.trim_ascii_end(), completeness)
+    (rest.trim_ascii_end(), missing)
 }
 
-fn parse_header(header: &[u8]) -> Option<(Oid, i64)> {
-    let (hex, seconds) = std::str::from_utf8(header).ok()?.split_once(' ')?;
-    Some((Oid::parse(hex)?, seconds.parse().ok()?))
+fn parse_header(header: &[u8]) -> Option<(Oid, Option<i64>)> {
+    let text = std::str::from_utf8(header).ok()?;
+    let (hex, seconds) = match text.split_once(' ') {
+        Some((hex, sec)) => (hex, sec.trim().parse::<i64>().ok()),
+        None => (text, None),
+    };
+    Some((Oid::parse(hex)?, seconds))
 }
 
 #[cfg(test)]
@@ -162,43 +268,42 @@ mod tests {
         let b = "b".repeat(40);
         let c = "c".repeat(40);
         let data = format!("{a} 1\0\n  Subject  \n\n?{b}\n\0\n{b} 2\0\0\n");
-        let history = parse_messages(data.as_bytes());
-        assert_eq!(history.completeness, HistoryCompleteness::Complete);
-        assert_eq!(history.commits.len(), 2);
-        assert_eq!(history.commits[0].subject(), "Subject");
-        assert!(history.commits[0].message.ends_with(&format!("?{b}\n")));
-        assert_eq!(history.commits[1].subject(), "");
+        let parsed = parse_messages(data.as_bytes());
+        assert_eq!(parsed.missing, MissingEvidence::None);
+        assert_eq!(parsed.integrity, RecordIntegrity::Clean);
+        assert_eq!(parsed.commits.len(), 2);
+        assert_eq!(parsed.commits[0].subject(), "Subject");
+        assert!(parsed.commits[0].message.ends_with(&format!("?{b}\n")));
+        assert_eq!(parsed.commits[1].subject(), "");
         let trailing_missing = parse_messages(format!("{data}?{c}\n").as_bytes());
-        assert_eq!(
-            trailing_missing.completeness,
-            HistoryCompleteness::Incomplete
-        );
+        assert_eq!(trailing_missing.missing, MissingEvidence::SawMissingMarker);
         assert_eq!(trailing_missing.commits.len(), 2);
         let midstream_missing =
             parse_messages(format!("{a} 1\0First\0\n?{c}\n{b} 2\0Second\0\n").as_bytes());
-        assert_eq!(
-            midstream_missing.completeness,
-            HistoryCompleteness::Incomplete
-        );
+        assert_eq!(midstream_missing.missing, MissingEvidence::SawMissingMarker);
         assert_eq!(midstream_missing.commits.len(), 2);
         assert_eq!(midstream_missing.commits[0].subject(), "First");
         assert_eq!(midstream_missing.commits[1].subject(), "Second");
     }
 
     #[test]
-    fn negative_and_malformed_timestamps_do_not_drop_following_commits() {
+    fn missing_or_negative_timestamps_preserve_commit_messages() {
         let a = "a".repeat(40);
         let b = "b".repeat(40);
         let c = "c".repeat(40);
-        let pre_epoch = parse_messages(format!("{a} -86400\0Before epoch\0\n").as_bytes());
-        assert_eq!(pre_epoch.completeness, HistoryCompleteness::Complete);
-        assert_eq!(pre_epoch.commits.len(), 1);
-        assert_eq!(pre_epoch.commits[0].seconds, -86_400);
-        let with_bad =
-            parse_messages(format!("{a} 10\0First\0\n{b} \0Broken\0\n{c} 5\0Third\0\n").as_bytes());
-        assert_eq!(with_bad.completeness, HistoryCompleteness::Incomplete);
-        assert_eq!(with_bad.commits.len(), 2);
-        assert_eq!(with_bad.commits[0].subject(), "First");
-        assert_eq!(with_bad.commits[1].subject(), "Third");
+        let parsed = parse_messages(
+            format!(
+                "{a} -86400\0Pre-epoch\0\n{b} \0No date\0\nnot-an-oid 5\0Bad\0\n{c} 5\0Valid\0\n"
+            )
+            .as_bytes(),
+        );
+        assert_eq!(parsed.missing, MissingEvidence::None);
+        assert_eq!(parsed.integrity, RecordIntegrity::MalformedRecord);
+        assert_eq!(parsed.commits.len(), 3);
+        assert_eq!(parsed.commits[0].seconds, Some(-86_400));
+        assert_eq!(parsed.commits[1].seconds, None);
+        assert_eq!(parsed.commits[1].subject(), "No date");
+        assert_eq!(parsed.commits[2].seconds, Some(5));
+        assert_eq!(parsed.commits[2].subject(), "Valid");
     }
 }

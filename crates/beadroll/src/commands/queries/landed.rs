@@ -128,13 +128,14 @@ fn render_matches(st: &State, shown: Vec<Reference<'_>>) -> (Vec<Line>, Vec<Valu
         resolution,
     } in shown
     {
-        let date = utc_stamp_signed(commit.seconds);
+        let date = commit.seconds.map(utc_stamp_signed);
+        let date_display = date.as_deref().unwrap_or("unknown date");
         let subject = commit.subject();
         lines.push(row(st, issue));
         lines.push(Line::toned(
             Tone::Dim,
             format!(
-                "  referenced by a merged commit {}  {date}  [{}]  {subject}",
+                "  referenced by a merged commit {}  {date_display}  [{}]  {subject}",
                 commit.commit,
                 kind.as_str(),
             ),
@@ -176,7 +177,7 @@ fn render_matches(st: &State, shown: Vec<Reference<'_>>) -> (Vec<Line>, Vec<Valu
             st.brief(issue)
                 .into_fields()
                 .with("commit", commit.commit.as_str())
-                .with("commit_date", date)
+                .with_some("commit_date", date)
                 .with("subject", subject)
                 .with("match_kind", kind.as_str())
                 .with_some("matched_key", matched_key)
@@ -211,7 +212,11 @@ fn references<'a>(
     let mut seen: BTreeMap<&'a str, (usize, Reference<'a>)> = BTreeMap::new();
     let mut commits_scanned = 0usize;
     for (position, commit) in commits.iter().enumerate() {
-        if since.is_some_and(|cut| i128::from(commit.seconds) * 1_000_000_000 < cut) {
+        if since.is_some_and(|cut| {
+            commit
+                .seconds
+                .is_none_or(|sec| i128::from(sec) * 1_000_000_000 < cut)
+        }) {
             continue;
         }
         commits_scanned += 1;
@@ -245,6 +250,9 @@ fn references<'a>(
         for hit in index.full_key_hits(&commit.message) {
             record(hit, MatchKind::FullKey);
         }
+        for hit in index.branch_full_key_hits(commit.subject()) {
+            record(hit, MatchKind::FullKey);
+        }
         if mode == KeyMatch::IncludeShort {
             for hit in index.branch_short_hits(commit.subject()) {
                 record(hit, MatchKind::BranchName);
@@ -260,14 +268,16 @@ fn references<'a>(
 }
 
 fn is_window_truncated(history: Option<&FirstParentHistory>, since: Option<i128>) -> bool {
-    history.is_some_and(|h| {
-        h.bound == HistoryBound::ReachedWindowCap
-            && since.is_none_or(|cut| {
-                h.commits
-                    .last()
-                    .is_none_or(|oldest| i128::from(oldest.seconds) * 1_000_000_000 >= cut)
-            })
-    })
+    let Some(history) = history else {
+        return false;
+    };
+    let HistoryBound::ReachedWindowCap { next_seconds } = history.bound else {
+        return false;
+    };
+    let Some(cut) = since else {
+        return true;
+    };
+    next_seconds.is_none_or(|sec| i128::from(sec) * 1_000_000_000 >= cut)
 }
 
 #[cfg(test)]
@@ -277,33 +287,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn window_truncation_only_triggers_when_cap_cuts_the_requested_range() {
+    fn window_truncation_uses_the_first_dropped_commit_timestamp() {
         let oid = Oid::parse(&"a".repeat(40)).unwrap();
         let make = |bound| FirstParentHistory {
             commits: vec![CommitMessage {
                 commit: oid.clone(),
-                seconds: 1_000,
+                seconds: Some(1_000),
                 message: String::new(),
             }],
             completeness: HistoryCompleteness::Complete,
             bound,
         };
         let within = make(HistoryBound::WithinWindow);
-        let capped = make(HistoryBound::ReachedWindowCap);
+        let dropped_older = make(HistoryBound::ReachedWindowCap {
+            next_seconds: Some(900),
+        });
+        let dropped_skewed_newer = make(HistoryBound::ReachedWindowCap {
+            next_seconds: Some(1_200),
+        });
+        let dropped_dateless = make(HistoryBound::ReachedWindowCap { next_seconds: None });
         assert!(!is_window_truncated(None, None));
         assert!(!is_window_truncated(Some(&within), None));
-        assert!(is_window_truncated(Some(&capped), None));
-        assert!(is_window_truncated(
-            Some(&capped),
+        assert!(is_window_truncated(Some(&dropped_older), None));
+        assert!(!is_window_truncated(
+            Some(&dropped_older),
             Some(1_000 * 1_000_000_000)
         ));
         assert!(is_window_truncated(
-            Some(&capped),
-            Some(999 * 1_000_000_000)
+            Some(&dropped_older),
+            Some(900 * 1_000_000_000)
         ));
-        assert!(!is_window_truncated(
-            Some(&capped),
-            Some(1_001 * 1_000_000_000)
+        assert!(is_window_truncated(
+            Some(&dropped_skewed_newer),
+            Some(1_100 * 1_000_000_000)
+        ));
+        assert!(is_window_truncated(
+            Some(&dropped_dateless),
+            Some(2_000 * 1_000_000_000)
         ));
     }
 }
