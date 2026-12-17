@@ -9,6 +9,7 @@ use beadroll_core::state::Issue;
 use beadroll_core::text::{repr_str, strip};
 
 use super::{Context, Failure, ListArgs, OutputMode, Reply, with_matches};
+use crate::cli::visible;
 use crate::commands::{Line, text};
 
 const UNLABELED: &str = "(unlabeled)";
@@ -140,7 +141,11 @@ impl CountBy {
 }
 
 fn needs_quotes(name: &str, missing: Option<&str>) -> bool {
-    missing == Some(name) || name.is_empty() || strip(name) != name || name.starts_with(['\'', '"'])
+    missing == Some(name)
+        || name.is_empty()
+        || strip(name) != name
+        || name.starts_with(['\'', '"'])
+        || visible(name) != name
 }
 
 fn json(total: usize, groups: Option<Groups<'_>>) -> Reply {

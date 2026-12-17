@@ -109,26 +109,30 @@ fn count_filters_on_the_actor_and_unresolved_conflicts() {
     let mine = a.create("Mine");
     let other = a.create("Theirs");
     let disputed = a.create("Disputed");
+    let text_disputed = a.create_with("Body conflict", &["-d", "base"]);
     a.create("Free");
     a.bead(["claim", &mine, "--actor", "me"]);
     a.bead(["claim", &other, "--actor", "peer"]);
     b.sync();
     a.bead(["update", &disputed, "-t", "bug", "--offline"]);
     b.bead(["update", &disputed, "-t", "feature", "--offline"]);
+    a.bead(["update", &text_disputed, "-d", "left", "--offline"]);
+    b.bead(["update", &text_disputed, "-d", "right", "--offline"]);
     crate::fixtures::exchange(&a, &b);
 
     check_count(&a, &["--mine", "--actor", "me"], 1);
     check_count(&a, &["--mine", "--actor", "peer", "--id", &mine], 0);
-    check_count(&a, &["--unclaimed"], 2);
-    check_count(&a, &["--conflicted"], 1);
+    check_count(&a, &["--unclaimed"], 3);
+    check_count(&a, &["--conflicted"], 2);
     check_count(&a, &["--conflicted", "--id", &disputed], 1);
+    check_count(&a, &["--conflicted", "--id", &text_disputed], 1);
 
     a.list(&[]);
     let texts = a.store().join("projection-texts");
     std::fs::remove_file(&texts).unwrap();
     assert_eq!(
         a.expect_json(["count", "--conflicted"]),
-        json!({"count": 1})
+        json!({"count": 2})
     );
     assert!(!texts.exists(), "count --conflicted needed issue texts");
 }
@@ -324,6 +328,23 @@ fn sentinel_quoted_and_whitespace_keys_stay_distinct_in_human_and_json_output() 
         lines(&a, &["count", "--by", "type"]),
         ["4 total", "  1  (unassigned)", "  3  task"]
     );
+
+    a.create_with("Tab", &["-l", "ctrl", "--assignee", "a\tb"]);
+    a.create_with("Escaped", &["-l", "ctrl", "--assignee", r"a\x09b"]);
+    assert_eq!(
+        lines(&a, &["count", "-l", "ctrl", "--by", "assignee"]),
+        ["2 total", r"  1  'a\tb'", r"  1  a\x09b"]
+    );
+    assert_eq!(
+        a.expect_json(["count", "-l", "ctrl", "--by", "assignee"]),
+        json!({
+            "count": 2,
+            "groups": [
+                {"key": "a\tb", "count": 1},
+                {"key": r"a\x09b", "count": 1}
+            ]
+        })
+    );
 }
 
 #[test]
@@ -331,8 +352,15 @@ fn unpublished_events_do_not_add_output_to_the_total() {
     let (_sandbox, a) = crate::tracker("offline");
     a.bead(["create", "Pending", "--offline"]);
     assert!(a.list(&[])["unpublished"].as_i64().unwrap() > 0);
-    assert_eq!(a.run(["count"]).assert_ok().stdout, "1\n");
+    let plain = a.run(["count"]);
+    plain.assert_ok();
+    assert_eq!(plain.stdout, "1\n");
+    assert!(plain.stderr.is_empty());
     assert_eq!(a.expect_json(["count"]), json!({"count": 1}));
+    assert_eq!(
+        a.expect_json(["count", "--by", "status"]),
+        json!({"count": 1, "groups": [{"key": "open", "count": 1}]})
+    );
 }
 
 #[test]
