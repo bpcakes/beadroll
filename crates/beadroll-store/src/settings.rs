@@ -73,6 +73,7 @@ pub struct Settings {
     pub clock: Clock,
     pub failpoints: Arc<Failpoints>,
     pub build: Option<String>,
+    pub prepare_workers: usize,
 }
 
 impl Settings {
@@ -128,6 +129,7 @@ impl Settings {
             clock: Clock::with_failpoints(Arc::clone(&failpoints)),
             failpoints,
             build: None,
+            prepare_workers: 0,
         })
     }
 

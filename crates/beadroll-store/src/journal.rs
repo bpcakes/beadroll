@@ -1,6 +1,7 @@
 mod attempts;
 pub(crate) mod paths;
 mod segments;
+mod window;
 
 use std::borrow::Borrow;
 use std::collections::BTreeSet;
@@ -208,7 +209,7 @@ fn load_listed_into(
     let mut ignored_attempt_deps = BTreeSet::new();
     let mut whole = true;
     let mut held = Vec::with_capacity(segments.len());
-    for path in segments {
+    let files = segments.iter().map(|path| {
         ws.settings.failpoints.hit("journal.before-read");
         let (data, key) = read_keyed(path).map_err(|e| IoError::at(&e, path))?;
         whole &= data.last().is_none_or(|last| *last == b'\n');
@@ -216,10 +217,13 @@ fn load_listed_into(
             key,
             (summed == ContentSums::Compute).then(|| content_sum(&data)),
         ));
-        let origin = path.display().to_string();
-        let replica = folder_name(path, 1);
-        journal.add_segment(&data, &replica, &origin);
-    }
+        Ok(window::Segment {
+            bytes: data,
+            origin: path.display().to_string(),
+            replica: folder_name(path, 1),
+        })
+    });
+    window::read(journal, ws.settings.prepare_workers, files)?;
     let mut attempts = Vec::new();
     let listing = claim_files_afresh(ws)?;
     for path in listing.0.iter() {

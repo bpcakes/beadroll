@@ -1,7 +1,7 @@
 use super::super::{ArgSpec, Nargs, flag, opt, positional};
 use super::{
-    BY_UID, EXCLUDE_LABEL, FIELDS, IDS, MAX_PRIORITY, OFFLINE_LOCAL, REMOTE_COORDINATED, SORT,
-    UNCONTESTED,
+    BY_UID, EXCLUDE_LABEL, FIELDS, IDS, INCLUDE_EXCLUDED, LABEL_ANY, MAX_PRIORITY, OFFLINE_LOCAL,
+    REMOTE_COORDINATED, SORT, UNCONTESTED,
 };
 use crate::commands::Layout;
 
@@ -10,9 +10,9 @@ const fn filters(limit: &'static str, limit_help: &'static str) -> [ArgSpec; 5] 
         opt(&["-t", "--type"], "type")
             .append()
             .help("only these types (repeat it or use commas)"),
-        opt(&["-l", "--label"], "label")
-            .append()
-            .help("only issues with all these labels (repeat it or use commas)"),
+        opt(&["-l", "--label"], "label").append().help(
+            "only issues matching all these labels (repeat it or use commas; * and ? wildcards)",
+        ),
         opt(&["-p", "--priority"], "priority").help("only this priority, 0 to 4"),
         opt(&["--assignee"], "assignee").help("only issues assigned to ASSIGNEE"),
         opt(&["--limit"], "limit")
@@ -73,6 +73,7 @@ pub(in super::super) const LIST: &[ArgSpec] = &[
     flag(&["--conflicted"], "conflicted").help("only issues with unresolved field conflicts"),
     LIST_FILTERS[0],
     LIST_FILTERS[1],
+    LABEL_ANY,
     EXCLUDE_LABEL,
     LIST_FILTERS[2],
     MAX_PRIORITY,
@@ -107,6 +108,7 @@ pub(in super::super) const READY: &[ArgSpec] = &[
         .exclusive_group("scope"),
     READY_FILTERS[0],
     READY_FILTERS[1],
+    LABEL_ANY,
     EXCLUDE_LABEL,
     READY_FILTERS[2],
     MAX_PRIORITY,
@@ -114,6 +116,7 @@ pub(in super::super) const READY: &[ArgSpec] = &[
     READY_FILTERS[4],
     SORT,
     UNCONTESTED,
+    INCLUDE_EXCLUDED,
     FIELDS,
     BY_UID,
 ];
@@ -138,6 +141,7 @@ pub(in super::super) const SEARCH: &[ArgSpec] = &[
         .help("only these statuses (repeat it or use commas)"),
     READY_FILTERS[0],
     READY_FILTERS[1],
+    LABEL_ANY,
     EXCLUDE_LABEL,
     READY_FILTERS[2],
     MAX_PRIORITY,
@@ -279,6 +283,7 @@ pub(in super::super) const PRIME: &[ArgSpec] = &[
     flag(&["--compact"], "compact")
         .help("print live standing only, omitting the static reference")
         .presentation(),
+    INCLUDE_EXCLUDED,
 ];
 
 pub(in super::super) const SCHEMA: &[ArgSpec] = &[positional("command_name", Nargs::Optional)

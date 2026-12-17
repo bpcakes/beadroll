@@ -27,6 +27,7 @@ mod publish;
 mod queries;
 mod recap;
 mod select;
+mod set_state;
 mod show;
 mod snapshot;
 mod stats;
@@ -92,8 +93,8 @@ pub(crate) use info::info;
 pub(crate) use init::{InitArgs, init};
 pub(crate) use line::{Line, Tone, counted, say_not_shown};
 pub(crate) use list::{
-    ClaimScope, ConflictedMode, FilterArgs, ListArgs, ReadyArgs, UncontestedMode, leverage_tag,
-    list, ready,
+    ClaimScope, ConflictedMode, ExcludePolicy, FilterArgs, ListArgs, ReadyArgs, UncontestedMode,
+    leverage_tag, list, partition_excluded, ready,
 };
 pub(crate) use next::{ClaimNextArgs, ContextBundle, claim_next};
 pub(crate) use outcome::{Held, Notes, Outcome, Publication, Reply};
@@ -103,6 +104,7 @@ pub(crate) use queries::{
 };
 pub(crate) use recap::{Layout, RecapArgs, recap};
 pub(crate) use select::{Filters, first, row};
+pub(crate) use set_state::{SetStateArgs, set_state};
 pub(crate) use show::{CommentsView, ShowArgs, show};
 pub(crate) use snapshot::snapshot;
 pub(crate) use stats::{StatsArgs, stats};

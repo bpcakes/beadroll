@@ -9,7 +9,8 @@ use beadroll_sync::{Coordinated, NetworkMode, Tx, coordinated_until_answered_wit
 
 use super::bundle::{GitContext, build_context, context_uids, issue_commit};
 use super::list::{
-    FilterArgs, LandedResolution, ReadyScope, detect_landed_ready, ready_in, validate_ready_filters,
+    FilterArgs, LandedResolution, ReadyScope, detect_landed_ready, ready_excluded_warning,
+    ready_in, validate_ready_filters,
 };
 use super::ownership::{ClaimStep, claim_note, claimed_line, command_signature, still_holds};
 use super::show::ShownItem;
@@ -84,7 +85,10 @@ impl ClaimNextArgs {
 }
 
 enum Choice {
-    Nothing(String),
+    Nothing {
+        note: String,
+        excluded_count: usize,
+    },
     Issue {
         uid: EventId,
         prior_commit: Option<String>,
@@ -119,13 +123,18 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Repl
     let note = claim_note(done.mode());
     let (uid, prior_commit) = match &done {
         Coordinated::Built {
-            answer: Choice::Nothing(nothing),
+            answer:
+                Choice::Nothing {
+                    note: nothing,
+                    excluded_count,
+                },
             ..
         } => {
             let st = view_after_write(ctx.ws, written, &[])?;
-            return Ok(
-                Reply::new(Value::Array(Vec::new()), vec![nothing.as_str()]).answered_from(st)
-            );
+            let configured = ctx.ws.config.ready_exclude_labels();
+            return Ok(Reply::new(Value::Array(Vec::new()), vec![nothing.as_str()])
+                .with_json_warning(ready_excluded_warning(*excluded_count, &configured))
+                .answered_from(st));
         }
         Coordinated::Built {
             answer: Choice::Issue { uid, prior_commit },
@@ -215,7 +224,9 @@ fn choose(
         .with_retryable(Retryability::Retryable)
         .with_hint("retry the same claim --next command to pick the next ready issue"));
     }
-    let ready = ready_in(st, scope, filters, Some(&me), None)?;
+    let configured = ctx.ws.config.ready_exclude_labels();
+    let ready = ready_in(st, scope, filters, Some(&me), &configured, None)?;
+    let excluded_count = ready.excluded_count;
     let landed = detect_landed_ready(
         &ctx.ws.settings,
         &ready.items,
@@ -238,15 +249,27 @@ fn choose(
         None if !ready.items.is_empty() => {
             let note = match ctx.output {
                 OutputMode::Json => String::new(),
+                OutputMode::Human if excluded_count > 0 => format!(
+                    "Nothing is ready: {} already merged into {} (bead ready), {excluded_count} \
+                     excluded by config (--include-excluded)",
+                    ready.items.len(),
+                    landed.default_branch(),
+                ),
                 OutputMode::Human => format!(
                     "Nothing is ready: {} already merged into {} (bead ready)",
                     ready.items.len(),
                     landed.default_branch(),
                 ),
             };
-            Ok(Choice::Nothing(note))
+            Ok(Choice::Nothing {
+                note,
+                excluded_count,
+            })
         }
-        None => Ok(Choice::Nothing(ready.otherwise.line(ctx.output)?)),
+        None => Ok(Choice::Nothing {
+            note: ready.otherwise.line(ctx.output)?,
+            excluded_count,
+        }),
     }
 }
 

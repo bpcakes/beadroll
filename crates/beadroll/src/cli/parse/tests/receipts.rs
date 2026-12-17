@@ -109,17 +109,22 @@ fn claim_next_filter_flags_are_signed_only_when_given() {
         "--next",
         "-t",
         "bug",
+        "--label-any",
+        "waiting:*,ready",
         "--sort",
         "leverage",
         "--uncontested",
+        "--include-excluded",
         "--context",
         "--fields",
         "id,title",
     ]);
     for part in [
         "\"type\": [\"bug\"]",
+        "\"label_any\": [\"waiting:*,ready\"]",
         "\"sort\": \"leverage\"",
         "\"uncontested\": true",
+        "\"include_excluded\": true",
     ] {
         assert!(filtered.contains(part), "missing {part} in {filtered}");
     }
