@@ -370,6 +370,24 @@ fn board_projection_loads_many_replicas_with_bounded_file_descriptors() {
         write_segment(&store, replica, "000001.jsonl", &line);
     }
 
+    let open_fd_count = || -> usize {
+        let dir = if std::path::Path::new("/proc/self/fd").is_dir() {
+            "/proc/self/fd"
+        } else {
+            "/dev/fd"
+        };
+        std::fs::read_dir(dir).unwrap().count()
+    };
+    let fds_before = open_fd_count();
+    let pinned = super::projection::pin_board_events(store.workspace()).unwrap();
+    let fds_while_pinned = open_fd_count();
+    // Holding O(num_replicas) FDs would raise open FDs by >= 300; O(1) keeps it tiny.
+    assert!(
+        fds_while_pinned.saturating_sub(fds_before) < 64,
+        "pin_board_events leaked FDs: before={fds_before} while_pinned={fds_while_pinned}"
+    );
+    drop(pinned);
+
     let lock = store.lock_ws(Deadline::Never, None).unwrap();
     let loaded = load_board_projection_locked(&lock).unwrap();
     assert_eq!(loaded.threads().len(), 300);

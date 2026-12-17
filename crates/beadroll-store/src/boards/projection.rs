@@ -69,7 +69,7 @@ struct ReplicaSegments {
     files: Vec<String>,
 }
 
-struct PinnedBoardEvents {
+pub(super) struct PinnedBoardEvents {
     events_fd: Option<OwnedFd>,
     replicas: Vec<ReplicaSegments>,
     segment_count: usize,
@@ -90,7 +90,7 @@ pub fn board_segment_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
 
 /// Enumerate board segments holding strictly O(1) open FDs (one pinned `events/` fd plus at most
 /// one replica fd at a time), recording each replica's `(dev, ino)` so reads detect replacement.
-fn pin_board_events(ws: &Workspace) -> Result<PinnedBoardEvents, Error> {
+pub(super) fn pin_board_events(ws: &Workspace) -> Result<PinnedBoardEvents, Error> {
     let Some(events_fd) = open_existing_dir_if_present(&ws.events_dir)? else {
         return Ok(PinnedBoardEvents {
             events_fd: None,
