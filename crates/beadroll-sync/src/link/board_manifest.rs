@@ -116,7 +116,16 @@ impl Link<'_> {
         subtree_oid: Option<&Oid>,
     ) -> Result<(), Error> {
         if let Some(oid) = subtree_oid {
-            let _ = self.verify_board_oversized_object(oid)?;
+            let verified = self.verify_board_oversized_object(oid)?;
+            if verified.kind != ObjectKind::Tree {
+                return Err(self.walk_error(
+                    tip,
+                    WalkError::NotTree {
+                        kind: verified.kind,
+                        oid: oid.clone(),
+                    },
+                ));
+            }
             return Ok(());
         }
         self.verify_board_oversized_root(tip)

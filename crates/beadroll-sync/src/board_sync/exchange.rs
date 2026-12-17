@@ -6,7 +6,7 @@ use beadroll_store::{BoardBinding, BoardMeta, BoardStore, PublishedState, Uncert
 use super::BoardValidator;
 use super::ack::{
     AckCtx, TipChange, build_published_state, clear_push_uncertain, finish_push_ok,
-    finish_unchanged, prune_contradicted_published_state,
+    finish_unchanged, prune_contradicted_published_state, seed_contradicts_published_state,
 };
 use super::merge::{BoardMergeAcc, count_newly_pushed_lines, merge_board_segments};
 use super::probe::utc_now;
@@ -82,7 +82,7 @@ pub(super) struct ReadyPush {
 enum Step2Plan {
     NothingToPublish { tip: Oid },
     InterruptedConfirmed(Error),
-    VerifySeededNoop,
+    RefreshSeed,
     ReadyToPush(Box<ReadyPush>),
 }
 
@@ -182,7 +182,7 @@ pub fn exchange_board<V: BoardValidator>(
                 drop(round_state);
                 return Err(acc.fail(err, BoardPublication::Confirmed, link.rebuilt.clone()));
             }
-            Step2Plan::VerifySeededNoop => {
+            Step2Plan::RefreshSeed => {
                 drop(round_state);
                 continue;
             }
@@ -373,6 +373,11 @@ fn prepare_round<V: BoardValidator>(
     // commit, pre-write uncertain-push.json.
     let ws_lock = store.lock_ws(effective_deadline, cancel)?;
     verify_binding_unchanged(ws_lock.binding(), binding)?;
+    if matches!(round_tip, RoundTip::Seeded(_))
+        && seed_contradicts_published_state(store.dir(), link, ws_lock.binding(), &listing)?
+    {
+        return Ok(Step2Plan::RefreshSeed);
+    }
     if matches!(round_tip, RoundTip::Fetched(_)) {
         prune_contradicted_published_state(store.dir(), &ws_lock, ws_lock.binding(), &listing)?;
     }
@@ -411,7 +416,7 @@ fn prepare_round<V: BoardValidator>(
             // A seeded no-op cannot prove the remote tip did not advance or get deleted since
             // PullOnly; force a fresh fetch before returning Confirmed.
             if matches!(round_tip, RoundTip::Seeded(_)) {
-                return Ok(Step2Plan::VerifySeededNoop);
+                return Ok(Step2Plan::RefreshSeed);
             }
             Ok(Step2Plan::NothingToPublish {
                 tip: round_tip.into_oid(),

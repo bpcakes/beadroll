@@ -405,3 +405,86 @@ fn pull_interrupted_repack_fetch_retry_and_init_hints_follow_contract() {
     assert!(io_err.os_error().is_some());
     assert!(io_err.to_string().contains("bead board join"), "{io_err}");
 }
+
+#[test]
+fn seeded_exchange_contradicting_meta_refreshes_and_blocks_safe_forget_on_refusal() {
+    let dir = TestDir::new();
+    let root = dir.path();
+    let checkout = init_sha1_checkout(root);
+    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
+    let home = root.join("home");
+    let settings = detached_settings(&home, &checkout, None);
+
+    let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
+    // 1. Obtain SeededTip A at init.tip.
+    let pulled = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
+    let seed_a = pulled.seeded_tip();
+
+    // 2. Another worker publishes X as B and cancels at push.after-ok: meta.json confirms X
+    // while cached refs/beads/remote stays at A.
+    append_line(&init.store, r#"{"v":2,"id":"seeded-refusal-x"}"#);
+    let cancel = Arc::new(Cancel::new().unwrap());
+    let gate = Gate::from_path(root.join("seeded-after-ok"));
+    let fp = gate.at("push.after-ok");
+    let cancel_settings = settings_with_overrides(
+        &home,
+        &checkout,
+        Some(&fp),
+        None,
+        None,
+        Some(Arc::clone(&cancel)),
+    );
+    let store_push = BoardStore::open_alias(cancel_settings, "company").unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let done_bg = Arc::clone(&done);
+    let handle = std::thread::spawn(move || {
+        let res = exchange_board(&store_push, &mut NoopBoardValidator, None, Deadline::Never);
+        done_bg.store(true, Ordering::SeqCst);
+        res
+    });
+    gate.meet(&|| done.load(Ordering::SeqCst), || {
+        cancel.cancel();
+    })
+    .expect("push missed push.after-ok gate");
+    let push_err = handle.join().unwrap().unwrap_err();
+    assert_eq!(push_err.publication, BoardPublication::Confirmed);
+
+    // 3. Roll remote back to A and install a refusing pre-receive hook.
+    plumbing_in(
+        &remote,
+        &["update-ref", DEFAULT_BOARD_REF, init.tip.as_str()],
+        None,
+    );
+    let hooks_dir = remote.join("hooks");
+    std::fs::create_dir_all(&hooks_dir).unwrap();
+    let hook = hooks_dir.join("pre-receive");
+    std::fs::write(&hook, "#!/bin/sh\necho refused >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // 4. Seeded exchange must detect seed A contradicts meta.json, refresh via fresh fetch,
+    // prune X from meta.json before push refusal, and block subsequent safe forget.
+    let ex_err = exchange_board(
+        &init.store,
+        &mut NoopBoardValidator,
+        Some(seed_a),
+        Deadline::Never,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(ex_err.error, Error::RemoteRefused(_)),
+        "{}",
+        ex_err.error
+    );
+    let forget_err = forget_board(
+        &settings,
+        ForgetTarget::Alias("company"),
+        ForceMode::Safe,
+        Deadline::Never,
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        forget_err.to_string().contains("unpublished"),
+        "{forget_err}"
+    );
+}

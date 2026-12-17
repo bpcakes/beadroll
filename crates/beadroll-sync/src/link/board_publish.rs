@@ -6,7 +6,7 @@ use beadroll_core::board::BoardManifest;
 use beadroll_core::published::{JournalPath, MANIFEST};
 use beadroll_core::text::strip;
 use beadroll_git::{
-    Ended, Env, KillScope, ObjectFormat, ObjectKind, Oid, PushOutcome, RootEntry,
+    Ended, Env, IoError, KillScope, ObjectFormat, ObjectKind, Oid, PushOutcome, RootEntry,
     board_object_format_mismatch, mktree_z_entry, push_outcome, tree_mode_to_mktree,
 };
 use beadroll_store::{
@@ -58,6 +58,21 @@ pub(crate) fn ensure_bare_repo(
             "board sync cache {} is incomplete",
             git_dir.display()
         )));
+    }
+    if let Some(parent) = git_dir.parent() {
+        match std::fs::symlink_metadata(parent) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => {
+                return Err(Error::Store(beadroll_store::Error::Io(IoError::at(
+                    &std::io::Error::new(
+                        std::io::ErrorKind::NotADirectory,
+                        "board store directory is not a real directory",
+                    ),
+                    parent,
+                ))));
+            }
+            Err(err) => return Err(IoError::at(&err, parent).into()),
+        }
     }
     init_bare_repo(detached, git_dir, format)
 }

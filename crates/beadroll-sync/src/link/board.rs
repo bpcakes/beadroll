@@ -35,6 +35,13 @@ pub(crate) enum BoardTransportWitness<'a> {
     Staged(&'a StagedBoardDir),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PreFetchDirty {
+    NotApplicable,
+    AlreadyDirty,
+    FreshlyMarked,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum BoardFetchDirtyState {
     #[default]
@@ -219,23 +226,44 @@ impl<'a> Link<'a> {
         }
     }
 
-    pub(super) fn mark_board_fetched_dirty(&mut self) -> Result<(), Error> {
+    pub(super) fn mark_board_pre_fetch_dirty(&mut self) -> Result<PreFetchDirty, Error> {
         let LinkKind::Board(board) = &mut self.kind else {
-            return Ok(());
+            return Ok(PreFetchDirty::NotApplicable);
         };
         let BoardTransportWitness::Installed(lock) = board.witness else {
-            return Ok(());
+            return Ok(PreFetchDirty::NotApplicable);
         };
+        match lock.is_publication_dirty() {
+            Ok(true) => {
+                board.last_fetch_dirty = BoardFetchDirtyState::Marked;
+                return Ok(PreFetchDirty::AlreadyDirty);
+            }
+            Ok(false) => {}
+            Err(err) => {
+                board.last_fetch_dirty = BoardFetchDirtyState::MarkFailed;
+                return Err(err.into());
+            }
+        }
         match lock.mark_publication_dirty() {
             Ok(()) => {
                 board.last_fetch_dirty = BoardFetchDirtyState::Marked;
-                Ok(())
+                Ok(PreFetchDirty::FreshlyMarked)
             }
             Err(err) => {
                 board.last_fetch_dirty = BoardFetchDirtyState::MarkFailed;
                 Err(err.into())
             }
         }
+    }
+
+    pub(super) fn clear_board_pre_fetch_dirty(&mut self) {
+        let LinkKind::Board(board) = &mut self.kind else {
+            return;
+        };
+        if let BoardTransportWitness::Installed(lock) = board.witness {
+            let _ = lock.clear_publication_dirty();
+        }
+        board.last_fetch_dirty = BoardFetchDirtyState::Untouched;
     }
 
     pub(crate) fn take_board_fetch_dirty(&mut self) -> BoardFetchDirtyState {

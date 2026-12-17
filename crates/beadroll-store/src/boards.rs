@@ -79,6 +79,10 @@ impl BoardTransportLock<'_> {
         &self.binding
     }
 
+    pub fn is_publication_dirty(&self) -> Result<bool, Error> {
+        io::regular_file_exists(self.store.dir(), layout::BOARD_PUBLICATION_DIRTY)
+    }
+
     pub fn mark_publication_dirty(&self) -> Result<(), Error> {
         io::write_existing_atomic(
             self.store.dir(),

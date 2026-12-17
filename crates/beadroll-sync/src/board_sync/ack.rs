@@ -187,6 +187,46 @@ pub(super) fn build_published_state(
     }
 }
 
+fn listing_sequenced_oids(listing: &[TreeEntry]) -> BTreeMap<&str, &Oid> {
+    listing
+        .iter()
+        .filter_map(|entry| {
+            let path = std::str::from_utf8(&entry.path).ok()?;
+            let parsed = JournalPath::canonical(path)?;
+            (parsed.kind == JournalOrder::Sequenced).then_some((path, &entry.oid))
+        })
+        .collect()
+}
+
+pub(super) fn seed_contradicts_published_state(
+    store_dir: &Path,
+    link: &Link<'_>,
+    binding: &BoardBinding,
+    listing: &[TreeEntry],
+) -> Result<bool, Error> {
+    if let Some(lock) = link.board_transport_lock()
+        && lock.is_publication_dirty()?
+    {
+        return Ok(true);
+    }
+    let meta = match BoardMeta::read(store_dir) {
+        Ok(meta) => meta,
+        Err(beadroll_store::Error::Config(_)) => return Ok(true),
+        Err(err) => return Err(err.into()),
+    };
+    let Some(published) = meta.published_state else {
+        return Ok(false);
+    };
+    if published.pin != PublishedPin::from_binding(binding) {
+        return Ok(true);
+    }
+    let remote_oids = listing_sequenced_oids(listing);
+    Ok(published
+        .segments
+        .iter()
+        .any(|(path, digest)| remote_oids.get(path.as_str()) != Some(&&digest.oid)))
+}
+
 pub(super) fn prune_contradicted_published_state(
     store_dir: &Path,
     ws_lock: &BoardWsLock<'_>,
@@ -206,14 +246,7 @@ pub(super) fn prune_contradicted_published_state(
         ws_lock.write_meta(&meta)?;
         return Ok(());
     }
-    let remote_oids: BTreeMap<&str, &Oid> = listing
-        .iter()
-        .filter_map(|entry| {
-            let path = std::str::from_utf8(&entry.path).ok()?;
-            let parsed = JournalPath::canonical(path)?;
-            (parsed.kind == JournalOrder::Sequenced).then_some((path, &entry.oid))
-        })
-        .collect();
+    let remote_oids = listing_sequenced_oids(listing);
     let before = published.segments.len();
     published
         .segments

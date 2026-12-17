@@ -8,9 +8,7 @@ use std::time::Duration;
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_git::{Cancel, Deadline, ObjectFormat};
 use beadroll_store::{BoardMeta, BoardStore, ForceMode, ForgetTarget, forget_board, layout};
-use beadroll_test_support::{
-    Gate, plumbing_in, raw_tree_entry_literal, replace_loose_object, unpack_objects,
-};
+use beadroll_test_support::{Gate, plumbing_in, raw_tree_entry_literal};
 
 use super::tests_support::{
     TestDir, append_line, default_init_req, detached_settings, init_remote, init_sha1_checkout,
@@ -406,7 +404,7 @@ fn type_confused_non_blob_manifest_returns_remote_damaged_and_blocks_safe_forget
 }
 
 #[test]
-fn exchange_cancel_after_fetch_marks_dirty_and_oversized_corrupt_subtree_self_heals() {
+fn exchange_cancel_after_fetch_marks_dirty_before_cancel_and_unreachable_clears_fresh_marker() {
     let dir = TestDir::new();
     let root = dir.path();
     let checkout = init_sha1_checkout(root);
@@ -416,32 +414,33 @@ fn exchange_cancel_after_fetch_marks_dirty_and_oversized_corrupt_subtree_self_he
 
     let init = init_board(Arc::clone(&settings), default_init_req(&remote, &checkout)).unwrap();
     append_line(&init.store, r#"{"v":2,"id":"before-after-fetch-cancel"}"#);
-    let ex = exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
+    exchange_board(&init.store, &mut NoopBoardValidator, None, Deadline::Never).unwrap();
 
-    // 1. Corrupt a cached replica subtree loose object in sync.git with a mismatched >96 MiB
-    // blob so walk_board_tip must stream-verify and self-heal instead of returning GitError.
-    let sync_git = init.store.sync_git_dir();
-    unpack_objects(&sync_git);
-    let rep_tree = plumbing_in(
-        &sync_git,
-        &[
-            "rev-parse",
-            &format!("{}:events/{}", ex.tip, init.binding.replica),
-        ],
-        None,
+    // 1. Clean offline pull (RemoteUnreachable inside fetch_into) clears its fresh pre-fetch
+    // marker so safe forget still succeeds when everything local is already published.
+    let remote_packed = remote.join("packed-refs");
+    let saved_packed = std::fs::read(&remote_packed).ok();
+    std::fs::write(&remote_packed, b"not-a-valid-remote-packed-refs-line\n").unwrap();
+    let offline_err =
+        pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
+    assert!(
+        matches!(offline_err, Error::RemoteUnreachable(_)),
+        "{offline_err}"
     );
-    let oversized = vec![0u8; 97 * 1024 * 1024];
-    let big_oid = plumbing_in(
-        &sync_git,
-        &["hash-object", "-w", "-t", "blob", "--stdin"],
-        Some(&oversized),
+    assert!(
+        !init
+            .store
+            .dir()
+            .join(layout::BOARD_PUBLICATION_DIRTY)
+            .exists()
     );
-    replace_loose_object(&sync_git, rep_tree.trim(), big_oid.trim());
-    let healed = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap();
-    assert!(healed.rebuilt.is_some());
+    match saved_packed {
+        Some(bytes) => std::fs::write(&remote_packed, bytes).unwrap(),
+        None => std::fs::remove_file(&remote_packed).unwrap(),
+    }
 
-    // 2. Roll back remote, then cancel Exchange right after fetch succeeds (fetch.fetched gate):
-    // publication-dirty must already be on disk BEFORE after_fetch / fetch.fetched.
+    // 2. Roll back remote, then cancel Exchange at fetch.fetched: assert publication-dirty is
+    // ALREADY on disk inside the gate BEFORE cancellation runs.
     plumbing_in(
         &remote,
         &["update-ref", DEFAULT_BOARD_REF, init.tip.as_str()],
@@ -468,18 +467,18 @@ fn exchange_cancel_after_fetch_marks_dirty_and_oversized_corrupt_subtree_self_he
         done_bg.store(true, Ordering::SeqCst);
         res
     });
+    let dirty_path = init.store.dir().join(layout::BOARD_PUBLICATION_DIRTY);
     gate.meet(&|| done.load(Ordering::SeqCst), || {
+        assert!(
+            dirty_path.exists(),
+            "publication-dirty must exist BEFORE fetch.fetched and cancellation"
+        );
         cancel.cancel();
     })
     .expect("exchange missed fetch.fetched gate");
     let fail = handle.join().unwrap().unwrap_err();
     assert!(fail.error.interrupted(), "{}", fail.error);
-    assert!(
-        init.store
-            .dir()
-            .join(layout::BOARD_PUBLICATION_DIRTY)
-            .exists()
-    );
+    assert!(dirty_path.exists());
     let forget_err = forget_board(
         &settings,
         ForgetTarget::Alias("company"),

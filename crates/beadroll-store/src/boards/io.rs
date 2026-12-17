@@ -300,6 +300,21 @@ pub(super) fn write_existing_atomic(
     committed.flush(failpoints)
 }
 
+pub(super) fn regular_file_exists(dir: &Path, file_name: &str) -> Result<bool, Error> {
+    let dir_fd = open_existing_dir_nofollow(dir)?;
+    let path = dir.join(file_name);
+    match rustix::fs::statat(&dir_fd, file_name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => Ok(true),
+        Ok(_) => Err(IoError::at(
+            &io::Error::new(io::ErrorKind::InvalidInput, "target is not a regular file"),
+            &path,
+        )
+        .into()),
+        Err(rustix::io::Errno::NOENT) => Ok(false),
+        Err(err) => Err(IoError::at(&io::Error::from(err), &path).into()),
+    }
+}
+
 pub(super) fn remove_existing_atomic(
     dir: &Path,
     file_name: &str,

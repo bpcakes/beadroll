@@ -10,6 +10,7 @@ use beadroll_git::{
 };
 use beadroll_store::{Fired, hex_token, object_format};
 
+use super::board::PreFetchDirty;
 use super::{BoardFetchDirtyState, JournalFormat, Link, LinkKind, SyncDirection};
 use crate::error::Error;
 
@@ -29,6 +30,9 @@ impl Link<'_> {
         self.helpers.before_fetch();
         self.prepare_repository()?;
         super::helpers::warm_up(self.helpers.objects.start())?;
+        // Persist publication-dirty BEFORE spawning `git fetch` so no crash or cancellation
+        // during or after transport fetch can leave stale publication digests authorizing forget.
+        let pre_dirty = self.mark_board_pre_fetch_dirty()?;
         let mut attempt = 1;
         let (proc, mine) = loop {
             if attempt > 1 && self.format() == JournalFormat::Board {
@@ -50,9 +54,6 @@ impl Link<'_> {
             attempt += 1;
         };
         let nothing = !proc.success() && found_nothing(&proc.stderr);
-        if proc.success() {
-            self.mark_board_fetched_dirty()?;
-        }
         if (proc.success() || nothing) && self.direction == SyncDirection::Exchange {
             if nothing && self.format() == JournalFormat::Board {
                 return Ok(None);
@@ -60,7 +61,7 @@ impl Link<'_> {
             self.helpers.after_fetch()?;
         }
         if !proc.success() {
-            return self.fetch_failed(&proc.stderr);
+            return self.fetch_failed(&proc.stderr, pre_dirty);
         }
         self.ws.settings.failpoints.hit("fetch.fetched");
         let tip = self.fetched_tip(&mine)?;
@@ -156,7 +157,11 @@ impl Link<'_> {
         Ok(())
     }
 
-    fn fetch_failed(&mut self, stderr: &[u8]) -> Result<Option<Oid>, Error> {
+    fn fetch_failed(
+        &mut self,
+        stderr: &[u8],
+        pre_dirty: PreFetchDirty,
+    ) -> Result<Option<Oid>, Error> {
         if found_nothing(stderr) {
             return Ok(None);
         }
@@ -196,6 +201,9 @@ impl Link<'_> {
             && !said.contains("Permission denied");
         if self.is_local_damage(said) || persistent_fetch_ref_damage {
             return Err(self.damage(said));
+        }
+        if pre_dirty == PreFetchDirty::FreshlyMarked {
+            self.clear_board_pre_fetch_dirty();
         }
         Err(Error::RemoteUnreachable(format!(
             "cannot reach the coordination remote {url}: {said}"
