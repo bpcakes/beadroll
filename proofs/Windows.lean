@@ -18,26 +18,7 @@ def reference (s : State) : List (Except Error File) → Readout State Error
   | .error e :: _ => ⟨s, some e⟩
   | .ok f :: rest => reference (install s f (decode f)) rest
 
--- Only a successful prefix of a window is available to the decoder.
-def window : List (Except Error File) → List File × Option Error
-  | [] => ([], none)
-  | .error e :: _ => ([], some e)
-  | .ok f :: rest =>
-    let (fs, e) := window rest
-    (f :: fs, e)
-
 def step (s : State) (f : File) := install s f (decode f)
-
-theorem split (s : State) (xs : List (Except Error File)) :
-    reference decode install s xs =
-      let (files, e) := window xs
-      ⟨files.foldl (step decode install) s, e⟩ := by
-  induction xs generalizing s with
-  | nil => rfl
-  | cons x xs ih =>
-    cases x with
-    | error => rfl
-    | ok f => simp [reference, window, ih, step]
 
 -- Each job has a fixed input slot. Completion order is irrelevant.
 -- A declined job or a failed worker leaves decoding to the caller.
@@ -67,50 +48,87 @@ theorem single (s : State) (f : File) :
   | none => rfl
   | some d => rw [sound f d h]; rfl
 
+-- Draining gives the sequential state of all files received so far.
+structure Buffer (State File Data : Type) where
+  state : State
+  pending : List (Job File Data)
+
+def drain (b : Buffer State File Data) := b.pending.foldl (join decode install) b.state
+
+def first (b : Buffer State File Data) : Buffer State File Data :=
+  match b.pending with
+  | [] => b
+  | job :: rest => ⟨join decode install b.state job, rest⟩
+
+theorem drain_first (b : Buffer State File Data) :
+    drain decode install (first decode install b) = drain decode install b := by
+  obtain ⟨s, _ | ⟨j, js⟩⟩ := b <;> rfl
+
+theorem length_first (b : Buffer State File Data) :
+    (first decode install b).pending.length = b.pending.length - 1 := by
+  obtain ⟨s, _ | ⟨j, js⟩⟩ := b <;> rfl
+
+variable (capacity : Nat) (eligible : File → Bool)
+
+def push (b : Buffer State File Data) (f : File) : Buffer State File Data :=
+  if capacity = 0 ∨ eligible f = false then
+    ⟨step decode install (drain decode install b) f, []⟩
+  else
+    let next : Buffer State File Data := ⟨b.state, b.pending ++ [start prepare f]⟩
+    if next.pending.length ≥ capacity then first decode install next else next
+
+-- No submission can exceed the limit. A zero limit starts no jobs.
+theorem space (b : Buffer State File Data) (f : File)
+    (room : b.pending.length < max capacity 1) :
+    (push decode install prepare capacity eligible b f).pending.length < max capacity 1 := by
+  unfold push
+  split
+  · simp only [List.length_nil]
+    omega
+  · dsimp only
+    split
+    · rw [length_first]
+      simpa using room
+    · simp_all <;> omega
+
 include sound in
-theorem ordered (s : State) (files : List File) :
-    (files.map (start prepare)).foldl (join decode install) s =
-      files.foldl (step decode install) s := by
-  induction files generalizing s with
-  | nil => rfl
-  | cons f fs ih => rw [List.map_cons, List.foldl_cons, single decode install prepare sound, ih, List.foldl_cons]
+theorem drain_push (b : Buffer State File Data) (f : File) :
+    drain decode install (push decode install prepare capacity eligible b f) =
+      step decode install (drain decode install b) f := by
+  unfold push
+  split
+  · rfl
+  · dsimp only
+    split
+    · rw [drain_first]
+      simp [drain, single decode install prepare sound]
+    · simp [drain, single decode install prepare sound]
 
-def batch (s : State) (xs : List (Except Error File)) : Readout State Error :=
-  let (files, e) := window xs
-  let jobs := files.map (start prepare)
-  ⟨jobs.foldl (join decode install) s, e⟩
+def loop (b : Buffer State File Data) : List (Except Error File) → Readout State Error
+  | [] => ⟨drain decode install b, none⟩
+  | .error e :: _ => ⟨drain decode install b, some e⟩
+  | .ok f :: xs => loop (push decode install prepare capacity eligible b f) xs
 
 include sound in
-theorem batch_eq (s : State) (xs : List (Except Error File)) :
-    batch decode install prepare s xs = reference decode install s xs := by
-  rw [split]
-  simp [batch, ordered decode install prepare sound]
-
-theorem append (s : State) (xs ys : List (Except Error File)) :
-    reference decode install s (xs ++ ys) =
-      let r := reference decode install s xs
-      if r.error.isSome then r else reference decode install r.state ys := by
-  induction xs generalizing s with
+theorem loop_eq (b : Buffer State File Data) (xs : List (Except Error File)) :
+    loop decode install prepare capacity eligible b xs =
+      reference decode install (drain decode install b) xs := by
+  induction xs generalizing b with
   | nil => rfl
   | cons x xs ih =>
     cases x with
     | error => rfl
-    | ok f => exact ih _
+    | ok f =>
+      rw [loop, ih, drain_push decode install prepare sound, reference]
+      rfl
 
-def fast (s : State) : List (List (Except Error File)) → Readout State Error
-  | [] => ⟨s, none⟩
-  | group :: rest =>
-    let r := batch decode install prepare s group
-    if r.error.isSome then r else fast r.state rest
+def fast (s : State) (xs : List (Except Error File)) :=
+  loop decode install prepare capacity eligible ⟨s, []⟩ xs
 
 include sound in
-theorem fast_eq_reference (s : State) (groups : List (List (Except Error File))) :
-    fast decode install prepare s groups = reference decode install s groups.flatten := by
-  induction groups generalizing s with
-  | nil => rfl
-  | cons group rest ih =>
-    rw [fast, batch_eq decode install prepare sound, List.flatten_cons, append]
-    simp only [ih]
+theorem fast_eq_reference (s : State) (xs : List (Except Error File)) :
+    fast decode install prepare capacity eligible s xs = reference decode install s xs :=
+  loop_eq decode install prepare sound capacity eligible _ _
 
 namespace Queue
 
@@ -182,10 +200,10 @@ theorem valid (f : File) (data : List (Line × Except Problem Record))
 
 theorem segments_eq_reference
     (admit : State → File → List (Line × Except Problem Record) → State)
-    (s : State) (groups : List (List (Except Error File))) :
-    fast (outcomes read ∘ lines) admit (attempt read lines completed) s groups =
-      reference (outcomes read ∘ lines) admit s groups.flatten :=
-  fast_eq_reference _ _ _ (valid read lines completed) _ _
+    (s : State) (xs : List (Except Error File)) :
+    fast (outcomes read ∘ lines) admit (attempt read lines completed) capacity eligible s xs =
+      reference (outcomes read ∘ lines) admit s xs :=
+  fast_eq_reference _ _ _ (valid read lines completed) _ _ _ _
 
 variable {Key Digest : Type} (hash : Key → Line → Digest)
 
@@ -221,10 +239,10 @@ theorem checked_eq (f : File) (data : List (Except Problem (Digest × Record)))
 include trusted in
 theorem digests_eq_reference
     (admit : State → File → List (Except Problem (Digest × Record)) → State)
-    (s : State) (groups : List (List (Except Error File))) :
+    (s : State) (xs : List (Except Error File)) :
     fast (records read lines hash key) admit (checked read lines completed hash worker shared)
-        s groups = reference (records read lines hash key) admit s groups.flatten :=
-  fast_eq_reference _ _ _ (checked_eq read lines completed hash key worker shared trusted) _ _
+        capacity eligible s xs = reference (records read lines hash key) admit s xs :=
+  fast_eq_reference _ _ _ (checked_eq read lines completed hash key worker shared trusted) _ _ _ _
 
 end Segment
 end Windows
