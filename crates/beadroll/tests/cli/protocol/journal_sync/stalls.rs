@@ -9,7 +9,7 @@ const FIVE_SECONDS: Duration = Duration::from_secs(5);
 #[test]
 fn slow_push_holds_lock_then_local_writer_completes_without_loss() {
     let sandbox = crate::sandbox();
-    let (a, _) = setup_with(&sandbox, crate::rust_only);
+    let (a, _) = setup_with(&sandbox, crate::this_build);
     two(&sandbox, &a);
     let marker = sandbox.root().join("slow-push");
     a.bead(["create", "before slow push", "--offline"]);
@@ -38,7 +38,7 @@ fn slow_push_holds_lock_then_local_writer_completes_without_loss() {
 #[test]
 fn killed_slow_fetch_does_not_block_local_writer() {
     let sandbox = crate::sandbox();
-    let (a, _) = setup_with(&sandbox, crate::rust_only);
+    let (a, _) = setup_with(&sandbox, crate::this_build);
     two(&sandbox, &a);
     let marker = sandbox.root().join("fetching");
     let path = git_wrapper(&sandbox, "fetch", &marker, HookPosition::Before);

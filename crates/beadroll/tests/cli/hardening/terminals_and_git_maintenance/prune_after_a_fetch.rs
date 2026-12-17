@@ -97,7 +97,7 @@ fn sync_held(sandbox: &Sandbox, a: &Machine, harmed: impl FnOnce()) -> Run {
 }
 
 fn published(sandbox: &Sandbox) -> Machine {
-    crate::fixtures::published_issue(sandbox, crate::rust_only, "a", "ex", "x").0
+    crate::fixtures::published_issue(sandbox, crate::this_build, "a", "ex", "x").0
 }
 
 fn sync_harming(sandbox: &Sandbox, revision: &str, how: Harm) -> (Run, Machine) {

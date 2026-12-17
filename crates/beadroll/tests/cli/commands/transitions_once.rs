@@ -121,7 +121,7 @@ fn several_issues_and_one_named_twice_are_answered_as_each_event_left_them() {
 #[test]
 fn a_transition_reads_the_state_once_more_and_again_only_before_an_issue_named_again() {
     for journal in JOURNALS {
-        let (_sandbox, a) = crate::rust_only_tracker("a");
+        let (_sandbox, a) = crate::this_build_tracker("a");
         let keys: Vec<String> = (0..6).map(|n| a.create(&format!("t{n}"))).collect();
         add(&a, journal);
         let stop = |nth: usize| format!("journal.after-enumerate@nth({nth})=exit(97)");

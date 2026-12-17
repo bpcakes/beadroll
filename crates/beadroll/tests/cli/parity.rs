@@ -31,8 +31,8 @@ fn integrity(machine: &Machine) -> usize {
 
 #[test]
 fn two_machines_converge() {
-    let (sandbox, p) = crate::fresh_rust_machine("p");
-    let r = crate::rust_only(&sandbox, "r");
+    let (sandbox, p) = crate::fresh_this_build_machine("p");
+    let r = crate::this_build(&sandbox, "r");
     json(&p, &["init", "--prefix", "ex"]);
     let x = json_id(&json(&p, &["create", "from p", "-p", "1", "-l", "a,b"]));
     json(&r, &["sync"]);

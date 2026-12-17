@@ -19,7 +19,7 @@ fn seed_machines<const N: usize>(
     groups: [(&str, usize); N],
 ) -> (Vec<Machine>, [Vec<String>; N]) {
     let machines: Vec<_> = (0..MACHINES)
-        .map(|n| crate::rust_only(sandbox, &format!("{prefix}{n}")))
+        .map(|n| crate::this_build(sandbox, &format!("{prefix}{n}")))
         .collect();
     let first = &machines[0];
     first.bead(["init", "--prefix", prefix]);

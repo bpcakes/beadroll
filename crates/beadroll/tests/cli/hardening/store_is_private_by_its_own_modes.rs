@@ -99,7 +99,7 @@ fn machines_name_as_first_command_makes_a_private_home() {
 
 #[test]
 fn two_torn_fragments_in_one_second_are_both_kept() {
-    let (_sandbox, m) = crate::rust_only_tracker("torn");
+    let (_sandbox, m) = crate::this_build_tracker("torn");
     m.bead(["create", "one"]);
     let segment = last_own_segment(&m);
     let cuts: [(&[u8], i128); 2] = [

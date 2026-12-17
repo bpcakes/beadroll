@@ -221,7 +221,7 @@ fn claimed_issue_is_not_ready_after_nonowner_status_update() {
 #[test]
 fn clock_moves_back_but_later_observed_edit_settles_register() {
     let sandbox = crate::sandbox();
-    let (a, key) = set_up_with(&sandbox, crate::rust_only);
+    let (a, key) = set_up_with(&sandbox, crate::this_build);
     a.bead(["update", &key, "--priority", "0"]);
     let behind = ("BEAD_FAILPOINTS", "clock@always=offset(-1d)");
     let update = a.cmd(["update", &key, "--priority", "4", "--json"]);

@@ -277,7 +277,7 @@ fn prime_and_claim_next_honor_ready_exclude_labels_and_align_epic_readiness() {
 
 #[test]
 fn ready_and_claim_next_agree_on_excluded_reopened_issue_with_provisional_claim() {
-    let (_sandbox, a) = crate::rust_only_tracker("provisional-excluded");
+    let (_sandbox, a) = crate::this_build_tracker("provisional-excluded");
     let key = a.create_with("Reopened waiting item", &["-l", "waiting:owner"]);
     a.cmd(["claim", &key, "--offline"])
         .thread("worker")

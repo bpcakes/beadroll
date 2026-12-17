@@ -191,7 +191,7 @@ fn this_actors_claim_beneath_ends_with_the_close() {
 #[test]
 fn a_retry_of_an_unpublished_recursive_close_publishes_the_claim_it_ended() {
     let sandbox = crate::sandbox();
-    let (a, [e, child_a, child_b, g]) = tree_on(crate::rust_only(&sandbox, "a"));
+    let (a, [e, child_a, child_b, g]) = tree_on(crate::this_build(&sandbox, "a"));
     ok(&a, &["claim", &child_a]);
     let b = Machine::new(&sandbox, "b");
     let stopped = a

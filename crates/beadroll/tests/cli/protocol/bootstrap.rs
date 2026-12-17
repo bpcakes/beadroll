@@ -80,7 +80,7 @@ fn prepared_bytes(root: &Path, target: &Path) -> Vec<u8> {
 }
 
 fn seeded(sandbox: &Sandbox) -> Machine {
-    let a = crate::rust_only(sandbox, "a").initialized("ex");
+    let a = crate::this_build(sandbox, "a").initialized("ex");
     let key = a.create("work");
     for _ in 0..10 {
         a.bead(["claim", &key]);
@@ -107,7 +107,7 @@ fn bootstrap_recovers_at_batch_boundaries_and_after_write_error() {
         .enumerate()
     {
         for boundary in [1, 8, 9, expected.len()] {
-            let b = crate::rust_only(&sandbox, &format!("b{n}-{boundary}"));
+            let b = crate::this_build(&sandbox, &format!("b{n}-{boundary}"));
             let fault = format!("{point}@nth({boundary})=exit(98)");
             let run = b.cmd(["sync"]).env("BEAD_FAILPOINTS", &fault).run_json();
             assert_eq!(run.returncode(), 98, "{fault}: {}", run.stderr);
@@ -123,7 +123,7 @@ fn bootstrap_recovers_at_batch_boundaries_and_after_write_error() {
             assert_eq!(b.run_json(["log", "--limit", "0"]).stdout, log);
         }
     }
-    let c = crate::rust_only(&sandbox, "c");
+    let c = crate::this_build(&sandbox, "c");
     let run = c
         .cmd(["sync"])
         .env(
@@ -152,7 +152,7 @@ fn bootstrap_discards_prepared_siblings_after_a_flush_error_and_retries() {
     let order = listing(&sandbox);
     let export = a.run(["export"]).stdout;
     let log = a.run_json(["log", "--limit", "0"]).stdout;
-    let b = crate::rust_only(&sandbox, "failed-preparation");
+    let b = crate::this_build(&sandbox, "failed-preparation");
     let gate = Gate::new(&sandbox, "later-file-flushed");
     let fault = format!(
         "atomic-flush:events/{}=errno(ENOSPC);atomic-flushed:events/{}={}",

@@ -153,7 +153,7 @@ fn an_unreadable_receipt_is_kept_and_reported() {
     if beadroll_test_support::skipped_as_root("a mode-000 file is readable to root") {
         return;
     }
-    let (_sandbox, owner) = crate::rust_only_tracker("unreadable");
+    let (_sandbox, owner) = crate::this_build_tracker("unreadable");
     let key = owner.create("claimed once");
     let other = owner.create("claimed after");
     owner.sync();
@@ -186,7 +186,7 @@ fn an_unreadable_receipt_is_kept_and_reported() {
 
 #[test]
 fn corrupt_accepted_attempt_is_unresolved_and_not_retryable() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
 
     let key = a.create("Attempt target");
     a.sync();

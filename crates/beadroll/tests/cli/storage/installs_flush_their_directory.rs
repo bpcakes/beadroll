@@ -26,18 +26,18 @@ fn ending(dir: &Path, suffix: &str) -> Vec<PathBuf> {
 fn each_format_one_install_fails_its_command_when_its_directory_cannot_be_flushed() {
     let sandbox = crate::sandbox();
 
-    let identity = crate::rust_only(&sandbox, "identity");
+    let identity = crate::this_build(&sandbox, "identity");
     let run = under(&identity, "dir-flush:replica.json=errno(EIO)", &["init"]);
     assert!(names(&io_message(&run), identity.home()), "{}", run.stderr);
     assert!(identity.home().join("replica.json").is_file());
 
-    let segment = crate::rust_only(&sandbox, "segment");
+    let segment = crate::this_build(&sandbox, "segment");
     let run = under(&segment, "dir-flush:000001.jsonl=errno(EIO)", &["init"]);
     let journal = segment.store().join("events").join(segment.replica_id());
     assert!(names(&io_message(&run), &journal), "{}", run.stderr);
     assert_eq!(std::fs::read(journal.join("000001.jsonl")).unwrap(), b"");
 
-    let tracked = crate::rust_only(&sandbox, "tracked");
+    let tracked = crate::this_build(&sandbox, "tracked");
     let argv = ["init", "--tracked", "--prefix", "ex"];
     let run = under(&tracked, "dir-flush:.beadroll.json=errno(EIO)", &argv);
     assert!(
@@ -47,7 +47,7 @@ fn each_format_one_install_fails_its_command_when_its_directory_cannot_be_flushe
     );
     assert!(tracked.checkout().join(".beadroll.json").is_file());
 
-    let m = crate::rust_only(&sandbox, "m").initialized("ex");
+    let m = crate::this_build(&sandbox, "m").initialized("ex");
     let id = m.id();
     let naming = ["machines", "--name", &format!("{id}=renamed")];
     let run = under(&m, "dir-flush:aliases.json=errno(EIO)", &naming);
@@ -90,7 +90,7 @@ fn each_format_one_install_fails_its_command_when_its_directory_cannot_be_flushe
 
 #[test]
 fn caches_and_the_journal_memo_never_flush_their_directory() {
-    let (_sandbox, m) = crate::fresh_rust_machine("m");
+    let (_sandbox, m) = crate::fresh_this_build_machine("m");
     let spec = "dir-flush:/projection@always=exit(97);dir-flush:/history@always=exit(97);\
                 dir-flush:journal-memo@always=exit(97)";
     let run = under(&m, spec, &["init", "--prefix", "ex"]);
@@ -121,7 +121,7 @@ fn caches_and_the_journal_memo_never_flush_their_directory() {
 
 #[test]
 fn a_sync_flushes_each_directory_it_brought_files_into_once() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
+    let (sandbox, a) = crate::this_build_tracker("a");
     let claim_three = || {
         for n in 0..3 {
             let key = a.create(&format!("claimed {n}"));
@@ -133,7 +133,7 @@ fn a_sync_flushes_each_directory_it_brought_files_into_once() {
     let second = "dir-flush:claims/@nth(2)=errno(EIO)";
     let first = "dir-flush:claims/=errno(EIO)";
 
-    let b = crate::rust_only(&sandbox, "b");
+    let b = crate::this_build(&sandbox, "b");
     let downloaded = under(&b, second, &["sync"]);
     downloaded.assert_ok();
     let claims = b.store().join("events").join(&id).join("claims");
@@ -146,7 +146,7 @@ fn a_sync_flushes_each_directory_it_brought_files_into_once() {
     let run = under(&b, first, &["sync"]);
     assert!(names(&io_message(&run), &claims), "{}", run.stderr);
 
-    let c = crate::rust_only(&sandbox, "c");
+    let c = crate::this_build(&sandbox, "c");
     let run = under(&c, first, &["sync"]);
     let claims = c.store().join("events").join(&id).join("claims");
     assert!(names(&io_message(&run), &claims), "{}", run.stderr);
@@ -155,7 +155,7 @@ fn a_sync_flushes_each_directory_it_brought_files_into_once() {
 
 #[test]
 fn a_pending_attempt_stays_until_the_copy_that_confirms_it_is_flushed() {
-    let (_sandbox, m) = crate::rust_only_tracker("m");
+    let (_sandbox, m) = crate::this_build_tracker("m");
     let key = m.create("claimed");
     let lost = (m.cmd(["claim", &key, "--json"]))
         .failpoints("ownership.after-publish-ok=exit(99)")
@@ -178,7 +178,7 @@ fn a_pending_attempt_stays_until_the_copy_that_confirms_it_is_flushed() {
 
 #[test]
 fn an_export_flushes_the_directories_it_made_and_writes_where_it_cannot_read() {
-    let (sandbox, m) = crate::rust_only_tracker("m");
+    let (sandbox, m) = crate::this_build_tracker("m");
     m.bead(["create", "exported"]);
     let root = sandbox.root().join("exports");
     std::fs::create_dir(&root).unwrap();

@@ -79,8 +79,8 @@ fn tracker_with_one_earlier_event(answer: &Json) -> &Json {
 
 #[test]
 fn every_tracker_shows_from_anywhere_without_git_or_the_network() {
-    let (sandbox, a) = crate::fresh_rust_machine("a");
-    let (_other, b) = two_trackers(&a, crate::rust_only);
+    let (sandbox, a) = crate::fresh_this_build_machine("a");
+    let (_other, b) = two_trackers(&a, crate::this_build);
     let one = a.create("First repository");
     let two = b.create("Second repository");
     let listed = std::fs::read_dir(a.home()).unwrap().count();
@@ -125,7 +125,7 @@ fn every_tracker_shows_from_anywhere_without_git_or_the_network() {
 #[test]
 fn a_tracker_first_seen_after_a_recap_shows_what_came_since() {
     let (_sandbox, a) = crate::fresh_machine("a");
-    let (_other, b) = after_recap(&a, crate::rust_only);
+    let (_other, b) = after_recap(&a, crate::this_build);
     create_before_and_after(&b, "clock@always=offset(-2d)", &[]);
     let shown = recap(&a);
     let tracker = tracker_with_one_earlier_event(&shown);
@@ -135,8 +135,8 @@ fn a_tracker_first_seen_after_a_recap_shows_what_came_since() {
 
 #[test]
 fn a_recap_of_everything_marks_where_a_tracker_first_seen_after_it_starts() {
-    let (_sandbox, a) = crate::fresh_rust_machine("a");
-    let (_other, b) = after_recap(&a, crate::rust_only);
+    let (_sandbox, a) = crate::fresh_this_build_machine("a");
+    let (_other, b) = after_recap(&a, crate::this_build);
     let at = || saved_cursor(&a)["at"].as_i64().unwrap();
     let marked = at();
     let all = a.cmd(["recap", "--all", "--advance"]).expect_json();
@@ -160,7 +160,7 @@ fn a_home_without_trackers_says_so_and_succeeds() {
 
 #[test]
 fn a_tracker_that_cannot_be_read_is_reported_and_the_others_still_show() {
-    let (_sandbox, a) = crate::fresh_rust_machine("a");
+    let (_sandbox, a) = crate::fresh_this_build_machine("a");
     let (_other, b) = two_trackers(&a, Machine::new);
     a.create("In the damaged store");
     b.create("In the healthy store");
@@ -280,7 +280,7 @@ fn a_store_whose_journal_path_is_unusable_when_first_found_is_owed_its_window() 
 
 fn owed_until_its_events_can_show(held: usize) {
     let (_sandbox, a) = crate::fresh_machine("a");
-    let (_other, mut b) = after_recap(&a, crate::rust_only);
+    let (_other, mut b) = after_recap(&a, crate::this_build);
     b.extra.insert("BEAD_ROTATE_BYTES".into(), "1".into());
     create_before_and_after(&b, "clock@always=offset(-2d)", &["--offline"]);
     let segment = segments(&workspace_dir(&b)).remove(held);
@@ -341,7 +341,7 @@ fn the_cursor_files_cannot_be_taken_for_a_store() {
 
 #[test]
 fn a_cursor_that_is_not_one_is_reported_and_never_replaced() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     a.create("Unseen");
     let path = cursor_path(&a);
     for bytes in [
@@ -374,7 +374,7 @@ fn a_cursor_that_is_not_one_is_reported_and_never_replaced() {
 
 #[test]
 fn the_cursor_keeps_a_frontier_however_long_the_history() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     let key = a.create("Busy");
     for n in 0..30 {
         a.bead([

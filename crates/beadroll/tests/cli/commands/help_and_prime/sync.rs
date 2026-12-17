@@ -32,7 +32,7 @@ fn prime_sync_propagates_config_errors_while_local_prime_succeeds() {
 fn prime_sync_keeps_adopted_workspace_when_retry_exchange_fails() {
     let sandbox = crate::sandbox();
     let (c, _) = moved_reader(&sandbox, "moved-prime-retry.git", || {
-        crate::rust_only(&sandbox, "c").synced()
+        crate::this_build(&sandbox, "c").synced()
     });
 
     let prime_body = fallback_after_move(&c, "prime");
@@ -46,7 +46,7 @@ fn prime_sync_preserves_fallback_details_and_propagates_fatal_errors() {
 
 #[test]
 fn prime_sync_and_diff_sync_redact_remote_query_and_userinfo_credentials() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     a.create("Local issue");
     let secret_remote = "https://demo:USERSECRET@127.0.0.1:1/org/repo.git?access_token=QUERYSECRET";
 
@@ -76,8 +76,8 @@ fn prime_sync_and_diff_sync_redact_remote_query_and_userinfo_credentials() {
 
 #[test]
 fn prime_sync_and_diff_sync_distinguish_uncertain_push_from_skipped_sync() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
-    let b = crate::rust_only(&sandbox, "b");
+    let (sandbox, a) = crate::this_build_tracker("a");
+    let b = crate::this_build(&sandbox, "b");
     sync_in_order(&[&a, &b]);
 
     for command in ["prime", "diff"] {
@@ -98,7 +98,7 @@ fn prime_sync_and_diff_sync_distinguish_uncertain_push_from_skipped_sync() {
 
 #[test]
 fn prime_sync_and_diff_sync_redact_split_rewrite_config_errors() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     a.create("Local issue");
     let coord = "https://coord.invalid/org/repo.git";
 

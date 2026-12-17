@@ -119,7 +119,7 @@ impl Machine {
         assert_eq!(
             self.origin,
             ExecutableOrigin::Pinned,
-            "failpoints require a machine pinned via rust_only or Machine::with_bead(built_bead()), \
+            "failpoints require a machine pinned via this_build or Machine::with_bead(built_bead()), \
              not Machine::new whose binary BEAD_UNDER_TEST can override"
         );
         let built = crate::built_bead();

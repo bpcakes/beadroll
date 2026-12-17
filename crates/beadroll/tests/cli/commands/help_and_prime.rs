@@ -157,7 +157,7 @@ fn prime_says_what_is_held_provisionally_and_not_yet_published() {
 
 #[test]
 fn prime_counts_batch_pending_attempt_once() {
-    let (_sandbox, m) = crate::rust_only_tracker("batch");
+    let (_sandbox, m) = crate::this_build_tracker("batch");
     let p1 = m.create("Pending one");
     let p2 = m.create("Pending two");
     m.expect_json(["sync"]);
@@ -187,7 +187,7 @@ fn prime_counts_batch_pending_attempt_once() {
 
 #[test]
 fn prime_active_peers_tracks_last_activity_per_owner() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     let i1 = a.create("Alice task");
     let i2 = a.create("Bob task");
 

@@ -92,7 +92,7 @@ fn tracker(machine: &Machine) -> Vec<String> {
 
 #[test]
 fn bead_answers_alike_with_and_without_its_projection() {
-    let (_sandbox, a) = crate::fresh_rust_machine("kept-a");
+    let (_sandbox, a) = crate::fresh_this_build_machine("kept-a");
     let keys = tracker(&a);
     let kept = answers(&a, &keys, ReadPath::Projection);
     assert!(projection(&a).is_file(), "a read keeps a projection");
@@ -117,10 +117,10 @@ fn bead_answers_alike_with_and_without_its_projection() {
 
 #[test]
 fn machines_that_sync_answer_alike_with_and_without_their_projections() {
-    let (sandbox, a) = crate::fresh_rust_machine("kept-a");
+    let (sandbox, a) = crate::fresh_this_build_machine("kept-a");
     let mut keys = tracker(&a);
     a.sync();
-    let b = crate::rust_only(&sandbox, "kept-b").synced();
+    let b = crate::this_build(&sandbox, "kept-b").synced();
     let _ = answers(&b, &keys, ReadPath::Projection);
     keys.push(b.create("from b"));
     sync_in_order(&[&b, &a]);
@@ -141,8 +141,8 @@ fn machines_that_sync_answer_alike_with_and_without_their_projections() {
 
 #[test]
 fn ownership_histories_print_alike_with_and_without_the_projection() {
-    let (sandbox, a) = crate::fresh_rust_machine("kept-a");
-    let b = crate::rust_only(&sandbox, "kept-b");
+    let (sandbox, a) = crate::fresh_this_build_machine("kept-a");
+    let b = crate::this_build(&sandbox, "kept-b");
     let keys = tracker(&a);
     let (first, second, third) = (&keys[0], &keys[1], &keys[2]);
     a.bead(["release", first, "-r", "for now"]);
@@ -170,7 +170,7 @@ fn ownership_histories_print_alike_with_and_without_the_projection() {
 }
 
 fn cached_tracker(sandbox: &Sandbox) -> (Machine, Vec<String>, Vec<u8>) {
-    let a = crate::rust_only(sandbox, "kept-a");
+    let a = crate::this_build(sandbox, "kept-a");
     let keys = tracker(&a);
     let _ = answers(&a, &keys, ReadPath::Projection);
     let last = std::fs::read(projection(&a)).unwrap();
@@ -236,10 +236,10 @@ fn a_bead_killed_as_it_starts_its_text_file_leaves_a_copy_the_next_write_back_re
 
 #[test]
 fn a_merge_appends_what_another_machines_segment_lacks() {
-    let (sandbox, a) = crate::fresh_rust_machine("kept-a");
+    let (sandbox, a) = crate::fresh_this_build_machine("kept-a");
     let keys = tracker(&a);
     a.sync();
-    let b = crate::rust_only(&sandbox, "kept-b").synced();
+    let b = crate::this_build(&sandbox, "kept-b").synced();
     b.bead(["comments", "add", &keys[0], "from b"]);
     a.sync();
     let theirs = a.store().join("events").join(b.id()).join("000001.jsonl");
@@ -254,7 +254,7 @@ fn a_merge_appends_what_another_machines_segment_lacks() {
 
 #[test]
 fn bead_answers_alike_with_its_texts_cut_damaged_or_gone() {
-    let (_sandbox, a) = crate::fresh_rust_machine("kept-a");
+    let (_sandbox, a) = crate::fresh_this_build_machine("kept-a");
     let keys = tracker(&a);
     a.bead([
         "update",
@@ -299,7 +299,7 @@ fn a_bead_killed_as_it_adds_texts_leaves_the_last_projection() {
 
 #[test]
 fn a_long_description_is_written_to_the_text_file_once() {
-    let (sandbox, a) = crate::rust_only_tracker("texts-once");
+    let (sandbox, a) = crate::this_build_tracker("texts-once");
     let first = sandbox.root().join("first.txt");
     std::fs::write(&first, "d".repeat(100_000)).unwrap();
     let path = first.to_str().unwrap();

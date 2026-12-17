@@ -20,7 +20,7 @@ pub(crate) fn sandbox() -> Sandbox {
     Sandbox::new(env!("CARGO_BIN_EXE_bead"))
 }
 
-pub(crate) fn rust_only(sandbox: &Sandbox, name: &str) -> Machine {
+pub(crate) fn this_build(sandbox: &Sandbox, name: &str) -> Machine {
     Machine::new(sandbox, name).with_bead(env!("CARGO_BIN_EXE_bead"))
 }
 
@@ -28,9 +28,9 @@ pub(crate) fn fresh_machine(name: &str) -> (Sandbox, Machine) {
     sandbox().with_machine(name)
 }
 
-pub(crate) fn fresh_rust_machine(name: &str) -> (Sandbox, Machine) {
+pub(crate) fn fresh_this_build_machine(name: &str) -> (Sandbox, Machine) {
     let sandbox = sandbox();
-    let machine = rust_only(&sandbox, name);
+    let machine = this_build(&sandbox, name);
     (sandbox, machine)
 }
 
@@ -38,8 +38,8 @@ pub(crate) fn tracker(name: &str) -> (Sandbox, Machine) {
     sandbox().with_tracker(name, "ex")
 }
 
-pub(crate) fn rust_only_tracker(name: &str) -> (Sandbox, Machine) {
-    let (sandbox, machine) = fresh_rust_machine(name);
+pub(crate) fn this_build_tracker(name: &str) -> (Sandbox, Machine) {
+    let (sandbox, machine) = fresh_this_build_machine(name);
     (sandbox, machine.initialized("ex"))
 }
 

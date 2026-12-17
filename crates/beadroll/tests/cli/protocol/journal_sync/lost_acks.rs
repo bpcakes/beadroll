@@ -47,7 +47,7 @@ fn claim_lost_ack_after_real_push_kill_is_recovered() {
 }
 
 #[test]
-fn bug_local_write_after_lost_ack_must_not_fork_accepted_claim() {
+fn a_local_write_after_a_lost_ack_preserves_the_accepted_claim() {
     let sandbox = crate::sandbox();
     let (a, b, key) = pair(&sandbox);
     crash_after_push(&a, &["claim", &key, "--json"]);

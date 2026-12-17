@@ -11,7 +11,7 @@ fn rejected(machine: &Machine, args: &[&str], syntax: &str) -> String {
 
 #[test]
 fn comments_require_add_for_text_and_writing_options() {
-    let (_sandbox, machine) = crate::rust_only_tracker("comments");
+    let (_sandbox, machine) = crate::this_build_tracker("comments");
     let issue = machine.expect_json(["create", "Notes"]);
     let key = issue["id"].as_str().unwrap();
     let before = machine.expect_json(["log", "--limit", "0"]);
@@ -50,7 +50,7 @@ fn comments_require_add_for_text_and_writing_options() {
 
 #[test]
 fn dependency_reads_reject_surplus_issues_and_writing_options() {
-    let (_sandbox, machine) = crate::rust_only_tracker("dependencies");
+    let (_sandbox, machine) = crate::this_build_tracker("dependencies");
     let (a, b) = (machine.create("A"), machine.create("B"));
     let (a, b) = (a.as_str(), b.as_str());
     let before = machine.expect_json(["log", "--limit", "0"]);

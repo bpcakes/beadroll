@@ -66,7 +66,7 @@ pub(crate) fn machine(sandbox: &Sandbox, name: &str) -> Machine {
 }
 
 pub(crate) fn rust_machine(sandbox: &Sandbox, name: &str) -> Machine {
-    crate::rust_only(sandbox, name).initialized("ex")
+    crate::this_build(sandbox, name).initialized("ex")
 }
 
 pub(crate) fn claim_then_comment_on_main(machine: &Machine, key: &str, branch: &str) {
@@ -228,7 +228,7 @@ pub(crate) const UNREACHABLE_FETCH: &str =
     "fetch.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip";
 
 pub(crate) fn assert_sync_errors(command: &str) {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     a.create("Local issue");
     let run = |failpoints: &str| a.cmd([command, "--sync"]).failpoints(failpoints).run_json();
 

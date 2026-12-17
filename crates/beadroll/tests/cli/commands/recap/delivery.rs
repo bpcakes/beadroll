@@ -85,7 +85,7 @@ fn a_reader_that_went_away_leaves_what_it_missed_unseen() {
 
 #[test]
 fn a_cursor_that_cannot_be_saved_says_so_and_the_activity_shows_again() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     let (path, before) = unread_comment(&a, "Read once", "Shown, not saved");
     let failing = |fault: &str| {
         a.cmd(["recap", "--advance"])
@@ -113,7 +113,7 @@ fn a_cursor_that_cannot_be_saved_says_so_and_the_activity_shows_again() {
 
 #[test]
 fn two_recaps_at_once_lose_neither_ones_mark() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
+    let (sandbox, a) = crate::this_build_tracker("a");
     let key = a.create("First answer");
     let gate = Gate::new(&sandbox, "recap-save");
     let (first, second) = gate.run_paused(held(&a, &gate), || {
@@ -137,7 +137,7 @@ fn two_recaps_at_once_lose_neither_ones_mark() {
 
 #[test]
 fn recaps_that_overlap_one_after_another_keep_one_frontier() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
+    let (sandbox, a) = crate::this_build_tracker("a");
     let key = a.create("Busy");
     let (one, two) = (
         Gate::new(&sandbox, "first-save"),

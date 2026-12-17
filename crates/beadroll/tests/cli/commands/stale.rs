@@ -2,7 +2,7 @@ use beadroll_test_support::{Json, json_id, json_ids};
 
 #[test]
 fn stale_uses_issue_updates_and_only_lists_open_or_in_progress_work_oldest_first() {
-    let (sandbox, a) = crate::rust_only_tracker("inactive");
+    let (sandbox, a) = crate::this_build_tracker("inactive");
     let aged = |title: &str, status: &str| {
         json_id(
             &a.cmd(["create", title, "-s", status])
@@ -55,7 +55,7 @@ fn stale_uses_issue_updates_and_only_lists_open_or_in_progress_work_oldest_first
 
 #[test]
 fn stale_clamps_future_timestamps_to_zero_idle_days() {
-    let (_sandbox, a) = crate::rust_only_tracker("skewed");
+    let (_sandbox, a) = crate::this_build_tracker("skewed");
     let ahead = json_id(
         &a.cmd(["create", "ahead of local clock"])
             .failpoints("clock@always=offset(+10m)")
@@ -70,7 +70,7 @@ fn stale_clamps_future_timestamps_to_zero_idle_days() {
 
 #[test]
 fn stale_requires_a_nonnegative_integer_day_count() {
-    let (_sandbox, a) = crate::rust_only_tracker("days");
+    let (_sandbox, a) = crate::this_build_tracker("days");
     a.run_json(["stale"])
         .assert_exit(2)
         .assert_error_code("USAGE");

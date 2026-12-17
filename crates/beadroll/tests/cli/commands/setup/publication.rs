@@ -118,7 +118,7 @@ fn offline_init_and_init_without_a_remote_do_not_acknowledge_publication() {
 
 #[test]
 fn failed_init_publication_keeps_the_warning_without_an_acknowledgment() {
-    let (sandbox, a) = crate::fresh_rust_machine("a");
+    let (sandbox, a) = crate::fresh_this_build_machine("a");
     let run = a
         .cmd(["init"])
         .env("BEAD_FAILPOINTS", "publish.result=error(REMOTE_REFUSED)")

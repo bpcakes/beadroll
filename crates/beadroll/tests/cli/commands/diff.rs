@@ -42,7 +42,7 @@ fn diff_sync_reads_adopted_workspace_after_remote_move() {
 fn diff_sync_fallback_counts_unpublished_on_adopted_workspace() {
     let sandbox = crate::sandbox();
     let (moved, _) = published_mirror(&sandbox, "moved-unpub.git", "Published item");
-    let b = crate::rust_only(&sandbox, "b").synced();
+    let b = crate::this_build(&sandbox, "b").synced();
     let local = b.create_with("Local offline work", &["--offline"]);
     b.set_origin(&moved);
 
@@ -58,7 +58,7 @@ fn diff_sync_fallback_counts_unpublished_on_adopted_workspace() {
 fn diff_sync_keeps_adopted_workspace_when_retry_exchange_fails() {
     let sandbox = crate::sandbox();
     let (b, item) = moved_reader(&sandbox, "moved-retry.git", || {
-        crate::rust_only(&sandbox, "b").synced()
+        crate::this_build(&sandbox, "b").synced()
     });
 
     let diff_body = fallback_after_move(&b, "diff");
@@ -147,8 +147,8 @@ fn diff_epic_keeps_pre_move_activity_and_excludes_post_move_activity() {
 }
 
 fn published_pair(sandbox: &Sandbox) -> (Machine, Machine, String) {
-    let (a, key) = published_issue(sandbox, crate::rust_only, "a", "ex", "Published issue");
-    let b = crate::rust_only(sandbox, "b").synced();
+    let (a, key) = published_issue(sandbox, crate::this_build, "a", "ex", "Published issue");
+    let b = crate::this_build(sandbox, "b").synced();
     (a, b, key)
 }
 
@@ -259,8 +259,8 @@ fn assert_retryable_diff(machine: &Machine, options: &[&str]) {
 
 #[test]
 fn diff_sync_since_ahead_cursor_reports_transport_error_instead_of_validation() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
-    let b = crate::rust_only(&sandbox, "b");
+    let (sandbox, a) = crate::this_build_tracker("a");
+    let b = crate::this_build(&sandbox, "b");
     let key = a.create("Shared");
     sync_in_order(&[&a, &b]);
 

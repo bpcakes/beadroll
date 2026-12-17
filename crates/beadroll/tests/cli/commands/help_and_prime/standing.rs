@@ -238,7 +238,7 @@ fn each_list_names_five_and_counts_the_rest() {
 
 #[test]
 fn prime_reads_local_state_and_contacts_no_remote() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
+    let (sandbox, a) = crate::this_build_tracker("a");
     let (held, merged) = (a.create("held"), a.create("merged"));
     work(&a, "old", &held, "feat/held");
     work(&a, "old", &merged, "feat/merged");
@@ -367,7 +367,7 @@ fn prime_shows_branch_matches_on_main_when_origin_head_is_another_branch() {
 
 #[test]
 fn prime_warm_cache_emits_cursor_without_reading_projection_index() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     let key = a.create("Warm cache issue");
     for n in 0..5 {
         a.bead(["comments", "add", &key, &format!("note {n}")]);

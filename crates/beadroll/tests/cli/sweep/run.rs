@@ -52,7 +52,7 @@ impl Run {
             executable(sandbox.origin().join("hooks/post-receive"), script);
         }
         let [m1, m2, m3, obs] =
-            ["m1", "m2", "m3", "obs"].map(|name| crate::rust_only(&sandbox, name));
+            ["m1", "m2", "m3", "obs"].map(|name| crate::this_build(&sandbox, name));
         let generations = ["m1", "m2", "m3"].map(|name| (name.to_owned(), Vec::new()));
         Run {
             schedule,

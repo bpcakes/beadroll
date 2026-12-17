@@ -3,8 +3,8 @@ use beadroll_test_support::{Gate, parse_json};
 #[test]
 fn writes_after_the_sync_round_remain_unpublished() {
     for scenario in ["append", "rotate", "claim", "automatic", "unchanged"] {
-        let (sandbox, a) = crate::fresh_rust_machine("a");
-        let b = crate::rust_only(&sandbox, "b");
+        let (sandbox, a) = crate::fresh_this_build_machine("a");
+        let b = crate::this_build(&sandbox, "b");
         a.bead(["init", "--prefix", "ex"]);
         let created = a.expect_json(["create", "issue"]);
         let key = created["id"].as_str().unwrap();

@@ -37,7 +37,7 @@ fn torn_tail_reader_ignores_only_unterminated_fragment() {
 }
 
 #[test]
-fn bug_torn_tail_followed_by_successful_append_must_stay_readable() {
+fn a_successful_append_after_a_torn_tail_stays_readable() {
     let sandbox = crate::sandbox();
     let a = torn_tail(&sandbox);
     let title = "Acknowledged after interruption";
@@ -46,7 +46,7 @@ fn bug_torn_tail_followed_by_successful_append_must_stay_readable() {
 }
 
 #[test]
-fn bug_file_size_limit_partial_append_must_not_poison_next_write() {
+fn a_partial_append_at_the_file_size_limit_preserves_the_next_write() {
     let sandbox = crate::sandbox();
     let (a, key) = setup(&sandbox);
     let segment = last_own_segment(&a);
@@ -79,9 +79,9 @@ fn bug_file_size_limit_partial_append_must_not_poison_next_write() {
 }
 
 #[test]
-fn bug_kill_mid_append_then_successful_write_must_stay_readable() {
+fn a_write_after_a_mid_append_kill_stays_readable() {
     let sandbox = crate::sandbox();
-    let (a, key) = setup_with(&sandbox, crate::rust_only);
+    let (a, key) = setup_with(&sandbox, crate::this_build);
     let appending = Gate::new(&sandbox, "append-started");
     let spec = appending.at("append.mid@always");
     let writing = a.cmd(["create", "killed writer", "--json"]);
