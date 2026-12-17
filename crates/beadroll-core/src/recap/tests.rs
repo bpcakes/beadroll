@@ -288,6 +288,58 @@ fn placed_frontier_omits_events_waiting_for_a_missing_cause() {
 }
 
 #[test]
+fn only_quarantine_can_release_a_cycle_with_no_ready_events() {
+    let a = event(1, T, "0000aa", &[], "a").0;
+    let (b, eb) = event(2, T + 1, "0000bb", &[a], "b");
+    let (_, ea) = event(1, T, "0000aa", &[b], "a");
+    let (_, other) = event(1, T, "0000aa", &[b], "another");
+    let blocked = journal(&[&eb, &ea], &[]);
+    let view = blocked.settled().unwrap();
+    let pending = view.events().keys().copied().collect::<Vec<_>>();
+    assert_eq!(pending.len(), 2);
+    assert_eq!(causal_order(view), (vec![], pending));
+    check_frontiers(&blocked, &BTreeSet::new(), &[]);
+
+    let conflict = journal(&[&eb, &ea], &[&other]);
+    let view = conflict.settled().unwrap();
+    assert!(view.quarantined().contains_key(&a));
+    assert_eq!(causal_order(view), (vec![a, b], vec![]));
+    check_frontiers(&conflict, &BTreeSet::from([a, b]), &[b]);
+}
+
+#[test]
+fn pending_children_hide_parents_only_from_the_full_frontier() {
+    let ids = [2, 0, 1, 3].map(|n| event(n, T + n, "0000aa", &[], "event").0);
+    for edges in 0..512 {
+        let mut bits = edges;
+        let records = [0, 1, 2].map(|at| {
+            let mut deps = Vec::new();
+            for parent in [(at + 1) % 3, (at + 2) % 3, 3] {
+                if bits & 1 != 0 {
+                    deps.push(ids[parent]);
+                }
+                bits >>= 1;
+            }
+            let n = [2, 0, 1][at];
+            event(n, T + n, "0000aa", &deps, "event").1
+        });
+        let journal = journal(&[], &[&records[1], &records[0], &records[2]]);
+        let view = journal.settled().unwrap();
+        assert_eq!(view.events().len(), 3);
+        assert!(view.quarantined().is_empty());
+        let (placed, _) = causal_order(view);
+        let all = view.frontier();
+        let projection = crate::projection::project(journal.clone()).unwrap();
+        assert_eq!(projection.heads(), all, "edges {edges}");
+        check_frontiers(
+            &journal,
+            &placed.into_iter().collect(),
+            projection.placed_heads(),
+        );
+    }
+}
+
+#[test]
 fn reverse_rows_give_sorted_heads_for_every_small_dependency_graph() {
     // All DAGs on four ordered vertices, stored out of order and with non-monotone IDs.
     for edges in 0..64 {

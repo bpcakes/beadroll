@@ -60,16 +60,22 @@ impl<'a> SettledJournal<'a> {
         dependents: impl Iterator<Item = &'a Event>,
     ) -> Vec<EventId> {
         let events = self.events();
+        let parents = dependents
+            .flat_map(Event::deps)
+            .filter_map(|dep| events.get_index_of(dep));
+        self.heads_at(candidates, parents)
+    }
+
+    pub(crate) fn heads_at(
+        self,
+        candidates: impl Iterator<Item = usize>,
+        parents: impl Iterator<Item = usize>,
+    ) -> Vec<EventId> {
+        let events = self.events();
         let mut referenced = vec![false; events.len()];
-        for event in dependents {
-            for at in event
-                .deps()
-                .iter()
-                .filter_map(|dep| events.get_index_of(dep))
-            {
-                if let Some(flag) = referenced.get_mut(at) {
-                    *flag = true;
-                }
+        for at in parents {
+            if let Some(flag) = referenced.get_mut(at) {
+                *flag = true;
             }
         }
         let mut heads: Vec<_> = candidates

@@ -45,6 +45,34 @@ pub fn causal_order(journal: SettledJournal<'_>) -> (Vec<EventId>, Vec<EventId>)
     (ids(&order.ordered), ids(&order.pending))
 }
 
+#[cold]
+fn release_stuck(
+    journal: SettledJournal<'_>,
+    applied: &[bool],
+    waiting: &mut [i64],
+    ready: &mut BinaryHeap<Reverse<(EventId, usize)>>,
+) -> bool {
+    let events = journal.events();
+    let stuck: Vec<usize> = journal
+        .quarantined()
+        .keys()
+        .filter_map(|id| events.get_index_of(id))
+        .filter(|at| {
+            !applied.get(*at).copied().unwrap_or(true) && waiting.get(*at).is_some_and(|w| *w > 0)
+        })
+        .collect();
+    if stuck.is_empty() {
+        return false;
+    }
+    for at in stuck {
+        if let (Some(count), Some((id, _))) = (waiting.get_mut(at), events.get_index(at)) {
+            *count = 0;
+            ready.push(Reverse((*id, at)));
+        }
+    }
+    true
+}
+
 pub(crate) struct Order {
     pub(crate) ordered: Vec<usize>,
     pub(crate) pending: Vec<usize>,
@@ -52,6 +80,7 @@ pub(crate) struct Order {
     causes: Lists,
 }
 
+#[derive(Default)]
 struct Lists {
     starts: Vec<usize>,
     items: Vec<EventIndex>,
@@ -66,6 +95,20 @@ impl Lists {
         let start = self.starts.get(at).copied().unwrap_or(0);
         let end = self.starts.get(at + 1).copied().unwrap_or(start);
         self.items.get(start..end).unwrap_or_default()
+    }
+
+    #[cold]
+    fn placed_heads(&self, journal: SettledJournal<'_>, ordered: &[usize]) -> Vec<EventId> {
+        if ordered.is_empty() {
+            return Vec::new();
+        }
+        if !Order::exact_causes(journal) {
+            return journal.placed_frontier(ordered);
+        }
+        // A pending child cannot hide its parent from the placed frontier.
+        let placed = ordered.iter().copied();
+        let parents = placed.clone().flat_map(|at| self.get(at));
+        journal.heads_at(placed, parents.map(|at| at.index()))
     }
 
     fn reversed(&self) -> Lists {
@@ -100,20 +143,27 @@ impl Lists {
 
 impl Order {
     pub(crate) fn forget_causes(&mut self) {
-        self.causes = Lists {
-            starts: Vec::new(),
-            items: Vec::new(),
-        };
+        self.causes = Lists::default();
     }
 
     pub(crate) fn causes(&self, at: usize) -> &[EventIndex] {
         self.causes.get(at)
     }
 
+    fn exact_causes(journal: SettledJournal<'_>) -> bool {
+        journal.quarantined().is_empty() && u32::try_from(journal.events().len()).is_ok()
+    }
+
     pub(crate) fn shared_frontier(&self, journal: SettledJournal<'_>) -> bool {
-        self.pending.is_empty()
-            && journal.quarantined().is_empty()
-            && u32::try_from(journal.events().len()).is_ok()
+        self.pending.is_empty() && Self::exact_causes(journal)
+    }
+
+    pub(crate) fn all_heads(&self, journal: SettledJournal<'_>) -> Vec<EventId> {
+        if !Self::exact_causes(journal) {
+            return journal.frontier();
+        }
+        let parents = self.causes.items.iter().map(|at| at.index());
+        journal.heads_at(0..journal.events().len(), parents)
     }
 
     pub(crate) fn with_frontier(journal: SettledJournal<'_>) -> (Self, Vec<EventId>) {
@@ -121,7 +171,7 @@ impl Order {
         let events = journal.events();
         if !order.shared_frontier(journal) {
             drop(dependents);
-            let heads = journal.placed_frontier(&order.ordered);
+            let heads = order.causes.placed_heads(journal, &order.ordered);
             return (order, heads);
         }
         // Every dependent counts. Equal offsets delimit an empty reverse row.
@@ -177,6 +227,16 @@ impl Order {
             }
         }
         causes.starts.push(causes.items.len());
+        if ready.is_empty() && count != 0 && journal.quarantined().is_empty() {
+            // Nothing can start. Neither scheduling nor the placed frontier needs reverse rows.
+            let order = Self {
+                ordered: Vec::new(),
+                pending: (0..count).collect(),
+                loose,
+                causes,
+            };
+            return (order, Lists::default());
+        }
         let dependents = causes.reversed();
         let mut ordered = Vec::with_capacity(count);
         let mut applied = vec![false; count];
@@ -199,29 +259,22 @@ impl Order {
                     }
                 }
             }
-            let stuck: Vec<usize> = journal
-                .quarantined()
-                .keys()
-                .filter_map(|id| events.get_index_of(id))
-                .filter(|at| {
-                    !applied.get(*at).copied().unwrap_or(true)
-                        && waiting.get(*at).is_some_and(|w| *w > 0)
-                })
-                .collect();
-            if stuck.is_empty() {
+            if journal.quarantined().is_empty()
+                || !release_stuck(journal, &applied, &mut waiting, &mut ready)
+            {
                 break;
             }
             loose = true;
-            for at in stuck {
-                if let (Some(count), Some((id, _))) = (waiting.get_mut(at), events.get_index(at)) {
-                    *count = 0;
-                    ready.push(Reverse((*id, at)));
-                }
-            }
         }
-        let pending = (0..count)
-            .filter(|at| !applied.get(*at).copied().unwrap_or(false))
-            .collect();
+        let pending = if applied.contains(&false) {
+            applied
+                .iter()
+                .enumerate()
+                .filter_map(|(at, &seen)| (!seen).then_some(at))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let order = Order {
             ordered,
             pending,

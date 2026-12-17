@@ -56,7 +56,7 @@ pub(crate) fn replayed(mut journal: Journal) -> Result<(State, Replayed, Vec<Eve
     let heads = if order.shared_frontier(settled) {
         placed_heads.clone()
     } else {
-        settled.frontier()
+        order.all_heads(settled)
     };
     let (state, details) = replay_ordered(journal, order, placed_heads, Event::take_rest, &mut ())?;
     Ok((state, details, heads))
