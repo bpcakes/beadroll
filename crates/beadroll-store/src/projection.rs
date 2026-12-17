@@ -218,7 +218,7 @@ fn from_stored(
     let tail = now
         .journal_bytes()
         .saturating_sub(stored.made.journal_bytes());
-    let Some(mut projection) = stored.decode(&ws.settings.failpoints) else {
+    let Some(mut projection) = stored.decode(&ws.settings) else {
         return Ok(None);
     };
     projection.state_mut().set_texts_file(file);
@@ -254,7 +254,7 @@ fn unchanged(
         return (want == Want::Outline || read_all(ws, &mut state))
             .then(|| Now::State(Box::new(state)));
     }
-    let mut projection = stored.decode(&ws.settings.failpoints)?;
+    let mut projection = stored.decode(&ws.settings)?;
     projection.state_mut().set_texts_file(file);
     projection.let_go();
     if want == Want::Full && !read_all(ws, projection.state_mut()) {

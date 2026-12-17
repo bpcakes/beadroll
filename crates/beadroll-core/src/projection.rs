@@ -24,7 +24,7 @@ pub use appended::{Appended, OwnedRecords, Record};
 pub use codec::Unreadable;
 pub use extend::Extended;
 pub use extension::Extension;
-pub use parts::decode_state;
+pub use parts::{CachedState, decode_state};
 pub use writeback::Writeback;
 
 pub const ENCODING: u32 = 30;

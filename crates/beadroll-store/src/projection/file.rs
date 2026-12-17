@@ -7,6 +7,8 @@ use beadroll_core::projection::{ContentSum, ENCODING, Encoded, Projection, Texts
 use crate::memo::FileKey;
 use beadroll_core::journal::JournalOrder;
 
+mod restore;
+
 const MAGIC: &[u8; 16] = b"bead projection\n";
 
 const LAYOUT: u32 = 3;
@@ -66,18 +68,11 @@ pub(super) struct Stored {
 }
 
 impl Stored {
-    pub(super) fn decode(self, points: &crate::failpoint::Failpoints) -> Option<Projection> {
-        Projection::decode(self.encoded(points)?).ok()
-    }
-
-    fn encoded(mut self, points: &crate::failpoint::Failpoints) -> Option<Encoded> {
+    pub(super) fn decode(mut self, settings: &crate::Settings) -> Option<Projection> {
         drop(self.made);
-        points.hit("projection.read-index");
-        let index = read_part(&mut self.file, self.index_len, self.index_sum)?;
-        Some(Encoded {
-            state: self.state,
-            index,
-            texts: Vec::new(),
+        settings.failpoints.hit("projection.read-index");
+        restore::decode(self.state, self.index_len, settings.prepare_workers, || {
+            read_part(&mut self.file, self.index_len, self.index_sum)
         })
     }
 }

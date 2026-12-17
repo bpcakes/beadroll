@@ -23,6 +23,10 @@ on:
       - crates/beadroll-core/src/projection.rs
       - crates/beadroll-store/src/journal.rs
       - crates/beadroll-store/src/journal/window.rs
+      - crates/beadroll-core/src/projection/parts.rs
+      - crates/beadroll-store/src/projection.rs
+      - crates/beadroll-store/src/projection/file.rs
+      - crates/beadroll-store/src/projection/file/restore.rs
   workflow_dispatch:
 
 permissions:

@@ -4,7 +4,7 @@ use super::*;
 
 fn stored(ws: &Workspace) -> Projection {
     let stored = file::read(&projection_path(ws)).unwrap();
-    stored.decode(&ws.settings.failpoints).unwrap()
+    stored.decode(&ws.settings).unwrap()
 }
 
 #[test]

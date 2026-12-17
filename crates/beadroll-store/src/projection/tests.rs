@@ -269,8 +269,8 @@ fn the_index_is_read_and_verified_only_when_requested() {
 
     let reread = file::read(&path).unwrap();
     assert_eq!(reread.state, stored.state);
-    assert!(stored.decode(&ws.settings.failpoints).is_none());
-    assert!(reread.decode(&ws.settings.failpoints).is_none());
+    assert!(stored.decode(&ws.settings).is_none());
+    assert!(reread.decode(&ws.settings).is_none());
     assert!(replays(&ws));
 }
 
@@ -288,7 +288,7 @@ fn a_damaged_projection_is_never_trusted() {
         std::fs::write(&path, &bytes).unwrap();
         assert!(
             file::read(&path)
-                .and_then(|stored| stored.decode(&ws.settings.failpoints))
+                .and_then(|stored| stored.decode(&ws.settings))
                 .is_none()
         );
         assert_repaired();

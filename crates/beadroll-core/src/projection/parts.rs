@@ -249,11 +249,49 @@ impl Projection {
     }
 
     pub fn decode(encoded: Encoded) -> Result<Projection, Unreadable> {
-        let Encoded { state, index, .. } = encoded;
+        CachedState::read(encoded.state)?.with_index(encoded.index)
+    }
+
+    pub fn let_go(&mut self) {
+        self.kept = None;
+        self.added = Vec::new();
+    }
+}
+
+pub struct CachedState {
+    state: Vec<u8>,
+    read: State,
+    starts: Vec<u32>,
+    keys: (Range<usize>, usize),
+    state_table: Table,
+    fresh: usize,
+}
+
+impl CachedState {
+    pub fn read(state: Vec<u8>) -> Result<Self, Unreadable> {
         let mut starts = Vec::new();
-        let (mut read, keys, state_table, fresh) =
+        let (read, keys, state_table, fresh) =
             decode_state_part(&state, Some(&mut starts), |table| table)?;
         let keys = (keys, read.by_key.len());
+        Ok(Self {
+            state,
+            read,
+            starts,
+            keys,
+            state_table,
+            fresh,
+        })
+    }
+
+    pub fn with_index(self, index: Vec<u8>) -> Result<Projection, Unreadable> {
+        let Self {
+            state,
+            mut read,
+            starts,
+            keys,
+            state_table,
+            fresh,
+        } = self;
         let mut tabled = Reader::tabled(&index)?;
         let index_table = tabled.table;
         let r = &mut tabled.records;
@@ -332,11 +370,6 @@ impl Projection {
             kept: Some(Arc::new(kept)),
             added: Vec::new(),
         })
-    }
-
-    pub fn let_go(&mut self) {
-        self.kept = None;
-        self.added = Vec::new();
     }
 }
 
