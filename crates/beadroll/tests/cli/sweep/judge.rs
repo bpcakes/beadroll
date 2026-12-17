@@ -75,6 +75,14 @@ impl Run {
             matches!(verb, "claim" | "takeover") || (verb == "update" && facts.has("--claim"));
         let (succeeded, code) = (step.rc.is(0), step.code.as_deref());
         if claims && succeeded {
+            if earlier.is_some()
+                && step.step == "O"
+                && facts
+                    .issue
+                    .is_some_and(|issue| self.reclaimed_successor(issue))
+            {
+                return;
+            }
             self.judge_claimed(&facts);
         } else if claims && code == Some("ALREADY_CLAIMED") {
             let mine = facts.held.is_none() || !facts.held_by_other();
@@ -96,6 +104,14 @@ impl Run {
         } else if verb == "release" && (succeeded || code == Some("NOT_OWNER")) {
             if facts.held.is_some() && !facts.held_by_other() {
                 self.bad(&facts, "the remote still has this actor as owner");
+            }
+        } else if verb == "reclaim" && succeeded {
+            let claimed_since = facts.holder() == self.label("m1", super::A2);
+            if !claimed_since && (facts.held.is_some() || facts.status != Some("open")) {
+                self.bad(
+                    &facts,
+                    "reclaim did not leave the remote issue open and free",
+                );
             }
         } else if matches!(verb, "close" | "delete") && succeeded {
             self.judge_ended(&facts, verb);

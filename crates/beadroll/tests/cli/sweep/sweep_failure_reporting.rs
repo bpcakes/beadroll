@@ -40,6 +40,8 @@ fn every_failed_schedule_fails_the_sweep() {
         .collect();
     failing.extend([
         schedule("claim", "crash-after-push", "RO"),
+        schedule("reclaim", "crash-after-push", "OR"),
+        schedule("reclaim", "timeout-fenced", "OR"),
         schedule("close", "timeout-landed", "DR"),
         schedule("sync", "timeout-fenced", "DO"),
     ]);

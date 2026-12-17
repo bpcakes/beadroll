@@ -1,6 +1,7 @@
 mod attempts;
 pub(crate) mod paths;
 mod segments;
+mod window;
 
 use std::borrow::Borrow;
 use std::collections::BTreeSet;
@@ -121,7 +122,7 @@ pub fn complete_prefix(data: &[u8]) -> Vec<u8> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AttemptReads {
+pub(crate) enum AttemptReads {
     Lenient,
     Strict,
 }
@@ -133,7 +134,7 @@ pub fn load_journal(ws: &Workspace) -> Result<Journal, Error> {
         ws,
         &segments,
         ContentSums::Skip,
-        AttemptReads::Lenient,
+        ws.attempt_reads,
         &mut journal,
     )?;
     Ok(journal)
@@ -188,7 +189,7 @@ pub(crate) fn load_listed(
     summed: ContentSums,
 ) -> Result<Loaded, Error> {
     let mut journal = Journal::new();
-    let meta = load_listed_into(ws, segments, summed, AttemptReads::Lenient, &mut journal)?;
+    let meta = load_listed_into(ws, segments, summed, ws.attempt_reads, &mut journal)?;
     Ok(Loaded {
         journal,
         whole: meta.whole,
@@ -208,7 +209,7 @@ fn load_listed_into(
     let mut ignored_attempt_deps = BTreeSet::new();
     let mut whole = true;
     let mut held = Vec::with_capacity(segments.len());
-    for path in segments {
+    let files = segments.iter().map(|path| {
         ws.settings.failpoints.hit("journal.before-read");
         let (data, key) = read_keyed(path).map_err(|e| IoError::at(&e, path))?;
         whole &= data.last().is_none_or(|last| *last == b'\n');
@@ -216,10 +217,13 @@ fn load_listed_into(
             key,
             (summed == ContentSums::Compute).then(|| content_sum(&data)),
         ));
-        let origin = path.display().to_string();
-        let replica = folder_name(path, 1);
-        journal.add_segment(&data, &replica, &origin);
-    }
+        Ok(window::Segment {
+            bytes: data,
+            origin: path.display().to_string(),
+            replica: folder_name(path, 1),
+        })
+    });
+    window::read(journal, ws.settings.prepare_workers, files)?;
     let mut attempts = Vec::new();
     let listing = claim_files_afresh(ws)?;
     for path in listing.0.iter() {

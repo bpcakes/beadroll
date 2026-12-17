@@ -79,8 +79,8 @@ impl IssueWork {
             }))
     }
 
-    pub(crate) fn start_confirmed(&mut self, claim_id: EventId, place: Option<&Arc<Value>>) {
-        self.confirmed = PlacedTip::new(claim_id, place);
+    pub(crate) fn start_confirmed(&mut self, claim_id: EventId, tip: Option<PlacedTip>) {
+        self.confirmed = tip;
         self.confirmed_claim = Some(claim_id);
         self.confirmed_endings.clear();
         self.released.clear();

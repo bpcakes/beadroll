@@ -14,6 +14,11 @@ impl Run {
             (machine.name(), step.first())
         });
         let remote = self.remote();
+        if self.schedule.op == "reclaim"
+            && let Some(issue) = remote.get(&'X')
+        {
+            self.check_reclaim(after, issue);
+        }
         let accepted = self.accepted_ids();
         for (name, view) in views {
             let claim = &view["claim"];
@@ -44,6 +49,65 @@ impl Run {
             }
         }
         remote
+    }
+
+    fn check_reclaim(&self, after: &str, issue: &Json) {
+        let original = self.label("m2", super::B1);
+        let operator = self.label("m1", super::A1);
+        let successor = self.label("m1", super::A2);
+        let held = issue["claim"]["owner"].as_str();
+        let history = issue["claim_history"].as_array().unwrap_or_default();
+        let open = held.is_none() && issue["status"].as_str() == Some("open");
+        let pair = |takeover: &Json, release: &Json, owner: &str| {
+            takeover["how"].as_str() == Some("takeover")
+                && takeover["owner"].as_str() == Some(owner)
+                && release["how"].as_str() == Some("release")
+                && release["owner"].as_str() == Some(&operator)
+        };
+        let complete = match history {
+            [] => held == Some(&original),
+            [takeover, release] => {
+                pair(takeover, release, &original) && (held == Some(&successor) || open)
+            }
+            [first, released, next, ended] => {
+                open && pair(first, released, &original)
+                    && pair(next, ended, &successor)
+                    && self.reclaimed_successor(issue)
+            }
+            _ => false,
+        };
+        if !complete {
+            self.violation(format!(
+                "after {after}: invalid reclaim history {}",
+                shown(issue)
+            ));
+        }
+    }
+
+    // After a delivered answer, repeating the unguarded command is a new request.
+    pub(in crate::sweep) fn reclaimed_successor(&self, issue: &Json) -> bool {
+        if self.schedule.op != "reclaim" {
+            return false;
+        }
+        let [first, _, next, _] = issue["claim_history"].as_array().unwrap_or_default() else {
+            return false;
+        };
+        let steps = lock(&self.steps);
+        let answer = |label: &str| {
+            steps
+                .iter()
+                .find(|step| step.step == label && step.rc.is(0))
+                .and_then(|step| step.out.as_ref())
+        };
+        let (Some(original), Some(other), Some(repeated)) =
+            (answer("op"), answer("O"), answer("R"))
+        else {
+            return false;
+        };
+        next["id"].as_str().is_some()
+            && original["issues"][0]["owner"] == first["owner"]
+            && other[0]["claim"]["id"] == next["id"]
+            && repeated["issues"][0]["owner"] == next["owner"]
     }
 
     fn remote(&self) -> Remote {

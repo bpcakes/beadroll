@@ -42,32 +42,33 @@ pub struct EventId(u128);
 
 const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
 
+const PAIRS: [usize; 16] = [0, 2, 4, 6, 9, 11, 14, 16, 19, 21, 24, 26, 28, 30, 32, 34];
+
+const NIBBLE: [u8; 256] = {
+    let mut table = [u8::MAX; 256];
+    let mut i = 0;
+    while i < 16 {
+        table[b"0123456789abcdef"[i] as usize] = i as u8;
+        i += 1;
+    }
+    table
+};
+
 impl EventId {
     pub fn parse(text: &str) -> Option<EventId> {
-        let bytes = text.as_bytes();
-        if bytes.len() != 36 {
+        let bytes: &[u8; 36] = text.as_bytes().try_into().ok()?;
+        if bytes[8] != b'-' || bytes[13] != b'-' || bytes[18] != b'-' || bytes[23] != b'-' {
             return None;
         }
-        let mut value = 0u128;
-        let mut at = 0;
-        for (index, width) in GROUPS.into_iter().enumerate() {
-            if index > 0 {
-                if bytes.get(at) != Some(&b'-') {
-                    return None;
-                }
-                at += 1;
-            }
-            for _ in 0..width {
-                let digit = match bytes.get(at)? {
-                    byte @ b'0'..=b'9' => byte - b'0',
-                    byte @ b'a'..=b'f' => byte - b'a' + 10,
-                    _ => return None,
-                };
-                value = (value << 4) | u128::from(digit);
-                at += 1;
-            }
-        }
-        Some(EventId(value))
+        // Check the high bits before packing can discard an invalid nibble.
+        let mut seen = 0u8;
+        let packed = PAIRS.map(|i| {
+            let hi = NIBBLE[bytes[i] as usize];
+            let lo = NIBBLE[bytes[i + 1] as usize];
+            seen |= hi | lo;
+            (hi << 4) | lo
+        });
+        (seen < 16).then(|| EventId(u128::from_be_bytes(packed)))
     }
 
     pub fn from_u128(value: u128) -> EventId {
@@ -154,6 +155,37 @@ mod tests {
             "",
         ] {
             assert!(EventId::parse(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_canonical_lowercase_ids_decode_at_every_byte_position() {
+        let original = *b"01234567-89ab-cdef-0123-456789abcdef";
+        let check = |bytes: &[u8]| {
+            let text = std::str::from_utf8(bytes).unwrap();
+            let expected = u128::from_str_radix(&text.replace('-', ""), 16)
+                .ok()
+                .map(EventId::from_u128)
+                .filter(|id| id.to_string() == text);
+            assert_eq!(EventId::parse(text), expected, "{text:?}");
+        };
+        for i in 0..original.len() {
+            for c in 0..=127 {
+                let mut bytes = original;
+                bytes[i] = c;
+                check(&bytes);
+            }
+            if i + 1 < original.len() {
+                let mut bytes = original;
+                bytes[i..i + 2].copy_from_slice("é".as_bytes());
+                check(&bytes);
+            }
+        }
+        for i in 0..16 {
+            for byte in 0..=255u128 {
+                let id = EventId::from_u128(byte << (8 * i));
+                assert_eq!(EventId::parse(&id.to_string()), Some(id));
+            }
         }
     }
 
