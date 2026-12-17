@@ -5,7 +5,7 @@ use indexmap::{IndexMap, IndexSet};
 
 use crate::id::EventId;
 use crate::journal::Event;
-use crate::order::position;
+use crate::order::{position, resolve_at};
 use crate::state::actor_of;
 
 macro_rules! index_methods {
@@ -362,6 +362,32 @@ pub(crate) struct Knowledge {
     pub(crate) chain_breaks: IndexMap<String, Vec<usize>>,
 }
 
+// Sequential and round-robin reads have a stable stride. Stop guessing on irregular chains.
+#[derive(Default)]
+struct ChainCursor {
+    previous: usize,
+    next: usize,
+    misses: u8,
+}
+
+impl ChainCursor {
+    fn find(&mut self, events: &IndexMap<EventId, Event>, id: &EventId) -> Option<usize> {
+        if self.misses >= 4 {
+            return events.get_index_of(id);
+        }
+        let found = resolve_at(events, id, self.next);
+        if found == Some(self.next) {
+            self.misses = 0;
+        } else {
+            self.misses += 1;
+        }
+        let at = found?;
+        self.next = at.saturating_add(at.saturating_sub(self.previous).max(1));
+        self.previous = at;
+        Some(at)
+    }
+}
+
 impl Knowledge {
     pub(crate) fn new(
         events: IndexMap<EventId, Event>,
@@ -371,10 +397,17 @@ impl Knowledge {
         let replicas: Vec<String> = order.keys().cloned().collect();
         let mut places = vec![Place::Nowhere; events.len()];
         let mut applicable = Vec::with_capacity(replicas.len());
+        let mut start = 0usize;
         for (replica, ids) in order.values().enumerate() {
             let mut positions = Vec::new();
+            let mut cursor = ChainCursor {
+                previous: start,
+                next: start,
+                misses: 0,
+            };
+            start = start.saturating_add(ids.len());
             for (number, id) in ids.iter().enumerate() {
-                let Some(at) = events.get_index_of(id) else {
+                let Some(at) = cursor.find(&events, id) else {
                     continue;
                 };
                 let position = ChainPos::from_index(number);

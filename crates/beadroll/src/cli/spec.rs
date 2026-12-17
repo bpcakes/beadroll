@@ -5,9 +5,9 @@ use crate::commands::{
     SEARCH_FIELDS, TREE_FIELDS,
 };
 use args::{
-    BLOCKED, CLAIM, CLOSE, COMMENTS, CONTEXT, CREATE, DEP, DIFF, EXPORT, HELP, IMPORT, INIT, LIST,
-    LOG, MACHINES, PRIME, READY, RECAP, RECLAIM, RELEASE, RESOLVE, SCHEMA, SEARCH, SET_STATE, SHOW,
-    STALE, STATS, SYNC, TAKEOVER, TRANSITION, TREE, UPDATE,
+    BLOCKED, CLAIM, CLOSE, COMMENTS, CONTEXT, COUNT, CREATE, DEP, DIFF, EXPORT, HELP, IMPORT, INIT,
+    LIST, LOG, MACHINES, PRIME, READY, RECAP, RECLAIM, RELEASE, RESOLVE, SCHEMA, SEARCH, SET_STATE,
+    SHOW, STALE, STATS, SYNC, TAKEOVER, TRANSITION, TREE, UPDATE,
 };
 
 mod args;
@@ -282,7 +282,7 @@ impl CommandSpec {
     }
 }
 
-pub(crate) const COMMANDS: [CommandSpec; 39] = [
+pub(crate) const COMMANDS: [CommandSpec; 40] = [
     workspace(
         WorkspaceCommand::Init,
         "create the tracker for this repository",
@@ -355,6 +355,12 @@ pub(crate) const COMMANDS: [CommandSpec; 39] = [
         LIST,
     )
     .project_target(ProjectionSpec::array_key("issues", BRIEF_FIELDS)),
+    workspace(
+        WorkspaceCommand::Count,
+        "count issues matching list filters, optionally grouped by field",
+        COUNT,
+    )
+    .epilog(texts::COUNT_EPILOG),
     workspace(
         WorkspaceCommand::Stale,
         "list open and in_progress issues by last update, oldest first",

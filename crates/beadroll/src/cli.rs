@@ -375,6 +375,7 @@ fn dispatch(
         WorkspaceCommand::Show => commands::show(ctx, &show_args(ns))?,
         WorkspaceCommand::Context => commands::context(ctx, &context_args(ns))?,
         WorkspaceCommand::List => commands::list(ctx, &list_args(ns))?,
+        WorkspaceCommand::Count => commands::count(ctx, &list_args(ns), ns.text("by"))?,
         WorkspaceCommand::Stale => {
             commands::stale(ctx, ns.int("days"), ctx.ws.settings.clock.real_ns())?
         }
