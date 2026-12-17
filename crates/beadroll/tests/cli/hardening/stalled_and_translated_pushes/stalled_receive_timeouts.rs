@@ -28,7 +28,10 @@ fn stalled_receive_with_a_stderr_flood_is_given_up_before_the_stall_ends() {
         "cat >/dev/null\nhead -c 204800 /dev/zero | tr '\\0' x >&2 || exit 1",
     );
     a.bead(["comments", "add", &key, "stalled", "--offline"]);
-    let stalled = a.cmd(["sync"]).env("BEAD_NET_TIMEOUT", "1.5").run_json();
+    let stalled = a
+        .cmd(["sync"])
+        .env("BEAD_NET_TIMEOUT", crate::GIVE_UP_ON_A_HELD_PUSH)
+        .run_json();
     release(&sandbox, held);
     stalled.assert_error_code("REMOTE_UNREACHABLE");
     let settled = a.run_json(["sync"]);
@@ -50,7 +53,7 @@ fn claim_whose_ack_is_held_by_a_slow_post_receive_is_recovered() {
     let held = sandbox.hold_first_receive("post-receive", "cat >/dev/null");
     let printed = a
         .cmd(["claim", &key])
-        .env("BEAD_NET_TIMEOUT", "1.5")
+        .env("BEAD_NET_TIMEOUT", crate::GIVE_UP_ON_A_HELD_PUSH)
         .expect_json();
     release(&sandbox, held);
     let claim = json_member(&printed[0], "claim");

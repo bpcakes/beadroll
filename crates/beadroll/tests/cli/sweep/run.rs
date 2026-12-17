@@ -212,7 +212,7 @@ impl Run {
     fn stall(&self) -> Option<HeldPush> {
         self.schedule
             .later_pushes()
-            .map(|later| self.sandbox.hold_pushes(later, REMOTE_SETTLES))
+            .map(|later| self.sandbox.hold_pushes(later))
     }
 
     fn fired(&self, op: &Step, held: FaultProgress) {

@@ -22,9 +22,7 @@ fn sync_under_a_controlling_terminal_cannot_prompt() {
     let mut env = a.env(None, "codex");
     env.insert("GIT_SSH_COMMAND".into(), shell_quoted(&fake).into());
     env.insert("BEAD_NET_TIMEOUT".into(), "30".into());
-    let mut path = bindir.into_os_string();
-    path.push(":");
-    path.push(std::env::var_os("PATH").unwrap_or_default());
+    let path = beadroll_test_support::prepend_path(&bindir);
     env.insert("PATH".into(), path);
     let line = format!(
         "exec {} sync --remote ssh://nowhere.invalid/x.git",

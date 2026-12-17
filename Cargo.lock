@@ -87,6 +87,7 @@ dependencies = [
 name = "beadroll-git"
 version = "0.2.0"
 dependencies = [
+ "beadroll-test-support",
  "libc",
  "regex-lite",
  "rustix",

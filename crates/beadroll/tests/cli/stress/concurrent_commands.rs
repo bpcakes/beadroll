@@ -306,13 +306,13 @@ impl Fleet {
     }
 
     fn check(&mut self, wave: usize) {
-        for machine in self.machines.iter().chain(&self.machines) {
+        beadroll_test_support::sync_two_rounds(&self.machines, |machine| {
             let r = machine.expect_json(["sync"]);
             let settled = r["waiting_events"].as_i64() == Some(0)
                 && !r["forked_journals"].truthy()
                 && r["integrity"].as_i64() == Some(0);
             assert!(settled, "wave {wave}: {} {r:?}", machine.name());
-        }
+        });
         let exports = each(&self.machines, |_, machine| machine.export());
         let same = exports.iter().all(|export| *export == exports[0]);
         assert!(same, "export divergence, wave {wave}");

@@ -1,53 +1,11 @@
 use std::ffi::OsString;
-use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
-use beadroll_test_support::{git, json_member, run_within, shell_quoted};
+use beadroll_test_support::{
+    git, git_command, json_member, local_transport_env, run_within, shell_quoted,
+};
 
 use crate::fixtures::info_in as info;
-
-use super::Env;
-
-fn git_env(root: &Path, more: &[(&str, &str)]) -> Env {
-    let home = root.join("git-home");
-    if !home.is_dir() {
-        std::fs::create_dir(&home).unwrap();
-    }
-    let config = home.join("gitconfig");
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&config)
-        .unwrap();
-    let unwanted = [
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-        "no_proxy",
-        "ssh_askpass",
-    ];
-    let mut env: Env = std::env::vars_os()
-        .filter(|(key, _)| {
-            let lower = key.to_string_lossy().to_lowercase();
-            !key.as_encoded_bytes().starts_with(b"GIT_") && !unwanted.contains(&lower.as_str())
-        })
-        .collect();
-    env.insert("HOME".into(), home.clone().into());
-    env.insert("XDG_CONFIG_HOME".into(), home.into());
-    env.extend(super::config_env(&config));
-    for (key, value) in [
-        ("GIT_TERMINAL_PROMPT", "0"),
-        ("NO_PROXY", "*"),
-        ("no_proxy", "*"),
-    ]
-    .iter()
-    .chain(more)
-    {
-        env.insert(key.into(), value.into());
-    }
-    env
-}
 
 #[test]
 fn shapes_with_a_user_or_scheme_give_one_workspace_everywhere() {
@@ -66,7 +24,7 @@ fn scp_origin_with_a_user_syncs_over_ssh() {
     let url = "git@myhost:origin.git";
     let ssh = shell_quoted(sandbox.fake_ssh());
     let root = sandbox.root().to_str().expect("a UTF-8 path");
-    let env = git_env(
+    let env = local_transport_env(
         sandbox.root(),
         &[("GIT_SSH_COMMAND", &ssh), ("FAKE_SSH_ROOT", root)],
     );
@@ -80,7 +38,7 @@ fn scp_origin_with_a_user_syncs_over_ssh() {
         machine.set_origin(url);
         machine.extra.extend(git_only.iter().cloned());
     }
-    let mut ls_remote = Command::new("git");
+    let mut ls_remote = git_command();
     ls_remote
         .args(["ls-remote", "origin"])
         .current_dir(a.checkout())

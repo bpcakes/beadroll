@@ -12,7 +12,7 @@ fn set_up_with(sandbox: &Sandbox, make: fn(&Sandbox, &str) -> Machine) -> (Machi
 }
 
 fn settle(machines: &[&Machine], key: &str) -> Json {
-    for machine in machines.iter().chain(machines) {
+    beadroll_test_support::sync_two_rounds(machines, |machine| {
         let report = machine.expect_json(["sync"]);
         assert_eq!(
             report["forked_journals"],
@@ -20,7 +20,7 @@ fn settle(machines: &[&Machine], key: &str) -> Json {
             "{report:?}"
         );
         assert_eq!(report["waiting_events"].as_i64(), Some(0), "{report:?}");
-    }
+    });
     let expected = machines[0].show(key);
     for machine in &machines[1..] {
         assert_eq!(machine.show(key), expected, "{} disagrees", machine.name());

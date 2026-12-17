@@ -1,12 +1,8 @@
 use std::time::Duration;
 
-use beadroll_test_support::{
-    HeldPush, Json, LaterPushes, PublishedPair, REMOTE_SETTLES, code, wait_until,
-};
+use beadroll_test_support::{HeldPush, Json, LaterPushes, PublishedPair, code, wait_until};
 
 use crate::fixtures::{comment_texts, crashing_after_push, pending_attempts, pending_ids};
-
-const GIVE_UP: &str = "2";
 
 fn setup() -> PublishedPair {
     PublishedPair::ownership(crate::sandbox())
@@ -15,7 +11,7 @@ fn setup() -> PublishedPair {
 fn stalled_claim_stays_pending(s: &PublishedPair, held: &HeldPush) {
     let result =
         s.a.cmd(["claim", &s.key])
-            .env("BEAD_NET_TIMEOUT", GIVE_UP)
+            .env("BEAD_NET_TIMEOUT", crate::GIVE_UP_ON_A_HELD_PUSH)
             .run_json();
     result.assert_exit(1);
     let answer = code(&result);
@@ -33,7 +29,7 @@ fn stalled_claim_stays_pending(s: &PublishedPair, held: &HeldPush) {
     assert!(s.a.show(&s.key).get("claim").is_none());
     let stalled =
         s.a.cmd(["sync"])
-            .env("BEAD_NET_TIMEOUT", GIVE_UP)
+            .env("BEAD_NET_TIMEOUT", crate::GIVE_UP_ON_A_HELD_PUSH)
             .run_json();
     stalled
         .assert_exit(1)
@@ -44,9 +40,10 @@ fn stalled_claim_stays_pending(s: &PublishedPair, held: &HeldPush) {
         "an unsettled attempt is never dropped on a guess"
     );
     let note = "work while the attempt is unsettled";
-    // the hook holds this push too: left to the default timeout it would outlast the hook
     let commented = s.a.cmd(["comments", "add", &s.key, note]);
-    commented.env("BEAD_NET_TIMEOUT", GIVE_UP).json();
+    commented
+        .env("BEAD_NET_TIMEOUT", crate::GIVE_UP_ON_A_HELD_PUSH)
+        .json();
 }
 
 #[test]
@@ -79,11 +76,10 @@ fn multievent_update_lost_ack_applies_whole_transaction() {
 #[test]
 fn delayed_push_after_timeout_and_absent_fetch_must_not_fork() {
     let s = setup();
-    let held = s
-        .sandbox
-        .hold_pushes(LaterPushes::WaitForRelease, REMOTE_SETTLES);
+    let held = s.sandbox.hold_pushes(LaterPushes::WaitForRelease);
     let previous_tip = s.remote_tip();
     stalled_claim_stays_pending(&s, &held);
+    assert!(held.stalled(), "a held push completed before release");
     held.release();
     let landed = || s.remote_tip() != previous_tip;
     wait_until("the delayed push to land", Duration::from_secs(30), landed);

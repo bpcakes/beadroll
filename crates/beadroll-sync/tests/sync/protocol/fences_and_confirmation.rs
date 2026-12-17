@@ -1,7 +1,7 @@
 use beadroll_store::{Endpoint, write_attempt_file};
 use beadroll_sync::{Error, Link, Mode, PublishMode, PushOutcome, Tx, locked};
 use beadroll_test_support::{
-    Json, Machine, PublishedPair, REMOTE_SETTLES, sync_in_order, wait_until,
+    GIVE_UP_ON_A_HELD_PUSH, Json, Machine, PublishedPair, REMOTE_SETTLES, sync_in_order, wait_until,
 };
 
 use super::during_lost_reply;
@@ -20,7 +20,11 @@ fn fence_wins_against_a_real_push_still_running_after_timeout() {
     let held = s.sandbox.hold_first_push();
     let origin = s.sandbox.origin();
     let ws = workspace(&s.a, origin, &[]);
-    let short = workspace(&s.a, origin, &[("BEAD_NET_TIMEOUT", "2")]);
+    let short = workspace(
+        &s.a,
+        origin,
+        &[("BEAD_NET_TIMEOUT", GIVE_UP_ON_A_HELD_PUSH)],
+    );
     let actor = actor(&s.a);
     let outcome = locked(&ws, || -> Result<PushOutcome, Error> {
         let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap())?;

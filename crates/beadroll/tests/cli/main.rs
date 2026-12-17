@@ -49,4 +49,4 @@ pub(crate) fn tracker_with_new_peer() -> (Sandbox, Machine, Machine) {
     (sandbox, a, b)
 }
 
-pub(crate) const GIVE_UP_ON_A_HELD_PUSH: &str = "10";
+pub(crate) use beadroll_test_support::GIVE_UP_ON_A_HELD_PUSH;

@@ -1,9 +1,6 @@
-use std::path::Path;
 use std::time::Duration;
 
-use beadroll_test_support::{
-    Invocation, Json, Machine, ProcessGroup, Sandbox, code, json_member, parse_json,
-};
+use beadroll_test_support::{Json, Machine, ProcessGroup, Sandbox, code, json_member, parse_json};
 
 use super::{HookPosition, git_wrapper, setup, two};
 use crate::fixtures::{assert_claim_recovered, crash_after_push};
@@ -23,23 +20,16 @@ fn retry_claim(a: &Machine, key: &str) -> Json {
     claim(&a.expect_json(["claim", key])[0])
 }
 
-fn claim_paused_after_push<'a>(
-    sandbox: &Sandbox,
-    a: &'a Machine,
-    key: &str,
-    marker: &Path,
-) -> Invocation<'a> {
-    let path = git_wrapper(sandbox, "push", marker, HookPosition::After);
-    a.cmd(["claim", key, "--json"]).env("PATH", path)
-}
-
 #[test]
 fn claim_lost_ack_after_real_push_kill_is_recovered() {
     let sandbox = crate::sandbox();
     let (a, b, key) = pair(&sandbox);
-    let marker = sandbox.root().join("pushed");
-    let mut worker = claim_paused_after_push(&sandbox, &a, &key, &marker).spawn(ProcessGroup::Own);
-    worker.wait_for(&marker, Duration::from_secs(15));
+    let wrapper = git_wrapper(&sandbox, "push", HookPosition::After);
+    let mut worker = a
+        .cmd(["claim", &key, "--json"])
+        .env("PATH", &wrapper.path)
+        .spawn(ProcessGroup::Own);
+    worker.wait_for(&wrapper.marker, Duration::from_secs(15));
     worker.kill().expect("the claim's process group");
     let _ = worker.communicate(Duration::from_secs(5));
     let recovered = retry_claim(&a, &key);
@@ -71,10 +61,12 @@ fn a_local_write_after_a_lost_ack_preserves_the_accepted_claim() {
 fn claim_timeout_after_real_applied_push_is_recovered() {
     let sandbox = crate::sandbox();
     let (a, b, key) = pair(&sandbox);
-    let marker = sandbox.root().join("pushed");
-    let claiming = claim_paused_after_push(&sandbox, &a, &key, &marker);
-    let result = claiming.env("BEAD_NET_TIMEOUT", "2").run();
-    assert!(marker.exists());
+    let wrapper = git_wrapper(&sandbox, "push", HookPosition::After);
+    let claiming = a.cmd(["claim", &key, "--json"]).env("PATH", &wrapper.path);
+    let result = claiming
+        .env("BEAD_NET_TIMEOUT", crate::GIVE_UP_ON_A_HELD_PUSH)
+        .run();
+    assert!(wrapper.marker.exists());
     let recovered = if result.returncode() == 0 {
         claim(&parse_json(&result.stdout).unwrap()[0])
     } else {

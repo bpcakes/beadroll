@@ -294,9 +294,11 @@ pub(crate) fn isolated_env(
     env
 }
 
-pub(crate) fn scrubbed(
-    vars: impl Iterator<Item = (OsString, OsString)>,
-) -> BTreeMap<OsString, OsString> {
+pub fn scrubbed_env() -> BTreeMap<OsString, OsString> {
+    scrubbed(std::env::vars_os())
+}
+
+fn scrubbed(vars: impl Iterator<Item = (OsString, OsString)>) -> BTreeMap<OsString, OsString> {
     vars.filter(|(key, _)| {
         let key = key.as_encoded_bytes();
         !SCRUBBED
@@ -322,11 +324,16 @@ pub fn sync_in_order(machines: &[&Machine]) {
     }
 }
 
+/// Run both passes in the same order, allowing each test to inspect every sync.
+pub fn sync_two_rounds<T>(machines: &[T], mut sync: impl FnMut(&T)) {
+    for machine in machines.iter().chain(machines) {
+        sync(machine);
+    }
+}
+
 #[track_caller]
 pub fn converge(machines: &[&Machine]) {
-    for _ in 0..2 {
-        sync_in_order(machines);
-    }
+    sync_two_rounds(machines, |machine| machine.sync());
     let exports: BTreeSet<String> = machines.iter().map(|machine| machine.export()).collect();
     assert!(exports.len() <= 1, "the machines did not converge");
 }
@@ -373,6 +380,13 @@ esac
                 "stop-thread-0001 sync --json",
             ]
         );
+    }
+
+    #[test]
+    fn both_sync_rounds_keep_the_supplied_machine_order() {
+        let mut order = Vec::new();
+        sync_two_rounds(&["b", "a", "c"], |&name| order.push(name));
+        assert_eq!(order, ["b", "a", "c", "b", "a", "c"]);
     }
 
     #[test]

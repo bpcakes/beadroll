@@ -12,9 +12,7 @@ mod harmless_global_git_settings;
 mod transport_and_url_settings;
 
 fn git_env(genv: &Env) -> Env {
-    let mut env: Env = std::env::vars_os()
-        .filter(|(key, _)| !key.as_encoded_bytes().starts_with(b"GIT_"))
-        .collect();
+    let mut env = beadroll_test_support::scrubbed_env();
     env.extend(genv.clone());
     env
 }

@@ -1,10 +1,14 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
 use crate::{Open, Sandbox, shell_quoted};
 
+pub const GIVE_UP_ON_A_HELD_PUSH: &str = "10";
 pub const REMOTE_SETTLES: Duration = Duration::from_secs(20);
+
+// A single hold can span the initial push, a fence and subsequent commands.
+const HOLD_LIMIT: Duration = Duration::from_secs(90);
 
 pub fn wait_until(what: &str, limit: Duration, done: impl FnMut() -> bool) {
     assert!(within(limit, done), "waited {limit:?} for {what}, in vain");
@@ -37,6 +41,21 @@ pub fn exited_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
     poll_until(Instant::now() + limit, Duration::from_millis(10), || {
         child.try_wait().expect("the child's status")
     })
+}
+
+fn shell_wait_for(file: &Path) -> String {
+    format!(
+        "n=0\nwhile [ ! -f {} ] && [ -d {} ] && [ \"$n\" -lt {} ]; do sleep 0.05; n=$((n+1)); done",
+        shell_quoted(file),
+        shell_quoted(file.parent().expect("the signal file's directory")),
+        HOLD_LIMIT.as_millis().div_ceil(50),
+    )
+}
+
+impl Open {
+    pub fn shell_wait(&self) -> String {
+        shell_wait_for(&self.0)
+    }
 }
 
 pub enum LaterPushes {
@@ -80,24 +99,18 @@ fn matching_processes(listing: &[u8], root: &str) -> Vec<String> {
 
 impl Sandbox {
     pub fn hold_first_push(&self) -> HeldPush {
-        self.hold_pushes(LaterPushes::Proceed, Duration::from_secs(60))
+        self.hold_pushes(LaterPushes::Proceed)
     }
 
-    pub fn hold_pushes(&self, later: LaterPushes, limit: Duration) -> HeldPush {
-        self.hold_receive("pre-receive", "", later, limit)
+    pub fn hold_pushes(&self, later: LaterPushes) -> HeldPush {
+        self.hold_receive("pre-receive", "", later)
     }
 
     pub fn hold_first_receive(&self, hook: &str, before_wait: &str) -> HeldPush {
-        self.hold_receive(hook, before_wait, LaterPushes::Proceed, REMOTE_SETTLES)
+        self.hold_receive(hook, before_wait, LaterPushes::Proceed)
     }
 
-    fn hold_receive(
-        &self,
-        hook: &str,
-        before_wait: &str,
-        later: LaterPushes,
-        limit: Duration,
-    ) -> HeldPush {
+    fn hold_receive(&self, hook: &str, before_wait: &str, later: LaterPushes) -> HeldPush {
         let signals = tempfile::tempdir_in(self.root())
             .expect("push signals")
             .keep();
@@ -110,33 +123,31 @@ impl Sandbox {
             LaterPushes::Proceed => (first, String::new()),
             LaterPushes::WaitForRelease => (String::from("true"), String::new()),
             LaterPushes::WaitForUpdate => {
-                let updated = shell_quoted(signals.join("updated"));
+                let updated = signals.join("updated");
                 // A timed-out client may disconnect before post-receive runs.
                 hooks.push(self.timed_hook(
                     "reference-transaction",
-                    &format!("if [ \"$1\" = committed ]; then : > {updated}; fi\n"),
+                    &format!(
+                        "if [ \"$1\" = committed ]; then : > {}; fi\n",
+                        shell_quoted(&updated)
+                    ),
                 ));
-                (first, format!("wait_for {updated}"))
+                (first, shell_wait_for(&updated))
             }
         };
         let script = format!(
-            r#"wait_for() {{
-  n=0
-  while [ ! -f "$1" ] && [ "$n" -lt {} ]; do sleep 0.05; n=$((n+1)); done
-}}
-if {enter}; then
+            r#"if {enter}; then
   {before_wait}
   : > {}
-  wait_for {}
+  {}
   : > {}
   exit 0
 fi
 {follow}
 exit 0
 "#,
-            limit.as_millis().div_ceil(50),
             shell_quoted(&started),
-            shell_quoted(&release),
+            shell_wait_for(&release),
             shell_quoted(&finished)
         );
         hooks.push(self.timed_hook(hook, &script));
@@ -209,7 +220,7 @@ mod tests {
         let this = std::env::current_exe().expect("the running test's own executable");
         let sandbox = Sandbox::selecting(this, None);
         assert!(!sandbox.receive_pack_running());
-        let held = sandbox.hold_pushes(LaterPushes::WaitForUpdate, REMOTE_SETTLES);
+        let held = sandbox.hold_pushes(LaterPushes::WaitForUpdate);
         let updated = held.started.with_file_name("updated");
         for signal in ["first", "started", "release", "finished", "updated"] {
             assert!(!held.started.with_file_name(signal).exists(), "{signal}");

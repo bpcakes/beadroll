@@ -9,17 +9,15 @@ type Seen = (String, Option<Json>, Vec<Json>);
 
 impl Run {
     pub(super) fn settle(&self) {
-        for _ in 0..2 {
-            for (machine, thread) in self.machines() {
-                let step = self.call(machine, &["sync"], thread, None, "settle");
-                if !step.rc.is(0) {
-                    let code = step.code.as_deref().unwrap_or("None");
-                    let said = tail(&step.err, 200);
-                    let name = machine.name();
-                    self.violation(format!("settling sync on {name} failed: {code} {said}"));
-                }
+        beadroll_test_support::sync_two_rounds(&self.machines(), |&(machine, thread)| {
+            let step = self.call(machine, &["sync"], thread, None, "settle");
+            if !step.rc.is(0) {
+                let code = step.code.as_deref().unwrap_or("None");
+                let said = tail(&step.err, 200);
+                let name = machine.name();
+                self.violation(format!("settling sync on {name} failed: {code} {said}"));
             }
-        }
+        });
         self.observe("settle");
         let keys = ['Q', 'X', 'Y', 'Z', 'P'].map(|letter| self.keys.of(letter));
         let show = [&["show"][..], &keys[..]].concat();

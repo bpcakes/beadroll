@@ -11,23 +11,12 @@ mod settings;
 mod storage;
 mod workspace;
 
-use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use beadroll_store::Settings;
 
-pub(crate) fn scrubbed_env() -> BTreeMap<OsString, OsString> {
-    std::env::vars_os()
-        .filter(|(name, _)| {
-            let name = name.to_string_lossy();
-            !["BEAD_", "CLAUDE", "CODEX", "CURSOR", "ANTIGRAVITY", "GIT_"]
-                .iter()
-                .any(|prefix| name.starts_with(prefix))
-        })
-        .collect()
-}
+use beadroll_test_support::scrubbed_env;
 
 pub(crate) fn settings(home: &Path, vars: &[(&str, &str)]) -> Arc<Settings> {
     let mut all = scrubbed_env();

@@ -239,11 +239,11 @@ impl Soak {
     }
 
     fn full_check(&mut self, step: usize) {
-        for machine in self.machines.iter().chain(&self.machines) {
+        beadroll_test_support::sync_two_rounds(&self.machines, |machine| {
             let result = machine.expect_json(["sync"]);
             assert!(!result["forked_journals"].truthy(), "{step}: {result:?}");
             assert!(!result["waiting_events"].truthy(), "{step}: {result:?}");
-        }
+        });
         let seen = each(&self.machines, |_, machine| self.seen_by(step, machine));
         assert!(
             seen.iter().all(|s| s.export == seen[0].export),
