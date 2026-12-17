@@ -7,10 +7,9 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::Arc;
 
 use content::Digest;
-use event::{Admitted, PreparedRecord, Shared, Source};
+use event::{Admitted, PreparedRecord, Shared};
 use indexmap::IndexMap;
 use indexmap::map::Entry;
 
@@ -69,7 +68,6 @@ pub struct Journal {
     counter: u64,
     settled: bool,
     shared: Shared,
-    last_source: Option<Arc<Source>>,
 }
 
 pub(crate) struct Parts {
@@ -118,7 +116,6 @@ impl Journal {
             counter: 0,
             settled: true,
             shared: Shared::default(),
-            last_source: None,
         }
     }
 
@@ -163,8 +160,14 @@ impl Journal {
         origin: &str,
     ) {
         self.counter += 1;
-        let source = self.source(replica, origin, record.order);
-        let record = Event::from_prepared(record, digest, source, self.counter, &mut self.shared);
+        let record = Event::from_prepared(
+            record,
+            digest,
+            replica,
+            origin,
+            self.counter,
+            &mut self.shared,
+        );
         let id = record.id();
         if self.settled
             && record.own()
@@ -178,23 +181,6 @@ impl Journal {
             self.raw.push(record);
             self.settled = false;
         }
-    }
-
-    fn source(&mut self, replica: &str, origin: &str, order: JournalOrder) -> Arc<Source> {
-        if let Some(last) = &self.last_source
-            && *last.replica == *replica
-            && *last.origin == *origin
-            && last.order == order
-        {
-            return Arc::clone(last);
-        }
-        let source = Arc::new(Source {
-            replica: self.shared.text(replica),
-            origin: self.shared.text(origin),
-            order,
-        });
-        self.last_source = Some(Arc::clone(&source));
-        source
     }
 
     fn sequence(order: &mut IndexMap<String, Vec<EventId>>, event: &Event) {

@@ -98,7 +98,7 @@ pub(super) struct Admitted {
 }
 
 pub(super) struct PreparedRecord {
-    pub(super) order: JournalOrder,
+    order: JournalOrder,
     id: EventId,
     deps: Box<[EventId]>,
     op: Op,
@@ -229,11 +229,13 @@ impl Event {
     pub(super) fn from_prepared(
         prepared: PreparedRecord,
         digest: Digest,
-        source: Arc<Source>,
+        source_replica: &str,
+        origin: &str,
         counter: u64,
         shared: &mut Shared,
     ) -> Event {
         let PreparedRecord {
+            order,
             id,
             deps,
             op,
@@ -243,8 +245,8 @@ impl Event {
             actor,
             place,
             trouble,
-            ..
         } = prepared;
+        let source = shared.source(source_replica, origin, order);
         let replica = if *source.replica == replica {
             Arc::clone(&source.replica)
         } else {
@@ -404,12 +406,30 @@ pub(crate) struct Shared {
     texts: HashSet<Arc<str>>,
     values: HashMap<String, Arc<Value>>,
     recent: VecDeque<Arc<Value>>,
+    last_source: Option<Arc<Source>>,
     pub(super) digester: Digester,
 }
 
 const RECENT: usize = 4;
 
 impl Shared {
+    fn source(&mut self, replica: &str, origin: &str, order: JournalOrder) -> Arc<Source> {
+        if let Some(last) = &self.last_source
+            && *last.replica == *replica
+            && *last.origin == *origin
+            && last.order == order
+        {
+            return Arc::clone(last);
+        }
+        let source = Arc::new(Source {
+            replica: self.text(replica),
+            origin: self.text(origin),
+            order,
+        });
+        self.last_source = Some(Arc::clone(&source));
+        source
+    }
+
     pub(crate) fn text(&mut self, text: &str) -> Arc<str> {
         if let Some(held) = self.texts.get(text) {
             return Arc::clone(held);
