@@ -1,16 +1,20 @@
 mod ancestry;
+mod message;
 mod state;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::ancestry::BoardAncestry;
+use super::awaiting::{AwaitOpKind, recompute_awaiting};
 use super::digest::Digest128;
 use super::event::{BoardDiagnostic, TroubleKind};
-use super::state::BoardProjection;
+use super::state::{BoardMessage, BoardProjection, BoardThread};
 use crate::id::{EventId, ReplicaId};
 use crate::projection::codec::{Reader, Unreadable, Writer};
 use crate::state::ContentSum;
 use ancestry::{read_ancestry, write_ancestry};
-use state::{read_message, read_thread, write_message, write_thread};
+use message::{read_message, write_message};
+use state::{read_thread, write_thread};
 
 const MAGIC: &[u8; 4] = b"BRBD";
 pub const BOARD_PROJECTION_ENCODING: u32 = 1;
@@ -86,6 +90,9 @@ impl BoardProjection {
         if !strictly_ascending(&pending) || pending.iter().any(|id| ancestry.contains(*id)) {
             return Err(Unreadable("board pending"));
         }
+        if history_digest != ancestry.compute_history_digest(&pending) {
+            return Err(Unreadable("board history digest"));
+        }
 
         let replica_last_count = r.count()?;
         let mut replica_last = BTreeMap::new();
@@ -105,7 +112,7 @@ impl BoardProjection {
         for _ in 0..chain_break_count {
             let replica = read_replica(&mut r)?;
             let breaks = r.ids()?;
-            if breaks.iter().any(|id| !ancestry.contains(*id)) {
+            if breaks.is_empty() || breaks.iter().any(|id| !ancestry.contains(*id)) {
                 return Err(Unreadable("board chain break"));
             }
             if chain_breaks.insert(replica, breaks).is_some() {
@@ -130,7 +137,7 @@ impl BoardProjection {
                 return Err(Unreadable("duplicate board message"));
             }
         }
-        validate_thread_messages(&threads, &messages)?;
+        validate_thread_messages(&ancestry, &threads, &messages)?;
 
         let diag_count = r.count()?;
         let mut diagnostics = Vec::with_capacity(diag_count.min(8));
@@ -158,8 +165,9 @@ impl BoardProjection {
 }
 
 fn validate_thread_messages(
-    threads: &BTreeMap<EventId, super::state::BoardThread>,
-    messages: &BTreeMap<EventId, super::state::BoardMessage>,
+    ancestry: &BoardAncestry,
+    threads: &BTreeMap<EventId, BoardThread>,
+    messages: &BTreeMap<EventId, BoardMessage>,
 ) -> Result<(), Unreadable> {
     let mut referenced_messages = BTreeSet::new();
     for (&uid, thread) in threads {
@@ -177,6 +185,35 @@ fn validate_thread_messages(
                 return Err(Unreadable("board thread message mismatch"));
             }
         }
+        if !thread.had_branch {
+            let linear = thread
+                .message_order
+                .windows(2)
+                .all(|pair| matches!(pair, [prev, next] if ancestry.reaches(*next, *prev)));
+            if !linear {
+                return Err(Unreadable("board linear message order"));
+            }
+        } else if ancestry.poset_order(&thread.message_order) != thread.message_order {
+            return Err(Unreadable("board branched message order"));
+        }
+        for op in &thread.await_ops {
+            if matches!(op.kind, AwaitOpKind::MessageAdd { .. })
+                && !messages
+                    .get(&op.event_id)
+                    .is_some_and(|msg| msg.thread_uid == uid && !msg.is_root())
+            {
+                return Err(Unreadable("board await op message missing"));
+            }
+        }
+        let retracted: BTreeSet<EventId> = thread
+            .message_order
+            .iter()
+            .copied()
+            .filter(|id| messages.get(id).is_some_and(BoardMessage::is_retracted))
+            .collect();
+        if recompute_awaiting(&thread.await_ops, &retracted, ancestry) != thread.awaiting {
+            return Err(Unreadable("board awaiting mismatch"));
+        }
     }
     if referenced_messages.len() != messages.len() {
         return Err(Unreadable("orphan board message"));
@@ -186,7 +223,8 @@ fn validate_thread_messages(
             let valid = reply_to != msg.uid
                 && messages
                     .get(&reply_to)
-                    .is_some_and(|parent| parent.thread_uid == msg.thread_uid);
+                    .is_some_and(|parent| parent.thread_uid == msg.thread_uid)
+                && ancestry.reaches(msg.uid, reply_to);
             if !valid {
                 return Err(Unreadable("board reply_to mismatch"));
             }

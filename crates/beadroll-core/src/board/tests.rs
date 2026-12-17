@@ -57,6 +57,14 @@ pub(super) fn msg_ev(
     }
 }
 
+pub(super) fn encode_all(events: &[BoardEvent]) -> Vec<u8> {
+    let mut buf = Vec::new();
+    for ev in events {
+        buf.extend_from_slice(&encode_board_event(ev).unwrap());
+    }
+    buf
+}
+
 #[test]
 fn frozen_b36_short_id_vector_matches_contract() {
     let frozen = EventId::parse("01950000-0001-7000-8000-000000000001").unwrap();
@@ -66,18 +74,17 @@ fn frozen_b36_short_id_vector_matches_contract() {
 
     let r = rep("a1b2c3d4");
     let reply_uid = ev_id(0x0195_0000_0002, 2);
-    let mut seg = encode_board_event(&open_ev(
-        frozen,
-        (r, "orch-alpha"),
-        vec![],
-        "alpha/decisions",
-        "Ship?",
-        "approval",
-        &["georg"],
-    ))
-    .unwrap();
-    seg.extend_from_slice(
-        &encode_board_event(&msg_ev(
+    let seg = encode_all(&[
+        open_ev(
+            frozen,
+            (r, "orch-alpha"),
+            vec![],
+            "alpha/decisions",
+            "Ship?",
+            "approval",
+            &["georg"],
+        ),
+        msg_ev(
             reply_uid,
             (r, "georg"),
             vec![frozen],
@@ -85,9 +92,8 @@ fn frozen_b36_short_id_vector_matches_contract() {
             "Yes",
             Some(frozen),
             MessageAwaitDelta::default(),
-        ))
-        .unwrap(),
-    );
+        ),
+    ]);
     let mut journal = BoardJournal::new();
     journal.add_segment(&seg, r, "events/a1b2c3d4/000001.jsonl");
     let proj = journal.replay();
@@ -123,24 +129,18 @@ fn frozen_b36_short_id_vector_matches_contract() {
 
 #[test]
 fn short_id_collisions_extend_all_matching_prefixes_and_report_ambiguous() {
-    let mut seen_prefix: std::collections::BTreeMap<String, EventId> = Default::default();
-    let mut colliding = None;
-    for seq in 1u128..10_000 {
-        let candidate = ev_id(1_700_000_000_000, seq);
-        let prefix2 = short_id_digest(candidate)[..2].to_owned();
-        if let Some(first) = seen_prefix.insert(prefix2.clone(), candidate) {
-            colliding = Some((prefix2, first, candidate));
-            break;
-        }
-    }
-    let (prefix2, first, second) = colliding.expect("birthday collision within 10k ids");
-    let table = ShortIdTable::build([first, second], 2);
+    let first = EventId::parse("01950000-0001-7000-8000-000000005f20").unwrap();
+    let second = EventId::parse("01950000-0001-7000-8000-000000089db0").unwrap();
+    assert!(short_id_digest(first).starts_with("hmh8btw"));
+    assert!(short_id_digest(second).starts_with("hmh8btw"));
+
+    let table = ShortIdTable::build([first, second], THREAD_SHORT_ID_MIN_LEN);
     let s1 = table.suffix_of(first).unwrap();
     let s2 = table.suffix_of(second).unwrap();
-    assert!(s1.len() >= 3 && s2.len() >= 3);
+    assert!(s1.len() >= 8 && s2.len() >= 8);
     assert_ne!(s1, s2);
     assert_eq!(
-        table.resolve_slug(&prefix2),
+        table.resolve_slug("hmh8btw"),
         Err(IdLookupError::Ambiguous(vec![first, second]))
     );
     assert_eq!(table.resolve_slug(s1), Ok(first));
@@ -180,25 +180,21 @@ fn channel_grammar_accepts_valid_paths_and_rejects_uuid_or_hash() {
 #[test]
 fn target_resolution_disambiguates_threads_and_closed_channels() {
     let r = rep("a1b2c3d4");
-    let t1 = EventId::parse("01950000-0001-7000-8000-000000000001").unwrap(); // msg-kqyl96f
-    let t2 = ev_id(0x0195_0000_0002, 2);
-    let t3 = ev_id(0x0195_0000_0003, 3);
-    let mut seg = Vec::new();
-    seg.extend_from_slice(
-        &encode_board_event(&open_ev(
+    let t1 = EventId::parse("01950000-0001-7000-8000-000000000001").unwrap();
+    let st = ev_id(0x0195_0000_0002, 2);
+    let ch1 = ev_id(0x0195_0000_0003, 3);
+    let seg = encode_all(&[
+        open_ev(
             t1,
             (r, "georg"),
             vec![],
             "msg-backend",
-            "Backend thread",
+            "Backend",
             "fyi",
             &[],
-        ))
-        .unwrap(),
-    );
-    seg.extend_from_slice(
-        &encode_board_event(&BoardEvent {
-            id: t2,
+        ),
+        BoardEvent {
+            id: st,
             replica: r,
             deps: vec![t1],
             actor: ActorMeta::named("georg"),
@@ -207,21 +203,17 @@ fn target_resolution_disambiguates_threads_and_closed_channels() {
                 status: ThreadStatus::Resolved,
                 reason: Some("done".to_owned()),
             },
-        })
-        .unwrap(),
-    );
-    seg.extend_from_slice(
-        &encode_board_event(&open_ev(
-            t3,
+        },
+        open_ev(
+            ch1,
             (r, "georg"),
-            vec![t2],
+            vec![st],
             "msg-kqyl96f",
-            "Overlap channel",
+            "Overlap",
             "fyi",
             &[],
-        ))
-        .unwrap(),
-    );
+        ),
+    ]);
     let mut journal = BoardJournal::new();
     journal.add_segment(&seg, r, "seg");
     let proj = journal.replay();
@@ -233,7 +225,7 @@ fn target_resolution_disambiguates_threads_and_closed_channels() {
     assert_eq!(
         proj.resolve_target("msg", "msg-kqyl96f"),
         Err(TargetError::AmbiguousTarget {
-            thread: t1,
+            threads: vec![t1],
             channel: "msg-kqyl96f".to_owned(),
         })
     );
@@ -252,6 +244,53 @@ fn target_resolution_disambiguates_threads_and_closed_channels() {
     assert_eq!(
         proj.resolve_target("msg", "Bad/Chan"),
         Err(TargetError::InvalidChannel)
+    );
+}
+
+#[test]
+fn target_resolution_reports_ambiguous_target_when_colliding_threads_overlap_channel() {
+    let r = rep("a1b2c3d4");
+    let c1 = EventId::parse("01950000-0001-7000-8000-000000005f20").unwrap();
+    let c2 = EventId::parse("01950000-0001-7000-8000-000000089db0").unwrap();
+    let ch = ev_id(0x0195_0000_0004, 4);
+    let seg = encode_all(&[
+        open_ev(
+            c1,
+            (r, "georg"),
+            vec![],
+            "general",
+            "Collision A",
+            "fyi",
+            &[],
+        ),
+        open_ev(
+            c2,
+            (r, "georg"),
+            vec![c1],
+            "general",
+            "Collision B",
+            "fyi",
+            &[],
+        ),
+        open_ev(
+            ch,
+            (r, "georg"),
+            vec![c2],
+            "msg-hmh8btw",
+            "Colliding channel",
+            "fyi",
+            &[],
+        ),
+    ]);
+    let mut journal = BoardJournal::new();
+    journal.add_segment(&seg, r, "seg");
+    let proj = journal.replay();
+    assert_eq!(
+        proj.resolve_target("msg", "msg-hmh8btw"),
+        Err(TargetError::AmbiguousTarget {
+            threads: vec![c1, c2],
+            channel: "msg-hmh8btw".to_owned(),
+        })
     );
 }
 
@@ -280,7 +319,7 @@ fn unicode_mention_scanner_respects_symmetric_boundaries() {
 }
 
 #[test]
-fn encode_emits_fixed_envelope_key_order_and_rejects_bad_envelope_limits() {
+fn encode_enforces_uuid_v7_dep_dedup_conflicting_await_and_envelope_limits() {
     let r = rep("c3d4e5f6");
     let id = EventId::parse("01950000-0001-7000-8000-000000000001").unwrap();
     let event = open_ev(
@@ -298,6 +337,10 @@ fn encode_emits_fixed_envelope_key_order_and_rejects_bad_envelope_limits() {
         "{\"v\":2,\"id\":\"01950000-0001-7000-8000-000000000001\",\"replica\":\"c3d4e5f6\",\"deps\":[],\"actor\":{\"name\":\"orch-alpha\"},\"op\":\"thread_open\",\"target\":\"01950000-0001-7000-8000-000000000001\",\"data\":{\"channel\":\"alpha/decisions\",\"body\":\"Ship?\",\"kind\":\"approval\",\"awaiting\":[\"anna\",\"georg\"]}}\n"
     );
 
+    let mut non_v7 = event.clone();
+    non_v7.id = EventId::parse("00000000-0000-0000-0000-000000000001").unwrap();
+    assert_eq!(encode_board_event(&non_v7), Err(EncodeError::NotUuidV7));
+
     let mut bad_time = event.clone();
     bad_time.id = ev_id(MAX_MILLIS + 1, 1);
     assert_eq!(
@@ -312,12 +355,39 @@ fn encode_emits_fixed_envelope_key_order_and_rejects_bad_envelope_limits() {
         Err(EncodeError::SelfDependency)
     );
 
+    // Duplicate deps collapse before BOARD_MAX_DEPS is checked.
+    let mut dup_deps = event.clone();
+    let mut deps: Vec<EventId> = (1u128..=BOARD_MAX_DEPS as u128)
+        .map(|n| ev_id(1_000, n))
+        .collect();
+    deps.push(deps[0]);
+    dup_deps.deps = deps;
+    assert!(encode_board_event(&dup_deps).is_ok());
+
     let mut too_many_deps = event;
     too_many_deps.deps = (1u128..=1025).map(|n| ev_id(1_000, n)).collect();
     assert!(matches!(
         encode_board_event(&too_many_deps),
         Err(EncodeError::TooManyDeps { count: 1025, .. })
     ));
+
+    let conflict_await = msg_ev(
+        ev_id(2_000, 2),
+        (r, "georg"),
+        vec![id],
+        id,
+        "conflicting",
+        None,
+        MessageAwaitDelta {
+            await_answer: Some(AwaitAnswerKind::Explicit),
+            await_add: vec![],
+            await_clear: ClearAwaiting::Clear,
+        },
+    );
+    assert_eq!(
+        encode_board_event(&conflict_await),
+        Err(EncodeError::ConflictingAwaitMutation)
+    );
 }
 
 #[test]
@@ -337,9 +407,18 @@ fn encode_rejects_oversized_body_reason_handles_self_target_and_empty_await() {
         encode_board_event(&big_body),
         Err(EncodeError::BodyTooLarge { .. })
     ));
-
-    let empty_body = open_ev(id, (r, "georg"), vec![], "general", "", "fyi", &[]);
-    assert_eq!(encode_board_event(&empty_body), Err(EncodeError::EmptyBody));
+    assert_eq!(
+        encode_board_event(&open_ev(
+            id,
+            (r, "georg"),
+            vec![],
+            "general",
+            "",
+            "fyi",
+            &[]
+        )),
+        Err(EncodeError::EmptyBody)
+    );
 
     let handles: Vec<String> = (0..33).map(|i| format!("u{i}")).collect();
     let too_many_handles = BoardEvent {
@@ -358,10 +437,16 @@ fn encode_rejects_oversized_body_reason_handles_self_target_and_empty_await() {
         encode_board_event(&too_many_handles),
         Err(EncodeError::TooManyHandles { count: 33, .. })
     ));
-
-    let reserved_all = open_ev(id, (r, "georg"), vec![], "general", "hi", "fyi", &["all"]);
     assert_eq!(
-        encode_board_event(&reserved_all),
+        encode_board_event(&open_ev(
+            id,
+            (r, "georg"),
+            vec![],
+            "general",
+            "hi",
+            "fyi",
+            &["all"]
+        )),
         Err(EncodeError::InvalidHandle("all".to_owned()))
     );
 
@@ -380,171 +465,29 @@ fn encode_rejects_oversized_body_reason_handles_self_target_and_empty_await() {
         encode_board_event(&bad_reason),
         Err(EncodeError::ReasonTooLarge { .. })
     ));
-
-    let self_target = msg_ev(
-        id,
-        (r, "georg"),
-        vec![],
-        id,
-        "self",
-        None,
-        MessageAwaitDelta::default(),
-    );
     assert_eq!(
-        encode_board_event(&self_target),
+        encode_board_event(&msg_ev(
+            id,
+            (r, "georg"),
+            vec![],
+            id,
+            "self",
+            None,
+            MessageAwaitDelta::default(),
+        )),
         Err(EncodeError::SelfTarget)
     );
-
-    let empty_await = BoardEvent {
-        id: ev_id(2_000, 3),
-        replica: r,
-        deps: vec![id],
-        actor: ActorMeta::named("georg"),
-        op: BoardOp::ThreadAwait {
-            thread_uid: id,
-            delta: ThreadAwaitDelta::default(),
-        },
-    };
     assert_eq!(
-        encode_board_event(&empty_await),
+        encode_board_event(&BoardEvent {
+            id: ev_id(2_000, 3),
+            replica: r,
+            deps: vec![id],
+            actor: ActorMeta::named("georg"),
+            op: BoardOp::ThreadAwait {
+                thread_uid: id,
+                delta: ThreadAwaitDelta::default(),
+            },
+        }),
         Err(EncodeError::EmptyThreadAwait)
     );
-}
-
-fn encode_all(events: &[BoardEvent]) -> Vec<u8> {
-    let mut buf = Vec::new();
-    for ev in events {
-        buf.extend_from_slice(&encode_board_event(ev).unwrap());
-    }
-    buf
-}
-
-fn build_complex_snapshot_projection() -> (BoardProjection, EventId, EventId, EventId) {
-    let (r1, r2) = (rep("11111111"), rep("22222222"));
-    let (t1, m1, m2, st1, st2, cp, ret, missing_parent, pending_ev) = (
-        ev_id(1_700_000_000_000, 1),
-        ev_id(1_700_000_000_100, 2),
-        ev_id(1_700_000_000_150, 3),
-        ev_id(1_700_000_000_200, 4),
-        ev_id(1_700_000_000_250, 5),
-        ev_id(1_700_000_000_300, 6),
-        ev_id(1_700_000_000_350, 7),
-        ev_id(1_700_000_000_000, 999),
-        ev_id(1_700_000_000_400, 8),
-    );
-    let ans = MessageAwaitDelta {
-        await_answer: Some(AwaitAnswerKind::Explicit),
-        await_add: vec![],
-        await_clear: ClearAwaiting::Keep,
-    };
-    let status_ev = |id, who: (ReplicaId, &str), deps, status, reason: Option<&str>| BoardEvent {
-        id,
-        replica: who.0,
-        deps,
-        actor: ActorMeta::named(who.1),
-        op: BoardOp::ThreadStatus {
-            thread_uid: t1,
-            status,
-            reason: reason.map(str::to_owned),
-        },
-    };
-    let cp_ev = |id, who: (ReplicaId, &str), deps| BoardEvent {
-        id,
-        replica: who.0,
-        deps,
-        actor: ActorMeta::named(who.1),
-        op: BoardOp::Checkpoint,
-    };
-    let mut open = open_ev(
-        t1,
-        (r1, "orch-alpha"),
-        vec![],
-        "alpha/decisions",
-        "Need @georg and @anna",
-        "approval",
-        &["anna", "georg"],
-    );
-    open.actor.agent = Some("claude".to_owned());
-    open.actor.thread = Some("sess-1".to_owned());
-    open.actor.project = Some("alpha".to_owned());
-    let mut seg1 = encode_all(&[
-        open,
-        msg_ev(
-            m1,
-            (r1, "anna"),
-            vec![t1],
-            t1,
-            "Approved by Anna",
-            Some(t1),
-            ans.clone(),
-        ),
-        status_ev(
-            st1,
-            (r1, "anna"),
-            vec![m1],
-            ThreadStatus::Open,
-            Some("open"),
-        ),
-        cp_ev(cp, (r1, "orch-alpha"), vec![st1]),
-        BoardEvent {
-            id: ret,
-            replica: r1,
-            deps: vec![cp],
-            actor: ActorMeta::named("anna"),
-            op: BoardOp::MessageRetract {
-                message_uid: m1,
-                state: RetractState::Retracted,
-                reason: Some("typo".to_owned()),
-            },
-        },
-    ]);
-    seg1.extend_from_slice(b"not-valid-json\n");
-    let seg2 = encode_all(&[
-        msg_ev(
-            m2,
-            (r2, "georg"),
-            vec![t1],
-            t1,
-            "Approved by Georg",
-            None,
-            ans,
-        ),
-        status_ev(st2, (r2, "georg"), vec![m2], ThreadStatus::Resolved, None),
-        cp_ev(pending_ev, (r2, "georg"), vec![missing_parent]),
-    ]);
-    let mut journal = BoardJournal::new();
-    journal.add_segment(&seg1, r1, "r1/000001.jsonl");
-    journal.add_segment(&seg2, r2, "r2/000001.jsonl");
-    (journal.replay(), t1, m1, pending_ev)
-}
-
-#[test]
-fn snapshot_round_trip_preserves_full_projection_and_rejects_corruption() {
-    let (proj, t1, m1, pending_ev) = build_complex_snapshot_projection();
-    let encoded = proj.encode();
-    let decoded = BoardProjection::decode(&encoded).unwrap();
-    assert_eq!(decoded, proj);
-    assert_eq!(decoded.pending(), &[pending_ev]);
-    assert_eq!(decoded.thread(t1).unwrap().status_heads.len(), 2);
-    assert!(decoded.thread(t1).unwrap().had_branch);
-    assert!(decoded.message(m1).unwrap().is_retracted());
-    assert_eq!(decoded.message(m1).unwrap().visible_body(), None);
-    assert!(decoded.message(m1).unwrap().visible_mentions().is_empty());
-
-    let mut bad_magic = encoded.clone();
-    bad_magic[0] ^= 0xff;
-    assert!(BoardProjection::decode(&bad_magic).is_err());
-
-    let mut bad_ver = encoded.clone();
-    bad_ver[4] ^= 1;
-    assert!(BoardProjection::decode(&bad_ver).is_err());
-
-    let mut bad_body = encoded.clone();
-    *bad_body.last_mut().unwrap() ^= 1;
-    assert!(BoardProjection::decode(&bad_body).is_err());
-
-    assert!(BoardProjection::decode(&encoded[..encoded.len() - 1]).is_err());
-    let mut trailing = encoded;
-    trailing.push(0);
-    assert!(BoardProjection::decode(&trailing).is_err());
 }

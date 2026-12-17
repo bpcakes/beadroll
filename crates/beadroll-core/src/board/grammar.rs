@@ -147,7 +147,10 @@ pub enum TargetError {
     InvalidChannel,
     ThreadNotFound,
     AmbiguousId(Vec<EventId>),
-    AmbiguousTarget { thread: EventId, channel: String },
+    AmbiguousTarget {
+        threads: Vec<EventId>,
+        channel: String,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

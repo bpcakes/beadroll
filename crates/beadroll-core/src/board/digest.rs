@@ -99,7 +99,6 @@ pub(crate) fn compute_ancestry_digest(
 ) -> Digest128 {
     let mut hasher = Sha256::new();
     hasher.update(content_digest);
-    hasher.update((sorted_dep_digests.len() as u64).to_be_bytes());
     for dep in sorted_dep_digests {
         hasher.update(dep.as_bytes());
     }

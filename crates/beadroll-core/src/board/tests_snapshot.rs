@@ -1,0 +1,258 @@
+use super::tests::{encode_all, ev_id, msg_ev, open_ev, rep};
+use super::*;
+use crate::id::{EventId, ReplicaId};
+use crate::state::IdMap;
+
+fn build_complex_snapshot_projection()
+-> (BoardProjection, EventId, EventId, EventId, EventId, EventId) {
+    let (r1, r2) = (rep("11111111"), rep("22222222"));
+    let (t1, m1, m2, st1, st2, cp, ret, missing_parent, pending_ev) = (
+        ev_id(1_700_000_000_000, 1),
+        ev_id(1_700_000_000_100, 2),
+        ev_id(1_700_000_000_150, 3),
+        ev_id(1_700_000_000_200, 4),
+        ev_id(1_700_000_000_250, 5),
+        ev_id(1_700_000_000_300, 6),
+        ev_id(1_700_000_000_350, 7),
+        ev_id(1_700_000_000_000, 999),
+        ev_id(1_700_000_000_400, 8),
+    );
+    let ans = MessageAwaitDelta {
+        await_answer: Some(AwaitAnswerKind::Explicit),
+        await_add: vec![],
+        await_clear: ClearAwaiting::Keep,
+    };
+    let status_ev = |id, who: (ReplicaId, &str), deps, status, reason: Option<&str>| BoardEvent {
+        id,
+        replica: who.0,
+        deps,
+        actor: ActorMeta::named(who.1),
+        op: BoardOp::ThreadStatus {
+            thread_uid: t1,
+            status,
+            reason: reason.map(str::to_owned),
+        },
+    };
+    let cp_ev = |id, who: (ReplicaId, &str), deps| BoardEvent {
+        id,
+        replica: who.0,
+        deps,
+        actor: ActorMeta::named(who.1),
+        op: BoardOp::Checkpoint,
+    };
+    let mut open = open_ev(
+        t1,
+        (r1, "orch-alpha"),
+        vec![],
+        "alpha/decisions",
+        "Need @georg and @anna",
+        "approval",
+        &["anna", "georg"],
+    );
+    open.actor.agent = Some("claude".to_owned());
+    open.actor.thread = Some("sess-1".to_owned());
+    open.actor.project = Some("alpha".to_owned());
+    let mut seg1 = encode_all(&[
+        open,
+        msg_ev(
+            m1,
+            (r1, "anna"),
+            vec![t1],
+            t1,
+            "Approved by Anna",
+            Some(t1),
+            ans.clone(),
+        ),
+        status_ev(
+            st1,
+            (r1, "anna"),
+            vec![m1],
+            ThreadStatus::Open,
+            Some("open"),
+        ),
+        cp_ev(cp, (r1, "orch-alpha"), vec![st1]),
+        BoardEvent {
+            id: ret,
+            replica: r1,
+            deps: vec![cp],
+            actor: ActorMeta::named("anna"),
+            op: BoardOp::MessageRetract {
+                message_uid: m1,
+                state: RetractState::Retracted,
+                reason: Some("typo".to_owned()),
+            },
+        },
+    ]);
+    seg1.extend_from_slice(b"not-valid-json\n");
+    let seg2 = encode_all(&[
+        msg_ev(
+            m2,
+            (r2, "georg"),
+            vec![t1],
+            t1,
+            "Approved by Georg",
+            None,
+            ans,
+        ),
+        status_ev(st2, (r2, "georg"), vec![m2], ThreadStatus::Resolved, None),
+        cp_ev(pending_ev, (r2, "georg"), vec![missing_parent]),
+    ]);
+    let mut journal = BoardJournal::new();
+    journal.add_segment(&seg1, r1, "r1/000001.jsonl");
+    journal.add_segment(&seg2, r2, "r2/000001.jsonl");
+    (journal.replay(), t1, m1, m2, cp, pending_ev)
+}
+
+#[test]
+fn snapshot_round_trip_preserves_full_projection_and_rejects_corruption() {
+    let (proj, t1, m1, _, _, pending_ev) = build_complex_snapshot_projection();
+    let encoded = proj.encode();
+    let decoded = BoardProjection::decode(&encoded).unwrap();
+    assert_eq!(decoded, proj);
+    assert_eq!(decoded.pending(), &[pending_ev]);
+    assert_eq!(decoded.thread(t1).unwrap().status_heads.len(), 2);
+    assert!(decoded.thread(t1).unwrap().had_branch);
+    assert!(decoded.message(m1).unwrap().is_retracted());
+    assert_eq!(decoded.message(m1).unwrap().visible_body(), None);
+    assert!(decoded.message(m1).unwrap().visible_mentions().is_empty());
+
+    let mut bad_magic = encoded.clone();
+    bad_magic[0] ^= 0xff;
+    assert!(BoardProjection::decode(&bad_magic).is_err());
+
+    let mut bad_ver = encoded.clone();
+    bad_ver[4] ^= 1;
+    assert!(BoardProjection::decode(&bad_ver).is_err());
+
+    let mut bad_body = encoded.clone();
+    *bad_body.last_mut().unwrap() ^= 1;
+    assert!(BoardProjection::decode(&bad_body).is_err());
+
+    assert!(BoardProjection::decode(&encoded[..encoded.len() - 1]).is_err());
+    let mut trailing = encoded;
+    trailing.push(0);
+    assert!(BoardProjection::decode(&trailing).is_err());
+}
+
+#[test]
+fn snapshot_rejects_tampered_valid_checksum_ancestry_clocks_frontier_and_digest() {
+    let (proj, t1, _, _, _, _) = build_complex_snapshot_projection();
+
+    // 1. Tampered clock position in arena (with valid recomputed checksum).
+    let mut bad_clock = proj.clone();
+    assert!(!bad_clock.ancestry.positions.is_empty());
+    bad_clock.ancestry.positions[0] += 1;
+    assert!(BoardProjection::decode(&bad_clock.encode()).is_err());
+
+    // 2. Tampered placed_frontier (omitting a real frontier head).
+    let mut bad_frontier = proj.clone();
+    bad_frontier.ancestry.placed_frontier.pop();
+    assert!(BoardProjection::decode(&bad_frontier.encode()).is_err());
+
+    // 3. Tampered history_digest.
+    let mut bad_digest = proj.clone();
+    let mut bytes = bad_digest.history_digest.into_bytes();
+    bytes[0] ^= 0x01;
+    bad_digest.history_digest = Digest128::from_bytes(bytes);
+    assert!(BoardProjection::decode(&bad_digest.encode()).is_err());
+
+    // 4. Empty chain_breaks entry.
+    let mut bad_breaks = proj.clone();
+    bad_breaks.chain_breaks.insert(rep("11111111"), Vec::new());
+    assert!(BoardProjection::decode(&bad_breaks.encode()).is_err());
+
+    // 5. Chain length mismatch (extra unused chain count).
+    let mut bad_chains = proj.clone();
+    bad_chains.ancestry.chain_lengths.push(1);
+    assert!(BoardProjection::decode(&bad_chains.encode()).is_err());
+
+    // 6. Forged event chain pos breaking causality on a linear chain.
+    let mut bad_pos = proj;
+    bad_pos.ancestry.events.get_mut(&t1).unwrap().pos = 1;
+    assert!(BoardProjection::decode(&bad_pos.encode()).is_err());
+}
+
+#[test]
+fn snapshot_rejects_tampered_valid_checksum_state_awaiting_registers_and_causality() {
+    let (proj, t1, m1, m2, cp, _) = build_complex_snapshot_projection();
+
+    // 1. Awaiting map disagrees with await_ops (forged "eve" request).
+    let mut bad_await = proj.clone();
+    let forged = AwaitTag {
+        by: "orch-alpha".to_owned(),
+        at_ms: 1_700_000_000_000,
+        origin_msg: Some(t1),
+    };
+    bad_await
+        .threads
+        .get_mut(&t1)
+        .unwrap()
+        .awaiting
+        .explicit
+        .insert("eve".to_owned(), IdMap::of(t1, forged));
+    assert!(BoardProjection::decode(&bad_await.encode()).is_err());
+
+    // 2. Register head pointing to a Checkpoint instead of an Applied event.
+    let mut bad_head_kind = proj.clone();
+    bad_head_kind
+        .threads
+        .get_mut(&t1)
+        .unwrap()
+        .status_heads
+        .insert(
+            cp,
+            StatusHead {
+                status: ThreadStatus::Open,
+                reason: None,
+                by: "orch-alpha".to_owned(),
+                at_ms: cp.millis(),
+            },
+        );
+    assert!(BoardProjection::decode(&bad_head_kind.encode()).is_err());
+
+    // 3. Non-maximal register heads (t1 is causally reached by st1/st2).
+    let mut non_maximal = proj.clone();
+    non_maximal
+        .threads
+        .get_mut(&t1)
+        .unwrap()
+        .status_heads
+        .insert(
+            t1,
+            StatusHead {
+                status: ThreadStatus::Open,
+                reason: None,
+                by: "orch-alpha".to_owned(),
+                at_ms: t1.millis(),
+            },
+        );
+    assert!(BoardProjection::decode(&non_maximal.encode()).is_err());
+
+    // 4. reply_to pointing to a causally concurrent message (m2 does not reach m1).
+    let mut bad_reply_to = proj.clone();
+    bad_reply_to.messages.get_mut(&m2).unwrap().reply_to = Some(m1);
+    assert!(BoardProjection::decode(&bad_reply_to.encode()).is_err());
+
+    // 5. Invalid channel grammar, invalid actor handle, and empty message body.
+    let mut bad_channel = proj.clone();
+    bad_channel.threads.get_mut(&t1).unwrap().channel = "#bad".to_owned();
+    assert!(BoardProjection::decode(&bad_channel.encode()).is_err());
+
+    let mut bad_actor = proj.clone();
+    bad_actor.messages.get_mut(&m1).unwrap().actor.name = "all".to_owned();
+    assert!(BoardProjection::decode(&bad_actor.encode()).is_err());
+
+    let mut empty_body = proj.clone();
+    empty_body.messages.get_mut(&m1).unwrap().body.clear();
+    assert!(BoardProjection::decode(&empty_body.encode()).is_err());
+
+    // 6. Tampered branched message_order (swapping m1 and m2).
+    let mut bad_order = proj;
+    bad_order
+        .threads
+        .get_mut(&t1)
+        .unwrap()
+        .message_order
+        .swap(1, 2);
+    assert!(BoardProjection::decode(&bad_order.encode()).is_err());
+}

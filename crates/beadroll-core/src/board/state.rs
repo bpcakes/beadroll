@@ -350,20 +350,23 @@ impl BoardProjection {
                 Err(TargetError::InvalidChannel)
             };
         }
-        let thread_match = match self.resolve_thread_id(prefix, input) {
-            Ok(uid) => Some(uid),
-            Err(IdLookupError::NotFound) => None,
-            Err(IdLookupError::Ambiguous(ids)) => return Err(TargetError::AmbiguousId(ids)),
-        };
+        let thread_result = self.resolve_thread_id(prefix, input);
         let is_known_channel = self.threads.values().any(|thread| thread.channel == input);
-        match (thread_match, is_known_channel) {
-            (Some(thread), true) => Err(TargetError::AmbiguousTarget {
-                thread,
+        match (thread_result, is_known_channel) {
+            (Ok(thread), true) => Err(TargetError::AmbiguousTarget {
+                threads: vec![thread],
                 channel: input.to_owned(),
             }),
-            (Some(thread), false) => Ok(TargetMatch::Thread(thread)),
-            (None, true) => Ok(TargetMatch::Channel(input.to_owned())),
-            (None, false) => {
+            (Err(IdLookupError::Ambiguous(threads)), true) => Err(TargetError::AmbiguousTarget {
+                threads,
+                channel: input.to_owned(),
+            }),
+            (Ok(thread), false) => Ok(TargetMatch::Thread(thread)),
+            (Err(IdLookupError::Ambiguous(threads)), false) => {
+                Err(TargetError::AmbiguousId(threads))
+            }
+            (Err(IdLookupError::NotFound), true) => Ok(TargetMatch::Channel(input.to_owned())),
+            (Err(IdLookupError::NotFound), false) => {
                 if looks_like_thread_id(prefix, input) {
                     Err(TargetError::ThreadNotFound)
                 } else if is_valid_board_channel(input) {

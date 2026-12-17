@@ -6,6 +6,7 @@ pub mod event;
 pub mod grammar;
 pub mod journal;
 pub mod manifest;
+mod order;
 mod parse;
 pub mod snapshot;
 pub mod state;
@@ -13,9 +14,15 @@ pub mod state;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_admission;
+#[cfg(test)]
 mod tests_awaiting;
 #[cfg(test)]
+mod tests_awaiting_scale;
+#[cfg(test)]
 mod tests_replay;
+#[cfg(test)]
+mod tests_snapshot;
 
 pub use ancestry::{BoardAncestry, BoardChainId, PlacedEvent, PlacedKind};
 pub use awaiting::{

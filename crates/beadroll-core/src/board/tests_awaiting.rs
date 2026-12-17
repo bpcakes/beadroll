@@ -3,9 +3,9 @@ use std::collections::BTreeMap;
 use super::tests::{ev_id, msg_ev, open_ev, rep};
 use super::tests_replay::all_topo_orders;
 use super::*;
-use crate::id::EventId;
+use crate::id::{EventId, ReplicaId};
 
-fn assert_all_orders_converge(events: &[BoardEvent]) -> BoardProjection {
+pub(super) fn assert_all_orders_converge(events: &[BoardEvent]) -> BoardProjection {
     let mut journal = BoardJournal::new();
     let mut deps_map: BTreeMap<EventId, Vec<EventId>> = BTreeMap::new();
     let mut nodes = Vec::new();
@@ -26,7 +26,7 @@ fn assert_all_orders_converge(events: &[BoardEvent]) -> BoardProjection {
     baseline
 }
 
-fn ans_delta(answer: AwaitAnswerKind, add: &[&str]) -> MessageAwaitDelta {
+pub(super) fn ans_delta(answer: AwaitAnswerKind, add: &[&str]) -> MessageAwaitDelta {
     MessageAwaitDelta {
         await_answer: Some(answer),
         await_add: add.iter().map(|s| (*s).to_owned()).collect(),
@@ -34,9 +34,9 @@ fn ans_delta(answer: AwaitAnswerKind, add: &[&str]) -> MessageAwaitDelta {
     }
 }
 
-fn ask_ev(
+pub(super) fn ask_ev(
     id: EventId,
-    replica: crate::id::ReplicaId,
+    replica: ReplicaId,
     deps: Vec<EventId>,
     actor: &str,
     thread_uid: EventId,
@@ -282,7 +282,6 @@ fn retracting_earlier_answer_preserves_q_return_via_later_answer_and_supports_un
         ev_id(4_400, 5),
         ev_id(4_500, 6),
     );
-
     let mut events = vec![
         open_ev(
             t,
@@ -446,104 +445,4 @@ fn await_replace_survives_retraction_of_prior_answer_and_root_retract_undo_resto
     assert!(!restored.root_retracted(rt));
     assert_eq!(restored.pending_for("georg").len(), 1);
     assert!(restored.visible_channels().contains("secret"));
-}
-
-#[test]
-fn five_thousand_distinct_requesters_answer_fits_well_under_262_kib() {
-    let r = rep("bbbbbbbb");
-    let t = ev_id(1_700_000_000_000, 1);
-    let mut seg = encode_board_event(&open_ev(
-        t,
-        (r, "q-0000"),
-        vec![],
-        "scale",
-        "scale test",
-        "question",
-        &["georg"],
-    ))
-    .unwrap();
-
-    let mut prev = t;
-    for i in 1u64..5_000 {
-        let id = ev_id(1_700_000_000_000 + i, u128::from(i + 1));
-        let requester = format!("q-{i:04}");
-        seg.extend_from_slice(
-            &encode_board_event(&ask_ev(id, r, vec![prev], &requester, t, None, &["georg"]))
-                .unwrap(),
-        );
-        prev = id;
-    }
-
-    let answer_id = ev_id(1_700_000_010_000, 6_000);
-    let answer_bytes = encode_board_event(&msg_ev(
-        answer_id,
-        (r, "georg"),
-        vec![prev],
-        t,
-        "Done for everyone",
-        None,
-        ans_delta(AwaitAnswerKind::Explicit, &[]),
-    ))
-    .unwrap();
-    assert!(
-        answer_bytes.len() < 512 && answer_bytes.len() <= BOARD_MAX_EVENT_BYTES,
-        "answer line should be tiny, got {} bytes",
-        answer_bytes.len()
-    );
-    seg.extend_from_slice(&answer_bytes);
-
-    let mut journal = BoardJournal::new();
-    journal.add_segment(&seg, r, "scale");
-    let proj = journal.replay();
-    let thread = proj.thread(t).unwrap();
-    assert!(thread.awaiting.explicit.is_empty());
-    assert_eq!(thread.awaiting.auto.len(), 5_000);
-    assert!(thread.awaiting.auto["q-0000"].contains_key(&answer_id));
-    assert!(thread.awaiting.auto["q-4999"].contains_key(&answer_id));
-}
-
-#[test]
-fn pending_ranks_by_kind_then_earliest_actionable_ms_then_uid() {
-    let r = rep("cccccccc");
-    let items = [
-        (ev_id(1_000, 1), "fyi"),
-        (ev_id(1_000, 2), "custom-tier"),
-        (ev_id(5_000, 3), "question"),
-        (ev_id(4_000, 4), "decision"),
-        (ev_id(3_000, 5), "approval"),
-        (ev_id(2_000, 6), "approval"),
-        (ev_id(9_000, 7), "blocker"),
-    ];
-    let mut seg = Vec::new();
-    let mut prev: Option<EventId> = None;
-    for (id, kind) in items {
-        seg.extend_from_slice(
-            &encode_board_event(&open_ev(
-                id,
-                (r, "orch"),
-                prev.into_iter().collect(),
-                "general",
-                kind,
-                kind,
-                &["georg"],
-            ))
-            .unwrap(),
-        );
-        prev = Some(id);
-    }
-
-    let mut journal = BoardJournal::new();
-    journal.add_segment(&seg, r, "rank");
-    let proj = journal.replay();
-    let ranked: Vec<EventId> = proj
-        .pending_for("georg")
-        .into_iter()
-        .map(|item| item.thread_uid)
-        .collect();
-    assert_eq!(
-        ranked,
-        vec![
-            items[6].0, items[5].0, items[4].0, items[3].0, items[2].0, items[0].0, items[1].0,
-        ]
-    );
 }

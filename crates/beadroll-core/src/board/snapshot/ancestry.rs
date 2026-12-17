@@ -1,10 +1,10 @@
-use std::collections::BTreeMap;
-
 use indexmap::{IndexMap, IndexSet};
 
-use super::super::ancestry::{BoardAncestry, BoardChainId, BoardSetId, PlacedEvent, PlacedKind};
+use super::super::ancestry::{
+    BoardAncestry, BoardChainId, BoardSetId, ClockScratch, PlacedEvent, PlacedKind,
+    reached_in_clock,
+};
 use super::{read_digest128, read_replica, strictly_ascending, write_digest128, write_replica};
-use crate::id::EventId;
 use crate::projection::codec::{Reader, Unreadable, Writer};
 
 pub(super) fn write_ancestry(w: &mut Writer, ancestry: &BoardAncestry) {
@@ -24,12 +24,6 @@ pub(super) fn write_ancestry(w: &mut Writer, ancestry: &BoardAncestry) {
     w.count(ancestry.positions.len());
     for &pos in &ancestry.positions {
         w.number(u64::from(pos));
-    }
-
-    w.count(ancestry.last_chain.len());
-    for (&replica, &chain) in &ancestry.last_chain {
-        write_replica(w, replica);
-        w.number(u64::from(chain.as_u32()));
     }
 
     w.count(ancestry.events.len());
@@ -66,7 +60,11 @@ pub(super) fn read_ancestry(r: &mut Reader<'_>) -> Result<BoardAncestry, Unreada
     let chain_count = r.count()?;
     let mut chain_lengths = Vec::with_capacity(chain_count.min(8));
     for _ in 0..chain_count {
-        chain_lengths.push(r.small()?);
+        let len = r.small()?;
+        if len == 0 {
+            return Err(Unreadable("empty board chain"));
+        }
+        chain_lengths.push(len);
     }
 
     let set_count = r.count()?;
@@ -95,78 +93,92 @@ pub(super) fn read_ancestry(r: &mut Reader<'_>) -> Result<BoardAncestry, Unreada
         positions.push(r.small()?);
     }
 
-    let last_count = r.count()?;
-    let mut last_chain = BTreeMap::new();
-    for _ in 0..last_count {
-        let replica = read_replica(r)?;
-        let chain = BoardChainId::from_raw(r.small()?);
-        if chain.index() >= chain_lengths.len() {
-            return Err(Unreadable("board last chain"));
-        }
-        if last_chain.insert(replica, chain).is_some() {
-            return Err(Unreadable("duplicate board last chain"));
-        }
-    }
-
-    let events = read_placed_events(r, &chain_lengths, &sets, positions.len())?;
-
-    let placed_frontier = r.ids()?;
-    if !strictly_ascending(&placed_frontier)
-        || placed_frontier.iter().any(|id| !events.contains_key(id))
-    {
-        return Err(Unreadable("board frontier"));
-    }
-
-    Ok(BoardAncestry {
-        events,
+    let mut ancestry = BoardAncestry {
+        events: IndexMap::new(),
         sets,
         positions,
         chain_lengths,
-        last_chain,
-        placed_frontier,
-    })
+        placed_frontier: Vec::new(),
+    };
+    read_and_verify_events(r, &mut ancestry)?;
+
+    let placed_frontier = r.ids()?;
+    if placed_frontier != ancestry.expected_frontier() {
+        return Err(Unreadable("board frontier"));
+    }
+    ancestry.placed_frontier = placed_frontier;
+    Ok(ancestry)
 }
 
-fn read_placed_events(
+fn read_and_verify_events(
     r: &mut Reader<'_>,
-    chain_lengths: &[u32],
-    sets: &IndexSet<Box<[BoardChainId]>>,
-    positions_len: usize,
-) -> Result<IndexMap<EventId, PlacedEvent>, Unreadable> {
+    ancestry: &mut BoardAncestry,
+) -> Result<(), Unreadable> {
     let event_count = r.count()?;
-    let mut events: IndexMap<EventId, PlacedEvent> = IndexMap::with_capacity(event_count.min(8));
+    ancestry.events.reserve(event_count.min(8));
+    let mut seen_len = vec![0u32; ancestry.chain_lengths.len()];
+    let mut scratch = ClockScratch::default();
+
     for _ in 0..event_count {
         let id = r.id()?;
+        if ancestry.events.contains_key(&id) {
+            return Err(Unreadable("duplicate board ancestry event"));
+        }
         let replica = if r.flag()? {
             Some(read_replica(r)?)
         } else {
             None
         };
         let deps = r.ids()?;
-        if !strictly_ascending(&deps) || deps.iter().any(|dep| !events.contains_key(dep)) {
+        if !strictly_ascending(&deps) || deps.iter().any(|dep| !ancestry.events.contains_key(dep)) {
             return Err(Unreadable("board ancestry deps"));
         }
         let chain = BoardChainId::from_raw(r.small()?);
         let pos = r.small()?;
-        let chain_len = chain_lengths
+        let chain_len = ancestry
+            .chain_lengths
             .get(chain.index())
             .copied()
             .ok_or(Unreadable("board event chain"))?;
-        if pos >= chain_len {
+        let expected_pos = seen_len
+            .get(chain.index())
+            .copied()
+            .ok_or(Unreadable("board event chain"))?;
+        if pos != expected_pos || pos >= chain_len {
             return Err(Unreadable("board event chain position"));
         }
         let clock_set = BoardSetId::from_raw(r.small()?);
-        let clock_len = sets
+        let clock_chains = ancestry
+            .sets
             .get_index(clock_set.index())
-            .ok_or(Unreadable("board clock set"))?
-            .len();
+            .ok_or(Unreadable("board clock set"))?;
         let clock_start = r.index()?;
         let clock_end = clock_start
-            .checked_add(clock_len)
+            .checked_add(clock_chains.len())
             .ok_or(Unreadable("board clock span"))?;
-        if clock_end > positions_len {
-            return Err(Unreadable("board clock positions"));
+        let clock_positions = ancestry
+            .positions
+            .get(clock_start..clock_end)
+            .ok_or(Unreadable("board clock positions"))?;
+
+        ancestry.gather_full_clock(&deps, &mut scratch);
+        let expected_prev = pos.checked_sub(1);
+        if reached_in_clock(&scratch.clock, chain) != expected_prev {
+            return Err(Unreadable("board chain causality"));
         }
+        if let Ok(idx) = scratch.clock.binary_search_by_key(&chain, |(c, _)| *c) {
+            scratch.clock.remove(idx);
+        }
+        let clock_matches = clock_chains.len() == scratch.clock.len()
+            && clock_chains
+                .iter()
+                .copied()
+                .zip(clock_positions.iter().copied())
+                .eq(scratch.clock.iter().copied());
+        if !clock_matches {
+            return Err(Unreadable("board clock mismatch"));
+        }
+
         let ancestry_digest = read_digest128(r)?;
         let kind = match r.byte()? {
             0 => PlacedKind::Applied,
@@ -177,24 +189,27 @@ fn read_placed_events(
             },
             _ => return Err(Unreadable("board placed kind")),
         };
-        if events
-            .insert(
-                id,
-                PlacedEvent {
-                    replica,
-                    deps: deps.into_boxed_slice(),
-                    chain,
-                    pos,
-                    clock_set,
-                    clock_start,
-                    ancestry_digest,
-                    kind,
-                },
-            )
-            .is_some()
-        {
-            return Err(Unreadable("duplicate board ancestry event"));
+
+        if let Some(slot) = seen_len.get_mut(chain.index()) {
+            *slot = slot.saturating_add(1);
         }
+        ancestry.events.insert(
+            id,
+            PlacedEvent {
+                replica,
+                deps: deps.into_boxed_slice(),
+                chain,
+                pos,
+                clock_set,
+                clock_start,
+                ancestry_digest,
+                kind,
+            },
+        );
     }
-    Ok(events)
+
+    if seen_len != ancestry.chain_lengths {
+        return Err(Unreadable("board chain lengths"));
+    }
+    Ok(())
 }

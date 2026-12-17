@@ -24,7 +24,7 @@ pub(crate) fn op_target(id: EventId, op: &BoardOp) -> Option<EventId> {
 pub(crate) struct ApplyContext<'a> {
     pub(crate) ancestry: &'a BoardAncestry,
     pub(crate) threads: &'a mut BTreeMap<EventId, BoardThread>,
-    pub(crate) msg_heads: &'a mut BTreeMap<EventId, Vec<EventId>>,
+    pub(crate) linear_tip: &'a mut BTreeMap<EventId, EventId>,
     pub(crate) messages: &'a mut BTreeMap<EventId, BoardMessage>,
 }
 
@@ -81,7 +81,7 @@ fn apply_thread_open(
     if !awaiting.is_empty() {
         await_ops.push(AwaitOpRecord {
             event_id: id,
-            actor: actor.name.clone(),
+            actor: actor.clone(),
             at_ms,
             kind: AwaitOpKind::ThreadOpen {
                 awaiting: awaiting.to_vec(),
@@ -124,7 +124,7 @@ fn apply_thread_open(
         retract_heads: IdMap::default(),
     };
     ctx.threads.insert(id, thread);
-    ctx.msg_heads.insert(id, vec![id]);
+    ctx.linear_tip.insert(id, id);
     ctx.messages.insert(id, root);
 }
 
@@ -157,21 +157,24 @@ fn apply_message_add(
     let Some(thread) = ctx.threads.get_mut(&thread_uid) else {
         return Err(format!("thread {thread_uid} missing"));
     };
-    let heads = ctx.msg_heads.entry(thread_uid).or_default();
-    if heads.iter().all(|&h| ctx.ancestry.reaches(id, h)) {
-        heads.clear();
-        heads.push(id);
-    } else {
-        thread.had_branch = true;
-        heads.retain(|&h| !ctx.ancestry.reaches(id, h));
-        heads.push(id);
+    if !thread.had_branch {
+        let tip = ctx
+            .linear_tip
+            .get(&thread_uid)
+            .copied()
+            .unwrap_or(thread_uid);
+        if ctx.ancestry.reaches(id, tip) {
+            ctx.linear_tip.insert(thread_uid, id);
+        } else {
+            thread.had_branch = true;
+        }
     }
     thread.message_order.push(id);
     let at_ms = id.millis();
     if !await_delta.is_empty() {
         thread.await_ops.push(AwaitOpRecord {
             event_id: id,
-            actor: actor.name.clone(),
+            actor: actor.clone(),
             at_ms,
             kind: AwaitOpKind::MessageAdd {
                 await_answer: await_delta.await_answer,
@@ -227,7 +230,7 @@ fn apply_thread_status(
     if status.clears_awaiting() {
         thread.await_ops.push(AwaitOpRecord {
             event_id: id,
-            actor: actor.name.clone(),
+            actor: actor.clone(),
             at_ms,
             kind: AwaitOpKind::ThreadClose,
         });
@@ -263,18 +266,17 @@ fn apply_thread_await(
             ctx.ancestry,
         );
     }
-    if delta.has_await_mutation() {
-        thread.await_ops.push(AwaitOpRecord {
-            event_id: id,
-            actor: actor.name.clone(),
-            at_ms,
-            kind: AwaitOpKind::ThreadAwait {
-                await_replace: delta.await_replace.clone(),
-                await_add: delta.await_add.clone(),
-                await_clear: delta.await_clear,
-            },
-        });
-    }
+    thread.await_ops.push(AwaitOpRecord {
+        event_id: id,
+        actor: actor.clone(),
+        at_ms,
+        kind: AwaitOpKind::ThreadAwait {
+            await_replace: delta.await_replace.clone(),
+            await_add: delta.await_add.clone(),
+            await_clear: delta.await_clear,
+            kind: delta.kind.clone(),
+        },
+    });
     Ok(())
 }
 

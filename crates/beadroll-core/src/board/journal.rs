@@ -1,10 +1,10 @@
-use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::ancestry::{BoardAncestry, ClockScratch, PlacedKind};
 use super::apply::{ApplyContext, apply_op, op_target};
 use super::digest::{normal_content_digest, stand_in_content_digest};
 use super::event::{BoardDiagnostic, BoardOp, TroubleKind};
+use super::order::order_settled;
 use super::parse::{ParsedHomeRecord, ParsedLine, ParsedPayload, parse_board_line};
 use super::state::{BoardMessage, BoardProjection, BoardThread};
 use crate::id::{EventId, ReplicaId};
@@ -13,32 +13,24 @@ use crate::id::{EventId, ReplicaId};
 pub struct BoardJournal {
     home_records: BTreeMap<EventId, Vec<(ParsedHomeRecord, String)>>,
     replica_order: BTreeMap<ReplicaId, Vec<EventId>>,
-    replica_seen: BTreeMap<ReplicaId, BTreeSet<EventId>>,
+    replica_seen_raw: BTreeMap<ReplicaId, BTreeSet<(EventId, [u8; 32])>>,
     invalid_diagnostics: Vec<BoardDiagnostic>,
 }
 
-enum SettledRecord {
+pub(crate) enum SettledRecord<'a> {
     Unique {
-        record: Box<ParsedHomeRecord>,
-        origin: String,
+        record: &'a ParsedHomeRecord,
+        origin: &'a str,
     },
     StandIn {
-        id: EventId,
         replica: Option<ReplicaId>,
         deps: Box<[EventId]>,
         content_digest: [u8; 32],
     },
 }
 
-impl SettledRecord {
-    fn id(&self) -> EventId {
-        match self {
-            Self::Unique { record, .. } => record.id,
-            Self::StandIn { id, .. } => *id,
-        }
-    }
-
-    fn deps(&self) -> &[EventId] {
+impl SettledRecord<'_> {
+    pub(crate) fn deps(&self) -> &[EventId] {
         match self {
             Self::Unique { record, .. } => &record.deps,
             Self::StandIn { deps, .. } => deps,
@@ -50,7 +42,7 @@ struct ReplayState {
     ancestry: BoardAncestry,
     scratch: ClockScratch,
     threads: BTreeMap<EventId, BoardThread>,
-    msg_heads: BTreeMap<EventId, Vec<EventId>>,
+    linear_tip: BTreeMap<EventId, EventId>,
     messages: BTreeMap<EventId, BoardMessage>,
     diagnostics: Vec<BoardDiagnostic>,
 }
@@ -76,8 +68,9 @@ impl BoardJournal {
                 }
                 ParsedLine::Home(record) => {
                     let record = *record;
-                    let seen = self.replica_seen.entry(segment_replica).or_default();
-                    if seen.insert(record.id) {
+                    let raw_digest = normal_content_digest(&record.raw);
+                    let seen = self.replica_seen_raw.entry(segment_replica).or_default();
+                    if seen.insert((record.id, raw_digest)) {
                         self.replica_order
                             .entry(segment_replica)
                             .or_default()
@@ -108,7 +101,7 @@ impl BoardJournal {
 
     fn replay_ordered(
         &self,
-        settled: &BTreeMap<EventId, SettledRecord>,
+        settled: &BTreeMap<EventId, SettledRecord<'_>>,
         ordered: &[EventId],
         diagnostics: Vec<BoardDiagnostic>,
     ) -> BoardProjection {
@@ -116,7 +109,7 @@ impl BoardJournal {
             ancestry: BoardAncestry::default(),
             scratch: ClockScratch::default(),
             threads: BTreeMap::new(),
-            msg_heads: BTreeMap::new(),
+            linear_tip: BTreeMap::new(),
             messages: BTreeMap::new(),
             diagnostics,
         };
@@ -164,7 +157,7 @@ impl BoardJournal {
     }
 }
 
-fn place_and_apply_record(id: EventId, item: &SettledRecord, state: &mut ReplayState) {
+fn place_and_apply_record(id: EventId, item: &SettledRecord<'_>, state: &mut ReplayState) {
     match item {
         SettledRecord::StandIn {
             replica,
@@ -205,7 +198,7 @@ fn place_and_apply_record(id: EventId, item: &SettledRecord, state: &mut ReplayS
                         kind: TroubleKind::Flaw,
                         event: Some(id),
                         target: *target,
-                        origin: Some(origin.clone()),
+                        origin: Some((*origin).to_owned()),
                         problem: reason.clone(),
                     });
                 }
@@ -219,14 +212,14 @@ fn place_and_apply_record(id: EventId, item: &SettledRecord, state: &mut ReplayS
                             kind: TroubleKind::Flaw,
                             event: Some(id),
                             target: op_target(id, op),
-                            origin: Some(origin.clone()),
+                            origin: Some((*origin).to_owned()),
                             problem: reason.clone(),
                         });
                     }
                     let mut ctx = ApplyContext {
                         ancestry: &state.ancestry,
                         threads: &mut state.threads,
-                        msg_heads: &mut state.msg_heads,
+                        linear_tip: &mut state.linear_tip,
                         messages: &mut state.messages,
                     };
                     if let Err(problem) = apply_op(id, actor, op, &mut ctx) {
@@ -236,7 +229,7 @@ fn place_and_apply_record(id: EventId, item: &SettledRecord, state: &mut ReplayS
                             kind: TroubleKind::Flaw,
                             event: Some(id),
                             target,
-                            origin: Some(origin.clone()),
+                            origin: Some((*origin).to_owned()),
                             problem,
                         });
                     }
@@ -283,15 +276,15 @@ fn detect_chain_breaks(
     (replica_last, chain_breaks)
 }
 
-fn settle_home_records(
-    home_records: &BTreeMap<EventId, Vec<(ParsedHomeRecord, String)>>,
+fn settle_home_records<'a>(
+    home_records: &'a BTreeMap<EventId, Vec<(ParsedHomeRecord, String)>>,
     diagnostics: &mut Vec<BoardDiagnostic>,
-) -> BTreeMap<EventId, SettledRecord> {
+) -> BTreeMap<EventId, SettledRecord<'a>> {
     let mut settled = BTreeMap::new();
     for (&id, entries) in home_records {
-        let mut sorted: Vec<&(ParsedHomeRecord, String)> = entries.iter().collect();
+        let mut sorted: Vec<&'a (ParsedHomeRecord, String)> = entries.iter().collect();
         sorted.sort_unstable_by(|a, b| a.0.raw.cmp(&b.0.raw).then_with(|| a.1.cmp(&b.1)));
-        let mut distinct: Vec<&(ParsedHomeRecord, String)> = Vec::new();
+        let mut distinct: Vec<&'a (ParsedHomeRecord, String)> = Vec::new();
         for entry in sorted {
             if distinct.last().is_none_or(|prev| prev.0.raw != entry.0.raw) {
                 distinct.push(entry);
@@ -303,8 +296,8 @@ fn settle_home_records(
                 settled.insert(
                     id,
                     SettledRecord::Unique {
-                        record: Box::new(record.clone()),
-                        origin: origin.clone(),
+                        record,
+                        origin: origin.as_str(),
                     },
                 );
             }
@@ -334,7 +327,6 @@ fn settle_home_records(
                 settled.insert(
                     id,
                     SettledRecord::StandIn {
-                        id,
                         replica,
                         deps,
                         content_digest,
@@ -355,83 +347,4 @@ fn intersect_deps(variants: &[&(ParsedHomeRecord, String)]) -> Box<[EventId]> {
         common.retain(|dep| variant.deps.binary_search(dep).is_ok());
     }
     common.into_boxed_slice()
-}
-
-fn order_settled(settled: &mut BTreeMap<EventId, SettledRecord>) -> Vec<EventId> {
-    let mut ordered = kahn_pass(settled);
-    let placed: BTreeSet<EventId> = ordered.iter().copied().collect();
-    let cyclic_stand_ins: Vec<EventId> = settled
-        .values()
-        .filter(|rec| matches!(rec, SettledRecord::StandIn { .. }))
-        .map(SettledRecord::id)
-        .filter(|id| !placed.contains(id) && !reaches_missing_dep(*id, settled))
-        .collect();
-    if !cyclic_stand_ins.is_empty() {
-        for id in cyclic_stand_ins {
-            if let Some(SettledRecord::StandIn { deps, .. }) = settled.get_mut(&id) {
-                *deps = Box::new([]);
-            }
-        }
-        ordered = kahn_pass(settled);
-    }
-    ordered
-}
-
-fn reaches_missing_dep(start: EventId, settled: &BTreeMap<EventId, SettledRecord>) -> bool {
-    let mut visited = BTreeSet::new();
-    let mut stack = vec![start];
-    while let Some(id) = stack.pop() {
-        if !visited.insert(id) {
-            continue;
-        }
-        let Some(rec) = settled.get(&id) else {
-            return true;
-        };
-        for &dep in rec.deps() {
-            if !settled.contains_key(&dep) {
-                return true;
-            }
-            if !visited.contains(&dep) {
-                stack.push(dep);
-            }
-        }
-    }
-    false
-}
-
-fn kahn_pass(settled: &BTreeMap<EventId, SettledRecord>) -> Vec<EventId> {
-    let mut in_deg: BTreeMap<EventId, usize> = BTreeMap::new();
-    let mut dependents: BTreeMap<EventId, Vec<EventId>> = BTreeMap::new();
-    let mut ready: BinaryHeap<Reverse<EventId>> = BinaryHeap::new();
-
-    for (&id, rec) in settled {
-        let deps = rec.deps();
-        if deps.iter().any(|dep| !settled.contains_key(dep)) {
-            continue;
-        }
-        in_deg.insert(id, deps.len());
-        if deps.is_empty() {
-            ready.push(Reverse(id));
-        } else {
-            for &dep in deps {
-                dependents.entry(dep).or_default().push(id);
-            }
-        }
-    }
-
-    let mut ordered = Vec::with_capacity(in_deg.len());
-    while let Some(Reverse(id)) = ready.pop() {
-        ordered.push(id);
-        if let Some(children) = dependents.get(&id) {
-            for &child in children {
-                if let Some(deg) = in_deg.get_mut(&child) {
-                    *deg = deg.saturating_sub(1);
-                    if *deg == 0 {
-                        ready.push(Reverse(child));
-                    }
-                }
-            }
-        }
-    }
-    ordered
 }

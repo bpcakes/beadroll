@@ -1,3 +1,5 @@
+mod clock;
+
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
@@ -7,6 +9,8 @@ use sha2::{Digest as _, Sha256};
 use super::digest::{Digest128, StandInFlag, compute_ancestry_digest};
 use crate::id::{EventId, ReplicaId};
 use crate::order::position;
+pub(crate) use clock::{ClockScratch, ClockView, reached_in_clock};
+use clock::{connect_latest_reached, merge_clock, raise_clock};
 
 const POSITIONS_GROWTH: usize = 1 << 12;
 
@@ -72,33 +76,12 @@ pub struct PlacedEvent {
     pub kind: PlacedKind,
 }
 
-#[derive(Clone, Copy)]
-struct ClockView<'a> {
-    chains: &'a [BoardChainId],
-    positions: &'a [u32],
-}
-
-impl ClockView<'_> {
-    fn reached(self, chain: BoardChainId) -> Option<u32> {
-        let idx = self.chains.binary_search(&chain).ok()?;
-        self.positions.get(idx).copied()
-    }
-
-    fn entries(self) -> impl Iterator<Item = (BoardChainId, u32)> {
-        self.chains
-            .iter()
-            .copied()
-            .zip(self.positions.iter().copied())
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BoardAncestry {
     pub(crate) events: IndexMap<EventId, PlacedEvent>,
     pub(crate) sets: IndexSet<Box<[BoardChainId]>>,
     pub(crate) positions: Vec<u32>,
     pub(crate) chain_lengths: Vec<u32>,
-    pub(crate) last_chain: BTreeMap<ReplicaId, BoardChainId>,
     pub(crate) placed_frontier: Vec<EventId>,
 }
 
@@ -147,6 +130,9 @@ impl BoardAncestry {
         else {
             return false;
         };
+        if desc.chain == anc.chain {
+            return desc.pos > anc.pos;
+        }
         self.clock_view(desc)
             .reached(anc.chain)
             .is_some_and(|seen| seen >= anc.pos)
@@ -157,6 +143,34 @@ impl BoardAncestry {
             return self.events.contains_key(&descendant);
         }
         self.reaches(descendant, ancestor)
+    }
+
+    pub(crate) fn reaches_any_chain_pos(
+        &self,
+        descendant: EventId,
+        min_by_chain: &BTreeMap<BoardChainId, u32>,
+    ) -> bool {
+        let Some(desc) = self.events.get(&descendant) else {
+            return false;
+        };
+        if min_by_chain
+            .get(&desc.chain)
+            .is_some_and(|&min_pos| desc.pos > min_pos)
+        {
+            return true;
+        }
+        let view = self.clock_view(desc);
+        if view.chains.len() <= min_by_chain.len() {
+            view.entries().any(|(chain, seen)| {
+                min_by_chain
+                    .get(&chain)
+                    .is_some_and(|&min_pos| seen >= min_pos)
+            })
+        } else {
+            min_by_chain
+                .iter()
+                .any(|(&chain, &min_pos)| view.reached(chain).is_some_and(|seen| seen >= min_pos))
+        }
     }
 
     pub fn poset_order(&self, nodes: &[EventId]) -> Vec<EventId> {
@@ -171,15 +185,42 @@ impl BoardAncestry {
             return indexed.into_iter().map(|(_, id)| id).collect();
         }
 
+        // Sparse chain-cover reduction: every chain is a causal path, so connecting
+        // each node to the latest reached node on each chain preserves the exact
+        // transitive poset with at most min(|clock|, |chains|) in-edges per node.
+        let mut by_chain: BTreeMap<BoardChainId, Vec<(u32, usize)>> = BTreeMap::new();
+        for (idx, &(_, id)) in indexed.iter().enumerate() {
+            if let Some(node) = self.events.get(&id) {
+                by_chain
+                    .entry(node.chain)
+                    .or_default()
+                    .push((node.pos, idx));
+            }
+        }
+
         let mut in_deg = vec![0usize; count];
         let mut out: Vec<Vec<usize>> = vec![Vec::new(); count];
-        for i in 0..count {
-            let anc = indexed[i].1;
-            for j in (i + 1)..count {
-                let desc = indexed[j].1;
-                if self.reaches(desc, anc) {
-                    out[i].push(j);
-                    in_deg[j] += 1;
+        for (v_idx, &(_, v_id)) in indexed.iter().enumerate() {
+            let Some(v_node) = self.events.get(&v_id) else {
+                continue;
+            };
+            if v_node.pos > 0
+                && let Some(list) = by_chain.get(&v_node.chain)
+            {
+                connect_latest_reached(list, v_node.pos - 1, v_idx, &mut out, &mut in_deg);
+            }
+            let view = self.clock_view(v_node);
+            if view.chains.len() <= by_chain.len() {
+                for (chain, seen_pos) in view.entries() {
+                    if let Some(list) = by_chain.get(&chain) {
+                        connect_latest_reached(list, seen_pos, v_idx, &mut out, &mut in_deg);
+                    }
+                }
+            } else {
+                for (&chain, list) in &by_chain {
+                    if let Some(seen_pos) = view.reached(chain) {
+                        connect_latest_reached(list, seen_pos, v_idx, &mut out, &mut in_deg);
+                    }
                 }
             }
         }
@@ -210,6 +251,18 @@ impl BoardAncestry {
         }
     }
 
+    pub(crate) fn gather_full_clock(&self, deps: &[EventId], scratch: &mut ClockScratch) {
+        scratch.clock.clear();
+        for &dep_id in deps {
+            let Some(dep) = self.events.get(&dep_id) else {
+                continue;
+            };
+            let dep_view = self.clock_view(dep);
+            merge_clock(&mut scratch.clock, dep_view, &mut scratch.spare);
+            raise_clock(&mut scratch.clock, dep.chain, dep.pos);
+        }
+    }
+
     pub(crate) fn place_event(
         &mut self,
         id: EventId,
@@ -221,17 +274,18 @@ impl BoardAncestry {
     ) {
         scratch.clock.clear();
         let mut dep_digests = Vec::with_capacity(deps.len());
-        let mut dep_sets = Vec::with_capacity(deps.len());
+        let mut dep_clocks = Vec::with_capacity(deps.len());
         for &dep_id in &deps {
             let Some(dep) = self.events.get(&dep_id) else {
                 continue;
             };
             dep_digests.push(dep.ancestry_digest);
-            dep_sets.push(dep.clock_set);
+            dep_clocks.push((dep.clock_set, dep.clock_start));
             let dep_view = self.clock_view(dep);
             merge_clock(&mut scratch.clock, dep_view, &mut scratch.spare);
             raise_clock(&mut scratch.clock, dep.chain, dep.pos);
         }
+        dep_digests.sort_unstable();
 
         let stand_in_flag = if kind == PlacedKind::StandIn {
             StandInFlag::StandIn
@@ -240,8 +294,18 @@ impl BoardAncestry {
         };
         let ancestry_digest = compute_ancestry_digest(&content_digest, &dep_digests, stand_in_flag);
 
-        let (clock_set, clock_start) = self.store_clock(&scratch.clock, &dep_sets);
-        let (chain, pos) = self.assign_chain(&scratch.clock, replica, kind);
+        let (chain, pos) = self.assign_chain(
+            &scratch.clock,
+            replica,
+            &mut scratch.last_chain,
+            &mut scratch.chain_owners,
+        );
+        // Strip own chain so linear runs along a chain share their predecessor's exact
+        // off-chain clock slice without duplicating positions.
+        if let Ok(idx) = scratch.clock.binary_search_by_key(&chain, |(c, _)| *c) {
+            scratch.clock.remove(idx);
+        }
+        let (clock_set, clock_start) = self.store_clock(&scratch.clock, &dep_clocks);
 
         self.events.insert(
             id,
@@ -258,7 +322,7 @@ impl BoardAncestry {
         );
     }
 
-    pub(crate) fn finalize_frontier(&mut self) {
+    pub(crate) fn expected_frontier(&self) -> Vec<EventId> {
         let count = self.events.len();
         let mut has_dependent = vec![false; count];
         for node in self.events.values() {
@@ -277,7 +341,11 @@ impl BoardAncestry {
             .filter_map(|(idx, &id)| (!has_dependent[idx]).then_some(id))
             .collect();
         frontier.sort_unstable();
-        self.placed_frontier = frontier;
+        frontier
+    }
+
+    pub(crate) fn finalize_frontier(&mut self) {
+        self.placed_frontier = self.expected_frontier();
     }
 
     pub(crate) fn compute_history_digest(&self, sorted_pending: &[EventId]) -> Digest128 {
@@ -300,7 +368,7 @@ impl BoardAncestry {
         Digest128::from_bytes(truncated)
     }
 
-    fn clock_view(&self, node: &PlacedEvent) -> ClockView<'_> {
+    pub(crate) fn clock_view(&self, node: &PlacedEvent) -> ClockView<'_> {
         let chains = self
             .sets
             .get_index(node.clock_set.index())
@@ -318,14 +386,31 @@ impl BoardAncestry {
     fn store_clock(
         &mut self,
         clock: &[(BoardChainId, u32)],
-        dep_sets: &[BoardSetId],
+        dep_clocks: &[(BoardSetId, usize)],
     ) -> (BoardSetId, usize) {
         if clock.is_empty() {
             let (idx, _) = self.sets.insert_full(Box::new([]));
             return (BoardSetId::from_index(idx), 0);
         }
+        for &(set_id, start) in dep_clocks {
+            let Some(chains) = self.sets.get_index(set_id.index()) else {
+                continue;
+            };
+            let end = start.saturating_add(chains.len());
+            let Some(positions) = self.positions.get(start..end) else {
+                continue;
+            };
+            if chains
+                .iter()
+                .copied()
+                .zip(positions.iter().copied())
+                .eq(clock.iter().copied())
+            {
+                return (set_id, start);
+            }
+        }
         let chains_iter = clock.iter().map(|(c, _)| *c);
-        let reused_set = dep_sets.iter().copied().find(|set_id| {
+        let reused_set = dep_clocks.iter().map(|&(set_id, _)| set_id).find(|set_id| {
             self.sets
                 .get_index(set_id.index())
                 .is_some_and(|existing| existing.iter().copied().eq(chains_iter.clone()))
@@ -347,22 +432,39 @@ impl BoardAncestry {
         &mut self,
         clock: &[(BoardChainId, u32)],
         replica: Option<ReplicaId>,
-        kind: PlacedKind,
+        last_chain: &mut BTreeMap<ReplicaId, BoardChainId>,
+        chain_owners: &mut Vec<Option<ReplicaId>>,
     ) -> (BoardChainId, u32) {
-        if kind != PlacedKind::StandIn
-            && let Some(rep) = replica
-            && let Some(&chain) = self.last_chain.get(&rep)
-            && self.extends(clock, chain)
-            && let Some(length) = self.chain_lengths.get_mut(chain.index())
-        {
-            let pos = *length;
-            *length = length.saturating_add(1);
-            return (chain, pos);
+        if let Some(rep) = replica {
+            let reusable = last_chain
+                .get(&rep)
+                .copied()
+                .filter(|&c| self.extends(clock, c))
+                .or_else(|| {
+                    clock.iter().map(|&(c, _)| c).find(|&c| {
+                        chain_owners.get(c.index()) == Some(&Some(rep)) && self.extends(clock, c)
+                    })
+                })
+                .or_else(|| {
+                    clock.iter().map(|&(c, _)| c).find(|&c| {
+                        chain_owners.get(c.index()).is_some_and(Option::is_some)
+                            && self.extends(clock, c)
+                    })
+                });
+            if let Some(chain) = reusable
+                && let Some(length) = self.chain_lengths.get_mut(chain.index())
+            {
+                let pos = *length;
+                *length = length.saturating_add(1);
+                last_chain.insert(rep, chain);
+                return (chain, pos);
+            }
         }
         let chain = BoardChainId::from_index(self.chain_lengths.len());
         self.chain_lengths.push(1);
+        chain_owners.push(replica);
         if let Some(rep) = replica {
-            self.last_chain.insert(rep, chain);
+            last_chain.insert(rep, chain);
         }
         (chain, 0)
     }
@@ -376,66 +478,9 @@ impl BoardAncestry {
     pub(crate) fn chain_count(&self) -> usize {
         self.chain_lengths.len()
     }
-}
 
-#[derive(Default)]
-pub(crate) struct ClockScratch {
-    clock: Vec<(BoardChainId, u32)>,
-    spare: Vec<(BoardChainId, u32)>,
-}
-
-fn reached_in_clock(clock: &[(BoardChainId, u32)], chain: BoardChainId) -> Option<u32> {
-    clock
-        .binary_search_by_key(&chain, |(c, _)| *c)
-        .ok()
-        .and_then(|idx| clock.get(idx))
-        .map(|(_, pos)| *pos)
-}
-
-fn merge_clock(
-    clock: &mut Vec<(BoardChainId, u32)>,
-    other: ClockView<'_>,
-    spare: &mut Vec<(BoardChainId, u32)>,
-) {
-    spare.clear();
-    let (mut mine, mut theirs) = (clock.iter().copied().peekable(), other.entries().peekable());
-    loop {
-        let next = match (mine.peek(), theirs.peek()) {
-            (Some(a), Some(b)) if a.0 == b.0 => {
-                let entry = (a.0, a.1.max(b.1));
-                mine.next();
-                theirs.next();
-                entry
-            }
-            (Some(a), Some(b)) if a.0 < b.0 => {
-                let entry = *a;
-                mine.next();
-                entry
-            }
-            (_, Some(b)) => {
-                let entry = *b;
-                theirs.next();
-                entry
-            }
-            (Some(a), None) => {
-                let entry = *a;
-                mine.next();
-                entry
-            }
-            (None, None) => break,
-        };
-        spare.push(next);
-    }
-    std::mem::swap(clock, spare);
-}
-
-fn raise_clock(clock: &mut Vec<(BoardChainId, u32)>, chain: BoardChainId, pos: u32) {
-    match clock.binary_search_by_key(&chain, |(c, _)| *c) {
-        Ok(idx) => {
-            if let Some(slot) = clock.get_mut(idx) {
-                slot.1 = slot.1.max(pos);
-            }
-        }
-        Err(idx) => clock.insert(idx, (chain, pos)),
+    #[cfg(test)]
+    pub(crate) fn positions_len(&self) -> usize {
+        self.positions.len()
     }
 }
