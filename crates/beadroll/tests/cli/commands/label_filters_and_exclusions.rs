@@ -1,5 +1,6 @@
-use beadroll_test_support::{Json, Machine, git, json, json_find, json_ids, json_line, parse_json};
+use beadroll_test_support::{Json, Machine, json, json_find, json_ids, json_line, parse_json};
 
+use super::claims_git::merge_no_ff;
 use super::fixtures::local_tracker;
 
 fn sorted(mut ids: Vec<String>) -> Vec<String> {
@@ -342,22 +343,11 @@ fn claim_next_reports_both_landed_and_config_excluded_when_nothing_unexcluded_is
     let landed = a.create_with("Already landed task", &["-p", "1"]);
     let waiting = a.create_with("Waiting task", &["-p", "0", "-l", "waiting:owner"]);
 
-    git(["checkout", "-q", "-b", "feat/landed"], Some(a.checkout()));
+    a.git(&["checkout", "-q", "-b", "feat/landed"]);
     a.bead(["claim", &landed]);
     super::fixtures::empty_commit(a.checkout(), "landed commit");
     a.bead(["release", &landed, "-r", "done"]);
-    git(["checkout", "-q", "main"], Some(a.checkout()));
-    git(
-        [
-            "merge",
-            "-q",
-            "--no-ff",
-            "-m",
-            "merge landed",
-            "feat/landed",
-        ],
-        Some(a.checkout()),
-    );
+    merge_no_ff(&a, "feat/landed");
 
     write_config(&a, &json!({ "ready_exclude_labels": ["waiting:*"] }));
 
