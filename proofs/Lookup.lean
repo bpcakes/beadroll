@@ -69,7 +69,7 @@ theorem slot_lt (recent : Slots) (key atIndex : Nat) (bound : recent.next < 8) :
   · exact bound
   · exact Nat.mod_lt _ (by decide)
 
--- Stop predicting positions when misses outnumber hits by eight.
+-- A miss raises the score, a hit lowers it toward zero, and eight stops prediction.
 -- Whether or when a prediction is tried has no effect on row contents.
 def adjust (misses prior : Nat) (found : Option Nat) : Nat :=
   if found == some prior then misses - 1 else misses + 1
@@ -105,8 +105,9 @@ def scan (recent : Slots) (misses : Nat) (starts items : Array Nat) : List Row �
   | (id, deps) :: rest =>
     if misses < 8 then
       let hint := remember recent (writer id) starts.size
+      let size := items.size
       let next := row keys idx misses hint.1 items deps
-      scan hint.2 next.2 (starts.push items.size) next.1 rest
+      scan hint.2 next.2 (starts.push size) next.1 rest
     else
       ((id, deps) :: rest).foldl (append keys idx) ⟨starts, items⟩
 
