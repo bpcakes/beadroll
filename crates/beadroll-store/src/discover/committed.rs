@@ -1,4 +1,4 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 
 use beadroll_core::configuration::Configuration;
 use beadroll_git::{
@@ -44,7 +44,7 @@ pub(super) fn committed_config(
 ) -> Result<Configuration, Error> {
     let proc = answer?;
     if no_lazy_fetch(settings) {
-        if proc.killed() {
+        if proc.killed() || is_corruption_stderr(&proc.stderr) {
             return Err(Error::Git(proc.failed(&[OsStr::new("cat-file")])));
         }
         if !proc.success() {
@@ -72,15 +72,28 @@ pub(super) fn committed_config(
             }
             continue;
         }
-        if no_lazy_fetch(settings) && committed_blob_present_in_tree(settings, name)? {
-            return missing_committed_blob(settings, name);
+        if no_lazy_fetch(settings)
+            && let Some(blob_oid) = committed_blob_in_tree(settings, name)?
+        {
+            let git = with_offline_c_locale(&settings.git)?;
+            if !object_present_locally(&git, &blob_oid)? {
+                return missing_committed_blob(settings, name);
+            }
+            return Err(Error::Git(proc.failed(&[OsStr::new("cat-file")])));
         }
     }
     Ok(Configuration::default())
 }
 
-fn committed_blob_present_in_tree(settings: &Settings, name: &str) -> Result<bool, Error> {
-    let git = with_c_locale(&settings.git)?;
+fn with_offline_c_locale(git: &Env) -> Result<Env, Error> {
+    let c_git = with_c_locale(git)?;
+    let mut vars = c_git.vars().clone();
+    vars.insert(OsString::from("GIT_ALLOW_PROTOCOL"), OsString::new());
+    Ok(c_git.with_vars(vars)?)
+}
+
+fn committed_blob_in_tree(settings: &Settings, name: &str) -> Result<Option<Oid>, Error> {
+    let git = with_offline_c_locale(&settings.git)?;
     let ls = git
         .git([
             "--no-lazy-fetch",
@@ -95,10 +108,10 @@ fn committed_blob_present_in_tree(settings: &Settings, name: &str) -> Result<boo
         return Err(Error::Git(ls.failed(&[OsStr::new("ls-tree")])));
     }
     if ls.success() {
-        return Ok(parse_ls_tree_blob(&ls.stdout).is_some());
+        return Ok(parse_ls_tree_blob(&ls.stdout));
     }
     if is_absent_tree_stderr(&ls.stderr) {
-        return Ok(false);
+        return Ok(None);
     }
     Err(Error::Git(ls.failed(&[OsStr::new("ls-tree")])))
 }
@@ -175,7 +188,7 @@ fn is_git_truthy(raw: &[u8]) -> bool {
 }
 
 fn offline_committed_config(settings: &Settings) -> Result<Configuration, Error> {
-    let git = with_c_locale(&settings.git)?;
+    let git = with_offline_c_locale(&settings.git)?;
     for name in COMMITTED_REFS {
         let tree_out = git
             .git([
@@ -262,40 +275,50 @@ fn is_absent_tree_stderr(stderr: &[u8]) -> bool {
     if is_corruption_stderr(stderr) {
         return false;
     }
-    if is_missing_object_stderr(stderr) {
-        return true;
-    }
     let text = String::from_utf8_lossy(stderr);
-    text.lines().any(|line| {
+    let mut saw_absent = false;
+    for line in text.lines() {
         if !is_diagnostic_line(line) {
-            return false;
+            continue;
         }
         let lower = line.trim_start().to_ascii_lowercase();
-        lower.contains("not a valid object name")
+        let expected = lower.contains("not a valid object name")
             || lower.contains("not a tree object")
             || lower.contains("unable to read tree")
             || lower.contains("bad object")
-    })
+            || is_missing_object_stderr(line.as_bytes());
+        if expected {
+            saw_absent = true;
+        } else {
+            return false;
+        }
+    }
+    saw_absent
 }
 
 fn is_absent_ref_stderr(stderr: &[u8]) -> bool {
     if is_corruption_stderr(stderr) {
         return false;
     }
-    if is_missing_object_stderr(stderr) {
-        return true;
-    }
     let text = String::from_utf8_lossy(stderr);
-    text.lines().any(|line| {
+    let mut saw_absent = false;
+    for line in text.lines() {
         if !is_diagnostic_line(line) {
-            return false;
+            continue;
         }
         let lower = line.trim_start().to_ascii_lowercase();
-        lower.contains("bad revision")
+        let expected = lower.contains("bad revision")
             || lower.contains("unknown revision")
             || lower.contains("ambiguous argument")
             || lower.contains("bad object")
-    })
+            || is_missing_object_stderr(line.as_bytes());
+        if expected {
+            saw_absent = true;
+        } else {
+            return false;
+        }
+    }
+    saw_absent
 }
 
 fn parse_ls_tree_blob(stdout: &[u8]) -> Option<Oid> {
@@ -357,9 +380,15 @@ mod tests {
         assert!(!is_absent_tree_stderr(
             b"error: bad object header\nfatal: not a tree object\n"
         ));
+        assert!(!is_absent_tree_stderr(
+            b"error: object directory /missing/objects does not exist\nfatal: not a tree object\n"
+        ));
         assert!(is_absent_ref_stderr(
             b"fatal: bad revision 'refs/remotes/origin/HEAD'\n"
         ));
         assert!(!is_absent_ref_stderr(b"fatal: unable to read config\n"));
+        assert!(!is_absent_ref_stderr(
+            b"error: object directory /missing/objects does not exist\nfatal: bad revision 'HEAD'\n"
+        ));
     }
 }

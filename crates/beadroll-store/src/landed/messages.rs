@@ -3,7 +3,10 @@ use std::ffi::OsStr;
 
 use beadroll_git::{Env, Oid, Output};
 
-use super::plumbing::{WalkCompleteness, is_corruption_stderr, is_missing_object_stderr};
+use super::plumbing::{
+    WalkCompleteness, all_diagnostics_are_missing_object, is_corruption_stderr,
+    is_missing_object_stderr,
+};
 use super::{DefaultBranch, FIRST_PARENT_WINDOW, NO_FETCH_PRINT};
 use crate::error::Error;
 use crate::place::{lines, with_c_locale};
@@ -136,7 +139,7 @@ fn is_shallow_checked(git: &Env) -> Result<bool, Error> {
 
 fn is_missing_failure(out: &Output, parsed: &ParsedMessages) -> bool {
     !out.killed()
-        && !is_corruption_stderr(&out.stderr)
+        && all_diagnostics_are_missing_object(&out.stderr)
         && (parsed.missing == MissingEvidence::SawMissingMarker
             || is_missing_object_stderr(&out.stderr))
 }
@@ -427,5 +430,23 @@ mod tests {
         ];
         assert_eq!(dropped_max_seconds(&dropped[..2]), Some(500));
         assert_eq!(dropped_max_seconds(&dropped), None);
+
+        let with_marker = ParsedMessages {
+            commits: Vec::new(),
+            missing: MissingEvidence::SawMissingMarker,
+            integrity: RecordIntegrity::Clean,
+        };
+        let fatal_oom = Output {
+            ended: beadroll_git::Ended::Exit(128),
+            stdout: Vec::new(),
+            stderr: b"fatal: Out of memory, malloc failed\n".to_vec(),
+        };
+        assert!(!is_missing_failure(&fatal_oom, &with_marker));
+        let quiet_missing = Output {
+            ended: beadroll_git::Ended::Exit(128),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        };
+        assert!(is_missing_failure(&quiet_missing, &with_marker));
     }
 }

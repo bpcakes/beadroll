@@ -119,11 +119,13 @@ fn check_ref_probe(
     let broken_candidate = candidate.is_some_and(|name| {
         let needle = format!("ignoring broken ref {name}").to_ascii_lowercase();
         stderr.lines().any(|line| {
-            let lower = line.trim_start().to_ascii_lowercase();
+            let lower = line.trim().to_ascii_lowercase();
             (lower.starts_with("warning:")
                 || lower.starts_with("error:")
                 || lower.starts_with("fatal:"))
-                && lower.contains(&needle)
+                && lower
+                    .strip_suffix(&needle)
+                    .is_some_and(|prefix| prefix.ends_with(' ') || prefix.ends_with(':'))
         })
     });
     if broken_candidate {
@@ -438,6 +440,19 @@ mod tests {
                 DefaultRefProbe::PropagateErrors
             )
             .is_err()
+        );
+        let sibling_broken = make(
+            Ended::Exit(0),
+            b"warning: ignoring broken ref refs/heads/main-backup\n",
+        );
+        assert!(
+            check_ref_probe(
+                &sibling_broken,
+                "rev-parse",
+                Some("refs/heads/main"),
+                DefaultRefProbe::PropagateErrors
+            )
+            .is_ok()
         );
         let absent_repo = make(Ended::Exit(128), b"fatal: not a git repository\n");
         assert!(

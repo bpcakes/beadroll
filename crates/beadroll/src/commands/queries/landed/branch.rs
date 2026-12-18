@@ -28,7 +28,7 @@ fn split_quoted_branch(rest: &str) -> Option<&str> {
     for (at, _) in rest.match_indices('\'') {
         let branch = &rest[..at];
         let tail = &rest[at + 1..];
-        if is_valid_git_ref_name(branch) && is_valid_merge_tail(tail) {
+        if is_valid_merge_tail(tail) && is_valid_git_ref_name(branch) {
             return Some(branch);
         }
     }

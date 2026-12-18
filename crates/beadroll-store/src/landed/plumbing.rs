@@ -39,6 +39,7 @@ pub(crate) fn is_corruption_stderr(stderr: &[u8]) -> bool {
             || lower.contains("not a commit")
             || lower.contains("unknown object type")
             || lower.contains("object file")
+            || lower.contains("object directory")
             || lower.contains("bad object header")
             || lower.contains("unable to unpack")
             || lower.contains("garbage at end of loose object")
@@ -58,25 +59,48 @@ pub(crate) fn is_corruption_stderr(stderr: &[u8]) -> bool {
     })
 }
 
+fn is_missing_object_line(line: &str) -> bool {
+    if !is_diagnostic_line(line) {
+        return false;
+    }
+    let lower = line.trim_start().to_ascii_lowercase();
+    lower.contains("failed to traverse parents of commit")
+        || lower.contains("could not read ")
+        || lower.contains("cannot read commit object ")
+        || lower.contains("missing commit")
+        || lower.contains("missing object")
+        || lower.contains("promisor remote")
+        || lower.contains("lazy fetch")
+        || lower.contains("failed to fetch")
+}
+
 pub(crate) fn is_missing_object_stderr(stderr: &[u8]) -> bool {
     if is_corruption_stderr(stderr) {
         return false;
     }
     let text = String::from_utf8_lossy(stderr);
-    text.lines().any(|line| {
+    let mut saw_missing = false;
+    for line in text.lines() {
         if !is_diagnostic_line(line) {
+            continue;
+        }
+        if is_missing_object_line(line) {
+            saw_missing = true;
+        } else {
             return false;
         }
-        let lower = line.trim_start().to_ascii_lowercase();
-        lower.contains("failed to traverse parents of commit")
-            || lower.contains("could not read ")
-            || lower.contains("cannot read commit object ")
-            || lower.contains("missing commit")
-            || lower.contains("missing object")
-            || lower.contains("promisor remote")
-            || lower.contains("lazy fetch")
-            || lower.contains("failed to fetch")
-    })
+    }
+    saw_missing
+}
+
+pub(crate) fn all_diagnostics_are_missing_object(stderr: &[u8]) -> bool {
+    if is_corruption_stderr(stderr) {
+        return false;
+    }
+    let text = String::from_utf8_lossy(stderr);
+    text.lines()
+        .filter(|line| is_diagnostic_line(line))
+        .all(is_missing_object_line)
 }
 
 pub(crate) fn is_missing_oid_stderr(stderr: &[u8], oid: &Oid) -> bool {
@@ -88,18 +112,26 @@ pub(crate) fn is_missing_oid_stderr(stderr: &[u8], oid: &Oid) -> bool {
     let bad_object = format!("bad object {hex}");
     let could_not_read = format!("could not read {hex}");
     let cannot_read = format!("cannot read commit object {hex}");
-    text.lines().any(|line| {
+    let mut saw_missing = false;
+    for line in text.lines() {
         if !is_diagnostic_line(line) {
-            return false;
+            continue;
         }
         let lower = line.trim_start().to_ascii_lowercase();
-        lower.contains(&bad_object)
+        let matches = lower.contains(&bad_object)
             || lower.contains(&could_not_read)
             || lower.contains(&cannot_read)
-            || lower.contains("promisor remote")
-            || lower.contains("lazy fetch")
-            || lower.contains("failed to fetch")
-    })
+            || (lower.contains(hex)
+                && (lower.contains("promisor remote")
+                    || lower.contains("lazy fetch")
+                    || lower.contains("failed to fetch")));
+        if matches {
+            saw_missing = true;
+        } else {
+            return false;
+        }
+    }
+    saw_missing
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,7 +250,9 @@ fn known_local_commits_with(
         return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
     }
     if asked.len() == 1 {
-        return Ok(Some(HashSet::new()));
+        let known = HashSet::new();
+        reject_local_non_commit_tips(git, asked, &known)?;
+        return Ok(Some(known));
     }
     let mut known = HashSet::new();
     for oid in asked {
@@ -423,5 +457,16 @@ mod tests {
             format!("error: bad object header\nfatal: bad object {oid}\n").as_bytes(),
             &oid
         ));
+        assert!(!is_missing_oid_stderr(
+            format!("fatal: promisor remote failed for {other}\n").as_bytes(),
+            &oid
+        ));
+        assert!(!is_missing_object_stderr(
+            b"error: object directory /missing/objects does not exist\nerror: Could not read 0123456789012345678901234567890123456789\n"
+        ));
+        assert!(!all_diagnostics_are_missing_object(
+            b"fatal: out of memory\n"
+        ));
+        assert!(all_diagnostics_are_missing_object(b""));
     }
 }
