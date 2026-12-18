@@ -210,12 +210,24 @@ while IFS= read -r file; do
     cn=$((cn + 1))
     cp "$file" "$out/board_segment/cursor-$cn"
 done < "$scratch/board-cursors"
+read_le64() {
+    od -An -v -t u1 -j "$2" -N 8 "$1" | awk '
+        BEGIN { v = 0; m = 1 }
+        { for (i = 1; i <= NF; i++) { v += $i * m; m *= 256 } }
+        END { printf "%.0f\n", v }
+    '
+}
 sn=0
 find "$scratch/store-ba/.boards" -type f -name 'board-projection' | sort > "$scratch/board-snaps"
 while IFS= read -r file; do
     sn=$((sn + 1))
-    cp "$file" "$out/board_segment/snapshot-$sn"
+    made_len=$(read_le64 "$file" 24)
+    payload_len=$(read_le64 "$file" 32)
+    dd if="$file" of="$out/board_segment/snapshot-$sn" bs=1 skip=$((72 + made_len)) count="$payload_len" 2> /dev/null
+    magic=$(dd if="$out/board_segment/snapshot-$sn" bs=1 count=4 2> /dev/null)
+    [ "$magic" = "BRBD" ] || refuse "snapshot-$sn did not unwrap to BRBD payload"
 done < "$scratch/board-snaps"
+[ "$sn" -gt 0 ] || refuse "no board-projection snapshot cache was generated"
 
 n=0
 for export in "$@"; do

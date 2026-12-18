@@ -243,6 +243,8 @@ pub(crate) fn write_files(
     events_dir: &Path,
     files: &[BoardReplicaFile],
 ) -> Result<BoardLayout, Failure> {
+    std::fs::create_dir_all(events_dir)
+        .map_err(|error| Failure::io("cannot create", events_dir, &error))?;
     let mut layout = BoardLayout::default();
     for file in files {
         let folder = events_dir.join(file.replica.as_str());
@@ -262,11 +264,8 @@ pub(crate) fn write_files(
 }
 
 fn sorted_entries(dir: &Path) -> Result<Vec<PathBuf>, Failure> {
-    let listing = match std::fs::read_dir(dir) {
-        Ok(listing) => listing,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(Failure::io("cannot list", dir, &error)),
-    };
+    let listing =
+        std::fs::read_dir(dir).map_err(|error| Failure::io("cannot list", dir, &error))?;
     let mut paths = Vec::new();
     for entry in listing {
         paths.push(

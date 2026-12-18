@@ -192,6 +192,11 @@ fn check(options: &Options) -> Result<(), Failure> {
             "--load and --load-board cannot be used together".into(),
         ));
     }
+    if options.load_board.is_some() && (measured || !options.command.is_empty()) {
+        return Err(Failure::Usage(
+            "--load-board cannot be combined with a measurement or command".into(),
+        ));
+    }
     let merge = matches!(options.mode, Some(Mode::Merge(_)));
     let contend = matches!(options.mode, Some(Mode::Contend(_)));
     let sync = matches!(options.mode, Some(Mode::Sync(_)));

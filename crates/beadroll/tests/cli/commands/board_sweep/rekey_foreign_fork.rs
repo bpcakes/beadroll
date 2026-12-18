@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use beadroll_git::ObjectFormat;
 use beadroll_store::layout;
-use beadroll_test_support::{Machine, Sandbox, parse_json, path_text};
+use beadroll_test_support::{Machine, Sandbox, json_find, parse_json, path_text};
 
 use super::rekey_recovery::{open_event_line, read_binding_replica, rekey_dir_names, seg1_path};
 use super::{make_bare_remote, read_all_threads_canonical, rewrite_remote_replicas};
@@ -181,18 +181,56 @@ fn rekey_after_foreign_fork_preserves_surviving_causal_past_and_quarantines_vani
         "re-emitted event must preserve only surviving past without widening: {reemitted_ev:?}"
     );
 
-    // Vanished target reply was quarantined under events/<old_replica>/*.fork-*.
+    // Vanished target reply was written to the dedicated *-quarantined artifact, old canonical segment is gone.
     let old_dir = fix.store_a.join(layout::EVENTS).join(&fix.old_rep_a);
-    let quarantined_contents: String = std::fs::read_dir(&old_dir)
+    assert!(
+        !seg1_path(&fix.store_a, &fix.old_rep_a).exists(),
+        "old canonical segment should be retired after rekey cleanup"
+    );
+    let quarantine_files: Vec<PathBuf> = std::fs::read_dir(&old_dir)
         .unwrap()
         .filter_map(Result::ok)
-        .filter(|e| e.file_name().to_string_lossy().contains(".fork-"))
-        .map(|e| std::fs::read_to_string(e.path()).unwrap())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        quarantined_contents.contains("alice reply on doomed thread"),
-        "expected vanished target reply in *.fork-*: {quarantined_contents}"
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains(".fork-") && name.ends_with("-quarantined"))
+        })
+        .collect();
+    assert_eq!(
+        quarantine_files.len(),
+        1,
+        "expected dedicated -quarantined artifact in {old_dir:?}, got {quarantine_files:?}"
+    );
+    let quarantined_raw = std::fs::read_to_string(&quarantine_files[0]).unwrap();
+    let quarantined_lines: Vec<&str> = quarantined_raw.lines().collect();
+    assert_eq!(
+        quarantined_lines.len(),
+        1,
+        "expected exactly one quarantined event: {quarantined_raw}"
+    );
+    let quarantined_ev = parse_json(quarantined_lines[0]).unwrap();
+    assert_eq!(
+        quarantined_ev["data"]["body"].as_str(),
+        Some("alice reply on doomed thread"),
+        "unexpected quarantined event: {quarantined_ev:?}"
+    );
+    assert!(!quarantined_raw.contains("alice reply on surviving t1"));
+
+    let doctor_a = fix
+        .a
+        .cmd(["board", "doctor", "--board", "team"])
+        .cwd(&fix.cwd)
+        .expect_json();
+    assert_eq!(
+        json_find(&doctor_a["checks"], "name", "pending")["status"].as_str(),
+        Some("ok"),
+        "expected zero stranded pending events after rekey: {doctor_a:?}"
+    );
+    assert_eq!(
+        json_find(&doctor_a["checks"], "name", "chain")["status"].as_str(),
+        Some("ok"),
+        "expected intact chain after rekey: {doctor_a:?}"
     );
 
     fix.b.cmd(["board", "sync"]).cwd(&fix.cwd).expect_json();

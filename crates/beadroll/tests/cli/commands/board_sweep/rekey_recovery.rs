@@ -233,19 +233,27 @@ fn assert_rekey_recovered(
                 .collect::<Vec<_>>()
         })
         .collect();
-    for expected in [
+    let mut expected = vec![
         "shared root thread",
         "remote colliding event",
         "offline post after rejoin",
         "offline reply after rejoin",
-    ] {
-        let count = bodies
-            .iter()
-            .filter(|body| body.as_str() == expected)
-            .count();
+    ];
+    match fault {
+        RekeyFault::BeforeCommitCrash => expected.push("post after uncommitted crash"),
+        RekeyFault::AfterCommitCrash | RekeyFault::AfterPromoteSegmentsCrash => {
+            expected.push("post after committed crash");
+        }
+        RekeyFault::AfterCommitError
+        | RekeyFault::BeforeCleanupCrash
+        | RekeyFault::AfterRetireStageCrash
+        | RekeyFault::MidCleanupCrash => {}
+    }
+    for marker in expected {
+        let count = bodies.iter().filter(|body| body.as_str() == marker).count();
         assert_eq!(
             count, 1,
-            "{fault:?}: expected 1x {expected:?}, got {bodies:?}"
+            "{fault:?}: expected 1x {marker:?}, got {bodies:?}"
         );
     }
 }
@@ -407,10 +415,14 @@ fn leave_forget_rejoin_offline_collision_and_all_rekey_crash_failpoints_recover(
         .assert_exit(1)
         .assert_error_code("JOURNAL_FORK");
 
+    let home_a_snap = fix.root.join("home-a-snap");
     let home_b_snap = fix.root.join("home-b-snap");
+    copy_dir_recursive(fix.a.home(), &home_a_snap);
     copy_dir_recursive(fix.b.home(), &home_b_snap);
 
     for fault in RekeyFault::ALL {
+        std::fs::remove_dir_all(fix.a.home()).unwrap();
+        copy_dir_recursive(&home_a_snap, fix.a.home());
         std::fs::remove_dir_all(fix.b.home()).unwrap();
         copy_dir_recursive(&home_b_snap, fix.b.home());
         run_remote_git(
@@ -433,14 +445,20 @@ fn leave_forget_rejoin_offline_collision_and_all_rekey_crash_failpoints_recover(
             &fix.colliding_replica,
             fault,
         );
+        let peer_sync = fix
+            .a
+            .cmd(["board", "sync", "--board", "team"])
+            .cwd(&fix.cwd)
+            .expect_json();
+        assert_eq!(
+            peer_sync["publication"].as_str(),
+            Some("confirmed"),
+            "{fault:?}: peer sync failed: {peer_sync:?}"
+        );
+        assert_eq!(
+            read_all_threads_canonical(&fix.a, &fix.cwd),
+            read_all_threads_canonical(&fix.b, &fix.cwd),
+            "{fault:?}: independent peer state diverged after recovery"
+        );
     }
-
-    fix.a
-        .cmd(["board", "sync", "--board", "team"])
-        .cwd(&fix.cwd)
-        .expect_json();
-    assert_eq!(
-        read_all_threads_canonical(&fix.a, &fix.cwd),
-        read_all_threads_canonical(&fix.b, &fix.cwd)
-    );
 }

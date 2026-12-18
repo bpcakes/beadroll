@@ -124,9 +124,14 @@ pub(super) fn rewrite_remote_replicas(remote: &Path, replicas: &[(&str, &[u8])])
 
 pub(super) fn read_all_threads_canonical(machine: &Machine, cwd: &Path) -> Vec<(String, Json)> {
     let list = machine
-        .cmd(["board", "read", "--all", "--local"])
+        .cmd(["board", "read", "--all", "--local", "--limit", "0"])
         .cwd(cwd)
         .expect_json();
+    assert_eq!(
+        list["has_more"],
+        Json::Bool(false),
+        "expected full thread listing with --limit 0: {list:?}"
+    );
     let mut rows = Vec::new();
     for thread in list["threads"].as_array().unwrap() {
         let uid = thread["uid"].as_str().unwrap().to_owned();
@@ -136,6 +141,11 @@ pub(super) fn read_all_threads_canonical(machine: &Machine, cwd: &Path) -> Vec<(
             .expect_json();
         rows.push((uid, detail["thread"].clone()));
     }
+    assert_eq!(
+        rows.len() as i64,
+        list["total"].as_i64().unwrap(),
+        "thread count mismatch in {list:?}"
+    );
     rows.sort_by(|a, b| a.0.cmp(&b.0));
     rows
 }
@@ -285,6 +295,9 @@ fn verify_vertical_slice_mutations_and_convergence(
     a.cmd(["board", "retract", carol_mid, "--undo", "--as", "carol"])
         .cwd(cwd_a)
         .expect_json();
+    let restored_view = b.cmd(["board", "read", tid]).cwd(cwd_b).expect_json();
+    let restored_msg = json_find(&restored_view["thread"]["messages"], "id", carol_mid);
+    assert_eq!(restored_msg["retracted"], Json::Bool(false));
 
     // Concurrent offline writes on both machines followed by convergence syncs.
     let off_a = a

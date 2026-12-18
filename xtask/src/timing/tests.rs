@@ -180,6 +180,8 @@ fn board_takes_a_count_of_events_and_load_board_selects_its_mode() {
         &["--load", "dir", "--snapshot"],
         &["--load-board", "dir", "--snapshot", "--no-replay"],
         &["--load", "a", "--load-board", "b"],
+        &["--board", "40", "--load-board", "dir"],
+        &["--load-board", "dir", "--", "true"],
     ] {
         expect_usage(wrong);
     }

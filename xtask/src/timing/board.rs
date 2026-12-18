@@ -12,7 +12,7 @@ use super::world::profile;
 use crate::workspace::{Failure, json_string};
 
 const RUNS: usize = 7;
-const SNAPSHOT_FILE: &str = "board-projection";
+const SNAPSHOT_FILE: &str = "board-snapshot.brbd";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BoardLoadMode {
@@ -52,7 +52,7 @@ pub(crate) fn load_main(dir: &Path, mode: BoardLoadMode) -> Result<ExitCode, Fai
             );
         }
     }
-    println!("heap peak: {}", heap::peak());
+    println!("{} {}", memory::HEAP_PEAK, heap::peak());
     Ok(ExitCode::SUCCESS)
 }
 
@@ -76,8 +76,8 @@ fn measure_in_process(dir: &Path) -> Result<InProcessMetrics, Failure> {
         super::fastest_of(RUNS, || (), |()| history::load_journal(&events_dir))?;
     let (replay_seconds, projection) = super::fastest_of(
         RUNS,
-        || journal.clone(),
-        |trial| Ok::<BoardProjection, Failure>(trial.replay()),
+        || (),
+        |()| Ok::<BoardProjection, Failure>(journal.replay()),
     )?;
     let (cold_seconds, _) = super::fastest_of(
         RUNS,
@@ -237,6 +237,37 @@ mod tests {
             BoardLoadMode::Snapshot,
         ] {
             assert_eq!(load_main(dir.path(), mode).unwrap(), ExitCode::SUCCESS);
+        }
+    }
+
+    #[test]
+    fn zero_event_board_history_and_missing_load_dir_are_handled() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = history::generate(0).unwrap();
+        let layout = history::write_files(&dir.path().join("events"), &files).unwrap();
+        assert_eq!(layout.replicas, 0);
+        assert_eq!(layout.segments, 0);
+        assert_eq!(layout.bytes, 0);
+
+        let metrics = measure_in_process(dir.path()).unwrap();
+        assert_eq!(metrics.events, 0);
+        assert_eq!(metrics.threads, 0);
+        assert_eq!(metrics.messages, 0);
+        for mode in [
+            BoardLoadMode::JournalOnly,
+            BoardLoadMode::ColdReplay,
+            BoardLoadMode::Snapshot,
+        ] {
+            assert_eq!(load_main(dir.path(), mode).unwrap(), ExitCode::SUCCESS);
+        }
+
+        let missing = dir.path().join("does-not-exist");
+        for mode in [
+            BoardLoadMode::JournalOnly,
+            BoardLoadMode::ColdReplay,
+            BoardLoadMode::Snapshot,
+        ] {
+            assert!(load_main(&missing, mode).is_err(), "{mode:?} should fail");
         }
     }
 }

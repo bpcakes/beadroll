@@ -3,11 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use beadroll_core::board::{
-    BASELINE_WINDOW_MS, BOARD_MAX_EVENT_BYTES, BoardCaller, BoardCursor, BoardJournal,
-    BoardProjection, InboxLimit, InboxOptions, ValidatedCoverage, plan_board_inbox,
+    BASELINE_WINDOW_MS, BOARD_MAX_EVENT_BYTES, BOARD_PROJECTION_ENCODING, BoardCaller, BoardCursor,
+    BoardJournal, BoardProjection, InboxLimit, InboxOptions, ValidatedCoverage, plan_board_inbox,
 };
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::json::{self, Value};
+use beadroll_core::projection::sum as projection_sum;
 use beadroll_fuzz::{
     assert_antichain, assert_board_awaiting_matches_naive, assert_board_semantic_equal,
     naive_board_min_id_kahn, naive_board_strict_past, sorted_board_diagnostics,
@@ -180,16 +181,14 @@ fn check_ancestry_oracle(proj: &BoardProjection) {
         }
     }
 
-    let mut has_dependent = BTreeSet::new();
-    for &id in &ids {
-        if let Some(deps) = ancestry.deps_of(id) {
-            has_dependent.extend(deps.iter().copied());
-        }
+    let mut in_strict_past = BTreeSet::new();
+    for ancestors in past.values() {
+        in_strict_past.extend(ancestors.iter().copied());
     }
     let mut expected_frontier: Vec<EventId> = ids
         .iter()
         .copied()
-        .filter(|id| !has_dependent.contains(id))
+        .filter(|id| !in_strict_past.contains(id))
         .collect();
     expected_frontier.sort_unstable();
     assert_eq!(ancestry.placed_frontier(), expected_frontier.as_slice());
@@ -260,36 +259,42 @@ fn check_delivered_page(
     caller: &BoardCaller,
     items: &[beadroll_core::board::InboxItem],
     delivered_all: &mut BTreeSet<(EventId, EventId)>,
+    delivered_by_thread: &mut BTreeMap<EventId, Vec<EventId>>,
 ) {
     let ancestry = proj.ancestry();
-    let mut by_thread: BTreeMap<EventId, Vec<EventId>> = BTreeMap::new();
+    let overflow = has_overflow_digest(cursor);
+    let mut page_by_thread: BTreeMap<EventId, Vec<EventId>> = BTreeMap::new();
     for item in items {
         assert!(!caller.owns(&item.actor), "delivered own event");
         assert!(
             !proj.root_retracted(item.thread_uid),
             "delivered retracted thread"
         );
-        if !has_overflow_digest(cursor) {
+        if !overflow {
             assert!(
                 delivered_all.insert((item.thread_uid, item.event_id)),
                 "event {} re-delivered",
                 item.event_id
             );
-        }
-        by_thread
-            .entry(item.thread_uid)
-            .or_default()
-            .push(item.event_id);
-    }
-    for events in by_thread.values() {
-        for (i, &earlier) in events.iter().enumerate() {
-            for &later in &events[i + 1..] {
+            let prior = delivered_by_thread.entry(item.thread_uid).or_default();
+            for &earlier in prior.iter() {
                 assert!(
-                    !ancestry.reaches(earlier, later),
-                    "causal order violated: {earlier} reaches {later}"
+                    !ancestry.reaches(earlier, item.event_id),
+                    "cross-page causal order violated: {earlier} reaches {}",
+                    item.event_id
                 );
             }
+            prior.push(item.event_id);
         }
+        let page_events = page_by_thread.entry(item.thread_uid).or_default();
+        for &earlier in page_events.iter() {
+            assert!(
+                !ancestry.reaches(earlier, item.event_id),
+                "causal order violated: {earlier} reaches {}",
+                item.event_id
+            );
+        }
+        page_events.push(item.event_id);
     }
 }
 
@@ -324,9 +329,23 @@ fn check_cursor_for_caller(proj: &BoardProjection, caller: &BoardCaller, now_ms:
         body_budget_bytes: 256,
     };
     let mut delivered_all: BTreeSet<(EventId, EventId)> = BTreeSet::new();
+    let mut delivered_by_thread: BTreeMap<EventId, Vec<EventId>> = BTreeMap::new();
     for _ in 0..MAX_CURSOR_PAGES {
         let plan = plan_board_inbox("fuzz", proj, &cursor, caller, None, opts);
-        check_delivered_page(proj, &cursor, caller, &plan.items, &mut delivered_all);
+        if plan.has_more {
+            assert!(
+                !plan.items.is_empty(),
+                "inbox planner stalled with has_more=true and 0 items"
+            );
+        }
+        check_delivered_page(
+            proj,
+            &cursor,
+            caller,
+            &plan.items,
+            &mut delivered_all,
+            &mut delivered_by_thread,
+        );
         let delta = plan.deltas.get("fuzz").expect("board delta present");
         cursor.apply_delivery_delta(proj, caller, delta, now_ms);
         let reencoded = cursor.encode().expect("updated cursor encodes");
@@ -367,10 +386,24 @@ fn check_cursors(proj: &BoardProjection, data: &[u8]) {
     }
 }
 
-fuzz_target!(|data: &[u8]| {
+fn check_raw_snapshot_decode(data: &[u8]) {
     if let Ok(decoded_proj) = BoardProjection::decode(data) {
         check_snapshot_round_trip(&decoded_proj);
     }
+    // Also exercise payload parsing when libFuzzer mutates bytes inside a BRBD snapshot.
+    if data.len() >= 24 && &data[..4] == b"BRBD" {
+        let mut patched = data.to_vec();
+        patched[4..8].copy_from_slice(&BOARD_PROJECTION_ENCODING.to_le_bytes());
+        let sum = projection_sum(&patched[24..]);
+        patched[8..24].copy_from_slice(sum.as_bytes());
+        if let Ok(decoded_proj) = BoardProjection::decode(&patched) {
+            check_snapshot_round_trip(&decoded_proj);
+        }
+    }
+}
+
+fuzz_target!(|data: &[u8]| {
+    check_raw_snapshot_decode(data);
     if let Ok(decoded_cursor) = BoardCursor::decode(data) {
         let encoded = decoded_cursor.encode().expect("decoded cursor re-encodes");
         assert_eq!(

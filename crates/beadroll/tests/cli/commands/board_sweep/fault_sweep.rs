@@ -285,7 +285,7 @@ impl SweepEnv {
 }
 
 fn assert_fault_outcome(run: &Run, op: WriteOp, fault: FaultKind) {
-    match fault {
+    let expected_pub = match fault {
         FaultKind::PushBeforeCrash => {
             run.assert_exit(98);
             return;
@@ -294,13 +294,8 @@ fn assert_fault_outcome(run: &Run, op: WriteOp, fault: FaultKind) {
             run.assert_exit(99);
             return;
         }
-        _ => {}
-    }
-
-    let expected_pub = match fault {
         FaultKind::FetchUnreachable | FaultKind::PublishIo => "unconfirmed",
         FaultKind::PublishUnreachable | FaultKind::PushReplyFail => "unknown",
-        FaultKind::PushBeforeCrash | FaultKind::PushAfterOkCrash => return,
     };
 
     match op {
@@ -353,14 +348,26 @@ fn assert_body_present(machine: &Machine, cwd: &Path, marker: &str) {
     );
 }
 
-#[test]
-fn board_fault_sweep_recovers_all_injected_failures_across_post_reply_and_sync() {
+fn run_fault_sweep_for(op: WriteOp, name: &str) {
     let sandbox = crate::sandbox();
-    let mut env = SweepEnv::new(&sandbox, "board-fault-sweep");
-    for op in [WriteOp::Post, WriteOp::Reply, WriteOp::Sync] {
-        for fault in FaultKind::ALL {
-            env.run_case(op, fault);
-        }
+    let mut env = SweepEnv::new(&sandbox, name);
+    for fault in FaultKind::ALL {
+        env.run_case(op, fault);
     }
     env.assert_full_convergence();
+}
+
+#[test]
+fn board_fault_sweep_recovers_all_injected_failures_on_post() {
+    run_fault_sweep_for(WriteOp::Post, "board-fault-sweep-post");
+}
+
+#[test]
+fn board_fault_sweep_recovers_all_injected_failures_on_reply() {
+    run_fault_sweep_for(WriteOp::Reply, "board-fault-sweep-reply");
+}
+
+#[test]
+fn board_fault_sweep_recovers_all_injected_failures_on_sync() {
+    run_fault_sweep_for(WriteOp::Sync, "board-fault-sweep-sync");
 }
