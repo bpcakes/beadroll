@@ -176,10 +176,23 @@ fn run_command(
                      give -o FILE, and the answer is what was written there",
                 ));
             }
+            let settings = if command == WorkspaceCommand::Landed {
+                settings.without_lazy_fetch()?
+            } else {
+                settings
+            };
             let settings = with_tempdir(settings)?;
             let mut ws = find_workspace(&settings)?;
-            // Skipping an unreadable release could make a departed owner look current.
-            if command == WorkspaceCommand::Reclaim || ns.text("expect_owner").is_some() {
+            // Skipping an unreadable attempt could hide a departed owner, foreign claim, or external_ref.
+            if matches!(
+                command,
+                WorkspaceCommand::Reclaim
+                    | WorkspaceCommand::Duplicate
+                    | WorkspaceCommand::Supersede
+                    | WorkspaceCommand::Lint
+            ) || (command == WorkspaceCommand::Create && ns.flag("if_absent"))
+                || ns.text("expect_owner").is_some()
+            {
                 ws.require_readable_attempts();
             }
             let actor = actor(&settings, globals.actor.as_deref(), ns.spec.id)?;
@@ -364,20 +377,41 @@ fn dispatch(
         WorkspaceCommand::Update => commands::update(ctx, &update_args(ns)?)?,
         WorkspaceCommand::SetState => commands::set_state(ctx, &set_state_args(ns))?,
         WorkspaceCommand::Close => {
-            commands::transition(ctx, Transition::Close, &transition_args(ns)?)?
+            commands::transition(ctx, Transition::Close, &transition_args(ns, None)?)?
         }
+        WorkspaceCommand::Duplicate => commands::transition(
+            ctx,
+            Transition::Close,
+            &transition_args(ns, Some(commands::LinkKind::Duplicate))?,
+        )?,
+        WorkspaceCommand::Supersede => commands::transition(
+            ctx,
+            Transition::Close,
+            &transition_args(ns, Some(commands::LinkKind::Supersede))?,
+        )?,
         WorkspaceCommand::Reopen => {
-            commands::transition(ctx, Transition::Reopen, &transition_args(ns)?)?
+            commands::transition(ctx, Transition::Reopen, &transition_args(ns, None)?)?
         }
         WorkspaceCommand::Delete => {
-            commands::transition(ctx, Transition::Delete, &transition_args(ns)?)?
+            commands::transition(ctx, Transition::Delete, &transition_args(ns, None)?)?
         }
         WorkspaceCommand::Show => commands::show(ctx, &show_args(ns))?,
         WorkspaceCommand::Context => commands::context(ctx, &context_args(ns))?,
         WorkspaceCommand::List => commands::list(ctx, &list_args(ns))?,
+        WorkspaceCommand::Count => commands::count(ctx, &list_args(ns), ns.text("by"))?,
         WorkspaceCommand::Stale => {
             commands::stale(ctx, ns.int("days"), ctx.ws.settings.clock.real_ns())?
         }
+        WorkspaceCommand::Landed => commands::landed(
+            ctx,
+            ns.text("since"),
+            ns.int("limit"),
+            if ns.flag("match_short") {
+                commands::KeyMatch::IncludeShort
+            } else {
+                commands::KeyMatch::FullOnly
+            },
+        )?,
         WorkspaceCommand::Ready => commands::ready(ctx, &ready_args(ns))?,
         WorkspaceCommand::Blocked => commands::blocked(ctx, &blocked_args(ns))?,
         WorkspaceCommand::Tree => commands::tree(ctx, &tree_args(ns))?,

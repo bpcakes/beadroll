@@ -45,7 +45,8 @@ pub use journal::{
     write_attempt_file,
 };
 pub use landed::{
-    ClaimGitStatus, ClaimQuery, ClaimStatusReport, DefaultBranch, DefaultRefInfo, LandedCommit,
+    ClaimGitStatus, ClaimQuery, ClaimStatusReport, CommitMessage, DefaultBranch, DefaultRefInfo,
+    FIRST_PARENT_WINDOW, FirstParentHistory, HistoryBound, HistoryCompleteness, LandedCommit,
     PostMergeAhead, RefLocation,
 };
 pub use memo::{FileKey, Memo, memo_path};

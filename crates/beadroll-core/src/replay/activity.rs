@@ -26,6 +26,20 @@ impl<'a> Activity<'a> {
         id: EventId,
         place: Place,
     ) -> &str {
+        &self.slot(st, trace, id, place).label
+    }
+
+    pub(super) fn record_index(
+        &mut self,
+        st: &mut State,
+        trace: &'a Event,
+        id: EventId,
+        place: Place,
+    ) -> usize {
+        self.slot(st, trace, id, place).owner_at
+    }
+
+    fn slot(&mut self, st: &mut State, trace: &'a Event, id: EventId, place: Place) -> &Slot<'a> {
         let chain = match place {
             Place::Sequenced(chain, _) | Place::Linked(chain, _) => chain.index(),
             Place::Nowhere => 0,
@@ -33,12 +47,12 @@ impl<'a> Activity<'a> {
         let bucket = chain % self.recent.len();
         let row = &mut self.recent[bucket];
         let Some(slot) = row else {
-            return &row.insert(Slot::record(st, trace, id)).label;
+            return row.insert(Slot::record(st, trace, id));
         };
         if !slot.matches(trace) || !slot.update(st, id) {
             *slot = Slot::record(st, trace, id);
         }
-        &slot.label
+        slot
     }
 }
 

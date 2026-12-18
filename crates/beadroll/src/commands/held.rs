@@ -35,6 +35,7 @@ fn transit(
 ) -> Result<Reply, Failure> {
     let args = TransitionArgs {
         ids: vec![key.clone()],
+        link: None,
         reason: None,
         expect_owner: None,
         asked: "{}".to_owned(),

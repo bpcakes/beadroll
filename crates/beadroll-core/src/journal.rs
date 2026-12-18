@@ -7,11 +7,11 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::Arc;
 
 use content::Digest;
-use event::{Admitted, PreparedRecord, Shared, Source};
+use event::{Admitted, PreparedRecord, Shared};
 use indexmap::IndexMap;
+use indexmap::map::Entry;
 
 use crate::event::Envelope;
 use crate::id::EventId;
@@ -68,7 +68,6 @@ pub struct Journal {
     counter: u64,
     settled: bool,
     shared: Shared,
-    last_source: Option<Arc<Source>>,
 }
 
 pub(crate) struct Parts {
@@ -117,7 +116,6 @@ impl Journal {
             counter: 0,
             settled: true,
             shared: Shared::default(),
-            last_source: None,
         }
     }
 
@@ -162,48 +160,44 @@ impl Journal {
         origin: &str,
     ) {
         self.counter += 1;
-        let source = self.source(replica, origin, record.order);
-        let record = Event::from_prepared(record, digest, &source, self.counter, &mut self.shared);
+        let record = Event::from_prepared(
+            record,
+            digest,
+            replica,
+            origin,
+            self.counter,
+            &mut self.shared,
+        );
         let id = record.id();
-        let first = !self.events.contains_key(&id) && !self.unplaced.contains_key(&id);
-        let fresh = first && record.own();
-        self.raw.push(record.clone());
-        if self.settled && fresh {
-            self.install(record);
+        if self.settled
+            && record.own()
+            && !self.unplaced.contains_key(&id)
+            && let Entry::Vacant(slot) = self.events.entry(id)
+        {
+            self.raw.push(record.clone());
+            Self::sequence(&mut self.order, &record);
+            slot.insert(record);
         } else {
+            self.raw.push(record);
             self.settled = false;
         }
     }
 
-    fn source(&mut self, replica: &str, origin: &str, order: JournalOrder) -> Arc<Source> {
-        if let Some(last) = &self.last_source
-            && *last.replica == *replica
-            && *last.origin == *origin
-            && last.order == order
-        {
-            return Arc::clone(last);
-        }
-        let source = Arc::new(Source {
-            replica: self.shared.text(replica),
-            origin: self.shared.text(origin),
-            order,
-        });
-        self.last_source = Some(Arc::clone(&source));
-        source
-    }
-
-    fn install(&mut self, event: Event) {
-        let id = event.id();
-        let source = Arc::clone(event.source());
+    fn sequence(order: &mut IndexMap<String, Vec<EventId>>, event: &Event) {
+        let source = event.source();
         if source.order == JournalOrder::Sequenced {
-            match self.order.get_mut(&*source.replica) {
-                Some(ids) => ids.push(id),
+            match order.get_mut(&*source.replica) {
+                Some(ids) => ids.push(event.id()),
                 None => {
-                    self.order.insert(source.replica.to_string(), vec![id]);
+                    order.insert(source.replica.to_string(), vec![event.id()]);
                 }
             }
         }
-        self.events.insert(id, event);
+    }
+
+    fn install(&mut self, event: Event) {
+        Self::sequence(&mut self.order, &event);
+        self.events.insert(event.id(), event);
     }
 
     pub fn settle(&mut self) {

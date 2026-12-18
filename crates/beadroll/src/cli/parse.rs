@@ -20,7 +20,9 @@ use prefixes::{LongOwner, command_longs, help_arg, root_longs, unambiguous_prefi
 
 use super::layout::lay_out_lines;
 use super::paint::{Color, render_all};
-use super::spec::{Action, ArgSpec, ArgValue, COMMANDS, CommandSpec, DESCRIPTION, Nargs, find};
+use super::spec::{
+    Action, ArgSpec, ArgValue, COMMANDS, CommandSpec, DESCRIPTION, Nargs, Required, find,
+};
 use crate::commands::Failure;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -271,6 +273,9 @@ fn argument(spec: &ArgSpec, all_longs: Option<&[(LongOwner, &'static str)]>) -> 
         (_, Nargs::One) if positional => arg.action(ArgAction::Set).required(true),
         _ => arg.action(ArgAction::Set),
     };
+    if spec.required == Required::ByParser {
+        arg = arg.required(true);
+    }
     if spec.allows_hyphen_values() {
         arg = arg.allow_hyphen_values(true);
     }

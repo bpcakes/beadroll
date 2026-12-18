@@ -48,6 +48,39 @@ impl Batch {
         apply_one(&mut self.state, activity, step, observer)
     }
 
+    pub(super) fn install(&mut self, state: State) {
+        let State {
+            knowledge: _,
+            knowledge_scope: _,
+            prefix,
+            name,
+            issues,
+            by_key,
+            renames,
+            integrity: _,
+            pending: _,
+            placed_heads: _,
+            orphans: _,
+            comment_count,
+            last_by_thread,
+            last_by_owner,
+            children: _,
+            awaiting: _,
+            runs,
+            texts_file: _,
+            unconfirmed_issues: _,
+        } = state;
+        self.state.prefix = prefix;
+        self.state.name = name;
+        self.state.issues = issues;
+        self.state.by_key = by_key;
+        self.state.renames = renames;
+        self.state.comment_count = comment_count;
+        self.state.last_by_thread = last_by_thread;
+        self.state.last_by_owner = last_by_owner;
+        self.state.runs = runs;
+    }
+
     pub(super) fn integrity(&self) -> &[Integrity] {
         &self.state.integrity
     }
