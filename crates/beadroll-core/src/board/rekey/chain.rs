@@ -11,10 +11,17 @@ use super::diff::{CandidateLine, CandidateOrigin, ReplicaSegmentDiff};
 use super::history::BoardHistoricalGraph;
 use crate::id::{EventId, ReplicaId};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DepCapacity {
+    Any,
+    ZeroDepsOnly,
+}
+
 pub(super) struct SettledCandidate {
     pub(super) id: EventId,
     pub(super) actor: ActorMeta,
     pub(super) op: BoardOp,
+    pub(super) dep_capacity: DepCapacity,
     pub(super) degraded_await: Option<String>,
     pub(super) file: String,
     pub(super) raw: Vec<u8>,
@@ -57,8 +64,8 @@ pub(super) fn settle_and_select_chain(
         );
     }
 
-    // Single O(H) cycle analysis across the settled historical graph before admitting candidates.
-    let cyclic = history.blocked_cyclic_ids();
+    // Single O(H) cycle analysis across settled + post-merge barriers before admitting candidates.
+    let cyclic = history.blocked_cyclic_ids_for(surviving);
 
     let mut recoverable = Vec::new();
     let mut candidate_ids = BTreeSet::new();
@@ -211,16 +218,16 @@ fn admit_unique_variant(
             degraded_await,
         } => {
             // Preflight writer-side encoding limits (e.g., 32-handle awaiting cap and max line
-            // size) using a valid UUIDv7 probe id before DAG scoring so un-encodable candidates
-            // never outscore valid branches.
-            let probe = BoardEvent {
-                id: EventId::from_u128(0x0195_0000_0000_7000_8000_0000_0000_0001),
+            // size) using valid UUIDv7 probe IDs distinct from all op targets before DAG scoring.
+            let (probe_id, dep_probe_id) = probe_ids_avoiding(&op);
+            let probe_zero = BoardEvent {
+                id: probe_id,
                 replica: new_replica,
                 deps: Vec::new(),
                 actor: actor.clone(),
                 op: op.clone(),
             };
-            if let Err(err) = encode_board_event(&probe) {
+            if let Err(err) = encode_board_event(&probe_zero) {
                 quarantined.push(QuarantinedLine {
                     file: variant.file,
                     event_id: Some(id),
@@ -229,10 +236,23 @@ fn admit_unique_variant(
                 });
                 return;
             }
+            let probe_one = BoardEvent {
+                id: probe_id,
+                replica: new_replica,
+                deps: vec![dep_probe_id],
+                actor: actor.clone(),
+                op: op.clone(),
+            };
+            let dep_capacity = if encode_board_event(&probe_one).is_ok() {
+                DepCapacity::Any
+            } else {
+                DepCapacity::ZeroDepsOnly
+            };
             recoverable.push(SettledCandidate {
                 id,
                 actor,
                 op,
+                dep_capacity,
                 degraded_await,
                 file: variant.file,
                 raw: variant.raw,
@@ -289,4 +309,32 @@ fn record_candidate_line(
             );
         }
     }
+}
+
+fn probe_ids_avoiding(op: &BoardOp) -> (EventId, EventId) {
+    let targets: [Option<EventId>; 2] = match op {
+        BoardOp::ThreadOpen { .. } | BoardOp::Checkpoint => [None, None],
+        BoardOp::MessageAdd {
+            thread_uid,
+            reply_to,
+            ..
+        } => [Some(*thread_uid), *reply_to],
+        BoardOp::ThreadStatus { thread_uid, .. } | BoardOp::ThreadAwait { thread_uid, .. } => {
+            [Some(*thread_uid), None]
+        }
+        BoardOp::MessageRetract { message_uid, .. } => [Some(*message_uid), None],
+    };
+    let mut picked = [EventId::from_u128(0); 2];
+    let mut count = 0usize;
+    for seq in 1u128..=8 {
+        let candidate = EventId::from_u128(0x0195_0000_0000_7000_8000_0000_0000_0000 | seq);
+        if targets.iter().flatten().all(|&t| t != candidate) {
+            picked[count] = candidate;
+            count += 1;
+            if count == 2 {
+                break;
+            }
+        }
+    }
+    (picked[0], picked[1])
 }

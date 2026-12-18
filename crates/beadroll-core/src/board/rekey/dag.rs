@@ -1,12 +1,13 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 
+use super::super::event::BoardOp;
 use super::super::state::BoardProjection;
 use super::QuarantinedLine;
 use super::chain::SettledCandidate;
 use super::dag_dp::longest_chain_indices;
 use super::history::BoardHistoricalGraph;
-use super::viability::{compute_candidate_viability, compute_target_refs};
+use super::viability::{NodeViability, compute_candidate_viability};
 use crate::id::EventId;
 
 pub(super) fn select_causal_chain(
@@ -238,4 +239,47 @@ fn build_connector_dag(
         parents,
         topo,
     }
+}
+
+pub(super) fn candidate_target_nodes(
+    op: &BoardOp,
+    cand_node_of: &BTreeMap<EventId, usize>,
+) -> [Option<usize>; 2] {
+    match op {
+        BoardOp::ThreadOpen { .. } | BoardOp::Checkpoint => [None, None],
+        BoardOp::MessageAdd {
+            thread_uid,
+            reply_to,
+            ..
+        } => [
+            cand_node_of.get(thread_uid).copied(),
+            reply_to.and_then(|rt| cand_node_of.get(&rt).copied()),
+        ],
+        BoardOp::ThreadStatus { thread_uid, .. } | BoardOp::ThreadAwait { thread_uid, .. } => {
+            [cand_node_of.get(thread_uid).copied(), None]
+        }
+        BoardOp::MessageRetract { message_uid, .. } => {
+            [cand_node_of.get(message_uid).copied(), None]
+        }
+    }
+}
+
+fn compute_target_refs(
+    candidates: &[SettledCandidate],
+    dag: &ConnectorDag,
+    viable: &[NodeViability],
+) -> Vec<usize> {
+    let mut refs = vec![0usize; dag.node_ids.len()];
+    for (idx, cand) in candidates.iter().enumerate() {
+        if viable[idx] != NodeViability::Viable {
+            continue;
+        }
+        for target_node in candidate_target_nodes(&cand.op, &dag.cand_node_of)
+            .into_iter()
+            .flatten()
+        {
+            refs[target_node] += 1;
+        }
+    }
+    refs
 }

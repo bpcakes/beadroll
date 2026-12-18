@@ -8,6 +8,12 @@ use crate::id::EventId;
 pub(crate) fn breakable_cyclic_stand_ins_from_records(
     records: &[(EventId, StandInFlag, &[EventId])],
 ) -> Vec<EventId> {
+    if !records
+        .iter()
+        .any(|&(_, flag, _)| flag == StandInFlag::StandIn)
+    {
+        return Vec::new();
+    }
     let n = records.len();
     let index_of: BTreeMap<EventId, usize> = records
         .iter()

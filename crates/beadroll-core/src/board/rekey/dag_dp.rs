@@ -1,8 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 
-use super::chain::SettledCandidate;
-use super::dag::{ConnectorDag, DagNodeKind};
-use super::viability::{NodeViability, candidate_target_nodes};
+use super::chain::{DepCapacity, SettledCandidate};
+use super::dag::{ConnectorDag, DagNodeKind, candidate_target_nodes};
+use super::viability::NodeViability;
 use crate::id::EventId;
 
 const MAX_TARGET_PASSES: usize = 8;
@@ -64,8 +64,8 @@ fn target_closure_chain(
     topo_rank: &[usize],
 ) -> Vec<usize> {
     let mut closed = BTreeSet::new();
-    let mut stack = vec![req_node];
-    while let Some(node) = stack.pop() {
+    let mut queue = VecDeque::from([req_node]);
+    while let Some(node) = queue.pop_front() {
         if closed.len() >= MAX_REQUIRED_CLOSURE || !closed.insert(node) {
             continue;
         }
@@ -75,7 +75,7 @@ fn target_closure_chain(
                     .into_iter()
                     .flatten()
             {
-                stack.push(target_node);
+                queue.push_back(target_node);
             }
         }
     }
@@ -272,7 +272,9 @@ fn best_candidate_parent(
             .into_iter()
             .flatten()
             .all(|t| target_emitted_on_chain(p, t, dp));
-        let ok = node_viable == NodeViability::Viable && targets_ok;
+        let dep_capacity_ok =
+            inputs.candidates[idx].dep_capacity == DepCapacity::Any || dp.best_len[p] == 0;
+        let ok = node_viable == NodeViability::Viable && targets_ok && dep_capacity_ok;
         let gain = usize::from(ok);
         let total = dp.best_len[p] + gain;
         let potential = dp.best_potential[p] + if ok { inputs.target_refs[node] } else { 0 };

@@ -352,7 +352,7 @@ fn broken_chain_multi_checkpoint_and_unencodable_preflight_recover_best_branch()
 }
 
 #[test]
-fn broken_chain_with_per_event_distinct_surviving_deps_scales_without_quadratic_memory() {
+fn broken_chain_with_per_event_distinct_surviving_deps_recovers_all_replies() {
     let foreign_f = rep(0xaaaa_0001);
     let old_r = rep(0xbbbb_0001);
     let new_r = rep(0xcccc_0001);

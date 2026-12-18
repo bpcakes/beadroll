@@ -95,7 +95,7 @@ fn direct_projection_reads_raw(name: &str, text: &str) -> Vec<String> {
     let type_alias =
         regex!(r"(?s)\btype\s+\w+(?:\s*<[^>]*>)?\s*=\s*[^;]*\b(?:BoardProjection|BoardJournal)\b",);
     let qualified = regex!(
-        r"(?s)\bbeadroll_store\s*::\s*(?:boards\s*::\s*)?(?:projection(?:_sourced)?|load_board_projection_[a-z_]+)\b|\bboards\s*::\s*load_board_projection_[a-z_]+\b|(?:<\s*[^>;]*\b)?BoardProjection\s*(?:>\s*)?::\s*(?:r#)?decode\b|(?:<\s*[^>;]*\b)?BoardJournal\s*(?:>\s*)?::\s*(?:r#)?replay\b|::\s*(?:r#)?into_board_projection\b|\.\s*(?:r#)?into_board_projection\s*\(|\.\s*(?:r#)?replay\s*\(",
+        r"(?s)\bbeadroll_store\s*::\s*(?:boards\s*::\s*)?(?:r#)?(?:projection(?:_sourced)?|load_board_projection_[a-z_]+)\b|\bboards\s*::\s*(?:r#)?load_board_projection_[a-z_]+\b|(?:<\s*[^>;]*\b)?BoardProjection\s*(?:>\s*)?::\s*(?:r#)?decode\b|(?:<\s*[^>;]*\b)?BoardJournal\s*(?:>\s*)?::\s*(?:r#)?replay\b|::\s*(?:r#)?into_board_projection\b|\.\s*(?:r#)?into_board_projection\s*\(|\.\s*(?:r#)?replay\s*\(",
     );
     let imports: Vec<_> = store_import
         .find_iter(&scanned)
@@ -218,9 +218,13 @@ fn direct_board_projection_reads_and_replays_are_caught_outside_deferred() {
                      type J = BoardJournal;\n\
                      fn f(lock: &BoardWsLock<'_>, store: &BoardStore, j: &BoardJournal, raw: &[u8]) {\n\
                          let _ = beadroll_store :: load_board_projection_locked(lock);\n\
+                         let _ = beadroll_store::r#load_board_projection_locked(lock);\n\
+                         let _ = beadroll_store::boards::r#load_board_projection_readonly(store);\n\
+                         let _ = beadroll_store::r#projection(ws);\n\
                          let _ = beadroll_store::boards::load_board_projection_readonly(store);\n\
                          let _ = ::beadroll_store::load_board_projection_locked_with_journal(lock);\n\
                          let _ = boards::load_board_projection_locked(lock);\n\
+                         let _ = boards::r#load_board_projection_locked(lock);\n\
                          let _ = BoardProjection :: decode(raw);\n\
                          let _ = <BoardJournal>::replay(j);\n\
                          let _ = j . replay();\n\
@@ -233,7 +237,7 @@ fn direct_board_projection_reads_and_replays_are_caught_outside_deferred() {
                      }\n";
     assert_eq!(
         direct_projection_reads("crates/beadroll-sync/src/board_tx/write.rs", bad_board).len(),
-        24
+        28
     );
     assert!(direct_projection_reads(ALLOWED, bad_board).is_empty());
     // Real #[cfg(test)] mod tests_drops; is exempted, while an undeclared tests_sneaky.rs is NOT.

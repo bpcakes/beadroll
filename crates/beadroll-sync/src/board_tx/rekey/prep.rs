@@ -164,8 +164,8 @@ pub(super) fn read_local_segments_and_history_into(
     }
     local_replicas.extend(scan.replicas);
 
-    // Record freshly fetched remote home records strictly for conflict and byte-identical
-    // rotated-segment deduplication (never mixed into local historical `deps_slice`).
+    // Record freshly fetched remote home records for conflict checks, byte-identical
+    // rotated-segment deduplication, and post-merge cycle barriers (never in `traversable_deps`).
     for (&replica, segments) in remote_segments {
         for seg in segments {
             history.record_remote_segment(replica, &seg.bytes);

@@ -271,7 +271,7 @@ fn broken_chain_long_reply_chains_to_candidate_and_surviving_roots_scale_linearl
     let new_r = rep(0xcccc_0001);
     let mut seq = 70_000u64;
 
-    // 1. Candidate root + 1,000 replies + 1 off-chain branch (binary lifting in `dag.rs`).
+    // 1. Candidate root + 1,000 replies + 1 off-chain branch (binary lifting in `dag_dp.rs`).
     let root_id = minted_id(1_700_004_000_000, 1);
     let side_id = minted_id(1_700_004_000_001, 2);
     let mut cand_bytes = enc(root_id, old_r, vec![], thread_open("root", "start"));

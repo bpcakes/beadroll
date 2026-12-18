@@ -340,9 +340,13 @@ fn install_old_refuses_unexpected_destination_contents_instead_of_overwriting() 
     std::fs::write(old_dir.join("000001.jsonl"), tampered).unwrap();
 
     let err = store.lock_ws(Deadline::Never, None).unwrap_err();
+    let msg = err.to_string();
     assert!(
-        matches!(err, Error::Config(_)) && err.to_string().contains("refusing to overwrite"),
-        "expected unexpected-content refusal, got {err}"
+        matches!(err, Error::Config(_))
+            && msg.contains("refusing to overwrite")
+            && msg.contains("manifest target (")
+            && msg.contains("expected prior (8 bytes, sha256 "),
+        "expected unexpected-content refusal with target and prior digests, got {msg}"
     );
     assert_eq!(
         std::fs::read(old_dir.join("000001.jsonl")).unwrap(),

@@ -14,7 +14,7 @@ use super::event::{BoardEvent, BoardOp, EncodeError, encode_board_event};
 use super::grammar::BOARD_MAX_DEPS;
 use super::state::BoardProjection;
 use crate::id::{EventId, ReplicaId};
-use chain::{SettledCandidate, settle_and_select_chain};
+use chain::{DepCapacity, SettledCandidate, settle_and_select_chain};
 
 pub use diff::{
     CandidateLine, CandidateOrigin, OldSegmentTruncate, ReplicaSegmentDiff, ReplicaSegmentRelation,
@@ -222,6 +222,17 @@ fn emit_recovered_event(
             );
             return;
         }
+    }
+
+    if cand.dep_capacity == DepCapacity::ZeroDepsOnly
+        && (ctx.last_new_id.is_some() || !ctx.pending_unemitted_bases.is_empty())
+    {
+        quarantine_candidate(
+            ctx,
+            cand,
+            "could not re-encode recovered event with required causal dependency".to_owned(),
+        );
+        return;
     }
 
     let raw_bases = std::mem::take(&mut ctx.pending_unemitted_bases);
@@ -473,6 +484,8 @@ mod tests_causal;
 mod tests_causal_edge;
 #[cfg(test)]
 mod tests_causal_hardening;
+#[cfg(test)]
+mod tests_causal_overflow;
 #[cfg(test)]
 mod tests_causal_scale;
 #[cfg(test)]

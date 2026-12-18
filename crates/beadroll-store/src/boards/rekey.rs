@@ -2,10 +2,11 @@ mod history;
 mod manifest;
 mod old_cleanup;
 mod recover;
+mod stage_old;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs::File;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Write as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
@@ -22,19 +23,18 @@ pub use recover::recover_rekey_locked;
 
 use super::BoardWsLock;
 use super::io::{
-    PreparedBoardFile, dir_entry_names_at, open_existing_dir_if_present,
-    open_existing_dir_nofollow, open_pinned_regular_at,
+    PreparedBoardFile, dir_entry_names_at, open_existing_dir_if_present, open_existing_dir_nofollow,
 };
 use crate::error::Error;
 use crate::failpoint::Failpoints;
 use crate::fs::flush_dir;
 use crate::layout;
 use manifest::{
-    InstallOldSpec, MAX_ARCHIVE_NAME_BYTES, MAX_REKEY_MANIFEST_BYTES, REKEY_MANIFEST_FILE,
-    REKEY_OLD_SEGMENTS_DIR, REKEY_QUARANTINE_DIR, REKEY_SEGMENTS_DIR, RekeyManifest, RemoveOldSpec,
-    StagedFileDigest, TruncateOldSpec, sha256_hex,
+    MAX_ARCHIVE_NAME_BYTES, MAX_REKEY_MANIFEST_BYTES, REKEY_MANIFEST_FILE, REKEY_QUARANTINE_DIR,
+    REKEY_SEGMENTS_DIR, RekeyManifest, StagedFileDigest, sha256_hex,
 };
 use old_cleanup::remove_stage_dir_nofollow;
+use stage_old::{build_old_cleanup_specs, stage_install_old_segments};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StagedQuarantineFile {
@@ -82,7 +82,7 @@ pub fn has_pending_rekey_in_dir(store_dir: &Path) -> Result<bool, Error> {
     }))
 }
 
-fn create_private_dir_excl(
+pub(super) fn create_private_dir_excl(
     parent_fd: &OwnedFd,
     parent: &Path,
     name: &str,
@@ -105,7 +105,7 @@ fn create_private_dir_excl(
     Ok(fd)
 }
 
-fn write_private_file_at(
+pub(super) fn write_private_file_at(
     dir_fd: &OwnedFd,
     dir_path: &Path,
     name: &str,
@@ -163,7 +163,10 @@ pub fn bounded_board_archive_base(source_file: &str, stamp_text: &str, suffix: &
     format!("seg-{}.fork-{stamp_text}{suffix}", &digest[..16])
 }
 
-fn allocate_unique_name(used: &mut BTreeSet<String>, base: &str) -> Result<String, Error> {
+pub(super) fn allocate_unique_name(
+    used: &mut BTreeSet<String>,
+    base: &str,
+) -> Result<String, Error> {
     if base.len() <= MAX_ARCHIVE_NAME_BYTES && used.insert(base.to_owned()) {
         return Ok(base.to_owned());
     }
@@ -237,167 +240,6 @@ pub fn stage_rekey_locked(
     drop(stage_fd);
     flush_dir(store_dir, Some(&store_fd), &stage_dir, failpoints)?;
     Ok(Some(stage_dir))
-}
-
-fn build_old_cleanup_specs(
-    ws_lock: &BoardWsLock<'_>,
-    spec: &RekeyStageSpec<'_>,
-    stamp_text: &str,
-    used_old_names: &mut BTreeSet<String>,
-) -> Result<(Vec<TruncateOldSpec>, Vec<RemoveOldSpec>), Error> {
-    if spec.truncate_old.is_empty() && spec.remove_old.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
-    }
-    let old_dir = ws_lock
-        .workspace()
-        .events_dir
-        .join(ws_lock.binding().replica.as_str());
-    let old_fd = open_existing_dir_nofollow(&old_dir)?;
-
-    let mut remove_specs = Vec::with_capacity(spec.remove_old.len());
-    for file_name in spec.remove_old {
-        let path = old_dir.join(file_name);
-        let mut file =
-            open_pinned_regular_at(&old_fd, file_name).map_err(|err| IoError::at(&err, &path))?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)
-            .map_err(|err| IoError::at(&err, &path))?;
-        let base = bounded_board_archive_base(file_name, stamp_text, "");
-        let archive_name = allocate_unique_name(used_old_names, &base)?;
-        remove_specs.push(RemoveOldSpec {
-            file: file_name.clone(),
-            archive_name,
-            orig_len: bytes.len() as u64,
-            archive_sha256: sha256_hex(&bytes),
-        });
-    }
-
-    let mut trunc_specs = Vec::with_capacity(spec.truncate_old.len());
-    for trunc in spec.truncate_old {
-        let path = old_dir.join(&trunc.file);
-        let mut file =
-            open_pinned_regular_at(&old_fd, &trunc.file).map_err(|err| IoError::at(&err, &path))?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)
-            .map_err(|err| IoError::at(&err, &path))?;
-        let keep = usize::try_from(trunc.keep_len).map_err(|_| {
-            Error::Config(format!(
-                "rekey keep_len exceeds addressable size for {}",
-                path.display()
-            ))
-        })?;
-        let Some((kept, archived)) = bytes.split_at_checked(keep) else {
-            return Err(Error::Config(format!(
-                "rekey segment {} is shorter ({}) than keep_len ({})",
-                path.display(),
-                bytes.len(),
-                trunc.keep_len
-            )));
-        };
-        if bytes.len() as u64 != trunc.orig_len {
-            return Err(Error::Config(format!(
-                "rekey segment {} changed size from {} to {} during staging",
-                path.display(),
-                trunc.orig_len,
-                bytes.len()
-            )));
-        }
-        let base = bounded_board_archive_base(&trunc.file, stamp_text, "");
-        let archive_name = allocate_unique_name(used_old_names, &base)?;
-        trunc_specs.push(TruncateOldSpec {
-            file: trunc.file.clone(),
-            archive_name,
-            keep_len: trunc.keep_len,
-            orig_len: trunc.orig_len,
-            keep_sha256: sha256_hex(kept),
-            archive_sha256: sha256_hex(archived),
-        });
-    }
-
-    Ok((trunc_specs, remove_specs))
-}
-
-fn stage_install_old_segments(
-    old_dir: &Path,
-    stage_fd: &OwnedFd,
-    stage_dir: &Path,
-    install_old: &[SegmentData],
-    truncate_old: &[TruncateOldSpec],
-    remove_old: &[RemoveOldSpec],
-    failpoints: &Failpoints,
-) -> Result<Vec<InstallOldSpec>, Error> {
-    if install_old.is_empty() {
-        return Ok(Vec::new());
-    }
-    let removed: BTreeSet<&str> = remove_old.iter().map(|r| r.file.as_str()).collect();
-    let truncated: BTreeMap<&str, &TruncateOldSpec> =
-        truncate_old.iter().map(|t| (t.file.as_str(), t)).collect();
-    let old_dir_fd = open_existing_dir_if_present(old_dir)?;
-    let old_segs_dir = stage_dir.join(REKEY_OLD_SEGMENTS_DIR);
-    let old_segs_fd = create_private_dir_excl(stage_fd, stage_dir, REKEY_OLD_SEGMENTS_DIR)?;
-    let mut specs = Vec::with_capacity(install_old.len());
-    for seg in install_old {
-        if !is_segment_file(&seg.file) || seg.file.len() > MAX_ARCHIVE_NAME_BYTES {
-            return Err(Error::Config(format!(
-                "invalid rekey old-replica segment filename {:?}",
-                seg.file
-            )));
-        }
-        let (prior_len, prior_sha256) = if removed.contains(seg.file.as_str()) {
-            (None, None)
-        } else if let Some(trunc) = truncated.get(seg.file.as_str()) {
-            let keep = usize::try_from(trunc.keep_len).ok();
-            let prefix_matches = keep
-                .and_then(|k| seg.bytes.get(..k))
-                .is_some_and(|prefix| sha256_hex(prefix) == trunc.keep_sha256);
-            if !prefix_matches {
-                return Err(Error::Config(format!(
-                    "rekey old-replica segment {} retained prefix does not match staged remote segment; refusing to stage overwrite",
-                    old_dir.join(&seg.file).display()
-                )));
-            }
-            (Some(trunc.keep_len), Some(trunc.keep_sha256.clone()))
-        } else if let Some(old_fd) = old_dir_fd.as_ref() {
-            let local_path = old_dir.join(&seg.file);
-            match open_pinned_regular_at(old_fd, &seg.file) {
-                Ok(mut file) => {
-                    let mut local_bytes = Vec::new();
-                    file.read_to_end(&mut local_bytes)
-                        .map_err(|err| IoError::at(&err, &local_path))?;
-                    if !seg.bytes.starts_with(&local_bytes) {
-                        return Err(Error::Config(format!(
-                            "rekey old-replica segment {} is not a prefix of staged remote segment; refusing to stage overwrite",
-                            local_path.display()
-                        )));
-                    }
-                    (
-                        Some(local_bytes.len() as u64),
-                        Some(sha256_hex(&local_bytes)),
-                    )
-                }
-                Err(err) if err.kind() == io::ErrorKind::NotFound => (None, None),
-                Err(err) => return Err(IoError::at(&err, &local_path).into()),
-            }
-        } else {
-            (None, None)
-        };
-        write_private_file_at(
-            &old_segs_fd,
-            &old_segs_dir,
-            &seg.file,
-            &seg.bytes,
-            failpoints,
-        )?;
-        specs.push(InstallOldSpec {
-            file: seg.file.clone(),
-            len: seg.bytes.len() as u64,
-            sha256: sha256_hex(&seg.bytes),
-            prior_len,
-            prior_sha256,
-        });
-    }
-    flush_dir(&old_segs_dir, Some(&old_segs_fd), &old_segs_dir, failpoints)?;
-    Ok(specs)
 }
 
 fn populate_stage_dir(
