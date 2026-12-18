@@ -392,6 +392,20 @@ fn schema_exports_all_board_error_codes_in_wire_order_and_resolves_board_help() 
         "{board_schema:?}"
     );
 
+    for sub in ["init", "join"] {
+        let sub_schema = sandbox
+            .cmd(["schema", "board", sub, "--json"])
+            .cwd(&root)
+            .env("BEAD_HOME", &state)
+            .expect_json();
+        let ref_arg = json_find(&sub_schema["commands"][0]["args"], "name", "ref_name");
+        assert_eq!(
+            ref_arg["default"].as_str(),
+            Some("refs/beads/board"),
+            "board {sub} --ref default must be frozen refs/beads/board: {ref_arg:?}"
+        );
+    }
+
     let board_help = sandbox
         .cmd(["help", "board"])
         .cwd(&root)

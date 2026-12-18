@@ -144,22 +144,22 @@ mod tests {
         let sha256_ref = "b".repeat(64);
         let input = format!(
             "{sha256_head}\tHEAD\n\
-             {sha256_ref}\trefs/beads/board-draft\n\
-             {sha256_ref}\trefs/beads/board-draft-extra\n\
+             {sha256_ref}\trefs/beads/board\n\
+             {sha256_ref}\trefs/beads/board-extra\n\
              {sha256_head}\trefs/tags/v1^{{}}\n"
         );
         let parsed = parse_ls_remote(input.as_bytes()).unwrap();
         assert_eq!(parsed.detected_format, Some(ObjectFormat::Sha256));
         assert_eq!(
-            parsed.exact_ref("refs/beads/board-draft").map(Oid::as_str),
+            parsed.exact_ref("refs/beads/board").map(Oid::as_str),
             Some(sha256_ref.as_str())
         );
-        assert_eq!(parsed.exact_ref("refs/beads/board"), None);
+        assert_eq!(parsed.exact_ref("refs/beads/board-draft"), None);
         assert!(!parsed.refs.contains_key("refs/tags/v1^{}"));
 
         let head_only = parse_ls_remote(format!("{sha256_head}\tHEAD\n").as_bytes()).unwrap();
         assert_eq!(head_only.detected_format, Some(ObjectFormat::Sha256));
-        assert_eq!(head_only.exact_ref("refs/beads/board-draft"), None);
+        assert_eq!(head_only.exact_ref("refs/beads/board"), None);
 
         let empty = parse_ls_remote(b"").unwrap();
         assert_eq!(empty.detected_format, None);
@@ -169,13 +169,11 @@ mod tests {
         with_raw_ref.extend_from_slice(sha256_head.as_bytes());
         with_raw_ref.extend_from_slice(b"\trefs/heads/raw-\xff\n");
         with_raw_ref.extend_from_slice(sha256_ref.as_bytes());
-        with_raw_ref.extend_from_slice(b"\trefs/beads/board-draft\n");
+        with_raw_ref.extend_from_slice(b"\trefs/beads/board\n");
         let parsed_raw = parse_ls_remote(&with_raw_ref).unwrap();
         assert_eq!(parsed_raw.detected_format, Some(ObjectFormat::Sha256));
         assert_eq!(
-            parsed_raw
-                .exact_ref("refs/beads/board-draft")
-                .map(Oid::as_str),
+            parsed_raw.exact_ref("refs/beads/board").map(Oid::as_str),
             Some(sha256_ref.as_str())
         );
     }
