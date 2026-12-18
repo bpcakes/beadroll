@@ -1,5 +1,6 @@
 mod activity;
 mod args;
+pub(crate) mod board;
 mod bundle;
 mod claims;
 mod comments;

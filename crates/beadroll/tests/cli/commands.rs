@@ -1,3 +1,5 @@
+mod board_admin;
+mod board_read;
 mod briefing_and_queries;
 mod by_uid;
 mod claim_endings;

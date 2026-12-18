@@ -15,7 +15,8 @@ pub use board_sync::{
     BoardExchangeFailure, BoardExchangeOutcome, BoardInitOutcome, BoardInitRequest,
     BoardJoinOutcome, BoardJoinRequest, BoardPublication, BoardPullOutcome, BoardRebindOutcome,
     BoardRebindRequest, BoardValidator, NoopBoardValidator, SeededTip, SshCommandUpdate,
-    UncertainResolution, exchange_board, init_board, join_board, pull_board, rebind_board,
+    UncertainResolution, exchange_board, init_board, join_board, pull_board,
+    pull_board_with_lock_wait, rebind_board,
 };
 pub use board_tx::{
     BoardEmitOutcome, BoardRekeyCompletion, BoardRekeyOutcome, BoardStateValidator, BoardTxPlan,

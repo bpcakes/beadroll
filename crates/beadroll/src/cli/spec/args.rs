@@ -1,9 +1,11 @@
+mod board;
 mod queries;
 
 use beadroll_core::event::{ESTIMATE_MAX, ESTIMATE_MIN};
 use beadroll_core::query::SortOrder;
 
 use super::{ArgSpec, Nargs, flag, opt, positional};
+pub(super) use board::BOARD_COMMANDS;
 pub(super) use queries::{
     BLOCKED, COMMENTS, CONTEXT, DEP, DIFF, HELP, LIST, LOG, MACHINES, PRIME, READY, RECAP, SCHEMA,
     SEARCH, SHOW, STATS, SYNC, TREE,

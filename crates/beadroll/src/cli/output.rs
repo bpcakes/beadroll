@@ -1,8 +1,3 @@
-#![allow(
-    dead_code,
-    reason = "visible_multiline is consumed by board CLI commands in the next slice"
-)]
-
 use std::io::{self, Write as _};
 use std::os::fd::AsFd;
 

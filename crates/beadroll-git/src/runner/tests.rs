@@ -77,9 +77,25 @@ fn a_signal_ends_git_killed_and_its_own_exit_does_not() {
         tempfile::tempfile_in(&tmp).unwrap(),
     );
     let none = Limits::default();
-    let killed = finished(ExitStatus::from_raw(libc::SIGKILL), &out, &err, &tmp, &none).unwrap();
+    let killed = finished(
+        ExitStatus::from_raw(libc::SIGKILL),
+        &out,
+        &err,
+        &tmp,
+        &none,
+        None,
+    )
+    .unwrap();
     assert!(killed.killed() && !killed.success());
-    let exited = finished(ExitStatus::from_raw(128 << 8), &out, &err, &tmp, &none).unwrap();
+    let exited = finished(
+        ExitStatus::from_raw(128 << 8),
+        &out,
+        &err,
+        &tmp,
+        &none,
+        None,
+    )
+    .unwrap();
     assert!(!exited.killed() && !exited.success());
     assert_eq!(exited.ended, Ended::Exit(128));
     assert_eq!(killed.ended, Ended::Signal(libc::SIGKILL));
@@ -101,7 +117,8 @@ fn large_output_collection_honors_shared_deadline_and_cancellation() {
             &out,
             &err,
             scratch.path(),
-            &expired
+            &expired,
+            None,
         ),
         Err(Error::DeadlineExceeded)
     );
@@ -113,7 +130,8 @@ fn large_output_collection_honors_shared_deadline_and_cancellation() {
             &out,
             &err,
             scratch.path(),
-            &cancelled
+            &cancelled,
+            None,
         ),
         Err(Error::Cancelled)
     );
@@ -168,6 +186,7 @@ fn a_failed_output_read_names_the_capture_directory() {
         &err,
         &tmp,
         &Limits::default(),
+        None,
     )
     .unwrap_err();
     let Error::Io(io_error) = error else {

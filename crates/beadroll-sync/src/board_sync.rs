@@ -10,7 +10,10 @@ mod rebind;
 pub use exchange::{BoardExchangeFailure, BoardExchangeOutcome, exchange_board};
 pub use init::{BoardInitOutcome, BoardInitRequest, init_board};
 pub use join::{BoardJoinOutcome, BoardJoinRequest, join_board};
-pub use pull::{BoardPublication, BoardPullOutcome, SeededTip, UncertainResolution, pull_board};
+pub use pull::{
+    BoardPublication, BoardPullOutcome, SeededTip, UncertainResolution, pull_board,
+    pull_board_with_lock_wait,
+};
 pub use rebind::{BoardRebindOutcome, BoardRebindRequest, SshCommandUpdate, rebind_board};
 
 use beadroll_store::BoardWsLock;

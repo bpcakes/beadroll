@@ -1,4 +1,5 @@
 mod parse;
+mod ssh;
 
 use std::collections::BTreeSet;
 use std::collections::hash_map::RandomState;
@@ -17,6 +18,7 @@ use crate::url::redact_urls_in_text;
 
 pub use parse::{ParsedBoardUrl, decode_file_url_path, encode_file_url_path, parse_board_url};
 use parse::{has_connect_bracket_ambiguity, has_control_char};
+pub use ssh::{SshEndpointHost, ssh_host_from_endpoint};
 
 static PROBE_SEQ: AtomicU64 = AtomicU64::new(1);
 

@@ -1,3 +1,5 @@
+mod args;
+
 use std::sync::Arc;
 
 use beadroll_git::{Cancel, Deadline};
@@ -5,8 +7,11 @@ use beadroll_store::{Settings, TerminalPresence};
 
 use super::output::{self, Unwritten};
 use super::paint::Colors;
-use super::parse::Namespace;
-use super::{Printed, RunLifetime, env, help, layout, with_tempdir};
+use super::parse::{Globals, Namespace};
+use super::report::warn;
+use super::spec::{BoardCommand, CommandId};
+use super::{Printed, RunLifetime, env, help, layout, rendered, with_tempdir};
+use crate::commands::board::{self, BoardContext};
 use crate::commands::{Failure, OutputMode};
 
 #[derive(Debug)]
@@ -39,25 +44,55 @@ pub(crate) fn prepare(
 
 pub(crate) fn run(
     ns: &Namespace,
+    globals: Globals,
     settings: Settings,
-    output_mode: OutputMode,
     colors: Colors,
     run_lifetime: RunLifetime,
 ) -> Result<Option<Printed>, Failure> {
-    let (ctx, _signals) = prepare(settings, run_lifetime)?;
-    let _ = (ctx.original.as_ref(), ctx.terminal);
-    if output_mode == OutputMode::Json {
-        return Ok(Some(Printed::from(help::page_path_json(&ns.path)?)));
+    let output_mode = globals.output;
+    let (prepared, _signals) = prepare(settings, run_lifetime)?;
+    let CommandId::BoardSub(cmd) = ns.spec.id else {
+        if output_mode == OutputMode::Json {
+            return Ok(Some(Printed::from(help::page_path_json(&ns.path)?)));
+        }
+        let page = help::page_path(
+            &ns.path,
+            layout::width(prepared.detached.var("COLUMNS")),
+            colors.stdout,
+        );
+        return match output::emit_raw(page.as_bytes()) {
+            Ok(()) | Err(Unwritten::Gone) => Ok(None),
+            Err(Unwritten::Failed(error)) => Err(beadroll_git::IoError::bare(&error).into()),
+        };
+    };
+
+    ns.validate_bounds()?;
+    let ctx = BoardContext {
+        original: prepared.original,
+        detached: prepared.detached,
+        terminal: prepared.terminal,
+        actor_flag: globals.actor,
+        parent_pid: std::os::unix::process::parent_id(),
+    };
+    let output = match cmd {
+        BoardCommand::Init => board::init(&ctx, args::init(ns)?)?,
+        BoardCommand::Join => board::join(&ctx, args::join(ns)?)?,
+        BoardCommand::Rebind => board::rebind(&ctx, args::rebind(ns)?)?,
+        BoardCommand::Config => board::config(&ctx, args::config(ns)?)?,
+        BoardCommand::List => board::list(&ctx, args::list(ns))?,
+        BoardCommand::Leave => board::leave(&ctx, args::leave(ns)?)?,
+        BoardCommand::Sync => board::sync(&ctx, args::sync(ns)?)?,
+        BoardCommand::Rekey => board::rekey(&ctx, args::rekey(ns)?)?,
+        BoardCommand::Whoami => board::whoami(&ctx, args::whoami(ns)?)?,
+        BoardCommand::Doctor => board::doctor(&ctx, args::doctor(ns)?)?,
+        BoardCommand::Prime => board::prime(&ctx, args::prime(ns)?)?,
+        BoardCommand::Channels => board::channels(&ctx, args::channels(ns)?)?,
+        BoardCommand::Read => board::read(&ctx, args::read(ns)?)?,
+    };
+    for warning in &output.warnings {
+        warn(warning, output_mode, colors.stderr);
     }
-    let page = help::page_path(
-        &ns.path,
-        layout::width(ctx.detached.var("COLUMNS")),
-        colors.stdout,
-    );
-    match output::emit_raw(page.as_bytes()) {
-        Ok(()) | Err(Unwritten::Gone) => Ok(None),
-        Err(Unwritten::Failed(error)) => Err(beadroll_git::IoError::bare(&error).into()),
-    }
+    rendered(output.reply, output_mode, colors).map(Some)
 }
 
 #[cfg(test)]

@@ -58,6 +58,7 @@ impl<'a> Running<'a> {
             &self.stderr,
             self.git.env.tmp(),
             &self.git.limits,
+            self.git.max_output,
         )
     }
 }

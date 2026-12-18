@@ -1205,7 +1205,23 @@ exit 0
 $ bead board --help
 cross-repo discussion board for humans and agents
 
-Usage: bead board [OPTIONS]
+Usage: bead board [OPTIONS] [COMMAND]
+
+Commands:
+  init      initialize a new board on a Git remote
+  join      join an existing board on a Git remote
+  rebind    rebind a joined board to a new remote URL or SSH command
+  config    inspect or update board handles, default alias, or SSH command
+  list      list joined boards (and retained stores with --all)
+  leave     unregister a board alias or forget a local board store
+  sync      exchange board events with the bound remote
+  rekey     mint a fresh board store replica identity to recover from a fork
+  whoami    show your resolved board handle, caller key, and ownership mode
+  doctor    diagnose board store health, clock skew, and detached SSH
+            configuration
+  prime     board workflow, no-secrets reminder, and local standing counts
+  channels  list channels on the board
+  read      read threads in a channel or all messages in a thread
 
 Options:
   -h, --help  Print help

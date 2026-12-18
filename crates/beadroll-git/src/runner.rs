@@ -110,7 +110,15 @@ impl Env {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        let mut command = Command::new("git");
+        self.command_for(OsStr::new("git"), args)
+    }
+
+    pub(crate) fn command_for<I, S>(&self, program: &OsStr, args: I) -> Command
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut command = Command::new(program);
         command.args(args).env_clear().envs(self.vars());
         if let Some(dir) = &self.dir {
             command.current_dir(dir);
@@ -127,11 +135,40 @@ impl Env {
         Git {
             env: self,
             limits: self.limits.clone(),
+            program: OsString::from("git"),
             args: args.into_iter().map(|a| a.as_ref().to_owned()).collect(),
             input: None,
             timeout: None,
+            max_output: None,
             kill_scope: KillScope::ProcessGroup,
         }
+    }
+
+    /// Run a non-git diagnostic program in its own detached session/process group with unlinked
+    /// tempfile capture, bounded output readback, and the same deadline/cancellation reaping as
+    /// `Env::git`.
+    pub fn probe_program<I, S>(
+        &self,
+        program: impl AsRef<OsStr>,
+        args: I,
+        timeout: Duration,
+        max_output: usize,
+    ) -> Result<Output, Error>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        Git {
+            env: self,
+            limits: self.limits.clone(),
+            program: program.as_ref().to_os_string(),
+            args: args.into_iter().map(|a| a.as_ref().to_owned()).collect(),
+            input: None,
+            timeout: Some(timeout),
+            max_output: Some(max_output),
+            kill_scope: KillScope::ProcessGroup,
+        }
+        .run()
     }
 }
 
@@ -139,9 +176,11 @@ impl Env {
 pub struct Git<'a> {
     env: &'a Env,
     pub(crate) limits: Limits,
+    program: OsString,
     args: Vec<OsString>,
     input: Option<Vec<u8>>,
     timeout: Option<Duration>,
+    pub(crate) max_output: Option<usize>,
     kill_scope: KillScope,
 }
 
@@ -214,7 +253,7 @@ impl Git<'_> {
             None => Stdio::null(),
         };
         let clone = |file: &File| file.try_clone().map_err(|e| Error::Io(IoError::bare(&e)));
-        let mut command = self.env.command(&self.args);
+        let mut command = self.env.command_for(&self.program, &self.args);
         command
             .stdin(stdin)
             .stdout(clone(&stdout)?)
@@ -235,13 +274,14 @@ pub(crate) fn finished(
     err: &File,
     tmp: &Path,
     limits: &Limits,
+    max_output: Option<usize>,
 ) -> Result<Output, Error> {
     let ended = match status.code() {
         Some(code) => Ended::Exit(code),
         None => Ended::Signal(status.signal().unwrap_or_default()),
     };
-    let stdout = read_whole(out, tmp, limits)?;
-    let stderr = read_whole(err, tmp, limits)?;
+    let stdout = read_whole(out, tmp, limits, max_output)?;
+    let stderr = read_whole(err, tmp, limits, max_output)?;
     if ended != Ended::Exit(0) {
         limits.check()?;
     }
@@ -342,13 +382,25 @@ pub(crate) fn detach(command: &mut Command) {
 
 pub(crate) fn spawn_error(command: &Command, error: &io::Error) -> Error {
     let missing = command.get_current_dir().filter(|dir| !dir.is_dir());
-    Error::Io(IoError::at(error, missing.unwrap_or(Path::new("git"))))
+    Error::Io(IoError::at(
+        error,
+        missing.unwrap_or_else(|| Path::new(command.get_program())),
+    ))
 }
 
-fn read_whole(file: &File, tmp: &Path, limits: &Limits) -> Result<Vec<u8>, Error> {
+fn read_whole(
+    file: &File,
+    tmp: &Path,
+    limits: &Limits,
+    max_output: Option<usize>,
+) -> Result<Vec<u8>, Error> {
     const CHUNK: usize = 1024 * 1024;
     let io = |e: io::Error| Error::Io(IoError::at(&e, tmp));
-    let size = usize::try_from(file.metadata().map_err(io)?.len()).unwrap_or(usize::MAX);
+    let raw_size = usize::try_from(file.metadata().map_err(io)?.len()).unwrap_or(usize::MAX);
+    let size = match max_output {
+        Some(cap) => raw_size.min(cap),
+        None => raw_size,
+    };
     if size > CHUNK {
         limits.check()?;
     }

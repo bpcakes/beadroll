@@ -25,8 +25,9 @@ pub use board_env::{
     protocol_config_overrides,
 };
 pub use board_url::{
-    EndpointCheck, EndpointError, ParsedBoardUrl, VerifiedEndpoint, decode_file_url_path,
-    encode_file_url_path, parse_board_url, verify_detached_endpoint,
+    EndpointCheck, EndpointError, ParsedBoardUrl, SshEndpointHost, VerifiedEndpoint,
+    decode_file_url_path, encode_file_url_path, parse_board_url, ssh_host_from_endpoint,
+    verify_detached_endpoint,
 };
 pub use cancel::{Cancel, Deadline, with_spawn_guard};
 pub use checkout::{Checkout, Fact, HeadAnswers, head_and_branch};
