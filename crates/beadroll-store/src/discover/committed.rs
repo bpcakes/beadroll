@@ -37,12 +37,19 @@ pub(super) fn committed_config(
     answer: Result<Output, beadroll_git::Error>,
 ) -> Result<Configuration, Error> {
     let proc = answer?;
-    if no_lazy_fetch(settings) && !proc.success() {
-        return offline_committed_config(settings);
+    if no_lazy_fetch(settings) {
+        if proc.killed() {
+            return Err(Error::Git(proc.failed(&[OsStr::new("cat-file")])));
+        }
+        if proc.ended == Ended::Exit(129) {
+            return offline_committed_config(settings);
+        }
+        if !proc.success() {
+            return Err(Error::Git(proc.failed(&[OsStr::new("cat-file")])));
+        }
     }
     let out: &[u8] = if proc.success() { &proc.stdout } else { b"" };
     let answers = batch_answers(out, COMMITTED_REFS.len());
-    let mut promisor: Option<bool> = None;
     for (name, answer) in COMMITTED_REFS.iter().zip(answers) {
         if let Some(object) = answer {
             if object.kind == ObjectKind::Blob {
@@ -52,18 +59,8 @@ pub(super) fn committed_config(
             }
             continue;
         }
-        if no_lazy_fetch(settings) {
-            let is_promisor = match promisor {
-                Some(known) => known,
-                None => {
-                    let known = has_promisor_remote(settings)?;
-                    promisor = Some(known);
-                    known
-                }
-            };
-            if is_promisor && committed_blob_present_in_tree(settings, name)? {
-                return unavailable_blob_outcome(settings, name);
-            }
+        if no_lazy_fetch(settings) && committed_blob_present_in_tree(settings, name)? {
+            return missing_committed_blob(settings, name);
         }
     }
     Ok(Configuration::default())
@@ -81,14 +78,24 @@ fn committed_blob_present_in_tree(settings: &Settings, name: &str) -> Result<boo
             ".beadroll.json",
         ])
         .run()?;
+    if ls.killed() {
+        return Err(Error::Git(ls.failed(&[OsStr::new("ls-tree")])));
+    }
     Ok(ls.success() && parse_ls_tree_blob(&ls.stdout).is_some())
 }
 
-fn unavailable_blob_outcome(settings: &Settings, name: &str) -> Result<Configuration, Error> {
-    if settings.var("BEAD_WORKSPACE").is_none() {
-        return Err(missing_blob_error(&format!("{name}:.beadroll.json")));
+fn missing_committed_blob(settings: &Settings, name: &str) -> Result<Configuration, Error> {
+    let spec = format!("{name}:.beadroll.json");
+    if has_promisor_remote(settings)? {
+        if settings.var("BEAD_WORKSPACE").is_none() {
+            return Err(missing_blob_error(&spec));
+        }
+        return Ok(Configuration::default());
     }
-    Ok(Configuration::default())
+    Err(Error::Git(beadroll_git::Error::Failed {
+        command: "cat-file".to_owned(),
+        said: format!("{spec} is listed in the commit tree but its blob is missing or unreadable"),
+    }))
 }
 
 fn has_promisor_remote(settings: &Settings) -> Result<bool, Error> {
@@ -162,6 +169,9 @@ fn offline_committed_config(settings: &Settings) -> Result<Configuration, Error>
                 "--",
             ])
             .run()?;
+        if tree_out.killed() {
+            return Err(Error::Git(tree_out.failed(&[OsStr::new("rev-list")])));
+        }
         if !tree_out.success() {
             continue;
         }
@@ -189,7 +199,7 @@ fn offline_committed_config(settings: &Settings) -> Result<Configuration, Error>
             continue;
         };
         if !object_present_locally(settings, &blob_oid)? {
-            return unavailable_blob_outcome(settings, name);
+            return missing_committed_blob(settings, name);
         }
         let blob = settings
             .git
@@ -208,10 +218,16 @@ fn offline_committed_config(settings: &Settings) -> Result<Configuration, Error>
 fn object_present_locally(settings: &Settings, oid: &Oid) -> Result<bool, Error> {
     let probe = settings
         .git
-        .git(["rev-list", "--no-walk", "--missing=print", oid.as_str()])
+        .git([
+            "rev-list",
+            "--no-walk",
+            "--missing=print",
+            oid.as_str(),
+            "--",
+        ])
         .run()?;
     if !probe.success() {
-        return Ok(false);
+        return Err(Error::Git(probe.failed(&[OsStr::new("rev-list")])));
     }
     Ok(!probe
         .stdout

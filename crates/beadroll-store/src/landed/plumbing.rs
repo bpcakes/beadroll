@@ -22,29 +22,45 @@ pub(super) fn with_c_locale(git: &Env) -> Result<Env, Error> {
     Ok(git.with_vars(vars)?)
 }
 
+fn is_diagnostic_line(line: &str) -> bool {
+    let lower = line.trim_start().to_ascii_lowercase();
+    lower.starts_with("error:") || lower.starts_with("fatal:")
+}
+
 pub(super) fn is_corruption_stderr(stderr: &[u8]) -> bool {
     let text = String::from_utf8_lossy(stderr);
     text.lines().any(|line| {
+        if !is_diagnostic_line(line) {
+            return false;
+        }
         let lower = line.trim_start().to_ascii_lowercase();
-        (lower.starts_with("error:") || lower.starts_with("fatal:"))
-            && (lower.contains("corrupt")
-                || lower.contains("inflate")
-                || lower.contains("checksum")
-                || lower.contains("packfile")
-                || lower.contains("sha1 mismatch")
-                || lower.contains("sha256 mismatch")
-                || lower.contains("hash mismatch")
-                || lower.contains("wrong type")
-                || lower.contains("not a commit")
-                || lower.contains("unknown object type")
-                || lower.contains("object file")
-                || lower.contains("bogus commit object")
-                || lower.contains("bad tree pointer")
-                || lower.contains("bad parents in commit")
-                || lower.contains("permission denied")
-                || lower.contains("i/o error")
-                || lower.contains("input/output error")
-                || lower.contains("operation not permitted"))
+        lower.contains("corrupt")
+            || lower.contains("inflate")
+            || lower.contains("checksum")
+            || lower.contains("packfile")
+            || lower.contains("sha1 mismatch")
+            || lower.contains("sha256 mismatch")
+            || lower.contains("hash mismatch")
+            || lower.contains("wrong type")
+            || lower.contains("not a commit")
+            || lower.contains("unknown object type")
+            || lower.contains("object file")
+            || lower.contains("bad object header")
+            || lower.contains("unable to unpack")
+            || lower.contains("garbage at end of loose object")
+            || lower.contains("bad packed object")
+            || lower.contains("pack has bad object")
+            || lower.contains("failed to read delta base")
+            || lower.contains("cannot read existing object info")
+            || lower.contains("unable to mmap")
+            || lower.contains("invalid object")
+            || lower.contains("bogus commit object")
+            || lower.contains("bad tree pointer")
+            || lower.contains("bad parents in commit")
+            || lower.contains("permission denied")
+            || lower.contains("i/o error")
+            || lower.contains("input/output error")
+            || lower.contains("operation not permitted")
     })
 }
 
@@ -52,14 +68,21 @@ pub(super) fn is_missing_object_stderr(stderr: &[u8]) -> bool {
     if is_corruption_stderr(stderr) {
         return false;
     }
-    let lower = String::from_utf8_lossy(stderr).to_ascii_lowercase();
-    lower.contains("failed to traverse parents of commit")
-        || lower.contains("could not read ")
-        || lower.contains("missing commit")
-        || lower.contains("missing object")
-        || lower.contains("promisor remote")
-        || lower.contains("lazy fetch")
-        || lower.contains("failed to fetch")
+    let text = String::from_utf8_lossy(stderr);
+    text.lines().any(|line| {
+        if !is_diagnostic_line(line) {
+            return false;
+        }
+        let lower = line.trim_start().to_ascii_lowercase();
+        lower.contains("failed to traverse parents of commit")
+            || lower.contains("could not read ")
+            || lower.contains("cannot read commit object ")
+            || lower.contains("missing commit")
+            || lower.contains("missing object")
+            || lower.contains("promisor remote")
+            || lower.contains("lazy fetch")
+            || lower.contains("failed to fetch")
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,7 +243,7 @@ fn reject_local_non_commit_tips(
             continue;
         }
         let check = git
-            .git(["rev-list", "--no-walk", NO_FETCH_PRINT, oid.as_str()])
+            .git(["rev-list", "--no-walk", NO_FETCH_PRINT, oid.as_str(), "--"])
             .run()?;
         if check.killed() || is_corruption_stderr(&check.stderr) {
             return Err(Error::Git(check.failed(&[OsStr::new("rev-list")])));
@@ -343,4 +366,25 @@ pub(super) fn is_ancestor_of(
         return Ok(None);
     }
     Ok(Some(parsed.lines.is_empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_and_corruption_classifiers_anchor_to_error_and_fatal_lines() {
+        assert!(!is_missing_object_stderr(
+            b"12:00:00 trace: built-in: git rev-list /tmp/missing object/repo\nfatal: other error\n"
+        ));
+        assert!(is_missing_object_stderr(
+            b"fatal: cannot read commit object 0123456789012345678901234567890123456789\n"
+        ));
+        assert!(is_corruption_stderr(
+            b"error: bad object header\nerror: Could not read 0123456789012345678901234567890123456789\n"
+        ));
+        assert!(!is_missing_object_stderr(
+            b"error: bad object header\nerror: Could not read 0123456789012345678901234567890123456789\n"
+        ));
+    }
 }

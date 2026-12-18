@@ -104,7 +104,7 @@ fn wrong_object_type_parent_propagates_git_error_even_if_rev_list_exits_zero() {
 fn non_commit_default_branch_tip_propagates_git_error() {
     let dir = tempfile::tempdir().unwrap();
     let mut history = History::default();
-    let root = history.commit("main", &[], EARLY_DATE);
+    history.commit("main", &[], EARLY_DATE);
     let (settings, _) = history.import(dir.path());
     let repo = dir.path().join("repo");
     let blob_path = repo.join("blob.txt");
@@ -116,8 +116,41 @@ fn non_commit_default_branch_tip_propagates_git_error() {
         ["update-ref", "refs/remotes/origin/main", &blob],
         Some(&repo),
     );
-    let _ = root;
     let default = DefaultBranch::find_checked(&settings).unwrap().unwrap();
     let err = default.first_parent_history().unwrap_err();
+    assert_eq!(err.code().as_str(), "GIT_ERROR", "{err}");
+}
+
+#[test]
+fn multi_tip_walk_keeps_child_ahead_of_parent_when_timestamps_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut history = History::default();
+    let parent = history.commit("main", &[], EARLY_DATE + 100);
+    let child = history.commit("main", &[parent], EARLY_DATE + 100);
+    let (settings, names) = history.import(dir.path());
+    let repo = dir.path().join("repo");
+    git(
+        ["update-ref", "refs/remotes/origin/main", &names[&parent]],
+        Some(&repo),
+    );
+    let default = DefaultBranch::find_checked(&settings).unwrap().unwrap();
+    let window = default.first_parent_history().unwrap().unwrap();
+    let oids: Vec<&str> = window.commits.iter().map(|c| c.commit.as_str()).collect();
+    assert_eq!(oids, [names[&child].as_str(), names[&parent].as_str()]);
+}
+
+#[test]
+fn broken_default_branch_ref_propagates_git_error_instead_of_falling_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut history = History::default();
+    let root = history.commit("main", &[], EARLY_DATE);
+    let (settings, names) = history.import(dir.path());
+    let repo = dir.path().join("repo");
+    git(
+        ["update-ref", "refs/remotes/origin/main", &names[&root]],
+        Some(&repo),
+    );
+    std::fs::write(repo.join(".git/refs/heads/main"), "not-a-valid-oid\n").unwrap();
+    let err = DefaultBranch::find_checked(&settings).unwrap_err();
     assert_eq!(err.code().as_str(), "GIT_ERROR", "{err}");
 }

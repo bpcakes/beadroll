@@ -70,15 +70,7 @@ impl DefaultBranch {
         let Some((tips, tip_completeness)) = self.available_tips(&git)? else {
             return Ok(None);
         };
-        let out = run_first_parent(&git, &tips)?;
-        let mut parsed = if out.success() {
-            if is_corruption_stderr(&out.stderr) {
-                return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
-            }
-            parse_messages(&out.stdout)
-        } else {
-            salvage_or_fail(&git, &tips, &out)?
-        };
+        let mut parsed = walk_tips(&git, &tips)?;
         let bound = if parsed.commits.len() > FIRST_PARENT_WINDOW {
             let next_seconds = parsed.commits[FIRST_PARENT_WINDOW].seconds;
             parsed.commits.truncate(FIRST_PARENT_WINDOW);
@@ -151,33 +143,17 @@ fn is_missing_failure(out: &Output, parsed: &ParsedMessages) -> bool {
             || is_missing_object_stderr(&out.stderr))
 }
 
-fn salvage_or_fail(git: &Env, tips: &[Oid], out: &Output) -> Result<ParsedMessages, Error> {
-    let mut partial = parse_messages(&out.stdout);
-    if !is_missing_failure(out, &partial) {
-        return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
-    }
+fn walk_tips(git: &Env, tips: &[Oid]) -> Result<ParsedMessages, Error> {
     if tips.len() == 1 {
-        recover_boundary_commit(git, &tips[0], out, &mut partial)?;
-        partial.missing = MissingEvidence::SawMissingMarker;
-        return Ok(partial);
+        return walk_one_tip(git, &tips[0]);
     }
-    salvage_per_tip(git, tips)
-}
-
-fn salvage_per_tip(git: &Env, tips: &[Oid]) -> Result<ParsedMessages, Error> {
     let mut streams: Vec<VecDeque<CommitMessage>> = Vec::with_capacity(tips.len());
+    let mut missing = MissingEvidence::None;
     let mut integrity = RecordIntegrity::Clean;
     for tip in tips {
-        let out = run_first_parent(git, std::slice::from_ref(tip))?;
-        let mut parsed = parse_messages(&out.stdout);
-        if out.success() {
-            if is_corruption_stderr(&out.stderr) {
-                return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
-            }
-        } else if !is_missing_failure(&out, &parsed) {
-            return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
-        } else {
-            recover_boundary_commit(git, tip, &out, &mut parsed)?;
+        let parsed = walk_one_tip(git, tip)?;
+        if parsed.missing == MissingEvidence::SawMissingMarker {
+            missing = MissingEvidence::SawMissingMarker;
         }
         if parsed.integrity == RecordIntegrity::MalformedRecord {
             integrity = RecordIntegrity::MalformedRecord;
@@ -186,9 +162,26 @@ fn salvage_per_tip(git: &Env, tips: &[Oid]) -> Result<ParsedMessages, Error> {
     }
     Ok(ParsedMessages {
         commits: merge_tip_streams(streams),
-        missing: MissingEvidence::SawMissingMarker,
+        missing,
         integrity,
     })
+}
+
+fn walk_one_tip(git: &Env, tip: &Oid) -> Result<ParsedMessages, Error> {
+    let out = run_first_parent(git, std::slice::from_ref(tip))?;
+    let mut parsed = parse_messages(&out.stdout);
+    if out.success() {
+        if is_corruption_stderr(&out.stderr) {
+            return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
+        }
+        return Ok(parsed);
+    }
+    if !is_missing_failure(&out, &parsed) {
+        return Err(Error::Git(out.failed(&[OsStr::new("rev-list")])));
+    }
+    recover_boundary_commit(git, tip, &out, &mut parsed)?;
+    parsed.missing = MissingEvidence::SawMissingMarker;
+    Ok(parsed)
 }
 
 fn recover_boundary_commit(
@@ -225,10 +218,14 @@ fn recover_boundary_commit(
 fn failed_traversal_commit(stderr: &[u8]) -> Option<Oid> {
     let text = String::from_utf8_lossy(stderr);
     for line in text.lines() {
-        let lower = line.to_ascii_lowercase();
+        let lower = line.trim_start().to_ascii_lowercase();
+        if !lower.starts_with("error:") && !lower.starts_with("fatal:") {
+            continue;
+        }
         let needle = "failed to traverse parents of commit ";
         if let Some(pos) = lower.find(needle) {
-            let tail = line[pos + needle.len()..].trim();
+            let trimmed = line.trim_start();
+            let tail = trimmed[pos + needle.len()..].trim();
             if let Some(oid) = tail.split_whitespace().next().and_then(Oid::parse) {
                 return Some(oid);
             }

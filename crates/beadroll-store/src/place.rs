@@ -97,7 +97,12 @@ pub(crate) fn default_refs_checked(git: &Env) -> Result<Vec<String>, Error> {
     default_refs_with(git, DefaultRefProbe::PropagateErrors)
 }
 
-fn check_ref_probe(out: &Output, command: &str, mode: DefaultRefProbe) -> Result<(), Error> {
+fn check_ref_probe(
+    out: &Output,
+    command: &str,
+    candidate: Option<&str>,
+    mode: DefaultRefProbe,
+) -> Result<(), Error> {
     if mode == DefaultRefProbe::BestEffort || out.success() {
         return Ok(());
     }
@@ -105,12 +110,18 @@ fn check_ref_probe(out: &Output, command: &str, mode: DefaultRefProbe) -> Result
         return Err(Error::Git(out.failed(&[OsStr::new(command)])));
     }
     let stderr = String::from_utf8_lossy(&out.stderr);
+    let broken_candidate = candidate.is_some_and(|name| {
+        let needle = format!("ignoring broken ref {name}").to_ascii_lowercase();
+        stderr
+            .lines()
+            .any(|line| line.to_ascii_lowercase().contains(&needle))
+    });
     let has_error_diag = stderr.lines().any(|line| {
         let lower = line.trim_start().to_ascii_lowercase();
         lower.starts_with("error:") || lower.starts_with("fatal:")
     });
     let not_a_repo = stderr.to_ascii_lowercase().contains("not a git repository");
-    if (out.ended == Ended::Exit(1) && !has_error_diag) || not_a_repo {
+    if (out.ended == Ended::Exit(1) && !has_error_diag && !broken_candidate) || not_a_repo {
         Ok(())
     } else {
         Err(Error::Git(out.failed(&[OsStr::new(command)])))
@@ -122,7 +133,12 @@ fn default_refs_with(git: &Env, mode: DefaultRefProbe) -> Result<Vec<String>, Er
     let head = git
         .git(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])
         .run()?;
-    check_ref_probe(&head, "symbolic-ref", mode)?;
+    check_ref_probe(
+        &head,
+        "symbolic-ref",
+        Some("refs/remotes/origin/HEAD"),
+        mode,
+    )?;
     if head.success() {
         let full =
             String::from_utf8_lossy(beadroll_core::text::strip_bytes(&head.stdout)).into_owned();
@@ -145,7 +161,7 @@ fn default_refs_with(git: &Env, mode: DefaultRefProbe) -> Result<Vec<String>, Er
             let probe = git
                 .git(["rev-parse", "--verify", "-q", candidate.as_str()])
                 .run()?;
-            check_ref_probe(&probe, "rev-parse", mode)?;
+            check_ref_probe(&probe, "rev-parse", Some(candidate.as_str()), mode)?;
             if probe.success() {
                 refs.push(candidate);
             }
