@@ -1,3 +1,4 @@
+mod contracts;
 mod io_bounds;
 mod onboard_and_prime;
 mod pull_and_locks;
@@ -88,6 +89,7 @@ pub(super) fn backdate_last_sync(store_dir: &Path) {
     }
     let text = beadroll_core::json::write(&doc, beadroll_core::json::Format::COMPACT).unwrap();
     std::fs::write(&meta_path, text).unwrap();
+    let _ = std::fs::remove_file(store_dir.join(layout::BOARD_HOOK_PULL_ATTEMPT));
 }
 
 pub(super) fn cursor_entries(store_dir: &Path) -> Vec<std::ffi::OsString> {

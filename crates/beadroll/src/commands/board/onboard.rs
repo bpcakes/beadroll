@@ -5,21 +5,26 @@ use crate::commands::{Line, Reply, Tone};
 
 pub(crate) const BOARD_SANDBOX_HINT: &str = "Codex and Antigravity sandboxes block outbound \
     network access and writes outside the workspace (including $BEAD_HOME/.boards/). Allowlist \
-    $BEAD_HOME (default ~/.local/state/beadroll) and board remote network access, or pass --local \
-    for reads and --offline for writes inside the sandbox and run `bead board sync` outside the \
-    sandbox.";
+    $BEAD_HOME (default ~/.local/state/beadroll) for local board writes and cursors; if only \
+    outbound network is blocked, use --local for reads and --offline for writes inside the \
+    sandbox and run `bead board sync` outside the sandbox (if $BEAD_HOME is read-only, use \
+    `read --local`, `pending --local`, or `inbox --local --peek` and run writes/syncs outside \
+    the sandbox).";
 
 const CODEX_SANDBOX_HINT: &str = "Codex sandbox: outbound network and writes outside the \
-    workspace ($BEAD_HOME/.boards/) are blocked by default. Either allowlist $BEAD_HOME (default \
-    ~/.local/state/beadroll) and board remote network access in your Codex sandbox settings, or \
-    pass --local on reads and --offline on writes inside the sandbox and run `bead board sync` \
-    outside the sandbox.";
+    workspace ($BEAD_HOME/.boards/) are blocked by default. Allowlist $BEAD_HOME (default \
+    ~/.local/state/beadroll) for local writes and cursors; if only network is blocked, pass \
+    --local on reads and --offline on writes inside the sandbox and run `bead board sync` \
+    outside the sandbox (when $BEAD_HOME is read-only, use `read --local`, `pending --local`, \
+    or `inbox --local --peek` and run writes/syncs outside the sandbox).";
 
 const ANTIGRAVITY_SANDBOX_HINT: &str = "Antigravity sandbox: outbound network and writes outside \
-    the workspace ($BEAD_HOME/.boards/) are blocked by default. Either allowlist $BEAD_HOME \
-    (default ~/.local/state/beadroll) and run network syncs with sandbox bypass, or pass --local \
-    on reads and --offline on writes inside the sandbox and run `bead board sync` outside the \
-    sandbox.";
+    the workspace ($BEAD_HOME/.boards/) are blocked by default. Allowlist $BEAD_HOME (default \
+    ~/.local/state/beadroll) for local writes and cursors and run network syncs with sandbox \
+    bypass; if only network is blocked, pass --local on reads and --offline on writes inside the \
+    sandbox and run `bead board sync` outside the sandbox (when $BEAD_HOME is read-only, use \
+    `read --local`, `pending --local`, or `inbox --local --peek` and run writes/syncs outside \
+    the sandbox).";
 
 const CLAUDE_SNIPPET: &str = r#"{
   "hooks": {
@@ -54,7 +59,7 @@ const CODEX_SNIPPET: &str = r#"{
 const CURSOR_SNIPPET: &str = r#"{
   "version": 1,
   "hooks": {
-    "beforeSubmitPrompt": [
+    "sessionStart": [
       {
         "command": "bead board hook cursor"
       }
@@ -63,10 +68,12 @@ const CURSOR_SNIPPET: &str = r#"{
 }"#;
 
 const ANTIGRAVITY_SNIPPET: &str = r#"{
-  "hooks": {
-    "UserPromptSubmit": [
+  "bead-board": {
+    "PreInvocation": [
       {
-        "command": "bead board hook antigravity"
+        "type": "command",
+        "command": "bead board hook antigravity",
+        "timeout": 10
       }
     ]
   }
@@ -110,7 +117,7 @@ fn guide_for(agent: BoardAgent) -> AgentGuide {
         BoardAgent::Antigravity => AgentGuide {
             agent,
             title: "Antigravity",
-            config_path: "~/.config/agy/hooks.json",
+            config_path: "~/.gemini/config/hooks.json",
             hook_command: "bead board hook antigravity",
             snippet: ANTIGRAVITY_SNIPPET,
             sandbox_hint: Some(ANTIGRAVITY_SANDBOX_HINT),

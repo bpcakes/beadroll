@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::ffi::OsStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -6,15 +7,18 @@ use beadroll_core::board::{InboxLimit, InboxOptions, ThreadStatus, plan_board_in
 use beadroll_core::json::{Fields, Value};
 use beadroll_git::Deadline;
 use beadroll_store::{
-    BoardActorOptions, BoardIdentityMode, BoardRegistry, BoardStore, HarnessProbe, RegistryEntry,
-    Settings, TerminalPresence, boards_root, current_project, derive_board_actor,
-    load_board_cursor_readonly, load_board_projection_readonly,
+    BoardActorOptions, BoardIdentityMode, BoardRegistry, BoardStore, ColdReplayPolicy,
+    HarnessLookup, HarnessProbe, RegistryEntry, Settings, TerminalPresence, boards_root,
+    current_project, derive_board_actor, load_board_cursor_readonly,
+    load_board_snapshot_readonly_with_policy, nearest_harness_in_env, run_ps_in_env,
 };
 
 use crate::cli::env;
 use crate::commands::board::BOARD_SANDBOX_HINT;
 
 const PRIME_PROJECT_TIMEOUT: Duration = Duration::from_secs(2);
+const PRIME_HARNESS_TIMEOUT: Duration = Duration::from_secs(1);
+const PRIME_SUMMARY_COLD_BUDGET: Duration = Duration::from_secs(2);
 
 pub(super) struct BoardSummaryEntry {
     alias: String,
@@ -57,13 +61,14 @@ struct SummaryScan<'a> {
     actor_flag: Option<&'a OsStr>,
     terminal: TerminalPresence,
     explicit_project: &'a str,
-    deadline: Deadline,
+    cold_budget_deadline: Deadline,
+    nearest: &'a HarnessLookup<'a>,
     now_ms: u64,
 }
 
 /// Produce an offline, strictly lock-free multi-board summary for `bead prime` using
-/// `load_board_projection_readonly`. Returns `None` when no boards are joined so Format 1
-/// `bead prime` output remains byte-for-byte unchanged.
+/// `load_board_snapshot_readonly_with_policy`. Returns `None` when no boards are joined so
+/// Format 1 `bead prime` output remains byte-for-byte unchanged.
 ///
 /// Strict zero-journal-strings invariant: output includes ONLY validated local board aliases,
 /// integer counts, static command pointers, and a static sandbox hint — never journal bodies,
@@ -83,8 +88,33 @@ pub(super) fn summarize_joined_boards(
     }
     let detached = Arc::new(settings.detached().ok()?);
     let now_ms = u64::try_from(detached.clock.real_ns() / 1_000_000).unwrap_or(0);
-    let deadline = Deadline::after(PRIME_PROJECT_TIMEOUT).min(settings.git.deadline());
-    let project = current_project(settings, deadline);
+    let project_deadline = Deadline::after(PRIME_PROJECT_TIMEOUT).min(settings.git.deadline());
+    let project = current_project(settings, project_deadline);
+
+    // Memoize bounded nearest-harness discovery once across all boards so `bead prime` matches
+    // `bead board pending`/`inbox` in env-less PTYs and nested-harness terminals.
+    let parent_pid = std::os::unix::process::parent_id();
+    let harness_cache: OnceCell<Option<&'static str>> = OnceCell::new();
+    let nearest =
+        |probe_env: &beadroll_git::Env| -> Result<Option<&'static str>, beadroll_store::Error> {
+            if let Some(&cached) = harness_cache.get() {
+                return Ok(cached);
+            }
+            let harness_deadline = Deadline::after(PRIME_HARNESS_TIMEOUT).min(probe_env.deadline());
+            let bounded = probe_env.tighten_limits(harness_deadline, probe_env.cancellation());
+            let found = match nearest_harness_in_env(parent_pid, &bounded, &run_ps_in_env) {
+                Ok(name) => name,
+                Err(beadroll_store::Error::Cancelled) => {
+                    return Err(beadroll_store::Error::Cancelled);
+                }
+                Err(_) => None,
+            };
+            let _ = harness_cache.set(found);
+            Ok(found)
+        };
+
+    let cold_budget_deadline =
+        Deadline::after(PRIME_SUMMARY_COLD_BUDGET).min(settings.git.deadline());
     let scan = SummaryScan {
         settings,
         detached,
@@ -92,7 +122,8 @@ pub(super) fn summarize_joined_boards(
         actor_flag,
         terminal: env::terminal_presence(),
         explicit_project: project.as_deref().unwrap_or(""),
-        deadline,
+        cold_budget_deadline,
+        nearest: &nearest,
         now_ms,
     };
 
@@ -134,14 +165,20 @@ fn read_board_counts(
     entry: &RegistryEntry,
 ) -> Option<BoardCounts> {
     let store = BoardStore::open(Arc::clone(&scan.detached), &entry.dir, &entry.generation).ok()?;
-    let binding = store.read_verified_binding().ok()?;
-    let projection = load_board_projection_readonly(&store).ok()?;
+    let policy = if scan.cold_budget_deadline.expired() {
+        ColdReplayPolicy::CacheOnly
+    } else {
+        ColdReplayPolicy::Allow
+    };
+    let (binding, projection) = load_board_snapshot_readonly_with_policy(&store, policy)
+        .ok()
+        .flatten()?;
     let options = BoardActorOptions {
         as_handle: None,
         actor_flag: scan.actor_flag,
         mode: BoardIdentityMode::Read,
         terminal: scan.terminal,
-        harness_probe: HarnessProbe::Skip,
+        harness_probe: HarnessProbe::Allow,
         board_handle: entry.handle.as_deref(),
         machine_handle: scan.machine_handle,
         store_replica: binding.replica,
@@ -150,9 +187,9 @@ fn read_board_counts(
     let identity = derive_board_actor(
         scan.settings,
         options,
-        scan.deadline,
+        scan.settings.git.deadline(),
         scan.settings.git.cancellation(),
-        &|_| Ok(None),
+        scan.nearest,
     )
     .ok()?;
     let pending = projection.pending_for(&identity.actor.name).len();

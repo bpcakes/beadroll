@@ -1,5 +1,6 @@
 use std::io;
 use std::os::fd::AsFd;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use beadroll_core::json::{self, Value};
@@ -8,16 +9,25 @@ use beadroll_git::{Cancel, Deadline};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 
+use super::BoardAgent;
+
 pub(super) const MAX_STDIN_BYTES: usize = 64 * 1024;
 const STDIN_POLL_CAP: Duration = Duration::from_millis(200);
 const POLL_SLICE_CAP: Duration = Duration::from_millis(50);
 const READ_CHUNK_BYTES: usize = 4096;
 const MAX_SESSION_ID_BYTES: usize = 256;
+const MAX_CWD_BYTES: usize = 4096;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct HookStdinPayload {
+    pub(super) session_id: Option<String>,
+    pub(super) cwd: Option<PathBuf>,
+    pub(super) skip_turn: bool,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum SessionParse {
-    Found(String),
-    JsonWithoutSession,
+enum HookStdinParse {
+    Complete(HookStdinPayload),
     Incomplete,
 }
 
@@ -27,17 +37,21 @@ enum StdinPoll {
     Stop,
 }
 
-/// Read an optional hook JSON `session_id` from stdin under `min(200 ms, remaining)` without ever
+/// Read an optional hook JSON payload from stdin under `min(200 ms, remaining)` without ever
 /// mutating shared fd 0 flags. Immediately skips polling when stdin was closed at startup or is a
 /// TTY, performs strictly one `rustix::io::read` per `POLLIN` wakeup up to 64 KiB, and stops on
 /// `POLLNVAL | POLLERR | POLLHUP` (without `POLLIN`), complete JSON, or deadline expiry.
-pub(super) fn read_session_id(deadline: Deadline, cancel: &Cancel) -> Option<String> {
+pub(super) fn read_hook_input(
+    agent: BoardAgent,
+    deadline: Deadline,
+    cancel: &Cancel,
+) -> HookStdinPayload {
     if crate::sys::stdin_closed() || cancel.check().is_err() || deadline.expired() {
-        return None;
+        return HookStdinPayload::default();
     }
     let stdin = io::stdin();
     if rustix::termios::isatty(&stdin) {
-        return None;
+        return HookStdinPayload::default();
     }
     let stdin_deadline = deadline.min(Deadline::after(STDIN_POLL_CAP));
     let mut buf = Vec::new();
@@ -52,22 +66,20 @@ pub(super) fn read_session_id(deadline: Deadline, cancel: &Cancel) -> Option<Str
                     Ok(0) => break,
                     Ok(n) => {
                         buf.extend_from_slice(&chunk[..n]);
-                        match parse_session_id(&buf) {
-                            SessionParse::Found(id) => return Some(id),
-                            SessionParse::JsonWithoutSession => return None,
-                            SessionParse::Incomplete => {}
+                        if let HookStdinParse::Complete(payload) = parse_hook_input(agent, &buf) {
+                            return payload;
                         }
                     }
-                    Err(Errno::INTR) => {}
+                    Err(Errno::INTR | Errno::AGAIN) => {}
                     Err(_) => break,
                 }
             }
         }
     }
 
-    match parse_session_id(&buf) {
-        SessionParse::Found(id) => Some(id),
-        SessionParse::JsonWithoutSession | SessionParse::Incomplete => None,
+    match parse_hook_input(agent, &buf) {
+        HookStdinParse::Complete(payload) => payload,
+        HookStdinParse::Incomplete => HookStdinPayload::default(),
     }
 }
 
@@ -76,13 +88,11 @@ fn poll_stdin(fd: &impl AsFd, deadline: Deadline, cancel: &Cancel) -> StdinPoll 
         if cancel.check().is_err() {
             return StdinPoll::Stop;
         }
-        let Some(remaining) = deadline.remaining() else {
-            return StdinPoll::Stop;
+        let slice = match deadline.remaining() {
+            Some(remaining) if remaining.is_zero() => return StdinPoll::Stop,
+            Some(remaining) => remaining.min(POLL_SLICE_CAP),
+            None => POLL_SLICE_CAP,
         };
-        if remaining.is_zero() {
-            return StdinPoll::Stop;
-        }
-        let slice = remaining.min(POLL_SLICE_CAP);
         let timeout = Timespec {
             tv_sec: slice.as_secs() as _,
             tv_nsec: slice.subsec_nanos() as _,
@@ -120,32 +130,73 @@ pub(super) fn validate_session_id(raw: &str) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
-pub(super) fn parse_session_id(bytes: &[u8]) -> SessionParse {
-    let trimmed = trim_ascii_whitespace(bytes);
-    if trimmed.is_empty() {
-        return SessionParse::Incomplete;
-    }
-    if let Some(parsed) = parse_json_value(trimmed) {
-        return parsed;
-    }
-    if let Some(pos) = trimmed.iter().position(|&b| b == b'\n')
-        && let Some(parsed) = parse_json_value(trim_ascii_whitespace(&trimmed[..pos]))
+fn validate_cwd(raw: &str) -> Option<PathBuf> {
+    if raw.is_empty()
+        || raw.len() > MAX_CWD_BYTES
+        || raw.bytes().any(|b| b == 0 || b.is_ascii_control())
     {
-        return parsed;
+        return None;
     }
-    SessionParse::Incomplete
+    Some(PathBuf::from(raw))
 }
 
-fn parse_json_value(bytes: &[u8]) -> Option<SessionParse> {
-    let doc = json::parse(bytes).ok()?;
-    let id = doc
-        .value
-        .get("session_id")
+fn parse_hook_input(agent: BoardAgent, bytes: &[u8]) -> HookStdinParse {
+    let trimmed = trim_ascii_whitespace(bytes);
+    if trimmed.is_empty() {
+        return HookStdinParse::Incomplete;
+    }
+    if let Some(parsed) = parse_json_value(agent, trimmed) {
+        return HookStdinParse::Complete(parsed);
+    }
+    if let Some(pos) = trimmed.iter().position(|&b| b == b'\n')
+        && let Some(parsed) = parse_json_value(agent, trim_ascii_whitespace(&trimmed[..pos]))
+    {
+        return HookStdinParse::Complete(parsed);
+    }
+    HookStdinParse::Incomplete
+}
+
+fn first_valid_str<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|key| value.get(key).and_then(Value::as_str))
+}
+
+fn first_array_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
         .and_then(Value::as_str)
-        .and_then(validate_session_id);
-    Some(match id {
-        Some(valid) => SessionParse::Found(valid),
-        None => SessionParse::JsonWithoutSession,
+}
+
+fn parse_json_value(agent: BoardAgent, bytes: &[u8]) -> Option<HookStdinPayload> {
+    let doc = json::parse(bytes).ok()?;
+    let val = &doc.value;
+    let skip_turn = agent == BoardAgent::Antigravity
+        && val
+            .get("invocationNum")
+            .and_then(Value::as_i64)
+            .is_some_and(|num| num != 0);
+    let session_keys: &[&str] = match agent {
+        BoardAgent::Antigravity => &["rootConversationId", "conversationId", "session_id"],
+        BoardAgent::Cursor => &["conversation_id", "session_id"],
+        BoardAgent::Claude | BoardAgent::Codex => &["session_id"],
+    };
+    let session_id = first_valid_str(val, session_keys).and_then(validate_session_id);
+    let raw_cwd = match agent {
+        BoardAgent::Antigravity => val
+            .get("cwd")
+            .and_then(Value::as_str)
+            .or_else(|| first_array_str(val, "workspacePaths")),
+        BoardAgent::Cursor => first_array_str(val, "workspace_roots")
+            .or_else(|| val.get("cwd").and_then(Value::as_str)),
+        BoardAgent::Claude | BoardAgent::Codex => val.get("cwd").and_then(Value::as_str),
+    };
+    let cwd = raw_cwd.and_then(validate_cwd);
+    Some(HookStdinPayload {
+        session_id,
+        cwd,
+        skip_turn,
     })
 }
 
@@ -172,39 +223,73 @@ mod tests {
     use super::*;
 
     #[test]
-    fn session_id_parser_handles_complete_partial_multiline_and_invalid_inputs() {
+    fn hook_stdin_parser_handles_claude_codex_cursor_and_antigravity_payloads() {
         assert_eq!(
-            parse_session_id(br#"{"session_id":"sess-42","event":"prompt"}"#),
-            SessionParse::Found("sess-42".to_owned())
+            parse_hook_input(
+                BoardAgent::Claude,
+                br#"{"session_id":"sess-42","event":"prompt"}"#
+            ),
+            HookStdinParse::Complete(HookStdinPayload {
+                session_id: Some("sess-42".to_owned()),
+                cwd: None,
+                skip_turn: false,
+            })
         );
         assert_eq!(
-            parse_session_id(b"  {\"session_id\": \"abc-123\"}\n"),
-            SessionParse::Found("abc-123".to_owned())
+            parse_hook_input(
+                BoardAgent::Codex,
+                b"{\"session_id\":\"line-1\"}\n{\"extra\":2}\n"
+            ),
+            HookStdinParse::Complete(HookStdinPayload {
+                session_id: Some("line-1".to_owned()),
+                cwd: None,
+                skip_turn: false,
+            })
         );
         assert_eq!(
-            parse_session_id(b"{\"session_id\":\"line-1\"}\n{\"extra\":2}\n"),
-            SessionParse::Found("line-1".to_owned())
+            parse_hook_input(
+                BoardAgent::Cursor,
+                br#"{"conversation_id":"cur-9","workspace_roots":["/tmp/repo"]}"#
+            ),
+            HookStdinParse::Complete(HookStdinPayload {
+                session_id: Some("cur-9".to_owned()),
+                cwd: Some(PathBuf::from("/tmp/repo")),
+                skip_turn: false,
+            })
         );
         assert_eq!(
-            parse_session_id(br#"{"hook_event_name":"UserPromptSubmit"}"#),
-            SessionParse::JsonWithoutSession
+            parse_hook_input(
+                BoardAgent::Antigravity,
+                br#"{"conversationId":"conv-1","invocationNum":0,"cwd":"/tmp/work"}"#
+            ),
+            HookStdinParse::Complete(HookStdinPayload {
+                session_id: Some("conv-1".to_owned()),
+                cwd: Some(PathBuf::from("/tmp/work")),
+                skip_turn: false,
+            })
         );
         assert_eq!(
-            parse_session_id(br#"{"session_id":123}"#),
-            SessionParse::JsonWithoutSession
+            parse_hook_input(
+                BoardAgent::Antigravity,
+                br#"{"conversationId":"conv-1","invocationNum":2,"cwd":"/tmp/work"}"#
+            ),
+            HookStdinParse::Complete(HookStdinPayload {
+                session_id: Some("conv-1".to_owned()),
+                cwd: Some(PathBuf::from("/tmp/work")),
+                skip_turn: true,
+            })
         );
         assert_eq!(
-            parse_session_id(br#"{"session_id":"bad@host"}"#),
-            SessionParse::JsonWithoutSession
+            parse_hook_input(BoardAgent::Claude, br#"{"session_id":"bad@host"}"#),
+            HookStdinParse::Complete(HookStdinPayload::default())
         );
         assert_eq!(
-            parse_session_id(br#"{"session_id":"   "}"#),
-            SessionParse::JsonWithoutSession
+            parse_hook_input(BoardAgent::Claude, br#"{"session_id":"partial"#),
+            HookStdinParse::Incomplete
         );
         assert_eq!(
-            parse_session_id(br#"{"session_id":"partial"#),
-            SessionParse::Incomplete
+            parse_hook_input(BoardAgent::Claude, b"   "),
+            HookStdinParse::Incomplete
         );
-        assert_eq!(parse_session_id(b"   "), SessionParse::Incomplete);
     }
 }

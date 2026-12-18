@@ -58,14 +58,26 @@ fn board_hook_skips_fetch_when_transport_or_ws_lock_is_held_and_reads_cache_with
 
     let settings = detached_settings(&home, &work);
     let store = BoardStore::open_alias(Arc::clone(&settings), "team").unwrap();
+    let fetch_marker = root.join("fetch-invoked");
+    let bin = root.join("bin-mark-fetch");
+    std::fs::create_dir_all(&bin).unwrap();
+    let real_git = shell_quoted(git_on_path());
+    let marker_q = shell_quoted(&fetch_marker);
+    executable(
+        bin.join("git"),
+        format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"fetch\" ]; then printf hit >> {marker_q}; fi\ndone\nexec {real_git} \"$@\"\n"
+        ),
+    );
 
-    // 1. Held transport.lock: hook skips pull immediately and serves from local cache.
+    // 1. Held transport.lock: hook skips pull immediately (never invokes git fetch) and reads cache.
     let transport_lock = store.lock_transport(Deadline::Never, None).unwrap();
     let started = Instant::now();
     let run = sandbox
         .cmd(["board", "hook", "claude", "--timeout", "1s"])
         .cwd(&work)
         .env("BEAD_HOME", &home)
+        .env("PATH", prepend_path(&bin))
         .run();
     let elapsed = started.elapsed();
     run.assert_ok();
@@ -75,15 +87,20 @@ fn board_hook_skips_fetch_when_transport_or_ws_lock_is_held_and_reads_cache_with
     );
     assert!(run.stdout.contains(&tid), "{:?}", run.stdout);
     assert!(run.stderr.is_empty());
+    assert!(
+        !fetch_marker.exists(),
+        "held transport.lock must skip git fetch"
+    );
     drop(transport_lock);
 
-    // 2. Held ws.lock: hook skips pull immediately and serves from local cache.
+    // 2. Held ws.lock: hook skips pull immediately (never invokes git fetch) and reads cache.
     let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
     let started = Instant::now();
     let run = sandbox
         .cmd(["board", "hook", "claude", "--timeout", "1s"])
         .cwd(&work)
         .env("BEAD_HOME", &home)
+        .env("PATH", prepend_path(&bin))
         .run();
     let elapsed = started.elapsed();
     run.assert_ok();
@@ -93,6 +110,7 @@ fn board_hook_skips_fetch_when_transport_or_ws_lock_is_held_and_reads_cache_with
     );
     assert!(run.stdout.contains(&tid), "{:?}", run.stdout);
     assert!(run.stderr.is_empty());
+    assert!(!fetch_marker.exists(), "held ws.lock must skip git fetch");
     drop(ws_lock);
 }
 
@@ -310,7 +328,7 @@ fn board_hook_enforces_deadline_against_stalled_git_fetch_and_stalled_cat_file()
     init_git_checkout(&work, "https://example.com/org/repo.git");
     let remote = make_bare_remote(&root, "stalled.git");
     init_board(&sandbox, &work, &home, &remote, "team");
-    sandbox
+    let posted = sandbox
         .cmd([
             "board",
             "post",
@@ -324,22 +342,25 @@ fn board_hook_enforces_deadline_against_stalled_git_fetch_and_stalled_cat_file()
         .cwd(&work)
         .env("BEAD_HOME", &home)
         .expect_json();
+    let tid = posted["id"].as_str().unwrap().to_owned();
     let store_dir = store_dir_for(&home, "team");
     let real_git = shell_quoted(git_on_path());
 
     for (label, match_cmd) in [("fetch", "fetch"), ("cat-file", "cat-file")] {
         backdate_last_sync(&store_dir);
+        let marker = root.join(format!("stall-hit-{label}"));
+        let marker_q = shell_quoted(&marker);
         let bin = root.join(format!("bin-{label}"));
         std::fs::create_dir_all(&bin).unwrap();
         executable(
             bin.join("git"),
             format!(
-                "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"{match_cmd}\" ]; then exec sleep 30; fi\ndone\nexec {real_git} \"$@\"\n"
+                "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"{match_cmd}\" ]; then printf x >> {marker_q}; exec sleep 30; fi\ndone\nexec {real_git} \"$@\"\n"
             ),
         );
         let started = Instant::now();
         let run = sandbox
-            .cmd(["board", "hook", "claude", "--timeout", "400ms"])
+            .cmd(["board", "hook", "claude", "--timeout", "1500ms"])
             .cwd(&work)
             .env("BEAD_HOME", &home)
             .env("BEAD_PROJECT", "repo")
@@ -349,8 +370,41 @@ fn board_hook_enforces_deadline_against_stalled_git_fetch_and_stalled_cat_file()
         assert_eq!(run.returncode(), 0, "{label}: {run:?}");
         assert!(run.stderr.is_empty(), "{label}: {}", run.stderr);
         assert!(
+            marker.exists(),
+            "stalled {label} shim was never reached by hook"
+        );
+        assert!(
+            run.stdout.contains(&tid),
+            "stalled {label} must still print cached fallback notice {tid}: {:?}",
+            run.stdout
+        );
+        assert!(
             elapsed < Duration::from_secs(4),
             "stalled {label} exceeded bounded hook deadline: {elapsed:?}"
+        );
+
+        // Immediate follow-up prompt must throttle via hook-pull-attempt without hitting the stall again.
+        let hits_before = std::fs::read_to_string(&marker).unwrap().len();
+        let follow_started = Instant::now();
+        let follow = sandbox
+            .cmd(["board", "hook", "claude", "--timeout", "1500ms"])
+            .cwd(&work)
+            .env("BEAD_HOME", &home)
+            .env("BEAD_PROJECT", "repo")
+            .env("PATH", prepend_path(&bin))
+            .run();
+        follow.assert_ok();
+        assert!(follow.stderr.is_empty());
+        assert!(follow.stdout.contains(&tid), "{:?}", follow.stdout);
+        let hits_after = std::fs::read_to_string(&marker).unwrap().len();
+        assert_eq!(
+            hits_after, hits_before,
+            "second prompt after failed {label} must throttle instead of re-stalling"
+        );
+        assert!(
+            follow_started.elapsed() < Duration::from_secs(2),
+            "throttled follow-up after {label} took {:?}",
+            follow_started.elapsed()
         );
     }
 }

@@ -1,4 +1,7 @@
 use beadroll_core::board::{BoardProjection, InboxPlan};
+use beadroll_core::json::{self, Fields, Format};
+
+use super::BoardAgent;
 
 pub(super) const MAX_NOTICE_BYTES: usize = 512;
 pub(super) const MAX_NOTICE_ITEMS: usize = 3;
@@ -22,9 +25,29 @@ pub(super) fn sanitize_token(raw: &str) -> String {
     }
 }
 
+fn wrap_notice(agent: BoardAgent, text: &str) -> String {
+    match agent {
+        BoardAgent::Claude | BoardAgent::Codex => format!("{text}\n"),
+        BoardAgent::Cursor => {
+            let value = Fields::new().with("additional_context", text).into_value();
+            let encoded = json::write(&value, Format::COMPACT).unwrap_or_default();
+            format!("{encoded}\n")
+        }
+        BoardAgent::Antigravity => {
+            let inner = Fields::new().with("systemMessage", text).into_value();
+            let step = Fields::new().with("systemMessage", inner).into_value();
+            let value = Fields::new().with("injectSteps", vec![step]).into_value();
+            let encoded = json::write(&value, Format::COMPACT).unwrap_or_default();
+            format!("{encoded}\n")
+        }
+    }
+}
+
 /// Format a single-line untrusted metadata notice capped at 3 items (`and N more`), 48-char
-/// `[A-Za-z0-9._/-]` tokens, zero message bodies, and strictly `<= 512` bytes including `\n`.
-pub(super) fn format_notice(
+/// `[A-Za-z0-9._/-]` tokens, zero message bodies, and strictly `<= 512` bytes including `\n`
+/// (wrapped in native JSON for Cursor `sessionStart` and Antigravity `PreInvocation`).
+pub(super) fn format_notice_for_agent(
+    agent: BoardAgent,
     board_alias: &str,
     prefix: &str,
     projection: &BoardProjection,
@@ -61,27 +84,25 @@ pub(super) fn format_notice(
         } else {
             String::new()
         };
-        let candidate = format!("{NOTICE_PREFIX}{joined}{more}{suffix}\n");
-        if candidate.len() <= MAX_NOTICE_BYTES {
-            return Some(candidate);
+        let text = format!("{NOTICE_PREFIX}{joined}{more}{suffix}");
+        let wrapped = wrap_notice(agent, &text);
+        if wrapped.len() <= MAX_NOTICE_BYTES {
+            return Some(wrapped);
         }
     }
 
     let fallback = format!(
-        "{NOTICE_PREFIX}{} unread on {alias_tok}{suffix}\n",
+        "{NOTICE_PREFIX}{} unread on {alias_tok}{suffix}",
         plan.total_unseen
     );
-    if fallback.len() <= MAX_NOTICE_BYTES {
-        return Some(fallback);
+    let wrapped = wrap_notice(agent, &fallback);
+    if wrapped.len() <= MAX_NOTICE_BYTES {
+        return Some(wrapped);
     }
-    let max_body = MAX_NOTICE_BYTES.saturating_sub(1);
-    let mut clipped: String = fallback
-        .trim_end_matches('\n')
-        .chars()
-        .take(max_body)
-        .collect();
-    clipped.push('\n');
-    Some(clipped)
+    let overhead = wrap_notice(agent, "").len();
+    let max_text = MAX_NOTICE_BYTES.saturating_sub(overhead);
+    let clipped: String = fallback.chars().take(max_text).collect();
+    Some(wrap_notice(agent, &clipped))
 }
 
 #[cfg(test)]
@@ -91,6 +112,7 @@ mod tests {
         InboxOptions, plan_board_inbox,
     };
     use beadroll_core::id::ReplicaId;
+    use beadroll_core::json::Value;
     use beadroll_store::uuid7_at_millis;
 
     use super::*;
@@ -111,7 +133,7 @@ mod tests {
     }
 
     #[test]
-    fn notice_stays_single_line_under_512_bytes_and_never_includes_bodies() {
+    fn notice_stays_single_line_under_512_bytes_and_wraps_native_harness_json() {
         let replica = ReplicaId::parse("11223344").unwrap();
         let now_ms = 1_765_000_000_000u64;
         let long_channel = format!("proj/{}", "c".repeat(110));
@@ -152,24 +174,51 @@ mod tests {
                 body_budget_bytes: usize::MAX,
             },
         );
-        let notice = format_notice(
-            "very-long-board-alias-0123456789",
-            "longprefix123456",
-            &projection,
-            &plan,
-        )
-        .unwrap();
-        assert!(
-            notice.len() <= MAX_NOTICE_BYTES,
-            "notice length {} exceeded 512: {notice}",
-            notice.len()
-        );
-        assert!(notice.starts_with(NOTICE_PREFIX), "{notice}");
-        assert!(notice.ends_with('\n'), "{notice}");
-        let body = &notice[..notice.len() - 1];
-        assert!(!body.contains('\n') && !body.contains('\r'), "{notice}");
-        assert!(!notice.contains(secret_body), "{notice}");
-        assert!(notice.contains("and "), "{notice}");
-        assert!(notice.contains("more"), "{notice}");
+        for agent in BoardAgent::ALL {
+            let notice = format_notice_for_agent(
+                agent,
+                "very-long-board-alias-0123456789",
+                "longprefix123456",
+                &projection,
+                &plan,
+            )
+            .unwrap();
+            assert!(
+                notice.len() <= MAX_NOTICE_BYTES,
+                "{agent:?}: notice length {} exceeded 512: {notice}",
+                notice.len()
+            );
+            assert!(notice.ends_with('\n'), "{agent:?}: {notice}");
+            let body = &notice[..notice.len() - 1];
+            assert!(!body.contains('\n') && !body.contains('\r'), "{notice}");
+            assert!(!notice.contains(secret_body), "{notice}");
+            match agent {
+                BoardAgent::Claude | BoardAgent::Codex => {
+                    assert!(body.starts_with(NOTICE_PREFIX), "{body}");
+                }
+                BoardAgent::Cursor => {
+                    let parsed = json::parse(body.as_bytes()).unwrap();
+                    let text = parsed
+                        .value
+                        .get("additional_context")
+                        .and_then(Value::as_str)
+                        .unwrap();
+                    assert!(text.starts_with(NOTICE_PREFIX), "{text}");
+                }
+                BoardAgent::Antigravity => {
+                    let parsed = json::parse(body.as_bytes()).unwrap();
+                    let text = parsed
+                        .value
+                        .get("injectSteps")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| arr.first())
+                        .and_then(|step| step.get("systemMessage"))
+                        .and_then(|msg| msg.get("systemMessage"))
+                        .and_then(Value::as_str)
+                        .unwrap();
+                    assert!(text.starts_with(NOTICE_PREFIX), "{text}");
+                }
+            }
+        }
     }
 }

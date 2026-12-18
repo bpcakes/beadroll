@@ -18,7 +18,7 @@ fn has_nonblock(fd: impl AsFd) -> bool {
     fcntl_getfl(fd).unwrap().contains(OFlags::NONBLOCK)
 }
 
-fn make_pty_pair() -> (OwnedFd, std::path::PathBuf) {
+pub(super) fn make_pty_pair() -> (OwnedFd, std::path::PathBuf) {
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("openpt");
     grantpt(&master).expect("grantpt");
     unlockpt(&master).expect("unlockpt");
@@ -45,7 +45,7 @@ fn fill_nonblocking_fd(fd: impl AsFd) {
     }
 }
 
-fn setup_hook_board(
+pub(super) fn setup_hook_board(
     sandbox: &Sandbox,
     name: &str,
 ) -> (std::path::PathBuf, std::path::PathBuf, String) {
@@ -75,7 +75,7 @@ fn setup_hook_board(
     (work, home, tid)
 }
 
-fn run_hook_with_stdio(
+pub(super) fn run_hook_with_stdio(
     sandbox: &Sandbox,
     work: &Path,
     home: &Path,
@@ -111,7 +111,7 @@ fn run_hook_with_stdio(
 }
 
 #[test]
-fn board_hook_handles_dev_null_pty_stdin_and_dev_tty_without_mutating_flags() {
+fn board_hook_handles_regular_file_dev_null_and_pty_stdin_without_mutating_flags() {
     let sandbox = crate::sandbox();
     let (work, home, tid) = setup_hook_board(&sandbox, "hook-tty-null");
 
@@ -172,28 +172,33 @@ fn board_hook_handles_dev_null_pty_stdin_and_dev_tty_without_mutating_flags() {
     assert!(elapsed < Duration::from_secs(3));
     assert!(String::from_utf8_lossy(&out).contains(&tid));
     assert!(!has_nonblock(&pty_in_check));
+}
 
-    if let Ok(dev_tty) = OpenOptions::new()
+#[test]
+#[ignore = "requires a controlling terminal (/dev/tty)"]
+fn board_hook_handles_controlling_dev_tty_without_mutating_flags() {
+    let sandbox = crate::sandbox();
+    let (work, home, tid) = setup_hook_board(&sandbox, "hook-dev-tty");
+    let dev_tty = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOCTTY)
         .open("/dev/tty")
-    {
-        let tty_check = dup(&dev_tty).unwrap();
-        let (code, out, err, elapsed) = run_hook_with_stdio(
-            &sandbox,
-            &work,
-            &home,
-            &["board", "hook", "claude", "--timeout", "1s"],
-            Stdio::from(dev_tty),
-            Stdio::piped(),
-            Duration::from_secs(5),
-        );
-        assert_eq!(code, 0);
-        assert!(err.is_empty(), "{err:?}");
-        assert!(elapsed < Duration::from_secs(3));
-        assert!(String::from_utf8_lossy(&out).contains(&tid));
-        assert!(!has_nonblock(&tty_check));
-    }
+        .expect("controlling /dev/tty must be available when running ignored tty test");
+    let tty_check = dup(&dev_tty).unwrap();
+    let (code, out, err, elapsed) = run_hook_with_stdio(
+        &sandbox,
+        &work,
+        &home,
+        &["board", "hook", "claude", "--timeout", "1s"],
+        Stdio::from(dev_tty),
+        Stdio::piped(),
+        Duration::from_secs(5),
+    );
+    assert_eq!(code, 0);
+    assert!(err.is_empty(), "{err:?}");
+    assert!(elapsed < Duration::from_secs(3));
+    assert!(String::from_utf8_lossy(&out).contains(&tid));
+    assert!(!has_nonblock(&tty_check));
 }
 
 #[test]

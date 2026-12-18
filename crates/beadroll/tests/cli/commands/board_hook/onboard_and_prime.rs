@@ -26,10 +26,14 @@ fn board_onboard_prints_hands_off_snippets_and_sandbox_hints_for_all_four_harnes
         "bead board hook codex",
         "bead board hook cursor",
         "bead board hook antigravity",
+        "~/.gemini/config/hooks.json",
+        "PreInvocation",
+        "sessionStart",
         "Codex sandbox",
         "Antigravity sandbox",
         "$BEAD_HOME",
         "--offline",
+        "inbox --local --peek",
         "bead board sync",
     ] {
         assert!(
@@ -193,4 +197,63 @@ fn bead_prime_keeps_format1_unchanged_without_boards_and_adds_lock_free_zero_tex
     drop(_ws_lock);
     drop(_transport_lock);
     drop(reg_lock);
+
+    assert_board_prime_sandbox_hint_and_unavailable_degradation(&machine, home, target_handle);
+}
+
+fn assert_board_prime_sandbox_hint_and_unavailable_degradation(
+    machine: &Machine,
+    home: &std::path::Path,
+    target_handle: &str,
+) {
+    // `bead board prime` also surfaces the sandbox hint in both human and JSON output.
+    let board_prime_human = machine
+        .cmd(["board", "prime", "--board", "alpha", "--local"])
+        .env("BEAD_ACTOR", target_handle)
+        .run();
+    board_prime_human.assert_ok();
+    assert!(
+        board_prime_human.stdout.contains("Sandbox note:")
+            && board_prime_human.stdout.contains("inbox --local --peek"),
+        "{}",
+        board_prime_human.stdout
+    );
+    let board_prime_json = machine
+        .cmd(["board", "prime", "--board", "alpha", "--local"])
+        .env("BEAD_ACTOR", target_handle)
+        .expect_json();
+    assert!(
+        board_prime_json["sandbox_hint"]
+            .as_str()
+            .is_some_and(|hint| hint.contains("inbox --local --peek")),
+        "{board_prime_json:?}"
+    );
+
+    // Damage beta's binding so `bead prime` degrades only beta to `(unavailable)` while alpha stays available.
+    let beta_dir = store_dir_for(home, "beta");
+    std::fs::remove_file(beta_dir.join(layout::BOARD_BINDING)).unwrap();
+    let degraded_human = machine
+        .cmd(["prime"])
+        .env("BEAD_ACTOR", target_handle)
+        .run();
+    degraded_human.assert_ok();
+    assert!(
+        degraded_human
+            .stdout
+            .contains("alpha (1 pending, 1 unread), beta (unavailable)"),
+        "{}",
+        degraded_human.stdout
+    );
+    let degraded_json = machine
+        .cmd(["prime"])
+        .env("BEAD_ACTOR", target_handle)
+        .expect_json();
+    assert_eq!(
+        json_find(&degraded_json["boards"], "alias", "alpha")["available"],
+        Json::Bool(true)
+    );
+    assert_eq!(
+        json_find(&degraded_json["boards"], "alias", "beta")["available"],
+        Json::Bool(false)
+    );
 }

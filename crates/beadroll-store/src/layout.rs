@@ -38,6 +38,8 @@ pub const BOARD_UNCERTAIN_PUSH: &str = "uncertain-push.json";
 
 pub const BOARD_PUBLICATION_DIRTY: &str = "publication-dirty";
 
+pub const BOARD_HOOK_PULL_ATTEMPT: &str = "hook-pull-attempt";
+
 pub const BOARD_OWNER_LOCK: &str = ".owner.lock";
 
 pub const BOARD_CURSORS: &str = "cursors";

@@ -1,13 +1,16 @@
-use std::io;
+use std::fs::File;
+use std::io::{self, Read as _, Write as _};
 use std::path::Path;
 use std::time::Duration;
 
 use beadroll_core::board::{BoardJournal, BoardProjection};
 use beadroll_core::id::ReplicaId;
+use beadroll_core::time::parse_timestamp_nanos;
 use beadroll_git::IoError;
-use rustix::fs::AtFlags;
+use rustix::fs::{AtFlags, Mode, OFlags, fchmod, openat};
 
 use super::super::io::open_existing_dir_nofollow;
+use super::super::meta::BoardMeta;
 use super::super::rekey::rekey_stage_dir_name;
 use super::super::{BoardBinding, BoardStore};
 use super::{pin_board_events, replay_segments_into, try_read_cache};
@@ -16,11 +19,13 @@ use crate::fs::{LockedFile, OwnerLock};
 use crate::layout;
 
 const READONLY_RETRY_DELAYS_MS: [u64; 7] = [2, 4, 8, 16, 32, 64, 128];
+const MAX_PULL_ATTEMPT_BYTES: u64 = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColdReplayPolicy {
     Allow,
     CacheOnly,
+    AllowIfRemaining(Duration),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +45,67 @@ pub fn board_lock_status(store: &BoardStore) -> BoardLockStatus {
         }
     }
     BoardLockStatus::Available
+}
+
+fn is_timestamp_fresh(ts_ns: i128, now_ns: i128, throttle: Duration) -> bool {
+    let throttle_ns = i128::try_from(throttle.as_nanos()).unwrap_or(i128::MAX);
+    // Clock-backward safe: treat future-dated timestamps (ts_ns > now_ns) as stale.
+    ts_ns <= now_ns && (now_ns - ts_ns) < throttle_ns
+}
+
+fn read_hook_pull_attempt_ns(store_dir: &Path) -> Option<i128> {
+    let dir_fd = open_existing_dir_nofollow(store_dir).ok()?;
+    let fd = openat(
+        &dir_fd,
+        layout::BOARD_HOOK_PULL_ATTEMPT,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .ok()?;
+    let mut file = File::from(fd);
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_file() || meta.len() > MAX_PULL_ATTEMPT_BYTES {
+        return None;
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text).ok()?;
+    text.trim().parse::<i128>().ok()
+}
+
+/// Check whether either `meta.json.last_sync` or the disposable `hook-pull-attempt` stamp is
+/// within `throttle` of `now_ns` (clock-backward safe).
+pub fn is_board_pull_fresh(store_dir: &Path, now_ns: i128, throttle: Duration) -> bool {
+    if let Ok(meta) = BoardMeta::read(store_dir)
+        && let Some(last_sync) = meta.last_sync.as_deref()
+        && let Some(last_ns) = parse_timestamp_nanos(last_sync)
+        && is_timestamp_fresh(last_ns, now_ns, throttle)
+    {
+        return true;
+    }
+    read_hook_pull_attempt_ns(store_dir)
+        .is_some_and(|attempt_ns| is_timestamp_fresh(attempt_ns, now_ns, throttle))
+}
+
+/// Best-effort record of a hook pull attempt timestamp (`0600`, no-follow) so a hanging or
+/// unreachable remote throttles subsequent prompts without modifying Format 2 `meta.json`.
+pub fn record_hook_pull_attempt(store_dir: &Path, now_ns: i128) {
+    let Ok(dir_fd) = open_existing_dir_nofollow(store_dir) else {
+        return;
+    };
+    let mode = Mode::from_raw_mode(0o600);
+    let Ok(fd) = openat(
+        &dir_fd,
+        layout::BOARD_HOOK_PULL_ATTEMPT,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        mode,
+    ) else {
+        return;
+    };
+    let _ = fchmod(&fd, mode);
+    let mut file = File::from(fd);
+    if file.metadata().is_ok_and(|meta| meta.file_type().is_file()) {
+        let _ = file.write_all(now_ns.to_string().as_bytes());
+    }
 }
 
 fn active_committed_rekey_exists(store_dir: &Path, replica: ReplicaId) -> Result<bool, Error> {
@@ -71,8 +137,20 @@ fn read_snapshot_once(
     {
         return Ok(Some(hit));
     }
-    if cold_replay == ColdReplayPolicy::CacheOnly {
-        return Ok(None);
+    match cold_replay {
+        ColdReplayPolicy::Allow => {}
+        ColdReplayPolicy::CacheOnly => return Ok(None),
+        ColdReplayPolicy::AllowIfRemaining(min_remaining) => {
+            if ws
+                .settings
+                .git
+                .deadline()
+                .remaining()
+                .is_some_and(|rem| rem < min_remaining)
+            {
+                return Ok(None);
+            }
+        }
     }
     let mut journal = BoardJournal::new();
     let (projection, _) = replay_segments_into(ws, &events, &mut journal)?;

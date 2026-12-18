@@ -2,36 +2,38 @@ mod notice;
 mod stdin;
 mod stdout;
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use beadroll_core::board::{
-    BoardCaller, BoardProjection, InboxLimit, InboxOptions, is_valid_board_handle, plan_board_inbox,
+    BoardCaller, BoardProjection, InboxLimit, InboxOptions, plan_board_inbox,
 };
+use beadroll_core::code::Code;
 use beadroll_core::id::ReplicaId;
-use beadroll_core::json;
-use beadroll_core::text::strip;
-use beadroll_core::time::parse_timestamp_nanos;
 use beadroll_git::{Cancel, Deadline};
 use beadroll_store::{
-    BoardBinding, BoardLockStatus, BoardMeta, BoardRegistry, BoardStore, BoardWsLock, Clock,
-    ColdReplayPolicy, MAX_HANDLE_BYTES, Settings, board_lock_status, boards_root,
-    current_project_for_agent, load_board_cursor_readonly,
-    load_board_snapshot_readonly_with_policy, slugify_board_handle,
+    BoardActorOptions, BoardBinding, BoardIdentityMode, BoardLockStatus, BoardRegistry, BoardStore,
+    BoardWsLock, ColdReplayPolicy, HarnessProbe, RegistryEntry, Settings, board_lock_status,
+    boards_root, current_project, derive_board_actor, is_board_pull_fresh,
+    load_board_cursor_readonly, load_board_snapshot_readonly_with_policy,
 };
 use beadroll_sync::{
     BoardStateValidator, BoardValidated, BoardValidator, Error as SyncError, MergeProgress,
-    SyncDirection, pull_board_with_lock_wait,
+    SyncDirection, ThrottledBoardPull, pull_board_if_stale,
 };
 
 use super::{BoardAgent, BoardContext, HookArgs, now_ms, resolve_alias_in};
+use crate::cli::RunLifetime;
 
 const HOOK_PULL_THROTTLE: Duration = Duration::from_secs(15);
 const HOOK_LOCK_WAIT: Duration = Duration::from_millis(50);
-const HOOK_MIN_PULL_BUDGET: Duration = Duration::from_millis(200);
+const HOOK_MAX_PULL_DURATION: Duration = Duration::from_secs(3);
+const HOOK_MIN_PULL_BUDGET: Duration = Duration::from_millis(150);
+const HOOK_MIN_FALLBACK_RESERVE: Duration = Duration::from_millis(50);
+const HOOK_MAX_FALLBACK_RESERVE: Duration = Duration::from_millis(500);
 const HOOK_COLD_REPLAY_MIN_BUDGET: Duration = Duration::from_millis(250);
-const MAX_AGENT_PREFIX_BYTES: usize = MAX_HANDLE_BYTES - 9;
 
 struct HookBoardValidator {
     inner: BoardStateValidator,
@@ -56,8 +58,11 @@ impl BoardValidator for HookBoardValidator {
         direction: SyncDirection,
         progress: MergeProgress,
     ) -> Result<Option<BoardValidated>, SyncError> {
-        let remaining = self.deadline.remaining().unwrap_or(Duration::ZERO);
-        if remaining < HOOK_COLD_REPLAY_MIN_BUDGET {
+        if self
+            .deadline
+            .remaining()
+            .is_some_and(|rem| rem < HOOK_COLD_REPLAY_MIN_BUDGET)
+        {
             return Ok(None);
         }
         self.inner
@@ -73,53 +78,72 @@ impl BoardValidator for HookBoardValidator {
 /// Run the bounded, read-only `bead board hook` workflow under one absolute `deadline`.
 /// Never mutates `$BEAD_HOME/.boards/.../cursors/`, never pushes, and returns silently on any
 /// error, timeout, lock contention, or output block.
-pub(crate) fn hook(ctx: &BoardContext, args: HookArgs, deadline: Deadline, cancel: &Cancel) {
-    let _ = run_inner(ctx, args, deadline, cancel);
+pub(crate) fn hook(
+    ctx: &BoardContext,
+    args: HookArgs,
+    deadline: Deadline,
+    cancel: &Arc<Cancel>,
+    run_lifetime: RunLifetime,
+) {
+    let _ = run_inner(ctx, args, deadline, cancel, run_lifetime);
 }
 
 fn run_inner(
     ctx: &BoardContext,
     args: HookArgs,
     deadline: Deadline,
-    cancel: &Cancel,
+    cancel: &Arc<Cancel>,
+    run_lifetime: RunLifetime,
 ) -> Option<()> {
     if cancel.check().is_err() || deadline.expired() {
         return None;
     }
-    let agent = resolve_hook_agent(&ctx.original, args.agent)?;
+
+    // Phase 1: Optional stdin JSON payload (always read for Antigravity to check `invocationNum`
+    // and `cwd`; skipped for other harnesses when env/flags already fix identity and thread).
+    let needs_stdin = args.agent == BoardAgent::Antigravity
+        || (explicit_handle_override(ctx).is_none()
+            && ctx.original.var("BEAD_AGENT").is_none()
+            && ctx.original.var("BEAD_THREAD").is_none());
+    let stdin_payload = if needs_stdin {
+        stdin::read_hook_input(args.agent, deadline, cancel)
+    } else {
+        stdin::HookStdinPayload::default()
+    };
+    if stdin_payload.skip_turn || cancel.check().is_err() || deadline.expired() {
+        return None;
+    }
+
     let registry = read_registry_lock_free(&ctx.detached)?;
     let alias = resolve_alias_in(ctx, &registry, args.board.as_deref()).ok()?;
     let entry = registry.boards.get(&alias)?;
     let store = BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation).ok()?;
 
-    // Phase 1: Best-effort project discovery bounded by the shared deadline (never runs `ps`).
-    let project_agent = explicit_handle_override(ctx)
-        .is_none()
-        .then_some(agent.as_str());
-    let project = current_project_for_agent(&ctx.original, deadline, project_agent);
+    // Phase 2: Best-effort project discovery bounded by the shared deadline (never runs `ps`).
+    let project = discover_hook_project(ctx, args.agent, stdin_payload.cwd.as_deref(), deadline);
     if cancel.check().is_err() || deadline.expired() {
         return None;
     }
 
-    // Phase 2: Optional stdin JSON `session_id` read (capped at min(200 ms, remaining) and 64 KiB).
-    let stdin_session = stdin::read_session_id(deadline, cancel);
-    if cancel.check().is_err() || deadline.expired() {
-        return None;
-    }
-
-    // Phase 3: Throttled PullOnly with cache refresh under ws.lock and budget-guarded replay.
-    let (binding, projection) = load_hook_snapshot(&store, &ctx.detached.clock, deadline, cancel)?;
+    // Phase 3: Throttled PullOnly with fallback reserve, cache refresh under ws.lock, and
+    // budget-guarded replay. Hard sync errors fail silently without emitting stale notices.
+    let (binding, projection) = load_hook_snapshot(ctx, entry, &store, deadline, cancel)?;
     if cancel.check().is_err() || deadline.expired() {
         return None;
     }
 
     let caller = resolve_hook_caller(
         ctx,
-        args.agent,
-        &agent,
-        binding.replica,
-        project.as_deref(),
-        stdin_session.as_deref(),
+        &HookCallerInput {
+            harness: args.agent,
+            entry,
+            machine_handle: registry.handle.as_deref(),
+            replica: binding.replica,
+            project: project.as_deref(),
+            stdin_session: stdin_payload.session_id.as_deref(),
+            deadline,
+            cancel,
+        },
     )?;
     let now = now_ms(&ctx.detached.clock);
     let cursor = load_board_cursor_readonly(&store, &projection, &caller, now).ok()?;
@@ -136,10 +160,31 @@ fn run_inner(
     );
 
     // Phase 4: Format <= 512 B single-line untrusted metadata notice (zero bodies).
-    let line = notice::format_notice(&alias, &binding.prefix, &projection, &plan)?;
+    let line =
+        notice::format_notice_for_agent(args.agent, &alias, &binding.prefix, &projection, &plan)?;
     // Phase 5: fstat(1)-guarded bounded stdout write without mutating fd 1 flags.
-    stdout::write_bounded(line.as_bytes(), deadline, cancel);
+    stdout::write_bounded(line.as_bytes(), deadline, cancel, run_lifetime);
     Some(())
+}
+
+fn discover_hook_project(
+    ctx: &BoardContext,
+    agent: BoardAgent,
+    stdin_cwd: Option<&Path>,
+    deadline: Deadline,
+) -> Option<String> {
+    if let Some(dir) = stdin_cwd
+        && matches!(agent, BoardAgent::Antigravity | BoardAgent::Cursor)
+        && dir.is_dir()
+    {
+        let mut adjusted = (*ctx.original).clone();
+        adjusted.cwd = dir.to_path_buf();
+        adjusted.git = adjusted.git.with_dir(dir.to_path_buf());
+        if let Some(found) = current_project(&adjusted, deadline) {
+            return Some(found);
+        }
+    }
+    current_project(&ctx.original, deadline)
 }
 
 fn read_registry_lock_free(settings: &Settings) -> Option<BoardRegistry> {
@@ -151,82 +196,77 @@ fn read_registry_lock_free(settings: &Settings) -> Option<BoardRegistry> {
     BoardRegistry::read(&boards_dir).ok()
 }
 
+fn compute_pull_deadline(deadline: Deadline) -> Option<Deadline> {
+    match deadline.remaining() {
+        None => Some(Deadline::after(HOOK_MAX_PULL_DURATION)),
+        Some(remaining) => {
+            let reserve =
+                (remaining / 4).clamp(HOOK_MIN_FALLBACK_RESERVE, HOOK_MAX_FALLBACK_RESERVE);
+            let pull_budget = remaining
+                .saturating_sub(reserve)
+                .min(HOOK_MAX_PULL_DURATION);
+            if pull_budget < HOOK_MIN_PULL_BUDGET {
+                return None;
+            }
+            Some(Deadline::after(pull_budget).min(deadline))
+        }
+    }
+}
+
 fn load_hook_snapshot(
+    ctx: &BoardContext,
+    entry: &RegistryEntry,
     store: &BoardStore,
-    clock: &Clock,
     deadline: Deadline,
-    cancel: &Cancel,
+    cancel: &Arc<Cancel>,
 ) -> Option<(BoardBinding, BoardProjection)> {
-    if should_attempt_pull(store, clock, deadline) {
-        let mut validator = HookBoardValidator::new(deadline);
-        if let Ok(pulled) = pull_board_with_lock_wait(store, &mut validator, HOOK_LOCK_WAIT)
-            && let Some(validated) = pulled.state
+    let now_ns = ctx.detached.clock.real_ns();
+    if let Some(pull_deadline) = compute_pull_deadline(deadline)
+        && board_lock_status(store) == BoardLockStatus::Available
+        && !is_board_pull_fresh(store.dir(), now_ns, HOOK_PULL_THROTTLE)
+    {
+        let mut pull_settings = (*ctx.detached).clone();
+        pull_settings.git = pull_settings
+            .git
+            .tighten_limits(pull_deadline, Some(cancel));
+        if let Ok(pull_store) =
+            BoardStore::open(Arc::new(pull_settings), &entry.dir, &entry.generation)
         {
-            return Some((pulled.binding, validated.into_board_projection()));
+            let mut validator = HookBoardValidator::new(pull_deadline);
+            match pull_board_if_stale(
+                &pull_store,
+                &mut validator,
+                HOOK_LOCK_WAIT,
+                HOOK_PULL_THROTTLE,
+            ) {
+                Ok(ThrottledBoardPull::Pulled(pulled)) => {
+                    let pulled = *pulled;
+                    if let Some(validated) = pulled.state {
+                        return Some((pulled.binding, validated.into_board_projection()));
+                    }
+                }
+                Ok(ThrottledBoardPull::Fresh) => {}
+                Err(err) => {
+                    if !matches!(err.code(), Code::RemoteUnreachable | Code::Timeout) {
+                        return None;
+                    }
+                }
+            }
         }
         if cancel.check().is_err() || deadline.expired() {
             return None;
         }
     }
 
-    let remaining = deadline.remaining().unwrap_or(Duration::ZERO);
-    if remaining.is_zero() || cancel.check().is_err() {
+    if cancel.check().is_err() || deadline.expired() {
         return None;
     }
-    let policy = if remaining >= HOOK_COLD_REPLAY_MIN_BUDGET {
-        ColdReplayPolicy::Allow
-    } else {
-        ColdReplayPolicy::CacheOnly
-    };
-    load_board_snapshot_readonly_with_policy(store, policy)
-        .ok()
-        .flatten()
-}
-
-fn should_attempt_pull(store: &BoardStore, clock: &Clock, deadline: Deadline) -> bool {
-    let remaining = deadline.remaining().unwrap_or(Duration::ZERO);
-    if remaining < HOOK_MIN_PULL_BUDGET {
-        return false;
-    }
-    if board_lock_status(store) == BoardLockStatus::Busy {
-        return false;
-    }
-    if let Ok(meta) = BoardMeta::read(store.dir())
-        && is_last_sync_fresh(&meta, clock.real_ns(), HOOK_PULL_THROTTLE)
-    {
-        return false;
-    }
-    true
-}
-
-fn is_last_sync_fresh(meta: &BoardMeta, now_ns: i128, throttle: Duration) -> bool {
-    let Some(last_sync) = meta.last_sync.as_deref() else {
-        return false;
-    };
-    let Some(last_ns) = parse_timestamp_nanos(last_sync) else {
-        return false;
-    };
-    let throttle_ns = i128::try_from(throttle.as_nanos()).unwrap_or(i128::MAX);
-    // Clock-backward safe: treat future-dated timestamps (last_ns > now_ns) as stale.
-    last_ns <= now_ns && (now_ns - last_ns) < throttle_ns
-}
-
-fn resolve_hook_agent(settings: &Settings, fallback: BoardAgent) -> Option<String> {
-    let Some(raw) = settings.var("BEAD_AGENT") else {
-        return Some(fallback.as_str().to_owned());
-    };
-    let text = raw.to_str()?;
-    let trimmed = strip(text);
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("human") {
-        return None;
-    }
-    if text.bytes().any(|b| matches!(b, b':' | b'@')) {
-        return None;
-    }
-    if is_valid_board_handle(text) && text.len() <= MAX_AGENT_PREFIX_BYTES {
-        return Some(text.to_owned());
-    }
-    slugify_board_handle(trimmed, MAX_AGENT_PREFIX_BYTES).filter(|slug| slug != "human")
+    load_board_snapshot_readonly_with_policy(
+        store,
+        ColdReplayPolicy::AllowIfRemaining(HOOK_COLD_REPLAY_MIN_BUDGET),
+    )
+    .ok()
+    .flatten()
 }
 
 fn explicit_handle_override(ctx: &BoardContext) -> Option<&OsStr> {
@@ -235,118 +275,72 @@ fn explicit_handle_override(ctx: &BoardContext) -> Option<&OsStr> {
         .or_else(|| ctx.original.var("BEAD_ACTOR"))
 }
 
-fn resolve_hook_caller(
-    ctx: &BoardContext,
+struct HookCallerInput<'a> {
     harness: BoardAgent,
-    agent: &str,
+    entry: &'a RegistryEntry,
+    machine_handle: Option<&'a str>,
     replica: ReplicaId,
-    project: Option<&str>,
-    stdin_session: Option<&str>,
-) -> Option<BoardCaller> {
-    if let Some(raw_explicit) = explicit_handle_override(ctx) {
-        let handle = if let Some(text) = raw_explicit.to_str()
-            && is_valid_board_handle(text)
-        {
-            text.to_owned()
-        } else {
-            slugify_board_handle(&raw_explicit.to_string_lossy(), MAX_HANDLE_BYTES)?
-        };
-        return BoardCaller::by_handle(handle);
-    }
-
-    let handle = match project {
-        Some(slug) => {
-            let candidate = format!("{agent}-{slug}");
-            if is_valid_board_handle(&candidate) {
-                candidate
-            } else {
-                format!("{agent}-{replica}")
-            }
-        }
-        None => format!("{agent}-{replica}"),
-    };
-    if !is_valid_board_handle(&handle) {
-        return None;
-    }
-    let thread = resolve_hook_thread(&ctx.original, harness, stdin_session);
-    match thread {
-        Some(thread) => BoardCaller::by_session(agent.to_owned(), thread, handle),
-        None => BoardCaller::by_handle(handle),
-    }
+    project: Option<&'a str>,
+    stdin_session: Option<&'a str>,
+    deadline: Deadline,
+    cancel: &'a Arc<Cancel>,
 }
 
-fn resolve_hook_thread(
-    settings: &Settings,
-    harness: BoardAgent,
-    stdin_session: Option<&str>,
-) -> Option<String> {
-    if let Some(env_thread) = settings
-        .var("BEAD_THREAD")
-        .and_then(OsStr::to_str)
-        .and_then(stdin::validate_session_id)
+fn resolve_hook_caller(ctx: &BoardContext, input: &HookCallerInput<'_>) -> Option<BoardCaller> {
+    // Share canonical actor derivation with normal `bead board` commands while passing the CLI
+    // harness name as the zero-subprocess `nearest` callback (never spawning `ps`).
+    let options = BoardActorOptions {
+        as_handle: None,
+        actor_flag: ctx.actor_flag.as_deref(),
+        mode: BoardIdentityMode::Read,
+        terminal: ctx.terminal,
+        harness_probe: HarnessProbe::Allow,
+        board_handle: input.entry.handle.as_deref(),
+        machine_handle: input.machine_handle,
+        store_replica: input.replica,
+        explicit_project: Some(input.project.unwrap_or("")),
+    };
+    let harness_name = input.harness.as_str();
+    let identity = derive_board_actor(
+        &ctx.original,
+        options,
+        input.deadline,
+        Some(input.cancel),
+        &|_| Ok(Some(harness_name)),
+    )
+    .ok()?;
+    if explicit_handle_override(ctx).is_some() || ctx.original.var("BEAD_AGENT").is_some() {
+        return Some(identity.caller);
+    }
+    if identity.actor.thread.is_none()
+        && let Some(agent) = identity.actor.agent
+        && let Some(session) = input.stdin_session
     {
-        return Some(env_thread);
+        return BoardCaller::by_session(agent, session.to_owned(), identity.actor.name);
     }
-    if let Some(from_stdin) = stdin_session.and_then(stdin::validate_session_id) {
-        return Some(from_stdin);
-    }
-    let env_val: Option<OsString> = match harness {
-        BoardAgent::Claude => settings
-            .var("CLAUDE_CODE_SESSION_ID")
-            .map(OsStr::to_os_string),
-        BoardAgent::Codex => settings
-            .var("CODEX_THREAD_ID")
-            .or_else(|| settings.var("CODEX_SESSION_ID"))
-            .map(OsStr::to_os_string),
-        BoardAgent::Cursor => settings
-            .var("CURSOR_CONVERSATION_ID")
-            .map(OsStr::to_os_string),
-        BoardAgent::Antigravity => settings
-            .var("ANTIGRAVITY_SOURCE_METADATA")
-            .and_then(antigravity_root_conversation)
-            .or_else(|| {
-                settings
-                    .var("ANTIGRAVITY_CONVERSATION_ID")
-                    .map(OsStr::to_os_string)
-            }),
-    };
-    env_val
-        .as_deref()
-        .and_then(OsStr::to_str)
-        .and_then(stdin::validate_session_id)
-}
-
-fn antigravity_root_conversation(metadata: &OsStr) -> Option<OsString> {
-    use std::os::unix::ffi::OsStrExt as _;
-    let parsed = json::parse(metadata.as_bytes()).ok()?;
-    let root = parsed.value.get("rootConversationId")?.as_str()?;
-    stdin::validate_session_id(root).map(OsString::from)
+    Some(identity.caller)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     #[test]
-    fn last_sync_freshness_check_is_clock_backward_safe() {
-        let throttle = Duration::from_secs(15);
-        let now_s = 1_765_000_000i128;
-        let now_ns = now_s * 1_000_000_000;
-        let fresh = BoardMeta {
-            last_sync: Some(beadroll_core::time::utc_stamp((now_s - 5) as u64)),
-            published_state: None,
-        };
-        let stale = BoardMeta {
-            last_sync: Some(beadroll_core::time::utc_stamp((now_s - 20) as u64)),
-            published_state: None,
-        };
-        let future = BoardMeta {
-            last_sync: Some(beadroll_core::time::utc_stamp((now_s + 30) as u64)),
-            published_state: None,
-        };
-        assert!(is_last_sync_fresh(&fresh, now_ns, throttle));
-        assert!(!is_last_sync_fresh(&stale, now_ns, throttle));
-        assert!(!is_last_sync_fresh(&future, now_ns, throttle));
-        assert!(!is_last_sync_fresh(&BoardMeta::default(), now_ns, throttle));
+    fn compute_pull_deadline_reserves_tail_for_cached_fallback() {
+        assert!(compute_pull_deadline(Deadline::Never).is_some());
+        let tight = Deadline::At(Instant::now() + Duration::from_millis(120));
+        assert!(compute_pull_deadline(tight).is_none());
+
+        let medium = Deadline::At(Instant::now() + Duration::from_millis(400));
+        let pull_dl = compute_pull_deadline(medium).expect("400ms leaves pull budget");
+        let pull_rem = pull_dl.remaining().unwrap();
+        assert!(pull_rem <= Duration::from_millis(310), "{pull_rem:?}");
+        assert!(pull_rem >= Duration::from_millis(200), "{pull_rem:?}");
+
+        let long = Deadline::At(Instant::now() + Duration::from_secs(8));
+        let capped = compute_pull_deadline(long).expect("8s caps pull duration");
+        assert!(capped.remaining().unwrap() <= HOOK_MAX_PULL_DURATION);
     }
 }
