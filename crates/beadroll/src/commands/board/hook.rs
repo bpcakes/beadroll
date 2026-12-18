@@ -99,9 +99,10 @@ fn run_inner(
         return None;
     }
 
-    // Phase 1: Optional stdin JSON payload (always read for Antigravity to check `invocationNum`
-    // and `cwd`; skipped for other harnesses when env/flags already fix identity and thread).
-    let needs_stdin = args.agent == BoardAgent::Antigravity
+    // Phase 1: Optional stdin JSON payload (always read for Antigravity and Cursor because their
+    // hooks run from ~/.gemini/config or ~/.cursor and pass workspace paths on stdin; skipped for
+    // Claude/Codex when env/flags already fix identity and thread).
+    let needs_stdin = matches!(args.agent, BoardAgent::Antigravity | BoardAgent::Cursor)
         || (explicit_handle_override(ctx).is_none()
             && ctx.original.var("BEAD_AGENT").is_none()
             && ctx.original.var("BEAD_THREAD").is_none());

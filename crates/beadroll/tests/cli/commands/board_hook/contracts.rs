@@ -151,18 +151,20 @@ fn board_hook_returns_silently_on_hard_sync_error_without_emitting_stale_notice(
     // Delete the bound remote ref so PullOnly returns ManifestMissing (a hard binding error).
     git(["update-ref", "-d", DEFAULT_BOARD_REF], Some(&remote));
 
-    let run = sandbox
-        .cmd(["board", "hook", "claude"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .run();
-    run.assert_ok();
-    assert!(run.stderr.is_empty(), "{:?}", run.stderr);
-    assert!(
-        run.stdout.is_empty(),
-        "hard sync error (ManifestMissing) must not emit stale cached notice: {:?}",
-        run.stdout
-    );
+    for attempt in 1..=2 {
+        let run = sandbox
+            .cmd(["board", "hook", "claude"])
+            .cwd(&work)
+            .env("BEAD_HOME", &home)
+            .run();
+        run.assert_ok();
+        assert!(run.stderr.is_empty(), "attempt {attempt}: {:?}", run.stderr);
+        assert!(
+            run.stdout.is_empty(),
+            "attempt {attempt}: hard sync error (ManifestMissing) must not emit stale cached notice: {:?}",
+            run.stdout
+        );
+    }
 }
 
 #[test]
@@ -215,7 +217,10 @@ fn board_hook_supports_native_antigravity_and_cursor_json_protocols() {
     let agy_msg = agy_doc["injectSteps"][0]["systemMessage"]["systemMessage"]
         .as_str()
         .expect("antigravity injectSteps systemMessage");
-    assert!(agy_msg.contains(&tid), "{agy_msg}");
+    assert!(
+        agy_msg.contains(&tid) && agy_msg.contains("[awaiting_you]"),
+        "antigravity stdin cwd must resolve antigravity-myrepo identity: {agy_msg}"
+    );
     assert!(!agy_msg.contains("Native protocol secret body"));
 
     // Antigravity PreInvocation with invocationNum > 0 is debounced silently.
@@ -232,7 +237,7 @@ fn board_hook_supports_native_antigravity_and_cursor_json_protocols() {
     skip_run.assert_ok();
     assert!(skip_run.stdout.is_empty() && skip_run.stderr.is_empty());
 
-    // Cursor sessionStart accepts `conversation_id` + `workspace_roots` and emits `additional_context`.
+    // Cursor sessionStart accepts `conversation_id` + `workspace_roots` even with BEAD_AGENT set.
     let cursor_payload = format!(
         "{{\"conversation_id\":\"cur-7\",\"workspace_roots\":[\"{}\"]}}\n",
         work.display()
@@ -241,6 +246,7 @@ fn board_hook_supports_native_antigravity_and_cursor_json_protocols() {
         .cmd(["board", "hook", "cursor"])
         .cwd(&hook_dir)
         .env("BEAD_HOME", &home)
+        .env("BEAD_AGENT", "cursor")
         .stdin(cursor_payload.into_bytes())
         .run();
     cursor_run.assert_ok();
@@ -250,7 +256,10 @@ fn board_hook_supports_native_antigravity_and_cursor_json_protocols() {
     let cursor_msg = cursor_doc["additional_context"]
         .as_str()
         .expect("cursor additional_context");
-    assert!(cursor_msg.contains(&tid), "{cursor_msg}");
+    assert!(
+        cursor_msg.contains(&tid) && cursor_msg.contains("[awaiting_you]"),
+        "cursor stdin workspace_roots must resolve cursor-myrepo even with BEAD_AGENT: {cursor_msg}"
+    );
     assert!(!cursor_msg.contains("Native protocol secret body"));
 }
 
@@ -304,6 +313,15 @@ fn board_hook_exits_zero_silently_on_sigint_during_stalled_fetch() {
     });
     assert_eq!(status.code(), Some(0), "hook must exit 0 on SIGINT");
     assert!(started.elapsed() < Duration::from_secs(4));
+    let mut sig_out = Vec::new();
+    let mut sig_err = Vec::new();
+    if let Some(mut out) = child.stdout.take() {
+        let _ = out.read_to_end(&mut sig_out);
+    }
+    if let Some(mut err) = child.stderr.take() {
+        let _ = err.read_to_end(&mut sig_err);
+    }
+    assert!(sig_out.is_empty() && sig_err.is_empty());
 }
 
 #[test]
@@ -373,14 +391,16 @@ fn bead_prime_keeps_boards_available_when_project_probe_times_out_and_matches_ne
     );
     assert_eq!(alpha["unread"].as_i64(), Some(1), "{nested_prime:?}");
 
-    // Stalled `git config` in current_project must time out after 2s without marking alpha unavailable.
+    // Stalled `git config --get-regexp` in current_project must time out after 2s without marking alpha unavailable.
     let slow_bin = sandbox.root().join("bin-slow-config");
+    let slow_marker = sandbox.root().join("slow-config-hit");
     std::fs::create_dir_all(&slow_bin).unwrap();
     let real_git = shell_quoted(git_on_path());
+    let slow_marker_q = shell_quoted(&slow_marker);
     executable(
         slow_bin.join("git"),
         format!(
-            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"remote.origin.url\" ]; then exec sleep 10; fi\ndone\nexec {real_git} \"$@\"\n"
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"--get-regexp\" ]; then printf x > {slow_marker_q}; exec sleep 10; fi\ndone\nexec {real_git} \"$@\"\n"
         ),
     );
     let after_timeout = sandbox
@@ -390,6 +410,10 @@ fn bead_prime_keeps_boards_available_when_project_probe_times_out_and_matches_ne
         .env("BEAD_ACTOR", &claude_handle)
         .env("PATH", prepend_path(&slow_bin))
         .expect_json();
+    assert!(
+        slow_marker.exists(),
+        "stalled git config shim was never reached during current_project"
+    );
     let alpha_after = json_find(&after_timeout["boards"], "alias", "alpha");
     assert_eq!(
         alpha_after["available"],

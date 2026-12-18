@@ -12,15 +12,15 @@ use crate::cli::RunLifetime;
 
 const POLL_SLICE_CAP: Duration = Duration::from_millis(50);
 const WORKER_WAIT_SLICE: Duration = Duration::from_millis(25);
-const POSIX_PIPE_BUF: usize = 512;
 
 /// Write a single hook notice line to stdout without ever modifying fd 1's `O_NONBLOCK` flag:
 /// - `RegularFile`: writes directly.
 /// - `Fifo | Socket | CharacterDevice` (including macOS PTYs where a filled queue can still block
-///   small writes): polls `POLLOUT` up to `deadline`, then under `RunLifetime::Process` performs a
-///   bounded worker write that retries `EAGAIN` via `POLLOUT` and silently abandons output if
-///   completion cannot be established before `deadline`. Under `RunLifetime::Embedded`, avoids
-///   detaching potentially blocked threads (writing atomically only on `Fifo` <= `PIPE_BUF`).
+///   small writes): under `RunLifetime::Process`, polls `POLLOUT` up to `deadline`, then performs
+///   a bounded worker write that retries `EAGAIN` via `POLLOUT` and silently abandons output if
+///   completion cannot be established before `deadline`. Under `RunLifetime::Embedded`, skips
+///   potentially blocking non-regular descriptors altogether so embedded callers never hang or
+///   detach blocked worker threads.
 /// - All other file types or errors: silently skip output.
 pub(super) fn write_bounded(
     bytes: &[u8],
@@ -36,13 +36,6 @@ pub(super) fn write_bounded(
     };
     match FileType::from_raw_mode(stat.st_mode) {
         FileType::RegularFile => write_all_stdout_regular(bytes),
-        FileType::Fifo
-            if run_lifetime == RunLifetime::Embedded
-                && bytes.len() <= POSIX_PIPE_BUF
-                && wait_stdout_writable(deadline, cancel) =>
-        {
-            let _ = rustix::io::write(io::stdout(), bytes);
-        }
         FileType::Fifo | FileType::Socket | FileType::CharacterDevice
             if run_lifetime == RunLifetime::Process && wait_stdout_writable(deadline, cancel) =>
         {

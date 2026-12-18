@@ -156,17 +156,27 @@ fn parse_hook_input(agent: BoardAgent, bytes: &[u8]) -> HookStdinParse {
     HookStdinParse::Incomplete
 }
 
-fn first_valid_str<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
-    keys.iter()
-        .find_map(|key| value.get(key).and_then(Value::as_str))
+fn first_valid_session(value: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(validate_session_id)
+    })
 }
 
-fn first_array_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+fn first_valid_array_cwd(value: &Value, key: &str) -> Option<PathBuf> {
+    value.get(key).and_then(Value::as_array).and_then(|arr| {
+        arr.iter()
+            .find_map(|item| item.as_str().and_then(validate_cwd))
+    })
+}
+
+fn valid_str_cwd(value: &Value, key: &str) -> Option<PathBuf> {
     value
         .get(key)
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
         .and_then(Value::as_str)
+        .and_then(validate_cwd)
 }
 
 fn parse_json_value(agent: BoardAgent, bytes: &[u8]) -> Option<HookStdinPayload> {
@@ -182,17 +192,16 @@ fn parse_json_value(agent: BoardAgent, bytes: &[u8]) -> Option<HookStdinPayload>
         BoardAgent::Cursor => &["conversation_id", "session_id"],
         BoardAgent::Claude | BoardAgent::Codex => &["session_id"],
     };
-    let session_id = first_valid_str(val, session_keys).and_then(validate_session_id);
-    let raw_cwd = match agent {
-        BoardAgent::Antigravity => val
-            .get("cwd")
-            .and_then(Value::as_str)
-            .or_else(|| first_array_str(val, "workspacePaths")),
-        BoardAgent::Cursor => first_array_str(val, "workspace_roots")
-            .or_else(|| val.get("cwd").and_then(Value::as_str)),
-        BoardAgent::Claude | BoardAgent::Codex => val.get("cwd").and_then(Value::as_str),
+    let session_id = first_valid_session(val, session_keys);
+    let cwd = match agent {
+        BoardAgent::Antigravity => {
+            valid_str_cwd(val, "cwd").or_else(|| first_valid_array_cwd(val, "workspacePaths"))
+        }
+        BoardAgent::Cursor => {
+            first_valid_array_cwd(val, "workspace_roots").or_else(|| valid_str_cwd(val, "cwd"))
+        }
+        BoardAgent::Claude | BoardAgent::Codex => valid_str_cwd(val, "cwd"),
     };
-    let cwd = raw_cwd.and_then(validate_cwd);
     Some(HookStdinPayload {
         session_id,
         cwd,

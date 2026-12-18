@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Read as _};
 use std::path::Path;
 use std::time::Duration;
 
@@ -7,9 +7,9 @@ use beadroll_core::board::{BoardJournal, BoardProjection};
 use beadroll_core::id::ReplicaId;
 use beadroll_core::time::parse_timestamp_nanos;
 use beadroll_git::IoError;
-use rustix::fs::{AtFlags, Mode, OFlags, fchmod, openat};
+use rustix::fs::{AtFlags, Mode, OFlags, openat};
 
-use super::super::io::open_existing_dir_nofollow;
+use super::super::io::{open_existing_dir_nofollow, write_existing_cache_parts};
 use super::super::meta::BoardMeta;
 use super::super::rekey::rekey_stage_dir_name;
 use super::super::{BoardBinding, BoardStore};
@@ -50,7 +50,7 @@ pub fn board_lock_status(store: &BoardStore) -> BoardLockStatus {
 fn is_timestamp_fresh(ts_ns: i128, now_ns: i128, throttle: Duration) -> bool {
     let throttle_ns = i128::try_from(throttle.as_nanos()).unwrap_or(i128::MAX);
     // Clock-backward safe: treat future-dated timestamps (ts_ns > now_ns) as stale.
-    ts_ns <= now_ns && (now_ns - ts_ns) < throttle_ns
+    ts_ns <= now_ns && now_ns.saturating_sub(ts_ns) < throttle_ns
 }
 
 fn read_hook_pull_attempt_ns(store_dir: &Path) -> Option<i128> {
@@ -86,26 +86,17 @@ pub fn is_board_pull_fresh(store_dir: &Path, now_ns: i128, throttle: Duration) -
         .is_some_and(|attempt_ns| is_timestamp_fresh(attempt_ns, now_ns, throttle))
 }
 
-/// Best-effort record of a hook pull attempt timestamp (`0600`, no-follow) so a hanging or
-/// unreachable remote throttles subsequent prompts without modifying Format 2 `meta.json`.
-pub fn record_hook_pull_attempt(store_dir: &Path, now_ns: i128) {
-    let Ok(dir_fd) = open_existing_dir_nofollow(store_dir) else {
-        return;
-    };
-    let mode = Mode::from_raw_mode(0o600);
-    let Ok(fd) = openat(
-        &dir_fd,
+/// Best-effort atomic record of a hook pull attempt timestamp (`0600`, no-follow temp file +
+/// rename) so a hanging or unreachable remote throttles subsequent prompts without modifying
+/// Format 2 `meta.json`, blocking on FIFOs, or truncating hard-linked targets.
+pub fn record_hook_pull_attempt(store: &BoardStore, now_ns: i128) {
+    let text = now_ns.to_string();
+    let _ = write_existing_cache_parts(
+        store.dir(),
         layout::BOARD_HOOK_PULL_ATTEMPT,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-        mode,
-    ) else {
-        return;
-    };
-    let _ = fchmod(&fd, mode);
-    let mut file = File::from(fd);
-    if file.metadata().is_ok_and(|meta| meta.file_type().is_file()) {
-        let _ = file.write_all(now_ns.to_string().as_bytes());
-    }
+        &[text.as_bytes()],
+        &store.workspace().settings.failpoints,
+    );
 }
 
 fn active_committed_rekey_exists(store_dir: &Path, replica: ReplicaId) -> Result<bool, Error> {
