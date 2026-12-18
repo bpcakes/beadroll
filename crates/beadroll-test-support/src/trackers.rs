@@ -4,7 +4,7 @@ use crate::{Invocation, Json, Machine, Sandbox, converge};
 #[track_caller]
 pub fn crash_before_push(command: Invocation<'_>) {
     let run = command
-        .env("BEAD_FAILPOINTS", "ownership.before-publish=exit(98)")
+        .append_failpoint("ownership.before-publish=exit(98)")
         .run();
     run.assert_exit(98);
 }
@@ -12,7 +12,7 @@ pub fn crash_before_push(command: Invocation<'_>) {
 pub fn crashing_after_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'m> {
     machine
         .cmd(args)
-        .env("BEAD_FAILPOINTS", "ownership.after-publish-ok=exit(99)")
+        .append_failpoint("ownership.after-publish-ok=exit(99)")
 }
 
 #[track_caller]
@@ -89,5 +89,34 @@ impl PublishedPair {
 
     pub fn remote_tip(&self) -> String {
         self.sandbox.journal_tip()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crash_helpers_preserve_existing_failpoints() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        let mut machine = Machine::new(&sandbox, "fp");
+        machine
+            .extra
+            .insert("BEAD_FAILPOINTS".into(), "backoff@always=skip".into());
+        let after =
+            crashing_after_push(&machine, &["-c", "printf '%s' \"$BEAD_FAILPOINTS\""]).run();
+        assert_eq!(
+            after.assert_ok().stdout,
+            "backoff@always=skip;ownership.after-publish-ok=exit(99)"
+        );
+        let before = machine
+            .cmd(["-c", "printf '%s' \"$BEAD_FAILPOINTS\""])
+            .env("BEAD_FAILPOINTS", "fetch.retry@always=skip")
+            .append_failpoint("ownership.before-publish=exit(98)")
+            .run();
+        assert_eq!(
+            before.assert_ok().stdout,
+            "fetch.retry@always=skip;ownership.before-publish=exit(98)"
+        );
     }
 }

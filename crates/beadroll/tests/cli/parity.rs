@@ -43,20 +43,18 @@ fn two_machines_converge() {
     let description = "née\u{2028}line";
     json(&p, &["create", "p two", "--parent", &y, "-d", description]);
     converge(&[&p, &r]);
-    let seen = everything(&p);
-    assert_eq!(everything(&r), seen, "the machines did not converge");
-    assert!(seen.contains("p two") && seen.contains("r two"), "{seen}");
     for machine in [&p, &r] {
         let info = json(machine, &["info"]);
         assert_eq!(info["integrity"], Json::Array(Vec::new()), "{info:?}");
         assert_eq!(info["pending_ownership"], Json::Array(Vec::new()));
     }
     assert_eq!((integrity(&p), integrity(&r)), (0, 0));
-    assert_eq!(
-        json(&r, &["ready"]),
-        json(&p, &["ready"]),
-        "the machines disagree on readiness"
-    );
+    assert_eq!(r.ready(), p.ready(), "the machines disagree on readiness");
+    // Render p's store through this build so additive CLI fields do not reject compatible peers.
+    let p = p.with_bead(beadroll_test_support::built_bead());
+    let seen = everything(&p);
+    assert_eq!(everything(&r), seen, "the machines did not converge");
+    assert!(seen.contains("p two") && seen.contains("r two"), "{seen}");
 }
 
 fn on_remote(remote: &std::path::Path, args: &[&str]) -> String {

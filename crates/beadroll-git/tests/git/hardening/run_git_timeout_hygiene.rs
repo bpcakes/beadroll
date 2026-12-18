@@ -3,7 +3,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use beadroll_git::{Env, Error, KillScope};
-use beadroll_test_support::{Open, REMOTE_SETTLES, scrubbed_env, wait_until, within};
+use beadroll_test_support::{Open, REMOTE_SETTLES, isolated_git_env, wait_until, within};
 
 fn alive(pid: i32) -> bool {
     rustix::process::Pid::from_raw(pid)
@@ -39,7 +39,7 @@ fn timeouts_leak_nothing_and_reap_as_documented() {
     let root = dir.path().canonicalize().unwrap();
     let log = root.join("helper-pids");
     let release = Open(root.join("release"));
-    let env = Env::new(scrubbed_env(), None, std::env::temp_dir()).unwrap();
+    let env = Env::new(isolated_git_env(), None, std::env::temp_dir()).unwrap();
     let args: Vec<OsString> = vec![
         "-C".into(),
         root.into_os_string(),
@@ -57,17 +57,22 @@ fn timeouts_leak_nothing_and_reap_as_documented() {
         std::fs::write(&log, "").unwrap();
         let before = open_descriptors();
         for expected in 1..=3 {
+            let mut started = false;
             let error = env
                 .git(&args)
                 .timeout(Duration::from_millis(200))
                 .reap(scope)
                 .run_on_start(|| {
-                    within(REMOTE_SETTLES, || {
+                    started = within(REMOTE_SETTLES, || {
                         std::fs::read_to_string(&log)
                             .is_ok_and(|log| log.lines().count() == expected)
                     });
                 })
                 .expect_err("the alias outlives its time");
+            assert!(
+                started,
+                "{scope:?}: helper #{expected} did not report its PID before timeout ({error:?})"
+            );
             assert!(matches!(error, Error::Timeout { .. }), "{error:?}");
             assert_eq!(error.to_string(), "git -C gave no answer within 0.2s");
         }

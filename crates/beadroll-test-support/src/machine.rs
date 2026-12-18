@@ -294,6 +294,10 @@ pub(crate) fn isolated_env(
     env
 }
 
+pub fn isolated_git_env() -> BTreeMap<OsString, OsString> {
+    isolated_env(std::env::vars_os())
+}
+
 pub fn scrubbed_env() -> BTreeMap<OsString, OsString> {
     scrubbed(std::env::vars_os())
 }
@@ -333,7 +337,8 @@ pub fn sync_two_rounds<T>(machines: &[T], mut sync: impl FnMut(&T)) {
 
 #[track_caller]
 pub fn converge(machines: &[&Machine]) {
-    sync_two_rounds(machines, |machine| machine.sync());
+    sync_in_order(machines);
+    sync_in_order(machines);
     let exports: BTreeSet<String> = machines.iter().map(|machine| machine.export()).collect();
     assert!(exports.len() <= 1, "the machines did not converge");
 }

@@ -44,6 +44,11 @@ pub fn exited_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
 }
 
 fn shell_wait_for(file: &Path) -> String {
+    assert!(
+        file.is_absolute(),
+        "a release signal file must be an absolute path, not {}",
+        file.display()
+    );
     format!(
         "n=0\nwhile [ ! -f {} ] && [ -d {} ] && [ \"$n\" -lt {} ]; do sleep 0.05; n=$((n+1)); done",
         shell_quoted(file),
@@ -204,6 +209,12 @@ mod tests {
     #[should_panic(expected = "waited 50ms for the impossible, in vain")]
     fn a_condition_that_never_holds_fails_the_test_naming_it() {
         wait_until("the impossible", Duration::from_millis(50), || false);
+    }
+
+    #[test]
+    #[should_panic(expected = "a release signal file must be an absolute path")]
+    fn shell_wait_rejects_relative_signal_paths() {
+        let _ = shell_wait_for(Path::new("release"));
     }
 
     #[test]

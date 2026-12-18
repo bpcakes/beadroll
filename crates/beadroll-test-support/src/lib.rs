@@ -33,7 +33,9 @@ pub use files::{
 pub use gate::{Gate, Open, alongside, beside};
 pub use invocation::{Invocation, SandboxInvocation, os_args};
 pub use isolation::{assert_git_isolation, local_transport_env};
-pub use machine::{Machine, UNPROFILED, converge, scrubbed_env, sync_in_order, sync_two_rounds};
+pub use machine::{
+    Machine, UNPROFILED, converge, isolated_git_env, scrubbed_env, sync_in_order, sync_two_rounds,
+};
 pub use output::{head, tail, uncoloured};
 pub use pool::pool_map;
 pub use run::{Run, code, failure_code, reported_code};
