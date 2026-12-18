@@ -32,8 +32,8 @@ use beadroll_core::query::Edges;
 use beadroll_store::{Actor, Clock, Settings, detect_actor, find_workspace, nearest_harness};
 use beadroll_sync::{NetworkMode, publish_soon_at};
 use env::{colors_for, run_ps, settings};
-pub(crate) use output::visible;
 use output::{Stream, Unwritten, emit};
+pub(crate) use output::{visible, visible_multiline};
 use paint::Colors;
 use parse::{Globals, Namespace, Page, Parsed};
 use report::{report, warn};
@@ -169,12 +169,15 @@ fn run_command(
         .first()
         .is_some_and(|root| root.id == CommandId::Board)
     {
-        return board::run(ns, settings, output_mode, colors, run_lifetime);
+        return board::run(ns, globals, settings, colors, run_lifetime);
     }
     let _signals = run_lifetime.signals(&settings.git)?;
     let (ws, dispatched) = match ns.spec.id {
-        CommandId::Board => {
-            return board::run(ns, settings, output_mode, colors, run_lifetime);
+        CommandId::Board | CommandId::BoardSub(_) => {
+            return Err(Failure::new(
+                Code::Usage,
+                "board command dispatched outside board root",
+            ));
         }
         #[cfg(test)]
         CommandId::Test(name) => {

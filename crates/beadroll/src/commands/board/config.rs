@@ -1,0 +1,392 @@
+use std::sync::Arc;
+
+use beadroll_core::board::is_valid_board_handle;
+use beadroll_core::code::Code;
+use beadroll_core::json::{Fields, Value};
+use beadroll_store::{
+    BoardBinding, BoardMeta, BoardRegistry, BoardRegistryLock, BoardStore, list_retained_stores,
+    validate_board_ssh_command,
+};
+use beadroll_sync::SshCommandUpdate;
+
+use super::{
+    BoardCommandOutput, BoardContext, ConfigArgs, DefaultMark, FieldChange, ListArgs, ListScope,
+    binding_fields, env_board_alias, resolve_alias_in, safe_remote, select_board,
+};
+use crate::commands::{Failure, Line, Reply, Tone};
+
+fn validate_config_inputs(args: &ConfigArgs) -> Result<(), Failure> {
+    if let FieldChange::Set(handle) = &args.handle
+        && !is_valid_board_handle(handle)
+    {
+        return Err(Failure::new(
+            Code::Config,
+            format!(
+                "invalid board handle {handle:?}; use lowercase [a-z0-9._-] (max 64 bytes, not \"all\")"
+            ),
+        ));
+    }
+    if let SshCommandUpdate::Set(cmd) = &args.ssh_command {
+        validate_board_ssh_command(cmd)?;
+    }
+    Ok(())
+}
+
+fn resolve_optional_config_board(
+    ctx: &BoardContext,
+    registry: &BoardRegistry,
+    board_flag: Option<&str>,
+) -> Result<Option<(String, BoardStore)>, Failure> {
+    if let Some(alias) = board_flag {
+        let Some(entry) = registry.boards.get(alias) else {
+            return Err(Failure::new(
+                Code::NotJoined,
+                format!("board alias {alias:?} is not joined"),
+            ));
+        };
+        let store = BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation)?;
+        return Ok(Some((alias.to_owned(), store)));
+    }
+    let fallback = match env_board_alias(ctx)? {
+        Some(alias) => Some(alias),
+        None => registry.default.clone(),
+    };
+    let Some(alias) = fallback else {
+        return Ok(None);
+    };
+    let Some(entry) = registry.boards.get(&alias) else {
+        return Ok(None);
+    };
+    let store = BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation)?;
+    Ok(Some((alias, store)))
+}
+
+fn update_board_ssh_command(
+    ctx: &BoardContext,
+    board_flag: Option<&str>,
+    update: &SshCommandUpdate,
+) -> Result<(String, BoardBinding), Failure> {
+    let selected = select_board(ctx, board_flag)?;
+    let deadline = ctx.detached.git.deadline();
+    let cancel = ctx.detached.git.cancellation().map(Arc::as_ref);
+    let mut transport = selected.store.lock_transport(deadline, cancel)?;
+    let mut ws_lock = selected.store.lock_ws(deadline, cancel)?;
+    let mut next = ws_lock.binding().clone();
+    next.ssh_command = match update {
+        SshCommandUpdate::Keep => next.ssh_command,
+        SshCommandUpdate::Set(cmd) => Some(cmd.clone()),
+        SshCommandUpdate::Clear => None,
+    };
+    next.binding_epoch = next
+        .binding_epoch
+        .checked_add(1)
+        .ok_or_else(|| Failure::new(Code::Config, "board binding_epoch overflowed"))?;
+    ws_lock.replace_binding(&mut transport, next.clone())?;
+    Ok((selected.alias, next))
+}
+
+fn apply_registry_config(ctx: &BoardContext, args: &ConfigArgs) -> Result<(), Failure> {
+    let deadline = ctx.detached.git.deadline();
+    let cancel = ctx.detached.git.cancellation().map(Arc::as_ref);
+    let reg_lock = BoardRegistryLock::acquire(&ctx.detached, deadline, cancel)?;
+    let mut registry = reg_lock.load()?;
+
+    match &args.handle {
+        FieldChange::Keep => {}
+        FieldChange::Set(handle) => match &args.board {
+            Some(alias) => {
+                let Some(entry) = registry.boards.get_mut(alias) else {
+                    return Err(Failure::new(
+                        Code::NotJoined,
+                        format!("board alias {alias:?} is not joined"),
+                    ));
+                };
+                entry.handle = Some(handle.clone());
+            }
+            // Without --board: update machine default handle, ignoring BEAD_BOARD and default.
+            None => registry.handle = Some(handle.clone()),
+        },
+        FieldChange::Clear => match &args.board {
+            Some(alias) => {
+                let Some(entry) = registry.boards.get_mut(alias) else {
+                    return Err(Failure::new(
+                        Code::NotJoined,
+                        format!("board alias {alias:?} is not joined"),
+                    ));
+                };
+                entry.handle = None;
+            }
+            None => registry.handle = None,
+        },
+    }
+
+    match &args.default {
+        FieldChange::Keep => {}
+        FieldChange::Set(alias) => {
+            if !registry.boards.contains_key(alias) {
+                return Err(Failure::new(
+                    Code::NotJoined,
+                    format!("board alias {alias:?} is not joined"),
+                ));
+            }
+            registry.default = Some(alias.clone());
+        }
+        FieldChange::Clear => registry.default = None,
+    }
+
+    if args.ssh_command != SshCommandUpdate::Keep {
+        let _ = resolve_alias_in(ctx, &registry, args.board.as_deref())?;
+    }
+
+    reg_lock.save(&registry, &ctx.detached.failpoints)?;
+    Ok(())
+}
+
+pub(crate) fn config(ctx: &BoardContext, args: ConfigArgs) -> Result<BoardCommandOutput, Failure> {
+    validate_config_inputs(&args)?;
+    if args.handle != FieldChange::Keep || args.default != FieldChange::Keep {
+        apply_registry_config(ctx, &args)?;
+    }
+
+    let updated_binding = if args.ssh_command != SshCommandUpdate::Keep {
+        Some(update_board_ssh_command(
+            ctx,
+            args.board.as_deref(),
+            &args.ssh_command,
+        )?)
+    } else {
+        None
+    };
+
+    let registry = BoardRegistry::read_and_cleanup(&ctx.detached)?;
+    let board_view = match updated_binding {
+        Some((alias, binding)) => {
+            let board_handle = registry.boards.get(&alias).and_then(|e| e.handle.clone());
+            Some((alias, board_handle, binding))
+        }
+        None => resolve_optional_config_board(ctx, &registry, args.board.as_deref())?.map(
+            |(alias, store)| {
+                let board_handle = registry.boards.get(&alias).and_then(|e| e.handle.clone());
+                let binding = store.initial_binding().clone();
+                (alias, board_handle, binding)
+            },
+        ),
+    };
+
+    let mut fields = Fields::new()
+        .with(
+            "handle",
+            match &registry.handle {
+                Some(h) => Value::from(h.as_str()),
+                None => Value::Null,
+            },
+        )
+        .with(
+            "default",
+            match &registry.default {
+                Some(d) => Value::from(d.as_str()),
+                None => Value::Null,
+            },
+        );
+    let mut lines = vec![
+        Line::toned(Tone::Dim, "handle: ")
+            .with(Tone::Plain, registry.handle.as_deref().unwrap_or("(unset)")),
+        Line::toned(Tone::Dim, "default: ").with(
+            Tone::Plain,
+            registry.default.as_deref().unwrap_or("(unset)"),
+        ),
+    ];
+
+    if let Some((alias, board_handle, binding)) = board_view {
+        let board_obj = Fields::new()
+            .with("alias", alias.as_str())
+            .with(
+                "handle",
+                match &board_handle {
+                    Some(h) => Value::from(h.as_str()),
+                    None => Value::Null,
+                },
+            )
+            .with(
+                "ssh_command",
+                match &binding.ssh_command {
+                    Some(cmd) => Value::from(cmd.as_str()),
+                    None => Value::Null,
+                },
+            )
+            .with("binding_epoch", binding.binding_epoch as i64)
+            .into_value();
+        fields = fields.with("board", board_obj);
+        lines.push(
+            Line::toned(Tone::Dim, format!("board {alias} handle: "))
+                .with(Tone::Plain, board_handle.as_deref().unwrap_or("(unset)")),
+        );
+        lines.push(
+            Line::toned(Tone::Dim, format!("board {alias} ssh_command: ")).with(
+                Tone::Plain,
+                binding.ssh_command.as_deref().unwrap_or("(default)"),
+            ),
+        );
+    }
+
+    Ok(BoardCommandOutput::ok(Reply::new(
+        fields.into_value(),
+        lines,
+    )))
+}
+
+pub(crate) fn list(ctx: &BoardContext, args: ListArgs) -> Result<BoardCommandOutput, Failure> {
+    let registry = BoardRegistry::read_and_cleanup(&ctx.detached)?;
+    let mut board_values = Vec::with_capacity(registry.boards.len());
+    let mut lines = Vec::new();
+
+    for (alias, entry) in &registry.boards {
+        let mark = DefaultMark::for_alias(alias, registry.default.as_deref());
+        let marker = if mark == DefaultMark::Default {
+            "* "
+        } else {
+            "  "
+        };
+        match BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation) {
+            Ok(store) => {
+                let binding = store.initial_binding();
+                let last_sync = BoardMeta::read(store.dir())
+                    .ok()
+                    .and_then(|meta| meta.last_sync);
+                let val = binding_fields(alias, binding, mark)
+                    .with(
+                        "handle",
+                        match &entry.handle {
+                            Some(h) => Value::from(h.as_str()),
+                            None => Value::Null,
+                        },
+                    )
+                    .with(
+                        "last_sync",
+                        match &last_sync {
+                            Some(ts) => Value::from(ts.as_str()),
+                            None => Value::Null,
+                        },
+                    )
+                    .into_value();
+                board_values.push(val);
+
+                let mut line = Line::toned(Tone::Strong, marker)
+                    .with(Tone::Id, alias)
+                    .with(Tone::Plain, format!("  {}", safe_remote(binding)))
+                    .with(
+                        Tone::Dim,
+                        format!("  ({} · {})", binding.workspace, binding.ref_name),
+                    );
+                if let Some(handle) = &entry.handle {
+                    line = line.with(Tone::Who, format!("  @{handle}"));
+                }
+                lines.push(line);
+            }
+            Err(err) => {
+                let val = Fields::new()
+                    .with("alias", alias.as_str())
+                    .with("dir", entry.dir.as_str())
+                    .with("default", mark == DefaultMark::Default)
+                    .with("error", err.to_string())
+                    .into_value();
+                board_values.push(val);
+                lines.push(
+                    Line::toned(Tone::Strong, marker)
+                        .with(Tone::Id, alias)
+                        .with(Tone::Error, format!("  [unreadable: {err}]")),
+                );
+            }
+        }
+    }
+
+    if lines.is_empty() && args.scope == ListScope::Active {
+        lines.push(Line::toned(
+            Tone::Dim,
+            "No boards joined. Run `bead board init --remote URL` or `bead board join REMOTE`.",
+        ));
+    }
+
+    let mut fields = Fields::new()
+        .with(
+            "default",
+            match &registry.default {
+                Some(d) => Value::from(d.as_str()),
+                None => Value::Null,
+            },
+        )
+        .with(
+            "handle",
+            match &registry.handle {
+                Some(h) => Value::from(h.as_str()),
+                None => Value::Null,
+            },
+        )
+        .with("boards", board_values);
+
+    if args.scope == ListScope::All {
+        let retained_values = append_retained_stores(ctx, &mut lines)?;
+        fields = fields.with("retained", retained_values);
+    }
+
+    Ok(BoardCommandOutput::ok(Reply::new(
+        fields.into_value(),
+        lines,
+    )))
+}
+
+fn append_retained_stores(
+    ctx: &BoardContext,
+    lines: &mut Vec<Line>,
+) -> Result<Vec<Value>, Failure> {
+    let mut retained = list_retained_stores(&ctx.detached)?;
+    retained.sort_by(|a, b| a.dir.cmp(&b.dir));
+    let mut retained_values = Vec::with_capacity(retained.len());
+    if !retained.is_empty() {
+        if !lines.is_empty() {
+            lines.push(Line::new());
+        }
+        lines.push(Line::toned(Tone::Heading, "Retained stores"));
+    }
+    for store in retained {
+        match store.binding {
+            Ok(binding) => {
+                retained_values.push(
+                    Fields::new()
+                        .with("dir", store.dir.as_str())
+                        .with("store_id", binding.store_id.as_str())
+                        .with("workspace", binding.workspace.as_str())
+                        .with("ref_name", binding.ref_name.as_str())
+                        .with("remote", safe_remote(&binding))
+                        .into_value(),
+                );
+                lines.push(
+                    Line::toned(Tone::Plain, "  ")
+                        .with(Tone::Id, &store.dir)
+                        .with(Tone::Plain, format!("  {}", safe_remote(&binding)))
+                        .with(
+                            Tone::Dim,
+                            format!("  ({} · {})", binding.workspace, binding.ref_name),
+                        ),
+                );
+            }
+            Err(err) => {
+                retained_values.push(
+                    Fields::new()
+                        .with("dir", store.dir.as_str())
+                        .with("error", err.to_string())
+                        .into_value(),
+                );
+                lines.push(
+                    Line::toned(Tone::Plain, "  ")
+                        .with(Tone::Id, &store.dir)
+                        .with(Tone::Error, format!("  [unreadable: {err}]")),
+                );
+            }
+        }
+    }
+    if lines.is_empty() {
+        lines.push(Line::toned(Tone::Dim, "No joined or retained boards."));
+    }
+    Ok(retained_values)
+}

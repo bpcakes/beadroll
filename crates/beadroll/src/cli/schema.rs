@@ -101,7 +101,7 @@ fn command_schema(name: &str, spec: &CommandSpec) -> Value {
     let scope = match spec.id {
         CommandId::Workspace(_) => "workspace",
         CommandId::Free(_) | CommandId::Schema => "free",
-        CommandId::Board => "board",
+        CommandId::Board | CommandId::BoardSub(_) => "board",
         CommandId::Recap => "home",
         #[cfg(test)]
         CommandId::Test(_) => "board",
@@ -441,7 +441,7 @@ mod tests {
         }
 
         // Whitespace-padded single tokens remain rejected as USAGE.
-        for padded in [" list ", "list\n", "board  pending"] {
+        for padded in [" board ", "board\n", "board  pending"] {
             assert!(
                 run_in(TABLE, &[OsString::from(padded)]).is_err(),
                 "padded query {padded:?} must be rejected"

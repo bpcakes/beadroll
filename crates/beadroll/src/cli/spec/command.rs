@@ -13,10 +13,28 @@ pub(crate) enum CommandId {
     Workspace(WorkspaceCommand),
     Free(FreeCommand),
     Board,
+    BoardSub(BoardCommand),
     Recap,
     Schema,
     #[cfg(test)]
     Test(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BoardCommand {
+    Init,
+    Join,
+    Rebind,
+    Config,
+    List,
+    Leave,
+    Sync,
+    Rekey,
+    Whoami,
+    Doctor,
+    Prime,
+    Channels,
+    Read,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +117,19 @@ impl CommandId {
             Self::Free(FreeCommand::Prime) => "prime",
             Self::Free(FreeCommand::Onboard) => "onboard",
             Self::Board => "board",
+            Self::BoardSub(BoardCommand::Init) => "init",
+            Self::BoardSub(BoardCommand::Join) => "join",
+            Self::BoardSub(BoardCommand::Rebind) => "rebind",
+            Self::BoardSub(BoardCommand::Config) => "config",
+            Self::BoardSub(BoardCommand::List) => "list",
+            Self::BoardSub(BoardCommand::Leave) => "leave",
+            Self::BoardSub(BoardCommand::Sync) => "sync",
+            Self::BoardSub(BoardCommand::Rekey) => "rekey",
+            Self::BoardSub(BoardCommand::Whoami) => "whoami",
+            Self::BoardSub(BoardCommand::Doctor) => "doctor",
+            Self::BoardSub(BoardCommand::Prime) => "prime",
+            Self::BoardSub(BoardCommand::Channels) => "channels",
+            Self::BoardSub(BoardCommand::Read) => "read",
             Self::Recap => "recap",
             Self::Schema => "schema",
             #[cfg(test)]

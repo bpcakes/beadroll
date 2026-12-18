@@ -1,0 +1,162 @@
+use beadroll_core::board::{BoardProjection, BoardThread, ThreadStatus};
+use beadroll_core::json::{Fields, Value};
+use beadroll_core::time::event_time;
+
+use super::{thread_awaiting_handles, thread_latest_at_ms};
+use crate::cli::visible_multiline;
+use crate::commands::board::{ListScope, ReadSnapshot};
+use crate::commands::{Line, Reply, Tone};
+
+const DEFAULT_READ_LIST_LIMIT: usize = 20;
+
+pub(super) struct ThreadListQuery<'a> {
+    pub(super) channel: Option<&'a str>,
+    pub(super) kinds: &'a [String],
+    pub(super) scope: ListScope,
+    pub(super) limit: Option<usize>,
+}
+
+pub(super) fn render_thread_list(
+    alias: &str,
+    snap: &ReadSnapshot,
+    query: ThreadListQuery<'_>,
+) -> Reply {
+    let prefix = snap.binding.prefix.as_str();
+    let projection = &snap.projection;
+    let mut matched: Vec<(&BoardThread, u64)> = Vec::new();
+    for (&uid, thread) in projection.threads() {
+        if let Some(ch) = query.channel
+            && thread.channel != ch
+        {
+            continue;
+        }
+        let root_retracted = projection.root_retracted(uid);
+        if query.scope == ListScope::Active
+            && (root_retracted || thread.status() != ThreadStatus::Open)
+        {
+            continue;
+        }
+        if !query.kinds.is_empty() {
+            let thread_kind = thread.kind().to_ascii_lowercase();
+            if !query.kinds.contains(&thread_kind) {
+                continue;
+            }
+        }
+        matched.push((thread, thread_latest_at_ms(projection, thread)));
+    }
+    matched.sort_unstable_by(|(a, a_ts), (b, b_ts)| b_ts.cmp(a_ts).then_with(|| b.uid.cmp(&a.uid)));
+
+    let total = matched.len();
+    let effective_limit = query.limit.unwrap_or(DEFAULT_READ_LIST_LIMIT);
+    let shown: &[(&BoardThread, u64)] = if effective_limit > 0 && effective_limit < total {
+        &matched[..effective_limit]
+    } else {
+        &matched
+    };
+    let has_more = shown.len() < total;
+
+    let mut thread_values = Vec::with_capacity(shown.len());
+    let mut lines = Vec::new();
+    for &(thread, latest_at_ms) in shown {
+        thread_values.push(push_thread_summary(
+            projection,
+            prefix,
+            thread,
+            latest_at_ms,
+            &mut lines,
+        ));
+    }
+
+    if lines.is_empty() {
+        let msg = match query.channel {
+            Some(ch) => format!("No matching threads in channel {ch}."),
+            None => "No matching threads on this board.".to_owned(),
+        };
+        lines.push(Line::toned(Tone::Dim, msg));
+    } else if has_more {
+        lines.push(Line::toned(
+            Tone::Dim,
+            format!(
+                "{} more thread(s) not shown (--limit 0 shows all)",
+                total - shown.len()
+            ),
+        ));
+    }
+
+    let mut result = Fields::new()
+        .with("board", alias)
+        .with("mode", "list")
+        .with("threads", thread_values)
+        .with("total", total as i64)
+        .with("has_more", has_more)
+        .with("stale", snap.freshness.is_stale());
+    if let Some(ch) = query.channel {
+        result = result.with("channel", ch);
+    }
+    Reply::new(result.into_value(), lines)
+}
+
+fn push_thread_summary(
+    projection: &BoardProjection,
+    prefix: &str,
+    thread: &BoardThread,
+    latest_at_ms: u64,
+    lines: &mut Vec<Line>,
+) -> Value {
+    let short_id = projection
+        .thread_short_id(prefix, thread.uid)
+        .unwrap_or_else(|| thread.uid.to_string());
+    let root_retracted = projection.root_retracted(thread.uid);
+    let root = projection.message(thread.uid);
+    let replies = thread.message_order.len().saturating_sub(1);
+    let awaiting = if root_retracted {
+        Vec::new()
+    } else {
+        thread_awaiting_handles(thread)
+    };
+
+    let mut row = Fields::new()
+        .with("id", short_id.as_str())
+        .with("uid", thread.uid.to_string())
+        .with("channel", thread.channel.as_str())
+        .with("status", thread.status().as_str())
+        .with("kind", thread.kind())
+        .with("root_retracted", root_retracted)
+        .with("replies", replies as i64)
+        .with("awaiting", awaiting.clone())
+        .with("latest_at_ms", latest_at_ms as i64)
+        .with("latest_at", event_time(latest_at_ms));
+    if let Some(root_msg) = root {
+        row = row.with("author", root_msg.actor.name.as_str()).with(
+            "body",
+            if root_retracted {
+                Value::Null
+            } else {
+                Value::from(root_msg.body.as_str())
+            },
+        );
+    }
+
+    let mut line = Line::toned(Tone::Id, &short_id)
+        .with(Tone::Plain, format!("  [{}]", thread.kind()))
+        .with(Tone::Strong, format!("  {}", thread.channel))
+        .with(Tone::Dim, format!("  ({})", thread.status().as_str()));
+    if let Some(root_msg) = root {
+        line = line.with(Tone::Who, format!("  {}", root_msg.actor.name));
+    }
+    line = line.with(Tone::Dim, format!("  {replies} reply(ies)"));
+    if !awaiting.is_empty() {
+        line = line.with(Tone::Who, format!("  awaiting: {}", awaiting.join(", ")));
+    }
+    lines.push(line);
+
+    if root_retracted {
+        lines.push(Line::toned(Tone::Dim, "    [retracted]"));
+    } else if let Some(root_msg) = root {
+        let sanitized = visible_multiline(&root_msg.body);
+        for body_line in sanitized.split('\n') {
+            lines.push(Line::toned(Tone::Plain, "    ").with(Tone::Verbatim, body_line));
+        }
+    }
+    row.into_value()
+}

@@ -5,9 +5,9 @@ use crate::commands::{
     SEARCH_FIELDS, TREE_FIELDS,
 };
 use args::{
-    BLOCKED, CLAIM, CLOSE, COMMENTS, CONTEXT, CREATE, DEP, DIFF, EXPORT, HELP, IMPORT, INIT, LIST,
-    LOG, MACHINES, PRIME, READY, RECAP, RELEASE, RESOLVE, SCHEMA, SEARCH, SHOW, STATS, SYNC,
-    TAKEOVER, TRANSITION, TREE, UPDATE,
+    BLOCKED, BOARD_COMMANDS, CLAIM, CLOSE, COMMENTS, CONTEXT, CREATE, DEP, DIFF, EXPORT, HELP,
+    IMPORT, INIT, LIST, LOG, MACHINES, PRIME, READY, RECAP, RELEASE, RESOLVE, SCHEMA, SEARCH, SHOW,
+    STATS, SYNC, TAKEOVER, TRANSITION, TREE, UPDATE,
 };
 
 mod arg;
@@ -17,8 +17,8 @@ pub(crate) use arg::{Action, ArgRole, ArgSpec, ArgValue, Nargs, Signed, flag, op
 #[cfg(test)]
 pub(crate) use command::find;
 pub(crate) use command::{
-    BareAction, CommandId, FreeCommand, TokenLookup, WorkspaceCommand, find_in, join_path,
-    resolve_command_tokens_in,
+    BareAction, BoardCommand, CommandId, FreeCommand, TokenLookup, WorkspaceCommand, find_in,
+    join_path, resolve_command_tokens_in,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -71,13 +71,11 @@ impl CommandSpec {
         self
     }
 
-    #[cfg(test)]
     pub(crate) const fn subcommands(mut self, children: &'static [CommandSpec]) -> CommandSpec {
         self.subcommands = children;
         self
     }
 
-    #[cfg(test)]
     pub(crate) const fn required_groups(mut self, groups: &'static [&'static str]) -> CommandSpec {
         self.required_groups = groups;
         self
@@ -262,7 +260,8 @@ pub(crate) const COMMANDS: [CommandSpec; 37] = [
         "cross-repo discussion board for humans and agents",
         &[],
     )
-    .bare_action(BareAction::ShowHelp),
+    .bare_action(BareAction::ShowHelp)
+    .subcommands(&BOARD_COMMANDS),
     command(
         CommandId::Free(FreeCommand::Help),
         "this overview, or `help COMMAND` for one command's usage",

@@ -1,0 +1,277 @@
+use std::ffi::OsStr;
+
+use beadroll_core::board::{DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF};
+use beadroll_core::code::Code;
+use beadroll_git::ObjectFormat;
+use beadroll_store::{ForceMode, SetDefault};
+use beadroll_sync::SshCommandUpdate;
+
+use crate::cli::parse::Namespace;
+use crate::commands::Failure;
+use crate::commands::board::{
+    ChannelsArgs, ConfigArgs, DoctorArgs, FieldChange, InitArgs, JoinArgs, LeaveArgs, LeaveMode,
+    LeaveTarget, ListArgs, ListScope, PrimeArgs, PullMode, ReadArgs, ReadTarget, RebindArgs,
+    RekeyArgs, SyncArgs, WhoamiArgs,
+};
+
+fn utf8(value: &OsStr, label: &str) -> Result<String, Failure> {
+    value
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| Failure::new(Code::Validation, format!("{label} must be valid UTF-8")))
+}
+
+fn opt_text(ns: &Namespace, dest: &str, label: &str) -> Result<Option<String>, Failure> {
+    ns.text(dest).map(|v| utf8(v, label)).transpose()
+}
+
+fn required_text(ns: &Namespace, dest: &str, label: &str) -> Result<String, Failure> {
+    let Some(raw) = ns.text(dest) else {
+        return Err(Failure::new(
+            Code::Usage,
+            format!("missing required {label}"),
+        ));
+    };
+    let text = utf8(raw, label)?;
+    if text.is_empty() {
+        return Err(Failure::new(
+            Code::Validation,
+            format!("{label} must not be empty"),
+        ));
+    }
+    Ok(text)
+}
+
+fn force_mode(ns: &Namespace) -> ForceMode {
+    if ns.flag("force") {
+        ForceMode::Force
+    } else {
+        ForceMode::Safe
+    }
+}
+
+fn set_default(ns: &Namespace) -> SetDefault {
+    if ns.flag("default") {
+        SetDefault::MakeDefault
+    } else {
+        SetDefault::MakeDefaultIfFirst
+    }
+}
+
+fn list_scope(ns: &Namespace) -> ListScope {
+    if ns.flag("all") {
+        ListScope::All
+    } else {
+        ListScope::Active
+    }
+}
+
+fn pull_mode(ns: &Namespace) -> PullMode {
+    if ns.flag("local") {
+        PullMode::Local
+    } else {
+        PullMode::Online
+    }
+}
+
+fn ssh_update(ns: &Namespace) -> Result<SshCommandUpdate, Failure> {
+    if ns.flag("clear_ssh_command") {
+        return Ok(SshCommandUpdate::Clear);
+    }
+    match opt_text(ns, "ssh_command", "--ssh-command")? {
+        Some(cmd) => Ok(SshCommandUpdate::Set(cmd)),
+        None => Ok(SshCommandUpdate::Keep),
+    }
+}
+
+pub(super) fn init(ns: &Namespace) -> Result<InitArgs, Failure> {
+    let object_format = match opt_text(ns, "object_format", "--object-format")? {
+        None => None,
+        Some(raw) => match raw.as_str() {
+            "sha1" => Some(ObjectFormat::Sha1),
+            "sha256" => Some(ObjectFormat::Sha256),
+            _ => {
+                return Err(Failure::new(
+                    Code::Usage,
+                    format!("invalid --object-format {raw:?}: expected sha1 or sha256"),
+                ));
+            }
+        },
+    };
+    Ok(InitArgs {
+        remote: required_text(ns, "remote", "--remote URL")?,
+        alias: opt_text(ns, "alias", "--alias")?,
+        prefix: opt_text(ns, "prefix", "--prefix")?
+            .unwrap_or_else(|| DEFAULT_BOARD_PREFIX.to_owned()),
+        ref_name: opt_text(ns, "ref_name", "--ref")?
+            .unwrap_or_else(|| DEFAULT_BOARD_REF.to_owned()),
+        object_format,
+        handle: opt_text(ns, "handle", "--handle")?,
+        ssh_command: opt_text(ns, "ssh_command", "--ssh-command")?,
+        set_default: set_default(ns),
+    })
+}
+
+pub(super) fn join(ns: &Namespace) -> Result<JoinArgs, Failure> {
+    Ok(JoinArgs {
+        remote: required_text(ns, "remote", "REMOTE")?,
+        alias: opt_text(ns, "alias", "--alias")?,
+        ref_name: opt_text(ns, "ref_name", "--ref")?
+            .unwrap_or_else(|| DEFAULT_BOARD_REF.to_owned()),
+        handle: opt_text(ns, "handle", "--handle")?,
+        ssh_command: opt_text(ns, "ssh_command", "--ssh-command")?,
+        set_default: set_default(ns),
+        force: force_mode(ns),
+    })
+}
+
+pub(super) fn rebind(ns: &Namespace) -> Result<RebindArgs, Failure> {
+    Ok(RebindArgs {
+        alias: required_text(ns, "alias", "ALIAS")?,
+        new_remote: required_text(ns, "new_remote", "NEW_REMOTE")?,
+        ssh_command: ssh_update(ns)?,
+        force: force_mode(ns),
+    })
+}
+
+pub(super) fn config(ns: &Namespace) -> Result<ConfigArgs, Failure> {
+    let handle = if ns.flag("clear_handle") {
+        FieldChange::Clear
+    } else if let Some(val) = opt_text(ns, "handle", "--handle")? {
+        FieldChange::Set(val)
+    } else {
+        FieldChange::Keep
+    };
+    let default = if ns.flag("clear_default") {
+        FieldChange::Clear
+    } else if let Some(val) = opt_text(ns, "default", "--default")? {
+        FieldChange::Set(val)
+    } else {
+        FieldChange::Keep
+    };
+    Ok(ConfigArgs {
+        handle,
+        default,
+        ssh_command: ssh_update(ns)?,
+        board: opt_text(ns, "board", "--board")?,
+    })
+}
+
+pub(super) fn list(ns: &Namespace) -> ListArgs {
+    ListArgs {
+        scope: list_scope(ns),
+    }
+}
+
+pub(super) fn leave(ns: &Namespace) -> Result<LeaveArgs, Failure> {
+    let target = match (
+        opt_text(ns, "alias", "ALIAS")?,
+        opt_text(ns, "store", "--store")?,
+    ) {
+        (Some(alias), None) => LeaveTarget::Alias(alias),
+        (None, Some(store)) => LeaveTarget::Store(store),
+        _ => {
+            return Err(Failure::new(
+                Code::Usage,
+                "pass either ALIAS or --store HASH",
+            ));
+        }
+    };
+    let mode = if ns.flag("forget") {
+        LeaveMode::Forget(force_mode(ns))
+    } else {
+        if matches!(target, LeaveTarget::Store(_)) {
+            return Err(Failure::new(Code::Usage, "--store HASH requires --forget"));
+        }
+        LeaveMode::Retain
+    };
+    Ok(LeaveArgs { target, mode })
+}
+
+pub(super) fn sync(ns: &Namespace) -> Result<SyncArgs, Failure> {
+    Ok(SyncArgs {
+        board: opt_text(ns, "board", "--board")?,
+    })
+}
+
+pub(super) fn rekey(ns: &Namespace) -> Result<RekeyArgs, Failure> {
+    Ok(RekeyArgs {
+        board: opt_text(ns, "board", "--board")?,
+        force: force_mode(ns),
+    })
+}
+
+pub(super) fn whoami(ns: &Namespace) -> Result<WhoamiArgs, Failure> {
+    Ok(WhoamiArgs {
+        board: opt_text(ns, "board", "--board")?,
+        as_handle: ns.text("as_handle").map(OsStr::to_os_string),
+    })
+}
+
+pub(super) fn doctor(ns: &Namespace) -> Result<DoctorArgs, Failure> {
+    Ok(DoctorArgs {
+        board: opt_text(ns, "board", "--board")?,
+    })
+}
+
+pub(super) fn prime(ns: &Namespace) -> Result<PrimeArgs, Failure> {
+    Ok(PrimeArgs {
+        board: opt_text(ns, "board", "--board")?,
+        as_handle: ns.text("as_handle").map(OsStr::to_os_string),
+        pull: pull_mode(ns),
+    })
+}
+
+pub(super) fn channels(ns: &Namespace) -> Result<ChannelsArgs, Failure> {
+    Ok(ChannelsArgs {
+        board: opt_text(ns, "board", "--board")?,
+        scope: list_scope(ns),
+        pull: pull_mode(ns),
+    })
+}
+
+pub(super) fn read(ns: &Namespace) -> Result<ReadArgs, Failure> {
+    let target = match (
+        opt_text(ns, "target", "TARGET")?,
+        opt_text(ns, "channel", "--channel")?,
+        opt_text(ns, "thread", "--thread")?,
+    ) {
+        (Some(raw), None, None) => ReadTarget::Auto(raw),
+        (None, Some(ch), None) => ReadTarget::Channel(ch),
+        (None, None, Some(id)) => ReadTarget::Thread(id),
+        (None, None, None) => ReadTarget::All,
+        _ => {
+            return Err(Failure::new(
+                Code::Usage,
+                "specify at most one of TARGET, --channel, or --thread",
+            ));
+        }
+    };
+    let mut kinds = Vec::new();
+    for raw in ns.texts("kind") {
+        let text = utf8(raw, "--kind")?;
+        for part in text.split(',') {
+            let trimmed = part.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() {
+                kinds.push(trimmed);
+            }
+        }
+    }
+    let limit = ns
+        .int("limit")
+        .map(|val| {
+            val.as_i64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| Failure::new(Code::Validation, "--limit must be non-negative"))
+        })
+        .transpose()?;
+    Ok(ReadArgs {
+        target,
+        board: opt_text(ns, "board", "--board")?,
+        as_handle: ns.text("as_handle").map(OsStr::to_os_string),
+        kinds,
+        scope: list_scope(ns),
+        limit,
+        pull: pull_mode(ns),
+    })
+}
