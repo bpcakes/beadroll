@@ -230,6 +230,46 @@ theorem scatter_eq (xs : List (Edit Key Change)) (i : Fin n) :
     (scatter route xs i).toList = editsFor route i xs := by
   simp [scatter, scatter_append]
 
+namespace Completion
+
+variable {Result : Type} (work : Fin n → Result)
+
+def publish (slots : Fin n → Option Result) (i : Fin n) :=
+  fun j => if i = j then some (work i) else slots j
+
+def resolve (slots : Fin n → Option Result) :=
+  fun i => (slots i).getD (work i)
+
+theorem publish_eq (slots : Fin n → Option Result) (i : Fin n)
+    (valid : resolve work slots = work) :
+    resolve work (publish work slots i) = work := by
+  funext j
+  by_cases h : i = j
+  · subst i
+    simp [resolve, publish]
+  · simpa [resolve, publish, h] using congrFun valid j
+
+theorem collect_eq (completed : List (Fin n)) (slots : Fin n → Option Result)
+    (valid : resolve work slots = work) :
+    resolve work (completed.foldl (publish work) slots) = work := by
+  induction completed generalizing slots with
+  | nil => exact valid
+  | cons i rest ih => exact ih _ (publish_eq work slots i valid)
+
+def scheduled (completed : List (Fin n)) (order : List Key) (s : Store Key Local)
+    (xs : List (Edit Key Change)) :=
+  let compute := lane update route order s xs
+  gather route order (resolve compute (completed.foldl (publish compute) (fun _ => none)))
+
+theorem scheduled_eq (completed : List (Fin n)) (order : List Key) (s : Store Key Local)
+    (xs : List (Edit Key Change)) :
+    scheduled update route completed order s xs =
+      parallel update route started order s xs := by
+  simp only [scheduled, parallel, finish_submit]
+  rw [collect_eq _ _ _ (by rfl)]
+
+end Completion
+
 -- Worker steps use the table at the end of the scan. Reading the same
 -- slot immediately would produce the actor label of the serial step.
 namespace Owners
@@ -450,45 +490,5 @@ theorem activates (spare events : Nat) :
     2 ≤ lanes spare events ↔ 0 < spare ∧ 2 * 5120 ≤ events := by
   unfold lanes
   omega
-
-namespace Completion
-
-variable {Result : Type} (work : Fin n → Result)
-
-def publish (slots : Fin n → Option Result) (i : Fin n) :=
-  fun j => if i = j then some (work i) else slots j
-
-def resolve (slots : Fin n → Option Result) :=
-  fun i => (slots i).getD (work i)
-
-theorem publish_eq (slots : Fin n → Option Result) (i : Fin n)
-    (valid : resolve work slots = work) :
-    resolve work (publish work slots i) = work := by
-  funext j
-  by_cases h : i = j
-  · subst i
-    simp [resolve, publish]
-  · simpa [resolve, publish, h] using congrFun valid j
-
-theorem collect_eq (completed : List (Fin n)) (slots : Fin n → Option Result)
-    (valid : resolve work slots = work) :
-    resolve work (completed.foldl (publish work) slots) = work := by
-  induction completed generalizing slots with
-  | nil => exact valid
-  | cons i rest ih => exact ih _ (publish_eq work slots i valid)
-
-def scheduled (completed : List (Fin n)) (order : List Key) (s : Store Key Local)
-    (xs : List (Edit Key Change)) :=
-  let compute := lane update route order s xs
-  gather route order (resolve compute (completed.foldl (publish compute) (fun _ => none)))
-
-theorem scheduled_eq (completed : List (Fin n)) (order : List Key) (s : Store Key Local)
-    (xs : List (Edit Key Change)) :
-    scheduled update route completed order s xs =
-      parallel update route started order s xs := by
-  simp only [scheduled, parallel, finish_submit]
-  rw [collect_eq _ _ _ (by rfl)]
-
-end Completion
 
 end Issued

@@ -1,3 +1,7 @@
+mod admission;
+mod end_to_end;
+mod randomized;
+
 use super::{EVENTS_PER_GROUP, Group, MAX_GROUPS, Schedule, distributed, partition};
 use crate::journal::{Event, Journal};
 use crate::json::{Fields, Object, Value};
@@ -164,9 +168,12 @@ fn duplicate_issue_keys_are_reserved_in_creation_order_before_workers_run() {
     for n in 222..=258 {
         records.push(at(n, HERE, &[n - 1], "create", n, creation("pr-3")));
     }
-    records.push(at(259, HERE, &[258], "set", 228, fields("a renamed issue")));
+    for n in 259..=263 {
+        records.push(at(n, HERE, &[n - 1], "create", n, creation("pr-2.1")));
+    }
+    records.push(at(264, HERE, &[263], "set", 228, fields("a renamed issue")));
     let expected = replay(journal(&records)).unwrap();
-    assert_eq!(expected.renames.len(), 37);
+    assert_eq!(expected.renames.len(), 42);
     for count in 2..=MAX_GROUPS {
         checked(&records, count, |groups| {
             for group in groups.iter().rev() {
@@ -178,7 +185,7 @@ fn duplicate_issue_keys_are_reserved_in_creation_order_before_workers_run() {
 
     let mut child = creation("pr-3.1");
     child.insert("parent".into(), Value::from(id(222)));
-    records.push(at(260, HERE, &[259, 222], "create", 260, child));
+    records.push(at(265, HERE, &[264, 222], "create", 265, child));
     for count in 2..=MAX_GROUPS {
         assert!(checked(&records, count, |_| {}).is_none());
     }

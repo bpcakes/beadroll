@@ -22,7 +22,10 @@ pub(super) fn create(
     names: &Names,
 ) -> Result<(), KeySpace> {
     let eid = event.id;
-    let key = reserve(st, eid, event.trace, create)?;
+    let follows = (create.parent)
+        .filter(|parent| !create.imported && event.trace.deps().contains(parent))
+        .and_then(|parent| followed(st, parent, &create.key));
+    let key = reserve_with(st, eid, event.trace, create, follows)?;
     let mut issue = new_issue(event, create, key.clone(), who, when);
     for dep in issue.dangling.take_all() {
         let target = st
@@ -48,15 +51,32 @@ pub(super) fn create(
     Ok(())
 }
 
-pub(in crate::replay) fn reserve(
+// The parallel scan reserves keys without building parent issues, so any child
+// whose parent could trigger `followed` declines here instead of running it.
+pub(in crate::replay) fn reserve_independent(
     st: &mut State,
     eid: EventId,
     trace: &crate::journal::Event,
     create: &Create,
+) -> Option<Result<String, KeySpace>> {
+    if let Some(parent) = create.parent
+        && !create.imported
+        && trace.deps().contains(&parent)
+        && let Some((stem, _)) = child_number(&create.key)
+        && st.by_key.get(stem) != Some(&parent)
+    {
+        return None;
+    }
+    Some(reserve_with(st, eid, trace, create, None))
+}
+
+fn reserve_with(
+    st: &mut State,
+    eid: EventId,
+    trace: &crate::journal::Event,
+    create: &Create,
+    follows: Option<String>,
 ) -> Result<String, KeySpace> {
-    let follows = (create.parent)
-        .filter(|parent| !create.imported && trace.deps().contains(parent))
-        .and_then(|parent| followed(st, parent, &create.key));
     let taken = match &follows {
         Some(key) => st.claims_key(key),
         None => st.by_key.contains_key(&create.key),

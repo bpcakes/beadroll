@@ -44,37 +44,81 @@ pub(super) fn rebuild(ws: &Workspace, segments: &[PathBuf], build: &str) -> Resu
     Ok(Now::Projection(Box::new(projection), sources))
 }
 
-fn prepare(groups: &[Group<'_>]) {
-    dispatch(groups.iter().filter(|group| group.has_work()), Group::apply);
+const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+#[cfg(test)]
+thread_local! {
+    static LAST_WORKERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn dispatch<'a, T: Sync + 'a>(mut jobs: impl Iterator<Item = &'a T> + Clone, apply: fn(&T)) {
+#[cfg(test)]
+fn reset_workers() {
+    LAST_WORKERS.set(0);
+}
+
+#[cfg(test)]
+fn record_workers(count: usize) {
+    LAST_WORKERS.set(LAST_WORKERS.get() + count);
+}
+
+#[cfg(test)]
+fn last_workers() -> usize {
+    LAST_WORKERS.get()
+}
+
+fn prepare(groups: &[Group<'_>]) {
+    prepare_up_to(groups, usize::MAX);
+}
+
+fn prepare_up_to(groups: &[Group<'_>], max_spawns: usize) {
+    dispatch(
+        groups.iter().filter(|group| group.has_work()),
+        max_spawns,
+        Group::apply,
+    );
+}
+
+fn dispatch<'a, T: Sync + std::panic::RefUnwindSafe + 'a>(
+    mut jobs: impl Iterator<Item = &'a T> + Clone,
+    max_spawns: usize,
+    apply: fn(&T),
+) {
     let Some(caller) = jobs.next() else {
         return;
     };
-    let count = jobs.clone().count();
+    let count = jobs.clone().count().min(max_spawns);
     if count == 0 {
         return;
     }
     let _ = rayon::ThreadPoolBuilder::new()
         .num_threads(count)
         .thread_name(|_| "bead-replay".into())
-        .stack_size(8 * 1024 * 1024)
+        .stack_size(WORKER_STACK_BYTES)
         .build_scoped(
             |worker| worker.run(),
             |pool| {
                 pool.in_place_scope(|scope| {
-                    for job in jobs {
-                        scope.spawn(move |_| apply(job));
+                    #[cfg(test)]
+                    record_workers(count);
+                    for job in jobs.by_ref().take(count) {
+                        scope.spawn(move |_| {
+                            let _ = std::panic::catch_unwind(|| apply(job));
+                        });
                     }
                     apply(caller);
+                    for job in jobs {
+                        apply(job);
+                    }
                 });
             },
         );
 }
 
 #[cfg(test)]
-mod tests {
+mod tests;
+
+#[cfg(test)]
+mod dispatch_tests {
     use std::{sync::OnceLock, thread};
 
     use super::dispatch;
@@ -87,7 +131,7 @@ mod tests {
     fn only_nonempty_groups_run_and_the_caller_takes_the_first_one() {
         for width in 2..=8 {
             let slots: Vec<_> = (0..width * 2).map(|_| OnceLock::new()).collect();
-            dispatch(slots.iter().skip(1).step_by(2), record);
+            dispatch(slots.iter().skip(1).step_by(2), usize::MAX, record);
             let caller = thread::current().id();
             assert_eq!(slots[1].get().unwrap().id(), caller);
             for slot in slots.iter().step_by(2) {
@@ -104,7 +148,39 @@ mod tests {
     #[test]
     fn a_single_group_is_left_for_the_serial_finish() {
         let slot = OnceLock::new();
-        dispatch(std::iter::once(&slot), record);
+        dispatch(std::iter::once(&slot), usize::MAX, record);
         assert!(slot.get().is_none());
+    }
+
+    #[test]
+    fn caller_finishes_undispatched_work_with_a_limited_budget() {
+        let slots = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+        dispatch(slots.iter(), 1, record);
+        let id = thread::current().id();
+        assert_eq!(slots[0].get().unwrap().id(), id);
+        assert_ne!(slots[1].get().unwrap().id(), id);
+        assert_eq!(slots[2].get().unwrap().id(), id);
+    }
+
+    #[test]
+    fn a_worker_unwinding_leaves_its_slot_available_for_retry() {
+        fn work(slot: &(usize, OnceLock<thread::Thread>)) {
+            if slot.0 == 1 {
+                std::panic::resume_unwind(Box::new(()));
+            }
+            record(&slot.1);
+        }
+
+        let slots = [
+            (0, OnceLock::new()),
+            (1, OnceLock::new()),
+            (2, OnceLock::new()),
+        ];
+        dispatch(slots.iter(), 2, work);
+        assert!(slots[0].1.get().is_some());
+        assert!(slots[2].1.get().is_some());
+        assert!(slots[1].1.get().is_none());
+        record(&slots[1].1);
+        assert_eq!(slots[1].1.get().unwrap().id(), thread::current().id());
     }
 }
