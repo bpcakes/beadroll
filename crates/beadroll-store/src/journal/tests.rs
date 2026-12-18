@@ -169,3 +169,133 @@ fn unreadable_segment_leaves_exactly_the_successful_prefix_in_the_journal() {
         same_records(&mut expected, &mut actual);
     }
 }
+
+fn claim_fixture(prepare_workers: usize) -> (tempfile::TempDir, Workspace, PathBuf, usize) {
+    use beadroll_test_support::events::{Event, claim_data, ordered_id};
+
+    let home = tempfile::tempdir().unwrap();
+    let mut settings = crate::Settings::at_home(home.path(), None);
+    settings.prepare_workers = prepare_workers;
+    let ws = crate::testing::workspace(settings, "store");
+    let claims = ws.events_dir.join("1234abcd").join(crate::layout::CLAIMS);
+    std::fs::create_dir_all(&claims).unwrap();
+
+    let total = 140usize;
+    let unadmitted_at = 50usize;
+    let oversized_at = 132usize;
+    let extra_dep = ordered_id(9_000);
+    for n in 0..total {
+        let id = ordered_id(1_000 + n);
+        let path = claims.join(format!("{id}.json"));
+        let mut event = Event::new(&id, "claim")
+            .replica("1234abcd")
+            .issue(&ordered_id(500))
+            .data(Value::from(claim_data("online", 1)));
+        if n == unadmitted_at {
+            event = event.deps(&[extra_dep.as_str()]);
+        }
+        let mut data = encode_events([event.json()]).unwrap();
+        if n == unadmitted_at {
+            data.extend_from_slice(b"not-json\n");
+        } else if n == oversized_at {
+            data.pop();
+            data.resize(64 * 1024 + 16, b' ');
+            data.push(b'\n');
+        }
+        std::fs::write(&path, data).unwrap();
+    }
+    (home, ws, claims, oversized_at)
+}
+
+#[test]
+fn listed_claims_preserve_records_problems_deps_and_keys_across_ahead_reads() {
+    use beadroll_test_support::events::ordered_id;
+
+    let (home, parallel_ws, claims, oversized_at) = claim_fixture(3);
+    let mut serial_settings = crate::Settings::at_home(home.path(), None);
+    serial_settings.prepare_workers = 0;
+    let serial_ws = crate::testing::workspace(serial_settings, "store");
+
+    for reads in [AttemptReads::Lenient, AttemptReads::Strict] {
+        let mut parallel = Journal::new();
+        let mut serial = parallel.clone();
+        let parallel_meta = load_listed_into(
+            &parallel_ws,
+            &[],
+            ContentSums::Compute,
+            reads,
+            &mut parallel,
+        )
+        .unwrap();
+        let parallel_stats = ahead::last_run_stats();
+        let serial_meta =
+            load_listed_into(&serial_ws, &[], ContentSums::Compute, reads, &mut serial).unwrap();
+        let serial_stats = ahead::last_run_stats();
+
+        assert_eq!(parallel_stats.passes, 1);
+        assert_eq!(parallel_stats.first_workers, 3);
+        assert_eq!(parallel_stats.prepared_installs, oversized_at);
+        assert_eq!(serial_stats, ahead::RunStats::default());
+        assert_eq!(
+            parallel_meta.ignored_attempt_deps,
+            serial_meta.ignored_attempt_deps
+        );
+        if reads == AttemptReads::Strict {
+            let expected_dep = EventId::parse(&ordered_id(9_000)).unwrap();
+            assert!(parallel_meta.ignored_attempt_deps.contains(&expected_dep));
+        }
+        assert_eq!(parallel_meta.attempts.len(), serial_meta.attempts.len());
+        for (got, want) in parallel_meta.attempts.iter().zip(&serial_meta.attempts) {
+            assert_eq!(got.path, want.path);
+            assert_eq!(got.key, want.key);
+            assert_eq!(got.sum, want.sum);
+            assert!(got.sum.is_some());
+        }
+        same_records(&mut serial, &mut parallel);
+    }
+
+    // Replace one canonical claim path with a directory to exercise unreadable-attempt handling.
+    let unreadable = claims.join(format!("{}.json", ordered_id(1_135)));
+    std::fs::remove_file(&unreadable).unwrap();
+    std::fs::create_dir(&unreadable).unwrap();
+
+    let mut lenient_parallel = Journal::new();
+    let lenient_meta = load_listed_into(
+        &parallel_ws,
+        &[],
+        ContentSums::Skip,
+        AttemptReads::Lenient,
+        &mut lenient_parallel,
+    )
+    .unwrap();
+    assert_eq!(ahead::last_run_stats().first_workers, 3);
+    assert!(
+        lenient_meta
+            .attempts
+            .iter()
+            .any(|attempt| attempt.path == unreadable && attempt.key.is_none())
+    );
+    assert!(
+        lenient_parallel
+            .settled_view()
+            .invalid()
+            .iter()
+            .any(|problem| problem.origin == unreadable.display().to_string())
+    );
+
+    let mut strict_parallel = Journal::new();
+    let strict_err = load_listed_into(
+        &parallel_ws,
+        &[],
+        ContentSums::Skip,
+        AttemptReads::Strict,
+        &mut strict_parallel,
+    )
+    .err()
+    .unwrap();
+    assert!(
+        strict_err
+            .to_string()
+            .contains(&unreadable.display().to_string())
+    );
+}

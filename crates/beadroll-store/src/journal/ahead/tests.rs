@@ -53,6 +53,7 @@ fn orders_bytes_and_errors_by_input_and_restarts_at_the_first_oversized_file() {
         assert_eq!(read_ahead(target, LIMIT).is_some(), target == &names[4]);
         files[at] = target.clone();
         let expected = snapshot(&files, 0);
+        assert_eq!(last_run_stats(), RunStats::default());
         assert_eq!(expected.len(), files.len());
         if target == &big {
             assert_eq!(expected[at].1.as_ref().unwrap().0.len(), LIMIT as usize + 1);
@@ -61,8 +62,19 @@ fn orders_bytes_and_errors_by_input_and_restarts_at_the_first_oversized_file() {
         } else {
             assert_eq!(expected[at].1.as_ref().unwrap().0, [4]);
         }
+        let expected_prepared = if target == &names[4] { files.len() } else { at };
         for n in 1..=3 {
             assert_eq!(snapshot(&files, n), expected);
+            assert_eq!(
+                last_run_stats(),
+                RunStats {
+                    passes: 1,
+                    first_workers: n,
+                    second_workers: 0,
+                    spawned_workers: n,
+                    prepared_installs: expected_prepared,
+                }
+            );
         }
     }
 }
@@ -90,6 +102,18 @@ fn stops_consuming_on_the_first_error_and_preserves_injected_read_order() {
         assert!(matches!(result, Err(Error::Validation(_))));
         if spec.is_some() {
             assert_eq!(ws.settings.failpoints.hits("journal.read-attempt"), 34);
+            assert_eq!(last_run_stats(), RunStats::default());
+        } else {
+            assert_eq!(
+                last_run_stats(),
+                RunStats {
+                    passes: 1,
+                    first_workers: 3,
+                    second_workers: 0,
+                    spawned_workers: 3,
+                    prepared_installs: 34,
+                }
+            );
         }
     }
 }
@@ -151,5 +175,160 @@ fn a_short_block_in_either_phase_restarts_at_the_exact_path() {
         });
         assert!(matches!(result, Err(Error::Validation(_))));
         assert_eq!(seen, missing + 3);
+        let stats = last_run_stats();
+        if missing < SAMPLE {
+            assert_eq!(stats.passes, 1);
+            assert_eq!(stats.first_workers, 3);
+            assert_eq!(stats.second_workers, 0);
+        } else {
+            assert_eq!(stats.passes, 2);
+            assert_eq!(stats.first_workers, 3);
+            assert!(stats.second_workers == 3 || stats.second_workers == MAX_READERS);
+        }
+        assert_eq!(stats.prepared_installs, missing);
     }
+}
+
+#[test]
+fn partial_worker_startup_joins_started_helpers_and_falls_back_serially() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("claim");
+    std::fs::write(&file, b"ok").unwrap();
+
+    let small = vec![file.clone(); MIN_FILES + 5];
+    let ws = settings(home.path(), 3, None);
+    let mut seen = 0;
+    visit_with(
+        &ws,
+        &small,
+        SpawnLimit::AtMost(1),
+        || 0,
+        |path, bytes| {
+            assert_eq!(path, &file);
+            assert_eq!(bytes.unwrap().0, b"ok");
+            seen += 1;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(seen, small.len());
+    assert_eq!(
+        last_run_stats(),
+        RunStats {
+            passes: 0,
+            first_workers: 0,
+            second_workers: 0,
+            spawned_workers: 1,
+            prepared_installs: 0,
+        }
+    );
+
+    // Phase 1 completes with 3 workers, then phase 2 fails to spawn all 8 and falls back serially.
+    let large = vec![file.clone(); MANY_FILES];
+    let ws = settings(home.path(), MAX_READERS, None);
+    let mut step = 0usize;
+    let mut seen = 0;
+    visit_with(
+        &ws,
+        &large,
+        SpawnLimit::AtMost(3),
+        || {
+            let t = match step % 3 {
+                0 => 0,
+                1 => 500,
+                _ => 600,
+            };
+            step += 1;
+            t
+        },
+        |path, bytes| {
+            assert_eq!(path, &file);
+            assert_eq!(bytes.unwrap().0, b"ok");
+            seen += 1;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(seen, large.len());
+    assert_eq!(
+        last_run_stats(),
+        RunStats {
+            passes: 1,
+            first_workers: 3,
+            second_workers: 0,
+            spawned_workers: 6,
+            prepared_installs: SAMPLE,
+        }
+    );
+}
+
+#[test]
+fn second_pass_scales_reader_count_from_observed_wait_share() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("claim");
+    std::fs::write(&file, b"ok").unwrap();
+    let files = vec![file.clone(); MANY_FILES];
+    let ws = settings(home.path(), MAX_READERS, None);
+
+    for (ready_ns, end_ns, expected_second) in [(500, 600, MAX_READERS), (400, 500, 3)] {
+        let mut step = 0usize;
+        let mut seen = 0;
+        visit_with(
+            &ws,
+            &files,
+            SpawnLimit::Unlimited,
+            || {
+                let t = match step % 3 {
+                    0 => 0,
+                    1 => ready_ns,
+                    _ => end_ns,
+                };
+                step += 1;
+                t
+            },
+            |path, bytes| {
+                assert_eq!(path, &file);
+                assert_eq!(bytes.unwrap().0, b"ok");
+                seen += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(seen, files.len());
+        assert_eq!(
+            last_run_stats(),
+            RunStats {
+                passes: 2,
+                first_workers: 3,
+                second_workers: expected_second,
+                spawned_workers: 3 + expected_second,
+                prepared_installs: files.len(),
+            }
+        );
+    }
+}
+
+#[test]
+fn read_ahead_accepts_files_at_the_limit_and_declines_non_regular_entries() {
+    let home = tempfile::tempdir().unwrap();
+    let exact = home.path().join("exact");
+    std::fs::write(&exact, vec![7u8; LIMIT as usize]).unwrap();
+    let expected = crate::fs::read_keyed(&exact).unwrap();
+    assert_eq!(read_ahead(&exact, LIMIT), Some(expected));
+
+    let over = home.path().join("over");
+    std::fs::write(&over, vec![7u8; LIMIT as usize + 1]).unwrap();
+    assert_eq!(read_ahead(&over, LIMIT), None);
+
+    let dir = home.path().join("dir");
+    std::fs::create_dir(&dir).unwrap();
+    assert_eq!(read_ahead(&dir, LIMIT), None);
+
+    let fifo = home.path().join("fifo");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(status.success(), "mkfifo failed for {}", fifo.display());
+    assert_eq!(read_ahead(&fifo, LIMIT), None);
 }
