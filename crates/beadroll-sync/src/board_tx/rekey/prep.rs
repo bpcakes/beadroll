@@ -22,6 +22,7 @@ pub(super) struct FetchedForRekey {
     pub(super) tip: Oid,
     pub(super) listing: Vec<TreeEntry>,
     pub(super) remote_segments: BTreeMap<ReplicaId, Vec<SegmentData>>,
+    pub(super) remote_replicas: BTreeSet<ReplicaId>,
     pub(super) clear_uncertain: RekeyClearUncertain,
     pub(super) rebuilt: Option<String>,
 }
@@ -35,6 +36,7 @@ struct FetchedOnce {
     tip: Oid,
     listing: Vec<TreeEntry>,
     remote_segments: BTreeMap<ReplicaId, Vec<SegmentData>>,
+    remote_replicas: BTreeSet<ReplicaId>,
     clear_uncertain: RekeyClearUncertain,
 }
 
@@ -53,6 +55,7 @@ pub(super) fn fetch_remote_for_rekey(
                     tip: once.tip,
                     listing: once.listing,
                     remote_segments: once.remote_segments,
+                    remote_replicas: once.remote_replicas,
                     clear_uncertain: once.clear_uncertain,
                     rebuilt: link.rebuilt.clone(),
                 });
@@ -123,10 +126,12 @@ fn fetch_remote_once(
     for segs in remote_segments.values_mut() {
         segs.sort_unstable_by(|a, b| a.file.cmp(&b.file));
     }
+    let remote_replicas = link.listed_board_replicas();
     Ok(FetchedOnce {
         tip,
         listing,
         remote_segments,
+        remote_replicas,
         clear_uncertain,
     })
 }

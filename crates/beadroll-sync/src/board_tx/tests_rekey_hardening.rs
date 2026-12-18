@@ -303,7 +303,7 @@ fn rekey_post_commit_meta_flush_failure_returns_pending_merge() {
         outcome
             .warnings
             .iter()
-            .any(|w| w.contains("post-commit foreign merge did not finish"))
+            .any(|w| w.contains("post-commit reconciliation did not finish"))
     );
 
     let ex = exchange_board(

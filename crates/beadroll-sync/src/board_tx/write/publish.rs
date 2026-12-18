@@ -163,13 +163,14 @@ pub(super) fn publish_after_append<T>(
                         Some(ex.binding.replica),
                     );
                 } else {
+                    let event_id = appended.event_id;
+                    let replica = appended.binding.replica;
                     warnings.push(BoardWriteWarning {
-                            code: Code::SyncConflict,
-                            message: format!(
-                                "event {} was appended on replica {}, but is not placed in the synced board state; publication status is unknown",
-                                appended.event_id, appended.binding.replica
-                            ),
-                        });
+                        code: Code::SyncConflict,
+                        message: format!(
+                            "event {event_id} was appended on replica {replica}, but is not placed in the synced board state; publication status is unknown"
+                        ),
+                    });
                 }
                 BoardPublication::Unknown
             } else {

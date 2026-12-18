@@ -10,7 +10,6 @@ use beadroll_core::board::is_valid_board_handle;
 use beadroll_core::json::{Int, Object, Value};
 use beadroll_git::IoError;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
-use sha2::{Digest as _, Sha256};
 
 pub(super) use super::dir_io::{
     dir_entry_names_at, open_existing_dir_if_present, open_existing_dir_nofollow,
@@ -19,7 +18,7 @@ pub(super) use super::dir_io::{
 };
 use crate::error::Error;
 use crate::failpoint::Failpoints;
-use crate::fs::{dir_entries, flush_atomic, flush_dir, rename_atomic};
+use crate::fs::{dir_entries, flush_atomic, flush_dir, rename_atomic, short_sha256_hex16};
 
 pub(super) const MAX_BOARD_BINDING_BYTES: u64 = 64 * 1024;
 pub(super) const MAX_REGISTRY_BYTES: u64 = 1024 * 1024;
@@ -159,13 +158,7 @@ impl PreparedBoardFile {
             format!(".{file_name}")
         } else {
             // Keep temp filenames well under POSIX NAME_MAX (255) for valid long segment names.
-            let digest = Sha256::digest(file_name.as_bytes());
-            let mut hex16 = String::with_capacity(16);
-            for byte in &digest[..8] {
-                hex16.push(char::from(b"0123456789abcdef"[(byte >> 4) as usize]));
-                hex16.push(char::from(b"0123456789abcdef"[(byte & 0x0f) as usize]));
-            }
-            format!(".tmp-{hex16}")
+            format!(".tmp-{}", short_sha256_hex16(file_name.as_bytes()))
         };
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;

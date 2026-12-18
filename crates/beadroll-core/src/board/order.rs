@@ -1,8 +1,92 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
+use super::digest::StandInFlag;
 use super::journal::SettledRecord;
 use crate::id::EventId;
+
+pub(crate) fn breakable_cyclic_stand_ins_from_records(
+    records: &[(EventId, StandInFlag, &[EventId])],
+) -> Vec<EventId> {
+    let n = records.len();
+    let index_of: BTreeMap<EventId, usize> = records
+        .iter()
+        .enumerate()
+        .map(|(i, &(id, _, _))| (id, i))
+        .collect();
+    let mut in_deg = vec![0usize; n];
+    let mut has_missing = vec![false; n];
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut ready = Vec::new();
+    for (u, &(_, _, deps)) in records.iter().enumerate() {
+        for &dep in deps {
+            if let Some(&w) = index_of.get(&dep) {
+                dependents[w].push(u);
+                in_deg[u] += 1;
+            } else {
+                has_missing[u] = true;
+            }
+        }
+        if !has_missing[u] && in_deg[u] == 0 {
+            ready.push(u);
+        }
+    }
+    let mut placed = vec![false; n];
+    let mut placed_count = 0usize;
+    while let Some(u) = ready.pop() {
+        placed[u] = true;
+        placed_count += 1;
+        for &child in &dependents[u] {
+            if !has_missing[child] {
+                in_deg[child] = in_deg[child].saturating_sub(1);
+                if in_deg[child] == 0 {
+                    ready.push(child);
+                }
+            }
+        }
+    }
+    if placed_count == n {
+        return Vec::new();
+    }
+    let mut unplaced_ids = Vec::new();
+    let mut is_stand_in = Vec::new();
+    let mut unplaced_index: BTreeMap<EventId, usize> = BTreeMap::new();
+    let mut any_stand_in = false;
+    for (u, &(id, stand_in_flag, _)) in records.iter().enumerate() {
+        if placed[u] {
+            continue;
+        }
+        let stand_in = stand_in_flag == StandInFlag::StandIn;
+        any_stand_in |= stand_in;
+        unplaced_index.insert(id, unplaced_ids.len());
+        unplaced_ids.push(id);
+        is_stand_in.push(stand_in);
+    }
+    if !any_stand_in {
+        return Vec::new();
+    }
+    let m = unplaced_ids.len();
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); m];
+    let mut res_missing = vec![false; m];
+    for (ru, &id) in unplaced_ids.iter().enumerate() {
+        if let Some(&orig) = index_of.get(&id) {
+            for &dep in records[orig].2 {
+                if let Some(&rw) = unplaced_index.get(&dep) {
+                    adj[ru].push(rw);
+                } else if !index_of.contains_key(&dep) {
+                    res_missing[ru] = true;
+                }
+            }
+        }
+    }
+    let graph = ResidualGraph {
+        unplaced_ids: &unplaced_ids,
+        is_stand_in: &is_stand_in,
+        adj: &adj,
+        has_missing: &res_missing,
+    };
+    tarjan_breakable_stand_ins(&graph)
+}
 
 pub(crate) fn order_settled(settled: &mut BTreeMap<EventId, SettledRecord<'_>>) -> Vec<EventId> {
     let mut ordered = kahn_pass(settled);

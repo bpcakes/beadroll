@@ -4,6 +4,7 @@ use super::super::ancestry::PlacedKind;
 use super::super::digest::{
     Digest128, StandInFlag, compute_ancestry_digest, normal_content_digest, stand_in_content_digest,
 };
+use super::super::order::breakable_cyclic_stand_ins_from_records;
 use super::super::parse::{ParsedLine, parse_board_line};
 use super::super::state::BoardProjection;
 use crate::id::{EventId, ReplicaId};
@@ -259,6 +260,19 @@ impl BoardHistoricalGraph {
             };
             self.settled_cache.insert(id, settled);
         }
+        // Mirror `order::order_settled`: clear deps on breakable cyclic stand-ins in `local_home`
+        // so `settled_cache` matches replay's placed deps and ancestry digests.
+        let local_records: Vec<(EventId, StandInFlag, &[EventId])> = self
+            .settled_cache
+            .iter()
+            .map(|(&id, rec)| (id, rec.stand_in, rec.deps.as_ref()))
+            .collect();
+        let breakable_local = breakable_cyclic_stand_ins_from_records(&local_records);
+        for id in breakable_local {
+            if let Some(rec) = self.settled_cache.get_mut(&id) {
+                rec.deps = Box::new([]);
+            }
+        }
         let all_ids: BTreeSet<EventId> = self
             .local_home
             .keys()
@@ -267,15 +281,8 @@ impl BoardHistoricalGraph {
             .collect();
         for id in all_ids {
             let mut slices: Vec<&[EventId]> = Vec::new();
-            if let Some(bucket) = self.local_home.get(&id) {
-                match bucket {
-                    LocalBucket::Unique { deps, .. } => slices.push(deps.as_ref()),
-                    LocalBucket::Conflict { variants } => {
-                        for v in variants {
-                            slices.push(v.deps.as_ref());
-                        }
-                    }
-                }
+            if let Some(settled) = self.settled_cache.get(&id) {
+                slices.push(settled.deps.as_ref());
             }
             if let Some(fork_variants) = self.fork_home.get(&id) {
                 for v in fork_variants {
@@ -285,7 +292,31 @@ impl BoardHistoricalGraph {
             self.settled_deps
                 .insert(id, intersect_dep_slices(&slices).into_boxed_slice());
         }
+        // Any remaining cyclic stand-in (dep-blocked, unbreakable, or fork-induced conflict) can
+        // never place with non-empty deps in replay; clear its historical edges so descendants
+        // cannot inherit unreachable ancestry across a cyclic stand-in.
+        let cyclic = super::scc::cyclic_ids_from_map(&self.settled_deps);
+        for id in cyclic {
+            if self.is_historical_stand_in(id) {
+                self.settled_deps.insert(id, Box::new([]));
+            }
+        }
         self.settled_ready = true;
+    }
+
+    fn is_historical_stand_in(&self, id: EventId) -> bool {
+        match self.local_home.get(&id) {
+            Some(LocalBucket::Conflict { .. }) => true,
+            Some(LocalBucket::Unique { content_digest, .. }) => {
+                self.fork_home.get(&id).is_some_and(|variants| {
+                    variants.iter().any(|v| v.content_digest != *content_digest)
+                })
+            }
+            None => self
+                .fork_home
+                .get(&id)
+                .is_some_and(|variants| variants.len() > 1),
+        }
     }
 
     /// Zero-allocation slice of safe historical deps for `id` (call `ensure_settled` first).
@@ -293,8 +324,8 @@ impl BoardHistoricalGraph {
         self.settled_deps.get(&id).map_or(&[], Box::as_ref)
     }
 
-    pub(super) fn settled_keys(&self) -> Vec<EventId> {
-        self.settled_deps.keys().copied().collect()
+    pub(super) fn settled_deps_map(&self) -> &BTreeMap<EventId, Box<[EventId]>> {
+        &self.settled_deps
     }
 
     pub(super) fn cyclic_ids(&mut self) -> BTreeSet<EventId> {

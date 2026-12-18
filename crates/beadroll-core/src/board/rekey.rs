@@ -8,7 +8,7 @@ mod viability;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use super::ancestry::BoardAncestry;
+use super::ancestry::{BoardAncestry, StrictPastClock};
 use super::event::{BoardEvent, BoardOp, EncodeError, encode_board_event};
 use super::grammar::BOARD_MAX_DEPS;
 use super::state::BoardProjection;
@@ -59,17 +59,6 @@ impl BoardRekeyPlan {
     }
 }
 
-pub(super) struct PastView<'a> {
-    cumulative: &'a BTreeSet<EventId>,
-    delta: &'a BTreeSet<EventId>,
-}
-
-impl PastView<'_> {
-    pub(super) fn contains(&self, id: EventId) -> bool {
-        self.cumulative.contains(&id) || self.delta.contains(&id)
-    }
-}
-
 pub(super) struct RekeyContext<'a> {
     pub(super) surviving: &'a BoardProjection,
     pub(super) history: &'a mut BoardHistoricalGraph,
@@ -80,10 +69,13 @@ pub(super) struct RekeyContext<'a> {
     pending_ids: BTreeSet<EventId>,
     candidate_ids: BTreeSet<EventId>,
     used_ids: BTreeSet<EventId>,
-    last_old_id: Option<EventId>,
+    prev_chain_id: Option<EventId>,
     last_new_id: Option<EventId>,
-    last_new_base_frontier: Vec<EventId>,
-    cumulative_past: BTreeSet<EventId>,
+    seen_past: BTreeSet<EventId>,
+    base_visited: BTreeSet<EventId>,
+    pending_unemitted_bases: Vec<EventId>,
+    pending_base_cover: StrictPastClock,
+    last_new_base_cover: StrictPastClock,
     reemitted_lines: Vec<Vec<u8>>,
     reemitted: Vec<RekeyedEvent>,
     checkpoints: Vec<EventId>,
@@ -112,10 +104,13 @@ pub fn plan_board_rekey(
         pending_ids,
         candidate_ids: settled.candidate_ids,
         used_ids: BTreeSet::new(),
-        last_old_id: None,
+        prev_chain_id: None,
         last_new_id: None,
-        last_new_base_frontier: Vec::new(),
-        cumulative_past: BTreeSet::new(),
+        seen_past: BTreeSet::new(),
+        base_visited: BTreeSet::new(),
+        pending_unemitted_bases: Vec::new(),
+        pending_base_cover: StrictPastClock::default(),
+        last_new_base_cover: StrictPastClock::default(),
         reemitted_lines: Vec::new(),
         reemitted: Vec::new(),
         checkpoints: Vec::new(),
@@ -174,13 +169,13 @@ fn emit_recovered_event(
     ctx: &mut RekeyContext<'_>,
     mint_id: &mut impl FnMut(u64) -> EventId,
 ) {
-    let delta_past = collect_incremental_past(&cand.deps, &ctx.cumulative_past, ctx.history);
+    let delta_past = collect_incremental_past(&cand.deps, &ctx.seen_past, ctx.history);
     if delta_past.contains(&cand.id) {
         quarantine_candidate(ctx, cand, "event has a causal dependency cycle".to_owned());
         return;
     }
-    if let Some(prev_old) = ctx.last_old_id
-        && !delta_past.contains(&prev_old)
+    if let Some(prev_chain) = ctx.prev_chain_id
+        && !delta_past.contains(&prev_chain)
     {
         quarantine_candidate(
             ctx,
@@ -190,14 +185,16 @@ fn emit_recovered_event(
         return;
     }
 
+    // Advance `seen_past`, `prev_chain_id`, and `base_visited` monotonically across EVERY
+    // causal-chain candidate (emitted or quarantined) so runs of quarantined events stay O(H + N).
+    ctx.seen_past.extend(delta_past);
+    ctx.prev_chain_id = Some(cand.id);
+    collect_new_surviving_bases(&cand.deps, ctx);
+
     let remapped = {
-        let cumulative_snapshot = std::mem::take(&mut ctx.cumulative_past);
-        let past_view = PastView {
-            cumulative: &cumulative_snapshot,
-            delta: &delta_past,
-        };
-        let mapped = remap::remap_op(&cand.op, &past_view, ctx);
-        ctx.cumulative_past = cumulative_snapshot;
+        let seen_snapshot = std::mem::take(&mut ctx.seen_past);
+        let mapped = remap::remap_op(&cand.op, &seen_snapshot, ctx);
+        ctx.seen_past = seen_snapshot;
         match mapped {
             Ok(mapped) => mapped,
             Err(reason) => {
@@ -207,13 +204,12 @@ fn emit_recovered_event(
         }
     };
 
-    let base_deps = maximal_surviving_base_deps(&cand.deps, ctx);
     let ancestry = ctx.surviving.ancestry();
     for target in &remapped.surviving_targets {
-        let reached = base_deps
-            .iter()
-            .chain(&ctx.last_new_base_frontier)
-            .any(|&base| ancestry.reaches_or_eq(base, *target));
+        let reached = ancestry.get(*target).is_some_and(|node| {
+            ctx.last_new_base_cover.reaches_node(ancestry, node)
+                || ctx.pending_base_cover.reaches_node(ancestry, node)
+        });
         if !reached {
             quarantine_candidate(
                 ctx,
@@ -224,17 +220,24 @@ fn emit_recovered_event(
         }
     }
 
+    let raw_bases = std::mem::take(&mut ctx.pending_unemitted_bases);
+    let base_deps = reduce_maximal_base(ctx.surviving.ancestry(), raw_bases);
     let orig_ms = cand.id.millis();
     let encoded_batch =
         match encode_recovered_batch(orig_ms, &base_deps, &cand.actor, remapped.op, ctx, mint_id) {
             Ok(batch) => batch,
             Err(reason) => {
+                ctx.pending_unemitted_bases = base_deps;
                 quarantine_candidate(ctx, cand, reason);
                 return;
             }
         };
-    ctx.cumulative_past.extend(delta_past);
-    record_emitted_event(cand, base_deps, encoded_batch, ctx);
+    let ancestry = ctx.surviving.ancestry();
+    for &base in &base_deps {
+        ctx.last_new_base_cover.add_inclusive(ancestry, base);
+    }
+    ctx.pending_base_cover = StrictPastClock::default();
+    record_emitted_event(cand, encoded_batch, ctx);
 }
 
 struct EncodedRecovered {
@@ -330,7 +333,6 @@ fn encode_recovered_batch(
 
 fn record_emitted_event(
     cand: SettledCandidate,
-    base_deps: Vec<EventId>,
     batch: EncodedRecovered,
     ctx: &mut RekeyContext<'_>,
 ) {
@@ -361,11 +363,7 @@ fn record_emitted_event(
         }
         _ => {}
     }
-    ctx.last_old_id = Some(cand.id);
     ctx.last_new_id = Some(new_id);
-    let mut combined_base = std::mem::take(&mut ctx.last_new_base_frontier);
-    combined_base.extend(base_deps);
-    ctx.last_new_base_frontier = reduce_maximal_base(ctx.surviving.ancestry(), combined_base);
 }
 
 fn emit_rekey_checkpoint(
@@ -391,46 +389,36 @@ fn emit_rekey_checkpoint(
     Some(cp_id)
 }
 
-fn maximal_surviving_base_deps(
-    original_deps: &[EventId],
-    ctx: &mut RekeyContext<'_>,
-) -> Vec<EventId> {
+fn collect_new_surviving_bases(original_deps: &[EventId], ctx: &mut RekeyContext<'_>) {
     ctx.history.ensure_settled();
-    let mut visited: BTreeSet<EventId> = BTreeSet::new();
     let mut queue: VecDeque<EventId> = VecDeque::new();
-    let mut base_candidates: Vec<EventId> = Vec::new();
-
     for &dep in original_deps {
-        if !ctx.cumulative_past.contains(&dep) && visited.insert(dep) {
+        if !ctx.remapped.contains_key(&dep) && ctx.base_visited.insert(dep) {
             queue.push_back(dep);
         }
     }
     while let Some(id) = queue.pop_front() {
-        if ctx.remapped.contains_key(&id) || ctx.cumulative_past.contains(&id) {
+        if ctx.remapped.contains_key(&id) {
             continue;
         }
         if ctx.history.is_verified_surviving(id, ctx.surviving) {
-            base_candidates.push(id);
+            let ancestry = ctx.surviving.ancestry();
+            if let Some(node) = ancestry.get(id)
+                && !ctx.last_new_base_cover.reaches_node(ancestry, node)
+                && !ctx.pending_base_cover.reaches_node(ancestry, node)
+            {
+                ctx.pending_base_cover.add_inclusive(ancestry, id);
+                ctx.pending_unemitted_bases.push(id);
+            }
             continue;
         }
         let parents: Vec<EventId> = ctx.history.deps_slice(id).to_vec();
         for parent in parents {
-            if !ctx.cumulative_past.contains(&parent) && visited.insert(parent) {
+            if !ctx.remapped.contains_key(&parent) && ctx.base_visited.insert(parent) {
                 queue.push_back(parent);
             }
         }
     }
-
-    let ancestry = ctx.surviving.ancestry();
-    let maximal = reduce_maximal_base(ancestry, base_candidates);
-    maximal
-        .into_iter()
-        .filter(|&id| {
-            !ctx.last_new_base_frontier
-                .iter()
-                .any(|&covered| ancestry.reaches_or_eq(covered, id))
-        })
-        .collect()
 }
 
 fn reduce_maximal_base(ancestry: &BoardAncestry, mut ids: Vec<EventId>) -> Vec<EventId> {
@@ -478,3 +466,5 @@ mod tests_causal;
 mod tests_causal_hardening;
 #[cfg(test)]
 mod tests_causal_scale;
+#[cfg(test)]
+mod tests_causal_standin;

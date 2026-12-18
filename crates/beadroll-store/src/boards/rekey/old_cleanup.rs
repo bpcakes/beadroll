@@ -12,7 +12,7 @@ use super::super::io::{
     open_or_create_private_subdir_nofollow, open_pinned_regular_at,
 };
 use super::manifest::{
-    REKEY_OLD_SEGMENTS_DIR, RekeyManifest, StagedFileDigest, TruncateOldSpec, sha256_hex,
+    InstallOldSpec, REKEY_OLD_SEGMENTS_DIR, RekeyManifest, TruncateOldSpec, sha256_hex,
 };
 use crate::error::Error;
 use crate::failpoint::{Failpoints, Fired};
@@ -53,7 +53,7 @@ pub(super) fn apply_old_replica_cleanup(
         .events_dir
         .join(manifest.old_replica.as_str());
     let old_fd = open_existing_dir_nofollow(&old_dir)?;
-    let install_map: BTreeMap<&str, &StagedFileDigest> = manifest
+    let install_map: BTreeMap<&str, &InstallOldSpec> = manifest
         .install_old
         .iter()
         .map(|item| (item.file.as_str(), item))
@@ -148,28 +148,7 @@ pub(super) fn promote_old_replica_segments(
 
     for item in &manifest.install_old {
         let dst_path = dst_dir.join(&item.file);
-        let already_installed =
-            match rustix::fs::statat(&dst_fd, &item.file, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => {
-                    verify_file_matches_digest(
-                        &dst_fd,
-                        &dst_dir,
-                        &item.file,
-                        item.len,
-                        &item.sha256,
-                        "existing old-replica segment",
-                    )
-                    .is_ok()
-                }
-                Ok(_) => {
-                    return Err(Error::io_message(format!(
-                        "rekey old-replica destination is not a regular file: {}",
-                        dst_path.display()
-                    )));
-                }
-                Err(rustix::io::Errno::NOENT) => false,
-                Err(err) => return Err(IoError::at(&io::Error::from(err), &dst_path).into()),
-            };
+        let already_installed = inspect_install_old_destination(&dst_fd, &dst_dir, item)?;
 
         let Some((src_fd, src_dir)) = src_opt.as_ref() else {
             if already_installed {
@@ -224,11 +203,55 @@ pub(super) fn promote_old_replica_segments(
     flush_dir(&events_path, Some(&events_fd), &dst_dir, failpoints)
 }
 
+fn inspect_install_old_destination(
+    dst_fd: &OwnedFd,
+    dst_dir: &Path,
+    item: &InstallOldSpec,
+) -> Result<bool, Error> {
+    let dst_path = dst_dir.join(&item.file);
+    match rustix::fs::statat(dst_fd, &item.file, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => {
+            let mut file = open_pinned_regular_at(dst_fd, &item.file)
+                .map_err(|err| IoError::at(&err, &dst_path))?;
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)
+                .map_err(|err| IoError::at(&err, &dst_path))?;
+            let len = bytes.len() as u64;
+            let digest = sha256_hex(&bytes);
+            if len == item.len && digest == item.sha256 {
+                return Ok(true);
+            }
+            if item.prior_len == Some(len) && item.prior_sha256.as_deref() == Some(digest.as_str())
+            {
+                return Ok(false);
+            }
+            Err(Error::Config(format!(
+                "existing old-replica segment {} does not match manifest target or expected prior digest; refusing to overwrite",
+                dst_path.display()
+            )))
+        }
+        Ok(_) => Err(Error::io_message(format!(
+            "rekey old-replica destination is not a regular file: {}",
+            dst_path.display()
+        ))),
+        Err(rustix::io::Errno::NOENT) => {
+            if item.prior_len.is_some() {
+                return Err(Error::Config(format!(
+                    "expected prior old-replica segment {} is missing before promotion; refusing to overwrite",
+                    dst_path.display()
+                )));
+            }
+            Ok(false)
+        }
+        Err(err) => Err(IoError::at(&io::Error::from(err), &dst_path).into()),
+    }
+}
+
 fn apply_truncate_old_entry(
     old_fd: &OwnedFd,
     old_dir: &Path,
     trunc: &TruncateOldSpec,
-    installed: Option<&StagedFileDigest>,
+    installed: Option<&InstallOldSpec>,
     failpoints: &Failpoints,
 ) -> Result<(), Error> {
     let file_path = old_dir.join(&trunc.file);

@@ -1,6 +1,7 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,7 +15,7 @@ pub use beadroll_core::board::BOARD_MAX_EVENT_BYTES;
 use super::paths;
 use crate::error::Error;
 use crate::failpoint::Failpoints;
-use crate::fs::{entry_type, flush_atomic, flush_parent, rename_atomic};
+use crate::fs::{entry_type, flush_atomic, flush_parent, rename_atomic, short_sha256_hex16};
 use crate::settings::Clock;
 
 const SCAN_CHUNK: usize = 65_536;
@@ -100,14 +101,19 @@ pub fn complete_board_prefix(data: &[u8]) -> Vec<u8> {
 
 fn create_private_temp(parent: &Path, stem: &OsStr) -> Result<(File, TempFile), Error> {
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW;
-    let stem_text = stem.to_string_lossy();
+    let stem_bytes = stem.as_bytes();
+    let prefix = if stem_bytes.len() <= 192 {
+        format!(".{}", stem.to_string_lossy())
+    } else {
+        format!(".tmp-{}", short_sha256_hex16(stem_bytes))
+    };
     let pid = std::process::id();
     for attempt in 0..64 {
         let path = if attempt == 0 {
-            parent.join(format!(".{stem_text}.{pid}.tmp"))
+            parent.join(format!("{prefix}.{pid}.tmp"))
         } else {
             let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-            parent.join(format!(".{stem_text}.{pid}-{seq}.tmp"))
+            parent.join(format!("{prefix}.{pid}-{seq}.tmp"))
         };
         match rustix::fs::open(&path, flags, Mode::RUSR | Mode::WUSR) {
             Ok(fd) => {
@@ -159,11 +165,25 @@ fn copy_exact_range(
     Ok(())
 }
 
+fn torn_base_name(name_text: &str, stamp: i128) -> String {
+    // Leave 12 bytes headroom for `-{u32}` disambiguation within POSIX NAME_MAX (255).
+    const MAX_TORN_BASE_BYTES: usize = 255 - 12;
+    let preferred = format!("{name_text}.torn-{stamp}");
+    if preferred.len() <= MAX_TORN_BASE_BYTES {
+        return preferred;
+    }
+    format!(
+        "seg-{}.torn-{stamp}",
+        short_sha256_hex16(name_text.as_bytes())
+    )
+}
+
 fn torn_candidate_path(src_path: &Path, name_text: &str, stamp: i128, suffix: u32) -> PathBuf {
+    let base = torn_base_name(name_text, stamp);
     if suffix == 0 {
-        src_path.with_file_name(format!("{name_text}.torn-{stamp}"))
+        src_path.with_file_name(base)
     } else {
-        src_path.with_file_name(format!("{name_text}.torn-{stamp}-{suffix}"))
+        src_path.with_file_name(format!("{base}-{suffix}"))
     }
 }
 

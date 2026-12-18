@@ -3,7 +3,7 @@ mod manifest;
 mod old_cleanup;
 mod recover;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::OwnedFd;
@@ -30,9 +30,9 @@ use crate::failpoint::Failpoints;
 use crate::fs::flush_dir;
 use crate::layout;
 use manifest::{
-    MAX_ARCHIVE_NAME_BYTES, MAX_REKEY_MANIFEST_BYTES, REKEY_MANIFEST_FILE, REKEY_OLD_SEGMENTS_DIR,
-    REKEY_QUARANTINE_DIR, REKEY_SEGMENTS_DIR, RekeyManifest, RemoveOldSpec, StagedFileDigest,
-    TruncateOldSpec, sha256_hex,
+    InstallOldSpec, MAX_ARCHIVE_NAME_BYTES, MAX_REKEY_MANIFEST_BYTES, REKEY_MANIFEST_FILE,
+    REKEY_OLD_SEGMENTS_DIR, REKEY_QUARANTINE_DIR, REKEY_SEGMENTS_DIR, RekeyManifest, RemoveOldSpec,
+    StagedFileDigest, TruncateOldSpec, sha256_hex,
 };
 use old_cleanup::remove_stage_dir_nofollow;
 
@@ -318,17 +318,24 @@ fn build_old_cleanup_specs(
 }
 
 fn stage_install_old_segments(
+    old_dir: &Path,
     stage_fd: &OwnedFd,
     stage_dir: &Path,
     install_old: &[SegmentData],
+    truncate_old: &[TruncateOldSpec],
+    remove_old: &[RemoveOldSpec],
     failpoints: &Failpoints,
-) -> Result<Vec<StagedFileDigest>, Error> {
+) -> Result<Vec<InstallOldSpec>, Error> {
     if install_old.is_empty() {
         return Ok(Vec::new());
     }
+    let removed: BTreeSet<&str> = remove_old.iter().map(|r| r.file.as_str()).collect();
+    let truncated: BTreeMap<&str, &TruncateOldSpec> =
+        truncate_old.iter().map(|t| (t.file.as_str(), t)).collect();
+    let old_dir_fd = open_existing_dir_if_present(old_dir)?;
     let old_segs_dir = stage_dir.join(REKEY_OLD_SEGMENTS_DIR);
     let old_segs_fd = create_private_dir_excl(stage_fd, stage_dir, REKEY_OLD_SEGMENTS_DIR)?;
-    let mut digests = Vec::with_capacity(install_old.len());
+    let mut specs = Vec::with_capacity(install_old.len());
     for seg in install_old {
         if !is_segment_file(&seg.file) || seg.file.len() > MAX_ARCHIVE_NAME_BYTES {
             return Err(Error::Config(format!(
@@ -336,6 +343,34 @@ fn stage_install_old_segments(
                 seg.file
             )));
         }
+        let (prior_len, prior_sha256) = if removed.contains(seg.file.as_str()) {
+            (None, None)
+        } else if let Some(trunc) = truncated.get(seg.file.as_str()) {
+            (Some(trunc.keep_len), Some(trunc.keep_sha256.clone()))
+        } else if let Some(old_fd) = old_dir_fd.as_ref() {
+            let local_path = old_dir.join(&seg.file);
+            match open_pinned_regular_at(old_fd, &seg.file) {
+                Ok(mut file) => {
+                    let mut local_bytes = Vec::new();
+                    file.read_to_end(&mut local_bytes)
+                        .map_err(|err| IoError::at(&err, &local_path))?;
+                    if !seg.bytes.starts_with(&local_bytes) {
+                        return Err(Error::Config(format!(
+                            "rekey old-replica segment {} is not a prefix of staged remote segment; refusing to stage overwrite",
+                            local_path.display()
+                        )));
+                    }
+                    (
+                        Some(local_bytes.len() as u64),
+                        Some(sha256_hex(&local_bytes)),
+                    )
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => (None, None),
+                Err(err) => return Err(IoError::at(&err, &local_path).into()),
+            }
+        } else {
+            (None, None)
+        };
         write_private_file_at(
             &old_segs_fd,
             &old_segs_dir,
@@ -343,14 +378,16 @@ fn stage_install_old_segments(
             &seg.bytes,
             failpoints,
         )?;
-        digests.push(StagedFileDigest {
+        specs.push(InstallOldSpec {
             file: seg.file.clone(),
             len: seg.bytes.len() as u64,
             sha256: sha256_hex(&seg.bytes),
+            prior_len,
+            prior_sha256,
         });
     }
     flush_dir(&old_segs_dir, Some(&old_segs_fd), &old_segs_dir, failpoints)?;
-    Ok(digests)
+    Ok(specs)
 }
 
 fn populate_stage_dir(
@@ -388,12 +425,19 @@ fn populate_stage_dir(
         flush_dir(&segs_dir, Some(&segs_fd), &segs_dir, failpoints)?;
     }
 
-    let install_old_digests =
-        stage_install_old_segments(stage_fd, stage_dir, spec.install_old, failpoints)?;
-
     let stamp_text = spec.archive_stamp.to_string();
     let (truncate_old, remove_old) =
         build_old_cleanup_specs(ws_lock, spec, &stamp_text, &mut used_old_names)?;
+
+    let install_old_digests = stage_install_old_segments(
+        &old_dir,
+        stage_fd,
+        stage_dir,
+        spec.install_old,
+        &truncate_old,
+        &remove_old,
+        failpoints,
+    )?;
 
     let mut quarantine_digests = Vec::with_capacity(spec.quarantine.len());
     if !spec.quarantine.is_empty() {

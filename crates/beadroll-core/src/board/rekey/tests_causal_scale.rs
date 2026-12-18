@@ -156,7 +156,7 @@ fn rotated_segment_boundary_with_unverified_foreign_ancestor_does_not_duplicate(
 }
 
 #[test]
-fn conflicting_fork_archive_on_cyclic_own_candidate_quarantines_entire_cycle() {
+fn conflicting_fork_archive_on_cyclic_own_candidate_quarantines_conflicted_node() {
     let old_r = rep(0xbbbb_0001);
     let new_r = rep(0xcccc_0001);
     let surviving = BoardJournal::new().replay();
@@ -182,10 +182,10 @@ fn conflicting_fork_archive_on_cyclic_own_candidate_quarantines_entire_cycle() {
         minted_id(ms, seq)
     });
 
-    // e1 is quarantined for fork conflict; e2's remaining dep is e1, and because e1 is conflicted
-    // its deps intersect to [], so e2 (a ThreadOpen with no target) has no cycle if e1 is broken,
-    // wait: e1 itself MUST be quarantined and never resurrected.
+    // e1 is quarantined for fork conflict; its archived variant has empty deps so the intersected
+    // graph drops e1 -> e2, leaving e2 acyclic and recoverable.
     assert!(plan.reemitted.iter().all(|r| r.old_id != e1));
+    assert!(plan.reemitted.iter().any(|r| r.old_id == e2));
     assert!(plan.quarantined.iter().any(|q| q.event_id == Some(e1)));
 }
 
@@ -348,4 +348,109 @@ fn linear_chain_and_shared_checkpoint_fanin_scale_without_quadratic_blowup() {
     );
     assert_eq!(fanin_plan.reemitted.len(), 2);
     assert_eq!(fanin_plan.quarantined.len(), 798);
+}
+
+#[test]
+fn quarantined_runs_and_distinct_surviving_deps_scale_linearly() {
+    let foreign_f = rep(0xaaaa_0001);
+    let old_r = rep(0xbbbb_0001);
+    let new_r = rep(0xcccc_0001);
+
+    // 1. Long run of quarantined replies targeting a vanished thread followed by a surviving-base
+    //    ThreadOpen: must advance incrementally in O(N) while preserving earlier surviving bases.
+    let vanished_thread = minted_id(1_700_000_000_001, 1);
+    let surv_base = minted_id(1_700_000_000_002, 2);
+    let surv_bytes = enc(surv_base, foreign_f, vec![], thread_open("base", "surv"));
+    let mut surv_j = BoardJournal::new();
+    surv_j.add_segment(&surv_bytes, foreign_f, "f");
+    let surv_proj = surv_j.replay();
+
+    let mut qrun_bytes = Vec::new();
+    let mut prev = surv_base;
+    for idx in 1..=1_500u64 {
+        let id = minted_id(1_700_001_000_000 + idx, idx);
+        qrun_bytes.extend_from_slice(&enc(id, old_r, vec![prev], reply_op(vanished_thread, "q")));
+        prev = id;
+    }
+    let tail_open = minted_id(1_700_001_999_999, 9999);
+    qrun_bytes.extend_from_slice(&enc(
+        tail_open,
+        old_r,
+        vec![prev],
+        thread_open("tail", "keep"),
+    ));
+    let mut q_history = BoardHistoricalGraph::new();
+    q_history.record_local_segment(foreign_f, &surv_bytes);
+    let q_diff = diff_replica_segments(
+        &[SegmentData {
+            file: "000001.jsonl".to_owned(),
+            bytes: qrun_bytes,
+        }],
+        &[],
+    );
+    let mut seq = 50_000u64;
+    let q_plan = plan_board_rekey(&surv_proj, old_r, new_r, &q_diff, &mut q_history, |ms| {
+        seq += 1;
+        minted_id(ms, seq)
+    });
+    assert_eq!(q_plan.quarantined.len(), 1_500);
+    assert_eq!(q_plan.reemitted.len(), 1);
+    assert_eq!(q_plan.reemitted[0].old_id, tail_open);
+    let mut replay_check = BoardJournal::new();
+    replay_check.add_segment(&surv_bytes, foreign_f, "f");
+    for line in &q_plan.reemitted_lines {
+        replay_check.add_segment(line, new_r, "n");
+    }
+    let replayed = replay_check.replay();
+    assert!(
+        replayed
+            .ancestry()
+            .reaches(q_plan.reemitted[0].new_id, surv_base),
+        "emitted event after quarantined run must preserve surviving base dep"
+    );
+
+    // 2. Chain adding one distinct concurrent surviving dependency per event (O(N log W) cover).
+    let mut foreign_many = Vec::new();
+    let mut foreign_ids = Vec::with_capacity(400);
+    for idx in 1..=400u64 {
+        let f_id = minted_id(1_700_002_000_000 + idx, idx);
+        foreign_ids.push(f_id);
+        foreign_many.extend_from_slice(&enc(f_id, foreign_f, vec![], thread_open("f", "item")));
+    }
+    let mut many_j = BoardJournal::new();
+    many_j.add_segment(&foreign_many, foreign_f, "f");
+    let many_surv = many_j.replay();
+    let mut own_many = Vec::new();
+    let mut prev_own: Option<EventId> = None;
+    for (idx, &f_id) in foreign_ids.iter().enumerate() {
+        let id = minted_id(1_700_003_000_000 + idx as u64, idx as u64 + 1);
+        let mut deps = vec![f_id];
+        if let Some(p) = prev_own {
+            deps.push(p);
+        }
+        own_many.extend_from_slice(&enc(id, old_r, deps, thread_open("o", "step")));
+        prev_own = Some(id);
+    }
+    let mut many_history = BoardHistoricalGraph::new();
+    many_history.record_local_segment(foreign_f, &foreign_many);
+    let many_diff = diff_replica_segments(
+        &[SegmentData {
+            file: "000001.jsonl".to_owned(),
+            bytes: own_many,
+        }],
+        &[],
+    );
+    let many_plan = plan_board_rekey(
+        &many_surv,
+        old_r,
+        new_r,
+        &many_diff,
+        &mut many_history,
+        |ms| {
+            seq += 1;
+            minted_id(ms, seq)
+        },
+    );
+    assert_eq!(many_plan.reemitted.len(), 400);
+    assert!(many_plan.quarantined.is_empty());
 }

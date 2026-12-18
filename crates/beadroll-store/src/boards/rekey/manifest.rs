@@ -31,6 +31,15 @@ pub(super) struct StagedFileDigest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct InstallOldSpec {
+    pub(super) file: String,
+    pub(super) len: u64,
+    pub(super) sha256: String,
+    pub(super) prior_len: Option<u64>,
+    pub(super) prior_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct TruncateOldSpec {
     pub(super) file: String,
     pub(super) archive_name: String,
@@ -55,7 +64,7 @@ pub(super) struct RekeyManifest {
     pub(super) binding_epoch: u64,
     pub(super) clear_uncertain_push: RekeyClearUncertain,
     pub(super) segments: Vec<StagedFileDigest>,
-    pub(super) install_old: Vec<StagedFileDigest>,
+    pub(super) install_old: Vec<InstallOldSpec>,
     pub(super) quarantine: Vec<StagedFileDigest>,
     pub(super) truncate_old: Vec<TruncateOldSpec>,
     pub(super) remove_old: Vec<RemoveOldSpec>,
@@ -113,9 +122,15 @@ impl RekeyManifest {
             }
         }
         for seg in &self.install_old {
+            let prior_valid = match (seg.prior_len, seg.prior_sha256.as_deref()) {
+                (None, None) => true,
+                (Some(_), Some(sha)) => is_valid_sha256_hex(sha),
+                _ => false,
+            };
             if !is_segment_file(&seg.file)
                 || seg.file.len() > MAX_ARCHIVE_NAME_BYTES
                 || !is_valid_sha256_hex(&seg.sha256)
+                || !prior_valid
             {
                 return Err(Error::Config(format!(
                     "{}: invalid staged old-replica segment entry {:?}",
@@ -185,7 +200,7 @@ impl RekeyManifest {
         );
         obj.insert(
             "install_old".to_owned(),
-            Value::Array(self.install_old.iter().map(encode_file_digest).collect()),
+            Value::Array(self.install_old.iter().map(encode_install_old).collect()),
         );
         obj.insert(
             "quarantine".to_owned(),
@@ -301,7 +316,7 @@ impl RekeyManifest {
         };
         let segments = require_digest_array(&obj, "segments", &path)?;
         let install_old = if obj.contains_key("install_old") {
-            require_digest_array(&obj, "install_old", &path)?
+            require_install_old_array(&obj, &path)?
         } else {
             Vec::new()
         };
@@ -330,6 +345,60 @@ fn encode_file_digest(item: &StagedFileDigest) -> Value {
     obj.insert("len".to_owned(), encode_u64(item.len));
     obj.insert("sha256".to_owned(), Value::from(item.sha256.as_str()));
     Value::from(obj)
+}
+
+fn encode_install_old(item: &InstallOldSpec) -> Value {
+    let mut obj = Object::new();
+    obj.insert("file".to_owned(), Value::from(item.file.as_str()));
+    obj.insert("len".to_owned(), encode_u64(item.len));
+    obj.insert("sha256".to_owned(), Value::from(item.sha256.as_str()));
+    if let (Some(plen), Some(psha)) = (item.prior_len, item.prior_sha256.as_deref()) {
+        obj.insert("prior_len".to_owned(), encode_u64(plen));
+        obj.insert("prior_sha256".to_owned(), Value::from(psha));
+    }
+    Value::from(obj)
+}
+
+fn require_install_old_array(obj: &Object, path: &Path) -> Result<Vec<InstallOldSpec>, Error> {
+    let items = obj
+        .get("install_old")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            Error::Config(format!(
+                "{}: missing or invalid `install_old`",
+                path.display()
+            ))
+        })?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let entry = item.as_object().ok_or_else(|| {
+            Error::Config(format!(
+                "{}: `install_old` entries must be objects",
+                path.display()
+            ))
+        })?;
+        let file = require_str(entry, "file", path)?.to_owned();
+        let len = require_u64(entry, "len", path)?;
+        let sha256 = require_str(entry, "sha256", path)?.to_owned();
+        let has_plen = entry.contains_key("prior_len");
+        let has_psha = entry.contains_key("prior_sha256");
+        let (prior_len, prior_sha256) = if has_plen || has_psha {
+            (
+                Some(require_u64(entry, "prior_len", path)?),
+                Some(require_str(entry, "prior_sha256", path)?.to_owned()),
+            )
+        } else {
+            (None, None)
+        };
+        out.push(InstallOldSpec {
+            file,
+            len,
+            sha256,
+            prior_len,
+            prior_sha256,
+        });
+    }
+    Ok(out)
 }
 
 fn require_digest_array(

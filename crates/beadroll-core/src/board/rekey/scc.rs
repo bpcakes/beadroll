@@ -7,6 +7,12 @@ use crate::id::EventId;
 /// or strongly connected component of size >= 2) in the settled historical graph.
 pub(super) fn cyclic_ids_in_graph(history: &mut BoardHistoricalGraph) -> BTreeSet<EventId> {
     history.ensure_settled();
+    cyclic_ids_from_map(history.settled_deps_map())
+}
+
+pub(super) fn cyclic_ids_from_map(
+    deps_map: &BTreeMap<EventId, Box<[EventId]>>,
+) -> BTreeSet<EventId> {
     let mut next_index = 0u32;
     let mut index_of: BTreeMap<EventId, u32> = BTreeMap::new();
     let mut lowlink: BTreeMap<EventId, u32> = BTreeMap::new();
@@ -20,7 +26,7 @@ pub(super) fn cyclic_ids_in_graph(history: &mut BoardHistoricalGraph) -> BTreeSe
     }
     let mut dfs: Vec<Frame> = Vec::new();
 
-    for start in history.settled_keys() {
+    for &start in deps_map.keys() {
         if index_of.contains_key(&start) {
             continue;
         }
@@ -36,7 +42,7 @@ pub(super) fn cyclic_ids_in_graph(history: &mut BoardHistoricalGraph) -> BTreeSe
 
         while let Some(top) = dfs.last_mut() {
             let u = top.node;
-            let deps = history.deps_slice(u);
+            let deps = deps_map.get(&u).map_or(&[][..], Box::as_ref);
             if top.dep_cursor < deps.len() {
                 let w = deps[top.dep_cursor];
                 top.dep_cursor += 1;

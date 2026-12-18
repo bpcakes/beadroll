@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 
 use beadroll_core::json::{self, Value};
 use beadroll_git::IoError;
+use sha2::{Digest as _, Sha256};
 
 use crate::error::Error;
 use crate::failpoint::{Failpoints, Fired};
@@ -169,12 +170,29 @@ fn written_whole(
     prepared::parts(path, parts, private, durable, failpoints)?.install_file(naming, failpoints)
 }
 
+pub(crate) fn short_sha256_hex16(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex16 = String::with_capacity(16);
+    for byte in &digest[..8] {
+        hex16.push(char::from(b"0123456789abcdef"[(byte >> 4) as usize]));
+        hex16.push(char::from(b"0123456789abcdef"[(byte & 0x0f) as usize]));
+    }
+    hex16
+}
+
 fn temporary(path: &Path) -> PathBuf {
     let name = path.file_name().unwrap_or_default();
-    let mut raw = b".".to_vec();
-    raw.extend_from_slice(name.as_bytes());
-    raw.extend_from_slice(format!(".{}.tmp", std::process::id()).as_bytes());
-    path.with_file_name(OsStr::from_bytes(&raw))
+    let name_bytes = name.as_bytes();
+    let pid = std::process::id();
+    if name_bytes.len() <= 192 {
+        let mut raw = b".".to_vec();
+        raw.extend_from_slice(name_bytes);
+        raw.extend_from_slice(format!(".{pid}.tmp").as_bytes());
+        return path.with_file_name(OsStr::from_bytes(&raw));
+    }
+    // Keep temp filenames well under POSIX NAME_MAX (255) for valid long filenames.
+    let hex16 = short_sha256_hex16(name_bytes);
+    path.with_file_name(format!(".tmp-{hex16}.{pid}.tmp"))
 }
 
 pub(crate) fn flush_atomic(

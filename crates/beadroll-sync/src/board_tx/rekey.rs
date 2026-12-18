@@ -238,6 +238,7 @@ fn plan_and_merge_foreign_under_ws_lock(
     let mut avoid = local_replicas;
     avoid.insert(old_replica);
     avoid.extend(fetched.remote_segments.keys().copied());
+    avoid.extend(fetched.remote_replicas.iter().copied());
     avoid.extend(post_merge.keys().copied());
     let new_replica = mint_board_replica(&avoid)?;
 
@@ -474,7 +475,7 @@ fn finish_post_commit_under_ws_lock(
 
     if let Err(err) = merge_result {
         warnings.push(format!(
-            "rekey committed new replica {}, but post-commit foreign merge did not finish ({err}); run `bead board sync`",
+            "rekey committed new replica {}, but post-commit reconciliation did not finish ({err}); run `bead board sync`",
             ws_lock.binding().replica
         ));
         return BoardRekeyCompletion::PendingMerge;

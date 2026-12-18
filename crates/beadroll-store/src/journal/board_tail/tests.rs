@@ -167,3 +167,40 @@ fn repair_board_tail_rejects_symlinks_directories_and_fifos() {
     );
     assert!(repair_board_tail(&fifo, &clock, &no_faults).is_err());
 }
+
+#[test]
+fn long_255_byte_segment_name_repairs_torn_tail_and_writes_atomically_within_name_max() {
+    let dir = tempfile::tempdir().unwrap();
+    let no_faults = Failpoints::default();
+    let long_name = format!("{}.jsonl", "0".repeat(248) + "1");
+    assert_eq!(long_name.len(), 255);
+    let seg = dir.path().join(&long_name);
+
+    // Verify `write_atomic_unflushed` stays within POSIX NAME_MAX for a 255-byte filename.
+    let mut unflushed = crate::fs::Unflushed::default();
+    crate::fs::write_atomic_unflushed(&seg, b"{\"v\":2}\n{\"torn\":", &mut unflushed, &no_faults)
+        .unwrap();
+    unflushed.flush(&no_faults).unwrap();
+
+    // Verify `repair_board_tail` rewrites and archives the torn suffix within POSIX NAME_MAX.
+    let stamp = 1_700_000_000_000_000_000i128;
+    assert_eq!(
+        repair_board_tail_at(&seg, stamp, &no_faults).unwrap(),
+        BoardTail::Torn {
+            valid_prefix_len: 8
+        }
+    );
+    assert_eq!(std::fs::read(&seg).unwrap(), b"{\"v\":2}\n");
+    let torn_files: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".torn-"))
+        .collect();
+    assert_eq!(torn_files.len(), 1);
+    assert!(torn_files[0].len() <= 255);
+    assert_eq!(
+        std::fs::read(dir.path().join(&torn_files[0])).unwrap(),
+        b"{\"torn\":"
+    );
+}

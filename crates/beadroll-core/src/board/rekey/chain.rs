@@ -80,7 +80,7 @@ pub(super) fn settle_and_select_chain(
             quarantine_conflicting_variants(id, variants, surviving, history, &mut quarantined);
             continue;
         }
-        let Some(variant) = variants.into_iter().next() else {
+        let Some(mut variant) = variants.into_iter().next() else {
             continue;
         };
 
@@ -108,6 +108,12 @@ pub(super) fn settle_and_select_chain(
                     continue;
                 }
             }
+        } else if variant.origin == CandidateOrigin::UnpublishedSuffix
+            && history.has_remote_exact_match(id, &variant.record.raw, variant.digest)
+        {
+            // A rotated pending event whose exact copy is already present on remote `old_replica`
+            // carries the same future-duplicate caveat as a published-prefix pending event.
+            variant.origin = CandidateOrigin::PublishedPrefix;
         }
 
         candidate_ids.insert(id);
