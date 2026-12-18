@@ -25,23 +25,16 @@ pub enum ReplyAwaitMode {
     ClearAwaiting,
 }
 
-fn full_deps_len(frontier: &[EventId], pred: Option<EventId>) -> usize {
-    match pred {
-        Some(p) if frontier.binary_search(&p).is_err() => frontier.len() + 1,
-        _ => frontier.len(),
-    }
-}
-
 fn mint_unique_event_id(
     projection: &BoardProjection,
-    checkpoints: &[EventId],
+    checkpoint_set: &BTreeSet<EventId>,
     mint_id: &mut impl FnMut() -> EventId,
 ) -> Result<EventId, Error> {
     for _ in 0..64 {
         let id = mint_id();
         if !projection.ancestry().contains(id)
             && projection.pending().binary_search(&id).is_err()
-            && !checkpoints.contains(&id)
+            && !checkpoint_set.contains(&id)
         {
             return Ok(id);
         }
@@ -51,27 +44,34 @@ fn mint_unique_event_id(
     ))
 }
 
+#[derive(Default)]
+struct CheckpointAccumulator {
+    checkpoints: Vec<EventId>,
+    checkpoint_set: BTreeSet<EventId>,
+    lines: Vec<Vec<u8>>,
+}
+
 fn push_checkpoint(
     projection: &BoardProjection,
     replica: ReplicaId,
     actor: &ActorMeta,
     cp_deps: Vec<EventId>,
-    checkpoints: &mut Vec<EventId>,
-    lines: &mut Vec<Vec<u8>>,
+    acc: &mut CheckpointAccumulator,
     mint_id: &mut impl FnMut() -> EventId,
 ) -> Result<EventId, Error> {
-    let cp_id = mint_unique_event_id(projection, checkpoints, mint_id)?;
+    let cp_id = mint_unique_event_id(projection, &acc.checkpoint_set, mint_id)?;
     let cp_event = BoardEvent {
         id: cp_id,
         replica,
         deps: cp_deps,
-        actor: actor.clone(),
+        actor: ActorMeta::named(&actor.name),
         op: BoardOp::Checkpoint,
     };
     let encoded = encode_board_event(&cp_event)
         .map_err(|err| Error::Validation(format!("cannot encode board checkpoint: {err}")))?;
-    checkpoints.push(cp_id);
-    lines.push(encoded);
+    acc.checkpoints.push(cp_id);
+    acc.checkpoint_set.insert(cp_id);
+    acc.lines.push(encoded);
     Ok(cp_id)
 }
 
@@ -135,52 +135,46 @@ pub fn build_board_event_batch(
     let mut remaining_frontier = causes.frontier;
     remaining_frontier.sort_unstable();
     remaining_frontier.dedup();
+    if let Some(pred) = causes.predecessor
+        && let Ok(idx) = remaining_frontier.binary_search(&pred)
+    {
+        remaining_frontier.remove(idx);
+    }
 
+    let mut offset = 0usize;
     let mut current_pred = causes.predecessor;
-    let mut checkpoints = Vec::new();
-    let mut lines = Vec::new();
+    let mut acc = CheckpointAccumulator::default();
 
-    while full_deps_len(&remaining_frontier, current_pred) > BOARD_MAX_DEPS {
-        let mut cp_deps = Vec::with_capacity(BOARD_MAX_DEPS);
-        if let Some(pred) = current_pred {
-            if let Ok(idx) = remaining_frontier.binary_search(&pred) {
-                remaining_frontier.remove(idx);
-            }
-            cp_deps.push(pred);
-            let take = BOARD_MAX_DEPS - 1;
-            cp_deps.extend(remaining_frontier.drain(..take));
+    while (remaining_frontier.len() - offset) + usize::from(current_pred.is_some()) > BOARD_MAX_DEPS
+    {
+        let take = if current_pred.is_some() {
+            BOARD_MAX_DEPS - 1
         } else {
-            cp_deps.extend(remaining_frontier.drain(..BOARD_MAX_DEPS));
+            BOARD_MAX_DEPS
+        };
+        let end = offset + take;
+        let mut cp_deps = Vec::with_capacity(BOARD_MAX_DEPS);
+        cp_deps.extend_from_slice(&remaining_frontier[offset..end]);
+        offset = end;
+        if let Some(pred) = current_pred {
+            cp_deps.push(pred);
         }
         cp_deps.sort_unstable();
         cp_deps.dedup();
 
-        let cp_id = push_checkpoint(
-            projection,
-            replica,
-            actor,
-            cp_deps,
-            &mut checkpoints,
-            &mut lines,
-            &mut mint_id,
-        )?;
+        let cp_id = push_checkpoint(projection, replica, actor, cp_deps, &mut acc, &mut mint_id)?;
         current_pred = Some(cp_id);
-
-        let pos = remaining_frontier.partition_point(|&id| id < cp_id);
-        remaining_frontier.insert(pos, cp_id);
     }
 
-    let mut final_deps = remaining_frontier;
-    if let Some(pred) = current_pred
-        && final_deps.binary_search(&pred).is_err()
-    {
+    let mut final_deps = remaining_frontier[offset..].to_vec();
+    if let Some(pred) = current_pred {
         final_deps.push(pred);
     }
     final_deps.sort_unstable();
     final_deps.dedup();
 
     let mut event = BoardEvent {
-        id: mint_unique_event_id(projection, &checkpoints, &mut mint_id)?,
+        id: mint_unique_event_id(projection, &acc.checkpoint_set, &mut mint_id)?,
         replica,
         deps: final_deps,
         actor: actor.clone(),
@@ -195,22 +189,21 @@ pub fn build_board_event_batch(
                 replica,
                 actor,
                 compact_deps,
-                &mut checkpoints,
-                &mut lines,
+                &mut acc,
                 &mut mint_id,
             )?;
             event.deps = vec![cp_id];
-            event.id = mint_unique_event_id(projection, &checkpoints, &mut mint_id)?;
+            event.id = mint_unique_event_id(projection, &acc.checkpoint_set, &mut mint_id)?;
             encode_board_event(&event).map_err(|err| Error::Validation(err.to_string()))?
         }
         Err(err) => return Err(Error::Validation(err.to_string())),
     };
-    lines.push(encoded);
+    acc.lines.push(encoded);
 
     Ok(EncodedBoardBatch {
-        checkpoints,
+        checkpoints: acc.checkpoints,
         event_id: event.id,
-        lines,
+        lines: acc.lines,
     })
 }
 

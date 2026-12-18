@@ -56,6 +56,9 @@ pub fn recover_rekey_locked(ws_lock: &BoardWsLock<'_>) -> Result<RekeyRecoveryRe
         }
         let done_path = store_dir.join(name);
         ensure_real_directory(&store_fd, name, &done_path)?;
+        // Establish store-directory durability of the tombstone rename before deleting contents in
+        // case a prior run crashed between `renameat` and `flush_dir`.
+        flush_dir(store_dir, Some(&store_fd), &done_path, failpoints)?;
         remove_stage_dir_nofollow(&store_fd, store_dir, name, failpoints)?;
         flush_dir(store_dir, Some(&store_fd), &done_path, failpoints)?;
         report.swept_retired += 1;

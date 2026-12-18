@@ -358,6 +358,14 @@ impl BoardStore {
         has_pending_rekey_in_dir(self.dir())
     }
 
+    pub(super) fn read_verified_binding(&self) -> Result<BoardBinding, Error> {
+        load_verified_binding(
+            &self.workspace.dir,
+            &self.dir_name,
+            &self.expected_generation,
+        )
+    }
+
     pub fn lock_transport(
         &self,
         deadline: Deadline,
@@ -469,6 +477,8 @@ mod tests_projection;
 mod tests_reattach;
 #[cfg(test)]
 mod tests_rekey;
+#[cfg(test)]
+mod tests_rekey_durability;
 #[cfg(test)]
 mod tests_rekey_hardening;
 #[cfg(test)]

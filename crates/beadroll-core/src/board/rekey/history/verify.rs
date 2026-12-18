@@ -46,7 +46,7 @@ impl BoardHistoricalGraph {
         self.verified_memo.get(&root) == Some(&VerifyMemo::Verified)
     }
 
-    fn fork_variants_compatible(&self, id: EventId, settled: &SettledLocal) -> bool {
+    pub(super) fn fork_variants_compatible(&self, id: EventId, settled: &SettledLocal) -> bool {
         let Some(fork_variants) = self.fork_home.get(&id) else {
             return true;
         };
@@ -63,6 +63,9 @@ impl BoardHistoricalGraph {
     }
 
     fn verify_single_node(&self, id: EventId, surviving: &BoardProjection) -> VerifyMemo {
+        if self.blocked_cyclic.contains(&id) {
+            return VerifyMemo::Unverified;
+        }
         let Some(placed) = surviving.ancestry().get(id) else {
             return VerifyMemo::Unverified;
         };

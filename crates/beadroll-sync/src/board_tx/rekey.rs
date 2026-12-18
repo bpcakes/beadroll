@@ -1,32 +1,30 @@
+mod commit;
 mod prep;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use beadroll_core::board::{
-    BoardHistoricalGraph, BoardJournal, BoardRekeyPlan, QuarantinedLine, RekeyedEvent,
-    ReplicaSegmentDiff, SegmentData, diff_replica_segments, plan_board_rekey,
+    BoardHistoricalGraph, BoardJournal, QuarantinedLine, RekeyedEvent, SegmentData,
+    diff_replica_segments, plan_board_rekey,
 };
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_git::Deadline;
 use beadroll_store::{
-    BoardBinding, BoardMeta, BoardStore, BoardTransportLock, BoardWsLock, Fired, ForceMode,
-    RekeyStageSpec, read_board_segments_with_repair_nofollow_into, recover_rekey_locked,
-    stage_rekey_locked, uuid7_at_millis,
+    BoardBinding, BoardStore, BoardTransportLock, BoardWsLock, ForceMode,
+    read_board_segments_with_repair_nofollow_into, uuid7_at_millis,
 };
 
-use crate::board_sync::ack::prune_contradicted_published_state;
-use crate::board_sync::merge::{
-    BoardMergeAcc, BoardMergeScope, merge_board_segments, preflight_board_merge,
-};
-use crate::board_sync::probe::{mint_board_replica, utc_now};
+use crate::board_sync::merge::{BoardMergeAcc, preflight_board_merge};
+use crate::board_sync::probe::mint_board_replica;
 use crate::board_sync::pull::{recover_pending_rekey_under_transport, verify_binding_unchanged};
 use crate::error::Error;
 use crate::link::{Link, MergeProgress, SyncDirection};
 use crate::tx::{Deferred, with_board_lock_deferred};
+use commit::{CommitInputs, PlannedRekey, commit_and_finish_rekey, merge_foreign_before_commit};
 use prep::{
     FetchedForRekey, LocalHistorySummary, compute_install_old_segments, fetch_remote_for_rekey,
-    group_quarantined_files, read_local_segments_and_history_into,
+    read_local_segments_and_history_into,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,30 +48,6 @@ pub struct BoardRekeyOutcome {
     pub repacked: bool,
     pub rebuilt: Option<String>,
     pub warnings: Vec<String>,
-}
-
-struct PlannedRekey {
-    old_replica: ReplicaId,
-    plan: BoardRekeyPlan,
-    old_diff: ReplicaSegmentDiff,
-    install_old: Vec<SegmentData>,
-    warnings: Vec<String>,
-}
-
-struct CommittedRekey {
-    old_replica: ReplicaId,
-    new_replica: ReplicaId,
-    binding: BoardBinding,
-    reemitted: Vec<RekeyedEvent>,
-    checkpoints: Vec<EventId>,
-    quarantined: Vec<QuarantinedLine>,
-    completion: BoardRekeyCompletion,
-}
-
-struct CommitInputs<'a> {
-    store: &'a BoardStore,
-    fetched: &'a FetchedForRekey,
-    planned: PlannedRekey,
 }
 
 pub fn rekey_board(
@@ -220,11 +194,13 @@ fn plan_and_merge_foreign_under_ws_lock(
     let mut held = deferred.hold_board_journal(BoardJournal::new(), store);
     for seg in remote_old {
         held.add_segment(&seg.bytes, old_replica, &seg.file);
+        history.record_post_merge_segment(old_replica, &seg.bytes);
     }
     for (&rep, segs) in post_merge.iter() {
         if rep != old_replica {
             for seg in segs {
                 held.add_segment(&seg.bytes, rep, &seg.file);
+                history.record_post_merge_segment(rep, &seg.bytes);
             }
         }
     }
@@ -251,19 +227,7 @@ fn plan_and_merge_foreign_under_ws_lock(
         uuid7_at_millis,
     );
     let install_old = compute_install_old_segments(local_old, remote_old, old_diff_ref);
-
-    let published_reemitted = plan.reemitted_published_count();
-    if published_reemitted > 0 {
-        warnings.push(format!(
-            "re-emitted {published_reemitted} previously published event(s) that were stranded by a missing foreign ancestor; if that ancestor later returns, the old replica's original copies may reappear alongside the re-emitted copies"
-        ));
-    }
-    if plan.degraded_await_stripped > 0 {
-        warnings.push(format!(
-            "stripped unrecognized await delta fields while preserving message body on {} recovered event(s)",
-            plan.degraded_await_stripped
-        ));
-    }
+    push_plan_warnings(&plan, &mut warnings);
 
     let Some(old_diff) = old_diff.into_inner() else {
         return Err(Error::Validation(
@@ -279,221 +243,17 @@ fn plan_and_merge_foreign_under_ws_lock(
     })
 }
 
-fn commit_and_finish_rekey(
-    inputs: CommitInputs<'_>,
-    transport_lock: &mut BoardTransportLock<'_>,
-    ws_lock: &mut BoardWsLock<'_>,
-    deferred: &Deferred,
-    merge_acc: &mut BoardMergeAcc,
-    warnings: &mut Vec<String>,
-) -> Result<CommittedRekey, Error> {
-    let CommitInputs {
-        store,
-        fetched,
-        planned,
-    } = inputs;
-    let PlannedRekey {
-        old_replica,
-        plan,
-        old_diff,
-        install_old,
-        warnings: plan_warnings,
-    } = planned;
-    warnings.extend(plan_warnings);
-
-    // Defer every large staging/plan collection across all early `?` returns under ws.lock.
-    let old_diff = deferred.hold_slot(old_diff);
-    let install_old = deferred.hold_any(install_old);
-    let reemitted_lines = deferred.hold_any(plan.reemitted_lines);
-    let reemitted = deferred.hold_any(plan.reemitted);
-    let checkpoints = deferred.hold_any(plan.checkpoints);
-    let quarantine_files = deferred.hold_any(group_quarantined_files(&plan.quarantined));
-    let quarantined = deferred.hold_any(plan.quarantined);
-
-    let new_replica = plan.new_replica;
-    let archive_stamp = ws_lock.workspace().settings.clock.real_ns();
-    let next_epoch = ws_lock
-        .binding()
-        .binding_epoch
-        .checked_add(1)
-        .ok_or_else(|| {
-            Error::Store(beadroll_store::Error::Config(
-                "board binding_epoch overflowed u64::MAX".to_owned(),
-            ))
-        })?;
-
-    let mut next_binding = ws_lock.binding().clone();
-    next_binding.replica = new_replica;
-    next_binding.binding_epoch = next_epoch;
-    next_binding.validate_serialized()?;
-
-    let Some(old_diff_ref) = old_diff.as_ref() else {
-        return Err(Error::Validation(
-            "missing own-replica segment diff during rekey commit".to_owned(),
-        ));
-    };
-
-    ws_lock.workspace().settings.git.check()?;
-    let _staged = stage_rekey_locked(
-        ws_lock,
-        &RekeyStageSpec {
-            new_replica,
-            next_binding_epoch: next_epoch,
-            archive_stamp,
-            clear_uncertain_push: fetched.clear_uncertain,
-            reemitted_lines: &reemitted_lines,
-            install_old: &install_old,
-            quarantine: &quarantine_files,
-            truncate_old: &old_diff_ref.truncate_old,
-            remove_old: &old_diff_ref.remove_old,
-        },
-    )?;
-
-    if let Some(Fired::Error(code)) = ws_lock
-        .workspace()
-        .settings
-        .failpoints
-        .hit("rekey.before-commit")
-    {
-        return Err(Error::injected(code, "rekey.before-commit"));
-    }
-
-    // Single commit point: atomically swap binding.json. If the post-rename directory flush fails,
-    // `ws_lock.binding()` already reflects the committed `new_replica`/`next_epoch`, so we MUST
-    // preserve the committed outcome as PendingRecovery rather than returning Err.
-    let completion = match ws_lock.replace_binding(transport_lock, next_binding.clone()) {
-        Ok(()) => finish_post_commit_under_ws_lock(
-            store,
-            fetched,
-            transport_lock,
-            ws_lock,
-            deferred,
-            merge_acc,
-            warnings,
-        ),
-        Err(err)
-            if ws_lock.binding().replica == new_replica
-                && ws_lock.binding().binding_epoch == next_epoch =>
-        {
-            warnings.push(format!(
-                "rekey committed new replica {new_replica}, but flushing binding.json failed ({err}); run `bead board sync` to finish recovery"
-            ));
-            BoardRekeyCompletion::PendingRecovery
-        }
-        Err(err) => return Err(err.into()),
-    };
-
-    Ok(CommittedRekey {
-        old_replica,
-        new_replica,
-        binding: next_binding,
-        reemitted: reemitted.into_inner(),
-        checkpoints: checkpoints.into_inner(),
-        quarantined: quarantined.into_inner(),
-        completion,
-    })
-}
-
-fn merge_foreign_before_commit(
-    store: &BoardStore,
-    fetched: &FetchedForRekey,
-    old_replica: ReplicaId,
-    transport_lock: &BoardTransportLock<'_>,
-    ws_lock: &BoardWsLock<'_>,
-    merge_acc: &mut BoardMergeAcc,
-) -> Result<(), Error> {
-    prune_contradicted_published_state(store.dir(), ws_lock, ws_lock.binding(), &fetched.listing)?;
-    let mut pre_merge_link = Link::new_board(transport_lock, SyncDirection::PullOnly)?;
-    let _ = merge_board_segments(
-        &mut pre_merge_link,
-        &fetched.tip,
-        ws_lock.binding(),
-        &fetched.listing,
-        BoardMergeScope::ForeignOnly(old_replica),
-        merge_acc,
-    )?;
-    Ok(())
-}
-
-fn finish_post_commit_under_ws_lock(
-    store: &BoardStore,
-    fetched: &FetchedForRekey,
-    transport_lock: &BoardTransportLock<'_>,
-    ws_lock: &BoardWsLock<'_>,
-    deferred: &Deferred,
-    merge_acc: &mut BoardMergeAcc,
-    warnings: &mut Vec<String>,
-) -> BoardRekeyCompletion {
-    if let Some(Fired::Error(code)) = ws_lock
-        .workspace()
-        .settings
-        .failpoints
-        .hit("rekey.after-commit")
-    {
-        let err = Error::injected(code, "rekey.after-commit");
+fn push_plan_warnings(plan: &beadroll_core::board::BoardRekeyPlan, warnings: &mut Vec<String>) {
+    let published_reemitted = plan.reemitted_published_count();
+    if published_reemitted > 0 {
         warnings.push(format!(
-            "rekey committed new replica {}, but promotion was interrupted ({err}); run `bead board sync` to finish recovery",
-            ws_lock.binding().replica
+            "re-emitted {published_reemitted} previously published event(s) that were stranded by a missing foreign ancestor; if that ancestor later returns, the old replica's original copies may reappear alongside the re-emitted copies"
         ));
-        return BoardRekeyCompletion::PendingRecovery;
     }
-
-    if let Err(err) = recover_rekey_locked(ws_lock) {
+    if plan.degraded_await_stripped > 0 {
         warnings.push(format!(
-            "rekey committed new replica {}, but staging promotion did not finish ({err}); run `bead board sync` to finish recovery",
-            ws_lock.binding().replica
+            "stripped unrecognized await delta fields while preserving message body on {} recovered event(s)",
+            plan.degraded_await_stripped
         ));
-        return BoardRekeyCompletion::PendingRecovery;
     }
-
-    let merge_result = (|| -> Result<(), Error> {
-        let mut merge_link = Link::new_board(transport_lock, SyncDirection::PullOnly)?;
-        prune_contradicted_published_state(
-            store.dir(),
-            ws_lock,
-            ws_lock.binding(),
-            &fetched.listing,
-        )?;
-        let merge = merge_board_segments(
-            &mut merge_link,
-            &fetched.tip,
-            ws_lock.binding(),
-            &fetched.listing,
-            BoardMergeScope::AllReplicas,
-            merge_acc,
-        )?;
-        let meta = BoardMeta {
-            last_sync: Some(utc_now(&ws_lock.workspace().settings.clock)),
-            published_state: Some(merge.published_state),
-        };
-        ws_lock.write_meta(&meta)?;
-        if let Some(lock) = merge_link.board_transport_lock() {
-            lock.clear_publication_dirty()?;
-        }
-        Ok(())
-    })();
-
-    if let Err(err) = merge_result {
-        warnings.push(format!(
-            "rekey committed new replica {}, but post-commit reconciliation did not finish ({err}); run `bead board sync`",
-            ws_lock.binding().replica
-        ));
-        return BoardRekeyCompletion::PendingMerge;
-    }
-
-    match deferred.board_projection_locked_report(ws_lock) {
-        Ok((_proj, Some(cache_err))) => {
-            warnings.push(format!(
-                "rekey committed, but failed to update board-projection cache: {cache_err}"
-            ));
-        }
-        Ok((_proj, None)) => {}
-        Err(refresh_err) => {
-            warnings.push(format!(
-                "rekey committed, but failed to refresh board-projection cache: {refresh_err}"
-            ));
-        }
-    }
-
-    BoardRekeyCompletion::Complete
 }

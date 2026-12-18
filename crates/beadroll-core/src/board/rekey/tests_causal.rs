@@ -321,7 +321,7 @@ fn rotated_segment_boundary_divergence_does_not_duplicate_surviving_event() {
 }
 
 #[test]
-fn rekey_preserves_original_millis_so_lww_register_order_never_flips() {
+fn rekey_preserves_original_millis_for_distinct_millisecond_lww_order() {
     let foreign = rep(0xaaaa_0001);
     let old_r = rep(0xbbbb_0001);
     let new_r = rep(0xcccc_0001);
@@ -384,6 +384,69 @@ fn rekey_preserves_original_millis_so_lww_register_order_never_flips() {
 
     // Tuesday's concurrent reopen must still beat Monday's rekeyed resolve.
     assert_eq!(replayed.thread(root).unwrap().status(), ThreadStatus::Open);
+}
+
+#[test]
+fn rekey_same_millisecond_tie_follows_fresh_full_event_id_order() {
+    let foreign = rep(0xaaaa_0001);
+    let old_r = rep(0xbbbb_0001);
+    let new_r = rep(0xcccc_0001);
+    let root = minted_id(1_700_000_000_000, 1);
+    let root_bytes = enc(root, foreign, vec![], thread_open("alpha", "root"));
+
+    // Same-millisecond concurrent writes follow fresh full-UUIDv7 ordering: reminting with a
+    // higher suffix at the same millisecond flips the same-ms tie according to full EventId order.
+    let same_ms = 1_700_300_000_000;
+    let foreign_open = minted_id(same_ms, 2);
+    let old_resolve = minted_id(same_ms, 1);
+    let mut same_j = BoardJournal::new();
+    let mut sf = root_bytes.clone();
+    sf.extend_from_slice(&enc(
+        foreign_open,
+        foreign,
+        vec![root],
+        BoardOp::ThreadStatus {
+            thread_uid: root,
+            status: ThreadStatus::Open,
+            reason: None,
+        },
+    ));
+    same_j.add_segment(&sf, foreign, "f");
+    let same_surv = same_j.replay();
+    let mut same_h = BoardHistoricalGraph::new();
+    same_h.record_local_segment(foreign, &root_bytes);
+    let same_diff = diff_replica_segments(
+        &[SegmentData {
+            file: "000001.jsonl".to_owned(),
+            bytes: enc(
+                old_resolve,
+                old_r,
+                vec![root],
+                BoardOp::ThreadStatus {
+                    thread_uid: root,
+                    status: ThreadStatus::Resolved,
+                    reason: None,
+                },
+            ),
+        }],
+        &[],
+    );
+    let same_plan = plan_board_rekey(&same_surv, old_r, new_r, &same_diff, &mut same_h, |ms| {
+        minted_id(ms, 99)
+    });
+    assert_eq!(same_plan.reemitted[0].new_id.millis(), same_ms);
+    let mut merged_same = same_j;
+    let bytes_same: Vec<u8> = same_plan
+        .reemitted_lines
+        .iter()
+        .flatten()
+        .copied()
+        .collect();
+    merged_same.add_segment(&bytes_same, new_r, "new");
+    assert_eq!(
+        merged_same.replay().thread(root).unwrap().status(),
+        ThreadStatus::Resolved
+    );
 }
 
 #[test]

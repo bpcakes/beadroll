@@ -358,7 +358,10 @@ fn ensure_archive_file_verified(
                 expected_len,
                 expected_sha256,
                 "rekey archive",
-            )
+            )?;
+            // Re-establish archive directory durability on retry before unlinking or overwriting
+            // the original segment in case a prior run crashed after rename and before dir fsync.
+            flush_dir(dir, Some(dir_fd), &archive_path, failpoints)
         }
         Ok(_) => Err(Error::io_message(format!(
             "rekey archive path is not a regular file: {}",

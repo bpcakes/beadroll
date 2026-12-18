@@ -38,8 +38,19 @@ pub(super) fn build_old_cleanup_specs(
         .join(ws_lock.binding().replica.as_str());
     let old_fd = open_existing_dir_nofollow(&old_dir)?;
 
+    let mut seen_cleanup: BTreeSet<&str> = BTreeSet::new();
     let mut remove_specs = Vec::with_capacity(spec.remove_old.len());
     for file_name in spec.remove_old {
+        if !is_segment_file(file_name) || file_name.len() > MAX_ARCHIVE_NAME_BYTES {
+            return Err(Error::Config(format!(
+                "invalid rekey remove_old segment filename {file_name:?}"
+            )));
+        }
+        if !seen_cleanup.insert(file_name.as_str()) {
+            return Err(Error::Config(format!(
+                "duplicate rekey cleanup filename {file_name:?}"
+            )));
+        }
         let path = old_dir.join(file_name);
         let mut file =
             open_pinned_regular_at(&old_fd, file_name).map_err(|err| IoError::at(&err, &path))?;
@@ -58,6 +69,18 @@ pub(super) fn build_old_cleanup_specs(
 
     let mut trunc_specs = Vec::with_capacity(spec.truncate_old.len());
     for trunc in spec.truncate_old {
+        if !is_segment_file(&trunc.file) || trunc.file.len() > MAX_ARCHIVE_NAME_BYTES {
+            return Err(Error::Config(format!(
+                "invalid rekey truncate_old segment filename {:?}",
+                trunc.file
+            )));
+        }
+        if !seen_cleanup.insert(trunc.file.as_str()) {
+            return Err(Error::Config(format!(
+                "duplicate or overlapping rekey cleanup filename {:?}",
+                trunc.file
+            )));
+        }
         let path = old_dir.join(&trunc.file);
         let mut file =
             open_pinned_regular_at(&old_fd, &trunc.file).map_err(|err| IoError::at(&err, &path))?;
@@ -120,11 +143,18 @@ pub(super) fn stage_install_old_segments(
     let old_dir_fd = open_existing_dir_if_present(old_dir)?;
     let old_segs_dir = stage_dir.join(REKEY_OLD_SEGMENTS_DIR);
     let old_segs_fd = create_private_dir_excl(stage_fd, stage_dir, REKEY_OLD_SEGMENTS_DIR)?;
+    let mut seen_install: BTreeSet<&str> = BTreeSet::new();
     let mut specs = Vec::with_capacity(install_old.len());
     for seg in install_old {
         if !is_segment_file(&seg.file) || seg.file.len() > MAX_ARCHIVE_NAME_BYTES {
             return Err(Error::Config(format!(
                 "invalid rekey old-replica segment filename {:?}",
+                seg.file
+            )));
+        }
+        if !seen_install.insert(seg.file.as_str()) {
+            return Err(Error::Config(format!(
+                "duplicate rekey install_old segment filename {:?}",
                 seg.file
             )));
         }

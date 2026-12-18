@@ -31,6 +31,7 @@ pub(super) struct SettledCandidate {
 pub(super) struct SettledCandidates {
     pub(super) chain: Vec<SettledCandidate>,
     pub(super) candidate_ids: BTreeSet<EventId>,
+    pub(super) cyclic: BTreeSet<EventId>,
     pub(super) quarantined: Vec<QuarantinedLine>,
 }
 
@@ -146,6 +147,7 @@ pub(super) fn settle_and_select_chain(
     SettledCandidates {
         chain,
         candidate_ids,
+        cyclic,
         quarantined,
     }
 }

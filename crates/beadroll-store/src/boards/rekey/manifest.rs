@@ -1,9 +1,10 @@
+mod validate;
+
 use std::os::fd::OwnedFd;
 use std::path::Path;
 
 use beadroll_core::id::ReplicaId;
 use beadroll_core::json::{self, Format, Object, Value};
-use beadroll_core::published::is_segment_file;
 use sha2::{Digest as _, Sha256};
 
 use super::super::io::{encode_u64, read_regular_json_at, require_str, require_u64};
@@ -96,87 +97,6 @@ pub(super) fn is_valid_archive_name(name: &str) -> bool {
 }
 
 impl RekeyManifest {
-    pub(super) fn validate(&self, path: &Path) -> Result<(), Error> {
-        if self.old_replica == self.new_replica {
-            return Err(Error::Config(format!(
-                "{}: rekey old_replica and new_replica must differ",
-                path.display()
-            )));
-        }
-        if self.binding_epoch == 0 {
-            return Err(Error::Config(format!(
-                "{}: rekey binding_epoch must be at least 1",
-                path.display()
-            )));
-        }
-        for seg in &self.segments {
-            if !is_segment_file(&seg.file)
-                || seg.file.len() > MAX_ARCHIVE_NAME_BYTES
-                || !is_valid_sha256_hex(&seg.sha256)
-            {
-                return Err(Error::Config(format!(
-                    "{}: invalid staged segment entry {:?}",
-                    path.display(),
-                    seg.file
-                )));
-            }
-        }
-        for seg in &self.install_old {
-            let prior_valid = match (seg.prior_len, seg.prior_sha256.as_deref()) {
-                (None, None) => true,
-                (Some(_), Some(sha)) => is_valid_sha256_hex(sha),
-                _ => false,
-            };
-            if !is_segment_file(&seg.file)
-                || seg.file.len() > MAX_ARCHIVE_NAME_BYTES
-                || !is_valid_sha256_hex(&seg.sha256)
-                || !prior_valid
-            {
-                return Err(Error::Config(format!(
-                    "{}: invalid staged old-replica segment entry {:?}",
-                    path.display(),
-                    seg.file
-                )));
-            }
-        }
-        for q in &self.quarantine {
-            if !is_valid_archive_name(&q.file) || !is_valid_sha256_hex(&q.sha256) {
-                return Err(Error::Config(format!(
-                    "{}: invalid staged quarantine entry {:?}",
-                    path.display(),
-                    q.file
-                )));
-            }
-        }
-        for trunc in &self.truncate_old {
-            if !is_segment_file(&trunc.file)
-                || !is_valid_archive_name(&trunc.archive_name)
-                || trunc.keep_len >= trunc.orig_len
-                || !is_valid_sha256_hex(&trunc.keep_sha256)
-                || !is_valid_sha256_hex(&trunc.archive_sha256)
-            {
-                return Err(Error::Config(format!(
-                    "{}: invalid truncate_old entry {:?}",
-                    path.display(),
-                    trunc.file
-                )));
-            }
-        }
-        for rem in &self.remove_old {
-            if !is_segment_file(&rem.file)
-                || !is_valid_archive_name(&rem.archive_name)
-                || !is_valid_sha256_hex(&rem.archive_sha256)
-            {
-                return Err(Error::Config(format!(
-                    "{}: invalid remove_old entry {:?}",
-                    path.display(),
-                    rem.file
-                )));
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn serialize(&self, path: &Path) -> Result<String, Error> {
         self.validate(path)?;
         let mut obj = Object::new();

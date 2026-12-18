@@ -20,6 +20,7 @@ use super::io::{
     open_existing_subdir_at, open_pinned_regular_at, open_verified_subdir_at,
     write_existing_cache_parts,
 };
+use super::rekey::rekey_stage_dir_name;
 use super::{BoardStore, BoardWsLock};
 use crate::error::Error;
 use crate::fs::content_sum;
@@ -179,19 +180,55 @@ pub fn read_board_segments_with_repair_nofollow(
     Ok(by_replica)
 }
 
+const MAX_READONLY_REKEY_RETRIES: usize = 3;
+
+fn active_committed_rekey_exists(store_dir: &Path, replica: ReplicaId) -> Result<bool, Error> {
+    let store_fd = open_existing_dir_nofollow(store_dir)?;
+    let name = rekey_stage_dir_name(replica);
+    let path = store_dir.join(&name);
+    match rustix::fs::statat(&store_fd, &name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => Ok(true),
+        Err(rustix::io::Errno::NOENT) => Ok(false),
+        Err(err) => Err(IoError::at(&io::Error::from(err), &path).into()),
+    }
+}
+
 /// Load a board projection strictly read-only: uses a validated `board-projection` snapshot cache
-/// when current, otherwise replays segments in memory without ever writing to disk.
+/// when current, otherwise replays segments in memory without ever writing to disk. Verifies
+/// binding epoch and absence of an active committed `.rekey-<replica>` around snapshot acquisition
+/// so interrupted or concurrent rekeys never expose duplicate half-promoted state.
 pub fn load_board_projection_readonly(store: &BoardStore) -> Result<BoardProjection, Error> {
     let ws = store.workspace();
-    let events = pin_board_events(ws)?;
-    if let Some(build) = ws.settings.build.as_deref()
-        && let Some(hit) = try_read_cache(store, ws, &events, build)
-    {
-        return Ok(hit);
+    for _ in 0..MAX_READONLY_REKEY_RETRIES {
+        let before = store.read_verified_binding()?;
+        if active_committed_rekey_exists(store.dir(), before.replica)? {
+            return Err(Error::Config(format!(
+                "board {} has an unfinished rekey pending recovery; run `bead board sync` to finish recovery",
+                store.dir().display()
+            )));
+        }
+        let events = pin_board_events(ws)?;
+        let projection = if let Some(build) = ws.settings.build.as_deref()
+            && let Some(hit) = try_read_cache(store, ws, &events, build)
+        {
+            hit
+        } else {
+            let mut journal = BoardJournal::new();
+            let (projection, _) = replay_segments_into(ws, &events, &mut journal)?;
+            projection
+        };
+        let after = store.read_verified_binding()?;
+        if after.binding_epoch == before.binding_epoch
+            && after.replica == before.replica
+            && !active_committed_rekey_exists(store.dir(), after.replica)?
+        {
+            return Ok(projection);
+        }
     }
-    let mut journal = BoardJournal::new();
-    let (projection, _) = replay_segments_into(ws, &events, &mut journal)?;
-    Ok(projection)
+    Err(Error::Config(format!(
+        "board {} changed binding epoch during read-only projection load; retry",
+        store.dir().display()
+    )))
 }
 
 #[derive(Debug)]

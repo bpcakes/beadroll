@@ -17,7 +17,7 @@ pub(super) fn select_causal_chain(
     cyclic: &BTreeSet<EventId>,
     quarantined: &mut Vec<QuarantinedLine>,
 ) -> Vec<SettledCandidate> {
-    if candidates.len() <= 1 || is_strictly_linear(&candidates, surviving, history) {
+    if candidates.len() <= 1 || is_strictly_linear(&candidates, surviving, history, cyclic) {
         return candidates;
     }
 
@@ -52,13 +52,14 @@ fn is_strictly_linear(
     candidates: &[SettledCandidate],
     surviving: &BoardProjection,
     history: &mut BoardHistoricalGraph,
+    cyclic: &BTreeSet<EventId>,
 ) -> bool {
     history.ensure_settled();
     let mut known_past: BTreeSet<EventId> = BTreeSet::new();
     for idx in 1..candidates.len() {
         let prev = candidates[idx - 1].id;
         let curr = &candidates[idx];
-        let direct = history.traversable_deps(curr.id, surviving);
+        let direct = history.traversable_deps(curr.id, surviving, cyclic);
         if direct.binary_search(&prev).is_ok() {
             known_past.insert(prev);
             continue;
@@ -76,7 +77,7 @@ fn is_strictly_linear(
                 found = true;
                 break;
             }
-            for &parent in history.traversable_deps(id, surviving).as_ref() {
+            for &parent in history.traversable_deps(id, surviving, cyclic).as_ref() {
                 if parent == prev {
                     found = true;
                     visited.insert(parent);
@@ -127,7 +128,7 @@ fn collect_connector_nodes(
         }
     }
     while let Some(id) = bq.pop_front() {
-        for &parent in history.traversable_deps(id, surviving).as_ref() {
+        for &parent in history.traversable_deps(id, surviving, cyclic).as_ref() {
             if !cyclic.contains(&parent) && backward.insert(parent) {
                 bq.push_back(parent);
             }
@@ -136,7 +137,7 @@ fn collect_connector_nodes(
 
     let mut children_map: BTreeMap<EventId, Vec<EventId>> = BTreeMap::new();
     for &id in &backward {
-        for &parent in history.traversable_deps(id, surviving).as_ref() {
+        for &parent in history.traversable_deps(id, surviving, cyclic).as_ref() {
             if backward.contains(&parent) {
                 children_map.entry(parent).or_default().push(id);
             }
@@ -221,7 +222,7 @@ fn build_connector_dag(
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut indegree: Vec<usize> = vec![0; n];
     for (u, &id) in node_ids.iter().enumerate() {
-        for &dep in history.traversable_deps(id, surviving).as_ref() {
+        for &dep in history.traversable_deps(id, surviving, cyclic).as_ref() {
             if let Some(&p) = node_index_of.get(&dep)
                 && p != u
             {
