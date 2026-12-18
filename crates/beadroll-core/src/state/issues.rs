@@ -24,6 +24,10 @@ impl Deref for Issues {
 }
 
 impl Issues {
+    pub(crate) fn into_values(self) -> impl Iterator<Item = Box<Issue>> {
+        self.map.into_values()
+    }
+
     fn mark(marks: &mut [u64], at: usize) {
         if let Some(word) = marks.get_mut(at / 64) {
             *word |= 1 << (at % 64);

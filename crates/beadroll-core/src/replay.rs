@@ -2,7 +2,10 @@ mod activity;
 mod apply;
 mod batch;
 mod epic;
+mod partition;
 mod reclaim;
+pub use partition::Group;
+pub(crate) use partition::Schedule;
 
 pub(crate) use batch::Batch;
 pub(crate) use epic::{StepObserver, StepStage, epic_events};
@@ -50,7 +53,10 @@ struct Takeovers {
     awaiting: bool,
 }
 
-pub(crate) fn replayed(mut journal: Journal) -> Result<(State, Replayed, Vec<EventId>), KeySpace> {
+pub(crate) fn replayed(
+    mut journal: Journal,
+    schedule: Schedule,
+) -> Result<(State, Replayed, Vec<EventId>), KeySpace> {
     let settled = journal.settled_view();
     let (order, placed_heads) = Order::with_frontier(settled);
     let heads = if order.shared_frontier(settled) {
@@ -58,7 +64,14 @@ pub(crate) fn replayed(mut journal: Journal) -> Result<(State, Replayed, Vec<Eve
     } else {
         settled.frontier()
     };
-    let (state, details) = replay_ordered(journal, order, placed_heads, Event::take_rest, &mut ())?;
+    let (state, details) = replay_ordered(
+        journal,
+        order,
+        placed_heads,
+        Event::take_rest,
+        &mut (),
+        Some(schedule),
+    )?;
     Ok((state, details, heads))
 }
 
@@ -68,7 +81,7 @@ fn replay_with<O: StepObserver>(
     observer: &mut O,
 ) -> Result<(State, Replayed), KeySpace> {
     let (order, placed_heads) = Order::with_frontier(journal.settled_view());
-    replay_ordered(journal, order, placed_heads, operation, observer)
+    replay_ordered(journal, order, placed_heads, operation, observer, None)
 }
 
 fn replay_ordered<O: StepObserver>(
@@ -77,6 +90,7 @@ fn replay_ordered<O: StepObserver>(
     placed_heads: Vec<EventId>,
     operation: fn(&mut Event) -> Box<Rest>,
     observer: &mut O,
+    schedule: Option<Schedule>,
 ) -> Result<(State, Replayed), KeySpace> {
     let Parts {
         mut events,
@@ -122,6 +136,17 @@ fn replay_ordered<O: StepObserver>(
     let takeovers = loop {
         let takeovers = settle_takeovers(&knowledge, &order.ordered, &applying, &mut inert);
         awaiting |= takeovers.awaiting;
+        if let Some(schedule) = schedule
+            && saved.is_none()
+            && inert.is_empty()
+            && let Some(result) =
+                partition::attempt(schedule, &knowledge, &order.ordered, &applying, &takeovers)
+        {
+            #[cfg(test)]
+            partition::record_install();
+            batch.install(result);
+            break takeovers;
+        }
         apply_all(
             &mut batch,
             &knowledge,
@@ -160,6 +185,7 @@ fn replay_ordered<O: StepObserver>(
         batch = Batch::new(initial.clone());
         applying = events.clone();
     };
+    drop((applying, saved));
     let mut st = batch.finish(knowledge);
     st.knowledge_scope = crate::state::KnowledgeScope::Full;
     let replayed = Replayed {
