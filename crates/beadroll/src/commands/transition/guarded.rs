@@ -7,8 +7,8 @@ use beadroll_core::op::OpName;
 use beadroll_core::state::State;
 use beadroll_store::{ensure_replica_id, view_after_write};
 use beadroll_sync::{
-    AttemptDep, Coordinated, Mode, NetworkMode, coordinated_for_answer_with_state,
-    coordinated_until_answered_with_state, destination, publish_soon_at, unpublished_count,
+    AttemptDep, Coordinated, Mode, NetworkMode, coordinated_until_answered_with_state, destination,
+    publish_soon_at, unpublished_count, writing_state,
 };
 
 use super::feedback::excluded_from;
@@ -231,14 +231,16 @@ pub(super) fn transition(
             build,
         )?
     } else {
-        coordinated_for_answer_with_state(
-            ctx.ws,
-            ctx.actor,
-            args.network,
-            args.remote.as_deref(),
-            &signature,
-            build,
-        )?
+        let (answer, written) = writing_state(ctx.ws, ctx.actor, |tx| {
+            build_attempt(tx, ctx, op, args, targets, link, owner)
+        })?;
+        (
+            Coordinated::Built {
+                mode: Mode::Offline,
+                answer,
+            },
+            written,
+        )
     };
     let online_noop = matches!(
         &done,
@@ -259,7 +261,7 @@ pub(super) fn transition(
     if online_noop
         && result.emitted_events.is_empty()
         && result.ended
-        && unpublished_count(ctx.ws)?.is_some_and(|behind| behind != Int::from(0))
+        && (args.remote.is_some() || unpublished_count(ctx.ws)? != Some(Int::from(0)))
     {
         let dest = destination(ctx.ws, args.network, args.remote.as_deref());
         publish_warning = publish_soon_at(ctx.ws, dest);

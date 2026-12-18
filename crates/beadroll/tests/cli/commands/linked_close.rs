@@ -1,6 +1,6 @@
 use beadroll_store::{Clock, uuid7};
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{git, json, json_ids};
+use beadroll_test_support::{Machine, git, json, json_ids};
 
 use super::fixtures::{attempt_path, count, local_tracker, ops};
 use crate::fixtures::{
@@ -424,7 +424,7 @@ fn offline_linked_close_is_atomic_strict_and_reports_waiting_or_superseded() {
 
 #[test]
 fn online_retry_of_offline_claim_ending_linked_close_publishes_without_new_events() {
-    let (_sandbox, a, b) = crate::tracker_with_new_peer();
+    let (sandbox, a, b) = crate::tracker_with_new_peer();
     b.sync();
     for (command, option, _) in COMMANDS {
         let old = a.create("old");
@@ -447,4 +447,42 @@ fn online_retry_of_offline_claim_ending_linked_close_publishes_without_new_event
         assert_eq!(b.show(&old)["status"].as_str(), Some("closed"));
         assert!(b.show(&old).get("claim").is_none());
     }
+    let extra = sandbox.bare("extra.git");
+    let extra_url = extra.to_str().unwrap();
+    let old = a.create("two-remote-old");
+    let canon = a.create("two-remote-canon");
+    a.bead(["claim", &old, "--actor", "alice"]);
+    a.bead(["sync", "--remote", extra_url]);
+    a.bead([
+        "duplicate",
+        &old,
+        "--of",
+        &canon,
+        "--actor",
+        "alice",
+        "--offline",
+    ]);
+    a.sync();
+    let retried = a.expect_json([
+        "duplicate",
+        &old,
+        "--of",
+        &canon,
+        "--actor",
+        "alice",
+        "--remote",
+        extra_url,
+    ]);
+    assert_eq!(retried[0]["unchanged"].as_str(), Some("already closed"));
+    let c = Machine::new(&sandbox, "c");
+    c.bead(["sync", "--remote", extra_url]);
+    assert_eq!(c.show(&old)["status"].as_str(), Some("closed"));
+    assert!(c.show(&old).get("claim").is_none());
+
+    let (_bad_sandbox, d) = crate::tracker("bad-meta");
+    let d_old = d.create("d-old");
+    let d_canon = d.create("d-canon");
+    std::fs::write(d.store().join("meta.json"), "{not json").unwrap();
+    let closed = d.expect_json(["duplicate", &d_old, "--of", &d_canon, "--offline"]);
+    assert_eq!(closed[0]["status"].as_str(), Some("closed"));
 }
