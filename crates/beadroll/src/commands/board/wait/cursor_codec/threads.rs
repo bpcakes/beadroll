@@ -45,6 +45,12 @@ pub(super) fn encode_watched_thread(state: &WatchedThreadState) -> Value {
         "retracted_messages".to_owned(),
         encode_id_set(&state.retracted_messages),
     );
+    if !state.delivered_escalate_ops.is_empty() {
+        obj.insert(
+            "delivered_escalate_ops".to_owned(),
+            encode_id_set(&state.delivered_escalate_ops),
+        );
+    }
     obj.insert(
         "actionable_handles".to_owned(),
         encode_str_slice(&state.awaiting.actionable_handles),
@@ -68,6 +74,17 @@ pub(super) fn encode_watched_thread(state: &WatchedThreadState) -> Value {
     obj.insert(
         "caller_requesters".to_owned(),
         encode_str_slice(&state.awaiting.caller_requesters),
+    );
+    obj.insert(
+        "await_frontier".to_owned(),
+        Value::Array(
+            state
+                .awaiting
+                .await_frontier
+                .iter()
+                .map(|id| Value::from(id.to_string()))
+                .collect(),
+        ),
     );
     Value::from(obj)
 }
@@ -105,12 +122,20 @@ pub(super) fn decode_watched_threads(
             decode_id_set(obj.get("known_active_messages"), "known_active_messages")?;
         let retracted_messages =
             decode_id_set(obj.get("retracted_messages"), "retracted_messages")?;
+        let delivered_escalate_ops = match obj.get("delivered_escalate_ops") {
+            None => BTreeSet::new(),
+            Some(val) => decode_id_set(Some(val), "delivered_escalate_ops")?,
+        };
         let actionable_handles =
             decode_str_vec(obj.get("actionable_handles"), "actionable_handles")?;
         let caller_actionable = require_bool(obj, "caller_actionable")?;
         let caller_handoffs = decode_handoffs(obj.get("caller_handoffs"))?;
         let caller_tag_ids = decode_id_vec(obj.get("caller_tag_ids"), "caller_tag_ids")?;
         let caller_requesters = decode_str_vec(obj.get("caller_requesters"), "caller_requesters")?;
+        let await_frontier = match obj.get("await_frontier") {
+            None => Vec::new(),
+            Some(val) => decode_id_vec(Some(val), "await_frontier")?,
+        };
         out.insert(
             uid,
             WatchedThreadState {
@@ -121,12 +146,14 @@ pub(super) fn decode_watched_threads(
                 root_retracted,
                 known_active_messages,
                 retracted_messages,
+                delivered_escalate_ops,
                 awaiting: AwaitStateSnapshot {
                     actionable_handles,
                     caller_actionable,
                     caller_handoffs,
                     caller_tag_ids,
                     caller_requesters,
+                    await_frontier,
                 },
             },
         );

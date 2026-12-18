@@ -23,7 +23,7 @@ pub fn resolve_flaw_thread(
     projection.message(target).map(|msg| msg.thread_uid)
 }
 
-pub(super) fn maximal_ids(
+pub fn maximal_ids(
     ancestry: &BoardAncestry,
     ids: impl IntoIterator<Item = EventId>,
 ) -> Vec<EventId> {

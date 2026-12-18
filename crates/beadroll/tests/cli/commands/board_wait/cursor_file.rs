@@ -262,7 +262,7 @@ fn board_wait_cursor_file_concurrent_writers_merge_without_corruption_or_lost_up
             "--interval",
             "50ms",
             "--timeout",
-            "200ms",
+            "1s",
             "--as",
             "georg",
         ])

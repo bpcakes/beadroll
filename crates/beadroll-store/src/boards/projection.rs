@@ -2,9 +2,10 @@ mod codec;
 mod readonly;
 
 pub use readonly::{
-    BoardLockStatus, ColdReplayPolicy, board_lock_status, is_board_pull_fresh,
-    load_board_projection_readonly, load_board_snapshot_readonly,
-    load_board_snapshot_readonly_with_policy, record_hook_pull_attempt,
+    BoardLockStatus, ColdReplayPolicy, board_lock_status, is_board_last_sync_fresh,
+    is_board_pull_fresh, load_board_projection_readonly, load_board_snapshot_readonly,
+    load_board_snapshot_readonly_with_policy, load_board_snapshot_with_anchor_readonly,
+    record_hook_pull_attempt,
 };
 
 use std::collections::BTreeMap;

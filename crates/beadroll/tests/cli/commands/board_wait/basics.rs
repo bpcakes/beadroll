@@ -1,7 +1,8 @@
 use std::path::Path;
 use std::process::Stdio;
+use std::time::Duration;
 
-use beadroll_test_support::{Json, code, parse_json, path_text};
+use beadroll_test_support::{Json, code, parse_json, path_text, within};
 
 use super::{board_dir, init_board, join_board, post_msg, reply_msg};
 
@@ -158,6 +159,9 @@ fn board_wait_single_batch_excludes_existing_and_returns_new_reply() {
     assert_eq!(timed_out.returncode(), 1);
     assert_eq!(code(&timed_out), "TIMEOUT");
 
+    let gate = root.join("wait-seed-gate");
+    let gate_ready = root.join("wait-seed-gate.ready");
+    let gate_go = root.join("wait-seed-gate.go");
     let mut cmd = sandbox
         .cmd([
             "board",
@@ -177,6 +181,10 @@ fn board_wait_single_batch_excludes_existing_and_returns_new_reply() {
         ])
         .cwd(&env.work)
         .env("BEAD_HOME", &env.home)
+        .env(
+            "BEAD_FAILPOINTS",
+            format!("wait.after-initial-seed=pause-until({})", path_text(&gate)),
+        )
         .command();
     let child = cmd
         .stdin(Stdio::null())
@@ -185,8 +193,10 @@ fn board_wait_single_batch_excludes_existing_and_returns_new_reply() {
         .spawn()
         .unwrap();
 
+    within(Duration::from_secs(5), || gate_ready.exists());
     let reply = reply_msg(&env.work, &env.home, "alpha", &tid, "follow-up", "bob");
     let reply_id = reply["id"].as_str().unwrap();
+    std::fs::write(&gate_go, b"").unwrap();
 
     let output = child.wait_with_output().unwrap();
     assert!(

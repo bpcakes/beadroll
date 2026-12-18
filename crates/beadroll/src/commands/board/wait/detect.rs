@@ -4,17 +4,19 @@ mod invalidation;
 mod seed;
 
 use beadroll_core::board::{
-    AwaitAnswerKind, BoardAncestry, BoardCaller, BoardCursor, BoardProjection, BoardThread,
-    Digest128, InboxPriority, ThreadStatus, ValidatedCoverage,
+    AwaitAnswerKind, BoardCaller, BoardProjection, BoardThread, Digest128, InboxPriority,
+    ThreadStatus, ValidatedCoverage,
 };
 use beadroll_core::id::EventId;
+use beadroll_git::Env;
 
-pub(super) use advance::apply_watch_advance;
-pub(super) use seed::seed_board_watch_state;
+pub(super) use advance::{apply_watch_advance, apply_watch_advance_monotonic};
+pub(super) use seed::{SeedBoardInput, seed_board_watch_state};
 
 use super::cursor_codec::{
     AwaitStateSnapshot, BoardKey, BoardWatchState, WaitFilter, WatchedThreadState,
 };
+use crate::commands::Failure;
 use crate::commands::board::StreamMode;
 
 #[derive(Clone, Debug)]
@@ -114,6 +116,7 @@ pub(super) enum WatchAdvance {
     Escalate {
         thread_uid: EventId,
         op_delivery: Option<(EventId, Digest128)>,
+        compound_escalate_op: Option<EventId>,
         kind: String,
         kind_winner_id: Option<EventId>,
         initial_thread_state: Option<WatchedThreadState>,
@@ -128,12 +131,14 @@ pub(super) enum WatchAdvance {
         thread_uid: EventId,
         msg_uid: EventId,
         is_root: bool,
+        op_uid: Option<EventId>,
     },
     Restore {
         thread_uid: EventId,
         msg_uid: EventId,
         is_root: bool,
         ancestry_digest: Digest128,
+        op_uid: Option<EventId>,
     },
 }
 
@@ -145,6 +150,7 @@ pub(super) struct CollectBoardInput<'a> {
     pub(super) current_project: Option<&'a str>,
     pub(super) filter: &'a WaitFilter,
     pub(super) stream_mode: StreamMode,
+    pub(super) git_env: &'a Env,
 }
 
 pub(super) struct CollectedBoard {
@@ -176,7 +182,8 @@ pub(super) fn thread_matches_filter(
 pub(super) fn collect_board_events(
     input: &CollectBoardInput<'_>,
     state: &BoardWatchState,
-) -> CollectedBoard {
+) -> Result<CollectedBoard, Failure> {
+    input.git_env.check().map_err(beadroll_store::Error::from)?;
     let ancestry = input.projection.ancestry();
     let coverage = ValidatedCoverage::validate_with_projection(&state.cursor, input.projection);
     let mut out = CollectedBoard {
@@ -184,29 +191,14 @@ pub(super) fn collect_board_events(
         silent_tracks: Vec::new(),
         owned_active_sync: Vec::new(),
     };
-    for thread in input.projection.threads().values() {
+    for (idx, thread) in input.projection.threads().values().enumerate() {
+        if idx % 32 == 0 {
+            input.git_env.check().map_err(beadroll_store::Error::from)?;
+        }
         if !thread_matches_filter(input.filter, &state.key, thread) {
             continue;
         }
         diff::collect_thread_events(input, state, &coverage, ancestry, thread, &mut out);
     }
-    out
-}
-
-pub(super) fn is_event_unseen(
-    cursor: &BoardCursor,
-    coverage: &ValidatedCoverage,
-    ancestry: &BoardAncestry,
-    thread_uid: EventId,
-    event_id: EventId,
-) -> bool {
-    if cursor.unassigned_unknown.contains(&event_id) {
-        return true;
-    }
-    if cursor.threads.get(&thread_uid).is_some_and(|tc| {
-        tc.deferred_retracted.contains(&event_id) || tc.deferred_unknown.contains(&event_id)
-    }) {
-        return true;
-    }
-    !coverage.covers(ancestry, thread_uid, event_id)
+    Ok(out)
 }

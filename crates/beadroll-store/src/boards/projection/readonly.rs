@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use beadroll_core::board::{BoardJournal, BoardProjection};
-use beadroll_core::id::ReplicaId;
+use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::time::parse_timestamp_nanos;
 use beadroll_git::IoError;
 use rustix::fs::{AtFlags, Mode, OFlags, openat};
@@ -47,10 +47,20 @@ pub fn board_lock_status(store: &BoardStore) -> BoardLockStatus {
     BoardLockStatus::Available
 }
 
-fn is_timestamp_fresh(ts_ns: i128, now_ns: i128, throttle: Duration) -> bool {
+fn timestamp_fresh_remaining(ts_ns: i128, now_ns: i128, throttle: Duration) -> Option<Duration> {
     let throttle_ns = i128::try_from(throttle.as_nanos()).unwrap_or(i128::MAX);
     // Clock-backward safe: treat future-dated timestamps (ts_ns > now_ns) as stale.
-    ts_ns <= now_ns && now_ns.saturating_sub(ts_ns) < throttle_ns
+    if ts_ns <= now_ns && now_ns.saturating_sub(ts_ns) < throttle_ns {
+        let rem_ns = (throttle_ns - now_ns.saturating_sub(ts_ns)) as u128;
+        return Some(Duration::from_nanos(
+            u64::try_from(rem_ns).unwrap_or(u64::MAX),
+        ));
+    }
+    None
+}
+
+fn is_timestamp_fresh(ts_ns: i128, now_ns: i128, throttle: Duration) -> bool {
+    timestamp_fresh_remaining(ts_ns, now_ns, throttle).is_some()
 }
 
 fn read_hook_pull_attempt_ns(store_dir: &Path) -> Option<i128> {
@@ -72,14 +82,23 @@ fn read_hook_pull_attempt_ns(store_dir: &Path) -> Option<i128> {
     text.trim().parse::<i128>().ok()
 }
 
+/// Check whether `meta.json.last_sync` is within `throttle` of `now_ns` (clock-backward safe),
+/// returning the remaining freshness duration when fresh.
+pub fn is_board_last_sync_fresh(
+    store_dir: &Path,
+    now_ns: i128,
+    throttle: Duration,
+) -> Option<Duration> {
+    let meta = BoardMeta::read(store_dir).ok()?;
+    let last_sync = meta.last_sync.as_deref()?;
+    let last_ns = parse_timestamp_nanos(last_sync)?;
+    timestamp_fresh_remaining(last_ns, now_ns, throttle)
+}
+
 /// Check whether either `meta.json.last_sync` or the disposable `hook-pull-attempt` stamp is
 /// within `throttle` of `now_ns` (clock-backward safe).
 pub fn is_board_pull_fresh(store_dir: &Path, now_ns: i128, throttle: Duration) -> bool {
-    if let Ok(meta) = BoardMeta::read(store_dir)
-        && let Some(last_sync) = meta.last_sync.as_deref()
-        && let Some(last_ns) = parse_timestamp_nanos(last_sync)
-        && is_timestamp_fresh(last_ns, now_ns, throttle)
-    {
+    if is_board_last_sync_fresh(store_dir, now_ns, throttle).is_some() {
         return true;
     }
     read_hook_pull_attempt_ns(store_dir)
@@ -148,13 +167,22 @@ fn read_snapshot_once(
     Ok(Some(projection))
 }
 
-/// Load a board projection strictly read-only together with the exact verified `BoardBinding`
-/// observed consistently across the snapshot load. With [`ColdReplayPolicy::CacheOnly`], returns
-/// `Ok(None)` immediately on a cache miss instead of replaying segments.
-pub fn load_board_snapshot_readonly_with_policy(
+fn read_snapshot_with_anchor_once(
     store: &BoardStore,
-    cold_replay: ColdReplayPolicy,
-) -> Result<Option<(BoardBinding, BoardProjection)>, Error> {
+    anchor: EventId,
+) -> Result<(BoardProjection, BoardProjection), Error> {
+    let ws = store.workspace();
+    let events = pin_board_events(ws)?;
+    let mut journal = BoardJournal::new();
+    let (full, _) = replay_segments_into(ws, &events, &mut journal)?;
+    let at_anchor = journal.replay_up_to(anchor);
+    Ok((full, at_anchor))
+}
+
+fn load_readonly_consistent<T>(
+    store: &BoardStore,
+    mut read_once: impl FnMut(&BoardStore) -> Result<Option<T>, Error>,
+) -> Result<Option<(BoardBinding, T)>, Error> {
     let ws = store.workspace();
     let max_attempts = READONLY_RETRY_DELAYS_MS.len() + 1;
     let mut last_saw_unfinished_rekey = false;
@@ -174,7 +202,7 @@ pub fn load_board_snapshot_readonly_with_policy(
             break;
         }
 
-        let snapshot = read_snapshot_once(store, cold_replay);
+        let snapshot = read_once(store);
         let after = store.read_verified_binding()?;
         let rekey_after = active_committed_rekey_exists(store.dir(), after.replica)?;
         let binding_changed =
@@ -182,9 +210,9 @@ pub fn load_board_snapshot_readonly_with_policy(
         last_saw_unfinished_rekey = rekey_after;
 
         match snapshot {
-            Ok(Some(projection)) if !binding_changed && !rekey_after => {
+            Ok(Some(value)) if !binding_changed && !rekey_after => {
                 ws.settings.git.check()?;
-                return Ok(Some((after, projection)));
+                return Ok(Some((after, value)));
             }
             Ok(None) if !binding_changed && !rekey_after => {
                 ws.settings.git.check()?;
@@ -214,6 +242,34 @@ pub fn load_board_snapshot_readonly_with_policy(
         "board {} changed binding epoch during read-only projection load; retry",
         store.dir().display()
     )))
+}
+
+/// Load a board projection strictly read-only together with the exact verified `BoardBinding`
+/// observed consistently across the snapshot load. With [`ColdReplayPolicy::CacheOnly`], returns
+/// `Ok(None)` immediately on a cache miss instead of replaying segments.
+pub fn load_board_snapshot_readonly_with_policy(
+    store: &BoardStore,
+    cold_replay: ColdReplayPolicy,
+) -> Result<Option<(BoardBinding, BoardProjection)>, Error> {
+    load_readonly_consistent(store, |s| read_snapshot_once(s, cold_replay))
+}
+
+/// Load both the current board projection and the exact causal-prefix projection at `anchor`
+/// from one binding-epoch-verified read-only replay of the local board segments.
+pub fn load_board_snapshot_with_anchor_readonly(
+    store: &BoardStore,
+    anchor: EventId,
+) -> Result<(BoardBinding, BoardProjection, BoardProjection), Error> {
+    let (binding, (full, at_anchor)) = load_readonly_consistent(store, |s| {
+        read_snapshot_with_anchor_once(s, anchor).map(Some)
+    })?
+    .ok_or_else(|| {
+        Error::Config(format!(
+            "board {} anchor snapshot could not be loaded",
+            store.dir().display()
+        ))
+    })?;
+    Ok((binding, full, at_anchor))
 }
 
 /// Load a board projection strictly read-only together with the exact verified `BoardBinding`

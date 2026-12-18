@@ -287,12 +287,14 @@ pub(crate) fn select_boards(
     }
 }
 
-pub(crate) fn derive_identity(
+pub(crate) fn derive_identity_with_deadline(
     ctx: &BoardContext,
-    selected: &SelectedBoard,
+    board_handle: Option<&str>,
+    machine_handle: Option<&str>,
     store_replica: ReplicaId,
     as_handle: Option<&OsStr>,
     mode: BoardIdentityMode,
+    overall_deadline: Deadline,
 ) -> Result<BoardIdentity, Failure> {
     let ppid = ctx.parent_pid;
     let lookup = |env: &beadroll_git::Env| nearest_harness_in_env(ppid, env, &run_ps_in_env);
@@ -302,12 +304,14 @@ pub(crate) fn derive_identity(
         mode,
         terminal: ctx.terminal,
         harness_probe: HarnessProbe::Allow,
-        board_handle: selected.entry.handle.as_deref(),
-        machine_handle: selected.machine_handle.as_deref(),
+        board_handle,
+        machine_handle,
         store_replica,
         explicit_project: None,
     };
-    let deadline = Deadline::after(IDENTITY_PROBE_TIMEOUT).min(ctx.detached.git.deadline());
+    let deadline = Deadline::after(IDENTITY_PROBE_TIMEOUT)
+        .min(ctx.detached.git.deadline())
+        .min(overall_deadline);
     let identity = derive_board_actor(
         &ctx.original,
         options,
@@ -316,6 +320,24 @@ pub(crate) fn derive_identity(
         &lookup,
     )?;
     Ok(identity)
+}
+
+pub(crate) fn derive_identity(
+    ctx: &BoardContext,
+    selected: &SelectedBoard,
+    store_replica: ReplicaId,
+    as_handle: Option<&OsStr>,
+    mode: BoardIdentityMode,
+) -> Result<BoardIdentity, Failure> {
+    derive_identity_with_deadline(
+        ctx,
+        selected.entry.handle.as_deref(),
+        selected.machine_handle.as_deref(),
+        store_replica,
+        as_handle,
+        mode,
+        Deadline::Never,
+    )
 }
 
 fn redact_prime_failure(alias: &str, err: beadroll_sync::Error) -> Failure {

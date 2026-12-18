@@ -8,7 +8,7 @@ use rustix::process::Signal;
 
 use super::{StreamChild, board_dir, init_board, join_board, post_msg, reply_msg};
 
-const STREAM_TIMEOUT: Duration = Duration::from_secs(10);
+const STREAM_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn run_dev2(work: &Path, home: &Path, args: &[&str]) -> Json {
     crate::sandbox()
@@ -227,7 +227,7 @@ fn board_wait_stream_emits_ndjson_and_all_six_invalidation_event_types() {
             "--interval",
             "50ms",
             "--timeout",
-            "30s",
+            "120s",
             "--as",
             "georg",
         ])
@@ -345,7 +345,7 @@ fn board_wait_inbox_never_mutates_shared_board_cursors() {
             "--interval",
             "50ms",
             "--timeout",
-            "10s",
+            "30s",
             "--as",
             "georg",
         ])

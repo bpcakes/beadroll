@@ -28,10 +28,13 @@ use super::manifest::is_valid_board_handle;
 use super::state::{BoardProjection, BoardThread};
 use crate::id::EventId;
 
-pub use baseline::{ValidatedCoverage, resolve_flaw_thread};
+pub use baseline::{ValidatedCoverage, maximal_ids, resolve_flaw_thread};
 pub use codec::CursorError;
 pub use commit::{BoardInboxDelta, DeliveryCaps, ThreadDeliveryDelta};
-pub use inbox::{plan_board_inbox, plan_multi_board_inbox};
+pub use inbox::{
+    AwaitKindTag, classify_standalone_await_tag, is_unseen_event, message_priority,
+    plan_board_inbox, plan_multi_board_inbox,
+};
 
 pub const BOARD_CURSOR_VERSION: u64 = 1;
 pub const BASELINE_WINDOW_MS: u64 = 24 * 60 * 60 * 1_000;
@@ -380,14 +383,14 @@ pub(super) enum ChannelScope {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ThreadContext {
+pub struct ThreadContext {
     pub(super) awaiting: ThreadAwaitingState,
     pub(super) participation: Participation,
     pub(super) channel_scope: ChannelScope,
 }
 
 impl ThreadContext {
-    pub(super) fn for_thread(
+    pub fn for_thread(
         projection: &BoardProjection,
         thread: &BoardThread,
         caller: &BoardCaller,
@@ -414,6 +417,19 @@ impl ThreadContext {
                 ChannelScope::Other
             },
         }
+    }
+
+    pub const fn thread_priority(self) -> InboxPriority {
+        if matches!(self.awaiting, ThreadAwaitingState::AwaitingCaller) {
+            return InboxPriority::AwaitingYou;
+        }
+        if matches!(self.participation, Participation::Participated) {
+            return InboxPriority::Participated;
+        }
+        if matches!(self.channel_scope, ChannelScope::CurrentProject) {
+            return InboxPriority::ProjectChannel;
+        }
+        InboxPriority::Elsewhere
     }
 }
 

@@ -3,7 +3,7 @@ mod stream;
 use std::io::{self, Write as _};
 use std::os::fd::{AsFd, BorrowedFd};
 
-pub(crate) use stream::run_stream;
+pub(crate) use stream::{BoundedWarningEmitter, run_stream};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stream {

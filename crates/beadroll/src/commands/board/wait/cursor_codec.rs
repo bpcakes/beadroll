@@ -46,6 +46,18 @@ impl WaitFilter {
             Self::Thread { .. } => "thread",
         }
     }
+    pub(super) fn describe(&self) -> String {
+        match self {
+            Self::All => "all".to_owned(),
+            Self::Inbox => "inbox".to_owned(),
+            Self::Channel(ch) => format!("channel:{ch}"),
+            Self::Thread {
+                store_id,
+                thread_uid,
+                ..
+            } => format!("thread:{store_id}:{thread_uid}"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -55,6 +67,17 @@ pub(super) struct AwaitStateSnapshot {
     pub(super) caller_handoffs: Option<AwaitAnswerKind>,
     pub(super) caller_tag_ids: Vec<EventId>,
     pub(super) caller_requesters: Vec<String>,
+    pub(super) await_frontier: Vec<EventId>,
+}
+
+impl AwaitStateSnapshot {
+    pub(super) fn same_state(&self, other: &Self) -> bool {
+        self.actionable_handles == other.actionable_handles
+            && self.caller_actionable == other.caller_actionable
+            && self.caller_handoffs == other.caller_handoffs
+            && self.caller_tag_ids == other.caller_tag_ids
+            && self.caller_requesters == other.caller_requesters
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +89,7 @@ pub(super) struct WatchedThreadState {
     pub(super) root_retracted: bool,
     pub(super) known_active_messages: BTreeSet<EventId>,
     pub(super) retracted_messages: BTreeSet<EventId>,
+    pub(super) delivered_escalate_ops: BTreeSet<EventId>,
     pub(super) awaiting: AwaitStateSnapshot,
 }
 
