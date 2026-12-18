@@ -203,6 +203,8 @@ impl Claims {
     }
 
     pub(crate) fn keys(&mut self, files: &Arc<[PathBuf]>, lock: LockState, spare: usize) -> Keys {
+        #[cfg(test)]
+        file_keys::reset_helpers();
         if lock == LockState::Unlocked {
             return file_keys::snapshot(files, spare);
         }
@@ -213,8 +215,7 @@ impl Claims {
             return Arc::clone(keys);
         }
         let keys = match &self.keys {
-            None => file_keys::snapshot(files, spare),
-            Some((listed, keys)) => {
+            Some((listed, keys)) if !listed.is_empty() => {
                 let mut before = listed.iter().zip(keys.iter()).peekable();
                 files
                     .iter()
@@ -227,6 +228,7 @@ impl Claims {
                     })
                     .collect()
             }
+            _ => file_keys::snapshot(files, spare),
         };
         self.keys = Some((Arc::clone(files), Arc::clone(&keys)));
         self.written.clear();

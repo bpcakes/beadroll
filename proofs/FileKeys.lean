@@ -100,8 +100,8 @@ def keys (merge : Cache Path Key → List Path → Result Path Key)
   | .unlocked => (c, observe files)
   | .locked =>
     match c.held with
-    | some _ => merge c files
-    | none =>
+    | some (_ :: _, _) => merge c files
+    | none | some ([], _) =>
       let ks := observe files
       (⟨some (files, ks), []⟩, ks)
 
