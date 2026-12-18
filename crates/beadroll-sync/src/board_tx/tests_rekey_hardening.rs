@@ -425,3 +425,57 @@ fn cancellation_during_first_segment_dir_flush_aborts_before_writing_bytes() {
         "pre-write cancellation must leave zero event bytes written"
     );
 }
+
+#[test]
+fn cancellation_at_rekey_before_commit_aborts_without_swapping_binding() {
+    let dir = TestDir::new();
+    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
+    let checkout = init_sha1_checkout(dir.path());
+    let home = dir.path().join("home");
+    let init = init_board(
+        detached_settings(&home, &checkout, None),
+        default_init_req(&remote, &checkout),
+    )
+    .unwrap();
+    let old_rep = init.store.initial_binding().replica;
+    emit_board_event(
+        &init.store,
+        &ActorMeta::named("alice"),
+        BoardWriteMode::Offline,
+        Deadline::Never,
+        |_, _| Ok((open_op("alpha", "offline before cancel"), ())),
+    )
+    .unwrap();
+
+    let gate = Gate::from_path(dir.path().join("rekey-commit-gate"));
+    let cancel = Arc::new(Cancel::new().unwrap());
+    let fp = format!("rekey.before-commit={}", gate.action());
+    let mut settings = (*detached_settings(&home, &checkout, Some(&fp))).clone();
+    settings.git = settings
+        .git
+        .with_deadline(Deadline::Never, Arc::clone(&cancel));
+    let cancel_store = BoardStore::open(
+        Arc::new(settings),
+        init.store.dir_name(),
+        &init.store.initial_binding().generation,
+    )
+    .unwrap();
+
+    let gate_ready = gate.ready();
+    let gate_go = dir.path().join("rekey-commit-gate.go");
+    let cancel_bg = Arc::clone(&cancel);
+    let stopper = std::thread::spawn(move || {
+        wait_until("rekey.before-commit gate", Duration::from_secs(10), || {
+            gate_ready.exists()
+        });
+        cancel_bg.cancel();
+        std::fs::write(&gate_go, b"").unwrap();
+    });
+
+    let err = rekey_board(&cancel_store, ForceMode::Safe, Deadline::Never).unwrap_err();
+    stopper.join().unwrap();
+    assert!(err.interrupted(), "expected Cancelled error, got {err:?}");
+
+    let ws_lock = init.store.lock_ws(Deadline::Never, None).unwrap();
+    assert_eq!(ws_lock.binding().replica, old_rep);
+}

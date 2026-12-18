@@ -44,6 +44,7 @@ pub use projection::{
     load_board_projection_locked, load_board_projection_locked_into,
     load_board_projection_locked_report, load_board_projection_locked_with_journal,
     load_board_projection_readonly, read_board_replica_segments_with_repair_nofollow,
+    read_board_replica_segments_with_repair_nofollow_into,
     read_board_segments_with_repair_nofollow, read_board_segments_with_repair_nofollow_into,
 };
 pub use reattach::{ReattachOutcome, ReattachRebind, ReattachRequest, reattach_retained_store};

@@ -135,16 +135,22 @@ fn archive_foreign_from(
     link: &Link<'_>,
     replica: ReplicaId,
     lower: Bound<&str>,
+    remote_segments: &BTreeMap<String, (&str, &Oid)>,
+    local_blobs: &BTreeMap<String, (Oid, u64)>,
     work: &mut MergeWork<'_>,
 ) -> Result<(), Error> {
     let ws = link.workspace();
     let Some(files) = work.local_by_replica.get(&replica) else {
         return Ok(());
     };
-    // Archive every local segment at or above the divergence cutoff so each generation's archive
-    // forms a complete, gap-free suffix for exact chronological segment-boundary rollback.
     let higher: Vec<(String, String)> = files
         .range::<str, _>((lower, Bound::Unbounded))
+        .filter(|(file, rel)| {
+            !matches!(
+                (remote_segments.get(*file), local_blobs.get(*rel)),
+                (Some(&(_, remote_oid)), Some((local_oid, _))) if local_oid == remote_oid
+            )
+        })
         .map(|(file, rel)| (file.clone(), rel.clone()))
         .collect();
     if higher.is_empty() {
@@ -219,6 +225,7 @@ fn merge_one_segment(
     tip: &Oid,
     binding: &BoardBinding,
     seg: SegmentEntry<'_>,
+    remote_segments: &BTreeMap<String, (&str, &Oid)>,
     local: &BTreeMap<String, (Oid, u64)>,
     work: &mut MergeWork<'_>,
 ) -> Result<(), Error> {
@@ -288,7 +295,14 @@ fn merge_one_segment(
     if replica == binding.replica {
         return Err(Error::JournalFork(OWN_BOARD_FORK.to_owned()));
     }
-    archive_foreign_from(link, replica, Bound::Excluded(file), work)?;
+    archive_foreign_from(
+        link,
+        replica,
+        Bound::Excluded(file),
+        remote_segments,
+        local,
+        work,
+    )?;
     let stamp = work.merge_fork_stamp(ws);
     let archive = fork_archive_path(stamp, &target)?;
     work.acc.progress = MergeProgress::Merged;
@@ -371,7 +385,14 @@ pub(crate) fn merge_board_segments(
             if replica == binding.replica {
                 return Err(Error::JournalFork(OWN_BOARD_FORK.to_owned()));
             }
-            archive_foreign_from(link, replica, Bound::Included(&from_file), &mut work)?;
+            archive_foreign_from(
+                link,
+                replica,
+                Bound::Included(&from_file),
+                &segments,
+                &local,
+                &mut work,
+            )?;
         }
         let mut iter = segments.iter().peekable();
         while let Some((file, &(path, remote_oid))) = iter.next() {
@@ -387,6 +408,7 @@ pub(crate) fn merge_board_segments(
                     remote_oid,
                     remote_has_higher,
                 },
+                &segments,
                 &local,
                 &mut work,
             )?;

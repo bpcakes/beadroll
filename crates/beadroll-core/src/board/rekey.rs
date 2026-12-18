@@ -43,10 +43,6 @@ pub struct BoardRekeyPlan {
 }
 
 impl BoardRekeyPlan {
-    pub fn has_staged_work(&self) -> bool {
-        !self.reemitted_lines.is_empty() || !self.quarantined.is_empty()
-    }
-
     pub fn reemitted_published_count(&self) -> usize {
         self.reemitted
             .iter()
@@ -60,6 +56,7 @@ struct HomeVariant {
     file: String,
     raw: Vec<u8>,
     origin: CandidateOrigin,
+    matches_remote: bool,
 }
 
 struct CandidateEvent {
@@ -84,6 +81,7 @@ pub(super) struct RekeyContext<'a> {
     pub(super) last_new_id: Option<EventId>,
     prev_emitted_old_id: Option<EventId>,
     pub(super) last_new_base_cover: StrictPastClock,
+    rejected_walk_memo: BTreeMap<EventId, (bool, Vec<EventId>)>,
     reemitted_lines: Vec<Vec<u8>>,
     reemitted: Vec<RekeyedEvent>,
     checkpoints: Vec<EventId>,
@@ -129,6 +127,7 @@ pub fn plan_board_rekey(
         last_new_id: None,
         prev_emitted_old_id: None,
         last_new_base_cover: StrictPastClock::default(),
+        rejected_walk_memo: BTreeMap::new(),
         reemitted_lines: Vec::new(),
         reemitted: Vec::new(),
         checkpoints: Vec::new(),
@@ -159,7 +158,7 @@ fn collect_candidates(
     let mut seen_order: Vec<EventId> = Vec::new();
     let mut home_by_id: BTreeMap<EventId, BTreeMap<[u8; 32], HomeVariant>> = BTreeMap::new();
 
-    for line in diff.published_lines.iter().chain(&diff.suffix_lines) {
+    for line in &diff.lines {
         collect_candidate_line(
             line,
             old_replica,
@@ -198,7 +197,7 @@ fn collect_candidates(
         own_deps.insert(id, variant.record.deps.clone());
 
         if in_surviving {
-            if variant.origin == CandidateOrigin::UnpublishedSuffix {
+            if variant.origin == CandidateOrigin::UnpublishedSuffix && !variant.matches_remote {
                 quarantined.push(QuarantinedLine {
                     file: variant.file,
                     event_id: Some(id),
@@ -280,6 +279,7 @@ fn collect_candidate_line(
                 if line.origin == CandidateOrigin::PublishedPrefix {
                     existing.origin = CandidateOrigin::PublishedPrefix;
                 }
+                existing.matches_remote |= line.matches_remote;
                 return;
             }
             entry.insert(
@@ -289,6 +289,7 @@ fn collect_candidate_line(
                     file: line.file.clone(),
                     raw: line.raw.clone(),
                     origin: line.origin,
+                    matches_remote: line.matches_remote,
                 },
             );
         }
@@ -301,6 +302,7 @@ fn walk_own_past(
     own_deps: &BTreeMap<EventId, Box<[EventId]>>,
     surviving: &BoardProjection,
     prev_emitted_old_id: Option<EventId>,
+    rejected_memo: &BTreeMap<EventId, (bool, Vec<EventId>)>,
 ) -> OwnPastWalk {
     let ancestry = surviving.ancestry();
     let mut visited: BTreeSet<EventId> = BTreeSet::new();
@@ -329,6 +331,11 @@ fn walk_own_past(
             direct_surviving.push(id);
             continue;
         }
+        if let Some((memo_reached, memo_surviving)) = rejected_memo.get(&id) {
+            reached_prev |= *memo_reached;
+            direct_surviving.extend(memo_surviving.iter().copied());
+            continue;
+        }
         if let Some(parents) = own_deps.get(&id) {
             for &parent in parents {
                 if visited.insert(parent) {
@@ -345,6 +352,12 @@ fn walk_own_past(
     }
 }
 
+fn memoize_rejected_walk(ctx: &mut RekeyContext<'_>, cand_id: EventId, walk: OwnPastWalk) {
+    let reduced = reduce_maximal_base(ctx.surviving.ancestry(), walk.direct_surviving);
+    ctx.rejected_walk_memo
+        .insert(cand_id, (walk.reached_prev, reduced));
+}
+
 fn emit_candidate(
     cand: CandidateEvent,
     own_deps: &BTreeMap<EventId, Box<[EventId]>>,
@@ -357,24 +370,29 @@ fn emit_candidate(
         own_deps,
         ctx.surviving,
         ctx.prev_emitted_old_id,
+        &ctx.rejected_walk_memo,
     );
     if walk.cyclic {
         quarantine(ctx, cand, "event has a causal dependency cycle".to_owned());
         return;
     }
     if !walk.reached_prev {
+        let cand_id = cand.id;
         quarantine(
             ctx,
             cand,
             "candidate does not causally descend from prior recovered event".to_owned(),
         );
+        memoize_rejected_walk(ctx, cand_id, walk);
         return;
     }
 
     let remapped_op = match remap::remap_op(&cand.op, &walk.direct_surviving, ctx) {
         Ok(op) => op,
         Err(reason) => {
+            let cand_id = cand.id;
             quarantine(ctx, cand, reason);
+            memoize_rejected_walk(ctx, cand_id, walk);
             return;
         }
     };
@@ -382,7 +400,8 @@ fn emit_candidate(
     let ancestry = ctx.surviving.ancestry();
     let uncovered: Vec<EventId> = walk
         .direct_surviving
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|&id| {
             ancestry
                 .get(id)
@@ -401,7 +420,9 @@ fn emit_candidate(
     ) {
         Ok(batch) => batch,
         Err(reason) => {
+            let cand_id = cand.id;
             quarantine(ctx, cand, reason);
+            memoize_rejected_walk(ctx, cand_id, walk);
             return;
         }
     };
@@ -449,6 +470,7 @@ fn record_emitted(cand: CandidateEvent, batch: EncodedRecovered, ctx: &mut Rekey
     }
     ctx.last_new_id = Some(new_id);
     ctx.prev_emitted_old_id = Some(cand.id);
+    ctx.rejected_walk_memo.clear();
 }
 
 fn reduce_maximal_base(ancestry: &BoardAncestry, mut ids: Vec<EventId>) -> Vec<EventId> {
@@ -469,3 +491,5 @@ fn reduce_maximal_base(ancestry: &BoardAncestry, mut ids: Vec<EventId>) -> Vec<E
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_edge;

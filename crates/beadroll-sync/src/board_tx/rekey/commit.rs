@@ -139,6 +139,7 @@ pub(super) fn commit_and_finish_rekey(
     {
         return Err(Error::injected(code, "rekey.before-commit"));
     }
+    ws_lock.workspace().settings.git.check()?;
 
     // Single commit point: atomically swap binding.json. If the post-rename directory flush fails,
     // `ws_lock.binding()` already reflects the committed `new_replica`/`next_epoch`, so we MUST

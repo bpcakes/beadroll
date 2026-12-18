@@ -173,18 +173,20 @@ pub fn read_board_segments_with_repair_nofollow_into(
 }
 
 /// Read and repair all canonical `events/<replica>/NNNNNN.jsonl` board segments for a single
-/// replica using pinned `NOFOLLOW | NONBLOCK` opens, rejecting symlinks and non-regular files.
-pub fn read_board_replica_segments_with_repair_nofollow(
+/// replica into a caller-owned buffer using pinned `NOFOLLOW | NONBLOCK` opens, rejecting symlinks
+/// and non-regular files.
+pub fn read_board_replica_segments_with_repair_nofollow_into(
     ws: &Workspace,
     replica: ReplicaId,
-) -> Result<Vec<SegmentData>, Error> {
+    segments: &mut Vec<SegmentData>,
+) -> Result<(), Error> {
     let Some(events_fd) = open_existing_dir_if_present(&ws.events_dir)? else {
-        return Ok(Vec::new());
+        return Ok(());
     };
     let name = replica.as_str();
     let Some((replica_fd, folder)) = open_existing_subdir_at(&events_fd, &ws.events_dir, name)?
     else {
-        return Ok(Vec::new());
+        return Ok(());
     };
     let mut files = Vec::new();
     for file_name in dir_entry_names_at(&replica_fd, &folder)? {
@@ -213,7 +215,7 @@ pub fn read_board_replica_segments_with_repair_nofollow(
         }
     }
     files.sort_unstable();
-    let mut segments = Vec::with_capacity(files.len());
+    segments.reserve(files.len());
     for file_name in files {
         ws.settings.git.check()?;
         let path = folder.join(&file_name);
@@ -228,6 +230,17 @@ pub fn read_board_replica_segments_with_repair_nofollow(
             bytes,
         });
     }
+    Ok(())
+}
+
+/// Read and repair all canonical `events/<replica>/NNNNNN.jsonl` board segments for a single
+/// replica using pinned `NOFOLLOW | NONBLOCK` opens, rejecting symlinks and non-regular files.
+pub fn read_board_replica_segments_with_repair_nofollow(
+    ws: &Workspace,
+    replica: ReplicaId,
+) -> Result<Vec<SegmentData>, Error> {
+    let mut segments = Vec::new();
+    read_board_replica_segments_with_repair_nofollow_into(ws, replica, &mut segments)?;
     Ok(segments)
 }
 

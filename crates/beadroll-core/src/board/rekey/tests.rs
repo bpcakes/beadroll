@@ -60,6 +60,10 @@ fn diff_classifies_matches_extends_and_diverged_segments() {
     let mut ac = a.clone();
     ac.extend_from_slice(&c);
 
+    let count_origin = |diff: &ReplicaSegmentDiff, origin: CandidateOrigin| {
+        diff.lines.iter().filter(|l| l.origin == origin).count()
+    };
+
     let behind = diff_replica_segments(
         &[SegmentData {
             file: "000001.jsonl".to_owned(),
@@ -74,8 +78,8 @@ fn diff_classifies_matches_extends_and_diverged_segments() {
         behind.relation,
         ReplicaSegmentRelation::MatchesOrBehindRemote
     );
-    assert!(behind.suffix_lines.is_empty());
-    assert_eq!(behind.published_lines.len(), 1);
+    assert_eq!(count_origin(&behind, CandidateOrigin::UnpublishedSuffix), 0);
+    assert_eq!(count_origin(&behind, CandidateOrigin::PublishedPrefix), 1);
 
     let extends = diff_replica_segments(
         &[
@@ -94,8 +98,11 @@ fn diff_classifies_matches_extends_and_diverged_segments() {
         }],
     );
     assert_eq!(extends.relation, ReplicaSegmentRelation::LocalExtendsRemote);
-    assert_eq!(extends.published_lines.len(), 1);
-    assert_eq!(extends.suffix_lines.len(), 2);
+    assert_eq!(count_origin(&extends, CandidateOrigin::PublishedPrefix), 1);
+    assert_eq!(
+        count_origin(&extends, CandidateOrigin::UnpublishedSuffix),
+        2
+    );
     assert_eq!(
         extends.truncate_old,
         vec![OldSegmentTruncate {
@@ -117,9 +124,14 @@ fn diff_classifies_matches_extends_and_diverged_segments() {
         }],
     );
     assert_eq!(diverged.relation, ReplicaSegmentRelation::Diverged);
-    assert_eq!(diverged.published_lines.len(), 1);
-    assert_eq!(diverged.suffix_lines.len(), 1);
-    assert_eq!(diverged.suffix_lines[0].raw, b"{\"b\":2}");
+    assert_eq!(count_origin(&diverged, CandidateOrigin::PublishedPrefix), 1);
+    let div_suffix: Vec<&CandidateLine> = diverged
+        .lines
+        .iter()
+        .filter(|l| l.origin == CandidateOrigin::UnpublishedSuffix)
+        .collect();
+    assert_eq!(div_suffix.len(), 1);
+    assert_eq!(div_suffix[0].raw, b"{\"b\":2}");
     assert_eq!(
         diverged.truncate_old,
         vec![OldSegmentTruncate {

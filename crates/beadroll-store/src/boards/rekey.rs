@@ -14,7 +14,7 @@ use beadroll_core::board::{OldSegmentTruncate, SegmentData};
 use beadroll_core::id::ReplicaId;
 use beadroll_core::published::is_segment_file;
 use beadroll_git::IoError;
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{AtFlags, Mode, OFlags};
 
 pub use manifest::RekeyClearUncertain;
 pub use recover::recover_rekey_locked;
@@ -88,19 +88,26 @@ pub(super) fn create_private_dir_excl(
     let path = parent.join(name);
     rustix::fs::mkdirat(parent_fd, name, Mode::RWXU)
         .map_err(|err| IoError::at(&io::Error::from(err), &path))?;
-    let fd = rustix::fs::openat(
+    let opened = rustix::fs::openat(
         parent_fd,
         name,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )
-    .map_err(|err| IoError::at(&io::Error::from(err), &path))?;
-    let stat = rustix::fs::fstat(&fd).map_err(|err| IoError::at(&io::Error::from(err), &path))?;
-    if (stat.st_mode & 0o777) != 0o700 {
-        rustix::fs::fchmod(&fd, Mode::RWXU)
-            .map_err(|err| IoError::at(&io::Error::from(err), &path))?;
+    .and_then(|fd| {
+        let stat = rustix::fs::fstat(&fd)?;
+        if (stat.st_mode & 0o777) != 0o700 {
+            rustix::fs::fchmod(&fd, Mode::RWXU)?;
+        }
+        Ok(fd)
+    });
+    match opened {
+        Ok(fd) => Ok(fd),
+        Err(err) => {
+            let _ = rustix::fs::unlinkat(parent_fd, name, AtFlags::REMOVEDIR);
+            Err(IoError::at(&io::Error::from(err), &path).into())
+        }
     }
-    Ok(fd)
 }
 
 pub(super) fn write_private_file_at(

@@ -13,7 +13,7 @@ use super::super::rekey::rekey_stage_dir_name;
 use super::{pin_board_events, replay_segments_into, try_read_cache};
 use crate::error::Error;
 
-const READONLY_RETRY_DELAYS_MS: [u64; 5] = [2, 4, 8, 16, 32];
+const READONLY_RETRY_DELAYS_MS: [u64; 7] = [2, 4, 8, 16, 32, 64, 128];
 
 fn active_committed_rekey_exists(store_dir: &Path, replica: ReplicaId) -> Result<bool, Error> {
     let store_fd = open_existing_dir_nofollow(store_dir)?;
@@ -79,7 +79,10 @@ pub fn load_board_projection_readonly(store: &BoardStore) -> Result<BoardProject
         last_saw_unfinished_rekey = rekey_after;
 
         match snapshot {
-            Ok(projection) if !binding_changed && !rekey_after => return Ok(projection),
+            Ok(projection) if !binding_changed && !rekey_after => {
+                ws.settings.git.check()?;
+                return Ok(projection);
+            }
             Ok(_) => {}
             Err(err) if is_not_found_error(&err) => {
                 if !binding_changed && !rekey_after && attempt + 1 >= max_attempts {

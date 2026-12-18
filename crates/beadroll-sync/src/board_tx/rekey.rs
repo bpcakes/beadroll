@@ -12,7 +12,7 @@ use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_git::Deadline;
 use beadroll_store::{
     BoardBinding, BoardStore, BoardTransportLock, BoardWsLock, ForceMode,
-    read_board_replica_segments_with_repair_nofollow, uuid7_at_millis,
+    read_board_replica_segments_with_repair_nofollow_into, uuid7_at_millis,
 };
 
 use crate::board_sync::merge::{BoardMergeAcc, preflight_board_merge};
@@ -67,7 +67,7 @@ pub fn rekey_board(
     // Phase A (outside ws.lock, under transport.lock): fetch fresh tip and read remote segments.
     let fetched = fetch_remote_for_rekey(store, &transport_lock, &binding, force)?;
 
-    // Phase B + C (single ws.lock under transport.lock): read pre-merge history, merge foreign
+    // Phase B + C (single ws.lock under transport.lock): diff own replica, merge foreign
     // replicas, plan against actual post-merge state, stage, commit binding.json, recover, finish.
     let mut merge_acc = BoardMergeAcc::default();
     let mut warnings = Vec::new();
@@ -140,10 +140,12 @@ fn plan_and_merge_foreign_under_ws_lock(
 ) -> Result<PlannedRekey, Error> {
     let old_replica = ws_lock.binding().replica;
     // Install RAII defer guards BEFORE reading so even mid-read errors drop outside ws.lock.
-    let local_old = deferred.hold_any(read_board_replica_segments_with_repair_nofollow(
+    let mut local_old = deferred.hold_any(Vec::<SegmentData>::new());
+    read_board_replica_segments_with_repair_nofollow_into(
         store.workspace(),
         old_replica,
-    )?);
+        &mut local_old,
+    )?;
     let remote_old = fetched
         .remote_segments
         .get(&old_replica)
@@ -165,9 +167,9 @@ fn plan_and_merge_foreign_under_ws_lock(
         &removed_old_set,
     )?;
 
-    // Merge foreign replicas BEFORE reading history and building the surviving projection so Run 1
-    // and any post-`rekey.before-commit` retry read identical post-merge canonical segments plus
-    // fork archives, and a post-commit crash never leaves displaced foreign segments canonical.
+    // Merge foreign replicas BEFORE reading canonical segments and building the surviving
+    // projection so Run 1 and any post-`rekey.before-commit` retry see identical post-merge state,
+    // and a post-commit crash never leaves displaced foreign segments canonical.
     merge_foreign_before_commit(
         store,
         fetched,
@@ -203,7 +205,6 @@ fn plan_and_merge_foreign_under_ws_lock(
     avoid.insert(old_replica);
     avoid.extend(fetched.remote_segments.keys().copied());
     avoid.extend(fetched.remote_replicas.iter().copied());
-    avoid.extend(post_merge.keys().copied());
     let new_replica = mint_board_replica(&avoid)?;
 
     let plan = plan_board_rekey(
