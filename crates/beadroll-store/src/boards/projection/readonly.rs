@@ -12,8 +12,35 @@ use super::super::rekey::rekey_stage_dir_name;
 use super::super::{BoardBinding, BoardStore};
 use super::{pin_board_events, replay_segments_into, try_read_cache};
 use crate::error::Error;
+use crate::fs::{LockedFile, OwnerLock};
+use crate::layout;
 
 const READONLY_RETRY_DELAYS_MS: [u64; 7] = [2, 4, 8, 16, 32, 64, 128];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColdReplayPolicy {
+    Allow,
+    CacheOnly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoardLockStatus {
+    Available,
+    Busy,
+}
+
+/// Non-blocking check of whether `transport.lock` or `lock` (`ws.lock`) is currently held or
+/// inaccessible. Any acquired probe lock is unlocked and closed immediately.
+pub fn board_lock_status(store: &BoardStore) -> BoardLockStatus {
+    for file in [layout::BOARD_TRANSPORT_LOCK, layout::LOCK] {
+        let path = store.dir().join(file);
+        match LockedFile::try_open_existing(&path) {
+            Ok(OwnerLock::Acquired(guard)) => drop(guard),
+            Ok(OwnerLock::Busy | OwnerLock::Missing) | Err(_) => return BoardLockStatus::Busy,
+        }
+    }
+    BoardLockStatus::Available
+}
 
 fn active_committed_rekey_exists(store_dir: &Path, replica: ReplicaId) -> Result<bool, Error> {
     let store_fd = open_existing_dir_nofollow(store_dir)?;
@@ -33,24 +60,32 @@ fn is_not_found_error(err: &Error) -> bool {
     )
 }
 
-fn read_snapshot_once(store: &BoardStore) -> Result<BoardProjection, Error> {
+fn read_snapshot_once(
+    store: &BoardStore,
+    cold_replay: ColdReplayPolicy,
+) -> Result<Option<BoardProjection>, Error> {
     let ws = store.workspace();
     let events = pin_board_events(ws)?;
     if let Some(build) = ws.settings.build.as_deref()
         && let Some(hit) = try_read_cache(store, ws, &events, build)
     {
-        return Ok(hit);
+        return Ok(Some(hit));
+    }
+    if cold_replay == ColdReplayPolicy::CacheOnly {
+        return Ok(None);
     }
     let mut journal = BoardJournal::new();
     let (projection, _) = replay_segments_into(ws, &events, &mut journal)?;
-    Ok(projection)
+    Ok(Some(projection))
 }
 
 /// Load a board projection strictly read-only together with the exact verified `BoardBinding`
-/// observed consistently across the snapshot load.
-pub fn load_board_snapshot_readonly(
+/// observed consistently across the snapshot load. With [`ColdReplayPolicy::CacheOnly`], returns
+/// `Ok(None)` immediately on a cache miss instead of replaying segments.
+pub fn load_board_snapshot_readonly_with_policy(
     store: &BoardStore,
-) -> Result<(BoardBinding, BoardProjection), Error> {
+    cold_replay: ColdReplayPolicy,
+) -> Result<Option<(BoardBinding, BoardProjection)>, Error> {
     let ws = store.workspace();
     let max_attempts = READONLY_RETRY_DELAYS_MS.len() + 1;
     let mut last_saw_unfinished_rekey = false;
@@ -70,7 +105,7 @@ pub fn load_board_snapshot_readonly(
             break;
         }
 
-        let snapshot = read_snapshot_once(store);
+        let snapshot = read_snapshot_once(store, cold_replay);
         let after = store.read_verified_binding()?;
         let rekey_after = active_committed_rekey_exists(store.dir(), after.replica)?;
         let binding_changed =
@@ -78,9 +113,13 @@ pub fn load_board_snapshot_readonly(
         last_saw_unfinished_rekey = rekey_after;
 
         match snapshot {
-            Ok(projection) if !binding_changed && !rekey_after => {
+            Ok(Some(projection)) if !binding_changed && !rekey_after => {
                 ws.settings.git.check()?;
-                return Ok((after, projection));
+                return Ok(Some((after, projection)));
+            }
+            Ok(None) if !binding_changed && !rekey_after => {
+                ws.settings.git.check()?;
+                return Ok(None);
             }
             Ok(_) => {}
             Err(err) if is_not_found_error(&err) => {
@@ -106,6 +145,19 @@ pub fn load_board_snapshot_readonly(
         "board {} changed binding epoch during read-only projection load; retry",
         store.dir().display()
     )))
+}
+
+/// Load a board projection strictly read-only together with the exact verified `BoardBinding`
+/// observed consistently across the snapshot load.
+pub fn load_board_snapshot_readonly(
+    store: &BoardStore,
+) -> Result<(BoardBinding, BoardProjection), Error> {
+    load_board_snapshot_readonly_with_policy(store, ColdReplayPolicy::Allow)?.ok_or_else(|| {
+        Error::Config(format!(
+            "board {} snapshot could not be loaded",
+            store.dir().display()
+        ))
+    })
 }
 
 /// Load a board projection strictly read-only: uses a validated `board-projection` snapshot cache

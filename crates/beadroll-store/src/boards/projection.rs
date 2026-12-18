@@ -1,7 +1,10 @@
 mod codec;
 mod readonly;
 
-pub use readonly::{load_board_projection_readonly, load_board_snapshot_readonly};
+pub use readonly::{
+    BoardLockStatus, ColdReplayPolicy, board_lock_status, load_board_projection_readonly,
+    load_board_snapshot_readonly, load_board_snapshot_readonly_with_policy,
+};
 
 use std::collections::BTreeMap;
 use std::fs::File;

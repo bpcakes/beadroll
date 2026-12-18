@@ -37,7 +37,7 @@ pub(crate) use output::{visible, visible_multiline};
 use paint::Colors;
 use parse::{Globals, Namespace, Page, Parsed};
 use report::{report, warn};
-use spec::{CommandId, FreeCommand, WorkspaceCommand};
+use spec::{BoardCommand, CommandId, FreeCommand, WorkspaceCommand};
 
 use crate::commands::{
     self, Context, Delivered, Failure, Held, Line, Outcome, OutputMode, Publication, Reply, Tone,
@@ -85,7 +85,22 @@ pub(crate) fn main_with(argv: Vec<OsString>) -> ExitCode {
 }
 
 fn run(argv: Vec<OsString>, run_lifetime: RunLifetime) -> u8 {
-    let parsed = parse::parse(&argv);
+    if board::is_hook_invocation(&argv) {
+        return match parse::parse(&argv) {
+            Parsed::Help(page, globals) => run_parsed(Parsed::Help(page, globals), run_lifetime),
+            Parsed::Command(ns, globals)
+                if ns.spec.id == CommandId::BoardSub(BoardCommand::Hook) =>
+            {
+                board::run_hook(&ns, globals, run_lifetime);
+                0
+            }
+            _ => 0,
+        };
+    }
+    run_parsed(parse::parse(&argv), run_lifetime)
+}
+
+fn run_parsed(parsed: Parsed, run_lifetime: RunLifetime) -> u8 {
     let globals = parsed.globals();
     let output = globals.output;
     let colors = colors_for(output, globals.color);
@@ -226,7 +241,15 @@ fn run_command(
                 Err(error) => return Err(error.into()),
             };
             let actor = actor(&settings, globals.actor.as_deref(), ns.spec.id)?;
-            let reply = free::run(command, ns, ws.as_ref(), &actor, &settings, colors.stdout)?;
+            let reply = free::run(
+                command,
+                ns,
+                ws.as_ref(),
+                &actor,
+                globals.actor.as_deref(),
+                &settings,
+                colors.stdout,
+            )?;
             (
                 None,
                 Dispatched {

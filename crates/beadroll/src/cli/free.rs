@@ -1,4 +1,6 @@
-use std::ffi::OsString;
+mod boards;
+
+use std::ffi::{OsStr, OsString};
 
 use beadroll_core::code::Code;
 use beadroll_core::json::{Fields, Int, Value};
@@ -19,6 +21,7 @@ use super::standing::{
 use super::texts::{ONBOARD, OVERVIEW, PRIME_TITLE, prime_lines, prime_text};
 use crate::cli::paint::Color;
 use crate::commands::{Failure, Line, ReadSync, Reply, Tone, sync_for_read};
+use boards::{BoardSummaryEntry, summarize_joined_boards};
 
 struct TextResult {
     key: &'static str,
@@ -53,6 +56,7 @@ struct PrimeResult {
     sync_note: Option<String>,
     renamed: Vec<Rename>,
     forked_journals: Vec<String>,
+    boards: Vec<BoardSummaryEntry>,
 }
 
 impl From<PrimeResult> for Value {
@@ -82,6 +86,7 @@ impl From<PrimeResult> for Value {
             .with_some("sync_note", result.sync_note)
             .with_non_empty("renamed", result.renamed)
             .with_non_empty("forked_journals", result.forked_journals)
+            .with_non_empty("boards", result.boards)
             .into_value()
     }
 }
@@ -91,12 +96,13 @@ pub(crate) fn run(
     ns: &Namespace,
     ws: Option<&Workspace>,
     actor: &Actor,
+    actor_flag: Option<&OsStr>,
     settings: &Settings,
     color_mode: Color,
 ) -> Result<Reply, Failure> {
     match command {
         FreeCommand::Help => help_page(ns.texts("command_name"), settings, color_mode),
-        FreeCommand::Prime => prime(ns, ws, actor, settings),
+        FreeCommand::Prime => prime(ns, ws, actor, actor_flag, settings),
         FreeCommand::Onboard => Ok(text_outcome("onboard", ONBOARD)),
     }
 }
@@ -150,6 +156,7 @@ fn prime(
     ns: &Namespace,
     ws: Option<&Workspace>,
     actor: &Actor,
+    actor_flag: Option<&OsStr>,
     settings: &Settings,
 ) -> Result<Reply, Failure> {
     let mut sync = ws
@@ -199,6 +206,15 @@ fn prime(
     if let Some(warning) = warning {
         context.insert(0, format!("Warning: {warning}."));
     }
+    let joined_boards = summarize_joined_boards(settings, actor_flag);
+    let board_entries = match joined_boards {
+        Some(summary) => {
+            context.push(summary.line);
+            context.push(summary.sandbox_note);
+            summary.entries
+        }
+        None => Vec::new(),
+    };
     let compact = ns.flag("compact");
     let head: Vec<String> = std::iter::once(PRIME_TITLE)
         .chain(context.iter().map(String::as_str))
@@ -218,7 +234,7 @@ fn prime(
         shown.push(Line::new());
         shown.extend(prime_lines(width));
     }
-    let (result, state) = prime_result(text, me.shown(), stands, sync);
+    let (result, state) = prime_result(text, me.shown(), stands, sync, board_entries);
     let outcome = Reply::new(result, shown);
     Ok(match state {
         Some(state) => outcome.answered_from(state),
@@ -231,6 +247,7 @@ fn prime_result(
     actor: String,
     stands: Option<Standing>,
     sync: Option<ReadSync>,
+    boards: Vec<BoardSummaryEntry>,
 ) -> (PrimeResult, Option<beadroll_core::state::State>) {
     let (sync_note, renamed, forked_journals) = match sync {
         Some(s) => (Some(s.note), s.side.renamed, s.side.forked_journals),
@@ -260,6 +277,7 @@ fn prime_result(
                 sync_note,
                 renamed,
                 forked_journals,
+                boards,
             },
             Some(found.state),
         ),
@@ -286,6 +304,7 @@ fn prime_result(
                 sync_note,
                 renamed,
                 forked_journals,
+                boards,
             },
             None,
         ),

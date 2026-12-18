@@ -14,7 +14,7 @@ pub const CLAIMS: &str = "claims";
 
 pub(crate) const PENDING: &str = "pending";
 
-pub(crate) const LOCK: &str = "lock";
+pub const LOCK: &str = "lock";
 
 pub(crate) const HISTORY: &str = "history";
 

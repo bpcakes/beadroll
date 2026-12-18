@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::time::Duration;
 
 use beadroll_core::board::{BoardProjection, InboxLimit};
 use beadroll_git::ObjectFormat;
@@ -295,4 +296,47 @@ pub(crate) struct ReadSnapshot {
 pub(crate) enum PullFallbackNotice {
     Detailed,
     Redacted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BoardAgent {
+    Claude,
+    Codex,
+    Cursor,
+    Antigravity,
+}
+
+impl BoardAgent {
+    pub(crate) const ALL: [Self; 4] = [Self::Claude, Self::Codex, Self::Cursor, Self::Antigravity];
+
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "claude" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
+            "cursor" => Some(Self::Cursor),
+            "antigravity" => Some(Self::Antigravity),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Cursor => "cursor",
+            Self::Antigravity => "antigravity",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OnboardArgs {
+    pub(crate) agent: Option<BoardAgent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HookArgs {
+    pub(crate) agent: BoardAgent,
+    pub(crate) board: Option<String>,
+    pub(crate) timeout: Duration,
 }

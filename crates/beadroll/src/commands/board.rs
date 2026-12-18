@@ -1,8 +1,10 @@
 mod admin;
 mod config;
 mod doctor;
+mod hook;
 mod inbox;
 mod lifecycle;
+mod onboard;
 mod ops;
 mod overview;
 mod queue;
@@ -28,18 +30,20 @@ use beadroll_sync::{BoardPublication, BoardStateValidator, pull_board_with_lock_
 pub(crate) use admin::{init, join, leave, rebind};
 pub(crate) use config::{config, list};
 pub(crate) use doctor::doctor;
+pub(crate) use hook::hook;
 pub(crate) use inbox::inbox;
 pub(crate) use lifecycle::{archive, reopen, resolve, retract};
+pub(crate) use onboard::{BOARD_SANDBOX_HINT, onboard};
 pub(crate) use ops::{rekey, sync, whoami};
 pub(crate) use overview::{channels, prime};
 pub(crate) use queue::pending;
 pub(crate) use read::read;
 pub(crate) use types::{
-    AskAction, AskArgs, BoardScope, BoardSelect, ChannelsArgs, ConfigArgs, DoctorArgs,
-    EscalateArgs, FieldChange, Freshness, InboxAdvance, InboxArgs, InitArgs, JoinArgs, LeaveArgs,
-    LeaveMode, LeaveTarget, ListArgs, ListScope, PendingArgs, PostArgs, PrimeArgs,
-    PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot, ReadTarget, RebindArgs, RekeyArgs,
-    ReplyArgs, RetractAction, RetractArgs, SelectedBoard, SelectedBoards, SkippedBoard,
+    AskAction, AskArgs, BoardAgent, BoardScope, BoardSelect, ChannelsArgs, ConfigArgs, DoctorArgs,
+    EscalateArgs, FieldChange, Freshness, HookArgs, InboxAdvance, InboxArgs, InitArgs, JoinArgs,
+    LeaveArgs, LeaveMode, LeaveTarget, ListArgs, ListScope, OnboardArgs, PendingArgs, PostArgs,
+    PrimeArgs, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot, ReadTarget, RebindArgs,
+    RekeyArgs, ReplyArgs, RetractAction, RetractArgs, SelectedBoard, SelectedBoards, SkippedBoard,
     StatusTransitionArgs, SyncArgs, WhoamiArgs,
 };
 pub(crate) use write::{ask, escalate, post, reply};

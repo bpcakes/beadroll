@@ -1,0 +1,184 @@
+use std::ffi::OsStr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use beadroll_core::board::{InboxLimit, InboxOptions, ThreadStatus, plan_board_inbox};
+use beadroll_core::json::{Fields, Value};
+use beadroll_git::Deadline;
+use beadroll_store::{
+    BoardActorOptions, BoardIdentityMode, BoardRegistry, BoardStore, HarnessProbe, RegistryEntry,
+    Settings, TerminalPresence, boards_root, current_project, derive_board_actor,
+    load_board_cursor_readonly, load_board_projection_readonly,
+};
+
+use crate::cli::env;
+use crate::commands::board::BOARD_SANDBOX_HINT;
+
+const PRIME_PROJECT_TIMEOUT: Duration = Duration::from_secs(2);
+
+pub(super) struct BoardSummaryEntry {
+    alias: String,
+    is_default: bool,
+    counts: Option<BoardCounts>,
+}
+
+struct BoardCounts {
+    pending: usize,
+    unread: usize,
+    open_threads: usize,
+}
+
+pub(super) struct BoardsPrimeSummary {
+    pub(super) line: String,
+    pub(super) sandbox_note: String,
+    pub(super) entries: Vec<BoardSummaryEntry>,
+}
+
+impl From<BoardSummaryEntry> for Value {
+    fn from(entry: BoardSummaryEntry) -> Value {
+        let mut fields = Fields::new()
+            .with("alias", entry.alias)
+            .with("default", entry.is_default)
+            .with("available", entry.counts.is_some());
+        if let Some(counts) = entry.counts {
+            fields = fields
+                .with("pending", counts.pending as i64)
+                .with("unread", counts.unread as i64)
+                .with("open_threads", counts.open_threads as i64);
+        }
+        fields.into_value()
+    }
+}
+
+struct SummaryScan<'a> {
+    settings: &'a Settings,
+    detached: Arc<Settings>,
+    machine_handle: Option<&'a str>,
+    actor_flag: Option<&'a OsStr>,
+    terminal: TerminalPresence,
+    explicit_project: &'a str,
+    deadline: Deadline,
+    now_ms: u64,
+}
+
+/// Produce an offline, strictly lock-free multi-board summary for `bead prime` using
+/// `load_board_projection_readonly`. Returns `None` when no boards are joined so Format 1
+/// `bead prime` output remains byte-for-byte unchanged.
+///
+/// Strict zero-journal-strings invariant: output includes ONLY validated local board aliases,
+/// integer counts, static command pointers, and a static sandbox hint — never journal bodies,
+/// channels, handles, or remote URLs.
+pub(super) fn summarize_joined_boards(
+    settings: &Settings,
+    actor_flag: Option<&OsStr>,
+) -> Option<BoardsPrimeSummary> {
+    let boards_dir = boards_root(settings).ok()?;
+    let meta = std::fs::symlink_metadata(&boards_dir).ok()?;
+    if !meta.file_type().is_dir() {
+        return None;
+    }
+    let registry = BoardRegistry::read(&boards_dir).ok()?;
+    if registry.boards.is_empty() {
+        return None;
+    }
+    let detached = Arc::new(settings.detached().ok()?);
+    let now_ms = u64::try_from(detached.clock.real_ns() / 1_000_000).unwrap_or(0);
+    let deadline = Deadline::after(PRIME_PROJECT_TIMEOUT).min(settings.git.deadline());
+    let project = current_project(settings, deadline);
+    let scan = SummaryScan {
+        settings,
+        detached,
+        machine_handle: registry.handle.as_deref(),
+        actor_flag,
+        terminal: env::terminal_presence(),
+        explicit_project: project.as_deref().unwrap_or(""),
+        deadline,
+        now_ms,
+    };
+
+    let mut entries = Vec::with_capacity(registry.boards.len());
+    let mut parts = Vec::with_capacity(registry.boards.len());
+
+    for (alias, entry) in &registry.boards {
+        let is_default = registry.default.as_deref() == Some(alias.as_str());
+        let counts = read_board_counts(&scan, alias, entry);
+        match &counts {
+            Some(c) => parts.push(format!(
+                "{alias} ({} pending, {} unread)",
+                c.pending, c.unread
+            )),
+            None => parts.push(format!("{alias} (unavailable)")),
+        }
+        entries.push(BoardSummaryEntry {
+            alias: alias.clone(),
+            is_default,
+            counts,
+        });
+    }
+
+    let line = format!(
+        "Boards (offline): {}; run `bead board pending --all-boards`, `bead board inbox --all-boards`, or `bead board prime`.",
+        parts.join(", ")
+    );
+    let sandbox_note = format!("Board sandbox note: {BOARD_SANDBOX_HINT}");
+    Some(BoardsPrimeSummary {
+        line,
+        sandbox_note,
+        entries,
+    })
+}
+
+fn read_board_counts(
+    scan: &SummaryScan<'_>,
+    alias: &str,
+    entry: &RegistryEntry,
+) -> Option<BoardCounts> {
+    let store = BoardStore::open(Arc::clone(&scan.detached), &entry.dir, &entry.generation).ok()?;
+    let binding = store.read_verified_binding().ok()?;
+    let projection = load_board_projection_readonly(&store).ok()?;
+    let options = BoardActorOptions {
+        as_handle: None,
+        actor_flag: scan.actor_flag,
+        mode: BoardIdentityMode::Read,
+        terminal: scan.terminal,
+        harness_probe: HarnessProbe::Skip,
+        board_handle: entry.handle.as_deref(),
+        machine_handle: scan.machine_handle,
+        store_replica: binding.replica,
+        explicit_project: Some(scan.explicit_project),
+    };
+    let identity = derive_board_actor(
+        scan.settings,
+        options,
+        scan.deadline,
+        scan.settings.git.cancellation(),
+        &|_| Ok(None),
+    )
+    .ok()?;
+    let pending = projection.pending_for(&identity.actor.name).len();
+    let open_threads = projection
+        .threads()
+        .iter()
+        .filter(|&(&uid, thread)| {
+            !projection.root_retracted(uid) && thread.status() == ThreadStatus::Open
+        })
+        .count();
+    let cursor =
+        load_board_cursor_readonly(&store, &projection, &identity.caller, scan.now_ms).ok()?;
+    let plan = plan_board_inbox(
+        alias,
+        &projection,
+        &cursor,
+        &identity.caller,
+        identity.project.as_deref(),
+        InboxOptions {
+            limit: InboxLimit::from_cli(1),
+            body_budget_bytes: 0,
+        },
+    );
+    Some(BoardCounts {
+        pending,
+        unread: plan.total_unseen,
+        open_threads,
+    })
+}

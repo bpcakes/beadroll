@@ -1219,6 +1219,8 @@ Commands:
   whoami    show your resolved board handle, caller key, and ownership mode
   doctor    diagnose board store health, clock skew, and detached SSH
             configuration
+  onboard   print hands-off board setup snippets and sandbox hints for coding
+            agents
   pending   list threads currently awaiting your response [alias: queue]
   prime     board workflow, no-secrets reminder, and local standing counts
   inbox     deliver unread board items in causal-prefix order
@@ -1232,6 +1234,7 @@ Commands:
   reopen    reopen a resolved or archived thread
   archive   archive a thread and clear awaiting tags
   retract   retract or restore a board root or reply message
+  hook      bounded read-only agent hook printing a single-line board notice
 
 Options:
   -h, --help  Print help
