@@ -75,6 +75,49 @@ fn push_checkpoint(
     Ok(cp_id)
 }
 
+fn validate_op_targets(projection: &BoardProjection, op: &BoardOp) -> Result<(), Error> {
+    match op {
+        BoardOp::ThreadOpen { .. } | BoardOp::Checkpoint => Ok(()),
+        BoardOp::MessageAdd {
+            thread_uid,
+            reply_to,
+            ..
+        } => {
+            if projection.thread(*thread_uid).is_none() {
+                return Err(Error::Validation(format!(
+                    "board thread {thread_uid} does not exist"
+                )));
+            }
+            if let Some(rt) = reply_to
+                && !projection
+                    .message(*rt)
+                    .is_some_and(|m| m.thread_uid == *thread_uid)
+            {
+                return Err(Error::Validation(format!(
+                    "reply target {rt} does not belong to board thread {thread_uid}"
+                )));
+            }
+            Ok(())
+        }
+        BoardOp::ThreadStatus { thread_uid, .. } | BoardOp::ThreadAwait { thread_uid, .. } => {
+            if projection.thread(*thread_uid).is_none() {
+                return Err(Error::Validation(format!(
+                    "board thread {thread_uid} does not exist"
+                )));
+            }
+            Ok(())
+        }
+        BoardOp::MessageRetract { message_uid, .. } => {
+            if projection.message(*message_uid).is_none() {
+                return Err(Error::Validation(format!(
+                    "board message {message_uid} does not exist"
+                )));
+            }
+            Ok(())
+        }
+    }
+}
+
 /// Build and pre-validate a Format 2 event batch in memory, emitting automatic inert `checkpoint`
 /// events whenever `(placed_frontier ∪ own_predecessor).len() > 1,024`, preserving own-predecessor
 /// linkage and enforcing the 262,144-byte encoded line limit before touching disk.
@@ -86,6 +129,7 @@ pub fn build_board_event_batch(
     mut mint_id: impl FnMut() -> EventId,
 ) -> Result<EncodedBoardBatch, Error> {
     check_own_board_chain(projection, replica)?;
+    validate_op_targets(projection, &op)?;
     let causes = projection.causes_for(replica);
 
     let mut remaining_frontier = causes.frontier;

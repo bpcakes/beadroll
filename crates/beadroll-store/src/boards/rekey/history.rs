@@ -14,6 +14,7 @@ use crate::workspace::Workspace;
 pub struct BoardForkHistoryScan {
     pub replicas: Vec<ReplicaId>,
     pub warnings: Vec<String>,
+    pub unreadable_archives: Vec<String>,
 }
 
 /// Stream bounded lines from `events/<replica>/*.fork-*` regular archives using `NOFOLLOW` and
@@ -28,20 +29,24 @@ pub fn stream_board_fork_history(
         Ok(Some(fd)) => fd,
         Ok(None) => return scan,
         Err(err) => {
-            scan.warnings.push(format!(
+            let msg = format!(
                 "could not open board events directory {} for fork history: {err}",
                 ws.events_dir.display()
-            ));
+            );
+            scan.unreadable_archives.push(msg.clone());
+            scan.warnings.push(msg);
             return scan;
         }
     };
     let replica_names = match dir_entry_names_at(&events_fd, &ws.events_dir) {
         Ok(names) => names,
         Err(err) => {
-            scan.warnings.push(format!(
+            let msg = format!(
                 "could not list board events directory {} for fork history: {err}",
                 ws.events_dir.display()
-            ));
+            );
+            scan.unreadable_archives.push(msg.clone());
+            scan.warnings.push(msg);
             return scan;
         }
     };
@@ -54,9 +59,9 @@ pub fn stream_board_fork_history(
             Ok(Some(pair)) => pair,
             Ok(None) => continue,
             Err(err) => {
-                scan.warnings.push(format!(
-                    "could not inspect fork history for replica {replica}: {err}"
-                ));
+                let msg = format!("could not inspect fork history for replica {replica}: {err}");
+                scan.unreadable_archives.push(msg.clone());
+                scan.warnings.push(msg);
                 continue;
             }
         };
@@ -64,10 +69,12 @@ pub fn stream_board_fork_history(
         let entries = match dir_entry_names_at(&replica_fd, &folder) {
             Ok(entries) => entries,
             Err(err) => {
-                scan.warnings.push(format!(
+                let msg = format!(
                     "could not list fork history directory {}: {err}",
                     folder.display()
-                ));
+                );
+                scan.unreadable_archives.push(msg.clone());
+                scan.warnings.push(msg);
                 continue;
             }
         };
@@ -79,14 +86,20 @@ pub fn stream_board_fork_history(
             let file = match open_pinned_regular_at(&replica_fd, &fname) {
                 Ok(file) => file,
                 Err(err) => {
-                    scan.warnings.push(format!(
-                        "could not read fork archive {}: {err}",
-                        path.display()
-                    ));
+                    let msg = format!("could not read fork archive {}: {err}", path.display());
+                    scan.unreadable_archives.push(msg.clone());
+                    scan.warnings.push(msg);
                     continue;
                 }
             };
-            stream_bounded_lines(file, &path, replica, &mut on_line, &mut scan.warnings);
+            stream_bounded_lines(
+                file,
+                &path,
+                replica,
+                &mut on_line,
+                &mut scan.warnings,
+                &mut scan.unreadable_archives,
+            );
         }
     }
     scan
@@ -98,6 +111,7 @@ fn stream_bounded_lines(
     replica: ReplicaId,
     on_line: &mut impl FnMut(ReplicaId, &[u8]),
     warnings: &mut Vec<String>,
+    unreadable_archives: &mut Vec<String>,
 ) {
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
@@ -109,10 +123,12 @@ fn stream_bounded_lines(
             Ok([]) => break,
             Ok(buf) => buf,
             Err(err) => {
-                warnings.push(format!(
+                let msg = format!(
                     "truncated read while scanning fork archive {}: {err}",
                     path.display()
-                ));
+                );
+                unreadable_archives.push(msg.clone());
+                warnings.push(msg);
                 break;
             }
         };

@@ -1,5 +1,6 @@
 mod history;
 mod manifest;
+mod old_cleanup;
 mod recover;
 
 use std::collections::BTreeSet;
@@ -9,11 +10,11 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
-use beadroll_core::board::OldSegmentTruncate;
+use beadroll_core::board::{OldSegmentTruncate, SegmentData};
 use beadroll_core::id::ReplicaId;
 use beadroll_core::published::is_segment_file;
 use beadroll_git::IoError;
-use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+use rustix::fs::{Mode, OFlags};
 
 pub use history::{BoardForkHistoryScan, stream_board_fork_history};
 pub use manifest::RekeyClearUncertain;
@@ -22,17 +23,18 @@ pub use recover::recover_rekey_locked;
 use super::BoardWsLock;
 use super::io::{
     PreparedBoardFile, dir_entry_names_at, open_existing_dir_if_present,
-    open_existing_dir_nofollow, open_existing_subdir_at, open_pinned_regular_at,
+    open_existing_dir_nofollow, open_pinned_regular_at,
 };
 use crate::error::Error;
-use crate::failpoint::{Failpoints, Fired};
+use crate::failpoint::Failpoints;
 use crate::fs::flush_dir;
 use crate::layout;
 use manifest::{
-    MAX_ARCHIVE_NAME_BYTES, MAX_REKEY_MANIFEST_BYTES, REKEY_MANIFEST_FILE, REKEY_QUARANTINE_DIR,
-    REKEY_SEGMENTS_DIR, RekeyManifest, RemoveOldSpec, StagedFileDigest, TruncateOldSpec,
-    sha256_hex,
+    MAX_ARCHIVE_NAME_BYTES, MAX_REKEY_MANIFEST_BYTES, REKEY_MANIFEST_FILE, REKEY_OLD_SEGMENTS_DIR,
+    REKEY_QUARANTINE_DIR, REKEY_SEGMENTS_DIR, RekeyManifest, RemoveOldSpec, StagedFileDigest,
+    TruncateOldSpec, sha256_hex,
 };
+use old_cleanup::remove_stage_dir_nofollow;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StagedQuarantineFile {
@@ -47,6 +49,7 @@ pub struct RekeyStageSpec<'a> {
     pub archive_stamp: i128,
     pub clear_uncertain_push: RekeyClearUncertain,
     pub reemitted_lines: &'a [Vec<u8>],
+    pub install_old: &'a [SegmentData],
     pub quarantine: &'a [StagedQuarantineFile],
     pub truncate_old: &'a [OldSegmentTruncate],
     pub remove_old: &'a [String],
@@ -149,7 +152,7 @@ fn chunk_lines_for_segments(lines: &[Vec<u8>], rotate_bytes: i128) -> Vec<(Strin
     chunks
 }
 
-fn bounded_archive_base(source_file: &str, stamp_text: &str, suffix: &str) -> String {
+pub fn bounded_board_archive_base(source_file: &str, stamp_text: &str, suffix: &str) -> String {
     // Leave 21 bytes headroom for `-<u64>` disambiguation within POSIX NAME_MAX (255).
     const MAX_BASE_BYTES: usize = MAX_ARCHIVE_NAME_BYTES - 21;
     let preferred = format!("{source_file}.fork-{stamp_text}{suffix}");
@@ -194,6 +197,7 @@ pub fn stage_rekey_locked(
         ));
     }
     let needs_stage = !spec.reemitted_lines.is_empty()
+        || !spec.install_old.is_empty()
         || !spec.quarantine.is_empty()
         || !spec.truncate_old.is_empty()
         || !spec.remove_old.is_empty()
@@ -258,7 +262,7 @@ fn build_old_cleanup_specs(
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)
             .map_err(|err| IoError::at(&err, &path))?;
-        let base = bounded_archive_base(file_name, stamp_text, "");
+        let base = bounded_board_archive_base(file_name, stamp_text, "");
         let archive_name = allocate_unique_name(used_old_names, &base)?;
         remove_specs.push(RemoveOldSpec {
             file: file_name.clone(),
@@ -298,7 +302,7 @@ fn build_old_cleanup_specs(
                 bytes.len()
             )));
         }
-        let base = bounded_archive_base(&trunc.file, stamp_text, "");
+        let base = bounded_board_archive_base(&trunc.file, stamp_text, "");
         let archive_name = allocate_unique_name(used_old_names, &base)?;
         trunc_specs.push(TruncateOldSpec {
             file: trunc.file.clone(),
@@ -311,6 +315,42 @@ fn build_old_cleanup_specs(
     }
 
     Ok((trunc_specs, remove_specs))
+}
+
+fn stage_install_old_segments(
+    stage_fd: &OwnedFd,
+    stage_dir: &Path,
+    install_old: &[SegmentData],
+    failpoints: &Failpoints,
+) -> Result<Vec<StagedFileDigest>, Error> {
+    if install_old.is_empty() {
+        return Ok(Vec::new());
+    }
+    let old_segs_dir = stage_dir.join(REKEY_OLD_SEGMENTS_DIR);
+    let old_segs_fd = create_private_dir_excl(stage_fd, stage_dir, REKEY_OLD_SEGMENTS_DIR)?;
+    let mut digests = Vec::with_capacity(install_old.len());
+    for seg in install_old {
+        if !is_segment_file(&seg.file) || seg.file.len() > MAX_ARCHIVE_NAME_BYTES {
+            return Err(Error::Config(format!(
+                "invalid rekey old-replica segment filename {:?}",
+                seg.file
+            )));
+        }
+        write_private_file_at(
+            &old_segs_fd,
+            &old_segs_dir,
+            &seg.file,
+            &seg.bytes,
+            failpoints,
+        )?;
+        digests.push(StagedFileDigest {
+            file: seg.file.clone(),
+            len: seg.bytes.len() as u64,
+            sha256: sha256_hex(&seg.bytes),
+        });
+    }
+    flush_dir(&old_segs_dir, Some(&old_segs_fd), &old_segs_dir, failpoints)?;
+    Ok(digests)
 }
 
 fn populate_stage_dir(
@@ -348,6 +388,9 @@ fn populate_stage_dir(
         flush_dir(&segs_dir, Some(&segs_fd), &segs_dir, failpoints)?;
     }
 
+    let install_old_digests =
+        stage_install_old_segments(stage_fd, stage_dir, spec.install_old, failpoints)?;
+
     let stamp_text = spec.archive_stamp.to_string();
     let (truncate_old, remove_old) =
         build_old_cleanup_specs(ws_lock, spec, &stamp_text, &mut used_old_names)?;
@@ -363,7 +406,8 @@ fn populate_stage_dir(
                     item.source_segment
                 )));
             }
-            let base = bounded_archive_base(&item.source_segment, &stamp_text, "-quarantined");
+            let base =
+                bounded_board_archive_base(&item.source_segment, &stamp_text, "-quarantined");
             let file_name = allocate_unique_name(&mut used_old_names, &base)?;
             write_private_file_at(&q_fd, &q_dir, &file_name, &item.bytes, failpoints)?;
             quarantine_digests.push(StagedFileDigest {
@@ -381,6 +425,7 @@ fn populate_stage_dir(
         binding_epoch: spec.next_binding_epoch,
         clear_uncertain_push: spec.clear_uncertain_push,
         segments: segment_digests,
+        install_old: install_old_digests,
         quarantine: quarantine_digests,
         truncate_old,
         remove_old,
@@ -397,61 +442,4 @@ fn populate_stage_dir(
     let committed = prepared.commit_rename(failpoints)?;
     committed.flush(failpoints)?;
     flush_dir(stage_dir, Some(stage_fd), &manifest_path, failpoints)
-}
-
-pub(super) fn remove_stage_dir_nofollow(
-    parent_fd: &OwnedFd,
-    parent: &Path,
-    name: &str,
-    failpoints: &Failpoints,
-) -> Result<(), Error> {
-    let stage_path = parent.join(name);
-    let Some((stage_fd, _)) = open_existing_subdir_at(parent_fd, parent, name)? else {
-        return Ok(());
-    };
-    remove_dir_contents_nofollow(&stage_fd, &stage_path, 0)?;
-    drop(stage_fd);
-    if let Some(Fired::Error(_)) = failpoints.hit("rekey.mid-cleanup") {
-        return Err(Error::io_message(
-            "injected failure at failpoint rekey.mid-cleanup".to_owned(),
-        ));
-    }
-    rustix::fs::unlinkat(parent_fd, name, AtFlags::REMOVEDIR)
-        .map_err(|err| IoError::at(&io::Error::from(err), &stage_path).into())
-}
-
-fn remove_dir_contents_nofollow(dir_fd: &OwnedFd, dir_path: &Path, depth: u8) -> Result<(), Error> {
-    if depth > 4 {
-        return Err(Error::io_message(format!(
-            "rekey staging directory nested too deeply: {}",
-            dir_path.display()
-        )));
-    }
-    for entry in dir_entry_names_at(dir_fd, dir_path)? {
-        let entry_path = dir_path.join(&entry);
-        let stat = rustix::fs::statat(dir_fd, &entry, AtFlags::SYMLINK_NOFOLLOW)
-            .map_err(|err| IoError::at(&io::Error::from(err), &entry_path))?;
-        match FileType::from_raw_mode(stat.st_mode) {
-            FileType::Directory => {
-                if let Some((sub_fd, sub_path)) = open_existing_subdir_at(dir_fd, dir_path, &entry)?
-                {
-                    remove_dir_contents_nofollow(&sub_fd, &sub_path, depth + 1)?;
-                    drop(sub_fd);
-                    rustix::fs::unlinkat(dir_fd, &entry, AtFlags::REMOVEDIR)
-                        .map_err(|err| IoError::at(&io::Error::from(err), &entry_path))?;
-                }
-            }
-            FileType::RegularFile => {
-                rustix::fs::unlinkat(dir_fd, &entry, AtFlags::empty())
-                    .map_err(|err| IoError::at(&io::Error::from(err), &entry_path))?;
-            }
-            _ => {
-                return Err(Error::io_message(format!(
-                    "refusing to remove non-regular entry in rekey staging directory: {}",
-                    entry_path.display()
-                )));
-            }
-        }
-    }
-    Ok(())
 }

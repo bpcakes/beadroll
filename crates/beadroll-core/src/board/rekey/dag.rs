@@ -6,24 +6,28 @@ use super::super::state::BoardProjection;
 use super::QuarantinedLine;
 use super::chain::SettledCandidate;
 use super::history::BoardHistoricalGraph;
+use super::viability::{NodeViability, compute_candidate_viability};
 use crate::id::EventId;
 
 pub(super) fn select_causal_chain(
     mut candidates: Vec<SettledCandidate>,
     surviving: &BoardProjection,
     history: &mut BoardHistoricalGraph,
+    cyclic: &BTreeSet<EventId>,
     quarantined: &mut Vec<QuarantinedLine>,
 ) -> Vec<SettledCandidate> {
     if candidates.len() <= 1 || is_strictly_linear(&candidates, history) {
         return candidates;
     }
 
-    // Broken own chain: build a transitive-reduced candidate DAG (stopping BFS at immediate
-    // candidate predecessors to stay O(m) in memory), score only target-viable nodes so dead
-    // branches never beat valid operations, and quarantine concurrent off-chain branches.
-    let dag = build_candidate_dag(&candidates, history);
+    // Broken own chain: build an O(V + E) connector-retaining induced subgraph (never collapsing
+    // shared checkpoints into quadratic candidate-to-candidate edges), score only target-viable
+    // nodes whose candidate targets are actually emitted on the selected predecessor chain, and
+    // quarantine concurrent off-chain branches.
+    let dag = build_connector_dag(&candidates, history, cyclic);
     let viable = compute_candidate_viability(&candidates, &dag, surviving, history);
-    let chosen_indices = longest_chain_indices(&candidates, &dag, &viable, history);
+    let target_refs = compute_target_refs(&candidates, &dag, &viable);
+    let chosen_indices = longest_chain_indices(&candidates, &dag, &viable, &target_refs);
     let chosen_set: BTreeSet<usize> = chosen_indices.iter().copied().collect();
 
     let mut slots: Vec<Option<SettledCandidate>> = candidates.drain(..).map(Some).collect();
@@ -47,195 +51,202 @@ pub(super) fn select_causal_chain(
         .collect()
 }
 
+/// O(H + N) linear-chain check: uses direct dep O(1) lookup first and incremental `known_past`
+/// pruning so every historical node is expanded at most once across all consecutive pairs.
 fn is_strictly_linear(candidates: &[SettledCandidate], history: &mut BoardHistoricalGraph) -> bool {
-    (1..candidates.len()).all(|idx| history.reaches(candidates[idx].id, candidates[idx - 1].id))
-}
-
-struct CandidateDag {
-    index_of: BTreeMap<EventId, usize>,
-    parents: Vec<Vec<usize>>,
-    topo: Vec<usize>,
-}
-
-fn build_candidate_dag(
-    candidates: &[SettledCandidate],
-    history: &mut BoardHistoricalGraph,
-) -> CandidateDag {
-    let n = candidates.len();
-    let index_of: BTreeMap<EventId, usize> = candidates
-        .iter()
-        .enumerate()
-        .map(|(idx, cand)| (cand.id, idx))
-        .collect();
-    let mut parents: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut indegree: Vec<usize> = vec![0; n];
-
-    for (j, cand_j) in candidates.iter().enumerate() {
-        let mut visited = BTreeSet::new();
-        let mut queue = VecDeque::new();
-        for &dep in &cand_j.deps {
-            if visited.insert(dep) {
+    history.ensure_settled();
+    let mut known_past: BTreeSet<EventId> = BTreeSet::new();
+    for idx in 1..candidates.len() {
+        let prev = candidates[idx - 1].id;
+        let curr = &candidates[idx];
+        if curr.deps.binary_search(&prev).is_ok() {
+            known_past.insert(prev);
+            continue;
+        }
+        let mut visited: BTreeSet<EventId> = BTreeSet::new();
+        let mut queue: VecDeque<EventId> = VecDeque::new();
+        for &dep in &curr.deps {
+            if !known_past.contains(&dep) && visited.insert(dep) {
                 queue.push_back(dep);
             }
         }
-        let mut direct_parents = BTreeSet::new();
+        let mut found = false;
         while let Some(id) = queue.pop_front() {
-            if let Some(&i) = index_of.get(&id)
-                && i != j
-            {
-                direct_parents.insert(i);
-                continue;
+            if id == prev {
+                found = true;
+                break;
             }
-            for parent in history.deps_of(id) {
-                if visited.insert(parent) {
+            for &parent in history.deps_slice(id) {
+                if parent == prev {
+                    found = true;
+                    visited.insert(parent);
+                    break;
+                }
+                if !known_past.contains(&parent) && visited.insert(parent) {
                     queue.push_back(parent);
                 }
             }
+            if found {
+                break;
+            }
         }
-        for i in direct_parents {
-            parents[j].push(i);
-            children[i].push(j);
-            indegree[j] += 1;
+        if !found {
+            return false;
+        }
+        known_past.extend(visited);
+        known_past.insert(prev);
+    }
+    true
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DagNodeKind {
+    Candidate(usize),
+    Connector,
+}
+
+pub(super) struct ConnectorDag {
+    pub(super) node_ids: Vec<EventId>,
+    pub(super) node_kinds: Vec<DagNodeKind>,
+    pub(super) cand_node_of: BTreeMap<EventId, usize>,
+    pub(super) parents: Vec<Vec<usize>>,
+    pub(super) topo: Vec<usize>,
+    pub(super) topo_pos: Vec<usize>,
+}
+
+fn collect_connector_nodes(
+    candidates: &[SettledCandidate],
+    history: &BoardHistoricalGraph,
+    cyclic: &BTreeSet<EventId>,
+) -> Vec<EventId> {
+    let mut backward: BTreeSet<EventId> = BTreeSet::new();
+    let mut bq: VecDeque<EventId> = VecDeque::new();
+    for cand in candidates {
+        if !cyclic.contains(&cand.id) && backward.insert(cand.id) {
+            bq.push_back(cand.id);
+        }
+    }
+    while let Some(id) = bq.pop_front() {
+        for &parent in history.deps_slice(id) {
+            if !cyclic.contains(&parent) && backward.insert(parent) {
+                bq.push_back(parent);
+            }
         }
     }
 
-    let mut ready: BinaryHeap<Reverse<(EventId, usize)>> = BinaryHeap::new();
-    for (idx, &deg) in indegree.iter().enumerate() {
-        if deg == 0 {
-            ready.push(Reverse((candidates[idx].id, idx)));
+    let mut children_map: BTreeMap<EventId, Vec<EventId>> = BTreeMap::new();
+    for &id in &backward {
+        for &parent in history.deps_slice(id) {
+            if backward.contains(&parent) {
+                children_map.entry(parent).or_default().push(id);
+            }
         }
     }
-    let mut topo = Vec::with_capacity(n);
+
+    let mut kept_set: BTreeSet<EventId> = BTreeSet::new();
+    let mut fq: VecDeque<EventId> = VecDeque::new();
+    for cand in candidates {
+        if !cyclic.contains(&cand.id) && kept_set.insert(cand.id) {
+            fq.push_back(cand.id);
+        }
+    }
+    while let Some(id) = fq.pop_front() {
+        if let Some(kids) = children_map.get(&id) {
+            for &child in kids {
+                if kept_set.insert(child) {
+                    fq.push_back(child);
+                }
+            }
+        }
+    }
+    kept_set.into_iter().collect()
+}
+
+fn topo_sort_dag(
+    node_ids: &[EventId],
+    children: &[Vec<usize>],
+    mut indegree: Vec<usize>,
+) -> (Vec<usize>, Vec<usize>) {
+    let mut ready: BinaryHeap<Reverse<(EventId, usize)>> = BinaryHeap::new();
+    for (u, &deg) in indegree.iter().enumerate() {
+        if deg == 0 {
+            ready.push(Reverse((node_ids[u], u)));
+        }
+    }
+    let mut topo = Vec::with_capacity(node_ids.len());
+    let mut topo_pos = vec![usize::MAX; node_ids.len()];
     while let Some(Reverse((_, u))) = ready.pop() {
+        topo_pos[u] = topo.len();
         topo.push(u);
         for &v in &children[u] {
             indegree[v] -= 1;
             if indegree[v] == 0 {
-                ready.push(Reverse((candidates[v].id, v)));
+                ready.push(Reverse((node_ids[v], v)));
             }
         }
     }
-    CandidateDag {
-        index_of,
+    (topo, topo_pos)
+}
+
+fn build_connector_dag(
+    candidates: &[SettledCandidate],
+    history: &mut BoardHistoricalGraph,
+    cyclic: &BTreeSet<EventId>,
+) -> ConnectorDag {
+    history.ensure_settled();
+    let cand_index_of: BTreeMap<EventId, usize> = candidates
+        .iter()
+        .enumerate()
+        .map(|(idx, cand)| (cand.id, idx))
+        .collect();
+    let node_ids = collect_connector_nodes(candidates, history, cyclic);
+    let node_index_of: BTreeMap<EventId, usize> = node_ids
+        .iter()
+        .enumerate()
+        .map(|(node, &id)| (id, node))
+        .collect();
+    let mut node_kinds = Vec::with_capacity(node_ids.len());
+    let mut cand_node_of = BTreeMap::new();
+    for (node, &id) in node_ids.iter().enumerate() {
+        match cand_index_of.get(&id) {
+            Some(&cand_idx) => {
+                node_kinds.push(DagNodeKind::Candidate(cand_idx));
+                cand_node_of.insert(id, node);
+            }
+            None => node_kinds.push(DagNodeKind::Connector),
+        }
+    }
+
+    let n = node_ids.len();
+    let mut parents: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut indegree: Vec<usize> = vec![0; n];
+    for (u, &id) in node_ids.iter().enumerate() {
+        for &dep in history.deps_slice(id) {
+            if let Some(&p) = node_index_of.get(&dep)
+                && p != u
+            {
+                parents[u].push(p);
+                children[p].push(u);
+                indegree[u] += 1;
+            }
+        }
+    }
+    let (topo, topo_pos) = topo_sort_dag(&node_ids, &children, indegree);
+    ConnectorDag {
+        node_ids,
+        node_kinds,
+        cand_node_of,
         parents,
         topo,
+        topo_pos,
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum NodeViability {
-    Viable,
-    Unviable,
-}
-
-fn compute_candidate_viability(
-    candidates: &[SettledCandidate],
-    dag: &CandidateDag,
-    surviving: &BoardProjection,
-    history: &mut BoardHistoricalGraph,
-) -> Vec<NodeViability> {
-    let mut viable = vec![NodeViability::Unviable; candidates.len()];
-    let mut viable_threads: BTreeSet<EventId> = BTreeSet::new();
-    let mut viable_messages: BTreeMap<EventId, EventId> = BTreeMap::new();
-
-    for &u in &dag.topo {
-        let cand = &candidates[u];
-        let ok = match &cand.op {
-            BoardOp::ThreadOpen { .. } => true,
-            BoardOp::MessageAdd {
-                thread_uid,
-                reply_to,
-                ..
-            } => {
-                let thread_ok =
-                    target_thread_viable(*thread_uid, cand.id, &viable_threads, surviving, history);
-                let reply_ok = reply_to.is_none_or(|rt| {
-                    target_reply_viable(
-                        rt,
-                        *thread_uid,
-                        cand.id,
-                        &viable_messages,
-                        surviving,
-                        history,
-                    )
-                });
-                thread_ok && reply_ok
-            }
-            BoardOp::ThreadStatus { thread_uid, .. } | BoardOp::ThreadAwait { thread_uid, .. } => {
-                target_thread_viable(*thread_uid, cand.id, &viable_threads, surviving, history)
-            }
-            BoardOp::MessageRetract { message_uid, .. } => {
-                target_message_viable(*message_uid, cand.id, &viable_messages, surviving, history)
-            }
-            BoardOp::Checkpoint => false,
-        };
-        if ok {
-            viable[u] = NodeViability::Viable;
-            match &cand.op {
-                BoardOp::ThreadOpen { .. } => {
-                    viable_threads.insert(cand.id);
-                    viable_messages.insert(cand.id, cand.id);
-                }
-                BoardOp::MessageAdd { thread_uid, .. } => {
-                    viable_messages.insert(cand.id, *thread_uid);
-                }
-                _ => {}
-            }
-        }
-    }
-    viable
-}
-
-fn target_thread_viable(
-    thread_uid: EventId,
-    cand_id: EventId,
-    viable_threads: &BTreeSet<EventId>,
-    surviving: &BoardProjection,
-    history: &mut BoardHistoricalGraph,
-) -> bool {
-    if !history.reaches(cand_id, thread_uid) {
-        return false;
-    }
-    viable_threads.contains(&thread_uid)
-        || (surviving.thread(thread_uid).is_some()
-            && history.is_verified_surviving(thread_uid, surviving))
-}
-
-fn target_message_viable(
-    msg_uid: EventId,
-    cand_id: EventId,
-    viable_messages: &BTreeMap<EventId, EventId>,
-    surviving: &BoardProjection,
-    history: &mut BoardHistoricalGraph,
-) -> bool {
-    if !history.reaches(cand_id, msg_uid) {
-        return false;
-    }
-    viable_messages.contains_key(&msg_uid)
-        || (surviving.message(msg_uid).is_some()
-            && history.is_verified_surviving(msg_uid, surviving))
-}
-
-fn target_reply_viable(
-    reply_uid: EventId,
-    thread_uid: EventId,
-    cand_id: EventId,
-    viable_messages: &BTreeMap<EventId, EventId>,
-    surviving: &BoardProjection,
-    history: &mut BoardHistoricalGraph,
-) -> bool {
-    if !history.reaches(cand_id, reply_uid) {
-        return false;
-    }
-    viable_messages.get(&reply_uid) == Some(&thread_uid)
-        || (surviving
-            .message(reply_uid)
-            .is_some_and(|m| m.thread_uid == thread_uid)
-            && history.is_verified_surviving(reply_uid, surviving))
-}
-
-fn candidate_targets(op: &BoardOp, index_of: &BTreeMap<EventId, usize>) -> [Option<EventId>; 2] {
+fn candidate_target_nodes(
+    op: &BoardOp,
+    cand_node_of: &BTreeMap<EventId, usize>,
+) -> [Option<usize>; 2] {
     match op {
         BoardOp::ThreadOpen { .. } | BoardOp::Checkpoint => [None, None],
         BoardOp::MessageAdd {
@@ -243,100 +254,171 @@ fn candidate_targets(op: &BoardOp, index_of: &BTreeMap<EventId, usize>) -> [Opti
             reply_to,
             ..
         } => [
-            index_of.contains_key(thread_uid).then_some(*thread_uid),
-            reply_to.filter(|rt| index_of.contains_key(rt)),
+            cand_node_of.get(thread_uid).copied(),
+            reply_to.and_then(|rt| cand_node_of.get(&rt).copied()),
         ],
-        BoardOp::ThreadStatus { thread_uid, .. } | BoardOp::ThreadAwait { thread_uid, .. } => [
-            index_of.contains_key(thread_uid).then_some(*thread_uid),
-            None,
-        ],
-        BoardOp::MessageRetract { message_uid, .. } => [
-            index_of.contains_key(message_uid).then_some(*message_uid),
-            None,
-        ],
+        BoardOp::ThreadStatus { thread_uid, .. } | BoardOp::ThreadAwait { thread_uid, .. } => {
+            [cand_node_of.get(thread_uid).copied(), None]
+        }
+        BoardOp::MessageRetract { message_uid, .. } => {
+            [cand_node_of.get(message_uid).copied(), None]
+        }
     }
 }
 
-fn parent_reaches_targets(
-    parent_id: EventId,
-    targets: [Option<EventId>; 2],
-    history: &mut BoardHistoricalGraph,
+fn compute_target_refs(
+    candidates: &[SettledCandidate],
+    dag: &ConnectorDag,
+    viable: &[NodeViability],
+) -> Vec<usize> {
+    let mut refs = vec![0usize; dag.node_ids.len()];
+    for (idx, cand) in candidates.iter().enumerate() {
+        if viable[idx] != NodeViability::Viable {
+            continue;
+        }
+        let targets = candidate_target_nodes(&cand.op, &dag.cand_node_of);
+        for target_node in targets.into_iter().flatten() {
+            refs[target_node] += 1;
+        }
+    }
+    refs
+}
+
+fn target_emitted_on_chain(
+    start: usize,
+    target: usize,
+    best_prev: &[Option<usize>],
+    emitted: &[bool],
+    topo_pos: &[usize],
 ) -> bool {
-    targets
-        .into_iter()
-        .flatten()
-        .all(|t| parent_id == t || history.reaches(parent_id, t))
+    if !emitted[target] {
+        return false;
+    }
+    let target_pos = topo_pos[target];
+    let mut cur = Some(start);
+    while let Some(node) = cur {
+        if node == target {
+            return true;
+        }
+        if topo_pos[node] <= target_pos {
+            return false;
+        }
+        cur = best_prev[node];
+    }
+    false
+}
+
+struct ChainDp {
+    best_len: Vec<usize>,
+    best_potential: Vec<usize>,
+    best_prev: Vec<Option<usize>>,
+    emitted: Vec<bool>,
 }
 
 fn longest_chain_indices(
     candidates: &[SettledCandidate],
-    dag: &CandidateDag,
+    dag: &ConnectorDag,
     viable: &[NodeViability],
-    history: &mut BoardHistoricalGraph,
+    target_refs: &[usize],
 ) -> Vec<usize> {
-    let n = candidates.len();
-    let mut best_len: Vec<usize> = vec![0; n];
-    let mut best_prev: Vec<Option<usize>> = vec![None; n];
+    let n = dag.node_ids.len();
+    let mut dp = ChainDp {
+        best_len: vec![0; n],
+        best_potential: vec![0; n],
+        best_prev: vec![None; n],
+        emitted: vec![false; n],
+    };
     let mut best_tip: Option<usize> = None;
 
-    for &u in &dag.topo {
-        let targets = candidate_targets(&candidates[u].op, &dag.index_of);
-        let (len, prev) = if dag.parents[u].is_empty() {
-            let self_ok = viable[u] == NodeViability::Viable && targets.iter().all(Option::is_none);
-            (usize::from(self_ok), None)
-        } else {
-            best_parent_for(
-                &dag.parents[u],
-                &best_len,
-                candidates,
-                viable[u],
-                targets,
-                history,
-            )
+    for &node in &dag.topo {
+        let (len, potential, prev, is_emitted) = match dag.node_kinds[node] {
+            DagNodeKind::Connector => best_connector_parent(node, dag, &dp),
+            DagNodeKind::Candidate(idx) => {
+                best_candidate_parent(node, idx, candidates, dag, viable[idx], target_refs, &dp)
+            }
         };
-        best_len[u] = len;
-        best_prev[u] = prev;
-        let tip_better = best_tip.is_none_or(|cur| {
-            len > best_len[cur] || (len == best_len[cur] && candidates[u].id > candidates[cur].id)
-        });
+        dp.best_len[node] = len;
+        dp.best_potential[node] = potential;
+        dp.best_prev[node] = prev;
+        dp.emitted[node] = is_emitted;
+
+        let tip_better = best_tip
+            .is_none_or(|cur| (len, dag.node_ids[node]) > (dp.best_len[cur], dag.node_ids[cur]));
         if tip_better {
-            best_tip = Some(u);
+            best_tip = Some(node);
         }
     }
 
     let mut chosen = Vec::new();
     let mut cursor = best_tip;
-    while let Some(idx) = cursor {
-        chosen.push(idx);
-        cursor = best_prev[idx];
+    while let Some(node) = cursor {
+        if let DagNodeKind::Candidate(idx) = dag.node_kinds[node] {
+            chosen.push(idx);
+        }
+        cursor = dp.best_prev[node];
     }
     chosen.reverse();
     chosen
 }
 
-fn best_parent_for(
-    parents: &[usize],
-    best_len: &[usize],
-    candidates: &[SettledCandidate],
-    node_viable: NodeViability,
-    targets: [Option<EventId>; 2],
-    history: &mut BoardHistoricalGraph,
-) -> (usize, Option<usize>) {
-    let mut best = 0usize;
+fn best_connector_parent(
+    node: usize,
+    dag: &ConnectorDag,
+    dp: &ChainDp,
+) -> (usize, usize, Option<usize>, bool) {
+    let mut best_key: Option<(usize, usize, EventId)> = None;
     let mut prev: Option<usize> = None;
-    for &p in parents {
-        let gain = usize::from(
-            node_viable == NodeViability::Viable
-                && parent_reaches_targets(candidates[p].id, targets, history),
-        );
-        let total = best_len[p] + gain;
-        let better = prev.is_none_or(|cur_p| {
-            total > best || (total == best && candidates[p].id > candidates[cur_p].id)
-        });
-        if better {
-            best = total;
+    for &p in &dag.parents[node] {
+        let key = (dp.best_len[p], dp.best_potential[p], dag.node_ids[p]);
+        if best_key.is_none_or(|cur| key > cur) {
+            best_key = Some(key);
             prev = Some(p);
         }
     }
-    (best, prev)
+    match best_key {
+        Some((len, pot, _)) => (len, pot, prev, false),
+        None => (0, 0, None, false),
+    }
+}
+
+fn best_candidate_parent(
+    node: usize,
+    idx: usize,
+    candidates: &[SettledCandidate],
+    dag: &ConnectorDag,
+    node_viable: NodeViability,
+    target_refs: &[usize],
+    dp: &ChainDp,
+) -> (usize, usize, Option<usize>, bool) {
+    let targets = candidate_target_nodes(&candidates[idx].op, &dag.cand_node_of);
+    if dag.parents[node].is_empty() {
+        let ok = node_viable == NodeViability::Viable && targets.iter().all(Option::is_none);
+        let gain = usize::from(ok);
+        let pot = if ok { target_refs[node] } else { 0 };
+        return (gain, pot, None, ok);
+    }
+
+    let mut best_key: Option<(usize, usize, usize, EventId)> = None;
+    let mut chosen_prev: Option<usize> = None;
+    let mut chosen_emitted = false;
+    for &p in &dag.parents[node] {
+        let targets_ok = targets
+            .into_iter()
+            .flatten()
+            .all(|t| target_emitted_on_chain(p, t, &dp.best_prev, &dp.emitted, &dag.topo_pos));
+        let ok = node_viable == NodeViability::Viable && targets_ok;
+        let gain = usize::from(ok);
+        let total = dp.best_len[p] + gain;
+        let potential = dp.best_potential[p] + if ok { target_refs[node] } else { 0 };
+        let key = (total, gain, potential, dag.node_ids[p]);
+        if best_key.is_none_or(|cur| key > cur) {
+            best_key = Some(key);
+            chosen_prev = Some(p);
+            chosen_emitted = ok;
+        }
+    }
+    match best_key {
+        Some((total, _, potential, _)) => (total, potential, chosen_prev, chosen_emitted),
+        None => (0, 0, None, false),
+    }
 }

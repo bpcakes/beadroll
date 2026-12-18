@@ -10,6 +10,7 @@ use beadroll_core::board::is_valid_board_handle;
 use beadroll_core::json::{Int, Object, Value};
 use beadroll_git::IoError;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+use sha2::{Digest as _, Sha256};
 
 pub(super) use super::dir_io::{
     dir_entry_names_at, open_existing_dir_if_present, open_existing_dir_nofollow,
@@ -154,13 +155,25 @@ impl PreparedBoardFile {
             Err(err) => return Err(IoError::at(&io::Error::from(err), &target_path).into()),
         }
         let pid = std::process::id();
+        let temp_prefix = if file_name.len() <= 192 {
+            format!(".{file_name}")
+        } else {
+            // Keep temp filenames well under POSIX NAME_MAX (255) for valid long segment names.
+            let digest = Sha256::digest(file_name.as_bytes());
+            let mut hex16 = String::with_capacity(16);
+            for byte in &digest[..8] {
+                hex16.push(char::from(b"0123456789abcdef"[(byte >> 4) as usize]));
+                hex16.push(char::from(b"0123456789abcdef"[(byte & 0x0f) as usize]));
+            }
+            format!(".tmp-{hex16}")
+        };
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let (mut tmp_file, tmp_name) = {
             let mut opened = None;
             for _ in 0..64 {
                 let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-                let candidate = format!(".{file_name}.{pid}-{seq}.tmp");
+                let candidate = format!("{temp_prefix}.{pid}-{seq}.tmp");
                 let tmp_path = dir.join(&candidate);
                 match rustix::fs::openat(&dir_fd, &candidate, flags, Mode::RUSR | Mode::WUSR) {
                     Ok(fd) => {

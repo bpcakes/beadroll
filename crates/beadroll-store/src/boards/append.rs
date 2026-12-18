@@ -106,6 +106,9 @@ pub fn append_board_events_locked(
         flush_parent(&path, failpoints)?;
     }
 
+    // Final pre-append cancellation/deadline check immediately before committing the first byte.
+    ws.settings.git.check()?;
+
     let mut rest: &[u8] = &data;
     if failpoints.has("append.mid") {
         let (half, after) = data.split_at(data.len() / 2);

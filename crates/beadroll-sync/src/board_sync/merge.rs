@@ -12,8 +12,9 @@ use beadroll_core::text::newlines;
 use beadroll_git::{IoError, Oid, TreeEntry};
 use beadroll_store::{
     BoardBinding, BoardTail, FileMode, PublishedPin, PublishedState, SegmentDigest, Unflushed,
-    check_journal_destinations, complete_board_prefix, extend_segment, flush_parent, read,
-    relative, repair_board_tail, segment_files, write_atomic, write_atomic_unflushed,
+    bounded_board_archive_base, check_journal_destinations, complete_board_prefix, extend_segment,
+    flush_parent, read, relative, repair_board_tail, segment_files, write_atomic,
+    write_atomic_unflushed,
 };
 
 pub(crate) use preflight::preflight_board_merge;
@@ -93,12 +94,14 @@ pub(super) fn read_if_present(path: &Path) -> Result<Option<Vec<u8>>, Error> {
 
 fn fork_archive_path(stamp_ns: i128, target: &Path) -> Result<PathBuf, Error> {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
-    let first = target.with_file_name(format!("{name}.fork-{stamp_ns}"));
+    let stamp = stamp_ns.to_string();
+    let base = bounded_board_archive_base(&name, &stamp, "");
+    let first = target.with_file_name(&base);
     if path_absent(&first)? {
         return Ok(first);
     }
     for seq in 1u32..=1024 {
-        let candidate = target.with_file_name(format!("{name}.fork-{stamp_ns}-{seq}"));
+        let candidate = target.with_file_name(format!("{base}-{seq}"));
         if path_absent(&candidate)? {
             return Ok(candidate);
         }

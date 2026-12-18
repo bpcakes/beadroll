@@ -18,6 +18,11 @@ struct ForkVariant {
     deps: Box<[EventId]>,
 }
 
+struct RemoteVariant {
+    content_digest: [u8; 32],
+    raw: Box<[u8]>,
+}
+
 enum LocalBucket {
     Unique {
         content_digest: [u8; 32],
@@ -46,7 +51,10 @@ enum VerifyMemo {
 pub struct BoardHistoricalGraph {
     local_home: BTreeMap<EventId, LocalBucket>,
     fork_home: BTreeMap<EventId, Vec<ForkVariant>>,
+    remote_home: BTreeMap<EventId, Vec<RemoteVariant>>,
     settled_cache: BTreeMap<EventId, SettledLocal>,
+    settled_deps: BTreeMap<EventId, Box<[EventId]>>,
+    settled_ready: bool,
     verified_memo: BTreeMap<EventId, VerifyMemo>,
     verified_history_digest: Option<Digest128>,
 }
@@ -139,22 +147,92 @@ impl BoardHistoricalGraph {
         self.invalidate_caches();
     }
 
+    /// Record freshly fetched remote home records strictly for conflict and byte-identical
+    /// deduplication checks; remote deps are never mixed into local historical `deps_slice`.
+    pub fn record_remote_segment(&mut self, replica: ReplicaId, bytes: &[u8]) {
+        for raw_line in bytes.split(|&byte| byte == b'\n') {
+            self.record_remote_line(replica, raw_line);
+        }
+    }
+
+    pub fn record_remote_line(&mut self, replica: ReplicaId, raw_line: &[u8]) {
+        let ParsedLine::Home(record) = parse_board_line(raw_line, replica) else {
+            return;
+        };
+        let digest = normal_content_digest(&record.raw);
+        let raw = record.raw.into_boxed_slice();
+        let entries = self.remote_home.entry(record.id).or_default();
+        if entries
+            .iter()
+            .any(|existing| existing.content_digest == digest && existing.raw == raw)
+        {
+            return;
+        }
+        entries.push(RemoteVariant {
+            content_digest: digest,
+            raw,
+        });
+    }
+
     fn invalidate_caches(&mut self) {
         self.settled_cache.clear();
+        self.settled_deps.clear();
+        self.settled_ready = false;
         self.verified_memo.clear();
         self.verified_history_digest = None;
     }
 
     pub fn contains_id(&self, id: EventId) -> bool {
-        self.local_home.contains_key(&id) || self.fork_home.contains_key(&id)
+        self.local_home.contains_key(&id)
+            || self.fork_home.contains_key(&id)
+            || self.remote_home.contains_key(&id)
     }
 
-    pub fn has_local_conflict(&self, id: EventId) -> bool {
-        matches!(self.local_home.get(&id), Some(LocalBucket::Conflict { .. }))
+    pub fn has_remote_exact_match(
+        &self,
+        id: EventId,
+        raw: &[u8],
+        content_digest: [u8; 32],
+    ) -> bool {
+        self.remote_home
+            .get(&id)
+            .is_some_and(|entries| match entries.as_slice() {
+                [only] => only.content_digest == content_digest && only.raw.as_ref() == raw,
+                _ => false,
+            })
+    }
+
+    /// Return true if any known local, archived-fork, or freshly fetched remote home record for
+    /// `id` conflicts with `(own_raw, own_digest)`.
+    pub fn has_conflict_with(&self, id: EventId, own_raw: &[u8], own_digest: [u8; 32]) -> bool {
+        if let Some(bucket) = self.local_home.get(&id) {
+            match bucket {
+                LocalBucket::Conflict { .. } => return true,
+                LocalBucket::Unique {
+                    content_digest,
+                    raw,
+                    ..
+                } if *content_digest != own_digest || raw.as_ref() != own_raw => return true,
+                LocalBucket::Unique { .. } => {}
+            }
+        }
+        if let Some(fork_variants) = self.fork_home.get(&id)
+            && fork_variants.iter().any(|v| v.content_digest != own_digest)
+        {
+            return true;
+        }
+        if let Some(remote_variants) = self.remote_home.get(&id)
+            && remote_variants
+                .iter()
+                .any(|v| v.content_digest != own_digest || v.raw.as_ref() != own_raw)
+        {
+            return true;
+        }
+        false
     }
 
     pub fn ensure_settled(&mut self) {
-        if !self.settled_cache.is_empty() || self.local_home.is_empty() {
+        if self.settled_ready {
             return;
         }
         for (&id, bucket) in &self.local_home {
@@ -181,6 +259,46 @@ impl BoardHistoricalGraph {
             };
             self.settled_cache.insert(id, settled);
         }
+        let all_ids: BTreeSet<EventId> = self
+            .local_home
+            .keys()
+            .chain(self.fork_home.keys())
+            .copied()
+            .collect();
+        for id in all_ids {
+            let mut slices: Vec<&[EventId]> = Vec::new();
+            if let Some(bucket) = self.local_home.get(&id) {
+                match bucket {
+                    LocalBucket::Unique { deps, .. } => slices.push(deps.as_ref()),
+                    LocalBucket::Conflict { variants } => {
+                        for v in variants {
+                            slices.push(v.deps.as_ref());
+                        }
+                    }
+                }
+            }
+            if let Some(fork_variants) = self.fork_home.get(&id) {
+                for v in fork_variants {
+                    slices.push(v.deps.as_ref());
+                }
+            }
+            self.settled_deps
+                .insert(id, intersect_dep_slices(&slices).into_boxed_slice());
+        }
+        self.settled_ready = true;
+    }
+
+    /// Zero-allocation slice of safe historical deps for `id` (call `ensure_settled` first).
+    pub(super) fn deps_slice(&self, id: EventId) -> &[EventId] {
+        self.settled_deps.get(&id).map_or(&[], Box::as_ref)
+    }
+
+    pub(super) fn settled_keys(&self) -> Vec<EventId> {
+        self.settled_deps.keys().copied().collect()
+    }
+
+    pub(super) fn cyclic_ids(&mut self) -> BTreeSet<EventId> {
+        super::scc::cyclic_ids_in_graph(self)
     }
 
     /// Verify transitively (fail-closed) that `root` and every ancestor in `surviving` match
@@ -281,57 +399,15 @@ impl BoardHistoricalGraph {
         VerifyMemo::Unverified
     }
 
-    /// Return safe historical parents for `id` when traversing through vanished or fork-replaced
-    /// events. Always intersect direct deps across ALL known variants (`local_home` ∪ `fork_home`)
-    /// so unrelated edges from conflicting archived or replacement variants never leak into causal
-    /// past.
-    pub fn deps_of(&mut self, id: EventId) -> Vec<EventId> {
-        self.ensure_settled();
-        let mut slices: Vec<&[EventId]> = Vec::new();
-        if let Some(bucket) = self.local_home.get(&id) {
-            match bucket {
-                LocalBucket::Unique { deps, .. } => slices.push(deps.as_ref()),
-                LocalBucket::Conflict { variants } => {
-                    for v in variants {
-                        slices.push(v.deps.as_ref());
-                    }
-                }
-            }
-        }
-        if let Some(fork_variants) = self.fork_home.get(&id) {
-            for v in fork_variants {
-                slices.push(v.deps.as_ref());
-            }
-        }
-        intersect_dep_slices(&slices)
-    }
-
-    pub fn collect_reachable_past(&mut self, initial_deps: &[EventId]) -> BTreeSet<EventId> {
-        let mut visited = BTreeSet::new();
-        let mut queue = VecDeque::new();
-        for &dep in initial_deps {
-            if visited.insert(dep) {
-                queue.push_back(dep);
-            }
-        }
-        while let Some(id) = queue.pop_front() {
-            for parent in self.deps_of(id) {
-                if visited.insert(parent) {
-                    queue.push_back(parent);
-                }
-            }
-        }
-        visited
-    }
-
     pub fn reaches(&mut self, descendant: EventId, ancestor: EventId) -> bool {
-        let direct = self.deps_of(descendant);
+        self.ensure_settled();
+        let direct = self.deps_slice(descendant);
         if direct.binary_search(&ancestor).is_ok() {
             return true;
         }
         let mut visited = BTreeSet::new();
         let mut queue = VecDeque::new();
-        for dep in direct {
+        for &dep in direct {
             if visited.insert(dep) {
                 queue.push_back(dep);
             }
@@ -340,7 +416,7 @@ impl BoardHistoricalGraph {
             if id == ancestor {
                 return true;
             }
-            for parent in self.deps_of(id) {
+            for &parent in self.deps_slice(id) {
                 if parent == ancestor {
                     return true;
                 }

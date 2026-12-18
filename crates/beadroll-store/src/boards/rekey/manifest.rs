@@ -11,6 +11,7 @@ use crate::error::Error;
 
 pub(super) const REKEY_MANIFEST_FILE: &str = "manifest.json";
 pub(super) const REKEY_SEGMENTS_DIR: &str = "segments";
+pub(super) const REKEY_OLD_SEGMENTS_DIR: &str = "old_segments";
 pub(super) const REKEY_QUARANTINE_DIR: &str = "quarantine";
 pub(super) const MAX_REKEY_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
 pub(super) const MAX_ARCHIVE_NAME_BYTES: usize = 255;
@@ -54,6 +55,7 @@ pub(super) struct RekeyManifest {
     pub(super) binding_epoch: u64,
     pub(super) clear_uncertain_push: RekeyClearUncertain,
     pub(super) segments: Vec<StagedFileDigest>,
+    pub(super) install_old: Vec<StagedFileDigest>,
     pub(super) quarantine: Vec<StagedFileDigest>,
     pub(super) truncate_old: Vec<TruncateOldSpec>,
     pub(super) remove_old: Vec<RemoveOldSpec>,
@@ -105,6 +107,18 @@ impl RekeyManifest {
             {
                 return Err(Error::Config(format!(
                     "{}: invalid staged segment entry {:?}",
+                    path.display(),
+                    seg.file
+                )));
+            }
+        }
+        for seg in &self.install_old {
+            if !is_segment_file(&seg.file)
+                || seg.file.len() > MAX_ARCHIVE_NAME_BYTES
+                || !is_valid_sha256_hex(&seg.sha256)
+            {
+                return Err(Error::Config(format!(
+                    "{}: invalid staged old-replica segment entry {:?}",
                     path.display(),
                     seg.file
                 )));
@@ -168,6 +182,10 @@ impl RekeyManifest {
         obj.insert(
             "segments".to_owned(),
             Value::Array(self.segments.iter().map(encode_file_digest).collect()),
+        );
+        obj.insert(
+            "install_old".to_owned(),
+            Value::Array(self.install_old.iter().map(encode_file_digest).collect()),
         );
         obj.insert(
             "quarantine".to_owned(),
@@ -282,6 +300,11 @@ impl RekeyManifest {
             }
         };
         let segments = require_digest_array(&obj, "segments", &path)?;
+        let install_old = if obj.contains_key("install_old") {
+            require_digest_array(&obj, "install_old", &path)?
+        } else {
+            Vec::new()
+        };
         let quarantine = require_digest_array(&obj, "quarantine", &path)?;
         let truncate_old = require_truncate_array(&obj, &path)?;
         let remove_old = require_remove_array(&obj, &path)?;
@@ -291,6 +314,7 @@ impl RekeyManifest {
             binding_epoch,
             clear_uncertain_push,
             segments,
+            install_old,
             quarantine,
             truncate_old,
             remove_old,

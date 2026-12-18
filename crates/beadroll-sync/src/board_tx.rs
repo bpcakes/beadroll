@@ -14,6 +14,8 @@ mod tests_races;
 mod tests_rekey;
 #[cfg(test)]
 mod tests_rekey_foreign;
+#[cfg(test)]
+mod tests_rekey_hardening;
 
 #[cfg(test)]
 pub(crate) use tests_drops::{board_drop_probe, board_journal_drop_probe};

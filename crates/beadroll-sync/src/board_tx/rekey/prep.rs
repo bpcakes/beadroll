@@ -7,7 +7,7 @@ use beadroll_core::published::JournalPath;
 use beadroll_git::{Oid, TreeEntry};
 use beadroll_store::{
     BoardBinding, BoardStore, BoardTransportLock, ForceMode, RekeyClearUncertain,
-    StagedQuarantineFile, complete_board_prefix, read_board_segments_with_repair_nofollow,
+    StagedQuarantineFile, complete_board_prefix, read_board_segments_with_repair_nofollow_into,
     stream_board_fork_history,
 };
 
@@ -26,9 +26,7 @@ pub(super) struct FetchedForRekey {
     pub(super) rebuilt: Option<String>,
 }
 
-pub(super) struct LocalSegmentsAndHistory {
-    pub(super) local_by_replica: BTreeMap<ReplicaId, Vec<SegmentData>>,
-    pub(super) history: BoardHistoricalGraph,
+pub(super) struct LocalHistorySummary {
     pub(super) local_replicas: BTreeSet<ReplicaId>,
     pub(super) warnings: Vec<String>,
 }
@@ -133,15 +131,17 @@ fn fetch_remote_once(
     })
 }
 
-pub(super) fn read_local_segments_and_history(
+pub(super) fn read_local_segments_and_history_into(
     store: &BoardStore,
-) -> Result<LocalSegmentsAndHistory, Error> {
+    local_by_replica: &mut BTreeMap<ReplicaId, Vec<SegmentData>>,
+    history: &mut BoardHistoricalGraph,
+    remote_segments: &BTreeMap<ReplicaId, Vec<SegmentData>>,
+) -> Result<LocalHistorySummary, Error> {
     let ws = store.workspace();
-    let local_by_replica = read_board_segments_with_repair_nofollow(ws)?;
-    let mut history = BoardHistoricalGraph::new();
+    read_board_segments_with_repair_nofollow_into(ws, local_by_replica)?;
     let mut local_replicas: BTreeSet<ReplicaId> = BTreeSet::new();
 
-    for (&replica, segments) in &local_by_replica {
+    for (&replica, segments) in local_by_replica.iter() {
         local_replicas.insert(replica);
         for seg in segments {
             history.record_local_segment(replica, &seg.bytes);
@@ -151,14 +151,64 @@ pub(super) fn read_local_segments_and_history(
     let scan = stream_board_fork_history(ws, |replica, line| {
         history.record_fork_line(replica, line);
     });
+    if !scan.unreadable_archives.is_empty() {
+        return Err(Error::Store(beadroll_store::Error::Config(format!(
+            "cannot safely rekey with unreadable fork history archive(s): {}",
+            scan.unreadable_archives.join("; ")
+        ))));
+    }
     local_replicas.extend(scan.replicas);
 
-    Ok(LocalSegmentsAndHistory {
-        local_by_replica,
-        history,
+    // Record freshly fetched remote home records strictly for conflict and byte-identical
+    // rotated-segment deduplication (never mixed into local historical `deps_slice`).
+    for (&replica, segments) in remote_segments {
+        for seg in segments {
+            history.record_remote_segment(replica, &seg.bytes);
+        }
+    }
+
+    Ok(LocalHistorySummary {
         local_replicas,
         warnings: scan.warnings,
     })
+}
+
+pub(super) fn compute_install_old_segments(
+    local_old: &[SegmentData],
+    remote_old: &[SegmentData],
+    old_diff: &beadroll_core::board::ReplicaSegmentDiff,
+) -> Vec<SegmentData> {
+    let local_by_file: BTreeMap<&str, &[u8]> = local_old
+        .iter()
+        .map(|s| (s.file.as_str(), s.bytes.as_slice()))
+        .collect();
+    let trunc_by_file: BTreeMap<&str, usize> = old_diff
+        .truncate_old
+        .iter()
+        .filter_map(|t| {
+            usize::try_from(t.keep_len)
+                .ok()
+                .map(|k| (t.file.as_str(), k))
+        })
+        .collect();
+    let removed: BTreeSet<&str> = old_diff.remove_old.iter().map(String::as_str).collect();
+
+    let mut install = Vec::new();
+    for seg in remote_old {
+        let post_cleanup: Option<&[u8]> = if removed.contains(seg.file.as_str()) {
+            None
+        } else if let Some(&keep_len) = trunc_by_file.get(seg.file.as_str()) {
+            local_by_file
+                .get(seg.file.as_str())
+                .and_then(|bytes| bytes.get(..keep_len))
+        } else {
+            local_by_file.get(seg.file.as_str()).copied()
+        };
+        if post_cleanup != Some(seg.bytes.as_slice()) {
+            install.push(seg.clone());
+        }
+    }
+    install
 }
 
 pub(super) fn group_quarantined_files(

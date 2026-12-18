@@ -44,6 +44,7 @@ pub use projection::{
     load_board_projection_locked, load_board_projection_locked_into,
     load_board_projection_locked_report, load_board_projection_locked_with_journal,
     load_board_projection_readonly, read_board_segments_with_repair_nofollow,
+    read_board_segments_with_repair_nofollow_into,
 };
 pub use reattach::{ReattachOutcome, ReattachRebind, ReattachRequest, reattach_retained_store};
 pub use registry::{
@@ -52,8 +53,9 @@ pub use registry::{
 };
 pub use rekey::{
     BoardForkHistoryScan, RekeyClearUncertain, RekeyRecoveryReport, RekeyStageSpec,
-    StagedQuarantineFile, has_pending_rekey_in_dir, recover_rekey_locked, rekey_cleanup_dir_name,
-    rekey_stage_dir_name, stage_rekey_locked, stream_board_fork_history,
+    StagedQuarantineFile, bounded_board_archive_base, has_pending_rekey_in_dir,
+    recover_rekey_locked, rekey_cleanup_dir_name, rekey_stage_dir_name, stage_rekey_locked,
+    stream_board_fork_history,
 };
 pub use staging::{InstallOutcome, InstallRequest, StagedBoardDir};
 

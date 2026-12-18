@@ -95,6 +95,7 @@ fn uncommitted_rekey_staging_is_cleaned_on_next_ws_lock_without_mutating_events(
                 archive_stamp: 1_700_000_000_000_000_000,
                 clear_uncertain_push: RekeyClearUncertain::Keep,
                 reemitted_lines: std::slice::from_ref(&line),
+                install_old: &[],
                 quarantine: &[],
                 truncate_old: &[],
                 remove_old: &[],
@@ -163,6 +164,7 @@ fn committed_rekey_resumes_idempotently_after_mid_promotion_and_before_cleanup_c
                 archive_stamp: 99,
                 clear_uncertain_push: RekeyClearUncertain::Keep,
                 reemitted_lines: std::slice::from_ref(&reemitted),
+                install_old: &[],
                 quarantine: std::slice::from_ref(&quarantine),
                 truncate_old: &[OldSegmentTruncate {
                     file: "000001.jsonl".to_owned(),
@@ -317,6 +319,7 @@ fn rekey_staging_avoids_colliding_archive_names_and_refuses_mismatched_destinati
                 archive_stamp: 77,
                 clear_uncertain_push: RekeyClearUncertain::Keep,
                 reemitted_lines: std::slice::from_ref(&reemitted),
+                install_old: &[],
                 quarantine: std::slice::from_ref(&quarantine),
                 truncate_old: &[OldSegmentTruncate {
                     file: "000001.jsonl".to_owned(),

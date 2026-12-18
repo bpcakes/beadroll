@@ -57,6 +57,9 @@ pub(super) fn settle_and_select_chain(
         );
     }
 
+    // Single O(H) cycle analysis across the settled historical graph before admitting candidates.
+    let cyclic = history.cyclic_ids();
+
     let mut recoverable = Vec::new();
     let mut candidate_ids = BTreeSet::new();
 
@@ -68,35 +71,57 @@ pub(super) fn settle_and_select_chain(
             .ancestry()
             .get(id)
             .is_some_and(|placed| placed.kind == PlacedKind::StandIn);
-        if variants.len() > 1 || history.has_local_conflict(id) || is_stand_in {
+        let has_conflict = variants.len() > 1
+            || is_stand_in
+            || variants
+                .first()
+                .is_some_and(|v| history.has_conflict_with(id, &v.record.raw, v.digest));
+        if has_conflict {
             quarantine_conflicting_variants(id, variants, surviving, history, &mut quarantined);
             continue;
         }
         let Some(variant) = variants.into_iter().next() else {
             continue;
         };
-        // Separate publication dedup from ancestry verification: already-placed published events
-        // remain on `old_replica` and must never be re-emitted; unpublished suffix events are
-        // skipped only when verified identical in `surviving` (e.g., rotated segment boundary).
-        let already_present = match variant.origin {
-            CandidateOrigin::PublishedPrefix => surviving.ancestry().contains(id),
-            CandidateOrigin::UnpublishedSuffix => history.is_verified_surviving(id, surviving),
-        };
-        if already_present {
-            continue;
+
+        // Already-placed events in `surviving`:
+        // - PublishedPrefix remains physically on `old_replica` -> never re-emit.
+        // - UnpublishedSuffix: skip if verified surviving OR byte-identical to the remote home
+        //   record (e.g., rotated segment boundary); otherwise quarantine instead of duplicating
+        //   or resurrecting a conflicting record under a fresh EventId.
+        if surviving.ancestry().contains(id) {
+            match variant.origin {
+                CandidateOrigin::PublishedPrefix => continue,
+                CandidateOrigin::UnpublishedSuffix => {
+                    if history.is_verified_surviving(id, surviving)
+                        || history.has_remote_exact_match(id, &variant.record.raw, variant.digest)
+                    {
+                        continue;
+                    }
+                    quarantined.push(QuarantinedLine {
+                        file: variant.file,
+                        event_id: Some(id),
+                        raw: variant.raw,
+                        reason: "event id already placed in surviving board with unverified or differing content"
+                            .to_owned(),
+                    });
+                    continue;
+                }
+            }
         }
+
         candidate_ids.insert(id);
         admit_unique_variant(
             id,
             variant,
             surviving,
-            history,
+            &cyclic,
             &mut recoverable,
             &mut quarantined,
         );
     }
 
-    let chain = select_causal_chain(recoverable, surviving, history, &mut quarantined);
+    let chain = select_causal_chain(recoverable, surviving, history, &cyclic, &mut quarantined);
     SettledCandidates {
         chain,
         candidate_ids,
@@ -131,11 +156,11 @@ fn admit_unique_variant(
     id: EventId,
     variant: HomeVariant,
     surviving: &BoardProjection,
-    history: &mut BoardHistoricalGraph,
+    cyclic: &BTreeSet<EventId>,
     recoverable: &mut Vec<SettledCandidate>,
     quarantined: &mut Vec<QuarantinedLine>,
 ) {
-    if history.reaches(id, id) {
+    if cyclic.contains(&id) {
         if variant.origin == CandidateOrigin::UnpublishedSuffix
             || !surviving.ancestry().contains(id)
         {

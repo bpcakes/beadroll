@@ -58,6 +58,10 @@ impl BoardJournal {
         Self::default()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.home_records.is_empty() && self.invalid_diagnostics.is_empty()
+    }
+
     /// Feed raw bytes for one segment of `segment_replica`.
     /// Callers must pass each replica's segments in ascending segment-number order
     /// so `replica_last` and `chain_breaks` reflect physical append order.

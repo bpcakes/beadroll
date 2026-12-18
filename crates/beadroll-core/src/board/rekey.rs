@@ -3,6 +3,8 @@ mod dag;
 mod diff;
 mod history;
 mod remap;
+mod scc;
+mod viability;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -57,6 +59,17 @@ impl BoardRekeyPlan {
     }
 }
 
+pub(super) struct PastView<'a> {
+    cumulative: &'a BTreeSet<EventId>,
+    delta: &'a BTreeSet<EventId>,
+}
+
+impl PastView<'_> {
+    pub(super) fn contains(&self, id: EventId) -> bool {
+        self.cumulative.contains(&id) || self.delta.contains(&id)
+    }
+}
+
 pub(super) struct RekeyContext<'a> {
     pub(super) surviving: &'a BoardProjection,
     pub(super) history: &'a mut BoardHistoricalGraph,
@@ -70,6 +83,7 @@ pub(super) struct RekeyContext<'a> {
     last_old_id: Option<EventId>,
     last_new_id: Option<EventId>,
     last_new_base_frontier: Vec<EventId>,
+    cumulative_past: BTreeSet<EventId>,
     reemitted_lines: Vec<Vec<u8>>,
     reemitted: Vec<RekeyedEvent>,
     checkpoints: Vec<EventId>,
@@ -101,6 +115,7 @@ pub fn plan_board_rekey(
         last_old_id: None,
         last_new_id: None,
         last_new_base_frontier: Vec::new(),
+        cumulative_past: BTreeSet::new(),
         reemitted_lines: Vec::new(),
         reemitted: Vec::new(),
         checkpoints: Vec::new(),
@@ -131,18 +146,41 @@ fn quarantine_candidate(ctx: &mut RekeyContext<'_>, cand: SettledCandidate, reas
     });
 }
 
+fn collect_incremental_past(
+    initial_deps: &[EventId],
+    cumulative_past: &BTreeSet<EventId>,
+    history: &mut BoardHistoricalGraph,
+) -> BTreeSet<EventId> {
+    history.ensure_settled();
+    let mut delta = BTreeSet::new();
+    let mut queue = VecDeque::new();
+    for &dep in initial_deps {
+        if !cumulative_past.contains(&dep) && delta.insert(dep) {
+            queue.push_back(dep);
+        }
+    }
+    while let Some(id) = queue.pop_front() {
+        for &parent in history.deps_slice(id) {
+            if !cumulative_past.contains(&parent) && delta.insert(parent) {
+                queue.push_back(parent);
+            }
+        }
+    }
+    delta
+}
+
 fn emit_recovered_event(
     cand: SettledCandidate,
     ctx: &mut RekeyContext<'_>,
     mint_id: &mut impl FnMut(u64) -> EventId,
 ) {
-    let original_past = ctx.history.collect_reachable_past(&cand.deps);
-    if original_past.contains(&cand.id) {
+    let delta_past = collect_incremental_past(&cand.deps, &ctx.cumulative_past, ctx.history);
+    if delta_past.contains(&cand.id) {
         quarantine_candidate(ctx, cand, "event has a causal dependency cycle".to_owned());
         return;
     }
     if let Some(prev_old) = ctx.last_old_id
-        && !original_past.contains(&prev_old)
+        && !delta_past.contains(&prev_old)
     {
         quarantine_candidate(
             ctx,
@@ -152,11 +190,20 @@ fn emit_recovered_event(
         return;
     }
 
-    let remapped = match remap::remap_op(&cand.op, &original_past, ctx) {
-        Ok(mapped) => mapped,
-        Err(reason) => {
-            quarantine_candidate(ctx, cand, reason);
-            return;
+    let remapped = {
+        let cumulative_snapshot = std::mem::take(&mut ctx.cumulative_past);
+        let past_view = PastView {
+            cumulative: &cumulative_snapshot,
+            delta: &delta_past,
+        };
+        let mapped = remap::remap_op(&cand.op, &past_view, ctx);
+        ctx.cumulative_past = cumulative_snapshot;
+        match mapped {
+            Ok(mapped) => mapped,
+            Err(reason) => {
+                quarantine_candidate(ctx, cand, reason);
+                return;
+            }
         }
     };
 
@@ -186,6 +233,7 @@ fn emit_recovered_event(
                 return;
             }
         };
+    ctx.cumulative_past.extend(delta_past);
     record_emitted_event(cand, base_deps, encoded_batch, ctx);
 }
 
@@ -347,25 +395,27 @@ fn maximal_surviving_base_deps(
     original_deps: &[EventId],
     ctx: &mut RekeyContext<'_>,
 ) -> Vec<EventId> {
+    ctx.history.ensure_settled();
     let mut visited: BTreeSet<EventId> = BTreeSet::new();
     let mut queue: VecDeque<EventId> = VecDeque::new();
     let mut base_candidates: Vec<EventId> = Vec::new();
 
     for &dep in original_deps {
-        if visited.insert(dep) {
+        if !ctx.cumulative_past.contains(&dep) && visited.insert(dep) {
             queue.push_back(dep);
         }
     }
     while let Some(id) = queue.pop_front() {
-        if ctx.remapped.contains_key(&id) {
+        if ctx.remapped.contains_key(&id) || ctx.cumulative_past.contains(&id) {
             continue;
         }
         if ctx.history.is_verified_surviving(id, ctx.surviving) {
             base_candidates.push(id);
             continue;
         }
-        for parent in ctx.history.deps_of(id) {
-            if visited.insert(parent) {
+        let parents: Vec<EventId> = ctx.history.deps_slice(id).to_vec();
+        for parent in parents {
+            if !ctx.cumulative_past.contains(&parent) && visited.insert(parent) {
                 queue.push_back(parent);
             }
         }
@@ -426,3 +476,5 @@ mod tests;
 mod tests_causal;
 #[cfg(test)]
 mod tests_causal_hardening;
+#[cfg(test)]
+mod tests_causal_scale;

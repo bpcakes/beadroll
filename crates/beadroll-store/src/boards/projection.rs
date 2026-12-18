@@ -129,15 +129,16 @@ pub(super) fn pin_board_events(ws: &Workspace) -> Result<PinnedBoardEvents, Erro
     })
 }
 
-/// Read and repair all canonical `events/<replica>/NNNNNN.jsonl` board segments using pinned
-/// `NOFOLLOW | NONBLOCK` directory-relative opens, rejecting symlinks and non-regular files.
-pub fn read_board_segments_with_repair_nofollow(
+/// Read and repair all canonical `events/<replica>/NNNNNN.jsonl` board segments into a
+/// caller-owned map using pinned `NOFOLLOW | NONBLOCK` directory-relative opens, so callers can
+/// defer dropping partially read segments outside `ws.lock` even on mid-read errors.
+pub fn read_board_segments_with_repair_nofollow_into(
     ws: &Workspace,
-) -> Result<BTreeMap<ReplicaId, Vec<SegmentData>>, Error> {
+    out: &mut BTreeMap<ReplicaId, Vec<SegmentData>>,
+) -> Result<(), Error> {
     let events = pin_board_events(ws)?;
-    let mut by_replica: BTreeMap<ReplicaId, Vec<SegmentData>> = BTreeMap::new();
     let Some(events_fd) = events.events_fd.as_ref() else {
-        return Ok(by_replica);
+        return Ok(());
     };
     for rep in &events.replicas {
         let replica_fd = open_verified_subdir_at(
@@ -147,7 +148,8 @@ pub fn read_board_segments_with_repair_nofollow(
             rep.dir_dev,
             rep.dir_ino,
         )?;
-        let mut segments = Vec::with_capacity(rep.files.len());
+        let segments = out.entry(rep.replica).or_default();
+        segments.reserve(rep.files.len());
         for file_name in &rep.files {
             ws.settings.git.check()?;
             let path = rep.folder.join(file_name);
@@ -163,8 +165,17 @@ pub fn read_board_segments_with_repair_nofollow(
             });
         }
         segments.sort_unstable_by(|a, b| a.file.cmp(&b.file));
-        by_replica.insert(rep.replica, segments);
     }
+    Ok(())
+}
+
+/// Read and repair all canonical `events/<replica>/NNNNNN.jsonl` board segments using pinned
+/// `NOFOLLOW | NONBLOCK` directory-relative opens, rejecting symlinks and non-regular files.
+pub fn read_board_segments_with_repair_nofollow(
+    ws: &Workspace,
+) -> Result<BTreeMap<ReplicaId, Vec<SegmentData>>, Error> {
+    let mut by_replica: BTreeMap<ReplicaId, Vec<SegmentData>> = BTreeMap::new();
+    read_board_segments_with_repair_nofollow_into(ws, &mut by_replica)?;
     Ok(by_replica)
 }
 
@@ -214,6 +225,11 @@ pub fn load_board_projection_locked_into(
     lock: &BoardWsLock<'_>,
     journal: &mut BoardJournal,
 ) -> Result<(BoardProjection, Option<Error>), Error> {
+    if !journal.is_empty() {
+        return Err(Error::Validation(
+            "load_board_projection_locked_into requires an empty BoardJournal".to_owned(),
+        ));
+    }
     let store = lock.store();
     let ws = lock.workspace();
     let events = pin_board_events(ws)?;

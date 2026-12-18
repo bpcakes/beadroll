@@ -1,7 +1,5 @@
-use std::collections::BTreeSet;
-
 use super::super::event::{BoardOp, MessageAwaitDelta};
-use super::RekeyContext;
+use super::{PastView, RekeyContext};
 use crate::id::EventId;
 
 pub(super) struct RemappedOp {
@@ -15,12 +13,8 @@ enum TargetOrigin {
     Surviving,
 }
 
-fn require_in_past(
-    kind: &str,
-    uid: EventId,
-    original_past: &BTreeSet<EventId>,
-) -> Result<(), String> {
-    if !original_past.contains(&uid) {
+fn require_in_past(kind: &str, uid: EventId, original_past: &PastView<'_>) -> Result<(), String> {
+    if !original_past.contains(uid) {
         return Err(format!(
             "{kind} target {uid} was not in original causal past"
         ));
@@ -38,7 +32,7 @@ fn surviving_vec(uid: EventId, origin: TargetOrigin) -> Vec<EventId> {
 
 pub(super) fn remap_op(
     op: &BoardOp,
-    original_past: &BTreeSet<EventId>,
+    original_past: &PastView<'_>,
     ctx: &mut RekeyContext<'_>,
 ) -> Result<RemappedOp, String> {
     match op {
@@ -124,7 +118,7 @@ fn remap_message_add(
     body: &str,
     reply_to: Option<EventId>,
     await_delta: &MessageAwaitDelta,
-    original_past: &BTreeSet<EventId>,
+    original_past: &PastView<'_>,
     ctx: &mut RekeyContext<'_>,
 ) -> Result<RemappedOp, String> {
     require_in_past("thread", thread_uid, original_past)?;

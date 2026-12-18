@@ -1,4 +1,4 @@
-use std::io::{self, Read as _};
+use std::io;
 use std::os::fd::OwnedFd;
 use std::path::Path;
 
@@ -8,14 +8,17 @@ use rustix::fs::{AtFlags, FileType};
 
 use super::super::BoardWsLock;
 use super::super::io::{
-    PreparedBoardFile, dir_entry_names_at, open_existing_dir_nofollow, open_existing_subdir_at,
-    open_or_create_private_subdir_nofollow, open_pinned_regular_at,
+    dir_entry_names_at, open_existing_dir_nofollow, open_existing_subdir_at,
+    open_or_create_private_subdir_nofollow,
 };
 use super::manifest::{
     REKEY_QUARANTINE_DIR, REKEY_SEGMENTS_DIR, RekeyClearUncertain, RekeyManifest, StagedFileDigest,
-    sha256_hex,
 };
-use super::{RekeyRecoveryReport, rekey_cleanup_dir_name, remove_stage_dir_nofollow};
+use super::old_cleanup::{
+    apply_old_replica_cleanup, promote_old_replica_segments, remove_stage_dir_nofollow,
+    verify_file_matches_digest,
+};
+use super::{RekeyRecoveryReport, rekey_cleanup_dir_name};
 use crate::error::Error;
 use crate::failpoint::{Failpoints, Fired};
 use crate::fs::flush_dir;
@@ -203,6 +206,8 @@ fn promote_committed_rekey(
         apply_old_replica_cleanup(ws_lock, &manifest, failpoints)?;
     }
 
+    promote_old_replica_segments(ws_lock, &stage_fd, stage_dir, &manifest, failpoints)?;
+
     if manifest.clear_uncertain_push == RekeyClearUncertain::Clear {
         ws_lock.clear_uncertain_push()?;
     }
@@ -211,30 +216,6 @@ fn promote_committed_rekey(
 
     drop(stage_fd);
     retire_and_remove_stage(store_fd, store_dir, stage_name, dir_replica, failpoints)
-}
-
-fn verify_file_matches_digest(
-    dir_fd: &OwnedFd,
-    dir: &Path,
-    name: &str,
-    expected_len: u64,
-    expected_sha256: &str,
-    label: &str,
-) -> Result<(), Error> {
-    let path = dir.join(name);
-    let mut file = open_pinned_regular_at(dir_fd, name).map_err(|err| IoError::at(&err, &path))?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|err| IoError::at(&err, &path))?;
-    if bytes.len() as u64 != expected_len || sha256_hex(&bytes) != expected_sha256 {
-        return Err(Error::Config(format!(
-            "{label} {} does not match manifest digest (expected {} bytes, sha256 {}); refusing to promote, overwrite, or discard",
-            path.display(),
-            expected_len,
-            expected_sha256
-        )));
-    }
-    Ok(())
 }
 
 fn promote_file_list(
@@ -317,173 +298,4 @@ fn promote_file_list(
         }
     }
     flush_dir(dst_dir, Some(dst_fd), dst_dir, failpoints)
-}
-
-fn apply_old_replica_cleanup(
-    ws_lock: &BoardWsLock<'_>,
-    manifest: &RekeyManifest,
-    failpoints: &Failpoints,
-) -> Result<(), Error> {
-    let old_dir = ws_lock
-        .workspace()
-        .events_dir
-        .join(manifest.old_replica.as_str());
-    let old_fd = open_existing_dir_nofollow(&old_dir)?;
-
-    for rem in manifest.remove_old.iter().rev() {
-        let file_path = old_dir.join(&rem.file);
-        match open_pinned_regular_at(&old_fd, &rem.file) {
-            Ok(mut file) => {
-                let mut bytes = Vec::new();
-                file.read_to_end(&mut bytes)
-                    .map_err(|err| IoError::at(&err, &file_path))?;
-                drop(file);
-                if bytes.len() as u64 != rem.orig_len || sha256_hex(&bytes) != rem.archive_sha256 {
-                    return Err(Error::Config(format!(
-                        "rekey segment {} changed before archival (expected {} bytes, sha256 {})",
-                        file_path.display(),
-                        rem.orig_len,
-                        rem.archive_sha256
-                    )));
-                }
-                ensure_archive_file_verified(
-                    &old_fd,
-                    &old_dir,
-                    &rem.archive_name,
-                    &bytes,
-                    rem.orig_len,
-                    &rem.archive_sha256,
-                    failpoints,
-                )?;
-                rustix::fs::unlinkat(&old_fd, &rem.file, AtFlags::empty())
-                    .map_err(|err| IoError::at(&io::Error::from(err), &file_path))?;
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                verify_file_matches_digest(
-                    &old_fd,
-                    &old_dir,
-                    &rem.archive_name,
-                    rem.orig_len,
-                    &rem.archive_sha256,
-                    "rekey archive",
-                )?;
-            }
-            Err(err) => return Err(IoError::at(&err, &file_path).into()),
-        }
-    }
-
-    for trunc in &manifest.truncate_old {
-        apply_truncate_old_entry(&old_fd, &old_dir, trunc, failpoints)?;
-    }
-
-    // Always re-establish parent directory durability even when restarting after already-finished
-    // unlink/truncate branches so staging retirement never outruns directory persistence.
-    flush_dir(&old_dir, Some(&old_fd), &old_dir, failpoints)
-}
-
-fn apply_truncate_old_entry(
-    old_fd: &OwnedFd,
-    old_dir: &Path,
-    trunc: &super::manifest::TruncateOldSpec,
-    failpoints: &Failpoints,
-) -> Result<(), Error> {
-    let file_path = old_dir.join(&trunc.file);
-    let expected_archived_len = trunc.orig_len.saturating_sub(trunc.keep_len);
-    let mut file =
-        open_pinned_regular_at(old_fd, &trunc.file).map_err(|err| IoError::at(&err, &file_path))?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|err| IoError::at(&err, &file_path))?;
-    drop(file);
-    if bytes.len() as u64 == trunc.keep_len {
-        if sha256_hex(&bytes) != trunc.keep_sha256 {
-            return Err(Error::Config(format!(
-                "rekey truncated segment {} does not match manifest keep digest",
-                file_path.display()
-            )));
-        }
-        return verify_file_matches_digest(
-            old_fd,
-            old_dir,
-            &trunc.archive_name,
-            expected_archived_len,
-            &trunc.archive_sha256,
-            "rekey archive",
-        );
-    }
-    if bytes.len() as u64 != trunc.orig_len {
-        return Err(Error::Config(format!(
-            "rekey recovery found unexpected length {} for {} (expected {} or {})",
-            bytes.len(),
-            file_path.display(),
-            trunc.orig_len,
-            trunc.keep_len
-        )));
-    }
-    let keep = usize::try_from(trunc.keep_len).map_err(|_| {
-        Error::io_message(format!(
-            "rekey keep_len exceeds addressable size: {}",
-            file_path.display()
-        ))
-    })?;
-    let Some((kept, archived)) = bytes.split_at_checked(keep) else {
-        return Err(Error::Config(format!(
-            "rekey segment {} shorter than keep_len {}",
-            file_path.display(),
-            trunc.keep_len
-        )));
-    };
-    if sha256_hex(kept) != trunc.keep_sha256 || sha256_hex(archived) != trunc.archive_sha256 {
-        return Err(Error::Config(format!(
-            "rekey segment {} content does not match manifest digests",
-            file_path.display()
-        )));
-    }
-    ensure_archive_file_verified(
-        old_fd,
-        old_dir,
-        &trunc.archive_name,
-        archived,
-        expected_archived_len,
-        &trunc.archive_sha256,
-        failpoints,
-    )?;
-    let prepared = PreparedBoardFile::prepare(old_dir, &trunc.file, kept, u64::MAX, failpoints)?;
-    let committed = prepared.commit_rename(failpoints)?;
-    committed.flush(failpoints)
-}
-
-fn ensure_archive_file_verified(
-    dir_fd: &OwnedFd,
-    dir: &Path,
-    archive_name: &str,
-    bytes: &[u8],
-    expected_len: u64,
-    expected_sha256: &str,
-    failpoints: &Failpoints,
-) -> Result<(), Error> {
-    let archive_path = dir.join(archive_name);
-    match rustix::fs::statat(dir_fd, archive_name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => {
-            verify_file_matches_digest(
-                dir_fd,
-                dir,
-                archive_name,
-                expected_len,
-                expected_sha256,
-                "rekey archive",
-            )
-        }
-        Ok(_) => Err(Error::io_message(format!(
-            "rekey archive path is not a regular file: {}",
-            archive_path.display()
-        ))),
-        Err(rustix::io::Errno::NOENT) => {
-            let prepared =
-                PreparedBoardFile::prepare(dir, archive_name, bytes, u64::MAX, failpoints)?;
-            let committed = prepared.commit_rename(failpoints)?;
-            committed.flush(failpoints)
-        }
-        Err(err) => Err(IoError::at(&io::Error::from(err), &archive_path).into()),
-    }
 }

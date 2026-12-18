@@ -1,9 +1,10 @@
-use beadroll_core::board::{DEFAULT_BOARD_REF, OldSegmentTruncate};
+use beadroll_core::board::{BoardJournal, DEFAULT_BOARD_REF, OldSegmentTruncate, SegmentData};
 use beadroll_core::id::ReplicaId;
 use beadroll_git::{Deadline, ObjectFormat};
 
-use super::tests::{install_board, test_settings};
+use super::tests::{install_board, test_settings, test_settings_with_failpoints};
 use super::*;
+use crate::error::Error;
 use crate::layout;
 
 #[test]
@@ -38,6 +39,7 @@ fn recovery_verifies_staged_source_digest_before_promoting_or_touching_old_suffi
                 archive_stamp: 123,
                 clear_uncertain_push: RekeyClearUncertain::Keep,
                 reemitted_lines: std::slice::from_ref(&reemitted),
+                install_old: &[],
                 quarantine: &[],
                 truncate_old: &[OldSegmentTruncate {
                     file: "000001.jsonl".to_owned(),
@@ -128,10 +130,10 @@ fn long_valid_segment_filename_stages_and_recovers_within_name_max() {
     let old_dir = store.dir().join(layout::EVENTS).join(old_replica.as_str());
     std::fs::create_dir_all(&old_dir).unwrap();
 
-    // 230-digit segment stem + ".jsonl" = 236 bytes (valid segment name; naive ".fork-<19-digit>"
-    // would exceed 255-byte POSIX NAME_MAX and brick committed recovery).
-    let long_seg = format!("{}.jsonl", "0".repeat(229) + "1");
-    assert_eq!(long_seg.len(), 236);
+    // Full 255-byte POSIX NAME_MAX segment stem (249 digits + ".jsonl" = 255 bytes): both
+    // archive names AND PreparedBoardFile temp names must stay within 255 bytes across recovery.
+    let long_seg = format!("{}.jsonl", "0".repeat(248) + "1");
+    assert_eq!(long_seg.len(), 255);
     let kept = b"{\"keep\":1}\n";
     let suff = b"{\"suff\":2}\n";
     let mut full = kept.to_vec();
@@ -153,6 +155,7 @@ fn long_valid_segment_filename_stages_and_recovers_within_name_max() {
                 archive_stamp: 1_700_000_000_000_000_000,
                 clear_uncertain_push: RekeyClearUncertain::Keep,
                 reemitted_lines: &[],
+                install_old: &[],
                 quarantine: std::slice::from_ref(&quarantine),
                 truncate_old: &[OldSegmentTruncate {
                     file: long_seg.clone(),
@@ -180,4 +183,102 @@ fn long_valid_segment_filename_stages_and_recovers_within_name_max() {
         .collect();
     assert_eq!(archives.len(), 2);
     assert!(archives.iter().all(|name| name.len() <= 255));
+}
+
+#[test]
+fn staged_old_replica_install_segments_recover_idempotently_across_crashes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings =
+        test_settings_with_failpoints(tmp.path(), Some("rekey.before-cleanup@nth(1)=error(IO)"));
+    let (binding, store) = install_board(
+        &settings,
+        "board-0195a3f1abcd",
+        DEFAULT_BOARD_REF,
+        ObjectFormat::Sha1,
+        &BoardMeta::default(),
+        "team",
+        SetDefault::MakeDefaultIfFirst,
+    );
+    let old_replica = binding.replica;
+    let new_replica = ReplicaId::parse("66778899").unwrap();
+    let old_dir = store.dir().join(layout::EVENTS).join(old_replica.as_str());
+    std::fs::create_dir_all(&old_dir).unwrap();
+
+    // Local has [A, B, C] in 000001.jsonl; remote rotated to [A] in 000001 and [B] in 000002.
+    let a = b"{\"a\":1}\n";
+    let b = b"{\"b\":2}\n";
+    let c = b"{\"c\":3}\n";
+    let mut local_seg1 = a.to_vec();
+    local_seg1.extend_from_slice(b);
+    local_seg1.extend_from_slice(c);
+    std::fs::write(old_dir.join("000001.jsonl"), &local_seg1).unwrap();
+
+    let reemitted = b"{\"c_reemitted\":3}\n".to_vec();
+    let install_old = vec![SegmentData {
+        file: "000002.jsonl".to_owned(),
+        bytes: b.to_vec(),
+    }];
+    {
+        let mut tlock = store.lock_transport(Deadline::Never, None).unwrap();
+        let mut ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
+        let _ = stage_rekey_locked(
+            &ws_lock,
+            &RekeyStageSpec {
+                new_replica,
+                next_binding_epoch: binding.binding_epoch + 1,
+                archive_stamp: 55,
+                clear_uncertain_push: RekeyClearUncertain::Keep,
+                reemitted_lines: std::slice::from_ref(&reemitted),
+                install_old: &install_old,
+                quarantine: &[],
+                truncate_old: &[OldSegmentTruncate {
+                    file: "000001.jsonl".to_owned(),
+                    keep_len: a.len() as u64,
+                    orig_len: local_seg1.len() as u64,
+                }],
+                remove_old: &[],
+            },
+        )
+        .unwrap();
+        let mut next = binding;
+        next.replica = new_replica;
+        next.binding_epoch += 1;
+        ws_lock.replace_binding(&mut tlock, next).unwrap();
+    }
+
+    // Crash right after promoting new_replica + old_segments, before retiring stage dir.
+    assert!(store.lock_ws(Deadline::Never, None).is_err());
+    assert_eq!(std::fs::read(old_dir.join("000001.jsonl")).unwrap(), a);
+    assert_eq!(std::fs::read(old_dir.join("000002.jsonl")).unwrap(), b);
+
+    // Next lock_ws resumes idempotently and cleans up staging.
+    let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
+    assert_eq!(ws_lock.binding().replica, new_replica);
+    assert_eq!(std::fs::read(old_dir.join("000001.jsonl")).unwrap(), a);
+    assert_eq!(std::fs::read(old_dir.join("000002.jsonl")).unwrap(), b);
+    assert!(!store.has_pending_rekey().unwrap());
+}
+
+#[test]
+fn load_board_projection_locked_into_rejects_non_empty_journal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = test_settings(tmp.path());
+    let (binding, store) = install_board(
+        &settings,
+        "board-0195a3f1abcd",
+        DEFAULT_BOARD_REF,
+        ObjectFormat::Sha1,
+        &BoardMeta::default(),
+        "team",
+        SetDefault::MakeDefaultIfFirst,
+    );
+    let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
+    let mut journal = BoardJournal::new();
+    journal.add_segment(
+        b"{\"v\":2,\"id\":\"01950000-0001-7000-8000-000000000001\",\"replica\":\"a1b2c3d4\",\"deps\":[],\"actor\":{\"name\":\"alice\"},\"op\":\"thread_open\",\"target\":\"01950000-0001-7000-8000-000000000001\",\"data\":{\"channel\":\"alpha\",\"body\":\"stale\",\"kind\":\"fyi\"}}\n",
+        binding.replica,
+        "stale",
+    );
+    let err = load_board_projection_locked_into(&ws_lock, &mut journal).unwrap_err();
+    assert!(matches!(err, Error::Validation(_)));
 }

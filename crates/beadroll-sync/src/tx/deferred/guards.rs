@@ -54,7 +54,7 @@ impl BoardValidated {
         &self.projection
     }
 
-    pub fn into_projection(self) -> BoardProjection {
+    pub fn into_board_projection(self) -> BoardProjection {
         self.projection
     }
 }
@@ -275,6 +275,10 @@ pub(crate) struct DeferredAny<'d, T: Default + 'static> {
 impl<'d, T: Default + 'static> DeferredAny<'d, T> {
     pub(super) fn new(deferred: &'d Deferred, value: T) -> Self {
         Self { value, deferred }
+    }
+
+    pub(crate) fn into_inner(mut self) -> T {
+        std::mem::take(&mut self.value)
     }
 }
 

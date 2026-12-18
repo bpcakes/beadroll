@@ -150,15 +150,27 @@ pub(super) fn publish_after_append<T>(
     match exchange_board(store, &mut ex_validator, seeded, effective_deadline) {
         Ok(ex) => {
             push_exchange_warnings(&mut warnings, ex.warnings, Code::Io);
-            let event_confirmed = ex.binding.replica == appended.binding.replica
-                && ex.state.projection().ancestry().contains(appended.event_id);
-            let publication = if ex.publication == BoardPublication::Confirmed && !event_confirmed {
-                push_concurrent_rekey_warning(
-                    &mut warnings,
-                    appended.event_id,
-                    appended.binding.replica,
-                    Some(ex.binding.replica),
-                );
+            let same_replica = ex.binding.replica == appended.binding.replica;
+            let event_placed = ex.state.projection().ancestry().contains(appended.event_id);
+            let publication = if ex.publication == BoardPublication::Confirmed
+                && (!same_replica || !event_placed)
+            {
+                if !same_replica {
+                    push_concurrent_rekey_warning(
+                        &mut warnings,
+                        appended.event_id,
+                        appended.binding.replica,
+                        Some(ex.binding.replica),
+                    );
+                } else {
+                    warnings.push(BoardWriteWarning {
+                            code: Code::SyncConflict,
+                            message: format!(
+                                "event {} was appended on replica {}, but is not placed in the synced board state; publication status is unknown",
+                                appended.event_id, appended.binding.replica
+                            ),
+                        });
+                }
                 BoardPublication::Unknown
             } else {
                 ex.publication
