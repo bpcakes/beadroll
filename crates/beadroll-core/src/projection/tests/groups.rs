@@ -32,8 +32,8 @@ fn issue_groups_preserve_order_and_refuse_changed_lengths() {
     for spare in [0, 1, 3, 4] {
         let parallel = decode_state_with(bytes, spare, |groups, keys| {
             assert!(keys.is_none());
-            assert_eq!(groups.len(), 4);
-            for group in groups.iter().rev().skip(1) {
+            assert_eq!(groups.len(), if spare == 1 { 2 } else { 4 });
+            for group in groups.flatten().rev().skip(1) {
                 group.decode();
                 group.decode();
                 prepared += 1;
@@ -76,18 +76,18 @@ fn issue_groups_preserve_order_and_refuse_changed_lengths() {
 
 #[test]
 fn small_outlines_need_no_preparation() {
-    let (encoded, _) = built(4).encode(32);
+    let (encoded, _) = built(1023).encode(32);
     let mut calls = 0;
     let state = decode_state_with(&encoded.state, usize::MAX, |_, _| calls += 1).unwrap();
     assert_eq!(calls, 0);
-    assert_eq!(state.issues.len(), 4);
+    assert_eq!(state.issues.len(), 1023);
 }
 
 #[test]
 fn copied_records_follow_new_group_boundaries_when_the_issue_count_grows() {
     let mut file = TextFile::new();
-    let mut projection = read_back(&built(4095), &mut file, WriteBack::Encoded);
-    for n in 4097..=4101 {
+    let mut projection = read_back(&built(1023), &mut file, WriteBack::Encoded);
+    for n in 1025..=1029 {
         let mut data = fields(&format!("issue {n}"));
         data.insert("key".into(), Value::from(format!("pr-{n}")));
         let added = at(n, HERE, &[n - 1], "create", n, data);
@@ -96,8 +96,13 @@ fn copied_records_follow_new_group_boundaries_when_the_issue_count_grows() {
         let (encoded, _) = projection.encode(file.len() as u64);
         let decoded = decode_state_with(&encoded.state, 3, |groups, keys| {
             assert!(keys.is_none());
-            assert_eq!(groups.len(), 4);
-            groups.iter().rev().for_each(|group| group.decode());
+            assert_eq!(groups.len(), 2);
+            for lane in groups.rev() {
+                assert_eq!(lane.len(), 2);
+                for group in lane {
+                    group.decode();
+                }
+            }
         })
         .unwrap();
         assert_eq!(decoded.issues.len() as u128, n - 1);
@@ -117,7 +122,8 @@ fn the_optional_key_reader_keeps_the_cursor_and_rejects_duplicate_or_invalid_rec
                 keys.decode();
                 keys.decode();
             }
-            groups.iter().rev().for_each(|group| group.decode());
+            assert_eq!(groups.len(), 4);
+            groups.flatten().rev().for_each(|group| group.decode());
         })
         .unwrap();
         assert!(parallel.by_key.iter().eq(reference.by_key.iter()));

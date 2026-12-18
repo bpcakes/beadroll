@@ -177,4 +177,29 @@ theorem keys_fit (spare : Nat) :
     omega
   · simpa using (reserved spare).2
 
+def budget (n spare : Nat) :=
+  if n < 1024 then 0 else if n < 4096 then min spare 1 else spare
+
+theorem budget_le (n spare : Nat) : budget n spare ≤ spare := by
+  unfold budget
+  split
+  · omega
+  · split <;> omega
+
+theorem serial (n spare : Nat) (few : n < 1024 ∨ spare = 0) : budget n spare = 0 := by
+  unfold budget
+  split
+  · rfl
+  · split <;> omega
+
+theorem two_lanes (n spare : Nat) (active : 0 < spare) (lo : 1024 ≤ n)
+    (hi : n < 4096) : width (budget n spare) = 2 := by
+  have one : min spare 1 = 1 := by omega
+  simp [width, budget, Nat.not_lt_of_le lo, hi, one]
+
+theorem two_lanes_eq_linear (ran : Group → Bool) (s : State Issues Events) (gs : List Group) :
+    fast insert observe read ran s (gs.take 2 ++ gs.drop 2) =
+      linear insert observe read s gs := by
+  rw [List.take_append_drop, fast_eq_linear]
+
 end IssueGroups

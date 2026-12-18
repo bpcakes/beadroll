@@ -6,7 +6,9 @@ use super::{Issue, Knowledge, Reader, State, Unreadable, Writer, read_issue, res
 use crate::id::EventId;
 use crate::journal::Event;
 
-const MIN_ISSUES: usize = 4096;
+const MIN_ISSUES: usize = 1024;
+const FULL_GROUPS: usize = 4096;
+const PARALLEL_KEYS: usize = 8192;
 const PARTS: usize = 4;
 const INVALID: Unreadable = Unreadable("an issue group");
 
@@ -114,7 +116,7 @@ pub(super) fn read(
     starts: &mut Option<&mut Vec<u32>>,
     n: usize,
     spare: usize,
-    prepare: impl FnOnce(&[IssueGroup<'_>], Option<&IssueKeys<'_>>),
+    prepare: impl FnOnce(std::slice::Chunks<'_, IssueGroup<'_>>, Option<&IssueKeys<'_>>),
 ) -> Result<Option<Keys>, Unreadable> {
     if n < MIN_ISSUES {
         return restore(r, st, starts, n, serial).map(|()| None);
@@ -153,7 +155,7 @@ pub(super) fn read(
             ready: OnceLock::new(),
         })
         .collect();
-    let keys = if spare >= PARTS && n >= 2 * MIN_ISSUES {
+    let keys = if spare >= PARTS && n >= PARALLEL_KEYS {
         Some(IssueKeys {
             bytes: r.remaining()?,
             ready: OnceLock::new(),
@@ -161,7 +163,9 @@ pub(super) fn read(
     } else {
         None
     };
-    prepare(&groups, keys.as_ref());
+    let helpers = if n < FULL_GROUPS { spare.min(1) } else { spare };
+    let width = PARTS.div_ceil(helpers.saturating_add(1));
+    prepare(groups.chunks(width), keys.as_ref());
     let decoded = groups
         .into_iter()
         .map(IssueGroup::finish)

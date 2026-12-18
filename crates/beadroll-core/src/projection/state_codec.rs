@@ -158,7 +158,7 @@ pub(crate) fn read_state(
     r: &mut Reader<'_>,
     mut starts: Option<&mut Vec<u32>>,
     spare: usize,
-    prepare: impl FnOnce(&[IssueGroup<'_>], Option<&IssueKeys<'_>>),
+    prepare: impl FnOnce(std::slice::Chunks<'_, IssueGroup<'_>>, Option<&IssueKeys<'_>>),
 ) -> Result<(State, std::ops::Range<usize>), Unreadable> {
     let (mut st, n) = read_header(r, starts.as_deref_mut())?;
     let prepared = groups::read(r, &mut st, &mut starts, n, spare, prepare)?;

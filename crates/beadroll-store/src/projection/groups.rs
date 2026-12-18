@@ -7,10 +7,8 @@ pub(super) fn decode(bytes: &[u8], spare: usize) -> Option<State> {
     if spare == 0 {
         return decode_state(bytes).ok();
     }
-    decode_state_with(bytes, spare, |groups, keys| {
-        let width = groups.len().div_ceil(spare.saturating_add(1));
+    decode_state_with(bytes, spare, |mut chunks, keys| {
         thread::scope(|scope| {
-            let mut chunks = groups.chunks(width.max(1));
             let first = chunks.next().unwrap_or_default();
             let key_job = keys.and_then(|key| {
                 thread::Builder::new()

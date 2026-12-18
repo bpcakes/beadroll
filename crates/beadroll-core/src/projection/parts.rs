@@ -348,7 +348,7 @@ pub fn decode_state(bytes: &[u8]) -> Result<State, Unreadable> {
 pub fn decode_state_with(
     bytes: &[u8],
     spare: usize,
-    prepare: impl FnOnce(&[super::IssueGroup<'_>], Option<&super::IssueKeys<'_>>),
+    prepare: impl FnOnce(std::slice::Chunks<'_, super::IssueGroup<'_>>, Option<&super::IssueKeys<'_>>),
 ) -> Result<State, Unreadable> {
     let (state, _, (), _) = decode_parts(bytes, None, drop, spare, prepare)?;
     Ok(state)
@@ -367,7 +367,7 @@ fn decode_parts<T>(
     starts: Option<&mut Vec<u32>>,
     keep: impl FnOnce(Table) -> T,
     spare: usize,
-    prepare: impl FnOnce(&[super::IssueGroup<'_>], Option<&super::IssueKeys<'_>>),
+    prepare: impl FnOnce(std::slice::Chunks<'_, super::IssueGroup<'_>>, Option<&super::IssueKeys<'_>>),
 ) -> Result<(State, Range<usize>, T, usize), Unreadable> {
     let Tabled {
         mut records,
