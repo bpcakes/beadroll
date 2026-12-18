@@ -1,6 +1,6 @@
 mod ssh;
 
-use beadroll_core::board::TroubleKind;
+use beadroll_core::board::{BOARD_KIND_CURRENT, DEFAULT_BOARD_REF, TroubleKind};
 use beadroll_core::json::{Fields, Value};
 use beadroll_store::{
     BoardBinding, BoardMeta, BoardStore, inspect_recovery_artifacts, load_board_snapshot_readonly,
@@ -114,39 +114,7 @@ pub(crate) fn doctor(ctx: &BoardContext, args: DoctorArgs) -> Result<BoardComman
             .read_verified_binding()
             .unwrap_or_else(|_| selected.store.initial_binding().clone()),
     };
-    let mut checks = Vec::new();
-
-    checks.push(
-        CheckEntry::ok(
-            "binding",
-            format!(
-                "bound to {} ({}, {}, replica {}, epoch {})",
-                safe_remote(&binding),
-                binding.ref_name,
-                binding.object_format,
-                binding.replica,
-                binding.binding_epoch
-            ),
-        )
-        .with_details(
-            Fields::new()
-                .with("workspace", binding.workspace.as_str())
-                .with("prefix", binding.prefix.as_str())
-                .with("ref_name", binding.ref_name.as_str())
-                .with("object_format", binding.object_format.as_str())
-                .with("replica", binding.replica.as_str())
-                .with("binding_epoch", u64_value(binding.binding_epoch))
-                .with("remote", safe_remote(&binding))
-                .with(
-                    "ssh_command",
-                    match &binding.ssh_command {
-                        Some(cmd) => Value::from(cmd.as_str()),
-                        None => Value::Null,
-                    },
-                )
-                .into_value(),
-        ),
-    );
+    let mut checks = vec![check_binding(&selected.alias, &binding)];
 
     check_meta_and_artifacts(&selected.alias, &selected.store, &binding, &mut checks);
     check_projection_and_stamps(
@@ -203,6 +171,48 @@ pub(crate) fn doctor(ctx: &BoardContext, args: DoctorArgs) -> Result<BoardComman
         );
     }
     Ok(BoardCommandOutput::ok(Reply::new(result, lines)))
+}
+
+fn check_binding(alias: &str, binding: &BoardBinding) -> CheckEntry {
+    let binding_msg = format!(
+        "bound to {} ({}, {}, replica {}, epoch {})",
+        safe_remote(binding),
+        binding.ref_name,
+        binding.object_format,
+        binding.replica,
+        binding.binding_epoch
+    );
+    let entry = if binding.kind == BOARD_KIND_CURRENT {
+        CheckEntry::ok("binding", binding_msg)
+    } else {
+        CheckEntry::warn(
+            "binding",
+            format!(
+                "{binding_msg}; pre-freeze kind {:?} is retired (sync if needed, then run \
+                 `bead board leave {alias} --forget` and switch to {DEFAULT_BOARD_REF})",
+                binding.kind
+            ),
+        )
+    };
+    entry.with_details(
+        Fields::new()
+            .with("kind", binding.kind.as_str())
+            .with("workspace", binding.workspace.as_str())
+            .with("prefix", binding.prefix.as_str())
+            .with("ref_name", binding.ref_name.as_str())
+            .with("object_format", binding.object_format.as_str())
+            .with("replica", binding.replica.as_str())
+            .with("binding_epoch", u64_value(binding.binding_epoch))
+            .with("remote", safe_remote(binding))
+            .with(
+                "ssh_command",
+                match &binding.ssh_command {
+                    Some(cmd) => Value::from(cmd.as_str()),
+                    None => Value::Null,
+                },
+            )
+            .into_value(),
+    )
 }
 
 fn check_meta_and_artifacts(

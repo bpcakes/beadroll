@@ -91,8 +91,12 @@ Format 2 (`"v": 2` on events, `"format": 2` and `"kind": "board"` in `manifest.j
 **changes are additive only**. Unknown optional keys in `manifest.json` (preserved by raw blob OID
 when the four authoritative fields match) and unknown top-level tree entries outside `events/`
 (carried forward via `mktree -z` and counted in publish tree budgets) survive sync; unknown ops or
-future event versions (`v != 2`) are recorded as `Trouble::Flaw`, placed inertly in `BoardAncestry`,
-preserved across sync, and applied once upgraded.
+future integer event versions (`v != 2`) with valid envelopes and placed dependencies are recorded
+as `BoardDiagnostic` with `TroubleKind::Flaw`, placed inertly as `PlacedKind::Flaw` in
+`BoardAncestry`, preserved across sync, and applied once upgraded (non-integer or missing `v` is
+`TroubleKind::Invalid`). `is_valid_board_kind` continues to recognize `"board-draft"` solely so
+disposable pre-freeze local stores can still be listed, diagnosed (`doctor` warns), and retired via
+`bead board leave ALIAS --forget`, while new `init`/`join` enforce `"board"` on `refs/beads/board`.
 
 - Store layout under `$BEAD_HOME/.boards/` (`0700` dirs, `0600` files regardless of umask; leading
   `.` prevents collisions with Format 1 workspace names):
@@ -102,8 +106,8 @@ preserved across sync, and applied once upgraded.
   - Per-store ABA-free directory `$BEAD_HOME/.boards/<store_id>-<generation>/` (`store_id =
     Sha256(ref_name + "\0" + workspace)[:16]`, 16-hex random `generation`), with strict 3-lock
     acquisition order `registry.lock` → `transport.lock` → `lock` (`ws.lock`, never held across
-    network I/O, `maintain()`, or stdout rendering; `BoardProjection` dropped outside `ws.lock`,
-    enforced by `xtask`).
+    network I/O, `maintain_board()`, or stdout rendering; `BoardProjection` loads in
+    `beadroll-sync` go through `Deferred` so drops happen outside `ws.lock`, enforced by `xtask`).
   - `binding.json` (`indent=1`, ASCII-escaped, no trailing newline): sole authoritative record for
     `format`, `kind`, `store_id`, `generation`, `binding_epoch`, per-store minted `replica`,
     `workspace`, `prefix`, transport `object_format`, `ref_name`, `remote`, `endpoint`, and
@@ -111,18 +115,22 @@ preserved across sync, and applied once upgraded.
   - `meta.json` (compact JSON, no trailing newline): `last_sync` and `published_state` pinned to
     `(endpoint, ssh_command, ref_name, workspace)` storing per-segment `{len, oid}`.
   - `uncertain-push.json` (compact JSON, durably written under `ws.lock` before spawning `git push`
-    and reconciled 3-way on the next fetch), `publication-dirty` marker, and staged
-    `.rekey-<replica>/` directories for crash-atomic replica rekeying.
+    during installed-store `Exchange` rounds and reconciled 3-way on the next fetch; uncertain
+    `board init` pushes fail before store installation and recover via remote check + `board join`),
+    `publication-dirty` marker, and staged `.rekey-<replica>/` (cleaned up via
+    `.rekey-done-<replica>/`) directories for crash-atomic replica rekeying.
   - `events/<replica>/NNNNNN.jsonl`: compact UTF-8 JSONL in fixed key order
     `v, id, replica, deps, actor, op, target, data`, `O_APPEND` + `fsync(2)`, rotated at
     `BEAD_ROTATE_BYTES`, max 262,144 bytes per encoded line including LF (`*.torn-<ns>`,
     `*.fork-<ns>`). Five core ops (`thread_open`, `message_add`, `thread_status`, `thread_await`,
     `message_retract`) plus internal inert `checkpoint` (emitted while
-    `(placed_frontier ∪ own_predecessor).len() > 1,024`).
+    `(placed_frontier ∪ own_predecessor).len() > 1,024`, or when compacting `deps` on an event
+    whose encoded line would otherwise exceed 262,144 bytes).
   - `cursors/<caller_hash>.json` (machine-local only, never pushed; `indent=1` with compact
-    fallback under 16 MiB): per-caller downward-closed >24h creation baseline plus per-thread
-    `seen_heads` with transitive `ancestry_digest`, `deferred_retracted`, `deferred_unknown`, and
-    `unassigned_unknown`.
+    fallback under 16 MiB): top-level `baseline_heads` (downward-closed >24h creation baseline),
+    `unassigned_unknown` (plus optional `unassigned_unknown_overflow_digest`), and per-thread
+    `threads.<thread_uid>.heads` (each carrying transitive `ancestry_digest`),
+    `deferred_retracted`, and `deferred_unknown` (plus optional per-thread overflow digests).
   - Disposable build-scoped caches outside Format 2: `board-projection` (single-file checksummed
     snapshot cache, un-fsynced atomic replacement under `ws.lock`), `hook-pull-attempt` (un-fsynced
     atomic pull-throttle timestamp for `bead board hook`), and `sync.git/` (`journal-memo`).
@@ -135,14 +143,18 @@ preserved across sync, and applied once upgraded.
 - Board CLI contract exceptions:
   - `bead board wait --stream`: writes compact NDJSON (one UTF-8 JSON object per line) to stdout
     instead of a single JSON document.
-  - `bead board hook <agent>`: guaranteed silent exit `0` on parse, config, timeout, lock, or
-    output failures (`--help`/`-h` still show usage), bounded by one wall-clock deadline (default
-    `8s`), read-only (`PullOnly`, never mutating `cursors/`), printing at most one `<= 512`-byte
-    single-line untrusted-metadata notice.
+  - `bead board hook <agent>`: guaranteed exit `0` on parse, config, timeout, lock, or output
+    failures (`--help`/`-h` still show usage), bounded by one wall-clock deadline (default `8s`),
+    `PullOnly` (never pushes and never mutates `cursors/`, though a stale pull may merge segments
+    and refresh `meta.json`, `board-projection`, and `hook-pull-attempt`; when locks are busy or a
+    pull times out, it may still emit a cached notice if remaining budget allows, and otherwise
+    exits `0` silently), printing at most one `<= 512`-byte single-line untrusted-metadata notice.
   - Durable board writes (`post`, `reply`, `ask`, `escalate`, `resolve`, `reopen`, `archive`,
-    `retract`): exit `0` once locally appended and fsynced, reporting `"publication": "confirmed" |
-    "unconfirmed" | "unknown"` in `--json` and warning on stderr (`{"warning": {"code", "message"}}`
-    under `--json`) whenever publication is not confirmed.
+    `retract`): once locally appended and fsynced, publication failures still exit `0`, reporting
+    `"publication": "confirmed" | "unconfirmed" | "unknown"` in `--json` and warning on stderr
+    (`{"warning": {"code", "message"}}` under `--json`) whenever publication is not confirmed
+    (an actual stdout write failure other than closed pipe/EIO still reports `IO` and exits `1`
+    even though the local event is already committed).
   - Signal cancellation (`SIGINT`/`SIGTERM` on reads, `sync`, `wait`, or before durable append):
     exits `130`.
 

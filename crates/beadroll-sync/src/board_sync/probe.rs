@@ -142,10 +142,11 @@ mod tests {
     fn parse_ls_remote_infers_sha1_and_sha256_ignores_peeled_and_matches_exact_ref() {
         let sha256_head = "a".repeat(64);
         let sha256_ref = "b".repeat(64);
+        let sha256_extra = "c".repeat(64);
         let input = format!(
             "{sha256_head}\tHEAD\n\
              {sha256_ref}\trefs/beads/board\n\
-             {sha256_ref}\trefs/beads/board-extra\n\
+             {sha256_extra}\trefs/beads/board-extra\n\
              {sha256_head}\trefs/tags/v1^{{}}\n"
         );
         let parsed = parse_ls_remote(input.as_bytes()).unwrap();
@@ -154,6 +155,11 @@ mod tests {
             parsed.exact_ref("refs/beads/board").map(Oid::as_str),
             Some(sha256_ref.as_str())
         );
+        assert_eq!(
+            parsed.exact_ref("refs/beads/board-extra").map(Oid::as_str),
+            Some(sha256_extra.as_str())
+        );
+        assert_eq!(parsed.exact_ref("refs/beads/boar"), None);
         assert_eq!(parsed.exact_ref("refs/beads/board-draft"), None);
         assert!(!parsed.refs.contains_key("refs/tags/v1^{}"));
 

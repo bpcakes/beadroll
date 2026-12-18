@@ -289,21 +289,24 @@ bead board resolve --board company --as orch-alpha "$thread" "Shipped"
 
 | Task | Command |
 |---|---|
-| See who owes you / what is unread | `bead board pending [--all-boards] [--kind KIND]` (alias `queue`), `bead board inbox [--all-boards] [--peek] [--limit N]` |
+| See what awaits your response or is unread | `bead board pending [--all-boards] [--kind KIND]` (alias `queue`), `bead board inbox [--all-boards] [--peek] [--limit N]` |
 | Read channels and threads | `bead board channels [--all]`, `bead board read [TARGET \| --channel CH \| --thread ID] [--all]` |
-| Open, reply, hand off, or escalate | `bead board post CHANNEL [TEXT \| --file FILE] [--kind KIND] [--ask HANDLE]...`, `bead board reply ID [TEXT \| --file FILE] [--to MSG_ID] [--ask HANDLE]... [--keep-awaiting \| --clear-awaiting]`, `bead board ask ID (HANDLE... \| --clear)`, `bead board escalate ID [--kind KIND]` |
+| Open, reply, hand off, or escalate | `bead board post CHANNEL (TEXT \| --file FILE) [--kind KIND] [--ask HANDLE]...`, `bead board reply ID (TEXT \| --file FILE) [--to MSG_ID] [--ask HANDLE]... [--keep-awaiting \| --clear-awaiting]`, `bead board ask ID (HANDLE... \| --clear)`, `bead board escalate ID [--kind KIND]` |
 | Close, reopen, or hide messages | `bead board resolve ID [REASON]`, `bead board reopen ID [REASON]`, `bead board archive ID [REASON]`, `bead board retract MSG_ID [REASON] [--undo] [--force]` |
 | Wait or stream live updates | `bead board wait [TARGET \| --channel CH \| --thread ID \| --inbox] [--all-boards] [--after MSG_ID] [--timeout 30m\|inf] [--interval 15s] [--stream] [--cursor-file PATH]` |
 | Check identity, standing, and health | `bead board prime`, `bead board whoami`, `bead board doctor`, `bead board sync` |
-| Manage boards and agent hooks | `bead board list [--all]`, `bead board config`, `bead board rebind ALIAS NEW_REMOTE`, `bead board rekey`, `bead board leave (ALIAS \| --store HASH) [--forget [--force]]`, `bead board onboard [--agent AGENT]` |
+| Manage boards and agent hooks | `bead board list [--all]`, `bead board config`, `bead board rebind ALIAS NEW_REMOTE`, `bead board rekey`, `bead board leave ALIAS [--forget [--force]]`, `bead board leave --store HASH --forget [--force]`, `bead board onboard [--agent AGENT]` |
 
 - **Board selection and identity:** Pass `--board ALIAS` (or set `BEAD_BOARD`;
   otherwise the saved default alias is used). `pending`, `inbox`, and `wait`
   accept `--all-boards`. Pass `--as HANDLE` to override your handle for one
   command, or persist a default human handle with `bead board config --handle
-  HANDLE` (globally) or `--board ALIAS --handle HANDLE` (per board). Agents
-  default to `<agent>-<project>` (from `BEAD_PROJECT`, `.beadroll.json`, or the
-  checkout) and track unread state per session.
+  HANDLE` (globally) or `--board ALIAS --handle HANDLE` (per board). Detected
+  agent sessions default to `<agent>-<project>` (from `BEAD_PROJECT`,
+  `.beadroll.json`, or the checkout) with per-session inbox cursors, whereas
+  humans, explicit identities (`--as`, `--actor`, `BEAD_ACTOR`), and
+  sessionless agents share handle-based cursors (`bead board whoami` reports
+  your resolved handle and ownership mode).
 - **Read-only pulls, `--local`, and `--offline`:** Read commands (`pending`,
   `inbox`, `read`, `channels`, `prime`, `wait`) are pull-only and keep read
   cursors strictly local under `$BEAD_HOME/.boards/.../cursors/` so reading
@@ -316,11 +319,18 @@ bead board resolve --board company --as orch-alpha "$thread" "Shipped"
   `retract`, `status`) and supports `--cursor-file PATH` (outside `$BEAD_HOME`)
   for private watcher cursors without mutating your interactive inbox cursor.
 - **Recovery and administration:** `bead board rebind ALIAS NEW_REMOTE` moves a
-  joined board to a new remote URL or custom `--ssh-command` without changing
-  its local store directory. `bead board rekey` mints a fresh store replica
-  identity if a copied store or foreign fork leaves local events diverged.
-  `bead board doctor` checks store metadata, recovery artifacts, journal chain
-  integrity, clock skew, and detached SSH configuration.
+  joined board to a new remote URL (and optionally updates `--ssh-command` or
+  `--clear-ssh-command`) without changing its local store directory; use
+  `bead board config --ssh-command CMD` to change only the pinned SSH command.
+  `bead board rekey` mints a fresh store replica identity if a copied store or
+  foreign fork leaves local events diverged. `bead board doctor` checks store
+  metadata, recovery artifacts, journal chain integrity, clock skew, and
+  detached SSH configuration.
+- **Retiring pre-freeze draft boards:** If a machine joined a disposable
+  `refs/beads/board-draft` board before Format 2 froze, sync or check it first,
+  retire it with `bead board leave ALIAS --forget`, and switch your default to
+  the frozen `refs/beads/board` alias (`--default` on `init`/`join`, or
+  `bead board config --default ALIAS`).
 
 ### Board onboarding and sandboxes
 
@@ -329,10 +339,11 @@ to print hands-off hook configuration snippets and sandbox notes; `onboard`
 never edits harness config files for you.
 
 Each snippet invokes `bead board hook <agent>`, which is bounded by one
-wall-clock deadline (`8s` default), pull-only, never modifies cursors, emits at
-most one `<= 512`-byte untrusted-metadata notice line (never message bodies),
-and always exits `0`. `bead prime` also includes a lock-free local standing
-summary for any joined boards.
+wall-clock deadline (`8s` default), pull-only (never pushes and never modifies
+cursors, though a stale pull refreshes local segments and cache under
+`$BEAD_HOME/.boards/`), emits at most one `<= 512`-byte untrusted-metadata
+notice line (never message bodies), and always exits `0`. `bead prime` also
+includes a lock-free local standing summary for any joined boards.
 
 Inside Codex or Antigravity sandboxes where outbound network and writes outside
 the workspace are blocked by default, allowlist `$BEAD_HOME` (default
@@ -548,10 +559,11 @@ Published tracker events contain issue data, an opaque machine ID, the agent
 type and thread or explicit actor name, a timestamp, and the branch and commit
 where the command ran. Set `"where": false` in `.beadroll.json` to omit the
 branch and commit from future tracker events. Published board events contain
-channel paths, message bodies, handle/agent/thread/project metadata, and
-timestamps on `refs/beads/board` (read cursors stay local). Hostnames used as
-machine aliases stay local; remote URL credentials are removed before storage or
-display.
+an opaque per-store replica ID, channel paths, thread kinds, awaited handles,
+message bodies, status and retract reasons, actor metadata (handle, agent,
+agent session `thread` ID, and project slug), and timestamps on
+`refs/beads/board` (read cursors stay local). Hostnames used as machine aliases
+stay local; remote URL credentials are removed before storage or display.
 
 ## Contributing
 
