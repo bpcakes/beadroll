@@ -1,4 +1,5 @@
 mod args;
+mod wait_args;
 mod write_args;
 
 use std::ffi::{OsStr, OsString};
@@ -16,7 +17,7 @@ use super::report::warn;
 use super::spec::{BoardCommand, CommandId};
 use super::{Printed, RunLifetime, env, help, layout, rendered, with_tempdir};
 use crate::commands::board::{self, BoardContext};
-use crate::commands::{Failure, OutputMode};
+use crate::commands::{Failure, Outcome, OutputMode};
 
 #[derive(Debug)]
 pub(crate) struct BoardCliContext {
@@ -138,6 +139,7 @@ enum PreparedBoardCommand {
     Inbox,
     Channels,
     Read,
+    Wait,
     Post,
     Reply,
     Ask,
@@ -182,6 +184,7 @@ pub(crate) fn run(
             BoardCommand::Inbox => PreparedBoardCommand::Inbox,
             BoardCommand::Channels => PreparedBoardCommand::Channels,
             BoardCommand::Read => PreparedBoardCommand::Read,
+            BoardCommand::Wait => PreparedBoardCommand::Wait,
             BoardCommand::Post => PreparedBoardCommand::Post,
             BoardCommand::Reply => PreparedBoardCommand::Reply,
             BoardCommand::Ask => PreparedBoardCommand::Ask,
@@ -235,6 +238,7 @@ pub(crate) fn run(
         PreparedBoardCommand::Inbox => board::inbox(&ctx, args::inbox(ns)?)?,
         PreparedBoardCommand::Channels => board::channels(&ctx, args::channels(ns)?)?,
         PreparedBoardCommand::Read => board::read(&ctx, args::read(ns)?)?,
+        PreparedBoardCommand::Wait => board::wait(&ctx, wait_args::wait(ns)?)?,
         PreparedBoardCommand::Post => board::post(
             &ctx,
             write_args::post(ns, &ctx.original.cwd, &ctx.detached.git)?,
@@ -253,7 +257,17 @@ pub(crate) fn run(
     for warning in &output.warnings {
         warn(warning, output_mode, colors.stderr);
     }
-    rendered(output.reply, output_mode, colors).map(Some)
+    match output.outcome {
+        Outcome::Structured(reply) => rendered(reply, output_mode, colors).map(Some),
+        Outcome::Stream(streamed) => {
+            output::run_stream(streamed, output_mode, colors.stderr)?;
+            Ok(None)
+        }
+        Outcome::Raw { text, .. } => match output::emit_raw(text.as_bytes()) {
+            Ok(()) | Err(Unwritten::Gone) => Ok(None),
+            Err(Unwritten::Failed(error)) => Err(beadroll_git::IoError::bare(&error).into()),
+        },
+    }
 }
 
 #[cfg(test)]

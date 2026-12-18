@@ -4,7 +4,7 @@ use beadroll_core::json::Value;
 use beadroll_store::{PublicationState, Workspace};
 use beadroll_sync::{NetworkMode, Spent};
 
-use super::{Held, Line, Reply, Tone, ended_with, finish};
+use super::{Dispatched, Held, Line, OutputMode, Reply, Tone, ended_with, finish, paint};
 use crate::cli::{AfterCommand, RunLifetime};
 use crate::testing::{
     Probe, check_release_before_read, conflicting_remotes, probe, tracker, tracker_without_remote,
@@ -60,11 +60,15 @@ fn retained_in_process(ws: &Workspace, state: PublicationState, network: Network
         let (probe, freed) = probe();
         ws.set_wrote(state);
         let answer = finish(
-            holding(probe).into(),
+            Dispatched {
+                outcome: holding(probe).into(),
+                network,
+                remote: None,
+            },
             Some(ws),
-            network,
-            &None,
             lifetime,
+            OutputMode::Human,
+            paint::Color::Plain,
             |_| {},
         )
         .expect("finished")
@@ -136,11 +140,15 @@ fn a_write_given_an_unreachable_remote_tries_it_and_lets_go_of_what_it_held() {
         let outcome = holding(probe);
         ws.set_wrote(PublicationState::Unpublished);
         let answer = finish(
-            outcome.into(),
+            Dispatched {
+                outcome: outcome.into(),
+                network: NetworkMode::Online,
+                remote: nowhere.clone(),
+            },
             Some(&ws),
-            NetworkMode::Online,
-            &nowhere,
             RunLifetime::Process,
+            OutputMode::Human,
+            paint::Color::Plain,
             |_| {},
         );
         let answer = answer.expect("finished").expect("answered");
@@ -158,11 +166,15 @@ fn a_write_that_publishes_lets_go_of_what_it_held_before_the_publish_reads_a_sta
     let answer = check_release_before_read(|ws, probe| {
         ws.set_wrote(PublicationState::Unpublished);
         finish(
-            holding(probe).into(),
+            Dispatched {
+                outcome: holding(probe).into(),
+                network: NetworkMode::Online,
+                remote: None,
+            },
             Some(ws),
-            NetworkMode::Online,
-            &None,
             RunLifetime::Process,
+            OutputMode::Human,
+            paint::Color::Plain,
             |_| {},
         )
     });

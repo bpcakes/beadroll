@@ -70,7 +70,7 @@ fn list_scope(ns: &Namespace) -> ListScope {
     }
 }
 
-fn pull_mode(ns: &Namespace) -> PullMode {
+pub(super) fn pull_mode(ns: &Namespace) -> PullMode {
     if ns.flag("local") {
         PullMode::Local
     } else {
@@ -267,7 +267,7 @@ fn parse_limit(ns: &Namespace) -> Result<Option<usize>, Failure> {
         .transpose()
 }
 
-fn parse_board_select(ns: &Namespace) -> Result<BoardSelect, Failure> {
+pub(super) fn parse_board_select(ns: &Namespace) -> Result<BoardSelect, Failure> {
     let board = opt_text(ns, "board", "--board")?;
     let all = ns.flag("all_boards");
     match (board, all) {

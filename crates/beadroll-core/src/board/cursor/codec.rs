@@ -36,11 +36,7 @@ impl BoardCursor {
         Ok(())
     }
 
-    pub fn encode(&self) -> Result<Vec<u8>, CursorError> {
-        self.encode_with_format(Format::INDENTED)
-    }
-
-    fn encode_with_format(&self, format: Format) -> Result<Vec<u8>, CursorError> {
+    pub fn to_value(&self) -> Result<Value, CursorError> {
         self.validate()?;
         let mut threads_obj = Object::new();
         for (&thread_uid, tc) in &self.threads {
@@ -72,7 +68,16 @@ impl BoardCursor {
             );
         }
         obj.insert("threads".to_owned(), Value::from(threads_obj));
-        Ok(json::write(&Value::from(obj), format)?.into_bytes())
+        Ok(Value::from(obj))
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, CursorError> {
+        self.encode_with_format(Format::INDENTED)
+    }
+
+    fn encode_with_format(&self, format: Format) -> Result<Vec<u8>, CursorError> {
+        let value = self.to_value()?;
+        Ok(json::write(&value, format)?.into_bytes())
     }
 
     /// Encode this cursor within `max_bytes` using only coverage-preserving compaction (never

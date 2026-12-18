@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use beadroll_core::board::{BoardProjection, InboxLimit};
@@ -45,6 +46,27 @@ pub(crate) enum ReadTarget {
     Auto(String),
     Channel(String),
     Thread(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WaitTarget {
+    All,
+    Inbox,
+    Auto(String),
+    Channel(String),
+    Thread(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WaitTimeout {
+    Finite(Duration),
+    Infinite,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StreamMode {
+    SingleBatch,
+    Stream,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,6 +225,19 @@ pub(crate) struct InboxArgs {
     pub(crate) limit: InboxLimit,
     pub(crate) advance: InboxAdvance,
     pub(crate) pull: PullMode,
+}
+
+#[derive(Debug)]
+pub(crate) struct WaitArgs {
+    pub(crate) target: WaitTarget,
+    pub(crate) select: BoardSelect,
+    pub(crate) as_handle: Option<OsString>,
+    pub(crate) after: Option<String>,
+    pub(crate) pull: PullMode,
+    pub(crate) timeout: WaitTimeout,
+    pub(crate) interval: Duration,
+    pub(crate) stream: StreamMode,
+    pub(crate) cursor_file: Option<PathBuf>,
 }
 
 #[derive(Debug)]

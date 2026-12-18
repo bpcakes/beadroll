@@ -10,6 +10,7 @@ mod overview;
 mod queue;
 mod read;
 mod types;
+mod wait;
 mod write;
 
 use std::ffi::{OsStr, OsString};
@@ -44,11 +45,12 @@ pub(crate) use types::{
     LeaveArgs, LeaveMode, LeaveTarget, ListArgs, ListScope, OnboardArgs, PendingArgs, PostArgs,
     PrimeArgs, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot, ReadTarget, RebindArgs,
     RekeyArgs, ReplyArgs, RetractAction, RetractArgs, SelectedBoard, SelectedBoards, SkippedBoard,
-    StatusTransitionArgs, SyncArgs, WhoamiArgs,
+    StatusTransitionArgs, StreamMode, SyncArgs, WaitArgs, WaitTarget, WaitTimeout, WhoamiArgs,
 };
+pub(crate) use wait::wait;
 pub(crate) use write::{ask, escalate, post, reply};
 
-use super::{ExitKind, Failure, Reply};
+use super::{ExitKind, Failure, Outcome, Reply, Streamed};
 
 const READ_PULL_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const IDENTITY_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -64,20 +66,30 @@ pub(crate) struct BoardContext {
 
 #[derive(Debug)]
 pub(crate) struct BoardCommandOutput {
-    pub(crate) reply: Reply,
+    pub(crate) outcome: Outcome,
     pub(crate) warnings: Vec<Failure>,
 }
 
 impl BoardCommandOutput {
     pub(crate) fn ok(reply: Reply) -> Self {
         Self {
-            reply,
+            outcome: Outcome::Structured(reply),
             warnings: Vec::new(),
         }
     }
 
     pub(crate) fn with_warnings(reply: Reply, warnings: Vec<Failure>) -> Self {
-        Self { reply, warnings }
+        Self {
+            outcome: Outcome::Structured(reply),
+            warnings,
+        }
+    }
+
+    pub(crate) fn stream(streamed: Streamed, warnings: Vec<Failure>) -> Self {
+        Self {
+            outcome: Outcome::Stream(streamed),
+            warnings,
+        }
     }
 }
 

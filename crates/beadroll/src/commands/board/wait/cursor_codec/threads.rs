@@ -1,0 +1,229 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use beadroll_core::board::{AwaitAnswerKind, ThreadStatus};
+use beadroll_core::code::Code;
+use beadroll_core::id::EventId;
+use beadroll_core::json::{Object, Value};
+
+use super::{AwaitStateSnapshot, WatchedThreadState, parse_id, require_str};
+use crate::commands::Failure;
+
+pub(super) fn encode_watched_thread(state: &WatchedThreadState) -> Value {
+    let handoffs: Vec<Value> = match state.awaiting.caller_handoffs {
+        Some(kind) => kind
+            .as_wire_slice()
+            .iter()
+            .copied()
+            .map(Value::from)
+            .collect(),
+        None => Vec::new(),
+    };
+    let mut obj = Object::new();
+    obj.insert("status".to_owned(), Value::from(state.status.as_str()));
+    obj.insert(
+        "status_winner_id".to_owned(),
+        state
+            .status_winner_id
+            .map_or(Value::Null, |id| Value::from(id.to_string())),
+    );
+    obj.insert("kind".to_owned(), Value::from(state.kind.as_str()));
+    obj.insert(
+        "kind_winner_id".to_owned(),
+        state
+            .kind_winner_id
+            .map_or(Value::Null, |id| Value::from(id.to_string())),
+    );
+    obj.insert(
+        "root_retracted".to_owned(),
+        Value::Bool(state.root_retracted),
+    );
+    obj.insert(
+        "known_active_messages".to_owned(),
+        encode_id_set(&state.known_active_messages),
+    );
+    obj.insert(
+        "retracted_messages".to_owned(),
+        encode_id_set(&state.retracted_messages),
+    );
+    obj.insert(
+        "actionable_handles".to_owned(),
+        encode_str_slice(&state.awaiting.actionable_handles),
+    );
+    obj.insert(
+        "caller_actionable".to_owned(),
+        Value::Bool(state.awaiting.caller_actionable),
+    );
+    obj.insert("caller_handoffs".to_owned(), Value::Array(handoffs));
+    obj.insert(
+        "caller_tag_ids".to_owned(),
+        Value::Array(
+            state
+                .awaiting
+                .caller_tag_ids
+                .iter()
+                .map(|id| Value::from(id.to_string()))
+                .collect(),
+        ),
+    );
+    obj.insert(
+        "caller_requesters".to_owned(),
+        encode_str_slice(&state.awaiting.caller_requesters),
+    );
+    Value::from(obj)
+}
+
+pub(super) fn decode_watched_threads(
+    val: Option<&Value>,
+) -> Result<BTreeMap<EventId, WatchedThreadState>, Failure> {
+    let Some(Value::Object(map)) = val else {
+        return Err(Failure::new(
+            Code::Config,
+            "wait cursor `watched_threads` must be an object",
+        ));
+    };
+    let mut out = BTreeMap::new();
+    for (raw_uid, entry) in map.iter() {
+        let uid = parse_id(raw_uid, "watched_threads")?;
+        let Value::Object(obj) = entry else {
+            return Err(Failure::new(
+                Code::Config,
+                format!("watched thread entry {raw_uid:?} must be an object"),
+            ));
+        };
+        let status_raw = require_str(obj, "status")?;
+        let status = ThreadStatus::parse(status_raw).ok_or_else(|| {
+            Failure::new(
+                Code::Config,
+                format!("invalid watched thread status {status_raw:?}"),
+            )
+        })?;
+        let status_winner_id = optional_id(obj.get("status_winner_id"), "status_winner_id")?;
+        let kind = require_str(obj, "kind")?.to_owned();
+        let kind_winner_id = optional_id(obj.get("kind_winner_id"), "kind_winner_id")?;
+        let root_retracted = require_bool(obj, "root_retracted")?;
+        let known_active_messages =
+            decode_id_set(obj.get("known_active_messages"), "known_active_messages")?;
+        let retracted_messages =
+            decode_id_set(obj.get("retracted_messages"), "retracted_messages")?;
+        let actionable_handles =
+            decode_str_vec(obj.get("actionable_handles"), "actionable_handles")?;
+        let caller_actionable = require_bool(obj, "caller_actionable")?;
+        let caller_handoffs = decode_handoffs(obj.get("caller_handoffs"))?;
+        let caller_tag_ids = decode_id_vec(obj.get("caller_tag_ids"), "caller_tag_ids")?;
+        let caller_requesters = decode_str_vec(obj.get("caller_requesters"), "caller_requesters")?;
+        out.insert(
+            uid,
+            WatchedThreadState {
+                status,
+                status_winner_id,
+                kind,
+                kind_winner_id,
+                root_retracted,
+                known_active_messages,
+                retracted_messages,
+                awaiting: AwaitStateSnapshot {
+                    actionable_handles,
+                    caller_actionable,
+                    caller_handoffs,
+                    caller_tag_ids,
+                    caller_requesters,
+                },
+            },
+        );
+    }
+    Ok(out)
+}
+
+fn encode_id_set(ids: &BTreeSet<EventId>) -> Value {
+    Value::Array(ids.iter().map(|id| Value::from(id.to_string())).collect())
+}
+
+fn encode_str_slice(items: &[String]) -> Value {
+    Value::Array(items.iter().map(|s| Value::from(s.as_str())).collect())
+}
+
+fn require_bool(obj: &Object, field: &'static str) -> Result<bool, Failure> {
+    obj.get(field)
+        .and_then(Value::as_bool)
+        .ok_or_else(|| Failure::new(Code::Config, format!("wait cursor missing bool `{field}`")))
+}
+
+fn optional_id(val: Option<&Value>, field: &'static str) -> Result<Option<EventId>, Failure> {
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Str(s)) => Ok(Some(parse_id(s, field)?)),
+        Some(_) => Err(Failure::new(
+            Code::Config,
+            format!("wait cursor `{field}` must be string or null"),
+        )),
+    }
+}
+
+fn decode_id_set(val: Option<&Value>, field: &'static str) -> Result<BTreeSet<EventId>, Failure> {
+    let ids = decode_id_vec(val, field)?;
+    Ok(ids.into_iter().collect())
+}
+
+fn decode_id_vec(val: Option<&Value>, field: &'static str) -> Result<Vec<EventId>, Failure> {
+    let Some(Value::Array(items)) = val else {
+        return Err(Failure::new(
+            Code::Config,
+            format!("wait cursor `{field}` must be an array"),
+        ));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(text) = item.as_str() else {
+            return Err(Failure::new(
+                Code::Config,
+                format!("wait cursor `{field}` must contain event id strings"),
+            ));
+        };
+        out.push(parse_id(text, field)?);
+    }
+    Ok(out)
+}
+
+fn decode_str_vec(val: Option<&Value>, field: &'static str) -> Result<Vec<String>, Failure> {
+    let Some(Value::Array(items)) = val else {
+        return Err(Failure::new(
+            Code::Config,
+            format!("wait cursor `{field}` must be an array"),
+        ));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(text) = item.as_str() else {
+            return Err(Failure::new(
+                Code::Config,
+                format!("wait cursor `{field}` must contain strings"),
+            ));
+        };
+        out.push(text.to_owned());
+    }
+    Ok(out)
+}
+
+fn decode_handoffs(val: Option<&Value>) -> Result<Option<AwaitAnswerKind>, Failure> {
+    let items = decode_str_vec(val, "caller_handoffs")?;
+    let mut has_explicit = false;
+    let mut has_auto = false;
+    for item in items {
+        match item.as_str() {
+            "explicit" => has_explicit = true,
+            "auto" => has_auto = true,
+            other => {
+                return Err(Failure::new(
+                    Code::Config,
+                    format!("wait cursor has invalid caller_handoffs value {other:?}"),
+                ));
+            }
+        }
+    }
+    Ok(match (has_explicit, has_auto) {
+        (false, false) => None,
+        (true, false) => Some(AwaitAnswerKind::Explicit),
+        (false, true) => Some(AwaitAnswerKind::Auto),
+        (true, true) => Some(AwaitAnswerKind::Both),
+    })
+}
