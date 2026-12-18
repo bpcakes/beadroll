@@ -1,13 +1,25 @@
+mod write;
+
 use super::super::{
     ArgSpec, BoardCommand, CommandId, CommandSpec, Nargs, command, flag, opt, positional,
+};
+use write::{
+    BOARD_ASK, BOARD_ESCALATE, BOARD_POST, BOARD_REPLY, BOARD_RETRACT, BOARD_STATUS_TRANSITION,
 };
 
 const OBJECT_FORMATS: &[&str] = &["sha1", "sha256"];
 
-const BOARD_OPT: ArgSpec = opt(&["--board"], "board")
+pub(super) const BOARD_OPT: ArgSpec = opt(&["--board"], "board")
     .metavar("ALIAS")
     .help("board alias (overrides BEAD_BOARD and default)");
-const AS_OPT: ArgSpec = opt(&["--as"], "as_handle")
+const BOARD_OPT_MULTI: ArgSpec = opt(&["--board"], "board")
+    .metavar("ALIAS")
+    .exclusive_group("board_select")
+    .help("board alias (overrides BEAD_BOARD and default)");
+const ALL_BOARDS_FLAG: ArgSpec = flag(&["--all-boards"], "all_boards")
+    .exclusive_group("board_select")
+    .help("query across all joined boards");
+pub(super) const AS_OPT: ArgSpec = opt(&["--as"], "as_handle")
     .metavar("HANDLE")
     .help("override your board handle for this invocation");
 const LOCAL_FLAG: ArgSpec =
@@ -134,7 +146,32 @@ const BOARD_WHOAMI: &[ArgSpec] = &[BOARD_OPT, AS_OPT];
 
 const BOARD_DOCTOR: &[ArgSpec] = &[BOARD_OPT];
 
+const BOARD_PENDING: &[ArgSpec] = &[
+    BOARD_OPT_MULTI,
+    ALL_BOARDS_FLAG,
+    AS_OPT,
+    opt(&["--kind"], "kind")
+        .append()
+        .metavar("KIND")
+        .help("filter pending threads by kind (repeat or use commas)"),
+    LOCAL_FLAG,
+];
+
 const BOARD_PRIME: &[ArgSpec] = &[BOARD_OPT, AS_OPT, LOCAL_FLAG];
+
+const BOARD_INBOX: &[ArgSpec] = &[
+    BOARD_OPT_MULTI,
+    ALL_BOARDS_FLAG,
+    AS_OPT,
+    opt(&["--limit"], "limit")
+        .non_negative_int(Some("30"))
+        .metavar("N")
+        .help(
+            "maximum unread items to deliver (0 for unlimited; 32 KiB body budget still applies)",
+        ),
+    flag(&["--peek"], "peek").help("show unread items without advancing your inbox cursor"),
+    LOCAL_FLAG,
+];
 
 const BOARD_CHANNELS: &[ArgSpec] = &[
     BOARD_OPT,
@@ -174,7 +211,7 @@ const fn sub(id: BoardCommand, help: &'static str, args: &'static [ArgSpec]) -> 
     command(CommandId::BoardSub(id), help, args)
 }
 
-pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 13] = [
+pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 23] = [
     sub(
         BoardCommand::Init,
         "initialize a new board on a Git remote",
@@ -227,9 +264,20 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 13] = [
         BOARD_DOCTOR,
     ),
     sub(
+        BoardCommand::Pending,
+        "list threads currently awaiting your response",
+        BOARD_PENDING,
+    )
+    .aliases(&["queue"]),
+    sub(
         BoardCommand::Prime,
         "board workflow, no-secrets reminder, and local standing counts",
         BOARD_PRIME,
+    ),
+    sub(
+        BoardCommand::Inbox,
+        "deliver unread board items in causal-prefix order",
+        BOARD_INBOX,
     ),
     sub(
         BoardCommand::Channels,
@@ -240,5 +288,48 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 13] = [
         BoardCommand::Read,
         "read threads in a channel or all messages in a thread",
         BOARD_READ,
+    ),
+    sub(
+        BoardCommand::Post,
+        "open a new board thread in a channel",
+        BOARD_POST,
+    )
+    .required_groups(&["body_source"]),
+    sub(
+        BoardCommand::Reply,
+        "reply to an existing board thread",
+        BOARD_REPLY,
+    )
+    .required_groups(&["body_source"]),
+    sub(
+        BoardCommand::Ask,
+        "replace or clear handles awaited on a thread",
+        BOARD_ASK,
+    )
+    .required_groups(&["ask_action"]),
+    sub(
+        BoardCommand::Escalate,
+        "change a thread's kind (default: blocker)",
+        BOARD_ESCALATE,
+    ),
+    sub(
+        BoardCommand::Resolve,
+        "mark a thread resolved and clear awaiting tags",
+        BOARD_STATUS_TRANSITION,
+    ),
+    sub(
+        BoardCommand::Reopen,
+        "reopen a resolved or archived thread",
+        BOARD_STATUS_TRANSITION,
+    ),
+    sub(
+        BoardCommand::Archive,
+        "archive a thread and clear awaiting tags",
+        BOARD_STATUS_TRANSITION,
+    ),
+    sub(
+        BoardCommand::Retract,
+        "retract or restore a board root or reply message",
+        BOARD_RETRACT,
     ),
 ];

@@ -174,7 +174,7 @@ fn resolve_thread_id_or_fail(
     }
 }
 
-fn ambiguous_id_failure(
+pub(super) fn ambiguous_id_failure(
     projection: &BoardProjection,
     prefix: &str,
     raw: &str,

@@ -97,6 +97,17 @@ pub(crate) fn prime(ctx: &BoardContext, args: PrimeArgs) -> Result<BoardCommandO
         ),
         Line::new(),
         Line::toned(Tone::Strong, "Commands"),
+        Line::from(
+            "  bead board pending                list items awaiting your response (alias: queue)",
+        ),
+        Line::from("  bead board inbox                  deliver unread items in causal order"),
+        Line::from(
+            "  bead board post CHANNEL TEXT      open a thread (--ask HANDLE to request action)",
+        ),
+        Line::from(
+            "  bead board reply ID TEXT          reply to a thread (--ask / --keep-awaiting)",
+        ),
+        Line::from("  bead board resolve ID [REASON]    resolve a thread and clear awaiting tags"),
         Line::from("  bead board channels               list active channels"),
         Line::from("  bead board read [TARGET]          read a channel or thread"),
         Line::from("  bead board whoami                 check your resolved handle and ownership"),

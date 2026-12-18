@@ -1,32 +1,47 @@
 mod admin;
 mod config;
 mod doctor;
+mod inbox;
+mod lifecycle;
 mod ops;
 mod overview;
+mod queue;
 mod read;
+mod types;
+mod write;
 
 use std::ffi::{OsStr, OsString};
 use std::sync::Arc;
 use std::time::Duration;
 
-use beadroll_core::board::BoardProjection;
 use beadroll_core::code::Code;
 use beadroll_core::id::ReplicaId;
 use beadroll_core::json::{Fields, Int, Value};
-use beadroll_git::{Deadline, ObjectFormat, display_remote_text, redact_urls_in_text};
+use beadroll_git::{Deadline, display_remote_text, redact_urls_in_text};
 use beadroll_store::{
     BoardActorOptions, BoardBinding, BoardIdentity, BoardIdentityMode, BoardRegistry, BoardStore,
-    Clock, ForceMode, HarnessProbe, RegistryEntry, SetDefault, Settings, TerminalPresence,
-    derive_board_actor, load_board_snapshot_readonly, nearest_harness_in_env, run_ps_in_env,
+    Clock, HarnessProbe, Settings, TerminalPresence, derive_board_actor,
+    load_board_snapshot_readonly, nearest_harness_in_env, run_ps_in_env,
 };
-use beadroll_sync::{BoardStateValidator, SshCommandUpdate, pull_board_with_lock_wait};
+use beadroll_sync::{BoardPublication, BoardStateValidator, pull_board_with_lock_wait};
 
 pub(crate) use admin::{init, join, leave, rebind};
 pub(crate) use config::{config, list};
 pub(crate) use doctor::doctor;
+pub(crate) use inbox::inbox;
+pub(crate) use lifecycle::{archive, reopen, resolve, retract};
 pub(crate) use ops::{rekey, sync, whoami};
 pub(crate) use overview::{channels, prime};
+pub(crate) use queue::pending;
 pub(crate) use read::read;
+pub(crate) use types::{
+    AskAction, AskArgs, BoardSelect, ChannelsArgs, ConfigArgs, DoctorArgs, EscalateArgs,
+    FieldChange, Freshness, InboxAdvance, InboxArgs, InitArgs, JoinArgs, LeaveArgs, LeaveMode,
+    LeaveTarget, ListArgs, ListScope, PendingArgs, PostArgs, PrimeArgs, PullFallbackNotice,
+    PullMode, ReadArgs, ReadSnapshot, ReadTarget, RebindArgs, RekeyArgs, ReplyArgs, RetractAction,
+    RetractArgs, SelectedBoard, StatusTransitionArgs, SyncArgs, WhoamiArgs,
+};
+pub(crate) use write::{ask, escalate, post, reply};
 
 use super::{ExitKind, Failure, Reply};
 
@@ -61,172 +76,12 @@ impl BoardCommandOutput {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ListScope {
-    Active,
-    All,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PullMode {
-    Online,
-    Local,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum FieldChange {
-    Keep,
-    Set(String),
-    Clear,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum LeaveTarget {
-    Alias(String),
-    Store(String),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LeaveMode {
-    Retain,
-    Forget(ForceMode),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ReadTarget {
-    All,
-    Auto(String),
-    Channel(String),
-    Thread(String),
-}
-
-#[derive(Debug)]
-pub(crate) struct InitArgs {
-    pub(crate) remote: String,
-    pub(crate) alias: Option<String>,
-    pub(crate) prefix: String,
-    pub(crate) ref_name: String,
-    pub(crate) object_format: Option<ObjectFormat>,
-    pub(crate) handle: Option<String>,
-    pub(crate) ssh_command: Option<String>,
-    pub(crate) set_default: SetDefault,
-}
-
-#[derive(Debug)]
-pub(crate) struct JoinArgs {
-    pub(crate) remote: String,
-    pub(crate) alias: Option<String>,
-    pub(crate) ref_name: String,
-    pub(crate) handle: Option<String>,
-    pub(crate) ssh_command: Option<String>,
-    pub(crate) set_default: SetDefault,
-    pub(crate) force: ForceMode,
-}
-
-#[derive(Debug)]
-pub(crate) struct RebindArgs {
-    pub(crate) alias: String,
-    pub(crate) new_remote: String,
-    pub(crate) ssh_command: SshCommandUpdate,
-    pub(crate) force: ForceMode,
-}
-
-#[derive(Debug)]
-pub(crate) struct ConfigArgs {
-    pub(crate) handle: FieldChange,
-    pub(crate) default: FieldChange,
-    pub(crate) ssh_command: SshCommandUpdate,
-    pub(crate) board: Option<String>,
-}
-
-#[derive(Debug)]
-pub(crate) struct ListArgs {
-    pub(crate) scope: ListScope,
-}
-
-#[derive(Debug)]
-pub(crate) struct LeaveArgs {
-    pub(crate) target: LeaveTarget,
-    pub(crate) mode: LeaveMode,
-}
-
-#[derive(Debug)]
-pub(crate) struct SyncArgs {
-    pub(crate) board: Option<String>,
-}
-
-#[derive(Debug)]
-pub(crate) struct RekeyArgs {
-    pub(crate) board: Option<String>,
-    pub(crate) force: ForceMode,
-}
-
-#[derive(Debug)]
-pub(crate) struct WhoamiArgs {
-    pub(crate) board: Option<String>,
-    pub(crate) as_handle: Option<OsString>,
-}
-
-#[derive(Debug)]
-pub(crate) struct DoctorArgs {
-    pub(crate) board: Option<String>,
-}
-
-#[derive(Debug)]
-pub(crate) struct PrimeArgs {
-    pub(crate) board: Option<String>,
-    pub(crate) as_handle: Option<OsString>,
-    pub(crate) pull: PullMode,
-}
-
-#[derive(Debug)]
-pub(crate) struct ChannelsArgs {
-    pub(crate) board: Option<String>,
-    pub(crate) scope: ListScope,
-    pub(crate) pull: PullMode,
-}
-
-#[derive(Debug)]
-pub(crate) struct ReadArgs {
-    pub(crate) target: ReadTarget,
-    pub(crate) board: Option<String>,
-    pub(crate) as_handle: Option<OsString>,
-    pub(crate) kinds: Vec<String>,
-    pub(crate) scope: ListScope,
-    pub(crate) limit: Option<usize>,
-    pub(crate) pull: PullMode,
-}
-
-pub(crate) struct SelectedBoard {
-    pub(crate) alias: String,
-    pub(crate) entry: RegistryEntry,
-    pub(crate) store: BoardStore,
-    pub(crate) machine_handle: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Freshness {
-    Fresh,
-    Stale,
-}
-
-impl Freshness {
-    pub(crate) const fn is_stale(self) -> bool {
-        matches!(self, Self::Stale)
+pub(crate) fn publication_name(pub_state: BoardPublication) -> &'static str {
+    match pub_state {
+        BoardPublication::Confirmed => "confirmed",
+        BoardPublication::Unconfirmed => "unconfirmed",
+        BoardPublication::Unknown => "unknown",
     }
-}
-
-pub(crate) struct ReadSnapshot {
-    pub(crate) binding: BoardBinding,
-    pub(crate) projection: BoardProjection,
-    pub(crate) freshness: Freshness,
-    pub(crate) warnings: Vec<Failure>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PullFallbackNotice {
-    Detailed,
-    Redacted,
 }
 
 pub(crate) fn env_board_alias(ctx: &BoardContext) -> Result<Option<String>, Failure> {
@@ -317,6 +172,56 @@ pub(crate) fn select_board(
         store,
         machine_handle: registry.handle,
     })
+}
+
+pub(crate) fn select_boards(
+    ctx: &BoardContext,
+    select: &BoardSelect,
+) -> Result<(Vec<SelectedBoard>, Vec<Failure>), Failure> {
+    match select {
+        BoardSelect::Single(flag) => Ok((vec![select_board(ctx, flag.as_deref())?], Vec::new())),
+        BoardSelect::All => {
+            let registry = BoardRegistry::read_and_cleanup(&ctx.detached)?;
+            if registry.boards.is_empty() {
+                return Err(Failure::new(
+                    Code::NotJoined,
+                    "no boards joined; run `bead board init --remote URL` or `bead board join REMOTE`",
+                ));
+            }
+            let mut boards = Vec::with_capacity(registry.boards.len());
+            let mut warnings = Vec::new();
+            let mut first_err: Option<Failure> = None;
+            for (alias, entry) in registry.boards {
+                match BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation) {
+                    Ok(store) => boards.push(SelectedBoard {
+                        alias,
+                        entry,
+                        store,
+                        machine_handle: registry.handle.clone(),
+                    }),
+                    Err(err) => {
+                        let fail: Failure = err.into();
+                        if fail.exit_kind() == ExitKind::Interrupted {
+                            return Err(fail);
+                        }
+                        warnings.push(Failure::new(
+                            fail.code,
+                            format!("skipping board {alias}: {}", fail.message),
+                        ));
+                        if first_err.is_none() {
+                            first_err = Some(fail);
+                        }
+                    }
+                }
+            }
+            if boards.is_empty()
+                && let Some(err) = first_err
+            {
+                return Err(err);
+            }
+            Ok((boards, warnings))
+        }
+    }
 }
 
 pub(crate) fn derive_identity(
