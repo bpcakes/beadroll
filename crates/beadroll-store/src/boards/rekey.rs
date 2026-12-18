@@ -17,7 +17,10 @@ use beadroll_core::published::is_segment_file;
 use beadroll_git::IoError;
 use rustix::fs::{Mode, OFlags};
 
-pub use history::{BoardForkHistoryScan, stream_board_fork_history};
+pub use history::{
+    BoardForkHistoryScan, fork_archive_group, stream_board_fork_history,
+    stream_board_fork_history_grouped,
+};
 pub use manifest::RekeyClearUncertain;
 pub use recover::recover_rekey_locked;
 

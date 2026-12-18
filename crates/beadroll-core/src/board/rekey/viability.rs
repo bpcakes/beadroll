@@ -7,7 +7,7 @@ use super::super::event::BoardOp;
 use super::super::state::BoardProjection;
 use super::chain::{DepCapacity, SettledCandidate};
 use super::dag::{ConnectorDag, DagNodeKind};
-use super::history::BoardHistoricalGraph;
+use super::history::{BoardHistoricalGraph, CycleBarriers};
 use crate::id::EventId;
 use bitset::{
     MAX_BITSET_TARGETS, MAX_TRACKED_INDIRECT_TARGETS, TARGET_WORDS, TargetBits, TrackedTarget,
@@ -40,6 +40,7 @@ pub(super) struct NonVerifiedGraph {
     pub(super) node_ids: Vec<EventId>,
     pub(super) children: Vec<Vec<usize>>,
     pub(super) direct_verified: Vec<Vec<EventId>>,
+    pub(super) has_non_verified_dep: Vec<bool>,
     pub(super) topo: Vec<usize>,
 }
 
@@ -47,14 +48,14 @@ fn collect_non_verified_graph(
     candidates: &[SettledCandidate],
     surviving: &BoardProjection,
     history: &mut BoardHistoricalGraph,
-    cyclic: &BTreeSet<EventId>,
+    barriers: &CycleBarriers,
 ) -> NonVerifiedGraph {
     history.ensure_settled();
     let mut node_index: BTreeMap<EventId, usize> = BTreeMap::new();
     let mut node_ids: Vec<EventId> = Vec::new();
     let mut queue: VecDeque<EventId> = VecDeque::new();
     for cand in candidates {
-        if !cyclic.contains(&cand.id) && !node_index.contains_key(&cand.id) {
+        if !barriers.is_blocked(cand.id) && !node_index.contains_key(&cand.id) {
             let idx = node_ids.len();
             node_index.insert(cand.id, idx);
             node_ids.push(cand.id);
@@ -64,15 +65,18 @@ fn collect_non_verified_graph(
     let init_len = node_ids.len();
     let mut children = vec![Vec::new(); init_len];
     let mut direct_verified = vec![Vec::new(); init_len];
+    let mut has_non_verified_dep = vec![false; init_len];
     let mut indegree = vec![0usize; init_len];
 
     while let Some(id) = queue.pop_front() {
         let Some(&u) = node_index.get(&id) else {
             continue;
         };
-        let deps: Vec<EventId> = history.traversable_deps(id, surviving, cyclic).into_owned();
+        let deps: Vec<EventId> = history
+            .traversable_deps(id, surviving, barriers)
+            .into_owned();
         for dep in deps {
-            if cyclic.contains(&dep) {
+            if barriers.is_blocked(dep) {
                 continue;
             }
             if history.is_verified_surviving(dep, surviving) {
@@ -87,12 +91,14 @@ fn collect_non_verified_graph(
                 node_ids.push(dep);
                 children.push(Vec::new());
                 direct_verified.push(Vec::new());
+                has_non_verified_dep.push(false);
                 indegree.push(0);
                 queue.push_back(dep);
                 idx
             };
             if p != u {
                 children[p].push(u);
+                has_non_verified_dep[u] = true;
                 indegree[u] += 1;
             }
         }
@@ -115,6 +121,7 @@ fn collect_non_verified_graph(
         node_ids,
         children,
         direct_verified,
+        has_non_verified_dep,
         topo,
     }
 }
@@ -125,7 +132,7 @@ fn resolve_direct_targets(
     graph: &NonVerifiedGraph,
     surviving: &BoardProjection,
     history: &BoardHistoricalGraph,
-    cyclic: &BTreeSet<EventId>,
+    barriers: &CycleBarriers,
     target_reached: &mut [[bool; 2]],
 ) {
     let ancestry = surviving.ancestry();
@@ -134,12 +141,12 @@ fn resolve_direct_targets(
             continue;
         };
         let direct_sv = &graph.direct_verified[u];
-        let direct_deps = history.traversable_deps(graph.node_ids[u], surviving, cyclic);
+        let direct_deps = history.traversable_deps(graph.node_ids[u], surviving, barriers);
         for (slot, target_opt) in targets.iter().enumerate() {
             let Some(target) = target_opt else {
                 continue;
             };
-            if cyclic.contains(target) {
+            if barriers.is_blocked(*target) {
                 continue;
             }
             if direct_deps.binary_search(target).is_ok() {
@@ -158,22 +165,44 @@ fn resolve_direct_targets(
     }
 }
 
+struct IndirectTargetInputs<'a> {
+    candidates: &'a [SettledCandidate],
+    cand_ops: &'a [[Option<EventId>; 2]],
+    cand_nv_idx: &'a [Option<usize>],
+    target_reached: &'a [[bool; 2]],
+    node_has_sv: &'a [bool],
+    graph: &'a NonVerifiedGraph,
+    dag: &'a ConnectorDag,
+}
+
 fn collect_unresolved_indirect_targets(
-    cand_ops: &[[Option<EventId>; 2]],
-    target_reached: &[[bool; 2]],
-    dag: &ConnectorDag,
+    inputs: &IndirectTargetInputs<'_>,
     surviving: &BoardProjection,
     history: &mut BoardHistoricalGraph,
 ) -> Vec<TrackedTarget> {
     let mut ref_counts: BTreeMap<EventId, usize> = BTreeMap::new();
-    for &node in &dag.topo {
-        let DagNodeKind::Candidate(u) = dag.node_kinds[node] else {
+    for &node in &inputs.dag.topo {
+        let DagNodeKind::Candidate(u) = inputs.dag.node_kinds[node] else {
             continue;
         };
-        for (slot, target_opt) in cand_ops[u].iter().enumerate() {
-            if !target_reached[u][slot]
+        // Skip provably unreachable queries so impossible refs cannot exhaust the 64-batch budget.
+        if inputs.candidates[u].dep_capacity == DepCapacity::ZeroDepsOnly {
+            continue;
+        }
+        let Some(nv) = inputs.cand_nv_idx[u] else {
+            continue;
+        };
+        if inputs.graph.direct_verified[nv].is_empty() && !inputs.graph.has_non_verified_dep[nv] {
+            continue;
+        }
+        for (slot, target_opt) in inputs.cand_ops[u].iter().enumerate() {
+            if !inputs.target_reached[u][slot]
                 && let Some(target) = target_opt
             {
+                let is_cand_target = inputs.dag.cand_node_of.contains_key(target);
+                if !is_cand_target && !inputs.node_has_sv[nv] {
+                    continue;
+                }
                 *ref_counts.entry(*target).or_insert(0) += 1;
             }
         }
@@ -185,7 +214,7 @@ fn collect_unresolved_indirect_targets(
     let ancestry = surviving.ancestry();
     let mut ranked: Vec<(usize, EventId, TrackedTarget)> = Vec::new();
     for (target, count) in ref_counts {
-        if dag.cand_node_of.contains_key(&target) {
+        if inputs.dag.cand_node_of.contains_key(&target) {
             ranked.push((count, target, TrackedTarget::Candidate(target)));
         } else if let Some(placed) = ancestry.get(target)
             && history.is_verified_surviving(target, surviving)
@@ -206,21 +235,22 @@ fn collect_unresolved_indirect_targets(
     ranked.into_iter().map(|(_, _, tracked)| tracked).collect()
 }
 
-struct ExactReachability {
+struct BoundedReachability {
     target_reached: Vec<[bool; 2]>,
     has_verified_ancestor: Vec<bool>,
 }
 
-/// Compute target reachability in strictly bounded O(N + E) time and O(N) memory:
-/// direct verified/candidate targets short-circuit immediately in O(E), and remaining indirect
-/// targets run in up to 64 batches (16,384 targets) using cumulative per-chain prefix masks.
-fn compute_exact_reachability(
+/// Compute bounded target reachability: exact for all direct candidate/surviving targets and for
+/// up to 64 bitset batches (16,384 distinct indirect targets ranked by reachable reference count),
+/// deduplicating shared clock bases and treating targets beyond the cap conservatively as unreached
+/// (emission still verifies every recovered event exactly).
+fn compute_bounded_reachability(
     candidates: &[SettledCandidate],
     dag: &ConnectorDag,
     surviving: &BoardProjection,
     history: &mut BoardHistoricalGraph,
-    cyclic: &BTreeSet<EventId>,
-) -> ExactReachability {
+    barriers: &CycleBarriers,
+) -> BoundedReachability {
     let cand_ops: Vec<[Option<EventId>; 2]> =
         candidates.iter().map(|c| op_target_ids(&c.op)).collect();
     let has_any_targets = cand_ops.iter().any(|t| t[0].is_some() || t[1].is_some());
@@ -230,60 +260,65 @@ fn compute_exact_reachability(
     let mut target_reached = vec![[false; 2]; candidates.len()];
     let mut has_verified_ancestor = vec![false; candidates.len()];
     if !has_any_targets && !needs_zero_dep_check {
-        return ExactReachability {
+        return BoundedReachability {
             target_reached,
             has_verified_ancestor,
         };
     }
 
-    let graph = collect_non_verified_graph(candidates, surviving, history, cyclic);
+    let graph = collect_non_verified_graph(candidates, surviving, history, barriers);
     let n = graph.node_ids.len();
-
-    if needs_zero_dep_check {
-        let mut node_has_sv: Vec<bool> = graph
-            .direct_verified
-            .iter()
-            .map(|list| !list.is_empty())
-            .collect();
-        for &u in &graph.topo {
-            if node_has_sv[u] {
-                for &child in &graph.children[u] {
-                    node_has_sv[child] = true;
-                }
-            }
-        }
-        for (idx, cand) in candidates.iter().enumerate() {
-            if let Some(&u) = graph.node_index.get(&cand.id) {
-                has_verified_ancestor[idx] = node_has_sv[u];
+    let mut node_has_sv: Vec<bool> = graph
+        .direct_verified
+        .iter()
+        .map(|list| !list.is_empty())
+        .collect();
+    for &u in &graph.topo {
+        if node_has_sv[u] {
+            for &child in &graph.children[u] {
+                node_has_sv[child] = true;
             }
         }
     }
-
-    if !has_any_targets {
-        return ExactReachability {
-            target_reached,
-            has_verified_ancestor,
-        };
-    }
-
     let cand_nv_idx: Vec<Option<usize>> = candidates
         .iter()
         .map(|c| graph.node_index.get(&c.id).copied())
         .collect();
+    for (idx, nv_opt) in cand_nv_idx.iter().enumerate() {
+        if let Some(u) = *nv_opt {
+            has_verified_ancestor[idx] = node_has_sv[u];
+        }
+    }
+
+    if !has_any_targets {
+        return BoundedReachability {
+            target_reached,
+            has_verified_ancestor,
+        };
+    }
+
     resolve_direct_targets(
         &cand_ops,
         &cand_nv_idx,
         &graph,
         surviving,
         history,
-        cyclic,
+        barriers,
         &mut target_reached,
     );
 
-    let targets =
-        collect_unresolved_indirect_targets(&cand_ops, &target_reached, dag, surviving, history);
+    let indirect_inputs = IndirectTargetInputs {
+        candidates,
+        cand_ops: &cand_ops,
+        cand_nv_idx: &cand_nv_idx,
+        target_reached: &target_reached,
+        node_has_sv: &node_has_sv,
+        graph: &graph,
+        dag,
+    };
+    let targets = collect_unresolved_indirect_targets(&indirect_inputs, surviving, history);
     if targets.is_empty() {
-        return ExactReachability {
+        return BoundedReachability {
             target_reached,
             has_verified_ancestor,
         };
@@ -303,7 +338,7 @@ fn compute_exact_reachability(
         );
     }
 
-    ExactReachability {
+    BoundedReachability {
         target_reached,
         has_verified_ancestor,
     }
@@ -314,9 +349,9 @@ pub(super) fn compute_candidate_viability(
     dag: &ConnectorDag,
     surviving: &BoardProjection,
     history: &mut BoardHistoricalGraph,
-    cyclic: &BTreeSet<EventId>,
+    barriers: &CycleBarriers,
 ) -> Vec<NodeViability> {
-    let reach = compute_exact_reachability(candidates, dag, surviving, history, cyclic);
+    let reach = compute_bounded_reachability(candidates, dag, surviving, history, barriers);
     let mut viable = vec![NodeViability::Unviable; candidates.len()];
     let mut viable_threads: BTreeSet<EventId> = BTreeSet::new();
     let mut viable_messages: BTreeMap<EventId, EventId> = BTreeMap::new();

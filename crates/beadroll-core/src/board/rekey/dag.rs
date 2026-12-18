@@ -6,7 +6,7 @@ use super::super::state::BoardProjection;
 use super::QuarantinedLine;
 use super::chain::SettledCandidate;
 use super::dag_dp::longest_chain_indices;
-use super::history::BoardHistoricalGraph;
+use super::history::{BoardHistoricalGraph, CycleBarriers};
 use super::viability::{NodeViability, compute_candidate_viability};
 use crate::id::EventId;
 
@@ -14,15 +14,15 @@ pub(super) fn select_causal_chain(
     mut candidates: Vec<SettledCandidate>,
     surviving: &BoardProjection,
     history: &mut BoardHistoricalGraph,
-    cyclic: &BTreeSet<EventId>,
+    barriers: &CycleBarriers,
     quarantined: &mut Vec<QuarantinedLine>,
 ) -> Vec<SettledCandidate> {
-    if candidates.len() <= 1 || is_strictly_linear(&candidates, surviving, history, cyclic) {
+    if candidates.len() <= 1 || is_strictly_linear(&candidates, surviving, history, barriers) {
         return candidates;
     }
 
-    let dag = build_connector_dag(&candidates, surviving, history, cyclic);
-    let viable = compute_candidate_viability(&candidates, &dag, surviving, history, cyclic);
+    let dag = build_connector_dag(&candidates, surviving, history, barriers);
+    let viable = compute_candidate_viability(&candidates, &dag, surviving, history, barriers);
     let target_refs = compute_target_refs(&candidates, &dag, &viable);
     let chosen_indices = longest_chain_indices(&candidates, &dag, &viable, &target_refs);
     let chosen_set: BTreeSet<usize> = chosen_indices.iter().copied().collect();
@@ -52,14 +52,14 @@ fn is_strictly_linear(
     candidates: &[SettledCandidate],
     surviving: &BoardProjection,
     history: &mut BoardHistoricalGraph,
-    cyclic: &BTreeSet<EventId>,
+    barriers: &CycleBarriers,
 ) -> bool {
     history.ensure_settled();
     let mut known_past: BTreeSet<EventId> = BTreeSet::new();
     for idx in 1..candidates.len() {
         let prev = candidates[idx - 1].id;
         let curr = &candidates[idx];
-        let direct = history.traversable_deps(curr.id, surviving, cyclic);
+        let direct = history.traversable_deps(curr.id, surviving, barriers);
         if direct.binary_search(&prev).is_ok() {
             known_past.insert(prev);
             continue;
@@ -77,7 +77,7 @@ fn is_strictly_linear(
                 found = true;
                 break;
             }
-            for &parent in history.traversable_deps(id, surviving, cyclic).as_ref() {
+            for &parent in history.traversable_deps(id, surviving, barriers).as_ref() {
                 if parent == prev {
                     found = true;
                     visited.insert(parent);
@@ -118,18 +118,18 @@ fn collect_connector_nodes(
     candidates: &[SettledCandidate],
     surviving: &BoardProjection,
     history: &BoardHistoricalGraph,
-    cyclic: &BTreeSet<EventId>,
+    barriers: &CycleBarriers,
 ) -> Vec<EventId> {
     let mut backward: BTreeSet<EventId> = BTreeSet::new();
     let mut bq: VecDeque<EventId> = VecDeque::new();
     for cand in candidates {
-        if !cyclic.contains(&cand.id) && backward.insert(cand.id) {
+        if !barriers.is_blocked(cand.id) && backward.insert(cand.id) {
             bq.push_back(cand.id);
         }
     }
     while let Some(id) = bq.pop_front() {
-        for &parent in history.traversable_deps(id, surviving, cyclic).as_ref() {
-            if !cyclic.contains(&parent) && backward.insert(parent) {
+        for &parent in history.traversable_deps(id, surviving, barriers).as_ref() {
+            if !barriers.is_blocked(parent) && backward.insert(parent) {
                 bq.push_back(parent);
             }
         }
@@ -137,7 +137,7 @@ fn collect_connector_nodes(
 
     let mut children_map: BTreeMap<EventId, Vec<EventId>> = BTreeMap::new();
     for &id in &backward {
-        for &parent in history.traversable_deps(id, surviving, cyclic).as_ref() {
+        for &parent in history.traversable_deps(id, surviving, barriers).as_ref() {
             if backward.contains(&parent) {
                 children_map.entry(parent).or_default().push(id);
             }
@@ -147,7 +147,7 @@ fn collect_connector_nodes(
     let mut kept_set: BTreeSet<EventId> = BTreeSet::new();
     let mut fq: VecDeque<EventId> = VecDeque::new();
     for cand in candidates {
-        if !cyclic.contains(&cand.id) && kept_set.insert(cand.id) {
+        if !barriers.is_blocked(cand.id) && kept_set.insert(cand.id) {
             fq.push_back(cand.id);
         }
     }
@@ -191,7 +191,7 @@ fn build_connector_dag(
     candidates: &[SettledCandidate],
     surviving: &BoardProjection,
     history: &mut BoardHistoricalGraph,
-    cyclic: &BTreeSet<EventId>,
+    barriers: &CycleBarriers,
 ) -> ConnectorDag {
     history.ensure_settled();
     let cand_index_of: BTreeMap<EventId, usize> = candidates
@@ -199,7 +199,7 @@ fn build_connector_dag(
         .enumerate()
         .map(|(idx, cand)| (cand.id, idx))
         .collect();
-    let node_ids = collect_connector_nodes(candidates, surviving, history, cyclic);
+    let node_ids = collect_connector_nodes(candidates, surviving, history, barriers);
     let node_index_of: BTreeMap<EventId, usize> = node_ids
         .iter()
         .enumerate()
@@ -222,7 +222,7 @@ fn build_connector_dag(
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut indegree: Vec<usize> = vec![0; n];
     for (u, &id) in node_ids.iter().enumerate() {
-        for &dep in history.traversable_deps(id, surviving, cyclic).as_ref() {
+        for &dep in history.traversable_deps(id, surviving, barriers).as_ref() {
             if let Some(&p) = node_index_of.get(&dep)
                 && p != u
             {

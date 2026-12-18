@@ -8,7 +8,7 @@ use beadroll_git::{Oid, TreeEntry};
 use beadroll_store::{
     BoardBinding, BoardStore, BoardTransportLock, ForceMode, RekeyClearUncertain,
     StagedQuarantineFile, complete_board_prefix, read_board_segments_with_repair_nofollow_into,
-    stream_board_fork_history,
+    stream_board_fork_history_grouped,
 };
 
 use crate::board_sync::pull::{
@@ -153,8 +153,8 @@ pub(super) fn read_local_segments_and_history_into(
         }
     }
 
-    let scan = stream_board_fork_history(ws, |replica, line| {
-        history.record_fork_line(replica, line);
+    let scan = stream_board_fork_history_grouped(ws, |replica, group, line| {
+        history.record_fork_line_in_group(replica, group, line);
     });
     if !scan.unreadable_archives.is_empty() {
         return Err(Error::Store(beadroll_store::Error::Config(format!(

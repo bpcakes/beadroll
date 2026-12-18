@@ -53,9 +53,9 @@ pub use registry::{
 };
 pub use rekey::{
     BoardForkHistoryScan, RekeyClearUncertain, RekeyRecoveryReport, RekeyStageSpec,
-    StagedQuarantineFile, bounded_board_archive_base, has_pending_rekey_in_dir,
+    StagedQuarantineFile, bounded_board_archive_base, fork_archive_group, has_pending_rekey_in_dir,
     recover_rekey_locked, rekey_cleanup_dir_name, rekey_stage_dir_name, stage_rekey_locked,
-    stream_board_fork_history,
+    stream_board_fork_history, stream_board_fork_history_grouped,
 };
 pub use staging::{InstallOutcome, InstallRequest, StagedBoardDir};
 

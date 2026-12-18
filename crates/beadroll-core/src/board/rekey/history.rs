@@ -1,6 +1,9 @@
 mod settle;
 mod verify;
 
+pub(super) use settle::CycleBarriers;
+
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::digest::{Digest128, StandInFlag, normal_content_digest};
@@ -8,6 +11,7 @@ use super::super::parse::{ParsedLine, parse_board_line};
 use super::scc::intersect_dep_slices;
 use crate::id::{EventId, ReplicaId};
 
+#[derive(Clone)]
 struct ConflictVariant {
     raw: Box<[u8]>,
     deps: Box<[EventId]>,
@@ -19,9 +23,9 @@ struct ForkVariant {
 
 struct RemoteVariant {
     raw: Box<[u8]>,
-    deps: Box<[EventId]>,
 }
 
+#[derive(Clone)]
 enum LocalBucket {
     Unique {
         content_digest: [u8; 32],
@@ -41,6 +45,13 @@ impl LocalBucket {
                 let slices: Vec<&[EventId]> = variants.values().map(|v| v.deps.as_ref()).collect();
                 intersect_dep_slices(&slices).into_boxed_slice()
             }
+        }
+    }
+
+    fn stand_in_flag(&self) -> StandInFlag {
+        match self {
+            Self::Unique { .. } => StandInFlag::Normal,
+            Self::Conflict { .. } => StandInFlag::StandIn,
         }
     }
 }
@@ -99,6 +110,27 @@ fn insert_home_bucket(
     }
 }
 
+fn merge_bucket_into(
+    map: &mut BTreeMap<EventId, LocalBucket>,
+    id: EventId,
+    incoming: &LocalBucket,
+) {
+    match incoming {
+        LocalBucket::Unique {
+            content_digest,
+            deps,
+            raw,
+        } => {
+            insert_home_bucket(map, id, *content_digest, deps.clone(), raw.clone());
+        }
+        LocalBucket::Conflict { variants } => {
+            for (&digest, variant) in variants {
+                insert_home_bucket(map, id, digest, variant.deps.clone(), variant.raw.clone());
+            }
+        }
+    }
+}
+
 struct SettledLocal {
     deps: Box<[EventId]>,
     content_digest: [u8; 32],
@@ -115,14 +147,19 @@ enum VerifyMemo {
 #[derive(Default)]
 pub struct BoardHistoricalGraph {
     local_home: BTreeMap<EventId, LocalBucket>,
+    local_by_replica: BTreeMap<ReplicaId, BTreeMap<EventId, LocalBucket>>,
     fork_home: BTreeMap<EventId, BTreeMap<[u8; 32], ForkVariant>>,
+    fork_groups: BTreeMap<(ReplicaId, String), BTreeMap<EventId, LocalBucket>>,
+    next_fork_seq: u64,
     remote_home: BTreeMap<EventId, BTreeMap<[u8; 32], RemoteVariant>>,
+    remote_by_replica: BTreeMap<ReplicaId, BTreeMap<EventId, LocalBucket>>,
     post_merge_home: BTreeMap<EventId, LocalBucket>,
     settled_cache: BTreeMap<EventId, SettledLocal>,
-    pre_break_deps: BTreeMap<EventId, Box<[EventId]>>,
     settled_deps: BTreeMap<EventId, Box<[EventId]>>,
-    blocked_cyclic: BTreeSet<EventId>,
-    fork_cleared_stand_ins: BTreeSet<EventId>,
+    local_blocked: BTreeSet<EventId>,
+    archive_blocked: BTreeSet<EventId>,
+    merged_blocked: BTreeSet<EventId>,
+    cleared_stand_ins: BTreeSet<EventId>,
     settled_ready: bool,
     verified_memo: BTreeMap<EventId, VerifyMemo>,
     verified_history_digest: Option<Digest128>,
@@ -144,35 +181,65 @@ impl BoardHistoricalGraph {
             return;
         };
         let content_digest = normal_content_digest(&record.raw);
-        let changed = insert_home_bucket(
+        let raw = record.raw.into_boxed_slice();
+        let rep_map = self.local_by_replica.entry(replica).or_default();
+        let rep_changed = insert_home_bucket(
+            rep_map,
+            record.id,
+            content_digest,
+            record.deps.clone(),
+            raw.clone(),
+        );
+        let all_changed = insert_home_bucket(
             &mut self.local_home,
             record.id,
             content_digest,
             record.deps,
-            record.raw.into_boxed_slice(),
+            raw,
         );
-        if changed {
+        if rep_changed || all_changed {
             self.invalidate_caches();
         }
     }
 
+    /// Record one archived fork segment as its own historical snapshot group for `replica`, so
+    /// multiple archives from distinct fork generations are settled independently.
     pub fn record_fork_segment(&mut self, replica: ReplicaId, bytes: &[u8]) {
+        let seq = self.next_fork_seq;
+        self.next_fork_seq = self.next_fork_seq.saturating_add(1);
+        let group = format!("__seg_{seq}");
         for raw_line in bytes.split(|&byte| byte == b'\n') {
-            self.record_fork_line(replica, raw_line);
+            self.record_fork_line_in_group(replica, &group, raw_line);
         }
     }
 
     pub fn record_fork_line(&mut self, replica: ReplicaId, raw_line: &[u8]) {
+        self.record_fork_line_in_group(replica, "", raw_line);
+    }
+
+    pub fn record_fork_line_in_group(&mut self, replica: ReplicaId, group: &str, raw_line: &[u8]) {
         let ParsedLine::Home(record) = parse_board_line(raw_line, replica) else {
             return;
         };
         let digest = normal_content_digest(&record.raw);
+        let raw = record.raw.into_boxed_slice();
+        let group_map = self
+            .fork_groups
+            .entry((replica, group.to_owned()))
+            .or_default();
+        let group_changed =
+            insert_home_bucket(group_map, record.id, digest, record.deps.clone(), raw);
         let entries = self.fork_home.entry(record.id).or_default();
-        if entries.contains_key(&digest) {
-            return;
+        let fork_changed = match entries.entry(digest) {
+            Entry::Vacant(slot) => {
+                slot.insert(ForkVariant { deps: record.deps });
+                true
+            }
+            Entry::Occupied(_) => false,
+        };
+        if group_changed || fork_changed {
+            self.invalidate_caches();
         }
-        entries.insert(digest, ForkVariant { deps: record.deps });
-        self.invalidate_caches();
     }
 
     /// Record freshly fetched remote home records strictly for conflict checks, byte-identical
@@ -189,17 +256,11 @@ impl BoardHistoricalGraph {
             return;
         };
         let digest = normal_content_digest(&record.raw);
+        let raw = record.raw.into_boxed_slice();
+        let rep_map = self.remote_by_replica.entry(replica).or_default();
+        insert_home_bucket(rep_map, record.id, digest, record.deps, raw.clone());
         let entries = self.remote_home.entry(record.id).or_default();
-        if entries.contains_key(&digest) {
-            return;
-        }
-        entries.insert(
-            digest,
-            RemoteVariant {
-                raw: record.raw.into_boxed_slice(),
-                deps: record.deps,
-            },
-        );
+        entries.entry(digest).or_insert(RemoteVariant { raw });
     }
 
     /// Record the actual post-merge canonical surviving segments (foreign replicas + remote
@@ -227,10 +288,11 @@ impl BoardHistoricalGraph {
 
     fn invalidate_caches(&mut self) {
         self.settled_cache.clear();
-        self.pre_break_deps.clear();
         self.settled_deps.clear();
-        self.blocked_cyclic.clear();
-        self.fork_cleared_stand_ins.clear();
+        self.local_blocked.clear();
+        self.archive_blocked.clear();
+        self.merged_blocked.clear();
+        self.cleared_stand_ins.clear();
         self.settled_ready = false;
         self.verified_memo.clear();
         self.verified_history_digest = None;

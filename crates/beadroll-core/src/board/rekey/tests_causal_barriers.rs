@@ -169,7 +169,7 @@ fn archived_stand_in_cycles_stay_blocked_when_unarchived_or_replaced() {
     assert_eq!(p3.quarantined.len(), 1);
     assert_eq!(p3.quarantined[0].event_id, Some(d3));
 
-    // 4. Archived breakable cyclic stand-in S([T, D]) <-> D([S]) where remote replaced BOTH D([])
+    // 2. Archived breakable cyclic stand-in S([T, D]) <-> D([S]) where remote replaced BOTH D([])
     //    and S([T]) so S is placed in surviving (unverified): retract R([S]) stays quarantined.
     let t4 = minted_id(1_700_013_000_001, 1);
     let s4 = minted_id(1_700_013_000_002, 2);
@@ -202,6 +202,38 @@ fn archived_stand_in_cycles_stay_blocked_when_unarchived_or_replaced() {
     });
     assert!(p4.reemitted.is_empty());
     assert_eq!(p4.quarantined.len(), 1);
+
+    // 3. Inverse direction: local_home has unbreakable C1 <-> C2 while fork_home has C1([]) and
+    //    stand-in S([C1, D]) x2 alongside own D([S]): fork archive must not unblock S <-> D.
+    let lc1 = minted_id(1_700_014_000_001, 1);
+    let lc2 = minted_id(1_700_014_000_002, 2);
+    let ls5 = minted_id(1_700_014_000_003, 3);
+    let ld5 = minted_id(1_700_014_000_004, 4);
+    let mut loc5 = enc(lc1, foreign_f, vec![lc2], thread_open("a", "c1"));
+    loc5.extend_from_slice(&enc(lc2, foreign_f, vec![lc1], thread_open("a", "c2")));
+    let mut fork5 = enc(lc1, foreign_f, vec![], thread_open("a", "c1 fork"));
+    fork5.extend_from_slice(&enc(ls5, foreign_f, vec![lc1, ld5], thread_open("a", "s1")));
+    fork5.extend_from_slice(&enc(ls5, foreign_f, vec![lc1, ld5], thread_open("a", "s2")));
+    let ld5_bytes = enc(ld5, old_r, vec![ls5], thread_open("b", "d5"));
+
+    let surv5 = BoardJournal::new().replay();
+    let mut h5 = BoardHistoricalGraph::new();
+    h5.record_local_segment(foreign_f, &loc5);
+    h5.record_fork_segment(foreign_f, &fork5);
+    let d5_diff = diff_replica_segments(
+        &[SegmentData {
+            file: "000001.jsonl".to_owned(),
+            bytes: ld5_bytes,
+        }],
+        &[],
+    );
+    let p5 = plan_board_rekey(&surv5, old_r, new_r, &d5_diff, &mut h5, |ms| {
+        seq += 1;
+        minted_id(ms, seq)
+    });
+    assert!(p5.reemitted.is_empty());
+    assert_eq!(p5.quarantined.len(), 1);
+    assert_eq!(p5.quarantined[0].event_id, Some(ld5));
 }
 
 #[test]

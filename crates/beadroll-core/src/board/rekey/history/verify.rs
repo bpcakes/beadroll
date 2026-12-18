@@ -63,7 +63,7 @@ impl BoardHistoricalGraph {
     }
 
     fn verify_single_node(&self, id: EventId, surviving: &BoardProjection) -> VerifyMemo {
-        if self.blocked_cyclic.contains(&id) {
+        if self.local_blocked.contains(&id) {
             return VerifyMemo::Unverified;
         }
         let Some(placed) = surviving.ancestry().get(id) else {

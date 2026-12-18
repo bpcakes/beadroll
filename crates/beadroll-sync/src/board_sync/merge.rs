@@ -59,6 +59,16 @@ struct MergeWork<'a> {
     remote_lines: BTreeMap<String, usize>,
     published_segments: BTreeMap<String, SegmentDigest>,
     local_by_replica: BTreeMap<ReplicaId, BTreeMap<String, String>>,
+    fork_stamps: BTreeMap<ReplicaId, i128>,
+}
+
+impl MergeWork<'_> {
+    fn fork_stamp_for(&mut self, replica: ReplicaId, ws: &beadroll_store::Workspace) -> i128 {
+        *self
+            .fork_stamps
+            .entry(replica)
+            .or_insert_with(|| ws.settings.clock.real_ns())
+    }
 }
 
 pub(super) fn path_absent(path: &Path) -> Result<bool, Error> {
@@ -131,7 +141,7 @@ fn archive_foreign_from(
     work: &mut MergeWork<'_>,
 ) -> Result<(), Error> {
     let ws = link.workspace();
-    let Some(files) = work.local_by_replica.get_mut(&replica) else {
+    let Some(files) = work.local_by_replica.get(&replica) else {
         return Ok(());
     };
     let higher: Vec<(String, String)> = files
@@ -148,7 +158,7 @@ fn archive_foreign_from(
     if higher.is_empty() {
         return Ok(());
     }
-    let stamp = ws.settings.clock.real_ns();
+    let stamp = work.fork_stamp_for(replica, ws);
     // Archive and remove higher-numbered local segments in descending order BEFORE replacing
     // earlier divergent files so an interrupted fork merge stays restart-safe.
     let mut last_removed: Option<PathBuf> = None;
@@ -162,7 +172,9 @@ fn archive_foreign_from(
             last_removed = Some(path);
             work.acc.forks.push(rel);
         }
-        files.remove(&file);
+        if let Some(files) = work.local_by_replica.get_mut(&replica) {
+            files.remove(&file);
+        }
     }
     if let Some(removed_path) = last_removed {
         flush_parent(&removed_path, &ws.settings.failpoints)?;
@@ -293,7 +305,7 @@ fn merge_one_segment(
         remote_segments,
         work,
     )?;
-    let archive = fork_archive_path(ws.settings.clock.real_ns(), &target)?;
+    let archive = fork_archive_path(work.fork_stamp_for(replica, ws), &target)?;
     work.acc.progress = MergeProgress::Merged;
     write_atomic(&archive, &ours, FileMode::Private, &ws.settings.failpoints)?;
     write_atomic_unflushed(
@@ -357,6 +369,7 @@ pub(crate) fn merge_board_segments(
         remote_lines: BTreeMap::new(),
         published_segments: BTreeMap::new(),
         local_by_replica,
+        fork_stamps: BTreeMap::new(),
     };
     for (replica, segments) in remote_by_replica {
         if !scope.includes(replica) {

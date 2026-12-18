@@ -17,12 +17,30 @@ pub struct BoardForkHistoryScan {
     pub unreadable_archives: Vec<String>,
 }
 
+/// Extract the `.fork-...` archival group suffix shared by all segments archived during the same
+/// replica fork merge.
+pub fn fork_archive_group(file_name: &str) -> &str {
+    match file_name.find(".fork-") {
+        Some(idx) => &file_name[idx..],
+        None => file_name,
+    }
+}
+
 /// Stream bounded lines from `events/<replica>/*.fork-*` regular archives using `NOFOLLOW` and
 /// `NONBLOCK` opens, supporting arbitrarily large segments without loading whole files into memory
 /// and surfacing unreadable or oversized entries as diagnostics rather than silently dropping them.
 pub fn stream_board_fork_history(
     ws: &Workspace,
     mut on_line: impl FnMut(ReplicaId, &[u8]),
+) -> BoardForkHistoryScan {
+    stream_board_fork_history_grouped(ws, |replica, _group, line| on_line(replica, line))
+}
+
+/// Same as [`stream_board_fork_history`], additionally passing each archive file's `.fork-*`
+/// snapshot group so callers can settle distinct fork generations independently.
+pub fn stream_board_fork_history_grouped(
+    ws: &Workspace,
+    mut on_line: impl FnMut(ReplicaId, &str, &[u8]),
 ) -> BoardForkHistoryScan {
     let mut scan = BoardForkHistoryScan::default();
     let events_fd = match open_existing_dir_if_present(&ws.events_dir) {
@@ -92,10 +110,12 @@ pub fn stream_board_fork_history(
                     continue;
                 }
             };
+            let group = fork_archive_group(&fname);
             stream_bounded_lines(
                 file,
                 &path,
                 replica,
+                group,
                 &mut on_line,
                 &mut scan.warnings,
                 &mut scan.unreadable_archives,
@@ -109,7 +129,8 @@ fn stream_bounded_lines(
     file: std::fs::File,
     path: &Path,
     replica: ReplicaId,
-    on_line: &mut impl FnMut(ReplicaId, &[u8]),
+    group: &str,
+    on_line: &mut impl FnMut(ReplicaId, &str, &[u8]),
     warnings: &mut Vec<String>,
     unreadable_archives: &mut Vec<String>,
 ) {
@@ -136,7 +157,7 @@ fn stream_bounded_lines(
             let part = &chunk[..nl_pos];
             if !oversized && line.len() + part.len() <= BOARD_MAX_EVENT_BYTES {
                 line.extend_from_slice(part);
-                on_line(replica, &line);
+                on_line(replica, group, &line);
             } else {
                 skipped_oversized += 1;
             }
@@ -157,7 +178,7 @@ fn stream_bounded_lines(
         reader.consume(consumed);
     }
     if !oversized && !line.is_empty() {
-        on_line(replica, &line);
+        on_line(replica, group, &line);
     } else if oversized {
         skipped_oversized += 1;
     }

@@ -46,7 +46,7 @@ pub use boards::{
     read_board_segments_with_repair_nofollow, read_board_segments_with_repair_nofollow_into,
     reattach_retained_store, recover_rekey_locked, rekey_cleanup_dir_name, rekey_stage_dir_name,
     save_board_cursor_locked, slugify_board_handle, stage_rekey_locked, stream_board_fork_history,
-    validate_board_ssh_command,
+    stream_board_fork_history_grouped, validate_board_ssh_command,
 };
 pub use discover::{
     derived_shaped, find_workspace, moved_workspaces, origin_name, tracked_config_warning,

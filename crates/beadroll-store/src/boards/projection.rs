@@ -199,13 +199,16 @@ fn active_committed_rekey_exists(store_dir: &Path, replica: ReplicaId) -> Result
 /// so interrupted or concurrent rekeys never expose duplicate half-promoted state.
 pub fn load_board_projection_readonly(store: &BoardStore) -> Result<BoardProjection, Error> {
     let ws = store.workspace();
-    for _ in 0..MAX_READONLY_REKEY_RETRIES {
+    let mut saw_unfinished_rekey = false;
+    for attempt in 0..MAX_READONLY_REKEY_RETRIES {
         let before = store.read_verified_binding()?;
         if active_committed_rekey_exists(store.dir(), before.replica)? {
-            return Err(Error::Config(format!(
-                "board {} has an unfinished rekey pending recovery; run `bead board sync` to finish recovery",
-                store.dir().display()
-            )));
+            saw_unfinished_rekey = true;
+            if attempt + 1 < MAX_READONLY_REKEY_RETRIES {
+                std::thread::yield_now();
+                continue;
+            }
+            break;
         }
         let events = pin_board_events(ws)?;
         let projection = if let Some(build) = ws.settings.build.as_deref()
@@ -224,6 +227,18 @@ pub fn load_board_projection_readonly(store: &BoardStore) -> Result<BoardProject
         {
             return Ok(projection);
         }
+        if active_committed_rekey_exists(store.dir(), after.replica)? {
+            saw_unfinished_rekey = true;
+        }
+        if attempt + 1 < MAX_READONLY_REKEY_RETRIES {
+            std::thread::yield_now();
+        }
+    }
+    if saw_unfinished_rekey {
+        return Err(Error::Config(format!(
+            "board {} has an unfinished rekey pending recovery; run `bead board sync` to finish recovery",
+            store.dir().display()
+        )));
     }
     Err(Error::Config(format!(
         "board {} changed binding epoch during read-only projection load; retry",

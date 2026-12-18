@@ -1,9 +1,10 @@
 use beadroll_core::board::{
     ActorMeta, AwaitAnswerKind, BOARD_MAX_BODY_BYTES, BOARD_MAX_DEPS, BoardEvent, BoardJournal,
-    BoardOp, ClearAwaiting, DEFAULT_THREAD_KIND, MessageAwaitDelta, RetractState, ThreadStatus,
-    encode_board_event,
+    BoardOp, ClearAwaiting, DEFAULT_THREAD_KIND, EncodeError, MessageAwaitDelta, RetractState,
+    ThreadStatus, encode_board_event,
 };
 use beadroll_core::id::{EventId, ReplicaId};
+use beadroll_core::json;
 use beadroll_git::{Deadline, ObjectFormat};
 use beadroll_store::{append_board_events_locked, load_board_projection_readonly};
 
@@ -405,4 +406,80 @@ fn request_and_status_helpers_follow_reply_ask_and_idempotency_rules() {
             .is_err()
     );
     assert!(plan_thread_status(&retracted_proj, t_id, ThreadStatus::Resolved, None).is_err());
+}
+
+#[test]
+fn ordinary_size_compaction_checkpoint_uses_bounded_actor_metadata() {
+    let own = rep(0xaaaa_0001);
+    let mut journal = BoardJournal::new();
+    let mut heads = Vec::new();
+    for idx in 1..=4u64 {
+        let r = rep(0x4000_0000 + idx as u32);
+        let id = minted_id(1_700_000_000_000 + idx, idx);
+        heads.push(id);
+        let bytes = enc(id, r, vec![], "bob", thread_open("alpha", "head", vec![]));
+        journal.add_segment(&bytes, r, "f");
+    }
+    let proj = journal.replay();
+    let big_actor = ActorMeta {
+        name: "alice".to_owned(),
+        agent: None,
+        thread: None,
+        project: Some("p".repeat(261_840)),
+    };
+    assert!(matches!(
+        encode_board_event(&BoardEvent {
+            id: minted_id(1_700_000_100_000, 1),
+            replica: own,
+            deps: heads,
+            actor: big_actor.clone(),
+            op: BoardOp::Checkpoint,
+        }),
+        Err(EncodeError::LineTooLarge { .. })
+    ));
+
+    let mut seq = 50_000u64;
+    let batch = build_board_event_batch(
+        &proj,
+        own,
+        &big_actor,
+        thread_open("alpha", "x", vec![]),
+        || {
+            seq += 1;
+            minted_id(1_700_000_200_000, seq)
+        },
+    )
+    .unwrap();
+    assert_eq!(batch.checkpoints.len(), 1);
+    assert_eq!(batch.lines.len(), 2);
+
+    let cp_val = json::parse(&batch.lines[0]).unwrap();
+    let cp_actor = cp_val
+        .value
+        .as_object()
+        .unwrap()
+        .get("actor")
+        .unwrap()
+        .as_object()
+        .unwrap();
+    assert_eq!(cp_actor.get("name").and_then(|v| v.as_str()), Some("alice"));
+    assert!(!cp_actor.contains_key("project"));
+
+    let dom_val = json::parse(&batch.lines[1]).unwrap();
+    let dom_actor = dom_val
+        .value
+        .as_object()
+        .unwrap()
+        .get("actor")
+        .unwrap()
+        .as_object()
+        .unwrap();
+    assert_eq!(
+        dom_actor.get("name").and_then(|v| v.as_str()),
+        Some("alice")
+    );
+    assert_eq!(
+        dom_actor.get("project").and_then(|v| v.as_str()),
+        big_actor.project.as_deref()
+    );
 }

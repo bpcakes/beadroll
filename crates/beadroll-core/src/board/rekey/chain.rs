@@ -8,7 +8,7 @@ use super::super::state::BoardProjection;
 use super::QuarantinedLine;
 use super::dag::select_causal_chain;
 use super::diff::{CandidateLine, CandidateOrigin, ReplicaSegmentDiff};
-use super::history::BoardHistoricalGraph;
+use super::history::{BoardHistoricalGraph, CycleBarriers};
 use crate::id::{EventId, ReplicaId};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,7 +31,7 @@ pub(super) struct SettledCandidate {
 pub(super) struct SettledCandidates {
     pub(super) chain: Vec<SettledCandidate>,
     pub(super) candidate_ids: BTreeSet<EventId>,
-    pub(super) cyclic: BTreeSet<EventId>,
+    pub(super) barriers: CycleBarriers,
     pub(super) quarantined: Vec<QuarantinedLine>,
 }
 
@@ -65,8 +65,8 @@ pub(super) fn settle_and_select_chain(
         );
     }
 
-    // Single O(H) cycle analysis across settled + post-merge barriers before admitting candidates.
-    let cyclic = history.blocked_cyclic_ids_for(surviving);
+    // Single O(H) cycle analysis across local, archive, and post-merge barriers before admission.
+    let barriers = history.cycle_barriers_for(surviving);
 
     let mut recoverable = Vec::new();
     let mut candidate_ids = BTreeSet::new();
@@ -137,17 +137,17 @@ pub(super) fn settle_and_select_chain(
             new_replica,
             variant,
             surviving,
-            &cyclic,
+            &barriers,
             &mut recoverable,
             &mut quarantined,
         );
     }
 
-    let chain = select_causal_chain(recoverable, surviving, history, &cyclic, &mut quarantined);
+    let chain = select_causal_chain(recoverable, surviving, history, &barriers, &mut quarantined);
     SettledCandidates {
         chain,
         candidate_ids,
-        cyclic,
+        barriers,
         quarantined,
     }
 }
@@ -180,11 +180,11 @@ fn admit_unique_variant(
     new_replica: ReplicaId,
     variant: HomeVariant,
     surviving: &BoardProjection,
-    cyclic: &BTreeSet<EventId>,
+    barriers: &CycleBarriers,
     recoverable: &mut Vec<SettledCandidate>,
     quarantined: &mut Vec<QuarantinedLine>,
 ) {
-    if cyclic.contains(&id) {
+    if barriers.is_blocked(id) {
         if variant.origin == CandidateOrigin::UnpublishedSuffix
             || !surviving.ancestry().contains(id)
         {

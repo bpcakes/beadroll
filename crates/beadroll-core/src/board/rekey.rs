@@ -22,6 +22,7 @@ pub use diff::{
     SegmentData, diff_replica_segments,
 };
 pub use history::BoardHistoricalGraph;
+use history::CycleBarriers;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuarantinedLine {
@@ -70,7 +71,7 @@ pub(super) struct RekeyContext<'a> {
     pub(super) remapped_messages: BTreeMap<EventId, (EventId, EventId)>,
     pub(super) pending_ids: BTreeSet<EventId>,
     pub(super) candidate_ids: BTreeSet<EventId>,
-    cyclic: BTreeSet<EventId>,
+    barriers: CycleBarriers,
     pub(super) used_ids: BTreeSet<EventId>,
     prev_chain_id: Option<EventId>,
     pub(super) last_new_id: Option<EventId>,
@@ -107,7 +108,7 @@ pub fn plan_board_rekey(
         remapped_messages: BTreeMap::new(),
         pending_ids,
         candidate_ids: settled.candidate_ids,
-        cyclic: settled.cyclic,
+        barriers: settled.barriers,
         used_ids: BTreeSet::new(),
         prev_chain_id: None,
         last_new_id: None,
@@ -152,13 +153,13 @@ fn collect_incremental_past(
     seen_past: &BTreeSet<EventId>,
     surviving: &BoardProjection,
     history: &mut BoardHistoricalGraph,
-    cyclic: &BTreeSet<EventId>,
+    barriers: &CycleBarriers,
 ) -> BTreeSet<EventId> {
     history.ensure_settled();
     let mut delta = BTreeSet::new();
     let mut queue = VecDeque::new();
     for &dep in history
-        .traversable_deps(cand_id, surviving, cyclic)
+        .traversable_deps(cand_id, surviving, barriers)
         .as_ref()
     {
         if !seen_past.contains(&dep) && delta.insert(dep) {
@@ -166,7 +167,7 @@ fn collect_incremental_past(
         }
     }
     while let Some(id) = queue.pop_front() {
-        for &parent in history.traversable_deps(id, surviving, cyclic).as_ref() {
+        for &parent in history.traversable_deps(id, surviving, barriers).as_ref() {
             if !seen_past.contains(&parent) && delta.insert(parent) {
                 queue.push_back(parent);
             }
@@ -185,7 +186,7 @@ fn emit_recovered_event(
         &ctx.seen_past,
         ctx.surviving,
         ctx.history,
-        &ctx.cyclic,
+        &ctx.barriers,
     );
     if delta_past.contains(&cand.id) {
         quarantine_candidate(ctx, cand, "event has a causal dependency cycle".to_owned());
@@ -314,7 +315,7 @@ fn collect_new_surviving_bases(cand_id: EventId, ctx: &mut RekeyContext<'_>) {
     let mut queue: VecDeque<EventId> = VecDeque::new();
     let initial: Vec<EventId> = ctx
         .history
-        .traversable_deps(cand_id, ctx.surviving, &ctx.cyclic)
+        .traversable_deps(cand_id, ctx.surviving, &ctx.barriers)
         .into_owned();
     for dep in initial {
         if !ctx.remapped.contains_key(&dep) && ctx.base_visited.insert(dep) {
@@ -338,7 +339,7 @@ fn collect_new_surviving_bases(cand_id: EventId, ctx: &mut RekeyContext<'_>) {
         }
         let parents: Vec<EventId> = ctx
             .history
-            .traversable_deps(id, ctx.surviving, &ctx.cyclic)
+            .traversable_deps(id, ctx.surviving, &ctx.barriers)
             .into_owned();
         for parent in parents {
             if !ctx.remapped.contains_key(&parent) && ctx.base_visited.insert(parent) {
@@ -377,6 +378,10 @@ mod tests_causal_hardening;
 #[cfg(test)]
 mod tests_causal_overflow;
 #[cfg(test)]
+mod tests_causal_preflight;
+#[cfg(test)]
 mod tests_causal_scale;
+#[cfg(test)]
+mod tests_causal_snapshots;
 #[cfg(test)]
 mod tests_causal_standin;

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::super::super::ancestry::{BoardAncestry, BoardChainId};
+use super::super::super::ancestry::{BaseView, BoardAncestry, BoardChainId, BoardSetId};
 use super::NonVerifiedGraph;
 use crate::id::EventId;
 
@@ -44,10 +44,34 @@ fn chain_prefix_mask(entries: &[(u32, TargetBits)], max_pos: u32) -> TargetBits 
     }
 }
 
+fn base_clock_mask(
+    base: BaseView<'_>,
+    surv_prefix_by_chain: &BTreeMap<BoardChainId, Vec<(u32, TargetBits)>>,
+) -> TargetBits {
+    let mut bits = [0u64; TARGET_WORDS];
+    if base.len() <= surv_prefix_by_chain.len() {
+        for (chain, seen) in base.entries() {
+            if let Some(entries) = surv_prefix_by_chain.get(&chain) {
+                let mask = chain_prefix_mask(entries, seen);
+                or_bits(&mut bits, &mask);
+            }
+        }
+    } else {
+        for (&chain, entries) in surv_prefix_by_chain {
+            if let Some(seen) = base.reached(chain) {
+                let mask = chain_prefix_mask(entries, seen);
+                or_bits(&mut bits, &mask);
+            }
+        }
+    }
+    bits
+}
+
 fn surviving_node_mask(
     sv: EventId,
     ancestry: &BoardAncestry,
     surv_prefix_by_chain: &BTreeMap<BoardChainId, Vec<(u32, TargetBits)>>,
+    base_cache: &mut BTreeMap<(BoardSetId, usize), TargetBits>,
 ) -> TargetBits {
     let mut bits = [0u64; TARGET_WORDS];
     if surv_prefix_by_chain.is_empty() {
@@ -56,25 +80,21 @@ fn surviving_node_mask(
     let Some(sv_node) = ancestry.get(sv) else {
         return bits;
     };
+    let view = ancestry.clock_view(sv_node);
+    // Deduplicate shared wide base clocks across descendants within the batch (`O(1)` lookup),
+    // then overlay only the node's own chain position and bounded patch entries (`<= 16`).
+    let base_bits = *base_cache
+        .entry((sv_node.clock_set, sv_node.clock_start))
+        .or_insert_with(|| base_clock_mask(view.base, surv_prefix_by_chain));
+    or_bits(&mut bits, &base_bits);
     if let Some(entries) = surv_prefix_by_chain.get(&sv_node.chain) {
         let mask = chain_prefix_mask(entries, sv_node.pos);
         or_bits(&mut bits, &mask);
     }
-    let view = ancestry.clock_view(sv_node);
-    let view_len = view.base.len() + view.patch_chains.len();
-    if view_len <= surv_prefix_by_chain.len() {
-        for (chain, seen) in view.entries() {
-            if let Some(entries) = surv_prefix_by_chain.get(&chain) {
-                let mask = chain_prefix_mask(entries, seen);
-                or_bits(&mut bits, &mask);
-            }
-        }
-    } else {
-        for (&chain, entries) in surv_prefix_by_chain {
-            if let Some(seen) = view.reached(chain) {
-                let mask = chain_prefix_mask(entries, seen);
-                or_bits(&mut bits, &mask);
-            }
+    for (chain, seen) in view.patch_entries() {
+        if let Some(entries) = surv_prefix_by_chain.get(&chain) {
+            let mask = chain_prefix_mask(entries, seen);
+            or_bits(&mut bits, &mask);
         }
     }
     bits
@@ -133,11 +153,12 @@ pub(super) fn run_bitset_batch(
 
     if !surv_prefix.is_empty() {
         let mut sv_cache: BTreeMap<EventId, TargetBits> = BTreeMap::new();
+        let mut base_cache: BTreeMap<(BoardSetId, usize), TargetBits> = BTreeMap::new();
         for (u, direct) in graph.direct_verified.iter().enumerate() {
             for &sv in direct {
-                let mask = *sv_cache
-                    .entry(sv)
-                    .or_insert_with(|| surviving_node_mask(sv, ancestry, &surv_prefix));
+                let mask = *sv_cache.entry(sv).or_insert_with(|| {
+                    surviving_node_mask(sv, ancestry, &surv_prefix, &mut base_cache)
+                });
                 or_bits(&mut node_bits[u], &mask);
             }
         }
