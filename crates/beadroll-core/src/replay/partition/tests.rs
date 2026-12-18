@@ -218,7 +218,7 @@ fn dangling_links_parent_renames_and_orphans_decline_the_fast_path() {
 }
 
 #[test]
-fn the_group_budget_reserves_the_caller_and_skips_a_single_busy_issue() {
+fn the_group_budget_reserves_the_caller_and_starts_with_up_to_two_helpers() {
     let width = |spare, events| {
         Schedule {
             spare,
@@ -229,9 +229,23 @@ fn the_group_budget_reserves_the_caller_and_skips_a_single_busy_issue() {
     assert_eq!(width(usize::MAX, 0), 0);
     assert_eq!(width(0, usize::MAX), 1);
     assert_eq!(width(1, usize::MAX), 2);
-    assert_eq!(width(9, EVENTS_PER_GROUP * 2 - 1), 1);
-    assert_eq!(width(9, EVENTS_PER_GROUP * 2), 2);
     assert_eq!(width(usize::MAX, usize::MAX), MAX_GROUPS);
+    assert_eq!(width(usize::MAX, 8_191), 0);
+    for spare in 0..=MAX_GROUPS {
+        for events in [8_192, 10_240, EVENTS_PER_GROUP * 4 - 1] {
+            assert_eq!(width(spare, events), (spare + 1).min(3));
+        }
+        for groups in 4..=MAX_GROUPS {
+            assert_eq!(
+                width(spare, groups * EVENTS_PER_GROUP),
+                (spare + 1).min(groups)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_single_busy_issue_stays_serial_at_every_width() {
     let rows: Vec<_> = (1..=513)
         .map(|i| at(i, HERE, &[], "set", 1, fields("a")))
         .collect();

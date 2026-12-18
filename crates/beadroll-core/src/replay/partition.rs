@@ -10,6 +10,7 @@ use crate::state::Target;
 use crate::time::event_time;
 
 const MAX_GROUPS: usize = 8;
+const MIN_EVENTS: usize = 8_192;
 const EVENTS_PER_GROUP: usize = 5_120;
 
 #[derive(Clone, Copy)]
@@ -20,10 +21,11 @@ pub(crate) struct Schedule {
 
 impl Schedule {
     fn width(self, events: usize) -> usize {
-        self.spare
-            .saturating_add(1)
-            .min(events / EVENTS_PER_GROUP)
-            .min(MAX_GROUPS)
+        if events < MIN_EVENTS {
+            return 0;
+        }
+        let groups = (events / EVENTS_PER_GROUP).clamp(3, MAX_GROUPS);
+        self.spare.saturating_add(1).min(groups)
     }
 }
 

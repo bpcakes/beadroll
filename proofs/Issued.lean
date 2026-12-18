@@ -438,17 +438,36 @@ theorem verified_eq_reference (accept : Bool) (s : Snapshot Global Key Local) (e
 
 end Reservations
 
-def lanes (spare events : Nat) := min (min (spare + 1) (events / 5120)) 8
+def referenceWidth (spare events : Nat) :=
+  if events < 8192 then 0
+  else if events < 3 * 5120 then min (spare + 1) 3
+  else min (min (spare + 1) (events / 5120)) 8
+
+def lanes (spare events : Nat) :=
+  if events < 8192 then 0
+  else min (spare + 1) (min (max (events / 5120) 3) 8)
+
+theorem lanes_eq_reference (spare events : Nat) :
+    lanes spare events = referenceWidth spare events := by
+  unfold lanes referenceWidth
+  split
+  · rfl
+  · split <;> omega
 
 theorem bounded (spare events : Nat) :
     lanes spare events ≤ spare + 1 ∧ lanes spare events ≤ 8 ∧
-    5120 * lanes spare events ≤ events := by
-  unfold lanes
-  omega
+    (lanes spare events ≤ 3 ∨ 5120 * lanes spare events ≤ events) := by
+  rw [lanes_eq_reference]
+  grind [referenceWidth]
 
 theorem activates (spare events : Nat) :
-    2 ≤ lanes spare events ↔ 0 < spare ∧ 2 * 5120 ≤ events := by
-  unfold lanes
-  omega
+    2 ≤ lanes spare events ↔ 0 < spare ∧ 8192 ≤ events := by
+  rw [lanes_eq_reference]
+  grind [referenceWidth]
+
+theorem unchanged (spare events : Nat) (large : 3 * 5120 ≤ events) :
+    lanes spare events = min (min (spare + 1) (events / 5120)) 8 := by
+  rw [lanes_eq_reference]
+  grind [referenceWidth]
 
 end Issued
