@@ -1,3 +1,4 @@
+mod count;
 mod filters;
 mod landed;
 mod render;
@@ -11,6 +12,7 @@ use beadroll_core::query::{IssueLeverage, Readiness, SortOrder, Subtree};
 use beadroll_core::state::{Issue, State};
 use beadroll_store::{Label, replica_id};
 
+pub(crate) use count::{CountBy, count};
 pub(crate) use filters::{
     ClaimScope, ConflictedMode, ExcludePolicy, FilterArgs, ListArgs, ReadyArgs, ReadyScope,
     UncontestedMode, build_filters, partition_excluded, ready_excluded_warning,
@@ -72,6 +74,40 @@ impl NothingReady<'_> {
 pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Reply, Failure> {
     let sort = parse_sort(args.filters.sort.as_deref())?;
     let projected = parse_fields(&args.filters.fields, BRIEF_FIELDS)?;
+    with_matches(ctx, args, |st, mut items| {
+        sort_items(st, None, &mut items, sort);
+        let total = items.len();
+        let limit = &args.filters.limit;
+        let (shown, left_out, offset) = slice_window(items, &args.offset, limit);
+        match ctx.output {
+            OutputMode::Human => Ok(render::human(
+                st,
+                &shown,
+                left_out,
+                "No issues",
+                None,
+                None,
+                0,
+            )),
+            OutputMode::Json => {
+                let has_more = (offset as usize).saturating_add(shown.len()) < total;
+                let page = Fields::new()
+                    .with("total", total as i64)
+                    .with("limit", limit.clone())
+                    .with("offset", offset)
+                    .with("has_more", has_more)
+                    .into_object();
+                render::json(st, &shown, projected.as_deref(), None, None, Some(page))
+            }
+        }
+    })
+}
+
+fn with_matches(
+    ctx: &Context<'_>,
+    args: &ListArgs,
+    render: impl FnOnce(&State, Vec<&Issue>) -> Result<Reply, Failure>,
+) -> Result<Reply, Failure> {
     let parent = args.lookup.parse_optional(args.parent.as_deref())?;
     let subtree = args.lookup.parse_optional(args.subtree.as_deref())?;
     let claim = match args.claim {
@@ -101,29 +137,14 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Reply, Failure>
         Some(root) => Some(st.subtree(root.resolve(&st)?.uid(), Subtree::IncludingRoot)),
         None => None,
     };
-    let mut items: Vec<&Issue> = matching(&st, &filters)?
-        .into_iter()
-        .filter(|i| beneath.as_ref().is_none_or(|set| set.contains(&i.uid())))
-        .filter(|i| args.conflicted == ConflictedMode::Any || !st.disputed_fields(i).is_empty())
-        .collect();
-    sort_items(&st, None, &mut items, sort);
-    let total = items.len();
-    let limit = &args.filters.limit;
-    let (shown, left_out, offset) = slice_window(items, &args.offset, limit);
-    let reply = match ctx.output {
-        OutputMode::Human => render::human(&st, &shown, left_out, "No issues", None, None, 0),
-        OutputMode::Json => {
-            let has_more = (offset as usize).saturating_add(shown.len()) < total;
-            let page = Fields::new()
-                .with("total", total as i64)
-                .with("limit", limit.clone())
-                .with("offset", offset)
-                .with("has_more", has_more)
-                .into_object();
-            render::json(&st, &shown, projected.as_deref(), None, None, Some(page))?
-        }
-    };
-    Ok(reply.answered_from(st))
+    let mut items = matching(&st, &filters)?;
+    if let Some(beneath) = beneath {
+        items.retain(|issue| beneath.contains(&issue.uid()));
+    }
+    if args.conflicted == ConflictedMode::Only {
+        items.retain(|issue| !st.disputed_fields(issue).is_empty());
+    }
+    Ok(render(&st, items)?.answered_from(st))
 }
 
 pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Reply, Failure> {

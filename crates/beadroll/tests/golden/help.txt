@@ -10,6 +10,7 @@ Find work   ready [ID]                  unblocked open issues nobody holds;
                                         --sort leverage, ID: subtree
             list [-s STATUS] [-a]       issues (open ones by default); --parent,
                                         --subtree, --mine, -l, -t, -p
+            count [--by FIELD]          count issues matching list filters
             show ID...   context ID     full detail, or full causal bundle
                                         (ancestors, blockers, dependents)
             tree [ID]   stats [ID]   search TEXT   blocked [--bottlenecks]
@@ -88,6 +89,8 @@ Find work
     issues (open ones by default);
     --parent, --subtree, --mine, -l, -t,
     -p
+  count [--by FIELD]
+    count issues matching list filters
   show ID...   context ID
     full detail, or full causal bundle
     (ancestors, blockers, dependents)
@@ -196,6 +199,7 @@ bead: a Beads-compatible issue tracker for agent crews working across worktrees 
 
 Find work   ready [ID]                  unblocked open issues nobody holds; --sort leverage, ID: subtree
             list [-s STATUS] [-a]       issues (open ones by default); --parent, --subtree, --mine, -l, -t, -p
+            count [--by FIELD]          count issues matching list filters
             show ID...   context ID     full detail, or full causal bundle (ancestors, blockers, dependents)
             tree [ID]   stats [ID]   search TEXT   blocked [--bottlenecks]
             dep tree ID   dep cycles   conflicts   resolve ID
@@ -942,6 +946,58 @@ Global options:
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
+exit 0
+
+$ bead count --help
+count issues matching list filters, optionally grouped by field
+
+Usage: bead count [OPTIONS]
+
+Options:
+  -s, --status <STATUS>        only these statuses (repeat it or use commas);
+                               all: any
+  -a, --all                    every status, closed and deleted included
+      --deferred               deferred issues too
+      --title-contains <TEXT>  only titles containing TEXT, in any case
+      --id <ID>                only these ids (repeat it or use commas)
+      --parent <ID>            only ID's direct children
+      --subtree <ID>           only ID and its subtree
+      --mine                   only issues you currently hold
+      --unclaimed              only issues nobody holds
+      --conflicted             only issues with unresolved field conflicts
+  -t, --type <TYPE>            only these types (repeat it or use commas)
+  -l, --label <LABEL>          only issues matching all these labels (repeat it
+                               or use commas; * and ? wildcards)
+      --label-any <LABEL>      only issues matching any of these labels (repeat
+                               or use commas; * and ? wildcards)
+      --exclude-label <LABEL>  skip issues matching any of these labels (repeat
+                               or use commas; * and ? wildcards)
+  -p, --priority <PRIORITY>    only this priority, 0 to 4
+      --max-priority <P>       at most this priority (0 is highest; 2 means
+                               P0-P2)
+      --assignee <ASSIGNEE>    only issues assigned to ASSIGNEE
+      --by <FIELD>             group by status, label, type, priority or
+                               assignee
+      --by-uid                 resolve every issue argument by UID rather than
+                               key
+  -h, --help                   Print help
+
+Global options:
+      --json          machine output: one JSON document; an error as {"error":
+                      {"code", "message", "retryable", "hint"}} on stderr
+      --actor <NAME>  the name to record and hold claims as
+      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
+                      or never
+
+Counts every matching issue once, with no page limit. By default, list and count
+skip deferred, closed and deleted issues. Use --all to include them.
+
+--by adds groups in key order. Priorities use P0 through P4. Each issue counts
+toward every label it has, so label counts can add up to more than the total.
+
+With --json the result has count and, with --by, a groups array of {key, count}
+objects. Missing labels or assignees come first as (unlabeled) or (unassigned),
+with a null key in JSON.
 exit 0
 
 $ bead stale --help

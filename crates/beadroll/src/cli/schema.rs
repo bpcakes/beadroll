@@ -263,6 +263,41 @@ mod tests {
     }
 
     #[test]
+    fn count_schema_shares_list_filters_and_replaces_display_options_with_grouping() {
+        let list = schema_doc(Some("list"));
+        let count = schema_doc(Some("count"));
+        let filters = arguments(&list)
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|arg| {
+                !matches!(
+                    arg["name"].as_str(),
+                    Some("limit" | "offset" | "sort" | "fields")
+                )
+            })
+            .collect::<Vec<_>>();
+        let args = arguments(&count);
+        let by = json_find(args, "name", "by");
+        assert_eq!(
+            by["enum"],
+            Value::from(vec!["status", "label", "type", "priority", "assignee"])
+        );
+        assert_eq!(
+            args.as_array()
+                .unwrap()
+                .iter()
+                .filter(|arg| *arg != by)
+                .collect::<Vec<_>>(),
+            filters
+        );
+        let help = count["commands"][0]["epilog"].as_str().unwrap();
+        for term in ["(unlabeled)", "(unassigned)", "null key"] {
+            assert!(help.contains(term), "{help}");
+        }
+    }
+
+    #[test]
     fn schema_error_guidance_matches_io_and_unresolved_contracts() {
         let doc = schema_doc(None);
         let errors = doc.get("error_codes").expect("error_codes");

@@ -116,6 +116,7 @@ sync first when you need the latest changes.
 | Inspect an issue and its context | `bead show ID`, `bead context ID`, `bead log ID [-v]` |
 | View hierarchy, health, and blockers | `bead tree [ID]`, `bead stats [ID]`, `bead blocked [ID] [--bottlenecks]`, `bead dep tree ID` |
 | List or search issues | `bead list` (`--mine`, `--unclaimed`, `--subtree`, `--conflicted`, `--offset`, `--sort`, `-l`, `--label-any`, `--exclude-label`), `bead search "query" [--snippets]` |
+| Count matching issues | `bead count [FILTERS...] [--by FIELD]`, for example `bead count --subtree ID --all --by status` |
 | Manage exclusive dimension labels | `bead set-state ID dim=value [-r REASON]`, `bead set-state ID dim=`, `bead lint` |
 | See who is working on what | `bead claims` |
 | Find inactive issues | `bead stale --days 14` |
@@ -163,9 +164,26 @@ missing, and with `--offline` a concurrent remote takeover can leave the link
 active while replay ignores the close.
 
 Label filters (`-l` / `--label` for AND, `--label-any` for OR, and
-`--exclude-label` to skip) work across `list`, `ready`, `search`, and
+`--exclude-label` to skip) work across `list`, `count`, `ready`, `search`, and
 `claim --next`. Each accepts comma-separated or repeated values and supports
 `*` and `?` wildcards (for example, `--exclude-label 'waiting:*'`).
+
+`bead count` uses the same filters as `bead list` and counts every match
+before pagination. Both skip deferred, closed and deleted issues by default.
+Use `--deferred` to include deferred work or `--all` for every status. The
+command reads the local outline without loading issue bodies or comments.
+It prints a single number, or `{"count": 3}` with `--json`.
+
+Group by `status`, `label`, `type`, `priority` (P0 through P4) or `assignee`
+with `--by`. For example, `bead count -l 'waiting:*' --by label --json`
+counts each matching issue once in the total and once under **each** of its
+labels, including labels outside `waiting:*`. Group counts can therefore add
+up to more than the total.
+
+Grouped output starts with the total and lists groups in ascending key order.
+JSON adds a `groups` array of `{"key": "waiting:review", "count": 2}` objects,
+empty when nothing matches. Issues without a label or assignee group first
+under `(unlabeled)` or `(unassigned)`, with a `null` key in JSON.
 
 Use `bead set-state ID dim=value [-r REASON]` to manage exclusive `dim:value`
 labels (or `dim=` to clear the dimension): it emits `label_remove` for seen
@@ -381,7 +399,7 @@ br sync --import-only
 ```
 
 Imports containing memory records (`_type: memory`) are rejected. Unimplemented
-Beads features include `count`, `epic status`, `graph`, saved queries,
+Beads features include `epic status`, `graph`, saved queries,
 templates, and external-project dependencies.
 
 ## Performance
