@@ -31,11 +31,18 @@ on:
       - crates/beadroll-core/src/state/awaiting.rs
       - crates/beadroll-core/src/state/runs.rs
       - crates/beadroll-core/src/state/texts.rs
-      - crates/beadroll-store/src/projection/file.rs
       - crates/beadroll-core/src/replay/apply.rs
       - crates/beadroll-core/src/state/issues.rs
       - crates/beadroll-core/src/replay/batch.rs
       - crates/beadroll-core/src/projection.rs
+      - crates/beadroll-core/src/projection/codec.rs
+      - crates/beadroll-core/src/projection/codec/writer.rs
+      - crates/beadroll-core/src/projection/parts.rs
+      - crates/beadroll-core/src/projection/state_codec.rs
+      - crates/beadroll-core/src/projection/state_codec/groups.rs
+      - crates/beadroll-store/src/projection.rs
+      - crates/beadroll-store/src/projection/file.rs
+      - crates/beadroll-store/src/projection/groups.rs
       - crates/beadroll-store/src/journal.rs
       - crates/beadroll-store/src/journal/window.rs
   workflow_dispatch:

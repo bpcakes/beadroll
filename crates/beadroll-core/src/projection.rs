@@ -9,6 +9,8 @@ mod writeback;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+pub use self::parts::decode_state_with;
+pub use self::state_codec::{IssueGroup, IssueKeys};
 use crate::id::EventId;
 use crate::journal::Journal;
 use crate::order::position;
@@ -27,7 +29,7 @@ pub use extension::Extension;
 pub use parts::decode_state;
 pub use writeback::Writeback;
 
-pub const ENCODING: u32 = 30;
+pub const ENCODING: u32 = 31;
 
 pub const COMPACTED: usize = 8;
 

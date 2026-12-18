@@ -1,6 +1,7 @@
 mod cold;
 mod extension;
 mod file;
+mod groups;
 mod sources;
 mod texts;
 mod writeback;
@@ -12,7 +13,7 @@ use std::sync::Arc;
 use beadroll_core::id::EventId;
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::projection::{
-    Appended, ContentSum, Extended, Projection, TextsGeneration, decode_state, project,
+    Appended, ContentSum, Extended, Projection, TextsGeneration, project,
 };
 use beadroll_core::replay::replay;
 use beadroll_core::state::State;
@@ -27,7 +28,6 @@ use crate::journal::{
 use crate::layout;
 use crate::listing::{Keys, Stamp};
 use crate::memo::FileKey;
-use crate::projection::texts::TextFileAccess;
 use crate::view::ViewError;
 use crate::workspace::Workspace;
 
@@ -35,6 +35,7 @@ pub use extension::extend_appended;
 #[cfg(test)]
 pub(crate) use extension::extend_projection;
 pub use sources::Sourced;
+use texts::read_wanted;
 pub(crate) use texts::texts_path;
 use writeback::save;
 
@@ -92,20 +93,6 @@ pub fn read_texts(
 fn read_all(ws: &Workspace, state: &mut State) -> bool {
     let wanted = state.all_wanted_texts();
     read_wanted(ws, state, &wanted)
-}
-
-fn read_wanted(
-    ws: &Workspace,
-    state: &mut State,
-    wanted: &[(EventId, beadroll_core::state::TextPlace)],
-) -> bool {
-    if wanted.is_empty() {
-        return true;
-    }
-    let file = state
-        .texts_file()
-        .and_then(|generation| texts::open(ws, generation, TextFileAccess::Read));
-    file.is_some_and(|file| texts::read_in(&file, state, wanted))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -222,7 +209,7 @@ fn unchanged(
 ) -> Option<Now> {
     let file = Some(stored.made.texts);
     if matches!(want, Want::Texts | Want::Outline) {
-        let mut state = decode_state(&stored.state).ok()?;
+        let mut state = groups::decode(&stored.state, ws.settings.prepare_workers)?;
         state.set_texts_file(file);
         return (want == Want::Outline || read_all(ws, &mut state))
             .then(|| Now::State(Box::new(state)));

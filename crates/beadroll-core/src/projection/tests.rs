@@ -11,6 +11,7 @@ pub(crate) mod fixture;
 mod flawed;
 mod followed;
 mod forged;
+mod groups;
 mod handoffs;
 mod hostile;
 mod known;

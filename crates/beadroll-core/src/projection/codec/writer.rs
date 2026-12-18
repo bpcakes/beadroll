@@ -154,6 +154,22 @@ pub(crate) type Writer = Encoder<WriteMode>;
 pub(crate) type TrailerWriter = Encoder<()>;
 
 impl<M> Encoder<M> {
+    pub(in super::super) fn sections(
+        &mut self,
+        count: usize,
+        mut write: impl FnMut(&mut Self, usize),
+    ) {
+        let start = self.out.len();
+        self.out.resize(start + count * 8, 0);
+        for i in 0..count {
+            let at = self.out.len();
+            write(self, i);
+            let len = (self.out.len() - at) as u64;
+            let offset = start + i * 8;
+            self.out[offset..offset + 8].copy_from_slice(&len.to_le_bytes());
+        }
+    }
+
     pub(crate) fn copy(&mut self, bytes: &[u8]) {
         self.out.extend_from_slice(bytes);
     }
