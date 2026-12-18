@@ -361,6 +361,14 @@ mod tests {
                 &[("reason", true), ("ids", true), ("offline", false)][..],
             ),
             ("close", &[("reason", false), ("ids", true)]),
+            (
+                "duplicate",
+                &[("id", true), ("of", true), ("reason", false)],
+            ),
+            (
+                "supersede",
+                &[("id", true), ("with", true), ("reason", false)],
+            ),
             ("tree", &[("root", false)]),
         ] {
             let doc = schema_doc(Some(name));

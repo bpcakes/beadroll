@@ -8,13 +8,16 @@ use beadroll_core::op::OpName;
 use beadroll_core::query::blocking;
 use beadroll_core::state::{Issue, State, Target};
 use beadroll_core::view::Detail;
+use beadroll_store::view_after_write;
 use beadroll_sync::{NetworkMode, Tx, writing_spent};
 
 use super::publish::{VerifySpec, publish_and_verify};
+use super::select::external_ref;
+use super::show::ShownItem;
 use super::{
-    ContentArgs, Context, Failure, IssueRef, Line, Lookup, Payload, Reply, StatusOf, TextValidity,
-    Tone, arg_text, arg_texts, edge_data, encodable, field_args, holds_nothing, need_tracker,
-    rpartition, split_args, split_comma_operands,
+    ContentArgs, Context, Failure, IssueRef, Line, Lookup, OutputMode, Payload, Reply, StatusOf,
+    TextValidity, Tone, arg_text, arg_texts, edge_data, encodable, field_args, holds_nothing,
+    need_tracker, rpartition, split_args, split_comma_operands,
 };
 
 #[derive(Default)]
@@ -25,6 +28,7 @@ pub(crate) struct CreateArgs {
     pub(crate) labels: Vec<OsString>,
     pub(crate) deps: Vec<OsString>,
     pub(crate) silent: bool,
+    pub(crate) if_absent: bool,
     pub(crate) network: NetworkMode,
     pub(crate) lookup: Lookup,
 }
@@ -33,6 +37,17 @@ struct CreatedDetail {
     key: String,
     title: String,
     detail: Detail,
+}
+
+enum Creation {
+    New(Box<WrittenIssue>),
+    Existing(ExistingIssue),
+}
+
+struct ExistingIssue {
+    uid: EventId,
+    id: String,
+    title: String,
 }
 
 struct WrittenIssue {
@@ -91,6 +106,22 @@ impl From<CreatedResult> for Value {
 }
 
 pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Reply, Failure> {
+    let reference = if args.if_absent {
+        let key = args
+            .fields
+            .external_ref
+            .as_deref()
+            .filter(|key| !holds_nothing(key))
+            .ok_or_else(|| {
+                Failure::new(
+                    Code::Usage,
+                    "--if-absent requires a non-empty --external-ref",
+                )
+            })?;
+        Some(super::text(key)?)
+    } else {
+        None
+    };
     let title = [&args.title, &args.title_pos]
         .into_iter()
         .flatten()
@@ -111,10 +142,34 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Reply, Fail
             "create the issue, then claim it: in_progress is reached only through a claim",
         ));
     }
+    if args.if_absent && fields.values.get("status") == Some(&Value::from(status::CLOSED)) {
+        return Err(Failure::new(
+            Code::Validation,
+            "--if-absent only matches live issues, so it cannot be combined with --status closed",
+        ));
+    }
     let refs = parse_refs(args)?;
-    let (written, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
-        write_issue(tx, args, &refs, &fields)
-    })?;
+    let (written, spent) = loop {
+        let (creation, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
+            if let Some(key) = reference.as_deref()
+                && let Some(found) = existing(tx, key)?
+            {
+                return Ok(Creation::Existing(found));
+            }
+            write_issue(tx, args, &refs, &fields)
+                .map(Box::new)
+                .map(Creation::New)
+        })?;
+        match creation {
+            Creation::New(written) => break (*written, spent),
+            Creation::Existing(found) => {
+                let key = reference.as_deref().unwrap_or_default();
+                if let Some(reply) = existing_reply(ctx, args, key, found, spent)? {
+                    return Ok(reply);
+                }
+            }
+        }
+    };
     if refs.parent.is_none() {
         return Ok(answer(args, written.shown, None).wrote_in(spent));
     }
@@ -138,6 +193,67 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Reply, Fail
             .push(Line::toned(Tone::Warning, warning.clone()));
     }
     outcome.after_its_publish(ctx.ws, warning.as_deref())
+}
+
+fn find_live_reference<'s>(st: &'s State, key: &str) -> Result<Option<&'s Issue>, Failure> {
+    let mut found: Option<&Issue> = None;
+    for issue in st.issues() {
+        if external_ref(issue)? == Some(key)
+            && !st.is_done(issue)
+            && found.is_none_or(|other| issue.key() < other.key())
+        {
+            found = Some(issue);
+        }
+    }
+    Ok(found)
+}
+
+fn existing(tx: &mut Tx<'_>, key: &str) -> Result<Option<ExistingIssue>, Failure> {
+    let st = tx.state()?;
+    need_tracker(st)?;
+    Ok(find_live_reference(st, key)?.map(|issue| ExistingIssue {
+        uid: issue.uid(),
+        id: issue.key().to_owned(),
+        title: issue.title().to_owned(),
+    }))
+}
+
+fn existing_reply(
+    ctx: &Context<'_>,
+    args: &CreateArgs,
+    key: &str,
+    found: ExistingIssue,
+    spent: beadroll_sync::Spent,
+) -> Result<Option<Reply>, Failure> {
+    let line = if args.silent {
+        found.id.clone()
+    } else {
+        format!("Returning existing issue {}: {}", found.id, found.title)
+    };
+    if ctx.output == OutputMode::Json && !args.silent {
+        drop(spent);
+        let st = view_after_write(ctx.ws, None, &[found.uid])?;
+        let Some(issue) = find_live_reference(&st, key)?.filter(|issue| issue.uid() == found.uid)
+        else {
+            return Ok(None);
+        };
+        let hydrated = issue.hydrated()?;
+        let result = ShownItem::from_hydrated(st.detail(hydrated), hydrated)
+            .into_fields()
+            .with("existing", true)
+            .into_value();
+        return Ok(Some(Reply::new(result, vec![line]).answered_from(st)));
+    }
+    let result = Fields::new()
+        .with("id", found.id)
+        .with("existing", true)
+        .into_value();
+    let reply = Reply::new(result, vec![line]).wrote_in(spent);
+    Ok(Some(if args.silent {
+        reply.first_line_alone()
+    } else {
+        reply
+    }))
 }
 
 fn answer(args: &CreateArgs, shown: CreatedDetail, warning: Option<String>) -> Reply {
