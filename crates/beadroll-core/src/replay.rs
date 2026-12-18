@@ -183,6 +183,7 @@ fn replay_ordered<O: StepObserver>(
         batch = Batch::new(initial.clone());
         applying = events.clone();
     };
+    drop((applying, saved));
     let mut st = batch.finish(knowledge);
     st.knowledge_scope = crate::state::KnowledgeScope::Full;
     let replayed = Replayed {

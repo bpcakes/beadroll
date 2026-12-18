@@ -45,24 +45,66 @@ pub(super) fn rebuild(ws: &Workspace, segments: &[PathBuf], build: &str) -> Resu
     Ok(Now::Projection(Box::new(projection), sources))
 }
 
+const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+#[cfg(test)]
+thread_local! {
+    static LAST_WORKERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_workers() {
+    LAST_WORKERS.set(0);
+}
+
+#[cfg(test)]
+fn record_workers(count: usize) {
+    LAST_WORKERS.set(LAST_WORKERS.get() + count);
+}
+
+#[cfg(test)]
+fn last_workers() -> usize {
+    LAST_WORKERS.get()
+}
+
 fn prepare(groups: &[Group<'_>]) {
+    prepare_up_to(groups, usize::MAX);
+}
+
+fn prepare_up_to(groups: &[Group<'_>], max_spawns: usize) {
     let mut helpers = groups.iter().filter(|group| group.has_work());
     let Some(caller) = helpers.next() else {
         return;
     };
     thread::scope(|scope| {
-        let workers: Vec<_> = helpers
-            .filter_map(|job| {
-                thread::Builder::new()
-                    .name("bead-replay".into())
-                    .stack_size(8 * 1024 * 1024)
-                    .spawn_scoped(scope, || job.apply())
-                    .ok()
-            })
-            .collect();
+        let mut workers = Vec::new();
+        let mut local = Vec::new();
+        for job in helpers {
+            let spawned = (workers.len() < max_spawns)
+                .then(|| {
+                    thread::Builder::new()
+                        .name("bead-replay".into())
+                        .stack_size(WORKER_STACK_BYTES)
+                        .spawn_scoped(scope, || job.apply())
+                        .ok()
+                })
+                .flatten();
+            match spawned {
+                Some(worker) => workers.push(worker),
+                None => local.push(job),
+            }
+        }
+        #[cfg(test)]
+        record_workers(workers.len());
         caller.apply();
+        for job in local {
+            job.apply();
+        }
         for worker in workers {
             let _ = worker.join();
         }
     });
 }
+
+#[cfg(test)]
+mod tests;

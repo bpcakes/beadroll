@@ -1,16 +1,22 @@
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use indexmap::IndexMap;
 
 use super::{Knowledge, Names, Op, Rest, State, Takeovers, activity::Activity, apply};
 use crate::id::EventId;
-use crate::key::child_number;
 use crate::op::DepRemoval;
-use crate::state::Target;
+use crate::state::{Issues, Target};
 use crate::time::event_time;
 
 const MAX_GROUPS: usize = 8;
 const EVENTS_PER_GROUP: usize = 5_120;
+
+#[cfg(test)]
+static UNWIND_ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+const UNWIND_THREAD_NAME: &str = "partition-unwind-once";
 
 #[derive(Clone, Copy)]
 pub(crate) struct Schedule {
@@ -29,6 +35,7 @@ impl Schedule {
 
 struct Step<'a> {
     at: usize,
+    uid: EventId,
     owner: usize,
     comments: u64,
     what: &'a Rest,
@@ -40,15 +47,15 @@ pub struct Group<'a> {
     keys: Vec<(&'a str, EventId)>,
     knowledge: &'a Knowledge,
     takeovers: &'a Takeovers,
-    ready: OnceLock<Option<State>>,
+    ready: OnceLock<Option<Issues>>,
 }
 
 impl Group<'_> {
-    fn compute(&self) -> Option<State> {
-        let mut st = State::new(Knowledge::default());
+    fn compute(&self) -> Option<Issues> {
+        let mut issues = Issues::default();
         let names = Names::default();
         let mut keys = self.keys.iter();
-        st.issues.reserve(keys.len());
+        issues.reserve(keys.len());
         for step in &self.steps {
             let at = step.at;
             let (&id, trace) = self.knowledge.events.get_index(at)?;
@@ -67,25 +74,46 @@ impl Group<'_> {
                     return None;
                 }
                 let issue = apply::create::new_issue(&event, row, key.to_owned(), who, &when);
-                st.issues.insert(id, Box::new(issue));
+                issues.insert(id, Box::new(issue));
                 continue;
             }
-            st.comment_count = step.comments;
-            apply::apply_event(
-                &mut st,
-                self.knowledge,
-                &event,
-                &names,
-                who,
-                when,
-                &self.takeovers.superseded,
-            )
-            .ok()?;
-            if st.orphans != 0 || !st.integrity.is_empty() || !st.renames.is_empty() {
+            let issue = issues.get_mut(&step.uid)?;
+            let comment_seq = if matches!(&step.what.op, Op::Comment { .. }) {
+                step.comments.checked_add(1)?
+            } else {
+                0
+            };
+            let outcome = apply::apply_local(
+                step.uid,
+                issue,
+                &apply::LocalStep {
+                    k: self.knowledge,
+                    event: &event,
+                    names: &names,
+                    who,
+                    when: &when,
+                    comment_seq,
+                    superseded: &self.takeovers.superseded,
+                },
+            );
+            if matches!(
+                outcome,
+                apply::LocalOutcome::Integrity(_) | apply::LocalOutcome::Shared
+            ) {
                 return None;
             }
+            #[cfg(test)]
+            if issues.len() >= 2
+                && std::thread::current().name() == Some(UNWIND_THREAD_NAME)
+                && UNWIND_ONCE.swap(false, std::sync::atomic::Ordering::AcqRel)
+            {
+                std::panic::resume_unwind(Box::new(()));
+            }
         }
-        Some(st)
+        if keys.next().is_some() {
+            return None;
+        }
+        Some(issues)
     }
 
     pub fn has_work(&self) -> bool {
@@ -96,7 +124,7 @@ impl Group<'_> {
         let _ = self.ready.get_or_init(|| self.compute());
     }
 
-    fn finish(self) -> Option<State> {
+    fn finish(self) -> Option<Issues> {
         self.apply();
         self.ready.into_inner()?
     }
@@ -109,26 +137,68 @@ fn lane(uid: EventId, count: usize) -> usize {
     (((mix >> 32) * count as u64) >> 32) as usize
 }
 
-// Sampling only decides whether to try. Check every event before using the result.
+fn balanced(counts: impl IntoIterator<Item = usize>, total: usize) -> bool {
+    total > 0
+        && counts
+            .into_iter()
+            .all(|n| (n as u128) * 4 <= (total as u128) * 3)
+}
+
+fn sample_at(
+    at: usize,
+    applying: &[Option<Box<Rest>>],
+    count: usize,
+    groups: &mut [usize; MAX_GROUPS],
+    total: &mut usize,
+) -> bool {
+    let Some(uid) = applying
+        .get(at)
+        .and_then(Option::as_deref)
+        .and_then(|what| what.issue.as_ref())
+        .and_then(Target::id)
+    else {
+        return true;
+    };
+    let Some(n) = groups.get_mut(lane(uid, count)) else {
+        return false;
+    };
+    *n += 1;
+    *total += 1;
+    true
+}
+
+// Sample short consecutive clusters so small periodic schedules cannot alias.
 fn distributed(ordered: &[usize], applying: &[Option<Box<Rest>>], count: usize) -> bool {
+    const CLUSTERS: usize = 32;
+    const WIDTH: usize = 4;
+    let len = ordered.len();
+    if len == 0 {
+        return false;
+    }
     let mut groups = [0usize; MAX_GROUPS];
     let mut total = 0;
-    for &at in ordered.iter().step_by(ordered.len().div_ceil(128).max(1)) {
-        let Some(uid) = applying
-            .get(at)
-            .and_then(Option::as_deref)
-            .and_then(|what| what.issue.as_ref())
-            .and_then(Target::id)
-        else {
-            continue;
-        };
-        let Some(n) = groups.get_mut(lane(uid, count)) else {
-            return false;
-        };
-        *n += 1;
-        total += 1;
+    if len <= CLUSTERS * WIDTH {
+        for &at in ordered {
+            if !sample_at(at, applying, count, &mut groups, &mut total) {
+                return false;
+            }
+        }
+        return balanced(groups, total);
     }
-    total > 0 && groups.into_iter().all(|n| n * 4 <= total * 3)
+    let span = len - WIDTH;
+    let max_jitter = span.min(7);
+    let base_span = span - max_jitter;
+    for cluster in 0..CLUSTERS {
+        let base = ((cluster as u128 * base_span as u128) / (CLUSTERS - 1) as u128) as usize;
+        let jitter = (cluster * 3) % (max_jitter + 1);
+        let start = base + jitter;
+        for &at in &ordered[start..start + WIDTH] {
+            if !sample_at(at, applying, count, &mut groups, &mut total) {
+                return false;
+            }
+        }
+    }
+    balanced(groups, total)
 }
 
 pub(super) fn attempt(
@@ -145,19 +215,18 @@ pub(super) fn attempt(
     partition(count, schedule.prepare, k, ordered, applying, takeovers)
 }
 
-fn partition(
+fn scan<'a>(
     count: usize,
-    prepare: fn(&[Group<'_>]),
-    k: &Knowledge,
+    k: &'a Knowledge,
     ordered: &[usize],
-    applying: &[Option<Box<Rest>>],
-    takeovers: &Takeovers,
-) -> Option<State> {
+    applying: &'a [Option<Box<Rest>>],
+) -> Option<(State, Vec<Vec<Step<'a>>>)> {
     let mut routes: Vec<Vec<_>> = (0..count)
         .map(|_| Vec::with_capacity(ordered.len().div_ceil(count)))
         .collect();
     let mut st = State::new(Knowledge::default());
     let mut activity = Activity::default();
+    let mut created = HashSet::new();
     for &at in ordered {
         let what = applying.get(at)?.as_deref()?;
         let (&id, trace) = k.events.get_index(at)?;
@@ -174,16 +243,8 @@ fn partition(
                 if !row.dangling.is_empty() {
                     return None;
                 }
-                // The caller has reserved keys but has not built the parent issues.
-                if let Some(parent) = row.parent
-                    && !row.imported
-                    && trace.deps().contains(&parent)
-                    && let Some((stem, _)) = child_number(&row.key)
-                    && st.by_key.get(stem) != Some(&parent)
-                {
-                    return None;
-                }
-                apply::create::reserve(&mut st, id, trace, row).ok()?;
+                apply::create::reserve_independent(&mut st, id, trace, row)?.ok()?;
+                created.insert(id);
                 id
             }
             Op::DepRemove {
@@ -204,10 +265,17 @@ fn partition(
             | Op::DepRemove { .. }
             | Op::LabelAdd(_)
             | Op::LabelRemove(_)
-            | Op::LabelSet(_) => what.issue.as_ref().and_then(Target::id)?,
+            | Op::LabelSet(_) => {
+                let uid = what.issue.as_ref().and_then(Target::id)?;
+                if !created.contains(&uid) {
+                    return None;
+                }
+                uid
+            }
         };
         routes.get_mut(lane(uid, count))?.push(Step {
             at,
+            uid,
             owner,
             comments: st.comment_count,
             what,
@@ -216,9 +284,22 @@ fn partition(
             st.comment_count += 1;
         }
     }
-    if routes.iter().filter(|steps| !steps.is_empty()).count() < 2 {
+    let routed: usize = routes.iter().map(Vec::len).sum();
+    if !balanced(routes.iter().map(Vec::len), routed) {
         return None;
     }
+    Some((st, routes))
+}
+
+fn partition(
+    count: usize,
+    prepare: fn(&[Group<'_>]),
+    k: &Knowledge,
+    ordered: &[usize],
+    applying: &[Option<Box<Rest>>],
+    takeovers: &Takeovers,
+) -> Option<State> {
+    let (mut st, routes) = scan(count, k, ordered, applying)?;
     let mut jobs: Vec<_> = routes
         .into_iter()
         .map(|steps| Group {
@@ -236,10 +317,7 @@ fn partition(
     prepare(&jobs);
     let mut decoded = jobs
         .into_iter()
-        .map(|job| {
-            let state = job.finish()?;
-            Some(state.issues.into_values())
-        })
+        .map(|job| Some(job.finish()?.into_values()))
         .collect::<Option<Vec<_>>>()?;
     st.issues.reserve(st.by_key.len());
     for &uid in st.by_key.values() {
@@ -248,6 +326,9 @@ fn partition(
             return None;
         }
         st.issues.insert(uid, issue);
+    }
+    if decoded.iter_mut().any(|lane| lane.next().is_some()) {
+        return None;
     }
     Some(st)
 }
