@@ -100,7 +100,8 @@ pub(crate) use next::{ClaimNextArgs, ContextBundle, claim_next};
 pub(crate) use outcome::{Held, Notes, Outcome, Publication, Reply};
 pub(crate) use ownership::{OwnershipArgs, claim, release, takeover};
 pub(crate) use queries::{
-    BlockedArgs, BlockedView, SearchArgs, SnippetMode, blocked, lint, search, stale,
+    BlockedArgs, BlockedView, KeyMatch, SearchArgs, SnippetMode, blocked, landed, lint, search,
+    stale,
 };
 pub(crate) use recap::{Layout, RecapArgs, recap};
 pub(crate) use select::{Filters, first, row};

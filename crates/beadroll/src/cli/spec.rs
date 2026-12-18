@@ -6,8 +6,9 @@ use crate::commands::{
 };
 use args::{
     BLOCKED, CLAIM, CLOSE, COMMENTS, CONTEXT, COUNT, CREATE, DEP, DIFF, DUPLICATE, EXPORT, HELP,
-    IMPORT, INIT, LIST, LOG, MACHINES, PRIME, READY, RECAP, RECLAIM, RELEASE, RESOLVE, SCHEMA,
-    SEARCH, SET_STATE, SHOW, STALE, STATS, SUPERSEDE, SYNC, TAKEOVER, TRANSITION, TREE, UPDATE,
+    IMPORT, INIT, LANDED, LIST, LOG, MACHINES, PRIME, READY, RECAP, RECLAIM, RELEASE, RESOLVE,
+    SCHEMA, SEARCH, SET_STATE, SHOW, STALE, STATS, SUPERSEDE, SYNC, TAKEOVER, TRANSITION, TREE,
+    UPDATE,
 };
 
 mod args;
@@ -287,7 +288,7 @@ impl CommandSpec {
     }
 }
 
-pub(crate) const COMMANDS: [CommandSpec; 42] = [
+pub(crate) const COMMANDS: [CommandSpec; 43] = [
     workspace(
         WorkspaceCommand::Init,
         "create the tracker for this repository",
@@ -381,6 +382,12 @@ pub(crate) const COMMANDS: [CommandSpec; 42] = [
         "list open and in_progress issues by last update, oldest first",
         STALE,
     ),
+    workspace(
+        WorkspaceCommand::Landed,
+        "report open and in_progress issues referenced by merged commits",
+        LANDED,
+    )
+    .epilog(texts::LANDED_EPILOG),
     workspace(
         WorkspaceCommand::Ready,
         "open issues with nothing blocking them",

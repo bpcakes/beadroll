@@ -17,6 +17,7 @@ Find work   ready [ID]                  unblocked open issues nobody holds;
             dep tree ID   dep cycles   conflicts   resolve ID
             stale --days N              open or in progress and inactive for at
                                         least N days
+            landed [--since DATE]       open issues referenced by merged commits
 Do work     claim ID...                 take ownership (or: update ID --status
                                         in_progress)
             claim --next [ID]           take the first unmerged ready issue and
@@ -101,6 +102,9 @@ Find work
   stale --days N
     open or in progress and inactive for
     at least N days
+  landed [--since DATE]
+    open issues referenced by merged
+    commits
 Do work
   claim ID...
     take ownership (or: update ID
@@ -204,6 +208,7 @@ Find work   ready [ID]                  unblocked open issues nobody holds; --so
             tree [ID]   stats [ID]   search TEXT   blocked [--bottlenecks]
             dep tree ID   dep cycles   conflicts   resolve ID
             stale --days N              open or in progress and inactive for at least N days
+            landed [--since DATE]       open issues referenced by merged commits
 Do work     claim ID...                 take ownership (or: update ID --status in_progress)
             claim --next [ID]           take the first unmerged ready issue and print it in full; ID: only its subtree
             comments add ID TEXT        record progress and decisions
@@ -1015,6 +1020,31 @@ Global options:
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
+exit 0
+
+$ bead landed --help
+report open and in_progress issues referenced by merged commits
+
+Usage: bead landed [OPTIONS]
+
+Options:
+      --since <DATE>  only commits at or after this ISO date or timestamp (UTC
+                      by default)
+      --limit <N>     show at most N matching issues (default 0 shows all)
+      --match-short   also match short IDs before a hyphen in the last path
+                      segment of merged branch names
+  -h, --help          Print help
+
+Global options:
+      --json          machine output: one JSON document; an error as {"error":
+                      {"code", "message", "retryable", "hint"}} on stderr
+      --actor <NAME>  the name to record and hold claims as
+      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
+                      or never
+
+Checks full keys in the last 2,000 first-parent commit messages on the default
+branch. Uses local Git history only. Verify each issue's acceptance criteria
+before closing it. This command never closes issues.
 exit 0
 
 $ bead ready --help

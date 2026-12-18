@@ -176,6 +176,11 @@ fn run_command(
                      give -o FILE, and the answer is what was written there",
                 ));
             }
+            let settings = if command == WorkspaceCommand::Landed {
+                settings.without_lazy_fetch()?
+            } else {
+                settings
+            };
             let settings = with_tempdir(settings)?;
             let mut ws = find_workspace(&settings)?;
             // Skipping an unreadable attempt could hide a departed owner, foreign claim, or external_ref.
@@ -397,6 +402,16 @@ fn dispatch(
         WorkspaceCommand::Stale => {
             commands::stale(ctx, ns.int("days"), ctx.ws.settings.clock.real_ns())?
         }
+        WorkspaceCommand::Landed => commands::landed(
+            ctx,
+            ns.text("since"),
+            ns.int("limit"),
+            if ns.flag("match_short") {
+                commands::KeyMatch::IncludeShort
+            } else {
+                commands::KeyMatch::FullOnly
+            },
+        )?,
         WorkspaceCommand::Ready => commands::ready(ctx, &ready_args(ns))?,
         WorkspaceCommand::Blocked => commands::blocked(ctx, &blocked_args(ns))?,
         WorkspaceCommand::Tree => commands::tree(ctx, &tree_args(ns))?,

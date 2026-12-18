@@ -119,6 +119,7 @@ sync first when you need the latest changes.
 | Count matching issues | `bead count [FILTERS...] [--by FIELD]`, for example `bead count --subtree ID --all --by status` |
 | Manage exclusive dimension labels | `bead set-state ID dim=value [-r REASON]`, `bead set-state ID dim=`, `bead lint` |
 | See who is working on what | `bead claims` |
+| Find open issues referenced by merged commits | `bead landed [--since DATE] [--limit N] [--match-short]` |
 | Find inactive issues | `bead stale --days 14` |
 | Preview abandoned claims | `bead reclaim --landed --idle 7d -r "merged and inactive"` |
 | Hand back or settle conflicts | `bead release ID -r "why"`, `bead conflicts`, `bead resolve ID`, `bead close --recursive ID` |
@@ -234,6 +235,48 @@ default branch's own commits.
 
 Use `--actor NAME` or `BEAD_ACTOR` for an explicit identity. Verify who owns a
 task before taking it over. Claims never expire automatically.
+
+### Reviewing references in merged commits
+
+Run `bead landed` to find `open` and `in_progress` issues mentioned on the
+default branch, even when the owner claimed the issue on that branch and
+never ran bead on the feature branch.
+
+```sh
+bead landed --since 2026-10-01 --limit 20
+bead landed --match-short --json
+```
+
+The command reads the local issue outline and up to 2,000 first-parent
+commits from the local and remote-tracking refs for the default branch.
+It never fetches. It looks for full keys such as `app-zs43` or `app-zs43.1`
+(matching all keys in the tracker, ASCII case-insensitively) in first-parent
+commit subjects and bodies, including merge and squash messages; individual
+commits inside a non-squashed merged branch are not scanned separately.
+`--match-short` also recognizes a short ID followed by a hyphen and a
+description in the last component of a merged branch name, as in
+`Merge pull request #42 from team/fix/zs43-retry`,
+`Merge branch 'fix/zs43-retry'`, or
+`Merge remote-tracking branch 'origin/fix/zs43-retry'`. The ID before any
+child number must have at least four ASCII letters or digits, including at
+least one letter.
+
+Each issue appears once, with its first match walking back from the tips.
+Issues in the same commit are sorted by key. `--since` includes the given
+ISO date or timestamp (UTC by default). `--limit` caps the number of issues
+shown and defaults to 0 for all matches in the window. JSON includes
+`commits_scanned`, `history_incomplete`, `history_truncated`, `count`,
+`total`, `has_more`, and `issues` (plus `default_branch` when a local
+default branch exists), with `commit`, `commit_date`, `subject`, and
+`match_kind` (`full_key` or `branch_name`) on each issue. When a match
+resolves through a renumbered or case-colliding key, `matched_key` records
+the referenced key, and `ambiguous` is set when more than one issue could
+match. `history_incomplete` flags shallow or missing local history, and
+`history_truncated` flags when more than 2,000 first-parent commits exist
+within the requested range.
+
+A reference can mention work that remains to be done. Verify the acceptance
+criteria before using `bead close`. The report never changes an issue.
 
 ### Returning abandoned claims to the queue
 

@@ -47,6 +47,11 @@ const COMMANDS: &[Row<'static>] = &[
         "open or in progress and inactive for at least N days",
     ),
     row(
+        "",
+        "landed [--since DATE]",
+        "open issues referenced by merged commits",
+    ),
+    row(
         "Do work",
         "claim ID...",
         "take ownership (or: update ID --status in_progress)",
@@ -317,6 +322,12 @@ pub(crate) const COUNT_EPILOG: &[Block<'static>] = &[
          with a null key in JSON.",
     ),
 ];
+
+pub(crate) const LANDED_EPILOG: &[Block<'static>] = &[Block::Text(
+    "Checks full keys in the last 2,000 first-parent commit messages on the default branch. \
+     Uses local Git history only. Verify each issue's acceptance criteria before closing it. \
+     This command never closes issues.",
+)];
 
 pub(crate) const CREATE_EPILOG: &[Block<'static>] = &[
     Block::Text("A new issue is an open task at priority 2 unless -s, -t or -p say otherwise."),

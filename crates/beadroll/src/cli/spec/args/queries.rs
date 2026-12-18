@@ -105,6 +105,19 @@ pub(in super::super) const COUNT: &[ArgSpec] = list_args!(
         .help("group by status, label, type, priority or assignee"),
 );
 
+pub(in super::super) const LANDED: &[ArgSpec] = &[
+    opt(&["--since"], "since")
+        .metavar("DATE")
+        .help("only commits at or after this ISO date or timestamp (UTC by default)"),
+    opt(&["--limit"], "limit")
+        .non_negative_int(Some("0"))
+        .metavar("N")
+        .help("show at most N matching issues (default 0 shows all)"),
+    flag(&["--match-short"], "match_short").help(
+        "also match short IDs before a hyphen in the last path segment of merged branch names",
+    ),
+];
+
 pub(in super::super) const READY: &[ArgSpec] = &[
     positional("root", Nargs::Optional)
         .issue_ref()
