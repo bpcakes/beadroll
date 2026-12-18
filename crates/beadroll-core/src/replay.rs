@@ -142,6 +142,8 @@ fn replay_ordered<O: StepObserver>(
             && let Some(result) =
                 partition::attempt(schedule, &knowledge, &order.ordered, &applying, &takeovers)
         {
+            #[cfg(test)]
+            partition::record_install();
             batch.install(result);
             break takeovers;
         }

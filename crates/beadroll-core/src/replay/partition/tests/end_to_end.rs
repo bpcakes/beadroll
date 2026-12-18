@@ -1,7 +1,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use super::super::{EVENTS_PER_GROUP, Group, MAX_GROUPS, UNWIND_ONCE, UNWIND_THREAD_NAME};
+use super::super::{
+    EVENTS_PER_GROUP, Group, MAX_GROUPS, UNWIND_ONCE, UNWIND_THREAD_NAME, last_installs,
+    reset_installs,
+};
 use super::{checked, mixed};
 use crate::journal::{Event, JournalOrder};
 use crate::json::{Fields, Object, Value};
@@ -302,8 +305,10 @@ fn project_with_above_threshold_matches_serial_state_metadata_and_encoded_bytes(
     let j = journal(&records);
     let expected = project(j.clone()).unwrap();
     SCOPED_CALLS.store(0, Ordering::Relaxed);
+    reset_installs();
     let actual = project_with(j, 3, scoped_prepare).unwrap();
     assert_eq!(SCOPED_CALLS.load(Ordering::Relaxed), 1);
+    assert_eq!(last_installs(), 1);
     assert_projections_equal(&expected, &actual);
 }
 
@@ -340,9 +345,11 @@ fn worker_unwind_inside_compute_and_skipped_groups_recover_identically() {
     PANIC_CALLS.store(0, Ordering::Relaxed);
     UNWOUND.store(0, Ordering::Relaxed);
     UNWIND_ONCE.store(true, Ordering::Release);
+    reset_installs();
     let actual = project_with(j, 3, unwinding_prepare).unwrap();
     assert_eq!(PANIC_CALLS.load(Ordering::Relaxed), 1);
     assert_eq!(UNWOUND.load(Ordering::Relaxed), 1);
     assert!(!UNWIND_ONCE.load(Ordering::Acquire));
+    assert_eq!(last_installs(), 1);
     assert_projections_equal(&expected, &actual);
 }

@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::super::{EVENTS_PER_GROUP, Group, distributed, lane, partition};
+use super::super::{
+    EVENTS_PER_GROUP, Group, distributed, lane, last_installs, partition, reset_installs,
+};
 use super::end_to_end::{assert_projections_equal, large_history};
 use super::{checked, mixed};
 use crate::id::EventId;
@@ -160,11 +162,13 @@ fn project_with_declines_inert_and_generation_overflow_histories() {
     ));
     let j_inert = journal(&with_inert);
     UNEXPECTED_CALLS.store(0, Ordering::Relaxed);
+    reset_installs();
     assert_projections_equal(
         &project(j_inert.clone()).unwrap(),
         &project_with(j_inert, 3, forbid_prepare).unwrap(),
     );
     assert_eq!(UNEXPECTED_CALLS.load(Ordering::Relaxed), 0);
+    assert_eq!(last_installs(), 0);
 
     let mut with_overflow = large_history(EVENTS_PER_GROUP * 2 + 16);
     let last = with_overflow.len() as u128;
@@ -181,9 +185,11 @@ fn project_with_declines_inert_and_generation_overflow_histories() {
     ));
     let j_overflow = journal(&with_overflow);
     UNEXPECTED_CALLS.store(0, Ordering::Relaxed);
+    reset_installs();
     assert_projections_equal(
         &project(j_overflow.clone()).unwrap(),
         &project_with(j_overflow, 3, forbid_prepare).unwrap(),
     );
     assert_eq!(UNEXPECTED_CALLS.load(Ordering::Relaxed), 0);
+    assert_eq!(last_installs(), 0);
 }

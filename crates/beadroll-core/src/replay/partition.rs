@@ -18,6 +18,26 @@ static UNWIND_ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 #[cfg(test)]
 const UNWIND_THREAD_NAME: &str = "partition-unwind-once";
 
+#[cfg(test)]
+thread_local! {
+    static LAST_INSTALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn record_install() {
+    LAST_INSTALLS.set(LAST_INSTALLS.get() + 1);
+}
+
+#[cfg(test)]
+fn reset_installs() {
+    LAST_INSTALLS.set(0);
+}
+
+#[cfg(test)]
+fn last_installs() -> usize {
+    LAST_INSTALLS.get()
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Schedule {
     pub(crate) spare: usize,
@@ -86,19 +106,19 @@ impl Group<'_> {
             let outcome = apply::apply_local(
                 step.uid,
                 issue,
-                &apply::LocalStep {
+                apply::LocalStep {
                     k: self.knowledge,
                     event: &event,
                     names: &names,
                     who,
-                    when: &when,
+                    when,
                     comment_seq,
                     superseded: &self.takeovers.superseded,
                 },
             );
             if matches!(
                 outcome,
-                apply::LocalOutcome::Integrity(_) | apply::LocalOutcome::Shared
+                apply::LocalOutcome::Integrity(_) | apply::LocalOutcome::Shared(_)
             ) {
                 return None;
             }
