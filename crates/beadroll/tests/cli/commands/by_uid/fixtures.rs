@@ -47,8 +47,8 @@ pub(super) fn assert_code(m: &Machine, args: &[&str], expected: &str) {
 }
 
 pub(super) fn two_machines(sandbox: &Sandbox) -> (Machine, Machine, String, String) {
-    let a = crate::rust_only(sandbox, "a");
-    let b = crate::rust_only(sandbox, "b");
+    let a = crate::this_build(sandbox, "a");
+    let b = crate::this_build(sandbox, "b");
     a.bead(["init", "--prefix", "ex"]);
     let parent = a.expect_json(["create", "Parent", "-t", "epic"]);
     let parent_key = json_id(&parent);

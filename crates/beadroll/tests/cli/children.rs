@@ -70,7 +70,7 @@ impl Counted {
 
 #[test]
 fn a_command_starts_the_consolidated_gits_and_no_others() {
-    let (sandbox, m) = crate::fresh_rust_machine("counted");
+    let (sandbox, m) = crate::fresh_this_build_machine("counted");
     m.bead(["init", "--prefix", "ex"]);
     let created = m.expect_json(["create", "x"]);
     let key = created["id"].as_str().unwrap().to_owned();
@@ -116,7 +116,7 @@ fn a_command_starts_the_consolidated_gits_and_no_others() {
 
 #[test]
 fn discovery_reads_the_committed_configuration_only_where_the_tree_has_none() {
-    let (sandbox, m) = crate::fresh_rust_machine("tracked");
+    let (sandbox, m) = crate::fresh_this_build_machine("tracked");
     m.bead(["init", "--tracked", "--prefix", "ex"]);
     git(["add", ".beadroll.json"], Some(m.checkout()));
     let commit = ["commit", "-q", "-m", "track bead"];
@@ -181,7 +181,7 @@ fn discovery_reads_the_committed_configuration_only_where_the_tree_has_none() {
 
 #[test]
 fn the_refs_a_fetch_leaves_are_set_in_one_transaction() {
-    let (sandbox, m) = crate::fresh_rust_machine("refs");
+    let (sandbox, m) = crate::fresh_this_build_machine("refs");
     m.bead(["init", "--prefix", "ex"]);
     m.bead(["create", "x"]);
     let log = sandbox.root().join("update-refs.log");
@@ -273,8 +273,8 @@ fn a_publish_goes_by_the_transport_settings_of_when_its_link_is_made() {
 
 #[test]
 fn with_no_kept_git_every_question_uses_a_separate_git_call() {
-    let (sandbox, a) = crate::fresh_rust_machine("a");
-    let b = crate::rust_only(&sandbox, "b");
+    let (sandbox, a) = crate::fresh_this_build_machine("a");
+    let b = crate::this_build(&sandbox, "b");
     a.bead(["init", "--prefix", "ex"]);
     b.sync();
     let log = sandbox.root().join("gits.log");
@@ -316,7 +316,7 @@ fn with_no_kept_git_every_question_uses_a_separate_git_call() {
 
 #[test]
 fn the_branch_an_event_records_is_read_when_its_transaction_starts() {
-    let (sandbox, a) = crate::fresh_rust_machine("a");
+    let (sandbox, a) = crate::fresh_this_build_machine("a");
     a.bead(["init", "--prefix", "ex"]);
     let moved_during = |args: &[&str], branch: &str| -> Json {
         let gate = Gate::new(&sandbox, &format!("gate-{branch}"));

@@ -82,7 +82,7 @@ fn reader_keeps_an_unreadable_accepted_attempt_and_its_receipt() {
 #[test]
 fn reader_racing_a_sync_keeps_the_receipt_the_sync_kept() {
     let sandbox = crate::sandbox();
-    let (a, _) = set_up(&sandbox, crate::rust_only);
+    let (a, _) = set_up(&sandbox, crate::this_build);
     let (argv, attempt) = release_with_lost_ack(&a);
     let receipt = attempt.with_extension("command");
     let listed = Gate::new(&sandbox, "pending-listed");

@@ -69,7 +69,7 @@ fn pending_attempts(machine: &Machine) -> Vec<Json> {
 
 #[test]
 fn a_sync_that_fetched_before_a_lost_acknowledgement_confirms_it_in_its_first_round() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
+    let (sandbox, a) = crate::this_build_tracker("a");
     let x = a.expect_json(["create", "Issue X"])["id"].clone();
     let x = x.as_str().unwrap();
     a.sync();

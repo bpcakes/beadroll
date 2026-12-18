@@ -64,12 +64,12 @@ fn assert_list_matches_replay(machine: &Machine, keys: &[String], list: &Run) {
 
 #[test]
 fn a_write_back_overtaken_by_a_text_file_started_again_writes_nothing_or_every_text_anew() {
-    let (sandbox, a) = crate::fresh_rust_machine("raced-a");
+    let (sandbox, a) = crate::fresh_this_build_machine("raced-a");
     let keys = tracker(&a);
     let (list, left) = overtaken(&sandbox, &a, &keys[0], "raced-a");
     assert_eq!(files(&a), left, "the overtaken write-back wrote nothing");
     assert_list_matches_replay(&a, &keys, &list);
-    let (sandbox, b) = crate::rust_only_tracker("raced-b");
+    let (sandbox, b) = crate::this_build_tracker("raced-b");
     let only = [b.create("only")];
     let (list, left) = overtaken(&sandbox, &b, &only[0], "raced-b");
     let now = files(&b);
@@ -86,7 +86,7 @@ fn a_write_back_overtaken_by_a_text_file_started_again_writes_nothing_or_every_t
 
 #[test]
 fn a_write_back_whose_text_file_grew_under_it_writes_every_record_anew() {
-    let (sandbox, c) = crate::fresh_rust_machine("raced-c");
+    let (sandbox, c) = crate::fresh_this_build_machine("raced-c");
     let keys = tracker(&c);
     prepare_write_back(&c, &keys[0]);
     let long = sandbox.root().join("long.txt");

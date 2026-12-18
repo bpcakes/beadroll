@@ -279,7 +279,7 @@ mod kill_at_rename {
 
     #[test]
     fn kill_at_rename_keeps_targets_whole() {
-        let (sandbox, m) = crate::fresh_rust_machine("killed");
+        let (sandbox, m) = crate::fresh_this_build_machine("killed");
         m.bead(["init", "--prefix", "ex", "--remote", origin(&sandbox)]);
         let key = m.create("one");
         let target = m.checkout().join("issues.jsonl");

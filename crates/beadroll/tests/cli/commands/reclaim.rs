@@ -34,10 +34,10 @@ fn assert_reclaimed(issue: &Json, old: &Json, pair: &[Json; 2]) {
 
 #[test]
 fn explicit_reclaim_publishes_all_takeovers_and_releases_in_one_attempt() {
-    let (sandbox, a) = crate::rust_only_tracker("operator");
+    let (sandbox, a) = crate::this_build_tracker("operator");
     let x = a.create_with("assigned", &["--assignee", "maintainer"]);
     let y = a.create("unassigned");
-    let b = crate::rust_only(&sandbox, "other").synced();
+    let b = crate::this_build(&sandbox, "other").synced();
     let first = hold(&b, &x, "prior");
     let second = hold(&b, &y, "older");
     let tip = sandbox.journal_tip();
@@ -81,7 +81,7 @@ fn explicit_reclaim_publishes_all_takeovers_and_releases_in_one_attempt() {
 
 #[test]
 fn selection_requires_a_reason_and_an_online_foreign_confirmed_claim() {
-    let (sandbox, a) = crate::rust_only_tracker("explicit");
+    let (sandbox, a) = crate::this_build_tracker("explicit");
     let foreign = a.create("theirs");
     let mine = a.create("mine");
     let free = a.create("free");
@@ -124,9 +124,9 @@ fn selection_requires_a_reason_and_an_online_foreign_confirmed_claim() {
 
 #[test]
 fn reclaim_protects_the_operators_provisional_claim_alongside_a_confirmed_holder() {
-    let (sandbox, a) = crate::rust_only_tracker("holder");
+    let (sandbox, a) = crate::this_build_tracker("holder");
     let key = a.create("two claims");
-    let b = crate::rust_only(&sandbox, "offline").synced();
+    let b = crate::this_build(&sandbox, "offline").synced();
     a.bead(["claim", &key]);
     b.bead(["claim", &key, "--offline"]);
     b.sync();
@@ -174,7 +174,7 @@ fn both_modes_require_a_reachable_coordination_remote() {
 
 #[test]
 fn an_owner_guard_checks_the_entire_filter_selection_and_accepts_a_uid() {
-    let (sandbox, a) = crate::rust_only_tracker("select");
+    let (sandbox, a) = crate::this_build_tracker("select");
     let x = a.create("first");
     let y = a.create("second");
     let first = hold(&a, &x, "prior");
@@ -215,11 +215,11 @@ fn an_owner_guard_checks_the_entire_filter_selection_and_accepts_a_uid() {
 
 #[test]
 fn git_filters_intersect_ids_and_idle_time_and_keep_the_previous_work_tip() {
-    let (sandbox, a) = crate::rust_only_tracker("triage");
+    let (sandbox, a) = crate::this_build_tracker("triage");
     let landed = a.create("landed");
     let absent = a.create("only on peer");
     let active = a.create("unmerged");
-    let b = crate::rust_only(&sandbox, "peer").synced();
+    let b = crate::this_build(&sandbox, "peer").synced();
     let commit = work_on_branch(&a, "builder", &landed, "feat/finished");
     let merge = merge_no_ff(&a, "feat/finished");
     a.git(&["branch", "-D", "feat/finished"]);
@@ -268,7 +268,7 @@ fn git_filters_intersect_ids_and_idle_time_and_keep_the_previous_work_tip() {
 
 #[test]
 fn reclaim_retains_a_verified_merge_after_the_last_tracker_write() {
-    let (_sandbox, a) = crate::rust_only_tracker("observed");
+    let (_sandbox, a) = crate::this_build_tracker("observed");
     let key = a.create("work after claiming");
     a.git(&["checkout", "-q", "-b", "feat/late"]);
     hold(&a, &key, "builder");
@@ -290,7 +290,7 @@ fn reclaim_retains_a_verified_merge_after_the_last_tracker_write() {
 
 #[test]
 fn disabled_location_capture_omits_the_later_merge_and_keeps_recorded_work() {
-    let (sandbox, a) = crate::rust_only_tracker("private");
+    let (sandbox, a) = crate::this_build_tracker("private");
     let key = a.create("recorded progress");
     let late = a.create("unrecorded progress");
     let recorded = work_on_branch(&a, "builder", &key, "feat/recorded");
@@ -331,14 +331,14 @@ fn disabled_location_capture_omits_the_later_merge_and_keeps_recorded_work() {
 
 #[test]
 fn a_reclaimers_comment_does_not_replace_the_released_work() {
-    let (sandbox, a) = crate::rust_only_tracker("handoff");
+    let (sandbox, a) = crate::this_build_tracker("handoff");
     let key = a.create("finished");
     let commit = work_on_branch(&a, "builder", &key, "feat/merged");
     merge_no_ff(&a, "feat/merged");
     a.git(&["branch", "-D", "feat/merged"]);
     a.bead(["reclaim", &key, "-r", "finished"]);
     a.bead(["comments", "add", &key, "checking the handoff"]);
-    let b = crate::rust_only(&sandbox, "reader").synced();
+    let b = crate::this_build(&sandbox, "reader").synced();
     assert_eq!(b.show(&key), a.show(&key));
     let ready = a.expect_json(["ready"]);
     let work = &json_find(&ready, "id", &key)["landed"];
@@ -348,7 +348,7 @@ fn a_reclaimers_comment_does_not_replace_the_released_work() {
 
 #[test]
 fn idle_follows_a_named_owner_across_threads_and_machines() {
-    let (sandbox, a) = crate::rust_only_tracker("names");
+    let (sandbox, a) = crate::this_build_tracker("names");
     let active = a.create("active elsewhere");
     let idle = a.create("no recent activity");
     let other = a.create("unrelated");
@@ -368,7 +368,7 @@ fn idle_follows_a_named_owner_across_threads_and_machines() {
     ])
     .thread("bob")
     .expect_json();
-    let b = crate::rust_only(&sandbox, "elsewhere").synced();
+    let b = crate::this_build(&sandbox, "elsewhere").synced();
     b.cmd(["comments", "add", &other, "working", "--actor", "alice"])
         .thread("another")
         .expect_json();
@@ -394,7 +394,7 @@ fn idle_follows_a_named_owner_across_threads_and_machines() {
 
 #[test]
 fn idle_uses_the_holders_latest_activity_anywhere_and_retry_keeps_the_accepted_selection() {
-    let (sandbox, a) = crate::rust_only_tracker("idle");
+    let (sandbox, a) = crate::this_build_tracker("idle");
     let old = a.create("abandoned");
     let active = a.create("held");
     let later = a.create("later");
@@ -412,7 +412,7 @@ fn idle_uses_the_holders_latest_activity_anywhere_and_retry_keeps_the_accepted_s
     assert_eq!(json_ids(&selected["issues"]), [old.as_str()]);
     assert!(selected["issues"][0]["idle_minutes"].as_i64().unwrap() >= 3 * 1440);
     crash_after_push(&a, &args);
-    let b = crate::rust_only(&sandbox, "other").synced();
+    let b = crate::this_build(&sandbox, "other").synced();
     assert!(b.show(&old).get("claim").is_none());
     let next = hold(&b, &old, "successor");
     b.cmd(["claim", &later])
@@ -435,15 +435,12 @@ fn idle_uses_the_holders_latest_activity_anywhere_and_retry_keeps_the_accepted_s
 
 #[test]
 fn preview_neither_fences_a_pending_push_nor_publishes_local_edits() {
-    let (sandbox, a) = crate::rust_only_tracker("preview");
+    let (sandbox, a) = crate::this_build_tracker("preview");
     let key = a.create("target");
     hold(&a, &key, "other");
     a.bead(["comments", "add", &key, "local edit", "--offline"]);
     let args = ["reclaim", &key, "-r", "gone"];
-    a.cmd(args)
-        .failpoints("ownership.before-publish=exit(98)")
-        .run()
-        .assert_exit(98);
+    crate::fixtures::crash_before_push(a.cmd(args));
     let pending = pending_attempts(&a);
     assert_eq!(pending.len(), 1);
     let tip = sandbox.journal_tip();
@@ -456,11 +453,11 @@ fn preview_neither_fences_a_pending_push_nor_publishes_local_edits() {
 
 #[test]
 fn reclaim_wins_over_the_previous_holders_concurrent_offline_endings() {
-    let (sandbox, a) = crate::rust_only_tracker("away");
+    let (sandbox, a) = crate::this_build_tracker("away");
     let close = a.create_with("to close", &["--assignee", "before"]);
     let release = a.create_with("to release", &["--assignee", "before"]);
     a.bead(["claim", &close, &release]);
-    let b = crate::rust_only(&sandbox, "here").synced();
+    let b = crate::this_build(&sandbox, "here").synced();
     for (op, key) in [("close", &close), ("release", &release)] {
         a.cmd([op, key, "--offline"])
             .failpoints("clock@always=offset(-1d)")

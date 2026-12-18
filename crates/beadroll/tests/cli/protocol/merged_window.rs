@@ -4,7 +4,7 @@ use beadroll_test_support::store::{Arrival, MergeWindow};
 fn check_change(arrival: Arrival) {
     let pair = MergeWindow::new(
         crate::sandbox(),
-        crate::rust_only,
+        crate::this_build,
         ["first", "second", "third"],
     );
     let (written, write) = pair.prepare(arrival);

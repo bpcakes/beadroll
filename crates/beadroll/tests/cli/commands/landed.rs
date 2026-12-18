@@ -7,7 +7,7 @@ use beadroll_test_support::{
 use super::fixtures::{commit_at, empty_commit, record};
 
 pub(super) fn with_keys(keys: &[&str]) -> (Sandbox, Machine) {
-    let (sandbox, machine) = crate::rust_only_tracker("audit");
+    let (sandbox, machine) = crate::this_build_tracker("audit");
     let records: Vec<_> = keys.iter().map(|key| record(key, key, json!({}))).collect();
     let path = sandbox.records("issues.jsonl", &records);
     machine.bead(["import", path_text(&path)]);
@@ -16,7 +16,7 @@ pub(super) fn with_keys(keys: &[&str]) -> (Sandbox, Machine) {
 
 #[test]
 fn merge_references_find_a_default_branch_claim_without_reading_texts_or_writing() {
-    let (sandbox, a) = crate::rust_only_tracker("audit");
+    let (sandbox, a) = crate::this_build_tracker("audit");
     let held = a.create_with("Held on main", &["-d", "Only the outline is needed"]);
     a.bead(["claim", &held]);
     let open = a.create("Still open");
@@ -254,7 +254,7 @@ fn newest_reference_wins_with_an_inclusive_date_and_an_issue_limit() {
 
 #[test]
 fn schema_and_validation_offer_no_write_mode() {
-    let (_sandbox, a) = crate::rust_only_tracker("audit");
+    let (_sandbox, a) = crate::this_build_tracker("audit");
     let schema = a.expect_json(["schema", "landed"]);
     let args = &schema["commands"][0]["args"];
     assert_eq!(args.as_array().unwrap().len(), 3);

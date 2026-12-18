@@ -1,4 +1,25 @@
-use crate::{Json, Machine, Sandbox, converge};
+use crate::{Invocation, Json, Machine, Sandbox, converge};
+
+// Both crash points are portable across releases tested via BEAD_UNDER_TEST.
+#[track_caller]
+pub fn crash_before_push(command: Invocation<'_>) {
+    let run = command
+        .append_failpoint("ownership.before-publish=exit(98)")
+        .run();
+    run.assert_exit(98);
+}
+
+pub fn crashing_after_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'m> {
+    machine
+        .cmd(args)
+        .append_failpoint("ownership.after-publish-ok=exit(99)")
+}
+
+#[track_caller]
+pub fn crash_after_push(machine: &Machine, args: &[&str]) {
+    let run = crashing_after_push(machine, args).run();
+    assert_eq!(run.returncode(), 99, "{args:?}: {}", run.stderr);
+}
 
 pub fn published_issue(
     sandbox: &Sandbox,
@@ -68,5 +89,34 @@ impl PublishedPair {
 
     pub fn remote_tip(&self) -> String {
         self.sandbox.journal_tip()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crash_helpers_preserve_existing_failpoints() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        let mut machine = Machine::new(&sandbox, "fp");
+        machine
+            .extra
+            .insert("BEAD_FAILPOINTS".into(), "backoff@always=skip".into());
+        let after =
+            crashing_after_push(&machine, &["-c", "printf '%s' \"$BEAD_FAILPOINTS\""]).run();
+        assert_eq!(
+            after.assert_ok().stdout,
+            "backoff@always=skip;ownership.after-publish-ok=exit(99)"
+        );
+        let before = machine
+            .cmd(["-c", "printf '%s' \"$BEAD_FAILPOINTS\""])
+            .env("BEAD_FAILPOINTS", "fetch.retry@always=skip")
+            .append_failpoint("ownership.before-publish=exit(98)")
+            .run();
+        assert_eq!(
+            before.assert_ok().stdout,
+            "fetch.retry@always=skip;ownership.before-publish=exit(98)"
+        );
     }
 }

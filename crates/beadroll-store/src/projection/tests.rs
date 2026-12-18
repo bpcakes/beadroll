@@ -163,7 +163,7 @@ fn title_attempt(ws: &Workspace) -> PathBuf {
 
 fn aged(path: &Path) {
     let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-    crate::testing::set_modified(path, earlier);
+    beadroll_test_support::set_modified(path, earlier);
 }
 
 fn unsettle(ws: &Workspace) {

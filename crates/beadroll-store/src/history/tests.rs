@@ -12,7 +12,7 @@ use crate::{
 const MACHINE: &str = "0000aa01";
 
 fn workspace(home: &Path, build: &str) -> Workspace {
-    let mut settings = Settings::at_home(home, Some("journal.before-read@always=sleep(0)"));
+    let mut settings = Settings::at_home(home, Some("journal.before-read=count"));
     settings.build = Some(build.to_owned());
     crate::testing::workspace(settings, "history-test")
 }
@@ -45,7 +45,7 @@ fn oracle(ws: &Workspace) -> Vec<HistoryEntry> {
 
 fn settle_cache(ws: &Workspace) {
     let later = UNIX_EPOCH + Duration::from_secs(4_000_000_000);
-    crate::testing::set_modified(&ws.dir.join("history"), later);
+    beadroll_test_support::set_modified(&ws.dir.join("history"), later);
 }
 
 fn cached_as_journal(ws: &Workspace) {
@@ -161,7 +161,7 @@ fn an_unsettled_source_timestamp_cannot_validate_a_cache() {
     history(&ws).unwrap();
     let segment = segment_files(&ws).unwrap().remove(0);
     let when = std::fs::metadata(segment).unwrap().modified().unwrap();
-    crate::testing::set_modified(&ws.dir.join("history"), when);
+    beadroll_test_support::set_modified(&ws.dir.join("history"), when);
     let before = ws.settings.failpoints.hits("journal.before-read");
     history(&ws).unwrap();
     assert!(ws.settings.failpoints.hits("journal.before-read") > before);

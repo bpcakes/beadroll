@@ -28,7 +28,7 @@ fn rejected_fences_leave_attempt_pending_and_excluded() {
 
 #[test]
 fn kill_during_local_confirmation_does_not_leave_partial_atomic_update() {
-    let s = PublishedPair::for_claim_update(crate::sandbox(), crate::rust_only);
+    let s = PublishedPair::for_claim_update(crate::sandbox(), crate::this_build);
     let update = [
         "update",
         &s.key,

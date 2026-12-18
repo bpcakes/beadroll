@@ -3,16 +3,17 @@ use std::path::Path;
 use beadroll_core::published::JournalPath;
 use beadroll_git::Oid;
 use beadroll_store::{LockState, Workspace};
-use beadroll_test_support::{Machine, Sandbox, built_bead};
+use beadroll_test_support::{Sandbox, built_bead};
 
 use super::stem;
 use crate::synchronise::RenameBaseline;
-use crate::testing::{machine_workspace, origin_link};
+use crate::testing::{machine_workspace, origin_link, this_build};
 use crate::tx::{with_lock_deferred, with_lock_keeping};
 use crate::{Error, locked};
 
 pub(super) fn fixture(faults: &str) -> (Sandbox, Workspace) {
-    let (sandbox, a) = Sandbox::new(built_bead()).with_tracker("a", "ex");
+    let sandbox = Sandbox::new(built_bead());
+    let a = this_build(&sandbox, "a").initialized("ex");
     a.bead(["create", "first"]);
     let ws = machine_workspace(&sandbox, &a, faults);
     (sandbox, ws)
@@ -37,7 +38,7 @@ fn completed_merges_keep_their_state_and_counts_across_failed_rounds() {
     assert_eq!(first_pulled, 0);
     let original_counts = first_facts.remote_counts.clone();
 
-    let b = Machine::new(&sandbox, "b").synced();
+    let b = this_build(&sandbox, "b").synced();
     b.bead(["create", "second"]);
     with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         assert!(

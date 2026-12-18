@@ -54,7 +54,7 @@ fn place_newer_event(machine: &Machine, op: &str, issue: Option<&str>, data: Jso
 
 #[test]
 fn recap_names_the_dependency_key_that_replay_removed() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
+    let (sandbox, a) = crate::this_build_tracker("a");
     let live = a.expect_json(["create", "Live dependency"]);
     let live_key = live["id"].as_str().unwrap();
     let unrelated = a.expect_json(["create", "Unrelated issue"]);
@@ -93,7 +93,7 @@ fn recap_names_the_dependency_key_that_replay_removed() {
 
 #[test]
 fn the_first_recap_shows_the_last_day_and_counts_what_came_before() {
-    let (_sandbox, a) = crate::fresh_rust_machine("a");
+    let (_sandbox, a) = crate::fresh_this_build_machine("a");
     let hours_ago = |hours: u32| format!("clock@always=offset(-{hours}h)");
     a.cmd(["init", "--prefix", "ex"])
         .env("BEAD_FAILPOINTS", hours_ago(26))
@@ -248,7 +248,7 @@ fn the_three_layouts_show_the_same_activity() {
 
 #[test]
 fn an_issue_row_names_who_wrote_its_last_event_and_when() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     let created = a
         .cmd(["create", "Reviewed"])
         .env("BEAD_FAILPOINTS", "clock@always=offset(-2h)")
@@ -289,7 +289,7 @@ fn issue_rows_follow_the_order_of_each_ones_last_event() {
 #[test]
 fn an_event_from_a_machine_whose_clock_is_behind_shows_when_it_arrives() {
     let (sandbox, a) = crate::fresh_machine("a");
-    let b = crate::rust_only(&sandbox, "b");
+    let b = crate::this_build(&sandbox, "b");
     a.bead(["init", "--prefix", "ex"]);
     let key = a.create("Shared");
     b.sync();
@@ -327,7 +327,7 @@ fn an_event_from_a_machine_whose_clock_is_behind_shows_when_it_arrives() {
 
 #[test]
 fn an_ownership_attempt_shows_once_the_remote_has_accepted_it() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     let key = a.create("Claim me");
     recap(&a);
     crate::fixtures::crash_after_push(&a, &["claim", &key]);

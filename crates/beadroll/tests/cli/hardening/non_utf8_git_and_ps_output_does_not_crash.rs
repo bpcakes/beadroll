@@ -147,9 +147,7 @@ fn show_closed_issue_when_origin_head_names_a_latin1_branch() {
 }
 
 fn plant_foreign_folder(sandbox: &Sandbox) {
-    let mut env: BTreeMap<OsString, OsString> = std::env::vars_os()
-        .filter(|(key, _)| !key.as_encoded_bytes().starts_with(b"GIT_"))
-        .collect();
+    let mut env = beadroll_test_support::scrubbed_env();
     env.insert("GIT_DIR".into(), sandbox.origin().into());
     for (key, value) in [
         ("GIT_AUTHOR_NAME", "x"),

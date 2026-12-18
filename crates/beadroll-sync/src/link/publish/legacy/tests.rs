@@ -4,7 +4,7 @@ use beadroll_core::id::EventId;
 use beadroll_core::journal::{Journal, LegacyRecordKind};
 use beadroll_store::Sourced;
 use beadroll_test_support::events::{Event, id};
-use beadroll_test_support::{Machine, Sandbox, built_bead, json, json_record};
+use beadroll_test_support::{Sandbox, built_bead, json, json_record};
 
 use super::super::tests::{
     canonical_machine, claimed_machine, dependent_blob, event_blob, event_blob_with_size,
@@ -12,7 +12,7 @@ use super::super::tests::{
 };
 use crate::Error;
 use crate::link::Link;
-use crate::testing::{machine_workspace, origin_link};
+use crate::testing::{machine_workspace, origin_link, this_build};
 use crate::tx::with_lock_deferred;
 
 fn plant_many_legacy_folders(
@@ -199,7 +199,7 @@ fn legacy_digester_caps_distinct_variants_per_id_and_handles_invalid_and_unadmit
 #[test]
 fn matching_records_share_the_listed_legacy_path() {
     let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a").initialized("ex").synced();
+    let a = this_build(&sandbox, "a").initialized("ex").synced();
     let mut records = String::new();
     let mut wanted = BTreeSet::new();
     for number in 1..=128 {

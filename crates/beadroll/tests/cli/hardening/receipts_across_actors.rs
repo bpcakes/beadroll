@@ -80,7 +80,7 @@ mod in_flight_attempt_across_actors {
     fn in_flight(lands_first: PushOrder) -> Vec<String> {
         let sandbox = crate::sandbox();
         let n = u8::from(lands_first == PushOrder::First);
-        let m = offline(crate::rust_only(&sandbox, &format!("flight-{n}")));
+        let m = offline(crate::this_build(&sandbox, &format!("flight-{n}")));
         let x = m.create_with("X", &["--offline"]);
         let y = m.create_with("Y", &["--offline"]);
         m.cmd(["claim", &x]).thread("actor-a").json();
@@ -133,7 +133,7 @@ mod in_flight_attempt_across_actors {
         );
         assert_eq!(pending(&m), Vec::<String>::new());
         m.sync();
-        let peer = crate::rust_only(&sandbox, &format!("flight-peer-{n}")).synced();
+        let peer = crate::this_build(&sandbox, &format!("flight-peer-{n}")).synced();
         for machine in [&m, &peer] {
             assert_eq!(machine.show(&x)["status"].as_str(), Some("open"));
             let shown = machine.show(&x);
@@ -176,7 +176,7 @@ mod confirmed_twin_keeps_the_retry_recognised {
     #[test]
     fn identical_pending_twin_confirms_and_the_retry_is_recognised() {
         let sandbox = crate::sandbox();
-        let a = offline(crate::rust_only(&sandbox, "twin"));
+        let a = offline(crate::this_build(&sandbox, "twin"));
         let x = a.create("X");
         a.bead(["claim", &x]);
         crate::fixtures::crash_after_confirm(a.cmd(["release", &x]));

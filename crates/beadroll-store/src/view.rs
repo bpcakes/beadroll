@@ -294,7 +294,7 @@ mod tests {
         let (home, ws, uid) = seeded_workspace();
         let _ = view_outline(&ws).unwrap();
 
-        let reader = workspace(home.path(), Some("projection.read-index@always=sleep(0)"));
+        let reader = workspace(home.path(), Some("projection.read-index=count"));
         assert_projection(&reader, uid, 1);
         assert_eq!(reader.settings.failpoints.hits("projection.read-index"), 0);
     }

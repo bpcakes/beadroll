@@ -153,8 +153,7 @@ fn a_write_that_publishes_or_fails_hands_over_nothing() {
     drop(sandbox);
 }
 
-const COUNT_READS: [(&str, &str); 1] =
-    [("BEAD_FAILPOINTS", "projection.read@nth(1000000)=sleep(0)")];
+const COUNT_READS: [(&str, &str); 1] = [("BEAD_FAILPOINTS", "projection.read=count")];
 
 fn reads<T>(ws: &Workspace, run: impl FnOnce() -> T) -> (u64, T) {
     let before = ws.settings.failpoints.hits("projection.read");
@@ -321,7 +320,7 @@ fn batch_show_fails_fast_without_hydrating_and_preserves_duplicates() {
 
     let counted = [(
         "BEAD_FAILPOINTS",
-        "projection.read@nth(1000000)=sleep(0);journal.before-read@nth(1000000)=sleep(0)",
+        "projection.read=count;journal.before-read=count",
     )];
     let mut built = (*crate::testing::settings(&machine, &counted)).clone();
     built.build = Some("test-build".to_owned());

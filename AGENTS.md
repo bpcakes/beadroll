@@ -120,7 +120,7 @@ and apply them once upgraded.
 - **Writing tests:** every behavior change includes a test in its subject module, named for the
   contract it checks (never a finding or issue ID, enforced by `xtask`). Inject faults via
   `BEAD_FAILPOINTS` (`crates/beadroll-store/src/failpoint.rs`, `backoff@always=skip`, and
-  `beadroll_test_support::Gate` on a `rust_only` machine, or `Settings` in-process), and wait on
+  `beadroll_test_support::Gate` on a `this_build` machine, or `Settings` in-process), and wait on
   external processes with `wait_until` or `Sandbox::await_remote_settled` — never sleeps.
   Tests running `bead` under `ulimit` pass `beadroll_test_support::UNPROFILED`. A test needing
   what a machine may lack (locales, git's translations, `br` and `bv`) is `#[ignore]`d, so a run

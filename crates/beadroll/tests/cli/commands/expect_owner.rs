@@ -24,7 +24,7 @@ fn hold(a: &Machine, key: &str) -> String {
 }
 
 fn released_issue() -> (Sandbox, Machine, String, PathBuf) {
-    let (sandbox, a) = crate::rust_only_tracker("released");
+    let (sandbox, a) = crate::this_build_tracker("released");
     let key = a.create("handed back");
     a.bead(["claim", &key, "--actor", "alice"]);
     a.bead(["release", &key, "--actor", "alice"]);
@@ -116,7 +116,7 @@ fn reclaim_previews_and_filter_writes_refuse_an_incomplete_journal() {
 
 #[test]
 fn the_guard_checks_every_target_before_writing_and_force_never_overrides_it() {
-    let (sandbox, a) = crate::rust_only_tracker("guard");
+    let (sandbox, a) = crate::this_build_tracker("guard");
     let held = a.create("confirmed");
     let free = a.create("unclaimed");
     let pending = a.create("provisional");
@@ -151,8 +151,8 @@ fn the_guard_checks_every_target_before_writing_and_force_never_overrides_it() {
 
 #[test]
 fn a_new_owner_winning_the_push_race_invalidates_each_guard_without_a_local_write() {
-    let (sandbox, a) = crate::rust_only_tracker("writer");
-    let b = crate::rust_only(&sandbox, "operator").synced();
+    let (sandbox, a) = crate::this_build_tracker("writer");
+    let b = crate::this_build(&sandbox, "operator").synced();
     for verb in GUARDED {
         let key = a.create(verb);
         let owner = hold(&a, &key);
@@ -181,8 +181,8 @@ fn a_new_owner_winning_the_push_race_invalidates_each_guard_without_a_local_writ
 
 #[test]
 fn matching_an_owner_does_not_grant_permission_and_successful_retries_are_idempotent() {
-    let (sandbox, a) = crate::rust_only_tracker("holder");
-    let b = crate::rust_only(&sandbox, "operator").synced();
+    let (sandbox, a) = crate::this_build_tracker("holder");
+    let b = crate::this_build(&sandbox, "operator").synced();
     for verb in GUARDED {
         let key = a.create(verb);
         let owner = hold(&a, &key);
@@ -222,7 +222,7 @@ fn matching_an_owner_does_not_grant_permission_and_successful_retries_are_idempo
 
 #[test]
 fn guarded_subtrees_check_descendants_and_report_close_feedback() {
-    let (sandbox, a) = crate::rust_only_tracker("recursive");
+    let (sandbox, a) = crate::this_build_tracker("recursive");
     let parent = a.create_with("epic", &["-t", "epic"]);
     let child = a.create_with("child", &["--parent", &parent]);
     let waiting = a.create_with("waiting", &["--deps", &parent]);
@@ -246,7 +246,7 @@ fn guarded_subtrees_check_descendants_and_report_close_feedback() {
 
 #[test]
 fn offline_status_changes_still_check_the_last_confirmed_owner() {
-    let (sandbox, a) = crate::rust_only_tracker("offline");
+    let (sandbox, a) = crate::this_build_tracker("offline");
     let key = a.create("held");
     let owner = hold(&a, &key);
     let tip = sandbox.journal_tip();

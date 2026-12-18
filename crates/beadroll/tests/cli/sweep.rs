@@ -221,7 +221,7 @@ fn fault_env(op: &str, fault: &str) -> (&'static str, &'static str) {
         ("kill-confirm", _) => "ownership.after-confirm=sigkill",
         ("kill-write-pending", _) => "atomic-write:pending/@nth(2)=sigkill",
         ("kill-write-confirm", _) => "atomic-write:claims/=sigkill",
-        _ => return ("BEAD_NET_TIMEOUT", NET_TIMEOUT),
+        _ => return ("BEAD_NET_TIMEOUT", crate::GIVE_UP_ON_A_HELD_PUSH),
     };
     ("BEAD_FAILPOINTS", spec)
 }
@@ -234,7 +234,5 @@ fn fault_fired(fault: &str, rc: Rc, stalled: FaultProgress) -> bool {
         _ => stalled == FaultProgress::Stalled,
     }
 }
-
-const NET_TIMEOUT: &str = "1.0";
 
 const UNCERTAIN: [&str; 3] = ["UNRESOLVED", "REMOTE_UNREACHABLE", "SYNC_CONFLICT"];

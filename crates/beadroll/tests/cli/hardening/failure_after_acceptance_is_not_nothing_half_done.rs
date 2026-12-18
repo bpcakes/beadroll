@@ -6,8 +6,8 @@ const META: &str = "/meta.json";
 
 fn set_up(sandbox: &Sandbox) -> (Machine, Machine) {
     let (a, obs) = (
-        crate::rust_only(sandbox, "a"),
-        crate::rust_only(sandbox, "obs"),
+        crate::this_build(sandbox, "a"),
+        crate::this_build(sandbox, "obs"),
     );
     a.bead(["init", "--prefix", "gf"]);
     (a, obs)
@@ -101,7 +101,7 @@ fn recognised_retry_is_not_reported_as_io_when_meta_cannot_be_written() {
 fn owner_close_whose_publish_hits_a_full_volume_is_recorded_not_failed() {
     let sandbox = crate::sandbox();
     let (a, key) = claimed(&sandbox);
-    let b = crate::rust_only(&sandbox, "b").synced();
+    let b = crate::this_build(&sandbox, "b").synced();
     b.bead(["create", "growth on b"]);
     b.sync();
     let foreign = format!("/events/{}/", b.replica_id());

@@ -83,14 +83,14 @@ fn hang_up(sandbox: &Sandbox, machine: &Machine, args: &[&str]) -> (Vec<u8>, Str
     use std::ffi::OsStr;
     use std::io::{ErrorKind, Read as _, Write as _};
     use std::process::Stdio;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use rustix::io::{ioctl_fionbio, ioctl_fionread};
     use rustix::process::{
         Pid, Signal, WaitOptions, getpid, kill_process, set_child_subreaper, waitpid,
     };
 
-    use beadroll_test_support::{drain, exited_within, shell_quoted};
+    use beadroll_test_support::{drain, exited_within, shell_quoted, wait_until, within};
 
     use super::script;
 
@@ -130,16 +130,13 @@ fn hang_up(sandbox: &Sandbox, machine: &Machine, args: &[&str]) -> (Vec<u8>, Str
     drop(command);
     let input = child.stdin.take();
     let errors = drain(child.stderr.take().expect("script's errors"));
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let early = loop {
+    let mut early = None;
+    let received = within(Duration::from_secs(30), || {
         let queued = ioctl_fionread(&reader).expect("the pipe's content");
         let came = usize::try_from(queued).expect("a size") - filler;
-        let early = child.try_wait().expect("script's status");
-        if came >= 1024 || early.is_some() || Instant::now() >= deadline {
-            break early;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
+        early = child.try_wait().expect("script's status");
+        came >= 1024 || early.is_some()
+    });
     if let Some(status) = early {
         let mut copied = Vec::new();
         reader.read_to_end(&mut copied).expect("the pipe");
@@ -159,18 +156,17 @@ fn hang_up(sandbox: &Sandbox, machine: &Machine, args: &[&str]) -> (Vec<u8>, Str
         )
     });
     let pid = Pid::from_raw(pid.trim().parse().expect("bead's pid")).expect("a pid");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let status = loop {
-        let reaped = waitpid(Some(pid), WaitOptions::NOHANG).expect("bead, fallen to the test");
-        if let Some((_, status)) = reaped {
-            break status;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "bead did not end after its terminal hung up"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    let mut reaped = None;
+    wait_until(
+        "bead to end after the terminal hung up",
+        Duration::from_secs(60),
+        || {
+            reaped = waitpid(Some(pid), WaitOptions::NOHANG).expect("bead, fallen to the test");
+            reaped.is_some()
+        },
+    );
+    let (_, status) = reaped.expect("bead's exit status");
+    assert!(received, "bead did not write 1024 bytes before the hangup");
     let ended = match (status.terminating_signal(), status.exit_status()) {
         (Some(signal), _) => format!("killed by {}", signal_name(signal)),
         (None, Some(code)) => format!("exited with {code}"),

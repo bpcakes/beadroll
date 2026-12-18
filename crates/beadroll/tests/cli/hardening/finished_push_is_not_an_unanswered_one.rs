@@ -17,8 +17,6 @@ exit 2
 
 const HELD: &str = "30";
 
-const HELD_PAST: &str = "10";
-
 struct Helpers(PathBuf);
 
 impl Drop for Helpers {
@@ -47,7 +45,7 @@ fn finished_push_is_not_reported_unanswered_when_a_helper_keeps_stderr() {
         ("GIT_SSH_COMMAND", shell_quoted(&ssh).into()),
         ("HELPER_PIDS", pids.into_os_string()),
         ("HELPER_BG_SECONDS", "0".into()),
-        ("BEAD_NET_TIMEOUT", HELD_PAST.into()),
+        ("BEAD_NET_TIMEOUT", crate::GIVE_UP_ON_A_HELD_PUSH.into()),
         ("BEAD_REMOTE", remote.into()),
     ];
     a.extra

@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::sync::Arc;
 
 use beadroll_store::{Settings, Workspace, append_events};
@@ -40,14 +38,7 @@ impl Chain {
 #[test]
 fn deep_valid_dependency_tree_does_not_overflow() {
     let sandbox = crate::sandbox();
-    let mut env: BTreeMap<OsString, OsString> = std::env::vars_os()
-        .filter(|(key, _)| {
-            let key = key.as_encoded_bytes();
-            !["CLAUDE", "CODEX", "CURSOR", "ANTIGRAVITY", "BEAD_", "GIT_"]
-                .iter()
-                .any(|prefix| key.starts_with(prefix.as_bytes()))
-        })
-        .collect();
+    let mut env = beadroll_test_support::scrubbed_env();
     for (key, value) in [
         ("BEAD_HOME", sandbox.root().join("home").into_os_string()),
         ("BEAD_WORKSPACE", "deep-tree".into()),

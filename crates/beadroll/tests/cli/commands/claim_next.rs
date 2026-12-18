@@ -354,7 +354,7 @@ fn a_claim_by_id_prints_one_line_an_issue() {
 
 #[test]
 fn claim_next_validates_filters_before_contacting_remote() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
+    let (sandbox, a) = crate::this_build_tracker("a");
     a.bead(["create", "ready item"]);
     let missing = sandbox.root().join("missing-remote.git");
     let missing = missing.to_str().expect("utf8 path");
@@ -413,7 +413,7 @@ fn claim_next_validates_filters_before_contacting_remote() {
 
 #[test]
 fn claim_next_rejects_non_claim_accepted_attempt_and_keeps_receipt() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     let created = a.expect_json(["create", "target"]);
     let uid = created["uid"].as_str().expect("uid").to_owned();
     a.sync();

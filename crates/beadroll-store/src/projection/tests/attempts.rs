@@ -122,7 +122,7 @@ fn counting_reader(home: &Path) -> Workspace {
     failing(
         home,
         Some("this build"),
-        Some("journal.before-read@always=sleep(0);journal.read-attempt@always=sleep(0)"),
+        Some("journal.before-read=count;journal.read-attempt=count"),
     )
 }
 
@@ -131,7 +131,7 @@ fn future_tick() -> SystemTime {
 }
 
 fn settle(ws: &Workspace) {
-    crate::testing::set_modified(&projection_path(ws), future_tick());
+    beadroll_test_support::set_modified(&projection_path(ws), future_tick());
 }
 
 #[test]
@@ -178,7 +178,7 @@ fn waiting_file(ws: &Workspace, kind: JournalOrder) -> (PathBuf, SystemTime) {
         JournalOrder::Attempt => write_attempt(ws, &waiting),
     };
     let tick = future_tick();
-    crate::testing::set_modified(&path, tick);
+    beadroll_test_support::set_modified(&path, tick);
     (path, tick)
 }
 
@@ -188,7 +188,7 @@ fn a_waiting_projection_only_verifies_the_file_of_its_own_tick() {
         let (home, ws) = populated_store();
         let (_, tick) = waiting_file(&ws, kind);
         assert!(!projection(&ws).unwrap().extendable());
-        crate::testing::set_modified(&projection_path(&ws), tick);
+        beadroll_test_support::set_modified(&projection_path(&ws), tick);
 
         let reader = counting_reader(home.path());
         let state = view(&reader).unwrap();
@@ -212,7 +212,7 @@ fn a_changed_attempt_replays_without_reading_the_saved_index() {
         let reader = failing(
             home.path(),
             Some("this build"),
-            Some("projection.read-index@always=sleep(0);journal.before-read@always=sleep(0)"),
+            Some("projection.read-index=count;journal.before-read=count"),
         );
         assert!(answers(projection(&reader).unwrap().state()).contains("initial"));
         let reads = |point| reader.settings.failpoints.hits(point);
@@ -250,12 +250,12 @@ fn a_waiting_projection_replays_on_an_attempt_checksum_mismatch() {
     corrupted[0] ^= 1;
     attempt.sum = Some(ContentSum::from_bytes(corrupted));
     super::super::save(&ws, made, &mut cached);
-    crate::testing::set_modified(&projection_path(&ws), tick);
+    beadroll_test_support::set_modified(&projection_path(&ws), tick);
 
     let reader = failing(
         home.path(),
         Some("this build"),
-        Some("projection.read-index@always=sleep(0);journal.read-attempt@always=sleep(0)"),
+        Some("projection.read-index=count;journal.read-attempt=count"),
     );
     assert!(view(&reader).unwrap().pending().contains(&uid(6)));
     assert_eq!(reader.settings.failpoints.hits("journal.read-attempt"), 1);
@@ -307,7 +307,7 @@ fn a_settled_attempt_keeps_its_sum_when_the_projection_catches_up() {
     let reader = failing(
         home.path(),
         Some("this build"),
-        Some("journal.read-attempt@always=sleep(0)"),
+        Some("journal.read-attempt=count"),
     );
     let replays = || reader.settings.failpoints.hits("journal.read-attempt");
     assert!(answers(&view(&reader).unwrap()).contains("appended"));
@@ -439,7 +439,7 @@ fn an_attempt_written_here_is_listed_whatever_the_times_say() {
     let when = std::fs::metadata(&claims).unwrap().modified().unwrap();
     write_attempt_file(&ws, &claimed(&ws, 6), &[title(6, &[5], 2, "after")]).unwrap();
     assert_eq!(ws.claims.borrow().listed(), 0, "forgotten by the write");
-    crate::testing::set_modified(&claims, when);
+    beadroll_test_support::set_modified(&claims, when);
     let both = crate::claim_files(&ws).unwrap();
     assert_eq!(&*both, &[claimed(&ws, 5), claimed(&ws, 6)]);
 }

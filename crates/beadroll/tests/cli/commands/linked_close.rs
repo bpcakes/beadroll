@@ -190,7 +190,7 @@ fn already_closed_prelinked_closed_target_blank_reason_and_cycles_behave_cleanly
 
 #[test]
 fn linked_close_guards_foreign_claims_and_recognizes_both_events_on_retry() {
-    let (sandbox, a) = crate::rust_only_tracker("guard");
+    let (sandbox, a) = crate::this_build_tracker("guard");
     for (command, option, _) in COMMANDS {
         let old = a.create("old");
         let other = a.create("other");
@@ -238,8 +238,8 @@ fn linked_close_guards_foreign_claims_and_recognizes_both_events_on_retry() {
 
 #[test]
 fn unguarded_linked_close_keeps_receipt_until_answer_delivery() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
-    let b = crate::rust_only(&sandbox, "b");
+    let (sandbox, a) = crate::this_build_tracker("a");
+    let b = crate::this_build(&sandbox, "b");
     b.sync();
     let old = a.create("old");
     let canon = a.create("canon");
@@ -309,7 +309,7 @@ fn remote_takeover_and_unreachable_remote_block_online_linked_close() {
 
 #[test]
 fn receipt_recovery_validates_dep_target_and_type_against_real_causal_past() {
-    let (_sandbox, a) = crate::rust_only_tracker("mismatch");
+    let (_sandbox, a) = crate::this_build_tracker("mismatch");
     let old = a.create("old");
     let canon = a.create("canon");
     let wrong = a.create("wrong");
@@ -353,7 +353,7 @@ fn receipt_recovery_validates_dep_target_and_type_against_real_causal_past() {
 
 #[test]
 fn offline_linked_close_is_atomic_strict_and_reports_waiting_or_superseded() {
-    let (_sandbox, a) = crate::rust_only_tracker("offline-edges");
+    let (_sandbox, a) = crate::this_build_tracker("offline-edges");
     let old = a.create("old");
     let other = a.create("other");
     a.bead(["claim", &old, "--actor", "holder"]);

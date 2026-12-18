@@ -12,7 +12,7 @@ use crate::support::{
 
 const COUNTED: (&str, &str) = (
     "BEAD_FAILPOINTS",
-    "projection.read@nth(1000000)=sleep(0);sync.keys-before@nth(1000000)=sleep(0)",
+    "projection.read=count;sync.keys-before=count",
 );
 
 fn reads(ws: &Workspace) -> u64 {
@@ -100,7 +100,7 @@ fn window() -> MergeWindow {
 fn claim_while(s: &MergeWindow, write: impl FnOnce() + Send) {
     let gate = Gate::new(&s.sandbox, "window");
     let spec = format!(
-        "projection.read@nth(1000000)=sleep(0);ownership.before-transaction={}",
+        "projection.read=count;ownership.before-transaction={}",
         gate.action()
     );
     let ws = workspace(&s.a, s.sandbox.origin(), &[("BEAD_FAILPOINTS", &spec)]);

@@ -231,7 +231,7 @@ fn both_files_pass_the_failpoints_of_an_atomic_write() {
         "projection.texts-appended",
     ];
     let specs: Vec<String> = (points.iter())
-        .map(|point| format!("{point}@always=sleep(0)"))
+        .map(|point| format!("{point}=count"))
         .collect();
     let ws = failing(home.path(), Some("this build"), Some(&specs.join(";")));
     let hits = || points.map(|point| ws.settings.failpoints.hits(point));

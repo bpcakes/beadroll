@@ -141,7 +141,7 @@ fn a_second_damaged_round_stops_without_another_rebuild() {
     a.bead(["create", "local edit", "--offline"]);
     let tip = sandbox.journal_tip();
     let (gates, mut faults) = damage_gates(&sandbox, ["fetch.fetched", "publish.before"]);
-    faults.push_str(";sync.keys-before@nth(1000000)=sleep(0)");
+    faults.push_str(";sync.keys-before=count");
     let ws = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
     ws.set_wrote(PublicationState::Unpublished);
     let result = damage_during(&ws, &tip, gates, || sync_at(&ws, sandbox.origin()));

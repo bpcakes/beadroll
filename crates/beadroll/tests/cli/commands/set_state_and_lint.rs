@@ -290,7 +290,7 @@ fn online_set_state_clear_and_comment_reassert_report_concurrent_peer_divergence
 
 #[test]
 fn interrupted_set_state_append_never_clears_dimension() {
-    let (_sandbox, a) = crate::rust_only_tracker("set-state-torn");
+    let (_sandbox, a) = crate::this_build_tracker("set-state-torn");
     let id = a.create_with(
         "Torn write target",
         &["--acceptance", "done", "-l", "waiting:owner"],

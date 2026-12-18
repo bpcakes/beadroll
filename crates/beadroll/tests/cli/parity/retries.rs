@@ -1,7 +1,7 @@
-use beadroll_test_support::{Json, Machine, Sandbox};
+use beadroll_test_support::{Json, Machine, Sandbox, crashing_after_push};
 
 use super::json;
-use super::receipts::{CRASH_AFTER, call, receipts, tracker};
+use super::receipts::{call, receipts, tracker};
 use crate::fixtures::{error_document, error_message};
 
 const INPUT: &str = "from stdin\n";
@@ -17,7 +17,7 @@ const RETRIED: [&str; 7] = [
 
 fn crash_after_push(sandbox: &Sandbox, a: &Machine, args: &[&str], input: &str) {
     tracker(sandbox, a);
-    let stopped = call(a, args, input, &[CRASH_AFTER]);
+    let stopped = crashing_after_push(a, args).stdin(input).run();
     stopped.assert_exit(99);
 }
 
@@ -129,7 +129,7 @@ fn a_retry_answers_for_a_claim_that_moved_on() {
 
 #[test]
 fn a_request_confirmed_before_a_stop_is_recognised() {
-    let (sandbox, a) = crate::fresh_rust_machine("a");
+    let (sandbox, a) = crate::fresh_this_build_machine("a");
     tracker(&sandbox, &a);
     let stop = ("BEAD_FAILPOINTS", "ownership.after-confirm=exit(97)");
     let stopped = call(&a, &RETRIED, INPUT, &[stop]);

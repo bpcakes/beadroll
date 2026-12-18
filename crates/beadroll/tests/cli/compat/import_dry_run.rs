@@ -211,8 +211,7 @@ fn another_worktrees_index_is_left_as_it_is() {
     let copy = tree.join(".beads/issues.jsonl");
     std::fs::write(&copy, std::fs::read(&copy).unwrap()).unwrap();
     let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
-    let written = std::fs::File::options().write(true).open(&copy).unwrap();
-    written.set_modified(later).unwrap();
+    beadroll_test_support::set_modified(&copy, later);
     let index = checkout.join(".git/worktrees/other-tree/index");
     let before = std::fs::read(&index).unwrap();
     let said = answer(&a, &["init", "--import", &file, "--dry-run"]);

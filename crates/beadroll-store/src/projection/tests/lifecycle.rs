@@ -51,7 +51,7 @@ fn failed_projection_writes_leave_new_texts_unacknowledged_for_retry() {
             home.path(),
             Some("this build"),
             Some(&format!(
-                "atomic-write:/projection-texts@always=sleep(0);{point}@always=errno(ENOSPC)"
+                "atomic-write:/projection-texts=count;{point}@always=errno(ENOSPC)"
             )),
         );
         save(&failure, made.clone(), &mut projected);

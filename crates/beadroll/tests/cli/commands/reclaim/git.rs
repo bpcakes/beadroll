@@ -8,7 +8,7 @@ use crate::commands::fixtures::empty_commit;
 
 #[test]
 fn landed_filter_skips_branches_with_unmerged_commits_ahead() {
-    let (_sandbox, a) = crate::rust_only_tracker("continued");
+    let (_sandbox, a) = crate::this_build_tracker("continued");
     let clean = a.create("cleanly merged");
     let reused = a.create("merged then continued");
     work_on_branch(&a, "alice", &clean, "feat/clean");
@@ -37,7 +37,7 @@ fn landed_filter_skips_branches_with_unmerged_commits_ahead() {
 
 #[test]
 fn unfiltered_reclaim_omits_default_branch_and_unplaced_git_status() {
-    let (_sandbox, a) = crate::rust_only_tracker("visibility");
+    let (_sandbox, a) = crate::this_build_tracker("visibility");
     let on_main = a.create("on main");
     let unplaced = a.create("without place");
     let landed = a.create("on feature branch");

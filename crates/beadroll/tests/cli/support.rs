@@ -92,8 +92,8 @@ fn a_machine_runs_in_its_checkout_with_its_own_identity_and_nothing_inherited() 
 }
 
 #[test]
-fn a_rust_only_machine_runs_the_binary_cargo_built_whatever_bead_under_test_says() {
-    let (_sandbox, machine) = crate::fresh_rust_machine("rust");
+fn this_build_ignores_bead_under_test() {
+    let (_sandbox, machine) = crate::fresh_this_build_machine("pinned");
     assert_eq!(
         machine.executable(),
         PathBuf::from(env!("CARGO_BIN_EXE_bead"))
@@ -107,9 +107,9 @@ fn bead_under_test_names_every_machines_bead_unless_a_machine_has_its_own() {
     let sandbox = Sandbox::selecting(own, Some(under_test.as_os_str()));
     assert_eq!(sandbox.bead(), under_test);
     let first = Machine::new(&sandbox, "first");
-    let rust = crate::rust_only(&sandbox, "rust");
+    let pinned = crate::this_build(&sandbox, "pinned");
     let third = Machine::new(&sandbox, "third").with_bead("/bin/cat");
-    let chosen = [&first, &rust, &third].map(Machine::executable);
+    let chosen = [&first, &pinned, &third].map(Machine::executable);
     assert_eq!(chosen, [under_test, own, Path::new("/bin/cat")]);
     for unset in [None, Some(OsStr::new(""))] {
         let sandbox = Sandbox::selecting(own, unset);
@@ -119,9 +119,12 @@ fn bead_under_test_names_every_machines_bead_unless_a_machine_has_its_own() {
 }
 
 #[test]
-fn failpoints_accepts_rust_only_machines_and_refuses_sandbox_selected_ones() {
-    let (sandbox, rust) = crate::fresh_rust_machine("rust");
-    let ok = rust.cmd(["--help"]).failpoints("backoff@always=skip").run();
+fn failpoints_require_a_machine_pinned_to_this_build() {
+    let (sandbox, pinned) = crate::fresh_this_build_machine("pinned");
+    let ok = pinned
+        .cmd(["--help"])
+        .failpoints("backoff@always=skip")
+        .run();
     ok.assert_ok();
 
     let unpinned = Machine::new(&sandbox, "unpinned");

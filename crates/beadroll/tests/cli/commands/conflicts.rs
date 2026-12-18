@@ -182,8 +182,8 @@ fn resolve_take_normalizes_legacy_boolean_priority() {
 
 #[test]
 fn resolve_human_output_reports_observed_value_after_concurrent_local_update() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
-    let b = crate::rust_only(&sandbox, "b");
+    let (sandbox, a) = crate::this_build_tracker("a");
+    let b = crate::this_build(&sandbox, "b");
     let key = a.create("Disputed title");
     b.sync();
 
@@ -279,7 +279,7 @@ fn resolve_detects_superseded_after_sibling_worktree_merge_and_unexchanged_push(
 }
 
 fn assert_retry_conflict(title: &str, options: &[&str]) {
-    let (sandbox, a) = crate::rust_only_tracker("a");
+    let (sandbox, a) = crate::this_build_tracker("a");
     let b = Machine::new(&sandbox, "b");
     let key = a.create(title);
     b.expect_json(["sync"]);
@@ -288,11 +288,7 @@ fn assert_retry_conflict(title: &str, options: &[&str]) {
 
     let mut args = vec!["update", key.as_str()];
     args.extend_from_slice(options);
-    let crashed = a
-        .cmd(&args)
-        .failpoints("ownership.after-publish-ok=exit(99)")
-        .run();
-    crashed.assert_exit(99);
+    crate::fixtures::crash_after_push(&a, &args);
 
     b.expect_json(["sync"]);
 

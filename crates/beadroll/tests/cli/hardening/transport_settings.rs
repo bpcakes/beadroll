@@ -1,14 +1,13 @@
 use std::io::{self, BufRead, BufReader, Read as _, Write as _};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::hardening::{Env, git_with_env as git, scratch_git_config, write_git_config};
 use beadroll_test_support::{
-    InputMode, Json, Machine, Sandbox, executable, output_with_input, path_text as utf8,
-    shell_quoted,
+    InputMode, Json, Machine, Sandbox, executable, git_command, output_with_input,
+    path_text as utf8, shell_quoted,
 };
 
 struct Server {
@@ -80,7 +79,7 @@ fn answer(stream: TcpStream, root: &Path, token: &str) -> io::Result<()> {
         body
     };
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let mut cgi = Command::new("git");
+    let mut cgi = git_command();
     cgi.arg("http-backend")
         .env_clear()
         .env("PATH", std::env::var_os("PATH").expect("the test's PATH"))
@@ -187,9 +186,7 @@ fn fake_ssh(sandbox: &Sandbox) -> Env {
     executable(folder.join("ssh"), refusing);
     let local = "#!/bin/sh\nfor last; do :; done\nexec sh -c \"$last\"\n";
     executable(folder.join("user-ssh"), local);
-    let mut path = folder.into_os_string();
-    path.push(":");
-    path.push(std::env::var_os("PATH").expect("the test's PATH"));
+    let path = beadroll_test_support::prepend_path(&folder);
     Env::from([("PATH".into(), path)])
 }
 

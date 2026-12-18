@@ -149,7 +149,7 @@ fn git_with_env(args: &[&str], cwd: Option<&Path>, env: &Env) -> String {
 }
 
 fn git_with_exact_env<S: AsRef<OsStr>>(args: &[S], cwd: Option<&Path>, env: &Env) -> String {
-    let mut command = Command::new("git");
+    let mut command = git_command();
     command.env_clear();
     run_git(command, args, cwd, env)
 }

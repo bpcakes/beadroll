@@ -122,7 +122,7 @@ fn leave_pending(ws: &Workspace, actor: &Value, issue: &str, publish: PendingSet
 #[test]
 fn the_selected_reader_settles_claims_left_in_process_by_this_build() {
     for setup in [PendingSetup::Published, PendingSetup::Local] {
-        let (sandbox, r) = crate::rust_only_tracker("r");
+        let (sandbox, r) = crate::this_build_tracker("r");
         let x = r.create("x");
         r.sync();
         let settings = machine_settings(&r);
@@ -245,7 +245,7 @@ fn unpublished_counts_handle_metadata_json_shapes() {
 
 #[test]
 fn a_published_count_that_is_not_a_number_is_an_io_error() {
-    let (_sandbox, r) = crate::fresh_rust_machine("r");
+    let (_sandbox, r) = crate::fresh_this_build_machine("r");
     let files = published_three(&r);
     for count in [
         "\"x\"",
@@ -269,7 +269,7 @@ fn a_published_count_that_is_not_a_number_is_an_io_error() {
 #[test]
 fn unpublished_count_arithmetic_overflow_is_an_unchanged_store_error() {
     for boundary in ["subtraction", "aggregate", "attempt"] {
-        let (_sandbox, r) = crate::fresh_rust_machine("r");
+        let (_sandbox, r) = crate::fresh_this_build_machine("r");
         let PublishedThree {
             meta,
             original,

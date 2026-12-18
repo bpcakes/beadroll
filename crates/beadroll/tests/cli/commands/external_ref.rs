@@ -212,7 +212,7 @@ fn offline_duplicate_references_converge_on_a_deterministic_choice_and_lint_find
 
 #[test]
 fn conditional_create_and_lint_fail_when_an_accepted_attempt_cannot_be_read() {
-    let (_sandbox, a) = crate::rust_only_tracker("strict");
+    let (_sandbox, a) = crate::this_build_tracker("strict");
     let id = a.create_with("held", &["-t", "chore"]);
     a.bead(["update", &id, "--claim", "--external-ref", "attempt:key"]);
     let before = a.info()["events"].clone();
@@ -242,7 +242,7 @@ fn conditional_create_and_lint_fail_when_an_accepted_attempt_cannot_be_read() {
 
 #[test]
 fn existing_reference_json_includes_unconfirmed_claim_history_and_reopen_reason() {
-    let (_sandbox, a) = crate::rust_only_tracker("unconfirmed-hit");
+    let (_sandbox, a) = crate::this_build_tracker("unconfirmed-hit");
     let id = a.create_with("held", &["--external-ref", "ci:pending", "--if-absent"]);
     a.bead(["claim", &id]);
     a.bead(["close", &id, "-r", "first pass"]);
@@ -273,7 +273,7 @@ fn existing_reference_json_includes_unconfirmed_claim_history_and_reopen_reason(
 
 #[test]
 fn existing_reference_retries_if_matched_issue_closes_before_json_hydration() {
-    let (sandbox, a) = crate::rust_only_tracker("hydration-race");
+    let (sandbox, a) = crate::this_build_tracker("hydration-race");
     let first = a.create_with("first", &["--external-ref", "ci:race", "--if-absent"]);
     let gate = Gate::new(&sandbox, "before-hydrate");
     let (run, _) = gate.run_paused(

@@ -1,6 +1,7 @@
 use crate::hardening::{Env, contains_bytes};
+use beadroll_test_support::git_command;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 mod push_side_translation;
 mod stalled_receive_timeouts;
@@ -41,7 +42,7 @@ fn git_is_translated(env: &Env, place: &Path) -> bool {
     if !outside.is_dir() {
         std::fs::create_dir(&outside).unwrap();
     }
-    let probe = Command::new("git")
+    let probe = git_command()
         .args(["rev-parse", "--git-dir"])
         .current_dir(&outside)
         .env_clear()

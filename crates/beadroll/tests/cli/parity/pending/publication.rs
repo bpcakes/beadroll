@@ -15,7 +15,7 @@ struct MaximumCount {
 }
 
 fn maximum_count() -> MaximumCount {
-    let (sandbox, machine) = crate::fresh_rust_machine("r");
+    let (sandbox, machine) = crate::fresh_this_build_machine("r");
     let files = published_three(&machine);
     let key = json_id(&json(&machine, &["list"])["issues"][0]);
     let edited = files.write_count(&format!("\"{}\"", 3 - i128::MAX));

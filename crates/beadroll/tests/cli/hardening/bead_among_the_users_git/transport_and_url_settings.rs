@@ -1,8 +1,8 @@
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use beadroll_test_support::{Machine, executable, git, path_text, shell_quoted};
+use beadroll_test_support::{Machine, executable, git, git_command, path_text, shell_quoted};
 
 use super::{Env, git_env, has_ref, scratch_git_config, sh};
 
@@ -52,16 +52,14 @@ fn git_ssh_command_in_the_environment_is_honoured() {
         Some(a.checkout()),
         &git_env(&genv),
     );
-    let mut path = bin.clone().into_os_string();
-    path.push(":");
-    path.push(std::env::var_os("PATH").expect("the test's PATH"));
+    let path = beadroll_test_support::prepend_path(&bin);
     a.extra.extend(genv);
     a.extra.insert("PATH".into(), path);
     a.extra.insert(
         "GIT_SSH_COMMAND".into(),
         shell_quoted(bin.join("user-ssh-wrapper")).into(),
     );
-    let user_fetch = Command::new("git")
+    let user_fetch = git_command()
         .args(["fetch", "-q", "origin"])
         .current_dir(a.checkout())
         .env_clear()
@@ -132,7 +130,7 @@ fn global_push_instead_of_is_honoured() {
 }
 
 fn fetch_rc(dir: &Path, env: &Env) -> i32 {
-    let status = Command::new("git")
+    let status = git_command()
         .args(["fetch", "-q", "origin"])
         .current_dir(dir)
         .env_clear()

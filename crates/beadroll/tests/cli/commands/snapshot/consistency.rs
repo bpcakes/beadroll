@@ -6,7 +6,7 @@ use super::{issues, snapshot_with_pending};
 use crate::fixtures::{crash_after_push, pause_at, reject_claim, resume_json};
 
 fn first_issue(sandbox: &Sandbox) -> (Machine, String) {
-    let a = crate::rust_only(sandbox, "a").initialized("ex").synced();
+    let a = crate::this_build(sandbox, "a").initialized("ex").synced();
     let key = a.create("First");
     (a, key)
 }
@@ -76,8 +76,8 @@ fn snapshot_never_loses_a_claim_confirmed_during_its_read() {
 #[test]
 fn snapshot_retries_when_a_pending_claim_is_rejected_during_its_read() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a").initialized("ex").synced();
-    let b = crate::rust_only(&sandbox, "b").synced();
+    let a = crate::this_build(&sandbox, "a").initialized("ex").synced();
+    let b = crate::this_build(&sandbox, "b").synced();
     let first = a.create("First");
     b.sync();
 
@@ -99,10 +99,10 @@ fn snapshot_retries_when_a_pending_claim_is_rejected_during_its_read() {
 
 #[test]
 fn snapshot_retries_when_journal_segments_change_during_its_read() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
+    let (sandbox, a) = crate::this_build_tracker("a");
     a.bead(["create", "Initial A"]);
     a.sync();
-    let b = crate::rust_only(&sandbox, "b").synced();
+    let b = crate::this_build(&sandbox, "b").synced();
     b.bead(["create", "Initial B"]);
     sync_in_order(&[&b, &a]);
 
@@ -127,7 +127,7 @@ fn snapshot_retries_when_journal_segments_change_during_its_read() {
 
 #[test]
 fn snapshot_propagates_lock_error_after_retries_are_exhausted() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
+    let (sandbox, a) = crate::this_build_tracker("a");
     a.bead(["create", "First"]);
 
     let lock = a.store().join("lock");
@@ -182,10 +182,10 @@ fn snapshot_propagates_lock_error_after_retries_are_exhausted() {
 
 #[test]
 fn snapshot_retries_when_sync_updates_meta_and_issues_during_its_read() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
+    let (sandbox, a) = crate::this_build_tracker("a");
     a.bead(["create", "Initial"]);
     a.sync();
-    let b = crate::rust_only(&sandbox, "b").synced();
+    let b = crate::this_build(&sandbox, "b").synced();
     let second = sandbox.bare("second.git");
     let second_text = second.to_str().unwrap().to_owned();
     b.bead(["create", "Pulled from B"]);
@@ -237,7 +237,7 @@ fn snapshot_reports_unreadable_pending_directory_as_io_error() {
 
 #[test]
 fn snapshot_counts_unpublished_events_from_the_same_state_as_issues() {
-    let (sandbox, a) = crate::fresh_rust_machine("a");
+    let (sandbox, a) = crate::fresh_this_build_machine("a");
     a.bead(["init", "--prefix", "ex", "--offline"]);
 
     // Warm the projection cache so projection.read-index fires.
