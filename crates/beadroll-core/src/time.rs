@@ -41,6 +41,18 @@ pub fn utc_stamp(seconds: u64) -> String {
     )
 }
 
+pub fn utc_stamp_signed(seconds: i64) -> String {
+    let days = i128::from(seconds).div_euclid(86_400);
+    let rest = i128::from(seconds).rem_euclid(86_400);
+    let (year, month, day) = civil_signed(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CivilDate {
     year: u64,
@@ -62,6 +74,18 @@ fn civil(days: u64) -> CivilDate {
         month,
         day,
     }
+}
+
+fn civil_signed(days: i128) -> (i128, i128, i128) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i128::from(month <= 2), month, day)
 }
 
 pub fn parse_timestamp_nanos(raw: &str) -> Option<i128> {
@@ -202,6 +226,12 @@ mod tests {
         assert_eq!(utc_stamp(1_760_047_200), "2025-10-09T22:00:00Z");
         assert_eq!(utc_stamp(0), "1970-01-01T00:00:00Z");
         assert_eq!(utc_stamp(4_102_444_801), "2100-01-01T00:00:01Z");
+        assert_eq!(utc_stamp_signed(1_760_047_200), "2025-10-09T22:00:00Z");
+        assert_eq!(utc_stamp_signed(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_stamp_signed(-1), "1969-12-31T23:59:59Z");
+        assert_eq!(utc_stamp_signed(-86_400), "1969-12-31T00:00:00Z");
+        assert!(!utc_stamp_signed(i64::MIN).is_empty());
+        assert!(!utc_stamp_signed(i64::MAX).is_empty());
     }
 
     #[test]

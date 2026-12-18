@@ -191,14 +191,32 @@ pub(super) fn create_args(ns: &Namespace) -> commands::CreateArgs {
         labels: ns.texts("labels").to_vec(),
         deps: ns.texts("deps").to_vec(),
         silent: ns.flag("silent"),
+        if_absent: ns.flag("if_absent"),
         network: network(ns),
         lookup: lookup(ns),
     }
 }
 
-pub(super) fn transition_args(ns: &Namespace) -> Result<commands::TransitionArgs, WriteError> {
+pub(super) fn transition_args(
+    ns: &Namespace,
+    link_kind: Option<commands::LinkKind>,
+) -> Result<commands::TransitionArgs, WriteError> {
+    let (ids, link) = match link_kind {
+        Some(kind) => {
+            let opt = match kind {
+                commands::LinkKind::Duplicate => "of",
+                commands::LinkKind::Supersede => "with",
+            };
+            (
+                owned(ns, "id").into_iter().collect(),
+                owned(ns, opt).map(|target| commands::CloseLink { kind, target }),
+            )
+        }
+        None => (ns.texts("ids").to_vec(), None),
+    };
     Ok(commands::TransitionArgs {
-        ids: ns.texts("ids").to_vec(),
+        ids,
+        link,
         reason: owned(ns, "reason"),
         expect_owner: owned(ns, "expect_owner"),
         asked: ns.asked()?,
@@ -225,6 +243,16 @@ pub(super) fn update_args(ns: &Namespace) -> Result<commands::UpdateArgs, WriteE
         asked: ns.asked()?,
         lookup: lookup(ns),
     })
+}
+
+pub(super) fn set_state_args(ns: &Namespace) -> commands::SetStateArgs {
+    commands::SetStateArgs {
+        id: owned(ns, "id").unwrap_or_default(),
+        state: owned(ns, "state").unwrap_or_default(),
+        reason: owned(ns, "reason"),
+        network: network(ns),
+        lookup: lookup(ns),
+    }
 }
 
 pub(super) fn remote(ns: &Namespace) -> Option<OsString> {
@@ -341,9 +369,15 @@ pub(super) fn filters(ns: &Namespace) -> commands::FilterArgs {
     } else {
         commands::UncontestedMode::All
     };
+    let exclude_policy = if ns.flag("include_excluded") {
+        commands::ExcludePolicy::IncludeAll
+    } else {
+        commands::ExcludePolicy::ApplyConfig
+    };
     commands::FilterArgs {
         issue_type: ns.texts("type").to_vec(),
         label: ns.texts("label").to_vec(),
+        label_any: ns.texts("label_any").to_vec(),
         exclude_label: ns.texts("exclude_label").to_vec(),
         priority: owned(ns, "priority"),
         max_priority: owned(ns, "max_priority"),
@@ -351,6 +385,7 @@ pub(super) fn filters(ns: &Namespace) -> commands::FilterArgs {
         limit: ns.int("limit").cloned().unwrap_or_else(|| Int::from(0)),
         sort: owned(ns, "sort"),
         uncontested,
+        exclude_policy,
         fields: ns.texts("fields").to_vec(),
     }
 }

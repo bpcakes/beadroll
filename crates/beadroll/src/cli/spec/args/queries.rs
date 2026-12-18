@@ -1,18 +1,18 @@
 use super::super::{ArgSpec, Nargs, flag, opt, positional};
 use super::{
-    BY_UID, EXCLUDE_LABEL, FIELDS, IDS, MAX_PRIORITY, OFFLINE_LOCAL, REMOTE_COORDINATED, SORT,
-    UNCONTESTED,
+    BY_UID, EXCLUDE_LABEL, FIELDS, IDS, INCLUDE_EXCLUDED, LABEL_ANY, MAX_PRIORITY, OFFLINE_LOCAL,
+    REMOTE_COORDINATED, SORT, UNCONTESTED,
 };
-use crate::commands::Layout;
+use crate::commands::{CountBy, Layout};
 
 const fn filters(limit: &'static str, limit_help: &'static str) -> [ArgSpec; 5] {
     [
         opt(&["-t", "--type"], "type")
             .append()
             .help("only these types (repeat it or use commas)"),
-        opt(&["-l", "--label"], "label")
-            .append()
-            .help("only issues with all these labels (repeat it or use commas)"),
+        opt(&["-l", "--label"], "label").append().help(
+            "only issues matching all these labels (repeat it or use commas; * and ? wildcards)",
+        ),
         opt(&["-p", "--priority"], "priority").help("only this priority, 0 to 4"),
         opt(&["--assignee"], "assignee").help("only issues assigned to ASSIGNEE"),
         opt(&["--limit"], "limit")
@@ -41,42 +41,52 @@ pub(in super::super) const SHOW: &[ArgSpec] = &[
     BY_UID,
 ];
 
-pub(in super::super) const LIST: &[ArgSpec] = &[
-    opt(&["-s", "--status"], "status")
-        .append()
-        .help("only these statuses (repeat it or use commas); all: any"),
-    flag(&["-a", "--all"], "all").help("every status, closed and deleted included"),
-    flag(&["--deferred"], "deferred").help("deferred issues too"),
-    opt(&["--title-contains"], "title_contains")
-        .metavar("TEXT")
-        .help("only titles containing TEXT, in any case"),
-    opt(&["--id"], "id")
-        .append()
-        .issue_ref()
-        .help("only these ids (repeat it or use commas)"),
-    opt(&["--parent"], "parent")
-        .once()
-        .issue_ref()
-        .metavar("ID")
-        .help("only ID's direct children"),
-    opt(&["--subtree"], "subtree")
-        .once()
-        .issue_ref()
-        .metavar("ID")
-        .help("only ID and its subtree"),
-    flag(&["--mine"], "mine")
-        .exclusive_group("claim_filter")
-        .help("only issues you currently hold"),
-    flag(&["--unclaimed"], "unclaimed")
-        .exclusive_group("claim_filter")
-        .help("only issues nobody holds"),
-    flag(&["--conflicted"], "conflicted").help("only issues with unresolved field conflicts"),
-    LIST_FILTERS[0],
-    LIST_FILTERS[1],
-    EXCLUDE_LABEL,
-    LIST_FILTERS[2],
-    MAX_PRIORITY,
-    LIST_FILTERS[3],
+macro_rules! list_args {
+    ($($extra:expr),* $(,)?) => {
+        &[
+            opt(&["-s", "--status"], "status")
+                .append()
+                .help("only these statuses (repeat it or use commas); all: any"),
+            flag(&["-a", "--all"], "all").help("every status, closed and deleted included"),
+            flag(&["--deferred"], "deferred").help("deferred issues too"),
+            opt(&["--title-contains"], "title_contains")
+                .metavar("TEXT")
+                .help("only titles containing TEXT, in any case"),
+            opt(&["--id"], "id")
+                .append()
+                .issue_ref()
+                .help("only these ids (repeat it or use commas)"),
+            opt(&["--parent"], "parent")
+                .once()
+                .issue_ref()
+                .metavar("ID")
+                .help("only ID's direct children"),
+            opt(&["--subtree"], "subtree")
+                .once()
+                .issue_ref()
+                .metavar("ID")
+                .help("only ID and its subtree"),
+            flag(&["--mine"], "mine")
+                .exclusive_group("claim_filter")
+                .help("only issues you currently hold"),
+            flag(&["--unclaimed"], "unclaimed")
+                .exclusive_group("claim_filter")
+                .help("only issues nobody holds"),
+            flag(&["--conflicted"], "conflicted").help("only issues with unresolved field conflicts"),
+            LIST_FILTERS[0],
+            LIST_FILTERS[1],
+            LABEL_ANY,
+            EXCLUDE_LABEL,
+            LIST_FILTERS[2],
+            MAX_PRIORITY,
+            LIST_FILTERS[3],
+            $($extra,)*
+            BY_UID,
+        ]
+    };
+}
+
+pub(in super::super) const LIST: &[ArgSpec] = list_args!(
     LIST_FILTERS[4],
     opt(&["--offset"], "offset")
         .non_negative_int(Some("0"))
@@ -84,7 +94,28 @@ pub(in super::super) const LIST: &[ArgSpec] = &[
         .help("skip the first N matching issues"),
     SORT,
     FIELDS,
-    BY_UID,
+);
+
+pub(in super::super) const COUNT: &[ArgSpec] = list_args!(
+    opt(&["--by"], "by")
+        .once()
+        .no_hyphen_values()
+        .choices(&CountBy::NAMES)
+        .metavar("FIELD")
+        .help("group by status, label, type, priority or assignee"),
+);
+
+pub(in super::super) const LANDED: &[ArgSpec] = &[
+    opt(&["--since"], "since")
+        .metavar("DATE")
+        .help("only commits at or after this ISO date or timestamp (UTC by default)"),
+    opt(&["--limit"], "limit")
+        .non_negative_int(Some("0"))
+        .metavar("N")
+        .help("show at most N matching issues (default 0 shows all)"),
+    flag(&["--match-short"], "match_short").help(
+        "also match short IDs before a hyphen in the last path segment of merged branch names",
+    ),
 ];
 
 pub(in super::super) const READY: &[ArgSpec] = &[
@@ -107,6 +138,7 @@ pub(in super::super) const READY: &[ArgSpec] = &[
         .exclusive_group("scope"),
     READY_FILTERS[0],
     READY_FILTERS[1],
+    LABEL_ANY,
     EXCLUDE_LABEL,
     READY_FILTERS[2],
     MAX_PRIORITY,
@@ -114,6 +146,7 @@ pub(in super::super) const READY: &[ArgSpec] = &[
     READY_FILTERS[4],
     SORT,
     UNCONTESTED,
+    INCLUDE_EXCLUDED,
     FIELDS,
     BY_UID,
 ];
@@ -138,6 +171,7 @@ pub(in super::super) const SEARCH: &[ArgSpec] = &[
         .help("only these statuses (repeat it or use commas)"),
     READY_FILTERS[0],
     READY_FILTERS[1],
+    LABEL_ANY,
     EXCLUDE_LABEL,
     READY_FILTERS[2],
     MAX_PRIORITY,
@@ -279,6 +313,7 @@ pub(in super::super) const PRIME: &[ArgSpec] = &[
     flag(&["--compact"], "compact")
         .help("print live standing only, omitting the static reference")
         .presentation(),
+    INCLUDE_EXCLUDED,
 ];
 
 pub(in super::super) const SCHEMA: &[ArgSpec] = &[positional("command_name", Nargs::Optional)

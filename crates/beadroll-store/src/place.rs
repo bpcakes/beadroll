@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 
 use beadroll_core::configuration::WhereCapture;
 use beadroll_core::json::{Fields, Value};
@@ -82,11 +83,87 @@ pub fn merged_into_default(
         .collect())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DefaultRefProbe {
+    BestEffort,
+    PropagateErrors,
+}
+
 pub(crate) fn default_refs(git: &Env) -> Result<Vec<String>, Error> {
+    default_refs_with(git, DefaultRefProbe::BestEffort)
+}
+
+pub(crate) fn default_refs_checked(git: &Env) -> Result<Vec<String>, Error> {
+    default_refs_with(git, DefaultRefProbe::PropagateErrors)
+}
+
+pub(crate) fn with_c_locale(git: &Env) -> Result<Env, Error> {
+    let mut vars = git.vars().clone();
+    vars.insert(OsString::from("LC_ALL"), OsString::from("C"));
+    Ok(git.with_vars(vars)?)
+}
+
+fn check_ref_probe(
+    out: &Output,
+    command: &str,
+    candidate: Option<&str>,
+    mode: DefaultRefProbe,
+) -> Result<(), Error> {
+    if mode == DefaultRefProbe::BestEffort {
+        return Ok(());
+    }
+    if out.killed() {
+        return Err(Error::Git(out.failed(&[OsStr::new(command)])));
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let broken_candidate = candidate.is_some_and(|name| {
+        let needle = format!("ignoring broken ref {name}").to_ascii_lowercase();
+        stderr.lines().any(|line| {
+            let lower = line.trim().to_ascii_lowercase();
+            (lower.starts_with("warning:")
+                || lower.starts_with("error:")
+                || lower.starts_with("fatal:"))
+                && lower
+                    .strip_suffix(&needle)
+                    .is_some_and(|prefix| prefix.ends_with(' ') || prefix.ends_with(':'))
+        })
+    });
+    if broken_candidate {
+        return Err(Error::Git(out.failed(&[OsStr::new(command)])));
+    }
+    if out.success() {
+        return Ok(());
+    }
+    let mut has_error_diag = false;
+    let mut not_a_repo = false;
+    for line in stderr.lines() {
+        let lower = line.trim_start().to_ascii_lowercase();
+        if lower.starts_with("fatal:") && lower.contains("not a git repository") {
+            not_a_repo = true;
+        } else if lower.starts_with("error:") || lower.starts_with("fatal:") {
+            has_error_diag = true;
+        }
+    }
+    if (out.ended == Ended::Exit(1) && !has_error_diag)
+        || (out.ended == Ended::Exit(128) && not_a_repo && !has_error_diag)
+    {
+        Ok(())
+    } else {
+        Err(Error::Git(out.failed(&[OsStr::new(command)])))
+    }
+}
+
+fn default_refs_with(git: &Env, mode: DefaultRefProbe) -> Result<Vec<String>, Error> {
     let mut names: Vec<String> = Vec::new();
     let head = git
         .git(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])
         .run()?;
+    check_ref_probe(
+        &head,
+        "symbolic-ref",
+        Some("refs/remotes/origin/HEAD"),
+        mode,
+    )?;
     if head.success() {
         let full =
             String::from_utf8_lossy(beadroll_core::text::strip_bytes(&head.stdout)).into_owned();
@@ -106,11 +183,11 @@ pub(crate) fn default_refs(git: &Env) -> Result<Vec<String>, Error> {
             format!("refs/remotes/origin/{name}"),
             format!("refs/heads/{name}"),
         ] {
-            if git
+            let probe = git
                 .git(["rev-parse", "--verify", "-q", candidate.as_str()])
-                .run()?
-                .success()
-            {
+                .run()?;
+            check_ref_probe(&probe, "rev-parse", Some(candidate.as_str()), mode)?;
+            if probe.success() {
                 refs.push(candidate);
             }
         }
@@ -316,5 +393,76 @@ mod tests {
         assert_eq!(history_contains(&listed, 2, &commit), Some(false));
         listed.insert(commit.as_str().as_bytes());
         assert_eq!(history_contains(&listed, 2, &commit), Some(true));
+    }
+
+    #[test]
+    fn ref_probe_anchors_broken_ref_and_absent_repo_diagnostics() {
+        let make = |ended, stderr: &[u8]| Output {
+            ended,
+            stdout: Vec::new(),
+            stderr: stderr.to_vec(),
+        };
+        let trace_spoof = make(
+            Ended::Exit(128),
+            b"{\"event\":\"def_param\",\"value\":\"not a git repository\"}\nfatal: bad config\n",
+        );
+        assert!(
+            check_ref_probe(
+                &trace_spoof,
+                "rev-parse",
+                Some("refs/heads/main"),
+                DefaultRefProbe::PropagateErrors
+            )
+            .is_err()
+        );
+        let trace_broken_spoof = make(
+            Ended::Exit(1),
+            b"{\"event\":\"def_param\",\"value\":\"ignoring broken ref refs/heads/main\"}\n",
+        );
+        assert!(
+            check_ref_probe(
+                &trace_broken_spoof,
+                "rev-parse",
+                Some("refs/heads/main"),
+                DefaultRefProbe::PropagateErrors
+            )
+            .is_ok()
+        );
+        let broken_even_on_zero = make(
+            Ended::Exit(0),
+            b"warning: ignoring broken ref refs/heads/main\n",
+        );
+        assert!(
+            check_ref_probe(
+                &broken_even_on_zero,
+                "rev-parse",
+                Some("refs/heads/main"),
+                DefaultRefProbe::PropagateErrors
+            )
+            .is_err()
+        );
+        let sibling_broken = make(
+            Ended::Exit(0),
+            b"warning: ignoring broken ref refs/heads/main-backup\n",
+        );
+        assert!(
+            check_ref_probe(
+                &sibling_broken,
+                "rev-parse",
+                Some("refs/heads/main"),
+                DefaultRefProbe::PropagateErrors
+            )
+            .is_ok()
+        );
+        let absent_repo = make(Ended::Exit(128), b"fatal: not a git repository\n");
+        assert!(
+            check_ref_probe(
+                &absent_repo,
+                "rev-parse",
+                Some("refs/heads/main"),
+                DefaultRefProbe::PropagateErrors
+            )
+            .is_ok()
+        );
     }
 }

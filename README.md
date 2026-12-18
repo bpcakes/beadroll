@@ -111,16 +111,21 @@ sync first when you need the latest changes.
 
 | Task | Command |
 |---|---|
-| Find available work | `bead ready`, `bead ready EPIC --sort leverage`, `--uncontested` |
-| Take the next available issue | `bead claim --next [EPIC]`, with `--sort leverage`, `--context`, or filters (`-t`, `-l`, `--exclude-label`, `-p`, `--max-priority`) |
+| Find available work | `bead ready`, `bead ready EPIC --sort leverage`, `--uncontested`, `--include-excluded` |
+| Take the next available issue | `bead claim --next [EPIC]`, with `--sort leverage`, `--context`, or filters (`-t`, `-l`, `--label-any`, `--exclude-label`, `-p`, `--max-priority`, `--include-excluded`) |
 | Inspect an issue and its context | `bead show ID`, `bead context ID`, `bead log ID [-v]` |
 | View hierarchy, health, and blockers | `bead tree [ID]`, `bead stats [ID]`, `bead blocked [ID] [--bottlenecks]`, `bead dep tree ID` |
-| List or search issues | `bead list` (`--mine`, `--unclaimed`, `--subtree`, `--conflicted`, `--offset`, `--sort`), `bead search "query" [--snippets]` |
+| List or search issues | `bead list` (`--mine`, `--unclaimed`, `--subtree`, `--conflicted`, `--offset`, `--sort`, `-l`, `--label-any`, `--exclude-label`), `bead search "query" [--snippets]` |
+| Count matching issues | `bead count [FILTERS...] [--by FIELD]`, for example `bead count --subtree ID --all --by status` |
+| Manage exclusive dimension labels | `bead set-state ID dim=value [-r REASON]`, `bead set-state ID dim=`, `bead lint` |
 | See who is working on what | `bead claims` |
+| Find open issues referenced by merged commits | `bead landed [--since DATE] [--limit N] [--match-short]` |
 | Find inactive issues | `bead stale --days 14` |
 | Preview abandoned claims | `bead reclaim --landed --idle 7d -r "merged and inactive"` |
 | Hand back or settle conflicts | `bead release ID -r "why"`, `bead conflicts`, `bead resolve ID`, `bead close --recursive ID` |
 | Create a child task | `bead create "Title" --parent ID` |
+| File a follow-up once per live reference | `bead create "Title" --external-ref KEY --if-absent` |
+| Link and close an issue | `bead duplicate ID --of CANON`, `bead supersede OLD --with NEW` |
 | Catch up on changes | `bead sync`, `bead diff --since CURSOR`, `bead recap` |
 | Inspect the store, schema, and machines | `bead info`, `bead machines`, `bead schema --json` |
 | Read the whole tracker at once, for a program | `bead snapshot --json` |
@@ -132,6 +137,63 @@ and `bead schema --json` for machine-readable command and error schemas. Add
 `bead comments ID` and `bead dep ID` list what is recorded. To write, use
 `bead comments add ID "a note"` or `bead dep add A B` (A depends on B).
 Extra text or issue IDs without `add` are errors.
+
+For recurring reports, give each problem a stable reference. For example,
+`bead create "Repair failing build" --external-ref ci:build --if-absent`
+returns the live issue with that exact reference, leaving it unchanged.
+The check and creation share the local store lock. Settled closed and deleted
+issues free the reference for reuse, and `--if-absent` cannot be combined with
+`--status closed`. On a match, `--json` includes `"existing": true` and
+`--silent` prints just the ID. A match never triggers a push.
+
+Sync first to include other machines' work. If two machines file the same
+reference before exchanging changes, both issues survive. Subsequent
+`--if-absent` calls return the lexicographically smallest live ID.
+`bead lint` reports each other ID with the shared reference and the selected
+ID (`kind` is `duplicate_external_ref` in JSON, with `external_ref` and
+`duplicate_of`).
+
+Use `bead duplicate ID --of CANON` to close ID and record that it duplicates
+CANON. Use `bead supersede OLD --with NEW` to close OLD and record that NEW
+supersedes OLD. When a remote is configured, each command coordinates online
+(requiring a reachable remote unless `--offline`), publishes the non-blocking
+link and closure atomically, reports newly unblocked work, and uses the other
+issue's ID in the close reason unless you supply `-r REASON`. A foreign claim on the issue being closed
+requires `--force`; a claim on CANON or NEW is left intact. Closed CANON or NEW
+issues are allowed, running on an already-closed issue records the link if it is
+missing, and with `--offline` a concurrent remote takeover can leave the link
+active while replay ignores the close.
+
+Label filters (`-l` / `--label` for AND, `--label-any` for OR, and
+`--exclude-label` to skip) work across `list`, `count`, `ready`, `search`, and
+`claim --next`. Each accepts comma-separated or repeated values and supports
+`*` and `?` wildcards (for example, `--exclude-label 'waiting:*'`).
+
+`bead count` uses the same filters as `bead list` and counts every match
+before pagination. Both skip deferred, closed and deleted issues by default.
+Use `--deferred` to include deferred work or `--all` for every status. The
+command reads the local outline without loading issue bodies or comments.
+It prints a single number, or `{"count": 3}` with `--json`.
+
+Group by `status`, `label`, `type`, `priority` (P0 through P4) or `assignee`
+with `--by`. For example, `bead count -l 'waiting:*' --by label --json`
+counts each matching issue once in the total and once under **each** of its
+labels, including labels outside `waiting:*`. Group counts can therefore add
+up to more than the total.
+
+Grouped output starts with the total and lists groups in ascending key order.
+JSON adds a `groups` array of `{"key": "waiting:review", "count": 2}` objects,
+empty when nothing matches. Issues without a label or assignee group first
+under `(unlabeled)` or `(unassigned)`, with a `null` key in JSON.
+
+Use `bead set-state ID dim=value [-r REASON]` to manage exclusive `dim:value`
+labels (or `dim=` to clear the dimension): it emits `label_remove` for seen
+`dim:*` labels, `label_add` for `dim:value`, and an optional comment in one
+transaction and one publish without overwriting concurrent unrelated labels.
+Concurrent `set-state` writes to different values of the same dimension keep
+both labels on replay; `bead lint` surfaces multi-value dimension drift (scoped
+by `exclusive_dimensions` when configured in `.beadroll.json`) and, when
+`lint_closed_dimensions` is configured, dimension labels left on closed issues.
 
 `bead recap` works from any directory and reads all local trackers without
 syncing. The first recap shows the last 24 hours. Terminal output marks
@@ -173,6 +235,48 @@ default branch's own commits.
 
 Use `--actor NAME` or `BEAD_ACTOR` for an explicit identity. Verify who owns a
 task before taking it over. Claims never expire automatically.
+
+### Reviewing references in merged commits
+
+Run `bead landed` to find `open` and `in_progress` issues mentioned on the
+default branch, even when the owner claimed the issue on that branch and
+never ran bead on the feature branch.
+
+```sh
+bead landed --since 2026-10-01 --limit 20
+bead landed --match-short --json
+```
+
+The command reads the local issue outline and up to 2,000 first-parent
+commits from the local and remote-tracking refs for the default branch.
+It never fetches. It looks for full keys such as `app-zs43` or `app-zs43.1`
+(matching all keys in the tracker, ASCII case-insensitively) in first-parent
+commit subjects and bodies, including merge and squash messages; individual
+commits inside a non-squashed merged branch are not scanned separately.
+`--match-short` also recognizes a short ID followed by a hyphen and a
+description in the last component of a merged branch name, as in
+`Merge pull request #42 from team/fix/zs43-retry`,
+`Merge branch 'fix/zs43-retry'`, or
+`Merge remote-tracking branch 'origin/fix/zs43-retry'`. The ID before any
+child number must have at least four ASCII letters or digits, including at
+least one letter.
+
+Each issue appears once, with its first match walking back from the tips.
+Issues in the same commit are sorted by key. `--since` includes the given
+ISO date or timestamp (UTC by default). `--limit` caps the number of issues
+shown and defaults to 0 for all matches in the window. JSON includes
+`commits_scanned`, `history_incomplete`, `history_truncated`, `count`,
+`total`, `has_more`, and `issues` (plus `default_branch` when a local
+default branch exists), with `commit`, `commit_date`, `subject`, and
+`match_kind` (`full_key` or `branch_name`) on each issue. When a match
+resolves through a renumbered or case-colliding key, `matched_key` records
+the referenced key, and `ambiguous` is set when more than one issue could
+match. `history_incomplete` flags shallow or missing local history, and
+`history_truncated` flags when more than 2,000 first-parent commits exist
+within the requested range.
+
+A reference can mention work that remains to be done. Verify the acceptance
+criteria before using `bead close`. The report never changes an issue.
 
 ### Returning abandoned claims to the queue
 
@@ -216,7 +320,8 @@ A handoff comment by the operator leaves that work tip intact.
   machines and threads. Filters narrow any IDs you supply. JSON reports
   `dry_run`, `count`, and `issues`.
 - `--expect-owner OWNER` works with `takeover`, `reclaim`, `close`, `reopen`,
-  and `delete`. An absent or different confirmed owner fails the batch with
+  and `delete`. On `duplicate` and `supersede` it checks the issue being closed.
+  An absent or different confirmed owner fails the batch with
   `EXPECTATION_MISMATCH`, even with `--force`. Matching the owner leaves the
   usual permission checks in place. Online commands check again if the remote
   changes during the push. With `--offline`, status changes check only the
@@ -337,7 +442,7 @@ br sync --import-only
 ```
 
 Imports containing memory records (`_type: memory`) are rejected. Unimplemented
-Beads features include `count`, `epic status`, `graph`, saved queries,
+Beads features include `epic status`, `graph`, saved queries,
 templates, and external-project dependencies.
 
 ## Performance
@@ -459,6 +564,26 @@ tracked configuration and commit `.beadroll.json` on the default branch:
 ```sh
 bead init --tracked --remote NAME_OR_URL
 ```
+
+You can also add optional policy keys directly to `.beadroll.json` (and commit
+the file on the default branch so all worktrees and clones share it):
+
+- `"ready_exclude_labels"`: list of label patterns (supporting `*` and `?`,
+  for example `["waiting:*"]`) excluded by default from `ready`, `claim --next`,
+  and `prime`. Pass `--include-excluded` to override. `ready`, `prime`, and
+  `claim --next` (when no unexcluded ready work remains) visibly report how many
+  ready issues were hidden: human output notes the excluded count on stdout,
+  `prime --json` includes `ready_excluded_count` and `ready_exclude_labels`,
+  and `ready --json` / `claim --next --json` keep their array stdout contract
+  while emitting a structured `{"warning": {"code": "READY_EXCLUDED",
+  "message", "ready_excluded_count", "ready_exclude_labels", "hint"}}` document
+  on stderr whenever ready issues are hidden.
+- `"exclusive_dimensions"`: optional list of dimension names (for example
+  `["waiting", "stage"]`) that `bead lint` checks for multi-value drift on
+  active issues. When omitted, `bead lint` checks all `dim:value` namespaces
+  (excluding `scheme://...` URLs); pass `[]` to disable multi-value checks.
+- `"lint_closed_dimensions"`: list of dimension names (for example
+  `["waiting"]`) that `bead lint` flags when still present on closed issues.
 
 bead uses your checkout's Git transport settings, including credential helpers
 and SSH configuration. All environment variables are optional:

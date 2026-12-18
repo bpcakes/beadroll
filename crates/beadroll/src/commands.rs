@@ -27,6 +27,7 @@ mod publish;
 mod queries;
 mod recap;
 mod select;
+mod set_state;
 mod show;
 mod snapshot;
 mod stats;
@@ -92,17 +93,19 @@ pub(crate) use info::info;
 pub(crate) use init::{InitArgs, init};
 pub(crate) use line::{Line, Tone, counted, say_not_shown};
 pub(crate) use list::{
-    ClaimScope, ConflictedMode, FilterArgs, ListArgs, ReadyArgs, UncontestedMode, leverage_tag,
-    list, ready,
+    ClaimScope, ConflictedMode, CountBy, ExcludePolicy, FilterArgs, ListArgs, ReadyArgs,
+    UncontestedMode, count, leverage_tag, list, partition_excluded, ready,
 };
 pub(crate) use next::{ClaimNextArgs, ContextBundle, claim_next};
 pub(crate) use outcome::{Held, Notes, Outcome, Publication, Reply};
 pub(crate) use ownership::{OwnershipArgs, claim, release, takeover};
 pub(crate) use queries::{
-    BlockedArgs, BlockedView, SearchArgs, SnippetMode, blocked, lint, search, stale,
+    BlockedArgs, BlockedView, KeyMatch, SearchArgs, SnippetMode, blocked, landed, lint, search,
+    stale,
 };
 pub(crate) use recap::{Layout, RecapArgs, recap};
 pub(crate) use select::{Filters, first, row};
+pub(crate) use set_state::{SetStateArgs, set_state};
 pub(crate) use show::{CommentsView, ShowArgs, show};
 pub(crate) use snapshot::snapshot;
 pub(crate) use stats::{StatsArgs, stats};
@@ -112,7 +115,7 @@ pub(crate) use targets::{
     AnswerPolicy, AnswerTargets, IssueRef, Lookup, parse_uid_arg, parse_uid_os,
     recognized_claim_next,
 };
-pub(crate) use transition::{Transition, TransitionArgs, transition};
+pub(crate) use transition::{CloseLink, LinkKind, Transition, TransitionArgs, transition};
 pub(crate) use tree::{TreeArgs, TreeScope, tree};
 pub(crate) use update::{UpdateArgs, update};
 

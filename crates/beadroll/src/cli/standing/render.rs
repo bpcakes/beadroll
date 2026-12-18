@@ -193,6 +193,7 @@ pub(super) fn build_lines(info: &StandingLines<'_>) -> Vec<String> {
 pub(super) struct TrackerLine<'a> {
     pub(super) prefix: &'a str,
     pub(super) ready: usize,
+    pub(super) ready_excluded: usize,
     pub(super) held: &'a [Brief],
     pub(super) provisional: &'a [Brief],
     pub(super) waiting: usize,
@@ -214,12 +215,14 @@ fn append_keys(line: &mut String, issues: &[Brief]) {
 }
 
 pub(super) fn tracker_line(info: &TrackerLine<'_>) -> String {
-    let mut line = format!(
-        "Tracker {}: {} ready, {} held by you",
-        info.prefix,
-        info.ready,
-        info.held.len()
-    );
+    let mut line = format!("Tracker {}: {} ready", info.prefix, info.ready);
+    if info.ready_excluded > 0 {
+        line.push_str(&format!(
+            " ({} excluded by config; --include-excluded)",
+            info.ready_excluded
+        ));
+    }
+    line.push_str(&format!(", {} held by you", info.held.len()));
     append_keys(&mut line, info.held);
     if !info.provisional.is_empty() {
         line.push_str(&format!(

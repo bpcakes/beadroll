@@ -1,3 +1,5 @@
+mod committed;
+
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -7,42 +9,16 @@ use crate::layout;
 use beadroll_core::configuration::Configuration;
 use beadroll_core::json::{Object, Value};
 use beadroll_git::{
-    Fact, Git, IoError, Object as GitObject, ObjectKind, Output, batch_answers, exists,
-    is_local_path, normalize_remote, realpath, safe_display_remote, strip_text_bytes,
+    Fact, IoError, Object as GitObject, batch_answers, exists, is_local_path, normalize_remote,
+    realpath, safe_display_remote, strip_text_bytes,
 };
 use sha2::{Digest as _, Sha256};
 
+use self::committed::{committed_config, committed_query};
 use crate::error::Error;
 use crate::fs::{json_text, read_json_text};
 use crate::settings::{Settings, join_path, normalize_path};
 use crate::workspace::{Workspace, configured_url};
-
-const COMMITTED_REFS: [&str; 2] = ["HEAD", "refs/remotes/origin/HEAD"];
-
-fn committed_query(settings: &Settings) -> Git<'_> {
-    let input: String = COMMITTED_REFS
-        .iter()
-        .map(|r| format!("{r}:.beadroll.json\n"))
-        .collect();
-    settings
-        .git
-        .git(["cat-file", "--batch"])
-        .input(input.into_bytes())
-}
-
-fn committed_config(answer: Result<Output, beadroll_git::Error>) -> Result<Configuration, Error> {
-    let proc = answer?;
-    let out: &[u8] = if proc.success() { &proc.stdout } else { b"" };
-    let answers = batch_answers(out, COMMITTED_REFS.len());
-    for (name, answer) in COMMITTED_REFS.iter().zip(answers) {
-        if let Some(object) = answer.filter(|object| object.kind == ObjectKind::Blob) {
-            let origin = format!("{name}:.beadroll.json");
-            return Configuration::read(&object.data)
-                .map_err(|error| Error::Config(error.message(&origin)));
-        }
-    }
-    Ok(Configuration::default())
-}
 
 pub fn tracked_config_warning(ws: &Workspace) -> Result<Option<String>, Error> {
     let settings = &ws.settings;
@@ -229,7 +205,10 @@ pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
             let bytes = std::fs::read(file).map_err(|error| IoError::at(&error, file))?;
             Configuration::read(&bytes).map_err(|error| Error::Config(error.message(&shown)))?
         }
-        _ => committed_config(committed.unwrap_or_else(|| committed_query(settings).run()))?,
+        _ => committed_config(
+            settings,
+            committed.unwrap_or_else(|| committed_query(settings).run()),
+        )?,
     };
     let (origin, origin_push) = configured_url(&origin_urls?, b"origin")
         .map(|remote| (remote.url, remote.push))

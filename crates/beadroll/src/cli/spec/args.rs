@@ -5,8 +5,8 @@ use beadroll_core::query::SortOrder;
 
 use super::{ArgSpec, Nargs, flag, opt, positional};
 pub(super) use queries::{
-    BLOCKED, COMMENTS, CONTEXT, DEP, DIFF, HELP, LIST, LOG, MACHINES, PRIME, READY, RECAP, SCHEMA,
-    SEARCH, SHOW, STATS, SYNC, TREE,
+    BLOCKED, COMMENTS, CONTEXT, COUNT, DEP, DIFF, HELP, LANDED, LIST, LOG, MACHINES, PRIME, READY,
+    RECAP, SCHEMA, SEARCH, SHOW, STATS, SYNC, TREE,
 };
 
 const OFFLINE_LOCAL: ArgSpec = flag(&["--offline"], "offline")
@@ -43,10 +43,16 @@ const SORT: ArgSpec = opt(&["--sort"], "sort")
 const MAX_PRIORITY: ArgSpec = opt(&["--max-priority"], "max_priority")
     .metavar("P")
     .help("at most this priority (0 is highest; 2 means P0-P2)");
+const LABEL_ANY: ArgSpec = opt(&["--label-any"], "label_any")
+    .append()
+    .metavar("LABEL")
+    .help("only issues matching any of these labels (repeat or use commas; * and ? wildcards)");
 const EXCLUDE_LABEL: ArgSpec = opt(&["--exclude-label"], "exclude_label")
     .append()
     .metavar("LABEL")
-    .help("skip issues with any of these labels (repeat or use commas)");
+    .help("skip issues matching any of these labels (repeat or use commas; * and ? wildcards)");
+const INCLUDE_EXCLUDED: ArgSpec = flag(&["--include-excluded"], "include_excluded")
+    .help("include ready issues excluded by .beadroll.json ready_exclude_labels");
 const UNCONTESTED: ArgSpec = flag(&["--uncontested"], "uncontested")
     .help("skip epics where someone else holds an open issue");
 
@@ -126,8 +132,11 @@ pub(super) const CREATE: &[ArgSpec] = content_args!(
         .append()
         .metavar("[TYPE:]ISSUE")
         .help("issues it depends on, comma-separated (below)"),
+    flag(&["--if-absent"], "if_absent")
+        .requires("external_ref")
+        .help("return a live issue with the same --external-ref if one exists locally"),
     flag(&["--silent"], "silent")
-        .help("print only the new id")
+        .help("print only the issue id")
         .presentation(),
     BY_UID,
     OFFLINE_LOCAL,
@@ -154,6 +163,19 @@ pub(super) const UPDATE: &[ArgSpec] = content_args!(
     REMOTE_COORDINATED,
 );
 
+pub(super) const SET_STATE: &[ArgSpec] = &[
+    positional("id", Nargs::One)
+        .issue_ref()
+        .metavar("ID")
+        .help("the issue to update"),
+    positional("state", Nargs::One)
+        .metavar("DIM=VALUE")
+        .help("exclusive dimension label to set (dim:value), or DIM= to clear"),
+    REASON.help("record a comment explaining the state change"),
+    BY_UID,
+    OFFLINE_LOCAL,
+];
+
 const CLAIM_IDS: ArgSpec = positional("ids", Nargs::OneOrMore)
     .issue_ref()
     .metavar("ID")
@@ -173,8 +195,9 @@ pub(super) const CLAIM: &[ArgSpec] = &[
     opt(&["-l", "--label"], "label")
         .append()
         .requires("next")
-        .help("with --next: only issues with all these labels (repeat it or use commas)")
+        .help("with --next: only issues matching all these labels (repeat it or use commas; * and ? wildcards)")
         .signed_when_given(),
+    LABEL_ANY.requires("next").signed_when_given(),
     EXCLUDE_LABEL.requires("next").signed_when_given(),
     opt(&["-p", "--priority"], "priority")
         .requires("next")
@@ -194,6 +217,7 @@ pub(super) const CLAIM: &[ArgSpec] = &[
         .signed_when_given(),
     SORT.requires("next").signed_when_given(),
     UNCONTESTED.requires("next").signed_when_given(),
+    INCLUDE_EXCLUDED.requires("next").signed_when_given(),
     flag(&["--context"], "context")
         .help("return the full context bundle (ancestors, predecessors, dependents, git)")
         .presentation(),
@@ -258,13 +282,13 @@ pub(super) const STALE: &[ArgSpec] = &[opt(&["--days"], "days")
     .help("required minimum number of full days since the last update")];
 
 macro_rules! transition_args {
-    ($($extra:expr),* $(,)?) => {
+    ($subject:expr, $owner:expr $(, $extra:expr)* $(,)?) => {
         &[
-            IDS,
+            $subject,
             REASON.help("recorded with it: what was done, or why"),
             $($extra,)*
             flag(&["--force"], "force").help("act on an issue someone else has claimed"),
-            EXPECT_OWNER,
+            $owner,
             BY_UID,
             OFFLINE_COORDINATED,
             REMOTE_COORDINATED,
@@ -272,11 +296,45 @@ macro_rules! transition_args {
     };
 }
 
-pub(super) const TRANSITION: &[ArgSpec] = transition_args!();
+pub(super) const TRANSITION: &[ArgSpec] = transition_args!(IDS, EXPECT_OWNER);
 
 pub(super) const CLOSE: &[ArgSpec] = transition_args!(
+    IDS,
+    EXPECT_OWNER,
     flag(&["--recursive"], "recursive")
         .help("close everything beneath each ID too, children first"),
+);
+
+const CLOSING: ArgSpec = positional("id", Nargs::One)
+    .issue_ref()
+    .metavar("ID")
+    .help("the issue to close");
+
+const CLOSING_OWNER: ArgSpec =
+    EXPECT_OWNER.help("require this confirmed owner on the issue being closed");
+
+pub(super) const DUPLICATE: &[ArgSpec] = transition_args!(
+    CLOSING,
+    CLOSING_OWNER,
+    opt(&["--of"], "of")
+        .issue_ref()
+        .required_by_parser()
+        .once()
+        .no_hyphen_values()
+        .metavar("CANON")
+        .help("the canonical issue that ID duplicates"),
+);
+
+pub(super) const SUPERSEDE: &[ArgSpec] = transition_args!(
+    CLOSING.metavar("OLD"),
+    CLOSING_OWNER,
+    opt(&["--with"], "with")
+        .issue_ref()
+        .required_by_parser()
+        .once()
+        .no_hyphen_values()
+        .metavar("NEW")
+        .help("the replacement issue that supersedes OLD"),
 );
 
 pub(super) const RESOLVE: &[ArgSpec] = &[

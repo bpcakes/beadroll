@@ -60,6 +60,7 @@ pub(crate) fn attempt(event_id: u64, op: OpName, issue: u64) -> AttemptEvent {
         id: uid(event_id),
         op,
         issue: uid(issue),
+        dep: None,
     }
 }
 
