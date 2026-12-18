@@ -15,6 +15,69 @@ use crate::error::Error;
 use crate::fs::{dir_entries, is_real_directory, reject_symlink_dir};
 use crate::layout;
 
+/// Inspect a board store for recovery artifacts using no-follow metadata checks, matching the
+/// exact markers and directory boundaries enforced by `forget_board`.
+pub fn inspect_recovery_artifacts(store_dir: &Path) -> Result<Vec<String>, Error> {
+    let mut artifacts = Vec::new();
+    for marker in [
+        layout::BOARD_UNCERTAIN_PUSH,
+        layout::BOARD_PUBLICATION_DIRTY,
+    ] {
+        let path = store_dir.join(marker);
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => artifacts.push(marker.to_owned()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(IoError::at(&err, &path).into()),
+        }
+    }
+    for entry in dir_entries(store_dir)? {
+        let Some(name) = entry.file_name() else {
+            continue;
+        };
+        if name
+            .as_bytes()
+            .starts_with(layout::BOARD_REKEY_PREFIX.as_bytes())
+            && !name
+                .as_bytes()
+                .starts_with(layout::BOARD_REKEY_CLEANUP_PREFIX.as_bytes())
+        {
+            artifacts.push(name.to_string_lossy().into_owned());
+            continue;
+        }
+        let lossy = name.to_string_lossy();
+        if lossy.contains(".fork-") || lossy.contains(".torn-") {
+            artifacts.push(lossy.into_owned());
+        }
+    }
+    let events_dir = store_dir.join(layout::EVENTS);
+    match std::fs::symlink_metadata(&events_dir) {
+        Ok(_) => {
+            reject_symlink_dir(&events_dir)?;
+            for entry in dir_entries(&events_dir)? {
+                let name = entry.file_name().unwrap_or_default().to_string_lossy();
+                if name.contains(".fork-") || name.contains(".torn-") {
+                    artifacts.push(format!("events/{name}"));
+                    continue;
+                }
+                reject_symlink_dir(&entry)?;
+                if is_real_directory(&entry)? {
+                    for file in dir_entries(&entry)? {
+                        let fname = file.file_name().unwrap_or_default().to_string_lossy();
+                        if fname.contains(".fork-") || fname.contains(".torn-") {
+                            artifacts.push(format!("events/{name}/{fname}"));
+                        }
+                    }
+                }
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(IoError::at(&err, &events_dir).into()),
+    }
+    artifacts.sort();
+    artifacts.dedup();
+    Ok(artifacts)
+}
+
 pub(super) fn ensure_no_recovery_artifacts(store_dir: &Path) -> Result<(), Error> {
     let uncertain = store_dir.join(layout::BOARD_UNCERTAIN_PUSH);
     match std::fs::symlink_metadata(&uncertain) {

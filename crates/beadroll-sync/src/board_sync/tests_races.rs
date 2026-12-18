@@ -441,3 +441,66 @@ fn assert_retained_rejoin_on_mirror_bumps_epoch(
     assert_eq!(rejoined.binding.generation, prior.generation);
     assert_eq!(rejoined.binding.binding_epoch, 2);
 }
+
+#[test]
+fn pull_board_with_lock_wait_merges_when_fetch_exceeds_per_lock_budget() {
+    let dir = TestDir::new();
+    let root = dir.path();
+    let checkout = init_sha1_checkout(root);
+    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
+    let home_a = root.join("home-a");
+    let home_b = root.join("home-b");
+    let settings_a = detached_settings(&home_a, &checkout, None);
+    let settings_b = detached_settings(&home_b, &checkout, None);
+
+    let init_a = init_board(
+        Arc::clone(&settings_a),
+        default_init_req(&remote, &checkout),
+    )
+    .unwrap();
+    let join_b = join_board(
+        Arc::clone(&settings_b),
+        default_join_req(&remote, &checkout),
+    )
+    .unwrap();
+    let _ = append_line(&init_a.store, r#"{"v":2,"id":"slow-fetch-event"}"#);
+    exchange_board(
+        &init_a.store,
+        &mut NoopBoardValidator,
+        None,
+        Deadline::Never,
+    )
+    .unwrap();
+
+    // Pause inside `fetch.fetched` longer than the 40ms per-lock wait budget so a single shared
+    // pre-fetch deadline would have expired before post-fetch `ws.lock`.
+    let gate = Gate::from_path(root.join("slow-fetch-gate"));
+    let fp = gate.at("fetch.fetched");
+    let settings_b_slow = detached_settings(&home_b, &checkout, Some(&fp));
+    let store_b = BoardStore::open_alias(settings_b_slow, "company").unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let done_bg = Arc::clone(&done);
+
+    let handle = std::thread::spawn(move || {
+        let res =
+            pull_board_with_lock_wait(&store_b, &mut NoopBoardValidator, Duration::from_millis(40));
+        done_bg.store(true, Ordering::SeqCst);
+        res
+    });
+
+    gate.meet(&|| done.load(Ordering::SeqCst), || {
+        std::thread::sleep(Duration::from_millis(120));
+    })
+    .expect("pull thread missed fetch.fetched gate");
+
+    let pulled = handle.join().unwrap().unwrap();
+    assert_eq!(pulled.pulled, 1);
+    assert!(
+        !join_b
+            .store
+            .dir()
+            .join(beadroll_store::layout::BOARD_PUBLICATION_DIRTY)
+            .exists(),
+        "post-fetch ws.lock must succeed and leave no publication-dirty marker"
+    );
+}

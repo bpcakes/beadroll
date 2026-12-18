@@ -4,7 +4,7 @@ use beadroll_core::board::BOARD_KIND_CURRENT;
 use beadroll_core::code::Code;
 use beadroll_core::json::{Fields, Value};
 use beadroll_git::Deadline;
-use beadroll_store::{BoardRegistry, ForgetTarget, forget_board, leave_alias};
+use beadroll_store::{BoardRegistry, ForgetTarget, SetDefault, forget_board, leave_alias};
 use beadroll_sync::{
     BoardInitRequest, BoardJoinRequest, BoardRebindRequest, init_board, join_board, rebind_board,
 };
@@ -15,7 +15,22 @@ use super::{
 };
 use crate::commands::{Failure, Line, Reply, Tone};
 
+fn default_mark_best_effort(
+    settings: &beadroll_store::Settings,
+    alias: &str,
+    requested: Option<SetDefault>,
+) -> DefaultMark {
+    match BoardRegistry::read_and_cleanup(settings) {
+        Ok(registry) => DefaultMark::for_alias(alias, registry.default.as_deref()),
+        Err(_) => match requested {
+            Some(SetDefault::MakeDefault) => DefaultMark::Default,
+            _ => DefaultMark::NotDefault,
+        },
+    }
+}
+
 pub(crate) fn init(ctx: &BoardContext, args: InitArgs) -> Result<BoardCommandOutput, Failure> {
+    let set_default = args.set_default;
     let outcome = init_board(
         Arc::clone(&ctx.detached),
         BoardInitRequest {
@@ -28,12 +43,11 @@ pub(crate) fn init(ctx: &BoardContext, args: InitArgs) -> Result<BoardCommandOut
             kind: BOARD_KIND_CURRENT.to_owned(),
             object_format: args.object_format,
             ssh_command: args.ssh_command,
-            set_default: args.set_default,
+            set_default,
             lock_deadline: Deadline::Never,
         },
     )?;
-    let registry = BoardRegistry::read_and_cleanup(&ctx.detached)?;
-    let mark = DefaultMark::for_alias(&outcome.alias, registry.default.as_deref());
+    let mark = default_mark_best_effort(&ctx.detached, &outcome.alias, Some(set_default));
     let result = binding_fields(&outcome.alias, &outcome.binding, mark)
         .with("tip", outcome.tip.as_str())
         .into_value();
@@ -54,6 +68,7 @@ pub(crate) fn init(ctx: &BoardContext, args: InitArgs) -> Result<BoardCommandOut
 }
 
 pub(crate) fn join(ctx: &BoardContext, args: JoinArgs) -> Result<BoardCommandOutput, Failure> {
+    let set_default = args.set_default;
     let outcome = join_board(
         Arc::clone(&ctx.detached),
         BoardJoinRequest {
@@ -64,13 +79,12 @@ pub(crate) fn join(ctx: &BoardContext, args: JoinArgs) -> Result<BoardCommandOut
             ref_name: args.ref_name,
             expected_kind: BOARD_KIND_CURRENT.to_owned(),
             ssh_command: args.ssh_command,
-            set_default: args.set_default,
+            set_default,
             force: args.force,
             lock_deadline: Deadline::Never,
         },
     )?;
-    let registry = BoardRegistry::read_and_cleanup(&ctx.detached)?;
-    let mark = DefaultMark::for_alias(&outcome.alias, registry.default.as_deref());
+    let mark = default_mark_best_effort(&ctx.detached, &outcome.alias, Some(set_default));
     let warnings = string_warnings(&outcome.warnings);
     let mut fields = binding_fields(&outcome.alias, &outcome.binding, mark)
         .with("tip", outcome.tip.as_str())
@@ -116,8 +130,7 @@ pub(crate) fn rebind(ctx: &BoardContext, args: RebindArgs) -> Result<BoardComman
             lock_deadline: Deadline::Never,
         },
     )?;
-    let registry = BoardRegistry::read_and_cleanup(&ctx.detached)?;
-    let mark = DefaultMark::for_alias(&alias, registry.default.as_deref());
+    let mark = default_mark_best_effort(&ctx.detached, &alias, None);
     let result = binding_fields(&alias, &outcome.binding, mark)
         .with("tip", outcome.tip.as_str())
         .into_value();

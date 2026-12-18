@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use beadroll_git::{Cancel, Deadline, Oid, TreeEntry};
 use beadroll_store::{
@@ -193,30 +194,63 @@ pub(crate) fn recover_pending_rekey_under_transport(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug)]
+enum LockBudget {
+    Until(Deadline),
+    PerLock(Duration),
+}
+
+impl LockBudget {
+    fn deadline(self, env_deadline: Deadline) -> Deadline {
+        match self {
+            Self::Until(deadline) => deadline.min(env_deadline),
+            Self::PerLock(wait) => Deadline::after(wait).min(env_deadline),
+        }
+    }
+}
+
 pub fn pull_board<V: BoardValidator>(
     store: &BoardStore,
     validator: &mut V,
     lock_deadline: Deadline,
 ) -> Result<BoardPullOutcome<V::State>, Error> {
+    pull_board_inner(store, validator, LockBudget::Until(lock_deadline))
+}
+
+/// Pull remote board segments using a fresh per-lock wait budget on each lock acquisition
+/// (`transport.lock`, pending-rekey recovery, and post-fetch `ws.lock`), each clamped by the
+/// store `Env`'s overall deadline. This prevents slow healthy network fetches from expiring the
+/// subsequent `ws.lock` acquisition and discarding merged data.
+pub fn pull_board_with_lock_wait<V: BoardValidator>(
+    store: &BoardStore,
+    validator: &mut V,
+    lock_wait: Duration,
+) -> Result<BoardPullOutcome<V::State>, Error> {
+    pull_board_inner(store, validator, LockBudget::PerLock(lock_wait))
+}
+
+fn pull_board_inner<V: BoardValidator>(
+    store: &BoardStore,
+    validator: &mut V,
+    lock_budget: LockBudget,
+) -> Result<BoardPullOutcome<V::State>, Error> {
     let git_env = &store.workspace().settings.git;
-    let effective_deadline = lock_deadline.min(git_env.deadline());
+    let env_deadline = git_env.deadline();
     let cancel = git_env.cancellation().map(Arc::as_ref);
-    let transport_lock = store.lock_transport(effective_deadline, cancel)?;
-    recover_pending_rekey_under_transport(store, &transport_lock, effective_deadline, cancel)?;
+    let transport_lock = store.lock_transport(lock_budget.deadline(env_deadline), cancel)?;
+    recover_pending_rekey_under_transport(
+        store,
+        &transport_lock,
+        lock_budget.deadline(env_deadline),
+        cancel,
+    )?;
     let binding = transport_lock.binding().clone();
     let mut link = Link::new_board(&transport_lock, SyncDirection::PullOnly)?;
     let mut rebuild = Rebuild::Available;
     let mut acc = BoardMergeAcc::default();
     let prior_tip = link.remote_ref_tip().ok().flatten();
     loop {
-        match pull_board_once(
-            store,
-            &mut link,
-            &binding,
-            validator,
-            effective_deadline,
-            &mut acc,
-        ) {
+        match pull_board_once(store, &mut link, &binding, validator, lock_budget, &mut acc) {
             Ok((tip, uncertain, state)) => {
                 // Keep packfiles bounded on read-only machines once ws.lock is released.
                 let tip_changed = prior_tip.as_ref() != Some(&tip);
@@ -336,23 +370,20 @@ fn pull_board_once<V: BoardValidator>(
     link: &mut Link<'_>,
     binding: &BoardBinding,
     validator: &mut V,
-    effective_deadline: Deadline,
+    lock_budget: LockBudget,
     acc: &mut BoardMergeAcc,
 ) -> Result<(Oid, UncertainResolution, V::State), Error> {
     let (round_tip, listing) = fetch_and_list_round(store, link, binding, None)?;
     let tip = round_tip.into_oid();
     let reconciled = reconcile_uncertain_push(link, binding, &tip, store.dir())?;
     let uncertain = reconciled.summary();
-    let cancel = store
-        .workspace()
-        .settings
-        .git
-        .cancellation()
-        .map(Arc::as_ref);
+    let git_env = &store.workspace().settings.git;
+    let cancel = git_env.cancellation().map(Arc::as_ref);
+    let ws_deadline = lock_budget.deadline(git_env.deadline());
 
     // Declare validated state OUTSIDE ws_lock so ws_lock always drops first.
     let validated_result: Result<V::State, Error> = (|| {
-        let ws_lock = store.lock_ws(effective_deadline, cancel)?;
+        let ws_lock = store.lock_ws(ws_deadline, cancel)?;
         verify_binding_unchanged(ws_lock.binding(), binding)?;
         prune_contradicted_published_state(store.dir(), &ws_lock, ws_lock.binding(), &listing)?;
         let merge = merge_board_segments(

@@ -1,19 +1,24 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use beadroll_core::board::is_valid_board_handle;
 use beadroll_core::code::Code;
 use beadroll_core::json::{Fields, Value};
+use beadroll_git::{Cancel, Deadline};
 use beadroll_store::{
-    BoardBinding, BoardMeta, BoardRegistry, BoardRegistryLock, BoardStore, list_retained_stores,
-    validate_board_ssh_command,
+    BoardBinding, BoardMeta, BoardRegistry, BoardRegistryLock, BoardStore, ForceMode,
+    PublishedState, list_retained_stores, validate_board_ssh_command,
 };
 use beadroll_sync::SshCommandUpdate;
 
 use super::{
     BoardCommandOutput, BoardContext, ConfigArgs, DefaultMark, FieldChange, ListArgs, ListScope,
-    binding_fields, env_board_alias, resolve_alias_in, safe_remote, select_board,
+    binding_fields, env_board_alias, not_joined_alias, resolve_alias_in, safe_remote, select_board,
+    u64_value,
 };
 use crate::commands::{Failure, Line, Reply, Tone};
+
+const CONFIG_STORE_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn validate_config_inputs(args: &ConfigArgs) -> Result<(), Failure> {
     if let FieldChange::Set(handle) = &args.handle
@@ -36,20 +41,21 @@ fn resolve_optional_config_board(
     ctx: &BoardContext,
     registry: &BoardRegistry,
     board_flag: Option<&str>,
-) -> Result<Option<(String, BoardStore)>, Failure> {
+) -> Result<Option<(String, BoardBinding)>, Failure> {
     if let Some(alias) = board_flag {
         let Some(entry) = registry.boards.get(alias) else {
-            return Err(Failure::new(
-                Code::NotJoined,
-                format!("board alias {alias:?} is not joined"),
-            ));
+            return Err(not_joined_alias(alias, registry));
         };
         let store = BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation)?;
-        return Ok(Some((alias.to_owned(), store)));
+        let binding = store.read_verified_binding()?;
+        return Ok(Some((alias.to_owned(), binding)));
     }
-    let fallback = match env_board_alias(ctx)? {
-        Some(alias) => Some(alias),
-        None => registry.default.clone(),
+    // Ambient display-only lookup for machine-level `config` / `config --handle` is strictly
+    // best-effort so an unrelated broken store or bad BEAD_BOARD never fails machine config.
+    let fallback = match env_board_alias(ctx) {
+        Ok(Some(alias)) => Some(alias),
+        Ok(None) => registry.default.clone(),
+        Err(_) => return Ok(None),
     };
     let Some(alias) = fallback else {
         return Ok(None);
@@ -57,64 +63,80 @@ fn resolve_optional_config_board(
     let Some(entry) = registry.boards.get(&alias) else {
         return Ok(None);
     };
-    let store = BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation)?;
-    Ok(Some((alias, store)))
+    let Ok(store) = BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation)
+    else {
+        return Ok(None);
+    };
+    let Ok(binding) = store.read_verified_binding() else {
+        return Ok(None);
+    };
+    Ok(Some((alias, binding)))
 }
 
-fn update_board_ssh_command(
-    ctx: &BoardContext,
-    board_flag: Option<&str>,
+fn apply_ssh_command_on_store(
+    store: &BoardStore,
+    deadline: Deadline,
+    cancel: Option<&Cancel>,
     update: &SshCommandUpdate,
-) -> Result<(String, BoardBinding), Failure> {
-    let selected = select_board(ctx, board_flag)?;
-    let deadline = ctx.detached.git.deadline();
-    let cancel = ctx.detached.git.cancellation().map(Arc::as_ref);
-    let mut transport = selected.store.lock_transport(deadline, cancel)?;
-    let mut ws_lock = selected.store.lock_ws(deadline, cancel)?;
-    let mut next = ws_lock.binding().clone();
-    next.ssh_command = match update {
-        SshCommandUpdate::Keep => next.ssh_command,
+) -> Result<BoardBinding, Failure> {
+    let mut transport = store.lock_transport(deadline, cancel)?;
+    let mut ws_lock = store.lock_ws(deadline, cancel)?;
+    let target_ssh = match update {
+        SshCommandUpdate::Keep => return Ok(ws_lock.binding().clone()),
         SshCommandUpdate::Set(cmd) => Some(cmd.clone()),
         SshCommandUpdate::Clear => None,
     };
+    if ws_lock.binding().ssh_command == target_ssh {
+        return Ok(ws_lock.binding().clone());
+    }
+    let mut next = ws_lock.binding().clone();
+    next.ssh_command = target_ssh;
     next.binding_epoch = next
         .binding_epoch
         .checked_add(1)
         .ok_or_else(|| Failure::new(Code::Config, "board binding_epoch overflowed"))?;
-    ws_lock.replace_binding(&mut transport, next.clone())?;
-    Ok((selected.alias, next))
+    next.validate_serialized()?;
+    let last_sync = BoardMeta::read(store.dir()).ok().and_then(|m| m.last_sync);
+    let next_meta = BoardMeta {
+        last_sync,
+        published_state: Some(PublishedState::empty_for(&next)),
+    };
+    ws_lock.commit_rebind(&mut transport, next.clone(), &next_meta, ForceMode::Safe)?;
+    let _ = transport.clear_publication_dirty();
+    Ok(next)
 }
 
-fn apply_registry_config(ctx: &BoardContext, args: &ConfigArgs) -> Result<(), Failure> {
+fn apply_registry_and_optional_ssh(
+    ctx: &BoardContext,
+    args: &ConfigArgs,
+) -> Result<(BoardRegistry, Option<(String, BoardBinding)>), Failure> {
     let deadline = ctx.detached.git.deadline();
     let cancel = ctx.detached.git.cancellation().map(Arc::as_ref);
     let reg_lock = BoardRegistryLock::acquire(&ctx.detached, deadline, cancel)?;
     let mut registry = reg_lock.load()?;
 
+    if let Some(alias) = &args.board
+        && !registry.boards.contains_key(alias)
+    {
+        return Err(not_joined_alias(alias, &registry));
+    }
+
     match &args.handle {
         FieldChange::Keep => {}
         FieldChange::Set(handle) => match &args.board {
             Some(alias) => {
-                let Some(entry) = registry.boards.get_mut(alias) else {
-                    return Err(Failure::new(
-                        Code::NotJoined,
-                        format!("board alias {alias:?} is not joined"),
-                    ));
-                };
-                entry.handle = Some(handle.clone());
+                if let Some(entry) = registry.boards.get_mut(alias) {
+                    entry.handle = Some(handle.clone());
+                }
             }
             // Without --board: update machine default handle, ignoring BEAD_BOARD and default.
             None => registry.handle = Some(handle.clone()),
         },
         FieldChange::Clear => match &args.board {
             Some(alias) => {
-                let Some(entry) = registry.boards.get_mut(alias) else {
-                    return Err(Failure::new(
-                        Code::NotJoined,
-                        format!("board alias {alias:?} is not joined"),
-                    ));
-                };
-                entry.handle = None;
+                if let Some(entry) = registry.boards.get_mut(alias) {
+                    entry.handle = None;
+                }
             }
             None => registry.handle = None,
         },
@@ -124,50 +146,62 @@ fn apply_registry_config(ctx: &BoardContext, args: &ConfigArgs) -> Result<(), Fa
         FieldChange::Keep => {}
         FieldChange::Set(alias) => {
             if !registry.boards.contains_key(alias) {
-                return Err(Failure::new(
-                    Code::NotJoined,
-                    format!("board alias {alias:?} is not joined"),
-                ));
+                return Err(not_joined_alias(alias, &registry));
             }
             registry.default = Some(alias.clone());
         }
         FieldChange::Clear => registry.default = None,
     }
 
-    if args.ssh_command != SshCommandUpdate::Keep {
-        let _ = resolve_alias_in(ctx, &registry, args.board.as_deref())?;
-    }
-
-    reg_lock.save(&registry, &ctx.detached.failpoints)?;
-    Ok(())
-}
-
-pub(crate) fn config(ctx: &BoardContext, args: ConfigArgs) -> Result<BoardCommandOutput, Failure> {
-    validate_config_inputs(&args)?;
-    if args.handle != FieldChange::Keep || args.default != FieldChange::Keep {
-        apply_registry_config(ctx, &args)?;
-    }
-
+    // Strict lock order: registry.lock [1] -> bounded transport.lock [2] -> ws.lock [3].
+    // Commit the SSH binding change before saving registry.json so uncertain-push / store errors
+    // fail without partially mutating registry.json and against the exact locked store identity.
     let updated_binding = if args.ssh_command != SshCommandUpdate::Keep {
-        Some(update_board_ssh_command(
-            ctx,
-            args.board.as_deref(),
-            &args.ssh_command,
-        )?)
+        let alias = resolve_alias_in(ctx, &registry, args.board.as_deref())?;
+        let Some(entry) = registry.boards.get(&alias) else {
+            return Err(not_joined_alias(&alias, &registry));
+        };
+        let store = BoardStore::open(Arc::clone(&ctx.detached), &entry.dir, &entry.generation)?;
+        let store_deadline = Deadline::after(CONFIG_STORE_LOCK_TIMEOUT).min(deadline);
+        let binding =
+            apply_ssh_command_on_store(&store, store_deadline, cancel, &args.ssh_command)?;
+        Some((alias, binding))
     } else {
         None
     };
 
-    let registry = BoardRegistry::read_and_cleanup(&ctx.detached)?;
+    reg_lock.save(&registry, &ctx.detached.failpoints)?;
+    Ok((registry, updated_binding))
+}
+
+pub(crate) fn config(ctx: &BoardContext, args: ConfigArgs) -> Result<BoardCommandOutput, Failure> {
+    validate_config_inputs(&args)?;
+    let mutates_registry = args.handle != FieldChange::Keep || args.default != FieldChange::Keep;
+    let mutates_ssh = args.ssh_command != SshCommandUpdate::Keep;
+
+    let (registry, updated_binding) = if mutates_registry {
+        apply_registry_and_optional_ssh(ctx, &args)?
+    } else if mutates_ssh {
+        let selected = select_board(ctx, args.board.as_deref())?;
+        let deadline = ctx.detached.git.deadline();
+        let cancel = ctx.detached.git.cancellation().map(Arc::as_ref);
+        let binding =
+            apply_ssh_command_on_store(&selected.store, deadline, cancel, &args.ssh_command)?;
+        let registry = BoardRegistry::read_and_cleanup(&ctx.detached)?;
+        (registry, Some((selected.alias, binding)))
+    } else {
+        let registry = BoardRegistry::read_and_cleanup(&ctx.detached)?;
+        (registry, None)
+    };
+
     let board_view = match updated_binding {
         Some((alias, binding)) => {
             let board_handle = registry.boards.get(&alias).and_then(|e| e.handle.clone());
             Some((alias, board_handle, binding))
         }
         None => resolve_optional_config_board(ctx, &registry, args.board.as_deref())?.map(
-            |(alias, store)| {
+            |(alias, binding)| {
                 let board_handle = registry.boards.get(&alias).and_then(|e| e.handle.clone());
-                let binding = store.initial_binding().clone();
                 (alias, board_handle, binding)
             },
         ),
@@ -214,7 +248,7 @@ pub(crate) fn config(ctx: &BoardContext, args: ConfigArgs) -> Result<BoardComman
                     None => Value::Null,
                 },
             )
-            .with("binding_epoch", binding.binding_epoch as i64)
+            .with("binding_epoch", u64_value(binding.binding_epoch))
             .into_value();
         fields = fields.with("board", board_obj);
         lines.push(

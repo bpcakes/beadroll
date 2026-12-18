@@ -11,14 +11,15 @@ use std::time::Duration;
 
 use beadroll_core::board::BoardProjection;
 use beadroll_core::code::Code;
-use beadroll_core::json::{Fields, Value};
+use beadroll_core::id::ReplicaId;
+use beadroll_core::json::{Fields, Int, Value};
 use beadroll_git::{Deadline, ObjectFormat, display_remote_text, redact_urls_in_text};
 use beadroll_store::{
     BoardActorOptions, BoardBinding, BoardIdentity, BoardIdentityMode, BoardRegistry, BoardStore,
-    ForceMode, HarnessProbe, RegistryEntry, SetDefault, Settings, TerminalPresence,
-    derive_board_actor, load_board_projection_readonly, nearest_harness_in_env, run_ps_in_env,
+    Clock, ForceMode, HarnessProbe, RegistryEntry, SetDefault, Settings, TerminalPresence,
+    derive_board_actor, load_board_snapshot_readonly, nearest_harness_in_env, run_ps_in_env,
 };
-use beadroll_sync::{BoardStateValidator, SshCommandUpdate, pull_board};
+use beadroll_sync::{BoardStateValidator, SshCommandUpdate, pull_board_with_lock_wait};
 
 pub(crate) use admin::{init, join, leave, rebind};
 pub(crate) use config::{config, list};
@@ -27,9 +28,10 @@ pub(crate) use ops::{rekey, sync, whoami};
 pub(crate) use overview::{channels, prime};
 pub(crate) use read::read;
 
-use super::{Failure, Reply};
+use super::{ExitKind, Failure, Reply};
 
 const READ_PULL_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+const IDENTITY_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub(crate) struct BoardContext {
@@ -37,6 +39,7 @@ pub(crate) struct BoardContext {
     pub(crate) detached: Arc<Settings>,
     pub(crate) terminal: TerminalPresence,
     pub(crate) actor_flag: Option<OsString>,
+    pub(crate) parent_pid: u32,
 }
 
 #[derive(Debug)]
@@ -319,10 +322,11 @@ pub(crate) fn select_board(
 pub(crate) fn derive_identity(
     ctx: &BoardContext,
     selected: &SelectedBoard,
+    store_replica: ReplicaId,
     as_handle: Option<&OsStr>,
     mode: BoardIdentityMode,
 ) -> Result<BoardIdentity, Failure> {
-    let ppid = std::os::unix::process::parent_id();
+    let ppid = ctx.parent_pid;
     let lookup = |env: &beadroll_git::Env| nearest_harness_in_env(ppid, env, &run_ps_in_env);
     let options = BoardActorOptions {
         as_handle,
@@ -332,37 +336,54 @@ pub(crate) fn derive_identity(
         harness_probe: HarnessProbe::Allow,
         board_handle: selected.entry.handle.as_deref(),
         machine_handle: selected.machine_handle.as_deref(),
-        store_replica: selected.store.initial_binding().replica,
+        store_replica,
         explicit_project: None,
     };
+    let deadline = Deadline::after(IDENTITY_PROBE_TIMEOUT).min(ctx.detached.git.deadline());
     let identity = derive_board_actor(
         &ctx.original,
         options,
-        ctx.detached.git.deadline(),
+        deadline,
         ctx.detached.git.cancellation(),
         &lookup,
     )?;
     Ok(identity)
 }
 
+fn redact_prime_failure(alias: &str, err: beadroll_sync::Error) -> Failure {
+    let raw = Failure::from(err);
+    if raw.exit_kind() == ExitKind::Interrupted {
+        return raw;
+    }
+    let mut redacted = Failure::new(
+        raw.code,
+        format!(
+            "board {alias} could not be refreshed ({}); run `bead board doctor --board {alias}` or `bead board sync --board {alias}`",
+            raw.code.as_str()
+        ),
+    )
+    .with_hint(format!(
+        "run `bead board doctor --board {alias}` or `bead board sync --board {alias}` to inspect the error"
+    ));
+    if let Some(retryable) = raw.retryable() {
+        redacted = redacted.with_retryable(retryable);
+    }
+    redacted
+}
+
 pub(crate) fn pull_for_read(
-    ctx: &BoardContext,
     selected: &SelectedBoard,
     mode: PullMode,
     notice: PullFallbackNotice,
 ) -> Result<ReadSnapshot, Failure> {
     let mut warnings = Vec::new();
     let mut freshness = Freshness::Fresh;
-    let mut binding = selected.store.initial_binding().clone();
 
     if mode == PullMode::Online {
-        let lock_deadline =
-            Deadline::after(READ_PULL_LOCK_TIMEOUT).min(ctx.detached.git.deadline());
         let mut validator = BoardStateValidator::new();
-        match pull_board(&selected.store, &mut validator, lock_deadline) {
+        match pull_board_with_lock_wait(&selected.store, &mut validator, READ_PULL_LOCK_TIMEOUT) {
             Ok(pulled) => {
-                binding = pulled.binding;
-                if !pulled.forks.is_empty() && notice == PullFallbackNotice::Detailed {
+                if !pulled.forks.is_empty() {
                     warnings.push(Failure::new(
                         Code::JournalFork,
                         format!(
@@ -372,6 +393,12 @@ pub(crate) fn pull_for_read(
                         ),
                     ));
                 }
+                return Ok(ReadSnapshot {
+                    binding: pulled.binding,
+                    projection: pulled.state.into_board_projection(),
+                    freshness,
+                    warnings,
+                });
             }
             Err(err) => {
                 let code = err.code();
@@ -392,19 +419,32 @@ pub(crate) fn pull_for_read(
                     };
                     warnings.push(Failure::new(code, msg));
                 } else {
-                    return Err(err.into());
+                    return match notice {
+                        PullFallbackNotice::Detailed => Err(err.into()),
+                        PullFallbackNotice::Redacted => {
+                            Err(redact_prime_failure(&selected.alias, err))
+                        }
+                    };
                 }
             }
         }
     }
 
-    let projection = load_board_projection_readonly(&selected.store)?;
+    let (binding, projection) = load_board_snapshot_readonly(&selected.store)?;
     Ok(ReadSnapshot {
         binding,
         projection,
         freshness,
         warnings,
     })
+}
+
+pub(crate) fn now_ms(clock: &Clock) -> u64 {
+    u64::try_from(clock.real_ns() / 1_000_000).unwrap_or(0)
+}
+
+pub(crate) fn u64_value(value: u64) -> Value {
+    Value::Int(Int::from_u64(value))
 }
 
 pub(crate) fn safe_remote(binding: &BoardBinding) -> String {
@@ -442,14 +482,14 @@ pub(crate) fn binding_fields(
         .with("kind", binding.kind.as_str())
         .with("object_format", binding.object_format.as_str())
         .with("replica", binding.replica.as_str())
-        .with("binding_epoch", binding.binding_epoch as i64)
+        .with("binding_epoch", u64_value(binding.binding_epoch))
         .with("remote", safe_remote(binding))
         .with(
             "ssh_command",
-            match &binding.ssh_command {
-                Some(cmd) => Value::from(cmd.as_str()),
-                None => Value::Null,
-            },
+            binding
+                .ssh_command
+                .as_deref()
+                .map_or(Value::Null, Value::from),
         )
         .with("default", default_mark == DefaultMark::Default)
 }

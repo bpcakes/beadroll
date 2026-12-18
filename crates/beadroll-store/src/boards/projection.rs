@@ -1,7 +1,7 @@
 mod codec;
 mod readonly;
 
-pub use readonly::load_board_projection_readonly;
+pub use readonly::{load_board_projection_readonly, load_board_snapshot_readonly};
 
 use std::collections::BTreeMap;
 use std::fs::File;

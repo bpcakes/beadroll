@@ -3,14 +3,15 @@ use beadroll_core::json::Fields;
 use beadroll_git::Deadline;
 use beadroll_store::{BoardIdentityMode, TerminalPresence};
 use beadroll_sync::{
-    BoardPublication, BoardRekeyCompletion, BoardStateValidator, exchange_board, rekey_board,
+    BoardExchangeFailure, BoardPublication, BoardRekeyCompletion, BoardStateValidator,
+    exchange_board, rekey_board,
 };
 
 use super::{
     BoardCommandOutput, BoardContext, RekeyArgs, SyncArgs, WhoamiArgs, derive_identity,
-    select_board, string_warnings,
+    select_board, string_warnings, u64_value,
 };
-use crate::commands::{Failure, Line, Reply, Tone};
+use crate::commands::{ExitKind, Failure, Line, Reply, Tone};
 
 fn publication_name(pub_state: BoardPublication) -> &'static str {
     match pub_state {
@@ -82,8 +83,55 @@ pub(crate) fn sync(ctx: &BoardContext, args: SyncArgs) -> Result<BoardCommandOut
                 warnings,
             ))
         }
-        Err(fail) => Err(Failure::from(fail.error)),
+        Err(fail) => Err(sync_failure(&selected.alias, *fail)),
     }
+}
+
+fn sync_failure(alias: &str, fail: BoardExchangeFailure) -> Failure {
+    let mut failure = Failure::from(fail.error);
+    let mut details = Fields::new()
+        .with("alias", alias)
+        .with("publication", publication_name(fail.publication))
+        .with("pulled", fail.pulled);
+    if !fail.forks.is_empty() {
+        details = details.with("forks", fail.forks.clone());
+    }
+    if let Some(rebuilt) = &fail.rebuilt {
+        details = details.with("rebuilt", rebuilt.as_str());
+    }
+    if !fail.warnings.is_empty() {
+        details = details.with("warnings", fail.warnings.clone());
+    }
+    let suffix = match fail.publication {
+        BoardPublication::Confirmed => {
+            " (push confirmed on remote; local cleanup or acknowledgment did not complete)"
+        }
+        BoardPublication::Unknown => " (publication status unknown; uncertain-push.json saved)",
+        BoardPublication::Unconfirmed => "",
+    };
+    if !suffix.is_empty() {
+        failure.message.push_str(suffix);
+    }
+    if !fail.warnings.is_empty() {
+        failure.message.push_str("; warnings: ");
+        failure.message.push_str(&fail.warnings.join("; "));
+    }
+    if failure.exit_kind() != ExitKind::Interrupted && failure.hint().is_none() {
+        match fail.publication {
+            BoardPublication::Unknown => {
+                failure = failure.with_hint(format!(
+                    "run `bead board sync --board {alias}` to reconcile the uncertain push"
+                ));
+            }
+            BoardPublication::Confirmed => {
+                failure = failure.with_hint(format!(
+                    "the remote accepted the push; run `bead board sync --board {alias}` to finish local cleanup"
+                ));
+            }
+            BoardPublication::Unconfirmed => {}
+        }
+    }
+    failure.with_details(details.into_value())
 }
 
 pub(crate) fn rekey(ctx: &BoardContext, args: RekeyArgs) -> Result<BoardCommandOutput, Failure> {
@@ -95,7 +143,7 @@ pub(crate) fn rekey(ctx: &BoardContext, args: RekeyArgs) -> Result<BoardCommandO
         .with("workspace", outcome.binding.workspace.as_str())
         .with("old_replica", outcome.old_replica.as_str())
         .with("new_replica", outcome.new_replica.as_str())
-        .with("binding_epoch", outcome.binding.binding_epoch as i64)
+        .with("binding_epoch", u64_value(outcome.binding.binding_epoch))
         .with("completion", completion_name(outcome.completion))
         .with("reemitted", outcome.reemitted.len() as i64)
         .with("checkpoints", outcome.checkpoints.len() as i64)
@@ -143,9 +191,11 @@ pub(crate) fn rekey(ctx: &BoardContext, args: RekeyArgs) -> Result<BoardCommandO
 
 pub(crate) fn whoami(ctx: &BoardContext, args: WhoamiArgs) -> Result<BoardCommandOutput, Failure> {
     let selected = select_board(ctx, args.board.as_deref())?;
+    let replica = selected.store.read_verified_binding()?.replica;
     let identity = derive_identity(
         ctx,
         &selected,
+        replica,
         args.as_handle.as_deref(),
         BoardIdentityMode::Read,
     )?;
@@ -157,7 +207,6 @@ pub(crate) fn whoami(ctx: &BoardContext, args: WhoamiArgs) -> Result<BoardComman
         TerminalPresence::Interactive => "interactive",
         TerminalPresence::Headless => "headless",
     };
-    let replica = selected.store.initial_binding().replica;
     let mut fields = Fields::new()
         .with("board", selected.alias.as_str())
         .with("handle", identity.actor.name.as_str())

@@ -1,14 +1,14 @@
 mod ssh;
 
-use std::path::Path;
-
 use beadroll_core::board::TroubleKind;
 use beadroll_core::json::{Fields, Value};
 use beadroll_store::{
-    BoardBinding, BoardMeta, BoardStore, dir_entries, layout, load_board_projection_readonly,
+    BoardBinding, BoardMeta, BoardStore, inspect_recovery_artifacts, load_board_snapshot_readonly,
 };
 
-use super::{BoardCommandOutput, BoardContext, DoctorArgs, safe_remote, select_board};
+use super::{
+    BoardCommandOutput, BoardContext, DoctorArgs, now_ms, safe_remote, select_board, u64_value,
+};
 use crate::commands::{Failure, Line, Reply, Tone};
 
 const FUTURE_STAMP_TOLERANCE_MS: u64 = 5 * 60 * 1_000;
@@ -100,7 +100,20 @@ impl CheckEntry {
 
 pub(crate) fn doctor(ctx: &BoardContext, args: DoctorArgs) -> Result<BoardCommandOutput, Failure> {
     let selected = select_board(ctx, args.board.as_deref())?;
-    let binding = selected.store.initial_binding().clone();
+    let snapshot_result = match load_board_snapshot_readonly(&selected.store) {
+        Ok(pair) => Ok(pair),
+        Err(beadroll_store::Error::Cancelled) => {
+            return Err(beadroll_store::Error::Cancelled.into());
+        }
+        Err(err) => Err(err),
+    };
+    let binding = match &snapshot_result {
+        Ok((binding, _)) => binding.clone(),
+        Err(_) => selected
+            .store
+            .read_verified_binding()
+            .unwrap_or_else(|_| selected.store.initial_binding().clone()),
+    };
     let mut checks = Vec::new();
 
     checks.push(
@@ -122,7 +135,7 @@ pub(crate) fn doctor(ctx: &BoardContext, args: DoctorArgs) -> Result<BoardComman
                 .with("ref_name", binding.ref_name.as_str())
                 .with("object_format", binding.object_format.as_str())
                 .with("replica", binding.replica.as_str())
-                .with("binding_epoch", binding.binding_epoch as i64)
+                .with("binding_epoch", u64_value(binding.binding_epoch))
                 .with("remote", safe_remote(&binding))
                 .with(
                     "ssh_command",
@@ -136,9 +149,15 @@ pub(crate) fn doctor(ctx: &BoardContext, args: DoctorArgs) -> Result<BoardComman
     );
 
     check_meta_and_artifacts(&selected.alias, &selected.store, &binding, &mut checks);
-    check_projection_and_stamps(ctx, &selected.alias, &selected.store, &binding, &mut checks)?;
+    check_projection_and_stamps(
+        ctx,
+        &selected.alias,
+        &binding,
+        snapshot_result.map(|(_, proj)| proj),
+        &mut checks,
+    );
     ssh::check_ssh_config(ctx, &binding, &mut checks)?;
-    ssh::check_checkout_config(ctx, &binding, &mut checks)?;
+    ssh::check_checkout_config(ctx, &selected.store, &binding, &mut checks)?;
 
     let ok_count = checks
         .iter()
@@ -224,63 +243,28 @@ fn check_meta_and_artifacts(
         )),
     }
 
-    let mut artifacts = Vec::new();
-    if store.dir().join(layout::BOARD_UNCERTAIN_PUSH).exists() {
-        artifacts.push(layout::BOARD_UNCERTAIN_PUSH.to_owned());
-    }
-    if store.dir().join(layout::BOARD_PUBLICATION_DIRTY).exists() {
-        artifacts.push(layout::BOARD_PUBLICATION_DIRTY.to_owned());
-    }
-    if store.has_pending_rekey().unwrap_or(false) {
-        artifacts.push("pending .rekey-* staging directory".to_owned());
-    }
-    collect_recovery_files(store.dir(), &mut artifacts);
-    artifacts.sort();
-    artifacts.dedup();
-
-    if artifacts.is_empty() {
-        checks.push(CheckEntry::ok("artifacts", "no recovery artifacts present"));
-    } else {
-        checks.push(
-            CheckEntry::warn(
+    match inspect_recovery_artifacts(store.dir()) {
+        Ok(artifacts) if artifacts.is_empty() => {
+            checks.push(CheckEntry::ok("artifacts", "no recovery artifacts present"));
+        }
+        Ok(artifacts) => {
+            checks.push(
+                CheckEntry::warn(
+                    "artifacts",
+                    format!(
+                        "{} recovery artifact(s) present: {}",
+                        artifacts.len(),
+                        artifacts.join(", ")
+                    ),
+                )
+                .with_details(Fields::new().with("files", artifacts).into_value()),
+            );
+        }
+        Err(err) => {
+            checks.push(CheckEntry::error(
                 "artifacts",
-                format!(
-                    "{} recovery artifact(s) present: {}",
-                    artifacts.len(),
-                    artifacts.join(", ")
-                ),
-            )
-            .with_details(Fields::new().with("files", artifacts).into_value()),
-        );
-    }
-}
-
-fn collect_recovery_files(store_dir: &Path, out: &mut Vec<String>) {
-    if let Ok(entries) = dir_entries(store_dir) {
-        for entry in entries {
-            let name = entry.file_name().unwrap_or_default().to_string_lossy();
-            if name.contains(".fork-") || name.contains(".torn-") {
-                out.push(name.into_owned());
-            }
-        }
-    }
-    let events_dir = store_dir.join(layout::EVENTS);
-    let Ok(replicas) = dir_entries(&events_dir) else {
-        return;
-    };
-    for rep in replicas {
-        let rep_name = rep.file_name().unwrap_or_default().to_string_lossy();
-        if rep_name.contains(".fork-") || rep_name.contains(".torn-") {
-            out.push(format!("events/{rep_name}"));
-            continue;
-        }
-        if let Ok(files) = dir_entries(&rep) {
-            for file in files {
-                let fname = file.file_name().unwrap_or_default().to_string_lossy();
-                if fname.contains(".fork-") || fname.contains(".torn-") {
-                    out.push(format!("events/{rep_name}/{fname}"));
-                }
-            }
+                format!("failed to inspect recovery artifacts: {err}"),
+            ));
         }
     }
 }
@@ -288,21 +272,18 @@ fn collect_recovery_files(store_dir: &Path, out: &mut Vec<String>) {
 fn check_projection_and_stamps(
     ctx: &BoardContext,
     alias: &str,
-    store: &BoardStore,
     binding: &BoardBinding,
+    projection_result: Result<beadroll_core::board::BoardProjection, beadroll_store::Error>,
     checks: &mut Vec<CheckEntry>,
-) -> Result<(), Failure> {
-    let projection = match load_board_projection_readonly(store) {
+) {
+    let projection = match projection_result {
         Ok(proj) => proj,
         Err(err) => {
-            if matches!(err, beadroll_store::Error::Cancelled) {
-                return Err(err.into());
-            }
             checks.push(CheckEntry::error(
                 "projection",
                 format!("failed to load board projection: {err}"),
             ));
-            return Ok(());
+            return;
         }
     };
 
@@ -363,7 +344,6 @@ fn check_projection_and_stamps(
 
     check_diagnostics(projection.diagnostics(), checks);
     check_future_stamps(ctx, projection.ancestry().placed_ids(), checks);
-    Ok(())
 }
 
 fn check_diagnostics(
@@ -406,7 +386,7 @@ fn check_future_stamps(
     placed_ids: impl Iterator<Item = beadroll_core::id::EventId>,
     checks: &mut Vec<CheckEntry>,
 ) {
-    let now_ms = (ctx.detached.clock.real_ns() / 1_000_000) as u64;
+    let now_ms = now_ms(&ctx.detached.clock);
     let cutoff = now_ms.saturating_add(FUTURE_STAMP_TOLERANCE_MS);
     let mut future_count = 0usize;
     let mut max_skew_ms = 0u64;
@@ -431,8 +411,8 @@ fn check_future_stamps(
             .with_details(
                 Fields::new()
                     .with("count", future_count as i64)
-                    .with("max_skew_ms", max_skew_ms as i64)
-                    .with("tolerance_ms", FUTURE_STAMP_TOLERANCE_MS as i64)
+                    .with("max_skew_ms", u64_value(max_skew_ms))
+                    .with("tolerance_ms", u64_value(FUTURE_STAMP_TOLERANCE_MS))
                     .into_value(),
             ),
         );

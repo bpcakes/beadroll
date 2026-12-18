@@ -250,19 +250,33 @@ pub(super) fn read(ns: &Namespace) -> Result<ReadArgs, Failure> {
     let mut kinds = Vec::new();
     for raw in ns.texts("kind") {
         let text = utf8(raw, "--kind")?;
+        let mut saw_part = false;
         for part in text.split(',') {
             let trimmed = part.trim().to_ascii_lowercase();
-            if !trimmed.is_empty() {
-                kinds.push(trimmed);
+            if trimmed.is_empty() {
+                return Err(Failure::new(
+                    Code::Validation,
+                    "--kind must not contain empty kind names",
+                ));
             }
+            saw_part = true;
+            kinds.push(trimmed);
+        }
+        if !saw_part {
+            return Err(Failure::new(Code::Validation, "--kind must not be empty"));
         }
     }
     let limit = ns
         .int("limit")
         .map(|val| {
-            val.as_i64()
-                .and_then(|n| usize::try_from(n).ok())
-                .ok_or_else(|| Failure::new(Code::Validation, "--limit must be non-negative"))
+            let raw = val.as_i128();
+            if raw < 0 {
+                return Err(Failure::new(
+                    Code::Validation,
+                    "--limit must be non-negative",
+                ));
+            }
+            usize::try_from(raw).map_err(|_| Failure::new(Code::Validation, "--limit is too large"))
         })
         .transpose()?;
     Ok(ReadArgs {

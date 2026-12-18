@@ -9,7 +9,7 @@ use beadroll_store::{BoardIdentityMode, load_board_cursor_readonly};
 
 use super::{
     BoardCommandOutput, BoardContext, ChannelsArgs, ListScope, PrimeArgs, PullFallbackNotice,
-    derive_identity, pull_for_read, select_board,
+    derive_identity, now_ms, pull_for_read, select_board,
 };
 use crate::commands::{Failure, Line, Reply, Tone};
 
@@ -20,10 +20,11 @@ const NO_SECRETS_REMINDER: &str = "Every board channel is shared across everyone
 
 pub(crate) fn prime(ctx: &BoardContext, args: PrimeArgs) -> Result<BoardCommandOutput, Failure> {
     let selected = select_board(ctx, args.board.as_deref())?;
-    let snap = pull_for_read(ctx, &selected, args.pull, PullFallbackNotice::Redacted)?;
+    let snap = pull_for_read(&selected, args.pull, PullFallbackNotice::Redacted)?;
     let identity = derive_identity(
         ctx,
         &selected,
+        snap.binding.replica,
         args.as_handle.as_deref(),
         BoardIdentityMode::Read,
     )?;
@@ -41,7 +42,7 @@ pub(crate) fn prime(ctx: &BoardContext, args: PrimeArgs) -> Result<BoardCommandO
         }
     }
 
-    let now_ms = (ctx.detached.clock.real_ns() / 1_000_000) as u64;
+    let now_ms = now_ms(&ctx.detached.clock);
     let cursor =
         load_board_cursor_readonly(&selected.store, &snap.projection, &identity.caller, now_ms)?;
     let inbox_plan = plan_board_inbox(
@@ -125,7 +126,7 @@ pub(crate) fn channels(
     args: ChannelsArgs,
 ) -> Result<BoardCommandOutput, Failure> {
     let selected = select_board(ctx, args.board.as_deref())?;
-    let snap = pull_for_read(ctx, &selected, args.pull, PullFallbackNotice::Detailed)?;
+    let snap = pull_for_read(&selected, args.pull, PullFallbackNotice::Detailed)?;
     let mut by_channel: BTreeMap<&str, ChannelSummary> = BTreeMap::new();
 
     for (&uid, thread) in snap.projection.threads() {

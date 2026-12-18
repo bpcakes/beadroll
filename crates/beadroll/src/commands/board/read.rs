@@ -1,7 +1,5 @@
 mod list;
 
-use std::collections::BTreeSet;
-
 use beadroll_core::board::{
     BoardMessage, BoardProjection, BoardThread, IdLookupError, TargetError, TargetMatch,
     is_valid_board_channel,
@@ -22,20 +20,24 @@ use list::{ThreadListQuery, render_thread_list};
 
 pub(crate) fn read(ctx: &BoardContext, args: ReadArgs) -> Result<BoardCommandOutput, Failure> {
     let selected = select_board(ctx, args.board.as_deref())?;
+    let snap = pull_for_read(&selected, args.pull, PullFallbackNotice::Detailed)?;
     if args.as_handle.is_some() {
         let _ = derive_identity(
             ctx,
             &selected,
+            snap.binding.replica,
             args.as_handle.as_deref(),
             BoardIdentityMode::Read,
         )?;
     }
-    let snap = pull_for_read(ctx, &selected, args.pull, PullFallbackNotice::Detailed)?;
     let prefix = snap.binding.prefix.as_str();
 
     let reply = match args.target {
         ReadTarget::Thread(raw) => {
-            let uid = resolve_thread_id_or_fail(&snap.projection, prefix, &raw)?;
+            let uid = annotate_stale_not_found(
+                resolve_thread_id_or_fail(&snap.projection, prefix, &raw),
+                &snap,
+            )?;
             render_single_thread(&selected.alias, &snap, uid, args.limit)?
         }
         ReadTarget::Channel(ch) => {
@@ -56,7 +58,10 @@ pub(crate) fn read(ctx: &BoardContext, args: ReadArgs) -> Result<BoardCommandOut
                 },
             )
         }
-        ReadTarget::Auto(raw) => match resolve_auto_target(&snap.projection, prefix, &raw)? {
+        ReadTarget::Auto(raw) => match annotate_stale_not_found(
+            resolve_auto_target(&snap.projection, prefix, &raw),
+            &snap,
+        )? {
             TargetMatch::Thread(uid) => {
                 render_single_thread(&selected.alias, &snap, uid, args.limit)?
             }
@@ -83,6 +88,30 @@ pub(crate) fn read(ctx: &BoardContext, args: ReadArgs) -> Result<BoardCommandOut
         ),
     };
     Ok(BoardCommandOutput::with_warnings(reply, snap.warnings))
+}
+
+fn annotate_stale_not_found<T>(
+    result: Result<T, Failure>,
+    snap: &ReadSnapshot,
+) -> Result<T, Failure> {
+    if !snap.freshness.is_stale() {
+        return result;
+    }
+    result.map_err(|mut err| {
+        if err.code == Code::ThreadNotFound {
+            err.message
+                .push_str(" (local cache is stale; remote refresh failed)");
+            let warnings: Vec<String> = snap.warnings.iter().map(|w| w.message.clone()).collect();
+            let mut details = Fields::new().with("stale", true);
+            if !warnings.is_empty() {
+                details = details.with("warnings", warnings);
+            }
+            err = err.with_details(details.into_value()).with_hint(
+                "local cache could not be refreshed; run `bead board sync` when the remote is reachable",
+            );
+        }
+        err
+    })
 }
 
 fn resolve_auto_target(
@@ -175,21 +204,6 @@ fn ambiguous_id_failure(
     )
 }
 
-pub(super) fn thread_awaiting_handles(thread: &BoardThread) -> Vec<String> {
-    let mut handles: BTreeSet<&str> = BTreeSet::new();
-    for (handle, tags) in &thread.awaiting.explicit {
-        if !tags.is_empty() {
-            handles.insert(handle.as_str());
-        }
-    }
-    for (handle, tags) in &thread.awaiting.auto {
-        if !tags.is_empty() && !thread.awaiting.actionable_for(handle).tags.is_empty() {
-            handles.insert(handle.as_str());
-        }
-    }
-    handles.into_iter().map(str::to_owned).collect()
-}
-
 pub(super) fn thread_latest_at_ms(projection: &BoardProjection, thread: &BoardThread) -> u64 {
     let mut latest = thread.uid.millis();
     for &msg_uid in &thread.message_order {
@@ -221,7 +235,7 @@ fn render_single_thread(
     let awaiting = if root_retracted {
         Vec::new()
     } else {
-        thread_awaiting_handles(thread)
+        thread.awaiting.actionable_handles()
     };
     let total_messages = thread.message_order.len();
     let shown_uids: &[EventId] = match limit {

@@ -39,11 +39,13 @@ pub use leave::{
     list_retained_stores,
 };
 pub use meta::{BoardMeta, PublishedPin, PublishedState, SegmentDigest, UncertainPush};
+pub use preflight::inspect_recovery_artifacts;
 pub use projection::{
     LoadedBoardProjection, board_projection_path, board_segment_files,
     load_board_projection_locked, load_board_projection_locked_into,
     load_board_projection_locked_report, load_board_projection_locked_with_journal,
-    load_board_projection_readonly, read_board_replica_segments_with_repair_nofollow,
+    load_board_projection_readonly, load_board_snapshot_readonly,
+    read_board_replica_segments_with_repair_nofollow,
     read_board_replica_segments_with_repair_nofollow_into,
     read_board_segments_with_repair_nofollow, read_board_segments_with_repair_nofollow_into,
 };
@@ -358,7 +360,7 @@ impl BoardStore {
         has_pending_rekey_in_dir(self.dir())
     }
 
-    pub(super) fn read_verified_binding(&self) -> Result<BoardBinding, Error> {
+    pub fn read_verified_binding(&self) -> Result<BoardBinding, Error> {
         load_verified_binding(
             &self.workspace.dir,
             &self.dir_name,

@@ -1,3 +1,5 @@
+mod edge_cases;
+
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

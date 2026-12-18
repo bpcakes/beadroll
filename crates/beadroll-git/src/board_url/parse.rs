@@ -168,7 +168,7 @@ fn validate_scp_host(host: &str) -> Result<(), EndpointError> {
     Ok(())
 }
 
-fn split_scp(text: &str) -> Option<(&str, &str)> {
+pub(super) fn split_scp(text: &str) -> Option<(&str, &str)> {
     let bytes = text.as_bytes();
     let mut in_brackets = false;
     for (idx, &b) in bytes.iter().enumerate() {

@@ -7,9 +7,9 @@ use beadroll_core::id::ReplicaId;
 use beadroll_git::IoError;
 use rustix::fs::AtFlags;
 
-use super::super::BoardStore;
 use super::super::io::open_existing_dir_nofollow;
 use super::super::rekey::rekey_stage_dir_name;
+use super::super::{BoardBinding, BoardStore};
 use super::{pin_board_events, replay_segments_into, try_read_cache};
 use crate::error::Error;
 
@@ -46,12 +46,11 @@ fn read_snapshot_once(store: &BoardStore) -> Result<BoardProjection, Error> {
     Ok(projection)
 }
 
-/// Load a board projection strictly read-only: uses a validated `board-projection` snapshot cache
-/// when current, otherwise replays segments in memory without ever writing to disk. Verifies
-/// binding epoch and absence of an active committed `.rekey-<replica>` around snapshot acquisition
-/// with bounded, cancellable backoff so live rekeys or concurrent segment unlinks settle cleanly
-/// without exposing duplicate half-promoted state.
-pub fn load_board_projection_readonly(store: &BoardStore) -> Result<BoardProjection, Error> {
+/// Load a board projection strictly read-only together with the exact verified `BoardBinding`
+/// observed consistently across the snapshot load.
+pub fn load_board_snapshot_readonly(
+    store: &BoardStore,
+) -> Result<(BoardBinding, BoardProjection), Error> {
     let ws = store.workspace();
     let max_attempts = READONLY_RETRY_DELAYS_MS.len() + 1;
     let mut last_saw_unfinished_rekey = false;
@@ -81,7 +80,7 @@ pub fn load_board_projection_readonly(store: &BoardStore) -> Result<BoardProject
         match snapshot {
             Ok(projection) if !binding_changed && !rekey_after => {
                 ws.settings.git.check()?;
-                return Ok(projection);
+                return Ok((after, projection));
             }
             Ok(_) => {}
             Err(err) if is_not_found_error(&err) => {
@@ -107,4 +106,13 @@ pub fn load_board_projection_readonly(store: &BoardStore) -> Result<BoardProject
         "board {} changed binding epoch during read-only projection load; retry",
         store.dir().display()
     )))
+}
+
+/// Load a board projection strictly read-only: uses a validated `board-projection` snapshot cache
+/// when current, otherwise replays segments in memory without ever writing to disk. Verifies
+/// binding epoch and absence of an active committed `.rekey-<replica>` around snapshot acquisition
+/// with bounded, cancellable backoff so live rekeys or concurrent segment unlinks settle cleanly
+/// without exposing duplicate half-promoted state.
+pub fn load_board_projection_readonly(store: &BoardStore) -> Result<BoardProjection, Error> {
+    load_board_snapshot_readonly(store).map(|(_, projection)| projection)
 }

@@ -2,7 +2,7 @@ use beadroll_core::board::{BoardProjection, BoardThread, ThreadStatus};
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
 
-use super::{thread_awaiting_handles, thread_latest_at_ms};
+use super::thread_latest_at_ms;
 use crate::cli::visible_multiline;
 use crate::commands::board::{ListScope, ReadSnapshot};
 use crate::commands::{Line, Reply, Tone};
@@ -112,7 +112,7 @@ fn push_thread_summary(
     let awaiting = if root_retracted {
         Vec::new()
     } else {
-        thread_awaiting_handles(thread)
+        thread.awaiting.actionable_handles()
     };
 
     let mut row = Fields::new()

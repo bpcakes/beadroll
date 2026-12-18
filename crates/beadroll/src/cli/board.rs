@@ -66,11 +66,13 @@ pub(crate) fn run(
         };
     };
 
+    ns.validate_bounds()?;
     let ctx = BoardContext {
         original: prepared.original,
         detached: prepared.detached,
         terminal: prepared.terminal,
         actor_flag: globals.actor,
+        parent_pid: std::os::unix::process::parent_id(),
     };
     let output = match cmd {
         BoardCommand::Init => board::init(&ctx, args::init(ns)?)?,
