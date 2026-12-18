@@ -1,5 +1,6 @@
 mod activity;
 mod args;
+pub(crate) mod board;
 mod bundle;
 mod claims;
 mod comments;
@@ -81,7 +82,7 @@ pub(crate) use dep::dep;
 pub(crate) use diff::{DiffArgs, SyncBefore, diff};
 pub(crate) use export::export;
 pub(crate) use failure::{
-    Failure, Retryability, UnresolvedKind, issue_not_found, issue_not_found_in,
+    ExitKind, Failure, Retryability, UnresolvedKind, issue_not_found, issue_not_found_in,
 };
 pub(crate) use fields::{
     BRIEF_FIELDS, CONTEXT_FIELDS, DETAIL_FIELDS, ProjectTarget, ProjectionSpec, ProjectionVariant,
@@ -97,7 +98,9 @@ pub(crate) use list::{
     UncontestedMode, count, leverage_tag, list, partition_excluded, ready,
 };
 pub(crate) use next::{ClaimNextArgs, ContextBundle, claim_next};
-pub(crate) use outcome::{Held, Notes, Outcome, Publication, Reply};
+pub(crate) use outcome::{
+    Held, Notes, Outcome, Publication, Reply, StreamSink, StreamWrite, Streamed,
+};
 pub(crate) use ownership::{OwnershipArgs, claim, release, takeover};
 pub(crate) use queries::{
     BlockedArgs, BlockedView, KeyMatch, SearchArgs, SnippetMode, blocked, landed, lint, search,

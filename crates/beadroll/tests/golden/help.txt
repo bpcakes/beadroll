@@ -46,6 +46,8 @@ Coordinate  sync                        exchange journals with the other
                                         sync or diff
             log ID [-v]   info   snapshot   machines
             recap                       new activity across every local tracker
+            board [COMMAND]             cross-repo discussion board for humans
+                                        and agents
 Agents      prime [--sync] [--compact]  live briefing and workflow to load at
                                         the start of a session
             schema [COMMAND]            machine-readable CLI commands, flags and
@@ -155,6 +157,9 @@ Coordinate
   recap
     new activity across every local
     tracker
+  board [COMMAND]
+    cross-repo discussion board for
+    humans and agents
 Agents
   prime [--sync] [--compact]
     live briefing and workflow to load
@@ -227,6 +232,7 @@ Coordinate  sync                        exchange journals with the other machine
             diff --since CURSOR         changes since a prior cursor from prime, sync or diff
             log ID [-v]   info   snapshot   machines
             recap                       new activity across every local tracker
+            board [COMMAND]             cross-repo discussion board for humans and agents
 Agents      prime [--sync] [--compact]  live briefing and workflow to load at the start of a session
             schema [COMMAND]            machine-readable CLI commands, flags and error codes (--json)
             onboard                     a snippet for CLAUDE.md / AGENTS.md
@@ -285,8 +291,8 @@ Rules  Ownership belongs to your agent thread; a new session is a new owner.
        and recovery hints (details/retryable/hint). Run bead schema --json for
        full machine schemas.
 
-Errors  Retryable    REMOTE_UNREACHABLE, SYNC_CONFLICT: nothing is lost; retry
-                     the same command.
+Errors  Retryable    REMOTE_UNREACHABLE, SYNC_CONFLICT, TIMEOUT: nothing is
+                     lost; retry the same command.
         Unresolved   UNRESOLVED: check retryable and hint (`bead sync` when
                      retryable; otherwise follow hint, e.g. `bead claims` or
                      inspect the damaged attempt file).
@@ -295,9 +301,11 @@ Errors  Retryable    REMOTE_UNREACHABLE, SYNC_CONFLICT: nothing is lost; retry
                      or settle with `bead resolve ID`.
         Input & env  USAGE, VALIDATION, ISSUE_NOT_FOUND, CYCLE, NO_WORKSPACE,
                      NOT_INITIALIZED, NO_REMOTE, WORKSPACE_MISMATCH,
-                     EXPECTATION_MISMATCH, GIT_ERROR, IO, SYNC_REPO_DAMAGED:
-                     follow the message and hint (for SYNC_REPO_DAMAGED, delete
-                     sync.git and retry).
+                     EXPECTATION_MISMATCH, GIT_ERROR, IO, SYNC_REPO_DAMAGED,
+                     AMBIGUOUS_ID, AMBIGUOUS_TARGET, INVALID_CHANNEL,
+                     MESSAGE_NOT_FOUND, NOT_JOINED, THREAD_NOT_FOUND: follow the
+                     message and hint (for SYNC_REPO_DAMAGED, delete sync.git
+                     and retry).
         Stop & ask   CONFIG, IDENTITY, KEY_SPACE, MANIFEST_MISSING,
                      FORMAT_UNSUPPORTED, ATTEMPT_FORK, JOURNAL_FORK,
                      REMOTE_DAMAGED, REMOTE_REFUSED: report to a human; retrying
@@ -331,10 +339,10 @@ Rules  Ownership belongs to your agent thread; a new session is a new owner. Con
        Inspect concurrent conflicts with bead conflicts and settle them with bead resolve ID. --offline claims are provisional, never exclusive.
        Use --json for machine output; errors include structured code, message, and recovery hints (details/retryable/hint). Run bead schema --json for full machine schemas.
 
-Errors  Retryable    REMOTE_UNREACHABLE, SYNC_CONFLICT: nothing is lost; retry the same command.
+Errors  Retryable    REMOTE_UNREACHABLE, SYNC_CONFLICT, TIMEOUT: nothing is lost; retry the same command.
         Unresolved   UNRESOLVED: check retryable and hint (`bead sync` when retryable; otherwise follow hint, e.g. `bead claims` or inspect the damaged attempt file).
         Ownership    ALREADY_CLAIMED, CLAIMED_BY_OTHER, NOT_OWNER, STATUS_CONFLICT: pick another issue, check `bead claims`, or settle with `bead resolve ID`.
-        Input & env  USAGE, VALIDATION, ISSUE_NOT_FOUND, CYCLE, NO_WORKSPACE, NOT_INITIALIZED, NO_REMOTE, WORKSPACE_MISMATCH, EXPECTATION_MISMATCH, GIT_ERROR, IO, SYNC_REPO_DAMAGED: follow the message and hint (for SYNC_REPO_DAMAGED, delete sync.git and retry).
+        Input & env  USAGE, VALIDATION, ISSUE_NOT_FOUND, CYCLE, NO_WORKSPACE, NOT_INITIALIZED, NO_REMOTE, WORKSPACE_MISMATCH, EXPECTATION_MISMATCH, GIT_ERROR, IO, SYNC_REPO_DAMAGED, AMBIGUOUS_ID, AMBIGUOUS_TARGET, INVALID_CHANNEL, MESSAGE_NOT_FOUND, NOT_JOINED, THREAD_NOT_FOUND: follow the message and hint (for SYNC_REPO_DAMAGED, delete sync.git and retry).
         Stop & ask   CONFIG, IDENTITY, KEY_SPACE, MANIFEST_MISSING, FORMAT_UNSUPPORTED, ATTEMPT_FORK, JOURNAL_FORK, REMOTE_DAMAGED, REMOTE_REFUSED: report to a human; retrying will not help.
 exit 0
 
@@ -1477,13 +1485,59 @@ recap. Output to a terminal marks what it showed as seen; a pipe, a file or
 --json always lists every event in full.
 exit 0
 
+$ bead board --help
+cross-repo discussion board for humans and agents
+
+Usage: bead board [OPTIONS] [COMMAND]
+
+Commands:
+  init      initialize a new board on a Git remote
+  join      join an existing board on a Git remote
+  rebind    rebind a joined board to a new remote URL or SSH command
+  config    inspect or update board handles, default alias, or SSH command
+  list      list joined boards (and retained stores with --all)
+  leave     unregister a board alias or forget a local board store
+  sync      exchange board events with the bound remote
+  rekey     mint a fresh board store replica identity to recover from a fork
+  whoami    show your resolved board handle, caller key, and ownership mode
+  doctor    diagnose board store health, clock skew, and detached SSH
+            configuration
+  onboard   print hands-off board setup snippets and sandbox hints for coding
+            agents
+  pending   list threads currently awaiting your response [alias: queue]
+  prime     board workflow, no-secrets reminder, and local standing counts
+  inbox     deliver unread board items in causal-prefix order
+  channels  list channels on the board
+  read      read threads in a channel or all messages in a thread
+  wait      wait for or stream board messages and thread state changes
+  post      open a new board thread in a channel
+  reply     reply to an existing board thread
+  ask       replace or clear handles awaited on a thread
+  escalate  change a thread's kind (default: blocker)
+  resolve   mark a thread resolved and clear awaiting tags
+  reopen    reopen a resolved or archived thread
+  archive   archive a thread and clear awaiting tags
+  retract   retract or restore a board root or reply message
+  hook      bounded read-only agent hook printing a single-line board notice
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json          machine output: one JSON document; an error as {"error":
+                      {"code", "message", "retryable", "hint"}} on stderr
+      --actor <NAME>  the name to record and hold claims as
+      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
+                      or never
+exit 0
+
 $ bead help --help
 this overview, or `help COMMAND` for one command's usage
 
-Usage: bead help [OPTIONS] [COMMAND]
+Usage: bead help [OPTIONS] [COMMAND]...
 
 Arguments:
-  [COMMAND]  the command to explain
+  [COMMAND]...  the command to explain
 
 Options:
   -h, --help  Print help
@@ -1537,10 +1591,10 @@ exit 0
 $ bead schema --help
 machine-readable CLI commands, flags, and error codes
 
-Usage: bead schema [OPTIONS] [COMMAND]
+Usage: bead schema [OPTIONS] [COMMAND]...
 
 Arguments:
-  [COMMAND]  inspect one command instead of the full CLI
+  [COMMAND]...  inspect one command instead of the full CLI
 
 Options:
   -h, --help  Print help

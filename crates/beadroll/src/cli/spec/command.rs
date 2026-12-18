@@ -1,3 +1,13 @@
+use std::ffi::OsString;
+
+use super::CommandSpec;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BareAction {
+    Run,
+    ShowHelp,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Required {
     No,
@@ -9,8 +19,42 @@ pub(crate) enum Required {
 pub(crate) enum CommandId {
     Workspace(WorkspaceCommand),
     Free(FreeCommand),
+    Board,
+    BoardSub(BoardCommand),
     Recap,
     Schema,
+    #[cfg(test)]
+    Test(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BoardCommand {
+    Init,
+    Join,
+    Rebind,
+    Config,
+    List,
+    Leave,
+    Sync,
+    Rekey,
+    Whoami,
+    Doctor,
+    Onboard,
+    Pending,
+    Prime,
+    Inbox,
+    Channels,
+    Read,
+    Wait,
+    Post,
+    Reply,
+    Ask,
+    Escalate,
+    Resolve,
+    Reopen,
+    Archive,
+    Retract,
+    Hook,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,8 +150,125 @@ impl CommandId {
             Self::Free(FreeCommand::Help) => "help",
             Self::Free(FreeCommand::Prime) => "prime",
             Self::Free(FreeCommand::Onboard) => "onboard",
+            Self::Board => "board",
+            Self::BoardSub(BoardCommand::Init) => "init",
+            Self::BoardSub(BoardCommand::Join) => "join",
+            Self::BoardSub(BoardCommand::Rebind) => "rebind",
+            Self::BoardSub(BoardCommand::Config) => "config",
+            Self::BoardSub(BoardCommand::List) => "list",
+            Self::BoardSub(BoardCommand::Leave) => "leave",
+            Self::BoardSub(BoardCommand::Sync) => "sync",
+            Self::BoardSub(BoardCommand::Rekey) => "rekey",
+            Self::BoardSub(BoardCommand::Whoami) => "whoami",
+            Self::BoardSub(BoardCommand::Doctor) => "doctor",
+            Self::BoardSub(BoardCommand::Onboard) => "onboard",
+            Self::BoardSub(BoardCommand::Pending) => "pending",
+            Self::BoardSub(BoardCommand::Prime) => "prime",
+            Self::BoardSub(BoardCommand::Inbox) => "inbox",
+            Self::BoardSub(BoardCommand::Channels) => "channels",
+            Self::BoardSub(BoardCommand::Read) => "read",
+            Self::BoardSub(BoardCommand::Wait) => "wait",
+            Self::BoardSub(BoardCommand::Post) => "post",
+            Self::BoardSub(BoardCommand::Reply) => "reply",
+            Self::BoardSub(BoardCommand::Ask) => "ask",
+            Self::BoardSub(BoardCommand::Escalate) => "escalate",
+            Self::BoardSub(BoardCommand::Resolve) => "resolve",
+            Self::BoardSub(BoardCommand::Reopen) => "reopen",
+            Self::BoardSub(BoardCommand::Archive) => "archive",
+            Self::BoardSub(BoardCommand::Retract) => "retract",
+            Self::BoardSub(BoardCommand::Hook) => "hook",
             Self::Recap => "recap",
             Self::Schema => "schema",
+            #[cfg(test)]
+            Self::Test(name) => name,
         }
+    }
+}
+
+pub(crate) fn find_in(
+    commands: &'static [CommandSpec],
+    name: &str,
+) -> Option<&'static CommandSpec> {
+    commands.iter().find(|c| c.matches_name(name))
+}
+
+#[cfg(test)]
+pub(crate) fn find(name: &str) -> Option<&'static CommandSpec> {
+    find_in(&super::COMMANDS, name)
+}
+
+pub(crate) fn find_path_in(
+    mut commands: &'static [CommandSpec],
+    tokens: &[&str],
+) -> Option<Vec<&'static CommandSpec>> {
+    if tokens.is_empty() {
+        return None;
+    }
+    let mut path = Vec::with_capacity(tokens.len());
+    for &token in tokens {
+        let found = find_in(commands, token)?;
+        path.push(found);
+        commands = found.subcommands;
+    }
+    Some(path)
+}
+
+pub(crate) fn join_path(path: &[&CommandSpec]) -> String {
+    let mut out = String::new();
+    for (index, spec) in path.iter().enumerate() {
+        if index > 0 {
+            out.push(' ');
+        }
+        out.push_str(spec.id.as_str());
+    }
+    out
+}
+
+pub(crate) enum TokenLookup {
+    Empty,
+    Found(Vec<&'static CommandSpec>),
+    Unknown(Vec<u8>),
+}
+
+/// Resolve CLI command-name tokens for `bead help` and `bead schema`.
+/// Accepts empty, single-token (`"list"`), space-separated single-token (`"board pending"`),
+/// or multi-token (`["board", "pending"]`) queries, matching both canonical names and aliases.
+pub(crate) fn resolve_command_tokens_in(
+    commands: &'static [CommandSpec],
+    raw: &[OsString],
+) -> TokenLookup {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    if raw.is_empty() || (raw.len() == 1 && raw[0].is_empty()) {
+        return TokenLookup::Empty;
+    }
+    let mut joined_bytes = Vec::new();
+    for (index, item) in raw.iter().enumerate() {
+        if index > 0 {
+            joined_bytes.push(b' ');
+        }
+        joined_bytes.extend_from_slice(item.as_bytes());
+    }
+    let parts: Option<Vec<&str>> = if raw.len() == 1 {
+        raw[0].to_str().and_then(|text| {
+            if text.contains(|c: char| c.is_whitespace() && c != ' ')
+                || text.starts_with(' ')
+                || text.ends_with(' ')
+            {
+                return None;
+            }
+            Some(text.split(' ').collect())
+        })
+    } else {
+        raw.iter()
+            .map(|item| item.to_str())
+            .collect::<Option<Vec<&str>>>()
+    };
+    let Some(parts) = parts.filter(|p| !p.is_empty() && p.iter().all(|s| !s.is_empty())) else {
+        return TokenLookup::Unknown(joined_bytes);
+    };
+    match find_path_in(commands, &parts) {
+        Some(path) => TokenLookup::Found(path),
+        None => TokenLookup::Unknown(joined_bytes),
     }
 }

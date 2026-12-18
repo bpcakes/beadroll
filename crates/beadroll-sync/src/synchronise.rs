@@ -5,7 +5,7 @@ use beadroll_core::json::{self, Format, Value};
 use beadroll_core::recap::encode_cursor;
 use beadroll_core::text::shell_quote;
 use beadroll_store::{
-    Endpoint, Failpoints, FileMode, Fired, PublicationState, RemoteSource, Workspace, claim_files,
+    Endpoint, FileMode, Fired, PublicationState, RemoteSource, Settings, Workspace, claim_files,
     layout, moved_workspaces, pending_files, segment_files, workspaces_named, write_atomic,
 };
 
@@ -40,15 +40,12 @@ pub const ROUNDS: u32 = 24;
 
 const LONGEST_PAUSE: f64 = 2.0;
 
-pub(crate) fn pause(attempt: u32, failpoints: &Failpoints) {
-    if attempt >= ROUNDS {
-        return;
-    }
-    if failpoints.hit("backoff") == Some(Fired::Skip) {
-        return;
+pub(crate) fn pause(attempt: u32, settings: &Settings) -> Result<(), Error> {
+    if attempt >= ROUNDS || settings.failpoints.hit("backoff") == Some(Fired::Skip) {
+        return Ok(());
     }
     let seconds = fastrand::f64() * longest_pause(attempt);
-    std::thread::sleep(Duration::from_secs_f64(seconds));
+    Ok(settings.git.sleep_for(Duration::from_secs_f64(seconds))?)
 }
 
 fn longest_pause(attempt: u32) -> f64 {
@@ -168,8 +165,8 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
             Ok(Outcome::Contended(state)) => {
                 remedies.after_exchange();
                 facts.keep_for_retry(ws, &mut baseline, attempt, ROUNDS, Some(state));
-                if attempt < ROUNDS {
-                    pause(attempt, &ws.settings.failpoints);
+                if let Err(error) = pause(attempt, &ws.settings) {
+                    return fail(error, progress, failure_kind, &facts);
                 }
             }
             Err(error) => match remedies.after_error(&error) {
@@ -240,7 +237,7 @@ fn finish_exchange(
         pulled,
         attempts,
         published,
-        facts,
+        mut facts,
     } = done;
     ws.settings.failpoints.hit("sync.after-round");
     let mut values = Vec::new();
@@ -248,7 +245,7 @@ fn finish_exchange(
         values.push(("name", Value::from(name.to_string_lossy().into_owned())));
     }
     values.push(("published", Value::from(published.counts)));
-    ws.note_sync(remote, &values);
+    ws.record_sync_meta(link.sync_meta(), &values);
     ws.set_wrote(PublicationState::Published);
     if sync_report == SyncReport::Skip {
         return ExchangeResult {
@@ -258,6 +255,15 @@ fn finish_exchange(
             failure_kind: SyncFailureKind::BeforeMerge,
             side_effects: SyncSideEffects::default(),
         };
+    }
+    if let Some(error) = published.interrupted {
+        facts.record_state_opt(baseline, Some(published.state));
+        return ExchangeResult::err(
+            error,
+            MergeProgress::Merged,
+            SyncFailureKind::AfterPublish,
+            facts.side_effects(MergeProgress::Merged),
+        );
     }
     let state = published.state.state();
     ExchangeResult {
@@ -321,6 +327,7 @@ fn adopt_published(
 ) -> Result<Option<Workspace>, Error> {
     let Error::WorkspaceMismatch {
         found: Value::Str(found),
+        adopt_eligible: true,
         ..
     } = error
     else {

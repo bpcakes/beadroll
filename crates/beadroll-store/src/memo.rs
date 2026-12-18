@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 use beadroll_core::text::{is_ascii_digits, newlines, parse_ascii_integer};
 use beadroll_git::{IoError, Oid};
 
+use crate::boards::{BoardTransportLock, StagedBoardDir};
 use crate::error::Error;
-use crate::fs::{read_keyed, write_cache_whole};
+use crate::failpoint::Failpoints;
+use crate::fs::{read_keyed, read_keyed_regular, write_cache_whole};
 use crate::layout;
 use crate::workspace::Workspace;
 
@@ -59,6 +61,10 @@ impl FileKey {
     }
 
     pub(crate) fn len(&self) -> u64 {
+        self.len
+    }
+
+    pub fn byte_len(&self) -> u64 {
         self.len
     }
 
@@ -157,7 +163,7 @@ impl Memo {
     }
 
     fn load_of(ws: &Workspace, wanted: &dyn Fn(&str) -> bool, partial: MemoRead) -> Memo {
-        let (data, key) = read_keyed(&memo_path(ws)).unwrap_or_default();
+        let (data, key) = read_keyed_regular(&memo_path(ws)).unwrap_or_default();
         let mut files = parse(&data, wanted).unwrap_or_default();
         settled(&mut files, key.map(|memo| memo.written()));
         Memo {
@@ -218,14 +224,34 @@ impl Memo {
     }
 
     pub fn save(&mut self, ws: &Workspace) {
-        if !self.changed
-            || self.partial == MemoRead::Partial
-            || !ws.dir.join(layout::SYNC_GIT).is_dir()
-        {
+        if ws.is_board() {
             return;
         }
-        let failpoints = &ws.settings.failpoints;
-        if write_cache_whole(&memo_path(ws), &self.render(), failpoints).is_ok() {
+        self.save_in_sync_git(&ws.dir.join(layout::SYNC_GIT), &ws.settings.failpoints);
+    }
+
+    pub fn save_board(&mut self, transport: &BoardTransportLock<'_>) {
+        self.save_in_sync_git(
+            &transport.store().sync_git_dir(),
+            &transport.store().workspace().settings.failpoints,
+        );
+    }
+
+    pub fn save_staged(&mut self, staged: &StagedBoardDir, failpoints: &Failpoints) {
+        self.save_in_sync_git(&staged.sync_git_dir(), failpoints);
+    }
+
+    fn save_in_sync_git(&mut self, sync_git: &Path, failpoints: &Failpoints) {
+        if !self.changed || self.partial == MemoRead::Partial || !sync_git.is_dir() {
+            return;
+        }
+        if write_cache_whole(
+            &sync_git.join(layout::JOURNAL_MEMO),
+            &self.render(),
+            failpoints,
+        )
+        .is_ok()
+        {
             self.changed = false;
         }
     }

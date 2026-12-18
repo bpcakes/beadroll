@@ -16,6 +16,25 @@ static LOCAL_DAMAGE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     .ok()
 });
 
+static BOARD_EXTRA_LOCAL_DAMAGE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"hash mismatch [0-9a-f]{40,64}|",
+        r"trying to write ref .* with nonexistent object [0-9a-f]{40,64}|",
+        r"bad object refs/beads/(?:remote\b|fetch/\S+)|",
+        r"unable to resolve reference 'refs/beads/|reference broken",
+    ))
+    .ok()
+});
+
+static BOARD_FORMAT_MISMATCH: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)mismatched algorithms|mismatched object format|unknown object format|",
+        r"unsupported object format|incompatible object format|",
+        r"does not support this repository's (?:object format|hash algorithm)",
+    ))
+    .ok()
+});
+
 static REMOTE_LACKS: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(concat!(
         r"not our ref|bad (?:tree |blob |commit )?object|unable to read [0-9a-f]{40}|",
@@ -50,6 +69,14 @@ fn local_lines(said: &str) -> impl Iterator<Item = &str> {
 
 pub fn local_damage(said: &str) -> bool {
     local_lines(said).any(|line| search(&LOCAL_DAMAGE, line))
+}
+
+pub fn board_local_damage(said: &str) -> bool {
+    local_damage(said) || local_lines(said).any(|line| search(&BOARD_EXTRA_LOCAL_DAMAGE, line))
+}
+
+pub fn board_object_format_mismatch(said: &str) -> bool {
+    local_lines(said).any(|line| search(&BOARD_FORMAT_MISMATCH, line))
 }
 
 pub fn remote_lacks_objects(said: &str) -> bool {
@@ -126,7 +153,14 @@ mod tests {
 
     #[test]
     fn the_patterns_compile() {
-        for pattern in [&LOCAL_DAMAGE, &REMOTE_LACKS, &RACE, &VERDICT] {
+        for pattern in [
+            &LOCAL_DAMAGE,
+            &BOARD_EXTRA_LOCAL_DAMAGE,
+            &BOARD_FORMAT_MISMATCH,
+            &REMOTE_LACKS,
+            &RACE,
+            &VERDICT,
+        ] {
             assert!(pattern.is_some());
         }
     }
@@ -135,6 +169,34 @@ mod tests {
     fn local_and_relayed_damage_are_classified_line_by_line() {
         let local = "remote: progress\r\nfatal: object file abc is empty";
         assert!(local_damage(local));
+        assert!(!local_damage(&format!(
+            "error: hash mismatch {}",
+            "a".repeat(40)
+        )));
+        assert!(board_local_damage(&format!(
+            "error: hash mismatch {}",
+            "a".repeat(40)
+        )));
+        assert!(!board_local_damage(&format!(
+            "remote: error: hash mismatch {}",
+            "a".repeat(40)
+        )));
+        assert!(board_object_format_mismatch(
+            "fatal: mismatched algorithms: client sha1; server sha256"
+        ));
+        assert!(board_object_format_mismatch(
+            "fatal: mismatched object format: server sha256; client sha1"
+        ));
+        assert!(board_object_format_mismatch(
+            "fatal: the receiving end does not support this repository's hash algorithm"
+        ));
+        assert!(board_object_format_mismatch(
+            "error: Server does not support this repository's object format"
+        ));
+        assert!(!board_object_format_mismatch(
+            "remote: fatal: mismatched algorithms: client sha1; server sha256"
+        ));
+        assert!(!board_object_format_mismatch("fatal: repository not found"));
         assert!(!local_damage("error: object file abc\n is empty"));
         assert!(!local_damage("remote: object file abc is empty"));
         assert!(!local_damage("fatal: upload-pack: bad object header"));

@@ -14,7 +14,7 @@ fn unexpected_markdown<'n>(names: impl IntoIterator<Item = &'n str>) -> Vec<Stri
 fn retired_doc_pattern() -> Regex {
     let md = "md";
     let pattern = format!(
-        r"(?:\b(?:CONTRIBUTING|MIGRATING|GUARANTEES|REVIEWING|FINDINGS)\.{md}\b|\bdocs/[A-Za-z0-9_./-]+\b|[A-Za-z0-9_-]+/AGENTS\.{md}\b|\bfuzz/README\.{md}\b)"
+        r"(?:\b(?:BOARD_DESIGN|CONTRIBUTING|MIGRATING|GUARANTEES|REVIEWING|FINDINGS)\.{md}\b|\bdocs/[A-Za-z0-9_./-]+\b|[A-Za-z0-9_-]+/AGENTS\.{md}\b|\bfuzz/README\.{md}\b)"
     );
     Regex::new(&pattern).expect("a valid pattern")
 }
@@ -79,16 +79,17 @@ fn markdown_guards_catch_sprawl_and_stale_citations() {
         [nested, extra_doc]
     );
     let sample = format!(
-        "see {}.{md}\nand crates/beadroll/AGENTS.{md}\nand {docs}/reviews/old.{md}\n\
+        "see {}.{md}\nand {}.{md}\nand crates/beadroll/AGENTS.{md}\nand {docs}/reviews/old.{md}\n\
          keep AGENTS.{md}\ngit show 5a6ea8d:{docs}/RUST-PORT.{md}\n",
-        "REVIEWING"
+        "REVIEWING", "BOARD_DESIGN"
     );
     assert_eq!(
         retired_citations("x.rs", &sample, &retired_doc_pattern()),
         [
             format!("x.rs:1: {}.{md}", "REVIEWING"),
-            format!("x.rs:2: beadroll/AGENTS.{md}"),
-            format!("x.rs:3: {docs}/reviews/old.{md}"),
+            format!("x.rs:2: {}.{md}", "BOARD_DESIGN"),
+            format!("x.rs:3: beadroll/AGENTS.{md}"),
+            format!("x.rs:4: {docs}/reviews/old.{md}"),
         ]
     );
 }

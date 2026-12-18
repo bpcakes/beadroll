@@ -1,3 +1,10 @@
+mod board_admin;
+mod board_hook;
+mod board_inbox;
+mod board_read;
+mod board_sweep;
+mod board_wait;
+mod board_write;
 mod briefing_and_queries;
 mod by_uid;
 mod claim_endings;

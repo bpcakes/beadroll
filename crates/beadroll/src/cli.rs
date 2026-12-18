@@ -1,4 +1,5 @@
 mod args;
+mod board;
 #[cfg(test)]
 mod ending;
 mod env;
@@ -31,12 +32,12 @@ use beadroll_core::query::Edges;
 use beadroll_store::{Actor, Clock, Settings, detect_actor, find_workspace, nearest_harness};
 use beadroll_sync::{NetworkMode, publish_soon_at};
 use env::{colors_for, run_ps, settings};
-pub(crate) use output::visible;
 use output::{Stream, Unwritten, emit};
+pub(crate) use output::{visible, visible_multiline};
 use paint::Colors;
 use parse::{Globals, Namespace, Page, Parsed};
 use report::{report, warn};
-use spec::{CommandId, FreeCommand, WorkspaceCommand};
+use spec::{BoardCommand, CommandId, FreeCommand, WorkspaceCommand};
 
 use crate::commands::{
     self, Context, Delivered, Failure, Held, Line, Outcome, OutputMode, Publication, Reply, Tone,
@@ -55,6 +56,20 @@ pub(crate) enum RunLifetime {
     Process,
 }
 
+impl RunLifetime {
+    pub(crate) fn signals(
+        self,
+        git: &beadroll_git::Env,
+    ) -> Result<Option<crate::sys::SignalGuard>, Failure> {
+        match (self, git.cancellation()) {
+            (Self::Process, Some(cancel)) => crate::sys::cancel_on_signal(cancel)
+                .map(Some)
+                .map_err(|error| beadroll_git::IoError::bare(&error).into()),
+            _ => Ok(None),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -70,7 +85,22 @@ pub(crate) fn main_with(argv: Vec<OsString>) -> ExitCode {
 }
 
 fn run(argv: Vec<OsString>, run_lifetime: RunLifetime) -> u8 {
-    let parsed = parse::parse(&argv);
+    if board::is_hook_invocation(&argv) {
+        return match parse::parse(&argv) {
+            Parsed::Help(page, globals) => run_parsed(Parsed::Help(page, globals), run_lifetime),
+            Parsed::Command(ns, globals)
+                if ns.spec.id == CommandId::BoardSub(BoardCommand::Hook) =>
+            {
+                board::run_hook(&ns, globals, run_lifetime);
+                0
+            }
+            _ => 0,
+        };
+    }
+    run_parsed(parse::parse(&argv), run_lifetime)
+}
+
+fn run_parsed(parsed: Parsed, run_lifetime: RunLifetime) -> u8 {
     let globals = parsed.globals();
     let output = globals.output;
     let colors = colors_for(output, globals.color);
@@ -133,11 +163,12 @@ fn execute(
             &settings,
             colors,
         )?))),
-        Parsed::Help(Page::Command(spec), globals) => {
+        Parsed::Help(Page::Command(path), globals) => {
             if globals.output == OutputMode::Json {
-                return Ok(Some(Printed::from(help::page_json(spec)?)));
+                return Ok(Some(Printed::from(help::page_path_json(&path)?)));
             }
-            let page = help::page(spec, layout::width(settings.var("COLUMNS")), colors.stdout);
+            let page =
+                help::page_path(&path, layout::width(settings.var("COLUMNS")), colors.stdout);
             match output::emit_raw(page.as_bytes()) {
                 Ok(()) | Err(Unwritten::Gone) => Ok(None),
                 Err(Unwritten::Failed(error)) => Err(beadroll_git::IoError::bare(&error).into()),
@@ -155,9 +186,30 @@ fn run_command(
     run_lifetime: RunLifetime,
 ) -> Result<Option<Printed>, Failure> {
     let output_mode = globals.output;
+    if ns
+        .path
+        .first()
+        .is_some_and(|root| root.id == CommandId::Board)
+    {
+        return board::run(ns, globals, settings, colors, run_lifetime);
+    }
+    let _signals = run_lifetime.signals(&settings.git)?;
     let (ws, dispatched) = match ns.spec.id {
+        CommandId::Board | CommandId::BoardSub(_) => {
+            return Err(Failure::new(
+                Code::Usage,
+                "board command dispatched outside board root",
+            ));
+        }
+        #[cfg(test)]
+        CommandId::Test(name) => {
+            return Err(Failure::new(
+                Code::Usage,
+                format!("synthetic test command {name:?} is not runnable"),
+            ));
+        }
         CommandId::Schema => {
-            let reply = schema::run(ns.text("command_name"))?;
+            let reply = schema::run(ns.texts("command_name"))?;
             return rendered(reply, output_mode, colors).map(Some);
         }
         CommandId::Recap => {
@@ -166,37 +218,8 @@ fn run_command(
             return rendered(reply, output_mode, colors).map(Some);
         }
         CommandId::Workspace(command) => {
-            if command == WorkspaceCommand::Export
-                && output_mode == OutputMode::Json
-                && ns.text("output").is_none_or(OsStr::is_empty)
-            {
-                return Err(Failure::new(
-                    Code::Usage,
-                    "export writes Beads JSONL, one document an issue, to standard output; with --json, \
-                     give -o FILE, and the answer is what was written there",
-                ));
-            }
-            let settings = if command == WorkspaceCommand::Landed {
-                settings.without_lazy_fetch()?
-            } else {
-                settings
-            };
-            let settings = with_tempdir(settings)?;
-            let mut ws = find_workspace(&settings)?;
-            // Skipping an unreadable attempt could hide a departed owner, foreign claim, or external_ref.
-            if matches!(
-                command,
-                WorkspaceCommand::Reclaim
-                    | WorkspaceCommand::Duplicate
-                    | WorkspaceCommand::Supersede
-                    | WorkspaceCommand::Lint
-            ) || (command == WorkspaceCommand::Create && ns.flag("if_absent"))
-                || ns.text("expect_owner").is_some()
-            {
-                ws.require_readable_attempts();
-            }
-            let actor = actor(&settings, globals.actor.as_deref(), ns.spec.id)?;
-            let dispatched = dispatch(command, &Context::new(&ws, &actor, output_mode), ns)?;
+            let (ws, dispatched) =
+                run_workspace_command(command, ns, &globals, settings, output_mode)?;
             (Some(ws), dispatched)
         }
         CommandId::Free(command) => {
@@ -213,7 +236,15 @@ fn run_command(
                 Err(error) => return Err(error.into()),
             };
             let actor = actor(&settings, globals.actor.as_deref(), ns.spec.id)?;
-            let reply = free::run(command, ns, ws.as_ref(), &actor, &settings, colors.stdout)?;
+            let reply = free::run(
+                command,
+                ns,
+                ws.as_ref(),
+                &actor,
+                globals.actor.as_deref(),
+                &settings,
+                colors.stdout,
+            )?;
             (
                 None,
                 Dispatched {
@@ -225,16 +256,57 @@ fn run_command(
         }
     };
     let finished = finish(
-        dispatched.outcome,
+        dispatched,
         ws.as_ref(),
-        dispatched.network,
-        &dispatched.remote,
         run_lifetime,
+        output_mode,
+        colors.stderr,
         |warning| warn(&warning, output_mode, colors.stderr),
     )?;
     finished
         .map(|reply| rendered(reply, output_mode, colors))
         .transpose()
+}
+
+fn run_workspace_command(
+    command: WorkspaceCommand,
+    ns: &Namespace,
+    globals: &Globals,
+    settings: Settings,
+    output_mode: OutputMode,
+) -> Result<(beadroll_store::Workspace, Dispatched), Failure> {
+    if command == WorkspaceCommand::Export
+        && output_mode == OutputMode::Json
+        && ns.text("output").is_none_or(OsStr::is_empty)
+    {
+        return Err(Failure::new(
+            Code::Usage,
+            "export writes Beads JSONL, one document an issue, to standard output; with --json, \
+             give -o FILE, and the answer is what was written there",
+        ));
+    }
+    let settings = if command == WorkspaceCommand::Landed {
+        settings.without_lazy_fetch()?
+    } else {
+        settings
+    };
+    let settings = with_tempdir(settings)?;
+    let mut ws = find_workspace(&settings)?;
+    // Skipping an unreadable attempt could hide a departed owner, foreign claim, or external_ref.
+    if matches!(
+        command,
+        WorkspaceCommand::Reclaim
+            | WorkspaceCommand::Duplicate
+            | WorkspaceCommand::Supersede
+            | WorkspaceCommand::Lint
+    ) || (command == WorkspaceCommand::Create && ns.flag("if_absent"))
+        || ns.text("expect_owner").is_some()
+    {
+        ws.require_readable_attempts();
+    }
+    let actor = actor(&settings, globals.actor.as_deref(), ns.spec.id)?;
+    let dispatched = dispatch(command, &Context::new(&ws, &actor, output_mode), ns)?;
+    Ok((ws, dispatched))
 }
 
 fn with_tempdir(mut settings: Settings) -> Result<Arc<Settings>, Failure> {
@@ -286,13 +358,18 @@ fn rendered(mut reply: Reply, output: OutputMode, colors: Colors) -> Result<Prin
 }
 
 fn finish(
-    outcome: Outcome,
+    dispatched: Dispatched,
     ws: Option<&beadroll_store::Workspace>,
-    network_mode: NetworkMode,
-    remote: &Option<OsString>,
     run_lifetime: RunLifetime,
+    output_mode: OutputMode,
+    stderr_color: paint::Color,
     mut warning: impl FnMut(Failure),
 ) -> Result<Option<Reply>, Failure> {
+    let Dispatched {
+        outcome,
+        network: network_mode,
+        remote,
+    } = dispatched;
     let mut reply = match outcome {
         Outcome::Structured(reply) => reply,
         Outcome::Raw { text, state } => {
@@ -307,6 +384,10 @@ fn finish(
             if let Some(ws) = ws {
                 beadroll_sync::unpublished_count(ws)?;
             }
+            return Ok(None);
+        }
+        Outcome::Stream(streamed) => {
+            output::run_stream(streamed, output_mode, stderr_color)?;
             return Ok(None);
         }
     };

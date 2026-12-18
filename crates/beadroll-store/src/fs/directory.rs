@@ -65,7 +65,7 @@ pub(super) fn made_dirs(path: &Path, mode: u32, failpoints: &Failpoints) -> Resu
     Ok(())
 }
 
-pub(super) fn flush_dir(
+pub(crate) fn flush_dir(
     dir: &Path,
     pinned: Option<&OwnedFd>,
     entry: &Path,

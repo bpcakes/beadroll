@@ -3,8 +3,8 @@ use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_store::Settings;
 
 use super::paint::{self, Color, Colors};
-use super::parse::command;
-use super::spec::CommandSpec;
+use super::parse::{command_from, find_subcommand_mut_path};
+use super::spec::{COMMANDS, CommandSpec};
 use super::{layout, texts};
 use crate::commands::{Failure, OutputMode, VERSION};
 
@@ -61,10 +61,15 @@ pub(crate) fn overview(
     }
 }
 
-pub(crate) fn page(spec: &CommandSpec, width: Option<usize>, color: Color) -> String {
-    let mut root = command(width);
+pub(crate) fn page_in(
+    commands: &'static [CommandSpec],
+    path: &[&CommandSpec],
+    width: Option<usize>,
+    color: Color,
+) -> String {
+    let mut root = command_from(commands, width);
     root.build();
-    let rendered = match root.find_subcommand_mut(spec.id.as_str()) {
+    let rendered = match find_subcommand_mut_path(&mut root, path) {
         Some(sub) => sub.render_help(),
         None => root.render_help(),
     };
@@ -74,9 +79,18 @@ pub(crate) fn page(spec: &CommandSpec, width: Option<usize>, color: Color) -> St
     }
 }
 
-pub(crate) fn page_json(spec: &CommandSpec) -> Result<String, Failure> {
+pub(crate) fn page_path(path: &[&CommandSpec], width: Option<usize>, color: Color) -> String {
+    page_in(&COMMANDS, path, width, color)
+}
+
+#[cfg(test)]
+pub(crate) fn page(spec: &CommandSpec, width: Option<usize>, color: Color) -> String {
+    page_path(&[spec], width, color)
+}
+
+pub(crate) fn page_path_json(path: &[&CommandSpec]) -> Result<String, Failure> {
     let result = Value::from(HelpResult {
-        help: page(spec, None, Color::Plain),
+        help: page_path(path, None, Color::Plain),
     });
     Ok(json::write(&result, Format::ASCII)?)
 }

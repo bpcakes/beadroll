@@ -1,9 +1,11 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::os::unix::ffi::OsStrExt as _;
 
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Arg, ArgAction, Command};
 
+use super::Usage;
 use super::globals::GLOBAL;
 use crate::cli::spec::CommandSpec;
 
@@ -120,4 +122,56 @@ fn exact_only_long(prefix: &str) -> Option<&'static str> {
     ["json", "actor", "color", "version"]
         .into_iter()
         .find(|full| prefix.len() < full.len() && full.starts_with(prefix))
+}
+
+pub(in crate::cli) fn find_subcommand_mut_path<'a>(
+    mut cmd: &'a mut Command,
+    path: &[&CommandSpec],
+) -> Option<&'a mut Command> {
+    for spec in path {
+        cmd = cmd.find_subcommand_mut(spec.id.as_str())?;
+    }
+    Some(cmd)
+}
+
+pub(super) fn usage(error: &clap::Error, args: &[OsString]) -> Usage {
+    let rendered = error.render().to_string();
+    let rendered = rendered.trim_end();
+    let body = rendered.strip_prefix("error: ").unwrap_or(rendered);
+    let (said, after) = match body.find("\n\nUsage:") {
+        Some(at) => (&body[..at], body[at + 2..].trim_end()),
+        None => (body, ""),
+    };
+    let mut said_once = String::new();
+    for line in said
+        .split('\n')
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        if !said_once.is_empty() {
+            said_once.push_str(if said_once.ends_with(':') { " " } else { "; " });
+        }
+        said_once.push_str(line);
+    }
+    let mut message = said_once.into_bytes();
+    for arg in args.iter().filter(|arg| arg.to_str().is_none()) {
+        let shown = String::from_utf8_lossy(arg.as_bytes());
+        message = replaced(&message, shown.as_bytes(), arg.as_bytes());
+    }
+    Usage {
+        message,
+        usage: after.to_owned(),
+    }
+}
+
+fn replaced(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while let Some(at) = rest.windows(from.len()).position(|window| window == from) {
+        out.extend_from_slice(&rest[..at]);
+        out.extend_from_slice(to);
+        rest = &rest[at + from.len()..];
+    }
+    out.extend_from_slice(rest);
+    out
 }

@@ -1,5 +1,6 @@
 mod ahead;
 mod attempts;
+mod board_tail;
 pub(crate) mod paths;
 mod segments;
 mod window;
@@ -22,7 +23,11 @@ pub use attempts::{
     pending_dir, pending_files, pending_paths, read_attempt, receipt_files, remove, sweep_pending,
     validated_attempt_path, write_attempt_file,
 };
+pub use board_tail::{
+    BOARD_MAX_EVENT_BYTES, BoardTail, classify_board_tail, complete_board_prefix, repair_board_tail,
+};
 pub use paths::{check_attempt_target, check_journal_destinations};
+pub(crate) use segments::active_segment_in;
 pub use segments::{active_segment, append_events, extend_segment, repair_tail};
 
 use attempts::unreadable_attempt;

@@ -151,7 +151,7 @@ jobs:
   # it: fuzz/seed.sh runs that bead in scratch stores, checkouts and bare remotes. The corpus each
   # night grew is kept for the next under a key of its own run, the newest restored: minimized
   # where the target ran clean, and else whole, with what failed added, until a fix makes it pass.
-  # The budget, two targets of FUZZ_SECONDS each, stays well within timeout-minutes: a job that
+  # The budget, three targets of FUZZ_SECONDS each, stays well within timeout-minutes: a job that
   # times out is cancelled, and keeps neither a crash's input nor the corpus.
   fuzz:
     name: cargo fuzz (ubuntu-latest)
@@ -199,6 +199,10 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: fuzz
         run: cargo fuzz run import "$RUNNER_TEMP/corpus/import" -- -max_total_time="$FUZZ_SECONDS" -timeout=30 && touch "$RUNNER_TEMP/passed-import"
+      - name: Fuzz the board segment reader
+        if: ${{ !cancelled() }}
+        working-directory: fuzz
+        run: cargo fuzz run board_segment "$RUNNER_TEMP/corpus/board_segment" -- -max_total_time="$FUZZ_SECONDS" -timeout=30 && touch "$RUNNER_TEMP/passed-board_segment"
       # libFuzzer writes the input of a crash, a timeout or a leak to fuzz/artifacts/<target>/.
       - name: Keep the inputs that failed
         if: ${{ failure() }}
@@ -216,7 +220,7 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: fuzz
         run: |
-          for target in segment import; do
+          for target in segment import board_segment; do
             corpus="$RUNNER_TEMP/corpus/$target"
             if [ ! -e "$RUNNER_TEMP/passed-$target" ]; then
               if [ -d "artifacts/$target" ]; then

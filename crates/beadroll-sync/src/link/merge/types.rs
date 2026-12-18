@@ -7,7 +7,7 @@ use crate::error::Error;
 use crate::tx::{DeferredGuard, DeferredOwned};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum MergeProgress {
+pub enum MergeProgress {
     #[default]
     Untouched,
     Merged,

@@ -1,3 +1,4 @@
+pub mod board;
 pub mod code;
 pub mod configuration;
 pub mod event;

@@ -24,6 +24,7 @@ enum TailState {
 }
 
 pub fn repair_tail(ws: &Workspace, path: &Path) -> Result<(), Error> {
+    ws.ensure_tracker("repair_tail")?;
     paths::reject_symlink_segment(path)?;
     let mut file = match inspect_tail(path)? {
         TailState::Whole => return Ok(()),
@@ -92,7 +93,7 @@ pub fn active_segment(ws: &Workspace, replica: ReplicaId) -> Result<PathBuf, Err
     active_segment_in(ws, &folder, &segments)
 }
 
-fn active_segment_in(
+pub(crate) fn active_segment_in(
     ws: &Workspace,
     folder: &Path,
     segments: &[PathBuf],
@@ -143,6 +144,7 @@ pub fn append_events(
     replica: ReplicaId,
     events: impl IntoIterator<Item = impl Borrow<Value>>,
 ) -> Result<(), Error> {
+    ws.ensure_tracker("append_events")?;
     let folder = paths::validated_replica_folder(ws, replica)?;
     let segments = paths::replica_segments(ws, &folder)?;
     for segment in &segments {

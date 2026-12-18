@@ -66,6 +66,11 @@ pub(crate) fn sync_for_read(ws: &Workspace, remote: Option<&OsStr>) -> Result<Re
             let safe_error = redact_urls_in_text(&error.to_string());
             let code = error.code();
             let note = match attempt.failure_kind {
+                SyncFailureKind::AfterPublish => format!(
+                    "Sync interrupted after publish ({}): {safe_error}; changes were published, \
+                     showing local state",
+                    code.as_str()
+                ),
                 SyncFailureKind::PushUncertain => format!(
                     "Sync uncertain ({}): {safe_error}; push may have reached the remote, \
                      showing local state",

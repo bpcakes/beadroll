@@ -7,7 +7,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 
 use super::Page;
 use crate::cli::paint::When;
-use crate::cli::spec::{ArgSpec, CommandSpec, Nargs, find};
+use crate::cli::spec::{ArgSpec, CommandSpec, Nargs, find_in};
 use crate::commands::OutputMode;
 
 pub(in crate::cli) struct GlobalSpec {
@@ -103,19 +103,26 @@ pub(super) fn global_arg(spec: &GlobalSpec) -> Arg {
 }
 
 pub(super) fn globals_from(matches: &ArgMatches) -> Globals {
-    let active = matches.subcommand().map_or(matches, |(_, sub)| sub);
-    let output = if active.get_flag("json") || matches.get_flag("json") {
+    let mut chain = vec![matches];
+    let mut current = matches;
+    while let Some((_, sub)) = current.subcommand() {
+        chain.push(sub);
+        current = sub;
+    }
+    let output = if chain.iter().any(|m| m.get_flag("json")) {
         OutputMode::Json
     } else {
         OutputMode::Human
     };
-    let actor = active
-        .get_one::<OsString>("actor")
-        .or_else(|| matches.get_one::<OsString>("actor"))
+    let actor = chain
+        .iter()
+        .rev()
+        .find_map(|m| m.get_one::<OsString>("actor"))
         .cloned();
-    let color = active
-        .get_one::<When>("color")
-        .or_else(|| matches.get_one::<When>("color"))
+    let color = chain
+        .iter()
+        .rev()
+        .find_map(|m| m.get_one::<When>("color"))
         .copied()
         .unwrap_or(When::Auto);
     Globals {
@@ -125,9 +132,12 @@ pub(super) fn globals_from(matches: &ArgMatches) -> Globals {
     }
 }
 
-pub(super) fn scan_fallback(args: &[OsString]) -> (Page, Globals) {
+pub(super) fn scan_fallback_in(
+    commands: &'static [CommandSpec],
+    args: &[OsString],
+) -> (Page, Globals) {
     let mut page = Page::Top;
-    let mut spec: Option<&'static CommandSpec> = None;
+    let mut path: Vec<&'static CommandSpec> = Vec::new();
     let mut help_seen = false;
     let mut globals = Globals::default();
     let mut index = 0;
@@ -140,26 +150,43 @@ pub(super) fn scan_fallback(args: &[OsString]) -> (Page, Globals) {
             index = next;
             continue;
         }
-        match spec {
+        if is_help_flag(token) {
+            help_seen = true;
+            index += 1;
+            continue;
+        }
+        match path.last().copied() {
             None => {
-                if is_help_flag(token) {
-                    help_seen = true;
-                } else if token != "-V"
+                if token != "-V"
                     && token != "--version"
                     && !token.as_bytes().starts_with(b"-")
+                    && let Some(found) = token.to_str().and_then(|name| find_in(commands, name))
                 {
-                    spec = token.to_str().and_then(find);
-                    if !help_seen && let Some(found) = spec {
-                        page = Page::Command(found);
+                    path.push(found);
+                    if !help_seen {
+                        page = Page::Command(path.clone());
                     }
                 }
                 index += 1;
             }
             Some(active) => {
-                let consumed = value_arg(active, token).is_some_and(|arg| {
-                    consumes_next(arg, args.get(index + 1).map(OsString::as_os_str))
-                });
-                index += usize::from(consumed) + 1;
+                if let Some(arg) = value_arg(active, token) {
+                    let consumed = consumes_next(arg, args.get(index + 1).map(OsString::as_os_str));
+                    index += usize::from(consumed) + 1;
+                } else if !token.as_bytes().starts_with(b"-")
+                    && !active.subcommands.is_empty()
+                    && let Some(child) = token
+                        .to_str()
+                        .and_then(|name| find_in(active.subcommands, name))
+                {
+                    path.push(child);
+                    if !help_seen {
+                        page = Page::Command(path.clone());
+                    }
+                    index += 1;
+                } else {
+                    index += 1;
+                }
             }
         }
     }
@@ -208,19 +235,48 @@ fn is_help_flag(token: &OsStr) -> bool {
         .is_some_and(|text| text == "-h" || (text.len() >= 3 && "--help".starts_with(text)))
 }
 
-fn value_arg(spec: &CommandSpec, token: &OsStr) -> Option<&'static ArgSpec> {
+fn value_arg(spec: &'static CommandSpec, token: &OsStr) -> Option<&'static ArgSpec> {
     let text = token.to_str()?;
     if text.contains('=') || !text.starts_with('-') || text == "-" {
         return None;
     }
-    spec.args.iter().find(|arg| {
+    if let Some(arg) = spec.args.iter().find(|arg| {
         arg.nargs != Nargs::Zero
             && (arg.flags.contains(&text)
                 || arg
                     .aliases
                     .iter()
                     .any(|alias| text.strip_prefix("--") == Some(*alias)))
-    })
+    }) {
+        return Some(arg);
+    }
+    let prefix = text.strip_prefix("--")?;
+    if prefix.is_empty() {
+        return None;
+    }
+    let all = super::prefixes::command_longs(spec);
+    if all.iter().any(|(_, existing)| *existing == prefix) {
+        return None;
+    }
+    let mut matched: Option<&'static str> = None;
+    for (owner, existing) in &all {
+        if existing.starts_with(prefix) {
+            match owner {
+                super::prefixes::LongOwner::Arg(dest) => match matched {
+                    None => matched = Some(dest),
+                    Some(prev) if prev == *dest => {}
+                    Some(_) => return None,
+                },
+                super::prefixes::LongOwner::Global(_)
+                | super::prefixes::LongOwner::Help
+                | super::prefixes::LongOwner::Version => return None,
+            }
+        }
+    }
+    let dest = matched?;
+    spec.args
+        .iter()
+        .find(|arg| arg.dest == dest && arg.nargs != Nargs::Zero)
 }
 
 fn consumes_next(arg: &ArgSpec, next: Option<&OsStr>) -> bool {

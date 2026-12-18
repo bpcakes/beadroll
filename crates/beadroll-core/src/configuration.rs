@@ -189,6 +189,12 @@ impl Configuration {
         json::member(&self.members, "remote").and_then(Value::as_str)
     }
 
+    pub fn project(&self) -> Option<&str> {
+        json::member(&self.members, "project")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+    }
+
     pub fn where_capture(&self) -> Option<WhereCapture> {
         json::member(&self.members, "where")
             .and_then(Value::as_bool)
@@ -371,6 +377,25 @@ mod tests {
         let parsed = read(large.as_bytes()).unwrap();
         assert_eq!(parsed.workspace(), Some("many"));
         assert_eq!(write(&Value::from(parsed), Format::COMPACT).unwrap(), large);
+    }
+
+    #[test]
+    fn optional_project_is_lenient_and_never_tightens_configuration_parsing() {
+        let valid = read(br#"{"workspace":"w","project":"Alpha-Service"}"#).unwrap();
+        assert_eq!(valid.project(), Some("Alpha-Service"));
+
+        for text in [
+            r#"{"workspace":"w"}"#,
+            r#"{"workspace":"w","project":""}"#,
+            r#"{"workspace":"w","project":123}"#,
+            r#"{"workspace":"w","project":null}"#,
+            r#"{"workspace":"w","project":["a"]}"#,
+            r#"{"workspace":"w","project":true}"#,
+        ] {
+            let parsed = read(text.as_bytes()).unwrap();
+            assert_eq!(parsed.workspace(), Some("w"), "{text}");
+            assert_eq!(parsed.project(), None, "{text}");
+        }
     }
 
     #[test]

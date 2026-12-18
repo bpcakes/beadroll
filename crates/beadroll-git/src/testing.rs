@@ -51,3 +51,8 @@ pub(crate) fn assert_reaped(pid: Pid) {
         "session {pid} was not reaped: {status:?}"
     );
 }
+
+pub(crate) fn git_script(home: &Path, script: &str) -> Env {
+    beadroll_test_support::timed_script(&home.join("git"), script);
+    clean_env(Some(home), home, &[("PATH", &home.as_os_str().to_owned())])
+}
