@@ -24,6 +24,8 @@ on:
       - crates/beadroll-core/src/replay/batch.rs
       - crates/beadroll-core/src/projection.rs
       - crates/beadroll-store/src/journal.rs
+      - crates/beadroll-store/src/fs.rs
+      - crates/beadroll-store/src/journal/ahead.rs
       - crates/beadroll-store/src/journal/window.rs
   workflow_dispatch:
 
