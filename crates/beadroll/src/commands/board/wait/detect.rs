@@ -11,8 +11,8 @@ use beadroll_core::id::EventId;
 use beadroll_git::Env;
 
 pub(super) use advance::{
-    apply_owned_active_sync_in_memory, apply_owned_active_sync_monotonic, apply_silent_op_delivery,
-    apply_watch_advance, apply_watch_advance_monotonic,
+    apply_owned_active_sync_in_memory, apply_owned_active_sync_monotonic, apply_watch_advance,
+    apply_watch_advance_monotonic,
 };
 pub(super) use seed::{SeedBoardInput, seed_board_watch_state};
 
@@ -108,6 +108,7 @@ pub(super) enum WatchAdvance {
         thread_uid: EventId,
         msg_uid: EventId,
         ancestry_digest: Digest128,
+        retract_frontier: Vec<EventId>,
         initial_thread_state: Option<WatchedThreadState>,
     },
     Await {
@@ -122,26 +123,28 @@ pub(super) enum WatchAdvance {
         compound_escalate_op: Option<EventId>,
         kind: String,
         kind_winner_id: Option<EventId>,
+        kind_frontier: Vec<EventId>,
         initial_thread_state: Option<WatchedThreadState>,
     },
     Status {
         thread_uid: EventId,
         status: ThreadStatus,
         status_winner_id: Option<EventId>,
+        status_frontier: Vec<EventId>,
         initial_thread_state: Option<WatchedThreadState>,
     },
     Retract {
         thread_uid: EventId,
         msg_uid: EventId,
         is_root: bool,
-        op_uid: Option<EventId>,
+        retract_frontier: Vec<EventId>,
     },
     Restore {
         thread_uid: EventId,
         msg_uid: EventId,
         is_root: bool,
         ancestry_digest: Digest128,
-        op_uid: Option<EventId>,
+        retract_frontier: Vec<EventId>,
     },
 }
 
@@ -156,25 +159,17 @@ pub(super) struct CollectBoardInput<'a> {
     pub(super) git_env: &'a Env,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct OwnedActiveSync {
     pub(super) msg_uid: EventId,
     pub(super) is_root: bool,
-    pub(super) retract_op: Option<EventId>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct SilentOpDelivery {
-    pub(super) thread_uid: EventId,
-    pub(super) op_id: EventId,
-    pub(super) ancestry_digest: Digest128,
+    pub(super) retract_frontier: Vec<EventId>,
 }
 
 pub(super) struct CollectedBoard {
     pub(super) events: Vec<WatchEvent>,
     pub(super) silent_tracks: Vec<(EventId, WatchedThreadState)>,
     pub(super) owned_active_sync: Vec<(EventId, Vec<OwnedActiveSync>)>,
-    pub(super) silent_op_deliveries: Vec<SilentOpDelivery>,
 }
 
 pub(super) fn thread_matches_filter(
@@ -208,7 +203,6 @@ pub(super) fn collect_board_events(
         events: Vec::new(),
         silent_tracks: Vec::new(),
         owned_active_sync: Vec::new(),
-        silent_op_deliveries: Vec::new(),
     };
     for (idx, thread) in input.projection.threads().values().enumerate() {
         if idx % 32 == 0 {

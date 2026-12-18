@@ -16,9 +16,8 @@ use super::cursor_codec::{
 };
 use super::cursor_file::{BoardAdvanceCommit, BoundCursorFile, CursorPersistCtx};
 use super::detect::{
-    CollectBoardInput, OwnedActiveSync, SilentOpDelivery, WatchAdvance, WatchEvent,
-    apply_owned_active_sync_in_memory, apply_silent_op_delivery, apply_watch_advance,
-    collect_board_events,
+    CollectBoardInput, OwnedActiveSync, WatchAdvance, WatchEvent,
+    apply_owned_active_sync_in_memory, apply_watch_advance, collect_board_events,
 };
 use super::poll::{
     BackoffKind, BoardPollOutcome, PollContext, PollTracker, is_fatal_limit_error,
@@ -65,13 +64,11 @@ pub(super) struct WatchSession {
 
 pub(super) type SilentTrackMap = BTreeMap<BoardKey, Vec<(EventId, WatchedThreadState)>>;
 pub(super) type OwnedSyncMap = BTreeMap<BoardKey, Vec<(EventId, Vec<OwnedActiveSync>)>>;
-pub(super) type SilentOpMap = BTreeMap<BoardKey, Vec<SilentOpDelivery>>;
 
 #[derive(Default)]
 pub(super) struct SilentUpdates {
     pub(super) silent_tracks: SilentTrackMap,
     pub(super) owned_active_sync: OwnedSyncMap,
-    pub(super) silent_op_deliveries: SilentOpMap,
 }
 
 pub(super) struct CollectedSession {
@@ -222,11 +219,6 @@ pub(super) fn collect_session_events(session: &WatchSession) -> Result<Collected
                 .owned_active_sync
                 .insert(board.key.clone(), collected.owned_active_sync);
         }
-        if !collected.silent_op_deliveries.is_empty() {
-            silent
-                .silent_op_deliveries
-                .insert(board.key.clone(), collected.silent_op_deliveries);
-        }
     }
 
     let ordered = order_event_groups(all_events, &session.filter);
@@ -284,11 +276,7 @@ pub(super) fn apply_silent_updates(
             .owned_active_sync
             .remove(&board.key)
             .unwrap_or_default();
-        let ops = updates
-            .silent_op_deliveries
-            .remove(&board.key)
-            .unwrap_or_default();
-        if silent.is_empty() && owned.is_empty() && ops.is_empty() {
+        if silent.is_empty() && owned.is_empty() {
             continue;
         }
         for (tid, state) in &silent {
@@ -306,15 +294,6 @@ pub(super) fn apply_silent_updates(
                 items,
             );
         }
-        for item in &ops {
-            apply_silent_op_delivery(
-                &mut board.watch_state,
-                &board.last_projection,
-                &board.caller,
-                now,
-                item,
-            );
-        }
         if session.cursor_file.is_some() {
             disk_commits.push(BoardAdvanceCommit {
                 board_key: board.key.clone(),
@@ -324,7 +303,6 @@ pub(super) fn apply_silent_updates(
                 advances: Vec::new(),
                 silent_tracks: silent,
                 owned_active_sync: owned,
-                silent_op_deliveries: ops,
                 fallback_seed: None,
             });
         }
@@ -360,10 +338,6 @@ pub(super) fn commit_flushed_event(
         .owned_active_sync
         .remove(&board.key)
         .unwrap_or_default();
-    let ops = updates
-        .silent_op_deliveries
-        .remove(&board.key)
-        .unwrap_or_default();
     for (tid, state) in &silent {
         board
             .watch_state
@@ -377,15 +351,6 @@ pub(super) fn commit_flushed_event(
             &board.last_projection,
             *tid,
             items,
-        );
-    }
-    for item in &ops {
-        apply_silent_op_delivery(
-            &mut board.watch_state,
-            &board.last_projection,
-            &board.caller,
-            now,
-            item,
         );
     }
     apply_watch_advance(
@@ -404,7 +369,6 @@ pub(super) fn commit_flushed_event(
             advances: vec![event.advance.clone()],
             silent_tracks: silent,
             owned_active_sync: owned,
-            silent_op_deliveries: ops,
             fallback_seed: None,
         };
         let cancel = session.detached.git.cancellation().map(Arc::as_ref);
@@ -443,11 +407,7 @@ pub(super) fn build_batch_commits(
                 .owned_active_sync
                 .remove(&board.key)
                 .unwrap_or_default();
-            let ops = updates
-                .silent_op_deliveries
-                .remove(&board.key)
-                .unwrap_or_default();
-            if advances.is_empty() && silent.is_empty() && owned.is_empty() && ops.is_empty() {
+            if advances.is_empty() && silent.is_empty() && owned.is_empty() {
                 return None;
             }
             Some(BoardAdvanceCommit {
@@ -458,7 +418,6 @@ pub(super) fn build_batch_commits(
                 advances,
                 silent_tracks: silent,
                 owned_active_sync: owned,
-                silent_op_deliveries: ops,
                 fallback_seed: None,
             })
         })

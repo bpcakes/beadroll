@@ -62,6 +62,34 @@ fn append_compound_ask_and_blocker(home: &Path, dir: &str, thread_uid: EventId, 
     );
 }
 
+fn wait_inbox_cursor(
+    work: &Path,
+    home: &Path,
+    cursor_path: &Path,
+    timeout: &str,
+) -> beadroll_test_support::Run {
+    crate::sandbox()
+        .cmd([
+            "board",
+            "wait",
+            "--inbox",
+            "--board",
+            "alpha",
+            "--local",
+            "--cursor-file",
+            path_text(cursor_path),
+            "--interval",
+            "50ms",
+            "--timeout",
+            timeout,
+            "--as",
+            "georg",
+        ])
+        .cwd(work)
+        .env("BEAD_HOME", home)
+        .run_json()
+}
+
 #[test]
 fn board_wait_compound_epipe_skips_duplicate_escalate_when_await_discharged_before_resume() {
     let sandbox = crate::sandbox();
@@ -122,33 +150,52 @@ fn board_wait_compound_epipe_skips_duplicate_escalate_when_await_discharged_befo
     let _ = err_rx.recv_timeout(Duration::from_secs(5));
     assert_eq!(status.code(), Some(0));
 
-    // Before resuming, georg answers from another device (discharging the await tag so the op
-    // reclassifies as `Escalated`); resume MUST NOT emit a duplicate `escalate`!
-    reply_msg(&env.work, &env.home, "alpha", &tid, "handled", "georg");
-    let resumed = sandbox
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
-            "alpha",
-            "--local",
-            "--cursor-file",
-            path_text(&cursor_path),
-            "--interval",
-            "50ms",
-            "--timeout",
-            "1s",
-            "--as",
-            "georg",
-        ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
-        .run_json();
+    // Before resuming, georg answers from another device (discharging the await tag) AND
+    // supersedes kind (making it unclassified); resume MUST NOT emit a duplicate `escalate`!
+    let answer = reply_msg(&env.work, &env.home, "alpha", &tid, "handled", "georg");
+    let answer_id = answer["id"].as_str().unwrap().to_owned();
+    run_cmd(
+        &env.work,
+        &env.home,
+        &[
+            "board", "escalate", &tid, "--kind", "question", "--board", "alpha", "--as", "georg",
+        ],
+    );
+    let resumed = wait_inbox_cursor(&env.work, &env.home, &cursor_path, "1s");
     assert_eq!(
         code(&resumed),
         "TIMEOUT",
         "already-flushed escalate must not duplicate after await is discharged: {resumed:?}"
+    );
+
+    // Retracting georg's answer reactivates the unflushed await: resuming MUST deliver ONLY await!
+    run_cmd(
+        &env.work,
+        &env.home,
+        &[
+            "board",
+            "retract",
+            &answer_id,
+            "reconsider",
+            "--board",
+            "alpha",
+            "--as",
+            "georg",
+        ],
+    );
+    let reactivated_run = wait_inbox_cursor(&env.work, &env.home, &cursor_path, "5s");
+    assert_eq!(reactivated_run.returncode(), 0, "{reactivated_run:?}");
+    let reactivated: Json = parse_json(&reactivated_run.stdout).unwrap();
+    let types: Vec<&str> = reactivated["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["type"].as_str())
+        .collect();
+    assert_eq!(
+        types,
+        vec!["await"],
+        "reactivated compound op must deliver only the unflushed await: {reactivated:?}"
     );
 }
 

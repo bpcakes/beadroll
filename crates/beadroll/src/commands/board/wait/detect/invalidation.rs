@@ -5,7 +5,8 @@ use beadroll_core::id::EventId;
 
 use super::super::cursor_codec::{WaitFilter, WatchedThreadState};
 use super::diff::{Emitted, SeedState, StandaloneEmitted, ThreadScan};
-use super::{CollectedBoard, SilentOpDelivery, WatchAdvance, WatchEventPayload};
+use super::seed::id_map_keys;
+use super::{CollectedBoard, WatchAdvance, WatchEventPayload};
 
 pub(super) fn collect_retractions(scan: &ThreadScan<'_>, out: &mut CollectedBoard) {
     let Some(prev_state) = scan.prev else {
@@ -53,7 +54,7 @@ pub(super) fn collect_retractions(scan: &ThreadScan<'_>, out: &mut CollectedBoar
             thread_uid: scan.thread.uid,
             msg_uid,
             is_root: msg.is_root(),
-            op_uid: winner.map(|(uid, _)| uid),
+            retract_frontier: id_map_keys(&msg.retract_heads),
         };
         scan.push_event(out, payload, advance, priority, op_id);
     }
@@ -144,6 +145,7 @@ fn maybe_emit_escalate_diff(
         compound_escalate_op: None,
         kind: scan.curr.kind.clone(),
         kind_winner_id: scan.curr.kind_winner_id,
+        kind_frontier: scan.curr.kind_frontier.clone(),
         initial_thread_state: None,
     };
     let priority = scan.thread_priority();
@@ -179,6 +181,7 @@ fn maybe_emit_status_diff(
         thread_uid: scan.thread.uid,
         status: scan.curr.status,
         status_winner_id: scan.curr.status_winner_id,
+        status_frontier: scan.curr.status_frontier.clone(),
         initial_thread_state: None,
     };
     let priority = scan.thread_priority();
@@ -326,6 +329,7 @@ pub(super) fn emit_standalone_await(
             compound_escalate_op,
             kind: scan.curr.kind.clone(),
             kind_winner_id: scan.curr.kind_winner_id,
+            kind_frontier: scan.curr.kind_frontier.clone(),
             initial_thread_state,
         };
         scan.push_event(out, payload, advance, priority, op_id);
@@ -354,14 +358,8 @@ pub(super) fn emit_standalone_await(
         .is_some_and(|p| p.delivered_escalate_ops.contains(&op_id));
     match tag {
         AwaitKindTag::Escalated => {
-            emitted.escalate = Emitted::Yes;
-            if already_escalated {
-                out.silent_op_deliveries.push(SilentOpDelivery {
-                    thread_uid: scan.thread.uid,
-                    op_id,
-                    ancestry_digest: digest,
-                });
-            } else {
+            if !already_escalated {
+                emitted.escalate = Emitted::Yes;
                 let init = scan.take_initial();
                 push_escalate(scan, Some((op_id, digest)), None, init, out);
             }

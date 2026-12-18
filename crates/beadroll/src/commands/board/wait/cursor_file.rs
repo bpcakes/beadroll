@@ -18,8 +18,7 @@ use super::cursor_codec::{
     decode_wait_cursor_file, encode_wait_cursor_file,
 };
 use super::detect::{
-    OwnedActiveSync, SilentOpDelivery, WatchAdvance, apply_owned_active_sync_monotonic,
-    apply_silent_op_delivery, apply_watch_advance_monotonic,
+    OwnedActiveSync, WatchAdvance, apply_owned_active_sync_monotonic, apply_watch_advance_monotonic,
 };
 use crate::commands::Failure;
 use crate::commands::board::{BoardContext, derive_identity_with_deadline};
@@ -86,7 +85,6 @@ pub(super) struct BoardAdvanceCommit {
     pub(super) advances: Vec<WatchAdvance>,
     pub(super) silent_tracks: Vec<(EventId, WatchedThreadState)>,
     pub(super) owned_active_sync: Vec<(EventId, Vec<OwnedActiveSync>)>,
-    pub(super) silent_op_deliveries: Vec<SilentOpDelivery>,
     pub(super) fallback_seed: Option<BoardWatchState>,
 }
 
@@ -260,9 +258,6 @@ impl CursorFileHandle {
             }
             for (tid, owned_msgs) in &commit.owned_active_sync {
                 apply_owned_active_sync_monotonic(entry, &fresh_proj, *tid, owned_msgs);
-            }
-            for item in &commit.silent_op_deliveries {
-                apply_silent_op_delivery(entry, &fresh_proj, &commit.caller, ctx.now_ms, item);
             }
             for advance in &commit.advances {
                 apply_watch_advance_monotonic(

@@ -47,7 +47,7 @@ pub(super) fn append_raw_events(home: &Path, dir: &str, replica: ReplicaId, even
     }
 }
 
-fn fixed_event_id(ms: u64, seq: u16) -> EventId {
+pub(super) fn fixed_event_id(ms: u64, seq: u16) -> EventId {
     let hex = format!(
         "{:08x}-{:04x}-7{:03x}-8000-000000000001",
         (ms >> 16) as u32,
@@ -66,7 +66,7 @@ pub(super) fn alice_actor() -> ActorMeta {
     }
 }
 
-fn wait_thread_cursor(
+pub(super) fn wait_thread_cursor(
     work: &Path,
     home: &Path,
     tid: &str,
@@ -221,7 +221,7 @@ fn board_wait_clock_skewed_register_diamond_advances_once_without_repeating() {
     );
 }
 
-fn spawn_paused_thread_wait(
+pub(super) fn spawn_paused_thread_wait(
     work: &Path,
     home: &Path,
     tid: &str,

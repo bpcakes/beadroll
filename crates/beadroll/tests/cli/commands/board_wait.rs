@@ -3,6 +3,7 @@ mod cursor_file;
 mod hardening;
 mod regressions_after;
 mod regressions_cursor;
+mod regressions_frontiers;
 mod regressions_inbox;
 mod regressions_monotonic;
 mod regressions_multi;

@@ -26,6 +26,12 @@ pub(super) fn encode_watched_thread(state: &WatchedThreadState) -> Value {
             .status_winner_id
             .map_or(Value::Null, |id| Value::from(id.to_string())),
     );
+    if !state.status_frontier.is_empty() {
+        obj.insert(
+            "status_frontier".to_owned(),
+            encode_id_slice(&state.status_frontier),
+        );
+    }
     obj.insert("kind".to_owned(), Value::from(state.kind.as_str()));
     obj.insert(
         "kind_winner_id".to_owned(),
@@ -33,6 +39,12 @@ pub(super) fn encode_watched_thread(state: &WatchedThreadState) -> Value {
             .kind_winner_id
             .map_or(Value::Null, |id| Value::from(id.to_string())),
     );
+    if !state.kind_frontier.is_empty() {
+        obj.insert(
+            "kind_frontier".to_owned(),
+            encode_id_slice(&state.kind_frontier),
+        );
+    }
     obj.insert(
         "root_retracted".to_owned(),
         Value::Bool(state.root_retracted),
@@ -45,10 +57,10 @@ pub(super) fn encode_watched_thread(state: &WatchedThreadState) -> Value {
         "retracted_messages".to_owned(),
         encode_id_set(&state.retracted_messages),
     );
-    if !state.message_retract_winners.is_empty() {
+    if !state.message_retract_frontiers.is_empty() {
         obj.insert(
-            "message_retract_winners".to_owned(),
-            encode_id_map(&state.message_retract_winners),
+            "message_retract_frontiers".to_owned(),
+            encode_id_vec_map(&state.message_retract_frontiers),
         );
     }
     if !state.delivered_escalate_ops.is_empty() {
@@ -121,16 +133,24 @@ pub(super) fn decode_watched_threads(
             )
         })?;
         let status_winner_id = optional_id(obj.get("status_winner_id"), "status_winner_id")?;
+        let status_frontier = match obj.get("status_frontier") {
+            None => status_winner_id.into_iter().collect(),
+            Some(val) => decode_id_vec(Some(val), "status_frontier")?,
+        };
         let kind = require_str(obj, "kind")?.to_owned();
         let kind_winner_id = optional_id(obj.get("kind_winner_id"), "kind_winner_id")?;
+        let kind_frontier = match obj.get("kind_frontier") {
+            None => kind_winner_id.into_iter().collect(),
+            Some(val) => decode_id_vec(Some(val), "kind_frontier")?,
+        };
         let root_retracted = require_bool(obj, "root_retracted")?;
         let known_active_messages =
             decode_id_set(obj.get("known_active_messages"), "known_active_messages")?;
         let retracted_messages =
             decode_id_set(obj.get("retracted_messages"), "retracted_messages")?;
-        let message_retract_winners = match obj.get("message_retract_winners") {
+        let message_retract_frontiers = match obj.get("message_retract_frontiers") {
             None => BTreeMap::new(),
-            Some(val) => decode_id_map(val, "message_retract_winners")?,
+            Some(val) => decode_id_vec_map(val, "message_retract_frontiers")?,
         };
         let delivered_escalate_ops = match obj.get("delivered_escalate_ops") {
             None => BTreeSet::new(),
@@ -151,12 +171,14 @@ pub(super) fn decode_watched_threads(
             WatchedThreadState {
                 status,
                 status_winner_id,
+                status_frontier,
                 kind,
                 kind_winner_id,
+                kind_frontier,
                 root_retracted,
                 known_active_messages,
                 retracted_messages,
-                message_retract_winners,
+                message_retract_frontiers,
                 delivered_escalate_ops,
                 awaiting: AwaitStateSnapshot {
                     actionable_handles,
@@ -176,15 +198,22 @@ fn encode_id_set(ids: &BTreeSet<EventId>) -> Value {
     Value::Array(ids.iter().map(|id| Value::from(id.to_string())).collect())
 }
 
-fn encode_id_map(map: &BTreeMap<EventId, EventId>) -> Value {
+fn encode_id_slice(ids: &[EventId]) -> Value {
+    Value::Array(ids.iter().map(|id| Value::from(id.to_string())).collect())
+}
+
+fn encode_id_vec_map(map: &BTreeMap<EventId, Vec<EventId>>) -> Value {
     let mut obj = Object::new();
-    for (msg_uid, op_uid) in map {
-        obj.insert(msg_uid.to_string(), Value::from(op_uid.to_string()));
+    for (msg_uid, ops) in map {
+        obj.insert(msg_uid.to_string(), encode_id_slice(ops));
     }
     Value::from(obj)
 }
 
-fn decode_id_map(val: &Value, field: &'static str) -> Result<BTreeMap<EventId, EventId>, Failure> {
+fn decode_id_vec_map(
+    val: &Value,
+    field: &'static str,
+) -> Result<BTreeMap<EventId, Vec<EventId>>, Failure> {
     let Value::Object(obj) = val else {
         return Err(Failure::new(
             Code::Config,
@@ -192,15 +221,10 @@ fn decode_id_map(val: &Value, field: &'static str) -> Result<BTreeMap<EventId, E
         ));
     };
     let mut out = BTreeMap::new();
-    for (raw_msg, raw_op) in obj.iter() {
+    for (raw_msg, raw_ops) in obj.iter() {
         let msg_uid = parse_id(raw_msg, field)?;
-        let Some(op_text) = raw_op.as_str() else {
-            return Err(Failure::new(
-                Code::Config,
-                format!("wait cursor `{field}` values must be event id strings"),
-            ));
-        };
-        out.insert(msg_uid, parse_id(op_text, field)?);
+        let ops = decode_id_vec(Some(raw_ops), field)?;
+        out.insert(msg_uid, ops);
     }
     Ok(out)
 }

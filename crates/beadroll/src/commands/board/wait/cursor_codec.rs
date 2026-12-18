@@ -84,12 +84,14 @@ impl AwaitStateSnapshot {
 pub(super) struct WatchedThreadState {
     pub(super) status: ThreadStatus,
     pub(super) status_winner_id: Option<EventId>,
+    pub(super) status_frontier: Vec<EventId>,
     pub(super) kind: String,
     pub(super) kind_winner_id: Option<EventId>,
+    pub(super) kind_frontier: Vec<EventId>,
     pub(super) root_retracted: bool,
     pub(super) known_active_messages: BTreeSet<EventId>,
     pub(super) retracted_messages: BTreeSet<EventId>,
-    pub(super) message_retract_winners: BTreeMap<EventId, EventId>,
+    pub(super) message_retract_frontiers: BTreeMap<EventId, Vec<EventId>>,
     pub(super) delivered_escalate_ops: BTreeSet<EventId>,
     pub(super) awaiting: AwaitStateSnapshot,
 }

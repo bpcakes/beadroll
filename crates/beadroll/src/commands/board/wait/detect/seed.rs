@@ -6,6 +6,7 @@ use beadroll_core::board::{
     classify_standalone_await_tag, is_unseen_event, maximal_ids, recompute_awaiting,
 };
 use beadroll_core::id::EventId;
+use beadroll_core::state::IdMap;
 use beadroll_store::{BoardStore, load_board_cursor_readonly};
 
 use super::super::cursor_codec::{
@@ -95,6 +96,10 @@ pub(super) fn snapshot_awaiting(
     snapshot_awaiting_from(&thread.awaiting, caller, root, frontier)
 }
 
+pub(super) fn id_map_keys<V>(map: &IdMap<V>) -> Vec<EventId> {
+    map.iter().map(|(&id, _)| id).collect()
+}
+
 pub(super) fn snapshot_thread_state(
     projection: &BoardProjection,
     thread: &BoardThread,
@@ -102,11 +107,11 @@ pub(super) fn snapshot_thread_state(
 ) -> WatchedThreadState {
     let mut known_active_messages = BTreeSet::new();
     let mut retracted_messages = BTreeSet::new();
-    let mut message_retract_winners = BTreeMap::new();
+    let mut message_retract_frontiers = BTreeMap::new();
     for &msg_uid in &thread.message_order {
         if let Some(msg) = projection.message(msg_uid) {
-            if let Some((op_id, _)) = msg.retract_winner() {
-                message_retract_winners.insert(msg_uid, op_id);
+            if !msg.retract_heads.is_empty() {
+                message_retract_frontiers.insert(msg_uid, id_map_keys(&msg.retract_heads));
             }
             if msg.is_retracted() {
                 retracted_messages.insert(msg_uid);
@@ -118,12 +123,14 @@ pub(super) fn snapshot_thread_state(
     WatchedThreadState {
         status: thread.status(),
         status_winner_id: thread.status_winner().map(|(id, _)| id),
+        status_frontier: id_map_keys(&thread.status_heads),
         kind: thread.kind().to_owned(),
         kind_winner_id: thread.kind_winner().map(|(id, _)| id),
+        kind_frontier: id_map_keys(&thread.kind_heads),
         root_retracted: projection.root_retracted(thread.uid),
         known_active_messages,
         retracted_messages,
-        message_retract_winners,
+        message_retract_frontiers,
         delivered_escalate_ops: BTreeSet::new(),
         awaiting: snapshot_awaiting(projection, thread, caller),
     }
@@ -231,6 +238,9 @@ fn seed_inbox_thread_state(
                 || !is_unseen_event(cursor, coverage, ancestry, thread.uid, msg_uid)
         })
     });
+    state.message_retract_frontiers.retain(|id, _| {
+        state.known_active_messages.contains(id) || state.retracted_messages.contains(id)
+    });
 
     if state.root_retracted {
         return state;
@@ -260,14 +270,16 @@ fn seed_inbox_thread_state(
             .kind_winner_id
             .is_some_and(|id| is_unseen_event(cursor, coverage, ancestry, thread.uid, id))
     {
-        let seen_kind = thread
+        let seen_kinds: Vec<(EventId, &str)> = thread
             .kind_heads
             .iter()
             .filter(|&(&id, _)| !is_unseen_event(cursor, coverage, ancestry, thread.uid, id))
-            .last();
-        match seen_kind {
-            Some((&id, head)) => {
-                state.kind = head.kind.clone();
+            .map(|(&id, head)| (id, head.kind.as_str()))
+            .collect();
+        state.kind_frontier = seen_kinds.iter().map(|&(id, _)| id).collect();
+        match seen_kinds.last() {
+            Some(&(id, kind)) => {
+                state.kind = kind.to_owned();
                 state.kind_winner_id = Some(id);
             }
             None => {

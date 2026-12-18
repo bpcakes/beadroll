@@ -10,10 +10,9 @@ use super::super::cursor_codec::{
     AwaitStateSnapshot, BoardWatchState, WaitFilter, WatchedThreadState,
 };
 use super::invalidation::{collect_retractions, collect_state_diffs, emit_standalone_await};
-use super::seed::snapshot_thread_state;
+use super::seed::{id_map_keys, snapshot_thread_state};
 use super::{
-    CollectBoardInput, CollectedBoard, OwnedActiveSync, SilentOpDelivery, WatchAdvance, WatchEvent,
-    WatchEventPayload,
+    CollectBoardInput, CollectedBoard, OwnedActiveSync, WatchAdvance, WatchEvent, WatchEventPayload,
 };
 use crate::commands::board::StreamMode;
 
@@ -106,6 +105,9 @@ impl ThreadScan<'_> {
                 })
         });
         init.known_active_messages.insert(delivered_msg);
+        init.message_retract_frontiers.retain(|id, _| {
+            init.known_active_messages.contains(id) || init.retracted_messages.contains(id)
+        });
         Some(init)
     }
 
@@ -224,7 +226,7 @@ fn collect_causal_candidates(
                     owned_active_new.push(OwnedActiveSync {
                         msg_uid,
                         is_root: msg.is_root(),
-                        retract_op: msg.retract_winner().map(|(id, _)| id),
+                        retract_frontier: id_map_keys(&msg.retract_heads),
                     });
                     continue;
                 }
@@ -249,7 +251,7 @@ fn collect_causal_candidates(
                     owned_active_new.push(OwnedActiveSync {
                         msg_uid,
                         is_root: msg.is_root(),
-                        retract_op: msg.retract_winner().map(|(id, _)| id),
+                        retract_frontier: id_map_keys(&msg.retract_heads),
                     });
                 }
                 continue;
@@ -266,7 +268,7 @@ fn collect_causal_candidates(
         }
 
         if is_inbox {
-            collect_standalone_await_candidates(scan, &mut candidates, out);
+            collect_standalone_await_candidates(scan, &mut candidates);
         }
     }
 
@@ -281,7 +283,6 @@ fn collect_causal_candidates(
 fn collect_standalone_await_candidates(
     scan: &ThreadScan<'_>,
     candidates: &mut BTreeMap<EventId, ThreadCandidate>,
-    out: &mut CollectedBoard,
 ) {
     for (op_idx, op) in scan.thread.await_ops.iter().enumerate() {
         if !is_unseen_event(
@@ -304,16 +305,6 @@ fn collect_standalone_await_candidates(
                     priority,
                 },
             );
-        } else if scan
-            .prev
-            .is_some_and(|p| p.delivered_escalate_ops.contains(&op.event_id))
-            && let Some(digest) = scan.ancestry.ancestry_digest(op.event_id)
-        {
-            out.silent_op_deliveries.push(SilentOpDelivery {
-                thread_uid: scan.thread.uid,
-                op_id: op.event_id,
-                ancestry_digest: digest,
-            });
         }
     }
 }
@@ -380,6 +371,7 @@ fn emit_message(scan: &mut ThreadScan<'_>, msg_uid: EventId, out: &mut Collected
         thread_uid: scan.thread.uid,
         msg_uid,
         ancestry_digest: digest,
+        retract_frontier: id_map_keys(&msg.retract_heads),
         initial_thread_state: scan.take_initial_for_first_message(msg_uid),
     };
     scan.push_event(out, payload, advance, priority, msg_uid);
@@ -418,7 +410,7 @@ fn emit_restore(scan: &mut ThreadScan<'_>, msg_uid: EventId, out: &mut Collected
         msg_uid,
         is_root: msg.is_root(),
         ancestry_digest: digest,
-        op_uid: winner.map(|(uid, _)| uid),
+        retract_frontier: id_map_keys(&msg.retract_heads),
     };
     scan.push_event(out, payload, advance, priority, msg_uid);
 }
