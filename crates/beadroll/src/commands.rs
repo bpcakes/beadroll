@@ -78,7 +78,7 @@ pub(crate) use dep::dep;
 pub(crate) use diff::{DiffArgs, SyncBefore, diff};
 pub(crate) use export::export;
 pub(crate) use failure::{
-    Failure, Retryability, UnresolvedKind, issue_not_found, issue_not_found_in,
+    ExitKind, Failure, Retryability, UnresolvedKind, issue_not_found, issue_not_found_in,
 };
 pub(crate) use fields::{
     BRIEF_FIELDS, CONTEXT_FIELDS, DETAIL_FIELDS, ProjectTarget, ProjectionSpec, ProjectionVariant,

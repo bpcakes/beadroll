@@ -10,237 +10,28 @@ use args::{
     TAKEOVER, TRANSITION, TREE, UPDATE,
 };
 
+mod arg;
 mod args;
 mod command;
-pub(crate) use command::{CommandId, FreeCommand, WorkspaceCommand};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Nargs {
-    Zero,
-    One,
-    Optional,
-    ZeroOrMore,
-    OneOrMore,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Action {
-    Store,
-    StoreTrue,
-    Append,
-    Once,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ArgValue {
-    Flag,
-    Text,
-    IssueRef,
-    FieldList,
-    Int { min: Option<i64>, max: Option<i64> },
-    Choice(&'static [&'static str]),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Signed {
-    Always,
-    Given,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ArgRole {
-    Semantic(Signed),
-    Presentation,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ArgSpec {
-    pub(crate) flags: &'static [&'static str],
-    pub(crate) aliases: &'static [&'static str],
-    pub(crate) dest: &'static str,
-    pub(crate) metavar: Option<&'static str>,
-    pub(crate) nargs: Nargs,
-    pub(crate) action: Action,
-    pub(crate) value: ArgValue,
-    pub(crate) default: Option<&'static str>,
-    pub(crate) help: Option<&'static str>,
-    pub(crate) exclusive_group: Option<&'static str>,
-    pub(crate) requires: Option<&'static str>,
-    pub(crate) scope_with: Option<&'static str>,
-    pub(crate) required: bool,
-    pub(crate) role: ArgRole,
-}
+pub(crate) use arg::{Action, ArgRole, ArgSpec, ArgValue, Nargs, Signed, flag, opt, positional};
+#[cfg(test)]
+pub(crate) use command::find;
+pub(crate) use command::{
+    BareAction, CommandId, FreeCommand, TokenLookup, WorkspaceCommand, find_in, join_path,
+    resolve_command_tokens_in,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CommandSpec {
     pub(crate) id: CommandId,
+    pub(crate) aliases: &'static [&'static str],
     pub(crate) help: &'static str,
     pub(crate) args: &'static [ArgSpec],
+    pub(crate) subcommands: &'static [CommandSpec],
+    pub(crate) required_groups: &'static [&'static str],
+    pub(crate) bare_action: BareAction,
     pub(crate) epilog: Option<&'static [Block<'static>]>,
     pub(crate) project_target: Option<ProjectionSpec>,
-}
-
-const fn opt(flags: &'static [&'static str], dest: &'static str) -> ArgSpec {
-    ArgSpec {
-        flags,
-        aliases: &[],
-        dest,
-        metavar: None,
-        nargs: Nargs::One,
-        action: Action::Store,
-        value: ArgValue::Text,
-        default: None,
-        help: None,
-        exclusive_group: None,
-        requires: None,
-        scope_with: None,
-        required: false,
-        role: ArgRole::Semantic(Signed::Always),
-    }
-}
-
-const fn flag(flags: &'static [&'static str], dest: &'static str) -> ArgSpec {
-    ArgSpec {
-        nargs: Nargs::Zero,
-        action: Action::StoreTrue,
-        value: ArgValue::Flag,
-        ..opt(flags, dest)
-    }
-}
-
-const fn positional(dest: &'static str, nargs: Nargs) -> ArgSpec {
-    ArgSpec {
-        nargs,
-        ..opt(&[], dest)
-    }
-}
-
-impl ArgSpec {
-    const fn aliases(mut self, names: &'static [&'static str]) -> ArgSpec {
-        self.aliases = names;
-        self
-    }
-
-    const fn help(mut self, text: &'static str) -> ArgSpec {
-        self.help = Some(text);
-        self
-    }
-
-    const fn metavar(mut self, name: &'static str) -> ArgSpec {
-        self.metavar = Some(name);
-        self
-    }
-
-    const fn append(mut self) -> ArgSpec {
-        self.action = Action::Append;
-        self
-    }
-
-    const fn once(mut self) -> ArgSpec {
-        self.action = Action::Once;
-        self
-    }
-
-    const fn issue_ref(mut self) -> ArgSpec {
-        self.value = ArgValue::IssueRef;
-        self
-    }
-
-    const fn field_list(mut self) -> ArgSpec {
-        self.value = ArgValue::FieldList;
-        self
-    }
-
-    const fn int(self, default: Option<&'static str>) -> ArgSpec {
-        self.int_range(default, None, None)
-    }
-
-    const fn int_range(
-        mut self,
-        default: Option<&'static str>,
-        min: Option<i64>,
-        max: Option<i64>,
-    ) -> ArgSpec {
-        self.value = ArgValue::Int { min, max };
-        self.default = default;
-        self
-    }
-
-    const fn non_negative_int(self, default: Option<&'static str>) -> ArgSpec {
-        self.int_range(default, Some(0), None)
-    }
-
-    const fn choices(mut self, values: &'static [&'static str]) -> ArgSpec {
-        self.value = ArgValue::Choice(values);
-        self
-    }
-
-    const fn default_text(mut self, value: &'static str) -> ArgSpec {
-        self.default = Some(value);
-        self
-    }
-
-    const fn exclusive_group(mut self, group: &'static str) -> ArgSpec {
-        self.exclusive_group = Some(group);
-        self
-    }
-
-    const fn requires(mut self, other: &'static str) -> ArgSpec {
-        self.requires = Some(other);
-        self
-    }
-
-    const fn scope_with(mut self, flag: &'static str) -> ArgSpec {
-        self.scope_with = Some(flag);
-        self
-    }
-
-    const fn required(mut self) -> ArgSpec {
-        self.required = true;
-        self
-    }
-
-    const fn signed_when_given(mut self) -> ArgSpec {
-        self.role = ArgRole::Semantic(Signed::Given);
-        self
-    }
-
-    const fn presentation(mut self) -> ArgSpec {
-        self.role = ArgRole::Presentation;
-        self
-    }
-
-    pub(crate) const fn is_positional(&self) -> bool {
-        self.flags.is_empty()
-    }
-
-    pub(crate) const fn is_required(&self) -> bool {
-        self.required
-            || (self.is_positional() && matches!(self.nargs, Nargs::One | Nargs::OneOrMore))
-    }
-
-    pub(crate) const fn is_int(&self) -> bool {
-        matches!(self.value, ArgValue::Int { .. })
-    }
-
-    pub(crate) const fn is_issue_ref(&self) -> bool {
-        matches!(self.value, ArgValue::IssueRef)
-    }
-
-    pub(crate) const fn allows_hyphen_values(&self) -> bool {
-        !self.is_positional()
-            && !matches!(self.nargs, Nargs::Zero)
-            && !matches!(self.value, ArgValue::FieldList)
-    }
-
-    pub(crate) fn primary_flag(&self) -> &'static str {
-        self.flags
-            .iter()
-            .copied()
-            .find(|flag| flag.starts_with("--"))
-            .or_else(|| self.flags.first().copied())
-            .unwrap_or(self.dest)
-    }
 }
 
 pub(crate) const DESCRIPTION: &str = "bead: a Beads-compatible issue tracker for agent crews \
@@ -255,17 +46,48 @@ const fn workspace(
     command(CommandId::Workspace(id), help, args)
 }
 
-const fn command(id: CommandId, help: &'static str, args: &'static [ArgSpec]) -> CommandSpec {
+pub(crate) const fn command(
+    id: CommandId,
+    help: &'static str,
+    args: &'static [ArgSpec],
+) -> CommandSpec {
     CommandSpec {
         id,
+        aliases: &[],
         help,
         args,
+        subcommands: &[],
+        required_groups: &[],
+        bare_action: BareAction::Run,
         epilog: None,
         project_target: None,
     }
 }
 
 impl CommandSpec {
+    #[cfg(test)]
+    pub(crate) const fn aliases(mut self, names: &'static [&'static str]) -> CommandSpec {
+        self.aliases = names;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn subcommands(mut self, children: &'static [CommandSpec]) -> CommandSpec {
+        self.subcommands = children;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn required_groups(mut self, groups: &'static [&'static str]) -> CommandSpec {
+        self.required_groups = groups;
+        self
+    }
+
+    pub(crate) const fn bare_action(mut self, action: BareAction) -> CommandSpec {
+        self.bare_action = action;
+        self
+    }
+
     const fn epilog(mut self, text: &'static [Block<'static>]) -> CommandSpec {
         self.epilog = Some(text);
         self
@@ -275,9 +97,13 @@ impl CommandSpec {
         self.project_target = Some(target);
         self
     }
+
+    pub(crate) fn matches_name(&self, name: &str) -> bool {
+        self.id.as_str() == name || self.aliases.contains(&name)
+    }
 }
 
-pub(crate) const COMMANDS: [CommandSpec; 36] = [
+pub(crate) const COMMANDS: [CommandSpec; 37] = [
     workspace(
         WorkspaceCommand::Init,
         "create the tracker for this repository",
@@ -432,6 +258,12 @@ pub(crate) const COMMANDS: [CommandSpec; 36] = [
     )
     .epilog(texts::RECAP_EPILOG),
     command(
+        CommandId::Board,
+        "cross-repo discussion board for humans and agents",
+        &[],
+    )
+    .bare_action(BareAction::ShowHelp),
+    command(
         CommandId::Free(FreeCommand::Help),
         "this overview, or `help COMMAND` for one command's usage",
         HELP,
@@ -452,10 +284,6 @@ pub(crate) const COMMANDS: [CommandSpec; 36] = [
         SCHEMA,
     ),
 ];
-
-pub(crate) fn find(name: &str) -> Option<&'static CommandSpec> {
-    COMMANDS.iter().find(|c| c.id.as_str() == name)
-}
 
 #[cfg(test)]
 mod tests;

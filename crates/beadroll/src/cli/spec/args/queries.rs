@@ -281,7 +281,7 @@ pub(in super::super) const PRIME: &[ArgSpec] = &[
         .presentation(),
 ];
 
-pub(in super::super) const SCHEMA: &[ArgSpec] = &[positional("command_name", Nargs::Optional)
+pub(in super::super) const SCHEMA: &[ArgSpec] = &[positional("command_name", Nargs::ZeroOrMore)
     .metavar("COMMAND")
     .help("inspect one command instead of the full CLI")];
 
@@ -305,6 +305,6 @@ pub(in super::super) const RECAP: &[ArgSpec] = &[
         .help("mark nothing as seen, even on a terminal"),
 ];
 
-pub(in super::super) const HELP: &[ArgSpec] = &[positional("command_name", Nargs::Optional)
+pub(in super::super) const HELP: &[ArgSpec] = &[positional("command_name", Nargs::ZeroOrMore)
     .metavar("COMMAND")
     .help("the command to explain")];

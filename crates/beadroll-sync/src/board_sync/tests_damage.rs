@@ -394,7 +394,7 @@ fn pull_interrupted_repack_fetch_retry_and_init_hints_follow_contract() {
     // 5. attach_created_board_hint preserves timeout/cancel/io classification and errno.
     let timed = attach_created_board_hint(beadroll_store::Error::Timeout, DEFAULT_BOARD_REF);
     assert!(timed.interrupted());
-    assert_eq!(timed.code(), Code::GitError);
+    assert_eq!(timed.code(), Code::Timeout);
     assert!(timed.to_string().contains("bead board join"), "{timed}");
     let raw_io = std::io::Error::from_raw_os_error(13);
     let io_err = attach_created_board_hint(

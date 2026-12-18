@@ -1,6 +1,6 @@
 mod receipts;
 
-use std::os::unix::ffi::OsStringExt as _;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 
 use beadroll_test_support::os_args;
 
@@ -51,7 +51,7 @@ fn texts(namespace: &Namespace, dest: &str) -> Vec<String> {
 fn the_table_builds_a_command_line_clap_accepts() {
     command(None).debug_assert();
     command(Some(40)).debug_assert();
-    strict_command().debug_assert();
+    strict_command_from(&COMMANDS).debug_assert();
     for spec in &COMMANDS {
         for arg in spec.args {
             let list = matches!(arg.nargs, Nargs::ZeroOrMore | Nargs::OneOrMore)
@@ -211,7 +211,7 @@ fn errors_name_what_is_missing_or_unknown_and_suggest() {
 #[test]
 fn help_is_answered_for_the_command_it_follows() {
     let page = |list: &[&str]| match parse(&os_args(list)) {
-        Parsed::Help(Page::Command(spec), _) => spec.id.as_str().to_owned(),
+        Parsed::Help(Page::Command(path), _) => crate::cli::spec::join_path(&path),
         Parsed::Help(Page::Top, _) => "bead".to_owned(),
         other => panic!("{list:?}: {other:?}"),
     };
@@ -223,6 +223,9 @@ fn help_is_answered_for_the_command_it_follows() {
     assert_eq!(page(&["--actor", "alice", "create", "--help"]), "create");
     assert_eq!(page(&["--json", "--help"]), "bead");
     assert_eq!(page(&["--color=always", "list", "--help"]), "list");
+    assert_eq!(page(&["board"]), "board");
+    assert_eq!(page(&["board", "--json"]), "board");
+    assert_eq!(page(&["board", "--help"]), "board");
 }
 
 #[test]

@@ -1,4 +1,5 @@
 mod args;
+mod board;
 #[cfg(test)]
 mod ending;
 mod env;
@@ -140,11 +141,12 @@ fn execute(
             &settings,
             colors,
         )?))),
-        Parsed::Help(Page::Command(spec), globals) => {
+        Parsed::Help(Page::Command(path), globals) => {
             if globals.output == OutputMode::Json {
-                return Ok(Some(Printed::from(help::page_json(spec)?)));
+                return Ok(Some(Printed::from(help::page_path_json(&path)?)));
             }
-            let page = help::page(spec, layout::width(settings.var("COLUMNS")), colors.stdout);
+            let page =
+                help::page_path(&path, layout::width(settings.var("COLUMNS")), colors.stdout);
             match output::emit_raw(page.as_bytes()) {
                 Ok(()) | Err(Unwritten::Gone) => Ok(None),
                 Err(Unwritten::Failed(error)) => Err(beadroll_git::IoError::bare(&error).into()),
@@ -161,19 +163,31 @@ fn run_command(
     colors: Colors,
     run_lifetime: RunLifetime,
 ) -> Result<Option<Printed>, Failure> {
-    let _signals = run_lifetime.signals(&settings.git)?;
     let output_mode = globals.output;
     let (ws, dispatched) = match ns.spec.id {
+        CommandId::Board => {
+            return board::run(ns, settings, output_mode, colors, run_lifetime);
+        }
+        #[cfg(test)]
+        CommandId::Test(name) => {
+            return Err(Failure::new(
+                Code::Usage,
+                format!("synthetic test command {name:?} is not runnable"),
+            ));
+        }
         CommandId::Schema => {
-            let reply = schema::run(ns.text("command_name"))?;
+            let _signals = run_lifetime.signals(&settings.git)?;
+            let reply = schema::run(ns.texts("command_name"))?;
             return rendered(reply, output_mode, colors).map(Some);
         }
         CommandId::Recap => {
+            let _signals = run_lifetime.signals(&settings.git)?;
             let args = recap::args(ns, output_mode, &settings.clock)?;
             let reply = commands::recap(&Arc::new(settings), &args)?;
             return rendered(reply, output_mode, colors).map(Some);
         }
         CommandId::Workspace(command) => {
+            let _signals = run_lifetime.signals(&settings.git)?;
             if command == WorkspaceCommand::Export
                 && output_mode == OutputMode::Json
                 && ns.text("output").is_none_or(OsStr::is_empty)
@@ -191,6 +205,7 @@ fn run_command(
             (Some(ws), dispatched)
         }
         CommandId::Free(command) => {
+            let _signals = run_lifetime.signals(&settings.git)?;
             let settings = with_tempdir(settings)?;
             let require_workspace = command == FreeCommand::Prime && ns.flag("sync");
             let ws = match find_workspace(&settings) {

@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::io::IsTerminal as _;
 
-use beadroll_store::Settings;
+use beadroll_store::{Settings, TerminalPresence};
 
 use super::paint::{self, Colors, When};
 use crate::commands::{Failure, OutputMode, VERSION};
@@ -53,6 +54,17 @@ pub(super) fn home_of(name: &std::ffi::OsStr) -> Option<OsString> {
     let name = name.to_str()?;
     let user = nix::unistd::User::from_name(name).ok()??;
     Some(user.dir.into_os_string())
+}
+
+pub(crate) fn terminal_presence() -> TerminalPresence {
+    if std::io::stdin().is_terminal()
+        || std::io::stdout().is_terminal()
+        || std::io::stderr().is_terminal()
+    {
+        TerminalPresence::Interactive
+    } else {
+        TerminalPresence::Headless
+    }
 }
 
 pub(super) fn run_ps(pid: u32) -> Option<(i32, String)> {

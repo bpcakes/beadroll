@@ -1,4 +1,4 @@
-use std::ffi::OsStr;
+use std::ffi::OsString;
 
 use beadroll_core::code::Code;
 use beadroll_core::event::FORMAT;
@@ -7,28 +7,43 @@ use beadroll_core::json::{Fields, Value};
 use super::layout::lay_out;
 use super::parse::{GLOBAL, default_json};
 use super::spec::{
-    Action, ArgRole, ArgSpec, ArgValue, COMMANDS, CommandId, CommandSpec, Nargs, find,
+    Action, ArgRole, ArgSpec, ArgValue, COMMANDS, CommandId, CommandSpec, Nargs, TokenLookup,
+    join_path, resolve_command_tokens_in,
 };
 use crate::commands::{
     Failure, Line, ProjectTarget, ProjectionSpec, ProjectionVariant, Reply, Tone, VERSION,
 };
 
-pub(crate) fn run(command_name: Option<&OsStr>) -> Result<Reply, Failure> {
-    let commands: Vec<&CommandSpec> = match command_name.filter(|n| !n.is_empty()) {
-        Some(name) => {
-            let Some(spec) = name.to_str().and_then(find) else {
+pub(crate) fn run(command_tokens: &[OsString]) -> Result<Reply, Failure> {
+    run_in(&COMMANDS, command_tokens)
+}
+
+fn run_in(commands: &'static [CommandSpec], command_tokens: &[OsString]) -> Result<Reply, Failure> {
+    let selected: Vec<(String, &CommandSpec)> =
+        match resolve_command_tokens_in(commands, command_tokens) {
+            TokenLookup::Empty => commands
+                .iter()
+                .map(|spec| (spec.id.as_str().to_owned(), spec))
+                .collect(),
+            TokenLookup::Found(path) => {
+                let Some(&leaf) = path.last() else {
+                    return Err(Failure::new(
+                        Code::Usage,
+                        "unknown command ''; try `bead schema --json`",
+                    ));
+                };
+                vec![(join_path(&path), leaf)]
+            }
+            TokenLookup::Unknown(raw) => {
                 return Err(Failure::new(
                     Code::Usage,
                     format!(
                         "unknown command {}; try `bead schema --json`",
-                        beadroll_core::text::repr_str(&name.to_string_lossy())
+                        beadroll_core::text::repr_bytes(&raw)
                     ),
                 ));
-            };
-            vec![spec]
-        }
-        None => COMMANDS.iter().collect(),
-    };
+            }
+        };
     let globals: Vec<Value> = GLOBAL
         .iter()
         .map(|global| {
@@ -42,9 +57,12 @@ pub(crate) fn run(command_name: Option<&OsStr>) -> Result<Reply, Failure> {
                 .into_value()
         })
         .collect();
-    let command_values: Vec<Value> = commands.iter().map(|spec| command_schema(spec)).collect();
+    let command_values: Vec<Value> = selected
+        .iter()
+        .map(|(name, spec)| command_schema(name, spec))
+        .collect();
     let error_values: Vec<Value> = Code::ALL.into_iter().map(error_schema).collect();
-    let lines = render_human(&commands);
+    let lines = render_human(&selected);
     let result = Fields::new()
         .with("version", VERSION)
         .with("format", FORMAT)
@@ -55,7 +73,7 @@ pub(crate) fn run(command_name: Option<&OsStr>) -> Result<Reply, Failure> {
     Ok(Reply::new(result, lines))
 }
 
-fn render_human(commands: &[&CommandSpec]) -> Vec<Line> {
+fn render_human(commands: &[(String, &CommandSpec)]) -> Vec<Line> {
     let mut lines = vec![Line::toned(
         Tone::Strong,
         format!(
@@ -65,27 +83,33 @@ fn render_human(commands: &[&CommandSpec]) -> Vec<Line> {
             Code::ALL.len()
         ),
     )];
-    for spec in commands {
-        lines.push(
-            Line::toned(Tone::Id, format!("  {:<12}", spec.id.as_str()))
-                .with(Tone::Plain, spec.help),
-        );
+    for (name, spec) in commands {
+        lines.push(Line::toned(Tone::Id, format!("  {name:<12}")).with(Tone::Plain, spec.help));
     }
     lines
 }
 
-fn command_schema(spec: &CommandSpec) -> Value {
+fn command_schema(name: &str, spec: &CommandSpec) -> Value {
     let scope = match spec.id {
         CommandId::Workspace(_) => "workspace",
         CommandId::Free(_) | CommandId::Schema => "free",
+        CommandId::Board => "board",
         CommandId::Recap => "home",
+        #[cfg(test)]
+        CommandId::Test(_) => "board",
     };
     let args: Vec<Value> = spec.args.iter().map(arg_schema).collect();
+    let subcommands: Vec<Value> = spec
+        .subcommands
+        .iter()
+        .map(|child| command_schema(child.id.as_str(), child))
+        .collect();
     let epilog = spec
         .epilog
         .map(|blocks| lay_out(blocks, None).trim_end().to_owned());
     Fields::new()
-        .with("name", spec.id.as_str())
+        .with("name", name)
+        .with_non_empty("aliases", spec.aliases.to_vec())
         .with("help", spec.help)
         .with("scope", scope)
         .with_some(
@@ -94,6 +118,8 @@ fn command_schema(spec: &CommandSpec) -> Value {
         )
         .with_some("epilog", epilog)
         .with("args", args)
+        .with_non_empty("required_groups", spec.required_groups.to_vec())
+        .with_non_empty("subcommands", subcommands)
         .into_value()
 }
 
@@ -189,6 +215,7 @@ fn arg_schema(arg: &ArgSpec) -> Value {
         .with_some("help", arg.help)
         .with("exclusive", arg.exclusive_group.is_some())
         .with_some("exclusive_group", arg.exclusive_group)
+        .with_non_empty("conflicts_with", arg.conflicts_with.to_vec())
         .with_some("requires", arg.requires)
         .with_some("scope_with", arg.scope_with)
         .with_some(
@@ -218,17 +245,19 @@ pub(super) fn error_schema(code: Code) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsStr;
+    use std::ffi::OsString;
 
     use beadroll_core::json::Value;
     use beadroll_test_support::json_find;
 
-    use super::run;
+    use super::{run, run_in};
+    use crate::cli::spec::{
+        BareAction, CommandId, CommandSpec, Nargs, command, flag, opt, positional,
+    };
 
     fn schema_doc(command: Option<&str>) -> Value {
-        run(command.map(OsStr::new))
-            .expect("schema builds")
-            .result()
+        let tokens: Vec<OsString> = command.into_iter().map(OsString::from).collect();
+        run(&tokens).expect("schema builds").result()
     }
 
     /// Returns the arguments of the only command in a filtered schema.
@@ -338,5 +367,63 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn schema_supports_nested_multi_token_lookup_and_preserves_format1_shape() {
+        const SUB_ARGS: &[super::ArgSpec] = &[
+            opt(&["--after"], "after").conflicts_with(&["inbox"]),
+            flag(&["--inbox"], "inbox"),
+            positional("target", Nargs::Optional),
+        ];
+        const SUBS: &[CommandSpec] =
+            &[
+                command(CommandId::Test("pending"), "show pending items", SUB_ARGS)
+                    .aliases(&["queue"]),
+            ];
+        const TABLE: &[CommandSpec] = &[command(CommandId::Test("board"), "board root", &[])
+            .bare_action(BareAction::ShowHelp)
+            .subcommands(SUBS)];
+
+        // Root schema includes recursive subcommands and aliases on nested entries.
+        let full = run_in(TABLE, &[]).unwrap().result();
+        let board = &full.get("commands").unwrap().as_array().unwrap()[0];
+        assert_eq!(board.get("scope").and_then(Value::as_str), Some("board"));
+        let subs = board.get("subcommands").unwrap().as_array().unwrap();
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].get("name").and_then(Value::as_str), Some("pending"));
+        assert_eq!(
+            subs[0]
+                .get("aliases")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>()),
+            Some(vec!["queue"])
+        );
+
+        // Multi-token, alias, and single space-separated token lookups all resolve cleanly.
+        for tokens in [
+            vec![OsString::from("board"), OsString::from("pending")],
+            vec![OsString::from("board"), OsString::from("queue")],
+            vec![OsString::from("board pending")],
+        ] {
+            let doc = run_in(TABLE, &tokens).unwrap().result();
+            let cmds = doc.get("commands").unwrap().as_array().unwrap();
+            assert_eq!(cmds.len(), 1);
+            assert_eq!(
+                cmds[0].get("name").and_then(Value::as_str),
+                Some("board pending")
+            );
+            let after = json_find(cmds[0].get("args").unwrap(), "name", "after");
+            assert!(after.get("conflicts_with").is_some(), "{after:?}");
+        }
+
+        // Format 1 root commands keep identical schema keys (no empty subcommands/aliases/conflicts_with).
+        let list_doc = schema_doc(Some("list"));
+        let list_cmd = &list_doc.get("commands").unwrap().as_array().unwrap()[0];
+        assert!(list_cmd.get("subcommands").is_none(), "{list_cmd:?}");
+        assert!(list_cmd.get("aliases").is_none(), "{list_cmd:?}");
+        assert!(list_cmd.get("required_groups").is_none(), "{list_cmd:?}");
+        let all_arg = json_find(list_cmd.get("args").unwrap(), "name", "all");
+        assert!(all_arg.get("conflicts_with").is_none(), "{all_arg:?}");
     }
 }
