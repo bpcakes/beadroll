@@ -7,12 +7,11 @@ beadroll` builds `target/debug/bead`; `cargo install --locked --force --path cra
 
 ## Documentation policy
 
-Only three markdown documents exist in this repository (`xtask` enforces this, alongside the
-temporary `BOARD_DESIGN.md` on the `boards` branch):
+Only three markdown documents exist in this repository (`xtask` enforces this):
 
-- `README.md` — user guide, CLI quick start, Beads migration, and configuration.
-- `AGENTS.md` (`CLAUDE.md` includes `@AGENTS.md`) — contributor rules, crate boundaries, Format 1,
-  testing, and release workflow.
+- `README.md` — user guide, CLI quick start, boards workflow, Beads migration, and configuration.
+- `AGENTS.md` (`CLAUDE.md` includes `@AGENTS.md`) — contributor rules, crate boundaries, Format 1
+  and Format 2 contracts, testing, and release workflow.
 - `CHANGELOG.md` — release notes, populated from `git log` only when cutting a release.
 
 Keep comments minimal: rely on readable code and types, keeping `// SAFETY:` blocks,
@@ -21,19 +20,22 @@ otherwise be hidden. Never cite external tracker IDs (`roll-XXXX`) or unexplaine
 (`X03`, `G55`, etc.) in source (`xtask` enforces this), and never add per-crate markdown files.
 **Do not touch markdown files on internal refactors, bug fixes, or performance work.** Update
 `README.md` or `AGENTS.md` only when user-facing CLI behavior, configuration, contributor rules,
-or Format 1 changes, and do not append per-PR `[Unreleased]` entries to `CHANGELOG.md`.
+or Format 1 / Format 2 contracts change, and do not append per-PR `[Unreleased]` entries to
+`CHANGELOG.md`.
 
 ## Layout
 
 - `crates/` — six crates that depend only downwards (enforced by Cargo):
   `beadroll-core` (pure: strict JSON and text, event validation, journals, causal replay,
-  projections, queries, views, Beads import/export, `published::Tree` and `Snapshot`; no I/O,
+  projections, queries, views, Beads import/export, `published::Tree` and `Snapshot`, plus pure
+  Format 2 `board` replay, awaiting OR-Set, per-caller cursors, and snapshot codec; no I/O,
   processes, clock, or environment) and `beadroll-git` (the only code that starts `git`, always
   the `git` binary in an explicit `Env`, never a library) → `beadroll-store` (`Settings`,
   `BEAD_HOME`, `0700`/`0600` store files, `LockedFile` flock unlocked before close, `fsync(2)`
-  atomic writes, checksummed caches, workspace/remote discovery, actor detection, failpoints) →
-  `beadroll-sync` (transactions, remote `Link`, `synchronise`, 24-round coordinated ownership,
-  receipts, fences; projections and payloads dropped outside the store lock) → `beadroll` (`bead`
+  atomic writes, checksummed caches, workspace/remote discovery, actor detection, failpoints, and
+  `.boards/` detached board stores, cursors, and snapshots) → `beadroll-sync` (transactions,
+  remote `Link`, `synchronise`, 24-round coordinated ownership, receipts, fences, plus `board_sync`
+  and `board_tx`; projections and payloads dropped outside store locks) → `beadroll` (`bead`
   binary: `commands` and `cli`, the only code reading env, cwd, and wall clock); plus
   `beadroll-test-support` (`Sandbox` and `Machine` fixtures for black-box tests).
 - Tests — unit tests beside code, and one integration-test binary per crate (`crates/<crate>/tests/<name>/main.rs`)
@@ -42,8 +44,9 @@ or Format 1 changes, and do not append per-PR `[Unreleased]` entries to `CHANGEL
   and cross-version wire checks in `crates/beadroll/tests/cli/parity/`.
 - `xtask/` — `cargo xtask check|coverage|timing|bead`, plus CI and repository hygiene tests.
 - `fuzz/` — separate nightly workspace (`fuzz/rust-toolchain.toml`) with cargo-fuzz targets
-  `segment` and `import`. Seed and keep corpora and `-artifact_prefix` outside the checkout
-  (`fuzz/seed.sh ~/.cache/beadroll-fuzz`); never copy real tracker data into the repository.
+  `segment`, `import`, and `board_segment`. Seed and keep corpora and `-artifact_prefix` outside
+  the checkout (`fuzz/seed.sh ~/.cache/beadroll-fuzz`); never copy real tracker data into the
+  repository.
 - `infra/` — stdlib-Python cross-machine and real-export drivers with explicit process deadlines,
   plus `test_*.py` unit tests.
 
@@ -76,10 +79,84 @@ and apply them once upgraded.
   plus byte copies of `events/<machine>/NNNNNN.jsonl` and `events/<machine>/claims/<id>.json`,
   committed via `commit-tree` (`bead <claim|fence|sync> <12 hex>`, `bead <bead@localhost>`) and
   pushed `--porcelain --no-verify` as a fast-forward.
-- CLI `--json`: one UTF-8 JSON document on stdout; errors on stderr as ASCII-escaped
+- CLI `--json`: one UTF-8 JSON document on stdout (see Format 2 below for `bead board wait
+  --stream` and `bead board hook` exceptions); errors on stderr as ASCII-escaped
   `{"error": {"code": …, "message": …, "retryable": …, "hint": …}}` (plus optional `"details"`);
   exit `0` on success or closed stdout (`EPIPE`/`EIO`), `1` on error, `2` on `USAGE`. Never
   regenerate `tests/golden/` or `parity` fixtures to hide an unintended diff.
+
+## Format 2 contract (boards)
+
+Format 2 (`"v": 2` on events, `"format": 2` and `"kind": "board"` in `manifest.json`) is frozen:
+**changes are additive only**. Unknown optional keys in `manifest.json` (preserved by raw blob OID
+when the four authoritative fields match) and unknown top-level tree entries outside `events/`
+(carried forward via `mktree -z` and counted in publish tree budgets) survive sync; unknown ops or
+future integer event versions (`v != 2`) with valid envelopes and placed dependencies are recorded
+as `BoardDiagnostic` with `TroubleKind::Flaw`, placed inertly as `PlacedKind::Flaw` in
+`BoardAncestry`, preserved across sync, and applied once upgraded (non-integer or missing `v` is
+`TroubleKind::Invalid`). `is_valid_board_kind` continues to recognize `"board-draft"` solely so
+disposable pre-freeze local stores can still be listed, diagnosed (`doctor` warns), and retired via
+`bead board leave ALIAS --forget`, while new `init`/`join` enforce `"board"` on `refs/beads/board`.
+
+- Store layout under `$BEAD_HOME/.boards/` (`0700` dirs, `0600` files regardless of umask; leading
+  `.` prevents collisions with Format 1 workspace names):
+  - `$BEAD_HOME/.boards/registry.lock` + `registry.json` (`indent=1`, ASCII-escaped, no trailing
+    newline; `version: 1`, machine `handle`, `default` alias, and per-alias `{dir, generation,
+    handle}` only).
+  - Per-store ABA-free directory `$BEAD_HOME/.boards/<store_id>-<generation>/` (`store_id =
+    Sha256(ref_name + "\0" + workspace)[:16]`, 16-hex random `generation`), with strict 3-lock
+    acquisition order `registry.lock` → `transport.lock` → `lock` (`ws.lock`, never held across
+    network I/O, `maintain_board()`, or stdout rendering; `BoardProjection` loads in
+    `beadroll-sync` go through `Deferred` so drops happen outside `ws.lock`, enforced by `xtask`).
+  - `binding.json` (`indent=1`, ASCII-escaped, no trailing newline): sole authoritative record for
+    `format`, `kind`, `store_id`, `generation`, `binding_epoch`, per-store minted `replica`,
+    `workspace`, `prefix`, transport `object_format`, `ref_name`, `remote`, `endpoint`, and
+    `ssh_command`.
+  - `meta.json` (compact JSON, no trailing newline): `last_sync` and `published_state` pinned to
+    `(endpoint, ssh_command, ref_name, workspace)` storing per-segment `{len, oid}`.
+  - `uncertain-push.json` (compact JSON, durably written under `ws.lock` before spawning `git push`
+    during installed-store `Exchange` rounds and reconciled 3-way on the next fetch; uncertain
+    `board init` pushes fail before store installation and recover via remote check + `board join`),
+    `publication-dirty` marker, and staged `.rekey-<replica>/` (cleaned up via
+    `.rekey-done-<replica>/`) directories for crash-atomic replica rekeying.
+  - `events/<replica>/NNNNNN.jsonl`: compact UTF-8 JSONL in fixed key order
+    `v, id, replica, deps, actor, op, target, data`, `O_APPEND` + `fsync(2)`, rotated at
+    `BEAD_ROTATE_BYTES`, max 262,144 bytes per encoded line including LF (`*.torn-<ns>`,
+    `*.fork-<ns>`). Five core ops (`thread_open`, `message_add`, `thread_status`, `thread_await`,
+    `message_retract`) plus internal inert `checkpoint` (emitted while
+    `(placed_frontier ∪ own_predecessor).len() > 1,024`, or when compacting `deps` on an event
+    whose encoded line would otherwise exceed 262,144 bytes).
+  - `cursors/<caller_hash>.json` (machine-local only, never pushed; `indent=1` with compact
+    fallback under 16 MiB): top-level `baseline_heads` (downward-closed >24h creation baseline),
+    `unassigned_unknown` (plus optional `unassigned_unknown_overflow_digest`), and per-thread
+    `threads.<thread_uid>.heads` (each carrying transitive `ancestry_digest`),
+    `deferred_retracted`, and `deferred_unknown` (plus optional per-thread overflow digests).
+  - Disposable build-scoped caches outside Format 2: `board-projection` (single-file checksummed
+    snapshot cache, un-fsynced atomic replacement under `ws.lock`), `hook-pull-attempt` (un-fsynced
+    atomic pull-throttle timestamp for `bead board hook`), and `sync.git/` (`journal-memo`).
+- Published ref (`refs/beads/board` by default; valid `refs/beads/<slug>` excluding `journal`,
+  `remote`, `fetch`, `claims`, `heads`, and `tags`): `manifest.json`
+  (`{"format": 2, "kind": "board", "prefix": "<prefix>", "workspace": "<id>"}\n`, sorted ASCII +
+  LF) plus byte copies of `events/<replica>/NNNNNN.jsonl` and any preserved unknown top-level tree
+  entries, committed via `commit-tree` (`bead <init|sync> <12 hex>`) and pushed
+  `--porcelain --no-verify` with `--force-with-lease`.
+- Board CLI contract exceptions:
+  - `bead board wait --stream`: writes compact NDJSON (one UTF-8 JSON object per line) to stdout
+    instead of a single JSON document.
+  - `bead board hook <agent>`: guaranteed exit `0` on parse, config, timeout, lock, or output
+    failures (`--help`/`-h` still show usage), bounded by one wall-clock deadline (default `8s`),
+    `PullOnly` (never pushes and never mutates `cursors/`, though a stale pull may merge segments
+    and refresh `meta.json`, `board-projection`, and `hook-pull-attempt`; when locks are busy or a
+    pull times out, it may still emit a cached notice if remaining budget allows, and otherwise
+    exits `0` silently), printing at most one `<= 512`-byte single-line untrusted-metadata notice.
+  - Durable board writes (`post`, `reply`, `ask`, `escalate`, `resolve`, `reopen`, `archive`,
+    `retract`): once locally appended and fsynced, publication failures still exit `0`, reporting
+    `"publication": "confirmed" | "unconfirmed" | "unknown"` in `--json` and warning on stderr
+    (`{"warning": {"code", "message"}}` under `--json`) whenever publication is not confirmed
+    (an actual stdout write failure other than closed pipe/EIO still reports `IO` and exits `1`
+    even though the local event is already committed).
+  - Signal cancellation (`SIGINT`/`SIGTERM` on reads, `sync`, `wait`, or before durable append):
+    exits `130`.
 
 ## Rules every crate keeps
 

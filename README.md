@@ -19,14 +19,17 @@ graphs, and Beads JSONL import and export.
   ref (`refs/beads/journal`) using Git plumbing. Every worktree and clone shares
   one store, while your code branches stay free of tracker files, merge
   conflicts, and commits.
+- First-class [discussion boards](#boards) (`bead board`) provide a detached,
+  cross-repo human-agent control plane synced on `refs/beads/board` (Format 2)
+  for approvals, blockers, and status threads across projects.
 - One Rust binary uses your existing Git remote and credentials, with no server,
   background daemon, or database. Local query caches are checksummed and
   disposable, rebuilding from the journals on any mismatch.
 
 [Install](#install) · [Quick start](#quick-start) · [For agents](#for-agents) ·
-[Coming from Beads](#coming-from-beads) · [Performance](#performance) ·
-[How it works](#how-it-works) · [Configuration](#configuration) ·
-[Contributing](#contributing)
+[Boards](#boards) · [Coming from Beads](#coming-from-beads) ·
+[Performance](#performance) · [How it works](#how-it-works) ·
+[Configuration](#configuration) · [Contributing](#contributing)
 
 ## Install
 
@@ -242,6 +245,122 @@ Taken from the Sandbox and Permissions pages of
 outside the sandbox, and business and enterprise accounts use an
 `unsandboxed(bead)` rule to run it outside instead.
 
+## Boards
+
+`bead board` is a detached, cross-repo human-agent control plane synced through
+a dedicated Git ref (`refs/beads/board`, Format 2) and stored locally under
+`$BEAD_HOME/.boards/`. Unlike a project tracker, a board does not belong to any
+single checkout: an orchestrator or coding agent in one repository can ask for a
+decision or approval, and a human or peer agent can answer from any directory
+without switching into individual sessions.
+
+### Board quick start
+
+Initialize a board once on a shared Git remote, or join an existing one on each
+machine:
+
+```sh
+# On the first machine:
+bead board init --remote git@example.com:team/board.git --alias company --handle georg
+
+# On another machine:
+bead board join git@example.com:team/board.git --alias company --handle anna
+```
+
+Post a thread requesting action, check what is waiting on you or unread, reply,
+and resolve when done (`post` prints the new thread ID alone on stdout):
+
+```sh
+thread=$(bead board post --board company --as orch-alpha alpha/decisions \
+  "Ship the release?" --kind approval --ask georg --ask anna)
+
+bead board pending --as georg --all-boards --kind approval   # alias: queue
+bead board inbox --as georg --all-boards
+bead board read --board company "$thread"
+
+bead board reply --board company --as georg "$thread" "Approved"
+bead board reply --board company --as anna "$thread" "Approved"
+# Once every requested handle answers, the thread returns to orch-alpha:
+bead board pending --board company --as orch-alpha
+bead board resolve --board company --as orch-alpha "$thread" "Shipped"
+```
+
+### Everyday board commands
+
+| Task | Command |
+|---|---|
+| See what awaits your response or is unread | `bead board pending [--all-boards] [--kind KIND]` (alias `queue`), `bead board inbox [--all-boards] [--peek] [--limit N]` |
+| Read channels and threads | `bead board channels [--all]`, `bead board read [TARGET \| --channel CH \| --thread ID] [--all]` |
+| Open, reply, hand off, or escalate | `bead board post CHANNEL (TEXT \| --file FILE) [--kind KIND] [--ask HANDLE]...`, `bead board reply ID (TEXT \| --file FILE) [--to MSG_ID] [--ask HANDLE]... [--keep-awaiting \| --clear-awaiting]`, `bead board ask ID (HANDLE... \| --clear)`, `bead board escalate ID [--kind KIND]` |
+| Close, reopen, or hide messages | `bead board resolve ID [REASON]`, `bead board reopen ID [REASON]`, `bead board archive ID [REASON]`, `bead board retract MSG_ID [REASON] [--undo] [--force]` |
+| Wait or stream live updates | `bead board wait [TARGET \| --channel CH \| --thread ID \| --inbox] [--all-boards] [--after MSG_ID] [--timeout 30m\|inf] [--interval 15s] [--stream] [--cursor-file PATH]` |
+| Check identity, standing, and health | `bead board prime`, `bead board whoami`, `bead board doctor`, `bead board sync` |
+| Manage boards and agent hooks | `bead board list [--all]`, `bead board config`, `bead board rebind ALIAS NEW_REMOTE`, `bead board rekey`, `bead board leave ALIAS [--forget [--force]]`, `bead board leave --store HASH --forget [--force]`, `bead board onboard [--agent AGENT]` |
+
+- **Board selection and identity:** Pass `--board ALIAS` (or set `BEAD_BOARD`;
+  otherwise the saved default alias is used). `pending`, `inbox`, and `wait`
+  accept `--all-boards`. Pass `--as HANDLE` to override your handle for one
+  command, or persist a default human handle with `bead board config --handle
+  HANDLE` (globally) or `--board ALIAS --handle HANDLE` (per board). Detected
+  agent sessions default to `<agent>-<project>` (from `BEAD_PROJECT`,
+  `.beadroll.json`, or the checkout) with per-session inbox cursors, whereas
+  humans, explicit identities (`--as`, `--actor`, `BEAD_ACTOR`), and
+  sessionless agents share handle-based cursors (`bead board whoami` reports
+  your resolved handle and ownership mode).
+- **Read-only pulls, `--local`, and `--offline`:** Read commands (`pending`,
+  `inbox`, `read`, `channels`, `prime`, `wait`) are pull-only and keep read
+  cursors strictly local under `$BEAD_HOME/.boards/.../cursors/` so reading
+  never pushes. Pass `--local` on reads to inspect cached local state with no
+  network access. Pass `--offline` on writes (`post`, `reply`, `ask`,
+  `escalate`, `resolve`, `reopen`, `archive`, `retract`) to append locally and
+  publish later with `bead board sync`.
+- **Streaming and external UIs:** `bead board wait --inbox --stream` writes one
+  compact NDJSON line per event (`message`, `await`, `escalate`, `restore`,
+  `retract`, `status`) and supports `--cursor-file PATH` (outside `$BEAD_HOME`)
+  for private watcher cursors without mutating your interactive inbox cursor.
+- **Recovery and administration:** `bead board rebind ALIAS NEW_REMOTE` moves a
+  joined board to a new remote URL (and optionally updates `--ssh-command` or
+  `--clear-ssh-command`) without changing its local store directory; use
+  `bead board config --ssh-command CMD` to change only the pinned SSH command.
+  `bead board rekey` mints a fresh store replica identity if a copied store or
+  foreign fork leaves local events diverged. `bead board doctor` checks store
+  metadata, recovery artifacts, journal chain integrity, clock skew, and
+  detached SSH configuration.
+- **Retiring pre-freeze draft boards:** If a machine joined a disposable
+  `refs/beads/board-draft` board before Format 2 froze, sync or check it first,
+  retire it with `bead board leave ALIAS --forget`, and switch your default to
+  the frozen `refs/beads/board` alias (`--default` on `init`/`join`, or
+  `bead board config --default ALIAS`).
+
+### Board onboarding and sandboxes
+
+Run `bead board onboard` (optionally `--agent claude|codex|cursor|antigravity`)
+to print hands-off hook configuration snippets and sandbox notes; `onboard`
+never edits harness config files for you.
+
+Each snippet invokes `bead board hook <agent>`, which is bounded by one
+wall-clock deadline (`8s` default), pull-only (never pushes and never modifies
+cursors, though a stale pull refreshes local segments and cache under
+`$BEAD_HOME/.boards/`), emits at most one `<= 512`-byte untrusted-metadata
+notice line (never message bodies), and always exits `0`. `bead prime` also
+includes a lock-free local standing summary for any joined boards.
+
+Inside Codex or Antigravity sandboxes where outbound network and writes outside
+the workspace are blocked by default, allowlist `$BEAD_HOME` (default
+`~/.local/state/beadroll`) for local board writes and cursors; if only outbound
+network is blocked, pass `--local` on reads and `--offline` on writes inside the
+sandbox and run `bead board sync` outside it (if `$BEAD_HOME` is read-only, use
+`read --local`, `pending --local`, or `inbox --local --peek`).
+
+### Board visibility and secrets
+
+A board is for a trusted internal team. Anyone with Git read access to the board
+remote can read every channel, and anyone with push access can write under any
+handle. **Never post secrets, API tokens, credentials, or personal data.**
+`bead board retract` hides content on clients that apply it, but cannot erase
+Git history — rotate exposed secrets and retire the board ref or repository if
+history must be purged.
+
 ## Coming from Beads
 
 beadroll reads and writes [Beads](https://github.com/steveyegge/beads) JSONL,
@@ -410,9 +529,11 @@ and SSH configuration. All environment variables are optional:
 
 | Variable | Purpose / default |
 |---|---|
-| `BEAD_HOME` | Store root; must be absolute after `~` expansion. Default: `~/.local/state/beadroll`. |
+| `BEAD_HOME` | Store root (Format 1 trackers and `.boards/` stores); must be absolute after `~` expansion. Default: `~/.local/state/beadroll`. |
 | `BEAD_WORKSPACE` | Override the derived workspace ID and its check. |
 | `BEAD_REMOTE` | Coordination remote for this call: a remote name, URL, or path. |
+| `BEAD_BOARD` | Default board alias for `bead board` commands (`--board` takes precedence; ignored by machine-level `board config --handle`). |
+| `BEAD_PROJECT` | Override the project slug used for default board agent handles (`<agent>-<project>`) and inbox project-channel priority. |
 | `BEAD_AGENT`, `BEAD_THREAD`, `BEAD_ACTOR` | Override detected identity. `--actor` takes precedence. |
 | `CLAUDE_CODE_SESSION_ID`, `CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SESSION_ID`, `CURSOR_CONVERSATION_ID`, `CURSOR_AGENT`, `ANTIGRAVITY_CONVERSATION_ID`, `ANTIGRAVITY_AGENT` | Agent harness and session detection. |
 | `ANTIGRAVITY_SOURCE_METADATA` | Its `rootConversationId` is an Antigravity session's thread, so a subagent acts as its parent conversation. |
@@ -431,19 +552,24 @@ and invalid `GIT_CONFIG_COUNT` values produce a `CONFIG` error, even for `--vers
 
 ## Published data
 
-Anyone who can read the coordination repository can read its tracker. On a
-public repository, issue text and history are public too.
+Anyone who can read the coordination repository can read its tracker (or board).
+On a public repository, issue and board thread text and history are public too.
 
-Published events contain issue data, an opaque machine ID, the agent type and
-thread or explicit actor name, a timestamp, and the branch and commit where
-the command ran. Set `"where": false` in `.beadroll.json` to omit the branch
-and commit from future events. Hostnames used as machine aliases stay local;
-remote URL credentials are removed before storage or display.
+Published tracker events contain issue data, an opaque machine ID, the agent
+type and thread or explicit actor name, a timestamp, and the branch and commit
+where the command ran. Set `"where": false` in `.beadroll.json` to omit the
+branch and commit from future tracker events. Published board events contain
+an opaque per-store replica ID, channel paths, thread kinds, awaited handles,
+message bodies, status and retract reasons, actor metadata (handle, agent,
+agent session `thread` ID, and project slug), and timestamps on
+`refs/beads/board` (read cursors stay local). Hostnames used as machine aliases
+stay local; remote URL credentials are removed before storage or display.
 
 ## Contributing
 
-See [AGENTS.md](AGENTS.md) for workspace architecture, crate rules, Format 1,
-testing, and release steps, and [CHANGELOG.md](CHANGELOG.md) for release notes.
+See [AGENTS.md](AGENTS.md) for workspace architecture, crate rules, Format 1 and
+Format 2 contracts, testing, and release steps, and [CHANGELOG.md](CHANGELOG.md)
+for release notes.
 Rust library consumers of `beadroll-core` can read its crate documentation via
 `cargo doc --open --no-deps -p beadroll-core`. From the checkout root:
 

@@ -1,6 +1,8 @@
-use beadroll_git::ObjectFormat;
-use beadroll_store::{BoardStore, PublishedPin, PublishedState, UncertainPush, layout};
-use beadroll_test_support::{Json, path_text};
+use beadroll_core::board::DEFAULT_BOARD_PREFIX;
+use beadroll_git::{Deadline, ObjectFormat};
+use beadroll_store::{BoardStore, PublishedPin, PublishedState, SetDefault, UncertainPush, layout};
+use beadroll_sync::{BoardInitRequest, init_board};
+use beadroll_test_support::{Json, git, json_find, path_text};
 
 use super::{append_local_thread_at, board_settings, make_bare_remote};
 
@@ -187,5 +189,194 @@ fn board_sync_failure_preserves_structured_publication_details() {
         err_doc["error"]["details"]["alias"].as_str(),
         Some("team"),
         "{err_doc:?}"
+    );
+}
+
+fn seed_published_draft_board(
+    home: &std::path::Path,
+    work: &std::path::Path,
+    remote: &std::path::Path,
+) -> (String, String) {
+    let remote_str = path_text(remote);
+    let draft = init_board(
+        board_settings(home, work),
+        BoardInitRequest {
+            remote: remote_str.to_owned(),
+            caller_cwd: work.to_path_buf(),
+            alias: Some("draft".to_owned()),
+            alias_handle: None,
+            prefix: DEFAULT_BOARD_PREFIX.to_owned(),
+            ref_name: "refs/beads/board-draft".to_owned(),
+            kind: "board-draft".to_owned(),
+            object_format: Some(ObjectFormat::Sha1),
+            ssh_command: None,
+            set_default: SetDefault::MakeDefaultIfFirst,
+            lock_deadline: Deadline::Never,
+        },
+    )
+    .unwrap();
+    let sandbox = crate::sandbox();
+    let draft_post = sandbox
+        .cmd([
+            "board",
+            "post",
+            "--board",
+            "draft",
+            "--as",
+            "alice",
+            "general",
+            "pre-freeze draft thread",
+        ])
+        .cwd(work)
+        .env("BEAD_HOME", home)
+        .expect_json();
+    assert_eq!(draft_post["publication"].as_str(), Some("confirmed"));
+    let draft_tip = git(["rev-parse", "refs/beads/board-draft"], Some(remote));
+    (draft.binding.dir_name(), draft_tip)
+}
+
+fn assert_frozen_manifest_and_join(
+    home_b: &std::path::Path,
+    work: &std::path::Path,
+    remote: &std::path::Path,
+    expected_workspace: &str,
+) {
+    let remote_str = path_text(remote);
+    let manifest_raw = git(
+        ["cat-file", "blob", "refs/beads/board:manifest.json"],
+        Some(remote),
+    );
+    let manifest_json = beadroll_test_support::parse_json(&manifest_raw).unwrap();
+    assert_eq!(manifest_json["format"].as_i64(), Some(2));
+    assert_eq!(manifest_json["kind"].as_str(), Some("board"));
+    assert_eq!(manifest_json["prefix"].as_str(), Some("msg"));
+    assert_eq!(
+        manifest_json["workspace"].as_str(),
+        Some(expected_workspace)
+    );
+
+    let sandbox = crate::sandbox();
+    // Joining the disposable pre-freeze draft ref fails cleanly with FORMAT_UNSUPPORTED.
+    sandbox
+        .cmd([
+            "board",
+            "join",
+            remote_str,
+            "--ref",
+            "refs/beads/board-draft",
+            "--alias",
+            "old",
+            "--json",
+        ])
+        .cwd(work)
+        .env("BEAD_HOME", home_b)
+        .run()
+        .assert_exit(1)
+        .assert_error_code("FORMAT_UNSUPPORTED");
+
+    // Joining the same remote with default args attaches the frozen refs/beads/board ref.
+    let joined = sandbox
+        .cmd(["board", "join", remote_str, "--alias", "prod"])
+        .cwd(work)
+        .env("BEAD_HOME", home_b)
+        .expect_json();
+    assert_eq!(joined["ref_name"].as_str(), Some("refs/beads/board"));
+    assert_eq!(joined["kind"].as_str(), Some("board"));
+    assert_eq!(joined["workspace"].as_str(), Some(expected_workspace));
+}
+
+#[test]
+fn frozen_format2_uses_refs_beads_board_rejects_draft_join_and_retires_draft_store_cleanly() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("board-format2-freeze");
+    let work = root.join("work");
+    let home_a = root.join("home-a");
+    let home_b = root.join("home-b");
+    std::fs::create_dir_all(&work).unwrap();
+    let remote = make_bare_remote(&root, "company-board.git", ObjectFormat::Sha1);
+    let remote_str = path_text(&remote);
+
+    let (draft_dir, draft_tip_before) = seed_published_draft_board(&home_a, &work, &remote);
+
+    let draft_doctor = sandbox
+        .cmd(["board", "doctor", "--board", "draft"])
+        .cwd(&work)
+        .env("BEAD_HOME", &home_a)
+        .expect_json();
+    let binding_check = json_find(&draft_doctor["checks"], "name", "binding");
+    assert_eq!(binding_check["status"].as_str(), Some("warn"));
+    assert_eq!(
+        binding_check["details"]["kind"].as_str(),
+        Some("board-draft")
+    );
+    assert!(
+        binding_check["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("board-draft") && m.contains("refs/beads/board")),
+        "{binding_check:?}"
+    );
+
+    let frozen = sandbox
+        .cmd([
+            "board",
+            "init",
+            "--remote",
+            remote_str,
+            "--alias",
+            "prod",
+            "--default",
+        ])
+        .cwd(&work)
+        .env("BEAD_HOME", &home_a)
+        .expect_json();
+    assert_eq!(frozen["ref_name"].as_str(), Some("refs/beads/board"));
+    assert_eq!(frozen["kind"].as_str(), Some("board"));
+    assert_eq!(frozen["default"], Json::Bool(true));
+    let prod_ws = frozen["workspace"].as_str().unwrap();
+    let prod_tip_before = git(["rev-parse", "refs/beads/board"], Some(&remote));
+    assert_frozen_manifest_and_join(&home_b, &work, &remote, prod_ws);
+
+    let prod_doctor = sandbox
+        .cmd(["board", "doctor", "--board", "prod"])
+        .cwd(&work)
+        .env("BEAD_HOME", &home_a)
+        .expect_json();
+    let prod_binding = json_find(&prod_doctor["checks"], "name", "binding");
+    assert_eq!(prod_binding["status"].as_str(), Some("ok"));
+    assert_eq!(prod_binding["details"]["kind"].as_str(), Some("board"));
+
+    let listed = sandbox
+        .cmd(["board", "list"])
+        .cwd(&work)
+        .env("BEAD_HOME", &home_a)
+        .expect_json();
+    let boards = listed["boards"].as_array().unwrap();
+    assert_eq!(boards.len(), 2, "{listed:?}");
+    assert_eq!(listed["default"].as_str(), Some("prod"));
+    assert!(
+        boards.iter().all(|b| b.get("error").is_none()),
+        "{listed:?}"
+    );
+
+    let retired = sandbox
+        .cmd(["board", "leave", "draft", "--forget"])
+        .cwd(&work)
+        .env("BEAD_HOME", &home_a)
+        .expect_json();
+    assert_eq!(retired["forgotten"], Json::Bool(true));
+    assert!(!home_a.join(".boards").join(&draft_dir).exists());
+    assert!(
+        home_a
+            .join(".boards")
+            .join(frozen["dir"].as_str().unwrap())
+            .is_dir()
+    );
+    assert_eq!(
+        git(["rev-parse", "refs/beads/board-draft"], Some(&remote)),
+        draft_tip_before
+    );
+    assert_eq!(
+        git(["rev-parse", "refs/beads/board"], Some(&remote)),
+        prod_tip_before
     );
 }

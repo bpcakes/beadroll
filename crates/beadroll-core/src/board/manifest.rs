@@ -6,8 +6,8 @@ use crate::text::repr;
 pub const BOARD_FORMAT: i64 = 2;
 pub const BOARD_KIND_DRAFT: &str = "board-draft";
 pub const BOARD_KIND_FROZEN: &str = "board";
-pub const BOARD_KIND_CURRENT: &str = BOARD_KIND_DRAFT;
-pub const DEFAULT_BOARD_REF: &str = "refs/beads/board-draft";
+pub const BOARD_KIND_CURRENT: &str = BOARD_KIND_FROZEN;
+pub const DEFAULT_BOARD_REF: &str = "refs/beads/board";
 pub const DEFAULT_BOARD_PREFIX: &str = "msg";
 
 const REF_PREFIX: &str = "refs/beads/";
@@ -267,11 +267,13 @@ mod tests {
 
     #[test]
     fn board_manifest_encodes_sorted_ascii_with_lf_and_parses_additive_fields() {
+        assert_eq!(DEFAULT_BOARD_REF, "refs/beads/board");
+        assert_eq!(BOARD_KIND_CURRENT, BOARD_KIND_FROZEN);
         let m = BoardManifest::new("board-0195a3f1abcd".to_owned(), "msg".to_owned()).unwrap();
         let encoded = m.encode().unwrap();
         assert_eq!(
             String::from_utf8(encoded.clone()).unwrap(),
-            "{\"format\": 2, \"kind\": \"board-draft\", \"prefix\": \"msg\", \"workspace\": \"board-0195a3f1abcd\"}\n"
+            "{\"format\": 2, \"kind\": \"board\", \"prefix\": \"msg\", \"workspace\": \"board-0195a3f1abcd\"}\n"
         );
         let parsed = BoardManifest::parse(&encoded).unwrap();
         assert_eq!(parsed, m);
@@ -280,7 +282,7 @@ mod tests {
             .unwrap();
 
         // Additive unknown fields (including >u64 integers) are ignored during parsing.
-        let additive = br#"{"format": 2, "kind": "board-draft", "prefix": "msg", "workspace": "board-0195a3f1abcd", "extra": 99999999999999999999999999, "nested": {"ok": true}}
+        let additive = br#"{"format": 2, "kind": "board", "prefix": "msg", "workspace": "board-0195a3f1abcd", "extra": 99999999999999999999999999, "nested": {"ok": true}}
 "#;
         assert_eq!(BoardManifest::parse(additive).unwrap(), m);
     }
@@ -303,9 +305,22 @@ mod tests {
         );
         assert_eq!(
             BoardManifest::parse(
-                br#"{"format": 2, "format": 2, "kind": "board-draft", "prefix": "msg", "workspace": "board-1"}"#
+                br#"{"format": 2, "format": 2, "kind": "board", "prefix": "msg", "workspace": "board-1"}"#
             ),
             Err(BoardManifestError::Unreadable)
+        );
+        let draft = BoardManifest::with_kind(
+            "board-1".to_owned(),
+            "msg".to_owned(),
+            BOARD_KIND_DRAFT.to_owned(),
+        )
+        .unwrap();
+        assert_eq!(
+            draft.validate_against(BOARD_KIND_CURRENT, None, None),
+            Err(BoardManifestError::KindMismatch {
+                found: BOARD_KIND_DRAFT.to_owned(),
+                expected: BOARD_KIND_FROZEN.to_owned(),
+            })
         );
         let frozen = BoardManifest::with_kind(
             "board-1".to_owned(),
