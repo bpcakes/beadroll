@@ -229,10 +229,12 @@ fn failed_publish_outcome<T>(
         &fail.error,
         "saved locally",
     ));
+    // Exchange may have merged colliding remote entities before failing; drop the pre-merge short
+    // ID so callers fall back to the unambiguous full UUID rather than a potentially ambiguous ID.
     BoardWriteOutcome {
         value: output,
         event_id: Some(appended.event_id),
-        short_id: appended.short_id,
+        short_id: None,
         checkpoints: appended.checkpoints,
         publication,
         binding: fail.binding.unwrap_or(appended.binding),

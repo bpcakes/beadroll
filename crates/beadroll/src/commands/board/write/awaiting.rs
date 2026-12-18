@@ -38,7 +38,10 @@ pub(crate) fn ask(ctx: &BoardContext, args: AskArgs) -> Result<BoardCommandOutpu
                 .unwrap_or_else(|| thread_uid.to_string());
             match &action {
                 AskAction::Clear => {
-                    if thread.awaiting.is_empty() {
+                    // Only treat clear as a NoOp when no prior awaiting op exists on the thread;
+                    // if a retractable reply cleared an earlier ask, emit a durable standalone clear
+                    // so retracting that reply cannot resurrect the earlier request.
+                    if thread.await_ops.is_empty() {
                         return Ok(BoardTxPlan::NoOp {
                             output: (thread_uid, thread_short),
                         });

@@ -205,6 +205,56 @@ fn board_escalate_and_ask_clear_are_idempotent_and_noop_omits_reason() {
 }
 
 #[test]
+fn board_ask_clear_stays_durable_when_clearing_reply_is_retracted() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("board-ask-clear-durable");
+    let (work, home, _remote) = init_board_env(&root, "clear-board", "team");
+
+    let t2 = sandbox
+        .cmd([
+            "board", "post", "ops", "need bob", "--ask", "bob", "--as", "alice",
+        ])
+        .cwd(&work)
+        .env("BEAD_HOME", &home)
+        .expect_json();
+    let t2_id = t2["id"].as_str().unwrap().to_owned();
+    let bob_clear_reply = sandbox
+        .cmd([
+            "board",
+            "reply",
+            t2_id.as_str(),
+            "clearing via reply",
+            "--clear-awaiting",
+            "--as",
+            "bob",
+        ])
+        .cwd(&work)
+        .env("BEAD_HOME", &home)
+        .expect_json();
+    let bob_mid = bob_clear_reply["id"].as_str().unwrap().to_owned();
+
+    let durable_clear = sandbox
+        .cmd(["board", "ask", t2_id.as_str(), "--clear", "--as", "alice"])
+        .cwd(&work)
+        .env("BEAD_HOME", &home)
+        .expect_json();
+    assert_eq!(durable_clear["changed"], Json::Bool(true));
+
+    sandbox
+        .cmd(["board", "retract", bob_mid.as_str(), "--as", "bob"])
+        .cwd(&work)
+        .env("BEAD_HOME", &home)
+        .expect_json();
+
+    let pending_bob = sandbox
+        .cmd(["board", "pending", "--as", "bob"])
+        .cwd(&work)
+        .env("BEAD_HOME", &home)
+        .expect_json();
+    assert_eq!(pending_bob["count"].as_i64(), Some(0), "{pending_bob:?}");
+}
+
+#[test]
 fn board_file_dash_rejects_closed_stdin_as_io_and_cancels_on_first_signal() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-stdin-cancel");

@@ -263,6 +263,11 @@ fn board_write_cancelled_after_push_started_exits_zero_with_unknown_publication(
     );
     let doc = parse_json(&stdout).unwrap();
     assert_eq!(doc["publication"].as_str(), Some("unknown"), "{doc:?}");
+    assert_eq!(
+        doc["id"].as_str(),
+        doc["uid"].as_str(),
+        "failed exchange must fall back to unambiguous full UUID: {doc:?}"
+    );
     let tid = doc["id"].as_str().unwrap();
     let warn = parse_json(&stderr).unwrap();
     assert!(

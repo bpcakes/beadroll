@@ -181,7 +181,7 @@ pub(super) fn execute_board_write<T>(
             mode,
             Deadline::Never,
             |proj, binding| {
-                if attempt == 0 && binding.replica != derived_replica {
+                if binding.replica != derived_replica {
                     stale_replica = Some(binding.replica);
                     return Err(beadroll_sync::Error::Validation(String::new()));
                 }
@@ -204,15 +204,18 @@ pub(super) fn execute_board_write<T>(
             }
             Err(err) => {
                 if let Some(new_replica) = stale_replica {
-                    derived_replica = new_replica;
-                    identity = derive_identity(
-                        ctx,
-                        &selected,
-                        derived_replica,
-                        as_handle,
-                        BoardIdentityMode::Write,
-                    )?;
-                    continue;
+                    if attempt == 0 {
+                        derived_replica = new_replica;
+                        identity = derive_identity(
+                            ctx,
+                            &selected,
+                            derived_replica,
+                            as_handle,
+                            BoardIdentityMode::Write,
+                        )?;
+                        continue;
+                    }
+                    break;
                 }
                 return Err(cli_error.unwrap_or_else(|| Failure::from(err)));
             }
