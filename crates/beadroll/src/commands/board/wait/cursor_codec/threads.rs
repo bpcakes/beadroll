@@ -45,6 +45,12 @@ pub(super) fn encode_watched_thread(state: &WatchedThreadState) -> Value {
         "retracted_messages".to_owned(),
         encode_id_set(&state.retracted_messages),
     );
+    if !state.message_retract_winners.is_empty() {
+        obj.insert(
+            "message_retract_winners".to_owned(),
+            encode_id_map(&state.message_retract_winners),
+        );
+    }
     if !state.delivered_escalate_ops.is_empty() {
         obj.insert(
             "delivered_escalate_ops".to_owned(),
@@ -122,6 +128,10 @@ pub(super) fn decode_watched_threads(
             decode_id_set(obj.get("known_active_messages"), "known_active_messages")?;
         let retracted_messages =
             decode_id_set(obj.get("retracted_messages"), "retracted_messages")?;
+        let message_retract_winners = match obj.get("message_retract_winners") {
+            None => BTreeMap::new(),
+            Some(val) => decode_id_map(val, "message_retract_winners")?,
+        };
         let delivered_escalate_ops = match obj.get("delivered_escalate_ops") {
             None => BTreeSet::new(),
             Some(val) => decode_id_set(Some(val), "delivered_escalate_ops")?,
@@ -146,6 +156,7 @@ pub(super) fn decode_watched_threads(
                 root_retracted,
                 known_active_messages,
                 retracted_messages,
+                message_retract_winners,
                 delivered_escalate_ops,
                 awaiting: AwaitStateSnapshot {
                     actionable_handles,
@@ -163,6 +174,35 @@ pub(super) fn decode_watched_threads(
 
 fn encode_id_set(ids: &BTreeSet<EventId>) -> Value {
     Value::Array(ids.iter().map(|id| Value::from(id.to_string())).collect())
+}
+
+fn encode_id_map(map: &BTreeMap<EventId, EventId>) -> Value {
+    let mut obj = Object::new();
+    for (msg_uid, op_uid) in map {
+        obj.insert(msg_uid.to_string(), Value::from(op_uid.to_string()));
+    }
+    Value::from(obj)
+}
+
+fn decode_id_map(val: &Value, field: &'static str) -> Result<BTreeMap<EventId, EventId>, Failure> {
+    let Value::Object(obj) = val else {
+        return Err(Failure::new(
+            Code::Config,
+            format!("wait cursor `{field}` must be an object"),
+        ));
+    };
+    let mut out = BTreeMap::new();
+    for (raw_msg, raw_op) in obj.iter() {
+        let msg_uid = parse_id(raw_msg, field)?;
+        let Some(op_text) = raw_op.as_str() else {
+            return Err(Failure::new(
+                Code::Config,
+                format!("wait cursor `{field}` values must be event id strings"),
+            ));
+        };
+        out.insert(msg_uid, parse_id(op_text, field)?);
+    }
+    Ok(out)
 }
 
 fn encode_str_slice(items: &[String]) -> Value {

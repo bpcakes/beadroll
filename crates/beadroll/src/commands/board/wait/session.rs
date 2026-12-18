@@ -14,9 +14,11 @@ use beadroll_store::{RegistryEntry, Settings, TerminalPresence};
 use super::cursor_codec::{
     BoardKey, BoardWatchState, WaitCursorFile, WaitFilter, WatchedThreadState,
 };
-use super::cursor_file::{BoardAdvanceCommit, CursorFileHandle, CursorPersistCtx};
+use super::cursor_file::{BoardAdvanceCommit, BoundCursorFile, CursorPersistCtx};
 use super::detect::{
-    CollectBoardInput, WatchAdvance, WatchEvent, apply_watch_advance, collect_board_events,
+    CollectBoardInput, OwnedActiveSync, SilentOpDelivery, WatchAdvance, WatchEvent,
+    apply_owned_active_sync_in_memory, apply_silent_op_delivery, apply_watch_advance,
+    collect_board_events,
 };
 use super::poll::{
     BackoffKind, BoardPollOutcome, PollContext, PollTracker, is_fatal_limit_error,
@@ -52,8 +54,7 @@ pub(super) struct WatchSession {
     pub(super) loaded_file: Option<WaitCursorFile>,
     pub(super) scope: BoardScope,
     pub(super) filter: WaitFilter,
-    pub(super) caller_binding: String,
-    pub(super) cursor_handle: Option<CursorFileHandle>,
+    pub(super) cursor_file: Option<BoundCursorFile>,
     pub(super) pull_mode: PullMode,
     pub(super) interval: Duration,
     pub(super) overall_deadline: Deadline,
@@ -63,7 +64,20 @@ pub(super) struct WatchSession {
 }
 
 pub(super) type SilentTrackMap = BTreeMap<BoardKey, Vec<(EventId, WatchedThreadState)>>;
-pub(super) type OwnedSyncMap = BTreeMap<BoardKey, Vec<(EventId, Vec<EventId>)>>;
+pub(super) type OwnedSyncMap = BTreeMap<BoardKey, Vec<(EventId, Vec<OwnedActiveSync>)>>;
+pub(super) type SilentOpMap = BTreeMap<BoardKey, Vec<SilentOpDelivery>>;
+
+#[derive(Default)]
+pub(super) struct SilentUpdates {
+    pub(super) silent_tracks: SilentTrackMap,
+    pub(super) owned_active_sync: OwnedSyncMap,
+    pub(super) silent_op_deliveries: SilentOpMap,
+}
+
+pub(super) struct CollectedSession {
+    pub(super) events: Vec<WatchEvent>,
+    pub(super) silent: SilentUpdates,
+}
 
 pub(super) fn wait_next_tick(session: &WatchSession) -> Result<(), Failure> {
     let sleep_for = session
@@ -174,17 +188,14 @@ pub(super) fn poll_session_boards(
     Ok(())
 }
 
-pub(super) fn collect_session_events(
-    session: &WatchSession,
-) -> Result<(Vec<WatchEvent>, SilentTrackMap, OwnedSyncMap), Failure> {
+pub(super) fn collect_session_events(session: &WatchSession) -> Result<CollectedSession, Failure> {
     let git_env = session
         .detached
         .git
         .tighten_limits(session.overall_deadline, None);
     let current_project = session.boards.first().and_then(|b| b.project.as_deref());
     let mut all_events: Vec<WatchEvent> = Vec::new();
-    let mut silent_updates: SilentTrackMap = BTreeMap::new();
-    let mut owned_updates: OwnedSyncMap = BTreeMap::new();
+    let mut silent = SilentUpdates::default();
 
     for board in &session.boards {
         let collected = collect_board_events(
@@ -202,15 +213,27 @@ pub(super) fn collect_session_events(
         )?;
         all_events.extend(collected.events);
         if !collected.silent_tracks.is_empty() {
-            silent_updates.insert(board.key.clone(), collected.silent_tracks);
+            silent
+                .silent_tracks
+                .insert(board.key.clone(), collected.silent_tracks);
         }
         if !collected.owned_active_sync.is_empty() {
-            owned_updates.insert(board.key.clone(), collected.owned_active_sync);
+            silent
+                .owned_active_sync
+                .insert(board.key.clone(), collected.owned_active_sync);
+        }
+        if !collected.silent_op_deliveries.is_empty() {
+            silent
+                .silent_op_deliveries
+                .insert(board.key.clone(), collected.silent_op_deliveries);
         }
     }
 
     let ordered = order_event_groups(all_events, &session.filter);
-    Ok((ordered, silent_updates, owned_updates))
+    Ok(CollectedSession {
+        events: ordered,
+        silent,
+    })
 }
 
 fn order_event_groups(events: Vec<WatchEvent>, filter: &WaitFilter) -> Vec<WatchEvent> {
@@ -251,15 +274,21 @@ fn order_event_groups(events: Vec<WatchEvent>, filter: &WaitFilter) -> Vec<Watch
 
 pub(super) fn apply_silent_updates(
     session: &mut WatchSession,
-    silent_updates: SilentTrackMap,
-    owned_updates: OwnedSyncMap,
+    mut updates: SilentUpdates,
     now: u64,
 ) -> Result<(), Failure> {
     let mut disk_commits: Vec<BoardAdvanceCommit> = Vec::new();
     for board in &mut session.boards {
-        let silent = silent_updates.get(&board.key).cloned().unwrap_or_default();
-        let owned = owned_updates.get(&board.key).cloned().unwrap_or_default();
-        if silent.is_empty() && owned.is_empty() {
+        let silent = updates.silent_tracks.remove(&board.key).unwrap_or_default();
+        let owned = updates
+            .owned_active_sync
+            .remove(&board.key)
+            .unwrap_or_default();
+        let ops = updates
+            .silent_op_deliveries
+            .remove(&board.key)
+            .unwrap_or_default();
+        if silent.is_empty() && owned.is_empty() && ops.is_empty() {
             continue;
         }
         for (tid, state) in &silent {
@@ -269,14 +298,24 @@ pub(super) fn apply_silent_updates(
                 .entry(*tid)
                 .or_insert_with(|| state.clone());
         }
-        for (tid, msg_ids) in &owned {
-            if let Some(tc) = board.watch_state.watched_threads.get_mut(tid) {
-                for &msg_uid in msg_ids {
-                    tc.known_active_messages.insert(msg_uid);
-                }
-            }
+        for (tid, items) in &owned {
+            apply_owned_active_sync_in_memory(
+                &mut board.watch_state,
+                &board.last_projection,
+                *tid,
+                items,
+            );
         }
-        if session.cursor_handle.is_some() {
+        for item in &ops {
+            apply_silent_op_delivery(
+                &mut board.watch_state,
+                &board.last_projection,
+                &board.caller,
+                now,
+                item,
+            );
+        }
+        if session.cursor_file.is_some() {
             disk_commits.push(BoardAdvanceCommit {
                 board_key: board.key.clone(),
                 store_dir: board.target.entry.dir.clone(),
@@ -285,23 +324,24 @@ pub(super) fn apply_silent_updates(
                 advances: Vec::new(),
                 silent_tracks: silent,
                 owned_active_sync: owned,
+                silent_op_deliveries: ops,
                 fallback_seed: None,
             });
         }
     }
-    if let Some(handle) = &session.cursor_handle
+    if let Some(bound) = &session.cursor_file
         && !disk_commits.is_empty()
     {
         let cancel = session.detached.git.cancellation().map(Arc::as_ref);
         let persist_ctx = CursorPersistCtx {
-            expected_caller: &session.caller_binding,
+            expected_caller: &bound.caller_binding,
             expected_filter: &session.filter,
             now_ms: now,
             deadline: session.overall_deadline,
             cancel,
             failpoints: &session.detached.failpoints,
         };
-        handle.persist_advances(&persist_ctx, &disk_commits)?;
+        bound.handle.persist_advances(&persist_ctx, &disk_commits)?;
     }
     Ok(())
 }
@@ -309,15 +349,21 @@ pub(super) fn apply_silent_updates(
 pub(super) fn commit_flushed_event(
     session: &mut WatchSession,
     event: &WatchEvent,
-    silent_updates: &mut SilentTrackMap,
-    owned_updates: &mut OwnedSyncMap,
+    updates: &mut SilentUpdates,
     now: u64,
 ) -> Result<(), Failure> {
     let Some(board) = session.boards.iter_mut().find(|b| b.key == event.board_key) else {
         return Ok(());
     };
-    let silent = silent_updates.remove(&board.key).unwrap_or_default();
-    let owned = owned_updates.remove(&board.key).unwrap_or_default();
+    let silent = updates.silent_tracks.remove(&board.key).unwrap_or_default();
+    let owned = updates
+        .owned_active_sync
+        .remove(&board.key)
+        .unwrap_or_default();
+    let ops = updates
+        .silent_op_deliveries
+        .remove(&board.key)
+        .unwrap_or_default();
     for (tid, state) in &silent {
         board
             .watch_state
@@ -325,12 +371,22 @@ pub(super) fn commit_flushed_event(
             .entry(*tid)
             .or_insert_with(|| state.clone());
     }
-    for (tid, msg_ids) in &owned {
-        if let Some(tc) = board.watch_state.watched_threads.get_mut(tid) {
-            for &msg_uid in msg_ids {
-                tc.known_active_messages.insert(msg_uid);
-            }
-        }
+    for (tid, items) in &owned {
+        apply_owned_active_sync_in_memory(
+            &mut board.watch_state,
+            &board.last_projection,
+            *tid,
+            items,
+        );
+    }
+    for item in &ops {
+        apply_silent_op_delivery(
+            &mut board.watch_state,
+            &board.last_projection,
+            &board.caller,
+            now,
+            item,
+        );
     }
     apply_watch_advance(
         &mut board.watch_state,
@@ -339,7 +395,7 @@ pub(super) fn commit_flushed_event(
         &event.advance,
         now,
     );
-    if let Some(handle) = &session.cursor_handle {
+    if let Some(bound) = &session.cursor_file {
         let commit = BoardAdvanceCommit {
             board_key: board.key.clone(),
             store_dir: board.target.entry.dir.clone(),
@@ -348,18 +404,19 @@ pub(super) fn commit_flushed_event(
             advances: vec![event.advance.clone()],
             silent_tracks: silent,
             owned_active_sync: owned,
+            silent_op_deliveries: ops,
             fallback_seed: None,
         };
         let cancel = session.detached.git.cancellation().map(Arc::as_ref);
         let persist_ctx = CursorPersistCtx {
-            expected_caller: &session.caller_binding,
+            expected_caller: &bound.caller_binding,
             expected_filter: &session.filter,
             now_ms: now,
             deadline: session.overall_deadline,
             cancel,
             failpoints: &session.detached.failpoints,
         };
-        handle.persist_advances(&persist_ctx, &[commit])?;
+        bound.handle.persist_advances(&persist_ctx, &[commit])?;
     }
     Ok(())
 }
@@ -367,8 +424,7 @@ pub(super) fn commit_flushed_event(
 pub(super) fn build_batch_commits(
     session: &WatchSession,
     events: &[WatchEvent],
-    mut silent_updates: SilentTrackMap,
-    mut owned_updates: OwnedSyncMap,
+    mut updates: SilentUpdates,
 ) -> Vec<BoardAdvanceCommit> {
     let mut by_board: BTreeMap<BoardKey, Vec<WatchAdvance>> = BTreeMap::new();
     for event in events {
@@ -382,9 +438,16 @@ pub(super) fn build_batch_commits(
         .iter()
         .filter_map(|board| {
             let advances = by_board.remove(&board.key).unwrap_or_default();
-            let silent = silent_updates.remove(&board.key).unwrap_or_default();
-            let owned = owned_updates.remove(&board.key).unwrap_or_default();
-            if advances.is_empty() && silent.is_empty() && owned.is_empty() {
+            let silent = updates.silent_tracks.remove(&board.key).unwrap_or_default();
+            let owned = updates
+                .owned_active_sync
+                .remove(&board.key)
+                .unwrap_or_default();
+            let ops = updates
+                .silent_op_deliveries
+                .remove(&board.key)
+                .unwrap_or_default();
+            if advances.is_empty() && silent.is_empty() && owned.is_empty() && ops.is_empty() {
                 return None;
             }
             Some(BoardAdvanceCommit {
@@ -395,6 +458,7 @@ pub(super) fn build_batch_commits(
                 advances,
                 silent_tracks: silent,
                 owned_active_sync: owned,
+                silent_op_deliveries: ops,
                 fallback_seed: None,
             })
         })

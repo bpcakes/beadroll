@@ -7,23 +7,74 @@ use std::time::Duration;
 
 use beadroll_core::board::BoardCaller;
 use beadroll_core::code::Code;
-use beadroll_core::id::EventId;
+use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_git::{Cancel, Deadline};
-use beadroll_store::{BoardStore, Failpoints, Settings, load_board_snapshot_readonly};
+use beadroll_store::{
+    BoardIdentityMode, BoardStore, Failpoints, Settings, load_board_snapshot_readonly,
+};
 
 use super::cursor_codec::{
     BoardKey, BoardWatchState, WAIT_CURSOR_VERSION, WaitCursorFile, WaitFilter, WatchedThreadState,
     decode_wait_cursor_file, encode_wait_cursor_file,
 };
-use super::detect::{WatchAdvance, apply_watch_advance_monotonic};
+use super::detect::{
+    OwnedActiveSync, SilentOpDelivery, WatchAdvance, apply_owned_active_sync_monotonic,
+    apply_silent_op_delivery, apply_watch_advance_monotonic,
+};
 use crate::commands::Failure;
+use crate::commands::board::{BoardContext, derive_identity_with_deadline};
 use fs_guard::PinnedCursorDir;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PerBoardFallback {
+    Allow,
+    Deny,
+}
+
+/// Derive a board-independent caller principal for `--cursor-file` header binding so per-board
+/// handles, skipped boards, or joining/leaving boards never break multi-board cursor files while
+/// each board entry still validates its exact per-board `caller_key`.
+pub(super) fn compute_caller_binding(
+    ctx: &BoardContext,
+    as_handle: Option<&std::ffi::OsStr>,
+    machine_handle: Option<&str>,
+    fallback: PerBoardFallback,
+    overall_deadline: Deadline,
+) -> Result<String, Failure> {
+    match derive_identity_with_deadline(
+        ctx,
+        None,
+        machine_handle,
+        ReplicaId::from_u32(0),
+        as_handle,
+        BoardIdentityMode::Read,
+        overall_deadline,
+    ) {
+        Ok(identity) => Ok(identity.caller.key().to_owned()),
+        Err(err)
+            if err.code == Code::Config
+                && fallback == PerBoardFallback::Allow
+                && as_handle.is_none()
+                && machine_handle.is_none()
+                && ctx.actor_flag.is_none() =>
+        {
+            Ok("human:per-board".to_owned())
+        }
+        Err(err) => Err(err),
+    }
+}
 
 const CURSOR_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
 pub(super) struct CursorFileHandle {
     dir: Arc<PinnedCursorDir>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct BoundCursorFile {
+    pub(super) handle: CursorFileHandle,
+    pub(super) caller_binding: String,
 }
 
 #[derive(Clone)]
@@ -34,7 +85,8 @@ pub(super) struct BoardAdvanceCommit {
     pub(super) caller: BoardCaller,
     pub(super) advances: Vec<WatchAdvance>,
     pub(super) silent_tracks: Vec<(EventId, WatchedThreadState)>,
-    pub(super) owned_active_sync: Vec<(EventId, Vec<EventId>)>,
+    pub(super) owned_active_sync: Vec<(EventId, Vec<OwnedActiveSync>)>,
+    pub(super) silent_op_deliveries: Vec<SilentOpDelivery>,
     pub(super) fallback_seed: Option<BoardWatchState>,
 }
 
@@ -207,17 +259,10 @@ impl CursorFileHandle {
                     .or_insert_with(|| silent_thread.clone());
             }
             for (tid, owned_msgs) in &commit.owned_active_sync {
-                if let Some(tc) = entry.watched_threads.get_mut(tid) {
-                    for &msg_uid in owned_msgs {
-                        if !tc.retracted_messages.contains(&msg_uid)
-                            && fresh_proj
-                                .message(msg_uid)
-                                .is_some_and(|msg| !msg.is_retracted())
-                        {
-                            tc.known_active_messages.insert(msg_uid);
-                        }
-                    }
-                }
+                apply_owned_active_sync_monotonic(entry, &fresh_proj, *tid, owned_msgs);
+            }
+            for item in &commit.silent_op_deliveries {
+                apply_silent_op_delivery(entry, &fresh_proj, &commit.caller, ctx.now_ms, item);
             }
             for advance in &commit.advances {
                 apply_watch_advance_monotonic(

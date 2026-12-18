@@ -102,8 +102,12 @@ pub(super) fn snapshot_thread_state(
 ) -> WatchedThreadState {
     let mut known_active_messages = BTreeSet::new();
     let mut retracted_messages = BTreeSet::new();
+    let mut message_retract_winners = BTreeMap::new();
     for &msg_uid in &thread.message_order {
         if let Some(msg) = projection.message(msg_uid) {
+            if let Some((op_id, _)) = msg.retract_winner() {
+                message_retract_winners.insert(msg_uid, op_id);
+            }
             if msg.is_retracted() {
                 retracted_messages.insert(msg_uid);
             } else {
@@ -119,6 +123,7 @@ pub(super) fn snapshot_thread_state(
         root_retracted: projection.root_retracted(thread.uid),
         known_active_messages,
         retracted_messages,
+        message_retract_winners,
         delivered_escalate_ops: BTreeSet::new(),
         awaiting: snapshot_awaiting(projection, thread, caller),
     }

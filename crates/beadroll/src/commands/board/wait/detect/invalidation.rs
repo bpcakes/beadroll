@@ -1,9 +1,11 @@
-use beadroll_core::board::{BoardMessage, InboxPriority};
+use beadroll_core::board::{
+    AwaitKindTag, BoardMessage, DEFAULT_THREAD_KIND, Digest128, InboxPriority,
+};
 use beadroll_core::id::EventId;
 
 use super::super::cursor_codec::{WaitFilter, WatchedThreadState};
 use super::diff::{Emitted, SeedState, StandaloneEmitted, ThreadScan};
-use super::{CollectedBoard, WatchAdvance, WatchEventPayload};
+use super::{CollectedBoard, SilentOpDelivery, WatchAdvance, WatchEventPayload};
 
 pub(super) fn collect_retractions(scan: &ThreadScan<'_>, out: &mut CollectedBoard) {
     let Some(prev_state) = scan.prev else {
@@ -276,5 +278,108 @@ fn attribute_await_change(
         (1, 0) => new_ops.into_iter().next(),
         (0, 1) => retract_causes.into_iter().next(),
         _ => None,
+    }
+}
+
+pub(super) fn emit_standalone_await(
+    scan: &mut ThreadScan<'_>,
+    op_idx: usize,
+    tag: AwaitKindTag,
+    priority: InboxPriority,
+    emitted: &mut StandaloneEmitted,
+    out: &mut CollectedBoard,
+) {
+    let Some(op) = scan.thread.await_ops.get(op_idx) else {
+        return;
+    };
+    let Some(digest) = scan.ancestry.ancestry_digest(op.event_id) else {
+        return;
+    };
+    let previous_kind = scan
+        .prev
+        .map_or_else(|| DEFAULT_THREAD_KIND.to_owned(), |p| p.kind.clone());
+    let (previous_awaiting, previous_caller_actionable) = match scan.prev {
+        Some(p) => (
+            p.awaiting.actionable_handles.clone(),
+            p.awaiting.caller_actionable,
+        ),
+        None => (Vec::new(), false),
+    };
+
+    let op_id = op.event_id;
+    let by = op.actor.name.clone();
+    let at_ms = op.at_ms;
+    let push_escalate = |scan: &mut ThreadScan<'_>,
+                         op_delivery: Option<(EventId, Digest128)>,
+                         compound_escalate_op: Option<EventId>,
+                         initial_thread_state: Option<WatchedThreadState>,
+                         out: &mut CollectedBoard| {
+        let payload = WatchEventPayload::Escalate {
+            previous_kind: previous_kind.clone(),
+            op_uid: Some(op_id),
+            by: Some(by.clone()),
+            at_ms: Some(at_ms),
+        };
+        let advance = WatchAdvance::Escalate {
+            thread_uid: scan.thread.uid,
+            op_delivery,
+            compound_escalate_op,
+            kind: scan.curr.kind.clone(),
+            kind_winner_id: scan.curr.kind_winner_id,
+            initial_thread_state,
+        };
+        scan.push_event(out, payload, advance, priority, op_id);
+    };
+    let push_await = |scan: &mut ThreadScan<'_>, out: &mut CollectedBoard| {
+        let initial_thread_state = scan.take_initial();
+        let payload = WatchEventPayload::Await {
+            previous_awaiting: previous_awaiting.clone(),
+            previous_caller_actionable,
+            requesters: scan.curr.awaiting.caller_requesters.clone(),
+            op_uid: Some(op_id),
+            by: Some(by.clone()),
+            at_ms: Some(at_ms),
+        };
+        let advance = WatchAdvance::Await {
+            thread_uid: scan.thread.uid,
+            op_delivery: Some((op_id, digest)),
+            awaiting: scan.curr.awaiting.clone(),
+            initial_thread_state,
+        };
+        scan.push_event(out, payload, advance, InboxPriority::AwaitingYou, op_id);
+    };
+
+    let already_escalated = scan
+        .prev
+        .is_some_and(|p| p.delivered_escalate_ops.contains(&op_id));
+    match tag {
+        AwaitKindTag::Escalated => {
+            emitted.escalate = Emitted::Yes;
+            if already_escalated {
+                out.silent_op_deliveries.push(SilentOpDelivery {
+                    thread_uid: scan.thread.uid,
+                    op_id,
+                    ancestry_digest: digest,
+                });
+            } else {
+                let init = scan.take_initial();
+                push_escalate(scan, Some((op_id, digest)), None, init, out);
+            }
+        }
+        AwaitKindTag::AwaitAdded => {
+            emitted.await_change = Emitted::Yes;
+            push_await(scan, out);
+        }
+        AwaitKindTag::AwaitAndEscalate => {
+            emitted.escalate = Emitted::Yes;
+            emitted.await_change = Emitted::Yes;
+            if !already_escalated {
+                // Defer op_delivery until the second (Await) line flushes so an interruption
+                // between the two lines never acknowledges the unflushed Await event.
+                let init = scan.take_initial_for_compound_escalate(op_id);
+                push_escalate(scan, None, Some(op_id), init, out);
+            }
+            push_await(scan, out);
+        }
     }
 }

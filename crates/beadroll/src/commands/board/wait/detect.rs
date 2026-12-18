@@ -10,7 +10,10 @@ use beadroll_core::board::{
 use beadroll_core::id::EventId;
 use beadroll_git::Env;
 
-pub(super) use advance::{apply_watch_advance, apply_watch_advance_monotonic};
+pub(super) use advance::{
+    apply_owned_active_sync_in_memory, apply_owned_active_sync_monotonic, apply_silent_op_delivery,
+    apply_watch_advance, apply_watch_advance_monotonic,
+};
 pub(super) use seed::{SeedBoardInput, seed_board_watch_state};
 
 use super::cursor_codec::{
@@ -153,10 +156,25 @@ pub(super) struct CollectBoardInput<'a> {
     pub(super) git_env: &'a Env,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct OwnedActiveSync {
+    pub(super) msg_uid: EventId,
+    pub(super) is_root: bool,
+    pub(super) retract_op: Option<EventId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SilentOpDelivery {
+    pub(super) thread_uid: EventId,
+    pub(super) op_id: EventId,
+    pub(super) ancestry_digest: Digest128,
+}
+
 pub(super) struct CollectedBoard {
     pub(super) events: Vec<WatchEvent>,
     pub(super) silent_tracks: Vec<(EventId, WatchedThreadState)>,
-    pub(super) owned_active_sync: Vec<(EventId, Vec<EventId>)>,
+    pub(super) owned_active_sync: Vec<(EventId, Vec<OwnedActiveSync>)>,
+    pub(super) silent_op_deliveries: Vec<SilentOpDelivery>,
 }
 
 pub(super) fn thread_matches_filter(
@@ -190,6 +208,7 @@ pub(super) fn collect_board_events(
         events: Vec::new(),
         silent_tracks: Vec::new(),
         owned_active_sync: Vec::new(),
+        silent_op_deliveries: Vec::new(),
     };
     for (idx, thread) in input.projection.threads().values().enumerate() {
         if idx % 32 == 0 {

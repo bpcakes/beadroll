@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use beadroll_core::board::{BoardCaller, BoardProjection, IdLookupError, TargetMatch};
 use beadroll_core::code::Code;
-use beadroll_core::id::{EventId, ReplicaId};
+use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_git::{Deadline, redact_urls_in_text};
 use beadroll_store::{
@@ -465,25 +465,4 @@ fn annotate_stale<T>(
         }
         err
     })
-}
-
-/// Derive a board-independent caller principal for `--cursor-file` header binding so per-board
-/// handles, skipped boards, or joining/leaving boards never break multi-board cursor files while
-/// each board entry still validates its exact per-board `caller_key`.
-pub(super) fn compute_caller_binding(
-    ctx: &BoardContext,
-    as_handle: Option<&std::ffi::OsStr>,
-    machine_handle: Option<&str>,
-    overall_deadline: Deadline,
-) -> Result<String, Failure> {
-    let identity = derive_identity_with_deadline(
-        ctx,
-        None,
-        machine_handle,
-        ReplicaId::from_u32(0),
-        as_handle,
-        BoardIdentityMode::Read,
-        overall_deadline,
-    )?;
-    Ok(identity.caller.key().to_owned())
 }

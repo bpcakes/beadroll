@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use beadroll_core::board::BoardProjection;
 use beadroll_core::code::Code;
@@ -31,7 +31,7 @@ pub(super) enum BackoffKind {
 #[derive(Clone, Debug, Default)]
 pub(super) struct PollTracker {
     pub(super) backoff_step: u32,
-    pub(super) next_pull_after: Option<Instant>,
+    pub(super) next_pull_after: Option<Deadline>,
     pub(super) backoff_kind: BackoffKind,
     pub(super) last_warned_code: Option<Code>,
 }
@@ -47,7 +47,7 @@ impl PollTracker {
     pub(super) fn record_backoff(&mut self, interval: Duration, kind: BackoffKind) {
         let wait = backoff_duration(interval, self.backoff_step);
         self.backoff_step = self.backoff_step.saturating_add(1);
-        self.next_pull_after = Some(Instant::now() + wait);
+        self.next_pull_after = Some(Deadline::after(wait));
         self.backoff_kind = kind;
     }
 
@@ -235,7 +235,7 @@ pub(super) fn poll_one_board(
     }
 
     if let Some(until) = tracker.next_pull_after
-        && Instant::now() < until
+        && !until.expired()
     {
         return match tracker.backoff_kind {
             BackoffKind::NonTransient => Ok(BoardPollOutcome::Unavailable {

@@ -83,11 +83,11 @@ pub(super) fn retry_pending_boards(
 
     session.pending_boards = still_pending;
     if !newly_seeded.is_empty()
-        && let Some(handle) = &session.cursor_handle
+        && let Some(bound) = &session.cursor_file
     {
         let cancel = session.detached.git.cancellation().map(Arc::as_ref);
         let persist_ctx = CursorPersistCtx {
-            expected_caller: &session.caller_binding,
+            expected_caller: &bound.caller_binding,
             expected_filter: &session.filter,
             now_ms: now,
             deadline: session.overall_deadline,
@@ -95,7 +95,9 @@ pub(super) fn retry_pending_boards(
             failpoints: &session.detached.failpoints,
         };
         let refs: Vec<&BoardWatchState> = newly_seeded.iter().collect();
-        handle.persist_missing_baselines(&persist_ctx, &refs)?;
+        bound
+            .handle
+            .persist_missing_baselines(&persist_ctx, &refs)?;
     }
     Ok(())
 }

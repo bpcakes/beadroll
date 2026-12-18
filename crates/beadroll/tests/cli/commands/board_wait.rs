@@ -4,7 +4,9 @@ mod hardening;
 mod regressions_after;
 mod regressions_cursor;
 mod regressions_inbox;
+mod regressions_monotonic;
 mod regressions_multi;
+mod regressions_recovery;
 mod signals;
 mod stream;
 

@@ -1,11 +1,18 @@
 use beadroll_core::board::{
-    BoardAncestry, BoardCaller, BoardCursor, BoardInboxDelta, BoardMessage, BoardProjection,
-    Digest128, ThreadDeliveryDelta,
+    BoardAncestry, BoardCaller, BoardCursor, BoardInboxDelta, BoardProjection, Digest128,
+    ThreadDeliveryDelta,
 };
 use beadroll_core::id::EventId;
+use beadroll_core::state::IdMap;
 
 use super::super::cursor_codec::{AwaitStateSnapshot, BoardWatchState, WatchedThreadState};
-use super::WatchAdvance;
+use super::{OwnedActiveSync, SilentOpDelivery, WatchAdvance};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ApplyMode {
+    InMemory,
+    OnDiskMonotonic,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MessageRole {
@@ -19,6 +26,14 @@ enum TargetRetractState {
     Active,
 }
 
+struct RetractTarget {
+    thread_uid: EventId,
+    msg_uid: EventId,
+    role: MessageRole,
+    op_uid: Option<EventId>,
+    target: TargetRetractState,
+}
+
 pub(in super::super) fn apply_watch_advance(
     state: &mut BoardWatchState,
     projection: &BoardProjection,
@@ -26,10 +41,82 @@ pub(in super::super) fn apply_watch_advance(
     advance: &WatchAdvance,
     now_ms: u64,
 ) {
-    apply_watch_advance_monotonic(state, projection, caller, advance, now_ms);
+    apply_watch_advance_inner(
+        ApplyMode::InMemory,
+        state,
+        projection,
+        caller,
+        advance,
+        now_ms,
+    );
 }
 
 pub(in super::super) fn apply_watch_advance_monotonic(
+    state: &mut BoardWatchState,
+    projection: &BoardProjection,
+    caller: &BoardCaller,
+    advance: &WatchAdvance,
+    now_ms: u64,
+) {
+    apply_watch_advance_inner(
+        ApplyMode::OnDiskMonotonic,
+        state,
+        projection,
+        caller,
+        advance,
+        now_ms,
+    );
+}
+
+pub(in super::super) fn apply_owned_active_sync_in_memory(
+    state: &mut BoardWatchState,
+    projection: &BoardProjection,
+    thread_uid: EventId,
+    items: &[OwnedActiveSync],
+) {
+    apply_owned_active_sync(ApplyMode::InMemory, state, projection, thread_uid, items);
+}
+
+pub(in super::super) fn apply_owned_active_sync_monotonic(
+    state: &mut BoardWatchState,
+    projection: &BoardProjection,
+    thread_uid: EventId,
+    items: &[OwnedActiveSync],
+) {
+    apply_owned_active_sync(
+        ApplyMode::OnDiskMonotonic,
+        state,
+        projection,
+        thread_uid,
+        items,
+    );
+}
+
+pub(in super::super) fn apply_silent_op_delivery(
+    state: &mut BoardWatchState,
+    projection: &BoardProjection,
+    caller: &BoardCaller,
+    now_ms: u64,
+    item: &SilentOpDelivery,
+) {
+    let delivery = DeliveryCtx {
+        projection,
+        caller,
+        now_ms,
+    };
+    delivery.apply(
+        &mut state.cursor,
+        item.thread_uid,
+        item.op_id,
+        item.ancestry_digest,
+    );
+    if let Some(tc) = state.watched_threads.get_mut(&item.thread_uid) {
+        tc.delivered_escalate_ops.remove(&item.op_id);
+    }
+}
+
+fn apply_watch_advance_inner(
+    mode: ApplyMode,
     state: &mut BoardWatchState,
     projection: &BoardProjection,
     caller: &BoardCaller,
@@ -49,6 +136,7 @@ pub(in super::super) fn apply_watch_advance_monotonic(
             ancestry_digest,
             initial_thread_state,
         } => apply_message_advance(
+            mode,
             state,
             &delivery,
             *thread_uid,
@@ -67,7 +155,9 @@ pub(in super::super) fn apply_watch_advance_monotonic(
                 if let Some((op_id, _)) = op_delivery {
                     tc.delivered_escalate_ops.remove(op_id);
                 }
-                if should_advance_awaiting(ancestry, &tc.awaiting, awaiting) {
+                if mode == ApplyMode::InMemory
+                    || should_advance_awaiting(ancestry, &tc.awaiting, awaiting)
+                {
                     tc.awaiting = awaiting.clone();
                 }
             });
@@ -81,11 +171,19 @@ pub(in super::super) fn apply_watch_advance_monotonic(
             initial_thread_state,
         } => {
             delivery.apply_opt(&mut state.cursor, *thread_uid, *op_delivery);
+            let fresh_heads = projection.thread(*thread_uid).map(|t| &t.kind_heads);
             update_or_insert_thread(state, *thread_uid, initial_thread_state.as_ref(), |tc| {
                 if let Some(op_id) = compound_escalate_op {
                     tc.delivered_escalate_ops.insert(*op_id);
                 }
-                if should_advance_register(ancestry, tc.kind_winner_id, *kind_winner_id) {
+                if mode == ApplyMode::InMemory
+                    || should_advance_register_on_disk(
+                        ancestry,
+                        fresh_heads,
+                        tc.kind_winner_id,
+                        *kind_winner_id,
+                    )
+                {
                     tc.kind = kind.clone();
                     tc.kind_winner_id = *kind_winner_id;
                 }
@@ -97,20 +195,67 @@ pub(in super::super) fn apply_watch_advance_monotonic(
             status_winner_id,
             initial_thread_state,
         } => {
+            let fresh_heads = projection.thread(*thread_uid).map(|t| &t.status_heads);
             update_or_insert_thread(state, *thread_uid, initial_thread_state.as_ref(), |tc| {
-                if should_advance_register(ancestry, tc.status_winner_id, *status_winner_id) {
+                if mode == ApplyMode::InMemory
+                    || should_advance_register_on_disk(
+                        ancestry,
+                        fresh_heads,
+                        tc.status_winner_id,
+                        *status_winner_id,
+                    )
+                {
                     tc.status = *status;
                     tc.status_winner_id = *status_winner_id;
                 }
             });
         }
         WatchAdvance::Retract { .. } | WatchAdvance::Restore { .. } => {
-            apply_retract_advance(state, &delivery, advance);
+            apply_retract_advance(mode, state, &delivery, advance);
+        }
+    }
+}
+
+fn apply_owned_active_sync(
+    mode: ApplyMode,
+    state: &mut BoardWatchState,
+    projection: &BoardProjection,
+    thread_uid: EventId,
+    items: &[OwnedActiveSync],
+) {
+    for item in items {
+        if let Some(op_id) = item.retract_op {
+            let role = if item.is_root {
+                MessageRole::Root
+            } else {
+                MessageRole::Reply
+            };
+            apply_retract_event(
+                mode,
+                state,
+                projection,
+                RetractTarget {
+                    thread_uid,
+                    msg_uid: item.msg_uid,
+                    role,
+                    op_uid: Some(op_id),
+                    target: TargetRetractState::Active,
+                },
+            );
+        } else if let Some(tc) = state.watched_threads.get_mut(&thread_uid) {
+            let skip = mode == ApplyMode::OnDiskMonotonic
+                && (tc.retracted_messages.contains(&item.msg_uid)
+                    || tc.message_retract_winners.contains_key(&item.msg_uid));
+            if !skip {
+                tc.retracted_messages.remove(&item.msg_uid);
+                tc.known_active_messages.insert(item.msg_uid);
+            }
         }
     }
 }
 
 fn apply_retract_advance(
+    mode: ApplyMode,
     state: &mut BoardWatchState,
     delivery: &DeliveryCtx<'_>,
     advance: &WatchAdvance,
@@ -128,13 +273,16 @@ fn apply_retract_advance(
                 MessageRole::Reply
             };
             apply_retract_event(
+                mode,
                 state,
                 delivery.projection,
-                *thread_uid,
-                *msg_uid,
-                role,
-                *op_uid,
-                TargetRetractState::Retracted,
+                RetractTarget {
+                    thread_uid: *thread_uid,
+                    msg_uid: *msg_uid,
+                    role,
+                    op_uid: *op_uid,
+                    target: TargetRetractState::Retracted,
+                },
             );
         }
         WatchAdvance::Restore {
@@ -151,13 +299,16 @@ fn apply_retract_advance(
                 MessageRole::Reply
             };
             apply_retract_event(
+                mode,
                 state,
                 delivery.projection,
-                *thread_uid,
-                *msg_uid,
-                role,
-                *op_uid,
-                TargetRetractState::Active,
+                RetractTarget {
+                    thread_uid: *thread_uid,
+                    msg_uid: *msg_uid,
+                    role,
+                    op_uid: *op_uid,
+                    target: TargetRetractState::Active,
+                },
             );
         }
         _ => {}
@@ -165,6 +316,7 @@ fn apply_retract_advance(
 }
 
 fn apply_message_advance(
+    mode: ApplyMode,
     state: &mut BoardWatchState,
     delivery: &DeliveryCtx<'_>,
     thread_uid: EventId,
@@ -174,25 +326,25 @@ fn apply_message_advance(
 ) {
     delivery.apply(&mut state.cursor, thread_uid, msg_uid, ancestry_digest);
     update_or_insert_thread(state, thread_uid, initial_thread_state, |tc| {
-        let currently_retracted = delivery
-            .projection
-            .message(msg_uid)
-            .is_some_and(BoardMessage::is_retracted);
-        if !(currently_retracted && tc.retracted_messages.contains(&msg_uid)) {
+        let skip = mode == ApplyMode::OnDiskMonotonic
+            && (tc.retracted_messages.contains(&msg_uid)
+                || tc.message_retract_winners.contains_key(&msg_uid));
+        if !skip {
             tc.retracted_messages.remove(&msg_uid);
             tc.known_active_messages.insert(msg_uid);
         }
     });
 }
 
-fn should_advance_register(
+fn should_advance_register_on_disk<H>(
     ancestry: &BoardAncestry,
+    fresh_heads: Option<&IdMap<H>>,
     existing: Option<EventId>,
     incoming: Option<EventId>,
 ) -> bool {
     match (existing, incoming) {
         (None, _) => true,
-        (Some(_), None) => false,
+        (Some(old), None) => !ancestry.contains(old),
         (Some(old), Some(new)) => {
             if old == new || !ancestry.contains(old) {
                 return true;
@@ -203,7 +355,14 @@ fn should_advance_register(
             if ancestry.reaches(new, old) {
                 return true;
             }
-            new >= old
+            let Some(heads) = fresh_heads else {
+                return new >= old;
+            };
+            match (heads.contains_key(&old), heads.contains_key(&new)) {
+                (false, true) => true,
+                (true, false) => false,
+                _ => new >= old,
+            }
         }
     }
 }
@@ -237,44 +396,43 @@ fn should_advance_awaiting(
 }
 
 fn apply_retract_event(
+    mode: ApplyMode,
     state: &mut BoardWatchState,
     projection: &BoardProjection,
-    thread_uid: EventId,
-    msg_uid: EventId,
-    role: MessageRole,
-    incoming_op: Option<EventId>,
-    target: TargetRetractState,
+    change: RetractTarget,
 ) {
-    let Some(tc) = state.watched_threads.get_mut(&thread_uid) else {
+    let Some(tc) = state.watched_threads.get_mut(&change.thread_uid) else {
         return;
     };
-    if let Some(op_id) = incoming_op
-        && let Some((winner_id, winner)) = projection
-            .message(msg_uid)
-            .and_then(BoardMessage::retract_winner)
-        && projection.ancestry().reaches(winner_id, op_id)
-    {
-        let existing_matches_newer = if winner.is_retracted() {
-            tc.retracted_messages.contains(&msg_uid)
-        } else {
-            tc.known_active_messages.contains(&msg_uid) && !tc.retracted_messages.contains(&msg_uid)
-        };
-        if existing_matches_newer {
+    if mode == ApplyMode::OnDiskMonotonic {
+        let fresh_heads = projection
+            .message(change.msg_uid)
+            .map(|msg| &msg.retract_heads);
+        let existing = tc.message_retract_winners.get(&change.msg_uid).copied();
+        if !should_advance_register_on_disk(
+            projection.ancestry(),
+            fresh_heads,
+            existing,
+            change.op_uid,
+        ) {
             return;
         }
     }
-    match target {
+    if let Some(op_id) = change.op_uid {
+        tc.message_retract_winners.insert(change.msg_uid, op_id);
+    }
+    match change.target {
         TargetRetractState::Retracted => {
-            tc.known_active_messages.remove(&msg_uid);
-            tc.retracted_messages.insert(msg_uid);
-            if role == MessageRole::Root {
+            tc.known_active_messages.remove(&change.msg_uid);
+            tc.retracted_messages.insert(change.msg_uid);
+            if change.role == MessageRole::Root {
                 tc.root_retracted = true;
             }
         }
         TargetRetractState::Active => {
-            tc.retracted_messages.remove(&msg_uid);
-            tc.known_active_messages.insert(msg_uid);
-            if role == MessageRole::Root {
+            tc.retracted_messages.remove(&change.msg_uid);
+            tc.known_active_messages.insert(change.msg_uid);
+            if change.role == MessageRole::Root {
                 tc.root_retracted = false;
             }
         }

@@ -19,7 +19,9 @@ use super::{
 };
 use crate::commands::{Delivered, Failure, StreamSink, StreamWrite, Streamed};
 use cursor_codec::{BoardKey, BoardWatchState, WaitCursorFile, WaitFilter};
-use cursor_file::{CursorFileHandle, CursorPersistCtx};
+use cursor_file::{
+    BoundCursorFile, CursorFileHandle, CursorPersistCtx, PerBoardFallback, compute_caller_binding,
+};
 use detect::{SeedBoardInput, seed_board_watch_state};
 use poll::{
     BackoffKind, PollContext, check_wait_limits, is_fatal_limit_error, open_board_with_limits,
@@ -30,8 +32,7 @@ use session::{
     commit_flushed_event, poll_session_boards, wait_next_tick,
 };
 use setup::{
-    PendingBoard, PreparedBoard, compute_caller_binding, initial_prepare_boards,
-    resolve_wait_filter, select_wait_targets,
+    PendingBoard, PreparedBoard, initial_prepare_boards, resolve_wait_filter, select_wait_targets,
 };
 
 pub(crate) fn wait(
@@ -64,16 +65,23 @@ pub(crate) fn wait(
 
     let mut init = initial_prepare_boards(ctx, selected.targets, &args, &poll_ctx, emit_warning)?;
     let resolved = resolve_wait_filter(&ctx.detached, &mut init.prepared, &args, overall_deadline)?;
-    let caller_binding = compute_caller_binding(
+    let now = now_ms(&ctx.detached.clock);
+    let cursor_file = bind_cursor_file(
         ctx,
+        cursor_handle,
+        &init,
         args.as_handle.as_deref(),
         selected.machine_handle.as_deref(),
         overall_deadline,
     )?;
-    let now = now_ms(&ctx.detached.clock);
 
-    let loaded_file = match &cursor_handle {
-        Some(handle) => handle.load(&caller_binding, &resolved.filter, overall_deadline, cancel)?,
+    let loaded_file = match &cursor_file {
+        Some(bound) => bound.handle.load(
+            &bound.caller_binding,
+            &resolved.filter,
+            overall_deadline,
+            cancel,
+        )?,
         None => None,
     };
 
@@ -93,9 +101,9 @@ pub(crate) fn wait(
         emit_warning,
     })?;
 
-    if let Some(handle) = &cursor_handle {
+    if let Some(bound) = &cursor_file {
         let persist_ctx = CursorPersistCtx {
-            expected_caller: &caller_binding,
+            expected_caller: &bound.caller_binding,
             expected_filter: &resolved.filter,
             now_ms: now,
             deadline: overall_deadline,
@@ -103,7 +111,9 @@ pub(crate) fn wait(
             failpoints: &ctx.detached.failpoints,
         };
         let seeds: Vec<&BoardWatchState> = boards.iter().map(|b| &b.watch_state).collect();
-        handle.persist_missing_baselines(&persist_ctx, &seeds)?;
+        bound
+            .handle
+            .persist_missing_baselines(&persist_ctx, &seeds)?;
     }
 
     ctx.detached.failpoints.hit("wait.after-initial-seed");
@@ -120,8 +130,7 @@ pub(crate) fn wait(
         loaded_file,
         scope,
         filter: resolved.filter,
-        caller_binding,
-        cursor_handle,
+        cursor_file,
         pull_mode: args.pull,
         interval: args.interval,
         overall_deadline,
@@ -140,6 +149,35 @@ pub(crate) fn wait(
             Ok(BoardCommandOutput::stream(streamed, Vec::new()))
         }
     }
+}
+
+fn bind_cursor_file(
+    ctx: &BoardContext,
+    cursor_handle: Option<CursorFileHandle>,
+    init: &setup::InitialPreparation,
+    as_handle: Option<&std::ffi::OsStr>,
+    machine_handle: Option<&str>,
+    overall_deadline: Deadline,
+) -> Result<Option<BoundCursorFile>, Failure> {
+    let Some(handle) = cursor_handle else {
+        return Ok(None);
+    };
+    let has_per_board = init
+        .prepared
+        .iter()
+        .any(|b| b.target.entry.handle.is_some())
+        || init.pending.iter().any(|p| p.target.entry.handle.is_some());
+    let fallback = if has_per_board {
+        PerBoardFallback::Allow
+    } else {
+        PerBoardFallback::Deny
+    };
+    let caller_binding =
+        compute_caller_binding(ctx, as_handle, machine_handle, fallback, overall_deadline)?;
+    Ok(Some(BoundCursorFile {
+        handle,
+        caller_binding,
+    }))
 }
 
 struct BuildTrackedInput<'a> {
@@ -303,9 +341,9 @@ fn run_single_batch(
         }
         first_cycle = false;
 
-        let (events, silent_updates, owned_updates) = collect_session_events(session)?;
+        let collected = collect_session_events(session)?;
         let now = now_ms(&session.detached.clock);
-        if !events.is_empty() {
+        if !collected.events.is_empty() {
             let cancel = session.detached.git.cancellation().map(Arc::as_ref);
             check_wait_limits(session.overall_deadline, cancel)?;
             let board_names: Vec<String> = session
@@ -322,7 +360,7 @@ fn run_single_batch(
                 Freshness::Fresh
             };
             let mut reply = render_batch_reply(&BatchReplyContext {
-                events: &events,
+                events: &collected.events,
                 filter: &session.filter,
                 scope: session.scope,
                 board_names: &board_names,
@@ -330,29 +368,28 @@ fn run_single_batch(
                 freshness,
                 skipped: &session.skipped,
             });
-            if let Some(handle) = session.cursor_handle.clone() {
-                let commits = build_batch_commits(session, &events, silent_updates, owned_updates);
-                let caller_binding = session.caller_binding.clone();
+            if let Some(bound) = session.cursor_file.clone() {
+                let commits = build_batch_commits(session, &collected.events, collected.silent);
                 let filter = session.filter.clone();
                 let detached = Arc::clone(&session.detached);
                 let overall_deadline = session.overall_deadline;
                 reply = reply.once_delivered(Some(Delivered::new(move || {
                     let cancel = detached.git.cancellation().map(Arc::as_ref);
                     let persist_ctx = CursorPersistCtx {
-                        expected_caller: &caller_binding,
+                        expected_caller: &bound.caller_binding,
                         expected_filter: &filter,
                         now_ms: now,
                         deadline: overall_deadline,
                         cancel,
                         failpoints: &detached.failpoints,
                     };
-                    handle.persist_advances(&persist_ctx, &commits)
+                    bound.handle.persist_advances(&persist_ctx, &commits)
                 })));
             }
             return Ok(BoardCommandOutput::ok(reply));
         }
 
-        apply_silent_updates(session, silent_updates, owned_updates, now)?;
+        apply_silent_updates(session, collected.silent, now)?;
         wait_next_tick(session)?;
     }
 }
@@ -365,26 +402,20 @@ fn run_stream_loop(session: &mut WatchSession, sink: &mut dyn StreamSink) -> Res
         }
         first_cycle = false;
 
-        let (events, mut silent_updates, mut owned_updates) = collect_session_events(session)?;
-        for event in events {
+        let mut collected = collect_session_events(session)?;
+        for event in collected.events {
             let line = encode_ndjson_line(&event)?;
             match sink.write_line(&line)? {
                 StreamWrite::Closed => return Ok(()),
                 StreamWrite::Written => {
                     let now = now_ms(&session.detached.clock);
-                    commit_flushed_event(
-                        session,
-                        &event,
-                        &mut silent_updates,
-                        &mut owned_updates,
-                        now,
-                    )?;
+                    commit_flushed_event(session, &event, &mut collected.silent, now)?;
                 }
             }
         }
 
         let now = now_ms(&session.detached.clock);
-        apply_silent_updates(session, silent_updates, owned_updates, now)?;
+        apply_silent_updates(session, collected.silent, now)?;
         wait_next_tick(session)?;
     }
 }

@@ -89,6 +89,7 @@ pub(super) struct WatchedThreadState {
     pub(super) root_retracted: bool,
     pub(super) known_active_messages: BTreeSet<EventId>,
     pub(super) retracted_messages: BTreeSet<EventId>,
+    pub(super) message_retract_winners: BTreeMap<EventId, EventId>,
     pub(super) delivered_escalate_ops: BTreeSet<EventId>,
     pub(super) awaiting: AwaitStateSnapshot,
 }

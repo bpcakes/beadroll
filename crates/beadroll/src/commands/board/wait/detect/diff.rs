@@ -1,18 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use beadroll_core::board::{
-    AwaitKindTag, BoardAncestry, BoardMessage, BoardThread, DEFAULT_THREAD_KIND, InboxPriority,
-    ThreadContext, ValidatedCoverage, classify_standalone_await_tag, is_unseen_event,
-    message_priority,
+    AwaitKindTag, BoardAncestry, BoardMessage, BoardThread, InboxPriority, ThreadContext,
+    ValidatedCoverage, classify_standalone_await_tag, is_unseen_event, message_priority,
 };
 use beadroll_core::id::EventId;
 
 use super::super::cursor_codec::{
     AwaitStateSnapshot, BoardWatchState, WaitFilter, WatchedThreadState,
 };
-use super::invalidation::{collect_retractions, collect_state_diffs};
+use super::invalidation::{collect_retractions, collect_state_diffs, emit_standalone_await};
 use super::seed::snapshot_thread_state;
-use super::{CollectBoardInput, CollectedBoard, WatchAdvance, WatchEvent, WatchEventPayload};
+use super::{
+    CollectBoardInput, CollectedBoard, OwnedActiveSync, SilentOpDelivery, WatchAdvance, WatchEvent,
+    WatchEventPayload,
+};
 use crate::commands::board::StreamMode;
 
 #[derive(Clone, Copy)]
@@ -66,7 +68,10 @@ impl ThreadScan<'_> {
         }
     }
 
-    fn take_initial_for_compound_escalate(&mut self, op_id: EventId) -> Option<WatchedThreadState> {
+    pub(super) fn take_initial_for_compound_escalate(
+        &mut self,
+        op_id: EventId,
+    ) -> Option<WatchedThreadState> {
         if self.seed != SeedState::NeedsSeed {
             return None;
         }
@@ -200,7 +205,7 @@ fn collect_causal_candidates(
     let is_inbox = *scan.input.filter == WaitFilter::Inbox;
     let include_invalidations = scan.input.stream_mode == StreamMode::Stream || !is_inbox;
     let mut candidates: BTreeMap<EventId, ThreadCandidate> = BTreeMap::new();
-    let mut owned_active_new: Vec<EventId> = Vec::new();
+    let mut owned_active_new: Vec<OwnedActiveSync> = Vec::new();
 
     if !scan.curr.root_retracted {
         for &msg_uid in &scan.thread.message_order {
@@ -216,7 +221,11 @@ fn collect_causal_candidates(
                 .is_some_and(|p| p.retracted_messages.contains(&msg_uid))
             {
                 if is_owned && !include_invalidations {
-                    owned_active_new.push(msg_uid);
+                    owned_active_new.push(OwnedActiveSync {
+                        msg_uid,
+                        is_root: msg.is_root(),
+                        retract_op: msg.retract_winner().map(|(id, _)| id),
+                    });
                     continue;
                 }
                 if include_invalidations
@@ -237,7 +246,11 @@ fn collect_causal_candidates(
                     .prev
                     .is_some_and(|p| !p.known_active_messages.contains(&msg_uid))
                 {
-                    owned_active_new.push(msg_uid);
+                    owned_active_new.push(OwnedActiveSync {
+                        msg_uid,
+                        is_root: msg.is_root(),
+                        retract_op: msg.retract_winner().map(|(id, _)| id),
+                    });
                 }
                 continue;
             }
@@ -253,29 +266,7 @@ fn collect_causal_candidates(
         }
 
         if is_inbox {
-            for (op_idx, op) in scan.thread.await_ops.iter().enumerate() {
-                if !is_unseen_event(
-                    &scan.state.cursor,
-                    scan.coverage,
-                    scan.ancestry,
-                    scan.thread.uid,
-                    op.event_id,
-                ) {
-                    continue;
-                }
-                if let Some((tag, priority)) =
-                    classify_standalone_await_tag(scan.thread, op, scan.input.caller, scan.ctx)
-                {
-                    candidates.insert(
-                        op.event_id,
-                        ThreadCandidate::StandaloneAwait {
-                            op_idx,
-                            tag,
-                            priority,
-                        },
-                    );
-                }
-            }
+            collect_standalone_await_candidates(scan, &mut candidates, out);
         }
     }
 
@@ -285,6 +276,46 @@ fn collect_causal_candidates(
     }
 
     emit_ordered_candidates(scan, candidates, out)
+}
+
+fn collect_standalone_await_candidates(
+    scan: &ThreadScan<'_>,
+    candidates: &mut BTreeMap<EventId, ThreadCandidate>,
+    out: &mut CollectedBoard,
+) {
+    for (op_idx, op) in scan.thread.await_ops.iter().enumerate() {
+        if !is_unseen_event(
+            &scan.state.cursor,
+            scan.coverage,
+            scan.ancestry,
+            scan.thread.uid,
+            op.event_id,
+        ) {
+            continue;
+        }
+        if let Some((tag, priority)) =
+            classify_standalone_await_tag(scan.thread, op, scan.input.caller, scan.ctx)
+        {
+            candidates.insert(
+                op.event_id,
+                ThreadCandidate::StandaloneAwait {
+                    op_idx,
+                    tag,
+                    priority,
+                },
+            );
+        } else if scan
+            .prev
+            .is_some_and(|p| p.delivered_escalate_ops.contains(&op.event_id))
+            && let Some(digest) = scan.ancestry.ancestry_digest(op.event_id)
+        {
+            out.silent_op_deliveries.push(SilentOpDelivery {
+                thread_uid: scan.thread.uid,
+                op_id: op.event_id,
+                ancestry_digest: digest,
+            });
+        }
+    }
 }
 
 fn emit_ordered_candidates(
@@ -390,101 +421,6 @@ fn emit_restore(scan: &mut ThreadScan<'_>, msg_uid: EventId, out: &mut Collected
         op_uid: winner.map(|(uid, _)| uid),
     };
     scan.push_event(out, payload, advance, priority, msg_uid);
-}
-
-fn emit_standalone_await(
-    scan: &mut ThreadScan<'_>,
-    op_idx: usize,
-    tag: AwaitKindTag,
-    priority: InboxPriority,
-    emitted: &mut StandaloneEmitted,
-    out: &mut CollectedBoard,
-) {
-    let Some(op) = scan.thread.await_ops.get(op_idx) else {
-        return;
-    };
-    let Some(digest) = scan.ancestry.ancestry_digest(op.event_id) else {
-        return;
-    };
-    let previous_kind = scan
-        .prev
-        .map_or_else(|| DEFAULT_THREAD_KIND.to_owned(), |p| p.kind.clone());
-    let (previous_awaiting, previous_caller_actionable) = match scan.prev {
-        Some(p) => (
-            p.awaiting.actionable_handles.clone(),
-            p.awaiting.caller_actionable,
-        ),
-        None => (Vec::new(), false),
-    };
-
-    let op_id = op.event_id;
-    let by = op.actor.name.clone();
-    let at_ms = op.at_ms;
-    let push_escalate = |scan: &mut ThreadScan<'_>,
-                         op_delivery: Option<(EventId, beadroll_core::board::Digest128)>,
-                         compound_escalate_op: Option<EventId>,
-                         initial_thread_state: Option<WatchedThreadState>,
-                         out: &mut CollectedBoard| {
-        let payload = WatchEventPayload::Escalate {
-            previous_kind: previous_kind.clone(),
-            op_uid: Some(op_id),
-            by: Some(by.clone()),
-            at_ms: Some(at_ms),
-        };
-        let advance = WatchAdvance::Escalate {
-            thread_uid: scan.thread.uid,
-            op_delivery,
-            compound_escalate_op,
-            kind: scan.curr.kind.clone(),
-            kind_winner_id: scan.curr.kind_winner_id,
-            initial_thread_state,
-        };
-        scan.push_event(out, payload, advance, priority, op_id);
-    };
-    let push_await = |scan: &mut ThreadScan<'_>, out: &mut CollectedBoard| {
-        let initial_thread_state = scan.take_initial();
-        let payload = WatchEventPayload::Await {
-            previous_awaiting: previous_awaiting.clone(),
-            previous_caller_actionable,
-            requesters: scan.curr.awaiting.caller_requesters.clone(),
-            op_uid: Some(op_id),
-            by: Some(by.clone()),
-            at_ms: Some(at_ms),
-        };
-        let advance = WatchAdvance::Await {
-            thread_uid: scan.thread.uid,
-            op_delivery: Some((op_id, digest)),
-            awaiting: scan.curr.awaiting.clone(),
-            initial_thread_state,
-        };
-        scan.push_event(out, payload, advance, InboxPriority::AwaitingYou, op_id);
-    };
-
-    match tag {
-        AwaitKindTag::Escalated => {
-            emitted.escalate = Emitted::Yes;
-            let init = scan.take_initial();
-            push_escalate(scan, Some((op_id, digest)), None, init, out);
-        }
-        AwaitKindTag::AwaitAdded => {
-            emitted.await_change = Emitted::Yes;
-            push_await(scan, out);
-        }
-        AwaitKindTag::AwaitAndEscalate => {
-            emitted.escalate = Emitted::Yes;
-            emitted.await_change = Emitted::Yes;
-            if !scan
-                .prev
-                .is_some_and(|p| p.delivered_escalate_ops.contains(&op_id))
-            {
-                // Defer op_delivery until the second (Await) line flushes so an interruption
-                // between the two lines never acknowledges the unflushed Await event.
-                let init = scan.take_initial_for_compound_escalate(op_id);
-                push_escalate(scan, None, Some(op_id), init, out);
-            }
-            push_await(scan, out);
-        }
-    }
 }
 
 fn resolve_reply_to(scan: &ThreadScan<'_>, msg: &BoardMessage) -> Option<(String, EventId)> {
