@@ -165,6 +165,27 @@ fn parse_takes_a_count_of_files_a_shape_and_is_a_measurement_of_its_own() {
 }
 
 #[test]
+fn board_takes_a_count_of_events_and_load_board_selects_its_mode() {
+    single_measurement(&["--board", "4000"], Mode::Board(4_000));
+    let cold = parsed(&["--load-board", "dir"]);
+    assert_eq!(cold.load_board, Some(PathBuf::from("dir")));
+    assert!(!cold.no_replay && !cold.snapshot);
+    let journal = parsed(&["--load-board", "dir", "--no-replay"]);
+    assert!(journal.no_replay && !journal.snapshot);
+    let snap = parsed(&["--load-board", "dir", "--snapshot"]);
+    assert!(snap.snapshot && !snap.no_replay);
+    for wrong in [
+        &["--load-board"][..],
+        &["--snapshot"],
+        &["--load", "dir", "--snapshot"],
+        &["--load-board", "dir", "--snapshot", "--no-replay"],
+        &["--load", "a", "--load-board", "b"],
+    ] {
+        expect_usage(wrong);
+    }
+}
+
+#[test]
 fn ownership_shapes_a_replay_and_load_names_a_directory() {
     let options = parsed(&["--replay", "10", "--ownership"]);
     assert_eq!(options.mode, Some(Mode::Replay(10)));
@@ -188,13 +209,13 @@ fn measurements_are_named_once_and_one_at_a_time() {
         expect_usage(&["--label", "x"]),
         "timing needs --replay N, --sync N, --read N, --merge N, --contend M, --import N, \
          --plan N, --extend N, --dangling N, --ready N, --details N, --renames N, --decode N, \
-         --parse N, or a command after --"
+         --parse N, --board N, or a command after --"
     );
     assert_eq!(
         expect_usage(&["--plan", "1", "--parse", "1"]),
         "one of --replay N, --sync N, --read N, --merge N, --contend M, --import N, \
          --plan N, --extend N, --dangling N, --ready N, --details N, --renames N, \
-         --decode N and --parse N"
+         --decode N, --parse N and --board N"
     );
     let options = parsed(&["--plan", "1", "--plan", "5"]);
     assert_eq!(options.mode, Some(Mode::Plan(5)));

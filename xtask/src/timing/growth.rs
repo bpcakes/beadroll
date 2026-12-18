@@ -1,10 +1,11 @@
 use std::time::Instant;
 
+use beadroll_core::board::BoardProjection;
 use beadroll_core::import::dry_run::problems;
 use beadroll_core::import::{plan_import, read_records};
 use beadroll_core::replay::replay;
 
-use super::{dangling, extend, plan, renames};
+use super::{board, dangling, extend, plan, renames};
 
 const RUNS: usize = 5;
 
@@ -159,4 +160,27 @@ fn replaying_copies_two_machines_minted_alike_takes_time_growing_with_them() {
             |journal| replay(journal).unwrap(),
         );
     }
+}
+
+#[test]
+#[ignore = "a ratio of release timings: the nightly workflow runs it"]
+fn replaying_and_decoding_a_board_takes_time_growing_with_its_events() {
+    let build_journal = |events: usize| {
+        let dir = tempfile::tempdir().unwrap();
+        let files = board::history::generate(events).unwrap();
+        board::history::write_files(&dir.path().join("events"), &files).unwrap();
+        board::history::load_journal(&dir.path().join("events")).unwrap()
+    };
+    grows_linearly(
+        "cold-replaying a multi-replica board journal",
+        2_000,
+        build_journal,
+        |journal| journal.replay(),
+    );
+    grows_linearly(
+        "decoding a board projection snapshot",
+        2_000,
+        |events| build_journal(events).replay().encode(),
+        |bytes| BoardProjection::decode(&bytes).unwrap(),
+    );
 }
