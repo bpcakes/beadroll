@@ -16,12 +16,8 @@ pub(crate) struct BoardCliContext {
     pub(crate) terminal: TerminalPresence,
 }
 
-/// Prepare isolated settings for any `bead board ...` command:
-/// 1. Ensure a cancellation token and process signal guard are attached.
-/// 2. Resolve relative `TMPDIR` against the caller's real working directory (`with_tempdir`)
-///    BEFORE detaching `cwd` to `"/"`.
-/// 3. Build `detached` settings with repo-location environment variables stripped while retaining
-///    `original` for best-effort project detection and relative remote resolution.
+/// Attach a cancellation token and signal guard, resolve `TMPDIR` against caller cwd, and build
+/// checkout-detached settings while retaining the original settings for project/path lookups.
 pub(crate) fn prepare(
     mut settings: Settings,
     run_lifetime: RunLifetime,

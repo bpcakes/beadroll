@@ -235,19 +235,48 @@ fn is_help_flag(token: &OsStr) -> bool {
         .is_some_and(|text| text == "-h" || (text.len() >= 3 && "--help".starts_with(text)))
 }
 
-fn value_arg(spec: &CommandSpec, token: &OsStr) -> Option<&'static ArgSpec> {
+fn value_arg(spec: &'static CommandSpec, token: &OsStr) -> Option<&'static ArgSpec> {
     let text = token.to_str()?;
     if text.contains('=') || !text.starts_with('-') || text == "-" {
         return None;
     }
-    spec.args.iter().find(|arg| {
+    if let Some(arg) = spec.args.iter().find(|arg| {
         arg.nargs != Nargs::Zero
             && (arg.flags.contains(&text)
                 || arg
                     .aliases
                     .iter()
                     .any(|alias| text.strip_prefix("--") == Some(*alias)))
-    })
+    }) {
+        return Some(arg);
+    }
+    let prefix = text.strip_prefix("--")?;
+    if prefix.is_empty() {
+        return None;
+    }
+    let all = super::prefixes::command_longs(spec);
+    if all.iter().any(|(_, existing)| *existing == prefix) {
+        return None;
+    }
+    let mut matched: Option<&'static str> = None;
+    for (owner, existing) in &all {
+        if existing.starts_with(prefix) {
+            match owner {
+                super::prefixes::LongOwner::Arg(dest) => match matched {
+                    None => matched = Some(dest),
+                    Some(prev) if prev == *dest => {}
+                    Some(_) => return None,
+                },
+                super::prefixes::LongOwner::Global(_)
+                | super::prefixes::LongOwner::Help
+                | super::prefixes::LongOwner::Version => return None,
+            }
+        }
+    }
+    let dest = matched?;
+    spec.args
+        .iter()
+        .find(|arg| arg.dest == dest && arg.nargs != Nargs::Zero)
 }
 
 fn consumes_next(arg: &ArgSpec, next: Option<&OsStr>) -> bool {

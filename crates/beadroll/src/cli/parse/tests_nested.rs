@@ -29,6 +29,11 @@ const WAIT_ARGS: &[ArgSpec] = &[
     opt(&["--after"], "after").conflicts_with(&["all_boards", "inbox", "cursor_file"]),
 ];
 
+const OPT_GROUP_ARGS: &[ArgSpec] = &[
+    positional("alias", Nargs::One).exclusive_group("selector"),
+    opt(&["--store"], "store").exclusive_group("selector"),
+];
+
 const CHILD_COMMANDS: &[CommandSpec] = &[
     command(
         CommandId::Test("pending"),
@@ -38,6 +43,11 @@ const CHILD_COMMANDS: &[CommandSpec] = &[
     .aliases(&["queue"]),
     command(CommandId::Test("ask"), "request handles", ASK_ARGS).required_groups(&["ask_target"]),
     command(CommandId::Test("wait"), "wait for events", WAIT_ARGS),
+    command(
+        CommandId::Test("inspect"),
+        "inspect optional group",
+        OPT_GROUP_ARGS,
+    ),
 ];
 
 const NESTED_TABLE: &[CommandSpec] = &[command(CommandId::Test("board"), "discussion board", &[])
@@ -121,13 +131,27 @@ fn nested_help_fallback_and_exact_only_globals_work_at_depth_two() {
         ("bead".to_owned(), OutputMode::Human)
     );
 
-    // Value of a depth-2 option must not trigger --json in fallback scan.
+    // Value of a depth-2 option (full or unambiguous long prefix) must not misclassify
+    // `--json` or `--` in fallback scan.
     let Parsed::Usage(_, globals) =
         parse_nested(&["board", "pending", "--board", "--json", "--bad"])
     else {
         panic!("expected usage error");
     };
     assert_eq!(globals.output, OutputMode::Human);
+
+    let Parsed::Usage(_, globals) = parse_nested(&["board", "pending", "--bo", "--json", "--bad"])
+    else {
+        panic!("expected usage error");
+    };
+    assert_eq!(globals.output, OutputMode::Human);
+
+    let Parsed::Usage(_, globals) =
+        parse_nested(&["board", "pending", "--bo", "--", "--json", "--bad"])
+    else {
+        panic!("expected usage error");
+    };
+    assert_eq!(globals.output, OutputMode::Json);
 
     // Abbreviated global flags are refused at depth 2 with "write --<full> in full",
     // while ambiguous `--a` (colliding with `--as`/`--all-boards`) keeps normal error.
@@ -156,9 +180,10 @@ fn nested_conflicts_with_and_required_groups_are_enforced() {
     let Parsed::Usage(missing, _) = parse_nested(&["board", "ask", "msg-1234567"]) else {
         panic!("missing required group must fail");
     };
+    let missing_msg = String::from_utf8_lossy(&missing.message);
     assert!(
-        !missing.message.is_empty(),
-        "required group failure must explain missing args"
+        missing_msg.contains("--clear") && missing_msg.contains("HANDLES"),
+        "required group failure must name group alternatives: {missing_msg}"
     );
     assert!(matches!(
         parse_nested(&["board", "ask", "msg-1234567", "--clear"]),
@@ -166,6 +191,25 @@ fn nested_conflicts_with_and_required_groups_are_enforced() {
     ));
     assert!(matches!(
         parse_nested(&["board", "ask", "msg-1234567", "alice", "--clear"]),
+        Parsed::Usage(_, _)
+    ));
+
+    // Optional exclusive_group containing a positional allows omitting the group,
+    // accepting either member, and rejecting both together.
+    assert!(matches!(
+        parse_nested(&["board", "inspect"]),
+        Parsed::Command(_, _)
+    ));
+    assert!(matches!(
+        parse_nested(&["board", "inspect", "team"]),
+        Parsed::Command(_, _)
+    ));
+    assert!(matches!(
+        parse_nested(&["board", "inspect", "--store", "abc"]),
+        Parsed::Command(_, _)
+    ));
+    assert!(matches!(
+        parse_nested(&["board", "inspect", "team", "--store", "abc"]),
         Parsed::Usage(_, _)
     ));
 

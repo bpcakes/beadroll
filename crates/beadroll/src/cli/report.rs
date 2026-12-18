@@ -85,6 +85,10 @@ pub(super) fn report(failure: &Failure, output: OutputMode, color_mode: Color) -
         paint::render_all(&lines, color_mode)
     };
     let _ = emit(&text, Stream::Stderr);
+    exit_code(failure)
+}
+
+pub(crate) fn exit_code(failure: &Failure) -> u8 {
     if failure.exit_kind() == ExitKind::Interrupted {
         130
     } else if failure.code == Code::Usage {
@@ -99,7 +103,7 @@ mod tests {
     use beadroll_core::code::{Code, RetryPolicy};
     use beadroll_core::json::{self, Fields};
 
-    use super::{json_error, json_warning};
+    use super::{exit_code, json_error, json_warning};
     use crate::commands::{ExitKind, Failure, Retryability, UnresolvedKind};
 
     #[test]
@@ -225,9 +229,29 @@ mod tests {
             raw,
             r#"{"warning": {"code": "IO", "message": "bad \ufffd path"}}"#
         );
+    }
 
+    #[test]
+    fn exit_code_maps_interrupted_usage_and_standard_failures() {
         let cancelled = Failure::from(beadroll_store::Error::Cancelled);
         assert_eq!(cancelled.exit_kind(), ExitKind::Interrupted);
         assert_eq!(cancelled.retryable(), Some(Retryability::NotRetryable));
+        assert_eq!(exit_code(&cancelled), 130);
+        let cancelled_json = json_error(&cancelled);
+        assert!(
+            cancelled_json.contains("interrupted; rerun the command"),
+            "{cancelled_json}"
+        );
+
+        let wrapped = Failure::from(beadroll_sync::Error::WithHint {
+            source: Box::new(beadroll_sync::Error::Store(
+                beadroll_store::Error::Cancelled,
+            )),
+            hint: "created ref".into(),
+        });
+        assert_eq!(exit_code(&wrapped), 130);
+
+        assert_eq!(exit_code(&Failure::from(beadroll_store::Error::Timeout)), 1);
+        assert_eq!(exit_code(&Failure::new(Code::Usage, "bad flag")), 2);
     }
 }

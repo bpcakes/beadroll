@@ -199,7 +199,9 @@ impl ArgSpec {
 
     pub(crate) const fn is_required(&self) -> bool {
         self.required
-            || (self.is_positional() && matches!(self.nargs, Nargs::One | Nargs::OneOrMore))
+            || (self.is_positional()
+                && self.exclusive_group.is_none()
+                && matches!(self.nargs, Nargs::One | Nargs::OneOrMore))
     }
 
     pub(crate) const fn is_int(&self) -> bool {

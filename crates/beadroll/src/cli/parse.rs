@@ -298,11 +298,14 @@ fn argument(spec: &ArgSpec, all_longs: Option<&[(LongOwner, &'static str)]>) -> 
             let arg = arg.action(ArgAction::Append).num_args(1..);
             match spec.scope_with {
                 Some(flag) => arg.required_unless_present(flag),
-                None => arg.required(true),
+                None if spec.exclusive_group.is_none() => arg.required(true),
+                None => arg,
             }
         }
         (Action::Append | Action::Once, _) => arg.action(ArgAction::Append),
-        (_, Nargs::One) if positional => arg.action(ArgAction::Set).required(true),
+        (_, Nargs::One) if positional && spec.exclusive_group.is_none() => {
+            arg.action(ArgAction::Set).required(true)
+        }
         _ => arg.action(ArgAction::Set),
     };
     if spec.allows_hyphen_values() {

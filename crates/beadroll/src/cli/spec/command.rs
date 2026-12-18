@@ -172,9 +172,15 @@ pub(crate) fn resolve_command_tokens_in(
         joined_bytes.extend_from_slice(item.as_bytes());
     }
     let parts: Option<Vec<&str>> = if raw.len() == 1 {
-        raw[0]
-            .to_str()
-            .map(|text| text.split_whitespace().collect())
+        raw[0].to_str().and_then(|text| {
+            if text.contains(|c: char| c.is_whitespace() && c != ' ')
+                || text.starts_with(' ')
+                || text.ends_with(' ')
+            {
+                return None;
+            }
+            Some(text.split(' ').collect())
+        })
     } else {
         raw.iter()
             .map(|item| item.to_str())

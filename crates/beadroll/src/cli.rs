@@ -164,6 +164,14 @@ fn run_command(
     run_lifetime: RunLifetime,
 ) -> Result<Option<Printed>, Failure> {
     let output_mode = globals.output;
+    if ns
+        .path
+        .first()
+        .is_some_and(|root| root.id == CommandId::Board)
+    {
+        return board::run(ns, settings, output_mode, colors, run_lifetime);
+    }
+    let _signals = run_lifetime.signals(&settings.git)?;
     let (ws, dispatched) = match ns.spec.id {
         CommandId::Board => {
             return board::run(ns, settings, output_mode, colors, run_lifetime);
@@ -176,18 +184,15 @@ fn run_command(
             ));
         }
         CommandId::Schema => {
-            let _signals = run_lifetime.signals(&settings.git)?;
             let reply = schema::run(ns.texts("command_name"))?;
             return rendered(reply, output_mode, colors).map(Some);
         }
         CommandId::Recap => {
-            let _signals = run_lifetime.signals(&settings.git)?;
             let args = recap::args(ns, output_mode, &settings.clock)?;
             let reply = commands::recap(&Arc::new(settings), &args)?;
             return rendered(reply, output_mode, colors).map(Some);
         }
         CommandId::Workspace(command) => {
-            let _signals = run_lifetime.signals(&settings.git)?;
             if command == WorkspaceCommand::Export
                 && output_mode == OutputMode::Json
                 && ns.text("output").is_none_or(OsStr::is_empty)
@@ -205,7 +210,6 @@ fn run_command(
             (Some(ws), dispatched)
         }
         CommandId::Free(command) => {
-            let _signals = run_lifetime.signals(&settings.git)?;
             let settings = with_tempdir(settings)?;
             let require_workspace = command == FreeCommand::Prime && ns.flag("sync");
             let ws = match find_workspace(&settings) {

@@ -289,6 +289,7 @@ impl From<beadroll_store::Error> for Failure {
             | beadroll_store::Error::Git(beadroll_git::Error::Cancelled) => {
                 Failure::new(error.code(), error.to_string())
                     .with_retryable(Retryability::NotRetryable)
+                    .with_hint("interrupted; rerun the command")
                     .with_exit_kind(ExitKind::Interrupted)
             }
             beadroll_store::Error::Io(io)
@@ -310,6 +311,7 @@ impl From<beadroll_git::Error> for Failure {
             beadroll_git::Error::Cancelled => {
                 Failure::new(beadroll_store::git_code(&error), error.to_string())
                     .with_retryable(Retryability::NotRetryable)
+                    .with_hint("interrupted; rerun the command")
                     .with_exit_kind(ExitKind::Interrupted)
             }
             beadroll_git::Error::Io(io) => os_failure(None, io),

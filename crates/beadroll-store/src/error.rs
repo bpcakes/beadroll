@@ -133,6 +133,11 @@ mod tests {
             seconds: "2".into(),
         };
         assert_eq!(Error::from(transport).code(), Code::RemoteUnreachable);
+    }
+
+    #[test]
+    fn timeout_and_not_joined_map_to_dedicated_codes() {
+        use beadroll_git::Error as GitError;
         assert_eq!(Error::Timeout.code(), Code::Timeout);
         assert_eq!(super::git_code(&GitError::DeadlineExceeded), Code::Timeout);
         assert_eq!(Error::NotJoined("missing".into()).code(), Code::NotJoined);

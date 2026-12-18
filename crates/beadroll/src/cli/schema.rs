@@ -83,8 +83,16 @@ fn render_human(commands: &[(String, &CommandSpec)]) -> Vec<Line> {
             Code::ALL.len()
         ),
     )];
+    let width = commands
+        .iter()
+        .map(|(name, _)| name.len())
+        .max()
+        .unwrap_or(0)
+        .max(10);
     for (name, spec) in commands {
-        lines.push(Line::toned(Tone::Id, format!("  {name:<12}")).with(Tone::Plain, spec.help));
+        lines.push(
+            Line::toned(Tone::Id, format!("  {name:<width$}  ")).with(Tone::Plain, spec.help),
+        );
     }
     lines
 }
@@ -374,12 +382,14 @@ mod tests {
         const SUB_ARGS: &[super::ArgSpec] = &[
             opt(&["--after"], "after").conflicts_with(&["inbox"]),
             flag(&["--inbox"], "inbox"),
-            positional("target", Nargs::Optional),
+            positional("handles", Nargs::OneOrMore).exclusive_group("ask_target"),
+            flag(&["--clear"], "clear").exclusive_group("ask_target"),
         ];
         const SUBS: &[CommandSpec] =
             &[
                 command(CommandId::Test("pending"), "show pending items", SUB_ARGS)
-                    .aliases(&["queue"]),
+                    .aliases(&["queue"])
+                    .required_groups(&["ask_target"]),
             ];
         const TABLE: &[CommandSpec] = &[command(CommandId::Test("board"), "board root", &[])
             .bare_action(BareAction::ShowHelp)
@@ -406,7 +416,14 @@ mod tests {
             vec![OsString::from("board"), OsString::from("queue")],
             vec![OsString::from("board pending")],
         ] {
-            let doc = run_in(TABLE, &tokens).unwrap().result();
+            let reply = run_in(TABLE, &tokens).unwrap();
+            let rendered =
+                crate::cli::paint::render_all(&reply.lines, crate::cli::paint::Color::Plain);
+            assert!(
+                rendered.contains("  board pending  show pending items"),
+                "long nested name must keep separator before help text:\n{rendered}"
+            );
+            let doc = reply.result();
             let cmds = doc.get("commands").unwrap().as_array().unwrap();
             assert_eq!(cmds.len(), 1);
             assert_eq!(
@@ -415,6 +432,20 @@ mod tests {
             );
             let after = json_find(cmds[0].get("args").unwrap(), "name", "after");
             assert!(after.get("conflicts_with").is_some(), "{after:?}");
+            let handles = json_find(cmds[0].get("args").unwrap(), "name", "handles");
+            assert_eq!(
+                handles.get("required"),
+                Some(&Value::Bool(false)),
+                "exclusive_group positional must not be marked unconditionally required: {handles:?}"
+            );
+        }
+
+        // Whitespace-padded single tokens remain rejected as USAGE.
+        for padded in [" list ", "list\n", "board  pending"] {
+            assert!(
+                run_in(TABLE, &[OsString::from(padded)]).is_err(),
+                "padded query {padded:?} must be rejected"
+            );
         }
 
         // Format 1 root commands keep identical schema keys (no empty subcommands/aliases/conflicts_with).
