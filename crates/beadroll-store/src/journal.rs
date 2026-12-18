@@ -1,3 +1,4 @@
+mod ahead;
 mod attempts;
 pub(crate) mod paths;
 mod segments;
@@ -228,10 +229,10 @@ fn load_listed_into(
     window::read(journal, ws.settings.prepare_workers, files)?;
     let mut attempts = Vec::new();
     let listing = claim_files_afresh(ws)?;
-    for path in listing.0.iter() {
+    ahead::visit(ws, &listing.0, |path, bytes| {
         let origin = path.display().to_string();
         let replica = folder_name(path, 2);
-        let (key, sum) = match read_accepted(ws, path) {
+        let (key, sum) = match bytes {
             Ok((data, key)) => {
                 match reads {
                     AttemptReads::Lenient => journal.add_attempt(&data, &replica, &origin),
@@ -261,7 +262,8 @@ fn load_listed_into(
             key,
             sum,
         });
-    }
+        Ok(())
+    })?;
     journal.settle();
     Ok(LoadedMeta {
         ignored_attempt_deps,
