@@ -7,10 +7,11 @@ mod copied;
 mod edges;
 mod fields;
 mod finished;
-mod fixture;
+pub(crate) mod fixture;
 mod flawed;
 mod followed;
 mod forged;
+mod groups;
 mod handoffs;
 mod hostile;
 mod known;
@@ -68,7 +69,7 @@ impl Projection {
     }
 }
 
-fn same(a: &State, b: &State) -> bool {
+pub(crate) fn same(a: &State, b: &State) -> bool {
     let conflicts = |st: &State| -> Vec<String> {
         (st.issues.values())
             .map(|issue| format!("{:?}", st.conflicts(issue.hydrated().unwrap())))

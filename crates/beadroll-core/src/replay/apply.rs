@@ -1,5 +1,6 @@
 mod claims;
-mod create;
+pub(super) mod create;
+mod writes;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -7,16 +8,17 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 
-use crate::event::{BLOCKS, DONE, Field};
+use crate::event::{BLOCKS, Field};
 use crate::id::EventId;
 use crate::journal::{Event, Rest};
 use crate::json::{Fields, Object, Value};
 use crate::op::{DepRemoval, Op, OpName};
 use crate::replay::apply::claims::EndingKind;
 use crate::state::{
-    Awaiting, Comment, Edge, IdMap, IdSet, Integrity, Issue, KeySpace, Knowledge, Meta, Runs,
-    Stale, State, StatusEntry, Target, ValueField,
+    Awaiting, Comment, Edge, IdSet, Integrity, Issue, KeySpace, Knowledge, Meta, Runs, Stale,
+    State, Target, ValueField,
 };
+use writes::{write_register, write_status};
 
 pub(super) const CLAIM_GENERATION_EXHAUSTED: &str = "claim generation is beyond what bead counts";
 
@@ -49,6 +51,87 @@ impl Names {
     }
 }
 
+pub(super) struct LocalStep<'a> {
+    pub(super) k: &'a Knowledge,
+    pub(super) event: &'a Doing<'a>,
+    pub(super) names: &'a Names,
+    pub(super) who: &'a str,
+    pub(super) when: String,
+    pub(super) comment_seq: u64,
+    pub(super) superseded: &'a HashSet<EventId>,
+}
+
+pub(super) enum LocalOutcome<'a> {
+    Applied,
+    Ignored,
+    Integrity(&'static str),
+    Shared(LocalStep<'a>),
+}
+
+fn event_place<'a>(event: &'a Doing<'a>) -> Option<&'a Arc<Value>> {
+    event.what.place.as_ref().filter(|place| place.truthy())
+}
+
+fn finish_applied(issue: &mut Issue, event: &Doing<'_>, place: Option<&Arc<Value>>, when: String) {
+    if let Some(place) = place {
+        issue.where_ = Some(Arc::clone(place));
+    }
+    if !event.what.imported {
+        issue.stamps.updated_at = Value::from(when);
+    }
+}
+
+pub(super) fn apply_local<'a>(
+    uid: EventId,
+    issue: &mut Issue,
+    step: LocalStep<'a>,
+) -> LocalOutcome<'a> {
+    let applied = {
+        let c = Ctx::from_step(uid, issue, &step);
+        match &step.event.what.op {
+            Op::Set(fields) => set(&c, issue, fields),
+            Op::Claim(claiming) => match claims::claim(&c, issue, claiming) {
+                Ok(applied) => applied,
+                Err(problem) => return LocalOutcome::Integrity(problem),
+            },
+            Op::Release(ending) => claims::release(&c, issue, ending),
+            Op::Close(ending) => claims::close(&c, issue, ending, EndingKind::Close),
+            Op::Delete(ending) => claims::close(&c, issue, ending, EndingKind::Delete),
+            Op::Reopen { reason } => claims::reopen(&c, issue, reason.as_deref()),
+            Op::Comment { text, author } => {
+                comment(&c, issue, step.comment_seq, text, author.as_deref())
+            }
+            Op::DepAdd { to, kind, meta } => dep_add(&c, issue, to, kind.as_deref(), meta),
+            Op::DepRemove {
+                target: DepRemoval::To(to),
+                kind,
+            } => dep_remove_local(&c, issue, to, kind.as_deref()),
+            Op::DepRemove {
+                target: DepRemoval::MissingTarget,
+                ..
+            } => false,
+            Op::LabelAdd(labels) => label(&c, issue, labels, Labels::Add),
+            Op::LabelRemove(labels) => label(&c, issue, labels, Labels::Remove),
+            Op::LabelSet(labels) => label(&c, issue, labels, Labels::Set),
+            Op::Init { .. }
+            | Op::Create(_)
+            | Op::DepRemove {
+                target: DepRemoval::Key(_),
+                ..
+            }
+            | Op::Quarantined
+            | Op::Invalid
+            | Op::Unknown(_) => return LocalOutcome::Shared(step),
+        }
+    };
+    if applied {
+        finish_applied(issue, step.event, event_place(step.event), step.when);
+        LocalOutcome::Applied
+    } else {
+        LocalOutcome::Ignored
+    }
+}
+
 pub(super) fn apply_event(
     st: &mut State,
     k: &Knowledge,
@@ -58,7 +141,7 @@ pub(super) fn apply_event(
     when: String,
     superseded: &HashSet<EventId>,
 ) -> Result<bool, KeySpace> {
-    let op = match &event.what.op {
+    match &event.what.op {
         Op::Init { prefix, name } => {
             if st.prefix.is_none() {
                 st.prefix = prefix.as_deref().cloned();
@@ -70,8 +153,8 @@ pub(super) fn apply_event(
             create::create(st, k, event, making, (who, &when), names)?;
             return Ok(false);
         }
-        other => other,
-    };
+        _ => {}
+    }
     let Some((uid, issue)) = (event.what.issue.as_ref())
         .and_then(Target::id)
         .and_then(|uid| st.issues.get_mut(&uid).map(|issue| (uid, issue)))
@@ -79,69 +162,71 @@ pub(super) fn apply_event(
         st.orphans += 1;
         return Ok(false);
     };
-    let c = Ctx {
+    let comment_seq = if matches!(&event.what.op, Op::Comment { .. }) {
+        st.comment_count += 1;
+        st.comment_count
+    } else {
+        0
+    };
+    let step = LocalStep {
         k,
-        names,
         event,
-        at: event.at,
-        eid: event.id,
-        uid,
+        names,
         who,
-        when: &when,
-        place: event.what.place.as_ref().filter(|place| place.truthy()),
-        claim: issue.claim.as_ref().map(|held| Held {
-            id: held.id,
-            mine: *held.owner == *who,
-            reclaimed_from: event.reclaimed(held.id),
-        }),
+        when,
+        comment_seq,
         superseded,
     };
-    let applied = match op {
-        Op::Set(fields) => set(&c, issue, fields),
-        Op::Claim(claiming) => match claims::claim(&c, issue, claiming) {
-            Ok(applied) => applied,
-            Err(problem) => {
-                st.integrity.push(Integrity {
-                    event: Some(event.id),
-                    issue: Some(issue.key().to_owned()),
-                    problem: problem.to_owned(),
-                    origin: None,
-                });
-                false
-            }
-        },
-        Op::Release(ending) => claims::release(&c, issue, ending),
-        Op::Close(ending) => claims::close(&c, issue, ending, EndingKind::Close),
-        Op::Delete(ending) => claims::close(&c, issue, ending, EndingKind::Delete),
-        Op::Reopen { reason } => claims::reopen(&c, issue, reason.as_deref()),
-        Op::Comment { text, author } => {
-            st.comment_count += 1;
-            comment(&c, issue, st.comment_count, text, author.as_deref())
+    let step = match apply_local(uid, issue, step) {
+        LocalOutcome::Applied => return Ok(true),
+        LocalOutcome::Ignored => return Ok(false),
+        LocalOutcome::Integrity(problem) => {
+            st.integrity.push(Integrity {
+                event: Some(event.id),
+                issue: Some(issue.key().to_owned()),
+                problem: problem.to_owned(),
+                origin: None,
+            });
+            return Ok(false);
         }
-        Op::DepAdd { to, kind, meta } => dep_add(&c, issue, to, kind.as_deref(), meta),
-        Op::DepRemove { target, kind } => dep_remove(
-            &c,
-            issue,
-            &mut DepRemoveContext {
-                by_key: &st.by_key,
-                awaiting: &mut st.awaiting,
-                runs: &mut st.runs,
-            },
-            target,
-            kind.as_deref(),
-        ),
-        Op::LabelAdd(labels) => label(&c, issue, labels, Labels::Add),
-        Op::LabelRemove(labels) => label(&c, issue, labels, Labels::Remove),
-        Op::LabelSet(labels) => label(&c, issue, labels, Labels::Set),
-        Op::Init { .. } | Op::Create(_) | Op::Quarantined | Op::Invalid | Op::Unknown(_) => true,
+        LocalOutcome::Shared(step) => step,
+    };
+    let applied = {
+        let c = Ctx::from_step(uid, issue, &step);
+        match &event.what.op {
+            Op::DepRemove {
+                target: DepRemoval::Key(key),
+                kind,
+            } => dep_remove_key(
+                &c,
+                issue,
+                &mut DepRemoveContext {
+                    by_key: &st.by_key,
+                    awaiting: &mut st.awaiting,
+                    runs: &mut st.runs,
+                },
+                key,
+                kind.as_deref(),
+            ),
+            Op::Quarantined | Op::Invalid | Op::Unknown(_) => true,
+            Op::Init { .. }
+            | Op::Create(_)
+            | Op::Set(_)
+            | Op::Claim(_)
+            | Op::Release(_)
+            | Op::Close(_)
+            | Op::Reopen { .. }
+            | Op::Delete(_)
+            | Op::Comment { .. }
+            | Op::DepAdd { .. }
+            | Op::DepRemove { .. }
+            | Op::LabelAdd(_)
+            | Op::LabelRemove(_)
+            | Op::LabelSet(_) => false,
+        }
     };
     if applied {
-        if let Some(place) = c.place {
-            issue.where_ = Some(Arc::clone(place));
-        }
-        if !event.what.imported {
-            issue.stamps.updated_at = Value::from(when);
-        }
+        finish_applied(issue, event, event_place(event), step.when);
     }
     Ok(applied)
 }
@@ -173,7 +258,27 @@ impl Held {
     }
 }
 
-impl Ctx<'_> {
+impl<'a> Ctx<'a> {
+    fn from_step(uid: EventId, issue: &Issue, step: &'a LocalStep<'_>) -> Self {
+        Self {
+            k: step.k,
+            names: step.names,
+            event: step.event,
+            at: step.event.at,
+            eid: step.event.id,
+            uid,
+            who: step.who,
+            when: &step.when,
+            place: event_place(step.event),
+            claim: issue.claim.as_ref().map(|held| Held {
+                id: held.id,
+                mine: *held.owner == *step.who,
+                reclaimed_from: step.event.reclaimed(held.id),
+            }),
+            superseded: step.superseded,
+        }
+    }
+
     fn name(&self, name: &str) -> Arc<str> {
         self.names.of(name)
     }
@@ -311,39 +416,38 @@ struct DepRemoveContext<'a> {
     runs: &'a mut Runs,
 }
 
-fn dep_remove(
+fn dep_remove_key(
     c: &Ctx<'_>,
     issue: &mut Issue,
     ctx: &mut DepRemoveContext<'_>,
-    target: &DepRemoval,
+    key: &str,
     wanted: Option<&str>,
 ) -> bool {
     let matches = |kind: &str| wanted.is_none_or(|wanted| wanted == kind);
-    match target {
-        DepRemoval::Key(key) => {
-            ctx.awaiting.retract(issue, key, |dep| matches(dep.kind()));
-            ctx.runs.forget(key);
-            if let Some(bound) = ctx.by_key.get(key).filter(|_| c.k.saw_at(c.at, c.uid)) {
-                issue
-                    .dep_tags
-                    .for_each_to(&Target::Id(*bound), |edge, tags| {
-                        if matches(&edge.kind) {
-                            tags.remove(&c.uid);
-                        }
-                    });
-            }
-        }
-        DepRemoval::To(to) => {
-            issue.dep_tags.for_each_to(to, |edge, tags| {
+    ctx.awaiting.retract(issue, key, |dep| matches(dep.kind()));
+    ctx.runs.forget(key);
+    if let Some(bound) = ctx.by_key.get(key).filter(|_| c.k.saw_at(c.at, c.uid)) {
+        issue
+            .dep_tags
+            .for_each_to(&Target::Id(*bound), |edge, tags| {
                 if matches(&edge.kind) {
-                    tags.retain(|tag, _| !c.k.saw_at(c.at, *tag));
+                    tags.remove(&c.uid);
                 }
             });
-            let removed = (to.clone(), wanted.map(str::to_owned));
-            issue.retracted.entry(removed).or_default().insert(c.eid);
-        }
-        DepRemoval::MissingTarget => return false,
     }
+    advance_holder_same_branch(c, issue);
+    true
+}
+
+fn dep_remove_local(c: &Ctx<'_>, issue: &mut Issue, to: &Target, wanted: Option<&str>) -> bool {
+    let matches = |kind: &str| wanted.is_none_or(|wanted| wanted == kind);
+    issue.dep_tags.for_each_to(to, |edge, tags| {
+        if matches(&edge.kind) {
+            tags.retain(|tag, _| !c.k.saw_at(c.at, *tag));
+        }
+    });
+    let removed = (to.clone(), wanted.map(str::to_owned));
+    issue.retracted.entry(removed).or_default().insert(c.eid);
     advance_holder_same_branch(c, issue);
     true
 }
@@ -379,71 +483,4 @@ fn label(c: &Ctx<'_>, issue: &mut Issue, labels: &[String], how: Labels) -> bool
     }
     advance_holder_same_branch(c, issue);
     true
-}
-
-fn write_entry<V>(
-    k: &Knowledge,
-    tags: &mut IdMap<V>,
-    (at, eid): (usize, EventId),
-    value: V,
-    supersede: &[EventId],
-) {
-    tags.retain(|old, _| !(supersede.contains(old) || k.saw_at(at, *old)));
-    tags.insert(eid, value);
-}
-
-fn write_register(
-    k: &Knowledge,
-    issue: &mut Issue,
-    field: ValueField,
-    stamp: (usize, EventId),
-    value: Value,
-    supersede: &[EventId],
-) {
-    issue
-        .reg
-        .with_value_mut(field, |tags| write_entry(k, tags, stamp, value, supersede));
-    let raw = field.field();
-    if matches!(raw, Field::ClosedAt | Field::CloseReason) {
-        issue.stamps.wrote(raw, raw);
-    }
-}
-
-fn write_status(
-    k: &Knowledge,
-    issue: &mut Issue,
-    stamp: (usize, EventId),
-    status: &str,
-    when: &str,
-    reason: Option<&str>,
-    supersede: &[EventId],
-) {
-    let (closed_at, close_reason) = if DONE.contains(&status) {
-        (
-            Some(Value::from(when)),
-            Some(Value::from(reason.unwrap_or_default())),
-        )
-    } else {
-        (None, None)
-    };
-    let entry = StatusEntry {
-        status: Value::from(status),
-        closed_at,
-        close_reason,
-    };
-    issue
-        .reg
-        .with_status_mut(|tags| write_entry(k, tags, stamp, entry, supersede));
-    let notes_before = issue.reopen_notes.len();
-    issue.reopen_notes.retain(|event, _| {
-        issue
-            .reg
-            .status()
-            .is_some_and(|tags| tags.contains_key(event))
-    });
-    if issue.reopen_notes.len() != notes_before {
-        issue.texts_changed();
-    }
-    issue.stamps.wrote(Field::ClosedAt, Field::Status);
-    issue.stamps.wrote(Field::CloseReason, Field::Status);
 }

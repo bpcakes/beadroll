@@ -23,12 +23,41 @@ pub(crate) struct Table {
     pub(crate) values: Vec<Arc<Value>>,
 }
 
-pub(crate) enum ReadInterning {
+pub(crate) enum ReadInterning<'a> {
     Inline(Table),
-    Fixed(Table),
+    Fixed(std::borrow::Cow<'a, Table>, usize),
 }
 
-pub(crate) struct Reader<'a, I = ReadInterning> {
+#[derive(Clone, Copy)]
+pub(super) struct GroupTable<'a> {
+    table: &'a Table,
+    bytes: usize,
+}
+
+impl<'a> GroupTable<'a> {
+    fn fork(self) -> std::borrow::Cow<'a, Table> {
+        // Keep frequent reference-count updates local, but never duplicate a large table.
+        if self.bytes > 16 * 1024 {
+            return std::borrow::Cow::Borrowed(self.table);
+        }
+        std::borrow::Cow::Owned(Table {
+            names: self
+                .table
+                .names
+                .iter()
+                .map(|name| Arc::from(name.as_ref()))
+                .collect(),
+            values: self
+                .table
+                .values
+                .iter()
+                .map(|value| Arc::new(value.as_ref().clone()))
+                .collect(),
+        })
+    }
+}
+
+pub(crate) struct Reader<'a, I = ReadInterning<'a>> {
     bytes: &'a [u8],
     at: usize,
     value_slots_left: usize,
@@ -52,6 +81,26 @@ impl<'a> Reader<'a> {
             value_slots_left: bytes.len(),
             interning: ReadInterning::Inline(Table::default()),
             base: 0,
+        }
+    }
+
+    pub(super) fn fixed(bytes: &'a [u8], table: GroupTable<'a>) -> Self {
+        Self {
+            bytes,
+            at: 0,
+            value_slots_left: bytes.len(),
+            interning: ReadInterning::Fixed(table.fork(), table.bytes),
+            base: 0,
+        }
+    }
+
+    pub(super) fn table(&self) -> Result<GroupTable<'_>, Unreadable> {
+        match &self.interning {
+            ReadInterning::Fixed(table, bytes) => Ok(GroupTable {
+                table,
+                bytes: *bytes,
+            }),
+            ReadInterning::Inline(_) => Err(Unreadable("a fixed table")),
         }
     }
 
@@ -82,7 +131,7 @@ impl<'a> Reader<'a> {
             bytes: records,
             at: 0,
             value_slots_left: records.len(),
-            interning: ReadInterning::Fixed(table.clone()),
+            interning: ReadInterning::Fixed(std::borrow::Cow::Owned(table.clone()), trailer.at),
             base: 8,
         };
         Ok(Tabled {
@@ -98,6 +147,12 @@ impl<'a, I> Reader<'a, I> {
         self.base + self.at
     }
 
+    pub(super) fn remaining(&self) -> Result<&'a [u8], Unreadable> {
+        self.bytes
+            .get(self.at..)
+            .ok_or(Unreadable("past record data"))
+    }
+
     pub(crate) fn done(self) -> Result<(), Unreadable> {
         if self.at == self.bytes.len() {
             Ok(())
@@ -106,7 +161,7 @@ impl<'a, I> Reader<'a, I> {
         }
     }
 
-    fn take(&mut self, n: usize) -> Result<&'a [u8], Unreadable> {
+    pub(super) fn take(&mut self, n: usize) -> Result<&'a [u8], Unreadable> {
         let end = self.at.checked_add(n).ok_or(Unreadable("a length"))?;
         let taken = self
             .bytes
@@ -239,21 +294,25 @@ impl Reader<'_> {
     fn interned<T: ?Sized>(
         &mut self,
         what: &'static str,
-        entries: fn(&mut Table) -> &mut Vec<Arc<T>>,
+        entries: fn(&Table) -> &[Arc<T>],
+        add: fn(&mut Table, Arc<T>),
         read: impl FnOnce(&mut Self) -> Result<Arc<T>, Unreadable>,
     ) -> Result<Arc<T>, Unreadable> {
         let n = self.number()?;
         if n == 0 {
-            if matches!(self.interning, ReadInterning::Fixed(_)) {
+            if matches!(self.interning, ReadInterning::Fixed(..)) {
                 return Err(Unreadable(what));
             }
             let value = read(self)?;
             if let ReadInterning::Inline(table) = &mut self.interning {
-                entries(table).push(Arc::clone(&value));
+                add(table, Arc::clone(&value));
             }
             return Ok(value);
         }
-        let (ReadInterning::Inline(table) | ReadInterning::Fixed(table)) = &mut self.interning;
+        let table = match &self.interning {
+            ReadInterning::Fixed(t, _) => t.as_ref(),
+            ReadInterning::Inline(t) => t,
+        };
         usize::try_from(n - 1)
             .ok()
             .and_then(|at| entries(table).get(at))
@@ -262,7 +321,12 @@ impl Reader<'_> {
     }
 
     pub(crate) fn name(&mut self) -> Result<Arc<str>, Unreadable> {
-        self.interned("a name", |t| &mut t.names, |r| r.text().map(Arc::from))
+        self.interned(
+            "a name",
+            |t| &t.names,
+            |t, name| t.names.push(name),
+            |r| r.text().map(Arc::from),
+        )
     }
 
     pub(crate) fn optional_name(&mut self) -> Result<Option<Arc<str>>, Unreadable> {
@@ -272,7 +336,8 @@ impl Reader<'_> {
     pub(crate) fn shared(&mut self) -> Result<Arc<Value>, Unreadable> {
         self.interned(
             "a shared value",
-            |t| &mut t.values,
+            |t| &t.values,
+            |t, value| t.values.push(value),
             |r| r.value().map(Arc::new),
         )
     }

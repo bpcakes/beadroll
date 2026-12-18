@@ -1,4 +1,6 @@
 mod dangling;
+mod groups;
+pub use groups::{IssueGroup, IssueKeys};
 mod ownership;
 
 use std::collections::{BTreeMap, HashMap};
@@ -51,18 +53,21 @@ pub(crate) fn write_state(
     w.optional_value(st.prefix.as_ref());
     w.optional_value(st.name.as_ref());
     w.count(st.issues.len());
-    for (at, issue) in st.issues.values().enumerate() {
-        let copied = stored
-            .filter(|_| !st.issues.changed(at))
-            .and_then(|stored| stored.of(at));
-        match copied {
-            Some(record) => w.copy(record),
-            None => {
-                let place = given.get(&issue.uid).copied().unwrap_or(NOWHERE);
-                write_issue(w, issue, place, &st.knowledge);
+    let mut issues = st.issues.values();
+    groups::write(w, st.issues.len(), |w, range| {
+        for (at, issue) in range.zip(&mut issues) {
+            let copied = stored
+                .filter(|_| !st.issues.changed(at))
+                .and_then(|stored| stored.of(at));
+            match copied {
+                Some(record) => w.copy(record),
+                None => {
+                    let place = given.get(&issue.uid).copied().unwrap_or(NOWHERE);
+                    write_issue(w, issue, place, &st.knowledge);
+                }
             }
         }
-    }
+    });
     w.count(st.by_key.len());
     let keys = stored.map_or((&[][..], 0), |stored| stored.keys);
     let copied = keys.1.min(st.by_key.len());
@@ -114,18 +119,28 @@ pub(crate) fn write_state(
     }
 }
 
-pub(crate) fn read_state(
+fn read_header(
     r: &mut Reader<'_>,
-    mut starts: Option<&mut Vec<u32>>,
-) -> Result<(State, std::ops::Range<usize>), Unreadable> {
+    starts: Option<&mut Vec<u32>>,
+) -> Result<(State, usize), Unreadable> {
     let mut st = State::new(Knowledge::default());
     st.prefix = r.optional_value()?;
     st.name = r.optional_value()?;
     let n = r.count()?;
     st.issues.reserve(n);
-    if let Some(starts) = starts.as_deref_mut() {
+    if let Some(starts) = starts {
         starts.reserve_exact(n + 1);
     }
+    Ok((st, n))
+}
+
+fn restore(
+    r: &mut Reader<'_>,
+    st: &mut State,
+    starts: &mut Option<&mut Vec<u32>>,
+    n: usize,
+    mut read_issue: impl FnMut(&mut Reader<'_>, &mut Knowledge) -> Result<Box<Issue>, Unreadable>,
+) -> Result<(), Unreadable> {
     for _ in 0..n {
         if let Some(starts) = starts.as_deref_mut() {
             starts.push(u32::try_from(r.at()).map_err(|_| Unreadable("an issue"))?);
@@ -134,8 +149,19 @@ pub(crate) fn read_state(
         if !issue.unconfirmed.is_empty() {
             st.unconfirmed_issues.insert(issue.uid);
         }
-        st.issues.insert(issue.uid, Box::new(issue));
+        st.issues.insert(issue.uid, issue);
     }
+    Ok(())
+}
+
+pub(crate) fn read_state(
+    r: &mut Reader<'_>,
+    mut starts: Option<&mut Vec<u32>>,
+    spare: usize,
+    prepare: impl FnOnce(std::slice::Chunks<'_, IssueGroup<'_>>, Option<&IssueKeys<'_>>),
+) -> Result<(State, std::ops::Range<usize>), Unreadable> {
+    let (mut st, n) = read_header(r, starts.as_deref_mut())?;
+    let prepared = groups::read(r, &mut st, &mut starts, n, spare, prepare)?;
     if st.issues.len() != n {
         return Err(Unreadable("an issue twice"));
     }
@@ -143,12 +169,14 @@ pub(crate) fn read_state(
         starts.push(u32::try_from(r.at()).map_err(|_| Unreadable("an issue"))?);
     }
     let n = r.count()?;
-    st.by_key.reserve_exact(n);
     let from = r.at();
-    for _ in 0..n {
-        let key = r.text()?;
-        st.by_key.insert(key, r.id()?);
-    }
+    let keys = if let Some(done) = prepared {
+        r.take(done.bytes)?;
+        done
+    } else {
+        groups::Keys::read(r, n)?
+    };
+    st.by_key = keys.entries;
     if st.by_key.len() != n {
         return Err(Unreadable("a key twice"));
     }
@@ -285,7 +313,10 @@ pub(super) fn write_issue(w: &mut Writer, issue: &Issue, place: TextPlace, knowl
     }
 }
 
-fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Unreadable> {
+fn read_issue(
+    r: &mut Reader<'_>,
+    mut event_seen: impl FnMut(EventId, crate::journal::Event),
+) -> Result<Issue, Unreadable> {
     let uid = r.id()?;
     let key = r.text()?;
     let stamps = Stamps {
@@ -333,7 +364,7 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
         let id = r.id()?;
         let event =
             crate::journal::Event::applied(id, Box::default(), r.name()?, r.optional_shared()?);
-        knowledge.events.insert(id, event);
+        event_seen(id, event);
     }
     Ok(Issue {
         uid,
