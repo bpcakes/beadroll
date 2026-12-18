@@ -1,3 +1,5 @@
+mod preflight;
+
 use std::collections::BTreeMap;
 use std::io;
 use std::ops::Bound;
@@ -10,25 +12,44 @@ use beadroll_core::text::newlines;
 use beadroll_git::{IoError, Oid, TreeEntry};
 use beadroll_store::{
     BoardBinding, BoardTail, FileMode, PublishedPin, PublishedState, SegmentDigest, Unflushed,
-    check_journal_destinations, complete_board_prefix, extend_segment, flush_parent, read,
-    relative, repair_board_tail, segment_files, write_atomic, write_atomic_unflushed,
+    bounded_board_archive_base, check_journal_destinations, complete_board_prefix, extend_segment,
+    flush_parent, read, relative, repair_board_tail, segment_files, write_atomic,
+    write_atomic_unflushed,
 };
+
+pub(crate) use preflight::preflight_board_merge;
 
 use crate::error::Error;
 use crate::link::{BlobUse, Link, MergeProgress};
+use preflight::{classify_replica_filename_relation, collect_remote_segments};
 
 const OWN_BOARD_FORK: &str = "this machine's board journal differs from the published one: \
                               run `bead board rekey` to mint a fresh store replica identity.";
 
-#[derive(Default)]
-pub(super) struct BoardMergeAcc {
-    pub(super) pulled: i64,
-    pub(super) progress: MergeProgress,
-    pub(super) forks: Vec<String>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BoardMergeScope {
+    AllReplicas,
+    ForeignOnly(ReplicaId),
 }
 
-pub(super) struct BoardMergeResult {
-    pub(super) published_state: PublishedState,
+impl BoardMergeScope {
+    fn includes(self, replica: ReplicaId) -> bool {
+        match self {
+            Self::AllReplicas => true,
+            Self::ForeignOnly(excluded) => replica != excluded,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct BoardMergeAcc {
+    pub(crate) pulled: i64,
+    pub(crate) progress: MergeProgress,
+    pub(crate) forks: Vec<String>,
+}
+
+pub(crate) struct BoardMergeResult {
+    pub(crate) published_state: PublishedState,
     pub(super) remote_lines: BTreeMap<String, usize>,
 }
 
@@ -38,6 +59,15 @@ struct MergeWork<'a> {
     remote_lines: BTreeMap<String, usize>,
     published_segments: BTreeMap<String, SegmentDigest>,
     local_by_replica: BTreeMap<ReplicaId, BTreeMap<String, String>>,
+    merge_fork_stamp: Option<i128>,
+}
+
+impl MergeWork<'_> {
+    fn merge_fork_stamp(&mut self, ws: &beadroll_store::Workspace) -> i128 {
+        *self
+            .merge_fork_stamp
+            .get_or_insert_with(|| ws.settings.clock.real_ns())
+    }
 }
 
 pub(super) fn path_absent(path: &Path) -> Result<bool, Error> {
@@ -73,14 +103,16 @@ pub(super) fn read_if_present(path: &Path) -> Result<Option<Vec<u8>>, Error> {
 
 fn fork_archive_path(stamp_ns: i128, target: &Path) -> Result<PathBuf, Error> {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
-    let first = target.with_file_name(format!("{name}.fork-{stamp_ns}"));
-    if path_absent(&first)? {
-        return Ok(first);
+    let stamp_text = stamp_ns.to_string();
+    let base = bounded_board_archive_base(&name, &stamp_text, "");
+    let candidate = target.with_file_name(&base);
+    if path_absent(&candidate)? {
+        return Ok(candidate);
     }
     for seq in 1u32..=1024 {
-        let candidate = target.with_file_name(format!("{name}.fork-{stamp_ns}-{seq}"));
-        if path_absent(&candidate)? {
-            return Ok(candidate);
+        let numbered = target.with_file_name(format!("{base}-{seq}"));
+        if path_absent(&numbered)? {
+            return Ok(numbered);
         }
     }
     Err(IoError::at(
@@ -88,7 +120,7 @@ fn fork_archive_path(stamp_ns: i128, target: &Path) -> Result<PathBuf, Error> {
             io::ErrorKind::AlreadyExists,
             "exhausted fork archive filename suffixes",
         ),
-        &first,
+        &candidate,
     )
     .into())
 }
@@ -99,92 +131,32 @@ fn has_higher_segment(map: &BTreeMap<String, String>, file: &str) -> bool {
         .is_some()
 }
 
-fn classify_replica_filename_relation(
-    tip: &Oid,
-    replica: ReplicaId,
-    local_files: &BTreeMap<String, String>,
-    remote_segments: &BTreeMap<String, (&str, &Oid)>,
-) -> Result<Option<String>, Error> {
-    let mut l_iter = local_files.keys().peekable();
-    let mut r_iter = remote_segments.keys().peekable();
-    let mut interval_local_first: Option<&str> = None;
-    let mut interval_has_remote = false;
-    let mut first_missing_lower: Option<&str> = None;
-    let mut first_divergent: Option<&str> = None;
-
-    loop {
-        match (l_iter.peek().copied(), r_iter.peek().copied()) {
-            (Some(l), Some(r)) => match l.cmp(r) {
-                std::cmp::Ordering::Equal => {
-                    if let Some(local_first) = interval_local_first {
-                        first_missing_lower.get_or_insert(local_first);
-                    }
-                    interval_local_first = None;
-                    interval_has_remote = false;
-                    l_iter.next();
-                    r_iter.next();
-                }
-                std::cmp::Ordering::Less => {
-                    interval_local_first.get_or_insert(l.as_str());
-                    l_iter.next();
-                }
-                std::cmp::Ordering::Greater => {
-                    interval_has_remote = true;
-                    r_iter.next();
-                }
-            },
-            (Some(l), None) => {
-                interval_local_first.get_or_insert(l.as_str());
-                l_iter.next();
-            }
-            (None, Some(_)) => {
-                interval_has_remote = true;
-                r_iter.next();
-            }
-            (None, None) => break,
-        }
-    }
-    if let Some(local_first) = interval_local_first
-        && interval_has_remote
-    {
-        first_divergent.get_or_insert(local_first);
-    }
-    if let Some(missing_local) = first_missing_lower {
-        return Err(Error::RemoteDamaged(format!(
-            "board tree at {tip} for replica {replica} is missing lower segment \
-             {missing_local} while containing higher segments"
-        )));
-    }
-    Ok(first_divergent.map(str::to_owned))
-}
-
 fn archive_foreign_from(
     link: &Link<'_>,
     replica: ReplicaId,
     lower: Bound<&str>,
-    local: &BTreeMap<String, (Oid, u64)>,
     remote_segments: &BTreeMap<String, (&str, &Oid)>,
+    local_blobs: &BTreeMap<String, (Oid, u64)>,
     work: &mut MergeWork<'_>,
 ) -> Result<(), Error> {
     let ws = link.workspace();
-    let Some(files) = work.local_by_replica.get_mut(&replica) else {
+    let Some(files) = work.local_by_replica.get(&replica) else {
         return Ok(());
     };
     let higher: Vec<(String, String)> = files
         .range::<str, _>((lower, Bound::Unbounded))
         .filter(|(file, rel)| {
-            !remote_segments.get(*file).is_some_and(|(_, remote_oid)| {
-                local
-                    .get(*rel)
-                    .is_some_and(|(local_oid, _)| local_oid == *remote_oid)
-            })
+            !matches!(
+                (remote_segments.get(*file), local_blobs.get(*rel)),
+                (Some(&(_, remote_oid)), Some((local_oid, _))) if local_oid == remote_oid
+            )
         })
         .map(|(file, rel)| (file.clone(), rel.clone()))
         .collect();
     if higher.is_empty() {
         return Ok(());
     }
-    let stamp = ws.settings.clock.real_ns();
+    let stamp = work.merge_fork_stamp(ws);
     // Archive and remove higher-numbered local segments in descending order BEFORE replacing
     // earlier divergent files so an interrupted fork merge stays restart-safe.
     let mut last_removed: Option<PathBuf> = None;
@@ -198,7 +170,9 @@ fn archive_foreign_from(
             last_removed = Some(path);
             work.acc.forks.push(rel);
         }
-        files.remove(&file);
+        if let Some(files) = work.local_by_replica.get_mut(&replica) {
+            files.remove(&file);
+        }
     }
     if let Some(removed_path) = last_removed {
         flush_parent(&removed_path, &ws.settings.failpoints)?;
@@ -251,8 +225,8 @@ fn merge_one_segment(
     tip: &Oid,
     binding: &BoardBinding,
     seg: SegmentEntry<'_>,
-    local: &BTreeMap<String, (Oid, u64)>,
     remote_segments: &BTreeMap<String, (&str, &Oid)>,
+    local: &BTreeMap<String, (Oid, u64)>,
     work: &mut MergeWork<'_>,
 ) -> Result<(), Error> {
     let SegmentEntry {
@@ -325,11 +299,12 @@ fn merge_one_segment(
         link,
         replica,
         Bound::Excluded(file),
-        local,
         remote_segments,
+        local,
         work,
     )?;
-    let archive = fork_archive_path(ws.settings.clock.real_ns(), &target)?;
+    let stamp = work.merge_fork_stamp(ws);
+    let archive = fork_archive_path(stamp, &target)?;
     work.acc.progress = MergeProgress::Merged;
     write_atomic(&archive, &ours, FileMode::Private, &ws.settings.failpoints)?;
     write_atomic_unflushed(
@@ -343,40 +318,12 @@ fn merge_one_segment(
     Ok(())
 }
 
-type RemoteReplicaMap<'a> = BTreeMap<ReplicaId, BTreeMap<String, (&'a str, &'a Oid)>>;
-
-fn collect_remote_segments<'a>(
-    tip: &Oid,
-    listing: &'a [TreeEntry],
-) -> Result<RemoteReplicaMap<'a>, Error> {
-    let mut remote_by_replica: RemoteReplicaMap<'a> = BTreeMap::new();
-    for entry in listing {
-        let Ok(path) = std::str::from_utf8(&entry.path) else {
-            continue;
-        };
-        let Some(parsed) = JournalPath::canonical(path) else {
-            continue;
-        };
-        if parsed.kind == JournalOrder::Sequenced
-            && remote_by_replica
-                .entry(parsed.replica)
-                .or_default()
-                .insert(parsed.file.to_owned(), (path, &entry.oid))
-                .is_some()
-        {
-            return Err(Error::RemoteDamaged(format!(
-                "duplicate canonical segment entry {path:?} in board tree at {tip}"
-            )));
-        }
-    }
-    Ok(remote_by_replica)
-}
-
-pub(super) fn merge_board_segments(
+pub(crate) fn merge_board_segments(
     link: &mut Link<'_>,
     tip: &Oid,
     binding: &BoardBinding,
     listing: &[TreeEntry],
+    scope: BoardMergeScope,
     acc: &mut BoardMergeAcc,
 ) -> Result<BoardMergeResult, Error> {
     let ws = link.workspace();
@@ -387,6 +334,7 @@ pub(super) fn merge_board_segments(
         let rel = relative(ws, &path);
         if let Some(parsed) = JournalPath::canonical(&rel)
             && parsed.kind == JournalOrder::Sequenced
+            && scope.includes(parsed.replica)
         {
             match repair_board_tail(&path, &ws.settings.clock, &ws.settings.failpoints) {
                 Ok(BoardTail::Whole) => {}
@@ -409,7 +357,9 @@ pub(super) fn merge_board_segments(
             .iter()
             .filter_map(|entry| std::str::from_utf8(&entry.path).ok())
             .filter_map(JournalPath::canonical)
-            .filter(|parsed| parsed.kind == JournalOrder::Sequenced),
+            .filter(|parsed| {
+                parsed.kind == JournalOrder::Sequenced && scope.includes(parsed.replica)
+            }),
     )?;
     let remote_by_replica = collect_remote_segments(tip, listing)?;
     let mut work = MergeWork {
@@ -418,8 +368,12 @@ pub(super) fn merge_board_segments(
         remote_lines: BTreeMap::new(),
         published_segments: BTreeMap::new(),
         local_by_replica,
+        merge_fork_stamp: None,
     };
     for (replica, segments) in remote_by_replica {
+        if !scope.includes(replica) {
+            continue;
+        }
         ws.settings.git.check()?;
         let divergent_file = match work.local_by_replica.get(&replica) {
             Some(local_files) => {
@@ -435,8 +389,8 @@ pub(super) fn merge_board_segments(
                 link,
                 replica,
                 Bound::Included(&from_file),
-                &local,
                 &segments,
+                &local,
                 &mut work,
             )?;
         }
@@ -454,8 +408,8 @@ pub(super) fn merge_board_segments(
                     remote_oid,
                     remote_has_higher,
                 },
-                &local,
                 &segments,
+                &local,
                 &mut work,
             )?;
         }

@@ -9,6 +9,7 @@ pub mod journal;
 pub mod manifest;
 mod order;
 mod parse;
+pub mod rekey;
 pub mod snapshot;
 pub mod state;
 
@@ -65,6 +66,11 @@ pub use manifest::{
     BoardManifestError, DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF, board_store_id,
     is_valid_board_alias, is_valid_board_handle, is_valid_board_kind, is_valid_board_prefix,
     is_valid_board_ref, is_valid_board_workspace,
+};
+pub use rekey::{
+    BoardRekeyPlan, CandidateLine, CandidateOrigin, OldSegmentTruncate, QuarantinedLine,
+    RekeyedEvent, ReplicaSegmentDiff, ReplicaSegmentRelation, SegmentData, diff_replica_segments,
+    plan_board_rekey,
 };
 pub use snapshot::BOARD_PROJECTION_ENCODING;
 pub use state::{

@@ -155,11 +155,7 @@ pub(super) fn open_verified_subdir_at(
 ) -> Result<OwnedFd, Error> {
     let sub_path = parent_path.join(sub_name);
     let Some((fd, _)) = open_existing_subdir_at(parent_fd, parent_path, sub_name)? else {
-        return Err(IoError::at(
-            &io::Error::new(io::ErrorKind::NotFound, "directory disappeared"),
-            &sub_path,
-        )
-        .into());
+        return Err(IoError::at(&io::Error::from(rustix::io::Errno::NOENT), &sub_path).into());
     };
     let stat =
         rustix::fs::fstat(&fd).map_err(|err| IoError::at(&io::Error::from(err), &sub_path))?;

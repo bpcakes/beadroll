@@ -1,15 +1,17 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use beadroll_git::{Deadline, Oid, TreeEntry};
-use beadroll_store::{BoardBinding, BoardMeta, BoardStore, BoardWsLock, UncertainPush};
+use beadroll_git::{Cancel, Deadline, Oid, TreeEntry};
+use beadroll_store::{
+    BoardBinding, BoardMeta, BoardStore, BoardTransportLock, BoardWsLock, UncertainPush,
+};
 
 use super::BoardValidator;
 use super::ack::{
     invalidate_published_state_or_annotate, prune_contradicted_published_state,
     should_invalidate_published_state,
 };
-use super::merge::{BoardMergeAcc, merge_board_segments};
+use super::merge::{BoardMergeAcc, BoardMergeScope, merge_board_segments};
 use super::probe::utc_now;
 use crate::error::Error;
 use crate::link::{BoardFetchDirtyState, Link, MergeProgress, SyncDirection};
@@ -82,7 +84,7 @@ impl<S> BoardPullOutcome<S> {
     }
 }
 
-pub(super) enum ReconciledUncertain {
+pub(crate) enum ReconciledUncertain {
     None,
     AcceptedClear(UncertainPush),
     DisplacedClear(UncertainPush),
@@ -106,7 +108,7 @@ fn is_null_oid(oid: &Oid) -> bool {
     oid.as_str().bytes().all(|b| b == b'0')
 }
 
-pub(super) fn reconcile_uncertain_push(
+pub(crate) fn reconcile_uncertain_push(
     link: &mut Link<'_>,
     binding: &BoardBinding,
     tip: &Oid,
@@ -153,7 +155,20 @@ pub(super) fn clear_matching_uncertain(
     Ok(())
 }
 
-pub(super) fn verify_binding_unchanged(
+pub(super) fn clear_reconciled_uncertain(
+    store: &BoardStore,
+    ws_lock: &BoardWsLock<'_>,
+    reconciled: &ReconciledUncertain,
+) -> Result<(), Error> {
+    if let ReconciledUncertain::AcceptedClear(up) | ReconciledUncertain::DisplacedClear(up) =
+        reconciled
+    {
+        clear_matching_uncertain(store, ws_lock, up)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_binding_unchanged(
     reloaded: &BoardBinding,
     expected: &BoardBinding,
 ) -> Result<(), Error> {
@@ -161,6 +176,19 @@ pub(super) fn verify_binding_unchanged(
         return Err(Error::SyncConflict(
             "board binding changed concurrently; retry the command".to_owned(),
         ));
+    }
+    Ok(())
+}
+
+pub(crate) fn recover_pending_rekey_under_transport(
+    store: &BoardStore,
+    _transport_lock: &BoardTransportLock<'_>,
+    deadline: Deadline,
+    cancel: Option<&Cancel>,
+) -> Result<(), Error> {
+    if store.has_pending_rekey()? {
+        let ws_lock = store.lock_ws(deadline, cancel)?;
+        drop(ws_lock);
     }
     Ok(())
 }
@@ -174,6 +202,7 @@ pub fn pull_board<V: BoardValidator>(
     let effective_deadline = lock_deadline.min(git_env.deadline());
     let cancel = git_env.cancellation().map(Arc::as_ref);
     let transport_lock = store.lock_transport(effective_deadline, cancel)?;
+    recover_pending_rekey_under_transport(store, &transport_lock, effective_deadline, cancel)?;
     let binding = transport_lock.binding().clone();
     let mut link = Link::new_board(&transport_lock, SyncDirection::PullOnly)?;
     let mut rebuild = Rebuild::Available;
@@ -219,7 +248,7 @@ pub fn pull_board<V: BoardValidator>(
     }
 }
 
-pub(super) enum RoundTip {
+pub(crate) enum RoundTip {
     Seeded(Oid),
     Fetched(Oid),
 }
@@ -231,14 +260,14 @@ impl RoundTip {
         }
     }
 
-    pub(super) fn into_oid(self) -> Oid {
+    pub(crate) fn into_oid(self) -> Oid {
         match self {
             Self::Seeded(oid) | Self::Fetched(oid) => oid,
         }
     }
 }
 
-pub(super) fn fetch_and_list_round(
+pub(crate) fn fetch_and_list_round(
     store: &BoardStore,
     link: &mut Link<'_>,
     binding: &BoardBinding,
@@ -322,12 +351,18 @@ fn pull_board_once<V: BoardValidator>(
         .map(Arc::as_ref);
 
     // Declare validated state OUTSIDE ws_lock so ws_lock always drops first.
-    let validated_state: V::State;
-    {
+    let validated_result: Result<V::State, Error> = (|| {
         let ws_lock = store.lock_ws(effective_deadline, cancel)?;
         verify_binding_unchanged(ws_lock.binding(), binding)?;
         prune_contradicted_published_state(store.dir(), &ws_lock, ws_lock.binding(), &listing)?;
-        let merge = merge_board_segments(link, &tip, ws_lock.binding(), &listing, acc)?;
+        let merge = merge_board_segments(
+            link,
+            &tip,
+            ws_lock.binding(),
+            &listing,
+            BoardMergeScope::AllReplicas,
+            acc,
+        )?;
         match &reconciled {
             ReconciledUncertain::AcceptedClear(up) | ReconciledUncertain::DisplacedClear(up) => {
                 clear_matching_uncertain(store, &ws_lock, up)?;
@@ -344,9 +379,10 @@ fn pull_board_once<V: BoardValidator>(
         if let Some(lock) = link.board_transport_lock() {
             let _ = lock.clear_publication_dirty();
         }
-        validated_state =
-            validator.validate_after_merge(&ws_lock, SyncDirection::PullOnly, acc.progress)?;
-    }
+        validator.validate_after_merge(&ws_lock, SyncDirection::PullOnly, acc.progress)
+    })();
+    validator.after_unlock();
+    let validated_state = validated_result?;
     store.workspace().settings.git.check()?;
     Ok((tip, uncertain, validated_state))
 }

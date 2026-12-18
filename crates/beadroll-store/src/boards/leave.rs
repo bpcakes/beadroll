@@ -321,7 +321,7 @@ pub fn forget_board(
         ForceMode::Safe => {
             let store = BoardStore::open(Arc::clone(settings), &dir_name, &expected_generation)?;
             let transport_lock = store.lock_transport(lock_deadline, cancel)?;
-            let ws_lock = store.lock_ws(lock_deadline, cancel)?;
+            let ws_lock = store.lock_ws_raw(lock_deadline, cancel)?;
             ensure_no_recovery_artifacts(&store_dir)?;
             ensure_all_segments_published(&store_dir, ws_lock.binding())?;
             let retired = retire_and_unregister(

@@ -18,7 +18,7 @@ pub(super) use super::dir_io::{
 };
 use crate::error::Error;
 use crate::failpoint::Failpoints;
-use crate::fs::{dir_entries, flush_atomic, flush_dir, rename_atomic};
+use crate::fs::{dir_entries, flush_atomic, flush_dir, rename_atomic, short_sha256_hex16};
 
 pub(super) const MAX_BOARD_BINDING_BYTES: u64 = 64 * 1024;
 pub(super) const MAX_REGISTRY_BYTES: u64 = 1024 * 1024;
@@ -154,13 +154,19 @@ impl PreparedBoardFile {
             Err(err) => return Err(IoError::at(&io::Error::from(err), &target_path).into()),
         }
         let pid = std::process::id();
+        let temp_prefix = if file_name.len() <= 192 {
+            format!(".{file_name}")
+        } else {
+            // Keep temp filenames well under POSIX NAME_MAX (255) for valid long segment names.
+            format!(".tmp-{}", short_sha256_hex16(file_name.as_bytes()))
+        };
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let (mut tmp_file, tmp_name) = {
             let mut opened = None;
             for _ in 0..64 {
                 let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-                let candidate = format!(".{file_name}.{pid}-{seq}.tmp");
+                let candidate = format!("{temp_prefix}.{pid}-{seq}.tmp");
                 let tmp_path = dir.join(&candidate);
                 match rustix::fs::openat(&dir_fd, &candidate, flags, Mode::RUSR | Mode::WUSR) {
                     Ok(fd) => {

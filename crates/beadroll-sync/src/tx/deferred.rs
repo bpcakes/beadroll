@@ -1,48 +1,28 @@
+mod guards;
+
+use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ops::{Deref, DerefMut};
 
+use beadroll_core::board::{BoardJournal, BoardProjection};
 use beadroll_core::id::EventId;
 use beadroll_core::projection::{Projection, Record};
-use beadroll_store::{Sourced, Workspace, WorkspaceLock, projection, projection_sourced};
+use beadroll_git::{Cancel, Deadline};
+use beadroll_store::{
+    BoardStore, BoardWsLock, Sourced, Workspace, WorkspaceLock, load_board_projection_locked_into,
+    projection, projection_sourced,
+};
+
+pub use guards::BoardValidated;
+pub(crate) use guards::{
+    DeferredAny, DeferredGuard, DeferredOwned, DeferredSlot, HeldBoardJournal, HeldJournal,
+    KeepSlot, Kept, Probe,
+};
 
 use super::materialized::Materialized;
 use super::{OwnershipAttempt, Spent};
 use crate::error::Error;
 use crate::link::MergeFacts;
-
-pub(crate) struct Probe {
-    #[cfg(test)]
-    inner: Option<super::DropProbe>,
-}
-
-impl Probe {
-    fn none() -> Self {
-        Self {
-            #[cfg(test)]
-            inner: None,
-        }
-    }
-
-    #[cfg(test)]
-    fn of(probe: Option<super::DropProbe>) -> Self {
-        Self { inner: probe }
-    }
-
-    fn take(&mut self) -> Self {
-        Self {
-            #[cfg(test)]
-            inner: self.inner.take(),
-        }
-    }
-
-    fn disarm(&mut self) {
-        #[cfg(test)]
-        if let Some(probe) = &mut self.inner {
-            probe.disarm();
-        }
-    }
-}
 
 enum DeferredItem {
     Projection {
@@ -51,6 +31,17 @@ enum DeferredItem {
     Sourced {
         sourced: Box<Sourced>,
         probe: Probe,
+    },
+    BoardProjection {
+        _value: Box<BoardProjection>,
+        _probe: Probe,
+    },
+    BoardJournal {
+        _value: Box<BoardJournal>,
+        _probe: Probe,
+    },
+    Opaque {
+        _value: Box<dyn Any>,
     },
     Facts {
         _value: MergeFacts,
@@ -99,6 +90,15 @@ impl Deferrable for Sourced {
     }
 }
 
+impl Deferrable for BoardProjection {
+    fn defer_into(self, deferred: &Deferred, probe: Probe) {
+        deferred.push(DeferredItem::BoardProjection {
+            _value: Box::new(self),
+            _probe: probe,
+        });
+    }
+}
+
 impl Deferrable for MergeFacts {
     fn defer_into(self, deferred: &Deferred, _probe: Probe) {
         if !self.is_empty() {
@@ -135,7 +135,7 @@ impl std::fmt::Debug for Deferred {
 }
 
 impl Deferred {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
@@ -145,6 +145,25 @@ impl Deferred {
 
     fn push(&self, item: DeferredItem) {
         self.items.borrow_mut().push(item);
+    }
+
+    pub(crate) fn clear(&self) {
+        let dropped = std::mem::take(&mut *self.items.borrow_mut());
+        drop(dropped);
+    }
+
+    pub(crate) fn defer_any<T: 'static>(&self, value: T) {
+        self.push(DeferredItem::Opaque {
+            _value: Box::new(value),
+        });
+    }
+
+    pub(crate) fn hold_any<T: Default + 'static>(&self, value: T) -> DeferredAny<'_, T> {
+        DeferredAny::new(self, value)
+    }
+
+    pub(crate) fn hold_slot<T: 'static>(&self, value: T) -> DeferredSlot<'_, T> {
+        DeferredSlot::new(self, value)
     }
 
     pub(crate) fn projection(
@@ -164,6 +183,55 @@ impl Deferred {
         #[cfg(not(test))]
         let probe = Probe::none();
         Ok(DeferredGuard::new(self, sourced, probe))
+    }
+
+    pub(crate) fn board_projection_locked(
+        &self,
+        lock: &BoardWsLock<'_>,
+    ) -> Result<DeferredGuard<'_, BoardProjection>, Error> {
+        let (guard, _cache_err) = self.board_projection_locked_report(lock)?;
+        Ok(guard)
+    }
+
+    pub(crate) fn board_projection_locked_report(
+        &self,
+        lock: &BoardWsLock<'_>,
+    ) -> Result<
+        (
+            DeferredGuard<'_, BoardProjection>,
+            Option<beadroll_store::Error>,
+        ),
+        Error,
+    > {
+        let mut held = self.hold_board_journal(BoardJournal::new(), lock.store());
+        let Some(journal) = held.as_mut() else {
+            return Err(Error::Validation(
+                "missing deferred board journal".to_owned(),
+            ));
+        };
+        let (projection, cache_error) = load_board_projection_locked_into(lock, journal)?;
+        drop(held);
+        let guard = DeferredGuard::new(self, projection, board_probe_for(lock.store()));
+        Ok((guard, cache_error))
+    }
+
+    pub(crate) fn hold_board_journal(
+        &self,
+        journal: BoardJournal,
+        store: &BoardStore,
+    ) -> HeldBoardJournal<'_> {
+        HeldBoardJournal::new(journal, self, board_journal_probe_for(store))
+    }
+
+    pub(crate) fn replay_board_journal(
+        &self,
+        held: HeldBoardJournal<'_>,
+        store: &BoardStore,
+    ) -> DeferredGuard<'_, BoardProjection> {
+        let (journal, probe) = held.take_for_replay();
+        let proj = journal.replay();
+        self.defer_board_journal_with_probe(journal, probe);
+        DeferredGuard::new(self, proj, board_probe_for(store))
     }
 
     pub(crate) fn hold_owned<T: Default + Deferrable>(&self, value: T) -> DeferredOwned<'_, T> {
@@ -206,6 +274,13 @@ impl Deferred {
         });
     }
 
+    pub(super) fn defer_board_journal_with_probe(&self, journal: BoardJournal, probe: Probe) {
+        self.push(DeferredItem::BoardJournal {
+            _value: Box::new(journal),
+            _probe: probe,
+        });
+    }
+
     #[cfg(test)]
     pub(crate) fn deferred_journals(&self) -> usize {
         self.items
@@ -230,154 +305,32 @@ impl Deferred {
     }
 }
 
+fn board_probe_for(store: &BoardStore) -> Probe {
+    #[cfg(test)]
+    {
+        Probe::of(crate::board_tx::board_drop_probe(store))
+    }
+    #[cfg(not(test))]
+    {
+        let _ = store;
+        Probe::none()
+    }
+}
+
+fn board_journal_probe_for(store: &BoardStore) -> Probe {
+    #[cfg(test)]
+    {
+        Probe::of(crate::board_tx::board_journal_drop_probe(store))
+    }
+    #[cfg(not(test))]
+    {
+        let _ = store;
+        Probe::none()
+    }
+}
+
 pub(super) fn unlocked_projection(ws: &Workspace) -> Result<Projection, Error> {
     Ok(projection(ws)?)
-}
-
-pub(crate) struct DeferredGuard<'d, T: Deferrable> {
-    value: Option<T>,
-    deferred: &'d Deferred,
-    probe: Probe,
-}
-
-impl<'d, T: Deferrable> DeferredGuard<'d, T> {
-    fn new(deferred: &'d Deferred, value: T, probe: Probe) -> Self {
-        Self {
-            value: Some(value),
-            deferred,
-            probe,
-        }
-    }
-
-    pub(crate) fn as_ref(&self) -> Option<&T> {
-        self.value.as_ref()
-    }
-
-    pub(super) fn into_tx_projection(
-        mut self,
-        convert: impl FnOnce(T) -> Projection,
-    ) -> Result<Projection, Error> {
-        self.probe.disarm();
-        self.value
-            .take()
-            .map(convert)
-            .ok_or_else(|| Error::Validation("deferred projection already taken".to_owned()))
-    }
-
-    pub(crate) fn release_for_replacement(mut self) -> Option<T> {
-        self.probe.disarm();
-        self.value.take()
-    }
-}
-
-impl<T: Deferrable> Drop for DeferredGuard<'_, T> {
-    fn drop(&mut self) {
-        if let Some(value) = self.value.take() {
-            let probe = self.probe.take();
-            value.defer_into(self.deferred, probe);
-        }
-    }
-}
-
-pub(crate) struct DeferredOwned<'d, T: Default + Deferrable> {
-    value: T,
-    deferred: &'d Deferred,
-}
-
-impl<'d, T: Default + Deferrable> DeferredOwned<'d, T> {
-    fn new(deferred: &'d Deferred, value: T) -> Self {
-        Self { value, deferred }
-    }
-}
-
-impl<T: Default + Deferrable> Deref for DeferredOwned<'_, T> {
-    type Target = T;
-
-    fn deref(&self) -> &Self::Target {
-        &self.value
-    }
-}
-
-impl<T: Default + Deferrable> DerefMut for DeferredOwned<'_, T> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.value
-    }
-}
-
-impl<T: Default + Deferrable> Drop for DeferredOwned<'_, T> {
-    fn drop(&mut self) {
-        std::mem::take(&mut self.value).defer_into(self.deferred, Probe::none());
-    }
-}
-
-pub(crate) struct HeldJournal<'d> {
-    pub(crate) journal: beadroll_core::journal::Journal,
-    deferred: Option<&'d Deferred>,
-}
-
-impl<'d> HeldJournal<'d> {
-    pub(crate) fn new(
-        journal: beadroll_core::journal::Journal,
-        deferred: Option<&'d Deferred>,
-    ) -> Self {
-        Self { journal, deferred }
-    }
-}
-
-impl Drop for HeldJournal<'_> {
-    fn drop(&mut self) {
-        if let Some(deferred) = self.deferred {
-            deferred.defer_journal(std::mem::take(&mut self.journal));
-        }
-    }
-}
-
-pub(crate) struct Kept<K> {
-    value: K,
-    probe: Probe,
-}
-
-impl<K> Kept<K> {
-    pub(crate) fn into_value(mut self) -> K {
-        self.probe.disarm();
-        self.value
-    }
-}
-
-impl<K> Deref for Kept<K> {
-    type Target = K;
-
-    fn deref(&self) -> &Self::Target {
-        &self.value
-    }
-}
-
-pub(crate) struct KeepSlot<'d, K: Deferrable> {
-    slot: RefCell<Option<Kept<K>>>,
-    deferred: &'d Deferred,
-}
-
-impl<'d, K: Deferrable> KeepSlot<'d, K> {
-    fn new(deferred: &'d Deferred) -> Self {
-        Self {
-            slot: RefCell::new(None),
-            deferred,
-        }
-    }
-
-    pub(crate) fn keep(&self, mut guard: DeferredGuard<'d, K>) {
-        if let Some(value) = guard.value.take() {
-            let probe = guard.probe.take();
-            let replaced = self.slot.borrow_mut().replace(Kept { value, probe });
-            if let Some(previous) = replaced {
-                previous.value.defer_into(self.deferred, previous.probe);
-            }
-        }
-    }
-
-    fn into_kept(self) -> Option<Kept<K>> {
-        self.slot.into_inner()
-    }
 }
 
 pub(crate) fn with_lock_deferred<T, E: From<Error>>(
@@ -408,4 +361,23 @@ pub(crate) fn with_lock_keeping<K: Deferrable, T, E: From<Error>>(
     let kept = keep.into_kept();
     drop(deferred);
     (result, kept)
+}
+
+pub(crate) fn with_board_lock_deferred<T, E: From<Error>>(
+    store: &BoardStore,
+    deadline: Deadline,
+    cancel: Option<&Cancel>,
+    body: impl FnOnce(&mut BoardWsLock<'_>, &Deferred) -> Result<T, E>,
+) -> Result<T, E> {
+    let deferred = Deferred::new();
+    let result = {
+        let mut lock = store
+            .lock_ws(deadline, cancel)
+            .map_err(Error::from)
+            .map_err(E::from)?;
+        body(&mut lock, &deferred)
+    };
+    // Drop BoardProjection and BoardJournal strictly outside ws.lock.
+    drop(deferred);
+    result
 }

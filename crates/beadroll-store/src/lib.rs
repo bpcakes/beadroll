@@ -31,16 +31,23 @@ pub use boards::{
     AliasChoice, BoardActorOptions, BoardBinding, BoardIdentity, BoardIdentityMode, BoardMeta,
     BoardRegistry, BoardRegistryLock, BoardStore, BoardTransportLock, BoardWsLock, ForceMode,
     ForgetTarget, HarnessLookup, HarnessProbe, InstallOutcome, InstallRequest, LeaveOutcome,
-    PublishedPin, PublishedState, ReattachOutcome, ReattachRebind, ReattachRequest, RegistryEntry,
+    LoadedBoardProjection, PublishedPin, PublishedState, ReattachOutcome, ReattachRebind,
+    ReattachRequest, RegistryEntry, RekeyClearUncertain, RekeyRecoveryReport, RekeyStageSpec,
     RetainedStore, SESSION_CURSOR_MAX_AGE_MS, SegmentDigest, SetDefault, StagedBoardDir,
-    TerminalPresence, UncertainPush, board_projection_path, board_segment_files, boards_root,
+    StagedQuarantineFile, TerminalPresence, UncertainPush, append_board_events_locked,
+    board_projection_path, board_segment_files, boards_root, bounded_board_archive_base,
     commit_board_inbox_delivery_locked, commit_board_inbox_delivery_with_caps_locked,
     cursor_file_name, cursors_dir, default_alias_for_remote, derive_board_actor, forget_board,
-    git_blob_oid, git_blob_oid_of_path, leave_alias, list_retained_stores,
-    load_board_cursor_locked, load_board_cursor_readonly, load_board_projection_locked,
+    git_blob_oid, git_blob_oid_of_path, has_pending_rekey_in_dir, leave_alias,
+    list_retained_stores, load_board_cursor_locked, load_board_cursor_readonly,
+    load_board_projection_locked, load_board_projection_locked_into,
+    load_board_projection_locked_report, load_board_projection_locked_with_journal,
     load_board_projection_readonly, parse_store_dir_name, prune_stale_session_cursors_locked,
-    reattach_retained_store, save_board_cursor_locked, slugify_board_handle,
-    validate_board_ssh_command,
+    read_board_replica_segments_with_repair_nofollow,
+    read_board_replica_segments_with_repair_nofollow_into,
+    read_board_segments_with_repair_nofollow, read_board_segments_with_repair_nofollow_into,
+    reattach_retained_store, recover_rekey_locked, rekey_cleanup_dir_name, rekey_stage_dir_name,
+    save_board_cursor_locked, slugify_board_handle, stage_rekey_locked, validate_board_ssh_command,
 };
 pub use discover::{
     derived_shaped, find_workspace, moved_workspaces, origin_name, tracked_config_warning,
@@ -55,7 +62,9 @@ pub use fs::{
     private_dir, private_dirs, read, read_json_text, write_atomic, write_atomic_unflushed,
 };
 pub use history::history;
-pub use identity::{ensure_replica_id, hex_token, machine_aliases, replica_id, uuid7};
+pub use identity::{
+    ensure_replica_id, hex_token, machine_aliases, replica_id, uuid7, uuid7_at_millis,
+};
 pub use journal::{
     AttemptPayload, AttemptTarget, BOARD_MAX_EVENT_BYTES, BoardTail, CheckedAttemptTarget,
     PendingLoaded, active_segment, append_events, check_attempt_target, check_journal_destinations,

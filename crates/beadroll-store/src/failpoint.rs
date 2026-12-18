@@ -8,7 +8,7 @@ use beadroll_core::code::Code;
 
 use crate::error::Error;
 
-pub(crate) const POINTS: [&str; 30] = [
+pub(crate) const POINTS: [&str; 39] = [
     "ownership.before-publish",
     "ownership.before-transaction",
     "ownership.after-publish-ok",
@@ -30,6 +30,7 @@ pub(crate) const POINTS: [&str; 30] = [
     "journal.before-read",
     "journal.read-attempt",
     "projection.before-save",
+    "projection.before-readonly-attempt",
     "projection.texts-appended",
     "projection.read",
     "projection.read-index",
@@ -39,6 +40,14 @@ pub(crate) const POINTS: [&str; 30] = [
     "recap.before-save",
     "lock.wait",
     "clock",
+    "rekey.before-commit",
+    "rekey.after-commit",
+    "rekey.after-promote-segments",
+    "rekey.before-cleanup",
+    "rekey.after-retire-stage",
+    "rekey.mid-cleanup",
+    "rekey.read-old-destination",
+    "board.after-append",
 ];
 
 const PAUSE_LIMIT: Duration = Duration::from_secs(300);
@@ -296,11 +305,21 @@ fn allowed(point: &str, action: &Action) -> Result<(), String> {
                 || point.starts_with("atomic-flush:")
                 || point.starts_with("dir-flush:")
                 || point == "journal.read-attempt"
+                || point == "rekey.read-old-destination"
         }
         Action::FailReply => point == "push.reply",
         Action::Error(_) => matches!(
             point,
-            "publish.result" | "fetch.result" | "ownership.after-confirm"
+            "publish.result"
+                | "fetch.result"
+                | "ownership.after-confirm"
+                | "rekey.before-commit"
+                | "rekey.after-commit"
+                | "rekey.after-promote-segments"
+                | "rekey.before-cleanup"
+                | "rekey.after-retire-stage"
+                | "rekey.mid-cleanup"
+                | "board.after-append"
         ),
         Action::Skip => matches!(point, "backoff" | "fetch.retry"),
         Action::Offset(_) | Action::At(_) => point == "clock",

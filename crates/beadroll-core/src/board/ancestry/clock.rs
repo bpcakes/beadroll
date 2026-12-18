@@ -215,16 +215,32 @@ impl StrictPastClock {
         self.reaches_chain_pos(ancestry, node.chain, node.pos)
     }
 
-    pub(crate) fn union_with(&self, ancestry: &BoardAncestry, other: &Self) -> Self {
-        let mut merged = self.clone();
+    pub(crate) fn add_inclusive(&mut self, ancestry: &BoardAncestry, id: EventId) {
+        let Some(node) = ancestry.get(id) else {
+            return;
+        };
+        self.raise_overlay(node.chain, node.pos);
+        let view = ancestry.clock_view(node);
+        for (chain, pos) in view.patch_entries() {
+            self.raise_overlay(chain, pos);
+        }
+        self.add_base(ancestry, (node.clock_set, node.clock_start));
+    }
+
+    pub(crate) fn merge_from(&mut self, ancestry: &BoardAncestry, other: &Self) {
         for (&chain, &pos) in &other.overlay {
-            merged.raise_overlay(chain, pos);
+            self.raise_overlay(chain, pos);
         }
         if let BaseCover::Lazy(list) = &other.bases {
             for &base_ref in list {
-                merged.add_base(ancestry, base_ref);
+                self.add_base(ancestry, base_ref);
             }
         }
+    }
+
+    pub(crate) fn union_with(&self, ancestry: &BoardAncestry, other: &Self) -> Self {
+        let mut merged = self.clone();
+        merged.merge_from(ancestry, other);
         merged
     }
 }

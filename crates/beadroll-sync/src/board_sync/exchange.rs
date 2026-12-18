@@ -1,83 +1,26 @@
 use std::sync::Arc;
 
 use beadroll_git::{Deadline, Oid};
-use beadroll_store::{BoardBinding, BoardMeta, BoardStore, PublishedState, UncertainPush};
+use beadroll_store::{BoardBinding, BoardMeta, BoardStore, UncertainPush};
 
 use super::BoardValidator;
 use super::ack::{
-    AckCtx, TipChange, build_published_state, clear_push_uncertain, finish_push_ok,
-    finish_unchanged, prune_contradicted_published_state, seed_contradicts_published_state,
+    AckCtx, ExchangeAccum, ReadyPush, RoundControl, TipChange, build_published_state,
+    clear_push_uncertain, finish_push_ok, finish_unchanged, prune_contradicted_published_state,
+    seed_contradicts_published_state,
 };
-use super::merge::{BoardMergeAcc, count_newly_pushed_lines, merge_board_segments};
+use super::merge::{BoardMergeScope, count_newly_pushed_lines, merge_board_segments};
 use super::probe::utc_now;
 use super::pull::{
-    BoardPublication, ReconciledUncertain, RoundTip, SeededTip, clear_matching_uncertain,
-    fetch_and_list_round, reconcile_uncertain_push, verify_binding_unchanged,
+    BoardPublication, ReconciledUncertain, RoundTip, SeededTip, clear_reconciled_uncertain,
+    fetch_and_list_round, reconcile_uncertain_push, recover_pending_rekey_under_transport,
+    verify_binding_unchanged,
 };
 use crate::error::Error;
-use crate::link::{BoardBuiltTree, BoardPushResult, Link, MergeProgress, SyncDirection};
+use crate::link::{BoardBuiltTree, BoardPushResult, Link, SyncDirection};
 use crate::synchronise::{ROUNDS, Rebuild, pause};
 
-#[derive(Debug)]
-pub struct BoardExchangeOutcome<S> {
-    pub publication: BoardPublication,
-    pub tip: Oid,
-    pub pulled: i64,
-    pub pushed: i64,
-    pub attempts: u32,
-    pub progress: MergeProgress,
-    pub forks: Vec<String>,
-    pub repacked: bool,
-    pub rebuilt: Option<String>,
-    pub binding: BoardBinding,
-    pub warnings: Vec<String>,
-    pub state: S,
-}
-
-#[derive(Debug)]
-pub struct BoardExchangeFailure {
-    pub error: Error,
-    pub publication: BoardPublication,
-    pub pulled: i64,
-    pub progress: MergeProgress,
-    pub forks: Vec<String>,
-    pub rebuilt: Option<String>,
-    pub warnings: Vec<String>,
-}
-
-#[derive(Default)]
-pub(super) struct ExchangeAccum {
-    pub(super) merge: BoardMergeAcc,
-    pub(super) warnings: Vec<String>,
-}
-
-impl ExchangeAccum {
-    pub(super) fn fail(
-        self,
-        error: Error,
-        publication: BoardPublication,
-        rebuilt: Option<String>,
-    ) -> Box<BoardExchangeFailure> {
-        Box::new(BoardExchangeFailure {
-            error,
-            publication,
-            pulled: self.merge.pulled,
-            progress: self.merge.progress,
-            forks: self.merge.forks,
-            rebuilt,
-            warnings: self.warnings,
-        })
-    }
-}
-
-pub(super) struct ReadyPush {
-    pub(super) fetched_tip: Oid,
-    pub(super) commit_oid: Oid,
-    pub(super) commit_published: PublishedState,
-    pub(super) new_uncertain: UncertainPush,
-    pub(super) prior_in_flight: Option<UncertainPush>,
-    pub(super) pushed: i64,
-}
+pub use super::ack::{BoardExchangeFailure, BoardExchangeOutcome};
 
 enum Step2Plan {
     NothingToPublish { tip: Oid },
@@ -93,10 +36,23 @@ struct PrepareRound<'a> {
     effective_deadline: Deadline,
 }
 
-pub(super) enum RoundControl<S> {
-    Done(Box<BoardExchangeOutcome<S>>),
-    NextAttempt,
-    RebuildAndRetry,
+fn exchange_conflict_error(link: &Link<'_>) -> Error {
+    let detail = if link.last_error.contains("[remote rejected]") {
+        format!(" (the remote last answered: {})", link.last_error)
+    } else {
+        String::new()
+    };
+    Error::SyncConflict(format!(
+        "the remote board kept moving; run `bead board sync` again{detail}"
+    ))
+}
+
+fn tip_change_since(initial: Option<&Oid>, current: &Oid) -> TipChange {
+    if initial == Some(current) {
+        TipChange::Same
+    } else {
+        TipChange::Advanced
+    }
 }
 
 pub fn exchange_board<V: BoardValidator>(
@@ -113,7 +69,13 @@ pub fn exchange_board<V: BoardValidator>(
         Ok(lock) => lock,
         Err(err) => return Err(acc.fail(err.into(), BoardPublication::Unconfirmed, None)),
     };
+    if let Err(err) =
+        recover_pending_rekey_under_transport(store, &transport_lock, effective_deadline, cancel)
+    {
+        return Err(acc.fail(err, BoardPublication::Unconfirmed, None));
+    }
     let binding = transport_lock.binding().clone();
+    acc.binding = Some(binding.clone());
     let mut link = match Link::new_board(&transport_lock, SyncDirection::Exchange) {
         Ok(link) => link,
         Err(err) => return Err(acc.fail(err, BoardPublication::Unconfirmed, None)),
@@ -124,15 +86,11 @@ pub fn exchange_board<V: BoardValidator>(
 
     loop {
         if attempt > ROUNDS {
-            let detail = if link.last_error.contains("[remote rejected]") {
-                format!(" (the remote last answered: {})", link.last_error)
-            } else {
-                String::new()
-            };
-            let error = Error::SyncConflict(format!(
-                "the remote board kept moving; run `bead board sync` again{detail}"
+            return Err(acc.fail(
+                exchange_conflict_error(&link),
+                BoardPublication::Unconfirmed,
+                link.rebuilt.clone(),
             ));
-            return Err(acc.fail(error, BoardPublication::Unconfirmed, link.rebuilt.clone()));
         }
         let round_seed = seeded.take().filter(|seed| seed.matches(&binding));
         let mut round_state: Option<V::State> = None;
@@ -163,11 +121,7 @@ pub fn exchange_board<V: BoardValidator>(
         };
         let ready = match step2 {
             Step2Plan::NothingToPublish { tip } => {
-                let tip_change = if initial_remote_tip.as_ref() == Some(&tip) {
-                    TipChange::Same
-                } else {
-                    TipChange::Advanced
-                };
+                let change = tip_change_since(initial_remote_tip.as_ref(), &tip);
                 return finish_unchanged(
                     tip,
                     attempt,
@@ -175,7 +129,7 @@ pub fn exchange_board<V: BoardValidator>(
                     round_state,
                     &mut link,
                     acc,
-                    tip_change,
+                    change,
                 );
             }
             Step2Plan::InterruptedConfirmed(err) => {
@@ -188,18 +142,13 @@ pub fn exchange_board<V: BoardValidator>(
             }
             Step2Plan::ReadyToPush(ready) => ready,
         };
-        match execute_and_acknowledge(
-            AckCtx {
-                store,
-                binding: &binding,
-                ready: &ready,
-                attempt,
-            },
-            &mut link,
-            &mut rebuild,
-            round_state,
-            &mut acc,
-        )? {
+        let ack_ctx = AckCtx {
+            store,
+            binding: &binding,
+            ready: &ready,
+            attempt,
+        };
+        match execute_and_acknowledge(ack_ctx, &mut link, &mut rebuild, round_state, &mut acc)? {
             RoundControl::Done(outcome) => return Ok(*outcome),
             RoundControl::NextAttempt => attempt += 1,
             RoundControl::RebuildAndRetry => {}
@@ -369,8 +318,50 @@ fn prepare_round<V: BoardValidator>(
         .cancellation()
         .map(Arc::as_ref);
 
-    // Step 2 (under ws.lock): merge, refresh fetched publication snapshot, validate, build
-    // commit, pre-write uncertain-push.json.
+    let ws_ctx = PrepareWsCtx {
+        store,
+        binding,
+        round_tip,
+        listing,
+        reconciled,
+        prior_in_flight,
+        effective_deadline,
+        cancel,
+    };
+    let step2_result = prepare_under_ws_lock(ws_ctx, link, validator, acc, state_out);
+    validator.after_unlock();
+    step2_result
+}
+
+struct PrepareWsCtx<'a> {
+    store: &'a BoardStore,
+    binding: &'a BoardBinding,
+    round_tip: RoundTip,
+    listing: Vec<beadroll_git::TreeEntry>,
+    reconciled: ReconciledUncertain,
+    prior_in_flight: Option<UncertainPush>,
+    effective_deadline: Deadline,
+    cancel: Option<&'a beadroll_git::Cancel>,
+}
+
+fn prepare_under_ws_lock<V: BoardValidator>(
+    ctx: PrepareWsCtx<'_>,
+    link: &mut Link<'_>,
+    validator: &mut V,
+    acc: &mut ExchangeAccum,
+    state_out: &mut Option<V::State>,
+) -> Result<Step2Plan, Error> {
+    let PrepareWsCtx {
+        store,
+        binding,
+        round_tip,
+        listing,
+        reconciled,
+        prior_in_flight,
+        effective_deadline,
+        cancel,
+    } = ctx;
+    let tip = round_tip.oid().clone();
     let ws_lock = store.lock_ws(effective_deadline, cancel)?;
     verify_binding_unchanged(ws_lock.binding(), binding)?;
     if matches!(round_tip, RoundTip::Seeded(_))
@@ -381,7 +372,14 @@ fn prepare_round<V: BoardValidator>(
     if matches!(round_tip, RoundTip::Fetched(_)) {
         prune_contradicted_published_state(store.dir(), &ws_lock, ws_lock.binding(), &listing)?;
     }
-    let merge = merge_board_segments(link, &tip, ws_lock.binding(), &listing, &mut acc.merge)?;
+    let merge = merge_board_segments(
+        link,
+        &tip,
+        ws_lock.binding(),
+        &listing,
+        BoardMergeScope::AllReplicas,
+        &mut acc.merge,
+    )?;
     if matches!(round_tip, RoundTip::Fetched(_)) {
         // Persist fetched publication digests BEFORE validation or push so a refused/failed push
         // after a remote backup rollback never leaves obsolete digests authorizing safe forget.
@@ -444,17 +442,4 @@ fn prepare_round<V: BoardValidator>(
             })))
         }
     }
-}
-
-fn clear_reconciled_uncertain(
-    store: &BoardStore,
-    ws_lock: &beadroll_store::BoardWsLock<'_>,
-    reconciled: &ReconciledUncertain,
-) -> Result<(), Error> {
-    if let ReconciledUncertain::AcceptedClear(up) | ReconciledUncertain::DisplacedClear(up) =
-        reconciled
-    {
-        clear_matching_uncertain(store, ws_lock, up)?;
-    }
-    Ok(())
 }

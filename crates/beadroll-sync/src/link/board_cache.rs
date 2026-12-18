@@ -165,6 +165,8 @@ pub(super) fn map_board_endpoint_error(git_dir: &Path, error: EndpointError) -> 
                      run the command again. git said: {msg}",
                     git_dir.display()
                 ))
+            } else if matches!(git_err, beadroll_git::Error::Timeout { .. }) {
+                Error::GitError(format!("endpoint validation timed out: {git_err}"))
             } else {
                 map_endpoint_error(EndpointError::Git(git_err))
             }

@@ -1,0 +1,346 @@
+mod manifest;
+mod old_cleanup;
+mod recover;
+mod stage_old;
+
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::{self, Write as _};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::MetadataExt as _;
+use std::path::{Path, PathBuf};
+
+use beadroll_core::board::{OldSegmentTruncate, SegmentData};
+use beadroll_core::id::ReplicaId;
+use beadroll_core::published::is_segment_file;
+use beadroll_git::IoError;
+use rustix::fs::{AtFlags, Mode, OFlags};
+
+pub use manifest::RekeyClearUncertain;
+pub use recover::recover_rekey_locked;
+
+use super::BoardWsLock;
+use super::io::{
+    PreparedBoardFile, dir_entry_names_at, open_existing_dir_if_present, open_existing_dir_nofollow,
+};
+use crate::error::Error;
+use crate::failpoint::Failpoints;
+use crate::fs::flush_dir;
+use crate::layout;
+use manifest::{
+    MAX_ARCHIVE_NAME_BYTES, MAX_REKEY_MANIFEST_BYTES, REKEY_MANIFEST_FILE, REKEY_QUARANTINE_DIR,
+    REKEY_SEGMENTS_DIR, RekeyManifest, StagedFileDigest, sha256_hex,
+};
+use old_cleanup::remove_stage_dir_nofollow;
+use stage_old::{build_old_cleanup_specs, stage_install_old_segments};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StagedQuarantineFile {
+    pub source_segment: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub struct RekeyStageSpec<'a> {
+    pub new_replica: ReplicaId,
+    pub next_binding_epoch: u64,
+    pub archive_stamp: i128,
+    pub clear_uncertain_push: RekeyClearUncertain,
+    pub reemitted_lines: &'a [Vec<u8>],
+    pub install_old: &'a [SegmentData],
+    pub quarantine: &'a [StagedQuarantineFile],
+    pub truncate_old: &'a [OldSegmentTruncate],
+    pub remove_old: &'a [String],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RekeyRecoveryReport {
+    pub promoted: usize,
+    pub cleaned_uncommitted: usize,
+    pub swept_retired: usize,
+}
+
+pub fn rekey_stage_dir_name(replica: ReplicaId) -> String {
+    format!("{}{replica}", layout::BOARD_REKEY_PREFIX)
+}
+
+pub fn rekey_cleanup_dir_name(replica: ReplicaId) -> String {
+    format!("{}{replica}", layout::BOARD_REKEY_CLEANUP_PREFIX)
+}
+
+pub fn has_pending_rekey_in_dir(store_dir: &Path) -> Result<bool, Error> {
+    let store_fd = open_existing_dir_nofollow(store_dir)?;
+    let entries = dir_entry_names_at(&store_fd, store_dir)?;
+    Ok(entries.iter().any(|name| {
+        if let Some(suffix) = name.strip_prefix(layout::BOARD_REKEY_CLEANUP_PREFIX) {
+            ReplicaId::parse(suffix).is_some()
+        } else {
+            name.starts_with(layout::BOARD_REKEY_PREFIX)
+        }
+    }))
+}
+
+pub(super) fn create_private_dir_excl(
+    parent_fd: &OwnedFd,
+    parent: &Path,
+    name: &str,
+) -> Result<OwnedFd, Error> {
+    let path = parent.join(name);
+    rustix::fs::mkdirat(parent_fd, name, Mode::RWXU)
+        .map_err(|err| IoError::at(&io::Error::from(err), &path))?;
+    let opened = rustix::fs::openat(
+        parent_fd,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .and_then(|fd| {
+        let stat = rustix::fs::fstat(&fd)?;
+        if (stat.st_mode & 0o777) != 0o700 {
+            rustix::fs::fchmod(&fd, Mode::RWXU)?;
+        }
+        Ok(fd)
+    });
+    match opened {
+        Ok(fd) => Ok(fd),
+        Err(err) => {
+            let _ = rustix::fs::unlinkat(parent_fd, name, AtFlags::REMOVEDIR);
+            Err(IoError::at(&io::Error::from(err), &path).into())
+        }
+    }
+}
+
+pub(super) fn write_private_file_at(
+    dir_fd: &OwnedFd,
+    dir_path: &Path,
+    name: &str,
+    bytes: &[u8],
+    failpoints: &Failpoints,
+) -> Result<(), Error> {
+    let path = dir_path.join(name);
+    let fd = rustix::fs::openat(
+        dir_fd,
+        name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )
+    .map_err(|err| IoError::at(&io::Error::from(err), &path))?;
+    let mut file = File::from(fd);
+    let meta = file.metadata().map_err(|err| IoError::at(&err, &path))?;
+    if (meta.mode() & 0o777) != 0o600 {
+        rustix::fs::fchmod(&file, Mode::RUSR | Mode::WUSR)
+            .map_err(|err| IoError::at(&io::Error::from(err), &path))?;
+    }
+    file.write_all(bytes)
+        .map_err(|err| IoError::at(&err, &path))?;
+    crate::fs::flush_atomic(&file, &path, failpoints)?;
+    Ok(())
+}
+
+fn chunk_lines_for_segments(lines: &[Vec<u8>], rotate_bytes: i128) -> Vec<(String, Vec<u8>)> {
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let mut chunks: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut seg_num = 1u64;
+    let mut current = Vec::new();
+    for line in lines {
+        if !current.is_empty() && i128::from(current.len() as u64) >= rotate_bytes {
+            chunks.push((format!("{seg_num:06}.jsonl"), std::mem::take(&mut current)));
+            seg_num += 1;
+        }
+        current.extend_from_slice(line);
+    }
+    if !current.is_empty() {
+        chunks.push((format!("{seg_num:06}.jsonl"), current));
+    }
+    chunks
+}
+
+pub fn bounded_board_archive_base(source_file: &str, stamp_text: &str, suffix: &str) -> String {
+    // Leave 21 bytes headroom for `-<u64>` disambiguation within POSIX NAME_MAX (255).
+    const MAX_BASE_BYTES: usize = MAX_ARCHIVE_NAME_BYTES - 21;
+    let preferred = format!("{source_file}.fork-{stamp_text}{suffix}");
+    if preferred.len() <= MAX_BASE_BYTES {
+        return preferred;
+    }
+    let digest = sha256_hex(source_file.as_bytes());
+    format!("seg-{}.fork-{stamp_text}{suffix}", &digest[..16])
+}
+
+pub(super) fn allocate_unique_name(
+    used: &mut BTreeSet<String>,
+    base: &str,
+) -> Result<String, Error> {
+    if base.len() <= MAX_ARCHIVE_NAME_BYTES && used.insert(base.to_owned()) {
+        return Ok(base.to_owned());
+    }
+    for seq in 1u64..=u64::MAX {
+        let candidate = format!("{base}-{seq}");
+        if candidate.len() > MAX_ARCHIVE_NAME_BYTES {
+            break;
+        }
+        if used.insert(candidate.clone()) {
+            return Ok(candidate);
+        }
+    }
+    Err(Error::Config(format!(
+        "exhausted unique archive names within {MAX_ARCHIVE_NAME_BYTES} bytes for {base:?}"
+    )))
+}
+
+pub fn stage_rekey_locked(
+    ws_lock: &BoardWsLock<'_>,
+    spec: &RekeyStageSpec<'_>,
+) -> Result<Option<PathBuf>, Error> {
+    let binding = ws_lock.binding();
+    if spec.new_replica == binding.replica {
+        return Err(Error::Config(
+            "rekey new_replica must differ from current replica".to_owned(),
+        ));
+    }
+    if spec.next_binding_epoch <= binding.binding_epoch {
+        return Err(Error::Config(
+            "rekey next_binding_epoch must strictly increase".to_owned(),
+        ));
+    }
+    let needs_stage = !spec.reemitted_lines.is_empty()
+        || !spec.install_old.is_empty()
+        || !spec.quarantine.is_empty()
+        || !spec.truncate_old.is_empty()
+        || !spec.remove_old.is_empty()
+        || spec.clear_uncertain_push == RekeyClearUncertain::Clear;
+    if !needs_stage {
+        return Ok(None);
+    }
+
+    let store_dir = ws_lock.store().dir();
+    let new_events_dir = ws_lock
+        .workspace()
+        .events_dir
+        .join(spec.new_replica.as_str());
+    match std::fs::symlink_metadata(&new_events_dir) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Ok(_) => {
+            return Err(Error::Config(format!(
+                "rekey target replica directory already exists: {}",
+                new_events_dir.display()
+            )));
+        }
+        Err(err) => return Err(IoError::at(&err, &new_events_dir).into()),
+    }
+
+    let failpoints = &ws_lock.workspace().settings.failpoints;
+    let stage_name = rekey_stage_dir_name(spec.new_replica);
+    let stage_dir = store_dir.join(&stage_name);
+    let store_fd = open_existing_dir_nofollow(store_dir)?;
+    let stage_fd = create_private_dir_excl(&store_fd, store_dir, &stage_name)?;
+
+    let staged = populate_stage_dir(ws_lock, &stage_fd, &stage_dir, spec, failpoints);
+    if let Err(err) = staged {
+        drop(stage_fd);
+        let _ = remove_stage_dir_nofollow(&store_fd, store_dir, &stage_name, failpoints);
+        return Err(err);
+    }
+    drop(stage_fd);
+    flush_dir(store_dir, Some(&store_fd), &stage_dir, failpoints)?;
+    Ok(Some(stage_dir))
+}
+
+fn populate_stage_dir(
+    ws_lock: &BoardWsLock<'_>,
+    stage_fd: &OwnedFd,
+    stage_dir: &Path,
+    spec: &RekeyStageSpec<'_>,
+    failpoints: &Failpoints,
+) -> Result<(), Error> {
+    let old_dir = ws_lock
+        .workspace()
+        .events_dir
+        .join(ws_lock.binding().replica.as_str());
+    let mut used_old_names: BTreeSet<String> = match open_existing_dir_if_present(&old_dir)? {
+        Some(old_fd) => dir_entry_names_at(&old_fd, &old_dir)?.into_iter().collect(),
+        None => BTreeSet::new(),
+    };
+
+    let seg_chunks = chunk_lines_for_segments(
+        spec.reemitted_lines,
+        ws_lock.workspace().settings.rotate_bytes,
+    );
+    let mut segment_digests = Vec::with_capacity(seg_chunks.len());
+    if !seg_chunks.is_empty() {
+        let segs_dir = stage_dir.join(REKEY_SEGMENTS_DIR);
+        let segs_fd = create_private_dir_excl(stage_fd, stage_dir, REKEY_SEGMENTS_DIR)?;
+        for (name, bytes) in &seg_chunks {
+            write_private_file_at(&segs_fd, &segs_dir, name, bytes, failpoints)?;
+            segment_digests.push(StagedFileDigest {
+                file: name.clone(),
+                len: bytes.len() as u64,
+                sha256: sha256_hex(bytes),
+            });
+        }
+        flush_dir(&segs_dir, Some(&segs_fd), &segs_dir, failpoints)?;
+    }
+
+    let stamp_text = spec.archive_stamp.to_string();
+    let (truncate_old, remove_old) =
+        build_old_cleanup_specs(ws_lock, spec, &stamp_text, &mut used_old_names)?;
+
+    let install_old_digests = stage_install_old_segments(
+        &old_dir,
+        stage_fd,
+        stage_dir,
+        spec.install_old,
+        &truncate_old,
+        &remove_old,
+        failpoints,
+    )?;
+
+    let mut quarantine_digests = Vec::with_capacity(spec.quarantine.len());
+    if !spec.quarantine.is_empty() {
+        let q_dir = stage_dir.join(REKEY_QUARANTINE_DIR);
+        let q_fd = create_private_dir_excl(stage_fd, stage_dir, REKEY_QUARANTINE_DIR)?;
+        for item in spec.quarantine {
+            if !is_segment_file(&item.source_segment) {
+                return Err(Error::Config(format!(
+                    "invalid rekey quarantine source segment {:?}",
+                    item.source_segment
+                )));
+            }
+            let base =
+                bounded_board_archive_base(&item.source_segment, &stamp_text, "-quarantined");
+            let file_name = allocate_unique_name(&mut used_old_names, &base)?;
+            write_private_file_at(&q_fd, &q_dir, &file_name, &item.bytes, failpoints)?;
+            quarantine_digests.push(StagedFileDigest {
+                file: file_name,
+                len: item.bytes.len() as u64,
+                sha256: sha256_hex(&item.bytes),
+            });
+        }
+        flush_dir(&q_dir, Some(&q_fd), &q_dir, failpoints)?;
+    }
+
+    let manifest = RekeyManifest {
+        old_replica: ws_lock.binding().replica,
+        new_replica: spec.new_replica,
+        binding_epoch: spec.next_binding_epoch,
+        clear_uncertain_push: spec.clear_uncertain_push,
+        segments: segment_digests,
+        install_old: install_old_digests,
+        quarantine: quarantine_digests,
+        truncate_old,
+        remove_old,
+    };
+    let manifest_path = stage_dir.join(REKEY_MANIFEST_FILE);
+    let manifest_text = manifest.serialize(&manifest_path)?;
+    let prepared = PreparedBoardFile::prepare(
+        stage_dir,
+        REKEY_MANIFEST_FILE,
+        manifest_text.as_bytes(),
+        MAX_REKEY_MANIFEST_BYTES,
+        failpoints,
+    )?;
+    let committed = prepared.commit_rename(failpoints)?;
+    committed.flush(failpoints)?;
+    flush_dir(stage_dir, Some(stage_fd), &manifest_path, failpoints)
+}
