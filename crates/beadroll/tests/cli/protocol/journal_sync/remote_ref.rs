@@ -40,8 +40,8 @@ fn manifest_missing_and_foreign_workspace_are_refused() {
 #[test]
 fn retry_exhaustion_retains_local_edits_and_no_partial_claim() {
     let sandbox = crate::sandbox();
-    let (a, key) = setup_with(&sandbox, crate::rust_only);
-    two_with(&sandbox, &a, crate::rust_only);
+    let (a, key) = setup_with(&sandbox, crate::this_build);
+    two_with(&sandbox, &a, crate::this_build);
     a.bead(["create", "unpublished edit", "--offline"]);
     let counter = sandbox.root().join("rejections");
     let path = sandbox.advance_before_push(&counter);

@@ -10,10 +10,10 @@ const NEARLY_48_HOURS: i64 = 47 * 3600 * 1000;
 
 #[test]
 fn work_written_offline_months_ago_still_merges() {
-    let (sandbox, away) = crate::rust_only_tracker("clock-away");
+    let (sandbox, away) = crate::this_build_tracker("clock-away");
     let key = away.create("shared");
     away.sync();
-    let here = crate::rust_only(&sandbox, "clock-here").synced();
+    let here = crate::this_build(&sandbox, "clock-here").synced();
     let old = away
         .cmd(["comments", "add", &key, "written months ago", "--offline"])
         .env("BEAD_FAILPOINTS", "clock@always=offset(-180d)")
@@ -46,7 +46,7 @@ fn work_written_offline_months_ago_still_merges() {
 
 #[test]
 fn future_clock_create_is_a_structured_error() {
-    let (_sandbox, machine) = crate::rust_only_tracker("clock-future-create");
+    let (_sandbox, machine) = crate::this_build_tracker("clock-future-create");
     let created = machine
         .cmd(["create", "future"])
         .env("BEAD_FAILPOINTS", "clock@always=at(4429000000000000000)")
@@ -67,7 +67,7 @@ fn clock_skew_does_not_override_causality() {
     let past = machine(&sandbox, "clock-past");
     let key = past.create("base");
     past.sync();
-    let future = crate::rust_only(&sandbox, "clock-future").synced();
+    let future = crate::this_build(&sandbox, "clock-future").synced();
     past.bead(["update", &key, "--title", "from-a"]);
     sync_in_order(&[&past, &future]);
     let updated = behind(&future, &key, "from-b-behind");

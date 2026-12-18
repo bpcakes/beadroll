@@ -10,7 +10,7 @@ use super::fixtures::first_segment;
 #[test]
 fn list_and_show_print_legacy_boolean_priorities_as_numbers() {
     for (flag, number) in [(true, "1"), (false, "0")] {
-        let (_sandbox, m) = crate::rust_only_tracker("m");
+        let (_sandbox, m) = crate::this_build_tracker("m");
         let created = m.expect_json(["create", "legacy priority"]);
         let key = created["id"].as_str().unwrap();
         let path = first_segment(&m);

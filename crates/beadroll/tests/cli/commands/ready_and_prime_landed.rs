@@ -25,7 +25,7 @@ fn seed_landed_ready(a: &Machine) -> (String, String, String, String, String) {
 
 #[test]
 fn ready_flags_landed_issues_and_supports_fields_and_schema() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     let (landed_p1, real_p2, followup, commit, merge_sha) = seed_landed_ready(&a);
 
     let ready_human = a.run(["ready"]);
@@ -94,7 +94,7 @@ fn ready_flags_landed_issues_and_supports_fields_and_schema() {
 
 #[test]
 fn claim_next_skips_landed_issues_reopen_clears_landed_and_unclaimed_ready_skips_git() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
+    let (sandbox, a) = crate::this_build_tracker("a");
     let (landed_p1, real_p2, followup, _, _) = seed_landed_ready(&a);
 
     // claim --next must skip P1 landed_p1 and pick P2 real_p2 instead.
@@ -139,8 +139,8 @@ fn claim_next_skips_landed_issues_reopen_clears_landed_and_unclaimed_ready_skips
 
 #[test]
 fn prime_reports_peer_merged_detached_top_ready_landed_and_needs_no_texts_cache() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
-    let b = crate::rust_only(&sandbox, "b").synced();
+    let (sandbox, a) = crate::this_build_tracker("a");
+    let b = crate::this_build(&sandbox, "b").synced();
 
     let peer_issue = a.create("Peer merged work");
     let detached_issue = a.create("Own detached merged work");
@@ -250,8 +250,8 @@ fn prime_reports_peer_merged_detached_top_ready_landed_and_needs_no_texts_cache(
 
 #[test]
 fn non_holder_on_stale_same_branch_does_not_mark_unmerged_work_landed() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
-    let b = crate::rust_only(&sandbox, "b").synced();
+    let (sandbox, a) = crate::this_build_tracker("a");
+    let b = crate::this_build(&sandbox, "b").synced();
     let task = a.create("Active task with follow-up commit");
     b.sync();
 
@@ -288,7 +288,7 @@ fn non_holder_on_stale_same_branch_does_not_mark_unmerged_work_landed() {
 
 #[test]
 fn claim_next_with_many_landed_issues_skips_per_commit_merge_walks() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
+    let (sandbox, a) = crate::this_build_tracker("a");
     for idx in 0..12 {
         let key = a.create_with(&format!("Merged task {idx}"), &["-p", "1"]);
         let branch = format!("feat/done-{idx}");

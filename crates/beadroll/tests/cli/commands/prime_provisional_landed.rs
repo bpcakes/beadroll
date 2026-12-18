@@ -18,7 +18,7 @@ fn seed_merged_and_wip_branches(a: &Machine) -> (String, String) {
 
 #[test]
 fn prime_attributes_provisional_merge_by_claim_id_across_claim_orders() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     let reader_first = a.create("Reader merged, sibling wip");
     let sibling_first = a.create("Sibling wip, reader merged");
     let sibling_merged = a.create("Reader wip, sibling merged");
@@ -101,7 +101,7 @@ fn prime_attributes_provisional_merge_by_claim_id_across_claim_orders() {
 
 #[test]
 fn prime_keeps_unplaced_first_sibling_unmerged_while_surfacing_second_siblings_merge() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     let unplaced_first = a.create("First sibling unplaced, second sibling merged");
     let (_, merge_old) = seed_merged_and_wip_branches(&a);
 
@@ -155,7 +155,7 @@ fn prime_keeps_unplaced_first_sibling_unmerged_while_surfacing_second_siblings_m
 
 #[test]
 fn prime_top_ready_ignores_surviving_provisional_claim_after_reopen() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     let post_reopen = a.create_with("Post-reopen surviving provisional", &["-p", "1"]);
     let (_, _) = seed_merged_and_wip_branches(&a);
 
@@ -199,8 +199,8 @@ fn prime_top_ready_ignores_surviving_provisional_claim_after_reopen() {
 
 #[test]
 fn prime_ready_and_claim_next_agree_on_confirmed_release_with_concurrent_provisional_claim() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
-    let b = crate::rust_only(&sandbox, "b").synced();
+    let (sandbox, a) = crate::this_build_tracker("a");
+    let b = crate::this_build(&sandbox, "b").synced();
     let surviving_prov = a.create_with("Confirmed wip with surviving provisional", &["-p", "1"]);
     let concurrent_rel = a.create_with(
         "Confirmed wip with concurrent offline release",

@@ -1,8 +1,44 @@
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::{UNDER_TEST, git, machine::scrubbed};
+use crate::{UNDER_TEST, git, scrubbed_env};
+
+pub fn local_transport_env(root: &Path, more: &[(&str, &str)]) -> BTreeMap<OsString, OsString> {
+    let home = root.join("git-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let config = home.join("gitconfig");
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&config)
+        .unwrap();
+    let unwanted = [
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        "ssh_askpass",
+    ];
+    let mut env = scrubbed_env();
+    env.retain(|key, _| !unwanted.contains(&key.to_string_lossy().to_lowercase().as_str()));
+    env.insert("HOME".into(), home.clone().into());
+    env.insert("XDG_CONFIG_HOME".into(), home.into());
+    env.insert("GIT_CONFIG_GLOBAL".into(), config.into());
+    env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+    for (key, value) in [
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("NO_PROXY", "*"),
+        ("no_proxy", "*"),
+    ]
+    .iter()
+    .chain(more)
+    {
+        env.insert(key.into(), value.into());
+    }
+    env
+}
 
 pub fn assert_git_isolation(tests: &[&str]) {
     let temp = tempfile::tempdir().unwrap();
@@ -29,7 +65,7 @@ pub fn assert_git_isolation(tests: &[&str]) {
     let git_dir = checkout.join(".git");
     let before = snapshot(&root);
     let test_binary = std::env::current_exe().unwrap();
-    let mut environment = scrubbed(std::env::vars_os());
+    let mut environment = scrubbed_env();
     if let Some(selected) = std::env::var_os(UNDER_TEST) {
         environment.insert(UNDER_TEST.into(), selected);
     }

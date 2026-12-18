@@ -1,4 +1,4 @@
-use std::fs::{File, FileTimes, OpenOptions, Permissions};
+use std::fs::{File, OpenOptions, Permissions};
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -34,12 +34,15 @@ impl Drop for RestoreMode {
     }
 }
 
-pub fn backdate(path: &Path, ago: Duration) {
-    let past = SystemTime::now() - ago;
+#[track_caller]
+pub fn set_modified(path: &Path, time: SystemTime) {
     File::open(path)
-        .expect("a path to backdate")
-        .set_times(FileTimes::new().set_modified(past))
-        .expect("the path's time");
+        .and_then(|file| file.set_modified(time))
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+pub fn backdate(path: &Path, ago: Duration) {
+    set_modified(path, SystemTime::now() - ago);
 }
 
 pub fn files_ending(dir: &Path, suffix: &str) -> std::io::Result<Vec<PathBuf>> {

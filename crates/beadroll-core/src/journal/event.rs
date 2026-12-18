@@ -35,6 +35,14 @@ pub(crate) struct Rest {
     counter: u64,
 }
 
+impl Rest {
+    pub(crate) fn follows_in_attempt(&self, first: &Self) -> bool {
+        self.source.order == JournalOrder::Attempt
+            && self.source == first.source
+            && first.counter.checked_add(1) == Some(self.counter)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Source {
     pub(crate) replica: Arc<str>,
@@ -89,12 +97,53 @@ pub(super) struct Admitted {
     trouble: Option<PendingTrouble>,
 }
 
+pub(super) struct PreparedRecord {
+    order: JournalOrder,
+    id: EventId,
+    deps: Box<[EventId]>,
+    op: Op,
+    imported: bool,
+    replica: String,
+    issue: Option<Target>,
+    actor: Option<Value>,
+    place: Option<Value>,
+    trouble: Option<Box<Trouble>>,
+}
+
 impl Admitted {
     pub(super) fn is_invalid(&self) -> bool {
         matches!(
             self.trouble,
             Some(PendingTrouble::Known(Trouble::Invalid(_)))
         )
+    }
+
+    pub(super) fn into_prepared(self) -> PreparedRecord {
+        let Self {
+            order,
+            id,
+            deps,
+            op,
+            replica,
+            data,
+            issue,
+            actor,
+            place,
+            trouble,
+        } = self;
+        let imported = data.get("imported").is_some_and(Value::truthy);
+        PreparedRecord {
+            order,
+            id,
+            deps: deps.into_boxed_slice(),
+            op: Op::read(&op, data),
+            imported,
+            replica,
+            issue: issue.map(Target::from_string),
+            actor,
+            place,
+            trouble: trouble.map(|problem| Box::new(problem.report())),
+        }
     }
 }
 
@@ -177,39 +226,46 @@ fn future_format(envelope: &mut Envelope) -> Option<PendingTrouble> {
 }
 
 impl Event {
-    pub(super) fn read(
-        admitted: Admitted,
+    pub(super) fn from_prepared(
+        prepared: PreparedRecord,
         digest: Digest,
-        source: &Arc<Source>,
+        source_replica: &str,
+        origin: &str,
         counter: u64,
         shared: &mut Shared,
     ) -> Event {
-        let Admitted {
+        let PreparedRecord {
+            order,
             id,
             deps,
             op,
+            imported,
             replica,
-            data,
             issue,
             actor,
             place,
             trouble,
-            ..
-        } = admitted;
+        } = prepared;
+        let source = shared.source(source_replica, origin, order);
+        let replica = if *source.replica == replica {
+            Arc::clone(&source.replica)
+        } else {
+            shared.text(&replica)
+        };
         let rest = Rest {
-            imported: data.get("imported").is_some_and(Value::truthy),
-            op: Op::read(&op, data),
-            issue: issue.map(Target::from_string),
+            imported,
+            op,
+            issue,
             place: place.as_ref().map(|place| shared.value(place)),
-            trouble: trouble.map(|problem| Box::new(problem.report())),
+            trouble,
             digest,
-            source: Arc::clone(source),
+            source,
             counter,
         };
         Event(Arc::new(Read {
             id,
-            deps: deps.into_boxed_slice(),
-            replica: shared.text(&replica),
+            deps,
+            replica,
             actor: actor.as_ref().map(|actor| shared.value(actor)),
             rest: Some(Box::new(rest)),
         }))
@@ -350,12 +406,30 @@ pub(crate) struct Shared {
     texts: HashSet<Arc<str>>,
     values: HashMap<String, Arc<Value>>,
     recent: VecDeque<Arc<Value>>,
+    last_source: Option<Arc<Source>>,
     pub(super) digester: Digester,
 }
 
 const RECENT: usize = 4;
 
 impl Shared {
+    fn source(&mut self, replica: &str, origin: &str, order: JournalOrder) -> Arc<Source> {
+        if let Some(last) = &self.last_source
+            && *last.replica == *replica
+            && *last.origin == *origin
+            && last.order == order
+        {
+            return Arc::clone(last);
+        }
+        let source = Arc::new(Source {
+            replica: self.text(replica),
+            origin: self.text(origin),
+            order,
+        });
+        self.last_source = Some(Arc::clone(&source));
+        source
+    }
+
     pub(crate) fn text(&mut self, text: &str) -> Arc<str> {
         if let Some(held) = self.texts.get(text) {
             return Arc::clone(held);

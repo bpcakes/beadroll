@@ -345,10 +345,29 @@ pub fn decode_state(bytes: &[u8]) -> Result<State, Unreadable> {
     Ok(state)
 }
 
+pub fn decode_state_with(
+    bytes: &[u8],
+    spare: usize,
+    prepare: impl FnOnce(std::slice::Chunks<'_, super::IssueGroup<'_>>, Option<&super::IssueKeys<'_>>),
+) -> Result<State, Unreadable> {
+    let (state, _, (), _) = decode_parts(bytes, None, drop, spare, prepare)?;
+    Ok(state)
+}
+
 fn decode_state_part<T>(
     bytes: &[u8],
     starts: Option<&mut Vec<u32>>,
     keep: impl FnOnce(Table) -> T,
+) -> Result<(State, Range<usize>, T, usize), Unreadable> {
+    decode_parts(bytes, starts, keep, 0, |_, _| {})
+}
+
+fn decode_parts<T>(
+    bytes: &[u8],
+    starts: Option<&mut Vec<u32>>,
+    keep: impl FnOnce(Table) -> T,
+    spare: usize,
+    prepare: impl FnOnce(std::slice::Chunks<'_, super::IssueGroup<'_>>, Option<&super::IssueKeys<'_>>),
 ) -> Result<(State, Range<usize>, T, usize), Unreadable> {
     let Tabled {
         mut records,
@@ -357,7 +376,7 @@ fn decode_state_part<T>(
     } = Reader::tabled(bytes)?;
     let entries = table.names.len() + table.values.len();
     let kept = keep(table);
-    let (state, keys) = read_state(&mut records, starts)?;
+    let (state, keys) = read_state(&mut records, starts, spare, prepare)?;
     records.done()?;
     let fresh = usize::try_from(trailer.number()?).map_err(|_| Unreadable("a count"))?;
     trailer.done()?;

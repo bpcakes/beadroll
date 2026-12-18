@@ -153,16 +153,12 @@ fn an_unreadable_receipt_is_kept_and_reported() {
     if beadroll_test_support::skipped_as_root("a mode-000 file is readable to root") {
         return;
     }
-    let (_sandbox, owner) = crate::rust_only_tracker("unreadable");
+    let (_sandbox, owner) = crate::this_build_tracker("unreadable");
     let key = owner.create("claimed once");
     let other = owner.create("claimed after");
     owner.sync();
     let claim = ["claim", key.as_str(), "--json"];
-    let crashed = owner
-        .cmd(claim)
-        .failpoints("ownership.after-publish-ok=exit(99)")
-        .run();
-    crashed.assert_exit(99);
+    crash_after_push(&owner, &claim);
     let receipt = pending_receipts(&owner).pop().expect("the claim's receipt");
     let mode = |m: u32| std::fs::set_permissions(&receipt, std::fs::Permissions::from_mode(m));
     mode(0o000).expect("an unreadable receipt");
@@ -186,7 +182,7 @@ fn an_unreadable_receipt_is_kept_and_reported() {
 
 #[test]
 fn corrupt_accepted_attempt_is_unresolved_and_not_retryable() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
 
     let key = a.create("Attempt target");
     a.sync();

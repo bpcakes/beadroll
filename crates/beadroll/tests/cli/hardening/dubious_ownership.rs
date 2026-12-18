@@ -1,4 +1,4 @@
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use beadroll_test_support::{Machine, Sandbox, git_command};
 
@@ -13,7 +13,7 @@ fn refused_checkout(locale: &str) -> Option<(Sandbox, Machine, String)> {
     ];
     a.extra
         .extend(extra.into_iter().map(|(key, value)| (key.into(), value)));
-    let probe = Command::new("git")
+    let probe = git_command()
         .args(["rev-parse", "--git-common-dir"])
         .current_dir(a.checkout())
         .env_clear()

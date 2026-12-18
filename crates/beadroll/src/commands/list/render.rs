@@ -6,6 +6,7 @@ use beadroll_core::query::IssueLeverage;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::view::Brief;
 
+use super::filters::ready_excluded_notice;
 use super::landed::{LandedReady, LandedReadySet};
 use crate::commands::{Failure, Line, Reply, Tone, counted, row, say_not_shown};
 
@@ -16,6 +17,7 @@ pub(super) fn human(
     empty: &str,
     metrics: Option<&HashMap<EventId, IssueLeverage>>,
     landed: Option<&LandedReadySet>,
+    excluded_count: usize,
 ) -> Reply {
     let mut lines = Vec::with_capacity(items.len());
     for issue in items {
@@ -38,6 +40,12 @@ pub(super) fn human(
         lines.push(empty.into());
     }
     say_not_shown(&mut lines, items.len(), left_out, "issue", "issues");
+    if excluded_count > 0 {
+        lines.push(Line::toned(
+            Tone::Dim,
+            ready_excluded_notice(excluded_count),
+        ));
+    }
     if let Some(landed) = landed.filter(|all| !all.is_empty()) {
         lines.push(Line::toned(
             Tone::Dim,

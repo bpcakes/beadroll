@@ -16,24 +16,24 @@ use super::{
     Folders, PublishMode, check_publish_tree_budget, clean_replay_ids, published_tree_size,
 };
 use crate::Error;
-use crate::testing::{machine_workspace, origin_link};
+use crate::testing::{machine_workspace, origin_link, this_build};
 use crate::tx::with_lock_deferred;
 
 pub(super) fn canonical_machine(sandbox: &Sandbox) -> Machine {
-    let a = Machine::new(sandbox, "a").initialized("ex");
+    let a = this_build(sandbox, "a").initialized("ex");
     a.create("canonical");
     a.synced()
 }
 
 pub(super) fn claimed_machine(sandbox: &Sandbox) -> Machine {
-    let a = Machine::new(sandbox, "a").initialized("ex");
+    let a = this_build(sandbox, "a").initialized("ex");
     let key = a.create("canonical");
     a.bead(["claim", &key]);
     a.synced()
 }
 
 pub(super) fn synced_peer(sandbox: &Sandbox) -> Workspace {
-    let peer = Machine::new(sandbox, "b").synced();
+    let peer = this_build(sandbox, "b").synced();
     machine_workspace(sandbox, &peer, "")
 }
 
@@ -173,7 +173,7 @@ fn publish_with_clean_state_skips_load_journal_when_remote_has_independent_legac
     let a = canonical_machine(&sandbox);
     plant_legacy_commit(&sandbox, None);
 
-    let ws = machine_workspace(&sandbox, &a, "journal.after-enumerate@always=sleep(0)");
+    let ws = machine_workspace(&sandbox, &a, "journal.after-enumerate=count");
     let mut link = origin_link(&sandbox, &ws);
     with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         let fetched = link.fetch()?;

@@ -202,9 +202,11 @@ impl Claims {
         self.stamp.clone()
     }
 
-    pub(crate) fn keys(&mut self, files: &Arc<[PathBuf]>, lock: LockState) -> Keys {
+    pub(crate) fn keys(&mut self, files: &Arc<[PathBuf]>, lock: LockState, spare: usize) -> Keys {
+        #[cfg(test)]
+        file_keys::reset_helpers();
         if lock == LockState::Unlocked {
-            return files.iter().map(|file| FileKey::of(file)).collect();
+            return file_keys::snapshot(files, spare);
         }
         if self.written.is_empty()
             && let Some((listed, keys)) = &self.keys
@@ -212,18 +214,22 @@ impl Claims {
         {
             return Arc::clone(keys);
         }
-        let mut before = (self.keys.iter())
-            .flat_map(|(listed, keys)| listed.iter().zip(keys.iter()))
-            .peekable();
-        let keys: Keys = (files.iter())
-            .map(|file| {
-                while before.next_if(|(path, _)| *path < file).is_some() {}
-                match before.next_if(|(path, _)| *path == file) {
-                    Some((_, key)) if !self.written.contains(file) => *key,
-                    _ => FileKey::of(file),
-                }
-            })
-            .collect();
+        let keys = match &self.keys {
+            Some((listed, keys)) if !listed.is_empty() => {
+                let mut before = listed.iter().zip(keys.iter()).peekable();
+                files
+                    .iter()
+                    .map(|file| {
+                        while before.next_if(|(path, _)| *path < file).is_some() {}
+                        match before.next_if(|(path, _)| *path == file) {
+                            Some((_, key)) if !self.written.contains(file) => *key,
+                            _ => FileKey::of(file),
+                        }
+                    })
+                    .collect()
+            }
+            _ => file_keys::snapshot(files, spare),
+        };
         self.keys = Some((Arc::clone(files), Arc::clone(&keys)));
         self.written.clear();
         keys
@@ -361,5 +367,6 @@ fn read_directory(
     })
 }
 
+mod file_keys;
 #[cfg(test)]
 mod tests;

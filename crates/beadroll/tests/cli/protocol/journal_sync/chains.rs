@@ -20,7 +20,7 @@ fn writes_apply(machine: &Machine) {
 
 #[test]
 fn a_write_beside_a_pending_cycle_builds_on_the_machines_last_record() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     a.bead(["create", "x"]);
     let tail = tail_of(&a);
     plant_comment_cycle(&a, &tail, &tail);
@@ -29,7 +29,7 @@ fn a_write_beside_a_pending_cycle_builds_on_the_machines_last_record() {
 
 #[test]
 fn a_write_builds_on_the_last_record_where_the_clock_went_back() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     a.bead(["create", "x"]);
     let before = tail_of(&a);
     let back = a
@@ -63,7 +63,7 @@ fn append_waiting(machine: &Machine, issue: &str) -> String {
 
 #[test]
 fn a_release_beside_a_waiting_last_event_builds_on_the_frontier_alone() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     let key = a.create("x");
     a.expect_json(["claim", &key]);
     assert!(a.show(&key)["claim"]["owner"].as_str().is_some(), "claimed");

@@ -1,4 +1,4 @@
-use beadroll_core::json::Value;
+use beadroll_core::json::{Int, Value};
 
 use super::*;
 use crate::testing::{actor, tracker, workspace};

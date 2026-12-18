@@ -41,7 +41,7 @@ struct Op {
     argv: fn(&Keys) -> Vec<String>,
 }
 
-const OPS: [Op; 9] = [
+const OPS: [Op; 10] = [
     Op {
         name: "claim",
         pre: Pre::Free,
@@ -56,6 +56,11 @@ const OPS: [Op; 9] = [
         name: "takeover",
         pre: Pre::B1Holds,
         argv: |k| words(["takeover", k.of('X'), "--reason", "sweep"]),
+    },
+    Op {
+        name: "reclaim",
+        pre: Pre::B1Holds,
+        argv: |k| words(["reclaim", k.of('X'), "--reason", "abandoned"]),
     },
     Op {
         name: "close",
@@ -100,10 +105,11 @@ const OPS: [Op; 9] = [
     },
 ];
 
-const COORDINATED: [&str; 6] = [
+const COORDINATED: [&str; 7] = [
     "claim",
     "release",
     "takeover",
+    "reclaim",
     "update-edits",
     "update-parent",
     "update-closed",
@@ -169,10 +175,13 @@ const fn schedule(op: &'static str, fault: &'static str, pair: &'static str) -> 
     Schedule { op, fault, pair }
 }
 
-const SLICE: [Schedule; 13] = [
+const SLICE: [Schedule; 16] = [
     schedule("claim", "crash-after-push", "RO"),
     schedule("release", "crash-after-push", "OR"),
     schedule("takeover", "timeout-landed", "SR"),
+    schedule("reclaim", "crash-after-push", "OR"),
+    schedule("reclaim", "crash-before-push", "DR"),
+    schedule("reclaim", "timeout-fenced", "OR"),
     schedule("close", "crash-before-push", "DR"),
     schedule("delete", "crash-after-push", "SO"),
     schedule("update-edits", "kill-confirm", "RO"),
@@ -212,7 +221,7 @@ fn fault_env(op: &str, fault: &str) -> (&'static str, &'static str) {
         ("kill-confirm", _) => "ownership.after-confirm=sigkill",
         ("kill-write-pending", _) => "atomic-write:pending/@nth(2)=sigkill",
         ("kill-write-confirm", _) => "atomic-write:claims/=sigkill",
-        _ => return ("BEAD_NET_TIMEOUT", NET_TIMEOUT),
+        _ => return ("BEAD_NET_TIMEOUT", crate::GIVE_UP_ON_A_HELD_PUSH),
     };
     ("BEAD_FAILPOINTS", spec)
 }
@@ -225,7 +234,5 @@ fn fault_fired(fault: &str, rc: Rc, stalled: FaultProgress) -> bool {
         _ => stalled == FaultProgress::Stalled,
     }
 }
-
-const NET_TIMEOUT: &str = "1.0";
 
 const UNCERTAIN: [&str; 3] = ["UNRESOLVED", "REMOTE_UNREACHABLE", "SYNC_CONFLICT"];

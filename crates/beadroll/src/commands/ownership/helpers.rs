@@ -36,6 +36,30 @@ pub(crate) fn command_signature(actor: &Actor, asked: &str, request: Option<&Val
     )
 }
 
+pub(crate) fn expect_owner(issue: &Issue, expected: &str) -> Result<(), Failure> {
+    let actual = issue.claim().map(|held| held.owner.as_ref());
+    if actual == Some(expected) {
+        return Ok(());
+    }
+    let details = Fields::new()
+        .with("issue", issue.key())
+        .with("uid", issue.uid())
+        .with("expected_owner", expected)
+        .with("actual_owner", actual)
+        .into_value();
+    Err(Failure::new(
+        Code::ExpectationMismatch,
+        format!(
+            "{} does not match --expect-owner (confirmed owner: {})",
+            issue.key(),
+            actual.unwrap_or("none")
+        ),
+    )
+    .with_details(details)
+    .with_retryable(Retryability::NotRetryable)
+    .with_hint("check the current owner with `bead claims` before trying again"))
+}
+
 pub(super) fn write_each_issue(
     st: &State,
     targets: &[IssueRef],
@@ -92,24 +116,7 @@ impl ClaimStep<'_> {
             {
                 return Err(already_claimed_failure(self.actor, replica, issue, held));
             }
-            let mut data = Payload::new();
-            data.set("mode", mode.as_str());
-            let generation = issue.claim_generation().plus_one().ok_or_else(|| {
-                Failure::new(
-                    Code::Validation,
-                    format!(
-                        "{}: claim generation is beyond what bead counts",
-                        issue.key()
-                    ),
-                )
-            })?;
-            data.set("generation", generation);
-            if let Some(reason) = self.takeover {
-                if let Some(held) = held {
-                    data.set("takeover", held.id.to_string());
-                }
-                data.set_text("reason", reason);
-            }
+            let data = claim_payload(issue, mode, self.takeover)?;
             let prior_commit = issue_commit(issue);
             let claim = tx.emit(OpName::Claim, Some(issue.uid()), data.values, None)?;
             encodable(data.valid)?;
@@ -125,7 +132,33 @@ impl ClaimStep<'_> {
     }
 }
 
-fn status_conflict_failure(st: &State, issue: &Issue) -> Failure {
+pub(crate) fn claim_payload(
+    issue: &Issue,
+    mode: Mode,
+    takeover: Option<&OsStr>,
+) -> Result<Payload, Failure> {
+    let mut data = Payload::new();
+    data.set("mode", mode.as_str());
+    let generation = issue.claim_generation().plus_one().ok_or_else(|| {
+        Failure::new(
+            Code::Validation,
+            format!(
+                "{}: claim generation is beyond what bead counts",
+                issue.key()
+            ),
+        )
+    })?;
+    data.set("generation", generation);
+    if let Some(reason) = takeover {
+        if let Some(held) = issue.claim() {
+            data.set("takeover", held.id.to_string());
+        }
+        data.set_text("reason", reason);
+    }
+    Ok(data)
+}
+
+pub(crate) fn status_conflict_failure(st: &State, issue: &Issue) -> Failure {
     let alternatives: Vec<Value> = st
         .status_conflicts(issue)
         .into_iter()

@@ -16,7 +16,7 @@ const BETWEEN_FETCH_AND_PUSH: [&str; 5] = [
 
 fn two_machines(sandbox: &Sandbox, count: i64) -> (Machine, Machine) {
     let rows = ranked_issues(count);
-    let a = published(sandbox, crate::rust_only(sandbox, "a"), &rows);
+    let a = published(sandbox, crate::this_build(sandbox, "a"), &rows);
     (a, Machine::new(sandbox, "b").synced())
 }
 

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
@@ -29,17 +29,11 @@ fn claims_of(machine: &Machine) -> Claims {
 }
 
 fn converge_and_compare(machines: &[&Machine], remote: &Path) -> BTreeMap<String, Claims> {
-    for _ in 0..2 {
-        for machine in machines {
-            machine.sync();
-        }
-    }
-    let exports: BTreeSet<String> = machines.iter().map(|m| m.export()).collect();
+    beadroll_test_support::converge(machines);
     let claims: BTreeMap<String, Claims> = machines
         .iter()
         .map(|m| (m.name().to_owned(), claims_of(m)))
         .collect();
-    assert_eq!(exports.len(), 1, "exports differ between machines");
     let first = machines[0].name();
     for (name, seen) in &claims {
         assert_eq!(seen, &claims[first], "claims on {name} differ from {first}");

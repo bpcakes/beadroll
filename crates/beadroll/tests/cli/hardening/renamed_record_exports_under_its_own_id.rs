@@ -33,9 +33,7 @@ fn unresolved_dependency_is_exported_under_the_records_own_id() {
     let m2 = Machine::new(&sandbox, "m2").synced();
     m1.bead(["import", path]);
     m2.bead(["import", path]);
-    for machine in [&m1, &m2, &m1, &m2] {
-        machine.sync();
-    }
+    beadroll_test_support::converge(&[&m1, &m2]);
     let records: Vec<Json> = m1
         .export()
         .lines()

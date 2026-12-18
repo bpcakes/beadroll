@@ -28,6 +28,7 @@ mod publish;
 mod queries;
 mod recap;
 mod select;
+mod set_state;
 mod show;
 mod snapshot;
 mod stats;
@@ -69,7 +70,9 @@ pub(crate) use args::{
     rpartition, split_args, split_comma_operands,
 };
 pub(crate) use bundle::{ContextArgs, GitContextMode, context};
-pub(crate) use claims::{ActivityView, ClaimActivity, claims, idle_span};
+pub(crate) use claims::{
+    ActivityView, ClaimActivity, ReclaimArgs, ReclaimMode, claims, idle_span, reclaim,
+};
 pub(crate) use comments::{CommentArgs, comments};
 pub(crate) use conflicts::{ResolveArgs, conflicts, resolve as resolve_conflict};
 pub(crate) use context::{Context, OutputMode};
@@ -91,8 +94,8 @@ pub(crate) use info::info;
 pub(crate) use init::{InitArgs, init};
 pub(crate) use line::{Line, Tone, counted, say_not_shown};
 pub(crate) use list::{
-    ClaimScope, ConflictedMode, FilterArgs, ListArgs, ReadyArgs, UncontestedMode, leverage_tag,
-    list, ready,
+    ClaimScope, ConflictedMode, CountBy, ExcludePolicy, FilterArgs, ListArgs, ReadyArgs,
+    UncontestedMode, count, leverage_tag, list, partition_excluded, ready,
 };
 pub(crate) use next::{ClaimNextArgs, ContextBundle, claim_next};
 pub(crate) use outcome::{
@@ -100,10 +103,12 @@ pub(crate) use outcome::{
 };
 pub(crate) use ownership::{OwnershipArgs, claim, release, takeover};
 pub(crate) use queries::{
-    BlockedArgs, BlockedView, SearchArgs, SnippetMode, blocked, lint, search,
+    BlockedArgs, BlockedView, KeyMatch, SearchArgs, SnippetMode, blocked, landed, lint, search,
+    stale,
 };
 pub(crate) use recap::{Layout, RecapArgs, recap};
 pub(crate) use select::{Filters, first, row};
+pub(crate) use set_state::{SetStateArgs, set_state};
 pub(crate) use show::{CommentsView, ShowArgs, show};
 pub(crate) use snapshot::snapshot;
 pub(crate) use stats::{StatsArgs, stats};
@@ -113,7 +118,7 @@ pub(crate) use targets::{
     AnswerPolicy, AnswerTargets, IssueRef, Lookup, parse_uid_arg, parse_uid_os,
     recognized_claim_next,
 };
-pub(crate) use transition::{Transition, TransitionArgs, transition};
+pub(crate) use transition::{CloseLink, LinkKind, Transition, TransitionArgs, transition};
 pub(crate) use tree::{TreeArgs, TreeScope, tree};
 pub(crate) use update::{UpdateArgs, update};
 

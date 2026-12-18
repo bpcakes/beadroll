@@ -110,7 +110,7 @@ struct Soak {
     started: Instant,
 }
 
-fn audit_model_run(operations: usize, seed: u64) -> Soak {
+fn run_reference_model(operations: usize, seed: u64) -> Soak {
     let started = Instant::now();
     let sandbox = crate::sandbox();
     let (machines, [keys]) = seed_machines(&sandbox, "soak", [("seed issue", 24)]);
@@ -239,11 +239,11 @@ impl Soak {
     }
 
     fn full_check(&mut self, step: usize) {
-        for machine in self.machines.iter().chain(&self.machines) {
+        beadroll_test_support::sync_two_rounds(&self.machines, |machine| {
             let result = machine.expect_json(["sync"]);
             assert!(!result["forked_journals"].truthy(), "{step}: {result:?}");
             assert!(!result["waiting_events"].truthy(), "{step}: {result:?}");
-        }
+        });
         let seen = each(&self.machines, |_, machine| self.seen_by(step, machine));
         assert!(
             seen.iter().all(|s| s.export == seen[0].export),
@@ -326,7 +326,7 @@ impl Soak {
 #[test]
 #[ignore = "stress: randomised models"]
 fn six_machine_2400_operation_reference_model() {
-    let soak = audit_model_run(2400, 20_261_006);
+    let soak = run_reference_model(2400, 20_261_006);
     assert_eq!(soak.checks.len(), 8);
     let operations: usize = soak.counts.values().sum();
     assert_eq!(operations, 2400);

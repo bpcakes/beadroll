@@ -5,7 +5,7 @@ mod workspace_isolation {
     use beadroll_test_support::events::writer_id;
     use beadroll_test_support::{Json, json};
 
-    fn audit_events() -> (Vec<Json>, String) {
+    fn init_and_create_events() -> (Vec<Json>, String) {
         use beadroll_test_support::events::ordered_id as id;
         let actor = json!({"agent": "codex", "thread": "seed-thread"});
         let init = Event::new(&id(1), "init")
@@ -24,7 +24,7 @@ mod workspace_isolation {
 
     #[test]
     fn reused_event_ids_are_isolated_across_workspaces() {
-        let (events, issue) = audit_events();
+        let (events, issue) = init_and_create_events();
         let mut other = events.clone();
         if let Some(Json::Object(last)) = other.last_mut()
             && let Some(Json::Object(data)) = last.get_mut("data")

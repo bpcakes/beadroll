@@ -23,7 +23,8 @@ use prefixes::{
 use super::layout::lay_out_lines;
 use super::paint::{Color, render_all};
 use super::spec::{
-    Action, ArgSpec, ArgValue, BareAction, COMMANDS, CommandSpec, DESCRIPTION, Nargs, find_in,
+    Action, ArgSpec, ArgValue, BareAction, COMMANDS, CommandSpec, DESCRIPTION, Nargs, Required,
+    find_in,
 };
 use crate::commands::Failure;
 
@@ -308,6 +309,9 @@ fn argument(spec: &ArgSpec, all_longs: Option<&[(LongOwner, &'static str)]>) -> 
         }
         _ => arg.action(ArgAction::Set),
     };
+    if spec.required == Required::ByParser {
+        arg = arg.required(true);
+    }
     if spec.allows_hyphen_values() {
         arg = arg.allow_hyphen_values(true);
     }

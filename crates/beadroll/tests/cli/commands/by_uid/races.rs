@@ -81,7 +81,7 @@ fn claim_next_by_uid_stays_scoped_to_renamed_parent_subtree() {
 }
 
 fn key_matching_another_uid(sandbox: &Sandbox) -> (Machine, String) {
-    let a = crate::rust_only(sandbox, "a").initialized("ex");
+    let a = crate::this_build(sandbox, "a").initialized("ex");
     let created = a.expect_json(["create", "Issue A"]);
     let uid = uid_of(&created);
     let export = sandbox.records("b.jsonl", &[record(&uid, "Issue B", json!({}))]);
@@ -140,7 +140,7 @@ fn crashed_by_uid_claim_receipt_does_not_match_key_claim_of_same_string() {
 
 #[test]
 fn crashed_unscoped_claim_next_recognizes_retry_regardless_of_by_uid() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     let first = a.expect_json(["create", "First ready", "-p", "1"]);
     let second = a.expect_json(["create", "Second ready", "-p", "2"]);
     let first_uid = uid_of(&first);

@@ -1,6 +1,11 @@
+mod activity;
 mod apply;
 mod batch;
 mod epic;
+mod partition;
+mod reclaim;
+pub use partition::Group;
+pub(crate) use partition::Schedule;
 
 pub(crate) use batch::Batch;
 pub(crate) use epic::{StepObserver, StepStage, epic_events};
@@ -9,12 +14,10 @@ use std::collections::{HashMap, HashSet};
 
 use crate::id::EventId;
 use crate::journal::{Event, Journal, Parts, Rest};
-use crate::json::Value;
 use crate::op::Op;
 use crate::order::Order;
 use crate::state::{
-    ChainId, ChainPos, EventIndex, Integrity, KeySpace, Knowledge, Place, State, Target,
-    actor_label, raise, reached,
+    ChainId, ChainPos, EventIndex, Integrity, KeySpace, Knowledge, Place, State, raise, reached,
 };
 use crate::time::event_time;
 
@@ -46,11 +49,30 @@ pub(crate) struct Replayed {
 
 struct Takeovers {
     superseded: HashSet<EventId>,
+    reclaims: HashMap<EventId, EventId>,
     awaiting: bool,
 }
 
-pub(crate) fn replayed(journal: Journal) -> Result<(State, Replayed), KeySpace> {
-    replay_with(journal, Event::take_rest, &mut ())
+pub(crate) fn replayed(
+    mut journal: Journal,
+    schedule: Schedule,
+) -> Result<(State, Replayed, Vec<EventId>), KeySpace> {
+    let settled = journal.settled_view();
+    let (order, placed_heads) = Order::with_frontier(settled);
+    let heads = if order.shared_frontier(settled) {
+        placed_heads.clone()
+    } else {
+        settled.frontier()
+    };
+    let (state, details) = replay_ordered(
+        journal,
+        order,
+        placed_heads,
+        Event::take_rest,
+        &mut (),
+        Some(schedule),
+    )?;
+    Ok((state, details, heads))
 }
 
 fn replay_with<O: StepObserver>(
@@ -58,8 +80,18 @@ fn replay_with<O: StepObserver>(
     operation: fn(&mut Event) -> Box<Rest>,
     observer: &mut O,
 ) -> Result<(State, Replayed), KeySpace> {
-    let mut order = Order::of(journal.settled_view());
-    let placed_heads = journal.settled_view().placed_frontier(&order.ordered);
+    let (order, placed_heads) = Order::with_frontier(journal.settled_view());
+    replay_ordered(journal, order, placed_heads, operation, observer, None)
+}
+
+fn replay_ordered<O: StepObserver>(
+    journal: Journal,
+    mut order: Order,
+    placed_heads: Vec<EventId>,
+    operation: fn(&mut Event) -> Box<Rest>,
+    observer: &mut O,
+    schedule: Option<Schedule>,
+) -> Result<(State, Replayed), KeySpace> {
     let Parts {
         mut events,
         order: chains,
@@ -104,13 +136,24 @@ fn replay_with<O: StepObserver>(
     let takeovers = loop {
         let takeovers = settle_takeovers(&knowledge, &order.ordered, &applying, &mut inert);
         awaiting |= takeovers.awaiting;
+        if let Some(schedule) = schedule
+            && saved.is_none()
+            && inert.is_empty()
+            && let Some(result) =
+                partition::attempt(schedule, &knowledge, &order.ordered, &applying, &takeovers)
+        {
+            #[cfg(test)]
+            partition::record_install();
+            batch.install(result);
+            break takeovers;
+        }
         apply_all(
             &mut batch,
             &knowledge,
             &order.ordered,
             &mut applying,
             &inert,
-            &takeovers.superseded,
+            &takeovers,
             observer,
         )?;
         let Some((initial, events)) = &saved else {
@@ -142,6 +185,7 @@ fn replay_with<O: StepObserver>(
         batch = Batch::new(initial.clone());
         applying = events.clone();
     };
+    drop((applying, saved));
     let mut st = batch.finish(knowledge);
     st.knowledge_scope = crate::state::KnowledgeScope::Full;
     let replayed = Replayed {
@@ -253,12 +297,19 @@ fn settle_takeovers(
 ) -> Takeovers {
     let what = |at: usize| applying.get(at).and_then(Option::as_deref);
     let mut superseded = HashSet::new();
+    let mut reclaims = HashMap::new();
     let mut awaiting = false;
     for &at in ordered {
         let Some(event) = what(at) else {
             continue;
         };
         if inert.contains_key(&at) {
+            continue;
+        }
+        if let Op::Release(ending) = &event.op {
+            if let Some((takeover, prior)) = reclaim::pair(k, at, event, ending, what) {
+                reclaims.insert(takeover, prior);
+            }
             continue;
         }
         let Op::Claim(claiming) = &event.op else {
@@ -305,16 +356,18 @@ fn settle_takeovers(
     }
     Takeovers {
         superseded,
+        reclaims,
         awaiting,
     }
 }
 
-pub(super) struct ApplyStep<'a> {
-    pub(super) k: &'a Knowledge,
+pub(super) struct ApplyStep<'k, 'a> {
+    pub(super) k: &'k Knowledge,
     pub(super) at: usize,
     pub(super) event: &'a Rest,
     pub(super) inert: Option<&'a String>,
     pub(super) superseded: &'a HashSet<EventId>,
+    pub(super) reclaims: Option<&'a HashMap<EventId, EventId>>,
     pub(super) names: &'a Names,
 }
 
@@ -324,10 +377,11 @@ fn apply_all<O: StepObserver>(
     ordered: &[usize],
     applying: &mut [Option<Box<Rest>>],
     inert: &HashMap<usize, String>,
-    superseded: &HashSet<EventId>,
+    takeovers: &Takeovers,
     observer: &mut O,
 ) -> Result<(), KeySpace> {
     let names = Names::default();
+    let mut activity = activity::Activity::default();
     for &at in ordered {
         let Some(event) = applying.get_mut(at).and_then(Option::take) else {
             continue;
@@ -338,18 +392,21 @@ fn apply_all<O: StepObserver>(
                 at,
                 event: &event,
                 inert: inert.get(&at),
-                superseded,
+                superseded: &takeovers.superseded,
+                reclaims: Some(&takeovers.reclaims),
                 names: &names,
             },
             observer,
+            &mut activity,
         )?;
     }
     Ok(())
 }
 
-fn apply_one<O: StepObserver>(
+fn apply_one<'k, O: StepObserver>(
     st: &mut State,
-    step: ApplyStep<'_>,
+    activity: &mut activity::Activity<'k>,
+    step: ApplyStep<'k, '_>,
     observer: &mut O,
 ) -> Result<(), KeySpace> {
     let ApplyStep {
@@ -358,16 +415,19 @@ fn apply_one<O: StepObserver>(
         event,
         inert,
         superseded,
+        reclaims,
         names,
     } = step;
     let Some((&id, trace)) = k.events.get_index(at) else {
         return Ok(());
     };
     observer.on_step(st, id, event, StepStage::Before);
-    let uid = event.issue.as_ref();
     if let Some(reason) = inert {
         if !reason.is_empty() {
-            let issue = uid.map(|to| st.target_key(to).into_owned());
+            let issue = event
+                .issue
+                .as_ref()
+                .map(|to| st.target_key(to).into_owned());
             st.integrity.push(Integrity {
                 event: Some(id),
                 issue,
@@ -378,43 +438,16 @@ fn apply_one<O: StepObserver>(
         observer.on_step(st, id, event, StepStage::AfterIgnored);
         return Ok(());
     }
-    let actor = trace.actor();
-    let who = actor_label(actor, trace.replica());
+    let who = activity.record(st, trace, id, k.ancestry.place(at));
     let when = event_time(id.millis());
-    let named = |key: &str| {
-        (actor.and_then(|actor| actor.get(key)))
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    };
-    let key = crate::state::ThreadKey {
-        machine: trace.replica().to_owned(),
-        agent: named("agent"),
-        thread: named("thread"),
-    };
-    st.last_by_thread.insert(key, id);
-    st.last_by_owner
-        .entry(who.clone())
-        .and_modify(|prev| *prev = (*prev).max(id))
-        .or_insert(id);
     let doing = apply::Doing {
         at,
         id,
         trace,
         what: event,
+        reclaims,
     };
-    let applied = apply::apply_event(st, k, &doing, names, &who, &when, superseded)?;
-    let target = uid.and_then(Target::id);
-    if let Some(issue) = target
-        .filter(|_| applied)
-        .and_then(|uid| st.issues.get_mut(&uid))
-    {
-        if !event.imported {
-            issue.stamps.updated_at = Value::from(when.as_str());
-        }
-        if let Some(place) = event.place.as_ref().filter(|place| place.truthy()) {
-            issue.where_ = Some(std::sync::Arc::clone(place));
-        }
-    }
+    let applied = apply::apply_event(st, k, &doing, names, who, when, superseded)?;
     let stage = if applied || matches!(event.op, Op::Create(_)) {
         StepStage::AfterApplied
     } else {

@@ -12,7 +12,7 @@ fn set_up_with(sandbox: &Sandbox, make: fn(&Sandbox, &str) -> Machine) -> (Machi
 }
 
 fn settle(machines: &[&Machine], key: &str) -> Json {
-    for machine in machines.iter().chain(machines) {
+    beadroll_test_support::sync_two_rounds(machines, |machine| {
         let report = machine.expect_json(["sync"]);
         assert_eq!(
             report["forked_journals"],
@@ -20,7 +20,7 @@ fn settle(machines: &[&Machine], key: &str) -> Json {
             "{report:?}"
         );
         assert_eq!(report["waiting_events"].as_i64(), Some(0), "{report:?}");
-    }
+    });
     let expected = machines[0].show(key);
     for machine in &machines[1..] {
         assert_eq!(machine.show(key), expected, "{} disagrees", machine.name());
@@ -221,7 +221,7 @@ fn claimed_issue_is_not_ready_after_nonowner_status_update() {
 #[test]
 fn clock_moves_back_but_later_observed_edit_settles_register() {
     let sandbox = crate::sandbox();
-    let (a, key) = set_up_with(&sandbox, crate::rust_only);
+    let (a, key) = set_up_with(&sandbox, crate::this_build);
     a.bead(["update", &key, "--priority", "0"]);
     let behind = ("BEAD_FAILPOINTS", "clock@always=offset(-1d)");
     let update = a.cmd(["update", &key, "--priority", "4", "--json"]);

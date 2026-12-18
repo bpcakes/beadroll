@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use beadroll_test_support::{Json, Machine, json_line, path_text as utf8, printed_id};
 
 use crate::fixtures::beads_record_of;
@@ -73,9 +71,7 @@ fn merge_rename_does_not_capture_an_imported_dependency() {
     let epic = sandbox.root().join("epic.jsonl");
     std::fs::write(&epic, record("ex-p", "parent epic", &[], "epic") + "\n").unwrap();
     m1.bead(["import", utf8(&epic)]);
-    for machine in [m1, m2, m3] {
-        machine.sync();
-    }
+    beadroll_test_support::sync_in_order(&[m1, m2, m3]);
     let waits = sandbox.root().join("waits.jsonl");
     let waiting = record("ex-r", "waits for ex-p.2", &[("ex-p.2", "blocks")], "task");
     std::fs::write(&waits, waiting + "\n").unwrap();
@@ -88,11 +84,7 @@ fn merge_rename_does_not_capture_an_imported_dependency() {
         printed_id(m2.bead(["create", "machine 2 child", "--parent", "ex-p"])),
         "ex-p.3"
     );
-    for machine in [m3, m1, m2, m3, m1, m2] {
-        machine.sync();
-    }
-    let exports: BTreeSet<String> = machines.iter().map(Machine::export).collect();
-    assert_eq!(exports.len(), 1, "machines did not converge");
+    beadroll_test_support::converge(&[m3, m1, m2]);
     for machine in &machines {
         let name = machine.name();
         assert_eq!(

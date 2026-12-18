@@ -5,9 +5,10 @@ use crate::commands::{
     SEARCH_FIELDS, TREE_FIELDS,
 };
 use args::{
-    BLOCKED, BOARD_COMMANDS, CLAIM, CLOSE, COMMENTS, CONTEXT, CREATE, DEP, DIFF, EXPORT, HELP,
-    IMPORT, INIT, LIST, LOG, MACHINES, PRIME, READY, RECAP, RELEASE, RESOLVE, SCHEMA, SEARCH, SHOW,
-    STATS, SYNC, TAKEOVER, TRANSITION, TREE, UPDATE,
+    BLOCKED, BOARD_COMMANDS, CLAIM, CLOSE, COMMENTS, CONTEXT, COUNT, CREATE, DEP, DIFF, DUPLICATE,
+    EXPORT, HELP, IMPORT, INIT, LANDED, LIST, LOG, MACHINES, PRIME, READY, RECAP, RECLAIM, RELEASE,
+    RESOLVE, SCHEMA, SEARCH, SET_STATE, SHOW, STALE, STATS, SUPERSEDE, SYNC, TAKEOVER, TRANSITION,
+    TREE, UPDATE,
 };
 
 mod arg;
@@ -17,8 +18,8 @@ pub(crate) use arg::{Action, ArgRole, ArgSpec, ArgValue, Nargs, Signed, flag, op
 #[cfg(test)]
 pub(crate) use command::find;
 pub(crate) use command::{
-    BareAction, BoardCommand, CommandId, FreeCommand, TokenLookup, WorkspaceCommand, find_in,
-    join_path, resolve_command_tokens_in,
+    BareAction, BoardCommand, CommandId, FreeCommand, Required, TokenLookup, WorkspaceCommand,
+    find_in, join_path, resolve_command_tokens_in,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -100,7 +101,7 @@ impl CommandSpec {
     }
 }
 
-pub(crate) const COMMANDS: [CommandSpec; 37] = [
+pub(crate) const COMMANDS: [CommandSpec; 44] = [
     workspace(
         WorkspaceCommand::Init,
         "create the tracker for this repository",
@@ -123,6 +124,11 @@ pub(crate) const COMMANDS: [CommandSpec; 37] = [
         UPDATE,
     ),
     workspace(
+        WorkspaceCommand::SetState,
+        "set or clear an exclusive dimension label (dim=value) in one transaction",
+        SET_STATE,
+    ),
+    workspace(
         WorkspaceCommand::Claim,
         "take ownership; it lasts until release, close or takeover",
         CLAIM,
@@ -138,11 +144,26 @@ pub(crate) const COMMANDS: [CommandSpec; 37] = [
         TAKEOVER,
     ),
     workspace(
+        WorkspaceCommand::Reclaim,
+        "return abandoned claims held by others to open in one online operation",
+        RECLAIM,
+    ),
+    workspace(
         WorkspaceCommand::Claims,
         "who holds what, and when each owner was last active",
         &[],
     ),
     workspace(WorkspaceCommand::Close, "close issues", CLOSE),
+    workspace(
+        WorkspaceCommand::Duplicate,
+        "link a duplicate to its canonical issue and close it",
+        DUPLICATE,
+    ),
+    workspace(
+        WorkspaceCommand::Supersede,
+        "link a replacement to the old issue and close the old issue",
+        SUPERSEDE,
+    ),
     workspace(WorkspaceCommand::Reopen, "reopen issues", TRANSITION),
     workspace(WorkspaceCommand::Delete, "delete issues", TRANSITION),
     workspace(
@@ -163,6 +184,23 @@ pub(crate) const COMMANDS: [CommandSpec; 37] = [
         LIST,
     )
     .project_target(ProjectionSpec::array_key("issues", BRIEF_FIELDS)),
+    workspace(
+        WorkspaceCommand::Count,
+        "count issues matching list filters, optionally grouped by field",
+        COUNT,
+    )
+    .epilog(texts::COUNT_EPILOG),
+    workspace(
+        WorkspaceCommand::Stale,
+        "list open and in_progress issues by last update, oldest first",
+        STALE,
+    ),
+    workspace(
+        WorkspaceCommand::Landed,
+        "report open and in_progress issues referenced by merged commits",
+        LANDED,
+    )
+    .epilog(texts::LANDED_EPILOG),
     workspace(
         WorkspaceCommand::Ready,
         "open issues with nothing blocking them",
@@ -215,7 +253,7 @@ pub(crate) const COMMANDS: [CommandSpec; 37] = [
     ),
     workspace(
         WorkspaceCommand::Lint,
-        "open work items without acceptance criteria",
+        "check acceptance criteria, dimension labels, and duplicate external references",
         &[],
     ),
     workspace(

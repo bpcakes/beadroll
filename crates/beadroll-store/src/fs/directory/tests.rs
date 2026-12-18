@@ -21,8 +21,7 @@ fn a_durable_write_flushes_its_directory_after_its_rename() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("meta.json");
     std::fs::write(&target, b"old").unwrap();
-    let faults =
-        failpoints("atomic-written:meta.json@always=sleep(0);dir-flush:meta.json=errno(EIO)");
+    let faults = failpoints("atomic-written:meta.json=count;dir-flush:meta.json=errno(EIO)");
     let error = write_atomic(&target, b"new", FileMode::Private, &faults).unwrap_err();
     assert_eq!(error, eio_at(dir.path()));
     assert_eq!(faults.hits("atomic-written:meta.json"), 1);
@@ -36,8 +35,7 @@ fn a_durable_write_flushes_its_directory_after_its_rename() {
         dir_entries(dir.path()).unwrap(),
         std::slice::from_ref(&target)
     );
-    let faults =
-        failpoints("atomic-write:meta.json=errno(ENOSPC);dir-flush:meta.json@always=sleep(0)");
+    let faults = failpoints("atomic-write:meta.json=errno(ENOSPC);dir-flush:meta.json=count");
     write_atomic(&target, b"refused", FileMode::Private, &faults).unwrap_err();
     assert_eq!(faults.hits("dir-flush:meta.json"), 0, "no rename, no flush");
     write_atomic(&target, b"written", FileMode::Private, &faults).unwrap();
@@ -53,8 +51,7 @@ fn a_durable_write_flushes_its_directory_after_its_rename() {
 #[test]
 fn caches_and_the_journal_memo_never_flush_their_directory() {
     let dir = tempfile::tempdir().unwrap();
-    let faults =
-        failpoints("dir-flush:cache@always=errno(EIO);atomic-flushed:cache@always=sleep(0)");
+    let faults = failpoints("dir-flush:cache@always=errno(EIO);atomic-flushed:cache=count");
     write_cache_parts(&dir.path().join("cache-projection"), &[b"p"], &faults).unwrap();
     assert_eq!(faults.hits("atomic-flushed:cache"), 0);
     write_cache_whole(&dir.path().join("cache-journal-memo"), b"m", &faults).unwrap();
@@ -81,14 +78,14 @@ fn event(n: i64) -> Value {
 #[test]
 fn a_segment_is_flushed_into_its_directory_before_its_first_record() {
     let home = tempfile::tempdir().unwrap();
-    let mut settings = Settings::at_home(home.path(), Some("dir-flush:.jsonl@always=sleep(0)"));
+    let mut settings = Settings::at_home(home.path(), Some("dir-flush:.jsonl=count"));
     settings.rotate_bytes = 1;
     let ws = crate::testing::workspace(settings, "store");
     append_events(&ws, writer_id("0000ab01"), [event(1)]).unwrap();
     assert_eq!(ws.settings.failpoints.hits("dir-flush:.jsonl"), 1);
     append_events(&ws, writer_id("0000ab01"), [event(2)]).unwrap();
     assert_eq!(ws.settings.failpoints.hits("dir-flush:.jsonl"), 2);
-    let ws = workspace(home.path(), "dir-flush:.jsonl@always=sleep(0)");
+    let ws = workspace(home.path(), "dir-flush:.jsonl=count");
     append_events(&ws, writer_id("0000ab01"), [event(3)]).unwrap();
     assert_eq!(
         ws.settings.failpoints.hits("dir-flush:.jsonl"),
@@ -106,7 +103,7 @@ fn a_segment_is_flushed_into_its_directory_before_its_first_record() {
         assert_eq!(error, eio_at(&journal));
         assert_eq!(std::fs::read(journal.join("000001.jsonl")).unwrap(), b"");
     }
-    let ws = workspace(home.path(), "dir-flush:0000cd02/000001.jsonl=sleep(0)");
+    let ws = workspace(home.path(), "dir-flush:0000cd02/000001.jsonl=count");
     append_events(&ws, writer_id("0000cd02"), [event(4)]).unwrap();
     assert_eq!(
         ws.settings
@@ -134,7 +131,7 @@ fn a_journals_first_segment_flushes_every_directory_up_to_its_home() {
         "found there, not flushed"
     );
     let part = format!("dir-flush:{}", beneath(home.path()));
-    let ws = workspace(home.path(), &format!("{part}@always=sleep(0)"));
+    let ws = workspace(home.path(), &format!("{part}=count"));
     std::fs::create_dir_all(ws.events_dir.join(id.as_str())).unwrap();
     append_events(&ws, id, [event(1)]).unwrap();
     assert_eq!(
@@ -160,7 +157,7 @@ fn a_journals_first_segment_flushes_every_directory_up_to_its_home() {
 fn a_machines_first_claim_flushes_every_directory_up_to_its_home() {
     let home = tempfile::tempdir().unwrap();
     let part = format!("dir-flush:{}", beneath(home.path()));
-    let ws = workspace(home.path(), &format!("{part}@always=sleep(0)"));
+    let ws = workspace(home.path(), &format!("{part}=count"));
     let claims = ws.events_dir.join("0000ab01").join(layout::CLAIMS);
     std::fs::create_dir_all(&claims).unwrap();
     write_attempt_file(&ws, &claims.join("a.json"), &[event(1)]).unwrap();
@@ -226,7 +223,7 @@ fn a_failed_directory_flush_names_the_directory() {
 fn each_directory_made_is_flushed_into_its_parent() {
     let dir = tempfile::tempdir().unwrap();
     let deep = dir.path().join("store/events/0000ab01");
-    let faults = failpoints("dir-flush:store@always=sleep(0)");
+    let faults = failpoints("dir-flush:store=count");
     private_dirs(&deep, &faults).unwrap();
     assert!(deep.is_dir());
     assert_eq!(faults.hits("dir-flush:store"), 3);
@@ -249,7 +246,7 @@ fn each_directory_made_is_flushed_into_its_parent() {
 #[test]
 fn a_batch_flushes_each_directory_once() {
     let dir = tempfile::tempdir().unwrap();
-    let faults = failpoints("dir-flush:events/@always=sleep(0)");
+    let faults = failpoints("dir-flush:events/=count");
     let mut unflushed = Unflushed::new();
     for name in [
         "a/000001.jsonl",
@@ -274,7 +271,7 @@ fn a_batch_flushes_each_directory_once() {
 fn a_checkout_file_flushes_each_directory_made_for_it() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("checkout-made/deeper/out.jsonl");
-    let faults = failpoints("dir-flush:checkout-made@always=sleep(0)");
+    let faults = failpoints("dir-flush:checkout-made=count");
     write_atomic(&target, b"x\n", FileMode::Checkout, &faults).unwrap();
     assert_eq!(
         faults.hits("dir-flush:checkout-made"),

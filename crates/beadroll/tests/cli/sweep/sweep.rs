@@ -110,15 +110,8 @@ pub(super) fn verdict(
     run: &(dyn Fn(Schedule) -> Report + Sync),
 ) -> Result<(), String> {
     let cores = std::thread::available_parallelism().map_or(4, usize::from);
-    // A timed push must reach its hook within a second. Running it beside a
-    // full pool of other Git processes can exhaust that budget at startup.
-    let (timed, others): (Vec<_>, Vec<_>) = chosen
-        .iter()
-        .copied()
-        .partition(|schedule| schedule.later_pushes().is_some());
-    let failures: Vec<String> = [(timed, cores.min(4)), (others, cores)]
+    let failures: Vec<String> = pool_map(cores.min(chosen.len()), chosen, |&job| run(job))
         .into_iter()
-        .flat_map(|(jobs, workers)| pool_map(workers.min(jobs.len()), &jobs, |&job| run(job)))
         .filter(|report| !report.violations.is_empty())
         .map(|report| describe(&report, variant))
         .collect();
@@ -138,8 +131,8 @@ fn sweep() {
     let every = schedules();
     assert_eq!(
         every.len(),
-        660,
-        "the sweep enumerates 55 cells of 12 pairs"
+        744,
+        "the sweep enumerates 62 cells of 12 pairs"
     );
     assert!(
         SLICE.iter().all(|slice| every.contains(slice)),

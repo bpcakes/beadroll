@@ -1,11 +1,15 @@
+mod landed;
 mod lint;
 mod snippets;
+mod stale;
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 
+pub(crate) use self::landed::{KeyMatch, landed};
 pub(crate) use self::lint::lint;
 use self::snippets::{MatchSnippet, collect_matches, has_match};
+pub(crate) use self::stale::stale;
 
 use beadroll_core::event::DONE;
 use beadroll_core::id::EventId;

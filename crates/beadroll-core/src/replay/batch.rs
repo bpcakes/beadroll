@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use super::activity::Activity;
 use super::{ApplyStep, Names, StepObserver, apply_one, finish, finish_some};
 use crate::id::EventId;
 use crate::journal::Rest;
@@ -30,18 +31,54 @@ impl Batch {
                 event,
                 inert,
                 superseded,
+                reclaims: None,
                 names,
             },
             &mut (),
+            &mut Activity::default(),
         )
     }
 
-    pub(super) fn apply_observed<O: StepObserver>(
+    pub(super) fn apply_observed<'k, O: StepObserver>(
         &mut self,
-        step: ApplyStep<'_>,
+        step: ApplyStep<'k, '_>,
         observer: &mut O,
+        activity: &mut Activity<'k>,
     ) -> Result<(), KeySpace> {
-        apply_one(&mut self.state, step, observer)
+        apply_one(&mut self.state, activity, step, observer)
+    }
+
+    pub(super) fn install(&mut self, state: State) {
+        let State {
+            knowledge: _,
+            knowledge_scope: _,
+            prefix,
+            name,
+            issues,
+            by_key,
+            renames,
+            integrity: _,
+            pending: _,
+            placed_heads: _,
+            orphans: _,
+            comment_count,
+            last_by_thread,
+            last_by_owner,
+            children: _,
+            awaiting: _,
+            runs,
+            texts_file: _,
+            unconfirmed_issues: _,
+        } = state;
+        self.state.prefix = prefix;
+        self.state.name = name;
+        self.state.issues = issues;
+        self.state.by_key = by_key;
+        self.state.renames = renames;
+        self.state.comment_count = comment_count;
+        self.state.last_by_thread = last_by_thread;
+        self.state.last_by_owner = last_by_owner;
+        self.state.runs = runs;
     }
 
     pub(super) fn integrity(&self) -> &[Integrity] {

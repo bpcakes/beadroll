@@ -36,10 +36,10 @@ fn setup_foreign_fork(sandbox: &Sandbox) -> ForeignForkFixture {
     let remote = make_bare_remote(&root, "foreign-fork.git", ObjectFormat::Sha1);
     let remote_str = path_text(&remote);
 
-    let a = crate::rust_only(sandbox, "ff-a");
-    let b = crate::rust_only(sandbox, "ff-b");
-    let c = crate::rust_only(sandbox, "ff-c");
-    let d = crate::rust_only(sandbox, "ff-d");
+    let a = crate::this_build(sandbox, "ff-a");
+    let b = crate::this_build(sandbox, "ff-b");
+    let c = crate::this_build(sandbox, "ff-c");
+    let d = crate::this_build(sandbox, "ff-d");
 
     let init_a = a
         .cmd([

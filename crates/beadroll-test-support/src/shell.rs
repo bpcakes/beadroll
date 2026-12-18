@@ -54,9 +54,7 @@ impl Sandbox {
         let bin = self.root().join(name);
         std::fs::create_dir(&bin).expect("a Git shim directory");
         executable(bin.join("git"), script);
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)))
-            .expect("a PATH with the Git shim first")
+        prepend_path(&bin)
     }
 
     pub fn nonzero_after_push(&self) -> OsString {
@@ -96,6 +94,12 @@ pub fn shell_quoted(word: impl AsRef<OsStr>) -> String {
         .to_str()
         .unwrap_or_else(|| panic!("{word:?} is not UTF-8"));
     format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+pub fn prepend_path(dir: &Path) -> OsString {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::join_paths(std::iter::once(dir.to_owned()).chain(std::env::split_paths(&path)))
+        .expect("a PATH with the fixture directory first")
 }
 
 pub fn git_on_path() -> PathBuf {

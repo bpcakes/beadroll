@@ -123,8 +123,8 @@ fn assert_claim_matrix_json(doc: &Json, s: &SeededClaims) {
 
 #[test]
 fn claims_reports_landed_ahead_on_base_not_local_and_local_post_merge_commits() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
-    let b = crate::rust_only(&sandbox, "b").synced();
+    let (sandbox, a) = crate::this_build_tracker("a");
+    let b = crate::this_build(&sandbox, "b").synced();
     let s = seed_claim_matrix(&a, &b);
 
     // Remove remote and confirm `bead claims` stays completely offline.
@@ -292,7 +292,7 @@ fn claims_in_shallow_clone_reports_unknown_and_outside_checkout_omits_git() {
 
 #[test]
 fn claims_reports_diverged_bases_and_origin_post_merge_ref_name() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     let key = a.create("Origin-only post-merge branch");
     let merged_tip = work_on_branch(&a, "t-post", &key, "feat/peer");
     let merge = merge_no_ff(&a, "feat/peer");
@@ -343,7 +343,7 @@ fn claims_reports_diverged_bases_and_origin_post_merge_ref_name() {
 
 #[test]
 fn detached_work_after_branched_claim_clears_branch_in_claims_tree_and_context() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     let pred = a.create("Predecessor task");
     let child = a.create_with("Dependent task", &["--deps", &format!("blocks:{pred}")]);
 
@@ -388,8 +388,8 @@ fn detached_work_after_branched_claim_clears_branch_in_claims_tree_and_context()
 
 #[test]
 fn claims_and_prime_isolate_confirmed_owner_from_provisional_peer_and_unplaced_takeover() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
-    let b = crate::rust_only(&sandbox, "b").synced();
+    let (sandbox, a) = crate::this_build_tracker("a");
+    let b = crate::this_build(&sandbox, "b").synced();
     let task_provisional = a.create("Concurrent provisional vs confirmed");
     let task_takeover = a.create("Takeover without location");
     b.sync();

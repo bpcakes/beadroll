@@ -23,9 +23,9 @@ use std::sync::Arc;
 
 use args::{
     blocked_args, claim_args, comment_args, context_args, create_args, diff_args, import_mode,
-    init_args, list_args, log_args, lookup, network, ownership_args, ready_args, remote,
-    resolve_args, search_args, show_args, stats_args, sync_expected, transition_args, tree_args,
-    update_args,
+    init_args, list_args, log_args, lookup, network, ownership_args, ready_args, reclaim_args,
+    remote, resolve_args, search_args, set_state_args, show_args, stats_args, sync_expected,
+    transition_args, tree_args, update_args,
 };
 use beadroll_core::code::Code;
 use beadroll_core::query::Edges;
@@ -108,7 +108,12 @@ fn run_parsed(parsed: Parsed, run_lifetime: RunLifetime) -> u8 {
         Ok(None) => 0,
         Ok(Some(printed)) => match emit(&printed.text, Stream::Stdout) {
             Ok(()) => match printed.delivered.map_or(Ok(()), Delivered::done) {
-                Ok(()) => 0,
+                Ok(()) => {
+                    if let Some(warning) = &printed.stderr_warning {
+                        let _ = emit(warning, Stream::Stderr);
+                    }
+                    0
+                }
                 Err(failure) => report(&failure, output, colors.stderr),
             },
             Err(Unwritten::Gone) => 0,
@@ -130,6 +135,7 @@ struct Dispatched {
 
 struct Printed {
     text: String,
+    stderr_warning: Option<String>,
     delivered: Option<Delivered>,
 }
 
@@ -137,6 +143,7 @@ impl From<String> for Printed {
     fn from(text: String) -> Printed {
         Printed {
             text,
+            stderr_warning: None,
             delivered: None,
         }
     }
@@ -211,20 +218,8 @@ fn run_command(
             return rendered(reply, output_mode, colors).map(Some);
         }
         CommandId::Workspace(command) => {
-            if command == WorkspaceCommand::Export
-                && output_mode == OutputMode::Json
-                && ns.text("output").is_none_or(OsStr::is_empty)
-            {
-                return Err(Failure::new(
-                    Code::Usage,
-                    "export writes Beads JSONL, one document an issue, to standard output; with --json, \
-                     give -o FILE, and the answer is what was written there",
-                ));
-            }
-            let settings = with_tempdir(settings)?;
-            let ws = find_workspace(&settings)?;
-            let actor = actor(&settings, globals.actor.as_deref(), ns.spec.id)?;
-            let dispatched = dispatch(command, &Context::new(&ws, &actor, output_mode), ns)?;
+            let (ws, dispatched) =
+                run_workspace_command(command, ns, &globals, settings, output_mode)?;
             (Some(ws), dispatched)
         }
         CommandId::Free(command) => {
@@ -273,6 +268,47 @@ fn run_command(
         .transpose()
 }
 
+fn run_workspace_command(
+    command: WorkspaceCommand,
+    ns: &Namespace,
+    globals: &Globals,
+    settings: Settings,
+    output_mode: OutputMode,
+) -> Result<(beadroll_store::Workspace, Dispatched), Failure> {
+    if command == WorkspaceCommand::Export
+        && output_mode == OutputMode::Json
+        && ns.text("output").is_none_or(OsStr::is_empty)
+    {
+        return Err(Failure::new(
+            Code::Usage,
+            "export writes Beads JSONL, one document an issue, to standard output; with --json, \
+             give -o FILE, and the answer is what was written there",
+        ));
+    }
+    let settings = if command == WorkspaceCommand::Landed {
+        settings.without_lazy_fetch()?
+    } else {
+        settings
+    };
+    let settings = with_tempdir(settings)?;
+    let mut ws = find_workspace(&settings)?;
+    // Skipping an unreadable attempt could hide a departed owner, foreign claim, or external_ref.
+    if matches!(
+        command,
+        WorkspaceCommand::Reclaim
+            | WorkspaceCommand::Duplicate
+            | WorkspaceCommand::Supersede
+            | WorkspaceCommand::Lint
+    ) || (command == WorkspaceCommand::Create && ns.flag("if_absent"))
+        || ns.text("expect_owner").is_some()
+    {
+        ws.require_readable_attempts();
+    }
+    let actor = actor(&settings, globals.actor.as_deref(), ns.spec.id)?;
+    let dispatched = dispatch(command, &Context::new(&ws, &actor, output_mode), ns)?;
+    Ok((ws, dispatched))
+}
+
 fn with_tempdir(mut settings: Settings) -> Result<Arc<Settings>, Failure> {
     let tmp = tempdir::temporary_directory(settings.git.vars(), Some(settings.cwd.as_path()))?;
     settings.git = settings.git.with_tmp(tmp);
@@ -295,8 +331,14 @@ fn actor(settings: &Settings, name: Option<&OsStr>, id: CommandId) -> Result<Act
 }
 
 fn rendered(mut reply: Reply, output: OutputMode, colors: Colors) -> Result<Printed, Failure> {
-    let text = match output {
-        OutputMode::Json => reply.json.encode()?,
+    let (text, stderr_warning) = match output {
+        OutputMode::Json => {
+            let text = reply.json.encode()?;
+            let warning = reply.json_warning.take().and_then(|warning| {
+                beadroll_core::json::write(&warning, beadroll_core::json::Format::ASCII).ok()
+            });
+            (text, warning)
+        }
         OutputMode::Human => {
             if reply.notes == commands::Notes::OnStderr && reply.lines.len() > 1 {
                 let said = reply.lines.split_off(1);
@@ -305,11 +347,12 @@ fn rendered(mut reply: Reply, output: OutputMode, colors: Colors) -> Result<Prin
                     output::Stream::Stderr,
                 );
             }
-            paint::render_all(&reply.lines, colors.stdout)
+            (paint::render_all(&reply.lines, colors.stdout), None)
         }
     };
     Ok(Printed {
         text,
+        stderr_warning,
         delivered: reply.delivered,
     })
 }
@@ -413,18 +456,43 @@ fn dispatch(
         }
         WorkspaceCommand::Create => commands::create(ctx, &create_args(ns))?,
         WorkspaceCommand::Update => commands::update(ctx, &update_args(ns)?)?,
+        WorkspaceCommand::SetState => commands::set_state(ctx, &set_state_args(ns))?,
         WorkspaceCommand::Close => {
-            commands::transition(ctx, Transition::Close, &transition_args(ns))?
+            commands::transition(ctx, Transition::Close, &transition_args(ns, None)?)?
         }
+        WorkspaceCommand::Duplicate => commands::transition(
+            ctx,
+            Transition::Close,
+            &transition_args(ns, Some(commands::LinkKind::Duplicate))?,
+        )?,
+        WorkspaceCommand::Supersede => commands::transition(
+            ctx,
+            Transition::Close,
+            &transition_args(ns, Some(commands::LinkKind::Supersede))?,
+        )?,
         WorkspaceCommand::Reopen => {
-            commands::transition(ctx, Transition::Reopen, &transition_args(ns))?
+            commands::transition(ctx, Transition::Reopen, &transition_args(ns, None)?)?
         }
         WorkspaceCommand::Delete => {
-            commands::transition(ctx, Transition::Delete, &transition_args(ns))?
+            commands::transition(ctx, Transition::Delete, &transition_args(ns, None)?)?
         }
         WorkspaceCommand::Show => commands::show(ctx, &show_args(ns))?,
         WorkspaceCommand::Context => commands::context(ctx, &context_args(ns))?,
         WorkspaceCommand::List => commands::list(ctx, &list_args(ns))?,
+        WorkspaceCommand::Count => commands::count(ctx, &list_args(ns), ns.text("by"))?,
+        WorkspaceCommand::Stale => {
+            commands::stale(ctx, ns.int("days"), ctx.ws.settings.clock.real_ns())?
+        }
+        WorkspaceCommand::Landed => commands::landed(
+            ctx,
+            ns.text("since"),
+            ns.int("limit"),
+            if ns.flag("match_short") {
+                commands::KeyMatch::IncludeShort
+            } else {
+                commands::KeyMatch::FullOnly
+            },
+        )?,
         WorkspaceCommand::Ready => commands::ready(ctx, &ready_args(ns))?,
         WorkspaceCommand::Blocked => commands::blocked(ctx, &blocked_args(ns))?,
         WorkspaceCommand::Tree => commands::tree(ctx, &tree_args(ns))?,
@@ -455,6 +523,11 @@ fn dispatch(
         WorkspaceCommand::Claim if ns.flag("next") => commands::claim_next(ctx, &claim_args(ns)?)?,
         WorkspaceCommand::Claim => commands::claim(ctx, &claim_args(ns)?)?,
         WorkspaceCommand::Takeover => commands::takeover(ctx, &ownership_args(ns)?)?,
+        WorkspaceCommand::Reclaim => commands::reclaim(
+            ctx,
+            &reclaim_args(ns)?,
+            real_seconds(&ctx.ws.settings.clock),
+        )?,
         WorkspaceCommand::Release => commands::release(ctx, &ownership_args(ns)?)?,
     };
     Ok(Dispatched {

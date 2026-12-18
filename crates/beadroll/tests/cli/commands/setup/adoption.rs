@@ -19,7 +19,7 @@ fn import_records(sandbox: &Sandbox) -> PathBuf {
 fn init_starts_nothing_when_joining_the_published_tracker_fails() {
     let sandbox = crate::sandbox();
     let (a, moved) = mirrored_tracker(&sandbox);
-    let b = crate::rust_only(&sandbox, "b");
+    let b = crate::this_build(&sandbox, "b");
     b.set_origin(&moved);
     let records = import_records(&sandbox);
     let failed = b
@@ -40,7 +40,7 @@ fn init_starts_nothing_when_joining_the_published_tracker_fails() {
 fn init_starts_nothing_when_the_adopted_tracker_vanishes() {
     let sandbox = crate::sandbox();
     let (_, moved) = mirrored_tracker(&sandbox);
-    let b = crate::rust_only(&sandbox, "b");
+    let b = crate::this_build(&sandbox, "b");
     b.set_origin(&moved);
     let gate = Gate::new(&sandbox, "adopted-fetch");
     let gone = [

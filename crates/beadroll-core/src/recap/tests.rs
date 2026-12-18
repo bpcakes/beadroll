@@ -286,3 +286,182 @@ fn placed_frontier_omits_events_waiting_for_a_missing_cause() {
     let after = unseen(complete.settled().unwrap(), Window::After(&placed));
     assert_eq!((after.events, after.frontier), (vec![b, c], vec![c]));
 }
+
+#[test]
+fn reverse_rows_give_sorted_heads_for_every_small_dependency_graph() {
+    // All DAGs on four ordered vertices, stored out of order and with non-monotone IDs.
+    for edges in 0..64 {
+        let mut ids = Vec::new();
+        let mut records = Vec::new();
+        let mut bits = edges;
+        for offset in [2, 0, 3, 1] {
+            let mut deps = Vec::new();
+            for &id in &ids {
+                if bits & 1 != 0 {
+                    deps.push(id);
+                }
+                bits >>= 1;
+            }
+            let (id, value) = event(offset, T + offset, "0000aa", &deps, "event");
+            ids.push(id);
+            records.push(value);
+        }
+        let attempts = [&records[2], &records[0], &records[3], &records[1]];
+        let journal = journal(&[], &attempts);
+        let view = journal.settled().unwrap();
+        let (ordered, pending) = causal_order(view);
+        assert!(pending.is_empty());
+        assert_eq!(ordered.len(), ids.len());
+        let heads = super::placed_frontier(view);
+        check_frontiers(&journal, &ids.into_iter().collect(), &heads);
+        let projection = crate::projection::project(journal).unwrap();
+        assert_eq!(projection.heads(), heads);
+        assert_eq!(projection.placed_heads(), heads);
+    }
+}
+
+#[test]
+fn projections_keep_separate_heads_for_pending_and_quarantined_dependents() {
+    let ([a, _, c], partial, _) = missing_cause();
+    let pending = crate::projection::project(partial).unwrap();
+    assert_eq!(pending.heads(), [c]);
+    assert_eq!(pending.placed_heads(), [a]);
+    let (a, ea) = event(1, T, "0000aa", &[], "cause");
+    let (b, eb) = event(2, T + 1, "0000bb", &[a], "one");
+    let (_, other) = event(2, T + 1, "0000bb", &[a], "another");
+    let conflict = journal(&[&ea, &eb], &[&other]);
+    assert!(conflict.quarantined().contains_key(&b));
+    let quarantined = crate::projection::project(conflict).unwrap();
+    assert_eq!(quarantined.heads(), [b]);
+    assert_eq!(quarantined.placed_heads(), [a, b]);
+}
+
+#[test]
+fn independent_events_keep_the_ready_order_and_each_has_an_empty_row() {
+    for size in [0, 1, 2, 5, 37] {
+        let records: Vec<_> = (0..size)
+            .map(|n| event(n, T + (n * 17 % 37), "0000aa", &[], "root").1)
+            .collect();
+        let entries: Vec<_> = records.iter().rev().collect();
+        let journal = journal(&entries, &[]);
+        let settled = journal.settled().unwrap();
+        let (expected, pending) = crate::order::causal_order(settled);
+        assert!(pending.is_empty());
+        assert_eq!(expected.len(), entries.len());
+        let (order, heads) = crate::order::Order::with_frontier(settled);
+        assert_eq!(heads, expected);
+        assert!(!order.loose && order.pending.is_empty());
+        assert_eq!(order.ordered.len(), entries.len());
+        for (at, id) in order.ordered.iter().zip(expected) {
+            assert_eq!(settled.events().get_index(*at).unwrap().0, &id);
+            assert!(order.causes(*at).is_empty());
+        }
+    }
+}
+
+#[test]
+fn interleaved_writers_keep_the_exact_known_dependencies_on_both_sides_of_the_slot_limit() {
+    for writers in [1, 6, 8, 9, 24] {
+        let missing = event(1000, T, "missing", &[], "unseen").0;
+        let mut heads = vec![None; writers];
+        let mut records = Vec::new();
+        for n in 0..writers * 6 {
+            let at = n % writers;
+            let own = heads[at];
+            let next = heads[(at + 1) % writers];
+            let deps = match n / writers {
+                2 => next.into_iter().collect::<Vec<_>>(),
+                4 if at == 0 => vec![missing],
+                _ => own.into_iter().collect(),
+            };
+            let (id, value) = event(
+                n as u64,
+                T + n as u64,
+                &format!("{at:08x}"),
+                &deps,
+                "change",
+            );
+            heads[at] = Some(id);
+            records.push(value);
+        }
+        let journal = journal(&records.iter().collect::<Vec<_>>(), &[]);
+        let settled = journal.settled().unwrap();
+        assert_eq!(settled.order().len(), writers);
+        let events = settled.events();
+        assert_eq!(events.len(), records.len());
+        let (order, _) = crate::order::Order::with_frontier(settled);
+        assert!(!order.pending.is_empty());
+        for (i, event) in events.values().enumerate() {
+            let expected = event
+                .deps()
+                .iter()
+                .filter_map(|dep| events.get_index_of(dep));
+            assert!(order.causes(i).iter().map(|pos| pos.index()).eq(expected));
+        }
+    }
+}
+
+#[test]
+fn quarantined_placeholders_with_empty_declared_deps_keep_settled_order_and_causes() {
+    // Unowned conflicting variants install a quarantined stand-in with empty declared deps, so
+    // only the quarantine guard prevents the independent-roots shortcut from running.
+    let (a, ea) = event(2, T + 1, "0000aa", &[], "root");
+    let (q, v1) = event(1, T, "0000bb", &[a], "first");
+    let (_, v2) = event(1, T, "0000bb", &[a], "second");
+    assert!(q < a);
+
+    let mut held = Journal::new();
+    held.add(
+        ea.clone(),
+        "0000aa",
+        "000001.jsonl",
+        JournalOrder::Sequenced,
+    );
+    held.add(v1, "0000cc", "000001.jsonl", JournalOrder::Sequenced);
+    held.add(v2, "0000dd", "000001.jsonl", JournalOrder::Sequenced);
+    held.settle();
+    let settled = held.settled().unwrap();
+    assert!(settled.quarantined().contains_key(&q));
+    assert!(settled.events().values().all(|e| e.deps().is_empty()));
+
+    let (expected, pending) = causal_order(settled);
+    assert!(pending.is_empty());
+    assert_eq!(expected, [a, q]);
+    let (order, heads) = crate::order::Order::with_frontier(settled);
+    assert!(!order.loose && order.pending.is_empty());
+    let actual: Vec<_> = order
+        .ordered
+        .iter()
+        .map(|at| *settled.events().get_index(*at).unwrap().0)
+        .collect();
+    assert_eq!(actual, expected);
+    assert_eq!(heads, [q, a]);
+    let a_at = settled.events().get_index_of(&a).unwrap();
+    let q_at = settled.events().get_index_of(&q).unwrap();
+    assert!(order.causes(a_at).is_empty());
+    assert_eq!(
+        order
+            .causes(q_at)
+            .iter()
+            .map(|pos| pos.index())
+            .collect::<Vec<_>>(),
+        [a_at]
+    );
+
+    // An agreed missing dependency behind an empty stand-in must still mark the order loose.
+    let (missing, _) = event(3, T + 2, "0000ee", &[], "unseen");
+    let (qm, m1) = event(4, T, "0000bb", &[missing], "missing one");
+    let (_, m2) = event(4, T, "0000bb", &[missing], "missing two");
+    let mut loose = Journal::new();
+    loose.add(ea, "0000aa", "000001.jsonl", JournalOrder::Sequenced);
+    loose.add(m1, "0000cc", "000001.jsonl", JournalOrder::Sequenced);
+    loose.add(m2, "0000dd", "000001.jsonl", JournalOrder::Sequenced);
+    loose.settle();
+    let settled_loose = loose.settled().unwrap();
+    assert!(settled_loose.quarantined().contains_key(&qm));
+    assert!(settled_loose.events().values().all(|e| e.deps().is_empty()));
+    let (loose_order, loose_heads) = crate::order::Order::with_frontier(settled_loose);
+    assert!(loose_order.loose);
+    assert!(loose_order.pending.is_empty());
+    assert_eq!(loose_heads, [qm, a]);
+}

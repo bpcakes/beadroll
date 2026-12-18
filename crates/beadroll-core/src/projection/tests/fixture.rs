@@ -2,13 +2,13 @@ use super::super::Record;
 use crate::journal::{Journal, JournalOrder};
 use crate::json::{Fields, Object, Value};
 
-pub(super) const HERE: &str = "0000aa01";
-pub(super) const THERE: &str = "0000bb02";
+pub(crate) const HERE: &str = "0000aa01";
+pub(crate) const THERE: &str = "0000bb02";
 
 pub(super) use crate::testing::{ordered_event as event, ordered_event_id as event_id};
-pub(super) use beadroll_test_support::events::ordered_id as id;
+pub(crate) use beadroll_test_support::events::ordered_id as id;
 
-pub(super) fn fields(title: &str) -> Object {
+pub(crate) fn fields(title: &str) -> Object {
     Fields::new()
         .with("fields", crate::testing::title(title))
         .into_object()
@@ -23,7 +23,7 @@ pub(super) fn record(value: Value, folder: &str, order: JournalOrder) -> Record 
     }
 }
 
-pub(super) fn at(
+pub(crate) fn at(
     n: u128,
     replica: &str,
     deps: &[u128],
@@ -48,6 +48,6 @@ pub(super) fn base() -> Vec<Record> {
     ]
 }
 
-pub(super) fn journal(records: &[Record]) -> Journal {
+pub(crate) fn journal(records: &[Record]) -> Journal {
     super::super::journal_of(records.iter().cloned())
 }

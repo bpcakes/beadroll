@@ -15,7 +15,7 @@ use crate::testing::{settings_in, store, workspace};
 
 const SEGMENT: &str = "events/aaaa0001/000001.jsonl";
 const ORIGIN: &str = "https://forge.example/o/a.git";
-const COUNT_WRITES: &str = "atomic-write:meta.json@always=sleep(0)";
+const COUNT_WRITES: &str = "atomic-write:meta.json=count";
 
 fn published_entries(ws: &Workspace) -> Object {
     let raw = std::fs::read(ws.dir.join(layout::META)).unwrap();

@@ -90,6 +90,25 @@ impl Invocation<'_> {
         self.source.machine.assert_pinned();
         self.env("BEAD_FAILPOINTS", spec)
     }
+
+    pub(crate) fn append_failpoint(mut self, spec: &str) -> Self {
+        let key = OsString::from("BEAD_FAILPOINTS");
+        let existing = match self.overrides.get(&key) {
+            Some(Some(value)) => Some(value.clone()),
+            Some(None) => None,
+            None => self.source.machine.extra.get(&key).cloned(),
+        };
+        let combined = match existing {
+            Some(mut current) if !current.is_empty() => {
+                current.push(";");
+                current.push(spec);
+                current
+            }
+            _ => OsString::from(spec),
+        };
+        self.overrides.insert(key, Some(combined));
+        self
+    }
 }
 
 impl SandboxInvocation<'_> {

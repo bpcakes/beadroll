@@ -37,7 +37,7 @@ fn close_omits_candidate_when_only_superseded_cause_lost_its_dependency() {
 
 #[test]
 fn close_marks_superseded_on_push_warning_and_omits_unblocked() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
+    let (sandbox, a) = crate::this_build_tracker("a");
     let b = Machine::new(&sandbox, "b");
     let taken = a.create("Taken issue");
     waiting_on(&a, "Waiter on taken", &taken);
@@ -217,7 +217,7 @@ fn mixed_close_preserves_feedback_for_surviving_issue_when_sibling_status_is_dis
 
 #[test]
 fn close_detects_superseded_after_sibling_worktree_merge_and_unexchanged_push() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
+    let (sandbox, a) = crate::this_build_tracker("a");
     let b = Machine::new(&sandbox, "b");
     let key = a.create("Shared close race");
     peer_takes_over(&a, &b, &key);
@@ -240,7 +240,7 @@ fn close_detects_superseded_after_sibling_worktree_merge_and_unexchanged_push() 
 
 #[test]
 fn unclaimed_close_reports_status_conflict_after_sibling_sync_and_unexchanged_push() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
+    let (sandbox, a) = crate::this_build_tracker("a");
     let b = Machine::new(&sandbox, "b");
     let key = a.create("Unclaimed conflict race");
     b.expect_json(["sync"]);

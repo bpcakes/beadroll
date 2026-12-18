@@ -1,8 +1,8 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{Run, Sandbox, executable, json, parse_json};
+use beadroll_test_support::{Run, Sandbox, executable, json, parse_json, prepend_path};
 
 fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
@@ -47,19 +47,13 @@ fn nested_info(sandbox: &Sandbox, root: &Path, path: &OsStr) -> Run {
     )
 }
 
-fn path_with(dir: &Path) -> OsString {
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
-    let dirs = std::iter::once(dir.to_owned()).chain(std::env::split_paths(&inherited));
-    std::env::join_paths(dirs).unwrap()
-}
-
 #[test]
 fn nearest_harness_mocked_process_tree() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("identity-nearest");
     let fake = root.join("bin");
     std::fs::create_dir_all(&fake).unwrap();
-    let path = path_with(&fake);
+    let path = prepend_path(&fake);
     for (proc, want) in [
         ("/opt/bin/claude --worker", "claude"),
         ("/opt/bin/codex --worker", "codex"),
@@ -112,7 +106,7 @@ fn agy_at_pid_1_of_its_sandbox_is_the_nearest_harness() {
         "#!/bin/sh\ncase \"$4\" in\n1) printf '%s\\n' '0 /opt/bin/agy' ;;\n\
          *) printf '%s\\n' '1 /bin/bash -c bead' ;;\nesac\n",
     );
-    let p = nested_info(&sandbox, &root, &path_with(&fake));
+    let p = nested_info(&sandbox, &root, &prepend_path(&fake));
     assert_eq!(
         p.assert_json()["actor"],
         json!({"agent": "antigravity", "thread": "antigravity"})

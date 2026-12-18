@@ -19,7 +19,7 @@ use beadroll_git::normalize_remote;
 use crate::discover::anchored;
 use crate::error::Error;
 use crate::fs::{Unreadable, read_json_keyed, write_atomic_keyed};
-use crate::journal::paths::UnrelatedFiles;
+use crate::journal::{AttemptReads, paths::UnrelatedFiles};
 use crate::listing::Claims;
 use crate::memo::FileKey;
 use crate::settings::{Clock, Settings, normalize_path};
@@ -100,6 +100,7 @@ pub struct Workspace {
     pub events_dir: PathBuf,
     pub settings: Arc<Settings>,
     pub(crate) kind: WorkspaceKind,
+    pub(crate) attempt_reads: AttemptReads,
     holding: Cell<LockState>,
     command: Cell<CommandState>,
     pub(crate) claims: RefCell<Claims>,
@@ -154,12 +155,17 @@ impl Workspace {
             dir,
             settings,
             kind: WorkspaceKind::Tracker,
+            attempt_reads: AttemptReads::Lenient,
             holding: Cell::new(LockState::Unlocked),
             command: Cell::new(CommandState::NEW),
             claims: RefCell::new(Claims::default()),
             unrelated_segments: RefCell::new(UnrelatedFiles::default()),
             meta_read: RefCell::new(None),
         })
+    }
+
+    pub fn require_readable_attempts(&mut self) {
+        self.attempt_reads = AttemptReads::Strict;
     }
 
     pub(crate) fn holding(&self) -> bool {

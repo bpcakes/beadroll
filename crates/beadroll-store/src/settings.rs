@@ -9,7 +9,7 @@ use beadroll_core::text::{parse_float, parse_integer, repr_str};
 use beadroll_git::{Checkout, Env, Fact, Output, REPO_LOCATION_ENV};
 
 use crate::error::Error;
-use crate::failpoint::{CrashHooks, Failpoints, Fired};
+use crate::failpoint::{Failpoints, Fired};
 
 pub const ROTATE_BYTES: i128 = 256 * 1024;
 const NET_TIMEOUT: Duration = Duration::from_secs(45);
@@ -75,6 +75,7 @@ pub struct Settings {
     pub build: Option<String>,
     pub os_login: Option<String>,
     os_login_lookup: Option<fn() -> Option<String>>,
+    pub prepare_workers: usize,
 }
 
 impl Settings {
@@ -112,10 +113,6 @@ impl Settings {
             get("BEAD_HOME").map(|value| (value.clone(), expand_user(value, &user_home, home_of)));
         let failpoints = Arc::new(Failpoints::from_env(
             get("BEAD_FAILPOINTS").map(OsString::as_os_str),
-            CrashHooks {
-                before_push: get("BEAD_TEST_CRASH_BEFORE_PUSH").is_some(),
-                after_push: get("BEAD_TEST_CRASH_AFTER_PUSH").is_some(),
-            },
         )?);
         Ok(Settings {
             bead_home,
@@ -132,6 +129,7 @@ impl Settings {
             build: None,
             os_login: None,
             os_login_lookup: None,
+            prepare_workers: 0,
         })
     }
 
@@ -218,11 +216,17 @@ impl Settings {
             build: self.build.clone(),
             os_login: self.os_login.clone(),
             os_login_lookup: self.os_login_lookup,
+            prepare_workers: self.prepare_workers,
         })
     }
 
     pub fn var(&self, name: &str) -> Option<&OsStr> {
         self.git.var(name).filter(|value| !value.is_empty())
+    }
+
+    pub fn without_lazy_fetch(mut self) -> Result<Settings, beadroll_git::Error> {
+        self.git = self.git_without_lazy_fetch()?;
+        Ok(self)
     }
 
     pub(crate) fn git_without_lazy_fetch(&self) -> Result<Env, beadroll_git::Error> {

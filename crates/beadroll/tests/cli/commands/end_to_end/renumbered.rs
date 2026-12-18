@@ -4,12 +4,12 @@ use super::{TwoMachines, first_child, offline_child, settle, sync_renames, two_m
 use crate::commands::fixtures::missing_key_with_details;
 
 fn two_machines() -> (Sandbox, TwoMachines) {
-    two_machines_with(crate::rust_only)
+    two_machines_with(crate::this_build)
 }
 
 fn three_machines() -> (Sandbox, TwoMachines, Machine) {
     let (sandbox, pair) = two_machines();
-    let c = crate::rust_only(&sandbox, "c").synced();
+    let c = crate::this_build(&sandbox, "c").synced();
     (sandbox, pair, c)
 }
 
@@ -117,7 +117,7 @@ fn a_child_follows_the_parent_its_writer_meant_among_renames() {
 #[test]
 fn a_child_does_not_follow_a_rename_its_writer_saw_made() {
     let (sandbox, TwoMachines { a, b, x, .. }) = two_machines();
-    let [c, d] = ["c", "d"].map(|name| crate::rust_only(&sandbox, name));
+    let [c, d] = ["c", "d"].map(|name| crate::this_build(&sandbox, name));
     let titled = |machine: &Machine, title: &str| keys(machine)[title].clone();
     a.bead(["create", "A", "--parent", &x]);
     let on_b = offline_child(&b, "B", &x);
@@ -173,7 +173,7 @@ fn a_child_follows_a_parent_renamed_twice() {
 #[test]
 fn a_grandchild_follows_its_own_subtree_among_renames_of_its_key() {
     let (sandbox, TwoMachines { a: b, b: c, x, .. }) = two_machines();
-    let d = crate::rust_only(&sandbox, "d").synced();
+    let d = crate::this_build(&sandbox, "d").synced();
     offline_child(&b, "H0", &x);
     offline_child(&c, "H1", &x);
     c.sync();
@@ -220,7 +220,7 @@ fn a_sync_reports_a_key_renamed_again() {
 #[test]
 fn a_sync_reports_a_key_held_again() {
     let (sandbox, TwoMachines { a, b, x, .. }) = two_machines();
-    let [c, d] = ["c", "d"].map(|name| crate::rust_only(&sandbox, name));
+    let [c, d] = ["c", "d"].map(|name| crate::this_build(&sandbox, name));
     sync_in_order(&[&c, &d]);
     stage_rename(&a, &b, &c, &x);
     d.sync();
@@ -248,7 +248,7 @@ fn a_sync_reports_a_key_held_again() {
 
 #[test]
 fn a_childs_create_names_its_parent_among_its_causes() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     let parent = a.create("P");
     let q_key = a.create("Q");
     offline_child(&a, "C", &parent);
@@ -282,7 +282,7 @@ fn a_child_follows_its_parent_after_a_peer_relays_it() {
     let relay = sandbox.bare("relay.git");
     let relay = relay.to_str().unwrap();
     older.bead(["sync", "--remote", relay]);
-    let c = crate::rust_only(&sandbox, "c");
+    let c = crate::this_build(&sandbox, "c");
     c.bead(["sync", "--remote", relay]);
     let fresh = keys(&c);
     let shown = assert_parent(&c, &fresh["C"], &fresh["P"]);

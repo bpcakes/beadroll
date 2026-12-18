@@ -22,8 +22,8 @@ fn append_after_last(path: &std::path::Path, event: Event) {
 
 #[test]
 fn diff_sync_surfaces_transport_error_for_missing_epic_and_uninitialized_clone() {
-    let (sandbox, a) = crate::rust_only_tracker("a");
-    let b = crate::rust_only(&sandbox, "b");
+    let (sandbox, a) = crate::this_build_tracker("a");
+    let b = crate::this_build(&sandbox, "b");
     a.create("Shared");
     sync_in_order(&[&a, &b]);
 
@@ -32,7 +32,7 @@ fn diff_sync_surfaces_transport_error_for_missing_epic_and_uninitialized_clone()
 
     assert_retryable_diff(&a, &["--epic", &peer_uid, "--by-uid"]);
 
-    let fresh = crate::rust_only(&sandbox, "fresh");
+    let fresh = crate::this_build(&sandbox, "fresh");
     assert_retryable_diff(&fresh, &[]);
 }
 
@@ -107,7 +107,7 @@ fn ignored_delta(machine: &Machine, cursor: &str, prefix: &str) -> Json {
 
 #[test]
 fn diff_and_verbose_log_flag_ignored_additive_format1_updates() {
-    let (_sandbox, a) = crate::rust_only_tracker("a");
+    let (_sandbox, a) = crate::this_build_tracker("a");
     let key = a.create("Original title");
     let cursor = prime_cursor(&a);
 

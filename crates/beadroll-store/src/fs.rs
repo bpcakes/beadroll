@@ -289,6 +289,21 @@ pub fn read(path: &Path) -> Result<Vec<u8>, IoError> {
 pub(crate) fn read_keyed(path: &Path) -> io::Result<(Vec<u8>, Option<FileKey>)> {
     let file = File::open(path)?;
     let meta = file.metadata()?;
+    read_file(file, meta)
+}
+
+pub(crate) fn read_ahead(path: &Path, limit: u64) -> Option<(Vec<u8>, Option<FileKey>)> {
+    use rustix::fs::{Mode, OFlags, open};
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW;
+    let file = File::from(open(path, flags, Mode::empty()).ok()?);
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > limit {
+        return None;
+    }
+    read_file(file, meta).ok()
+}
+
+fn read_file(file: File, meta: std::fs::Metadata) -> io::Result<(Vec<u8>, Option<FileKey>)> {
     let data = read_up_to(file, meta.len())?;
     let key = FileKey::of_meta(&meta).map(|key| key.up_to(data.len() as u64));
     Ok((data, key))

@@ -259,9 +259,8 @@ const WORKSPACE_MISMATCH: CodeSpec = input_and_env(
 const EXPECTATION_MISMATCH: CodeSpec = input_and_env(
     Code::ExpectationMismatch,
     8,
-    "the remote or ref is not the one --expect-remote or --expect-ref named; nothing was exchanged",
-    "read the tracker again with `bead info` or `bead snapshot` and verify the expected remote or \
-     ref",
+    "the confirmed owner, coordination remote or ref differs from the expected value",
+    "verify the owner with `bead claims` or the remote and ref with `bead info` or `bead snapshot`",
 );
 const GIT_ERROR: CodeSpec = input_and_env(
     Code::GitError,

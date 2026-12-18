@@ -157,10 +157,10 @@ fn retry_order_comes_from_the_events_that_cover_all_the_issues() {
             .collect::<Vec<_>>();
         recognized_targets(&st, events, &targets, AnswerPolicy::Update(&[]), no_past)
     };
-    let both = [claim_a, claim_b, set_b, set_a];
+    let both = [claim_a.clone(), claim_b.clone(), set_b.clone(), set_a];
     assert_eq!(retry(&both, &[5, 5, 4]).unwrap(), [uid(5), uid(5), uid(4)]);
     assert_eq!(retry(&both, &[4, 5]).unwrap_err().code, Code::Unresolved);
-    let claimed = [claim_a, claim_b, set_b];
+    let claimed = [claim_a.clone(), claim_b, set_b.clone()];
     assert_eq!(retry(&claimed, &[5, 4]).unwrap_err().code, Code::Unresolved);
     let split = [claim_a, set_b];
     assert_eq!(retry(&split, &[5, 4]).unwrap(), [uid(5), uid(4)]);

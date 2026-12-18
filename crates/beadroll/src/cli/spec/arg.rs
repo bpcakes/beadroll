@@ -1,3 +1,5 @@
+use super::command::Required;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Nargs {
     Zero,
@@ -58,7 +60,7 @@ pub(crate) struct ArgSpec {
     pub(crate) conflicts_with: &'static [&'static str],
     pub(crate) requires: Option<&'static str>,
     pub(crate) scope_with: Option<&'static str>,
-    pub(crate) required: bool,
+    pub(crate) required: Required,
     pub(crate) hyphen_values: HyphenValues,
     pub(crate) role: ArgRole,
 }
@@ -78,7 +80,7 @@ pub(crate) const fn opt(flags: &'static [&'static str], dest: &'static str) -> A
         conflicts_with: &[],
         requires: None,
         scope_with: None,
-        required: false,
+        required: Required::No,
         hyphen_values: HyphenValues::Allow,
         role: ArgRole::Semantic(Signed::Always),
     }
@@ -187,7 +189,12 @@ impl ArgSpec {
     }
 
     pub(crate) const fn required(mut self) -> ArgSpec {
-        self.required = true;
+        self.required = Required::ByCommand;
+        self
+    }
+
+    pub(crate) const fn required_by_parser(mut self) -> ArgSpec {
+        self.required = Required::ByParser;
         self
     }
 
@@ -201,7 +208,7 @@ impl ArgSpec {
         self
     }
 
-    pub(crate) const fn reject_hyphen_values(mut self) -> ArgSpec {
+    pub(crate) const fn no_hyphen_values(mut self) -> ArgSpec {
         self.hyphen_values = HyphenValues::Reject;
         self
     }
@@ -211,7 +218,7 @@ impl ArgSpec {
     }
 
     pub(crate) const fn is_required(&self) -> bool {
-        self.required
+        !matches!(self.required, Required::No)
             || (self.is_positional()
                 && self.exclusive_group.is_none()
                 && matches!(self.nargs, Nargs::One | Nargs::OneOrMore))

@@ -2,55 +2,19 @@ use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 use std::sync::{Arc, Mutex};
+
+use beadroll_test_support::{git_command, local_transport_env};
 
 use super::stripped_url;
 
-fn git_env(root: &Path, more: &[(&str, &str)]) -> Vec<(String, String)> {
-    let home = root.join("git-home");
-    std::fs::create_dir_all(&home).unwrap();
-    let config = home.join("gitconfig");
-    std::fs::write(&config, "").unwrap();
-    let mut env: Vec<(String, String)> = std::env::vars()
-        .filter(|(k, _)| {
-            !k.starts_with("GIT_")
-                && ![
-                    "http_proxy",
-                    "https_proxy",
-                    "all_proxy",
-                    "no_proxy",
-                    "ssh_askpass",
-                ]
-                .contains(&k.to_lowercase().as_str())
-        })
-        .collect();
-    let home = home.display().to_string();
-    let config = config.display().to_string();
-    for (k, v) in [
-        ("HOME", home.as_str()),
-        ("XDG_CONFIG_HOME", home.as_str()),
-        ("GIT_CONFIG_GLOBAL", config.as_str()),
-        ("GIT_CONFIG_NOSYSTEM", "1"),
-        ("GIT_TERMINAL_PROMPT", "0"),
-        ("NO_PROXY", "*"),
-        ("no_proxy", "*"),
-    ]
-    .iter()
-    .chain(more)
-    {
-        env.retain(|(name, _)| name != k);
-        env.push(((*k).to_owned(), (*v).to_owned()));
-    }
-    env
-}
-
 fn ls_remote(root: &Path, url: &str, more: &[(&str, &str)]) -> Output {
-    Command::new("git")
+    git_command()
         .args(["ls-remote", url])
         .current_dir(root)
         .env_clear()
-        .envs(git_env(root, more))
+        .envs(local_transport_env(root, more))
         .output()
         .unwrap()
 }
@@ -198,11 +162,11 @@ fn git_confirmed_password_shapes_are_dropped() {
 }
 
 fn git_version(root: &Path) -> (u32, u32) {
-    let said = Command::new("git")
+    let said = git_command()
         .arg("--version")
         .current_dir(root)
         .env_clear()
-        .envs(git_env(root, &[]))
+        .envs(local_transport_env(root, &[]))
         .output()
         .unwrap();
     let said = String::from_utf8(said.stdout).unwrap();
@@ -215,10 +179,10 @@ fn git_version(root: &Path) -> (u32, u32) {
 }
 
 fn known_unsent<'s>(root: &Path, shapes: &[(&'s str, &str)]) -> Vec<&'s str> {
-    let exec_path = Command::new("git")
+    let exec_path = git_command()
         .arg("--exec-path")
         .env_clear()
-        .envs(git_env(root, &[]))
+        .envs(local_transport_env(root, &[]))
         .output()
         .unwrap();
     let exec_path = PathBuf::from(String::from_utf8(exec_path.stdout).unwrap().trim());

@@ -88,8 +88,8 @@ impl SweepEnv {
         let remote = make_bare_remote(&root, "sweep-board.git", ObjectFormat::Sha1);
         let remote_str = path_text(&remote);
 
-        let a = crate::rust_only(sandbox, &format!("{name}-a"));
-        let b = crate::rust_only(sandbox, &format!("{name}-b"));
+        let a = crate::this_build(sandbox, &format!("{name}-a"));
+        let b = crate::this_build(sandbox, &format!("{name}-b"));
 
         let init = a
             .cmd([

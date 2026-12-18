@@ -11,7 +11,7 @@ use super::{
 
 #[test]
 fn sync_checks_the_git_config_count_before_discovering_the_workspace() {
-    let (sandbox, a) = crate::fresh_rust_machine("a");
+    let (sandbox, a) = crate::fresh_this_build_machine("a");
     a.expect_json(["init", "--prefix", "ex"]);
     let before = sandbox.remote_journal().expect("init published");
     let other = clone_mirror(&sandbox, "mirror.git");
@@ -37,7 +37,7 @@ fn sync_checks_the_git_config_count_before_discovering_the_workspace() {
         .run_json();
     synced.assert_ok();
     assert_eq!(sandbox.remote_journal(), Some(before));
-    let reader = crate::rust_only(&sandbox, "reader");
+    let reader = crate::this_build(&sandbox, "reader");
     reader.set_origin(&other);
     reader.expect_json(["sync"]);
     assert_eq!(titles(&reader), ["waiting to publish"]);

@@ -328,8 +328,8 @@ fn setup_rejoined_collision(sandbox: &beadroll_test_support::Sandbox) -> Collisi
     let remote = make_bare_remote(&root, "rekey-board.git", ObjectFormat::Sha1);
     let remote_str = path_text(&remote);
 
-    let a = crate::rust_only(sandbox, "rk-a");
-    let b = crate::rust_only(sandbox, "rk-b");
+    let a = crate::this_build(sandbox, "rk-a");
+    let b = crate::this_build(sandbox, "rk-b");
 
     let init_a = a
         .cmd([

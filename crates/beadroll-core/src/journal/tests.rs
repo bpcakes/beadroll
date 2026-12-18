@@ -1,4 +1,8 @@
+mod admission;
+mod prepared;
+
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use super::*;
 use crate::journal::JournalOrder;
@@ -27,6 +31,17 @@ fn problems(journal: &Journal) -> Vec<(String, String)> {
     (journal.invalid.iter())
         .map(|p| (p.origin.clone(), p.problem.clone()))
         .collect()
+}
+
+fn same_journal(a: &Journal, b: &Journal) {
+    assert_eq!(a.counter, b.counter);
+    assert_eq!(a.raw, b.raw);
+    assert_eq!(a.settled, b.settled);
+    assert!(a.events.iter().eq(b.events.iter()));
+    assert!(a.order.iter().eq(b.order.iter()));
+    assert_eq!(a.unplaced, b.unplaced);
+    assert_eq!(a.invalid, b.invalid);
+    assert!(a.quarantined.iter().eq(b.quarantined.iter()));
 }
 
 fn both_ways(records: &[Record]) -> Parts {
@@ -453,34 +468,4 @@ fn settled_problems_and_causal_past_keep_typed_event_ids_and_targets() {
     );
     past.add_segment(valid_child.as_bytes(), "a", "child copy");
     assert_eq!(past.settled_view().invalid(), [report, later, derived]);
-}
-
-#[test]
-fn same_origin_attempt_and_sequenced_records_keep_distinct_journal_orders() {
-    let value = |n: u64, op: &str| parse(line(n, op, None, "{}").as_bytes()).unwrap().value;
-    let mut journal = Journal::new();
-    journal.add(
-        value(1, "init"),
-        "a",
-        "shared-origin",
-        JournalOrder::Sequenced,
-    );
-    journal.add(
-        value(2, "claim"),
-        "a",
-        "shared-origin",
-        JournalOrder::Attempt,
-    );
-    journal.add(
-        value(3, "comment"),
-        "a",
-        "shared-origin",
-        JournalOrder::Sequenced,
-    );
-    let settled = journal.settled_view();
-    assert_eq!(settled.events().len(), 3);
-    assert_eq!(
-        settled.order().get("a").map(Vec::as_slice),
-        Some(&[eid(1), eid(3)][..])
-    );
 }

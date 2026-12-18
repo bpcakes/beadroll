@@ -13,8 +13,8 @@ struct SetUp {
 fn set_up() -> SetUp {
     let sandbox = crate::sandbox();
     let (a, b) = (
-        crate::rust_only(&sandbox, "a"),
-        crate::rust_only(&sandbox, "b"),
+        crate::this_build(&sandbox, "a"),
+        crate::this_build(&sandbox, "b"),
     );
     a.bead(["init", "--prefix", "gc"]);
     let key = a.create("work");

@@ -25,6 +25,7 @@ pub(super) fn settings() -> Result<Settings, Failure> {
         Settings::from_process(vars, cwd, user_home, std::env::temp_dir(), &home_of)?
             .with_os_login_lookup(uid_login);
     settings.build = build();
+    settings.prepare_workers = prepare_workers();
     Ok(settings)
 }
 
@@ -34,6 +35,10 @@ pub(super) fn uid_login() -> Option<String> {
         .flatten()
         .map(|user| user.name)
         .filter(|name| !name.is_empty())
+}
+
+fn prepare_workers() -> usize {
+    std::thread::available_parallelism().map_or(0, |cpus| cpus.get().saturating_sub(1))
 }
 
 fn build() -> Option<String> {

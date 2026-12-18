@@ -65,7 +65,7 @@ fn broken_fetch_ref(machine: &Machine) -> PathBuf {
 
 #[test]
 fn a_fetch_that_loses_to_another_fetch_tries_again() {
-    let (sandbox, a) = crate::rust_only_tracker("again");
+    let (sandbox, a) = crate::this_build_tracker("again");
     let other = broken_fetch_ref(&a);
     let gate = Gate::new(&sandbox, "fetch-again");
     let (synced, removed) = gate.run_at("fetch.retry", a.cmd(["sync", "--json"]), || {
@@ -77,7 +77,7 @@ fn a_fetch_that_loses_to_another_fetch_tries_again() {
 
 #[test]
 fn a_fetch_that_keeps_losing_gives_up_after_five_attempts() {
-    let (_sandbox, a) = crate::rust_only_tracker("gives-up");
+    let (_sandbox, a) = crate::this_build_tracker("gives-up");
     broken_fetch_ref(&a);
     let waited = |nth: u32| {
         let failpoints = format!("fetch.retry@nth({nth})=exit(7)");

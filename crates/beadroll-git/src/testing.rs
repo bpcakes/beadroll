@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -10,9 +9,7 @@ use crate::runner::Env;
 pub(crate) const IDENTITY: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
 
 pub(crate) fn clean_env(dir: Option<&Path>, home: &Path, extra: &[(&str, &OsString)]) -> Env {
-    let mut vars: BTreeMap<OsString, OsString> = std::env::vars_os()
-        .filter(|(name, _)| !name.as_encoded_bytes().starts_with(b"GIT_"))
-        .collect();
+    let mut vars = beadroll_test_support::scrubbed_env();
     vars.insert("HOME".into(), home.as_os_str().to_owned());
     vars.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
     vars.insert("GIT_CONFIG_GLOBAL".into(), home.join(".gitconfig").into());

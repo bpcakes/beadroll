@@ -143,7 +143,7 @@ fn rewritten_foreign_file_preserves_local_backup_and_published_bytes() {
 
 #[test]
 fn a_file_forked_twice_keeps_both_copies_whatever_the_event_clock() {
-    let s = pair(crate::rust_only);
+    let s = pair(crate::this_build);
     let file = ForeignFile::segment(&s);
     let pinned = "clock@always=at(1800000000000000000)";
     for n in 1..=2 {

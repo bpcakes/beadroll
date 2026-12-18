@@ -81,7 +81,7 @@ fn comment_within(machine: &Machine, key: &str, text: &str) -> Result<(), String
 
 #[test]
 fn writes_in_a_row_leave_the_projection_until_the_records_after_it_are_many() {
-    let (_sandbox, a) = crate::fresh_rust_machine("deferred-row");
+    let (_sandbox, a) = crate::fresh_this_build_machine("deferred-row");
     let keys = imported(&a, 300);
     let mut stored = std::fs::read(projection(&a)).unwrap();
     let mut made = journal_bytes(&a);
@@ -116,7 +116,7 @@ fn writes_in_a_row_leave_the_projection_until_the_records_after_it_are_many() {
 
 #[test]
 fn a_write_killed_between_its_steps_leaves_the_projection_it_found() {
-    let (_sandbox, a) = crate::fresh_rust_machine("deferred-killed");
+    let (_sandbox, a) = crate::fresh_this_build_machine("deferred-killed");
     let keys = imported(&a, 300);
     for long in [false, true] {
         for failpoints in [
@@ -180,7 +180,7 @@ fn a_write_killed_between_its_steps_leaves_the_projection_it_found() {
 
 #[test]
 fn writes_while_a_read_writes_the_projection_back_are_taken_in_by_the_next_read() {
-    let (sandbox, a) = crate::fresh_rust_machine("deferred-race");
+    let (sandbox, a) = crate::fresh_this_build_machine("deferred-race");
     let keys = imported(&a, 300);
     comment(&a, &keys[0], "before the read");
     let stored = std::fs::read(projection(&a)).unwrap();
@@ -214,8 +214,8 @@ fn writes_while_a_read_writes_the_projection_back_are_taken_in_by_the_next_read(
 #[test]
 fn a_merge_extends_the_projection_only_while_concurrent_with_writes_left_after_it() {
     for written_back in [false, true] {
-        let (sandbox, mut a) = crate::fresh_rust_machine("a");
-        let b = crate::rust_only(&sandbox, "b");
+        let (sandbox, mut a) = crate::fresh_this_build_machine("a");
+        let b = crate::this_build(&sandbox, "b");
         let keys = imported(&a, 300);
         a.extra.insert("BEAD_ROTATE_BYTES".into(), "1".into());
         for n in 0..SEGMENTS {

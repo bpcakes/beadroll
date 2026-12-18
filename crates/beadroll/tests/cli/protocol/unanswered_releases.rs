@@ -33,7 +33,7 @@ enum FirstPush {
 }
 
 fn check_timeout(first: FirstPush, expected: &[&str]) {
-    let PublishedPair { sandbox, a, b, key } = claimed_target("timeout", crate::rust_only);
+    let PublishedPair { sandbox, a, b, key } = claimed_target("timeout", crate::this_build);
     let held = sandbox.hold_first_push();
     let before = remote_kinds(&sandbox).len();
     let between = Gate::new(&sandbox, "timeout-between-rounds");

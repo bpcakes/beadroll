@@ -5,27 +5,6 @@ use beadroll_test_support::{Machine, Run, Sandbox, code, git, parse_json, skippe
 
 use crate::fixtures::confirmed_attempts;
 
-fn splitlines(bytes: &[u8]) -> Vec<&[u8]> {
-    let mut lines = Vec::new();
-    let (mut start, mut at) = (0, 0);
-    while at < bytes.len() {
-        let end = match (bytes[at], bytes.get(at + 1)) {
-            (b'\r', Some(b'\n')) => at + 2,
-            (b'\n' | b'\r', _) => at + 1,
-            _ => {
-                at += 1;
-                continue;
-            }
-        };
-        lines.push(&bytes[start..at]);
-        (start, at) = (end, end);
-    }
-    if start < bytes.len() {
-        lines.push(&bytes[start..]);
-    }
-    lines
-}
-
 fn journal_commits(sandbox: &Sandbox) -> u64 {
     let origin = sandbox.origin().to_str().unwrap();
     let count = git(
@@ -73,14 +52,16 @@ fn non_event_json_makes_the_whole_attempt_inert() {
         "kept",
     ]);
     reader.sync();
-    let attempt = confirmed_attempts(&reader)
+    let (attempt, records) = confirmed_attempts(&reader)
         .into_iter()
-        .find(|path| splitlines(&std::fs::read(path).unwrap()).len() >= 2)
+        .map(|path| {
+            let records = std::fs::read_to_string(&path).unwrap();
+            (path, records)
+        })
+        .find(|(_, records)| records.lines().nth(1).is_some())
         .expect("an attempt of two lines or more");
-    let bytes = std::fs::read(&attempt).unwrap();
-    let mut tampered = splitlines(&bytes)[0].to_vec();
-    tampered.extend_from_slice(b"\nnull\n");
-    std::fs::write(&attempt, tampered).unwrap();
+    let first = records.lines().next().unwrap();
+    std::fs::write(&attempt, format!("{first}\nnull\n")).unwrap();
     let shown = reader.show(&key);
     assert!(shown.get("claim").is_none(), "{shown:?}");
     assert_eq!(shown["title"].as_str(), Some("attempt"));

@@ -4,10 +4,10 @@ use std::fs::{File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use beadroll_test_support::{
-    Drained, Machine, Run, drain, exited_within, shell_quoted, uncoloured,
+    Drained, Machine, Run, drain, exited_within, scrubbed_env, shell_quoted, uncoloured, within,
 };
 use rustix::process::{Pid, Signal, kill_process};
 
@@ -37,7 +37,7 @@ impl Terminal {
             staged = shell_quoted(staged),
             ready = shell_quoted(ready),
         );
-        let env: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
+        let env = scrubbed_env();
         let mut child = script(&line, &env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -52,20 +52,23 @@ impl Terminal {
             holder: None,
             slave: PathBuf::new(),
         };
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !ready.exists() {
-            let ended = terminal.script.try_wait().expect("script's status");
-            if ended.is_some() || Instant::now() >= deadline {
-                let errors = terminal.errors.take().expect("script's errors");
-                let errors = errors
-                    .recv_timeout(Duration::from_secs(5))
-                    .unwrap_or_default();
-                panic!(
-                    "script gave no terminal ({ended:?}): {}",
-                    String::from_utf8_lossy(&errors)
-                );
+        let mut ended = None;
+        let signalled = within(Duration::from_secs(30), || {
+            if ready.exists() {
+                return true;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            ended = terminal.script.try_wait().expect("script's status");
+            ended.is_some()
+        });
+        if !signalled || ended.is_some() {
+            let errors = terminal.errors.take().expect("script's errors");
+            let errors = errors
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap_or_default();
+            panic!(
+                "script gave no terminal ({ended:?}): {}",
+                String::from_utf8_lossy(&errors)
+            );
         }
         let named = std::fs::read_to_string(ready).expect("the placeholder's note");
         let (pid, slave) = named.trim().split_once(' ').expect("a pid and a terminal");

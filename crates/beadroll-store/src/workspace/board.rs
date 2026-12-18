@@ -8,7 +8,7 @@ use beadroll_core::text::repr_str;
 
 use super::{CommandState, LockState, Workspace, WorkspaceKind};
 use crate::error::Error;
-use crate::journal::paths::UnrelatedFiles;
+use crate::journal::{AttemptReads, paths::UnrelatedFiles};
 use crate::layout;
 use crate::listing::Claims;
 use crate::settings::Settings;
@@ -52,6 +52,7 @@ impl Workspace {
             dir: store_dir,
             settings,
             kind: WorkspaceKind::Board,
+            attempt_reads: AttemptReads::Lenient,
             holding: Cell::new(LockState::Unlocked),
             command: Cell::new(CommandState::NEW),
             claims: RefCell::new(Claims::default()),

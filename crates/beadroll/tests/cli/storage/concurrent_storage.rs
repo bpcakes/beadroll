@@ -59,7 +59,7 @@ fn identity_temporaries(home: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn refused_claiming_update_leaves_the_journal_untouched_under_a_reader() {
-    let PublishedPair { sandbox, a, b, key } = pair(crate::rust_only);
+    let PublishedPair { sandbox, a, b, key } = pair(crate::this_build);
     let (publish, read) = (Gate::new(&sandbox, "publish"), Gate::new(&sandbox, "read"));
     let journal_before = journal(&a);
     let update = [
@@ -113,7 +113,7 @@ fn refused_claiming_update_leaves_the_journal_untouched_under_a_reader() {
 
 #[test]
 fn reader_never_confirms_a_claim_whose_push_was_rejected() {
-    let PublishedPair { sandbox, a, b, key } = pair(crate::rust_only);
+    let PublishedPair { sandbox, a, b, key } = pair(crate::this_build);
     let (publish, read) = (Gate::new(&sandbox, "claim"), Gate::new(&sandbox, "view"));
     let claiming = a.cmd(["claim", &key, "--json"]);
     let claimer = pause_at(claiming, &publish, "publish.before");
@@ -138,8 +138,8 @@ fn reader_never_confirms_a_claim_whose_push_was_rejected() {
 #[test]
 fn machine_identity_first_use_is_atomic_across_workspaces() {
     let sandbox = crate::sandbox();
-    let _ = set_up(&sandbox, crate::rust_only);
-    let fresh = crate::rust_only(&sandbox, "identity-fresh");
+    let _ = set_up(&sandbox, crate::this_build);
+    let fresh = crate::this_build(&sandbox, "identity-fresh");
     let gate = Gate::new(&sandbox, "identity");
     let init = |workspace: &str| {
         let init = fresh.cmd(["init", "--offline", "--json"]);
@@ -184,8 +184,8 @@ fn machine_identity_first_use_is_atomic_across_workspaces() {
 #[test]
 fn machine_identity_can_recover_from_first_use_crash() {
     let sandbox = crate::sandbox();
-    let _ = set_up(&sandbox, crate::rust_only);
-    let fresh = crate::rust_only(&sandbox, "identity-killed");
+    let _ = set_up(&sandbox, crate::this_build);
+    let fresh = crate::this_build(&sandbox, "identity-killed");
     let gate = Gate::new(&sandbox, "identity-killed");
     let init = || {
         let init = fresh.cmd(["init", "--offline", "--json"]);

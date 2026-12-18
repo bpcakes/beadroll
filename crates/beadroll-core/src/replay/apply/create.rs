@@ -25,24 +25,8 @@ pub(super) fn create(
     let follows = (create.parent)
         .filter(|parent| !create.imported && event.trace.deps().contains(parent))
         .and_then(|parent| followed(st, parent, &create.key));
-    let taken = match &follows {
-        Some(key) => st.claims_key(key),
-        None => st.by_key.contains_key(&create.key),
-    };
-    let mut key = follows.unwrap_or_else(|| create.key.clone());
-    if taken {
-        key = st.free_key(&key, eid)?;
-    }
-    if key != create.key {
-        st.renames.push(Rename {
-            from: create.key.clone(),
-            to: key.clone(),
-            replica: event.trace.replica().to_owned(),
-            uid: eid,
-        });
-    }
+    let key = reserve_with(st, eid, event.trace, create, follows)?;
     let mut issue = new_issue(event, create, key.clone(), who, when);
-    st.by_key.insert(key.clone(), eid);
     for dep in issue.dangling.take_all() {
         let target = st
             .by_key
@@ -67,6 +51,52 @@ pub(super) fn create(
     Ok(())
 }
 
+// The parallel scan reserves keys without building parent issues, so any child
+// whose parent could trigger `followed` declines here instead of running it.
+pub(in crate::replay) fn reserve_independent(
+    st: &mut State,
+    eid: EventId,
+    trace: &crate::journal::Event,
+    create: &Create,
+) -> Option<Result<String, KeySpace>> {
+    if let Some(parent) = create.parent
+        && !create.imported
+        && trace.deps().contains(&parent)
+        && let Some((stem, _)) = child_number(&create.key)
+        && st.by_key.get(stem) != Some(&parent)
+    {
+        return None;
+    }
+    Some(reserve_with(st, eid, trace, create, None))
+}
+
+fn reserve_with(
+    st: &mut State,
+    eid: EventId,
+    trace: &crate::journal::Event,
+    create: &Create,
+    follows: Option<String>,
+) -> Result<String, KeySpace> {
+    let taken = match &follows {
+        Some(key) => st.claims_key(key),
+        None => st.by_key.contains_key(&create.key),
+    };
+    let mut key = follows.unwrap_or_else(|| create.key.clone());
+    if taken {
+        key = st.free_key(&key, eid)?;
+    }
+    if key != create.key {
+        st.renames.push(Rename {
+            from: create.key.clone(),
+            to: key.clone(),
+            replica: trace.replica().to_owned(),
+            uid: eid,
+        });
+    }
+    st.by_key.insert(key.clone(), eid);
+    Ok(key)
+}
+
 const LEVEL_GROWTH: usize = 64;
 
 fn followed(st: &State, parent: EventId, minted: &str) -> Option<String> {
@@ -80,7 +110,13 @@ fn followed(st: &State, parent: EventId, minted: &str) -> Option<String> {
     (now != under && bounded).then(|| format!("{now}.{number}"))
 }
 
-fn new_issue(event: &Doing<'_>, create: &Create, key: String, who: &str, when: &str) -> Issue {
+pub(in crate::replay) fn new_issue(
+    event: &Doing<'_>,
+    create: &Create,
+    key: String,
+    who: &str,
+    when: &str,
+) -> Issue {
     let eid = event.id;
     let place = (event.what.place.as_ref())
         .filter(|place| place.truthy())

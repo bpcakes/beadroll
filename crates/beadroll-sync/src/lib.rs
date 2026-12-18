@@ -29,9 +29,9 @@ pub use error::Error;
 pub use link::{JournalFormat, Link, MergeProgress, PublishMode, SyncDirection};
 pub use ownership::{
     Coordinated, Mode, coordinated_for_answer, coordinated_for_answer_with_state,
-    coordinated_until_answered, coordinated_until_answered_with_state,
+    coordinated_until_answered, coordinated_until_answered_with_state, preview_ownership,
 };
-pub use receipts::{Accepted, AttemptEvent};
+pub use receipts::{Accepted, AttemptDep, AttemptEvent};
 pub use synchronise::{
     ExchangeOutcome, NetworkMode, ROUNDS, SyncAttempt, SyncFailureKind, SyncSideEffects, Synced,
     destination, publish_exchange_at, publish_exchange_to, publish_soon, publish_soon_at,

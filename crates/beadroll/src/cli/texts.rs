@@ -27,6 +27,11 @@ const COMMANDS: &[Row<'static>] = &[
     ),
     row(
         "",
+        "count [--by FIELD]",
+        "count issues matching list filters",
+    ),
+    row(
+        "",
         "show ID...   context ID",
         "full detail, or full causal bundle (ancestors, blockers, dependents)",
     ),
@@ -36,6 +41,16 @@ const COMMANDS: &[Row<'static>] = &[
         "",
     ),
     row("", "dep tree ID   dep cycles   conflicts   resolve ID", ""),
+    row(
+        "",
+        "stale --days N",
+        "open or in progress and inactive for at least N days",
+    ),
+    row(
+        "",
+        "landed [--since DATE]",
+        "open issues referenced by merged commits",
+    ),
     row(
         "Do work",
         "claim ID...",
@@ -54,9 +69,15 @@ const COMMANDS: &[Row<'static>] = &[
     ),
     row(
         "",
+        "set-state ID DIM=VALUE [-r REASON]",
+        "set or clear an exclusive dimension label (dim:value)",
+    ),
+    row(
+        "",
         "close ID -r REASON",
         "finish: ends your claim and publishes at once",
     ),
+    row("", "duplicate ID --of CANON   supersede OLD --with NEW", ""),
     row(
         "",
         "release ID   takeover ID -r REASON   reopen ID   delete ID -r REASON",
@@ -67,6 +88,7 @@ const COMMANDS: &[Row<'static>] = &[
         "create TITLE [-t TYPE] [-p 0-4] [--parent P] [--deps blocks:ID] [-l LABEL]",
         "",
     ),
+    row("", "create TITLE --external-ref KEY --if-absent", ""),
     row(
         "",
         "dep add A B [--type blocks|parent-child]   dep remove A B   lint",
@@ -78,6 +100,11 @@ const COMMANDS: &[Row<'static>] = &[
         "exchange journals with the other machines",
     ),
     row("", "claims", "who holds what, on which branch, since when"),
+    row(
+        "",
+        "reclaim [ID...] -r REASON",
+        "return abandoned claims to open, preview with --dry-run",
+    ),
     row(
         "",
         "diff --since CURSOR",
@@ -285,8 +312,34 @@ clone and machine of this repository, stored outside the working tree, never on 
      (tests, docs, merged where), and the branch or PR conventions a close reason should name. -->
 "#;
 
+pub(crate) const COUNT_EPILOG: &[Block<'static>] = &[
+    Block::Text(
+        "Counts every matching issue once, with no page limit. By default, list and count \
+         skip deferred, closed and deleted issues. Use --all to include them.",
+    ),
+    Block::Text(
+        "--by adds groups in key order. Priorities use P0 through P4. Each issue counts \
+         toward every label it has, so label counts can add up to more than the total.",
+    ),
+    Block::Text(
+        "With --json the result has count and, with --by, a groups array of {key, count} \
+         objects. Missing labels or assignees come first as (unlabeled) or (unassigned), \
+         with a null key in JSON.",
+    ),
+];
+
+pub(crate) const LANDED_EPILOG: &[Block<'static>] = &[Block::Text(
+    "Checks full keys in the last 2,000 first-parent commit messages on the default branch. \
+     Uses local Git history only. Verify each issue's acceptance criteria before closing it. \
+     This command never closes issues.",
+)];
+
 pub(crate) const CREATE_EPILOG: &[Block<'static>] = &[
     Block::Text("A new issue is an open task at priority 2 unless -s, -t or -p say otherwise."),
+    Block::Text(
+        "--if-absent checks the local tracker for an exact external reference match. It returns \
+         the smallest live ID without writing. After syncing, use bead lint to find duplicates.",
+    ),
     Block::Text(
         "--deps names the issues the new one depends on. ISSUE (or blocks:ISSUE) keeps it from \
          being ready until ISSUE is done: closed or deleted. Another type, such as \

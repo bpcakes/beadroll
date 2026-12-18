@@ -73,6 +73,7 @@ pub(crate) enum Action {
     Error(Code),
     PauseUntil(PathBuf),
     Sleep(u64),
+    Count,
     Skip,
     Offset(i128),
     At(i128),
@@ -96,12 +97,6 @@ struct Spec {
     action: Action,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct CrashHooks {
-    pub(crate) before_push: bool,
-    pub(crate) after_push: bool,
-}
-
 #[derive(Debug, Default)]
 pub struct Failpoints {
     specs: Vec<Spec>,
@@ -113,47 +108,14 @@ impl Failpoints {
         Failpoints::default()
     }
 
-    pub(crate) fn from_env(spec: Option<&OsStr>, hooks: CrashHooks) -> Result<Failpoints, Error> {
-        let CrashHooks {
-            before_push: crash_before,
-            after_push: crash_after,
-        } = hooks;
+    pub(crate) fn from_env(spec: Option<&OsStr>) -> Result<Failpoints, Error> {
         let text = match spec {
             Some(spec) => spec
                 .to_str()
                 .ok_or_else(|| Error::Config("BEAD_FAILPOINTS must be text (UTF-8)".to_owned()))?,
             None => "",
         };
-        let mut specs =
-            parse(text).map_err(|why| Error::Config(format!("BEAD_FAILPOINTS: {why}")))?;
-        for (set, point, status, name) in [
-            (
-                crash_before,
-                "ownership.before-publish",
-                98,
-                "BEAD_TEST_CRASH_BEFORE_PUSH",
-            ),
-            (
-                crash_after,
-                "ownership.after-publish-ok",
-                99,
-                "BEAD_TEST_CRASH_AFTER_PUSH",
-            ),
-        ] {
-            if !set {
-                continue;
-            }
-            if specs.iter().any(|s| s.point == point) {
-                return Err(Error::Config(format!(
-                    "{name} and BEAD_FAILPOINTS both name {point}"
-                )));
-            }
-            specs.push(Spec {
-                point: point.to_owned(),
-                selector: Selector::First,
-                action: Action::Exit(status),
-            });
-        }
+        let specs = parse(text).map_err(|why| Error::Config(format!("BEAD_FAILPOINTS: {why}")))?;
         Ok(Failpoints {
             specs,
             hits: Mutex::new(BTreeMap::new()),
@@ -178,6 +140,9 @@ impl Failpoints {
     }
 
     pub(crate) fn hit_path(&self, kind: &str, target: &Path) -> Option<Fired> {
+        if self.specs.is_empty() {
+            return None;
+        }
         let shown = target.to_string_lossy();
         let index = self.specs.iter().position(|s| {
             s.point
@@ -210,6 +175,7 @@ impl Failpoints {
         match &spec.action {
             Action::Exit(status) => std::process::exit(*status),
             Action::Sigkill => kill_self(),
+            Action::Count => None,
             Action::Sleep(ms) => {
                 std::thread::sleep(Duration::from_millis(*ms));
                 None
@@ -300,6 +266,7 @@ fn known(point: &str) -> Result<(), String> {
 
 fn allowed(point: &str, action: &Action) -> Result<(), String> {
     let fits = match action {
+        Action::Count => true,
         Action::Exit(_) | Action::Sigkill | Action::Sleep(_) | Action::PauseUntil(_) => {
             point != "clock"
         }
@@ -374,6 +341,7 @@ fn read_action(text: &str) -> Result<Action, String> {
         ),
         ("pause-until", Some(path)) if !path.is_empty() => Action::PauseUntil(PathBuf::from(path)),
         ("sleep", Some(ms)) => Action::Sleep(ms.parse().map_err(|_| wrong())?),
+        ("count", None) => Action::Count,
         ("skip", None) => Action::Skip,
         ("offset", Some(duration)) => Action::Offset(nanoseconds(duration).ok_or_else(wrong)?),
         ("at", Some(time)) => Action::At(time.parse().map_err(|_| wrong())?),

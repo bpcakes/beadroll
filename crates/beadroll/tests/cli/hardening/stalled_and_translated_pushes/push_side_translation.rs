@@ -1,10 +1,11 @@
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 use beadroll_git::{Ended, PushOutcome, push_outcome};
 use beadroll_test_support::{
-    InputMode, Sandbox, executable, json_member, output_with_input, parse_json, shell_quoted,
+    InputMode, Sandbox, executable, git_command, json_member, output_with_input, parse_json,
+    shell_quoted,
 };
 
 use super::{Env, Setting, WINNER_IDENTITY, applied, git_is_translated, locales};
@@ -33,7 +34,7 @@ fn names_the_lost_race(stderr: &[u8]) -> bool {
 }
 
 fn git_in(env: &Env, git_dir: &Path, args: &[&str], data: Option<&[u8]>) -> Output {
-    let mut command = Command::new("git");
+    let mut command = git_command();
     command
         .args(args)
         .env_clear()
@@ -63,14 +64,11 @@ impl Tokens {
     fn new(sandbox: &Sandbox) -> Tokens {
         let remote = sandbox.bare("tokens-remote.git");
         let client = sandbox.bare("tokens-client.git");
-        let mut base: Env = std::env::vars_os()
-            .filter(|(key, _)| {
-                let key = key.as_encoded_bytes();
-                !["GIT_", "LC_", "LANG"]
-                    .iter()
-                    .any(|prefix| key.starts_with(prefix.as_bytes()))
-            })
-            .collect();
+        let mut base = beadroll_test_support::scrubbed_env();
+        base.retain(|key, _| {
+            let key = key.as_encoded_bytes();
+            !key.starts_with(b"LC_") && !key.starts_with(b"LANG")
+        });
         base.extend(crate::hardening::scratch_git_config(sandbox, &[]));
         for (key, value) in [
             ("GIT_AUTHOR_NAME", "t"),
