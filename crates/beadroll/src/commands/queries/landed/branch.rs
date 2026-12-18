@@ -16,33 +16,47 @@ pub(super) fn merge_branch_leaf(subject: &str) -> Option<&str> {
         let rest = subject
             .strip_prefix("Merge branch '")
             .or_else(|| subject.strip_prefix("Merge remote-tracking branch '"))?;
-        let (branch, mut tail) = rest.split_once('\'')?;
-        if let Some(after_of) = tail.strip_prefix(" of ") {
-            let (remote, rest) = match after_of.find(" into ") {
-                Some(at) => (&after_of[..at], &after_of[at..]),
-                None => (after_of, ""),
-            };
-            if remote.trim().is_empty() {
-                return None;
-            }
-            tail = rest;
-        }
-        if !tail.is_empty() {
-            let target = tail.strip_prefix(" into ")?;
-            let target = target
-                .strip_prefix('\'')
-                .and_then(|inner| inner.strip_suffix('\''))
-                .unwrap_or(target);
-            if !is_valid_git_ref_name(target) {
-                return None;
-            }
-        }
-        branch
+        split_quoted_branch(rest)?
     };
     if !is_valid_git_ref_name(branch) {
         return None;
     }
     branch.rsplit('/').next().filter(|leaf| !leaf.is_empty())
+}
+
+fn split_quoted_branch(rest: &str) -> Option<&str> {
+    for (at, _) in rest.match_indices('\'') {
+        let branch = &rest[..at];
+        let tail = &rest[at + 1..];
+        if is_valid_git_ref_name(branch) && is_valid_merge_tail(tail) {
+            return Some(branch);
+        }
+    }
+    None
+}
+
+fn is_valid_merge_tail(mut tail: &str) -> bool {
+    if let Some(after_of) = tail.strip_prefix(" of ") {
+        let (remote, rest) = match after_of.find(" into ") {
+            Some(at) => (&after_of[..at], &after_of[at..]),
+            None => (after_of, ""),
+        };
+        if remote.trim().is_empty() {
+            return false;
+        }
+        tail = rest;
+    }
+    if tail.is_empty() {
+        return true;
+    }
+    let Some(target) = tail.strip_prefix(" into ") else {
+        return false;
+    };
+    let target = target
+        .strip_prefix('\'')
+        .and_then(|inner| inner.strip_suffix('\''))
+        .unwrap_or(target);
+    is_valid_git_ref_name(target)
 }
 
 pub(super) fn short_id_from_leaf(leaf: &str) -> Option<&str> {
@@ -106,6 +120,11 @@ mod tests {
             short("Merge pull request #15 from org/feat/AB12-task"),
             Some("AB12")
         );
+        assert_eq!(
+            short("Merge branch 'fix/ab12-don't-break' into main"),
+            Some("ab12")
+        );
+        assert_eq!(short("Merge branch 'fix/ab12-don't-break'"), Some("ab12"));
         for subject in [
             "ab12-task",
             "Merge branch 'fix/ab12'",

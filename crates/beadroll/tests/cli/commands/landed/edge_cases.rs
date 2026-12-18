@@ -226,3 +226,38 @@ fn git_trace_on_stderr_does_not_break_absent_ref_probes_or_healthy_walks() {
     let doc = a.cmd(["landed"]).env("GIT_TRACE", "1").expect_json();
     assert_eq!(json_ids(&doc["issues"]), [key.as_str()]);
 }
+
+#[test]
+fn landed_outside_git_repository_honors_explicit_workspace_and_reports_no_workspace_without_it() {
+    let (sandbox, a) = with_keys(&["ex-ab12"]);
+    let outside = sandbox.root().join("outside-git");
+    std::fs::create_dir(&outside).unwrap();
+
+    a.cmd(["landed"])
+        .cwd(&outside)
+        .run_json()
+        .assert_error_code("NO_WORKSPACE");
+
+    let workspace = a.store().file_name().unwrap().to_owned();
+    let doc = a
+        .cmd(["landed"])
+        .cwd(&outside)
+        .env("BEAD_WORKSPACE", workspace)
+        .expect_json();
+    assert!(doc.get("default_branch").is_none());
+    assert_eq!(doc["commits_scanned"].as_i64(), Some(0));
+    assert_eq!(doc["history_incomplete"], Json::Bool(true));
+    assert_eq!(doc["history_truncated"], Json::Bool(false));
+    assert_eq!(doc["count"].as_i64(), Some(0));
+}
+
+#[test]
+fn operational_ls_tree_failure_during_committed_config_probe_propagates_git_error() {
+    let (_sandbox, a) = with_keys(&["ex-ab12"]);
+    let run = a
+        .cmd(["landed"])
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .env("GIT_GLOB_PATHSPECS", "1")
+        .run_json();
+    run.assert_error_code("GIT_ERROR");
+}

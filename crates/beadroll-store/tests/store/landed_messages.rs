@@ -154,3 +154,42 @@ fn broken_default_branch_ref_propagates_git_error_instead_of_falling_back() {
     let err = DefaultBranch::find_checked(&settings).unwrap_err();
     assert_eq!(err.code().as_str(), "GIT_ERROR", "{err}");
 }
+
+#[test]
+fn annotated_tag_default_branch_tip_with_missing_target_propagates_git_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut history = History::default();
+    let root = history.commit("main", &[], EARLY_DATE);
+    let tagged = history.commit("tagged", &[root], EARLY_DATE + 10);
+    let (settings, names) = history.import(dir.path());
+    let repo = dir.path().join("repo");
+    let tag_obj = git(
+        [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "tag",
+            "-a",
+            "-m",
+            "annotated",
+            "v1",
+            &names[&tagged],
+        ],
+        Some(&repo),
+    );
+    let _ = tag_obj;
+    let tag_oid = git(["rev-parse", "refs/tags/v1"], Some(&repo))
+        .trim()
+        .to_owned();
+    git(["tag", "-d", "v1"], Some(&repo));
+    git(["branch", "-D", "tagged"], Some(&repo));
+    git(
+        ["update-ref", "refs/remotes/origin/main", &tag_oid],
+        Some(&repo),
+    );
+    remove_loose_object(&repo, &names[&tagged]);
+    let default = DefaultBranch::find_checked(&settings).unwrap().unwrap();
+    let err = default.first_parent_history().unwrap_err();
+    assert_eq!(err.code().as_str(), "GIT_ERROR", "{err}");
+}

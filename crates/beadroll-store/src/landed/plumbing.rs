@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 
 use beadroll_git::{Env, Oid};
 
@@ -16,18 +16,12 @@ pub(super) enum ProbePolicy {
     PropagateErrors,
 }
 
-pub(super) fn with_c_locale(git: &Env) -> Result<Env, Error> {
-    let mut vars = git.vars().clone();
-    vars.insert(OsString::from("LC_ALL"), OsString::from("C"));
-    Ok(git.with_vars(vars)?)
-}
-
-fn is_diagnostic_line(line: &str) -> bool {
+pub(crate) fn is_diagnostic_line(line: &str) -> bool {
     let lower = line.trim_start().to_ascii_lowercase();
     lower.starts_with("error:") || lower.starts_with("fatal:")
 }
 
-pub(super) fn is_corruption_stderr(stderr: &[u8]) -> bool {
+pub(crate) fn is_corruption_stderr(stderr: &[u8]) -> bool {
     let text = String::from_utf8_lossy(stderr);
     text.lines().any(|line| {
         if !is_diagnostic_line(line) {
@@ -64,7 +58,7 @@ pub(super) fn is_corruption_stderr(stderr: &[u8]) -> bool {
     })
 }
 
-pub(super) fn is_missing_object_stderr(stderr: &[u8]) -> bool {
+pub(crate) fn is_missing_object_stderr(stderr: &[u8]) -> bool {
     if is_corruption_stderr(stderr) {
         return false;
     }
@@ -79,6 +73,29 @@ pub(super) fn is_missing_object_stderr(stderr: &[u8]) -> bool {
             || lower.contains("cannot read commit object ")
             || lower.contains("missing commit")
             || lower.contains("missing object")
+            || lower.contains("promisor remote")
+            || lower.contains("lazy fetch")
+            || lower.contains("failed to fetch")
+    })
+}
+
+pub(crate) fn is_missing_oid_stderr(stderr: &[u8], oid: &Oid) -> bool {
+    if is_corruption_stderr(stderr) {
+        return false;
+    }
+    let text = String::from_utf8_lossy(stderr);
+    let hex = oid.as_str();
+    let bad_object = format!("bad object {hex}");
+    let could_not_read = format!("could not read {hex}");
+    let cannot_read = format!("cannot read commit object {hex}");
+    text.lines().any(|line| {
+        if !is_diagnostic_line(line) {
+            return false;
+        }
+        let lower = line.trim_start().to_ascii_lowercase();
+        lower.contains(&bad_object)
+            || lower.contains(&could_not_read)
+            || lower.contains(&cannot_read)
             || lower.contains("promisor remote")
             || lower.contains("lazy fetch")
             || lower.contains("failed to fetch")
@@ -248,11 +265,17 @@ fn reject_local_non_commit_tips(
         if check.killed() || is_corruption_stderr(&check.stderr) {
             return Err(Error::Git(check.failed(&[OsStr::new("rev-list")])));
         }
-        if check.success() && !lines(&check.stdout).any(|line| line.starts_with(b"?")) {
-            return Err(Error::Git(beadroll_git::Error::Failed {
-                command: "rev-list".to_owned(),
-                said: format!("default branch ref points to non-commit object {oid}"),
-            }));
+        if check.success() {
+            let missing_self = lines(&check.stdout)
+                .any(|line| line.strip_prefix(b"?") == Some(oid.as_str().as_bytes()));
+            if !missing_self {
+                return Err(Error::Git(beadroll_git::Error::Failed {
+                    command: "rev-list".to_owned(),
+                    said: format!("default branch ref points to non-commit object {oid}"),
+                }));
+            }
+        } else if !is_missing_oid_stderr(&check.stderr, oid) {
+            return Err(Error::Git(check.failed(&[OsStr::new("rev-list")])));
         }
     }
     Ok(())
@@ -385,6 +408,20 @@ mod tests {
         ));
         assert!(!is_missing_object_stderr(
             b"error: bad object header\nerror: Could not read 0123456789012345678901234567890123456789\n"
+        ));
+        let oid = Oid::parse(&"1".repeat(40)).unwrap();
+        let other = Oid::parse(&"2".repeat(40)).unwrap();
+        assert!(is_missing_oid_stderr(
+            format!("fatal: bad object {oid}\n").as_bytes(),
+            &oid
+        ));
+        assert!(!is_missing_oid_stderr(
+            format!("fatal: bad object {other}\n").as_bytes(),
+            &oid
+        ));
+        assert!(!is_missing_oid_stderr(
+            format!("error: bad object header\nfatal: bad object {oid}\n").as_bytes(),
+            &oid
         ));
     }
 }

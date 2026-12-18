@@ -1,6 +1,6 @@
 mod claims;
 mod messages;
-mod plumbing;
+pub(crate) mod plumbing;
 
 use std::collections::{HashMap, HashSet};
 
@@ -10,11 +10,13 @@ pub use claims::{ClaimGitStatus, ClaimQuery, ClaimStatusReport, PostMergeAhead, 
 pub use messages::{CommitMessage, FirstParentHistory, HistoryBound, HistoryCompleteness};
 
 use crate::error::Error;
-use crate::place::{bounded_history, default_refs, default_refs_checked, lines, revision_input};
+use crate::place::{
+    bounded_history, default_refs, default_refs_checked, lines, revision_input, with_c_locale,
+};
 use crate::settings::Settings;
 use plumbing::{
     NO_FETCH_PRINT, ProbePolicy, TipResolution, UNKNOWN_PASSED_OVER, WalkCompleteness,
-    known_local_commits, parse_walk, resolve_ref_commits, resolve_ref_tips, with_c_locale,
+    known_local_commits, parse_walk, resolve_ref_commits, resolve_ref_tips,
 };
 
 pub const FIRST_PARENT_WINDOW: usize = 2_000;

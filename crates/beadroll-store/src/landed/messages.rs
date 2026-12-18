@@ -1,14 +1,12 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 
 use beadroll_git::{Env, Oid, Output};
 
-use super::plumbing::{
-    WalkCompleteness, is_corruption_stderr, is_missing_object_stderr, with_c_locale,
-};
+use super::plumbing::{WalkCompleteness, is_corruption_stderr, is_missing_object_stderr};
 use super::{DefaultBranch, FIRST_PARENT_WINDOW, NO_FETCH_PRINT};
 use crate::error::Error;
-use crate::place::lines;
+use crate::place::{lines, with_c_locale};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryCompleteness {
@@ -72,7 +70,7 @@ impl DefaultBranch {
         };
         let mut parsed = walk_tips(&git, &tips)?;
         let bound = if parsed.commits.len() > FIRST_PARENT_WINDOW {
-            let next_seconds = parsed.commits[FIRST_PARENT_WINDOW].seconds;
+            let next_seconds = dropped_max_seconds(&parsed.commits[FIRST_PARENT_WINDOW..]);
             parsed.commits.truncate(FIRST_PARENT_WINDOW);
             HistoryBound::ReachedWindowCap { next_seconds }
         } else {
@@ -234,21 +232,31 @@ fn failed_traversal_commit(stderr: &[u8]) -> Option<Oid> {
     None
 }
 
+fn dropped_max_seconds(dropped: &[CommitMessage]) -> Option<i64> {
+    let mut newest: Option<i64> = None;
+    for commit in dropped {
+        let seconds = commit.seconds?;
+        newest = Some(newest.map_or(seconds, |prev| prev.max(seconds)));
+    }
+    newest
+}
+
 fn merge_tip_streams(mut streams: Vec<VecDeque<CommitMessage>>) -> Vec<CommitMessage> {
+    let mut non_front: HashMap<Oid, usize> = HashMap::new();
+    for stream in &streams {
+        for commit in stream.iter().skip(1) {
+            *non_front.entry(commit.commit.clone()).or_default() += 1;
+        }
+    }
     let mut merged = Vec::new();
     let mut seen: HashSet<Oid> = HashSet::new();
     loop {
-        let ready = |idx: usize, oid: &Oid| {
-            !streams.iter().enumerate().any(|(other_idx, stream)| {
-                other_idx != idx && stream.iter().skip(1).any(|later| later.commit == *oid)
-            })
-        };
         let best = streams
             .iter()
             .enumerate()
             .filter_map(|(idx, stream)| {
                 let front = stream.front()?;
-                ready(idx, &front.commit).then_some((idx, front.seconds))
+                (!non_front.contains_key(&front.commit)).then_some((idx, front.seconds))
             })
             .max_by(|(a_idx, a_sec), (b_idx, b_sec)| {
                 a_sec.cmp(b_sec).then_with(|| b_idx.cmp(a_idx))
@@ -265,10 +273,19 @@ fn merge_tip_streams(mut streams: Vec<VecDeque<CommitMessage>>) -> Vec<CommitMes
         let Some((idx, _)) = best else {
             break;
         };
-        if let Some(commit) = streams[idx].pop_front()
-            && seen.insert(commit.commit.clone())
-        {
-            merged.push(commit);
+        if let Some(commit) = streams[idx].pop_front() {
+            if let Some(next_front) = streams[idx].front()
+                && let Some(count) = non_front.get_mut(&next_front.commit)
+            {
+                if *count <= 1 {
+                    non_front.remove(&next_front.commit);
+                } else {
+                    *count -= 1;
+                }
+            }
+            if seen.insert(commit.commit.clone()) {
+                merged.push(commit);
+            }
         }
     }
     merged
@@ -398,5 +415,17 @@ mod tests {
         let merged = merge_tip_streams(vec![overlapping_parent, overlapping_child]);
         let subjects: Vec<_> = merged.iter().map(CommitMessage::subject).collect();
         assert_eq!(subjects, ["a", "b"]);
+
+        let dropped = [
+            make("a", 100),
+            make("b", 500),
+            CommitMessage {
+                commit: Oid::parse(&"c".repeat(40)).unwrap(),
+                seconds: None,
+                message: "c".to_owned(),
+            },
+        ];
+        assert_eq!(dropped_max_seconds(&dropped[..2]), Some(500));
+        assert_eq!(dropped_max_seconds(&dropped), None);
     }
 }

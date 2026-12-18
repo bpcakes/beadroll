@@ -1,9 +1,15 @@
 use std::ffi::OsStr;
 
 use beadroll_core::configuration::Configuration;
-use beadroll_git::{Ended, Git, ObjectKind, Oid, Output, batch_answers, strip_text_bytes};
+use beadroll_git::{
+    Ended, Env, Fact, Git, ObjectKind, Oid, Output, batch_answers, strip_text_bytes,
+};
 
 use crate::error::Error;
+use crate::landed::plumbing::{
+    is_corruption_stderr, is_diagnostic_line, is_missing_object_stderr, is_missing_oid_stderr,
+};
+use crate::place::with_c_locale;
 use crate::settings::Settings;
 
 const COMMITTED_REFS: [&str; 2] = ["HEAD", "refs/remotes/origin/HEAD"];
@@ -41,10 +47,17 @@ pub(super) fn committed_config(
         if proc.killed() {
             return Err(Error::Git(proc.failed(&[OsStr::new("cat-file")])));
         }
-        if proc.ended == Ended::Exit(129) {
-            return offline_committed_config(settings);
-        }
         if !proc.success() {
+            let common = settings.fact(Fact::CommonDir)?;
+            if common.killed() {
+                return Err(Error::Git(common.failed(&[OsStr::new("rev-parse")])));
+            }
+            if !common.success() {
+                return Ok(Configuration::default());
+            }
+            if proc.ended == Ended::Exit(129) {
+                return offline_committed_config(settings);
+            }
             return Err(Error::Git(proc.failed(&[OsStr::new("cat-file")])));
         }
     }
@@ -67,8 +80,8 @@ pub(super) fn committed_config(
 }
 
 fn committed_blob_present_in_tree(settings: &Settings, name: &str) -> Result<bool, Error> {
-    let ls = settings
-        .git
+    let git = with_c_locale(&settings.git)?;
+    let ls = git
         .git([
             "--no-lazy-fetch",
             "ls-tree",
@@ -78,10 +91,16 @@ fn committed_blob_present_in_tree(settings: &Settings, name: &str) -> Result<boo
             ".beadroll.json",
         ])
         .run()?;
-    if ls.killed() {
+    if ls.killed() || is_corruption_stderr(&ls.stderr) {
         return Err(Error::Git(ls.failed(&[OsStr::new("ls-tree")])));
     }
-    Ok(ls.success() && parse_ls_tree_blob(&ls.stdout).is_some())
+    if ls.success() {
+        return Ok(parse_ls_tree_blob(&ls.stdout).is_some());
+    }
+    if is_absent_tree_stderr(&ls.stderr) {
+        return Ok(false);
+    }
+    Err(Error::Git(ls.failed(&[OsStr::new("ls-tree")])))
 }
 
 fn missing_committed_blob(settings: &Settings, name: &str) -> Result<Configuration, Error> {
@@ -156,9 +175,9 @@ fn is_git_truthy(raw: &[u8]) -> bool {
 }
 
 fn offline_committed_config(settings: &Settings) -> Result<Configuration, Error> {
+    let git = with_c_locale(&settings.git)?;
     for name in COMMITTED_REFS {
-        let tree_out = settings
-            .git
+        let tree_out = git
             .git([
                 "rev-list",
                 "--no-walk",
@@ -169,21 +188,23 @@ fn offline_committed_config(settings: &Settings) -> Result<Configuration, Error>
                 "--",
             ])
             .run()?;
-        if tree_out.killed() {
+        if tree_out.killed() || is_corruption_stderr(&tree_out.stderr) {
             return Err(Error::Git(tree_out.failed(&[OsStr::new("rev-list")])));
         }
         if !tree_out.success() {
-            continue;
+            if is_absent_ref_stderr(&tree_out.stderr) {
+                continue;
+            }
+            return Err(Error::Git(tree_out.failed(&[OsStr::new("rev-list")])));
         }
         let tree_line = strip_text_bytes(&tree_out.stdout);
         let Some(tree_oid) = std::str::from_utf8(tree_line).ok().and_then(Oid::parse) else {
             continue;
         };
-        if !object_present_locally(settings, &tree_oid)? {
+        if !object_present_locally(&git, &tree_oid)? {
             continue;
         }
-        let ls = settings
-            .git
+        let ls = git
             .git([
                 "ls-tree",
                 "--full-tree",
@@ -192,19 +213,16 @@ fn offline_committed_config(settings: &Settings) -> Result<Configuration, Error>
                 ".beadroll.json",
             ])
             .run()?;
-        if !ls.success() {
+        if !ls.success() || is_corruption_stderr(&ls.stderr) {
             return Err(Error::Git(ls.failed(&[OsStr::new("ls-tree")])));
         }
         let Some(blob_oid) = parse_ls_tree_blob(&ls.stdout) else {
             continue;
         };
-        if !object_present_locally(settings, &blob_oid)? {
+        if !object_present_locally(&git, &blob_oid)? {
             return missing_committed_blob(settings, name);
         }
-        let blob = settings
-            .git
-            .git(["cat-file", "blob", blob_oid.as_str()])
-            .run()?;
+        let blob = git.git(["cat-file", "blob", blob_oid.as_str()]).run()?;
         if !blob.success() {
             return Err(Error::Git(blob.failed(&[OsStr::new("cat-file")])));
         }
@@ -215,9 +233,8 @@ fn offline_committed_config(settings: &Settings) -> Result<Configuration, Error>
     Ok(Configuration::default())
 }
 
-fn object_present_locally(settings: &Settings, oid: &Oid) -> Result<bool, Error> {
-    let probe = settings
-        .git
+fn object_present_locally(git: &Env, oid: &Oid) -> Result<bool, Error> {
+    let probe = git
         .git([
             "rev-list",
             "--no-walk",
@@ -226,13 +243,59 @@ fn object_present_locally(settings: &Settings, oid: &Oid) -> Result<bool, Error>
             "--",
         ])
         .run()?;
-    if !probe.success() {
+    if probe.killed() || is_corruption_stderr(&probe.stderr) {
         return Err(Error::Git(probe.failed(&[OsStr::new("rev-list")])));
     }
-    Ok(!probe
-        .stdout
-        .split(|&b| b == b'\n')
-        .any(|line| line.starts_with(b"?")))
+    if probe.success() {
+        return Ok(!probe
+            .stdout
+            .split(|&b| b == b'\n')
+            .any(|line| line.starts_with(b"?")));
+    }
+    if is_missing_oid_stderr(&probe.stderr, oid) {
+        return Ok(false);
+    }
+    Err(Error::Git(probe.failed(&[OsStr::new("rev-list")])))
+}
+
+fn is_absent_tree_stderr(stderr: &[u8]) -> bool {
+    if is_corruption_stderr(stderr) {
+        return false;
+    }
+    if is_missing_object_stderr(stderr) {
+        return true;
+    }
+    let text = String::from_utf8_lossy(stderr);
+    text.lines().any(|line| {
+        if !is_diagnostic_line(line) {
+            return false;
+        }
+        let lower = line.trim_start().to_ascii_lowercase();
+        lower.contains("not a valid object name")
+            || lower.contains("not a tree object")
+            || lower.contains("unable to read tree")
+            || lower.contains("bad object")
+    })
+}
+
+fn is_absent_ref_stderr(stderr: &[u8]) -> bool {
+    if is_corruption_stderr(stderr) {
+        return false;
+    }
+    if is_missing_object_stderr(stderr) {
+        return true;
+    }
+    let text = String::from_utf8_lossy(stderr);
+    text.lines().any(|line| {
+        if !is_diagnostic_line(line) {
+            return false;
+        }
+        let lower = line.trim_start().to_ascii_lowercase();
+        lower.contains("bad revision")
+            || lower.contains("unknown revision")
+            || lower.contains("ambiguous argument")
+            || lower.contains("bad object")
+    })
 }
 
 fn parse_ls_tree_blob(stdout: &[u8]) -> Option<Oid> {
@@ -280,5 +343,23 @@ mod tests {
         assert!(parse_promisor_config_null(
             b"extensions.partialclone\norigin\0"
         ));
+    }
+
+    #[test]
+    fn committed_probe_classifiers_separate_absent_objects_from_operational_errors() {
+        assert!(is_absent_tree_stderr(
+            b"fatal: Not a valid object name HEAD\n"
+        ));
+        assert!(is_absent_tree_stderr(b"fatal: not a tree object\n"));
+        assert!(!is_absent_tree_stderr(
+            b"fatal: global 'literal' pathspec setting is incompatible with all other global pathspec settings\n"
+        ));
+        assert!(!is_absent_tree_stderr(
+            b"error: bad object header\nfatal: not a tree object\n"
+        ));
+        assert!(is_absent_ref_stderr(
+            b"fatal: bad revision 'refs/remotes/origin/HEAD'\n"
+        ));
+        assert!(!is_absent_ref_stderr(b"fatal: unable to read config\n"));
     }
 }
