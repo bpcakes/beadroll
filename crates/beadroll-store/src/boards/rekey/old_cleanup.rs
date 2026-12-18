@@ -148,7 +148,8 @@ pub(super) fn promote_old_replica_segments(
 
     for item in &manifest.install_old {
         let dst_path = dst_dir.join(&item.file);
-        let already_installed = inspect_install_old_destination(&dst_fd, &dst_dir, item)?;
+        let already_installed =
+            inspect_install_old_destination(&dst_fd, &dst_dir, item, failpoints)?;
 
         let Some((src_fd, src_dir)) = src_opt.as_ref() else {
             if already_installed {
@@ -207,10 +208,14 @@ fn inspect_install_old_destination(
     dst_fd: &OwnedFd,
     dst_dir: &Path,
     item: &InstallOldSpec,
+    failpoints: &Failpoints,
 ) -> Result<bool, Error> {
     let dst_path = dst_dir.join(&item.file);
     match rustix::fs::statat(dst_fd, &item.file, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => {
+            if let Some(Fired::Errno(errno)) = failpoints.hit("rekey.read-old-destination") {
+                return Err(IoError::at(&io::Error::from_raw_os_error(errno), &dst_path).into());
+            }
             let mut file = open_pinned_regular_at(dst_fd, &item.file)
                 .map_err(|err| IoError::at(&err, &dst_path))?;
             let mut bytes = Vec::new();

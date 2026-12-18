@@ -1,4 +1,7 @@
 mod codec;
+mod readonly;
+
+pub use readonly::load_board_projection_readonly;
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -20,7 +23,6 @@ use super::io::{
     open_existing_subdir_at, open_pinned_regular_at, open_verified_subdir_at,
     write_existing_cache_parts,
 };
-use super::rekey::rekey_stage_dir_name;
 use super::{BoardStore, BoardWsLock};
 use crate::error::Error;
 use crate::fs::content_sum;
@@ -170,6 +172,65 @@ pub fn read_board_segments_with_repair_nofollow_into(
     Ok(())
 }
 
+/// Read and repair all canonical `events/<replica>/NNNNNN.jsonl` board segments for a single
+/// replica using pinned `NOFOLLOW | NONBLOCK` opens, rejecting symlinks and non-regular files.
+pub fn read_board_replica_segments_with_repair_nofollow(
+    ws: &Workspace,
+    replica: ReplicaId,
+) -> Result<Vec<SegmentData>, Error> {
+    let Some(events_fd) = open_existing_dir_if_present(&ws.events_dir)? else {
+        return Ok(Vec::new());
+    };
+    let name = replica.as_str();
+    let Some((replica_fd, folder)) = open_existing_subdir_at(&events_fd, &ws.events_dir, name)?
+    else {
+        return Ok(Vec::new());
+    };
+    let mut files = Vec::new();
+    for file_name in dir_entry_names_at(&replica_fd, &folder)? {
+        if !is_segment_file(&file_name) {
+            continue;
+        }
+        let path = folder.join(&file_name);
+        match rustix::fs::statat(&replica_fd, &file_name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
+                FileType::RegularFile => files.push(file_name),
+                FileType::Symlink => {
+                    return Err(Error::io_message(format!(
+                        "cannot use {}: board segment files must be regular files, not symbolic links",
+                        path.display()
+                    )));
+                }
+                _ => {
+                    return Err(Error::io_message(format!(
+                        "cannot use {}: board segment files must be regular files",
+                        path.display()
+                    )));
+                }
+            },
+            Err(rustix::io::Errno::NOENT) => {}
+            Err(err) => return Err(IoError::at(&io::Error::from(err), &path).into()),
+        }
+    }
+    files.sort_unstable();
+    let mut segments = Vec::with_capacity(files.len());
+    for file_name in files {
+        ws.settings.git.check()?;
+        let path = folder.join(&file_name);
+        repair_board_tail(&path, &ws.settings.clock, &ws.settings.failpoints)?;
+        let mut file = open_pinned_regular_at(&replica_fd, &file_name)
+            .map_err(|err| IoError::at(&err, &path))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(|err| IoError::at(&err, &path))?;
+        segments.push(SegmentData {
+            file: file_name,
+            bytes,
+        });
+    }
+    Ok(segments)
+}
+
 /// Read and repair all canonical `events/<replica>/NNNNNN.jsonl` board segments using pinned
 /// `NOFOLLOW | NONBLOCK` directory-relative opens, rejecting symlinks and non-regular files.
 pub fn read_board_segments_with_repair_nofollow(
@@ -178,72 +239,6 @@ pub fn read_board_segments_with_repair_nofollow(
     let mut by_replica: BTreeMap<ReplicaId, Vec<SegmentData>> = BTreeMap::new();
     read_board_segments_with_repair_nofollow_into(ws, &mut by_replica)?;
     Ok(by_replica)
-}
-
-const MAX_READONLY_REKEY_RETRIES: usize = 3;
-
-fn active_committed_rekey_exists(store_dir: &Path, replica: ReplicaId) -> Result<bool, Error> {
-    let store_fd = open_existing_dir_nofollow(store_dir)?;
-    let name = rekey_stage_dir_name(replica);
-    let path = store_dir.join(&name);
-    match rustix::fs::statat(&store_fd, &name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(_) => Ok(true),
-        Err(rustix::io::Errno::NOENT) => Ok(false),
-        Err(err) => Err(IoError::at(&io::Error::from(err), &path).into()),
-    }
-}
-
-/// Load a board projection strictly read-only: uses a validated `board-projection` snapshot cache
-/// when current, otherwise replays segments in memory without ever writing to disk. Verifies
-/// binding epoch and absence of an active committed `.rekey-<replica>` around snapshot acquisition
-/// so interrupted or concurrent rekeys never expose duplicate half-promoted state.
-pub fn load_board_projection_readonly(store: &BoardStore) -> Result<BoardProjection, Error> {
-    let ws = store.workspace();
-    let mut saw_unfinished_rekey = false;
-    for attempt in 0..MAX_READONLY_REKEY_RETRIES {
-        let before = store.read_verified_binding()?;
-        if active_committed_rekey_exists(store.dir(), before.replica)? {
-            saw_unfinished_rekey = true;
-            if attempt + 1 < MAX_READONLY_REKEY_RETRIES {
-                std::thread::yield_now();
-                continue;
-            }
-            break;
-        }
-        let events = pin_board_events(ws)?;
-        let projection = if let Some(build) = ws.settings.build.as_deref()
-            && let Some(hit) = try_read_cache(store, ws, &events, build)
-        {
-            hit
-        } else {
-            let mut journal = BoardJournal::new();
-            let (projection, _) = replay_segments_into(ws, &events, &mut journal)?;
-            projection
-        };
-        let after = store.read_verified_binding()?;
-        if after.binding_epoch == before.binding_epoch
-            && after.replica == before.replica
-            && !active_committed_rekey_exists(store.dir(), after.replica)?
-        {
-            return Ok(projection);
-        }
-        if active_committed_rekey_exists(store.dir(), after.replica)? {
-            saw_unfinished_rekey = true;
-        }
-        if attempt + 1 < MAX_READONLY_REKEY_RETRIES {
-            std::thread::yield_now();
-        }
-    }
-    if saw_unfinished_rekey {
-        return Err(Error::Config(format!(
-            "board {} has an unfinished rekey pending recovery; run `bead board sync` to finish recovery",
-            store.dir().display()
-        )));
-    }
-    Err(Error::Config(format!(
-        "board {} changed binding epoch during read-only projection load; retry",
-        store.dir().display()
-    )))
 }
 
 #[derive(Debug)]

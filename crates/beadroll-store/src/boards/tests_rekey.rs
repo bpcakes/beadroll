@@ -230,7 +230,7 @@ fn assert_old_cleanup_complete(
         kept_prefix
     );
     assert_eq!(
-        std::fs::read(old_dir.join("000001.jsonl.fork-99")).unwrap(),
+        std::fs::read(old_dir.join("000001.jsonl.fork-99-suffix")).unwrap(),
         dropped_suffix
     );
     assert!(!old_dir.join("000002.jsonl").exists());
@@ -301,7 +301,11 @@ fn rekey_staging_avoids_colliding_archive_names_and_refuses_mismatched_destinati
     std::fs::write(old_dir.join("000001.jsonl"), &full).unwrap();
     // Pre-existing archive with the exact same timestamp must NOT be overwritten or accepted.
     let existing_archive = b"{\"older_fork\":true}\n";
-    std::fs::write(old_dir.join("000001.jsonl.fork-77"), existing_archive).unwrap();
+    std::fs::write(
+        old_dir.join("000001.jsonl.fork-77-suffix"),
+        existing_archive,
+    )
+    .unwrap();
 
     let reemitted = b"{\"new\":1}\n".to_vec();
     let quarantine = StagedQuarantineFile {
@@ -358,17 +362,17 @@ fn rekey_staging_avoids_colliding_archive_names_and_refuses_mismatched_destinati
     std::fs::remove_file(&foreign_dst).unwrap();
     let _ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
     assert_eq!(
-        std::fs::read(old_dir.join("000001.jsonl.fork-77")).unwrap(),
+        std::fs::read(old_dir.join("000001.jsonl.fork-77-suffix")).unwrap(),
         existing_archive
     );
     assert_eq!(
-        std::fs::read(old_dir.join("000001.jsonl.fork-77-1")).unwrap(),
+        std::fs::read(old_dir.join("000001.jsonl.fork-77-suffix-1")).unwrap(),
         suff
     );
 }
 
 #[test]
-fn board_append_rejects_fifo_without_blocking_and_fork_history_streams_with_warnings() {
+fn board_append_rejects_fifo_without_blocking() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
     let (binding, store) = install_board(
@@ -398,35 +402,4 @@ fn board_append_rejects_fifo_without_blocking_and_fork_history_streams_with_warn
     let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
     let err = append_board_events_locked(&ws_lock, &[b"{\"k\":1}\n".to_vec()]).unwrap_err();
     assert!(!err.to_string().is_empty());
-
-    // Fork history scanner streams valid lines and reports oversized lines + non-regular archives.
-    let fork_ok = rep_dir.join("000001.jsonl.fork-1");
-    let mut content = b"{\"line\":1}\n".to_vec();
-    content.extend(std::iter::repeat_n(b'x', BOARD_MAX_EVENT_BYTES + 16));
-    content.push(b'\n');
-    content.extend_from_slice(b"{\"line\":2}\n");
-    std::fs::write(&fork_ok, &content).unwrap();
-    let fork_fifo = rep_dir.join("000002.jsonl.fork-2");
-    assert!(
-        std::process::Command::new("mkfifo")
-            .arg(&fork_fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
-
-    let mut seen = Vec::new();
-    let scan = stream_board_fork_history(store.workspace(), |_rep, line| {
-        seen.push(line.to_vec());
-    });
-    assert_eq!(
-        seen,
-        vec![b"{\"line\":1}".to_vec(), b"{\"line\":2}".to_vec()]
-    );
-    assert!(scan.warnings.iter().any(|w| w.contains("oversized")));
-    assert!(
-        scan.warnings
-            .iter()
-            .any(|w| w.contains("000002.jsonl.fork-2"))
-    );
 }

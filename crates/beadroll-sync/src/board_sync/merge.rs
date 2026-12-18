@@ -59,15 +59,14 @@ struct MergeWork<'a> {
     remote_lines: BTreeMap<String, usize>,
     published_segments: BTreeMap<String, SegmentDigest>,
     local_by_replica: BTreeMap<ReplicaId, BTreeMap<String, String>>,
-    fork_stamps: BTreeMap<ReplicaId, i128>,
+    merge_fork_stamp: Option<i128>,
 }
 
 impl MergeWork<'_> {
-    fn fork_stamp_for(&mut self, replica: ReplicaId, ws: &beadroll_store::Workspace) -> i128 {
+    fn merge_fork_stamp(&mut self, ws: &beadroll_store::Workspace) -> i128 {
         *self
-            .fork_stamps
-            .entry(replica)
-            .or_insert_with(|| ws.settings.clock.real_ns())
+            .merge_fork_stamp
+            .get_or_insert_with(|| ws.settings.clock.real_ns())
     }
 }
 
@@ -104,16 +103,16 @@ pub(super) fn read_if_present(path: &Path) -> Result<Option<Vec<u8>>, Error> {
 
 fn fork_archive_path(stamp_ns: i128, target: &Path) -> Result<PathBuf, Error> {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
-    let stamp = stamp_ns.to_string();
-    let base = bounded_board_archive_base(&name, &stamp, "");
-    let first = target.with_file_name(&base);
-    if path_absent(&first)? {
-        return Ok(first);
+    let stamp_text = stamp_ns.to_string();
+    let base = bounded_board_archive_base(&name, &stamp_text, "");
+    let candidate = target.with_file_name(&base);
+    if path_absent(&candidate)? {
+        return Ok(candidate);
     }
     for seq in 1u32..=1024 {
-        let candidate = target.with_file_name(format!("{base}-{seq}"));
-        if path_absent(&candidate)? {
-            return Ok(candidate);
+        let numbered = target.with_file_name(format!("{base}-{seq}"));
+        if path_absent(&numbered)? {
+            return Ok(numbered);
         }
     }
     Err(IoError::at(
@@ -121,7 +120,7 @@ fn fork_archive_path(stamp_ns: i128, target: &Path) -> Result<PathBuf, Error> {
             io::ErrorKind::AlreadyExists,
             "exhausted fork archive filename suffixes",
         ),
-        &first,
+        &candidate,
     )
     .into())
 }
@@ -136,29 +135,22 @@ fn archive_foreign_from(
     link: &Link<'_>,
     replica: ReplicaId,
     lower: Bound<&str>,
-    local: &BTreeMap<String, (Oid, u64)>,
-    remote_segments: &BTreeMap<String, (&str, &Oid)>,
     work: &mut MergeWork<'_>,
 ) -> Result<(), Error> {
     let ws = link.workspace();
     let Some(files) = work.local_by_replica.get(&replica) else {
         return Ok(());
     };
+    // Archive every local segment at or above the divergence cutoff so each generation's archive
+    // forms a complete, gap-free suffix for exact chronological segment-boundary rollback.
     let higher: Vec<(String, String)> = files
         .range::<str, _>((lower, Bound::Unbounded))
-        .filter(|(file, rel)| {
-            !remote_segments.get(*file).is_some_and(|(_, remote_oid)| {
-                local
-                    .get(*rel)
-                    .is_some_and(|(local_oid, _)| local_oid == *remote_oid)
-            })
-        })
         .map(|(file, rel)| (file.clone(), rel.clone()))
         .collect();
     if higher.is_empty() {
         return Ok(());
     }
-    let stamp = work.fork_stamp_for(replica, ws);
+    let stamp = work.merge_fork_stamp(ws);
     // Archive and remove higher-numbered local segments in descending order BEFORE replacing
     // earlier divergent files so an interrupted fork merge stays restart-safe.
     let mut last_removed: Option<PathBuf> = None;
@@ -228,7 +220,6 @@ fn merge_one_segment(
     binding: &BoardBinding,
     seg: SegmentEntry<'_>,
     local: &BTreeMap<String, (Oid, u64)>,
-    remote_segments: &BTreeMap<String, (&str, &Oid)>,
     work: &mut MergeWork<'_>,
 ) -> Result<(), Error> {
     let SegmentEntry {
@@ -297,15 +288,9 @@ fn merge_one_segment(
     if replica == binding.replica {
         return Err(Error::JournalFork(OWN_BOARD_FORK.to_owned()));
     }
-    archive_foreign_from(
-        link,
-        replica,
-        Bound::Excluded(file),
-        local,
-        remote_segments,
-        work,
-    )?;
-    let archive = fork_archive_path(work.fork_stamp_for(replica, ws), &target)?;
+    archive_foreign_from(link, replica, Bound::Excluded(file), work)?;
+    let stamp = work.merge_fork_stamp(ws);
+    let archive = fork_archive_path(stamp, &target)?;
     work.acc.progress = MergeProgress::Merged;
     write_atomic(&archive, &ours, FileMode::Private, &ws.settings.failpoints)?;
     write_atomic_unflushed(
@@ -369,7 +354,7 @@ pub(crate) fn merge_board_segments(
         remote_lines: BTreeMap::new(),
         published_segments: BTreeMap::new(),
         local_by_replica,
-        fork_stamps: BTreeMap::new(),
+        merge_fork_stamp: None,
     };
     for (replica, segments) in remote_by_replica {
         if !scope.includes(replica) {
@@ -386,14 +371,7 @@ pub(crate) fn merge_board_segments(
             if replica == binding.replica {
                 return Err(Error::JournalFork(OWN_BOARD_FORK.to_owned()));
             }
-            archive_foreign_from(
-                link,
-                replica,
-                Bound::Included(&from_file),
-                &local,
-                &segments,
-                &mut work,
-            )?;
+            archive_foreign_from(link, replica, Bound::Included(&from_file), &mut work)?;
         }
         let mut iter = segments.iter().peekable();
         while let Some((file, &(path, remote_oid))) = iter.next() {
@@ -410,7 +388,6 @@ pub(crate) fn merge_board_segments(
                     remote_has_higher,
                 },
                 &local,
-                &segments,
                 &mut work,
             )?;
         }

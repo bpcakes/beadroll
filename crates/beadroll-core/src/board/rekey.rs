@@ -1,28 +1,21 @@
-mod chain;
-mod dag;
-mod dag_dp;
 mod diff;
 mod encode;
-mod history;
 mod remap;
-mod scc;
-mod viability;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::ancestry::{BoardAncestry, StrictPastClock};
-use super::event::BoardOp;
+use super::digest::normal_content_digest;
+use super::event::{ActorMeta, BoardOp};
+use super::parse::{ParsedHomeRecord, ParsedLine, ParsedPayload, parse_board_line};
 use super::state::BoardProjection;
 use crate::id::{EventId, ReplicaId};
-use chain::{DepCapacity, SettledCandidate, settle_and_select_chain};
 use encode::{EncodedRecovered, encode_recovered_batch};
 
 pub use diff::{
     CandidateLine, CandidateOrigin, OldSegmentTruncate, ReplicaSegmentDiff, ReplicaSegmentRelation,
     SegmentData, diff_replica_segments,
 };
-pub use history::BoardHistoricalGraph;
-use history::CycleBarriers;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuarantinedLine {
@@ -62,25 +55,35 @@ impl BoardRekeyPlan {
     }
 }
 
+struct HomeVariant {
+    record: ParsedHomeRecord,
+    file: String,
+    raw: Vec<u8>,
+    origin: CandidateOrigin,
+}
+
+struct CandidateEvent {
+    id: EventId,
+    deps: Box<[EventId]>,
+    actor: ActorMeta,
+    op: BoardOp,
+    degraded_await: Option<String>,
+    file: String,
+    raw: Vec<u8>,
+    origin: CandidateOrigin,
+}
+
 pub(super) struct RekeyContext<'a> {
     pub(super) surviving: &'a BoardProjection,
-    pub(super) history: &'a mut BoardHistoricalGraph,
     pub(super) new_replica: ReplicaId,
-    remapped: BTreeMap<EventId, EventId>,
     pub(super) remapped_threads: BTreeMap<EventId, EventId>,
     pub(super) remapped_messages: BTreeMap<EventId, (EventId, EventId)>,
     pub(super) pending_ids: BTreeSet<EventId>,
     pub(super) candidate_ids: BTreeSet<EventId>,
-    barriers: CycleBarriers,
     pub(super) used_ids: BTreeSet<EventId>,
-    prev_chain_id: Option<EventId>,
     pub(super) last_new_id: Option<EventId>,
-    seen_past: BTreeSet<EventId>,
-    base_visited: BTreeSet<EventId>,
-    pending_unemitted_bases: Vec<EventId>,
-    pending_bases_reduced_len: usize,
-    pending_base_cover: StrictPastClock,
-    last_new_base_cover: StrictPastClock,
+    prev_emitted_old_id: Option<EventId>,
+    pub(super) last_new_base_cover: StrictPastClock,
     reemitted_lines: Vec<Vec<u8>>,
     reemitted: Vec<RekeyedEvent>,
     checkpoints: Vec<EventId>,
@@ -88,45 +91,53 @@ pub(super) struct RekeyContext<'a> {
     degraded_await_stripped: usize,
 }
 
+struct OwnPastWalk {
+    cyclic: bool,
+    reached_prev: bool,
+    direct_surviving: Vec<EventId>,
+}
+
+struct CollectedCandidates {
+    own_deps: BTreeMap<EventId, Box<[EventId]>>,
+    candidate_ids: BTreeSet<EventId>,
+    candidates: Vec<CandidateEvent>,
+    quarantined: Vec<QuarantinedLine>,
+}
+
+/// Conservatively plan recovery of unpublished or stranded `old_replica` events onto
+/// `new_replica` atop `surviving`.
+///
+/// Only walks `old_replica`'s own non-conflicting records and surviving placed ancestors in
+/// `surviving`—never widening an event's causal past onto unrelated concurrent frontier events
+/// and quarantining any event whose target, causal bridge, or linear chain continuity vanished.
 pub fn plan_board_rekey(
     surviving: &BoardProjection,
     old_replica: ReplicaId,
     new_replica: ReplicaId,
     diff: &ReplicaSegmentDiff,
-    history: &mut BoardHistoricalGraph,
     mut mint_id: impl FnMut(u64) -> EventId,
 ) -> BoardRekeyPlan {
-    let settled = settle_and_select_chain(surviving, old_replica, new_replica, diff, history);
-    let pending_ids: BTreeSet<EventId> = surviving.pending().iter().copied().collect();
-
+    let collected = collect_candidates(surviving, old_replica, diff);
     let mut ctx = RekeyContext {
         surviving,
-        history,
         new_replica,
-        remapped: BTreeMap::new(),
         remapped_threads: BTreeMap::new(),
         remapped_messages: BTreeMap::new(),
-        pending_ids,
-        candidate_ids: settled.candidate_ids,
-        barriers: settled.barriers,
+        pending_ids: surviving.pending().iter().copied().collect(),
+        candidate_ids: collected.candidate_ids,
         used_ids: BTreeSet::new(),
-        prev_chain_id: None,
         last_new_id: None,
-        seen_past: BTreeSet::new(),
-        base_visited: BTreeSet::new(),
-        pending_unemitted_bases: Vec::new(),
-        pending_bases_reduced_len: 0,
-        pending_base_cover: StrictPastClock::default(),
+        prev_emitted_old_id: None,
         last_new_base_cover: StrictPastClock::default(),
         reemitted_lines: Vec::new(),
         reemitted: Vec::new(),
         checkpoints: Vec::new(),
-        quarantined: settled.quarantined,
+        quarantined: collected.quarantined,
         degraded_await_stripped: 0,
     };
 
-    for candidate in settled.chain {
-        emit_recovered_event(candidate, &mut ctx, &mut mint_id);
+    for cand in collected.candidates {
+        emit_candidate(cand, &collected.own_deps, &mut ctx, &mut mint_id);
     }
 
     BoardRekeyPlan {
@@ -139,7 +150,269 @@ pub fn plan_board_rekey(
     }
 }
 
-fn quarantine_candidate(ctx: &mut RekeyContext<'_>, cand: SettledCandidate, reason: String) {
+fn collect_candidates(
+    surviving: &BoardProjection,
+    old_replica: ReplicaId,
+    diff: &ReplicaSegmentDiff,
+) -> CollectedCandidates {
+    let mut quarantined = Vec::new();
+    let mut seen_order: Vec<EventId> = Vec::new();
+    let mut home_by_id: BTreeMap<EventId, BTreeMap<[u8; 32], HomeVariant>> = BTreeMap::new();
+
+    for line in diff.published_lines.iter().chain(&diff.suffix_lines) {
+        collect_candidate_line(
+            line,
+            old_replica,
+            &mut seen_order,
+            &mut home_by_id,
+            &mut quarantined,
+        );
+    }
+
+    let mut own_deps: BTreeMap<EventId, Box<[EventId]>> = BTreeMap::new();
+    let mut candidate_ids: BTreeSet<EventId> = BTreeSet::new();
+    let mut candidates: Vec<CandidateEvent> = Vec::new();
+
+    for id in seen_order {
+        let Some(variants) = home_by_id.remove(&id) else {
+            continue;
+        };
+        candidate_ids.insert(id);
+        let in_surviving = surviving.ancestry().contains(id);
+        if variants.len() > 1 {
+            for v in variants.into_values() {
+                if v.origin == CandidateOrigin::UnpublishedSuffix || !in_surviving {
+                    quarantined.push(QuarantinedLine {
+                        file: v.file,
+                        event_id: Some(id),
+                        raw: v.raw,
+                        reason: "conflicting home records share event id".to_owned(),
+                    });
+                }
+            }
+            continue;
+        }
+        let Some(variant) = variants.into_values().next() else {
+            continue;
+        };
+        own_deps.insert(id, variant.record.deps.clone());
+
+        if in_surviving {
+            if variant.origin == CandidateOrigin::UnpublishedSuffix {
+                quarantined.push(QuarantinedLine {
+                    file: variant.file,
+                    event_id: Some(id),
+                    raw: variant.raw,
+                    reason: "event id already exists in surviving board".to_owned(),
+                });
+            }
+            continue;
+        }
+
+        match variant.record.payload {
+            ParsedPayload::Flaw { reason, .. } => {
+                quarantined.push(QuarantinedLine {
+                    file: variant.file,
+                    event_id: Some(id),
+                    raw: variant.raw,
+                    reason,
+                });
+            }
+            ParsedPayload::Op {
+                op: BoardOp::Checkpoint,
+                ..
+            } => {}
+            ParsedPayload::Op {
+                actor,
+                op,
+                degraded_await,
+            } => {
+                candidates.push(CandidateEvent {
+                    id,
+                    deps: variant.record.deps,
+                    actor,
+                    op,
+                    degraded_await,
+                    file: variant.file,
+                    raw: variant.raw,
+                    origin: variant.origin,
+                });
+            }
+        }
+    }
+
+    CollectedCandidates {
+        own_deps,
+        candidate_ids,
+        candidates,
+        quarantined,
+    }
+}
+
+fn collect_candidate_line(
+    line: &CandidateLine,
+    old_replica: ReplicaId,
+    seen_order: &mut Vec<EventId>,
+    home_by_id: &mut BTreeMap<EventId, BTreeMap<[u8; 32], HomeVariant>>,
+    quarantined: &mut Vec<QuarantinedLine>,
+) {
+    match parse_board_line(&line.raw, old_replica) {
+        ParsedLine::Blank => {}
+        ParsedLine::Invalid { event, problem } => {
+            if line.origin == CandidateOrigin::UnpublishedSuffix {
+                quarantined.push(QuarantinedLine {
+                    file: line.file.clone(),
+                    event_id: event,
+                    raw: line.raw.clone(),
+                    reason: problem,
+                });
+            }
+        }
+        ParsedLine::Home(record) => {
+            let record = *record;
+            let id = record.id;
+            let digest = normal_content_digest(&record.raw);
+            let entry = home_by_id.entry(id).or_insert_with(|| {
+                seen_order.push(id);
+                BTreeMap::new()
+            });
+            if let Some(existing) = entry.get_mut(&digest) {
+                if line.origin == CandidateOrigin::PublishedPrefix {
+                    existing.origin = CandidateOrigin::PublishedPrefix;
+                }
+                return;
+            }
+            entry.insert(
+                digest,
+                HomeVariant {
+                    record,
+                    file: line.file.clone(),
+                    raw: line.raw.clone(),
+                    origin: line.origin,
+                },
+            );
+        }
+    }
+}
+
+fn walk_own_past(
+    cand_id: EventId,
+    cand_deps: &[EventId],
+    own_deps: &BTreeMap<EventId, Box<[EventId]>>,
+    surviving: &BoardProjection,
+    prev_emitted_old_id: Option<EventId>,
+) -> OwnPastWalk {
+    let ancestry = surviving.ancestry();
+    let mut visited: BTreeSet<EventId> = BTreeSet::new();
+    let mut queue: VecDeque<EventId> = VecDeque::new();
+    let mut direct_surviving: Vec<EventId> = Vec::new();
+    let mut reached_prev = prev_emitted_old_id.is_none();
+
+    for &dep in cand_deps {
+        if visited.insert(dep) {
+            queue.push_back(dep);
+        }
+    }
+    while let Some(id) = queue.pop_front() {
+        if id == cand_id {
+            return OwnPastWalk {
+                cyclic: true,
+                reached_prev: false,
+                direct_surviving: Vec::new(),
+            };
+        }
+        if prev_emitted_old_id == Some(id) {
+            reached_prev = true;
+            continue;
+        }
+        if ancestry.contains(id) {
+            direct_surviving.push(id);
+            continue;
+        }
+        if let Some(parents) = own_deps.get(&id) {
+            for &parent in parents {
+                if visited.insert(parent) {
+                    queue.push_back(parent);
+                }
+            }
+        }
+    }
+
+    OwnPastWalk {
+        cyclic: false,
+        reached_prev,
+        direct_surviving,
+    }
+}
+
+fn emit_candidate(
+    cand: CandidateEvent,
+    own_deps: &BTreeMap<EventId, Box<[EventId]>>,
+    ctx: &mut RekeyContext<'_>,
+    mint_id: &mut impl FnMut(u64) -> EventId,
+) {
+    let walk = walk_own_past(
+        cand.id,
+        &cand.deps,
+        own_deps,
+        ctx.surviving,
+        ctx.prev_emitted_old_id,
+    );
+    if walk.cyclic {
+        quarantine(ctx, cand, "event has a causal dependency cycle".to_owned());
+        return;
+    }
+    if !walk.reached_prev {
+        quarantine(
+            ctx,
+            cand,
+            "candidate does not causally descend from prior recovered event".to_owned(),
+        );
+        return;
+    }
+
+    let remapped_op = match remap::remap_op(&cand.op, &walk.direct_surviving, ctx) {
+        Ok(op) => op,
+        Err(reason) => {
+            quarantine(ctx, cand, reason);
+            return;
+        }
+    };
+
+    let ancestry = ctx.surviving.ancestry();
+    let uncovered: Vec<EventId> = walk
+        .direct_surviving
+        .into_iter()
+        .filter(|&id| {
+            ancestry
+                .get(id)
+                .is_some_and(|node| !ctx.last_new_base_cover.reaches_node(ancestry, node))
+        })
+        .collect();
+    let base_deps = reduce_maximal_base(ancestry, uncovered);
+
+    let batch = match encode_recovered_batch(
+        cand.id.millis(),
+        &base_deps,
+        &cand.actor,
+        remapped_op,
+        ctx,
+        mint_id,
+    ) {
+        Ok(batch) => batch,
+        Err(reason) => {
+            quarantine(ctx, cand, reason);
+            return;
+        }
+    };
+
+    for &base in &base_deps {
+        ctx.last_new_base_cover.add_inclusive(ancestry, base);
+    }
+    record_emitted(cand, batch, ctx);
+}
+
+fn quarantine(ctx: &mut RekeyContext<'_>, cand: CandidateEvent, reason: String) {
     ctx.quarantined.push(QuarantinedLine {
         file: cand.file,
         event_id: Some(cand.id),
@@ -148,142 +421,10 @@ fn quarantine_candidate(ctx: &mut RekeyContext<'_>, cand: SettledCandidate, reas
     });
 }
 
-fn collect_incremental_past(
-    cand_id: EventId,
-    seen_past: &BTreeSet<EventId>,
-    surviving: &BoardProjection,
-    history: &mut BoardHistoricalGraph,
-    barriers: &CycleBarriers,
-) -> BTreeSet<EventId> {
-    history.ensure_settled();
-    let mut delta = BTreeSet::new();
-    let mut queue = VecDeque::new();
-    for &dep in history
-        .traversable_deps(cand_id, surviving, barriers)
-        .as_ref()
-    {
-        if !seen_past.contains(&dep) && delta.insert(dep) {
-            queue.push_back(dep);
-        }
-    }
-    while let Some(id) = queue.pop_front() {
-        for &parent in history.traversable_deps(id, surviving, barriers).as_ref() {
-            if !seen_past.contains(&parent) && delta.insert(parent) {
-                queue.push_back(parent);
-            }
-        }
-    }
-    delta
-}
-
-fn emit_recovered_event(
-    cand: SettledCandidate,
-    ctx: &mut RekeyContext<'_>,
-    mint_id: &mut impl FnMut(u64) -> EventId,
-) {
-    let delta_past = collect_incremental_past(
-        cand.id,
-        &ctx.seen_past,
-        ctx.surviving,
-        ctx.history,
-        &ctx.barriers,
-    );
-    if delta_past.contains(&cand.id) {
-        quarantine_candidate(ctx, cand, "event has a causal dependency cycle".to_owned());
-        return;
-    }
-    if let Some(prev_chain) = ctx.prev_chain_id
-        && !delta_past.contains(&prev_chain)
-    {
-        quarantine_candidate(
-            ctx,
-            cand,
-            "candidate does not causally descend from prior recovered event".to_owned(),
-        );
-        return;
-    }
-
-    // Advance `seen_past`, `prev_chain_id`, and `base_visited` monotonically across EVERY
-    // causal-chain candidate (emitted or quarantined) so runs of quarantined events stay O(H + N).
-    ctx.seen_past.extend(delta_past);
-    ctx.prev_chain_id = Some(cand.id);
-    collect_new_surviving_bases(cand.id, ctx);
-
-    let remapped = {
-        let seen_snapshot = std::mem::take(&mut ctx.seen_past);
-        let mapped = remap::remap_op(&cand.op, &seen_snapshot, ctx);
-        ctx.seen_past = seen_snapshot;
-        match mapped {
-            Ok(mapped) => mapped,
-            Err(reason) => {
-                quarantine_candidate(ctx, cand, reason);
-                return;
-            }
-        }
-    };
-
-    let ancestry = ctx.surviving.ancestry();
-    for target in &remapped.surviving_targets {
-        let reached = ancestry.get(*target).is_some_and(|node| {
-            ctx.last_new_base_cover.reaches_node(ancestry, node)
-                || ctx.pending_base_cover.reaches_node(ancestry, node)
-        });
-        if !reached {
-            quarantine_candidate(
-                ctx,
-                cand,
-                format!("surviving target {target} is not causally reached by surviving past"),
-            );
-            return;
-        }
-    }
-
-    if cand.dep_capacity == DepCapacity::ZeroDepsOnly
-        && (ctx.last_new_id.is_some() || !ctx.pending_unemitted_bases.is_empty())
-    {
-        quarantine_candidate(
-            ctx,
-            cand,
-            "could not re-encode recovered event with required causal dependency".to_owned(),
-        );
-        return;
-    }
-
-    let raw_bases = std::mem::take(&mut ctx.pending_unemitted_bases);
-    let base_deps = if raw_bases.len() == ctx.pending_bases_reduced_len {
-        raw_bases
-    } else {
-        reduce_maximal_base(ctx.surviving.ancestry(), raw_bases)
-    };
-    let orig_ms = cand.id.millis();
-    let encoded_batch =
-        match encode_recovered_batch(orig_ms, &base_deps, &cand.actor, remapped.op, ctx, mint_id) {
-            Ok(batch) => batch,
-            Err(reason) => {
-                ctx.pending_bases_reduced_len = base_deps.len();
-                ctx.pending_unemitted_bases = base_deps;
-                quarantine_candidate(ctx, cand, reason);
-                return;
-            }
-        };
-    let ancestry = ctx.surviving.ancestry();
-    for &base in &base_deps {
-        ctx.last_new_base_cover.add_inclusive(ancestry, base);
-    }
-    ctx.pending_bases_reduced_len = 0;
-    ctx.pending_base_cover = StrictPastClock::default();
-    record_emitted_event(cand, encoded_batch, ctx);
-}
-
-fn record_emitted_event(
-    cand: SettledCandidate,
-    batch: EncodedRecovered,
-    ctx: &mut RekeyContext<'_>,
-) {
+fn record_emitted(cand: CandidateEvent, batch: EncodedRecovered, ctx: &mut RekeyContext<'_>) {
     let new_id = batch.event.id;
-    for &cp_id in &batch.staged_checkpoints {
-        ctx.used_ids.insert(cp_id);
-    }
+    ctx.used_ids
+        .extend(batch.staged_checkpoints.iter().copied());
     ctx.used_ids.insert(new_id);
     ctx.reemitted_lines.extend(batch.staged_lines);
     ctx.reemitted_lines.push(batch.encoded);
@@ -296,7 +437,6 @@ fn record_emitted_event(
     if cand.degraded_await.is_some() {
         ctx.degraded_await_stripped += 1;
     }
-    ctx.remapped.insert(cand.id, new_id);
     match &batch.event.op {
         BoardOp::ThreadOpen { .. } => {
             ctx.remapped_threads.insert(cand.id, new_id);
@@ -308,45 +448,7 @@ fn record_emitted_event(
         _ => {}
     }
     ctx.last_new_id = Some(new_id);
-}
-
-fn collect_new_surviving_bases(cand_id: EventId, ctx: &mut RekeyContext<'_>) {
-    ctx.history.ensure_settled();
-    let mut queue: VecDeque<EventId> = VecDeque::new();
-    let initial: Vec<EventId> = ctx
-        .history
-        .traversable_deps(cand_id, ctx.surviving, &ctx.barriers)
-        .into_owned();
-    for dep in initial {
-        if !ctx.remapped.contains_key(&dep) && ctx.base_visited.insert(dep) {
-            queue.push_back(dep);
-        }
-    }
-    while let Some(id) = queue.pop_front() {
-        if ctx.remapped.contains_key(&id) {
-            continue;
-        }
-        if ctx.history.is_verified_surviving(id, ctx.surviving) {
-            let ancestry = ctx.surviving.ancestry();
-            if let Some(node) = ancestry.get(id)
-                && !ctx.last_new_base_cover.reaches_node(ancestry, node)
-                && !ctx.pending_base_cover.reaches_node(ancestry, node)
-            {
-                ctx.pending_base_cover.add_inclusive(ancestry, id);
-                ctx.pending_unemitted_bases.push(id);
-            }
-            continue;
-        }
-        let parents: Vec<EventId> = ctx
-            .history
-            .traversable_deps(id, ctx.surviving, &ctx.barriers)
-            .into_owned();
-        for parent in parents {
-            if !ctx.remapped.contains_key(&parent) && ctx.base_visited.insert(parent) {
-                queue.push_back(parent);
-            }
-        }
-    }
+    ctx.prev_emitted_old_id = Some(cand.id);
 }
 
 fn reduce_maximal_base(ancestry: &BoardAncestry, mut ids: Vec<EventId>) -> Vec<EventId> {
@@ -367,21 +469,3 @@ fn reduce_maximal_base(ancestry: &BoardAncestry, mut ids: Vec<EventId>) -> Vec<E
 
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod tests_causal;
-#[cfg(test)]
-mod tests_causal_barriers;
-#[cfg(test)]
-mod tests_causal_edge;
-#[cfg(test)]
-mod tests_causal_hardening;
-#[cfg(test)]
-mod tests_causal_overflow;
-#[cfg(test)]
-mod tests_causal_preflight;
-#[cfg(test)]
-mod tests_causal_scale;
-#[cfg(test)]
-mod tests_causal_snapshots;
-#[cfg(test)]
-mod tests_causal_standin;

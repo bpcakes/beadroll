@@ -43,8 +43,8 @@ pub use projection::{
     LoadedBoardProjection, board_projection_path, board_segment_files,
     load_board_projection_locked, load_board_projection_locked_into,
     load_board_projection_locked_report, load_board_projection_locked_with_journal,
-    load_board_projection_readonly, read_board_segments_with_repair_nofollow,
-    read_board_segments_with_repair_nofollow_into,
+    load_board_projection_readonly, read_board_replica_segments_with_repair_nofollow,
+    read_board_segments_with_repair_nofollow, read_board_segments_with_repair_nofollow_into,
 };
 pub use reattach::{ReattachOutcome, ReattachRebind, ReattachRequest, reattach_retained_store};
 pub use registry::{
@@ -52,10 +52,9 @@ pub use registry::{
     default_alias_for_remote, parse_store_dir_name,
 };
 pub use rekey::{
-    BoardForkHistoryScan, RekeyClearUncertain, RekeyRecoveryReport, RekeyStageSpec,
-    StagedQuarantineFile, bounded_board_archive_base, fork_archive_group, has_pending_rekey_in_dir,
-    recover_rekey_locked, rekey_cleanup_dir_name, rekey_stage_dir_name, stage_rekey_locked,
-    stream_board_fork_history, stream_board_fork_history_grouped,
+    RekeyClearUncertain, RekeyRecoveryReport, RekeyStageSpec, StagedQuarantineFile,
+    bounded_board_archive_base, has_pending_rekey_in_dir, recover_rekey_locked,
+    rekey_cleanup_dir_name, rekey_stage_dir_name, stage_rekey_locked,
 };
 pub use staging::{InstallOutcome, InstallRequest, StagedBoardDir};
 

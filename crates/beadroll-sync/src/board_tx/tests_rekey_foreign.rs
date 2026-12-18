@@ -64,13 +64,7 @@ fn run_remote_git(remote: &Path, args: &[&str], input: Option<&[u8]>) -> String 
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
-fn rewrite_remote_with_two_replicas(
-    remote: &Path,
-    rep_a: &str,
-    bytes_a: &[u8],
-    rep_b: &str,
-    bytes_b: &[u8],
-) {
+fn rewrite_remote_replicas(remote: &Path, replicas: &[(&str, &[u8])]) {
     let old_tip = remote_tip(remote, DEFAULT_BOARD_REF).unwrap();
     let manifest_out = git_command()
         .arg("--git-dir")
@@ -84,22 +78,18 @@ fn rewrite_remote_with_two_replicas(
         &["hash-object", "-w", "--stdin"],
         Some(&manifest_out.stdout),
     );
-    let blob_a = run_remote_git(remote, &["hash-object", "-w", "--stdin"], Some(bytes_a));
-    let blob_b = run_remote_git(remote, &["hash-object", "-w", "--stdin"], Some(bytes_b));
-    let tree_a = run_remote_git(
-        remote,
-        &["mktree"],
-        Some(format!("100644 blob {blob_a}\t000001.jsonl\n").as_bytes()),
-    );
-    let tree_b = run_remote_git(
-        remote,
-        &["mktree"],
-        Some(format!("100644 blob {blob_b}\t000001.jsonl\n").as_bytes()),
-    );
-    let mut entries = [
-        format!("040000 tree {tree_a}\t{rep_a}\n"),
-        format!("040000 tree {tree_b}\t{rep_b}\n"),
-    ];
+    let mut entries: Vec<String> = replicas
+        .iter()
+        .map(|(rep, bytes)| {
+            let blob = run_remote_git(remote, &["hash-object", "-w", "--stdin"], Some(bytes));
+            let tree = run_remote_git(
+                remote,
+                &["mktree"],
+                Some(format!("100644 blob {blob}\t000001.jsonl\n").as_bytes()),
+            );
+            format!("040000 tree {tree}\t{rep}\n")
+        })
+        .collect();
     entries.sort();
     let events_tree = run_remote_git(remote, &["mktree"], Some(entries.concat().as_bytes()));
     let root_tree = run_remote_git(
@@ -138,62 +128,70 @@ struct ForeignForkFixture {
     c_unrelated: EventId,
 }
 
+fn seg1_bytes(store: &BoardStore) -> Vec<u8> {
+    let seg = store
+        .dir()
+        .join(layout::EVENTS)
+        .join(store.initial_binding().replica.as_str())
+        .join("000001.jsonl");
+    std::fs::read(&seg).unwrap()
+}
+
+fn emit_op(store: &BoardStore, who: &str, mode: BoardWriteMode, op: BoardOp) -> EventId {
+    emit_board_event(
+        store,
+        &ActorMeta::named(who),
+        mode,
+        Deadline::Never,
+        |_, _| Ok((op, ())),
+    )
+    .unwrap()
+    .event_id
+}
+
 fn seed_before_foreign_fork(
     store_a: &BoardStore,
     store_b: &BoardStore,
+    store_c: &BoardStore,
 ) -> (EventId, EventId, Vec<u8>) {
-    let t1 = emit_board_event(
+    // Bob opens surviving `t1` while Carol concurrently opens `t_gone` (deps: []), so Alice's
+    // post-pull frontier is `[t1, t_gone]` and her reply to `t1` directly references `t1`.
+    let t1 = emit_op(
         store_b,
-        &ActorMeta::named("bob"),
+        "bob",
         BoardWriteMode::Online,
-        Deadline::Never,
-        |_, _| Ok((open_op("alpha", "surviving root"), ())),
-    )
-    .unwrap()
-    .event_id;
-    let b_seg = store_b
-        .dir()
-        .join(layout::EVENTS)
-        .join(store_b.initial_binding().replica.as_str())
-        .join("000001.jsonl");
-    let b_prefix_bytes = std::fs::read(&b_seg).unwrap();
+        open_op("alpha", "surviving root"),
+    );
+    let b_bytes = seg1_bytes(store_b);
 
-    emit_board_event(
-        store_b,
-        &ActorMeta::named("bob"),
-        BoardWriteMode::Online,
+    let t_gone = emit_op(
+        store_c,
+        "carol",
+        BoardWriteMode::Offline,
+        open_op("doomed", "thread that will vanish"),
+    );
+    exchange_board(
+        store_c,
+        &mut BoardStateValidator::new(),
+        None,
         Deadline::Never,
-        |_, _| Ok((reply_op(t1, "will vanish", None), ())),
     )
     .unwrap();
-    let t_gone = emit_board_event(
-        store_b,
-        &ActorMeta::named("bob"),
-        BoardWriteMode::Online,
-        Deadline::Never,
-        |_, _| Ok((open_op("doomed", "thread that will vanish"), ())),
-    )
-    .unwrap()
-    .event_id;
 
     pull_board(store_a, &mut BoardStateValidator::new(), Deadline::Never).unwrap();
-    emit_board_event(
+    emit_op(
         store_a,
-        &ActorMeta::named("alice"),
+        "alice",
         BoardWriteMode::Offline,
-        Deadline::Never,
-        |_, _| Ok((reply_op(t1, "alice on surviving t1", None), ())),
-    )
-    .unwrap();
-    emit_board_event(
+        reply_op(t1, "alice on surviving t1", None),
+    );
+    emit_op(
         store_a,
-        &ActorMeta::named("alice"),
+        "alice",
         BoardWriteMode::Offline,
-        Deadline::Never,
-        |_, _| Ok((reply_op(t_gone, "alice on doomed thread", None), ())),
-    )
-    .unwrap();
-    (t1, t_gone, b_prefix_bytes)
+        reply_op(t_gone, "alice on doomed thread", None),
+    );
+    (t1, t_gone, b_bytes)
 }
 
 fn setup_foreign_fork_fixture() -> ForeignForkFixture {
@@ -216,41 +214,38 @@ fn setup_foreign_fork_fixture() -> ForeignForkFixture {
         default_join_req(&remote, &checkout),
     )
     .unwrap();
+    let join_d = join_board(
+        detached_settings(&dir.path().join("home-d"), &checkout, None),
+        default_join_req(&remote, &checkout),
+    )
+    .unwrap();
 
-    let (t1, t_gone, mut b_forked) = seed_before_foreign_fork(&init_a.store, &join_b.store);
-    let f2_alt_id = uuid7(&join_c.store.workspace().settings.clock);
-    let f2_alt_line = encode_board_event(&BoardEvent {
+    let (t1, t_gone, b_bytes) =
+        seed_before_foreign_fork(&init_a.store, &join_b.store, &join_c.store);
+    let f2_alt_id = uuid7(&join_d.store.workspace().settings.clock);
+    let c_forked = encode_board_event(&BoardEvent {
         id: f2_alt_id,
-        replica: join_b.store.initial_binding().replica,
-        deps: vec![t1],
-        actor: ActorMeta::named("bob"),
-        op: reply_op(t1, "alternate branch", None),
+        replica: join_c.store.initial_binding().replica,
+        deps: Vec::new(),
+        actor: ActorMeta::named("carol"),
+        op: open_op("alt", "alternate branch"),
     })
     .unwrap();
-    b_forked.extend_from_slice(&f2_alt_line);
 
-    let c_unrelated = emit_board_event(
-        &join_c.store,
-        &ActorMeta::named("carol"),
+    let c_unrelated = emit_op(
+        &join_d.store,
+        "dave",
         BoardWriteMode::Offline,
-        Deadline::Never,
-        |_, _| Ok((open_op("gamma", "unrelated concurrent thread"), ())),
-    )
-    .unwrap()
-    .event_id;
-    let c_seg = join_c
-        .store
-        .dir()
-        .join(layout::EVENTS)
-        .join(join_c.store.initial_binding().replica.as_str())
-        .join("000001.jsonl");
-    let c_bytes = std::fs::read(&c_seg).unwrap();
-    rewrite_remote_with_two_replicas(
+        open_op("gamma", "unrelated concurrent thread"),
+    );
+    let d_bytes = seg1_bytes(&join_d.store);
+    rewrite_remote_replicas(
         &remote,
-        join_b.store.initial_binding().replica.as_str(),
-        &b_forked,
-        join_c.store.initial_binding().replica.as_str(),
-        &c_bytes,
+        &[
+            (join_b.store.initial_binding().replica.as_str(), &b_bytes),
+            (join_c.store.initial_binding().replica.as_str(), &c_forked),
+            (join_d.store.initial_binding().replica.as_str(), &d_bytes),
+        ],
     );
 
     ForeignForkFixture {
@@ -419,4 +414,81 @@ fn rekey_post_rename_binding_flush_error_returns_pending_recovery_with_committed
             .message(committed.reemitted[0].new_id)
             .is_some()
     );
+}
+
+#[test]
+fn rekey_after_foreign_fork_conservatively_quarantines_vanished_bridge() {
+    let dir = TestDir::new();
+    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
+    let checkout = init_sha1_checkout(dir.path());
+    let init_a = init_board(
+        detached_settings(&dir.path().join("home-a"), &checkout, None),
+        default_init_req(&remote, &checkout),
+    )
+    .unwrap();
+    let join_b = join_board(
+        detached_settings(&dir.path().join("home-b"), &checkout, None),
+        default_join_req(&remote, &checkout),
+    )
+    .unwrap();
+
+    // Bob opens `t1`, then appends `bridge` on top of `t1`. Alice pulls and replies to `t1` with
+    // `deps = [bridge]`. When `bridge` is later forked away from Bob's journal, Alice's only
+    // causal path to `t1` vanished and conservative rekey quarantines her reply cleanly.
+    let t1 = emit_op(
+        &join_b.store,
+        "bob",
+        BoardWriteMode::Online,
+        open_op("alpha", "surviving root"),
+    );
+    let b_prefix = seg1_bytes(&join_b.store);
+    emit_op(
+        &join_b.store,
+        "bob",
+        BoardWriteMode::Online,
+        reply_op(t1, "bridge that will vanish", None),
+    );
+
+    pull_board(
+        &init_a.store,
+        &mut BoardStateValidator::new(),
+        Deadline::Never,
+    )
+    .unwrap();
+    emit_op(
+        &init_a.store,
+        "alice",
+        BoardWriteMode::Offline,
+        reply_op(t1, "reply only via vanished bridge", None),
+    );
+
+    let mut b_forked = b_prefix;
+    let alt_id = uuid7(&join_b.store.workspace().settings.clock);
+    let alt_line = encode_board_event(&BoardEvent {
+        id: alt_id,
+        replica: join_b.store.initial_binding().replica,
+        deps: vec![t1],
+        actor: ActorMeta::named("bob"),
+        op: reply_op(t1, "alternate branch replacing bridge", None),
+    })
+    .unwrap();
+    b_forked.extend_from_slice(&alt_line);
+    rewrite_remote_replicas(
+        &remote,
+        &[(join_b.store.initial_binding().replica.as_str(), &b_forked)],
+    );
+
+    let rekeyed = rekey_board(&init_a.store, ForceMode::Safe, Deadline::Never).unwrap();
+    assert!(rekeyed.reemitted.is_empty());
+    assert_eq!(rekeyed.quarantined.len(), 1);
+
+    let ex = exchange_board(
+        &init_a.store,
+        &mut BoardStateValidator::new(),
+        None,
+        Deadline::Never,
+    )
+    .unwrap();
+    assert_eq!(ex.publication, BoardPublication::Confirmed);
+    assert!(ex.state.projection().pending().is_empty());
 }

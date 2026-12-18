@@ -1,9 +1,11 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
+use std::time::Duration;
 
 use beadroll_core::board::{ActorMeta, BoardEvent, BoardOp, DEFAULT_BOARD_REF, encode_board_event};
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_git::{Deadline, ObjectFormat};
+use beadroll_test_support::{Gate, wait_until};
 use rustix::fs::AtFlags;
 
 use super::tests::{install_board, test_settings_with_failpoints};
@@ -393,4 +395,97 @@ fn board_projection_loads_many_replicas_with_bounded_file_descriptors() {
     assert_eq!(loaded.threads().len(), 300);
     let cached = load_board_projection_readonly(&store).unwrap();
     assert_eq!(cached.threads().len(), 300);
+}
+
+fn open_line(id: EventId, replica: ReplicaId, body: &str) -> Vec<u8> {
+    encode_board_event(&BoardEvent {
+        id,
+        replica,
+        deps: vec![],
+        actor: ActorMeta::named("alice"),
+        op: BoardOp::ThreadOpen {
+            channel: "general".to_owned(),
+            body: body.to_owned(),
+            kind: "fyi".to_owned(),
+            awaiting: vec![],
+        },
+    })
+    .unwrap()
+}
+
+#[test]
+fn readonly_projection_retries_when_committed_rekey_or_segment_unlink_races() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gate_rekey = Gate::from_path(tmp.path().join("ro-rekey-gate"));
+    let fp_rekey = format!(
+        "projection.before-readonly-attempt@nth(2)={}",
+        gate_rekey.action()
+    );
+    let (_settings, store) = setup_store(&tmp, Some("build-v1"), Some(&fp_rekey));
+    let rep = store.initial_binding().replica;
+    let tid = id_at(40_000, 1);
+    write_segment(&store, rep, "000001.jsonl", &open_line(tid, rep, "live"));
+
+    // 1. Attempt 1 sees active `.rekey-<rep>`, backs off, and attempt 2 pauses at the gate while
+    //    promotion removes `.rekey-<rep>`; readonly load must retry cleanly and succeed.
+    let stage_dir = store.dir().join(rekey_stage_dir_name(rep));
+    std::fs::create_dir(&stage_dir).unwrap();
+    let ready_rekey = gate_rekey.ready();
+    let go_rekey = tmp.path().join("ro-rekey-gate.go");
+    let finisher = std::thread::spawn(move || {
+        wait_until("readonly retry gate", Duration::from_secs(10), || {
+            ready_rekey.exists()
+        });
+        std::fs::remove_dir(&stage_dir).unwrap();
+        std::fs::write(&go_rekey, b"").unwrap();
+    });
+    let proj = load_board_projection_readonly(&store).unwrap();
+    finisher.join().unwrap();
+    assert_eq!(proj.threads().len(), 1);
+
+    // 2. Concurrent segment unlink + binding epoch bump while paused at `journal.before-read`
+    //    returns ENOENT on attempt 1; readonly load must detect the transition, retry, and load.
+    let gate_read = Gate::from_path(tmp.path().join("ro-read-gate"));
+    let fp_read = format!("journal.before-read@nth(1)={}", gate_read.action());
+    let read_settings = test_settings_with_failpoints(tmp.path(), Some(&fp_read));
+    let read_store = BoardStore::open(
+        Arc::clone(&read_settings),
+        store.dir_name(),
+        &store.initial_binding().generation,
+    )
+    .unwrap();
+    let seg_old = store
+        .workspace()
+        .events_dir
+        .join(rep.as_str())
+        .join("000001.jsonl");
+    let new_rep = ReplicaId::parse("12345678").unwrap();
+    let tid_new = id_at(40_001, 2);
+    let line_new = open_line(tid_new, new_rep, "rekeyed");
+    let ready_read = gate_read.ready();
+    let go_read = tmp.path().join("ro-read-gate.go");
+    let bg_store = BoardStore::open(
+        test_settings_with_failpoints(tmp.path(), None),
+        store.dir_name(),
+        &store.initial_binding().generation,
+    )
+    .unwrap();
+    let mutator = std::thread::spawn(move || {
+        wait_until("journal.before-read gate", Duration::from_secs(10), || {
+            ready_read.exists()
+        });
+        let mut tlock = bg_store.lock_transport(Deadline::Never, None).unwrap();
+        let mut wlock = bg_store.lock_ws(Deadline::Never, None).unwrap();
+        std::fs::remove_file(&seg_old).unwrap();
+        write_segment(&bg_store, new_rep, "000001.jsonl", &line_new);
+        let mut next = wlock.binding().clone();
+        next.replica = new_rep;
+        next.binding_epoch += 1;
+        wlock.replace_binding(&mut tlock, next).unwrap();
+        std::fs::write(&go_read, b"").unwrap();
+    });
+    let after = load_board_projection_readonly(&read_store).unwrap();
+    mutator.join().unwrap();
+    assert!(after.message(tid_new).is_some());
+    assert!(after.message(tid).is_none());
 }

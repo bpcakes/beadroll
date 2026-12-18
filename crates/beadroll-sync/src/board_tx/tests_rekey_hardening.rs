@@ -228,41 +228,6 @@ fn rekey_rotated_old_replica_crash_after_commit_still_allows_immediate_offline_w
 }
 
 #[test]
-fn rekey_fails_closed_when_fork_archive_is_unreadable() {
-    let dir = TestDir::new();
-    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
-    let checkout = init_sha1_checkout(dir.path());
-    let home = dir.path().join("home");
-    let init = init_board(
-        detached_settings(&home, &checkout, None),
-        default_init_req(&remote, &checkout),
-    )
-    .unwrap();
-    let old_rep = init.store.initial_binding().replica;
-
-    // Place a non-regular FIFO as a `.fork-*` archive so fork-history scanning cannot read it.
-    let rep_dir = init.store.dir().join(layout::EVENTS).join(old_rep.as_str());
-    std::fs::create_dir_all(&rep_dir).unwrap();
-    let bad_archive = rep_dir.join("000001.jsonl.fork-999");
-    assert!(
-        std::process::Command::new("mkfifo")
-            .arg(&bad_archive)
-            .status()
-            .unwrap()
-            .success()
-    );
-
-    let err = rekey_board(&init.store, ForceMode::Safe, Deadline::Never).unwrap_err();
-    assert!(
-        err.to_string().contains("unreadable fork history archive"),
-        "expected fail-closed unreadable fork archive error, got {err}"
-    );
-    // Binding must NOT have mutated before aborting.
-    let ws_lock = init.store.lock_ws(Deadline::Never, None).unwrap();
-    assert_eq!(ws_lock.binding().replica, old_rep);
-}
-
-#[test]
 fn rekey_post_commit_meta_flush_failure_returns_pending_merge() {
     let dir = TestDir::new();
     let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);

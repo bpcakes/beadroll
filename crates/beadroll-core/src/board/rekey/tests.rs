@@ -1,11 +1,12 @@
 use super::super::event::{
-    ActorMeta, BoardEvent, BoardOp, DEFAULT_THREAD_KIND, MessageAwaitDelta, RetractState,
-    ThreadStatus, encode_board_event,
+    ActorMeta, BoardEvent, BoardOp, DEFAULT_THREAD_KIND, EncodeError, MessageAwaitDelta,
+    RetractState, ThreadStatus, encode_board_event,
 };
 use super::super::grammar::BOARD_MAX_DEPS;
 use super::super::journal::BoardJournal;
 use super::*;
 use crate::id::{EventId, ReplicaId};
+use crate::json;
 
 fn minted_id(millis: u64, seq: u64) -> EventId {
     let raw = ((u128::from(millis) & ((1 << 48) - 1)) << 80)
@@ -131,155 +132,84 @@ fn diff_classifies_matches_extends_and_diverged_segments() {
 }
 
 #[test]
-fn foreign_fork_recovers_maximal_surviving_past_without_widening_onto_concurrent_frontier() {
+fn recovers_maximal_surviving_deps_without_widening_and_quarantines_vanished_bridge() {
     let foreign_f = rep(0xaaaa_0001);
     let foreign_g = rep(0xaaaa_0002);
     let old_r = rep(0xbbbb_0001);
     let new_r = rep(0xcccc_0001);
 
-    let f1 = minted_id(1_700_000_000_000, 1);
-    let f2_vanished = minted_id(1_700_000_000_001, 2);
-    let f2_alt = minted_id(1_700_000_000_002, 3);
-    let g1_unrelated = minted_id(1_700_000_000_003, 4);
-    let l1_reply = minted_id(1_700_000_000_004, 5);
+    let root = minted_id(1_700_000_000_000, 1);
+    let vanished = minted_id(1_700_000_000_001, 2);
+    let alt = minted_id(1_700_000_000_002, 3);
+    let unrelated = minted_id(1_700_000_000_003, 4);
+    let local_ok = minted_id(1_700_000_000_004, 5);
+    let local_bridged_only = minted_id(1_700_000_000_005, 6);
 
-    let f1_bytes = enc(f1, foreign_f, vec![], thread_open("alpha", "root"));
-    let f2_vanished_bytes = enc(
-        f2_vanished,
-        foreign_f,
-        vec![f1],
-        reply(f1, "vanished", None),
-    );
-    let f2_alt_bytes = enc(f2_alt, foreign_f, vec![f1], reply(f1, "alt", None));
-    let g1_bytes = enc(
-        g1_unrelated,
-        foreign_g,
-        vec![],
-        thread_open("beta", "unrelated"),
-    );
-    // Local reply depended transitively on f1 through f2_vanished, never on f2_alt or g1.
-    let l1_bytes = enc(
-        l1_reply,
-        old_r,
-        vec![f2_vanished],
-        reply(f1, "local reply", None),
-    );
+    let mut f_surviving = enc(root, foreign_f, vec![], thread_open("alpha", "root"));
+    f_surviving.extend_from_slice(&enc(alt, foreign_f, vec![root], reply(root, "alt", None)));
+    let g_bytes = enc(unrelated, foreign_g, vec![], thread_open("beta", "other"));
 
     let mut surviving_journal = BoardJournal::new();
-    let mut f_surviving = f1_bytes;
-    f_surviving.extend_from_slice(&f2_alt_bytes);
     surviving_journal.add_segment(&f_surviving, foreign_f, "f");
-    surviving_journal.add_segment(&g1_bytes, foreign_g, "g");
+    surviving_journal.add_segment(&g_bytes, foreign_g, "g");
     let surviving = surviving_journal.replay();
 
-    let mut historical = BoardHistoricalGraph::new();
-    historical.record_local_segment(foreign_f, &f_surviving);
-    historical.record_local_segment(foreign_g, &g1_bytes);
-    historical.record_fork_segment(foreign_f, &f2_vanished_bytes);
-
+    // Event with direct surviving dep [root] plus vanished [vanished] preserves ONLY [root].
+    let ok_bytes = enc(
+        local_ok,
+        old_r,
+        vec![root, vanished],
+        reply(root, "local reply", None),
+    );
     let diff = diff_replica_segments(
         &[SegmentData {
             file: "000001.jsonl".to_owned(),
-            bytes: l1_bytes,
+            bytes: ok_bytes,
         }],
         &[],
     );
-    let mut next_seq = 100u64;
-    let plan = plan_board_rekey(
-        &surviving,
-        old_r,
-        new_r,
-        &diff,
-        &mut historical,
-        |orig_ms| {
-            next_seq += 1;
-            minted_id(orig_ms, next_seq)
-        },
-    );
-
+    let mut seq = 100u64;
+    let plan = plan_board_rekey(&surviving, old_r, new_r, &diff, |orig_ms| {
+        seq += 1;
+        minted_id(orig_ms, seq)
+    });
     assert_eq!(plan.reemitted.len(), 1);
     assert!(plan.quarantined.is_empty());
-    let new_l1 = plan.reemitted[0].new_id;
-    assert_eq!(new_l1.millis(), l1_reply.millis());
+    let new_ok = plan.reemitted[0].new_id;
+    assert_eq!(new_ok.millis(), local_ok.millis());
 
-    let mut combined = surviving_journal.clone();
-    let merged_new: Vec<u8> = plan.reemitted_lines.iter().flatten().copied().collect();
-    combined.add_segment(&merged_new, new_r, "new");
+    let mut combined = surviving_journal;
+    let merged: Vec<u8> = plan.reemitted_lines.iter().flatten().copied().collect();
+    combined.add_segment(&merged, new_r, "new");
     let replayed = combined.replay();
+    assert_eq!(replayed.ancestry().deps_of(new_ok), Some(&[root][..]));
+    assert!(!replayed.ancestry().reaches(new_ok, alt));
+    assert!(!replayed.ancestry().reaches(new_ok, unrelated));
 
-    assert!(replayed.ancestry().contains(new_l1));
-    assert_eq!(replayed.ancestry().deps_of(new_l1), Some(&[f1][..]));
-    assert!(!replayed.ancestry().reaches(new_l1, f2_alt));
-    assert!(!replayed.ancestry().reaches(new_l1, g1_unrelated));
-    assert_eq!(replayed.message(new_l1).unwrap().body, "local reply");
-}
-
-fn build_vanished_target_segment(
-    old_r: ReplicaId,
-    surviving_root: EventId,
-    vanished_thread: EventId,
-    vanished_msg: EventId,
-) -> (Vec<u8>, EventId, EventId) {
-    let local_open = minted_id(1_700_000_000_010, 10);
-    let local_reply_to_own = minted_id(1_700_000_000_011, 11);
-    let local_retract_own = minted_id(1_700_000_000_012, 12);
-    let local_reply_vanished_thread = minted_id(1_700_000_000_013, 13);
-    let local_reply_vanished_msg = minted_id(1_700_000_000_014, 14);
-    let local_status_surviving = minted_id(1_700_000_000_015, 15);
-    let mut local_bytes = Vec::new();
-    for line in [
-        enc(
-            local_open,
-            old_r,
-            vec![surviving_root],
-            thread_open("beta", "local thread"),
-        ),
-        enc(
-            local_reply_to_own,
-            old_r,
-            vec![local_open],
-            reply(local_open, "reply to local", Some(local_open)),
-        ),
-        enc(
-            local_retract_own,
-            old_r,
-            vec![local_reply_to_own],
-            BoardOp::MessageRetract {
-                message_uid: local_reply_to_own,
-                state: RetractState::Retracted,
-                reason: Some("typo".to_owned()),
-            },
-        ),
-        enc(
-            local_reply_vanished_thread,
-            old_r,
-            vec![local_retract_own, vanished_thread],
-            reply(vanished_thread, "lost thread", None),
-        ),
-        enc(
-            local_reply_vanished_msg,
-            old_r,
-            vec![local_reply_vanished_thread, vanished_msg],
-            reply(surviving_root, "lost parent msg", Some(vanished_msg)),
-        ),
-        enc(
-            local_status_surviving,
-            old_r,
-            vec![local_reply_vanished_msg],
-            BoardOp::ThreadStatus {
-                thread_uid: surviving_root,
-                status: ThreadStatus::Resolved,
-                reason: Some("done".to_owned()),
-            },
-        ),
-    ] {
-        local_bytes.extend_from_slice(&line);
-    }
-    (
-        local_bytes,
-        local_reply_vanished_thread,
-        local_reply_vanished_msg,
-    )
+    // Event whose sole dependency vanished is conservatively quarantined (no fork-archive guessing).
+    let bridged_bytes = enc(
+        local_bridged_only,
+        old_r,
+        vec![vanished],
+        reply(root, "vanished bridge", None),
+    );
+    let diff_bridged = diff_replica_segments(
+        &[SegmentData {
+            file: "000001.jsonl".to_owned(),
+            bytes: bridged_bytes,
+        }],
+        &[],
+    );
+    let plan_bridged = plan_board_rekey(&surviving, old_r, new_r, &diff_bridged, |orig_ms| {
+        seq += 1;
+        minted_id(orig_ms, seq)
+    });
+    assert!(plan_bridged.reemitted.is_empty());
+    assert_eq!(plan_bridged.quarantined.len(), 1);
+    assert_eq!(
+        plan_bridged.quarantined[0].event_id,
+        Some(local_bridged_only)
+    );
 }
 
 #[test]
@@ -291,19 +221,67 @@ fn vanished_thread_open_and_reply_to_targets_are_quarantined_while_remapped_chai
     let surviving_root = minted_id(1_700_000_000_000, 1);
     let vanished_thread = minted_id(1_700_000_000_001, 2);
     let vanished_msg = minted_id(1_700_000_000_002, 3);
+    let local_open = minted_id(1_700_000_000_010, 10);
+    let local_reply = minted_id(1_700_000_000_011, 11);
+    let local_retract = minted_id(1_700_000_000_012, 12);
+    let local_bad_thread = minted_id(1_700_000_000_013, 13);
+    let local_bad_reply = minted_id(1_700_000_000_014, 14);
+    let local_status = minted_id(1_700_000_000_015, 15);
 
-    let mut surviving_journal = BoardJournal::new();
-    let root_bytes = enc(
-        surviving_root,
-        foreign_f,
-        vec![],
-        thread_open("alpha", "root"),
-    );
-    surviving_journal.add_segment(&root_bytes, foreign_f, "f");
-    let surviving = surviving_journal.replay();
+    let root_bytes = enc(surviving_root, foreign_f, vec![], thread_open("alpha", "r"));
+    let mut surv_j = BoardJournal::new();
+    surv_j.add_segment(&root_bytes, foreign_f, "f");
+    let surviving = surv_j.replay();
 
-    let (local_bytes, local_reply_vanished_thread, local_reply_vanished_msg) =
-        build_vanished_target_segment(old_r, surviving_root, vanished_thread, vanished_msg);
+    let mut local_bytes = Vec::new();
+    for line in [
+        enc(
+            local_open,
+            old_r,
+            vec![surviving_root],
+            thread_open("beta", "local thread"),
+        ),
+        enc(
+            local_reply,
+            old_r,
+            vec![local_open],
+            reply(local_open, "reply to local", Some(local_open)),
+        ),
+        enc(
+            local_retract,
+            old_r,
+            vec![local_reply],
+            BoardOp::MessageRetract {
+                message_uid: local_reply,
+                state: RetractState::Retracted,
+                reason: Some("typo".to_owned()),
+            },
+        ),
+        enc(
+            local_bad_thread,
+            old_r,
+            vec![local_retract, vanished_thread],
+            reply(vanished_thread, "doomed", None),
+        ),
+        enc(
+            local_bad_reply,
+            old_r,
+            vec![local_bad_thread, vanished_msg],
+            reply(surviving_root, "doomed reply_to", Some(vanished_msg)),
+        ),
+        enc(
+            local_status,
+            old_r,
+            vec![local_bad_reply],
+            BoardOp::ThreadStatus {
+                thread_uid: surviving_root,
+                status: ThreadStatus::Resolved,
+                reason: Some("done".to_owned()),
+            },
+        ),
+    ] {
+        local_bytes.extend_from_slice(&line);
+    }
 
     let diff = diff_replica_segments(
         &[SegmentData {
@@ -312,39 +290,22 @@ fn vanished_thread_open_and_reply_to_targets_are_quarantined_while_remapped_chai
         }],
         &[],
     );
-    let mut historical = BoardHistoricalGraph::new();
-    historical.record_local_segment(foreign_f, &root_bytes);
-    let mut seq = 500u64;
-    let plan = plan_board_rekey(
-        &surviving,
-        old_r,
-        new_r,
-        &diff,
-        &mut historical,
-        |orig_ms| {
-            seq += 1;
-            minted_id(orig_ms, seq)
-        },
-    );
-
+    let mut seq = 1u64;
+    let plan = plan_board_rekey(&surviving, old_r, new_r, &diff, |orig_ms| {
+        seq += 1;
+        minted_id(orig_ms, seq)
+    });
     assert_eq!(plan.reemitted.len(), 4);
     assert_eq!(plan.quarantined.len(), 2);
-    assert_eq!(
-        plan.quarantined[0].event_id,
-        Some(local_reply_vanished_thread)
-    );
-    assert_eq!(plan.quarantined[1].event_id, Some(local_reply_vanished_msg));
 
-    let mut combined = surviving_journal;
-    let merged_new: Vec<u8> = plan.reemitted_lines.iter().flatten().copied().collect();
-    combined.add_segment(&merged_new, new_r, "new");
+    let mut combined = surv_j;
+    let merged: Vec<u8> = plan.reemitted_lines.iter().flatten().copied().collect();
+    combined.add_segment(&merged, new_r, "new");
     let replayed = combined.replay();
-
     assert!(replayed.pending().is_empty());
-    assert!(!replayed.has_chain_break(new_r));
     let new_open = plan.reemitted[0].new_id;
     let new_reply = plan.reemitted[1].new_id;
-    assert_eq!(replayed.thread(new_open).unwrap().channel, "beta");
+    assert_eq!(replayed.message(new_reply).unwrap().thread_uid, new_open);
     assert_eq!(
         replayed.message(new_reply).unwrap().reply_to,
         Some(new_open)
@@ -357,54 +318,61 @@ fn vanished_thread_open_and_reply_to_targets_are_quarantined_while_remapped_chai
 }
 
 #[test]
-fn rekey_inserts_checkpoints_when_surviving_deps_exceed_limit() {
+fn rekey_inserts_bounded_checkpoints_for_wide_surviving_deps_and_oversized_actor() {
     let old_r = rep(0xbbbb_0001);
     let new_r = rep(0xcccc_0001);
-
+    let total_bases = BOARD_MAX_DEPS + 1;
     let mut surviving_journal = BoardJournal::new();
-    let mut base_ids = Vec::new();
-    // Create 1,025 concurrent roots across distinct replicas so surviving past exceeds 1,024.
-    for idx in 0..=(BOARD_MAX_DEPS as u32) {
-        let r = rep(0x1000_0000 + idx);
-        let id = minted_id(1_700_000_000_000, u64::from(idx) + 1);
+    let mut base_ids = Vec::with_capacity(total_bases);
+    for idx in 0..total_bases {
+        let r = rep(0x1000_0000 + idx as u32);
+        let id = minted_id(1_700_000_000_000 + idx as u64, (idx as u64) + 1);
         base_ids.push(id);
         let bytes = enc(id, r, vec![], thread_open("scale", "root"));
         surviving_journal.add_segment(&bytes, r, "s");
     }
     let surviving = surviving_journal.replay();
 
-    // Two synthetic vanished bridge events whose union reaches all 1,025 roots.
-    let bridge_rep = rep(0xaaaa_9999);
-    let bridge_a = minted_id(1_700_000_050_000, 1);
-    let bridge_b = minted_id(1_700_000_050_000, 2);
-    let mut historical = BoardHistoricalGraph::new();
-    for (idx, &id) in base_ids.iter().enumerate() {
-        let r = rep(0x1000_0000 + idx as u32);
-        let bytes = enc(id, r, vec![], thread_open("scale", "root"));
-        historical.record_local_segment(r, &bytes);
-    }
-    let bridge_a_bytes = enc(
-        bridge_a,
-        bridge_rep,
-        base_ids[..600].to_vec(),
-        BoardOp::Checkpoint,
-    );
-    let bridge_b_bytes = enc(
-        bridge_b,
-        bridge_rep,
+    // Two own checkpoints fan in all 1,025 surviving bases; the final event carries a huge
+    // `actor.project` that forces bounded `ActorMeta::named` on compaction checkpoints.
+    let cp_a = minted_id(1_700_000_050_000, 1);
+    let cp_b = minted_id(1_700_000_050_000, 2);
+    let local_open = minted_id(1_700_000_060_000, 1);
+    let big_actor = ActorMeta {
+        name: "alice".to_owned(),
+        agent: None,
+        thread: None,
+        project: Some("p".repeat(261_780)),
+    };
+    assert!(matches!(
+        encode_board_event(&BoardEvent {
+            id: minted_id(1_700_000_060_001, 2),
+            replica: new_r,
+            deps: base_ids[..6].to_vec(),
+            actor: big_actor.clone(),
+            op: BoardOp::Checkpoint,
+        }),
+        Err(EncodeError::LineTooLarge { .. })
+    ));
+
+    let mut local_bytes = enc(cp_a, old_r, base_ids[..600].to_vec(), BoardOp::Checkpoint);
+    local_bytes.extend_from_slice(&enc(
+        cp_b,
+        old_r,
         base_ids[600..].to_vec(),
         BoardOp::Checkpoint,
+    ));
+    local_bytes.extend_from_slice(
+        &encode_board_event(&BoardEvent {
+            id: local_open,
+            replica: old_r,
+            deps: vec![cp_a, cp_b],
+            actor: big_actor,
+            op: thread_open("scale", "after checkpoints"),
+        })
+        .unwrap(),
     );
-    historical.record_fork_segment(bridge_rep, &bridge_a_bytes);
-    historical.record_fork_segment(bridge_rep, &bridge_b_bytes);
 
-    let local_open = minted_id(1_700_000_060_000, 1);
-    let local_bytes = enc(
-        local_open,
-        old_r,
-        vec![bridge_a, bridge_b],
-        thread_open("scale", "after bridges"),
-    );
     let diff = diff_replica_segments(
         &[SegmentData {
             file: "000001.jsonl".to_owned(),
@@ -413,31 +381,96 @@ fn rekey_inserts_checkpoints_when_surviving_deps_exceed_limit() {
         &[],
     );
     let mut seq = 1u64;
-    let plan = plan_board_rekey(
-        &surviving,
-        old_r,
-        new_r,
-        &diff,
-        &mut historical,
-        |orig_ms| {
-            seq += 1;
-            minted_id(orig_ms, seq)
-        },
-    );
-
-    assert_eq!(plan.checkpoints.len(), 1);
+    let plan = plan_board_rekey(&surviving, old_r, new_r, &diff, |orig_ms| {
+        seq += 1;
+        minted_id(orig_ms, seq)
+    });
+    assert!(plan.quarantined.is_empty());
     assert_eq!(plan.reemitted.len(), 1);
-    assert_eq!(plan.reemitted_lines.len(), 2);
+    assert!(!plan.checkpoints.is_empty());
+    for cp_line in &plan.reemitted_lines[..plan.checkpoints.len()] {
+        let parsed = json::parse(cp_line).unwrap();
+        let actor_obj = parsed
+            .value
+            .as_object()
+            .unwrap()
+            .get("actor")
+            .unwrap()
+            .as_object()
+            .unwrap();
+        assert_eq!(actor_obj.len(), 1);
+        assert_eq!(
+            actor_obj.get("name").and_then(json::Value::as_str),
+            Some("alice")
+        );
+    }
 
     let mut combined = surviving_journal;
-    let merged_new: Vec<u8> = plan.reemitted_lines.iter().flatten().copied().collect();
-    combined.add_segment(&merged_new, new_r, "new");
+    let merged: Vec<u8> = plan.reemitted_lines.iter().flatten().copied().collect();
+    combined.add_segment(&merged, new_r, "new");
     let replayed = combined.replay();
+    assert!(replayed.pending().is_empty());
+    let recovered = plan.reemitted[0].new_id;
+    assert!(replayed.ancestry().reaches(recovered, base_ids[0]));
+    assert!(
+        replayed
+            .ancestry()
+            .reaches(recovered, base_ids[total_bases - 1])
+    );
+}
 
-    let new_open = plan.reemitted[0].new_id;
-    assert!(replayed.ancestry().contains(new_open));
-    assert!(!replayed.has_chain_break(new_r));
-    for base in &base_ids {
-        assert!(replayed.ancestry().reaches(new_open, *base));
-    }
+#[test]
+fn broken_own_chain_cycles_and_conflicts_are_conservatively_quarantined() {
+    let old_r = rep(0xbbbb_0001);
+    let new_r = rep(0xcccc_0001);
+    let empty_surv = BoardJournal::new().replay();
+    let mut seq = 10u64;
+
+    // 1. Concurrent broken own branch: second root does not descend from first -> quarantined.
+    let first = minted_id(1_700_001_000_001, 1);
+    let concurrent = minted_id(1_700_001_000_002, 2);
+    let mut broken_bytes = enc(first, old_r, vec![], thread_open("a", "first"));
+    broken_bytes.extend_from_slice(&enc(
+        concurrent,
+        old_r,
+        vec![],
+        thread_open("b", "concurrent"),
+    ));
+    let diff = diff_replica_segments(
+        &[SegmentData {
+            file: "000001.jsonl".to_owned(),
+            bytes: broken_bytes,
+        }],
+        &[],
+    );
+    let plan = plan_board_rekey(&empty_surv, old_r, new_r, &diff, |ms| {
+        seq += 1;
+        minted_id(ms, seq)
+    });
+    assert_eq!(plan.reemitted.len(), 1);
+    assert_eq!(plan.reemitted[0].old_id, first);
+    assert_eq!(plan.quarantined.len(), 1);
+    assert_eq!(plan.quarantined[0].event_id, Some(concurrent));
+
+    // 2. Own dependency cycle and conflicting duplicate IDs are both quarantined cleanly.
+    let cyc_a = minted_id(1_700_001_000_010, 10);
+    let cyc_b = minted_id(1_700_001_000_011, 11);
+    let dup_id = minted_id(1_700_001_000_012, 12);
+    let mut bad_bytes = enc(cyc_a, old_r, vec![cyc_b], thread_open("a", "ca"));
+    bad_bytes.extend_from_slice(&enc(cyc_b, old_r, vec![cyc_a], thread_open("a", "cb")));
+    bad_bytes.extend_from_slice(&enc(dup_id, old_r, vec![], thread_open("a", "dup one")));
+    bad_bytes.extend_from_slice(&enc(dup_id, old_r, vec![], thread_open("a", "dup two")));
+    let diff_bad = diff_replica_segments(
+        &[SegmentData {
+            file: "000001.jsonl".to_owned(),
+            bytes: bad_bytes,
+        }],
+        &[],
+    );
+    let plan_bad = plan_board_rekey(&empty_surv, old_r, new_r, &diff_bad, |ms| {
+        seq += 1;
+        minted_id(ms, seq)
+    });
+    assert!(plan_bad.reemitted.is_empty());
+    assert_eq!(plan_bad.quarantined.len(), 4);
 }

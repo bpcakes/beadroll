@@ -5,14 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use beadroll_core::board::{
-    BoardHistoricalGraph, BoardJournal, QuarantinedLine, RekeyedEvent, SegmentData,
-    diff_replica_segments, plan_board_rekey,
+    BoardJournal, QuarantinedLine, RekeyedEvent, SegmentData, diff_replica_segments,
+    plan_board_rekey,
 };
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_git::Deadline;
 use beadroll_store::{
     BoardBinding, BoardStore, BoardTransportLock, BoardWsLock, ForceMode,
-    read_board_segments_with_repair_nofollow_into, uuid7_at_millis,
+    read_board_replica_segments_with_repair_nofollow, uuid7_at_millis,
 };
 
 use crate::board_sync::merge::{BoardMergeAcc, preflight_board_merge};
@@ -23,8 +23,8 @@ use crate::link::{Link, MergeProgress, SyncDirection};
 use crate::tx::{Deferred, with_board_lock_deferred};
 use commit::{CommitInputs, PlannedRekey, commit_and_finish_rekey, merge_foreign_before_commit};
 use prep::{
-    FetchedForRekey, LocalHistorySummary, compute_install_old_segments, fetch_remote_for_rekey,
-    read_local_segments_and_history_into,
+    FetchedForRekey, compute_install_old_segments, fetch_remote_for_rekey,
+    read_post_merge_segments_and_replicas_into,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,26 +140,15 @@ fn plan_and_merge_foreign_under_ws_lock(
 ) -> Result<PlannedRekey, Error> {
     let old_replica = ws_lock.binding().replica;
     // Install RAII defer guards BEFORE reading so even mid-read errors drop outside ws.lock.
-    let mut local_by_replica = deferred.hold_any(BTreeMap::<ReplicaId, Vec<SegmentData>>::new());
-    let mut history = deferred.hold_any(BoardHistoricalGraph::new());
-    let LocalHistorySummary {
-        local_replicas,
-        mut warnings,
-    } = read_local_segments_and_history_into(
-        store,
-        &mut local_by_replica,
-        &mut history,
-        &fetched.remote_segments,
-    )?;
-
-    let local_old = local_by_replica
-        .get(&old_replica)
-        .map_or(&[][..], Vec::as_slice);
+    let local_old = deferred.hold_any(read_board_replica_segments_with_repair_nofollow(
+        store.workspace(),
+        old_replica,
+    )?);
     let remote_old = fetched
         .remote_segments
         .get(&old_replica)
         .map_or(&[][..], Vec::as_slice);
-    let old_diff = deferred.hold_slot(diff_replica_segments(local_old, remote_old));
+    let old_diff = deferred.hold_slot(diff_replica_segments(&local_old, remote_old));
     let Some(old_diff_ref) = old_diff.as_ref() else {
         return Err(Error::Validation(
             "missing own-replica segment diff during rekey".to_owned(),
@@ -176,9 +165,9 @@ fn plan_and_merge_foreign_under_ws_lock(
         &removed_old_set,
     )?;
 
-    // Merge foreign replicas BEFORE building the surviving projection so the plan's surviving
-    // foreign view matches the actual foreign merge by construction, and a post-commit crash never
-    // leaves displaced foreign segments canonical for an immediate offline write.
+    // Merge foreign replicas BEFORE reading history and building the surviving projection so Run 1
+    // and any post-`rekey.before-commit` retry read identical post-merge canonical segments plus
+    // fork archives, and a post-commit crash never leaves displaced foreign segments canonical.
     merge_foreign_before_commit(
         store,
         fetched,
@@ -189,18 +178,17 @@ fn plan_and_merge_foreign_under_ws_lock(
     )?;
 
     let mut post_merge = deferred.hold_any(BTreeMap::<ReplicaId, Vec<SegmentData>>::new());
-    read_board_segments_with_repair_nofollow_into(store.workspace(), &mut post_merge)?;
+    let local_replicas = read_post_merge_segments_and_replicas_into(store, &mut post_merge)?;
+    let mut warnings = Vec::new();
 
     let mut held = deferred.hold_board_journal(BoardJournal::new(), store);
     for seg in remote_old {
         held.add_segment(&seg.bytes, old_replica, &seg.file);
-        history.record_post_merge_segment(old_replica, &seg.bytes);
     }
     for (&rep, segs) in post_merge.iter() {
         if rep != old_replica {
             for seg in segs {
                 held.add_segment(&seg.bytes, rep, &seg.file);
-                history.record_post_merge_segment(rep, &seg.bytes);
             }
         }
     }
@@ -223,10 +211,9 @@ fn plan_and_merge_foreign_under_ws_lock(
         old_replica,
         new_replica,
         old_diff_ref,
-        &mut history,
         uuid7_at_millis,
     );
-    let install_old = compute_install_old_segments(local_old, remote_old, old_diff_ref);
+    let install_old = compute_install_old_segments(&local_old, remote_old, old_diff_ref);
     push_plan_warnings(&plan, &mut warnings);
 
     let Some(old_diff) = old_diff.into_inner() else {

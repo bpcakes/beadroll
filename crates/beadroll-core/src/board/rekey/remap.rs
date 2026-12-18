@@ -1,60 +1,23 @@
-use std::collections::BTreeSet;
-
 use super::super::event::{BoardOp, MessageAwaitDelta};
 use super::RekeyContext;
 use crate::id::EventId;
 
-pub(super) struct RemappedOp {
-    pub(super) op: BoardOp,
-    pub(super) surviving_targets: Vec<EventId>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TargetOrigin {
-    Remapped,
-    Surviving,
-}
-
-fn require_in_past(
-    kind: &str,
-    uid: EventId,
-    original_past: &BTreeSet<EventId>,
-) -> Result<(), String> {
-    if !original_past.contains(&uid) {
-        return Err(format!(
-            "{kind} target {uid} was not in original causal past"
-        ));
-    }
-    Ok(())
-}
-
-fn surviving_vec(uid: EventId, origin: TargetOrigin) -> Vec<EventId> {
-    if origin == TargetOrigin::Surviving {
-        vec![uid]
-    } else {
-        Vec::new()
-    }
-}
-
 pub(super) fn remap_op(
     op: &BoardOp,
-    original_past: &BTreeSet<EventId>,
-    ctx: &mut RekeyContext<'_>,
-) -> Result<RemappedOp, String> {
+    direct_surviving: &[EventId],
+    ctx: &RekeyContext<'_>,
+) -> Result<BoardOp, String> {
     match op {
         BoardOp::ThreadOpen {
             channel,
             body,
             kind,
             awaiting,
-        } => Ok(RemappedOp {
-            op: BoardOp::ThreadOpen {
-                channel: channel.clone(),
-                body: body.clone(),
-                kind: kind.clone(),
-                awaiting: awaiting.clone(),
-            },
-            surviving_targets: Vec::new(),
+        } => Ok(BoardOp::ThreadOpen {
+            channel: channel.clone(),
+            body: body.clone(),
+            kind: kind.clone(),
+            awaiting: awaiting.clone(),
         }),
         BoardOp::MessageAdd {
             thread_uid,
@@ -66,7 +29,7 @@ pub(super) fn remap_op(
             body,
             *reply_to,
             await_delta,
-            original_past,
+            direct_surviving,
             ctx,
         ),
         BoardOp::ThreadStatus {
@@ -74,28 +37,18 @@ pub(super) fn remap_op(
             status,
             reason,
         } => {
-            require_in_past("thread", *thread_uid, original_past)?;
-            let (new_thread, origin) = resolve_thread(*thread_uid, ctx)
-                .ok_or_else(|| format!("thread target {thread_uid} vanished"))?;
-            Ok(RemappedOp {
-                op: BoardOp::ThreadStatus {
-                    thread_uid: new_thread,
-                    status: *status,
-                    reason: reason.clone(),
-                },
-                surviving_targets: surviving_vec(new_thread, origin),
+            let new_thread = resolve_thread(*thread_uid, direct_surviving, ctx)?;
+            Ok(BoardOp::ThreadStatus {
+                thread_uid: new_thread,
+                status: *status,
+                reason: reason.clone(),
             })
         }
         BoardOp::ThreadAwait { thread_uid, delta } => {
-            require_in_past("thread", *thread_uid, original_past)?;
-            let (new_thread, origin) = resolve_thread(*thread_uid, ctx)
-                .ok_or_else(|| format!("thread target {thread_uid} vanished"))?;
-            Ok(RemappedOp {
-                op: BoardOp::ThreadAwait {
-                    thread_uid: new_thread,
-                    delta: delta.clone(),
-                },
-                surviving_targets: surviving_vec(new_thread, origin),
+            let new_thread = resolve_thread(*thread_uid, direct_surviving, ctx)?;
+            Ok(BoardOp::ThreadAwait {
+                thread_uid: new_thread,
+                delta: delta.clone(),
             })
         }
         BoardOp::MessageRetract {
@@ -103,16 +56,11 @@ pub(super) fn remap_op(
             state,
             reason,
         } => {
-            require_in_past("message", *message_uid, original_past)?;
-            let (new_msg, origin) = resolve_message(*message_uid, ctx)
-                .ok_or_else(|| format!("message target {message_uid} vanished"))?;
-            Ok(RemappedOp {
-                op: BoardOp::MessageRetract {
-                    message_uid: new_msg,
-                    state: *state,
-                    reason: reason.clone(),
-                },
-                surviving_targets: surviving_vec(new_msg, origin),
+            let new_msg = resolve_message(*message_uid, direct_surviving, ctx)?;
+            Ok(BoardOp::MessageRetract {
+                message_uid: new_msg,
+                state: *state,
+                reason: reason.clone(),
             })
         }
         BoardOp::Checkpoint => Err("checkpoint is handled as pass-through".to_owned()),
@@ -124,73 +72,101 @@ fn remap_message_add(
     body: &str,
     reply_to: Option<EventId>,
     await_delta: &MessageAwaitDelta,
-    original_past: &BTreeSet<EventId>,
-    ctx: &mut RekeyContext<'_>,
-) -> Result<RemappedOp, String> {
-    require_in_past("thread", thread_uid, original_past)?;
-    let (new_thread, thread_origin) = resolve_thread(thread_uid, ctx)
-        .ok_or_else(|| format!("thread target {thread_uid} vanished"))?;
-    let mut surviving_targets = surviving_vec(new_thread, thread_origin);
+    direct_surviving: &[EventId],
+    ctx: &RekeyContext<'_>,
+) -> Result<BoardOp, String> {
+    let new_thread = resolve_thread(thread_uid, direct_surviving, ctx)?;
     let new_reply = match reply_to {
         None => None,
-        Some(rt) => {
-            require_in_past("reply_to", rt, original_past)?;
-            let (resolved, reply_origin) = resolve_reply_in_thread(rt, new_thread, ctx)
-                .ok_or_else(|| format!("reply_to target {rt} vanished"))?;
-            if reply_origin == TargetOrigin::Surviving {
-                surviving_targets.push(resolved);
-            }
-            Some(resolved)
-        }
+        Some(rt) => Some(resolve_reply_in_thread(
+            rt,
+            new_thread,
+            direct_surviving,
+            ctx,
+        )?),
     };
-    Ok(RemappedOp {
-        op: BoardOp::MessageAdd {
-            thread_uid: new_thread,
-            body: body.to_owned(),
-            reply_to: new_reply,
-            await_delta: await_delta.clone(),
-        },
-        surviving_targets,
+    Ok(BoardOp::MessageAdd {
+        thread_uid: new_thread,
+        body: body.to_owned(),
+        reply_to: new_reply,
+        await_delta: await_delta.clone(),
     })
 }
 
-fn resolve_thread(uid: EventId, ctx: &mut RekeyContext<'_>) -> Option<(EventId, TargetOrigin)> {
-    if let Some(&remapped) = ctx.remapped_threads.get(&uid) {
-        return Some((remapped, TargetOrigin::Remapped));
-    }
-    if ctx.surviving.thread(uid).is_some() && ctx.history.is_verified_surviving(uid, ctx.surviving)
-    {
-        return Some((uid, TargetOrigin::Surviving));
-    }
-    None
+fn surviving_target_reachable(
+    uid: EventId,
+    direct_surviving: &[EventId],
+    ctx: &RekeyContext<'_>,
+) -> bool {
+    let ancestry = ctx.surviving.ancestry();
+    let Some(node) = ancestry.get(uid) else {
+        return false;
+    };
+    ctx.last_new_base_cover.reaches_node(ancestry, node)
+        || direct_surviving
+            .iter()
+            .any(|&dep| ancestry.reaches_or_eq(dep, uid))
 }
 
-fn resolve_message(uid: EventId, ctx: &mut RekeyContext<'_>) -> Option<(EventId, TargetOrigin)> {
-    if let Some(&(remapped, _)) = ctx.remapped_messages.get(&uid) {
-        return Some((remapped, TargetOrigin::Remapped));
+fn resolve_thread(
+    uid: EventId,
+    direct_surviving: &[EventId],
+    ctx: &RekeyContext<'_>,
+) -> Result<EventId, String> {
+    if let Some(&remapped) = ctx.remapped_threads.get(&uid) {
+        return Ok(remapped);
     }
-    if ctx.surviving.message(uid).is_some() && ctx.history.is_verified_surviving(uid, ctx.surviving)
+    if ctx.surviving.thread(uid).is_some() && surviving_target_reachable(uid, direct_surviving, ctx)
     {
-        return Some((uid, TargetOrigin::Surviving));
+        return Ok(uid);
     }
-    None
+    Err(format!(
+        "thread target {uid} vanished or is not reachable from surviving causal past"
+    ))
+}
+
+fn resolve_message(
+    uid: EventId,
+    direct_surviving: &[EventId],
+    ctx: &RekeyContext<'_>,
+) -> Result<EventId, String> {
+    if let Some(&(remapped, _)) = ctx.remapped_messages.get(&uid) {
+        return Ok(remapped);
+    }
+    if ctx.surviving.message(uid).is_some()
+        && surviving_target_reachable(uid, direct_surviving, ctx)
+    {
+        return Ok(uid);
+    }
+    Err(format!(
+        "message target {uid} vanished or is not reachable from surviving causal past"
+    ))
 }
 
 fn resolve_reply_in_thread(
     reply_uid: EventId,
     target_thread: EventId,
-    ctx: &mut RekeyContext<'_>,
-) -> Option<(EventId, TargetOrigin)> {
+    direct_surviving: &[EventId],
+    ctx: &RekeyContext<'_>,
+) -> Result<EventId, String> {
     if let Some(&(remapped, msg_thread)) = ctx.remapped_messages.get(&reply_uid) {
-        return (msg_thread == target_thread).then_some((remapped, TargetOrigin::Remapped));
+        return if msg_thread == target_thread {
+            Ok(remapped)
+        } else {
+            Err(format!(
+                "reply_to target {reply_uid} does not belong to thread {target_thread}"
+            ))
+        };
     }
     if ctx
         .surviving
         .message(reply_uid)
         .is_some_and(|msg| msg.thread_uid == target_thread)
-        && ctx.history.is_verified_surviving(reply_uid, ctx.surviving)
+        && surviving_target_reachable(reply_uid, direct_surviving, ctx)
     {
-        return Some((reply_uid, TargetOrigin::Surviving));
+        return Ok(reply_uid);
     }
-    None
+    Err(format!(
+        "reply_to target {reply_uid} vanished or is not reachable from surviving causal past"
+    ))
 }

@@ -1,10 +1,8 @@
-use std::os::unix::fs::PermissionsExt as _;
-
 use beadroll_core::board::{DEFAULT_BOARD_REF, OldSegmentTruncate, SegmentData};
 use beadroll_core::id::ReplicaId;
 use beadroll_git::{Deadline, ObjectFormat};
 
-use super::tests::{install_board, test_settings};
+use super::tests::{install_board, test_settings, test_settings_with_failpoints};
 use super::*;
 use crate::error::Error;
 use crate::layout;
@@ -139,21 +137,25 @@ fn install_old_refuses_missing_expected_prior_and_propagates_destination_read_io
     );
     assert!(!seg_path.exists());
 
-    // 2. Unreadable existing destination must propagate Error::Io rather than silently overwriting.
-    if !beadroll_test_support::skipped_as_root("chmod 000 permission checks") {
-        std::fs::write(&seg_path, a).unwrap();
-        std::fs::set_permissions(&seg_path, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let io_res = store.lock_ws(Deadline::Never, None);
-        std::fs::set_permissions(&seg_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let io_err = io_res.unwrap_err();
-        assert!(
-            matches!(io_err, Error::Io(_)),
-            "expected propagated destination read IoError, got {io_err}"
-        );
-        assert_eq!(std::fs::read(&seg_path).unwrap(), a);
-    } else {
-        std::fs::write(&seg_path, a).unwrap();
-    }
+    // 2. Unreadable existing destination must propagate Error::Io deterministically (including
+    //    when tests run as root) rather than silently overwriting.
+    std::fs::write(&seg_path, a).unwrap();
+    let io_settings = test_settings_with_failpoints(
+        tmp.path(),
+        Some("rekey.read-old-destination@nth(1)=errno(EACCES)"),
+    );
+    let io_store = BoardStore::open(
+        io_settings,
+        store.dir_name(),
+        &store.initial_binding().generation,
+    )
+    .unwrap();
+    let io_err = io_store.lock_ws(Deadline::Never, None).unwrap_err();
+    assert!(
+        matches!(io_err, Error::Io(_)),
+        "expected propagated destination read IoError, got {io_err}"
+    );
+    assert_eq!(std::fs::read(&seg_path).unwrap(), a);
 
     // 3. Restoring readability allows recovery to complete cleanly.
     let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();

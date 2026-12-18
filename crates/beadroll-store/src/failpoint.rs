@@ -8,7 +8,7 @@ use beadroll_core::code::Code;
 
 use crate::error::Error;
 
-pub(crate) const POINTS: [&str; 37] = [
+pub(crate) const POINTS: [&str; 39] = [
     "ownership.before-publish",
     "ownership.before-transaction",
     "ownership.after-publish-ok",
@@ -30,6 +30,7 @@ pub(crate) const POINTS: [&str; 37] = [
     "journal.before-read",
     "journal.read-attempt",
     "projection.before-save",
+    "projection.before-readonly-attempt",
     "projection.texts-appended",
     "projection.read",
     "projection.read-index",
@@ -45,6 +46,7 @@ pub(crate) const POINTS: [&str; 37] = [
     "rekey.before-cleanup",
     "rekey.after-retire-stage",
     "rekey.mid-cleanup",
+    "rekey.read-old-destination",
     "board.after-append",
 ];
 
@@ -303,6 +305,7 @@ fn allowed(point: &str, action: &Action) -> Result<(), String> {
                 || point.starts_with("atomic-flush:")
                 || point.starts_with("dir-flush:")
                 || point == "journal.read-attempt"
+                || point == "rekey.read-old-destination"
         }
         Action::FailReply => point == "push.reply",
         Action::Error(_) => matches!(

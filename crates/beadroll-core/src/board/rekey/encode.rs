@@ -124,7 +124,6 @@ fn mint_unique_id(
         let id = mint_id(orig_ms);
         if !ctx.surviving.ancestry().contains(id)
             && !ctx.pending_ids.contains(&id)
-            && !ctx.history.contains_id(id)
             && !ctx.candidate_ids.contains(&id)
             && !ctx.used_ids.contains(&id)
             && !staged_checkpoints.contains(&id)

@@ -1,14 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use beadroll_core::board::{BoardHistoricalGraph, QuarantinedLine, SegmentData};
+use beadroll_core::board::{QuarantinedLine, SegmentData};
 use beadroll_core::id::ReplicaId;
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::published::JournalPath;
 use beadroll_git::{Oid, TreeEntry};
 use beadroll_store::{
     BoardBinding, BoardStore, BoardTransportLock, ForceMode, RekeyClearUncertain,
-    StagedQuarantineFile, complete_board_prefix, read_board_segments_with_repair_nofollow_into,
-    stream_board_fork_history_grouped,
+    StagedQuarantineFile, complete_board_prefix, dir_entries,
+    read_board_segments_with_repair_nofollow_into,
 };
 
 use crate::board_sync::pull::{
@@ -25,11 +25,6 @@ pub(super) struct FetchedForRekey {
     pub(super) remote_replicas: BTreeSet<ReplicaId>,
     pub(super) clear_uncertain: RekeyClearUncertain,
     pub(super) rebuilt: Option<String>,
-}
-
-pub(super) struct LocalHistorySummary {
-    pub(super) local_replicas: BTreeSet<ReplicaId>,
-    pub(super) warnings: Vec<String>,
 }
 
 struct FetchedOnce {
@@ -136,46 +131,23 @@ fn fetch_remote_once(
     })
 }
 
-pub(super) fn read_local_segments_and_history_into(
+pub(super) fn read_post_merge_segments_and_replicas_into(
     store: &BoardStore,
-    local_by_replica: &mut BTreeMap<ReplicaId, Vec<SegmentData>>,
-    history: &mut BoardHistoricalGraph,
-    remote_segments: &BTreeMap<ReplicaId, Vec<SegmentData>>,
-) -> Result<LocalHistorySummary, Error> {
+    post_merge: &mut BTreeMap<ReplicaId, Vec<SegmentData>>,
+) -> Result<BTreeSet<ReplicaId>, Error> {
     let ws = store.workspace();
-    read_board_segments_with_repair_nofollow_into(ws, local_by_replica)?;
-    let mut local_replicas: BTreeSet<ReplicaId> = BTreeSet::new();
-
-    for (&replica, segments) in local_by_replica.iter() {
-        local_replicas.insert(replica);
-        for seg in segments {
-            history.record_local_segment(replica, &seg.bytes);
+    read_board_segments_with_repair_nofollow_into(ws, post_merge)?;
+    let mut local_replicas: BTreeSet<ReplicaId> = post_merge.keys().copied().collect();
+    for entry in dir_entries(&ws.events_dir)? {
+        if let Some(rep) = entry
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(ReplicaId::parse)
+        {
+            local_replicas.insert(rep);
         }
     }
-
-    let scan = stream_board_fork_history_grouped(ws, |replica, group, line| {
-        history.record_fork_line_in_group(replica, group, line);
-    });
-    if !scan.unreadable_archives.is_empty() {
-        return Err(Error::Store(beadroll_store::Error::Config(format!(
-            "cannot safely rekey with unreadable fork history archive(s): {}",
-            scan.unreadable_archives.join("; ")
-        ))));
-    }
-    local_replicas.extend(scan.replicas);
-
-    // Record freshly fetched remote home records for conflict checks, byte-identical
-    // rotated-segment deduplication, and post-merge cycle barriers (never in `traversable_deps`).
-    for (&replica, segments) in remote_segments {
-        for seg in segments {
-            history.record_remote_segment(replica, &seg.bytes);
-        }
-    }
-
-    Ok(LocalHistorySummary {
-        local_replicas,
-        warnings: scan.warnings,
-    })
+    Ok(local_replicas)
 }
 
 pub(super) fn compute_install_old_segments(

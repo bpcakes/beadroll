@@ -109,7 +109,7 @@ pub(super) fn build_old_cleanup_specs(
                 bytes.len()
             )));
         }
-        let base = bounded_board_archive_base(&trunc.file, stamp_text, "");
+        let base = bounded_board_archive_base(&trunc.file, stamp_text, "-suffix");
         let archive_name = allocate_unique_name(used_old_names, &base)?;
         trunc_specs.push(TruncateOldSpec {
             file: trunc.file.clone(),

@@ -1,0 +1,107 @@
+use std::io;
+use std::path::Path;
+use std::time::Duration;
+
+use beadroll_core::board::{BoardJournal, BoardProjection};
+use beadroll_core::id::ReplicaId;
+use beadroll_git::IoError;
+use rustix::fs::AtFlags;
+
+use super::super::BoardStore;
+use super::super::io::open_existing_dir_nofollow;
+use super::super::rekey::rekey_stage_dir_name;
+use super::{pin_board_events, replay_segments_into, try_read_cache};
+use crate::error::Error;
+
+const READONLY_RETRY_DELAYS_MS: [u64; 5] = [2, 4, 8, 16, 32];
+
+fn active_committed_rekey_exists(store_dir: &Path, replica: ReplicaId) -> Result<bool, Error> {
+    let store_fd = open_existing_dir_nofollow(store_dir)?;
+    let name = rekey_stage_dir_name(replica);
+    let path = store_dir.join(&name);
+    match rustix::fs::statat(&store_fd, &name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => Ok(true),
+        Err(rustix::io::Errno::NOENT) => Ok(false),
+        Err(err) => Err(IoError::at(&io::Error::from(err), &path).into()),
+    }
+}
+
+fn is_not_found_error(err: &Error) -> bool {
+    matches!(
+        err,
+        Error::Io(io_err) if io_err.errno == Some(rustix::io::Errno::NOENT.raw_os_error())
+    )
+}
+
+fn read_snapshot_once(store: &BoardStore) -> Result<BoardProjection, Error> {
+    let ws = store.workspace();
+    let events = pin_board_events(ws)?;
+    if let Some(build) = ws.settings.build.as_deref()
+        && let Some(hit) = try_read_cache(store, ws, &events, build)
+    {
+        return Ok(hit);
+    }
+    let mut journal = BoardJournal::new();
+    let (projection, _) = replay_segments_into(ws, &events, &mut journal)?;
+    Ok(projection)
+}
+
+/// Load a board projection strictly read-only: uses a validated `board-projection` snapshot cache
+/// when current, otherwise replays segments in memory without ever writing to disk. Verifies
+/// binding epoch and absence of an active committed `.rekey-<replica>` around snapshot acquisition
+/// with bounded, cancellable backoff so live rekeys or concurrent segment unlinks settle cleanly
+/// without exposing duplicate half-promoted state.
+pub fn load_board_projection_readonly(store: &BoardStore) -> Result<BoardProjection, Error> {
+    let ws = store.workspace();
+    let max_attempts = READONLY_RETRY_DELAYS_MS.len() + 1;
+    let mut last_saw_unfinished_rekey = false;
+
+    for attempt in 0..max_attempts {
+        ws.settings.git.check()?;
+        ws.settings
+            .failpoints
+            .hit("projection.before-readonly-attempt");
+        let before = store.read_verified_binding()?;
+        if active_committed_rekey_exists(store.dir(), before.replica)? {
+            last_saw_unfinished_rekey = true;
+            if let Some(&delay_ms) = READONLY_RETRY_DELAYS_MS.get(attempt) {
+                ws.settings.git.sleep_for(Duration::from_millis(delay_ms))?;
+                continue;
+            }
+            break;
+        }
+
+        let snapshot = read_snapshot_once(store);
+        let after = store.read_verified_binding()?;
+        let rekey_after = active_committed_rekey_exists(store.dir(), after.replica)?;
+        let binding_changed =
+            after.binding_epoch != before.binding_epoch || after.replica != before.replica;
+        last_saw_unfinished_rekey = rekey_after;
+
+        match snapshot {
+            Ok(projection) if !binding_changed && !rekey_after => return Ok(projection),
+            Ok(_) => {}
+            Err(err) if is_not_found_error(&err) => {
+                if !binding_changed && !rekey_after && attempt + 1 >= max_attempts {
+                    return Err(err);
+                }
+            }
+            Err(err) => return Err(err),
+        }
+
+        if let Some(&delay_ms) = READONLY_RETRY_DELAYS_MS.get(attempt) {
+            ws.settings.git.sleep_for(Duration::from_millis(delay_ms))?;
+        }
+    }
+
+    if last_saw_unfinished_rekey {
+        return Err(Error::Config(format!(
+            "board {} has an unfinished rekey pending recovery; run `bead board sync` to finish recovery",
+            store.dir().display()
+        )));
+    }
+    Err(Error::Config(format!(
+        "board {} changed binding epoch during read-only projection load; retry",
+        store.dir().display()
+    )))
+}

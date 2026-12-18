@@ -108,7 +108,7 @@ fn strip_raw_ident_prefixes(code: &str) -> String {
 fn direct_projection_reads_raw(name: &str, text: &str) -> Vec<String> {
     let scanned = strip_raw_ident_prefixes(&without_inline_test_modules(text));
     let store_import = regex!(
-        r"(?s)\buse\s+(?:(?:::\s*)?\{[^;]*?\b|(?:::\s*)?)beadroll_store(?:\s+as\b|\s*::\s*[^;]*(?:\bprojection(?:_sourced)?\b|\bload_board_projection_[a-z_]+\b|\bboards(?:\s*(?:,|}|;|$)|\s+as\b|\s*::\s*(?:\*|\bself\s+as\b|\{[^}]*\bself\b))|\*|\bself\s+as\b))|\bextern\s+crate\s+(?:beadroll_store|beadroll_core)\b",
+        r"(?s)\buse\s+(?:(?:::\s*)?\{[^;]*?\b|(?:::\s*)?)beadroll_store(?:\s+as\b|\s*::\s*[^;]*(?:\bprojection(?:_[a-z]+)?\b|\bload_board_projection_[a-z_]+\b|\bboards(?:\s*(?:,|}|;|$)|\s+as\b|\s*::\s*(?:\*|\bself\s+as\b|\{[^}]*\bself\b))|\*|\bself\s+as\b))|\bextern\s+crate\s+(?:beadroll_store|beadroll_core)\b",
     );
     let core_board_alias = regex!(
         r"(?s)\buse\s+(?:(?:::\s*)?\{[^;]*?\b|(?:::\s*)?)beadroll_core(?:\s+as\b|\s*::\s*[^;]*(?:\b(?:BoardProjection|BoardJournal)\s+as\b|\bboard\s+as\b|\bboard\s*::\s*(?:\*|\{[^}]*\bself\s+as\b)))|\buse\s+[^;]*\b(?:BoardProjection|BoardJournal)\s+as\b",
@@ -116,8 +116,10 @@ fn direct_projection_reads_raw(name: &str, text: &str) -> Vec<String> {
     let type_alias =
         regex!(r"(?s)\btype\s+\w+(?:\s*<[^>]*>)?\s*=\s*[^;]*\b(?:BoardProjection|BoardJournal)\b",);
     let qualified = regex!(
-        r"(?s)\bload_board_projection_[a-z_]+\b|\bbeadroll_store\s*::\s*(?:boards\s*::\s*)?projection(?:_sourced)?\b|(?:<\s*[^>;]*\b)?BoardProjection\s*(?:>\s*)?::\s*decode\b|(?:<\s*[^>;]*\b)?BoardJournal\s*(?:>\s*)?::\s*replay\b|::\s*into_board_projection\b|\.\s*into_board_projection\s*\(|\.\s*replay\s*\(",
+        r"(?s)\bload_board_projection_[a-z_]+\b|\bbeadroll_store\s*::\s*(?:boards\s*::\s*)?projection(?:_[a-z]+)?\b|(?:<\s*[^>;]*\b)?BoardProjection\s*(?:>\s*)?::\s*decode\b|(?:<\s*[^>;]*\b)?BoardJournal\s*(?:>\s*)?::\s*replay\b|::\s*into_board_projection\b|\.\s*into_board_projection\s*\(|\.\s*replay\s*\(",
     );
+    let impl_header = regex!(r"(?s)\bimpl\b[^{;]*\b(?:BoardJournal|BoardProjection)\b[^{;]*\{");
+    let self_dispatch = regex!(r"(?s)\bSelf\s*::\s*(?:replay|decode)\b");
     let imports: Vec<_> = store_import
         .find_iter(&scanned)
         .chain(core_board_alias.find_iter(&scanned))
@@ -134,6 +136,20 @@ fn direct_projection_reads_raw(name: &str, text: &str) -> Vec<String> {
         .chain(direct)
         .map(|matched| super::diagnostic(name, text, matched.start(), text[matched.range()].trim()))
         .collect();
+    for header in impl_header.find_iter(&scanned) {
+        let open = header.end() - 1;
+        let end = inline_module_end(text, open);
+        for matched in self_dispatch.find_iter(&scanned[open..end]) {
+            let start = open + matched.start();
+            let stop = open + matched.end();
+            found.push(super::diagnostic(
+                name,
+                text,
+                start,
+                text[start..stop].trim(),
+            ));
+        }
+    }
     found.sort();
     found.dedup();
     found
@@ -157,6 +173,8 @@ fn sync_loads_projections_only_through_deferred() {
 #[test]
 fn direct_projection_reads_are_caught_outside_deferred() {
     let bad = "use beadroll_store::{Workspace, projection_sourced};\n\
+               use beadroll_store::projection_hydrated;\n\
+               use beadroll_store::projection_replayed;\n\
                use ::beadroll_store::projection;\n\
                use beadroll_store::{self as store};\n\
                use beadroll_store::*;\n\
@@ -165,12 +183,14 @@ fn direct_projection_reads_are_caught_outside_deferred() {
                fn f(ws: &Workspace, maybe_ws: Option<&Workspace>) {\n\
                    let _ = beadroll_store::projection(ws);\n\
                    let _ = ::beadroll_store::projection_sourced(ws);\n\
+                   let _ = beadroll_store::projection_hydrated(ws);\n\
+                   let _ = beadroll_store::projection_replayed(ws);\n\
                    let _ = maybe_ws.map(beadroll_store::projection);\n\
                    let _ = ::beadroll_store::projection_sourced;\n\
                }\n";
     assert_eq!(
         direct_projection_reads("crates/beadroll-sync/src/ownership.rs", bad).len(),
-        8
+        12
     );
     assert!(direct_projection_reads(ALLOWED, bad).is_empty());
     assert!(direct_projection_reads("crates/beadroll-sync/src/tx/tests.rs", bad).is_empty());
@@ -261,10 +281,14 @@ fn direct_board_projection_reads_and_replays_are_caught_outside_deferred() {
                          let _ = AliasedValidated::into_board_projection(v);\n\
                          let _ = v.into_board_projection();\n\
                          let _ = v.r#into_board_projection();\n\
-                     }\n";
+                     }\n\
+                     trait Snap { fn snap(&self) -> BoardProjection; }\n\
+                     impl Snap for BoardJournal { fn snap(&self) -> BoardProjection { Self::replay(self) } }\n\
+                     trait Dec { fn dec(raw: &[u8]) -> Option<Self> where Self: Sized; }\n\
+                     impl Dec for BoardProjection { fn dec(raw: &[u8]) -> Option<Self> { Self::r#decode(raw) } }\n";
     assert_eq!(
         direct_projection_reads("crates/beadroll-sync/src/board_tx/write.rs", bad_board).len(),
-        34
+        36
     );
     assert!(direct_projection_reads(ALLOWED, bad_board).is_empty());
     // Real #[cfg(test)] mod tests_drops; is exempted, while an undeclared tests_sneaky.rs is NOT.
