@@ -1,6 +1,8 @@
 use std::ffi::OsStr;
 
-use beadroll_core::board::{DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF};
+use beadroll_core::board::{
+    DEFAULT_BOARD_PREFIX, DEFAULT_BOARD_REF, DEFAULT_INBOX_LIMIT, InboxLimit,
+};
 use beadroll_core::code::Code;
 use beadroll_git::ObjectFormat;
 use beadroll_store::{ForceMode, SetDefault};
@@ -9,23 +11,23 @@ use beadroll_sync::SshCommandUpdate;
 use crate::cli::parse::Namespace;
 use crate::commands::Failure;
 use crate::commands::board::{
-    ChannelsArgs, ConfigArgs, DoctorArgs, FieldChange, InitArgs, JoinArgs, LeaveArgs, LeaveMode,
-    LeaveTarget, ListArgs, ListScope, PrimeArgs, PullMode, ReadArgs, ReadTarget, RebindArgs,
-    RekeyArgs, SyncArgs, WhoamiArgs,
+    BoardSelect, ChannelsArgs, ConfigArgs, DoctorArgs, FieldChange, InboxAdvance, InboxArgs,
+    InitArgs, JoinArgs, LeaveArgs, LeaveMode, LeaveTarget, ListArgs, ListScope, PendingArgs,
+    PrimeArgs, PullMode, ReadArgs, ReadTarget, RebindArgs, RekeyArgs, SyncArgs, WhoamiArgs,
 };
 
-fn utf8(value: &OsStr, label: &str) -> Result<String, Failure> {
+pub(super) fn utf8(value: &OsStr, label: &str) -> Result<String, Failure> {
     value
         .to_str()
         .map(str::to_owned)
         .ok_or_else(|| Failure::new(Code::Validation, format!("{label} must be valid UTF-8")))
 }
 
-fn opt_text(ns: &Namespace, dest: &str, label: &str) -> Result<Option<String>, Failure> {
+pub(super) fn opt_text(ns: &Namespace, dest: &str, label: &str) -> Result<Option<String>, Failure> {
     ns.text(dest).map(|v| utf8(v, label)).transpose()
 }
 
-fn required_text(ns: &Namespace, dest: &str, label: &str) -> Result<String, Failure> {
+pub(super) fn required_text(ns: &Namespace, dest: &str, label: &str) -> Result<String, Failure> {
     let Some(raw) = ns.text(dest) else {
         return Err(Failure::new(
             Code::Usage,
@@ -230,6 +232,77 @@ pub(super) fn channels(ns: &Namespace) -> Result<ChannelsArgs, Failure> {
     })
 }
 
+fn parse_kinds(ns: &Namespace) -> Result<Vec<String>, Failure> {
+    let mut kinds = Vec::new();
+    for raw in ns.texts("kind") {
+        let text = utf8(raw, "--kind")?;
+        for part in text.split(',') {
+            let trimmed = part.trim().to_ascii_lowercase();
+            if trimmed.is_empty() {
+                return Err(Failure::new(
+                    Code::Validation,
+                    "--kind must not contain empty kind names",
+                ));
+            }
+            kinds.push(trimmed);
+        }
+    }
+    Ok(kinds)
+}
+
+fn parse_limit(ns: &Namespace) -> Result<Option<usize>, Failure> {
+    ns.int("limit")
+        .map(|val| {
+            let raw = val.as_i128();
+            if raw < 0 {
+                return Err(Failure::new(
+                    Code::Validation,
+                    "--limit must be non-negative",
+                ));
+            }
+            usize::try_from(raw).map_err(|_| Failure::new(Code::Validation, "--limit is too large"))
+        })
+        .transpose()
+}
+
+fn parse_board_select(ns: &Namespace) -> Result<BoardSelect, Failure> {
+    let board = opt_text(ns, "board", "--board")?;
+    let all = ns.flag("all_boards");
+    match (board, all) {
+        (Some(_), true) => Err(Failure::new(
+            Code::Usage,
+            "--board and --all-boards cannot be used together",
+        )),
+        (None, true) => Ok(BoardSelect::All),
+        (flag, false) => Ok(BoardSelect::Single(flag)),
+    }
+}
+
+pub(super) fn pending(ns: &Namespace) -> Result<PendingArgs, Failure> {
+    Ok(PendingArgs {
+        select: parse_board_select(ns)?,
+        as_handle: ns.text("as_handle").map(OsStr::to_os_string),
+        kinds: parse_kinds(ns)?,
+        pull: pull_mode(ns),
+    })
+}
+
+pub(super) fn inbox(ns: &Namespace) -> Result<InboxArgs, Failure> {
+    let limit = InboxLimit::from_cli(parse_limit(ns)?.unwrap_or(DEFAULT_INBOX_LIMIT));
+    let advance = if ns.flag("peek") {
+        InboxAdvance::Peek
+    } else {
+        InboxAdvance::Commit
+    };
+    Ok(InboxArgs {
+        select: parse_board_select(ns)?,
+        as_handle: ns.text("as_handle").map(OsStr::to_os_string),
+        limit,
+        advance,
+        pull: pull_mode(ns),
+    })
+}
+
 pub(super) fn read(ns: &Namespace) -> Result<ReadArgs, Failure> {
     let target = match (
         opt_text(ns, "target", "TARGET")?,
@@ -247,45 +320,13 @@ pub(super) fn read(ns: &Namespace) -> Result<ReadArgs, Failure> {
             ));
         }
     };
-    let mut kinds = Vec::new();
-    for raw in ns.texts("kind") {
-        let text = utf8(raw, "--kind")?;
-        let mut saw_part = false;
-        for part in text.split(',') {
-            let trimmed = part.trim().to_ascii_lowercase();
-            if trimmed.is_empty() {
-                return Err(Failure::new(
-                    Code::Validation,
-                    "--kind must not contain empty kind names",
-                ));
-            }
-            saw_part = true;
-            kinds.push(trimmed);
-        }
-        if !saw_part {
-            return Err(Failure::new(Code::Validation, "--kind must not be empty"));
-        }
-    }
-    let limit = ns
-        .int("limit")
-        .map(|val| {
-            let raw = val.as_i128();
-            if raw < 0 {
-                return Err(Failure::new(
-                    Code::Validation,
-                    "--limit must be non-negative",
-                ));
-            }
-            usize::try_from(raw).map_err(|_| Failure::new(Code::Validation, "--limit is too large"))
-        })
-        .transpose()?;
     Ok(ReadArgs {
         target,
         board: opt_text(ns, "board", "--board")?,
         as_handle: ns.text("as_handle").map(OsStr::to_os_string),
-        kinds,
+        kinds: parse_kinds(ns)?,
         scope: list_scope(ns),
-        limit,
+        limit: parse_limit(ns)?,
         pull: pull_mode(ns),
     })
 }

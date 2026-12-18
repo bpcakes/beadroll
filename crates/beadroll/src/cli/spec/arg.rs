@@ -37,6 +37,12 @@ pub(crate) enum ArgRole {
     Presentation,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HyphenValues {
+    Allow,
+    Reject,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ArgSpec {
     pub(crate) flags: &'static [&'static str],
@@ -53,6 +59,7 @@ pub(crate) struct ArgSpec {
     pub(crate) requires: Option<&'static str>,
     pub(crate) scope_with: Option<&'static str>,
     pub(crate) required: bool,
+    pub(crate) hyphen_values: HyphenValues,
     pub(crate) role: ArgRole,
 }
 
@@ -72,6 +79,7 @@ pub(crate) const fn opt(flags: &'static [&'static str], dest: &'static str) -> A
         requires: None,
         scope_with: None,
         required: false,
+        hyphen_values: HyphenValues::Allow,
         role: ArgRole::Semantic(Signed::Always),
     }
 }
@@ -193,6 +201,11 @@ impl ArgSpec {
         self
     }
 
+    pub(crate) const fn reject_hyphen_values(mut self) -> ArgSpec {
+        self.hyphen_values = HyphenValues::Reject;
+        self
+    }
+
     pub(crate) const fn is_positional(&self) -> bool {
         self.flags.is_empty()
     }
@@ -213,7 +226,8 @@ impl ArgSpec {
     }
 
     pub(crate) const fn allows_hyphen_values(&self) -> bool {
-        !self.is_positional()
+        matches!(self.hyphen_values, HyphenValues::Allow)
+            && !self.is_positional()
             && !matches!(self.nargs, Nargs::Zero)
             && !matches!(self.value, ArgValue::FieldList)
     }

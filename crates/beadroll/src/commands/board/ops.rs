@@ -9,17 +9,9 @@ use beadroll_sync::{
 
 use super::{
     BoardCommandOutput, BoardContext, RekeyArgs, SyncArgs, WhoamiArgs, derive_identity,
-    select_board, string_warnings, u64_value,
+    publication_name, select_board, string_warnings, u64_value,
 };
 use crate::commands::{ExitKind, Failure, Line, Reply, Tone};
-
-fn publication_name(pub_state: BoardPublication) -> &'static str {
-    match pub_state {
-        BoardPublication::Confirmed => "confirmed",
-        BoardPublication::Unconfirmed => "unconfirmed",
-        BoardPublication::Unknown => "unknown",
-    }
-}
 
 fn completion_name(completion: BoardRekeyCompletion) -> &'static str {
     match completion {

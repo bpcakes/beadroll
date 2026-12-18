@@ -65,7 +65,6 @@ pub(crate) const fn command(
 }
 
 impl CommandSpec {
-    #[cfg(test)]
     pub(crate) const fn aliases(mut self, names: &'static [&'static str]) -> CommandSpec {
         self.aliases = names;
         self

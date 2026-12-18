@@ -40,6 +40,7 @@ pub struct BoardWriteWarning {
 pub struct BoardWriteOutcome<T> {
     pub value: T,
     pub event_id: Option<EventId>,
+    pub short_id: Option<String>,
     pub checkpoints: Vec<EventId>,
     pub publication: BoardPublication,
     pub binding: BoardBinding,
@@ -51,6 +52,7 @@ pub struct BoardWriteOutcome<T> {
 pub struct BoardEmitOutcome<T> {
     pub value: T,
     pub event_id: EventId,
+    pub short_id: Option<String>,
     pub checkpoints: Vec<EventId>,
     pub publication: BoardPublication,
     pub binding: BoardBinding,
@@ -96,6 +98,7 @@ enum LocalAppendStep<T> {
     Appended {
         output: T,
         event_id: EventId,
+        short_id: Option<String>,
         checkpoints: Vec<EventId>,
         binding: BoardBinding,
         warnings: Vec<BoardWriteWarning>,
@@ -111,6 +114,7 @@ pub(super) struct PublishRequest {
 
 pub(super) struct AppendedMeta {
     pub(super) event_id: EventId,
+    pub(super) short_id: Option<String>,
     pub(super) checkpoints: Vec<EventId>,
     pub(super) binding: BoardBinding,
 }
@@ -134,6 +138,7 @@ pub fn emit_board_event<T>(
     Ok(BoardEmitOutcome {
         value: outcome.value,
         event_id,
+        short_id: outcome.short_id,
         checkpoints: outcome.checkpoints,
         publication: outcome.publication,
         binding: outcome.binding,
@@ -182,6 +187,7 @@ pub fn mutate_board<T>(
         LocalAppendStep::Appended {
             output,
             event_id,
+            short_id,
             checkpoints,
             binding,
             warnings: post_warnings,
@@ -199,6 +205,7 @@ pub fn mutate_board<T>(
                 output,
                 AppendedMeta {
                     event_id,
+                    short_id,
                     checkpoints,
                     binding,
                 },
@@ -280,6 +287,7 @@ fn append_under_ws_lock<T>(
         let mut post_warnings = Vec::new();
         drop(proj_guard);
 
+        let mut short_id: Option<String> = None;
         if let Some(Fired::Error(code)) = ws_lock
             .workspace()
             .settings
@@ -295,7 +303,10 @@ fn append_under_ws_lock<T>(
             });
         } else {
             match deferred.board_projection_locked_report(ws_lock) {
-                Ok((_refreshed, Some(cache_err))) => {
+                Ok((refreshed, Some(cache_err))) => {
+                    short_id = refreshed
+                        .as_ref()
+                        .and_then(|proj| proj.message_short_id(&binding.prefix, batch.event_id));
                     post_warnings.push(BoardWriteWarning {
                         code: cache_err.code(),
                         message: format!(
@@ -303,7 +314,11 @@ fn append_under_ws_lock<T>(
                         ),
                     });
                 }
-                Ok((_refreshed, None)) => {}
+                Ok((refreshed, None)) => {
+                    short_id = refreshed
+                        .as_ref()
+                        .and_then(|proj| proj.message_short_id(&binding.prefix, batch.event_id));
+                }
                 Err(refresh_err) => {
                     post_warnings.push(BoardWriteWarning {
                         code: refresh_err.code(),
@@ -318,6 +333,7 @@ fn append_under_ws_lock<T>(
         Ok(LocalAppendStep::Appended {
             output,
             event_id: batch.event_id,
+            short_id,
             checkpoints: batch.checkpoints,
             binding,
             warnings: post_warnings,
