@@ -93,3 +93,63 @@ fn stops_consuming_on_the_first_error_and_preserves_injected_read_order() {
         }
     }
 }
+
+#[test]
+fn extra_readers_require_a_complete_sample_spending_over_four_fifths_of_time_waiting() {
+    let next = |done, waiting, installing, limit| {
+        Progress {
+            done,
+            waiting,
+            installing,
+        }
+        .next(limit)
+    };
+    assert_eq!(next(SAMPLE - 1, 200, 1, MAX_READERS), 0);
+    for cap in 4..=MAX_READERS {
+        assert_eq!(next(SAMPLE, 0, 0, cap), 3);
+        assert_eq!(next(SAMPLE, 399, 100, cap), 3);
+        assert_eq!(next(SAMPLE, 400, 100, cap), 3);
+        assert_eq!(next(SAMPLE, 401, 100, cap), cap);
+    }
+}
+
+#[test]
+fn the_sample_ignores_backward_clock_steps() {
+    let mut sample = Progress::default();
+    sample.observe(0, 3, 5);
+    sample.observe(5, 4, 10);
+    sample.observe(10, 11, 9);
+    sample.observe(-4, -2, 7);
+    assert_eq!(sample.waiting, 5);
+    assert_eq!(sample.installing, 11);
+}
+
+#[test]
+fn a_short_block_in_either_phase_restarts_at_the_exact_path() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("claim");
+    std::fs::write(&file, b"ok").unwrap();
+    let absent = home.path().join("absent");
+    let ws = settings(home.path(), MAX_READERS, None);
+    for missing in [SAMPLE - 1, SAMPLE, SAMPLE + 2 * CHUNK + 1] {
+        let mut files = vec![file.clone(); MANY_FILES];
+        files[missing] = absent.clone();
+        let mut seen = 0;
+        let result = visit(&ws, &files, |path, bytes| {
+            if seen == missing {
+                assert_eq!(path, &absent);
+                assert_eq!(bytes.unwrap_err().kind(), io::ErrorKind::NotFound);
+            } else {
+                assert_eq!(path, &file);
+                assert_eq!(bytes.unwrap().0, b"ok");
+            }
+            seen += 1;
+            if seen == missing + 3 {
+                return Err(Error::Validation("complete".into()));
+            }
+            Ok(())
+        });
+        assert!(matches!(result, Err(Error::Validation(_))));
+        assert_eq!(seen, missing + 3);
+    }
+}

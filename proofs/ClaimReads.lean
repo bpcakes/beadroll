@@ -98,7 +98,7 @@ theorem divide_flatten (width n : Nat) (files : List Path) :
     | cons x xs => rw [divide, List.flatten_cons, ih, List.take_append_drop]
 
 def helpers (spare files : Nat) :=
-  if files < 256 then 0
+  if files < 128 then 0
   else if files < 16384 then min spare 3
   else min spare 8
 
@@ -115,21 +115,96 @@ theorem short (spare files : Nat) (h : files < 16384) :
   split <;> omega
 
 theorem serial (spare files : Nat) :
-    helpers spare files = 0 ↔ spare = 0 ∨ files < 256 := by
+    helpers spare files = 0 ↔ spare = 0 ∨ files < 128 := by
   unfold helpers
   split
   · omega
   · split <;> omega
 
-def fast (spare : Nat) (s : State) (files : List Path) :=
-  let n := helpers spare files.length
-  if n = 0 then reference read install s files else
+def page (count : Nat) (s : State) (files : List Path) :=
+  if count = 0 then reference read install s files else
     let groups := divide 16 files.length files
-    let slot := fun k => k % n
+    let slot := fun k => k % count
     gather read install slot 0 (scatter read prepared slot 0 groups) s groups
 
-theorem fast_eq_reference (spare : Nat) (s : State) (files : List Path) :
-    fast read install prepared spare s files = reference read install s files := by
-  simp [fast, gather_scatter, divide_flatten]
+theorem page_eq_reference (count : Nat) (s : State) (files : List Path) :
+    page read install prepared count s files = reference read install s files := by
+  simp [page, gather_scatter, divide_flatten]
+
+theorem reference_append (s : State) (xs ys : List Path) :
+    reference read install s (xs ++ ys) =
+      (reference read install s xs).bind (fun t => reference read install t ys) := by
+  induction xs generalizing s with
+  | nil => rfl
+  | cons p ps ih =>
+    simp only [List.cons_append, reference]
+    cases install s p (read p) with
+    | error => rfl
+    | ok t => exact ih t
+
+-- A short read resumes serially. The two measured durations can be arbitrary.
+def next (limit : Nat) : Option (Nat × Nat) → Nat
+  | none => 0
+  | some (waiting, installing) => if waiting > 4 * installing then limit else min 3 limit
+
+theorem next_le (limit : Nat) (obs : Option (Nat × Nat)) : next limit obs ≤ limit := by
+  cases obs with
+  | none => exact Nat.zero_le _
+  | some pair =>
+    rcases pair with ⟨waiting, installing⟩
+    simp only [next]
+    split <;> omega
+
+theorem enough (limit waiting installing : Nat) (h : waiting ≤ 4 * installing) :
+    next limit (some (waiting, installing)) ≤ 3 := by
+  simp only [next]
+  split <;> omega
+
+theorem sample_fits (spare files : Nat) (h : 3 < helpers spare files) :
+    3 < spare ∧ 16 * 96 ≤ files := by
+  unfold helpers at h
+  split at h
+  · omega
+  · split at h <;> omega
+
+def phases (limit : Nat) (obs : Option (Nat × Nat)) :=
+  if limit ≤ 3 then (0, limit) else (3, next limit obs)
+
+theorem phases_le (limit : Nat) (obs : Option (Nat × Nat)) :
+    max (phases limit obs).1 (phases limit obs).2 ≤ limit := by
+  have rest := next_le limit obs
+  unfold phases
+  split <;> simp only <;> omega
+
+theorem slot_lt (k helpers : Nat) (h : 0 < helpers) : k % helpers < helpers :=
+  Nat.mod_lt _ h
+
+-- One packet queued and one being filled per reader, plus the packet in use.
+theorem payload_bound (spare files packets bytes : Nat) (obs : Option (Nat × Nat))
+    (queue : packets ≤ 2 * max (phases (helpers spare files) obs).1
+      (phases (helpers spare files) obs).2 + 1)
+    (sizes : bytes ≤ packets * 16 * 65536) :
+    bytes ≤ 17 * 16 * 65536 := by
+  have cap := (reserved spare files).2
+  have peak := phases_le (helpers spare files) obs
+  have packets_le : packets ≤ 17 := by omega
+  exact Nat.le_trans sizes (Nat.mul_le_mul_right 65536 (Nat.mul_le_mul_right 16 packets_le))
+
+def fast (spare : Nat) (obs : Option (Nat × Nat)) (s : State) (files : List Path) :=
+  let work := phases (helpers spare files.length) obs
+  if work.1 = 0 then page read install prepared work.2 s files else do
+    let middle ← page read install prepared work.1 s (files.take (16 * 96))
+    page read install prepared work.2 middle (files.drop (16 * 96))
+
+theorem fast_eq_reference (spare : Nat) (obs : Option (Nat × Nat)) (s : State) (files : List Path) :
+    fast read install prepared spare obs s files = reference read install s files := by
+  unfold fast
+  dsimp only
+  split
+  · exact page_eq_reference ..
+  · simp only [page_eq_reference]
+    exact (reference_append read install s (files.take (16 * 96))
+      (files.drop (16 * 96))).symm.trans
+      (congrArg (reference read install s) (List.take_append_drop _ _))
 
 end ClaimReads
