@@ -6,7 +6,7 @@ use beadroll_core::code::Code;
 use beadroll_git::{Cancel, Deadline, Oid, TreeEntry};
 use beadroll_store::{
     BoardBinding, BoardMeta, BoardStore, BoardTransportLock, BoardWsLock, UncertainPush,
-    is_board_pull_fresh, record_hook_pull_attempt,
+    is_board_last_sync_fresh, is_board_pull_fresh, record_hook_pull_attempt,
 };
 
 use super::BoardValidator;
@@ -235,6 +235,28 @@ pub fn pull_board_with_lock_wait<V: BoardValidator>(
 pub enum ThrottledBoardPull<S> {
     Fresh,
     Pulled(Box<BoardPullOutcome<S>>),
+}
+
+/// Pull remote board segments only when `meta.json.last_sync` is not within `interval`,
+/// re-checking freshness strictly under `transport.lock` so concurrent `board wait` watchers
+/// share one fetch instead of stampeding.
+pub fn pull_board_if_last_sync_stale<V: BoardValidator>(
+    store: &BoardStore,
+    validator: &mut V,
+    lock_wait: Duration,
+    interval: Duration,
+) -> Result<ThrottledBoardPull<V::State>, Error> {
+    let lock_budget = LockBudget::PerLock(lock_wait);
+    let git_env = &store.workspace().settings.git;
+    let env_deadline = git_env.deadline();
+    let cancel = git_env.cancellation().map(Arc::as_ref);
+    let transport_lock = store.lock_transport(lock_budget.deadline(env_deadline), cancel)?;
+    let now_ns = store.workspace().settings.clock.real_ns();
+    if is_board_last_sync_fresh(store.dir(), now_ns, interval).is_some() {
+        return Ok(ThrottledBoardPull::Fresh);
+    }
+    let outcome = pull_board_under_transport(store, &transport_lock, validator, lock_budget)?;
+    Ok(ThrottledBoardPull::Pulled(Box::new(outcome)))
 }
 
 /// Pull remote board segments only when neither `meta.json.last_sync` nor `hook-pull-attempt` is

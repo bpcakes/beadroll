@@ -261,11 +261,11 @@ fn run_command(
         }
     };
     let finished = finish(
-        dispatched.outcome,
+        dispatched,
         ws.as_ref(),
-        dispatched.network,
-        &dispatched.remote,
         run_lifetime,
+        output_mode,
+        colors.stderr,
         |warning| warn(&warning, output_mode, colors.stderr),
     )?;
     finished
@@ -315,13 +315,18 @@ fn rendered(mut reply: Reply, output: OutputMode, colors: Colors) -> Result<Prin
 }
 
 fn finish(
-    outcome: Outcome,
+    dispatched: Dispatched,
     ws: Option<&beadroll_store::Workspace>,
-    network_mode: NetworkMode,
-    remote: &Option<OsString>,
     run_lifetime: RunLifetime,
+    output_mode: OutputMode,
+    stderr_color: paint::Color,
     mut warning: impl FnMut(Failure),
 ) -> Result<Option<Reply>, Failure> {
+    let Dispatched {
+        outcome,
+        network: network_mode,
+        remote,
+    } = dispatched;
     let mut reply = match outcome {
         Outcome::Structured(reply) => reply,
         Outcome::Raw { text, state } => {
@@ -336,6 +341,10 @@ fn finish(
             if let Some(ws) = ws {
                 beadroll_sync::unpublished_count(ws)?;
             }
+            return Ok(None);
+        }
+        Outcome::Stream(streamed) => {
+            output::run_stream(streamed, output_mode, stderr_color)?;
             return Ok(None);
         }
     };

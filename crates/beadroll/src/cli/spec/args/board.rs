@@ -225,11 +225,48 @@ const BOARD_READ: &[ArgSpec] = &[
     LOCAL_FLAG,
 ];
 
+const BOARD_WAIT: &[ArgSpec] = &[
+    positional("target", Nargs::Optional)
+        .metavar("TARGET")
+        .exclusive_group("wait_target")
+        .help("channel path or thread id to watch"),
+    opt(&["--channel"], "channel")
+        .metavar("CH")
+        .exclusive_group("wait_target")
+        .help("watch threads in this channel"),
+    opt(&["--thread"], "thread")
+        .metavar("ID")
+        .exclusive_group("wait_target")
+        .help("watch one thread by short id or UUID"),
+    flag(&["--inbox"], "inbox")
+        .exclusive_group("wait_target")
+        .help("watch unread inbox items (and thread invalidations with --stream)"),
+    BOARD_OPT_MULTI,
+    ALL_BOARDS_FLAG,
+    AS_OPT,
+    opt(&["--after"], "after")
+        .metavar("MSG_ID")
+        .help("start after this message ID on a single thread (concurrent replies still match)"),
+    LOCAL_FLAG,
+    opt(&["--timeout"], "timeout")
+        .metavar("DURATION")
+        .default_text("30m")
+        .help("maximum wall-clock time to wait (e.g. 30m, 10s, 500ms, or inf)"),
+    opt(&["--interval"], "interval")
+        .metavar("DURATION")
+        .default_text("15s")
+        .help("polling interval (e.g. 15s, 2s, 200ms)"),
+    flag(&["--stream"], "stream").help("stream matching events and thread invalidations as NDJSON"),
+    opt(&["--cursor-file"], "cursor_file")
+        .metavar("PATH")
+        .help("persist private watch cursor at PATH (must be outside BEAD_HOME)"),
+];
+
 const fn sub(id: BoardCommand, help: &'static str, args: &'static [ArgSpec]) -> CommandSpec {
     command(CommandId::BoardSub(id), help, args)
 }
 
-pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 25] = [
+pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 26] = [
     sub(
         BoardCommand::Init,
         "initialize a new board on a Git remote",
@@ -311,6 +348,11 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 25] = [
         BoardCommand::Read,
         "read threads in a channel or all messages in a thread",
         BOARD_READ,
+    ),
+    sub(
+        BoardCommand::Wait,
+        "wait for or stream board messages and thread state changes",
+        BOARD_WAIT,
     ),
     sub(
         BoardCommand::Post,

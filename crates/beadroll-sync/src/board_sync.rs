@@ -12,7 +12,7 @@ pub use init::{BoardInitOutcome, BoardInitRequest, init_board};
 pub use join::{BoardJoinOutcome, BoardJoinRequest, join_board};
 pub use pull::{
     BoardPublication, BoardPullOutcome, SeededTip, ThrottledBoardPull, UncertainResolution,
-    pull_board, pull_board_if_stale, pull_board_with_lock_wait,
+    pull_board, pull_board_if_last_sync_stale, pull_board_if_stale, pull_board_with_lock_wait,
 };
 pub use rebind::{BoardRebindOutcome, BoardRebindRequest, SshCommandUpdate, rebind_board};
 

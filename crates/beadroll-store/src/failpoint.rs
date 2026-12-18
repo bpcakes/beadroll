@@ -8,7 +8,7 @@ use beadroll_core::code::Code;
 
 use crate::error::Error;
 
-pub(crate) const POINTS: [&str; 39] = [
+pub(crate) const POINTS: [&str; 43] = [
     "ownership.before-publish",
     "ownership.before-transaction",
     "ownership.after-publish-ok",
@@ -48,6 +48,10 @@ pub(crate) const POINTS: [&str; 39] = [
     "rekey.mid-cleanup",
     "rekey.read-old-destination",
     "board.after-append",
+    "wait.after-initial-seed",
+    "wait.before-transport-pull",
+    "wait.cursor.before-persist",
+    "wait.cursor.before-rename",
 ];
 
 const PAUSE_LIMIT: Duration = Duration::from_secs(300);

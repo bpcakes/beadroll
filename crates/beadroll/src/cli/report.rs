@@ -25,15 +25,19 @@ pub(crate) fn json_warning(failure: &Failure) -> String {
     json::write(&body, Format::ASCII).unwrap_or_default()
 }
 
-pub(crate) fn warn(failure: &Failure, output: OutputMode, color_mode: Color) {
-    let text = if output == OutputMode::Json {
+pub(crate) fn format_warning(failure: &Failure, output: OutputMode, color_mode: Color) -> String {
+    if output == OutputMode::Json {
         json_warning(failure)
     } else {
         let line = Line::toned(Tone::Warning, "Warning:")
             .with(Tone::Plain, " ")
             .with(Tone::Plain, failure.printed());
         paint::render_all(&[line], color_mode)
-    };
+    }
+}
+
+pub(crate) fn warn(failure: &Failure, output: OutputMode, color_mode: Color) {
+    let text = format_warning(failure, output, color_mode);
     let _ = emit(&text, Stream::Stderr);
 }
 

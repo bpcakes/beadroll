@@ -114,7 +114,7 @@ fn annotate_stale_not_found<T>(
     })
 }
 
-fn resolve_auto_target(
+pub(super) fn resolve_auto_target(
     projection: &BoardProjection,
     prefix: &str,
     raw: &str,
@@ -157,7 +157,7 @@ fn resolve_auto_target(
     }
 }
 
-fn resolve_thread_id_or_fail(
+pub(super) fn resolve_thread_id_or_fail(
     projection: &BoardProjection,
     prefix: &str,
     raw: &str,

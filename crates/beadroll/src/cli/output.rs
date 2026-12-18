@@ -1,5 +1,9 @@
+mod stream;
+
 use std::io::{self, Write as _};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd};
+
+pub(crate) use stream::{BoundedWarningEmitter, run_stream};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stream {
@@ -35,10 +39,17 @@ pub(crate) fn emit_raw(data: &[u8]) -> Result<(), Unwritten> {
 }
 
 fn hung_up(error: io::Error, stream: Stream) -> Unwritten {
+    match stream {
+        Stream::Stdout => hung_up_fd(error, io::stdout().as_fd()),
+        Stream::Stderr => hung_up_fd(error, io::stderr().as_fd()),
+    }
+}
+
+pub(super) fn hung_up_fd(error: io::Error, fd: BorrowedFd<'_>) -> Unwritten {
     if error.kind() == io::ErrorKind::BrokenPipe {
         return Unwritten::Gone;
     }
-    if error.raw_os_error() == Some(libc_eio()) && is_character_device(stream) {
+    if error.raw_os_error() == Some(libc_eio()) && is_character_device_fd(fd) {
         return Unwritten::Gone;
     }
     Unwritten::Failed(error)
@@ -48,12 +59,8 @@ fn libc_eio() -> i32 {
     rustix::io::Errno::IO.raw_os_error()
 }
 
-fn is_character_device(stream: Stream) -> bool {
-    let stat = match stream {
-        Stream::Stdout => rustix::fs::fstat(io::stdout().as_fd()),
-        Stream::Stderr => rustix::fs::fstat(io::stderr().as_fd()),
-    };
-    stat.is_ok_and(|stat| {
+fn is_character_device_fd(fd: BorrowedFd<'_>) -> bool {
+    rustix::fs::fstat(fd).is_ok_and(|stat| {
         rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::CharacterDevice
     })
 }

@@ -1,4 +1,5 @@
 mod args;
+mod wait_args;
 mod write_args;
 
 use std::ffi::{OsStr, OsString};
@@ -9,14 +10,14 @@ use std::time::Instant;
 use beadroll_git::{Cancel, Deadline};
 use beadroll_store::{Settings, TerminalPresence};
 
-use super::output::{self, Unwritten};
+use super::output::{self, BoundedWarningEmitter, Unwritten};
 use super::paint::Colors;
 use super::parse::{Globals, Namespace};
 use super::report::warn;
 use super::spec::{BoardCommand, CommandId};
 use super::{Printed, RunLifetime, env, help, layout, rendered, with_tempdir};
 use crate::commands::board::{self, BoardContext};
-use crate::commands::{Failure, OutputMode};
+use crate::commands::{Failure, Outcome, OutputMode};
 
 #[derive(Debug)]
 pub(crate) struct BoardCliContext {
@@ -138,6 +139,7 @@ enum PreparedBoardCommand {
     Inbox,
     Channels,
     Read,
+    Wait,
     Post,
     Reply,
     Ask,
@@ -160,7 +162,7 @@ pub(crate) fn run(
         CommandId::BoardSub(BoardCommand::Onboard) => {
             ns.validate_bounds()?;
             let output = board::onboard(args::onboard(ns)?);
-            return rendered(output.reply, output_mode, colors).map(Some);
+            return emit_board_output(output, output_mode, colors);
         }
         CommandId::BoardSub(BoardCommand::Hook) => {
             run_hook(ns, globals, run_lifetime);
@@ -182,6 +184,7 @@ pub(crate) fn run(
             BoardCommand::Inbox => PreparedBoardCommand::Inbox,
             BoardCommand::Channels => PreparedBoardCommand::Channels,
             BoardCommand::Read => PreparedBoardCommand::Read,
+            BoardCommand::Wait => PreparedBoardCommand::Wait,
             BoardCommand::Post => PreparedBoardCommand::Post,
             BoardCommand::Reply => PreparedBoardCommand::Reply,
             BoardCommand::Ask => PreparedBoardCommand::Ask,
@@ -219,41 +222,76 @@ pub(crate) fn run(
         actor_flag: globals.actor,
         parent_pid: std::os::unix::process::parent_id(),
     };
-    let output = match cmd {
-        PreparedBoardCommand::Init => board::init(&ctx, args::init(ns)?)?,
-        PreparedBoardCommand::Join => board::join(&ctx, args::join(ns)?)?,
-        PreparedBoardCommand::Rebind => board::rebind(&ctx, args::rebind(ns)?)?,
-        PreparedBoardCommand::Config => board::config(&ctx, args::config(ns)?)?,
-        PreparedBoardCommand::List => board::list(&ctx, args::list(ns))?,
-        PreparedBoardCommand::Leave => board::leave(&ctx, args::leave(ns)?)?,
-        PreparedBoardCommand::Sync => board::sync(&ctx, args::sync(ns)?)?,
-        PreparedBoardCommand::Rekey => board::rekey(&ctx, args::rekey(ns)?)?,
-        PreparedBoardCommand::Whoami => board::whoami(&ctx, args::whoami(ns)?)?,
-        PreparedBoardCommand::Doctor => board::doctor(&ctx, args::doctor(ns)?)?,
-        PreparedBoardCommand::Pending => board::pending(&ctx, args::pending(ns)?)?,
-        PreparedBoardCommand::Prime => board::prime(&ctx, args::prime(ns)?)?,
-        PreparedBoardCommand::Inbox => board::inbox(&ctx, args::inbox(ns)?)?,
-        PreparedBoardCommand::Channels => board::channels(&ctx, args::channels(ns)?)?,
-        PreparedBoardCommand::Read => board::read(&ctx, args::read(ns)?)?,
+    let output = dispatch_prepared(cmd, ns, &ctx, output_mode, colors)?;
+    emit_board_output(output, output_mode, colors)
+}
+
+fn dispatch_prepared(
+    cmd: PreparedBoardCommand,
+    ns: &Namespace,
+    ctx: &BoardContext,
+    output_mode: OutputMode,
+    colors: Colors,
+) -> Result<board::BoardCommandOutput, Failure> {
+    match cmd {
+        PreparedBoardCommand::Init => board::init(ctx, args::init(ns)?),
+        PreparedBoardCommand::Join => board::join(ctx, args::join(ns)?),
+        PreparedBoardCommand::Rebind => board::rebind(ctx, args::rebind(ns)?),
+        PreparedBoardCommand::Config => board::config(ctx, args::config(ns)?),
+        PreparedBoardCommand::List => board::list(ctx, args::list(ns)),
+        PreparedBoardCommand::Leave => board::leave(ctx, args::leave(ns)?),
+        PreparedBoardCommand::Sync => board::sync(ctx, args::sync(ns)?),
+        PreparedBoardCommand::Rekey => board::rekey(ctx, args::rekey(ns)?),
+        PreparedBoardCommand::Whoami => board::whoami(ctx, args::whoami(ns)?),
+        PreparedBoardCommand::Doctor => board::doctor(ctx, args::doctor(ns)?),
+        PreparedBoardCommand::Pending => board::pending(ctx, args::pending(ns)?),
+        PreparedBoardCommand::Prime => board::prime(ctx, args::prime(ns)?),
+        PreparedBoardCommand::Inbox => board::inbox(ctx, args::inbox(ns)?),
+        PreparedBoardCommand::Channels => board::channels(ctx, args::channels(ns)?),
+        PreparedBoardCommand::Read => board::read(ctx, args::read(ns)?),
+        PreparedBoardCommand::Wait => {
+            let mut warn_emitter =
+                BoundedWarningEmitter::new(ctx.detached.git.clone(), output_mode, colors.stderr);
+            board::wait(ctx, wait_args::wait(ns)?, &mut |warning| {
+                warn_emitter.warn(warning);
+            })
+        }
         PreparedBoardCommand::Post => board::post(
-            &ctx,
+            ctx,
             write_args::post(ns, &ctx.original.cwd, &ctx.detached.git)?,
-        )?,
+        ),
         PreparedBoardCommand::Reply => board::reply(
-            &ctx,
+            ctx,
             write_args::reply(ns, &ctx.original.cwd, &ctx.detached.git)?,
-        )?,
-        PreparedBoardCommand::Ask => board::ask(&ctx, write_args::ask(ns)?)?,
-        PreparedBoardCommand::Escalate => board::escalate(&ctx, write_args::escalate(ns)?)?,
-        PreparedBoardCommand::Resolve => board::resolve(&ctx, write_args::status_transition(ns)?)?,
-        PreparedBoardCommand::Reopen => board::reopen(&ctx, write_args::status_transition(ns)?)?,
-        PreparedBoardCommand::Archive => board::archive(&ctx, write_args::status_transition(ns)?)?,
-        PreparedBoardCommand::Retract => board::retract(&ctx, write_args::retract(ns)?)?,
-    };
+        ),
+        PreparedBoardCommand::Ask => board::ask(ctx, write_args::ask(ns)?),
+        PreparedBoardCommand::Escalate => board::escalate(ctx, write_args::escalate(ns)?),
+        PreparedBoardCommand::Resolve => board::resolve(ctx, write_args::status_transition(ns)?),
+        PreparedBoardCommand::Reopen => board::reopen(ctx, write_args::status_transition(ns)?),
+        PreparedBoardCommand::Archive => board::archive(ctx, write_args::status_transition(ns)?),
+        PreparedBoardCommand::Retract => board::retract(ctx, write_args::retract(ns)?),
+    }
+}
+
+fn emit_board_output(
+    output: board::BoardCommandOutput,
+    output_mode: OutputMode,
+    colors: Colors,
+) -> Result<Option<Printed>, Failure> {
     for warning in &output.warnings {
         warn(warning, output_mode, colors.stderr);
     }
-    rendered(output.reply, output_mode, colors).map(Some)
+    match output.outcome {
+        Outcome::Structured(reply) => rendered(reply, output_mode, colors).map(Some),
+        Outcome::Stream(streamed) => {
+            output::run_stream(streamed, output_mode, colors.stderr)?;
+            Ok(None)
+        }
+        Outcome::Raw { text, .. } => match output::emit_raw(text.as_bytes()) {
+            Ok(()) | Err(Unwritten::Gone) => Ok(None),
+            Err(Unwritten::Failed(error)) => Err(beadroll_git::IoError::bare(&error).into()),
+        },
+    }
 }
 
 #[cfg(test)]

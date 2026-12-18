@@ -95,7 +95,9 @@ pub(crate) use list::{
     list, ready,
 };
 pub(crate) use next::{ClaimNextArgs, ContextBundle, claim_next};
-pub(crate) use outcome::{Held, Notes, Outcome, Publication, Reply};
+pub(crate) use outcome::{
+    Held, Notes, Outcome, Publication, Reply, StreamSink, StreamWrite, Streamed,
+};
 pub(crate) use ownership::{OwnershipArgs, claim, release, takeover};
 pub(crate) use queries::{
     BlockedArgs, BlockedView, SearchArgs, SnippetMode, blocked, lint, search,

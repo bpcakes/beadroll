@@ -105,6 +105,38 @@ impl BoardJournal {
         self.replay_ordered(&settled, &ordered, diagnostics)
     }
 
+    /// Replay strictly the downward-closed causal past of `anchor` (inclusive), reconstructing the
+    /// exact historical state (messages, retractions, status, kind, awaiting) at `anchor`'s
+    /// frontier. Returns an empty projection if `anchor` is not settled/placed in this journal.
+    pub fn replay_up_to(&self, anchor: EventId) -> BoardProjection {
+        let mut diagnostics = self.invalid_diagnostics.clone();
+        let mut settled = settle_home_records(&self.home_records, &mut diagnostics);
+        let ordered = order_settled(&mut settled);
+        let placed_set: BTreeSet<EventId> = ordered.iter().copied().collect();
+        if !placed_set.contains(&anchor) {
+            return self.replay_ordered(&settled, &[], diagnostics);
+        }
+        let mut ancestors = BTreeSet::new();
+        let mut stack = vec![anchor];
+        while let Some(id) = stack.pop() {
+            if !ancestors.insert(id) {
+                continue;
+            }
+            if let Some(record) = settled.get(&id) {
+                for &dep in record.deps() {
+                    if placed_set.contains(&dep) && !ancestors.contains(&dep) {
+                        stack.push(dep);
+                    }
+                }
+            }
+        }
+        let prefix: Vec<EventId> = ordered
+            .into_iter()
+            .filter(|id| ancestors.contains(id))
+            .collect();
+        self.replay_ordered(&settled, &prefix, diagnostics)
+    }
+
     #[cfg(test)]
     pub(crate) fn replay_with_order(&self, custom_order: &[EventId]) -> BoardProjection {
         let mut diagnostics = self.invalid_diagnostics.clone();

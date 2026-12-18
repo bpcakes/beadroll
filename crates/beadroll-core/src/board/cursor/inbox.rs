@@ -22,8 +22,8 @@ struct RankedThread<'a> {
     ordered_events: Vec<CandidateEvent>,
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum AwaitKindTag {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AwaitKindTag {
     AwaitAndEscalate,
     AwaitAdded,
     Escalated,
@@ -388,7 +388,7 @@ fn collect_unseen_awaits(scan: &ThreadScan<'_>, by_id: &mut BTreeMap<EventId, Ca
     }
 }
 
-fn is_unseen_event(
+pub fn is_unseen_event(
     cursor: &BoardCursor,
     coverage: &ValidatedCoverage,
     ancestry: &BoardAncestry,
@@ -406,7 +406,7 @@ fn is_unseen_event(
     !coverage.covers(ancestry, thread_uid, event_id)
 }
 
-fn message_priority(
+pub fn message_priority(
     projection: &BoardProjection,
     caller: &BoardCaller,
     msg: &BoardMessage,
@@ -438,7 +438,7 @@ fn message_priority(
     InboxPriority::Elsewhere
 }
 
-pub(super) fn classify_standalone_await_tag(
+pub fn classify_standalone_await_tag(
     thread: &BoardThread,
     op: &AwaitOpRecord,
     caller: &BoardCaller,

@@ -1226,6 +1226,7 @@ Commands:
   inbox     deliver unread board items in causal-prefix order
   channels  list channels on the board
   read      read threads in a channel or all messages in a thread
+  wait      wait for or stream board messages and thread state changes
   post      open a new board thread in a channel
   reply     reply to an existing board thread
   ask       replace or clear handles awaited on a thread
