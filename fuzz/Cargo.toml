@@ -48,3 +48,10 @@ path = "fuzz_targets/import.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "board_segment"
+path = "fuzz_targets/board_segment.rs"
+test = false
+doc = false
+bench = false

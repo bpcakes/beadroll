@@ -64,7 +64,9 @@ usage: cargo xtask <command>
   timing --renames N [--label NAME] [--out FILE]
   timing --decode N [--ownership|--churn|--text] [--label NAME] [--out FILE]
   timing --parse N [--ownership|--churn|--text] [--label NAME] [--out FILE]
+  timing --board N [--label NAME] [--out FILE]
   timing --load DIR [--no-replay]
+  timing --load-board DIR [--no-replay|--snapshot]
       Run COMMAND and append what it took, one JSON line, to FILE (default
       target/timing.jsonl); or replay a parsed journal of N valid events in-process, the best of
       seven runs (run it from a release build: cargo run --release --package xtask -- timing
@@ -129,7 +131,11 @@ usage: cargo xtask <command>
       meta.json with a published map of N entries, parsed whole as every command with a remote
       parses it for its unpublished count, its members put into an object once and twice (by key
       as written, then by key as read: the reader's own double build on its own), and on every
-      line of a history of N events, the fastest of seven runs each.
+      line of a history of N events, the fastest of seven runs each; --board N, a multi-replica
+      Format 2 board journal of N events: cold parse, cold replay, full cold load, snapshot encode,
+      snapshot decode, disk snapshot load, decoded heap held, and child-process peak resident set
+      and heap peak for cold replay, journal-only load, and snapshot decode (--load-board DIR is
+      that process).
       Timings are evidence, never a gate.
 
   bead ARG...
