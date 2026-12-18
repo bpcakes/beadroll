@@ -370,7 +370,8 @@ pub(super) fn invalidate_published_state_or_annotate(
 }
 
 fn invalidate_published_state(store: &BoardStore, binding: &BoardBinding) -> Result<(), Error> {
-    let cleanup_deadline = Deadline::after(STEP4_CLEANUP_TIMEOUT);
+    let cleanup_deadline =
+        Deadline::after(STEP4_CLEANUP_TIMEOUT).min(store.workspace().settings.git.deadline());
     let ws_lock = store.lock_ws(cleanup_deadline, None)?;
     verify_binding_unchanged(ws_lock.binding(), binding)?;
     let last_sync = BoardMeta::read(store.dir()).ok().and_then(|m| m.last_sync);

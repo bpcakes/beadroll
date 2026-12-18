@@ -1,7 +1,10 @@
 mod args;
 mod write_args;
 
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt as _;
 use std::sync::Arc;
+use std::time::Instant;
 
 use beadroll_git::{Cancel, Deadline};
 use beadroll_store::{Settings, TerminalPresence};
@@ -43,6 +46,108 @@ pub(crate) fn prepare(
     Ok((ctx, signals))
 }
 
+fn skip_global_option(args: &[OsString], index: usize) -> Option<usize> {
+    let token = args.get(index)?;
+    let bytes = token.as_bytes();
+    if bytes == b"--json" || bytes.starts_with(b"--actor=") || bytes.starts_with(b"--color=") {
+        return Some(index + 1);
+    }
+    if bytes == b"--actor" || bytes == b"--color" {
+        let next_is_flag = args
+            .get(index + 1)
+            .is_some_and(|next| next.as_bytes().starts_with(b"-"));
+        let step = if next_is_flag {
+            1
+        } else {
+            usize::from(index + 1 < args.len()) + 1
+        };
+        return Some(index + step);
+    }
+    None
+}
+
+/// Detect whether raw CLI arguments invoke `bead board hook` after skipping leading global flags.
+pub(crate) fn is_hook_invocation(args: &[OsString]) -> bool {
+    let mut index = 0;
+    while let Some(next) = skip_global_option(args, index) {
+        index = next;
+    }
+    if args.get(index).map(OsString::as_os_str) != Some(OsStr::new("board")) {
+        return false;
+    }
+    index += 1;
+    while let Some(next) = skip_global_option(args, index) {
+        index = next;
+    }
+    args.get(index).map(OsString::as_os_str) == Some(OsStr::new("hook"))
+}
+
+/// Execute `bead board hook` under one absolute deadline, guaranteeing silent exit `0` on every
+/// failure mode (parse, config, lock contention, timeout, pull, or stdout blocking).
+pub(crate) fn run_hook(ns: &Namespace, globals: Globals, run_lifetime: RunLifetime) {
+    let started = Instant::now();
+    let Ok(hook_args) = args::hook(ns) else {
+        return;
+    };
+    let Some(end) = started.checked_add(hook_args.timeout) else {
+        return;
+    };
+    let deadline = Deadline::At(end);
+    if deadline.expired() {
+        return;
+    }
+    let Ok(mut settings) = env::settings() else {
+        return;
+    };
+    let Ok(cancel) = Cancel::new().map(Arc::new) else {
+        return;
+    };
+    settings.git = settings.git.with_deadline(deadline, Arc::clone(&cancel));
+    let Ok(_signals) = run_lifetime.signals(&settings.git) else {
+        return;
+    };
+    let Ok(original) = with_tempdir(settings) else {
+        return;
+    };
+    let Ok(detached) = original.detached().map(Arc::new) else {
+        return;
+    };
+    let ctx = BoardContext {
+        original,
+        detached,
+        terminal: env::terminal_presence(),
+        actor_flag: globals.actor,
+        parent_pid: std::os::unix::process::parent_id(),
+    };
+    board::hook(&ctx, hook_args, deadline, &cancel, run_lifetime);
+}
+
+enum PreparedBoardCommand {
+    Init,
+    Join,
+    Rebind,
+    Config,
+    List,
+    Leave,
+    Sync,
+    Rekey,
+    Whoami,
+    Doctor,
+    Pending,
+    Prime,
+    Inbox,
+    Channels,
+    Read,
+    Post,
+    Reply,
+    Ask,
+    Escalate,
+    Resolve,
+    Reopen,
+    Archive,
+    Retract,
+}
+
 pub(crate) fn run(
     ns: &Namespace,
     globals: Globals,
@@ -51,8 +156,47 @@ pub(crate) fn run(
     run_lifetime: RunLifetime,
 ) -> Result<Option<Printed>, Failure> {
     let output_mode = globals.output;
+    let prepared_cmd = match ns.spec.id {
+        CommandId::BoardSub(BoardCommand::Onboard) => {
+            ns.validate_bounds()?;
+            let output = board::onboard(args::onboard(ns)?);
+            return rendered(output.reply, output_mode, colors).map(Some);
+        }
+        CommandId::BoardSub(BoardCommand::Hook) => {
+            run_hook(ns, globals, run_lifetime);
+            return Ok(None);
+        }
+        CommandId::BoardSub(cmd) => Some(match cmd {
+            BoardCommand::Init => PreparedBoardCommand::Init,
+            BoardCommand::Join => PreparedBoardCommand::Join,
+            BoardCommand::Rebind => PreparedBoardCommand::Rebind,
+            BoardCommand::Config => PreparedBoardCommand::Config,
+            BoardCommand::List => PreparedBoardCommand::List,
+            BoardCommand::Leave => PreparedBoardCommand::Leave,
+            BoardCommand::Sync => PreparedBoardCommand::Sync,
+            BoardCommand::Rekey => PreparedBoardCommand::Rekey,
+            BoardCommand::Whoami => PreparedBoardCommand::Whoami,
+            BoardCommand::Doctor => PreparedBoardCommand::Doctor,
+            BoardCommand::Pending => PreparedBoardCommand::Pending,
+            BoardCommand::Prime => PreparedBoardCommand::Prime,
+            BoardCommand::Inbox => PreparedBoardCommand::Inbox,
+            BoardCommand::Channels => PreparedBoardCommand::Channels,
+            BoardCommand::Read => PreparedBoardCommand::Read,
+            BoardCommand::Post => PreparedBoardCommand::Post,
+            BoardCommand::Reply => PreparedBoardCommand::Reply,
+            BoardCommand::Ask => PreparedBoardCommand::Ask,
+            BoardCommand::Escalate => PreparedBoardCommand::Escalate,
+            BoardCommand::Resolve => PreparedBoardCommand::Resolve,
+            BoardCommand::Reopen => PreparedBoardCommand::Reopen,
+            BoardCommand::Archive => PreparedBoardCommand::Archive,
+            BoardCommand::Retract => PreparedBoardCommand::Retract,
+            BoardCommand::Onboard | BoardCommand::Hook => return Ok(None),
+        }),
+        _ => None,
+    };
+
     let (prepared, _signals) = prepare(settings, run_lifetime)?;
-    let CommandId::BoardSub(cmd) = ns.spec.id else {
+    let Some(cmd) = prepared_cmd else {
         if output_mode == OutputMode::Json {
             return Ok(Some(Printed::from(help::page_path_json(&ns.path)?)));
         }
@@ -76,35 +220,35 @@ pub(crate) fn run(
         parent_pid: std::os::unix::process::parent_id(),
     };
     let output = match cmd {
-        BoardCommand::Init => board::init(&ctx, args::init(ns)?)?,
-        BoardCommand::Join => board::join(&ctx, args::join(ns)?)?,
-        BoardCommand::Rebind => board::rebind(&ctx, args::rebind(ns)?)?,
-        BoardCommand::Config => board::config(&ctx, args::config(ns)?)?,
-        BoardCommand::List => board::list(&ctx, args::list(ns))?,
-        BoardCommand::Leave => board::leave(&ctx, args::leave(ns)?)?,
-        BoardCommand::Sync => board::sync(&ctx, args::sync(ns)?)?,
-        BoardCommand::Rekey => board::rekey(&ctx, args::rekey(ns)?)?,
-        BoardCommand::Whoami => board::whoami(&ctx, args::whoami(ns)?)?,
-        BoardCommand::Doctor => board::doctor(&ctx, args::doctor(ns)?)?,
-        BoardCommand::Pending => board::pending(&ctx, args::pending(ns)?)?,
-        BoardCommand::Prime => board::prime(&ctx, args::prime(ns)?)?,
-        BoardCommand::Inbox => board::inbox(&ctx, args::inbox(ns)?)?,
-        BoardCommand::Channels => board::channels(&ctx, args::channels(ns)?)?,
-        BoardCommand::Read => board::read(&ctx, args::read(ns)?)?,
-        BoardCommand::Post => board::post(
+        PreparedBoardCommand::Init => board::init(&ctx, args::init(ns)?)?,
+        PreparedBoardCommand::Join => board::join(&ctx, args::join(ns)?)?,
+        PreparedBoardCommand::Rebind => board::rebind(&ctx, args::rebind(ns)?)?,
+        PreparedBoardCommand::Config => board::config(&ctx, args::config(ns)?)?,
+        PreparedBoardCommand::List => board::list(&ctx, args::list(ns))?,
+        PreparedBoardCommand::Leave => board::leave(&ctx, args::leave(ns)?)?,
+        PreparedBoardCommand::Sync => board::sync(&ctx, args::sync(ns)?)?,
+        PreparedBoardCommand::Rekey => board::rekey(&ctx, args::rekey(ns)?)?,
+        PreparedBoardCommand::Whoami => board::whoami(&ctx, args::whoami(ns)?)?,
+        PreparedBoardCommand::Doctor => board::doctor(&ctx, args::doctor(ns)?)?,
+        PreparedBoardCommand::Pending => board::pending(&ctx, args::pending(ns)?)?,
+        PreparedBoardCommand::Prime => board::prime(&ctx, args::prime(ns)?)?,
+        PreparedBoardCommand::Inbox => board::inbox(&ctx, args::inbox(ns)?)?,
+        PreparedBoardCommand::Channels => board::channels(&ctx, args::channels(ns)?)?,
+        PreparedBoardCommand::Read => board::read(&ctx, args::read(ns)?)?,
+        PreparedBoardCommand::Post => board::post(
             &ctx,
             write_args::post(ns, &ctx.original.cwd, &ctx.detached.git)?,
         )?,
-        BoardCommand::Reply => board::reply(
+        PreparedBoardCommand::Reply => board::reply(
             &ctx,
             write_args::reply(ns, &ctx.original.cwd, &ctx.detached.git)?,
         )?,
-        BoardCommand::Ask => board::ask(&ctx, write_args::ask(ns)?)?,
-        BoardCommand::Escalate => board::escalate(&ctx, write_args::escalate(ns)?)?,
-        BoardCommand::Resolve => board::resolve(&ctx, write_args::status_transition(ns)?)?,
-        BoardCommand::Reopen => board::reopen(&ctx, write_args::status_transition(ns)?)?,
-        BoardCommand::Archive => board::archive(&ctx, write_args::status_transition(ns)?)?,
-        BoardCommand::Retract => board::retract(&ctx, write_args::retract(ns)?)?,
+        PreparedBoardCommand::Ask => board::ask(&ctx, write_args::ask(ns)?)?,
+        PreparedBoardCommand::Escalate => board::escalate(&ctx, write_args::escalate(ns)?)?,
+        PreparedBoardCommand::Resolve => board::resolve(&ctx, write_args::status_transition(ns)?)?,
+        PreparedBoardCommand::Reopen => board::reopen(&ctx, write_args::status_transition(ns)?)?,
+        PreparedBoardCommand::Archive => board::archive(&ctx, write_args::status_transition(ns)?)?,
+        PreparedBoardCommand::Retract => board::retract(&ctx, write_args::retract(ns)?)?,
     };
     for warning in &output.warnings {
         warn(warning, output_mode, colors.stderr);
@@ -154,5 +298,35 @@ mod tests {
         assert!(ctx.detached.git.var("GIT_WORK_TREE").is_none());
         assert!(ctx.detached.git.cancellation().is_some());
         assert_eq!(ctx.detached.resolve_os_login().as_deref(), Some("georg"));
+    }
+
+    #[test]
+    fn hook_invocation_detection_skips_leading_and_interleaved_globals() {
+        let os = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+        for yes in [
+            &["board", "hook", "claude"][..],
+            &["board", "hook", "--help"],
+            &["--json", "board", "hook", "claude"],
+            &["--color=never", "board", "hook", "--help"],
+            &["--color", "never", "board", "hook", "codex"],
+            &["--actor", "alice", "board", "hook", "cursor"],
+            &["--actor=alice", "board", "hook", "antigravity"],
+            &["--actor", "", "board", "hook", "claude"],
+            &["board", "--color=never", "hook", "--help"],
+            &["--json", "board", "--actor", "alice", "hook"],
+        ] {
+            assert!(is_hook_invocation(&os(yes)), "expected hook: {yes:?}");
+        }
+        for no in [
+            &[][..],
+            &["board"],
+            &["board", "--help"],
+            &["help", "board", "hook"],
+            &["schema", "board", "hook"],
+            &["--color=never", "list"],
+            &["board", "onboard"],
+        ] {
+            assert!(!is_hook_invocation(&os(no)), "unexpected hook: {no:?}");
+        }
     }
 }

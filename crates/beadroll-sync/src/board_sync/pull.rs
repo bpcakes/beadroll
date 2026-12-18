@@ -2,9 +2,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use beadroll_core::code::Code;
 use beadroll_git::{Cancel, Deadline, Oid, TreeEntry};
 use beadroll_store::{
     BoardBinding, BoardMeta, BoardStore, BoardTransportLock, BoardWsLock, UncertainPush,
+    is_board_pull_fresh, record_hook_pull_attempt,
 };
 
 use super::BoardValidator;
@@ -229,6 +231,43 @@ pub fn pull_board_with_lock_wait<V: BoardValidator>(
     pull_board_inner(store, validator, LockBudget::PerLock(lock_wait))
 }
 
+#[derive(Debug)]
+pub enum ThrottledBoardPull<S> {
+    Fresh,
+    Pulled(Box<BoardPullOutcome<S>>),
+}
+
+/// Pull remote board segments only when neither `meta.json.last_sync` nor `hook-pull-attempt` is
+/// within `throttle`, re-checking freshness strictly under `transport.lock` so concurrent hooks do
+/// not stampede and failing remotes back off without modifying Format 2 `meta.json`.
+pub fn pull_board_if_stale<V: BoardValidator>(
+    store: &BoardStore,
+    validator: &mut V,
+    lock_wait: Duration,
+    throttle: Duration,
+) -> Result<ThrottledBoardPull<V::State>, Error> {
+    let lock_budget = LockBudget::PerLock(lock_wait);
+    let git_env = &store.workspace().settings.git;
+    let env_deadline = git_env.deadline();
+    let cancel = git_env.cancellation().map(Arc::as_ref);
+    let transport_lock = store.lock_transport(lock_budget.deadline(env_deadline), cancel)?;
+    let now_ns = store.workspace().settings.clock.real_ns();
+    if is_board_pull_fresh(store.dir(), now_ns, throttle) {
+        return Ok(ThrottledBoardPull::Fresh);
+    }
+    match pull_board_under_transport(store, &transport_lock, validator, lock_budget) {
+        Ok(outcome) => Ok(ThrottledBoardPull::Pulled(Box::new(outcome))),
+        Err(err) => {
+            // Only back off on transient network/timeout failures; never throttle hard binding or
+            // integrity errors (e.g. ManifestMissing) so subsequent hooks do not serve stale cache.
+            if matches!(err.code(), Code::RemoteUnreachable | Code::Timeout) {
+                record_hook_pull_attempt(store, store.workspace().settings.clock.real_ns());
+            }
+            Err(err)
+        }
+    }
+}
+
 fn pull_board_inner<V: BoardValidator>(
     store: &BoardStore,
     validator: &mut V,
@@ -238,14 +277,26 @@ fn pull_board_inner<V: BoardValidator>(
     let env_deadline = git_env.deadline();
     let cancel = git_env.cancellation().map(Arc::as_ref);
     let transport_lock = store.lock_transport(lock_budget.deadline(env_deadline), cancel)?;
+    pull_board_under_transport(store, &transport_lock, validator, lock_budget)
+}
+
+fn pull_board_under_transport<V: BoardValidator>(
+    store: &BoardStore,
+    transport_lock: &BoardTransportLock<'_>,
+    validator: &mut V,
+    lock_budget: LockBudget,
+) -> Result<BoardPullOutcome<V::State>, Error> {
+    let git_env = &store.workspace().settings.git;
+    let env_deadline = git_env.deadline();
+    let cancel = git_env.cancellation().map(Arc::as_ref);
     recover_pending_rekey_under_transport(
         store,
-        &transport_lock,
+        transport_lock,
         lock_budget.deadline(env_deadline),
         cancel,
     )?;
     let binding = transport_lock.binding().clone();
-    let mut link = Link::new_board(&transport_lock, SyncDirection::PullOnly)?;
+    let mut link = Link::new_board(transport_lock, SyncDirection::PullOnly)?;
     let mut rebuild = Rebuild::Available;
     let mut acc = BoardMergeAcc::default();
     let prior_tip = link.remote_ref_tip().ok().flatten();

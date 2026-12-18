@@ -1,19 +1,103 @@
-use std::io;
+use std::fs::File;
+use std::io::{self, Read as _};
 use std::path::Path;
 use std::time::Duration;
 
 use beadroll_core::board::{BoardJournal, BoardProjection};
 use beadroll_core::id::ReplicaId;
+use beadroll_core::time::parse_timestamp_nanos;
 use beadroll_git::IoError;
-use rustix::fs::AtFlags;
+use rustix::fs::{AtFlags, Mode, OFlags, openat};
 
-use super::super::io::open_existing_dir_nofollow;
+use super::super::io::{open_existing_dir_nofollow, write_existing_cache_parts};
+use super::super::meta::BoardMeta;
 use super::super::rekey::rekey_stage_dir_name;
 use super::super::{BoardBinding, BoardStore};
 use super::{pin_board_events, replay_segments_into, try_read_cache};
 use crate::error::Error;
+use crate::fs::{LockedFile, OwnerLock};
+use crate::layout;
 
 const READONLY_RETRY_DELAYS_MS: [u64; 7] = [2, 4, 8, 16, 32, 64, 128];
+const MAX_PULL_ATTEMPT_BYTES: u64 = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColdReplayPolicy {
+    Allow,
+    CacheOnly,
+    AllowIfRemaining(Duration),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoardLockStatus {
+    Available,
+    Busy,
+}
+
+/// Non-blocking check of whether `transport.lock` or `lock` (`ws.lock`) is currently held or
+/// inaccessible. Any acquired probe lock is unlocked and closed immediately.
+pub fn board_lock_status(store: &BoardStore) -> BoardLockStatus {
+    for file in [layout::BOARD_TRANSPORT_LOCK, layout::LOCK] {
+        let path = store.dir().join(file);
+        match LockedFile::try_open_existing(&path) {
+            Ok(OwnerLock::Acquired(guard)) => drop(guard),
+            Ok(OwnerLock::Busy | OwnerLock::Missing) | Err(_) => return BoardLockStatus::Busy,
+        }
+    }
+    BoardLockStatus::Available
+}
+
+fn is_timestamp_fresh(ts_ns: i128, now_ns: i128, throttle: Duration) -> bool {
+    let throttle_ns = i128::try_from(throttle.as_nanos()).unwrap_or(i128::MAX);
+    // Clock-backward safe: treat future-dated timestamps (ts_ns > now_ns) as stale.
+    ts_ns <= now_ns && now_ns.saturating_sub(ts_ns) < throttle_ns
+}
+
+fn read_hook_pull_attempt_ns(store_dir: &Path) -> Option<i128> {
+    let dir_fd = open_existing_dir_nofollow(store_dir).ok()?;
+    let fd = openat(
+        &dir_fd,
+        layout::BOARD_HOOK_PULL_ATTEMPT,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .ok()?;
+    let mut file = File::from(fd);
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_file() || meta.len() > MAX_PULL_ATTEMPT_BYTES {
+        return None;
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text).ok()?;
+    text.trim().parse::<i128>().ok()
+}
+
+/// Check whether either `meta.json.last_sync` or the disposable `hook-pull-attempt` stamp is
+/// within `throttle` of `now_ns` (clock-backward safe).
+pub fn is_board_pull_fresh(store_dir: &Path, now_ns: i128, throttle: Duration) -> bool {
+    if let Ok(meta) = BoardMeta::read(store_dir)
+        && let Some(last_sync) = meta.last_sync.as_deref()
+        && let Some(last_ns) = parse_timestamp_nanos(last_sync)
+        && is_timestamp_fresh(last_ns, now_ns, throttle)
+    {
+        return true;
+    }
+    read_hook_pull_attempt_ns(store_dir)
+        .is_some_and(|attempt_ns| is_timestamp_fresh(attempt_ns, now_ns, throttle))
+}
+
+/// Best-effort atomic record of a hook pull attempt timestamp (`0600`, no-follow temp file +
+/// rename) so a hanging or unreachable remote throttles subsequent prompts without modifying
+/// Format 2 `meta.json`, blocking on FIFOs, or truncating hard-linked targets.
+pub fn record_hook_pull_attempt(store: &BoardStore, now_ns: i128) {
+    let text = now_ns.to_string();
+    let _ = write_existing_cache_parts(
+        store.dir(),
+        layout::BOARD_HOOK_PULL_ATTEMPT,
+        &[text.as_bytes()],
+        &store.workspace().settings.failpoints,
+    );
+}
 
 fn active_committed_rekey_exists(store_dir: &Path, replica: ReplicaId) -> Result<bool, Error> {
     let store_fd = open_existing_dir_nofollow(store_dir)?;
@@ -33,24 +117,44 @@ fn is_not_found_error(err: &Error) -> bool {
     )
 }
 
-fn read_snapshot_once(store: &BoardStore) -> Result<BoardProjection, Error> {
+fn read_snapshot_once(
+    store: &BoardStore,
+    cold_replay: ColdReplayPolicy,
+) -> Result<Option<BoardProjection>, Error> {
     let ws = store.workspace();
     let events = pin_board_events(ws)?;
     if let Some(build) = ws.settings.build.as_deref()
         && let Some(hit) = try_read_cache(store, ws, &events, build)
     {
-        return Ok(hit);
+        return Ok(Some(hit));
+    }
+    match cold_replay {
+        ColdReplayPolicy::Allow => {}
+        ColdReplayPolicy::CacheOnly => return Ok(None),
+        ColdReplayPolicy::AllowIfRemaining(min_remaining) => {
+            if ws
+                .settings
+                .git
+                .deadline()
+                .remaining()
+                .is_some_and(|rem| rem < min_remaining)
+            {
+                return Ok(None);
+            }
+        }
     }
     let mut journal = BoardJournal::new();
     let (projection, _) = replay_segments_into(ws, &events, &mut journal)?;
-    Ok(projection)
+    Ok(Some(projection))
 }
 
 /// Load a board projection strictly read-only together with the exact verified `BoardBinding`
-/// observed consistently across the snapshot load.
-pub fn load_board_snapshot_readonly(
+/// observed consistently across the snapshot load. With [`ColdReplayPolicy::CacheOnly`], returns
+/// `Ok(None)` immediately on a cache miss instead of replaying segments.
+pub fn load_board_snapshot_readonly_with_policy(
     store: &BoardStore,
-) -> Result<(BoardBinding, BoardProjection), Error> {
+    cold_replay: ColdReplayPolicy,
+) -> Result<Option<(BoardBinding, BoardProjection)>, Error> {
     let ws = store.workspace();
     let max_attempts = READONLY_RETRY_DELAYS_MS.len() + 1;
     let mut last_saw_unfinished_rekey = false;
@@ -70,7 +174,7 @@ pub fn load_board_snapshot_readonly(
             break;
         }
 
-        let snapshot = read_snapshot_once(store);
+        let snapshot = read_snapshot_once(store, cold_replay);
         let after = store.read_verified_binding()?;
         let rekey_after = active_committed_rekey_exists(store.dir(), after.replica)?;
         let binding_changed =
@@ -78,9 +182,13 @@ pub fn load_board_snapshot_readonly(
         last_saw_unfinished_rekey = rekey_after;
 
         match snapshot {
-            Ok(projection) if !binding_changed && !rekey_after => {
+            Ok(Some(projection)) if !binding_changed && !rekey_after => {
                 ws.settings.git.check()?;
-                return Ok((after, projection));
+                return Ok(Some((after, projection)));
+            }
+            Ok(None) if !binding_changed && !rekey_after => {
+                ws.settings.git.check()?;
+                return Ok(None);
             }
             Ok(_) => {}
             Err(err) if is_not_found_error(&err) => {
@@ -106,6 +214,19 @@ pub fn load_board_snapshot_readonly(
         "board {} changed binding epoch during read-only projection load; retry",
         store.dir().display()
     )))
+}
+
+/// Load a board projection strictly read-only together with the exact verified `BoardBinding`
+/// observed consistently across the snapshot load.
+pub fn load_board_snapshot_readonly(
+    store: &BoardStore,
+) -> Result<(BoardBinding, BoardProjection), Error> {
+    load_board_snapshot_readonly_with_policy(store, ColdReplayPolicy::Allow)?.ok_or_else(|| {
+        Error::Config(format!(
+            "board {} snapshot could not be loaded",
+            store.dir().display()
+        ))
+    })
 }
 
 /// Load a board projection strictly read-only: uses a validated `board-projection` snapshot cache

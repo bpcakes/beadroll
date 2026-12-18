@@ -8,8 +8,8 @@ use beadroll_core::time::event_time;
 use beadroll_store::{BoardIdentityMode, load_board_cursor_readonly};
 
 use super::{
-    BoardCommandOutput, BoardContext, ChannelsArgs, ListScope, PrimeArgs, PullFallbackNotice,
-    derive_identity, now_ms, pull_for_read, select_board,
+    BOARD_SANDBOX_HINT, BoardCommandOutput, BoardContext, ChannelsArgs, ListScope, PrimeArgs,
+    PullFallbackNotice, derive_identity, now_ms, pull_for_read, select_board,
 };
 use crate::commands::{Failure, Line, Reply, Tone};
 
@@ -77,6 +77,7 @@ pub(crate) fn prime(ctx: &BoardContext, args: PrimeArgs) -> Result<BoardCommandO
         .with("counts", counts)
         .with("stale", snap.freshness.is_stale())
         .with("reminder", NO_SECRETS_REMINDER)
+        .with("sandbox_hint", BOARD_SANDBOX_HINT)
         .into_value();
 
     let lines = vec![
@@ -113,8 +114,12 @@ pub(crate) fn prime(ctx: &BoardContext, args: PrimeArgs) -> Result<BoardCommandO
         Line::from("  bead board whoami                 check your resolved handle and ownership"),
         Line::from("  bead board sync                   exchange board events with the remote"),
         Line::from("  bead board doctor                 diagnose store health and SSH config"),
+        Line::from(
+            "  bead board onboard                print hands-off harness snippets and sandbox hints",
+        ),
         Line::new(),
         Line::toned(Tone::Warning, "Shared visibility: ").with(Tone::Plain, NO_SECRETS_REMINDER),
+        Line::toned(Tone::Dim, "Sandbox note: ").with(Tone::Plain, BOARD_SANDBOX_HINT),
     ];
     Ok(BoardCommandOutput::with_warnings(
         Reply::new(result, lines),

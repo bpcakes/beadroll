@@ -8,6 +8,7 @@ use write::{
 };
 
 const OBJECT_FORMATS: &[&str] = &["sha1", "sha256"];
+const BOARD_AGENTS: &[&str] = &["claude", "codex", "cursor", "antigravity"];
 
 pub(super) const BOARD_OPT: ArgSpec = opt(&["--board"], "board")
     .metavar("ALIAS")
@@ -146,6 +147,23 @@ const BOARD_WHOAMI: &[ArgSpec] = &[BOARD_OPT, AS_OPT];
 
 const BOARD_DOCTOR: &[ArgSpec] = &[BOARD_OPT];
 
+const BOARD_ONBOARD: &[ArgSpec] = &[opt(&["--agent"], "agent")
+    .choices(BOARD_AGENTS)
+    .metavar("AGENT")
+    .help("print setup snippet for one agent harness (claude, codex, cursor, or antigravity)")];
+
+const BOARD_HOOK: &[ArgSpec] = &[
+    positional("agent", Nargs::One)
+        .choices(BOARD_AGENTS)
+        .metavar("AGENT")
+        .help("agent harness invoking the hook (claude, codex, cursor, or antigravity)"),
+    BOARD_OPT,
+    opt(&["--timeout"], "timeout")
+        .metavar("DURATION")
+        .default_text("8s")
+        .help("maximum total wall-clock budget (e.g. 8s, 500ms)"),
+];
+
 const BOARD_PENDING: &[ArgSpec] = &[
     BOARD_OPT_MULTI,
     ALL_BOARDS_FLAG,
@@ -211,7 +229,7 @@ const fn sub(id: BoardCommand, help: &'static str, args: &'static [ArgSpec]) -> 
     command(CommandId::BoardSub(id), help, args)
 }
 
-pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 23] = [
+pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 25] = [
     sub(
         BoardCommand::Init,
         "initialize a new board on a Git remote",
@@ -262,6 +280,11 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 23] = [
         BoardCommand::Doctor,
         "diagnose board store health, clock skew, and detached SSH configuration",
         BOARD_DOCTOR,
+    ),
+    sub(
+        BoardCommand::Onboard,
+        "print hands-off board setup snippets and sandbox hints for coding agents",
+        BOARD_ONBOARD,
     ),
     sub(
         BoardCommand::Pending,
@@ -331,5 +354,10 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 23] = [
         BoardCommand::Retract,
         "retract or restore a board root or reply message",
         BOARD_RETRACT,
+    ),
+    sub(
+        BoardCommand::Hook,
+        "bounded read-only agent hook printing a single-line board notice",
+        BOARD_HOOK,
     ),
 ];

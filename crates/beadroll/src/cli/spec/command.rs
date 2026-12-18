@@ -32,6 +32,7 @@ pub(crate) enum BoardCommand {
     Rekey,
     Whoami,
     Doctor,
+    Onboard,
     Pending,
     Prime,
     Inbox,
@@ -45,6 +46,7 @@ pub(crate) enum BoardCommand {
     Reopen,
     Archive,
     Retract,
+    Hook,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +139,7 @@ impl CommandId {
             Self::BoardSub(BoardCommand::Rekey) => "rekey",
             Self::BoardSub(BoardCommand::Whoami) => "whoami",
             Self::BoardSub(BoardCommand::Doctor) => "doctor",
+            Self::BoardSub(BoardCommand::Onboard) => "onboard",
             Self::BoardSub(BoardCommand::Pending) => "pending",
             Self::BoardSub(BoardCommand::Prime) => "prime",
             Self::BoardSub(BoardCommand::Inbox) => "inbox",
@@ -150,6 +153,7 @@ impl CommandId {
             Self::BoardSub(BoardCommand::Reopen) => "reopen",
             Self::BoardSub(BoardCommand::Archive) => "archive",
             Self::BoardSub(BoardCommand::Retract) => "retract",
+            Self::BoardSub(BoardCommand::Hook) => "hook",
             Self::Recap => "recap",
             Self::Schema => "schema",
             #[cfg(test)]

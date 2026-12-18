@@ -1,4 +1,5 @@
 mod board_admin;
+mod board_hook;
 mod board_inbox;
 mod board_read;
 mod board_sweep;

@@ -1,7 +1,11 @@
 mod codec;
 mod readonly;
 
-pub use readonly::{load_board_projection_readonly, load_board_snapshot_readonly};
+pub use readonly::{
+    BoardLockStatus, ColdReplayPolicy, board_lock_status, is_board_pull_fresh,
+    load_board_projection_readonly, load_board_snapshot_readonly,
+    load_board_snapshot_readonly_with_policy, record_hook_pull_attempt,
+};
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -353,6 +357,7 @@ fn replay_segments_into(
             rep.dir_ino,
         )?;
         for file_name in &rep.files {
+            ws.settings.git.check()?;
             ws.settings.failpoints.hit("journal.before-read");
             let path = rep.folder.join(file_name);
             let mut file = open_pinned_regular_at(&replica_fd, file_name)
@@ -386,6 +391,7 @@ fn replay_segments_into(
     }
 
     files.sort_unstable_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    ws.settings.git.check()?;
     let projection = journal.replay();
     Ok((projection, ReplayedSegments { whole, files }))
 }

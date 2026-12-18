@@ -14,7 +14,7 @@ pub const CLAIMS: &str = "claims";
 
 pub(crate) const PENDING: &str = "pending";
 
-pub(crate) const LOCK: &str = "lock";
+pub const LOCK: &str = "lock";
 
 pub(crate) const HISTORY: &str = "history";
 
@@ -37,6 +37,8 @@ pub const BOARD_TRANSPORT_LOCK: &str = "transport.lock";
 pub const BOARD_UNCERTAIN_PUSH: &str = "uncertain-push.json";
 
 pub const BOARD_PUBLICATION_DIRTY: &str = "publication-dirty";
+
+pub const BOARD_HOOK_PULL_ATTEMPT: &str = "hook-pull-attempt";
 
 pub const BOARD_OWNER_LOCK: &str = ".owner.lock";
 
