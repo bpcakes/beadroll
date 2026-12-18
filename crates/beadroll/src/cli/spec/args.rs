@@ -5,8 +5,8 @@ use beadroll_core::query::SortOrder;
 
 use super::{ArgSpec, Nargs, flag, opt, positional};
 pub(super) use queries::{
-    BLOCKED, COMMENTS, CONTEXT, DEP, DIFF, HELP, LANDED, LIST, LOG, MACHINES, PRIME, READY, RECAP,
-    SCHEMA, SEARCH, SHOW, STATS, SYNC, TREE,
+    BLOCKED, COMMENTS, CONTEXT, COUNT, DEP, DIFF, HELP, LANDED, LIST, LOG, MACHINES, PRIME, READY,
+    RECAP, SCHEMA, SEARCH, SHOW, STATS, SYNC, TREE,
 };
 
 const OFFLINE_LOCAL: ArgSpec = flag(&["--offline"], "offline")
@@ -132,8 +132,11 @@ pub(super) const CREATE: &[ArgSpec] = content_args!(
         .append()
         .metavar("[TYPE:]ISSUE")
         .help("issues it depends on, comma-separated (below)"),
+    flag(&["--if-absent"], "if_absent")
+        .requires("external_ref")
+        .help("return a live issue with the same --external-ref if one exists locally"),
     flag(&["--silent"], "silent")
-        .help("print only the new id")
+        .help("print only the issue id")
         .presentation(),
     BY_UID,
     OFFLINE_LOCAL,
@@ -279,13 +282,13 @@ pub(super) const STALE: &[ArgSpec] = &[opt(&["--days"], "days")
     .help("required minimum number of full days since the last update")];
 
 macro_rules! transition_args {
-    ($($extra:expr),* $(,)?) => {
+    ($subject:expr, $owner:expr $(, $extra:expr)* $(,)?) => {
         &[
-            IDS,
+            $subject,
             REASON.help("recorded with it: what was done, or why"),
             $($extra,)*
             flag(&["--force"], "force").help("act on an issue someone else has claimed"),
-            EXPECT_OWNER,
+            $owner,
             BY_UID,
             OFFLINE_COORDINATED,
             REMOTE_COORDINATED,
@@ -293,11 +296,45 @@ macro_rules! transition_args {
     };
 }
 
-pub(super) const TRANSITION: &[ArgSpec] = transition_args!();
+pub(super) const TRANSITION: &[ArgSpec] = transition_args!(IDS, EXPECT_OWNER);
 
 pub(super) const CLOSE: &[ArgSpec] = transition_args!(
+    IDS,
+    EXPECT_OWNER,
     flag(&["--recursive"], "recursive")
         .help("close everything beneath each ID too, children first"),
+);
+
+const CLOSING: ArgSpec = positional("id", Nargs::One)
+    .issue_ref()
+    .metavar("ID")
+    .help("the issue to close");
+
+const CLOSING_OWNER: ArgSpec =
+    EXPECT_OWNER.help("require this confirmed owner on the issue being closed");
+
+pub(super) const DUPLICATE: &[ArgSpec] = transition_args!(
+    CLOSING,
+    CLOSING_OWNER,
+    opt(&["--of"], "of")
+        .issue_ref()
+        .required_by_parser()
+        .once()
+        .no_hyphen_values()
+        .metavar("CANON")
+        .help("the canonical issue that ID duplicates"),
+);
+
+pub(super) const SUPERSEDE: &[ArgSpec] = transition_args!(
+    CLOSING.metavar("OLD"),
+    CLOSING_OWNER,
+    opt(&["--with"], "with")
+        .issue_ref()
+        .required_by_parser()
+        .once()
+        .no_hyphen_values()
+        .metavar("NEW")
+        .help("the replacement issue that supersedes OLD"),
 );
 
 pub(super) const RESOLVE: &[ArgSpec] = &[

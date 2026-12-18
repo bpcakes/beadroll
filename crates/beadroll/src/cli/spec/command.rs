@@ -1,4 +1,11 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Required {
+    No,
+    ByCommand,
+    ByParser,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CommandId {
     Workspace(WorkspaceCommand),
     Free(FreeCommand),
@@ -20,11 +27,14 @@ pub(crate) enum WorkspaceCommand {
     Reclaim,
     Claims,
     Close,
+    Duplicate,
+    Supersede,
     Reopen,
     Delete,
     Show,
     Context,
     List,
+    Count,
     Stale,
     Landed,
     Ready,
@@ -67,11 +77,14 @@ impl CommandId {
             Self::Workspace(WorkspaceCommand::Reclaim) => "reclaim",
             Self::Workspace(WorkspaceCommand::Claims) => "claims",
             Self::Workspace(WorkspaceCommand::Close) => "close",
+            Self::Workspace(WorkspaceCommand::Duplicate) => "duplicate",
+            Self::Workspace(WorkspaceCommand::Supersede) => "supersede",
             Self::Workspace(WorkspaceCommand::Reopen) => "reopen",
             Self::Workspace(WorkspaceCommand::Delete) => "delete",
             Self::Workspace(WorkspaceCommand::Show) => "show",
             Self::Workspace(WorkspaceCommand::Context) => "context",
             Self::Workspace(WorkspaceCommand::List) => "list",
+            Self::Workspace(WorkspaceCommand::Count) => "count",
             Self::Workspace(WorkspaceCommand::Stale) => "stale",
             Self::Workspace(WorkspaceCommand::Landed) => "landed",
             Self::Workspace(WorkspaceCommand::Ready) => "ready",

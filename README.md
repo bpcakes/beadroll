@@ -116,6 +116,7 @@ sync first when you need the latest changes.
 | Inspect an issue and its context | `bead show ID`, `bead context ID`, `bead log ID [-v]` |
 | View hierarchy, health, and blockers | `bead tree [ID]`, `bead stats [ID]`, `bead blocked [ID] [--bottlenecks]`, `bead dep tree ID` |
 | List or search issues | `bead list` (`--mine`, `--unclaimed`, `--subtree`, `--conflicted`, `--offset`, `--sort`, `-l`, `--label-any`, `--exclude-label`), `bead search "query" [--snippets]` |
+| Count matching issues | `bead count [FILTERS...] [--by FIELD]`, for example `bead count --subtree ID --all --by status` |
 | Manage exclusive dimension labels | `bead set-state ID dim=value [-r REASON]`, `bead set-state ID dim=`, `bead lint` |
 | See who is working on what | `bead claims` |
 | Find open issues referenced by merged commits | `bead landed [--since DATE] [--limit N] [--match-short]` |
@@ -123,6 +124,8 @@ sync first when you need the latest changes.
 | Preview abandoned claims | `bead reclaim --landed --idle 7d -r "merged and inactive"` |
 | Hand back or settle conflicts | `bead release ID -r "why"`, `bead conflicts`, `bead resolve ID`, `bead close --recursive ID` |
 | Create a child task | `bead create "Title" --parent ID` |
+| File a follow-up once per live reference | `bead create "Title" --external-ref KEY --if-absent` |
+| Link and close an issue | `bead duplicate ID --of CANON`, `bead supersede OLD --with NEW` |
 | Catch up on changes | `bead sync`, `bead diff --since CURSOR`, `bead recap` |
 | Inspect the store, schema, and machines | `bead info`, `bead machines`, `bead schema --json` |
 | Read the whole tracker at once, for a program | `bead snapshot --json` |
@@ -135,10 +138,53 @@ and `bead schema --json` for machine-readable command and error schemas. Add
 `bead comments add ID "a note"` or `bead dep add A B` (A depends on B).
 Extra text or issue IDs without `add` are errors.
 
+For recurring reports, give each problem a stable reference. For example,
+`bead create "Repair failing build" --external-ref ci:build --if-absent`
+returns the live issue with that exact reference, leaving it unchanged.
+The check and creation share the local store lock. Settled closed and deleted
+issues free the reference for reuse, and `--if-absent` cannot be combined with
+`--status closed`. On a match, `--json` includes `"existing": true` and
+`--silent` prints just the ID. A match never triggers a push.
+
+Sync first to include other machines' work. If two machines file the same
+reference before exchanging changes, both issues survive. Subsequent
+`--if-absent` calls return the lexicographically smallest live ID.
+`bead lint` reports each other ID with the shared reference and the selected
+ID (`kind` is `duplicate_external_ref` in JSON, with `external_ref` and
+`duplicate_of`).
+
+Use `bead duplicate ID --of CANON` to close ID and record that it duplicates
+CANON. Use `bead supersede OLD --with NEW` to close OLD and record that NEW
+supersedes OLD. When a remote is configured, each command coordinates online
+(requiring a reachable remote unless `--offline`), publishes the non-blocking
+link and closure atomically, reports newly unblocked work, and uses the other
+issue's ID in the close reason unless you supply `-r REASON`. A foreign claim on the issue being closed
+requires `--force`; a claim on CANON or NEW is left intact. Closed CANON or NEW
+issues are allowed, running on an already-closed issue records the link if it is
+missing, and with `--offline` a concurrent remote takeover can leave the link
+active while replay ignores the close.
+
 Label filters (`-l` / `--label` for AND, `--label-any` for OR, and
-`--exclude-label` to skip) work across `list`, `ready`, `search`, and
+`--exclude-label` to skip) work across `list`, `count`, `ready`, `search`, and
 `claim --next`. Each accepts comma-separated or repeated values and supports
 `*` and `?` wildcards (for example, `--exclude-label 'waiting:*'`).
+
+`bead count` uses the same filters as `bead list` and counts every match
+before pagination. Both skip deferred, closed and deleted issues by default.
+Use `--deferred` to include deferred work or `--all` for every status. The
+command reads the local outline without loading issue bodies or comments.
+It prints a single number, or `{"count": 3}` with `--json`.
+
+Group by `status`, `label`, `type`, `priority` (P0 through P4) or `assignee`
+with `--by`. For example, `bead count -l 'waiting:*' --by label --json`
+counts each matching issue once in the total and once under **each** of its
+labels, including labels outside `waiting:*`. Group counts can therefore add
+up to more than the total.
+
+Grouped output starts with the total and lists groups in ascending key order.
+JSON adds a `groups` array of `{"key": "waiting:review", "count": 2}` objects,
+empty when nothing matches. Issues without a label or assignee group first
+under `(unlabeled)` or `(unassigned)`, with a `null` key in JSON.
 
 Use `bead set-state ID dim=value [-r REASON]` to manage exclusive `dim:value`
 labels (or `dim=` to clear the dimension): it emits `label_remove` for seen
@@ -274,7 +320,8 @@ A handoff comment by the operator leaves that work tip intact.
   machines and threads. Filters narrow any IDs you supply. JSON reports
   `dry_run`, `count`, and `issues`.
 - `--expect-owner OWNER` works with `takeover`, `reclaim`, `close`, `reopen`,
-  and `delete`. An absent or different confirmed owner fails the batch with
+  and `delete`. On `duplicate` and `supersede` it checks the issue being closed.
+  An absent or different confirmed owner fails the batch with
   `EXPECTATION_MISMATCH`, even with `--force`. Matching the owner leaves the
   usual permission checks in place. Online commands check again if the remote
   changes during the push. With `--offline`, status changes check only the
@@ -395,7 +442,7 @@ br sync --import-only
 ```
 
 Imports containing memory records (`_type: memory`) are rejected. Unimplemented
-Beads features include `count`, `epic status`, `graph`, saved queries,
+Beads features include `epic status`, `graph`, saved queries,
 templates, and external-project dependencies.
 
 ## Performance

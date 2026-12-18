@@ -49,6 +49,18 @@ fn by_uid_receipts_sign_flag_and_normalize_uid_case() {
     let parent_upper = "01B22732-F396-7409-BC2D-C0BF5975FBB3";
     let parent_lower = "01b22732-f396-7409-bc2d-c0bf5975fbb3";
 
+    for (command, option) in [("duplicate", "--of"), ("supersede", "--with")] {
+        let signed = receipt(&[command, "--by-uid", upper, option, parent_upper]);
+        assert_eq!(
+            signed,
+            receipt(&[command, "--by-uid", lower, option, parent_lower])
+        );
+        assert_ne!(
+            signed,
+            receipt(&[command, "--by-uid", lower, option, lower])
+        );
+    }
+
     assert_eq!(
         receipt(&["claim", "--by-uid", upper]),
         receipt(&["claim", "--by-uid", lower])

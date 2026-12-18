@@ -1,6 +1,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use beadroll_core::event::BLOCKS;
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::json::Value;
 use beadroll_core::op::OpName;
@@ -105,11 +106,36 @@ pub(crate) enum Receipts {
     UntilAnswered,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttemptDep {
+    pub to: EventId,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttemptEvent {
     pub id: EventId,
     pub op: OpName,
     pub issue: EventId,
+    pub dep: Option<AttemptDep>,
+}
+
+pub(crate) fn attempt_dep(op: OpName, data: Option<&Value>) -> Option<AttemptDep> {
+    if op != OpName::DepAdd {
+        return None;
+    }
+    let data = data?;
+    let to = data
+        .get("to")
+        .and_then(Value::as_str)
+        .and_then(EventId::parse)?;
+    let kind = data
+        .get("type")
+        .and_then(Value::as_str)
+        .filter(|kind| !kind.is_empty())
+        .unwrap_or(BLOCKS)
+        .to_owned();
+    Some(AttemptDep { to, kind })
 }
 
 #[derive(Debug)]
@@ -171,7 +197,8 @@ fn summarize_events(events: Vec<Value>, origin: &str) -> Result<Vec<AttemptEvent
                 "the accepted attempt has an event without a valid issue UID ({origin})"
             )));
         };
-        summary.push(AttemptEvent { id, op, issue });
+        let dep = attempt_dep(op, event.get("data"));
+        summary.push(AttemptEvent { id, op, issue, dep });
     }
     if summary.is_empty() {
         return Err(Error::InvalidAcceptedAttempt(format!(

@@ -93,8 +93,8 @@ pub(crate) use info::info;
 pub(crate) use init::{InitArgs, init};
 pub(crate) use line::{Line, Tone, counted, say_not_shown};
 pub(crate) use list::{
-    ClaimScope, ConflictedMode, ExcludePolicy, FilterArgs, ListArgs, ReadyArgs, UncontestedMode,
-    leverage_tag, list, partition_excluded, ready,
+    ClaimScope, ConflictedMode, CountBy, ExcludePolicy, FilterArgs, ListArgs, ReadyArgs,
+    UncontestedMode, count, leverage_tag, list, partition_excluded, ready,
 };
 pub(crate) use next::{ClaimNextArgs, ContextBundle, claim_next};
 pub(crate) use outcome::{Held, Notes, Outcome, Publication, Reply};
@@ -115,7 +115,7 @@ pub(crate) use targets::{
     AnswerPolicy, AnswerTargets, IssueRef, Lookup, parse_uid_arg, parse_uid_os,
     recognized_claim_next,
 };
-pub(crate) use transition::{Transition, TransitionArgs, transition};
+pub(crate) use transition::{CloseLink, LinkKind, Transition, TransitionArgs, transition};
 pub(crate) use tree::{TreeArgs, TreeScope, tree};
 pub(crate) use update::{UpdateArgs, update};
 

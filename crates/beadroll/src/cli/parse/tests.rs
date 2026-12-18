@@ -260,6 +260,20 @@ fn a_flag_that_makes_a_positional_a_scope_takes_one_value_of_it_at_most() {
 }
 
 #[test]
+fn idempotent_creation_requires_an_external_reference_and_linked_closures_take_one_pair() {
+    assert!(usage(&["create", "Title", "--if-absent"]).contains("--external-ref"));
+    assert!(parsed(&["create", "Title", "--external-ref", "ci", "--if-absent"]).flag("if_absent"));
+    for (command, option) in [("duplicate", "--of"), ("supersede", "--with")] {
+        assert!(usage(&[command, "A"]).contains(option));
+        assert!(usage(&[command, "A", "B", option, "C"]).contains("B"));
+        assert!(usage(&[command, "A", option, "B", option, "C"]).contains(option));
+        let ns = parsed(&[command, "A", option, "B", "-r", "done"]);
+        assert_eq!(text(&ns, "id").as_deref(), Some("A"));
+        assert_eq!(text(&ns, "reason").as_deref(), Some("done"));
+    }
+}
+
+#[test]
 fn by_uid_is_accepted_on_every_issue_command_and_refused_elsewhere() {
     let uid = "01a11621-e285-7398-ab1c-b9af4864eaa2";
     for argv in [
@@ -270,6 +284,8 @@ fn by_uid_is_accepted_on_every_issue_command_and_refused_elsewhere() {
         &["release", "--by-uid", uid],
         &["takeover", "--by-uid", uid, "-r", "why"],
         &["close", "--by-uid", uid],
+        &["duplicate", "--by-uid", uid, "--of", uid],
+        &["supersede", "--by-uid", uid, "--with", uid],
         &["reopen", "--by-uid", uid],
         &["delete", "--by-uid", uid],
         &["show", "--by-uid", uid],

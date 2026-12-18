@@ -5,14 +5,15 @@ use crate::commands::{
     SEARCH_FIELDS, TREE_FIELDS,
 };
 use args::{
-    BLOCKED, CLAIM, CLOSE, COMMENTS, CONTEXT, CREATE, DEP, DIFF, EXPORT, HELP, IMPORT, INIT,
-    LANDED, LIST, LOG, MACHINES, PRIME, READY, RECAP, RECLAIM, RELEASE, RESOLVE, SCHEMA, SEARCH,
-    SET_STATE, SHOW, STALE, STATS, SYNC, TAKEOVER, TRANSITION, TREE, UPDATE,
+    BLOCKED, CLAIM, CLOSE, COMMENTS, CONTEXT, COUNT, CREATE, DEP, DIFF, DUPLICATE, EXPORT, HELP,
+    IMPORT, INIT, LANDED, LIST, LOG, MACHINES, PRIME, READY, RECAP, RECLAIM, RELEASE, RESOLVE,
+    SCHEMA, SEARCH, SET_STATE, SHOW, STALE, STATS, SUPERSEDE, SYNC, TAKEOVER, TRANSITION, TREE,
+    UPDATE,
 };
 
 mod args;
 mod command;
-pub(crate) use command::{CommandId, FreeCommand, WorkspaceCommand};
+pub(crate) use command::{CommandId, FreeCommand, Required, WorkspaceCommand};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Nargs {
@@ -67,7 +68,7 @@ pub(crate) struct ArgSpec {
     pub(crate) exclusive_group: Option<&'static str>,
     pub(crate) requires: Option<&'static str>,
     pub(crate) scope_with: Option<&'static str>,
-    pub(crate) required: bool,
+    pub(crate) required: Required,
     pub(crate) role: ArgRole,
     hyphen_values: bool,
 }
@@ -95,7 +96,7 @@ const fn opt(flags: &'static [&'static str], dest: &'static str) -> ArgSpec {
         exclusive_group: None,
         requires: None,
         scope_with: None,
-        required: false,
+        required: Required::No,
         role: ArgRole::Semantic(Signed::Always),
         hyphen_values: true,
     }
@@ -203,7 +204,12 @@ impl ArgSpec {
     }
 
     const fn required(mut self) -> ArgSpec {
-        self.required = true;
+        self.required = Required::ByCommand;
+        self
+    }
+
+    const fn required_by_parser(mut self) -> ArgSpec {
+        self.required = Required::ByParser;
         self
     }
 
@@ -222,7 +228,7 @@ impl ArgSpec {
     }
 
     pub(crate) const fn is_required(&self) -> bool {
-        self.required
+        !matches!(self.required, Required::No)
             || (self.is_positional() && matches!(self.nargs, Nargs::One | Nargs::OneOrMore))
     }
 
@@ -282,7 +288,7 @@ impl CommandSpec {
     }
 }
 
-pub(crate) const COMMANDS: [CommandSpec; 40] = [
+pub(crate) const COMMANDS: [CommandSpec; 43] = [
     workspace(
         WorkspaceCommand::Init,
         "create the tracker for this repository",
@@ -335,6 +341,16 @@ pub(crate) const COMMANDS: [CommandSpec; 40] = [
         &[],
     ),
     workspace(WorkspaceCommand::Close, "close issues", CLOSE),
+    workspace(
+        WorkspaceCommand::Duplicate,
+        "link a duplicate to its canonical issue and close it",
+        DUPLICATE,
+    ),
+    workspace(
+        WorkspaceCommand::Supersede,
+        "link a replacement to the old issue and close the old issue",
+        SUPERSEDE,
+    ),
     workspace(WorkspaceCommand::Reopen, "reopen issues", TRANSITION),
     workspace(WorkspaceCommand::Delete, "delete issues", TRANSITION),
     workspace(
@@ -355,6 +371,12 @@ pub(crate) const COMMANDS: [CommandSpec; 40] = [
         LIST,
     )
     .project_target(ProjectionSpec::array_key("issues", BRIEF_FIELDS)),
+    workspace(
+        WorkspaceCommand::Count,
+        "count issues matching list filters, optionally grouped by field",
+        COUNT,
+    )
+    .epilog(texts::COUNT_EPILOG),
     workspace(
         WorkspaceCommand::Stale,
         "list open and in_progress issues by last update, oldest first",
@@ -418,7 +440,7 @@ pub(crate) const COMMANDS: [CommandSpec; 40] = [
     ),
     workspace(
         WorkspaceCommand::Lint,
-        "open work without acceptance criteria, and dimension label checks",
+        "check acceptance criteria, dimension labels, and duplicate external references",
         &[],
     ),
     workspace(
