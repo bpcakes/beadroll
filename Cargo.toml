@@ -26,6 +26,7 @@ nix = { version = "0.31", default-features = false, features = ["user"] }
 regex-lite = "0.1"
 serde = { version = "1", default-features = false, features = ["std"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+rayon = "1.12"
 rustix = { version = "1.1.6", features = ["fs", "process", "system", "termios"] }
 sha2 = "0.10"
 tempfile = "3"
