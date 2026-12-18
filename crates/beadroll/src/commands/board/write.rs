@@ -1,29 +1,42 @@
 mod awaiting;
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 
 use beadroll_core::board::{
     BOARD_MAX_REQUESTED_HANDLES, BoardOp, BoardProjection, IdLookupError, is_valid_board_channel,
-    is_valid_board_handle, short_id_digest,
+    is_valid_board_handle,
 };
 use beadroll_core::code::Code;
-use beadroll_core::id::EventId;
+use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::json::{Fields, Value};
 use beadroll_git::{Deadline, redact_urls_in_text};
-use beadroll_store::{BoardBinding, BoardIdentityMode, BoardStore, load_board_projection_readonly};
+use beadroll_store::{BoardBinding, BoardIdentity, BoardIdentityMode};
 use beadroll_sync::{
-    BoardEmitOutcome, BoardPublication, BoardTxPlan, BoardWriteMode, BoardWriteOutcome,
-    BoardWriteWarning, emit_board_event, mutate_board, plan_reply_await_delta,
+    BoardPublication, BoardTxPlan, BoardWriteMode, BoardWriteOutcome, mutate_board,
+    plan_reply_await_delta,
 };
 
 pub(crate) use awaiting::{ask, escalate};
 
 use super::read::ambiguous_id_failure;
 use super::{
-    BoardCommandOutput, BoardContext, PostArgs, ReplyArgs, derive_identity, publication_name,
-    select_board,
+    BoardCommandOutput, BoardContext, PostArgs, ReplyArgs, SelectedBoard, derive_identity,
+    publication_name, select_board,
 };
 use crate::commands::{Failure, Line, Reply, Tone};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriteChange {
+    Emitted,
+    NoOp,
+}
+
+pub(super) struct ExecutedBoardWrite<T> {
+    pub(super) selected: SelectedBoard,
+    pub(super) identity: BoardIdentity,
+    pub(super) outcome: BoardWriteOutcome<T>,
+}
 
 pub(super) fn validate_ask_handles(
     raw: &[String],
@@ -135,102 +148,130 @@ pub(super) fn ensure_unretracted_root(
     Ok(())
 }
 
-pub(super) fn run_board_emit<T>(
-    store: &BoardStore,
-    actor: &beadroll_core::board::ActorMeta,
+/// Resolve board selection and write identity, then execute a board transaction. If a concurrent
+/// `rekey` changed the store replica between identity derivation and `ws.lock`, abort before
+/// appending, re-derive the write identity outside the lock, and retry once.
+pub(super) fn execute_board_write<T>(
+    ctx: &BoardContext,
+    board_flag: Option<&str>,
+    as_handle: Option<&OsStr>,
     mode: BoardWriteMode,
-    build: impl FnOnce(&BoardProjection, &BoardBinding) -> Result<(BoardOp, T), Failure>,
-) -> Result<BoardEmitOutcome<T>, Failure> {
-    let mut cli_error: Option<Failure> = None;
-    let res = emit_board_event(
-        store,
-        actor,
-        mode,
-        Deadline::Never,
-        |proj, binding| match build(proj, binding) {
-            Ok(pair) => Ok(pair),
-            Err(fail) => {
-                cli_error = Some(fail);
-                Err(beadroll_sync::Error::Validation(String::new()))
+    mut build: impl FnMut(
+        &BoardProjection,
+        &BoardBinding,
+        &BoardIdentity,
+    ) -> Result<BoardTxPlan<T>, Failure>,
+) -> Result<ExecutedBoardWrite<T>, Failure> {
+    let selected = select_board(ctx, board_flag)?;
+    let mut derived_replica = selected.store.read_verified_binding()?.replica;
+    let mut identity = derive_identity(
+        ctx,
+        &selected,
+        derived_replica,
+        as_handle,
+        BoardIdentityMode::Write,
+    )?;
+
+    for attempt in 0..2 {
+        let mut cli_error: Option<Failure> = None;
+        let mut stale_replica: Option<ReplicaId> = None;
+        let res = mutate_board(
+            &selected.store,
+            &identity.actor,
+            mode,
+            Deadline::Never,
+            |proj, binding| {
+                if attempt == 0 && binding.replica != derived_replica {
+                    stale_replica = Some(binding.replica);
+                    return Err(beadroll_sync::Error::Validation(String::new()));
+                }
+                match build(proj, binding, &identity) {
+                    Ok(plan) => Ok(plan),
+                    Err(fail) => {
+                        cli_error = Some(fail);
+                        Err(beadroll_sync::Error::Validation(String::new()))
+                    }
+                }
+            },
+        );
+        match res {
+            Ok(outcome) => {
+                return Ok(ExecutedBoardWrite {
+                    selected,
+                    identity,
+                    outcome,
+                });
             }
-        },
-    );
-    match res {
-        Ok(outcome) => Ok(outcome),
-        Err(err) => Err(cli_error.unwrap_or_else(|| Failure::from(err))),
+            Err(err) => {
+                if let Some(new_replica) = stale_replica {
+                    derived_replica = new_replica;
+                    identity = derive_identity(
+                        ctx,
+                        &selected,
+                        derived_replica,
+                        as_handle,
+                        BoardIdentityMode::Write,
+                    )?;
+                    continue;
+                }
+                return Err(cli_error.unwrap_or_else(|| Failure::from(err)));
+            }
+        }
     }
+
+    Err(Failure::new(
+        Code::SyncConflict,
+        "board replica changed concurrently while preparing write; retry the command",
+    ))
 }
 
-pub(super) fn run_board_mutate<T>(
-    store: &BoardStore,
-    actor: &beadroll_core::board::ActorMeta,
-    mode: BoardWriteMode,
-    build: impl FnOnce(&BoardProjection, &BoardBinding) -> Result<BoardTxPlan<T>, Failure>,
-) -> Result<BoardWriteOutcome<T>, Failure> {
-    let mut cli_error: Option<Failure> = None;
-    let res = mutate_board(
-        store,
-        actor,
-        mode,
-        Deadline::Never,
-        |proj, binding| match build(proj, binding) {
-            Ok(plan) => Ok(plan),
-            Err(fail) => {
-                cli_error = Some(fail);
-                Err(beadroll_sync::Error::Validation(String::new()))
-            }
-        },
-    );
-    match res {
-        Ok(outcome) => Ok(outcome),
-        Err(err) => Err(cli_error.unwrap_or_else(|| Failure::from(err))),
-    }
-}
-
-pub(super) fn write_warnings(
-    alias: &str,
-    publication: BoardPublication,
-    raw_warnings: Vec<BoardWriteWarning>,
-) -> Vec<Failure> {
+pub(super) fn write_warnings<T>(alias: &str, outcome: &BoardWriteOutcome<T>) -> Vec<Failure> {
     let sync_cmd = format!("bead board sync --board {alias}");
-    let mut out: Vec<Failure> = raw_warnings
-        .into_iter()
-        .map(|w| {
-            let redacted = redact_urls_in_text(&w.message);
-            let qualified = redacted.replace("run `bead board sync`", &format!("run `{sync_cmd}`"));
-            Failure::new(w.code, qualified)
-        })
-        .collect();
-    if publication != BoardPublication::Confirmed
-        && !out.iter().any(|w| w.message.contains(&sync_cmd))
-    {
-        let code = match publication {
-            BoardPublication::Unknown => Code::SyncConflict,
-            BoardPublication::Unconfirmed | BoardPublication::Confirmed => Code::Unresolved,
-        };
-        out.push(Failure::new(
-            code,
-            format!(
-                "saved locally (publication: {}); run `{sync_cmd}`",
-                publication_name(publication)
-            ),
-        ));
+    let change = if outcome.event_id.is_some() {
+        WriteChange::Emitted
+    } else {
+        WriteChange::NoOp
+    };
+
+    let mut messages: Vec<String> = Vec::new();
+    for raw in &outcome.warnings {
+        let redacted = redact_urls_in_text(&raw.message);
+        let qualified = redacted.replace("run `bead board sync`", &format!("run `{sync_cmd}`"));
+        if !messages.contains(&qualified) {
+            messages.push(qualified);
+        }
     }
-    out
+    if outcome.publication != BoardPublication::Confirmed
+        && !messages.iter().any(|msg| msg.contains(&sync_cmd))
+    {
+        let pub_name = publication_name(outcome.publication);
+        let notice = match change {
+            WriteChange::Emitted => {
+                format!("saved locally (publication: {pub_name}); run `{sync_cmd}`")
+            }
+            WriteChange::NoOp => format!(
+                "no change written; board has unpublished local state (publication: {pub_name}); run `{sync_cmd}`"
+            ),
+        };
+        messages.push(notice);
+    }
+    if messages.is_empty() {
+        return Vec::new();
+    }
+
+    let code = outcome
+        .publish_error
+        .as_ref()
+        .map(beadroll_sync::Error::code)
+        .or_else(|| outcome.warnings.first().map(|w| w.code))
+        .unwrap_or(Code::Unresolved);
+    vec![Failure::new(code, messages.join("; "))]
 }
 
-fn short_thread_id_after_write(store: &BoardStore, prefix: &str, uid: EventId) -> String {
-    load_board_projection_readonly(store)
-        .ok()
-        .and_then(|proj| proj.thread_short_id(prefix, uid))
-        .unwrap_or_else(|| format!("{prefix}-{}", &short_id_digest(uid)[..7]))
-}
-
-fn short_reply_id_after_write(store: &BoardStore, uid: EventId) -> String {
-    load_board_projection_readonly(store)
-        .ok()
-        .and_then(|proj| proj.reply_short_id(uid))
-        .unwrap_or_else(|| format!("m-{}", &short_id_digest(uid)[..8]))
+fn require_emitted_id<T>(outcome: &BoardWriteOutcome<T>) -> Result<EventId, Failure> {
+    outcome
+        .event_id
+        .ok_or_else(|| Failure::new(Code::Validation, "board write produced no event id"))
 }
 
 pub(crate) fn post(ctx: &BoardContext, args: PostArgs) -> Result<BoardCommandOutput, Failure> {
@@ -244,60 +285,58 @@ pub(crate) fn post(ctx: &BoardContext, args: PostArgs) -> Result<BoardCommandOut
         ));
     }
     let awaiting = validate_ask_handles(&args.ask, "--ask")?;
-    let selected = select_board(ctx, args.board.as_deref())?;
-    let replica = selected.store.read_verified_binding()?.replica;
-    let identity = derive_identity(
-        ctx,
-        &selected,
-        replica,
-        args.as_handle.as_deref(),
-        BoardIdentityMode::Write,
-    )?;
-
     let channel = args.channel;
     let kind = args.kind;
     let body = args.body;
-    let op_awaiting = awaiting.clone();
-    let outcome = run_board_emit(
-        &selected.store,
-        &identity.actor,
+
+    let executed = execute_board_write(
+        ctx,
+        args.board.as_deref(),
+        args.as_handle.as_deref(),
         args.write_mode,
-        move |_, _| {
-            Ok((
-                BoardOp::ThreadOpen {
+        |_, _, _| {
+            Ok(BoardTxPlan::Emit {
+                op: BoardOp::ThreadOpen {
                     channel: channel.clone(),
-                    body,
+                    body: body.clone(),
                     kind: kind.clone(),
-                    awaiting: op_awaiting,
+                    awaiting: awaiting.clone(),
                 },
-                (channel, kind),
-            ))
+                output: (),
+            })
         },
     )?;
 
-    let (channel, kind) = outcome.value;
-    let short_id =
-        short_thread_id_after_write(&selected.store, &outcome.binding.prefix, outcome.event_id);
-    let warnings = write_warnings(&selected.alias, outcome.publication, outcome.warnings);
+    let event_id = require_emitted_id(&executed.outcome)?;
+    let short_id = executed
+        .outcome
+        .short_id
+        .clone()
+        .unwrap_or_else(|| event_id.to_string());
+    let warnings = write_warnings(&executed.selected.alias, &executed.outcome);
 
     let mut fields = Fields::new()
         .with("id", short_id.as_str())
-        .with("uid", outcome.event_id.to_string())
-        .with("board", selected.alias.as_str())
+        .with("uid", event_id.to_string())
+        .with("board", executed.selected.alias.as_str())
         .with("channel", channel.as_str())
         .with("kind", kind.as_str())
         .with("awaiting", awaiting)
-        .with("author", identity.actor.name.as_str())
-        .with("publication", publication_name(outcome.publication));
-    if !outcome.checkpoints.is_empty() {
-        let cps: Vec<String> = outcome
+        .with("author", executed.identity.actor.name.as_str())
+        .with(
+            "publication",
+            publication_name(executed.outcome.publication),
+        );
+    if !executed.outcome.checkpoints.is_empty() {
+        let cps: Vec<String> = executed
+            .outcome
             .checkpoints
             .iter()
             .map(ToString::to_string)
             .collect();
         fields = fields.with("checkpoints", cps);
     }
-    let lines = vec![Line::toned(Tone::Id, short_id)];
+    let lines = vec![Line::toned(Tone::Plain, short_id)];
     Ok(BoardCommandOutput::with_warnings(
         Reply::new(fields.into_value(), lines).first_line_alone(),
         warnings,
@@ -316,7 +355,7 @@ struct PlannedReply {
 struct ReplyPlanInput<'a> {
     thread_raw: &'a str,
     reply_to_raw: Option<&'a str>,
-    body: String,
+    body: &'a str,
     actor_name: &'a str,
     await_mode: beadroll_sync::ReplyAwaitMode,
     extra_ask: &'a [String],
@@ -326,7 +365,7 @@ fn plan_reply_in_tx(
     proj: &BoardProjection,
     prefix: &str,
     input: ReplyPlanInput<'_>,
-) -> Result<(BoardOp, PlannedReply), Failure> {
+) -> Result<BoardTxPlan<PlannedReply>, Failure> {
     let thread_uid = resolve_thread_in_tx(proj, prefix, input.thread_raw)?;
     ensure_unretracted_root(proj, prefix, thread_uid)?;
     let thread_short_id = proj
@@ -370,58 +409,48 @@ fn plan_reply_in_tx(
         added: delta.await_add.clone(),
         cleared: delta.await_clear.is_clear(),
     };
-    Ok((
-        BoardOp::MessageAdd {
+    Ok(BoardTxPlan::Emit {
+        op: BoardOp::MessageAdd {
             thread_uid,
-            body: input.body,
+            body: input.body.to_owned(),
             reply_to: reply_to.map(|(uid, _)| uid),
             await_delta: delta,
         },
-        planned,
-    ))
+        output: planned,
+    })
 }
 
 pub(crate) fn reply(ctx: &BoardContext, args: ReplyArgs) -> Result<BoardCommandOutput, Failure> {
     let extra_ask = validate_ask_handles(&args.ask, "--ask")?;
-    let selected = select_board(ctx, args.board.as_deref())?;
-    let replica = selected.store.read_verified_binding()?.replica;
-    let identity = derive_identity(
+    let executed = execute_board_write(
         ctx,
-        &selected,
-        replica,
+        args.board.as_deref(),
         args.as_handle.as_deref(),
-        BoardIdentityMode::Write,
-    )?;
-
-    let thread_raw = args.thread_id;
-    let reply_to_raw = args.reply_to;
-    let body = args.body;
-    let await_mode = args.await_mode;
-    let actor_name = identity.actor.name.clone();
-
-    let outcome = run_board_emit(
-        &selected.store,
-        &identity.actor,
         args.write_mode,
-        move |proj, binding| {
+        |proj, binding, identity| {
             plan_reply_in_tx(
                 proj,
                 binding.prefix.as_str(),
                 ReplyPlanInput {
-                    thread_raw: &thread_raw,
-                    reply_to_raw: reply_to_raw.as_deref(),
-                    body,
-                    actor_name: &actor_name,
-                    await_mode,
+                    thread_raw: &args.thread_id,
+                    reply_to_raw: args.reply_to.as_deref(),
+                    body: &args.body,
+                    actor_name: &identity.actor.name,
+                    await_mode: args.await_mode,
                     extra_ask: &extra_ask,
                 },
             )
         },
     )?;
 
-    let planned = outcome.value;
-    let short_id = short_reply_id_after_write(&selected.store, outcome.event_id);
-    let warnings = write_warnings(&selected.alias, outcome.publication, outcome.warnings);
+    let event_id = require_emitted_id(&executed.outcome)?;
+    let short_id = executed
+        .outcome
+        .short_id
+        .clone()
+        .unwrap_or_else(|| event_id.to_string());
+    let warnings = write_warnings(&executed.selected.alias, &executed.outcome);
+    let planned = executed.outcome.value;
 
     let answered_vals: Vec<Value> = planned
         .answered
@@ -432,21 +461,24 @@ pub(crate) fn reply(ctx: &BoardContext, args: ReplyArgs) -> Result<BoardCommandO
         .collect();
     let mut fields = Fields::new()
         .with("id", short_id.as_str())
-        .with("uid", outcome.event_id.to_string())
+        .with("uid", event_id.to_string())
         .with("thread_id", planned.thread_short_id.as_str())
         .with("thread_uid", planned.thread_uid.to_string())
-        .with("board", selected.alias.as_str())
-        .with("author", identity.actor.name.as_str())
+        .with("board", executed.selected.alias.as_str())
+        .with("author", executed.identity.actor.name.as_str())
         .with("await_answered", answered_vals)
         .with("await_added", planned.added)
         .with("await_cleared", planned.cleared)
-        .with("publication", publication_name(outcome.publication));
+        .with(
+            "publication",
+            publication_name(executed.outcome.publication),
+        );
     if let Some((rt_uid, rt_id)) = planned.reply_to {
         fields = fields
             .with("reply_to", rt_id)
             .with("reply_to_uid", rt_uid.to_string());
     }
-    let lines = vec![Line::toned(Tone::Id, short_id)];
+    let lines = vec![Line::toned(Tone::Plain, short_id)];
     Ok(BoardCommandOutput::with_warnings(
         Reply::new(fields.into_value(), lines).first_line_alone(),
         warnings,

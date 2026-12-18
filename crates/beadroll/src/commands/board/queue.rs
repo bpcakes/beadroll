@@ -7,17 +7,12 @@ use beadroll_core::time::event_time;
 use beadroll_store::BoardIdentityMode;
 
 use super::{
-    BoardCommandOutput, BoardContext, BoardSelect, PendingArgs, PullFallbackNotice, ReadSnapshot,
-    derive_identity, pull_for_read, select_boards, u64_value,
+    BoardCommandOutput, BoardContext, BoardScope, Freshness, PendingArgs, PullFallbackNotice,
+    ReadSnapshot, derive_identity, pull_for_read, record_skipped_board, select_boards,
+    skipped_to_values, u64_value,
 };
 use crate::cli::visible_multiline;
-use crate::commands::{ExitKind, Failure, Line, Reply, Tone};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BoardScope {
-    Single,
-    Multi,
-}
+use crate::commands::{Failure, Line, Reply, Tone};
 
 struct PendingRow {
     board: String,
@@ -104,49 +99,61 @@ pub(crate) fn pending(
     ctx: &BoardContext,
     args: PendingArgs,
 ) -> Result<BoardCommandOutput, Failure> {
-    let (selected_boards, mut warnings) = select_boards(ctx, &args.select)?;
-    let scope = match args.select {
-        BoardSelect::All => BoardScope::Multi,
-        BoardSelect::Single(_) => BoardScope::Single,
-    };
+    let selected = select_boards(ctx, &args.select)?;
+    let scope = selected.scope;
+    let mut skipped = selected.skipped;
+    let mut warnings = selected.warnings;
     let mut rows: Vec<PendingRow> = Vec::new();
     let mut board_names: Vec<String> = Vec::new();
-    let mut any_stale = false;
+    let mut freshness = Freshness::Fresh;
     let mut single_handle: Option<String> = None;
-    let mut first_pull_err: Option<Failure> = None;
+    let mut first_err: Option<Failure> = None;
 
-    for selected in &selected_boards {
-        let snap = match pull_for_read(selected, args.pull, PullFallbackNotice::Detailed) {
+    for board in &selected.boards {
+        let snap = match pull_for_read(board, args.pull, PullFallbackNotice::Detailed) {
             Ok(snap) => snap,
-            Err(err) if scope == BoardScope::Multi && err.exit_kind() != ExitKind::Interrupted => {
-                warnings.push(Failure::new(
-                    err.code,
-                    format!("skipping board {}: {}", selected.alias, err.message),
-                ));
-                if first_pull_err.is_none() {
-                    first_pull_err = Some(err);
-                }
+            Err(err) => {
+                record_skipped_board(
+                    &board.alias,
+                    err,
+                    scope,
+                    &mut skipped,
+                    &mut warnings,
+                    &mut first_err,
+                )?;
                 continue;
             }
-            Err(err) => return Err(err),
         };
-        if snap.freshness.is_stale() {
-            any_stale = true;
-        }
-        warnings.extend(snap.warnings.iter().cloned());
-        let identity = derive_identity(
+        let identity = match derive_identity(
             ctx,
-            selected,
+            board,
             snap.binding.replica,
             args.as_handle.as_deref(),
             BoardIdentityMode::Read,
-        )?;
-        board_names.push(selected.alias.clone());
+        ) {
+            Ok(id) => id,
+            Err(err) => {
+                record_skipped_board(
+                    &board.alias,
+                    err,
+                    scope,
+                    &mut skipped,
+                    &mut warnings,
+                    &mut first_err,
+                )?;
+                continue;
+            }
+        };
+        if snap.freshness.is_stale() {
+            freshness = Freshness::Stale;
+        }
+        warnings.extend(snap.warnings.iter().cloned());
+        board_names.push(board.alias.clone());
         if scope == BoardScope::Single {
             single_handle = Some(identity.actor.name.clone());
         }
         collect_board_pending(
-            &selected.alias,
+            &board.alias,
             &snap,
             &identity.actor.name,
             &args.kinds,
@@ -155,7 +162,7 @@ pub(crate) fn pending(
     }
 
     if board_names.is_empty()
-        && let Some(err) = first_pull_err
+        && let Some(err) = first_err
     {
         return Err(err);
     }
@@ -164,17 +171,36 @@ pub(crate) fn pending(
         a.kind_rank
             .cmp(&b.kind_rank)
             .then_with(|| a.earliest_at_ms.cmp(&b.earliest_at_ms))
-            .then_with(|| a.board.cmp(&b.board))
             .then_with(|| a.uid.cmp(&b.uid))
+            .then_with(|| a.board.cmp(&b.board))
     });
 
+    let reply = render_pending_reply(
+        &rows,
+        scope,
+        &board_names,
+        single_handle.as_deref(),
+        freshness,
+        &skipped,
+    );
+    Ok(BoardCommandOutput::with_warnings(reply, warnings))
+}
+
+fn render_pending_reply(
+    rows: &[PendingRow],
+    scope: BoardScope,
+    board_names: &[String],
+    single_handle: Option<&str>,
+    freshness: Freshness,
+    skipped: &[super::SkippedBoard],
+) -> Reply {
     let item_values: Vec<Value> = rows.iter().map(row_to_value).collect();
     let mut lines = Vec::new();
-    for row in &rows {
+    for row in rows {
         push_row_lines(row, scope, &mut lines);
     }
     if lines.is_empty() {
-        let msg = match &single_handle {
+        let msg = match single_handle {
             Some(handle) => format!("No pending items awaiting {handle}."),
             None => "No pending items across joined boards.".to_owned(),
         };
@@ -184,19 +210,19 @@ pub(crate) fn pending(
     let mut fields = Fields::new()
         .with("items", item_values)
         .with("count", rows.len() as i64)
-        .with("stale", any_stale);
+        .with("stale", freshness.is_stale());
     if scope == BoardScope::Multi {
-        fields = fields.with("boards", board_names);
+        fields = fields.with("boards", board_names.to_vec());
     } else if let Some(board) = board_names.first() {
         fields = fields.with("board", board.as_str());
-        if let Some(handle) = &single_handle {
-            fields = fields.with("handle", handle.as_str());
+        if let Some(handle) = single_handle {
+            fields = fields.with("handle", handle);
         }
     }
-    Ok(BoardCommandOutput::with_warnings(
-        Reply::new(fields.into_value(), lines),
-        warnings,
-    ))
+    if !skipped.is_empty() {
+        fields = fields.with("skipped", skipped_to_values(skipped));
+    }
+    Reply::new(fields.into_value(), lines)
 }
 
 fn row_to_value(row: &PendingRow) -> Value {

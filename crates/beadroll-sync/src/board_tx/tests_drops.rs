@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use beadroll_core::board::{
-    ActorMeta, BoardEvent, BoardOp, DEFAULT_THREAD_KIND, encode_board_event,
+    ActorMeta, BoardCaller, BoardCursor, BoardEvent, BoardInboxDelta, BoardOp, DEFAULT_THREAD_KIND,
+    encode_board_event,
 };
 use beadroll_core::id::EventId;
 use beadroll_git::{Deadline, ObjectFormat};
@@ -14,7 +15,9 @@ use beadroll_store::{
 };
 use beadroll_test_support::{Gate, wait_until};
 
-use super::{BoardStateValidator, BoardWriteMode, emit_board_event, rekey_board};
+use super::{
+    BoardStateValidator, BoardWriteMode, commit_board_inbox, emit_board_event, rekey_board,
+};
 use crate::Error;
 use crate::board_sync::tests_support::{
     TestDir, default_init_req, detached_settings, init_remote, init_sha1_checkout,
@@ -362,4 +365,64 @@ fn mid_replay_segment_read_error_still_drops_partial_board_journal_outside_ws_lo
 
     assert!(res.is_err(), "expected missing second segment read error");
     assert_eq!(drops.journals, [LockState::Unlocked]);
+}
+
+#[test]
+fn commit_board_inbox_drops_projection_and_journal_outside_ws_lock_on_miss_and_error() {
+    let (_dir, store) = setup_board(None);
+    let actor = ActorMeta::named("alice");
+    let emitted = emit_board_event(
+        &store,
+        &actor,
+        BoardWriteMode::Offline,
+        Deadline::Never,
+        |_, _| Ok((open_op("inbox item"), ())),
+    )
+    .unwrap();
+    assert!(
+        emitted
+            .short_id
+            .as_deref()
+            .is_some_and(|s| s.starts_with("msg-"))
+    );
+
+    // Remove the projection cache to force a cold replay journal load under commit_board_inbox.
+    let _ = std::fs::remove_file(beadroll_store::board_projection_path(&store));
+    let caller = BoardCaller::by_handle("bob").unwrap();
+    let seed = BoardCursor::empty(&caller, 1_765_000_000_000);
+    let delta = BoardInboxDelta::default();
+
+    let (ok_res, ok_drops) = observe_board_all(&store, || {
+        commit_board_inbox(
+            &store,
+            &caller,
+            &seed,
+            &delta,
+            1_765_000_000_500,
+            Deadline::Never,
+            None,
+        )
+    });
+    assert_eq!(ok_res.unwrap().last_used_ms, 1_765_000_000_500);
+    assert_eq!(ok_drops.projections, [LockState::Unlocked]);
+    assert_eq!(ok_drops.journals, [LockState::Unlocked]);
+
+    // Mismatched caller triggers an error inside commit_board_inbox_delivery_locked; both
+    // BoardProjection and cold-loaded BoardJournal must still drop outside ws.lock.
+    let _ = std::fs::remove_file(beadroll_store::board_projection_path(&store));
+    let other_caller = BoardCaller::by_handle("carol").unwrap();
+    let (err_res, err_drops) = observe_board_all(&store, || {
+        commit_board_inbox(
+            &store,
+            &other_caller,
+            &seed,
+            &delta,
+            1_765_000_001_000,
+            Deadline::Never,
+            None,
+        )
+    });
+    assert!(err_res.is_err());
+    assert_eq!(err_drops.projections, [LockState::Unlocked]);
+    assert_eq!(err_drops.journals, [LockState::Unlocked]);
 }

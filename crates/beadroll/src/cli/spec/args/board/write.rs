@@ -33,6 +33,7 @@ pub(super) const BOARD_POST: &[ArgSpec] = &[
     opt(&["--kind"], "kind")
         .default_text(beadroll_core::board::DEFAULT_THREAD_KIND)
         .metavar("KIND")
+        .reject_hyphen_values()
         .help("thread kind (blocker, approval, decision, question, fyi, or custom)"),
     ASK_OPT,
     OFFLINE_FLAG,
@@ -76,6 +77,7 @@ pub(super) const BOARD_ESCALATE: &[ArgSpec] = &[
     opt(&["--kind"], "kind")
         .default_text("blocker")
         .metavar("KIND")
+        .reject_hyphen_values()
         .help("new thread kind (default: blocker)"),
     BOARD_OPT,
     AS_OPT,

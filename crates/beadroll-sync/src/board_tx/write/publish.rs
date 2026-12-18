@@ -34,6 +34,7 @@ pub(super) fn finish_noop<T>(
         return BoardWriteOutcome {
             value: output,
             event_id: None,
+            short_id: None,
             checkpoints: Vec::new(),
             publication: BoardPublication::Unconfirmed,
             binding,
@@ -45,6 +46,7 @@ pub(super) fn finish_noop<T>(
         return BoardWriteOutcome {
             value: output,
             event_id: None,
+            short_id: None,
             checkpoints: Vec::new(),
             publication: BoardPublication::Confirmed,
             binding,
@@ -56,6 +58,7 @@ pub(super) fn finish_noop<T>(
         return BoardWriteOutcome {
             value: output,
             event_id: None,
+            short_id: None,
             checkpoints: Vec::new(),
             publication: BoardPublication::Unconfirmed,
             binding,
@@ -72,6 +75,7 @@ pub(super) fn finish_noop<T>(
             BoardWriteOutcome {
                 value: output,
                 event_id: None,
+                short_id: None,
                 checkpoints: Vec::new(),
                 publication: ex.publication,
                 binding: ex.binding,
@@ -89,6 +93,7 @@ pub(super) fn finish_noop<T>(
             BoardWriteOutcome {
                 value: output,
                 event_id: None,
+                short_id: None,
                 checkpoints: Vec::new(),
                 publication: fail.publication,
                 binding: fail.binding.unwrap_or(binding),
@@ -108,6 +113,7 @@ fn unconfirmed_append_outcome<T>(
     BoardWriteOutcome {
         value: output,
         event_id: Some(appended.event_id),
+        short_id: appended.short_id,
         checkpoints: appended.checkpoints,
         publication: BoardPublication::Unconfirmed,
         binding: appended.binding,
@@ -176,9 +182,15 @@ pub(super) fn publish_after_append<T>(
             } else {
                 ex.publication
             };
+            let synced_short_id = ex
+                .state
+                .projection()
+                .message_short_id(&ex.binding.prefix, appended.event_id)
+                .or(appended.short_id);
             BoardWriteOutcome {
                 value: output,
                 event_id: Some(appended.event_id),
+                short_id: synced_short_id,
                 checkpoints: appended.checkpoints,
                 publication,
                 binding: ex.binding,
@@ -186,38 +198,46 @@ pub(super) fn publish_after_append<T>(
                 publish_error: None,
             }
         }
-        Err(fail) => {
-            push_exchange_warnings(&mut warnings, fail.warnings, fail.error.code());
-            let same_replica = fail
-                .binding
-                .as_ref()
-                .is_some_and(|b| b.replica == appended.binding.replica);
-            let publication = if fail.publication == BoardPublication::Confirmed && !same_replica {
-                push_concurrent_rekey_warning(
-                    &mut warnings,
-                    appended.event_id,
-                    appended.binding.replica,
-                    fail.binding.as_ref().map(|b| b.replica),
-                );
-                BoardPublication::Unknown
-            } else {
-                fail.publication
-            };
-            warnings.push(format_exchange_failure_warning(
-                publication,
-                &fail.error,
-                "saved locally",
-            ));
-            BoardWriteOutcome {
-                value: output,
-                event_id: Some(appended.event_id),
-                checkpoints: appended.checkpoints,
-                publication,
-                binding: fail.binding.unwrap_or(appended.binding),
-                warnings,
-                publish_error: Some(fail.error),
-            }
-        }
+        Err(fail) => failed_publish_outcome(output, appended, warnings, *fail),
+    }
+}
+
+fn failed_publish_outcome<T>(
+    output: T,
+    appended: AppendedMeta,
+    mut warnings: Vec<BoardWriteWarning>,
+    fail: crate::board_sync::BoardExchangeFailure,
+) -> BoardWriteOutcome<T> {
+    push_exchange_warnings(&mut warnings, fail.warnings, fail.error.code());
+    let same_replica = fail
+        .binding
+        .as_ref()
+        .is_some_and(|b| b.replica == appended.binding.replica);
+    let publication = if fail.publication == BoardPublication::Confirmed && !same_replica {
+        push_concurrent_rekey_warning(
+            &mut warnings,
+            appended.event_id,
+            appended.binding.replica,
+            fail.binding.as_ref().map(|b| b.replica),
+        );
+        BoardPublication::Unknown
+    } else {
+        fail.publication
+    };
+    warnings.push(format_exchange_failure_warning(
+        publication,
+        &fail.error,
+        "saved locally",
+    ));
+    BoardWriteOutcome {
+        value: output,
+        event_id: Some(appended.event_id),
+        short_id: appended.short_id,
+        checkpoints: appended.checkpoints,
+        publication,
+        binding: fail.binding.unwrap_or(appended.binding),
+        warnings,
+        publish_error: Some(fail.error),
     }
 }
 
@@ -285,6 +305,7 @@ pub(crate) fn publish_after_append_for_test<T>(
         output,
         AppendedMeta {
             event_id: appended_event_id,
+            short_id: None,
             checkpoints: Vec::new(),
             binding: appended_binding,
         },

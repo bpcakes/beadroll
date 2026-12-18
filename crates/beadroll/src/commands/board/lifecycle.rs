@@ -2,16 +2,16 @@ use beadroll_core::board::{BoardOp, BoardProjection, RetractState, ThreadStatus}
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
-use beadroll_store::{BoardIdentityMode, ForceMode};
+use beadroll_store::ForceMode;
 use beadroll_sync::{BoardTxPlan, plan_thread_status};
 
 use super::write::{
-    ensure_unretracted_root, resolve_message_in_tx, resolve_thread_in_tx, run_board_mutate,
+    ensure_unretracted_root, execute_board_write, resolve_message_in_tx, resolve_thread_in_tx,
     write_warnings,
 };
 use super::{
     BoardCommandOutput, BoardContext, RetractAction, RetractArgs, StatusTransitionArgs,
-    derive_identity, publication_name, select_board,
+    publication_name,
 };
 use crate::commands::{Failure, Line, Reply, Tone};
 
@@ -42,31 +42,19 @@ fn transition_status(
     target_status: ThreadStatus,
     verb: &'static str,
 ) -> Result<BoardCommandOutput, Failure> {
-    let selected = select_board(ctx, args.board.as_deref())?;
-    let replica = selected.store.read_verified_binding()?.replica;
-    let identity = derive_identity(
+    let executed = execute_board_write(
         ctx,
-        &selected,
-        replica,
+        args.board.as_deref(),
         args.as_handle.as_deref(),
-        BoardIdentityMode::Write,
-    )?;
-
-    let thread_raw = args.thread_id;
-    let reason = args.reason.clone();
-    let op_reason = args.reason;
-    let outcome = run_board_mutate(
-        &selected.store,
-        &identity.actor,
         args.write_mode,
-        move |proj, binding| {
+        |proj, binding, _| {
             let prefix = binding.prefix.as_str();
-            let thread_uid = resolve_thread_in_tx(proj, prefix, &thread_raw)?;
+            let thread_uid = resolve_thread_in_tx(proj, prefix, &args.thread_id)?;
             ensure_unretracted_root(proj, prefix, thread_uid)?;
             let thread_short = proj
                 .thread_short_id(prefix, thread_uid)
                 .unwrap_or_else(|| thread_uid.to_string());
-            match plan_thread_status(proj, thread_uid, target_status, op_reason)
+            match plan_thread_status(proj, thread_uid, target_status, args.reason.clone())
                 .map_err(Failure::from)?
             {
                 Some(op) => Ok(BoardTxPlan::Emit {
@@ -80,24 +68,28 @@ fn transition_status(
         },
     )?;
 
-    let (thread_uid, thread_short) = outcome.value;
-    let changed = outcome.event_id.is_some();
-    let warnings = write_warnings(&selected.alias, outcome.publication, outcome.warnings);
+    let warnings = write_warnings(&executed.selected.alias, &executed.outcome);
+    let changed = executed.outcome.event_id.is_some();
+    let (thread_uid, thread_short) = executed.outcome.value;
 
     let mut fields = Fields::new()
-        .with("board", selected.alias.as_str())
+        .with("board", executed.selected.alias.as_str())
         .with("thread_id", thread_short.as_str())
         .with("thread_uid", thread_uid.to_string())
         .with("status", target_status.as_str())
         .with("changed", changed)
         .with(
             "event_id",
-            outcome
+            executed
+                .outcome
                 .event_id
                 .map_or(Value::Null, |id| Value::from(id.to_string())),
         )
-        .with("publication", publication_name(outcome.publication));
-    if let Some(reason) = &reason {
+        .with(
+            "publication",
+            publication_name(executed.outcome.publication),
+        );
+    if changed && let Some(reason) = &args.reason {
         fields = fields.with("reason", reason.as_str());
     }
 
@@ -192,51 +184,37 @@ pub(crate) fn retract(
     ctx: &BoardContext,
     args: RetractArgs,
 ) -> Result<BoardCommandOutput, Failure> {
-    let selected = select_board(ctx, args.board.as_deref())?;
-    let replica = selected.store.read_verified_binding()?.replica;
-    let identity = derive_identity(
-        ctx,
-        &selected,
-        replica,
-        args.as_handle.as_deref(),
-        BoardIdentityMode::Write,
-    )?;
-
-    let msg_raw = args.message_id;
     let target_state = match args.action {
         RetractAction::Retract => RetractState::Retracted,
         RetractAction::Undo => RetractState::Active,
     };
-    let force = args.force;
-    let caller_name = identity.actor.name.clone();
-    let reason = args.reason.clone();
-    let op_reason = args.reason;
 
-    let outcome = run_board_mutate(
-        &selected.store,
-        &identity.actor,
+    let executed = execute_board_write(
+        ctx,
+        args.board.as_deref(),
+        args.as_handle.as_deref(),
         args.write_mode,
-        move |proj, binding| {
+        |proj, binding, identity| {
             plan_retract_in_tx(
                 proj,
                 binding.prefix.as_str(),
                 RetractPlanInput {
-                    msg_raw: &msg_raw,
-                    caller_name: &caller_name,
-                    force,
+                    msg_raw: &args.message_id,
+                    caller_name: &identity.actor.name,
+                    force: args.force,
                     target_state,
-                    reason: op_reason,
+                    reason: args.reason.clone(),
                 },
             )
         },
     )?;
 
-    let planned = outcome.value;
-    let changed = outcome.event_id.is_some();
-    let warnings = write_warnings(&selected.alias, outcome.publication, outcome.warnings);
+    let warnings = write_warnings(&executed.selected.alias, &executed.outcome);
+    let changed = executed.outcome.event_id.is_some();
+    let planned = executed.outcome.value;
 
     let mut fields = Fields::new()
-        .with("board", selected.alias.as_str())
+        .with("board", executed.selected.alias.as_str())
         .with("id", planned.msg_short.as_str())
         .with("uid", planned.msg_uid.to_string())
         .with("thread_id", planned.thread_short.as_str())
@@ -246,12 +224,16 @@ pub(crate) fn retract(
         .with("changed", changed)
         .with(
             "event_id",
-            outcome
+            executed
+                .outcome
                 .event_id
                 .map_or(Value::Null, |id| Value::from(id.to_string())),
         )
-        .with("publication", publication_name(outcome.publication));
-    if let Some(reason) = &reason {
+        .with(
+            "publication",
+            publication_name(executed.outcome.publication),
+        );
+    if changed && let Some(reason) = &args.reason {
         fields = fields.with("reason", reason.as_str());
     }
 

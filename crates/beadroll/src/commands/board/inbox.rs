@@ -8,25 +8,18 @@ use beadroll_core::board::{
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::time::event_time;
 use beadroll_git::Deadline;
-use beadroll_store::{
-    BoardIdentityMode, BoardStore, commit_board_inbox_delivery_locked, cursor_file_name,
-    cursors_dir, load_board_cursor_readonly, load_board_projection_locked,
-};
+use beadroll_store::{BoardIdentityMode, BoardStore, load_board_cursor_readonly};
+use beadroll_sync::commit_board_inbox;
 
 use super::{
-    BoardCommandOutput, BoardContext, BoardSelect, InboxAdvance, InboxArgs, PullFallbackNotice,
-    ReadSnapshot, SelectedBoard, derive_identity, now_ms, pull_for_read, select_boards, u64_value,
+    BoardCommandOutput, BoardContext, BoardScope, InboxAdvance, InboxArgs, PullFallbackNotice,
+    ReadSnapshot, SelectedBoard, SkippedBoard, derive_identity, now_ms, pull_for_read,
+    record_skipped_board, select_boards, skipped_to_values, u64_value,
 };
 use crate::cli::visible_multiline;
-use crate::commands::{Delivered, ExitKind, Failure, Line, Reply, Tone};
+use crate::commands::{Delivered, Failure, Line, Reply, Tone};
 
 const INBOX_COMMIT_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BoardScope {
-    Single,
-    Multi,
-}
 
 struct PlannedBoard {
     selected: SelectedBoard,
@@ -38,24 +31,40 @@ struct PlannedBoard {
 }
 
 struct PendingCommit {
+    alias: String,
     store: BoardStore,
     caller: BoardCaller,
     seed_cursor: BoardCursor,
     delta: BoardInboxDelta,
 }
 
-pub(crate) fn inbox(ctx: &BoardContext, args: InboxArgs) -> Result<BoardCommandOutput, Failure> {
-    let (selected_boards, mut warnings) = select_boards(ctx, &args.select)?;
-    let scope = match args.select {
-        BoardSelect::All => BoardScope::Multi,
-        BoardSelect::Single(_) => BoardScope::Single,
-    };
-    let now = now_ms(&ctx.detached.clock);
-    let (planned, any_stale) =
-        load_planned_boards(ctx, selected_boards, &args, scope, now, &mut warnings)?;
+struct PlannedBoards {
+    boards: Vec<PlannedBoard>,
+    skipped: Vec<SkippedBoard>,
+    warnings: Vec<Failure>,
+    any_stale: bool,
+}
 
-    let current_project = planned.first().and_then(|board| board.project.as_deref());
+pub(crate) fn inbox(ctx: &BoardContext, args: InboxArgs) -> Result<BoardCommandOutput, Failure> {
+    let selected = select_boards(ctx, &args.select)?;
+    let scope = selected.scope;
+    let now = now_ms(&ctx.detached.clock);
+    let planned = load_planned_boards(
+        ctx,
+        selected.boards,
+        &args,
+        scope,
+        now,
+        selected.skipped,
+        selected.warnings,
+    )?;
+
+    let current_project = planned
+        .boards
+        .first()
+        .and_then(|board| board.project.as_deref());
     let inputs: Vec<BoardInboxInput<'_>> = planned
+        .boards
         .iter()
         .map(|board| BoardInboxInput {
             board_alias: board.selected.alias.as_str(),
@@ -74,10 +83,14 @@ pub(crate) fn inbox(ctx: &BoardContext, args: InboxArgs) -> Result<BoardCommandO
         },
     );
 
-    let (item_values, lines) = render_inbox_plan(&plan, &planned, scope);
-    let board_names: Vec<String> = planned.iter().map(|b| b.selected.alias.clone()).collect();
+    let (item_values, lines) = render_inbox_plan(&plan, &planned.boards, scope, args.advance);
+    let board_names: Vec<String> = planned
+        .boards
+        .iter()
+        .map(|b| b.selected.alias.clone())
+        .collect();
     let single_handle = (scope == BoardScope::Single)
-        .then(|| planned.first().map(|b| b.handle.clone()))
+        .then(|| planned.boards.first().map(|b| b.handle.clone()))
         .flatten();
 
     let mut fields = Fields::new()
@@ -86,7 +99,7 @@ pub(crate) fn inbox(ctx: &BoardContext, args: InboxArgs) -> Result<BoardCommandO
         .with("total_unseen", plan.total_unseen as i64)
         .with("has_more", plan.has_more)
         .with("peek", args.advance == InboxAdvance::Peek)
-        .with("stale", any_stale);
+        .with("stale", planned.any_stale);
     if scope == BoardScope::Multi {
         fields = fields.with("boards", board_names);
     } else if let Some(board) = board_names.first() {
@@ -95,14 +108,19 @@ pub(crate) fn inbox(ctx: &BoardContext, args: InboxArgs) -> Result<BoardCommandO
             fields = fields.with("handle", handle.as_str());
         }
     }
+    if !planned.skipped.is_empty() {
+        fields = fields.with("skipped", skipped_to_values(&planned.skipped));
+    }
 
     let mut reply = Reply::new(fields.into_value(), lines);
     if args.advance == InboxAdvance::Commit {
         let commits: Vec<PendingCommit> = planned
+            .boards
             .into_iter()
             .filter_map(|board| {
                 let delta = plan.deltas.remove(&board.selected.alias)?;
                 Some(PendingCommit {
+                    alias: board.selected.alias,
                     store: board.selected.store,
                     caller: board.caller,
                     seed_cursor: board.cursor,
@@ -115,7 +133,7 @@ pub(crate) fn inbox(ctx: &BoardContext, args: InboxArgs) -> Result<BoardCommandO
         })));
     }
 
-    Ok(BoardCommandOutput::with_warnings(reply, warnings))
+    Ok(BoardCommandOutput::with_warnings(reply, planned.warnings))
 }
 
 fn load_planned_boards(
@@ -124,40 +142,71 @@ fn load_planned_boards(
     args: &InboxArgs,
     scope: BoardScope,
     now: u64,
-    warnings: &mut Vec<Failure>,
-) -> Result<(Vec<PlannedBoard>, bool), Failure> {
-    let mut planned = Vec::new();
+    mut skipped: Vec<SkippedBoard>,
+    mut warnings: Vec<Failure>,
+) -> Result<PlannedBoards, Failure> {
+    let mut boards = Vec::new();
     let mut any_stale = false;
-    let mut first_pull_err: Option<Failure> = None;
+    let mut first_err: Option<Failure> = None;
     for selected in selected_boards {
         let snap = match pull_for_read(&selected, args.pull, PullFallbackNotice::Detailed) {
             Ok(snap) => snap,
-            Err(err) if scope == BoardScope::Multi && err.exit_kind() != ExitKind::Interrupted => {
-                warnings.push(Failure::new(
-                    err.code,
-                    format!("skipping board {}: {}", selected.alias, err.message),
-                ));
-                if first_pull_err.is_none() {
-                    first_pull_err = Some(err);
-                }
+            Err(err) => {
+                record_skipped_board(
+                    &selected.alias,
+                    err,
+                    scope,
+                    &mut skipped,
+                    &mut warnings,
+                    &mut first_err,
+                )?;
                 continue;
             }
-            Err(err) => return Err(err),
         };
-        if snap.freshness.is_stale() {
-            any_stale = true;
-        }
-        warnings.extend(snap.warnings.iter().cloned());
-        let identity = derive_identity(
+        let identity = match derive_identity(
             ctx,
             &selected,
             snap.binding.replica,
             args.as_handle.as_deref(),
             BoardIdentityMode::Read,
-        )?;
-        let cursor =
-            load_board_cursor_readonly(&selected.store, &snap.projection, &identity.caller, now)?;
-        planned.push(PlannedBoard {
+        ) {
+            Ok(id) => id,
+            Err(err) => {
+                record_skipped_board(
+                    &selected.alias,
+                    err,
+                    scope,
+                    &mut skipped,
+                    &mut warnings,
+                    &mut first_err,
+                )?;
+                continue;
+            }
+        };
+        let cursor = match load_board_cursor_readonly(
+            &selected.store,
+            &snap.projection,
+            &identity.caller,
+            now,
+        ) {
+            Ok(cursor) => cursor,
+            Err(err) => {
+                record_skipped_board(
+                    &selected.alias,
+                    err.into(),
+                    scope,
+                    &mut skipped,
+                    &mut warnings,
+                    &mut first_err,
+                )?;
+                continue;
+            }
+        };
+        if snap.freshness.is_stale() {
+            any_stale = true;
+        }
+        warnings.extend(snap.warnings.iter().cloned());
+        boards.push(PlannedBoard {
             selected,
             snap,
             caller: identity.caller,
@@ -166,18 +215,24 @@ fn load_planned_boards(
             cursor,
         });
     }
-    if planned.is_empty()
-        && let Some(err) = first_pull_err
+    if boards.is_empty()
+        && let Some(err) = first_err
     {
         return Err(err);
     }
-    Ok((planned, any_stale))
+    Ok(PlannedBoards {
+        boards,
+        skipped,
+        warnings,
+        any_stale,
+    })
 }
 
 fn render_inbox_plan(
     plan: &InboxPlan,
     planned: &[PlannedBoard],
     scope: BoardScope,
+    advance: InboxAdvance,
 ) -> (Vec<Value>, Vec<Line>) {
     let by_alias: BTreeMap<&str, &PlannedBoard> = planned
         .iter()
@@ -195,41 +250,65 @@ fn render_inbox_plan(
         lines.push(Line::toned(Tone::Dim, "Inbox is clear."));
     } else if plan.has_more {
         let remaining = plan.total_unseen.saturating_sub(plan.items.len());
-        lines.push(Line::toned(
-            Tone::Dim,
-            format!(
-                "{remaining} more unread item(s) (--limit or 32 KiB body budget reached; re-run `bead board inbox`)"
+        let rerun = match scope {
+            BoardScope::Multi => "bead board inbox --all-boards".to_owned(),
+            BoardScope::Single => match planned.first() {
+                Some(board) => format!("bead board inbox --board {}", board.selected.alias),
+                None => "bead board inbox".to_owned(),
+            },
+        };
+        let hint = match advance {
+            InboxAdvance::Commit => format!(
+                "{remaining} more unread item(s) (--limit or 32 KiB body budget reached; re-run `{rerun}`)"
             ),
-        ));
+            InboxAdvance::Peek => format!(
+                "{remaining} more unread item(s) (--peek did not advance your cursor; run `{rerun}` or raise --limit)"
+            ),
+        };
+        lines.push(Line::toned(Tone::Dim, hint));
     }
     (item_values, lines)
 }
 
 fn commit_inbox_deltas(commits: Vec<PendingCommit>, now_ms: u64) -> Result<(), Failure> {
+    let mut errors: Vec<(String, Failure)> = Vec::new();
     for commit in commits {
-        let cursor_path = cursors_dir(&commit.store).join(cursor_file_name(&commit.caller));
-        if commit.delta.is_empty() && cursor_path.exists() {
-            continue;
+        if let Err(err) = commit_board_inbox(
+            &commit.store,
+            &commit.caller,
+            &commit.seed_cursor,
+            &commit.delta,
+            now_ms,
+            Deadline::after(INBOX_COMMIT_LOCK_TIMEOUT),
+            None,
+        ) {
+            errors.push((commit.alias, err.into()));
         }
-        // Drop the loaded BoardProjection strictly outside ws.lock.
-        let loaded_outside = {
-            let ws_lock = commit
-                .store
-                .lock_ws(Deadline::after(INBOX_COMMIT_LOCK_TIMEOUT), None)?;
-            let loaded = load_board_projection_locked(&ws_lock)?;
-            let _ = commit_board_inbox_delivery_locked(
-                &ws_lock,
-                &loaded,
-                &commit.caller,
-                &commit.seed_cursor,
-                &commit.delta,
-                now_ms,
-            )?;
-            loaded
-        };
-        drop(loaded_outside);
     }
-    Ok(())
+    let Some((first_alias, first_err)) = errors.first() else {
+        return Ok(());
+    };
+    if errors.len() == 1 {
+        return Err(Failure::new(
+            first_err.code,
+            format!(
+                "failed to commit inbox cursor for board {first_alias}: {}",
+                first_err.message
+            ),
+        ));
+    }
+    let details: Vec<String> = errors
+        .iter()
+        .map(|(alias, err)| format!("{alias}: {}", err.message))
+        .collect();
+    Err(Failure::new(
+        first_err.code,
+        format!(
+            "failed to commit inbox cursors for {} boards ({})",
+            errors.len(),
+            details.join("; ")
+        ),
+    ))
 }
 
 fn render_inbox_item(
@@ -333,7 +412,7 @@ fn push_inbox_item_lines(
                 lines.push(Line::toned(
                     Tone::Dim,
                     format!(
-                        "  ... [truncated; run `bead board read {thread_id} --board {}` for full message]",
+                        "  ... [truncated; run `bead board read --thread {thread_id} --board {}` for full message]",
                         item.board_alias
                     ),
                 ));

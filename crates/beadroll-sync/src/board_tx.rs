@@ -1,4 +1,5 @@
 mod batch;
+mod inbox;
 mod rekey;
 mod write;
 
@@ -24,6 +25,7 @@ pub use batch::{
     EncodedBoardBatch, ReplyAwaitMode, build_board_event_batch, plan_ask_await_delta,
     plan_reply_await_delta, plan_thread_status,
 };
+pub use inbox::commit_board_inbox;
 pub use rekey::{BoardRekeyCompletion, BoardRekeyOutcome, rekey_board};
 pub use write::{
     BoardEmitOutcome, BoardTxPlan, BoardWriteMode, BoardWriteOutcome, BoardWriteWarning,

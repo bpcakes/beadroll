@@ -91,8 +91,14 @@ pub(crate) fn run(
         BoardCommand::Inbox => board::inbox(&ctx, args::inbox(ns)?)?,
         BoardCommand::Channels => board::channels(&ctx, args::channels(ns)?)?,
         BoardCommand::Read => board::read(&ctx, args::read(ns)?)?,
-        BoardCommand::Post => board::post(&ctx, write_args::post(ns, &ctx.original.cwd)?)?,
-        BoardCommand::Reply => board::reply(&ctx, write_args::reply(ns, &ctx.original.cwd)?)?,
+        BoardCommand::Post => board::post(
+            &ctx,
+            write_args::post(ns, &ctx.original.cwd, &ctx.detached.git)?,
+        )?,
+        BoardCommand::Reply => board::reply(
+            &ctx,
+            write_args::reply(ns, &ctx.original.cwd, &ctx.detached.git)?,
+        )?,
         BoardCommand::Ask => board::ask(&ctx, write_args::ask(ns)?)?,
         BoardCommand::Escalate => board::escalate(&ctx, write_args::escalate(ns)?)?,
         BoardCommand::Resolve => board::resolve(&ctx, write_args::status_transition(ns)?)?,

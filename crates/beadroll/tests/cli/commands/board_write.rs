@@ -1,3 +1,4 @@
+mod hardening;
 mod publication;
 
 use std::path::{Path, PathBuf};

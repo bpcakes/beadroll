@@ -53,6 +53,26 @@ pub(crate) enum BoardSelect {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BoardScope {
+    Single,
+    Multi,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SkippedBoard {
+    pub(crate) board: String,
+    pub(crate) code: beadroll_core::code::Code,
+    pub(crate) message: String,
+}
+
+pub(crate) struct SelectedBoards {
+    pub(crate) boards: Vec<SelectedBoard>,
+    pub(crate) scope: BoardScope,
+    pub(crate) skipped: Vec<SkippedBoard>,
+    pub(crate) warnings: Vec<Failure>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InboxAdvance {
     Commit,
     Peek,

@@ -124,13 +124,74 @@ fn board_mutations_exit_zero_with_explicit_publication_and_json_stderr_warnings(
         "uncertain-push.json must be retained on unknown publication"
     );
 
-    // Follow-up sync reconciles and publishes cleanly!
+    // Follow-up sync reconciles and publishes cleanly.
     let synced = sandbox
         .cmd(["board", "sync", "--board", "ops"])
         .cwd(&work)
         .env("BEAD_HOME", &home)
         .expect_json();
     assert_eq!(synced["publication"].as_str(), Some("confirmed"));
+
+    verify_combined_warning_and_offline_noop(&work, &home);
+}
+
+fn verify_combined_warning_and_offline_noop(work: &std::path::Path, home: &std::path::Path) {
+    let sandbox = crate::sandbox();
+    // 5. Combined post-append cache failure + `--offline`: stderr remains ONE valid JSON
+    //    document, and `id` falls back cleanly to the unambiguous full UUID.
+    let combined = sandbox
+        .cmd([
+            "board",
+            "post",
+            "general",
+            "cache fail offline",
+            "--offline",
+            "--as",
+            "alice",
+            "--json",
+        ])
+        .cwd(work)
+        .env("BEAD_HOME", home)
+        .env("BEAD_FAILPOINTS", "board.after-append=error(IO)")
+        .run();
+    assert_publication_warning(&combined, "unconfirmed", "bead board sync --board ops");
+    let combined_doc = parse_json(&combined.stdout).unwrap();
+    let combined_uid = combined_doc["uid"].as_str().unwrap();
+    assert_eq!(
+        combined_doc["id"].as_str(),
+        Some(combined_uid),
+        "cache-refresh failure must fall back to full UUID, not unverified prefix: {combined_doc:?}"
+    );
+    let combined_warn = parse_json(&combined.stderr).unwrap();
+    assert!(
+        combined_warn["warning"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cache refresh"),
+        "{combined_warn:?}"
+    );
+
+    // 6. Offline NoOp with prior unpublished writes emits accurate non-saving warning wording.
+    let noop_offline = sandbox
+        .cmd([
+            "board",
+            "reopen",
+            combined_uid,
+            "--offline",
+            "--as",
+            "alice",
+            "--json",
+        ])
+        .cwd(work)
+        .env("BEAD_HOME", home)
+        .run();
+    assert_publication_warning(&noop_offline, "unconfirmed", "bead board sync --board ops");
+    let noop_warn = parse_json(&noop_offline.stderr).unwrap();
+    let noop_msg = noop_warn["warning"]["message"].as_str().unwrap();
+    assert!(
+        noop_msg.contains("no change written"),
+        "expected NoOp warning wording, got {noop_msg:?}"
+    );
 }
 
 #[test]

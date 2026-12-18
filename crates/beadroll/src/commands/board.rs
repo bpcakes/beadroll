@@ -35,11 +35,12 @@ pub(crate) use overview::{channels, prime};
 pub(crate) use queue::pending;
 pub(crate) use read::read;
 pub(crate) use types::{
-    AskAction, AskArgs, BoardSelect, ChannelsArgs, ConfigArgs, DoctorArgs, EscalateArgs,
-    FieldChange, Freshness, InboxAdvance, InboxArgs, InitArgs, JoinArgs, LeaveArgs, LeaveMode,
-    LeaveTarget, ListArgs, ListScope, PendingArgs, PostArgs, PrimeArgs, PullFallbackNotice,
-    PullMode, ReadArgs, ReadSnapshot, ReadTarget, RebindArgs, RekeyArgs, ReplyArgs, RetractAction,
-    RetractArgs, SelectedBoard, StatusTransitionArgs, SyncArgs, WhoamiArgs,
+    AskAction, AskArgs, BoardScope, BoardSelect, ChannelsArgs, ConfigArgs, DoctorArgs,
+    EscalateArgs, FieldChange, Freshness, InboxAdvance, InboxArgs, InitArgs, JoinArgs, LeaveArgs,
+    LeaveMode, LeaveTarget, ListArgs, ListScope, PendingArgs, PostArgs, PrimeArgs,
+    PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot, ReadTarget, RebindArgs, RekeyArgs,
+    ReplyArgs, RetractAction, RetractArgs, SelectedBoard, SelectedBoards, SkippedBoard,
+    StatusTransitionArgs, SyncArgs, WhoamiArgs,
 };
 pub(crate) use write::{ask, escalate, post, reply};
 
@@ -174,12 +175,57 @@ pub(crate) fn select_board(
     })
 }
 
+pub(crate) fn record_skipped_board(
+    alias: &str,
+    err: Failure,
+    scope: BoardScope,
+    skipped: &mut Vec<SkippedBoard>,
+    warnings: &mut Vec<Failure>,
+    first_err: &mut Option<Failure>,
+) -> Result<(), Failure> {
+    if scope != BoardScope::Multi || err.exit_kind() == ExitKind::Interrupted {
+        return Err(err);
+    }
+    let message = redact_urls_in_text(&err.message);
+    warnings.push(Failure::new(
+        err.code,
+        format!("skipping board {alias}: {message}"),
+    ));
+    skipped.push(SkippedBoard {
+        board: alias.to_owned(),
+        code: err.code,
+        message,
+    });
+    if first_err.is_none() {
+        *first_err = Some(err);
+    }
+    Ok(())
+}
+
+pub(crate) fn skipped_to_values(skipped: &[SkippedBoard]) -> Vec<Value> {
+    skipped
+        .iter()
+        .map(|entry| {
+            Fields::new()
+                .with("board", entry.board.as_str())
+                .with("code", entry.code.as_str())
+                .with("message", entry.message.as_str())
+                .into_value()
+        })
+        .collect()
+}
+
 pub(crate) fn select_boards(
     ctx: &BoardContext,
     select: &BoardSelect,
-) -> Result<(Vec<SelectedBoard>, Vec<Failure>), Failure> {
+) -> Result<SelectedBoards, Failure> {
     match select {
-        BoardSelect::Single(flag) => Ok((vec![select_board(ctx, flag.as_deref())?], Vec::new())),
+        BoardSelect::Single(flag) => Ok(SelectedBoards {
+            boards: vec![select_board(ctx, flag.as_deref())?],
+            scope: BoardScope::Single,
+            skipped: Vec::new(),
+            warnings: Vec::new(),
+        }),
         BoardSelect::All => {
             let registry = BoardRegistry::read_and_cleanup(&ctx.detached)?;
             if registry.boards.is_empty() {
@@ -189,6 +235,7 @@ pub(crate) fn select_boards(
                 ));
             }
             let mut boards = Vec::with_capacity(registry.boards.len());
+            let mut skipped = Vec::new();
             let mut warnings = Vec::new();
             let mut first_err: Option<Failure> = None;
             for (alias, entry) in registry.boards {
@@ -199,19 +246,14 @@ pub(crate) fn select_boards(
                         store,
                         machine_handle: registry.handle.clone(),
                     }),
-                    Err(err) => {
-                        let fail: Failure = err.into();
-                        if fail.exit_kind() == ExitKind::Interrupted {
-                            return Err(fail);
-                        }
-                        warnings.push(Failure::new(
-                            fail.code,
-                            format!("skipping board {alias}: {}", fail.message),
-                        ));
-                        if first_err.is_none() {
-                            first_err = Some(fail);
-                        }
-                    }
+                    Err(err) => record_skipped_board(
+                        &alias,
+                        err.into(),
+                        BoardScope::Multi,
+                        &mut skipped,
+                        &mut warnings,
+                        &mut first_err,
+                    )?,
                 }
             }
             if boards.is_empty()
@@ -219,7 +261,12 @@ pub(crate) fn select_boards(
             {
                 return Err(err);
             }
-            Ok((boards, warnings))
+            Ok(SelectedBoards {
+                boards,
+                scope: BoardScope::Multi,
+                skipped,
+                warnings,
+            })
         }
     }
 }

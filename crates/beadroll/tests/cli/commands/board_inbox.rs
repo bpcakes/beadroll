@@ -1,8 +1,17 @@
+mod hardening;
+
 use std::path::{Path, PathBuf};
 
 use beadroll_test_support::{Json, git, path_text};
 
-fn init_named_board(root: &Path, work: &Path, home: &Path, name: &str, alias: &str, prefix: &str) {
+pub(super) fn init_named_board(
+    root: &Path,
+    work: &Path,
+    home: &Path,
+    name: &str,
+    alias: &str,
+    prefix: &str,
+) {
     let remote = root.join(format!("{name}.git"));
     std::fs::create_dir_all(&remote).unwrap();
     git(["init", "--bare"], Some(&remote));
@@ -16,7 +25,7 @@ fn init_named_board(root: &Path, work: &Path, home: &Path, name: &str, alias: &s
         .expect_json();
 }
 
-fn setup_two_boards(root: &Path) -> (PathBuf, PathBuf) {
+pub(super) fn setup_two_boards(root: &Path) -> (PathBuf, PathBuf) {
     let work = root.join("work");
     let home = root.join("home");
     std::fs::create_dir_all(&work).unwrap();
@@ -137,9 +146,9 @@ fn board_inbox_supports_peek_commit_all_boards_limit_and_32k_body_truncation() {
     let root = sandbox.root().join("board-inbox-delivery");
     let (work, home) = setup_two_boards(&root);
 
-    // Post a >32 KiB UTF-8 message on beta (multi-byte UTF-8 chars near the 32 KiB boundary!)
-    // and a normal message on alpha.
-    let big_body = "é".repeat(20_000); // 40,000 bytes (> 32 KiB budget, < 64 KiB max)
+    // Post a >32 KiB 4-byte UTF-8 body prefixed by 1 ASCII byte so 32,768 lands mid-codepoint!
+    let mut big_body = String::from("a");
+    big_body.push_str(&"😀".repeat(9_000)); // 36,001 bytes (> 32 KiB budget, < 64 KiB max)
     let big_file = work.join("big.txt");
     std::fs::write(&big_file, &big_body).unwrap();
     let big_post = sandbox
@@ -195,7 +204,14 @@ fn board_inbox_supports_peek_commit_all_boards_limit_and_32k_body_truncation() {
     assert!(
         peek_human
             .stdout
-            .contains("[truncated; run `bead board read"),
+            .contains("[truncated; run `bead board read --thread "),
+        "{}",
+        peek_human.stdout
+    );
+    assert!(
+        peek_human
+            .stdout
+            .contains("--peek did not advance your cursor"),
         "{}",
         peek_human.stdout
     );
