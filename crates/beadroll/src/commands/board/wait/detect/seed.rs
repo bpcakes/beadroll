@@ -35,10 +35,11 @@ pub(in super::super) struct SeedBoardInput<'a> {
 
 fn compute_await_frontier(projection: &BoardProjection, thread: &BoardThread) -> Vec<EventId> {
     let ancestry = projection.ancestry();
-    let retract_ids = thread.message_order.iter().filter_map(|&msg_uid| {
+    let retract_ids = thread.message_order.iter().flat_map(|&msg_uid| {
         projection
             .message(msg_uid)
-            .and_then(|msg| msg.retract_winner().map(|(id, _)| id))
+            .into_iter()
+            .flat_map(|msg| msg.retract_heads.iter().map(|(&id, _)| id))
     });
     let ids = thread
         .await_ops

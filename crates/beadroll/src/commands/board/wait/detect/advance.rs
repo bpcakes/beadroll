@@ -1,6 +1,6 @@
 use beadroll_core::board::{
     BoardAncestry, BoardCaller, BoardCursor, BoardInboxDelta, BoardProjection, Digest128,
-    ThreadDeliveryDelta,
+    PlacedKind, ThreadDeliveryDelta,
 };
 use beadroll_core::id::EventId;
 
@@ -325,6 +325,9 @@ fn apply_message_advance(
         if allow {
             tc.retracted_messages.remove(&msg.msg_uid);
             tc.known_active_messages.insert(msg.msg_uid);
+            if msg.msg_uid == msg.thread_uid {
+                tc.root_retracted = false;
+            }
             if !msg.retract_frontier.is_empty()
                 && (mode == ApplyMode::InMemory
                     || should_advance_frontier(ancestry, existing, msg.retract_frontier))
@@ -345,7 +348,13 @@ fn should_advance_frontier(
     existing: &[EventId],
     incoming: &[EventId],
 ) -> bool {
-    if existing.is_empty() || existing.iter().any(|&id| !ancestry.contains(id)) {
+    if existing.is_empty()
+        || existing.iter().any(|&id| {
+            ancestry
+                .get(id)
+                .is_none_or(|ev| ev.kind != PlacedKind::Applied)
+        })
+    {
         return true;
     }
     if incoming.is_empty() {

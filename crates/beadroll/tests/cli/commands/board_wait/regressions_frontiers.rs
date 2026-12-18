@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use beadroll_core::board::{BoardEvent, BoardOp, RetractState};
+use beadroll_core::board::{BoardEvent, BoardOp, ClearAwaiting, RetractState, ThreadAwaitDelta};
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_test_support::{Json, code, parse_json, path_text, within};
 use rustix::process::Signal;
@@ -282,5 +282,135 @@ fn board_wait_concurrent_branch_restore_retracted_before_persist_preserves_later
         next_doc["events"][0]["type"].as_str(),
         Some("retract"),
         "{next_doc:?}"
+    );
+}
+
+fn ask_handle_event(
+    id: EventId,
+    replica: ReplicaId,
+    dep: EventId,
+    thread_uid: EventId,
+    handle: &str,
+) -> BoardEvent {
+    BoardEvent {
+        id,
+        replica,
+        deps: vec![dep],
+        actor: alice_actor(),
+        op: BoardOp::ThreadAwait {
+            thread_uid,
+            delta: ThreadAwaitDelta {
+                await_replace: None,
+                await_add: vec![handle.to_owned()],
+                await_clear: ClearAwaiting::Keep,
+                kind: None,
+            },
+        },
+    }
+}
+
+#[test]
+fn board_wait_await_frontier_includes_all_retract_heads_under_clock_skew_without_repeating() {
+    let sandbox = crate::sandbox();
+    let root = sandbox
+        .root()
+        .join("board-wait-await-frontier-retract-heads");
+    let env = init_board(&root, "alpha", "alp");
+    let cursor_path = root.join("await-frontier-cursor.json");
+
+    let opened = run_cmd(
+        &env.work,
+        &env.home,
+        &[
+            "board",
+            "post",
+            "eng",
+            "please approve",
+            "--board",
+            "alpha",
+            "--ask",
+            "georg",
+            "--as",
+            "alice",
+        ],
+    );
+    let tid = opened["id"].as_str().unwrap().to_owned();
+    let thread_uid = EventId::parse(opened["uid"].as_str().unwrap()).unwrap();
+    let ans = reply_msg(&env.work, &env.home, "alpha", &tid, "approved", "georg");
+    let ans_uid = EventId::parse(ans["uid"].as_str().unwrap()).unwrap();
+    let dir = board_dir(&env.work, &env.home, "alpha");
+
+    // Branch A retracts georg's answer (ts=15) then adds an await op (ts=25).
+    // Branch B independently retracts (ts=5) then restores (ts=20) so M is active (winner 20).
+    let rep_a = ReplicaId::parse("aaaaaaaa").unwrap();
+    let rep_b = ReplicaId::parse("bbbbbbbb").unwrap();
+    let r_a = fixed_event_id(1_700_000_015_000, 1);
+    let ask_carol = fixed_event_id(1_700_000_025_000, 1);
+    let r_b = fixed_event_id(1_700_000_005_000, 1);
+    let u_b = fixed_event_id(1_700_000_020_000, 1);
+    append_raw_events(
+        &env.home,
+        &dir,
+        rep_a,
+        &[
+            retract_event(r_a, rep_a, ans_uid, ans_uid, RetractState::Retracted, None),
+            ask_handle_event(ask_carol, rep_a, r_a, thread_uid, "carol"),
+        ],
+    );
+    append_raw_events(
+        &env.home,
+        &dir,
+        rep_b,
+        &[
+            retract_event(r_b, rep_b, ans_uid, ans_uid, RetractState::Retracted, None),
+            retract_event(u_b, rep_b, r_b, ans_uid, RetractState::Active, None),
+        ],
+    );
+    assert_eq!(
+        code(&wait_thread_cursor(
+            &env.work,
+            &env.home,
+            &tid,
+            &cursor_path,
+            "1s"
+        )),
+        "TIMEOUT"
+    );
+
+    // Branch B adds clock-skewed retract (ts=10, dep=20) so M retracts again (heads {10, 15})
+    // and georg's ask reactivates. Wait must emit `await` ONCE and NOT repeat on next poll!
+    let r_b2 = fixed_event_id(1_700_000_010_000, 1);
+    append_raw_events(
+        &env.home,
+        &dir,
+        rep_b,
+        &[retract_event(
+            r_b2,
+            rep_b,
+            u_b,
+            ans_uid,
+            RetractState::Retracted,
+            None,
+        )],
+    );
+
+    let batch = wait_thread_cursor(&env.work, &env.home, &tid, &cursor_path, "5s");
+    assert_eq!(batch.returncode(), 0, "{batch:?}");
+    let doc: Json = parse_json(&batch.stdout).unwrap();
+    assert!(
+        doc["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["type"].as_str() == Some("await")
+                && e["caller_actionable"] == Json::Bool(true)),
+        "reactivated await must emit: {doc:?}"
+    );
+
+    let after = wait_thread_cursor(&env.work, &env.home, &tid, &cursor_path, "1s");
+    assert_eq!(
+        code(&after),
+        "TIMEOUT",
+        "await frontier including all retract heads must not repeat on subsequent polls: {after:?}"
     );
 }
