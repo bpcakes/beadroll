@@ -88,12 +88,12 @@ fn top_level_version_and_help_preserve_globals() {
     assert!(matches!(
         parse(&os_args(["create", "--help", "--json"])),
         Parsed::Help(
-            Page::Command(spec),
+            Page::Command(path),
             Globals {
                 output: OutputMode::Json,
                 ..
             }
-        ) if spec.id.as_str() == "create"
+        ) if path.len() == 1 && path[0].id.as_str() == "create"
     ));
 }
 

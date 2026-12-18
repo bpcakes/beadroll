@@ -187,6 +187,12 @@ const SYNC_CONFLICT: CodeSpec = retryable(
     "the remote ref moved concurrently across all retry rounds",
     "retry the command",
 );
+const TIMEOUT: CodeSpec = retryable(
+    Code::Timeout,
+    2,
+    "the operation timed out before completing",
+    "nothing is lost; retry the same command or raise --timeout",
+);
 const UNRESOLVED: CodeSpec = CodeSpec {
     code: Code::Unresolved,
     retryability: RetryPolicy::PerError,
@@ -276,6 +282,42 @@ const SYNC_REPO_DAMAGED: CodeSpec = input_and_env(
     "this machine's disposable sync.git cache is damaged after a rebuild",
     "delete the sync.git directory (nothing in it is the sole copy) and retry",
 );
+const AMBIGUOUS_ID: CodeSpec = input_and_env(
+    Code::AmbiguousId,
+    12,
+    "more than one board thread or message matches the given short ID prefix",
+    "pass a longer ID prefix or full UUID",
+);
+const AMBIGUOUS_TARGET: CodeSpec = input_and_env(
+    Code::AmbiguousTarget,
+    13,
+    "the target matches both a board thread ID and a channel name",
+    "pass --thread ID or --channel CH to disambiguate",
+);
+const INVALID_CHANNEL: CodeSpec = input_and_env(
+    Code::InvalidChannel,
+    14,
+    "the channel name does not match the board channel grammar",
+    "use lowercase letters, digits, dots, underscores, hyphens, and '/' segments (no leading '#')",
+);
+const MESSAGE_NOT_FOUND: CodeSpec = input_and_env(
+    Code::MessageNotFound,
+    15,
+    "no board message matches the requested ID",
+    "inspect the thread with `bead board read` to verify the message ID",
+);
+const NOT_JOINED: CodeSpec = input_and_env(
+    Code::NotJoined,
+    16,
+    "no joined board matches the requested alias or default",
+    "join or initialize a board with `bead board join` or `bead board init`",
+);
+const THREAD_NOT_FOUND: CodeSpec = input_and_env(
+    Code::ThreadNotFound,
+    17,
+    "no board thread matches the requested ID",
+    "list board channels or threads with `bead board channels` or `bead board read`",
+);
 const CONFIG: CodeSpec = stop_and_ask(
     Code::Config,
     0,
@@ -335,6 +377,8 @@ impl Code {
     pub const fn spec(self) -> CodeSpec {
         match self {
             Code::AlreadyClaimed => ALREADY_CLAIMED,
+            Code::AmbiguousId => AMBIGUOUS_ID,
+            Code::AmbiguousTarget => AMBIGUOUS_TARGET,
             Code::AttemptFork => ATTEMPT_FORK,
             Code::ClaimedByOther => CLAIMED_BY_OTHER,
             Code::Config => CONFIG,
@@ -343,14 +387,17 @@ impl Code {
             Code::FormatUnsupported => FORMAT_UNSUPPORTED,
             Code::GitError => GIT_ERROR,
             Code::Identity => IDENTITY,
+            Code::InvalidChannel => INVALID_CHANNEL,
             Code::Io => IO,
             Code::IssueNotFound => ISSUE_NOT_FOUND,
             Code::JournalFork => JOURNAL_FORK,
             Code::KeySpace => KEY_SPACE,
             Code::ManifestMissing => MANIFEST_MISSING,
+            Code::MessageNotFound => MESSAGE_NOT_FOUND,
             Code::NoRemote => NO_REMOTE,
             Code::NoWorkspace => NO_WORKSPACE,
             Code::NotInitialized => NOT_INITIALIZED,
+            Code::NotJoined => NOT_JOINED,
             Code::NotOwner => NOT_OWNER,
             Code::RemoteDamaged => REMOTE_DAMAGED,
             Code::RemoteRefused => REMOTE_REFUSED,
@@ -358,6 +405,8 @@ impl Code {
             Code::StatusConflict => STATUS_CONFLICT,
             Code::SyncConflict => SYNC_CONFLICT,
             Code::SyncRepoDamaged => SYNC_REPO_DAMAGED,
+            Code::ThreadNotFound => THREAD_NOT_FOUND,
+            Code::Timeout => TIMEOUT,
             Code::Unresolved => UNRESOLVED,
             Code::Usage => USAGE,
             Code::Validation => VALIDATION,

@@ -1,5 +1,4 @@
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt as _;
+use std::ffi::OsString;
 
 use beadroll_core::code::Code;
 use beadroll_core::json::{Fields, Int, Value};
@@ -12,7 +11,7 @@ use beadroll_store::{Actor, Settings, Workspace, replica_id, tracked_config_warn
 use super::help;
 use super::layout::{self, lay_out, lay_out_lines, paragraph, paragraph_lines};
 use super::parse::Namespace;
-use super::spec::{FreeCommand, find};
+use super::spec::{COMMANDS, FreeCommand, TokenLookup, resolve_command_tokens_in};
 use super::standing::{
     Anomalies, BranchMatch, ElsewhereClaim, MergedIssue, PeerClaim, Reader, ReadyPreview, Standing,
     standing,
@@ -96,7 +95,7 @@ pub(crate) fn run(
     color_mode: Color,
 ) -> Result<Reply, Failure> {
     match command {
-        FreeCommand::Help => help_page(ns.text("command_name"), settings, color_mode),
+        FreeCommand::Help => help_page(ns.texts("command_name"), settings, color_mode),
         FreeCommand::Prime => prime(ns, ws, actor, settings),
         FreeCommand::Onboard => Ok(text_outcome("onboard", ONBOARD)),
     }
@@ -116,33 +115,33 @@ fn outcome_of(key: &'static str, text: String, shown: Vec<Line>) -> Reply {
 }
 
 fn help_page(
-    name: Option<&OsStr>,
+    tokens: &[OsString],
     settings: &Settings,
     color_mode: Color,
 ) -> Result<Reply, Failure> {
-    let Some(name) = name.filter(|n| !n.is_empty()) else {
-        let width = layout::width(settings.var("COLUMNS"));
-        return Ok(outcome_of(
-            "help",
-            lay_out(OVERVIEW, None),
-            lay_out_lines(OVERVIEW, width),
-        ));
-    };
-    let Some(spec) = name.to_str().and_then(find) else {
-        return Err(Failure::new(
-            Code::Usage,
-            format!(
-                "unknown command {}; try `bead help`",
-                repr_bytes(name.as_bytes())
-            ),
-        ));
+    let path = match resolve_command_tokens_in(&COMMANDS, tokens) {
+        TokenLookup::Empty => {
+            let width = layout::width(settings.var("COLUMNS"));
+            return Ok(outcome_of(
+                "help",
+                lay_out(OVERVIEW, None),
+                lay_out_lines(OVERVIEW, width),
+            ));
+        }
+        TokenLookup::Found(path) => path,
+        TokenLookup::Unknown(raw) => {
+            return Err(Failure::new(
+                Code::Usage,
+                format!("unknown command {}; try `bead help`", repr_bytes(&raw)),
+            ));
+        }
     };
     let width = layout::width(settings.var("COLUMNS"));
-    let shown = help::page(spec, width, color_mode);
+    let shown = help::page_path(&path, width, color_mode);
     let shown = Line::toned(Tone::Verbatim, shown.trim_end_matches('\n'));
     Ok(outcome_of(
         "help",
-        help::page(spec, None, Color::Plain),
+        help::page_path(&path, None, Color::Plain),
         vec![shown],
     ))
 }

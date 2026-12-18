@@ -336,3 +336,72 @@ fn schema_claim_declares_context_projection_variant() {
         "commands without mode-specific fields omit variants: {show_schema:?}"
     );
 }
+
+#[test]
+fn schema_exports_all_board_error_codes_in_wire_order_and_resolves_board_help() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("board-schema-ro");
+    std::fs::create_dir(&root).unwrap();
+    let state = root.join("state");
+
+    let doc = sandbox
+        .cmd(["schema", "--json"])
+        .cwd(&root)
+        .env("BEAD_HOME", &state)
+        .expect_json();
+
+    let exported: Vec<&str> = doc["error_codes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["code"].as_str().unwrap())
+        .collect();
+    let expected: Vec<&str> = beadroll_core::code::Code::ALL
+        .iter()
+        .map(|code| code.as_str())
+        .collect();
+    assert_eq!(exported, expected);
+
+    let timeout = json_find(&doc["error_codes"], "code", "TIMEOUT");
+    assert_eq!(
+        timeout["retryability"].as_str(),
+        Some("always"),
+        "{timeout:?}"
+    );
+
+    for name in [
+        "AMBIGUOUS_ID",
+        "AMBIGUOUS_TARGET",
+        "INVALID_CHANNEL",
+        "MESSAGE_NOT_FOUND",
+        "NOT_JOINED",
+        "THREAD_NOT_FOUND",
+    ] {
+        let entry = json_find(&doc["error_codes"], "code", name);
+        assert_eq!(entry["retryability"].as_str(), Some("never"), "{entry:?}");
+    }
+
+    let board_schema = sandbox
+        .cmd(["schema", "board", "--json"])
+        .cwd(&root)
+        .env("BEAD_HOME", &state)
+        .expect_json();
+    assert_eq!(
+        board_schema["commands"][0]["name"].as_str(),
+        Some("board"),
+        "{board_schema:?}"
+    );
+
+    let board_help = sandbox
+        .cmd(["help", "board"])
+        .cwd(&root)
+        .env("BEAD_HOME", &state)
+        .run();
+    board_help.assert_ok();
+    assert!(
+        board_help.stdout.contains("Usage: bead board"),
+        "{}",
+        board_help.stdout
+    );
+    assert!(!state.exists(), "help/schema board must create no state");
+}

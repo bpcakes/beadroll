@@ -3,7 +3,6 @@ mod prefixes;
 mod receipt;
 
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
 use beadroll_core::json::Int;
@@ -15,12 +14,17 @@ use clap::parser::ValueSource;
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
 pub(super) use globals::GLOBAL;
 pub(crate) use globals::Globals;
-use globals::{global_arg, globals_from, scan_fallback};
-use prefixes::{LongOwner, command_longs, help_arg, root_longs, unambiguous_prefixes, usage_error};
+use globals::{global_arg, globals_from, scan_fallback_in};
+pub(super) use prefixes::find_subcommand_mut_path;
+use prefixes::{
+    LongOwner, command_longs, help_arg, root_longs, unambiguous_prefixes, usage, usage_error,
+};
 
 use super::layout::lay_out_lines;
 use super::paint::{Color, render_all};
-use super::spec::{Action, ArgSpec, ArgValue, COMMANDS, CommandSpec, DESCRIPTION, Nargs, find};
+use super::spec::{
+    Action, ArgSpec, ArgValue, BareAction, COMMANDS, CommandSpec, DESCRIPTION, Nargs, find_in,
+};
 use crate::commands::Failure;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -32,10 +36,10 @@ pub(crate) enum Value {
     List(Vec<OsString>),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Page {
     Top,
-    Command(&'static CommandSpec),
+    Command(Vec<&'static CommandSpec>),
 }
 
 #[derive(Debug)]
@@ -65,6 +69,7 @@ pub(crate) struct Usage {
 
 #[derive(Debug)]
 pub(crate) struct Namespace {
+    pub(crate) path: Vec<&'static CommandSpec>,
     pub(crate) spec: &'static CommandSpec,
     values: Vec<(&'static str, Value)>,
 }
@@ -143,16 +148,25 @@ enum Matching {
     ExactGlobals,
 }
 
+#[cfg(test)]
 pub(crate) fn command(width: Option<usize>) -> Command {
-    build_command(width, Matching::Native)
+    command_from(&COMMANDS, width)
 }
 
-fn strict_command() -> Command {
-    build_command(None, Matching::ExactGlobals)
+pub(super) fn command_from(commands: &'static [CommandSpec], width: Option<usize>) -> Command {
+    build_command_from(commands, width, Matching::Native)
 }
 
-fn build_command(width: Option<usize>, matching: Matching) -> Command {
-    let subcommands = COMMANDS
+fn strict_command_from(commands: &'static [CommandSpec]) -> Command {
+    build_command_from(commands, None, Matching::ExactGlobals)
+}
+
+fn build_command_from(
+    commands: &'static [CommandSpec],
+    width: Option<usize>,
+    matching: Matching,
+) -> Command {
+    let subcommands = commands
         .iter()
         .map(|spec| subcommand(spec, width, matching));
     let globals = GLOBAL.iter().map(global_arg);
@@ -192,6 +206,19 @@ fn subcommand(spec: &'static CommandSpec, width: Option<usize>, matching: Matchi
     let mut command = settings(Command::new(spec.id.as_str()), width, matching)
         .about(spec.help)
         .args(spec.args.iter().map(|arg| argument(arg, longs.as_deref())));
+    if !spec.aliases.is_empty() {
+        command = command.visible_aliases(spec.aliases.to_vec());
+    }
+    if !spec.subcommands.is_empty() {
+        command = command
+            .disable_help_subcommand(true)
+            .subcommand_value_name("COMMAND")
+            .subcommands(
+                spec.subcommands
+                    .iter()
+                    .map(|child| subcommand(child, width, matching)),
+            );
+    }
     if let Some(longs) = &longs {
         command = command.arg(help_arg(longs));
     }
@@ -206,7 +233,11 @@ fn subcommand(spec: &'static CommandSpec, width: Option<usize>, matching: Matchi
         }
     }
     for (group, members) in groups {
-        command = command.group(ArgGroup::new(group).args(members).multiple(false));
+        let mut arg_group = ArgGroup::new(group).args(members).multiple(false);
+        if spec.required_groups.contains(&group) {
+            arg_group = arg_group.required(true);
+        }
+        command = command.group(arg_group);
     }
     if let Some(epilog) = spec.epilog {
         command = command.after_help(render_all(&lay_out_lines(epilog, width), Color::Ansi));
@@ -251,6 +282,9 @@ fn argument(spec: &ArgSpec, all_longs: Option<&[(LongOwner, &'static str)]>) -> 
     if let Some(required) = spec.requires {
         arg = arg.requires(required);
     }
+    if !spec.conflicts_with.is_empty() {
+        arg = arg.conflicts_with_all(spec.conflicts_with);
+    }
     let name = spec
         .metavar
         .map_or_else(|| spec.dest.to_ascii_uppercase(), str::to_owned);
@@ -264,11 +298,14 @@ fn argument(spec: &ArgSpec, all_longs: Option<&[(LongOwner, &'static str)]>) -> 
             let arg = arg.action(ArgAction::Append).num_args(1..);
             match spec.scope_with {
                 Some(flag) => arg.required_unless_present(flag),
-                None => arg.required(true),
+                None if spec.exclusive_group.is_none() => arg.required(true),
+                None => arg,
             }
         }
         (Action::Append | Action::Once, _) => arg.action(ArgAction::Append),
-        (_, Nargs::One) if positional => arg.action(ArgAction::Set).required(true),
+        (_, Nargs::One) if positional && spec.exclusive_group.is_none() => {
+            arg.action(ArgAction::Set).required(true)
+        }
         _ => arg.action(ArgAction::Set),
     };
     if spec.allows_hyphen_values() {
@@ -329,19 +366,23 @@ fn default(spec: &ArgSpec) -> Value {
 }
 
 pub(crate) fn parse(args: &[OsString]) -> Parsed {
-    let mut root = strict_command();
+    parse_with(&COMMANDS, args)
+}
+
+pub(super) fn parse_with(commands: &'static [CommandSpec], args: &[OsString]) -> Parsed {
+    let mut root = strict_command_from(commands);
     let argv: Vec<OsString> = std::iter::once(OsString::from("bead"))
         .chain(args.iter().cloned())
         .collect();
     let matches = match root.try_get_matches_from_mut(&argv) {
         Ok(matches) => matches,
         Err(error) if error.kind() == ErrorKind::DisplayHelp => {
-            let (page, globals) = scan_fallback(args);
+            let (page, globals) = scan_fallback_in(commands, args);
             return Parsed::Help(page, globals);
         }
         Err(strict_err) => {
-            let (_, globals) = scan_fallback(args);
-            let error = usage_error(strict_err, command(None), &argv);
+            let (_, globals) = scan_fallback_in(commands, args);
+            let error = usage_error(strict_err, command_from(commands, None), &argv);
             return Parsed::Usage(usage(&error, args), globals);
         }
     };
@@ -356,18 +397,29 @@ pub(crate) fn parse(args: &[OsString]) -> Parsed {
         }
         return Parsed::Version(globals);
     }
-    let Some((spec, sub)) = matches
-        .subcommand()
-        .and_then(|(name, sub)| Some((find(name)?, sub)))
-    else {
+    let mut path: Vec<&'static CommandSpec> = Vec::new();
+    let mut active_matches = &matches;
+    let mut table = commands;
+    while let Some((name, sub)) = active_matches.subcommand() {
+        let Some(spec) = find_in(table, name) else {
+            break;
+        };
+        path.push(spec);
+        active_matches = sub;
+        table = spec.subcommands;
+    }
+    let Some(&spec) = path.last() else {
         return Parsed::Help(Page::Top, globals);
     };
+    if spec.bare_action == BareAction::ShowHelp {
+        return Parsed::Help(Page::Command(path), globals);
+    }
     let mut values = Vec::with_capacity(spec.args.len());
     for arg in spec.args {
-        match value(arg, sub) {
+        match value(arg, active_matches) {
             Ok(value) => values.push((arg.dest, value)),
             Err(message) => {
-                let error = match root.find_subcommand_mut(spec.id.as_str()) {
+                let error = match find_subcommand_mut_path(&mut root, &path) {
                     Some(sub) => sub.error(ErrorKind::ArgumentConflict, message),
                     None => root.error(ErrorKind::ArgumentConflict, message),
                 };
@@ -375,7 +427,7 @@ pub(crate) fn parse(args: &[OsString]) -> Parsed {
             }
         }
     }
-    Parsed::Command(Namespace { spec, values }, globals)
+    Parsed::Command(Namespace { path, spec, values }, globals)
 }
 
 fn value(arg: &ArgSpec, matches: &ArgMatches) -> Result<Value, String> {
@@ -418,47 +470,7 @@ fn value(arg: &ArgSpec, matches: &ArgMatches) -> Result<Value, String> {
     }
 }
 
-fn usage(error: &clap::Error, args: &[OsString]) -> Usage {
-    let rendered = error.render().to_string();
-    let rendered = rendered.trim_end();
-    let body = rendered.strip_prefix("error: ").unwrap_or(rendered);
-    let (said, after) = match body.find("\n\nUsage:") {
-        Some(at) => (&body[..at], body[at + 2..].trim_end()),
-        None => (body, ""),
-    };
-    let mut said_once = String::new();
-    for line in said
-        .split('\n')
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
-        if !said_once.is_empty() {
-            said_once.push_str(if said_once.ends_with(':') { " " } else { "; " });
-        }
-        said_once.push_str(line);
-    }
-    let mut message = said_once.into_bytes();
-    for arg in args.iter().filter(|arg| arg.to_str().is_none()) {
-        let shown = String::from_utf8_lossy(arg.as_bytes());
-        message = replaced(&message, shown.as_bytes(), arg.as_bytes());
-    }
-    Usage {
-        message,
-        usage: after.to_owned(),
-    }
-}
-
-fn replaced(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut rest = bytes;
-    while let Some(at) = rest.windows(from.len()).position(|window| window == from) {
-        out.extend_from_slice(&rest[..at]);
-        out.extend_from_slice(to);
-        rest = &rest[at + from.len()..];
-    }
-    out.extend_from_slice(rest);
-    out
-}
-
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_nested;

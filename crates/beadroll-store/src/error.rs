@@ -51,11 +51,13 @@ impl From<beadroll_core::json::WriteError> for Error {
 impl Error {
     pub fn code(&self) -> Code {
         match self {
-            Error::Cancelled | Error::Timeout => Code::GitError,
+            Error::Cancelled => Code::GitError,
+            Error::Timeout => Code::Timeout,
             Error::Config(_) => Code::Config,
             Error::Io(_) => Code::Io,
             Error::Identity(_) => Code::Identity,
-            Error::NoWorkspace(_) | Error::NotJoined(_) => Code::NoWorkspace,
+            Error::NoWorkspace(_) => Code::NoWorkspace,
+            Error::NotJoined(_) => Code::NotJoined,
             Error::Validation(_) => Code::Validation,
             Error::Git(error) => git_code(error),
         }
@@ -73,9 +75,8 @@ impl Error {
 pub fn git_code(error: &beadroll_git::Error) -> Code {
     match error {
         beadroll_git::Error::Timeout { .. } => Code::RemoteUnreachable,
-        beadroll_git::Error::Cancelled
-        | beadroll_git::Error::DeadlineExceeded
-        | beadroll_git::Error::Failed { .. } => Code::GitError,
+        beadroll_git::Error::DeadlineExceeded => Code::Timeout,
+        beadroll_git::Error::Cancelled | beadroll_git::Error::Failed { .. } => Code::GitError,
         beadroll_git::Error::Io(_) => Code::Io,
         beadroll_git::Error::ConfigCount(_) => Code::Config,
     }
@@ -132,5 +133,13 @@ mod tests {
             seconds: "2".into(),
         };
         assert_eq!(Error::from(transport).code(), Code::RemoteUnreachable);
+    }
+
+    #[test]
+    fn timeout_and_not_joined_map_to_dedicated_codes() {
+        use beadroll_git::Error as GitError;
+        assert_eq!(Error::Timeout.code(), Code::Timeout);
+        assert_eq!(super::git_code(&GitError::DeadlineExceeded), Code::Timeout);
+        assert_eq!(Error::NotJoined("missing".into()).code(), Code::NotJoined);
     }
 }

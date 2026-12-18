@@ -21,11 +21,19 @@ pub(crate) enum UnresolvedKind {
     TargetsMismatch,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ExitKind {
+    #[default]
+    Standard,
+    Interrupted,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct FailureMeta {
     pub(crate) details: Option<Value>,
     pub(crate) retryable: Option<Retryability>,
     pub(crate) hint: Option<String>,
+    pub(crate) exit_kind: ExitKind,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +91,17 @@ impl Failure {
     pub(crate) fn with_retryable(mut self, retryable: Retryability) -> Failure {
         self.meta.get_or_insert_with(Default::default).retryable = Some(retryable);
         self
+    }
+
+    pub(crate) fn with_exit_kind(mut self, exit_kind: ExitKind) -> Failure {
+        self.meta.get_or_insert_with(Default::default).exit_kind = exit_kind;
+        self
+    }
+
+    pub(crate) fn exit_kind(&self) -> ExitKind {
+        self.meta
+            .as_deref()
+            .map_or(ExitKind::Standard, |m| m.exit_kind)
     }
 
     pub(super) fn take_details(&mut self) -> Option<Value> {
@@ -266,6 +285,13 @@ impl From<beadroll_sync::Error> for Failure {
 impl From<beadroll_store::Error> for Failure {
     fn from(error: beadroll_store::Error) -> Failure {
         match &error {
+            beadroll_store::Error::Cancelled
+            | beadroll_store::Error::Git(beadroll_git::Error::Cancelled) => {
+                Failure::new(error.code(), error.to_string())
+                    .with_retryable(Retryability::NotRetryable)
+                    .with_hint("interrupted; rerun the command")
+                    .with_exit_kind(ExitKind::Interrupted)
+            }
             beadroll_store::Error::Io(io)
             | beadroll_store::Error::Git(beadroll_git::Error::Io(io)) => os_failure(None, io),
             _ => Failure::new(error.code(), error.to_string()),
@@ -282,6 +308,12 @@ impl From<beadroll_core::json::WriteError> for Failure {
 impl From<beadroll_git::Error> for Failure {
     fn from(error: beadroll_git::Error) -> Failure {
         match &error {
+            beadroll_git::Error::Cancelled => {
+                Failure::new(beadroll_store::git_code(&error), error.to_string())
+                    .with_retryable(Retryability::NotRetryable)
+                    .with_hint("interrupted; rerun the command")
+                    .with_exit_kind(ExitKind::Interrupted)
+            }
             beadroll_git::Error::Io(io) => os_failure(None, io),
             _ => Failure::new(beadroll_store::git_code(&error), error.to_string()),
         }

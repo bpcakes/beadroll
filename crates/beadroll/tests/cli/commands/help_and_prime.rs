@@ -271,3 +271,51 @@ fn prime_reports_unborn_git_branch_before_first_commit() {
         "unborn git branch must be reported before first commit: {prime:?}"
     );
 }
+
+#[test]
+fn bare_board_prints_help_outside_repo_and_creates_no_state() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("board-outside");
+    std::fs::create_dir(&root).unwrap();
+    let state = root.join("state");
+
+    for argv in [&["board"][..], &["board", "--help"], &["help", "board"]] {
+        let result = sandbox.cmd(argv).cwd(&root).env("BEAD_HOME", &state).run();
+        assert_eq!(result.returncode(), 0, "{argv:?}: {}", result.stderr);
+        assert!(
+            result.stdout.contains("Usage: bead board"),
+            "{argv:?}: {}",
+            result.stdout
+        );
+        assert!(!state.exists(), "{argv:?} created {}", state.display());
+    }
+
+    let json_help = sandbox
+        .cmd(["board", "--json"])
+        .cwd(&root)
+        .env("BEAD_HOME", &state)
+        .expect_json();
+    assert!(
+        json_help["help"]
+            .as_str()
+            .is_some_and(|text| text.contains("Usage: bead board")),
+        "{json_help:?}"
+    );
+    assert!(!state.exists(), "board --json created {}", state.display());
+
+    let board_schema = sandbox
+        .cmd(["schema", "board"])
+        .cwd(&root)
+        .env("BEAD_HOME", &state)
+        .expect_json();
+    assert_eq!(
+        board_schema["commands"][0]["name"].as_str(),
+        Some("board"),
+        "{board_schema:?}"
+    );
+    assert_eq!(
+        board_schema["commands"][0]["scope"].as_str(),
+        Some("board"),
+        "{board_schema:?}"
+    );
+}
