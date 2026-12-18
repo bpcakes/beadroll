@@ -48,6 +48,13 @@ impl Batch {
         apply_one(&mut self.state, activity, step, observer)
     }
 
+    pub(super) fn install(&mut self, mut state: State) {
+        state.integrity = std::mem::take(&mut self.state.integrity);
+        state.pending = std::mem::take(&mut self.state.pending);
+        state.placed_heads = std::mem::take(&mut self.state.placed_heads);
+        self.state = state;
+    }
+
     pub(super) fn integrity(&self) -> &[Integrity] {
         &self.state.integrity
     }

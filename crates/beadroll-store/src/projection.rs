@@ -1,3 +1,4 @@
+mod cold;
 mod extension;
 mod file;
 mod sources;
@@ -148,35 +149,7 @@ fn current(ws: &Workspace, want: Want) -> Result<Now, ViewError> {
     {
         return Ok(now);
     }
-    let loaded = load_listed(ws, &segments, ContentSums::Compute)?;
-    let sources = Sources::read(ws, &segments, &loaded);
-    let mut projection = project(loaded.journal)?;
-    let read = (segments.iter().zip(loaded.segments))
-        .map(|(path, (key, sum))| kept(ws, path, key, JournalOrder::Sequenced, sum))
-        .chain(loaded.attempts.iter().map(|attempt| {
-            kept(
-                ws,
-                &attempt.path,
-                attempt.key,
-                JournalOrder::Attempt,
-                attempt.sum,
-            )
-        }))
-        .collect::<Option<Vec<Held>>>();
-    if let Some(files) = read.filter(|_| loaded.whole) {
-        let build = build.to_owned();
-        let texts = TextsGeneration::ZERO;
-        save(
-            ws,
-            Made {
-                build,
-                files,
-                texts,
-            },
-            &mut projection,
-        );
-    }
-    Ok(Now::Projection(Box::new(projection), sources))
+    cold::rebuild(ws, &segments, build)
 }
 
 fn from_stored(

@@ -18,6 +18,10 @@ on:
       - crates/beadroll-core/src/recap.rs
       - crates/beadroll-core/src/replay.rs
       - crates/beadroll-core/src/replay/activity.rs
+      - crates/beadroll-core/src/replay/partition.rs
+      - crates/beadroll-core/src/replay/apply/create.rs
+      - crates/beadroll-store/src/projection/cold.rs
+      - crates/beadroll-store/src/projection.rs
       - crates/beadroll-core/src/state/texts.rs
       - crates/beadroll-store/src/projection/file.rs
       - crates/beadroll-core/src/replay/apply.rs

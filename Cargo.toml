@@ -31,6 +31,8 @@ sha2 = "0.10"
 tempfile = "3"
 textwrap = { version = "0.16", default-features = false, features = ["unicode-width"] }
 thiserror = "2"
+tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread"] }
+tokio-scoped = "0.2"
 uuid = { version = "1", features = ["v4"] }
 
 [workspace.lints.rust]
