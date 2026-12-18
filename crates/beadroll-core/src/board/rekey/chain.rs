@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::ancestry::PlacedKind;
 use super::super::digest::normal_content_digest;
-use super::super::event::{ActorMeta, BoardOp};
+use super::super::event::{ActorMeta, BoardEvent, BoardOp, encode_board_event};
 use super::super::parse::{ParsedHomeRecord, ParsedLine, ParsedPayload, parse_board_line};
 use super::super::state::BoardProjection;
 use super::QuarantinedLine;
@@ -13,7 +13,6 @@ use crate::id::{EventId, ReplicaId};
 
 pub(super) struct SettledCandidate {
     pub(super) id: EventId,
-    pub(super) deps: Box<[EventId]>,
     pub(super) actor: ActorMeta,
     pub(super) op: BoardOp,
     pub(super) degraded_await: Option<String>,
@@ -39,12 +38,13 @@ struct HomeVariant {
 pub(super) fn settle_and_select_chain(
     surviving: &BoardProjection,
     old_replica: ReplicaId,
+    new_replica: ReplicaId,
     diff: &ReplicaSegmentDiff,
     history: &mut BoardHistoricalGraph,
 ) -> SettledCandidates {
     let mut quarantined = Vec::new();
     let mut seen_order: Vec<EventId> = Vec::new();
-    let mut home_by_id: BTreeMap<EventId, Vec<HomeVariant>> = BTreeMap::new();
+    let mut home_by_id: BTreeMap<EventId, BTreeMap<[u8; 32], HomeVariant>> = BTreeMap::new();
 
     for line in diff.published_lines.iter().chain(&diff.suffix_lines) {
         record_candidate_line(
@@ -58,29 +58,36 @@ pub(super) fn settle_and_select_chain(
     }
 
     // Single O(H) cycle analysis across the settled historical graph before admitting candidates.
-    let cyclic = history.cyclic_ids();
+    let cyclic = history.blocked_cyclic_ids();
 
     let mut recoverable = Vec::new();
     let mut candidate_ids = BTreeSet::new();
 
     for id in seen_order {
-        let Some(variants) = home_by_id.remove(&id) else {
+        let Some(variant_map) = home_by_id.remove(&id) else {
             continue;
         };
         let is_stand_in = surviving
             .ancestry()
             .get(id)
             .is_some_and(|placed| placed.kind == PlacedKind::StandIn);
-        let has_conflict = variants.len() > 1
+        let has_conflict = variant_map.len() > 1
             || is_stand_in
-            || variants
-                .first()
+            || variant_map
+                .values()
+                .next()
                 .is_some_and(|v| history.has_conflict_with(id, &v.record.raw, v.digest));
         if has_conflict {
-            quarantine_conflicting_variants(id, variants, surviving, history, &mut quarantined);
+            quarantine_conflicting_variants(
+                id,
+                variant_map.into_values().collect(),
+                surviving,
+                history,
+                &mut quarantined,
+            );
             continue;
         }
-        let Some(mut variant) = variants.into_iter().next() else {
+        let Some(mut variant) = variant_map.into_values().next() else {
             continue;
         };
 
@@ -119,6 +126,7 @@ pub(super) fn settle_and_select_chain(
         candidate_ids.insert(id);
         admit_unique_variant(
             id,
+            new_replica,
             variant,
             surviving,
             &cyclic,
@@ -160,6 +168,7 @@ fn quarantine_conflicting_variants(
 
 fn admit_unique_variant(
     id: EventId,
+    new_replica: ReplicaId,
     variant: HomeVariant,
     surviving: &BoardProjection,
     cyclic: &BTreeSet<EventId>,
@@ -201,9 +210,27 @@ fn admit_unique_variant(
             op,
             degraded_await,
         } => {
+            // Preflight writer-side encoding limits (e.g., 32-handle awaiting cap and max line
+            // size) using a valid UUIDv7 probe id before DAG scoring so un-encodable candidates
+            // never outscore valid branches.
+            let probe = BoardEvent {
+                id: EventId::from_u128(0x0195_0000_0000_7000_8000_0000_0000_0001),
+                replica: new_replica,
+                deps: Vec::new(),
+                actor: actor.clone(),
+                op: op.clone(),
+            };
+            if let Err(err) = encode_board_event(&probe) {
+                quarantined.push(QuarantinedLine {
+                    file: variant.file,
+                    event_id: Some(id),
+                    raw: variant.raw,
+                    reason: format!("could not re-encode recovered event: {err}"),
+                });
+                return;
+            }
             recoverable.push(SettledCandidate {
                 id,
-                deps: variant.record.deps,
                 actor,
                 op,
                 degraded_await,
@@ -220,7 +247,7 @@ fn record_candidate_line(
     old_replica: ReplicaId,
     history: &mut BoardHistoricalGraph,
     seen_order: &mut Vec<EventId>,
-    home_by_id: &mut BTreeMap<EventId, Vec<HomeVariant>>,
+    home_by_id: &mut BTreeMap<EventId, BTreeMap<[u8; 32], HomeVariant>>,
     quarantined: &mut Vec<QuarantinedLine>,
 ) {
     match parse_board_line(&line.raw, old_replica) {
@@ -242,24 +269,24 @@ fn record_candidate_line(
             let digest = normal_content_digest(&record.raw);
             let entry = home_by_id.entry(id).or_insert_with(|| {
                 seen_order.push(id);
-                Vec::new()
+                BTreeMap::new()
             });
-            if let Some(existing) = entry
-                .iter_mut()
-                .find(|v| v.digest == digest && v.record.raw == record.raw)
-            {
+            if let Some(existing) = entry.get_mut(&digest) {
                 if line.origin == CandidateOrigin::PublishedPrefix {
                     existing.origin = CandidateOrigin::PublishedPrefix;
                 }
                 return;
             }
-            entry.push(HomeVariant {
-                record,
+            entry.insert(
                 digest,
-                file: line.file.clone(),
-                raw: line.raw.clone(),
-                origin: line.origin,
-            });
+                HomeVariant {
+                    record,
+                    digest,
+                    file: line.file.clone(),
+                    raw: line.raw.clone(),
+                    origin: line.origin,
+                },
+            );
         }
     }
 }

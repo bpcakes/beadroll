@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::rc::Rc;
 
-use super::super::ancestry::StrictPastClock;
+use super::super::ancestry::{BoardAncestry, BoardChainId};
 use super::super::event::BoardOp;
 use super::super::state::BoardProjection;
 use super::chain::SettledCandidate;
@@ -9,82 +8,29 @@ use super::dag::{ConnectorDag, DagNodeKind};
 use super::history::BoardHistoricalGraph;
 use crate::id::EventId;
 
+const TARGET_WORDS: usize = 4;
+const MAX_BITSET_TARGETS: usize = TARGET_WORDS * 64;
+
+type TargetBits = [u64; TARGET_WORDS];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum NodeViability {
     Viable,
     Unviable,
 }
 
-pub(super) fn compute_candidate_viability(
-    candidates: &[SettledCandidate],
-    dag: &ConnectorDag,
-    surviving: &BoardProjection,
-    history: &mut BoardHistoricalGraph,
-    cyclic: &BTreeSet<EventId>,
-) -> Vec<NodeViability> {
-    let mut viable = vec![NodeViability::Unviable; candidates.len()];
-    let mut viable_threads: BTreeSet<EventId> = BTreeSet::new();
-    let mut viable_messages: BTreeMap<EventId, EventId> = BTreeMap::new();
-    let surviving_clocks = if needs_surviving_clocks(candidates, dag, surviving, history) {
-        Some(build_surviving_clocks(
-            candidates, surviving, history, cyclic,
-        ))
-    } else {
-        None
-    };
+fn set_bit(bits: &mut TargetBits, idx: usize) {
+    bits[idx / 64] |= 1u64 << (idx % 64);
+}
 
-    for &node in &dag.topo {
-        let DagNodeKind::Candidate(u) = dag.node_kinds[node] else {
-            continue;
-        };
-        let cand = &candidates[u];
-        let clock = surviving_clocks
-            .as_ref()
-            .and_then(|map| map.get(&cand.id).map(Rc::as_ref));
-        let ok = match &cand.op {
-            BoardOp::ThreadOpen { .. } => true,
-            BoardOp::MessageAdd {
-                thread_uid,
-                reply_to,
-                ..
-            } => {
-                let thread_ok =
-                    target_thread_viable(*thread_uid, clock, &viable_threads, surviving, history);
-                let reply_ok = reply_to.is_none_or(|rt| {
-                    target_reply_viable(
-                        rt,
-                        *thread_uid,
-                        clock,
-                        &viable_messages,
-                        surviving,
-                        history,
-                    )
-                });
-                thread_ok && reply_ok
-            }
-            BoardOp::ThreadStatus { thread_uid, .. } | BoardOp::ThreadAwait { thread_uid, .. } => {
-                target_thread_viable(*thread_uid, clock, &viable_threads, surviving, history)
-            }
-            BoardOp::MessageRetract { message_uid, .. } => {
-                target_message_viable(*message_uid, clock, &viable_messages, surviving, history)
-            }
-            BoardOp::Checkpoint => false,
-        };
-        if ok {
-            viable[u] = NodeViability::Viable;
-            match &cand.op {
-                BoardOp::ThreadOpen { .. } => {
-                    viable_threads.insert(cand.id);
-                    viable_messages.insert(cand.id, cand.id);
-                }
-                BoardOp::MessageAdd { thread_uid, .. } => {
-                    viable_messages.insert(cand.id, *thread_uid);
-                }
-                _ => {}
-            }
-        }
+fn has_bit(bits: &TargetBits, idx: usize) -> bool {
+    (bits[idx / 64] & (1u64 << (idx % 64))) != 0
+}
+
+fn or_bits(dst: &mut TargetBits, src: &TargetBits) {
+    for (d, &s) in dst.iter_mut().zip(src.iter()) {
+        *d |= s;
     }
-    viable
 }
 
 pub(super) fn candidate_target_nodes(
@@ -130,40 +76,91 @@ pub(super) fn compute_target_refs(
     refs
 }
 
-fn needs_surviving_clocks(
+fn op_target_ids(op: &BoardOp) -> [Option<EventId>; 2] {
+    match op {
+        BoardOp::ThreadOpen { .. } | BoardOp::Checkpoint => [None, None],
+        BoardOp::MessageAdd {
+            thread_uid,
+            reply_to,
+            ..
+        } => [Some(*thread_uid), *reply_to],
+        BoardOp::ThreadStatus { thread_uid, .. } | BoardOp::ThreadAwait { thread_uid, .. } => {
+            [Some(*thread_uid), None]
+        }
+        BoardOp::MessageRetract { message_uid, .. } => [Some(*message_uid), None],
+    }
+}
+
+struct TargetIndex {
+    bit_of: BTreeMap<EventId, usize>,
+    cand_bits: BTreeMap<EventId, usize>,
+    surv_by_chain: BTreeMap<BoardChainId, Vec<(u32, usize)>>,
+}
+
+fn collect_target_index(
     candidates: &[SettledCandidate],
     dag: &ConnectorDag,
     surviving: &BoardProjection,
     history: &mut BoardHistoricalGraph,
-) -> bool {
-    for cand in candidates {
-        let targets: [Option<EventId>; 2] = match &cand.op {
-            BoardOp::ThreadOpen { .. } | BoardOp::Checkpoint => [None, None],
-            BoardOp::MessageAdd {
-                thread_uid,
-                reply_to,
-                ..
-            } => [Some(*thread_uid), *reply_to],
-            BoardOp::ThreadStatus { thread_uid, .. } | BoardOp::ThreadAwait { thread_uid, .. } => {
-                [Some(*thread_uid), None]
-            }
-            BoardOp::MessageRetract { message_uid, .. } => [Some(*message_uid), None],
+) -> TargetIndex {
+    let mut bit_of: BTreeMap<EventId, usize> = BTreeMap::new();
+    let mut cand_bits: BTreeMap<EventId, usize> = BTreeMap::new();
+    let mut surv_by_chain: BTreeMap<BoardChainId, Vec<(u32, usize)>> = BTreeMap::new();
+    let ancestry = surviving.ancestry();
+
+    for &node in &dag.topo {
+        let DagNodeKind::Candidate(u) = dag.node_kinds[node] else {
+            continue;
         };
-        for target in targets.into_iter().flatten() {
-            if !dag.cand_node_of.contains_key(&target)
-                && surviving.ancestry().contains(target)
+        for target in op_target_ids(&candidates[u].op).into_iter().flatten() {
+            if bit_of.len() >= MAX_BITSET_TARGETS || bit_of.contains_key(&target) {
+                continue;
+            }
+            if dag.cand_node_of.contains_key(&target) {
+                let bit = bit_of.len();
+                bit_of.insert(target, bit);
+                cand_bits.insert(target, bit);
+            } else if let Some(placed) = ancestry.get(target)
                 && history.is_verified_surviving(target, surviving)
             {
-                return true;
+                let bit = bit_of.len();
+                bit_of.insert(target, bit);
+                surv_by_chain
+                    .entry(placed.chain)
+                    .or_default()
+                    .push((placed.pos, bit));
             }
         }
     }
-    false
+    for entries in surv_by_chain.values_mut() {
+        entries.sort_unstable();
+    }
+    TargetIndex {
+        bit_of,
+        cand_bits,
+        surv_by_chain,
+    }
+}
+
+struct ReachabilityTable {
+    bit_of: BTreeMap<EventId, usize>,
+    cand_bits: BTreeMap<EventId, TargetBits>,
+}
+
+impl ReachabilityTable {
+    fn reaches(&self, cand_id: EventId, target: EventId) -> Option<bool> {
+        let &bit = self.bit_of.get(&target)?;
+        Some(
+            self.cand_bits
+                .get(&cand_id)
+                .is_some_and(|bits| has_bit(bits, bit)),
+        )
+    }
 }
 
 struct NonVerifiedGraph {
     node_index: BTreeMap<EventId, usize>,
-    parents: Vec<Vec<usize>>,
+    node_ids: Vec<EventId>,
     children: Vec<Vec<usize>>,
     direct_verified: Vec<Vec<EventId>>,
     indegree: Vec<usize>,
@@ -177,16 +174,17 @@ fn collect_non_verified_graph(
 ) -> NonVerifiedGraph {
     history.ensure_settled();
     let mut node_index: BTreeMap<EventId, usize> = BTreeMap::new();
+    let mut node_ids: Vec<EventId> = Vec::new();
     let mut queue: VecDeque<EventId> = VecDeque::new();
     for cand in candidates {
         if !cyclic.contains(&cand.id) && !node_index.contains_key(&cand.id) {
-            let idx = node_index.len();
+            let idx = node_ids.len();
             node_index.insert(cand.id, idx);
+            node_ids.push(cand.id);
             queue.push_back(cand.id);
         }
     }
-    let init_len = node_index.len();
-    let mut parents = vec![Vec::new(); init_len];
+    let init_len = node_ids.len();
     let mut children = vec![Vec::new(); init_len];
     let mut direct_verified = vec![Vec::new(); init_len];
     let mut indegree = vec![0usize; init_len];
@@ -195,7 +193,7 @@ fn collect_non_verified_graph(
         let Some(&u) = node_index.get(&id) else {
             continue;
         };
-        let deps: Vec<EventId> = history.deps_slice(id).to_vec();
+        let deps: Vec<EventId> = history.traversable_deps(id, surviving).into_owned();
         for dep in deps {
             if cyclic.contains(&dep) {
                 continue;
@@ -207,9 +205,9 @@ fn collect_non_verified_graph(
             let p = if let Some(&existing) = node_index.get(&dep) {
                 existing
             } else {
-                let idx = node_index.len();
+                let idx = node_ids.len();
                 node_index.insert(dep, idx);
-                parents.push(Vec::new());
+                node_ids.push(dep);
                 children.push(Vec::new());
                 direct_verified.push(Vec::new());
                 indegree.push(0);
@@ -217,7 +215,6 @@ fn collect_non_verified_graph(
                 idx
             };
             if p != u {
-                parents[u].push(p);
                 children[p].push(u);
                 indegree[u] += 1;
             }
@@ -225,37 +222,102 @@ fn collect_non_verified_graph(
     }
     NonVerifiedGraph {
         node_index,
-        parents,
+        node_ids,
         children,
         direct_verified,
         indegree,
     }
 }
 
-/// Build exact verified-surviving coverage clocks for every candidate in a single topological pass
-/// over the non-verified historical subgraph (never recursing below verified surviving nodes).
-fn build_surviving_clocks(
+fn surviving_node_mask(
+    sv: EventId,
+    ancestry: &BoardAncestry,
+    surv_by_chain: &BTreeMap<BoardChainId, Vec<(u32, usize)>>,
+) -> TargetBits {
+    let mut bits = [0u64; TARGET_WORDS];
+    if surv_by_chain.is_empty() {
+        return bits;
+    }
+    let Some(sv_node) = ancestry.get(sv) else {
+        return bits;
+    };
+    if let Some(entries) = surv_by_chain.get(&sv_node.chain) {
+        for &(pos, bit) in entries {
+            if pos > sv_node.pos {
+                break;
+            }
+            set_bit(&mut bits, bit);
+        }
+    }
+    let view = ancestry.clock_view(sv_node);
+    let view_len = view.base.len() + view.patch_chains.len();
+    if view_len <= surv_by_chain.len() {
+        for (chain, seen) in view.entries() {
+            if let Some(entries) = surv_by_chain.get(&chain) {
+                for &(pos, bit) in entries {
+                    if pos > seen {
+                        break;
+                    }
+                    set_bit(&mut bits, bit);
+                }
+            }
+        }
+    } else {
+        for (&chain, entries) in surv_by_chain {
+            if let Some(seen) = view.reached(chain) {
+                for &(pos, bit) in entries {
+                    if pos > seen {
+                        break;
+                    }
+                    set_bit(&mut bits, bit);
+                }
+            }
+        }
+    }
+    bits
+}
+
+/// Compute exact reachability for up to 256 distinct targets (surviving and candidate) in a
+/// single O(V + E) topological bitset pass with O(N) memory (32 bytes per node).
+fn build_reachability_table(
     candidates: &[SettledCandidate],
+    dag: &ConnectorDag,
     surviving: &BoardProjection,
     history: &mut BoardHistoricalGraph,
     cyclic: &BTreeSet<EventId>,
-) -> BTreeMap<EventId, Rc<StrictPastClock>> {
+) -> ReachabilityTable {
+    let targets = collect_target_index(candidates, dag, surviving, history);
+    if targets.bit_of.is_empty() {
+        return ReachabilityTable {
+            bit_of: targets.bit_of,
+            cand_bits: BTreeMap::new(),
+        };
+    }
     let mut graph = collect_non_verified_graph(candidates, surviving, history, cyclic);
-    let n = graph.parents.len();
-    let mut ready: Vec<usize> = (0..n).filter(|&u| graph.indegree[u] == 0).collect();
-    let empty_clock = Rc::new(StrictPastClock::default());
-    let mut clocks: Vec<Rc<StrictPastClock>> = vec![Rc::clone(&empty_clock); n];
+    let n = graph.node_ids.len();
+    let mut node_bits: Vec<TargetBits> = vec![[0u64; TARGET_WORDS]; n];
+    let mut sv_cache: BTreeMap<EventId, TargetBits> = BTreeMap::new();
     let ancestry = surviving.ancestry();
 
+    if !targets.surv_by_chain.is_empty() {
+        for (u, direct) in graph.direct_verified.iter().enumerate() {
+            for &sv in direct {
+                let mask = *sv_cache
+                    .entry(sv)
+                    .or_insert_with(|| surviving_node_mask(sv, ancestry, &targets.surv_by_chain));
+                or_bits(&mut node_bits[u], &mask);
+            }
+        }
+    }
+
+    let mut ready: Vec<usize> = (0..n).filter(|&u| graph.indegree[u] == 0).collect();
     while let Some(u) = ready.pop() {
-        clocks[u] = combine_node_clock(
-            &graph.parents[u],
-            &graph.direct_verified[u],
-            &clocks,
-            &empty_clock,
-            ancestry,
-        );
+        let mut prop = node_bits[u];
+        if let Some(&bit) = targets.cand_bits.get(&graph.node_ids[u]) {
+            set_bit(&mut prop, bit);
+        }
         for &child in &graph.children[u] {
+            or_bits(&mut node_bits[child], &prop);
             graph.indegree[child] = graph.indegree[child].saturating_sub(1);
             if graph.indegree[child] == 0 {
                 ready.push(child);
@@ -263,99 +325,151 @@ fn build_surviving_clocks(
         }
     }
 
-    let mut out = BTreeMap::new();
+    let mut cand_bits = BTreeMap::new();
     for cand in candidates {
         if let Some(&idx) = graph.node_index.get(&cand.id) {
-            out.insert(cand.id, Rc::clone(&clocks[idx]));
+            cand_bits.insert(cand.id, node_bits[idx]);
         }
     }
-    out
+    ReachabilityTable {
+        bit_of: targets.bit_of,
+        cand_bits,
+    }
 }
 
-fn combine_node_clock(
-    parents: &[usize],
-    direct_verified: &[EventId],
-    clocks: &[Rc<StrictPastClock>],
-    empty_clock: &Rc<StrictPastClock>,
-    ancestry: &super::super::ancestry::BoardAncestry,
-) -> Rc<StrictPastClock> {
-    if parents.is_empty() && direct_verified.is_empty() {
-        return Rc::clone(empty_clock);
-    }
-    if let [only] = parents
-        && direct_verified.is_empty()
-    {
-        return Rc::clone(&clocks[*only]);
-    }
-    let mut merged = match parents.first() {
-        Some(&p0) => (*clocks[p0]).clone(),
-        None => StrictPastClock::default(),
-    };
-    if let Some(&p0) = parents.first() {
-        for &p in &parents[1..] {
-            if !Rc::ptr_eq(&clocks[p], &clocks[p0]) {
-                merged.merge_from(ancestry, &clocks[p]);
+pub(super) fn compute_candidate_viability(
+    candidates: &[SettledCandidate],
+    dag: &ConnectorDag,
+    surviving: &BoardProjection,
+    history: &mut BoardHistoricalGraph,
+    cyclic: &BTreeSet<EventId>,
+) -> Vec<NodeViability> {
+    let reach = build_reachability_table(candidates, dag, surviving, history, cyclic);
+    let mut viable = vec![NodeViability::Unviable; candidates.len()];
+    let mut viable_threads: BTreeSet<EventId> = BTreeSet::new();
+    let mut viable_messages: BTreeMap<EventId, EventId> = BTreeMap::new();
+
+    for &node in &dag.topo {
+        let DagNodeKind::Candidate(u) = dag.node_kinds[node] else {
+            continue;
+        };
+        let cand = &candidates[u];
+        let ok = match &cand.op {
+            BoardOp::ThreadOpen { .. } => true,
+            BoardOp::MessageAdd {
+                thread_uid,
+                reply_to,
+                ..
+            } => {
+                let thread_ok = target_thread_viable(
+                    cand.id,
+                    *thread_uid,
+                    &reach,
+                    &viable_threads,
+                    surviving,
+                    history,
+                );
+                let reply_ok = reply_to.is_none_or(|rt| {
+                    target_reply_viable(
+                        cand.id,
+                        rt,
+                        *thread_uid,
+                        &reach,
+                        &viable_messages,
+                        surviving,
+                        history,
+                    )
+                });
+                thread_ok && reply_ok
+            }
+            BoardOp::ThreadStatus { thread_uid, .. } | BoardOp::ThreadAwait { thread_uid, .. } => {
+                target_thread_viable(
+                    cand.id,
+                    *thread_uid,
+                    &reach,
+                    &viable_threads,
+                    surviving,
+                    history,
+                )
+            }
+            BoardOp::MessageRetract { message_uid, .. } => target_message_viable(
+                cand.id,
+                *message_uid,
+                &reach,
+                &viable_messages,
+                surviving,
+                history,
+            ),
+            BoardOp::Checkpoint => false,
+        };
+        if ok {
+            viable[u] = NodeViability::Viable;
+            match &cand.op {
+                BoardOp::ThreadOpen { .. } => {
+                    viable_threads.insert(cand.id);
+                    viable_messages.insert(cand.id, cand.id);
+                }
+                BoardOp::MessageAdd { thread_uid, .. } => {
+                    viable_messages.insert(cand.id, *thread_uid);
+                }
+                _ => {}
             }
         }
     }
-    for &sv in direct_verified {
-        merged.add_inclusive(ancestry, sv);
-    }
-    Rc::new(merged)
+    viable
 }
 
-fn reaches_verified_surviving(
+fn target_reached_for_viability(
+    cand_id: EventId,
     target: EventId,
-    clock: Option<&StrictPastClock>,
-    surviving: &BoardProjection,
-    history: &mut BoardHistoricalGraph,
+    reach: &ReachabilityTable,
 ) -> bool {
-    let Some(clock) = clock else {
-        return false;
-    };
-    let Some(node) = surviving.ancestry().get(target) else {
-        return false;
-    };
-    history.is_verified_surviving(target, surviving)
-        && clock.reaches_node(surviving.ancestry(), node)
+    // Targets in the 256-bit bitset have exact O(1) reachability; overflow targets beyond 256
+    // are optimistically admitted for DAG scoring and still verified exactly by `dag.rs`/`rekey.rs`.
+    reach.reaches(cand_id, target).unwrap_or(true)
 }
 
 fn target_thread_viable(
+    cand_id: EventId,
     thread_uid: EventId,
-    clock: Option<&StrictPastClock>,
+    reach: &ReachabilityTable,
     viable_threads: &BTreeSet<EventId>,
     surviving: &BoardProjection,
     history: &mut BoardHistoricalGraph,
 ) -> bool {
-    // Candidate targets are checked exactly along the chosen chain by `target_emitted_on_chain`.
-    viable_threads.contains(&thread_uid)
+    let exists = viable_threads.contains(&thread_uid)
         || (surviving.thread(thread_uid).is_some()
-            && reaches_verified_surviving(thread_uid, clock, surviving, history))
+            && history.is_verified_surviving(thread_uid, surviving));
+    exists && target_reached_for_viability(cand_id, thread_uid, reach)
 }
 
 fn target_message_viable(
+    cand_id: EventId,
     msg_uid: EventId,
-    clock: Option<&StrictPastClock>,
+    reach: &ReachabilityTable,
     viable_messages: &BTreeMap<EventId, EventId>,
     surviving: &BoardProjection,
     history: &mut BoardHistoricalGraph,
 ) -> bool {
-    viable_messages.contains_key(&msg_uid)
+    let exists = viable_messages.contains_key(&msg_uid)
         || (surviving.message(msg_uid).is_some()
-            && reaches_verified_surviving(msg_uid, clock, surviving, history))
+            && history.is_verified_surviving(msg_uid, surviving));
+    exists && target_reached_for_viability(cand_id, msg_uid, reach)
 }
 
 fn target_reply_viable(
+    cand_id: EventId,
     reply_uid: EventId,
     thread_uid: EventId,
-    clock: Option<&StrictPastClock>,
+    reach: &ReachabilityTable,
     viable_messages: &BTreeMap<EventId, EventId>,
     surviving: &BoardProjection,
     history: &mut BoardHistoricalGraph,
 ) -> bool {
-    viable_messages.get(&reply_uid) == Some(&thread_uid)
+    let exists = viable_messages.get(&reply_uid) == Some(&thread_uid)
         || (surviving
             .message(reply_uid)
             .is_some_and(|m| m.thread_uid == thread_uid)
-            && reaches_verified_surviving(reply_uid, clock, surviving, history))
+            && history.is_verified_surviving(reply_uid, surviving));
+    exists && target_reached_for_viability(cand_id, reply_uid, reach)
 }

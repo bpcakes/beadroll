@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::collections::{BTreeMap, BinaryHeap};
 
 use super::digest::StandInFlag;
 use super::journal::SettledRecord;
@@ -93,8 +93,17 @@ pub(crate) fn order_settled(settled: &mut BTreeMap<EventId, SettledRecord<'_>>) 
     if ordered.len() == settled.len() {
         return ordered;
     }
-    let placed: BTreeSet<EventId> = ordered.iter().copied().collect();
-    let cyclic_stand_ins = find_breakable_cyclic_stand_ins(settled, &placed);
+    let records: Vec<(EventId, StandInFlag, &[EventId])> = settled
+        .iter()
+        .map(|(&id, rec)| {
+            let flag = match rec {
+                SettledRecord::StandIn { .. } => StandInFlag::StandIn,
+                SettledRecord::Unique { .. } => StandInFlag::Normal,
+            };
+            (id, flag, rec.deps())
+        })
+        .collect();
+    let cyclic_stand_ins = breakable_cyclic_stand_ins_from_records(&records);
     if !cyclic_stand_ins.is_empty() {
         for id in cyclic_stand_ins {
             if let Some(SettledRecord::StandIn { deps, .. }) = settled.get_mut(&id) {
@@ -111,54 +120,6 @@ struct ResidualGraph<'a> {
     is_stand_in: &'a [bool],
     adj: &'a [Vec<usize>],
     has_missing: &'a [bool],
-}
-
-fn find_breakable_cyclic_stand_ins(
-    settled: &BTreeMap<EventId, SettledRecord<'_>>,
-    placed: &BTreeSet<EventId>,
-) -> Vec<EventId> {
-    let mut unplaced_ids: Vec<EventId> = Vec::new();
-    let mut is_stand_in: Vec<bool> = Vec::new();
-    let mut index_of: BTreeMap<EventId, usize> = BTreeMap::new();
-    let mut any_stand_in = false;
-
-    for (&id, rec) in settled {
-        if placed.contains(&id) {
-            continue;
-        }
-        let idx = unplaced_ids.len();
-        let stand_in = matches!(rec, SettledRecord::StandIn { .. });
-        any_stand_in |= stand_in;
-        unplaced_ids.push(id);
-        is_stand_in.push(stand_in);
-        index_of.insert(id, idx);
-    }
-    if !any_stand_in {
-        return Vec::new();
-    }
-
-    let n = unplaced_ids.len();
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut has_missing: Vec<bool> = vec![false; n];
-    for (u, &id) in unplaced_ids.iter().enumerate() {
-        if let Some(rec) = settled.get(&id) {
-            for &dep in rec.deps() {
-                if let Some(&w) = index_of.get(&dep) {
-                    adj[u].push(w);
-                } else if !settled.contains_key(&dep) {
-                    has_missing[u] = true;
-                }
-            }
-        }
-    }
-
-    let graph = ResidualGraph {
-        unplaced_ids: &unplaced_ids,
-        is_stand_in: &is_stand_in,
-        adj: &adj,
-        has_missing: &has_missing,
-    };
-    tarjan_breakable_stand_ins(&graph)
 }
 
 fn tarjan_breakable_stand_ins(graph: &ResidualGraph<'_>) -> Vec<EventId> {

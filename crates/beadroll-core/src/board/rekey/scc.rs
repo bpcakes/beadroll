@@ -1,15 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::history::BoardHistoricalGraph;
 use crate::id::EventId;
 
 /// Single O(V + E) iterative Tarjan SCC pass identifying every node on any cycle (self-loop
-/// or strongly connected component of size >= 2) in the settled historical graph.
-pub(super) fn cyclic_ids_in_graph(history: &mut BoardHistoricalGraph) -> BTreeSet<EventId> {
-    history.ensure_settled();
-    cyclic_ids_from_map(history.settled_deps_map())
-}
-
+/// or strongly connected component of size >= 2) in a dependency map.
 pub(super) fn cyclic_ids_from_map(
     deps_map: &BTreeMap<EventId, Box<[EventId]>>,
 ) -> BTreeSet<EventId> {
@@ -96,4 +90,54 @@ pub(super) fn cyclic_ids_from_map(
         }
     }
     cyclic
+}
+
+pub(super) fn intersect_dep_slices(slices: &[&[EventId]]) -> Vec<EventId> {
+    let Some(&first) = slices.first() else {
+        return Vec::new();
+    };
+    let mut common: Vec<EventId> = first.to_vec();
+    for &deps in slices.iter().skip(1) {
+        common.retain(|dep| deps.binary_search(dep).is_ok());
+    }
+    common
+}
+
+pub(super) fn reaches_in_settled(
+    deps_map: &BTreeMap<EventId, Box<[EventId]>>,
+    blocked_cyclic: &BTreeSet<EventId>,
+    descendant: EventId,
+    ancestor: EventId,
+) -> bool {
+    if blocked_cyclic.contains(&descendant) {
+        return false;
+    }
+    let direct = deps_map.get(&descendant).map_or(&[][..], Box::as_ref);
+    if direct.binary_search(&ancestor).is_ok() {
+        return true;
+    }
+    let mut visited = BTreeSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    for &dep in direct {
+        if visited.insert(dep) {
+            queue.push_back(dep);
+        }
+    }
+    while let Some(id) = queue.pop_front() {
+        if id == ancestor {
+            return true;
+        }
+        if blocked_cyclic.contains(&id) {
+            continue;
+        }
+        for &parent in deps_map.get(&id).map_or(&[][..], Box::as_ref) {
+            if parent == ancestor {
+                return true;
+            }
+            if visited.insert(parent) {
+                queue.push_back(parent);
+            }
+        }
+    }
+    false
 }

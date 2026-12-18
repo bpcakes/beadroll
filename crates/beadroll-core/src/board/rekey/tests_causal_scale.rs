@@ -156,7 +156,7 @@ fn rotated_segment_boundary_with_unverified_foreign_ancestor_does_not_duplicate(
 }
 
 #[test]
-fn conflicting_fork_archive_on_cyclic_own_candidate_quarantines_conflicted_node() {
+fn conflicting_fork_archive_on_cyclic_own_candidate_quarantines_entire_local_cycle() {
     let old_r = rep(0xbbbb_0001);
     let new_r = rep(0xcccc_0001);
     let surviving = BoardJournal::new().replay();
@@ -182,11 +182,10 @@ fn conflicting_fork_archive_on_cyclic_own_candidate_quarantines_conflicted_node(
         minted_id(ms, seq)
     });
 
-    // e1 is quarantined for fork conflict; its archived variant has empty deps so the intersected
-    // graph drops e1 -> e2, leaving e2 acyclic and recoverable.
-    assert!(plan.reemitted.iter().all(|r| r.old_id != e1));
-    assert!(plan.reemitted.iter().any(|r| r.old_id == e2));
+    // Local `{e1, e2}` is an unbreakable local cycle before fork intersection; both are quarantined.
+    assert!(plan.reemitted.is_empty());
     assert!(plan.quarantined.iter().any(|q| q.event_id == Some(e1)));
+    assert!(plan.quarantined.iter().any(|q| q.event_id == Some(e2)));
 }
 
 #[test]

@@ -346,6 +346,16 @@ fn stage_install_old_segments(
         let (prior_len, prior_sha256) = if removed.contains(seg.file.as_str()) {
             (None, None)
         } else if let Some(trunc) = truncated.get(seg.file.as_str()) {
+            let keep = usize::try_from(trunc.keep_len).ok();
+            let prefix_matches = keep
+                .and_then(|k| seg.bytes.get(..k))
+                .is_some_and(|prefix| sha256_hex(prefix) == trunc.keep_sha256);
+            if !prefix_matches {
+                return Err(Error::Config(format!(
+                    "rekey old-replica segment {} retained prefix does not match staged remote segment; refusing to stage overwrite",
+                    old_dir.join(&seg.file).display()
+                )));
+            }
             (Some(trunc.keep_len), Some(trunc.keep_sha256.clone()))
         } else if let Some(old_fd) = old_dir_fd.as_ref() {
             let local_path = old_dir.join(&seg.file);

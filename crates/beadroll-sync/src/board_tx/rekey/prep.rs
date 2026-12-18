@@ -233,3 +233,104 @@ pub(super) fn group_quarantined_files(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+    use std::path::Path;
+
+    use beadroll_core::board::DEFAULT_BOARD_REF;
+    use beadroll_git::{Deadline, ObjectFormat};
+    use beadroll_test_support::git_command;
+
+    use super::*;
+    use crate::board_sync::init_board;
+    use crate::board_sync::tests_support::{
+        TestDir, default_init_req, detached_settings, init_remote, init_sha1_checkout,
+    };
+
+    fn git_remote(remote: &Path, args: &[&str], stdin_bytes: Option<&[u8]>) -> String {
+        let mut cmd = git_command();
+        cmd.arg("--git-dir")
+            .arg(remote)
+            .env("GIT_AUTHOR_NAME", "bead")
+            .env("GIT_AUTHOR_EMAIL", "bead@localhost")
+            .env("GIT_COMMITTER_NAME", "bead")
+            .env("GIT_COMMITTER_EMAIL", "bead@localhost")
+            .args(args);
+        let out = if let Some(bytes) = stdin_bytes {
+            cmd.stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped());
+            let mut child = cmd.spawn().unwrap();
+            child.stdin.take().unwrap().write_all(bytes).unwrap();
+            child.wait_with_output().unwrap()
+        } else {
+            cmd.output().unwrap()
+        };
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    #[test]
+    fn fetch_remote_for_rekey_collects_empty_remote_replica_directories() {
+        let dir = TestDir::new();
+        let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
+        let checkout = init_sha1_checkout(dir.path());
+        let home = dir.path().join("home");
+        let init = init_board(
+            detached_settings(&home, &checkout, None),
+            default_init_req(&remote, &checkout),
+        )
+        .unwrap();
+
+        let empty_rep = ReplicaId::parse("deadbeef").unwrap();
+        let parent_tip = git_remote(&remote, &["rev-parse", DEFAULT_BOARD_REF], None);
+        let manifest_oid = git_remote(
+            &remote,
+            &["rev-parse", &format!("{parent_tip}:manifest.json")],
+            None,
+        );
+        let empty_tree = git_remote(&remote, &["mktree"], Some(b""));
+        let events_tree = git_remote(
+            &remote,
+            &["mktree"],
+            Some(format!("040000 tree {empty_tree}\t{empty_rep}\n").as_bytes()),
+        );
+        let root_tree = git_remote(
+            &remote,
+            &["mktree"],
+            Some(
+                format!(
+                    "040000 tree {events_tree}\tevents\n100644 blob {manifest_oid}\tmanifest.json\n"
+                )
+                .as_bytes(),
+            ),
+        );
+        let commit = git_remote(
+            &remote,
+            &[
+                "commit-tree",
+                &root_tree,
+                "-p",
+                &parent_tip,
+                "-m",
+                "empty dir",
+            ],
+            None,
+        );
+        git_remote(&remote, &["update-ref", DEFAULT_BOARD_REF, &commit], None);
+
+        let tlock = init.store.lock_transport(Deadline::Never, None).unwrap();
+        let fetched =
+            fetch_remote_for_rekey(&init.store, &tlock, tlock.binding(), ForceMode::Safe).unwrap();
+        assert!(!fetched.remote_segments.contains_key(&empty_rep));
+        assert!(
+            fetched.remote_replicas.contains(&empty_rep),
+            "empty remote replica directory must be excluded from new replica minting"
+        );
+    }
+}

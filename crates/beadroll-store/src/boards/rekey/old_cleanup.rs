@@ -225,9 +225,15 @@ fn inspect_install_old_destination(
             {
                 return Ok(false);
             }
+            let prior_desc = match (item.prior_len, item.prior_sha256.as_deref()) {
+                (Some(plen), Some(psha)) => format!("{plen} bytes, sha256 {psha}"),
+                _ => "absent".to_owned(),
+            };
             Err(Error::Config(format!(
-                "existing old-replica segment {} does not match manifest target or expected prior digest; refusing to overwrite",
-                dst_path.display()
+                "existing old-replica segment {} ({len} bytes, sha256 {digest}) does not match manifest target ({} bytes, sha256 {}) or expected prior ({prior_desc}); refusing to overwrite",
+                dst_path.display(),
+                item.len,
+                item.sha256
             )))
         }
         Ok(_) => Err(Error::io_message(format!(

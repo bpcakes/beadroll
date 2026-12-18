@@ -471,3 +471,5 @@ mod tests_reattach;
 mod tests_rekey;
 #[cfg(test)]
 mod tests_rekey_hardening;
+#[cfg(test)]
+mod tests_rekey_install;
