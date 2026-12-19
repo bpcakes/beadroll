@@ -57,18 +57,9 @@ pub(super) struct ThreadScan<'a> {
 }
 
 impl ThreadScan<'_> {
-    pub(super) fn take_initial(&mut self) -> Option<WatchedThreadState> {
-        if self.seed == SeedState::NeedsSeed {
-            self.seed = SeedState::Seeded;
-            Some(self.curr.clone())
-        } else {
-            None
-        }
-    }
-
-    fn take_initial_for_first_message(
+    pub(super) fn take_initial(
         &mut self,
-        delivered_msg: EventId,
+        delivered_msg: Option<EventId>,
     ) -> Option<WatchedThreadState> {
         if self.seed != SeedState::NeedsSeed {
             return None;
@@ -77,7 +68,7 @@ impl ThreadScan<'_> {
         let is_inbox = *self.input.filter == WaitFilter::Inbox;
         let mut init = self.curr.clone();
         init.known_active_messages.retain(|&id| {
-            id == delivered_msg
+            Some(id) == delivered_msg
                 || self.input.projection.message(id).is_some_and(|msg| {
                     (is_inbox && self.input.caller.owns(&msg.actor))
                         || !is_unseen_event(
@@ -89,7 +80,7 @@ impl ThreadScan<'_> {
                         )
                 })
         });
-        init.known_active_messages.insert(delivered_msg);
+        init.known_active_messages.extend(delivered_msg);
         init.message_retract_frontiers.retain(|id, _| {
             init.known_active_messages.contains(id) || init.retracted_messages.contains(id)
         });
@@ -348,7 +339,7 @@ fn emit_message(scan: &mut ThreadScan<'_>, msg_uid: EventId, out: &mut Collected
         thread_uid: scan.thread.uid,
         message: RetractionFrontier::from(msg),
         ancestry_digest: digest,
-        initial_thread_state: scan.take_initial_for_first_message(msg_uid),
+        initial_thread_state: scan.take_initial(Some(msg_uid)),
     });
     scan.push_event(out, payload, advance, priority, msg_uid);
 }

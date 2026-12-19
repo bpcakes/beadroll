@@ -1,5 +1,5 @@
 use std::io::Read as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -7,10 +7,12 @@ use std::time::Duration;
 use beadroll_core::board::{BoardCaller, BoardEvent, BoardOp, ClearAwaiting, ThreadAwaitDelta};
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_store::{Clock, cursor_file_name, layout, uuid7};
-use beadroll_test_support::{Json, code, exited_within, git, parse_json, path_text};
+use beadroll_test_support::{
+    Gate, Invocation, Json, Machine, code, exited_within, git, parse_json, path_text, wait_until,
+};
 
 use super::regressions_monotonic::{alice_actor, append_raw_events};
-use super::{board_dir, init_board, post_msg, reply_msg, spawn_stderr_drain};
+use super::{BoardEnv, board_dir, init_board, post_msg, reply_msg, spawn_stderr_drain};
 
 fn run_cmd(work: &Path, home: &Path, args: &[&str]) -> Json {
     crate::sandbox()
@@ -62,60 +64,120 @@ fn append_compound_ask_and_blocker(home: &Path, dir: &str, thread_uid: EventId, 
     );
 }
 
-fn wait_inbox_cursor(
-    work: &Path,
-    home: &Path,
-    cursor_path: &Path,
-    timeout: &str,
-) -> beadroll_test_support::Run {
+fn inbox_args<'a>(cursor_path: &'a Path, timeout: &'a str) -> impl Iterator<Item = &'a str> {
+    [
+        "board",
+        "wait",
+        "--inbox",
+        "--board",
+        "alpha",
+        "--local",
+        "--cursor-file",
+        path_text(cursor_path),
+        "--interval",
+        "50ms",
+        "--timeout",
+        timeout,
+        "--as",
+        "georg",
+    ]
+    .into_iter()
+}
+
+fn wait_inbox_cursor(env: &BoardEnv, cursor: &Path, timeout: &str) -> beadroll_test_support::Run {
     crate::sandbox()
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
-            "alpha",
-            "--local",
-            "--cursor-file",
-            path_text(cursor_path),
-            "--interval",
-            "50ms",
-            "--timeout",
-            timeout,
-            "--as",
-            "georg",
-        ])
-        .cwd(work)
-        .env("BEAD_HOME", home)
+        .cmd(inbox_args(cursor, timeout))
+        .cwd(&env.work)
+        .env("BEAD_HOME", &env.home)
         .run_json()
 }
 
-#[test]
-fn private_wait_acknowledges_only_the_visible_part_of_a_compound_ask() {
-    let sandbox = crate::sandbox();
-    let root = sandbox.root().join("compound-before-wait");
-    let env = init_board(&root, "alpha", "alp");
+fn hidden_compound_ask(root: &Path) -> (BoardEnv, PathBuf, Json) {
+    let env = init_board(root, "alpha", "alp");
     let cursor = root.join("watch.json");
-    let wait = |timeout| wait_inbox_cursor(&env.work, &env.home, &cursor, timeout);
     post_msg(&env.work, &env.home, "alpha", "eng", "earlier", "alice");
-    assert_eq!(wait("3s").assert_json()["count"].as_i64(), Some(1));
+    assert_eq!(
+        wait_inbox_cursor(&env, &cursor, "3s").assert_json()["count"].as_i64(),
+        Some(1)
+    );
 
     let opened = post_msg(&env.work, &env.home, "alpha", "eng", "request", "georg");
     let tid = opened["id"].as_str().unwrap();
     let uid = EventId::parse(opened["uid"].as_str().unwrap()).unwrap();
     let dir = board_dir(&env.work, &env.home, "alpha");
     append_compound_ask_and_blocker(&env.home, &dir, uid, uid);
-    let run = |args: &[&str]| run_cmd(&env.work, &env.home, args);
-    let reply = run(&[
-        "board",
-        "reply",
-        tid,
-        "done",
-        "--clear-awaiting",
-        "--as",
-        "bob",
-        "--offline",
-    ]);
+    let reply = run_cmd(
+        &env.work,
+        &env.home,
+        &[
+            "board",
+            "reply",
+            tid,
+            "done",
+            "--clear-awaiting",
+            "--as",
+            "bob",
+            "--offline",
+        ],
+    );
+    (env, cursor, reply)
+}
+
+fn retract_clearing_reply(env: &BoardEnv, reply: &Json) {
+    let mid = reply["id"].as_str().unwrap();
+    run_cmd(
+        &env.work,
+        &env.home,
+        &["board", "retract", mid, "--as", "bob", "--offline"],
+    );
+}
+
+fn inbox_stream<'a>(
+    machine: &'a Machine,
+    env: &BoardEnv,
+    cursor_path: &Path,
+    timeout: &str,
+) -> Invocation<'a> {
+    machine
+        .cmd(inbox_args(cursor_path, timeout).chain(["--stream"]))
+        .cwd(&env.work)
+        .env("BEAD_HOME", &env.home)
+}
+
+fn interrupt_after_escalation(machine: &Machine, env: &BoardEnv, cursor: &Path) -> Json {
+    let gate = Gate::from_path(cursor.with_extension("gate"));
+    let mut child = inbox_stream(machine, env, cursor, "15s")
+        .failpoints(&gate.at("wait.cursor.before-persist"))
+        .command()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (err_tx, err_rx) = mpsc::channel();
+    let _err_thread = spawn_stderr_drain(stderr, err_tx);
+
+    wait_until("escalation flushed", Duration::from_secs(5), || {
+        gate.ready().exists()
+    });
+    let line = read_one_line(&mut stdout);
+    drop(stdout);
+    gate.open();
+    let status = exited_within(&mut child, Duration::from_secs(10)).expect("exit on EPIPE");
+    let _ = err_rx.recv_timeout(Duration::from_secs(5));
+    assert_eq!(status.code(), Some(0));
+    let event = parse_json(&line).unwrap();
+    assert_eq!(event["type"].as_str(), Some("escalate"), "{event:?}");
+    event
+}
+
+#[test]
+fn private_wait_acknowledges_only_the_visible_part_of_a_compound_ask() {
+    let sandbox = crate::sandbox();
+    let (env, cursor, reply) = hidden_compound_ask(&sandbox.root().join("compound-before-wait"));
+    let wait = |timeout| wait_inbox_cursor(&env, &cursor, timeout);
     let first = wait("3s").assert_json();
     let events = first["events"].as_array().unwrap();
     let kinds: Vec<_> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
@@ -123,13 +185,30 @@ fn private_wait_acknowledges_only_the_visible_part_of_a_compound_ask() {
     let op_id = events[0]["uid"].as_str().unwrap();
     assert_eq!(code(&wait("300ms")), "TIMEOUT");
 
-    let mid = reply["id"].as_str().unwrap();
-    run(&["board", "retract", mid, "--as", "bob", "--offline"]);
+    retract_clearing_reply(&env, &reply);
     let resumed = wait("3s").assert_json();
     assert_eq!(resumed["count"].as_i64(), Some(1), "{resumed:?}");
     assert_eq!(resumed["events"][0]["type"].as_str(), Some("await"));
     assert_eq!(resumed["events"][0]["uid"].as_str(), Some(op_id));
     assert_eq!(code(&wait("300ms")), "TIMEOUT");
+}
+
+#[test]
+fn interrupted_escalation_does_not_make_an_unflushed_reply_visible() {
+    let (sandbox, machine) = crate::fresh_this_build_machine("watcher");
+    let (env, cursor, reply) = hidden_compound_ask(&sandbox.root().join("interrupted-escalation"));
+    let escalation = interrupt_after_escalation(&machine, &env, &cursor);
+    retract_clearing_reply(&env, &reply);
+    let resumed = inbox_stream(&machine, &env, &cursor, "1s").run_json();
+    assert_eq!(code(&resumed), "TIMEOUT", "{resumed:?}");
+    let events: Vec<_> = resumed
+        .stdout
+        .lines()
+        .map(|line| parse_json(line).unwrap())
+        .collect();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["type"].as_str(), Some("await"));
+    assert_eq!(events[0]["uid"], escalation["uid"]);
 }
 
 #[test]
@@ -154,43 +233,7 @@ fn board_wait_compound_epipe_skips_duplicate_escalate_when_await_discharged_befo
     let dir = board_dir(&env.work, &env.home, "alpha");
     append_compound_ask_and_blocker(&env.home, &dir, thread_uid, last_uid);
 
-    let mut child = sandbox
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
-            "alpha",
-            "--local",
-            "--stream",
-            "--cursor-file",
-            path_text(&cursor_path),
-            "--interval",
-            "50ms",
-            "--timeout",
-            "15s",
-            "--as",
-            "georg",
-        ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
-        .command()
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let (err_tx, err_rx) = mpsc::channel();
-    let _err_thread = spawn_stderr_drain(stderr, err_tx);
-
-    let line1: Json = parse_json(&read_one_line(&mut stdout)).unwrap();
-    assert_eq!(line1["type"].as_str(), Some("escalate"), "{line1:?}");
-    drop(stdout);
-    let status = exited_within(&mut child, Duration::from_secs(10)).expect("exit on EPIPE");
-    let _ = err_rx.recv_timeout(Duration::from_secs(5));
-    assert_eq!(status.code(), Some(0));
+    interrupt_after_escalation(&crate::this_build(&sandbox, "watcher"), &env, &cursor_path);
 
     // Before resuming, georg answers from another device (discharging the await tag) AND
     // supersedes kind (making it unclassified); resume MUST NOT emit a duplicate `escalate`!
@@ -203,7 +246,7 @@ fn board_wait_compound_epipe_skips_duplicate_escalate_when_await_discharged_befo
             "board", "escalate", &tid, "--kind", "question", "--board", "alpha", "--as", "georg",
         ],
     );
-    let resumed = wait_inbox_cursor(&env.work, &env.home, &cursor_path, "1s");
+    let resumed = wait_inbox_cursor(&env, &cursor_path, "1s");
     assert_eq!(
         code(&resumed),
         "TIMEOUT",
@@ -225,7 +268,7 @@ fn board_wait_compound_epipe_skips_duplicate_escalate_when_await_discharged_befo
             "georg",
         ],
     );
-    let reactivated_run = wait_inbox_cursor(&env.work, &env.home, &cursor_path, "5s");
+    let reactivated_run = wait_inbox_cursor(&env, &cursor_path, "5s");
     assert_eq!(reactivated_run.returncode(), 0, "{reactivated_run:?}");
     let reactivated: Json = parse_json(&reactivated_run.stdout).unwrap();
     let types: Vec<&str> = reactivated["events"]

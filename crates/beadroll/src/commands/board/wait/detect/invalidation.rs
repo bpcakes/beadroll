@@ -85,7 +85,7 @@ fn maybe_emit_new_thread_self_await(
     {
         return;
     }
-    let initial_thread_state = scan.take_initial();
+    let initial_thread_state = scan.take_initial(None);
     let attribution = if scan.thread.await_ops.len() == 1 && !scan.curr.root_retracted {
         scan.thread
             .await_ops
@@ -318,7 +318,7 @@ pub(super) fn emit_standalone_await(
         // An ask cleared by a reply can become visible after this escalation is delivered.
         let asks_caller = op.is_standalone_ask_for(scan.input.caller.handle());
         let compound_escalate_op = asks_caller.then_some(op_id);
-        let mut initial_thread_state = scan.take_initial();
+        let mut initial_thread_state = scan.take_initial(None);
         if let Some(init) = &mut initial_thread_state {
             init.delivered_escalate_ops.extend(compound_escalate_op);
             if tag == AwaitKindTag::AwaitAndEscalate {
@@ -344,7 +344,7 @@ pub(super) fn emit_standalone_await(
     }
     if tag != AwaitKindTag::Escalated {
         emitted.await_change = Emitted::Yes;
-        let initial_thread_state = scan.take_initial();
+        let initial_thread_state = scan.take_initial(None);
         let payload = WatchEventPayload::Await {
             previous_awaiting,
             previous_caller_actionable,
