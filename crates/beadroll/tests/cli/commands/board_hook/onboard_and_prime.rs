@@ -4,6 +4,7 @@ use beadroll_git::Deadline;
 use beadroll_store::{BoardStore, LockCreate, LockedFile, layout};
 use beadroll_test_support::{Json, Machine, json_find};
 
+use super::super::board_fixture::BoardCli;
 use super::{cursor_entries, detached_settings, init_board, make_bare_remote, store_dir_for};
 
 #[test]
@@ -12,13 +13,10 @@ fn board_onboard_prints_hands_off_snippets_and_sandbox_hints_for_all_four_harnes
     let root = sandbox.root().join("board-onboard");
     let work = root.join("work");
     let state = root.join("state");
+    let cli = BoardCli::new(&sandbox, &work, &state);
     std::fs::create_dir_all(&work).unwrap();
 
-    let all_human = sandbox
-        .cmd(["board", "onboard"])
-        .cwd(&work)
-        .env("BEAD_HOME", &state)
-        .run();
+    let all_human = cli.run(["board", "onboard"]);
     all_human.assert_ok();
     for expected in [
         "hands-off",
@@ -44,22 +42,14 @@ fn board_onboard_prints_hands_off_snippets_and_sandbox_hints_for_all_four_harnes
     }
     assert!(!state.exists(), "board onboard must create no state");
 
-    let all_json = sandbox
-        .cmd(["board", "onboard"])
-        .cwd(&work)
-        .env("BEAD_HOME", &state)
-        .expect_json();
+    let all_json = cli.expect_json(["board", "onboard"]);
     assert_eq!(all_json["hands_off"], Json::Bool(true));
     assert_eq!(all_json["agents"].as_array().unwrap().len(), 4);
     assert!(all_json["sandbox_hints"]["codex"].as_str().is_some());
     assert!(all_json["sandbox_hints"]["antigravity"].as_str().is_some());
 
     for agent in ["claude", "codex", "cursor", "antigravity"] {
-        let single = sandbox
-            .cmd(["board", "onboard", "--agent", agent])
-            .cwd(&work)
-            .env("BEAD_HOME", &state)
-            .expect_json();
+        let single = cli.expect_json(["board", "onboard", "--agent", agent]);
         assert_eq!(single["agent"].as_str(), Some(agent));
         let agents = single["agents"].as_array().unwrap();
         assert_eq!(agents.len(), 1);
@@ -73,10 +63,7 @@ fn board_onboard_prints_hands_off_snippets_and_sandbox_hints_for_all_four_harnes
         }
     }
 
-    sandbox
-        .cmd(["board", "onboard", "--agent", "bogus"])
-        .cwd(&work)
-        .env("BEAD_HOME", &state)
+    cli.cmd(["board", "onboard", "--agent", "bogus"])
         .run_json()
         .assert_exit(2)
         .assert_error_code("USAGE");

@@ -4,7 +4,7 @@ use beadroll_store::{BoardStore, PublishedPin, PublishedState, SetDefault, Uncer
 use beadroll_sync::{BoardInitRequest, init_board};
 use beadroll_test_support::{Json, Sandbox, git, json_find, path_text};
 
-use super::super::board_fixture::pinned_board;
+use super::super::board_fixture::{BoardCli, pinned_board};
 use super::{append_local_thread_at, board_settings, make_bare_remote};
 
 #[test]
@@ -13,24 +13,17 @@ fn board_config_guards_uncertain_push_noop_ssh_invalid_board_and_broken_ambient_
     let root = sandbox.root().join("board-config-safety");
     let work = root.join("work");
     let home = root.join("home");
+    let cli = BoardCli::new(&sandbox, &work, &home);
     std::fs::create_dir_all(&work).unwrap();
     let remote = make_bare_remote(&root, "cfg-safety.git", ObjectFormat::Sha1);
     let remote_str = path_text(&remote);
 
-    let init = sandbox
-        .cmd(["board", "init", "--remote", remote_str, "--alias", "alpha"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let init = cli.expect_json(["board", "init", "--remote", remote_str, "--alias", "alpha"]);
     let dir_name = init["dir"].as_str().unwrap().to_owned();
     let tip = init["tip"].as_str().unwrap().to_owned();
 
     // Clearing an already-unset ssh_command is a no-op and does not bump binding_epoch.
-    let noop = sandbox
-        .cmd(["board", "config", "--clear-ssh-command"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let noop = cli.expect_json(["board", "config", "--clear-ssh-command"]);
     assert_eq!(noop["board"]["binding_epoch"].as_i64(), Some(1));
 
     // Plant an active uncertain-push.json and verify `config --ssh-command` refuses safely.
@@ -51,19 +44,15 @@ fn board_config_guards_uncertain_push_noop_ssh_invalid_board_and_broken_ambient_
     lock.write_uncertain_push(&uncertain).unwrap();
     drop(lock);
 
-    sandbox
-        .cmd([
-            "board",
-            "config",
-            "--ssh-command",
-            "ssh -F /dev/null",
-            "--json",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .run()
-        .assert_exit(1)
-        .assert_error_code("CONFIG");
+    cli.run([
+        "board",
+        "config",
+        "--ssh-command",
+        "ssh -F /dev/null",
+        "--json",
+    ])
+    .assert_exit(1)
+    .assert_error_code("CONFIG");
 
     // Once uncertain-push.json is cleared, SSH config update re-pins meta so `sync` succeeds!
     std::fs::remove_file(
@@ -72,18 +61,10 @@ fn board_config_guards_uncertain_push_noop_ssh_invalid_board_and_broken_ambient_
             .join(layout::BOARD_UNCERTAIN_PUSH),
     )
     .unwrap();
-    let updated = sandbox
-        .cmd(["board", "config", "--ssh-command", "ssh -F /dev/null"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let updated = cli.expect_json(["board", "config", "--ssh-command", "ssh -F /dev/null"]);
     assert_eq!(updated["board"]["binding_epoch"].as_i64(), Some(2));
 
-    let synced = sandbox
-        .cmd(["board", "sync", "--board", "alpha"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let synced = cli.expect_json(["board", "sync", "--board", "alpha"]);
     assert_eq!(synced["publication"].as_str(), Some("confirmed"));
 }
 
@@ -93,43 +74,28 @@ fn board_config_rejects_missing_board_before_commit_and_keeps_machine_handle_ind
     let root = sandbox.root().join("board-config-isolation");
     let work = root.join("work");
     let home = root.join("home");
+    let cli = BoardCli::new(&sandbox, &work, &home);
     std::fs::create_dir_all(&work).unwrap();
     let remote = make_bare_remote(&root, "cfg-iso.git", ObjectFormat::Sha1);
     let remote_str = path_text(&remote);
 
-    let init = sandbox
-        .cmd(["board", "init", "--remote", remote_str, "--alias", "alpha"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let init = cli.expect_json(["board", "init", "--remote", remote_str, "--alias", "alpha"]);
     let dir_name = init["dir"].as_str().unwrap().to_owned();
 
     // Unset default first, then verify `--board missing --default alpha` does NOT mutate registry.
-    sandbox
-        .cmd(["board", "config", "--clear-default"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
-    sandbox
-        .cmd([
-            "board",
-            "config",
-            "--board",
-            "missing",
-            "--default",
-            "alpha",
-            "--json",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .run()
-        .assert_exit(1)
-        .assert_error_code("NOT_JOINED");
-    let shown = sandbox
-        .cmd(["board", "config"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    cli.expect_json(["board", "config", "--clear-default"]);
+    cli.run([
+        "board",
+        "config",
+        "--board",
+        "missing",
+        "--default",
+        "alpha",
+        "--json",
+    ])
+    .assert_exit(1)
+    .assert_error_code("NOT_JOINED");
+    let shown = cli.expect_json(["board", "config"]);
     assert_eq!(shown["default"], Json::Null);
 
     // Corrupt default board binding; machine-level `config --handle` still succeeds cleanly!
@@ -138,10 +104,8 @@ fn board_config_rejects_missing_board_before_commit_and_keeps_machine_handle_ind
         b"not json",
     )
     .unwrap();
-    let set_handle = sandbox
+    let set_handle = cli
         .cmd(["board", "config", "--handle", "georg"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
         .env("BEAD_BOARD", "alpha")
         .expect_json();
     assert_eq!(set_handle["handle"].as_str(), Some("georg"));
@@ -245,6 +209,7 @@ fn assert_frozen_manifest_and_join(
     remote: &std::path::Path,
     expected_workspace: &str,
 ) {
+    let cli = BoardCli::new(sandbox, work, home_b);
     let remote_str = path_text(remote);
     let manifest_raw = git(
         ["cat-file", "blob", "refs/beads/board:manifest.json"],
@@ -260,29 +225,21 @@ fn assert_frozen_manifest_and_join(
     );
 
     // Joining the disposable pre-freeze draft ref fails cleanly with FORMAT_UNSUPPORTED.
-    sandbox
-        .cmd([
-            "board",
-            "join",
-            remote_str,
-            "--ref",
-            "refs/beads/board-draft",
-            "--alias",
-            "old",
-            "--json",
-        ])
-        .cwd(work)
-        .env("BEAD_HOME", home_b)
-        .run()
-        .assert_exit(1)
-        .assert_error_code("FORMAT_UNSUPPORTED");
+    cli.run([
+        "board",
+        "join",
+        remote_str,
+        "--ref",
+        "refs/beads/board-draft",
+        "--alias",
+        "old",
+        "--json",
+    ])
+    .assert_exit(1)
+    .assert_error_code("FORMAT_UNSUPPORTED");
 
     // Joining the same remote with default args attaches the frozen refs/beads/board ref.
-    let joined = sandbox
-        .cmd(["board", "join", remote_str, "--alias", "prod"])
-        .cwd(work)
-        .env("BEAD_HOME", home_b)
-        .expect_json();
+    let joined = cli.expect_json(["board", "join", remote_str, "--alias", "prod"]);
     assert_eq!(joined["ref_name"].as_str(), Some("refs/beads/board"));
     assert_eq!(joined["kind"].as_str(), Some("board"));
     assert_eq!(joined["workspace"].as_str(), Some(expected_workspace));
@@ -294,6 +251,7 @@ fn frozen_format2_uses_refs_beads_board_rejects_draft_join_and_retires_draft_sto
     let root = sandbox.root().join("board-format2-freeze");
     let work = root.join("work");
     let home_a = root.join("home-a");
+    let cli = BoardCli::new(&sandbox, &work, &home_a);
     let home_b = root.join("home-b");
     std::fs::create_dir_all(&work).unwrap();
     let remote = make_bare_remote(&root, "company-board.git", ObjectFormat::Sha1);
@@ -302,11 +260,7 @@ fn frozen_format2_uses_refs_beads_board_rejects_draft_join_and_retires_draft_sto
     let (draft_dir, draft_tip_before) =
         seed_published_draft_board(&sandbox, &home_a, &work, &remote);
 
-    let draft_doctor = sandbox
-        .cmd(["board", "doctor", "--board", "draft"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home_a)
-        .expect_json();
+    let draft_doctor = cli.expect_json(["board", "doctor", "--board", "draft"]);
     let binding_check = json_find(&draft_doctor["checks"], "name", "binding");
     assert_eq!(binding_check["status"].as_str(), Some("warn"));
     assert_eq!(
@@ -320,19 +274,15 @@ fn frozen_format2_uses_refs_beads_board_rejects_draft_join_and_retires_draft_sto
         "{binding_check:?}"
     );
 
-    let frozen = sandbox
-        .cmd([
-            "board",
-            "init",
-            "--remote",
-            remote_str,
-            "--alias",
-            "prod",
-            "--default",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home_a)
-        .expect_json();
+    let frozen = cli.expect_json([
+        "board",
+        "init",
+        "--remote",
+        remote_str,
+        "--alias",
+        "prod",
+        "--default",
+    ]);
     assert_eq!(frozen["ref_name"].as_str(), Some("refs/beads/board"));
     assert_eq!(frozen["kind"].as_str(), Some("board"));
     assert_eq!(frozen["default"], Json::Bool(true));
@@ -340,20 +290,12 @@ fn frozen_format2_uses_refs_beads_board_rejects_draft_join_and_retires_draft_sto
     let prod_tip_before = git(["rev-parse", "refs/beads/board"], Some(&remote));
     assert_frozen_manifest_and_join(&sandbox, &home_b, &work, &remote, prod_ws);
 
-    let prod_doctor = sandbox
-        .cmd(["board", "doctor", "--board", "prod"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home_a)
-        .expect_json();
+    let prod_doctor = cli.expect_json(["board", "doctor", "--board", "prod"]);
     let prod_binding = json_find(&prod_doctor["checks"], "name", "binding");
     assert_eq!(prod_binding["status"].as_str(), Some("ok"));
     assert_eq!(prod_binding["details"]["kind"].as_str(), Some("board"));
 
-    let listed = sandbox
-        .cmd(["board", "list"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home_a)
-        .expect_json();
+    let listed = cli.expect_json(["board", "list"]);
     let boards = listed["boards"].as_array().unwrap();
     assert_eq!(boards.len(), 2, "{listed:?}");
     assert_eq!(listed["default"].as_str(), Some("prod"));
@@ -362,11 +304,7 @@ fn frozen_format2_uses_refs_beads_board_rejects_draft_join_and_retires_draft_sto
         "{listed:?}"
     );
 
-    let retired = sandbox
-        .cmd(["board", "leave", "draft", "--forget"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home_a)
-        .expect_json();
+    let retired = cli.expect_json(["board", "leave", "draft", "--forget"]);
     assert_eq!(retired["forgotten"], Json::Bool(true));
     assert!(!home_a.join(".boards").join(&draft_dir).exists());
     assert!(

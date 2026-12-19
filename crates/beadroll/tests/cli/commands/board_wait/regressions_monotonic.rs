@@ -11,7 +11,7 @@ use rustix::process::Signal;
 
 use super::super::board_fixture::pinned_board;
 use super::regressions_recovery::wait_inbox_cursor;
-use super::{BoardEnv, StreamChild, init_board};
+use super::{BoardEnv, StreamChild, inbox_wait, init_board};
 
 pub(super) fn append_raw_events(home: &Path, dir: &str, replica: ReplicaId, events: &[BoardEvent]) {
     let seg_dir = home
@@ -333,23 +333,20 @@ fn board_wait_single_batch_inbox_clears_retracted_owned_reply_on_restore_for_lat
         "board", "retract", &own_id, "second", "--board", "alpha", "--as", "georg",
     ]);
     let cmd = env
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
+        .cmd(inbox_wait(
             "alpha",
-            "--local",
-            "--stream",
-            "--cursor-file",
-            path_text(&cursor_path),
-            "--interval",
-            "50ms",
-            "--timeout",
-            "15s",
-            "--as",
             "georg",
-        ])
+            [
+                "--local",
+                "--stream",
+                "--cursor-file",
+                path_text(&cursor_path),
+                "--interval",
+                "50ms",
+                "--timeout",
+                "15s",
+            ],
+        ))
         .command();
     let child = StreamChild::spawn(cmd);
     let ev = child.next_json(Duration::from_secs(10));

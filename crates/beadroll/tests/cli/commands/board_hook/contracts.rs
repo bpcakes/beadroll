@@ -10,7 +10,7 @@ use beadroll_test_support::{
 };
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 
-use super::super::board_fixture::interrupt_board_during_git;
+use super::super::board_fixture::{BoardCli, interrupt_board_during_git};
 use super::io_bounds::{run_hook_with_stdio, setup_hook_board};
 use super::{backdate_last_sync, init_board, init_git_checkout, make_bare_remote, store_dir_for};
 use crate::commands::fixtures::make_pty_pair;
@@ -21,33 +21,29 @@ fn board_hook_matches_inbox_and_whoami_identity_under_bead_agent_and_bead_thread
     let root = sandbox.root().join("hook-identity-parity");
     let work = root.join("repo");
     let home = root.join("home");
+    let cli = BoardCli::new(&sandbox, &work, &home);
     init_git_checkout(&work, "https://example.com/org/repo.git");
     let remote = make_bare_remote(&root, "parity.git");
     init_board(&sandbox, &work, &home, &remote, "team");
 
     // Post as BEAD_AGENT=custombot with no BEAD_THREAD (sessionless Handle ownership).
-    sandbox
-        .cmd([
-            "board",
-            "post",
-            "repo/eng",
-            "Own post without BEAD_THREAD",
-            "--kind",
-            "approval",
-            "--ask",
-            "custombot-repo",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .env("BEAD_AGENT", "custombot")
-        .expect_json();
+    cli.cmd([
+        "board",
+        "post",
+        "repo/eng",
+        "Own post without BEAD_THREAD",
+        "--kind",
+        "approval",
+        "--ask",
+        "custombot-repo",
+    ])
+    .env("BEAD_AGENT", "custombot")
+    .expect_json();
 
     // Even with harness env var AND stdin session_id present, BEAD_AGENT without BEAD_THREAD must
     // stay sessionless and never self-notify.
-    let self_run = sandbox
+    let self_run = cli
         .cmd(["board", "hook", "claude"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
         .env("BEAD_AGENT", "custombot")
         .env("CLAUDE_CODE_SESSION_ID", "sess-42")
         .stdin(b"{\"session_id\":\"sess-42\"}\n".to_vec())
@@ -61,28 +57,22 @@ fn board_hook_matches_inbox_and_whoami_identity_under_bead_agent_and_bead_thread
     assert!(self_run.stderr.is_empty());
 
     // Explicit padded BEAD_THREAD must share the exact cursor key that `inbox` advances.
-    let other_post = sandbox
-        .cmd([
-            "board",
-            "post",
-            "repo/eng",
-            "Mention for padded thread",
-            "--kind",
-            "question",
-            "--ask",
-            "claude-repo",
-            "--as",
-            "alice",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let other_post = cli.expect_json([
+        "board",
+        "post",
+        "repo/eng",
+        "Mention for padded thread",
+        "--kind",
+        "question",
+        "--ask",
+        "claude-repo",
+        "--as",
+        "alice",
+    ]);
     let tid = other_post["id"].as_str().unwrap().to_owned();
 
-    let before_inbox = sandbox
+    let before_inbox = cli
         .cmd(["board", "hook", "claude"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
         .env("BEAD_THREAD", " padded ")
         .run();
     before_inbox.assert_ok();
@@ -92,18 +82,13 @@ fn board_hook_matches_inbox_and_whoami_identity_under_bead_agent_and_bead_thread
         before_inbox.stdout
     );
 
-    sandbox
-        .cmd(["board", "inbox"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
+    cli.cmd(["board", "inbox"])
         .env("BEAD_AGENT", "claude")
         .env("BEAD_THREAD", " padded ")
         .expect_json();
 
-    let after_inbox = sandbox
+    let after_inbox = cli
         .cmd(["board", "hook", "claude"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
         .env("BEAD_THREAD", " padded ")
         .run();
     after_inbox.assert_ok();
@@ -120,26 +105,23 @@ fn board_hook_returns_silently_on_hard_sync_error_without_emitting_stale_notice(
     let root = sandbox.root().join("hook-hard-sync-error");
     let work = root.join("repo");
     let home = root.join("home");
+    let cli = BoardCli::new(&sandbox, &work, &home);
     init_git_checkout(&work, "https://example.com/org/repo.git");
     let remote = make_bare_remote(&root, "deleted-ref.git");
     init_board(&sandbox, &work, &home, &remote, "team");
 
-    sandbox
-        .cmd([
-            "board",
-            "post",
-            "repo/ops",
-            "Cached item before remote ref vanishes",
-            "--kind",
-            "approval",
-            "--ask",
-            "claude-repo",
-            "--as",
-            "alice",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    cli.expect_json([
+        "board",
+        "post",
+        "repo/ops",
+        "Cached item before remote ref vanishes",
+        "--kind",
+        "approval",
+        "--ask",
+        "claude-repo",
+        "--as",
+        "alice",
+    ]);
     let store_dir = store_dir_for(&home, "team");
     backdate_last_sync(&store_dir);
 
@@ -147,11 +129,7 @@ fn board_hook_returns_silently_on_hard_sync_error_without_emitting_stale_notice(
     git(["update-ref", "-d", DEFAULT_BOARD_REF], Some(&remote));
 
     for attempt in 1..=2 {
-        let run = sandbox
-            .cmd(["board", "hook", "claude"])
-            .cwd(&work)
-            .env("BEAD_HOME", &home)
-            .run();
+        let run = cli.run(["board", "hook", "claude"]);
         run.assert_ok();
         assert!(run.stderr.is_empty(), "attempt {attempt}: {:?}", run.stderr);
         assert!(
@@ -169,6 +147,7 @@ fn board_hook_supports_native_antigravity_and_cursor_json_protocols() {
     let work = root.join("myrepo");
     let hook_dir = root.join("gemini-config");
     let home = root.join("home");
+    let cli = BoardCli::new(&sandbox, &hook_dir, &home);
     std::fs::create_dir_all(&hook_dir).unwrap();
     init_git_checkout(&work, "https://example.com/org/myrepo.git");
     let remote = make_bare_remote(&root, "protocols.git");
@@ -199,10 +178,8 @@ fn board_hook_supports_native_antigravity_and_cursor_json_protocols() {
         "{{\"conversationId\":\"conv-99\",\"invocationNum\":0,\"cwd\":\"{}\"}}\n",
         work.display()
     );
-    let agy_run = sandbox
+    let agy_run = cli
         .cmd(["board", "hook", "antigravity"])
-        .cwd(&hook_dir)
-        .env("BEAD_HOME", &home)
         .stdin(agy_payload.into_bytes())
         .run();
     agy_run.assert_ok();
@@ -223,10 +200,8 @@ fn board_hook_supports_native_antigravity_and_cursor_json_protocols() {
         "{{\"conversationId\":\"conv-99\",\"invocationNum\":2,\"cwd\":\"{}\"}}\n",
         work.display()
     );
-    let skip_run = sandbox
+    let skip_run = cli
         .cmd(["board", "hook", "antigravity"])
-        .cwd(&hook_dir)
-        .env("BEAD_HOME", &home)
         .stdin(agy_skip.into_bytes())
         .run();
     skip_run.assert_ok();
@@ -237,10 +212,8 @@ fn board_hook_supports_native_antigravity_and_cursor_json_protocols() {
         "{{\"conversation_id\":\"cur-7\",\"workspace_roots\":[\"{}\"]}}\n",
         work.display()
     );
-    let cursor_run = sandbox
+    let cursor_run = cli
         .cmd(["board", "hook", "cursor"])
-        .cwd(&hook_dir)
-        .env("BEAD_HOME", &home)
         .env("BEAD_AGENT", "cursor")
         .stdin(cursor_payload.into_bytes())
         .run();
@@ -292,6 +265,7 @@ fn bead_prime_keeps_boards_available_when_project_probe_times_out_and_matches_ne
     let (sandbox, machine) = crate::tracker("prime-resilience");
     let home = machine.home();
     let work = machine.checkout();
+    let cli = BoardCli::new(&sandbox, work, home);
     let remote = make_bare_remote(sandbox.root(), "resilient.git");
     init_board(&sandbox, work, home, &remote, "alpha");
 
@@ -302,10 +276,8 @@ fn bead_prime_keeps_boards_available_when_project_probe_times_out_and_matches_ne
         ps_bin.join("ps"),
         "#!/bin/sh\nprintf '0 /usr/local/bin/claude\\n'\n",
     );
-    let who = sandbox
+    let who = cli
         .cmd(["board", "whoami", "--board", "alpha"])
-        .cwd(work)
-        .env("BEAD_HOME", home)
         .env("CODEX_THREAD_ID", "codex-sess-1")
         .env("CLAUDECODE", "1")
         .env("CLAUDE_CODE_SESSION_ID", "claude-sess-1")
@@ -317,29 +289,23 @@ fn bead_prime_keeps_boards_available_when_project_probe_times_out_and_matches_ne
         "whoami must detect claude via nearest_harness: {who:?}"
     );
 
-    sandbox
-        .cmd([
-            "board",
-            "post",
-            "general",
-            "Waiting on claude inside nested codex env",
-            "--board",
-            "alpha",
-            "--kind",
-            "approval",
-            "--ask",
-            &claude_handle,
-            "--as",
-            "alice",
-        ])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json();
+    cli.expect_json([
+        "board",
+        "post",
+        "general",
+        "Waiting on claude inside nested codex env",
+        "--board",
+        "alpha",
+        "--kind",
+        "approval",
+        "--ask",
+        &claude_handle,
+        "--as",
+        "alice",
+    ]);
 
-    let nested_prime = sandbox
+    let nested_prime = cli
         .cmd(["prime"])
-        .cwd(work)
-        .env("BEAD_HOME", home)
         .env("CODEX_THREAD_ID", "codex-sess-1")
         .env("CLAUDECODE", "1")
         .env("CLAUDE_CODE_SESSION_ID", "claude-sess-1")
@@ -366,10 +332,8 @@ fn bead_prime_keeps_boards_available_when_project_probe_times_out_and_matches_ne
             "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"--get-regexp\" ]; then printf x > {slow_marker_q}; exec sleep 10; fi\ndone\nexec {real_git} \"$@\"\n"
         ),
     );
-    let after_timeout = sandbox
+    let after_timeout = cli
         .cmd(["prime"])
-        .cwd(work)
-        .env("BEAD_HOME", home)
         .env("BEAD_ACTOR", &claude_handle)
         .env("PATH", prepend_path(&slow_bin))
         .expect_json();

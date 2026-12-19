@@ -1,13 +1,13 @@
 use std::time::Duration;
 
 use beadroll_core::id::EventId;
-use beadroll_test_support::{Json, code, path_text};
+use beadroll_test_support::{Json, code};
 use rustix::process::Signal;
 
 use super::regressions_recovery::{
     append_compound_ask_and_blocker, interrupt_after_escalation, wait_inbox_cursor,
 };
-use super::{StreamChild, init_board};
+use super::{StreamChild, inbox_wait, init_board, local_cursor_wait};
 
 const STREAM_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -32,20 +32,9 @@ fn board_wait_inbox_orders_standalone_ask_before_reply_and_delivers_multiple_ask
     let reply = env.reply_msg("alpha", &tid, "details after ask", "alice");
     let reply_id = reply["id"].as_str().unwrap().to_owned();
 
-    let batch = env.run_cmd(&[
-        "board",
-        "wait",
-        "--inbox",
-        "--board",
-        "alpha",
-        "--local",
-        "--cursor-file",
-        path_text(&cursor_path),
-        "--timeout",
-        "5s",
-        "--as",
-        "georg",
-    ]);
+    let batch = env
+        .cmd(local_cursor_wait("alpha", "georg", &cursor_path, "5s"))
+        .expect_json();
     let events = batch["events"].as_array().unwrap();
     let msg_idx = events
         .iter()
@@ -184,21 +173,18 @@ fn board_wait_stream_attributes_await_clear_on_retraction_to_retract_op() {
     let root_uid = opened["uid"].as_str().unwrap().to_owned();
 
     let cmd = env
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
+        .cmd(inbox_wait(
             "alpha",
-            "--local",
-            "--stream",
-            "--interval",
-            "50ms",
-            "--timeout",
-            "30s",
-            "--as",
             "georg",
-        ])
+            [
+                "--local",
+                "--stream",
+                "--interval",
+                "50ms",
+                "--timeout",
+                "30s",
+            ],
+        ))
         .command();
     let child = StreamChild::spawn(cmd);
     let first = child.next_json(STREAM_TIMEOUT);

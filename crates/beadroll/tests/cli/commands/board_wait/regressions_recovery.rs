@@ -10,7 +10,7 @@ use beadroll_store::{Clock, cursor_file_name, layout, uuid7};
 use beadroll_test_support::{Invocation, Json, Machine, Sandbox, code, parse_json, path_text};
 
 use super::regressions_monotonic::{alice_actor, append_raw_events};
-use super::{BoardEnv, init_board, interrupt_after_first_line};
+use super::{BoardEnv, inbox_wait, init_board, interrupt_after_first_line, local_cursor_wait};
 
 fn board_replica(home: &Path, dir: &str) -> ReplicaId {
     let binding: Json = parse_json(
@@ -52,23 +52,19 @@ pub(super) fn append_compound_ask_and_blocker(
 }
 
 fn inbox_args<'a>(cursor_path: &'a Path, timeout: &'a str) -> impl Iterator<Item = &'a str> {
-    [
-        "board",
-        "wait",
-        "--inbox",
-        "--board",
+    inbox_wait(
         "alpha",
-        "--local",
-        "--cursor-file",
-        path_text(cursor_path),
-        "--interval",
-        "50ms",
-        "--timeout",
-        timeout,
-        "--as",
         "georg",
-    ]
-    .into_iter()
+        [
+            "--local",
+            "--cursor-file",
+            path_text(cursor_path),
+            "--interval",
+            "50ms",
+            "--timeout",
+            timeout,
+        ],
+    )
 }
 
 pub(super) fn wait_inbox_cursor(
@@ -344,20 +340,7 @@ fn board_wait_per_board_handle_works_without_valid_os_login_with_and_without_cur
     assert!(cursor_path.exists());
 
     let wrong = env
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
-            "alpha",
-            "--local",
-            "--cursor-file",
-            path_text(&cursor_path),
-            "--timeout",
-            "1s",
-            "--as",
-            "carol",
-        ])
+        .cmd(local_cursor_wait("alpha", "carol", &cursor_path, "1s"))
         .run_json();
     assert_eq!(code(&wrong), "VALIDATION", "{wrong:?}");
 }

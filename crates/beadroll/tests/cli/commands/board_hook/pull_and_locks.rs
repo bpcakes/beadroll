@@ -8,7 +8,7 @@ use beadroll_store::{
 };
 use beadroll_test_support::{executable, git_on_path, prepend_path, shell_quoted};
 
-use super::super::board_fixture::{pinned_board, remote_ref_oid};
+use super::super::board_fixture::{BoardCli, pinned_board, remote_ref_oid};
 use super::{
     backdate_last_sync, cursor_entries, detached_settings, init_board, init_git_checkout,
     join_board, make_bare_remote, store_dir_for,
@@ -20,26 +20,23 @@ fn board_hook_skips_fetch_when_transport_or_ws_lock_is_held_and_reads_cache_with
     let root = sandbox.root().join("hook-held-locks");
     let work = root.join("repo");
     let home = root.join("home");
+    let cli = BoardCli::new(&sandbox, &work, &home);
     init_git_checkout(&work, "https://example.com/org/repo.git");
     let remote = make_bare_remote(&root, "locks.git");
     init_board(&sandbox, &work, &home, &remote, "team");
 
-    let posted = sandbox
-        .cmd([
-            "board",
-            "post",
-            "repo/alerts",
-            "Cached notice target",
-            "--kind",
-            "approval",
-            "--ask",
-            "claude-repo",
-            "--as",
-            "alice",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let posted = cli.expect_json([
+        "board",
+        "post",
+        "repo/alerts",
+        "Cached notice target",
+        "--kind",
+        "approval",
+        "--ask",
+        "claude-repo",
+        "--as",
+        "alice",
+    ]);
     let tid = posted["id"].as_str().unwrap().to_owned();
     let store_dir = store_dir_for(&home, "team");
     backdate_last_sync(&store_dir);
@@ -61,10 +58,8 @@ fn board_hook_skips_fetch_when_transport_or_ws_lock_is_held_and_reads_cache_with
     // 1. Held transport.lock: hook skips pull immediately (never invokes git fetch) and reads cache.
     let transport_lock = store.lock_transport(Deadline::Never, None).unwrap();
     let started = Instant::now();
-    let run = sandbox
+    let run = cli
         .cmd(["board", "hook", "claude", "--timeout", "1s"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
         .env("PATH", prepend_path(&bin))
         .run();
     let elapsed = started.elapsed();
@@ -84,10 +79,8 @@ fn board_hook_skips_fetch_when_transport_or_ws_lock_is_held_and_reads_cache_with
     // 2. Held ws.lock: hook skips pull immediately (never invokes git fetch) and reads cache.
     let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
     let started = Instant::now();
-    let run = sandbox
+    let run = cli
         .cmd(["board", "hook", "claude", "--timeout", "1s"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
         .env("PATH", prepend_path(&bin))
         .run();
     let elapsed = started.elapsed();
@@ -110,24 +103,21 @@ fn board_hook_refreshes_stale_projection_cache_after_pull_only_without_pushing_o
     let work_a = root.join("work-a");
     let work_b = root.join("work-b");
     let home_a = root.join("home-a");
+    let cli = BoardCli::new(&sandbox, &work_a, &home_a);
     let home_b = root.join("home-b");
     init_git_checkout(&work_a, "https://example.com/org/app.git");
     init_git_checkout(&work_b, "https://example.com/org/app.git");
     let remote = make_bare_remote(&root, "refresh.git");
 
     init_board(&sandbox, &work_a, &home_a, &remote, "team");
-    sandbox
-        .cmd([
-            "board",
-            "post",
-            "app/general",
-            "First thread before join",
-            "--as",
-            "alice",
-        ])
-        .cwd(&work_a)
-        .env("BEAD_HOME", &home_a)
-        .expect_json();
+    cli.expect_json([
+        "board",
+        "post",
+        "app/general",
+        "First thread before join",
+        "--as",
+        "alice",
+    ]);
 
     // Machine B joins and populates board-projection cache via a read command.
     join_board(&sandbox, &work_b, &home_b, &remote, "team");
@@ -144,22 +134,18 @@ fn board_hook_refreshes_stale_projection_cache_after_pull_only_without_pushing_o
     let cache_before = std::fs::read(&cache_path).expect("warm cache before remote post");
 
     // Machine A posts a second thread while Machine B's cache only knows thread 1.
-    let second = sandbox
-        .cmd([
-            "board",
-            "post",
-            "app/urgent",
-            "Second thread after join",
-            "--kind",
-            "blocker",
-            "--ask",
-            "claude-app",
-            "--as",
-            "alice",
-        ])
-        .cwd(&work_a)
-        .env("BEAD_HOME", &home_a)
-        .expect_json();
+    let second = cli.expect_json([
+        "board",
+        "post",
+        "app/urgent",
+        "Second thread after join",
+        "--kind",
+        "blocker",
+        "--ask",
+        "claude-app",
+        "--as",
+        "alice",
+    ]);
     let second_tid = second["id"].as_str().unwrap().to_owned();
     let tip_before = remote_ref_oid(&remote);
 
@@ -224,26 +210,23 @@ fn board_hook_throttles_fresh_last_sync_and_skips_cold_replay_when_budget_is_tig
     let root = sandbox.root().join("hook-throttle-and-budget");
     let work = root.join("repo");
     let home = root.join("home");
+    let cli = BoardCli::new(&sandbox, &work, &home);
     init_git_checkout(&work, "https://example.com/org/repo.git");
     let remote = make_bare_remote(&root, "throttle.git");
     init_board(&sandbox, &work, &home, &remote, "team");
 
-    let posted = sandbox
-        .cmd([
-            "board",
-            "post",
-            "repo/eng",
-            "Local cached thread",
-            "--kind",
-            "approval",
-            "--ask",
-            "claude-repo",
-            "--as",
-            "alice",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let posted = cli.expect_json([
+        "board",
+        "post",
+        "repo/eng",
+        "Local cached thread",
+        "--kind",
+        "approval",
+        "--ask",
+        "claude-repo",
+        "--as",
+        "alice",
+    ]);
     let tid = posted["id"].as_str().unwrap().to_owned();
 
     // Fresh last_sync: even with a git shim that stalls on `fetch`, hook skips fetch and succeeds.
@@ -257,10 +240,8 @@ fn board_hook_throttles_fresh_last_sync_and_skips_cold_replay_when_budget_is_tig
         ),
     );
     let started = Instant::now();
-    let fresh = sandbox
+    let fresh = cli
         .cmd(["board", "hook", "claude", "--timeout", "1s"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
         .env("PATH", prepend_path(&bin))
         .run();
     fresh.assert_ok();
@@ -268,10 +249,8 @@ fn board_hook_throttles_fresh_last_sync_and_skips_cold_replay_when_budget_is_tig
     assert!(fresh.stdout.contains(&tid), "{:?}", fresh.stdout);
 
     // Warm cache with tight timeout (< 250ms): cache-only read still hits and emits notice.
-    let tight_warm = sandbox
+    let tight_warm = cli
         .cmd(["board", "hook", "claude", "--timeout", "150ms"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
         .env("BEAD_PROJECT", "repo")
         .run();
     tight_warm.assert_ok();
@@ -286,10 +265,8 @@ fn board_hook_throttles_fresh_last_sync_and_skips_cold_replay_when_budget_is_tig
     if cache.exists() {
         std::fs::remove_file(&cache).unwrap();
     }
-    let tight_cold = sandbox
+    let tight_cold = cli
         .cmd(["board", "hook", "claude", "--timeout", "100ms"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
         .env("BEAD_PROJECT", "repo")
         .run();
     tight_cold.assert_ok();
@@ -311,23 +288,20 @@ fn board_hook_enforces_deadline_against_stalled_git_fetch_and_stalled_cat_file()
     let root = sandbox.root().join("hook-stalled-git");
     let work = root.join("repo");
     let home = root.join("home");
+    let cli = BoardCli::new(&sandbox, &work, &home);
     init_git_checkout(&work, "https://example.com/org/repo.git");
     let remote = make_bare_remote(&root, "stalled.git");
     init_board(&sandbox, &work, &home, &remote, "team");
-    let posted = sandbox
-        .cmd([
-            "board",
-            "post",
-            "repo/ops",
-            "Thread before stall",
-            "--ask",
-            "claude-repo",
-            "--as",
-            "alice",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let posted = cli.expect_json([
+        "board",
+        "post",
+        "repo/ops",
+        "Thread before stall",
+        "--ask",
+        "claude-repo",
+        "--as",
+        "alice",
+    ]);
     let tid = posted["id"].as_str().unwrap().to_owned();
     let store_dir = store_dir_for(&home, "team");
     let real_git = shell_quoted(git_on_path());
@@ -345,10 +319,8 @@ fn board_hook_enforces_deadline_against_stalled_git_fetch_and_stalled_cat_file()
             ),
         );
         let started = Instant::now();
-        let run = sandbox
+        let run = cli
             .cmd(["board", "hook", "claude", "--timeout", "1500ms"])
-            .cwd(&work)
-            .env("BEAD_HOME", &home)
             .env("BEAD_PROJECT", "repo")
             .env("PATH", prepend_path(&bin))
             .run();
@@ -372,10 +344,8 @@ fn board_hook_enforces_deadline_against_stalled_git_fetch_and_stalled_cat_file()
         // Immediate follow-up prompt must throttle via hook-pull-attempt without hitting the stall again.
         let hits_before = std::fs::read_to_string(&marker).unwrap().len();
         let follow_started = Instant::now();
-        let follow = sandbox
+        let follow = cli
             .cmd(["board", "hook", "claude", "--timeout", "1500ms"])
-            .cwd(&work)
-            .env("BEAD_HOME", &home)
             .env("BEAD_PROJECT", "repo")
             .env("PATH", prepend_path(&bin))
             .run();

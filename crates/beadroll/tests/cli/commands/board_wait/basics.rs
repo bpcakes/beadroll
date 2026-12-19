@@ -1,7 +1,7 @@
 use beadroll_test_support::{Gate, Json, code, parse_json, path_text};
 
 use super::super::board_fixture::pinned_board;
-use super::{BoardEnv, init_board, join_board};
+use super::{BoardEnv, inbox_wait, init_board, join_board};
 
 fn sync_board(env: &BoardEnv<'_>, alias: &str) {
     env.cmd(["board", "sync", "--board", alias]).expect_json();
@@ -358,19 +358,11 @@ fn board_wait_local_skips_network_and_pull_only_never_pushes_offline_posts() {
     }
 
     let got = env_b
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
+        .cmd(inbox_wait(
             "alpha",
-            "--interval",
-            "50ms",
-            "--timeout",
-            "5s",
-            "--as",
             "bob",
-        ])
+            ["--interval", "50ms", "--timeout", "5s"],
+        ))
         .expect_json();
     assert!(
         event_thread_ids(&got).contains(&remote_tid),
@@ -391,18 +383,7 @@ fn board_wait_local_skips_network_and_pull_only_never_pushes_offline_posts() {
     // Remove remote and verify `--local` reads local-only posts with `stale: false`.
     std::fs::remove_dir_all(&env_a.remote).unwrap();
     let local_got = env_b
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
-            "alpha",
-            "--local",
-            "--timeout",
-            "5s",
-            "--as",
-            "carol",
-        ])
+        .cmd(inbox_wait("alpha", "carol", ["--local", "--timeout", "5s"]))
         .expect_json();
     assert_eq!(local_got["stale"], Json::Bool(false), "{local_got:?}");
     assert!(

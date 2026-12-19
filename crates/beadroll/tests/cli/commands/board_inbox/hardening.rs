@@ -4,7 +4,7 @@ use beadroll_core::board::BoardCaller;
 use beadroll_store::{cursor_file_name, layout};
 use beadroll_test_support::{Json, parse_json};
 
-use super::super::board_fixture::{board_dir, pinned_board};
+use super::super::board_fixture::{BoardCli, board_dir, pinned_board};
 use super::setup_two_boards;
 
 #[test]
@@ -12,44 +12,33 @@ fn board_inbox_supports_explicit_limit_zero_and_one_and_refreshes_last_used_on_e
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-inbox-limits");
     let (work, home) = setup_two_boards(&sandbox, &root);
+    let cli = BoardCli::new(&sandbox, &work, &home);
 
     for i in 1..=3 {
-        sandbox
-            .cmd([
-                "board",
-                "post",
-                "eng",
-                &format!("Msg {i} @georg"),
-                "--board",
-                "alpha",
-                "--as",
-                "orch-a",
-            ])
-            .cwd(&work)
-            .env("BEAD_HOME", &home)
-            .expect_json();
+        cli.expect_json([
+            "board",
+            "post",
+            "eng",
+            &format!("Msg {i} @georg"),
+            "--board",
+            "alpha",
+            "--as",
+            "orch-a",
+        ]);
     }
 
     // `--limit 1` delivers strictly 1 item and marks `has_more: true`.
-    let one = sandbox
-        .cmd([
-            "board", "inbox", "--board", "alpha", "--limit", "1", "--as", "georg",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let one = cli.expect_json([
+        "board", "inbox", "--board", "alpha", "--limit", "1", "--as", "georg",
+    ]);
     assert_eq!(one["delivered"].as_i64(), Some(1), "{one:?}");
     assert_eq!(one["total_unseen"].as_i64(), Some(3));
     assert_eq!(one["has_more"], Json::Bool(true));
 
     // `--limit 0` delivers all remaining items at once.
-    let rest = sandbox
-        .cmd([
-            "board", "inbox", "--board", "alpha", "--limit", "0", "--as", "georg",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let rest = cli.expect_json([
+        "board", "inbox", "--board", "alpha", "--limit", "0", "--as", "georg",
+    ]);
     assert_eq!(rest["delivered"].as_i64(), Some(2), "{rest:?}");
     assert_eq!(rest["has_more"], Json::Bool(false));
 
@@ -67,11 +56,7 @@ fn board_inbox_supports_explicit_limit_zero_and_one_and_refreshes_last_used_on_e
     let backdated = before_text.replace(&before_ms.to_string(), "1700000000000");
     std::fs::write(&cursor_path, backdated).unwrap();
 
-    let empty = sandbox
-        .cmd(["board", "inbox", "--board", "alpha", "--as", "georg"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let empty = cli.expect_json(["board", "inbox", "--board", "alpha", "--as", "georg"]);
     assert_eq!(empty["delivered"].as_i64(), Some(0));
 
     let after: Json = parse_json(&std::fs::read_to_string(&cursor_path).unwrap()).unwrap();
@@ -87,35 +72,28 @@ fn board_inbox_isolates_corrupt_cursor_and_commits_healthy_board_on_partial_comm
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
     let root = sandbox.root().join("board-inbox-isolation");
     let (work, home) = setup_two_boards(&sandbox, &root);
+    let cli = BoardCli::new(&sandbox, &work, &home);
 
-    sandbox
-        .cmd([
-            "board",
-            "post",
-            "eng",
-            "Alpha ping @georg",
-            "--board",
-            "alpha",
-            "--as",
-            "orch-a",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
-    let beta_post = sandbox
-        .cmd([
-            "board",
-            "post",
-            "ops",
-            "Beta ping @georg",
-            "--board",
-            "beta",
-            "--as",
-            "orch-b",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    cli.expect_json([
+        "board",
+        "post",
+        "eng",
+        "Alpha ping @georg",
+        "--board",
+        "alpha",
+        "--as",
+        "orch-a",
+    ]);
+    let beta_post = cli.expect_json([
+        "board",
+        "post",
+        "ops",
+        "Beta ping @georg",
+        "--board",
+        "beta",
+        "--as",
+        "orch-b",
+    ]);
     let beta_tid = beta_post["id"].as_str().unwrap().to_owned();
 
     // 1. Corrupt alpha's cursor file: `--all-boards` warns, reports `skipped`, and delivers beta.
@@ -129,11 +107,7 @@ fn board_inbox_isolates_corrupt_cursor_and_commits_healthy_board_on_partial_comm
     std::fs::create_dir_all(alpha_cursor.parent().unwrap()).unwrap();
     std::fs::write(&alpha_cursor, b"{corrupt json").unwrap();
 
-    let isolated = sandbox
-        .cmd(["board", "inbox", "--all-boards", "--peek", "--as", "georg"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let isolated = cli.expect_json(["board", "inbox", "--all-boards", "--peek", "--as", "georg"]);
     assert_eq!(isolated["delivered"].as_i64(), Some(1), "{isolated:?}");
     assert_eq!(
         isolated["items"][0]["thread_id"].as_str(),
@@ -171,11 +145,7 @@ fn board_inbox_isolates_corrupt_cursor_and_commits_healthy_board_on_partial_comm
     let partial_doc = parse_json(&partial.stdout).unwrap();
     assert_eq!(partial_doc["delivered"].as_i64(), Some(2));
 
-    let beta_after = sandbox
-        .cmd(["board", "inbox", "--board", "beta", "--as", "georg"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let beta_after = cli.expect_json(["board", "inbox", "--board", "beta", "--as", "georg"]);
     assert_eq!(
         beta_after["delivered"].as_i64(),
         Some(0),
@@ -188,49 +158,40 @@ fn board_inbox_skips_commit_on_closed_stdout_and_rejects_conflicting_board_flags
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-inbox-epipe");
     let (work, home) = setup_two_boards(&sandbox, &root);
+    let cli = BoardCli::new(&sandbox, &work, &home);
 
-    sandbox
-        .cmd([
-            "board",
-            "post",
-            "eng",
-            "EPIPE test @georg",
-            "--board",
-            "alpha",
-            "--as",
-            "orch-a",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    cli.expect_json([
+        "board",
+        "post",
+        "eng",
+        "EPIPE test @georg",
+        "--board",
+        "alpha",
+        "--as",
+        "orch-a",
+    ]);
 
     // Mutual exclusion between `--board` and `--all-boards`.
-    sandbox
-        .cmd([
-            "board",
-            "inbox",
-            "--board",
-            "alpha",
-            "--all-boards",
-            "--as",
-            "georg",
-            "--json",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .run()
-        .assert_exit(2)
-        .assert_error_code("USAGE");
+    cli.run([
+        "board",
+        "inbox",
+        "--board",
+        "alpha",
+        "--all-boards",
+        "--as",
+        "georg",
+        "--json",
+    ])
+    .assert_exit(2)
+    .assert_error_code("USAGE");
 
     // Broken stdout pipe (`EPIPE`) returns exit 0 and does NOT advance the cursor.
     let (pipe_read, pipe_write) = std::io::pipe().unwrap();
     drop(pipe_read);
-    let mut cmd = sandbox
+    let mut cmd = cli
         .cmd([
             "board", "inbox", "--board", "alpha", "--as", "georg", "--json",
         ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
         .command();
     cmd.stdout(pipe_write).stderr(Stdio::piped());
     let out = cmd.output().unwrap();
@@ -240,11 +201,7 @@ fn board_inbox_skips_commit_on_closed_stdout_and_rejects_conflicting_board_flags
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let still_unread = sandbox
-        .cmd(["board", "inbox", "--board", "alpha", "--as", "georg"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let still_unread = cli.expect_json(["board", "inbox", "--board", "alpha", "--as", "georg"]);
     assert_eq!(
         still_unread["delivered"].as_i64(),
         Some(1),

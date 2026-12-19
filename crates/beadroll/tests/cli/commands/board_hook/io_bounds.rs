@@ -11,7 +11,7 @@ use beadroll_test_support::{Sandbox, exited_within};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::{Errno, dup, write};
 
-use super::super::board_fixture::ReapOnDrop;
+use super::super::board_fixture::{BoardCli, ReapOnDrop};
 use super::{init_board, init_git_checkout, make_bare_remote, store_dir_for};
 use crate::commands::fixtures::make_pty_pair;
 
@@ -328,9 +328,10 @@ fn board_hook_bounds_open_partial_and_oversized_stdin_pipes() {
 fn board_hook_parses_open_pipe_session_id_json_without_writing_cursors() {
     let sandbox = crate::sandbox();
     let (work, home, _) = setup_hook_board(&sandbox, "hook-session-id");
+    let cli = BoardCli::new(&sandbox, &work, &home);
     let store_dir = store_dir_for(&home, "team");
 
-    let own_post = sandbox
+    let own_post = cli
         .cmd([
             "board",
             "post",
@@ -341,18 +342,13 @@ fn board_hook_parses_open_pipe_session_id_json_without_writing_cursors() {
             "--ask",
             "claude-repo",
         ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
         .env("BEAD_PROJECT", "repo")
         .env("BEAD_AGENT", "claude")
         .env("BEAD_THREAD", "sess-one")
         .expect_json();
     let own_tid = own_post["id"].as_str().unwrap().to_owned();
 
-    sandbox
-        .cmd(["board", "inbox"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
+    cli.cmd(["board", "inbox"])
         .env("BEAD_PROJECT", "repo")
         .env("BEAD_AGENT", "claude")
         .env("BEAD_THREAD", "sess-one")

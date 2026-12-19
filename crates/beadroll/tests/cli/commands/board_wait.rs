@@ -114,6 +114,36 @@ impl BoardEnv<'_> {
     }
 }
 
+fn inbox_wait<'a>(
+    alias: &'a str,
+    caller: &'a str,
+    options: impl IntoIterator<Item = &'a str>,
+) -> impl Iterator<Item = &'a str> {
+    ["board", "wait", "--inbox", "--board", alias]
+        .into_iter()
+        .chain(options)
+        .chain(["--as", caller])
+}
+
+fn local_cursor_wait<'a>(
+    alias: &'a str,
+    caller: &'a str,
+    cursor: &'a Path,
+    timeout: &'a str,
+) -> impl Iterator<Item = &'a str> {
+    inbox_wait(
+        alias,
+        caller,
+        [
+            "--local",
+            "--cursor-file",
+            path_text(cursor),
+            "--timeout",
+            timeout,
+        ],
+    )
+}
+
 fn read_one_line_unbuffered(stdout: &mut ChildStdout) -> String {
     let mut bytes = Vec::new();
     let mut byte = [0u8; 1];

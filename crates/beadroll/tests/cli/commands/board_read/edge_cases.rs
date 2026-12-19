@@ -1,7 +1,7 @@
 use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_test_support::{Json, git, path_text};
 
-use super::super::board_fixture::pinned_board;
+use super::super::board_fixture::{BoardCli, pinned_board};
 use super::{make_bare_remote, make_ps_stub, prepend_path, run_human_cmd};
 
 #[test]
@@ -69,52 +69,33 @@ fn board_read_annotates_stale_not_found_and_validates_limit_and_kind() {
     let root = sandbox.root().join("board-read-edges");
     let work = root.join("work");
     let home = root.join("home");
+    let cli = BoardCli::new(&sandbox, &work, &home);
     std::fs::create_dir_all(&work).unwrap();
     let remote = make_bare_remote(&root, "read-edges.git");
     let remote_str = path_text(&remote);
 
-    sandbox
-        .cmd(["board", "init", "--remote", remote_str, "--alias", "team"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    cli.expect_json(["board", "init", "--remote", remote_str, "--alias", "team"]);
 
     // Negative and overflowing `--limit` produce distinct VALIDATION errors; empty `--kind` fails.
-    let neg = sandbox
-        .cmd(["board", "read", "--local", "--limit", "-1", "--json"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .run();
+    let neg = cli.run(["board", "read", "--local", "--limit", "-1", "--json"]);
     neg.assert_exit(1).assert_error_code("VALIDATION");
     assert!(neg.stderr.contains("negative"), "{}", neg.stderr);
 
-    let big = sandbox
-        .cmd([
-            "board",
-            "read",
-            "--local",
-            "--limit",
-            "9223372036854775808000",
-            "--json",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .run();
+    let big = cli.run([
+        "board",
+        "read",
+        "--local",
+        "--limit",
+        "9223372036854775808000",
+        "--json",
+    ]);
     big.assert_exit(1).assert_error_code("VALIDATION");
     assert!(big.stderr.contains("too large"), "{}", big.stderr);
 
-    sandbox
-        .cmd(["board", "read", "--local", "--kind", "", "--json"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .run()
+    cli.run(["board", "read", "--local", "--kind", "", "--json"])
         .assert_exit(1)
         .assert_error_code("VALIDATION");
-    sandbox
-        .cmd(["board", "read", "--local", "--kind", "fyi,", "--json"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .run()
+    cli.run(["board", "read", "--local", "--kind", "fyi,", "--json"])
         .assert_exit(1)
         .assert_error_code("VALIDATION");
 

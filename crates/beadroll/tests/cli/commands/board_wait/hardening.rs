@@ -4,7 +4,8 @@ use beadroll_test_support::{Json, git, parse_json, path_text, shell_quoted, wait
 use rustix::process::Signal;
 
 use super::{
-    StreamChild, fake_git_exec_dir, init_board, join_board, pid_alive, wait_pid_log_nonempty,
+    StreamChild, fake_git_exec_dir, inbox_wait, init_board, join_board, pid_alive,
+    wait_pid_log_nonempty,
 };
 
 #[test]
@@ -89,22 +90,21 @@ fn board_wait_aborts_with_not_joined_when_store_is_forgotten_during_poll() {
     env.post_msg("alpha", "eng", "ready @georg", "alice");
 
     let cmd = env
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
-            "alpha",
-            "--local",
-            "--stream",
-            "--interval",
-            "50ms",
-            "--timeout",
-            "10s",
-            "--as",
-            "georg",
-            "--json",
-        ])
+        .cmd(
+            inbox_wait(
+                "alpha",
+                "georg",
+                [
+                    "--local",
+                    "--stream",
+                    "--interval",
+                    "50ms",
+                    "--timeout",
+                    "10s",
+                ],
+            )
+            .chain(["--json"]),
+        )
         .command();
     let child = StreamChild::spawn(cmd);
 
@@ -189,19 +189,11 @@ fn board_wait_sync_throttle_skips_fresh_pulls_and_ignores_future_last_sync() {
 
     // Fresh `last_sync` within `--interval 10m` must throttle the remote pull -> 0 fetches.
     let fresh = env
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
+        .cmd(inbox_wait(
             "alpha",
-            "--interval",
-            "10m",
-            "--timeout",
-            "5s",
-            "--as",
             "georg",
-        ])
+            ["--interval", "10m", "--timeout", "5s"],
+        ))
         .env("GIT_EXEC_PATH", &fake_exec)
         .expect_json();
     assert_eq!(fresh["stale"], Json::Bool(false), "{fresh:?}");
@@ -223,19 +215,11 @@ fn board_wait_sync_throttle_skips_fresh_pulls_and_ignores_future_last_sync() {
     std::fs::write(&meta_path, future_text).unwrap();
 
     let backward = env
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
+        .cmd(inbox_wait(
             "alpha",
-            "--interval",
-            "10m",
-            "--timeout",
-            "5s",
-            "--as",
             "georg",
-        ])
+            ["--interval", "10m", "--timeout", "5s"],
+        ))
         .env("GIT_EXEC_PATH", &fake_exec)
         .expect_json();
     assert_eq!(backward["stale"], Json::Bool(false), "{backward:?}");

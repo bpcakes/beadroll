@@ -5,7 +5,7 @@ use beadroll_test_support::{Gate, code, path_text};
 use rustix::process::Signal;
 
 use super::super::board_fixture::pinned_board;
-use super::{StreamChild, init_board, interrupt_after_first_line};
+use super::{StreamChild, inbox_wait, init_board, interrupt_after_first_line, local_cursor_wait};
 
 fn channel_args<'a>(cursor_path: &'a Path, extra: &[&'a str]) -> Vec<&'a str> {
     let mut args = vec![
@@ -88,61 +88,31 @@ fn board_wait_cursor_file_delayed_same_board_writer_never_rolls_back_newer_progr
         &machine,
         &env.work,
         &env.home,
-        [
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
-            "alpha",
-            "--local",
-            "--cursor-file",
-            path_text(&cursor_path),
-            "--timeout",
-            "10s",
-            "--as",
-            "georg",
-            "--json",
-        ],
+        local_cursor_wait("alpha", "georg", &cursor_path, "10s").chain(["--json"]),
     );
     let (out_a, ()) = gate.run_at("wait.cursor.before-persist", cmd, || {
         // Post descendant H2 and let Writer B deliver & persist BOTH H1 and H2 first.
         env.reply_msg("alpha", &tid, "h2 descendant @georg", "alice");
         let batch_b = env
-            .cmd([
-                "board",
-                "wait",
-                "--inbox",
-                "--board",
-                "alpha",
-                "--local",
-                "--cursor-file",
-                path_text(&cursor_path),
-                "--timeout",
-                "5s",
-                "--as",
-                "georg",
-            ])
+            .cmd(local_cursor_wait("alpha", "georg", &cursor_path, "5s"))
             .expect_json();
         assert_eq!(batch_b["count"].as_i64(), Some(2), "{batch_b:?}");
     });
     out_a.assert_ok();
     let after = env
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
+        .cmd(inbox_wait(
             "alpha",
-            "--local",
-            "--cursor-file",
-            path_text(&cursor_path),
-            "--interval",
-            "50ms",
-            "--timeout",
-            "1s",
-            "--as",
             "georg",
-        ])
+            [
+                "--local",
+                "--cursor-file",
+                path_text(&cursor_path),
+                "--interval",
+                "50ms",
+                "--timeout",
+                "1s",
+            ],
+        ))
         .run_json();
     assert_eq!(
         code(&after),
@@ -162,41 +132,15 @@ fn board_wait_cursor_file_persists_owned_replies_across_restart_for_retraction()
     let tid = opened["id"].as_str().unwrap().to_owned();
 
     // Run 1 delivers alice's post and tracks the thread.
-    env.cmd([
-        "board",
-        "wait",
-        "--inbox",
-        "--board",
-        "alpha",
-        "--local",
-        "--cursor-file",
-        path_text(&cursor_path),
-        "--timeout",
-        "5s",
-        "--as",
-        "georg",
-    ])
-    .expect_json();
+    env.cmd(local_cursor_wait("alpha", "georg", &cursor_path, "5s"))
+        .expect_json();
 
     // Caller posts own reply (silent in inbox) and alice posts a follow-up; run 2 observes both.
     let own = env.reply_msg("alpha", &tid, "my answer", "georg");
     let own_id = own["id"].as_str().unwrap().to_owned();
     env.reply_msg("alpha", &tid, "thanks", "alice");
-    env.cmd([
-        "board",
-        "wait",
-        "--inbox",
-        "--board",
-        "alpha",
-        "--local",
-        "--cursor-file",
-        path_text(&cursor_path),
-        "--timeout",
-        "5s",
-        "--as",
-        "georg",
-    ])
-    .expect_json();
+    env.cmd(local_cursor_wait("alpha", "georg", &cursor_path, "5s"))
+        .expect_json();
 
     // After restart, retracting the caller's own reply must emit `retract` in `--stream`.
     env.cmd([
@@ -204,23 +148,20 @@ fn board_wait_cursor_file_persists_owned_replies_across_restart_for_retraction()
     ])
     .expect_json();
     let cmd = env
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
+        .cmd(inbox_wait(
             "alpha",
-            "--local",
-            "--stream",
-            "--cursor-file",
-            path_text(&cursor_path),
-            "--interval",
-            "50ms",
-            "--timeout",
-            "5s",
-            "--as",
             "georg",
-        ])
+            [
+                "--local",
+                "--stream",
+                "--cursor-file",
+                path_text(&cursor_path),
+                "--interval",
+                "50ms",
+                "--timeout",
+                "5s",
+            ],
+        ))
         .command();
     let child = StreamChild::spawn(cmd);
     let ev = child.next_json(Duration::from_secs(5));

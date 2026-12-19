@@ -7,6 +7,7 @@ use beadroll_test_support::{
     Json, Sandbox, executable, git, json_find, path_text, prepend_path, shell_quoted,
 };
 
+use super::super::board_fixture::BoardCli;
 use super::{append_local_thread_at, board_settings, make_bare_remote, make_ps_stub};
 
 fn setup_doctor_fixture(
@@ -94,11 +95,10 @@ fn board_doctor_checks_future_stamps_artifacts_ssh_g_and_scrubs_checkout_credent
     let root = sandbox.root().join("board-doctor");
     let (checkout, home, ssh_log, path_env) =
         setup_doctor_fixture(&sandbox, &root, "git@board.example.test:org/board.git");
+    let cli = BoardCli::new(&sandbox, &checkout, &home);
 
-    let run = sandbox
+    let run = cli
         .cmd(["board", "doctor", "--board", "ops", "--json"])
-        .cwd(&checkout)
-        .env("BEAD_HOME", &home)
         .env("PATH", &path_env)
         .run();
     run.assert_ok();
@@ -147,10 +147,8 @@ fn board_doctor_checks_future_stamps_artifacts_ssh_g_and_scrubs_checkout_credent
         Some(1)
     );
 
-    let human = sandbox
+    let human = cli
         .cmd(["board", "doctor", "--board", "ops"])
-        .cwd(&checkout)
-        .env("BEAD_HOME", &home)
         .env("PATH", &path_env)
         .run();
     human.assert_ok();
@@ -170,6 +168,7 @@ fn board_doctor_handles_ipv6_scp_includeif_and_flooding_ssh_probe() {
     let root = sandbox.root().join("board-doctor-edge");
     let checkout = root.join("work-repo");
     let home = root.join("home");
+    let cli = BoardCli::new(&sandbox, &checkout, &home);
     std::fs::create_dir_all(&checkout).unwrap();
     git(["init", "-b", "main"], Some(&checkout));
 
@@ -189,11 +188,7 @@ fn board_doctor_handles_ipv6_scp_includeif_and_flooding_ssh_probe() {
 
     let remote = make_bare_remote(&root, "ipv6-board.git", ObjectFormat::Sha1);
     let remote_text = path_text(&remote);
-    let init = sandbox
-        .cmd(["board", "init", "--remote", remote_text, "--alias", "v6"])
-        .cwd(&checkout)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let init = cli.expect_json(["board", "init", "--remote", remote_text, "--alias", "v6"]);
     let dir_name = init["dir"].as_str().unwrap().to_owned();
 
     // Rewrite binding endpoint to bracketed IPv6 SCP.
@@ -216,10 +211,8 @@ fn board_doctor_handles_ipv6_scp_includeif_and_flooding_ssh_probe() {
     executable(stub_bin.join("ssh"), script);
     let path_env = prepend_path(&stub_bin);
 
-    let doc = sandbox
+    let doc = cli
         .cmd(["board", "doctor", "--board", "v6"])
-        .cwd(&checkout)
-        .env("BEAD_HOME", &home)
         .env("PATH", &path_env)
         .env("GIT_CONFIG_GLOBAL", &global_cfg)
         .expect_json();

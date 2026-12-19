@@ -9,7 +9,7 @@ use rustix::process::Signal;
 use super::regressions_monotonic::{
     alice_actor, append_raw_events, fixed_event_id, wait_before_persist, wait_thread_cursor,
 };
-use super::{BoardEnv, StreamChild, init_board};
+use super::{BoardEnv, StreamChild, inbox_wait, init_board};
 
 fn retract_event(
     id: EventId,
@@ -112,23 +112,20 @@ fn board_wait_unread_previously_restored_reply_still_emits_later_retract_after_r
     );
 
     let stream_cmd = env
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
+        .cmd(inbox_wait(
             "alpha",
-            "--local",
-            "--stream",
-            "--cursor-file",
-            path_text(&inbox_cursor),
-            "--interval",
-            "50ms",
-            "--timeout",
-            "15s",
-            "--as",
             "georg",
-        ])
+            [
+                "--local",
+                "--stream",
+                "--cursor-file",
+                path_text(&inbox_cursor),
+                "--interval",
+                "50ms",
+                "--timeout",
+                "15s",
+            ],
+        ))
         .command();
     let child = StreamChild::spawn(stream_cmd);
     let ev = child.next_json(Duration::from_secs(10));

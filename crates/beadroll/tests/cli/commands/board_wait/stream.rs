@@ -5,7 +5,7 @@ use beadroll_store::{cursor_file_name, layout};
 use beadroll_test_support::Json;
 use rustix::process::Signal;
 
-use super::{BoardEnv, StreamChild, init_board, join_board};
+use super::{BoardEnv, StreamChild, inbox_wait, init_board, join_board};
 
 const STREAM_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -164,20 +164,11 @@ fn board_wait_stream_emits_ndjson_and_all_six_invalidation_event_types() {
 
     // Start streaming WITHOUT `--json` to verify `--stream` always writes compact NDJSON.
     let cmd = dev1
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
+        .cmd(inbox_wait(
             "alpha",
-            "--stream",
-            "--interval",
-            "50ms",
-            "--timeout",
-            "120s",
-            "--as",
             "georg",
-        ])
+            ["--stream", "--interval", "50ms", "--timeout", "120s"],
+        ))
         .command();
     let child = StreamChild::spawn(cmd);
 
@@ -230,18 +221,7 @@ fn board_wait_inbox_never_mutates_shared_board_cursors() {
     env.post_msg("alpha", "eng", "first @georg", "alice");
 
     let batch = env
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
-            "alpha",
-            "--local",
-            "--timeout",
-            "5s",
-            "--as",
-            "georg",
-        ])
+        .cmd(inbox_wait("alpha", "georg", ["--local", "--timeout", "5s"]))
         .expect_json();
     assert_eq!(batch["count"].as_i64(), Some(1), "{batch:?}");
     assert!(
@@ -256,21 +236,18 @@ fn board_wait_inbox_never_mutates_shared_board_cursors() {
     env.post_msg("alpha", "eng", "second @georg", "alice");
 
     let cmd = env
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
+        .cmd(inbox_wait(
             "alpha",
-            "--local",
-            "--stream",
-            "--interval",
-            "50ms",
-            "--timeout",
-            "30s",
-            "--as",
             "georg",
-        ])
+            [
+                "--local",
+                "--stream",
+                "--interval",
+                "50ms",
+                "--timeout",
+                "30s",
+            ],
+        ))
         .command();
     let child = StreamChild::spawn(cmd);
     let ev = child.next_json(STREAM_TIMEOUT);

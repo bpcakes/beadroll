@@ -13,8 +13,8 @@ use rustix::process::{Pid, Signal, kill_process};
 
 use super::super::board_fixture::pinned_board;
 use super::{
-    BoardEnv, fake_git_exec_dir, init_board, pid_alive, read_one_line_unbuffered, spawn_raw_stream,
-    wait_pid_log_nonempty,
+    BoardEnv, fake_git_exec_dir, inbox_wait, init_board, local_cursor_wait, pid_alive,
+    read_one_line_unbuffered, spawn_raw_stream, wait_pid_log_nonempty,
 };
 
 fn populate_large_backlog(env: &BoardEnv<'_>, count: usize, size: usize) {
@@ -35,21 +35,18 @@ fn board_wait_stream_stalled_reader_exits_130_on_sigint_and_sigterm() {
 
     for sig in [Signal::INT, Signal::TERM] {
         let cmd = env
-            .cmd([
-                "board",
-                "wait",
-                "--inbox",
-                "--board",
+            .cmd(inbox_wait(
                 "alpha",
-                "--local",
-                "--stream",
-                "--timeout",
-                "inf",
-                "--interval",
-                "50ms",
-                "--as",
                 "georg",
-            ])
+                [
+                    "--local",
+                    "--stream",
+                    "--timeout",
+                    "inf",
+                    "--interval",
+                    "50ms",
+                ],
+            ))
             .command();
         let (mut child, mut stdout, err_rx) = spawn_raw_stream(cmd);
 
@@ -88,22 +85,21 @@ fn board_wait_stream_stalled_reader_exits_1_with_timeout_code_on_finite_timeout(
     populate_large_backlog(&env, 8, 50_000);
 
     let cmd = env
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
-            "alpha",
-            "--local",
-            "--stream",
-            "--timeout",
-            "1500ms",
-            "--interval",
-            "50ms",
-            "--as",
-            "georg",
-            "--json",
-        ])
+        .cmd(
+            inbox_wait(
+                "alpha",
+                "georg",
+                [
+                    "--local",
+                    "--stream",
+                    "--timeout",
+                    "1500ms",
+                    "--interval",
+                    "50ms",
+                ],
+            )
+            .chain(["--json"]),
+        )
         .command();
     let (mut child, mut stdout, err_rx) = spawn_raw_stream(cmd);
 
@@ -135,23 +131,20 @@ fn board_wait_epipe_exits_zero_without_advancing_cursor_file_past_unflushed_even
     let cursor_path = root.join("wait-cursor.json");
 
     let cmd = env
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
+        .cmd(inbox_wait(
             "alpha",
-            "--local",
-            "--stream",
-            "--cursor-file",
-            path_text(&cursor_path),
-            "--timeout",
-            "10s",
-            "--interval",
-            "50ms",
-            "--as",
             "georg",
-        ])
+            [
+                "--local",
+                "--stream",
+                "--cursor-file",
+                path_text(&cursor_path),
+                "--timeout",
+                "10s",
+                "--interval",
+                "50ms",
+            ],
+        ))
         .command();
     let (mut child, mut stdout, err_rx) = spawn_raw_stream(cmd);
 
@@ -177,20 +170,7 @@ fn board_wait_epipe_exits_zero_without_advancing_cursor_file_past_unflushed_even
         "flushed first item must persist cursor"
     );
     let rest = env
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
-            "alpha",
-            "--local",
-            "--cursor-file",
-            path_text(&cursor_path),
-            "--timeout",
-            "5s",
-            "--as",
-            "georg",
-        ])
+        .cmd(local_cursor_wait("alpha", "georg", &cursor_path, "5s"))
         .expect_json();
     let prefixes: Vec<String> = rest["events"]
         .as_array()
@@ -242,20 +222,11 @@ fn board_wait_sigint_and_sigterm_reap_detached_git_fetch_process_group_and_exit_
         }
 
         let cmd = env
-            .cmd([
-                "board",
-                "wait",
-                "--inbox",
-                "--board",
+            .cmd(inbox_wait(
                 "alpha",
-                "--stream",
-                "--timeout",
-                "inf",
-                "--interval",
-                "100ms",
-                "--as",
                 "georg",
-            ])
+                ["--stream", "--timeout", "inf", "--interval", "100ms"],
+            ))
             .env("GIT_EXEC_PATH", &fake_exec)
             .command();
         let (mut child, _stdout, err_rx) = spawn_raw_stream(cmd);
@@ -304,20 +275,7 @@ fn board_wait_cursor_file_honors_sigint_during_sibling_lock_wait_and_inode_home_
     let home_upper = Path::new(&env.home.to_string_lossy().to_uppercase()).join("case-cursor.json");
     if std::fs::metadata(home_upper.parent().unwrap()).is_ok() {
         let rejected = env
-            .cmd([
-                "board",
-                "wait",
-                "--inbox",
-                "--board",
-                "alpha",
-                "--local",
-                "--cursor-file",
-                path_text(&home_upper),
-                "--timeout",
-                "1s",
-                "--as",
-                "georg",
-            ])
+            .cmd(local_cursor_wait("alpha", "georg", &home_upper, "1s"))
             .run_json();
         assert_eq!(
             code(&rejected),
@@ -333,21 +291,18 @@ fn board_wait_cursor_file_honors_sigint_during_sibling_lock_wait_and_inode_home_
         &machine,
         &env.work,
         &env.home,
-        [
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
+        inbox_wait(
             "alpha",
-            "--local",
-            "--stream",
-            "--cursor-file",
-            path_text(&cursor_path),
-            "--timeout",
-            "30s",
-            "--as",
             "georg",
-        ],
+            [
+                "--local",
+                "--stream",
+                "--cursor-file",
+                path_text(&cursor_path),
+                "--timeout",
+                "30s",
+            ],
+        ),
     )
     .failpoints(&gate.at("wait.cursor.before-persist"))
     .command();

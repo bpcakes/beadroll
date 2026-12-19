@@ -11,7 +11,9 @@ use beadroll_git::Deadline;
 use beadroll_store::{BoardStore, append_board_events_locked, uuid7_at_millis};
 use beadroll_test_support::{Json, Sandbox, json_find, path_text, prepend_path};
 
-use super::board_fixture::{detached_settings, make_bare_remote, make_ps_stub, remote_ref_oid};
+use super::board_fixture::{
+    BoardCli, detached_settings, make_bare_remote, make_ps_stub, remote_ref_oid,
+};
 
 fn append_events(home: &Path, cwd: &Path, alias: &str, events: &[BoardEvent]) {
     let settings = detached_settings(home, cwd);
@@ -51,6 +53,7 @@ fn board_prime_emits_zero_journal_or_remote_text_and_pull_only_leaves_remote_unc
     let root = sandbox.root().join("board-prime-isolation");
     let work = root.join("work");
     let home = root.join("home");
+    let cli = BoardCli::new(&sandbox, &work, &home);
     std::fs::create_dir_all(&work).unwrap();
     let path_env = prepend_path(&make_ps_stub(&root));
 
@@ -63,13 +66,9 @@ fn board_prime_emits_zero_journal_or_remote_text_and_pull_only_leaves_remote_unc
     let remote = make_bare_remote(&root, &format!("{}.git", sentinels[0]));
     let remote_str = path_text(&remote);
 
-    let init = sandbox
-        .cmd([
-            "board", "init", "--remote", remote_str, "--alias", "team", "--handle", "georg",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let init = cli.expect_json([
+        "board", "init", "--remote", remote_str, "--alias", "team", "--handle", "georg",
+    ]);
     let replica = ReplicaId::parse(init["replica"].as_str().unwrap()).unwrap();
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -131,16 +130,8 @@ fn board_prime_emits_zero_journal_or_remote_text_and_pull_only_leaves_remote_unc
     assert_eq!(doc["counts"]["unread"].as_i64(), Some(1));
     assert_eq!(doc["counts"]["open_threads"].as_i64(), Some(1));
 
-    sandbox
-        .cmd(["board", "channels"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
-    sandbox
-        .cmd(["board", "read"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    cli.expect_json(["board", "channels"]);
+    cli.expect_json(["board", "read"]);
     assert_eq!(remote_ref_oid(&remote), tip_before);
 }
 
@@ -248,11 +239,8 @@ fn seed_read_fixture(home: &Path, work: &Path, replica: ReplicaId) -> (String, E
 }
 
 fn assert_channels_and_disambiguation(sandbox: &Sandbox, work: &Path, home: &Path, t1_short: &str) {
-    let active_ch = sandbox
-        .cmd(["board", "channels", "--local"])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json();
+    let cli = BoardCli::new(sandbox, work, home);
+    let active_ch = cli.expect_json(["board", "channels", "--local"]);
     let names: Vec<&str> = active_ch["channels"]
         .as_array()
         .unwrap()
@@ -262,11 +250,7 @@ fn assert_channels_and_disambiguation(sandbox: &Sandbox, work: &Path, home: &Pat
     assert!(names.contains(&"alpha/decisions") && names.contains(&t1_short));
     assert!(!names.contains(&"resolved-only") && !names.contains(&"retracted-only"));
 
-    let all_ch = sandbox
-        .cmd(["board", "channels", "--all", "--local"])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json();
+    let all_ch = cli.expect_json(["board", "channels", "--all", "--local"]);
     assert_eq!(
         json_find(&all_ch["channels"], "channel", "retracted-only")["retracted"].as_i64(),
         Some(1)
@@ -276,27 +260,15 @@ fn assert_channels_and_disambiguation(sandbox: &Sandbox, work: &Path, home: &Pat
         Some(1)
     );
 
-    sandbox
-        .cmd(["board", "read", t1_short, "--local", "--json"])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .run()
+    cli.run(["board", "read", t1_short, "--local", "--json"])
         .assert_exit(1)
         .assert_error_code("AMBIGUOUS_TARGET");
 
-    let by_ch = sandbox
-        .cmd(["board", "read", "--channel", t1_short, "--local"])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json();
+    let by_ch = cli.expect_json(["board", "read", "--channel", t1_short, "--local"]);
     assert_eq!(by_ch["mode"].as_str(), Some("list"));
     assert_eq!(by_ch["total"].as_i64(), Some(1));
 
-    let by_thread = sandbox
-        .cmd(["board", "read", "--thread", t1_short, "--local"])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .run();
+    let by_thread = cli.run(["board", "read", "--thread", t1_short, "--local"]);
     by_thread.assert_ok();
     assert!(
         by_thread.stdout.contains("line1\tindented\n    line2"),
@@ -320,59 +292,36 @@ fn board_channels_and_read_handle_disambiguation_retraction_and_multiline_saniti
     let root = sandbox.root().join("board-read");
     let work = root.join("work");
     let home = root.join("home");
+    let cli = BoardCli::new(&sandbox, &work, &home);
     std::fs::create_dir_all(&work).unwrap();
     let remote = make_bare_remote(&root, "read-board.git");
     let remote_str = path_text(&remote);
 
-    let init = sandbox
-        .cmd(["board", "init", "--remote", remote_str, "--alias", "team"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let init = cli.expect_json(["board", "init", "--remote", remote_str, "--alias", "team"]);
     let replica = ReplicaId::parse(init["replica"].as_str().unwrap()).unwrap();
     let (t1_short, t2_retracted) = seed_read_fixture(&home, &work, replica);
 
     assert_channels_and_disambiguation(&sandbox, &work, &home, &t1_short);
 
-    sandbox
-        .cmd(["board", "read", "msg-zzzzzzz", "--local", "--json"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .run()
+    cli.run(["board", "read", "msg-zzzzzzz", "--local", "--json"])
         .assert_exit(1)
         .assert_error_code("THREAD_NOT_FOUND");
-    sandbox
-        .cmd(["board", "read", "#bad", "--local", "--json"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .run()
+    cli.run(["board", "read", "#bad", "--local", "--json"])
         .assert_exit(1)
         .assert_error_code("INVALID_CHANNEL");
 
-    let default_list = sandbox
-        .cmd(["board", "read", "--local"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let default_list = cli.expect_json(["board", "read", "--local"]);
     assert_eq!(default_list["total"].as_i64(), Some(2));
     assert!(!format!("{default_list:?}").contains("DO_NOT_SHOW_RETRACTED_BODY"));
 
-    let all_list = sandbox
-        .cmd(["board", "read", "--all", "--local"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let all_list = cli.expect_json(["board", "read", "--all", "--local"]);
     assert_eq!(all_list["total"].as_i64(), Some(4));
     let t2_uid = t2_retracted.to_string();
     let t2_row = json_find(&all_list["threads"], "uid", &t2_uid);
     assert_eq!(t2_row["root_retracted"], Json::Bool(true));
     assert_eq!(t2_row["body"], Json::Null);
 
-    let retracted_human = sandbox
-        .cmd(["board", "read", t2_uid.as_str(), "--local"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .run();
+    let retracted_human = cli.run(["board", "read", t2_uid.as_str(), "--local"]);
     retracted_human.assert_ok();
     assert!(
         retracted_human.stdout.contains("[retracted by alice"),
@@ -385,11 +334,7 @@ fn board_channels_and_read_handle_disambiguation_retraction_and_multiline_saniti
             .contains("DO_NOT_SHOW_RETRACTED_BODY")
     );
 
-    let blockers = sandbox
-        .cmd(["board", "read", "--kind", "blocker", "--local"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let blockers = cli.expect_json(["board", "read", "--kind", "blocker", "--local"]);
     assert_eq!(blockers["total"].as_i64(), Some(1));
     assert_eq!(blockers["threads"][0]["kind"].as_str(), Some("blocker"));
 }

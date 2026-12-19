@@ -9,7 +9,7 @@ use beadroll_core::json::Value;
 use beadroll_store::{BoardRegistry, layout};
 use beadroll_test_support::{Json, Sandbox, git, path_text};
 
-use super::board_fixture::{detached_settings, make_bare_remote};
+use super::board_fixture::{BoardCli, detached_settings, make_bare_remote};
 
 pub(super) fn init_board(
     sandbox: &Sandbox,
@@ -85,6 +85,7 @@ fn board_hook_help_passes_through_while_invalid_args_and_config_exit_zero_silent
     let root = sandbox.root().join("hook-cli-contract");
     let work = root.join("work");
     let state = root.join("state");
+    let cli = BoardCli::new(&sandbox, &work, &state);
     std::fs::create_dir_all(&work).unwrap();
 
     for argv in [
@@ -95,7 +96,7 @@ fn board_hook_help_passes_through_while_invalid_args_and_config_exit_zero_silent
         &["board", "--color=never", "hook", "--help"],
         &["board", "hook", "claude", "--help"],
     ] {
-        let run = sandbox.cmd(argv).cwd(&work).env("BEAD_HOME", &state).run();
+        let run = cli.run(argv);
         run.assert_ok();
         assert!(
             run.stdout.contains("Usage: bead board hook"),
@@ -105,11 +106,7 @@ fn board_hook_help_passes_through_while_invalid_args_and_config_exit_zero_silent
         assert!(run.stderr.is_empty(), "{argv:?}: {}", run.stderr);
     }
 
-    let json_help = sandbox
-        .cmd(["--json", "board", "hook", "--help"])
-        .cwd(&work)
-        .env("BEAD_HOME", &state)
-        .expect_json();
+    let json_help = cli.expect_json(["--json", "board", "hook", "--help"]);
     assert!(
         json_help["help"]
             .as_str()
@@ -133,11 +130,7 @@ fn board_hook_help_passes_through_while_invalid_args_and_config_exit_zero_silent
         &["board", "hook", "--", "--help"],
         &["board", "hook", "claude", "--board", "missing"],
     ] {
-        let run = sandbox
-            .cmd(bad_argv)
-            .cwd(&work)
-            .env("BEAD_HOME", &state)
-            .run();
+        let run = cli.run(bad_argv);
         assert_eq!(run.returncode(), 0, "{bad_argv:?}: {run:?}");
         assert!(run.stdout.is_empty(), "{bad_argv:?}: {:?}", run.stdout);
         assert!(run.stderr.is_empty(), "{bad_argv:?}: {:?}", run.stderr);
@@ -151,10 +144,8 @@ fn board_hook_help_passes_through_while_invalid_args_and_config_exit_zero_silent
     assert_eq!(bad_home.returncode(), 0, "{bad_home:?}");
     assert!(bad_home.stdout.is_empty() && bad_home.stderr.is_empty());
 
-    let human_env = sandbox
+    let human_env = cli
         .cmd(["board", "hook", "claude"])
-        .cwd(&work)
-        .env("BEAD_HOME", &state)
         .env("BEAD_AGENT", "human")
         .run();
     assert_eq!(human_env.returncode(), 0, "{human_env:?}");
@@ -167,50 +158,35 @@ fn board_hook_hides_retracted_root_threads_and_their_replies() {
     let root = sandbox.root().join("hook-retracted-root");
     let work = root.join("alpha-project");
     let home = root.join("home");
+    let cli = BoardCli::new(&sandbox, &work, &home);
     init_git_checkout(&work, "https://example.com/org/alpha.git");
     let remote = make_bare_remote(&root, "retracted.git");
     init_board(&sandbox, &work, &home, &remote, "company");
 
-    let retracted = sandbox
-        .cmd([
-            "board",
-            "post",
-            "retracted-chan",
-            "RETRACTED_ROOT_SECRET_BODY_4411",
-            "--kind",
-            "blocker",
-            "--ask",
-            "claude-alpha",
-            "--as",
-            "alice",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let retracted = cli.expect_json([
+        "board",
+        "post",
+        "retracted-chan",
+        "RETRACTED_ROOT_SECRET_BODY_4411",
+        "--kind",
+        "blocker",
+        "--ask",
+        "claude-alpha",
+        "--as",
+        "alice",
+    ]);
     let retracted_tid = retracted["id"].as_str().unwrap().to_owned();
-    sandbox
-        .cmd([
-            "board",
-            "reply",
-            &retracted_tid,
-            "RETRACTED_CHILD_SECRET_BODY_4422",
-            "--as",
-            "bob",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
-    sandbox
-        .cmd(["board", "retract", &retracted_tid, "oops", "--as", "alice"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    cli.expect_json([
+        "board",
+        "reply",
+        &retracted_tid,
+        "RETRACTED_CHILD_SECRET_BODY_4422",
+        "--as",
+        "bob",
+    ]);
+    cli.expect_json(["board", "retract", &retracted_tid, "oops", "--as", "alice"]);
 
-    let only_retracted = sandbox
-        .cmd(["board", "hook", "claude"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .run();
+    let only_retracted = cli.run(["board", "hook", "claude"]);
     only_retracted.assert_ok();
     assert!(
         only_retracted.stdout.is_empty(),
@@ -230,6 +206,7 @@ fn board_hook_enforces_512_byte_single_line_and_zero_body_invariants() {
     let root = sandbox.root().join("hook-notice-invariants");
     let work = root.join("alpha-project");
     let home = root.join("home");
+    let cli = BoardCli::new(&sandbox, &work, &home);
     init_git_checkout(&work, "https://example.com/org/alpha.git");
     let remote = make_bare_remote(&root, "notice.git");
     init_board(&sandbox, &work, &home, &remote, "company");
@@ -238,29 +215,21 @@ fn board_hook_enforces_512_byte_single_line_and_zero_body_invariants() {
     let long_handle = format!("author-{}", "h".repeat(57));
     let body_sentinel = "SECRET_MESSAGE_BODY_NEVER_IN_HOOK_7711";
     for idx in 0..5 {
-        sandbox
-            .cmd([
-                "board",
-                "post",
-                &long_channel,
-                &format!("{body_sentinel}-{idx}\nsecond line\r\x1b[31m"),
-                "--kind",
-                "approval",
-                "--ask",
-                "claude-alpha",
-                "--as",
-                &long_handle,
-            ])
-            .cwd(&work)
-            .env("BEAD_HOME", &home)
-            .expect_json();
+        cli.expect_json([
+            "board",
+            "post",
+            &long_channel,
+            &format!("{body_sentinel}-{idx}\nsecond line\r\x1b[31m"),
+            "--kind",
+            "approval",
+            "--ask",
+            "claude-alpha",
+            "--as",
+            &long_handle,
+        ]);
     }
 
-    let run = sandbox
-        .cmd(["board", "hook", "claude"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .run();
+    let run = cli.run(["board", "hook", "claude"]);
     run.assert_ok();
     assert!(run.stderr.is_empty(), "{}", run.stderr);
     assert!(

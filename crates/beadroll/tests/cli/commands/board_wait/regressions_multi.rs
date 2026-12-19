@@ -8,7 +8,7 @@ use beadroll_test_support::{
 use rustix::process::Signal;
 
 use super::super::board_fixture::pinned_board;
-use super::{BoardEnv, StreamChild, fake_git_exec_dir, init_board, join_board};
+use super::{BoardEnv, StreamChild, fake_git_exec_dir, inbox_wait, init_board, join_board};
 
 fn clear_meta(env: &BoardEnv<'_>, alias: &str) {
     let dir = env.board_dir(alias);
@@ -190,19 +190,11 @@ fn board_wait_single_batch_emits_warnings_on_stderr_even_when_timing_out() {
         &machine,
         &env.work,
         &env.home,
-        [
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
+        inbox_wait(
             "alpha",
-            "--interval",
-            "100ms",
-            "--timeout",
-            "1500ms",
-            "--as",
             "georg",
-        ],
+            ["--interval", "100ms", "--timeout", "1500ms"],
+        ),
     )
     .failpoints("fetch.result@always=error(REMOTE_UNREACHABLE)")
     .run_json();
@@ -254,20 +246,8 @@ fn board_wait_concurrent_watchers_share_one_fetch_under_transport_lock() {
             &machine,
             &env.work,
             &env.home,
-            [
-                "board",
-                "wait",
-                "--inbox",
-                "--board",
-                "alpha",
-                "--interval",
-                "10m",
-                "--timeout",
-                "10s",
-                "--as",
-                "georg",
-                "--json",
-            ],
+            inbox_wait("alpha", "georg", ["--interval", "10m", "--timeout", "10s"])
+                .chain(["--json"]),
         )
         .env("GIT_EXEC_PATH", &fake_exec)
     };

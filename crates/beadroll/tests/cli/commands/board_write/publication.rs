@@ -4,7 +4,7 @@ use beadroll_store::layout;
 use beadroll_test_support::{Machine, Sandbox, parse_json};
 use rustix::process::Signal;
 
-use super::super::board_fixture::{interrupt_board_during_git, pinned_board};
+use super::super::board_fixture::{BoardCli, interrupt_board_during_git, pinned_board};
 use super::init_board_env;
 
 fn assert_publication_warning(
@@ -41,21 +41,18 @@ fn board_mutations_exit_zero_with_explicit_publication_and_json_stderr_warnings(
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
     let root = sandbox.root().join("board-durable-exit0");
     let (work, home, _remote) = init_board_env(&sandbox, &root, "pub-board", "ops");
+    let cli = BoardCli::new(&sandbox, &work, &home);
 
     // 1. Confirmed online write: exit 0, publication="confirmed", empty stderr.
-    let confirmed = sandbox
-        .cmd([
-            "board",
-            "post",
-            "general",
-            "online ok",
-            "--as",
-            "alice",
-            "--json",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .run();
+    let confirmed = cli.run([
+        "board",
+        "post",
+        "general",
+        "online ok",
+        "--as",
+        "alice",
+        "--json",
+    ]);
     confirmed.assert_ok();
     assert!(
         confirmed.stderr.trim().is_empty(),
@@ -66,20 +63,16 @@ fn board_mutations_exit_zero_with_explicit_publication_and_json_stderr_warnings(
     assert_eq!(doc["publication"].as_str(), Some("confirmed"));
 
     // 2. `--offline` write: exit 0, publication="unconfirmed", valid JSON stderr warning.
-    let offline = sandbox
-        .cmd([
-            "board",
-            "post",
-            "general",
-            "offline post",
-            "--offline",
-            "--as",
-            "alice",
-            "--json",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .run();
+    let offline = cli.run([
+        "board",
+        "post",
+        "general",
+        "offline post",
+        "--offline",
+        "--as",
+        "alice",
+        "--json",
+    ]);
     assert_publication_warning(&offline, "unconfirmed", "bead board sync --board ops");
 
     // 3. Online write falling back on unreachable pre-write pull: exit 0, publication="unconfirmed".
@@ -121,11 +114,7 @@ fn board_mutations_exit_zero_with_explicit_publication_and_json_stderr_warnings(
     .run();
     assert_publication_warning(&unknown, "unknown", "bead board sync --board ops");
 
-    let list = sandbox
-        .cmd(["board", "list"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let list = cli.expect_json(["board", "list"]);
     let dir = list["boards"][0]["dir"].as_str().unwrap();
     assert!(
         home.join(".boards")
@@ -136,11 +125,7 @@ fn board_mutations_exit_zero_with_explicit_publication_and_json_stderr_warnings(
     );
 
     // Follow-up sync reconciles and publishes cleanly.
-    let synced = sandbox
-        .cmd(["board", "sync", "--board", "ops"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let synced = cli.expect_json(["board", "sync", "--board", "ops"]);
     assert_eq!(synced["publication"].as_str(), Some("confirmed"));
 
     verify_combined_warning_and_offline_noop(&sandbox, &machine, &work, &home);
@@ -216,19 +201,17 @@ fn board_write_cancelled_after_push_started_exits_zero_with_unknown_publication(
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-cancel-after-push");
     let (work, home, _remote) = init_board_env(&sandbox, &root, "cancel-board", "ops");
+    let cli = BoardCli::new(&sandbox, &work, &home);
 
-    let cmd = sandbox
-        .cmd([
-            "board",
-            "post",
-            "general",
-            "cancel mid push",
-            "--as",
-            "alice",
-            "--json",
-        ])
-        .cwd(&work)
-        .env("BEAD_HOME", &home);
+    let cmd = cli.cmd([
+        "board",
+        "post",
+        "general",
+        "cancel mid push",
+        "--as",
+        "alice",
+        "--json",
+    ]);
     let output =
         interrupt_board_during_git(&sandbox, cmd, "push", Signal::TERM, Duration::from_secs(10));
     let doc = output.assert_json();
@@ -249,19 +232,11 @@ fn board_write_cancelled_after_push_started_exits_zero_with_unknown_publication(
     );
 
     // Durable locally even after cancel-mid-push, and reconciles cleanly via sync.
-    let read = sandbox
-        .cmd(["board", "read", tid, "--local"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let read = cli.expect_json(["board", "read", tid, "--local"]);
     assert_eq!(
         read["thread"]["messages"][0]["body"].as_str(),
         Some("cancel mid push")
     );
-    let synced = sandbox
-        .cmd(["board", "sync", "--board", "ops"])
-        .cwd(&work)
-        .env("BEAD_HOME", &home)
-        .expect_json();
+    let synced = cli.expect_json(["board", "sync", "--board", "ops"]);
     assert_eq!(synced["publication"].as_str(), Some("confirmed"));
 }

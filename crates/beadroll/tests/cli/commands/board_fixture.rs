@@ -8,10 +8,46 @@ use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_git::{Env, ObjectFormat};
 use beadroll_store::Settings;
 use beadroll_test_support::{
-    Invocation, Machine, ProcessGroup, Run, Sandbox, SandboxInvocation, Spawned, executable, git,
-    git_on_path, path_text, shell_quoted,
+    Invocation, Json, Machine, ProcessGroup, Run, Sandbox, SandboxInvocation, Spawned, executable,
+    git, git_on_path, path_text, shell_quoted,
 };
 use rustix::process::{Pid, Signal};
+
+pub(super) struct BoardCli<'a> {
+    sandbox: &'a Sandbox,
+    work: &'a Path,
+    home: &'a Path,
+}
+
+impl<'a> BoardCli<'a> {
+    pub(super) fn new(sandbox: &'a Sandbox, work: &'a Path, home: &'a Path) -> Self {
+        Self {
+            sandbox,
+            work,
+            home,
+        }
+    }
+
+    pub(super) fn cmd(
+        &self,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    ) -> SandboxInvocation<'a> {
+        self.sandbox
+            .cmd(args)
+            .cwd(self.work)
+            .env("BEAD_HOME", self.home)
+    }
+
+    #[track_caller]
+    pub(super) fn expect_json(&self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Json {
+        self.cmd(args).expect_json()
+    }
+
+    #[track_caller]
+    pub(super) fn run(&self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Run {
+        self.cmd(args).run()
+    }
+}
 
 pub(super) struct ReapOnDrop(Child);
 

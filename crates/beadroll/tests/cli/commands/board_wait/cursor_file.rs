@@ -4,25 +4,11 @@ use std::process::Command;
 use beadroll_core::json::{self, Format};
 use beadroll_test_support::{Json, code, parse_json, path_text};
 
-use super::{BoardEnv, init_board};
+use super::{BoardEnv, init_board, local_cursor_wait};
 
 fn wait_cursor_cmd(env: &BoardEnv<'_>, alias: &str, cursor_path: &Path) -> Command {
-    env.cmd([
-        "board",
-        "wait",
-        "--inbox",
-        "--board",
-        alias,
-        "--local",
-        "--cursor-file",
-        path_text(cursor_path),
-        "--timeout",
-        "10s",
-        "--as",
-        "georg",
-        "--json",
-    ])
-    .command()
+    env.cmd(local_cursor_wait(alias, "georg", cursor_path, "10s").chain(["--json"]))
+        .command()
 }
 
 #[test]
@@ -46,20 +32,7 @@ fn board_wait_cursor_file_rejects_paths_inside_bead_home() {
         &symlink_escape,
     ] {
         let run = env
-            .cmd([
-                "board",
-                "wait",
-                "--inbox",
-                "--board",
-                "alpha",
-                "--local",
-                "--cursor-file",
-                path_text(bad),
-                "--timeout",
-                "1s",
-                "--as",
-                "georg",
-            ])
+            .cmd(local_cursor_wait("alpha", "georg", bad, "1s"))
             .run_json();
         assert_eq!(
             code(&run),
@@ -140,20 +113,7 @@ fn board_wait_cursor_file_persists_resumes_and_validates_bindings() {
 
     // First `--inbox --cursor-file` run seeds from shared cursor (skips msg-1, returns msg-2).
     let wait_as = |handle: &str, timeout: &str| {
-        run(&[
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
-            "alpha",
-            "--local",
-            "--cursor-file",
-            cp,
-            "--timeout",
-            timeout,
-            "--as",
-            handle,
-        ])
+        env.cmd(local_cursor_wait("alpha", handle, &cursor_path, timeout))
     };
     let batch1 = wait_as("georg", "5s").expect_json();
     assert_eq!(batch1["count"].as_i64(), Some(1), "{batch1:?}");
