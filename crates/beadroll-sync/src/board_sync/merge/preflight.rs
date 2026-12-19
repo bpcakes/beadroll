@@ -1,13 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use std::path::Path;
+
 use beadroll_core::id::ReplicaId;
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::published::JournalPath;
 use beadroll_git::{Oid, TreeEntry};
-use beadroll_store::{BoardStore, board_segment_files, check_journal_destinations, relative};
+use beadroll_store::{
+    BoardStore, Workspace, board_segment_files, check_journal_destinations, relative,
+};
 
+use super::BoardMergeScope;
 use crate::error::Error;
 
+pub(super) type LocalReplicaMap = BTreeMap<ReplicaId, BTreeMap<String, String>>;
 pub(super) type RemoteReplicaMap<'a> = BTreeMap<ReplicaId, BTreeMap<String, (&'a str, &'a Oid)>>;
 
 pub(super) fn classify_replica_filename_relation(
@@ -69,10 +75,43 @@ pub(super) fn classify_replica_filename_relation(
     Ok(first_divergent.map(str::to_owned))
 }
 
+pub(super) fn collect_local_segments(
+    ws: &Workspace,
+    mut include: impl FnMut(&Path, ReplicaId, &str) -> Result<bool, Error>,
+) -> Result<LocalReplicaMap, Error> {
+    let mut files = LocalReplicaMap::new();
+    for path in board_segment_files(ws)? {
+        ws.settings.git.check()?;
+        let rel = relative(ws, &path);
+        if let Some(parsed) = JournalPath::canonical(&rel)
+            && parsed.kind == JournalOrder::Sequenced
+            && include(&path, parsed.replica, parsed.file)?
+        {
+            files
+                .entry(parsed.replica)
+                .or_default()
+                .insert(parsed.file.to_owned(), rel);
+        }
+    }
+    Ok(files)
+}
+
 pub(super) fn collect_remote_segments<'a>(
+    ws: &Workspace,
     tip: &Oid,
     listing: &'a [TreeEntry],
+    scope: BoardMergeScope,
 ) -> Result<RemoteReplicaMap<'a>, Error> {
+    check_journal_destinations(
+        ws,
+        listing
+            .iter()
+            .filter_map(|entry| std::str::from_utf8(&entry.path).ok())
+            .filter_map(JournalPath::canonical)
+            .filter(|parsed| {
+                parsed.kind == JournalOrder::Sequenced && scope.includes(parsed.replica)
+            }),
+    )?;
     let mut remote_by_replica: RemoteReplicaMap<'a> = BTreeMap::new();
     for entry in listing {
         let Ok(path) = std::str::from_utf8(&entry.path) else {
@@ -106,30 +145,11 @@ pub(crate) fn preflight_board_merge(
     removed_old_files: &BTreeSet<String>,
 ) -> Result<(), Error> {
     let ws = store.workspace();
-    check_journal_destinations(
-        ws,
-        listing
-            .iter()
-            .filter_map(|entry| std::str::from_utf8(&entry.path).ok())
-            .filter_map(JournalPath::canonical)
-            .filter(|parsed| parsed.kind == JournalOrder::Sequenced),
-    )?;
-    let remote_by_replica = collect_remote_segments(tip, listing)?;
-    let mut local_by_replica: BTreeMap<ReplicaId, BTreeMap<String, String>> = BTreeMap::new();
-    for path in board_segment_files(ws)? {
-        let rel = relative(ws, &path);
-        if let Some(parsed) = JournalPath::canonical(&rel)
-            && parsed.kind == JournalOrder::Sequenced
-        {
-            if parsed.replica == old_replica && removed_old_files.contains(parsed.file) {
-                continue;
-            }
-            local_by_replica
-                .entry(parsed.replica)
-                .or_default()
-                .insert(parsed.file.to_owned(), rel);
-        }
-    }
+    let remote_by_replica =
+        collect_remote_segments(ws, tip, listing, BoardMergeScope::AllReplicas)?;
+    let local_by_replica = collect_local_segments(ws, |_, replica, file| {
+        Ok(replica != old_replica || !removed_old_files.contains(file))
+    })?;
     for (replica, segments) in remote_by_replica {
         if let Some(local_files) = local_by_replica.get(&replica) {
             let _ = classify_replica_filename_relation(tip, replica, local_files, &segments)?;

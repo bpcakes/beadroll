@@ -6,22 +6,22 @@ use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 use beadroll_core::id::ReplicaId;
-use beadroll_core::journal::JournalOrder;
-use beadroll_core::published::JournalPath;
 use beadroll_core::text::newlines;
 use beadroll_git::{IoError, Oid, TreeEntry};
 use beadroll_store::{
     BoardBinding, BoardTail, FileMode, PublishedPin, PublishedState, SegmentDigest, Unflushed,
-    board_segment_files, bounded_board_archive_base, check_journal_destinations,
-    complete_board_prefix, extend_segment, flush_parent, read, relative, repair_board_tail,
-    write_atomic, write_atomic_unflushed,
+    bounded_board_archive_base, complete_board_prefix, extend_segment, flush_parent, read,
+    repair_board_tail, write_atomic, write_atomic_unflushed,
 };
 
 pub(crate) use preflight::preflight_board_merge;
 
 use crate::error::Error;
 use crate::link::{BlobUse, Link, MergeProgress};
-use preflight::{classify_replica_filename_relation, collect_remote_segments};
+use preflight::{
+    LocalReplicaMap, classify_replica_filename_relation, collect_local_segments,
+    collect_remote_segments,
+};
 
 const OWN_BOARD_FORK: &str = "this machine's board journal differs from the published one: \
                               run `bead board rekey` to mint a fresh store replica identity.";
@@ -58,7 +58,7 @@ struct MergeWork<'a> {
     unflushed: Unflushed,
     remote_lines: BTreeMap<String, usize>,
     published_segments: BTreeMap<String, SegmentDigest>,
-    local_by_replica: BTreeMap<ReplicaId, BTreeMap<String, String>>,
+    local_by_replica: LocalReplicaMap,
     merge_fork_stamp: Option<i128>,
 }
 
@@ -328,40 +328,19 @@ pub(crate) fn merge_board_segments(
 ) -> Result<BoardMergeResult, Error> {
     let ws = link.workspace();
     link.reload_memo();
-    let mut local_by_replica: BTreeMap<ReplicaId, BTreeMap<String, String>> = BTreeMap::new();
-    for path in board_segment_files(ws)? {
-        ws.settings.git.check()?;
-        let rel = relative(ws, &path);
-        if let Some(parsed) = JournalPath::canonical(&rel)
-            && parsed.kind == JournalOrder::Sequenced
-            && scope.includes(parsed.replica)
-        {
-            match repair_board_tail(&path, &ws.settings.clock, &ws.settings.failpoints) {
-                Ok(BoardTail::Whole) => {}
-                Ok(_) => acc.progress = MergeProgress::Merged,
-                Err(err) => {
-                    acc.progress = MergeProgress::Merged;
-                    return Err(err.into());
-                }
-            }
-            local_by_replica
-                .entry(parsed.replica)
-                .or_default()
-                .insert(parsed.file.to_owned(), rel);
+    let local_by_replica = collect_local_segments(ws, |path, replica, _| {
+        if !scope.includes(replica) {
+            return Ok(false);
         }
-    }
+        let result = repair_board_tail(path, &ws.settings.clock, &ws.settings.failpoints);
+        if !matches!(result, Ok(BoardTail::Whole)) {
+            acc.progress = MergeProgress::Merged;
+        }
+        result?;
+        Ok(true)
+    })?;
     let local = link.local_board_blobs(BlobUse::Comparison, binding.object_format)?;
-    check_journal_destinations(
-        ws,
-        listing
-            .iter()
-            .filter_map(|entry| std::str::from_utf8(&entry.path).ok())
-            .filter_map(JournalPath::canonical)
-            .filter(|parsed| {
-                parsed.kind == JournalOrder::Sequenced && scope.includes(parsed.replica)
-            }),
-    )?;
-    let remote_by_replica = collect_remote_segments(tip, listing)?;
+    let remote_by_replica = collect_remote_segments(ws, tip, listing, scope)?;
     let mut work = MergeWork {
         acc,
         unflushed: Unflushed::new(),
