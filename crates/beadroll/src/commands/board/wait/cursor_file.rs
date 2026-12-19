@@ -17,7 +17,7 @@ use super::cursor_codec::{
 };
 use super::detect::{
     RetractionFrontier, WatchAdvance, apply_owned_active_sync_monotonic,
-    apply_watch_advance_monotonic,
+    apply_watch_advances_monotonic,
 };
 use crate::commands::Failure;
 use crate::commands::board::{BoardContext, derive_identity_with_deadline};
@@ -233,9 +233,13 @@ impl BoundCursorFile {
             for (tid, owned_msgs) in &commit.updates.owned_active_sync {
                 apply_owned_active_sync_monotonic(entry, &fresh_proj, *tid, owned_msgs);
             }
-            for advance in &commit.updates.advances {
-                apply_watch_advance_monotonic(entry, &fresh_proj, &commit.caller, advance, now_ms);
-            }
+            apply_watch_advances_monotonic(
+                entry,
+                &fresh_proj,
+                &commit.caller,
+                &commit.updates.advances,
+                now_ms,
+            );
         }
 
         let bytes = encode_wait_cursor_file(&file)?;

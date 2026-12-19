@@ -76,6 +76,66 @@ fn board_wait_cursor_file_rejects_paths_inside_bead_home() {
 }
 
 #[test]
+fn batch_cursor_covers_each_thread_and_keeps_skipped_replies_for_restore() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("batch-coverage");
+    let env = init_board(&root, "alpha", "alp");
+    let cursor = root.join("cursor.json");
+    let run = |args: &[&str]| {
+        sandbox
+            .cmd(args)
+            .cwd(&env.work)
+            .env("BEAD_HOME", &env.home)
+            .expect_json()
+    };
+    let wait = || {
+        run(&[
+            "board",
+            "wait",
+            "--inbox",
+            "--local",
+            "--as",
+            "georg",
+            "--cursor-file",
+            path_text(&cursor),
+            "--timeout",
+            "5s",
+        ])
+    };
+    let first = run(&["board", "post", "eng", "one", "--as", "alice", "--offline"]);
+    let tid = first["id"].as_str().unwrap();
+    let hidden = run(&[
+        "board",
+        "reply",
+        tid,
+        "hidden",
+        "--as",
+        "alice",
+        "--offline",
+    ]);
+    let mid = hidden["id"].as_str().unwrap();
+    run(&["board", "retract", mid, "--as", "alice", "--offline"]);
+    run(&["board", "ask", tid, "georg", "--as", "alice", "--offline"]);
+    run(&["board", "post", "eng", "two", "--as", "bob", "--offline"]);
+    run(&["board", "reply", tid, "tail", "--as", "alice", "--offline"]);
+    let initial = wait();
+    assert_eq!(initial["count"].as_i64(), Some(4), "{initial:?}");
+
+    run(&[
+        "board",
+        "retract",
+        mid,
+        "--undo",
+        "--as",
+        "alice",
+        "--offline",
+    ]);
+    let resumed = wait();
+    assert_eq!(resumed["count"].as_i64(), Some(1), "{resumed:?}");
+    assert_eq!(resumed["events"][0]["id"].as_str(), Some(mid));
+}
+
+#[test]
 fn board_wait_cursor_file_persists_resumes_and_validates_bindings() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-cursor-file");

@@ -12,7 +12,7 @@ use beadroll_git::Env;
 
 pub(super) use advance::{
     apply_owned_active_sync_in_memory, apply_owned_active_sync_monotonic, apply_watch_advance,
-    apply_watch_advance_monotonic,
+    apply_watch_advances_monotonic,
 };
 pub(super) use seed::{SeedBoardInput, seed_board_watch_state};
 

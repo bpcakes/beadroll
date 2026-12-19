@@ -1,6 +1,6 @@
 use beadroll_core::board::{
-    BoardAncestry, BoardCaller, BoardCursor, BoardInboxDelta, BoardProjection, Digest128,
-    PlacedKind, RetractState, ThreadDeliveryDelta,
+    BoardAncestry, BoardCaller, BoardInboxDelta, BoardProjection, Digest128, PlacedKind,
+    RetractState,
 };
 use beadroll_core::id::EventId;
 
@@ -20,29 +20,29 @@ pub(in super::super) fn apply_watch_advance(
     advance: &WatchAdvance,
     now_ms: u64,
 ) {
-    apply_watch_advance_inner(
+    apply_watch_advances(
         ApplyMode::InMemory,
         state,
         projection,
         caller,
-        advance,
+        std::slice::from_ref(advance),
         now_ms,
     );
 }
 
-pub(in super::super) fn apply_watch_advance_monotonic(
+pub(in super::super) fn apply_watch_advances_monotonic(
     state: &mut BoardWatchState,
     projection: &BoardProjection,
     caller: &BoardCaller,
-    advance: &WatchAdvance,
+    advances: &[WatchAdvance],
     now_ms: u64,
 ) {
-    apply_watch_advance_inner(
+    apply_watch_advances(
         ApplyMode::OnDiskMonotonic,
         state,
         projection,
         caller,
-        advance,
+        advances,
         now_ms,
     );
 }
@@ -71,29 +71,58 @@ pub(in super::super) fn apply_owned_active_sync_monotonic(
     );
 }
 
-fn apply_watch_advance_inner(
+fn apply_watch_advances(
     mode: ApplyMode,
     state: &mut BoardWatchState,
     projection: &BoardProjection,
     caller: &BoardCaller,
-    advance: &WatchAdvance,
+    advances: &[WatchAdvance],
     now_ms: u64,
 ) {
-    let ancestry = projection.ancestry();
-    let delivery = DeliveryCtx {
-        projection,
-        caller,
-        now_ms,
+    // Visibility changes are ordered. Cursor coverage is verified once per flushed batch.
+    let mut delta = BoardInboxDelta::default();
+    for advance in advances {
+        apply_thread_advance(mode, state, projection.ancestry(), advance, &mut delta);
+    }
+    if !delta.is_empty() {
+        state
+            .cursor
+            .apply_delivery_delta(projection, caller, &delta, now_ms);
+    }
+}
+
+fn apply_thread_advance(
+    mode: ApplyMode,
+    state: &mut BoardWatchState,
+    ancestry: &BoardAncestry,
+    advance: &WatchAdvance,
+    delta: &mut BoardInboxDelta,
+) {
+    let mut deliver = |thread_uid, item: Option<(EventId, Digest128)>| {
+        if let Some(item) = item {
+            delta
+                .threads
+                .entry(thread_uid)
+                .or_default()
+                .delivered_events
+                .push(item);
+        }
     };
     match advance {
-        WatchAdvance::Message(msg) => apply_message_advance(mode, state, &delivery, msg),
+        WatchAdvance::Message(msg) => {
+            deliver(
+                msg.thread_uid,
+                Some((msg.message.msg_uid, msg.ancestry_digest)),
+            );
+            apply_message_advance(mode, state, ancestry, msg);
+        }
         WatchAdvance::Await {
             thread_uid,
             op_delivery,
             awaiting,
             initial_thread_state,
         } => {
-            delivery.apply_opt(&mut state.cursor, *thread_uid, *op_delivery);
+            deliver(*thread_uid, *op_delivery);
             update_or_insert_thread(state, *thread_uid, initial_thread_state.as_ref(), |tc| {
                 if let Some((op_id, _)) = op_delivery {
                     tc.delivered_escalate_ops.remove(op_id);
@@ -118,7 +147,7 @@ fn apply_watch_advance_inner(
             kind_frontier,
             initial_thread_state,
         } => {
-            delivery.apply_opt(&mut state.cursor, *thread_uid, *op_delivery);
+            deliver(*thread_uid, *op_delivery);
             update_or_insert_thread(state, *thread_uid, initial_thread_state.as_ref(), |tc| {
                 if let Some(op_id) = compound_escalate_op {
                     tc.delivered_escalate_ops.insert(*op_id);
@@ -160,12 +189,7 @@ fn apply_watch_advance_inner(
             message,
             ancestry_digest,
         } => {
-            delivery.apply(
-                &mut state.cursor,
-                *thread_uid,
-                message.msg_uid,
-                *ancestry_digest,
-            );
+            deliver(*thread_uid, Some((message.msg_uid, *ancestry_digest)));
             message.apply(mode, state, ancestry, *thread_uid, RetractState::Active);
         }
     }
@@ -201,22 +225,16 @@ fn apply_owned_active_sync(
 fn apply_message_advance(
     mode: ApplyMode,
     state: &mut BoardWatchState,
-    delivery: &DeliveryCtx<'_>,
+    ancestry: &BoardAncestry,
     advance: &MessageAdvance,
 ) {
     let message = &advance.message;
-    delivery.apply(
-        &mut state.cursor,
-        advance.thread_uid,
-        message.msg_uid,
-        advance.ancestry_digest,
-    );
     update_or_insert_thread(
         state,
         advance.thread_uid,
         advance.initial_thread_state.as_ref(),
         |tc| {
-            let fresh = message.can_advance(mode, tc, delivery.projection.ancestry());
+            let fresh = message.can_advance(mode, tc, ancestry);
             if !fresh && tc.retracted_messages.contains(&message.msg_uid) {
                 return;
             }
@@ -328,41 +346,5 @@ fn update_or_insert_thread(
         update(tc);
     } else if let Some(init) = initial {
         state.watched_threads.insert(thread_uid, init.clone());
-    }
-}
-
-struct DeliveryCtx<'a> {
-    projection: &'a BoardProjection,
-    caller: &'a BoardCaller,
-    now_ms: u64,
-}
-
-impl DeliveryCtx<'_> {
-    fn apply_opt(
-        &self,
-        cursor: &mut BoardCursor,
-        thread_uid: EventId,
-        op_delivery: Option<(EventId, Digest128)>,
-    ) {
-        if let Some((op_id, digest)) = op_delivery {
-            self.apply(cursor, thread_uid, op_id, digest);
-        }
-    }
-
-    fn apply(
-        &self,
-        cursor: &mut BoardCursor,
-        thread_uid: EventId,
-        event_id: EventId,
-        digest: Digest128,
-    ) {
-        let mut delta = BoardInboxDelta::default();
-        delta.threads.insert(
-            thread_uid,
-            ThreadDeliveryDelta {
-                delivered_events: vec![(event_id, digest)],
-            },
-        );
-        cursor.apply_delivery_delta(self.projection, self.caller, &delta, self.now_ms);
     }
 }
