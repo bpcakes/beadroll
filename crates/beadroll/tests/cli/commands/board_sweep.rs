@@ -10,19 +10,7 @@ use beadroll_core::board::DEFAULT_BOARD_REF;
 use beadroll_git::ObjectFormat;
 use beadroll_test_support::{Json, Machine, git, git_command, json_find, path_text};
 
-pub(super) fn make_bare_remote(root: &Path, name: &str, format: ObjectFormat) -> PathBuf {
-    let remote = root.join(name);
-    std::fs::create_dir_all(&remote).unwrap();
-    match format {
-        ObjectFormat::Sha256 => {
-            git(["init", "--bare", "--object-format=sha256"], Some(&remote));
-        }
-        ObjectFormat::Sha1 => {
-            git(["init", "--bare"], Some(&remote));
-        }
-    }
-    remote
-}
+use super::board_fixture::make_bare_remote_with_format as make_bare_remote;
 
 pub(super) fn make_checkout(root: &Path, name: &str, format: ObjectFormat) -> PathBuf {
     let checkout = root.join(name);

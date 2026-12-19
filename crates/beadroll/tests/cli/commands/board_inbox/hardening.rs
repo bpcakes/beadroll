@@ -1,35 +1,17 @@
-use std::path::Path;
 use std::process::Stdio;
 
 use beadroll_core::board::BoardCaller;
 use beadroll_store::{cursor_file_name, layout};
 use beadroll_test_support::{Json, parse_json};
 
-use super::super::board_fixture::pinned_board;
+use super::super::board_fixture::{board_dir, pinned_board};
 use super::setup_two_boards;
-
-fn board_dir(work: &Path, home: &Path, alias: &str) -> String {
-    let list = crate::sandbox()
-        .cmd(["board", "list"])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .expect_json();
-    list["boards"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["alias"].as_str() == Some(alias))
-        .unwrap()["dir"]
-        .as_str()
-        .unwrap()
-        .to_owned()
-}
 
 #[test]
 fn board_inbox_supports_explicit_limit_zero_and_one_and_refreshes_last_used_on_empty() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-inbox-limits");
-    let (work, home) = setup_two_boards(&root);
+    let (work, home) = setup_two_boards(&sandbox, &root);
 
     for i in 1..=3 {
         sandbox
@@ -72,7 +54,7 @@ fn board_inbox_supports_explicit_limit_zero_and_one_and_refreshes_last_used_on_e
     assert_eq!(rest["has_more"], Json::Bool(false));
 
     // Backdate `last_used_ms` on disk; an empty committing inbox must still refresh it.
-    let alpha_dir = board_dir(&work, &home, "alpha");
+    let alpha_dir = board_dir(&sandbox, &work, &home, "alpha");
     let caller = BoardCaller::by_handle("georg").unwrap();
     let cursor_path = home
         .join(".boards")
@@ -104,7 +86,7 @@ fn board_inbox_supports_explicit_limit_zero_and_one_and_refreshes_last_used_on_e
 fn board_inbox_isolates_corrupt_cursor_and_commits_healthy_board_on_partial_commit_failure() {
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
     let root = sandbox.root().join("board-inbox-isolation");
-    let (work, home) = setup_two_boards(&root);
+    let (work, home) = setup_two_boards(&sandbox, &root);
 
     sandbox
         .cmd([
@@ -137,7 +119,7 @@ fn board_inbox_isolates_corrupt_cursor_and_commits_healthy_board_on_partial_comm
     let beta_tid = beta_post["id"].as_str().unwrap().to_owned();
 
     // 1. Corrupt alpha's cursor file: `--all-boards` warns, reports `skipped`, and delivers beta.
-    let alpha_dir = board_dir(&work, &home, "alpha");
+    let alpha_dir = board_dir(&sandbox, &work, &home, "alpha");
     let caller = BoardCaller::by_handle("georg").unwrap();
     let alpha_cursor = home
         .join(".boards")
@@ -205,7 +187,7 @@ fn board_inbox_isolates_corrupt_cursor_and_commits_healthy_board_on_partial_comm
 fn board_inbox_skips_commit_on_closed_stdout_and_rejects_conflicting_board_flags() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-inbox-epipe");
-    let (work, home) = setup_two_boards(&root);
+    let (work, home) = setup_two_boards(&sandbox, &root);
 
     sandbox
         .cmd([
@@ -274,7 +256,7 @@ fn board_inbox_skips_commit_on_closed_stdout_and_rejects_conflicting_board_flags
 fn board_pending_orders_equal_timestamp_ties_by_uid_before_board_alias() {
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
     let root = sandbox.root().join("board-pending-tie");
-    let (work, home) = setup_two_boards(&root);
+    let (work, home) = setup_two_boards(&sandbox, &root);
 
     // Pin both posts to the exact same millisecond clock stamp.
     let fixed_ns = "clock=at(1765000000000000000)";

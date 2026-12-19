@@ -4,7 +4,7 @@ use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use beadroll_test_support::{Json, exited_within, parse_json, path_text, wait_until};
+use beadroll_test_support::{Json, Sandbox, exited_within, parse_json, path_text, wait_until};
 use rustix::io::ioctl_fionread;
 use rustix::process::{Signal, kill_process};
 
@@ -14,7 +14,7 @@ use super::init_board_env;
 #[test]
 fn standalone_ask_survives_retracting_replies_from_multiple_requesters() {
     let sandbox = crate::sandbox();
-    let (work, home, _) = init_board_env(sandbox.root(), "requests", "team");
+    let (work, home, _) = init_board_env(&sandbox, sandbox.root(), "requests", "team");
     let run = |args: &[&str]| {
         sandbox
             .cmd(args)
@@ -71,7 +71,7 @@ fn standalone_ask_survives_retracting_replies_from_multiple_requesters() {
 fn board_write_rejects_flag_valued_kind_empty_channel_and_strips_color_on_bare_ids() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-write-hardening");
-    let (work, home, _remote) = init_board_env(&root, "hard-board", "team");
+    let (work, home, _remote) = init_board_env(&sandbox, &root, "hard-board", "team");
 
     // Missing `--kind` value must NOT swallow `--offline` and publish remotely.
     sandbox
@@ -125,14 +125,14 @@ fn board_write_rejects_flag_valued_kind_empty_channel_and_strips_color_on_bare_i
         .assert_error_code("INVALID_CHANNEL");
 
     // Forced color (`CLICOLOR_FORCE=1` and `--color=always`) must emit pure bare IDs.
-    verify_forced_color_bare_ids_and_cross_thread_to(&work, &home);
+    verify_forced_color_bare_ids_and_cross_thread_to(&sandbox, &work, &home);
 }
 
 fn verify_forced_color_bare_ids_and_cross_thread_to(
+    sandbox: &Sandbox,
     work: &std::path::Path,
     home: &std::path::Path,
 ) {
-    let sandbox = crate::sandbox();
     let colored_post = sandbox
         .cmd(["board", "post", "general", "bare id", "--as", "alice"])
         .cwd(work)
@@ -200,7 +200,7 @@ fn verify_forced_color_bare_ids_and_cross_thread_to(
 fn board_escalate_and_ask_clear_are_idempotent_and_noop_omits_reason() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-idempotent");
-    let (work, home, _remote) = init_board_env(&root, "idem-board", "team");
+    let (work, home, _remote) = init_board_env(&sandbox, &root, "idem-board", "team");
 
     let posted = sandbox
         .cmd(["board", "post", "ops", "check", "--as", "alice"])
@@ -271,7 +271,7 @@ fn board_escalate_and_ask_clear_are_idempotent_and_noop_omits_reason() {
 fn board_ask_clear_stays_durable_when_clearing_reply_is_retracted() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-ask-clear-durable");
-    let (work, home, _remote) = init_board_env(&root, "clear-board", "team");
+    let (work, home, _remote) = init_board_env(&sandbox, &root, "clear-board", "team");
 
     let t2 = sandbox
         .cmd([
@@ -325,7 +325,7 @@ const POST_STDIN: [&str; 8] = [
 fn board_post_rejects_closed_stdin_as_io_and_empty_fifo_as_validation() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-stdin-cancel");
-    let (work, home, _remote) = init_board_env(&root, "stdin-board", "team");
+    let (work, home, _remote) = init_board_env(&sandbox, &root, "stdin-board", "team");
 
     // Closed stdin (`<&-`) must report IO, not VALIDATION.
     let closed_out = Command::new("/bin/sh")
@@ -382,7 +382,7 @@ fn board_post_rejects_closed_stdin_as_io_and_empty_fifo_as_validation() {
 #[test]
 fn board_file_dash_cancels_on_the_first_signal_without_appending_a_partial_message() {
     let sandbox = crate::sandbox();
-    let (work, home, _) = init_board_env(sandbox.root(), "stdin-cancel", "team");
+    let (work, home, _) = init_board_env(&sandbox, sandbox.root(), "stdin-cancel", "team");
     for signal in [Signal::INT, Signal::TERM] {
         let (reader, mut writer) = UnixStream::pair().unwrap();
         writer.write_all(b"partial body").unwrap();

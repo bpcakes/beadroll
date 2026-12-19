@@ -28,7 +28,7 @@ fn board_prime_redacts_remote_text_on_hard_errors_and_unreachable_fallback() {
     // 1. Delete the remote ref so PullOnly hits hard ManifestMissing (not a fallback warning).
     git(["update-ref", "-d", DEFAULT_BOARD_REF], Some(&remote));
     for args in [&["board", "prime"][..], &["board", "prime", "--json"][..]] {
-        let failed = run_human_cmd(&work, &home, &path_env, args);
+        let failed = run_human_cmd(&sandbox, &work, &home, &path_env, args);
         failed.assert_exit(1);
         assert!(
             !failed.stdout.contains(remote_sentinel) && !failed.stderr.contains(remote_sentinel),

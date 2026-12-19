@@ -11,12 +11,7 @@ use beadroll_git::Env;
 use beadroll_store::{BoardRegistry, Settings, layout};
 use beadroll_test_support::{Json, Sandbox, git, path_text};
 
-pub(super) fn make_bare_remote(root: &Path, name: &str) -> PathBuf {
-    let remote = root.join(name);
-    std::fs::create_dir_all(&remote).unwrap();
-    git(["init", "--bare"], Some(&remote));
-    remote
-}
+use super::board_fixture::make_bare_remote;
 
 pub(super) fn init_board(
     sandbox: &Sandbox,

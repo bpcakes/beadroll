@@ -43,7 +43,7 @@ fn assert_publication_warning(
 fn board_mutations_exit_zero_with_explicit_publication_and_json_stderr_warnings() {
     let (sandbox, machine) = crate::fresh_this_build_machine("board");
     let root = sandbox.root().join("board-durable-exit0");
-    let (work, home, _remote) = init_board_env(&root, "pub-board", "ops");
+    let (work, home, _remote) = init_board_env(&sandbox, &root, "pub-board", "ops");
 
     // 1. Confirmed online write: exit 0, publication="confirmed", empty stderr.
     let confirmed = sandbox
@@ -218,7 +218,7 @@ fn verify_combined_warning_and_offline_noop(
 fn board_write_cancelled_after_push_started_exits_zero_with_unknown_publication() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-cancel-after-push");
-    let (work, home, _remote) = init_board_env(&root, "cancel-board", "ops");
+    let (work, home, _remote) = init_board_env(&sandbox, &root, "cancel-board", "ops");
 
     let shim_dir = root.join("git-shim");
     std::fs::create_dir_all(&shim_dir).unwrap();

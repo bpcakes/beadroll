@@ -3,13 +3,17 @@ use std::path::{Path, PathBuf};
 
 use beadroll_git::ObjectFormat;
 use beadroll_store::BoardRegistry;
-use beadroll_test_support::{Json, git, json_find, path_text};
+use beadroll_test_support::{Json, Sandbox, git, json_find, path_text};
 
 use super::{
     append_local_thread_at, board_settings, make_bare_remote, make_stub_bin, prepend_path,
 };
 
-fn setup_doctor_fixture(root: &Path, endpoint: &str) -> (PathBuf, PathBuf, PathBuf, String) {
+fn setup_doctor_fixture(
+    sandbox: &Sandbox,
+    root: &Path,
+    endpoint: &str,
+) -> (PathBuf, PathBuf, PathBuf, String) {
     let checkout = root.join("checkout");
     let home = root.join("home");
     std::fs::create_dir_all(&checkout).unwrap();
@@ -46,7 +50,7 @@ fn setup_doctor_fixture(root: &Path, endpoint: &str) -> (PathBuf, PathBuf, PathB
     let path_env = prepend_path(&stub_bin);
 
     let remote_text = path_text(&remote);
-    let init = crate::sandbox()
+    let init = sandbox
         .cmd(["board", "init", "--remote", remote_text, "--alias", "ops"])
         .cwd(&checkout)
         .env("BEAD_HOME", &home)
@@ -91,7 +95,7 @@ fn board_doctor_checks_future_stamps_artifacts_ssh_g_and_scrubs_checkout_credent
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-doctor");
     let (checkout, home, ssh_log, path_env) =
-        setup_doctor_fixture(&root, "git@board.example.test:org/board.git");
+        setup_doctor_fixture(&sandbox, &root, "git@board.example.test:org/board.git");
 
     let run = sandbox
         .cmd(["board", "doctor", "--board", "ops", "--json"])
@@ -248,8 +252,11 @@ fn board_doctor_handles_ipv6_scp_includeif_and_flooding_ssh_probe() {
 fn doctor_skips_ssh_when_a_binding_has_an_invalid_port() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-doctor-invalid-port");
-    let (checkout, home, ssh_log, path) =
-        setup_doctor_fixture(&root, "ssh://git@board.example.test:invalid/org/board.git");
+    let (checkout, home, ssh_log, path) = setup_doctor_fixture(
+        &sandbox,
+        &root,
+        "ssh://git@board.example.test:invalid/org/board.git",
+    );
     let doc = sandbox
         .cmd(["board", "doctor", "--board", "ops"])
         .cwd(&checkout)

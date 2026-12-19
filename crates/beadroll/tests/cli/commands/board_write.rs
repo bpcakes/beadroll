@@ -3,17 +3,22 @@ mod publication;
 
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{Json, git, path_text};
+use beadroll_test_support::{Json, Sandbox, path_text};
 
-pub(super) fn init_board_env(root: &Path, name: &str, alias: &str) -> (PathBuf, PathBuf, PathBuf) {
+use super::board_fixture::make_bare_remote;
+
+pub(super) fn init_board_env(
+    sandbox: &Sandbox,
+    root: &Path,
+    name: &str,
+    alias: &str,
+) -> (PathBuf, PathBuf, PathBuf) {
     let work = root.join("work");
     let home = root.join("home");
-    let remote = root.join(format!("{name}.git"));
+    let remote = make_bare_remote(root, &format!("{name}.git"));
     std::fs::create_dir_all(&work).unwrap();
-    std::fs::create_dir_all(&remote).unwrap();
-    git(["init", "--bare"], Some(&remote));
     let remote_str = path_text(&remote);
-    crate::sandbox()
+    sandbox
         .cmd(["board", "init", "--remote", remote_str, "--alias", alias])
         .cwd(&work)
         .env("BEAD_HOME", &home)
@@ -25,7 +30,7 @@ pub(super) fn init_board_env(root: &Path, name: &str, alias: &str) -> (PathBuf, 
 fn board_post_supports_first_line_alone_file_stdin_and_rejects_invalid_inputs() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-post-inputs");
-    let (work, home, _remote) = init_board_env(&root, "post-board", "team");
+    let (work, home, _remote) = init_board_env(&sandbox, &root, "post-board", "team");
 
     // Human `post` prints ONLY the bare thread ID on stdout (first_line_alone).
     let posted_human = sandbox
@@ -128,7 +133,7 @@ fn board_post_supports_first_line_alone_file_stdin_and_rejects_invalid_inputs() 
 fn board_co_approver_workflow_and_reply_await_modes_work_end_to_end() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-co-approver");
-    let (work, home, _remote) = init_board_env(&root, "approvals", "team");
+    let (work, home, _remote) = init_board_env(&sandbox, &root, "approvals", "team");
 
     // 1. orch-alpha opens an approval awaiting both anna and georg.
     let opened = sandbox
@@ -152,9 +157,9 @@ fn board_co_approver_workflow_and_reply_await_modes_work_end_to_end() {
     let tid = opened["id"].as_str().unwrap().to_owned();
 
     // Both anna and georg see it in `pending` / `queue`; orch-alpha sees nothing yet.
-    assert_pending_count(&work, &home, "anna", 1);
-    assert_pending_count(&work, &home, "georg", 1);
-    assert_pending_count(&work, &home, "orch-alpha", 0);
+    assert_pending_count(&sandbox, &work, &home, "anna", 1);
+    assert_pending_count(&sandbox, &work, &home, "georg", 1);
+    assert_pending_count(&sandbox, &work, &home, "orch-alpha", 0);
 
     // 2. anna replies (human stdout prints bare m-... ID) -> anna clears, georg stays, orch-alpha still deferred!
     let anna_reply = sandbox
@@ -176,9 +181,9 @@ fn board_co_approver_workflow_and_reply_await_modes_work_end_to_end() {
     assert!(anna_mid.starts_with("m-"), "stdout={}", anna_reply.stdout);
     assert_eq!(anna_reply.stdout.lines().count(), 1);
 
-    assert_pending_count(&work, &home, "anna", 0);
-    assert_pending_count(&work, &home, "georg", 1);
-    assert_pending_count(&work, &home, "orch-alpha", 0);
+    assert_pending_count(&sandbox, &work, &home, "anna", 0);
+    assert_pending_count(&sandbox, &work, &home, "georg", 1);
+    assert_pending_count(&sandbox, &work, &home, "orch-alpha", 0);
 
     // 3. georg replies with `--to <anna_mid>` -> georg clears AND orch-alpha receives auto-return!
     let georg_reply = sandbox
@@ -196,8 +201,8 @@ fn board_co_approver_workflow_and_reply_await_modes_work_end_to_end() {
         .env("BEAD_HOME", &home)
         .expect_json();
     assert_eq!(georg_reply["reply_to"].as_str(), Some(anna_mid.as_str()));
-    assert_pending_count(&work, &home, "georg", 0);
-    assert_pending_count(&work, &home, "orch-alpha", 1);
+    assert_pending_count(&sandbox, &work, &home, "georg", 0);
+    assert_pending_count(&sandbox, &work, &home, "orch-alpha", 1);
 
     // 4. orch-alpha replies -> auto-return clears without bouncing back to anna or georg!
     let orch_reply = sandbox
@@ -213,16 +218,15 @@ fn board_co_approver_workflow_and_reply_await_modes_work_end_to_end() {
         .env("BEAD_HOME", &home)
         .expect_json();
     assert_eq!(orch_reply["await_answered"][0].as_str(), Some("auto"));
-    assert_pending_count(&work, &home, "orch-alpha", 0);
-    assert_pending_count(&work, &home, "anna", 0);
-    assert_pending_count(&work, &home, "georg", 0);
+    assert_pending_count(&sandbox, &work, &home, "orch-alpha", 0);
+    assert_pending_count(&sandbox, &work, &home, "anna", 0);
+    assert_pending_count(&sandbox, &work, &home, "georg", 0);
 
     // 5. Verify additive `--ask`, `--keep-awaiting`, and `--clear-awaiting`.
-    verify_reply_await_override_modes(&work, &home, &tid);
+    verify_reply_await_override_modes(&sandbox, &work, &home, &tid);
 }
 
-fn verify_reply_await_override_modes(work: &Path, home: &Path, tid: &str) {
-    let sandbox = crate::sandbox();
+fn verify_reply_await_override_modes(sandbox: &Sandbox, work: &Path, home: &Path, tid: &str) {
     sandbox
         .cmd([
             "board",
@@ -237,7 +241,7 @@ fn verify_reply_await_override_modes(work: &Path, home: &Path, tid: &str) {
         .cwd(work)
         .env("BEAD_HOME", home)
         .expect_json();
-    assert_pending_count(work, home, "carol", 1);
+    assert_pending_count(sandbox, work, home, "carol", 1);
 
     sandbox
         .cmd([
@@ -252,7 +256,7 @@ fn verify_reply_await_override_modes(work: &Path, home: &Path, tid: &str) {
         .cwd(work)
         .env("BEAD_HOME", home)
         .expect_json();
-    assert_pending_count(work, home, "carol", 1);
+    assert_pending_count(sandbox, work, home, "carol", 1);
 
     sandbox
         .cmd([
@@ -267,11 +271,11 @@ fn verify_reply_await_override_modes(work: &Path, home: &Path, tid: &str) {
         .cwd(work)
         .env("BEAD_HOME", home)
         .expect_json();
-    assert_pending_count(work, home, "carol", 0);
+    assert_pending_count(sandbox, work, home, "carol", 0);
 }
 
-fn assert_pending_count(work: &Path, home: &Path, handle: &str, expected: i64) {
-    let doc = crate::sandbox()
+fn assert_pending_count(sandbox: &Sandbox, work: &Path, home: &Path, handle: &str, expected: i64) {
+    let doc = sandbox
         .cmd(["board", "pending", "--as", handle])
         .cwd(work)
         .env("BEAD_HOME", home)
@@ -287,7 +291,7 @@ fn assert_pending_count(work: &Path, home: &Path, handle: &str, expected: i64) {
 fn board_ask_escalate_status_transitions_retract_and_retracted_root_refusals() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-lifecycle");
-    let (work, home, _remote) = init_board_env(&root, "life-board", "team");
+    let (work, home, _remote) = init_board_env(&sandbox, &root, "life-board", "team");
 
     let opened = sandbox
         .cmd(["board", "post", "ops", "Initial status", "--as", "alice"])
@@ -296,7 +300,7 @@ fn board_ask_escalate_status_transitions_retract_and_retracted_root_refusals() {
         .expect_json();
     let tid = opened["id"].as_str().unwrap().to_owned();
 
-    verify_ask_and_escalate(&work, &home, &tid);
+    verify_ask_and_escalate(&sandbox, &work, &home, &tid);
 
     // `resolve` clears awaiting tags; post-resolve `ask` can be cleared by another `resolve`!
     let resolved = sandbox
@@ -305,7 +309,7 @@ fn board_ask_escalate_status_transitions_retract_and_retracted_root_refusals() {
         .env("BEAD_HOME", &home)
         .expect_json();
     assert_eq!(resolved["changed"], Json::Bool(true));
-    assert_pending_count(&work, &home, "bob", 0);
+    assert_pending_count(&sandbox, &work, &home, "bob", 0);
 
     let noop_resolve = sandbox
         .cmd(["board", "resolve", tid.as_str(), "--as", "alice"])
@@ -319,7 +323,7 @@ fn board_ask_escalate_status_transitions_retract_and_retracted_root_refusals() {
         .cwd(&work)
         .env("BEAD_HOME", &home)
         .expect_json();
-    assert_pending_count(&work, &home, "bob", 1);
+    assert_pending_count(&sandbox, &work, &home, "bob", 1);
 
     let clear_resolve = sandbox
         .cmd([
@@ -334,7 +338,7 @@ fn board_ask_escalate_status_transitions_retract_and_retracted_root_refusals() {
         .env("BEAD_HOME", &home)
         .expect_json();
     assert_eq!(clear_resolve["changed"], Json::Bool(true));
-    assert_pending_count(&work, &home, "bob", 0);
+    assert_pending_count(&sandbox, &work, &home, "bob", 0);
 
     let reopened = sandbox
         .cmd(["board", "reopen", tid.as_str(), "--as", "alice"])
@@ -350,18 +354,17 @@ fn board_ask_escalate_status_transitions_retract_and_retracted_root_refusals() {
         .expect_json();
     assert_eq!(archived["status"].as_str(), Some("archived"));
 
-    verify_retract_and_refusals(&work, &home, &tid);
+    verify_retract_and_refusals(&sandbox, &work, &home, &tid);
 }
 
-fn verify_ask_and_escalate(work: &Path, home: &Path, tid: &str) {
-    let sandbox = crate::sandbox();
+fn verify_ask_and_escalate(sandbox: &Sandbox, work: &Path, home: &Path, tid: &str) {
     let asked = sandbox
         .cmd(["board", "ask", tid, "bob", "carol", "--as", "alice"])
         .cwd(work)
         .env("BEAD_HOME", home)
         .expect_json();
     assert_eq!(asked["cleared"], Json::Bool(false));
-    assert_pending_count(work, home, "bob", 1);
+    assert_pending_count(sandbox, work, home, "bob", 1);
 
     let cleared = sandbox
         .cmd(["board", "ask", tid, "--clear", "--as", "alice"])
@@ -369,8 +372,8 @@ fn verify_ask_and_escalate(work: &Path, home: &Path, tid: &str) {
         .env("BEAD_HOME", home)
         .expect_json();
     assert_eq!(cleared["cleared"], Json::Bool(true));
-    assert_pending_count(work, home, "bob", 0);
-    assert_pending_count(work, home, "carol", 0);
+    assert_pending_count(sandbox, work, home, "bob", 0);
+    assert_pending_count(sandbox, work, home, "carol", 0);
 
     sandbox
         .cmd([
@@ -387,7 +390,7 @@ fn verify_ask_and_escalate(work: &Path, home: &Path, tid: &str) {
         .cwd(work)
         .env("BEAD_HOME", home)
         .expect_json();
-    assert_pending_count(work, home, "bob", 1);
+    assert_pending_count(sandbox, work, home, "bob", 1);
 
     let escalated = sandbox
         .cmd(["board", "escalate", tid, "--as", "alice"])
@@ -407,8 +410,7 @@ fn verify_ask_and_escalate(work: &Path, home: &Path, tid: &str) {
         .assert_error_code("VALIDATION");
 }
 
-fn verify_retract_and_refusals(work: &Path, home: &Path, tid: &str) {
-    let sandbox = crate::sandbox();
+fn verify_retract_and_refusals(sandbox: &Sandbox, work: &Path, home: &Path, tid: &str) {
     // Courtesy authorship guard: bob cannot retract alice's root without `--force`.
     sandbox
         .cmd(["board", "retract", tid, "--as", "bob", "--json"])

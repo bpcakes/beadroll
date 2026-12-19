@@ -8,21 +8,9 @@ use std::path::{Path, PathBuf};
 use beadroll_core::board::{ActorMeta, BoardEvent, BoardOp, encode_board_event};
 use beadroll_git::{Deadline, Env, ObjectFormat};
 use beadroll_store::{BoardStore, Settings, append_board_events_locked, uuid7_at_millis};
-use beadroll_test_support::{Json, git, path_text};
+use beadroll_test_support::{Json, Sandbox, git, path_text};
 
-fn make_bare_remote(root: &Path, name: &str, format: ObjectFormat) -> PathBuf {
-    let remote = root.join(name);
-    std::fs::create_dir_all(&remote).unwrap();
-    match format {
-        ObjectFormat::Sha256 => {
-            git(["init", "--bare", "--object-format=sha256"], Some(&remote));
-        }
-        ObjectFormat::Sha1 => {
-            git(["init", "--bare"], Some(&remote));
-        }
-    }
-    remote
-}
+use super::board_fixture::make_bare_remote_with_format as make_bare_remote;
 
 fn make_stub_bin(root: &Path, ssh_log: Option<&Path>) -> PathBuf {
     let bin = root.join("stub-bin");
@@ -357,11 +345,10 @@ fn board_config_handle_ignores_bead_board_without_flag_and_ssh_command_is_single
     assert_eq!(cleared["board"]["binding_epoch"].as_i64(), Some(3));
     assert_eq!(std::fs::read(&reg_path).unwrap(), reg_before);
 
-    verify_whoami_identities(&work, &home, &path_env);
+    verify_whoami_identities(&sandbox, &work, &home, &path_env);
 }
 
-fn verify_whoami_identities(work: &Path, home: &Path, path_env: &str) {
-    let sandbox = crate::sandbox();
+fn verify_whoami_identities(sandbox: &Sandbox, work: &Path, home: &Path, path_env: &str) {
     let who_human = sandbox
         .cmd(["board", "whoami"])
         .cwd(work)

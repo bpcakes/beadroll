@@ -2,9 +2,12 @@ mod hardening;
 
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{Json, git, path_text};
+use beadroll_test_support::{Json, Sandbox, path_text};
+
+use super::board_fixture::make_bare_remote;
 
 pub(super) fn init_named_board(
+    sandbox: &Sandbox,
     root: &Path,
     work: &Path,
     home: &Path,
@@ -12,11 +15,9 @@ pub(super) fn init_named_board(
     alias: &str,
     prefix: &str,
 ) {
-    let remote = root.join(format!("{name}.git"));
-    std::fs::create_dir_all(&remote).unwrap();
-    git(["init", "--bare"], Some(&remote));
+    let remote = make_bare_remote(root, &format!("{name}.git"));
     let remote_str = path_text(&remote);
-    crate::sandbox()
+    sandbox
         .cmd([
             "board", "init", "--remote", remote_str, "--alias", alias, "--prefix", prefix,
         ])
@@ -25,12 +26,12 @@ pub(super) fn init_named_board(
         .expect_json();
 }
 
-pub(super) fn setup_two_boards(root: &Path) -> (PathBuf, PathBuf) {
+pub(super) fn setup_two_boards(sandbox: &Sandbox, root: &Path) -> (PathBuf, PathBuf) {
     let work = root.join("work");
     let home = root.join("home");
     std::fs::create_dir_all(&work).unwrap();
-    init_named_board(root, &work, &home, "board-a", "alpha", "alp");
-    init_named_board(root, &work, &home, "board-b", "beta", "bet");
+    init_named_board(sandbox, root, &work, &home, "board-a", "alpha", "alp");
+    init_named_board(sandbox, root, &work, &home, "board-b", "beta", "bet");
     (work, home)
 }
 
@@ -38,7 +39,7 @@ pub(super) fn setup_two_boards(root: &Path) -> (PathBuf, PathBuf) {
 fn board_pending_and_queue_alias_coalesce_and_rank_across_all_boards() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-pending-multi");
-    let (work, home) = setup_two_boards(&root);
+    let (work, home) = setup_two_boards(&sandbox, &root);
 
     // On alpha: question awaiting georg (twice, via thread_open + reply --ask -> coalesced to 1 row).
     let q = sandbox
@@ -144,7 +145,7 @@ fn board_pending_and_queue_alias_coalesce_and_rank_across_all_boards() {
 fn board_inbox_supports_peek_commit_all_boards_limit_and_32k_body_truncation() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-inbox-delivery");
-    let (work, home) = setup_two_boards(&root);
+    let (work, home) = setup_two_boards(&sandbox, &root);
 
     // Post a >32 KiB 4-byte UTF-8 body prefixed by 1 ASCII byte so 32,768 lands mid-codepoint!
     let mut big_body = String::from("a");
@@ -259,7 +260,7 @@ fn multi_board_reads_probe_once_and_keep_replica_specific_callers() {
 
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-caller-probes");
-    let (work, home) = setup_two_boards(&root);
+    let (work, home) = setup_two_boards(&sandbox, &root);
     let mut handles = Vec::new();
     for alias in ["alpha", "beta"] {
         let identity = sandbox

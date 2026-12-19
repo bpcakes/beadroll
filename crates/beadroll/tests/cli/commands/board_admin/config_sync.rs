@@ -2,7 +2,7 @@ use beadroll_core::board::DEFAULT_BOARD_PREFIX;
 use beadroll_git::{Deadline, ObjectFormat};
 use beadroll_store::{BoardStore, PublishedPin, PublishedState, SetDefault, UncertainPush, layout};
 use beadroll_sync::{BoardInitRequest, init_board};
-use beadroll_test_support::{Json, git, json_find, path_text};
+use beadroll_test_support::{Json, Sandbox, git, json_find, path_text};
 
 use super::super::board_fixture::pinned_board;
 use super::{append_local_thread_at, board_settings, make_bare_remote};
@@ -196,6 +196,7 @@ fn board_sync_failure_preserves_structured_publication_details() {
 }
 
 fn seed_published_draft_board(
+    sandbox: &Sandbox,
     home: &std::path::Path,
     work: &std::path::Path,
     remote: &std::path::Path,
@@ -218,7 +219,6 @@ fn seed_published_draft_board(
         },
     )
     .unwrap();
-    let sandbox = crate::sandbox();
     let draft_post = sandbox
         .cmd([
             "board",
@@ -239,6 +239,7 @@ fn seed_published_draft_board(
 }
 
 fn assert_frozen_manifest_and_join(
+    sandbox: &Sandbox,
     home_b: &std::path::Path,
     work: &std::path::Path,
     remote: &std::path::Path,
@@ -258,7 +259,6 @@ fn assert_frozen_manifest_and_join(
         Some(expected_workspace)
     );
 
-    let sandbox = crate::sandbox();
     // Joining the disposable pre-freeze draft ref fails cleanly with FORMAT_UNSUPPORTED.
     sandbox
         .cmd([
@@ -299,7 +299,8 @@ fn frozen_format2_uses_refs_beads_board_rejects_draft_join_and_retires_draft_sto
     let remote = make_bare_remote(&root, "company-board.git", ObjectFormat::Sha1);
     let remote_str = path_text(&remote);
 
-    let (draft_dir, draft_tip_before) = seed_published_draft_board(&home_a, &work, &remote);
+    let (draft_dir, draft_tip_before) =
+        seed_published_draft_board(&sandbox, &home_a, &work, &remote);
 
     let draft_doctor = sandbox
         .cmd(["board", "doctor", "--board", "draft"])
@@ -337,7 +338,7 @@ fn frozen_format2_uses_refs_beads_board_rejects_draft_join_and_retires_draft_sto
     assert_eq!(frozen["default"], Json::Bool(true));
     let prod_ws = frozen["workspace"].as_str().unwrap();
     let prod_tip_before = git(["rev-parse", "refs/beads/board"], Some(&remote));
-    assert_frozen_manifest_and_join(&home_b, &work, &remote, prod_ws);
+    assert_frozen_manifest_and_join(&sandbox, &home_b, &work, &remote, prod_ws);
 
     let prod_doctor = sandbox
         .cmd(["board", "doctor", "--board", "prod"])

@@ -11,14 +11,9 @@ use beadroll_core::board::{
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_git::{Deadline, Env};
 use beadroll_store::{BoardStore, Settings, append_board_events_locked, uuid7_at_millis};
-use beadroll_test_support::{Json, git, json_find, path_text};
+use beadroll_test_support::{Json, Sandbox, git, json_find, path_text};
 
-fn make_bare_remote(root: &Path, name: &str) -> PathBuf {
-    let remote = root.join(name);
-    std::fs::create_dir_all(&remote).unwrap();
-    git(["init", "--bare"], Some(&remote));
-    remote
-}
+use super::board_fixture::make_bare_remote;
 
 fn make_ps_stub(root: &Path) -> PathBuf {
     let bin = root.join("ps-stub");
@@ -73,12 +68,13 @@ fn remote_ref_oid(remote: &Path) -> String {
 }
 
 fn run_human_cmd(
+    sandbox: &Sandbox,
     work: &Path,
     home: &Path,
     path_env: &str,
     args: &[&str],
 ) -> beadroll_test_support::Run {
-    crate::sandbox()
+    sandbox
         .cmd(args.iter().copied())
         .cwd(work)
         .env("BEAD_HOME", home)
@@ -141,7 +137,7 @@ fn board_prime_emits_zero_journal_or_remote_text_and_pull_only_leaves_remote_unc
     );
 
     let tip_before = remote_ref_oid(&remote);
-    let prime_human = run_human_cmd(&work, &home, &path_env, &["board", "prime"]);
+    let prime_human = run_human_cmd(&sandbox, &work, &home, &path_env, &["board", "prime"]);
     prime_human.assert_ok();
     assert!(
         prime_human.stdout.contains("Never post secrets"),
@@ -157,7 +153,13 @@ fn board_prime_emits_zero_journal_or_remote_text_and_pull_only_leaves_remote_unc
         assert!(!prime_human.stdout.contains(sentinel), "leaked {sentinel}");
     }
 
-    let prime_json = run_human_cmd(&work, &home, &path_env, &["board", "prime", "--json"]);
+    let prime_json = run_human_cmd(
+        &sandbox,
+        &work,
+        &home,
+        &path_env,
+        &["board", "prime", "--json"],
+    );
     prime_json.assert_ok();
     for sentinel in sentinels {
         assert!(
@@ -288,8 +290,7 @@ fn seed_read_fixture(home: &Path, work: &Path, replica: ReplicaId) -> (String, E
     (t1_short, t2_retracted)
 }
 
-fn assert_channels_and_disambiguation(work: &Path, home: &Path, t1_short: &str) {
-    let sandbox = crate::sandbox();
+fn assert_channels_and_disambiguation(sandbox: &Sandbox, work: &Path, home: &Path, t1_short: &str) {
     let active_ch = sandbox
         .cmd(["board", "channels", "--local"])
         .cwd(work)
@@ -374,7 +375,7 @@ fn board_channels_and_read_handle_disambiguation_retraction_and_multiline_saniti
     let replica = ReplicaId::parse(init["replica"].as_str().unwrap()).unwrap();
     let (t1_short, t2_retracted) = seed_read_fixture(&home, &work, replica);
 
-    assert_channels_and_disambiguation(&work, &home, &t1_short);
+    assert_channels_and_disambiguation(&sandbox, &work, &home, &t1_short);
 
     sandbox
         .cmd(["board", "read", "msg-zzzzzzz", "--local", "--json"])
