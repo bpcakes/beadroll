@@ -29,7 +29,7 @@ pub use board_url::{
     decode_file_url_path, encode_file_url_path, parse_board_url, ssh_host_from_endpoint,
     verify_detached_endpoint,
 };
-pub use cancel::{Cancel, Deadline, with_spawn_guard};
+pub use cancel::{Cancel, Deadline, pipe as nonblocking_pipe, with_spawn_guard};
 pub use checkout::{Checkout, Fact, HeadAnswers, head_and_branch};
 pub use classify::{
     PushOutcome, board_local_damage, board_object_format_mismatch, local_damage,

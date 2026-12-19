@@ -335,15 +335,14 @@ pub fn with_spawn_guard<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-pub(crate) fn pipe() -> rustix::io::Result<(OwnedFd, OwnedFd)> {
+/// Create a nonblocking, close-on-exec pipe without leaking either end to concurrent spawns.
+pub fn pipe() -> rustix::io::Result<(OwnedFd, OwnedFd)> {
     cfg_select! {
         target_vendor = "apple" => {
             use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
             use rustix::io::{FdFlags, fcntl_setfd};
 
-            let _guard = APPLE_PIPE_SPAWN
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _guard = spawn_guard();
             let (reader, writer) = rustix::pipe::pipe()?;
             for fd in [&reader, &writer] {
                 fcntl_setfd(fd, FdFlags::CLOEXEC)?;

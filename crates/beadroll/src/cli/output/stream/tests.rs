@@ -168,3 +168,39 @@ fn write_fd_cancellable_delivers_large_multi_chunk_payload_intact() {
     });
     assert_eq!(received, payload.as_bytes());
 }
+
+#[test]
+fn disabled_stderr_skips_direct_writes_too() {
+    let mut stderr = BoundedStderr::new(timed_env(Duration::ZERO), OutputMode::Human, Color::Plain);
+    stderr.disabled = true;
+    stderr.write("suppressed".to_owned());
+    assert!(stderr.writer.is_none());
+}
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn worker_ack_pipe_creation_is_serialized_with_child_spawns() {
+    let (_reader, writer) = rustix::pipe::pipe().unwrap();
+    let (begin, started) = mpsc::channel();
+    let (finish, done) = mpsc::channel();
+    thread::scope(|scope| {
+        beadroll_git::with_spawn_guard(|| {
+            scope.spawn(move || {
+                begin.send(()).unwrap();
+                let _worker = WorkerWriter::new(
+                    writer.as_fd(),
+                    WORKER_CHUNK_BYTES,
+                    ReadinessMode::PollBeforeWrite,
+                )
+                .unwrap();
+                finish.send(()).unwrap();
+            });
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(
+                done.recv_timeout(Duration::from_millis(100)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            );
+        });
+        done.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+}

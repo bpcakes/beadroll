@@ -10,8 +10,8 @@ use std::time::Duration;
 use beadroll_core::code::Code;
 use beadroll_git::{Deadline, Env};
 use rustix::event::PollFlags;
-use rustix::fs::{FileType, OFlags, fcntl_getfl, fcntl_setfl};
-use rustix::io::{Errno, FdFlags, fcntl_dupfd_cloexec, fcntl_setfd};
+use rustix::fs::FileType;
+use rustix::io::{Errno, fcntl_dupfd_cloexec};
 
 use super::{Unwritten, hung_up_fd};
 use crate::cli::paint::Color;
@@ -70,16 +70,6 @@ fn write_chunks(
     Ok(StreamWrite::Written)
 }
 
-fn configure_ack_pipe_end(fd: &OwnedFd) -> Result<(), Failure> {
-    fcntl_setfd(fd, FdFlags::CLOEXEC)
-        .map_err(|err| Failure::from(beadroll_git::IoError::bare(&io::Error::from(err))))?;
-    let flags = fcntl_getfl(fd)
-        .map_err(|err| Failure::from(beadroll_git::IoError::bare(&io::Error::from(err))))?;
-    fcntl_setfl(fd, flags | OFlags::NONBLOCK)
-        .map_err(|err| Failure::from(beadroll_git::IoError::bare(&io::Error::from(err))))?;
-    Ok(())
-}
-
 struct WorkerRequest {
     payload: Vec<u8>,
     env: Env,
@@ -97,10 +87,8 @@ impl WorkerWriter {
     fn new(fd: BorrowedFd<'_>, chunk: usize, mode: ReadinessMode) -> Result<Self, Failure> {
         let dup_fd = fcntl_dupfd_cloexec(fd, 0)
             .map_err(|err| Failure::from(beadroll_git::IoError::bare(&io::Error::from(err))))?;
-        let (ack_r, ack_w) = rustix::pipe::pipe()
+        let (ack_r, ack_w) = beadroll_git::nonblocking_pipe()
             .map_err(|err| Failure::from(beadroll_git::IoError::bare(&io::Error::from(err))))?;
-        configure_ack_pipe_end(&ack_r)?;
-        configure_ack_pipe_end(&ack_w)?;
         let (tx, rx) = mpsc::sync_channel::<WorkerRequest>(1);
         let (res_tx, res_rx) = mpsc::sync_channel::<Result<StreamWrite, Failure>>(1);
         let handle = thread::Builder::new()
@@ -253,13 +241,13 @@ impl BoundedStderr {
     }
 
     pub(crate) fn warn(&mut self, warning: &Failure) {
-        if self.disabled {
-            return;
-        }
         self.write(format_warning(warning, self.output, self.stderr_color));
     }
 
     pub(crate) fn write(&mut self, mut text: String) {
+        if self.disabled {
+            return;
+        }
         text.push('\n');
         let payload = text.into_bytes();
 
