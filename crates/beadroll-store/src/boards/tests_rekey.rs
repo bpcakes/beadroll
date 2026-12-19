@@ -13,6 +13,37 @@ use crate::error::Error;
 use crate::layout;
 
 #[test]
+fn empty_board_appends_repair_only_and_cancelled_appends_do_not_commit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut settings = (*test_settings(tmp.path())).clone();
+    let cancel = std::sync::Arc::new(beadroll_git::Cancel::new().unwrap());
+    settings.git = settings.git.tighten_limits(Deadline::Never, Some(&cancel));
+    let (_, store) = install_board(
+        &settings.into(),
+        "board-0195a3f1abcd",
+        DEFAULT_BOARD_REF,
+        ObjectFormat::Sha1,
+        &BoardMeta::default(),
+        "team",
+        SetDefault::MakeDefaultIfFirst,
+    );
+    let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
+    let path = append_board_events_locked(&ws_lock, &[]).unwrap();
+    assert!(!path.exists());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"{}\n{").unwrap();
+    assert_eq!(append_board_events_locked(&ws_lock, &[]).unwrap(), path);
+    assert_eq!(std::fs::read(&path).unwrap(), b"{}\n");
+    cancel.cancel();
+    assert_eq!(
+        append_board_events_locked(&ws_lock, &[b"{}\n".to_vec()]),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(std::fs::read(path).unwrap(), b"{}\n");
+    assert!(!ws_lock.workspace().committed());
+}
+
+#[test]
 fn board_append_validates_repairs_bounded_tail_and_rotates() {
     let tmp = tempfile::tempdir().unwrap();
     let mut base = (*test_settings(tmp.path())).clone();
