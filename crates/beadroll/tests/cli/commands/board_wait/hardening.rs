@@ -164,6 +164,51 @@ fn board_wait_aborts_with_not_joined_when_store_is_forgotten_during_poll() {
 }
 
 #[test]
+fn board_wait_refreshes_the_new_remote_immediately_after_rebind() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("board-wait-rebind");
+    let env = init_board(&root, "alpha", "alp");
+    post_msg(&env.work, &env.home, "alpha", "eng", "existing", "alice");
+    let mirror = root.join("mirror.git");
+    git(
+        [
+            "clone",
+            "--mirror",
+            path_text(&env.remote),
+            path_text(&mirror),
+        ],
+        Some(&root),
+    );
+    let author_home = root.join("author");
+    join_board(&mirror, &env.work, &author_home, "beta");
+    let new = post_msg(&env.work, &author_home, "beta", "eng", "new", "bob");
+    assert_eq!(new["publication"].as_str(), Some("confirmed"));
+
+    let dir = board_dir(&env.work, &env.home, "alpha");
+    let attempt = env.home.join(".boards").join(dir).join("hook-pull-attempt");
+    std::fs::write(&attempt, "1").unwrap();
+    let run = |args: &[&str]| sandbox.cmd(args).cwd(&env.work).env("BEAD_HOME", &env.home);
+    run(&["board", "rebind", "alpha", path_text(&mirror)]).expect_json();
+    let waited = run(&[
+        "board",
+        "wait",
+        "--inbox",
+        "--board",
+        "alpha",
+        "--as",
+        "georg",
+        "--interval",
+        "10m",
+        "--timeout",
+        "5s",
+    ])
+    .expect_json();
+    let events = waited["events"].as_array().unwrap();
+    assert!(events.iter().any(|e| e["id"] == new["id"]), "{waited:?}");
+    assert!(!attempt.exists(), "old hook backoff survived rebind");
+}
+
+#[test]
 fn board_wait_sync_throttle_skips_fresh_pulls_and_ignores_future_last_sync() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-throttle");

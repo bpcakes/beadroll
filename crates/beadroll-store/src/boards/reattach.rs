@@ -148,6 +148,9 @@ fn prepare_rebind(
         ));
     }
     let mut meta = BoardMeta::read(store.dir())?;
+    if change == EndpointChange::Changed {
+        meta.last_sync = None;
+    }
     meta.published_state = rebind.published_state;
     let prep_meta = meta.prepare_existing(store.dir(), &settings.failpoints)?;
     let prep_binding = match updated_binding {

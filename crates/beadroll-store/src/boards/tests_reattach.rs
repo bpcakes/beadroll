@@ -66,7 +66,10 @@ fn leave_retains_store_reports_corrupt_entries_and_reattaches_with_rebind_and_st
         "board-0195a3f1abcd",
         DEFAULT_BOARD_REF,
         ObjectFormat::Sha256,
-        &BoardMeta::default(),
+        &BoardMeta {
+            last_sync: Some("2026-12-16T20:00:00Z".to_owned()),
+            published_state: None,
+        },
         "company",
         SetDefault::MakeDefaultIfFirst,
     );
@@ -156,6 +159,7 @@ fn leave_retains_store_reports_corrupt_entries_and_reattaches_with_rebind_and_st
         (2, "/srv/new.git", Some("ssh -i /keys/new"))
     );
     assert_eq!(UncertainPush::read(reattached.dir()).unwrap(), None);
+    assert_eq!(BoardMeta::read(reattached.dir()).unwrap().last_sync, None);
 }
 
 #[test]

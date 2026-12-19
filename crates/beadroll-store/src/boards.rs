@@ -188,6 +188,12 @@ impl<'a> BoardWsLock<'a> {
         next: BoardBinding,
     ) -> Result<(), Error> {
         let failpoints = &self.store.workspace.settings.failpoints;
+        // A failed hook pull on the previous binding must not throttle the next one.
+        let _ = io::remove_existing_atomic(
+            self.store.dir(),
+            layout::BOARD_HOOK_PULL_ATTEMPT,
+            failpoints,
+        );
         let committed = prepared.commit_rename(failpoints)?;
         // Update both guard snapshots immediately once rename succeeds, before parent dir flush.
         transport.binding = next.clone();

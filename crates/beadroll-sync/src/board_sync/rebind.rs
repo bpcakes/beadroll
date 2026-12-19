@@ -8,7 +8,7 @@ use beadroll_store::{
     StagedBoardDir, Workspace, validate_board_ssh_command,
 };
 
-use super::probe::{probe_staged_remote, utc_now};
+use super::probe::probe_staged_remote;
 use crate::error::Error;
 use crate::link::{
     BoardManifestPolicy, Link, StagedBoardLinkSpec, SyncDirection, verify_or_rebuild_board_sync_git,
@@ -186,11 +186,10 @@ fn verify_and_commit_rebind(
     next_binding.endpoint = probe.verified_endpoint;
     next_binding.ssh_command = probe.target_ssh;
     next_binding.validate_serialized()?;
-    // Never grant publication authority from an unlocked staged probe: record an empty
-    // PublishedState for the target pin so only a subsequent serialized pull/exchange under
-    // transport.lock can authorize safe forget.
+    // The staged probe never merged the new tip. Only a serialized pull or exchange can
+    // establish freshness and authorize safe forget for this binding.
     let next_meta = BoardMeta {
-        last_sync: Some(utc_now(&settings.clock)),
+        last_sync: None,
         published_state: Some(PublishedState::empty_for(&next_binding)),
     };
     ws_lock.commit_rebind(
