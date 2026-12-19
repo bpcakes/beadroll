@@ -79,7 +79,7 @@ fn apply_ssh_command_on_store(
     deadline: Deadline,
     cancel: Option<&Cancel>,
     update: &SshCommandUpdate,
-) -> Result<BoardBinding, Failure> {
+) -> Result<BoardBinding, BoardConfigError> {
     let mut transport = store.lock_transport(deadline, cancel)?;
     let mut ws_lock = store.lock_ws(deadline, cancel)?;
     let target_ssh = match update {
@@ -87,13 +87,27 @@ fn apply_ssh_command_on_store(
         SshCommandUpdate::Set(cmd) => Some(cmd.clone()),
         SshCommandUpdate::Clear => None,
     };
-    reg_lock
-        .save_ssh_config(registry, &mut ws_lock, &mut transport, target_ssh)
-        .map_err(|error| match error {
-            BoardConfigError::Store(source) => Failure::from(source),
-            BoardConfigError::WithHint { source, hint } => Failure::from(source).with_hint(hint),
-        })?;
+    reg_lock.save_ssh_config(registry, &mut ws_lock, &mut transport, target_ssh)?;
     Ok(ws_lock.binding().clone())
+}
+
+fn config_failure(error: BoardConfigError, alias: &str) -> Failure {
+    let (source, hint) = match error {
+        BoardConfigError::Store(source) => return Failure::from(source),
+        BoardConfigError::WithHint { source, hint } => (
+            source,
+            format!("{hint} Check `bead board config --board {alias}` before retrying."),
+        ),
+        BoardConfigError::RollbackFailed { source, hint } => (
+            source,
+            format!(
+                "{hint} Check `bead board config --board {alias}` and run `bead board sync --board {alias}` before retrying."
+            ),
+        ),
+    };
+    let mut failure = Failure::from(source).with_hint(hint.clone());
+    failure.after = Some(hint);
+    failure
 }
 
 fn read_or_update_config(
@@ -162,7 +176,8 @@ fn read_or_update_config(
             store_deadline,
             cancel,
             &args.ssh_command,
-        )?;
+        )
+        .map_err(|err| config_failure(err, &alias))?;
         Some((alias, binding))
     } else {
         reg_lock.save(&registry, &ctx.detached.failpoints)?;

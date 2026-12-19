@@ -15,6 +15,8 @@ pub enum BoardConfigError {
     Store(#[from] Error),
     #[error("{source}. {hint}")]
     WithHint { source: Error, hint: String },
+    #[error("{source}. {hint}")]
+    RollbackFailed { source: Error, hint: String },
 }
 
 fn next_epoch(epoch: u64) -> Result<u64, Error> {
@@ -29,7 +31,7 @@ fn flush_registry(
 ) -> Result<(), BoardConfigError> {
     committed.flush(failpoints).map_err(|source| BoardConfigError::WithHint {
         source,
-        hint: "The requested SSH and registry settings are applied but registry durability is uncertain. Check `bead board config` before retrying.".to_owned(),
+        hint: "The requested SSH and registry settings are applied but registry durability is uncertain.".to_owned(),
     })
 }
 
@@ -81,8 +83,8 @@ impl PreviousConfig {
                 } else {
                     hint.push_str("The new SSH setting remains applied. ");
                 }
-                hint.push_str(&format!("Restoring the binding failed ({err}). Check `bead board config` and run `bead board sync` before retrying."));
-                return BoardConfigError::WithHint { source, hint };
+                hint.push_str(&format!("Restoring the binding failed ({err})."));
+                return BoardConfigError::RollbackFailed { source, hint };
             }
         }
         let restored = match self.meta {
@@ -94,8 +96,13 @@ impl PreviousConfig {
             None => io::remove_existing_atomic(ws.store.dir(), layout::META, failpoints),
         };
         match restored {
-            Ok(()) => hint.push_str("The previous SSH setting and publication state were restored."),
-            Err(err) => hint.push_str(&format!("The previous SSH setting is in effect. Restoring publication state failed ({err}). Run `bead board sync` before retrying.")),
+            Ok(()) => {
+                hint.push_str("The previous SSH setting and publication state were restored.")
+            }
+            Err(err) => {
+                hint.push_str(&format!("The previous SSH setting is in effect. Restoring publication state failed ({err})."));
+                return BoardConfigError::RollbackFailed { source, hint };
+            }
         }
         BoardConfigError::WithHint { source, hint }
     }
@@ -154,7 +161,7 @@ impl BoardRegistryLock {
             if ws.binding().binding_epoch == epoch && registry.is_none() {
                 return Err(BoardConfigError::WithHint {
                     source,
-                    hint: "The SSH setting was applied but its durability is uncertain. Check `bead board config` before retrying.".to_owned(),
+                    hint: "The SSH setting was applied but its durability is uncertain.".to_owned(),
                 });
             }
             return Err(previous.restore(ws, transport, source));

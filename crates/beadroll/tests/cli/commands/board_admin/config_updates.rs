@@ -62,21 +62,19 @@ fn ssh_only_config_pins_the_alias_during_binding_update_without_rewriting_the_re
     );
 }
 
+const COMBINED_UPDATE: [&str; 8] = [
+    "board",
+    "config",
+    "--board",
+    "alpha",
+    "--handle",
+    "bob",
+    "--ssh-command",
+    "ssh -F /dev/null",
+];
+
 fn fail_combined_update(machine: &Machine, fault: &str) -> Json {
-    let run = machine
-        .cmd([
-            "board",
-            "config",
-            "--board",
-            "alpha",
-            "--handle",
-            "bob",
-            "--ssh-command",
-            "ssh -F /dev/null",
-            "--json",
-        ])
-        .failpoints(fault)
-        .run();
+    let run = machine.cmd(COMBINED_UPDATE).failpoints(fault).run_json();
     run.assert_exit(1).assert_error_code("IO");
     parse_json(&run.stderr).unwrap()
 }
@@ -175,6 +173,41 @@ fn combined_config_reports_both_applied_settings_when_registry_directory_flush_f
         hint.contains("applied") && hint.contains("durability"),
         "{err:?}"
     );
+    assert!(hint.contains("board config --board alpha"), "{hint}");
+}
+
+#[test]
+fn plain_config_errors_identify_changed_settings_and_the_board_to_recover() {
+    for (fault, outcome) in [
+        ("dir-flush:registry.json=errno(EIO)", "durability"),
+        (
+            "atomic-write:registry.json=errno(EIO);atomic-write:binding.json@nth(2)=errno(ENOSPC)",
+            "board sync --board alpha",
+        ),
+    ] {
+        let (sandbox, machine) = configured_board();
+        let other = super::make_bare_remote(
+            sandbox.root(),
+            "other.git",
+            beadroll_git::ObjectFormat::Sha1,
+        );
+        machine
+            .cmd([
+                "board",
+                "init",
+                "--remote",
+                path_text(&other),
+                "--alias",
+                "other",
+                "--default",
+            ])
+            .expect_json();
+        let run = machine.cmd(COMBINED_UPDATE).failpoints(fault).run();
+        run.assert_exit(1);
+        for expected in ["SSH", "registry", "board config --board alpha", outcome] {
+            assert!(run.stderr.contains(expected), "{}", run.stderr);
+        }
+    }
 }
 
 #[test]
