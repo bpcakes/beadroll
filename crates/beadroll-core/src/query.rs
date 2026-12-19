@@ -20,6 +20,7 @@ use crate::time::event_time;
 
 pub use blockers::BlockerLists;
 pub use close_impact::{BeforeClose, CloseImpact};
+pub(crate) use components::visit_components;
 pub use cycles::find_cycles;
 pub use hierarchy::{
     HierarchyTree, IssueNeighborhood, NodeMarker, TreeEntry, TreePosition, TreeScope,

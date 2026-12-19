@@ -1,6 +1,6 @@
 const UNVISITED: usize = usize::MAX;
 
-pub(super) fn visit_components(count: usize, adj: &[Vec<usize>], mut visit: impl FnMut(&[usize])) {
+pub(crate) fn visit_components(count: usize, adj: &[Vec<usize>], mut visit: impl FnMut(&[usize])) {
     let mut index = vec![UNVISITED; count];
     let mut low = vec![UNVISITED; count];
     let mut on_stack = vec![false; count];
