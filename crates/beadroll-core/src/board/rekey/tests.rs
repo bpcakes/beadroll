@@ -50,6 +50,25 @@ fn reply(thread_uid: EventId, body: &str, reply_to: Option<EventId>) -> BoardOp 
     }
 }
 
+fn local_only_diff(bytes: Vec<u8>) -> ReplicaSegmentDiff {
+    diff_replica_segments(
+        &[SegmentData {
+            file: "000001.jsonl".to_owned(),
+            bytes,
+        }],
+        &[],
+    )
+}
+
+fn replay_rekeyed(
+    mut journal: BoardJournal,
+    replica: ReplicaId,
+    plan: &BoardRekeyPlan,
+) -> BoardProjection {
+    journal.add_segment(&plan.reemitted_lines.concat(), replica, "new");
+    journal.replay()
+}
+
 #[test]
 fn diff_classifies_matches_extends_and_diverged_segments() {
     let a = b"{\"a\":1}\n".to_vec();
@@ -173,13 +192,7 @@ fn recovers_maximal_surviving_deps_without_widening_and_quarantines_vanished_bri
         vec![root, vanished],
         reply(root, "local reply", None),
     );
-    let diff = diff_replica_segments(
-        &[SegmentData {
-            file: "000001.jsonl".to_owned(),
-            bytes: ok_bytes,
-        }],
-        &[],
-    );
+    let diff = local_only_diff(ok_bytes);
     let mut seq = 100u64;
     let plan = plan_board_rekey(&surviving, old_r, new_r, &diff, |orig_ms| {
         seq += 1;
@@ -190,10 +203,7 @@ fn recovers_maximal_surviving_deps_without_widening_and_quarantines_vanished_bri
     let new_ok = plan.reemitted[0].new_id;
     assert_eq!(new_ok.millis(), local_ok.millis());
 
-    let mut combined = surviving_journal;
-    let merged: Vec<u8> = plan.reemitted_lines.iter().flatten().copied().collect();
-    combined.add_segment(&merged, new_r, "new");
-    let replayed = combined.replay();
+    let replayed = replay_rekeyed(surviving_journal, new_r, &plan);
     assert_eq!(replayed.ancestry().deps_of(new_ok), Some(&[root][..]));
     assert!(!replayed.ancestry().reaches(new_ok, alt));
     assert!(!replayed.ancestry().reaches(new_ok, unrelated));
@@ -205,13 +215,7 @@ fn recovers_maximal_surviving_deps_without_widening_and_quarantines_vanished_bri
         vec![vanished],
         reply(root, "vanished bridge", None),
     );
-    let diff_bridged = diff_replica_segments(
-        &[SegmentData {
-            file: "000001.jsonl".to_owned(),
-            bytes: bridged_bytes,
-        }],
-        &[],
-    );
+    let diff_bridged = local_only_diff(bridged_bytes);
     let plan_bridged = plan_board_rekey(&surviving, old_r, new_r, &diff_bridged, |orig_ms| {
         seq += 1;
         minted_id(orig_ms, seq)
@@ -295,13 +299,7 @@ fn vanished_thread_open_and_reply_to_targets_are_quarantined_while_remapped_chai
         local_bytes.extend_from_slice(&line);
     }
 
-    let diff = diff_replica_segments(
-        &[SegmentData {
-            file: "000001.jsonl".to_owned(),
-            bytes: local_bytes,
-        }],
-        &[],
-    );
+    let diff = local_only_diff(local_bytes);
     let mut seq = 1u64;
     let plan = plan_board_rekey(&surviving, old_r, new_r, &diff, |orig_ms| {
         seq += 1;
@@ -310,10 +308,7 @@ fn vanished_thread_open_and_reply_to_targets_are_quarantined_while_remapped_chai
     assert_eq!(plan.reemitted.len(), 4);
     assert_eq!(plan.quarantined.len(), 2);
 
-    let mut combined = surv_j;
-    let merged: Vec<u8> = plan.reemitted_lines.iter().flatten().copied().collect();
-    combined.add_segment(&merged, new_r, "new");
-    let replayed = combined.replay();
+    let replayed = replay_rekeyed(surv_j, new_r, &plan);
     assert!(replayed.pending().is_empty());
     let new_open = plan.reemitted[0].new_id;
     let new_reply = plan.reemitted[1].new_id;
@@ -385,13 +380,7 @@ fn rekey_inserts_bounded_checkpoints_for_wide_surviving_deps_and_oversized_actor
         .unwrap(),
     );
 
-    let diff = diff_replica_segments(
-        &[SegmentData {
-            file: "000001.jsonl".to_owned(),
-            bytes: local_bytes,
-        }],
-        &[],
-    );
+    let diff = local_only_diff(local_bytes);
     let mut attempts = 0;
     let failed = plan_board_rekey(&surviving, old_r, new_r, &diff, |ms| {
         attempts += 1;
@@ -427,10 +416,7 @@ fn rekey_inserts_bounded_checkpoints_for_wide_surviving_deps_and_oversized_actor
         );
     }
 
-    let mut combined = surviving_journal;
-    let merged: Vec<u8> = plan.reemitted_lines.iter().flatten().copied().collect();
-    combined.add_segment(&merged, new_r, "new");
-    let replayed = combined.replay();
+    let replayed = replay_rekeyed(surviving_journal, new_r, &plan);
     assert!(replayed.pending().is_empty());
     let recovered = plan.reemitted[0].new_id;
     assert!(replayed.ancestry().reaches(recovered, base_ids[0]));
@@ -458,13 +444,7 @@ fn broken_own_chain_cycles_and_conflicts_are_conservatively_quarantined() {
         vec![],
         thread_open("b", "concurrent"),
     ));
-    let diff = diff_replica_segments(
-        &[SegmentData {
-            file: "000001.jsonl".to_owned(),
-            bytes: broken_bytes,
-        }],
-        &[],
-    );
+    let diff = local_only_diff(broken_bytes);
     let plan = plan_board_rekey(&empty_surv, old_r, new_r, &diff, |ms| {
         seq += 1;
         minted_id(ms, seq)
@@ -482,13 +462,7 @@ fn broken_own_chain_cycles_and_conflicts_are_conservatively_quarantined() {
     bad_bytes.extend_from_slice(&enc(cyc_b, old_r, vec![cyc_a], thread_open("a", "cb")));
     bad_bytes.extend_from_slice(&enc(dup_id, old_r, vec![], thread_open("a", "dup one")));
     bad_bytes.extend_from_slice(&enc(dup_id, old_r, vec![], thread_open("a", "dup two")));
-    let diff_bad = diff_replica_segments(
-        &[SegmentData {
-            file: "000001.jsonl".to_owned(),
-            bytes: bad_bytes,
-        }],
-        &[],
-    );
+    let diff_bad = local_only_diff(bad_bytes);
     let plan_bad = plan_board_rekey(&empty_surv, old_r, new_r, &diff_bad, |ms| {
         seq += 1;
         minted_id(ms, seq)
