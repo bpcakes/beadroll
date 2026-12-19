@@ -9,7 +9,7 @@ use beadroll_core::board::{BoardCaller, BoardProjection, InboxPriority};
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_git::{Deadline, redact_urls_in_text};
-use beadroll_store::{RegistryEntry, Settings, TerminalPresence};
+use beadroll_store::RegistryEntry;
 
 use super::cursor_codec::{BoardKey, BoardWatchState, WaitCursorFile, WaitFilter};
 use super::cursor_file::{BoardAdvanceCommit, BoardUpdates, BoundCursorFile};
@@ -23,7 +23,9 @@ use super::poll::{
 };
 use super::setup::{PendingBoard, WaitBoardTarget};
 use crate::commands::Failure;
-use crate::commands::board::{BoardScope, Freshness, PullMode, SkippedBoard, StreamMode};
+use crate::commands::board::{
+    BoardContext, BoardScope, Freshness, PullMode, SkippedBoard, StreamMode,
+};
 use recovery::retry_pending_boards;
 
 pub(super) struct TrackedBoard {
@@ -40,11 +42,7 @@ pub(super) struct TrackedBoard {
 }
 
 pub(super) struct WatchSession {
-    pub(super) original: Arc<Settings>,
-    pub(super) detached: Arc<Settings>,
-    pub(super) terminal: TerminalPresence,
-    pub(super) actor_flag: Option<OsString>,
-    pub(super) parent_pid: u32,
+    pub(super) context: BoardContext,
     pub(super) as_handle: Option<OsString>,
     pub(super) boards: Vec<TrackedBoard>,
     pub(super) pending_boards: Vec<PendingBoard>,
@@ -72,7 +70,7 @@ pub(super) fn wait_next_tick(session: &WatchSession) -> Result<(), Failure> {
         .next_wake_hint
         .map_or(session.interval, |hint| hint.min(session.interval));
     let wake = Deadline::after(sleep_for);
-    let cancel = session.detached.git.cancellation().map(Arc::as_ref);
+    let cancel = session.context.detached.git.cancellation().map(Arc::as_ref);
     sleep_poll_interval(wake, session.overall_deadline, cancel)
 }
 
@@ -80,7 +78,7 @@ pub(super) fn poll_session_boards(
     session: &mut WatchSession,
     emit_warning: &mut dyn FnMut(&Failure),
 ) -> Result<(), Failure> {
-    let detached = Arc::clone(&session.detached);
+    let detached = Arc::clone(&session.context.detached);
     let poll_ctx = PollContext {
         detached: &detached,
         pull_mode: session.pull_mode,
@@ -178,6 +176,7 @@ pub(super) fn poll_session_boards(
 
 pub(super) fn collect_session_events(session: &WatchSession) -> Result<CollectedSession, Failure> {
     let git_env = session
+        .context
         .detached
         .git
         .tighten_limits(session.overall_deadline, None);

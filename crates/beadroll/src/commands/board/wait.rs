@@ -102,11 +102,7 @@ pub(crate) fn wait(
     ctx.detached.failpoints.hit("wait.after-initial-seed");
 
     let mut session = WatchSession {
-        original: Arc::clone(&ctx.original),
-        detached: Arc::clone(&ctx.detached),
-        terminal: ctx.terminal,
-        actor_flag: ctx.actor_flag.clone(),
-        parent_pid: ctx.parent_pid,
+        context: ctx.clone(),
         as_handle: args.as_handle,
         boards,
         pending_boards: init.pending,
@@ -321,9 +317,9 @@ fn run_single_batch(
         first_cycle = false;
 
         let collected = collect_session_events(session)?;
-        let now = now_ms(&session.detached.clock);
+        let now = now_ms(&session.context.detached.clock);
         if !collected.events.is_empty() {
-            let cancel = session.detached.git.cancellation().map(Arc::as_ref);
+            let cancel = session.context.detached.git.cancellation().map(Arc::as_ref);
             check_wait_limits(session.overall_deadline, cancel)?;
             let board_names: Vec<String> = session
                 .boards
@@ -350,6 +346,7 @@ fn run_single_batch(
             if let Some(bound) = session.cursor_file.take() {
                 let commits = build_batch_commits(session, collected);
                 let limits = session
+                    .context
                     .detached
                     .git
                     .tighten_limits(session.overall_deadline, None);
@@ -381,13 +378,13 @@ fn run_stream_loop(session: &mut WatchSession, sink: &mut dyn StreamSink) -> Res
             match sink.write_line(&line)? {
                 StreamWrite::Closed => return Ok(()),
                 StreamWrite::Written => {
-                    let now = now_ms(&session.detached.clock);
+                    let now = now_ms(&session.context.detached.clock);
                     commit_flushed_event(session, event, &mut collected.silent, now)?;
                 }
             }
         }
 
-        let now = now_ms(&session.detached.clock);
+        let now = now_ms(&session.context.detached.clock);
         apply_silent_updates(session, collected.silent, now)?;
         wait_next_tick(session)?;
     }

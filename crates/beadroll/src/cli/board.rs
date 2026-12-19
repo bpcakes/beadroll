@@ -113,13 +113,13 @@ pub(crate) fn run_hook(ns: &Namespace, globals: Globals, run_lifetime: RunLifeti
     let Ok(detached) = original.detached().map(Arc::new) else {
         return;
     };
-    let ctx = BoardContext {
+    let ctx = BoardContext::new(
         original,
         detached,
-        terminal: env::terminal_presence(),
-        actor_flag: globals.actor,
-        parent_pid: std::os::unix::process::parent_id(),
-    };
+        env::terminal_presence(),
+        globals.actor,
+        std::os::unix::process::parent_id(),
+    );
     board::hook(&ctx, hook_args, deadline, &cancel, run_lifetime);
 }
 
@@ -241,13 +241,13 @@ pub(crate) fn run(
     };
 
     ns.validate_bounds()?;
-    let ctx = BoardContext {
-        original: prepared.original,
-        detached: prepared.detached,
-        terminal: prepared.terminal,
-        actor_flag: globals.actor,
-        parent_pid: std::os::unix::process::parent_id(),
-    };
+    let ctx = BoardContext::new(
+        prepared.original,
+        prepared.detached,
+        prepared.terminal,
+        globals.actor,
+        std::os::unix::process::parent_id(),
+    );
     let output = dispatch_prepared(cmd, ns, &ctx, output_mode, colors)?;
     let limits = cancellable_output(ns).then(|| {
         ctx.detached

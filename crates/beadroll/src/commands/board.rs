@@ -2,6 +2,7 @@ mod admin;
 mod config;
 mod doctor;
 mod hook;
+mod identity;
 mod inbox;
 mod lifecycle;
 mod onboard;
@@ -13,18 +14,15 @@ mod types;
 mod wait;
 mod write;
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use beadroll_core::code::Code;
-use beadroll_core::id::ReplicaId;
 use beadroll_core::json::{Fields, Int, Value};
 use beadroll_git::{Deadline, display_remote_text, redact_urls_in_text};
 use beadroll_store::{
-    BoardActorOptions, BoardBinding, BoardIdentity, BoardIdentityMode, BoardRegistry, BoardStore,
-    Clock, HarnessProbe, Settings, TerminalPresence, derive_board_actor,
-    load_board_snapshot_readonly, nearest_harness_in_env, run_ps_in_env,
+    BoardBinding, BoardRegistry, BoardStore, Clock, load_board_snapshot_readonly,
 };
 use beadroll_sync::{BoardPublication, BoardStateValidator, pull_board_with_lock_wait};
 
@@ -32,6 +30,7 @@ pub(crate) use admin::{init, join, leave, rebind};
 pub(crate) use config::{config, list};
 pub(crate) use doctor::doctor;
 pub(crate) use hook::hook;
+pub(crate) use identity::{BoardContext, derive_identity, derive_identity_with_deadline};
 pub(crate) use inbox::inbox;
 pub(crate) use lifecycle::{archive, reopen, resolve, retract};
 pub(crate) use onboard::{BOARD_SANDBOX_HINT, onboard};
@@ -51,18 +50,8 @@ pub(crate) use wait::wait;
 pub(crate) use write::{ask, escalate, post, reply};
 
 use super::{ExitKind, Failure, Outcome, Reply, Streamed};
-use crate::cli::IDENTITY_PROBE_TIMEOUT;
 
 const READ_PULL_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
-
-#[derive(Debug)]
-pub(crate) struct BoardContext {
-    pub(crate) original: Arc<Settings>,
-    pub(crate) detached: Arc<Settings>,
-    pub(crate) terminal: TerminalPresence,
-    pub(crate) actor_flag: Option<OsString>,
-    pub(crate) parent_pid: u32,
-}
 
 #[derive(Debug)]
 pub(crate) struct BoardCommandOutput {
@@ -285,59 +274,6 @@ pub(crate) fn select_boards(
             })
         }
     }
-}
-
-pub(crate) fn derive_identity_with_deadline(
-    ctx: &BoardContext,
-    board_handle: Option<&str>,
-    machine_handle: Option<&str>,
-    store_replica: ReplicaId,
-    as_handle: Option<&OsStr>,
-    mode: BoardIdentityMode,
-    overall_deadline: Deadline,
-) -> Result<BoardIdentity, Failure> {
-    let ppid = ctx.parent_pid;
-    let lookup = |env: &beadroll_git::Env| nearest_harness_in_env(ppid, env, &run_ps_in_env);
-    let options = BoardActorOptions {
-        as_handle,
-        actor_flag: ctx.actor_flag.as_deref(),
-        mode,
-        terminal: ctx.terminal,
-        harness_probe: HarnessProbe::Allow,
-        board_handle,
-        machine_handle,
-        store_replica,
-        explicit_project: None,
-    };
-    let deadline = Deadline::after(IDENTITY_PROBE_TIMEOUT)
-        .min(ctx.detached.git.deadline())
-        .min(overall_deadline);
-    let identity = derive_board_actor(
-        &ctx.original,
-        options,
-        deadline,
-        ctx.detached.git.cancellation(),
-        &lookup,
-    )?;
-    Ok(identity)
-}
-
-pub(crate) fn derive_identity(
-    ctx: &BoardContext,
-    selected: &SelectedBoard,
-    store_replica: ReplicaId,
-    as_handle: Option<&OsStr>,
-    mode: BoardIdentityMode,
-) -> Result<BoardIdentity, Failure> {
-    derive_identity_with_deadline(
-        ctx,
-        selected.entry.handle.as_deref(),
-        selected.machine_handle.as_deref(),
-        store_replica,
-        as_handle,
-        mode,
-        Deadline::Never,
-    )
 }
 
 fn redact_prime_failure(alias: &str, err: beadroll_sync::Error) -> Failure {

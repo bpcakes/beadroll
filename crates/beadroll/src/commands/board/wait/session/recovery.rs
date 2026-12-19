@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use std::time::Duration;
 
 use beadroll_core::code::Code;
@@ -13,7 +12,7 @@ use super::super::poll::{
 use super::super::setup::PendingBoard;
 use super::{TrackedBoard, WatchSession};
 use crate::commands::Failure;
-use crate::commands::board::{BoardContext, derive_identity_with_deadline, now_ms};
+use crate::commands::board::{derive_identity_with_deadline, now_ms};
 
 pub(super) fn retry_pending_boards(
     session: &mut WatchSession,
@@ -32,23 +31,15 @@ pub(super) fn retry_pending_boards(
         poll_boards_parallel(&mut items, poll_ctx)
     };
 
-    let board_ctx = BoardContext {
-        original: Arc::clone(&session.original),
-        detached: Arc::clone(&session.detached),
-        terminal: session.terminal,
-        actor_flag: session.actor_flag.clone(),
-        parent_pid: session.parent_pid,
-    };
     let mut still_pending = Vec::new();
     let first_new = session.boards.len();
-    let now = now_ms(&session.detached.clock);
+    let now = now_ms(&session.context.detached.clock);
 
     for ((mut item, tracker), outcome) in pending.into_iter().zip(trackers).zip(outcomes) {
         item.tracker = tracker;
         match outcome {
             Ok(BoardPollOutcome::Loaded(loaded)) => {
-                match promote_pending_board(session, &board_ctx, item, *loaded, now, emit_warning)?
-                {
+                match promote_pending_board(session, item, *loaded, now, emit_warning)? {
                     PromoteOutcome::Promoted { tracked, wake_hint } => {
                         if let Some(hint) = wake_hint {
                             *min_wake_hint = Some(min_wake_hint.map_or(hint, |cur| cur.min(hint)));
@@ -98,7 +89,6 @@ enum PromoteOutcome {
 
 fn promote_pending_board(
     session: &WatchSession,
-    board_ctx: &BoardContext,
     mut item: PendingBoard,
     loaded: LoadedBoard,
     now: u64,
@@ -108,7 +98,7 @@ fn promote_pending_board(
         emit_warning(w);
     }
     let identity = match derive_identity_with_deadline(
-        board_ctx,
+        &session.context,
         item.target.entry.handle.as_deref(),
         item.target.machine_handle.as_deref(),
         loaded.binding.replica,
@@ -131,7 +121,7 @@ fn promote_pending_board(
         generation: loaded.binding.generation.clone(),
     };
     let store = match open_board_with_limits(
-        &session.detached,
+        &session.context.detached,
         &item.target.entry,
         session.overall_deadline,
         None,

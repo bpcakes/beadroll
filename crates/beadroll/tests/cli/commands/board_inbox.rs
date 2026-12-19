@@ -252,3 +252,101 @@ fn board_inbox_supports_peek_commit_all_boards_limit_and_32k_body_truncation() {
     assert_eq!(clear["delivered"].as_i64(), Some(0));
     assert_eq!(clear["total_unseen"].as_i64(), Some(0));
 }
+
+#[test]
+fn multi_board_reads_probe_once_and_keep_replica_specific_callers() {
+    use beadroll_test_support::{executable, git_on_path, prepend_path, shell_quoted};
+
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("board-caller-probes");
+    let (work, home) = setup_two_boards(&root);
+    let mut handles = Vec::new();
+    for alias in ["alpha", "beta"] {
+        let identity = sandbox
+            .cmd(["board", "whoami", "--board", alias])
+            .cwd(&work)
+            .env("BEAD_HOME", &home)
+            .env("GIT_CEILING_DIRECTORIES", &root)
+            .env("BEAD_AGENT", "claude")
+            .expect_json();
+        let handle = identity["handle"].as_str().unwrap();
+        handles.push(handle.to_owned());
+        sandbox
+            .cmd([
+                "board",
+                "post",
+                "eng",
+                "request",
+                "--board",
+                alias,
+                "--ask",
+                handle,
+                "--as",
+                "alice",
+                "--offline",
+            ])
+            .cwd(&work)
+            .env("BEAD_HOME", &home)
+            .expect_json();
+    }
+
+    assert_ne!(handles[0], handles[1]);
+
+    let bin = root.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let log = root.join("probes");
+    executable(
+        bin.join("ps"),
+        format!(
+            "#!/bin/sh\necho ps >> {}\necho '0 /usr/bin/claude'\n",
+            shell_quoted(&log)
+        ),
+    );
+    executable(
+        bin.join("git"),
+        format!(
+            r#"#!/bin/sh
+if [ "$1" = config ] && [ "$2" = --get-regexp ]; then echo project >> {}; fi
+exec {} "$@"
+"#,
+            shell_quoted(&log),
+            shell_quoted(git_on_path())
+        ),
+    );
+    let cursor = root.join("cursor.json");
+    for (args, count) in [
+        (&["pending"][..], "count"),
+        (&["inbox", "--peek"], "delivered"),
+        (
+            &[
+                "wait",
+                "--inbox",
+                "--cursor-file",
+                path_text(&cursor),
+                "--timeout",
+                "3s",
+            ],
+            "count",
+        ),
+    ] {
+        std::fs::write(&log, b"").unwrap();
+        let doc = sandbox
+            .cmd(
+                ["board"]
+                    .into_iter()
+                    .chain(args.iter().copied())
+                    .chain(["--local", "--all-boards"]),
+            )
+            .cwd(&work)
+            .env("BEAD_HOME", &home)
+            .env("GIT_CEILING_DIRECTORIES", &root)
+            .env("PATH", prepend_path(&bin))
+            .expect_json();
+        assert_eq!(doc[count].as_i64(), Some(2), "{args:?}: {doc:?}");
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "ps\nproject\n",
+            "{args:?}"
+        );
+    }
+}
