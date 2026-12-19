@@ -130,6 +130,85 @@ fn board_wait_validates_flags_and_rejects_invalid_combinations() {
 }
 
 #[test]
+fn board_wait_read_and_writes_report_the_same_ambiguous_id_candidates() {
+    use super::regressions_monotonic::{alice_actor, append_raw_events};
+    use beadroll_core::board::{BoardEvent, BoardOp};
+    use beadroll_core::id::{EventId, ReplicaId};
+
+    let sandbox = crate::sandbox();
+    let env = init_board(&sandbox.root().join("board-ambiguous-ids"), "alpha", "alp");
+    let dir = board_dir(&env.work, &env.home, "alpha");
+    let replica = ReplicaId::parse("a1b2c3d4").unwrap();
+    let first = "01950000-0001-7000-8000-000000005f20";
+    let second = "01950000-0001-7000-8000-000000089db0";
+    let open = |uid: &str, deps| BoardEvent {
+        id: EventId::parse(uid).unwrap(),
+        replica,
+        deps,
+        actor: alice_actor(),
+        op: BoardOp::ThreadOpen {
+            channel: "eng".to_owned(),
+            kind: "fyi".to_owned(),
+            body: "test".to_owned(),
+            awaiting: vec![],
+        },
+    };
+    let a = open(first, vec![]);
+    let b = open(second, vec![a.id]);
+    append_raw_events(&env.home, &dir, replica, &[a, b]);
+    let raw = "alp-hmh8btw";
+    let check = |kind: &str, args: &[&str]| {
+        let run = sandbox
+            .cmd(args)
+            .cwd(&env.work)
+            .env("BEAD_HOME", &env.home)
+            .run_json();
+        run.assert_exit(1).assert_error_code("AMBIGUOUS_ID");
+        let doc = parse_json(&run.stderr).unwrap();
+        assert_eq!(
+            doc["error"]["message"],
+            Json::from(format!(
+                "ambiguous {kind} id {raw:?}; pass a longer prefix or full UUID"
+            ))
+        );
+        let details = &doc["error"]["details"];
+        assert_eq!(details["input"].as_str(), Some(raw));
+        let candidates = details["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 2);
+        for (candidate, (id, uid)) in candidates
+            .iter()
+            .zip([("alp-hmh8btwl", first), ("alp-hmh8btwq", second)])
+        {
+            assert_eq!(candidate["id"].as_str(), Some(id));
+            assert_eq!(candidate["uid"].as_str(), Some(uid));
+        }
+    };
+    check("thread", &["board", "read", raw, "--local"]);
+    check(
+        "thread",
+        &["board", "reply", raw, "ok", "--offline", "--as", "alice"],
+    );
+    check(
+        "message",
+        &["board", "retract", raw, "--offline", "--as", "alice"],
+    );
+    check(
+        "message",
+        &[
+            "board",
+            "wait",
+            "--thread",
+            first,
+            "--after",
+            raw,
+            "--local",
+            "--timeout",
+            "2s",
+        ],
+    );
+}
+
+#[test]
 fn board_wait_single_batch_excludes_existing_and_returns_new_reply() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-single");

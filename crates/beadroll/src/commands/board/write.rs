@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsStr;
 
 use beadroll_core::board::{
-    BOARD_MAX_REQUESTED_HANDLES, BoardOp, BoardProjection, IdLookupError, is_valid_board_channel,
+    BOARD_MAX_REQUESTED_HANDLES, BoardOp, BoardProjection, is_valid_board_channel,
     is_valid_board_handle,
 };
 use beadroll_core::code::Code;
@@ -19,7 +19,10 @@ use beadroll_sync::{
 
 pub(crate) use awaiting::{ask, escalate};
 
-use super::read::ambiguous_id_failure;
+pub(super) use super::read::{
+    resolve_message_id_or_fail as resolve_message_in_tx,
+    resolve_thread_id_or_fail as resolve_thread_in_tx,
+};
 use super::{
     BoardCommandOutput, BoardContext, PostArgs, ReplyArgs, SelectedBoard, derive_identity,
     publication_name, select_board,
@@ -72,61 +75,6 @@ pub(super) fn validate_ask_handles(
         ));
     }
     Ok(unique.into_iter().collect())
-}
-
-pub(super) fn resolve_thread_in_tx(
-    projection: &BoardProjection,
-    prefix: &str,
-    raw: &str,
-) -> Result<EventId, Failure> {
-    match projection.resolve_thread_id(prefix, raw) {
-        Ok(uid) => Ok(uid),
-        Err(IdLookupError::NotFound) => Err(Failure::new(
-            Code::ThreadNotFound,
-            format!("thread not found: {raw}"),
-        )),
-        Err(IdLookupError::Ambiguous(uids)) => {
-            Err(ambiguous_id_failure(projection, prefix, raw, &uids))
-        }
-    }
-}
-
-pub(super) fn resolve_message_in_tx(
-    projection: &BoardProjection,
-    prefix: &str,
-    raw: &str,
-) -> Result<EventId, Failure> {
-    match projection.resolve_message_id(prefix, raw) {
-        Ok(uid) => Ok(uid),
-        Err(IdLookupError::NotFound) => Err(Failure::new(
-            Code::MessageNotFound,
-            format!("message not found: {raw}"),
-        )),
-        Err(IdLookupError::Ambiguous(uids)) => {
-            let candidates: Vec<Value> = uids
-                .iter()
-                .map(|&uid| {
-                    let id = projection
-                        .message_short_id(prefix, uid)
-                        .unwrap_or_else(|| uid.to_string());
-                    Fields::new()
-                        .with("id", id)
-                        .with("uid", uid.to_string())
-                        .into_value()
-                })
-                .collect();
-            Err(Failure::new(
-                Code::AmbiguousId,
-                format!("ambiguous message id {raw:?}; pass a longer prefix or full UUID"),
-            )
-            .with_details(
-                Fields::new()
-                    .with("input", raw)
-                    .with("candidates", candidates)
-                    .into_value(),
-            ))
-        }
-    }
 }
 
 pub(super) fn ensure_unretracted_root(

@@ -1,10 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use beadroll_core::board::{BoardCaller, BoardProjection, IdLookupError, TargetMatch};
+use beadroll_core::board::{BoardCaller, BoardProjection, TargetMatch};
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
-use beadroll_core::json::{Fields, Value};
 use beadroll_git::{Deadline, redact_urls_in_text};
 use beadroll_store::{
     BoardBinding, BoardIdentityMode, BoardRegistry, RegistryEntry,
@@ -17,7 +16,9 @@ use super::poll::{
     open_board_with_limits, poll_boards_parallel,
 };
 use crate::commands::Failure;
-use crate::commands::board::read::{resolve_auto_target, resolve_thread_id_or_fail};
+use crate::commands::board::read::{
+    resolve_auto_target, resolve_message_id_or_fail, resolve_thread_id_or_fail,
+};
 use crate::commands::board::{
     BoardContext, BoardScope, BoardSelect, Freshness, SkippedBoard, WaitArgs, WaitTarget,
     derive_identity_with_deadline, select_board,
@@ -384,19 +385,7 @@ fn resolve_after_message(
 ) -> Result<EventId, Failure> {
     let prefix = board.binding.prefix.as_str();
     let uid = annotate_stale(
-        match board.projection.resolve_message_id(prefix, raw) {
-            Ok(uid) => Ok(uid),
-            Err(IdLookupError::NotFound) => Err(Failure::new(
-                Code::MessageNotFound,
-                format!("message not found: {raw}"),
-            )),
-            Err(IdLookupError::Ambiguous(uids)) => Err(ambiguous_message_failure(
-                &board.projection,
-                prefix,
-                raw,
-                &uids,
-            )),
-        },
+        resolve_message_id_or_fail(&board.projection, prefix, raw),
         board.freshness,
         Code::MessageNotFound,
     )?;
@@ -415,36 +404,6 @@ fn resolve_after_message(
         ));
     }
     Ok(uid)
-}
-
-fn ambiguous_message_failure(
-    projection: &BoardProjection,
-    prefix: &str,
-    raw: &str,
-    uids: &[EventId],
-) -> Failure {
-    let candidates: Vec<Value> = uids
-        .iter()
-        .map(|&uid| {
-            let id = projection
-                .message_short_id(prefix, uid)
-                .unwrap_or_else(|| uid.to_string());
-            Fields::new()
-                .with("id", id)
-                .with("uid", uid.to_string())
-                .into_value()
-        })
-        .collect();
-    Failure::new(
-        Code::AmbiguousId,
-        format!("ambiguous message id {raw:?}; pass a longer prefix or full UUID"),
-    )
-    .with_details(
-        Fields::new()
-            .with("input", raw)
-            .with("candidates", candidates)
-            .into_value(),
-    )
 }
 
 fn annotate_stale<T>(

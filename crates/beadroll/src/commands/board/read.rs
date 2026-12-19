@@ -125,12 +125,9 @@ pub(super) fn resolve_auto_target(
             Code::InvalidChannel,
             format!("invalid board target or channel name {raw:?}"),
         )),
-        Err(TargetError::ThreadNotFound) => Err(Failure::new(
-            Code::ThreadNotFound,
-            format!("thread not found: {raw}"),
-        )),
+        Err(TargetError::ThreadNotFound) => Err(thread_not_found(raw)),
         Err(TargetError::AmbiguousId(uids)) => {
-            Err(ambiguous_id_failure(projection, prefix, raw, &uids))
+            Err(ambiguous_thread_failure(projection, prefix, raw, &uids))
         }
         Err(TargetError::AmbiguousTarget { threads, channel }) => {
             let thread_ids: Vec<String> = threads
@@ -162,30 +159,58 @@ pub(super) fn resolve_thread_id_or_fail(
     prefix: &str,
     raw: &str,
 ) -> Result<EventId, Failure> {
-    match projection.resolve_thread_id(prefix, raw) {
-        Ok(uid) => Ok(uid),
-        Err(IdLookupError::NotFound) => Err(Failure::new(
-            Code::ThreadNotFound,
-            format!("thread not found: {raw}"),
-        )),
-        Err(IdLookupError::Ambiguous(uids)) => {
-            Err(ambiguous_id_failure(projection, prefix, raw, &uids))
-        }
-    }
+    projection
+        .resolve_thread_id(prefix, raw)
+        .map_err(|error| match error {
+            IdLookupError::NotFound => thread_not_found(raw),
+            IdLookupError::Ambiguous(uids) => {
+                ambiguous_thread_failure(projection, prefix, raw, &uids)
+            }
+        })
 }
 
-pub(super) fn ambiguous_id_failure(
+pub(super) fn resolve_message_id_or_fail(
+    projection: &BoardProjection,
+    prefix: &str,
+    raw: &str,
+) -> Result<EventId, Failure> {
+    projection
+        .resolve_message_id(prefix, raw)
+        .map_err(|error| match error {
+            IdLookupError::NotFound => {
+                Failure::new(Code::MessageNotFound, format!("message not found: {raw}"))
+            }
+            IdLookupError::Ambiguous(uids) => ambiguous_id_failure("message", raw, &uids, |uid| {
+                projection.message_short_id(prefix, uid)
+            }),
+        })
+}
+
+fn thread_not_found(raw: &str) -> Failure {
+    Failure::new(Code::ThreadNotFound, format!("thread not found: {raw}"))
+}
+
+fn ambiguous_thread_failure(
     projection: &BoardProjection,
     prefix: &str,
     raw: &str,
     uids: &[EventId],
 ) -> Failure {
+    ambiguous_id_failure("thread", raw, uids, |uid| {
+        projection.thread_short_id(prefix, uid)
+    })
+}
+
+fn ambiguous_id_failure(
+    kind: &str,
+    raw: &str,
+    uids: &[EventId],
+    short_id: impl Fn(EventId) -> Option<String>,
+) -> Failure {
     let candidates: Vec<Value> = uids
         .iter()
         .map(|&uid| {
-            let id = projection
-                .thread_short_id(prefix, uid)
-                .unwrap_or_else(|| uid.to_string());
+            let id = short_id(uid).unwrap_or_else(|| uid.to_string());
             Fields::new()
                 .with("id", id)
                 .with("uid", uid.to_string())
@@ -194,7 +219,7 @@ pub(super) fn ambiguous_id_failure(
         .collect();
     Failure::new(
         Code::AmbiguousId,
-        format!("ambiguous thread id {raw:?}; pass a longer prefix or full UUID"),
+        format!("ambiguous {kind} id {raw:?}; pass a longer prefix or full UUID"),
     )
     .with_details(
         Fields::new()
