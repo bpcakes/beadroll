@@ -1,15 +1,15 @@
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
 use beadroll_core::board::{ActorMeta, BoardEvent, BoardOp, ThreadStatus, encode_board_event};
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_store::layout;
-use beadroll_test_support::{Json, code, parse_json, path_text, within};
+use beadroll_test_support::{Gate, Json, code, parse_json, path_text};
 use rustix::process::Signal;
 
+use super::super::board_fixture::pinned_board;
 use super::{StreamChild, board_dir, init_board, post_msg, reply_msg};
 
 fn run_cmd(work: &Path, home: &Path, args: &[&str]) -> Json {
@@ -219,15 +219,19 @@ fn board_wait_clock_skewed_register_diamond_advances_once_without_repeating() {
     );
 }
 
-pub(super) fn spawn_paused_thread_wait(
-    work: &Path,
-    home: &Path,
+pub(super) fn wait_before_persist(
+    machine: &beadroll_test_support::Machine,
+    env: &super::BoardEnv,
     tid: &str,
     cursor_path: &Path,
-    gate: &Path,
-) -> std::process::Child {
-    crate::sandbox()
-        .cmd([
+    step: impl FnOnce(),
+) -> Json {
+    let gate = Gate::from_path(cursor_path.with_extension("gate"));
+    let cmd = pinned_board(
+        machine,
+        &env.work,
+        &env.home,
+        [
             "board",
             "wait",
             "--thread",
@@ -242,27 +246,15 @@ pub(super) fn spawn_paused_thread_wait(
             "--as",
             "georg",
             "--json",
-        ])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .env(
-            "BEAD_FAILPOINTS",
-            format!(
-                "wait.cursor.before-persist=pause-until({})",
-                path_text(gate)
-            ),
-        )
-        .command()
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
+        ],
+    );
+    let (run, ()) = gate.run_at("wait.cursor.before-persist", cmd, step);
+    run.assert_json()
 }
 
 #[test]
 fn board_wait_cursor_file_preserves_subsequent_retraction_after_restore_before_persist() {
-    let sandbox = crate::sandbox();
+    let (sandbox, machine) = crate::fresh_this_build_machine("watch");
     let root = sandbox.root().join("board-wait-restore-retract-race");
     let env = init_board(&root, "alpha", "alp");
     let cursor_path = root.join("retract-race-cursor.json");
@@ -297,28 +289,16 @@ fn board_wait_cursor_file_preserves_subsequent_retraction_after_restore_before_p
             "board", "retract", &rep_id, "--undo", "--board", "alpha", "--as", "bob",
         ],
     );
-    let gate = root.join("restore-persist-gate");
-    let gate_ready = root.join("restore-persist-gate.ready");
-    let gate_go = root.join("restore-persist-gate.go");
-    let child = spawn_paused_thread_wait(&env.work, &env.home, &tid, &cursor_path, &gate);
-
-    within(Duration::from_secs(10), || gate_ready.exists());
-    // Re-retract (R2) BEFORE watcher finishes persisting U1.
-    run_cmd(
-        &env.work,
-        &env.home,
-        &[
-            "board", "retract", &rep_id, "r2", "--board", "alpha", "--as", "bob",
-        ],
-    );
-    std::fs::write(&gate_go, b"").unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let first: Json = parse_json(&String::from_utf8(out.stdout).unwrap()).unwrap();
+    let first = wait_before_persist(&machine, &env, &tid, &cursor_path, || {
+        // Re-retract (R2) BEFORE watcher finishes persisting U1.
+        run_cmd(
+            &env.work,
+            &env.home,
+            &[
+                "board", "retract", &rep_id, "r2", "--board", "alpha", "--as", "bob",
+            ],
+        );
+    });
     assert_eq!(
         first["events"][0]["type"].as_str(),
         Some("restore"),

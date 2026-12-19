@@ -3,9 +3,12 @@ use std::time::Duration;
 
 use beadroll_core::board::{BoardCaller, DEFAULT_BOARD_REF};
 use beadroll_store::{cursor_file_name, layout};
-use beadroll_test_support::{Json, git, parse_json, path_text, shell_quoted, within};
+use beadroll_test_support::{
+    Gate, Json, Open, ProcessGroup, git, parse_json, path_text, shell_quoted,
+};
 use rustix::process::Signal;
 
+use super::super::board_fixture::pinned_board;
 use super::{StreamChild, board_dir, fake_git_exec_dir, init_board, join_board, post_msg};
 
 fn init_peer_board(
@@ -243,12 +246,15 @@ fn board_wait_all_boards_skips_corrupt_shared_cursor_and_recovers_when_repaired(
 
 #[test]
 fn board_wait_single_batch_emits_warnings_on_stderr_even_when_timing_out() {
-    let sandbox = crate::sandbox();
+    let (sandbox, machine) = crate::fresh_this_build_machine("watch");
     let root = sandbox.root().join("board-wait-timeout-warnings");
     let env = init_board(&root, "alpha", "alp");
     clear_meta(&env.work, &env.home, "alpha");
-    let run = sandbox
-        .cmd([
+    let run = pinned_board(
+        &machine,
+        &env.work,
+        &env.home,
+        [
             "board",
             "wait",
             "--inbox",
@@ -260,14 +266,10 @@ fn board_wait_single_batch_emits_warnings_on_stderr_even_when_timing_out() {
             "1500ms",
             "--as",
             "georg",
-        ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
-        .env(
-            "BEAD_FAILPOINTS",
-            "fetch.result@always=error(REMOTE_UNREACHABLE)",
-        )
-        .run_json();
+        ],
+    )
+    .failpoints("fetch.result@always=error(REMOTE_UNREACHABLE)")
+    .run_json();
     assert_eq!(run.returncode(), 1, "{run:?}");
     let stderr_docs: Vec<Json> = run
         .stderr
@@ -289,31 +291,9 @@ fn board_wait_single_batch_emits_warnings_on_stderr_even_when_timing_out() {
     );
 }
 
-fn shared_fetch_cmd(work: &Path, home: &Path, fake_exec: &Path) -> std::process::Command {
-    crate::sandbox()
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
-            "alpha",
-            "--interval",
-            "10m",
-            "--timeout",
-            "10s",
-            "--as",
-            "georg",
-            "--json",
-        ])
-        .cwd(work)
-        .env("BEAD_HOME", home)
-        .env("GIT_EXEC_PATH", fake_exec)
-        .command()
-}
-
 #[test]
 fn board_wait_concurrent_watchers_share_one_fetch_under_transport_lock() {
-    let sandbox = crate::sandbox();
+    let (sandbox, machine) = crate::fresh_this_build_machine("watch");
     let root = sandbox.root().join("board-wait-shared-fetch");
     let env = init_board(&root, "alpha", "alp");
     post_msg(
@@ -327,54 +307,45 @@ fn board_wait_concurrent_watchers_share_one_fetch_under_transport_lock() {
     clear_meta(&env.work, &env.home, "alpha");
 
     let fetch_log = root.join("fetch-count.log");
-    let fetch_ready = root.join("fetch.ready");
-    let fetch_go = root.join("fetch.go");
-    let w2_gate = root.join("w2-gate");
-    let w2_ready = root.join("w2-gate.ready");
-    let w2_go = root.join("w2-gate.go");
-    std::fs::write(&fetch_log, "").unwrap();
+    let release = Open(root.join("fetch-release"));
+    let gate = Gate::new(&sandbox, "second-watcher");
     let fake_exec = root.join("git-exec-shared");
     // Hold Watcher 1 inside upload-pack (holding transport.lock) until Watcher 2 has passed the
     // unlocked pre-check and is ready to enter pull_board_if_last_sync_stale.
     fake_git_exec_dir(
         &fake_exec,
         &format!(
-            "echo fetch >> {}\ntouch {}\ni=0; while [ ! -f {} ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done",
+            "echo fetch >> {}\n{}",
             shell_quoted(&fetch_log),
-            shell_quoted(&fetch_ready),
-            shell_quoted(&fetch_go),
+            release.shell_wait(),
         ),
     );
-
-    let mut c1 = shared_fetch_cmd(&env.work, &env.home, &fake_exec);
-    let mut c2 = shared_fetch_cmd(&env.work, &env.home, &fake_exec);
-    c2.env(
-        "BEAD_FAILPOINTS",
-        format!(
-            "wait.before-transport-pull=pause-until({})",
-            path_text(&w2_gate)
-        ),
-    );
-
-    let t1 = std::thread::spawn(move || c1.output().unwrap());
-    within(Duration::from_secs(5), || fetch_ready.exists());
-    let t2 = std::thread::spawn(move || c2.output().unwrap());
-    within(Duration::from_secs(5), || w2_ready.exists());
-    // Both watchers passed the unlocked pre-check with meta.json absent; release both now.
-    std::fs::write(&w2_go, b"").unwrap();
-    std::fs::write(&fetch_go, b"").unwrap();
-    let o1 = t1.join().unwrap();
-    let o2 = t2.join().unwrap();
-    assert!(
-        o1.status.success(),
-        "w1: {}",
-        String::from_utf8_lossy(&o1.stderr)
-    );
-    assert!(
-        o2.status.success(),
-        "w2: {}",
-        String::from_utf8_lossy(&o2.stderr)
-    );
+    let command = || {
+        pinned_board(
+            &machine,
+            &env.work,
+            &env.home,
+            [
+                "board",
+                "wait",
+                "--inbox",
+                "--board",
+                "alpha",
+                "--interval",
+                "10m",
+                "--timeout",
+                "10s",
+                "--as",
+                "georg",
+                "--json",
+            ],
+        )
+        .env("GIT_EXEC_PATH", &fake_exec)
+    };
+    let mut first = command().spawn(ProcessGroup::Inherited);
+    first.wait_for(&fetch_log, Duration::from_secs(5));
+    let (second, ()) = gate.run_at("wait.before-transport-pull", command(), || drop(release));
+    let first = first.communicate(Duration::from_secs(10));
 
     let count = std::fs::read_to_string(&fetch_log)
         .unwrap()
@@ -385,8 +356,8 @@ fn board_wait_concurrent_watchers_share_one_fetch_under_transport_lock() {
         count, 1,
         "concurrent watchers must re-check last_sync under transport.lock and share one fetch"
     );
-    let doc1: Json = parse_json(&String::from_utf8(o1.stdout).unwrap()).unwrap();
-    let doc2: Json = parse_json(&String::from_utf8(o2.stdout).unwrap()).unwrap();
+    let doc1 = first.assert_json();
+    let doc2 = second.assert_json();
     assert_eq!(doc1["count"].as_i64(), Some(1));
     assert_eq!(doc2["count"].as_i64(), Some(1));
 }

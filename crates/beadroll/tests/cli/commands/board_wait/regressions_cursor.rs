@@ -1,10 +1,10 @@
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
-use beadroll_test_support::{code, exited_within, git, parse_json, path_text, within};
+use beadroll_test_support::{Gate, code, exited_within, git, parse_json, path_text};
 use rustix::process::{Signal, kill_process};
 
+use super::super::board_fixture::pinned_board;
 use super::{init_board, post_msg, read_one_line_unbuffered, reply_msg, spawn_raw_stream};
 
 fn init_second_board(root: &Path, work: &Path, home: &Path, alias: &str, prefix: &str) {
@@ -139,7 +139,7 @@ fn board_wait_cursor_file_saves_non_inbox_baseline_across_timeout_and_multi_boar
 
 #[test]
 fn board_wait_cursor_file_delayed_same_board_writer_never_rolls_back_newer_progress() {
-    let sandbox = crate::sandbox();
+    let (sandbox, machine) = crate::fresh_this_build_machine("watch");
     let root = sandbox.root().join("board-wait-cursor-no-rollback");
     let env = init_board(&root, "alpha", "alp");
     let cursor_path = root.join("same-board-cursor.json");
@@ -148,11 +148,12 @@ fn board_wait_cursor_file_delayed_same_board_writer_never_rolls_back_newer_progr
     let tid = opened["id"].as_str().unwrap().to_owned();
 
     // Writer A observes H1, delivers it to stdout, and pauses right before persisting its advance.
-    let gate = root.join("persist-gate");
-    let gate_ready = root.join("persist-gate.ready");
-    let gate_go = root.join("persist-gate.go");
-    let child_a = sandbox
-        .cmd([
+    let gate = Gate::new(&sandbox, "persist");
+    let cmd = pinned_board(
+        &machine,
+        &env.work,
+        &env.home,
+        [
             "board",
             "wait",
             "--inbox",
@@ -166,63 +167,39 @@ fn board_wait_cursor_file_delayed_same_board_writer_never_rolls_back_newer_progr
             "--as",
             "georg",
             "--json",
-        ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
-        .env(
-            "BEAD_FAILPOINTS",
-            format!(
-                "wait.cursor.before-persist=pause-until({})",
-                path_text(&gate)
-            ),
-        )
-        .command()
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    within(Duration::from_secs(5), || gate_ready.exists());
-
-    // Post descendant H2 and let Writer B deliver & persist BOTH H1 and H2 first.
-    reply_msg(
-        &env.work,
-        &env.home,
-        "alpha",
-        &tid,
-        "h2 descendant @georg",
-        "alice",
+        ],
     );
-    let batch_b = sandbox
-        .cmd([
-            "board",
-            "wait",
-            "--inbox",
-            "--board",
+    let (out_a, ()) = gate.run_at("wait.cursor.before-persist", cmd, || {
+        // Post descendant H2 and let Writer B deliver & persist BOTH H1 and H2 first.
+        reply_msg(
+            &env.work,
+            &env.home,
             "alpha",
-            "--local",
-            "--cursor-file",
-            path_text(&cursor_path),
-            "--timeout",
-            "5s",
-            "--as",
-            "georg",
-        ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
-        .expect_json();
-    assert_eq!(batch_b["count"].as_i64(), Some(2), "{batch_b:?}");
-
-    // Unpause delayed Writer A (which only knew H1); it must NOT roll back H2!
-    std::fs::write(&gate_go, b"").unwrap();
-    let out_a = child_a.wait_with_output().unwrap();
-    assert!(
-        out_a.status.success(),
-        "writer A failed: {}",
-        String::from_utf8_lossy(&out_a.stderr)
-    );
-
+            &tid,
+            "h2 descendant @georg",
+            "alice",
+        );
+        let batch_b = sandbox
+            .cmd([
+                "board",
+                "wait",
+                "--inbox",
+                "--board",
+                "alpha",
+                "--local",
+                "--cursor-file",
+                path_text(&cursor_path),
+                "--timeout",
+                "5s",
+                "--as",
+                "georg",
+            ])
+            .cwd(&env.work)
+            .env("BEAD_HOME", &env.home)
+            .expect_json();
+        assert_eq!(batch_b["count"].as_i64(), Some(2), "{batch_b:?}");
+    });
+    out_a.assert_ok();
     let after = sandbox
         .cmd([
             "board",

@@ -5,12 +5,13 @@ use std::path::Path;
 use std::time::Duration;
 
 use beadroll_test_support::{
-    Json, code, exited_within, parse_json, path_text, shell_quoted, within,
+    Gate, Json, code, exited_within, parse_json, path_text, shell_quoted, wait_until, within,
 };
 use rustix::fs::{FlockOperation, flock};
 use rustix::io::ioctl_fionread;
 use rustix::process::{Pid, Signal, kill_process};
 
+use super::super::board_fixture::pinned_board;
 use super::{
     board_dir, fake_git_exec_dir, init_board, pid_alive, post_msg, read_one_line_unbuffered,
     spawn_raw_stream, wait_pid_log_nonempty,
@@ -64,9 +65,11 @@ fn board_wait_stream_stalled_reader_exits_130_on_sigint_and_sigterm() {
         assert_eq!(first["body"].as_str(), Some("msg-0-first"));
 
         // Confirm the kernel pipe buffer has accumulated unread bytes regardless of OS pipe size.
-        within(Duration::from_secs(5), || {
-            ioctl_fionread(&stdout).unwrap_or(0) >= 4_096
-        });
+        wait_until(
+            "stream fills the output pipe",
+            Duration::from_secs(5),
+            || ioctl_fionread(&stdout).unwrap_or(0) >= 4_096,
+        );
 
         let pid = child.pid();
         kill_process(pid, sig).expect("send signal to stalled writer");
@@ -306,7 +309,7 @@ fn board_wait_sigint_and_sigterm_reap_detached_git_fetch_process_group_and_exit_
 
 #[test]
 fn board_wait_cursor_file_honors_sigint_during_sibling_lock_wait_and_inode_home_guard() {
-    let sandbox = crate::sandbox();
+    let (sandbox, machine) = crate::fresh_this_build_machine("watch");
     let root = sandbox.root().join("board-wait-cursor-lock-cancel");
     let env = init_board(&root, "alpha", "alp");
     let cursor_path = root.join("locked-cursor.json");
@@ -349,12 +352,12 @@ fn board_wait_cursor_file_honors_sigint_during_sibling_lock_wait_and_inode_home_
         "lock-test @georg",
         "alice",
     );
-    let gate = root.join("lock-persist-gate");
-    let gate_ready = root.join("lock-persist-gate.ready");
-    let gate_go = root.join("lock-persist-gate.go");
-
-    let cmd = sandbox
-        .cmd([
+    let gate = Gate::new(&sandbox, "lock");
+    let cmd = pinned_board(
+        &machine,
+        &env.work,
+        &env.home,
+        [
             "board",
             "wait",
             "--inbox",
@@ -368,21 +371,18 @@ fn board_wait_cursor_file_honors_sigint_during_sibling_lock_wait_and_inode_home_
             "30s",
             "--as",
             "georg",
-        ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
-        .env(
-            "BEAD_FAILPOINTS",
-            format!(
-                "wait.cursor.before-persist=pause-until({})",
-                path_text(&gate)
-            ),
-        )
-        .command();
+        ],
+    )
+    .failpoints(&gate.at("wait.cursor.before-persist"))
+    .command();
     let (mut child, mut stdout, _stderr) = spawn_raw_stream(cmd);
     let first = parse_json(&read_one_line_unbuffered(&mut stdout)).unwrap();
     assert_eq!(first["body"].as_str(), Some("lock-test @georg"));
-    within(Duration::from_secs(5), || gate_ready.exists());
+    wait_until(
+        "waiter reaches cursor persistence",
+        Duration::from_secs(5),
+        || gate.ready().exists(),
+    );
 
     // Hold sibling lock externally before releasing persist_advances; SIGINT must exit 130 promptly.
     let lock_file = OpenOptions::new()
@@ -393,7 +393,7 @@ fn board_wait_cursor_file_honors_sigint_during_sibling_lock_wait_and_inode_home_
         .open(&lock_path)
         .unwrap();
     flock(&lock_file, FlockOperation::LockExclusive).unwrap();
-    std::fs::write(&gate_go, b"").unwrap();
+    gate.open();
 
     kill_process(child.pid(), Signal::INT).unwrap();
     let status = exited_within(child.as_mut(), Duration::from_secs(10))

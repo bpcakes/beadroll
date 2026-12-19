@@ -3,11 +3,11 @@ use std::time::Duration;
 
 use beadroll_core::board::{BoardEvent, BoardOp, ClearAwaiting, RetractState, ThreadAwaitDelta};
 use beadroll_core::id::{EventId, ReplicaId};
-use beadroll_test_support::{Json, code, parse_json, path_text, within};
+use beadroll_test_support::{Json, code, parse_json, path_text};
 use rustix::process::Signal;
 
 use super::regressions_monotonic::{
-    alice_actor, append_raw_events, fixed_event_id, spawn_paused_thread_wait, wait_thread_cursor,
+    alice_actor, append_raw_events, fixed_event_id, wait_before_persist, wait_thread_cursor,
 };
 use super::{StreamChild, board_dir, init_board, post_msg, reply_msg};
 
@@ -179,7 +179,7 @@ fn board_wait_unread_previously_restored_reply_still_emits_later_retract_after_r
 
 #[test]
 fn board_wait_concurrent_branch_restore_retracted_before_persist_preserves_later_retract() {
-    let sandbox = crate::sandbox();
+    let (sandbox, machine) = crate::fresh_this_build_machine("watch");
     let root = sandbox.root().join("board-wait-concurrent-retract-flip");
     let env = init_board(&root, "alpha", "alp");
     let cursor_path = root.join("concurrent-retract-cursor.json");
@@ -238,36 +238,24 @@ fn board_wait_concurrent_branch_restore_retracted_before_persist_preserves_later
         ],
     );
 
-    let gate = root.join("concurrent-persist-gate");
-    let gate_ready = root.join("concurrent-persist-gate.ready");
-    let gate_go = root.join("concurrent-persist-gate.go");
-    let child = spawn_paused_thread_wait(&env.work, &env.home, &tid, &cursor_path, &gate);
-    within(Duration::from_secs(10), || gate_ready.exists());
-
-    // Before persist completes, Branch B adds clock-skewed retract (ts=10, dep=20) so fresh_heads
-    // becomes {10, 15} (winner 15, retracted again) while 15 stays live and 20 is superseded!
-    let r_b2 = fixed_event_id(1_700_000_010_000, 1);
-    append_raw_events(
-        &env.home,
-        &dir,
-        rep_b,
-        &[retract_event(
-            r_b2,
+    let first = wait_before_persist(&machine, &env, &tid, &cursor_path, || {
+        // Before persist completes, Branch B adds clock-skewed retract (ts=10, dep=20) so fresh_heads
+        // becomes {10, 15} (winner 15, retracted again) while 15 stays live and 20 is superseded!
+        let r_b2 = fixed_event_id(1_700_000_010_000, 1);
+        append_raw_events(
+            &env.home,
+            &dir,
             rep_b,
-            u_b,
-            rep_uid,
-            RetractState::Retracted,
-            Some("b2"),
-        )],
-    );
-    std::fs::write(&gate_go, b"").unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let first: Json = parse_json(&String::from_utf8(out.stdout).unwrap()).unwrap();
+            &[retract_event(
+                r_b2,
+                rep_b,
+                u_b,
+                rep_uid,
+                RetractState::Retracted,
+                Some("b2"),
+            )],
+        );
+    });
     assert_eq!(
         first["events"][0]["type"].as_str(),
         Some("restore"),

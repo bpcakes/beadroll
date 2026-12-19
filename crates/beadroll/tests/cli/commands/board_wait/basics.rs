@@ -1,9 +1,8 @@
 use std::path::Path;
-use std::process::Stdio;
-use std::time::Duration;
 
-use beadroll_test_support::{Json, code, parse_json, path_text, within};
+use beadroll_test_support::{Gate, Json, code, parse_json, path_text};
 
+use super::super::board_fixture::pinned_board;
 use super::{board_dir, init_board, join_board, post_msg, reply_msg};
 
 fn sync_board(work: &Path, home: &Path, alias: &str) {
@@ -210,7 +209,7 @@ fn board_wait_read_and_writes_report_the_same_ambiguous_id_candidates() {
 
 #[test]
 fn board_wait_single_batch_excludes_existing_and_returns_new_reply() {
-    let sandbox = crate::sandbox();
+    let (sandbox, machine) = crate::fresh_this_build_machine("watch");
     let root = sandbox.root().join("board-wait-single");
     let env = init_board(&root, "alpha", "alp");
     let opened = post_msg(&env.work, &env.home, "alpha", "eng", "initial", "alice");
@@ -238,11 +237,12 @@ fn board_wait_single_batch_excludes_existing_and_returns_new_reply() {
     assert_eq!(timed_out.returncode(), 1);
     assert_eq!(code(&timed_out), "TIMEOUT");
 
-    let gate = root.join("wait-seed-gate");
-    let gate_ready = root.join("wait-seed-gate.ready");
-    let gate_go = root.join("wait-seed-gate.go");
-    let mut cmd = sandbox
-        .cmd([
+    let gate = Gate::new(&sandbox, "seed");
+    let cmd = pinned_board(
+        &machine,
+        &env.work,
+        &env.home,
+        [
             "board",
             "wait",
             "--thread",
@@ -257,33 +257,13 @@ fn board_wait_single_batch_excludes_existing_and_returns_new_reply() {
             "--as",
             "georg",
             "--json",
-        ])
-        .cwd(&env.work)
-        .env("BEAD_HOME", &env.home)
-        .env(
-            "BEAD_FAILPOINTS",
-            format!("wait.after-initial-seed=pause-until({})", path_text(&gate)),
-        )
-        .command();
-    let child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    within(Duration::from_secs(5), || gate_ready.exists());
-    let reply = reply_msg(&env.work, &env.home, "alpha", &tid, "follow-up", "bob");
-    let reply_id = reply["id"].as_str().unwrap();
-    std::fs::write(&gate_go, b"").unwrap();
-
-    let output = child.wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
+        ],
     );
-    let doc = parse_json(&String::from_utf8(output.stdout).unwrap()).unwrap();
+    let (run, reply) = gate.run_at("wait.after-initial-seed", cmd, || {
+        reply_msg(&env.work, &env.home, "alpha", &tid, "follow-up", "bob")
+    });
+    let reply_id = reply["id"].as_str().unwrap();
+    let doc = run.assert_json();
     assert_eq!(doc["count"].as_i64(), Some(1), "{doc:?}");
     let ev = &doc["events"][0];
     assert_eq!(ev["type"].as_str(), Some("message"));
