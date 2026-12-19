@@ -185,18 +185,18 @@ pub fn is_valid_board_ref(name: &str) -> bool {
     !RESERVED_REF_SLUGS.contains(&slug)
 }
 
+pub(super) fn is_valid_name_segment(name: &str) -> bool {
+    let Some((&first, rest)) = name.as_bytes().split_first() else {
+        return false;
+    };
+    (first.is_ascii_lowercase() || first.is_ascii_digit())
+        && rest.iter().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+}
+
 pub fn is_valid_board_workspace(workspace: &str) -> bool {
-    let bytes = workspace.as_bytes();
-    if bytes.is_empty() || bytes.len() > 64 {
-        return false;
-    }
-    let first = bytes[0];
-    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
-        return false;
-    }
-    bytes[1..]
-        .iter()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+    workspace.len() <= 64 && is_valid_name_segment(workspace)
 }
 
 pub fn is_valid_board_prefix(prefix: &str) -> bool {
@@ -213,38 +213,14 @@ pub fn is_valid_board_prefix(prefix: &str) -> bool {
 }
 
 pub fn is_valid_board_alias(alias: &str) -> bool {
-    let bytes = alias.as_bytes();
-    if bytes.is_empty() || bytes.len() > 32 {
-        return false;
-    }
-    let first = bytes[0];
-    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
-        return false;
-    }
-    bytes[1..]
-        .iter()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+    alias.len() <= 32 && is_valid_name_segment(alias)
 }
 
 pub fn is_valid_board_handle(handle: &str) -> bool {
-    let bytes = handle.as_bytes();
-    if bytes.is_empty() || bytes.len() > 64 || handle == "all" {
-        return false;
-    }
-    let first = bytes[0];
-    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
-        return false;
-    }
-    if bytes.len() == 1 {
-        return true;
-    }
-    let last = bytes[bytes.len() - 1];
-    if !(last.is_ascii_lowercase() || last.is_ascii_digit() || last == b'_') {
-        return false;
-    }
-    bytes[1..bytes.len() - 1]
-        .iter()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+    handle.len() <= 64
+        && handle != "all"
+        && !handle.ends_with(['.', '-'])
+        && is_valid_name_segment(handle)
 }
 
 pub fn board_store_id(ref_name: &str, workspace: &str) -> String {
@@ -388,6 +364,16 @@ mod tests {
         }
         for bad_prefix in ["", "m", "1a", "Msg", "a-b", "a_b", "a.b", &"a".repeat(17)] {
             assert!(!is_valid_board_prefix(bad_prefix), "{bad_prefix}");
+        }
+    }
+
+    #[test]
+    fn only_handles_reserve_all_and_reject_trailing_dots_and_dashes() {
+        for name in ["all", "0.", "team-"] {
+            assert!(is_valid_board_workspace(name));
+            assert!(is_valid_board_alias(name));
+            assert!(crate::board::is_valid_board_channel(name));
+            assert!(!is_valid_board_handle(name));
         }
     }
 

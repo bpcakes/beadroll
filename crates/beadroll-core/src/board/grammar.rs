@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use sha2::{Digest as _, Sha256};
 
-use super::manifest::is_valid_board_handle;
+use super::manifest::{is_valid_board_handle, is_valid_name_segment};
 use crate::id::EventId;
 use crate::text::b36;
 
@@ -25,23 +25,10 @@ pub fn is_valid_board_channel(channel: &str) -> bool {
     let Some(first) = segments.next() else {
         return false;
     };
-    if !is_valid_channel_segment(first) || EventId::parse(first).is_some() {
+    if !is_valid_name_segment(first) || EventId::parse(first).is_some() {
         return false;
     }
-    segments.all(is_valid_channel_segment)
-}
-
-fn is_valid_channel_segment(segment: &str) -> bool {
-    let bytes = segment.as_bytes();
-    let Some(&first) = bytes.first() else {
-        return false;
-    };
-    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
-        return false;
-    }
-    bytes[1..]
-        .iter()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+    segments.all(is_valid_name_segment)
 }
 
 pub fn is_valid_board_mention(handle: &str) -> bool {
