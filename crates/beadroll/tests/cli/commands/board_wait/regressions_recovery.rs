@@ -91,6 +91,48 @@ fn wait_inbox_cursor(
 }
 
 #[test]
+fn private_wait_acknowledges_only_the_visible_part_of_a_compound_ask() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("compound-before-wait");
+    let env = init_board(&root, "alpha", "alp");
+    let cursor = root.join("watch.json");
+    let wait = |timeout| wait_inbox_cursor(&env.work, &env.home, &cursor, timeout);
+    post_msg(&env.work, &env.home, "alpha", "eng", "earlier", "alice");
+    assert_eq!(wait("3s").assert_json()["count"].as_i64(), Some(1));
+
+    let opened = post_msg(&env.work, &env.home, "alpha", "eng", "request", "georg");
+    let tid = opened["id"].as_str().unwrap();
+    let uid = EventId::parse(opened["uid"].as_str().unwrap()).unwrap();
+    let dir = board_dir(&env.work, &env.home, "alpha");
+    append_compound_ask_and_blocker(&env.home, &dir, uid, uid);
+    let run = |args: &[&str]| run_cmd(&env.work, &env.home, args);
+    let reply = run(&[
+        "board",
+        "reply",
+        tid,
+        "done",
+        "--clear-awaiting",
+        "--as",
+        "bob",
+        "--offline",
+    ]);
+    let first = wait("3s").assert_json();
+    let events = first["events"].as_array().unwrap();
+    let kinds: Vec<_> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["escalate", "message"]);
+    let op_id = events[0]["uid"].as_str().unwrap();
+    assert_eq!(code(&wait("300ms")), "TIMEOUT");
+
+    let mid = reply["id"].as_str().unwrap();
+    run(&["board", "retract", mid, "--as", "bob", "--offline"]);
+    let resumed = wait("3s").assert_json();
+    assert_eq!(resumed["count"].as_i64(), Some(1), "{resumed:?}");
+    assert_eq!(resumed["events"][0]["type"].as_str(), Some("await"));
+    assert_eq!(resumed["events"][0]["uid"].as_str(), Some(op_id));
+    assert_eq!(code(&wait("300ms")), "TIMEOUT");
+}
+
+#[test]
 fn board_wait_compound_epipe_skips_duplicate_escalate_when_await_discharged_before_resume() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-compound-discharged");

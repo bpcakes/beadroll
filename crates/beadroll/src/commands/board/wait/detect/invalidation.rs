@@ -1,6 +1,4 @@
-use beadroll_core::board::{
-    AwaitKindTag, BoardMessage, DEFAULT_THREAD_KIND, Digest128, InboxPriority,
-};
+use beadroll_core::board::{AwaitKindTag, BoardMessage, DEFAULT_THREAD_KIND, InboxPriority};
 use beadroll_core::id::EventId;
 
 use super::super::cursor_codec::{WaitFilter, WatchedThreadState};
@@ -309,20 +307,33 @@ pub(super) fn emit_standalone_await(
     let op_id = op.event_id;
     let by = op.actor.name.clone();
     let at_ms = op.at_ms;
-    let push_escalate = |scan: &mut ThreadScan<'_>,
-                         op_delivery: Option<(EventId, Digest128)>,
-                         compound_escalate_op: Option<EventId>,
-                         initial_thread_state: Option<WatchedThreadState>,
-                         out: &mut CollectedBoard| {
+    let already_escalated = scan
+        .prev
+        .is_some_and(|p| p.delivered_escalate_ops.contains(&op_id));
+    let send_escalation = tag != AwaitKindTag::AwaitAdded && !already_escalated;
+    if send_escalation || tag == AwaitKindTag::AwaitAndEscalate {
+        emitted.escalate = Emitted::Yes;
+    }
+    if send_escalation {
+        // An ask cleared by a reply can become visible after this escalation is delivered.
+        let asks_caller = op.is_standalone_ask_for(scan.input.caller.handle());
+        let compound_escalate_op = asks_caller.then_some(op_id);
+        let mut initial_thread_state = scan.take_initial();
+        if let Some(init) = &mut initial_thread_state {
+            init.delivered_escalate_ops.extend(compound_escalate_op);
+            if tag == AwaitKindTag::AwaitAndEscalate {
+                init.awaiting = Default::default();
+            }
+        }
         let payload = WatchEventPayload::Escalate {
-            previous_kind: previous_kind.clone(),
+            previous_kind,
             op_uid: Some(op_id),
             by: Some(by.clone()),
             at_ms: Some(at_ms),
         };
         let advance = WatchAdvance::Escalate {
             thread_uid: scan.thread.uid,
-            op_delivery,
+            op_delivery: (!asks_caller).then_some((op_id, digest)),
             compound_escalate_op,
             kind: scan.curr.kind.clone(),
             kind_winner_id: scan.curr.kind_winner_id,
@@ -330,15 +341,16 @@ pub(super) fn emit_standalone_await(
             initial_thread_state,
         };
         scan.push_event(out, payload, advance, priority, op_id);
-    };
-    let push_await = |scan: &mut ThreadScan<'_>, out: &mut CollectedBoard| {
+    }
+    if tag != AwaitKindTag::Escalated {
+        emitted.await_change = Emitted::Yes;
         let initial_thread_state = scan.take_initial();
         let payload = WatchEventPayload::Await {
-            previous_awaiting: previous_awaiting.clone(),
+            previous_awaiting,
             previous_caller_actionable,
             requesters: scan.curr.awaiting.caller_requesters.clone(),
             op_uid: Some(op_id),
-            by: Some(by.clone()),
+            by: Some(by),
             at_ms: Some(at_ms),
         };
         let advance = WatchAdvance::Await {
@@ -348,33 +360,5 @@ pub(super) fn emit_standalone_await(
             initial_thread_state,
         };
         scan.push_event(out, payload, advance, InboxPriority::AwaitingYou, op_id);
-    };
-
-    let already_escalated = scan
-        .prev
-        .is_some_and(|p| p.delivered_escalate_ops.contains(&op_id));
-    match tag {
-        AwaitKindTag::Escalated => {
-            if !already_escalated {
-                emitted.escalate = Emitted::Yes;
-                let init = scan.take_initial();
-                push_escalate(scan, Some((op_id, digest)), None, init, out);
-            }
-        }
-        AwaitKindTag::AwaitAdded => {
-            emitted.await_change = Emitted::Yes;
-            push_await(scan, out);
-        }
-        AwaitKindTag::AwaitAndEscalate => {
-            emitted.escalate = Emitted::Yes;
-            emitted.await_change = Emitted::Yes;
-            if !already_escalated {
-                // Defer op_delivery until the second (Await) line flushes so an interruption
-                // between the two lines never acknowledges the unflushed Await event.
-                let init = scan.take_initial_for_compound_escalate(op_id);
-                push_escalate(scan, None, Some(op_id), init, out);
-            }
-            push_await(scan, out);
-        }
     }
 }

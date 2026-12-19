@@ -149,15 +149,21 @@ fn apply_thread_advance(
         } => {
             deliver(*thread_uid, *op_delivery);
             update_or_insert_thread(state, *thread_uid, initial_thread_state.as_ref(), |tc| {
-                if let Some(op_id) = compound_escalate_op {
-                    tc.delivered_escalate_ops.insert(*op_id);
-                }
                 if mode == ApplyMode::InMemory
                     || should_advance_frontier(ancestry, &tc.kind_frontier, kind_frontier)
                 {
                     tc.kind = kind.clone();
                     tc.kind_winner_id = *kind_winner_id;
-                    tc.kind_frontier = kind_frontier.clone();
+                    if tc.kind_frontier != *kind_frontier {
+                        tc.delivered_escalate_ops
+                            .retain(|id| kind_frontier.binary_search(id).is_ok());
+                        tc.kind_frontier.clone_from(kind_frontier);
+                    }
+                }
+                if let Some(op_id) = compound_escalate_op
+                    && tc.kind_frontier.contains(op_id)
+                {
+                    tc.delivered_escalate_ops.insert(*op_id);
                 }
             });
         }

@@ -5,13 +5,8 @@ use crate::board::state::{BoardProjection, BoardThread};
 use crate::id::EventId;
 use crate::state::IdMap;
 
-fn asks_for(op: &AwaitOpRecord, handle: &str) -> bool {
-    matches!(&op.kind, AwaitOpKind::ThreadAwait { await_add, .. }
-        if await_add.iter().any(|h| h == handle))
-}
-
 fn inactive_ask_for(op: &AwaitOpRecord, handle: &str, live: Option<&IdMap<AwaitTag>>) -> bool {
-    asks_for(op, handle) && !live.is_some_and(|tags| tags.contains_key(&op.event_id))
+    op.is_standalone_ask_for(handle) && !live.is_some_and(|tags| tags.contains_key(&op.event_id))
 }
 
 fn hidden_for_session(thread: &BoardThread, op: &AwaitOpRecord, caller: &BoardCaller) -> bool {
@@ -29,7 +24,7 @@ pub(super) fn should_defer(
     if caller.owns(&op.actor) {
         return hidden_for_session(thread, op, caller);
     }
-    asks_for(op, caller.handle())
+    op.is_standalone_ask_for(caller.handle())
         || classify_standalone_await_tag(thread, op, caller, ctx).is_some()
 }
 
@@ -43,7 +38,7 @@ pub(super) fn keep_deferred(
         return hidden_for_session(thread, op, caller);
     }
     matches!(&op.kind, AwaitOpKind::ThreadAwait { kind, .. }
-        if kind.is_some() || projection.root_retracted(thread.uid) || asks_for(op, caller.handle()))
+        if kind.is_some() || projection.root_retracted(thread.uid) || op.is_standalone_ask_for(caller.handle()))
 }
 
 fn inactive_asks<'a>(

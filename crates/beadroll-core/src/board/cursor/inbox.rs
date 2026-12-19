@@ -447,13 +447,10 @@ pub fn classify_standalone_await_tag(
     if caller.owns(&op.actor) {
         return None;
     }
-    let AwaitOpKind::ThreadAwait {
-        await_add, kind, ..
-    } = &op.kind
-    else {
+    let AwaitOpKind::ThreadAwait { kind, .. } = &op.kind else {
         return None;
     };
-    let newly_awaiting = await_add.iter().any(|h| h == caller.handle())
+    let newly_awaiting = op.is_standalone_ask_for(caller.handle())
         && thread
             .awaiting
             .explicit

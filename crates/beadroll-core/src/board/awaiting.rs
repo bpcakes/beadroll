@@ -71,6 +71,13 @@ pub struct AwaitOpRecord {
     pub kind: AwaitOpKind,
 }
 
+impl AwaitOpRecord {
+    pub fn is_standalone_ask_for(&self, handle: &str) -> bool {
+        matches!(&self.kind, AwaitOpKind::ThreadAwait { await_add, .. }
+            if await_add.iter().any(|h| h == handle))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThreadAwaiting {
     pub explicit: BTreeMap<String, IdMap<AwaitTag>>,

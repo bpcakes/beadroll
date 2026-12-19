@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use beadroll_core::board::{
     AwaitKindTag, BoardAncestry, BoardMessage, BoardThread, InboxPriority, ThreadContext,
@@ -6,9 +6,7 @@ use beadroll_core::board::{
 };
 use beadroll_core::id::EventId;
 
-use super::super::cursor_codec::{
-    AwaitStateSnapshot, BoardWatchState, WaitFilter, WatchedThreadState,
-};
+use super::super::cursor_codec::{BoardWatchState, WaitFilter, WatchedThreadState};
 use super::invalidation::{collect_retractions, collect_state_diffs, emit_standalone_await};
 use super::seed::snapshot_thread_state;
 use super::{
@@ -66,20 +64,6 @@ impl ThreadScan<'_> {
         } else {
             None
         }
-    }
-
-    pub(super) fn take_initial_for_compound_escalate(
-        &mut self,
-        op_id: EventId,
-    ) -> Option<WatchedThreadState> {
-        if self.seed != SeedState::NeedsSeed {
-            return None;
-        }
-        self.seed = SeedState::Seeded;
-        let mut init = self.curr.clone();
-        init.awaiting = AwaitStateSnapshot::default();
-        init.delivered_escalate_ops = BTreeSet::from([op_id]);
-        Some(init)
     }
 
     fn take_initial_for_first_message(
