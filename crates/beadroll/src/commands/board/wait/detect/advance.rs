@@ -91,6 +91,21 @@ fn apply_watch_advances(
     }
 }
 
+fn record_delivery(
+    delta: &mut BoardInboxDelta,
+    thread_uid: EventId,
+    item: Option<(EventId, Digest128)>,
+) {
+    if let Some(item) = item {
+        delta
+            .threads
+            .entry(thread_uid)
+            .or_default()
+            .delivered_events
+            .push(item);
+    }
+}
+
 fn apply_thread_advance(
     mode: ApplyMode,
     state: &mut BoardWatchState,
@@ -98,19 +113,10 @@ fn apply_thread_advance(
     advance: &WatchAdvance,
     delta: &mut BoardInboxDelta,
 ) {
-    let mut deliver = |thread_uid, item: Option<(EventId, Digest128)>| {
-        if let Some(item) = item {
-            delta
-                .threads
-                .entry(thread_uid)
-                .or_default()
-                .delivered_events
-                .push(item);
-        }
-    };
     match advance {
         WatchAdvance::Message(msg) => {
-            deliver(
+            record_delivery(
+                delta,
                 msg.thread_uid,
                 Some((msg.message.msg_uid, msg.ancestry_digest)),
             );
@@ -122,7 +128,7 @@ fn apply_thread_advance(
             awaiting,
             initial_thread_state,
         } => {
-            deliver(*thread_uid, *op_delivery);
+            record_delivery(delta, *thread_uid, *op_delivery);
             update_or_insert_thread(state, *thread_uid, initial_thread_state.as_ref(), |tc| {
                 if let Some((op_id, _)) = op_delivery {
                     tc.delivered_escalate_ops.remove(op_id);
@@ -147,7 +153,7 @@ fn apply_thread_advance(
             kind_frontier,
             initial_thread_state,
         } => {
-            deliver(*thread_uid, *op_delivery);
+            record_delivery(delta, *thread_uid, *op_delivery);
             update_or_insert_thread(state, *thread_uid, initial_thread_state.as_ref(), |tc| {
                 if mode == ApplyMode::InMemory
                     || should_advance_frontier(ancestry, &tc.kind_frontier, kind_frontier)
@@ -195,7 +201,11 @@ fn apply_thread_advance(
             message,
             ancestry_digest,
         } => {
-            deliver(*thread_uid, Some((message.msg_uid, *ancestry_digest)));
+            record_delivery(
+                delta,
+                *thread_uid,
+                Some((message.msg_uid, *ancestry_digest)),
+            );
             message.apply(mode, state, ancestry, *thread_uid, RetractState::Active);
         }
     }
