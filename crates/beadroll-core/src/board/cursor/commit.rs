@@ -1,10 +1,8 @@
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::baseline::{
-    ValidatedCoverage, digest_thread_retracted, digest_thread_unknowns, digest_unassigned_flaws,
-    head_refs_from_ids, resolve_flaw_thread,
-};
+use super::baseline::{ValidatedCoverage, digest_thread_retracted, head_refs_from_ids};
+use super::flaws::{FlawIndex, resolve_flaw_thread};
 use super::{
     BoardCaller, BoardCursor, DEFAULT_MAX_DEFERRED_PER_THREAD, DEFAULT_MAX_UNASSIGNED_UNKNOWN,
     ThreadContext, asks,
@@ -72,7 +70,8 @@ impl BoardCursor {
     ) {
         let ancestry = fresh_proj.ancestry();
         self.last_used_ms = self.last_used_ms.max(now_ms);
-        let pre = ValidatedCoverage::validate_with_projection(self, fresh_proj);
+        let flaws = FlawIndex::new(fresh_proj);
+        let pre = ValidatedCoverage::validate_with_flaws(self, &flaws);
         self.baseline_heads = head_refs_from_ids(ancestry, &pre.baseline);
         clear_invalidated_overflows(self, &pre);
 
@@ -108,14 +107,6 @@ impl BoardCursor {
 
         remove_delivered(self, &verified_by_thread);
 
-        let flaws: Vec<(EventId, Option<EventId>)> = ancestry
-            .placed_events()
-            .filter_map(|(id, ev)| match ev.kind {
-                PlacedKind::Flaw { target } => Some((id, target)),
-                _ => None,
-            })
-            .collect();
-
         for (&thread_uid, verified_delivered) in &verified_by_thread {
             // Recompute maximal surviving heads directly from verified_delivered: because
             // ancestry_digest is transitive, verified_delivered is downward-closed within the
@@ -138,7 +129,6 @@ impl BoardCursor {
             record_passed_over_events(
                 self,
                 &CommitContext {
-                    proj: fresh_proj,
                     caller,
                     pre: &pre,
                     flaws: &flaws,
@@ -149,15 +139,14 @@ impl BoardCursor {
             );
         }
 
-        enforce_caps(self, fresh_proj, caller, caps);
+        enforce_caps(self, &flaws, caller, caps);
     }
 }
 
 struct CommitContext<'a> {
-    proj: &'a BoardProjection,
     caller: &'a BoardCaller,
     pre: &'a ValidatedCoverage,
-    flaws: &'a [(EventId, Option<EventId>)],
+    flaws: &'a FlawIndex<'a>,
 }
 
 fn record_passed_over_events(
@@ -167,9 +156,10 @@ fn record_passed_over_events(
     verified_delivered: &BTreeSet<EventId>,
     surviving_delivered: &[EventId],
 ) {
-    let ancestry = ctx.proj.ancestry();
+    let projection = ctx.flaws.projection;
+    let ancestry = projection.ancestry();
     let tc = cursor.threads.entry(thread_uid).or_default();
-    if let Some(thread) = ctx.proj.thread(thread_uid) {
+    if let Some(thread) = projection.thread(thread_uid) {
         for &msg_uid in &thread.message_order {
             if verified_delivered.contains(&msg_uid) {
                 continue;
@@ -177,7 +167,7 @@ fn record_passed_over_events(
             // Record all passed-over retracted messages caller-agnostically (so handle->session
             // seeding preserves retracted sibling-session messages), plus any active non-owned
             // message restored between plan and commit.
-            if let Some(msg) = ctx.proj.message(msg_uid)
+            if let Some(msg) = projection.message(msg_uid)
                 && (msg.is_retracted() || !ctx.caller.owns(&msg.actor))
                 && !ctx.pre.covers(ancestry, thread_uid, msg_uid)
                 && surviving_delivered
@@ -188,7 +178,7 @@ fn record_passed_over_events(
                 tc.deferred_retracted.insert(msg_uid);
             }
         }
-        let tctx = ThreadContext::for_thread(ctx.proj, thread, ctx.caller, None);
+        let tctx = ThreadContext::for_thread(projection, thread, ctx.caller, None);
         for op in &thread.await_ops {
             if verified_delivered.contains(&op.event_id)
                 || ctx.pre.covers(ancestry, thread_uid, op.event_id)
@@ -204,28 +194,21 @@ fn record_passed_over_events(
         }
     }
 
-    for &(flaw_id, flaw_target) in ctx.flaws {
-        if verified_delivered.contains(&flaw_id)
-            || ctx.pre.covers(ancestry, thread_uid, flaw_id)
-            || !surviving_delivered
+    let passed_over = |&id: &EventId| {
+        !verified_delivered.contains(&id)
+            && !ctx.pre.covers(ancestry, thread_uid, id)
+            && surviving_delivered
                 .iter()
-                .any(|&h| ancestry.reaches_or_eq(h, flaw_id))
-        {
-            continue;
-        }
-        match resolve_flaw_thread(ctx.proj, flaw_target) {
-            Some(tid) if tid == thread_uid => {
-                if tc.unknown_overflow_digest.is_none() {
-                    tc.deferred_unknown.insert(flaw_id);
-                }
-            }
-            None => {
-                if cursor.unassigned_unknown_overflow_digest.is_none() {
-                    cursor.unassigned_unknown.insert(flaw_id);
-                }
-            }
-            Some(_) => {}
-        }
+                .any(|&head| ancestry.reaches_or_eq(head, id))
+    };
+    if tc.unknown_overflow_digest.is_none() {
+        tc.deferred_unknown
+            .extend(ctx.flaws.ids(Some(thread_uid)).filter(passed_over));
+    }
+    if cursor.unassigned_unknown_overflow_digest.is_none() {
+        cursor
+            .unassigned_unknown
+            .extend(ctx.flaws.ids(None).filter(passed_over));
     }
 }
 
@@ -395,10 +378,11 @@ fn reclassify_upgraded_unknowns(
 
 pub(super) fn enforce_caps(
     cursor: &mut BoardCursor,
-    projection: &BoardProjection,
+    flaws: &FlawIndex<'_>,
     caller: &BoardCaller,
     caps: DeliveryCaps,
 ) {
+    let projection = flaws.projection;
     // Apply every cap before hashing the resulting coverage.
     let mut need_ret_digest = BTreeSet::new();
     let mut need_unk_digest = BTreeSet::new();
@@ -450,27 +434,32 @@ pub(super) fn enforce_caps(
     }
     cursor.threads.retain(|_, tc| !tc.is_empty());
 
-    // Pass 2: compute fresh post-mutation coverage once and update all active overflow digests.
-    let post = ValidatedCoverage::validate(cursor, projection.ancestry());
-    for (&thread_uid, tc) in &mut cursor.threads {
-        if need_ret_digest.contains(&thread_uid) {
-            tc.retracted_overflow_digest =
-                Some(digest_thread_retracted(&post, projection, thread_uid));
-        }
-        if need_unk_digest.contains(&thread_uid) {
-            tc.unknown_overflow_digest = Some(digest_thread_unknowns(
-                &post, projection, thread_uid, caller,
-            ));
-        }
-    }
     if cursor.threads.values().all(|tc| tc.heads.is_empty()) {
         cursor.unassigned_unknown.clear();
         cursor.unassigned_unknown_overflow_digest = None;
-    } else if cursor.unassigned_unknown_overflow_digest.is_some()
-        || cursor.unassigned_unknown.len() > caps.max_unassigned_unknown
-    {
+        return;
+    }
+    let need_unassigned = cursor.unassigned_unknown_overflow_digest.is_some()
+        || cursor.unassigned_unknown.len() > caps.max_unassigned_unknown;
+    if need_ret_digest.is_empty() && need_unk_digest.is_empty() && !need_unassigned {
+        return;
+    }
+
+    let post = ValidatedCoverage::validate(cursor, projection.ancestry());
+    for thread_uid in need_ret_digest {
+        if let Some(tc) = cursor.threads.get_mut(&thread_uid) {
+            tc.retracted_overflow_digest =
+                Some(digest_thread_retracted(&post, projection, thread_uid));
+        }
+    }
+    for thread_uid in need_unk_digest {
+        if let Some(tc) = cursor.threads.get_mut(&thread_uid) {
+            tc.unknown_overflow_digest =
+                Some(flaws.digest_thread_unknowns(&post, thread_uid, caller));
+        }
+    }
+    if need_unassigned {
         cursor.unassigned_unknown.clear();
-        cursor.unassigned_unknown_overflow_digest =
-            Some(digest_unassigned_flaws(&post, projection));
+        cursor.unassigned_unknown_overflow_digest = Some(flaws.digest_unassigned(&post));
     }
 }

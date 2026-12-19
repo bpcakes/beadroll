@@ -3,12 +3,15 @@ mod baseline;
 mod codec;
 mod commit;
 mod encode;
+mod flaws;
 mod inbox;
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_asks;
+#[cfg(test)]
+mod tests_coverage;
 #[cfg(test)]
 mod tests_deferred;
 #[cfg(test)]
@@ -33,10 +36,11 @@ use super::state::{BoardProjection, BoardThread};
 use crate::id::EventId;
 
 pub use super::ancestry::maximal_ids;
-pub use baseline::{ValidatedCoverage, resolve_flaw_thread};
+pub use baseline::ValidatedCoverage;
 pub use codec::CursorError;
 pub use commit::{BoardInboxDelta, DeliveryCaps, ThreadDeliveryDelta};
 pub use encode::write_bounded_cursor;
+pub use flaws::resolve_flaw_thread;
 pub use inbox::{
     AwaitKindTag, classify_standalone_await_tag, is_unseen_event, message_priority,
     plan_board_inbox, plan_multi_board_inbox,

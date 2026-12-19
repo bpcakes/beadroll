@@ -3,26 +3,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest as _, Sha256};
 
+use super::flaws::FlawIndex;
 use super::{
     BASELINE_WINDOW_MS, BoardCaller, BoardCursor, DeliveryCaps, HeadRef, ThreadCursor,
     commit::enforce_caps,
 };
-use crate::board::ancestry::{BoardAncestry, PlacedKind, maximal_ids};
+use crate::board::ancestry::{BoardAncestry, maximal_ids};
 use crate::board::digest::Digest128;
 use crate::board::event::ThreadStatus;
 use crate::board::state::{BoardProjection, BoardThread};
 use crate::id::EventId;
-
-pub fn resolve_flaw_thread(
-    projection: &BoardProjection,
-    target: Option<EventId>,
-) -> Option<EventId> {
-    let target = target?;
-    if projection.threads().contains_key(&target) {
-        return Some(target);
-    }
-    projection.message(target).map(|msg| msg.thread_uid)
-}
 
 pub(super) fn head_refs_from_ids(ancestry: &BoardAncestry, ids: &[EventId]) -> Vec<HeadRef> {
     let mut refs: Vec<HeadRef> = ids
@@ -65,57 +55,6 @@ pub(super) fn digest_thread_retracted(
     }
     ids.sort_unstable();
     digest_sorted_ids(b"beadroll-board-deferred-retracted-v1", &ids)
-}
-
-pub(super) fn digest_thread_unknowns(
-    coverage: &ValidatedCoverage,
-    projection: &BoardProjection,
-    thread_uid: EventId,
-    caller: &BoardCaller,
-) -> Digest128 {
-    let ancestry = projection.ancestry();
-    let mut ids: Vec<EventId> = ancestry
-        .placed_events()
-        .filter_map(|(id, ev)| match ev.kind {
-            PlacedKind::Flaw { target }
-                if resolve_flaw_thread(projection, target) == Some(thread_uid)
-                    && coverage.covers_by_thread_only(ancestry, thread_uid, id) =>
-            {
-                Some(id)
-            }
-            _ => None,
-        })
-        .collect();
-    if let Some(thread) = projection.thread(thread_uid) {
-        ids.extend(
-            super::asks::hidden_asks(projection, thread, caller)
-                .map(|op| op.event_id)
-                .filter(|&id| coverage.covers_by_thread_only(ancestry, thread_uid, id)),
-        );
-    }
-    ids.sort_unstable();
-    digest_sorted_ids(b"beadroll-board-deferred-unknown-v1", &ids)
-}
-
-pub(super) fn digest_unassigned_flaws(
-    coverage: &ValidatedCoverage,
-    projection: &BoardProjection,
-) -> Digest128 {
-    let ancestry = projection.ancestry();
-    let mut ids: Vec<EventId> = ancestry
-        .placed_events()
-        .filter_map(|(id, ev)| match ev.kind {
-            PlacedKind::Flaw { target }
-                if resolve_flaw_thread(projection, target).is_none()
-                    && coverage.any_thread_head_covers_only(ancestry, id) =>
-            {
-                Some(id)
-            }
-            _ => None,
-        })
-        .collect();
-    ids.sort_unstable();
-    digest_sorted_ids(b"beadroll-board-unassigned-unknown-v1", &ids)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -162,9 +101,14 @@ impl ValidatedCoverage {
     }
 
     pub fn validate_with_projection(cursor: &BoardCursor, projection: &BoardProjection) -> Self {
+        Self::validate_with_flaws(cursor, &FlawIndex::new(projection))
+    }
+
+    pub(super) fn validate_with_flaws(cursor: &BoardCursor, flaws: &FlawIndex<'_>) -> Self {
+        let projection = flaws.projection;
         let mut cov = Self::validate(cursor, projection.ancestry());
         if let Some(expected) = cursor.unassigned_unknown_overflow_digest
-            && digest_unassigned_flaws(&cov, projection) != expected
+            && flaws.digest_unassigned(&cov) != expected
         {
             cov.threads.clear();
             cov.unassigned_overflow_invalidated = true;
@@ -181,7 +125,7 @@ impl ValidatedCoverage {
             }
             if let Some(expected) = tc.unknown_overflow_digest
                 && caller.as_ref().is_none_or(|caller| {
-                    digest_thread_unknowns(&cov, projection, thread_uid, caller) != expected
+                    flaws.digest_thread_unknowns(&cov, thread_uid, caller) != expected
                 })
             {
                 cov.unknown_overflow_invalidated.insert(thread_uid);
@@ -307,31 +251,23 @@ impl BoardCursor {
         caps: DeliveryCaps,
     ) -> Self {
         let ancestry = projection.ancestry();
-        let placed: Vec<(EventId, &[EventId], PlacedKind)> = ancestry
+        let placed: Vec<(EventId, &[EventId])> = ancestry
             .placed_events()
-            .map(|(id, ev)| (id, &ev.deps[..], ev.kind))
+            .map(|(id, ev)| (id, &ev.deps[..]))
             .collect();
         let (old, baseline_heads) = compute_downward_closed_old(ancestry, &placed, now_ms);
-        let recent_flaws: Vec<(EventId, Option<EventId>)> = placed
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, &(id, _, kind))| match kind {
-                PlacedKind::Flaw { target } if !old[idx] => Some((id, target)),
-                _ => None,
-            })
-            .collect();
-
+        let flaws = FlawIndex::new(projection);
         let mut cursor = Self::empty(caller, now_ms);
         cursor.baseline_heads = baseline_heads;
-        seed_closed_threads(&mut cursor, projection, &old, &recent_flaws);
-        enforce_caps(&mut cursor, projection, caller, caps);
+        seed_closed_threads(&mut cursor, &flaws, &old);
+        enforce_caps(&mut cursor, &flaws, caller, caps);
         cursor
     }
 }
 
 fn compute_downward_closed_old(
     ancestry: &BoardAncestry,
-    placed: &[(EventId, &[EventId], PlacedKind)],
+    placed: &[(EventId, &[EventId])],
     now_ms: u64,
 ) -> (Vec<bool>, Vec<HeadRef>) {
     let cutoff_ms = now_ms.saturating_sub(BASELINE_WINDOW_MS);
@@ -342,7 +278,7 @@ fn compute_downward_closed_old(
     // a fast-clock recent ancestor through an honest recent reply.
     let mut has_old_descendant = vec![false; count];
     for idx in (0..count).rev() {
-        let (id, deps, _) = placed[idx];
+        let (id, deps) = placed[idx];
         let millis = id.millis();
         let propagates = millis < cutoff_ms || (millis > now_ms && has_old_descendant[idx]);
         if !propagates {
@@ -361,7 +297,7 @@ fn compute_downward_closed_old(
     // ancestors are old (with future-stamped defense when an old placed descendant exists).
     let mut old = vec![false; count];
     for idx in 0..count {
-        let (id, deps, _) = placed[idx];
+        let (id, deps) = placed[idx];
         let millis = id.millis();
         let node_old = millis < cutoff_ms || (millis > now_ms && has_old_descendant[idx]);
         if !node_old {
@@ -421,12 +357,8 @@ impl ThreadCursor {
     }
 }
 
-fn seed_closed_threads(
-    cursor: &mut BoardCursor,
-    projection: &BoardProjection,
-    old: &[bool],
-    recent_flaws: &[(EventId, Option<EventId>)],
-) {
+fn seed_closed_threads(cursor: &mut BoardCursor, flaws: &FlawIndex<'_>, old: &[bool]) {
+    let projection = flaws.projection;
     let ancestry = projection.ancestry();
     // Seed currently resolved/archived threads strictly into per-thread heads, never global
     // baseline_heads, so recent unrelated open-thread messages are never swallowed.
@@ -461,20 +393,13 @@ fn seed_closed_threads(
                 tc.deferred_retracted.insert(msg_uid);
             }
         }
-        for &(flaw_id, flaw_target) in recent_flaws {
-            if !covered(flaw_id) {
-                continue;
-            }
-            match resolve_flaw_thread(projection, flaw_target) {
-                Some(tid) if tid == thread_uid => {
-                    tc.deferred_unknown.insert(flaw_id);
-                }
-                None => {
-                    cursor.unassigned_unknown.insert(flaw_id);
-                }
-                Some(_) => {}
-            }
-        }
+        let recent_covered =
+            |&id: &EventId| ancestry.index_of(id).is_some_and(|idx| !old[idx]) && covered(id);
+        tc.deferred_unknown
+            .extend(flaws.ids(Some(thread_uid)).filter(recent_covered));
+        cursor
+            .unassigned_unknown
+            .extend(flaws.ids(None).filter(recent_covered));
         cursor.threads.insert(thread_uid, tc);
     }
 }
