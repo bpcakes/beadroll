@@ -6,8 +6,8 @@ use beadroll_core::code::Code;
 use beadroll_core::json::{Fields, Value};
 use beadroll_git::{Cancel, Deadline};
 use beadroll_store::{
-    BoardBinding, BoardMeta, BoardRegistry, BoardRegistryLock, BoardStore,
-    boards::BoardConfigError, list_retained_stores, validate_board_ssh_command,
+    BoardBinding, BoardConfigError, BoardMeta, BoardRegistry, BoardRegistryLock, BoardStore,
+    list_retained_stores, validate_board_ssh_command,
 };
 use beadroll_sync::SshCommandUpdate;
 

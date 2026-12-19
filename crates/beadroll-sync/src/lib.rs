@@ -1,5 +1,5 @@
-pub mod board_sync;
-pub mod board_tx;
+mod board_sync;
+mod board_tx;
 mod counts;
 mod error;
 mod link;

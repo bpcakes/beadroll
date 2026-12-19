@@ -1,5 +1,5 @@
 mod actor;
-pub mod boards;
+mod boards;
 mod discover;
 mod elsewhere;
 mod error;
@@ -28,11 +28,11 @@ pub use actor::{
 };
 pub use beadroll_core::configuration::Configuration;
 pub use boards::{
-    AliasChoice, BoardActorOptions, BoardBinding, BoardIdentity, BoardIdentityMode,
-    BoardLockStatus, BoardMeta, BoardRegistry, BoardRegistryLock, BoardStore, BoardTransportLock,
-    BoardWsLock, ColdReplayPolicy, ForceMode, ForgetTarget, HarnessLookup, HarnessProbe,
-    InstallOutcome, InstallRequest, LeaveOutcome, LockedCursorFile, PinnedCursorDir, PublishedPin,
-    PublishedState, ReattachOutcome, ReattachRebind, ReattachRequest, RegistryEntry,
+    AliasChoice, BoardActorOptions, BoardBinding, BoardConfigError, BoardIdentity,
+    BoardIdentityMode, BoardLockStatus, BoardMeta, BoardRegistry, BoardRegistryLock, BoardStore,
+    BoardTransportLock, BoardWsLock, ColdReplayPolicy, ForceMode, ForgetTarget, HarnessLookup,
+    HarnessProbe, InstallOutcome, InstallRequest, LeaveOutcome, LockedCursorFile, PinnedCursorDir,
+    PublishedPin, PublishedState, ReattachOutcome, ReattachRebind, ReattachRequest, RegistryEntry,
     RekeyClearUncertain, RekeyRecoveryReport, RekeyStageSpec, RetainedStore,
     SESSION_CURSOR_MAX_AGE_MS, SegmentDigest, SetDefault, StagedBoardDir, StagedQuarantineFile,
     TerminalPresence, UncertainPush, append_board_events_locked, board_lock_status,
