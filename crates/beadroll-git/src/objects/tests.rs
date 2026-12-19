@@ -171,6 +171,20 @@ fn listings_trees_and_names_are_the_ones_git_gives() {
                 && !entry.is_file()
                 && !entry.is_blob()
         }));
+        assert_eq!(
+            listed
+                .subtrees
+                .keys()
+                .map(|path| std::str::from_utf8(path).unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "events",
+                "events/m1",
+                "events/m1/claims",
+                "events/mé2",
+                "events/mé2/claims"
+            ]
+        );
         for (path, oid) in listed.subtrees {
             let path = String::from_utf8(path).unwrap();
             assert_eq!(rev_parse(&env, &format!("{commit}:{path}")), oid.as_str());

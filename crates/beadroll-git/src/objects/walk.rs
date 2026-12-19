@@ -1,6 +1,6 @@
 mod parse;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 #[cfg(test)]
@@ -101,7 +101,7 @@ impl<E> WalkError<E> {
 #[derive(Debug)]
 pub struct TreeListing {
     pub files: Vec<TreeEntry>,
-    pub subtrees: HashMap<Vec<u8>, Oid>,
+    pub subtrees: BTreeMap<Vec<u8>, Oid>,
     pub duplicate_subtrees: Vec<Vec<u8>>,
     pub non_canonical_subtrees: Vec<Vec<u8>>,
     pub root_entries: Vec<RootEntry>,
@@ -177,7 +177,7 @@ pub(super) fn walk_tree_with_limits<E>(
         format: root.oid.format(),
         trees: HashMap::new(),
         rows: Vec::new(),
-        subtrees: HashMap::new(),
+        subtrees: BTreeMap::new(),
         duplicate_subtrees: Vec::new(),
         non_canonical_subtrees: Vec::new(),
         root_entries: Vec::new(),
@@ -220,7 +220,7 @@ struct Listing<F> {
     format: ObjectFormat,
     trees: HashMap<Oid, (Rc<ParsedTree>, usize)>,
     rows: Vec<TreeEntry>,
-    subtrees: HashMap<Vec<u8>, Oid>,
+    subtrees: BTreeMap<Vec<u8>, Oid>,
     duplicate_subtrees: Vec<Vec<u8>>,
     non_canonical_subtrees: Vec<Vec<u8>>,
     root_entries: Vec<RootEntry>,

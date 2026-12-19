@@ -72,7 +72,7 @@ pub(super) struct KnownObjects {
     manifest: Option<ListedEntry>,
     non_canonical_listed: bool,
     legacy: Vec<LegacyBlob>,
-    trees: HashMap<Vec<u8>, Oid>,
+    trees: BTreeMap<Vec<u8>, Oid>,
     board_extras: Vec<RootEntry>,
     board_manifest_count: usize,
     board_events_count: usize,
