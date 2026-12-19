@@ -1,4 +1,4 @@
-const LIMIT: usize = 1_600;
+const LIMIT: usize = 800;
 
 fn too_long<'s>(sources: impl IntoIterator<Item = (&'s str, &'s str)>) -> Vec<String> {
     sources
