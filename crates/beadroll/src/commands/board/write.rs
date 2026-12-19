@@ -15,7 +15,7 @@ use beadroll_sync::{
     BoardWriteWarning, BoardWriteWarningKind, plan_reply_await_delta, try_mutate_board,
 };
 
-pub(crate) use awaiting::{ask, escalate};
+pub(crate) use awaiting::update_awaiting;
 
 pub(super) use super::read::{
     resolve_message_id_or_fail as resolve_message_in_tx,

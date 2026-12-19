@@ -32,87 +32,52 @@ pub(super) fn finish_noop<T>(
     binding: BoardBinding,
     sync_need: LocalSyncNeed,
 ) -> BoardWriteOutcome<T> {
-    let PublishRequest {
-        mode,
-        effective_deadline,
-        seeded,
-        pull_fallback_error,
-    } = req;
-    let mut warnings = Vec::new();
-    if let Some(pull_err) = pull_fallback_error {
-        warnings.push(BoardWriteWarning::failure(
+    let mut outcome = BoardWriteOutcome {
+        value: output,
+        event_id: None,
+        short_id: None,
+        checkpoints: Vec::new(),
+        publication: BoardPublication::Unconfirmed,
+        binding,
+        warnings: Vec::new(),
+        publish_error: None,
+    };
+    if let Some(err) = req.pull_fallback_error {
+        outcome.warnings.push(BoardWriteWarning::failure(
             BoardWriteWarningKind::PullFailed,
-            &pull_err,
+            &err,
         ));
-        return BoardWriteOutcome {
-            value: output,
-            event_id: None,
-            short_id: None,
-            checkpoints: Vec::new(),
-            publication: BoardPublication::Unconfirmed,
-            binding,
-            warnings,
-            publish_error: Some(pull_err),
-        };
+        outcome.publish_error = Some(err);
+        return outcome;
     }
     if sync_need == LocalSyncNeed::UpToDate {
-        return BoardWriteOutcome {
-            value: output,
-            event_id: None,
-            short_id: None,
-            checkpoints: Vec::new(),
-            publication: BoardPublication::Confirmed,
-            binding,
-            warnings,
-            publish_error: None,
-        };
+        outcome.publication = BoardPublication::Confirmed;
+        return outcome;
     }
-    if mode == BoardWriteMode::Offline {
-        return BoardWriteOutcome {
-            value: output,
-            event_id: None,
-            short_id: None,
-            checkpoints: Vec::new(),
-            publication: BoardPublication::Unconfirmed,
-            binding,
-            warnings,
-            publish_error: None,
-        };
+    if req.mode == BoardWriteMode::Offline {
+        return outcome;
     }
-    // Online no-op with unpublished local state (e.g., prior --offline write): run Exchange so
-    // publication reflects actual remote state instead of claiming Confirmed prematurely.
-    match target.exchange(seeded, effective_deadline) {
+    // A prior offline write may still need publishing even when this command was a no-op.
+    match target.exchange(req.seeded, req.effective_deadline) {
         Ok(ex) => {
-            push_exchange_warnings(&mut warnings, ex.warnings, Code::Io);
-            BoardWriteOutcome {
-                value: output,
-                event_id: None,
-                short_id: None,
-                checkpoints: Vec::new(),
-                publication: ex.publication,
-                binding: ex.binding,
-                warnings,
-                publish_error: None,
-            }
+            push_exchange_warnings(&mut outcome.warnings, ex.warnings, Code::Io);
+            outcome.publication = ex.publication;
+            outcome.binding = ex.binding;
         }
         Err(fail) => {
-            push_exchange_warnings(&mut warnings, fail.warnings, fail.error.code());
-            warnings.push(BoardWriteWarning::failure(
+            push_exchange_warnings(&mut outcome.warnings, fail.warnings, fail.error.code());
+            outcome.warnings.push(BoardWriteWarning::failure(
                 BoardWriteWarningKind::ExchangeFailed,
                 &fail.error,
             ));
-            BoardWriteOutcome {
-                value: output,
-                event_id: None,
-                short_id: None,
-                checkpoints: Vec::new(),
-                publication: fail.publication,
-                binding: fail.binding.unwrap_or(binding),
-                warnings,
-                publish_error: Some(fail.error),
+            outcome.publication = fail.publication;
+            if let Some(binding) = fail.binding {
+                outcome.binding = binding;
             }
+            outcome.publish_error = Some(fail.error);
         }
     }
+    outcome
 }
 
 fn unconfirmed_append_outcome<T>(

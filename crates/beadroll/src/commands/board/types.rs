@@ -97,7 +97,8 @@ pub(crate) enum InboxAdvance {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum AskAction {
+pub(crate) enum AwaitAction {
+    Escalate(String),
     Set(Vec<String>),
     Clear,
 }
@@ -253,18 +254,9 @@ pub(crate) struct ReplyArgs {
 }
 
 #[derive(Debug)]
-pub(crate) struct AskArgs {
+pub(crate) struct AwaitArgs {
     pub(crate) thread_id: String,
-    pub(crate) action: AskAction,
-    pub(crate) board: Option<String>,
-    pub(crate) as_handle: Option<OsString>,
-    pub(crate) write_mode: BoardWriteMode,
-}
-
-#[derive(Debug)]
-pub(crate) struct EscalateArgs {
-    pub(crate) thread_id: String,
-    pub(crate) kind: String,
+    pub(crate) action: AwaitAction,
     pub(crate) board: Option<String>,
     pub(crate) as_handle: Option<OsString>,
     pub(crate) write_mode: BoardWriteMode,

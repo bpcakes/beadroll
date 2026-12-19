@@ -17,7 +17,7 @@ use super::args::{force_mode, opt_text, required_text, utf8};
 use crate::cli::parse::Namespace;
 use crate::commands::Failure;
 use crate::commands::board::{
-    AskAction, AskArgs, EscalateArgs, PostArgs, ReplyArgs, RetractArgs, StatusTransitionArgs,
+    AwaitAction, AwaitArgs, PostArgs, ReplyArgs, RetractArgs, StatusTransitionArgs,
 };
 
 fn write_mode(ns: &Namespace) -> BoardWriteMode {
@@ -271,12 +271,12 @@ pub(super) fn reply(
     })
 }
 
-pub(super) fn ask(ns: &Namespace) -> Result<AskArgs, Failure> {
+pub(super) fn ask(ns: &Namespace) -> Result<AwaitArgs, Failure> {
     let thread_id = required_text(ns, "thread_id", "THREAD_ID")?;
     let clear = ns.flag("clear");
     let raw_handles = ns.texts("handles");
     let action = match (clear, raw_handles.is_empty()) {
-        (true, true) => AskAction::Clear,
+        (true, true) => AwaitAction::Clear,
         (true, false) => {
             return Err(Failure::new(
                 Code::Usage,
@@ -298,10 +298,10 @@ pub(super) fn ask(ns: &Namespace) -> Result<AskArgs, Failure> {
                 }
                 handles.push(text);
             }
-            AskAction::Set(handles)
+            AwaitAction::Set(handles)
         }
     };
-    Ok(AskArgs {
+    Ok(AwaitArgs {
         thread_id,
         action,
         board: opt_text(ns, "board", "--board")?,
@@ -310,10 +310,10 @@ pub(super) fn ask(ns: &Namespace) -> Result<AskArgs, Failure> {
     })
 }
 
-pub(super) fn escalate(ns: &Namespace) -> Result<EscalateArgs, Failure> {
-    Ok(EscalateArgs {
+pub(super) fn escalate(ns: &Namespace) -> Result<AwaitArgs, Failure> {
+    Ok(AwaitArgs {
         thread_id: required_text(ns, "thread_id", "THREAD_ID")?,
-        kind: parse_kind_opt(ns, "blocker")?,
+        action: AwaitAction::Escalate(parse_kind_opt(ns, "blocker")?),
         board: opt_text(ns, "board", "--board")?,
         as_handle: ns.text("as_handle").map(OsStr::to_os_string),
         write_mode: write_mode(ns),

@@ -1,7 +1,7 @@
 use beadroll_core::board::{BoardOp, BoardProjection, RetractState, ThreadStatus};
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
-use beadroll_core::json::{Fields, Value};
+use beadroll_core::json::Fields;
 use beadroll_store::ForceMode;
 use beadroll_sync::{BoardTxPlan, plan_thread_status};
 
@@ -79,10 +79,7 @@ fn transition_status(
         .with("changed", changed)
         .with(
             "event_id",
-            executed
-                .outcome
-                .event_id
-                .map_or(Value::Null, |id| Value::from(id.to_string())),
+            executed.outcome.event_id.map(|id| id.to_string()),
         )
         .with(
             "publication",
@@ -220,10 +217,7 @@ pub(crate) fn retract(
         .with("changed", changed)
         .with(
             "event_id",
-            executed
-                .outcome
-                .event_id
-                .map_or(Value::Null, |id| Value::from(id.to_string())),
+            executed.outcome.event_id.map(|id| id.to_string()),
         )
         .with(
             "publication",

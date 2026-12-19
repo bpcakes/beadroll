@@ -39,15 +39,15 @@ pub(crate) use overview::{channels, prime};
 pub(crate) use queue::pending;
 pub(crate) use read::read;
 pub(crate) use types::{
-    AskAction, AskArgs, BoardAgent, BoardScope, BoardSelect, ChannelsArgs, ConfigArgs, DoctorArgs,
-    EscalateArgs, FieldChange, Freshness, HookArgs, InboxAdvance, InboxArgs, InitArgs, JoinArgs,
+    AwaitAction, AwaitArgs, BoardAgent, BoardScope, BoardSelect, ChannelsArgs, ConfigArgs,
+    DoctorArgs, FieldChange, Freshness, HookArgs, InboxAdvance, InboxArgs, InitArgs, JoinArgs,
     LeaveArgs, LeaveMode, LeaveTarget, ListArgs, ListScope, OnboardArgs, PendingArgs, PostArgs,
     PrimeArgs, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot, ReadTarget, RebindArgs,
     RekeyArgs, ReplyArgs, RetractArgs, SelectedBoard, SelectedBoards, SkippedBoard,
     StatusTransitionArgs, StreamMode, SyncArgs, WaitArgs, WaitTarget, WaitTimeout, WhoamiArgs,
 };
 pub(crate) use wait::wait;
-pub(crate) use write::{ask, escalate, post, reply};
+pub(crate) use write::{post, reply, update_awaiting};
 
 use super::{ExitKind, Failure, Outcome, Reply, Streamed};
 

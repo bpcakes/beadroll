@@ -225,9 +225,9 @@ pub(crate) fn run(
                 write_args::reply(ns, &ctx.original.cwd, &ctx.detached.git)?,
             )
         }),
-        BoardCommand::Ask => call.execute(|ctx| board::ask(ctx, write_args::ask(ns)?)),
+        BoardCommand::Ask => call.execute(|ctx| board::update_awaiting(ctx, write_args::ask(ns)?)),
         BoardCommand::Escalate => {
-            call.execute(|ctx| board::escalate(ctx, write_args::escalate(ns)?))
+            call.execute(|ctx| board::update_awaiting(ctx, write_args::escalate(ns)?))
         }
         BoardCommand::Resolve => {
             call.execute(|ctx| board::resolve(ctx, write_args::status_transition(ns)?))

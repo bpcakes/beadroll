@@ -19,15 +19,14 @@ pub(super) fn event_type_name(payload: &WatchEventPayload) -> &'static str {
 }
 
 pub(super) fn event_to_value(event: &WatchEvent) -> Value {
-    let handoffs: Vec<Value> = match event.caller_handoffs {
-        Some(kind) => kind
-            .as_wire_slice()
-            .iter()
-            .copied()
-            .map(Value::from)
-            .collect(),
-        None => Vec::new(),
-    };
+    let handoffs: Vec<Value> = event
+        .caller_handoffs
+        .map(|kind| kind.as_wire_slice())
+        .unwrap_or_default()
+        .iter()
+        .copied()
+        .map(Value::from)
+        .collect();
     let fields = Fields::new()
         .with("type", event_type_name(&event.payload))
         .with("board", event.board_alias.as_str())
@@ -39,196 +38,138 @@ pub(super) fn event_to_value(event: &WatchEvent) -> Value {
         .with("root_retracted", event.root_retracted)
         .with("awaiting", event.awaiting.clone())
         .with("caller_actionable", event.caller_actionable)
-        .with("caller_handoffs", handoffs);
+        .with("caller_handoffs", Value::Array(handoffs));
 
-    let fields = match &event.payload {
-        WatchEventPayload::Message { .. } => append_message_fields(fields, &event.payload),
-        WatchEventPayload::Await { .. } => append_await_fields(fields, &event.payload),
-        WatchEventPayload::Escalate { .. } => append_escalate_fields(fields, &event.payload),
-        WatchEventPayload::Status { .. } => append_status_fields(fields, &event.payload),
-        WatchEventPayload::Retract { .. } => append_retract_fields(fields, &event.payload),
-        WatchEventPayload::Restore { .. } => append_restore_fields(fields, &event.payload),
-    };
-    fields.into_value()
+    payload_fields(fields, &event.payload).into_value()
 }
 
-fn append_message_fields(mut fields: Fields, payload: &WatchEventPayload) -> Fields {
-    let WatchEventPayload::Message {
-        msg_uid,
-        id,
-        is_root,
-        author,
-        agent,
-        project,
-        at_ms,
-        body,
-        mentions,
-        reply_to,
-        priority,
-    } = payload
-    else {
-        return fields;
-    };
-    fields = fields
-        .with("id", id.as_str())
-        .with("uid", msg_uid.to_string())
-        .with("is_root", *is_root)
-        .with("author", author.as_str())
-        .with("at_ms", u64_value(*at_ms))
-        .with("at", event_time(*at_ms))
-        .with("body", body.as_str())
-        .with("mentions", mentions.clone());
-    fields = with_opt_str(fields, "agent", agent.as_deref());
-    fields = with_opt_str(fields, "project", project.as_deref());
-    fields = with_opt_reply_to(fields, reply_to.as_ref());
-    with_opt_str(fields, "priority", priority.map(|p| p.as_str()))
-}
-
-fn append_await_fields(mut fields: Fields, payload: &WatchEventPayload) -> Fields {
-    let WatchEventPayload::Await {
-        previous_awaiting,
-        previous_caller_actionable,
-        requesters,
-        op_uid,
-        by,
-        at_ms,
-    } = payload
-    else {
-        return fields;
-    };
-    fields = fields
-        .with("previous_awaiting", previous_awaiting.clone())
-        .with("previous_caller_actionable", *previous_caller_actionable)
-        .with("requesters", requesters.clone());
-    append_op_meta(fields, "uid", *op_uid, by.as_deref(), *at_ms, None)
-}
-
-fn append_escalate_fields(mut fields: Fields, payload: &WatchEventPayload) -> Fields {
-    let WatchEventPayload::Escalate {
-        previous_kind,
-        op_uid,
-        by,
-        at_ms,
-    } = payload
-    else {
-        return fields;
-    };
-    fields = fields.with("previous_kind", previous_kind.as_str());
-    append_op_meta(fields, "uid", *op_uid, by.as_deref(), *at_ms, None)
-}
-
-fn append_status_fields(mut fields: Fields, payload: &WatchEventPayload) -> Fields {
-    let WatchEventPayload::Status {
-        previous_status,
-        op_uid,
-        by,
-        at_ms,
-        reason,
-    } = payload
-    else {
-        return fields;
-    };
-    fields = fields.with("previous_status", previous_status.as_str());
-    append_op_meta(
-        fields,
-        "uid",
-        *op_uid,
-        by.as_deref(),
-        *at_ms,
-        reason.as_deref(),
-    )
-}
-
-fn append_retract_fields(mut fields: Fields, payload: &WatchEventPayload) -> Fields {
-    let WatchEventPayload::Retract {
-        msg_uid,
-        id,
-        is_root,
-        author,
-        op_uid,
-        by,
-        at_ms,
-        reason,
-    } = payload
-    else {
-        return fields;
-    };
-    fields = fields
-        .with("id", id.as_str())
-        .with("uid", msg_uid.to_string())
-        .with("is_root", *is_root)
-        .with("author", author.as_str())
-        .with("body", Value::Null);
-    append_op_meta(
-        fields,
-        "event_uid",
-        *op_uid,
-        by.as_deref(),
-        *at_ms,
-        reason.as_deref(),
-    )
-}
-
-fn append_restore_fields(mut fields: Fields, payload: &WatchEventPayload) -> Fields {
-    let WatchEventPayload::Restore {
-        msg_uid,
-        id,
-        is_root,
-        author,
-        body,
-        mentions,
-        reply_to,
-        op_uid,
-        by,
-        at_ms,
-        reason,
-    } = payload
-    else {
-        return fields;
-    };
-    fields = fields
-        .with("id", id.as_str())
-        .with("uid", msg_uid.to_string())
-        .with("is_root", *is_root)
-        .with("author", author.as_str())
-        .with("body", body.as_str())
-        .with("mentions", mentions.clone());
-    fields = with_opt_reply_to(fields, reply_to.as_ref());
-    append_op_meta(
-        fields,
-        "event_uid",
-        *op_uid,
-        by.as_deref(),
-        *at_ms,
-        reason.as_deref(),
-    )
-}
-
-fn append_op_meta(
-    mut fields: Fields,
-    uid_key: &'static str,
-    op_uid: Option<EventId>,
-    by: Option<&str>,
-    at_ms: Option<u64>,
-    reason: Option<&str>,
-) -> Fields {
-    if let Some(uid) = op_uid {
-        fields = fields.with(uid_key, uid.to_string());
+fn payload_fields(mut fields: Fields, payload: &WatchEventPayload) -> Fields {
+    use WatchEventPayload::*;
+    match payload {
+        Message {
+            msg_uid,
+            id,
+            is_root,
+            author,
+            agent,
+            project,
+            at_ms,
+            body,
+            mentions,
+            reply_to,
+            priority,
+        } => {
+            fields = fields
+                .with("id", id.as_str())
+                .with("uid", msg_uid.to_string())
+                .with("is_root", *is_root)
+                .with("author", author.as_str())
+                .with("at_ms", u64_value(*at_ms))
+                .with("at", event_time(*at_ms))
+                .with("body", body.as_str())
+                .with("mentions", mentions.clone())
+                .with_some("agent", agent.as_deref())
+                .with_some("project", project.as_deref());
+            return with_opt_reply_to(fields, reply_to.as_ref())
+                .with_some("priority", priority.map(|p| p.as_str()));
+        }
+        Await {
+            previous_awaiting,
+            previous_caller_actionable,
+            requesters,
+            ..
+        } => {
+            fields = fields
+                .with("previous_awaiting", previous_awaiting.clone())
+                .with("previous_caller_actionable", *previous_caller_actionable)
+                .with("requesters", requesters.clone());
+        }
+        Escalate { previous_kind, .. } => {
+            fields = fields.with("previous_kind", previous_kind.as_str());
+        }
+        Status {
+            previous_status, ..
+        } => {
+            fields = fields.with("previous_status", previous_status.as_str());
+        }
+        Retract {
+            msg_uid,
+            id,
+            is_root,
+            author,
+            ..
+        }
+        | Restore {
+            msg_uid,
+            id,
+            is_root,
+            author,
+            ..
+        } => {
+            fields = fields
+                .with("id", id.as_str())
+                .with("uid", msg_uid.to_string())
+                .with("is_root", *is_root)
+                .with("author", author.as_str());
+            fields = if let Restore {
+                body,
+                mentions,
+                reply_to,
+                ..
+            } = payload
+            {
+                with_opt_reply_to(
+                    fields
+                        .with("body", body.as_str())
+                        .with("mentions", mentions.clone()),
+                    reply_to.as_ref(),
+                )
+            } else {
+                fields.with("body", Value::Null)
+            };
+        }
     }
-    fields = with_opt_str(fields, "by", by);
-    if let Some(at_ms) = at_ms {
-        fields = fields
-            .with("at_ms", u64_value(at_ms))
-            .with("at", event_time(at_ms));
-    }
-    with_opt_str(fields, "reason", reason)
+    append_op_meta(fields, payload)
 }
 
-fn with_opt_str(fields: Fields, key: &'static str, value: Option<&str>) -> Fields {
-    match value {
-        Some(v) => fields.with(key, v),
-        None => fields,
-    }
+fn append_op_meta(fields: Fields, payload: &WatchEventPayload) -> Fields {
+    use WatchEventPayload::*;
+    let (uid_key, op_uid, by, at_ms, reason) = match payload {
+        Message { .. } => return fields,
+        Await {
+            op_uid, by, at_ms, ..
+        }
+        | Escalate {
+            op_uid, by, at_ms, ..
+        } => ("uid", op_uid, by, at_ms, None),
+        Status {
+            op_uid,
+            by,
+            at_ms,
+            reason,
+            ..
+        } => ("uid", op_uid, by, at_ms, reason.as_deref()),
+        Retract {
+            op_uid,
+            by,
+            at_ms,
+            reason,
+            ..
+        }
+        | Restore {
+            op_uid,
+            by,
+            at_ms,
+            reason,
+            ..
+        } => ("event_uid", op_uid, by, at_ms, reason.as_deref()),
+    };
+    fields
+        .with_some(uid_key, op_uid.map(|id| id.to_string()))
+        .with_some("by", by.as_deref())
+        .with_some("at_ms", at_ms.map(u64_value))
+        .with_some("at", at_ms.map(event_time))
+        .with_some("reason", reason)
 }
 
 fn with_opt_reply_to(fields: Fields, reply_to: Option<&(String, EventId)>) -> Fields {

@@ -36,24 +36,7 @@ pub(crate) fn check_sync_git_real_dir(git_dir: &Path) -> Result<(), Error> {
         "refs/beads",
         "refs/beads/fetch",
     ] {
-        let child = git_dir.join(dir_part);
-        match std::fs::symlink_metadata(&child) {
-            Ok(meta) if meta.file_type().is_dir() => {}
-            Ok(_) => {
-                return Err(Error::SyncRepoDamaged(format!(
-                    "board sync cache entry {} is not a real directory",
-                    child.display()
-                )));
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotADirectory => {
-                return Err(Error::SyncRepoDamaged(format!(
-                    "board sync cache entry {} has a non-directory parent",
-                    child.display()
-                )));
-            }
-            Err(err) => return Err(IoError::at(&err, &child).into()),
-        }
+        check_cache_entry(&git_dir.join(dir_part), CacheEntry::Directory)?;
     }
     for forbidden in [
         "commondir",
@@ -63,23 +46,7 @@ pub(crate) fn check_sync_git_real_dir(git_dir: &Path) -> Result<(), Error> {
         "objects/info/alternates",
         "objects/info/http-alternates",
     ] {
-        let entry = git_dir.join(forbidden);
-        match std::fs::symlink_metadata(&entry) {
-            Ok(_) => {
-                return Err(Error::SyncRepoDamaged(format!(
-                    "board sync cache contains unexpected redirect file {}",
-                    entry.display()
-                )));
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotADirectory => {
-                return Err(Error::SyncRepoDamaged(format!(
-                    "board sync cache entry {} has a non-directory parent",
-                    entry.display()
-                )));
-            }
-            Err(err) => return Err(IoError::at(&err, &entry).into()),
-        }
+        check_cache_entry(&git_dir.join(forbidden), CacheEntry::Forbidden)?;
     }
     check_sync_git_object_fanout(&git_dir.join("objects"))?;
     for file_part in [
@@ -89,26 +56,40 @@ pub(crate) fn check_sync_git_real_dir(git_dir: &Path) -> Result<(), Error> {
         layout::JOURNAL_MEMO,
         "refs/beads/remote",
     ] {
-        let child = git_dir.join(file_part);
-        match std::fs::symlink_metadata(&child) {
-            Ok(meta) if meta.file_type().is_file() => {}
-            Ok(_) => {
-                return Err(Error::SyncRepoDamaged(format!(
-                    "board sync cache entry {} is not a regular file",
-                    child.display()
-                )));
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotADirectory => {
-                return Err(Error::SyncRepoDamaged(format!(
-                    "board sync cache entry {} has a non-directory parent",
-                    child.display()
-                )));
-            }
-            Err(err) => return Err(IoError::at(&err, &child).into()),
-        }
+        check_cache_entry(&git_dir.join(file_part), CacheEntry::File)?;
     }
     Ok(())
+}
+
+enum CacheEntry {
+    Directory,
+    File,
+    Forbidden,
+}
+
+fn check_cache_entry(path: &Path, expected: CacheEntry) -> Result<(), Error> {
+    let kind = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta.file_type(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotADirectory => {
+            return Err(Error::SyncRepoDamaged(format!(
+                "board sync cache entry {} has a non-directory parent",
+                path.display()
+            )));
+        }
+        Err(err) => return Err(IoError::at(&err, path).into()),
+    };
+    let path = path.display();
+    let message = match expected {
+        CacheEntry::Directory if kind.is_dir() => return Ok(()),
+        CacheEntry::File if kind.is_file() => return Ok(()),
+        CacheEntry::Directory => format!("board sync cache entry {path} is not a real directory"),
+        CacheEntry::File => format!("board sync cache entry {path} is not a regular file"),
+        CacheEntry::Forbidden => {
+            format!("board sync cache contains unexpected redirect file {path}")
+        }
+    };
+    Err(Error::SyncRepoDamaged(message))
 }
 
 fn check_sync_git_object_fanout(objects_dir: &Path) -> Result<(), Error> {
