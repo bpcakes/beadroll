@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use beadroll_core::board::is_valid_board_alias;
-use beadroll_core::json::{self, Format, Object, Value};
+use beadroll_core::json::{self, Fields, Format, Object, Value};
 use beadroll_git::{Cancel, Deadline, IoError};
 
 use super::io::{
@@ -314,41 +314,20 @@ impl BoardRegistry {
 
     fn encode(&self) -> Result<Vec<u8>, Error> {
         self.validate()?;
-        let mut boards_obj = Object::new();
+        let mut boards = Fields::new();
         for (alias, entry) in &self.boards {
-            let mut row = Object::new();
-            row.insert("dir".to_owned(), Value::from(entry.dir.as_str()));
-            row.insert(
-                "generation".to_owned(),
-                Value::from(entry.generation.as_str()),
-            );
-            row.insert(
-                "handle".to_owned(),
-                match &entry.handle {
-                    Some(h) => Value::from(h.as_str()),
-                    None => Value::Null,
-                },
-            );
-            boards_obj.insert(alias.clone(), Value::from(row));
+            let row = Fields::new()
+                .with("dir", entry.dir.as_str())
+                .with("generation", entry.generation.as_str())
+                .with("handle", entry.handle.as_deref());
+            boards.set(alias, row);
         }
-        let mut obj = Object::new();
-        obj.insert("version".to_owned(), Value::from(REGISTRY_VERSION as i64));
-        obj.insert(
-            "handle".to_owned(),
-            match &self.handle {
-                Some(h) => Value::from(h.as_str()),
-                None => Value::Null,
-            },
-        );
-        obj.insert(
-            "default".to_owned(),
-            match &self.default {
-                Some(d) => Value::from(d.as_str()),
-                None => Value::Null,
-            },
-        );
-        obj.insert("boards".to_owned(), Value::from(boards_obj));
-        Ok(json::write(&Value::from(obj), Format::INDENTED)?.into_bytes())
+        let obj = Fields::new()
+            .with("version", REGISTRY_VERSION as i64)
+            .with("handle", self.handle.as_deref())
+            .with("default", self.default.as_deref())
+            .with("boards", boards);
+        Ok(json::write(&obj.into_value(), Format::INDENTED)?.into_bytes())
     }
 
     pub(super) fn prepare_write(

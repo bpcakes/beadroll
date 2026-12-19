@@ -5,12 +5,12 @@ use beadroll_core::board::{
     is_valid_board_workspace,
 };
 use beadroll_core::id::ReplicaId;
-use beadroll_core::json::{self, Format, Object, Value};
+use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_git::ObjectFormat;
 
 use super::io::{
     MAX_BOARD_BINDING_BYTES, PreparedBoardFile, encode_u64, has_control, is_hex16, optional_str,
-    read_regular_json, require_str, require_u64,
+    read_regular_json, require_replica, require_str, require_u64,
 };
 use crate::error::Error;
 use crate::failpoint::Failpoints;
@@ -125,33 +125,21 @@ impl BoardBinding {
 
     fn serialize_json(&self) -> Result<String, Error> {
         self.validate()?;
-        let mut obj = Object::new();
-        obj.insert("format".to_owned(), Value::from(self.format));
-        obj.insert("kind".to_owned(), Value::from(self.kind.as_str()));
-        obj.insert("store_id".to_owned(), Value::from(self.store_id.as_str()));
-        obj.insert(
-            "generation".to_owned(),
-            Value::from(self.generation.as_str()),
-        );
-        obj.insert("binding_epoch".to_owned(), encode_u64(self.binding_epoch));
-        obj.insert("replica".to_owned(), Value::from(self.replica.as_str()));
-        obj.insert("workspace".to_owned(), Value::from(self.workspace.as_str()));
-        obj.insert("prefix".to_owned(), Value::from(self.prefix.as_str()));
-        obj.insert(
-            "object_format".to_owned(),
-            Value::from(self.object_format.as_str()),
-        );
-        obj.insert("ref_name".to_owned(), Value::from(self.ref_name.as_str()));
-        obj.insert("remote".to_owned(), Value::from(self.remote.as_str()));
-        obj.insert("endpoint".to_owned(), Value::from(self.endpoint.as_str()));
-        obj.insert(
-            "ssh_command".to_owned(),
-            match &self.ssh_command {
-                Some(cmd) => Value::from(cmd.as_str()),
-                None => Value::Null,
-            },
-        );
-        let text = json::write(&Value::from(obj), Format::INDENTED)?;
+        let obj = Fields::new()
+            .with("format", self.format)
+            .with("kind", self.kind.as_str())
+            .with("store_id", self.store_id.as_str())
+            .with("generation", self.generation.as_str())
+            .with("binding_epoch", encode_u64(self.binding_epoch))
+            .with("replica", self.replica.as_str())
+            .with("workspace", self.workspace.as_str())
+            .with("prefix", self.prefix.as_str())
+            .with("object_format", self.object_format.as_str())
+            .with("ref_name", self.ref_name.as_str())
+            .with("remote", self.remote.as_str())
+            .with("endpoint", self.endpoint.as_str())
+            .with("ssh_command", self.ssh_command.as_deref());
+        let text = json::write(&obj.into_value(), Format::INDENTED)?;
         if text.len() as u64 > MAX_BOARD_BINDING_BYTES {
             return Err(Error::Config(format!(
                 "board binding exceeds maximum size ({MAX_BOARD_BINDING_BYTES} bytes)"
@@ -177,13 +165,7 @@ impl BoardBinding {
         let store_id = require_str(&obj, "store_id", &path)?.to_owned();
         let generation = require_str(&obj, "generation", &path)?.to_owned();
         let binding_epoch = require_u64(&obj, "binding_epoch", &path)?;
-        let replica_raw = require_str(&obj, "replica", &path)?;
-        let replica = ReplicaId::parse(replica_raw).ok_or_else(|| {
-            Error::Config(format!(
-                "{}: invalid replica {replica_raw:?}",
-                path.display()
-            ))
-        })?;
+        let replica = require_replica(&obj, "replica", &path)?;
         let workspace = require_str(&obj, "workspace", &path)?.to_owned();
         let prefix = require_str(&obj, "prefix", &path)?.to_owned();
         let object_format_raw = require_str(&obj, "object_format", &path)?;

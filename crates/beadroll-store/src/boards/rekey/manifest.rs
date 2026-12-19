@@ -4,10 +4,12 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 
 use beadroll_core::id::ReplicaId;
-use beadroll_core::json::{self, Format, Object, Value};
+use beadroll_core::json::{self, Fields, Format, Object, Value};
 use sha2::{Digest as _, Sha256};
 
-use super::super::io::{encode_u64, read_regular_json_at, require_str, require_u64};
+use super::super::io::{
+    encode_u64, read_regular_json_at, require_replica, require_str, require_u64,
+};
 use crate::error::Error;
 
 pub(super) const REKEY_MANIFEST_FILE: &str = "manifest.json";
@@ -99,83 +101,36 @@ pub(super) fn is_valid_archive_name(name: &str) -> bool {
 impl RekeyManifest {
     pub(super) fn serialize(&self, path: &Path) -> Result<String, Error> {
         self.validate(path)?;
-        let mut obj = Object::new();
-        obj.insert("version".to_owned(), Value::from(REKEY_MANIFEST_VERSION));
-        obj.insert(
-            "old_replica".to_owned(),
-            Value::from(self.old_replica.as_str()),
-        );
-        obj.insert(
-            "new_replica".to_owned(),
-            Value::from(self.new_replica.as_str()),
-        );
-        obj.insert("binding_epoch".to_owned(), encode_u64(self.binding_epoch));
-        obj.insert(
-            "clear_uncertain_push".to_owned(),
-            Value::Bool(self.clear_uncertain_push == RekeyClearUncertain::Clear),
-        );
-        obj.insert(
-            "segments".to_owned(),
-            Value::Array(self.segments.iter().map(encode_file_digest).collect()),
-        );
-        obj.insert(
-            "install_old".to_owned(),
-            Value::Array(self.install_old.iter().map(encode_install_old).collect()),
-        );
-        obj.insert(
-            "quarantine".to_owned(),
-            Value::Array(self.quarantine.iter().map(encode_file_digest).collect()),
-        );
-        obj.insert(
-            "truncate_old".to_owned(),
-            Value::Array(
-                self.truncate_old
-                    .iter()
-                    .map(|entry| {
-                        let mut item = Object::new();
-                        item.insert("file".to_owned(), Value::from(entry.file.as_str()));
-                        item.insert(
-                            "archive_name".to_owned(),
-                            Value::from(entry.archive_name.as_str()),
-                        );
-                        item.insert("keep_len".to_owned(), encode_u64(entry.keep_len));
-                        item.insert("orig_len".to_owned(), encode_u64(entry.orig_len));
-                        item.insert(
-                            "keep_sha256".to_owned(),
-                            Value::from(entry.keep_sha256.as_str()),
-                        );
-                        item.insert(
-                            "archive_sha256".to_owned(),
-                            Value::from(entry.archive_sha256.as_str()),
-                        );
-                        Value::from(item)
-                    })
-                    .collect(),
-            ),
-        );
-        obj.insert(
-            "remove_old".to_owned(),
-            Value::Array(
-                self.remove_old
-                    .iter()
-                    .map(|entry| {
-                        let mut item = Object::new();
-                        item.insert("file".to_owned(), Value::from(entry.file.as_str()));
-                        item.insert(
-                            "archive_name".to_owned(),
-                            Value::from(entry.archive_name.as_str()),
-                        );
-                        item.insert("orig_len".to_owned(), encode_u64(entry.orig_len));
-                        item.insert(
-                            "archive_sha256".to_owned(),
-                            Value::from(entry.archive_sha256.as_str()),
-                        );
-                        Value::from(item)
-                    })
-                    .collect(),
-            ),
-        );
-        let text = json::write(&Value::from(obj), Format::INDENTED)?;
+        let obj = Fields::new()
+            .with("version", REKEY_MANIFEST_VERSION)
+            .with("old_replica", self.old_replica.as_str())
+            .with("new_replica", self.new_replica.as_str())
+            .with("binding_epoch", encode_u64(self.binding_epoch))
+            .with(
+                "clear_uncertain_push",
+                self.clear_uncertain_push == RekeyClearUncertain::Clear,
+            )
+            .with(
+                "segments",
+                encode_entries(&self.segments, encode_file_digest),
+            )
+            .with(
+                "install_old",
+                encode_entries(&self.install_old, encode_install_old),
+            )
+            .with(
+                "quarantine",
+                encode_entries(&self.quarantine, encode_file_digest),
+            )
+            .with(
+                "truncate_old",
+                encode_entries(&self.truncate_old, encode_truncate),
+            )
+            .with(
+                "remove_old",
+                encode_entries(&self.remove_old, encode_remove),
+            );
+        let text = json::write(&obj.into_value(), Format::INDENTED)?;
         if text.len() as u64 > MAX_REKEY_MANIFEST_BYTES {
             return Err(Error::Config(format!(
                 "{} exceeds maximum size of {MAX_REKEY_MANIFEST_BYTES} bytes",
@@ -209,20 +164,8 @@ impl RekeyManifest {
                 path.display()
             )));
         }
-        let old_raw = require_str(&obj, "old_replica", &path)?;
-        let old_replica = ReplicaId::parse(old_raw).ok_or_else(|| {
-            Error::Config(format!(
-                "{}: invalid old_replica {old_raw:?}",
-                path.display()
-            ))
-        })?;
-        let new_raw = require_str(&obj, "new_replica", &path)?;
-        let new_replica = ReplicaId::parse(new_raw).ok_or_else(|| {
-            Error::Config(format!(
-                "{}: invalid new_replica {new_raw:?}",
-                path.display()
-            ))
-        })?;
+        let old_replica = require_replica(&obj, "old_replica", &path)?;
+        let new_replica = require_replica(&obj, "new_replica", &path)?;
         let binding_epoch = require_u64(&obj, "binding_epoch", &path)?;
         let clear_uncertain_push = match obj.get("clear_uncertain_push") {
             Some(Value::Bool(true)) => RekeyClearUncertain::Clear,
@@ -234,98 +177,71 @@ impl RekeyManifest {
                 )));
             }
         };
-        let segments = require_digest_array(&obj, "segments", &path)?;
-        let install_old = if obj.contains_key("install_old") {
-            require_install_old_array(&obj, &path)?
-        } else {
-            Vec::new()
-        };
-        let quarantine = require_digest_array(&obj, "quarantine", &path)?;
-        let truncate_old = require_truncate_array(&obj, &path)?;
-        let remove_old = require_remove_array(&obj, &path)?;
         let manifest = Self {
             old_replica,
             new_replica,
             binding_epoch,
             clear_uncertain_push,
-            segments,
-            install_old,
-            quarantine,
-            truncate_old,
-            remove_old,
+            segments: require_entries(&obj, "segments", &path, decode_file_digest)?,
+            install_old: if obj.contains_key("install_old") {
+                require_entries(&obj, "install_old", &path, decode_install_old)?
+            } else {
+                Vec::new()
+            },
+            quarantine: require_entries(&obj, "quarantine", &path, decode_file_digest)?,
+            truncate_old: require_entries(&obj, "truncate_old", &path, decode_truncate)?,
+            remove_old: require_entries(&obj, "remove_old", &path, decode_remove)?,
         };
         manifest.validate(&path)?;
         Ok(manifest)
     }
 }
 
-fn encode_file_digest(item: &StagedFileDigest) -> Value {
-    let mut obj = Object::new();
-    obj.insert("file".to_owned(), Value::from(item.file.as_str()));
-    obj.insert("len".to_owned(), encode_u64(item.len));
-    obj.insert("sha256".to_owned(), Value::from(item.sha256.as_str()));
-    Value::from(obj)
+fn encode_entries<T>(items: &[T], encode: fn(&T) -> Fields) -> Value {
+    Value::Array(items.iter().map(|item| encode(item).into_value()).collect())
 }
 
-fn encode_install_old(item: &InstallOldSpec) -> Value {
-    let mut obj = Object::new();
-    obj.insert("file".to_owned(), Value::from(item.file.as_str()));
-    obj.insert("len".to_owned(), encode_u64(item.len));
-    obj.insert("sha256".to_owned(), Value::from(item.sha256.as_str()));
-    if let (Some(plen), Some(psha)) = (item.prior_len, item.prior_sha256.as_deref()) {
-        obj.insert("prior_len".to_owned(), encode_u64(plen));
-        obj.insert("prior_sha256".to_owned(), Value::from(psha));
-    }
-    Value::from(obj)
+fn digest_fields(file: &str, len: u64, sha256: &str) -> Fields {
+    Fields::new()
+        .with("file", file)
+        .with("len", encode_u64(len))
+        .with("sha256", sha256)
 }
 
-fn require_install_old_array(obj: &Object, path: &Path) -> Result<Vec<InstallOldSpec>, Error> {
-    let items = obj
-        .get("install_old")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            Error::Config(format!(
-                "{}: missing or invalid `install_old`",
-                path.display()
-            ))
-        })?;
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let entry = item.as_object().ok_or_else(|| {
-            Error::Config(format!(
-                "{}: `install_old` entries must be objects",
-                path.display()
-            ))
-        })?;
-        let file = require_str(entry, "file", path)?.to_owned();
-        let len = require_u64(entry, "len", path)?;
-        let sha256 = require_str(entry, "sha256", path)?.to_owned();
-        let has_plen = entry.contains_key("prior_len");
-        let has_psha = entry.contains_key("prior_sha256");
-        let (prior_len, prior_sha256) = if has_plen || has_psha {
-            (
-                Some(require_u64(entry, "prior_len", path)?),
-                Some(require_str(entry, "prior_sha256", path)?.to_owned()),
-            )
-        } else {
-            (None, None)
-        };
-        out.push(InstallOldSpec {
-            file,
-            len,
-            sha256,
-            prior_len,
-            prior_sha256,
-        });
-    }
-    Ok(out)
+fn encode_file_digest(item: &StagedFileDigest) -> Fields {
+    digest_fields(&item.file, item.len, &item.sha256)
 }
 
-fn require_digest_array(
+fn encode_install_old(item: &InstallOldSpec) -> Fields {
+    digest_fields(&item.file, item.len, &item.sha256)
+        .with_some("prior_len", item.prior_len.map(encode_u64))
+        .with_some("prior_sha256", item.prior_sha256.as_deref())
+}
+
+fn encode_truncate(item: &TruncateOldSpec) -> Fields {
+    Fields::new()
+        .with("file", item.file.as_str())
+        .with("archive_name", item.archive_name.as_str())
+        .with("keep_len", encode_u64(item.keep_len))
+        .with("orig_len", encode_u64(item.orig_len))
+        .with("keep_sha256", item.keep_sha256.as_str())
+        .with("archive_sha256", item.archive_sha256.as_str())
+}
+
+fn encode_remove(item: &RemoveOldSpec) -> Fields {
+    Fields::new()
+        .with("file", item.file.as_str())
+        .with("archive_name", item.archive_name.as_str())
+        .with("orig_len", encode_u64(item.orig_len))
+        .with("archive_sha256", item.archive_sha256.as_str())
+}
+
+fn require_entries<T>(
     obj: &Object,
     key: &str,
     path: &Path,
-) -> Result<Vec<StagedFileDigest>, Error> {
+    decode: fn(&Object, &Path) -> Result<T, Error>,
+) -> Result<Vec<T>, Error> {
     let items = obj
         .get(key)
         .and_then(Value::as_array)
@@ -338,68 +254,55 @@ fn require_digest_array(
                 path.display()
             ))
         })?;
-        let file = require_str(entry, "file", path)?.to_owned();
-        let len = require_u64(entry, "len", path)?;
-        let sha256 = require_str(entry, "sha256", path)?.to_owned();
-        out.push(StagedFileDigest { file, len, sha256 });
+        out.push(decode(entry, path)?);
     }
     Ok(out)
 }
 
-fn require_truncate_array(obj: &Object, path: &Path) -> Result<Vec<TruncateOldSpec>, Error> {
-    let items = obj
-        .get("truncate_old")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            Error::Config(format!(
-                "{}: missing or invalid `truncate_old`",
-                path.display()
-            ))
-        })?;
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let entry = item.as_object().ok_or_else(|| {
-            Error::Config(format!(
-                "{}: `truncate_old` entries must be objects",
-                path.display()
-            ))
-        })?;
-        out.push(TruncateOldSpec {
-            file: require_str(entry, "file", path)?.to_owned(),
-            archive_name: require_str(entry, "archive_name", path)?.to_owned(),
-            keep_len: require_u64(entry, "keep_len", path)?,
-            orig_len: require_u64(entry, "orig_len", path)?,
-            keep_sha256: require_str(entry, "keep_sha256", path)?.to_owned(),
-            archive_sha256: require_str(entry, "archive_sha256", path)?.to_owned(),
-        });
-    }
-    Ok(out)
+fn decode_file_digest(entry: &Object, path: &Path) -> Result<StagedFileDigest, Error> {
+    Ok(StagedFileDigest {
+        file: require_str(entry, "file", path)?.to_owned(),
+        len: require_u64(entry, "len", path)?,
+        sha256: require_str(entry, "sha256", path)?.to_owned(),
+    })
 }
 
-fn require_remove_array(obj: &Object, path: &Path) -> Result<Vec<RemoveOldSpec>, Error> {
-    let items = obj
-        .get("remove_old")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            Error::Config(format!(
-                "{}: missing or invalid `remove_old`",
-                path.display()
-            ))
-        })?;
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let entry = item.as_object().ok_or_else(|| {
-            Error::Config(format!(
-                "{}: `remove_old` entries must be objects",
-                path.display()
-            ))
-        })?;
-        out.push(RemoveOldSpec {
-            file: require_str(entry, "file", path)?.to_owned(),
-            archive_name: require_str(entry, "archive_name", path)?.to_owned(),
-            orig_len: require_u64(entry, "orig_len", path)?,
-            archive_sha256: require_str(entry, "archive_sha256", path)?.to_owned(),
-        });
-    }
-    Ok(out)
+fn decode_install_old(entry: &Object, path: &Path) -> Result<InstallOldSpec, Error> {
+    let digest = decode_file_digest(entry, path)?;
+    let (prior_len, prior_sha256) =
+        if entry.contains_key("prior_len") || entry.contains_key("prior_sha256") {
+            (
+                Some(require_u64(entry, "prior_len", path)?),
+                Some(require_str(entry, "prior_sha256", path)?.to_owned()),
+            )
+        } else {
+            (None, None)
+        };
+    Ok(InstallOldSpec {
+        file: digest.file,
+        len: digest.len,
+        sha256: digest.sha256,
+        prior_len,
+        prior_sha256,
+    })
+}
+
+fn decode_truncate(entry: &Object, path: &Path) -> Result<TruncateOldSpec, Error> {
+    Ok(TruncateOldSpec {
+        file: require_str(entry, "file", path)?.to_owned(),
+        archive_name: require_str(entry, "archive_name", path)?.to_owned(),
+        keep_len: require_u64(entry, "keep_len", path)?,
+        orig_len: require_u64(entry, "orig_len", path)?,
+        keep_sha256: require_str(entry, "keep_sha256", path)?.to_owned(),
+        archive_sha256: require_str(entry, "archive_sha256", path)?.to_owned(),
+    })
+}
+
+fn decode_remove(entry: &Object, path: &Path) -> Result<RemoveOldSpec, Error> {
+    Ok(RemoveOldSpec {
+        file: require_str(entry, "file", path)?.to_owned(),
+        archive_name: require_str(entry, "archive_name", path)?.to_owned(),
+        orig_len: require_u64(entry, "orig_len", path)?,
+        archive_sha256: require_str(entry, "archive_sha256", path)?.to_owned(),
+    })
 }

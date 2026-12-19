@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use super::fields::encode_ids;
 use super::{BOARD_CURSOR_VERSION, BoardCursor, CursorError, DepDigest, HeadRef, ThreadCursor};
-use crate::json::{self, Format, Int, Object, Value, WriteError};
+use crate::json::{self, Fields, Format, Int, Object, Value, WriteError};
 
 impl BoardCursor {
     pub fn to_value(&self) -> Result<Value, CursorError> {
@@ -11,33 +11,19 @@ impl BoardCursor {
         for (&thread_uid, tc) in &self.threads {
             threads_obj.insert(thread_uid.to_string(), encode_thread_cursor(tc));
         }
-        let mut obj = Object::new();
-        obj.insert(
-            "version".to_owned(),
-            Value::Int(Int::from_u64(BOARD_CURSOR_VERSION)),
-        );
-        obj.insert("caller".to_owned(), Value::from(self.caller.as_str()));
-        obj.insert("handle".to_owned(), Value::from(self.handle.as_str()));
-        obj.insert(
-            "last_used_ms".to_owned(),
-            Value::Int(Int::from_u64(self.last_used_ms)),
-        );
-        obj.insert(
-            "baseline_heads".to_owned(),
-            encode_head_list(&self.baseline_heads),
-        );
-        obj.insert(
-            "unassigned_unknown".to_owned(),
-            encode_ids(&self.unassigned_unknown),
-        );
-        if let Some(digest) = self.unassigned_unknown_overflow_digest {
-            obj.insert(
-                "unassigned_unknown_overflow_digest".to_owned(),
-                Value::from(digest.to_hex()),
-            );
-        }
-        obj.insert("threads".to_owned(), Value::from(threads_obj));
-        Ok(Value::from(obj))
+        Ok(Fields::new()
+            .with("version", Int::from_u64(BOARD_CURSOR_VERSION))
+            .with("caller", self.caller.as_str())
+            .with("handle", self.handle.as_str())
+            .with("last_used_ms", Int::from_u64(self.last_used_ms))
+            .with("baseline_heads", encode_head_list(&self.baseline_heads))
+            .with("unassigned_unknown", encode_ids(&self.unassigned_unknown))
+            .with_some(
+                "unassigned_unknown_overflow_digest",
+                self.unassigned_unknown_overflow_digest.map(|d| d.to_hex()),
+            )
+            .with("threads", threads_obj)
+            .into_value())
     }
 
     /// Clear optional dependency hints in a value produced by `to_value`. Validated heads and
@@ -141,47 +127,31 @@ fn encode_head(head: &HeadRef) -> Value {
     let encoded_deps: Vec<Value> = deps
         .iter()
         .map(|dep| {
-            let mut obj = Object::new();
-            obj.insert("id".to_owned(), Value::from(dep.id.to_string()));
-            obj.insert(
-                "ancestry_digest".to_owned(),
-                Value::from(dep.ancestry_digest.to_hex()),
-            );
-            Value::from(obj)
+            Fields::new()
+                .with("id", dep.id)
+                .with("ancestry_digest", dep.ancestry_digest.to_hex())
+                .into_value()
         })
         .collect();
-    let mut obj = Object::new();
-    obj.insert("id".to_owned(), Value::from(head.id.to_string()));
-    obj.insert("deps".to_owned(), Value::Array(encoded_deps));
-    obj.insert(
-        "ancestry_digest".to_owned(),
-        Value::from(head.ancestry_digest.to_hex()),
-    );
-    Value::from(obj)
+    Fields::new()
+        .with("id", head.id)
+        .with("deps", Value::Array(encoded_deps))
+        .with("ancestry_digest", head.ancestry_digest.to_hex())
+        .into_value()
 }
 
 fn encode_thread_cursor(tc: &ThreadCursor) -> Value {
-    let mut obj = Object::new();
-    obj.insert("heads".to_owned(), encode_head_list(&tc.heads));
-    obj.insert(
-        "deferred_retracted".to_owned(),
-        encode_ids(&tc.deferred_retracted),
-    );
-    obj.insert(
-        "deferred_unknown".to_owned(),
-        encode_ids(&tc.deferred_unknown),
-    );
-    if let Some(digest) = tc.retracted_overflow_digest {
-        obj.insert(
-            "retracted_overflow_digest".to_owned(),
-            Value::from(digest.to_hex()),
-        );
-    }
-    if let Some(digest) = tc.unknown_overflow_digest {
-        obj.insert(
-            "unknown_overflow_digest".to_owned(),
-            Value::from(digest.to_hex()),
-        );
-    }
-    Value::from(obj)
+    Fields::new()
+        .with("heads", encode_head_list(&tc.heads))
+        .with("deferred_retracted", encode_ids(&tc.deferred_retracted))
+        .with("deferred_unknown", encode_ids(&tc.deferred_unknown))
+        .with_some(
+            "retracted_overflow_digest",
+            tc.retracted_overflow_digest.map(|d| d.to_hex()),
+        )
+        .with_some(
+            "unknown_overflow_digest",
+            tc.unknown_overflow_digest.map(|d| d.to_hex()),
+        )
+        .into_value()
 }

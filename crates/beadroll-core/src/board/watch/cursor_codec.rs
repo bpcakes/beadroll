@@ -8,7 +8,7 @@ use crate::board::cursor::fields::{FieldError, parse_id, require_str, require_u6
 use crate::board::cursor::write_bounded_cursor;
 use crate::board::{AwaitAnswerKind, BoardCursor, Digest128, ThreadStatus, is_valid_board_channel};
 use crate::id::EventId;
-use crate::json::{self, Int, Object, Value};
+use crate::json::{self, Fields, Int, Object, Value};
 
 use threads::{decode_watched_threads, encode_watched_thread};
 
@@ -164,17 +164,11 @@ fn encode_wait_cursor_bounded(
     for (key, entry) in &file.boards {
         boards_obj.insert(key.as_map_key(), encode_board_entry(entry)?);
     }
-    let mut root = Object::new();
-    root.insert(
-        "version".to_owned(),
-        Value::Int(Int::from_u64(WAIT_CURSOR_VERSION)),
-    );
-    root.insert(
-        "caller".to_owned(),
-        Value::from(file.caller_binding.as_str()),
-    );
-    root.insert("filter".to_owned(), encode_filter(&file.filter));
-    root.insert("boards".to_owned(), Value::from(boards_obj));
+    let root = Fields::new()
+        .with("version", Int::from_u64(WAIT_CURSOR_VERSION))
+        .with("caller", file.caller_binding.as_str())
+        .with("filter", encode_filter(&file.filter))
+        .with("boards", boards_obj);
     let bytes = write_bounded_cursor(Value::from(root), max_bytes, |value| {
         if !shed_board_dependencies(value) {
             return false;
@@ -238,24 +232,20 @@ pub fn decode_wait_cursor_file(bytes: &[u8]) -> Result<WaitCursorFile, WatchCurs
 }
 
 fn encode_filter(filter: &WaitFilter) -> Value {
-    let mut obj = Object::new();
-    obj.insert("mode".to_owned(), Value::from(filter.mode_name()));
+    let fields = Fields::new().with("mode", filter.mode_name());
     match filter {
-        WaitFilter::All | WaitFilter::Inbox => {}
-        WaitFilter::Channel(ch) => {
-            obj.insert("channel".to_owned(), Value::from(ch.as_str()));
-        }
+        WaitFilter::All | WaitFilter::Inbox => fields,
+        WaitFilter::Channel(ch) => fields.with("channel", ch.as_str()),
         WaitFilter::Thread {
             store_id,
             generation,
             thread_uid,
-        } => {
-            obj.insert("store_id".to_owned(), Value::from(store_id.as_str()));
-            obj.insert("generation".to_owned(), Value::from(generation.as_str()));
-            obj.insert("thread_uid".to_owned(), Value::from(thread_uid.to_string()));
-        }
+        } => fields
+            .with("store_id", store_id.as_str())
+            .with("generation", generation.as_str())
+            .with("thread_uid", *thread_uid),
     }
-    Value::from(obj)
+    .into_value()
 }
 
 fn decode_filter(val: Option<&Value>) -> Result<WaitFilter, WatchCursorError> {
@@ -299,19 +289,13 @@ fn encode_board_entry(entry: &BoardWatchState) -> Result<Value, WatchCursorError
     for (&uid, state) in &entry.watched_threads {
         threads_obj.insert(uid.to_string(), encode_watched_thread(state));
     }
-    let mut obj = Object::new();
-    obj.insert(
-        "store_id".to_owned(),
-        Value::from(entry.key.store_id.as_str()),
-    );
-    obj.insert(
-        "generation".to_owned(),
-        Value::from(entry.key.generation.as_str()),
-    );
-    obj.insert("caller".to_owned(), Value::from(entry.caller_key.as_str()));
-    obj.insert("cursor".to_owned(), cursor_val);
-    obj.insert("watched_threads".to_owned(), Value::from(threads_obj));
-    Ok(Value::from(obj))
+    Ok(Fields::new()
+        .with("store_id", entry.key.store_id.as_str())
+        .with("generation", entry.key.generation.as_str())
+        .with("caller", entry.caller_key.as_str())
+        .with("cursor", cursor_val)
+        .with("watched_threads", threads_obj)
+        .into_value())
 }
 
 fn decode_boards(

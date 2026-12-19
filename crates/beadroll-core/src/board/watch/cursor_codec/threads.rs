@@ -4,7 +4,7 @@ use crate::board::cursor::fields::{decode_ids, encode_ids, parse_id, require_str
 use crate::board::parse::{AnswerError, parse_await_answer};
 use crate::board::{Digest128, ThreadStatus};
 use crate::id::EventId;
-use crate::json::{Object, Value};
+use crate::json::{Fields, Object, Value};
 
 use super::{AwaitStateSnapshot, WatchCursorError, WatchedThreadState, invalid};
 
@@ -18,51 +18,34 @@ pub(super) fn encode_watched_thread(state: &WatchedThreadState) -> Value {
             .collect(),
         None => Vec::new(),
     };
-    let mut obj = Object::new();
-    obj.insert("status".to_owned(), Value::from(state.status.as_str()));
-    obj.insert(
-        "status_winner_id".to_owned(),
-        state
-            .status_winner_id
-            .map_or(Value::Null, |id| Value::from(id.to_string())),
-    );
-    if !state.status_frontier.is_empty() {
-        obj.insert(
-            "status_frontier".to_owned(),
-            encode_ids(&state.status_frontier),
-        );
-    }
-    obj.insert("kind".to_owned(), Value::from(state.kind.as_str()));
-    obj.insert(
-        "kind_winner_id".to_owned(),
-        state
-            .kind_winner_id
-            .map_or(Value::Null, |id| Value::from(id.to_string())),
-    );
-    if !state.kind_frontier.is_empty() {
-        obj.insert("kind_frontier".to_owned(), encode_ids(&state.kind_frontier));
-    }
-    obj.insert(
-        "root_retracted".to_owned(),
-        Value::Bool(state.root_retracted),
-    );
-    obj.insert(
-        "known_active_messages".to_owned(),
-        encode_ids(&state.known_active_messages),
-    );
-    obj.insert(
-        "retracted_messages".to_owned(),
-        encode_ids(&state.retracted_messages),
-    );
+    let mut fields = Fields::new()
+        .with("status", state.status.as_str())
+        .with("status_winner_id", state.status_winner_id)
+        .with_some(
+            "status_frontier",
+            (!state.status_frontier.is_empty()).then(|| encode_ids(&state.status_frontier)),
+        )
+        .with("kind", state.kind.as_str())
+        .with("kind_winner_id", state.kind_winner_id)
+        .with_some(
+            "kind_frontier",
+            (!state.kind_frontier.is_empty()).then(|| encode_ids(&state.kind_frontier)),
+        )
+        .with("root_retracted", state.root_retracted)
+        .with(
+            "known_active_messages",
+            encode_ids(&state.known_active_messages),
+        )
+        .with("retracted_messages", encode_ids(&state.retracted_messages));
     if !state.message_retract_frontiers.is_empty() {
-        obj.insert(
-            "message_retract_frontiers".to_owned(),
+        fields.set(
+            "message_retract_frontiers",
             encode_id_vec_map(&state.message_retract_frontiers),
         );
     }
     if !state.delivered_escalate_ops.is_empty() {
-        obj.insert(
-            "delivered_escalate_ops".to_owned(),
+        fields.set(
+            "delivered_escalate_ops",
             encode_ids(state.delivered_escalate_ops.keys()),
         );
         let mut digests = Object::new();
@@ -72,34 +55,24 @@ pub(super) fn encode_watched_thread(state: &WatchedThreadState) -> Value {
             }
         }
         if !digests.is_empty() {
-            obj.insert(
-                "delivered_escalate_digests".to_owned(),
-                Value::from(digests),
-            );
+            fields.set("delivered_escalate_digests", digests);
         }
     }
-    obj.insert(
-        "actionable_handles".to_owned(),
-        encode_str_slice(&state.awaiting.actionable_handles),
-    );
-    obj.insert(
-        "caller_actionable".to_owned(),
-        Value::Bool(state.awaiting.caller_actionable),
-    );
-    obj.insert("caller_handoffs".to_owned(), Value::Array(handoffs));
-    obj.insert(
-        "caller_tag_ids".to_owned(),
-        encode_ids(&state.awaiting.caller_tag_ids),
-    );
-    obj.insert(
-        "caller_requesters".to_owned(),
-        encode_str_slice(&state.awaiting.caller_requesters),
-    );
-    obj.insert(
-        "await_frontier".to_owned(),
-        encode_ids(&state.awaiting.await_frontier),
-    );
-    Value::from(obj)
+    let awaiting = &state.awaiting;
+    fields
+        .with(
+            "actionable_handles",
+            encode_str_slice(&awaiting.actionable_handles),
+        )
+        .with("caller_actionable", awaiting.caller_actionable)
+        .with("caller_handoffs", Value::Array(handoffs))
+        .with("caller_tag_ids", encode_ids(&awaiting.caller_tag_ids))
+        .with(
+            "caller_requesters",
+            encode_str_slice(&awaiting.caller_requesters),
+        )
+        .with("await_frontier", encode_ids(&awaiting.await_frontier))
+        .into_value()
 }
 
 pub(super) fn decode_watched_threads(

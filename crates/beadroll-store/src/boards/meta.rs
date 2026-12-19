@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use beadroll_core::board::{is_valid_board_ref, is_valid_board_workspace};
-use beadroll_core::json::{self, Format, Object, Value};
+use beadroll_core::json::{self, Fields, Format, Object, Value};
 use beadroll_git::Oid;
 
 use super::binding::BoardBinding;
@@ -86,35 +86,20 @@ impl PublishedState {
 
     fn to_value(&self) -> Result<Value, Error> {
         self.pin.validate(None)?;
-        let mut segs = Object::new();
+        let mut segments = Fields::new();
         for (rel_path, digest) in &self.segments {
-            let mut entry = Object::new();
-            entry.insert("len".to_owned(), encode_u64(digest.len));
-            entry.insert("oid".to_owned(), Value::from(digest.oid.as_str()));
-            segs.insert(rel_path.clone(), Value::from(entry));
+            let entry = Fields::new()
+                .with("len", encode_u64(digest.len))
+                .with("oid", digest.oid.as_str());
+            segments.set(rel_path, entry);
         }
-        let mut obj = Object::new();
-        obj.insert(
-            "endpoint".to_owned(),
-            Value::from(self.pin.endpoint.as_str()),
-        );
-        obj.insert(
-            "ssh_command".to_owned(),
-            match &self.pin.ssh_command {
-                Some(cmd) => Value::from(cmd.as_str()),
-                None => Value::Null,
-            },
-        );
-        obj.insert(
-            "ref_name".to_owned(),
-            Value::from(self.pin.ref_name.as_str()),
-        );
-        obj.insert(
-            "workspace".to_owned(),
-            Value::from(self.pin.workspace.as_str()),
-        );
-        obj.insert("segments".to_owned(), Value::from(segs));
-        Ok(Value::from(obj))
+        Ok(Fields::new()
+            .with("endpoint", self.pin.endpoint.as_str())
+            .with("ssh_command", self.pin.ssh_command.as_deref())
+            .with("ref_name", self.pin.ref_name.as_str())
+            .with("workspace", self.pin.workspace.as_str())
+            .with("segments", segments)
+            .into_value())
     }
 
     fn from_object(obj: &Object, path: &Path) -> Result<Self, Error> {
@@ -187,22 +172,15 @@ impl BoardMeta {
         store_dir: &Path,
         failpoints: &Failpoints,
     ) -> Result<PreparedBoardFile, Error> {
-        let mut obj = Object::new();
-        obj.insert(
-            "last_sync".to_owned(),
-            match &self.last_sync {
-                Some(ts) => Value::from(ts.as_str()),
-                None => Value::Null,
-            },
-        );
-        obj.insert(
-            "published_state".to_owned(),
-            match &self.published_state {
-                Some(state) => state.to_value()?,
-                None => Value::Null,
-            },
-        );
-        let text = json::write(&Value::from(obj), Format::COMPACT)?;
+        let published = self
+            .published_state
+            .as_ref()
+            .map(PublishedState::to_value)
+            .transpose()?;
+        let obj = Fields::new()
+            .with("last_sync", self.last_sync.as_deref())
+            .with("published_state", published);
+        let text = json::write(&obj.into_value(), Format::COMPACT)?;
         PreparedBoardFile::prepare(
             store_dir,
             layout::META,
@@ -304,25 +282,13 @@ impl UncertainPush {
                 "uncertain-push endpoint must be non-empty without control characters".to_owned(),
             ));
         }
-        let mut obj = Object::new();
-        obj.insert("binding_epoch".to_owned(), encode_u64(self.binding_epoch));
-        obj.insert("endpoint".to_owned(), Value::from(self.endpoint.as_str()));
-        obj.insert(
-            "fetched_tip".to_owned(),
-            match &self.fetched_tip {
-                Some(tip) => Value::from(tip.as_str()),
-                None => Value::Null,
-            },
-        );
-        obj.insert(
-            "commit_oid".to_owned(),
-            Value::from(self.commit_oid.as_str()),
-        );
-        obj.insert(
-            "commit_published".to_owned(),
-            self.commit_published.to_value()?,
-        );
-        let text = json::write(&Value::from(obj), Format::COMPACT)?;
+        let obj = Fields::new()
+            .with("binding_epoch", encode_u64(self.binding_epoch))
+            .with("endpoint", self.endpoint.as_str())
+            .with("fetched_tip", self.fetched_tip.as_ref().map(Oid::as_str))
+            .with("commit_oid", self.commit_oid.as_str())
+            .with("commit_published", self.commit_published.to_value()?);
+        let text = json::write(&obj.into_value(), Format::COMPACT)?;
         write_existing_atomic(
             store_dir,
             layout::BOARD_UNCERTAIN_PUSH,

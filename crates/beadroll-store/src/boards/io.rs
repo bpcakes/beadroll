@@ -4,6 +4,7 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
 use beadroll_core::board::is_valid_board_handle;
+use beadroll_core::id::ReplicaId;
 use beadroll_core::json::{Int, Object, Value};
 use beadroll_git::IoError;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
@@ -48,6 +49,12 @@ pub(super) fn require_str<'a>(obj: &'a Object, key: &str, path: &Path) -> Result
     obj.get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| Error::Config(format!("{}: missing or invalid `{key}`", path.display())))
+}
+
+pub(super) fn require_replica(obj: &Object, key: &str, path: &Path) -> Result<ReplicaId, Error> {
+    let raw = require_str(obj, key, path)?;
+    ReplicaId::parse(raw)
+        .ok_or_else(|| Error::Config(format!("{}: invalid {key} {raw:?}", path.display())))
 }
 
 pub(super) fn optional_str(obj: &Object, key: &str, path: &Path) -> Result<Option<String>, Error> {
