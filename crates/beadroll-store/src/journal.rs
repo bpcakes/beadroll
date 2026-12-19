@@ -82,6 +82,7 @@ pub(crate) fn segments_for_read(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
 }
 
 pub fn claim_files(ws: &Workspace) -> Result<Arc<[PathBuf]>, Error> {
+    ws.ensure_tracker("claim_files")?;
     ws.claims.borrow_mut().list(
         &ws.events_dir,
         ListingMode::Cached,
@@ -137,6 +138,7 @@ pub(crate) enum AttemptReads {
 }
 
 pub fn load_journal(ws: &Workspace) -> Result<Journal, Error> {
+    ws.ensure_tracker("load_journal")?;
     let segments = segments_for_read(ws)?;
     let mut journal = Journal::new();
     load_listed_into(
@@ -153,6 +155,7 @@ pub fn load_journal_strict_into(
     ws: &Workspace,
     journal: &mut Journal,
 ) -> Result<BTreeSet<EventId>, Error> {
+    ws.ensure_tracker("load_journal_strict_into")?;
     let segments = segments_for_read(ws)?;
     let meta = load_listed_into(
         ws,

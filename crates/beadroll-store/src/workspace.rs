@@ -209,6 +209,7 @@ impl Workspace {
     }
 
     pub fn metadata(&self, strict: MetadataRead) -> Result<Arc<Metadata>, Error> {
+        self.ensure_tracker("Workspace::metadata")?;
         let path = self.dir.join(layout::META);
         let problem = match self.read_meta(&path) {
             Ok(meta) => return Ok(meta),

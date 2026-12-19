@@ -78,8 +78,33 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use beadroll_core::journal::Journal;
+
     use super::*;
-    use crate::{BoardStore, boards_root};
+    use crate::{
+        BoardStore, MetadataRead, boards_root, claim_files, load_journal, load_journal_strict_into,
+    };
+
+    #[test]
+    fn tracker_readers_reject_even_empty_board_workspaces() {
+        let home = tempfile::tempdir().unwrap();
+        let settings = Arc::new(Settings::at_home(home.path(), None));
+        let path = home.path().join("store");
+        std::fs::create_dir(&path).unwrap();
+        let board = Workspace::open_board(settings, "board-1", path).unwrap();
+        let mut journal = Journal::new();
+        for err in [
+            board.metadata(MetadataRead::Strict).map(drop),
+            board.metadata(MetadataRead::Lenient).map(drop),
+            claim_files(&board).map(drop),
+            load_journal(&board).map(drop),
+            load_journal_strict_into(&board, &mut journal).map(drop),
+        ] {
+            let failure = err.unwrap_err();
+            assert!(matches!(failure, Error::Io(_)));
+            assert!(failure.to_string().contains("only valid on Format 1"));
+        }
+    }
 
     #[test]
     fn board_open_checks_store_paths_before_binding_and_after_workspace_id_validation() {
