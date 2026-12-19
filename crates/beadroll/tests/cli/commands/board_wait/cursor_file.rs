@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::process::Command;
 
+use beadroll_core::json::{self, Format};
 use beadroll_test_support::{Json, code, git, parse_json, path_text};
 
 use super::{init_board, post_msg};
@@ -103,41 +104,29 @@ fn board_wait_cursor_file_persists_resumes_and_validates_bindings() {
     );
 
     // First `--inbox --cursor-file` run seeds from shared cursor (skips msg-1, returns msg-2).
-    let batch1 = run(&[
-        "board",
-        "wait",
-        "--inbox",
-        "--board",
-        "alpha",
-        "--local",
-        "--cursor-file",
-        cp,
-        "--timeout",
-        "5s",
-        "--as",
-        "georg",
-    ])
-    .expect_json();
+    let wait_as = |handle: &str, timeout: &str| {
+        run(&[
+            "board",
+            "wait",
+            "--inbox",
+            "--board",
+            "alpha",
+            "--local",
+            "--cursor-file",
+            cp,
+            "--timeout",
+            timeout,
+            "--as",
+            handle,
+        ])
+    };
+    let batch1 = wait_as("georg", "5s").expect_json();
     assert_eq!(batch1["count"].as_i64(), Some(1), "{batch1:?}");
     assert_eq!(batch1["events"][0]["body"].as_str(), Some("msg-2 @georg"));
     assert!(cursor_path.exists());
 
     // Caller mismatch and filter mismatch must fail with `VALIDATION`.
-    let wrong_caller = run(&[
-        "board",
-        "wait",
-        "--inbox",
-        "--board",
-        "alpha",
-        "--local",
-        "--cursor-file",
-        cp,
-        "--timeout",
-        "1s",
-        "--as",
-        "carol",
-    ])
-    .run_json();
+    let wrong_caller = wait_as("carol", "1s").run_json();
     assert_eq!(code(&wrong_caller), "VALIDATION", "{wrong_caller:?}");
 
     let wrong_filter = run(&[
@@ -167,23 +156,23 @@ fn board_wait_cursor_file_persists_resumes_and_validates_bindings() {
         "msg-3 @georg",
         "alice",
     );
-    let batch2 = run(&[
-        "board",
-        "wait",
-        "--inbox",
-        "--board",
-        "alpha",
-        "--local",
-        "--cursor-file",
-        cp,
-        "--timeout",
-        "5s",
-        "--as",
-        "georg",
-    ])
-    .expect_json();
+    let batch2 = wait_as("georg", "5s").expect_json();
     assert_eq!(batch2["count"].as_i64(), Some(1), "{batch2:?}");
     assert_eq!(batch2["events"][0]["body"].as_str(), Some("msg-3 @georg"));
+
+    // The header can match while an individual board still belongs to another caller.
+    let saved = parse_json(&std::fs::read_to_string(&cursor_path).unwrap()).unwrap();
+    let mut file = saved.as_object().unwrap().clone();
+    file.insert("caller".to_owned(), Json::from("handle:carol"));
+    let changed = json::write(&Json::from(file), Format::COMPACT).unwrap();
+    std::fs::write(&cursor_path, &changed).unwrap();
+    let mismatch = wait_as("carol", "1s").run_json();
+    mismatch.assert_exit(1).assert_error_code("VALIDATION");
+    assert_eq!(
+        parse_json(&mismatch.stderr).unwrap()["error"]["message"].as_str(),
+        Some(r#"--cursor-file board entry caller "handle:georg" does not match "handle:carol""#)
+    );
+    assert_eq!(std::fs::read_to_string(&cursor_path).unwrap(), changed);
 }
 
 #[test]

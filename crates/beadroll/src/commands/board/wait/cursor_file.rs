@@ -169,16 +169,7 @@ impl BoundCursorFile {
                     changed = true;
                 }
                 std::collections::btree_map::Entry::Occupied(slot) => {
-                    if slot.get().caller_key != seed.caller_key {
-                        return Err(Failure::new(
-                            Code::Validation,
-                            format!(
-                                "--cursor-file board entry caller {:?} does not match {:?}",
-                                slot.get().caller_key,
-                                seed.caller_key
-                            ),
-                        ));
-                    }
+                    slot.get().validate_caller(&seed.caller_key)?;
                 }
             }
         }
@@ -232,16 +223,7 @@ impl BoundCursorFile {
                 }),
                 std::collections::btree_map::Entry::Occupied(slot) => {
                     let existing = slot.into_mut();
-                    if existing.caller_key != commit.caller.key() {
-                        return Err(Failure::new(
-                            Code::Validation,
-                            format!(
-                                "--cursor-file board entry caller {:?} does not match {:?}",
-                                existing.caller_key,
-                                commit.caller.key()
-                            ),
-                        ));
-                    }
+                    existing.validate_caller(commit.caller.key())?;
                     existing
                 }
             };

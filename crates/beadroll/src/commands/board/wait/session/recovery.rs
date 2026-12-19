@@ -155,16 +155,7 @@ fn promote_pending_board(
         .and_then(|file| file.boards.get(&key).cloned())
     {
         Some(existing) => {
-            if existing.caller_key != identity.caller.key() {
-                return Err(Failure::new(
-                    Code::Validation,
-                    format!(
-                        "--cursor-file board entry caller {:?} does not match {:?}",
-                        existing.caller_key,
-                        identity.caller.key()
-                    ),
-                ));
-            }
+            existing.validate_caller(identity.caller.key())?;
             existing
         }
         None => match seed_board_watch_state(SeedBoardInput {

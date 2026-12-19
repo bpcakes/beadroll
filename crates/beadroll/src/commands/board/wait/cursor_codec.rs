@@ -104,6 +104,21 @@ pub(super) struct BoardWatchState {
     pub(super) watched_threads: BTreeMap<EventId, WatchedThreadState>,
 }
 
+impl BoardWatchState {
+    pub(super) fn validate_caller(&self, expected: &str) -> Result<(), Failure> {
+        if self.caller_key != expected {
+            return Err(Failure::new(
+                Code::Validation,
+                format!(
+                    "--cursor-file board entry caller {:?} does not match {expected:?}",
+                    self.caller_key
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct WaitCursorFile {
     pub(super) version: u64,

@@ -242,16 +242,9 @@ fn seed_or_load_board(
         .loaded_file
         .and_then(|file| file.boards.get(key).cloned())
     {
-        if existing.caller_key != board.caller.key() {
-            return Err(SeedBoardErr::Fatal(Failure::new(
-                Code::Validation,
-                format!(
-                    "--cursor-file board entry caller {:?} does not match {:?}",
-                    existing.caller_key,
-                    board.caller.key()
-                ),
-            )));
-        }
+        existing
+            .validate_caller(board.caller.key())
+            .map_err(SeedBoardErr::Fatal)?;
         return Ok(existing);
     }
     let classify = |err: Failure| {
