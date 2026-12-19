@@ -29,7 +29,7 @@ pub use inbox::commit_board_inbox;
 pub use rekey::{BoardRekeyCompletion, BoardRekeyOutcome, rekey_board};
 pub use write::{
     BoardEmitOutcome, BoardTxPlan, BoardWriteMode, BoardWriteOutcome, BoardWriteWarning,
-    emit_board_event, mutate_board,
+    emit_board_event, mutate_board, try_mutate_board,
 };
 
 use beadroll_core::board::{BoardCauses, BoardProjection};

@@ -11,8 +11,8 @@ use beadroll_core::json::{Fields, Value};
 use beadroll_git::{Deadline, redact_urls_in_text};
 use beadroll_store::{BoardBinding, BoardIdentity, BoardIdentityMode};
 use beadroll_sync::{
-    BoardPublication, BoardTxPlan, BoardWriteMode, BoardWriteOutcome, mutate_board,
-    plan_reply_await_delta,
+    BoardPublication, BoardTxPlan, BoardWriteMode, BoardWriteOutcome, plan_reply_await_delta,
+    try_mutate_board,
 };
 
 pub(crate) use awaiting::{ask, escalate};
@@ -76,6 +76,17 @@ pub(super) fn ensure_unretracted_root(
     Ok(())
 }
 
+enum WriteFailure {
+    ReplicaChanged(ReplicaId),
+    Command(Failure),
+}
+
+impl From<beadroll_sync::Error> for WriteFailure {
+    fn from(error: beadroll_sync::Error) -> Self {
+        Self::Command(error.into())
+    }
+}
+
 /// Resolve board selection and write identity, then execute a board transaction. If a concurrent
 /// `rekey` changed the store replica between identity derivation and `ws.lock`, abort before
 /// appending, re-derive the write identity outside the lock, and retry once.
@@ -91,38 +102,23 @@ pub(super) fn execute_board_write<T>(
     ) -> Result<BoardTxPlan<T>, Failure>,
 ) -> Result<ExecutedBoardWrite<T>, Failure> {
     let selected = select_board(ctx, board_flag)?;
-    let mut derived_replica = selected.store.read_verified_binding()?.replica;
-    let mut identity = derive_identity(
-        ctx,
-        &selected,
-        derived_replica,
-        as_handle,
-        BoardIdentityMode::Write,
-    )?;
-
-    for attempt in 0..2 {
-        let mut cli_error: Option<Failure> = None;
-        let mut stale_replica: Option<ReplicaId> = None;
-        let res = mutate_board(
+    let mut replica = selected.store.read_verified_binding()?.replica;
+    for _ in 0..2 {
+        let identity =
+            derive_identity(ctx, &selected, replica, as_handle, BoardIdentityMode::Write)?;
+        let result = try_mutate_board(
             &selected.store,
             &identity.actor,
             mode,
             Deadline::Never,
             |proj, binding| {
-                if binding.replica != derived_replica {
-                    stale_replica = Some(binding.replica);
-                    return Err(beadroll_sync::Error::Validation(String::new()));
+                if binding.replica != replica {
+                    return Err(WriteFailure::ReplicaChanged(binding.replica));
                 }
-                match build(proj, binding, &identity) {
-                    Ok(plan) => Ok(plan),
-                    Err(fail) => {
-                        cli_error = Some(fail);
-                        Err(beadroll_sync::Error::Validation(String::new()))
-                    }
-                }
+                build(proj, binding, &identity).map_err(WriteFailure::Command)
             },
         );
-        match res {
+        match result {
             Ok(outcome) => {
                 return Ok(ExecutedBoardWrite {
                     selected,
@@ -130,23 +126,8 @@ pub(super) fn execute_board_write<T>(
                     outcome,
                 });
             }
-            Err(err) => {
-                if let Some(new_replica) = stale_replica {
-                    if attempt == 0 {
-                        derived_replica = new_replica;
-                        identity = derive_identity(
-                            ctx,
-                            &selected,
-                            derived_replica,
-                            as_handle,
-                            BoardIdentityMode::Write,
-                        )?;
-                        continue;
-                    }
-                    break;
-                }
-                return Err(cli_error.unwrap_or_else(|| Failure::from(err)));
-            }
+            Err(WriteFailure::ReplicaChanged(new_replica)) => replica = new_replica,
+            Err(WriteFailure::Command(error)) => return Err(error),
         }
     }
 

@@ -23,6 +23,7 @@ pub use board_tx::{
     BoardWriteMode, BoardWriteOutcome, BoardWriteWarning, EncodedBoardBatch, ReplyAwaitMode,
     build_board_event_batch, commit_board_inbox, emit_board_event, mutate_board,
     plan_ask_await_delta, plan_reply_await_delta, plan_thread_status, rekey_board,
+    try_mutate_board,
 };
 pub use counts::{unpublished_count, unpublished_count_from, unpublished_count_strict};
 pub use error::Error;

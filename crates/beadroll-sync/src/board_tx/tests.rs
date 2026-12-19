@@ -45,6 +45,46 @@ fn store_with_failpoints(
 }
 
 #[test]
+fn rejected_board_plan_preserves_the_callers_error_and_drops_state_after_unlock() {
+    use beadroll_core::id::ReplicaId;
+    use beadroll_store::LockState;
+
+    #[derive(Debug, PartialEq)]
+    enum Rejection {
+        Sync(Error),
+        ReplicaChanged(ReplicaId),
+    }
+
+    impl From<Error> for Rejection {
+        fn from(error: Error) -> Self {
+            Self::Sync(error)
+        }
+    }
+
+    let dir = TestDir::new();
+    let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);
+    let checkout = init_sha1_checkout(dir.path());
+    let settings = detached_settings(&dir.path().join("home"), &checkout, None);
+    let init = init_board(settings, default_init_req(&remote, &checkout)).unwrap();
+    let (result, drops) = super::tests_drops::observe_board(&init.store, || {
+        super::try_mutate_board(
+            &init.store,
+            &ActorMeta::named("alice"),
+            BoardWriteMode::Offline,
+            Deadline::Never,
+            |_, binding| Err::<BoardTxPlan<()>, _>(Rejection::ReplicaChanged(binding.replica)),
+        )
+    });
+    assert_eq!(
+        result.unwrap_err(),
+        Rejection::ReplicaChanged(init.binding.replica)
+    );
+    assert_eq!(drops, [LockState::Unlocked]);
+    let projection = load_board_projection_readonly(&init.store).unwrap();
+    assert!(projection.ancestry().is_empty());
+}
+
+#[test]
 fn online_confirmed_offline_unconfirmed_and_pre_write_pull_fallback_only_on_unreachable() {
     let dir = TestDir::new();
     let remote = init_remote(dir.path(), "origin", ObjectFormat::Sha1);

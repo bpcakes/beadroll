@@ -154,14 +154,25 @@ pub fn mutate_board<T>(
     lock_deadline: Deadline,
     build: impl FnOnce(&BoardProjection, &BoardBinding) -> Result<BoardTxPlan<T>, Error>,
 ) -> Result<BoardWriteOutcome<T>, Error> {
+    try_mutate_board(store, actor, mode, lock_deadline, build)
+}
+
+/// Preserve a caller's typed planning failure while converting transaction errors through `From`.
+pub fn try_mutate_board<T, E: From<Error>>(
+    store: &BoardStore,
+    actor: &ActorMeta,
+    mode: BoardWriteMode,
+    lock_deadline: Deadline,
+    build: impl FnOnce(&BoardProjection, &BoardBinding) -> Result<BoardTxPlan<T>, E>,
+) -> Result<BoardWriteOutcome<T>, E> {
     let git_env = &store.workspace().settings.git;
-    git_env.check()?;
+    git_env.check().map_err(Error::from)?;
     let effective_deadline = lock_deadline.min(git_env.deadline());
     let cancel = git_env.cancellation().map(Arc::as_ref);
 
     let (seeded, pull_fallback_error) = pre_write_pull(store, mode, effective_deadline)?;
 
-    git_env.check()?;
+    git_env.check().map_err(Error::from)?;
     let local_step = append_under_ws_lock(store, actor, effective_deadline, cancel, build)?;
 
     let mut warnings: Vec<BoardWriteWarning> = Vec::new();
@@ -243,26 +254,26 @@ fn pre_write_pull(
     }
 }
 
-fn append_under_ws_lock<T>(
+fn append_under_ws_lock<T, E: From<Error>>(
     store: &BoardStore,
     actor: &ActorMeta,
     effective_deadline: Deadline,
     cancel: Option<&Cancel>,
-    build: impl FnOnce(&BoardProjection, &BoardBinding) -> Result<BoardTxPlan<T>, Error>,
-) -> Result<LocalAppendStep<T>, Error> {
+    build: impl FnOnce(&BoardProjection, &BoardBinding) -> Result<BoardTxPlan<T>, E>,
+) -> Result<LocalAppendStep<T>, E> {
     with_board_lock_deferred(store, effective_deadline, cancel, |ws_lock, deferred| {
         let proj_guard = deferred.board_projection_locked(ws_lock)?;
         let Some(projection) = proj_guard.as_ref() else {
-            return Err(Error::Validation(
-                "missing board projection under ws.lock".to_owned(),
-            ));
+            return Err(
+                Error::Validation("missing board projection under ws.lock".to_owned()).into(),
+            );
         };
         let binding = ws_lock.binding().clone();
         let causes = checked_board_causes(projection, binding.replica)?;
 
         let (op, output) = match build(projection, &binding)? {
             BoardTxPlan::NoOp { output } => {
-                let sync_need = if ws_lock.has_unpublished_local_state()? {
+                let sync_need = if ws_lock.has_unpublished_local_state().map_err(Error::from)? {
                     LocalSyncNeed::HasUnpublished
                 } else {
                     LocalSyncNeed::UpToDate
@@ -280,8 +291,13 @@ fn append_under_ws_lock<T>(
             uuid7(&ws_lock.workspace().settings.clock)
         })?;
 
-        ws_lock.workspace().settings.git.check()?;
-        append_board_events_locked(ws_lock, &batch.lines)?;
+        ws_lock
+            .workspace()
+            .settings
+            .git
+            .check()
+            .map_err(Error::from)?;
+        append_board_events_locked(ws_lock, &batch.lines).map_err(Error::from)?;
 
         // Durable commit point passed: preserve `batch.event_id` regardless of post-append errors.
         let mut post_warnings = Vec::new();
