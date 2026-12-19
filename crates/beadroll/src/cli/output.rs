@@ -5,7 +5,7 @@ use std::io::{self, Write as _};
 use std::os::fd::{AsFd, BorrowedFd};
 
 pub(crate) use hook::read_hook_input;
-pub(crate) use stream::{BoundedStderr, run_stream};
+pub(crate) use stream::{BoundedStderr, run_stream, write_hook_notice};
 
 use super::Printed;
 use crate::commands::{Failure, StreamWrite};

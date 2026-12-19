@@ -204,3 +204,37 @@ fn worker_ack_pipe_creation_is_serialized_with_child_spawns() {
         done.recv_timeout(Duration::from_secs(5)).unwrap();
     });
 }
+
+#[test]
+fn hook_skips_embedded_sockets_and_sends_one_complete_notice_for_processes() {
+    let (reader, writer) = std::os::unix::net::UnixDatagram::pair().unwrap();
+    reader.set_nonblocking(true).unwrap();
+    let env = timed_env(Duration::from_secs(3));
+    let line = format!("{}\n", "a".repeat(511));
+    let nonblock = || fcntl_getfl(&writer).unwrap().contains(OFlags::NONBLOCK);
+    let was_nonblock = nonblock();
+    let mut buf = [0; 513];
+    write_hook_fd(writer.as_fd(), &env, line.clone(), RunLifetime::Embedded);
+    assert_eq!(
+        reader.recv(&mut buf).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    write_hook_fd(writer.as_fd(), &env, line.clone(), RunLifetime::Process);
+    let len = reader.recv(&mut buf).unwrap();
+    assert_eq!(&buf[..len], line.as_bytes());
+    assert_eq!(nonblock(), was_nonblock);
+}
+
+#[test]
+fn cancelled_hook_never_writes_to_a_ready_pipe() {
+    let (reader, writer) = beadroll_git::nonblocking_pipe().unwrap();
+    let env = timed_env(Duration::from_secs(3));
+    env.cancellation().unwrap().cancel();
+    write_hook_fd(
+        writer.as_fd(),
+        &env,
+        "ignored\n".to_owned(),
+        RunLifetime::Process,
+    );
+    assert_eq!(rustix::io::read(&reader, &mut [0]), Err(Errno::AGAIN));
+}

@@ -14,6 +14,7 @@ use rustix::fs::FileType;
 use rustix::io::{Errno, fcntl_dupfd_cloexec};
 
 use super::{Unwritten, hung_up_fd};
+use crate::cli::RunLifetime;
 use crate::cli::paint::Color;
 use crate::cli::report::format_warning;
 use crate::commands::{Failure, OutputMode, StreamSink, StreamWrite, Streamed};
@@ -31,6 +32,7 @@ enum WorkerState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReadinessMode {
     PollBeforeWrite,
+    Hook,
     DirectWrite,
 }
 
@@ -43,10 +45,16 @@ fn write_chunks(
 ) -> Result<StreamWrite, Failure> {
     let mut remaining = data;
     while !remaining.is_empty() {
-        if mode == ReadinessMode::PollBeforeWrite {
-            git_env
-                .wait_fd(&fd, PollFlags::OUT)
+        if mode != ReadinessMode::DirectWrite {
+            let ready = git_env
+                .wait_fd_events(&fd, PollFlags::OUT)
                 .map_err(beadroll_store::Error::from)?;
+            if mode == ReadinessMode::Hook
+                && (!ready.contains(PollFlags::OUT)
+                    || ready.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL))
+            {
+                return Ok(StreamWrite::Closed);
+            }
         }
         git_env.check().map_err(beadroll_store::Error::from)?;
         let want = remaining.len().min(chunk_limit);
@@ -195,11 +203,11 @@ impl CancellableFdWriter {
             Some(FileType::Fifo) => rustix::pipe::PIPE_BUF,
             _ => WORKER_CHUNK_BYTES,
         };
-        Ok(Self::Worker(Box::new(WorkerWriter::new(
-            fd,
-            chunk,
-            ReadinessMode::PollBeforeWrite,
-        )?)))
+        Self::worker(fd, chunk, ReadinessMode::PollBeforeWrite)
+    }
+
+    fn worker(fd: BorrowedFd<'_>, chunk: usize, mode: ReadinessMode) -> Result<Self, Failure> {
+        Ok(Self::Worker(Box::new(WorkerWriter::new(fd, chunk, mode)?)))
     }
 
     fn write_all(
@@ -218,6 +226,32 @@ impl CancellableFdWriter {
             ),
             Self::Worker(worker) => worker.write_all(git_env, payload),
         }
+    }
+}
+
+pub(crate) fn write_hook_notice(env: &Env, line: String, lifetime: RunLifetime) {
+    write_hook_fd(io::stdout().as_fd(), env, line, lifetime);
+}
+
+fn write_hook_fd(fd: BorrowedFd<'_>, env: &Env, line: String, lifetime: RunLifetime) {
+    if line.is_empty() || env.check().is_err() {
+        return;
+    }
+    let Ok(stat) = rustix::fs::fstat(fd) else {
+        return;
+    };
+    let writer = match FileType::from_raw_mode(stat.st_mode) {
+        FileType::RegularFile => Ok(CancellableFdWriter::Direct),
+        // Only a standalone process can abandon a blocked worker, including on non-TTY devices.
+        FileType::Fifo | FileType::Socket | FileType::CharacterDevice
+            if lifetime == RunLifetime::Process =>
+        {
+            CancellableFdWriter::worker(fd, WORKER_CHUNK_BYTES, ReadinessMode::Hook)
+        }
+        _ => return,
+    };
+    if let Ok(mut writer) = writer {
+        let _ = writer.write_all(fd, env, line.into_bytes());
     }
 }
 

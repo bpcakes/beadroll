@@ -37,7 +37,7 @@ use beadroll_store::{
 use beadroll_sync::{NetworkMode, publish_soon_at};
 use env::{colors_for, settings};
 use output::Unwritten;
-pub(crate) use output::{read_hook_input, visible, visible_multiline};
+pub(crate) use output::{read_hook_input, visible, visible_multiline, write_hook_notice};
 use paint::Colors;
 use parse::{Globals, Namespace, Page, Parsed};
 use report::{report, warn};

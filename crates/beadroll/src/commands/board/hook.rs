@@ -1,6 +1,5 @@
 mod notice;
 mod stdin;
-mod stdout;
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -25,7 +24,7 @@ use beadroll_sync::{
 };
 
 use super::{BoardAgent, BoardContext, HookArgs, now_ms, resolve_alias_in};
-use crate::cli::{RunLifetime, read_hook_input};
+use crate::cli::{RunLifetime, read_hook_input, write_hook_notice};
 
 const HOOK_PULL_THROTTLE: Duration = Duration::from_secs(15);
 const HOOK_LOCK_WAIT: Duration = Duration::from_millis(50);
@@ -167,7 +166,7 @@ fn run_inner(
     let line =
         notice::format_notice_for_agent(args.agent, &alias, &binding.prefix, &projection, &plan)?;
     // Phase 5: fstat(1)-guarded bounded stdout write without mutating fd 1 flags.
-    stdout::write_bounded(line.as_bytes(), deadline, cancel, run_lifetime);
+    write_hook_notice(&ctx.detached.git, line, run_lifetime);
     Some(())
 }
 
