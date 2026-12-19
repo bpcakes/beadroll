@@ -5,8 +5,7 @@ use beadroll_core::id::EventId;
 
 use super::super::cursor_codec::{WaitFilter, WatchedThreadState};
 use super::diff::{Emitted, SeedState, StandaloneEmitted, ThreadScan};
-use super::seed::id_map_keys;
-use super::{CollectedBoard, WatchAdvance, WatchEventPayload};
+use super::{CollectedBoard, RetractionFrontier, WatchAdvance, WatchEventPayload};
 
 pub(super) fn collect_retractions(scan: &ThreadScan<'_>, out: &mut CollectedBoard) {
     let Some(prev_state) = scan.prev else {
@@ -52,9 +51,7 @@ pub(super) fn collect_retractions(scan: &ThreadScan<'_>, out: &mut CollectedBoar
         };
         let advance = WatchAdvance::Retract {
             thread_uid: scan.thread.uid,
-            msg_uid,
-            is_root: msg.is_root(),
-            retract_frontier: id_map_keys(&msg.retract_heads),
+            message: RetractionFrontier::from(msg),
         };
         scan.push_event(out, payload, advance, priority, op_id);
     }

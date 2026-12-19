@@ -4,8 +4,8 @@ mod invalidation;
 mod seed;
 
 use beadroll_core::board::{
-    AwaitAnswerKind, BoardCaller, BoardProjection, BoardThread, Digest128, InboxPriority,
-    ThreadStatus, ValidatedCoverage,
+    AwaitAnswerKind, BoardCaller, BoardMessage, BoardProjection, BoardThread, Digest128,
+    InboxPriority, ThreadStatus, ValidatedCoverage,
 };
 use beadroll_core::id::EventId;
 use beadroll_git::Env;
@@ -103,14 +103,16 @@ pub(super) enum WatchEventPayload {
 }
 
 #[derive(Clone, Debug)]
+pub(super) struct MessageAdvance {
+    thread_uid: EventId,
+    message: RetractionFrontier,
+    ancestry_digest: Digest128,
+    initial_thread_state: Option<WatchedThreadState>,
+}
+
+#[derive(Clone, Debug)]
 pub(super) enum WatchAdvance {
-    Message {
-        thread_uid: EventId,
-        msg_uid: EventId,
-        ancestry_digest: Digest128,
-        retract_frontier: Vec<EventId>,
-        initial_thread_state: Option<WatchedThreadState>,
-    },
+    Message(MessageAdvance),
     Await {
         thread_uid: EventId,
         op_delivery: Option<(EventId, Digest128)>,
@@ -135,16 +137,12 @@ pub(super) enum WatchAdvance {
     },
     Retract {
         thread_uid: EventId,
-        msg_uid: EventId,
-        is_root: bool,
-        retract_frontier: Vec<EventId>,
+        message: RetractionFrontier,
     },
     Restore {
         thread_uid: EventId,
-        msg_uid: EventId,
-        is_root: bool,
+        message: RetractionFrontier,
         ancestry_digest: Digest128,
-        retract_frontier: Vec<EventId>,
     },
 }
 
@@ -160,16 +158,26 @@ pub(super) struct CollectBoardInput<'a> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct OwnedActiveSync {
-    pub(super) msg_uid: EventId,
-    pub(super) is_root: bool,
-    pub(super) retract_frontier: Vec<EventId>,
+pub(super) struct RetractionFrontier {
+    msg_uid: EventId,
+    is_root: bool,
+    heads: Vec<EventId>,
+}
+
+impl From<&BoardMessage> for RetractionFrontier {
+    fn from(message: &BoardMessage) -> Self {
+        Self {
+            msg_uid: message.uid,
+            is_root: message.is_root(),
+            heads: seed::id_map_keys(&message.retract_heads),
+        }
+    }
 }
 
 pub(super) struct CollectedBoard {
     pub(super) events: Vec<WatchEvent>,
     pub(super) silent_tracks: Vec<(EventId, WatchedThreadState)>,
-    pub(super) owned_active_sync: Vec<(EventId, Vec<OwnedActiveSync>)>,
+    pub(super) owned_active_sync: Vec<(EventId, Vec<RetractionFrontier>)>,
 }
 
 pub(super) fn thread_matches_filter(

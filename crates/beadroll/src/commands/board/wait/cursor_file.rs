@@ -16,7 +16,8 @@ use super::cursor_codec::{
     decode_wait_cursor_file, encode_wait_cursor_file,
 };
 use super::detect::{
-    OwnedActiveSync, WatchAdvance, apply_owned_active_sync_monotonic, apply_watch_advance_monotonic,
+    RetractionFrontier, WatchAdvance, apply_owned_active_sync_monotonic,
+    apply_watch_advance_monotonic,
 };
 use crate::commands::Failure;
 use crate::commands::board::{BoardContext, derive_identity_with_deadline};
@@ -86,7 +87,7 @@ pub(super) struct BoardAdvanceCommit {
 pub(super) struct BoardUpdates {
     pub(super) advances: Vec<WatchAdvance>,
     pub(super) silent_tracks: Vec<(EventId, WatchedThreadState)>,
-    pub(super) owned_active_sync: Vec<(EventId, Vec<OwnedActiveSync>)>,
+    pub(super) owned_active_sync: Vec<(EventId, Vec<RetractionFrontier>)>,
 }
 
 impl BoardUpdates {

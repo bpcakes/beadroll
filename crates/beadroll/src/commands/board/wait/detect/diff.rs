@@ -10,9 +10,10 @@ use super::super::cursor_codec::{
     AwaitStateSnapshot, BoardWatchState, WaitFilter, WatchedThreadState,
 };
 use super::invalidation::{collect_retractions, collect_state_diffs, emit_standalone_await};
-use super::seed::{id_map_keys, snapshot_thread_state};
+use super::seed::snapshot_thread_state;
 use super::{
-    CollectBoardInput, CollectedBoard, OwnedActiveSync, WatchAdvance, WatchEvent, WatchEventPayload,
+    CollectBoardInput, CollectedBoard, MessageAdvance, RetractionFrontier, WatchAdvance,
+    WatchEvent, WatchEventPayload,
 };
 use crate::commands::board::StreamMode;
 
@@ -207,7 +208,7 @@ fn collect_causal_candidates(
     let is_inbox = *scan.input.filter == WaitFilter::Inbox;
     let include_invalidations = scan.input.stream_mode == StreamMode::Stream || !is_inbox;
     let mut candidates: BTreeMap<EventId, ThreadCandidate> = BTreeMap::new();
-    let mut owned_active_new: Vec<OwnedActiveSync> = Vec::new();
+    let mut owned_active_new: Vec<RetractionFrontier> = Vec::new();
 
     if !scan.curr.root_retracted {
         for &msg_uid in &scan.thread.message_order {
@@ -223,11 +224,7 @@ fn collect_causal_candidates(
                 .is_some_and(|p| p.retracted_messages.contains(&msg_uid))
             {
                 if is_owned && !include_invalidations {
-                    owned_active_new.push(OwnedActiveSync {
-                        msg_uid,
-                        is_root: msg.is_root(),
-                        retract_frontier: id_map_keys(&msg.retract_heads),
-                    });
+                    owned_active_new.push(RetractionFrontier::from(msg));
                     continue;
                 }
                 if include_invalidations
@@ -248,11 +245,7 @@ fn collect_causal_candidates(
                     .prev
                     .is_some_and(|p| !p.known_active_messages.contains(&msg_uid))
                 {
-                    owned_active_new.push(OwnedActiveSync {
-                        msg_uid,
-                        is_root: msg.is_root(),
-                        retract_frontier: id_map_keys(&msg.retract_heads),
-                    });
+                    owned_active_new.push(RetractionFrontier::from(msg));
                 }
                 continue;
             }
@@ -367,13 +360,12 @@ fn emit_message(scan: &mut ThreadScan<'_>, msg_uid: EventId, out: &mut Collected
         reply_to,
         priority: is_inbox.then_some(priority),
     };
-    let advance = WatchAdvance::Message {
+    let advance = WatchAdvance::Message(MessageAdvance {
         thread_uid: scan.thread.uid,
-        msg_uid,
+        message: RetractionFrontier::from(msg),
         ancestry_digest: digest,
-        retract_frontier: id_map_keys(&msg.retract_heads),
         initial_thread_state: scan.take_initial_for_first_message(msg_uid),
-    };
+    });
     scan.push_event(out, payload, advance, priority, msg_uid);
 }
 
@@ -407,10 +399,8 @@ fn emit_restore(scan: &mut ThreadScan<'_>, msg_uid: EventId, out: &mut Collected
     };
     let advance = WatchAdvance::Restore {
         thread_uid: scan.thread.uid,
-        msg_uid,
-        is_root: msg.is_root(),
+        message: RetractionFrontier::from(msg),
         ancestry_digest: digest,
-        retract_frontier: id_map_keys(&msg.retract_heads),
     };
     scan.push_event(out, payload, advance, priority, msg_uid);
 }

@@ -1,44 +1,16 @@
 use beadroll_core::board::{
     BoardAncestry, BoardCaller, BoardCursor, BoardInboxDelta, BoardProjection, Digest128,
-    PlacedKind, ThreadDeliveryDelta,
+    PlacedKind, RetractState, ThreadDeliveryDelta,
 };
 use beadroll_core::id::EventId;
 
 use super::super::cursor_codec::{BoardWatchState, WatchedThreadState};
-use super::{OwnedActiveSync, WatchAdvance};
+use super::{MessageAdvance, RetractionFrontier, WatchAdvance};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ApplyMode {
     InMemory,
     OnDiskMonotonic,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MessageRole {
-    Root,
-    Reply,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TargetRetractState {
-    Retracted,
-    Active,
-}
-
-struct MessageAdvance<'a> {
-    thread_uid: EventId,
-    msg_uid: EventId,
-    ancestry_digest: Digest128,
-    retract_frontier: &'a [EventId],
-    initial_thread_state: Option<&'a WatchedThreadState>,
-}
-
-struct RetractTarget<'a> {
-    thread_uid: EventId,
-    msg_uid: EventId,
-    role: MessageRole,
-    retract_frontier: &'a [EventId],
-    target: TargetRetractState,
 }
 
 pub(in super::super) fn apply_watch_advance(
@@ -79,7 +51,7 @@ pub(in super::super) fn apply_owned_active_sync_in_memory(
     state: &mut BoardWatchState,
     projection: &BoardProjection,
     thread_uid: EventId,
-    items: &[OwnedActiveSync],
+    items: &[RetractionFrontier],
 ) {
     apply_owned_active_sync(ApplyMode::InMemory, state, projection, thread_uid, items);
 }
@@ -88,7 +60,7 @@ pub(in super::super) fn apply_owned_active_sync_monotonic(
     state: &mut BoardWatchState,
     projection: &BoardProjection,
     thread_uid: EventId,
-    items: &[OwnedActiveSync],
+    items: &[RetractionFrontier],
 ) {
     apply_owned_active_sync(
         ApplyMode::OnDiskMonotonic,
@@ -114,24 +86,7 @@ fn apply_watch_advance_inner(
         now_ms,
     };
     match advance {
-        WatchAdvance::Message {
-            thread_uid,
-            msg_uid,
-            ancestry_digest,
-            retract_frontier,
-            initial_thread_state,
-        } => apply_message_advance(
-            mode,
-            state,
-            &delivery,
-            MessageAdvance {
-                thread_uid: *thread_uid,
-                msg_uid: *msg_uid,
-                ancestry_digest: *ancestry_digest,
-                retract_frontier,
-                initial_thread_state: initial_thread_state.as_ref(),
-            },
-        ),
+        WatchAdvance::Message(msg) => apply_message_advance(mode, state, &delivery, msg),
         WatchAdvance::Await {
             thread_uid,
             op_delivery,
@@ -194,8 +149,24 @@ fn apply_watch_advance_inner(
                 }
             });
         }
-        WatchAdvance::Retract { .. } | WatchAdvance::Restore { .. } => {
-            apply_retract_advance(mode, state, &delivery, advance);
+        WatchAdvance::Retract {
+            thread_uid,
+            message,
+        } => {
+            message.apply(mode, state, ancestry, *thread_uid, RetractState::Retracted);
+        }
+        WatchAdvance::Restore {
+            thread_uid,
+            message,
+            ancestry_digest,
+        } => {
+            delivery.apply(
+                &mut state.cursor,
+                *thread_uid,
+                message.msg_uid,
+                *ancestry_digest,
+            );
+            message.apply(mode, state, ancestry, *thread_uid, RetractState::Active);
         }
     }
 }
@@ -205,26 +176,16 @@ fn apply_owned_active_sync(
     state: &mut BoardWatchState,
     projection: &BoardProjection,
     thread_uid: EventId,
-    items: &[OwnedActiveSync],
+    items: &[RetractionFrontier],
 ) {
     for item in items {
-        if !item.retract_frontier.is_empty() {
-            let role = if item.is_root {
-                MessageRole::Root
-            } else {
-                MessageRole::Reply
-            };
-            apply_retract_event(
+        if !item.heads.is_empty() {
+            item.apply(
                 mode,
                 state,
-                projection,
-                RetractTarget {
-                    thread_uid,
-                    msg_uid: item.msg_uid,
-                    role,
-                    retract_frontier: &item.retract_frontier,
-                    target: TargetRetractState::Active,
-                },
+                projection.ancestry(),
+                thread_uid,
+                RetractState::Active,
             );
         } else if let Some(tc) = state.watched_threads.get_mut(&thread_uid) {
             let skip =
@@ -237,106 +198,35 @@ fn apply_owned_active_sync(
     }
 }
 
-fn apply_retract_advance(
-    mode: ApplyMode,
-    state: &mut BoardWatchState,
-    delivery: &DeliveryCtx<'_>,
-    advance: &WatchAdvance,
-) {
-    match advance {
-        WatchAdvance::Retract {
-            thread_uid,
-            msg_uid,
-            is_root,
-            retract_frontier,
-        } => {
-            let role = if *is_root {
-                MessageRole::Root
-            } else {
-                MessageRole::Reply
-            };
-            apply_retract_event(
-                mode,
-                state,
-                delivery.projection,
-                RetractTarget {
-                    thread_uid: *thread_uid,
-                    msg_uid: *msg_uid,
-                    role,
-                    retract_frontier,
-                    target: TargetRetractState::Retracted,
-                },
-            );
-        }
-        WatchAdvance::Restore {
-            thread_uid,
-            msg_uid,
-            is_root,
-            ancestry_digest,
-            retract_frontier,
-        } => {
-            delivery.apply(&mut state.cursor, *thread_uid, *msg_uid, *ancestry_digest);
-            let role = if *is_root {
-                MessageRole::Root
-            } else {
-                MessageRole::Reply
-            };
-            apply_retract_event(
-                mode,
-                state,
-                delivery.projection,
-                RetractTarget {
-                    thread_uid: *thread_uid,
-                    msg_uid: *msg_uid,
-                    role,
-                    retract_frontier,
-                    target: TargetRetractState::Active,
-                },
-            );
-        }
-        _ => {}
-    }
-}
-
 fn apply_message_advance(
     mode: ApplyMode,
     state: &mut BoardWatchState,
     delivery: &DeliveryCtx<'_>,
-    msg: MessageAdvance<'_>,
+    advance: &MessageAdvance,
 ) {
+    let message = &advance.message;
     delivery.apply(
         &mut state.cursor,
-        msg.thread_uid,
-        msg.msg_uid,
-        msg.ancestry_digest,
+        advance.thread_uid,
+        message.msg_uid,
+        advance.ancestry_digest,
     );
-    let ancestry = delivery.projection.ancestry();
-    update_or_insert_thread(state, msg.thread_uid, msg.initial_thread_state, |tc| {
-        let existing = tc
-            .message_retract_frontiers
-            .get(&msg.msg_uid)
-            .map_or(&[][..], Vec::as_slice);
-        let allow = if mode == ApplyMode::InMemory || !tc.retracted_messages.contains(&msg.msg_uid)
-        {
-            true
-        } else {
-            should_advance_frontier(ancestry, existing, msg.retract_frontier)
-        };
-        if allow {
-            tc.retracted_messages.remove(&msg.msg_uid);
-            tc.known_active_messages.insert(msg.msg_uid);
-            if msg.msg_uid == msg.thread_uid {
-                tc.root_retracted = false;
+    update_or_insert_thread(
+        state,
+        advance.thread_uid,
+        advance.initial_thread_state.as_ref(),
+        |tc| {
+            let fresh = message.can_advance(mode, tc, delivery.projection.ancestry());
+            if !fresh && tc.retracted_messages.contains(&message.msg_uid) {
+                return;
             }
-            if !msg.retract_frontier.is_empty()
-                && (mode == ApplyMode::InMemory
-                    || should_advance_frontier(ancestry, existing, msg.retract_frontier))
-            {
+            message.set_visibility(tc, RetractState::Active);
+            if fresh && !message.heads.is_empty() {
                 tc.message_retract_frontiers
-                    .insert(msg.msg_uid, msg.retract_frontier.to_vec());
+                    .insert(message.msg_uid, message.heads.clone());
             }
-        }
-    });
+        },
+    );
 }
 
 /// Causal head-frontier domination check shared across every register (`status`, `kind`,
@@ -371,44 +261,59 @@ fn should_advance_frontier(
     !existing_dominates
 }
 
-fn apply_retract_event(
-    mode: ApplyMode,
-    state: &mut BoardWatchState,
-    projection: &BoardProjection,
-    change: RetractTarget<'_>,
-) {
-    let Some(tc) = state.watched_threads.get_mut(&change.thread_uid) else {
-        return;
-    };
-    if mode == ApplyMode::OnDiskMonotonic {
-        let existing = tc
-            .message_retract_frontiers
-            .get(&change.msg_uid)
-            .map_or(&[][..], Vec::as_slice);
-        if !should_advance_frontier(projection.ancestry(), existing, change.retract_frontier) {
+impl RetractionFrontier {
+    fn apply(
+        &self,
+        mode: ApplyMode,
+        state: &mut BoardWatchState,
+        ancestry: &BoardAncestry,
+        thread_uid: EventId,
+        target: RetractState,
+    ) {
+        let Some(tc) = state.watched_threads.get_mut(&thread_uid) else {
+            return;
+        };
+        if !self.can_advance(mode, tc, ancestry) {
             return;
         }
+        if self.heads.is_empty() {
+            tc.message_retract_frontiers.remove(&self.msg_uid);
+        } else {
+            tc.message_retract_frontiers
+                .insert(self.msg_uid, self.heads.clone());
+        }
+        self.set_visibility(tc, target);
     }
-    if change.retract_frontier.is_empty() {
-        tc.message_retract_frontiers.remove(&change.msg_uid);
-    } else {
-        tc.message_retract_frontiers
-            .insert(change.msg_uid, change.retract_frontier.to_vec());
+
+    fn can_advance(
+        &self,
+        mode: ApplyMode,
+        tc: &WatchedThreadState,
+        ancestry: &BoardAncestry,
+    ) -> bool {
+        if mode == ApplyMode::InMemory {
+            return true;
+        }
+        let existing = tc
+            .message_retract_frontiers
+            .get(&self.msg_uid)
+            .map_or(&[][..], Vec::as_slice);
+        should_advance_frontier(ancestry, existing, &self.heads)
     }
-    match change.target {
-        TargetRetractState::Retracted => {
-            tc.known_active_messages.remove(&change.msg_uid);
-            tc.retracted_messages.insert(change.msg_uid);
-            if change.role == MessageRole::Root {
-                tc.root_retracted = true;
+
+    fn set_visibility(&self, tc: &mut WatchedThreadState, target: RetractState) {
+        match target {
+            RetractState::Retracted => {
+                tc.known_active_messages.remove(&self.msg_uid);
+                tc.retracted_messages.insert(self.msg_uid);
+            }
+            RetractState::Active => {
+                tc.retracted_messages.remove(&self.msg_uid);
+                tc.known_active_messages.insert(self.msg_uid);
             }
         }
-        TargetRetractState::Active => {
-            tc.retracted_messages.remove(&change.msg_uid);
-            tc.known_active_messages.insert(change.msg_uid);
-            if change.role == MessageRole::Root {
-                tc.root_retracted = false;
-            }
+        if self.is_root {
+            tc.root_retracted = target == RetractState::Retracted;
         }
     }
 }
