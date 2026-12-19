@@ -57,10 +57,7 @@ pub(super) struct ThreadScan<'a> {
 }
 
 impl ThreadScan<'_> {
-    pub(super) fn take_initial(
-        &mut self,
-        delivered_msg: Option<EventId>,
-    ) -> Option<WatchedThreadState> {
+    pub(super) fn take_initial(&mut self) -> Option<WatchedThreadState> {
         if self.seed != SeedState::NeedsSeed {
             return None;
         }
@@ -76,7 +73,6 @@ impl ThreadScan<'_> {
             &self.state.cursor,
             self.coverage,
             is_inbox.then_some(self.input.caller),
-            delivered_msg,
         );
         Some(init)
     }
@@ -373,7 +369,7 @@ fn emit_message(scan: &mut ThreadScan<'_>, msg_uid: EventId, out: &mut Collected
         thread_uid: scan.thread.uid,
         message: RetractionFrontier::from(msg),
         ancestry_digest: digest,
-        initial_thread_state: scan.take_initial(Some(msg_uid)),
+        initial_thread_state: scan.take_initial(),
     });
     scan.push_event(out, payload, advance, priority, msg_uid);
 }

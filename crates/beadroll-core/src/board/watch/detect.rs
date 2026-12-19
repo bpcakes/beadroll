@@ -2,6 +2,8 @@ mod advance;
 mod diff;
 mod invalidation;
 mod seed;
+#[cfg(test)]
+mod tests;
 
 use crate::board::{
     AwaitAnswerKind, BoardCaller, BoardMessage, BoardProjection, BoardThread, Digest128,

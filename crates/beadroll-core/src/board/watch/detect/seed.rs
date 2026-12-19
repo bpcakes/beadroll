@@ -220,17 +220,14 @@ impl WatchedThreadState {
         cursor: &BoardCursor,
         coverage: &ValidatedCoverage,
         inbox_caller: Option<&BoardCaller>,
-        delivered: Option<EventId>,
     ) {
         let ancestry = projection.ancestry();
         self.known_active_messages.retain(|&id| {
-            Some(id) == delivered
-                || projection.message(id).is_some_and(|msg| {
-                    inbox_caller.is_some_and(|caller| caller.owns(&msg.actor))
-                        || !is_unseen_event(cursor, coverage, ancestry, thread_uid, id)
-                })
+            projection.message(id).is_some_and(|msg| {
+                inbox_caller.is_some_and(|caller| caller.owns(&msg.actor))
+                    || !is_unseen_event(cursor, coverage, ancestry, thread_uid, id)
+            })
         });
-        self.known_active_messages.extend(delivered);
         self.message_retract_frontiers.retain(|id, _| {
             self.known_active_messages.contains(id) || self.retracted_messages.contains(id)
         });
@@ -247,7 +244,7 @@ fn seed_inbox_thread_state(
 ) -> WatchedThreadState {
     let ancestry = projection.ancestry();
     let mut state = snapshot_thread_state(projection, thread, caller);
-    state.retain_visible_messages(projection, thread.uid, cursor, coverage, Some(caller), None);
+    state.retain_visible_messages(projection, thread.uid, cursor, coverage, Some(caller));
 
     if state.root_retracted {
         return state;

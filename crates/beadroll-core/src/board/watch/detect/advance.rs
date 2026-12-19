@@ -152,14 +152,14 @@ fn apply_thread_advance(
             kind_frontier,
             initial_thread_state,
         } => {
-            if let Some((id, digest)) = compound_escalate_op
-                && ancestry.ancestry_digest(*id) != Some(*digest)
-            {
-                seed_without_escalation(state, *thread_uid, initial_thread_state.as_ref(), *id);
-                return;
-            }
             record_delivery(delta, *thread_uid, *op_delivery);
             update_or_insert_thread(state, *thread_uid, initial_thread_state.as_ref(), |tc| {
+                // A stale first receipt still seeds visibility for later replies in the batch.
+                if let Some((id, digest)) = compound_escalate_op
+                    && ancestry.ancestry_digest(*id) != Some(*digest)
+                {
+                    return;
+                }
                 if mode == ApplyMode::InMemory
                     || should_advance_frontier(ancestry, &tc.kind_frontier, kind_frontier)
                 {
@@ -210,22 +210,6 @@ fn apply_thread_advance(
             record_delivery(delta, *thread_uid, Some(receipt));
             message.apply(mode, state, ancestry, *thread_uid, RetractState::Active);
         }
-    }
-}
-
-fn seed_without_escalation(
-    state: &mut BoardWatchState,
-    thread_uid: EventId,
-    initial: Option<&WatchedThreadState>,
-    stale_id: EventId,
-) {
-    // Only the first delivery seeds visibility for later replies in the batch.
-    if let Some(initial) = initial {
-        state.watched_threads.entry(thread_uid).or_insert_with(|| {
-            let mut seed = initial.clone();
-            seed.delivered_escalate_ops.remove(&stale_id);
-            seed
-        });
     }
 }
 
@@ -376,9 +360,15 @@ fn update_or_insert_thread(
     initial: Option<&WatchedThreadState>,
     update: impl FnOnce(&mut WatchedThreadState),
 ) {
-    if let Some(tc) = state.watched_threads.get_mut(&thread_uid) {
-        update(tc);
-    } else if let Some(init) = initial {
-        state.watched_threads.insert(thread_uid, init.clone());
-    }
+    let tc = if let Some(seed) = initial {
+        state
+            .watched_threads
+            .entry(thread_uid)
+            .or_insert_with(|| seed.clone())
+    } else if let Some(existing) = state.watched_threads.get_mut(&thread_uid) {
+        existing
+    } else {
+        return;
+    };
+    update(tc);
 }
