@@ -122,7 +122,7 @@ pub(super) enum WatchAdvance {
     Escalate {
         thread_uid: EventId,
         op_delivery: Option<(EventId, Digest128)>,
-        compound_escalate_op: Option<EventId>,
+        compound_escalate_op: Option<(EventId, Digest128)>,
         kind: String,
         kind_winner_id: Option<EventId>,
         kind_frontier: Vec<EventId>,

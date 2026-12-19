@@ -24,12 +24,16 @@ fn run_cmd(work: &Path, home: &Path, args: &[&str]) -> Json {
         .expect_json()
 }
 
-fn append_compound_ask_and_blocker(home: &Path, dir: &str, thread_uid: EventId, dep: EventId) {
+fn board_replica(home: &Path, dir: &str) -> ReplicaId {
     let binding: Json = parse_json(
         &std::fs::read_to_string(home.join(".boards").join(dir).join("binding.json")).unwrap(),
     )
     .unwrap();
-    let replica = ReplicaId::parse(binding["replica"].as_str().unwrap()).unwrap();
+    ReplicaId::parse(binding["replica"].as_str().unwrap()).unwrap()
+}
+
+fn append_compound_ask_and_blocker(home: &Path, dir: &str, thread_uid: EventId, dep: EventId) {
+    let replica = board_replica(home, dir);
     append_raw_events(
         home,
         dir,
@@ -180,6 +184,58 @@ fn private_wait_acknowledges_only_the_visible_part_of_a_compound_ask() {
     assert_eq!(resumed["events"][0]["type"].as_str(), Some("await"));
     assert_eq!(resumed["events"][0]["uid"].as_str(), Some(op_id));
     assert_eq!(code(&wait("300ms")), "TIMEOUT");
+}
+
+#[test]
+fn private_wait_redelivers_a_replaced_escalation_with_the_same_id() {
+    let sandbox = crate::sandbox();
+    let (env, cursor, reply) = hidden_compound_ask(&sandbox.root().join("replaced-escalation"));
+    let wait = |timeout| wait_inbox_cursor(&env, &cursor, timeout);
+    let first = wait("3s").assert_json();
+    let original = &first["events"][0];
+    assert_eq!(original["type"].as_str(), Some("escalate"));
+    assert_eq!(original["kind"].as_str(), Some("blocker"));
+
+    let dir = board_dir(&env.work, &env.home, "alpha");
+    let store = env.home.join(".boards").join(&dir);
+    let segment = store
+        .join("events")
+        .join(board_replica(&env.home, &dir).as_str())
+        .join("000001.jsonl");
+    let journal = std::fs::read_to_string(&segment).unwrap();
+    let replaced = journal.replace(r#""blocker""#, r#""question""#);
+    assert_ne!(journal, replaced);
+    std::fs::write(&segment, replaced).unwrap();
+    let _ = std::fs::remove_file(store.join(layout::BOARD_PROJECTION));
+
+    let resumed = wait("3s").assert_json();
+    let changed = &resumed["events"][0];
+    assert_eq!(changed["type"].as_str(), Some("escalate"), "{resumed:?}");
+    assert_eq!(changed["kind"].as_str(), Some("question"));
+    assert_eq!(changed["uid"], original["uid"]);
+    assert_eq!(code(&wait("300ms")), "TIMEOUT");
+    retract_clearing_reply(&env, &reply);
+    let restored = wait("3s").assert_json();
+    assert_eq!(restored["count"].as_i64(), Some(1));
+    assert_eq!(restored["events"][0]["type"].as_str(), Some("await"));
+    assert_eq!(restored["events"][0]["uid"], original["uid"]);
+}
+
+#[test]
+fn legacy_escalation_markers_still_resume_with_only_the_unflushed_ask() {
+    let (sandbox, machine) = crate::fresh_this_build_machine("watcher");
+    let (env, cursor, reply) = hidden_compound_ask(&sandbox.root().join("legacy-escalation"));
+    let escalation = interrupt_after_escalation(&machine, &env, &cursor);
+    let saved = std::fs::read_to_string(&cursor).unwrap();
+    let legacy = saved.replace(r#""delivered_escalate_digests""#, r#""unused""#);
+    assert_ne!(saved, legacy);
+    std::fs::write(&cursor, legacy).unwrap();
+
+    retract_clearing_reply(&env, &reply);
+    let resumed = wait_inbox_cursor(&env, &cursor, "3s").assert_json();
+    assert_eq!(resumed["count"].as_i64(), Some(1), "{resumed:?}");
+    assert_eq!(resumed["events"][0]["type"].as_str(), Some("await"));
+    assert_eq!(resumed["events"][0]["uid"], escalation["uid"]);
 }
 
 #[test]

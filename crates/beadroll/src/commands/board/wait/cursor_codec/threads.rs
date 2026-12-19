@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use beadroll_core::board::{AwaitAnswerKind, ThreadStatus};
+use beadroll_core::board::{AwaitAnswerKind, Digest128, ThreadStatus};
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Object, Value};
@@ -29,7 +29,7 @@ pub(super) fn encode_watched_thread(state: &WatchedThreadState) -> Value {
     if !state.status_frontier.is_empty() {
         obj.insert(
             "status_frontier".to_owned(),
-            encode_id_slice(&state.status_frontier),
+            encode_ids(&state.status_frontier),
         );
     }
     obj.insert("kind".to_owned(), Value::from(state.kind.as_str()));
@@ -40,10 +40,7 @@ pub(super) fn encode_watched_thread(state: &WatchedThreadState) -> Value {
             .map_or(Value::Null, |id| Value::from(id.to_string())),
     );
     if !state.kind_frontier.is_empty() {
-        obj.insert(
-            "kind_frontier".to_owned(),
-            encode_id_slice(&state.kind_frontier),
-        );
+        obj.insert("kind_frontier".to_owned(), encode_ids(&state.kind_frontier));
     }
     obj.insert(
         "root_retracted".to_owned(),
@@ -51,11 +48,11 @@ pub(super) fn encode_watched_thread(state: &WatchedThreadState) -> Value {
     );
     obj.insert(
         "known_active_messages".to_owned(),
-        encode_id_set(&state.known_active_messages),
+        encode_ids(&state.known_active_messages),
     );
     obj.insert(
         "retracted_messages".to_owned(),
-        encode_id_set(&state.retracted_messages),
+        encode_ids(&state.retracted_messages),
     );
     if !state.message_retract_frontiers.is_empty() {
         obj.insert(
@@ -66,8 +63,20 @@ pub(super) fn encode_watched_thread(state: &WatchedThreadState) -> Value {
     if !state.delivered_escalate_ops.is_empty() {
         obj.insert(
             "delivered_escalate_ops".to_owned(),
-            encode_id_set(&state.delivered_escalate_ops),
+            encode_ids(state.delivered_escalate_ops.keys()),
         );
+        let mut digests = Object::new();
+        for (id, digest) in &state.delivered_escalate_ops {
+            if let Some(digest) = digest {
+                digests.insert(id.to_string(), Value::from(digest.to_hex()));
+            }
+        }
+        if !digests.is_empty() {
+            obj.insert(
+                "delivered_escalate_digests".to_owned(),
+                Value::from(digests),
+            );
+        }
     }
     obj.insert(
         "actionable_handles".to_owned(),
@@ -80,14 +89,7 @@ pub(super) fn encode_watched_thread(state: &WatchedThreadState) -> Value {
     obj.insert("caller_handoffs".to_owned(), Value::Array(handoffs));
     obj.insert(
         "caller_tag_ids".to_owned(),
-        Value::Array(
-            state
-                .awaiting
-                .caller_tag_ids
-                .iter()
-                .map(|id| Value::from(id.to_string()))
-                .collect(),
-        ),
+        encode_ids(&state.awaiting.caller_tag_ids),
     );
     obj.insert(
         "caller_requesters".to_owned(),
@@ -95,14 +97,7 @@ pub(super) fn encode_watched_thread(state: &WatchedThreadState) -> Value {
     );
     obj.insert(
         "await_frontier".to_owned(),
-        Value::Array(
-            state
-                .awaiting
-                .await_frontier
-                .iter()
-                .map(|id| Value::from(id.to_string()))
-                .collect(),
-        ),
+        encode_ids(&state.awaiting.await_frontier),
     );
     Value::from(obj)
 }
@@ -152,10 +147,7 @@ pub(super) fn decode_watched_threads(
             None => BTreeMap::new(),
             Some(val) => decode_id_vec_map(val, "message_retract_frontiers")?,
         };
-        let delivered_escalate_ops = match obj.get("delivered_escalate_ops") {
-            None => BTreeSet::new(),
-            Some(val) => decode_id_set(Some(val), "delivered_escalate_ops")?,
-        };
+        let delivered_escalate_ops = decode_delivered_escalations(obj)?;
         let actionable_handles =
             decode_str_vec(obj.get("actionable_handles"), "actionable_handles")?;
         let caller_actionable = require_bool(obj, "caller_actionable")?;
@@ -194,18 +186,54 @@ pub(super) fn decode_watched_threads(
     Ok(out)
 }
 
-fn encode_id_set(ids: &BTreeSet<EventId>) -> Value {
-    Value::Array(ids.iter().map(|id| Value::from(id.to_string())).collect())
+fn decode_delivered_escalations(
+    obj: &Object,
+) -> Result<BTreeMap<EventId, Option<Digest128>>, Failure> {
+    let mut delivered = BTreeMap::new();
+    if let Some(ids) = obj.get("delivered_escalate_ops") {
+        for id in decode_id_vec(Some(ids), "delivered_escalate_ops")? {
+            delivered.insert(id, None);
+        }
+    }
+    if let Some(value) = obj.get("delivered_escalate_digests") {
+        let digests = value.as_object().ok_or_else(|| {
+            Failure::new(
+                Code::Config,
+                "wait cursor `delivered_escalate_digests` must be an object",
+            )
+        })?;
+        for (key, raw) in digests {
+            let id = parse_id(key, "delivered_escalate_digests")?;
+            let slot = delivered.get_mut(&id).ok_or_else(|| {
+                Failure::new(
+                    Code::Config,
+                    format!("wait cursor has a digest for undelivered escalation {id}"),
+                )
+            })?;
+            let digest = raw.as_str().and_then(Digest128::from_hex).ok_or_else(|| {
+                Failure::new(
+                    Code::Config,
+                    format!("wait cursor has an invalid escalation digest for {id}"),
+                )
+            })?;
+            *slot = Some(digest);
+        }
+    }
+    Ok(delivered)
 }
 
-fn encode_id_slice(ids: &[EventId]) -> Value {
-    Value::Array(ids.iter().map(|id| Value::from(id.to_string())).collect())
+fn encode_ids<'a>(ids: impl IntoIterator<Item = &'a EventId>) -> Value {
+    Value::Array(
+        ids.into_iter()
+            .map(|id| Value::from(id.to_string()))
+            .collect(),
+    )
 }
 
 fn encode_id_vec_map(map: &BTreeMap<EventId, Vec<EventId>>) -> Value {
     let mut obj = Object::new();
     for (msg_uid, ops) in map {
-        obj.insert(msg_uid.to_string(), encode_id_slice(ops));
+        obj.insert(msg_uid.to_string(), encode_ids(ops));
     }
     Value::from(obj)
 }

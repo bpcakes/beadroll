@@ -2,7 +2,9 @@ mod threads;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use beadroll_core::board::{AwaitAnswerKind, BoardCursor, ThreadStatus, is_valid_board_channel};
+use beadroll_core::board::{
+    AwaitAnswerKind, BoardCursor, Digest128, ThreadStatus, is_valid_board_channel,
+};
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{self, Format, Int, Object, Value};
@@ -92,8 +94,17 @@ pub(super) struct WatchedThreadState {
     pub(super) known_active_messages: BTreeSet<EventId>,
     pub(super) retracted_messages: BTreeSet<EventId>,
     pub(super) message_retract_frontiers: BTreeMap<EventId, Vec<EventId>>,
-    pub(super) delivered_escalate_ops: BTreeSet<EventId>,
+    pub(super) delivered_escalate_ops: BTreeMap<EventId, Option<Digest128>>,
     pub(super) awaiting: AwaitStateSnapshot,
+}
+
+impl WatchedThreadState {
+    pub(super) fn delivered_escalation(&self, id: EventId, digest: Digest128) -> bool {
+        // Older private cursors only recorded the event ID.
+        self.delivered_escalate_ops
+            .get(&id)
+            .is_some_and(|prior| prior.is_none_or(|d| d == digest))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

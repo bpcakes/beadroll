@@ -309,7 +309,7 @@ pub(super) fn emit_standalone_await(
     let at_ms = op.at_ms;
     let already_escalated = scan
         .prev
-        .is_some_and(|p| p.delivered_escalate_ops.contains(&op_id));
+        .is_some_and(|p| p.delivered_escalation(op_id, digest));
     let send_escalation = tag != AwaitKindTag::AwaitAdded && !already_escalated;
     if send_escalation || tag == AwaitKindTag::AwaitAndEscalate {
         emitted.escalate = Emitted::Yes;
@@ -317,10 +317,12 @@ pub(super) fn emit_standalone_await(
     if send_escalation {
         // An ask cleared by a reply can become visible after this escalation is delivered.
         let asks_caller = op.is_standalone_ask_for(scan.input.caller.handle());
-        let compound_escalate_op = asks_caller.then_some(op_id);
+        let compound_escalate_op = asks_caller.then_some((op_id, digest));
         let mut initial_thread_state = scan.take_initial(None);
         if let Some(init) = &mut initial_thread_state {
-            init.delivered_escalate_ops.extend(compound_escalate_op);
+            if asks_caller {
+                init.delivered_escalate_ops.insert(op_id, Some(digest));
+            }
             if tag == AwaitKindTag::AwaitAndEscalate {
                 init.awaiting = Default::default();
             }

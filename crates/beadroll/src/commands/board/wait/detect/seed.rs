@@ -132,7 +132,7 @@ pub(super) fn snapshot_thread_state(
         known_active_messages,
         retracted_messages,
         message_retract_frontiers,
-        delivered_escalate_ops: BTreeSet::new(),
+        delivered_escalate_ops: BTreeMap::new(),
         awaiting: snapshot_awaiting(projection, thread, caller),
     }
 }

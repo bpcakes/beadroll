@@ -115,11 +115,8 @@ fn apply_thread_advance(
 ) {
     match advance {
         WatchAdvance::Message(msg) => {
-            record_delivery(
-                delta,
-                msg.thread_uid,
-                Some((msg.message.msg_uid, msg.ancestry_digest)),
-            );
+            let receipt = (msg.message.msg_uid, msg.ancestry_digest);
+            record_delivery(delta, msg.thread_uid, Some(receipt));
             apply_message_advance(mode, state, ancestry, msg);
         }
         WatchAdvance::Await {
@@ -130,7 +127,9 @@ fn apply_thread_advance(
         } => {
             record_delivery(delta, *thread_uid, *op_delivery);
             update_or_insert_thread(state, *thread_uid, initial_thread_state.as_ref(), |tc| {
-                if let Some((op_id, _)) = op_delivery {
+                if let Some((op_id, digest)) = op_delivery
+                    && tc.delivered_escalation(*op_id, *digest)
+                {
                     tc.delivered_escalate_ops.remove(op_id);
                 }
                 if mode == ApplyMode::InMemory
@@ -153,6 +152,11 @@ fn apply_thread_advance(
             kind_frontier,
             initial_thread_state,
         } => {
+            if compound_escalate_op
+                .is_some_and(|(id, digest)| ancestry.ancestry_digest(id) != Some(digest))
+            {
+                return;
+            }
             record_delivery(delta, *thread_uid, *op_delivery);
             update_or_insert_thread(state, *thread_uid, initial_thread_state.as_ref(), |tc| {
                 if mode == ApplyMode::InMemory
@@ -162,14 +166,14 @@ fn apply_thread_advance(
                     tc.kind_winner_id = *kind_winner_id;
                     if tc.kind_frontier != *kind_frontier {
                         tc.delivered_escalate_ops
-                            .retain(|id| kind_frontier.binary_search(id).is_ok());
+                            .retain(|id, _| kind_frontier.binary_search(id).is_ok());
                         tc.kind_frontier.clone_from(kind_frontier);
                     }
                 }
-                if let Some(op_id) = compound_escalate_op
+                if let Some((op_id, digest)) = compound_escalate_op
                     && tc.kind_frontier.contains(op_id)
                 {
-                    tc.delivered_escalate_ops.insert(*op_id);
+                    tc.delivered_escalate_ops.insert(*op_id, Some(*digest));
                 }
             });
         }
@@ -201,11 +205,8 @@ fn apply_thread_advance(
             message,
             ancestry_digest,
         } => {
-            record_delivery(
-                delta,
-                *thread_uid,
-                Some((message.msg_uid, *ancestry_digest)),
-            );
+            let receipt = (message.msg_uid, *ancestry_digest);
+            record_delivery(delta, *thread_uid, Some(receipt));
             message.apply(mode, state, ancestry, *thread_uid, RetractState::Active);
         }
     }
