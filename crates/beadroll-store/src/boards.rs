@@ -285,39 +285,9 @@ impl BoardStore {
             )));
         }
         let root = boards_root(&settings)?;
-        match std::fs::symlink_metadata(&root) {
-            Ok(meta) if meta.file_type().is_dir() => {}
-            Ok(_) => {
-                return Err(Error::io_message(format!(
-                    "boards directory path is not a directory: {}",
-                    root.display()
-                )));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(Error::NotJoined(format!(
-                    "boards directory does not exist: {}",
-                    root.display()
-                )));
-            }
-            Err(error) => return Err(beadroll_git::IoError::at(&error, &root).into()),
-        }
+        Workspace::check_board_directory(&root, "boards directory")?;
         let store_dir = root.join(dir_name);
-        match std::fs::symlink_metadata(&store_dir) {
-            Ok(meta) if meta.file_type().is_dir() => {}
-            Ok(_) => {
-                return Err(Error::io_message(format!(
-                    "board store path is not a directory: {}",
-                    store_dir.display()
-                )));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(Error::NotJoined(format!(
-                    "board store does not exist: {}",
-                    store_dir.display()
-                )));
-            }
-            Err(error) => return Err(beadroll_git::IoError::at(&error, &store_dir).into()),
-        }
+        Workspace::check_board_directory(&store_dir, "board store")?;
         let binding = load_verified_binding(&store_dir, dir_name, expected_generation)?;
         let workspace = Workspace::open_board(settings, &binding.workspace, store_dir)?;
         Ok(Self {
