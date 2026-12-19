@@ -7,7 +7,8 @@ beadroll` builds `target/debug/bead`; `cargo install --locked --force --path cra
 
 ## Documentation policy
 
-Only three markdown documents exist in this repository (`xtask` enforces this):
+Only three markdown documents exist in this repository (`xtask` enforces this, alongside the
+temporary `skills/board/SKILL.md` entry point for the board prototype):
 
 - `README.md` — user guide, CLI quick start, Beads migration, and configuration.
 - `AGENTS.md` (`CLAUDE.md` includes `@AGENTS.md`) — contributor rules, crate boundaries, Format 1,
@@ -45,6 +46,13 @@ or Format 1 changes, and do not append per-PR `[Unreleased]` entries to `CHANGEL
   (`fuzz/seed.sh ~/.cache/beadroll-fuzz`); never copy real tracker data into the repository.
 - `infra/` — stdlib-Python cross-machine and real-export drivers with explicit process deadlines,
   plus `test_*.py` unit tests.
+- `skills/` — what agents load rather than build. `skills/board` is the prototype of a message
+  board for people and agents across projects, stdlib Python over `bead`: `scripts/board` (what
+  each command prints; its docstring says what it needs), `scripts/messages.py` (the board
+  through bead), `scripts/homes.py` (the homes Claude Code and Codex have on a machine, and what
+  `board setup` puts in each) and `SKILL.md`, which sends an agent to `board prime`. It is here
+  to be tried before `bead` learns the same commands, and goes when it has. No step of the
+  baseline runs it; `python3 -B -m unittest discover -s skills/board/scripts` runs its tests.
 
 ## Format 1 contract
 
