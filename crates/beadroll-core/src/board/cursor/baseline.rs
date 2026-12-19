@@ -66,10 +66,11 @@ pub(super) fn digest_thread_retracted(
     digest_sorted_ids(b"beadroll-board-deferred-retracted-v1", &ids)
 }
 
-pub(super) fn digest_thread_flaws(
+pub(super) fn digest_thread_unknowns(
     coverage: &ValidatedCoverage,
     projection: &BoardProjection,
     thread_uid: EventId,
+    handle: &str,
 ) -> Digest128 {
     let ancestry = projection.ancestry();
     let mut ids: Vec<EventId> = ancestry
@@ -84,6 +85,13 @@ pub(super) fn digest_thread_flaws(
             _ => None,
         })
         .collect();
+    if let Some(thread) = projection.thread(thread_uid) {
+        ids.extend(
+            super::asks::inactive_asks(thread, handle)
+                .map(|op| op.event_id)
+                .filter(|&id| coverage.covers_by_thread_only(ancestry, thread_uid, id)),
+        );
+    }
     ids.sort_unstable();
     digest_sorted_ids(b"beadroll-board-deferred-unknown-v1", &ids)
 }
@@ -170,7 +178,7 @@ impl ValidatedCoverage {
                 invalidated = true;
             }
             if let Some(expected) = tc.unknown_overflow_digest
-                && digest_thread_flaws(&cov, projection, thread_uid) != expected
+                && digest_thread_unknowns(&cov, projection, thread_uid, &cursor.handle) != expected
             {
                 cov.unknown_overflow_invalidated.insert(thread_uid);
                 invalidated = true;
@@ -312,7 +320,7 @@ impl BoardCursor {
         let mut cursor = Self::empty(caller, now_ms);
         cursor.baseline_heads = baseline_heads;
         seed_closed_threads(&mut cursor, projection, &old, &recent_flaws);
-        enforce_caps(&mut cursor, projection, caps);
+        enforce_caps(&mut cursor, projection, caller, caps);
         cursor
     }
 }

@@ -1,3 +1,4 @@
+mod asks;
 mod baseline;
 mod codec;
 mod commit;
@@ -5,6 +6,8 @@ mod inbox;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_asks;
 #[cfg(test)]
 mod tests_deferred;
 #[cfg(test)]

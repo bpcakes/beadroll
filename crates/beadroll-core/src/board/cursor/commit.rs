@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::asks;
 use super::baseline::{
-    ValidatedCoverage, digest_thread_flaws, digest_thread_retracted, digest_unassigned_flaws,
+    ValidatedCoverage, digest_thread_retracted, digest_thread_unknowns, digest_unassigned_flaws,
     head_refs_from_ids, resolve_flaw_thread,
 };
-use super::inbox::classify_standalone_await_tag;
 use super::{
     BoardCaller, BoardCursor, DEFAULT_MAX_DEFERRED_PER_THREAD, DEFAULT_MAX_UNASSIGNED_UNKNOWN,
     ThreadContext,
@@ -158,7 +158,7 @@ impl BoardCursor {
             );
         }
 
-        enforce_caps(self, fresh_proj, caps);
+        enforce_caps(self, fresh_proj, caller, caps);
     }
 }
 
@@ -197,8 +197,6 @@ fn record_passed_over_events(
                 tc.deferred_retracted.insert(msg_uid);
             }
         }
-        // Unconditionally capture any newly passed-over standalone thread_await op that became
-        // actionable between plan and commit (e.g. via concurrent answer retraction or ask).
         let tctx = ThreadContext::for_thread(ctx.proj, thread, ctx.caller, None);
         for op in &thread.await_ops {
             if verified_delivered.contains(&op.event_id)
@@ -209,7 +207,7 @@ fn record_passed_over_events(
             {
                 continue;
             }
-            if classify_standalone_await_tag(thread, op, ctx.caller, tctx).is_some() {
+            if asks::should_defer(thread, op, ctx.caller, tctx) {
                 tc.deferred_unknown.insert(op.event_id);
             }
         }
@@ -417,10 +415,10 @@ fn reclassify_upgraded_unknowns(
 pub(super) fn enforce_caps(
     cursor: &mut BoardCursor,
     projection: &BoardProjection,
+    caller: &BoardCaller,
     caps: DeliveryCaps,
 ) {
-    // Pass 1: apply per-thread cap reductions and clear heads/digests cleanly before recomputing
-    // any digests, so Pass 2 always hashes against final post-mutation coverage.
+    // Apply every cap before hashing the resulting coverage.
     let mut need_ret_digest = BTreeSet::new();
     let mut need_unk_digest = BTreeSet::new();
     for (&thread_uid, tc) in &mut cursor.threads {
@@ -441,15 +439,13 @@ pub(super) fn enforce_caps(
                 need_ret_digest.insert(thread_uid);
             }
         }
-        if tc.unknown_overflow_digest.is_some()
-            || tc.deferred_unknown.len() > caps.max_deferred_per_thread
-        {
-            tc.deferred_unknown.retain(|&id| {
-                projection
-                    .ancestry()
-                    .get(id)
-                    .is_some_and(|node| !matches!(node.kind, PlacedKind::Flaw { .. }))
-            });
+        if asks::compact_unknowns(
+            tc,
+            projection,
+            thread_uid,
+            caller,
+            caps.max_deferred_per_thread,
+        ) {
             if tc.deferred_unknown.len() > caps.max_deferred_per_thread {
                 tc.deferred_unknown.clear();
                 tc.heads.clear();
@@ -481,7 +477,12 @@ pub(super) fn enforce_caps(
                 Some(digest_thread_retracted(&post, projection, thread_uid));
         }
         if need_unk_digest.contains(&thread_uid) {
-            tc.unknown_overflow_digest = Some(digest_thread_flaws(&post, projection, thread_uid));
+            tc.unknown_overflow_digest = Some(digest_thread_unknowns(
+                &post,
+                projection,
+                thread_uid,
+                &cursor.handle,
+            ));
         }
     }
     if cursor.threads.values().all(|tc| tc.heads.is_empty()) {

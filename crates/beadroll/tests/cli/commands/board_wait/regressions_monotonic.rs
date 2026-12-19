@@ -344,6 +344,42 @@ fn board_wait_cursor_file_preserves_subsequent_retraction_after_restore_before_p
 }
 
 #[test]
+fn inbox_and_private_wait_deliver_an_ask_hidden_by_a_later_retracted_reply() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("wait-hidden-ask");
+    let env = init_board(&root, "alpha", "alp");
+    let cursor = root.join("cursor.json");
+    let run = |args: &[&str]| run_cmd(&env.work, &env.home, args);
+    let wait = || wait_inbox_cursor(&env.work, &env.home, &cursor, "2s").assert_json();
+    let inbox = || run(&["board", "inbox", "--as", "georg", "--local"]);
+    let opened = run(&["board", "post", "eng", "review", "--as", "bob", "--offline"]);
+    let tid = opened["id"].as_str().unwrap();
+    run(&["board", "ask", tid, "georg", "--as", "bob", "--offline"]);
+    let reply = run(&[
+        "board",
+        "reply",
+        tid,
+        "done",
+        "--clear-awaiting",
+        "--as",
+        "bob",
+        "--offline",
+    ]);
+    assert_eq!(wait()["count"].as_i64(), Some(2));
+    assert_eq!(inbox()["delivered"].as_i64(), Some(2));
+
+    let mid = reply["id"].as_str().unwrap();
+    run(&["board", "retract", mid, "--as", "bob", "--offline"]);
+    let resumed = wait();
+    assert_eq!(resumed["count"].as_i64(), Some(1), "{resumed:?}");
+    assert_eq!(resumed["events"][0]["type"].as_str(), Some("await"));
+    let delivered = inbox();
+    assert_eq!(delivered["delivered"].as_i64(), Some(1));
+    assert_eq!(delivered["items"][0]["type"].as_str(), Some("await_added"));
+    assert_eq!(inbox()["delivered"].as_i64(), Some(0));
+}
+
+#[test]
 fn board_wait_single_batch_inbox_clears_retracted_owned_reply_on_restore_for_later_retract() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-wait-owned-restore-retract");
