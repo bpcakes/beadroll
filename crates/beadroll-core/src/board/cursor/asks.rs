@@ -1,12 +1,23 @@
 use super::{BoardCaller, ThreadContext, ThreadCursor, classify_standalone_await_tag};
 use crate::board::ancestry::PlacedKind;
-use crate::board::awaiting::{AwaitOpKind, AwaitOpRecord};
+use crate::board::awaiting::{AwaitOpKind, AwaitOpRecord, AwaitTag};
 use crate::board::state::{BoardProjection, BoardThread};
 use crate::id::EventId;
+use crate::state::IdMap;
 
 fn asks_for(op: &AwaitOpRecord, handle: &str) -> bool {
     matches!(&op.kind, AwaitOpKind::ThreadAwait { await_add, .. }
         if await_add.iter().any(|h| h == handle))
+}
+
+fn inactive_ask_for(op: &AwaitOpRecord, handle: &str, live: Option<&IdMap<AwaitTag>>) -> bool {
+    asks_for(op, handle) && !live.is_some_and(|tags| tags.contains_key(&op.event_id))
+}
+
+fn hidden_for_session(thread: &BoardThread, op: &AwaitOpRecord, caller: &BoardCaller) -> bool {
+    // A session seeded from a handle may not own its sibling's ask.
+    let handle = caller.handle();
+    !caller.is_session() && inactive_ask_for(op, handle, thread.awaiting.explicit.get(handle))
 }
 
 pub(super) fn should_defer(
@@ -15,8 +26,24 @@ pub(super) fn should_defer(
     caller: &BoardCaller,
     ctx: ThreadContext,
 ) -> bool {
-    classify_standalone_await_tag(thread, op, caller, ctx).is_some()
-        || (!caller.owns(&op.actor) && asks_for(op, caller.handle()))
+    if caller.owns(&op.actor) {
+        return hidden_for_session(thread, op, caller);
+    }
+    asks_for(op, caller.handle())
+        || classify_standalone_await_tag(thread, op, caller, ctx).is_some()
+}
+
+pub(super) fn keep_deferred(
+    projection: &BoardProjection,
+    caller: &BoardCaller,
+    thread: &BoardThread,
+    op: &AwaitOpRecord,
+) -> bool {
+    if caller.owns(&op.actor) {
+        return hidden_for_session(thread, op, caller);
+    }
+    matches!(&op.kind, AwaitOpKind::ThreadAwait { kind, .. }
+        if kind.is_some() || projection.root_retracted(thread.uid) || asks_for(op, caller.handle()))
 }
 
 pub(super) fn inactive_asks<'a>(
@@ -24,9 +51,10 @@ pub(super) fn inactive_asks<'a>(
     handle: &'a str,
 ) -> impl Iterator<Item = &'a AwaitOpRecord> + 'a {
     let live = thread.awaiting.explicit.get(handle);
-    thread.await_ops.iter().filter(move |op| {
-        asks_for(op, handle) && !live.is_some_and(|tags| tags.contains_key(&op.event_id))
-    })
+    thread
+        .await_ops
+        .iter()
+        .filter(move |op| inactive_ask_for(op, handle, live))
 }
 
 pub(super) fn compact_unknowns(

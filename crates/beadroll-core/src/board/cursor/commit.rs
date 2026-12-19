@@ -11,7 +11,6 @@ use super::{
     ThreadContext,
 };
 use crate::board::ancestry::{PlacedKind, maximal_ids};
-use crate::board::awaiting::{AwaitOpKind, AwaitOpRecord};
 use crate::board::digest::Digest128;
 use crate::board::state::BoardProjection;
 use crate::id::EventId;
@@ -331,24 +330,6 @@ fn classify_upgraded_id(
     UpgradedAction::FindAsk
 }
 
-fn keep_deferred_ask(
-    projection: &BoardProjection,
-    caller: &BoardCaller,
-    thread_uid: EventId,
-    op: &AwaitOpRecord,
-) -> bool {
-    let AwaitOpKind::ThreadAwait {
-        await_add, kind, ..
-    } = &op.kind
-    else {
-        return false;
-    };
-    !caller.owns(&op.actor)
-        && (projection.root_retracted(thread_uid)
-            || kind.is_some()
-            || await_add.iter().any(|h| h == caller.handle()))
-}
-
 fn reclassify_upgraded_unknowns(
     cursor: &mut BoardCursor,
     fresh_proj: &BoardProjection,
@@ -371,7 +352,7 @@ fn reclassify_upgraded_unknowns(
                 if let Some(thread) = source.and_then(|tid| fresh_proj.thread(tid))
                     && let Ok(i) = thread.await_ops.binary_search_by_key(&id, |op| op.event_id)
                 {
-                    return keep_deferred_ask(fresh_proj, caller, thread.uid, &thread.await_ops[i]);
+                    return asks::keep_deferred(fresh_proj, caller, thread, &thread.await_ops[i]);
                 }
                 missing.insert(id);
             }
@@ -389,7 +370,7 @@ fn reclassify_upgraded_unknowns(
             break;
         }
         for op in &thread.await_ops {
-            if missing.remove(&op.event_id) && keep_deferred_ask(fresh_proj, caller, tid, op) {
+            if missing.remove(&op.event_id) && asks::keep_deferred(fresh_proj, caller, thread, op) {
                 unknown.push((tid, op.event_id));
             }
         }

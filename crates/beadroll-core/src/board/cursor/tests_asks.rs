@@ -230,3 +230,37 @@ fn a_moved_ask_stays_deferred_until_its_delivery_digest_matches() {
     assert!(cursor.threads[&other].deferred_unknown.is_empty());
     assert!(cursor.threads[&case.thread].deferred_retracted.is_empty());
 }
+
+#[test]
+fn seeded_from_handle_preserves_hidden_asks_for_sibling_sessions() {
+    for limit in [DEFAULT_MAX_DEFERRED_PER_THREAD, 0] {
+        let mut case = ClearingReply::new(None);
+        case.events[1].actor = ActorMeta {
+            agent: Some("claude".to_owned()),
+            thread: Some("s1".to_owned()),
+            ..actor("alice")
+        };
+        let mut handle = BoardCursor::empty(&case.caller, 100);
+        let caps = DeliveryCaps {
+            max_deferred_per_thread: limit,
+            ..DeliveryCaps::default()
+        };
+        assert_eq!(case.deliver(&mut handle, caps), [case.thread, case.reply]);
+        assert!(case.deliver(&mut handle, caps).is_empty());
+        assert!(handle.threads[&case.thread].deferred_unknown.len() <= limit);
+
+        let sibling = BoardCaller::by_session("claude", "s2", "alice").unwrap();
+        let mut session = BoardCursor::seeded_from_handle(&handle, &sibling, 100);
+        case.set_reply_state(RetractState::Retracted);
+        assert!(!case.deliver(&mut handle, caps).contains(&case.ask));
+        assert!(handle.threads[&case.thread].deferred_unknown.is_empty());
+        case.caller = sibling;
+        let delivered = case.deliver(&mut session, caps);
+        if limit == 0 {
+            assert!(delivered.contains(&case.ask));
+        } else {
+            assert_eq!(delivered, [case.ask]);
+        }
+        assert!(case.deliver(&mut session, caps).is_empty());
+    }
+}
