@@ -233,6 +233,24 @@ impl WatchedThreadState {
     }
 }
 
+// Current heads omit superseded kinds. The caller also knows their own changes,
+// which never produce a standalone escalation in their inbox.
+pub(super) fn seen_kind_frontier(
+    projection: &BoardProjection,
+    thread: &BoardThread,
+    caller: &BoardCaller,
+    observed: impl Fn(EventId) -> bool,
+) -> Vec<EventId> {
+    let seen = thread.await_ops.iter().filter(|op| {
+        matches!(op.kind, AwaitOpKind::ThreadAwait { kind: Some(_), .. })
+            && (caller.owns(&op.actor) || observed(op.event_id))
+    });
+    maximal_ids(
+        projection.ancestry(),
+        std::iter::once(thread.uid).chain(seen.map(|op| op.event_id)),
+    )
+}
+
 fn seed_inbox_thread_state(
     projection: &BoardProjection,
     thread: &BoardThread,
@@ -269,16 +287,9 @@ fn seed_inbox_thread_state(
     }
 
     if has_unseen_escalate {
-        // Current heads omit superseded kinds, including the opening kind.
-        let seen_kinds = thread.await_ops.iter().filter(|op| {
-            matches!(op.kind, AwaitOpKind::ThreadAwait { kind: Some(_), .. })
-                && (caller.owns(&op.actor)
-                    || !is_unseen_event(cursor, coverage, thread.uid, op.event_id))
+        state.kind_frontier = seen_kind_frontier(projection, thread, caller, |id| {
+            !is_unseen_event(cursor, coverage, thread.uid, id)
         });
-        state.kind_frontier = maximal_ids(
-            ancestry,
-            std::iter::once(thread.uid).chain(seen_kinds.map(|op| op.event_id)),
-        );
         state.kind_winner_id = state.kind_frontier.last().copied();
         if let Some(kind) = state.kind_winner_id.and_then(|id| thread.kind_change(id)) {
             state.kind = kind.to_owned();

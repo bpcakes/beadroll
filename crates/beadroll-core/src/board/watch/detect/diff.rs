@@ -8,7 +8,7 @@ use crate::id::EventId;
 
 use super::super::cursor_codec::{BoardWatchState, WaitFilter, WatchedThreadState};
 use super::invalidation::{collect_retractions, collect_state_diffs, emit_standalone_await};
-use super::seed::snapshot_thread_state;
+use super::seed::{seen_kind_frontier, snapshot_thread_state};
 use super::{
     CollectBoardInput, CollectedBoard, MessageAdvance, RetractionFrontier, WatchAdvance,
     WatchEvent, WatchEventPayload,
@@ -284,13 +284,34 @@ fn collect_standalone_await_candidates(
     }
     if !pending.is_empty() {
         scan.curr.kind_frontier.retain(|id| !pending.contains(id));
-        if let Some(prev) = scan.prev {
-            scan.curr.kind.clone_from(&prev.kind);
-            scan.curr.kind_winner_id = prev.kind_winner_id;
-        } else {
-            scan.curr.kind.clone_from(&scan.thread.opening_kind);
-            scan.curr.kind_winner_id = Some(scan.thread.uid);
-        }
+        restore_seen_kind(scan);
+    }
+}
+
+fn restore_seen_kind(scan: &mut ThreadScan<'_>) {
+    let thread = scan.thread;
+    let seen = seen_kind_frontier(
+        scan.input.projection,
+        thread,
+        scan.input.caller,
+        |id| match scan.prev {
+            Some(prev) => prev.kind_frontier.binary_search(&id).is_ok(),
+            None => !is_unseen_event(&scan.state.cursor, scan.coverage, thread.uid, id),
+        },
+    );
+    let winner = seen.last().copied().unwrap_or(thread.uid);
+    // Only a causally later change can supersede the last flushed kind. A concurrent
+    // change by the caller may have already been known before a partial delivery.
+    if let Some(prev) = scan.prev
+        && !scan
+            .ancestry
+            .reaches(winner, prev.kind_winner_id.unwrap_or(thread.uid))
+    {
+        scan.curr.kind.clone_from(&prev.kind);
+        scan.curr.kind_winner_id = prev.kind_winner_id;
+    } else if let Some(kind) = thread.kind_change(winner) {
+        scan.curr.kind = kind.to_owned();
+        scan.curr.kind_winner_id = Some(winner);
     }
 }
 
