@@ -12,9 +12,9 @@ use beadroll_core::text::newlines;
 use beadroll_git::{IoError, Oid, TreeEntry};
 use beadroll_store::{
     BoardBinding, BoardTail, FileMode, PublishedPin, PublishedState, SegmentDigest, Unflushed,
-    bounded_board_archive_base, check_journal_destinations, complete_board_prefix, extend_segment,
-    flush_parent, read, relative, repair_board_tail, segment_files, write_atomic,
-    write_atomic_unflushed,
+    board_segment_files, bounded_board_archive_base, check_journal_destinations,
+    complete_board_prefix, extend_segment, flush_parent, read, relative, repair_board_tail,
+    write_atomic, write_atomic_unflushed,
 };
 
 pub(crate) use preflight::preflight_board_merge;
@@ -329,7 +329,7 @@ pub(crate) fn merge_board_segments(
     let ws = link.workspace();
     link.reload_memo();
     let mut local_by_replica: BTreeMap<ReplicaId, BTreeMap<String, String>> = BTreeMap::new();
-    for path in segment_files(ws)? {
+    for path in board_segment_files(ws)? {
         ws.settings.git.check()?;
         let rel = relative(ws, &path);
         if let Some(parsed) = JournalPath::canonical(&rel)

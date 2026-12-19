@@ -3,14 +3,14 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use beadroll_core::board::BoardManifest;
-use beadroll_core::published::{JournalPath, MANIFEST};
+use beadroll_core::published::MANIFEST;
 use beadroll_core::text::strip;
 use beadroll_git::{
     Ended, Env, IoError, KillScope, ObjectFormat, ObjectKind, Oid, PushOutcome, RootEntry,
     board_object_format_mismatch, mktree_z_entry, push_outcome, tree_mode_to_mktree,
 };
 use beadroll_store::{
-    Fired, REMOTE_REF, SegmentDigest, hex_token, layout, relative, repair_board_tail, segment_files,
+    Fired, REMOTE_REF, SegmentDigest, board_segment_files, hex_token, layout, repair_board_tail,
 };
 
 use super::board_cache::check_sync_git_real_dir;
@@ -214,10 +214,8 @@ impl Link<'_> {
         let object_format = self.pinned_object_format().ok_or_else(|| {
             Error::Validation("build_board_tree requires a board link".to_owned())
         })?;
-        for path in segment_files(self.ws)? {
-            if JournalPath::is_canonical_segment(&relative(self.ws, &path)) {
-                repair_board_tail(&path, &self.ws.settings.clock, &self.ws.settings.failpoints)?;
-            }
+        for path in board_segment_files(self.ws)? {
+            repair_board_tail(&path, &self.ws.settings.clock, &self.ws.settings.failpoints)?;
         }
         let hashed_before = self.hashed.len();
         let mut local = self.local_board_blobs(BlobUse::Publication, object_format)?;

@@ -6,8 +6,8 @@ use beadroll_core::published::JournalPath;
 use beadroll_core::text::strip;
 use beadroll_git::{Hasher, IoError, ObjectFormat, Oid, Output, WriteError};
 use beadroll_store::{
-    FileKey, Memo, REMOTE_REF, claim_files, claim_keys, git_blob_oid_of_path, relative,
-    segment_files,
+    FileKey, Memo, REMOTE_REF, board_segment_files, claim_files, claim_keys, git_blob_oid_of_path,
+    relative, segment_files,
 };
 
 use super::Link;
@@ -98,14 +98,10 @@ impl Link<'_> {
         object_format: ObjectFormat,
     ) -> Result<BTreeMap<String, (Oid, u64)>, Error> {
         let ws = self.ws;
-        let segments = segment_files(ws)?;
-        let entries: Vec<(&Path, String, Option<FileKey>)> = segments
+        let segments = board_segment_files(ws)?;
+        let entries: Vec<_> = segments
             .iter()
-            .filter_map(|file| {
-                let name = relative(ws, file);
-                JournalPath::is_canonical_segment(&name)
-                    .then(|| (file.as_path(), name, FileKey::of(file)))
-            })
+            .map(|file| (file.as_path(), relative(ws, file), FileKey::of(file)))
             .collect();
         let present: BTreeSet<&str> = entries.iter().map(|(_, name, _)| name.as_str()).collect();
         let memo = self.memo.get_or_insert_with(|| Memo::load(ws));

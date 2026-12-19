@@ -45,6 +45,34 @@ fn settings_with_git_shim(
 }
 
 #[test]
+fn pull_checks_every_board_segment_before_repairing_any_tail() {
+    let dir = TestDir::new();
+    let root = dir.path();
+    let checkout = init_sha1_checkout(root);
+    let remote = init_remote(root, "origin", ObjectFormat::Sha1);
+    let init = init_board(
+        detached_settings(&root.join("home"), &checkout, None),
+        default_init_req(&remote, &checkout),
+    )
+    .unwrap();
+    let replica = init
+        .store
+        .workspace()
+        .events_dir
+        .join(init.binding.replica.as_str());
+    std::fs::create_dir_all(&replica).unwrap();
+    let first = replica.join("000001.jsonl");
+    std::fs::write(&first, b"{}").unwrap();
+    let invalid = replica.join("000002.jsonl");
+    std::fs::create_dir(&invalid).unwrap();
+
+    let err = pull_board(&init.store, &mut NoopBoardValidator, Deadline::Never).unwrap_err();
+    assert_eq!(std::fs::read(&first).unwrap(), b"{}");
+    assert!(err.to_string().contains("000002.jsonl"), "{err}");
+    assert!(err.to_string().contains("regular file"), "{err}");
+}
+
+#[test]
 fn segment_metadata_helpers_propagate_errors_without_treating_as_missing() {
     if skipped_as_root("chmod 000 permission checks") {
         return;

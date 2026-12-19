@@ -4,7 +4,7 @@ use beadroll_core::id::ReplicaId;
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::published::JournalPath;
 use beadroll_git::{Oid, TreeEntry};
-use beadroll_store::{BoardStore, check_journal_destinations, relative, segment_files};
+use beadroll_store::{BoardStore, board_segment_files, check_journal_destinations, relative};
 
 use crate::error::Error;
 
@@ -116,7 +116,7 @@ pub(crate) fn preflight_board_merge(
     )?;
     let remote_by_replica = collect_remote_segments(tip, listing)?;
     let mut local_by_replica: BTreeMap<ReplicaId, BTreeMap<String, String>> = BTreeMap::new();
-    for path in segment_files(ws)? {
+    for path in board_segment_files(ws)? {
         let rel = relative(ws, &path);
         if let Some(parsed) = JournalPath::canonical(&rel)
             && parsed.kind == JournalOrder::Sequenced
