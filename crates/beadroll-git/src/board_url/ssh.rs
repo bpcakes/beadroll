@@ -1,7 +1,6 @@
 use std::ffi::OsStr;
 
-use super::parse::split_scp;
-use crate::url::is_local_path;
+use super::parse::parse_endpoint;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SshEndpointHost {
@@ -13,63 +12,35 @@ pub enum SshEndpointHost {
 /// Extract the SSH target host from a board endpoint using the same bracket-aware SCP and SSH URL
 /// rules enforced during board URL validation.
 pub fn ssh_host_from_endpoint(endpoint: &str) -> SshEndpointHost {
-    let trimmed = endpoint.trim();
-    if trimmed.is_empty() || is_local_path(OsStr::new(trimmed)) {
-        return SshEndpointHost::NotSsh;
+    match parse_endpoint(OsStr::new(endpoint)) {
+        Ok((_, Some(host))) => SshEndpointHost::Valid(host.to_owned()),
+        Ok((_, None)) => SshEndpointHost::NotSsh,
+        Err(err) => SshEndpointHost::Invalid(err.to_string()),
     }
-    if let Some(rest) = trimmed
-        .strip_prefix("ssh://")
-        .or_else(|| trimmed.strip_prefix("git+ssh://"))
-    {
-        let authority = rest.split('/').next().unwrap_or("");
-        let host_port = authority
-            .rsplit_once('@')
-            .map_or(authority, |(_, host)| host);
-        let host = if let Some(after_open) = host_port.strip_prefix('[') {
-            let Some((bracketed, tail)) = after_open.split_once(']') else {
-                return SshEndpointHost::Invalid(host_port.to_owned());
-            };
-            if !tail.is_empty() && !tail.starts_with(':') {
-                return SshEndpointHost::Invalid(host_port.to_owned());
-            }
-            bracketed
-        } else {
-            host_port.split(':').next().unwrap_or("")
-        };
-        return validate_ssh_host_token(host);
-    }
-    if trimmed.contains("://") {
-        return SshEndpointHost::NotSsh;
-    }
-    let Some((lhs, _path)) = split_scp(trimmed) else {
-        return SshEndpointHost::NotSsh;
-    };
-    let host = lhs.rsplit_once('@').map_or(lhs, |(_, h)| h);
-    let host = if let Some(after_open) = host.strip_prefix('[') {
-        let Some(bracketed) = after_open.strip_suffix(']') else {
-            return SshEndpointHost::Invalid(host.to_owned());
-        };
-        bracketed
-    } else {
-        host
-    };
-    validate_ssh_host_token(host)
-}
-
-fn validate_ssh_host_token(host: &str) -> SshEndpointHost {
-    if host.is_empty()
-        || host.starts_with('-')
-        || host.bytes().any(|b| b <= 0x20 || b == 0x7f)
-        || host.contains(['[', ']', '/', '@'])
-    {
-        return SshEndpointHost::Invalid(host.to_owned());
-    }
-    SshEndpointHost::Valid(host.to_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{SshEndpointHost, ssh_host_from_endpoint};
+
+    #[test]
+    fn ssh_probes_reject_endpoints_disallowed_by_board_transport() {
+        for endpoint in [
+            "git+ssh://git@example.com/org/board.git",
+            "ssh://git@bad%20host/team/board.git",
+            "git@bad%20host:team/board.git",
+            "ssh://git@[::1]:invalid/team/board.git",
+            "ssh://git@example.com:/team/board.git",
+            "ssh://git@example.com",
+            "ssh://git:secret@example.com/team/board.git",
+            "ssh://git@example.com/repo%0a",
+            " ssh://git@example.com/team/board.git",
+        ] {
+            let result = ssh_host_from_endpoint(endpoint);
+            assert!(matches!(result, SshEndpointHost::Invalid(_)), "{result:?}");
+            assert!(!format!("{result:?}").contains("secret"));
+        }
+    }
 
     #[test]
     fn ssh_host_from_endpoint_handles_scp_ipv6_urls_and_rejects_bad_hosts() {

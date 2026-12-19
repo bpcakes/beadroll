@@ -29,10 +29,10 @@ pub(super) fn check_ssh_config(
             ));
             return Ok(());
         }
-        SshEndpointHost::Invalid(_) => {
+        SshEndpointHost::Invalid(reason) => {
             checks.push(CheckEntry::error(
                 "ssh",
-                "refusing to run `ssh -G`: extracted SSH host is empty, contains control/whitespace characters, or starts with '-'",
+                format!("refusing to run `ssh -G` for invalid board endpoint ({reason})"),
             ));
             return Ok(());
         }

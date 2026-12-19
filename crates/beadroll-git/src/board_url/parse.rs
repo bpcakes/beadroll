@@ -85,7 +85,7 @@ fn has_helper_prefix(text: &str) -> bool {
     false
 }
 
-fn validate_host_port(host_port: &str, label: &str) -> Result<(), EndpointError> {
+fn validate_host_port<'a>(host_port: &'a str, label: &str) -> Result<&'a str, EndpointError> {
     if host_port.is_empty() || host_port.bytes().any(|b| b.is_ascii_whitespace()) {
         return Err(reject(format!("board remote {label} host is invalid")));
     }
@@ -129,7 +129,7 @@ fn validate_host_port(host_port: &str, label: &str) -> Result<(), EndpointError>
     {
         return Err(reject(format!("board remote {label} port is invalid")));
     }
-    Ok(())
+    Ok(host)
 }
 
 fn validate_ssh_user(user: &str) -> Result<(), EndpointError> {
@@ -143,32 +143,17 @@ fn validate_ssh_user(user: &str) -> Result<(), EndpointError> {
     Ok(())
 }
 
-fn validate_scp_host(host: &str) -> Result<(), EndpointError> {
-    if host.is_empty() || host.bytes().any(|b| b.is_ascii_whitespace()) {
-        return Err(reject("board remote SSH host is invalid"));
-    }
-    if let Some(rest) = host.strip_prefix('[') {
-        let Some(inner) = rest.strip_suffix(']') else {
-            return Err(reject("board remote SSH host is invalid"));
-        };
-        if inner.is_empty()
-            || inner.starts_with('-')
-            || (inner.starts_with(':') && !inner.starts_with("::"))
-            || inner.contains(":-")
-            || inner.contains(['[', ']', '/', '@', '%'])
-            || inner.bytes().any(|b| b.is_ascii_whitespace())
-        {
-            return Err(reject("board remote SSH host is invalid"));
-        }
-        return Ok(());
-    }
-    if host.starts_with('-') || host.contains([':', '/', '[', ']', '@', '%']) {
-        return Err(reject("board remote SSH host is invalid"));
-    }
-    Ok(())
+fn ssh_host(authority: &str) -> Result<&str, EndpointError> {
+    let host_port = if let Some((user, host_port)) = authority.rsplit_once('@') {
+        validate_ssh_user(user)?;
+        host_port
+    } else {
+        authority
+    };
+    validate_host_port(host_port, "SSH")
 }
 
-pub(super) fn split_scp(text: &str) -> Option<(&str, &str)> {
+fn split_scp(text: &str) -> Option<(&str, &str)> {
     let bytes = text.as_bytes();
     let mut in_brackets = false;
     for (idx, &b) in bytes.iter().enumerate() {
@@ -241,7 +226,10 @@ fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
-fn parse_scheme_url(text: &str, scheme_end: usize) -> Result<ParsedBoardUrl, EndpointError> {
+fn parse_scheme_url(
+    text: &str,
+    scheme_end: usize,
+) -> Result<(ParsedBoardUrl, Option<&str>), EndpointError> {
     let scheme = &text[..scheme_end];
     let rest = &text[scheme_end + 3..];
     // Git treats non-lowercase schemes (e.g. `SSH://`, `FILE:///`) as external remote helpers.
@@ -254,7 +242,7 @@ fn parse_scheme_url(text: &str, scheme_end: usize) -> Result<ParsedBoardUrl, End
             }
             let authority = rest.split('/').next().unwrap_or_default();
             validate_host_port(authority, "HTTP")?;
-            Ok(ParsedBoardUrl::Network(text.to_owned()))
+            Ok((ParsedBoardUrl::Network(text.to_owned()), None))
         }
         "ssh" => {
             if rest.contains(['?', '#']) {
@@ -268,15 +256,9 @@ fn parse_scheme_url(text: &str, scheme_end: usize) -> Result<ParsedBoardUrl, End
             if path.is_empty() {
                 return Err(reject("ssh:// board remote must include a repository path"));
             }
-            let host_port = if let Some((user, host_port)) = authority.rsplit_once('@') {
-                validate_ssh_user(user)?;
-                host_port
-            } else {
-                authority
-            };
-            validate_host_port(host_port, "SSH")?;
+            let host = ssh_host(authority)?;
             validate_git_decoded_path(path, "ssh://")?;
-            Ok(ParsedBoardUrl::Network(text.to_owned()))
+            Ok((ParsedBoardUrl::Network(text.to_owned()), Some(host)))
         }
         "git" => {
             if rest.contains(['?', '#']) {
@@ -292,7 +274,7 @@ fn parse_scheme_url(text: &str, scheme_end: usize) -> Result<ParsedBoardUrl, End
             }
             validate_host_port(authority, "git://")?;
             validate_git_decoded_path(path, "git://")?;
-            Ok(ParsedBoardUrl::Network(text.to_owned()))
+            Ok((ParsedBoardUrl::Network(text.to_owned()), None))
         }
         "file" => {
             if !rest.starts_with('/') {
@@ -306,7 +288,7 @@ fn parse_scheme_url(text: &str, scheme_end: usize) -> Result<ParsedBoardUrl, End
                     "file:/// board remote path must not contain `@[` host syntax",
                 ));
             }
-            Ok(ParsedBoardUrl::FileUrl { decoded_path })
+            Ok((ParsedBoardUrl::FileUrl { decoded_path }, None))
         }
         _ => Err(reject(
             "board remote scheme is not allowed (use lowercase https://, http://, ssh://, git://, file:///, SCP, or a local path)",
@@ -315,6 +297,10 @@ fn parse_scheme_url(text: &str, scheme_end: usize) -> Result<ParsedBoardUrl, End
 }
 
 pub fn parse_board_url(raw: &OsStr) -> Result<ParsedBoardUrl, EndpointError> {
+    parse_endpoint(raw).map(|(url, _)| url)
+}
+
+pub(super) fn parse_endpoint(raw: &OsStr) -> Result<(ParsedBoardUrl, Option<&str>), EndpointError> {
     let text = raw
         .to_str()
         .ok_or_else(|| reject("board remote must be valid UTF-8"))?;
@@ -348,7 +334,7 @@ pub fn parse_board_url(raw: &OsStr) -> Result<ParsedBoardUrl, EndpointError> {
                 "local board remote path uses ambiguous bracketed host syntax",
             ));
         }
-        return Ok(ParsedBoardUrl::Local(text.to_owned()));
+        return Ok((ParsedBoardUrl::Local(text.to_owned()), None));
     }
     let Some((user_host, path)) = split_scp(text) else {
         return Err(reject("board remote is not a supported URL or local path"));
@@ -356,14 +342,10 @@ pub fn parse_board_url(raw: &OsStr) -> Result<ParsedBoardUrl, EndpointError> {
     if path.is_empty() || text.contains(['?', '#']) || has_connect_bracket_ambiguity(path) {
         return Err(reject("SCP board remote path is invalid"));
     }
-    let host = if let Some((user, host)) = user_host.rsplit_once('@') {
-        validate_ssh_user(user)?;
-        host
-    } else {
-        user_host
-    };
-    validate_scp_host(host)?;
-    Ok(ParsedBoardUrl::Network(text.to_owned()))
+    Ok((
+        ParsedBoardUrl::Network(text.to_owned()),
+        Some(ssh_host(user_host)?),
+    ))
 }
 
 #[cfg(test)]

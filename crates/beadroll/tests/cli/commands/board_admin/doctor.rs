@@ -9,7 +9,7 @@ use super::{
     append_local_thread_at, board_settings, make_bare_remote, make_stub_bin, prepend_path,
 };
 
-fn setup_doctor_fixture(root: &Path) -> (PathBuf, PathBuf, PathBuf, String) {
+fn setup_doctor_fixture(root: &Path, endpoint: &str) -> (PathBuf, PathBuf, PathBuf, String) {
     let checkout = root.join("checkout");
     let home = root.join("home");
     std::fs::create_dir_all(&checkout).unwrap();
@@ -79,10 +79,7 @@ fn setup_doctor_fixture(root: &Path) -> (PathBuf, PathBuf, PathBuf, String) {
     assert!(binding_text.contains(&old_ep), "{binding_text}");
     std::fs::write(
         &binding_path,
-        binding_text.replace(
-            &old_ep,
-            "\"endpoint\": \"git@board.example.test:org/board.git\"",
-        ),
+        binding_text.replace(&old_ep, &format!(r#""endpoint": "{endpoint}""#)),
     )
     .unwrap();
     let _ = BoardRegistry::read_and_cleanup(&board_settings(&home, &checkout)).unwrap();
@@ -93,7 +90,8 @@ fn setup_doctor_fixture(root: &Path) -> (PathBuf, PathBuf, PathBuf, String) {
 fn board_doctor_checks_future_stamps_artifacts_ssh_g_and_scrubs_checkout_credentials() {
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("board-doctor");
-    let (checkout, home, ssh_log, path_env) = setup_doctor_fixture(&root);
+    let (checkout, home, ssh_log, path_env) =
+        setup_doctor_fixture(&root, "git@board.example.test:org/board.git");
 
     let run = sandbox
         .cmd(["board", "doctor", "--board", "ops", "--json"])
@@ -244,4 +242,21 @@ fn board_doctor_handles_ipv6_scp_includeif_and_flooding_ssh_probe() {
         checkout_cfg["details"]["ssh_command_differs"],
         Json::Bool(true)
     );
+}
+
+#[test]
+fn doctor_skips_ssh_when_a_binding_has_an_invalid_port() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("board-doctor-invalid-port");
+    let (checkout, home, ssh_log, path) =
+        setup_doctor_fixture(&root, "ssh://git@board.example.test:invalid/org/board.git");
+    let doc = sandbox
+        .cmd(["board", "doctor", "--board", "ops"])
+        .cwd(&checkout)
+        .env("BEAD_HOME", &home)
+        .env("PATH", &path)
+        .expect_json();
+    let ssh = json_find(&doc["checks"], "name", "ssh");
+    assert_eq!(ssh["status"].as_str(), Some("error"), "{ssh:?}");
+    assert!(!ssh_log.exists());
 }
