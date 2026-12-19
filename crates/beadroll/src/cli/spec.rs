@@ -27,6 +27,7 @@ pub(crate) struct CommandSpec {
     pub(crate) id: CommandId,
     pub(crate) aliases: &'static [&'static str],
     pub(crate) help: &'static str,
+    pub(crate) json_help: Option<&'static str>,
     pub(crate) args: &'static [ArgSpec],
     pub(crate) subcommands: &'static [CommandSpec],
     pub(crate) required_groups: &'static [&'static str],
@@ -56,6 +57,7 @@ pub(crate) const fn command(
         id,
         aliases: &[],
         help,
+        json_help: None,
         args,
         subcommands: &[],
         required_groups: &[],
@@ -83,6 +85,11 @@ impl CommandSpec {
 
     pub(crate) const fn bare_action(mut self, action: BareAction) -> CommandSpec {
         self.bare_action = action;
+        self
+    }
+
+    const fn json_help(mut self, text: &'static str) -> CommandSpec {
+        self.json_help = Some(text);
         self
     }
 
@@ -298,7 +305,11 @@ pub(crate) const COMMANDS: [CommandSpec; 44] = [
         &[],
     )
     .bare_action(BareAction::ShowHelp)
-    .subcommands(&BOARD_COMMANDS),
+    .subcommands(&BOARD_COMMANDS)
+    .json_help(
+        "write JSON with errors on stderr, except for NDJSON with board wait --stream and \
+         agent notices with board hook",
+    ),
     command(
         CommandId::Free(FreeCommand::Help),
         "this overview, or `help COMMAND` for one command's usage",

@@ -353,6 +353,10 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 26] = [
         BoardCommand::Wait,
         "wait for or stream board messages and thread state changes",
         BOARD_WAIT,
+    )
+    .json_help(
+        "write one JSON document, or one NDJSON record per event with --stream. \
+         Errors go to stderr",
     ),
     sub(
         BoardCommand::Post,
@@ -399,7 +403,8 @@ pub(in crate::cli::spec) const BOARD_COMMANDS: [CommandSpec; 26] = [
     ),
     sub(
         BoardCommand::Hook,
-        "bounded read-only agent hook printing a single-line board notice",
+        "bounded pull-only agent hook that prints at most one notice",
         BOARD_HOOK,
-    ),
+    )
+    .json_help("applies to help only. The hook always uses the agent's notice format"),
 ];

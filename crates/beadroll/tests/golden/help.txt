@@ -1518,14 +1518,14 @@ Commands:
   reopen    reopen a resolved or archived thread
   archive   archive a thread and clear awaiting tags
   retract   retract or restore a board root or reply message
-  hook      bounded read-only agent hook printing a single-line board notice
+  hook      bounded pull-only agent hook that prints at most one notice
 
 Options:
   -h, --help  Print help
 
 Global options:
-      --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message", "retryable", "hint"}} on stderr
+      --json          write JSON with errors on stderr, except for NDJSON with
+                      board wait --stream and agent notices with board hook
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never

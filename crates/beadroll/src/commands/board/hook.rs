@@ -74,9 +74,7 @@ impl BoardValidator for HookBoardValidator {
     }
 }
 
-/// Run the bounded, read-only `bead board hook` workflow under one absolute `deadline`.
-/// Never mutates `$BEAD_HOME/.boards/.../cursors/`, never pushes, and returns silently on any
-/// error, timeout, lock contention, or output block.
+/// A pull can refresh local segments and caches. The hook never pushes or advances cursors.
 pub(crate) fn hook(
     ctx: &BoardContext,
     args: HookArgs,

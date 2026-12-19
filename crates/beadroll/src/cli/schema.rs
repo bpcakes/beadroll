@@ -44,16 +44,24 @@ fn run_in(commands: &'static [CommandSpec], command_tokens: &[OsString]) -> Resu
                 ));
             }
         };
+    let json_help = match selected.as_slice() {
+        [(_, spec)] => spec.json_help,
+        _ => None,
+    };
     let globals: Vec<Value> = GLOBAL
         .iter()
         .map(|global| {
+            let help = match (global.name, json_help) {
+                ("json", Some(usage)) => usage,
+                _ => global.help,
+            };
             Fields::new()
                 .with("flag", format!("--{}", global.name))
                 .with_some("metavar", global.metavar)
                 .with("takes_value", global.metavar.is_some())
                 .with_some("enum", global.choices.map(<[_]>::to_vec))
                 .with_some("default", global.default)
-                .with("help", global.help)
+                .with("help", help)
                 .into_value()
         })
         .collect();

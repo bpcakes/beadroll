@@ -68,6 +68,9 @@ pub(crate) fn page_in(
     color: Color,
 ) -> String {
     let mut root = command_from(commands, width);
+    if let Some(help) = path.last().and_then(|spec| spec.json_help) {
+        root = root.mut_arg("json", |arg| arg.help(help));
+    }
     root.build();
     let rendered = match find_subcommand_mut_path(&mut root, path) {
         Some(sub) => sub.render_help(),
