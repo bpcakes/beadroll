@@ -1,6 +1,7 @@
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read as _};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
 use beadroll_core::json::{self, Object, Value};
@@ -49,16 +50,7 @@ fn map_dir_open_error(dir: &Path, err: rustix::io::Errno) -> Error {
 }
 
 pub(super) fn read_regular_json(path: &Path, max_bytes: u64) -> Result<Option<Object>, Error> {
-    let file = match rustix::fs::open(
-        path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-    ) {
-        Ok(fd) => File::from(fd),
-        Err(rustix::io::Errno::NOENT) => return Ok(None),
-        Err(error) => return Err(IoError::at(&io::Error::from(error), path).into()),
-    };
-    read_regular_json_file(file, path, max_bytes)
+    read_json_at(rustix::fs::CWD, path.as_os_str(), path, max_bytes)
 }
 
 pub(super) fn read_regular_json_at(
@@ -67,49 +59,79 @@ pub(super) fn read_regular_json_at(
     file_name: &str,
     max_bytes: u64,
 ) -> Result<Option<Object>, Error> {
-    let path = dir_path.join(file_name);
-    let file = match rustix::fs::openat(
+    read_json_at(
         dir_fd,
-        file_name,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-    ) {
-        Ok(fd) => File::from(fd),
-        Err(rustix::io::Errno::NOENT) => return Ok(None),
-        Err(error) => return Err(IoError::at(&io::Error::from(error), &path).into()),
-    };
-    read_regular_json_file(file, &path, max_bytes)
+        OsStr::new(file_name),
+        &dir_path.join(file_name),
+        max_bytes,
+    )
 }
 
-fn read_regular_json_file(
-    file: File,
+fn open_for_read_at(dir_fd: impl AsFd, name: &OsStr) -> io::Result<File> {
+    Ok(File::from(rustix::fs::openat(
+        dir_fd,
+        name,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )?))
+}
+
+pub(super) fn read_bounded_regular_at(
+    dir_fd: impl AsFd,
+    name: &OsStr,
     path: &Path,
     max_bytes: u64,
-) -> Result<Option<Object>, Error> {
+    non_regular: impl FnOnce() -> Error,
+    oversized: impl FnOnce() -> Error,
+) -> Result<Option<Vec<u8>>, Error> {
+    let Some(file) = crate::fs::if_present(path, open_for_read_at(dir_fd, name))? else {
+        return Ok(None);
+    };
     let meta = file.metadata().map_err(|err| IoError::at(&err, path))?;
     if !meta.file_type().is_file() {
-        return Err(IoError::at(
-            &io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"),
-            path,
-        )
-        .into());
+        return Err(non_regular());
     }
     if meta.len() > max_bytes {
-        return Err(Error::Config(format!(
-            "{} exceeds maximum size of {max_bytes} bytes",
-            path.display()
-        )));
+        return Err(oversized());
     }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|err| IoError::at(&err, path))?;
     if bytes.len() as u64 > max_bytes {
-        return Err(Error::Config(format!(
-            "{} exceeds maximum size of {max_bytes} bytes",
-            path.display()
-        )));
+        return Err(oversized());
     }
+    Ok(Some(bytes))
+}
+
+fn read_json_at(
+    dir_fd: impl AsFd,
+    name: &OsStr,
+    path: &Path,
+    max_bytes: u64,
+) -> Result<Option<Object>, Error> {
+    let Some(bytes) = read_bounded_regular_at(
+        dir_fd,
+        name,
+        path,
+        max_bytes,
+        || {
+            IoError::at(
+                &io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"),
+                path,
+            )
+            .into()
+        },
+        || {
+            Error::Config(format!(
+                "{} exceeds maximum size of {max_bytes} bytes",
+                path.display()
+            ))
+        },
+    )?
+    else {
+        return Ok(None);
+    };
     if std::str::from_utf8(&bytes).is_err() {
         return Err(Error::Config(format!(
             "{} is not valid UTF-8",
@@ -127,15 +149,11 @@ fn read_regular_json_file(
     }
 }
 
-pub(super) fn open_pinned_regular_at(dir_fd: &OwnedFd, file_name: &str) -> Result<File, io::Error> {
-    let fd = rustix::fs::openat(
-        dir_fd,
-        file_name,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-    )
-    .map_err(io::Error::from)?;
-    let file = File::from(fd);
+pub(super) fn open_pinned_regular_at(
+    dir_fd: &OwnedFd,
+    file_name: impl AsRef<OsStr>,
+) -> Result<File, io::Error> {
+    let file = open_for_read_at(dir_fd, file_name.as_ref())?;
     let meta = file.metadata()?;
     if !meta.file_type().is_file() {
         return Err(io::Error::new(

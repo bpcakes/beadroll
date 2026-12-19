@@ -1,5 +1,3 @@
-mod fs_guard;
-
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -7,18 +5,21 @@ use std::time::Duration;
 
 use beadroll_core::board::BoardCaller;
 use beadroll_core::board::watch::{
-    BoardKey, BoardWatchState, RetractionFrontier, WAIT_CURSOR_VERSION, WaitCursorFile, WaitFilter,
-    WatchAdvance, WatchCursorError, WatchedThreadState, apply_owned_active_sync_monotonic,
-    apply_watch_advances_monotonic, decode_wait_cursor_file, encode_wait_cursor_file,
+    BoardKey, BoardWatchState, MAX_WAIT_CURSOR_BYTES, RetractionFrontier, WAIT_CURSOR_VERSION,
+    WaitCursorFile, WaitFilter, WatchAdvance, WatchCursorError, WatchedThreadState,
+    apply_owned_active_sync_monotonic, apply_watch_advances_monotonic, decode_wait_cursor_file,
+    encode_wait_cursor_file,
 };
 use beadroll_core::code::Code;
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_git::{Deadline, Env};
-use beadroll_store::{BoardIdentityMode, BoardStore, Settings, load_board_snapshot_readonly};
+use beadroll_store::{
+    BoardIdentityMode, BoardStore, LockedCursorFile, PinnedCursorDir, Settings,
+    load_board_snapshot_readonly,
+};
 
 use crate::commands::Failure;
 use crate::commands::board::{BoardContext, derive_identity_with_deadline};
-use fs_guard::{DirLockGuard, PinnedCursorDir};
 
 impl From<WatchCursorError> for Failure {
     fn from(error: WatchCursorError) -> Self {
@@ -138,20 +139,23 @@ impl CursorFileHandle {
 }
 
 impl BoundCursorFile {
-    fn lock(&self) -> Result<DirLockGuard, Failure> {
+    fn lock(&self) -> Result<LockedCursorFile<'_>, Failure> {
         let lock_deadline = Deadline::after(CURSOR_LOCK_TIMEOUT).min(self.deadline);
         let cancel = self.detached.git.cancellation().map(Arc::as_ref);
-        self.dir.lock_sibling(lock_deadline, cancel)
+        Ok(self.dir.lock_sibling(lock_deadline, cancel)?)
     }
 
     pub(super) fn load(&self) -> Result<Option<WaitCursorFile>, Failure> {
-        let _guard = self.lock()?;
-        self.read_validated_locked()
+        let guard = self.lock()?;
+        self.read_validated_locked(&guard)
     }
 
-    fn load_or_create_locked(&self) -> Result<WaitCursorFile, Failure> {
+    fn load_or_create_locked(
+        &self,
+        guard: &LockedCursorFile<'_>,
+    ) -> Result<WaitCursorFile, Failure> {
         Ok(self
-            .read_validated_locked()?
+            .read_validated_locked(guard)?
             .unwrap_or_else(|| WaitCursorFile {
                 version: WAIT_CURSOR_VERSION,
                 caller_binding: self.caller_binding.clone(),
@@ -169,8 +173,8 @@ impl BoundCursorFile {
         if seeds.len() == 0 {
             return Ok(());
         }
-        let _guard = self.lock()?;
-        let mut file = self.load_or_create_locked()?;
+        let guard = self.lock()?;
+        let mut file = self.load_or_create_locked(&guard)?;
         let mut changed = false;
         for seed in seeds {
             match file.boards.entry(seed.key.clone()) {
@@ -187,8 +191,8 @@ impl BoundCursorFile {
             return Ok(());
         }
         let bytes = encode_wait_cursor_file(&file)?;
-        self.dir
-            .write_atomic_locked(&bytes, &self.detached.failpoints, None)
+        guard.write_atomic(&bytes, &self.detached.failpoints, None)?;
+        Ok(())
     }
 
     pub(super) fn persist_advances(
@@ -201,8 +205,8 @@ impl BoundCursorFile {
             return Ok(());
         }
         self.detached.failpoints.hit("wait.cursor.before-persist");
-        let _guard = self.lock()?;
-        let mut file = self.load_or_create_locked()?;
+        let guard = self.lock()?;
+        let mut file = self.load_or_create_locked(&guard)?;
 
         for commit in commits {
             let mut settings = (*self.detached).clone();
@@ -253,12 +257,15 @@ impl BoundCursorFile {
         }
 
         let bytes = encode_wait_cursor_file(&file)?;
-        self.dir
-            .write_atomic_locked(&bytes, &self.detached.failpoints, batch_limits)
+        guard.write_atomic(&bytes, &self.detached.failpoints, batch_limits)?;
+        Ok(())
     }
 
-    fn read_validated_locked(&self) -> Result<Option<WaitCursorFile>, Failure> {
-        let Some(bytes) = self.dir.read_locked()? else {
+    fn read_validated_locked(
+        &self,
+        guard: &LockedCursorFile<'_>,
+    ) -> Result<Option<WaitCursorFile>, Failure> {
+        let Some(bytes) = guard.read(MAX_WAIT_CURSOR_BYTES)? else {
             return Ok(None);
         };
         let display = self.dir.display_path();

@@ -15,6 +15,7 @@ mod registry;
 mod rekey;
 mod staging;
 mod sweep;
+mod wait_cursor;
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -65,6 +66,7 @@ pub use rekey::{
     rekey_cleanup_dir_name, rekey_stage_dir_name, stage_rekey_locked,
 };
 pub use staging::{InstallOutcome, InstallRequest, StagedBoardDir};
+pub use wait_cursor::{LockedCursorFile, PinnedCursorDir};
 
 use crate::error::Error;
 use crate::fs::{LockCreate, LockIdentity, LockedFile};

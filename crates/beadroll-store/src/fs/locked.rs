@@ -1,13 +1,14 @@
+use std::ffi::OsStr;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::ops::Deref;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::Path;
 use std::time::Duration;
 
 use beadroll_git::{Cancel, Deadline, IoError};
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 
 use super::FileMode;
 use crate::error::Error;
@@ -33,6 +34,51 @@ pub enum OwnerLock {
     Acquired(LockedFile),
     Busy,
     Missing,
+}
+
+#[derive(Clone, Copy)]
+enum LockTarget<'a> {
+    Path(LockCreate),
+    Sibling {
+        dir: &'a OwnedFd,
+        name: &'a OsStr,
+        check_location: &'a dyn Fn() -> Result<(), Error>,
+    },
+}
+
+impl LockTarget<'_> {
+    fn open(self, path: &Path) -> Result<File, Error> {
+        let (dir, name, create) = match self {
+            Self::Path(create) => (rustix::fs::CWD, path.as_os_str(), create),
+            Self::Sibling {
+                dir,
+                name,
+                check_location,
+            } => {
+                check_location()?;
+                (dir.as_fd(), name, LockCreate::Create)
+            }
+        };
+        let file = open_lock_file(create, |flags| {
+            rustix::fs::openat(dir, name, flags, Mode::RUSR | Mode::WUSR)
+        })
+        .map(File::from)
+        .map_err(|error| IoError::at(&io::Error::from(error), path))?;
+        let label = match self {
+            Self::Path(_) => None,
+            Self::Sibling { .. } => Some("--cursor-file lock"),
+        };
+        let meta = ensure_regular_file(&file, path, label)?;
+        match self {
+            Self::Path(LockCreate::Create) => enforce_private_mode(&file, &meta, path)?,
+            Self::Path(LockCreate::ExistingOnly) => {}
+            Self::Sibling { .. } => {
+                // A writable lock outside the store may be owned by another user.
+                let _ = enforce_private_mode(&file, &meta, path);
+            }
+        }
+        Ok(file)
+    }
 }
 
 fn open_lock_file(
@@ -61,9 +107,19 @@ fn check_limits(deadline: Deadline, cancel: Option<&Cancel>) -> Result<(), Error
     Ok(())
 }
 
-fn ensure_regular_file(file: &File, path: &Path) -> Result<std::fs::Metadata, Error> {
+fn ensure_regular_file(
+    file: &File,
+    path: &Path,
+    label: Option<&str>,
+) -> Result<std::fs::Metadata, Error> {
     let meta = file.metadata().map_err(|error| IoError::at(&error, path))?;
     if !meta.file_type().is_file() {
+        if let Some(label) = label {
+            return Err(Error::Validation(format!(
+                "{label} must be a regular file: {}",
+                path.display()
+            )));
+        }
         return Err(IoError::at(
             &io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -123,48 +179,81 @@ impl LockedFile {
         deadline: Deadline,
         cancel: Option<&Cancel>,
     ) -> Result<Self, Error> {
-        Self::open_until_with(path, create, deadline, cancel, || {})
+        Self::open_until_with(path, LockTarget::Path(create), deadline, cancel, || {})
+    }
+
+    pub(crate) fn open_sibling_until(
+        dir: &OwnedFd,
+        name: &OsStr,
+        path: &Path,
+        deadline: Deadline,
+        cancel: Option<&Cancel>,
+        check_location: impl Fn() -> Result<(), Error>,
+    ) -> Result<Self, Error> {
+        Self::open_until_with(
+            path,
+            LockTarget::Sibling {
+                dir,
+                name,
+                check_location: &check_location,
+            },
+            deadline,
+            cancel,
+            || {},
+        )
     }
 
     fn open_until_with(
         path: &Path,
-        create: LockCreate,
+        target: LockTarget<'_>,
         deadline: Deadline,
         cancel: Option<&Cancel>,
         mut on_would_block: impl FnMut(),
     ) -> Result<Self, Error> {
-        check_limits(deadline, cancel)?;
-        let file = open_lock_file(create, |flags| {
-            rustix::fs::open(path, flags, Mode::RUSR | Mode::WUSR)
-        })
-        .map(File::from)
-        .map_err(|error| IoError::at(&io::Error::from(error), path))?;
-        let meta = ensure_regular_file(&file, path)?;
-        if create == LockCreate::Create {
-            enforce_private_mode(&file, &meta, path)?;
-        }
+        let max_backoff = match target {
+            LockTarget::Path(_) => MAX_LOCK_BACKOFF,
+            LockTarget::Sibling { .. } => Duration::from_millis(50),
+        };
         let mut backoff = INITIAL_LOCK_BACKOFF;
+        let mut held = None;
         loop {
+            check_limits(deadline, cancel)?;
+            let file = match held.take() {
+                Some(file) => file,
+                None => target.open(path)?,
+            };
             check_limits(deadline, cancel)?;
             match file.try_lock() {
                 Ok(()) => {
                     let guard = Self(file);
                     check_limits(deadline, cancel)?;
-                    return Ok(guard);
+                    if let LockTarget::Sibling { dir, name, .. } = target {
+                        if guard.verify_at(dir, name, path)? == LockIdentity::Valid {
+                            return Ok(guard);
+                        }
+                    } else {
+                        return Ok(guard);
+                    }
                 }
                 Err(TryLockError::WouldBlock) => {
                     on_would_block();
-                    check_limits(deadline, cancel)?;
-                    let wake = Deadline::after(backoff).min(deadline);
-                    if let Some(cancel) = cancel {
-                        cancel.sleep_until(wake)?;
-                    } else if let Some(remaining) = wake.remaining() {
-                        std::thread::sleep(remaining);
+                    if matches!(target, LockTarget::Path(_)) {
+                        held = Some(file);
                     }
-                    backoff = (backoff * 2).min(MAX_LOCK_BACKOFF);
                 }
+                Err(TryLockError::Error(err))
+                    if err.kind() == io::ErrorKind::Interrupted
+                        && matches!(target, LockTarget::Sibling { .. }) => {}
                 Err(TryLockError::Error(error)) => return Err(IoError::at(&error, path).into()),
             }
+            check_limits(deadline, cancel)?;
+            let wake = Deadline::after(backoff).min(deadline);
+            if let Some(cancel) = cancel {
+                cancel.sleep_until(wake)?;
+            } else if let Some(remaining) = wake.remaining() {
+                std::thread::sleep(remaining);
+            }
+            backoff = (backoff * 2).min(max_backoff);
         }
     }
 
@@ -178,7 +267,7 @@ impl LockedFile {
         let file = rustix::fs::open(path, flags, Mode::RUSR | Mode::WUSR)
             .map(File::from)
             .map_err(|error| IoError::at(&io::Error::from(error), path))?;
-        let meta = ensure_regular_file(&file, path)?;
+        let meta = ensure_regular_file(&file, path, None)?;
         enforce_private_mode(&file, &meta, path)?;
         match file.try_lock() {
             Ok(()) => Ok(Self(file)),
@@ -196,7 +285,7 @@ impl LockedFile {
             Err(rustix::io::Errno::NOENT) => return Ok(OwnerLock::Missing),
             Err(error) => return Err(IoError::at(&io::Error::from(error), path).into()),
         };
-        ensure_regular_file(&file, path)?;
+        ensure_regular_file(&file, path, None)?;
         match file.try_lock() {
             Ok(()) => Ok(OwnerLock::Acquired(Self(file))),
             Err(TryLockError::WouldBlock) => Ok(OwnerLock::Busy),
@@ -205,21 +294,26 @@ impl LockedFile {
     }
 
     pub fn verify_path(&self, path: &Path) -> Result<LockIdentity, Error> {
-        let fd_meta = self
-            .0
-            .metadata()
-            .map_err(|error| IoError::at(&error, path))?;
-        let path_meta = match std::fs::symlink_metadata(path) {
+        self.verify_at(rustix::fs::CWD, path.as_os_str(), path)
+    }
+
+    pub(crate) fn verify_at(
+        &self,
+        dir: impl AsFd,
+        name: &OsStr,
+        path: &Path,
+    ) -> Result<LockIdentity, Error> {
+        let fd_meta = rustix::fs::fstat(&self.0)
+            .map_err(|error| IoError::at(&io::Error::from(error), path))?;
+        let path_meta = match rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(meta) => meta,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(LockIdentity::UnlinkedOrReplaced);
-            }
-            Err(error) => return Err(IoError::at(&error, path).into()),
+            Err(rustix::io::Errno::NOENT) => return Ok(LockIdentity::UnlinkedOrReplaced),
+            Err(error) => return Err(IoError::at(&io::Error::from(error), path).into()),
         };
-        let same = path_meta.file_type().is_file()
-            && fd_meta.dev() == path_meta.dev()
-            && fd_meta.ino() == path_meta.ino()
-            && fd_meta.nlink() > 0;
+        let same = FileType::from_raw_mode(path_meta.st_mode) == FileType::RegularFile
+            && fd_meta.st_dev == path_meta.st_dev
+            && fd_meta.st_ino == path_meta.st_ino
+            && fd_meta.st_nlink > 0;
         Ok(if same {
             LockIdentity::Valid
         } else {
@@ -282,6 +376,40 @@ mod tests {
             );
             assert_eq!(attempts, 1);
         }
+    }
+
+    #[test]
+    fn sibling_lock_rechecks_the_parent_before_recreating_a_contended_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = File::open(tmp.path()).unwrap().into();
+        let path = tmp.path().join("lock");
+        let _held = LockedFile::open(&path).unwrap();
+        let moved = std::cell::Cell::new(false);
+        let invalid = Error::Validation("parent moved".to_owned());
+        let target = LockTarget::Sibling {
+            dir: &dir,
+            name: OsStr::new("lock"),
+            check_location: &|| {
+                if moved.get() {
+                    Err(invalid.clone())
+                } else {
+                    Ok(())
+                }
+            },
+        };
+        let err = LockedFile::open_until_with(
+            &path,
+            target,
+            Deadline::after(Duration::from_secs(5)),
+            None,
+            || {
+                moved.set(true);
+                std::fs::remove_file(&path).unwrap();
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, invalid);
+        assert!(!path.exists());
     }
 
     #[test]
@@ -376,7 +504,7 @@ mod tests {
             let mut notified = false;
             LockedFile::open_until_with(
                 &path_bg,
-                LockCreate::ExistingOnly,
+                LockTarget::Path(LockCreate::ExistingOnly),
                 Deadline::after(Duration::from_secs(30)),
                 Some(&cancel_bg),
                 || {
