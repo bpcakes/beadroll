@@ -12,10 +12,11 @@ use super::super::io::{
     open_or_create_private_subdir_nofollow,
 };
 use super::manifest::{
-    REKEY_QUARANTINE_DIR, REKEY_SEGMENTS_DIR, RekeyClearUncertain, RekeyManifest, StagedFileDigest,
+    InstallOldSpec, REKEY_OLD_SEGMENTS_DIR, REKEY_QUARANTINE_DIR, REKEY_SEGMENTS_DIR,
+    RekeyClearUncertain, RekeyManifest, StagedFileDigest,
 };
 use super::old_cleanup::{
-    apply_old_replica_cleanup, promote_old_replica_segments, remove_stage_dir_nofollow,
+    apply_old_replica_cleanup, inspect_install_old_destination, remove_stage_dir_nofollow,
     verify_file_matches_digest,
 };
 use super::{RekeyRecoveryReport, rekey_cleanup_dir_name};
@@ -164,53 +165,41 @@ fn promote_committed_rekey(
         failpoints,
     )?;
 
-    if !manifest.segments.is_empty() {
-        let (events_fd, events_path) =
-            open_or_create_private_subdir_nofollow(store_dir, layout::EVENTS, failpoints)?;
-        let (dst_fd, dst_path) = open_or_create_private_subdir_nofollow(
-            &events_path,
-            manifest.new_replica.as_str(),
-            failpoints,
-        )?;
-        promote_file_list(
-            &stage_fd,
-            stage_dir,
-            REKEY_SEGMENTS_DIR,
-            &dst_fd,
-            &dst_path,
-            &manifest.segments,
-            failpoints,
-        )?;
-        flush_dir(&events_path, Some(&events_fd), &dst_path, failpoints)?;
-    }
+    promote_file_list(
+        ws_lock,
+        &stage_fd,
+        stage_dir,
+        REKEY_SEGMENTS_DIR,
+        manifest.new_replica,
+        manifest.segments.iter().map(Promotion::File),
+        failpoints,
+    )?;
 
     check_rekey_failpoint(failpoints, "rekey.after-promote-segments")?;
 
-    if !manifest.quarantine.is_empty() {
-        let (events_fd, events_path) =
-            open_or_create_private_subdir_nofollow(store_dir, layout::EVENTS, failpoints)?;
-        let (dst_fd, dst_path) = open_or_create_private_subdir_nofollow(
-            &events_path,
-            manifest.old_replica.as_str(),
-            failpoints,
-        )?;
-        promote_file_list(
-            &stage_fd,
-            stage_dir,
-            REKEY_QUARANTINE_DIR,
-            &dst_fd,
-            &dst_path,
-            &manifest.quarantine,
-            failpoints,
-        )?;
-        flush_dir(&events_path, Some(&events_fd), &dst_path, failpoints)?;
-    }
+    promote_file_list(
+        ws_lock,
+        &stage_fd,
+        stage_dir,
+        REKEY_QUARANTINE_DIR,
+        manifest.old_replica,
+        manifest.quarantine.iter().map(Promotion::File),
+        failpoints,
+    )?;
 
     if !manifest.truncate_old.is_empty() || !manifest.remove_old.is_empty() {
         apply_old_replica_cleanup(ws_lock, &manifest, failpoints)?;
     }
 
-    promote_old_replica_segments(ws_lock, &stage_fd, stage_dir, &manifest, failpoints)?;
+    promote_file_list(
+        ws_lock,
+        &stage_fd,
+        stage_dir,
+        REKEY_OLD_SEGMENTS_DIR,
+        manifest.old_replica,
+        manifest.install_old.iter().map(Promotion::OldSegment),
+        failpoints,
+    )?;
 
     if manifest.clear_uncertain_push == RekeyClearUncertain::Clear {
         ws_lock.clear_uncertain_push()?;
@@ -222,19 +211,33 @@ fn promote_committed_rekey(
     retire_and_remove_stage(store_fd, store_dir, stage_name, dir_replica, failpoints)
 }
 
-fn promote_file_list(
-    stage_fd: &OwnedFd,
-    stage_dir: &Path,
-    sub_name: &str,
-    dst_fd: &OwnedFd,
-    dst_dir: &Path,
-    files: &[StagedFileDigest],
-    failpoints: &Failpoints,
-) -> Result<(), Error> {
-    let src_opt = open_existing_subdir_at(stage_fd, stage_dir, sub_name)?;
-    for item in files {
+enum Promotion<'a> {
+    File(&'a StagedFileDigest),
+    OldSegment(&'a InstallOldSpec),
+}
+
+impl Promotion<'_> {
+    fn digest(&self) -> (&str, u64, &str) {
+        match self {
+            Self::File(item) => (&item.file, item.len, &item.sha256),
+            Self::OldSegment(item) => (&item.file, item.len, &item.sha256),
+        }
+    }
+
+    fn already_installed(
+        &self,
+        dst_fd: &OwnedFd,
+        dst_dir: &Path,
+        failpoints: &Failpoints,
+    ) -> Result<bool, Error> {
+        let item = match self {
+            Self::OldSegment(old) => {
+                return inspect_install_old_destination(dst_fd, dst_dir, old, failpoints);
+            }
+            Self::File(file) => file,
+        };
         let dst_path = dst_dir.join(&item.file);
-        let dst_present = match rustix::fs::statat(dst_fd, &item.file, AtFlags::SYMLINK_NOFOLLOW) {
+        match rustix::fs::statat(dst_fd, &item.file, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => {
                 verify_file_matches_digest(
                     dst_fd,
@@ -244,56 +247,79 @@ fn promote_file_list(
                     &item.sha256,
                     "existing rekey destination",
                 )?;
-                true
+                Ok(true)
             }
-            Ok(_) => {
-                return Err(Error::io_message(format!(
-                    "rekey destination is not a regular file: {}",
-                    dst_path.display()
-                )));
-            }
-            Err(rustix::io::Errno::NOENT) => false,
-            Err(err) => return Err(IoError::at(&io::Error::from(err), &dst_path).into()),
+            Ok(_) => Err(Error::io_message(format!(
+                "rekey destination is not a regular file: {}",
+                dst_path.display()
+            ))),
+            Err(rustix::io::Errno::NOENT) => Ok(false),
+            Err(err) => Err(IoError::at(&io::Error::from(err), &dst_path).into()),
+        }
+    }
+}
+
+fn promote_file_list<'a>(
+    ws_lock: &BoardWsLock<'_>,
+    stage_fd: &OwnedFd,
+    stage_dir: &Path,
+    sub_name: &str,
+    replica: ReplicaId,
+    files: impl ExactSizeIterator<Item = Promotion<'a>>,
+    failpoints: &Failpoints,
+) -> Result<(), Error> {
+    if files.len() == 0 {
+        return Ok(());
+    }
+
+    let (events_fd, events_path) =
+        open_or_create_private_subdir_nofollow(ws_lock.store().dir(), layout::EVENTS, failpoints)?;
+    let (dst_fd, dst_dir) =
+        open_or_create_private_subdir_nofollow(&events_path, replica.as_str(), failpoints)?;
+    let src_opt = open_existing_subdir_at(stage_fd, stage_dir, sub_name)?;
+    for item in files {
+        let installed = item.already_installed(&dst_fd, &dst_dir, failpoints)?;
+        let (name, len, sha256) = item.digest();
+        let (description, entry, digest_label) = match item {
+            Promotion::File(_) => ("file", "entry", "staged rekey file"),
+            Promotion::OldSegment(_) => (
+                "old-replica segment",
+                "old-replica entry",
+                "staged old-replica segment",
+            ),
         };
 
         let Some((src_fd, src_dir)) = src_opt.as_ref() else {
-            if dst_present {
+            if installed {
                 continue;
             }
             return Err(Error::Config(format!(
-                "committed rekey is missing staged file {}",
-                stage_dir.join(sub_name).join(&item.file).display()
+                "committed rekey is missing staged {description} {}",
+                stage_dir.join(sub_name).join(name).display()
             )));
         };
-        let src_path = src_dir.join(&item.file);
-        match rustix::fs::statat(src_fd, &item.file, AtFlags::SYMLINK_NOFOLLOW) {
+        let src_path = src_dir.join(name);
+        match rustix::fs::statat(src_fd, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => {
-                if !dst_present {
-                    verify_file_matches_digest(
-                        src_fd,
-                        src_dir,
-                        &item.file,
-                        item.len,
-                        &item.sha256,
-                        "staged rekey file",
-                    )?;
-                    rustix::fs::renameat(src_fd, &item.file, dst_fd, &item.file)
-                        .map_err(|err| IoError::at(&io::Error::from(err), &dst_path))?;
-                } else {
-                    rustix::fs::unlinkat(src_fd, &item.file, AtFlags::empty())
+                if installed {
+                    rustix::fs::unlinkat(src_fd, name, AtFlags::empty())
                         .map_err(|err| IoError::at(&io::Error::from(err), &src_path))?;
+                } else {
+                    verify_file_matches_digest(src_fd, src_dir, name, len, sha256, digest_label)?;
+                    rustix::fs::renameat(src_fd, name, &dst_fd, name)
+                        .map_err(|err| IoError::at(&io::Error::from(err), dst_dir.join(name)))?;
                 }
             }
             Ok(_) => {
                 return Err(Error::io_message(format!(
-                    "rekey staged entry is not a regular file: {}",
+                    "rekey staged {entry} is not a regular file: {}",
                     src_path.display()
                 )));
             }
             Err(rustix::io::Errno::NOENT) => {
-                if !dst_present {
+                if !installed {
                     return Err(Error::Config(format!(
-                        "committed rekey lost staged file {}",
+                        "committed rekey lost staged {description} {}",
                         src_path.display()
                     )));
                 }
@@ -301,5 +327,7 @@ fn promote_file_list(
             Err(err) => return Err(IoError::at(&io::Error::from(err), &src_path).into()),
         }
     }
-    flush_dir(dst_dir, Some(dst_fd), dst_dir, failpoints)
+
+    flush_dir(&dst_dir, Some(&dst_fd), &dst_dir, failpoints)?;
+    flush_dir(&events_path, Some(&events_fd), &dst_dir, failpoints)
 }

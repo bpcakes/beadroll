@@ -9,15 +9,12 @@ use rustix::fs::{AtFlags, FileType};
 use super::super::BoardWsLock;
 use super::super::io::{
     PreparedBoardFile, dir_entry_names_at, open_existing_dir_nofollow, open_existing_subdir_at,
-    open_or_create_private_subdir_nofollow, open_pinned_regular_at,
+    open_pinned_regular_at,
 };
-use super::manifest::{
-    InstallOldSpec, REKEY_OLD_SEGMENTS_DIR, RekeyManifest, TruncateOldSpec, sha256_hex,
-};
+use super::manifest::{InstallOldSpec, RekeyManifest, TruncateOldSpec, sha256_hex};
 use crate::error::Error;
 use crate::failpoint::{Failpoints, Fired};
 use crate::fs::flush_dir;
-use crate::layout;
 
 pub(super) fn verify_file_matches_digest(
     dir_fd: &OwnedFd,
@@ -126,85 +123,7 @@ pub(super) fn apply_old_replica_cleanup(
     flush_dir(&old_dir, Some(&old_fd), &old_dir, failpoints)
 }
 
-pub(super) fn promote_old_replica_segments(
-    ws_lock: &BoardWsLock<'_>,
-    stage_fd: &OwnedFd,
-    stage_dir: &Path,
-    manifest: &RekeyManifest,
-    failpoints: &Failpoints,
-) -> Result<(), Error> {
-    if manifest.install_old.is_empty() {
-        return Ok(());
-    }
-    let store_dir = ws_lock.store().dir();
-    let (events_fd, events_path) =
-        open_or_create_private_subdir_nofollow(store_dir, layout::EVENTS, failpoints)?;
-    let (dst_fd, dst_dir) = open_or_create_private_subdir_nofollow(
-        &events_path,
-        manifest.old_replica.as_str(),
-        failpoints,
-    )?;
-    let src_opt = open_existing_subdir_at(stage_fd, stage_dir, REKEY_OLD_SEGMENTS_DIR)?;
-
-    for item in &manifest.install_old {
-        let dst_path = dst_dir.join(&item.file);
-        let already_installed =
-            inspect_install_old_destination(&dst_fd, &dst_dir, item, failpoints)?;
-
-        let Some((src_fd, src_dir)) = src_opt.as_ref() else {
-            if already_installed {
-                continue;
-            }
-            return Err(Error::Config(format!(
-                "committed rekey is missing staged old-replica segment {}",
-                stage_dir
-                    .join(REKEY_OLD_SEGMENTS_DIR)
-                    .join(&item.file)
-                    .display()
-            )));
-        };
-        let src_path = src_dir.join(&item.file);
-        match rustix::fs::statat(src_fd, &item.file, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => {
-                if already_installed {
-                    rustix::fs::unlinkat(src_fd, &item.file, AtFlags::empty())
-                        .map_err(|err| IoError::at(&io::Error::from(err), &src_path))?;
-                } else {
-                    verify_file_matches_digest(
-                        src_fd,
-                        src_dir,
-                        &item.file,
-                        item.len,
-                        &item.sha256,
-                        "staged old-replica segment",
-                    )?;
-                    rustix::fs::renameat(src_fd, &item.file, &dst_fd, &item.file)
-                        .map_err(|err| IoError::at(&io::Error::from(err), &dst_path))?;
-                }
-            }
-            Ok(_) => {
-                return Err(Error::io_message(format!(
-                    "rekey staged old-replica entry is not a regular file: {}",
-                    src_path.display()
-                )));
-            }
-            Err(rustix::io::Errno::NOENT) => {
-                if !already_installed {
-                    return Err(Error::Config(format!(
-                        "committed rekey lost staged old-replica segment {}",
-                        src_path.display()
-                    )));
-                }
-            }
-            Err(err) => return Err(IoError::at(&io::Error::from(err), &src_path).into()),
-        }
-    }
-
-    flush_dir(&dst_dir, Some(&dst_fd), &dst_dir, failpoints)?;
-    flush_dir(&events_path, Some(&events_fd), &dst_dir, failpoints)
-}
-
-fn inspect_install_old_destination(
+pub(super) fn inspect_install_old_destination(
     dst_fd: &OwnedFd,
     dst_dir: &Path,
     item: &InstallOldSpec,

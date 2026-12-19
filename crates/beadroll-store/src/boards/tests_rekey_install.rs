@@ -74,7 +74,7 @@ fn overlapping_truncate_and_install_refuses_tampered_retained_prefix_before_comm
 }
 
 #[test]
-fn install_old_refuses_missing_expected_prior_and_propagates_destination_read_io_errors() {
+fn install_old_checks_prior_and_staged_files_before_replacing_the_destination() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = test_settings(tmp.path());
     let (binding, store) = install_board(
@@ -157,10 +157,58 @@ fn install_old_refuses_missing_expected_prior_and_propagates_destination_read_io
     );
     assert_eq!(std::fs::read(&seg_path).unwrap(), a);
 
-    // 3. Restoring readability allows recovery to complete cleanly.
+    assert_staged_old_segment_required(&store, new_replica, &seg_path);
+    assert_eq!(std::fs::read(&seg_path).unwrap(), a);
     let ws_lock = store.lock_ws(Deadline::Never, None).unwrap();
     assert_eq!(ws_lock.binding().replica, new_replica);
     assert_eq!(std::fs::read(&seg_path).unwrap(), ab);
+}
+
+fn assert_staged_old_segment_required(
+    store: &BoardStore,
+    new_replica: ReplicaId,
+    seg_path: &std::path::Path,
+) {
+    let staged_dir = store
+        .dir()
+        .join(rekey_stage_dir_name(new_replica))
+        .join("old_segments");
+    let staged = staged_dir.join("000001.jsonl");
+    let bytes = std::fs::read(&staged).unwrap();
+    std::fs::remove_file(&staged).unwrap();
+    let recover_error = || store.lock_ws(Deadline::Never, None).unwrap_err();
+    assert_eq!(
+        recover_error(),
+        Error::Config(format!(
+            "committed rekey lost staged old-replica segment {}",
+            staged.display()
+        ))
+    );
+    std::fs::remove_dir(&staged_dir).unwrap();
+    assert_eq!(
+        recover_error(),
+        Error::Config(format!(
+            "committed rekey is missing staged old-replica segment {}",
+            staged.display()
+        ))
+    );
+    std::fs::create_dir(&staged_dir).unwrap();
+    std::os::unix::fs::symlink(seg_path, &staged).unwrap();
+    assert_eq!(
+        recover_error(),
+        Error::io_message(format!(
+            "rekey staged old-replica entry is not a regular file: {}",
+            staged.display()
+        ))
+    );
+    std::fs::remove_file(&staged).unwrap();
+    let mut bad = bytes.clone();
+    bad[0] ^= 1;
+    std::fs::write(&staged, bad).unwrap();
+    assert!(
+        matches!(recover_error(), Error::Config(message) if message.starts_with("staged old-replica segment ") && message.contains("does not match manifest digest"))
+    );
+    std::fs::write(staged, bytes).unwrap();
 }
 
 #[test]
