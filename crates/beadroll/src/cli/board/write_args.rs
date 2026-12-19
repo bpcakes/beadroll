@@ -3,21 +3,21 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
 
-use beadroll_core::board::{BOARD_MAX_BODY_BYTES, BOARD_MAX_REASON_BYTES, DEFAULT_THREAD_KIND};
+use beadroll_core::board::{
+    BOARD_MAX_BODY_BYTES, BOARD_MAX_REASON_BYTES, DEFAULT_THREAD_KIND, RetractState,
+};
 use beadroll_core::code::Code;
 use beadroll_git::{Env, IoError};
-use beadroll_store::ForceMode;
 use beadroll_sync::{BoardWriteMode, ReplyAwaitMode};
 use rustix::event::PollFlags;
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 
-use super::args::{opt_text, required_text, utf8};
+use super::args::{force_mode, opt_text, required_text, utf8};
 use crate::cli::parse::Namespace;
 use crate::commands::Failure;
 use crate::commands::board::{
-    AskAction, AskArgs, EscalateArgs, PostArgs, ReplyArgs, RetractAction, RetractArgs,
-    StatusTransitionArgs,
+    AskAction, AskArgs, EscalateArgs, PostArgs, ReplyArgs, RetractArgs, StatusTransitionArgs,
 };
 
 fn write_mode(ns: &Namespace) -> BoardWriteMode {
@@ -331,23 +331,18 @@ pub(super) fn status_transition(ns: &Namespace) -> Result<StatusTransitionArgs, 
 }
 
 pub(super) fn retract(ns: &Namespace) -> Result<RetractArgs, Failure> {
-    let action = if ns.flag("undo") {
-        RetractAction::Undo
+    let target_state = if ns.flag("undo") {
+        RetractState::Active
     } else {
-        RetractAction::Retract
-    };
-    let force = if ns.flag("force") {
-        ForceMode::Force
-    } else {
-        ForceMode::Safe
+        RetractState::Retracted
     };
     Ok(RetractArgs {
         message_id: required_text(ns, "message_id", "MSG_ID")?,
         reason: parse_optional_reason(ns)?,
         board: opt_text(ns, "board", "--board")?,
         as_handle: ns.text("as_handle").map(OsStr::to_os_string),
-        action,
-        force,
+        target_state,
+        force: force_mode(ns),
         write_mode: write_mode(ns),
     })
 }

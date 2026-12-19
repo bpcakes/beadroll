@@ -47,7 +47,7 @@ pub(super) fn required_text(ns: &Namespace, dest: &str, label: &str) -> Result<S
     Ok(text)
 }
 
-fn force_mode(ns: &Namespace) -> ForceMode {
+pub(super) fn force_mode(ns: &Namespace) -> ForceMode {
     if ns.flag("force") {
         ForceMode::Force
     } else {

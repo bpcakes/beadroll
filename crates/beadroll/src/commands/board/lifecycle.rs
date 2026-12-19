@@ -10,8 +10,7 @@ use super::write::{
     write_warnings,
 };
 use super::{
-    BoardCommandOutput, BoardContext, RetractAction, RetractArgs, StatusTransitionArgs,
-    publication_name,
+    BoardCommandOutput, BoardContext, RetractArgs, StatusTransitionArgs, publication_name,
 };
 use crate::commands::{Failure, Line, Reply, Tone};
 
@@ -184,10 +183,7 @@ pub(crate) fn retract(
     ctx: &BoardContext,
     args: RetractArgs,
 ) -> Result<BoardCommandOutput, Failure> {
-    let target_state = match args.action {
-        RetractAction::Retract => RetractState::Retracted,
-        RetractAction::Undo => RetractState::Active,
-    };
+    let target_state = args.target_state;
 
     let executed = execute_board_write(
         ctx,

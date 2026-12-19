@@ -43,7 +43,7 @@ pub(crate) use types::{
     EscalateArgs, FieldChange, Freshness, HookArgs, InboxAdvance, InboxArgs, InitArgs, JoinArgs,
     LeaveArgs, LeaveMode, LeaveTarget, ListArgs, ListScope, OnboardArgs, PendingArgs, PostArgs,
     PrimeArgs, PullFallbackNotice, PullMode, ReadArgs, ReadSnapshot, ReadTarget, RebindArgs,
-    RekeyArgs, ReplyArgs, RetractAction, RetractArgs, SelectedBoard, SelectedBoards, SkippedBoard,
+    RekeyArgs, ReplyArgs, RetractArgs, SelectedBoard, SelectedBoards, SkippedBoard,
     StatusTransitionArgs, StreamMode, SyncArgs, WaitArgs, WaitTarget, WaitTimeout, WhoamiArgs,
 };
 pub(crate) use wait::wait;

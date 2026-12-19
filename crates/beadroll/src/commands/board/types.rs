@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub(crate) use beadroll_core::board::watch::StreamMode;
-use beadroll_core::board::{BoardProjection, InboxLimit};
+use beadroll_core::board::{BoardProjection, InboxLimit, RetractState};
 use beadroll_git::ObjectFormat;
 use beadroll_store::{BoardBinding, BoardStore, ForceMode, RegistryEntry, SetDefault};
 use beadroll_sync::{BoardWriteMode, ReplyAwaitMode, SshCommandUpdate};
@@ -100,12 +100,6 @@ pub(crate) enum InboxAdvance {
 pub(crate) enum AskAction {
     Set(Vec<String>),
     Clear,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RetractAction {
-    Retract,
-    Undo,
 }
 
 #[derive(Debug)]
@@ -291,7 +285,7 @@ pub(crate) struct RetractArgs {
     pub(crate) reason: Option<String>,
     pub(crate) board: Option<String>,
     pub(crate) as_handle: Option<OsString>,
-    pub(crate) action: RetractAction,
+    pub(crate) target_state: RetractState,
     pub(crate) force: ForceMode,
     pub(crate) write_mode: BoardWriteMode,
 }
