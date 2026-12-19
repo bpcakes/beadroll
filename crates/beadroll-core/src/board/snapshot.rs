@@ -126,11 +126,7 @@ impl BoardProjection {
         }
         validate_thread_messages(&ancestry, &threads, &messages)?;
 
-        let diag_count = r.count()?;
-        let mut diagnostics = Vec::with_capacity(diag_count.min(8));
-        for _ in 0..diag_count {
-            diagnostics.push(read_diagnostic(&mut r)?);
-        }
+        let diagnostics = r.list(read_diagnostic)?;
 
         r.done()?;
 

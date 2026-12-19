@@ -5,8 +5,8 @@ use super::super::event::RetractState;
 use super::super::grammar::extract_mentions;
 use super::super::state::{BoardMessage, BoardThread, RetractHead};
 use super::state::{
-    TargetRelation, is_applied, read_actor, read_handle, read_register_heads, read_strings,
-    write_actor, write_id_map, write_strings,
+    TargetRelation, is_applied, read_actor, read_handle, read_register_heads, write_actor,
+    write_id_map, write_strings,
 };
 use crate::id::EventId;
 use crate::projection::codec::{Reader, Unreadable, Writer};
@@ -57,7 +57,7 @@ pub(super) fn read_message(
     if body.is_empty() {
         return Err(Unreadable("empty board message body"));
     }
-    let mentions = read_strings(r)?;
+    let mentions = r.list(Reader::text)?;
     if mentions != extract_mentions(&body) {
         return Err(Unreadable("board message mentions"));
     }

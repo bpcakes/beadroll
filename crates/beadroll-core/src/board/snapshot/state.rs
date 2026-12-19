@@ -173,18 +173,14 @@ fn read_await_ops(
     ancestry: &BoardAncestry,
     thread_uid: EventId,
 ) -> Result<Vec<AwaitOpRecord>, Unreadable> {
-    let op_count = r.count()?;
-    let mut await_ops = Vec::with_capacity(op_count.min(8));
-    let mut prev_op: Option<EventId> = None;
-    for _ in 0..op_count {
+    r.list_with_previous(|r, prev: Option<&AwaitOpRecord>| {
         let event_id = r.id()?;
         if !is_applied(ancestry, event_id)
             || !ancestry.reaches_or_eq(event_id, thread_uid)
-            || prev_op.is_some_and(|p| p >= event_id)
+            || prev.is_some_and(|op| op.event_id >= event_id)
         {
             return Err(Unreadable("board await op event"));
         }
-        prev_op = Some(event_id);
         let actor = read_actor(r)?;
         let at_ms = r.number()?;
         if at_ms != event_id.millis() {
@@ -221,11 +217,7 @@ fn read_await_ops(
                 if event_id == thread_uid {
                     return Err(Unreadable("board thread_await op"));
                 }
-                let await_replace = if r.flag()? {
-                    Some(read_handles(r)?)
-                } else {
-                    None
-                };
+                let await_replace = r.optional(read_handles)?;
                 let await_add = read_handles(r)?;
                 let await_clear = read_clear_awaiting(r)?;
                 let kind = r.optional_text()?;
@@ -254,14 +246,13 @@ fn read_await_ops(
             }
             _ => return Err(Unreadable("board await op kind")),
         };
-        await_ops.push(AwaitOpRecord {
+        Ok(AwaitOpRecord {
             event_id,
             actor,
             at_ms,
             kind,
-        });
-    }
-    Ok(await_ops)
+        })
+    })
 }
 
 pub(super) fn is_applied(ancestry: &BoardAncestry, id: EventId) -> bool {
@@ -305,16 +296,13 @@ pub(super) fn read_handle(r: &mut Reader<'_>) -> Result<String, Unreadable> {
 }
 
 fn read_handles(r: &mut Reader<'_>) -> Result<Vec<String>, Unreadable> {
-    let count = r.count()?;
-    let mut out = Vec::with_capacity(count.min(8));
-    for _ in 0..count {
+    r.list_with_previous(|r, previous| {
         let handle = read_handle(r)?;
-        if out.last().is_some_and(|prev| prev >= &handle) {
+        if previous.is_some_and(|prev| prev >= &handle) {
             return Err(Unreadable("unsorted board handles"));
         }
-        out.push(handle);
-    }
-    Ok(out)
+        Ok(handle)
+    })
 }
 
 pub(super) fn write_strings(w: &mut Writer, items: &[String]) {
@@ -322,15 +310,6 @@ pub(super) fn write_strings(w: &mut Writer, items: &[String]) {
     for item in items {
         w.text(item);
     }
-}
-
-pub(super) fn read_strings(r: &mut Reader<'_>) -> Result<Vec<String>, Unreadable> {
-    let count = r.count()?;
-    let mut out = Vec::with_capacity(count.min(8));
-    for _ in 0..count {
-        out.push(r.text()?);
-    }
-    Ok(out)
 }
 
 pub(super) fn write_id_map<V>(
@@ -352,9 +331,7 @@ pub(super) fn read_register_heads<V>(
     relation: TargetRelation,
     mut read_val: impl FnMut(&mut Reader<'_>, EventId) -> Result<V, Unreadable>,
 ) -> Result<IdMap<V>, Unreadable> {
-    let count = r.count()?;
-    let mut entries = Vec::with_capacity(count.min(8));
-    for _ in 0..count {
+    let entries = r.list(|r| {
         let id = r.id()?;
         let causal = match relation {
             TargetRelation::AtOrAfter => ancestry.reaches_or_eq(id, target_uid),
@@ -363,8 +340,8 @@ pub(super) fn read_register_heads<V>(
         if !is_applied(ancestry, id) || !causal {
             return Err(Unreadable("board head event"));
         }
-        entries.push((id, read_val(r, id)?));
-    }
+        Ok((id, read_val(r, id)?))
+    })?;
     if entries.len() > 1 && entries.len() <= 8 {
         for (i, &(id_a, _)) in entries.iter().enumerate() {
             for &(id_b, _) in &entries[i + 1..] {
@@ -415,9 +392,7 @@ fn read_await_map(
     let mut out = BTreeMap::new();
     for _ in 0..count {
         let handle = read_handle(r)?;
-        let tag_count = r.count()?;
-        let mut entries = Vec::with_capacity(tag_count.min(8));
-        for _ in 0..tag_count {
+        let entries = r.list(|r| {
             let id = r.id()?;
             if !is_applied(ancestry, id) || !ancestry.reaches_or_eq(id, thread_uid) {
                 return Err(Unreadable("board awaiting tag event"));
@@ -430,15 +405,15 @@ fn read_await_map(
             {
                 return Err(Unreadable("board awaiting origin_msg"));
             }
-            entries.push((
+            Ok((
                 id,
                 AwaitTag {
                     by,
                     at_ms,
                     origin_msg,
                 },
-            ));
-        }
+            ))
+        })?;
         let tags = IdMap::from_ascending(entries).ok_or(Unreadable("unsorted board awaiting"))?;
         if tags.is_empty() || out.insert(handle, tags).is_some() {
             return Err(Unreadable("board awaiting map"));

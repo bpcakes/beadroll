@@ -73,41 +73,33 @@ pub(super) fn write_ancestry(w: &mut Writer, ancestry: &BoardAncestry) {
 }
 
 pub(super) fn read_ancestry(r: &mut Reader<'_>) -> Result<BoardAncestry, Unreadable> {
-    let chain_count = r.count()?;
-    let mut chain_lengths = Vec::with_capacity(chain_count.min(8));
-    for _ in 0..chain_count {
+    let chain_lengths = r.list(|r| {
         let len = r.small()?;
         if len == 0 {
             return Err(Unreadable("empty board chain"));
         }
-        chain_lengths.push(len);
-    }
+        Ok(len)
+    })?;
 
     let set_count = r.count()?;
     let mut sets = IndexSet::with_capacity(set_count.min(8));
     for _ in 0..set_count {
-        let len = r.count()?;
-        let mut chains = Vec::with_capacity(len.min(8));
-        for _ in 0..len {
+        let chains = r.list_with_previous(|r, previous| {
             let chain = BoardChainId::from_raw(r.small()?);
             if chain.index() >= chain_lengths.len() {
                 return Err(Unreadable("board chain set"));
             }
-            if chains.last().is_some_and(|prev| *prev >= chain) {
+            if previous.is_some_and(|prev| *prev >= chain) {
                 return Err(Unreadable("unsorted board chain set"));
             }
-            chains.push(chain);
-        }
+            Ok(chain)
+        })?;
         if !sets.insert(chains.into_boxed_slice()) {
             return Err(Unreadable("duplicate board chain set"));
         }
     }
 
-    let pos_count = r.count()?;
-    let mut positions = Vec::with_capacity(pos_count.min(8));
-    for _ in 0..pos_count {
-        positions.push(r.small()?);
-    }
+    let positions = r.list(Reader::small)?;
 
     let patch_count = r.count()?;
     let mut patch_chains = Vec::with_capacity(patch_count.min(8));
@@ -154,11 +146,7 @@ fn read_and_verify_events(
         if id.millis() > MAX_MILLIS || ancestry.events.contains_key(&id) {
             return Err(Unreadable("board ancestry event id"));
         }
-        let replica = if r.flag()? {
-            Some(read_replica(r)?)
-        } else {
-            None
-        };
+        let replica = r.optional(read_replica)?;
         let deps = r.ids()?;
         if deps.len() > BOARD_MAX_DEPS
             || !strictly_ascending(&deps)

@@ -225,15 +225,22 @@ impl<'a, I> Reader<'a, I> {
         Ok(n)
     }
 
-    pub(super) fn list<T>(
+    pub(crate) fn list<T>(
         &mut self,
         mut read: impl FnMut(&mut Self) -> Result<T, Unreadable>,
+    ) -> Result<Vec<T>, Unreadable> {
+        self.list_with_previous(|r, _| read(r))
+    }
+
+    pub(crate) fn list_with_previous<T>(
+        &mut self,
+        mut read: impl FnMut(&mut Self, Option<&T>) -> Result<T, Unreadable>,
     ) -> Result<Vec<T>, Unreadable> {
         // Reserve short lists exactly. A damaged count can be as large as the bytes left.
         let count = self.count()?;
         let mut items = Vec::with_capacity(count.min(8));
         for _ in 0..count {
-            items.push(read(self)?);
+            items.push(read(self, items.last())?);
         }
         Ok(items)
     }
@@ -258,7 +265,7 @@ impl<'a, I> Reader<'a, I> {
         self.list(Self::id)
     }
 
-    pub(super) fn optional<T>(
+    pub(crate) fn optional<T>(
         &mut self,
         read: impl FnOnce(&mut Self) -> Result<T, Unreadable>,
     ) -> Result<Option<T>, Unreadable> {
