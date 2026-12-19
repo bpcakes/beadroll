@@ -6,7 +6,7 @@ use super::{
     BASELINE_WINDOW_MS, BoardCaller, BoardCursor, DeliveryCaps, HeadRef, ThreadCursor,
     commit::enforce_caps,
 };
-use crate::board::ancestry::{BoardAncestry, PlacedKind};
+use crate::board::ancestry::{BoardAncestry, PlacedKind, maximal_ids};
 use crate::board::digest::Digest128;
 use crate::board::event::ThreadStatus;
 use crate::board::state::BoardProjection;
@@ -21,39 +21,6 @@ pub fn resolve_flaw_thread(
         return Some(target);
     }
     projection.message(target).map(|msg| msg.thread_uid)
-}
-
-pub fn maximal_ids(
-    ancestry: &BoardAncestry,
-    ids: impl IntoIterator<Item = EventId>,
-) -> Vec<EventId> {
-    let mut unique: Vec<EventId> = ids
-        .into_iter()
-        .filter(|id| ancestry.contains(*id))
-        .collect();
-    unique.sort_unstable();
-    unique.dedup();
-    if unique.len() <= 1 {
-        return unique;
-    }
-    if unique.len() <= 8 {
-        let mut out = Vec::with_capacity(unique.len());
-        for &id in &unique {
-            if !unique.iter().any(|&other| ancestry.reaches(other, id)) {
-                out.push(id);
-            }
-        }
-        return out;
-    }
-    let cover = ancestry.strict_past_clock(unique.iter().copied());
-    unique
-        .into_iter()
-        .filter(|&id| {
-            ancestry
-                .get(id)
-                .is_some_and(|node| !cover.reaches_chain_pos(ancestry, node.chain, node.pos))
-        })
-        .collect()
 }
 
 pub(super) fn head_refs_from_ids(ancestry: &BoardAncestry, ids: &[EventId]) -> Vec<HeadRef> {

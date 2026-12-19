@@ -3,7 +3,7 @@ mod remap;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use super::ancestry::{BoardAncestry, StrictPastClock};
+use super::ancestry::{StrictPastClock, maximal_ids};
 use super::batch::{BoardBatch, encode_board_batch};
 use super::digest::normal_content_digest;
 use super::event::{ActorMeta, BoardOp};
@@ -352,7 +352,7 @@ fn walk_own_past(
 }
 
 fn memoize_rejected_walk(ctx: &mut RekeyContext<'_>, cand_id: EventId, walk: OwnPastWalk) {
-    let reduced = reduce_maximal_base(ctx.surviving.ancestry(), walk.direct_surviving);
+    let reduced = maximal_ids(ctx.surviving.ancestry(), walk.direct_surviving);
     ctx.rejected_walk_memo
         .insert(cand_id, (walk.reached_prev, reduced));
 }
@@ -397,17 +397,12 @@ fn emit_candidate(
     };
 
     let ancestry = ctx.surviving.ancestry();
-    let uncovered: Vec<EventId> = walk
-        .direct_surviving
-        .iter()
-        .copied()
-        .filter(|&id| {
-            ancestry
-                .get(id)
-                .is_some_and(|node| !ctx.last_new_base_cover.reaches_node(ancestry, node))
-        })
-        .collect();
-    let base_deps = reduce_maximal_base(ancestry, uncovered);
+    let uncovered = walk.direct_surviving.iter().copied().filter(|&id| {
+        ancestry
+            .get(id)
+            .is_some_and(|node| !ctx.last_new_base_cover.reaches_node(ancestry, node))
+    });
+    let base_deps = maximal_ids(ancestry, uncovered);
 
     let batch = match encode_board_batch(
         ctx.new_replica,
@@ -475,22 +470,6 @@ fn record_emitted(cand: CandidateEvent, batch: BoardBatch, ctx: &mut RekeyContex
     ctx.last_new_id = Some(new_id);
     ctx.prev_emitted_old_id = Some(cand.id);
     ctx.rejected_walk_memo.clear();
-}
-
-fn reduce_maximal_base(ancestry: &BoardAncestry, mut ids: Vec<EventId>) -> Vec<EventId> {
-    ids.sort_unstable();
-    ids.dedup();
-    if ids.len() <= 1 {
-        return ids;
-    }
-    let cover = ancestry.strict_past_clock(ids.iter().copied());
-    ids.into_iter()
-        .filter(|&id| {
-            ancestry
-                .get(id)
-                .is_some_and(|node| !cover.reaches_chain_pos(ancestry, node.chain, node.pos))
-        })
-        .collect()
 }
 
 #[cfg(test)]

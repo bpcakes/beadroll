@@ -28,7 +28,8 @@ use super::manifest::is_valid_board_handle;
 use super::state::{BoardProjection, BoardThread};
 use crate::id::EventId;
 
-pub use baseline::{ValidatedCoverage, maximal_ids, resolve_flaw_thread};
+pub use super::ancestry::maximal_ids;
+pub use baseline::{ValidatedCoverage, resolve_flaw_thread};
 pub use codec::CursorError;
 pub use commit::{BoardInboxDelta, DeliveryCaps, ThreadDeliveryDelta};
 pub use inbox::{

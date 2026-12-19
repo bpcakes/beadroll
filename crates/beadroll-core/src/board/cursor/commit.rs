@@ -2,14 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::baseline::{
     ValidatedCoverage, digest_thread_flaws, digest_thread_retracted, digest_unassigned_flaws,
-    head_refs_from_ids, maximal_ids, resolve_flaw_thread,
+    head_refs_from_ids, resolve_flaw_thread,
 };
 use super::inbox::classify_standalone_await_tag;
 use super::{
     BoardCaller, BoardCursor, DEFAULT_MAX_DEFERRED_PER_THREAD, DEFAULT_MAX_UNASSIGNED_UNKNOWN,
     ThreadContext,
 };
-use crate::board::ancestry::PlacedKind;
+use crate::board::ancestry::{PlacedKind, maximal_ids};
 use crate::board::awaiting::AwaitOpKind;
 use crate::board::digest::Digest128;
 use crate::board::state::BoardProjection;

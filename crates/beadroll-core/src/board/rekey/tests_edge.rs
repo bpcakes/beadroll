@@ -177,3 +177,42 @@ fn long_consecutive_quarantine_run_stays_linear_and_recovers_trailing_event() {
     assert_eq!(long_plan.reemitted.len(), 1);
     assert_eq!(long_plan.reemitted[0].old_id, tail_ok);
 }
+
+#[test]
+fn recovered_dependencies_keep_only_concurrent_surviving_tips() {
+    let source = ReplicaId::parse("11111111").unwrap();
+    let other = ReplicaId::parse("22222222").unwrap();
+    let old = ReplicaId::parse("33333333").unwrap();
+    let new = ReplicaId::parse("44444444").unwrap();
+    let [base, left, right, local] = [1, 2, 3, 4].map(|n| minted_id(100, n));
+    let mut journal = BoardJournal::new();
+    for (id, replica, deps) in [
+        (base, source, vec![]),
+        (left, source, vec![base]),
+        (right, other, vec![base]),
+    ] {
+        journal.add_segment(
+            &enc(id, replica, deps, BoardOp::Checkpoint),
+            replica,
+            "survivor",
+        );
+    }
+    let segment = SegmentData {
+        file: "000001.jsonl".to_owned(),
+        bytes: enc(
+            local,
+            old,
+            vec![base, left, right],
+            thread_open("dev", "recovered"),
+        ),
+    };
+    let diff = diff_replica_segments(&[segment], &[]);
+    let plan = plan_board_rekey(&journal.replay(), old, new, &diff, |ms| minted_id(ms, 5));
+    let expected = enc(
+        minted_id(100, 5),
+        new,
+        vec![left, right],
+        thread_open("dev", "recovered"),
+    );
+    assert_eq!(plan.reemitted_lines, [expected]);
+}
