@@ -1,4 +1,5 @@
 mod config_sync;
+mod config_updates;
 mod doctor;
 
 use std::os::unix::fs::PermissionsExt as _;

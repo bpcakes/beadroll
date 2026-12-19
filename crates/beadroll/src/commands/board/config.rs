@@ -13,8 +13,7 @@ use beadroll_sync::SshCommandUpdate;
 
 use super::{
     BoardCommandOutput, BoardContext, ConfigArgs, DefaultMark, FieldChange, ListArgs, ListScope,
-    binding_fields, env_board_alias, not_joined_alias, resolve_alias_in, safe_remote, select_board,
-    u64_value,
+    binding_fields, env_board_alias, not_joined_alias, resolve_alias_in, safe_remote, u64_value,
 };
 use crate::commands::{Failure, Line, Reply, Tone};
 
@@ -106,10 +105,14 @@ fn apply_ssh_command_on_store(
     Ok(next)
 }
 
-fn apply_registry_and_optional_ssh(
+fn read_or_update_config(
     ctx: &BoardContext,
     args: &ConfigArgs,
 ) -> Result<(BoardRegistry, Option<(String, BoardBinding)>), Failure> {
+    let mutates_registry = args.handle != FieldChange::Keep || args.default != FieldChange::Keep;
+    if !mutates_registry && args.ssh_command == SshCommandUpdate::Keep {
+        return Ok((BoardRegistry::read_and_cleanup(&ctx.detached)?, None));
+    }
     let deadline = ctx.detached.git.deadline();
     let cancel = ctx.detached.git.cancellation().map(Arc::as_ref);
     let reg_lock = BoardRegistryLock::acquire(&ctx.detached, deadline, cancel)?;
@@ -170,29 +173,15 @@ fn apply_registry_and_optional_ssh(
         None
     };
 
-    reg_lock.save(&registry, &ctx.detached.failpoints)?;
+    if mutates_registry {
+        reg_lock.save(&registry, &ctx.detached.failpoints)?;
+    }
     Ok((registry, updated_binding))
 }
 
 pub(crate) fn config(ctx: &BoardContext, args: ConfigArgs) -> Result<BoardCommandOutput, Failure> {
     validate_config_inputs(&args)?;
-    let mutates_registry = args.handle != FieldChange::Keep || args.default != FieldChange::Keep;
-    let mutates_ssh = args.ssh_command != SshCommandUpdate::Keep;
-
-    let (registry, updated_binding) = if mutates_registry {
-        apply_registry_and_optional_ssh(ctx, &args)?
-    } else if mutates_ssh {
-        let selected = select_board(ctx, args.board.as_deref())?;
-        let deadline = ctx.detached.git.deadline();
-        let cancel = ctx.detached.git.cancellation().map(Arc::as_ref);
-        let binding =
-            apply_ssh_command_on_store(&selected.store, deadline, cancel, &args.ssh_command)?;
-        let registry = BoardRegistry::read_and_cleanup(&ctx.detached)?;
-        (registry, Some((selected.alias, binding)))
-    } else {
-        let registry = BoardRegistry::read_and_cleanup(&ctx.detached)?;
-        (registry, None)
-    };
+    let (registry, updated_binding) = read_or_update_config(ctx, &args)?;
 
     let board_view = match updated_binding {
         Some((alias, binding)) => {
