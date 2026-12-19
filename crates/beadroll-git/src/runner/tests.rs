@@ -194,3 +194,40 @@ fn a_failed_output_read_names_the_capture_directory() {
     };
     assert_eq!(io_error.path.as_deref(), Some(tmp.as_path()));
 }
+
+fn probe(env: &Env, args: &[&str], timeout: Duration, cap: usize) -> Result<Output, Error> {
+    let env = env.tighten_limits(Deadline::after(timeout), None);
+    let mut command = Command::new("/bin/sh");
+    command.args(args);
+    let capture = ProcessCapture::prepare(&env, &mut command, cap)?;
+    capture.run(|| command.spawn().map_err(|e| spawn_error(&command, &e)))
+}
+
+#[test]
+fn diagnostic_timeouts_do_not_render_the_command_as_git_or_expose_arguments() {
+    let (_dir, env) = crate::testing::scratch();
+    let result = probe(
+        &env,
+        &["-c", "kill -STOP $$", "private-argument"],
+        Duration::from_millis(100),
+        16,
+    );
+    assert_eq!(result, Err(Error::DeadlineExceeded));
+}
+
+#[test]
+fn diagnostic_capture_caps_each_stream_and_preserves_nonzero_status_and_cancellation() {
+    let (_dir, env) = crate::testing::scratch();
+    let args = ["-c", "printf 'abcde'; printf '12345' >&2; exit 42"];
+    let result = probe(&env, &args, Duration::from_secs(5), 3).unwrap();
+    assert_eq!(result.ended, Ended::Exit(42));
+    assert_eq!(result.stdout, b"abc");
+    assert_eq!(result.stderr, b"123");
+    let cancel = Arc::new(Cancel::new().unwrap());
+    cancel.cancel();
+    let cancelled = env.with_deadline(Deadline::Never, cancel);
+    assert_eq!(
+        probe(&cancelled, &args, Duration::from_secs(5), 3),
+        Err(Error::Cancelled)
+    );
+}

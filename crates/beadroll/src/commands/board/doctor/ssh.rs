@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 
 use beadroll_core::json::Fields;
 use beadroll_git::{
-    Deadline, Ended, Env, SshEndpointHost, parse_null_config, ssh_host_from_endpoint,
+    Deadline, Ended, Env, ProcessCapture, SshEndpointHost, parse_null_config, spawn_error,
+    ssh_host_from_endpoint,
 };
 use beadroll_store::{BoardBinding, BoardStore};
 
@@ -123,11 +125,17 @@ fn minimal_ssh_env(base: &Env) -> Result<Env, beadroll_git::Error> {
         .dir()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| Path::new("/").to_path_buf());
-    let env = Env::new(vars, Some(dir), base.tmp().to_path_buf())?;
-    Ok(env.tighten_limits(
-        Deadline::after(SSH_PROBE_TIMEOUT).min(base.deadline()),
-        base.cancellation(),
-    ))
+    Ok(base
+        .with_vars(vars)?
+        .with_dir(dir)
+        .tighten_limits(Deadline::after(SSH_PROBE_TIMEOUT), None))
+}
+
+fn probe_ssh(env: &Env, host: &str) -> Result<beadroll_git::Output, beadroll_git::Error> {
+    let mut command = Command::new("ssh");
+    command.args(["-G", "--", host]);
+    let capture = ProcessCapture::prepare(env, &mut command, MAX_SSH_OUTPUT_BYTES)?;
+    capture.run(|| command.spawn().map_err(|e| spawn_error(&command, &e)))
 }
 
 fn run_ssh_g(base_env: &Env, host: &str) -> Result<SshProbeResult, Failure> {
@@ -136,15 +144,10 @@ fn run_ssh_g(base_env: &Env, host: &str) -> Result<SshProbeResult, Failure> {
         Err(beadroll_git::Error::Cancelled) => return Err(beadroll_git::Error::Cancelled.into()),
         Err(err) => return Ok(SshProbeResult::Unavailable(err.to_string())),
     };
-    let output = match probe_env.probe_program(
-        "ssh",
-        ["-G", "--", host],
-        SSH_PROBE_TIMEOUT,
-        MAX_SSH_OUTPUT_BYTES,
-    ) {
+    let output = match probe_ssh(&probe_env, host) {
         Ok(out) => out,
         Err(beadroll_git::Error::Cancelled) => return Err(beadroll_git::Error::Cancelled.into()),
-        Err(beadroll_git::Error::Timeout { .. } | beadroll_git::Error::DeadlineExceeded) => {
+        Err(beadroll_git::Error::DeadlineExceeded) => {
             return Ok(SshProbeResult::Unavailable("timed out".to_owned()));
         }
         Err(beadroll_git::Error::Io(io_err))
@@ -310,4 +313,36 @@ pub(super) fn check_checkout_config(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use beadroll_git::{Cancel, Error};
+
+    use super::*;
+
+    #[test]
+    fn ssh_probes_keep_all_cancellation_tokens_while_filtering_environment_variables() {
+        let second = Arc::new(Cancel::new().unwrap());
+        let env = Env::new(
+            [
+                ("PATH".into(), "/explicit".into()),
+                ("BEAD_THREAD".into(), "private".into()),
+            ],
+            None,
+            std::env::temp_dir(),
+        )
+        .unwrap()
+        .with_deadline(Deadline::Never, Arc::new(Cancel::new().unwrap()))
+        .tighten_limits(Deadline::Never, Some(&second));
+        let probe = minimal_ssh_env(&env).unwrap();
+        assert_eq!(probe.var("PATH"), Some(std::ffi::OsStr::new("/explicit")));
+        assert!(probe.var("BEAD_THREAD").is_none());
+        assert_eq!(probe.dir(), Some(Path::new("/")));
+        assert!(probe.deadline().remaining().unwrap() <= SSH_PROBE_TIMEOUT);
+        second.cancel();
+        assert_eq!(probe_ssh(&probe, "example.test"), Err(Error::Cancelled));
+    }
 }

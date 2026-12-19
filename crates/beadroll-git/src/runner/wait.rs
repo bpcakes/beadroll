@@ -1,49 +1,43 @@
-use std::fs::File;
 use std::io;
 use std::os::fd::OwnedFd;
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rustix::event::PollFlags;
 use rustix::io::{Errno, retry_on_intr, write};
 use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
 
-use super::{Git, KillScope, Output, finished, seconds, spawn_error};
+use super::{KillScope, Output, ProcessCapture, RunPolicy, finished, seconds};
 use crate::cancel::{Deadline, pipe, spawn_guard};
 use crate::error::{Error, IoError};
 
 pub(crate) struct Running<'a> {
-    git: &'a Git<'a>,
+    capture: ProcessCapture<'a>,
     child: Child,
-    stdout: File,
-    stderr: File,
     waiter_pipe: Option<(OwnedFd, OwnedFd)>,
     reaped: bool,
 }
 
 impl<'a> Running<'a> {
     pub(super) fn start(
-        git: &'a Git<'a>,
-        mut command: Command,
-        stdout: File,
-        stderr: File,
+        capture: ProcessCapture<'a>,
+        spawn: impl FnOnce() -> Result<Child, Error>,
     ) -> Result<Self, Error> {
-        git.limits.check()?;
-        let waiter_pipe = if git.timeout.is_some() || !git.limits.is_unbounded() {
+        let policy = &capture.policy;
+        policy.limits.check()?;
+        let waiter_pipe = if policy.timeout.is_some() || !policy.limits.is_unbounded() {
             Some(pipe()?)
         } else {
             None
         };
         let child = {
             let _spawn = spawn_guard();
-            git.limits.check()?;
-            command.spawn().map_err(|e| spawn_error(&command, &e))?
+            policy.limits.check()?;
+            spawn()?
         };
         Ok(Self {
-            git,
+            capture,
             child,
-            stdout,
-            stderr,
             waiter_pipe,
             reaped: false,
         })
@@ -51,14 +45,15 @@ impl<'a> Running<'a> {
 
     pub(crate) fn finish(mut self) -> Result<Output, Error> {
         let waiter_pipe = self.waiter_pipe.take();
-        let status = wait_for(&mut self.child, &mut self.reaped, self.git, waiter_pipe)?;
+        let policy = &self.capture.policy;
+        let status = wait_for(&mut self.child, &mut self.reaped, policy, waiter_pipe)?;
         finished(
             status,
-            &self.stdout,
-            &self.stderr,
-            self.git.env.tmp(),
-            &self.git.limits,
-            self.git.max_output,
+            &self.capture.stdout,
+            &self.capture.stderr,
+            policy.tmp,
+            policy.limits,
+            policy.max_output,
         )
     }
 }
@@ -68,7 +63,7 @@ impl Drop for Running<'_> {
         if self.reaped {
             return;
         }
-        match self.git.kill_scope {
+        match self.capture.policy.kill_scope {
             // Signal the process group before reaping the leader so its PGID remains
             // reserved and surviving descendants are terminated even if the leader exited.
             KillScope::ProcessGroup => {
@@ -108,17 +103,19 @@ fn reap_blocking(child: &mut Child, reaped: &mut bool) -> Result<ExitStatus, Err
 fn wait_for(
     child: &mut Child,
     reaped: &mut bool,
-    git: &Git<'_>,
+    policy: &RunPolicy<'_>,
     waiter_pipe: Option<(OwnedFd, OwnedFd)>,
 ) -> Result<ExitStatus, Error> {
     let io = |error| Error::Io(IoError::bare(&error));
-    let local = git.timeout.map_or(Deadline::Never, Deadline::after);
-    let deadline = local.min(git.limits.deadline);
-    if deadline == Deadline::Never && git.limits.is_unbounded() {
+    let local = policy
+        .timeout
+        .map_or(Deadline::Never, |(duration, _)| Deadline::after(duration));
+    let deadline = local.min(policy.limits.deadline);
+    if deadline == Deadline::Never && policy.limits.is_unbounded() {
         return reap_blocking(child, reaped);
     }
 
-    git.limits.check_cancel()?;
+    policy.limits.check_cancel()?;
     match child.try_wait() {
         Ok(Some(status)) => {
             *reaped = true;
@@ -132,14 +129,14 @@ fn wait_for(
             return Err(io(error));
         }
     }
-    git.limits.check()?;
+    policy.limits.check()?;
     let (wake, notify) = match waiter_pipe {
         Some(pair) => pair,
         None => pipe()?,
     };
     let pid = Pid::from_child(child);
     let waiter = std::thread::Builder::new()
-        .name("git-waiter".into())
+        .name("process-waiter".into())
         .spawn(move || {
             let polls = AtomicUsize::new(0);
             let result = wait_for_exit_counted(pid, &polls);
@@ -147,22 +144,22 @@ fn wait_for(
             result
         })
         .map_err(io)?;
-    let ready = git.limits.wait_until(deadline, &wake, PollFlags::IN);
+    let ready = policy.limits.wait_until(deadline, &wake, PollFlags::IN);
     if ready.is_err() {
-        kill(child.id(), git.kill_scope);
+        kill(child.id(), policy.kill_scope);
     }
     let waited = waiter
         .join()
-        .map_err(|_| io(io::Error::other("the git waiter thread is gone")))?;
+        .map_err(|_| io(io::Error::other("the process waiter thread is gone")))?;
     if waited == Err(Errno::CHILD) {
         *reaped = true;
     }
     if let Err(Error::DeadlineExceeded) = ready
-        && local < git.limits.deadline
-        && let Some(timeout) = git.timeout
+        && local < policy.limits.deadline
+        && let Some((timeout, args)) = policy.timeout
     {
         return Err(Error::Timeout {
-            command: super::timeout_command(&git.args),
+            command: super::timeout_command(args),
             seconds: seconds(timeout),
         });
     }
@@ -202,6 +199,7 @@ pub(crate) fn kill(pid: u32, scope: KillScope) {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -384,7 +382,8 @@ mod tests {
         wait_for_exit_counted(pid, &polls).unwrap();
         let git = env.git(["--version"]).timeout(Duration::ZERO);
         let mut reaped = false;
-        let status = wait_for(&mut child, &mut reaped, &git, Some(pipe().unwrap())).unwrap();
+        let policy = git.policy();
+        let status = wait_for(&mut child, &mut reaped, &policy, Some(pipe().unwrap())).unwrap();
         assert!(status.success());
         assert!(reaped);
 
@@ -402,8 +401,9 @@ mod tests {
         let cancelled = env.with_deadline(Deadline::Never, cancel);
         let git = cancelled.git(["--version"]);
         let mut reaped = false;
+        let policy = git.policy();
         assert_eq!(
-            wait_for(&mut child, &mut reaped, &git, Some(pipe().unwrap())),
+            wait_for(&mut child, &mut reaped, &policy, Some(pipe().unwrap())),
             Err(Error::Cancelled)
         );
         assert!(!reaped);
@@ -463,7 +463,7 @@ mod tests {
         })
         .unwrap();
         let mut reaped = false;
-        let result = wait_for(&mut running.child, &mut reaped, &git, None);
+        let result = wait_for(&mut running.child, &mut reaped, &git.policy(), None);
         assert!(matches!(result, Err(Error::Io(_))));
         assert!(reaped, "ECHILD must disarm Drop cleanup");
         running.reaped = true;

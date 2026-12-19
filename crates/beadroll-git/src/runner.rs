@@ -7,7 +7,7 @@ use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::FileExt as _;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -110,21 +110,18 @@ impl Env {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        self.command_for(OsStr::new("git"), args)
+        let mut command = Command::new("git");
+        command.args(args);
+        self.configure(&mut command);
+        command
     }
 
-    pub(crate) fn command_for<I, S>(&self, program: &OsStr, args: I) -> Command
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        let mut command = Command::new(program);
-        command.args(args).env_clear().envs(self.vars());
+    fn configure(&self, command: &mut Command) {
+        command.env_clear().envs(self.vars());
         if let Some(dir) = &self.dir {
             command.current_dir(dir);
         }
-        detach(&mut command);
-        command
+        detach(command);
     }
 
     pub fn git<I, S>(&self, args: I) -> Git<'_>
@@ -135,40 +132,11 @@ impl Env {
         Git {
             env: self,
             limits: self.limits.clone(),
-            program: OsString::from("git"),
             args: args.into_iter().map(|a| a.as_ref().to_owned()).collect(),
             input: None,
             timeout: None,
-            max_output: None,
             kill_scope: KillScope::ProcessGroup,
         }
-    }
-
-    /// Run a non-git diagnostic program in its own detached session/process group with unlinked
-    /// tempfile capture, bounded output readback, and the same deadline/cancellation reaping as
-    /// `Env::git`.
-    pub fn probe_program<I, S>(
-        &self,
-        program: impl AsRef<OsStr>,
-        args: I,
-        timeout: Duration,
-        max_output: usize,
-    ) -> Result<Output, Error>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        Git {
-            env: self,
-            limits: self.limits.clone(),
-            program: program.as_ref().to_os_string(),
-            args: args.into_iter().map(|a| a.as_ref().to_owned()).collect(),
-            input: None,
-            timeout: Some(timeout),
-            max_output: Some(max_output),
-            kill_scope: KillScope::ProcessGroup,
-        }
-        .run()
     }
 }
 
@@ -176,11 +144,9 @@ impl Env {
 pub struct Git<'a> {
     env: &'a Env,
     pub(crate) limits: Limits,
-    program: OsString,
     args: Vec<OsString>,
     input: Option<Vec<u8>>,
     timeout: Option<Duration>,
-    pub(crate) max_output: Option<usize>,
     kill_scope: KillScope,
 }
 
@@ -235,13 +201,72 @@ impl Git<'_> {
         running.finish()
     }
 
+    fn policy(&self) -> RunPolicy<'_> {
+        RunPolicy {
+            tmp: self.env.tmp(),
+            limits: &self.limits,
+            timeout: self
+                .timeout
+                .map(|duration| (duration, self.args.as_slice())),
+            max_output: None,
+            kill_scope: self.kill_scope,
+        }
+    }
+
     pub(crate) fn start(&self) -> Result<Running<'_>, Error> {
-        self.limits.check()?;
-        let tmp = &self.env.tmp;
+        let mut command = self.env.command(&self.args);
+        let capture = ProcessCapture::new(self.policy(), &mut command, self.input.as_deref())?;
+        Running::start(capture, || {
+            command.spawn().map_err(|e| spawn_error(&command, &e))
+        })
+    }
+}
+
+struct RunPolicy<'a> {
+    tmp: &'a Path,
+    limits: &'a Limits,
+    timeout: Option<(Duration, &'a [OsString])>,
+    max_output: Option<usize>,
+    kill_scope: KillScope,
+}
+
+pub struct ProcessCapture<'a> {
+    policy: RunPolicy<'a>,
+    stdout: File,
+    stderr: File,
+}
+
+impl<'a> ProcessCapture<'a> {
+    /// Apply the explicit environment, detached process group and capped output capture
+    /// to a diagnostic command. The environment supplies its deadline and cancellation.
+    pub fn prepare(env: &'a Env, command: &mut Command, max_output: usize) -> Result<Self, Error> {
+        env.configure(command);
+        let policy = RunPolicy {
+            tmp: env.tmp(),
+            limits: &env.limits,
+            timeout: None,
+            max_output: Some(max_output),
+            kill_scope: KillScope::ProcessGroup,
+        };
+        Self::new(policy, command, None)
+    }
+
+    /// Spawn the prepared command under the shared spawn guard, then wait for and reap it.
+    pub fn run(self, spawn: impl FnOnce() -> Result<Child, Error>) -> Result<Output, Error> {
+        Running::start(self, spawn)?.finish()
+    }
+
+    fn new(
+        policy: RunPolicy<'a>,
+        command: &mut Command,
+        input: Option<&[u8]>,
+    ) -> Result<Self, Error> {
+        policy.limits.check()?;
+        let tmp = policy.tmp;
         let unlinked = || tempfile::tempfile_in(tmp).map_err(|e| Error::Io(IoError::at(&e, tmp)));
         let stdout = unlinked()?;
         let stderr = unlinked()?;
-        let stdin = match &self.input {
+        let stdin = match input {
             Some(data) => {
                 let mut file = unlinked()?;
                 let written = file
@@ -253,12 +278,15 @@ impl Git<'_> {
             None => Stdio::null(),
         };
         let clone = |file: &File| file.try_clone().map_err(|e| Error::Io(IoError::bare(&e)));
-        let mut command = self.env.command_for(&self.program, &self.args);
         command
             .stdin(stdin)
             .stdout(clone(&stdout)?)
             .stderr(clone(&stderr)?);
-        Running::start(self, command, stdout, stderr)
+        Ok(Self {
+            policy,
+            stdout,
+            stderr,
+        })
     }
 }
 
@@ -380,7 +408,7 @@ pub(crate) fn detach(command: &mut Command) {
     }
 }
 
-pub(crate) fn spawn_error(command: &Command, error: &io::Error) -> Error {
+pub fn spawn_error(command: &Command, error: &io::Error) -> Error {
     let missing = command.get_current_dir().filter(|dir| !dir.is_dir());
     Error::Io(IoError::at(
         error,

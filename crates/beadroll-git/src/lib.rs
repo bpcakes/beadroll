@@ -50,7 +50,7 @@ pub use objects::{
     walk_tree_with_subtrees,
 };
 pub use path::{exists, realpath};
-pub use runner::{Ended, Env, Git, KillScope, Output};
+pub use runner::{Ended, Env, Git, KillScope, Output, ProcessCapture, spawn_error};
 pub use session::SessionError;
 pub use tree::blob_tree_id;
 pub use url::{
